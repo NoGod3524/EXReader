@@ -14,6 +14,10 @@ typedef struct { size_t used,limit; } exr_raster_work;
    channels==4 stores C/M/Y/K, not RGBA. */
 exr_status exr_jpeg_cmyk_decode(const void *data,size_t size,const exr_control *control,
                                exr_bitmap *out,exr_error *error);
+/* One- or three-component JPEG as opaque RGBA, decoded into the returned
+   bitmap without a second full-size copy. Pixels equal exr_image_decode's. */
+exr_status exr_jpeg_rgba_decode(const void *data,size_t size,const exr_control *control,
+                               exr_bitmap *out,exr_error *error);
 /* Non-isolated working pixels: premultiplied RGB, complete alpha, group-only
    alpha. A NULL buffer keeps the original compact 8-bit drawing path. */
 typedef struct exr_composite_state {
