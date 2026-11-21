@@ -6403,6 +6403,20 @@ PPT 和 PPTX 均可用 `exr_fixed_load_text` 取得原始 UTF-8 及字区。字�
 
 **所有权** 输入借用，out 为完整独立 PDF，用 exr_free。
 
+### `exr_presentation_write_pdf`
+
+**签名** `exr_status exr_presentation_write_pdf(exr_fixed_document *presentation, const exr_control *control,void **out,size_t *out_size,exr_error *error);`
+
+**ABI** 实验。声明：[presentation_pdf.h](../include/exr/presentation_pdf.h)。
+
+**参数** `presentation` 是具备绘图和文字提供器的固定版式演示文档。先检查演示文档打开时的兼容性结果。无文字页提供空快照。`control` 可提供同步进度和取消回调。`out` 和 `out_size` 分别接收独立 PDF 字节及长度，均必传。`error` 可为 NULL。
+
+**返回与失败** EXR_OK 导出完整 PDF，保留矢量路径、兼容图片的透明度和可搜索文字。每页的显示方向和大小写入 PDF 页面坐标。遇到不支持的绘图操作、无效输入、取消或超过大小上限时，清空输出。
+
+**线程** 独立文档可在不同线程处理。同一文档的绘图和取字调用须串行。
+
+**所有权** 调用期间借用文档及回调。成功输出由调用方用 `exr_free()` 释放。
+
 ### `exr_pdf_form_defaults`
 
 **签名** `exr_pdf_form_options exr_pdf_form_defaults(void);`

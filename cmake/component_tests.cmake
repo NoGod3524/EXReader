@@ -6,6 +6,12 @@ if(EXR_BUILD_TESTS AND EXR_ENABLE_PDF AND EXR_ENABLE_PDF_JPX)
   add_test(NAME native-pdf-jpx COMMAND exreader-pdf-jpx-test)
 endif()
 
+if(EXR_BUILD_TESTS AND EXR_ENABLE_PDF_EDIT)
+  add_executable(exreader-presentation-pdf-test tests/test_presentation_pdf.c)
+  target_link_libraries(exreader-presentation-pdf-test PRIVATE exreader)
+  add_test(NAME native-presentation-pdf COMMAND exreader-presentation-pdf-test)
+endif()
+
 if(EXR_BUILD_TESTS)
   enable_testing()
   add_executable(exreader-core-component-test tests/test_core_component.c)
