@@ -19,6 +19,8 @@ static int diag_mode_snapshot(void) {
   return cached;
 }
 int exr_pdf_diag_skip(exr_pdf_diag_mode mode) { return diag_mode_snapshot()==(int)mode; }
+/* Deckmark's fixed reader maps large files and keeps the existing stream budgets. */
+#define PDF_MAX_FILE_BYTES ((size_t)200 * 1024 * 1024)
 #define PDF_MAX_OBJECTS 1048576u
 #define PDF_MAX_VALUES EXR_PDF_MAX_VALUES
 #define PDF_MAX_STRINGS ((size_t)32*1024*1024)
@@ -701,7 +703,7 @@ static exr_status open_pdf(const void *data,size_t size,const void *password,siz
   uint32_t root=EXR_PDF_NONE;
   if(!out) return exr_fail(e,EXR_ARGUMENT,"Missing PDF output");
   *out=NULL;
-  if(!data || size<8 || size>EXR_MAX_INPUT) return exr_fail(e,size>EXR_MAX_INPUT ? EXR_LIMIT : EXR_ARGUMENT,"Invalid PDF input bytes");
+  if(!data || size<8 || size>PDF_MAX_FILE_BYTES) return exr_fail(e,size>PDF_MAX_FILE_BYTES ? EXR_LIMIT : EXR_ARGUMENT,"Invalid PDF input bytes");
   if(memcmp(bytes,"%PDF-",5) || !((bytes[5]=='1' && bytes[6]=='.' && bytes[7]>='0' && bytes[7]<='7') ||
      (bytes[5]=='2' && bytes[6]=='.' && bytes[7]=='0'))) return exr_fail(e,EXR_FORMAT,"Invalid PDF header version");
   f=calloc(1,sizeof(*f)); if(!f) return exr_fail(e,EXR_MEMORY,"PDF file allocation failed");
