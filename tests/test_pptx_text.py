@@ -250,14 +250,16 @@ def run(engine, group):
         assert len(lines) > 1 and abs(widths[0] - 180) <= 3, widths
         print(f'l/ctr/r glyph bboxes={boxes}; just line widths={widths}px, inner_width=180px')
     elif group == 'line-spacing':
-        gaps = {}
+        gaps, tops = {}, {}
         for name, element in (('pct100', '<a:spcPct val="100000"/>'), ('pct200', '<a:spcPct val="200000"/>'), ('pts40', '<a:spcPts val="4000"/>')):
             runs = run_text('Hello', 'sz="1800"') + '<a:br/>' + run_text('Hello', 'sz="1800"')
             image, _ = render(engine, package(shape(paragraph(runs, properties=f'<a:lnSpc>{element}</a:lnSpc>'))))
             lines = bands(image)
             assert len(lines) == 2, lines
             gaps[name] = lines[1][0] - lines[0][0]
+            tops[name] = lines[0][0]
         assert abs(gaps['pct200'] / gaps['pct100'] - 2) < .1 and abs(gaps['pts40'] - 40) <= 1, gaps
+        assert tops['pct200'] > tops['pct100'], 'percentage spacing also affects the first baseline'
         print(f'baseline-to-baseline pixel gaps: {gaps}')
     elif group == 'paragraph-spacing':
         gaps = []
@@ -267,9 +269,21 @@ def run(engine, group):
             lines = bands(image)
             gaps.append(lines[1][0] - lines[0][0])
         assert abs(gaps[1] - gaps[0] - 12) <= 1, gaps
-        before, _ = render(engine, text_data(attributes='sz="1800"', p_properties='<a:spcBef><a:spcPts val="1000"/></a:spcBef>'))
+        before_property = '<a:spcBef><a:spcPts val="1000"/></a:spcBef>'
+        before, _ = render(engine, text_data(attributes='sz="1800"', p_properties=before_property,
+            body='spcFirstLastPara="1" lIns="127000" tIns="127000" rIns="127000" bIns="127000"'))
         plain, _ = render(engine, text_data(attributes='sz="1800"'))
+        omitted, _ = render(engine, text_data(attributes='sz="1800"', p_properties=before_property))
         assert abs(stats(before)['bbox'][1] - stats(plain)['bbox'][1] - 10) <= 1
+        assert omitted.data == plain.data, 'default body suppresses the first paragraph spacing'
+        after_property = '<a:spcAft><a:spcPts val="1200"/></a:spcAft>'
+        anchored = 'anchor="b" lIns="127000" tIns="127000" rIns="127000" bIns="127000"'
+        bottom, _ = render(engine, text_data(attributes='sz="1800"', body=anchored))
+        bottom_default, _ = render(engine, text_data(attributes='sz="1800"', body=anchored, p_properties=after_property))
+        bottom_spaced, _ = render(engine, text_data(attributes='sz="1800"',
+            body=anchored+' spcFirstLastPara="1"', p_properties=after_property))
+        assert bottom_default.data == bottom.data, 'default body suppresses the last paragraph spacing'
+        assert abs(stats(bottom)['bbox'][1] - stats(bottom_spaced)['bbox'][1] - 12) <= 1
         print(f'spcAft=12pt paragraph start gaps={gaps}px; spcBef=10pt top shift={stats(before)["bbox"][1] - stats(plain)["bbox"][1]}px')
         empty_gaps = []
         for properties in ('', '<a:spcBef><a:spcPts val="1000"/></a:spcBef><a:spcAft><a:spcPts val="1200"/></a:spcAft>'):

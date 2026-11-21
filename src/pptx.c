@@ -1271,6 +1271,25 @@ static exr_status text_add(exr_document *model,pptx_text_span **spans,size_t *ca
   return EXR_OK;
 }
 
+/* Use design metrics for proportional spacing. Integer raster metrics round
+   each font part independently, accumulating drift across slide paragraphs. */
+static double text_line_metrics(const exr_layout *layout,const exr_line *line,double *ascent) {
+  double descent=0,gap=0;
+  size_t i;
+  *ascent=0;
+  for(i=0;i<line->glyph_count;i++) {
+    const exr_glyph *g=&layout->glyphs[line->glyph_start+i];
+    FT_Face face=layout->font->faces[g->font_index].face;
+    double ratio;
+    if(!face->units_per_EM || !FT_IS_SCALABLE(face)) return 0;
+    ratio=g->size/(double)face->units_per_EM;
+    *ascent=fmax(*ascent,face->ascender*ratio);
+    descent=fmax(descent,-face->descender*ratio);
+    gap=fmax(gap,(face->height-face->ascender+face->descender)*ratio);
+  }
+  return *ascent+descent+gap;
+}
+
 static exr_status text_paragraph(pptx_document *d,pptx_shape *shape,const exr_document *xml,size_t para,
                                  const pptx_text_style *base,double scale,double reduction,double width,
                                  double left,double *y,int wrap,const exr_control *control,exr_error *e) {
@@ -1383,8 +1402,10 @@ static exr_status text_paragraph(pptx_document *d,pptx_shape *shape,const exr_do
   *y+=base->before_pct ? base->before*base->size*scale : base->before;
   for(i=0;i<layout->line_count;i++) {
     exr_line *line=&layout->lines[i];
-    double advance=base->line_pct ? line->height*base->line : base->line;
-    double shift=0;
+    const double factor=1-reduction;
+    double ascent=0,natural=base->line_pct ? text_line_metrics(layout,line,&ascent) : 0;
+    double advance=base->line_pct ? (natural ? natural : line->height)*base->line : base->line;
+    double shift=0,baseline_shift=*y-line->y;
     /* DrawingML justifies between visible words. The generic flow also
        allocates a share to the trailing separator; return that share to the
        internal spaces, keeping explicit breaks and final lines unexpanded. */
@@ -1411,11 +1432,12 @@ static exr_status text_paragraph(pptx_document *d,pptx_shape *shape,const exr_do
     }
     if(!wrap && base->align==1) shift=(parent.width-line->width)/2;
     else if(!wrap && base->align==2) shift=parent.width-line->width;
-    advance*=1-reduction;
+    advance*=factor;
+    if(natural>0) baseline_shift=*y+ascent*base->line*factor-layout->glyphs[line->glyph_start].baseline;
     for(j=0;j<line->glyph_count;j++) {
       exr_glyph *g=&layout->glyphs[line->glyph_start+j];
       g->x+=(float)(left+base->margin+text_offset+shift);
-      g->baseline+=(float)(*y-line->y);
+      g->baseline+=(float)baseline_shift;
     }
     *y+=advance;
   }
@@ -1456,13 +1478,13 @@ done:
 static exr_status text_body(pptx_document *d,pptx_slide *slide,pptx_shape *shape,const exr_document *xml,
                             size_t sp,pptx_element layout,pptx_element master,const exr_control *control,exr_error *e) {
   int cell=named(&xml->nodes[sp],A,AS,"tc");
-  size_t body=cell ? drawing_child(xml,sp,"txBody") : child(xml,sp,"txBody"),p,ph,i,j,layer;
+  size_t body=cell ? drawing_child(xml,sp,"txBody") : child(xml,sp,"txBody"),p,ph,i,j,layer,first,last=SIZE_MAX;
   const exr_document *sources[]={master.xml,layout.xml,xml};
   const size_t bodies[]={child(master.xml,master.index,"txBody"),child(layout.xml,layout.index,"txBody"),body};
   double inset[4]={3.6,7.2,3.6,7.2},scale=1,reduction=0,y=0,offset,remaining;
   static const char *const attrs[]={"tIns","rIns","bIns","lIns"};
   const char *anchor=NULL,*v;
-  int wrap=1,kind=2,numbers[9]={0};
+  int wrap=1,kind=2,numbers[9]={0},spacing_at_edges=0;
   int64_t n;
   if(body==SIZE_MAX) return EXR_OK;
   for(layer=0;layer<3;layer++) {
@@ -1473,6 +1495,7 @@ static exr_status text_body(pptx_document *d,pptx_slide *slide,pptx_shape *shape
     node=&source->nodes[props];
     if((v=exr_node_attribute(node,"anchor"))) anchor=v;
     if((v=exr_node_attribute(node,"wrap"))) wrap=strcmp(v,"none")!=0;
+    if(exr_node_attribute(node,"spcFirstLastPara")) spacing_at_edges=flipped(node,"spcFirstLastPara");
     if(((v=exr_node_attribute(node,"vert")) && strcmp(v,"horz")) ||
        (integer(exr_node_attribute(node,"numCol"),&n) && n>1) ||
        (integer(exr_node_attribute(node,"rot"),&n) && n!=0) ||
@@ -1506,7 +1529,10 @@ static exr_status text_body(pptx_document *d,pptx_slide *slide,pptx_shape *shape
   v=ph==SIZE_MAX ? NULL : placeholder_type((pptx_element){xml,ph});
   if(v && (!strcmp(v,"title") || !strcmp(v,"ctrTitle"))) kind=0;
   else if(ph!=SIZE_MAX && (!v || !strcmp(v,"body") || !strcmp(v,"obj") || !strcmp(v,"subTitle"))) kind=1;
-  for(p=xml->nodes[body].first_child;p!=SIZE_MAX;p=xml->nodes[p].next_sibling) {
+  first=drawing_child(xml,body,"p");
+  for(p=first;p!=SIZE_MAX;p=xml->nodes[p].next_sibling)
+    if(named(&xml->nodes[p],A,AS,"p")) last=p;
+  for(p=first;p!=SIZE_MAX;p=xml->nodes[p].next_sibling) {
     pptx_text_style style;
     size_t ppr;
     int level=0;
@@ -1521,6 +1547,9 @@ static exr_status text_body(pptx_document *d,pptx_slide *slide,pptx_shape *shape
     for(layer=0;layer<3;layer++)
       text_list_style(d,&style,sources[layer],drawing_child(sources[layer],bodies[layer],"lstStyle"),level);
     text_paragraph_style(d,&style,xml,ppr);
+    /* The body property defaults to omitting spacing at the outer edges. */
+    if(!spacing_at_edges && p==first) style.before=0;
+    if(!spacing_at_edges && p==last) style.after=0;
     if(style.number) {
       numbers[level]=style.start ? style.start : numbers[level]+1;
       style.start=numbers[level];
