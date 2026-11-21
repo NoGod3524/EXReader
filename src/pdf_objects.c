@@ -800,6 +800,15 @@ exr_status exr_pdf_open_password(const void *data,size_t size,const void *passwo
 }
 void exr_pdf_crypt_snapshot(const exr_pdf_file *f,exr_pdf_crypt *out) { *out=f->crypt; }
 void exr_pdf_control(exr_pdf_file *f,const exr_control *control) { if(f) f->control=control; }
+exr_pdf_probe_work exr_pdf_probe_snapshot(const exr_pdf_file *f) {
+  return (exr_pdf_probe_work){f->work,f->decode_work,f->decoded_bytes};
+}
+int exr_pdf_probe_finish(exr_pdf_file *f,exr_pdf_probe_work snapshot) {
+  if(f->error.code!=EXR_OK || f->decode_work!=snapshot.decode || f->decoded_bytes!=snapshot.bytes) return 0;
+  f->work=snapshot.lookup;
+  return 1;
+}
+int exr_pdf_encrypted(const exr_pdf_file *f) { return f && f->crypt.revision; }
 void **exr_pdf_image_cache_slot(exr_pdf_file *f,void (*release)(void *)) {
   if(!f) return NULL;
   f->image_cache_free=release;return &f->image_cache;

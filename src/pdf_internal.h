@@ -42,6 +42,12 @@ exr_status exr_pdf_ccitt_decode(const unsigned char *data,size_t size,long k,uns
 void exr_pdf_close(exr_pdf_file *file);
 /* Borrowed only for the duration of one synchronous adapter operation. */
 void exr_pdf_control(exr_pdf_file *file,const exr_control *control);
+/* The JPEG prepass only needs encoded streams. Retry with a fresh reader if
+   resource lookup fails or requires decompression. */
+typedef struct { size_t lookup,decode,bytes; } exr_pdf_probe_work;
+exr_pdf_probe_work exr_pdf_probe_snapshot(const exr_pdf_file *file);
+int exr_pdf_probe_finish(exr_pdf_file *file,exr_pdf_probe_work snapshot);
+int exr_pdf_encrypted(const exr_pdf_file *file);
 /* End a synchronous fixed-document operation, after all borrowed stream/font
    bytes and nested painters have been released. Parsed object IDs stay valid.
    Cache and work limits apply to each operation, not all pages ever visited;

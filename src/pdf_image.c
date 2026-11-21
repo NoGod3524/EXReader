@@ -11,6 +11,7 @@
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <process.h>
 #endif
 typedef struct { exr_pdf_file *file; exr_error error; } image_reader;
 typedef struct { uint32_t active[16]; size_t depth,live; } image_chain;
@@ -46,7 +47,7 @@ static unsigned sample_at(const unsigned char *bytes,size_t index,unsigned bits)
   if(bits==2) return (bytes[index>>2]>>((3-(index&3))<<1))&0x03u;
   return (bytes[index>>3]>>(7-(index&7)))&0x01u;
 }
-static int jpeg_frame(const unsigned char *data,size_t size,uint32_t width,uint32_t height,unsigned channels) {
+static int jpeg_frame(const unsigned char *data,size_t size,uint32_t width,uint32_t height,unsigned channels,int baseline_only) {
   size_t at=2;
   if(size<4 || data[0]!=0xff || data[1]!=0xd8) return 0;
   while(at<size) {
@@ -61,7 +62,7 @@ static int jpeg_frame(const unsigned char *data,size_t size,uint32_t width,uint3
     length=((unsigned)data[at]<<8)|data[at+1];
     if(length<2 || length>size-at) return 0;
     if(marker==0xc0 || marker==0xc1 || marker==0xc2) {
-      return length==8+3*channels && data[at+2]==8 && data[at+7]==channels &&
+      return (!baseline_only || marker==0xc0) && length==8+3*channels && data[at+2]==8 && data[at+7]==channels &&
         (((unsigned)data[at+3]<<8)|data[at+4])==height && (((unsigned)data[at+5]<<8)|data[at+6])==width;
     }
     at+=length;
@@ -86,6 +87,7 @@ static int image_name_is(exr_pdf_file *file,uint32_t id,const char *name) {
    in the soft mask, so repeated sample tuples can reuse the converted bytes. */
 typedef struct { uint64_t key; unsigned char valid,rgba[4],inks[4]; } pixel_memo;
 #define PIXEL_MEMO_SLOTS 1024u
+static int take_prepared(exr_pdf_file *file,uint32_t image,const unsigned char *bytes,size_t size,exr_bitmap *out);
 static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t color,
                                  unsigned intent,exr_vector_texture **out,exr_raster_work *work,const exr_control *control,exr_error *e,
                                  image_chain *chain,unsigned *kind,exr_bitmap *inks) {
@@ -215,8 +217,11 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     if(stencil || indexed || bits!=8 || (channels!=1 && channels!=3 && channels!=4) || id!=EXR_PDF_NONE) {
       exr_fail(&r.error,EXR_FORMAT,"PDF JPEG stencil/indexed/ColorTransform override is unsupported"); goto done;
     }
-    if(!jpeg_frame(bytes,size,width,height,channels)) goto invalid;
-    status=channels==4 ? exr_jpeg_cmyk_decode(bytes,size,control,&bitmap,&r.error) : exr_jpeg_rgba_decode(bytes,size,control,&bitmap,&r.error);
+    if(!jpeg_frame(bytes,size,width,height,channels,0)) goto invalid;
+    if(channels==4) status=exr_jpeg_cmyk_decode(bytes,size,control,&bitmap,&r.error);
+    /* Pixels decoded ahead from these exact bytes; everything after the codec runs unchanged. */
+    else if(file==resource_file && take_prepared(file,image,bytes,size,&bitmap)) status=exr_control_cancel(control,&r.error);
+    else status=exr_jpeg_rgba_decode(bytes,size,control,&bitmap,&r.error);
     if(status!=EXR_OK) { if(r.error.code==EXR_OK) r.error.code=status; goto done; }
     if(bitmap.width!=width || bitmap.height!=height) goto invalid;
   } else {
@@ -433,10 +438,36 @@ typedef struct {
   uint32_t image,length;unsigned native;
   exr_vector_texture *texture;exr_bitmap inks;size_t bytes,work,used;
 } image_cache_entry;
+#ifdef _WIN32
+enum { JPEG_BATCH_IMAGES=4,JPEG_BATCH_PIXELS=4*1024*1024,JPEG_BATCH_BYTES=8*1024*1024 };
+typedef struct {
+  const unsigned char *bytes;
+  size_t size;
+  uint32_t image;
+  volatile LONG *cancel;
+  exr_bitmap bitmap;
+} jpeg_task;
+typedef struct {
+  jpeg_task tasks[JPEG_BATCH_IMAGES];
+  size_t count,pixels,bytes;
+  volatile LONG cancel;
+} jpeg_batch;
+/* Hold one batch process-wide until its bitmaps are consumed or freed. */
+static volatile LONG jpeg_batch_active;
+static void jpeg_batch_free(jpeg_batch *batch) {
+  if(!batch) return;
+  for(size_t i=0;i<batch->count;i++) free(batch->tasks[i].bitmap.pixels);
+  free(batch);
+  InterlockedExchange(&jpeg_batch_active,0);
+}
+#endif
 typedef struct {
   image_cache_entry entries[128];size_t byte_limit,entry_limit,clock;
   unsigned profile;
   exr_pdf_image_cache_stats stats;
+#ifdef _WIN32
+  jpeg_batch *prepared;
+#endif
 } image_cache;
 static void cache_evict(image_cache *cache,image_cache_entry *entry) {
   cache->stats.bytes-=entry->bytes;cache->stats.entries--;
@@ -445,6 +476,9 @@ static void cache_evict(image_cache *cache,image_cache_entry *entry) {
 static void cache_free(void *data) {
   image_cache *cache=data;size_t i;if(!cache) return;
   for(i=0;i<128;i++) if(cache->entries[i].texture) cache_evict(cache,cache->entries+i);
+#ifdef _WIN32
+  jpeg_batch_free(cache->prepared);
+#endif
   free(cache);
 }
 static image_cache *cache_get(exr_pdf_file *file) {
@@ -492,6 +526,126 @@ static double image_time_ms(void) {
   struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (double)t.tv_sec*1000+t.tv_nsec/1e6;
 #endif
 }
+#ifdef _WIN32
+typedef struct { char names[2*JPEG_BATCH_IMAGES][128]; size_t count; } jpeg_names;
+static exr_status collect_jpeg_names(void *context,exr_pdf_file *arena,const char *op,const uint32_t *operands,size_t count,exr_error *e) {
+  jpeg_names *names=context; size_t n;
+  /* Leave inline images and marked content to the normal painter. */
+  if(!strcmp(op,"BMC") || !strcmp(op,"BDC")) return EXR_UNSUPPORTED;
+  if(strcmp(op,"Do") || names->count==2*JPEG_BATCH_IMAGES) return EXR_OK;
+  if(count!=1 || !exr_pdf_value_at(arena,operands[0]) || exr_pdf_value_at(arena,operands[0])->kind!=EXR_PDF_NAME)
+    return exr_fail(e,EXR_FORMAT,"Invalid PDF image name");
+  const unsigned char *name=exr_pdf_bytes(arena,operands[0],&n);
+  if(!name || !n || n>127 || memchr(name,0,n)) return EXR_FORMAT;
+  for(size_t i=0;i<names->count;i++) if(strlen(names->names[i])==n && !memcmp(names->names[i],name,n)) return EXR_OK;
+  memcpy(names->names[names->count],name,n);
+  names->names[names->count++][n]=0;
+  return EXR_OK;
+}
+static void add_jpeg_task(exr_pdf_file *file,uint32_t image,const image_cache *cache,jpeg_batch *batch) {
+  const exr_pdf_value *v=exr_pdf_value_at(file,image);
+  if(!v || v->kind!=EXR_PDF_STREAM || !image_name_is(file,exr_pdf_get(file,image,"Subtype"),"Image")) return;
+  for(size_t i=0;i<batch->count;i++) if(batch->tasks[i].image==image) return;
+  if(cache->stats.entries) for(size_t i=0;i<128;i++) if(cache->entries[i].texture && cache->entries[i].image==image) return;
+  /* A raw DCT payload can be borrowed from the immutable PDF bytes until
+     the workers join. Dictionary processing still happens in decode_image. */
+  if(!image_name_is(file,exr_pdf_get(file,image,"Filter"),"DCTDecode") ||
+     exr_pdf_get(file,image,"DecodeParms")!=EXR_PDF_NONE || exr_pdf_get(file,image,"OC")!=EXR_PDF_NONE) return;
+  image_reader r={.file=file}; uint32_t w,h,bits;
+  uint32_t color=exr_pdf_get(file,image,"ColorSpace");
+  unsigned channels=image_name_is(file,color,"DeviceGray") ? 1 : image_name_is(file,color,"DeviceRGB") ? 3 : 0;
+  if(!channels || !integer(&r,exr_pdf_get(file,image,"Width"),&w) || !integer(&r,exr_pdf_get(file,image,"Height"),&h) ||
+     !integer(&r,exr_pdf_get(file,image,"BitsPerComponent"),&bits) || bits!=8 || !w || !h ||
+     w>8192 || h>8192 || w>(JPEG_BATCH_PIXELS-batch->pixels)/h) return;
+  const unsigned char *bytes; size_t size; exr_error ignored;
+  if(exr_pdf_stream_encoded(file,image,&bytes,&size,&ignored)!=EXR_OK ||
+     size>JPEG_BATCH_BYTES-batch->bytes || !jpeg_frame(bytes,size,w,h,channels,1)) return;
+  batch->tasks[batch->count++]=(jpeg_task){.bytes=bytes,.size=size,.image=image,.cancel=&batch->cancel};
+  batch->pixels+=(size_t)w*h; batch->bytes+=size;
+}
+static int jpeg_cancelled(void *context) { return InterlockedCompareExchange((volatile LONG *)context,0,0)!=0; }
+static unsigned __stdcall decode_jpeg_task(void *context) {
+  jpeg_task *task=context; exr_error error;
+  exr_control control={.cancelled=jpeg_cancelled,.context=(void *)task->cancel};
+  exr_jpeg_rgba_decode(task->bytes,task->size,&control,&task->bitmap,&error);
+  return 0;
+}
+static exr_status decode_jpeg_batch(jpeg_batch *batch,const exr_control *control,exr_error *error) {
+  HANDLE threads[JPEG_BATCH_IMAGES]; DWORD started=0; exr_status status=exr_control_cancel(control,error);
+  if(status!=EXR_OK) return status;
+  for(;started<batch->count;started++) {
+    HANDLE thread=(HANDLE)_beginthreadex(NULL,0,decode_jpeg_task,&batch->tasks[started],0,NULL);
+    if(!thread) break;
+    threads[started]=thread;
+  }
+  if(started==batch->count) {
+    DWORD timeout=control && control->cancelled ? 4 : INFINITE;
+    DWORD wait;
+    do {
+      wait=WaitForMultipleObjects(started,threads,TRUE,timeout);
+      status=exr_control_cancel(control,error);
+    } while(wait==WAIT_TIMEOUT && status==EXR_OK);
+    if(wait!=WAIT_OBJECT_0) InterlockedExchange(&batch->cancel,1);
+  } else InterlockedExchange(&batch->cancel,1);
+  for(DWORD i=0;i<started;i++) { WaitForSingleObject(threads[i],INFINITE); CloseHandle(threads[i]); }
+  if(jpeg_cancelled((void *)&batch->cancel)) for(size_t i=0;i<batch->count;i++) {
+    free(batch->tasks[i].bitmap.pixels); batch->tasks[i].bitmap=(exr_bitmap){0};
+  }
+  return status;
+}
+static int take_prepared(exr_pdf_file *file,uint32_t image,const unsigned char *bytes,size_t size,exr_bitmap *out) {
+  image_cache *cache=*exr_pdf_image_cache_slot(file,cache_free);
+  if(!cache || !cache->prepared) return 0;
+  for(size_t i=0;i<cache->prepared->count;i++) {
+    jpeg_task *task=cache->prepared->tasks+i;
+    if(task->image==image && task->bytes==bytes && task->size==size && task->bitmap.pixels) {
+      *out=task->bitmap; task->bitmap=(exr_bitmap){0}; cache->stats.prepared_used++; return 1;
+    }
+  }
+  return 0;
+}
+void exr_pdf_image_prepared_clear(exr_pdf_file *file) {
+  image_cache *cache=*exr_pdf_image_cache_slot(file,cache_free);
+  if(cache && cache->prepared) { jpeg_batch_free(cache->prepared); cache->prepared=NULL; }
+}
+exr_status exr_pdf_image_prepare(exr_pdf_file *file,uint32_t resources,const void *content,size_t size,
+                                 const exr_control *control,exr_error *error) {
+  jpeg_names names={0}; exr_error ignored={0};
+  const char *enabled=getenv("EXR_PDF_JPEG_BATCH");
+  if(!size || size>16*1024 || resources==EXR_PDF_NONE || exr_pdf_encrypted(file) || (enabled && !strcmp(enabled,"0")) ||
+     exr_pdf_diag_skip(EXR_DIAG_IMAGE) || exr_pdf_diag_skip(EXR_DIAG_IMAGE_DECODE)) return EXR_OK;
+  if(exr_pdf_syntax_ops(content,size,collect_jpeg_names,&names,64,NULL,&ignored)!=EXR_OK || names.count<2 ||
+     InterlockedCompareExchange(&jpeg_batch_active,1,0)) return EXR_OK;
+  image_cache *cache=cache_get(file);
+  jpeg_batch *batch=cache ? calloc(1,sizeof(*batch)) : NULL;
+  if(!batch) { InterlockedExchange(&jpeg_batch_active,0); return EXR_OK; }
+  exr_pdf_probe_work snapshot=exr_pdf_probe_snapshot(file);
+  image_reader r={.file=file};
+  exr_pdf_control(file,NULL);
+  uint32_t xobjects=get(&r,resources,"XObject");
+  for(size_t i=0;r.error.code==EXR_OK && i<names.count && batch->count<JPEG_BATCH_IMAGES;i++)
+    add_jpeg_task(file,get(&r,xobjects,names.names[i]),cache,batch);
+  exr_pdf_control(file,control);
+  if(!exr_pdf_probe_finish(file,snapshot)) { jpeg_batch_free(batch); return EXR_FORMAT; }
+  if(batch->count<2) { jpeg_batch_free(batch); return EXR_OK; }
+  double started=cache->profile ? image_time_ms() : 0;
+  exr_status status=decode_jpeg_batch(batch,control,error);
+  if(cache->profile) cache->stats.prepared_ms+=image_time_ms()-started;
+  for(size_t i=0;i<batch->count;i++) if(batch->tasks[i].bitmap.pixels) cache->stats.prepared++;
+  if(status==EXR_OK) cache->prepared=batch;
+  else jpeg_batch_free(batch);
+  return status;
+}
+#else
+static int take_prepared(exr_pdf_file *file,uint32_t image,const unsigned char *bytes,size_t size,exr_bitmap *out) {
+  (void)file; (void)image; (void)bytes; (void)size; (void)out; return 0;
+}
+void exr_pdf_image_prepared_clear(exr_pdf_file *file) { (void)file; }
+exr_status exr_pdf_image_prepare(exr_pdf_file *file,uint32_t resources,const void *content,size_t size,
+                                 const exr_control *control,exr_error *error) {
+  (void)file; (void)resources; (void)content; (void)size; (void)control; (void)error; return EXR_OK;
+}
+#endif
 /* Ablation EXR_ATTRIBUTION_SKIP=image-decode: an opaque placeholder with the
    image's size, /Interpolate and /SMask structure, built without reading the
    payload, so the paint path runs unchanged and decode cost is t(full)-t(this). */

@@ -2,6 +2,9 @@
 #include "exreader.h"
 #include "../src/pdf_raster_internal.h"
 #include "cmyk_reference.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 static exr_error error; static unsigned checks;
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"line %d: %s (%d: %s)\n",__LINE__,#x,error.code,error.message); exit(1); } } while(0)
 #define OK(x) CHECK((x)==EXR_OK)
@@ -475,10 +478,54 @@ static void cache_cases(const char *dir) {
   }
   exr_pdf_close(file);free(data);
 }
+#ifdef _WIN32
+typedef struct { DWORD thread; unsigned calls; } jpeg_cancel_check;
+static int cancel_jpeg_batch(void *context) {
+  jpeg_cancel_check *check=context;
+  CHECK(GetCurrentThreadId()==check->thread);
+  return ++check->calls==2;
+}
+static void jpeg_batch_cases(const char *dir) {
+  static const char content[]="q 4 0 0 4 0 0 cm /Baseline Do Q q 4 0 0 4 4 0 cm /Inverted Do Q "
+    "q 4 0 0 4 0 4 cm /Progressive Do Q q 4 0 0 4 4 4 cm /Wrapped Do Q";
+  static const char single[]="/Baseline Do /Baseline Do";
+  static const char marked[]="/Artifact BMC /Baseline Do /Gray Do EMC";
+  size_t size; unsigned char *data=load(dir,"pdf-jpeg.pdf",&size);
+  exr_pdf_file *serial=NULL,*parallel=NULL;
+  OK(exr_pdf_open(data,size,&serial,&error));
+  exr_bitmap expected=render(serial,content);
+  exr_pdf_close(serial);
+  OK(exr_pdf_open(data,size,&parallel,&error));
+  uint32_t res=resources(parallel); exr_pdf_image_cache_stats stats;
+  OK(exr_pdf_image_prepare(parallel,res,single,sizeof(single)-1,NULL,&error));
+  OK(exr_pdf_image_prepare(parallel,res,marked,sizeof(marked)-1,NULL,&error));
+  exr_pdf_image_cache_report(parallel,&stats); CHECK(!stats.prepared && !stats.prepared_used);
+  jpeg_cancel_check check={GetCurrentThreadId(),0};
+  exr_control control={.cancelled=cancel_jpeg_batch,.context=&check};
+  CHECK(exr_pdf_image_prepare(parallel,res,content,sizeof(content)-1,&control,&error)==EXR_CANCELLED);
+  CHECK(check.calls==2);
+  exr_pdf_control(parallel,NULL);
+  exr_pdf_image_cache_report(parallel,&stats);
+  size_t before=stats.prepared;
+  OK(exr_pdf_image_prepare(parallel,res,content,sizeof(content)-1,NULL,&error));
+  exr_pdf_image_cache_report(parallel,&stats); CHECK(stats.prepared==before+2 && !stats.prepared_used);
+  exr_bitmap actual=render(parallel,content);
+  CHECK(actual.stride==expected.stride && actual.height==expected.height &&
+    !memcmp(actual.pixels,expected.pixels,(size_t)actual.stride*actual.height));
+  exr_pdf_image_prepared_clear(parallel);
+  exr_pdf_operation_end(parallel);
+  OK(exr_pdf_image_prepare(parallel,res,content,sizeof(content)-1,NULL,&error));
+  exr_pdf_image_cache_report(parallel,&stats); CHECK(stats.prepared==before+2 && stats.prepared_used==2);
+  free(expected.pixels); free(actual.pixels); exr_pdf_close(parallel); free(data);
+}
+#endif
 int main(int argc,char **argv) {
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
   CHECK(argc==2); cache_cases(argv[1]); jpeg_cases(argv[1]); cmyk_jpeg_cases(argv[1]); data=load(argv[1],"pdf-images.pdf",&size); OK(exr_pdf_open(data,size,&file,&error)); decoded(file); rasterized(file); affine();
+#ifdef _WIN32
+  jpeg_batch_cases(argv[1]);
+#endif
   { exr_vector_texture *texture=NULL; OK(exr_pdf_image_load(file,image(file,"HighMask"),resources(file),0,&texture,NULL,NULL,&error));
     CHECK(texture && texture->bitmap.width==1 && texture->mask && texture->mask->bitmap.width==4); exr_pdf_image_release(texture); exr_pdf_image_release(NULL);
   }

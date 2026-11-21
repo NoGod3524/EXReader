@@ -42,16 +42,28 @@ static exr_status program(void *context,const exr_pdf_font_info *info,exr_font_i
   if(selected==SIZE_MAX) return exr_fail(e,EXR_FORMAT,"No usable PDF fallback font face");
   return exr_font_source(d->font,selected,out,e);
 }
+static exr_status draw_content(pdf_document *d,size_t page,const exr_control *control,exr_buffer *content,exr_error *e) {
+  exr_pdf_control(d->file,control);
+  exr_status status=exr_control_cancel(control,e);
+  return status==EXR_OK ? exr_pdf_content(d->file,d->pages[page].contents,content,e) : status;
+}
 static exr_status draw_ex(void *context,size_t page,const double matrix[6],const exr_draw_sink_ex *sink,const exr_control *control,exr_error *e) {
   pdf_document *d=context; exr_buffer content={0}; exr_status status=reader(d,e);
   if(status!=EXR_OK) return status;
   if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"PDF page is out of range");
-  exr_pdf_control(d->file,control);
-  status=exr_control_cancel(control,e);
-  if(status==EXR_OK) status=exr_pdf_content(d->file,d->pages[page].contents,&content,e);
+  status=draw_content(d,page,control,&content,e);
   int trace=getenv("EXR_ATTRIBUTION_TRACE")!=NULL;
-  exr_pdf_image_cache_stats before,after;
+  exr_pdf_image_cache_stats before={0},after;
   if(trace) exr_pdf_image_cache_report(d->file,&before);
+  if(status==EXR_OK && sink->base.image) {
+    status=exr_pdf_image_prepare(d->file,d->pages[page].resources,content.data,content.size,control,e);
+    if(status==EXR_FORMAT) {
+      free(content.data); content=(exr_buffer){0}; discard_reader(d);
+      status=reader(d,e);
+      if(status==EXR_OK) status=draw_content(d,page,control,&content,e);
+      if(trace) exr_pdf_image_cache_report(d->file,&before);
+    }
+  }
   diag_source_ms=diag_mask_ms=diag_image_ms=0;
   diag_sources=diag_masks=0;
   if(status==EXR_OK) status=exr_pdf_paint_page_ex(d->file,&d->pages[page],content.data,content.size,matrix,sink,program,d,NULL,control,e);
@@ -60,11 +72,14 @@ static exr_status draw_ex(void *context,size_t page,const double matrix[6],const
     fprintf(stderr,"ATTR %zu %zu %.6f %zu %.6f %zu %.6f %.6f %zu %zu\n",
       page+1,content.size,diag_source_ms,diag_sources,diag_mask_ms,diag_masks,diag_image_ms,
       after.decode_ms-before.decode_ms,after.hits-before.hits,after.misses-before.misses);
+    fprintf(stderr,"JPEG_BATCH %zu %zu %zu %.6f\n",page+1,
+      after.prepared-before.prepared,after.prepared_used-before.prepared_used,after.prepared_ms-before.prepared_ms);
   }
   free(content.data);
   /* Failed lazy resolution/decoding can leave a sticky parser error. Rebuild
      the reader on the next request, so another page remains independently usable. */
-  if(status!=EXR_OK) discard_reader(d); else exr_pdf_operation_end(d->file);
+  if(status!=EXR_OK) discard_reader(d);
+  else { exr_pdf_image_prepared_clear(d->file); exr_pdf_operation_end(d->file); }
   return status;
 }
 static exr_status draw(void *context,size_t page,const double matrix[6],const exr_draw_sink *sink,const exr_control *control,exr_error *e) {

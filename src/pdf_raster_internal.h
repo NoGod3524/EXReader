@@ -46,10 +46,19 @@ void exr_pdf_image_release(exr_vector_texture *texture);
 typedef struct {
   size_t hits,misses,bytes,entries,evictions,matte_bypasses,wide_bypasses,state_bypasses;
   double decode_ms; /* Opt-in EXR_PDF_IMAGE_PROFILE=1; includes inflate and masks. */
+  size_t prepared,prepared_used; /* JPEGs decoded ahead by exr_pdf_image_prepare, and those painted. */
+  double prepared_ms;
 } exr_pdf_image_cache_stats;
 /* Internal controls/probes; limits are per document, zero disables reuse. */
 void exr_pdf_image_cache_limits(exr_pdf_file *file,size_t bytes,size_t entries);
 void exr_pdf_image_cache_report(exr_pdf_file *file,exr_pdf_image_cache_stats *out);
+/* Decode independent, uncached JPEG XObjects before painting on Windows.
+   EXR_PDF_JPEG_BATCH=0 keeps rendering serial. EXR_FORMAT tells the caller to
+   retry serially with a fresh reader after speculative resource lookup. */
+exr_status exr_pdf_image_prepare(exr_pdf_file *file,uint32_t resources,const void *content,size_t size,
+  const exr_control *control,exr_error *error);
+/* Frees prepared pixels the paint did not use. They never outlive the content they were prepared for. */
+void exr_pdf_image_prepared_clear(exr_pdf_file *file);
 exr_status exr_pdf_image_load_inks(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t stencil_color,
   unsigned intent,exr_vector_texture **out,exr_bitmap *inks,exr_raster_work *work,const exr_control *control,exr_error *error);
 exr_status exr_pdf_page_viewport(const exr_pdf_page_info *page,double scale,exr_viewport *out,exr_error *error);
