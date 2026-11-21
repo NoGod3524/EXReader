@@ -36,6 +36,20 @@ EXR_API exr_status exr_pdf_annotation_write(const void *data,size_t size,size_t 
    an independent byte-for-byte copy. Failures clear both outputs. */
 EXR_API exr_status exr_pdf_annotation_remove(const void *data,size_t size,size_t page,const char *id,
   const exr_control *control,void **out,size_t *out_size,exr_error *error);
+/* Inserts after the first 'after' pages (0 inserts at the beginning).
+   NULL attachment and zero attachment_size, first and count insert a blank
+   page using the adjacent page's media dimensions. Otherwise 'first' is
+   zero-based and 'count' pages are copied from the attachment. Zero count
+   and zero first select the entire attachment. The deck is held byte-for-byte
+   in the new PDF's initial revision. Attachment page content, resources and
+   per-page annotations are copied without re-encoding their streams.
+   Attachment document-level metadata, forms and named destinations are not
+   merged. References to unselected attachment pages become null.
+   All three outputs are required and are cleared on failure. On success
+   free the independent output PDF with exr_free(). Neither input is modified. */
+EXR_API exr_status exr_pdf_insert_pages(const void *deck,size_t deck_size,size_t after,
+  const void *attachment,size_t attachment_size,size_t first,size_t count,
+  void **out,size_t *out_size,size_t *inserted_pages,exr_error *error);
 /* Patches the eight supported PDF Info metadata URIs and, when present, XMP.
    Missing keys stay unchanged; NULL values delete that whole property and empty
    strings remain values except typed dates, which require a valid date or NULL.

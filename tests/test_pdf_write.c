@@ -272,8 +272,135 @@ static void overlap(const char *directory) {
   CHECK(!memcmp(single,double_covered,4));
   save(directory,"pdf-write-overlap.pdf",out,size); exr_bitmap_free(&bitmap); exr_fixed_free(document); exr_free(out);
 }
+static void text_stream(unsigned id,const char *text,unsigned gen) {
+  char row[180],body[128];
+  int n=snprintf(body,sizeof(body),"BT /F1 14 Tf 20 25 Td (%s) Tj ET",text);
+  CHECK(n>0 && (size_t)n<sizeof(body));
+  snprintf(row,sizeof(row),"<< /Length %d >>\nstream\n%s\nendstream",n,body);
+  object(id,gen,row);
+}
+static void insertion_deck(void) {
+  begin(); pdf[7]='4';
+  object(1,0,"<< /Type /Catalog /Pages 2 0 R /Custom (preserved) >>");
+  object(2,0,"<< /Type /Pages /Kids [3 2 R 5 0 R] /Count 2 /Resources 8 1 R >>");
+  object(3,2,"<< /Type /Pages /Parent 2 0 R /Kids [4 1 R] /Count 1 /MediaBox [0 0 80 60] /CropBox [5 10 65 50] /Rotate -90 >>");
+  object(4,1,"<< /Type /Page /Parent 3 2 R /Contents 6 0 R >>");
+  object(5,0,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 30] /Contents 7 0 R >>");
+  text_stream(6,"DeckA",0);
+  text_stream(7,"DeckB",0);
+  object(8,1,"<< /Font << /F1 9 0 R >> >>");
+  object(9,0,"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  finish(10,"");
+}
+static void insertion_attachment(void) {
+  begin();
+  object(1,0,"<< /Type /Catalog /Pages 2 0 R >>");
+  object(2,0,"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [5 7 95 87] /CropBox [10 15 88 80] /Rotate 90 /Resources 7 1 R >>");
+  object(3,0,"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>");
+  object(4,0,"<< /Type /Page /Parent 2 0 R /Contents 6 0 R /UserUnit 2 /Annots [9 0 R] >>");
+  text_stream(5,"AttachmentA",0);
+  text_stream(6,"AttachmentB",0);
+  object(7,1,"<< /Font << /F1 8 2 R >> >>");
+  object(8,2,"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  object(9,0,"<< /Type /Annot /Subtype /Text /NM (inserted-note) /Rect [20 30 32 42] /Contents (Imported) /P 4 0 R /Dest [3 0 R /Fit] >>");
+  finish(10,"");
+}
+static void check_page_text(exr_fixed_document *doc,size_t page,const char *expected) {
+  exr_fixed_text *text=NULL;
+  const char *bytes;
+  size_t size;
+  OK(exr_fixed_load_text(doc,page,NULL,&text,&error));
+  bytes=exr_fixed_text_string(text,&size);
+  CHECK(size==strlen(expected));
+  if(size) CHECK(bytes && !memcmp(bytes,expected,size));
+  exr_fixed_text_free(text);
+}
+static void insert_image(const void *deck,size_t deck_size) {
+  static const char content[]="q 20 0 0 20 0 0 cm /Image Do Q";
+  char stream[120];
+  exr_fixed_document *doc=NULL;
+  exr_bitmap image={0};
+  void *out=NULL;
+  size_t size,added;
+  begin();
+  object(1,0,"<< /Type /Catalog /Pages 2 0 R >>");
+  object(2,0,"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 20 20] /Resources << /XObject << /Image 4 0 R >> >> >>");
+  object(3,0,"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>");
+  object(4,0,"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 6 2 R >>\nstream\nD33C8C>\nendstream");
+  snprintf(stream,sizeof(stream),"<< /Length %zu >>\nstream\n%s\nendstream",sizeof(content)-1,content);
+  object(5,0,stream);
+  object(6,2,"7");
+  finish(7,"");
+  OK(exr_pdf_insert_pages(deck,deck_size,1,pdf,length,0,0,&out,&size,&added,&error));
+  CHECK(added==1 && contains(out,size,"D33C8C>"));
+  OK(exr_fixed_open_memory(EXR_PDF,out,size,NULL,&doc,&error));
+  OK(exr_fixed_render(doc,1,1,NULL,&image,&error));
+  CHECK(image.width==20 && image.height==20 && image.channels==4);
+  CHECK(!memcmp(image.pixels+10*image.stride+10*4,"\xd3\x3c\x8c\xff",4));
+  exr_bitmap_free(&image); exr_fixed_free(doc); exr_free(out);
+}
+static void insert_pages(void) {
+  void *deck,*inserted=NULL,*merged=NULL,*blank=NULL;
+  size_t deck_size,inserted_size,merged_size,blank_size,added,n,annotations_count;
+  exr_fixed_document *doc=NULL;
+  const exr_fixed_page *pages;
+  exr_page_annotation *annotations=NULL;
+  insertion_deck(); deck=malloc(length); CHECK(deck); memcpy(deck,pdf,length); deck_size=length;
+  insertion_attachment();
+  OK(exr_pdf_insert_pages(deck,deck_size,1,pdf,length,0,0,&inserted,&inserted_size,&added,&error));
+  CHECK(added==2); prefix(inserted,inserted_size,deck,deck_size);
+  CHECK(contains(inserted,inserted_size,"/Version /1.7"));
+  OK(exr_fixed_open_memory(EXR_PDF,inserted,inserted_size,NULL,&doc,&error));
+  pages=exr_fixed_pages(doc,&n); CHECK(pages && n==4);
+  CHECK(pages[0].geometry.rotation==270 && pages[0].geometry.bounds[0]==5 && pages[0].geometry.bounds[2]==65);
+  CHECK(pages[1].geometry.rotation==90 && pages[1].geometry.bounds[0]==10 && pages[1].geometry.bounds[2]==88);
+  CHECK(pages[2].geometry.unit_scale==2 && pages[2].geometry.rotation==90);
+  check_page_text(doc,0,"DeckA"); check_page_text(doc,1,"AttachmentA");
+  check_page_text(doc,2,"AttachmentB"); check_page_text(doc,3,"DeckB");
+  OK(exr_fixed_load_annotations(doc,2,NULL,&annotations,&annotations_count,&error));
+  CHECK(named(annotations,annotations_count,"inserted-note"));
+  exr_page_annotations_free(annotations,annotations_count); exr_fixed_free(doc);
+
+  /* A queued insertion can replay just its own pages on another head deck. */
+  OK(exr_pdf_insert_pages(deck,deck_size,2,inserted,inserted_size,2,1,&merged,&merged_size,&added,&error));
+  CHECK(added==1);
+  CHECK(contains(merged,merged_size,"/Dest [null /Fit]"));
+  OK(exr_fixed_open_memory(EXR_PDF,merged,merged_size,NULL,&doc,&error));
+  pages=exr_fixed_pages(doc,&n); CHECK(pages && n==3);
+  check_page_text(doc,1,"DeckB"); check_page_text(doc,2,"AttachmentB");
+  exr_fixed_free(doc);
+
+  OK(exr_pdf_insert_pages(merged,merged_size,0,NULL,0,0,0,&blank,&blank_size,&added,&error));
+  CHECK(added==1); prefix(blank,blank_size,merged,merged_size);
+  OK(exr_fixed_open_memory(EXR_PDF,blank,blank_size,NULL,&doc,&error));
+  pages=exr_fixed_pages(doc,&n); CHECK(pages && n==4);
+  CHECK(pages[0].geometry.rotation==0 && pages[0].geometry.bounds[0]==0 && pages[0].geometry.bounds[2]==80);
+  check_page_text(doc,0,""); check_page_text(doc,1,"DeckA");
+  exr_fixed_free(doc); exr_free(inserted); exr_free(merged); exr_free(blank);
+
+  compressed();
+  OK(exr_pdf_insert_pages(deck,deck_size,0,pdf,length,0,0,&inserted,&inserted_size,&added,&error));
+  OK(exr_fixed_open_memory(EXR_PDF,inserted,inserted_size,NULL,&doc,&error));
+  CHECK(exr_fixed_pages(doc,&n) && n==3 && added==1);
+  OK(exr_fixed_load_annotations(doc,0,NULL,&annotations,&annotations_count,&error));
+  CHECK(named(annotations,annotations_count,"keep"));
+  exr_page_annotations_free(annotations,annotations_count); exr_fixed_free(doc); exr_free(inserted);
+
+  inserted=(void *)1; inserted_size=added=1;
+  CHECK(exr_pdf_insert_pages(deck,deck_size,3,NULL,0,0,0,&inserted,&inserted_size,&added,&error)==EXR_ARGUMENT);
+  CHECK(!inserted && !inserted_size && !added);
+  inserted=(void *)1; inserted_size=added=1;
+  CHECK(exr_pdf_insert_pages(deck,deck_size,0,pdf,length,1,1,&inserted,&inserted_size,&added,&error)==EXR_ARGUMENT);
+  CHECK(!inserted && !inserted_size && !added);
+  inserted=(void *)1; inserted_size=added=1;
+  CHECK(exr_pdf_insert_pages(deck,deck_size,0,"bad",3,0,0,&inserted,&inserted_size,&added,&error)!=EXR_OK);
+  CHECK(!inserted && !inserted_size && !added);
+  insert_image(deck,deck_size);
+  free(deck);
+}
 int main(int argc,char **argv) {
   const char *directory=argc==2 ? argv[1] : NULL;
   CHECK(argc<=2); roundtrip(directory,0); roundtrip(directory,1); invalid(); edgecases(); boundaries(); overlap(directory);
-  printf("PDF annotation writing passed (%u checks)\n",checks); return 0;
+  insert_pages();
+  printf("PDF annotation and page insertion writing passed (%u checks)\n",checks); return 0;
 }

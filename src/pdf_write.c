@@ -14,6 +14,7 @@ typedef struct {
   exr_pdf_file *file; exr_buffer bytes; exr_status status;
   const exr_control *control; exr_error *error;
   size_t input_size; revision_object *objects; size_t count,capacity;
+  size_t file_limit; exr_buffer scratch;
 } pdf_writer;
 typedef struct { double x,y; } point;
 static double cross(point a,point b,point c) { return (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x); }
@@ -92,8 +93,9 @@ static exr_status validate(const exr_page_annotation *a,const exr_control *contr
   return EXR_OK;
 }
 static void add(pdf_writer *w,const char *s,size_t n) {
+  size_t limit=w->file_limit ? w->file_limit-w->input_size : EXR_MAX_TEXT;
   if(w->status!=EXR_OK) return;
-  if(w->bytes.size>EXR_MAX_TEXT || n>EXR_MAX_TEXT-w->bytes.size) w->status=exr_fail(w->error,EXR_LIMIT,"PDF revision exceeds 64 MiB");
+  if(w->bytes.size>limit || n>limit-w->bytes.size) w->status=exr_fail(w->error,EXR_LIMIT,"PDF revision exceeds its output budget");
   else if(!exr_append(&w->bytes,s,n)) w->status=exr_fail(w->error,EXR_MEMORY,"PDF revision allocation failed");
 }
 static void literal(pdf_writer *w,const char *s) { add(w,s,strlen(s)); }
@@ -105,7 +107,13 @@ static void format(pdf_writer *w,const char *fmt,...) {
   else add(w,text,(size_t)n);
 }
 static void number(pdf_writer *w,double value) {
-  if(w->status==EXR_OK) w->status=exr_pdf_real(&w->bytes,value,w->error);
+  if(w->status!=EXR_OK) return;
+  if(!w->file_limit) w->status=exr_pdf_real(&w->bytes,value,w->error);
+  else {
+    w->scratch.size=0;
+    w->status=exr_pdf_real(&w->scratch,value,w->error);
+    add(w,w->scratch.data,w->scratch.size);
+  }
 }
 static void numbers(pdf_writer *w,const double *values,size_t n) {
   size_t i; for(i=0;i<n && w->status==EXR_OK;i++) { if(i) literal(w," "); number(w,values[i]); }
@@ -123,17 +131,22 @@ static void string(pdf_writer *w,const char *s) {
   literal(w,">");
 }
 static void serialized(pdf_writer *w,uint32_t value,const char *const *skip,size_t n) {
-  if(w->status==EXR_OK) w->status=exr_pdf_serialize(w->file,value,skip,n,&w->bytes,w->control,w->error);
+  if(w->status!=EXR_OK) return;
+  if(!w->file_limit) w->status=exr_pdf_serialize(w->file,value,skip,n,&w->bytes,w->control,w->error);
+  else {
+    w->scratch.size=0;
+    w->status=exr_pdf_serialize(w->file,value,skip,n,&w->scratch,w->control,w->error);
+    add(w,w->scratch.data,w->scratch.size);
+  }
 }
 static void dictionary(pdf_writer *w,uint32_t value,const char *const *skip,size_t n) {
   if(value==EXR_PDF_NONE) literal(w,"<<");
   else { serialized(w,value,skip,n); if(w->status==EXR_OK) w->bytes.size-=2; }
 }
 static void begin_object(pdf_writer *w,uint32_t id,uint32_t generation) {
-  revision_object *items; size_t i;
+  revision_object *items; size_t limit=w->file_limit ? EXR_PDF_MAX_VALUES : 32768;
   if(w->status!=EXR_OK) return;
-  for(i=0;i<w->count;i++) if(w->objects[i].object==id) { w->status=exr_fail(w->error,EXR_FORMAT,"PDF revision objects alias each other"); return; }
-  if(w->count==32768) { w->status=exr_fail(w->error,EXR_LIMIT,"PDF revision object limit exceeded"); return; }
+  if(w->count==limit) { w->status=exr_fail(w->error,EXR_LIMIT,"PDF revision object limit exceeded"); return; }
   if(w->count==w->capacity) {
     size_t capacity=w->capacity ? w->capacity*2 : 8;
     items=realloc(w->objects,capacity*sizeof(*items));
@@ -282,9 +295,17 @@ static void page_object(pdf_writer *w,const exr_pdf_page_info *page,uint32_t obj
   if(!removing && match==SIZE_MAX) format(w,"%" PRIu32 " %" PRIu32 " R",annotation,annotation_generation);
   literal(w,"] >>\nendobj\n");
 }
+static int compare_objects(const void *left,const void *right) {
+  uint32_t a=((const revision_object *)left)->object,b=((const revision_object *)right)->object;
+  return (a>b)-(a<b);
+}
 static void finish(pdf_writer *w,const exr_pdf_revision_info *revision,size_t new_size,uint32_t root,uint32_t info) {
-  size_t i,j,start=w->input_size+w->bytes.size;
-  for(i=1;i<w->count;i++) { revision_object o=w->objects[i]; j=i; while(j && w->objects[j-1].object>o.object) { w->objects[j]=w->objects[j-1]; j--; } w->objects[j]=o; }
+  size_t i,start=w->input_size+w->bytes.size;
+  if(w->status!=EXR_OK) return;
+  if(w->count>1) qsort(w->objects,w->count,sizeof(*w->objects),compare_objects);
+  for(i=1;i<w->count;i++) if(w->objects[i-1].object==w->objects[i].object) {
+    w->status=exr_fail(w->error,EXR_FORMAT,"PDF revision objects alias each other"); return;
+  }
   literal(w,"xref\n");
   for(i=0;i<w->count;i++) format(w,"%" PRIu32 " 1\n%010zu %05" PRIu32 " n \n",w->objects[i].object,w->objects[i].offset,w->objects[i].generation);
   format(w,"trailer\n<< /Size %zu /Prev %zu /Root ",new_size,revision->startxref);
@@ -295,9 +316,9 @@ static void finish(pdf_writer *w,const exr_pdf_revision_info *revision,size_t ne
   format(w," >>\nstartxref\n%zu\n%%%%EOF\n",start);
 }
 static exr_status output(pdf_writer *w,const void *input,void **out,size_t *out_size) {
-  unsigned char *copy; size_t size; exr_status status;
+  unsigned char *copy; size_t size,limit=w->file_limit ? w->file_limit : EXR_MAX_INPUT; exr_status status;
   if(w->status!=EXR_OK) return w->status;
-  if(w->input_size>EXR_MAX_INPUT || w->bytes.size>EXR_MAX_INPUT-w->input_size) return exr_fail(w->error,EXR_LIMIT,"Written PDF exceeds 128 MiB");
+  if(w->input_size>limit || w->bytes.size>limit-w->input_size) return exr_fail(w->error,EXR_LIMIT,"Written PDF exceeds its file size budget");
   size=w->input_size+w->bytes.size;
   status=exr_control_cancel(w->control,w->error); if(status!=EXR_OK) return status;
   copy=malloc(size); if(!copy) return exr_fail(w->error,EXR_MEMORY,"Written PDF allocation failed");
@@ -305,6 +326,216 @@ static exr_status output(pdf_writer *w,const void *input,void **out,size_t *out_
   status=exr_control_poll(w->control,EXR_STAGE_EXPORT,size,size,w->error);
   if(status!=EXR_OK) { free(copy); return status; }
   *out=copy; *out_size=size; return exr_fail(w->error,EXR_OK,"");
+}
+/* Preserve the existing tree structure and inheritable entries. Only the
+   insertion parent needs new Kids, and its ancestors only need new Counts. */
+static void insert_in_tree(pdf_writer *w,uint32_t parent,uint32_t leaf,uint32_t root,
+  uint32_t first,size_t count,int prepend) {
+  static const char *const skip[]={"Count","Kids"};
+  int at_parent=1;
+  while(w->status==EXR_OK) {
+    uint32_t node,object,generation,value;
+    const exr_pdf_value *v;
+    w->status=exr_pdf_object_identity(w->file,parent,&object,&generation,w->error);
+    if(w->status!=EXR_OK) return;
+    w->status=exr_pdf_resolve(w->file,parent,&node,w->error);
+    if(w->status!=EXR_OK) return;
+    w->status=exr_pdf_resolve(w->file,exr_pdf_get(w->file,node,"Count"),&value,w->error);
+    if(w->status!=EXR_OK) return;
+    v=exr_pdf_value_at(w->file,value);
+    if(!v || v->kind!=EXR_PDF_INT || v->u.integer<0 || v->u.integer>10000) {
+      w->status=exr_fail(w->error,EXR_FORMAT,"Invalid insertion ancestor count"); return;
+    }
+    begin_object(w,object,generation);
+    dictionary(w,node,skip,at_parent ? 2 : 1);
+    format(w," /Count %zu",(size_t)v->u.integer+count);
+    if(at_parent && w->status==EXR_OK) {
+      uint32_t at; int found=0;
+      w->status=exr_pdf_resolve(w->file,exr_pdf_get(w->file,node,"Kids"),&value,w->error);
+      if(w->status!=EXR_OK) return;
+      v=exr_pdf_value_at(w->file,value);
+      if(!v || v->kind!=EXR_PDF_ARRAY) {
+        w->status=exr_fail(w->error,EXR_FORMAT,"Invalid insertion parent Kids"); return;
+      }
+      literal(w," /Kids [ ");
+      for(at=v->first;at!=EXR_PDF_NONE && w->status==EXR_OK;) {
+        uint32_t next=exr_pdf_value_at(w->file,at)->next,child;
+        size_t i;
+        w->status=exr_pdf_resolve(w->file,at,&child,w->error);
+        if(w->status!=EXR_OK) return;
+        if(!prepend || child!=leaf) { serialized(w,at,NULL,0); literal(w," "); }
+        if(child==leaf) {
+          for(i=0;i<count && w->status==EXR_OK;i++) format(w,"%" PRIu32 " 0 R ",first+(uint32_t)i);
+          if(prepend) { serialized(w,at,NULL,0); literal(w," "); }
+          found=1;
+        }
+        at=next;
+      }
+      if(!found && w->status==EXR_OK) w->status=exr_fail(w->error,EXR_FORMAT,"Insertion anchor is missing from its parent");
+      literal(w,"]");
+    }
+    literal(w," >>\nendobj\n");
+    if(node==root) return;
+    at_parent=0; parent=exr_pdf_get(w->file,node,"Parent");
+  }
+}
+typedef struct { uint32_t value,object; } import_object;
+typedef struct {
+  exr_pdf_file *file;
+  uint32_t *mapped,next;
+  import_object *objects; size_t count,capacity;
+} page_import;
+static exr_status map_import_value(page_import *import,uint32_t value,uint32_t *object,exr_error *e) {
+  *object=EXR_PDF_NONE;
+  if(value==EXR_PDF_NONE || exr_pdf_value_at(import->file,value)->kind==EXR_PDF_NULL) return EXR_OK;
+  if(!import->mapped[value]) {
+    if(import->next>=EXR_PDF_MAX_VALUES) return exr_fail(e,EXR_LIMIT,"PDF import exceeds object limit");
+    if(!exr_grow((void **)&import->objects,&import->capacity,import->count+1,sizeof(*import->objects)))
+      return exr_fail(e,EXR_MEMORY,"PDF import object allocation failed");
+    import->objects[import->count++]=(import_object){value,import->next};
+    import->mapped[value]=import->next++;
+  }
+  *object=import->mapped[value];
+  return EXR_OK;
+}
+static exr_status map_import_reference(void *context,uint32_t reference,uint32_t *object,exr_error *e) {
+  page_import *import=context; uint32_t value;
+  exr_status status=exr_pdf_resolve(import->file,reference,&value,e);
+  return status==EXR_OK ? map_import_value(import,value,object,e) : status;
+}
+static void imported(pdf_writer *w,page_import *import,uint32_t value,const char *const *skip,size_t skip_count) {
+  if(w->status!=EXR_OK) return;
+  w->scratch.size=0;
+  w->status=exr_pdf_serialize_import(import->file,value,skip,skip_count,&w->scratch,map_import_reference,import,w->error);
+  add(w,w->scratch.data,w->scratch.size);
+}
+static void write_import_objects(pdf_writer *w,page_import *import) {
+  static const char *const skip_length[]={"Length"};
+  size_t i;
+  /* Discover referenced values while serializing. IDs assigned before writing
+     end cycles and share resource dictionaries, images and fonts. */
+  for(i=0;i<import->count && w->status==EXR_OK;i++) {
+    import_object item=import->objects[i];
+    begin_object(w,item.object,0);
+    if(exr_pdf_value_at(import->file,item.value)->kind==EXR_PDF_STREAM) {
+      const unsigned char *data; size_t size;
+      w->status=exr_pdf_stream_encoded(import->file,item.value,&data,&size,w->error);
+      if(w->status!=EXR_OK) return;
+      imported(w,import,item.value,skip_length,1);
+      if(w->status!=EXR_OK) return;
+      w->bytes.size-=2;
+      format(w," /Length %zu >>\nstream\n",size);
+      add(w,(const char *)data,size);
+      literal(w,"\nendstream");
+    } else imported(w,import,item.value,NULL,0);
+    literal(w,"\nendobj\n");
+  }
+}
+static void write_inserted_page(pdf_writer *w,page_import *import,const exr_pdf_page_info *page,
+  uint32_t object,uint32_t parent,uint32_t generation) {
+  static const char *const skip[]={"Parent","MediaBox","CropBox","Resources","Rotate","UserUnit"};
+  uint32_t resources=EXR_PDF_NONE;
+  begin_object(w,object,0);
+  if(import->file) {
+    imported(w,import,page->object,skip,sizeof(skip)/sizeof(skip[0]));
+    if(w->status!=EXR_OK) return;
+    w->bytes.size-=2;
+    w->status=map_import_value(import,page->resources,&resources,w->error);
+  } else literal(w,"<< /Type /Page");
+  format(w," /Parent %" PRIu32 " %" PRIu32 " R /MediaBox [",parent,generation);
+  numbers(w,page->media,4);
+  literal(w,"] /CropBox [");
+  numbers(w,import->file ? page->crop : page->media,4);
+  format(w,"] /Rotate %u /Resources ",import->file ? page->rotation : 0);
+  if(resources!=EXR_PDF_NONE) format(w,"%" PRIu32 " 0 R",resources);
+  else literal(w,"<< >>");
+  if(import->file && page->user_unit!=1) { literal(w," /UserUnit "); number(w,page->user_unit); }
+  literal(w," >>\nendobj\n");
+}
+static exr_status pdf_version(exr_pdf_file *file,const unsigned char *bytes,unsigned *version,exr_error *e) {
+  uint32_t id; size_t size; const unsigned char *name;
+  exr_status status=exr_pdf_resolve(file,exr_pdf_get(file,exr_pdf_root(file),"Version"),&id,e);
+  unsigned header=(bytes[5]-'0')*10u+(bytes[7]-'0');
+  *version=header;
+  if(status!=EXR_OK) return status;
+  name=exr_pdf_bytes(file,id,&size);
+  if(name && size==3 && exr_pdf_value_at(file,id)->kind==EXR_PDF_NAME && name[1]=='.' &&
+     ((name[0]=='1' && name[2]>='0' && name[2]<='7') || (name[0]=='2' && name[2]=='0'))) {
+    unsigned catalog=(name[0]-'0')*10u+(name[2]-'0');
+    if(catalog>header) *version=catalog;
+  }
+  return EXR_OK;
+}
+static void allow_attachment_version(pdf_writer *w,page_import *import,const void *deck,const void *attachment) {
+  static const char *const skip[]={"Version"};
+  unsigned base,source; uint32_t root=exr_pdf_root(w->file),object,generation;
+  if(w->status!=EXR_OK) return;
+  w->status=pdf_version(w->file,deck,&base,w->error);
+  if(w->status==EXR_OK) w->status=pdf_version(import->file,attachment,&source,w->error);
+  if(w->status!=EXR_OK || base>=source) return;
+  w->status=exr_pdf_object_identity(w->file,root,&object,&generation,w->error);
+  begin_object(w,object,generation);
+  dictionary(w,root,skip,1);
+  format(w," /Version /%u.%u >>\nendobj\n",source/10,source%10);
+}
+exr_status exr_pdf_insert_pages(const void *deck,size_t deck_size,size_t after,
+  const void *attachment,size_t attachment_size,size_t first,size_t count,
+  void **out,size_t *out_size,size_t *inserted_pages,exr_error *e) {
+  pdf_writer w={0}; page_import import={0}; exr_pdf_revision_info revision;
+  exr_pdf_page_info *pages=NULL,*attachments=NULL;
+  size_t page_count=0,attachment_count=0,i;
+  uint32_t parent,parent_object,generation,root,new_page;
+  const exr_pdf_page_info *anchor;
+  exr_status status;
+  if(out) *out=NULL;
+  if(out_size) *out_size=0;
+  if(inserted_pages) *inserted_pages=0;
+  if(!deck || !deck_size || !out || !out_size || !inserted_pages || out_size==inserted_pages ||
+     ((!attachment)!=(!attachment_size)) || (first && !count) || (!attachment && count))
+    return exr_fail(e,EXR_ARGUMENT,"Invalid PDF page insertion input/output");
+  w.input_size=deck_size; w.file_limit=(size_t)200*1024*1024; w.error=e;
+  if(deck_size>=w.file_limit || attachment_size>w.file_limit)
+    return exr_fail(e,EXR_LIMIT,"PDF insertion exceeds the 200 MiB file size limit");
+  status=exr_pdf_open(deck,deck_size,&w.file,e); if(status!=EXR_OK) goto done;
+  status=permission(w.file,e); if(status!=EXR_OK) goto done;
+  status=exr_pdf_pages(w.file,&pages,&page_count,e); if(status!=EXR_OK) goto done;
+  if(!page_count || after>page_count) { status=exr_fail(e,EXR_ARGUMENT,"PDF insertion position is out of range"); goto done; }
+  if(attachment) {
+    status=exr_pdf_open(attachment,attachment_size,&import.file,e); if(status!=EXR_OK) goto done;
+    status=exr_pdf_pages(import.file,&attachments,&attachment_count,e); if(status!=EXR_OK) goto done;
+    if(!count) count=attachment_count;
+    if(first>=attachment_count || count>attachment_count-first) {
+      status=exr_fail(e,EXR_ARGUMENT,"PDF attachment selection is empty or out of range"); goto done;
+    }
+  } else count=1;
+  if(count>10000-page_count) { status=exr_fail(e,EXR_LIMIT,"PDF insertion exceeds 10000 pages"); goto done; }
+  exr_pdf_revision(w.file,&revision);
+  if(count>EXR_PDF_MAX_VALUES-revision.size) { status=exr_fail(e,EXR_LIMIT,"PDF insertion exceeds object limit"); goto done; }
+  new_page=(uint32_t)revision.size; import.next=new_page+(uint32_t)count;
+  if(attachment) {
+    import.mapped=calloc(EXR_PDF_MAX_VALUES,sizeof(*import.mapped));
+    if(!import.mapped) { status=exr_fail(e,EXR_MEMORY,"PDF import map allocation failed"); goto done; }
+    for(i=0;i<attachment_count;i++)
+      import.mapped[attachments[i].object]=i>=first && i-first<count ? new_page+(uint32_t)(i-first) : EXR_PDF_NONE;
+  }
+  anchor=&pages[after ? after-1 : 0];
+  parent=exr_pdf_get(w.file,anchor->object,"Parent");
+  status=exr_pdf_object_identity(w.file,parent,&parent_object,&generation,e); if(status!=EXR_OK) goto done;
+  status=exr_pdf_resolve(w.file,exr_pdf_get(w.file,exr_pdf_root(w.file),"Pages"),&root,e); if(status!=EXR_OK) goto done;
+  literal(&w,"\n");
+  insert_in_tree(&w,parent,anchor->object,root,new_page,count,!after);
+  if(attachment) allow_attachment_version(&w,&import,deck,attachment);
+  for(i=0;i<count && w.status==EXR_OK;i++)
+    write_inserted_page(&w,&import,attachment ? &attachments[first+i] : anchor,new_page+(uint32_t)i,parent_object,generation);
+  write_import_objects(&w,&import);
+  finish(&w,&revision,import.next,EXR_PDF_NONE,EXR_PDF_NONE);
+  status=output(&w,deck,out,out_size);
+  if(status==EXR_OK) *inserted_pages=count;
+done:
+  free(pages); free(attachments); free(import.mapped); free(import.objects);
+  free(w.objects); free(w.scratch.data); free(w.bytes.data);
+  exr_pdf_close(import.file); exr_pdf_close(w.file);
+  return status;
 }
 static exr_status edit(const void *data,size_t size,size_t page_index,const char *id,const exr_page_annotation *a,
   uint32_t color,double opacity,const exr_control *control,void **out,size_t *out_size,exr_error *e) {

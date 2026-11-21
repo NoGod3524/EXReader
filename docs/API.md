@@ -6371,6 +6371,20 @@ Legacy PPT M2：`.ppt` 扩展名或 OLE2 签名进入内置 CFB/PowerPoint 记�
 
 **所有权** 输入借用，out 用 exr_free；增量删除保留历史内容，不能用作安全擦除。
 
+### `exr_pdf_insert_pages`
+
+**签名** `exr_status exr_pdf_insert_pages(const void *deck,size_t deck_size,size_t after, const void *attachment,size_t attachment_size,size_t first,size_t count, void **out,size_t *out_size,size_t *inserted_pages,exr_error *error);`
+
+**ABI** 实验。声明：[pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `deck` 和 `deck_size` 为原 PDF 及其长度。`after` 为插入点之前的页数。空附件与零长度、零 `first`、零 `count` 插入一张空白页。附件非空时，`first` 为零基首个选中页，`count` 为连续页数，两者都为零时选中全部附件页。`out`、`out_size`、`inserted_pages` 分别接收完整 PDF、字节数和新增页数，均必传。`error` 可为 NULL。
+
+**返回与失败** EXR_OK 追加一个增量版本，保留原输入字节、已有关联资源及页树结构。附件页带上页面内容、资源、批注和有效页面几何。附件文档级元数据、表单和命名目的地不会合并。指向未选中附件页的引用变为 null。加密输入、限制编辑的原 PDF、无效范围、损坏的页树及超过大小上限的结果均失败，并清空三个输出。
+
+**线程** 独立输入和输出可在不同线程处理。调用期间保持输入字节稳定。
+
+**所有权** 调用期间借用输入。成功输出由调用方用 `exr_free()` 释放。
+
 ### `exr_pdf_metadata_write`
 
 **签名** `exr_status exr_pdf_metadata_write(const void *data,size_t size,const exr_metadata_entry *changes,size_t count, const exr_control *control,void **out,size_t *out_size,exr_error *error);`

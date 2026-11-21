@@ -590,6 +590,7 @@ exr_status exr_pdf_real(exr_buffer *out,double value,exr_error *e) {
 typedef struct {
   const exr_pdf_file *file; exr_buffer *out; const exr_control *control; exr_error *error;
   const char *const *skip_keys; size_t skip_count,nodes;
+  exr_pdf_reference_map map; void *context;
 } pdf_serializer;
 static exr_status serialized(pdf_serializer *s,const void *data,size_t size) {
   exr_status status=exr_control_cancel(s->control,s->error); if(status!=EXR_OK) return status;
@@ -642,45 +643,58 @@ static exr_status serialize_value(pdf_serializer *s,uint32_t id,unsigned depth) 
       }
       return exr_pdf_real(s->out,v->u.number,s->error);
     case EXR_PDF_REF:
-      length=snprintf(number,sizeof(number),"%" PRIu32 " %" PRIu32 " R",v->u.ref.object,v->u.ref.generation); break;
+      if(s->map) {
+        uint32_t mapped;
+        status=s->map(s->context,id,&mapped,s->error);
+        if(status!=EXR_OK) return status;
+        if(mapped==EXR_PDF_NONE) return serialized(s,"null",4);
+        length=snprintf(number,sizeof(number),"%" PRIu32 " 0 R",mapped);
+      } else length=snprintf(number,sizeof(number),"%" PRIu32 " %" PRIu32 " R",v->u.ref.object,v->u.ref.generation);
+      break;
     case EXR_PDF_NAME: return serialize_bytes(s,id,1);
     case EXR_PDF_STRING: return serialize_bytes(s,id,0);
     case EXR_PDF_ARRAY:
-      status=serialized(s,"[",1); if(status!=EXR_OK) return status;
-      for(at=v->first;at!=EXR_PDF_NONE;) {
+      at=v->first; status=serialized(s,"[",1); if(status!=EXR_OK) return status;
+      while(at!=EXR_PDF_NONE) {
         const exr_pdf_value *child=exr_pdf_value_at(s->file,at);
+        uint32_t next;
         if(!child) return exr_fail(s->error,EXR_FORMAT,"Invalid PDF array member");
+        next=child->next;
         status=serialize_value(s,at,depth+1); if(status!=EXR_OK) return status;
-        at=child->next; if(at!=EXR_PDF_NONE && (status=serialized(s," ",1))!=EXR_OK) return status;
+        at=next; if(at!=EXR_PDF_NONE && (status=serialized(s," ",1))!=EXR_OK) return status;
       }
       return serialized(s,"]",1);
+    case EXR_PDF_STREAM:
+      if(depth || !s->map) return exr_fail(s->error,EXR_FORMAT,"PDF streams cannot be serialized as ordinary values");
+      /* fall through: the importer writes the encoded stream payload. */
     case EXR_PDF_DICT:
-      status=serialized(s,"<<",2); if(status!=EXR_OK) return status;
-      for(at=v->first;at!=EXR_PDF_NONE;) {
+      at=v->first; status=serialized(s,"<<",2); if(status!=EXR_OK) return status;
+      while(at!=EXR_PDF_NONE) {
         const exr_pdf_value *key=exr_pdf_value_at(s->file,at),*child;
+        uint32_t value,next;
         if(!(s->nodes&1023) && (status=exr_control_cancel(s->control,s->error))!=EXR_OK) return status;
         if(!key || key->kind!=EXR_PDF_NAME || !(child=exr_pdf_value_at(s->file,key->next)))
           return exr_fail(s->error,EXR_FORMAT,"Invalid PDF dictionary member");
+        value=key->next; next=child->next;
         if(!depth && serialize_skip(s,at)) {
           if(++s->nodes>EXR_PDF_MAX_VALUES) return exr_fail(s->error,EXR_LIMIT,"PDF serialization traversal exceeds limits");
         } else {
           status=serialized(s," ",1); if(status!=EXR_OK) return status;
           status=serialize_value(s,at,depth+1); if(status!=EXR_OK) return status;
           status=serialized(s," ",1); if(status!=EXR_OK) return status;
-          status=serialize_value(s,key->next,depth+1); if(status!=EXR_OK) return status;
+          status=serialize_value(s,value,depth+1); if(status!=EXR_OK) return status;
         }
-        at=child->next;
+        at=next;
       }
       return serialized(s," >>",3);
-    case EXR_PDF_STREAM: return exr_fail(s->error,EXR_FORMAT,"PDF streams cannot be serialized as ordinary values");
     default: return exr_fail(s->error,EXR_FORMAT,"Unknown PDF serialized value kind");
   }
   if(length<0 || (size_t)length>=sizeof(number)) return exr_fail(s->error,EXR_FORMAT,"PDF integer formatting failed");
   return serialized(s,number,(size_t)length);
 }
-exr_status exr_pdf_serialize(const exr_pdf_file *f,uint32_t value,const char *const *skip_keys,size_t skip_count,
-  exr_buffer *out,const exr_control *control,exr_error *e) {
-  pdf_serializer s={f,out,control,e,skip_keys,skip_count,0}; exr_status status; size_t original,i;
+static exr_status serialize(const exr_pdf_file *f,uint32_t value,const char *const *skip_keys,size_t skip_count,
+  exr_buffer *out,const exr_control *control,exr_pdf_reference_map map,void *context,exr_error *e) {
+  pdf_serializer s={f,out,control,e,skip_keys,skip_count,0,map,context}; exr_status status; size_t original,i;
   if(!f || !out || (skip_count && !skip_keys)) return exr_fail(e,EXR_ARGUMENT,"Missing PDF serialization input/output");
   if(skip_count>64) return exr_fail(e,EXR_LIMIT,"PDF serialization filter exceeds 64 keys");
   if(out->size>EXR_MAX_TEXT) return exr_fail(e,EXR_LIMIT,"PDF output exceeds 64 MiB");
@@ -690,6 +704,25 @@ exr_status exr_pdf_serialize(const exr_pdf_file *f,uint32_t value,const char *co
   if(status==EXR_OK) status=exr_control_cancel(control,e);
   if(status!=EXR_OK) { out->size=original; if(out->data) out->data[original]=0; return status; }
   return exr_fail(e,EXR_OK,"");
+}
+exr_status exr_pdf_serialize(const exr_pdf_file *f,uint32_t value,const char *const *skip_keys,size_t skip_count,
+  exr_buffer *out,const exr_control *control,exr_error *e) {
+  return serialize(f,value,skip_keys,skip_count,out,control,NULL,NULL,e);
+}
+exr_status exr_pdf_serialize_import(const exr_pdf_file *f,uint32_t value,const char *const *skip_keys,size_t skip_count,
+  exr_buffer *out,exr_pdf_reference_map map,void *context,exr_error *e) {
+  return serialize(f,value,skip_keys,skip_count,out,NULL,map,context,e);
+}
+exr_status exr_pdf_stream_encoded(const exr_pdf_file *f,uint32_t stream,
+  const unsigned char **data,size_t *size,exr_error *e) {
+  const exr_pdf_value *v=exr_pdf_value_at(f,stream);
+  const pdf_stream *source;
+  if(!v || v->kind!=EXR_PDF_STREAM || v->u.ref.object>=f->stream_count || !data || !size)
+    return exr_fail(e,EXR_ARGUMENT,"Invalid PDF encoded stream input/output");
+  source=&f->streams[v->u.ref.object];
+  if(f->crypt.revision || source->inline_image) return exr_fail(e,EXR_FORMAT,"PDF encoded stream is not independent");
+  *data=f->data+source->offset; *size=source->size;
+  return EXR_OK;
 }
 static exr_status result(exr_pdf_file *f,exr_error *e) { if(e) *e=f->error; return f->error.code; }
 exr_status exr_pdf_resolve(exr_pdf_file *f,uint32_t id,uint32_t *out,exr_error *e) {

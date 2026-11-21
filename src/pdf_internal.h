@@ -70,6 +70,15 @@ exr_status exr_pdf_object_identity(const exr_pdf_file *file,uint32_t value,
 exr_status exr_pdf_serialize(const exr_pdf_file *file,uint32_t value,
   const char *const *skip_keys,size_t skip_count,exr_buffer *out,
   const exr_control *control,exr_error *error);
+/* Imports a value or the dictionary of an outermost stream. The mapper can
+   resolve values and enqueue referenced objects. NONE is serialized as null.
+   The caller writes stream length and payload separately. */
+typedef exr_status (*exr_pdf_reference_map)(void *context,uint32_t reference,uint32_t *object,exr_error *error);
+exr_status exr_pdf_serialize_import(const exr_pdf_file *file,uint32_t value,
+  const char *const *skip_keys,size_t skip_count,exr_buffer *out,
+  exr_pdf_reference_map map,void *context,exr_error *error);
+exr_status exr_pdf_stream_encoded(const exr_pdf_file *file,uint32_t stream,
+  const unsigned char **data,size_t *size,exr_error *error);
 /* Locale independent, finite PDF real syntax without exponent notation. */
 exr_status exr_pdf_real(exr_buffer *out,double value,exr_error *error);
 const exr_pdf_value *exr_pdf_value_at(const exr_pdf_file *file,uint32_t value);
