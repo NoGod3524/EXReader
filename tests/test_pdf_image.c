@@ -327,6 +327,14 @@ static void jpeg_cases(const char *dir) {
   const char *bad[]={"dimensions","channels","not-jpeg","truncated","color-transform","middle"};
   unsigned char *data; size_t size,i; exr_pdf_file *file=NULL; exr_bitmap b;
   data=load(dir,"pdf-jpeg.pdf",&size); OK(exr_pdf_open(data,size,&file,&error));
+  {
+    uint32_t id=image(file,"Baseline"); exr_raster_work work={0}; int interpolate=0;
+    work.limit=16*16*3-1;
+    CHECK(exr_pdf_image_decode(file,id,resources(file),0,&b,&interpolate,&work,NULL,&error)==EXR_LIMIT && !b.pixels);
+    work.used=0; work.limit++;
+    OK(exr_pdf_image_decode(file,id,resources(file),0,&b,&interpolate,&work,NULL,&error));
+    CHECK(work.used==work.limit); free(b.pixels);
+  }
   for(i=0;i<3;i++) {
     const char *names[]={"Baseline","Progressive","Wrapped"}; b=decode(file,names[i]); CHECK(b.width==16 && b.height==16);
     CHECK(b.pixels[0]>250 && b.pixels[1]<5 && b.pixels[2]<5 && b.pixels[3]==255);

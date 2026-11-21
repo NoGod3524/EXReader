@@ -242,11 +242,21 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   if(matte && (!mask_texture || mask_texture->bitmap.width!=width || mask_texture->bitmap.height!=height || mask_texture->mask)) goto invalid;
   {
     exr_pdf_color_space dev_space=exr_pdf_colorspace_device(space);
-    int fast_device_8bit=(codec!=EXR_PDF_STREAM_JPEG && bits==8 && !stencil && (!inks || !inks->pixels) && !color_key &&
-                          (dev_space==EXR_PDF_DEVICE_GRAY || dev_space==EXR_PDF_DEVICE_RGB));
+    int device_8bit=bits==8 && !stencil && (!inks || !inks->pixels) && !color_key &&
+                    (dev_space==EXR_PDF_DEVICE_GRAY || dev_space==EXR_PDF_DEVICE_RGB);
+    int fast_device_8bit=codec!=EXR_PDF_STREAM_JPEG && device_8bit;
+    int jpeg_ready=codec==EXR_PDF_STREAM_JPEG && device_8bit && !matte;
     unsigned char (*matte_lut)[3][256]=NULL;
+    for(k=0;jpeg_ready && k<channels;k++) jpeg_ready=decode[2*k]==0 && decode[2*k+1]==1;
     if(fast_device_8bit && matte) matte_lut=malloc(256*sizeof(*matte_lut));
-    if(fast_device_8bit && !matte) {
+    if(jpeg_ready) {
+      /* The JPEG codec already returns opaque RGBA. Device Gray/RGB with an
+         identity Decode would round every channel back to the same byte. */
+      if(exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
+      if(!exr_vector_work(work,(size_t)width*height*exr_pdf_colorspace_cost(space))) {
+        exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done;
+      }
+    } else if(fast_device_8bit && !matte) {
       unsigned char lut[3][256];
       uint32_t gray_rgba[256];
       size_t row_cost=(size_t)width*exr_pdf_colorspace_cost(space);
