@@ -20,7 +20,10 @@ typedef struct {
 static int append(pdf_writer *w,exr_buffer *out,const void *data,size_t size) {
   if(w->failure) return 0;
   if(size>PDF_MAX_BYTES-out->size) { w->failure=EXR_LIMIT; return 0; }
-  if(!exr_append(out,data,size)) { w->failure=EXR_MEMORY; return 0; }
+  if(!size) return 1;
+  if(!exr_grow((void **)&out->data,&out->capacity,out->size+size,1)) { w->failure=EXR_MEMORY; return 0; }
+  memcpy(out->data+out->size,data,size);
+  out->size+=size;
   return 1;
 }
 static int literal(pdf_writer *w,exr_buffer *out,const char *text) {
