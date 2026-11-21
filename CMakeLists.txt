@@ -246,6 +246,9 @@ if(EXR_FULL_TESTS)
   endforeach()
   add_test(NAME native-pptx-table-reproducible COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/pptx-tables/generate.py --check)
+  add_test(NAME native-presentation-open COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_presentation_open.py
+    --library $<TARGET_FILE:exreader>)
   add_test(NAME native-pptx-real-matrix COMMAND ${Python3_EXECUTABLE}
       -S
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/pptx_real_matrix.py

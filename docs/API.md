@@ -6327,7 +6327,11 @@ int main(int argc, char **argv) {
 
 **所有权** 成功 out 用 exr_fixed_free；文件读取/映射由文档管理。options/password 仅调用内借用；fallback_font 被保留到 fixed_free。
 
-Legacy PPT M2：`.ppt` 扩展名或 OLE2 签名进入内置 CFB/PowerPoint 记录解析；固定页默认白底，绘制矩形、椭圆、直线的直接 RGB 纯色填充/轮廓与线宽，支持组坐标缩放、平移和翻转；显式无填充的闭合形状跳过。文本、图片、自定义几何、旋转、渐变和索引色尚不支持。零页演示文稿合法。DocumentAtom 尺寸单位为 1/576 英寸，换算 pt 除以 8；缺失尺寸默认 720×540 pt。总流大小上限 256 MiB、外层记录深度上限 64；绘图递归超过 16 层停止该分支并警告，每页超过 5000 个形状（含组，根结构组除外）返回 EXR_LIMIT。缺失绘图时为空白页，缺锚/属性表损坏时跳过形状，零子坐标跨度按 1:1；EXR_OK 的 error.message 汇总 malformed/missing-anchor/depth/zero-chExt/unsupported 计数。页数优先采用最新 DocumentContainer 中实例 0 的 SlidePersistAtom 列表；按持久对象目录映射到 Slide，缺少映射时回退到最终 Document 后的物理顺序。与物理 SlideContainer 总数不一致时保留警告。标题来自可选 SummaryInformation；未取到为空。
+Legacy PPT：`.ppt` 扩展名或 OLE2 签名进入内置 CFB/PowerPoint 记录解析。当前绘制覆盖常用形状、部分图片及渐变、简单表格和文字。固定页默认白底。零页演示文稿合法。DocumentAtom 尺寸单位为 1/576 英寸，换算 pt 除以 8，缺失尺寸默认 720×540 pt。总流大小上限 256 MiB，外层记录深度上限 64。绘图递归超过 16 层停止该分支并警告，每页超过 5000 个形状（含组，根结构组除外）返回 EXR_LIMIT。缺失绘图时为空白页，缺锚或属性表损坏时跳过形状，零子坐标跨度按 1:1。页数优先采用最新 DocumentContainer 中实例 0 的 SlidePersistAtom 列表，按持久对象目录映射到 Slide，缺少映射时回退到最终 Document 后的物理顺序。与物理 SlideContainer 总数不一致时保留警告。标题来自可选 SummaryInformation。
+
+PPT 和 PPTX 均可用 `exr_fixed_load_text` 取得原始 UTF-8 及字区。字区来源于实际布局后字形及对应的分组变换，坐标使用左上原点的 pt。合字和附加标记可以共用同一字节范围，自动列表标记不加入原文。PPTX 标题和正文占位符可继承布局和母版的变换、文本框属性及段落列表样式。自由角度旋转按 DrawingML 单位换算。Windows 可选用已经下载到本机的 Office 字体。
+
+将 `exr_fixed_open_options.presentation_issues` 设为有效的 `uint32_t*` 可取得成功打开时的结构检查结果。该可选尾部字段兼容较短的旧版结构，PDF、CBZ 和失败调用不会写入。标志 `EXR_PRESENTATION_*` 可按位组合，覆盖缺失页面、未支持对象、布局、画笔、字体、缺字和文字退化。旧二进制 PPT 带 `EXR_PRESENTATION_UNVERIFIED`。零值表示经过当前支持范围的检查，仍可能有布局和光栅化差异。
 
 ### `exr_pdf_annotation_write_defaults`
 

@@ -583,7 +583,7 @@ static exr_status read_text(drawing_reader *r,const art_shape *s,exr_ppt_text **
     if(cc) text_cf_overlay(&paragraph,&cf[k].props);
     if(text->paragraph_count>=65536) { status=exr_fail(e,EXR_LIMIT,"PPT textbox exceeds 65536 paragraphs");goto done; }
     if(!exr_grow((void **)&text->paragraphs,&para_cap,text->paragraph_count+1,sizeof(*text->paragraphs))) goto memory;
-    text->paragraphs[text->paragraph_count++]=(exr_ppt_text_paragraph){map[start],map[i],text_resolve(r,paragraph),NULL};
+    text->paragraphs[text->paragraph_count++]=(exr_ppt_text_paragraph){map[start],map[i],text_resolve(r,paragraph),NULL,{0}};
     while(a<i) {
       size_t b=i;text_props v=p;
       while(k+1<cc && a>=cf[k].end) k++;

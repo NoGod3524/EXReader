@@ -26,7 +26,18 @@ typedef struct {
   double bullet_size; /* zero inherits, negative is a ratio, positive points. */
 } exr_ppt_text_style;
 typedef struct { size_t start,end; exr_ppt_text_style style; } exr_ppt_text_run;
-typedef struct { size_t start,end; exr_ppt_text_style style; exr_layout *layout; } exr_ppt_text_paragraph;
+typedef struct { char *data; size_t size,begin; } exr_ppt_text_source;
+typedef struct {
+  exr_buffer text;
+  exr_text_region *regions;
+  size_t count,capacity;
+} exr_ppt_fixed_text;
+typedef struct {
+  size_t start,end;
+  exr_ppt_text_style style;
+  exr_layout *layout;
+  exr_ppt_text_source source;
+} exr_ppt_text_paragraph;
 typedef struct {
   char *value;
   size_t length;
@@ -79,6 +90,11 @@ typedef struct {
 } exr_ppt_drawing;
 exr_status exr_ppt_text_layout(exr_ppt_drawing *drawing,const exr_control *control,exr_error *e);
 exr_status exr_ppt_text_draw(const exr_ppt_shape *shape,const double matrix[6],const exr_draw_sink *sink,const exr_control *control,exr_error *e);
+exr_status exr_ppt_fixed_text_add(exr_ppt_fixed_text *builder,const exr_ppt_text_source *source,
+  const exr_layout *layout,const double matrix[6],const exr_control *control,exr_error *e);
+exr_status exr_ppt_fixed_text_finish(exr_ppt_fixed_text *builder,exr_status status,
+  const exr_control *control,exr_fixed_text **out,exr_error *e);
+exr_status exr_ppt_text_page(void *context,size_t page,const exr_control *control,exr_fixed_text **out,exr_error *e);
 void exr_ppt_text_free(exr_ppt_drawing *drawing);
 exr_status exr_ppt_cfb(const void *data,size_t size,const exr_control *control,exr_ppt_streams *out,exr_error *e);
 void exr_ppt_streams_free(exr_ppt_streams *streams);

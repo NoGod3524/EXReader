@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_internal.h"
+#include "ppt_internal.h"
 #include "flow_internal.h"
 #include "exr/font_manager.h"
 #include <miniz.h>
@@ -27,6 +28,7 @@
 typedef enum { RECT,ELLIPSE,ROUND_RECT,TRIANGLE,LINE } pptx_geometry;
 typedef struct { double position; uint32_t rgba; } pptx_stop;
 typedef struct { char *path; exr_bitmap bitmap; } pptx_image;
+typedef struct { const exr_document *xml; size_t index; } pptx_element;
 
 /* Resolved values, overlaid from presentation -> master -> list -> paragraph
    -> run. XML strings are borrowed only while the corresponding part is open. */
@@ -38,7 +40,7 @@ typedef struct {
   int align,line_pct,before_pct,after_pct,number,start;
 } pptx_text_style;
 typedef struct { size_t faces[32],count; exr_font *font; } pptx_text_font;
-typedef struct { exr_layout *layout; } pptx_paragraph;
+typedef struct { exr_layout *layout; exr_ppt_text_source source; } pptx_paragraph;
 typedef struct { double width; uint32_t rgba; unsigned present; } pptx_border;
 
 typedef struct {
@@ -92,11 +94,15 @@ typedef struct {
   size_t text_scale_warning,text_level_warning;
   size_t table_grid_warning,table_span_warning,table_row_warning,table_height_warning,table_style_warning;
   exr_buffer font_fallbacks,glyph_fallbacks;
+  uint32_t issues;
 } pptx_document;
 
 static void text_free(pptx_shape *shape) {
   size_t i;
-  for(i=0;i<shape->paragraph_count;i++) exr_layout_free(shape->paragraphs[i].layout);
+  for(i=0;i<shape->paragraph_count;i++) {
+    exr_layout_free(shape->paragraphs[i].layout);
+    free(shape->paragraphs[i].source.data);
+  }
   free(shape->paragraphs);
 }
 
@@ -154,6 +160,7 @@ static size_t root(const exr_document *xml) {
 
 static size_t child(const exr_document *xml,size_t parent,const char *tag) {
   size_t i;
+  if(!xml || parent==SIZE_MAX) return SIZE_MAX;
   for(i=xml->nodes[parent].first_child;i!=SIZE_MAX;i=xml->nodes[i].next_sibling)
     if(named(&xml->nodes[i],P,PS,tag)) {
       return i;
@@ -515,7 +522,7 @@ static exr_status read_presentation(pptx_document *d,const exr_document *xml,
 
 static size_t drawing_child(const exr_document *xml,size_t parent,const char *tag) {
   size_t i;
-  if(parent==SIZE_MAX) return SIZE_MAX;
+  if(!xml || parent==SIZE_MAX) return SIZE_MAX;
   for(i=xml->nodes[parent].first_child;i!=SIZE_MAX;i=xml->nodes[i].next_sibling)
     if(named(&xml->nodes[i],A,AS,tag)) return i;
   return SIZE_MAX;
@@ -536,6 +543,65 @@ static int integer(const char *text,int64_t *out) {
   }
   *out=negative ? -(int64_t)value : (int64_t)value;
   return 1;
+}
+
+static size_t placeholder(const exr_document *xml,size_t shape) {
+  size_t nv=child(xml,shape,"nvSpPr");
+  if(nv==SIZE_MAX) nv=child(xml,shape,"nvPicPr");
+  return child(xml,child(xml,nv,"nvPr"),"ph");
+}
+
+static const char *placeholder_type(pptx_element ph) {
+  const char *type=ph.index==SIZE_MAX ? NULL : exr_node_attribute(&ph.xml->nodes[ph.index],"type");
+  return type ? type : "obj";
+}
+
+static int64_t placeholder_index(pptx_element ph) {
+  const char *idx=exr_node_attribute(&ph.xml->nodes[ph.index],"idx");
+  int64_t number=0;
+  return !idx || (integer(idx,&number) && number>=0 && number<UINT32_MAX) ? number : -1;
+}
+
+static size_t main_shapes(const exr_document *xml) {
+  return xml ? child(xml,child(xml,root(xml),"cSld"),"spTree") : SIZE_MAX;
+}
+
+/* Slide placeholders inherit from the matching layout idx. Layout roles use
+   explicit master types. Centered titles and content slots share the master
+   title/body roles, respectively. No prompt text is copied. */
+static pptx_element inherited_placeholder(pptx_document *d,const exr_document *xml,pptx_element ph,int by_index) {
+  pptx_element result={xml,SIZE_MAX};
+  size_t parent=main_shapes(xml),i;
+  const char *type,*fallback=NULL;
+  int64_t idx=0;
+  if(parent==SIZE_MAX || ph.index==SIZE_MAX) return result;
+  type=placeholder_type(ph);
+  if(by_index) {
+    idx=placeholder_index(ph);
+    if(idx<0) return result;
+  } else if(!strcmp(type,"ctrTitle")) fallback="title";
+  else if(!strcmp(type,"obj") || !strcmp(type,"subTitle") || !strcmp(type,"chart") || !strcmp(type,"tbl") ||
+          !strcmp(type,"pic") || !strcmp(type,"clipArt") || !strcmp(type,"dgm") || !strcmp(type,"media"))
+    fallback="body";
+  for(i=xml->nodes[parent].first_child;i!=SIZE_MAX;i=xml->nodes[i].next_sibling) {
+    pptx_element candidate={xml,placeholder(xml,i)};
+    if(candidate.index==SIZE_MAX) continue;
+    if(by_index) {
+      if(placeholder_index(candidate)==idx) {
+        if(result.index!=SIZE_MAX) d->issues|=EXR_PRESENTATION_LAYOUT;
+        else result.index=i;
+      }
+    } else {
+      const char *kind=placeholder_type(candidate);
+      if(!strcmp(kind,type)) return (pptx_element){xml,i};
+      if(fallback && !strcmp(kind,fallback) && result.index==SIZE_MAX) result.index=i;
+    }
+  }
+  return result;
+}
+
+static size_t shape_transform(pptx_element shape) {
+  return drawing_child(shape.xml,child(shape.xml,shape.index,"spPr"),"xfrm");
 }
 
 static int pair(const exr_document *xml,size_t xfrm,const char *tag,int extent,double out[2]) {
@@ -564,10 +630,10 @@ static int flipped(const exr_node *node,const char *attribute) {
 static int transform(pptx_document *d,const exr_document *xml,size_t xfrm,int group,
                      double matrix[6],double size[2]) {
   double off[2],ch_off[2]={0,0},ch_ext[2],sx=1,sy=1,center[2],orientation[6],base[6];
+  double c=1,s=0;
   const exr_node *node;
   const char *rot;
   int64_t angle=0;
-  int turn=0;
   static const double cosine[4]={1,0,-1,0},sine[4]={0,1,0,-1};
   if(!pair(xml,xfrm,"off",0,off) || !pair(xml,xfrm,"ext",1,size) ||
      (group && (!pair(xml,xfrm,"chOff",0,ch_off) || !pair(xml,xfrm,"chExt",1,ch_ext)))) {
@@ -577,8 +643,14 @@ static int transform(pptx_document *d,const exr_document *xml,size_t xfrm,int gr
   node=&xml->nodes[xfrm];
   rot=exr_node_attribute(node,"rot");
   if(rot) {
-    if(!integer(rot,&angle) || angle%5400000) d->rotation++;
-    else turn=(int)((angle/5400000%4+4)%4);
+    if(!integer(rot,&angle)) d->rotation++;
+    else if(angle%5400000) {
+      double radians=(angle%21600000)*(3.14159265358979323846/10800000.0);
+      c=cos(radians); s=sin(radians);
+    } else {
+      int turn=(int)((angle/5400000%4+4)%4);
+      c=cosine[turn]; s=sine[turn];
+    }
   }
   if(group) {
     if(!ch_ext[0] || !ch_ext[1]) d->zero_extent++;
@@ -589,10 +661,10 @@ static int transform(pptx_document *d,const exr_document *xml,size_t xfrm,int gr
   base[4]=off[0]-ch_off[0]*sx; base[5]=off[1]-ch_off[1]*sy;
   center[0]=off[0]+size[0]/2; center[1]=off[1]+size[1]/2;
   /* Flip in the unrotated box, then rotate clockwise in the y-down page. */
-  orientation[0]=cosine[turn]*(flipped(node,"flipH") ? -1 : 1);
-  orientation[1]=sine[turn]*(flipped(node,"flipH") ? -1 : 1);
-  orientation[2]=-sine[turn]*(flipped(node,"flipV") ? -1 : 1);
-  orientation[3]=cosine[turn]*(flipped(node,"flipV") ? -1 : 1);
+  orientation[0]=c*(flipped(node,"flipH") ? -1 : 1);
+  orientation[1]=s*(flipped(node,"flipH") ? -1 : 1);
+  orientation[2]=-s*(flipped(node,"flipV") ? -1 : 1);
+  orientation[3]=c*(flipped(node,"flipV") ? -1 : 1);
   orientation[4]=center[0]-orientation[0]*center[0]-orientation[2]*center[1];
   orientation[5]=center[1]-orientation[1]*center[0]-orientation[3]*center[1];
   multiply(orientation,base,matrix);
@@ -731,7 +803,7 @@ static uint32_t color(pptx_document *d,const exr_document *xml,size_t fill) {
       else if(off) hsl[2]+=fraction;
       else hsl[2]=1-(1-hsl[2])*fraction;
       hsl[2]=clamp_unit(hsl[2]);
-    }
+    } else if(op->name) d->issues|=EXR_PRESENTATION_PAINT;
   }
   return (hsl_rgb(hsl)<<8)|alpha;
 }
@@ -916,6 +988,10 @@ static void text_run_style(pptx_document *d,pptx_text_style *s,const exr_documen
     s->flags&=~EXR_GLYPH_UNDERLINE;
     if(strcmp(v,"none")) s->flags|=EXR_GLYPH_UNDERLINE;
   }
+  if((integer(exr_node_attribute(n,"baseline"),&value) && value!=0) ||
+     ((v=exr_node_attribute(n,"strike")) && strcmp(v,"noStrike")) ||
+     ((v=exr_node_attribute(n,"cap")) && strcmp(v,"none")))
+    d->issues|=EXR_PRESENTATION_TEXT;
   c=drawing_child(xml,at,"solidFill");
   if(c!=SIZE_MAX) s->color=color(d,xml,c);
   c=drawing_child(xml,at,"latin");
@@ -1011,20 +1087,36 @@ static exr_status text_related(pptx_document *d,const char *part,const char *kin
 }
 
 static exr_status text_master(pptx_document *d,pptx_slide *slide,const exr_control *control,
-                              exr_document **master,char layout[2048],char path[2048],exr_error *e) {
+                              exr_document **layout,exr_document **master,
+                              char layout_path[2048],char path[2048],exr_error *e) {
   static const char *const tags[]={"titleStyle","bodyStyle","otherStyle"};
   size_t list=SIZE_MAX;
   int i,j;
-  exr_status status=text_related(d,slide->part_path,"slideLayout",control,layout,e);
-  *master=NULL;
+  exr_status status=text_related(d,slide->part_path,"slideLayout",control,layout_path,e);
+  *layout=*master=NULL;
   path[0]=0;
-  if(status==EXR_OK && *layout) {
-    status=text_related(d,layout,"slideMaster",control,path,e);
+  if(status==EXR_OK && *layout_path) {
+    status=xml_read(d,layout_path,"sldLayout",1,control,layout,e);
+    if(status==EXR_OK && !*layout) d->issues|=EXR_PRESENTATION_LAYOUT;
+    if(status==EXR_OK) status=text_related(d,layout_path,"slideMaster",control,path,e);
     if(status==EXR_OK && *path) status=xml_read(d,path,"sldMaster",1,control,master,e);
+    if(status==EXR_OK && !*master) d->issues|=EXR_PRESENTATION_LAYOUT;
   }
   if(status!=EXR_OK) return status;
-  if(*master && named(&(*master)->nodes[root(*master)],P,PS,"sldMaster"))
+  if(*master && named(&(*master)->nodes[root(*master)],P,PS,"sldMaster")) {
+    char theme[2048];
+    size_t mapping=child(*master,root(*master),"clrMap");
+    static const char *const keys[]={"bg1","tx1","bg2","tx2","accent1","accent2","accent3","accent4","accent5","accent6","hlink","folHlink"};
+    static const char *const defaults[]={"lt1","dk1","lt2","dk2","accent1","accent2","accent3","accent4","accent5","accent6","hlink","folHlink"};
+    status=text_related(d,path,"theme",control,theme,e);
+    if(status!=EXR_OK) return status;
+    if(*theme && strcmp(theme,"ppt/theme/theme1.xml")) d->issues|=EXR_PRESENTATION_PAINT;
+    if(mapping!=SIZE_MAX) for(i=0;i<12;i++) {
+      const char *value=exr_node_attribute(&(*master)->nodes[mapping],keys[i]);
+      if(value && strcmp(value,defaults[i])) d->issues|=EXR_PRESENTATION_PAINT;
+    }
     list=child(*master,root(*master),"txStyles");
+  }
   for(i=0;i<3;i++) for(j=0;j<9;j++) {
     slide->text_styles[i][j]=d->default_text[j];
     if(list!=SIZE_MAX) text_list_style(d,&slide->text_styles[i][j],*master,child(*master,list,tags[i]),j);
@@ -1264,7 +1356,8 @@ static exr_status text_paragraph(pptx_document *d,pptx_shape *shape,const exr_do
     for(i=3;i<model->node_count;i++) if(model->nodes[i].kind==EXR_NODE_BREAK) lines++;
     *y+=(base->before_pct ? base->before*base->size*scale : base->before)+
         advance*(1-reduction)*lines+(base->after_pct ? base->after*base->size*scale : base->after);
-    goto done;
+    if(model->size) d->issues|=EXR_PRESENTATION_MISSING_GLYPHS;
+    goto save;
   }
   if(bullet) {
     size_t order[32],count=exr_font_order(font,styles[3].family,bullet_style.flags,0,order),at=0;
@@ -1342,40 +1435,60 @@ static exr_status text_paragraph(pptx_document *d,pptx_shape *shape,const exr_do
     if(status!=EXR_OK) goto done;
   }
   *y+=base->after_pct ? base->after*base->size*scale : base->after;
-  if(layout->glyph_count>(EXR_MAX_INPUT-d->text_bytes)/sizeof(exr_glyph)) {
+save:
+  if(model->size>EXR_MAX_INPUT-d->text_bytes ||
+     (layout && layout->glyph_count>(EXR_MAX_INPUT-d->text_bytes-model->size)/sizeof(exr_glyph))) {
     status=exr_fail(e,EXR_LIMIT,"PPTX text storage exceeds 128 MiB"); goto done;
   }
-  d->text_bytes+=layout->glyph_count*sizeof(exr_glyph);
+  d->text_bytes+=(layout ? layout->glyph_count*sizeof(exr_glyph) : 0)+model->size;
   if(!exr_grow((void **)&shape->paragraphs,&shape->paragraph_capacity,shape->paragraph_count+1,sizeof(*shape->paragraphs))) {
     status=exr_fail(e,EXR_MEMORY,"PPTX paragraph directory allocation failed"); goto done;
   }
-  shape->paragraphs[shape->paragraph_count++]=(pptx_paragraph){layout}; layout=NULL;
+  shape->paragraphs[shape->paragraph_count++]=(pptx_paragraph){layout,{model->text,model->size,
+    bullet_end<model->node_count ? model->nodes[bullet_end].start : model->size}};
+  model->text=NULL;
+  layout=NULL;
 done:
   exr_layout_free(layout); free(styles); free(spans); free(plain.data); free(bullet_glyphs); exr_document_free(model);
   return status;
 }
 
 static exr_status text_body(pptx_document *d,pptx_slide *slide,pptx_shape *shape,const exr_document *xml,
-                            size_t sp,const exr_control *control,exr_error *e) {
+                            size_t sp,pptx_element layout,pptx_element master,const exr_control *control,exr_error *e) {
   int cell=named(&xml->nodes[sp],A,AS,"tc");
-  size_t body=cell ? drawing_child(xml,sp,"txBody") : child(xml,sp,"txBody"),props,list,p,ph,nv,i,j;
+  size_t body=cell ? drawing_child(xml,sp,"txBody") : child(xml,sp,"txBody"),p,ph,i,j,layer;
+  const exr_document *sources[]={master.xml,layout.xml,xml};
+  const size_t bodies[]={child(master.xml,master.index,"txBody"),child(layout.xml,layout.index,"txBody"),body};
   double inset[4]={3.6,7.2,3.6,7.2},scale=1,reduction=0,y=0,offset,remaining;
   static const char *const attrs[]={"tIns","rIns","bIns","lIns"};
   const char *anchor=NULL,*v;
   int wrap=1,kind=2,numbers[9]={0};
   int64_t n;
   if(body==SIZE_MAX) return EXR_OK;
-  props=drawing_child(xml,body,"bodyPr"); list=drawing_child(xml,body,"lstStyle");
-  if(props!=SIZE_MAX) {
-    const exr_node *node=&xml->nodes[props];
-    anchor=exr_node_attribute(node,"anchor"); v=exr_node_attribute(node,"wrap"); wrap=!v || strcmp(v,"none");
+  for(layer=0;layer<3;layer++) {
+    const exr_document *source=sources[layer];
+    size_t props=drawing_child(source,bodies[layer],"bodyPr");
+    const exr_node *node;
+    if(props==SIZE_MAX) continue;
+    node=&source->nodes[props];
+    if((v=exr_node_attribute(node,"anchor"))) anchor=v;
+    if((v=exr_node_attribute(node,"wrap"))) wrap=strcmp(v,"none")!=0;
+    if(((v=exr_node_attribute(node,"vert")) && strcmp(v,"horz")) ||
+       (integer(exr_node_attribute(node,"numCol"),&n) && n>1) ||
+       (integer(exr_node_attribute(node,"rot"),&n) && n!=0) ||
+       drawing_child(source,props,"prstTxWarp")!=SIZE_MAX) d->issues|=EXR_PRESENTATION_TEXT;
     for(i=0;i<4;i++) if(integer(exr_node_attribute(node,attrs[i]),&n) && n>=0) inset[i]=n/12700.0;
-    i=drawing_child(xml,props,"normAutofit");
+    if(drawing_child(source,props,"spAutoFit")!=SIZE_MAX) d->issues|=EXR_PRESENTATION_TEXT;
+    if(drawing_child(source,props,"noAutofit")!=SIZE_MAX || drawing_child(source,props,"spAutoFit")!=SIZE_MAX) {
+      scale=1;
+      reduction=0;
+    }
+    i=drawing_child(source,props,"normAutofit");
     if(i!=SIZE_MAX) {
-      v=exr_node_attribute(&xml->nodes[i],"fontScale");
+      v=exr_node_attribute(&source->nodes[i],"fontScale");
       if(v && (!integer(v,&n) || n<=0 || n>100000)) d->text_scale_warning++;
       else if(v) scale=n/100000.0;
-      if(integer(exr_node_attribute(&xml->nodes[i],"lnSpcReduction"),&n) && n>=0 && n<=100000) reduction=n/100000.0;
+      if(integer(exr_node_attribute(&source->nodes[i],"lnSpcReduction"),&n) && n>=0 && n<=100000) reduction=n/100000.0;
     }
   }
   if(cell) {
@@ -1389,9 +1502,8 @@ static exr_status text_body(pptx_document *d,pptx_slide *slide,pptx_shape *shape
       for(i=0;i<4;i++) if(integer(exr_node_attribute(node,margins[i]),&n) && n>=0) inset[i]=n/12700.0;
     }
   }
-  nv=child(xml,sp,"nvSpPr"); nv=nv==SIZE_MAX ? SIZE_MAX : child(xml,nv,"nvPr");
-  ph=nv==SIZE_MAX ? SIZE_MAX : child(xml,nv,"ph");
-  v=ph==SIZE_MAX ? NULL : exr_node_attribute(&xml->nodes[ph],"type");
+  ph=placeholder(xml,sp);
+  v=ph==SIZE_MAX ? NULL : placeholder_type((pptx_element){xml,ph});
   if(v && (!strcmp(v,"title") || !strcmp(v,"ctrTitle"))) kind=0;
   else if(ph!=SIZE_MAX && (!v || !strcmp(v,"body") || !strcmp(v,"obj") || !strcmp(v,"subTitle"))) kind=1;
   for(p=xml->nodes[body].first_child;p!=SIZE_MAX;p=xml->nodes[p].next_sibling) {
@@ -1406,7 +1518,8 @@ static exr_status text_body(pptx_document *d,pptx_slide *slide,pptx_shape *shape
       if(n>=0) level=(int)n;
     }
     style=slide->text_styles[kind][level];
-    text_list_style(d,&style,xml,list,level);
+    for(layer=0;layer<3;layer++)
+      text_list_style(d,&style,sources[layer],drawing_child(sources[layer],bodies[layer],"lstStyle"),level);
     text_paragraph_style(d,&style,xml,ppr);
     if(style.number) {
       numbers[level]=style.start ? style.start : numbers[level]+1;
@@ -1422,8 +1535,9 @@ static exr_status text_body(pptx_document *d,pptx_slide *slide,pptx_shape *shape
   if(cell) remaining=fmax(0,remaining);
   if(anchor && !strcmp(anchor,"ctr")) offset+=remaining/2;
   else if(anchor && !strcmp(anchor,"b")) offset+=remaining;
-  for(i=0;i<shape->paragraph_count;i++) for(j=0;j<shape->paragraphs[i].layout->glyph_count;j++)
-    shape->paragraphs[i].layout->glyphs[j].baseline+=(float)offset;
+  for(i=0;i<shape->paragraph_count;i++) if(shape->paragraphs[i].layout)
+    for(j=0;j<shape->paragraphs[i].layout->glyph_count;j++)
+      shape->paragraphs[i].layout->glyphs[j].baseline+=(float)offset;
   return EXR_OK;
 }
 
@@ -1531,7 +1645,7 @@ static exr_status table_read(pptx_document *d,pptx_slide *slide,const exr_docume
         } else if(tcpr==SIZE_MAX && drawing_child(xml,i,"txBody")==SIZE_MAX)
           cell.borders[b]=(pptx_border){1,0x000000ff,1};
       }
-      status=text_body(d,slide,&cell,xml,i,control,e);
+      status=text_body(d,slide,&cell,xml,i,(pptx_element){NULL,SIZE_MAX},(pptx_element){NULL,SIZE_MAX},control,e);
       if(status!=EXR_OK) { text_free(&cell); return status; }
       status=shape_append(d,slide,&cell,e);
       if(status!=EXR_OK) return status;
@@ -1543,6 +1657,7 @@ static exr_status table_read(pptx_document *d,pptx_slide *slide,const exr_docume
 
 static exr_status shape_tree(pptx_document *d,pptx_slide *slide,const exr_document *xml,
                              size_t parent,const double matrix[6],unsigned depth,
+                             const exr_document *layout,const exr_document *master,
                              const pptx_relationship *rels,size_t rel_count,
                              const exr_control *control,exr_error *e) {
   size_t i;
@@ -1552,6 +1667,8 @@ static exr_status shape_tree(pptx_document *d,pptx_slide *slide,const exr_docume
     double local[6],size[2];
     size_t properties,xfrm,geometry,fill,line;
     int group=named(node,P,PS,"grpSp"),pic=named(node,P,PS,"pic");
+    pptx_element local_ph={xml,placeholder(xml,i)},layout_shape={layout,SIZE_MAX},master_shape={master,SIZE_MAX};
+    const exr_document *transform_xml=xml;
     exr_status status=exr_control_cancel(control,e);
     if(status!=EXR_OK) return status;
     if(named(node,P,PS,"graphicFrame")) {
@@ -1563,22 +1680,50 @@ static exr_status shape_tree(pptx_document *d,pptx_slide *slide,const exr_docume
       d->unsupported++;
       continue;
     }
-    if(!group && !pic && !named(node,P,PS,"sp") && !named(node,P,PS,"cxnSp")) continue;
+    if(!group && !pic && !named(node,P,PS,"sp") && !named(node,P,PS,"cxnSp")) {
+      if(!named(node,P,PS,"nvGrpSpPr") && !named(node,P,PS,"grpSpPr") && !named(node,P,PS,"extLst") && node->name)
+        d->issues|=EXR_PRESENTATION_UNSUPPORTED_CONTENT;
+      continue;
+    }
     if(group && depth>=MAX_GROUP_DEPTH) {
       d->depth++;
       continue;
     }
     properties=child(xml,i,group ? "grpSpPr" : "spPr");
     xfrm=drawing_child(xml,properties,"xfrm");
-    if(!transform(d,xml,xfrm,group,local,size)) continue;
+    if(local_ph.index!=SIZE_MAX) {
+      pptx_element layout_ph;
+      layout_shape=inherited_placeholder(d,layout,local_ph,1);
+      layout_ph=(pptx_element){layout,placeholder(layout,layout_shape.index)};
+      master_shape=inherited_placeholder(d,master,layout_ph.index!=SIZE_MAX ? layout_ph : local_ph,0);
+      if(layout_shape.index==SIZE_MAX) d->issues|=EXR_PRESENTATION_LAYOUT;
+      if(xfrm==SIZE_MAX && (xfrm=shape_transform(layout_shape))!=SIZE_MAX) transform_xml=layout;
+      if(xfrm==SIZE_MAX && (xfrm=shape_transform(master_shape))!=SIZE_MAX) transform_xml=master;
+    }
+    if(!transform(d,transform_xml,xfrm,group,local,size)) continue;
     multiply(matrix,local,shape.matrix);
     if(group) {
-      status=shape_tree(d,slide,xml,i,shape.matrix,depth+1,rels,rel_count,control,e);
+      status=shape_tree(d,slide,xml,i,shape.matrix,depth+1,layout,master,rels,rel_count,control,e);
       if(status!=EXR_OK) return status;
       continue;
     }
     shape.width=size[0]; shape.height=size[1];
     geometry=drawing_child(xml,properties,"prstGeom");
+    if(drawing_child(xml,properties,"custGeom")!=SIZE_MAX)
+      d->issues|=EXR_PRESENTATION_LAYOUT;
+    {
+      const size_t adjustments=drawing_child(xml,geometry,"avLst");
+      if(adjustments!=SIZE_MAX && xml->nodes[adjustments].first_child!=SIZE_MAX)
+        d->issues|=EXR_PRESENTATION_LAYOUT;
+    }
+    {
+      const size_t effects=drawing_child(xml,properties,"effectLst");
+      if(drawing_child(xml,properties,"pattFill")!=SIZE_MAX || drawing_child(xml,properties,"grpFill")!=SIZE_MAX ||
+         drawing_child(xml,properties,"effectDag")!=SIZE_MAX || drawing_child(xml,properties,"scene3d")!=SIZE_MAX ||
+         drawing_child(xml,properties,"sp3d")!=SIZE_MAX ||
+         (effects!=SIZE_MAX && xml->nodes[effects].first_child!=SIZE_MAX) || child(xml,i,"style")!=SIZE_MAX)
+        d->issues|=EXR_PRESENTATION_PAINT;
+    }
     status=preset(d,geometry==SIZE_MAX ? NULL : exr_node_attribute(&xml->nodes[geometry],"prst"),
                   &shape.geometry,e);
     if(status!=EXR_OK) return status;
@@ -1586,7 +1731,13 @@ static exr_status shape_tree(pptx_document *d,pptx_slide *slide,const exr_docume
     shape.style.flags=0;
     if(shape.geometry!=LINE && drawing_child(xml,properties,"noFill")==SIZE_MAX) {
       fill=pic ? child(xml,i,"blipFill") : drawing_child(xml,properties,"blipFill");
-      if(fill!=SIZE_MAX) status=image_fill(d,&shape,slide->part_path,xml,fill,rels,rel_count,control,e);
+      if(fill!=SIZE_MAX) {
+        size_t crop=drawing_child(xml,fill,"srcRect"),blip=drawing_child(xml,fill,"blip");
+        if((crop!=SIZE_MAX && xml->nodes[crop].attribute_count) ||
+           (blip!=SIZE_MAX && xml->nodes[blip].first_child!=SIZE_MAX))
+          d->issues|=EXR_PRESENTATION_PAINT;
+        status=image_fill(d,&shape,slide->part_path,xml,fill,rels,rel_count,control,e);
+      }
       else if((fill=drawing_child(xml,properties,"gradFill"))!=SIZE_MAX)
         status=gradient_fill(d,&shape,xml,fill,e);
       else if((fill=drawing_child(xml,properties,"solidFill"))!=SIZE_MAX) {
@@ -1596,6 +1747,9 @@ static exr_status shape_tree(pptx_document *d,pptx_slide *slide,const exr_docume
       if(status!=EXR_OK) { free(shape.stops); return status; }
     }
     line=drawing_child(xml,properties,"ln");
+    if(drawing_child(xml,line,"prstDash")!=SIZE_MAX || drawing_child(xml,line,"custDash")!=SIZE_MAX ||
+       drawing_child(xml,line,"headEnd")!=SIZE_MAX || drawing_child(xml,line,"tailEnd")!=SIZE_MAX)
+      d->issues|=EXR_PRESENTATION_PAINT;
     fill=drawing_child(xml,line,"solidFill");
     if(fill!=SIZE_MAX && drawing_child(xml,line,"noFill")==SIZE_MAX) {
       int64_t width;
@@ -1604,7 +1758,7 @@ static exr_status shape_tree(pptx_document *d,pptx_slide *slide,const exr_docume
       shape.style.flags|=EXR_DRAW_STROKE;
       if(value && integer(value,&width) && width>=0) shape.style.line.width=(double)width/12700.0;
     }
-    status=text_body(d,slide,&shape,xml,i,control,e);
+    status=text_body(d,slide,&shape,xml,i,layout_shape,master_shape,control,e);
     if(status!=EXR_OK) { free(shape.stops); text_free(&shape); return status; }
     if(!shape.style.flags && !shape.paragraph_count) continue;
     status=shape_append(d,slide,&shape,e);
@@ -1644,29 +1798,25 @@ static exr_status background_fill(pptx_document *d,pptx_shape *shape,const exr_d
 /* The nearest explicit background wins; image relationships belong to the
    selected slide/layout/master (or to the theme for a style reference). */
 static exr_status read_background(pptx_document *d,pptx_slide *slide,const exr_document *xml,
-                                  const exr_document *master,const char *layout_path,const char *master_path,
+                                  const exr_document *layout,const exr_document *master,
+                                  const char *layout_path,const char *master_path,
                                   const exr_control *control,exr_error *e) {
-  exr_document *layout=NULL;
   const char *part=slide->part_path;
   size_t common=child(xml,root(xml),"cSld"),bg=common==SIZE_MAX ? SIZE_MAX : child(xml,common,"bg");
   size_t props,fill;
   pptx_shape *shape=&slide->background;
   exr_status status=EXR_OK;
-  if(bg==SIZE_MAX && *layout_path) {
-    status=xml_read(d,layout_path,"sldLayout",1,control,&layout,e);
-    if(status!=EXR_OK) return status;
-    if(layout) {
-      common=child(layout,root(layout),"cSld");
-      bg=common==SIZE_MAX ? SIZE_MAX : child(layout,common,"bg");
-      if(bg!=SIZE_MAX) { xml=layout; part=layout_path; }
-    }
+  if(bg==SIZE_MAX && layout) {
+    common=child(layout,root(layout),"cSld");
+    bg=child(layout,common,"bg");
+    if(bg!=SIZE_MAX) { xml=layout; part=layout_path; }
   }
   if(bg==SIZE_MAX && master) {
     common=child(master,root(master),"cSld");
     bg=common==SIZE_MAX ? SIZE_MAX : child(master,common,"bg");
     if(bg!=SIZE_MAX) { xml=master; part=master_path; }
   }
-  if(bg==SIZE_MAX) { exr_document_free(layout); return EXR_OK; }
+  if(bg==SIZE_MAX) return EXR_OK;
   shape->width=d->width; shape->height=d->height;
   shape->matrix[0]=shape->matrix[3]=1;
   shape->style=exr_draw_style_defaults(); shape->style.flags=0;
@@ -1692,15 +1842,25 @@ static exr_status read_background(pptx_document *d,pptx_slide *slide,const exr_d
     }
     d->placeholder=previous;
   }
-  exr_document_free(layout);
   return status;
+}
+
+static int has_template_content(const exr_document *xml) {
+  size_t parent=main_shapes(xml),i;
+  if(parent==SIZE_MAX) return 0;
+  for(i=xml->nodes[parent].first_child;i!=SIZE_MAX;i=xml->nodes[i].next_sibling) {
+    const exr_node *node=&xml->nodes[i];
+    if(node->name && placeholder(xml,i)==SIZE_MAX && !named(node,P,PS,"nvGrpSpPr") &&
+       !named(node,P,PS,"grpSpPr") && !named(node,P,PS,"extLst")) return 1;
+  }
+  return 0;
 }
 
 static exr_status read_shapes(pptx_document *d,const exr_control *control,exr_error *e) {
   const double identity[6]={1,0,0,1,0,0};
   size_t page;
   for(page=0;page<d->count;page++) {
-    exr_document *xml=NULL,*relationships=NULL,*master=NULL;
+    exr_document *xml=NULL,*relationships=NULL,*layout=NULL,*master=NULL;
     pptx_relationship *rels=NULL;
     const char *part=d->slides[page].part_path,*slash=strrchr(part,'/');
     char rel_path[2048],layout_path[2048],master_path[2048];
@@ -1720,6 +1880,12 @@ static exr_status read_shapes(pptx_document *d,const exr_control *control,exr_er
       exr_document_free(relationships);
       exr_document_free(xml);
       return exr_fail(e,EXR_FORMAT,"Invalid PPTX slide namespace");
+    }
+    {
+      const char *show=exr_node_attribute(&xml->nodes[parent],"show");
+      if(show && (!strcmp(show,"0") || !strcmp(show,"false"))) d->issues|=EXR_PRESENTATION_UNVERIFIED;
+      if(drawing_child(xml,child(xml,parent,"clrMapOvr"),"overrideClrMapping")!=SIZE_MAX)
+        d->issues|=EXR_PRESENTATION_PAINT;
     }
     parent=child(xml,parent,"cSld");
     tree=parent==SIZE_MAX ? SIZE_MAX : child(xml,parent,"spTree");
@@ -1745,13 +1911,16 @@ static exr_status read_shapes(pptx_document *d,const exr_control *control,exr_er
       if(i==tree) break;
       i=xml->nodes[i].next_sibling;
     }
-    if(status==EXR_OK) status=text_master(d,&d->slides[page],control,&master,layout_path,master_path,e);
-    if(status==EXR_OK) status=read_background(d,&d->slides[page],xml,master,layout_path,master_path,control,e);
+    if(status==EXR_OK) status=text_master(d,&d->slides[page],control,&layout,&master,layout_path,master_path,e);
+    if(status==EXR_OK && (has_template_content(layout) || has_template_content(master)))
+      d->issues|=EXR_PRESENTATION_LAYOUT|EXR_PRESENTATION_UNSUPPORTED_CONTENT;
+    if(status==EXR_OK) status=read_background(d,&d->slides[page],xml,layout,master,layout_path,master_path,control,e);
     if(status==EXR_OK && tree!=SIZE_MAX)
-      status=shape_tree(d,&d->slides[page],xml,tree,identity,0,rels,rel_count,control,e);
+      status=shape_tree(d,&d->slides[page],xml,tree,identity,0,layout,master,rels,rel_count,control,e);
     free(rels);
     exr_document_free(relationships);
     exr_document_free(xml);
+    exr_document_free(layout);
     exr_document_free(master);
     if(status!=EXR_OK) return status;
   }
@@ -1950,6 +2119,7 @@ static exr_status text_draw(const pptx_shape *shape,const double matrix[6],const
   if(!sink->path) return EXR_OK;
   for(i=0;i<shape->paragraph_count;i++) {
     const exr_layout *layout=shape->paragraphs[i].layout;
+    if(!layout) continue;
     for(j=0;j<layout->glyph_count;j++) {
       const exr_glyph *g=&layout->glyphs[j];
       exr_path_segment *path=NULL;
@@ -2079,6 +2249,43 @@ static exr_status draw(void *context,size_t page,const double matrix[6],
   return exr_control_cancel(control,e);
 }
 
+static exr_status slide_text(void *context,size_t page,const exr_control *control,exr_fixed_text **out,exr_error *e) {
+  const pptx_document *d=context;
+  const pptx_slide *slide;
+  exr_ppt_fixed_text builder={0};
+  exr_status status=EXR_OK;
+  size_t i,j;
+  if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"Invalid PPTX slide index");
+  slide=&d->slides[page];
+  for(i=0;status==EXR_OK && i<slide->count;i++) {
+    const pptx_shape *shape=&slide->shapes[i];
+    status=exr_control_cancel(control,e);
+    for(j=0;status==EXR_OK && j<shape->paragraph_count;j++) {
+      const pptx_paragraph *para=&shape->paragraphs[j];
+      status=exr_ppt_fixed_text_add(&builder,&para->source,para->layout,shape->matrix,control,e);
+    }
+  }
+  return exr_ppt_fixed_text_finish(&builder,status,control,out,e);
+}
+
+static uint32_t presentation_issues(const pptx_document *d) {
+  uint32_t issues=d->issues;
+  size_t at;
+  if(d->skipped) issues|=EXR_PRESENTATION_MISSING_SLIDES;
+  if(d->unsupported) issues|=EXR_PRESENTATION_UNSUPPORTED_CONTENT;
+  if(d->missing || d->zero_extent || d->rotation || d->depth || d->fallbacks.size ||
+     d->table_grid_warning || d->table_span_warning || d->table_row_warning) issues|=EXR_PRESENTATION_LAYOUT;
+  if(d->color || d->theme_warning || d->alpha || d->image_warning || d->gradient_warning ||
+     d->tile_warning || d->table_style_warning) issues|=EXR_PRESENTATION_PAINT;
+  if(d->font_fallbacks.size) issues|=EXR_PRESENTATION_FONT_SUBSTITUTION;
+  if(d->invalid_utf8 || d->text_scale_warning || d->text_level_warning || d->table_height_warning)
+    issues|=EXR_PRESENTATION_TEXT;
+  for(at=0;at<d->glyph_fallbacks.size;at+=strlen(d->glyph_fallbacks.data+at)+1)
+    issues|=strstr(d->glyph_fallbacks.data+at," missing") ?
+      EXR_PRESENTATION_MISSING_GLYPHS : EXR_PRESENTATION_FONT_SUBSTITUTION;
+  return issues;
+}
+
 static exr_status create_fixed(pptx_document *d,const char *title,
                                const exr_fixed_open_options *options,
                                exr_fixed_document **out,exr_error *e) {
@@ -2108,10 +2315,14 @@ static exr_status create_fixed(pptx_document *d,const char *title,
   input.draw=draw;
   input.context=d;
   input.release=release;
+  input.text=slide_text;
   status=exr_control_poll(&options->control,EXR_STAGE_READ,d->count,d->count,e);
   if(status==EXR_OK) status=exr_fixed_create(&input,out,e);
   free(pages);
-  if(status==EXR_OK) warnings(d,e);
+  if(status==EXR_OK) {
+    if(options->presentation_issues) *options->presentation_issues=presentation_issues(d);
+    warnings(d,e);
+  }
   return status;
 }
 

@@ -244,6 +244,7 @@ size_t exr_fm_platform_directories(char *out[8]) {
   {
     char *local = env_copy("LOCALAPPDATA"), *windows = env_copy("WINDIR");
     n = add_dir(out, n, local, "Microsoft/Windows/Fonts");
+    n = add_dir(out, n, local, "Microsoft/FontCache/4/CloudFonts");
     n = add_dir(out, n, windows ? windows : "C:/Windows", "Fonts");
     free(local); free(windows);
   }

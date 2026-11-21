@@ -240,7 +240,9 @@ def run(engine, group):
             expected = (108, 36, 72, 144) if degrees % 180 else (72, 72, 144, 72)
             actual, delta = image.expect_bounds((255, 0, 0), expected)
             print(f'rotation={degrees} bbox={actual} expected_xywh={expected} error={delta}px')
-        with opened(engine, changed(data, lambda r: xf(r).set('rot', '1800000')), warning='rot') as doc:
+        tilted = render(engine, changed(data, lambda r: xf(r).set('rot', '1800000')))
+        tilted.expect_bounds((255, 0, 0), (64, 41, 160, 134))
+        with opened(engine, changed(data, lambda r: xf(r).set('rot', 'bad')), warning='rot') as doc:
             Raster(engine, doc).expect_bounds((255, 0, 0), (72, 72, 144, 72))
     elif group == 'zero-extent':
         for axis in ('cx', 'cy'):

@@ -232,8 +232,9 @@ exr_status exr_fixed_open_options_copy(const exr_fixed_open_options *input,exr_f
   for(i=sizeof(*out);i<input->struct_size;i++) if(((const unsigned char *)input)[i]) return exr_fail(e,EXR_ARGUMENT,"Unsupported fixed open options extension");
   if((input->struct_size>offsetof(exr_fixed_open_options,pdf_password) && input->struct_size<offsetof(exr_fixed_open_options,pdf_password)+sizeof(out->pdf_password)) ||
      (input->struct_size>offsetof(exr_fixed_open_options,pdf_password_size) && input->struct_size<offsetof(exr_fixed_open_options,pdf_password_size)+sizeof(out->pdf_password_size)) ||
-     (input->struct_size>offsetof(exr_fixed_open_options,pdf_security) && input->struct_size<offsetof(exr_fixed_open_options,pdf_security)+sizeof(out->pdf_security)))
-    return exr_fail(e,EXR_ARGUMENT,"Truncated PDF open options field");
+     (input->struct_size>offsetof(exr_fixed_open_options,pdf_security) && input->struct_size<offsetof(exr_fixed_open_options,pdf_security)+sizeof(out->pdf_security)) ||
+     (input->struct_size>offsetof(exr_fixed_open_options,presentation_issues) && input->struct_size<offsetof(exr_fixed_open_options,presentation_issues)+sizeof(out->presentation_issues)))
+    return exr_fail(e,EXR_ARGUMENT,"Truncated fixed open options field");
   memcpy(out,input,input->struct_size<sizeof(*out) ? input->struct_size : sizeof(*out));
   if(out->pdf_password_size && !out->pdf_password) return exr_fail(e,EXR_ARGUMENT,"Missing PDF password bytes");
   if(out->pdf_password_size>1024) return exr_fail(e,EXR_LIMIT,"PDF password exceeds 1024 bytes");

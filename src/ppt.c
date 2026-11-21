@@ -162,6 +162,27 @@ static void warnings(const exr_ppt_drawing *d,const exr_ppt_info *info,exr_error
     warning_append(message,"glyph %s; ",d->glyph_fallbacks.data+at);
   if(strlen(message)>13) exr_fail(e,EXR_OK,"%s",message);
 }
+
+static uint32_t presentation_issues(const exr_ppt_drawing *d,const exr_ppt_info *info) {
+  /* Legacy drawings may contain unsupported Escher records the bounded reader
+     can skip. A lossless import cannot rely on silence from that parser. */
+  uint32_t issues=EXR_PRESENTATION_UNVERIFIED;
+  size_t at;
+  if(info->mismatch) issues|=EXR_PRESENTATION_MISSING_SLIDES;
+  if(d->unsupported || d->table_missing) issues|=EXR_PRESENTATION_UNSUPPORTED_CONTENT;
+  if(d->malformed || d->missing_anchor || d->depth || d->zero_extent || d->table_malformed || d->table_merge)
+    issues|=EXR_PRESENTATION_LAYOUT;
+  if(d->bad_pib || d->unknown_blip || d->image_decode || d->gradient_horizontal || d->gradient_missing || d->scheme)
+    issues|=EXR_PRESENTATION_PAINT;
+  if(d->font_fallbacks.size) issues|=EXR_PRESENTATION_FONT_SUBSTITUTION;
+  if(d->text_index || d->text_runs || d->text_font_index || d->text_color_index ||
+     d->text_unicode || d->text_bytes_fallback || d->text_malformed) issues|=EXR_PRESENTATION_TEXT;
+  for(at=0;at<d->glyph_fallbacks.size;at+=strlen(d->glyph_fallbacks.data+at)+1)
+    issues|=strstr(d->glyph_fallbacks.data+at,"missing") ?
+      EXR_PRESENTATION_MISSING_GLYPHS : EXR_PRESENTATION_FONT_SUBSTITUTION;
+  return issues;
+}
+
 exr_status exr_ppt_open_memory(const void *data,size_t size,const exr_fixed_open_options *options,exr_fixed_document **out,exr_error *e) {
   exr_ppt_streams streams={0};exr_ppt_info info;exr_fixed_input input={0};
   exr_fixed_page *pages=NULL;exr_ppt_drawing *drawing=NULL;char *title=NULL;size_t i;exr_status s;
@@ -185,10 +206,11 @@ exr_status exr_ppt_open_memory(const void *data,size_t size,const exr_fixed_open
     pages[i].geometry.unit_scale=1;pages[i].geometry.y_down=1;
   }
   input.struct_size=sizeof(input);input.title=title;input.pages=pages;input.page_count=info.pages;input.draw=draw;
-  input.context=drawing;input.release=release;
+  input.context=drawing;input.release=release;input.text=exr_ppt_text_page;
   s=exr_control_poll(&options->control,EXR_STAGE_READ,info.pages,info.pages,e);
   if(s==EXR_OK) s=exr_fixed_create(&input,out,e);
   if(s==EXR_OK) {
+    if(options->presentation_issues) *options->presentation_issues=presentation_issues(drawing,&info);
     warnings(drawing,&info,e);
     drawing=NULL; /* The fixed provider now owns it. */
   }

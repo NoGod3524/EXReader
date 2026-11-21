@@ -23,6 +23,19 @@ typedef struct {
   uint32_t permissions; /* Raw /P; UINT32_MAX for an unencrypted document. */
   unsigned metadata_encrypted;
 } exr_pdf_security_info;
+/* Screen-rendering diagnostics for built-in presentation providers. Zero means
+   that the presentation passed the provider's supported-feature checks. These
+   flags describe known fidelity losses, not a pixel equality guarantee. */
+enum {
+  EXR_PRESENTATION_MISSING_SLIDES=1u,
+  EXR_PRESENTATION_UNSUPPORTED_CONTENT=2u,
+  EXR_PRESENTATION_LAYOUT=4u,
+  EXR_PRESENTATION_PAINT=8u,
+  EXR_PRESENTATION_FONT_SUBSTITUTION=16u,
+  EXR_PRESENTATION_MISSING_GLYPHS=32u,
+  EXR_PRESENTATION_TEXT=64u,
+  EXR_PRESENTATION_UNVERIFIED=128u
+};
 typedef struct {
   size_t struct_size;
   exr_font *fallback_font; /* Optional ordered font set, retained until fixed_free. */
@@ -30,15 +43,16 @@ typedef struct {
   const void *pdf_password; /* Borrowed for this call only; NULL tries empty password. */
   size_t pdf_password_size; /* Explicit bytes; R2-4 PDFDocEncoding, R5-6 UTF-8. */
   exr_pdf_security_info *pdf_security; /* Optional, initialize struct_size; written on success. */
+  uint32_t *presentation_issues; /* Optional; written only on successful PPT/PPTX open. */
 } exr_fixed_open_options;
 EXR_API int exr_pdf_crypto_available(void);
-/* Built-in fixed-format readers (PDF, CBZ, legacy PPT and PPTX). Legacy PPT
-   uses the OLE compound-document reader and paints solid rectangles, ellipses
-   and lines; recoverable drawing defects carry counts in error->message.
-   PPTX exposes slide order and point geometry with blank drawing, including
-   zero slides. A successful PPTX open may carry skipped-slide warnings.
+/* Built-in fixed-format readers (PDF, CBZ, legacy PPT and PPTX). Presentation
+   pages expose drawing, semantic text and point geometry. Known recoverable
+   fidelity losses are available via presentation_issues and may also produce
+   text diagnostics in error->message. Zero-slide presentations are valid.
    Memory input is copied;
-   file input uses UTF-8 paths. No system font lookup or eager page painting. */
+   file input uses UTF-8 paths. Presentation fonts are selected from host fonts.
+   PDF uses the caller's fallback_font. Page painting is on demand. */
 EXR_API exr_status exr_fixed_open_memory(exr_format format,const void *data,size_t size,
                                           const exr_fixed_open_options *options,
                                           exr_fixed_document **out,exr_error *error);

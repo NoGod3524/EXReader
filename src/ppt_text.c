@@ -283,10 +283,15 @@ static exr_status text_paragraph(exr_ppt_drawing *d,exr_ppt_text *text,exr_ppt_t
     }
   }
   *y+=base->after_pct ? base->after*base->size : base->after;
-  if(layout->glyph_count>(EXR_MAX_INPUT-d->text_bytes)/sizeof(exr_glyph)) {
+  if(model->size>EXR_MAX_INPUT-d->text_bytes ||
+     layout->glyph_count>(EXR_MAX_INPUT-d->text_bytes-model->size)/sizeof(exr_glyph)) {
     status=exr_fail(e,EXR_LIMIT,"PPT text storage exceeds 128 MiB");goto done;
   }
-  d->text_bytes+=layout->glyph_count*sizeof(exr_glyph);para->layout=layout;layout=NULL;
+  d->text_bytes+=layout->glyph_count*sizeof(exr_glyph)+model->size;
+  para->source=(exr_ppt_text_source){model->text,model->size,
+    bullet_end<model->node_count ? model->nodes[bullet_end].start : model->size};
+  model->text=NULL;
+  para->layout=layout;layout=NULL;
 done:
   exr_layout_free(layout);free(styles);free(spans);free(bullet.data);free(bullet_glyphs);exr_document_free(model);
   return status;
@@ -375,11 +380,85 @@ exr_status exr_ppt_text_draw(const exr_ppt_shape *shape,const double matrix[6],c
   return status==EXR_OK ? restore : status;
 }
 
+/* Layout glyphs keep source ranges even when a word is shaped as contextual
+   glyphs or reordered. Expose the authored UTF-8 and transform its selectable
+   em boxes just as the renderer transforms the glyphs. */
+exr_status exr_ppt_fixed_text_add(exr_ppt_fixed_text *builder,const exr_ppt_text_source *source,
+  const exr_layout *layout,const double matrix[6],const exr_control *control,exr_error *e) {
+  size_t i,base,length;
+  if(!source->data || source->begin>=source->size) return EXR_OK;
+  length=source->size-source->begin;
+  if(builder->text.size && builder->text.data[builder->text.size-1]!='\n' && !exr_append(&builder->text,"\n",1))
+    return exr_fail(e,EXR_LIMIT,"Presentation page text exceeds budget");
+  base=builder->text.size;
+  if(!exr_append(&builder->text,source->data+source->begin,length))
+    return exr_fail(e,EXR_LIMIT,"Presentation page text exceeds budget");
+  if(!layout) return EXR_OK;
+  for(i=0;i<layout->glyph_count;i++) {
+    const exr_glyph *g=&layout->glyphs[i];
+    exr_text_region region={0};
+    exr_face *face;
+    double x0,x1,y0,y1,quad[8];
+    size_t k,start=g->cluster_start,end=g->cluster_end;
+    if(!(i&255) && exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+    if((g->flags&EXR_GLYPH_HIDDEN) || start<source->begin || end>source->size || start>=end) continue;
+    if(builder->count>=EXR_MAX_TEXT/sizeof(region) ||
+       !exr_grow((void **)&builder->regions,&builder->capacity,builder->count+1,sizeof(region)))
+      return exr_fail(e,EXR_LIMIT,"Presentation page text regions exceed budget");
+    face=&layout->font->faces[g->font_index];
+    if(exr_font_size(face,g->size)) return exr_fail(e,EXR_FONT,"Cannot size presentation text font");
+    x0=g->x+g->offset_x; x1=x0+fmax(fabs(g->advance),g->size*0.1);
+    y0=g->baseline-g->offset_y-exr_font_ascent(face);
+    y1=g->baseline-g->offset_y+exr_font_descent(face);
+    quad[0]=quad[6]=x0; quad[2]=quad[4]=x1; quad[1]=quad[3]=y0; quad[5]=quad[7]=y1;
+    region.start=base+start-source->begin; region.end=base+end-source->begin;
+    for(k=0;k<8;k+=2) {
+      region.quad[k]=matrix[0]*quad[k]+matrix[2]*quad[k+1]+matrix[4];
+      region.quad[k+1]=matrix[1]*quad[k]+matrix[3]*quad[k+1]+matrix[5];
+    }
+    builder->regions[builder->count++]=region;
+  }
+  return EXR_OK;
+}
+
+exr_status exr_ppt_fixed_text_finish(exr_ppt_fixed_text *builder,exr_status status,
+  const exr_control *control,exr_fixed_text **out,exr_error *e) {
+  if(status==EXR_OK) status=exr_fixed_text_create(builder->text.data,builder->text.size,
+    builder->regions,builder->count,control,out,e);
+  free(builder->text.data);
+  free(builder->regions);
+  return status;
+}
+
+exr_status exr_ppt_text_page(void *context,size_t page,const exr_control *control,exr_fixed_text **out,exr_error *e) {
+  const exr_ppt_drawing *d=context;
+  exr_ppt_fixed_text builder={0};
+  exr_status status=EXR_OK;
+  size_t i,j;
+  if(page>=d->pages) return exr_fail(e,EXR_ARGUMENT,"Invalid PPT slide index");
+  for(i=d->slides[page].first;status==EXR_OK && i<d->slides[page].first+d->slides[page].count;i++) {
+    const exr_ppt_shape *shape=&d->shapes[i];
+    const exr_ppt_text *text=shape->text;
+    double placed[6]={1,0,0,1,fmin(shape->bounds[0],shape->bounds[2]),fmin(shape->bounds[1],shape->bounds[3])};
+    status=exr_control_cancel(control,e);
+    if(!text) continue;
+    for(j=0;status==EXR_OK && j<text->paragraph_count;j++) {
+      const exr_ppt_text_paragraph *para=&text->paragraphs[j];
+      exr_ppt_text_source source=para->layout ? para->source : (exr_ppt_text_source){text->value,para->end,para->start};
+      status=exr_ppt_fixed_text_add(&builder,&source,para->layout,placed,control,e);
+    }
+  }
+  return exr_ppt_fixed_text_finish(&builder,status,control,out,e);
+}
+
 void exr_ppt_text_free(exr_ppt_drawing *d) {
   size_t i,j;
   for(i=0;i<d->count;i++) if(d->shapes[i].text) {
     exr_ppt_text *text=d->shapes[i].text;
-    for(j=0;j<text->paragraph_count;j++) exr_layout_free(text->paragraphs[j].layout);
+    for(j=0;j<text->paragraph_count;j++) {
+      exr_layout_free(text->paragraphs[j].layout);
+      free(text->paragraphs[j].source.data);
+    }
     free(text->value);free(text->runs);free(text->paragraphs);free(text);d->shapes[i].text=NULL;
   }
   for(i=0;i<d->text_font_count;i++) exr_font_free(d->text_fonts[i].font);
