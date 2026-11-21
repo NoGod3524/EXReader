@@ -64,7 +64,8 @@ class Engine:
             fn = getattr(self.lib, name)
             fn.argtypes, fn.restype = args, result
 
-    def check(self, data, pages=None, dimensions=(720, 540), code=0, message='', labels=None, suffix='.pptx'):
+    def check(self, data, pages=None, dimensions=(720, 540), code=0, message='', labels=None,
+              suffix='.pptx', blank=False):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / ('幻灯片' + suffix)
             path.write_bytes(data)
@@ -98,7 +99,12 @@ class Engine:
                         assert status == 0, (status, error.message)
                         try:
                             assert (bitmap.width, bitmap.height, bitmap.channels) == (*dimensions, 4)
-                            assert C.string_at(bitmap.pixels, bitmap.stride * bitmap.height) == b'\xff' * (bitmap.stride * bitmap.height)
+                            pixels = C.string_at(bitmap.pixels, bitmap.stride * bitmap.height)
+                            if blank:
+                                assert pixels.count(255) == len(pixels), (mode, i)
+                            else:
+                                # Fixture titles inherit their geometry from the layout.
+                                assert min(pixels) < 200, (mode, i)
                         finally:
                             self.lib.exr_bitmap_free(C.byref(bitmap))
                     # Empty decks and skipped pages still reject an out-of-range render.
@@ -112,7 +118,13 @@ class Engine:
 def run(engine, group):
     if group in {Path(e['file']).stem for e in MANIFEST}:
         e = next(e for e in MANIFEST if Path(e['file']).stem == group)
-        engine.check((HERE / e['file']).read_bytes(), e['pages'], (e['cx'] / 12700, e['cy'] / 12700))
+        data = (HERE / e['file']).read_bytes()
+        engine.check(data, e['pages'], (e['cx'] / 12700, e['cy'] / 12700))
+        if group == 'title':
+            part = 'ppt/slides/slide1.xml'
+            with ZipFile(BytesIO(data)) as source:
+                slide = source.read(part)
+            engine.check(mutate(data, {part: slide.replace(b'title: slide 1', b'')}), 1, blank=True)
         print(f"{group}: engine={e['pages']} python-pptx={e['pages']}")
         return
     data = (HERE / 'layouts.pptx').read_bytes()
