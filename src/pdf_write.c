@@ -95,8 +95,15 @@ static exr_status validate(const exr_page_annotation *a,const exr_control *contr
 static void add(pdf_writer *w,const char *s,size_t n) {
   size_t limit=w->file_limit ? w->file_limit-w->input_size : EXR_MAX_TEXT;
   if(w->status!=EXR_OK) return;
-  if(w->bytes.size>limit || n>limit-w->bytes.size) w->status=exr_fail(w->error,EXR_LIMIT,"PDF revision exceeds its output budget");
-  else if(!exr_append(&w->bytes,s,n)) w->status=exr_fail(w->error,EXR_MEMORY,"PDF revision allocation failed");
+  if(w->bytes.size>limit || n>limit-w->bytes.size) {
+    w->status=exr_fail(w->error,EXR_LIMIT,"PDF revision exceeds its output budget"); return;
+  }
+  /* A revision may contain copied binary streams above the text buffer cap. */
+  if(!exr_grow((void **)&w->bytes.data,&w->bytes.capacity,w->bytes.size+n+1,1)) {
+    w->status=exr_fail(w->error,EXR_MEMORY,"PDF revision allocation failed"); return;
+  }
+  if(n) memcpy(w->bytes.data+w->bytes.size,s,n);
+  w->bytes.size+=n; w->bytes.data[w->bytes.size]=0;
 }
 static void literal(pdf_writer *w,const char *s) { add(w,s,strlen(s)); }
 static void format(pdf_writer *w,const char *fmt,...) {
