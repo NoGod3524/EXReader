@@ -367,11 +367,10 @@ static int contains_line(const char *list, const char *name) {
 }
 static int names(FT_Face face, exr_fm_face *out) {
   FT_UInt i, count = FT_Get_Sfnt_Name_Count(face);
-  char *typographic = NULL, *subfamily = NULL;
+  char *typographic = NULL, *subfamily = NULL, *compatible = NULL, *text;
   exr_buffer aliases = {0};
   for (i = 0; i < count; i++) {
     FT_SfntName name;
-    char *text;
     if (FT_Get_Sfnt_Name(face, i, &name)) continue;
     if (name.name_id != TT_NAME_ID_FONT_FAMILY && name.name_id != TT_NAME_ID_TYPOGRAPHIC_FAMILY &&
         name.name_id != TT_NAME_ID_TYPOGRAPHIC_SUBFAMILY) continue;
@@ -380,12 +379,13 @@ static int names(FT_Face face, exr_fm_face *out) {
     if (name.platform_id == TT_PLATFORM_MICROSOFT && name.language_id == TT_MS_LANGID_ENGLISH_UNITED_STATES) {
       if (name.name_id == TT_NAME_ID_TYPOGRAPHIC_FAMILY && !typographic) { typographic = text; continue; }
       if (name.name_id == TT_NAME_ID_TYPOGRAPHIC_SUBFAMILY && !subfamily) { subfamily = text; continue; }
+      if (name.name_id == TT_NAME_ID_FONT_FAMILY && !compatible) {
+        compatible = exr_copy(text, strlen(text));
+        if (!compatible) goto memory;
+      }
     }
     if (name.name_id != TT_NAME_ID_TYPOGRAPHIC_SUBFAMILY && !contains_line(aliases.data, text) &&
-        ((aliases.size && !exr_append(&aliases, "\n", 1)) || !exr_append(&aliases, text, strlen(text)))) {
-      free(text); free(typographic); free(subfamily); free(aliases.data);
-      return 0;
-    }
+        ((aliases.size && !exr_append(&aliases, "\n", 1)) || !exr_append(&aliases, text, strlen(text)))) goto memory;
     free(text);
   }
   if (typographic) out->family = typographic;
@@ -399,10 +399,14 @@ static int names(FT_Face face, exr_fm_face *out) {
     out->style_name = exr_copy(style, strlen(style));
   }
   out->aliases = aliases.data ? aliases.data : exr_copy("", 0);
+  out->compatible_family = compatible;
   return out->family && out->style_name && out->aliases;
+memory:
+  free(text); free(typographic); free(subfamily); free(compatible); free(aliases.data);
+  return 0;
 }
 static void face_clear(exr_fm_face *face) {
-  free(face->family); free(face->style_name); free(face->aliases); free(face->ranges);
+  free(face->family); free(face->style_name); free(face->compatible_family); free(face->aliases); free(face->ranges);
   memset(face, 0, sizeof(*face));
 }
 void exr_fm_file_clear(exr_fm_file *file) {

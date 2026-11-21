@@ -9,7 +9,7 @@
 #define EXR_FM_MAX_DEPTH 8
 typedef struct {
   unsigned face_index, style, weight, scripts, color;
-  char *family, *style_name;
+  char *family, *style_name, *compatible_family;
   char *aliases; /* '\n'-separated localized family names, may be empty. */
   uint32_t *ranges; /* Inclusive [start,end] pairs, ascending. */
   size_t range_count, codepoints;

@@ -55,6 +55,12 @@ if __name__ == '__main__':
     out = Path(__file__).resolve().parent / 'fixtures/font_manager'
     out.mkdir(parents=True, exist_ok=True)
     latin = [32] + list(range(0x21, 0x7f))
+    for family, filename in [('EXR FM Body Display', 'compatible-display.ttf'),
+                             ('EXR FM Body', 'compatible-regular.ttf')]:
+        face = font(family, 'Regular', 400, latin)
+        face['name'].setName('EXR FM Body', 16, 3, 1, 0x409)
+        face['name'].setName('Display' if family.endswith('Display') else 'Regular', 17, 3, 1, 0x409)
+        face.save(out / filename)
     font('EXR FM Latin Serif', 'Regular', 400, latin).save(out / 'latin-serif.ttf')
     # Serif: 一 中 文 紅 夢 、 。 ; lacks 樓 (U+6A13) on purpose.
     font('EXR FM CJK Serif', 'Regular', 400,

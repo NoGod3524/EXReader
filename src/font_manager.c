@@ -433,7 +433,18 @@ exr_status exr_font_manager_shared_font(const exr_font_manager *m, exr_font_blob
     status = cached_blob(m, c, faces[i], &blobs[i], &index[i], e);
     if (status != EXR_OK) return status;
   }
-  return exr_font_create_shared(blobs, index, count, out, e);
+  status = exr_font_create_shared(blobs, index, count, out, e);
+  if (status == EXR_OK) {
+    /* PowerPoint names compatibility families separately within a typographic
+       group. Preserve their identities when flow measures mixed-family runs. */
+    for (i = 0; i < count; i++) {
+      const char *family = face_at(m, faces[i])->compatible_family;
+      exr_face *face = &(*out)->faces[i];
+      if (family && *family && strlen(family) < sizeof(face->family))
+        memcpy(face->family, family, strlen(family) + 1);
+    }
+  }
+  return status;
 }
 static int covers(const exr_fm_face *f, uint32_t cp) {
   size_t lo = 0, hi = f->range_count;
@@ -526,13 +537,20 @@ static void add_family(const exr_font_manager *m, const char *family, unsigned s
   for (;;) {
     size_t best = SIZE_MAX;
     unsigned long best_distance = 0;
+    int best_compatible = 0;
     if (c->count >= EXR_FONT_CHAIN_MAX) return;
     for (i = 0; i < m->face_count; i++) {
       const exr_fm_face *f = face_at(m, i);
+      int compatible;
       unsigned long d;
       if (listed(c, i) || !named(f, family) || (styles_seen & (1u << f->style))) continue;
       d = distance(f, style);
-      if (best == SIZE_MAX || d < best_distance) { best = i; best_distance = d; }
+      compatible = f->compatible_family && exr_family_equal(family, f->compatible_family);
+      if (best == SIZE_MAX || d < best_distance || (d == best_distance && compatible > best_compatible)) {
+        best = i;
+        best_distance = d;
+        best_compatible = compatible;
+      }
     }
     if (best == SIZE_MAX) return;
     if (!c->count || contribution(face_at(m, best), c, 0)) append(m, best, step, c);

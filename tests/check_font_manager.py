@@ -23,6 +23,9 @@ with tempfile.TemporaryDirectory(prefix="exr-font-manager-") as directory:
         (root / "duplicates").mkdir()
         for i in range(40):
             shutil.copyfile(Path(fixtures) / "latin-serif.ttf", root / "duplicates" / f"copy-{i}.ttf")
+        (root / "compatible").mkdir()
+        for name in ("compatible-display.ttf", "compatible-regular.ttf"):
+            shutil.copyfile(Path(fixtures) / name, root / "compatible" / name)
     if group == "integration":
         shutil.copyfile(Path(fixtures) / "many-scripts.ttc", root / "extra" / "many-scripts.ttc")
         with zipfile.ZipFile(root / "embedded.epub", "w") as book:

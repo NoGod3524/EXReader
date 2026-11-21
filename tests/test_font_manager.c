@@ -176,6 +176,28 @@ static void selection(void) {
     picked(m,"EXR FM Latin Serif",0,0x1f600,"EXR FM Emoji",EXR_FONT_STEP_DISCOVERED);
     exr_font_manager_free(m);
   }
+  {
+    char compatible[4096]; size_t pass;
+    path(compatible,"compatible");
+    o=options(locations);
+    locations[0]=(exr_font_location){compatible,EXR_FONT_LOCATION_DIRECTORY,0};
+    o.cache_path=cache;
+    for(pass=0;pass<2;pass++) {
+      const char *families[]={"EXR FM Body","EXR FM Body Display"};
+      const char *styles[]={"Regular","Display"};
+      size_t i;
+      OK(exr_font_manager_create(&o,&m,&error));
+      if(pass) CHECK(summary(m).parsed_files==0);
+      for(i=0;i<2;i++) {
+        exr_font_face_info f={0}; f.struct_size=sizeof(f);
+        p=pick(m,families[i],0,'A');
+        CHECK(p.face!=SIZE_MAX && p.step==EXR_FONT_STEP_REQUESTED);
+        OK(exr_font_manager_face(m,p.face,&f,&error));
+        CHECK(!strcmp(f.family,"EXR FM Body") && !strcmp(f.style_name,styles[i]));
+      }
+      exr_font_manager_free(m);
+    }
+  }
 }
 static void compare(exr_font_manager *a,exr_font_manager *b) {
   size_t i; CHECK(exr_font_manager_face_count(a)==exr_font_manager_face_count(b));
