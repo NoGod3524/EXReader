@@ -149,6 +149,20 @@ def run(engine, group):
     elif group == 'detection':
         engine.check(data, 5, suffix='.bin')
         engine.check(data, 5, suffix='.PPTX')
+        import xml.etree.ElementTree as ET
+        key = '[Content_Types].xml'
+        with ZipFile(BytesIO(data)) as archive:
+            tree = ET.fromstring(archive.read(key))
+        encoded = ET.tostring(tree, encoding='utf-16', xml_declaration=True)
+        engine.check(mutate(data, {key: encoded}), 5, suffix='.bin')
+        big_endian = b'\xfe\xff' + encoded.decode('utf-16').encode('utf-16be')
+        engine.check(mutate(data, {key: big_endian}), 5, suffix='.bin')
+        mime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'
+        for item in tree:
+            if item.get('ContentType') == mime:
+                item.set('ContentType', 'application/xml')
+        tree.append(ET.Comment(mime))
+        engine.check(mutate(data, {key: ET.tostring(tree)}), code=5, message='content type missing')
         changed = mutate(data, {'[Content_Types].xml': b'<Types>application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml</Types>'})
         engine.check(changed, code=5, message='content type missing')
     elif group == 'limit':

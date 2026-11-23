@@ -319,7 +319,7 @@ exr_status exr_fixed_open_memory(exr_format format,const void *data,size_t size,
   return open_data(copy,size,"",&options,NULL,0,out,e);
 }
 /* Takes ownership of mapping on every path. Used by the streaming library for
-   a stored PDF whose bytes were paged into an anonymous mapping. */
+   PDF import snapshots and stored PDFs paged into an anonymous mapping. */
 exr_status exr_fixed_open_mapped(exr_format format,exr_mapping *mapping,const exr_fixed_open_options *input,
                                  exr_fixed_document **out,exr_error *e) {
   exr_fixed_open_options options; exr_status status;

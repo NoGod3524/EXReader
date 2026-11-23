@@ -48,16 +48,28 @@ static void rejected(const char *name) {
 }
 static exr_bitmap render_ri_update(const unsigned char *base,size_t base_size,size_t prev_xref,
                                    const char *stream,exr_status expected) {
-  unsigned char *buf=malloc(base_size+2048); size_t at=base_size,obj_off,xref_off;
+  size_t capacity=base_size+strlen(stream)+1024,at=base_size,page_off,obj_off,image_off,xref_off;
+  unsigned char *buf=malloc(capacity);
   exr_fixed_document *d=NULL; exr_bitmap out={0}; exr_fixed_render_options options={0};
   CHECK(buf); memcpy(buf,base,base_size);
+  buf[at++]='\n'; page_off=at;
+  at+=(size_t)snprintf((char *)buf+at,capacity-at,
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 128 16] /Contents 4 0 R "
+    "/Resources << /ExtGState << /GSp 6 0 R /GSabs 8 0 R >> /XObject << /Im 10 0 R >> "
+    "/ColorSpace << /CS1 [/ICCBased 9 0 R] /Idx [/Indexed /CS1 0 <33CCCC1A>] >> >> >>\nendobj\n");
   obj_off=at;
-  at+=(size_t)snprintf((char *)buf+at,2048-(at-base_size),
-    "\n4 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n",strlen(stream),stream);
+  at+=(size_t)snprintf((char *)buf+at,capacity-at,
+    "4 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n",strlen(stream),stream);
+  image_off=at;
+  at+=(size_t)snprintf((char *)buf+at,capacity-at,
+    "10 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+    "/ColorSpace [/Indexed [/ICCBased 9 0 R] 0 <33CCCC1A>] /Length 1 >>\nstream\n%c\nendstream\nendobj\n",0);
   xref_off=at;
-  at+=(size_t)snprintf((char *)buf+at,2048-(at-base_size),
-    "xref\n4 1\n%010zu 00000 n \ntrailer\n<< /Size 10 /Root 1 0 R /Prev %zu >>\nstartxref\n%zu\n%%%%EOF\n",
-    obj_off+1,prev_xref,xref_off);
+  at+=(size_t)snprintf((char *)buf+at,capacity-at,
+    "xref\n3 2\n%010zu 00000 n \n%010zu 00000 n \n10 1\n%010zu 00000 n \n"
+    "trailer\n<< /Size 11 /Root 1 0 R /Prev %zu >>\nstartxref\n%zu\n%%%%EOF\n",
+    page_off,obj_off,image_off,prev_xref,xref_off);
+  CHECK(at<capacity);
   OK(exr_fixed_open_memory(EXR_PDF,buf,at,NULL,&d,&error)); CHECK(d);
   options.channels=4; options.background=0xffffffff;
   CHECK(exr_fixed_render(d,0,1,&options,&out,&error)==expected);
@@ -70,8 +82,11 @@ static void test_ri_operator(void) {
   const char *stream=
     "q /RelativeColorimetric ri /CS1 cs 0.2 0.8 0.8 0.1 scn 0 0 32 16 re f Q "
     "q /Perceptual ri /CS1 cs 0.2 0.8 0.8 0.1 scn 32 0 32 16 re f Q "
-    "q /Saturation ri /CS1 cs 0.2 0.8 0.8 0.1 scn 64 0 32 16 re f Q "
-    "q /AbsoluteColorimetric ri /CS1 cs 0.2 0.8 0.8 0.1 scn 96 0 32 16 re f Q";
+    "q /CS1 cs 0.2 0.8 0.8 0.1 scn /Saturation ri 64 0 32 16 re f Q "
+    "q /CS1 CS 0.2 0.8 0.8 0.1 SCN /GSabs gs 16 w 96 8 m 128 8 l S Q";
+  const char *indexed_stream=
+    "/Idx cs 0 scn q /GSp gs 0 0 32 16 re f Q 32 0 32 16 re f "
+    "q 32 0 0 16 64 0 cm /Im Do Q q /Perceptual ri 32 0 0 16 96 0 cm /Im Do Q";
   const char *fallback_stream=
     "q /AbsoluteColorimetric ri /CustomVendorIntent ri /CS1 cs 0.2 0.8 0.8 0.1 scn 0 0 32 16 re f Q";
   snprintf(path,sizeof(path),"%s/pdf-color/intent-intents.pdf",directory);
@@ -89,6 +104,16 @@ static void test_ri_operator(void) {
 #else
   near(&page,16,8,179,26,26,"ri relative alternate");
   near(&page,112,8,179,26,26,"ri absolute alternate");
+#endif
+  exr_bitmap_free(&page);
+  page=render_ri_update(base,(size_t)n,prev_xref,indexed_stream,EXR_OK);
+#ifdef EXR_ENABLE_ICC
+  near(&page,16,8,175,80,62,"indexed fill after gs");
+  near(&page,48,8,174,73,53,"indexed fill after restore");
+  near(&page,80,8,174,73,53,"indexed image relative");
+  near(&page,112,8,175,80,62,"indexed image perceptual");
+#else
+  near(&page,16,8,179,26,26,"indexed fill alternate");
 #endif
   exr_bitmap_free(&page);
   /* ISO 32000-1 8.6.5.8: unrecognized ri name falls back to RelativeColorimetric. */

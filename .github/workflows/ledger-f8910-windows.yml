@@ -67,9 +67,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          # Gutenberg regenerated pg11 upstream; seed the tracked frozen originals (hash-verified below).
-          New-Item -ItemType Directory -Force build/f08-books | Out-Null
-          Copy-Item evidence/dfinal-b-budget-security-20261114/frozen-books/*.epub build/f08-books/
           python tests/reader_perf_windows/render_budget.py --fetch-corpus --manifest tests/reader_perf_windows/render-corpus.json --corpus build/f08-books *> f08-fetch.txt
           exit $LASTEXITCODE
       - name: Measure fixed original books (render, present, first interactive, fixed budgets)
@@ -153,8 +150,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          New-Item -ItemType Directory -Force build/f08-books | Out-Null
-          Copy-Item evidence/dfinal-b-budget-security-20261114/frozen-books/*.epub build/f08-books/
           python tests/reader_perf_windows/render_budget.py --fetch-corpus --manifest tests/reader_perf_windows/render-corpus.json --corpus build/f08-books *> fetch.txt
           python -m pip install --disable-pip-version-check "uiautomation==2.0.29" *> pip.txt
           exit 0
@@ -166,7 +161,7 @@ jobs:
           # exit still ships usable output on this runner, so read the code by hand and gate
           # on the evidence itself instead of on the exit status.
           $PSNativeCommandUseErrorActionPreference = $false
-          python evidence/ledger-f08-f09-f10-r2-20261115/F09-keyboard-single-activation.py --binary build/audit/EXReaderAudit.exe --book build/f08-books/pg11.epub --font C:/Windows/Fonts/segoeui.ttf --output f09-keyboard --extended --reach *> f09-keyboard.txt
+          python tests/reader_a11y_windows/capture_single_activation.py --binary build/audit/EXReaderAudit.exe --book build/f08-books/pg11.epub --font C:/Windows/Fonts/segoeui.ttf --output f09-keyboard --extended --reach *> f09-keyboard.txt
           $collectExit = $LASTEXITCODE
           $PSNativeCommandUseErrorActionPreference = $true
           "exit=$collectExit" | Tee-Object f09-keyboard.txt -Append

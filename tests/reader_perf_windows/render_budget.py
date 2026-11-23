@@ -144,14 +144,15 @@ def measure_shelf(args):
 
 
 def fetch_corpus(manifest, directory):
-    """Fetch provenance URLs, refusing regenerated upstream files."""
+    """Fetch the pinned originals and verify their hashes before writing."""
     directory.mkdir(parents=True, exist_ok=True)
     for book in manifest['books']:
         path = directory / book['file']
         if path.is_file() and identity(path)['sha256'] == book['sha256']:
             print('verified cached original:', book['file'])
             continue
-        with urllib.request.urlopen(book['source'], timeout=60) as response:
+        url = manifest['frozen_base_url'] + book['file'] if 'frozen_base_url' in manifest else book['source']
+        with urllib.request.urlopen(url, timeout=60) as response:
             data = response.read((32 << 20) + 1)
         if len(data) > 32 << 20 or hashlib.sha256(data).hexdigest() != book['sha256']:
             raise ValueError('upstream original changed or exceeded limit: ' + book['file'])
@@ -214,6 +215,10 @@ def self_check():
                 'sha256': hashlib.sha256(b'frozen-original').hexdigest()}
         fetch_corpus({'books': [book]}, directory)
         fetch_corpus({'books': [book]}, directory)
+        frozen = {'books': [dict(book, source='data:text/plain,regenerated')],
+                  'frozen_base_url': directory.as_uri() + '/'}
+        fetch_corpus(frozen, directory / 'fresh')
+        assert (directory / 'fresh' / book['file']).read_bytes() == b'frozen-original'
         bad = dict(book, file='bad.epub', sha256='0'*64)
         try:
             fetch_corpus({'books': [bad]}, directory)

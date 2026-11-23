@@ -167,14 +167,43 @@ static void concurrent_mutators(const char *dir) {
   for(a=0;a<64;a++) for(b=0;b<64;b++) CHECK(jobs[2].ids[a]!=jobs[3].ids[b]);
   exr_library_close(l); remove(path);
 }
+static void presentation_imports(const char *fixtures) {
+  const struct { const char *file; exr_format format; size_t pages; } cases[]={
+    {"ppt-text/hello.ppt",EXR_PPT,1}, {"pptx-skeleton/standard.pptx",EXR_PPTX,1},
+    {"pptx-skeleton/empty.pptx",EXR_PPTX,0}
+  };
+  exr_library *l=NULL;
+  OK(exr_library_open(":memory:",&l,&error));
+  for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+    char path[4096]; int64_t id,dup; int created;
+    exr_book *books=NULL; exr_fixed_document *doc=NULL; size_t pages,count;
+    snprintf(path,sizeof(path),"%s/%s",fixtures,cases[i].file);
+    FILE *f=fopen(path,"rb"); CHECK(f && !fseek(f,0,SEEK_END));
+    long size=ftell(f); CHECK(size>0); rewind(f);
+    void *bytes=malloc((size_t)size); CHECK(bytes && fread(bytes,1,(size_t)size,f)==(size_t)size && !fclose(f));
+    OK(exr_library_import_unique(l,cases[i].format,bytes,(size_t)size,cases[i].file,&id,&created,&error)); CHECK(created);
+    OK(exr_library_import_unique(l,cases[i].format,bytes,(size_t)size,NULL,&dup,&created,&error)); CHECK(dup==id && !created);
+    OK(exr_library_import(l,cases[i].format,bytes,(size_t)size,NULL,&dup,&error)); CHECK(dup!=id);
+    free(bytes);
+    OK(exr_library_fixed(l,id,NULL,&doc,&error)); exr_fixed_pages(doc,&pages); CHECK(pages==cases[i].pages); exr_fixed_free(doc);
+    OK(exr_library_books(l,cases[i].file,&books,&count,&error)); CHECK(count==1 && books[0].id==id && books[0].format==cases[i].format);
+    books[0].favorite=1; OK(exr_library_update(l,&books[0],&error));
+    books[0].position=pages ? pages : 1; CHECK(exr_library_update(l,&books[0],&error)==EXR_ARGUMENT);
+    exr_books_free(books,count);
+  }
+  exr_library_close(l);
+}
 int main(int argc,char **argv) {
   exr_library *l=NULL,*other=NULL; char path[4096],backup[4096]; int64_t a,b,id,note_id; int created; exr_note note={0},*notes=NULL; size_t n; exr_book *books=NULL; void *cover=NULL;
   const char source[]="Exact text",changed[]="Exact texT"; CHECK(argc==3);
+  presentation_imports(argv[1]);
   snprintf(path,sizeof(path),"%s/unique-library.sqlite",argv[2]); snprintf(backup,sizeof(backup),"%s/unique-backup.sqlite",argv[2]); remove(path); remove(backup);
   OK(exr_library_open(path,&l,&error));
   OK(exr_library_import_unique(l,EXR_TXT,source,sizeof(source)-1,"First",&a,&created,&error)); CHECK(a>0 && created==1);
   OK(exr_library_import_unique(l,EXR_TXT,source,sizeof(source)-1,"Ignored title",&id,&created,&error)); CHECK(id==a && !created); count_books(l,1);
-  OK(exr_library_books(l,"First",&books,&n,&error)); CHECK(n==1); books[0].position=3; books[0].favorite=1; OK(exr_library_update(l,&books[0],&error)); exr_books_free(books,n);
+  OK(exr_library_books(l,"First",&books,&n,&error)); CHECK(n==1);
+  books[0].position=sizeof(source)-1; OK(exr_library_update(l,&books[0],&error));
+  books[0].position=3; books[0].favorite=1; OK(exr_library_update(l,&books[0],&error)); exr_books_free(books,n);
   OK(exr_library_cover(l,a,"cover",5,&error)); note.book_id=a; note.start=0; note.end=5; note.text="Note"; OK(exr_library_note(l,&note,&note_id,&error));
   OK(exr_library_import(l,EXR_TXT,source,sizeof(source)-1,"Duplicate allowed",&b,&error)); CHECK(b!=a);
   OK(exr_library_import_unique(l,EXR_TXT,source,sizeof(source)-1,NULL,&id,&created,&error)); CHECK(id==a && !created);

@@ -1,5 +1,6 @@
 {
   "scope": "Three fixed Gutenberg originals; sequential host renders, not a populated shelf workload",
+  "frozen_base_url": "https://raw.githubusercontent.com/NoGod3524/EXReader/eed3a225c3e76fdcbc7292069d5712acbe191708/evidence/dfinal-b-budget-security-20261114/frozen-books/",
   "books": [
     {
       "file": "pg1.epub",
