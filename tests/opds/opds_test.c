@@ -684,6 +684,11 @@ static int n_http_errors(void) {
   CHECK_ST(opds_fetch_feed(c, U("/status/500"), NULL, &f, &E), OPDS_HTTP); CHECK(E.http_status == 500);
   CHECK_ST(opds_fetch_feed(c, U("/status/403"), NULL, &f, &E), OPDS_HTTP); CHECK(E.http_status == 403);
   opds_client_free(c);
+  char header[6000];
+  memset(header, 'x', sizeof(header)-1); header[sizeof(header)-1] = 0;
+  cf.credential_origin = A; cf.authorization = header; c = mk(&cf);
+  CHECK_ST(fetch_path(c, "/c/o1/root.xml", &f), OPDS_LIMIT);
+  opds_client_free(c);
   return 0;
 }
 static int n_https_needs_host(void) {

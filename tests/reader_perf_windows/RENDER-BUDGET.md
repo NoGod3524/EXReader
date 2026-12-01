@@ -9,13 +9,12 @@ cmake --build build/audit-msvc --target exreader-shell-selection-test
 python tests/reader_perf_windows/render_budget.py --binary build/audit-msvc/exreader-shell-selection-test.exe --font C:/Windows/Fonts/segoeui.ttf --manifest tests/reader_perf_windows/render-corpus.json --corpus C:/path/to/frozen/books --out render-realbooks.json --repeats 3
 ```
 
-Use the three originals listed in `render-corpus.json`. Their source URLs are
-provenance; Gutenberg may regenerate EPUB files. A changed SHA-256 must fail,
-not silently replace the frozen original. For a new runner, fetch the frozen
+Use the three originals listed in `render-corpus.json`. The manifest records
+their Gutenberg URLs and pins a Git commit containing the original EPUB bytes.
+For a new runner, fetch the frozen
 corpus with `python tests/reader_perf_windows/render_budget.py --fetch-corpus
 --manifest tests/reader_perf_windows/render-corpus.json --corpus build/frozen-books`.
-A regenerated upstream book fails the hash check; no alternate URL or replacement
-book is silently accepted.
+The fetcher verifies the SHA-256 of each download before saving it.
 
 The real-book path now uses the production `import_bounded_epub`, SDK source,
 `shell_epub_source` presentation wrapper and `bounded_pager`. Each book's fixed

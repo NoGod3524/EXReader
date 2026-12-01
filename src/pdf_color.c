@@ -6,7 +6,8 @@ typedef enum { SPACE_GRAY,SPACE_RGB,SPACE_CMYK,SPACE_CALGRAY,SPACE_CALRGB,SPACE_
 struct exr_pdf_colorspace {
   space_kind kind; unsigned components,high; int no_paint,resource_dependent;
   double ranges[2*EXR_PDF_MAX_COLORANTS],gamma[3],matrix[9],transform[9],offset[3];
-  unsigned char palette[1024];
+  unsigned char *palette;
+  unsigned palette_count;
   struct exr_pdf_colorspace *alternate;
   exr_pdf_function *function;
   exr_icc *icc;
@@ -81,7 +82,10 @@ exr_status exr_pdf_colorspace_rgb_intent(const exr_pdf_colorspace *s,const doubl
     exr_device_cmyk_rgb(NULL,v,rgb,intent);return EXR_OK;
   }
   if(s->kind==SPACE_INDEXED) {
-    unsigned index=(unsigned)floor(v[0]+.5); for(i=0;i<3;i++) rgb[i]=s->palette[index*4+i]/255.0; return EXR_OK;
+    unsigned index=(unsigned)floor(v[0]+.5);
+    if(s->palette_count>1) index+=(intent<4 ? intent : 1)*(s->high+1);
+    for(i=0;i<3;i++) rgb[i]=s->palette[index*3+i]/255.0;
+    return EXR_OK;
   }
   if(s->kind==SPACE_ICC) return s->icc ? exr_icc_rgb_intent(s->icc,v,rgb,intent,error) : exr_pdf_colorspace_rgb_intent(s->alternate,v,rgb,intent,error);
   if(s->kind==SPACE_TINT) {
@@ -177,14 +181,20 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
     else if(v && v->kind==EXR_PDF_STREAM) { status=exr_pdf_stream_data(file,ids[3],&lookup,&length,r->error); if(status!=EXR_OK) { exr_pdf_colorspace_free(base); goto done; } }
     else { exr_pdf_colorspace_free(base); goto bad; }
     if(length!=((size_t)s->high+1)*base->components) { exr_pdf_colorspace_free(base); goto bad; }
+    s->palette_count=exr_pdf_colorspace_uses_intent(base) ? 4 : 1;
+    s->palette=malloc(3*(s->high+1)*s->palette_count);
+    if(!s->palette) { exr_pdf_colorspace_free(base); goto memory; }
     for(i=0;i<=s->high;i++) {
       double values[EXR_PDF_MAX_COLORANTS],rgb[3]; unsigned k;
       if(!(i&63) && exr_control_cancel(r->control,r->error)!=EXR_OK) { exr_pdf_colorspace_free(base); status=EXR_CANCELLED; goto done; }
       for(k=0;k<base->components;k++) values[k]=base->ranges[2*k]+lookup[i*base->components+k]/255.0*(base->ranges[2*k+1]-base->ranges[2*k]);
-      status=exr_pdf_colorspace_rgb(base,values,rgb,r->error);
-      if(status!=EXR_OK) { exr_pdf_colorspace_free(base); goto done; }
-      for(k=0;k<3;k++) s->palette[i*4+k]=(unsigned char)floor(rgb[k]*255+.5);
-      s->palette[i*4+3]=255;
+      for(unsigned table=0;table<s->palette_count;table++) {
+        unsigned char *entry=s->palette+3*(table*(s->high+1)+i);
+        status=s->palette_count==1 ? exr_pdf_colorspace_rgb(base,values,rgb,r->error)
+                                  : exr_pdf_colorspace_rgb_intent(base,values,rgb,table,r->error);
+        if(status!=EXR_OK) { exr_pdf_colorspace_free(base); goto done; }
+        for(k=0;k<3;k++) entry[k]=(unsigned char)floor(rgb[k]*255+.5);
+      }
     }
     s->no_paint=exr_pdf_colorspace_no_paint(base);
     exr_pdf_colorspace_free(base); *out=s; return EXR_OK;
@@ -304,8 +314,8 @@ exr_status exr_pdf_colorspace_open(exr_pdf_file *file,uint32_t value,exr_pdf_fil
 }
 int exr_pdf_colorspace_cacheable(const exr_pdf_colorspace *s) { return !s || !s->resource_dependent; }
 int exr_pdf_colorspace_uses_intent(const exr_pdf_colorspace *s) {
-  /* An Indexed palette is already evaluated in relative colorimetric. */
   if(!s) return 0;
+  if(s->kind==SPACE_INDEXED) return s->palette_count>1;
   if(s->kind==SPACE_CMYK || s->kind==SPACE_ICC)
     return s->icc!=NULL || exr_pdf_colorspace_uses_intent(s->alternate);
   return s->kind==SPACE_TINT && exr_pdf_colorspace_uses_intent(s->alternate);
@@ -323,8 +333,8 @@ exr_status exr_pdf_colorspace_rgb_batch(const exr_pdf_colorspace *s,double *samp
   }
   return exr_icc_rgb_batch(s->icc,samples,count,rgb,intent,s->control,error);
 }
-void exr_pdf_colorspace_free(exr_pdf_colorspace *s) { if(s) { exr_pdf_colorspace_free(s->alternate); exr_pdf_function_free(s->function); if(!s->borrowed_icc) exr_icc_free(s->icc); free(s); } }
-size_t exr_pdf_colorspace_memory(const exr_pdf_colorspace *s) { return s ? sizeof(*s)+exr_pdf_colorspace_memory(s->alternate)+exr_pdf_function_memory(s->function)+(s->borrowed_icc ? 0 : exr_icc_memory(s->icc)) : 0; }
+void exr_pdf_colorspace_free(exr_pdf_colorspace *s) { if(s) { exr_pdf_colorspace_free(s->alternate); exr_pdf_function_free(s->function); if(!s->borrowed_icc) exr_icc_free(s->icc); free(s->palette); free(s); } }
+size_t exr_pdf_colorspace_memory(const exr_pdf_colorspace *s) { return s ? sizeof(*s)+3*(s->high+1)*s->palette_count+exr_pdf_colorspace_memory(s->alternate)+exr_pdf_function_memory(s->function)+(s->borrowed_icc ? 0 : exr_icc_memory(s->icc)) : 0; }
 int exr_pdf_colorspace_no_paint(const exr_pdf_colorspace *s) { return s && (s->no_paint || exr_pdf_colorspace_no_paint(s->alternate)); }
 size_t exr_pdf_colorspace_cost(const exr_pdf_colorspace *s) { return !s ? 0 : exr_pdf_colorspace_no_paint(s) ? s->components : s->components+exr_pdf_function_cost(s->function)+exr_icc_cost(s->icc)+exr_pdf_colorspace_cost(s->alternate); }
 unsigned exr_pdf_colorspace_components(const exr_pdf_colorspace *s) { return s ? s->components : 0; }

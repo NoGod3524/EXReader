@@ -101,7 +101,7 @@ EXR_API exr_status exr_library_epub_notes(exr_library *library,int64_t book_id,
 EXR_API void exr_epub_notes_free(exr_epub_note *notes,size_t count);
 /* Note IDs belong to this API's own namespace, not exr_library_remove_note. */
 EXR_API exr_status exr_library_remove_epub_note(exr_library *library,int64_t id,exr_error *error);
-/* Imports original bytes (including PDF/CBZ) and the first declared reflow cover-image up to 8 MiB.
+/* Imports original bytes (including PDF/CBZ/PPT/PPTX) and the first declared reflow cover-image up to 8 MiB.
    Larger covers remain in the original source; failed cover reads abort the insert. */
 EXR_API exr_status exr_library_import(exr_library *library, exr_format format, const void *data,
                                       size_t size, const char *title, int64_t *id,
@@ -115,8 +115,8 @@ EXR_API exr_status exr_library_import_unique(exr_library *library,exr_format for
 /* Streaming counterparts for large originals. The seekable source is borrowed
    only for the call; bytes are copied into SQLite in 64 KiB chunks, so the
    host never needs a contiguous copy. Source import supports EPUB/CBZ; file import
-   additionally supports PDF, whose metadata is read through a read-only file
-   mapping. EPUB imports read package metadata without loading XHTML; the ZIP
+   additionally supports PDF, whose metadata and original bytes are read from one private,
+   disk-backed snapshot. EPUB imports read package metadata without loading XHTML; the ZIP
    source limit remains 128 MiB. Author/cover stay empty in this bounded mode,
    global extent is unknown, and legacy global progress/notes APIs return
    EXR_UNSUPPORTED. Use epub_info_get/epub_progress instead. Memory imports keep
@@ -149,7 +149,7 @@ EXR_API void exr_books_free(exr_book *books, size_t count);
 EXR_API exr_status exr_library_update(exr_library *library, const exr_book *book, exr_error *error);
 EXR_API exr_status exr_library_document(exr_library *library, int64_t id, exr_document **doc,
                                         exr_error *error);
-/* PDF/CBZ books keep page-count extent and zero-based page progress. */
+/* Fixed-page books keep page-count extent and zero-based page progress. */
 EXR_API exr_status exr_library_fixed(exr_library *library,int64_t id,const exr_fixed_open_options *options,
                                       exr_fixed_document **out,exr_error *error);
 EXR_API exr_status exr_library_fixed_note(exr_library *library,const exr_fixed_note *note,const exr_control *control,

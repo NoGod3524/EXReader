@@ -8,10 +8,6 @@
 #include "pdf_raster_internal.h"
 #include "pdf_jpx_internal.h"
 #include <errno.h>
-#include <time.h>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 typedef struct { exr_pdf_file *file; exr_error error; } image_reader;
 typedef struct { uint32_t active[16]; size_t depth,live; } image_chain;
 /* All PDF-owned textures have this private header, including mask children. */
@@ -467,7 +463,9 @@ typedef struct {
 } image_cache_entry;
 typedef struct {
   image_cache_entry entries[128];size_t byte_limit,entry_limit,clock;
+#ifdef EXR_ENABLE_DIAG_BENCH
   unsigned profile;
+#endif
   exr_pdf_image_cache_stats stats;
 } image_cache;
 static void cache_evict(image_cache *cache,image_cache_entry *entry) {
@@ -484,10 +482,12 @@ static image_cache *cache_get(exr_pdf_file *file) {
   if(!slot) return NULL;
   if(!*slot) {
     const char *limit=getenv("EXR_PDF_IMAGE_CACHE_BYTES");
-    const char *profile=getenv("EXR_PDF_IMAGE_PROFILE");
     cache=calloc(1,sizeof(*cache));if(!cache) return NULL;
     cache->byte_limit=(size_t)64*1024*1024;cache->entry_limit=128;
+#ifdef EXR_ENABLE_DIAG_BENCH
+    const char *profile=getenv("EXR_PDF_IMAGE_PROFILE");
     cache->profile=profile && !strcmp(profile,"1");
+#endif
     if(limit && *limit>='0' && *limit<='9') {
       char *end;unsigned long long bytes;errno=0;bytes=strtoull(limit,&end,10);
       if(!errno && !*end && bytes<=SIZE_MAX) cache->byte_limit=(size_t)bytes;
@@ -516,14 +516,7 @@ static int bitmap_copy(const exr_bitmap *source,exr_bitmap *out) {
   }
   return 1;
 }
-static double image_time_ms(void) {
-#ifdef _WIN32
-  LARGE_INTEGER t,frequency;QueryPerformanceCounter(&t);QueryPerformanceFrequency(&frequency);
-  return (double)t.QuadPart*1000/(double)frequency.QuadPart;
-#else
-  struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (double)t.tv_sec*1000+t.tv_nsec/1e6;
-#endif
-}
+#ifdef EXR_ENABLE_DIAG_BENCH
 /* Ablation EXR_ATTRIBUTION_SKIP=image-decode: an opaque placeholder with the
    image's size, /Interpolate and /SMask structure, built without reading the
    payload, so the paint path runs unchanged and decode cost is t(full)-t(this). */
@@ -549,10 +542,10 @@ static exr_vector_texture *diag_placeholder(exr_pdf_file *file,uint32_t image,un
   }
   return &t->texture;
 }
+#endif
 static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t color,
   unsigned intent,exr_vector_texture **out,exr_bitmap *inks,exr_raster_work *work,const exr_control *control,exr_error *e) {
   image_chain chain={0};unsigned kind=0;size_t before,i,bytes;exr_raster_work local_work={0};exr_status status;
-  double started=0;
   image_cache *cache=NULL;image_cache_entry *entry=NULL;
   uint32_t length=0,length_id;const exr_pdf_value *length_value;
   if(out) *out=NULL;
@@ -584,16 +577,22 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
     }
   }
   if(cache) cache->stats.misses++;
-  { if(exr_pdf_diag_skip(EXR_DIAG_IMAGE_DECODE) && !inks) {
-      *out=diag_placeholder(file,image,0);
-      return *out ? exr_fail(e,EXR_OK,"") : exr_fail(e,EXR_UNSUPPORTED,"image-decode ablation placeholder unavailable");
-    } }
+#ifdef EXR_ENABLE_DIAG_BENCH
+  if(exr_pdf_diag_skip(EXR_DIAG_IMAGE_DECODE) && !inks) {
+    *out=diag_placeholder(file,image,0);
+    return *out ? exr_fail(e,EXR_OK,"") : exr_fail(e,EXR_UNSUPPORTED,"image-decode ablation placeholder unavailable");
+  }
+#endif
   before=work->used;
-  if(cache && cache->profile) started=image_time_ms();
+#ifdef EXR_ENABLE_DIAG_BENCH
+  double started=cache && cache->profile ? exr_pdf_diag_ms() : 0;
+#endif
   status=decode_image(file,image,resource_file,resources,color,intent,out,work,control,e,&chain,&kind,inks);
-  if(cache && cache->profile) cache->stats.decode_ms+=image_time_ms()-started;
-  if(cache && cache->profile && getenv("EXR_ATTRIBUTION_TRACE")) { const exr_vector_texture *t=status==EXR_OK ? *out : NULL;
-    fprintf(stderr,"IMGDEC %u %.6f %u %u %d\n",(unsigned)image,image_time_ms()-started,t ? (unsigned)t->bitmap.width : 0u,t ? (unsigned)t->bitmap.height : 0u,t && t->mask ? 1 : 0); }
+#ifdef EXR_ENABLE_DIAG_BENCH
+  if(cache && cache->profile) cache->stats.decode_ms+=exr_pdf_diag_ms()-started;
+  if(cache && cache->profile && exr_pdf_diag_trace) { const exr_vector_texture *t=status==EXR_OK ? *out : NULL;
+    fprintf(exr_pdf_diag_trace,"IMGDEC %u %.6f %u %u %d\n",(unsigned)image,exr_pdf_diag_ms()-started,t ? (unsigned)t->bitmap.width : 0u,t ? (unsigned)t->bitmap.height : 0u,t && t->mask ? 1 : 0); }
+#endif
   if(status==EXR_OK && cache) {
     unsigned skip=((pdf_texture *)*out)->uncacheable;
     if(skip&2) cache->stats.wide_bypasses++;

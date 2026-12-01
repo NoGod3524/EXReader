@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_raster_internal.h"
 #include <stdio.h>
+#ifdef EXR_ENABLE_DIAG_BENCH
 extern _Thread_local double diag_source_ms,diag_mask_ms,diag_image_ms;
 extern _Thread_local size_t diag_sources,diag_masks;
+#endif
 #ifndef EXR_NO_POWERPOINT
 #include "ppt_internal.h"
 #endif
@@ -25,7 +27,7 @@ static void release(void *context) {
 static exr_status reader(pdf_document *d,exr_error *e) {
   exr_status status; size_t count=0;
   if(d->file) return EXR_OK;
-  status=exr_pdf_open_password(d->data,d->size,NULL,0,&d->crypt,NULL,&d->file,e);
+  status=exr_pdf_open_password(d->data,d->size,d->mapped ? EXR_STREAM_MAX : EXR_MAX_INPUT,NULL,0,&d->crypt,NULL,&d->file,e);
   if(status==EXR_OK) status=exr_pdf_pages(d->file,&d->pages,&count,e);
   if(status==EXR_OK && (!count || (d->count && count!=d->count))) status=exr_fail(e,EXR_FORMAT,"Invalid or changed PDF page directory");
   if(status!=EXR_OK) { discard_reader(d); return status==EXR_ARGUMENT ? exr_fail(e,EXR_FORMAT,"Invalid PDF bytes") : status; }
@@ -51,18 +53,27 @@ static exr_status draw_ex(void *context,size_t page,const double matrix[6],const
   exr_pdf_control(d->file,control);
   status=exr_control_cancel(control,e);
   if(status==EXR_OK) status=exr_pdf_content(d->file,d->pages[page].contents,&content,e);
-  int trace=getenv("EXR_ATTRIBUTION_TRACE")!=NULL;
+#ifdef EXR_ENABLE_DIAG_BENCH
+  const char *trace_path=getenv("EXR_ATTRIBUTION_TRACE_FILE");
+  FILE *previous=exr_pdf_diag_trace;
+  FILE *trace=trace_path && *trace_path ? exr_fopen(trace_path,"ab") : NULL;
+  exr_pdf_diag_trace=trace;
   exr_pdf_image_cache_stats before,after;
   if(trace) exr_pdf_image_cache_report(d->file,&before);
   diag_source_ms=diag_mask_ms=diag_image_ms=0;
   diag_sources=diag_masks=0;
+#endif
   if(status==EXR_OK) status=exr_pdf_paint_page_ex(d->file,&d->pages[page],content.data,content.size,matrix,sink,program,d,NULL,control,e);
+#ifdef EXR_ENABLE_DIAG_BENCH
   if(trace) {
     exr_pdf_image_cache_report(d->file,&after);
-    fprintf(stderr,"ATTR %zu %zu %.6f %zu %.6f %zu %.6f %.6f %zu %zu\n",
+    fprintf(trace,"ATTR %zu %zu %.6f %zu %.6f %zu %.6f %.6f %zu %zu\n",
       page+1,content.size,diag_source_ms,diag_sources,diag_mask_ms,diag_masks,diag_image_ms,
       after.decode_ms-before.decode_ms,after.hits-before.hits,after.misses-before.misses);
+    fclose(trace);
   }
+  exr_pdf_diag_trace=previous;
+#endif
   free(content.data);
   /* Failed lazy resolution/decoding can leave a sticky parser error. Rebuild
      the reader on the next request, so another page remains independently usable. */
@@ -259,7 +270,7 @@ static exr_status open_data(unsigned char *data,size_t size,const char *title,co
   d->data=data; d->size=size; d->mapped=mapped;
   if(mapped) { d->mapping=*mapping; memset(mapping,0,sizeof(*mapping)); }
   d->font=options->fallback_font; exr_font_ref(d->font);
-  status=exr_pdf_open_password(data,size,options->pdf_password,options->pdf_password_size,NULL,&options->control,&d->file,e);
+  status=exr_pdf_open_password(data,size,mapped ? EXR_STREAM_MAX : EXR_MAX_INPUT,options->pdf_password,options->pdf_password_size,NULL,&options->control,&d->file,e);
   if(status==EXR_ARGUMENT) status=exr_fail(e,EXR_FORMAT,"Invalid PDF bytes");
   if(status!=EXR_OK) goto done;
   exr_pdf_crypt_snapshot(d->file,&d->crypt);
@@ -319,7 +330,7 @@ exr_status exr_fixed_open_memory(exr_format format,const void *data,size_t size,
   return open_data(copy,size,"",&options,NULL,0,out,e);
 }
 /* Takes ownership of mapping on every path. Used by the streaming library for
-   a stored PDF whose bytes were paged into an anonymous mapping. */
+   PDF import snapshots and stored PDFs paged into an anonymous mapping. */
 exr_status exr_fixed_open_mapped(exr_format format,exr_mapping *mapping,const exr_fixed_open_options *input,
                                  exr_fixed_document **out,exr_error *e) {
   exr_fixed_open_options options; exr_status status;

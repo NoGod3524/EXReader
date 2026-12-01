@@ -19,8 +19,8 @@ Subcommands:
           process, sides alternate ABAB/BABA, and every run is idle-gated.
   ablate  Per-class disabling with a diagnostic DLL that honours
           EXR_ATTRIBUTION_SKIP=<image|path|glyph|group|shading|softmask>.
-          Set it before starting each process: the first diagnostic check caches
-          this toggle process-wide; changing it during a run has no effect.
+          Configure the library with -DEXR_ENABLE_DIAG_BENCH=ON. Each render
+          thread captures its skip mode the first time it draws.
           Each disabled arm alternates with a fresh full-render control.
   child   (internal) one unified sample.
 
@@ -123,16 +123,30 @@ def child(args):
 def run_child(library, pdf, width, page=1, warm=0, env=None):
     cmd = [sys.executable, '-X', 'utf8', str(Path(__file__).resolve()), 'child', '--library', str(library),
            '--input', str(pdf), '--width', str(width), '--page', str(page), '--warm', str(warm)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    tracing = env is not None and env.get('EXR_ATTRIBUTION_TRACE') == '1'
+    records = []
+    if tracing:
+        with tempfile.TemporaryDirectory() as directory:
+            trace_path = Path(directory) / 'trace.txt'
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  env=dict(env, EXR_ATTRIBUTION_TRACE_FILE=str(trace_path)))
+            if trace_path.exists():
+                records = trace_path.read_text(encoding='ascii').splitlines()
+            else:
+                records = proc.stderr.splitlines()  # older diagnostic builds
+    else:
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if proc.returncode:
         raise SystemExit(f'child failed: {proc.stderr[-3000:]}')
     line = next(l for l in proc.stdout.splitlines() if l.startswith('RESULT '))
     out = json.loads(line[7:])
-    out['trace'] = [l.split()[1:] for l in proc.stderr.splitlines() if l.startswith('ATTR ')]
+    out['trace'] = [l.split()[1:] for l in records if l.startswith('ATTR ')]
+    if tracing and not out['trace']:
+        raise SystemExit('Attribution needs a library built with -DEXR_ENABLE_DIAG_BENCH=ON')
     # Optional diagnostic line per image-cache miss: object, decode ms, width, height, has soft mask.
     out['image_decodes'] = [{'object': int(f[0]), 'decode_ms': float(f[1]), 'width': int(f[2]), 'height': int(f[3]),
                              'soft_mask': bool(int(f[4]))}
-                            for f in (l.split()[1:] for l in proc.stderr.splitlines() if l.startswith('IMGDEC '))]
+                            for f in (l.split()[1:] for l in records if l.startswith('IMGDEC '))]
     return out
 
 

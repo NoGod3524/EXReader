@@ -152,8 +152,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         for p in pieces:
-            self.wfile.write(f"{len(p):x}\r\n".encode() + p + b"\r\n")
-        self.wfile.write(b"0\r\n\r\n")
+            self.wfile.write(f"{len(p):X};part=body\r\n".encode() + p + b"\r\n")
+        self.wfile.write(b"0\r\nX-Test-Trailer: done\r\n\r\n")
         self.close_connection = True
 
     # ---- routing ----

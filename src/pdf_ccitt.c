@@ -9,7 +9,7 @@ typedef struct { const unsigned char *data; size_t size,bits; } fax_bits;
 
 static int fax_bit(fax_bits *r) {
   int value;
-  if(r->bits>=r->size*8) return -1;
+  if((r->bits>>3)>=r->size) return -1;
   value=(r->data[r->bits>>3]>>(7-(r->bits&7)))&1;
   r->bits++;
   return value;
@@ -108,7 +108,7 @@ static int fax_row_1d(fax_bits *r,unsigned char *curr,size_t width) {
   return 1;
 }
 exr_status exr_pdf_ccitt_decode(const unsigned char *data,size_t size,int k,unsigned columns,unsigned rows,
-                                int black_is_1,int byte_align,int end_of_line,size_t *work,const exr_control *control,
+                                int black_is_1,int byte_align,int end_of_line,int end_of_block,size_t *consumed,size_t *work,const exr_control *control,
                                 unsigned char **out,size_t *out_size,exr_error *e) {
   fax_bits r={(const unsigned char *)data,size,0};
   size_t stride,y;
@@ -119,6 +119,11 @@ exr_status exr_pdf_ccitt_decode(const unsigned char *data,size_t size,int k,unsi
   *out=NULL;*out_size=0;
   if(!columns || columns>65535 || !rows || rows>65535) return exr_fail(e,EXR_FORMAT,"Invalid CCITT image dimensions");
   stride=((size_t)columns+7)/8;
+  if(consumed) *consumed=0;
+  if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+  size_t used=work ? *work : 0;
+  if(rows>EXR_MAX_TEXT/stride || used>EXR_PDF_DECODE_WORK || rows>(EXR_PDF_DECODE_WORK-used)/columns)
+    return exr_fail(e,EXR_LIMIT,"CCITT image exceeds decode budget");
   image=calloc(stride*rows,1);
   prev=malloc(columns);curr=malloc(columns);
   if(!image || !prev || !curr) { status=exr_fail(e,EXR_MEMORY,"CCITT image allocation failed"); goto fail; }
@@ -126,10 +131,7 @@ exr_status exr_pdf_ccitt_decode(const unsigned char *data,size_t size,int k,unsi
   for(y=0;y<rows;y++) {
     size_t x; unsigned char *tmp;
     if(exr_control_cancel(control,e)!=EXR_OK) { status=EXR_CANCELLED; goto fail; }
-    if(work) {
-      if((size_t)columns>(size_t)256*1024*1024-*work) { status=exr_fail(e,EXR_LIMIT,"PDF decompression work budget exceeded"); goto fail; }
-      *work+=columns;
-    }
+    if(work) *work+=columns;
     memset(curr,0xFF,columns);
     if(k<0) {
       if(!fax_row(&r,curr,prev,columns,byte_align)) { status=exr_fail(e,EXR_FORMAT,"Invalid CCITT Group 4 data"); goto fail; }
@@ -160,6 +162,18 @@ exr_status exr_pdf_ccitt_decode(const unsigned char *data,size_t size,int k,unsi
   }
   if(k>=0 && end_of_line && !seen_eol && !fax_eol_here(&r)) {
     status=exr_fail(e,EXR_FORMAT,"Invalid CCITT Group 3 data"); goto fail;
+  }
+  if(consumed) {
+    /* Inline images have no Length. Count their RTC/EOFB when present by contract. */
+    if(end_of_block) {
+      unsigned markers=k<0 ? 2 : 6;
+      for(unsigned i=0;i<markers;i++) {
+        if(!fax_eol_here(&r) || (k>0 && fax_bit(&r)!=1)) {
+          status=exr_fail(e,EXR_FORMAT,"Missing inline CCITT end marker"); goto fail;
+        }
+      }
+    }
+    *consumed=(r.bits+7)/8;
   }
   free(prev);free(curr);
   *out=image;*out_size=stride*rows;

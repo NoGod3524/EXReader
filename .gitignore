@@ -18,3 +18,5 @@ tests/corpus/
 # Temporary build and test output
 /*-OUT*.txt
 /OUT*.txt
+/HANDOFF-RESULT-*.md
+/_audit/

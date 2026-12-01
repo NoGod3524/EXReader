@@ -152,24 +152,8 @@
     ]
   },
   {
-    "file": ".github/workflows/reader-android-raw3.yml",
-    "content_sha256": "304f9940cb2be04cf21a82a014ed1e924ee42bb17588eaf7b21367cde3f7e973",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
     "file": ".github/workflows/reader-annotation-export.yml",
     "content_sha256": "70bd593c6c9a9b73ccab180aa2ea96246493a43445fbf9c87cd3730e8c5dd75e",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-hosts-preflight.yml",
-    "content_sha256": "3f0b914d8746022f3e87a000991ff83a21ba31dfd135b8ee33d459e8ea2a41eb",
     "occurrence": 1,
     "patterns": [
       "failfast"
@@ -320,46 +304,6 @@
     ]
   },
   {
-    "file": ".github/workflows/reader-apple-raw3-ios-ready.yml",
-    "content_sha256": "21ca129e067ad65e69be8e7aa5b866828f53945a25d7b249942b4f9e06b7f258",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-raw3-ios-ready.yml",
-    "content_sha256": "c6d5bfba2b30d6d80481d772446d5f4781ab147f043f09577526731704dc866b",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-raw3-ios.yml",
-    "content_sha256": "21ca129e067ad65e69be8e7aa5b866828f53945a25d7b249942b4f9e06b7f258",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-raw3-ios.yml",
-    "content_sha256": "c6d5bfba2b30d6d80481d772446d5f4781ab147f043f09577526731704dc866b",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-raw3.yml",
-    "content_sha256": "378bab68f33d90b532d4abba6e39236d4977d389a307ac8f2d39a8eae22ee016",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
     "file": ".github/workflows/reader-apple-reading-records-diagnostic.yml",
     "content_sha256": "e51fbcf91d6640a1911c25003d16454a4a7f44a81bd2352a57b09f334ca70414",
     "occurrence": 1,
@@ -417,54 +361,6 @@
   },
   {
     "file": ".github/workflows/reader-apple-reading-records.yml",
-    "content_sha256": "16d14324cb7ac0c22452b64dd60c2f050fe2afb29f73d721e8eb6b7714f41042",
-    "occurrence": 2,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-records-ready.yml",
-    "content_sha256": "9566ade087a044aa6b775baac4ec39bd84caa2c6e9bd9d632e8a16cd1377c29c",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-records-ready.yml",
-    "content_sha256": "0d8238230091fc688ba5eaa52c221554c3378705e5b64e2e6160a2a7ab2cc361",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-records-ready.yml",
-    "content_sha256": "b0592e543f848aa47a123db8577fa5a977bb3f6cb43167f12f57371e9c4bded4",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-records-ready.yml",
-    "content_sha256": "c375bbddbee13a2ecec23d7b240862c0584b221cc53ec3aba507ec1312ac2d56",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-records-ready.yml",
-    "content_sha256": "b0592e543f848aa47a123db8577fa5a977bb3f6cb43167f12f57371e9c4bded4",
-    "occurrence": 2,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-records-ready.yml",
     "content_sha256": "16d14324cb7ac0c22452b64dd60c2f050fe2afb29f73d721e8eb6b7714f41042",
     "occurrence": 2,
     "patterns": [
@@ -648,46 +544,6 @@
     ]
   },
   {
-    "file": ".github/workflows/reader-apple-simulator-ready.yml",
-    "content_sha256": "0d8238230091fc688ba5eaa52c221554c3378705e5b64e2e6160a2a7ab2cc361",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-simulator-ready.yml",
-    "content_sha256": "157633ab4a962e7279133ce53a4f0dd0b442a22eb7feb729dbe4b683fd6f2f45",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-simulator-ready.yml",
-    "content_sha256": "49ab8997ed405370fb4080f3e1087154b559e304280b7229aa570d1244caebc8",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-simulator-ready.yml",
-    "content_sha256": "7e79151e1b795a2ab1d9bc249f17a6f1dfbc43d151004ed23a57025bcd7048e7",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-apple-simulator-ready.yml",
-    "content_sha256": "7e79151e1b795a2ab1d9bc249f17a6f1dfbc43d151004ed23a57025bcd7048e7",
-    "occurrence": 2,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
     "file": ".github/workflows/reader-book-information.yml",
     "content_sha256": "70bd593c6c9a9b73ccab180aa2ea96246493a43445fbf9c87cd3730e8c5dd75e",
     "occurrence": 1,
@@ -866,46 +722,6 @@
   {
     "file": ".github/workflows/reader-g1-integration.yml",
     "content_sha256": "e9c566a06e19424c8b4f9f020fb74d45eb51db7e5334f3ad04059b4ea67a5c49",
-    "occurrence": 1,
-    "patterns": [
-      "diagnostic"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-gtk-navigation-frame-proof.yml",
-    "content_sha256": "433acfb4cefa985078d4a79830ee726f7f5a34685a262fbdc6c8a0d72ef9485d",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-gtk-navigation-frame-proof.yml",
-    "content_sha256": "e7a84b58a680d17e5c846b605d9664d297be89275d087f54f5d3803c0cd67d84",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-gtk-navigation-frame-proof.yml",
-    "content_sha256": "efeb6bb6041fe5faa91bafa253987c870d712c622d972cac26b2f717bb977a2e",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-gtk-navigation-frame-proof.yml",
-    "content_sha256": "433acfb4cefa985078d4a79830ee726f7f5a34685a262fbdc6c8a0d72ef9485d",
-    "occurrence": 2,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-gtk-raw-wave3.yml",
-    "content_sha256": "a9bbec7da90db4392f93225c253d483baefd64382a780ebe17e3750989a3435d",
     "occurrence": 1,
     "patterns": [
       "diagnostic"
@@ -1112,134 +928,6 @@
     ]
   },
   {
-    "file": ".github/workflows/reader-raw3-common-android.yml",
-    "content_sha256": "304f9940cb2be04cf21a82a014ed1e924ee42bb17588eaf7b21367cde3f7e973",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-ios.yml",
-    "content_sha256": "976341a3980da3108e76be7916f513c308422dff8b77195ae937bcfb0335327e",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-ios.yml",
-    "content_sha256": "21ca129e067ad65e69be8e7aa5b866828f53945a25d7b249942b4f9e06b7f258",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-ios.yml",
-    "content_sha256": "c6d5bfba2b30d6d80481d772446d5f4781ab147f043f09577526731704dc866b",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-macos.yml",
-    "content_sha256": "976341a3980da3108e76be7916f513c308422dff8b77195ae937bcfb0335327e",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-macos.yml",
-    "content_sha256": "378bab68f33d90b532d4abba6e39236d4977d389a307ac8f2d39a8eae22ee016",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-records.yml",
-    "content_sha256": "976341a3980da3108e76be7916f513c308422dff8b77195ae937bcfb0335327e",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-records.yml",
-    "content_sha256": "9566ade087a044aa6b775baac4ec39bd84caa2c6e9bd9d632e8a16cd1377c29c",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-records.yml",
-    "content_sha256": "0d8238230091fc688ba5eaa52c221554c3378705e5b64e2e6160a2a7ab2cc361",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-records.yml",
-    "content_sha256": "b0592e543f848aa47a123db8577fa5a977bb3f6cb43167f12f57371e9c4bded4",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-records.yml",
-    "content_sha256": "c375bbddbee13a2ecec23d7b240862c0584b221cc53ec3aba507ec1312ac2d56",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-records.yml",
-    "content_sha256": "b0592e543f848aa47a123db8577fa5a977bb3f6cb43167f12f57371e9c4bded4",
-    "occurrence": 2,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-apple-records.yml",
-    "content_sha256": "16d14324cb7ac0c22452b64dd60c2f050fe2afb29f73d721e8eb6b7714f41042",
-    "occurrence": 2,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-windows-owner.yml",
-    "content_sha256": "b91f338fce6083d60b405d789ab78f95dc788f97b4741e48b54b350d6d0a9f82",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-windows-owner.yml",
-    "content_sha256": "bc58971e2af83763f205a9b0f20d7be56a7c7597b515d4d620ee7b2147cf0e49",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-raw3-common-windows.yml",
-    "content_sha256": "70bd593c6c9a9b73ccab180aa2ea96246493a43445fbf9c87cd3730e8c5dd75e",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
     "file": ".github/workflows/reader-reading-v2.yml",
     "content_sha256": "70bd593c6c9a9b73ccab180aa2ea96246493a43445fbf9c87cd3730e8c5dd75e",
     "occurrence": 1,
@@ -1288,30 +976,6 @@
     ]
   },
   {
-    "file": ".github/workflows/reader-team24-composition.yml",
-    "content_sha256": "9cb3297707afd1c388688a4c240b5f66f96b2a420b1b7a4bfe3bb676dada64ab",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-team24-composition.yml",
-    "content_sha256": "11daa8ab83a5bc838fbab041d88323d58a541b2e36fff594c0ce64d0eb2b4a9d",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-team24-windows.yml",
-    "content_sha256": "11daa8ab83a5bc838fbab041d88323d58a541b2e36fff594c0ce64d0eb2b4a9d",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
     "file": ".github/workflows/reader-thumbnails.yml",
     "content_sha256": "70bd593c6c9a9b73ccab180aa2ea96246493a43445fbf9c87cd3730e8c5dd75e",
     "occurrence": 1,
@@ -1325,22 +989,6 @@
     "occurrence": 4,
     "patterns": [
       "negative"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-wave3-c10.yml",
-    "content_sha256": "a9bbec7da90db4392f93225c253d483baefd64382a780ebe17e3750989a3435d",
-    "occurrence": 1,
-    "patterns": [
-      "diagnostic"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-wave3-c11.yml",
-    "content_sha256": "304f9940cb2be04cf21a82a014ed1e924ee42bb17588eaf7b21367cde3f7e973",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
     ]
   },
   {
@@ -1410,46 +1058,6 @@
   {
     "file": ".github/workflows/reader-windows-preferences-ui.yml",
     "content_sha256": "70bd593c6c9a9b73ccab180aa2ea96246493a43445fbf9c87cd3730e8c5dd75e",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-windows-raw3-host.yml",
-    "content_sha256": "b91f338fce6083d60b405d789ab78f95dc788f97b4741e48b54b350d6d0a9f82",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-windows-raw3-host.yml",
-    "content_sha256": "bc58971e2af83763f205a9b0f20d7be56a7c7597b515d4d620ee7b2147cf0e49",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-windows-raw3-original-full.yml",
-    "content_sha256": "70bd593c6c9a9b73ccab180aa2ea96246493a43445fbf9c87cd3730e8c5dd75e",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-windows-raw3-preflight.yml",
-    "content_sha256": "09e56dcf93d4e098550de740223abc1f73480db34c85d408c656cb1f8f057342",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/reader-windows-raw3-preflight.yml",
-    "content_sha256": "870ee1128bce5fab30808bd2e45afb8f1dded1629414cac5588cddb0867a0adc",
     "occurrence": 1,
     "patterns": [
       "failfast"
@@ -1626,38 +1234,6 @@
   {
     "file": ".github/workflows/sdk-page-background.yml",
     "content_sha256": "70bd593c6c9a9b73ccab180aa2ea96246493a43445fbf9c87cd3730e8c5dd75e",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/team24-apple.yml",
-    "content_sha256": "f818df2292af7ea2a9754a9e222c38a1428a05e830d4e984c9f6e1aabcb6add1",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/team24-apple.yml",
-    "content_sha256": "6694d48e01d7a92b5b55c3390e86d1065be57a9555bb32acca555c403e92c9cd",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/team24-apple.yml",
-    "content_sha256": "c6d5bfba2b30d6d80481d772446d5f4781ab147f043f09577526731704dc866b",
-    "occurrence": 1,
-    "patterns": [
-      "failfast"
-    ]
-  },
-  {
-    "file": ".github/workflows/team24-apple.yml",
-    "content_sha256": "ed350a2fc97982611e3bf62dd7e36730f1e8bcbc49f7af40480351e833cb48ce",
     "occurrence": 1,
     "patterns": [
       "failfast"

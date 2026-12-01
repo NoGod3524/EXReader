@@ -5327,7 +5327,7 @@ int main(void) {
 
 **参数** `library`：已打开的 SQLite 书库句柄；`format`：输入原文格式；必须与字节一致；`data`：输入格式的原始字节缓冲区，长度由 size 指定；`size`：输入 data 原始格式字节数；`title`：可选宿主标题覆盖；NULL 使用解析的标题；`id`：接收新建/复用的书籍 ID；`error`：可 NULL，接收 exr_status 和 UTF-8 错误说明
 
-**返回与失败** EXR_OK：导入并返回新书 ID，允许重复内容。保存原字节；重排书提取首个声明封面（至多 8 MiB），封面读取失败中止插入。解析/格式/编码/输入上限失败不插入。无效参数 EXR_ARGUMENT；I/O、内存、SQLite 失败分别 EXR_IO/EXR_MEMORY/EXR_DATABASE。
+**返回与失败** EXR_OK：导入并返回新书 ID，允许重复内容。内存导入支持 PPT 和 PPTX，保存原字节和页数。重排书提取首个声明封面（至多 8 MiB），封面读取失败中止插入。解析/格式/编码/输入上限失败不插入。无效参数 EXR_ARGUMENT；I/O、内存、SQLite 失败分别 EXR_IO/EXR_MEMORY/EXR_DATABASE。
 
 **线程** 同一 library 及其 source 的使用、关闭由宿主串行化；不要从 source/control 回调重入所属数据库。
 
@@ -5341,7 +5341,7 @@ int main(void) {
 
 **参数** `library`：已打开的 SQLite 书库句柄；`format`：输入原文格式；必须与字节一致；`data`：输入格式的原始字节缓冲区，长度由 size 指定；`size`：输入 data 原始格式字节数；`title`：可选宿主标题覆盖；NULL 使用解析的标题；`id`：接收新建/复用的书籍 ID；`created`：接收 1=新建、0=复用；失败清零；`error`：可 NULL，接收 exr_status 和 UTF-8 错误说明
 
-**返回与失败** EXR_OK：同格式且原字节相同复用最早 ID，否则原子导入；created=1 仅表示新增，旧元数据/进度/封面/注释保留。保存原字节；重排书提取首个声明封面（至多 8 MiB），封面读取失败中止插入。解析/格式/编码/输入上限失败不插入。无效参数 EXR_ARGUMENT；I/O、内存、SQLite 失败分别 EXR_IO/EXR_MEMORY/EXR_DATABASE。
+**返回与失败** EXR_OK：同格式且原字节相同复用最早 ID，否则原子导入；created=1 仅表示新增，旧元数据/进度/封面/注释保留。内存导入支持 PPT 和 PPTX，保存原字节和页数。重排书提取首个声明封面（至多 8 MiB），封面读取失败中止插入。解析/格式/编码/输入上限失败不插入。无效参数 EXR_ARGUMENT；I/O、内存、SQLite 失败分别 EXR_IO/EXR_MEMORY/EXR_DATABASE。
 
 **线程** 同一 library 及其 source 的使用、关闭由宿主串行化；不要从 source/control 回调重入所属数据库。
 
@@ -5383,7 +5383,7 @@ int main(void) {
 
 **参数** `library`：已打开的 SQLite 书库句柄；`format`：输入原文格式；必须与字节一致；`path`：输入出版物的 UTF-8 文件路径；`title`：可选宿主标题覆盖；NULL 使用解析的标题；`id`：接收新建/复用的书籍 ID；`error`：可 NULL，接收 exr_status 和 UTF-8 错误说明
 
-**返回与失败** EXR_OK：导入并返回新书 ID，允许重复内容。支持 EPUB/CBZ，文件路径另支持 PDF（只读映射元数据）；其他格式 EXR_UNSUPPORTED。64 KiB 分块写库，EPUB 不载入 XHTML，ZIP 源限 128 MiB，author/cover 为空，全局 extent 未知；失败/取消回滚行和 blob。无效参数 EXR_ARGUMENT；I/O、内存、SQLite 失败分别 EXR_IO/EXR_MEMORY/EXR_DATABASE。
+**返回与失败** EXR_OK：导入并返回新书 ID，允许重复内容。支持 EPUB/CBZ，文件路径另支持 PDF，从同一份临时文件快照读取元数据和原文；其他格式 EXR_UNSUPPORTED。64 KiB 分块写库，EPUB 不载入 XHTML，ZIP 源限 128 MiB，author/cover 为空，全局 extent 未知；失败/取消回滚行和 blob。无效参数 EXR_ARGUMENT；I/O、内存、SQLite 失败分别 EXR_IO/EXR_MEMORY/EXR_DATABASE。
 
 **线程** 同一 library 及其 source 的使用、关闭由宿主串行化；不要从 source/control 回调重入所属数据库。
 
@@ -5397,7 +5397,7 @@ int main(void) {
 
 **参数** `library`：已打开的 SQLite 书库句柄；`format`：输入原文格式；必须与字节一致；`path`：输入出版物的 UTF-8 文件路径；`title`：可选宿主标题覆盖；NULL 使用解析的标题；`id`：接收新建/复用的书籍 ID；`created`：接收 1=新建、0=复用；失败清零；`error`：可 NULL，接收 exr_status 和 UTF-8 错误说明
 
-**返回与失败** EXR_OK：同格式且原字节相同复用最早 ID，否则原子导入；created=1 仅表示新增，旧元数据/进度/封面/注释保留。支持 EPUB/CBZ，文件路径另支持 PDF（只读映射元数据）；其他格式 EXR_UNSUPPORTED。64 KiB 分块写库，EPUB 不载入 XHTML，ZIP 源限 128 MiB，author/cover 为空，全局 extent 未知；失败/取消回滚行和 blob。无效参数 EXR_ARGUMENT；I/O、内存、SQLite 失败分别 EXR_IO/EXR_MEMORY/EXR_DATABASE。
+**返回与失败** EXR_OK：同格式且原字节相同复用最早 ID，否则原子导入；created=1 仅表示新增，旧元数据/进度/封面/注释保留。支持 EPUB/CBZ，文件路径另支持 PDF，从同一份临时文件快照读取元数据和原文；其他格式 EXR_UNSUPPORTED。64 KiB 分块写库，EPUB 不载入 XHTML，ZIP 源限 128 MiB，author/cover 为空，全局 extent 未知；失败/取消回滚行和 blob。无效参数 EXR_ARGUMENT；I/O、内存、SQLite 失败分别 EXR_IO/EXR_MEMORY/EXR_DATABASE。
 
 **线程** 同一 library 及其 source 的使用、关闭由宿主串行化；不要从 source/control 回调重入所属数据库。
 
@@ -5451,9 +5451,9 @@ int main(void) {
 
 **ABI** 稳定；声明：[exr/library.h](../include/exr/library.h)。
 
-**参数** `library`：已打开的 SQLite 书库句柄；`book`：含已有 id；重排 position 为全书 UTF-8 字节，PDF/CBZ 为零基页进度；`error`：可 NULL，接收 exr_status 和 UTF-8 错误说明
+**参数** `library`：已打开的 SQLite 书库句柄；`book`：含已有 id；重排 position 为全书 UTF-8 字节，固定页文档使用零基页码；`error`：可 NULL，接收 exr_status 和 UTF-8 错误说明
 
-**返回与失败** EXR_OK：更新标题、作者、tags、favorite、status 和 position；title 非空、favorite=0/1、status=0..2、position 不超过 extent。bounded EPUB 不允许非零全书 position（EXR_UNSUPPORTED）；非法参数/不存在或不匹配的 ID 为 EXR_ARGUMENT；SQLite 失败 EXR_DATABASE，结果分配失败 EXR_MEMORY。
+**返回与失败** EXR_OK：更新标题、作者、tags、favorite、status 和 position；title 非空、favorite=0/1、status=0..2、重排 position 可到文末，固定页 position 小于页数，零页文档取 0。旧书库已存的末页后一页按最后一页读回。bounded EPUB 不允许非零全书 position（EXR_UNSUPPORTED）；非法参数/不存在或不匹配的 ID 为 EXR_ARGUMENT；SQLite 失败 EXR_DATABASE，结果分配失败 EXR_MEMORY。
 
 **线程** 同一 library 及其 source 的使用、关闭由宿主串行化；不要从 source/control 回调重入所属数据库。
 
@@ -5481,7 +5481,7 @@ int main(void) {
 
 **参数** `library`：已打开的 SQLite 书库句柄；`id`：目标书籍的数据库 ID（正整数）；`options`：可 NULL；固定页打开选项（密码/control 等）；`out`：接收独立拥有的固定页文档指针；用 exr_fixed_free 释放；`error`：可 NULL，接收 exr_status 和 UTF-8 错误说明
 
-**返回与失败** EXR_OK：打开所存 PDF/CBZ 固定页文档；不支持的格式/流式路径为 EXR_UNSUPPORTED，书不存在 EXR_ARGUMENT；I/O/内存/解析/密码错误透传。
+**返回与失败** EXR_OK：打开所存 PDF、CBZ、PPT 或 PPTX 固定页文档。禁用相应组件时返回 EXR_UNSUPPORTED，书不存在返回 EXR_ARGUMENT。I/O、内存、解析和密码错误透传。
 
 **线程** 同一 library 及其 source 的使用、关闭由宿主串行化；不要从 source/control 回调重入所属数据库。
 

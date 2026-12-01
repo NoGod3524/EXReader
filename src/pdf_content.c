@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_internal.h"
 typedef struct {
+  const exr_pdf_colorspace *space;
+  double values[EXR_PDF_MAX_COLORANTS];
+} content_color;
+typedef struct {
   double ctm[6],size,char_space,word_space,scale,leading,rise;
   exr_pdf_font *font; unsigned mode; exr_pdf_paint_state paint;
-  const exr_pdf_colorspace *fill_space,*stroke_space;
+  content_color fill,stroke;
 } content_state;
 typedef struct { uint32_t id; exr_pdf_font *font; } cached_font;
 typedef struct { uint32_t id,resources; exr_pdf_colorspace *space; } cached_color;
@@ -61,8 +65,8 @@ static exr_status select_font(content_reader *r,uint32_t id,double size,exr_erro
 }
 static exr_pdf_paint_state paint_state(const content_reader *r) {
   exr_pdf_paint_state paint=r->state.paint; memcpy(paint.matrix,r->state.ctm,sizeof(paint.matrix));
-  if(exr_pdf_colorspace_no_paint(r->state.fill_space)) paint.fill.alpha=0;
-  if(exr_pdf_colorspace_no_paint(r->state.stroke_space)) paint.stroke.alpha=0;
+  if(exr_pdf_colorspace_no_paint(r->state.fill.space)) paint.fill.alpha=0;
+  if(exr_pdf_colorspace_no_paint(r->state.stroke.space)) paint.stroke.alpha=0;
   return paint;
 }
 static exr_status event(content_reader *r,exr_pdf_state_event kind,exr_error *error) {
@@ -210,6 +214,25 @@ static int rendering_intent(exr_pdf_file *file,uint32_t id,unsigned *out) {
   for(k=0;k<4;k++) if(name_is(file,id,names[k])) { *out=k;return 1; }
   return 0;
 }
+static exr_status convert_color(content_reader *r,const content_color *source,exr_pdf_color *color,exr_error *error) {
+  if(!exr_vector_work(r->color_work,exr_pdf_colorspace_cost(source->space)))
+    return exr_fail(error,EXR_LIMIT,"PDF content colour computation budget exceeded");
+  color->space=EXR_PDF_DEVICE_RGB;
+  color->values[3]=0;
+  return exr_pdf_colorspace_rgb_intent(source->space,source->values,color->values,r->state.paint.intent,error);
+}
+/* Keep the paint colors in sync with the effective intent, even when ri/RI
+   follows scn. Repeated draws can then reuse the converted RGB values. */
+static exr_status set_rendering_intent(content_reader *r,unsigned intent,exr_error *error) {
+  content_state *s=&r->state;
+  if(s->paint.intent==intent) return EXR_OK;
+  s->paint.intent=intent;
+  if(exr_pdf_colorspace_uses_intent(s->fill.space) && convert_color(r,&s->fill,&s->paint.fill,error)!=EXR_OK)
+    return error->code;
+  if(exr_pdf_colorspace_uses_intent(s->stroke.space))
+    return convert_color(r,&s->stroke,&s->paint.stroke,error);
+  return EXR_OK;
+}
 static exr_status apply_ext_state(content_reader *r,uint32_t dictionary,exr_error *error) {
   const char *keys[]={"LW","LC","LJ","ML","CA","ca"}; size_t i; uint32_t id; double value;
   for(i=0;i<6;i++) {
@@ -229,8 +252,10 @@ static exr_status apply_ext_state(content_reader *r,uint32_t dictionary,exr_erro
   if(id!=EXR_PDF_NONE && exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_NULL && blend_mode(r,id,error)!=EXR_OK) return error->code;
   if(resolved(r->file,exr_pdf_get(r->file,dictionary,"RI"),&id,error)!=EXR_OK) return error->code;
   if(id!=EXR_PDF_NONE && exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_NULL) {
-    if(!rendering_intent(r->file,id,&r->state.paint.intent))
+    unsigned intent;
+    if(!rendering_intent(r->file,id,&intent))
       return exr_fail(error,EXR_FORMAT,"Invalid PDF rendering intent");
+    if(set_rendering_intent(r,intent,error)!=EXR_OK) return error->code;
   }
   if(resolved(r->file,exr_pdf_get(r->file,dictionary,"AIS"),&id,error)!=EXR_OK) return error->code;
   if(id!=EXR_PDF_NONE && exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_NULL) {
@@ -325,45 +350,43 @@ static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const
   if(!strcmp(name,"ri")) {
     const exr_pdf_value *v; unsigned intent;
     if(count!=1 || !(v=exr_pdf_value_at(arena,values[0])) || v->kind!=EXR_PDF_NAME) goto invalid;
-    r->state.paint.intent=rendering_intent(arena,values[0],&intent) ? intent : 1;
-    return EXR_OK;
+    if(!rendering_intent(arena,values[0],&intent)) intent=1;
+    return set_rendering_intent(r,intent,error);
   }
   if(!strcmp(name,"G") || !strcmp(name,"g") || !strcmp(name,"RG") || !strcmp(name,"rg") || !strcmp(name,"K") || !strcmp(name,"k") ||
      !strcmp(name,"SC") || !strcmp(name,"sc") || !strcmp(name,"SCN") || !strcmp(name,"scn")) {
     int stroke=name[0]>='A' && name[0]<='Z'; exr_pdf_color *color=stroke ? &r->state.paint.stroke : &r->state.paint.fill;
-    const exr_pdf_colorspace **source=stroke ? &r->state.stroke_space : &r->state.fill_space;
-    if(!strcmp(name,"G") || !strcmp(name,"g")) { color->space=EXR_PDF_DEVICE_GRAY; *source=NULL; }
-    else if(!strcmp(name,"RG") || !strcmp(name,"rg")) { color->space=EXR_PDF_DEVICE_RGB; *source=NULL; }
-    else if(!strcmp(name,"K") || !strcmp(name,"k")) { color->space=EXR_PDF_DEVICE_CMYK; *source=NULL; }
-    if(count!=(*source ? exr_pdf_colorspace_components(*source) : (size_t)color->space)) goto invalid;
+    content_color *source=stroke ? &r->state.stroke : &r->state.fill;
+    if(!strcmp(name,"G") || !strcmp(name,"g")) { color->space=EXR_PDF_DEVICE_GRAY; source->space=NULL; }
+    else if(!strcmp(name,"RG") || !strcmp(name,"rg")) { color->space=EXR_PDF_DEVICE_RGB; source->space=NULL; }
+    else if(!strcmp(name,"K") || !strcmp(name,"k")) { color->space=EXR_PDF_DEVICE_CMYK; source->space=NULL; }
+    if(count!=(source->space ? exr_pdf_colorspace_components(source->space) : (size_t)color->space)) goto invalid;
     for(i=0;i<count;i++) if(!numeric(arena,values[i],&numbers[i])) goto invalid;
-    if(*source) {
-      if(!exr_vector_work(r->color_work,exr_pdf_colorspace_cost(*source))) return exr_fail(error,EXR_LIMIT,"PDF content colour computation budget exceeded");
-      if(exr_pdf_colorspace_rgb_intent(*source,numbers,color->values,r->state.paint.intent,error)!=EXR_OK) return error->code;
-      color->space=EXR_PDF_DEVICE_RGB; color->values[3]=0;
+    if(source->space) {
+      memcpy(source->values,numbers,count*sizeof(double));
+      return convert_color(r,source,color,error);
     }
-    else { for(i=0;i<count;i++) color->values[i]=fmax(0,fmin(1,numbers[i])); for(;i<4;i++) color->values[i]=0; }
+    for(i=0;i<count;i++) color->values[i]=fmax(0,fmin(1,numbers[i]));
+    for(;i<4;i++) color->values[i]=0;
     return EXR_OK;
   }
   if(!strcmp(name,"CS") || !strcmp(name,"cs")) {
     int stroke=!strcmp(name,"CS"); exr_pdf_color *color=stroke ? &r->state.paint.stroke : &r->state.paint.fill;
-    const exr_pdf_colorspace **source=stroke ? &r->state.stroke_space : &r->state.fill_space;
+    content_color *source=stroke ? &r->state.stroke : &r->state.fill;
     if(count!=1) goto invalid;
-    *source=NULL;
+    source->space=NULL;
     if(!device_space(arena,values[0],&color->space)) {
       exr_pdf_color_space device;
-      if(resource(r,arena,values[0],"ColorSpace",&id,error)!=EXR_OK || color_model(r,id,source,error)!=EXR_OK) return error->code;
-      device=exr_pdf_colorspace_device(*source);
-      if(device) { color->space=device; *source=NULL; }
+      if(resource(r,arena,values[0],"ColorSpace",&id,error)!=EXR_OK || color_model(r,id,&source->space,error)!=EXR_OK) return error->code;
+      device=exr_pdf_colorspace_device(source->space);
+      if(device) { color->space=device; source->space=NULL; }
     }
     memset(color->values,0,sizeof(color->values));
-    if(*source) {
-      double initial[EXR_PDF_MAX_COLORANTS];
-      if(!exr_vector_work(r->color_work,exr_pdf_colorspace_cost(*source))) return exr_fail(error,EXR_LIMIT,"PDF content colour computation budget exceeded");
-      exr_pdf_colorspace_initial(*source,initial); if(exr_pdf_colorspace_rgb_intent(*source,initial,color->values,r->state.paint.intent,error)!=EXR_OK) return error->code;
-      color->space=EXR_PDF_DEVICE_RGB;
+    if(source->space) {
+      exr_pdf_colorspace_initial(source->space,source->values);
+      return convert_color(r,source,color,error);
     }
-    else if(color->space==EXR_PDF_DEVICE_CMYK) color->values[3]=1;
+    if(color->space==EXR_PDF_DEVICE_CMYK) color->values[3]=1;
     return EXR_OK;
   }
   if(!strcmp(name,"W") || !strcmp(name,"W*")) {

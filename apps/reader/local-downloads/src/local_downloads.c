@@ -23,6 +23,7 @@
 #include <io.h>
 #else
 #include <dirent.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -340,13 +341,15 @@ static const ld_format *ld_by_exr(exr_format format) {
 /* One stateful call at a time. A host callback (stage or busy) that calls back
    into remove/recover/reimport gets BUSY and can never interleave durable
    writes with the call that is running. reader_ld_pending stays read-only. */
-static volatile int ld_active;
-static int ld_enter(void) {
-  if (ld_active) return -1;
-  ld_active = 1;
-  return 0;
-}
-static void ld_leave(void) { ld_active = 0; }
+#ifdef _WIN32
+static volatile LONG ld_active;
+static int ld_enter(void) { return InterlockedCompareExchange(&ld_active, 1, 0) ? -1 : 0; }
+static void ld_leave(void) { InterlockedExchange(&ld_active, 0); }
+#else
+static atomic_flag ld_active = ATOMIC_FLAG_INIT;
+static int ld_enter(void) { return atomic_flag_test_and_set(&ld_active) ? -1 : 0; }
+static void ld_leave(void) { atomic_flag_clear(&ld_active); }
+#endif
 
 static int ld_cancelled(const reader_ld_options *o) {
   return o->control.cancelled && o->control.cancelled(o->control.context) != 0;

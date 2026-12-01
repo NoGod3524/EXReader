@@ -5,11 +5,12 @@
 #include <ctype.h>
 #include <expat.h>
 #include <miniz.h>
+#define OPC_TYPES "http://schemas.openxmlformats.org/package/2006/content-types|"
 /* Content-based fixed reader dispatch. DOCX's existing extension/OPC path
    below is deliberately independent of this PresentationML probe. */
 exr_status exr_zip_format(const void *data,size_t size,exr_format *format,exr_error *e) {
   mz_zip_archive zip={0}; mz_zip_archive_file_stat st; int index;
-  char *types=NULL; exr_status status=EXR_OK;
+  exr_document *types=NULL; void *xml=NULL; exr_status status=EXR_OK;
   const char *mime="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml";
   *format=EXR_CUSTOM;
   if(!mz_zip_reader_init_mem(&zip,data,size,0)) return exr_fail(e,EXR_FORMAT,"Invalid or truncated PPTX/ZIP container");
@@ -17,15 +18,27 @@ exr_status exr_zip_format(const void *data,size_t size,exr_format *format,exr_er
   if(index<0) goto done;
   if(!mz_zip_reader_file_stat(&zip,(mz_uint)index,&st)) { status=exr_fail(e,EXR_FORMAT,"Cannot inspect [Content_Types].xml");goto done; }
   if(st.m_uncomp_size>EXR_MAX_INPUT) { status=exr_fail(e,EXR_LIMIT,"ZIP member exceeds 128 MiB: [Content_Types].xml");goto done; }
-  types=malloc((size_t)st.m_uncomp_size+1);
-  if(!types) { status=exr_fail(e,EXR_MEMORY,"Content types allocation failed");goto done; }
-  if(!mz_zip_reader_extract_to_mem(&zip,(mz_uint)index,types,(size_t)st.m_uncomp_size,0)) {
+  xml=malloc((size_t)st.m_uncomp_size+1);
+  if(!xml) { status=exr_fail(e,EXR_MEMORY,"Content types allocation failed");goto done; }
+  if(!mz_zip_reader_extract_to_mem(&zip,(mz_uint)index,xml,(size_t)st.m_uncomp_size,0)) {
     status=exr_fail(e,EXR_FORMAT,"Cannot read [Content_Types].xml");goto done;
   }
-  types[(size_t)st.m_uncomp_size]=0;
-  if(strstr(types,mime)) *format=EXR_PPTX;
+  status=exr_xml_memory_tree(xml,(size_t)st.m_uncomp_size,"Types",&types,e);
+  if(status!=EXR_OK) goto done;
+  /* OPC declarations are direct children of the Types document element. */
+  size_t root=types->nodes[types->chapters[0].root].first_child;
+  if(root!=SIZE_MAX && types->nodes[root].name &&
+     !strcmp(types->nodes[root].name,OPC_TYPES "Types")) {
+    for(size_t i=types->nodes[root].first_child;i!=SIZE_MAX;i=types->nodes[i].next_sibling) {
+      const exr_node *node=&types->nodes[i];
+      if(!node->name || (strcmp(node->name,OPC_TYPES "Override") &&
+                         strcmp(node->name,OPC_TYPES "Default"))) continue;
+      const char *declared=exr_node_attribute(node,"ContentType");
+      if(declared && !strcmp(declared,mime)) { *format=EXR_PPTX;break; }
+    }
+  }
 done:
-  free(types);mz_zip_reader_end(&zip);return status;
+  free(xml);exr_document_free(types);mz_zip_reader_end(&zip);return status;
 }
 uint32_t exr_windows1252(unsigned char c) {
   static const uint16_t map[32] = {0x20ac, 0x81,   0x201a, 0x192,  0x201e, 0x2026, 0x2020, 0x2021,

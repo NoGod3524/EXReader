@@ -47,7 +47,6 @@ typedef struct opds_xnode {
   opds_xattr *attrs; size_t attr_count;
   struct opds_xnode *first, *last, *next, *parent;
   const char *text; /* concatenated direct character data, trimmed */
-  const char **ns_prefix, **ns_uri; size_t ns_count; /* declarations made on this element */
 } opds_xnode;
 opds_status opds_xml_parse(struct opds_arena *arena, const char *data, size_t size,
                            const opds_limits *limits, opds_xnode **root, opds_error *error);

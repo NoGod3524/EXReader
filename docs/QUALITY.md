@@ -12,7 +12,7 @@
 
 MSVC 安装完整，缺的是普通终端的开发者环境；脚本通过 `vswhere` 定位并载入 `vcvars64.bat`。构建参数显式加入 `/fsanitize=address`，使用 `/Z7 /Od` 并关闭增量链接，避开 `/RTC`；这些兼容条件见 [Microsoft 官方文档](https://learn.microsoft.com/en-us/cpp/sanitizers/asan)。故意越界探针用于验证检测器，不计为项目缺陷。此路线运行的是 ASan；UBSan 的本机链接失败证据另列。
 
-复跑入口：[路线探针](../tools/quality/runtime_routes.py)、[构建及完整 ctest](../tools/quality/runtime_native.py)、[逐页真书与样本变体](../tools/quality/runtime_workloads.py)、[证据验收](../tools/quality/verify_runtime.py)。每个阶段追加到 [SAN-FINAL-OUT.txt](../SAN-FINAL-OUT.txt)。
+复跑入口：[路线探针](../tools/quality/runtime_routes.py)、[构建及完整 ctest](../tools/quality/runtime_native.py)、[逐页真书与样本变体](../tools/quality/runtime_workloads.py)、[证据验收](../tools/quality/verify_runtime.py)。各阶段的本地结果追加到 `SAN-FINAL-OUT.txt`。[历史运行记录](https://github.com/NoGod3524/EXReader/blob/697c3c88cda9e5a159c2d927bb33b9c0a5821874/SAN-FINAL-OUT.txt)
 
 **实际运行。** 被测产品源码为 `d9ffdbf0`，本轮未改 `src/`。全部 **116/116 个项目 C 编译单元**带 `/fsanitize=address`，同次构建的第三方依赖也插桩；[构建身份与产物哈希](../evidence/runtime-20261109/build-manifest.json)、[编译命令](../evidence/runtime-20261109/asan-final-compile-commands.json.gz)、[DLL 的 ASan 导入](../evidence/runtime-20261109/asan-imports.txt)可复核。
 

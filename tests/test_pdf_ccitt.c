@@ -16,14 +16,21 @@ static void buf_add(buf *b,const void *p,size_t n) {
   if(n) memcpy(b->data+b->size,p,n); b->size+=n;
 }
 static void buf_str(buf *b,const char *s) { buf_add(b,s,strlen(s)); }
-static buf make_ccitt_pdf(unsigned w,unsigned h,const char *parms,const unsigned char *stream_data,size_t stream_len) {
+static buf make_ccitt(unsigned w,unsigned h,const char *parms,const unsigned char *stream_data,size_t stream_len,int inline_image) {
   buf b={0}; size_t off[6],xref; char row[512],cs[64]; unsigned i;
   snprintf(cs,sizeof(cs),"q %u 0 0 %u 0 0 cm /Im Do Q",w,h);
   buf_str(&b,"%PDF-1.7\n");
   off[1]=b.size; buf_str(&b,"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
   off[2]=b.size; buf_str(&b,"2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
   off[3]=b.size; snprintf(row,sizeof(row),"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %u %u] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>\nendobj\n",w,h); buf_str(&b,row);
-  off[4]=b.size; snprintf(row,sizeof(row),"4 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n",strlen(cs),cs); buf_str(&b,row);
+  buf content={0};
+  if(inline_image) {
+    snprintf(row,sizeof(row),"q %u 0 0 %u 0 0 cm BI /W %u /H %u /BPC 1 /CS /G /F /CCF /DP << %s >> ID\n",w,h,w,h,parms);
+    buf_str(&content,row);buf_add(&content,stream_data,stream_len);
+    buf_str(&content,"\nEI Q 1 0 0 rg 4 0 4 1 re f");
+  } else buf_str(&content,cs);
+  off[4]=b.size;snprintf(row,sizeof(row),"4 0 obj\n<< /Length %zu >>\nstream\n",content.size);
+  buf_str(&b,row);buf_add(&b,content.data,content.size);free(content.data);buf_str(&b,"\nendstream\nendobj\n");
   off[5]=b.size; snprintf(row,sizeof(row),"5 0 obj\n<< /Type /XObject /Subtype /Image /Width %u /Height %u /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << %s >> /Length %zu >>\nstream\n",w,h,parms,stream_len); buf_str(&b,row);
   buf_add(&b,stream_data,stream_len); buf_str(&b,"\nendstream\nendobj\n");
   xref=b.size; buf_str(&b,"xref\n0 6\n0000000000 65535 f \n");
@@ -31,9 +38,29 @@ static buf make_ccitt_pdf(unsigned w,unsigned h,const char *parms,const unsigned
   snprintf(row,sizeof(row),"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n",xref); buf_str(&b,row);
   return b;
 }
+static buf make_ccitt_pdf(unsigned w,unsigned h,const char *parms,const unsigned char *data,size_t size) {
+  return make_ccitt(w,h,parms,data,size,0);
+}
 static void extra_ccitt_cases(const exr_fixed_render_options *render) {
   exr_fixed_open_options options={0}; exr_fixed_document *d=NULL; exr_bitmap page={0};
   options.struct_size=sizeof(options);
+  /* Inline fax rows end before the red rectangle that follows EI. */
+  static const struct { int k,eob;size_t size;unsigned char data[12]; } inline_cases[]={
+    {-1,0,1,{0x80}},
+    {-1,1,4,{0x80,0x08,0x00,0x80}},
+    {0,1,10,{0x98,0x00,0x80,0x08,0x00,0x80,0x08,0x00,0x80,0x08}},
+    {1,1,11,{0xcc,0x00,0x60,0x03,0x00,0x18,0x00,0xc0,0x06,0x00,0x30}}
+  };
+  for(size_t i=0;i<sizeof(inline_cases)/sizeof(*inline_cases);i++) {
+    char parms[100];snprintf(parms,sizeof(parms),"/K %d /Columns 8 /BlackIs1 true /EndOfBlock %s",
+                             inline_cases[i].k,inline_cases[i].eob ? "true" : "false");
+    buf b=make_ccitt(8,1,parms,inline_cases[i].data,inline_cases[i].size,1);
+    OK(exr_fixed_open_memory(EXR_PDF,b.data,b.size,&options,&d,&error));
+    OK(exr_fixed_render(d,0,1,render,&page,&error));
+    CHECK(page.width==8 && page.height==1 && page.pixels[0]==0 && page.pixels[1]==0);
+    CHECK(page.pixels[24]==255 && page.pixels[25]==0 && page.pixels[26]==0);
+    exr_bitmap_free(&page);exr_fixed_free(d);free(b.data);
+  }
   /* 1. Boolean /BlackIs1 true & false and /EncodedByteAlign true on a 1-row G4 stream (all-white via V(0)=bit 1). */
   { const unsigned char g4_white[1]={0x80}; unsigned black_is_1;
     for(black_is_1=0;black_is_1<2;black_is_1++) {

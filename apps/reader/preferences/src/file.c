@@ -15,13 +15,22 @@
 #include <wchar.h>
 #else
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 #endif
 
-static unsigned rp_temp_counter;
+static unsigned rp_next_temp(void) {
+#if defined(_WIN32)
+  static volatile LONG counter;
+  return (unsigned)InterlockedIncrement(&counter);
+#else
+  static atomic_uint counter;
+  return atomic_fetch_add(&counter, 1u) + 1u;
+#endif
+}
 
 #if defined(READER_PREFERENCES_TEST_HOOKS)
 static void rp_sleep_ms(unsigned milliseconds) {
@@ -138,7 +147,7 @@ static wchar_t *rp_win_temp_path(const wchar_t *target) {
   wchar_t *temporary = (wchar_t *)malloc((length + 64u) * sizeof(wchar_t));
   if (!temporary) return NULL;
   if (swprintf(temporary, length + 64u, L"%ls.tmp-%lu-%u", target,
-               (unsigned long)GetCurrentProcessId(), ++rp_temp_counter) < 0) {
+               (unsigned long)GetCurrentProcessId(), rp_next_temp()) < 0) {
     free(temporary);
     return NULL;
   }
@@ -219,7 +228,7 @@ static reader_preferences_status rp_win_write(const char *utf8_path, const void 
   DWORD code = 0;
   int produced = 0;
   if (!target) return error && error->status != READER_PREFERENCES_OK ? error->status : READER_PREFERENCES_ARGUMENT;
-  while (rp_temp_counter < 1000000u) {
+  for (unsigned attempt = 0; attempt < 16; attempt++) {
     free(temporary);
     temporary = rp_win_temp_path(target);
     if (!temporary) {
@@ -322,7 +331,7 @@ static char *rp_posix_temp_path(const char *target) {
   temporary = (char *)malloc(directory_length + 64u);
   if (!temporary) return NULL;
   if (snprintf(temporary, directory_length + 64u, "%.*s/.reader-preferences.tmp-%ld-%u",
-               (int)directory_length, target, (long)getpid(), ++rp_temp_counter) < 0) {
+               (int)directory_length, target, (long)getpid(), rp_next_temp()) < 0) {
     free(temporary);
     return NULL;
   }
