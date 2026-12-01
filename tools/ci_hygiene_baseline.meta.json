@@ -5,17 +5,17 @@
     "content_sha256",
     "occurrence"
   ],
-  "generated_date_utc": "2026-11-10",
-  "source_commit": "5787dda9f61d481149f543774fe8e5f7ce31e9a2",
-  "command": "python tools/check_ci_hygiene.py --remap-baseline",
-  "entries": 259,
-  "rule_bindings": 259,
+  "generated_date_utc": "2026-12-01",
+  "source_commit": "e491fa4f07cc722ca35d7b52c87f56cd34e84893",
+  "command": "Removed entries for archived branch workflows",
+  "entries": 197,
+  "rule_bindings": 197,
   "checker_sha256": "b813482180561351a45dbb25fbc358933389bdb1edb1eb8f4e617d54fc88dba2",
-  "baseline_sha256": "7ae06de8a29ebf74af833120c4f6581a9635afe37d1b466aedc3374359991bef",
+  "baseline_sha256": "b31dee1cf71057453930f3715490587e88111bac5bca15080e583b6e98c4cdea",
   "patterns": {
-    "failfast": 242,
+    "failfast": 182,
     "negative": 9,
-    "diagnostic": 4,
+    "diagnostic": 2,
     "packaging": 4
   }
 }
