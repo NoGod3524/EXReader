@@ -5,9 +5,9 @@
 #include "base_internal.h"
 #ifdef _WIN32
 #include <windows.h>
-#include <errno.h>
+#include <fcntl.h>
 #include <io.h>
-#include <share.h>
+#include <wchar.h>
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -45,6 +45,48 @@ exr_status exr_map_file(const char *path,exr_mapping *mapping,exr_error *error) 
   }
 #endif
 }
+#ifdef _WIN32
+static FILE *snapshot_temp(void) {
+  static volatile LONG serial;
+  const wchar_t *var=L"TMP";
+  DWORD cap=GetEnvironmentVariableW(var,NULL,0),used;
+  if(!cap) { var=L"TEMP";cap=GetEnvironmentVariableW(var,NULL,0); }
+  if(!cap) { var=NULL;cap=GetTempPathW(0,NULL); }
+  if(!cap) return NULL;
+  wchar_t *dir=malloc((size_t)cap*sizeof(*dir));
+  if(!dir) return NULL;
+  used=var ? GetEnvironmentVariableW(var,dir,cap) : GetTempPathW(cap,dir);
+  DWORD full=used && used<cap ? GetFullPathNameW(dir,0,NULL,NULL) : 0;
+  wchar_t *path=full ? malloc(((size_t)full+64)*sizeof(*path)) : NULL;
+  if(!path) { free(dir);return NULL; }
+  used=GetFullPathNameW(dir,full,path+8,NULL);
+  free(dir);
+  if(!used || used>=full) { free(path);return NULL; }
+  wchar_t *name=path+8;
+  if(wcsncmp(name,L"\\\\?\\",4)) {
+    if(!wcsncmp(name,L"\\\\",2)) { name=path+2;memcpy(name,L"\\\\?\\UNC\\",8*sizeof(*name)); }
+    else { name=path+4;memcpy(name,L"\\\\?\\",4*sizeof(*name)); }
+  }
+  wchar_t *tail=path+8+used;
+  if(tail[-1]!=L'\\') *tail++=L'\\';
+  HANDLE handle=INVALID_HANDLE_VALUE;
+  for(unsigned attempt=0;attempt<64;attempt++) {
+    swprintf(tail,48,L"exr-%lu-%lu.tmp",(unsigned long)GetCurrentProcessId(),(unsigned long)InterlockedIncrement(&serial));
+    handle=CreateFileW(name,GENERIC_READ|GENERIC_WRITE,0,NULL,CREATE_NEW,
+                       FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,NULL);
+    if(handle!=INVALID_HANDLE_VALUE) break;
+    DWORD err=GetLastError();
+    if(err!=ERROR_FILE_EXISTS && err!=ERROR_ALREADY_EXISTS) break;
+  }
+  free(path);
+  if(handle==INVALID_HANDLE_VALUE) return NULL;
+  int fd=_open_osfhandle((intptr_t)handle,_O_RDWR|_O_BINARY);
+  if(fd<0) { CloseHandle(handle);return NULL; }
+  FILE *file=_fdopen(fd,"w+b");
+  if(!file) _close(fd);
+  return file;
+}
+#endif
 /* Freeze a mutable input in a private, disk-backed file. The view outlives
    the temporary file handle, and parsing and storage see the same bytes. */
 exr_status exr_map_file_snapshot(const char *path,uint64_t limit,exr_mapping *mapping,exr_error *e) {
@@ -55,21 +97,7 @@ exr_status exr_map_file_snapshot(const char *path,uint64_t limit,exr_mapping *ma
   exr_status status=exr_file_source_limit(path,limit<SIZE_MAX ? limit : SIZE_MAX,&source,e);
   if(status!=EXR_OK) return status;
 #ifdef _WIN32
-  /* The Windows CRT's tmpfile can require write access to the drive root. */
-  wchar_t dir[MAX_PATH+1];
-  FILE *spool=NULL;
-  DWORD length=GetTempPathW(MAX_PATH+1,dir);
-  if(length && length<=MAX_PATH) {
-    int collision;
-    do {
-      wchar_t *name=_wtempnam(dir,L"exr");
-      if(!name) break;
-      /* Create exclusively, deny other opens and delete at last close. */
-      spool=_wfsopen(name,L"w+bxD",_SH_DENYRW);
-      collision=!spool && errno==EEXIST;
-      free(name);
-    } while(collision);
-  }
+  FILE *spool=snapshot_temp();
 #else
   FILE *spool=tmpfile();
 #endif

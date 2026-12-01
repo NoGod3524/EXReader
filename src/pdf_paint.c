@@ -9,12 +9,13 @@
 #include "canvas_internal.h"
 #include "pdf_face_internal.h"
 #include "icc_internal.h"
+#ifdef EXR_ENABLE_DIAG_BENCH
 #include <stdio.h>
 #include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
-static double diag_ms(void) {
+double exr_pdf_diag_ms(void) {
 #ifdef _WIN32
   LARGE_INTEGER t,f;
   QueryPerformanceCounter(&t);QueryPerformanceFrequency(&f);
@@ -26,6 +27,8 @@ static double diag_ms(void) {
 }
 _Thread_local double diag_source_ms,diag_mask_ms,diag_image_ms;
 _Thread_local size_t diag_sources,diag_masks;
+_Thread_local FILE *exr_pdf_diag_trace;
+#endif
 typedef struct { const exr_pdf_font *key; exr_pdf_face *face; } paint_face;
 typedef struct { unsigned char *pixels;size_t bytes; } paint_mask;
 typedef struct {
@@ -68,9 +71,13 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
       (size_t)width*height>(size_t)64*1024*1024-*r->mask_bytes)
     return exr_fail(e,EXR_LIMIT,"PDF active soft masks exceed 64 MiB");
   mask->bytes=(size_t)width*height;*r->mask_bytes+=mask->bytes;
-  double started=diag_ms();
+#ifdef EXR_ENABLE_DIAG_BENCH
+  double started=exr_pdf_diag_ms();
+#endif
   status=exr_pdf_soft_mask_build(r->file,paint->smask,paint->smask_matrix,width,height,&mask->pixels,r->work,r->layer_budget,r->mask_bytes,r->control,e);
-  diag_mask_ms+=diag_ms()-started;diag_masks++;
+#ifdef EXR_ENABLE_DIAG_BENCH
+  diag_mask_ms+=exr_pdf_diag_ms()-started;diag_masks++;
+#endif
   if(status!=EXR_OK) { *r->mask_bytes-=mask->bytes;mask->bytes=0;return status; }
   return exr_sink_soft_mask(&r->sink,mask->pixels,width,height,e);
 }
@@ -157,7 +164,9 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
      decode cost = t(image-paint) - t(image) and paint cost = t(full) - t(image-paint).
      "image-decode" (pdf_image.c) paints a same-shaped placeholder instead of decoding. */
   int ablation_paint=exr_pdf_diag_skip(EXR_DIAG_IMAGE_PAINT);
-  double started=diag_ms();
+#ifdef EXR_ENABLE_DIAG_BENCH
+  double started=exr_pdf_diag_ms();
+#endif
   if(paint->fill.space==EXR_PDF_DEVICE_CMYK && !r->cmyk_profile) { status=exr_icc_default_cmyk(r->control,&r->cmyk_profile,e);if(status!=EXR_OK) return status; }
   status=exr_pdf_image_load_inks(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,native ? &inks : NULL,r->work,r->control,e);
   multiply(paint->matrix,flip,matrix);
@@ -182,7 +191,11 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
   else if(status==EXR_OK && r->sink.base.image) status=r->sink.base.image(r->sink.base.context,image,matrix,paint->fill.alpha,e);
   else if(status==EXR_OK) status=exr_fail(e,EXR_UNSUPPORTED,"Drawing consumer lacks RGB image support");
   if(mask.pixels) status=mask_end(r,&mask,status,e);
-  exr_pdf_image_release(image);free(inks.pixels);diag_image_ms+=diag_ms()-started;return status;
+  exr_pdf_image_release(image);free(inks.pixels);
+#ifdef EXR_ENABLE_DIAG_BENCH
+  diag_image_ms+=exr_pdf_diag_ms()-started;
+#endif
+  return status;
 }
 static unsigned image_space(void *context) {
   pdf_painter *r=context;
@@ -234,9 +247,13 @@ static exr_status source_event(void *context,const exr_paint_source *source,cons
   if(status==EXR_OK) status=blend_state(r,paint->blend,e);
   if(status==EXR_OK) status=mask_begin(r,paint,&mask,e);
   if(status==EXR_OK) {
-    double started=diag_ms();
+#ifdef EXR_ENABLE_DIAG_BENCH
+    double started=exr_pdf_diag_ms();
+#endif
     status=r->sink.paint(r->sink.base.context,source,matrix,paint->fill.alpha,e);
-    diag_source_ms+=diag_ms()-started;diag_sources++;
+#ifdef EXR_ENABLE_DIAG_BENCH
+    diag_source_ms+=exr_pdf_diag_ms()-started;diag_sources++;
+#endif
   }
   if(status==EXR_OK && e && e->code!=EXR_OK) status=e->code;
   if(mask.pixels) status=mask_end(r,&mask,status,e);

@@ -303,6 +303,7 @@ exr_status exr_library_import(exr_library *l, exr_format format, const void *dat
   if (!l || !id)
     return exr_fail(e, EXR_ARGUMENT, "Invalid import arguments");
   *id = 0;
+  if(n>EXR_MAX_INPUT) return exr_fail(e,EXR_LIMIT,"In-memory import exceeds 128 MiB");
   if(exr_format_is_fixed(format)) {
     result=open_fixed(format,data,n,NULL,&fixed,e);
     if(result==EXR_OK) {
@@ -375,17 +376,8 @@ finish:
   sqlite3_mutex_leave(sqlite3_db_mutex(l->db));
   return status==EXR_OK ? exr_fail(e,EXR_OK,"") : status;
 }
-/* Streaming originals: the archive bytes are copied into SQLite in bounded
-   chunks instead of being retained as one host/SDK blob. Only CBZ has a
-   source-based fixed reader; other formats keep the in-memory API. */
+/* Incremental SQLite BLOB I/O uses signed 32-bit offsets. */
 #define EXR_STREAM_CHUNK ((size_t)64 * 1024)
-#define EXR_STREAM_MAX (UINT64_C(2) * 1024 * 1024 * 1024 - 1)
-typedef struct { sqlite3 *db; sqlite3_blob *blob; } stream_blob;
-static void stream_blob_release(void *context) {
-  stream_blob *b=context;if(!b) return;
-  if(b->blob) sqlite3_blob_close(b->blob);
-  free(b);
-}
 static exr_status stream_read(const exr_source *source,uint64_t offset,void *buffer,size_t size,
                               const exr_control *control,exr_error *e) {
   size_t done=0;
@@ -631,47 +623,48 @@ exr_status exr_library_import_file_unique(exr_library *l,exr_format format,const
 }
 exr_status exr_library_fixed_source(exr_library *l,int64_t id,const exr_fixed_open_options *input,
                                     exr_fixed_document **out,exr_error *e) {
-  sqlite3_stmt *s=NULL;exr_fixed_open_options options={0};stream_blob *context=NULL;exr_source source;int step,format;int64_t length;
   if(out) *out=NULL;
   if(!l || id<=0 || !out) return exr_fail(e,EXR_ARGUMENT,"Invalid streaming fixed lookup");
 #ifndef EXR_ENABLE_PDF
   (void)input;
   return exr_fail(e,EXR_UNSUPPORTED,"Streaming fixed reading requires the PDF component");
 #else
-  { exr_status status=exr_fixed_open_options_copy(input,&options,e);if(status!=EXR_OK) return status; }
-#endif
+  exr_fixed_open_options options={0};exr_status status;
+  exr_mapping mapping={0};exr_source source={0};sqlite3_blob *blob=NULL;sqlite3_stmt *s=NULL;int format=0;
+  sqlite3_mutex *mutex=sqlite3_db_mutex(l->db);
+  status=exr_fixed_open_options_copy(input,&options,e);
+  if(status!=EXR_OK) return status;
   options.struct_size=sizeof(options);
-  if(!prepare(l,"SELECT format,length(source) FROM books WHERE id=?1",&s) || sqlite3_bind_int64(s,1,id)!=SQLITE_OK) { sqlite3_finalize(s);return database_error(l,e); }
-  step=sqlite3_step(s);
-  if(step!=SQLITE_ROW) { sqlite3_finalize(s);return step==SQLITE_DONE ? exr_fail(e,EXR_ARGUMENT,"Book missing") : database_error(l,e); }
-  format=sqlite3_column_int(s,0);
-  length=sqlite3_column_int64(s,1);
-  if((format!=EXR_CBZ && format!=EXR_PDF) || sqlite3_column_type(s,1)!=SQLITE_INTEGER || length<=0 || (uint64_t)length>EXR_STREAM_MAX) {
-    sqlite3_finalize(s);return exr_fail(e,EXR_UNSUPPORTED,"Streaming fixed reading is available for CBZ and PDF originals");
+  sqlite3_mutex_enter(mutex);
+  /* Keep the format lookup's read snapshot until the source is acquired. */
+  if(!prepare(l,"SELECT format FROM books WHERE id=?1",&s) || sqlite3_bind_int64(s,1,id)!=SQLITE_OK)
+    status=database_error(l,e);
+  else {
+    int step=sqlite3_step(s);
+    if(step==SQLITE_ROW) format=sqlite3_column_int(s,0);
+    else status=step==SQLITE_DONE ? exr_fail(e,EXR_ARGUMENT,"Book missing") : database_error(l,e);
   }
-  if(format==EXR_PDF) {
-    exr_mapping mapping={0};uint64_t at=0;exr_status status;
-    sqlite3_finalize(s);s=NULL;
-    status=exr_map_anonymous((size_t)length,&mapping,e);
-    if(status!=EXR_OK) return status;
-    context=calloc(1,sizeof(*context));
-    if(!context) { exr_unmap(&mapping);return exr_fail(e,EXR_MEMORY,"Streaming source allocation failed"); }
-    context->db=l->db;
-    if(sqlite3_blob_open(l->db,"main","books","source",id,0,&context->blob)!=SQLITE_OK) { free(context);exr_unmap(&mapping);return exr_fail(e,EXR_DATABASE,"Cannot open stored source blob"); }
-    while(at<(uint64_t)length) {
-      size_t n=(size_t)((uint64_t)length-at<EXR_STREAM_CHUNK ? (uint64_t)length-at : EXR_STREAM_CHUNK);
-      if(exr_control_cancel(&options.control,e)!=EXR_OK) { stream_blob_release(context);exr_unmap(&mapping);return EXR_CANCELLED; }
-      if(sqlite3_blob_read(context->blob,(unsigned char *)mapping.address+at,(int)n,(int)at)!=SQLITE_OK) {
-        stream_blob_release(context);exr_unmap(&mapping);return exr_fail(e,EXR_DATABASE,"Cannot read stored PDF source");
-      }
+  if(status==EXR_OK && format==EXR_CBZ) status=exr_library_source(l,id,&source,e);
+  else if(status==EXR_OK && format==EXR_PDF) {
+    status=exr_control_cancel(&options.control,e);
+    if(status==EXR_OK && sqlite3_blob_open(l->db,"main","books","source",id,0,&blob)!=SQLITE_OK)
+      status=database_error(l,e);
+    if(status==EXR_OK) status=exr_map_anonymous((size_t)sqlite3_blob_bytes(blob),&mapping,e);
+    for(size_t at=0;status==EXR_OK && at<mapping.size;) {
+      size_t n=mapping.size-at<EXR_STREAM_CHUNK ? mapping.size-at : EXR_STREAM_CHUNK;
+      status=exr_control_cancel(&options.control,e);
+      if(status==EXR_OK && sqlite3_blob_read(blob,(unsigned char *)mapping.address+at,(int)n,(int)at)!=SQLITE_OK)
+        status=database_error(l,e);
       at+=n;
     }
-    stream_blob_release(context);
-    return exr_fixed_open_mapped(EXR_PDF,&mapping,&options,out,e);
-  }
+    sqlite3_blob_close(blob);
+  } else if(status==EXR_OK) status=exr_fail(e,EXR_UNSUPPORTED,"Streaming fixed reading is available for CBZ and PDF originals");
   sqlite3_finalize(s);
-  { exr_status status=exr_library_source(l,id,&source,e);if(status!=EXR_OK) return status; }
+  sqlite3_mutex_leave(mutex);
+  if(status!=EXR_OK) { exr_unmap(&mapping);return status; }
+  if(format==EXR_PDF) return exr_fixed_open_mapped(EXR_PDF,&mapping,&options,out,e);
   return exr_cbz_open_source(&source,"",&options,1,out,e);
+#endif
 }
 
 void exr_books_free(exr_book *books, size_t n) {
@@ -1513,7 +1506,12 @@ exr_status exr_library_fixed_note(exr_library *l,const exr_fixed_note *input,con
   if(n>(size_t)1024*1024) return exr_fail(e,EXR_LIMIT,"Fixed note exceeds 1 MiB");
   while(at<n) if(!exr_next(note.text,n,&at,&cp)) return exr_fail(e,EXR_ENCODING,"Fixed note is not UTF-8");
   options.struct_size=sizeof(options); if(control) options.control=*control;
-  status=exr_library_fixed(l,note.book_id,&options,&doc,e); if(status!=EXR_OK) goto finish;
+  int format,bounded;
+  status=book_storage(l,note.book_id,&format,&bounded,0,e);
+  if(status!=EXR_OK) goto finish;
+  if(format==EXR_PDF || format==EXR_CBZ) status=exr_library_fixed_source(l,note.book_id,&options,&doc,e);
+  else status=exr_library_fixed(l,note.book_id,&options,&doc,e);
+  if(status!=EXR_OK) goto finish;
   pages=exr_fixed_pages(doc,&count);
   if(note.page>=count) { status=exr_fail(e,EXR_ARGUMENT,"Fixed note page is out of range"); goto finish; }
   status=exr_fixed_load_text(doc,note.page,control,&text,e);

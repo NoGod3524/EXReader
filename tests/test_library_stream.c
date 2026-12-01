@@ -49,6 +49,39 @@ static void file_snapshot(const char *directory) {
   CHECK(snapshot.size==5 && !memcmp(snapshot.address,"first",5));
   exr_unmap(&snapshot);
 }
+static void large_pdf(const char *directory) {
+  char path[4096],dbpath[4096];long offset[7],xref;
+  const char *objects[]={"<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"};
+  const char *content="BT /F1 12 Tf 10 40 Td (Hello) Tj ET";
+  snprintf(path,sizeof(path),"%s/large-stream.pdf",directory);
+  snprintf(dbpath,sizeof(dbpath),"%s/large-stream.sqlite",directory);remove(dbpath);
+  FILE *f=fopen(path,"wb");CHECK(f);fputs("%PDF-1.7\n",f);
+  for(int i=1;i<=3;i++) { offset[i]=ftell(f);fprintf(f,"%d 0 obj\n%s\nendobj\n",i,objects[i-1]); }
+  offset[4]=ftell(f);fprintf(f,"4 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n",strlen(content),content);
+  offset[5]=ftell(f);fputs("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",f);
+  offset[6]=ftell(f);fprintf(f,"6 0 obj\n<< /Length %zu >>\nstream\n",EXR_MAX_INPUT);
+  CHECK(!fseek(f,(long)EXR_MAX_INPUT,SEEK_CUR));fputs("\nendstream\nendobj\n",f);
+  xref=ftell(f);fputs("xref\n0 7\n0000000000 65535 f \n",f);
+  for(int i=1;i<=6;i++) fprintf(f,"%010ld 00000 n \n",offset[i]);
+  fprintf(f,"trailer\n<< /Root 1 0 R /Size 7 >>\nstartxref\n%ld\n%%%%EOF\n",xref);CHECK(!fclose(f));
+  exr_fixed_document *doc=NULL;exr_library *lib=NULL;exr_mapping m={0};
+  int64_t book=0,dup=0,nid=0;int created=0;size_t count=0;
+  OK(exr_fixed_open(path,NULL,&doc,&error));CHECK(exr_fixed_pages(doc,&count) && count==1);exr_fixed_free(doc);
+  OK(exr_library_open(dbpath,&lib,&error));
+  OK(exr_map_file(path,&m,&error));CHECK(m.size>EXR_MAX_INPUT);
+  CHECK(exr_fixed_open_memory(EXR_PDF,m.address,m.size,NULL,&doc,&error)==EXR_LIMIT && !doc);
+  CHECK(exr_library_import(lib,EXR_PPT,m.address,m.size,NULL,&book,&error)==EXR_LIMIT && !book);
+  exr_unmap(&m);
+  OK(exr_library_import_file(lib,EXR_PDF,path,"Large PDF",&book,&error));CHECK(book>0);
+  OK(exr_library_import_file_unique(lib,EXR_PDF,path,"Large PDF",&dup,&created,&error));CHECK(book==dup && !created);
+  exr_library_close(lib);OK(exr_library_open(dbpath,&lib,&error));
+  OK(exr_library_fixed_source(lib,book,NULL,&doc,&error));CHECK(exr_fixed_pages(doc,&count) && count==1);exr_fixed_free(doc);
+  exr_fixed_note note={0},*stored=NULL;note.book_id=book;note.end=5;note.text="First word";
+  OK(exr_library_fixed_note(lib,&note,NULL,&nid,&error));CHECK(nid>0);
+  OK(exr_library_fixed_notes(lib,book,&stored,&count,&error));CHECK(count==1 && stored[0].anchor.exact_size==5 && !memcmp(stored[0].anchor.exact,"Hello",5));
+  exr_fixed_notes_free(stored,count);exr_library_close(lib);CHECK(!remove(path) && !remove(dbpath));
+}
 static void short_reads(const void *bytes,size_t size) {
   memory_source memory={0};exr_source source={0};exr_library *library=NULL;int64_t id=99;
   memory.data=bytes;memory.size=size;memory.fail_at=(size_t)-1;memory.chunk=7;
@@ -69,6 +102,7 @@ int main(int argc,char **argv) {
   exr_library *library=NULL;exr_source source={0};memory_source memory={0};exr_fixed_document *doc=NULL;exr_bitmap bitmap={0};
   CHECK(argc==4);
   file_snapshot(argv[2]);
+  large_pdf(argv[2]);
   bytes=archive(argv[1],&size,2*1024*1024);CHECK(bytes && size>1024*1024);
   short_reads(bytes,size);
   snprintf(path,sizeof(path),"%s/stream.sqlite",argv[2]);remove(path);

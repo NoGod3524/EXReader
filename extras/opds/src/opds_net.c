@@ -189,6 +189,27 @@ static int hdr_is(const char *line, size_t n, const char *name) {
   return n > l && line[l] == ':' && opds_ascii_iprefix(line, name);
 }
 
+static int chunk_size(const char *line, size_t len, uint64_t *out) {
+  uint64_t value = 0;
+  size_t i = 0;
+  for (; i < len; i++) {
+    unsigned digit;
+    if (line[i] >= '0' && line[i] <= '9') digit = (unsigned)(line[i] - '0');
+    else if (line[i] >= 'A' && line[i] <= 'F') digit = (unsigned)(line[i] - 'A') + 10;
+    else if (line[i] >= 'a' && line[i] <= 'f') digit = (unsigned)(line[i] - 'a') + 10;
+    else break;
+    if (value > (UINT64_MAX - digit) / 16) return 0;
+    value = value * 16 + digit;
+  }
+  if (!i) return 0;
+  if (i < len) {
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
+    if (i == len || line[i] != ';' || i + 1 == len) return 0;
+  }
+  *out = value;
+  return 1;
+}
+
 typedef struct { opds_head_fn head; opds_body_fn body; void *user; } sinks;
 
 static opds_status deliver(const sinks *k, const void *d, size_t n, opds_error *e) {
@@ -207,7 +228,7 @@ static opds_status fetch(void *context, const opds_request *rq, unsigned timeout
   opds_response r;
   char loc[OPDS_URL_MAX], ctype[256], www[256];
   int64_t clen = -1;
-  int chunked = 0, wsa = 0;
+  int chunked = 0, wsa = 0, request_length;
   sinks k;
   (void)context;
   if (!rq || !rq->url || !head || !body) return opds_fail(e, OPDS_ARGUMENT, "request, head and body callbacks are required");
@@ -216,15 +237,17 @@ static opds_status fetch(void *context, const opds_request *rq, unsigned timeout
     return opds_fail(e, OPDS_ARGUMENT, "header values must not contain line breaks");
   if ((st = parse_target(rq->url, &t, e)) != OPDS_OK) return st;
   if (ctl && ctl->cancelled && ctl->cancelled(ctl->context)) return opds_fail(e, OPDS_CANCELLED, "cancelled before connecting");
+  request_length = snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: opds-client/" OPDS_MODULE_VERSION "\r\nAccept: %s\r\nAccept-Encoding: identity\r\nConnection: close\r\n%s%s%s\r\n",
+           t.path, t.hostport, rq->accept ? rq->accept : "*/*",
+           rq->authorization ? "Authorization: " : "", rq->authorization ? rq->authorization : "", rq->authorization ? "\r\n" : "");
+  if (request_length < 0 || (size_t)request_length >= sizeof req)
+    return opds_fail(e, OPDS_LIMIT, "HTTP request exceeds header limit");
 #ifdef _WIN32
   { WSADATA d; if (WSAStartup(MAKEWORD(2, 2), &d)) return opds_fail(e, OPDS_IO, "Winsock unavailable"); wsa = 1; }
 #endif
   k.head = head; k.body = body; k.user = user;
   if ((st = connect_to(&t, timeout_ms, ctl, &s, e)) != OPDS_OK) goto done;
-  snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: opds-client/" OPDS_MODULE_VERSION "\r\nAccept: %s\r\nAccept-Encoding: identity\r\nConnection: close\r\n%s%s%s\r\n",
-           t.path, t.hostport, rq->accept ? rq->accept : "*/*",
-           rq->authorization ? "Authorization: " : "", rq->authorization ? rq->authorization : "", rq->authorization ? "\r\n" : "");
-  if ((st = send_all(s, req, strlen(req), timeout_ms, ctl, e)) != OPDS_OK) goto done;
+  if ((st = send_all(s, req, (size_t)request_length, timeout_ms, ctl, e)) != OPDS_OK) goto done;
   for (;;) {
     long n;
     for (size_t i = 3; i < hlen; i++) if (!memcmp(hbuf + i - 3, "\r\n\r\n", 4)) { hend = i + 1; break; }
@@ -273,7 +296,7 @@ static opds_status fetch(void *context, const opds_request *rq, unsigned timeout
           }
           clen = acc;
         } else if (hdr_is(line, trimmed, "Transfer-Encoding")) {
-          if (vl >= 7 && opds_ascii_iprefix(v, "chunked")) chunked = 1;
+          if (vl == 7 && opds_ascii_iprefix(v, "chunked")) chunked = 1;
           else if (vl) { st = opds_fail(e, OPDS_UNSUPPORTED, "unsupported Transfer-Encoding"); goto done; }
         } else if (hdr_is(line, trimmed, "Content-Encoding")) {
           if (vl && !opds_ascii_iprefix(v, "identity")) { st = opds_fail(e, OPDS_UNSUPPORTED, "compressed responses are not supported"); goto done; }
@@ -308,10 +331,10 @@ static opds_status fetch(void *context, const opds_request *rq, unsigned timeout
       }
     } else {
       /* chunked: state machine over a byte stream made of lead + socket */
-      enum { SIZE, DATA, CRLF, DONE } state = SIZE;
-      char line[40];
-      size_t ll = 0;
-      unsigned long long left = 0;
+      enum { SIZE, SIZE_LF, DATA, DATA_CR, DATA_LF, TRAILER, TRAILER_LF, DONE } state = SIZE;
+      char line[1024];
+      size_t ll = 0, trailers = 0;
+      uint64_t left = 0;
       size_t li = 0;
       const unsigned char *src = lead;
       size_t srcn = lead_n;
@@ -323,32 +346,45 @@ static opds_status fetch(void *context, const opds_request *rq, unsigned timeout
           if (n == 0) { st = opds_fail(e, OPDS_IO, "chunked body truncated"); goto done; }
           src = buf; srcn = (size_t)n; li = 0;
         }
-        if (state == SIZE) {
-          unsigned char ch = src[li++];
-          if (ch == '\n') {
-            char *end;
-            line[ll] = 0;
-            for (size_t q = 0; q < ll; q++) if (line[q] == ';' || line[q] == '\r') { line[q] = 0; break; }
-            if (!line[0]) { st = opds_fail(e, OPDS_FORMAT, "bad chunk size"); goto done; }
-            left = strtoull(line, &end, 16);
-            if (*end) { st = opds_fail(e, OPDS_FORMAT, "bad chunk size"); goto done; }
-            ll = 0;
-            state = left ? DATA : DONE;
-          } else if (ll + 1 < sizeof line) line[ll++] = (char)ch;
-          else { st = opds_fail(e, OPDS_FORMAT, "chunk size line too long"); goto done; }
-        } else if (state == DATA) {
+        if (state == DATA) {
           size_t take = srcn - li;
-          if ((unsigned long long)take > left) take = (size_t)left;
+          if (take > left) take = (size_t)left;
           if ((st = deliver(&k, src + li, take, e)) != OPDS_OK) goto done;
           li += take; left -= take;
-          if (!left) state = CRLF;
-        } else { /* CRLF after data */
-          if (src[li++] == '\n') state = SIZE;
+          if (!left) state = DATA_CR;
+          continue;
+        }
+        unsigned char ch = src[li++];
+        if (state == SIZE || state == TRAILER) {
+          if (state == TRAILER && ++trailers > sizeof hbuf) {
+            st = opds_fail(e, OPDS_LIMIT, "HTTP trailers exceed header limit"); goto done;
+          }
+          if (ch == '\r') state = state == SIZE ? SIZE_LF : TRAILER_LF;
+          else if ((ch < ' ' && ch != '\t') || ch == 127) goto bad_chunk;
+          else if (ll == sizeof line) { st = opds_fail(e, OPDS_LIMIT, "chunk header too long"); goto done; }
+          else line[ll++] = (char)ch;
+        } else if (state == DATA_CR) {
+          if (ch != '\r') goto bad_chunk;
+          state = DATA_LF;
+        } else {
+          if (ch != '\n') goto bad_chunk;
+          if (state == SIZE_LF) {
+            if (!chunk_size(line, ll, &left)) goto bad_chunk;
+            state = left ? DATA : TRAILER;
+          } else if (state == DATA_LF) state = SIZE;
+          else {
+            if (ll && !memchr(line, ':', ll)) goto bad_chunk;
+            state = ll ? TRAILER : DONE;
+          }
+          ll = 0;
         }
       }
     }
   }
   st = OPDS_OK;
+  goto done;
+bad_chunk:
+  st = opds_fail(e, OPDS_FORMAT, "invalid chunked transfer framing");
 done:
   if (s != BAD_SOCK) CLOSE_SOCK(s);
 #ifdef _WIN32

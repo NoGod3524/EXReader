@@ -977,12 +977,12 @@ static int sidecar_load(ctx *c, const char *path) {
     nn->retained = lm_xdup(raw.p);
     lm_sb_free(&raw);
   }
-  if (packs && packs->t == J_ARR)
+  if (packs && packs->t == J_ARR && packs->n) {
+    c->ledger.packs = lm_xalloc(packs->n * sizeof(*c->ledger.packs));
     for (i = 0; i < packs->n; i++)
-      if (packs->items[i]->t == J_STR) {
-        c->ledger.packs = realloc(c->ledger.packs, (c->ledger.pack_n + 1) * sizeof(char *));
+      if (packs->items[i]->t == J_STR)
         c->ledger.packs[c->ledger.pack_n++] = lm_xdup(packs->items[i]->s);
-      }
+  }
   lm_json_free(root);
   return 1;
 }

@@ -3,7 +3,8 @@
 #include "base_internal.h"
 #include "exr/opds.h"
 #include <ctype.h>
-#include <expat.h>
+#include "opds_xml_reader.h"
+#include "opds_url_path.h"
 #define OPDS_ATOM "http://www.w3.org/2005/Atom|"
 #define OPDS_MAX_INPUT ((size_t)16 * 1024 * 1024)
 #define OPDS_MAX_ENTRIES 4096
@@ -35,32 +36,6 @@ static int ends_ci(const char *s, const char *suffix) {
 }
 
 /* ---- URL resolution -------------------------------------------------- */
-static void remove_dots(char *path) {
-  size_t n = strcspn(path, "?#"), i = 0, o = 0;
-  char *out = malloc(n + 2);
-  if (!out) return;
-  while (i < n) {
-    if (path[i] == '/') {
-      size_t end = i + 1, len;
-      while (end < n && path[end] != '/') end++;
-      len = end - i - 1;
-      if (len == 1 && path[i + 1] == '.') {
-        if (end == n) out[o++] = '/';
-      } else if (len == 2 && path[i + 1] == '.' && path[i + 2] == '.') {
-        while (o > 0 && out[o - 1] != '/') o--;
-        if (o > 0) o--;
-        if (end == n) out[o++] = '/';
-      } else {
-        memcpy(out + o, path + i, end - i);
-        o += end - i;
-      }
-      i = end;
-    } else out[o++] = path[i++];
-  }
-  memmove(path + o, path + n, strlen(path + n) + 1);
-  memcpy(path, out, o);
-  free(out);
-}
 static int has_scheme(const char *s) {
   if (!isalpha((unsigned char)*s)) return 0;
   while (isalnum((unsigned char)*s) || *s == '+' || *s == '-' || *s == '.') s++;
@@ -103,7 +78,7 @@ exr_status exr_opds_resolve_url(const char *base, const char *ref, char **out, e
     {
       char *p = result + path_start;
       p += strcspn(p, "/?#");
-      if (*p == '/') remove_dots(p);
+      if (*p == '/') opds_remove_dots(p);
     }
   }
   *out = result;
@@ -289,7 +264,7 @@ static void entry_finish(reader *r) {
   r->in_entry = 0;
 }
 static void XMLCALL start(void *context, const char *name, const char **a) {
-  reader *r = context;
+  reader *r = XML_GetUserData((XML_Parser)context);
   r->depth++;
   if (r->status != EXR_OK) return;
   if (r->depth > OPDS_MAX_DEPTH) { fail(r, EXR_LIMIT, "OPDS nesting exceeds 64"); return; }
@@ -348,7 +323,7 @@ static void commit(reader *r) {
   free(s);
 }
 static void XMLCALL end(void *context, const char *name) {
-  reader *r = context;
+  reader *r = XML_GetUserData((XML_Parser)context);
   (void)name;
   if (r->status == EXR_OK) {
     if (r->kind != CAP_NONE && r->depth == r->cap_depth) { commit(r); r->kind = CAP_NONE; }
@@ -360,7 +335,7 @@ static void XMLCALL end(void *context, const char *name) {
   r->depth--;
 }
 static void XMLCALL chars(void *context, const char *s, int n) {
-  reader *r = context;
+  reader *r = XML_GetUserData((XML_Parser)context);
   if (r->kind == CAP_NONE || r->status != EXR_OK) return;
   if (r->text.size + (size_t)n > OPDS_MAX_TEXT) return; /* longer text is cut, not an error */
   if (!exr_append(&r->text, s, (size_t)n)) fail(r, EXR_MEMORY, "OPDS text allocation failed");
@@ -375,37 +350,6 @@ void exr_opds_feed_free(exr_opds_feed *f) {
   free(f->entries); free(f->title); free(f->next_url); free(f->search_template); free(f->search_description_url);
   memset(f, 0, sizeof(*f));
 }
-static void XMLCALL feed_entity(void *context, const XML_Char *name, int parameter, const XML_Char *value, int length,
-                                const XML_Char *base, const XML_Char *system, const XML_Char *public_id, const XML_Char *notation) {
-  (void)name; (void)parameter; (void)value; (void)length; (void)base; (void)system; (void)public_id; (void)notation;
-  fail(context, EXR_FORMAT, "OPDS entity declarations are unsupported");
-}
-static XML_Parser new_parser(reader *r) {
-  XML_Parser p = XML_ParserCreateNS(NULL, '|');
-  if (p) {
-    r->parser = p;
-    XML_SetUserData(p, r);
-    XML_SetElementHandler(p, start, end);
-    XML_SetCharacterDataHandler(p, chars);
-    XML_SetEntityDeclHandler(p, feed_entity);
-    XML_SetParamEntityParsing(p, XML_PARAM_ENTITY_PARSING_NEVER);
-  }
-  return p;
-}
-static exr_status run(reader *r, const void *data, size_t size) {
-  enum XML_Status st = XML_STATUS_OK;
-  size_t offset = 0;
-  while (offset < size && st == XML_STATUS_OK) {
-    size_t chunk = size - offset > 65536 ? 65536 : size - offset;
-    st = XML_Parse(r->parser, (const char *)data + offset, (int)chunk, 0);
-    offset += chunk;
-  }
-  if (st == XML_STATUS_OK) st = XML_Parse(r->parser, "", 0, 1);
-  if (r->status == EXR_OK && st != XML_STATUS_OK)
-    r->status = exr_fail(r->error, EXR_FORMAT, "Malformed OPDS XML: %s",
-                         XML_ErrorString(XML_GetErrorCode(r->parser)));
-  return r->status;
-}
 exr_status exr_opds_parse(const void *data, size_t size, const char *base, exr_opds_feed *out, exr_error *error) {
   reader r;
   if (out) memset(out, 0, sizeof(*out));
@@ -413,8 +357,12 @@ exr_status exr_opds_parse(const void *data, size_t size, const char *base, exr_o
   if (size > OPDS_MAX_INPUT) return exr_fail(error, EXR_LIMIT, "OPDS feed exceeds 16 MiB");
   memset(&r, 0, sizeof(r));
   r.error = error; r.base = base; r.feed = out;
-  if (!new_parser(&r)) return exr_fail(error, EXR_MEMORY, "XML parser allocation failed");
-  if (run(&r, data, size) != EXR_OK) {
+  r.parser = opds_xml_begin(&r, start, end, chars, 0);
+  if (!r.parser) return exr_fail(error, EXR_MEMORY, "XML parser allocation failed");
+  enum XML_Error xml = opds_xml_read(r.parser, data, size);
+  if (r.status == EXR_OK && xml != XML_ERROR_NONE)
+    r.status = exr_fail(error, xml == XML_ERROR_NO_MEMORY ? EXR_MEMORY : EXR_FORMAT, "Malformed OPDS XML: %s", XML_ErrorString(xml));
+  if (r.status != EXR_OK) {
     entry_free(&r.work);
     exr_opds_feed_free(out);
   }
@@ -435,14 +383,9 @@ typedef struct {
 static void search_fail(search_reader *s, exr_status status, const char *message) {
   if (s->status == EXR_OK) { s->status = exr_fail(s->error, status, "%s", message); XML_StopParser(s->parser, XML_FALSE); }
 }
-static void XMLCALL search_entity(void *context, const XML_Char *name, int parameter, const XML_Char *value, int length,
-                                  const XML_Char *base, const XML_Char *system, const XML_Char *public_id, const XML_Char *notation) {
-  (void)name; (void)parameter; (void)value; (void)length; (void)base; (void)system; (void)public_id; (void)notation;
-  search_fail(context, EXR_FORMAT, "OpenSearch entity declarations are unsupported");
-}
-static void XMLCALL search_end(void *context, const char *name) { (void)name; ((search_reader *)context)->depth--; }
+static void XMLCALL search_end(void *context, const char *name) { (void)name; ((search_reader *)XML_GetUserData((XML_Parser)context))->depth--; }
 static void XMLCALL search_start(void *context, const char *name, const char **a) {
-  search_reader *s = context;
+  search_reader *s = XML_GetUserData((XML_Parser)context);
   const char *type, *tmpl;
   if (++s->depth > OPDS_MAX_DEPTH) { search_fail(s, EXR_LIMIT, "OpenSearch nesting exceeds 64"); return; }
   if (s->status != EXR_OK || strcmp(local_name(name), "Url")) return;
@@ -458,7 +401,7 @@ static void XMLCALL search_start(void *context, const char *name, const char **a
 }
 exr_status exr_opds_parse_search(const void *data, size_t size, const char *base, char **out, exr_error *error) {
   search_reader s;
-  enum XML_Status st;
+  enum XML_Error xml;
   char *url = NULL;
   exr_status status;
   if (out) *out = NULL;
@@ -466,15 +409,11 @@ exr_status exr_opds_parse_search(const void *data, size_t size, const char *base
   if (size > OPDS_MAX_INPUT) return exr_fail(error, EXR_LIMIT, "OpenSearch description exceeds 16 MiB");
   memset(&s, 0, sizeof(s));
   s.error = error;
-  s.parser = XML_ParserCreateNS(NULL, '|');
+  s.parser = opds_xml_begin(&s, search_start, search_end, NULL, 0);
   if (!s.parser) return exr_fail(error, EXR_MEMORY, "XML parser allocation failed");
-  XML_SetUserData(s.parser, &s);
-  XML_SetElementHandler(s.parser, search_start, search_end);
-  XML_SetEntityDeclHandler(s.parser, search_entity);
-  XML_SetParamEntityParsing(s.parser, XML_PARAM_ENTITY_PARSING_NEVER);
-  st = XML_Parse(s.parser, (const char *)data, (int)size, 1);
-  if (s.status == EXR_OK && st != XML_STATUS_OK)
-    s.status = exr_fail(error, EXR_FORMAT, "Malformed OpenSearch XML: %s", XML_ErrorString(XML_GetErrorCode(s.parser)));
+  xml = opds_xml_read(s.parser, data, size);
+  if (s.status == EXR_OK && xml != XML_ERROR_NONE)
+    s.status = exr_fail(error, xml == XML_ERROR_NO_MEMORY ? EXR_MEMORY : EXR_FORMAT, "Malformed OpenSearch XML: %s", XML_ErrorString(xml));
   XML_ParserFree(s.parser);
   if (s.status != EXR_OK) { free(s.tmpl); return s.status; }
   if (!s.tmpl) return exr_fail(error, EXR_FORMAT, "OpenSearch description has no Atom result template");

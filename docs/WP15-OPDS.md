@@ -7,6 +7,7 @@ default C SDK gains no network runtime, no dependency, no ABI/schema change (che
 No LCP, no payment/borrowing service, no account is required or implemented.
 
 Build (SDK optional): `cmake -S extras/opds -B build/opds [-DEXR_SDK=<installed SDK prefix>]`.
+The SDK catalog API and the stand-alone client share the same pinned Expat reader for Atom and OpenSearch XML. The SDK projects a preferred download per entry. The client keeps all links, facets and acquisition metadata and also supports OPDS 2 JSON.
 Without `EXR_SDK`, `libopds` and the standalone facet regression are built. With it: `opds-consume` and `opds-test`.
 All building and testing for this package happens in GitHub Actions (`wp15-opds.yml`, Linux + Windows).
 

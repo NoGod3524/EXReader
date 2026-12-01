@@ -15,7 +15,7 @@ int main(int argc,char **argv) {
   CHECK(argc==5); expected=atoi(argv[2]); conflict=atoi(argv[3]);
   f=fopen(argv[1],"rb"); CHECK(f && !fseek(f,0,SEEK_END)); length=ftell(f); CHECK(length>0); rewind(f);
   data=malloc((size_t)length); CHECK(data && fread(data,1,(size_t)length,f)==(size_t)length); fclose(f);
-  status=exr_pdf_open_password(data,(size_t)length,NULL,0,NULL,NULL,&parser,&error);
+  status=exr_pdf_open_password(data,(size_t)length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&parser,&error);
   if(expected<0) {
     CHECK(status==EXR_FORMAT && !parser && error.message[0]);
     printf("parser status=%d EXR_FORMAT message=%s\n",status,error.message);

@@ -3,11 +3,7 @@
 #include "pdf_crypto.h"
 #include <miniz.h>
 #include <inttypes.h>
-/* Snapshot the diagnostic toggle once per thread. Each worker resolves it on
-   its first paint event and reuses that value afterwards, so the cost drops
-   from one getenv per event to one per thread while no atomics are needed
-   (MSVC needs /experimental:c11atomics for <stdatomic.h>, and this build does
-   not enable it). */
+#ifdef EXR_ENABLE_DIAG_BENCH
 static int diag_mode_snapshot(void) {
 #ifdef _MSC_VER
   static __declspec(thread) int cached=-1;
@@ -23,6 +19,7 @@ static int diag_mode_snapshot(void) {
   return cached;
 }
 int exr_pdf_diag_skip(exr_pdf_diag_mode mode) { return diag_mode_snapshot()==(int)mode; }
+#endif
 #define PDF_MAX_OBJECTS 1048576u
 #define PDF_MAX_VALUES EXR_PDF_MAX_VALUES
 #define PDF_MAX_STRINGS ((size_t)32*1024*1024)
@@ -401,7 +398,6 @@ static int stream_xref(parser *p,size_t *previous,uint32_t *root,uint32_t *info,
        a->u.ref.object!=b->u.ref.object || a->u.ref.generation!=b->u.ref.generation :
        a->kind!=EXR_PDF_NULL)) {
       f->xref_diagnostics.encrypt_conflicts++;
-      fprintf(stderr,"PDF warning: hybrid /Encrypt conflict; using classic trailer /Encrypt\n");
     }
   }
   if(!hybrid && !f->encrypt_seen && id!=EXR_PDF_NONE) { f->encrypt=id; f->encrypt_seen=1; }
@@ -738,13 +734,13 @@ exr_status exr_pdf_resolve(exr_pdf_file *f,uint32_t id,uint32_t *out,exr_error *
   if(!f || !out) return exr_fail(e,EXR_ARGUMENT,"Missing PDF resolution input/output");
   *out=resolve(f,id); return result(f,e);
 }
-static exr_status open_pdf(const void *data,size_t size,const void *password,size_t password_size,const exr_pdf_crypt *saved,
+static exr_status open_pdf(const void *data,size_t size,size_t limit,const void *password,size_t password_size,const exr_pdf_crypt *saved,
   const exr_control *control,int allow_encrypted,exr_pdf_file **out,exr_error *e) {
   const unsigned char *bytes=data; exr_pdf_file *f; parser p; size_t end=size,at,visited[10000],count=0,i; uint64_t offset;
   uint32_t root=EXR_PDF_NONE; const char *pool;
   if(!out) return exr_fail(e,EXR_ARGUMENT,"Missing PDF output");
   *out=NULL;
-  if(!data || size<8 || size>EXR_MAX_INPUT) return exr_fail(e,size>EXR_MAX_INPUT ? EXR_LIMIT : EXR_ARGUMENT,"Invalid PDF input bytes");
+  if(!data || size<8 || size>limit) return exr_fail(e,size>limit ? EXR_LIMIT : EXR_ARGUMENT,"Invalid PDF input bytes");
   if(memcmp(bytes,"%PDF-",5) || !((bytes[5]=='1' && bytes[6]=='.' && bytes[7]>='0' && bytes[7]<='7') ||
      (bytes[5]=='2' && bytes[6]=='.' && bytes[7]=='0'))) return exr_fail(e,EXR_FORMAT,"Invalid PDF header version");
   f=calloc(1,sizeof(*f)); if(!f) return exr_fail(e,EXR_MEMORY,"PDF file allocation failed");
@@ -799,13 +795,13 @@ done:
   { exr_status status=result(f,e); exr_pdf_close(f); return status; }
 }
 exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_error *e) {
-  return open_pdf(data,size,NULL,0,NULL,NULL,0,out,e);
+  return open_pdf(data,size,EXR_MAX_INPUT,NULL,0,NULL,NULL,0,out,e);
 }
-exr_status exr_pdf_open_password(const void *data,size_t size,const void *password,size_t password_size,
+exr_status exr_pdf_open_password(const void *data,size_t size,size_t limit,const void *password,size_t password_size,
   const exr_pdf_crypt *saved,const exr_control *control,exr_pdf_file **out,exr_error *e) {
   if(out) *out=NULL;
   if((password_size && !password) || password_size>1024) return exr_fail(e,password_size>1024 ? EXR_LIMIT : EXR_ARGUMENT,"Invalid PDF password bytes (maximum 1024)");
-  return open_pdf(data,size,password,password_size,saved,control,1,out,e);
+  return open_pdf(data,size,limit,password,password_size,saved,control,1,out,e);
 }
 void exr_pdf_crypt_snapshot(const exr_pdf_file *f,exr_pdf_crypt *out) { *out=f->crypt; }
 void exr_pdf_control(exr_pdf_file *f,const exr_control *control) { if(f) f->control=control; }
@@ -837,7 +833,7 @@ void exr_pdf_operation_end(exr_pdf_file *f) {
 typedef struct { unsigned char *data; size_t size,capacity; } pdf_output;
 static int decode_work(exr_pdf_file *f,size_t amount) {
   size_t *work=f->decode_budget ? f->decode_budget : &f->decode_work;
-  if(amount>(size_t)256*1024*1024-*work) return failed(f,EXR_LIMIT,"PDF decompression work budget exceeded");
+  if(*work>EXR_PDF_DECODE_WORK || amount>EXR_PDF_DECODE_WORK-*work) return failed(f,EXR_LIMIT,"PDF decompression work budget exceeded");
   if(f->control && (*work>>16)!=((*work+amount)>>16) && exr_control_cancel(f->control,&f->error)!=EXR_OK) return 0;
   *work+=amount; return 1;
 }
@@ -1169,9 +1165,8 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
     else if(name_is(f,filters[i],"ASCII85Decode") || name_is(f,filters[i],"A85")) ok=decode_ascii85(f,input,input_size,&output,current.capacity,end);
     else if(name_is(f,filters[i],"RunLengthDecode") || name_is(f,filters[i],"RL")) ok=decode_runlength(f,input,input_size,&output,current.capacity,end);
     else if(name_is(f,filters[i],"CCITTFaxDecode") || name_is(f,filters[i],"CCF")) {
-      uint64_t columns=1728,rows=0; int group=0,black=0,align=0,eol=0;
+      uint64_t columns=1728,rows=0; int group=0,black=0,align=0,eol=0,eob=1;
       uint32_t key_id; size_t stride,needed,*budget;
-      if(source.inline_image) { free(output.data); goto unsupported; }
       key_id=exr_pdf_get(f,parms[i],"K");
       if(key_id!=EXR_PDF_NONE) {
         const exr_pdf_value *kv=exr_pdf_value_at(f,resolve(f,key_id));
@@ -1184,7 +1179,8 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
          !parameter(f,parms[i],"Rows",65535,0,&rows) ||
          !bool_parameter(f,parms[i],"BlackIs1",0,&black) ||
          !bool_parameter(f,parms[i],"EncodedByteAlign",0,&align) ||
-         !bool_parameter(f,parms[i],"EndOfLine",0,&eol)) { failed(f,EXR_FORMAT,"Invalid CCITT parameters"); goto done; }
+         !bool_parameter(f,parms[i],"EndOfLine",0,&eol) ||
+         !bool_parameter(f,parms[i],"EndOfBlock",1,&eob)) { failed(f,EXR_FORMAT,"Invalid CCITT parameters"); goto done; }
       /* A CCITT stream may omit /Rows; the image height is the row count then. */
       if(!rows && !parameter(f,id,"Height",65535,0,&rows)) { failed(f,EXR_FORMAT,"Invalid CCITT parameters"); goto done; }
       if(!columns || !rows) { failed(f,EXR_FORMAT,"Invalid CCITT image dimensions"); goto done; }
@@ -1196,7 +1192,7 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
       }
       budget=f->decode_budget ? f->decode_budget : &f->decode_work;
       { unsigned char *samples=NULL; size_t count=0;
-        if(exr_pdf_ccitt_decode(input,input_size,group,(unsigned)columns,(unsigned)rows,black,align,eol,budget,f->control,&samples,&count,&f->error)!=EXR_OK) { free(samples); goto done; }
+        if(exr_pdf_ccitt_decode(input,input_size,group,(unsigned)columns,(unsigned)rows,black,align,eol,eob,end,budget,f->control,&samples,&count,&f->error)!=EXR_OK) { free(samples); goto done; }
         free(output.data); output.data=samples; output.size=count; output.capacity=count; ok=1;
       }
     }

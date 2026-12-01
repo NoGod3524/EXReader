@@ -229,7 +229,19 @@ static void content_boundaries(void) {
   OK(exr_pdf_content_ops(tokens,at,inspect_token_boundary,NULL,NULL,&error));
   OK(exr_pdf_content_ops(rgb,sizeof(rgb)-1,inspect_predicted_rgb,NULL,NULL,&error));
 }
+static void fax_work_limit(void) {
+  const unsigned char row=0x80;unsigned char *out=NULL;size_t bytes=0,consumed=0,work=EXR_PDF_DECODE_WORK-7;
+  CHECK(exr_pdf_ccitt_decode(&row,1,-1,8,1,0,0,0,0,&consumed,&work,NULL,&out,&bytes,&error)==EXR_LIMIT);
+  CHECK(!out && !bytes && work==EXR_PDF_DECODE_WORK-7);
+  work--;
+  OK(exr_pdf_ccitt_decode(&row,1,-1,8,1,0,0,0,0,&consumed,&work,NULL,&out,&bytes,&error));
+  CHECK(bytes==1 && consumed==1 && work==EXR_PDF_DECODE_WORK && *out==255);free(out);
+  exr_control control={0};control.cancelled=cancelled;control.context=&work;
+  CHECK(exr_pdf_ccitt_decode(&row,1,-1,8,1,0,0,0,0,&consumed,&work,&control,&out,&bytes,&error)==EXR_CANCELLED);
+  CHECK(!out && !bytes && !consumed);
+}
 int main(int argc,char **argv) {
+  fax_work_limit();
   const char *bad[]={"object-header-duplicate","object-header-offset","object-header-order","object-header-tail","object-body","xref-indirect","xref-empty-index","xref-size","xref-nested-hybrid","xref-width","xref-overlap","xref-odd-index","xref-generation","object-stream-number","object-stream-index","object-stream-self","object-stream-missing","prev-cycle","prev-offset","encrypted","hybrid","xref-offset","header","eof","startxref","root-type","root-direct","size","token","root-reference","generation","string","key","hex"};
   const char *streams[]={"invalid-length","cycle-length","bad-flate","unsupported-filter","bad-parameters","unsupported-predictor","trailing"}; size_t i;
   CHECK(argc==2); content_operations(); content_boundaries(); serialization(); filter_cases(argv[1]); basic(argv[1],"pdf-objects.pdf"); basic(argv[1],"pdf-objects-predictor-one.pdf"); basic(argv[1],"pdf-stream-whitespace.pdf");

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "opds_internal.h"
+#include "opds_url_path.h"
 #include <ctype.h>
 
 /* ---- arena ---- */
@@ -128,32 +129,6 @@ static void url_split(const char *u, urlparts *o) {
   else { o->p = rest; o->pn = rn; }
 }
 
-static void remove_dots(char *path) {
-  size_t n = strlen(path);
-  char *out = (char *)malloc(n + 2), *in = path;
-  size_t o = 0;
-  if (!out) return;
-  while (*in) {
-    if (!strncmp(in, "../", 3)) in += 3;
-    else if (!strncmp(in, "./", 2)) in += 2;
-    else if (!strncmp(in, "/./", 3)) in += 2;
-    else if (!strcmp(in, "/.")) { in += 1; *in = '/'; }
-    else if (!strncmp(in, "/../", 4) || !strcmp(in, "/..")) {
-      int last = in[3] == 0;
-      while (o && out[o - 1] != '/') o--;
-      if (o) o--;
-      if (last) { in += 2; *in = '/'; } else in += 3;
-    } else if (!strcmp(in, ".") || !strcmp(in, "..")) in += strlen(in);
-    else {
-      out[o++] = *in++;
-      while (*in && *in != '/') out[o++] = *in++;
-    }
-  }
-  out[o] = 0;
-  memcpy(path, out, o + 1);
-  free(out);
-}
-
 static int xdigit_ok(int c) { return isxdigit((unsigned char)c); }
 
 static int url_encode(const char *in, int keep_braces, char *out, size_t cap) {
@@ -189,7 +164,7 @@ opds_status opds_url_resolve_ex(const char *base, const char *ref, int keep_brac
   if (base) url_split(base, &b);
   if (r.sn) {
     sc = r.s; scn = r.sn; au = r.a; aun = r.an; has_auth = r.has_auth;
-    memcpy(path, r.p, r.pn); path[r.pn] = 0; remove_dots(path);
+    memcpy(path, r.p, r.pn); path[r.pn] = 0; opds_remove_dots(path);
     qy = r.q; qyn = r.qn; has_q = r.has_q;
   } else if (!base || !b.sn) {
     /* no usable base: keep the reference, only normalise bytes */
@@ -200,7 +175,7 @@ opds_status opds_url_resolve_ex(const char *base, const char *ref, int keep_brac
     sc = b.s; scn = b.sn;
     if (r.has_auth) {
       au = r.a; aun = r.an; has_auth = 1;
-      memcpy(path, r.p, r.pn); path[r.pn] = 0; remove_dots(path);
+      memcpy(path, r.p, r.pn); path[r.pn] = 0; opds_remove_dots(path);
       qy = r.q; qyn = r.qn; has_q = r.has_q;
     } else {
       au = b.a; aun = b.an; has_auth = b.has_auth;
@@ -217,7 +192,7 @@ opds_status opds_url_resolve_ex(const char *base, const char *ref, int keep_brac
             memcpy(path, b.p, keep); memcpy(path + keep, r.p, r.pn); path[keep + r.pn] = 0;
           }
         }
-        remove_dots(path);
+        opds_remove_dots(path);
         qy = r.q; qyn = r.qn; has_q = r.has_q;
       }
     }

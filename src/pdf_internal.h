@@ -6,16 +6,21 @@
 #include "vector_internal.h"
 #include "buffer_pool_internal.h"
 #define EXR_PDF_NONE UINT32_MAX
+#ifdef EXR_ENABLE_DIAG_BENCH
 typedef enum {
   EXR_DIAG_NONE,EXR_DIAG_IMAGE,EXR_DIAG_IMAGE_PAINT,EXR_DIAG_IMAGE_DECODE,
   EXR_DIAG_PATH,EXR_DIAG_GLYPH,EXR_DIAG_GROUP,EXR_DIAG_SHADING,EXR_DIAG_SOFTMASK
 } exr_pdf_diag_mode;
-/* Set EXR_ATTRIBUTION_SKIP before process startup. The first diagnostic check
-   snapshots it process-wide; later environment changes have no effect. */
 int exr_pdf_diag_skip(exr_pdf_diag_mode mode);
+double exr_pdf_diag_ms(void);
+extern _Thread_local FILE *exr_pdf_diag_trace;
+#else
+#define exr_pdf_diag_skip(mode) 0
+#endif
 /* Consumes data on success and failure, like the CBZ owned adapter. */
 exr_status exr_pptx_open_owned(unsigned char *data,size_t size,const char *title,
   const exr_fixed_open_options *options,exr_fixed_document **out,exr_error *error);
+#define EXR_PDF_DECODE_WORK ((size_t)256 * 1024 * 1024)
 #define EXR_PDF_MAX_VALUES 1048576u
 typedef enum {
   EXR_PDF_NULL,EXR_PDF_BOOL,EXR_PDF_INT,EXR_PDF_REAL,EXR_PDF_NAME,
@@ -40,7 +45,7 @@ exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *file);
 exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_error *error);
 /* CCITT Group 3/4 decode to packed 1-bpp rows (ISO 32000-1 7.4.6). */
 exr_status exr_pdf_ccitt_decode(const unsigned char *data,size_t size,int k,unsigned columns,unsigned rows,
-  int black_is_1,int byte_align,int end_of_line,size_t *work,const exr_control *control,
+  int black_is_1,int byte_align,int end_of_line,int end_of_block,size_t *consumed,size_t *work,const exr_control *control,
   unsigned char **out,size_t *out_size,exr_error *error);
 void exr_pdf_close(exr_pdf_file *file);
 /* Borrowed only for the duration of one synchronous adapter operation. */

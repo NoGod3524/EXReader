@@ -22,12 +22,8 @@ def check(executable, directory, name):
     print(result.stdout, end='')
     print(result.stderr, end='', file=sys.stderr)
     assert result.returncode == 0, f'renderer exit={result.returncode}'
-    conflicts = entry.get('encrypt_conflicts', 0)
-    allowed_conflict = 'PDF warning: hybrid /Encrypt conflict; using classic trailer /Encrypt'
-    lines = result.stderr.splitlines()
-    assert lines.count(allowed_conflict) == conflicts * 2  # parser probe and public open
-    for line in lines:
-        assert line == allowed_conflict or re.fullmatch(r'.*(?:font fallback|missing glyph).*', line, re.I), line
+    for line in result.stderr.splitlines():
+        assert re.fullmatch(r'.*(?:font fallback|missing glyph).*', line, re.I), line
     if entry['pages'] > 0:
         evidence = re.search(r'parser discovered /XRefStm offset=(\d+) sections=(\d+)', result.stdout)
         assert evidence
