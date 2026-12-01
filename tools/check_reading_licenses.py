@@ -268,9 +268,6 @@ def inside(base, relative):
 def manifest_problems(root, components=COMPONENTS):
     problems = []
     deps = (root / 'cmake/deps.cmake').read_text(encoding='utf-8')
-    expat = root / 'cmake/expat.cmake'
-    if expat.is_file():
-        deps += expat.read_text(encoding='utf-8')
     installs = (root / 'CMakeLists.txt').read_text(encoding='utf-8')
     dependency_installs = root / 'cmake/install_dependencies.cmake'
     if dependency_installs.is_file():

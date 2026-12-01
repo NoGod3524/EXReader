@@ -11,8 +11,7 @@ endif()
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-include(FetchContent)
-include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/expat.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/deps.cmake")
 FetchContent_MakeAvailable(expat)
 
 add_library(opds STATIC src/opds_core.c src/opds_xml.c src/opds_feed.c src/opds_net.c src/opds_fs.c src/opds_client.c)
