@@ -219,6 +219,8 @@
     "src/memory_internal.h": "base",
     "src/normalize_data.h": "base",
     "src/normalize_internal.h": "base",
+    "src/opds_url_path.h": "doc",
+    "src/opds_xml_reader.h": "doc",
     "src/opentype_internal.h": "text",
     "src/pdf_calculator_internal.h": "pdf",
     "src/pdf_ccitt_tables.h": "pdf",
