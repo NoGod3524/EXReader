@@ -4,7 +4,7 @@
 #include <stdio.h>
 static unsigned u16(const unsigned char *p) { return ((unsigned)p[0]<<8)|p[1]; }
 static uint32_t u32(const unsigned char *p) { return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3]; }
-int main(int argc,char **argv) {
+static int example_main(int argc,char **argv) {
   unsigned char *data=NULL; size_t size=0,i,count=0,text_count=0; exr_error e={0};
   exr_buffer text={0}; exr_mobi_record *records=NULL; exr_mobi_huff *huff=NULL;
   exr_status status=EXR_FORMAT; unsigned compression=2,flags=0; FILE *f;
@@ -51,7 +51,7 @@ int main(int argc,char **argv) {
     printf("],\"decoded_bytes\":%zu}\n",text.size);
   }
   if(status==EXR_OK) {
-    f=fopen(argv[3],"wb"); if(!f) { status=EXR_IO; goto done; }
+    f=exr_fopen(argv[3],"wb"); if(!f) { status=EXR_IO; goto done; }
     if(fwrite(text.data,1,text.size,f)!=text.size) status=EXR_IO;
     if(fclose(f)) status=EXR_IO;
   }
@@ -59,3 +59,4 @@ done:
   if(status!=EXR_OK) fprintf(stderr,"%d: %s\n",status,e.message);
   exr_mobi_huff_free(huff); free(records); free(data); free(text.data); return status==EXR_OK ? 0 : 1;
 }
+#include "../examples/entry.h"

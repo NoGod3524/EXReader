@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "exreader.h"
+#include "../src/base_internal.h"
 #include <miniz.h>
 #include <sqlite3.h>
 #include <stdio.h>
@@ -37,6 +38,17 @@ static void *archive(const char *fixtures,size_t *size,int pad) {
   CHECK(mz_zip_writer_finalize_heap_archive(&zip,&out,size));CHECK(mz_zip_writer_end(&zip));return out;
 }
 static int64_t count_books(exr_library *library) { exr_book *books=NULL;size_t n=0;int64_t id=0;OK(exr_library_books(library,NULL,&books,&n,&error));if(n) id=books[0].id;exr_books_free(books,n);return id; }
+static void file_snapshot(const char *directory) {
+  exr_mapping snapshot={0};
+  char path[4096];snprintf(path,sizeof(path),"%s/stream-snapshot.bin",directory);
+  FILE *f=fopen(path,"wb");CHECK(f && fwrite("first",1,5,f)==5 && !fclose(f));
+  CHECK(exr_map_file_snapshot(path,4,&snapshot,&error)==EXR_LIMIT && !snapshot.address);
+  OK(exr_map_file_snapshot(path,5,&snapshot,&error));
+  f=fopen(path,"wb");CHECK(f && fwrite("other",1,5,f)==5 && !fclose(f));
+  CHECK(!remove(path));
+  CHECK(snapshot.size==5 && !memcmp(snapshot.address,"first",5));
+  exr_unmap(&snapshot);
+}
 static void short_reads(const void *bytes,size_t size) {
   memory_source memory={0};exr_source source={0};exr_library *library=NULL;int64_t id=99;
   memory.data=bytes;memory.size=size;memory.fail_at=(size_t)-1;memory.chunk=7;
@@ -56,6 +68,7 @@ int main(int argc,char **argv) {
   char path[4096];void *bytes;size_t size,n=0;int64_t id=0,dup=0;int created=0;
   exr_library *library=NULL;exr_source source={0};memory_source memory={0};exr_fixed_document *doc=NULL;exr_bitmap bitmap={0};
   CHECK(argc==4);
+  file_snapshot(argv[2]);
   bytes=archive(argv[1],&size,2*1024*1024);CHECK(bytes && size>1024*1024);
   short_reads(bytes,size);
   snprintf(path,sizeof(path),"%s/stream.sqlite",argv[2]);remove(path);
@@ -149,6 +162,11 @@ int main(int argc,char **argv) {
   { char pdfpath[4096],pdfdb[4096];exr_library *pdf=NULL;exr_fixed_document *pdoc=NULL;size_t pdf_pages=0;int64_t pdfid=0,pdfdup=0;int pdf_created=0;
     snprintf(pdfpath,sizeof(pdfpath),"%s",argv[3]);snprintf(pdfdb,sizeof(pdfdb),"%s/pdf-stream.sqlite",argv[2]);remove(pdfdb);
     OK(exr_library_open(pdfdb,&pdf,&error));
+    char comic[4096];snprintf(comic,sizeof(comic),"%s/import-comic.cbz",argv[2]);
+    FILE *f=fopen(comic,"wb");CHECK(f && fwrite(bytes,1,size,f)==size && !fclose(f));
+    CHECK(exr_library_import_file(pdf,EXR_PDF,comic,NULL,&pdfid,&error)==EXR_FORMAT && !pdfid);
+    CHECK(exr_library_import_file_unique(pdf,EXR_PDF,comic,NULL,&pdfid,&pdf_created,&error)==EXR_FORMAT && !pdfid && !pdf_created);
+    CHECK(count_books(pdf)==0);remove(comic);
     OK(exr_library_import_file_unique(pdf,EXR_PDF,pdfpath,"PDF stream",&pdfid,&pdf_created,&error));CHECK(pdfid>0 && pdf_created);
     OK(exr_library_import_file_unique(pdf,EXR_PDF,pdfpath,"PDF stream",&pdfdup,&created,&error));CHECK(pdfdup==pdfid && !created);
     { exr_fixed_open_options cancelled={0};cancelled.struct_size=sizeof(cancelled);cancelled.control.cancelled=always_cancel;

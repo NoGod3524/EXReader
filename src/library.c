@@ -74,7 +74,7 @@ static exr_status book_storage(exr_library *l,int64_t id,int *format,int *bounde
     goto finish;
   }
   value=sqlite3_column_int64(s,0);
-  if(sqlite3_column_type(s,0)!=SQLITE_INTEGER || value<EXR_TXT || value>EXR_CBZ) {
+  if(sqlite3_column_type(s,0)!=SQLITE_INTEGER || value<EXR_TXT || value>EXR_PPTX) {
     status=exr_fail(e,EXR_DATABASE,"Invalid stored book format");goto finish;
   }
   *format=(int)value;
@@ -324,7 +324,11 @@ exr_status exr_library_import(exr_library *l, exr_format format, const void *dat
   *id = 0;
   if(exr_format_is_fixed(format)) {
     result=open_fixed(format,data,n,NULL,&fixed,e);
-    if(result==EXR_OK) { exr_fixed_pages(fixed,&extent); result=exr_fixed_load_metadata(fixed,NULL,&metadata,&metadata_count,e); }
+    if(result==EXR_OK) {
+      exr_fixed_pages(fixed,&extent);
+      if(format==EXR_PPT || format==EXR_PPTX) source_title=exr_fixed_title(fixed);
+      else result=exr_fixed_load_metadata(fixed,NULL,&metadata,&metadata_count,e);
+    }
     if(result==EXR_OK) for(i=0;i<metadata_count;i++) {
       if(!strcmp(metadata[i].key,"http://purl.org/dc/terms/title") && !source_title[0]) source_title=metadata[i].value;
       if(!strcmp(metadata[i].key,"http://purl.org/dc/terms/creator") && metadata[i].value[0]) {
@@ -362,7 +366,7 @@ exr_status exr_library_import_unique(exr_library *l,exr_format format,const void
   sqlite3_stmt *s=NULL; exr_status status=EXR_OK; int step,transaction=0,inserted=0; int64_t found=0;
   if(id) *id=0;
   if(created) *created=0;
-  if(!l || !id || !created || !data || !n || format<EXR_TXT || format>EXR_CBZ)
+  if(!l || !id || !created || !data || !n || format<EXR_TXT || format>EXR_PPTX)
     return exr_fail(e,EXR_ARGUMENT,"Invalid unique import arguments");
   if(n>EXR_MAX_INPUT) return exr_fail(e,EXR_LIMIT,"Unique import exceeds source byte limit");
   sqlite3_mutex_enter(sqlite3_db_mutex(l->db));
@@ -517,7 +521,7 @@ static exr_status stream_import_values(exr_library *l,exr_format format,const ex
   exr_status status=EXR_OK;int64_t found=0;int tx=0,inserted=0;
   if(id) *id=0;
   if(created) *created=0;
-  if(!l || !id || !source || !source->read_at || !source->size || format<EXR_TXT || format>EXR_CBZ)
+  if(!l || !id || !source || !source->read_at || !source->size || format<EXR_TXT || format>EXR_PPTX)
     return exr_fail(e,EXR_ARGUMENT,"Invalid streaming import arguments");
   if(source->size>EXR_STREAM_MAX) return exr_fail(e,EXR_LIMIT,"Streaming import exceeds the 2 GiB blob-I/O limit");
   sqlite3_mutex_enter(sqlite3_db_mutex(l->db));
@@ -557,7 +561,7 @@ static exr_status stream_import(exr_library *l,exr_format format,const exr_sourc
   char *source_title=NULL,*author=NULL;size_t extent=0;exr_status status;
   if(id) *id=0;
   if(created) *created=0;
-  if(!l || !id || !source || !source->read_at || !source->size || format<EXR_TXT || format>EXR_CBZ)
+  if(!l || !id || !source || !source->read_at || !source->size || format<EXR_TXT || format>EXR_PPTX)
     return exr_fail(e,EXR_ARGUMENT,"Invalid streaming import arguments");
   status=stream_metadata(format,source,&source_title,&author,&extent,e);
   if(status!=EXR_OK) goto finish;
@@ -576,6 +580,13 @@ exr_status exr_library_import_source_unique(exr_library *l,exr_format format,con
   if(!created) return exr_fail(e,EXR_ARGUMENT,"Missing created output");
   return stream_import(l,format,source,title,1,id,created,e);
 }
+#ifdef EXR_ENABLE_PDF
+static size_t snapshot_read(void *context,uint64_t offset,void *buffer,size_t size) {
+  /* stream_read bounds every request against the mapped snapshot size. */
+  memcpy(buffer,(const unsigned char *)context+(size_t)offset,size);
+  return size;
+}
+#endif
 static exr_status import_file_pdf(exr_library *l,exr_format format,const char *path,const char *title,
                                      int unique,int64_t *id,int *created,exr_error *e) {
 #ifndef EXR_ENABLE_PDF
@@ -584,8 +595,12 @@ static exr_status import_file_pdf(exr_library *l,exr_format format,const char *p
 #else
   exr_fixed_open_options options={0};exr_fixed_document *doc=NULL;exr_metadata_entry *metadata=NULL;
   exr_buffer source_title={0},author={0};size_t count=0,pages=0,i;exr_source source;exr_status status;
+  exr_mapping snapshot={0};
+  status=exr_map_file_snapshot(path,EXR_STREAM_MAX,&snapshot,e);
+  if(status!=EXR_OK) return status;
+  source=(exr_source){snapshot.size,snapshot_read,NULL,snapshot.address,{0}};
   options.struct_size=sizeof(options);
-  status=exr_fixed_open(path,&options,&doc,e);
+  status=exr_fixed_open_mapped(format,&snapshot,&options,&doc,e);
   if(status==EXR_OK) { exr_fixed_pages(doc,&pages);status=exr_fixed_load_metadata(doc,NULL,&metadata,&count,e); }
   for(i=0;status==EXR_OK && i<count;i++) {
     if(!strcmp(metadata[i].key,"http://purl.org/dc/terms/title") && !source_title.data && metadata[i].value[0]) {
@@ -596,13 +611,11 @@ static exr_status import_file_pdf(exr_library *l,exr_format format,const char *p
         status=exr_fail(e,EXR_MEMORY,"Book author allocation failed");
     }
   }
-  exr_metadata_free(metadata,count);exr_fixed_free(doc);doc=NULL;
-  if(status==EXR_OK) status=exr_file_source_limit(path,EXR_STREAM_MAX,&source,e);
-  if(status==EXR_OK) {
+  exr_metadata_free(metadata,count);
+  if(status==EXR_OK)
     status=stream_import_values(l,format,&source,title && title[0] ? title : (source_title.data ? source_title.data : "Untitled"),
                                 author.data ? author.data : "",pages,unique,id,created,e);
-    source.release(source.context);
-  }
+  exr_fixed_free(doc);
   free(source_title.data);free(author.data);
   return status;
 #endif

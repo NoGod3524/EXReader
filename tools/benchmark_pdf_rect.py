@@ -180,13 +180,30 @@ def compare(args):
     if before['input_sha256'] != after['input_sha256'] or before['widths'] != after['widths']:
         raise ValueError('Input PDF or widths differ')
     report = {'input_sha256': before['input_sha256'], 'pages': [], 'identical': True}
-    for width in before['widths']:
+    widths = before['widths']
+    for summary in (before, after):
+        declared = summary['widths']
+        if (not isinstance(declared, list) or not declared
+                or any(type(w) is not int or not 1 <= w <= 16384 for w in declared)
+                or len(set(declared)) != len(declared)):
+            raise ValueError('Invalid capture widths')
+    expected_pages = before['results'][str(widths[0])]['page_count']
+    for width in widths:
         first, second = before['results'][str(width)], after['results'][str(width)]
-        if first['page_count'] != second['page_count']:
-            raise ValueError('Page counts differ')
+        for result in (first, second):
+            count, pages = result['page_count'], result['pages']
+            if type(count) is not int or count < 1 or count != expected_pages or len(pages) != count:
+                raise ValueError('Capture does not contain the declared number of pages')
+            for index, page in enumerate(pages, 1):
+                if type(page['page']) is not int or page['page'] != index:
+                    raise ValueError('Missing, duplicated or unordered capture page')
+                dimensions = page['dimensions']
+                if (len(dimensions) != 2 or any(type(d) is not int or d < 1 for d in dimensions)
+                        or dimensions[0] != width):
+                    raise ValueError('Invalid page dimensions')
         for a, b in zip(first['pages'], second['pages']):
-            if a['dimensions'] != b['dimensions'] or a['page'] != b['page']:
-                raise ValueError('Page dimensions or order differ')
+            if a['dimensions'] != b['dimensions']:
+                raise ValueError('Page dimensions differ')
             stem = f'{width}-page-{a["page"]:03d}'
             old = zlib.decompress((args.before / (stem + '.rgba.zlib')).read_bytes())
             new = zlib.decompress((args.after / (stem + '.rgba.zlib')).read_bytes())
@@ -246,6 +263,8 @@ def main():
     if args.command == 'compare':
         return compare(args)
     args.library, args.input = args.library.resolve(), args.input.resolve()
+    if len(set(args.widths)) != len(args.widths):
+        parser.error('Capture widths must be unique')
     if args.runs < 5 or args.expect_pages < 1 or any(not 1 <= width <= 16384 for width in args.widths):
         parser.error('At least five rounds and positive page count/widths required')
     if args.child:

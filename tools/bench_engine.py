@@ -19,6 +19,7 @@ import os
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -83,6 +84,8 @@ def main():
     ap.add_argument('--idle-threshold', type=float, default=15.0)
     ap.add_argument('--idle-timeout', type=float, default=900.0)
     args = ap.parse_args()
+    if len(set(args.widths)) != len(args.widths):
+        ap.error('Capture widths must be unique')
     if args.repeat < 1:
         ap.error('--repeat must be at least 1')
     if not 0 <= args.idle_threshold <= 100 or not 0 <= args.idle_timeout < float('inf'):
@@ -96,10 +99,15 @@ def main():
               'runs': args.runs, 'repeat': args.repeat,
               'idle_threshold_percent': args.idle_threshold, 'widths': {}}
 
+    args.out = args.out.absolute()
+    captures = args.out.parent / (args.out.name + '.captures')
+    captures.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix='run-', dir=captures))
     for width in args.widths:
         repeats = []
         for index in range(args.repeat):
-            out_dir = args.out.parent / f'.repeat-{index}' / str(width)
+            out_dir = run_dir / f'repeat-{index}' / str(width)
+            raw_dir = out_dir.relative_to(args.out.parent)
             busy = wait_idle(args.idle_threshold, args.idle_timeout)
             if busy is None:
                 raise SystemExit(f'CPU did not fall to {args.idle_threshold:g}% or less '
@@ -119,7 +127,7 @@ def main():
             throughput = data.get('throughput_pages_per_s', (len(data['pages']) * 1000.0 / wall_p50) if wall_p50 > 0 else 0.0)
             peak_rss = data.get('peak_rss_bytes', 0)
             first_render = data['pages'][0]['first_render_ms']
-            repeats.append({'p50_ms': data['p50_ms'], 'p95_ms': data['p95_ms'],
+            repeats.append({'capture_dir': raw_dir.as_posix(), 'p50_ms': data['p50_ms'], 'p95_ms': data['p95_ms'],
                             'open_ms': data['open_ms'],
                             'first_page_render_ms': first_render,
                             'first_screen_ms': data.get('first_screen_ms', data['open_ms'] + first_render),
@@ -156,8 +164,9 @@ def main():
             'repeats': repeats,
         }
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    staged = run_dir / 'report.tmp'
+    staged.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    staged.replace(args.out)
     for width, row in report['widths'].items():
         print('%6s px  p50 median %7.3f ms  best %7.3f  p95 %7.3f  worst(p%d) %7.3f ms  '
               'tput %6.2f p/s  RSS %6.2f MiB  first %6.3f ms  spread %5.1f%%  open %6.3f ms'

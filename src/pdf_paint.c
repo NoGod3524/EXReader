@@ -253,8 +253,7 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
   r.program=program; r.program_context=program_context; r.control=control; r.work=work ? work : &local_work; r.file=file;r.mask_bytes=mask_bytes ? mask_bytes : &local_mask_bytes;
   r.layer_budget=layer_budget;r.bitmap_canvas=bitmap_canvas;
-  callbacks.image_coverage=bitmap_canvas && (!control || (!control->cancelled && !control->progress)) &&
-    !exr_pdf_diag_skip(EXR_DIAG_PATH);
+  callbacks.image_coverage=bitmap_canvas && !exr_pdf_diag_skip(EXR_DIAG_PATH);
   callbacks.work=r.work;
   callbacks.source=r.sink.paint ? source_event : NULL;
   if(FT_Init_FreeType(&r.library)) return exr_fail(e,EXR_MEMORY,"PDF font library initialization failed");

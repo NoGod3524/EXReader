@@ -44,9 +44,33 @@ static void concurrent(exr_library *a,exr_library *b,const char *text) {
   }
   CHECK(jobs[0].id==jobs[1].id && jobs[0].created+jobs[1].created==1);
 }
+static void presentation_imports(const char *fixtures) {
+  const char *names[]={"pptx-skeleton/title.pptx","ppt-text/regular.ppt"};
+  const exr_format formats[]={EXR_PPTX,EXR_PPT};
+  exr_library *l=NULL;OK(exr_library_open(":memory:",&l,&error));
+  for(size_t i=0;i<2;i++) {
+    char path[4096];snprintf(path,sizeof(path),"%s/%s",fixtures,names[i]);
+    FILE *f=fopen(path,"rb");CHECK(f && !fseek(f,0,SEEK_END));
+    long n=ftell(f);CHECK(n>0);rewind(f);
+    void *bytes=malloc((size_t)n);CHECK(bytes && fread(bytes,1,(size_t)n,f)==(size_t)n && !fclose(f));
+    int64_t id=0,duplicate=0;int created=0;size_t count=0;
+    OK(exr_library_import_unique(l,formats[i],bytes,(size_t)n,"Host title",&id,&created,&error));
+    CHECK(id>0 && created);
+    OK(exr_library_import_unique(l,formats[i],bytes,(size_t)n,NULL,&duplicate,&created,&error));
+    CHECK(duplicate==id && !created);
+    OK(exr_library_import(l,formats[i],bytes,(size_t)n,NULL,&duplicate,&error));CHECK(duplicate!=id);
+    exr_book *books=NULL;OK(exr_library_books(l,"Host title",&books,&count,&error));
+    CHECK(count && books[0].id==id && books[0].format==formats[i]);
+    books[0].favorite=1;OK(exr_library_update(l,&books[0],&error));exr_books_free(books,count);
+    exr_fixed_document *doc=NULL;OK(exr_library_fixed(l,id,NULL,&doc,&error));
+    CHECK(exr_fixed_pages(doc,&count) && count>0);exr_fixed_free(doc);free(bytes);
+  }
+  exr_library_close(l);
+}
 int main(int argc,char **argv) {
   exr_library *l=NULL,*other=NULL; char path[4096],backup[4096]; int64_t a,b,id,note_id; int created; exr_note note={0},*notes=NULL; size_t n; exr_book *books=NULL; void *cover=NULL;
   const char source[]="Exact text",changed[]="Exact texT"; CHECK(argc==3);
+  presentation_imports(argv[1]);
   snprintf(path,sizeof(path),"%s/unique-library.sqlite",argv[2]); snprintf(backup,sizeof(backup),"%s/unique-backup.sqlite",argv[2]); remove(path); remove(backup);
   OK(exr_library_open(path,&l,&error));
   OK(exr_library_import_unique(l,EXR_TXT,source,sizeof(source)-1,"First",&a,&created,&error)); CHECK(a>0 && created==1);

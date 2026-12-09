@@ -82,7 +82,9 @@ python -X utf8 tools/bench_engine.py --library build/perf/libexreader.dll --inpu
 python -X utf8 tools/bench_engine.py --library build/perf/libexreader.dll --input tests/fixtures/pdf-hybrid-real/pptx-20.pdf --expect-pages 20 --widths 600 1200 2400 --runs 12 --repeat 2 --idle-threshold 15 --repo . --out out/imgcache/final-pptx/bench.json
 python -X utf8 tools/probe_pdf_open.py --baseline build/baseline/libexreader.dll --candidate build/perf/libexreader.dll --input tests/fixtures/pdf-ppt/deck.pdf tests/fixtures/pdf-hybrid-real/pptx-20.pdf --out out/imgcache/open-probe.json
 python -X utf8 tools/probe_pdf_open.py --baseline build/baseline/libexreader.dll --candidate build/perf/libexreader.dll --input tests/fixtures/pdf-hybrid-real/pptx-20.pdf --render-width 1200 --out out/imgcache/paired-pptx.json
-python tools/benchmark_pdf_rect.py compare --before out/imgcache/baseline-pptx/.repeat-0/2400 --after out/imgcache/final-pptx/.repeat-0/2400 --output out/imgcache/diff-pptx-2400
+$before = (Get-Content out/imgcache/baseline-pptx/bench.json -Raw | ConvertFrom-Json).widths.'2400'.repeats[0].capture_dir
+$after = (Get-Content out/imgcache/final-pptx/bench.json -Raw | ConvertFrom-Json).widths.'2400'.repeats[0].capture_dir
+python tools/benchmark_pdf_rect.py compare --before "out/imgcache/baseline-pptx/$before" --after "out/imgcache/final-pptx/$after" --output out/imgcache/diff-pptx-2400
 $env:EXR_PDF_IMAGE_PROFILE='1'
 build/perf/exreader-pdf-image-profile.exe tests/fixtures/pdf-ppt/deck.pdf 1200 6
 Remove-Item Env:EXR_PDF_IMAGE_PROFILE

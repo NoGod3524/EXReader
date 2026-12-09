@@ -113,12 +113,13 @@ def render(sdk, d):
     return hashlib.sha256(data).hexdigest()
 
 def codec_group(sdk, probe, tmp):
+    source, decoded = tmp/'编码输入', tmp/'解码输出'
     vectors = [(b'\0', b'\0'), (b'A\x80\x0f', b'A'*11), (b'\xc1', b' A')]
     vectors += [(bytes([n])+bytes(range(n)), bytes(range(n))) for n in range(1,9)]
     for encoded, expected in vectors:
-        (tmp/'in').write_bytes(encoded)
-        subprocess.run([probe, 'palmdoc', str(tmp/'in'), str(tmp/'out')], check=True)
-        assert (tmp/'out').read_bytes() == expected
+        source.write_bytes(encoded)
+        subprocess.run([probe, 'palmdoc', str(source), str(decoded)], check=True)
+        assert decoded.read_bytes() == expected
     for encoded in (b'\x80', b'\x80\0', b'\x03a', b'\x80\x08'):
         (tmp/'in').write_bytes(encoded)
         r = subprocess.run([probe, 'palmdoc', str(tmp/'in'), str(tmp/'out')], capture_output=True)

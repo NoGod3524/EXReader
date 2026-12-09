@@ -8,10 +8,10 @@
 #ifdef EXR_PROFILE_IMAGE
 #include <windows.h>
 #include <stdio.h>
-static struct { unsigned long long ticks[4],pixels,sampled,samples; int active,depth; } image_profile;
+static _Thread_local struct { unsigned long long ticks[4],pixels,sampled,samples; int active,depth; } image_profile;
 static unsigned long long image_tick(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (unsigned long long)t.QuadPart; }
 static double image_clock_overhead(void) {
-  static double overhead; unsigned i; unsigned long long total=0;
+  static _Thread_local double overhead; unsigned i; unsigned long long total=0;
   if(!overhead) { for(i=0;i<100000;i++) { unsigned long long a=image_tick(); total+=image_tick()-a; } overhead=total/100000.; }
   return overhead;
 }
@@ -144,18 +144,22 @@ static uint32_t image_byte(double value) {
 }
 /* Validate the constant color and opaque gray-mask texels before using the
    integer sample sum. Stride padding is outside the sampled image. */
-static int solid_with_opaque_mask(const exr_bitmap *color,const exr_bitmap *mask) {
+static exr_status solid_with_opaque_mask(const exr_bitmap *color,const exr_bitmap *mask,
+                                        const exr_control *control,int *solid,exr_error *e) {
   size_t bytes=(size_t)color->width*4;
-  if(color->pixels[3]!=255) return 0;
+  *solid=0;
+  if(color->pixels[3]!=255) return EXR_OK;
   for(size_t y=0;y<color->height;y++) {
     const unsigned char *row=color->pixels+y*color->stride;
     const unsigned char *gray=mask->pixels+y*mask->stride;
     unsigned opaque=255;
-    if(memcmp(row,color->pixels,4) || memcmp(row,row+4,bytes-4)) return 0;
+    if(control && control->cancelled && exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+    if(memcmp(row,color->pixels,4) || memcmp(row,row+4,bytes-4)) return EXR_OK;
     for(size_t x=3;x<bytes;x+=4) opaque&=gray[x];
-    if(opaque!=255) return 0;
+    if(opaque!=255) return EXR_OK;
   }
-  return 1;
+  *solid=1;
+  return EXR_OK;
 }
 static int nearest_index(double coordinate,unsigned extent) {
   unsigned index;
@@ -886,43 +890,52 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
   if(clip && clip->compact_height && clip->solid_is_rect && x0<x1 && y0<y1 &&
      x0>=clip->solid_rect[0] && y0>=clip->solid_rect[1] && x1<=clip->solid_rect[2] && y1<=clip->solid_rect[3])
     clip=NULL;
-#ifndef EXR_PROFILE_IMAGE
-  if(!inks && !state) {
-    exr_status fast;
-    if(nearest_axis(target,source,inv,alpha,clip,mode,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
-    if(source->interpolate && !source->mask && !source->has_matte && mode==EXR_BLEND_NORMAL && target->channels==4 &&
-       bilinear_shear(target,&source->bitmap,inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
-    if(source->interpolate && !source->mask && !source->has_matte && mode==EXR_BLEND_NORMAL && target->channels==4 &&
-       bilinear_axis(target,&source->bitmap,inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
-#if defined(__SSE2__) || defined(_M_X64)
-    if(source->interpolate && source->mask && !source->mask->mask && !source->has_matte && mode==EXR_BLEND_NORMAL && target->channels==4 &&
-       axis_paint(target,&source->bitmap,source->mask,source->mask_mode,inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
-#endif
-  }
-#endif
-  /* Bound the validation scan by the destination work. Endpoints ensure the
-     separable index calculations stay finite throughout the rectangle. */
-  if(paired_nearest && source->mask_mode==1 && !state && mode==EXR_BLEND_NORMAL && alpha==1 &&
-     (!control || !control->cancelled) && m[1]==0 && m[2]==0 && x1>x0 && y1>y0 &&
-     (size_t)source->bitmap.width*source->bitmap.height<=8*(size_t)(x1-x0)*(y1-y0) &&
-     isfinite(inv[0]*(x0+.25)+inv[2]*(y0+.25)+inv[4]) &&
-     isfinite(inv[0]*(x1-.25)+inv[2]*(y0+.25)+inv[4]) &&
-     isfinite(inv[1]*(x0+.25)+inv[3]*(y0+.25)+inv[5]) &&
-     isfinite(inv[1]*(x0+.25)+inv[3]*(y1-.25)+inv[5]) && fegetround()==FE_TONEAREST &&
-     solid_with_opaque_mask(&source->bitmap,&source->mask->bitmap)) {
-    int *columns=malloc(2*(size_t)(x1-x0)*sizeof(*columns));
-    if(columns) {
-      const unsigned char *p=source->bitmap.pixels;
-      uint32_t color=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8);
-      exr_status status=solid_mask_blend(target,&source->mask->bitmap,inv,clip,x0,y0,x1,y1,columns,color,cover,cost,work,control,e);
-      free(columns);
-      return status;
-    }
-  }
 #ifdef EXR_PROFILE_IMAGE
   memset(&image_profile,0,sizeof(image_profile));
   unsigned long long loop_start=image_tick();
 #endif
+  enum { GENERIC, NEAREST_AXIS, BILINEAR_SHEAR, BILINEAR_AXIS, MASKED_AXIS, SOLID_MASK } path=GENERIC;
+  exr_status status=EXR_OK;
+  if(!inks && !state) {
+    if(nearest_axis(target,source,inv,alpha,clip,mode,x0,y0,x1,y1,cost,work,control,e,&status))
+      path=NEAREST_AXIS;
+    else if(source->interpolate && !source->has_matte && mode==EXR_BLEND_NORMAL && target->channels==4) {
+      if(!source->mask) {
+        if(bilinear_shear(target,&source->bitmap,inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,&status))
+          path=BILINEAR_SHEAR;
+        else if(bilinear_axis(target,&source->bitmap,inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,&status))
+          path=BILINEAR_AXIS;
+      }
+#if defined(__SSE2__) || defined(_M_X64)
+      else if(!source->mask->mask && axis_paint(target,&source->bitmap,source->mask,source->mask_mode,
+                  inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,&status))
+        path=MASKED_AXIS;
+#endif
+    }
+    if(path!=GENERIC) goto done;
+  }
+  /* Bound the validation scan by the destination work. Endpoints ensure the
+     separable index calculations stay finite throughout the rectangle. */
+  if(paired_nearest && source->mask_mode==1 && !state && mode==EXR_BLEND_NORMAL && alpha==1 &&
+     m[1]==0 && m[2]==0 && x1>x0 && y1>y0 &&
+     (size_t)source->bitmap.width*source->bitmap.height<=8*(size_t)(x1-x0)*(y1-y0) &&
+     isfinite(inv[0]*(x0+.25)+inv[2]*(y0+.25)+inv[4]) &&
+     isfinite(inv[0]*(x1-.25)+inv[2]*(y0+.25)+inv[4]) &&
+     isfinite(inv[1]*(x0+.25)+inv[3]*(y0+.25)+inv[5]) &&
+     isfinite(inv[1]*(x0+.25)+inv[3]*(y1-.25)+inv[5]) && fegetround()==FE_TONEAREST) {
+    int solid;
+    status=solid_with_opaque_mask(&source->bitmap,&source->mask->bitmap,control,&solid,e);
+    if(status!=EXR_OK) return status;
+    int *columns=solid ? malloc(2*(size_t)(x1-x0)*sizeof(*columns)) : NULL;
+    if(columns) {
+      const unsigned char *p=source->bitmap.pixels;
+      uint32_t color=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8);
+      status=solid_mask_blend(target,&source->mask->bitmap,inv,clip,x0,y0,x1,y1,columns,color,cover,cost,work,control,e);
+      free(columns);
+      path=SOLID_MASK;
+      goto done;
+    }
+  }
   for(y=y0;y<y1;y++) {
     if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
     if(!exr_vector_work(work,(size_t)(x1>x0 ? x1-x0 : 0)*cost)) return exr_fail(e,EXR_LIMIT,"Affine image work budget exceeded");
@@ -940,12 +953,15 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
         if(u<0 || u>=1 || v<0 || v>=1) continue;
         if(inks) ink_sample(source,inks,u,v,s,&sample_shape,state ? state->alpha_flags : 0);
         else if(paired_nearest) masked_nearest_sample(source,u,v,s,&sample_shape,state ? state->alpha_flags : 0);
-#ifndef EXR_PROFILE_IMAGE
         else if(!source->mask) {
+          IMAGE_START(source_start);
           sample(&source->bitmap,u,v,(int)source->interpolate,s);
+          IMAGE_STOP(source_start,0);
+#if defined(EXR_PROFILE_IMAGE) && EXR_PROFILE_IMAGE == 1
+          if(image_profile.active) image_profile.samples++;
+#endif
           sample_shape=state && (state->alpha_flags&EXR_ALPHA_IMAGE_SHAPE) ? s[3]/255. : 1;
         }
-#endif
         else texture_sample(source,u,v,s,&sample_shape,state ? state->alpha_flags : 0);
         shape_sum+=sample_shape;
         for(k=0;k<(inks ? 5u : 4u);k++) sums[k]+=s[k];
@@ -976,14 +992,22 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
       IMAGE_STOP(composite_start,3);
     }
   }
+done:
+  if(status!=EXR_OK) return status;
 #ifdef EXR_PROFILE_IMAGE
-  { unsigned long long elapsed=image_tick()-loop_start; LARGE_INTEGER frequency; const char *path=getenv("EXR_PROFILE_IMAGE_OUT");
+  { unsigned long long elapsed=image_tick()-loop_start; LARGE_INTEGER frequency; const char *output=getenv("EXR_PROFILE_IMAGE_OUT");
     QueryPerformanceFrequency(&frequency);
-#if EXR_PROFILE_IMAGE == 2
-    for(y=y0;y<y1;y++) for(x=x0;x<x1;x++) if(!clip || exr_clip_row(clip,(size_t)y)[x]) image_profile.pixels++;
-#endif
-    if(path) { FILE *f=fopen(path,"a"); if(f) {
-      fprintf(f,"%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%.6f,%u,%u,%u,%u\n",target->width,source->bitmap.width,source->bitmap.height,source->interpolate,source->mask!=NULL,source->has_matte,state!=NULL,state ? state->depth : 0,image_profile.pixels,image_profile.sampled,image_profile.samples,image_profile.ticks[0],image_profile.ticks[1],image_profile.ticks[2],image_profile.ticks[3],elapsed,(unsigned long long)frequency.QuadPart,image_clock_overhead(),source->mask ? source->mask->interpolate : 0,source->mask ? source->mask->bitmap.width : 0,source->mask ? source->mask->bitmap.height : 0,(unsigned)mode);
+    /* Fast loops have no stage samples. Count the same clipped candidate
+       pixels as the generic loop, outside the measured dispatch interval. */
+    if((path!=GENERIC || EXR_PROFILE_IMAGE==2) && x1>x0 && y1>y0) {
+      if(!clip) image_profile.pixels=(unsigned long long)(x1-x0)*(y1-y0);
+      else for(y=y0;y<y1;y++) {
+        const unsigned char *row=exr_clip_row(clip,(size_t)y);
+        for(x=x0;x<x1;x++) image_profile.pixels+=row[x]!=0;
+      }
+    }
+    if(output) { FILE *f=fopen(output,"a"); if(f) {
+      fprintf(f,"%u,%u,%u,%u,%u,%u,%u,%u,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%.6f,%u,%u,%u,%u,%u\n",target->width,source->bitmap.width,source->bitmap.height,source->interpolate,source->mask!=NULL,source->has_matte,state!=NULL,state ? state->depth : 0,image_profile.pixels,image_profile.sampled,image_profile.samples,image_profile.ticks[0],image_profile.ticks[1],image_profile.ticks[2],image_profile.ticks[3],elapsed,(unsigned long long)frequency.QuadPart,image_clock_overhead(),source->mask ? source->mask->interpolate : 0,source->mask ? source->mask->bitmap.width : 0,source->mask ? source->mask->bitmap.height : 0,(unsigned)mode,(unsigned)path);
       fclose(f);
     } }
   }

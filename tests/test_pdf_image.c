@@ -53,6 +53,11 @@ static void rasterized(exr_pdf_file *file) {
   b=render(file,"8 0 0 2 0 0 cm /HighMask Do"); pixel(&b,0,0,255,255,255,255); pixel(&b,2,0,255,170,170,255); pixel(&b,4,0,255,85,85,255); pixel(&b,6,0,255,0,0,255); free(b.pixels);
 }
 static int cancel(void *context) { (void)context; return 1; }
+typedef struct { unsigned calls,stop; } cancel_probe;
+static int cancel_at(void *context) {
+  cancel_probe *probe=context;
+  return ++probe->calls==probe->stop;
+}
 static void affine(void) {
   unsigned char pixels[16]={255,0,0,255,0,255,0,255,0,0,255,255,255,255,255,255},target[256],mask[64];
   exr_bitmap src={0},dst={0},clip={0}; double matrix[6]={4,0,0,4,0,0}; exr_raster_work work={0};
@@ -104,7 +109,19 @@ static void affine(void) {
       }
       memcpy(target,initial,256);memcpy(reference,initial,256);
       opacity.mask=NULL;
-      OK(exr_vector_texture_paint(&dst,&color,matrix,alpha,trial&2 ? &clip : NULL,NULL,NULL,&error));
+      cancel_probe probe={0};
+      exr_control control={cancel_at,NULL,&probe};
+      if(trial>=32) {
+        /* First poll enters the draw; the next two validate the source rows.
+           Cancelling on the third poll must precede any destination work. */
+        probe.stop=3;
+        exr_raster_work cancelled_work={0};
+        CHECK(exr_vector_texture_paint(&dst,&color,matrix,alpha,trial&2 ? &clip : NULL,
+              &cancelled_work,&control,&error)==EXR_CANCELLED);
+        CHECK(!cancelled_work.used && !memcmp(target,initial,sizeof(target)));
+        probe=(cancel_probe){0};
+      }
+      OK(exr_vector_texture_paint(&dst,&color,matrix,alpha,trial&2 ? &clip : NULL,NULL,&control,&error));
       /* An opaque identity child forces the generic sampler without changing
          the mask samples, providing an independent path for comparison. */
       opacity.mask=&unit;opacity.mask_mode=2;
