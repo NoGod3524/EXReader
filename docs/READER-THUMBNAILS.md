@@ -14,7 +14,7 @@ schema and never writes the original book, the library or any user data.
 | `rth_cover_from_library` | `exr_library_blob(cover=1)` of a borrowed `exr_library` | `RTH_ORIGIN_AUTHOR_COVER` |
 | `rth_cover_from_encoded` | host-verified encoded image bytes (PNG/JPEG/…) | `RTH_ORIGIN_AUTHOR_COVER` |
 | `rth_preview_from_fixed` | `exr_fixed_render` of page `request.page` of a borrowed PDF/CBZ `exr_fixed_document` | `RTH_ORIGIN_FIRST_PAGE_PREVIEW` |
-| `rth_cache_find` | cache only (library cover or preview key) | as stored |
+| `rth_cache_find` | cache only (preview key) | `RTH_ORIGIN_FIRST_PAGE_PREVIEW` on a hit |
 
 * A book without a stored cover is the normal placeholder state: `RTH_OK`, `origin == RTH_ORIGIN_NONE`,
   `pixels == NULL`, nothing cached. A first-page preview is never reported as an author cover and vice versa;
@@ -40,9 +40,11 @@ schema and never writes the original book, the library or any user data.
 ## Identity and limits
 
 Cache identity (stored verbatim in each file and compared on every read, so a file-name collision cannot mis-hit):
-`format + SHA-256 of the verified original + origin + source tag (lib | fix | enc:<sha256 of the encoded bytes>) +
+`format + SHA-256 of the verified original + origin + source tag (lib:<cover SHA-256> | fix | enc:<cover SHA-256>) +
 output box + page + background + algorithm tag`. The host supplies the verified format and SHA (`rth_sha256_hex`
-is provided).
+is provided). Library covers are read before lookup so a replaced cover uses its own cache entry and a cleared cover
+returns a placeholder. `rth_cache_find` returns `RTH_OK` with `found=0` for author covers. Use the cover entry points
+when the current library or cover bytes are available.
 
 | Limit | Default | Hard maximum |
 | --- | --- | --- |
@@ -101,11 +103,11 @@ open without delete sharing (Windows) or whose directory lost write permission s
 `rth_cache_open` returns `RTH_IO` instead of handing back a cache while a damaged or oversized file it must delete is
 still there. `rth_cache_clear` reports the same failure. Unrelated files are never deleted.
 
-**Eviction and repair.** LRU eviction runs on count and bytes; recency persists across close and reopen (the index is
-published atomically on every change and at close). A damaged entry (bad magic, length, key, or payload digest) is
-deleted and counted in `corrupt_rebuilt`, then rebuilt from the source on the next request; a damaged or missing index
-is rebuilt from the directory. Open never touches files it does not recognise by name. Reopening with smaller limits
-evicts down to them.
+**Eviction and repair.** LRU eviction runs on count and bytes. The index is published atomically on stores and clears,
+after every batch of 32 cache hits, and on close when there are pending changes. A damaged entry (bad magic, length,
+key, or payload digest) is deleted and counted in `corrupt_rebuilt`, then rebuilt from the source on the next request;
+a damaged or missing index is rebuilt from the directory. Open never touches files it does not recognise by name.
+Reopening with smaller limits evicts down to them.
 
 ## Evidence
 

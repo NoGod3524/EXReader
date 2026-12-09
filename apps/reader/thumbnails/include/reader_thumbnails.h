@@ -156,12 +156,14 @@ void rth_cache_close(rth_cache *cache); /* persists LRU order */
 rth_status rth_cache_clear(rth_cache *cache, rth_error *error);
 rth_status rth_cache_stats(const rth_cache *cache, rth_stats *stats, rth_error *error);
 
-/* Cache-only lookup (author cover stored from a library, or a preview); found=0
-   is not an error. */
+/* Cache-only preview lookup. RTH_ORIGIN_AUTHOR_COVER returns RTH_OK with found=0
+   because a book identity alone cannot identify its current cover. Use
+   rth_cover_from_library or rth_cover_from_encoded for content-keyed cover hits. */
 rth_status rth_cache_find(rth_cache *cache, const rth_book *book, rth_origin origin, const rth_request *request,
                           rth_thumbnail *out, int *found, rth_error *error);
 
-/* Author cover from exr_library_blob(cover=1). The library is borrowed. */
+/* Author cover from exr_library_blob(cover=1). The library is borrowed and its
+   current cover bytes are read even on a thumbnail cache hit. */
 rth_status rth_cover_from_library(rth_cache *cache, exr_library *library, int64_t book_id, const rth_book *book,
                                   const rth_request *request, const rth_control *control,
                                   rth_thumbnail *out, rth_error *error);
