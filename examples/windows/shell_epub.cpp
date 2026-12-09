@@ -411,7 +411,7 @@ extern "C" int shell_epub_source(exr_source *source) {
     size_t at=u32(input.data()+end+16),count=u16(input.data()+end+10);
     struct zip_entry {size_t central,local,header,packed;std::vector<unsigned char> content;xml_classes classes;bool rewrite=false;std::string name;};
     std::vector<zip_entry> entries;
-    std::vector<unsigned char> output,directory;bool changed=false;
+    bool any_rewrite=false;
     for(size_t index=0;index<count;index++) {
       if(at+46>input.size() || u32(input.data()+at)!=0x02014b50) return 0;
       const auto *c=input.data()+at;
@@ -427,13 +427,19 @@ extern "C" int shell_epub_source(exr_source *source) {
         if(u16(c+10)==0 && packed==size) std::memcpy(content.data(),data,size);
         else if(u16(c+10)!=8 || tinfl_decompress_mem_to_mem(content.data(),size,data,packed,0)!=size) return 0;
       }
-      zip_entry entry={at,local,header,packed,std::move(content),{},false,name};
-      if(xml) entry.rewrite=parse_classes(entry.content,entry.classes);
+      zip_entry entry={at,local,header,packed,{},{},false,std::move(name)};
+      xml_classes classes;
+      if(xml && parse_classes(content,classes)) {
+        entry.content=std::move(content);
+        entry.classes=std::move(classes);
+        entry.rewrite=any_rewrite=true;
+      }
       entries.push_back(std::move(entry));at+=cn;
     }
+    if(!any_rewrite) return 1;
     /* Use the SDK's reading order, never ZIP-directory order. The borrowed
        source is only alive until publication_free, before input is destroyed. */
-    if(std::any_of(entries.begin(),entries.end(),[](const zip_entry &e){return e.rewrite;})) {
+    {
       exr_source original={input.size(),read_memory,nullptr,&input,{}};
       exr_publication *raw=nullptr;
       if(exr_publication_open_source(&original,&raw,nullptr)==EXR_OK) {
@@ -448,6 +454,7 @@ extern "C" int shell_epub_source(exr_source *source) {
         }
       }
     }
+    std::vector<unsigned char> output,directory;
     for(auto &entry:entries) {
       size_t local=entry.local,header=entry.header,packed=entry.packed;
       const auto *c=input.data()+entry.central;
@@ -457,7 +464,6 @@ extern "C" int shell_epub_source(exr_source *source) {
       size_t dest=output.size(),dc=directory.size();
       directory.insert(directory.end(),c,c+cn);put(directory,dc+42,(uint32_t)dest);
       if(rewrite) {
-        changed=true;
         output.insert(output.end(),input.begin()+local,input.begin()+local+header);
         put(output,dest+6,u16(c+8)&~8u,2);put(output,dest+8,0,2);
         put(output,dest+14,crc(content));put(output,dest+18,(uint32_t)content.size());put(output,dest+22,(uint32_t)content.size());
@@ -471,7 +477,6 @@ extern "C" int shell_epub_source(exr_source *source) {
         put(output,dest+14,u32(c+16));put(output,dest+18,u32(c+20));put(output,dest+22,u32(c+24));
       }
     }
-    if(!changed) return 1;
     size_t central=output.size();output.insert(output.end(),directory.begin(),directory.end());
     size_t e=output.size();output.insert(output.end(),input.begin()+end,input.end());
     put(output,e+12,(uint32_t)directory.size());put(output,e+16,(uint32_t)central);
