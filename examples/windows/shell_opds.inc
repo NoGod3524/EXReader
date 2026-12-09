@@ -18,7 +18,7 @@ typedef struct {
   char url[2048],query[256],search_template[2048],search_description[2048];
   int use_cache,nav; /* nav: 1 push current page, -1 pop, 2 new source (reset history), 0 stay */
   char title[256],format[16];
-  wchar_t dest[HOST_PATH];
+  wchar_t dest[HOST_PATH],part[HOST_PATH];
   unsigned receive_ms;
   exr_opds_feed feed;int has_feed;
   char found_template[2048],feed_url[2048];
@@ -34,6 +34,9 @@ static volatile LONG opds_cancel;
 static volatile ULONGLONG opds_done_bytes,opds_total_bytes;
 static ULONGLONG opds_last_progress_tick;
 static wchar_t opds_status[512],opds_download_path[HOST_PATH],opds_download_title[256],opds_source_file[HOST_PATH];
+#ifdef EXR_READER_TEST_DRIVERS
+static wchar_t opds_part_path[HOST_PATH];
+#endif
 static onet_result opds_last_result;
 static unsigned opds_receive_override,opds_downloads_done,opds_downloads_cancelled,opds_downloads_failed,opds_imports_started,opds_feeds_loaded;
 static int opds_last_op,opds_last_from_cache;
@@ -90,8 +93,12 @@ static void opds_save_source(const char *url) {
   FILE *f=_wfopen(opds_source_file,L"wb");
   if(f){fputs(url,f);fclose(f);}
 }
-static void opds_download_name(const char *title,const char *format,wchar_t *out) {
-  wchar_t *name=host_wide(title && *title ? title:"book",strlen(title && *title ? title:"book"));
+static int opds_download_name(opds_job *j) {
+  static volatile LONG serial;
+  wchar_t folder[HOST_PATH];
+  path_join(folder,HOST_PATH,g.data_dir,L"opds-downloads");
+  if(!ensure_directory(folder))return 0;
+  wchar_t *name=host_wide(j->title,strlen(j->title));
   wchar_t clean[96]=L"";size_t o=0;
   for(const wchar_t *p=name ? name:L"book";*p && o<80;p++) {
     if(*p<32 || wcschr(L"\\/:*?\"<>|",*p))clean[o++]=L'_';else clean[o++]=*p;
@@ -99,14 +106,14 @@ static void opds_download_name(const char *title,const char *format,wchar_t *out
   while(o && (clean[o-1]==L' ' || clean[o-1]==L'.'))o--;
   clean[o]=0;if(!o)wcscpy(clean,L"book");
   free(name);
-  wchar_t folder[HOST_PATH],stem[HOST_PATH],extension[16];
-  path_join(folder,HOST_PATH,g.data_dir,L"opds-downloads");ensure_directory(folder);
-  wchar_t *f=host_wide(format && *format && strcmp(format,"other") ? format:"bin",strlen(format && *format && strcmp(format,"other") ? format:"bin"));
-  swprintf(extension,16,L".%ls",f ? f:L"bin");free(f);
-  swprintf(stem,HOST_PATH,L"%ls%ls",clean,extension);path_join(out,HOST_PATH,folder,stem);
-  for(int n=2;GetFileAttributesW(out)!=INVALID_FILE_ATTRIBUTES && n<1000;n++) {
-    swprintf(stem,HOST_PATH,L"%ls (%d)%ls",clean,n,extension);path_join(out,HOST_PATH,folder,stem);
-  }
+  const char *format=j->format[0] && strcmp(j->format,"other") ? j->format:"bin";
+  wchar_t *extension=host_wide(format,strlen(format));
+  int n=swprintf(j->dest,HOST_PATH,L"%ls\\%ls.%ls",folder,clean,extension ? extension:L"bin");
+  free(extension);
+  if(n<0 || n>=HOST_PATH)return 0;
+  n=swprintf(j->part,HOST_PATH,L"%ls\\opds-%lu-%llu-%ld.part",folder,GetCurrentProcessId(),
+             (unsigned long long)GetTickCount64(),(long)InterlockedIncrement(&serial));
+  return n>=0 && n<HOST_PATH;
 }
 
 /* ---- worker ----------------------------------------------------------- */
@@ -138,6 +145,28 @@ static int opds_valid_file(const wchar_t *path,const char *format) {
   if(!strcmp(format,"epub") || !strcmp(format,"cbz") || !strcmp(format,"docx"))return head[0]=='P' && head[1]=='K';
   if(!strcmp(format,"pdf"))return !memcmp(head,"%PDF",4);
   return 1;
+}
+static void opds_publish(opds_job *j) {
+  if(!opds_valid_file(j->part,j->format)) {
+    onet_fail(&j->result,ONET_HTTP,"下载的内容不是有效的 %s 文件（可能是网页或错误页）。",j->format);
+  } else {
+    const wchar_t *extension=wcsrchr(j->dest,L'.');
+    wchar_t candidate[HOST_PATH];
+    DWORD error;
+    for(int n=1;n<=999;n++) {
+      if(n==1)wcscpy(candidate,j->dest);
+      else {
+        int len=swprintf(candidate,HOST_PATH,L"%.*ls (%d)%ls",(int)(extension-j->dest),j->dest,n,extension);
+        if(len<0 || len>=HOST_PATH){error=ERROR_FILENAME_EXCED_RANGE;break;}
+      }
+      if(MoveFileExW(j->part,candidate,0)){wcscpy(j->dest,candidate);return;}
+      error=GetLastError();
+      if(error!=ERROR_ALREADY_EXISTS && error!=ERROR_FILE_EXISTS)break;
+    }
+    j->result.win_error=error;
+    onet_fail(&j->result,ONET_IO,"无法保存下载文件（错误 %lu）。",error);
+  }
+  DeleteFileW(j->part);
 }
 static DWORD WINAPI opds_worker(void *argument) {
   opds_job *j=argument;
@@ -172,10 +201,7 @@ static DWORD WINAPI opds_worker(void *argument) {
       onet_secure(url,secure,sizeof(secure));
       o.progress=opds_progress_cb;
       opds_done_bytes=0;opds_total_bytes=0;
-      if(onet_download(secure,j->dest,&o,&j->result) && !opds_valid_file(j->dest,j->format)) {
-        DeleteFileW(j->dest);
-        onet_fail(&j->result,ONET_HTTP,"下载的内容不是有效的 %s 文件（可能是网页或错误页）。",j->format);
-      }
+      if(onet_download(secure,j->part,&o,&j->result))opds_publish(j);
     }
   }
   PostMessageW(opds_view,OPDS_MSG_DONE,0,(LPARAM)j);
@@ -242,8 +268,11 @@ static void opds_activate(int index) {
     snprintf(j->url,sizeof(j->url),"%s",e->download_url);
     snprintf(j->title,sizeof(j->title),"%s",e->title ? e->title:"book");
     snprintf(j->format,sizeof(j->format),"%s",e->format ? e->format:"epub");
-    opds_download_name(j->title,j->format,j->dest);
-    wcscpy(opds_download_path,j->dest);
+    if(!opds_download_name(j)){free(j);opds_set_status(L"无法创建下载路径。");return;}
+    opds_download_path[0]=0;
+#ifdef EXR_READER_TEST_DRIVERS
+    wcscpy(opds_part_path,j->part);
+#endif
     { wchar_t *t=host_wide(j->title,strlen(j->title));wcsncpy(opds_download_title,t ? t:L"",255);free(t); }
     opds_done_bytes=0;opds_total_bytes=e->size;
     opds_set_status(L"正在下载…");
@@ -270,6 +299,7 @@ static void opds_finish(opds_job *j) {
   if(j->kind==OPDS_OP_DOWNLOAD) {
     opds_last_result=r;
     if(r.code==ONET_OK) {
+      wcscpy(opds_download_path,j->dest);
       opds_downloads_done++;
       wchar_t line[HOST_PATH+64];swprintf(line,HOST_PATH+64,L"下载完成，正在导入：%ls",opds_download_title);
       opds_set_status(line);

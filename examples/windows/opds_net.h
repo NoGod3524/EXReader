@@ -41,7 +41,7 @@ typedef struct {
 } onet_options;
 typedef struct { char *data; size_t size, capacity; uint64_t limit; } onet_buffer;
 
-static const char *onet_name(onet_code c) {
+static inline const char *onet_name(onet_code c) {
   static const char *names[] = {"ok", "bad_url", "not_https", "timeout", "dns", "connect", "tls", "redirect", "auth",
     "forbidden", "not_found", "rate_limited", "server_error", "http_error", "cancelled", "too_big", "io", "network"};
   return (unsigned)c < sizeof(names) / sizeof(*names) ? names[c] : "unknown";
@@ -217,7 +217,7 @@ static unsigned onet_cache_hits, onet_cache_misses;
 static CRITICAL_SECTION onet_cache_lock;
 static int onet_cache_ready;
 static void onet_cache_init(void) { if (!onet_cache_ready) { InitializeCriticalSection(&onet_cache_lock); onet_cache_ready = 1; } }
-static void onet_cache_clear(void) {
+static inline void onet_cache_clear(void) {
   onet_cache_init();
   EnterCriticalSection(&onet_cache_lock);
   for (int i = 0; i < ONET_CACHE_SLOTS; i++) { free(onet_cache[i].url); free(onet_cache[i].data); memset(&onet_cache[i], 0, sizeof(onet_cache[i])); }
@@ -285,28 +285,34 @@ static int onet_sink_file(void *context, const void *data, size_t size) {
   s->written += n;
   return 0;
 }
-/* Streams into "<path>.part" and renames on success; the partial file is
-   removed on any failure or cancellation. */
-static int onet_download(const char *url, const wchar_t *path, const onet_options *base, onet_result *r) {
-  wchar_t part[MAX_PATH * 2];
+/* Creates an exclusive staging file and returns it closed on success.
+   The caller then owns the file and must publish or delete it. */
+static int onet_download(const char *url, const wchar_t *part, const onet_options *base, onet_result *r) {
   onet_options o = *base;
   onet_file_sink sink;
-  swprintf(part, MAX_PATH * 2, L"%ls.part", path);
+  DWORD error = ERROR_SUCCESS;
+  int ok;
   memset(&sink, 0, sizeof(sink));
-  sink.file = CreateFileW(part, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-  if (sink.file == INVALID_HANDLE_VALUE) { memset(r, 0, sizeof(*r)); onet_fail(r, ONET_IO, "无法创建下载文件（错误 %lu）。", GetLastError()); return 0; }
+  sink.file = CreateFileW(part, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (sink.file == INVALID_HANDLE_VALUE) {
+    error = GetLastError();
+    memset(r, 0, sizeof(*r));
+    r->win_error = error;
+    onet_fail(r, ONET_IO, "无法创建下载文件（错误 %lu）。", error);
+    return 0;
+  }
   o.sink = onet_sink_file; o.context = &sink;
   if (!o.max_bytes) o.max_bytes = (uint64_t)512 * 1024 * 1024;
   if (!o.accept) o.accept = "application/epub+zip, application/pdf, */*;q=0.5";
-  if (onet_get(url, &o, r)) {
-    if (!FlushFileBuffers(sink.file) || !CloseHandle(sink.file)) { sink.file = INVALID_HANDLE_VALUE; onet_fail(r, ONET_IO, "无法写入下载文件。"); }
-    else {
-      sink.file = INVALID_HANDLE_VALUE;
-      if (MoveFileExW(part, path, MOVEFILE_REPLACE_EXISTING)) return 1;
-      onet_fail(r, ONET_IO, "无法保存下载文件（错误 %lu）。", GetLastError());
-    }
+  ok = onet_get(url, &o, r);
+  if (ok && !FlushFileBuffers(sink.file)) error = GetLastError();
+  if (!CloseHandle(sink.file) && error == ERROR_SUCCESS) error = GetLastError();
+  sink.file = INVALID_HANDLE_VALUE;
+  if (ok) {
+    if (error == ERROR_SUCCESS) return 1;
+    r->win_error = error;
+    onet_fail(r, ONET_IO, "无法写入下载文件（错误 %lu）。", error);
   }
-  if (sink.file != INVALID_HANDLE_VALUE) CloseHandle(sink.file);
   DeleteFileW(part);
   return 0;
 }
