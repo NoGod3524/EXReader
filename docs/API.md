@@ -1,33 +1,32 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **19/19 个公开头文件、469/469 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、497/497 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
-16 个头文件声明函数；`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
+17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **394/394** 项也全部覆盖，现在另外记录 75 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 101 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
 
 合入 main 后新增的编辑模型与重排声明见 `exr/edit.h`、`exr/reflow.h`。当前 main 没有 `src/docx_edit.c`；
 模型函数须配置 `EXR_EDIT_MODEL_SOURCE` 接入匹配的 X1 实现，重排函数在缺少模型时返回 `EXR_UNSUPPORTED`。
-这里的 469 是头文件声明数，不是默认 DLL 导出实测数；上面的编译和机器统计保留原验收时间点，
+这里的 497 是头文件声明数。上面的编译和机器统计保留原验收时间点，
 新增接口的配置、限制和锚点字段见 [X2 接口说明](X2_REFLOW.md)。
 
 ## 阅读约定与 ABI 分类
 
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
-| 稳定 | 394 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 75 | 当前公开头文件已声明，尚未加入冻结清单；其中 edit.h 的模型声明需要外部 X1 实现，不能假设默认 DLL 已导出；升级时核对签名与结构布局 |
-| 内部 | 0 / 469 | 当前公开声明没有内部入口；`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
+| 实验 | 101 | 当前公开头文件已声明，尚未加入冻结清单；其中 edit.h 的模型声明需要外部 X1 实现，不能假设默认 DLL 已导出；升级时核对签名与结构布局 |
+| 内部 | 0 / 497 | 当前公开声明没有内部入口；`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
 某些平台动态库可能暴露这些实现或第三方符号；可被链接器找到不等于公开 API。
-本页 0/469 仅说明公开函数的分类，不表示引擎没有内部函数，也不把历史其他平台的多余导出数量当作本次测量。
 
 所有字符串均为 UTF-8。普通文本范围用规范化文本的 UTF-8 字节半开区间 `[start, end)`，
 不是原文件偏移、Unicode 字符序号或 CFI 的 UTF-16 code units。索引通常从 0 起；`SIZE_MAX`
@@ -5459,6 +5458,20 @@ int main(void) {
 
 **所有权** 输入 book 及字符串借用本次；SQLite 保存副本。
 
+### `exr_library_fixed_progress`
+
+**签名** `exr_status exr_library_fixed_progress(exr_library *library,int64_t book_id,size_t page,exr_error *error);`
+
+**ABI** 稳定。见 [exr/library.h](../include/exr/library.h)。
+
+**参数** `library` 为已打开的书库，`book_id` 为固定页书籍 ID，`page` 为零基页码，`error` 可为 NULL。
+
+**返回与失败** EXR_OK 表示仅更新了该书的 position。页码必须小于页数，零页文档只接受 0。缺书、非固定页格式或页码越界返回 EXR_ARGUMENT，SQLite 失败返回 EXR_DATABASE。
+
+**线程** 同一书库句柄的使用由宿主串行化。其他连接可独立编辑书籍元数据。
+
+**所有权** 句柄和错误缓冲区均由调用方持有。
+
 ### `exr_library_document`
 
 **签名** `exr_status exr_library_document(exr_library *library, int64_t id, exr_document **doc, exr_error *error);`
@@ -5496,6 +5509,8 @@ int main(void) {
 **参数** `library`：已打开的 SQLite 书库句柄；`note`：id=0 新建；book_id、零基 page、该页 UTF-8 [start,end)、text；`control`：可 NULL，同步取消/进度回调；context 借用，回调不得重入活动对象；`id`：接收新建或更新的记录 ID；`error`：可 NULL，接收 exr_status 和 UTF-8 错误说明
 
 **返回与失败** EXR_OK：保存固定页注释并捕获存储原文的页文字锚点；页号/文本范围/书与注释 ID 不符 EXR_ARGUMENT，非固定格式 EXR_FORMAT，无文本/读取/取消/数据库错误透传。
+
+若提交时原文已失效（书籍已删除或其他连接已提交更改），返回 EXR_DATABASE，输出 ID 为 0。重新打开书籍并确认选区后可重试。
 
 **线程** 同一 library 及其 source 的使用、关闭由宿主串行化；不要从 source/control 回调重入所属数据库。
 

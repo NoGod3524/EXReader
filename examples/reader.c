@@ -4571,15 +4571,9 @@ static int save_progress(void) {
     }
     job_start(job); return 1;
   }
-  status = EXR_MEMORY;
   EnterCriticalSection(&g.library_lock);
   if (g.session.fixed) {
-    exr_book snapshot;
-    if (book_copy(&snapshot, &g.current)) {
-      snapshot.position = g.frame.page;
-      status = exr_library_update(g.library, &snapshot, &error);
-      book_clear(&snapshot);
-    }
+    status = exr_library_fixed_progress(g.library, g.current.id, g.frame.page, &error);
   } else {
     exr_anchor anchor = {0};
     status = exr_anchor_create(g.session.document, g.frame.range_start, g.frame.range_start,
@@ -5173,6 +5167,9 @@ static void open_selected_book(void) {
 static void show_deleted_book(int64_t id) {
   if (g.has_current && g.current.id == id) {
     session_clear(&g.session);
+#ifdef EXR_READER_WINDOWS_SHELL
+    shell_search_reset_book();
+#endif
     book_clear(&g.current);
     g.has_current = 0;
     frame_clear(&g.frame);
@@ -5549,6 +5546,7 @@ static void handle_job_complete(host_job *job) {
 #endif
           frame_move(&g.frame, &job->frame);
 #ifdef EXR_READER_WINDOWS_SHELL
+          shell_search_reset_book();
           shelf_requested=0;shell_bar_hidden=0;
           if(job->shelf_restored) shelf_resume(job->target_offset);
           shelf_opened();

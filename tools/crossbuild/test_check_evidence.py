@@ -11,7 +11,7 @@ def main():
     files = {"src/fixture.c": "a" * 64}
     source = {"commit": "b" * 40, "sdk_input_sha256": hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(),
               "tracked_changes": "", "files": files}
-    artifact = {"sha256": "c" * 64, "size_bytes": 123, "exported_symbol_count": 427,
+    artifact = {"sha256": "c" * 64, "size_bytes": 123, "exported_symbol_count": len(public),
                 "slices": [{"format": "ELF", "symbols": sorted(public)}]}
     base = {"source": source, "artifact": artifact, "compiler": {"id": "fixture", "version": "1"}, "cmake": {"version": "3.24"},
             "configuration": "Release", "compile_options": {"position_independent_code": "ON",
@@ -21,7 +21,7 @@ def main():
     manifests = {name: {**copy.deepcopy(base), "platform": name} for name in PLATFORMS}
     symbols = {"platforms": [{"platform": name, "sha256": artifact["sha256"], "size_bytes": 123,
                               "source_commit": source["commit"], "symbols": sorted(public)} for name in PLATFORMS],
-               "common_count": 427, "differences": [], "desktop_sets_equal": True, "all_sets_equal": True}
+               "common_count": len(public), "differences": [], "desktop_sets_equal": True, "all_sets_equal": True}
     row = {"source_commit": source["commit"], "library_sha256": artifact["sha256"], "pages": 215,
            "search_hits": 1000, "width": 360, "height": 480, "pixel_bytes": 691200, "ink_pixels": 20543,
            **{key: "e" * 64 for key in ("book_sha256", "font_sha256", "pixel_sha256", "raw_log_sha256")}}

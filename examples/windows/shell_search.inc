@@ -8,6 +8,7 @@ static HWND shell_search_prev,shell_search_next,shell_search_case,shell_search_w
 static exr_search_result *shell_search_hits;
 static size_t shell_search_count_value,shell_search_current;
 static int64_t shell_search_book;
+static uint64_t shell_search_book_generation;
 static int shell_search_pending,shell_search_jump_pending;
 static unsigned shell_search_revision,shell_search_calls;
 static int shell_search_test_shift;
@@ -16,6 +17,7 @@ typedef struct {
   volatile LONG cancel;
   unsigned revision,flags;
   int64_t book;
+  uint64_t book_generation;
   int bounded;
   exr_format format;
   char *path,*needle;
@@ -36,6 +38,7 @@ static exr_format shell_search_format;
 static exr_fixed_document *shell_search_fixed;
 static size_t **shell_search_maps,shell_search_map_count;
 static int64_t shell_search_cached_book;
+static uint64_t shell_search_cached_generation;
 static int shell_search_cached_bounded;
 static void shell_search_cache_free(void) {
   exr_fixed_free(shell_search_fixed);shell_search_fixed=NULL;
@@ -117,7 +120,8 @@ static int shell_search_collect(void *ctx,const exr_search_result *r) {
 }
 static unsigned __stdcall shell_search_worker(void *ctx) {
   shell_search_work *w=ctx;double begin=host_probe_ms();exr_status status=EXR_OK;
-  if(shell_search_cached_book!=w->book || shell_search_cached_bounded!=w->bounded) {
+  if(shell_search_cached_book!=w->book || shell_search_cached_bounded!=w->bounded ||
+     shell_search_cached_generation!=w->book_generation) {
     exr_library *library=NULL;void *original=NULL;
     shell_search_cache_free();
     status=exr_library_open(w->path,&library,&w->error);
@@ -156,7 +160,10 @@ static unsigned __stdcall shell_search_worker(void *ctx) {
       input.parts=&part;input.part_count=1;input.load=shell_search_load;
       status=exr_publication_create(&input,&shell_search_publication,&w->error);
     }
-    if(status==EXR_OK) {shell_search_cached_book=w->book;shell_search_cached_bounded=w->bounded;}else shell_search_cache_free();
+    if(status==EXR_OK) {
+      shell_search_cached_book=w->book;shell_search_cached_bounded=w->bounded;
+      shell_search_cached_generation=w->book_generation;
+    } else shell_search_cache_free();
   }
   if(status==EXR_OK) {
     exr_control control={shell_search_cancelled,NULL,w};size_t total;
@@ -266,6 +273,7 @@ static void shell_search_start(void) {
   if(!query[0]) {shell_search_label();return;}
   shell_search_work *w=calloc(1,sizeof(*w));if(!w) return;
   w->revision=shell_search_revision;w->book=g.session.book_id;w->format=g.current.format;w->bounded=g.session.bounded;
+  w->book_generation=shell_search_book_generation;
   w->path=host_utf8(g.library_path);w->needle=host_utf8(query);
   if(SendMessageW(shell_search_case,BM_GETCHECK,0,0)==BST_CHECKED) w->flags|=EXR_SEARCH_CASE_SENSITIVE;
   if(SendMessageW(shell_search_word,BM_GETCHECK,0,0)==BST_CHECKED) w->flags|=EXR_SEARCH_WHOLE_WORD;
@@ -277,7 +285,8 @@ static void shell_search_start(void) {
 static void shell_search_poll(void) {
   if(shell_search_thread && WaitForSingleObject(shell_search_thread,0)==WAIT_OBJECT_0) {
     shell_search_work *w=shell_search_working;CloseHandle(shell_search_thread);shell_search_thread=NULL;shell_search_working=NULL;
-    if(w->revision==shell_search_revision && w->book==g.session.book_id && shell_search_open) {
+    if(w->revision==shell_search_revision && w->book==g.session.book_id &&
+       w->book_generation==shell_search_book_generation && shell_search_open) {
       free(shell_search_hits);shell_search_hits=NULL;shell_search_count_value=0;shell_search_current=0;
       if(w->status==EXR_OK) {
         shell_search_hits=w->hits;w->hits=NULL;shell_search_count_value=w->count;shell_search_book=w->book;
@@ -425,9 +434,7 @@ static void shell_search_paint(HDC dc) {
 }
 
 static void shell_search_reset_book(void) {
-  static int64_t previous;
-  if(previous==g.session.book_id) return;
-  previous=g.session.book_id;
+  shell_search_book_generation++;
   if(shell_search_working) InterlockedExchange(&shell_search_working->cancel,1);
   shell_search_revision++;shell_search_pending=0;shell_search_jump_pending=0;
   free(shell_search_hits);shell_search_hits=NULL;shell_search_count_value=0;shell_search_book=0;
