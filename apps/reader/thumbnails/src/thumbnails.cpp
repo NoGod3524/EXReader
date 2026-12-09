@@ -27,7 +27,9 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <cerrno>
@@ -190,6 +192,7 @@ const size_t kKeyMax = 512;
 const char kIndexName[] = "rth-index.txt";
 const char kIndexMagic[] = "RTHIDX1";
 const char kLockName[] = "rth-owner.lock";
+const unsigned kIndexHitBatch = 32;
 
 // Temporary files younger than this grace period are left alone by open: another
 // process may be publishing one at that very moment.
@@ -382,6 +385,8 @@ struct rth_cache {
   OwnerLock lock;
   std::map<std::string, Entry> entries;  // by file name
   uint64_t total = 0, clock = 0, temp_counter = 0, temp_token = 0;
+  unsigned index_hits = 0;
+  bool index_dirty = false;
   rth_stats stats;
   std::thread::id owner;
   bool busy = false;
@@ -697,19 +702,20 @@ bool publish_file(rth_cache* c, const fs::path& target, const void* data, size_t
 bool write_index(rth_cache* c) {
   // Never throws: a caller that already handed pixels to its own output box must not
   // be unwound through here, and a failed publication is reported, not hidden.
+  c->index_hits = 0;  // wait another batch before retrying a failed publication on hits
   try {
     std::string text = std::string(kIndexMagic) + "\n";
     for (const auto& kv : c->entries) text += kv.first + " " + std::to_string(kv.second.tick) + "\n";
     std::error_code ec;
-    if (!publish_file(c, c->dir / kIndexName, text.data(), text.size(), ec)) {
-      ++c->stats.index_failures;
-      return false;
+    if (publish_file(c, c->dir / kIndexName, text.data(), text.size(), ec)) {
+      c->index_dirty = false;
+      return true;
     }
-    return true;
   } catch (...) {
-    ++c->stats.index_failures;
-    return false;
   }
+  c->index_dirty = true;
+  ++c->stats.index_failures;
+  return false;
 }
 
 // Parses and structurally validates the header of an in-memory prefix; file_size is
@@ -759,6 +765,7 @@ bool drop_entry(rth_cache* c, const std::string& name) {
   if (!remove_entry_file(c, name)) return false;
   c->total -= it->second.bytes;
   c->entries.erase(it);
+  c->index_dirty = true;
   return true;
 }
 
@@ -849,6 +856,8 @@ bool lookup(rth_cache* c, const std::string& key, rth_thumbnail* out) {
   ++c->stats.hits;
   out->origin = (rth_origin)h.origin; out->width = h.width; out->height = h.height; out->stride = h.width * 4u;
   out->pixels = pixels; out->from_cache = 1; out->stored = 0;
+  c->index_dirty = true;
+  if (++c->index_hits == kIndexHitBatch) write_index(c);
   return true;
 }
 
@@ -1000,7 +1009,6 @@ rth_status finish(rth_cache* c, const std::string& key, rth_origin origin, const
 
 rth_status decode_cover(rth_cache* c, const std::string& key, const void* data, size_t size, const rth_request& rq,
                         Poll& poll, rth_thumbnail* out, rth_error* err) {
-  if (size > c->limits.max_encoded_bytes) return fail(err, RTH_LIMIT, -1, "Encoded cover exceeds the byte limit");
   uint32_t w = 0, h = 0;
   exr_error se;
   std::memset(&se, 0, sizeof(se));
@@ -1188,10 +1196,7 @@ rth_status rth_cache_open(const char* directory, const rth_limits* limits, rth_c
 
 void rth_cache_close(rth_cache* c) {
   if (!c || c->owner != std::this_thread::get_id() || c->busy) return;
-  try {
-    write_index(c);
-  } catch (...) {
-  }
+  if (c->index_dirty) write_index(c);
   delete c;
 }
 
@@ -1237,9 +1242,9 @@ rth_status rth_cache_find(rth_cache* c, const rth_book* book, rth_origin origin,
     if (st != RTH_OK) return st;
     st = check_request(c, request, error);
     if (st != RTH_OK) { if (st == RTH_LIMIT) ++c->stats.rejected; return st; }
-    const std::string key = make_key(*book, origin, origin == RTH_ORIGIN_AUTHOR_COVER ? "lib" : "fix", *request);
+    if (origin == RTH_ORIGIN_AUTHOR_COVER) { ++c->stats.misses; return ok(error); }
+    const std::string key = make_key(*book, origin, "fix", *request);
     *found = lookup(c, key, out) ? 1 : 0;
-    if (*found) write_index(c);
     return ok(error);
   });
 }
@@ -1258,8 +1263,6 @@ rth_status rth_cover_from_library(rth_cache* c, exr_library* library, int64_t bo
     if (st != RTH_OK) { if (st == RTH_LIMIT) ++c->stats.rejected; return st; }
     Poll poll{control, false};
     if (poll.check()) return fail(error, RTH_CANCELLED, -1, "Cancelled");
-    const std::string key = make_key(*book, RTH_ORIGIN_AUTHOR_COVER, "lib", *request);
-    if (lookup(c, key, out)) { write_index(c); return ok(error); }
     void* data = nullptr;
     size_t size = 0;
     exr_error se;
@@ -1272,6 +1275,9 @@ rth_status rth_cover_from_library(rth_cache* c, exr_library* library, int64_t bo
     } blob{data};
     if (es != EXR_OK) return map_sdk(error, es, se, "Cover blob");
     if (!blob.p || !size) return ok(error);  // normal placeholder
+    if (size > c->limits.max_encoded_bytes) { ++c->stats.rejected; return fail(error, RTH_LIMIT, -1, "Encoded cover exceeds the byte limit"); }
+    const std::string key = make_key(*book, RTH_ORIGIN_AUTHOR_COVER, "lib:" + sha_hex(blob.p, size), *request);
+    if (lookup(c, key, out)) return ok(error);
     return decode_cover(c, key, blob.p, size, *request, poll, out, error);
   });
 }
@@ -1293,7 +1299,7 @@ rth_status rth_cover_from_encoded(rth_cache* c, const rth_book* book, const void
     if (!data || !size) return ok(error);  // no cover: placeholder
     if (size > c->limits.max_encoded_bytes) { ++c->stats.rejected; return fail(error, RTH_LIMIT, -1, "Encoded cover exceeds the byte limit"); }
     const std::string key = make_key(*book, RTH_ORIGIN_AUTHOR_COVER, "enc:" + sha_hex(data, size), *request);
-    if (lookup(c, key, out)) { write_index(c); return ok(error); }
+    if (lookup(c, key, out)) return ok(error);
     st = decode_cover(c, key, data, size, *request, poll, out, error);
     if (st != RTH_OK) clear_out(out);
     return st;
@@ -1315,7 +1321,7 @@ rth_status rth_preview_from_fixed(rth_cache* c, exr_fixed_document* document, co
     Poll poll{control, false};
     if (poll.check()) return fail(error, RTH_CANCELLED, -1, "Cancelled");
     const std::string key = make_key(*book, RTH_ORIGIN_FIRST_PAGE_PREVIEW, "fix", *request);
-    if (lookup(c, key, out)) { write_index(c); return ok(error); }
+    if (lookup(c, key, out)) return ok(error);
     size_t count = 0;
     const exr_fixed_page* pages = exr_fixed_pages(document, &count);
     if (!pages || request->page >= count) return fail(error, RTH_ARGUMENT, -1, "Page index outside the document");

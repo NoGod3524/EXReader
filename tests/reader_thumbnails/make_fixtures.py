@@ -161,7 +161,8 @@ def main():
         manifest[name] = {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     lines = []
-    for name, box in [('grad16x8', (8, 8)), ('grad16x8', (5, 5)), ('swap16x8', (8, 8)), ('alpha8x8', (4, 4)), ('alpha8x8', (3, 3)),
+    for name, box in [('grad16x8', (8, 8)), ('grad16x8', (5, 5)), ('grad16x8', (4, 4)),
+                      ('swap16x8', (8, 8)), ('alpha8x8', (4, 4)), ('alpha8x8', (3, 3)),
                       ('alpha8x8', (8, 8)), ('small10x10', (64, 64)), ('small10x10', (4, 7)), ('wide300x100', (60, 60)), ('tall100x300', (60, 60)),
                       ('noise64x48', (64, 48)), ('noise64x48', (16, 12)), ('noise64x48', (7, 5)), ('noise64x48', (31, 9))]:
         width, height, rgba = pixels[name]

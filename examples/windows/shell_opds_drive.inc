@@ -24,9 +24,8 @@ static int opds_drive_dump(const char *name) {
   cv_text_format(&j,"},\"download\":{\"done\":%u,\"cancelled\":%u,\"failed\":%u,\"imports_started\":%u,\"file_exists\":%d,\"file_bytes\":%lld,\"part_exists\":0,",
     opds_downloads_done,opds_downloads_cancelled,opds_downloads_failed,opds_imports_started,exists,(long long)bytes.QuadPart);
   annot_json_string(&j,"path",path);free(path);
-  wchar_t part[HOST_PATH+8];swprintf(part,HOST_PATH+8,L"%ls.part",opds_download_path);
   cv_text_format(&j,",\"part_file_present\":%d},\"cache\":{\"hits\":%u,\"misses\":%u,\"ttl_ms\":%llu},\"feeds_loaded\":%u,\"shelf_books\":%zu,\"entries_list\":[",
-    GetFileAttributesW(part)!=INVALID_FILE_ATTRIBUTES,onet_cache_hits,onet_cache_misses,(unsigned long long)onet_cache_ttl_ms,opds_feeds_loaded,g.shelf_count);
+    GetFileAttributesW(opds_part_path)!=INVALID_FILE_ATTRIBUTES,onet_cache_hits,onet_cache_misses,(unsigned long long)onet_cache_ttl_ms,opds_feeds_loaded,g.shelf_count);
   for(size_t i=0;i<opds_feed.entry_count && i<60;i++) {
     const exr_opds_entry *e=&opds_feed.entries[i];
     if(i)cv_text_string(&j,",");

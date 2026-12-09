@@ -33,7 +33,8 @@ def macros(manifest):
 
 def validate(manifests, symbols, smoke, public, android_runtime=None):
     require(set(manifests) == PLATFORMS, "require all five platform manifests")
-    require(len(public) == 427, "S5 full SDK public header contract must contain 427 exports")
+    frozen = json.loads((ROOT / "tools/abi/contract.json").read_text(encoding="utf-8"))["symbols"]
+    require(frozen and set(frozen) <= public, "public headers are missing frozen ABI exports")
     reference = manifests["windows"]
     commit = reference["source"]["commit"]
     require(isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit), "missing actual source commit")
@@ -72,7 +73,7 @@ def validate(manifests, symbols, smoke, public, android_runtime=None):
         artifact = manifests[name]["artifact"]
         require(row["sha256"] == artifact["sha256"] and row["size_bytes"] == artifact["size_bytes"], f"{name}: symbols inspected a different binary")
         require(row["source_commit"] == commit and set(row["symbols"]) == public, f"{name}: binary symbols/source differ")
-    require(symbols["common_count"] == 427 and symbols["differences"] == [] and
+    require(symbols["common_count"] == len(public) and symbols["differences"] == [] and
             symbols["desktop_sets_equal"] and symbols["all_sets_equal"], "inconsistent symbol aggregate")
     rows = smoke["platforms"]
     require(set(rows) == {"windows", "linux", "android"}, "incomplete runtime platform set")

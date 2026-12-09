@@ -24,6 +24,12 @@ static const char acquisition[] = FEED_HEAD
   "<link rel=\"related\" type=\"application/atom+xml\" href=\"author.opds\"/>"
   "<content type=\"xhtml\"><div xmlns=\"http://www.w3.org/1999/xhtml\"><p>One</p><p>Two</p></div></content></entry>"
   "</feed>";
+static const char xml_base[] = "<feed xmlns=\"http://www.w3.org/2005/Atom\" xml:base=\"/files/\">"
+  "<entry xml:base=\"editions/\"><title>One</title>"
+  "<link rel=\"http://opds-spec.org/acquisition\" href=\"one.epub\" xml:base=\"epub/\"/>"
+  "<link rel=\"http://opds-spec.org/image\" href=\"cover.jpg\"/></entry>"
+  "<entry><title>Two</title><link rel=\"http://opds-spec.org/acquisition\" href=\"two.epub\"/></entry>"
+  "<link rel=\"next\" href=\"next.xml\"/></feed>";
 static const char search[] = "<?xml version=\"1.0\"?><OpenSearchDescription xmlns=\"http://a9.com/-/spec/opensearch/1.1/\">"
   "<Url type=\"text/html\" template=\"http://h/html?q={searchTerms}\"/>"
   "<Url type=\"application/atom+xml\" template=\"/plain?q={searchTerms}\"/>"
@@ -34,7 +40,7 @@ int main(void) {
   exr_error e = {0};
   char *url = NULL;
   const char *base = "https://example.org/cat/root/feed.xml";
-  const char broken[] = FEED_HEAD "<entry><title>x</feed>";
+  const char broken[] = FEED_HEAD "<entry xml:base=\"files/\"><title>x</feed>";
   CHECK(exr_opds_parse(acquisition, sizeof(acquisition) - 1, base, &f, &e) == EXR_OK);
   STR(f.title, "Fiction");
   STR(f.next_url, "https://example.org/cat/root/page2.xml?x=1&y=2");
@@ -55,6 +61,23 @@ int main(void) {
   STR(f.entries[2].summary, "One\nTwo");
   exr_opds_feed_free(&f);
   CHECK(!f.entries && !f.title);
+  CHECK(exr_opds_parse(xml_base, sizeof(xml_base) - 1, base, &f, &e) == EXR_OK);
+  CHECK(f.entry_count == 2);
+  STR(f.entries[0].download_url, "https://example.org/files/editions/epub/one.epub");
+  STR(f.entries[0].cover_url, "https://example.org/files/editions/cover.jpg");
+  STR(f.entries[1].download_url, "https://example.org/files/two.epub");
+  STR(f.next_url, "https://example.org/files/next.xml");
+  exr_opds_feed_free(&f);
+  {
+    char deep[2048] = FEED_HEAD;
+    static const char child[] = "<x xml:base=\"x/\">";
+    size_t size = strlen(deep);
+    for (int i = 0; i < 64; i++) {
+      memcpy(deep + size, child, sizeof(child) - 1);
+      size += sizeof(child) - 1;
+    }
+    CHECK(exr_opds_parse(deep, size, base, &f, &e) == EXR_LIMIT && !f.entries);
+  }
   /* malformed, wrong root, empty and missing inputs fail and leave nothing behind */
   CHECK(exr_opds_parse(broken, sizeof(broken) - 1, base, &f, &e) == EXR_FORMAT);
   CHECK(!f.entries && !f.title && strstr(e.message, "Malformed"));

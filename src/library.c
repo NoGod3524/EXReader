@@ -784,6 +784,23 @@ finish:
   sqlite3_mutex_leave(mutex);
   return result;
 }
+exr_status exr_library_fixed_progress(exr_library *l,int64_t book_id,size_t page,exr_error *e) {
+  sqlite3_stmt *s=NULL;sqlite3_mutex *mutex;exr_status status;
+  if(!l || book_id<=0 || page>INT64_MAX) return exr_fail(e,EXR_ARGUMENT,"Invalid fixed page progress");
+  mutex=sqlite3_db_mutex(l->db);sqlite3_mutex_enter(mutex);
+  if(!prepare(l,"UPDATE books SET position=?2 WHERE id=?1 AND format IN (?3,?4,?5,?6) "
+                "AND (?2<text_size OR (?2=0 AND text_size=0))",&s) ||
+     sqlite3_bind_int64(s,1,book_id)!=SQLITE_OK || sqlite3_bind_int64(s,2,(sqlite3_int64)page)!=SQLITE_OK ||
+     sqlite3_bind_int(s,3,EXR_PDF)!=SQLITE_OK || sqlite3_bind_int(s,4,EXR_CBZ)!=SQLITE_OK ||
+     sqlite3_bind_int(s,5,EXR_PPT)!=SQLITE_OK || sqlite3_bind_int(s,6,EXR_PPTX)!=SQLITE_OK) {
+    status=database_error(l,e);sqlite3_finalize(s);
+  } else {
+    status=done(l,s,e);
+    if(status==EXR_OK && !sqlite3_changes(l->db))
+      status=exr_fail(e,EXR_ARGUMENT,"Fixed book missing or page outside its extent");
+  }
+  sqlite3_mutex_leave(mutex);return status;
+}
 exr_status exr_library_blob(exr_library *l, int64_t id, int cover, void **data, size_t *n,
                             exr_error *e) {
   sqlite3_stmt *s = NULL;
@@ -1496,7 +1513,8 @@ exr_status exr_library_backup(exr_library *l, const char *path, exr_error *e) {
 
 exr_status exr_library_fixed_note(exr_library *l,const exr_fixed_note *input,const exr_control *control,int64_t *id,exr_error *e) {
   exr_fixed_note note; exr_fixed_document *doc=NULL; exr_fixed_text *text=NULL; exr_fixed_anchor anchor={0};
-  exr_fixed_open_options options={0}; sqlite3_stmt *s=NULL; sqlite3_mutex *mutex=NULL; int locked=0;
+  exr_fixed_open_options options={0}; exr_source original={0}; sqlite3_stmt *s=NULL; sqlite3_mutex *mutex=NULL;
+  int transaction=0;
   exr_status status; size_t count,n=0,at=0; uint32_t cp; const exr_fixed_page *pages;
   if(input) note=*input; else memset(&note,0,sizeof(note)); /* Output ID may alias input.id. */
   if(id) *id=0;
@@ -1507,6 +1525,8 @@ exr_status exr_library_fixed_note(exr_library *l,const exr_fixed_note *input,con
   while(at<n) if(!exr_next(note.text,n,&at,&cp)) return exr_fail(e,EXR_ENCODING,"Fixed note is not UTF-8");
   options.struct_size=sizeof(options); if(control) options.control=*control;
   int format,bounded;
+  status=exr_library_source(l,note.book_id,&original,e);
+  if(status!=EXR_OK) return status;
   status=book_storage(l,note.book_id,&format,&bounded,0,e);
   if(status!=EXR_OK) goto finish;
   if(format==EXR_PDF || format==EXR_CBZ) status=exr_library_fixed_source(l,note.book_id,&options,&doc,e);
@@ -1517,7 +1537,16 @@ exr_status exr_library_fixed_note(exr_library *l,const exr_fixed_note *input,con
   status=exr_fixed_load_text(doc,note.page,control,&text,e);
   if(status==EXR_OK) status=exr_fixed_anchor_create(pages[note.page].id,text,note.start,note.end,&anchor,e);
   if(status!=EXR_OK) goto finish;
-  mutex=sqlite3_db_mutex(l->db); sqlite3_mutex_enter(mutex); locked=1;
+  status=exr_control_cancel(control,e); if(status!=EXR_OK) goto finish;
+  mutex=sqlite3_db_mutex(l->db); sqlite3_mutex_enter(mutex);
+  if(sqlite3_exec(l->db,"BEGIN IMMEDIATE",NULL,NULL,NULL)!=SQLITE_OK) { status=database_error(l,e); goto finish; }
+  transaction=1;
+  /* The retained source tracks local deletion and commits by other connections.
+     Check it under the write reservation so a reused rowid cannot receive this anchor. */
+  library_source *stored=original.context;
+  if(!stored->valid || scalar(l->db,"PRAGMA data_version")!=stored->version) {
+    status=exr_fail(e,EXR_DATABASE,"Library changed while saving fixed note"); goto finish;
+  }
   if(!prepare(l,note.id ?
       "UPDATE fixed_notes SET page=?2,start=?3,end=?4,text=?5,page_id=?6,exact=?7,prefix=?8,suffix=?9 WHERE book_id=?1 AND id=?10" :
       "INSERT INTO fixed_notes(book_id,page,start,end,text,page_id,exact,prefix,suffix) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",&s)) { status=database_error(l,e); goto finish; }
@@ -1528,15 +1557,19 @@ exr_status exr_library_fixed_note(exr_library *l,const exr_fixed_note *input,con
      sqlite3_bind_blob(s,8,anchor.prefix,(int)anchor.prefix_size,SQLITE_TRANSIENT)!=SQLITE_OK ||
      sqlite3_bind_blob(s,9,anchor.suffix,(int)anchor.suffix_size,SQLITE_TRANSIENT)!=SQLITE_OK ||
      (note.id && sqlite3_bind_int64(s,10,note.id)!=SQLITE_OK)) { status=database_error(l,e); goto finish; }
-  status=exr_control_cancel(control,e); if(status!=EXR_OK) goto finish;
   status=done(l,s,e); s=NULL;
-  if(status==EXR_OK) {
-    if(note.id && !sqlite3_changes(l->db)) status=exr_fail(e,EXR_ARGUMENT,"Fixed note missing or belongs to another book");
-    else *id=note.id ? note.id : sqlite3_last_insert_rowid(l->db);
+  if(status!=EXR_OK) goto finish;
+  if(note.id && !sqlite3_changes(l->db)) {
+    status=exr_fail(e,EXR_ARGUMENT,"Fixed note missing or belongs to another book"); goto finish;
   }
+  int64_t saved=note.id ? note.id : sqlite3_last_insert_rowid(l->db);
+  if(sqlite3_exec(l->db,"COMMIT",NULL,NULL,NULL)!=SQLITE_OK) { status=database_error(l,e); goto finish; }
+  transaction=0; *id=saved;
 finish:
   sqlite3_finalize(s);
-  if(locked) sqlite3_mutex_leave(mutex);
+  if(transaction) sqlite3_exec(l->db,"ROLLBACK",NULL,NULL,NULL);
+  if(mutex) sqlite3_mutex_leave(mutex);
+  original.release(original.context);
   exr_fixed_anchor_free(&anchor); exr_fixed_text_free(text); exr_fixed_free(doc); return status;
 }
 void exr_fixed_notes_free(exr_fixed_note *notes,size_t count) {

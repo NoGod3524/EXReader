@@ -185,16 +185,22 @@ int main(int argc, char **argv) {
         FILE *f;
         char head[4] = {0};
         char target[600];
-        onet_result d;
+        wchar_t part[608];
+        long bytes = -1;
+        onet_result d = {0};
         snprintf(target, sizeof(target), "%s/downloaded.epub", argv[2]);
-        MultiByteToWideChar(CP_UTF8, 0, target, -1, wpath, 600);
-        ok = onet_download(e->download_url, wpath, &o, &d);
-        f = ok ? fopen(target, "rb") : NULL;
-        if (f) { fread(head, 1, 2, f); fseek(f, 0, SEEK_END); }
-        snprintf(detail_text, sizeof(detail_text), "bytes=%ld content_type=%s final=%s magic=%s", f ? ftell(f) : -1L, d.content_type, d.final_url, f && head[0] == 'P' && head[1] == 'K' ? "PK" : "bad");
+        ok = MultiByteToWideChar(CP_UTF8, 0, target, -1, wpath, 600) &&
+             swprintf(part, 608, L"%ls.part", wpath) > 0 &&
+             onet_download(e->download_url, part, &o, &d);
+        if (ok) {
+          f = _wfopen(part, L"rb");
+          if (f) { fread(head, 1, 2, f); fseek(f, 0, SEEK_END); bytes = ftell(f); fclose(f); }
+          ok = bytes >= 4 && head[0] == 'P' && head[1] == 'K' && MoveFileExW(part, wpath, 0);
+          if (!ok) DeleteFileW(part);
+        }
+        snprintf(detail_text, sizeof(detail_text), "bytes=%ld content_type=%s final=%s magic=%s", bytes, d.content_type, d.final_url, head[0] == 'P' && head[1] == 'K' ? "PK" : "bad");
         json_escape(detail_text, safe, sizeof(safe));
-        check("download_epub", ok && f && head[0] == 'P' && head[1] == 'K', safe);
-        if (f) fclose(f);
+        check("download_epub", ok, safe);
       }
     }
   } else check("book_detail_has_download", 0, "no detail link");

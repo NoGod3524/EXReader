@@ -355,6 +355,34 @@ void test_missing() {
     Thumb viaEncoded;
     cover(c, mk_book((int)EXR_EPUB, std::string(64, 'c')), library_blob(lib, id, 1), 4, 4, viaEncoded);
     check("library cover: host-supplied encoded cover gives the same pixels as the library path", viaEncoded.px() == x.px());
+
+    const Bytes& replacement = fx["grad16x8.png"];
+    exr_error se;
+    if (exr_library_cover(lib, id, replacement.data(), replacement.size(), &se) != EXR_OK)
+      fatal(std::string("replace cover: ") + se.message);
+    Thumb updated;
+    st = rth_cover_from_library(c, lib, id, &b, &r, nullptr, &updated.t, &err);
+    const Bytes& expected = expect_of("grad16x8", 4, 4).px;
+    check("library cover: replacement renders the new pixels under the same book identity",
+          st == RTH_OK && updated.t.stored && !updated.t.from_cache && updated.px() == expected && updated.px() != x.px());
+    Thumb updated_hit;
+    st = rth_cover_from_library(c, lib, id, &b, &r, nullptr, &updated_hit.t, &err);
+    check("library cover: the replacement has its own cache hit",
+          st == RTH_OK && updated_hit.t.from_cache && updated_hit.px() == expected);
+
+    exr_library* other = open_library(dir / "other-library.db");
+    const int64_t other_id = import_memory(other, EXR_EPUB, epub, "same original");
+    Thumb original_hit;
+    st = rth_cover_from_library(c, other, other_id, &b, &r, nullptr, &original_hit.t, &err);
+    check("library cover: identical originals with different stored covers get their own pixels",
+          st == RTH_OK && original_hit.t.from_cache && original_hit.px() == x.px());
+    exr_library_close(other);
+
+    if (exr_library_cover(lib, id, nullptr, 0, &se) != EXR_OK) fatal(std::string("clear cover: ") + se.message);
+    Thumb cleared;
+    st = rth_cover_from_library(c, lib, id, &b, &r, nullptr, &cleared.t, &err);
+    check("library cover: clearing a cached cover returns a placeholder",
+          st == RTH_OK && cleared.t.origin == RTH_ORIGIN_NONE && !cleared.t.pixels && !cleared.t.from_cache);
   }
   exr_library_close(lib);
   rth_cache_close(c);
@@ -395,7 +423,10 @@ void test_previews() {
     cover(c, pb, png, 100, 100, cv);
     int found_prev = 0;
     Thumb b;
+    const fs::path index = dir / "rth-index.txt";
+    const Bytes before_find = read_file(index);
     rth_cache_find(c, &pb, RTH_ORIGIN_FIRST_PAGE_PREVIEW, &r0, &b.t, &found_prev, &err);
+    check("preview: a cache-only hit leaves the on-disk index unchanged", found_prev == 1 && read_file(index) == before_find);
     Thumb again;
     cover(c, pb, png, 100, 100, again);
     check("origins: an author cover and a first-page preview of the same book are separate entries with separate labels",
@@ -853,8 +884,25 @@ void test_reopen() {
   c = open_cache(d2, &lim);
   uint32_t sizes[3] = {8, 6, 4};
   for (uint32_t s : sizes) { Thumb t; cover(c, b, png, s, s, t); }
-  { Thumb t; cover(c, b, png, 8, 8, t); }  // touch the oldest
+  const fs::path index = d2 / "rth-index.txt";
+  const Bytes before_hits = read_file(index);
+  bool deferred_hits = true;
+  for (unsigned i = 0; i < 31; ++i) {
+    Thumb t;
+    const rth_status st = cover(c, b, png, 4, 4, t);
+    deferred_hits = deferred_hits && st == RTH_OK && t.t.from_cache && read_file(index) == before_hits;
+  }
+  check("reopen: the first 31 cache hits keep the on-disk index unchanged", deferred_hits);
+  Thumb batch_hit;
+  const rth_status batch_status = cover(c, b, png, 4, 4, batch_hit);
+  const Bytes after_batch = read_file(index);
+  check("reopen: the 32nd cache hit publishes the batch of LRU updates",
+        batch_status == RTH_OK && batch_hit.t.from_cache && after_batch != before_hits);
+  Thumb pending_hit;  // touch the oldest so reopening can prove its recency was saved
+  const rth_status pending_status = cover(c, b, png, 8, 8, pending_hit);
+  const bool pending = pending_status == RTH_OK && pending_hit.t.from_cache && read_file(index) == after_batch;
   rth_cache_close(c);
+  check("reopen: closing the cache publishes pending LRU updates", pending && read_file(index) != after_batch);
   c = open_cache(d2, &lim);
   { Thumb t; cover(c, b, png, 3, 3, t); }
   bool keep8 = false, miss6 = false;
@@ -877,13 +925,17 @@ void test_reopen() {
   rth_request r4 = req(4, 4);
   Thumb x;
   rth_cover_from_library(c, lib, id, &eb, &r4, nullptr, &x.t, &err);
-  exr_library_close(lib);
   rth_cache_close(c);
   c = open_cache(d3);
   Thumb y;
-  int fy = 0;
-  rth_cache_find(c, &eb, RTH_ORIGIN_AUTHOR_COVER, &r4, &y.t, &fy, &err);
-  check("reopen: a library cover is found again after reopen without the library or the book", fy == 1 && y.px() == x.px() && y.t.origin == RTH_ORIGIN_AUTHOR_COVER);
+  int fy = 1;
+  const rth_status find_status = rth_cache_find(c, &eb, RTH_ORIGIN_AUTHOR_COVER, &r4, &y.t, &fy, &err);
+  check("reopen: a book-only lookup returns a miss for a cached author cover",
+        find_status == RTH_OK && fy == 0 && !y.t.pixels);
+  const rth_status library_status = rth_cover_from_library(c, lib, id, &eb, &r4, nullptr, &y.t, &err);
+  check("reopen: the current library cover is found again after reopening the cache",
+        library_status == RTH_OK && y.t.from_cache && y.px() == x.px() && y.t.origin == RTH_ORIGIN_AUTHOR_COVER);
+  exr_library_close(lib);
   check("reopen: clear removes only cache entries", [&] {
     write_file(d3 / "keep.txt", Bytes{'k'});
     bool ok = rth_cache_clear(c, &err) == RTH_OK && stats_of(c).entries == 0 && files_with(d3, "rth-", ".rth").empty();

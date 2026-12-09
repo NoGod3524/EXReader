@@ -56,6 +56,51 @@ static void out(bytes_out *b,const void *d,size_t n) {
 static void out16(bytes_out *b,unsigned v) { unsigned char c[2]={(unsigned char)v,(unsigned char)(v>>8)};out(b,c,2); }
 static void out32(bytes_out *b,uint32_t v) { out16(b,v&65535);out16(b,v>>16); }
 static void out32be(bytes_out *b,uint32_t v) { unsigned char c[4]={(unsigned char)(v>>24),(unsigned char)(v>>16),(unsigned char)(v>>8),(unsigned char)v};out(b,c,4); }
+/* Keep the original frame data and move the frame directory past 1 MiB. */
+static void late_frames(const char *fixtures,const char *ext) {
+  enum { pad=1024*1024 };
+  char path[4096],name[32];size_t size,count,n,at;
+  unsigned char *src,*page;void *archive;exr_fixed_document *doc=NULL;exr_bitmap bitmap={0};
+  mz_zip_archive zip={0};exr_status status;
+  snprintf(path,sizeof(path),"%s/images/%s/animation.%s",fixtures,ext,ext);
+  src=read_file(path,&size);page=calloc(1,size+pad+size+8);CHECK(page);
+  if(!strcmp(ext,"gif")) {
+    /* Comment subblocks before the first frame. */
+    at=13+3u*(2u<<(src[10]&7));CHECK(at<size);
+    memcpy(page,src,at);page[at]=0x21;page[at+1]=0xfe;
+    for(size_t i=0;i<pad;i+=256) page[at+2+i]=255;
+    memcpy(page+at+3+pad,src+at,size-at);n=size+3+pad;
+  } else if(!strcmp(ext,"webp")) {
+    /* An unknown RIFF chunk between VP8X and ANIM. */
+    at=30;CHECK(size>at && !memcmp(src+at,"ANIM",4));
+    memcpy(page,src,at);memcpy(page+at,"JUNK",4);page[at+6]=0x10;
+    memcpy(page+at+8+pad,src+at,size-at);n=size+8+pad;
+    for(unsigned i=0;i<4;i++) page[4+i]=(unsigned char)((n-8)>>(8*i));
+  } else {
+    /* Replace moov with an equal-sized free box, preserving sample offsets,
+       then append the original movie directory after a second free box. */
+    for(at=0;at+8<=size && memcmp(src+at+4,"moov",4);) {
+      size_t box=((size_t)src[at+2]<<8)+src[at+3];
+      CHECK(!src[at] && !src[at+1] && box>=8 && box<=size-at);at+=box;
+    }
+    CHECK(at+8<=size);
+    size_t movie=((size_t)src[at+2]<<8)+src[at+3];CHECK(movie>=8 && movie<=size-at);
+    memcpy(page,src,size);memcpy(page+at+4,"free",4);
+    memcpy(page+size,"\0\x10\0\0free",8);
+    memcpy(page+size+pad,src+at,movie);n=size+pad+movie;
+  }
+  snprintf(name,sizeof(name),"page.%s",ext);
+  CHECK(mz_zip_writer_init_heap(&zip,0,0));
+  CHECK(mz_zip_writer_add_mem(&zip,name,page,n,MZ_BEST_SPEED));
+  CHECK(mz_zip_writer_finalize_heap_archive(&zip,&archive,&n));CHECK(mz_zip_writer_end(&zip));
+  status=exr_fixed_open_memory(EXR_CBZ,archive,n,NULL,&doc,&error);
+  if(status!=EXR_UNSUPPORTED) {
+    CHECK(status==EXR_OK);exr_fixed_pages(doc,&count);CHECK(count==4);
+    OK(exr_fixed_render(doc,3,1,NULL,&bitmap,&error));CHECK(bitmap.width==8 && bitmap.height==8);
+    exr_bitmap_free(&bitmap);exr_fixed_free(doc);
+  }
+  mz_free(archive);free(page);free(src);
+}
 /* One stored member listed by several central-directory entries: every alias
    would re-read the same bytes while the page list is built. */
 static void aliased_members(const char *fixtures) {
@@ -88,6 +133,10 @@ static void tiff_directories(void) {
   bytes_out t={0};mz_zip_archive zip;void *data=NULL;size_t size=0,count,i,link;exr_fixed_document *doc=NULL;const exr_fixed_page *pages;exr_status status;
   out(&t,"II*\0",4);link=t.n;out32(&t,0);
   for(i=0;i<4096;i++) {
+    if(i==4095) {
+      static const unsigned char padding[4096]={0};
+      for(unsigned j=0;j<256;j++) out(&t,padding,sizeof(padding));
+    }
     unsigned width=1+(unsigned)(i%5),k;size_t pixels=t.n;
     for(k=0;k<width;k++) { unsigned char gray=128;out(&t,&gray,1); }
     if(t.n&1) out(&t,"",1);
@@ -139,7 +188,7 @@ static void stb_budget(void) {
   free(raw);free(packed);free(png.p);
 }
 int main(int argc,char **argv) {
-  mz_zip_archive zip;void *archive=NULL;size_t size=0,count,i;exr_fixed_document *d=NULL;const exr_fixed_page *pages;
+  mz_zip_archive zip;void *archive=NULL;size_t size=0,count;exr_fixed_document *d=NULL;const exr_fixed_page *pages;
   const char *info="<ComicInfo><Title>Formats</Title><Writer>WP12a</Writer></ComicInfo>";
   CHECK(argc==2 || argc==3);
   if(argc==3 && !strcmp(argv[2],"order")) {
@@ -149,6 +198,9 @@ int main(int argc,char **argv) {
   natural_frame_order(argv[1]);
   aliased_members(argv[1]);
   stored_pages(argv[1]);
+  late_frames(argv[1],"gif");
+  late_frames(argv[1],"webp");
+  late_frames(argv[1],"avif");
   tiff_directories();
   stb_budget();
   memset(&zip,0,sizeof(zip));CHECK(mz_zip_writer_init_heap(&zip,0,0));

@@ -6,11 +6,12 @@ import ctypes as C
 from io import BytesIO
 import sys
 from pathlib import Path
+import re
 import runpy
 from zipfile import ZipFile
 
-from test_pptx_skeleton import Engine, Error
-from test_pptx_shapes import Raster
+from test_pptx_skeleton import Engine, Error, mutate
+from test_pptx_shapes import Raster, opened
 
 HERE = Path(__file__).resolve().parent / 'fixtures/pptx-text'
 GEN = runpy.run_path(str(HERE / 'generate.py'))
@@ -115,6 +116,63 @@ def text_data(text='Hello', attributes='sz="2400"', properties='', p_attributes=
     return package(shape(paragraph(run_text(text, attributes, properties), p_attributes, p_properties), **kwargs))
 
 
+def check_placeholder_boxes(engine):
+    title = shape(paragraph(run_text('Title')), box=(80, 40, 350, 80), placeholder='ctrTitle')
+    title = title.replace('<a:xfrm>', '<a:xfrm flipH="1">')
+    body = shape(paragraph(run_text('Body')), box=(60, 210, 420, 180), placeholder='obj', number=2)
+    body = body.replace('type="obj"', 'idx="7"')
+    reference, _ = render(engine, package(title + body))
+    assert mask(reference, (80, 40, 430, 120)) and mask(reference, (60, 210, 480, 390))
+
+    # The layout supplies the title box. Its idx=7 slot inherits from the master
+    # body, whose idx differs. An earlier object slot must not capture the body.
+    partial = '<a:xfrm><a:off x="0" y="0"/></a:xfrm>'
+    xfrm = re.compile(r'<a:xfrm\b.*?</a:xfrm>')
+    inherited = xfrm.sub('', title) + xfrm.sub(partial, body)
+    data = package(inherited, master='<p:bodyStyle/>')
+    layout = (shape(placeholder='obj', number=3).replace('type="obj"', 'idx="2"') +
+              title.replace('type="ctrTitle"', 'type="title"') +
+              xfrm.sub('', body).replace('idx="7"', 'type="subTitle" idx="7"'))
+    data = replace(data, b'<p:spTree/>', f'<p:spTree xmlns:a="{GEN["A"]}">{layout}</p:spTree>'.encode(),
+                   'ppt/slideLayouts/slideLayout1.xml')
+    master = body.replace('idx="7"', 'type="body" idx="1"')
+    data = replace(data, b'<p:spTree/>', f'<p:spTree>{master}</p:spTree>'.encode(), 'ppt/slideMasters/slideMaster1.xml')
+    actual, warning = render(engine, data)
+    assert actual.data == reference.data and 'missing off/ext' not in warning, warning
+
+
+def check_shared_master(engine):
+    gen = runpy.run_path(str(HERE.parent / 'pptx-real/generate.py'))
+    deck = gen['presentation'](wide=False)
+    for _ in range(65):
+        gen['slide'](deck)
+    data = gen['package'](deck)
+    master = 'ppt/slideMasters/slideMaster1.xml'
+    with ZipFile(BytesIO(data)) as source:
+        template = source.read(master)
+        slide = source.read(GEN['SLIDE'])
+        slide_rels = source.read('ppt/slides/_rels/slide1.xml.rels')
+    comment = b'<!--' + b'x' * (2 * 1024 * 1024) + b'-->'
+    with opened(engine, mutate(data, {master: template + comment})) as document:
+        count = C.c_size_t()
+        engine.lib.exr_fixed_pages(document, C.byref(count))
+        assert count.value == 65
+
+    # The recovery counter exposes how many times a shared XML part was parsed.
+    bad_run = shape(paragraph(run_text('marker')), number=2).encode().replace(b'>marker<', b'>\xff<')
+    # Reading each slide's 1 MiB relationship table twice would exceed the budget.
+    rels = slide_rels + b'<!--' + b'x' * (1024 * 1024) + b'-->'
+    marked = {f'ppt/slides/_rels/slide{i}.xml.rels': rels for i in range(1, 66)}
+    marked[master] = template.replace(b'</p:spTree>', bad_run + b'</p:spTree>')
+    with opened(engine, mutate(data, marked), warning='invalid UTF-8 skipped run(s)=1;'):
+        pass
+    # Identical bytes in distinct slide parts still consume the expansion budget.
+    padded = slide + comment
+    with opened(engine, mutate(data, {f'ppt/slides/slide{i}.xml': padded for i in range(1, 66)}),
+                code=6, warning='PPTX metadata exceeds 128 MiB'):
+        pass
+
+
 def run(engine, group):
     if group == 'hello':
         image, _ = render(engine, fixture('hello'))
@@ -130,6 +188,7 @@ def run(engine, group):
         assert all(abs(actual / expected - 1) <= .10 for actual, expected in zip(ratios, (1, 2, 4))), ratios
         print(f'12/24/48pt at 4px/pt: heights={heights}px, normalized={ratios}, stats={values}')
     elif group == 'master':
+        check_shared_master(engine)
         inherited, _ = render(engine, fixture('master28'), 4)
         explicit, _ = render(engine, text_data(attributes='sz="2800"'), 4)
         assert inherited.data == explicit.data
@@ -160,6 +219,7 @@ def run(engine, group):
             assert actual.data == reference.data, source
             print(f'{source}: resolved {size}pt, height={stats(actual)["height"]}px (2px/pt), exact reference match')
     elif group == 'master-types':
+        check_placeholder_boxes(engine)
         styles = ''.join(f'<p:{tag}><a:lvl1pPr><a:defRPr sz="{size * 100}"/></a:lvl1pPr></p:{tag}>'
                          for tag, size in (('titleStyle', 36), ('bodyStyle', 28), ('otherStyle', 20)))
         for placeholder, size in (('title', 36), ('ctrTitle', 36), ('body', 28), ('', 20)):

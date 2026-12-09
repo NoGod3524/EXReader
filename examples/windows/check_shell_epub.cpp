@@ -3,7 +3,8 @@
 #include "shell_epub.cpp"
 #include <cstdio>
 int main(int argc,char **argv) {
-  if(argc!=4) return 2;
+  const bool unchanged=argc==3 && !std::strcmp(argv[1],"--unchanged");
+  if(!unchanged && argc!=4) return 2;
   FILE *f=std::fopen(argv[2],"rb");if(!f) return 2;
   std::fseek(f,0,SEEK_END);long n=std::ftell(f);std::rewind(f);
   auto *b=new std::vector<unsigned char>((size_t)n);
@@ -11,13 +12,21 @@ int main(int argc,char **argv) {
   std::fclose(f);
   exr_source source={b->size(),read_memory,release_memory,b,{}};
   if(!shell_epub_source(&source)) return 3;
-  f=std::fopen(argv[3],"wb");if(!f) return 2;
-  auto &bytes=*(std::vector<unsigned char> *)source.context;
-  std::fwrite(bytes.data(),1,bytes.size(),f);std::fclose(f);
+  if(unchanged) {
+    if(source.size!=(size_t)n || source.read_at!=read_memory ||
+       source.release!=release_memory || source.context!=b) {
+      source.release(source.context);return 12;
+    }
+  } else {
+    f=std::fopen(argv[3],"wb");if(!f) return 2;
+    auto &bytes=*(std::vector<unsigned char> *)source.context;
+    std::fwrite(bytes.data(),1,bytes.size(),f);std::fclose(f);
+  }
   exr_error e={};exr_publication *p=nullptr;
   exr_status s=exr_publication_open_source(&source,&p,&e);
   std::printf("open=%d %s\n",s,e.message);
   if(s!=EXR_OK) {source.release(source.context);return 4;}
+  if(unchanged) {exr_publication_free(p);return 0;}
   exr_font *font=nullptr;s=exr_font_open(argv[1],&font,&e);
   if(s!=EXR_OK) return 5;
   const exr_node_input nodes[]={

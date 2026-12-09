@@ -157,75 +157,102 @@ static exr_status member_layout_of(comic *d,const mz_zip_archive_file_stat *st,m
     return exr_fail(e,EXR_FORMAT,"CBZ member data exceeds archive bounds");
   return EXR_OK;
 }
-static exr_status member_bytes(comic *d,const mz_zip_archive_file_stat *st,size_t cap,int complete,
-                               unsigned char **out,size_t *size,size_t *work,exr_error *e) {
-  member_layout m;unsigned char *src=NULL,*dst=NULL;size_t limit,produced=0;exr_status status;
-  *out=NULL;*size=0;
-  status=member_layout_of(d,st,&m,e);if(status!=EXR_OK) return status;
-  if(!m.usize) return exr_fail(e,EXR_FORMAT,"Empty CBZ member");
-  limit=m.usize<cap?m.usize:cap;
-  if(!limit) return exr_fail(e,EXR_FORMAT,"Empty CBZ member");
-  if(!complete) {
-    /* Members of a valid ZIP never share data, so listing pages reads at most
-       the archive once. Directory entries aliasing one member exceed that. */
-    uint64_t read=m.method==0 ? limit : m.csize;
-    if(read>d->source.size-d->probed) return exr_fail(e,EXR_LIMIT,"CBZ members overlap: page headers exceed the archive size");
-    d->probed+=read;
-  }
-  dst=malloc(limit);if(!dst) return exr_fail(e,EXR_MEMORY,"CBZ member allocation failed");
-  if(m.method==0) {
-    if(m.csize<m.usize) { free(dst);return exr_fail(e,EXR_FORMAT,"Truncated CBZ stored member"); }
-    if(!read_at(d,m.data_ofs,dst,limit)) { free(dst);return archive_error(d,e,"Cannot read CBZ member data"); }
-    produced=limit;if(work) *work+=limit;
-  } else if(m.method==8) {
-    tinfl_decompressor dec;size_t in_pos=0;
-    if(m.csize>(uint32_t)64*1024*1024) { free(dst);return exr_fail(e,EXR_LIMIT,"CBZ compressed member exceeds 64 MiB"); }
-    src=malloc(m.csize?m.csize:1);if(!src) { free(dst);return exr_fail(e,EXR_MEMORY,"CBZ member allocation failed"); }
-    if(!read_at(d,m.data_ofs,src,m.csize)) { free(src);free(dst);return archive_error(d,e,"Cannot read CBZ member data"); }
-    tinfl_init(&dec);
-    for(;;) {
-      size_t in_avail=(size_t)m.csize-in_pos,out_avail=limit-produced;
-      size_t consumed,made;
-      tinfl_status ts=tinfl_decompress(&dec,src+in_pos,&in_avail,dst,dst+produced,&out_avail,
-        TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF|((in_pos<m.csize)?TINFL_FLAG_HAS_MORE_INPUT:0));
-      consumed=in_avail;made=out_avail;
-      in_pos+=consumed;produced+=made;if(work) *work+=made;
-      if(ts==TINFL_STATUS_DONE) break;
-      if(produced==limit) break;
-      if(ts==TINFL_STATUS_FAILED || ts==TINFL_STATUS_FAILED_CANNOT_MAKE_PROGRESS) {
-        status=exr_fail(e,EXR_FORMAT,"Invalid or truncated CBZ image stream");break;
-      }
-      if(!consumed && !made) { status=exr_fail(e,EXR_FORMAT,"Truncated CBZ image stream");break; }
-    }
-    free(src);
-    if(status==EXR_OK && complete && produced!=m.usize) status=exr_fail(e,EXR_FORMAT,"CBZ member size mismatch");
-  } else {
-    free(dst);return exr_fail(e,EXR_FORMAT,"Unsupported CBZ member compression");
-  }
-  if(status==EXR_OK && complete && mz_crc32(0,dst,(size_t)produced)!=(mz_uint32)m.crc) {
-    free(dst);return archive_error(d,e,"Invalid CBZ member CRC");
-  }
-  if(status!=EXR_OK) { free(dst);return status; }
-  *out=dst;*size=produced;return EXR_OK;
+enum { HEADER_WINDOW=4096, HEADER_BUDGET=96*1024*1024 };
+typedef struct {
+  member_layout m;
+  tinfl_decompressor inflater;
+  unsigned char input[HEADER_WINDOW];
+  size_t loaded,next,available,produced;
+} member_reader;
+
+static exr_status start_member(comic *d,const mz_zip_archive_file_stat *st,member_reader *r,exr_error *e) {
+  exr_status status=member_layout_of(d,st,&r->m,e);
+  if(status!=EXR_OK) return status;
+  if(!r->m.usize) return exr_fail(e,EXR_FORMAT,"Empty CBZ member");
+  if(r->m.method==0) {
+    if(r->m.csize<r->m.usize) return exr_fail(e,EXR_FORMAT,"Truncated CBZ stored member");
+  } else if(r->m.method==8) {
+    if(r->m.csize>64*1024*1024) return exr_fail(e,EXR_LIMIT,"CBZ compressed member exceeds 64 MiB");
+    tinfl_init(&r->inflater);
+  } else return exr_fail(e,EXR_FORMAT,"Unsupported CBZ member compression");
+  return EXR_OK;
 }
-static int full_header(const char *name) {
-  const char *ext=strrchr(name,'.'); if(!ext) return 0;
-  return equal(ext,".gif") || equal(ext,".webp") || equal(ext,".tif") || equal(ext,".tiff") || equal(ext,".avif");
+
+static exr_status read_member_data(comic *d,member_reader *r,unsigned char *dst,size_t n,int probing,exr_error *e) {
+  if(probing && n>d->source.size-d->probed)
+    return exr_fail(e,EXR_LIMIT,"CBZ members overlap: page headers exceed the archive size");
+  if(!read_at(d,r->m.data_ofs+r->loaded,dst,n)) return archive_error(d,e,"Cannot read CBZ member data");
+  r->loaded+=n;
+  if(probing) d->probed+=n;
+  return EXR_OK;
+}
+
+/* dst retains the output prefix (and therefore the Deflate history) across windows. */
+static exr_status read_member_to(comic *d,member_reader *r,unsigned char *dst,size_t target,int probing,exr_error *e) {
+  for(;;) {
+    size_t made=target-r->produced,used;
+    exr_status status=exr_control_cancel(d->control,e);
+    tinfl_status ts;
+    if(status!=EXR_OK) return status;
+    if(r->m.method==0) {
+      if(made>65536) made=65536;
+      status=read_member_data(d,r,dst+r->produced,made,probing,e);
+      if(status!=EXR_OK) return status;
+      r->produced+=made;
+      if(r->produced==target) return EXR_OK;
+      continue;
+    }
+    if(!r->available && r->loaded<r->m.csize) {
+      size_t n=r->m.csize-r->loaded;
+      if(n>sizeof(r->input)) n=sizeof(r->input);
+      status=read_member_data(d,r,r->input,n,probing,e);
+      if(status!=EXR_OK) return status;
+      r->next=0;r->available=n;
+    }
+    used=r->available;
+    ts=tinfl_decompress(&r->inflater,r->input+r->next,&used,dst,dst+r->produced,&made,
+      TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF|(r->loaded<r->m.csize ? TINFL_FLAG_HAS_MORE_INPUT : 0));
+    r->next+=used;r->available-=used;r->produced+=made;
+    if(ts==TINFL_STATUS_DONE && r->produced==r->m.usize) return EXR_OK;
+    if(ts<=TINFL_STATUS_DONE || (!used && !made) ||
+       (ts==TINFL_STATUS_HAS_MORE_OUTPUT && r->produced==r->m.usize))
+      return exr_fail(e,EXR_FORMAT,"Invalid or truncated CBZ image stream");
+    if(r->produced==target && target<r->m.usize) return EXR_OK;
+  }
+}
+
+static exr_status member_page_sizes(comic *d,const mz_zip_archive_file_stat *st,size_t *work,
+                                    uint32_t **sizes,size_t *count,exr_error *e) {
+  member_reader r={0};unsigned char *data=NULL;size_t target=HEADER_WINDOW;
+  exr_status status=start_member(d,st,&r,e);
+  if(status!=EXR_OK) return status;
+  if(r.m.usize>32*1024*1024) return exr_fail(e,EXR_LIMIT,"CBZ encoded page exceeds 32 MiB");
+  for(;;) {
+    size_t previous=r.produced,remaining=HEADER_BUDGET-*work;
+    unsigned char *grown;
+    if(!remaining) { status=exr_fail(e,EXR_LIMIT,"CBZ image headers exceed 96 MiB work budget");break; }
+    if(target>r.m.usize) target=r.m.usize;
+    if(target-previous>remaining) target=previous+remaining;
+    grown=realloc(data,target);
+    if(!grown) { status=exr_fail(e,EXR_MEMORY,"CBZ member allocation failed");break; }
+    data=grown;
+    status=read_member_to(d,&r,data,target,1,e);
+    *work+=r.produced-previous;
+    if(status!=EXR_OK) break;
+    status=exr_image_probe(data,target,r.m.usize,sizes,count,e);
+    if(status!=EXR_OK || *count) break;
+    target*=2;
+  }
+  free(data);return status;
 }
 /* Expands one archive member into its source-order pages. A multi-frame GIF,
    animated WebP/AVIF or multi-directory TIFF contributes frame 0..N-1; no
    frame is skipped. Page 0 keeps the member name as its ID. Later frames use
    "<name>#<n>" so existing single-page CBZ IDs remain stable. */
-static exr_status member_pages(comic *d,mz_uint index,const mz_zip_archive_file_stat *st,const char *name,size_t size,size_t *work,comic_page **out,size_t *count,exr_error *e) {
-  unsigned char *data=NULL;uint32_t *sizes=NULL;size_t n=0,limit,page_count=0,i;exr_status status;
+static exr_status member_pages(comic *d,mz_uint index,const mz_zip_archive_file_stat *st,const char *name,size_t *work,comic_page **out,size_t *count,exr_error *e) {
+  uint32_t *sizes=NULL;size_t page_count=0,i;exr_status status;
   *out=NULL;*count=0;
-  limit=full_header(name) ? size : (size<1048576 ? size : 1048576);
-  status=member_bytes(d,st,limit,0,&data,&n,work,e);
-  if(status==EXR_OK && work && *work>(size_t)96*1024*1024) status=exr_fail(e,EXR_LIMIT,"CBZ image headers exceed 96 MiB work budget");
-  if(status==EXR_OK) {
-    status=exr_image_page_sizes(data,n,&sizes,&page_count,e);
-    if(status==EXR_FORMAT && n==limit && limit<size) status=exr_fail(e,EXR_LIMIT,"CBZ image header exceeds 1 MiB");
-  }
+  status=member_page_sizes(d,st,work,&sizes,&page_count,e);
   if(status==EXR_OK && (!page_count || page_count>(size_t)4096)) status=exr_fail(e,EXR_LIMIT,"CBZ image exceeds 4096 frames");
   if(status==EXR_OK) {
     *out=calloc(page_count,sizeof(**out));
@@ -244,22 +271,27 @@ static exr_status member_pages(comic *d,mz_uint index,const mz_zip_archive_file_
     }
     if(status==EXR_OK) status=exr_control_poll(d->control,EXR_STAGE_READ,i,page_count,e);
   }
-  free(data);free(sizes);
+  free(sizes);
   if(status!=EXR_OK) {
     free_pages(*out,page_count); *out=NULL; return status;
   }
   *count=page_count; return EXR_OK;
 }
 static exr_status member(comic *d,mz_uint index,size_t maximum,void **out,size_t *size,exr_error *e) {
-  mz_zip_archive_file_stat st;size_t work=0;exr_status status;unsigned char *data=NULL;size_t n=0;
+  mz_zip_archive_file_stat st;member_reader r={0};exr_status status;unsigned char *data;
   *out=NULL;*size=0;
   if(!mz_zip_reader_file_stat(&d->zip,index,&st) || !mz_zip_reader_is_file_supported(&d->zip,index)) return archive_error(d,e,"Unsupported CBZ member");
   if(!st.m_uncomp_size || st.m_uncomp_size>maximum) return exr_fail(e,EXR_LIMIT,"CBZ member exceeds byte limit");
   if(exr_control_cancel(d->control,e)!=EXR_OK) return EXR_CANCELLED;
-  status=member_bytes(d,&st,(size_t)st.m_uncomp_size,1,&data,&n,&work,e);
-  if(status!=EXR_OK) return status;
-  if(exr_control_cancel(d->control,e)!=EXR_OK) { free(data);return EXR_CANCELLED; }
-  *out=data;*size=n;return EXR_OK;
+  status=start_member(d,&st,&r,e);if(status!=EXR_OK) return status;
+  if(r.m.usize>maximum) return exr_fail(e,EXR_LIMIT,"CBZ member exceeds byte limit");
+  data=malloc(r.m.usize);
+  if(!data) return exr_fail(e,EXR_MEMORY,"CBZ member allocation failed");
+  status=read_member_to(d,&r,data,r.m.usize,0,e);
+  if(status==EXR_OK && mz_crc32(0,data,r.produced)!=r.m.crc) status=archive_error(d,e,"Invalid CBZ member CRC");
+  if(status==EXR_OK) status=exr_control_cancel(d->control,e);
+  if(status!=EXR_OK) { free(data);return status; }
+  *out=data;*size=r.produced;return EXR_OK;
 }
 static exr_status metadata_entry(comic *d,const char *key,const char *value,size_t size,exr_error *e) {
   char *k,*v;exr_metadata_entry *entries;
@@ -354,7 +386,7 @@ static exr_status open_comic(comic *d,const char *title,const exr_fixed_open_opt
     if(!kind) { if(info!=UINT_MAX) { status=exr_fail(e,EXR_FORMAT,"Duplicate ComicInfo.xml");goto done; }info=i;continue; }
     if(!st.m_uncomp_size || st.m_uncomp_size>(size_t)32*1024*1024) { status=exr_fail(e,EXR_LIMIT,"CBZ encoded page exceeds 32 MiB");goto done; }
     { comic_page *expanded=NULL;size_t expanded_count=0;
-      status=member_pages(d,i,&st,member,(size_t)st.m_uncomp_size,&work,&expanded,&expanded_count,e);
+      status=member_pages(d,i,&st,member,&work,&expanded,&expanded_count,e);
       if(status!=EXR_OK) goto done;
       if(d->count>(size_t)10000-expanded_count) { free_pages(expanded,expanded_count);status=exr_fail(e,EXR_LIMIT,"CBZ exceeds 10000 pages after frame expansion");goto done; }
       if(d->count+expanded_count>capacity) {

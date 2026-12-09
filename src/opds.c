@@ -6,6 +6,7 @@
 #include "opds_xml_reader.h"
 #include "opds_url_path.h"
 #define OPDS_ATOM "http://www.w3.org/2005/Atom|"
+#define OPDS_XML_BASE "http://www.w3.org/XML/1998/namespace|base"
 #define OPDS_MAX_INPUT ((size_t)16 * 1024 * 1024)
 #define OPDS_MAX_ENTRIES 4096
 #define OPDS_MAX_DEPTH 64
@@ -138,7 +139,7 @@ typedef struct {
   XML_Parser parser;
   exr_error *error;
   exr_status status;
-  const char *base;
+  struct { const char *effective; char *owned; } bases[OPDS_MAX_DEPTH + 1];
   exr_opds_feed *feed;
   size_t capacity;
   unsigned depth;
@@ -164,7 +165,7 @@ static char *resolved(reader *r, const char *href) {
   char *url = NULL;
   exr_error local = {0};
   if (!href || !*href || starts_ci(href, "data:")) return NULL;
-  if (exr_opds_resolve_url(r->base, href, &url, &local) != EXR_OK) {
+  if (exr_opds_resolve_url(r->bases[r->depth].effective, href, &url, &local) != EXR_OK) {
     if (local.code == EXR_MEMORY) fail(r, EXR_MEMORY, "OPDS URL allocation failed");
     return NULL;
   }
@@ -265,9 +266,19 @@ static void entry_finish(reader *r) {
 }
 static void XMLCALL start(void *context, const char *name, const char **a) {
   reader *r = XML_GetUserData((XML_Parser)context);
+  const char *base;
   r->depth++;
   if (r->status != EXR_OK) return;
   if (r->depth > OPDS_MAX_DEPTH) { fail(r, EXR_LIMIT, "OPDS nesting exceeds 64"); return; }
+  r->bases[r->depth].effective = r->bases[r->depth - 1].effective;
+  base = attr(a, OPDS_XML_BASE);
+  if (base) {
+    char **owned = &r->bases[r->depth].owned;
+    exr_status status = exr_opds_resolve_url(r->bases[r->depth].effective, base, owned, NULL);
+    if (status != EXR_OK) { fail(r, status == EXR_ARGUMENT ? EXR_FORMAT : status, "Invalid OPDS xml:base"); return; }
+    if (strlen(*owned) > OPDS_MAX_URL) { fail(r, EXR_LIMIT, "OPDS xml:base exceeds 8 KiB"); return; }
+    r->bases[r->depth].effective = *owned;
+  }
   if (r->kind != CAP_NONE) {
     if (r->depth > r->cap_depth && r->text.size && r->text.data[r->text.size - 1] != '\n' &&
         !exr_append(&r->text, "\n", 1)) fail(r, EXR_MEMORY, "OPDS text allocation failed");
@@ -332,6 +343,10 @@ static void XMLCALL end(void *context, const char *name) {
       else if (r->depth == 2 && r->in_entry) entry_finish(r);
     }
   }
+  if (r->depth <= OPDS_MAX_DEPTH) {
+    free(r->bases[r->depth].owned);
+    r->bases[r->depth].owned = NULL;
+  }
   r->depth--;
 }
 static void XMLCALL chars(void *context, const char *s, int n) {
@@ -356,7 +371,7 @@ exr_status exr_opds_parse(const void *data, size_t size, const char *base, exr_o
   if (!out || (!data && size)) return exr_fail(error, EXR_ARGUMENT, "Missing OPDS input");
   if (size > OPDS_MAX_INPUT) return exr_fail(error, EXR_LIMIT, "OPDS feed exceeds 16 MiB");
   memset(&r, 0, sizeof(r));
-  r.error = error; r.base = base; r.feed = out;
+  r.error = error; r.bases[0].effective = base; r.feed = out;
   r.parser = opds_xml_begin(&r, start, end, chars, 0);
   if (!r.parser) return exr_fail(error, EXR_MEMORY, "XML parser allocation failed");
   enum XML_Error xml = opds_xml_read(r.parser, data, size);
@@ -367,6 +382,7 @@ exr_status exr_opds_parse(const void *data, size_t size, const char *base, exr_o
     exr_opds_feed_free(out);
   }
   XML_ParserFree(r.parser);
+  for (unsigned i = 1; i <= OPDS_MAX_DEPTH; i++) free(r.bases[i].owned);
   free(r.text.data);
   return r.status;
 }

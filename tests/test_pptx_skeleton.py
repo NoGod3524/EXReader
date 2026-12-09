@@ -98,7 +98,8 @@ class Engine:
                         assert status == 0, (status, error.message)
                         try:
                             assert (bitmap.width, bitmap.height, bitmap.channels) == (*dimensions, 4)
-                            assert C.string_at(bitmap.pixels, bitmap.stride * bitmap.height) == b'\xff' * (bitmap.stride * bitmap.height)
+                            # Every slide in these fixtures has a title with inherited geometry.
+                            assert C.string_at(bitmap.pixels, bitmap.stride * bitmap.height).strip(b'\xff'), (mode, i)
                         finally:
                             self.lib.exr_bitmap_free(C.byref(bitmap))
                     # Empty decks and skipped pages still reject an out-of-range render.

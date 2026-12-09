@@ -36,7 +36,6 @@ static HWND shell_search_button;
 static void shell_search_create(HWND parent);
 static void shell_search_layout(void);
 static void shell_search_set(int open);
-static void shell_search_reset_book(void);
 static int shell_search_key(const MSG *message);
 static HWND shell_panel, shell_minus, shell_plus, shell_segments[3];
 static int shell_panel_open, shell_animating;
@@ -402,7 +401,6 @@ static void shell_leave(void) {
 
 static void shell_sync(void) {
   annot_sync();
-  shell_search_reset_book();
   if(shell_toc_close_pending && !g.job && !g.pending) {
     shell_toc_close_pending=0;shell_toc_set(0,0);SetFocus(g.page);
     if(host_offscreen) shell_toc_test_focus=g.page;

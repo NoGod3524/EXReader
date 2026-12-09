@@ -233,6 +233,7 @@
     "exr_library_fixed",
     "exr_library_fixed_note",
     "exr_library_fixed_notes",
+    "exr_library_fixed_progress",
     "exr_library_fixed_source",
     "exr_library_import",
     "exr_library_import_file",
@@ -1318,6 +1319,10 @@
     },
     "exr_library_fixed_notes": {
       "signature": "EXR_API exr_status exr_library_fixed_notes(exr_library *library,int64_t book_id,exr_fixed_note **notes, size_t *count,exr_error *error);",
+      "header": "include/exr/library.h"
+    },
+    "exr_library_fixed_progress": {
+      "signature": "EXR_API exr_status exr_library_fixed_progress(exr_library *library,int64_t book_id,size_t page,exr_error *error);",
       "header": "include/exr/library.h"
     },
     "exr_library_fixed_source": {

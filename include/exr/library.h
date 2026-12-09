@@ -150,6 +150,7 @@ EXR_API exr_status exr_library_update(exr_library *library, const exr_book *book
 EXR_API exr_status exr_library_document(exr_library *library, int64_t id, exr_document **doc,
                                         exr_error *error);
 /* Fixed-page books keep page-count extent and zero-based page progress. */
+EXR_API exr_status exr_library_fixed_progress(exr_library *library,int64_t book_id,size_t page,exr_error *error);
 EXR_API exr_status exr_library_fixed(exr_library *library,int64_t id,const exr_fixed_open_options *options,
                                       exr_fixed_document **out,exr_error *error);
 EXR_API exr_status exr_library_fixed_note(exr_library *library,const exr_fixed_note *note,const exr_control *control,
