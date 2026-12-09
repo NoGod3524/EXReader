@@ -101,6 +101,13 @@ static void extents(void) {
 int main(int argc,char **argv) {
   exr_bitmap page; const unsigned char *p;
   CHECK(argc==2); directory=argv[1];domains();geometry();functions();extents();
+  page=render("shading-pattern-fill.pdf");
+  near(&page,4,8,247,0,8,3,"pattern uses default user space");
+  near(&page,19,8,8,0,247,3,"pattern right edge");
+  near(&page,12,8,255,255,255,0,"even-odd hole");
+  near(&page,22,8,255,255,255,0,"outside pattern path");
+  near(&page,25,8,0,255,0,0,"solid fill restored");
+  exr_bitmap_free(&page);
   page=render("shading-axial.pdf");
   near(&page,0,8,247,0,8,3,"axial left");
   near(&page,8,8,120,0,135,3,"axial middle");

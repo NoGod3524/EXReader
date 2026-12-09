@@ -4,6 +4,9 @@ typedef struct {
   double ctm[6],size,char_space,word_space,scale,leading,rise;
   exr_pdf_font *font; unsigned mode; exr_pdf_paint_state paint;
   const exr_pdf_colorspace *fill_space,*stroke_space;
+  unsigned pattern_fill;
+  uint32_t pattern_shading,pattern_state,pattern_resources;
+  double pattern_matrix[6];
 } content_state;
 typedef struct { uint32_t id; exr_pdf_font *font; } cached_font;
 typedef struct { uint32_t id,resources; exr_pdf_colorspace *space; } cached_color;
@@ -18,6 +21,7 @@ typedef struct {
   content_path path; dash_profile *profiles; size_t profile_bytes,path_bytes,inline_work;
   content_state state,stack[128]; size_t depth,floor,sequence,font_count,font_bytes,operations,form_depth;
   uint32_t forms[32];
+  const double *default_ctm;
   double matrix[6],line[6]; unsigned inside,compatibility;
   unsigned type3,declared,uncolored;
   cached_font fonts[128];
@@ -73,6 +77,8 @@ static exr_status type3(content_reader *r,const exr_pdf_text_glyph *glyph,exr_er
 static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,exr_error *error) {
   size_t n,at=0; const unsigned char *data=exr_pdf_bytes(arena,string,&n); const exr_pdf_font_info *font;
   if(!data || exr_pdf_value_at(arena,string)->kind!=EXR_PDF_STRING || !r->state.font) return exr_fail(error,EXR_FORMAT,"PDF text needs a string and selected font");
+  if(r->graphics && n && r->state.pattern_fill && (r->state.mode==0 || r->state.mode==2 || r->state.mode==4 || r->state.mode==6))
+    return exr_fail(error,EXR_UNSUPPORTED,"PDF pattern-filled glyphs are not supported");
   font=exr_pdf_font_description(r->state.font);
   while(at<n) {
     exr_pdf_text_glyph glyph={0}; double scale[6]={0},matrix[6],advance,spacing;
@@ -285,7 +291,7 @@ static int image_cover(const content_reader *r,const exr_pdf_file *operands,int 
      r->path.count || r->path.pending_clip) return 0;
   /* The lookahead begins with Q q. Prove the fill in the restored state. */
   const content_state *next=&r->stack[r->depth-1];
-  if(next->ctm[1]!=0 || next->ctm[2]!=0 ||
+  if(next->pattern_fill || next->ctm[1]!=0 || next->ctm[2]!=0 ||
      next->paint.fill.alpha!=1 || next->paint.blend!=EXR_BLEND_NORMAL ||
      next->paint.smask!=EXR_PDF_NONE || next->paint.alpha_is_shape ||
      next->paint.stroke.space==EXR_PDF_DEVICE_CMYK ||
@@ -305,13 +311,75 @@ static exr_status path_event(content_reader *r,const exr_vector_segment *segment
   path.segments=segments; path.count=count; path.flags=flags; path.rule=rule; path.paint=paint_state(r);
   status=r->callbacks.path(r->context,&path,error); return status==EXR_OK && error->code!=EXR_OK ? error->code : status;
 }
+static exr_status object_matrix(content_reader *r,uint32_t id,double matrix[6],exr_error *error) {
+  uint32_t value,at; const exr_pdf_value *v;
+  identity(matrix);
+  if(resolved(r->file,exr_pdf_get(r->file,id,"Matrix"),&value,error)!=EXR_OK) return error->code;
+  v=exr_pdf_value_at(r->file,value);
+  if(!v || v->kind==EXR_PDF_NULL) return EXR_OK;
+  if(v->kind!=EXR_PDF_ARRAY) goto invalid;
+  at=v->first;
+  for(size_t i=0;i<6;i++) {
+    uint32_t number;
+    if(at==EXR_PDF_NONE) goto invalid;
+    if(resolved(r->file,at,&number,error)!=EXR_OK) return error->code;
+    if(!numeric(r->file,number,&matrix[i])) goto invalid;
+    at=exr_pdf_value_at(r->file,at)->next;
+  }
+  if(at==EXR_PDF_NONE) return EXR_OK;
+invalid:
+  return exr_fail(error,EXR_FORMAT,"Invalid PDF resource matrix");
+}
+static exr_status select_fill_pattern(content_reader *r,exr_pdf_file *arena,uint32_t name,exr_error *error) {
+  uint32_t id,type; double matrix[6]; const exr_pdf_value *v;
+  if(resource(r,arena,name,"Pattern",&id,error)!=EXR_OK ||
+     resolved(r->file,exr_pdf_get(r->file,id,"PatternType"),&type,error)!=EXR_OK) return error->code;
+  v=exr_pdf_value_at(r->file,type);
+  if(!v || v->kind!=EXR_PDF_INT) return exr_fail(error,EXR_FORMAT,"Invalid PDF pattern type");
+  if(v->u.integer!=2) return exr_fail(error,EXR_UNSUPPORTED,"PDF tiling patterns are not supported");
+  if(object_matrix(r,id,matrix,error)!=EXR_OK ||
+     resolved(r->file,exr_pdf_get(r->file,id,"Shading"),&r->state.pattern_shading,error)!=EXR_OK ||
+     resolved(r->file,exr_pdf_get(r->file,id,"ExtGState"),&r->state.pattern_state,error)!=EXR_OK) return error->code;
+  if(r->state.pattern_shading==EXR_PDF_NONE) return exr_fail(error,EXR_FORMAT,"PDF shading pattern has no shading");
+  v=exr_pdf_value_at(r->file,r->state.pattern_state);
+  if(v && v->kind!=EXR_PDF_NULL && v->kind!=EXR_PDF_DICT) return exr_fail(error,EXR_FORMAT,"Invalid PDF pattern graphics state");
+  if(!v || v->kind==EXR_PDF_NULL) r->state.pattern_state=EXR_PDF_NONE;
+  r->state.pattern_resources=r->resources;
+  /* Pattern space is independent of cm operators inside the page or Form. */
+  if(r->default_ctm) {
+    if(!multiply(r->state.pattern_matrix,r->default_ctm,matrix)) return exr_fail(error,EXR_LIMIT,"PDF pattern transform exceeds coordinate budget");
+  } else memcpy(r->state.pattern_matrix,matrix,sizeof(matrix));
+  return EXR_OK;
+}
+static exr_status shading_operation(content_reader *r,uint32_t shading,exr_error *error);
+static exr_status fill_shading_pattern(content_reader *r,exr_vector_rule rule,exr_error *error) {
+  content_state saved=r->state; uint32_t resources=r->resources; exr_error cleanup={0};
+  exr_status status,restored;
+  if(!r->path.count) return EXR_OK;
+  if(saved.pattern_shading==EXR_PDF_NONE) return exr_fail(error,EXR_FORMAT,"PDF pattern fill needs a selected pattern");
+  if(!r->callbacks.path || !r->callbacks.state || (!r->callbacks.shading && !r->callbacks.source))
+    return exr_fail(error,EXR_UNSUPPORTED,"PDF drawing consumer cannot clip a shading pattern");
+  status=event(r,EXR_PDF_SAVE,error); if(status!=EXR_OK) return status;
+  status=path_event(r,r->path.segments,r->path.count,EXR_PDF_CLIP,rule,error);
+  memcpy(r->state.ctm,saved.pattern_matrix,sizeof(saved.pattern_matrix));
+  r->resources=saved.pattern_resources;
+  if(status==EXR_OK && saved.pattern_state!=EXR_PDF_NONE) status=apply_ext_state(r,saved.pattern_state,error);
+  if(status==EXR_OK) status=shading_operation(r,saved.pattern_shading,error);
+  r->state=saved; r->resources=resources;
+  restored=event(r,EXR_PDF_RESTORE,&cleanup);
+  if(status==EXR_OK && restored!=EXR_OK) { *error=cleanup; return restored; }
+  return status;
+}
 static exr_status finish_path(content_reader *r,unsigned flags,exr_vector_rule rule,exr_error *error) {
   exr_status status=EXR_OK;
-  if(flags) status=path_event(r,r->path.segments,r->path.count,flags,rule,error);
+  if((flags&EXR_PDF_FILL) && r->state.pattern_fill) {
+    status=fill_shading_pattern(r,rule,error);
+    flags&=~EXR_PDF_FILL;
+  }
+  if(status==EXR_OK && flags) status=path_event(r,r->path.segments,r->path.count,flags,rule,error);
   if(status==EXR_OK && r->path.pending_clip) status=path_event(r,r->path.segments,r->path.count,EXR_PDF_CLIP,r->path.clip_rule,error);
   r->path.count=0; r->path.has_point=r->path.pending_clip=0; return status;
 }
-static exr_status shading_operation(content_reader *r,uint32_t shading,exr_error *error);
 static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,int *handled,exr_error *error) {
   double numbers[EXR_PDF_MAX_COLORANTS]; size_t i,expected; exr_vector_point points[4]; exr_vector_verb verb; uint32_t id;
   *handled=1;
@@ -324,6 +392,14 @@ static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const
      !strcmp(name,"SC") || !strcmp(name,"sc") || !strcmp(name,"SCN") || !strcmp(name,"scn")) {
     int stroke=name[0]>='A' && name[0]<='Z'; exr_pdf_color *color=stroke ? &r->state.paint.stroke : &r->state.paint.fill;
     const exr_pdf_colorspace **source=stroke ? &r->state.stroke_space : &r->state.fill_space;
+    if(!stroke && r->state.pattern_fill) {
+      if(!strcmp(name,"scn")) {
+        if(count!=1) goto invalid;
+        return select_fill_pattern(r,arena,values[0],error);
+      }
+      if(!strcmp(name,"sc")) goto invalid;
+      r->state.pattern_fill=0;
+    }
     if(!strcmp(name,"G") || !strcmp(name,"g")) { color->space=EXR_PDF_DEVICE_GRAY; *source=NULL; }
     else if(!strcmp(name,"RG") || !strcmp(name,"rg")) { color->space=EXR_PDF_DEVICE_RGB; *source=NULL; }
     else if(!strcmp(name,"K") || !strcmp(name,"k")) { color->space=EXR_PDF_DEVICE_CMYK; *source=NULL; }
@@ -342,6 +418,12 @@ static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const
     const exr_pdf_colorspace **source=stroke ? &r->state.stroke_space : &r->state.fill_space;
     if(count!=1) goto invalid;
     *source=NULL;
+    if(!stroke) r->state.pattern_fill=0;
+    if(name_is(arena,values[0],"Pattern")) {
+      if(stroke) return exr_fail(error,EXR_UNSUPPORTED,"PDF pattern strokes are not supported");
+      r->state.pattern_fill=1; r->state.pattern_shading=EXR_PDF_NONE;
+      return EXR_OK;
+    }
     if(!device_space(arena,values[0],&color->space)) {
       exr_pdf_color_space device;
       if(resource(r,arena,values[0],"ColorSpace",&id,error)!=EXR_OK || color_model(r,id,source,error)!=EXR_OK) return error->code;
@@ -454,6 +536,7 @@ static exr_status shading_operation(content_reader *r,uint32_t shading,exr_error
    budget. A glyph may contain its own BT/ET while the caller stays inside BT. */
 static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,const double ctm[6],const double *box,unsigned glyph,unsigned layer,exr_error *error) {
   content_state saved=r->state; content_path saved_path; double saved_matrix[6],saved_line[6];
+  const double *saved_default=r->default_ctm;
   uint32_t saved_resources=r->resources; size_t saved_floor=r->floor,saved_depth=r->depth,i,n;
   unsigned saved_inside=r->inside,saved_compatibility=r->compatibility,saved_type3=r->type3,saved_declared=r->declared,saved_uncolored=r->uncolored;
   const unsigned char *data; exr_status status;int started=0;
@@ -464,6 +547,7 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
   status=event(r,EXR_PDF_SAVE,error); if(status!=EXR_OK) return status;
   memcpy(saved_matrix,r->matrix,sizeof(saved_matrix)); memcpy(saved_line,r->line,sizeof(saved_line)); saved_path=r->path;
   memcpy(r->state.ctm,ctm,sizeof(r->state.ctm)); if(resources!=EXR_PDF_NONE) r->resources=resources;
+  r->default_ctm=ctm;
   memset(&r->path,0,sizeof(r->path)); r->floor=r->depth; r->inside=0; r->compatibility=0; r->type3=glyph; r->declared=0;
   identity(r->matrix); identity(r->line); r->forms[r->form_depth++]=id;
   if(r->graphics && box) status=clip_bounds(r,box,error);
@@ -493,6 +577,7 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
     if(status==EXR_OK && ended!=EXR_OK) { status=ended;*error=cleanup; }
   }
   r->path_bytes-=r->path.capacity*sizeof(*r->path.segments); free(r->path.segments); r->path=saved_path;
+  r->default_ctm=saved_default;
   r->form_depth--; r->state=saved; r->resources=saved_resources; r->floor=saved_floor; r->depth=saved_depth;
   r->inside=saved_inside; r->compatibility=saved_compatibility; r->type3=saved_type3; r->declared=saved_declared; r->uncolored=saved_uncolored;
   memcpy(r->matrix,saved_matrix,sizeof(saved_matrix)); memcpy(r->line,saved_line,sizeof(saved_line));
@@ -521,17 +606,7 @@ static exr_status form(content_reader *r,uint32_t id,exr_error *error) {
      is the same rectangle, so normalize instead of rejecting the page. */
   if(box[0]>box[2]) { double t=box[0]; box[0]=box[2]; box[2]=t; }
   if(box[1]>box[3]) { double t=box[1]; box[1]=box[3]; box[3]=t; }
-  identity(matrix);
-  if(resolved(r->file,exr_pdf_get(r->file,id,"Matrix"),&value,error)!=EXR_OK) return error->code;
-  if(value!=EXR_PDF_NONE && exr_pdf_value_at(r->file,value)->kind!=EXR_PDF_NULL) {
-    v=exr_pdf_value_at(r->file,value); if(v->kind!=EXR_PDF_ARRAY) goto invalid; at=v->first;
-    for(i=0;i<6;i++) {
-      uint32_t number;
-      if(at==EXR_PDF_NONE || resolved(r->file,at,&number,error)!=EXR_OK || !numeric(r->file,number,&matrix[i])) goto invalid;
-      at=exr_pdf_value_at(r->file,at)->next;
-    }
-    if(at!=EXR_PDF_NONE) goto invalid;
-  }
+  if(object_matrix(r,id,matrix,error)!=EXR_OK) return error->code;
   if(r->graphics) {
     if(resolved(r->file,exr_pdf_get(r->file,id,"Group"),&value,error)!=EXR_OK) return error->code;
     if(group_space(r->file,value,0,r->callbacks.image_space &&
@@ -578,6 +653,10 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
   if(!strcmp(name,"BI")) {
     exr_pdf_paint_state paint=paint_state(r);
     if(r->inside || count!=1 || exr_pdf_value_at(arena,values[0])->kind!=EXR_PDF_STREAM) goto invalid;
+    if(r->graphics && r->state.pattern_fill) {
+      const exr_pdf_value *mask=exr_pdf_value_at(arena,exr_pdf_get(arena,values[0],"ImageMask"));
+      if(mask && mask->kind==EXR_PDF_BOOL && mask->u.number) return exr_fail(error,EXR_UNSUPPORTED,"PDF pattern-filled image masks are not supported");
+    }
     if(r->uncolored) {
       const exr_pdf_value *mask=exr_pdf_value_at(arena,exr_pdf_get(arena,values[0],"ImageMask"));
       if(!mask || mask->kind!=EXR_PDF_BOOL || !mask->u.number) return exr_fail(error,EXR_FORMAT,"Uncolored PDF Type3 inline image must be a stencil mask");
@@ -618,6 +697,12 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
       exr_pdf_paint_state paint=paint_state(r);
       int cover[4];
       if(r->graphics && exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_STREAM) return exr_fail(error,EXR_FORMAT,"PDF Image XObject is not a stream");
+      if(r->graphics && r->state.pattern_fill) {
+        uint32_t mask; const exr_pdf_value *v;
+        if(resolved(r->file,exr_pdf_get(r->file,id,"ImageMask"),&mask,error)!=EXR_OK) return error->code;
+        v=exr_pdf_value_at(r->file,mask);
+        if(v && v->kind==EXR_PDF_BOOL && v->u.number) return exr_fail(error,EXR_UNSUPPORTED,"PDF pattern-filled image masks are not supported");
+      }
       if(r->uncolored) {
         uint32_t mask; const exr_pdf_value *v;
         if(resolved(r->file,exr_pdf_get(r->file,id,"ImageMask"),&mask,error)!=EXR_OK) return error->code;
@@ -698,6 +783,7 @@ static exr_status walk_content(exr_pdf_file *file,uint32_t resources,const void 
     return exr_fail(error,EXR_ARGUMENT,"Missing PDF content input or callbacks");
   if(initial) for(i=0;i<6;i++) if(!isfinite(initial[i]) || fabs(initial[i])>1e7) return exr_fail(error,EXR_ARGUMENT,"Invalid initial PDF drawing transform");
   r=calloc(1,sizeof(*r)); if(!r) return exr_fail(error,EXR_MEMORY,"PDF content state allocation failed");
+  r->default_ctm=initial;
   r->file=file; r->resources=resources; r->control=control; r->callbacks=*callbacks; r->context=context; r->state.scale=1; r->graphics=graphics;
   r->color_work=callbacks->work ? callbacks->work : &r->local_color_work;
   r->state.paint.fill.space=r->state.paint.stroke.space=EXR_PDF_DEVICE_GRAY; r->state.paint.fill.alpha=r->state.paint.stroke.alpha=1;

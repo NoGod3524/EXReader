@@ -1,0 +1,31 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 16] /Contents 4 0 R /Resources << /Shading << /Sh 5 0 R >> /Pattern << /P << /PatternType 2 /Matrix [1 0 0 1 4 0] /Shading 5 0 R >> >> >>  >>
+endobj
+4 0 obj
+<<  /Length 88 >>
+stream
+0 1 0 rg q 1 0 0 1 4 0 cm /Pattern cs /P scn 0 2 16 12 re 6 5 4 6 re f* Q 24 2 4 12 re f
+endstream
+endobj
+5 0 obj
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 16 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000319 00000 n 
+0000000458 00000 n 
+trailer << /Size 6 /Root 1 0 R >>
+startxref
+631
+%%EOF

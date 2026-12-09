@@ -12,7 +12,17 @@ from generate_pdf_shading_mesh7_fixture import encode_patch
 ROOT = Path(__file__).resolve().parent.parent/'tests/fixtures/pdf-color'
 
 
+def shading_pattern():
+    gradient = (b'<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 16 0] /Extend [true true] '
+                b'/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>')
+    pdf(ROOT/'shading-pattern-fill.pdf',
+        b'0 1 0 rg q 1 0 0 1 4 0 cm /Pattern cs /P scn 0 2 16 12 re 6 5 4 6 re f* Q 24 2 4 12 re f',
+        gradient, resources=b'/Pattern << /P << /PatternType 2 /Matrix [1 0 0 1 4 0] /Shading 5 0 R >> >>',
+        media_box=b'0 0 32 16')
+
+
 def main():
+    shading_pattern()
     rows = [];rejected = [];oracle = bytearray()
 
     def add(shading, functions, expected, kind, content=b'/Sh sh', status=0):
