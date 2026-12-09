@@ -71,6 +71,21 @@ static void *image_reallocate(void *memory, size_t n) {
 #define STBI_NO_STDIO
 #define STBI_MAX_DIMENSIONS INT_MAX /* Dimensions are checked after reading the header. */
 #include <stb_image.h>
+/* Keep the real prefix as stb's rewind buffer. Its normal memory reader
+   synthesizes zeroes at EOF, which can complete a split JPEG SOF marker. */
+static int probe_read(void *context,char *buffer,int n) {
+  (void)buffer;(void)n;*(int *)context=1;return 0;
+}
+static void probe_skip(void *context,int n) { (void)n;*(int *)context=1; }
+static int probe_eof(void *context) { return *(int *)context; }
+int exr_stb_info(const unsigned char *data,int size,int *w,int *h,int *short_read) {
+  stbi__context s={0};
+  *short_read=0;
+  stbi__start_mem(&s,data,size);
+  s.io=(stbi_io_callbacks){probe_read,probe_skip,probe_eof};
+  s.io_user_data=short_read;s.read_from_callbacks=1;s.buflen=sizeof(s.buffer_start);
+  return stbi__info_main(&s,w,h,NULL);
+}
 /* Remove the stb budget prefix in place so the caller owns a plain malloc
    pointer. The move overlaps and leaves no second full-size allocation. */
 unsigned char *exr_image_take_pixels(unsigned char *pixels,size_t size) {

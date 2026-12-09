@@ -32,9 +32,16 @@ typedef enum {
 } image_kind;
 
 static uint32_t le16(const unsigned char *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8); }
-#if defined(EXR_ENABLE_IMAGE_WEBP)
-static uint32_t le32(const unsigned char *p) { return le16(p) | (le16(p + 2) << 16); }
-#endif
+static uint32_t be32(const unsigned char *p) {
+  return ((uint32_t)p[0]<<24) | ((uint32_t)p[1]<<16) | ((uint32_t)p[2]<<8) | p[3];
+}
+static uint64_t ftyp_size(const unsigned char *p,size_t size,size_t *header) {
+  if(size<8 || memcmp(p+4,"ftyp",4)) return 0;
+  uint32_t n=be32(p);
+  *header=n==1 ? 16 : 8;
+  if(n==1) return size<16 ? 0 : ((uint64_t)be32(p+8)<<32) | be32(p+12);
+  return n ? n : UINT64_MAX;
+}
 
 int exr_image_format_detect(const void *data,size_t size) {
   const unsigned char *p = data;
@@ -49,9 +56,11 @@ int exr_image_format_detect(const void *data,size_t size) {
                    (p[0] == 'M' && p[1] == 'M' && p[2] == 0 && p[3] == 42) ||
                    (p[0] == 'I' && p[1] == 'I' && p[2] == 43 && p[3] == 0) ||
                    (p[0] == 'M' && p[1] == 'M' && p[2] == 0 && p[3] == 43))) return EXR_IMAGE_TIFF;
-  if(size >= 12 && !memcmp(p + 4,"ftyp",4)) {
-    size_t limit = size < 64 ? size : 64;
-    for(i = 8; i + 4 <= limit; i += 4)
+  size_t header=0;
+  uint64_t box=ftyp_size(p,size,&header);
+  if(box>=header+8 && size>=header+4) {
+    size_t limit=box<size ? (size_t)box : size;
+    for(i=header; i<=limit-4; i+=i==header ? 8 : 4)
       if(!memcmp(p + i,"avif",4) || !memcmp(p + i,"avis",4)) return EXR_IMAGE_AVIF;
   }
   return EXR_IMAGE_UNKNOWN;
@@ -76,46 +85,43 @@ static exr_status image_limits(uint32_t width,uint32_t height,size_t pages,exr_e
 }
 
 /* ---- GIF structure walk (dimensions and frame count without decoding) ---- */
-static exr_status gif_probe(const unsigned char *p,size_t size,uint32_t *width,uint32_t *height,size_t *pages,exr_error *e) {
+static exr_status gif_probe(const unsigned char *p,size_t size,int partial,uint32_t *width,uint32_t *height,size_t *pages,exr_error *e) {
   size_t at = 13, frames = 0;
   unsigned packed;
-  if(size < 13 || (memcmp(p,"GIF87a",6) && memcmp(p,"GIF89a",6))) return exr_fail(e,EXR_FORMAT,"Invalid GIF header");
+  if(size < 13) goto short_gif;
   *width = le16(p + 6); *height = le16(p + 8); packed = p[10];
   if(packed & 0x80) at += (size_t)3 * ((size_t)2 << (packed & 7));
-  if(at > size) return exr_fail(e,EXR_FORMAT,"Truncated GIF color table");
   while(at < size) {
     unsigned block = p[at++];
-    if(block == 0x3b) break;
+    if(block == 0x3b) {
+      if(!frames) return exr_fail(e,EXR_FORMAT,"GIF contains no frames");
+      *pages=frames;
+      return image_limits(*width,*height,frames,e);
+    }
     if(block == 0x21) {
-      if(at >= size) return exr_fail(e,EXR_FORMAT,"Truncated GIF extension");
+      if(at >= size) goto short_gif;
       at++;
-      while(at < size) {
-        unsigned n = p[at++];
-        if(!n) break;
-        if(n > size - at) return exr_fail(e,EXR_FORMAT,"Truncated GIF extension data");
-        at += n;
-      }
-      if(at > size) return exr_fail(e,EXR_FORMAT,"Truncated GIF extension data");
     } else if(block == 0x2c) {
-      if(size - at < 9) return exr_fail(e,EXR_FORMAT,"Truncated GIF image descriptor");
+      if(size - at < 9) goto short_gif;
       packed = p[at + 8];
       at += 9;
       if(packed & 0x80) at += (size_t)3 * ((size_t)2 << (packed & 7));
-      if(at >= size) return exr_fail(e,EXR_FORMAT,"Truncated GIF local color table");
+      if(at >= size) goto short_gif;
       at++; /* LZW minimum code size */
-      while(at < size) {
-        unsigned n = p[at++];
-        if(!n) break;
-        if(n > size - at) return exr_fail(e,EXR_FORMAT,"Truncated GIF image data");
-        at += n;
-      }
       frames++;
       if(frames > EXR_IMAGE_MAX_PAGES) return exr_fail(e,EXR_LIMIT,"GIF exceeds 4096 frames");
     } else return exr_fail(e,EXR_FORMAT,"Invalid GIF block");
+    for(;;) {
+      unsigned n;
+      if(at==size) goto short_gif;
+      n=p[at++];
+      if(!n) break;
+      if(n>size-at) goto short_gif;
+      at+=n;
+    }
   }
-  if(!frames) return exr_fail(e,EXR_FORMAT,"GIF contains no frames");
-  *pages = frames;
-  return image_limits(*width,*height,*pages,e);
+short_gif:
+  return partial ? EXR_OK : exr_fail(e,EXR_FORMAT,"Truncated GIF frame directory");
 }
 static exr_status gif_decode(const unsigned char *data,size_t size,size_t page,const exr_control *control,exr_bitmap *out,exr_error *e) {
   int w = 0,h = 0,frames = 0,comp = 0;
@@ -151,32 +157,31 @@ static exr_status gif_decode(const unsigned char *data,size_t size,size_t page,c
 }
 
 #if defined(EXR_ENABLE_IMAGE_WEBP)
-static exr_status webp_probe(const unsigned char *data,size_t size,uint32_t *width,uint32_t *height,size_t *pages,exr_error *e) {
-  int w = 0,h = 0; size_t at;
-  if(!WebPGetInfo(data,size,&w,&h) || w <= 0 || h <= 0) return exr_fail(e,EXR_FORMAT,"Invalid WebP header");
-  *pages = 1;
-  for(at = 12; at + 8 <= size; ) {
-    uint32_t n = le32(data + at + 4);
-    if(!memcmp(data + at,"ANMF",4)) { *pages = 0; break; }
-    if(n > size - at - 8) break;
-    at += 8 + (size_t)n + (n & 1u);
-  }
-  if(!*pages) {
+static exr_status webp_probe(const unsigned char *data,size_t size,size_t total,uint32_t *width,uint32_t *height,size_t *pages,exr_error *e) {
+  WebPBitstreamFeatures features;
+  VP8StatusCode result=WebPGetFeatures(data,size,&features);
+  int w,h;
+  if(result==VP8_STATUS_NOT_ENOUGH_DATA && size<total) return EXR_OK;
+  if(result!=VP8_STATUS_OK) return exr_fail(e,EXR_FORMAT,"Invalid WebP header");
+  w=features.width;h=features.height;
+  if(features.has_animation) {
     WebPData bitstream = {data,size};
+    uint32_t riff_size=le16(data+4) | (le16(data+6)<<16);
+    if(riff_size>total-8) return exr_fail(e,EXR_FORMAT,"Truncated WebP animation");
+    if(riff_size>size-8) return EXR_OK;
     WebPDemuxer *demux = WebPDemux(&bitstream);
     if(!demux) return exr_fail(e,EXR_FORMAT,"Invalid WebP animation");
     *pages = WebPDemuxGetI(demux,WEBP_FF_FRAME_COUNT);
-    if(!*pages) *pages = 1;
     w = (int)WebPDemuxGetI(demux,WEBP_FF_CANVAS_WIDTH);
     h = (int)WebPDemuxGetI(demux,WEBP_FF_CANVAS_HEIGHT);
     WebPDemuxDelete(demux);
-  }
+  } else *pages=1;
   *width = (uint32_t)w; *height = (uint32_t)h;
   return image_limits(*width,*height,*pages,e);
 }
 static exr_status webp_decode(const unsigned char *data,size_t size,size_t page,const exr_control *control,exr_bitmap *out,exr_error *e) {
   uint32_t width = 0,height = 0; size_t pages = 0,bytes; exr_status status;
-  status = webp_probe(data,size,&width,&height,&pages,e);
+  status = webp_probe(data,size,size,&width,&height,&pages,e);
   if(status != EXR_OK) return status;
   if(page >= pages) return exr_fail(e,EXR_LIMIT,"WebP page index exceeds frame count");
   if(exr_control_cancel(control,e) != EXR_OK) return EXR_CANCELLED;
@@ -208,11 +213,15 @@ static exr_status webp_decode(const unsigned char *data,size_t size,size_t page,
 #endif
 
 #if defined(EXR_ENABLE_IMAGE_TIFF)
-typedef struct { const unsigned char *data; size_t size,at; } tiff_memory;
+typedef struct { const unsigned char *data; size_t size,available,at; int short_read; } tiff_memory;
 static tmsize_t tiff_read(thandle_t handle,void *buffer,tmsize_t size) {
   tiff_memory *m = handle; size_t n;
-  if(!m || size < 0 || m->at >= m->size) return 0;
-  n = (size_t)size < m->size - m->at ? (size_t)size : m->size - m->at;
+  if(!m || size < 0) return 0;
+  if((size_t)size>m->size-m->at) size=(tmsize_t)(m->size-m->at);
+  n = m->at < m->available ? m->available - m->at : 0;
+  if((size_t)size > n) m->short_read=1;
+  else n=(size_t)size;
+  if(!n) return 0;
   memcpy(buffer,m->data + m->at,n); m->at += n; return (tmsize_t)n;
 }
 static tmsize_t tiff_write(thandle_t handle,void *buffer,tmsize_t size) { (void)handle;(void)buffer;(void)size;return -1; }
@@ -229,17 +238,26 @@ static toff_t tiff_seek(thandle_t handle,toff_t offset,int whence) {
 static int tiff_close(thandle_t handle) { (void)handle; return 0; }
 static toff_t tiff_size(thandle_t handle) { tiff_memory *m = handle; return m ? (toff_t)m->size : 0; }
 static int tiff_map(thandle_t handle,void **base,toff_t *size) {
-  tiff_memory *m = handle; if(!m) return 0; *base = (void *)m->data; *size = (toff_t)m->size; return 1;
+  tiff_memory *m = handle; if(!m || m->available!=m->size) return 0; *base = (void *)m->data; *size = (toff_t)m->size; return 1;
 }
 static void tiff_unmap(thandle_t handle,void *base,toff_t size) { (void)handle;(void)base;(void)size; }
-static TIFF *tiff_open(const unsigned char *data,size_t size,tiff_memory *memory,exr_error *e) {
+static int tiff_prefix_diagnostic(TIFF *tif,void *context,const char *module,const char *format,va_list args) {
+  (void)tif;(void)module;(void)format;(void)args;
+  return ((tiff_memory *)context)->short_read;
+}
+static TIFF *tiff_open(const unsigned char *data,size_t size,size_t total,tiff_memory *memory,exr_error *e) {
   TIFFOpenOptions *options; TIFF *tif;
   options = TIFFOpenOptionsAlloc();
   if(!options) { exr_fail(e,EXR_MEMORY,"TIFF option allocation failed"); return NULL; }
   TIFFOpenOptionsSetMaxSingleMemAlloc(options,(tmsize_t)64 * 1024 * 1024);
   TIFFOpenOptionsSetMaxCumulatedMemAlloc(options,(tmsize_t)128 * 1024 * 1024);
-  memory->data = data; memory->size = size; memory->at = 0;
-  tif = TIFFClientOpenExt("memory","r",(thandle_t)memory,tiff_read,tiff_write,tiff_seek,tiff_close,tiff_size,tiff_map,tiff_unmap,options);
+  *memory=(tiff_memory){data,total,size,0,0};
+  /* Track short reads on a prefix: libtiff can treat a missing next-IFD link as EOF. */
+  if(size<total) {
+    TIFFOpenOptionsSetErrorHandlerExtR(options,tiff_prefix_diagnostic,memory);
+    TIFFOpenOptionsSetWarningHandlerExtR(options,tiff_prefix_diagnostic,memory);
+  }
+  tif = TIFFClientOpenExt("memory",size<total ? "rm" : "r",(thandle_t)memory,tiff_read,tiff_write,tiff_seek,tiff_close,tiff_size,tiff_map,tiff_unmap,options);
   TIFFOpenOptionsFree(options);
   if(!tif) exr_fail(e,EXR_FORMAT,"Invalid TIFF header or directory");
   return tif;
@@ -265,23 +283,30 @@ static exr_status tiff_inspect(TIFF *tif,size_t page,uint32_t *width,uint32_t *h
     if(i==page) { selected_width=w;selected_height=h; }
     if(dimensions) { dimensions[2*i]=w;dimensions[2*i+1]=h; }
   }
+  if(status==EXR_OK && !TIFFLastDirectory(tif)) status=exr_fail(e,EXR_FORMAT,"Invalid TIFF directory chain");
   if(status==EXR_OK && page>=count) status=exr_fail(e,EXR_LIMIT,"TIFF page index exceeds directory count");
   if(status!=EXR_OK) { free(dimensions);return status; }
   *width=selected_width;*height=selected_height;*pages=count;
   if(sizes) *sizes=dimensions;
   return EXR_OK;
 }
-static exr_status tiff_probe(const unsigned char *data,size_t size,size_t page,uint32_t *width,uint32_t *height,
+static exr_status tiff_probe(const unsigned char *data,size_t size,size_t total,size_t page,uint32_t *width,uint32_t *height,
                              size_t *pages,uint32_t **sizes,exr_error *e) {
-  tiff_memory memory;TIFF *tif=tiff_open(data,size,&memory,e);
-  if(!tif) return e ? e->code : EXR_FORMAT;
-  exr_status status=tiff_inspect(tif,page,width,height,pages,sizes,e);
-  TIFFClose(tif);
+  exr_error local;
+  if(!e) e=&local;
+  tiff_memory memory={0};TIFF *tif=tiff_open(data,size,total,&memory,e);
+  exr_status status=tif ? tiff_inspect(tif,page,width,height,pages,sizes,e) : e->code;
+  if(tif) TIFFClose(tif);
+  if((status==EXR_OK || status==EXR_FORMAT) && size<total && memory.short_read) {
+    if(sizes) { free(*sizes);*sizes=NULL; }
+    *pages=0;
+    return exr_fail(e,EXR_OK,"");
+  }
   return status;
 }
 static exr_status tiff_decode(const unsigned char *data,size_t size,size_t page,const exr_control *control,exr_bitmap *out,exr_error *e) {
   tiff_memory memory; TIFF *tif; uint32_t w = 0,h = 0; size_t bytes,pages; exr_status status;
-  tif = tiff_open(data,size,&memory,e);
+  tif = tiff_open(data,size,size,&memory,e);
   if(!tif) return e ? e->code : EXR_FORMAT;
   status = tiff_inspect(tif,page,&w,&h,&pages,NULL,e);
   if(status == EXR_OK && exr_control_cancel(control,e) != EXR_OK) status = EXR_CANCELLED;
@@ -318,25 +343,42 @@ static exr_status tiff_decode(const unsigned char *data,size_t size,size_t page,
 #endif
 
 #if defined(EXR_ENABLE_IMAGE_AVIF)
-static avifDecoder *avif_open(const unsigned char *data,size_t size,exr_error *e) {
+/* A short successful read means EOF to libavif. A missing box or directory
+   inside the member must instead suspend parsing, even at a box boundary. */
+static avifResult avif_prefix_read(avifIO *io,uint32_t flags,uint64_t offset,size_t n,avifROData *out) {
+  const avifROData *prefix=io->data;
+  if(flags || offset>io->sizeHint) return AVIF_RESULT_IO_ERROR;
+  if(n>io->sizeHint-offset) n=(size_t)(io->sizeHint-offset);
+  if(!n) { *out=(avifROData){prefix->data,0};return AVIF_RESULT_OK; }
+  if(offset>prefix->size || n>prefix->size-(size_t)offset) return AVIF_RESULT_WAITING_ON_IO;
+  out->data=prefix->data+(size_t)offset;out->size=n;
+  return AVIF_RESULT_OK;
+}
+static exr_status avif_open(const unsigned char *data,size_t size,avifIO *io,avifDecoder **out,exr_error *e) {
   avifDecoder *decoder = avifDecoderCreate();
   avifResult result;
-  if(!decoder) { exr_fail(e,EXR_MEMORY,"AVIF decoder allocation failed"); return NULL; }
+  *out=NULL;
+  if(!decoder) return exr_fail(e,EXR_MEMORY,"AVIF decoder allocation failed");
   decoder->maxThreads = 1;
   decoder->imageSizeLimit = (uint32_t)EXR_IMAGE_MAX_PIXELS;
   decoder->imageDimensionLimit = EXR_IMAGE_MAX_DIMENSION;
   decoder->strictFlags = AVIF_STRICT_DISABLED;
-  result = avifDecoderSetIOMemory(decoder,data,size);
-  if(result == AVIF_RESULT_OK) result = avifDecoderParse(decoder);
+  if(io) { avifDecoderSetIO(decoder,io); result=AVIF_RESULT_OK; }
+  else result=avifDecoderSetIOMemory(decoder,data,size);
+  if(result==AVIF_RESULT_OK) result=avifDecoderParse(decoder);
   if(result != AVIF_RESULT_OK) {
-    exr_fail(e,EXR_FORMAT,"AVIF parse failed: %s",avifResultToString(result));
-    avifDecoderDestroy(decoder); return NULL;
+    avifDecoderDestroy(decoder);
+    if(io && result==AVIF_RESULT_WAITING_ON_IO) return EXR_OK;
+    return exr_fail(e,result==AVIF_RESULT_OUT_OF_MEMORY ? EXR_MEMORY : EXR_FORMAT,"AVIF parse failed: %s",avifResultToString(result));
   }
-  return decoder;
+  *out=decoder;return EXR_OK;
 }
-static exr_status avif_probe(const unsigned char *data,size_t size,uint32_t *width,uint32_t *height,size_t *pages,exr_error *e) {
-  avifDecoder *decoder = avif_open(data,size,e);
-  if(!decoder) return e ? e->code : EXR_FORMAT;
+static exr_status avif_probe(const unsigned char *data,size_t size,size_t total,uint32_t *width,uint32_t *height,size_t *pages,exr_error *e) {
+  avifROData prefix={data,size};
+  avifIO io={.read=avif_prefix_read,.sizeHint=total,.persistent=AVIF_TRUE,.data=&prefix};
+  avifDecoder *decoder;
+  exr_status status=avif_open(data,size,size<total ? &io : NULL,&decoder,e);
+  if(!decoder) return status;
   if(!decoder->imageCount) { avifDecoderDestroy(decoder); return exr_fail(e,EXR_FORMAT,"AVIF contains no frames"); }
   *width = decoder->image->width; *height = decoder->image->height; *pages = decoder->imageCount;
   avifDecoderDestroy(decoder);
@@ -344,8 +386,8 @@ static exr_status avif_probe(const unsigned char *data,size_t size,uint32_t *wid
 }
 static exr_status avif_decode(const unsigned char *data,size_t size,size_t page,const exr_control *control,exr_bitmap *out,exr_error *e) {
   avifDecoder *decoder; avifRGBImage rgb; avifResult result; size_t i; uint32_t w,h; exr_status status;
-  decoder = avif_open(data,size,e);
-  if(!decoder) return e ? e->code : EXR_FORMAT;
+  status=avif_open(data,size,NULL,&decoder,e);
+  if(status!=EXR_OK) return status;
   if(!decoder->imageCount) { status=exr_fail(e,EXR_FORMAT,"AVIF contains no frames");goto done; }
   status=image_limits(decoder->image->width,decoder->image->height,(size_t)decoder->imageCount,e);
   if(status!=EXR_OK) goto done;
@@ -378,35 +420,37 @@ done:
 }
 #endif
 
-static exr_status probe_page(image_kind kind,const unsigned char *data,size_t size,
+static exr_status probe_page(image_kind kind,const unsigned char *data,size_t size,size_t total,
                              uint32_t *width,uint32_t *height,size_t *pages,exr_error *e) {
   *width = *height = 0; *pages = 0;
   switch(kind) {
     case EXR_IMAGE_PNG:
     case EXR_IMAGE_JPEG:
     case EXR_IMAGE_BMP: {
-      int w = 0,h = 0,channels = 0;
-      if(!stbi_info_from_memory(data,(int)size,&w,&h,&channels) || w <= 0 || h <= 0)
+      int w=0,h=0,short_read;
+      int valid=exr_stb_info(data,(int)size,&w,&h,&short_read);
+      if(short_read && size<total) return EXR_OK;
+      if(!valid || short_read || w <= 0 || h <= 0)
         return exr_fail(e,EXR_FORMAT,"Unsupported or damaged image header");
       *width = (uint32_t)w; *height = (uint32_t)h; *pages = 1;
       return image_limits(*width,*height,*pages,e);
     }
-    case EXR_IMAGE_GIF: return gif_probe(data,size,width,height,pages,e);
+    case EXR_IMAGE_GIF: return gif_probe(data,size,size<total,width,height,pages,e);
     case EXR_IMAGE_WEBP:
 #if defined(EXR_ENABLE_IMAGE_WEBP)
-      return webp_probe(data,size,width,height,pages,e);
+      return webp_probe(data,size,total,width,height,pages,e);
 #else
       return unavailable("WebP",e);
 #endif
     case EXR_IMAGE_TIFF:
 #if defined(EXR_ENABLE_IMAGE_TIFF)
-      return tiff_probe(data,size,0,width,height,pages,NULL,e);
+      return tiff_probe(data,size,total,0,width,height,pages,NULL,e);
 #else
       return unavailable("TIFF",e);
 #endif
     case EXR_IMAGE_AVIF:
 #if defined(EXR_ENABLE_IMAGE_AVIF)
-      return avif_probe(data,size,width,height,pages,e);
+      return avif_probe(data,size,total,width,height,pages,e);
 #else
       return unavailable("AVIF",e);
 #endif
@@ -429,23 +473,34 @@ exr_status exr_image_page_count(const void *data,size_t size,size_t *count,exr_e
   *count = 0;
   status = image_input(data,size,e);
   if(status == EXR_OK)
-    status=exr_image_budget_status(probe_page(exr_image_format_detect(data,size),data,size,&w,&h,count,e),e);
+    status=exr_image_budget_status(probe_page(exr_image_format_detect(data,size),data,size,size,&w,&h,count,e),e);
   return status;
 }
 /* Every page's size in one pass. GIF, WebP and AVIF frames share one canvas;
    TIFF directories are read once, in order. */
-exr_status exr_image_page_sizes(const void *data,size_t size,uint32_t **sizes,size_t *count,exr_error *e) {
+exr_status exr_image_probe(const void *data,size_t size,size_t total,uint32_t **sizes,size_t *count,exr_error *e) {
   uint32_t w=0,h=0;size_t pages=0,i;exr_status status;image_kind kind;
   if(!sizes || !count) return exr_fail(e,EXR_ARGUMENT,"Missing image page size output");
   *sizes = NULL; *count = 0;
-  status = image_input(data,size,e);
+  if(!size || size>total) return exr_fail(e,EXR_ARGUMENT,"Invalid image prefix size");
+  status = image_input(data,total,e);
   if(status != EXR_OK) return status;
   kind=exr_image_format_detect(data,size);
+  if(kind==EXR_IMAGE_UNKNOWN && size<total) {
+    size_t header=0;
+    uint64_t box=ftyp_size(data,size,&header);
+    if(size<16 || (box>size && (box<=total || box==UINT64_MAX))) return EXR_OK;
+  }
 #if defined(EXR_ENABLE_IMAGE_TIFF)
-  if(kind==EXR_IMAGE_TIFF) return tiff_probe(data,size,0,&w,&h,count,sizes,e);
+  if(kind==EXR_IMAGE_TIFF) return tiff_probe(data,size,total,0,&w,&h,count,sizes,e);
 #endif
-  status=exr_image_budget_status(probe_page(kind,data,size,&w,&h,&pages,e),e);
+  status=exr_image_budget_status(probe_page(kind,data,size,total,&w,&h,&pages,e),e);
   if(status != EXR_OK) return status;
+  if(!pages) {
+    if((kind==EXR_IMAGE_PNG || kind==EXR_IMAGE_JPEG || kind==EXR_IMAGE_BMP) && size>=1024*1024)
+      return exr_fail(e,EXR_LIMIT,"CBZ image header exceeds 1 MiB");
+    return EXR_OK;
+  }
   *sizes = malloc(pages * 2 * sizeof(**sizes));
   if(!*sizes) return exr_fail(e,EXR_MEMORY,"Image page size allocation failed");
   for(i = 0; i < pages; i++) { (*sizes)[2 * i] = w; (*sizes)[2 * i + 1] = h; }
@@ -460,9 +515,9 @@ exr_status exr_image_page_dimensions(const void *data,size_t size,size_t page,ui
   if(status != EXR_OK) return status;
   kind=exr_image_format_detect(data,size);
 #if defined(EXR_ENABLE_IMAGE_TIFF)
-  if(kind==EXR_IMAGE_TIFF) return tiff_probe(data,size,page,width,height,&pages,NULL,e);
+  if(kind==EXR_IMAGE_TIFF) return tiff_probe(data,size,size,page,width,height,&pages,NULL,e);
 #endif
-  status=exr_image_budget_status(probe_page(kind,data,size,width,height,&pages,e),e);
+  status=exr_image_budget_status(probe_page(kind,data,size,size,width,height,&pages,e),e);
   if(status!=EXR_OK) return status;
   if(page >= pages) { *width = *height = 0; return exr_fail(e,EXR_LIMIT,"Image page index exceeds page count"); }
   return status;
@@ -487,7 +542,7 @@ static exr_status decode_page(const void *data,size_t size,size_t page,const exr
 #if defined(EXR_ENABLE_IMAGE_AVIF)
   if(kind==EXR_IMAGE_AVIF) return avif_decode(data,size,page,control,out,e);
 #endif
-  status = probe_page(kind,data,size,&width,&height,&pages,e);
+  status = probe_page(kind,data,size,size,&width,&height,&pages,e);
   if(status != EXR_OK) return status;
   if(page >= pages) return exr_fail(e,EXR_LIMIT,"Image page index exceeds page count");
   if(exr_control_cancel(control,e) != EXR_OK) return EXR_CANCELLED;

@@ -16,6 +16,7 @@ static void *finish(mz_zip_archive *zip,size_t *size) { void *out=NULL;CHECK(mz_
 static void begin(mz_zip_archive *zip) { memset(zip,0,sizeof(*zip));CHECK(mz_zip_writer_init_heap(zip,0,0)); }
 static void put(mz_zip_archive *zip,const char *name,const void *data,size_t size) { CHECK(mz_zip_writer_add_mem(zip,name,data,size,MZ_NO_COMPRESSION)); }
 static int cancelled(void *context) { (void)context;return 1; }
+static int cancel_after(void *context) { return --*(unsigned *)context==0; }
 static void pixels(exr_fixed_document *d,size_t page,const exr_bitmap *original) {
   exr_bitmap image={0};unsigned y,x,k;OK(exr_fixed_render(d,page,1,NULL,&image,&error));
   CHECK(image.width==original->width && image.height==original->height && image.channels==4);
@@ -27,6 +28,129 @@ static void invalid(const char *name,const void *data,size_t size,exr_status exp
   mz_zip_archive zip;void *archive;size_t length;exr_fixed_document *d=(void *)1;
   begin(&zip);put(&zip,name,data,size);archive=finish(&zip,&length);
   CHECK(exr_fixed_open_memory(EXR_CBZ,archive,length,NULL,&d,&error)==expected && !d);mz_free(archive);
+}
+/* Leave exactly enough budget for the last SOF, then cut off its final byte. */
+static void split_sof_budget(const unsigned char *page,size_t size,size_t sof_end,
+                             const unsigned char *jpeg,size_t jpeg_size) {
+  size_t packed_size,filler_size=1024*1024-sof_end;
+  unsigned char *filler=calloc(1,filler_size+1);
+  void *packed=tdefl_compress_mem_to_heap(page,size,&packed_size,TDEFL_DEFAULT_MAX_PROBES);
+  mz_uint32 crc=(mz_uint32)mz_crc32(0,page,size);
+  CHECK(packed && filler && filler_size>jpeg_size+4 && filler_size<65536);
+  for(unsigned cut=0;cut<=1;cut++) {
+    size_t skip=filler_size+cut-jpeg_size,length,count;
+    mz_zip_archive zip;void *archive;exr_fixed_document *doc=NULL;
+    memcpy(filler,"\xff\xd8\xff\xe1",4);
+    filler[4]=(unsigned char)((skip-2)>>8);filler[5]=(unsigned char)(skip-2);
+    memcpy(filler+2+skip,jpeg+2,jpeg_size-2);
+    begin(&zip);put(&zip,"filler.jpg",filler,filler_size+cut);
+    for(unsigned i=0;i<96;i++) {
+      char name[24];snprintf(name,sizeof(name),"%u.jpg",i);
+      CHECK(mz_zip_writer_add_mem_ex(&zip,name,packed,packed_size,NULL,0,MZ_ZIP_FLAG_COMPRESSED_DATA,size,crc));
+    }
+    archive=finish(&zip,&length);
+    if(cut) {
+      CHECK(exr_fixed_open_memory(EXR_CBZ,archive,length,NULL,&doc,&error)==EXR_LIMIT && !doc);
+      CHECK(strstr(error.message,"96 MiB"));
+    } else {
+      OK(exr_fixed_open_memory(EXR_CBZ,archive,length,NULL,&doc,&error));
+      exr_fixed_pages(doc,&count);CHECK(count==97);exr_fixed_free(doc);
+    }
+    mz_free(archive);
+  }
+  mz_free(packed);free(filler);
+}
+/* Keep one Store page and reuse the raw Deflate stream for the other copies. */
+static void check_comic(const char *ext,const unsigned char *page,size_t size,unsigned n,
+                        unsigned width,unsigned height,const char *limit) {
+  mz_zip_archive zip;exr_fixed_document *doc=NULL;const exr_fixed_page *pages;
+  size_t packed_size,length,count;void *archive,*packed;
+  mz_uint32 crc=(mz_uint32)mz_crc32(0,page,size);
+  packed=tdefl_compress_mem_to_heap(page,size,&packed_size,TDEFL_DEFAULT_MAX_PROBES);CHECK(packed);
+  begin(&zip);
+  for(unsigned i=0;i<n;i++) {
+    char name[32];snprintf(name,sizeof(name),"%03u.%s",i,ext);
+    if(!i) put(&zip,name,page,size);
+    else CHECK(mz_zip_writer_add_mem_ex(&zip,name,packed,packed_size,NULL,0,MZ_ZIP_FLAG_COMPRESSED_DATA,size,crc));
+  }
+  mz_free(packed);archive=finish(&zip,&length);
+  if(limit) {
+    CHECK(exr_fixed_open_memory(EXR_CBZ,archive,length,NULL,&doc,&error)==EXR_LIMIT && !doc);
+    CHECK(strstr(error.message,limit));
+  } else {
+    OK(exr_fixed_open_memory(EXR_CBZ,archive,length,NULL,&doc,&error));
+    pages=exr_fixed_pages(doc,&count);CHECK(count==n);
+    for(size_t i=0;i<count;i++)
+      CHECK(pages[i].geometry.bounds[2]==width && pages[i].geometry.bounds[3]==height);
+    if(n==120 && !strcmp(ext,"jpg")) {
+      for(size_t i=0;i<2;i++) {
+        unsigned polls=16;exr_bitmap bitmap={0};exr_fixed_render_options options={0};
+        options.control.context=&polls;options.control.cancelled=cancel_after;
+        CHECK(exr_fixed_render(doc,i,1,&options,&bitmap,&error)==EXR_CANCELLED && !bitmap.pixels);
+        OK(exr_fixed_render(doc,i,1,NULL,&bitmap,&error));CHECK(bitmap.width==width && bitmap.height==height);
+        exr_bitmap_free(&bitmap);
+      }
+    }
+    exr_fixed_free(doc);
+  }
+  mz_free(archive);
+}
+static void header_budgets(const unsigned char *png,size_t png_size,const unsigned char *jpeg,size_t jpeg_size,
+                           unsigned jpg_width,unsigned jpg_height) {
+  enum { mib=1024*1024, segment=65536, bmp_size=54+800*480*3 };
+  static const unsigned char bmp_header[54]={
+    [0]='B',[1]='M',[2]=bmp_size&255,[3]=(bmp_size>>8)&255,[4]=bmp_size>>16,
+    [10]=54,[14]=40,[18]=0x20,[19]=3,[22]=0xe0,[23]=1,[26]=1,[28]=24
+  };
+  unsigned char *bmp=calloc(1,bmp_size),*large_png=calloc(1,png_size+mib+12),*chunk;
+  unsigned char *large_jpeg=calloc(1,jpeg_size+mib);
+  const unsigned counts[]={96,97,120},before_sof[]={1,15,16};
+  size_t sof=2,sof_end;uint32_t crc;
+  CHECK(bmp && large_png && large_jpeg);
+  memcpy(bmp,bmp_header,sizeof(bmp_header));
+  for(size_t i=0;i<3;i++) check_comic("bmp",bmp,bmp_size,counts[i],800,480,NULL);
+  bmp[0]=0;invalid("bad.bmp",bmp,bmp_size,EXR_FORMAT);
+  free(bmp);
+
+  /* Insert a private ancillary chunk just before IEND. */
+  CHECK(png_size>12);memcpy(large_png,png,png_size-12);chunk=large_png+png_size-12;
+  chunk[1]=0x10;memcpy(chunk+4,"teSt",4);
+  crc=(uint32_t)mz_crc32(0,chunk+4,mib+4);
+  for(unsigned k=0;k<4;k++) chunk[8+mib+k]=(unsigned char)(crc>>(24-8*k));
+  memcpy(chunk+12+mib,png+png_size-12,12);
+  for(size_t i=0;i<3;i++) check_comic("png",large_png,png_size+mib+12,counts[i],64,64,NULL);
+  free(large_png);
+
+  /* Move SOF across sixteen 64 KiB APP1 segments. The image stays the same. */
+  while(sof+4<jpeg_size && jpeg[sof]==0xff && jpeg[sof+1]!=0xc0)
+    sof+=2+256u*jpeg[sof+2]+jpeg[sof+3];
+  CHECK(sof+4<jpeg_size && jpeg[sof]==0xff && jpeg[sof+1]==0xc0);
+  sof_end=sof+2+256u*jpeg[sof+2]+jpeg[sof+3];CHECK(sof_end<jpeg_size);
+  for(size_t j=0;j<3;j++) {
+    size_t at=sof;unsigned before=before_sof[j];uint32_t random=7;
+    memcpy(large_jpeg,jpeg,sof);
+    for(unsigned i=0;i<=16;i++) {
+      if(i==before) { memcpy(large_jpeg+at,jpeg+sof,sof_end-sof);at+=sof_end-sof; }
+      if(i<16) {
+        memcpy(large_jpeg+at,"\xff\xe1\xff\xfe" "Exif\0\0II\x2a\0\x08\0\0\0\0\0\0\0\0\0",24);
+        /* Force several compressed input refills within the first APP1. */
+        if(!i) for(size_t k=24;k<segment;k++) {
+          random=random*1664525u+1013904223u;large_jpeg[at+k]=(unsigned char)(random>>24);
+        }
+        at+=segment;
+      }
+    }
+    memcpy(large_jpeg+at,jpeg+sof_end,jpeg_size-sof_end);
+    if(before==1) for(size_t i=0;i<3;i++)
+      check_comic("jpg",large_jpeg,jpeg_size+mib,counts[i],jpg_width,jpg_height,NULL);
+    if(before==15) {
+      check_comic("jpg",large_jpeg,jpeg_size+mib,96,jpg_width,jpg_height,NULL);
+      check_comic("jpg",large_jpeg,jpeg_size+mib,97,0,0,"96 MiB");
+      split_sof_budget(large_jpeg,jpeg_size+mib,sof_end+15*segment,jpeg,jpeg_size);
+    }
+    if(before==16) check_comic("jpg",large_jpeg,jpeg_size+mib,1,0,0,"1 MiB");
+  }
+  free(large_jpeg);
 }
 int main(int argc,char **argv) {
   char path[4096],filename[4096],backup[4096];void *png,*jpeg,*archive;size_t png_size,jpeg_size,size,count,i;uint32_t random=7;
@@ -43,6 +167,7 @@ int main(int argc,char **argv) {
   for(i=0;i<sizeof(rgba);i++) { random=random*1664525u+1013904223u;rgba[i]=i%4==3 ? 255 : (unsigned char)(random>>24); }
   snprintf(path,sizeof(path),"%s/comic-test.png",argv[2]);OK(exr_bitmap_write_png(&original,path,&error));png=read_file(path,&png_size);CHECK(png_size>4096);
   snprintf(path,sizeof(path),"%s/pdf-images/baseline.jpg",argv[1]);jpeg=read_file(path,&jpeg_size);OK(exr_image_decode(jpeg,jpeg_size,&jpg,&error));
+  header_budgets(png,png_size,jpeg,jpeg_size,jpg.width,jpg.height);
   begin(&zip);put(&zip,"Chapter/10.png",png,png_size);put(&zip,"Chapter/2.png",png,png_size);put(&zip,"Chapter/1.png",png,png_size);put(&zip,"Chapter/01.PNG",png,png_size);
   put(&zip,"cover.JPEG",jpeg,jpeg_size);put(&zip,"__MACOSX/._page.png","junk",4);put(&zip,"notes.txt","text",4);put(&zip,"ComicInfo.xml",info,strlen(info));archive=finish(&zip,&size);
   OK(exr_fixed_open_memory(EXR_CBZ,archive,size,NULL,&d,&error));CHECK(!strcmp(exr_fixed_title(d),"Comic & \xe4\xb8\xad\xe6\x96\x87"));
@@ -83,8 +208,15 @@ int main(int argc,char **argv) {
   }
   { unsigned char *extended=calloc(1,jpeg_size+8194);void *large;size_t n;CHECK(extended && jpeg_size>2);
     memcpy(extended,"\xff\xd8\xff\xe1\x20\x00",6);memcpy(extended+8196,(unsigned char *)jpeg+2,jpeg_size-2);
-    begin(&zip);put(&zip,"page.jpg",extended,jpeg_size+8194);large=finish(&zip,&n);free(extended);
-    OK(exr_fixed_open_memory(EXR_CBZ,large,n,NULL,&d,&error));pixels(d,0,&jpg);exr_fixed_free(d);d=NULL;mz_free(large);
+    size_t packed_size;void *packed=tdefl_compress_mem_to_heap(extended,jpeg_size+8194,&packed_size,TDEFL_DEFAULT_MAX_PROBES);
+    mz_uint32 crc=(mz_uint32)mz_crc32(0,extended,jpeg_size+8194);CHECK(packed);
+    begin(&zip);put(&zip,"1.jpg",extended,jpeg_size+8194);
+    CHECK(mz_zip_writer_add_mem_ex(&zip,"2.jpg",packed,packed_size,NULL,0,MZ_ZIP_FLAG_COMPRESSED_DATA,jpeg_size+8194,crc));
+    CHECK(mz_zip_writer_add_mem_ex(&zip,"3.jpg",packed,packed_size,NULL,0,MZ_ZIP_FLAG_COMPRESSED_DATA,jpeg_size+8194,crc^1));
+    large=finish(&zip,&n);free(extended);mz_free(packed);
+    OK(exr_fixed_open_memory(EXR_CBZ,large,n,NULL,&d,&error));pixels(d,0,&jpg);
+    CHECK(exr_fixed_render(d,2,1,NULL,&image,&error)==EXR_FORMAT && !image.pixels && strstr(error.message,"CRC"));
+    pixels(d,1,&jpg);exr_fixed_free(d);d=NULL;mz_free(large);
   }
   { const char *invalid_info[]={"<ComicInfo>","<!DOCTYPE ComicInfo [<!ENTITY e SYSTEM 'file:///never-read'>]><ComicInfo><Title>&e;</Title></ComicInfo>","<Wrong/>"};
     for(i=0;i<sizeof(invalid_info)/sizeof(*invalid_info);i++) { void *bad;size_t n;begin(&zip);put(&zip,"page.png",png,png_size);put(&zip,"ComicInfo.xml",invalid_info[i],strlen(invalid_info[i]));bad=finish(&zip,&n);
