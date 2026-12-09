@@ -258,7 +258,7 @@ void exr_pixel_composite(exr_bitmap *bitmap,int x,int y,uint32_t color,unsigned 
   exr_pixel_object(bitmap,x,y,color,alpha,shape,mode,state);
 }
 exr_status exr_composite_initialize(exr_bitmap *child,exr_composite_state *state,const exr_bitmap *parent,
-  const exr_composite_state *parent_state,int origin_x,int origin_y,size_t *work,const exr_control *control,exr_error *e) {
+  const exr_composite_state *parent_state,int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,exr_error *e) {
   size_t y,x;
   state->backdrop=*parent;state->backdrop_state=parent_state;state->depth=parent_state ? parent_state->depth+1 : 1;
   state->left=child->width;state->top=child->height;
@@ -300,7 +300,7 @@ exr_status exr_bitmap_to_gray(exr_bitmap *b,const exr_control *control,exr_error
 
 static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,
   const exr_bitmap *clip,exr_composite_state *target_state,const exr_composite_state *source_state,
-  int origin_x,int origin_y,size_t *work,const exr_control *control,exr_error *e) {
+  int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,exr_error *e) {
   size_t y,x,left=source_state->left,top=source_state->top,right=source_state->right,bottom=source_state->bottom;
   unsigned cost=mode==EXR_BLEND_NORMAL ? 1 : mode<EXR_BLEND_HUE ? 24 : 64;
   int dst_cmyk=target_state && target_state->cmyk_pixels;
@@ -363,7 +363,7 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
 }
 exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,
   const exr_bitmap *clip,exr_composite_state *target_state,const exr_composite_state *source_state,
-  int origin_x,int origin_y,size_t *work,const exr_control *control,exr_error *e) {
+  int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,exr_error *e) {
   size_t y,x,left=0,top=0,right=source->width,bottom=source->height;unsigned cost=mode==EXR_BLEND_NORMAL ? 1 : mode<EXR_BLEND_HUE ? 24 : 64;
   int plain=opacity==1 && mode==EXR_BLEND_NORMAL && source->channels==4 && target->channels==4 &&
     (!target_state || (!target_state->pixels && !target_state->soft_mask && !target_state->shape &&
@@ -397,13 +397,13 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
             memcpy(&alpha_bits,alphas,8);
             while(x+run+2<=right) { memcpy(&pair,p+run*4,8); if(pair&alpha_bits) break; run+=2; }
             while(x+run<right && !p[run*4+3]) run++;
-            *work-=run; x+=run-1; p+=(run-1)*4; q+=(run-1)*4; continue;
+            work->used-=run; x+=run-1; p+=(run-1)*4; q+=(run-1)*4; continue;
           }
           if(p[3]==255) memcpy(q,p,4);
           else if(p[3]) {
             uint32_t color=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
             exr_pixel(target,(int)(x+(size_t)origin_x),(int)ty,color,255);
-          } else (*work)--; /* Transparent pixels incur only the row scan. */
+          } else work->used--; /* Transparent pixels incur only the row scan. */
         }
         continue;
       }
@@ -509,7 +509,7 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
    are left untouched, so only the coverage bounds are scanned; the skipped rows
    are still charged so the work budget matches a full-canvas scan. */
 static exr_status compound_scan(const exr_bitmap *target,const uint32_t bounds[4],size_t *y0,size_t *y1,size_t *x0,size_t *x1,
-  size_t *work,const exr_control *control,exr_error *e) {
+  exr_raster_work *work,const exr_control *control,exr_error *e) {
   *x0=bounds[0];*y0=bounds[1];*x1=bounds[2]<target->width ? bounds[2] : target->width;*y1=bounds[3]<target->height ? bounds[3] : target->height;
   if(*x0>=*x1 || *y0>=*y1) *x0=*x1=*y0=*y1=0;
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
@@ -518,7 +518,7 @@ static exr_status compound_scan(const exr_bitmap *target,const uint32_t bounds[4
 }
 exr_status exr_composite_compound(exr_bitmap *target,const exr_bitmap *fill,const exr_bitmap *stroke,const uint32_t bounds[4],
   uint32_t fill_color,uint32_t stroke_color,exr_blend_mode mode,const exr_bitmap *clip,exr_composite_state *state,
-  size_t *work,const exr_control *control,exr_error *e) {
+  exr_raster_work *work,const exr_control *control,exr_error *e) {
   size_t y,x,y0,y1,x0,x1;unsigned cost=mode==EXR_BLEND_NORMAL ? 12 : mode<EXR_BLEND_HUE ? 60 : 140;
   int opaque=mode==EXR_BLEND_NORMAL && !state && target->channels==4 && ((fill_color&stroke_color)&255)==255;
   const unsigned char fill_rgba[4]={(unsigned char)(fill_color>>24),(unsigned char)(fill_color>>16),(unsigned char)(fill_color>>8),255};
@@ -528,7 +528,7 @@ exr_status exr_composite_compound(exr_bitmap *target,const exr_bitmap *fill,cons
   for(y=y0;y<y1;y++) {
     const unsigned char *fill_row=fill->pixels+y*fill->stride,*stroke_row=stroke->pixels+y*stroke->stride;
     const unsigned char *clip_row=clip ? clip->pixels+y*clip->stride : NULL;
-    size_t row_budget;
+    exr_raster_work row_budget;
     int solid_spans;
     if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
     if(!exr_vector_work(work,target->width)) return exr_fail(e,EXR_LIMIT,"Compound path scan exceeds budget");
@@ -599,7 +599,7 @@ exr_status exr_composite_compound(exr_bitmap *target,const exr_bitmap *fill,cons
 }
 exr_status exr_composite_compound_cmyk(exr_bitmap *target,const exr_bitmap *fill,const exr_bitmap *stroke,const uint32_t bounds[4],
   const double fill_cmyk[4],const double stroke_cmyk[4],double fill_alpha,double stroke_alpha,exr_blend_mode mode,
-  const exr_bitmap *clip,exr_composite_state *state,size_t *work,const exr_control *control,exr_error *e) {
+  const exr_bitmap *clip,exr_composite_state *state,exr_raster_work *work,const exr_control *control,exr_error *e) {
   size_t y,x,y0,y1,x0,x1;unsigned cost=mode==EXR_BLEND_NORMAL ? 12 : mode<EXR_BLEND_HUE ? 60 : 140;exr_status status;
   if(!state || !state->cmyk_pixels) {
     double rf[3],rs[3];uint32_t fc=0,sc=0;unsigned c;

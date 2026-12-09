@@ -185,7 +185,7 @@ static void test_M3d_active_edge_merge_order(void) {
 
   for(unsigned r=0;r<2;r++) {
     exr_vector_rule rule=r ? EXR_VECTOR_NONZERO : EXR_VECTOR_EVENODD;
-    size_t wa=0,wb=0;
+    exr_raster_work wa={0};size_t wb=0;
     memset(actual_px,240,sizeof(actual_px));
     memset(ref_px,240,sizeof(ref_px));
 
@@ -207,7 +207,7 @@ static void test_M3d_active_edge_merge_order(void) {
     checks++;
 
     m3d_reference_fill(&ref,edges,M3D_EDGES,rule,0x2a6fd3ffu,&wb);
-    CHECK(wa==wb && !memcmp(actual_px,ref_px,sizeof(actual_px)));
+    CHECK(wa.used==wb && !memcmp(actual_px,ref_px,sizeof(actual_px)));
   }
 }
 

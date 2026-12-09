@@ -103,7 +103,7 @@ static void check_softmask_scene(const char *label,const char *form_stream,const
   pdf_buf pdf;
   exr_pdf_file *file=NULL;
   exr_pdf_page_info *pages=NULL;
-  size_t page_count=0,work=0,active_bytes=0;
+  size_t page_count=0,active_bytes=0;exr_raster_work work={0};
   unsigned char *mask=NULL;
   const double set_matrix[6]={1,0,0,-1,0,M2D_H};
   exr_pdf_raster_config cfg={0};
@@ -117,7 +117,7 @@ static void check_softmask_scene(const char *label,const char *form_stream,const
   /* 1. Direct build_mask() verification: every mask byte must match expected_mask. */
   {
     uint32_t smask=find_smask_dict(file,&pages[0]);
-    OK(exr_pdf_soft_mask_build(file,smask,set_matrix,M2D_W,M2D_H,&mask,&work,&active_bytes,NULL,&error));
+    OK(exr_pdf_soft_mask_build(file,smask,set_matrix,M2D_W,M2D_H,&mask,&work,0,&active_bytes,NULL,&error));
     CHECK(mask!=NULL);
     for(unsigned y=0;y<M2D_H;y++) for(unsigned x=0;x<M2D_W;x++) {
       unsigned got=mask[y*M2D_W+x],want=expected_mask[y*M2D_W+x];

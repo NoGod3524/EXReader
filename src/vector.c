@@ -164,8 +164,8 @@ static void rectangle_span(exr_bitmap *bitmap,int left,int right,int y,unsigned 
 static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                             exr_vector_rule rule,uint32_t color,const double *cmyk,double cmyk_alpha,
                             const exr_bitmap *clip,exr_blend_mode mode,exr_composite_state *state,
-                            size_t *work,const exr_control *control,exr_error *error) {
-  size_t local_work=0,i; crossing *crossings=NULL; float *coverage=NULL; double low=DBL_MAX,high=-DBL_MAX,left_bound=DBL_MAX,right_bound=-DBL_MAX;
+                            exr_raster_work *work,const exr_control *control,exr_error *error) {
+  exr_raster_work local_work={0}; size_t i; crossing *crossings=NULL; float *coverage=NULL; double low=DBL_MAX,high=-DBL_MAX,left_bound=DBL_MAX,right_bound=-DBL_MAX;
   double stable_until=-DBL_MAX; size_t stable_work=0;
   uint32_t *active=NULL,*merged=NULL,*bucketed=NULL,*starts=NULL; size_t active_count=0,blocks,next,from,to;
   unsigned char *touched=NULL,*opacity=NULL; pending_span *spans=NULL; int32_t *runs=NULL; size_t run_count=0,span_capacity=4*count+4;
@@ -275,7 +275,7 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
        Use the ordinary loop at the budget boundary for the same failure point. */
     build_coverage=y+.875>=stable_until || !exr_vector_work(work,stable_work);
     if(build_coverage) {
-      size_t work_before=*work;
+      size_t work_before=work->used;
       size_t span_count=0,ends[4];
       for(next=0;touched_range(touched,blocks,row_width,&next,&from,&to);) {
         memset(coverage+from,0,(to-from)*sizeof(*coverage));
@@ -323,7 +323,7 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
       if(reuse_coverage) {
         double change=stable_crossings_until(edges,count,y+.125);
         stable_until=change>y+.875 ? change : -DBL_MAX;
-        stable_work=*work-work_before;
+        stable_work=work->used-work_before;
       }
     }
     if(!exr_vector_work(work,(size_t)row_width*((state ? 20+state->depth*4 : 0)+(mode==EXR_BLEND_NORMAL ? 1 : mode<EXR_BLEND_HUE ? 24 : 64)))) goto limit;
@@ -383,15 +383,15 @@ done:
 
 exr_status exr_vector_fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                             exr_vector_rule rule,uint32_t color,const exr_bitmap *clip,exr_blend_mode mode,exr_composite_state *state,
-                            size_t *work,const exr_control *control,exr_error *error) {
+                            exr_raster_work *work,const exr_control *control,exr_error *error) {
   return fill_blend(bitmap,edges,count,rule,color,NULL,0,clip,mode,state,work,control,error);
 }
 exr_status exr_vector_fill_blend_cmyk(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                             exr_vector_rule rule,const double cmyk[4],double alpha,const exr_bitmap *clip,exr_blend_mode mode,
-                            exr_composite_state *state,size_t *work,const exr_control *control,exr_error *error) {
+                            exr_composite_state *state,exr_raster_work *work,const exr_control *control,exr_error *error) {
   return fill_blend(bitmap,edges,count,rule,0,cmyk,alpha,clip,mode,state,work,control,error);
 }
 exr_status exr_vector_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
-  exr_vector_rule rule,uint32_t color,const exr_bitmap *clip,size_t *work,const exr_control *control,exr_error *error) {
+  exr_vector_rule rule,uint32_t color,const exr_bitmap *clip,exr_raster_work *work,const exr_control *control,exr_error *error) {
   return exr_vector_fill_blend(bitmap,edges,count,rule,color,clip,EXR_BLEND_NORMAL,NULL,work,control,error);
 }
