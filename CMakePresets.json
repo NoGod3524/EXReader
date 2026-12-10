@@ -41,10 +41,27 @@
       "displayName": "Native reading SDK with SQLite bookshelf",
       "inherits": "reading-core",
       "cacheVariables": {"EXR_ENABLE_LIBRARY": "ON"}
+    },
+    {
+      "name": "sdk-fast",
+      "displayName": "Prebuilt SDK and bindings (no Perl)",
+      "binaryDir": "${sourceDir}/build/sdk-fast",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "EXR_ENABLE_IMAGE_AVIF": "OFF",
+        "EXR_BUILD_DX_BINDINGS": "ON",
+        "EXR_BUILD_TOOLS": "OFF",
+        "EXR_BUILD_TESTS": "OFF",
+        "EXR_BUILD_FUZZ": "OFF",
+        "EXR_BUILD_JNI": "OFF",
+        "EXR_INSTALL_EXAMPLES": "OFF",
+        "EXR_INSTALL_DOCS": "OFF"
+      }
     }
   ],
   "buildPresets": [
     {"name": "reading-core", "configurePreset": "reading-core", "jobs": 4},
-    {"name": "reading-library", "configurePreset": "reading-library", "jobs": 4}
+    {"name": "reading-library", "configurePreset": "reading-library", "jobs": 4},
+    {"name": "sdk-fast", "configurePreset": "sdk-fast", "configuration": "Release"}
   ]
 }

@@ -1,0 +1,4 @@
+EXReader provides the CMake package and imported target below.
+
+    find_package(EXReader CONFIG REQUIRED)
+    target_link_libraries(your_target PRIVATE EXReader::exreader)

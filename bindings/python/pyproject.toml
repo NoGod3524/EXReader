@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "exreader"
+dynamic = ["version"]
+description = "Read, render and search PDFs and EPUBs with the native EXReader SDK"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.urls]
+Repository = "https://github.com/NoGod3524/EXReader"
+
+[tool.setuptools]
+packages = ["exreader"]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = {file = "VERSION"}
+
+[tool.setuptools.package-data]
+exreader = ["*.pyi", "py.typed", "_native/*", "_native/licenses/**/*"]

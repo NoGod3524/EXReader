@@ -110,6 +110,10 @@ if(EXR_ENABLE_ICC)
 
 endif()
 include(cmake/modules.cmake)
+option(EXR_BUILD_DX_BINDINGS "Build private native helpers for the Python and Node packages" OFF)
+if(EXR_BUILD_DX_BINDINGS)
+  include(cmake/dx_bindings.cmake)
+endif()
 set(EXR_FULL_TESTS OFF)
 if(EXR_BUILD_TESTS AND EXR_ENABLE_AUDIO AND EXR_ENABLE_LIBRARY AND EXR_BUILD_TEXT_INDEX
     AND EXR_ENABLE_PDF AND EXR_ENABLE_PDF_EDIT AND EXR_ENABLE_DOCX_EDIT

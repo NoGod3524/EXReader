@@ -1,0 +1,78 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R /Names << /Dests 13 0 R >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Length 97 >>
+stream
+0.2 0.3 0.7 rg 32 35 180 52 re f
+0 0 0 rg BT /F1 18 Tf 28 151 Td (Hello DX keyword keyword) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Length 88 >>
+stream
+0.7 0.2 0.2 rg 30 45 145 64 re f
+0 0 0 rg BT /F1 18 Tf 28 151 Td (The second page) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Outlines /First 9 0 R /Last 12 0 R /Count 4 >>
+endobj
+9 0 obj
+<< /Title (Introduction) /Parent 8 0 R /Dest [3 0 R /Fit] /First 10 0 R /Last 10 0 R /Count 1 /Next 11 0 R >>
+endobj
+10 0 obj
+<< /Title <FEFF7B2C4E8C7AE0> /Parent 9 0 R /Dest [4 0 R /Fit] >>
+endobj
+11 0 obj
+<< /Title (Named page) /Parent 8 0 R /Prev 9 0 R /Next 12 0 R /A << /S /GoTo /D (destination) >> >>
+endobj
+12 0 obj
+<< /Title (External) /Parent 8 0 R /Prev 11 0 R /A << /S /URI /URI (https://example.com/) >> >>
+endobj
+13 0 obj
+<< /Kids [14 0 R] >>
+endobj
+14 0 obj
+<< /Limits [(destination) (destination)] /Names [(destination) << /D [4 0 R /Fit] >>] >>
+endobj
+15 0 obj
+<< /Title (EXReader DX Sample) /Author (EXReader test fixtures) >>
+endobj
+xref
+0 16
+0000000000 65535 f 
+0000000015 00000 n 
+0000000107 00000 n 
+0000000170 00000 n 
+0000000296 00000 n 
+0000000422 00000 n 
+0000000519 00000 n 
+0000000666 00000 n 
+0000000804 00000 n 
+0000000876 00000 n 
+0000001001 00000 n 
+0000001082 00000 n 
+0000001198 00000 n 
+0000001310 00000 n 
+0000001347 00000 n 
+0000001452 00000 n 
+trailer
+<< /Size 16 /Root 1 0 R /Info 15 0 R >>
+startxref
+1535
+%%EOF
