@@ -1,0 +1,26 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -28,7 +28,9 @@ if(EXR_REPRODUCIBLE)
+   endif()
+ endif()
+ if(MSVC)
+-  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
++  if(NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
++    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
++  endif()
+   add_compile_options(/utf-8)
+   add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+ endif()
+diff --git a/cmake/deps.cmake b/cmake/deps.cmake
+--- a/cmake/deps.cmake
++++ b/cmake/deps.cmake
+@@ -3,7 +3,7 @@ set(EXPAT_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+ set(EXPAT_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+ set(EXPAT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+ set(EXPAT_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+-set(EXPAT_MSVC_STATIC_CRT ON CACHE BOOL "" FORCE)
++set(EXPAT_MSVC_STATIC_CRT ON CACHE BOOL "")
+ set(EXPAT_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+ FetchContent_Declare(expat URL "https://codeload.github.com/libexpat/libexpat/tar.gz/refs/tags/R_2_9_0" URL_HASH SHA256=6e8ce7b52ebbaa423c59becc7cf1e6875c42e49228c062ac8123c10e700cec27 SOURCE_SUBDIR expat)
+ # The standalone catalog client needs only Expat.

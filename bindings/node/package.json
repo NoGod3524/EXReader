@@ -1,0 +1,15 @@
+{
+  "name": "exreader",
+  "version": "3.42.0",
+  "description": "Read, render and search PDFs and EPUBs with the native EXReader SDK",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:NoGod3524/EXReader",
+  "engines": { "node": ">=20" },
+  "types": "./index.d.ts",
+  "exports": {
+    ".": { "types": "./index.d.ts", "import": "./src/index.mjs" }
+  },
+  "files": ["index.d.ts", "src/index.mjs", "native"],
+  "scripts": { "test": "node --test" }
+}
