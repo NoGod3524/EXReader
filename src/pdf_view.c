@@ -13,7 +13,7 @@ exr_status exr_pdf_page_viewport(const exr_pdf_page_info *page,double scale,exr_
 exr_status exr_pdf_raster_page(exr_pdf_file *file,const exr_pdf_page_info *page,double scale,
                                 const exr_pdf_raster_config *config,const exr_control *control,
                                 exr_bitmap *out,exr_error *e) {
-  exr_pdf_raster_config settings={0}; exr_viewport view; exr_buffer content={0}; double clip[4]={0,0,0,0}; exr_status status;
+  exr_pdf_raster_config settings={0}; exr_viewport view; exr_pdf_page_content content={0}; double clip[4]={0,0,0,0}; exr_status status;
   if(out) memset(out,0,sizeof(*out));
   if(!file || !out) return exr_fail(e,EXR_ARGUMENT,"Missing PDF page raster input/output");
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
@@ -28,5 +28,5 @@ exr_status exr_pdf_raster_page(exr_pdf_file *file,const exr_pdf_page_info *page,
   clip[2]=view.width; clip[3]=view.height; settings.initial_clip=clip;
   status=exr_pdf_content(file,page->contents,&content,e);
   if(status==EXR_OK) status=exr_pdf_raster_content(file,page->resources,content.data,content.size,view.matrix,&settings,control,out,e);
-  free(content.data); return status;
+  free(content.owned); return status;
 }

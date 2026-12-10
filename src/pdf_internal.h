@@ -105,9 +105,17 @@ typedef struct {
   double media[4],crop[4],user_unit;
   unsigned rotation;
 } exr_pdf_page_info;
-/* Caller frees the page snapshot and content buffer. Object IDs borrow file. */
+/* A single stream borrows the file's bytes until operation_end or close.
+   Multiple streams can split a token. Their contiguous copy belongs to the
+   caller. Read exactly size bytes and free owned in both cases. */
+typedef struct {
+  const unsigned char *data;
+  size_t size;
+  unsigned char *owned;
+} exr_pdf_page_content;
+/* Caller frees the page snapshot. Object IDs borrow file. */
 exr_status exr_pdf_pages(exr_pdf_file *file,exr_pdf_page_info **pages,size_t *count,exr_error *error);
-exr_status exr_pdf_content(exr_pdf_file *file,uint32_t contents,exr_buffer *out,exr_error *error);
+exr_status exr_pdf_content(exr_pdf_file *file,uint32_t contents,exr_pdf_page_content *out,exr_error *error);
 /* Operand arena and its IDs/bytes are borrowed only for the callback. */
 typedef exr_status (*exr_pdf_operator_fn)(void *context,exr_pdf_file *operands,const char *operator_name,
                                          const uint32_t *values,size_t count,exr_error *error);

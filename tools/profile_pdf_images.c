@@ -86,14 +86,14 @@ int main(int argc,char **argv) {
     sink.struct_size=sizeof(sink);check(exr_canvas_get_sink_ex(canvas,&sink,&error),&error);
     original_image=sink.base.image;sink.base.image=timed_image;paint_image_ms=0;paint_image_calls=0;
     original_clip=sink.base.clip;sink.base.clip=timed_clip;clip_ms=0;clip_calls=0;
-    { exr_buffer content={0};
+    { exr_pdf_page_content content={0};
       check(exr_pdf_content(file,p->contents,&content,&error),&error);
       if(!round && getenv("EXR_PDF_IMAGE_KEYS")) {
         exr_pdf_draw_callbacks callbacks={0};callbacks.image=image_key;
         check(exr_pdf_draw_ops(file,p->resources,content.data,content.size,view.matrix,&callbacks,&page,NULL,&error),&error);
       }
       check(exr_pdf_paint_page_ex(file,p,content.data,content.size,view.matrix,&sink,NULL,NULL,NULL,NULL,&error),&error);
-      free(content.data);
+      free(content.owned);
     }
     check(exr_canvas_take(canvas,&out,&error),&error);
     allocations=canvas->local_pool.allocations+exr_pdf_buffer_pool(file)->allocations;
