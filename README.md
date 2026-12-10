@@ -1,4 +1,15 @@
-# EXReader — native C reading engine & SDK
+# EXReader
+
+An MIT-licensed C11 engine for PDF and EPUB with zero WebView dependencies. Render a PDF page to RGBA, extract its text, or paginate an EPUB inside your own native app.
+
+**Try it locally.** On Windows x64, double-click [Start-Showcase.cmd](showcase/Start-Showcase.cmd) with Python 3.10+ and Chrome or Edge installed. Drop a PDF and race the native DLL or WebAssembly build against a real pdf.js browser worker.
+
+[English developer guide](docs/README_OSS_EN.md) · [中文接入指南](docs/README_OSS_ZH.md) · [Offline landing page](showcase/landing.html) · [Measured results](SHOWCASE_REPORT.md)
+
+![EXReader and pdf.js rendering the same vector page in the local workbench](showcase/evidence/render-comparison.png)
+
+<details>
+<summary>Native SDK reference · 原生 SDK 技术参考</summary>
 
 共享库发布包与三平台最小接入命令见 [SDK 快速开始](tools/release/README.md)。
 
@@ -297,3 +308,5 @@ exreader-fixed-example book.pdf page.png 0 fallback.ttf
 该入口使用固定页面模型；重排文档仍使用 `exr_document_open` 和 layout/pager 接口。
 
 当前进度、量化验收目标、构建复现和待办顺序见 [交接文档](docs/HANDOFF.md)。
+
+</details>
