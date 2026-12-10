@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.24)
+project(pages LANGUAGES C)
+find_package(EXReader CONFIG REQUIRED COMPONENTS pdf)
+add_executable(pages pages.c)
+target_compile_features(pages PRIVATE c_std_11)
+target_link_libraries(pages PRIVATE EXReader::exr_pdf)

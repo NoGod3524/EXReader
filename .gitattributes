@@ -12,6 +12,13 @@
 *.ttc binary
 *.pdf binary
 *.rgba binary
+showcase/Start-Showcase.cmd text eol=crlf
+showcase/runtime/**/*.dll binary
+showcase/**/*.zip binary
+showcase/pdfjs.zip binary
+wasm/*.wasm binary
+# Preserve the Emscripten loader bytes recorded in the benchmark artifact manifest.
+wasm/exreader.js -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 *.mask binary
 # Preserve measured evidence bytes (including Windows CRLF) for SHA-256 replay.
 evidence/s5/**/*.log -text

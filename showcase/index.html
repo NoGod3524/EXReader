@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Render lab · EXReader</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="lab.css" />
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a class="brand" href="landing.html"><i class="mark" aria-hidden="true"></i>EXReader</a
+        ><span class="navpath">/ &nbsp; Render lab</span>
+        <div class="navend">
+          <a href="landing.html">Overview</a><a href="../docs/README_OSS_EN.md">Docs ↗</a
+          ><button id="theme" aria-label="Switch color theme" title="Switch color theme">◐</button>
+        </div>
+      </nav>
+    </header>
+    <main>
+      <div class="heading">
+        <div>
+          <p class="kicker">RENDER LAB</p>
+          <h1>One PDF. Two renderers.</h1>
+          <p class="intro">
+            Render the same pages at 640 pixels wide and compare the pixels, timing and memory on your
+            machine.
+          </p>
+        </div>
+      </div>
+      <div class="controls">
+        <div class="field">
+          <label for="sample">Document</label
+          ><select id="sample" disabled>
+            <option value="atlas">Tidal harmonics · vector deck</option>
+            <option value="book">Secure Hash Standard · text book</option>
+            <option value="stream">Interference field · large stream</option>
+          </select>
+        </div>
+        <label class="drop" id="drop"
+          ><span>Drop a PDF or <u>browse</u></span
+          ><input type="file" id="upload" accept=".pdf,application/pdf" disabled
+        /></label>
+        <div class="field">
+          <label for="engine">EXReader runtime</label
+          ><select id="engine" disabled>
+            <option value="native">Native DLL</option>
+            <option value="wasm">WebAssembly</option>
+          </select>
+        </div>
+        <button id="race" class="primary" disabled>
+          <span aria-hidden="true">▶</span> Race EXReader vs pdf.js
+        </button>
+      </div>
+      <div class="statusline">
+        <p id="status" role="status" aria-live="polite">Ready to render.</p>
+        <div class="pager">
+          <button id="prev" aria-label="Previous page" disabled>←</button
+          ><span id="page-label">Page —</span
+          ><button id="next" aria-label="Next page" disabled>→</button>
+        </div>
+      </div>
+      <section id="comparison" aria-label="Rendered pages">
+        <figure>
+          <figcaption>
+            <strong><b class="dot ex"></b>EXReader</strong><span id="engine-label">Native DLL</span>
+          </figcaption>
+          <div class="paper">
+            <canvas id="ex" aria-label="EXReader page"></canvas
+            ><span class="empty">Run the race to see this page</span>
+          </div>
+        </figure>
+        <figure>
+          <figcaption>
+            <strong><b class="dot js"></b>pdf.js</strong><span>Browser worker</span>
+          </figcaption>
+          <div class="paper">
+            <canvas id="js" aria-label="pdf.js page"></canvas
+            ><canvas id="diff" hidden aria-label="Pixel differences in magenta"></canvas
+            ><span class="empty">Run the race to see this page</span>
+          </div>
+        </figure>
+      </section>
+      <div class="inspection">
+        <label><input type="checkbox" id="overlay" disabled /> Pixel-diff overlay</label
+        ><small id="diff-info"></small><button id="extract" hidden>Extract page text</button>
+      </div>
+      <pre id="extracted" hidden></pre>
+      <section class="measure">
+        <div>
+          <p class="kicker">MEASUREMENTS</p>
+          <h2>Race results</h2>
+          <p id="ratio" aria-live="polite">Start a race to measure both engines.</p>
+        </div>
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>EXReader</th>
+                <th>pdf.js</th>
+                <th>pdf.js / EXReader</th>
+              </tr>
+            </thead>
+            <tbody id="metrics"></tbody>
+          </table>
+        </div>
+      </section>
+      <details>
+        <summary>Timing and memory method</summary>
+        <p>
+          Each engine opens the same in-memory bytes, then renders every page once, in order. Full-deck
+          time sums page times and includes page one. Native DLL loading, worker startup, upload, preview
+          transport, hashing and pixel inspection are outside the clocks. pdf.js reads a canvas pixel to
+          flush pending drawing. The WASM path returns a JavaScript-owned RGBA buffer.
+        </p>
+        <p>
+          Native peak is the fresh Python + DLL process high-water RSS. Browser peak samples the
+          dedicated browser process tree every 25 ms, including its worker and browser overhead. Shared
+          pages can count in multiple processes. The launcher enables this counter. Values are shown in
+          decimal MB.
+        </p>
+      </details>
+    </main>
+    <footer>
+      <span>EXReader / Render lab</span><a href="evidence/charts.html">Recorded runs ↗</a>
+    </footer>
+    <script type="module" src="lab.js"></script>
+  </body>
+</html>

@@ -1,0 +1,675 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>EXReader benchmark results</title><style>
+      :root {
+        color-scheme: light;
+        --paper: #f7f8f3;
+        --card: #fff;
+        --ink: #162820;
+        --sub: #4f6358;
+        --line: #ccd6ca;
+        --soft: #e8eee3;
+        --ex: #246d4c;
+        --js: #b85f2b;
+        --stage: #dfe9d7;
+        --shadow: #163d272a;
+        --code: #132c24;
+        --code-ink: #e4eddf;
+        font:
+          16px/1.5 "Inter",
+          "Segoe UI",
+          Arial,
+          sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          color-scheme: dark;
+          --paper: #111a16;
+          --card: #18251e;
+          --ink: #ebf2e9;
+          --sub: #abbcaf;
+          --line: #394b3d;
+          --soft: #223328;
+          --ex: #8cd4a4;
+          --js: #eeaa81;
+          --stage: #263d2f;
+          --shadow: #0006;
+          --code: #0c1712;
+          --code-ink: #e4eddf;
+        }
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --paper: #111a16;
+        --card: #18251e;
+        --ink: #ebf2e9;
+        --sub: #abbcaf;
+        --line: #394b3d;
+        --soft: #223328;
+        --ex: #8cd4a4;
+        --js: #eeaa81;
+        --stage: #263d2f;
+        --shadow: #0006;
+        --code: #0c1712;
+        --code-ink: #e4eddf;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+      }
+      body {
+        background: var(--paper);
+        color: var(--ink);
+        margin: 0;
+      }
+      nav,
+      main,
+      footer {
+        width: min(1190px, 90vw);
+        margin: auto;
+      }
+      header {
+        border-bottom: 1px solid var(--line);
+      }
+      nav,
+      footer,
+      .actions,
+      .brand,
+      .navlinks,
+      .chartcontrols,
+      .chartlegend,
+      .tabs {
+        display: flex;
+        align-items: center;
+      }
+      nav {
+        height: 72px;
+        gap: 36px;
+      }
+      .brand {
+        gap: 12px;
+        font-size: 23px;
+        font-weight: 720;
+        letter-spacing: -1.2px;
+      }
+      .mark {
+        width: 22px;
+        height: 23px;
+        display: inline-block;
+        transform: skewY(-14deg);
+        background: repeating-linear-gradient(to bottom, var(--ex) 0 5px, transparent 5px 8px);
+      }
+      .navlinks {
+        gap: 28px;
+        margin-left: auto;
+      }
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      button,
+      select {
+        font: inherit;
+        cursor: pointer;
+        color: var(--ink);
+      }
+      button:focus-visible,
+      select:focus-visible,
+      a:focus-visible {
+        outline: 3px solid var(--ex);
+        outline-offset: 4px;
+      }
+      .navlinks,
+      footer {
+        font-size: 14px;
+      }
+      .icon,
+      .secondary,
+      .tabs button,
+      select {
+        border: 1px solid var(--line);
+        background: var(--card);
+        border-radius: 7px;
+      }
+      .icon {
+        font-size: 20px;
+        padding: 1px 9px;
+      }
+      .hero {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6%;
+        align-items: center;
+        padding: 68px 0 57px;
+      }
+      .hero > *, .codebox {
+        min-width: 0;
+      }
+      .eyebrow,
+      .cap,
+      .legend,
+      .eyelink {
+        font:
+          600 11px/1.5 "IBM Plex Mono",
+          Consolas,
+          monospace;
+        letter-spacing: 0.13em;
+        text-transform: uppercase;
+      }
+      .eyebrow {
+        margin: 0 0 19px;
+        color: var(--ex);
+      }
+      h1,
+      h2,
+      h3,
+      p,
+      figure {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(50px, 5.65vw, 84px);
+        letter-spacing: -0.072em;
+        line-height: 0.99;
+        font-weight: 610;
+      }
+      h1 em {
+        font-style: normal;
+        color: var(--ex);
+      }
+      .lead {
+        font-size: clamp(17px, 1.4vw, 21px);
+        line-height: 1.5;
+        color: var(--sub);
+        max-width: 43ch;
+        margin-top: 22px;
+      }
+      .actions {
+        gap: 19px;
+        margin-top: 27px;
+        flex-wrap: wrap;
+      }
+      .primary,
+      .secondary {
+        padding: 11px 16px;
+        display: inline-block;
+        font-weight: 640;
+        font-size: 14px;
+      }
+      .primary {
+        border-radius: 7px;
+        background: var(--ink);
+        color: var(--paper);
+      }
+      .secondary {
+        background: transparent;
+      }
+      .commands {
+        margin-top: 15px;
+        font:
+          12px/1.5 Consolas,
+          monospace;
+        color: var(--sub);
+      }
+      .exhibit {
+        border: 1px solid var(--line);
+        border-radius: 17px;
+        overflow: hidden;
+        background: var(--card);
+      }
+      .frame {
+        background-color: var(--stage);
+        background-image:
+          linear-gradient(to right, color-mix(in srgb, var(--ex) 10%, transparent) 1px, transparent 1px),
+          linear-gradient(to bottom, color-mix(in srgb, var(--ex) 10%, transparent) 1px, transparent 1px);
+        background-size: 24px 24px;
+        padding: 11% 7%;
+        display: grid;
+        place-items: center;
+      }
+      .frame img {
+        display: block;
+        width: 100%;
+        aspect-ratio: 640/440;
+        height: auto;
+        transform: rotate(-3deg);
+        border-radius: 2px;
+        box-shadow:
+          5px 7px 0 #f0eee0,
+          6px 8px 0 #9fac9e,
+          9px 11px 0 #d4d9cd,
+          10px 12px 0 #a1b1a2,
+          15px 22px 27px var(--shadow);
+      }
+      .exhibit figcaption {
+        padding: 13px 16px;
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .cap {
+        letter-spacing: 0.08em;
+        color: var(--ink);
+      }
+      .band {
+        border-top: 1px solid var(--line);
+        padding: 39px 0;
+      }
+      .sectionhead {
+        display: flex;
+        gap: 24px;
+        justify-content: space-between;
+        align-items: end;
+        margin-bottom: 21px;
+      }
+      .sectionhead h2,
+      dialog h2 {
+        font-size: clamp(28px, 3.4vw, 46px);
+        line-height: 1.05;
+        letter-spacing: -0.052em;
+        font-weight: 600;
+      }
+      .sectionhead .eyebrow {
+        margin-bottom: 9px;
+      }
+      .sectionhead p:last-child:not(.eyebrow) {
+        color: var(--sub);
+        max-width: 48ch;
+        font-size: 15px;
+      }
+      .chartbox {
+        border-radius: 13px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        padding: 20px 24px;
+      }
+      .chartcontrols {
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .chartcontrols label {
+        font-size: 13px;
+        color: var(--sub);
+      }
+      select {
+        padding: 6px;
+        margin-left: 5px;
+      }
+      .chartlegend {
+        gap: 15px;
+        margin: 17px 0 8px;
+      }
+      .legend {
+        letter-spacing: 0.05em;
+        font-size: 10px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .legend:before {
+        content: "";
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--ex);
+      }
+      .legend + .legend:before {
+        background: var(--js);
+      }
+      .bars {
+        display: grid;
+      }
+      .barrow {
+        display: grid;
+        grid-template-columns: minmax(100px, 1.1fr) 2.4fr;
+        gap: 20px;
+        border-top: 1px solid var(--line);
+        padding: 11px 0;
+        align-items: center;
+      }
+      .barrow b {
+        font-size: 14px;
+        font-weight: 590;
+        overflow-wrap: anywhere;
+      }
+      .plotline {
+        display: grid;
+        grid-template-columns: 1fr 83px;
+        align-items: center;
+        gap: 8px;
+      }
+      .plotline i {
+        height: 7px;
+        display: block;
+        background: var(--ex);
+        border-radius: 2px;
+      }
+      .plotline + .plotline i {
+        background: var(--js);
+      }
+      .plotline span {
+        font:
+          12px/1.5 Consolas,
+          monospace;
+        text-align: right;
+      }
+      .note,
+      .sources {
+        font-size: 13px;
+        color: var(--sub);
+        margin-top: 12px;
+      }
+      .sources a {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      .tablewrap {
+        overflow-x: auto;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 14px;
+        line-height: 1.45;
+      }
+      th,
+      td {
+        text-align: left;
+        vertical-align: top;
+        border-bottom: 1px solid var(--line);
+        padding: 12px 11px;
+      }
+      th:first-child {
+        padding-left: 0;
+      }
+      thead th {
+        font-size: 17px;
+      }
+      tbody th {
+        font-weight: 600;
+        width: 13%;
+      }
+      td {
+        width: 22%;
+      }
+      td:nth-child(2),
+      thead th:nth-child(2) {
+        background: var(--soft);
+      }
+      .quick {
+        display: grid;
+        grid-template-columns: 1fr 1.5fr;
+        gap: 45px;
+        align-items: start;
+      }
+      .quick > .sectionhead {
+        display: block;
+      }
+      .quick .sectionhead p:last-child {
+        margin-top: 16px;
+      }
+      .codebox {
+        background: var(--code);
+        color: var(--code-ink);
+        border-radius: 12px;
+        padding: 15px 20px;
+      }
+      .tabs {
+        gap: 5px;
+        border-bottom: 1px solid #ffffff26;
+        padding-bottom: 10px;
+      }
+      .tabs button {
+        padding: 5px 10px;
+        background: transparent;
+        color: var(--code-ink);
+        border-color: transparent;
+        font-size: 14px;
+      }
+      .tabs button[aria-selected="true"] {
+        background: #375448;
+        border-color: #688474;
+      }
+      .codebox pre,
+      dialog pre {
+        margin: 15px 0;
+        font:
+          13px/1.6 "IBM Plex Mono",
+          Consolas,
+          monospace;
+        overflow-x: auto;
+        tab-size: 2;
+      }
+      .codebox p {
+        font-size: 12px;
+        color: #bacdbf;
+      }
+      .codebox a {
+        text-decoration: underline;
+      }
+      footer {
+        padding: 20px 0 35px;
+        border-top: 1px solid var(--line);
+        gap: 18px;
+        color: var(--sub);
+      }
+      footer .brand {
+        margin-right: auto;
+        color: var(--ink);
+        font-size: 16px;
+      }
+      dialog {
+        background: var(--paper);
+        color: var(--ink);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 25px;
+        max-width: min(500px, 90vw);
+      }
+      dialog p {
+        margin: 15px 0;
+      }
+      dialog::backdrop {
+        background: #0b1d16aa;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 800px) {
+        .hero {
+          grid-template-columns: 1fr;
+          gap: 30px;
+          padding: 36px 0;
+        }
+        .frame {
+          padding: 7% 12%;
+        }
+        .hero h1 br {
+          display: none;
+        }
+        .exhibit {
+          max-width: 580px;
+        }
+        .navlinks {
+          gap: 16px;
+        }
+        .quick {
+          grid-template-columns: 1fr;
+          gap: 10px;
+        }
+        .sectionhead {
+          display: block;
+        }
+        .sectionhead > p {
+          margin-top: 10px;
+        }
+        .band {
+          padding: 30px 0;
+        }
+        .tablewrap table {
+          min-width: 740px;
+        }
+      }
+      @media (max-width: 540px) {
+        nav {
+          height: 58px;
+          gap: 10px;
+        }
+        .navlinks a:not(:last-of-type) {
+          display: none;
+        }
+        .lead {
+          margin-top: 15px;
+        }
+        .chartbox {
+          padding: 12px;
+        }
+        .barrow {
+          grid-template-columns: 1fr;
+          gap: 4px;
+        }
+        .exhibit figcaption {
+          display: block;
+        }
+        .exhibit .cap {
+          margin-right: 8px;
+        }
+        .actions {
+          gap: 8px;
+        }
+        footer {
+          flex-wrap: wrap;
+        }
+        .cap {
+          font-size: 10px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+      }
+    </style><main>
+      <section class="band" id="benchmarks">
+        <div class="sectionhead">
+          <div>
+            <p class="eyebrow">Benchmarks</p>
+            <h2>Rendering performance.</h2>
+          </div>
+          <p>Inspect the recorded runs, then use the render lab to measure your own documents.</p>
+        </div>
+        <div class="chartbox">
+          <div class="chartcontrols">
+            <label
+              >Dataset
+              <select id="dataset">
+                <option value="races">EXReader vs pdf.js</option>
+                <option value="audit">Native before / after</option>
+              </select></label
+            ><label
+              >Measure
+              <select id="metric">
+                <option value="deck_ms">Full-deck render</option>
+                <option value="open_ms">Open</option>
+                <option value="first_ms">First-page render</option>
+                <option value="peak_bytes">Peak memory</option>
+              </select></label
+            >
+          </div>
+          <div class="chartlegend">
+            <span class="legend" id="legend-a"></span><span class="legend" id="legend-b"></span>
+          </div>
+          <div class="bars" id="bars" aria-live="polite"></div>
+          <p class="note" id="chart-note"></p>
+        </div>
+        <p class="sources">
+          Source data &nbsp; <a href="head-to-head.json">Browser runs (JSON)</a> ·
+          <a href="../../docs/validation/audit-perf-20261210.json">Native audit (JSON)</a>
+        </p>
+      </section>
+      </main><script type="application/json" id="evidence">{"races":{"atlas.pdf \u00b7 native":{"exreader":{"open_ms":0.41915000019798754,"first_ms":16.297150000355032,"deck_ms":257.03835000103936,"peak_bytes":29024256.0},"pdfjs":{"open_ms":7.9500000001862645,"first_ms":77.35000000009313,"deck_ms":333.60000000009313,"peak_bytes":578908160.0}},"atlas.pdf \u00b7 wasm":{"exreader":{"open_ms":2.3000000002793968,"first_ms":42.299999999813735,"deck_ms":273.6499999994412,"peak_bytes":588797952.0},"pdfjs":{"open_ms":8.200000000186265,"first_ms":68.00000000046566,"deck_ms":325.8000000002794,"peak_bytes":580706304.0}},"shs.pdf \u00b7 native":{"exreader":{"open_ms":1.0750999999800115,"first_ms":9.909300000344956,"deck_ms":429.7080000001188,"peak_bytes":34052096.0},"pdfjs":{"open_ms":15.5,"first_ms":151.34999999962747,"deck_ms":957.5999999996275,"peak_bytes":656916480.0}},"shs.pdf \u00b7 wasm":{"exreader":{"open_ms":4.75,"first_ms":39.40000000037253,"deck_ms":487.0500000002794,"peak_bytes":677867520.0},"pdfjs":{"open_ms":13.75,"first_ms":161.25,"deck_ms":989.25,"peak_bytes":656291840.0}},"stream.pdf \u00b7 native":{"exreader":{"open_ms":0.6339499996101949,"first_ms":91.0074500002338,"deck_ms":91.0074500002338,"peak_bytes":31324160.0},"pdfjs":{"open_ms":6.850000000093132,"first_ms":408.95000000018626,"deck_ms":408.95000000018626,"peak_bytes":761669632.0}},"stream.pdf \u00b7 wasm":{"exreader":{"open_ms":2.2999999998137355,"first_ms":123.0,"deck_ms":123.0,"peak_bytes":666421248.0},"pdfjs":{"open_ms":6.599999999627471,"first_ms":423.65000000037253,"deck_ms":423.65000000037253,"peak_bytes":758011904.0}}},"audit":{"ASCII text boundaries":[65.77275,11.86205],"Mixed-script boundaries":[31.76975,14.4923],"EPUB chapter with 4,096 media entries":[52.8234,12.48385],"Fixed-page text range selection":[12.4556,0.2001],"Large PDF stream":[14.90545,5.24455],"120-page mixed PDF":[1.51285,1.55765],"Flat PDF composition":[8.8542,7.54885],"Grouped PDF composition":[6.26485,6.17485],"Short reflow":[1.22335,1.14175],"One long chapter":[1.5247,1.28465],"Many chapters":[1.3571,1.26225]},"repeats":4,"browser":"158.0.8127.108","native_bytes":9334784,"wasm_bytes":1277064,"pdfjs_modules_bytes":1746199,"pdfjs_zip_bytes":2608760}</script><script id="chart-code">
+      (() => {
+        const data = JSON.parse(document.getElementById("evidence").textContent);
+        const el = (id) => document.getElementById(id),
+          fmt = (n) => new Intl.NumberFormat("en", { maximumFractionDigits: 2 }).format(n);
+        const labels = {
+          "atlas.pdf": "Vector deck",
+          "shs.pdf": "NIST text book",
+          "stream.pdf": "Large stream",
+        };
+        function draw() {
+          const audit = el("dataset").value === "audit",
+            metric = el("metric").value,
+            memory = !audit && metric === "peak_bytes";
+          el("metric").closest("label").hidden = audit;
+          const a = audit ? "Before" : "EXReader",
+            b = audit ? "After" : "pdf.js";
+          el("legend-a").textContent = a;
+          el("legend-b").textContent = b;
+          const rows = audit
+            ? Object.entries(data.audit || {})
+            : Object.entries(data.races || {}).map(([key, d]) => {
+                const split = key.lastIndexOf(" · ");
+                const file = key.slice(0, split), mode = key.slice(split + 3);
+                return [(labels[file] || file) + " · " + mode, [d.exreader[metric], d.pdfjs[metric]]];
+              });
+          const bars = el("bars");
+          bars.replaceChildren();
+          for (const [label, values] of rows) {
+            const row = document.createElement("div"),
+              title = document.createElement("b"),
+              group = document.createElement("div");
+            row.className = "barrow";
+            title.textContent = label;
+            row.append(title, group);
+            for (const [i, value] of values.entries()) {
+              const line = document.createElement("div"),
+                mark = document.createElement("i"),
+                number = document.createElement("span");
+              line.className = "plotline";
+              mark.style.width = (100 * value) / Math.max(...values, 0.001) + "%";
+              number.textContent = fmt(memory ? value / 1e6 : value) + (memory ? " MB" : " ms");
+              line.title = (i ? b : a) + " · " + number.textContent;
+              line.setAttribute("aria-label", line.title);
+              line.append(mark, number);
+              group.append(line);
+            }
+            bars.append(row);
+          }
+          el("chart-note").textContent =
+            (audit
+              ? "Balanced native audit, median time per operation. Before and after use the same input on the same machine."
+              : memory
+                ? "Median peak. Native uses the Python + DLL high-water RSS. Browser runs sample the dedicated browser tree every 25 ms, including host and shared memory."
+                : "Median of " +
+                  data.repeats +
+                  " fresh browser runs per pair at 640 px. Full-deck time includes the first render of every page.") +
+            " Bars are scaled within each pair.";
+        }
+        el("dataset").onchange = el("metric").onchange = draw;
+        draw();
+        if (el("size-native") && data.native_bytes) {
+          const mb = (n) => fmt(n / 1e6) + " MB";
+          el("size-native").textContent =
+            mb(data.native_bytes) + " Windows x64 DLL. " + mb(data.wasm_bytes) + " PDF WASM module.";
+          el("size-js").textContent =
+            mb(data.pdfjs_modules_bytes) +
+            " main + worker JS, uncompressed. " +
+            mb(data.pdfjs_zip_bytes) +
+            " packaged with optional assets.";
+          const v = data.races["atlas.pdf · native"];
+          if (v) {
+            el("rss-native").textContent =
+              mb(v.exreader.peak_bytes) + " · vector deck, Python + DLL high-water RSS.";
+            el("rss-js").textContent =
+              mb(v.pdfjs.peak_bytes) + " · same deck, sampled browser tree RSS.";
+          }
+        }
+      })();
+    </script></html>
