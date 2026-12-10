@@ -986,7 +986,8 @@ if(EXR_FULL_TESTS)
   if(EXR_ENABLE_PDF_JPX)
     target_compile_definitions(exreader-fixed-pdf-test PRIVATE EXR_ENABLE_PDF_JPX=1)
   endif()
-  if(EXR_BUILD_SHARED_COMPAT)
+  # ctypes cannot load an ASan library into an unsanitized Python runtime.
+  if(EXR_BUILD_SHARED_COMPAT AND NOT EXR_SANITIZE)
     add_test(NAME native-pdf-content-reads COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pdf_content_reads.py $<TARGET_FILE:exreader>)
   endif()
