@@ -21,6 +21,18 @@ static exr_font *font;
   } while (0)
 #define OK(x) CHECK((x) == EXR_OK)
 
+/* Walk the original ranges independently of the generated block offsets. */
+static void check_property(const exr_unicode_range *ranges, size_t count,
+                           const uint16_t *blocks, const uint8_t *ascii) {
+  size_t i = 0;
+  for (uint32_t cp = 0; cp <= 0x10ffff; cp++) {
+    while (i < count && ranges[i].last < cp) i++;
+    int expected = i < count && ranges[i].first <= cp ? ranges[i].value : 0;
+    CHECK(exr_unicode_property(ranges, count, blocks, cp) == expected);
+    if (cp < 128) CHECK((ascii ? ascii[cp] : 0) == expected);
+  }
+}
+
 static size_t encode(char *out, uint32_t cp) {
   if (cp < 0x80) {
     out[0] = (char)cp;
@@ -764,6 +776,12 @@ int main(int argc, char **argv) {
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 #endif
   validation();
+  check_property(exr_gcb_ranges, EXR_GCB_RANGE_COUNT, exr_gcb_blocks, exr_ascii_gcb);
+  check_property(exr_lb_ranges, EXR_LB_RANGE_COUNT, exr_lb_blocks, exr_ascii_lb);
+  check_property(exr_incb_ranges, EXR_INCB_RANGE_COUNT, exr_incb_blocks, NULL);
+  check_property(exr_ep_ranges, EXR_EP_RANGE_COUNT, exr_ep_blocks, NULL);
+  check_property(exr_eaw_ranges, EXR_EAW_RANGE_COUNT, exr_eaw_blocks, NULL);
+  check_property(exr_gc_ranges, EXR_GC_RANGE_COUNT, exr_gc_blocks, NULL);
   grapheme_conformance(argv[1]);
   line_conformance(argv[1]);
   line_opportunities();

@@ -12,6 +12,24 @@ static exr_text_region region(size_t start,size_t end,double x) {
 }
 static int cancel(void *context) { return *(int *)context; }
 static int later(void *context) { unsigned *calls=context; return ++*calls>=3; }
+static void snapshot_budget(void) {
+  const size_t limit=(size_t)128*1024*1024,nr=1000000;
+  exr_fixed_text *text=NULL;
+  OK(exr_fixed_text_create(NULL,0,NULL,0,NULL,&text,&error));
+  size_t base=exr_fixed_text_memory_size(text);
+  CHECK(base<=1+2*sizeof(void *)+3*sizeof(size_t));
+  exr_fixed_text_free(text);
+  size_t length=limit-base-nr*sizeof(exr_text_region);
+  CHECK(length<=(size_t)64*1024*1024);
+  char *bytes=calloc(length+1,1);
+  exr_text_region *regions=calloc(nr,sizeof(*regions));
+  CHECK(bytes && regions);
+  OK(exr_fixed_text_create(bytes,length,regions,nr,NULL,&text,&error));
+  CHECK(exr_fixed_text_memory_size(text)==limit);
+  exr_fixed_text_free(text);
+  CHECK(exr_fixed_text_create(bytes,length+1,regions,nr,NULL,&text,&error)==EXR_LIMIT && !text);
+  free(regions); free(bytes);
+}
 static void snapshots(void) {
   char bytes[7]="A\xe4\xb8\xad\0B"; const char expected[6]={'A',(char)0xe4,(char)0xb8,(char)0xad,0,'B'};
   exr_text_region regions[4]={0}; exr_fixed_text *text=NULL; const exr_text_region *view; size_t size,count;
@@ -112,6 +130,44 @@ static void queries(void) {
   OK(exr_fixed_text_find(t,"x",1,0,NULL,&a,&b,&error)); CHECK(a==SIZE_MAX && b==SIZE_MAX);
   OK(exr_fixed_text_hit(t,0,0,0,0,NULL,&hit,&error)); CHECK(hit==SIZE_MAX); exr_fixed_text_free(t);
 }
+/* Compare against a full scan, including provider order and duplicate ranges. */
+static void selection_windows(void) {
+  enum { nr=1024, length=2048 };
+  const size_t widths[]={0,2,2,5};
+  exr_text_region *source=malloc(nr*sizeof(*source));
+  char bytes[length]; memset(bytes,'a',sizeof(bytes)); CHECK(source);
+  for(unsigned mode=0;mode<4;mode++) {
+    for(size_t i=0;i<nr;i++) {
+      size_t index=mode==3 ? i*701%nr : i;
+      size_t start=index/4*8;
+      source[i]=region(start,start+widths[index%4],(double)i);
+      source[i].flags=(unsigned)i&3;
+    }
+    if(mode==1) source[nr/2].end=length;
+    if(mode==2) source[nr/2].start=0;
+    exr_fixed_text *t=NULL;
+    OK(exr_fixed_text_create(bytes,length,source,nr,NULL,&t,&error));
+    for(size_t j=0;j<128;j++) {
+      size_t start=j<2 ? 0 : j==2 ? length-1 : j*7919%(length+1);
+      size_t end=j==0 ? length : j<3 ? start+1 : start+j%19;
+      if(end>length) end=length;
+      exr_text_region *out=NULL;
+      size_t count,found=0;
+      OK(exr_fixed_text_select(t,start,end,NULL,&out,&count,&error));
+      for(size_t i=0;i<nr;i++) {
+        const exr_text_region *r=&source[i];
+        if(start==end || r->start==r->end || r->end<=start || end<=r->start) continue;
+        CHECK(found<count && out[found].start==r->start && out[found].end==r->end);
+        CHECK(out[found].flags==r->flags && !memcmp(out[found].quad,r->quad,sizeof(r->quad)));
+        found++;
+      }
+      CHECK(found==count && (found!=0)==(out!=NULL));
+      exr_free(out);
+    }
+    exr_fixed_text_free(t);
+  }
+  free(source);
+}
 static exr_fixed_text *snapshot(const char *bytes,size_t size) {
   exr_fixed_text *t=NULL; OK(exr_fixed_text_create(bytes,size,NULL,0,NULL,&t,&error)); return t;
 }
@@ -161,4 +217,4 @@ static void fixed_anchors(void) {
   CHECK(exr_fixed_anchor_create("",t,0,0,&point,&error)==EXR_ARGUMENT && !point.page_id);
   exr_fixed_anchor_free(&a); exr_fixed_text_free(t); exr_fixed_anchor_free(NULL);
 }
-int main(void) { snapshots(); loaders(); queries(); fixed_anchors(); printf("%u generic fixed text checks passed\n",checks); return 0; }
+int main(void) { snapshots(); snapshot_budget(); loaders(); queries(); selection_windows(); fixed_anchors(); printf("%u generic fixed text checks passed\n",checks); return 0; }

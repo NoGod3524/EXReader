@@ -88,7 +88,7 @@ int main(int argc,char **argv) {
   CHECK(argc==2); snprintf(path,sizeof(path),"%s/pdf-graphics.pdf",argv[1]); input=fopen(path,"rb"); CHECK(input && !fseek(input,0,SEEK_END)); length=ftell(input); CHECK(length>0); rewind(input); data=malloc((size_t)length);
   CHECK(data && fread(data,1,(size_t)length,input)==(size_t)length); fclose(input); OK(exr_pdf_open(data,(size_t)length,&file,&error));
   OK(exr_pdf_pages(file,&pages,&count,&error)); CHECK(count==1); resources=pages[0].resources;
-  { exr_buffer content={0}; exr_pdf_draw_callbacks cb=callbacks(); reset(&r); OK(exr_pdf_content(file,pages[0].contents,&content,&error)); OK(exr_pdf_draw_ops(file,resources,content.data,content.size,NULL,&cb,&r,NULL,&error)); free(content.data);
+  { exr_pdf_page_content content={0}; exr_pdf_draw_callbacks cb=callbacks(); reset(&r); OK(exr_pdf_content(file,pages[0].contents,&content,&error)); OK(exr_pdf_draw_ops(file,resources,content.data,content.size,NULL,&cb,&r,NULL,&error)); free(content.owned);
     pixel(&r,0,0,255,255,255); pixel(&r,1,1,255,0,0); pixel(&r,2,2,0,0,255); pixel(&r,5,5,255,0,0); release(&r);
   }
   run(file,resources,"q 1 1 2 2 re W n 1 0 0 rg 0 0 8 8 re f Q 0 0 1 rg 6 6 1 1 re f",NULL,&r);

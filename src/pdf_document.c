@@ -47,7 +47,7 @@ static exr_status program(void *context,const exr_pdf_font_info *info,exr_font_i
   return exr_font_source(d->font,selected,out,e);
 }
 static exr_status draw_ex(void *context,size_t page,const double matrix[6],const exr_draw_sink_ex *sink,const exr_control *control,exr_error *e) {
-  pdf_document *d=context; exr_buffer content={0}; exr_status status=reader(d,e);
+  pdf_document *d=context; exr_pdf_page_content content={0}; exr_status status=reader(d,e);
   if(status!=EXR_OK) return status;
   if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"PDF page is out of range");
   exr_pdf_control(d->file,control);
@@ -74,7 +74,7 @@ static exr_status draw_ex(void *context,size_t page,const double matrix[6],const
   }
   exr_pdf_diag_trace=previous;
 #endif
-  free(content.data);
+  free(content.owned);
   /* Failed lazy resolution/decoding can leave a sticky parser error. Rebuild
      the reader on the next request, so another page remains independently usable. */
   if(status!=EXR_OK) discard_reader(d); else exr_pdf_operation_end(d->file);
@@ -121,7 +121,7 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
   b->regions[b->count++]=r; return EXR_OK;
 }
 static exr_status text(void *context,size_t page,const exr_control *control,exr_fixed_text **out,exr_error *e) {
-  pdf_document *d=context; text_builder b={0}; exr_buffer content={0}; exr_status status=reader(d,e);
+  pdf_document *d=context; text_builder b={0}; exr_pdf_page_content content={0}; exr_status status=reader(d,e);
   *out=NULL; if(status!=EXR_OK) return status;
   if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"PDF page is out of range");
   exr_pdf_control(d->file,control);
@@ -129,7 +129,7 @@ static exr_status text(void *context,size_t page,const exr_control *control,exr_
   if(status==EXR_OK) status=exr_pdf_content(d->file,d->pages[page].contents,&content,e);
   if(status==EXR_OK) status=exr_pdf_text_ops(d->file,d->pages[page].resources,content.data,content.size,collect_text,&b,control,e);
   if(status==EXR_OK) status=exr_fixed_text_create(b.bytes.data,b.bytes.size,b.regions,b.count,control,out,e);
-  free(content.data); free(b.bytes.data); free(b.regions);
+  free(content.owned); free(b.bytes.data); free(b.regions);
   if(status!=EXR_OK) discard_reader(d); else exr_pdf_operation_end(d->file);
   return status;
 }

@@ -111,31 +111,48 @@ exr_status exr_pdf_pages(exr_pdf_file *file,exr_pdf_page_info **pages,size_t *co
   if(error) *error=r.error;
   return r.error.code;
 }
-exr_status exr_pdf_content(exr_pdf_file *file,uint32_t contents,exr_buffer *out,exr_error *error) {
-  page_reader r={0}; uint32_t at; const exr_pdf_value *v; size_t total=0,pass;
+exr_status exr_pdf_content(exr_pdf_file *file,uint32_t contents,exr_pdf_page_content *out,exr_error *error) {
+  page_reader r={0};
+  exr_pdf_page_content content={0};
+  uint32_t first;
+  size_t total=0;
   if(out) memset(out,0,sizeof(*out));
   if(!file || !out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF content input/output");
   r.file=file; contents=resolved(&r,contents);
-  for(pass=0;pass<2 && r.error.code==EXR_OK;pass++) {
-    v=exr_pdf_value_at(file,contents); at=v && v->kind==EXR_PDF_ARRAY ? v->first : contents;
-    while(at!=EXR_PDF_NONE) {
-      uint32_t next=EXR_PDF_NONE,id; const unsigned char *data; size_t size;
-      v=exr_pdf_value_at(file,contents); if(v && v->kind==EXR_PDF_ARRAY) next=exr_pdf_value_at(file,at)->next;
-      id=resolved(&r,at);
+  const exr_pdf_value *v=exr_pdf_value_at(file,contents);
+  int array=v && v->kind==EXR_PDF_ARRAY;
+  first=array ? v->first : contents;
+  for(unsigned pass=0;pass<2 && r.error.code==EXR_OK;pass++) {
+    for(uint32_t at=first,next;at!=EXR_PDF_NONE;at=next) {
+      const unsigned char *data; size_t size;
+      /* Resolving an indirect reference can move the value arena. */
+      next=array ? exr_pdf_value_at(file,at)->next : EXR_PDF_NONE;
+      uint32_t id=resolved(&r,at);
       if(r.error.code!=EXR_OK || exr_pdf_stream_data(file,id,&data,&size,&r.error)!=EXR_OK) break;
       if(!pass) {
         if(size>EXR_MAX_TEXT-total) { exr_fail(&r.error,EXR_LIMIT,"PDF page content exceeds 64 MiB"); break; }
+        if(at==first && next==EXR_PDF_NONE) {
+          out->data=data; out->size=size;
+          return exr_fail(error,EXR_OK,"");
+        }
         total+=size;
-      } else { if(size) memcpy(out->data+out->size,data,size); out->size+=size; }
-      at=next;
+      } else {
+        if(size) memcpy(content.owned+content.size,data,size);
+        content.size+=size;
+      }
     }
     if(!pass && r.error.code==EXR_OK) {
-      out->data=malloc(total+1); out->capacity=total+1;
-      if(!out->data) exr_fail(&r.error,EXR_MEMORY,"PDF page content allocation failed");
+      if(!total) { content.data=(const unsigned char *)""; break; }
+      content.owned=malloc(total+1);
+      if(!content.owned) { exr_fail(&r.error,EXR_MEMORY,"PDF page content allocation failed"); break; }
+      content.data=content.owned;
     }
   }
-  if(r.error.code!=EXR_OK) { free(out->data); memset(out,0,sizeof(*out)); }
-  else out->data[out->size]=0;
+  if(r.error.code!=EXR_OK) free(content.owned);
+  else {
+    if(content.owned) content.owned[content.size]=0;
+    *out=content;
+  }
   if(error) *error=r.error;
   return r.error.code;
 }
