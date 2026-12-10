@@ -116,6 +116,23 @@ static void elements(void) {
   CHECK(contains(t, "[Audio: a.wav, 0:01]") && contains(t, "[Video: v.mp4, 0:13]") && contains(t, "[Audio: bg.mp3, about 0:03]"));
   CHECK(contains(t, "Intro") && contains(t, "Outro"));
   CHECK(!contains(t, "no audio"));   /* the label replaces fallback text that would contradict it */
+#ifdef EXR_TEST_DOCUMENT_EXPORT
+  {
+    void *bytes = NULL;
+    size_t size;
+    mz_zip_archive reader = {0};
+    mz_zip_archive_file_stat info;
+    OK(exr_document_export_epub(d, NULL, &bytes, &size, &error));
+    CHECK(mz_zip_reader_init_mem(&reader, bytes, size, 0));
+    int index = mz_zip_reader_locate_file(&reader, "OPS/c1.xhtml", NULL, 0);
+    CHECK(index >= 0 && mz_zip_reader_file_stat(&reader, (mz_uint)index, &info));
+    char *xml = calloc((size_t)info.m_uncomp_size + 1, 1);
+    CHECK(xml && mz_zip_reader_extract_to_mem(&reader, (mz_uint)index, xml, (size_t)info.m_uncomp_size, 0));
+    CHECK(contains(xml, "Intro") && contains(xml, "Outro") && contains(xml, "no audio"));
+    CHECK(!contains(xml, "[Audio:") && !contains(xml, "[Video:"));
+    free(xml); mz_zip_reader_end(&reader); exr_free(bytes);
+  }
+#endif
   /* Layout consumes text nodes in source order, including media placeholders. */
   {
     size_t nodes_count, i, previous = 0;
@@ -128,6 +145,40 @@ static void elements(void) {
   }
   printf("elements: %zu media elements, labels visible in part text\n", count);
   exr_document_free(d); exr_publication_free(p); mz_free(zip); free(c1);
+}
+
+static void media_directory_limit(void) {
+  static const char opf[] =
+    "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\"><manifest>"
+    "<item id=\"c\" href=\"c.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>"
+    "<spine><itemref idref=\"c\"/></spine></package>";
+  static const char pair[] = "<audio>suppressed</audio><p>Caption</p>";
+  static const char tail[] = "<audio hidden=\"hidden\"/><video/><audio>after cap</audio>";
+  size_t repeats = 4094, length = repeats * (sizeof(pair) - 1), size, count, node_count;
+  char *body = malloc(length + sizeof(tail));
+  CHECK(body);
+  for (size_t i = 0; i < repeats; i++) memcpy(body + i * (sizeof(pair) - 1), pair, sizeof(pair) - 1);
+  memcpy(body + length, tail, sizeof(tail));
+  char *chapter = page(body);
+  member entries[] = {{"OPS/book.opf", opf, sizeof(opf) - 1}, {"OPS/c.xhtml", chapter, strlen(chapter)}};
+  unsigned char *zip = zip_book(entries, 2, &size);
+  exr_publication *p = open_book(zip, size);
+  exr_document *d;
+  const char *t = part_text(p, 0, &d);
+  const exr_media_item *items = exr_document_media(d, &count);
+  const exr_node *nodes = exr_document_nodes(d, &node_count);
+  CHECK(count == 4096 && items && nodes);
+  for (size_t i = 0; i < count; i++) {
+    CHECK(items[i].element < node_count && (!i || items[i-1].element < items[i].element));
+    if (i == repeats) { CHECK(items[i].placeholder == SIZE_MAX); continue; }
+    CHECK(items[i].placeholder < node_count);
+    const exr_node *label = &nodes[items[i].placeholder];
+    CHECK(label->parent == items[i].element && label->start < label->end);
+    CHECK(label->end - label->start == strlen(items[i].label));
+    CHECK(!memcmp(t + label->start, items[i].label, label->end - label->start));
+  }
+  CHECK(contains(t, "Caption") && contains(t, "after cap") && !contains(t, "suppressed"));
+  exr_document_free(d); exr_publication_free(p); mz_free(zip); free(chapter); free(body);
 }
 
 /* ---- group: overlay --------------------------------------------------- */
@@ -260,7 +311,7 @@ static void plain(void) {
 int main(int argc, char **argv) {
   make_wav(); make_mp4(); make_mp3();
   if (argc != 2) { fprintf(stderr, "usage: test_media_epub elements|overlay|degrade|plain\n"); return 2; }
-  if (!strcmp(argv[1], "elements")) elements();
+  if (!strcmp(argv[1], "elements")) { elements(); media_directory_limit(); }
   else if (!strcmp(argv[1], "overlay")) overlay();
   else if (!strcmp(argv[1], "degrade")) degrade();
   else if (!strcmp(argv[1], "plain")) plain();

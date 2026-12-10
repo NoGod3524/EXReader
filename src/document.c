@@ -70,18 +70,19 @@ int exr_media_element(const char *s) {
   return !strcmp(s, "audio") || !strcmp(s, "video") || !strcmp(s, "object") || !strcmp(s, "embed");
 }
 size_t exr_media_placeholder_of(const exr_document *d, size_t element) {
-  size_t i;
-  for (i = 0; d && i < d->media_count; i++)
-    if (d->media[i].element == element)
-      return d->media[i].placeholder;
+  /* exr_media_scan appends at most one entry per element, in node order. */
+  size_t lo = 0, hi = d ? d->media_count : 0;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (d->media[mid].element < element) lo = mid + 1;
+    else if (d->media[mid].element > element) hi = mid;
+    else return d->media[mid].placeholder;
+  }
   return SIZE_MAX;
 }
 int exr_media_placeholder(const exr_document *d, size_t node) {
-  size_t i;
-  for (i = 0; d && i < d->media_count; i++)
-    if (d->media[i].placeholder == node)
-      return 1;
-  return 0;
+  return d && d->media_count && node < d->node_count &&
+         exr_media_placeholder_of(d, d->nodes[node].parent) == node;
 }
 const exr_chapter *exr_document_chapters(const exr_document *d, size_t *n) {
   if (n)
