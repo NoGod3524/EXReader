@@ -198,6 +198,13 @@ def table_lines(name, ranges):
     ]
 
 
+def lookup_lines(name, c_type, values):
+    lines = [f"static const {c_type} {name}[{len(values)}] = {{"]
+    for start in range(0, len(values), 16):
+        lines.append("    " + ", ".join(map(str, values[start:start + 16])) + ",")
+    return lines + ["};", ""]
+
+
 def generate(data):
     gcb = property_ranges(data["GraphemeBreakProperty.txt"], "gcb")
     check_hangul(gcb)
@@ -237,6 +244,22 @@ def generate(data):
     ])
     for name, ranges in tables.items():
         lines.extend(table_lines(name, ranges))
+        if len(ranges) > 65535:
+            raise ValueError(f"{name} block offsets exceed uint16_t")
+        # First interval whose end reaches the start of this 256-codepoint block.
+        block_offsets = []
+        index = 0
+        for start in range(0, 0x10001, 256):
+            while index < len(ranges) and ranges[index][1] < start:
+                index += 1
+            block_offsets.append(index)
+        lines.extend(lookup_lines(f"exr_{name}_blocks", "uint16_t", block_offsets))
+        ascii_values = [next((v for lo, hi, v in ranges if lo <= cp <= hi), 0)
+                        for cp in range(128)]
+        if name in ("gcb", "lb"):
+            lines.extend(lookup_lines(f"exr_ascii_{name}", "uint8_t", ascii_values))
+        elif any(ascii_values):
+            raise ValueError(f"ASCII fast path requires default {name} properties")
     lines.extend(["#endif /* EXR_UNICODE_DATA_H */", ""])
     output = "\n".join(lines).encode("utf-8")
     if len(output) >= 128_000:

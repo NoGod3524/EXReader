@@ -5,8 +5,15 @@
 #include "unicode_data.h"
 #include <stddef.h>
 
-static int exr_unicode_property(const exr_unicode_range *ranges, size_t count, uint32_t cp) {
+static int exr_unicode_property(const exr_unicode_range *ranges, size_t count,
+                                const uint16_t *blocks, uint32_t cp) {
   size_t lo = 0, hi = count;
+  if (cp < 0x10000) {
+    lo = blocks[cp >> 8];
+    hi = blocks[(cp >> 8) + 1];
+    /* The first range reaching the next block can begin in this one. */
+    if (hi < count) hi++;
+  }
   while (lo < hi) {
     size_t mid = lo + (hi - lo) / 2;
     if (cp < ranges[mid].first) hi = mid;
@@ -17,11 +24,12 @@ static int exr_unicode_property(const exr_unicode_range *ranges, size_t count, u
 }
 static exr_lb_char exr_line_character(uint32_t cp) {
   exr_lb_char c;
+  if (cp < 128) return (exr_lb_char){exr_ascii_lb[cp], 0, 0, 0, cp};
   c.cp = cp;
-  c.lb = exr_unicode_property(exr_lb_ranges, EXR_LB_RANGE_COUNT, cp);
-  c.gc = (unsigned)exr_unicode_property(exr_gc_ranges, EXR_GC_RANGE_COUNT, cp);
-  c.east = (unsigned)exr_unicode_property(exr_eaw_ranges, EXR_EAW_RANGE_COUNT, cp);
-  c.ep = (unsigned)exr_unicode_property(exr_ep_ranges, EXR_EP_RANGE_COUNT, cp);
+  c.lb = exr_unicode_property(exr_lb_ranges, EXR_LB_RANGE_COUNT, exr_lb_blocks, cp);
+  c.gc = (unsigned)exr_unicode_property(exr_gc_ranges, EXR_GC_RANGE_COUNT, exr_gc_blocks, cp);
+  c.east = (unsigned)exr_unicode_property(exr_eaw_ranges, EXR_EAW_RANGE_COUNT, exr_eaw_blocks, cp);
+  c.ep = (unsigned)exr_unicode_property(exr_ep_ranges, EXR_EP_RANGE_COUNT, exr_ep_blocks, cp);
   if (c.lb == exr_lb_ai || c.lb == exr_lb_sg || c.lb == exr_lb_xx) c.lb = exr_lb_al;
   else if (c.lb == exr_lb_sa) c.lb = (c.gc & 1) ? exr_lb_cm : exr_lb_al;
   else if (c.lb == exr_lb_cj) c.lb = exr_lb_ns;

@@ -3,17 +3,18 @@
 #include "text_line.h"
 
 static int grapheme(uint32_t cp) {
+  if (cp < 128) return exr_ascii_gcb[cp];
   if (cp >= 0xac00 && cp <= 0xd7a3)
     return (cp - 0xac00) % 28 ? exr_gcb_lvt : exr_gcb_lv;
-  return exr_unicode_property(exr_gcb_ranges, EXR_GCB_RANGE_COUNT, cp);
+  return exr_unicode_property(exr_gcb_ranges, EXR_GCB_RANGE_COUNT, exr_gcb_blocks, cp);
 }
 static int control(int gcb) {
   return gcb == exr_gcb_cr || gcb == exr_gcb_lf || gcb == exr_gcb_control;
 }
 unsigned exr_text_step(exr_text_state *s, uint32_t cp, exr_text_next next, void *context) {
   int gcb = grapheme(cp), before = s->previous_gcb;
-  int incb = exr_unicode_property(exr_incb_ranges, EXR_INCB_RANGE_COUNT, cp);
-  int ep = exr_unicode_property(exr_ep_ranges, EXR_EP_RANGE_COUNT, cp);
+  int incb = cp < 128 ? 0 : exr_unicode_property(exr_incb_ranges, EXR_INCB_RANGE_COUNT, exr_incb_blocks, cp);
+  int ep = cp < 128 ? 0 : exr_unicode_property(exr_ep_ranges, EXR_EP_RANGE_COUNT, exr_ep_blocks, cp);
   int split = 1;
   unsigned flags;
   if (s->started) {
