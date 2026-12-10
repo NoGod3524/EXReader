@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include "document_internal.h"
-struct exr_fixed_text { char *text; size_t size,count,bytes; exr_text_region *regions; int ordered; };
+struct exr_fixed_text { char *text; size_t size,count; exr_text_region *regions; int ordered; };
 void exr_fixed_text_free(exr_fixed_text *text) { if(text) { free(text->text); free(text->regions); free(text); } }
 const char *exr_fixed_text_string(const exr_fixed_text *text,size_t *size) { if(size) *size=text ? text->size : 0; return text ? text->text : NULL; }
 const exr_text_region *exr_fixed_text_regions(const exr_fixed_text *text,size_t *count) { if(count) *count=text ? text->count : 0; return text ? text->regions : NULL; }
-size_t exr_fixed_text_memory_size(const exr_fixed_text *text) { return text ? text->bytes : 0; }
+size_t exr_fixed_text_memory_size(const exr_fixed_text *text) {
+  return text ? sizeof(*text)+text->size+1+text->count*sizeof(*text->regions) : 0;
+}
 exr_status exr_fixed_text_create(const char *utf8,size_t size,const exr_text_region *regions,size_t count,
                                   const exr_control *control,exr_fixed_text **out,exr_error *e) {
   exr_fixed_text *text; size_t at=0,examined=0,i,k,bytes=sizeof(*text); uint32_t cp; exr_status status;
@@ -33,7 +35,7 @@ exr_status exr_fixed_text_create(const char *utf8,size_t size,const exr_text_reg
   text->text=exr_copy(utf8,size); if(count) text->regions=malloc(count*sizeof(*regions));
   if(!text->text || (count && !text->regions)) { exr_fixed_text_free(text); return exr_fail(e,EXR_MEMORY,"Fixed text payload allocation failed"); }
   if(count) memcpy(text->regions,regions,count*sizeof(*regions));
-  text->size=size; text->count=count; text->bytes=bytes+size+1+count*sizeof(*regions); text->ordered=ordered;
+  text->size=size; text->count=count; text->ordered=ordered;
   status=exr_control_cancel(control,e); if(status!=EXR_OK) { exr_fixed_text_free(text); return status; }
   *out=text; return exr_fail(e,EXR_OK,"");
 }
