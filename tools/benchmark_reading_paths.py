@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import statistics
+import struct
 import time
 import zipfile
 
@@ -99,7 +100,9 @@ def run(args):
                     free(out)
             return 0
         def signature():
-            return digest(out, count.value * c.sizeof(Region))
+            fields = (Region * count.value).from_address(out.value)
+            data = b''.join(struct.pack('<QQ8dI', r.start, r.end, *r.quad, r.flags) for r in fields)
+            return hashlib.sha256(data).hexdigest()
         def release():
             close(snapshot)
     else:
