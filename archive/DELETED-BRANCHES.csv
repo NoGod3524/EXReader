@@ -873,3 +873,227 @@ handoff/reading-h6-platform-gate,27d95e9dc38d065dcd51a271aa1b019da2a0e9db,2026-1
 handoff/reading-h7-doc-state,6fac0a06c393f330596f07d9541b71582fa3914f,2026-11-05,initial: merged into main,yes
 ledger/base-20261103,1e709837cb8a50816e94bf611ca4404f19f80abf,2026-11-05,initial: merged into main,yes
 master,ac070674634a8988c49585b10dacd7132762232b,2026-11-05,initial: merged into main,yes
+archive/branches-20261104,f73c34bb1078decf8f970175111a9afc445a96d6,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+audit/f07-authoritative-symbols-20261103,ece5f25537aaa50fcdec86ec2ab451a1ef26c047,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+claude/engine-fixes-20261122,ad62b9060dfe0cbcc299061ebeea6dd6882d9c73,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+claude/review-cleanup-20261109,0ede795991432acf308bea69bcd7c78bc6d15dd4,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/a11y-uia-20261110,0115f11f824f34f0adede346780ddd7595c6d2d6,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/artifact-signing-20261109,c801724feeef647c9a5358b912633184cebc6827,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/ci-cleanup-20261110,4af5ecf4fc7a569164441d9ae13814f332b3ee57,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dec-audit-fixes,2f09c77fc20a5804a6eb319b593275e96583cfa1,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dfinal-a,ba486d45dff5966a431f2e4dd178696a636658f2,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dfinal-b,ba486d45dff5966a431f2e4dd178696a636658f2,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dfinal-b-audit-20261114,7c44a6ec68a833195bab92a8d1db8ad3ad675402,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dfinal-c,ba486d45dff5966a431f2e4dd178696a636658f2,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dx-bridge-20261110,284ab46eb2b47394d7e971af0f5f9973f5039afc,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dx-integration-20261110,ceb4ca1bf9e0f7af0d8de807f5188b3039b8e761,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dx-model-20261110,84debc99a3e4e147684c2b88245fc6927548b00f,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dx-realworld-20261110,f13bb835cd1828cb0a33e3ba8ea1c0c9fe8a5c95,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dx-realworld-argon-20261110,443a82e99b715f1555bfb3307b80ee942d4e49d0,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dx-reflow-20261110,8cfc6d00353f483888828bb90a065c541ef91eb9,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dx-table-image-20261110,2c10f9f76eb1e6e2726947b0837215491d605e1c,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dx-verify-20261110,1f074d871708a1cdfccf789a3c81b521821f5935,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/dx-write-20261110,ef08f271ff7a59cf56bce614d77cafa92cfc89a4,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/engine-table-apis-20261112,c7b2d5c94012275afb1c8ac278e6bf2f1ea47ddc,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/evidence-move-20261110,a0c9d090f411447b40e29e84d59e7bd7414376ec,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l01,8b2df71e0bb0207d5cff96888391c922d68d7793,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l02,d2161c7f043d1724692ee00af97d93faae19f99d,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l03,29ea96e8b646102917e3d32c954576e596a31a72,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l04,39654049482b1cd9f59fde7cc944bfdde7aaa568,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l05,574990aa02cd34ef04a2c938b7cecd7859b38c04,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l06,d507aa44e88f25551a0125d7fcb9d8f09e9035f8,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l07,39250918e75c7c4a4077f3c1412f05222a8fdbbc,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l08,6975a208e3015402c822ee58f0ee5924991fb9a0,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l10,774ebc9f4056e448cf03a2ff3b7e5ef4db3d771a,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l11,574ca5d4288bd326ef993f642ae84c900606fe51,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l12,aaa8688b88152b520f42dafaac80785c88732299,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l13-header-footer,041b2132092ce8ba82daa1f796cee67effc217be,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l14-footnotes,bac5aaf46650e66a73f38821b87a4d030f0e22f7,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fan-l15-outline,5eade4ad289807b9292e550ec42aada738073bc7,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fix112-20261111,2e7f1d4190373c8aff8af802e75b57c5abf50b3c,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fix116-20261111,b08c7223990851b96c97f0fbcf7ce6ded129d6ca,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fix127-20261111,41f4a1ee87f182b4a407d28783c5e73ef3aaa447,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fix128-20261111,5e1018fc6e1c3c1ff892cf305bcba7247fa25b11,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fix129-20261111,39a2338ccb21cfd8447c1366ee22d8092b5c1d6b,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fix130-20261111,4729bf35d4622576e34e0ae11212b4b526b8d015,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fix131-20261111,94863159b512194b1e20030c043ba6d0e3561163,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/fixed-layout-20261109,ee05ca9db286e9a56cdac51c8eedb3df1a7cac70,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/large-book-2-20261110,b354e86b61b003813a9c864c8458192a72912df2,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/large-book-20261109,5a04e6842f0232bf5eb31207734d5a30e1b532d2,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/ledger-f01-f03-f05-argon-r2,ca856101a82b1ab9daa92c7b58c1f6f02ba8910c,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/ledger-f08-f09-f10-r2,300f811fe4f25c70b2783ed25a0be8289e0e2f7f,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/ledger-f10-ui32,7e68879659a89e3734874e17aeedc553613f4609,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/ledger-f12-argon,8019697ce8a0f322b0befab807866a17eb01bd33,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/media-epub-2-20261110,06ceaf1951e64149489a3e1894aa751be3776937,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/media-epub-20261109,5404c151a149f598e55e83569ca614dd09f0bca4,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/opds-catalog-20261110,d88046b72e54c478973a96313b2e6725c7bf51ff,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/pdf-hybrid-m1,856a982f54d68136c7cd0839c4b6d037a0c3f314,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/pdf-xref-stream-20261111,bc121ce92a332108526ee34b827be5ba6cf1bc04,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/ppt-m2-shapes,e57254d166cadb79d4f77951ab82f8d4db636231,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/ppt-m3-fill,603a45d174424c273ad5627ad4405c92f154032e,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/ppt-m4-text,39ec0607bfbbddc921b071e1117a5f77f5aa2db7,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/ppt-m5-table,64f2149ab74a923ec2ccd076ce13b29914077885,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/ppt-m6-corpus,c487137b8f154b0bd124274aab3e302ab05b6379,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/pptx-m2-shapes,1339070c30d36ff76ec38c800e7b11de2cfb3b13,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/pptx-m3-fill,4ff5db8a382f995c898fdf21f8b35086200cc3a7,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/pptx-m5-table,9b3d781c27708385d67c6ae2ebd5c30760c547d7,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/pptx-m6-corpus,e77fea95df76b8f17d789e997b9aa79efa707a98,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/reader-real-corpus-r2,9bab027ab03fd306d1d829681f5db56c6fe6688e,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/salvage-ppt-intent-20261114,876e015c6f3bfcaecd1aeeac5fc80f2dad48f205,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/sdk-batch-perf-20261109,dac6bedd8d39f2f52a9be590648ff2799d8c6697,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/sdk-docs-20261109,22efc31e3d721d74e393eb7332b16517b62d5b8e,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/webdav-sync-20261110,9f3454f145a9cbb89dbcd5e21c91faf2087b0b2f,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/word-editor-richtext-20261112,ec4c392bcfc32e7651d563ba067ed638136c4a1e,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/word-editor-tables-20261112,639692e42c0c18492473299614c9c7b91bd1105c,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+codex/word-editor-ui-20261112,46aa8321f3cff970da9aebf0f852465c3a1b4e26,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+docs/ledger-audit-20261112,d19250df87551011590a58a13d2ebbd87eb902dc,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+evidence/combined-remeasure,5ea821e9dab21ff4e32f1566fdac1d42e160bb98,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+evidence/pdf-perf-final,28b94d473de20086c58ab8ff5fb492c7d37c992a,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+evidence/pdfjs-baseline,8f8dfa93fbd134df5042695a864241d460c051eb,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+evidence/pdfjs-large-doc,213f242b4c0070a886d81130206c9b391a75e3e2,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+fix/audit-followups,115cda1eb763048aa862b92851a2eaea246ceaef,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+fix/audit-ppt-20261116,0df095d3323ae9a0c7566a9696210070fa5403a9,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+fix/audit-roadmap,a0c51c6289c764d6277ac574b2cb761888f7bd4c,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+fix/locale-independent-numbers,4f81a497a79603e794aaea086384891add0dddf2,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+fix/r2-gutenberg-license-mirror,993e4232c57bbc62058e704689208e192f8213b8,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+fix/rewritten-history-pins,d33d91e55a451cbdb93f4d42ca8988547836c4e0,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+item11-avif-aom-simd,58802fc7f6889fae14ecaa22c940fdc180d5afdd,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/clip-fullpage-fastpath,b019bfb867c8322e79948443e08c20cb1cf55ef6,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/dense-vector-439,e6d4442c5a1cc2e1980d33d1ab2467b431f9eb92,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/dense-vector-path-residual,2469ec01243c1798f3de586b8a7fef82b65b2a9e,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/dense-vector-residual,67fd7b72fadf0afd85c596fddae5ee8849c7e66d,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/dense-vector-throughput,9f0d738f52db514e334f9402a9961e5694aef29c,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/diag-getenv-cache,51377c81e2031e04e71251d461d2074e4676d260,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/first-image-decode,4ee1258f13eb590c0c32d3b2bf275d317155db08,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/firstscreen-baseline,cd27cb29817275b55448e70c0e1378daa0feedc8,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/firstscreen-cold,301922ca40764a66fca508e5665a757aee4d5c27,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/image-p71-100-composite,5f80ad5b223258ff71da40744d1e842f6d1bf58a,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/memory-firstscreen,eb2bb6836c9aa9a9223c56a91f5d2045a371d931,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/multiimage-447,274cb514b6cf62ef5d3a513a5497efb86836c269,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/p95-tail-attribution,8896f0476f61a1545882b14d00936c978b687eab,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/p95-then-throughput,4a8bf671df73e0fdd14567eed20a016dd524012e,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/pdf-deck-scanline-clip,9cb41561190a9cd1c057f2c6ea65e4f5eec09974,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/pdf-deck-vs-pdfjs,fc6a0899a230ba0d4ff0546cecb986b0f115935e,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/pdf-fast-rect,301ec994ca817a572548ad958afb0a1ac60cc84e,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/pdf-image-cache,f47633fa5a96db2ef97b86598c5c9ff3b9c18256,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/pdf-image-sample-memo,5ffb5af0bd52c84c17565b37a9d05421a3c758e0,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/pdf-matte-image,c13afdd57b6a53d7d06f29a9b3406eaff0b4e52c,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/pdf-pptx-600,4482dda46668bf06420929bd75adf83fae760f45,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/pdf-word5-images,629b458acf541f45f6160e6481e675fe9e13e111,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/pptx600-clip-identity,4b16dc4bd448be11d515e0ad63d533d58ffac0d2,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/real-doc-throughput,556ac0119a34770d352867e5d16840d1c547c49a,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/realmixed-gradient-mask,0d26553144ff74cf13a48678397bf326611018d8,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/realmixed-slides,4b39229b107e51347130262c29a81c674d5cdaed,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/render-budget-options,1ad24ef79e31c7c30cf5f11da632095604f944b4,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/rgb-sink-split,152c11c8207ccc7d6182a43a3146a84ba213ecac,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/shading-in-softmask,f2e29487154a646224e09e5aebcb270167612f4c,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/slides-gradient,c38f55ec71a0365500fd542c4627ac67b868f03a,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/span-coverage-skip,0bd98635abdd7096b79f31439678f471456c8fe5,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/twocells-attribution,5a325a57e304adf4e92d8294a17f39475903dffc,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/unpremul-quantize,1c470fbf242ad3a627e82961013b4fb3719e8597,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/vector-slides,2e57efef115815d04ee0c5dc46e9c1b22494cd72,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+perf/width1200-attribution,1db6cf506f68b4812d88214a274efaeb94b324fc,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+probe/measurement-discrepancy,ffe8b67f48bad285cf8dc2f53738b2a78b49f7e9,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+wip/word5-paused-20261117,a3ba9628ceb091970788e5a98880103d8a3ab09f,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+worktree-agent-a5fbe5d53440cb7fe,992634524765e32fdc248c96c6322156692dc900,2026-12-09,dec-2026-audit: merged or superseded by origin/main,yes
+archive/reader-wave3-c09,e38621ed0767566063adbd582656b8e0ea9f000a,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/android-340-current-proof,f72b0d48683cf9c76dbcc2d58846c9ca30794674,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/android-341-combined-proof,47dce076ace926b53b271a13a553a93dd494e4b2,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/android-c11-failure-inspect,23f5cb4476db5829d04ab30031088d8e3c5fdd50,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/android-evidence-inspect,2f85e97c2e615cf1207b40491a5bd71b2f992b5a,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/android-legacy-owner-inspect,697005be10c38a15980f62aef3fc5f2976329829,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/android-merge340-proof,350df7eb5a39345ad7081f3e9f05bf2e6d2a5b7d,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/android-page-position-proof,179f4f50b3753b0b00a4fd90a29ecd4028d658f1,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/android-raster-conflict-audit,76cf96eca7715e9e423ad1adf15cd069551fff9b,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/annotations-ui-20261108,87847b86c161f195f448780d94fcc7125b8b5b18,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/apple-receive-failure-inspection,0919f9994d757633f08bd4d428bfde8f431740e4,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/cjk-corpus-20261105,0c10fd0f25338d6c866bb04821f0c8d037ef3e27,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/cjk-punctuation-compression-20261106,be341a57dd7dd11cf9ba861effc468358109c1ae,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/cjk-space-collapse-20261106,b1628d729404f29c27d34b0ae3872e110eea66e3,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/cjk-u3000-20261107,179ce556ad1dfd5feca6e87efdb69c293f1e02eb,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/css-vertical-prefix-aliases-20261105,3aa9783be4e7dd69964cb9cfbf9ab997cb0869ff,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/d26-focus-diagnostic,52e79a1e5fb50cd6470d7a621b91b97664efe6e3,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/dictionary-20261108,88d3ba298f3fb45ed417a112752a9817d3ea7254,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/docfix-132-20261111,1700d473a4a66238e8af30ea8502de1887c1a116,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/drm-lcp-20261109,bd2f2a3566bd9c5c66d60affcbd6a99678fa5fcf,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/dx-editor-main-20261110,13281162e37ac7622ad224b9e65afae5e060ba54,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/dx-realworld-opus-20261110,f6bacd1fd5c5f4821a24b0b036f5a520bd169354,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-7z-anchorstats-20261108,fdd4a1ccdddb8894b28d4bd1debe764083be923e,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-annotation-anchors-20261107,7d993a71855eb23a508c82fddc50a3e9586b3d7d,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-cell-paragraph-20261112,c04a5b4e32ab8a71db85c11317a85acd9b15f641,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-cfi-20261108,e88b8cff4f3c210d67924ebaa7a69cb572938f64,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-chapter-layout-20261107,0daf7beac3050ef3d83338db290ab3d10a2612fe,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-combine-upright-20261107,877bbf7e3d60b659e3b78d4ae1d5f1cd3663843b,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-hyphenation-20261108,d270f86ff28429a3551ce78021685ecce91761ef,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-malformed-triage-20261107,30450a9071f4b0f90913e55fb900cf548afb2804,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-mobi-kf8-fb2-20261108,892a252501c126e411e6a4c0b90123799a652270,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-toc-links-20261107,b70f985d99394013c83d5b61dd180297fd49438d,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/engine-toc-page-20261108,acac9d4941d8e9d207490ce66fd910989effcdcb,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/fix113-20261111,607eb736cce72eff89c7504cdfd0ad7278e246c1,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/fix125-20261111,13281162e37ac7622ad224b9e65afae5e060ba54,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/fix132-20261111,b5f4d28193c2f8753c2ea34d466b1839556d4991,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/fix132-crossplatform,3ab482a7b606cd728d7991690d30e7afdea1bfc2,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/font-manager-20261107,3881e6c8bfdc44de289b331e33a0aeecb0b74e47,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/font-manager-host-20261107,e482317460a4b720d9984119319743902dcdbcea,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/format-coverage-20261107,7a172085bcaeec86412ac926c496c247e352b33d,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/gtk-merge-proof,3ec86dfa00a47b9ecd6154d29a67431df58278fd,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/host-shelf-flow-20261108,982a24b65412f51a8ac94e5134f7584011d6b657,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/integration-20261108,4bd0df3bb391ec1a46cc882d7573fa95b3661a93,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/ledger-f01-f03-f05-20261115,531ba14a694cd47191ae641274d55ca0cd1a24e9,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/ledger-f01-f03-f05-argon,73445c377779771cf5a2dd3c1a30653cf5219d58,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/ledger-f09-keyboard-runner-20261115,fee3e173e109c17eb9ed166989d91853d1483b40,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/pdf-deepening-20261107,da8206b8e1329acb96ab3c04e04e6dc38f460a0b,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/perf-gate-20261107,2f191e6ed262ba79ab1a8fd3a640b3a783de7c6f,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/perf-gate-final-20261109,4d160c8f0ec0aea2cecb5f3924211a9f91a740d3,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/perf-gate-load-20261108,a4dc09a62edf741471e5ebe04dfdf2f992e97f61,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/perf-gate-ratio-20261108,690c3da1dfd9a91b846e5d6bdd93cac45f11faa5,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/platform-delivery-20261108,7a27bebe5685eca67a6ccd561eb4c89fe6ebe886,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/platform-runtime-20261109,56b532d604b07ad3481df51085818aa5e0102849,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/pptx-m1-container-20261113,3b5e86d54c97db3ac6a8d8247d4903be03c32aa7,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/pr-finish-20261110,e15da5cdb7c90a5bddc7d13a5496267ec4c755b6,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/quality-diagnostics-20261108,08ac043705fd62679dddf4c39cb8c59e6ba89c0d,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/reader-d26-evidence-inspection,b25a5daa04b781f10ddb3cd6245619205eb5b24e,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/reader-gtk-account-inspect,39bb380d637009187e83fc8e44fe6a3dddb5087e,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/reader-startup-rejected-candidate,cf7b7514f1a4d4088b649d3b1d9c3cdb35e09af2,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/reader-startup-root-cause,6e796e4e17740dfa83d1ffa3d34fbbda533f5cc4,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/reading-artifact-retry-protocol,b3621bcbc5c1b11340f36ec41871c495452151eb,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/reading-corpus-inputs,0070bcd671982e480ebf11a7a3f31668f382d07d,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/reading-environment-diagnostic,2896553ebd9ecc4db10b7e6e609944f8c46159d5,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/reading-environment-observe,a753a11e0de37bf1f1b7e681c3cbd24aa3f5564e,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/resolve-107,cde21ef2a8b3924908ed280f87094aee970ebcd5,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/resolve-112,0fdd9176760846c82b9db8f191c6a4bf0dd16fcd,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/resolve-113,d299ebcbd9669fc6d2b16f2762b496e520788dac,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/resolve-116,3fb3761fee916d468ddd5069d98c9ec17c5ffb76,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/resolve-127,04564f586ec9919d7ccf6104539ffc297d9b473b,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/resolve-128,e1c9a6943afb7401349385e30627c65d138b5a6b,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/resolve-129,079bf90af3e07cc3011d5d045a2ef1d91f471d35,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/resolve-131,d8522ef42a4a7af802f1d87ee1ac08d65cbfa2fb,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/rtl-verify-20261109,c607ccc9c796ae53ee3d3e811acc6dcaf8e8f178,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/runtime-verification-20261109,2ae6d3fb097c228a69a21854e2b36a339a05038a,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/sdk-consumer-20261109,33457a82e3b6f66c6b8a7f1f3e44882ccdbc1ec5,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/search-20261108,89566d10b7c0d63b9d30acdb6003f836b4369198,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/search-index-20261109,b64a1b7dad97d34b117aa7d04f958020cd0b2d2b,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/selection-copy-20261108,70d7fdc4e1262517322684090d8a9028736bb22e,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/shelf-metadata-20261108,c0ccf664b2577eb6d6973322910959312ada085c,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/simplified-corpus-20261109,f4d04efcd22e01b453914cff65d0b2f5596e779e,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/style-footnotes-20261108,8410200b94b083e83a8a67166488cd4d11a27248,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/tts-20261108,ee0dbef4456af770a757cc307f88cee8bb34194c,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/typography-bench-20261107,b8050827b5f9c652282643d633089f11846bf9ad,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/ui-2a-step3-20261105,d221fa39abf3d93de3879fa0024a7c9aa10c48aa,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/ui-2a-step4-20261106,79f37ce3f69aa402475e3ec5e8d6bc2ce8f6c246,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/ui-2a-step6-20261107,a427f6ba15005e8d68dbc4d8383c0aeaa611babb,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/ui-typography-rescue-20261107,844766fb3ca2fb40f45639eee1ce64c90d8fdb76,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/vertical-expand-20261109,b09d4a0c52d6c205cff7388c57694764c8c1c070,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/windows-acceptance-20261104,ccd239789355fbec41c694cfc3ce32f8c608c5c5,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/windows-gtk-selector-evidence,95fae8e5f39fb8fe8919512fe08b93f2de8a8948,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/windows-wal-combined-proof,b6d889c257d9b6219d334351e8f56248173bf5b9,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/word-editor-images-20261112,3cdc96f428df19e5c3597df54def796348822c54,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/workflow-archive-20261105,9f311770dbcfb8f26605f2c8abfe3d1f39f5f113,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+codex/workflow-archive-closure-20261105,9661632ea6c9dadce667d7628ad3d03e31de1d59,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+docs/claims-fix-20261105,18736efb498c68d59599f4b1e4ce978739c10f18,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+perf/drop-mask-row-reuse,62eed059fe92ec21c6bb5b290c211b4090a59766,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+perf/pdf-glyph-atlas,047dd8adc054a2e55ea9181099a3caf134364005,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+perf/rgb-sink-arithmetic,4e426005215177406208e528059214930c6acd5c,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+perf/slides-ablation,0d9ec7ddf39f477228657ea19ffb625b51b863fd,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+perf/throughput-gap,9134c2775eab01580f24ae7cc796e2437b9f03fd,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
+perf/throughput-gap2,233447bfc2c59cc52c3aaf1107837f5f8c7c7580,2026-12-09,dec-2026-audit: archived historical experiment/delivery branch,local-bundle
