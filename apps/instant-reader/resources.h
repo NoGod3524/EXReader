@@ -1,0 +1,3 @@
+#define IR_JUMP_DIALOG 101
+#define IR_JUMP_EDIT 102
+#define IR_JUMP_LABEL 103
