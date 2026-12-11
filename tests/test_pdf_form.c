@@ -108,7 +108,29 @@ static void deep_source(void) {
   for(i=10;i<76;i++) { snprintf(text,sizeof(text),"<< /T (n) %s",i==10 ? "" : "/Parent "); offset[i]=length; fmt("%u 0 obj\n%s",i,text); if(i!=10) fmt("%u 0 R ",i-1); if(i<75) fmt("/Kids [%u 0 R] >>\nendobj\n",i+1); else add("/FT /Tx >>\nendobj\n"); }
   xref=length; add("xref\n0 76\n0000000000 65535 f \n"); for(i=1;i<76;i++) if(offset[i]) fmt("%010zu 00000 n \n",offset[i]); else add("0000000000 00000 f \n"); fmt("trailer\n<< /Root 1 0 R /Size 76 >>\nstartxref\n%zu\n%%%%EOF\n",xref);
 }
+static void layout_modes(void) {
+  for(unsigned mode=10;mode<=12;mode+=2) {
+    const char *value=mode==10 ? "A\r\nB\nC" : "123";
+    exr_pdf_form_change change={"person.text01",&value,1};
+    void *written=NULL;
+    size_t size=0,count=0,runs=0;
+    source(mode);
+    OK(exr_pdf_form_write_ex(pdf,length,&change,1,NULL,&written,&size,&error));
+    CHECK(size>length && !memcmp(written,pdf,length));
+    exr_pdf_form_field *fields=read_fields(written,size,&count);
+    const exr_pdf_form_field *field=named(fields,count,"person.text01");
+    CHECK(field->value_count==1 && !strcmp(field->values[0],value));
+    for(size_t at=length;at+5<=size;at++)
+      if(!memcmp((const unsigned char *)written+at,"Tj ET",5)) runs++;
+    CHECK(runs==3);
+    exr_pdf_form_free(fields,count);
+    exr_free(written);
+    value="abcdefghijklm";
+    CHECK(exr_pdf_form_write_ex(pdf,length,&change,1,NULL,&written,&size,&error)==EXR_ARGUMENT && !written && !size);
+  }
+}
 int main(int argc,char **argv) {
+  layout_modes();
   exr_pdf_form_field *fields=NULL; const exr_pdf_form_field *field; size_t n,i,output_size=0; void *output=NULL,*second=NULL; size_t second_size=0;
   exr_pdf_form_change changes[34]; char names[34][32]; const char *values[34][2]; exr_font *font=NULL; exr_pdf_form_write_options options=exr_pdf_form_write_defaults();
   CHECK(argc==3); OK(exr_font_open(argv[1],&font,&error)); source(0); fields=read_fields(pdf,length,&n); CHECK(n==36);

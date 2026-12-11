@@ -841,7 +841,7 @@ static void form_pdf_name(pdf_writer *w,const char *s) {
 static size_t form_option_index(const exr_pdf_form_field *f,const char *s) {
   size_t i; for(i=0;i<f->option_count;i++) if(!strcmp(f->options[i].value,s)) return i; return SIZE_MAX;
 }
-static exr_status form_change_valid(form_reader *r,size_t index,const exr_pdf_form_change *change) {
+static exr_status form_change_valid(form_reader *r,size_t index,const exr_pdf_form_change *change,int extended) {
   exr_pdf_form_field *f=&r->fields[index]; size_t i,j; exr_status status; uint32_t q;
   if(f->issues || f->kind==EXR_PDF_FIELD_UNKNOWN) return exr_fail(r->error,EXR_UNSUPPORTED,"PDF field has unsupported type, direct objects, XFA or actions");
   if(f->flags&1) return exr_fail(r->error,EXR_ARGUMENT,"PDF field is read only");
@@ -860,8 +860,13 @@ static exr_status form_change_valid(form_reader *r,size_t index,const exr_pdf_fo
   if(q>2) return exr_fail(r->error,EXR_FORMAT,"PDF field justification is outside 0 to 2");
   if(f->kind==EXR_PDF_FIELD_TEXT) {
     size_t at=0,n=change->value_count ? strlen(change->values[0]) : 0,scalars=0; uint32_t cp;
-    if(f->flags&((1u<<12)|(1u<<13)|(1u<<20)|(1u<<24)|(1u<<25))) return exr_fail(r->error,EXR_UNSUPPORTED,"PDF text field mode is not supported for appearance generation");
-    while(at<n) { (void)exr_next(change->values[0],n,&at,&cp); scalars++; if(cp<32 || cp==127) return exr_fail(r->error,EXR_ARGUMENT,"PDF single line value contains controls"); }
+    int multiline=!!(f->flags&(1u<<12)),comb=!!(f->flags&(1u<<24));
+    if((f->flags&((1u<<13)|(1u<<20)|(1u<<25))) || (!extended && (multiline || comb)) ||
+       (comb && (multiline || !f->max_length || f->max_length>4096))) return exr_fail(r->error,EXR_UNSUPPORTED,"PDF text field mode is not supported for appearance generation");
+    while(at<n) { (void)exr_next(change->values[0],n,&at,&cp); scalars++;
+      if(multiline && (cp=='\n' || cp=='\r')) continue;
+      if(cp<32 || cp==127) return exr_fail(r->error,EXR_ARGUMENT,"PDF field value contains controls");
+     }
     if(f->max_length && scalars>f->max_length) return exr_fail(r->error,EXR_ARGUMENT,"PDF field value exceeds MaxLen");
   } else if(f->kind==EXR_PDF_FIELD_CHOICE) {
     if((f->flags&(1u<<18)) || ((f->flags&(1u<<17)) && (f->flags&(1u<<21)))) return exr_fail(r->error,EXR_UNSUPPORTED,"PDF editable or multiselect combo is unsupported");
@@ -956,6 +961,42 @@ static void form_text_appearance(pdf_writer *p,const char *text,double width,dou
     literal(p,"> Tj ET\n");
   }
 }
+/* Keep the original UTF-8 for /V. Only the appearance is split, at scalar
+   boundaries for comb cells and at explicit CR, LF or CRLF for multiline. */
+static void form_cells(pdf_writer *p,const exr_pdf_form_field *f,const char *text,
+  double width,double height,uint32_t justification,const exr_pdf_form_write_options *options,size_t *work) {
+  int comb=!!(f->flags&(1u<<24));
+  size_t n=strlen(text),at=0,items=comb ? 0 : 1,offset=0;
+  char *copy=exr_copy(text,n);
+  if(!copy) { p->status=exr_fail(p->error,EXR_MEMORY,"PDF field layout allocation failed"); return; }
+  while(at<n) {
+    uint32_t cp;
+    if(!exr_next(text,n,&at,&cp)) { p->status=exr_fail(p->error,EXR_ENCODING,"Invalid field value"); goto done; }
+    if(comb || cp=='\r' || cp=='\n') items++;
+    if(!comb && cp=='\r' && at<n && text[at]=='\n') at++;
+  }
+  if(items>4096 || (comb && items>f->max_length)) { p->status=exr_fail(p->error,EXR_LIMIT,"PDF field layout limit"); goto done; }
+  if(comb && justification) offset=(f->max_length-items)/(justification==1 ? 2 : 1);
+  at=0;
+  for(size_t i=0;i<items && p->status==EXR_OK;i++) {
+    size_t start=at;
+    double cell=comb ? width/f->max_length : width,row=comb ? height : fmin(18,height/items);
+    if(comb) {
+      uint32_t cp;
+      (void)exr_next(text,n,&at,&cp);
+    } else while(at<n && text[at]!='\n' && text[at]!='\r') at++;
+    char save=copy[at]; copy[at]=0;
+    literal(p,"q 1 0 0 1 "); number(p,comb ? cell*(offset+i) : 0); literal(p," ");
+    number(p,comb ? 0 : height-row*(i+1)); literal(p," cm\n");
+    form_text_appearance(p,copy+start,cell,row,comb ? 1 : justification,options,work);
+    literal(p,"Q\n"); copy[at]=save;
+    if(!comb && at<n) {
+      if(text[at++]=='\r' && at<n && text[at]=='\n') at++;
+    }
+  }
+done:
+  free(copy);
+}
 static void form_appearance(pdf_writer *w,uint32_t object,const exr_pdf_form_field *f,size_t widget,const exr_pdf_form_change *change,
   int selected,uint32_t justification,const exr_pdf_form_write_options *options,size_t *work) {
   pdf_writer p={0}; double width=f->widgets[widget].bounds[2]-f->widgets[widget].bounds[0],height=f->widgets[widget].bounds[3]-f->widgets[widget].bounds[1];
@@ -966,6 +1007,8 @@ static void form_appearance(pdf_writer *w,uint32_t object,const exr_pdf_form_fie
   if(f->kind==EXR_PDF_FIELD_CHECKBOX || f->kind==EXR_PDF_FIELD_RADIO) {
     if(selected) { number(&p,width*.2); literal(&p," "); number(&p,height*.5); literal(&p," m "); number(&p,width*.42); literal(&p," "); number(&p,height*.2);
       literal(&p," l "); number(&p,width*.8); literal(&p," "); number(&p,height*.8); literal(&p," l 2 w S\n"); }
+  } else if(f->kind==EXR_PDF_FIELD_TEXT && (f->flags&((1u<<12)|(1u<<24)))) {
+    form_cells(&p,f,text,width,height,justification,options,work);
   } else if(f->kind==EXR_PDF_FIELD_CHOICE && !(f->flags&(1u<<17))) {
     for(i=0;i<change->value_count && p.status==EXR_OK;i++) {
       size_t option=form_option_index(f,change->values[i]); double row=fmin(16,height/fmax(1,(double)change->value_count));
@@ -1017,7 +1060,7 @@ static void form_widget_write(pdf_writer *w,form_reader *r,size_t field_index,si
   } else format(w,"%" PRIu32 " 0 R >>",off);
   literal(w," >>\nendobj\n");
 }
-exr_status exr_pdf_form_write(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
+static exr_status form_write(int extended,const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
   const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *e) {
   pdf_writer w={0}; form_reader r={0}; exr_pdf_form_write_options config=exr_pdf_form_write_defaults(); exr_pdf_revision_info revision;
   size_t i,j,k,*indices=NULL,next=0,work=0; uint32_t object,generation,root,root_generation; exr_status status;
@@ -1045,7 +1088,7 @@ exr_status exr_pdf_form_write(const void *data,size_t size,const exr_pdf_form_ch
     for(j=0;j<i;j++) if(!strcmp(changes[i].name,changes[j].name)) { status=exr_fail(e,EXR_ARGUMENT,"PDF field changed more than once"); goto done; }
     for(j=0;j<r.count;j++) if(!strcmp(changes[i].name,r.fields[j].name)) break;
     if(j==r.count) { status=exr_fail(e,EXR_ARGUMENT,"PDF form field was not found"); goto done; }
-    indices[i]=j; status=form_change_valid(&r,j,&changes[i]); if(status!=EXR_OK) goto done;
+    indices[i]=j; status=form_change_valid(&r,j,&changes[i],extended); if(status!=EXR_OK) goto done;
   }
   exr_pdf_revision(w.file,&revision); next=revision.size;
   status=exr_pdf_object_identity(w.file,exr_pdf_root(w.file),&root,&root_generation,e); if(status!=EXR_OK) goto done;
@@ -1079,4 +1122,14 @@ exr_status exr_pdf_form_write(const void *data,size_t size,const exr_pdf_form_ch
   finish(&w,&revision,next,EXR_PDF_NONE,EXR_PDF_NONE); status=output(&w,data,out,out_size);
 done:
   free(indices); free(w.objects); free(w.bytes.data); form_dispose(&r); exr_pdf_close(w.file); return status;
+}
+
+exr_status exr_pdf_form_write(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
+  const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *e) {
+  return form_write(0,data,size,changes,count,options,out,out_size,e);
+}
+
+exr_status exr_pdf_form_write_ex(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
+  const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *e) {
+  return form_write(1,data,size,changes,count,options,out,out_size,e);
 }
