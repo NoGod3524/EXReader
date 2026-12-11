@@ -234,7 +234,7 @@ static exr_status annotations(void *context,size_t page,const exr_control *contr
   status=reader(d,e); if(status!=EXR_OK) return status;
   if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"PDF annotation page is out of range");
   exr_pdf_control(d->file,control);
-  status=exr_pdf_page_annotations(d->file,d->pages[page].annotations,control,&d->annotations,&d->annotation_count,e);
+  status=exr_pdf_page_annotations(d->file,d->pages[page].annotations,d->pages,d->count,control,&d->annotations,&d->annotation_count,e);
   if(status!=EXR_OK) discard_reader(d); else { exr_pdf_operation_end(d->file); *out=d->annotations; *count=d->annotation_count; }
   return status;
 }

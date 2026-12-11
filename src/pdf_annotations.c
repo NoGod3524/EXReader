@@ -28,7 +28,8 @@ static exr_status array(exr_pdf_file *file,uint32_t id,double **out,size_t *coun
 failure:
   free(values); return status;
 }
-static exr_status annotation(exr_pdf_file *file,uint32_t id,size_t *bytes,exr_page_annotation *out,exr_error *e) {
+static exr_status annotation(exr_pdf_file *file,uint32_t id,const exr_pdf_page_info *pages,size_t page_count,
+  size_t *steps,size_t *bytes,exr_page_annotation *out,exr_error *e) {
   static const char *names[]={"Contents","T","Subj","CreationDate","M"};
   static const char *keys[]={"http://purl.org/dc/terms/description","http://purl.org/dc/terms/creator","http://purl.org/dc/terms/subject","http://ns.adobe.com/xap/1.0/CreateDate","http://ns.adobe.com/xap/1.0/ModifyDate"};
   uint32_t subtype; const exr_pdf_value *v; const unsigned char *name; size_t n,i,at; char *copy; double *values=NULL; exr_status status;
@@ -48,8 +49,8 @@ static exr_status annotation(exr_pdf_file *file,uint32_t id,size_t *bytes,exr_pa
   status=array(file,exr_pdf_get(file,id,"QuadPoints"),&values,&n,bytes,e); if(status!=EXR_OK) return status;
   if(n%8) { free(values); return exr_fail(e,EXR_FORMAT,"Annotation QuadPoints must contain groups of eight"); }
   out->quads=values; out->quad_count=n/8;
-  status=charge(bytes,5*sizeof(*properties),e); if(status!=EXR_OK) return status;
-  properties=calloc(5,sizeof(*properties)); if(!properties) return exr_fail(e,EXR_MEMORY,"Annotation properties allocation failed"); out->properties=properties;
+  status=charge(bytes,6*sizeof(*properties),e); if(status!=EXR_OK) return status;
+  properties=calloc(6,sizeof(*properties)); if(!properties) return exr_fail(e,EXR_MEMORY,"Annotation properties allocation failed"); out->properties=properties;
   for(i=0;i<5;i++) {
     char *key; status=exr_pdf_metadata_string(file,exr_pdf_get(file,id,names[i]),&copy,e); if(status!=EXR_OK) return status;
     if(!copy) continue;
@@ -57,10 +58,24 @@ static exr_status annotation(exr_pdf_file *file,uint32_t id,size_t *bytes,exr_pa
     key=exr_copy(keys[i],strlen(keys[i])); if(!key) { free(copy); return exr_fail(e,EXR_MEMORY,"Annotation key allocation failed"); }
     properties[out->property_count++]=(exr_metadata_entry){key,copy};
   }
+  if(!strcmp(out->kind,"Link")) {
+    int external=0;
+    status=exr_pdf_link_target(file,id,pages,page_count,steps,&copy,&external,e);
+    if(status!=EXR_OK) { free(copy); return status; }
+    if(copy) {
+      const char *name=external ? EXR_PDF_LINK_URI : EXR_PDF_LINK_PAGE;
+      char *key;
+      status=charge(bytes,strlen(name)+strlen(copy)+2,e);
+      if(status!=EXR_OK) { free(copy); return status; }
+      key=exr_copy(name,strlen(name));
+      if(!key) { free(copy); return exr_fail(e,EXR_MEMORY,"Link property allocation failed"); }
+      properties[out->property_count++]=(exr_metadata_entry){key,copy};
+    }
+  }
   return EXR_OK;
 }
-exr_status exr_pdf_page_annotations(exr_pdf_file *file,uint32_t id,const exr_control *control,exr_page_annotation **out,size_t *count,exr_error *e) {
-  const exr_pdf_value *v; exr_page_annotation *entries=NULL; size_t n=0,used=0,bytes=0; uint32_t at,first; exr_status status;
+exr_status exr_pdf_page_annotations(exr_pdf_file *file,uint32_t id,const exr_pdf_page_info *pages,size_t page_count,const exr_control *control,exr_page_annotation **out,size_t *count,exr_error *e) {
+  const exr_pdf_value *v; exr_page_annotation *entries=NULL; size_t n=0,used=0,bytes=0,steps=0; uint32_t at,first; exr_status status;
   *out=NULL; *count=0; status=exr_pdf_resolve(file,id,&id,e); if(status!=EXR_OK) return status;
   v=exr_pdf_value_at(file,id); if(!v || v->kind==EXR_PDF_NULL) return exr_fail(e,EXR_OK,"");
   if(v->kind!=EXR_PDF_ARRAY) return exr_fail(e,EXR_FORMAT,"PDF Annots is not an array");
@@ -74,7 +89,7 @@ exr_status exr_pdf_page_annotations(exr_pdf_file *file,uint32_t id,const exr_con
     v=exr_pdf_value_at(file,resolved);
     if(v && v->kind!=EXR_PDF_NULL) {
       if(v->kind!=EXR_PDF_DICT) { status=exr_fail(e,EXR_FORMAT,"PDF annotation is not a dictionary"); goto failure; }
-      status=annotation(file,resolved,&bytes,&entries[used++],e); if(status!=EXR_OK) goto failure;
+      status=annotation(file,resolved,pages,page_count,&steps,&bytes,&entries[used++],e); if(status!=EXR_OK) goto failure;
     }
     at=next;
   }
