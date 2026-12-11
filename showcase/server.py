@@ -124,6 +124,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Location", "/showcase/landing.html" if not key else "/showcase/index.html")
             self.end_headers()
             return
+        if key == "showcase/api/status.json":
+            return self.obj({"native": True})
+        if key.startswith(("showcase/pdfjs/", "showcase/wasm/")):
+            key = key.removeprefix("showcase/")
         try:
             if key.startswith("pdfjs/"):
                 with ZipFile(HERE / "pdfjs.zip") as runtime:
@@ -145,18 +149,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local_host() or self.headers.get("Origin") not in (None, "http://" + host) or self.headers.get("X-Showcase") != "1":
             return self.obj({"error": "Same-origin workbench request required"}, 403)
         url = urlsplit(self.path)
+        path = url.path.removeprefix("/showcase")
         params = parse_qs(url.query)
         try:
-            if url.path in ("/api/memory/start", "/api/memory/stop"):
-                return self.obj(self.server.memory(url.path.endswith("/start"), self.headers.get("X-Session"),
+            if path in ("/api/memory/start", "/api/memory/stop"):
+                return self.obj(self.server.memory(path.endswith("/start"), self.headers.get("X-Session"),
                                                    params.get("id", [None])[0]))
-            if url.path not in ("/api/native/race", "/api/native/page"):
+            if path not in ("/api/native/race", "/api/native/page"):
                 return self.obj({"error": "Unknown operation"}, 404)
             length = int(self.headers.get("Content-Length", -1))
             if not 0 < length <= MAX_BYTES:
                 return self.obj({"error": "The in-memory PDF limit is 128 MiB"}, 413)
             selected = []
-            if url.path.endswith("/page"):
+            if path.endswith("/page"):
                 index = int(params.get("index", ["-1"])[0])
                 if not 0 <= index < 10000:
                     raise ValueError("Invalid page index")

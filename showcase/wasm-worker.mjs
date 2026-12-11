@@ -1,10 +1,10 @@
-import { createPDFEngine } from "../wasm/pdf.mjs";
+import { createPDFEngine } from "./wasm/pdf.mjs";
 
 let engine;
 self.onmessage = async ({ data }) => {
   try {
     if (data.op === "init") {
-      const resp = await fetch("/pdfjs/standard_fonts/LiberationSans-Regular.ttf");
+      const resp = await fetch("./pdfjs/standard_fonts/LiberationSans-Regular.ttf");
       if (!resp.ok) throw new Error("Could not load the PDF fallback font");
       engine = await createPDFEngine({ fallback: new Uint8Array(await resp.arrayBuffer()) });
       self.postMessage({ ready: true });

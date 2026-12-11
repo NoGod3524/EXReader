@@ -1,5 +1,6 @@
-import * as pdfjs from "/pdfjs/build/pdf.min.mjs";
-pdfjs.GlobalWorkerOptions.workerSrc = "/pdfjs/build/pdf.worker.min.mjs";
+import * as pdfjs from "./pdfjs/build/pdf.min.mjs";
+const pdfjsAssets = new URL("./pdfjs/", import.meta.url);
+pdfjs.GlobalWorkerOptions.workerSrc = new URL("build/pdf.worker.min.mjs", pdfjsAssets).href;
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -8,6 +9,7 @@ const mode = () => $("engine").value;
 const name = () => (mode() === "wasm" ? "WebAssembly" : "Native DLL");
 const samples = { atlas: "atlas.pdf", book: "shs.pdf", stream: "stream.pdf" };
 const headers = { "X-Showcase": "1", "X-Session": sessionStorage.getItem("exreader-session") || "" };
+let staticHosting = true;
 let upload,
   bytes,
   result,
@@ -39,12 +41,29 @@ async function post(url, data) {
 }
 
 async function measuredBrowser(run) {
-  const sample = await post("/api/memory/start");
+  if (staticHosting) {
+    const heap = () => performance.memory?.usedJSHeapSize;
+    let peak = heap();
+    if (!Number.isFinite(peak)) return run();
+    const timer = setInterval(() => {
+      peak = Math.max(peak, heap());
+    }, 25);
+    try {
+      const value = await run();
+      return Object.assign(value, {
+        heap_bytes: Math.max(peak, heap()),
+        memory_scope: "Page JavaScript heap, sampled every 25 ms when available",
+      });
+    } finally {
+      clearInterval(timer);
+    }
+  }
+  const sample = await post("./api/memory/start");
   let value, memory;
   try {
     value = await run();
   } finally {
-    memory = await post("/api/memory/stop?id=" + encodeURIComponent(sample.id || ""));
+    memory = await post("./api/memory/stop?id=" + encodeURIComponent(sample.id || ""));
   }
   return Object.assign(value, memory);
 }
@@ -61,11 +80,11 @@ async function openJS() {
     task = pdfjs.getDocument({
       data,
       worker,
-      cMapUrl: "/pdfjs/cmaps/",
+      cMapUrl: new URL("cmaps/", pdfjsAssets).href,
       cMapPacked: true,
-      standardFontDataUrl: "/pdfjs/standard_fonts/",
-      wasmUrl: "/pdfjs/wasm/",
-      iccUrl: "/pdfjs/iccs/",
+      standardFontDataUrl: new URL("standard_fonts/", pdfjsAssets).href,
+      wasmUrl: new URL("wasm/", pdfjsAssets).href,
+      iccUrl: new URL("iccs/", pdfjsAssets).href,
       useSystemFonts: false,
       isEvalSupported: false,
     });
@@ -140,7 +159,7 @@ async function raceJS() {
 }
 
 function wasmWorker() {
-  const worker = new Worker("wasm-worker.mjs", { type: "module" });
+  const worker = new Worker(new URL("./wasm-worker.mjs", import.meta.url), { type: "module" });
   function call(op, args = {}) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -208,17 +227,18 @@ function reset() {
   controls();
   metrics();
   $("engine-label").textContent = name();
-  status("Ready to render.");
+  status(staticHosting ? "Ready to render · PDFs stay in this browser." : "Ready to render.");
 }
 
 function metrics() {
   const body = $("metrics");
   body.replaceChildren();
+  const memoryKey = staticHosting ? "heap_bytes" : "peak_bytes";
   for (const [key, label] of [
     ["open_ms", "Open"],
     ["first_ms", "First-page render"],
     ["deck_ms", "Full-deck render"],
-    ["peak_bytes", "Peak memory"],
+    [memoryKey, staticHosting ? "Sampled JS heap" : "Peak memory"],
   ]) {
     const row = body.insertRow(),
       a = result?.exreader?.[key],
@@ -232,16 +252,17 @@ function metrics() {
       ["pdfjs", b],
     ]) {
       const cell = row.insertCell();
-      cell.textContent =
-        value == null
-          ? "—"
-          : key === "peak_bytes"
-            ? ms.format(value / 1000000) + " MB"
-            : ms.format(value) + " ms";
-      if (key === "peak_bytes" && result?.[side]?.memory_scope) cell.title = result[side].memory_scope;
+      if (key === memoryKey) {
+        const measurement = result?.[side];
+        const unavailable = staticHosting && measurement ? "N/A (static web)" : "—";
+        cell.textContent = value == null ? unavailable : ms.format(value / 1000000) + " MB";
+        if (measurement?.memory_scope) cell.title = measurement.memory_scope;
+      } else {
+        cell.textContent = value == null ? "—" : ms.format(value) + " ms";
+      }
     }
     row.insertCell().textContent =
-      key !== "peak_bytes" && result?.comparable && a > 0 && b > 0 ? ms.format(b / a) + "×" : "—";
+      key !== memoryKey && result?.comparable && a > 0 && b > 0 ? ms.format(b / a) + "×" : "—";
   }
   const ratio = result?.speedup;
   $("ratio").textContent = ratio
@@ -340,7 +361,7 @@ async function preview() {
         }
         image = await previewWasm.call("preview", { bytes, index: pageIndex });
       } else {
-        const data = await post("/api/native/page?index=" + pageIndex, bytes);
+        const data = await post("./api/native/page?index=" + pageIndex, bytes);
         const view = new DataView(data);
         image = {
           width: view.getUint32(0, true),
@@ -383,7 +404,7 @@ async function race() {
     const key = $("sample").value;
     if (key === "upload") bytes = new Uint8Array(await upload.arrayBuffer());
     else {
-      const response = await fetch("samples/" + samples[key]);
+      const response = await fetch("./samples/" + samples[key]);
       if (!response.ok) throw new Error("Sample PDF unavailable");
       bytes = new Uint8Array(await response.arrayBuffer());
     }
@@ -404,7 +425,7 @@ async function race() {
           side === "pdfjs"
             ? await measuredBrowser(raceJS)
             : mode() === "native"
-              ? await post("/api/native/race", bytes)
+              ? await post("./api/native/race", bytes)
               : await measuredBrowser(raceWasm);
       } catch (e) {
         result.errors.push((side === "pdfjs" ? "pdf.js" : "EXReader") + ": " + e.message);
@@ -465,6 +486,22 @@ function selectFile(file) {
   $("sample").value = "upload";
   reset();
 }
+
+try {
+  const response = await fetch("./api/status.json", { cache: "no-store" });
+  if (response.ok) staticHosting = (await response.json()).native !== true;
+} catch {
+  // The browser-only lab also works if the status endpoint is absent.
+}
+if (staticHosting) {
+  const native = $("engine").querySelector('[value="native"]');
+  native.disabled = true;
+  native.textContent = "Native DLL (local server only)";
+  $("engine").value = "wasm";
+}
+$("local-memory-method").hidden = staticHosting;
+$("web-memory-method").hidden = !staticHosting;
+
 $("sample").onchange = $("engine").onchange = reset;
 $("upload").onchange = (e) => selectFile(e.target.files[0]);
 const drop = $("drop");
