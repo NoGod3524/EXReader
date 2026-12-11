@@ -60,6 +60,18 @@ def build(folder):
                          extra=["<< /Type /Annot /Subtype /Widget /Rect [10 10 140 48] /FT /Tx "
                                 "/T (name) /MaxLen 15 /V (Oscar) /DA (/Helv 11 Tf 0 g) >>"]),
     }
+    # Reuse the Pillow-encoded 32x8 G4 strip from tests/fixtures/pdf-color/ccitt-g4.pdf.
+    from struct import pack
+    def segment(seq, kind, body):
+        return pack(">IBBBI", seq, kind, 0, 1, len(body)) + body
+    strip = bytes.fromhex("26a0d5cbabfff1e0020020")
+    page = segment(1, 48, pack(">IIIIBH", 32, 8, 0, 0, 0, 0))
+    region = segment(2, 38, pack(">IIIIBB", 32, 8, 0, 0, 0, 1) + strip)
+    body = page + region + segment(3, 49, b"")
+    cases["jbig2-mmr"] = make_pdf("q 128 0 0 32 16 32 cm /Im Do Q", "/XObject << /Im 5 0 R >>",
+       extra=["<< /Type /XObject /Subtype /Image /Width 32 /Height 8 /BitsPerComponent 1 "
+              f"/ColorSpace /DeviceGray /Filter /JBIG2Decode /Length {len(body)} >>\nstream\n"
+              + body.decode("latin1") + "\nendstream"])
     for bits in (1, 2, 4, 8, 16):
         # Four samples, each row padded to a byte boundary.
         maximum = (1 << bits) - 1

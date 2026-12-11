@@ -1115,6 +1115,54 @@ static int jpeg_end(exr_pdf_file *f,const unsigned char *data,size_t size,size_t
 bad:
   return failed(f,EXR_FORMAT,"Invalid or unterminated PDF inline JPEG");
 }
+/* PDF-embedded sequential JBIG2. Accept a single full-page immediate MMR
+   generic region. Do not guess at arithmetic, dictionary or global data. */
+static uint32_t jbig_word(const unsigned char *p) {
+  return (uint32_t)p[0]<<24 | (uint32_t)p[1]<<16 | (uint32_t)p[2]<<8 | p[3];
+}
+static int jbig_mmr(exr_pdf_file *f,uint32_t id,const unsigned char *src,size_t n,
+                    size_t held,pdf_output *out) {
+  uint64_t width,height;
+  size_t pos=0,data_size=0;
+  const unsigned char *data=NULL;
+  unsigned stage=0;
+  uint32_t last=0;
+  if(!parameter(f,id,"Width",65535,0,&width) || !parameter(f,id,"Height",65535,0,&height) ||
+     !width || !height) return failed(f,EXR_FORMAT,"Invalid JBIG2 dimensions");
+  while(pos<n) {
+    if(n-pos<11) goto invalid;
+    const unsigned char *header=src+pos;
+    uint32_t seq=jbig_word(header),size=jbig_word(header+7);
+    unsigned type=header[4]&63;
+    if(header[4]&0xc0 || (header[5]>>5) || seq<=last || header[6]!=(type==51 ? 0 : 1))
+      goto invalid;
+    last=seq; pos+=11;
+    if(size>n-pos) goto invalid;
+    const unsigned char *body=src+pos;
+    if(stage==0 && type==48) {
+      if(size!=19 || jbig_word(body)!=width || jbig_word(body+4)!=height || (body[16]&4)) goto invalid;
+      stage=1;
+    } else if(stage==1 && (type==38 || type==39)) {
+      if(size<=18 || jbig_word(body)!=width || jbig_word(body+4)!=height ||
+         jbig_word(body+8) || jbig_word(body+12) || (body[16]!=0 && body[16]!=4) || body[17]!=1) goto invalid;
+      data=body+18; data_size=size-18; stage=2;
+    } else if(stage==2 && type==49 && !size) stage=3;
+    else if((stage==2 || stage==3) && type==51 && !size) stage=4;
+    else goto invalid;
+    pos+=size;
+  }
+  if(!data) goto invalid;
+  size_t stride=((size_t)width+7)/8;
+  if(height>EXR_MAX_TEXT/stride || held>EXR_MAX_INPUT-f->decoded_bytes ||
+     height*stride>EXR_MAX_INPUT-f->decoded_bytes-held)
+    return failed(f,EXR_LIMIT,"JBIG2 bitmap exceeds decoded stream budget");
+  if(exr_pdf_ccitt_decode(data,data_size,-1,(unsigned)width,(unsigned)height,0,0,0,0,NULL,
+       f->decode_budget ? f->decode_budget : &f->decode_work,f->control,&out->data,&out->size,&f->error)!=EXR_OK) return 0;
+  out->capacity=out->size;
+  return 1;
+invalid:
+  return failed(f,EXR_FORMAT,"Unsupported or malformed JBIG2 segment sequence");
+}
 static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char **data,size_t *size,
                                    int allow_image,exr_pdf_stream_codec *codec,uint32_t *tail_parameters,exr_error *e) {
   uint32_t filter,parameters,filters[16],parms[16],at; size_t index,count=0,n=0,i,encoded_size=0; pdf_stream source;
@@ -1198,7 +1246,11 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
       terminal=EXR_PDF_STREAM_JPX; break;
     }
     if(!end && !decode_work(f,input_size)) goto done;
-    if(is_flate) ok=decode_flate(f,input,input_size,&output,current.capacity,end);
+    if(allow_image && name_is(f,filters[i],"JBIG2Decode")) {
+      if(i+1!=count || source.inline_image || exr_pdf_get(f,parms[i],"JBIG2Globals")!=EXR_PDF_NONE) goto unsupported;
+      ok=jbig_mmr(f,id,input,input_size,current.capacity,&output);
+    }
+    else if(is_flate) ok=decode_flate(f,input,input_size,&output,current.capacity,end);
     else if(is_lzw) {
       uint64_t early;
       if(!parameter(f,parms[i],"EarlyChange",1,1,&early)) { failed(f,EXR_FORMAT,"Invalid PDF LZW EarlyChange"); goto done; }

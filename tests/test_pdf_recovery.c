@@ -55,6 +55,38 @@ int main(int argc,char **argv) {
   check_open(copy,size,1);
   memcpy(copy+offset,"0001",4);
   check_open(copy,size,0);
+  {
+    char path[4096];
+    CHECK(strlen(argv[1])+8<sizeof(path));
+    strcpy(path,argv[1]);
+    char *base=strstr(path,"pdf-page-view.pdf"); CHECK(base);
+    strcpy(base,"pdf-jbig2-mmr.pdf");
+    file=fopen(path,"rb"); CHECK(file);
+    size=fread(data,1,sizeof(data)-1,file); CHECK(feof(file)); fclose(file); data[size]=0;
+    unsigned char *filter=(unsigned char *)strstr((char *)data,"/JBIG2Decode");
+    CHECK(filter);
+    unsigned char *body=(unsigned char *)strstr((char *)filter,"stream\n");
+    CHECK(body && size-(size_t)(body-data)>82); body+=7;
+    for(unsigned mode=0;mode<4;mode++) {
+      exr_fixed_document *doc=NULL;
+      exr_bitmap b={0};
+      memcpy(copy,data,size);
+      size_t at=(size_t)(body-data);
+      if(mode==1) copy[at+7]=0xff; /* segment length */
+      if(mode==2) copy[at+34]=0; /* unsupported symbol dictionary */
+      if(mode==3) copy[at+41]=0xff; /* inconsistent region width */
+      CHECK(!exr_fixed_open_memory(EXR_PDF,copy,size,NULL,&doc,&err));
+      exr_status status=exr_fixed_render(doc,0,1,NULL,&b,&err);
+      if(mode) CHECK(status!=EXR_OK && !b.pixels);
+      else {
+        CHECK(status==EXR_OK && b.width==160 && b.height==100);
+        size_t black=0;
+        for(size_t y=36;y<68;y++) for(size_t x=16;x<144;x++) if(b.pixels[b.stride*y+4*x]<128) black++;
+        CHECK(black && black<4096);
+      }
+      exr_bitmap_free(&b); exr_fixed_free(doc);
+    }
+  }
   puts("Reader framing recovery and strict rejection checks passed.");
   return 0;
 }
