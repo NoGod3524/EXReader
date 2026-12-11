@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Invoke through pdf_parity.py. The reference and fonts are from showcase/pdfjs.zip.
 import { readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { canvas, pdfjs } from "./pdfjs_node.mjs";
 import { resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
@@ -10,25 +9,6 @@ import { gzipSync, brotliCompressSync } from "node:zlib";
 import { createPDFEngine } from "../wasm/pdf.mjs";
 
 const base = resolve("build/parity");
-const require = createRequire(resolve("build/package.json"));
-const canvas = require("@napi-rs/canvas");
-for (const key of ["DOMMatrix", "ImageData", "Path2D"]) globalThis[key] = canvas[key];
-// The browser distribution uses the standard typed-array codecs absent in Node 24.
-Uint8Array.prototype.toHex ??= function () { return Buffer.from(this).toString("hex"); };
-Uint8Array.prototype.toBase64 ??= function () { return Buffer.from(this).toString("base64"); };
-Uint8Array.fromBase64 ??= value => new Uint8Array(Buffer.from(value,"base64"));
-for (const proto of [Map.prototype,WeakMap.prototype]) {
-  proto.getOrInsertComputed ??= function (key, factory) {
-    if (!this.has(key)) this.set(key,factory(key));
-    return this.get(key);
-  };
-  proto.getOrInsert ??= function (key,value) {
-    if (!this.has(key)) this.set(key,value);
-    return this.get(key);
-  };
-}
-const pdfjs = await import(pathToFileURL(resolve("build/pdfjs/build/pdf.min.mjs")));
-pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(resolve("build/pdfjs/build/pdf.worker.min.mjs")).href;
 const font = readFileSync("build/pdfjs/standard_fonts/LiberationSans-Regular.ttf");
 const wasm = readFileSync("wasm/exreader.wasm");
 const exr = await createPDFEngine({ fallback: font });

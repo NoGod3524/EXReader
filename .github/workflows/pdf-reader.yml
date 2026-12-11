@@ -1,0 +1,50 @@
+name: PDF reader checks
+on:
+  pull_request:
+    paths: ['src/**', 'include/**', 'wasm/**', 'tests/**', 'tools/pdf*', 'CMakeLists.txt', '.github/workflows/pdf-reader.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build/checked -G Ninja -DCMAKE_BUILD_TYPE=Debug -DEXR_SANITIZE=ON -DEXR_BUILD_FUZZ=ON
+      - run: cmake --build build/checked --parallel 4
+      - run: ctest --test-dir build/checked --output-on-failure --no-tests=error -R '^native-(pdf|reader-layer|web-bridge|fixed|fuzz|image-formats|font|docx-edit)'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reader-sanitizers
+          path: build/checked/Testing/Temporary/
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Rebuild both Emscripten artifacts together
+        run: |
+          git clone --depth 1 --branch 4.0.21 https://github.com/emscripten-core/emsdk.git build/emsdk
+          build/emsdk/emsdk install 4.0.21
+          build/emsdk/emsdk activate 4.0.21
+          source build/emsdk/emsdk_env.sh
+          emcmake cmake -S wasm -B build/web -G Ninja
+          cmake --build build/web --target exreader_web --parallel 4
+          cp build/web/exreader.{js,wasm} wasm/
+      - run: node tests/test_wasm_reader.mjs --require-extended
+      - run: npm install --prefix build --no-audit --no-fund typescript@5.9.3 playwright-core@1.65.2
+      - run: node build/node_modules/typescript/bin/tsc --noEmit --strict --module NodeNext --target ES2022 wasm/pdf.d.mts wasm/pdf.d.ts
+      - run: python3 tests/pdf_parity_corpus.py
+      - run: CHROME="$(command -v google-chrome)" node tests/test_pdf_browser.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reader-wasm
+          path: wasm/
