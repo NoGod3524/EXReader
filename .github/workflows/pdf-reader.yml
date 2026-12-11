@@ -31,6 +31,7 @@ jobs:
         with:
           node-version: 24
       - name: Rebuild both Emscripten artifacts together
+        shell: bash
         run: |
           git clone --depth 1 --branch 4.0.21 https://github.com/emscripten-core/emsdk.git build/emsdk
           build/emsdk/emsdk install 4.0.21
