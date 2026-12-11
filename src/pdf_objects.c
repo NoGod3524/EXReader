@@ -734,30 +734,73 @@ exr_status exr_pdf_resolve(exr_pdf_file *f,uint32_t id,uint32_t *out,exr_error *
   if(!f || !out) return exr_fail(e,EXR_ARGUMENT,"Missing PDF resolution input/output");
   *out=resolve(f,id); return result(f,e);
 }
+/* Reader recovery is deliberately narrower than rebuilding an xref from
+   arbitrary object-looking data. Never scan past the last startxref marker
+   or use a previous revision after a broken incremental update. */
+static int pdf_header(const unsigned char *bytes) {
+  return !memcmp(bytes,"%PDF-",5) && bytes[6]=='.' &&
+    ((bytes[5]=='1' && bytes[7]>='0' && bytes[7]<='7') || (bytes[5]=='2' && bytes[7]=='0'));
+}
+static int xref_start(const unsigned char *bytes,size_t size,size_t at) {
+  if(at>=size || (at && !whitespace(bytes[at-1]))) return 0;
+  if(size-at>=5 && !memcmp(bytes+at,"xref",4) && whitespace(bytes[at+4])) return 1;
+  for(unsigned k=0;k<2;k++) {
+    if(at==size || bytes[at]<'0' || bytes[at]>'9') return 0;
+    while(at<size && bytes[at]>='0' && bytes[at]<='9') at++;
+    if(at==size || !whitespace(bytes[at])) return 0;
+    while(at<size && whitespace(bytes[at])) at++;
+  }
+  return size-at>=4 && !memcmp(bytes+at,"obj",3) && delimiter(bytes[at+3]);
+}
+static size_t nearby_xref(const unsigned char *data,size_t end,size_t at) {
+  size_t i,found=SIZE_MAX,first=at>16 ? at-16 : 0;
+  /* Keep a possible indirect xref-stream object at its declared offset. */
+  if(at>=end || (data[at]>='0' && data[at]<='9')) return at;
+  for(i=first;i<end && (i<=at || i-at<=16);i++) {
+    if(end-i<5 || (i && !whitespace(data[i-1])) || memcmp(data+i,"xref",4) || !whitespace(data[i+4])) continue;
+    if(found!=SIZE_MAX) return at;
+    found=i;
+  }
+  return found==SIZE_MAX ? at : found;
+}
 static exr_status open_pdf(const void *data,size_t size,size_t limit,const void *password,size_t password_size,const exr_pdf_crypt *saved,
   const exr_control *control,int allow_encrypted,exr_pdf_file **out,exr_error *e) {
-  const unsigned char *bytes=data; exr_pdf_file *f; parser p; size_t end=size,at,visited[10000],count=0,i; uint64_t offset;
+  const unsigned char *bytes=data; exr_pdf_file *f; parser p; size_t end=size,prefix=0,at,visited[10000],count=0,i; uint64_t offset;
   uint32_t root=EXR_PDF_NONE; const char *pool;
   if(!out) return exr_fail(e,EXR_ARGUMENT,"Missing PDF output");
   *out=NULL;
   if(!data || size<8 || size>limit) return exr_fail(e,size>limit ? EXR_LIMIT : EXR_ARGUMENT,"Invalid PDF input bytes");
-  if(memcmp(bytes,"%PDF-",5) || !((bytes[5]=='1' && bytes[6]=='.' && bytes[7]>='0' && bytes[7]<='7') ||
-     (bytes[5]=='2' && bytes[6]=='.' && bytes[7]=='0'))) return exr_fail(e,EXR_FORMAT,"Invalid PDF header version");
+  if(!pdf_header(bytes)) {
+    if(!allow_encrypted) return exr_fail(e,EXR_FORMAT,"Invalid PDF header version");
+    for(i=1;i<=size-8 && i<1024 && !pdf_header(bytes+i);i++) {}
+    if(i>size-8 || i>=1024) return exr_fail(e,EXR_FORMAT,"Missing PDF header in first 1024 bytes");
+    prefix=i;
+  }
   f=calloc(1,sizeof(*f)); if(!f) return exr_fail(e,EXR_MEMORY,"PDF file allocation failed");
   f->data=bytes; f->size=size; f->root=f->info=f->raw_root=f->trailer_id=f->encrypt=EXR_PDF_NONE; f->control=control;
   pool=getenv("EXR_BUFFER_POOL"); f->buffer_pool.disabled=pool && !strcmp(pool,"0");
   while(end && whitespace(bytes[end-1])) end--;
-  if(end<5 || memcmp(bytes+end-5,"%%EOF",5)) goto bad;
-  at=end-5;
+  for(i=5;i && (end<i || memcmp(bytes+end-i,"%%EOF",i));i--) {}
+  if(i!=5 && !allow_encrypted) goto bad;
+  end-=i;
+  at=end;
   while(at && end-at<65536) {
     at--;
     if(end-at>=9 && !memcmp(bytes+at,"startxref",9) && (!at || whitespace(bytes[at-1]))) break;
   }
   if(end-at<9 || end-at>=65536 || memcmp(bytes+at,"startxref",9)) goto bad;
-  p=(parser){f,bytes,end-5,at+9};
+  p=(parser){f,bytes,end,at+9};
   if(!integer_token(&p,&offset) || offset>=size) goto bad;
   while(p.at<p.size && whitespace(bytes[p.at])) p.at++;
   if(p.at!=p.size) goto bad;
+  /* Offsets may be physical or relative to a header added after framing.
+     Rebase the entire borrowed view once, including /Prev and lazy objects. */
+  if(prefix && at>=prefix && offset<size-prefix && !xref_start(bytes,size,(size_t)offset) &&
+     xref_start(bytes,size,(size_t)offset+prefix)) {
+    bytes+=prefix; size-=prefix; at-=prefix;
+    f->data=bytes; f->size=size;
+  }
+  if(allow_encrypted) offset=nearby_xref(bytes,at,(size_t)offset);
   at=f->startxref=(size_t)offset;
   while(at!=SIZE_MAX) {
     uint32_t candidate,info; size_t previous;
