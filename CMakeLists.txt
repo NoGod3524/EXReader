@@ -1003,6 +1003,9 @@ if(EXR_FULL_TESTS)
   add_test(NAME native-pdf-navigation COMMAND exreader-navigation-pdf-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/pdf-reader-links.pdf)
   add_executable(exreader-web-bridge-test tests/test_wasm_bridge.c)
   target_link_libraries(exreader-web-bridge-test PRIVATE exreader)
+  if(UNIX)
+    target_link_libraries(exreader-web-bridge-test PRIVATE m)
+  endif()
   add_test(NAME native-web-bridge COMMAND exreader-web-bridge-test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/pdf-reader-links.pdf
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/pdf-reader-text.pdf
