@@ -1001,6 +1001,12 @@ if(EXR_FULL_TESTS)
   add_executable(exreader-navigation-pdf-test tests/test_pdf_navigation.c)
   target_link_libraries(exreader-navigation-pdf-test PRIVATE exreader)
   add_test(NAME native-pdf-navigation COMMAND exreader-navigation-pdf-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/pdf-reader-links.pdf)
+  add_executable(exreader-web-bridge-test tests/test_wasm_bridge.c)
+  target_link_libraries(exreader-web-bridge-test PRIVATE exreader)
+  add_test(NAME native-web-bridge COMMAND exreader-web-bridge-test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/pdf-reader-links.pdf
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/pdf-reader-text.pdf
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/pdf-reader-form.pdf)
   add_executable(exreader-fixed-pdf-test tests/test_fixed_pdf.c)
   target_link_libraries(exreader-fixed-pdf-test PRIVATE exreader)
   if(EXR_ENABLE_PDF_JPX)
