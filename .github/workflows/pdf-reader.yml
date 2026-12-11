@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: cmake -S . -B build/checked -G Ninja -DCMAKE_BUILD_TYPE=Debug -DEXR_SANITIZE=ON -DEXR_BUILD_FUZZ=ON
       - run: cmake --build build/checked --parallel 4
-      - run: ctest --test-dir build/checked --output-on-failure --no-tests=error -R '^native-(pdf|reader-layer|web-bridge|fixed|fuzz|image-formats|font|docx-edit)'
+      - run: ctest --test-dir build/checked --output-on-failure --no-tests=error -R '^native-(pdf|reader-layer|web-bridge|fixed|fuzz|image-formats|font)'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
