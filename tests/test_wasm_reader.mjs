@@ -42,9 +42,9 @@ for (const create of [createPDFEngine,createPDFWorkerEngine]) {
       await pdf.open(fixture("form"));
       await assert.rejects(async()=>pdf.setFormField("name","too many letters in this value"));
       assert.equal((await pdf.formFields(0))[0].values[0],"Oscar");
-      const updated=await pdf.setFormField("name","Ada");
+      const updated=await pdf.setFormField("name","AVa");
       assert.deepEqual(await pdf.save(),updated);
-      assert.equal((await pdf.formFields(0))[0].values[0],"Ada");
+      assert.equal((await pdf.formFields(0))[0].values[0],"AVa");
     } else {
       assert.ok(!process.argv.includes("--require-extended"),"Rebuild the WASM pair first");
       await assert.rejects(async()=>pdf.pageInfo(0),/rebuilding/);

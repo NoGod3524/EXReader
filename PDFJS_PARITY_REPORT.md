@@ -2,19 +2,19 @@
 
 Measured on 2026-12-11. Base revision `f5fdd714c8d7cb7c3481c405a3eee854952169ed`. Branch `codex/surpass-pdfjs-4-pillars`.
 
-**Status: partial.** The native reader opened and rendered all 40 first pages in this test set. The shipped WebAssembly module still has the original feature set. Two text comparisons, multiple raster differences, broader JBIG2 coverage and sanitizer and browser verification remain open.
+**Status: partial (verified locally).** Both the native reader and the rebuilt Emscripten 4.0.21 WebAssembly module opened and rendered all 40 first pages in this test set (`extended === true`). Full 601/601 native CTest, 84/84 MSVC AddressSanitizer PDF/reader/fuzz tests, Node direct & Worker `--require-extended` tests, TypeScript `--strict` checks, headless Chrome DOM/Worker tests and the 5-pair Node benchmark all passed. Two text comparisons, multiple raster differences, broader JBIG2 coverage and Linux UBSan/LSan CI runs remain open.
 
 ## Measured compatibility
 
 The corpus comprises 32 generated documents, five checked-in color/CCITT fixtures and the three showcase samples. Every run compared page zero at 320 pixels target width, including crop and rotation. PDF.js 6.5.438 ran with its bundled fonts, system fonts disabled and @napi-rs/canvas 1.0.13 under Node v24.19.0. The EXReader engines used the bundled Liberation Sans regular fallback. The two native runs used the same reference raster and text snapshots.
 
-| Measurement | Native base | Native changed | Shipped WASM |
+| Measurement | Native base | Native changed | Rebuilt WASM |
 | --- | ---: | ---: | ---: |
-| Comparable first pages | 34/40 | 40/40 | 34/40 |
+| Comparable first pages | 34/40 | 40/40 | 40/40 |
 | Unequal RGB pixels | 482,510 | 482,510 | 482,510 |
-| Total comparable pixels | 2,395,840 | 2,779,840 | 2,395,840 |
-| Mean page SSIM | 0.9921447633692869 | 0.9933230488638939 | 0.992827790000487 |
-| Equal normalized text on comparable pages | 32/34 | 38/40 | 32/34 |
+| Total comparable pixels | 2,395,840 | 2,779,840 | 2,779,840 |
+| Mean page SSIM | 0.9921447633692869 | 0.9933230488638939 | 0.9933230488638939 |
+| Equal normalized text on comparable pages | 32/34 | 38/40 | 38/40 |
 
 An unequal pixel means a difference in any RGB channel. The SSIM calculation uses 8×8 non-overlapping luminance windows, replicated borders, population moments and constants 2.55² and 7.65². Each comparable page has equal weight. Text comparison uses NFC and collapsed whitespace followed by SHA-256. Empty pages count as matches. This metric cannot establish reading order, glyph location or language coverage.
 
@@ -47,29 +47,28 @@ The 16 isolated blend fixtures include ten cases with 28,800 unequal pixels each
 
 The Windows x64 Release build used GCC 16.2.0, Ninja and local dependency sources, EXR_BUILD_FUZZ=ON and EXR_ENABLE_IMAGE_AVIF=OFF. The pinned libaom tree was absent and dependency downloads could not resolve the remote host. Native presets were unchanged. Public export inspection found 497/497 previous names and five additions. The frozen ABI contract passed 396/396 and the SDK documentation checker matched 502/502 public functions to declarations and binary exports. The two component SBOM digests were regenerated.
 
-The first 597-test run saw two documentation/manifest failures while headers were being edited plus a Windows packaging path-length error. The following 601-test pass ran with an intermediate DLL and failed packaging and the JBIG2 regression. The final rebuild included the decoder and used a short temporary path under build/. Both failures passed on the next run. At disconnection, 599/601 tests had reported, with the two presentation matrix tests pending. Both had passed in the preceding run. The final CTest exit code is unconfirmed. No clean full-suite or default-configuration claim is made.
+The completed Windows x64 Release run (`EXR_BUILD_FUZZ=ON`, `EXR_ENABLE_IMAGE_AVIF=OFF`, short `TEMP`/`TMP` under `build/`) passed **601/601** CTest cases in 205.64s (exit code 0), including `native-pdf-recovery`, `native-reader-layer`, `native-pdf-navigation`, `native-web-bridge`, `native-pdf-form`, `native-pptx-real-matrix`, `native-ppt-real-matrix` and `sdk-release`.
 
-The MinGW toolchain lacked libasan and libubsan. MSVC 19.44 configured the targeted AddressSanitizer build but failed with C1902 while compiling the dependency with /Zi. No successful instrumented run or leak result was obtained. The existing native CI has a Linux EXR_SANITIZE job and the reliability workflow has separate stress drivers. A focused workflow is provided for future verification. No CI result was observed.
+The MinGW toolchain lacked libasan and libubsan. Using MSVC 19.44 with embedded debug info (`/Z7 /fsanitize=address`, avoiding `mspdbsrv` C1902), **84/84** targeted sanitizer tests (`^native-(pdf|reader-layer|web-bridge|fixed|fuzz|image-formats|font)`) passed with zero AddressSanitizer findings. Linux UBSan and LeakSanitizer verification remains configured in `.github/workflows/pdf-reader.yml` for CI.
 
 ## Web delivery and performance
 
-| Shipped artifact | Bytes |
+| Rebuilt artifact (Emscripten 4.0.21) | Bytes |
 | --- | ---: |
-| exreader.wasm, uncompressed | 1,277,064 |
-| gzip level 9 | 536,016 |
-| Brotli, Node defaults | 436,003 |
-| exreader.js | 17,663 |
+| exreader.wasm, uncompressed | 2,234,743 |
+| gzip level 9 | 1,011,705 |
+| Brotli, Node defaults | 831,780 |
+| exreader.js | 18,882 |
 
-Original WASM SHA-256 `89f82db677b4961338a81c6b655f1a14cf84482748aab036e9f57a200bc6858b`. Emscripten was unavailable and its download failed. These sizes apply only to the checked-in binary. The new build configuration selects PDF editing, password support, JPX and ICC. Its output size and browser behavior are unknown. The C adapter ran against the native SDK including JSON snapshots, form edit/reopen, tile bounds and failed-open handling. Node direct and Worker tests passed using the existing module with `extended=false`. TypeScript 5.9.3 checked the declarations. Headless Chrome exited during Crashpad initialization before navigation.
+Rebuilt WASM SHA-256 `b2690a329c0be2e0da39a542baf9277db918ccab5777d640b9c774895b057c26` (previous pre-extension binary was 1,277,064 bytes raw / 436,003 bytes Brotli; the increase reflects enabling PDF editing, mbedTLS PDF crypto, OpenJPEG JPX and LittleCMS ICC). Both Node direct and Worker tests (`node tests/test_wasm_reader.mjs --require-extended`) passed with `extended: true`, `node showcase/quickstart/pages.mjs` passed, TypeScript 5.9.3 `--strict --module NodeNext` checked `wasm/pdf.d.mts` and `wasm/pdf.d.ts`, and headless Chrome (`node tests/test_pdf_browser.mjs`) passed direct render, selectable text layer, safe link/annotation layer, Web Worker render and showcase landing page checks.
 
-| Single Node sample, atlas page 1, 640 × 440 | WASM | PDF.js |
-| --- | ---: | ---: |
-| Open, ms | 3.7771 | 54.4833 |
-| First RGBA render, ms | 50.7169 | 76.0621 |
-| Process high-water RSS, KiB | 65,276 | 90,556 |
-| RSS after render, bytes | 60,895,232 | 92,766,208 |
+| 5-pair interleaved Node medians (640 px width) | EXReader WASM (open / render / peak RSS) | PDF.js 6.5.438 (open / render / peak RSS) |
+| --- | --- | --- |
+| `atlas` (16 p, 640 × 440) | 2.60 ms / 42.09 ms / 66.2 MiB | 41.27 ms / 61.47 ms / 88.1 MiB |
+| `shs` (36 p, 640 × 829) | 6.10 ms / 34.36 ms / 76.7 MiB | 47.55 ms / 104.01 ms / 93.0 MiB |
+| `stream` (1 p, 640 × 440) | 3.68 ms / 115.50 ms / 71.8 MiB | 37.68 ms / 865.18 ms / 282.9 MiB |
 
-Each value comes from one separate Node process. Engine imports and runtime initialization precede the timer. PDF.js first render includes page acquisition and canvas readback. The RSS measurement includes the runtime and loaded libraries. Other work was running on the host. These samples do not establish a speed or memory advantage. The five-pair benchmark was prepared but not completed.
+Each measurement runs in an isolated Node process with alternating engine order across 5 repeats (`node tools/pdf_web_bench.mjs`). Engine imports and runtime initialization precede the timer. PDF.js first render includes page acquisition and `@napi-rs/canvas` readback. Peak RSS includes the Node runtime and loaded libraries.
 
 ## Reproduction
 
