@@ -1,6 +1,6 @@
 # EXReader PDF for WebAssembly
 
-The checked-in [WASM module](exreader.wasm) and [Emscripten loader](exreader.js) expose the extended PDF reader. Both factories report **`extended === true`** with this pair. Use the Worker to keep rendering off the UI thread, or call the same engine directly from Node.
+The checked-in [WASM module](exreader.wasm) and [Emscripten loader](exreader.js) expose the extended PDF reader. The direct engine and single Worker report **`extended === true`** with this pair. Use the Worker to keep rendering off the UI thread, or call the same engine directly from Node.
 
 [Render lab](../showcase/index.html) · [Type declarations](pdf.d.ts) · [Reader source](pdf.mjs) · [Measured results](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) · [Native SDK](../README.md)
 
@@ -20,7 +20,9 @@ Copy these files together. Keep the same relative paths when hosting under a sit
 wasm/
   pdf.mjs           public entry point
   layers.mjs        DOM helpers
+  range.mjs         HTTP range validation and statistics
   worker-client.mjs asynchronous proxy
+  worker-pool.mjs   priority queue and concurrent dispatch
   pdf-worker.mjs    Worker entry point
   exreader.js       Emscripten loader
   exreader.wasm     compiled engine
@@ -33,12 +35,12 @@ Serve `.js` and `.mjs` as JavaScript and `.wasm` as `application/wasm`. Use loca
 
 | Checked-in artifact | Bytes |
 | --- | ---: |
-| `exreader.wasm` | 2,234,743 |
-| gzip level 9 | 1,011,705 |
-| Brotli, Node defaults | 831,780 |
-| `exreader.js` | 18,882 |
+| `exreader.wasm` | 3,133,588 |
+| gzip level 9 | 1,269,810 |
+| Brotli, Node defaults | 1,000,183 |
+| `exreader.js` | 27,755 |
 
-The [build](CMakeLists.txt) enables mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Compressed sizes cover the binary alone. The [report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records SHA-256 `b2690a329c0be2e0da39a542baf9277db918ccab5777d640b9c774895b057c26`. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Compressed sizes cover the binary alone. The WASM SHA-256 is `5c710057af1af1ed8bc97724250978470e9073ace94210b10820c493f0793356`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Browser Worker
 
@@ -66,6 +68,62 @@ export async function preview(file, canvas) {
 
 **Binary compatibility.** Distribute matching Emscripten JS and WASM files together with the sibling modules. Older pairs with `extended === false` still support `open`, `pageCount`, `render`, `text` and `close`, and reject unsupported calls without emulating tiles via full-page bitmaps. Older extended pairs supply spans and words while `readingOrder` and `mcids` default to empty arrays.
 
+## Open a URL and cancel obsolete work
+
+```js
+import { createPDFWorkerEngine } from "./wasm/pdf.mjs";
+
+const pdf = await createPDFWorkerEngine();
+const controller = new AbortController();
+try {
+  await pdf.openUrl("/documents/manual.pdf", {
+    chunkSize: 65536, signal: controller.signal,
+  });
+  const first = await pdf.render(0, 640, { signal: controller.signal });
+  console.log(first.width, pdf.pageCount, pdf.streamStats());
+  // Cancel on a page turn, zoom change or unmount.
+  const obsolete = pdf.renderTile(0, { x: 0, y: 0, w: 64, h: 64, scale: 2 },
+    { signal: controller.signal });
+  controller.abort();
+  await obsolete;
+} catch (error) {
+  if (error.name !== "AbortError") throw error;
+} finally {
+  await pdf.destroy();
+}
+```
+
+`openUrl(url, { chunkSize, password, signal, fetch })` starts with a GET for `Range: bytes=0-65535` by default. The first response is reused. A valid 206 supplies the total size via `Content-Range`. A 200 supplies the full PDF in one request. For cross-origin files, allow the requesting origin and expose `Content-Range` and any validators (`ETag` or `Last-Modified`). Allow `If-Range` when using validators. Serve byte ranges with identity encoding. A changed length, inconsistent validator, invalid range or truncated body rejects the operation. Supply a fetch-compatible function to set headers or control credentials. With a Worker this function runs in the calling context and receives a cancellable signal.
+
+The native reader caches up to 4 MiB of raw chunks per instance, capped at 4096 chunks. Set `chunkSize` in bytes from 1 to 4 MiB. A byte source may span up to 2,147,483,647 bytes. Decoded streams, images, indexes and output buffers have their own limits. A conventional PDF uses the header, trailer and cross-reference sections to locate pages. With a self-contained linearized first-page section, the reader can render the designated first page before loading the main cross-reference table. Its zero-based index is given by `/P` and defaults to zero. Later page access, metadata and internal link destinations may require additional ranges. `outline`, `structure`, `formFields`, `setFormField` and `save` need the complete original bytes. They materialize the file on first use. The limit for whole-document operations and the 200 fallback is 128 MiB.
+
+`streamStats()` returns a copy of `{ linearized, contentLength, rangeSupported, chunksFetched, bytesFetched }`. Counts include completed response bodies and repeated reads after eviction. A 200 counts as one response. Opening bytes, editing successfully or closing clears the statistics to `null`.
+
+The Worker removes aborted requests from the queue and rejects them with `AbortError`. Active fetches receive the abort. During painting, the bridge periodically yields through Emscripten Asyncify and polls the native `exr_control`. A single codec operation may take time to reach the next poll. The document can be used for the next render. Cancellation requires no shared memory or cross-origin isolation.
+
+## Render several pages concurrently
+
+```js
+import { createPDFWorkerPool } from "./wasm/pdf.mjs";
+
+const pool = await createPDFWorkerPool({ workers: 2 });
+try {
+  await pool.open(await file.arrayBuffer());
+  const [visible, next, layer] = await Promise.all([
+    pool.render(0, 800, { priority: 10 }),
+    pool.render(1, 240, { priority: 1 }),
+    pool.textLayer(0, { priority: 5 }),
+  ]);
+  console.log(visible.width, next.width, layer.text);
+} finally {
+  await pool.destroy();
+}
+```
+
+The default is the smaller of four and the reported hardware concurrency, with one Worker when unavailable. Each Worker owns a WASM instance, document and cache. Account for those copies when choosing `workers`. The pool accepts the same `fallback` and `wasmBinary` bytes as a single Worker. `open`, `openUrl` and `close` wait for earlier jobs and finish on all Workers before later jobs start. If an open fails, the pool closes all copies. With a URL each Worker requests its own ranges and the pool reports aggregate transfer counts.
+
+Higher numeric priorities run first among waiting `render`, `renderTile` and `textLayer` jobs. Ties use submission order. Priority defaults to zero. Pass `signal` alongside `priority` to cancel a job. Running jobs continue until completion or cancellation. `destroy()` rejects outstanding work and terminates every Worker. Use a single Worker for editing.
+
 ## Node ESM
 
 From the repository root, run `node showcase/quickstart/pages.mjs` or use an `.mjs` entry point like this.
@@ -83,7 +141,7 @@ try {
 }
 ```
 
-The direct factory initializes asynchronously. Its document methods are synchronous. The Worker proxy serializes method calls and returns promises. Read `pageCount` after the corresponding `open`, `close` or edit resolves. All page indices start at zero.
+The direct factory initializes asynchronously. Calls on bytes opened with `open(bytes)` stay synchronous unless a signal is supplied. Await operations after `openUrl`, when passing a signal, or while another asynchronous operation is pending. TypeScript uses `PDFResult<T>` for methods that can also return a promise. The Worker returns promises for document operations. Both engines expose `pageCount` and `streamStats()` synchronously. Read them after the operation resolves. Page indices start at zero.
 
 ## React and bundlers
 
@@ -228,7 +286,8 @@ Use Node 24, Python 3.10+ and an installed Chrome. Set `CHROME` to the executabl
 
 ```sh
 node showcase/quickstart/pages.mjs
-node tests/test_wasm_reader.mjs --require-extended
+node tests/test_wasm_reader.mjs --require-extended --require-reader-pro
+node tests/test_wasm_streaming.mjs
 python tests/pdf_parity_corpus.py
 npm install --prefix build --no-audit --no-fund playwright-core@1.65.2 typescript@5.9.3
 node build/node_modules/typescript/bin/tsc --noEmit --strict --module NodeNext --target ES2022 wasm/pdf.d.mts wasm/pdf.d.ts

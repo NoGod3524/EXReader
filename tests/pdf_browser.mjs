@@ -24,7 +24,13 @@ async function serve(req, res) {
         path.includes("..")) throw new Error("Unknown path");
     const data = await readFile(resolve("." + path));
     res.setHeader("Content-Type", types[extname(path)] || "application/octet-stream");
-    res.end(data);
+    const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
+    if (range && path.endsWith(".pdf")) {
+      const start = Number(range[1]), end = Math.min(Number(range[2]), data.length - 1);
+      if (start > end) { res.writeHead(416).end(); return; }
+      res.writeHead(206, {"Accept-Ranges":"bytes", "Content-Range":"bytes "+start+"-"+end+"/"+data.length});
+      res.end(data.subarray(start,end+1));
+    } else res.end(data);
   } catch {
     res.writeHead(404);
     res.end();

@@ -1,2 +1,2 @@
-// Keep the NodeNext and browser declarations identical, including snapshot types.
+// NodeNext shares the browser declarations, including the URL loader and worker pool.
 export * from "./pdf.js";

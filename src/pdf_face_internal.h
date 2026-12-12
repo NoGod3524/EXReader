@@ -3,10 +3,14 @@
 #define EXR_PDF_FACE_INTERNAL_H
 #include "pdf_internal.h"
 #include "font_outline_internal.h"
+#include FT_CID_H
 typedef struct exr_pdf_face exr_pdf_face;
-/* Embedded program wins. A host-supplied fallback is used only for an
-   unembedded simple font. Library and selected bytes must outlive
-   this owned FT face; no system font lookup or ToUnicode glyph guessing. */
+static inline int exr_pdf_scalable_face(FT_Face face) {
+  return FT_IS_SCALABLE(face) && face->units_per_EM && face->num_glyphs>0 && face->num_glyphs<=1048576;
+}
+/* Embedded programs take precedence. A substitute uses its own character
+   map, never the embedded font's CIDToGIDMap. Library and selected bytes
+   must outlive this owned face. No system font lookup. */
 exr_status exr_pdf_face_open(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
                               exr_pdf_face **out,const exr_control *control,exr_error *error);
 int exr_pdf_face_matches(const exr_pdf_face *face,const exr_pdf_font *font,const exr_font_input *fallback);

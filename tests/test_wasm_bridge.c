@@ -25,6 +25,17 @@ static int contains_result(const char *needle) {
         if (!memcmp((const char *)web_result()+i,needle,n)) return 1;
     return 0;
 }
+static int stop_render(void *context) { return ++*(unsigned *)context>=4; }
+static void interrupt_render(void) {
+    unsigned calls=0;
+    operation=(exr_control){stop_render,NULL,&calls};
+    CHECK(web_render(0,320)==EXR_CANCELLED && !web_pixels());
+    calls=0;
+    CHECK(web_tile(0,2,0,0,24,24)==EXR_CANCELLED && !web_pixels());
+    operation=(exr_control){0};
+    CHECK(!web_render(0,320) && web_pixels());
+    web_release_pixels();
+}
 static void reader_snapshots(void) {
     sample_tagged(tagged_ops,tagged_kids);
     CHECK(!web_open(sample_pdf,sample_length) && web_pages()==2);
@@ -62,6 +73,7 @@ int main(int argc,char **argv) {
     CHECK(argc==4);
     reader_snapshots();
     size_t n=load(argv[1]);
+    interrupt_render();
     inspect(0,n); inspect(2,n); inspect(3,n); inspect(5,n);
     CHECK(!web_tile(0,8,51,41,32,64) && web_width()==32 && web_height()==64);
     CHECK(web_tile(0,8,0,0,4097,1)==EXR_LIMIT && !web_pixels());

@@ -329,3 +329,19 @@ stubs; no codec CLI, JPIP, GUI or JNI is built. `EXR_ENABLE_PDF_JPX=OFF` or
 `data/hyph-en-us.pat.txt` (embedded as `src/hyphen_builtin_data.h`) is Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken,
 from the hyph-utf8 package. Copying and distribution of this file, with or without modification, are permitted in any
 medium without royalty provided the copyright notice and this notice are preserved. See `data/hyph-en-us.LICENSE.txt`.
+
+## Adobe CMap and CID-to-Unicode resources
+
+The compact predefined CJK CMap and Adobe CID-to-Unicode tables in `src/pdf_cmap_cjk.c` are derived from
+`adobe-type-tools/cmap-resources` (`f5cf3bca7fdfeaceb77aa82847e974f2306c20b4`) and
+`adobe-type-tools/mapping-resources-pdf` (`2dd5e53fb74a01718b9dfd448a0d1cce6fff2aa5`) under **BSD-3-Clause**.
+The complete copyright and license text is preserved in `licenses/adobe-cmaps.txt` and installed under
+`share/exreader/licenses/pdf-font-data/adobe-cmaps.txt` when `EXR_ENABLE_PDF` is enabled.
+
+## Noto Sans Regular annotation fallback font
+
+When `EXR_ENABLE_PDF` is enabled, EXReader embeds unmodified Noto Sans Regular
+(`bindings/assets/NotoSans-Regular.ttf`, SHA-256 `b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5`)
+under the **SIL Open Font License 1.1** as a fallback font for synthesized annotation and widget appearances.
+The complete license text is preserved in `bindings/assets/NotoSans-OFL.txt` and installed under
+`share/exreader/licenses/pdf-font-data/NotoSans-OFL.txt`.

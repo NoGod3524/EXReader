@@ -21,6 +21,8 @@ extern _Thread_local FILE *exr_pdf_diag_trace;
 exr_status exr_pptx_open_owned(unsigned char *data,size_t size,const char *title,
   const exr_fixed_open_options *options,exr_fixed_document **out,exr_error *error);
 #define EXR_PDF_DECODE_WORK ((size_t)256 * 1024 * 1024)
+#define EXR_PDF_PARSE_WORK ((size_t)256 * 1024 * 1024)
+#define EXR_PDF_MAX_OBJECTS 1048576u
 #define EXR_PDF_MAX_VALUES 1048576u
 typedef enum {
   EXR_PDF_NULL,EXR_PDF_BOOL,EXR_PDF_INT,EXR_PDF_REAL,EXR_PDF_NAME,
@@ -42,7 +44,37 @@ void **exr_pdf_cmyk_profile_slot(exr_pdf_file *file,void (*release)(void *));
 exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *file);
 /* The input is borrowed until close. IDs remain stable; value pointers may move
    when another indirect object is resolved. Public access uses the fixed-document adapter. */
+exr_status exr_pdf_open_strict(const void *data,size_t size,exr_pdf_file **out,exr_error *error);
+#ifdef EXR_PDF_VALIDATE_EDIT_INPUT
+/* The entire edit layer preflights stream framing and Flate data before it
+   can copy a source revision. Ordinary object consumers validate lazily. */
+static inline exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_error *error) {
+  return exr_pdf_open_strict(data,size,out,error);
+}
+#else
 exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_error *error);
+#endif
+
+/* Reader-only reconstruction. Probes use the object parser's PDF grammar and
+   discard speculative values, retaining only raw trailer dictionaries. */
+typedef enum {
+  EXR_PDF_REC_OBJECT,EXR_PDF_REC_CATALOG,EXR_PDF_REC_OBJSTM,EXR_PDF_REC_SECURITY,EXR_PDF_REC_TRAILER
+} exr_pdf_recovery_kind;
+typedef struct {
+  size_t offset;
+  uint32_t object,generation,dict;
+  exr_pdf_recovery_kind kind;
+} exr_pdf_candidate;
+typedef struct {
+  exr_pdf_candidate *items;
+  size_t count;
+  uint32_t root,info,id,encrypt;
+} exr_pdf_recovery;
+exr_status exr_pdf_recovery_probe(exr_pdf_file *file,exr_pdf_candidate *item,size_t *end);
+exr_status exr_pdf_recover_xref(exr_pdf_file *file,const unsigned char *data,size_t size,size_t prefix,
+  exr_pdf_recovery *index,size_t *work,const exr_control *control,exr_error *error);
+exr_status exr_pdf_recover_stream(const unsigned char *data,size_t size,size_t start,size_t *length,
+  size_t *after,size_t *work,const exr_control *control,exr_error *error);
 /* CCITT Group 3/4 decode to packed 1-bpp rows (ISO 32000-1 7.4.6). */
 exr_status exr_pdf_ccitt_decode(const unsigned char *data,size_t size,int k,unsigned columns,unsigned rows,
   int black_is_1,int byte_align,int end_of_line,int end_of_block,size_t *consumed,size_t *work,const exr_control *control,
@@ -121,6 +153,10 @@ typedef struct {
 } exr_pdf_page_content;
 /* Caller frees the page snapshot. Object IDs borrow file. */
 exr_status exr_pdf_pages(exr_pdf_file *file,exr_pdf_page_info **pages,size_t *count,exr_error *error);
+exr_status exr_pdf_page_select(exr_pdf_file *file,size_t index,uint32_t first_object,
+  exr_pdf_page_info *out,exr_error *error);
+exr_status exr_pdf_directory_count(exr_pdf_file *file,size_t *count,exr_error *error);
+exr_status exr_pdf_page_index(exr_pdf_file *file,exr_pdf_page_info **pages,size_t *count,exr_error *error);
 /* The caller owns all assigned labels, including on partial failure. */
 exr_status exr_pdf_page_labels(exr_pdf_file *file,exr_fixed_page *pages,size_t count,size_t title_size,
   const exr_control *control,exr_error *error);
@@ -143,18 +179,34 @@ exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_b
 void exr_pdf_cmap_free(exr_pdf_cmap *map);
 exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,size_t size,size_t *at,
                             exr_pdf_mapping *out,exr_error *error);
+/* Apply an explicit target to a code already delimited by the font's
+   Encoding. An in-codespace hole leaves the supplied text unchanged. */
+exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr_error *error);
+int exr_pdf_cmap_utf16(const unsigned char *data,size_t size,char out[256],size_t *length);
+size_t exr_pdf_encode_scalar(uint32_t cp,char out[256]);
+/* The Encoding CMap determines character boundaries and CIDs independently
+   of ToUnicode. One allocation per composite font, released with free(). */
+typedef struct exr_pdf_cjk exr_pdf_cjk;
+exr_status exr_pdf_cjk_open(const char *encoding,const char *ordering,unsigned *vertical,
+                            exr_pdf_cjk **out,exr_error *error);
+size_t exr_pdf_cjk_memory(const exr_pdf_cjk *map);
+exr_status exr_pdf_cjk_decode(const exr_pdf_cjk *map,const unsigned char *data,size_t size,
+                              exr_pdf_mapping *text,uint32_t *cid,exr_error *error);
 typedef struct exr_pdf_font exr_pdf_font;
 typedef enum { EXR_PDF_TYPE1,EXR_PDF_TRUETYPE,EXR_PDF_CID_TYPE0,EXR_PDF_CID_TYPE2,EXR_PDF_TYPE3 } exr_pdf_font_kind;
 typedef struct {
   exr_pdf_font_kind kind; const char *base_name,*encoding_name,*program_type;
   const unsigned char *program; size_t program_size; unsigned composite,vertical,flags;
+  unsigned rejected_program,first_char,width_count;
   double ascent,descent; /* Logical cell height in 1000-em units; descriptor or estimated. */
   double cap_height; /* Optional descriptor or standard font metric, in 1000-em units. */
   double type3_quad[8]; /* Declared FontBBox after its full normalized FontMatrix. */
 } exr_pdf_font_info;
 typedef struct {
   exr_pdf_mapping text; uint32_t cid,glyph; unsigned glyph_known;
-  unsigned declared_width; /* This code has an explicit entry in /Widths. */
+  unsigned declared_width; /* Explicit /Widths, /W or /DW. */
+  unsigned standard_width; /* Adobe core font metric in lieu of /Widths. */
+  uint32_t fallback_scalar; /* Glyph identity before a semantic ToUnicode override. */
   double width,vertical_advance,vertical_x,vertical_y;
   const char *glyph_name;
 } exr_pdf_character;
@@ -176,6 +228,7 @@ exr_status exr_pdf_font_type3(exr_pdf_file *file,const exr_pdf_font *font,uint32
 /* Immutable normative facts; glyph names and encoded byte values are distinct
    from ToUnicode's semantic text. Unknown names/metrics return no mapping. */
 const char *exr_pdf_encoding_glyph(const char *encoding,unsigned code);
+int exr_pdf_mac_roman_code(const char *name,unsigned *code);
 size_t exr_pdf_glyph_unicode(const char *name,int dingbats,char out[256]);
 int exr_pdf_standard_font(const char *name);
 int exr_pdf_standard_width(const char *font,const char *glyph,double *width);

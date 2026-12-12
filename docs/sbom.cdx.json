@@ -60,7 +60,7 @@
       },
       {
         "name": "exr:third_party_notices_sha256",
-        "value": "80d29c10aa11fbf1348f16e2504b6b4fc18c6766bb714122da90e405553b71f8"
+        "value": "2398e09550687a7050eb120eb6fe2187f596a17b1ad59e0a1a630fbb4d853ad5"
       },
       {
         "name": "exr:hyph_license",
@@ -118,7 +118,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "225727888f1be9a37abdcf4b5f0aa3b5493e30fc67d4732e1492ba0460540676"
+          "content": "44c4fe8d07ae9ea27065f23fbfae32b61f56f495ca4d3b71f4b118745f2ff0c0"
         }
       ],
       "licenses": [
@@ -1058,6 +1058,88 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:generic/adobe-cmaps@cmap-resources%20f5cf3bca%20%26%20mapping-resources-pdf%202dd5e53f",
+      "name": "Adobe CMap and CID-to-Unicode resources",
+      "version": "cmap-resources f5cf3bca & mapping-resources-pdf 2dd5e53f",
+      "purl": "pkg:generic/adobe-cmaps@cmap-resources%20f5cf3bca%20%26%20mapping-resources-pdf%202dd5e53f",
+      "scope": "required",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ],
+      "properties": [
+        {
+          "name": "exr:category",
+          "value": "sdk-dependency"
+        },
+        {
+          "name": "exr:when",
+          "value": "EXR_ENABLE_PDF"
+        },
+        {
+          "name": "exr:linkage",
+          "value": "derived CJK CMap tables in src/pdf_cmap_cjk.c"
+        },
+        {
+          "name": "exr:source",
+          "value": "https://github.com/adobe-type-tools/cmap-resources"
+        },
+        {
+          "name": "exr:active_in_reading_profile",
+          "value": "true"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "d668b2fad1f1a5bcc931b5cd36a3ddf5a1b1af9b156d9f2f1e8a473b68e06dc0"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:generic/noto-annotation-font@bindings%2Fassets%2FNotoSans-Regular.ttf",
+      "name": "Noto Sans Regular annotation fallback font",
+      "version": "bindings/assets/NotoSans-Regular.ttf",
+      "purl": "pkg:generic/noto-annotation-font@bindings%2Fassets%2FNotoSans-Regular.ttf",
+      "scope": "required",
+      "licenses": [
+        {
+          "expression": "OFL-1.1"
+        }
+      ],
+      "properties": [
+        {
+          "name": "exr:category",
+          "value": "sdk-dependency"
+        },
+        {
+          "name": "exr:when",
+          "value": "EXR_ENABLE_PDF"
+        },
+        {
+          "name": "exr:linkage",
+          "value": "embedded generated header in exr_pdf"
+        },
+        {
+          "name": "exr:source",
+          "value": "bindings/assets/NotoSans-Regular.ttf"
+        },
+        {
+          "name": "exr:active_in_reading_profile",
+          "value": "true"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "0dab92d0544f7b233403f14b84a663bdbfa746982eda629e7f4f9ffe1b036feb"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:generic/pdfjs-data@pdf.js%20commit%2081525fd446779f0a29003cf06e3ba33751954826",
       "name": "PDF.js encoding and metric facts",
       "version": "pdf.js commit 81525fd446779f0a29003cf06e3ba33751954826",
@@ -1692,6 +1774,8 @@
         "pkg:generic/unicode@17.0.0%20and%203.2",
         "pkg:generic/argyll-cmyk@repository%20data",
         "pkg:generic/adobe-glyph-list@agl-aglfn%20commit%204036a9ca80a62f64f9de4f7321a9a045ad0ecfd6",
+        "pkg:generic/adobe-cmaps@cmap-resources%20f5cf3bca%20%26%20mapping-resources-pdf%202dd5e53f",
+        "pkg:generic/noto-annotation-font@bindings%2Fassets%2FNotoSans-Regular.ttf",
         "pkg:generic/pdfjs-data@pdf.js%20commit%2081525fd446779f0a29003cf06e3ba33751954826",
         "pkg:generic/pdf-calculator-names@PDF%2032000-1%20table%2042",
         "pkg:generic/noto-test-fonts@tests%2Ffixtures%2Fwp7",
@@ -1810,6 +1894,14 @@
     },
     {
       "ref": "pkg:generic/adobe-glyph-list@agl-aglfn%20commit%204036a9ca80a62f64f9de4f7321a9a045ad0ecfd6",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:generic/adobe-cmaps@cmap-resources%20f5cf3bca%20%26%20mapping-resources-pdf%202dd5e53f",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:generic/noto-annotation-font@bindings%2Fassets%2FNotoSans-Regular.ttf",
       "dependsOn": []
     },
     {

@@ -3,6 +3,10 @@
 #define EXR_DOCUMENT_INTERNAL_H
 #include "base_internal.h"
 #include "exr/document.h"
+/* Zero unit_scale in a private lazy directory marks an unloaded page. */
+typedef exr_status (*exr_fixed_geometry_fn)(void *,size_t,const exr_control *,exr_page_geometry *,exr_error *);
+exr_status exr_fixed_create_lazy(const exr_fixed_input *input,exr_fixed_geometry_fn load,
+  exr_fixed_document **out,exr_error *error);
 /* Optional provider payload copied into the snapshot's allocation. Currently
    only the PDF provider uses it, for page-local marked-content ranges. */
 exr_status exr_fixed_text_create_extra(const char *utf8,size_t size,const exr_text_region *regions,size_t count,

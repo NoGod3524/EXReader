@@ -46,7 +46,12 @@ static int radial_parameter(double px,double py,const double coords[6],int exten
   for(i=0;i<6;i++) c[i]=coords[i]/scale;
   dx=c[3]-c[0];dy=c[4]-c[1];dr=c[5]-c[2];ox=px/scale-c[0];oy=py/scale-c[1];
   a=dx*dx+dy*dy-dr*dr;b=-2*(ox*dx+oy*dy+c[2]*dr);d=ox*ox+oy*oy-c[2]*c[2];
-  if(!a) { if(b) roots[n++]=-d/b; }
+  if(!a) {
+    if(b) roots[n++]=-d/b;
+    /* At the shared tangent of a cone every circle contains the sample.
+       The last one supplies its colour, including a zero-radius endpoint. */
+    else if(!d) roots[n++]=1;
+  }
   else {
     double product=4*a*d,disc=b*b-product;
     if(disc<0 && disc>=-8*DBL_EPSILON*(b*b+fabs(product))) disc=0;
@@ -218,7 +223,8 @@ exr_status exr_pdf_shading_draw(exr_pdf_file *file,exr_pdf_file *resource_file,u
   if(exr_pdf_resolve(file,exr_pdf_get(file,value,"Function"),&function_id,e)!=EXR_OK) { exr_pdf_colorspace_free(space); return e->code; }
   status=exr_pdf_function_open_components(file,function_id,type==1 ? 2 : 1,components,control,&function,e);
   if(status!=EXR_OK) { exr_pdf_colorspace_free(space); return status; }
-  if(type==3 && !coords[2] && !coords[5]) goto done;
+  if(type==3 && ((!coords[2] && !coords[5]) ||
+      (coords[0]==coords[3] && coords[1]==coords[4] && coords[2]==coords[5]))) goto done;
   if(type==2 && coords[0]==coords[2] && coords[1]==coords[3]) { status=exr_fail(e,EXR_FORMAT,"Degenerate PDF axial shading");goto done; }
   if(type!=1 && source) {
     status=source_draw(function,space,intent,(unsigned)type,coords,domain,extend0,extend1,ctm,paint,work,source,context,native_cmyk,control,e);
