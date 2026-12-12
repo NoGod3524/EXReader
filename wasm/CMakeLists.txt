@@ -21,5 +21,6 @@ target_link_libraries(exreader_web PRIVATE EXReader::exr_pdf_edit EXReader::exr_
 target_link_options(exreader_web PRIVATE --no-entry -sMODULARIZE -sEXPORT_ES6
   -sEXPORT_NAME=createEXReader -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sABORTING_MALLOC=0
   -sMAXIMUM_MEMORY=536870912 -sSTACK_SIZE=2097152 -sFILESYSTEM=0
-  "-sEXPORTED_FUNCTIONS=['_malloc','_free']" "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','UTF8ToString']")
+  -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576
+  "-sEXPORTED_FUNCTIONS=['_malloc','_free']" "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','UTF8ToString','ccall']")
 set_target_properties(exreader_web PROPERTIES OUTPUT_NAME exreader SUFFIX ".js")

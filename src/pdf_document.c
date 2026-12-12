@@ -9,23 +9,48 @@ extern _Thread_local size_t diag_sources,diag_masks;
 #include "ppt_internal.h"
 #endif
 #include "font_internal.h"
-#include "pdf_crypto.h"
+#include "pdf_stream_internal.h"
 typedef struct {
   unsigned char *data; size_t size,count; exr_pdf_file *file; exr_pdf_page_info *pages; exr_font *font;
   exr_metadata_entry *metadata; size_t metadata_count;
   exr_page_annotation *annotations; size_t annotation_count;
   exr_pdf_crypt crypt; exr_mapping mapping; int mapped;
+  exr_pdf_source *source; int indexed;
 } pdf_document;
-static void discard_reader(pdf_document *d) { free(d->pages); d->pages=NULL; exr_pdf_close(d->file); d->file=NULL; }
+static void discard_reader(pdf_document *d) { free(d->pages); d->pages=NULL; d->indexed=0; exr_pdf_close(d->file); d->file=NULL; }
 static void release(void *context) {
   pdf_document *d=context; if(!d) return; discard_reader(d); exr_font_free(d->font);
   exr_metadata_free(d->metadata,d->metadata_count); exr_page_annotations_free(d->annotations,d->annotation_count);
   exr_pdf_secret_clear(&d->crypt,sizeof(d->crypt));
+  exr_pdf_source_free(d->source);
   if(d->mapped) exr_unmap(&d->mapping); else free(d->data);
   free(d);
 }
-static exr_status reader(pdf_document *d,exr_error *e) {
+/* A first-page xref deliberately omits the rest of the page tree. Switch
+   readers only when an operation needs another page or document metadata.
+   A failed read is retryable, with the original authentication snapshot. */
+static exr_status paged_reader(pdf_document *d,size_t page,const exr_control *control,exr_error *e) {
+  exr_status status=EXR_OK;
+  size_t count=0;
+  int first=page==exr_pdf_first_index(d->source);
+  if(!first && exr_pdf_first_object(d->source)) discard_reader(d);
+  if(!d->file) {
+    status=exr_pdf_source_reader(d->source,first,NULL,0,&d->crypt,control,&d->file,&count,e);
+    if(status==EXR_OK && count!=d->count) status=exr_fail(e,EXR_FORMAT,"Changed PDF page count");
+    if(status==EXR_OK && !(d->pages=calloc(d->count,sizeof(*d->pages))))
+      status=exr_fail(e,EXR_MEMORY,"PDF page index allocation failed");
+  }
+  if(status==EXR_OK) {
+    exr_pdf_control(d->file,control);
+    if(page<d->count && !d->pages[page].user_unit)
+      status=exr_pdf_page_select(d->file,page,exr_pdf_first_object(d->source),d->pages+page,e);
+  }
+  if(status!=EXR_OK) discard_reader(d);
+  return status;
+}
+static exr_status reader(pdf_document *d,size_t page,const exr_control *control,exr_error *e) {
   exr_status status; size_t count=0;
+  if(d->source) return paged_reader(d,page,control,e);
   if(d->file) return EXR_OK;
   status=exr_pdf_open_password(d->data,d->size,d->mapped ? EXR_STREAM_MAX : EXR_MAX_INPUT,NULL,0,&d->crypt,NULL,&d->file,e);
   if(status==EXR_OK) status=exr_pdf_pages(d->file,&d->pages,&count,e);
@@ -67,7 +92,7 @@ static exr_status program(void *context,const exr_pdf_font_info *info,exr_font_i
   return exr_font_source(d->font,selected,out,e);
 }
 static exr_status draw_ex(void *context,size_t page,const double matrix[6],const exr_draw_sink_ex *sink,const exr_control *control,exr_error *e) {
-  pdf_document *d=context; exr_pdf_page_content content={0}; exr_status status=reader(d,e);
+  pdf_document *d=context; exr_pdf_page_content content={0}; exr_status status=reader(d,page,control,e);
   if(status!=EXR_OK) return status;
   if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"PDF page is out of range");
   exr_pdf_control(d->file,control);
@@ -161,7 +186,7 @@ const exr_pdf_mcid_range *exr_pdf_text_mcids(const exr_fixed_text *text,size_t *
   return ranges;
 }
 static exr_status text(void *context,size_t page,const exr_control *control,exr_fixed_text **out,exr_error *e) {
-  pdf_document *d=context; text_builder b={0}; exr_pdf_page_content content={0}; exr_status status=reader(d,e);
+  pdf_document *d=context; text_builder b={0}; exr_pdf_page_content content={0}; exr_status status=reader(d,page,control,e);
   exr_pdf_mcid_range *ranges=NULL; size_t count=0;
   *out=NULL; if(status!=EXR_OK) return status;
   if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"PDF page is out of range");
@@ -250,7 +275,7 @@ static exr_status metadata(void *context,const exr_control *control,const exr_me
   pdf_document *d=context; uint32_t info; const exr_pdf_value *v; exr_status status; size_t i;
   *out=NULL; *count=0;
   exr_metadata_free(d->metadata,d->metadata_count); d->metadata=NULL; d->metadata_count=0;
-  status=reader(d,e); if(status!=EXR_OK) return status;
+  status=reader(d,SIZE_MAX,control,e); if(status!=EXR_OK) return status;
   exr_pdf_control(d->file,control);
   status=exr_pdf_resolve(d->file,exr_pdf_info(d->file),&info,e); if(status!=EXR_OK) goto done;
   v=exr_pdf_value_at(d->file,info); if(!v || v->kind==EXR_PDF_NULL) goto read_xmp;
@@ -274,8 +299,18 @@ done:
 static exr_status annotations(void *context,size_t page,const exr_control *control,const exr_page_annotation **out,size_t *count,exr_error *e) {
   pdf_document *d=context; exr_status status;
   *out=NULL; *count=0; exr_page_annotations_free(d->annotations,d->annotation_count); d->annotations=NULL; d->annotation_count=0;
-  status=reader(d,e); if(status!=EXR_OK) return status;
+  status=reader(d,page,control,e); if(status!=EXR_OK) return status;
   if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"PDF annotation page is out of range");
+  /* Internal destinations need the page object -> index mapping. Only
+     materialize that directory for a requested annotation snapshot. */
+  if(d->source && !d->indexed && d->pages[page].annotations!=EXR_PDF_NONE) {
+    exr_pdf_page_info *pages=NULL; size_t n=0;
+    status=paged_reader(d,SIZE_MAX,control,e);
+    if(status==EXR_OK) status=exr_pdf_page_index(d->file,&pages,&n,e);
+    if(status==EXR_OK && n!=d->count) status=exr_fail(e,EXR_FORMAT,"Changed PDF page count");
+    if(status!=EXR_OK) { free(pages); discard_reader(d); return status; }
+    free(d->pages); d->pages=pages; d->indexed=1;
+  }
   exr_pdf_control(d->file,control);
   status=exr_pdf_page_annotations(d->file,d->pages[page].annotations,d->pages,d->count,control,&d->annotations,&d->annotation_count,e);
   if(status!=EXR_OK) discard_reader(d); else { exr_pdf_operation_end(d->file); *out=d->annotations; *count=d->annotation_count; }
@@ -297,10 +332,56 @@ exr_status exr_fixed_open_options_copy(const exr_fixed_open_options *input,exr_f
     return exr_fail(e,EXR_ARGUMENT,"Invalid PDF security info size");
   return EXR_OK;
 }
+static exr_status geometry(const exr_pdf_page_info *p,exr_page_geometry *g,exr_error *e) {
+  for(size_t k=0;k<2;k++) { g->bounds[k]=fmax(p->crop[k],p->media[k]); g->bounds[k+2]=fmin(p->crop[k+2],p->media[k+2]); }
+  if(g->bounds[0]>=g->bounds[2] || g->bounds[1]>=g->bounds[3])
+    return exr_fail(e,EXR_FORMAT,"PDF page crop has no MediaBox intersection");
+  g->unit_scale=p->user_unit; g->rotation=p->rotation;
+  return EXR_OK;
+}
+static exr_status load_geometry(void *context,size_t page,const exr_control *control,exr_page_geometry *out,exr_error *e) {
+  pdf_document *d=context;
+  exr_status status=paged_reader(d,page,control,e);
+  if(status!=EXR_OK) return status;
+  status=geometry(&d->pages[page],out,e);
+  exr_pdf_operation_end(d->file);
+  return status;
+}
+static exr_status finish_open(pdf_document *d,const char *title,const exr_fixed_open_options *options,
+                              exr_fixed_document **out,exr_error *e) {
+  exr_fixed_page *pages=NULL; exr_fixed_input input={0}; exr_status status; size_t i;
+  size_t first=d->source ? exr_pdf_first_index(d->source) : 0;
+  size_t end=d->source ? first+1 : d->count;
+  pages=calloc(d->count,sizeof(*pages)); if(!pages) { status=exr_fail(e,EXR_MEMORY,"PDF fixed directory allocation failed"); goto done; }
+  for(i=first;i<end;i++) {
+    status=exr_control_poll(&options->control,EXR_STAGE_READ,i,d->count,e); if(status!=EXR_OK) goto done;
+    status=geometry(&d->pages[i],&pages[i].geometry,e); if(status!=EXR_OK) goto done;
+  }
+  status=exr_pdf_page_labels(d->file,pages,d->count,strlen(title),&options->control,e);
+  if(status!=EXR_OK) {
+    if(status==EXR_MEMORY || status==EXR_CANCELLED || status==EXR_IO) goto done;
+    /* Optional metadata is all-or-nothing. A bad indirect reference may have
+       left a sticky error, so recreate the lazy reader on its next use. */
+    for(i=0;i<d->count;i++) { free((void *)pages[i].label); pages[i].label=NULL; }
+    discard_reader(d);
+  } else exr_pdf_operation_end(d->file);
+  input.struct_size=sizeof(input); input.title=title; input.pages=pages; input.page_count=d->count; input.draw=draw;input.draw_ex=draw_ex; input.context=d; input.release=release; input.text=text; input.metadata=metadata; input.annotations=annotations;
+  status=exr_control_poll(&options->control,EXR_STAGE_READ,d->count,d->count,e);
+  if(status==EXR_OK) status=exr_fixed_create_lazy(&input,d->source ? load_geometry : NULL,out,e);
+  if(status==EXR_OK && options->pdf_security) {
+    exr_pdf_security_info info={0}; info.struct_size=options->pdf_security->struct_size; info.encrypted=!!d->crypt.revision;
+    info.revision=d->crypt.revision; info.key_bits=d->crypt.length*8; info.owner_authenticated=d->crypt.owner;
+    info.permissions=info.encrypted ? d->crypt.permissions : UINT32_MAX; info.metadata_encrypted=info.encrypted && d->crypt.metadata;
+    memcpy(options->pdf_security,&info,sizeof(info));
+  }
+done:
+  if(pages) for(i=0;i<d->count;i++) free((void *)pages[i].label);
+  free(pages); if(status!=EXR_OK) release(d); return status;
+}
 /* Takes bytes on every path; no second whole-file copy for file-based opens. */
 static exr_status open_data(unsigned char *data,size_t size,const char *title,const exr_fixed_open_options *options,
                             exr_mapping *mapping,int mapped,exr_fixed_document **out,exr_error *e) {
-  pdf_document *d=NULL; exr_fixed_page *pages=NULL; exr_fixed_input input={0}; exr_status status; size_t i;
+  pdf_document *d=NULL; exr_status status;
   if(exr_control_cancel(&options->control,e)!=EXR_OK) {
     if(mapped) exr_unmap(mapping); else free(data);
     return EXR_CANCELLED;
@@ -315,39 +396,33 @@ static exr_status open_data(unsigned char *data,size_t size,const char *title,co
   d->font=options->fallback_font; exr_font_ref(d->font);
   status=exr_pdf_open_password(data,size,mapped ? EXR_STREAM_MAX : EXR_MAX_INPUT,options->pdf_password,options->pdf_password_size,NULL,&options->control,&d->file,e);
   if(status==EXR_ARGUMENT) status=exr_fail(e,EXR_FORMAT,"Invalid PDF bytes");
-  if(status!=EXR_OK) goto done;
-  exr_pdf_crypt_snapshot(d->file,&d->crypt);
-  exr_pdf_control(d->file,&options->control);
-  status=exr_pdf_pages(d->file,&d->pages,&d->count,e); if(status!=EXR_OK) goto done;
-  if(!d->count) { status=exr_fail(e,EXR_FORMAT,"PDF has no pages"); goto done; }
-  pages=calloc(d->count,sizeof(*pages)); if(!pages) { status=exr_fail(e,EXR_MEMORY,"PDF fixed directory allocation failed"); goto done; }
-  for(i=0;i<d->count;i++) {
-    size_t k; exr_pdf_page_info *p=&d->pages[i];
-    status=exr_control_poll(&options->control,EXR_STAGE_READ,i,d->count,e); if(status!=EXR_OK) goto done;
-    for(k=0;k<2;k++) { pages[i].geometry.bounds[k]=fmax(p->crop[k],p->media[k]); pages[i].geometry.bounds[k+2]=fmin(p->crop[k+2],p->media[k+2]); }
-    if(pages[i].geometry.bounds[0]>=pages[i].geometry.bounds[2] || pages[i].geometry.bounds[1]>=pages[i].geometry.bounds[3]) { status=exr_fail(e,EXR_FORMAT,"PDF page crop has no MediaBox intersection"); goto done; }
-    pages[i].geometry.unit_scale=p->user_unit; pages[i].geometry.rotation=p->rotation;
+  if(status==EXR_OK) {
+    exr_pdf_crypt_snapshot(d->file,&d->crypt);
+    exr_pdf_control(d->file,&options->control);
+    status=exr_pdf_pages(d->file,&d->pages,&d->count,e);
   }
-  status=exr_pdf_page_labels(d->file,pages,d->count,strlen(title),&options->control,e);
-  if(status!=EXR_OK) {
-    if(status==EXR_MEMORY || status==EXR_CANCELLED) goto done;
-    /* Optional metadata is all-or-nothing. A bad indirect reference may have
-       left a sticky error, so recreate the lazy reader on its next use. */
-    for(i=0;i<d->count;i++) { free((void *)pages[i].label); pages[i].label=NULL; }
-    discard_reader(d);
-  } else exr_pdf_operation_end(d->file);
-  input.struct_size=sizeof(input); input.title=title; input.pages=pages; input.page_count=d->count; input.draw=draw;input.draw_ex=draw_ex; input.context=d; input.release=release; input.text=text; input.metadata=metadata; input.annotations=annotations;
-  status=exr_control_poll(&options->control,EXR_STAGE_READ,d->count,d->count,e);
-  if(status==EXR_OK) status=exr_fixed_create(&input,out,e);
-  if(status==EXR_OK && options->pdf_security) {
-    exr_pdf_security_info info={0}; info.struct_size=options->pdf_security->struct_size; info.encrypted=!!d->crypt.revision;
-    info.revision=d->crypt.revision; info.key_bits=d->crypt.length*8; info.owner_authenticated=d->crypt.owner;
-    info.permissions=info.encrypted ? d->crypt.permissions : UINT32_MAX; info.metadata_encrypted=info.encrypted && d->crypt.metadata;
-    memcpy(options->pdf_security,&info,sizeof(info));
+  if(status==EXR_OK && !d->count) status=exr_fail(e,EXR_FORMAT,"PDF has no pages");
+  if(status!=EXR_OK) { release(d); return status; }
+  return finish_open(d,title,options,out,e);
+}
+exr_status exr_pdf_open_paged(exr_pdf_source *source,const exr_fixed_open_options *options,
+                               exr_fixed_document **out,exr_error *e) {
+  pdf_document *d=calloc(1,sizeof(*d));
+  exr_status status;
+  if(!d) { exr_pdf_source_free(source); return exr_fail(e,EXR_MEMORY,"PDF document allocation failed"); }
+  d->source=source; d->font=options->fallback_font; exr_font_ref(d->font);
+  for(int fast=1;fast>=0;fast--) {
+    status=exr_pdf_source_reader(source,fast,options->pdf_password,options->pdf_password_size,NULL,
+                                 &options->control,&d->file,&d->count,e);
+    if(status!=EXR_OK) break;
+    d->pages=calloc(d->count,sizeof(*d->pages));
+    if(!d->pages) { status=exr_fail(e,EXR_MEMORY,"PDF page index allocation failed"); break; }
+    exr_pdf_crypt_snapshot(d->file,&d->crypt);
+    status=paged_reader(d,exr_pdf_first_index(source),&options->control,e);
+    if(status!=EXR_FORMAT || !exr_pdf_first_object(source)) break;
   }
-done:
-  if(pages) for(i=0;i<d->count;i++) free((void *)pages[i].label);
-  free(pages); if(status!=EXR_OK) release(d); return status;
+  if(status!=EXR_OK) { release(d); return status; }
+  return finish_open(d,"",options,out,e);
 }
 #ifdef EXR_NO_POWERPOINT
 static exr_status powerpoint_disabled(exr_error *e) {

@@ -70,6 +70,15 @@ EXR_API const exr_pdf_mcid_range *exr_pdf_text_mcids(const exr_fixed_text *text,
 #define EXR_PDF_LINK_PAGE "exr:page"
 #define EXR_PDF_LINK_URI "exr:uri"
 EXR_API int exr_pdf_crypto_available(void);
+/* Inspect the first indirect dictionary only. A regular PDF returns EXR_OK
+   with linearized=0. The caller checks file_length against the actual size. */
+EXR_API exr_status exr_pdf_inspect_linearized(const void *prefix,size_t size,
+                                              exr_pdf_linearized_info *out,exr_error *error);
+/* PDF only. Synchronous reads can occur until exr_fixed_free. Use page_count
+   and page_at for sparse access. The chunk budget excludes parser/decoder data. */
+EXR_API exr_status exr_fixed_open_source(exr_format format,const exr_byte_source *source,
+                                         const exr_fixed_open_options *options,
+                                         exr_fixed_document **out,exr_error *error);
 /* Built-in fixed-format readers (PDF, CBZ, legacy PPT and PPTX). Legacy PPT
    uses the OLE compound-document reader and paints solid rectangles, ellipses
    and lines; recoverable drawing defects carry counts in error->message.

@@ -2,6 +2,22 @@ export type Bytes = Uint8Array | ArrayBuffer;
 export type Quad = [number, number, number, number, number, number, number, number];
 export type Rect = [number, number, number, number];
 export interface EngineOptions { fallback?: Bytes; wasmBinary?: Bytes }
+export interface OpenOptions { password?: string | Bytes }
+export interface OpenUrlOptions extends OpenOptions {
+  chunkSize?: number;
+  signal?: AbortSignal;
+  fetch?: typeof globalThis.fetch;
+}
+export interface StreamStats {
+  linearized: boolean; contentLength: number; rangeSupported: boolean;
+  chunksFetched: number; bytesFetched: number;
+}
+export interface RenderOptions {
+  signal?: AbortSignal;
+  /** Larger numbers run first among pending pool jobs. */
+  priority?: number;
+}
+export interface WorkerPoolOptions extends EngineOptions { workers?: number }
 export interface PageInfo {
   width: number; height: number; rotation: number; label: string | null;
   bounds: Rect; matrix: [number, number, number, number, number, number];
@@ -13,7 +29,7 @@ export interface TextLayer {
   text: string; spans: Span[]; words: Span[];
   readingOrder?: ReadingItem[]; mcids?: MCIDRange[];
 }
-export interface ReadingOptions { rtl?: boolean; vertical?: boolean; yDown?: boolean }
+export interface ReadingOptions extends RenderOptions { rtl?: boolean; vertical?: boolean; yDown?: boolean }
 /** Index into TextLayer.words, global line and column in reading order. Spanning rows have a null column. */
 export interface ReadingItem { word: number; line: number; column: number | null }
 /** Zero denotes page content, positive stream numbers identify Form XObjects. */
@@ -36,32 +52,43 @@ export interface FormField {
   options: { value: string; label: string }[];
   widgets: { bounds: Rect; onState: string | null }[];
 }
+/** Memory-backed calls are synchronous. Await document operations after
+ * openUrl or when passing a signal. Worker operations always return promises. */
+export type PDFResult<T> = T | Promise<T>;
 export interface PDFEngine {
   readonly extended: boolean;
   readonly pageCount: number;
-  open(bytes: Bytes, options?: { password?: string | Bytes }): number;
-  pageInfo(page: number): PageInfo;
-  render(page: number, width?: number): Bitmap;
-  renderTile(page: number, tile: Tile): Bitmap;
-  text(page: number): string;
-  textLayer(page: number, options?: ReadingOptions): TextLayerSnapshot;
-  annotations(page: number): Annotation[];
-  links(page: number): Annotation[];
-  metadata(): Record<string,string>;
-  outline(): NavigationItem[];
-  structure(): StructureItem[];
-  formFields(page: number): FormField[];
-  setFormField(name: string, value: string | readonly string[]): Uint8Array;
-  save(): Uint8Array;
+  open(bytes: Bytes, options?: OpenOptions): number;
+  openUrl(url: string | URL, options?: OpenUrlOptions): Promise<number>;
+  streamStats(): StreamStats | null;
+  pageInfo(page: number): PDFResult<PageInfo>;
+  render(page: number, width?: number, options?: RenderOptions): PDFResult<Bitmap>;
+  renderTile(page: number, tile: Tile, options?: RenderOptions): PDFResult<Bitmap>;
+  text(page: number): PDFResult<string>;
+  textLayer(page: number, options?: ReadingOptions): PDFResult<TextLayerSnapshot>;
+  annotations(page: number): PDFResult<Annotation[]>;
+  links(page: number): PDFResult<Annotation[]>;
+  metadata(): PDFResult<Record<string,string>>;
+  outline(): PDFResult<NavigationItem[]>;
+  structure(): PDFResult<StructureItem[]>;
+  formFields(page: number): PDFResult<FormField[]>;
+  setFormField(name: string, value: string | readonly string[]): PDFResult<Uint8Array>;
+  save(): PDFResult<Uint8Array>;
   close(): void;
   destroy(): void;
 }
 export type PDFWorkerEngine = {
-  [K in keyof PDFEngine]: PDFEngine[K] extends (...args: infer A) => infer R
-    ? (...args: A) => Promise<R> : PDFEngine[K]
+  [K in keyof PDFEngine]: K extends "streamStats" ? PDFEngine[K] :
+    PDFEngine[K] extends (...args: infer A) => infer R
+    ? (...args: A) => Promise<Awaited<R>> : PDFEngine[K]
 };
+export interface PDFWorkerPool extends Pick<PDFWorkerEngine,"open" | "openUrl" | "pageCount" |
+  "streamStats" | "render" | "renderTile" | "textLayer" | "close" | "destroy"> {
+  readonly workers: number;
+}
 export function createPDFEngine(options?: EngineOptions): Promise<PDFEngine>;
 export function createPDFWorkerEngine(options?: EngineOptions): Promise<PDFWorkerEngine>;
+export function createPDFWorkerPool(options?: WorkerPoolOptions): Promise<PDFWorkerPool>;
 export function renderTextLayer(container: HTMLElement, layer: TextLayer, info: PageInfo,
   options?: { scale?: number }): HTMLElement;
 export function renderAnnotationLayer(container: HTMLElement, annotations: Annotation[], info: PageInfo,

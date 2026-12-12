@@ -180,21 +180,23 @@ static int inspect_forms(const void *data,size_t len,size_t page) {
 }
 WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
     size_t count=0;
-    const exr_fixed_page *pages=exr_fixed_pages(doc,&count);
     int status=EXR_OK;
     web_release_result();
-    if (!doc || page>=count) {
+    if (!doc || page>=web_pages()) {
         snprintf(error.message,sizeof(error.message),"Invalid page");
         return EXR_ARGUMENT;
     }
     if (kind==0) {
         exr_viewport v;
-        const exr_page_geometry *g=&pages[page].geometry;
+        const exr_fixed_page *entry;
+        status=exr_fixed_page_at(doc,page,&operation,&entry,&error);
+        if (status) return status;
+        const exr_page_geometry *g=&entry->geometry;
         status=exr_viewport_create(g,1,&v,&error);
         if (!status) {
             emit("{\"width\":%.17g,\"height\":%.17g,\"rotation\":%u,\"matrix\":",v.width,v.height,g->rotation);
             numbers(v.matrix,6); emit(",\"bounds\":"); numbers(g->bounds,4);
-            emit(",\"label\":"); quote(pages[page].label); append("}",1);
+            emit(",\"label\":"); quote(entry->label); append("}",1);
         }
     } else if (kind==1) {
         /* Older modules ignore the optional single-byte reading flags. */
@@ -202,7 +204,7 @@ WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
         /* The JS decoder reads the length-delimited text before release_text. */
     } else if (kind==2) {
         exr_page_annotation *a=NULL;
-        status=exr_fixed_load_annotations(doc,page,NULL,&a,&count,&error);
+        status=exr_fixed_load_annotations(doc,page,&operation,&a,&count,&error);
         append("[",1);
         for (size_t i=0;!status && i<count && !json.status;i++) {
             emit("%s{\"id\":",i?",":""); quote(a[i].id); emit(",\"kind\":"); quote(a[i].kind);
@@ -217,7 +219,7 @@ WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
         exr_page_annotations_free(a,count);
     } else if (kind==3) {
         exr_metadata_entry *items=NULL;
-        status=exr_fixed_load_metadata(doc,NULL,&items,&count,&error);
+        status=exr_fixed_load_metadata(doc,&operation,&items,&count,&error);
         if (!status) entries(items,count);
         exr_metadata_free(items,count);
     } else if (kind==4) status=inspect_forms(bytes,len,page);

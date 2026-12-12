@@ -4,6 +4,7 @@
 #include "canvas_internal.h"
 struct exr_fixed_document {
   char *title; exr_fixed_page *pages; size_t count,bytes;
+  exr_fixed_geometry_fn load_geometry;
   exr_fixed_draw_ex_fn draw_ex;exr_fixed_draw_fn draw; exr_fixed_text_fn text; exr_fixed_metadata_fn metadata; exr_fixed_annotations_fn annotations; void *context; exr_context_release_fn release; unsigned busy;
   /* Render scratch (group layers, composite state) reused across pages; renders
      are serialized per document, so the pool needs no locking. */
@@ -36,6 +37,9 @@ void exr_fixed_free(exr_fixed_document *d) {
   exr_buffer_pool_clear(&d->pool); free(d->pages); free(d->title); free(d);
 }
 exr_status exr_fixed_create(const exr_fixed_input *input,exr_fixed_document **out,exr_error *e) {
+  return exr_fixed_create_lazy(input,NULL,out,e);
+}
+exr_status exr_fixed_create_lazy(const exr_fixed_input *input,exr_fixed_geometry_fn load,exr_fixed_document **out,exr_error *e) {
   exr_fixed_input snapshot={0}; exr_fixed_document *d; exr_status status; size_t i,strings=0; const char *title=NULL; const char **ids=NULL;
   const size_t minimum=offsetof(exr_fixed_input,release)+sizeof(snapshot.release);
   if(!out) return exr_fail(e,EXR_ARGUMENT,"Missing fixed document output");
@@ -67,11 +71,13 @@ exr_status exr_fixed_create(const exr_fixed_input *input,exr_fixed_document **ou
     d->pages=calloc(input->page_count,sizeof(*d->pages)); ids=calloc(input->page_count,sizeof(*ids));
     if(!d->pages || !ids) { status=exr_fail(e,EXR_MEMORY,"Fixed page directory allocation failed"); goto done; }
   }
+  d->load_geometry=load;
   d->count=input->page_count; status=copy_string(input->title,&strings,&title,e); d->title=(char *)title;
   for(i=0;status==EXR_OK && i<d->count;i++) {
     char generated[32]; const exr_fixed_page *p=&input->pages[i]; exr_fixed_page *v=&d->pages[i];
     const char *id=p->id; if(!id || !*id) { snprintf(generated,sizeof(generated),"page-%zu",i+1); id=generated; }
-    v->geometry=p->geometry; status=geometry_valid(&v->geometry,e);
+    v->geometry=p->geometry;
+    if(!load || v->geometry.unit_scale) status=geometry_valid(&v->geometry,e);
     if(status==EXR_OK) status=copy_string(id,&strings,&v->id,e);
     if(status==EXR_OK) status=copy_string(p->label,&strings,&v->label,e);
     ids[i]=v->id;
@@ -87,7 +93,41 @@ done:
   *out=d; return exr_fail(e,EXR_OK,"");
 }
 const char *exr_fixed_title(const exr_fixed_document *d) { return d ? d->title : ""; }
-const exr_fixed_page *exr_fixed_pages(const exr_fixed_document *d,size_t *count) { if(count) *count=d ? d->count : 0; return d ? d->pages : NULL; }
+size_t exr_fixed_page_count(const exr_fixed_document *d) { return d ? d->count : 0; }
+static exr_status ensure_geometry(exr_fixed_document *d,size_t page,const exr_control *control,exr_error *e) {
+  exr_page_geometry geometry={0};
+  exr_status status;
+  if(d->pages[page].geometry.unit_scale) return EXR_OK;
+  if(d->busy) return exr_fail(e,EXR_ARGUMENT,"Reentrant fixed page load");
+  d->busy=1;
+  status=d->load_geometry(d->context,page,control,&geometry,e);
+  if(status==EXR_OK) status=geometry_valid(&geometry,e);
+  if(status==EXR_OK) d->pages[page].geometry=geometry;
+  d->busy=0;
+  return status;
+}
+exr_status exr_fixed_page_at(exr_fixed_document *d,size_t page,const exr_control *control,
+                             const exr_fixed_page **out,exr_error *e) {
+  exr_status status;
+  if(out) *out=NULL;
+  if(!d || !out || page>=d->count || d->busy) return exr_fail(e,EXR_ARGUMENT,"Invalid fixed page lookup");
+  status=exr_control_cancel(control,e);
+  if(status==EXR_OK && d->load_geometry) status=ensure_geometry(d,page,control,e);
+  if(status!=EXR_OK) return status;
+  *out=d->pages+page;
+  return exr_fail(e,EXR_OK,"");
+}
+const exr_fixed_page *exr_fixed_pages(const exr_fixed_document *d,size_t *count) {
+  if(d && d->load_geometry) {
+    /* Only the internal cache of a mutable source-backed document changes. */
+    for(size_t i=0;i<d->count;i++) if(ensure_geometry((exr_fixed_document *)d,i,NULL,NULL)!=EXR_OK) {
+      if(count) *count=0;
+      return NULL;
+    }
+  }
+  if(count) *count=d ? d->count : 0;
+  return d ? d->pages : NULL;
+}
 size_t exr_fixed_memory_size(const exr_fixed_document *d) { return d ? d->bytes+d->pool.bytes : 0; }
 static exr_status provider_end(exr_fixed_document *d,exr_status status,exr_error *local,exr_error *e) {
   d->busy=0;
@@ -213,6 +253,7 @@ static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
   else { config.channels=4; config.background=0xffffffff; }
   if(config.channels==1 && d->draw_ex) { gray=1;config.channels=4;config.background|=255; }
   if(exr_control_cancel(&config.control,e)!=EXR_OK) return EXR_CANCELLED;
+  if(d->load_geometry && (status=ensure_geometry(d,page,&config.control,e))!=EXR_OK) return status;
   status=exr_viewport_create(&d->pages[page].geometry,scale,&view,e); if(status!=EXR_OK) return status;
   if(tile) {
     uint32_t x=tile[0],y=tile[1],w=tile[2],h=tile[3];

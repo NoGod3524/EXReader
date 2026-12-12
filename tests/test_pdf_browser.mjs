@@ -48,8 +48,31 @@ async function testReader(browser, origin) {
   }
   pdf.destroy();
   const worker=await api.createPDFWorkerEngine();
-  try {await worker.open(new Uint8Array(data)); if ((await worker.render(0,320)).width!==width)throw Error('worker mismatch');}
-  finally {await worker.destroy();}
+  try {
+    await worker.open(new Uint8Array(data));
+    const reference=await worker.render(0,320);
+    if (reference.width!==width) throw Error('worker mismatch');
+    await worker.openUrl('/build/parity/cases/rectangles.pdf',{chunkSize:97});
+    const stats=worker.streamStats();
+    if (!stats.rangeSupported || stats.contentLength!==data.byteLength || stats.chunksFetched<2)
+      throw Error("Worker did not read HTTP ranges");
+    const controller=new AbortController();
+    const pending=worker.render(0,320,{signal:controller.signal});
+    controller.abort();
+    await pending.then(()=>{throw Error("Expected render cancellation");},
+      error=>{if (error.name!=="AbortError") throw error;});
+    const rendered=await worker.render(0,320);
+    if (rendered.rgba.length!==reference.rgba.length || !rendered.rgba.every((v,i)=>v===reference.rgba[i]))
+      throw Error("Range-rendered pixels differ");
+    const tile=await worker.renderTile(0,{x:0,y:0,w:8,h:10,scale:1});
+    if (tile.width!==8 || tile.height!==10) throw Error("Worker tile mismatch");
+  } finally {await worker.destroy();}
+  const pool=await api.createPDFWorkerPool({workers:2});
+  try {
+    await pool.open(new Uint8Array(data));
+    const [a,b]=await Promise.all([pool.render(0,160),pool.render(0,320)]);
+    if (a.width!==160 || b.width!==320) throw Error("worker pool mismatch");
+  } finally { await pool.destroy(); }
   return {width};
  }));
  await page.goto(origin+'/showcase/landing.html');

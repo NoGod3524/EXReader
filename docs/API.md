@@ -1,12 +1,12 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、505/505 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、509/509 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 109 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 113 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
@@ -20,8 +20,8 @@
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 109 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
-| 内部 | 0 / 505 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 113 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 509 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -1887,6 +1887,34 @@ int main(void) {
 
 **所有权** 借用至 exr_fixed_free；不释放。
 
+### `exr_fixed_page_count`
+
+**签名** `size_t exr_fixed_page_count(const exr_fixed_document *document);`
+
+**ABI** 实验。声明见 [exr/document.h](../include/exr/document.h)。
+
+**参数** 传入固定页文档。只取打开时记录的页数，不访问字节源或解析其余页面。
+
+**返回与失败** 返回页数。NULL 文档返回 0。线性化文件的首屏阶段使用 `/N`，读取主交叉引用表时校验页数。
+
+**线程** 读取期间不得销毁文档。
+
+**所有权** 返回整数，无须释放。
+
+### `exr_fixed_page_at`
+
+**签名** `exr_status exr_fixed_page_at(exr_fixed_document *document,size_t page,const exr_control *control,const exr_fixed_page **out,exr_error *error);`
+
+**ABI** 实验。声明见 [exr/document.h](../include/exr/document.h)。
+
+**参数** `page` 从 0 开始。按需解析该页的页面树路径及继承属性，返回含 ID、标签和几何信息的单个目录项。可选 `control` 仅在调用期间使用。
+
+**返回与失败** 成功返回 EXR_OK。越界、缺少输出指针或重入返回 EXR_ARGUMENT。读取失败、取消、目录错误时传播相应状态，失败时将 `*out` 置 NULL。
+
+**线程** 同一文档上的操作由宿主串行化，回调中不得重入。
+
+**所有权** 目录项及字符串归文档所有，有效至 `exr_fixed_free`。
+
 ### `exr_fixed_pages`
 
 **签名** `const exr_fixed_page *exr_fixed_pages(const exr_fixed_document *document,size_t *count);`
@@ -1895,13 +1923,13 @@ int main(void) {
 
 **参数** `document`：固定页文档句柄；`count`：可 NULL，接收固定页数量
 
-**返回与失败** 返回页面目录。NULL 文档返回 NULL/count=0。PDF 的 `label` 按 `/PageLabels` 数字树生成。
+**返回与失败** 返回页面目录。字节源文档在此补齐所有页面的几何信息。NULL 文档或延迟读取失败时返回 NULL 并将 count 置 0。只需页数或某一页时，使用 `exr_fixed_page_count` 或 `exr_fixed_page_at`。PDF 的 `label` 按 `/PageLabels` 数字树生成。
 页索引从 0 开始，`/St` 默认为 1，`/P` 是 UTF-8 前缀。`/S` 可选 D、R、r、A、a，
 分别为十进制、大小写罗马数字和大小写字母（Z 之后为 AA、BB）。省略 `/S` 只显示前缀。
 没有标签树时保留空字符串。树必须从键 0 开始并严格递增，最多 32 层和 32768 个节点。
 无效、循环或超出目录预算的树整体忽略，页面 ID 和内容仍可用。
 
-**线程** 可并发读取不可变快照；调用期间不得销毁对象或其借用视图。
+**线程** 字节源文档要求串行访问。其他文档可并发读取不可变快照。调用期间不得销毁对象。
 
 **所有权** 借用至 exr_fixed_free；不释放。
 
@@ -6429,6 +6457,36 @@ int main(int argc, char **argv) {
 **线程** 同一对象的操作与销毁由宿主串行化。
 
 **所有权** 释放数组及所有标题和替代文本，释放后不能再引用。
+
+### `exr_pdf_inspect_linearized`
+
+**签名** `exr_status exr_pdf_inspect_linearized(const void *prefix,size_t size,exr_pdf_linearized_info *out,exr_error *error);`
+
+**ABI** 实验。声明见 [exr/pdf.h](../include/exr/pdf.h)，输出结构见 [exr/document.h](../include/exr/document.h)。
+
+**参数** 输入从文件头开始的字节及其长度。最多检查前 64 KiB，按 PDF 语法解析第一个间接对象的字典。应提供完整的字典，通常在前 1024 字节内。注释、嵌套字典或字符串中的同名文本不会被当作线性化标志。
+
+**返回与失败** 普通 PDF 返回 EXR_OK 并设置 `linearized=0`。若 `/Linearized` 为 1 且字段有效，返回 EXR_OK 并设置 `linearized=1`。`file_length` 对应 `/L`，`hint_offset`、`hint_length` 对应 `/H` 的首对偏移和长度，允许另有一对溢出提示流范围。`first_page_object` 对应 `/O`，`first_page_end` 对应 `/E`，`page_count` 对应 `/N`，`main_xref` 保留 `/T` 原值。`first_page_index` 为从零开始的 `/P`，缺省为 0。使用前须将 `file_length` 与实际总长度比对。无效参数、错误字典或数值越界分别可返回 EXR_ARGUMENT、EXR_FORMAT、EXR_LIMIT，失败时清空输出。
+
+**线程** 独立调用可并发。
+
+**所有权** 只在调用期间借用输入。输出由调用者提供，全部字段均为值类型。
+
+### `exr_fixed_open_source`
+
+**签名** `exr_status exr_fixed_open_source(exr_format format,const exr_byte_source *source,const exr_fixed_open_options *options,exr_fixed_document **out,exr_error *error);`
+
+**ABI** 实验。声明见 [exr/pdf.h](../include/exr/pdf.h)，`exr_byte_source` 与 `exr_byte_read_fn` 见 [exr/document.h](../include/exr/document.h)。
+
+**参数** `format` 取 EXR_PDF。字节源描述不可变、可随机读取的文件，`size` 为 1 到 2,147,483,647 字节。`read(context,offset,buffer,length,&bytes_read)` 使用从零开始的绝对字节偏移，写入至多 length 字节并返回 exr_status。正数短读会继续读取，零进展或报告超长返回 EXR_IO。回调也可直接返回 EXR_IO 或 EXR_CANCELLED。打开选项沿用内存接口的口令、字体、安全信息和取消约定。
+
+`chunk_size` 为分块大小，零值选 64 KiB，上限 4 MiB。`cache_budget` 限制 LRU 持有的原始分块字节，零值选 4 MiB，上限 64 MiB。至少容纳一块或整个更小的文件。缓存最多保留 4096 块，满时复用最久未访问的分块。解析索引、对象语法窗口（单个最多 32 MiB）、解码流和位图另计。下载量可因淘汰和重读超过缓存容量。
+
+**返回与失败** 成功返回 EXR_OK。普通文件按需读取头、尾、交叉引用表、目录及所需页面对象。若线性化长度匹配且首段可独立解析，先从首段加载 `/O` 指定的页面，访问其他页面或文档元数据时再加载主表。用 `exr_fixed_page_count` 获取页数，用 `exr_fixed_page_at` 按需查询几何信息。`exr_fixed_pages` 请求完整目录。未访问页的错误可能在读取该页时才返回。其他格式返回 EXR_UNSUPPORTED。错误参数、超限、口令错误、格式错误和回调失败均保持 `*out=NULL`。渲染和瓦片渲染可通过 `exr_fixed_render_options.control` 协作取消，EXR_CANCELLED 不返回半幅位图。
+
+**线程** 在调用线程上同步读取。同一文档的读取、渲染与销毁须串行，回调不得重入该文档。
+
+**所有权** 引擎复制描述符，借用回调和 context 至 `exr_fixed_free`。宿主负责释放 context。口令和打开阶段的 control 只在打开时借用。
 
 ### `exr_fixed_open_memory`
 

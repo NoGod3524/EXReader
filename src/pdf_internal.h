@@ -121,6 +121,10 @@ typedef struct {
 } exr_pdf_page_content;
 /* Caller frees the page snapshot. Object IDs borrow file. */
 exr_status exr_pdf_pages(exr_pdf_file *file,exr_pdf_page_info **pages,size_t *count,exr_error *error);
+exr_status exr_pdf_page_select(exr_pdf_file *file,size_t index,uint32_t first_object,
+  exr_pdf_page_info *out,exr_error *error);
+exr_status exr_pdf_directory_count(exr_pdf_file *file,size_t *count,exr_error *error);
+exr_status exr_pdf_page_index(exr_pdf_file *file,exr_pdf_page_info **pages,size_t *count,exr_error *error);
 /* The caller owns all assigned labels, including on partial failure. */
 exr_status exr_pdf_page_labels(exr_pdf_file *file,exr_fixed_page *pages,size_t count,size_t title_size,
   const exr_control *control,exr_error *error);

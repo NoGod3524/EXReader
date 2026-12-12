@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_internal.h"
-#include "pdf_crypto.h"
+#include "pdf_stream_internal.h"
 #include <miniz.h>
 #include <inttypes.h>
 #ifdef EXR_ENABLE_DIAG_BENCH
@@ -28,6 +28,7 @@ typedef struct { size_t offset; uint32_t value,revision; unsigned generation,typ
 typedef struct { size_t offset,size; unsigned char *decoded; size_t decoded_size; uint32_t dict; int ready; uint32_t *objects,*offsets; size_t object_count,first; exr_pdf_stream_codec codec; uint32_t parameters; unsigned inline_image; uint32_t object; unsigned generation,unencrypted,retain; size_t cached; } pdf_stream;
 struct exr_pdf_file {
   const unsigned char *data; size_t size,work,decoded_bytes,decode_work,declared_size,index_bytes;
+  exr_pdf_ranges *ranges;
   size_t content_position,borrowed_real_bytes;
   exr_pdf_value *values; size_t value_count,value_capacity;
   exr_buffer strings;
@@ -288,7 +289,16 @@ static int direct_integer(exr_pdf_file *f,uint32_t id,uint64_t maximum,uint64_t 
   if(!v || v->kind!=EXR_PDF_INT || v->u.integer<0 || (uint64_t)v->u.integer>maximum) return 0;
   *out=(uint64_t)v->u.integer; return 1;
 }
-static uint32_t indirect(parser *p,uint32_t object,unsigned generation);
+/* Memory/mapped inputs keep their original borrowed view. A paged parser
+   owns just one object header or xref section, including across recursive
+   resolution (e.g. an indirect stream Length). */
+static int file_window(exr_pdf_file *f,size_t at,parser *p,exr_buffer *window) {
+  if(!f->ranges) { *p=(parser){f,f->data,f->size,at}; return 1; }
+  if(f->ranges->window(f->ranges,at,window,f->control,&f->error)!=EXR_OK) return 0;
+  *p=(parser){f,(const unsigned char *)window->data,window->size,0};
+  return 1;
+}
+static uint32_t indirect(parser *p,uint32_t object,unsigned generation,size_t base);
 static uint32_t compressed_object(exr_pdf_file *f,uint32_t object);
 static uint32_t resolve(exr_pdf_file *f,uint32_t id) {
   uint32_t seen[64]; size_t count=0,i;
@@ -304,9 +314,15 @@ static uint32_t resolve(exr_pdf_file *f,uint32_t id) {
     seen[count++]=object;
     if(f->xref[object].state==1) { failed(f,EXR_FORMAT,"Cyclic PDF object loading"); return EXR_PDF_NONE; }
     if(!f->xref[object].state) {
-      parser p={f,f->data,f->size,f->xref[object].offset}; uint32_t loaded;
+      size_t offset=f->xref[object].offset; uint32_t loaded=EXR_PDF_NONE;
       f->xref[object].state=1; f->resolving++;
-      loaded=f->xref[object].type==2 ? compressed_object(f,object) : indirect(&p,object,generation); f->resolving--;
+      if(f->xref[object].type==2) loaded=compressed_object(f,object);
+      else {
+        parser p; exr_buffer window={0};
+        if(file_window(f,offset,&p,&window)) loaded=indirect(&p,object,generation,offset-p.at);
+        if(window.data) free(window.data);
+      }
+      f->resolving--;
       if(loaded==EXR_PDF_NONE) return loaded;
       f->xref[object].value=loaded; f->xref[object].state=2;
     }
@@ -314,7 +330,7 @@ static uint32_t resolve(exr_pdf_file *f,uint32_t id) {
   }
   return EXR_PDF_NONE;
 }
-static uint32_t indirect(parser *p,uint32_t object,unsigned generation) {
+static uint32_t indirect(parser *p,uint32_t object,unsigned generation,size_t base) {
   exr_pdf_file *f=p->file; uint64_t number,gen,length; uint32_t id; size_t first=f->value_count,last,i;
   if(!integer_token(p,&number) || !integer_token(p,&gen) || number!=object || gen!=generation || !word(p,"obj")) goto bad;
   id=parse_value(p,0); if(id==EXR_PDF_NONE) return id;
@@ -343,8 +359,13 @@ static uint32_t indirect(parser *p,uint32_t object,unsigned generation) {
     while(p->at<p->size && (p->data[p->at]==' ' || p->data[p->at]==9)) p->at++;
     if(p->at==p->size || (p->data[p->at]!=10 && p->data[p->at]!=13)) goto bad;
     if(p->data[p->at++]==13 && p->at<p->size && p->data[p->at]==10) p->at++;
-    start=p->at; if(length>p->size-start) goto bad;
-    p->at+=(size_t)length; if(!word(p,"endstream")) goto bad;
+    start=base+p->at; if(length>f->size-start) goto bad;
+    if(f->ranges) {
+      parser tail; exr_buffer window={0};
+      int valid=file_window(f,start+(size_t)length,&tail,&window) && word(&tail,"endstream") && word(&tail,"endobj");
+      free(window.data);
+      if(!valid) goto bad;
+    } else { p->at+=(size_t)length; if(!word(p,"endstream")) goto bad; }
     if(f->stream_count>=PDF_MAX_OBJECTS) { failed(f,EXR_LIMIT,"PDF stream count limit exceeded"); return EXR_PDF_NONE; }
     if(!exr_grow((void **)&f->streams,&f->stream_capacity,f->stream_count+1,sizeof(*f->streams))) {
       failed(f,EXR_MEMORY,"PDF stream allocation failed"); return EXR_PDF_NONE;
@@ -353,6 +374,7 @@ static uint32_t indirect(parser *p,uint32_t object,unsigned generation) {
       index=f->stream_count++; f->streams[index]=(pdf_stream){.offset=start,.size=(size_t)length,.dict=id,.parameters=EXR_PDF_NONE,.object=object,.generation=generation,.unencrypted=f->loading_xref || xref};
     }
     f->values[id].kind=EXR_PDF_STREAM; f->values[id].u.ref.object=(uint32_t)index;
+    if(f->ranges) return id; /* The separate tail window included endobj. */
   }
   if(!word(p,"endobj")) goto bad;
   return id;
@@ -376,12 +398,12 @@ static int array_integers(exr_pdf_file *f,uint32_t id,uint64_t *values,size_t ca
   }
   return 1;
 }
-static int stream_xref(parser *p,size_t *previous,uint32_t *root,uint32_t *info,int hybrid,uint32_t classic_encrypt) {
+static int stream_xref(parser *p,size_t *previous,uint32_t *root,uint32_t *info,int hybrid,uint32_t classic_encrypt,size_t base) {
   exr_pdf_file *f=p->file; parser start=*p; uint64_t object,generation,size,widths[3],range[2],fields[3];
   uint32_t dict,id,at; const unsigned char *data; size_t length,n,row=0,pos=0,i,k,ranges=0;
   unsigned char *seen=NULL; int ok=0;
   if(!integer_token(p,&object) || !object || object>=PDF_MAX_OBJECTS || !integer_token(p,&generation) || generation) goto bad;
-  f->loading_xref=1; dict=indirect(&start,(uint32_t)object,0);
+  f->loading_xref=1; dict=indirect(&start,(uint32_t)object,0,base);
   if(dict==EXR_PDF_NONE || f->values[dict].kind!=EXR_PDF_STREAM || !name_is(f,exr_pdf_get(f,dict,"Type"),"XRef") ||
      !direct_integer(f,exr_pdf_get(f,dict,"Size"),PDF_MAX_OBJECTS,&size) || !size ||
      /* Office writes the hybrid /XRefStm object after counting /Size, so its own number may equal /Size. */
@@ -498,6 +520,7 @@ static uint32_t compressed_object(exr_pdf_file *f,uint32_t object) {
 bad:
   failed(f,EXR_FORMAT,"Invalid compressed PDF object or object stream index"); return EXR_PDF_NONE;
 }
+static int read_section(exr_pdf_file *f,size_t at,size_t *previous,uint32_t *root,uint32_t *info,int hybrid,uint32_t encrypt);
 static int classic_xref(parser *p,size_t *previous,uint32_t *root,uint32_t *info) {
   exr_pdf_file *f=p->file; uint64_t first,count,i,size; uint32_t trailer,id;
   size_t maximum=0;
@@ -525,10 +548,9 @@ static int classic_xref(parser *p,size_t *previous,uint32_t *root,uint32_t *info
   if(!f->encrypt_seen && id!=EXR_PDF_NONE) { f->encrypt=id; f->encrypt_seen=1; }
   id=exr_pdf_get(f,trailer,"XRefStm");
   if(id!=EXR_PDF_NONE) {
-    parser other; size_t ignored_previous; uint32_t ignored_root,ignored_info;
+    size_t ignored_previous; uint32_t ignored_root,ignored_info;
     if(!direct_integer(f,id,f->size-1,&size)) goto bad;
-    other=(parser){f,f->data,f->size,(size_t)size};
-    if(!stream_xref(&other,&ignored_previous,&ignored_root,&ignored_info,1,exr_pdf_get(f,trailer,"Encrypt"))) return 0;
+    if(!read_section(f,(size_t)size,&ignored_previous,&ignored_root,&ignored_info,1,exr_pdf_get(f,trailer,"Encrypt"))) return 0;
     f->xref_diagnostics.hybrid_sections++;
     f->xref_diagnostics.last_xrefstm=(size_t)size;
   }
@@ -541,6 +563,16 @@ static int classic_xref(parser *p,size_t *previous,uint32_t *root,uint32_t *info
   return 1;
 bad:
   return failed(f,EXR_FORMAT,"Invalid PDF cross-reference table or trailer");
+}
+static int read_section(exr_pdf_file *f,size_t at,size_t *previous,uint32_t *root,uint32_t *info,int hybrid,uint32_t encrypt) {
+  parser p; exr_buffer window={0}; int ok=0;
+  if(file_window(f,at,&p,&window)) {
+    size_t base=at-p.at;
+    if(!hybrid && word(&p,"xref")) ok=classic_xref(&p,previous,root,info);
+    else ok=stream_xref(&p,previous,root,info,hybrid,encrypt,base);
+  }
+  if(window.data) free(window.data);
+  return ok;
 }
 void exr_pdf_close(exr_pdf_file *f) {
   size_t i; if(!f) return;
@@ -734,6 +766,34 @@ exr_status exr_pdf_resolve(exr_pdf_file *f,uint32_t id,uint32_t *out,exr_error *
   if(!f || !out) return exr_fail(e,EXR_ARGUMENT,"Missing PDF resolution input/output");
   *out=resolve(f,id); return result(f,e);
 }
+exr_status exr_pdf_object_by_number(exr_pdf_file *f,uint32_t number,uint32_t *id,exr_error *e) {
+  uint32_t ref=value_new(f,EXR_PDF_REF);
+  if(ref==EXR_PDF_NONE) return result(f,e);
+  f->values[ref].u.ref.object=number;
+  return exr_pdf_resolve(f,ref,id,e);
+}
+/* Reuse the real PDF lexer for comments, escaped keys, nested values and
+   exact integer bounds. No xref or indirect resolution is needed here. */
+exr_status exr_pdf_prefix_dict(const void *data,size_t size,exr_pdf_file **out,size_t *end,exr_error *e) {
+  exr_pdf_file *f=calloc(1,sizeof(*f)); parser p={f,data,size,0};
+  uint64_t number,generation;
+  *out=NULL; *end=0;
+  if(!f) return exr_fail(e,EXR_MEMORY,"PDF prefix allocation failed");
+  if(integer_token(&p,&number) && number && number<PDF_MAX_OBJECTS && integer_token(&p,&generation) &&
+     !generation && word(&p,"obj") && skip(&p) && p.size-p.at>=2 && !memcmp(p.data+p.at,"<<",2)) {
+    f->root=parse_value(&p,0);
+    if(f->root!=EXR_PDF_NONE) {
+      /* Leave trailing comments to the section parser. The probe can
+         end in the middle of a comment that precedes the first xref. */
+      if(word(&p,"endobj")) *end=p.at;
+      *out=f;
+      return exr_fail(e,EXR_OK,"");
+    }
+  }
+  exr_status status=result(f,e);
+  exr_pdf_close(f);
+  return status;
+}
 /* Reader recovery is deliberately narrower than rebuilding an xref from
    arbitrary object-looking data. Never scan past the last startxref marker
    or use a previous revision after a broken incremental update. */
@@ -763,10 +823,12 @@ static size_t nearby_xref(const unsigned char *data,size_t end,size_t at) {
   }
   return found==SIZE_MAX ? at : found;
 }
+static exr_status open_sections(exr_pdf_file *f,size_t offset,int first_only,const void *password,size_t password_size,
+  const exr_pdf_crypt *saved,const exr_control *control,int allow_encrypted,exr_pdf_file **out,exr_error *e);
 static exr_status open_pdf(const void *data,size_t size,size_t limit,const void *password,size_t password_size,const exr_pdf_crypt *saved,
   const exr_control *control,int allow_encrypted,exr_pdf_file **out,exr_error *e) {
-  const unsigned char *bytes=data; exr_pdf_file *f; parser p; size_t end=size,prefix=0,at,visited[10000],count=0,i; uint64_t offset;
-  uint32_t root=EXR_PDF_NONE; const char *pool;
+  const unsigned char *bytes=data; exr_pdf_file *f; parser p; size_t end=size,prefix=0,at,i; uint64_t offset;
+  const char *pool;
   if(!out) return exr_fail(e,EXR_ARGUMENT,"Missing PDF output");
   *out=NULL;
   if(!data || size<8 || size>limit) return exr_fail(e,size>limit ? EXR_LIMIT : EXR_ARGUMENT,"Invalid PDF input bytes");
@@ -801,6 +863,31 @@ static exr_status open_pdf(const void *data,size_t size,size_t limit,const void 
     f->data=bytes; f->size=size;
   }
   if(allow_encrypted) offset=nearby_xref(bytes,at,(size_t)offset);
+  return open_sections(f,(size_t)offset,0,password,password_size,saved,control,allow_encrypted,out,e);
+bad:
+  failed(f,EXR_FORMAT,"Invalid PDF header, EOF, startxref or catalog");
+  { exr_status status=result(f,e); exr_pdf_close(f); return status; }
+}
+/* Apply the existing offset checks to a bounded view around startxref.
+   The range provider translates subsequent logical offsets by *base. */
+size_t exr_pdf_range_xref(const unsigned char *window,size_t length,size_t at,size_t prefix,size_t *base) {
+  *base=prefix && at<length && prefix<length-at && !xref_start(window,length,at) &&
+    xref_start(window,length,at+prefix) ? prefix : 0;
+  return nearby_xref(window+*base,length-*base,at);
+}
+exr_status exr_pdf_open_ranges(exr_pdf_ranges *ranges,size_t offset,int first_only,const void *password,size_t password_size,
+  const exr_pdf_crypt *saved,const exr_control *control,exr_pdf_file **out,exr_error *e) {
+  exr_pdf_file *f=calloc(1,sizeof(*f));
+  *out=NULL;
+  if(!f) return exr_fail(e,EXR_MEMORY,"PDF file allocation failed");
+  f->ranges=ranges; f->size=ranges->size; f->control=control;
+  f->root=f->info=f->raw_root=f->trailer_id=f->encrypt=EXR_PDF_NONE;
+  return open_sections(f,offset,first_only,password,password_size,saved,control,1,out,e);
+}
+static exr_status open_sections(exr_pdf_file *f,size_t offset,int first_only,const void *password,size_t password_size,
+  const exr_pdf_crypt *saved,const exr_control *control,int allow_encrypted,exr_pdf_file **out,exr_error *e) {
+  size_t at,visited[10000],count=0,i;
+  uint32_t root=EXR_PDF_NONE;
   at=f->startxref=(size_t)offset;
   while(at!=SIZE_MAX) {
     uint32_t candidate,info; size_t previous;
@@ -808,12 +895,10 @@ static exr_status open_pdf(const void *data,size_t size,size_t limit,const void 
     for(i=0;i<count;i++) if(visited[i]==at) { failed(f,EXR_FORMAT,"Cyclic PDF Prev chain"); goto done; }
     if(count==10000) { failed(f,EXR_LIMIT,"PDF revision limit exceeded"); goto done; }
     visited[count++]=at; f->revision=(uint32_t)count;
-    p=(parser){f,bytes,size,at};
-    if(word(&p,"xref")) { if(!classic_xref(&p,&previous,&candidate,&info)) goto done; }
-    else if(!stream_xref(&p,&previous,&candidate,&info,0,EXR_PDF_NONE)) goto done;
+    if(!read_section(f,at,&previous,&candidate,&info,0,EXR_PDF_NONE)) goto done;
     if(root==EXR_PDF_NONE) root=candidate;
     if(f->info==EXR_PDF_NONE) f->info=info;
-    at=previous;
+    at=first_only ? SIZE_MAX : previous;
   }
   if(root==EXR_PDF_NONE || f->declared_size<f->xref_count) goto bad;
   f->raw_root=root;
@@ -1147,7 +1232,7 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
   index=f->values[id].u.ref.object; source=f->streams[index];
   if(source.ready) {
     if(source.codec!=EXR_PDF_STREAM_RAW && !allow_image) goto unsupported;
-    *data=source.decoded ? source.decoded : f->data+source.offset; *size=source.decoded_size;
+    *data=source.decoded ? source.decoded : f->data ? f->data+source.offset : (const unsigned char *)""; *size=source.decoded_size;
     if(codec) *codec=source.codec;
     if(tail_parameters) *tail_parameters=source.parameters;
     return result(f,e);
@@ -1175,7 +1260,8 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
     } else { filters[count++]=filter; parms[0]=parameters; }
   }
   if(f->error.code!=EXR_OK) goto done;
-  input=f->data+source.offset; input_size=source.size;
+  input_size=source.size;
+  input=f->data ? f->data+source.offset : NULL;
   /* Resolve globals before allocating any temporary decryption/filter buffers.
      stream_data rejects image filters, so the nested read cannot recurse into
      this path. Only stable value IDs and stream indexes survive resolution. */
@@ -1204,12 +1290,24 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
     name=resolve(f,exr_pdf_get(f,parms[i],"Name"));
     if(exr_pdf_crypt_filter(f,f->encrypt,name,&f->crypt,&encryption,&f->error)!=EXR_OK) goto done;
   }
+  /* Source bytes must survive cache eviction while nested filters or the
+     painter use them. Charge this operation-owned copy to the stream budget. */
+  if(f->ranges) {
+    if(input_size>EXR_MAX_INPUT-f->decoded_bytes) { failed(f,EXR_LIMIT,"PDF source stream budget exceeded"); goto done; }
+    current.capacity=input_size ? input_size : 1;
+    current.data=malloc(current.capacity); current.size=input_size;
+    if(!current.data) { failed(f,EXR_MEMORY,"PDF stream read allocation failed"); goto done; }
+    if(f->ranges->read(f->ranges,source.offset,current.data,input_size,f->control,&f->error)!=EXR_OK) goto done;
+    input=current.data;
+  }
   if(encryption!=EXR_CRYPT_IDENTITY) {
     if(input_size>EXR_MAX_INPUT-f->decoded_bytes) { failed(f,EXR_LIMIT,"PDF decrypted stream cache budget exceeded"); goto done; }
     if(!decode_work(f,input_size)) goto done;
-    current.capacity=input_size ? input_size : 1; current.data=malloc(current.capacity);
-    if(!current.data) { failed(f,EXR_MEMORY,"PDF decryption allocation failed"); goto done; }
-    memcpy(current.data,input,input_size); current.size=input_size;
+    if(!current.data) {
+      current.capacity=input_size ? input_size : 1; current.data=malloc(current.capacity);
+      if(!current.data) { failed(f,EXR_MEMORY,"PDF decryption allocation failed"); goto done; }
+      memcpy(current.data,input,input_size); current.size=input_size;
+    }
     if(exr_pdf_crypt_bytes(&f->crypt,encryption,source.object,source.generation,current.data,&current.size,f->control,&f->error)!=EXR_OK) goto done;
     input=current.data; input_size=current.size;
   }
@@ -1286,7 +1384,7 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
   f->streams[index].decoded=current.data; f->streams[index].decoded_size=input_size; f->streams[index].cached=current.capacity; f->streams[index].ready=1;
   f->streams[index].codec=terminal; f->streams[index].parameters=terminal_parameters;
   if(source.inline_image) f->streams[index].size=encoded_size;
-  f->decoded_bytes+=current.capacity; *data=current.data ? current.data : f->data+source.offset; *size=input_size;
+  f->decoded_bytes+=current.capacity; *data=current.data ? current.data : f->data ? f->data+source.offset : (const unsigned char *)""; *size=input_size;
   if(codec) *codec=terminal;
   if(tail_parameters) *tail_parameters=terminal_parameters;
   return result(f,e);

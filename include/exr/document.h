@@ -138,6 +138,23 @@ EXR_API exr_status exr_document_locate(const exr_document *document,const char *
                                       exr_location *location,exr_error *error);
 typedef struct exr_fixed_document exr_fixed_document;
 typedef struct exr_fixed_text exr_fixed_text;
+/* Immutable random-access input for exr_fixed_open_source (exr/pdf.h).
+   The descriptor is copied. The caller keeps context alive until fixed_free.
+   Return EXR_OK and the number copied, or an error. Short positive reads
+   are retried. Zero bytes before size is an I/O error. */
+typedef exr_status (*exr_byte_read_fn)(void *context,uint64_t offset,void *buffer,
+                                       size_t length,size_t *bytes_read);
+typedef struct {
+  exr_byte_read_fn read;
+  void *context;
+  uint64_t size;
+  size_t chunk_size,cache_budget; /* Bytes. Zero selects 64 KiB / 4 MiB. */
+} exr_byte_source;
+typedef struct {
+  int linearized;
+  uint64_t file_length,hint_offset,hint_length,first_page_end,main_xref;
+  uint32_t first_page_object,page_count,first_page_index;
+} exr_pdf_linearized_info;
 enum { EXR_REGION_VERTICAL=1,EXR_REGION_INVISIBLE=2 };
 typedef struct {
   size_t start,end; /* UTF-8 byte range; multiple regions may share a range. */
@@ -244,6 +261,12 @@ EXR_API exr_status exr_fixed_load_annotations(exr_fixed_document *document,size_
   exr_page_annotation **annotations,size_t *count,exr_error *error);
 EXR_API void exr_page_annotations_free(exr_page_annotation *annotations,size_t count);
 EXR_API const char *exr_fixed_title(const exr_fixed_document *document);
+/* No I/O. Use page_at to load a single borrowed directory entry by index. */
+EXR_API size_t exr_fixed_page_count(const exr_fixed_document *document);
+EXR_API exr_status exr_fixed_page_at(exr_fixed_document *document,size_t page,const exr_control *control,
+                                     const exr_fixed_page **out,exr_error *error);
+/* Materializes the entire directory for a byte source. On a deferred load
+   failure returns NULL and count zero. page_at provides the error detail. */
 EXR_API const exr_fixed_page *exr_fixed_pages(const exr_fixed_document *document,size_t *count);
 /* Owned directory/metadata bytes plus render scratch retained between pages,
    excluding the provider's own payload. */
