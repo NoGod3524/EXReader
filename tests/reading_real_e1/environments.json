@@ -1,6 +1,29 @@
 {
   "corpus_manifest_sha256": "f71f8a24faff664a03b7e15a7f424ec354f83c53fbd14f602d4b050f3fd19de1",
-  "environments": [],
+  "environments": [
+    {
+      "artifact_sha256": "7fbc8a8a8541f89dcc026fee9c586c36cdeafcece55efa34907428e4d20e7771",
+      "budget_path": "environments/940b3fdbe9ac5f1399498973fcf2a0c62fe49ad14d370c1dec3ae0becf2b560d/budgets.json",
+      "budget_sha256": "edc1f574d0e42e13207b55f6132bc699ae696daf6a519d2302467eaeb3bb746d",
+      "compiler": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0\nCopyright (C) 2021 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+      "cpu_model": "AMD EPYC 7763 64-Core Processor",
+      "id": "940b3fdbe9ac5f1399498973fcf2a0c62fe49ad14d370c1dec3ae0becf2b560d",
+      "runner_arch": "X64",
+      "runner_image": "ubuntu22",
+      "runner_os": "Linux"
+    },
+    {
+      "artifact_sha256": "d61b9a11217b7b5d98c4e285b66bfacef48dd05419e69847b787243307cec039",
+      "budget_path": "environments/9ae77964050763cf66133235919523c61c163acb932c9c802ff393e767c6756e/budgets.json",
+      "budget_sha256": "51c20bd7953951e3a7ed50e9c1f394ce5b0596d12e4f547563e0f9ca78588142",
+      "compiler": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0\nCopyright (C) 2021 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+      "cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "id": "9ae77964050763cf66133235919523c61c163acb932c9c802ff393e767c6756e",
+      "runner_arch": "X64",
+      "runner_image": "ubuntu22",
+      "runner_os": "Linux"
+    }
+  ],
   "schema": 1,
   "sdk_version": "3.42.0"
 }
