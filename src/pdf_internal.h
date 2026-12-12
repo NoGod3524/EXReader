@@ -47,6 +47,10 @@ exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_erro
 exr_status exr_pdf_ccitt_decode(const unsigned char *data,size_t size,int k,unsigned columns,unsigned rows,
   int black_is_1,int byte_align,int end_of_line,int end_of_block,size_t *consumed,size_t *work,const exr_control *control,
   unsigned char **out,size_t *out_size,exr_error *error);
+/* Sequential embedded T.88. Returns owned packed PDF samples (0 = black). */
+exr_status exr_pdf_jbig2_decode(const unsigned char *data,size_t size,const unsigned char *globals,size_t globals_size,
+  unsigned width,unsigned height,size_t available,size_t *work,const exr_control *control,
+  unsigned char **out,size_t *out_size,exr_error *error);
 void exr_pdf_close(exr_pdf_file *file);
 /* Borrowed only for the duration of one synchronous adapter operation. */
 void exr_pdf_control(exr_pdf_file *file,const exr_control *control);
