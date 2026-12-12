@@ -1,0 +1,295 @@
+{
+  "node": "v24.19.0",
+  "width": 640,
+  "repeats": 5,
+  "pages": {
+    "atlas": {
+      "wasm": [
+        {
+          "count": 16,
+          "width": 640,
+          "height": 440,
+          "openMs": 4.4679,
+          "renderMs": 85.26249999999999,
+          "peakKiB": 82632,
+          "residentBytes": 84369408
+        },
+        {
+          "count": 16,
+          "width": 640,
+          "height": 440,
+          "openMs": 3.3011000000000053,
+          "renderMs": 81.66239999999999,
+          "peakKiB": 84588,
+          "residentBytes": 83312640
+        },
+        {
+          "count": 16,
+          "width": 640,
+          "height": 440,
+          "openMs": 5.937399999999997,
+          "renderMs": 94.35740000000001,
+          "peakKiB": 82640,
+          "residentBytes": 79364096
+        },
+        {
+          "count": 16,
+          "width": 640,
+          "height": 440,
+          "openMs": 4.387900000000002,
+          "renderMs": 88.087,
+          "peakKiB": 83412,
+          "residentBytes": 79290368
+        },
+        {
+          "count": 16,
+          "width": 640,
+          "height": 440,
+          "openMs": 3.8325999999999993,
+          "renderMs": 73.76280000000001,
+          "peakKiB": 83028,
+          "residentBytes": 81932288
+        }
+      ],
+      "pdfjs": [
+        {
+          "count": 16,
+          "width": 640,
+          "height": 440,
+          "openMs": 94.85539999999997,
+          "renderMs": 158.70799999999997,
+          "peakKiB": 102420,
+          "residentBytes": 103510016
+        },
+        {
+          "count": 16,
+          "width": 640,
+          "height": 440,
+          "openMs": 96.13899999999995,
+          "renderMs": 150.78010000000006,
+          "peakKiB": 105296,
+          "residentBytes": 106065920
+        },
+        {
+          "count": 16,
+          "width": 640,
+          "height": 440,
+          "openMs": 73.9925,
+          "renderMs": 121.60789999999997,
+          "peakKiB": 104624,
+          "residentBytes": 107134976
+        },
+        {
+          "count": 16,
+          "width": 640,
+          "height": 440,
+          "openMs": 73.40459999999996,
+          "renderMs": 106.28120000000001,
+          "peakKiB": 104284,
+          "residentBytes": 106795008
+        },
+        {
+          "count": 16,
+          "width": 640,
+          "height": 440,
+          "openMs": 69.64280000000002,
+          "renderMs": 114.19349999999997,
+          "peakKiB": 104676,
+          "residentBytes": 107188224
+        }
+      ]
+    },
+    "shs": {
+      "wasm": [
+        {
+          "count": 36,
+          "width": 640,
+          "height": 829,
+          "openMs": 9.395800000000008,
+          "renderMs": 71.682,
+          "peakKiB": 95448,
+          "residentBytes": 97751040
+        },
+        {
+          "count": 36,
+          "width": 640,
+          "height": 829,
+          "openMs": 10.1267,
+          "renderMs": 71.578,
+          "peakKiB": 94152,
+          "residentBytes": 92913664
+        },
+        {
+          "count": 36,
+          "width": 640,
+          "height": 829,
+          "openMs": 14.508499999999998,
+          "renderMs": 137.0531,
+          "peakKiB": 93700,
+          "residentBytes": 91385856
+        },
+        {
+          "count": 36,
+          "width": 640,
+          "height": 829,
+          "openMs": 10.434599999999989,
+          "renderMs": 87.1209,
+          "peakKiB": 93452,
+          "residentBytes": 94482432
+        },
+        {
+          "count": 36,
+          "width": 640,
+          "height": 829,
+          "openMs": 13.398799999999994,
+          "renderMs": 71.453,
+          "peakKiB": 94492,
+          "residentBytes": 96894976
+        }
+      ],
+      "pdfjs": [
+        {
+          "count": 36,
+          "width": 640,
+          "height": 829,
+          "openMs": 106.31400000000002,
+          "renderMs": 201.04969999999997,
+          "peakKiB": 108728,
+          "residentBytes": 111341568
+        },
+        {
+          "count": 36,
+          "width": 640,
+          "height": 829,
+          "openMs": 82.19220000000001,
+          "renderMs": 205.03079999999994,
+          "peakKiB": 108804,
+          "residentBytes": 111480832
+        },
+        {
+          "count": 36,
+          "width": 640,
+          "height": 829,
+          "openMs": 120.59310000000005,
+          "renderMs": 262.00589999999994,
+          "peakKiB": 108888,
+          "residentBytes": 111501312
+        },
+        {
+          "count": 36,
+          "width": 640,
+          "height": 829,
+          "openMs": 100.5641,
+          "renderMs": 202.69440000000003,
+          "peakKiB": 108896,
+          "residentBytes": 111509504
+        },
+        {
+          "count": 36,
+          "width": 640,
+          "height": 829,
+          "openMs": 110.23539999999997,
+          "renderMs": 292.74840000000006,
+          "peakKiB": 109064,
+          "residentBytes": 111681536
+        }
+      ]
+    },
+    "stream": {
+      "wasm": [
+        {
+          "count": 1,
+          "width": 640,
+          "height": 440,
+          "openMs": 11.211999999999989,
+          "renderMs": 277.35760000000005,
+          "peakKiB": 89892,
+          "residentBytes": 80822272
+        },
+        {
+          "count": 1,
+          "width": 640,
+          "height": 440,
+          "openMs": 7.790599999999998,
+          "renderMs": 236.81010000000003,
+          "peakKiB": 89364,
+          "residentBytes": 80670720
+        },
+        {
+          "count": 1,
+          "width": 640,
+          "height": 440,
+          "openMs": 9.068399999999997,
+          "renderMs": 259.3216,
+          "peakKiB": 89492,
+          "residentBytes": 80433152
+        },
+        {
+          "count": 1,
+          "width": 640,
+          "height": 440,
+          "openMs": 16.020999999999987,
+          "renderMs": 512.6986,
+          "peakKiB": 88788,
+          "residentBytes": 81272832
+        },
+        {
+          "count": 1,
+          "width": 640,
+          "height": 440,
+          "openMs": 19.915899999999993,
+          "renderMs": 452.2649,
+          "peakKiB": 89348,
+          "residentBytes": 81309696
+        }
+      ],
+      "pdfjs": [
+        {
+          "count": 1,
+          "width": 640,
+          "height": 440,
+          "openMs": 95.52659999999997,
+          "renderMs": 1855.3153000000002,
+          "peakKiB": 307272,
+          "residentBytes": 312836096
+        },
+        {
+          "count": 1,
+          "width": 640,
+          "height": 440,
+          "openMs": 92.24020000000002,
+          "renderMs": 1956.2485,
+          "peakKiB": 304764,
+          "residentBytes": 306720768
+        },
+        {
+          "count": 1,
+          "width": 640,
+          "height": 440,
+          "openMs": 162.19079999999997,
+          "renderMs": 1937.6308999999999,
+          "peakKiB": 308184,
+          "residentBytes": 315592704
+        },
+        {
+          "count": 1,
+          "width": 640,
+          "height": 440,
+          "openMs": 101.08779999999996,
+          "renderMs": 3039.3507,
+          "peakKiB": 300520,
+          "residentBytes": 306429952
+        },
+        {
+          "count": 1,
+          "width": 640,
+          "height": 440,
+          "openMs": 167.85749999999996,
+          "renderMs": 2962.0435,
+          "peakKiB": 294564,
+          "residentBytes": 301633536
+        }
+      ]
+    }
+  }
+}

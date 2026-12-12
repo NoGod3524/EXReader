@@ -38,7 +38,7 @@ def check_interface(library, exe, out, playwright):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with pw.chromium.launch(executable_path=exe, downloads_path=SCRATCH) as browser:
+            with pw.chromium.launch(executable_path=exe, headless=True, downloads_path=SCRATCH) as browser:
                 page = browser.new_page(viewport={"width":390, "height":844}, color_scheme="light")
                 page.on("pageerror", lambda e: errors.append(str(e)))
                 page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
@@ -46,7 +46,8 @@ def check_interface(library, exe, out, playwright):
                 page.goto(server.origin + "/showcase/landing.html")
                 page.wait_for_function("document.querySelector('#plate').naturalWidth === 640")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Landing overflows the mobile viewport"
-                for name in ("python","node","cmake","c"):
+                tabs = ("python", "node", "cmake", "worker", "c")
+                for name in tabs:
                     page.click("#tab-"+name)
                     expect(page.locator("#code-"+name)).to_be_visible()
                 page.click("#theme")
@@ -90,7 +91,7 @@ def check_interface(library, exe, out, playwright):
                 outside = [u for u in requests if not u.startswith(server.origin + "/")]
                 if errors or outside:
                     raise ValueError({"console_errors":errors, "external_requests":outside})
-                return dict(mobile_width=390, quickstart_tabs=4, theme="dark", local_file_landing=True,
+                return dict(mobile_width=390, quickstart_tabs=len(tabs), theme="dark", local_file_landing=True,
                             standalone_chart=True, dropped_pdf_sha256=dropped["sha256"], console_errors=errors,
                             rejected_errors=rejected["errors"], file_picker_recovery=recovered.name, external_requests=outside)
         finally:
@@ -112,6 +113,8 @@ def run():
         ap.error("Provide an existing library and a positive repeat count")
     if args.update_landing and (args.pdf or args.runtime != "both"):
         ap.error("--update-landing requires the bundled documents and both runtimes")
+    if args.pdf and args.runtime == "native":
+        ap.error("Custom PDFs stay in the browser. Use --runtime wasm for --pdf.")
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -126,7 +129,7 @@ def run():
         os.environ[var] = str(SCRATCH)
     exe = str(args.browser.resolve()) if args.browser else browser_path()
     cases = [(None, p.resolve()) for p in args.pdf] if args.pdf else [(key, HERE/"samples"/file) for key,file in SAMPLES.items()]
-    modes = ("native","wasm") if args.runtime == "both" else (args.runtime,)
+    modes = ("wasm",) if args.pdf else ("native", "wasm") if args.runtime == "both" else (args.runtime,)
     def git(*opts):
         try:
             return subprocess.check_output(["git", "-C", str(ROOT), *opts], text=True, stderr=subprocess.DEVNULL).strip()
@@ -144,7 +147,7 @@ def run():
                   wasm_glue=record_file(ROOT/"wasm/exreader.js"), pdfjs=js,
                   harness_sha256={p:record_file(ROOT/p)["sha256"] for p in (
                       "showcase/run_head_to_head.py","showcase/server.py","showcase/native.py","showcase/memory.py",
-                      "showcase/lab.js","showcase/wasm-worker.mjs","wasm/pdf.mjs","wasm/bridge.c")},
+                      "showcase/lab.js","showcase/compare.mjs","showcase/wasm-worker.mjs","wasm/pdf.mjs","wasm/bridge.c")},
                   repeats=args.repeats, width_px=640, browser=None, trials=[], summary={}, failures=[],
                   method="Fresh browser per pair; engine order alternates by repeat. Open in-memory; full deck is the sum of the first sequential render of every page. Median per engine; speedup = pdf.js median / EXReader median. Native OS high-water RSS; dedicated browser tree RSS sampled every 25 ms. Includes host overhead; MB = 1,000,000 bytes.")
     hero = None
@@ -180,7 +183,8 @@ def run():
                                 page.select_option("#sample", key)
                             else:
                                 page.set_input_files("#upload", path)
-                            page.select_option("#engine", mode)
+                            if key:
+                                page.select_option("#engine", mode)
                             page.click("#race")
                             page.wait_for_function("window.showcaseResult || (!document.querySelector('#race').disabled && !document.querySelector('#status').textContent.startsWith('Ready'))", timeout=300000)
                             data = page.evaluate("window.showcaseResult")
@@ -191,7 +195,7 @@ def run():
                                 raise ValueError("Input identity or pdf.js worker mismatch")
                             for side in ("exreader","pdfjs"):
                                 metrics = data[side]
-                                if len(metrics["page_ms"]) != metrics["pages"] or not metrics["peak_bytes"] or not metrics["deck_ms"]:
+                                if len(metrics["page_ms"]) != metrics["pages"] or (key and not metrics.get("peak_bytes")) or not metrics["deck_ms"]:
                                     raise ValueError(f"Incomplete {side} measurements")
                             if not data["preview"]:
                                 raise ValueError("Missing canvas comparison")
@@ -234,7 +238,9 @@ def run():
         runs = [t["result"] for t in report["trials"] if t["case"] == label]
         row = {"pages":runs[0]["exreader"]["pages"], "sha256":runs[0]["sha256"]}
         for side in ("exreader","pdfjs"):
-            row[side] = {field:statistics.median(r[side][field] for r in runs) for field in ("open_ms","first_ms","deck_ms","peak_bytes")}
+            row[side] = {field: statistics.median(r[side][field] for r in runs)
+                         for field in ("open_ms", "first_ms", "deck_ms", "peak_bytes", "heap_bytes")
+                         if all(r[side].get(field) is not None for r in runs)}
         row["speedup"] = row["pdfjs"]["deck_ms"] / row["exreader"]["deck_ms"]
         report["summary"][label] = row
     charts.build(report, out, hero if args.update_landing and not report["failures"] else None)

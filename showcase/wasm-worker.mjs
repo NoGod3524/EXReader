@@ -29,12 +29,6 @@ self.onmessage = async ({ data }) => {
         page_ms,
         dimensions,
       });
-    } else if (data.op === "preview") {
-      engine.open(data.bytes);
-      const image = engine.render(data.index, 640);
-      self.postMessage(image, [image.rgba.buffer]);
-    } else if (data.op === "text") {
-      self.postMessage({ text: engine.text(data.index) });
     }
   } catch (error) {
     self.postMessage({ error: error.message });

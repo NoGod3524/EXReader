@@ -7,3 +7,5 @@
 | [stream.pdf](stream.pdf) | Original EXReader artwork, MIT. | A single uncompressed content stream paints 57,600 individually colored rectangles. |
 
 The generator pins the NIST file by SHA-256 and writes both original PDFs deterministically. The NIST file retains its own notices. [Publication record](https://csrc.nist.gov/pubs/fips/180-4/upd1/final) · [NIST terms](https://www.nist.gov/open/license) · [Generator](../prepare_assets.py)
+
+The separate [Field notes demo](interactive/field-notes.pdf) is original MIT-licensed artwork with a text field, a choice, a checkbox, two outline destinations and internal and external links. Regenerate it offline with `python showcase/prepare_assets.py --form-only`. The parity and benchmark samples above stay unchanged.
