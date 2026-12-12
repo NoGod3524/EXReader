@@ -143,18 +143,34 @@ exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_b
 void exr_pdf_cmap_free(exr_pdf_cmap *map);
 exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,size_t size,size_t *at,
                             exr_pdf_mapping *out,exr_error *error);
+/* Apply an explicit target to a code already delimited by the font's
+   Encoding. An in-codespace hole leaves the supplied text unchanged. */
+exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr_error *error);
+int exr_pdf_cmap_utf16(const unsigned char *data,size_t size,char out[256],size_t *length);
+size_t exr_pdf_encode_scalar(uint32_t cp,char out[256]);
+/* The Encoding CMap determines character boundaries and CIDs independently
+   of ToUnicode. One allocation per composite font, released with free(). */
+typedef struct exr_pdf_cjk exr_pdf_cjk;
+exr_status exr_pdf_cjk_open(const char *encoding,const char *ordering,unsigned *vertical,
+                            exr_pdf_cjk **out,exr_error *error);
+size_t exr_pdf_cjk_memory(const exr_pdf_cjk *map);
+exr_status exr_pdf_cjk_decode(const exr_pdf_cjk *map,const unsigned char *data,size_t size,
+                              exr_pdf_mapping *text,uint32_t *cid,exr_error *error);
 typedef struct exr_pdf_font exr_pdf_font;
 typedef enum { EXR_PDF_TYPE1,EXR_PDF_TRUETYPE,EXR_PDF_CID_TYPE0,EXR_PDF_CID_TYPE2,EXR_PDF_TYPE3 } exr_pdf_font_kind;
 typedef struct {
   exr_pdf_font_kind kind; const char *base_name,*encoding_name,*program_type;
   const unsigned char *program; size_t program_size; unsigned composite,vertical,flags;
+  unsigned rejected_program,first_char,width_count;
   double ascent,descent; /* Logical cell height in 1000-em units; descriptor or estimated. */
   double cap_height; /* Optional descriptor or standard font metric, in 1000-em units. */
   double type3_quad[8]; /* Declared FontBBox after its full normalized FontMatrix. */
 } exr_pdf_font_info;
 typedef struct {
   exr_pdf_mapping text; uint32_t cid,glyph; unsigned glyph_known;
-  unsigned declared_width; /* This code has an explicit entry in /Widths. */
+  unsigned declared_width; /* Explicit /Widths, /W or /DW. */
+  unsigned standard_width; /* Adobe core font metric in lieu of /Widths. */
+  uint32_t fallback_scalar; /* Glyph identity before a semantic ToUnicode override. */
   double width,vertical_advance,vertical_x,vertical_y;
   const char *glyph_name;
 } exr_pdf_character;
@@ -176,6 +192,7 @@ exr_status exr_pdf_font_type3(exr_pdf_file *file,const exr_pdf_font *font,uint32
 /* Immutable normative facts; glyph names and encoded byte values are distinct
    from ToUnicode's semantic text. Unknown names/metrics return no mapping. */
 const char *exr_pdf_encoding_glyph(const char *encoding,unsigned code);
+int exr_pdf_mac_roman_code(const char *name,unsigned *code);
 size_t exr_pdf_glyph_unicode(const char *name,int dingbats,char out[256]);
 int exr_pdf_standard_font(const char *name);
 int exr_pdf_standard_width(const char *font,const char *glyph,double *width);
