@@ -51,3 +51,5 @@ Owner 选择 Option A。工作流 `.github/workflows/reading-perf-e1.yml` 在 Ub
 首次手动运行 `freeze`，下载该 run/attempt 的原始 artifact ZIP（例如在 bash 中运行 `gh api repos/NoGod3524/EXReader/actions/artifacts/ARTIFACT_ID/zip > freeze.zip`），执行 `python3 tools/perf/e1_reading_gate.py register --artifact freeze.zip` 并提交 `tests/reading_real_e1/` 的变更。导入器向 GitHub 核实 run、job 和 ZIP 摘要，并从 40 份原始输出重算 nearest-rank p95、预算与页面签名。初始登记表为空。
 
 随后独立运行 `check`。每个环境都必须通过确定性检查；同环境执行冻结预算，超过基线 p95 的 1.5 倍须人工复核。跨环境记录 `advisory: true`、`accepted: false`。Owner 须在 2026-12-15 00:00（America/New_York）前记录同环境严格复验的源码、run/attempt 和结果，再恢复必需检查 `reading-perf-e1` 并关闭 #32；到期处置沿用上文。
+
+Owner 采用 Option 1 校准同环境延迟门禁。Xeon 8573C [同环境检查 48912147419](https://github.com/NoGod3524/EXReader/actions/runs/48912147419) 使用相同的 SDK 二进制，八本书的 RGBA、UTF-8 和位置签名全部一致，内存均为基线的 1.000×。GitHub 托管的共享 Ubuntu 虚拟机抖动使 10 项延迟落在基线的 1.25× 至 1.455× 之间。延迟超过冻结的 1.25× 预算且未超过硬上限 `max(baseline_p95 * 1.50, baseline_p95 + 1.0 ms)` 时仅记录非阻塞警告，超过硬上限则失败并标记 `human_review_required=true`。冻结文件、确定性签名、内存上限（1.05× + 1 MiB）、`oversize_fallbacks`、`explicit_snapshot_bytes` 及跨环境 advisory 规则均保持不变。

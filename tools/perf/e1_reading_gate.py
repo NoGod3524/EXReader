@@ -31,6 +31,7 @@ REPO = "NoGod3524/EXReader"
 MATCH = ("runner_os", "runner_arch", "runner_image", "cpu_model", "compiler")
 FORMULA = dict(latency_multiplier=1.25, byte_multiplier=1.05, memory_slack_bytes=1048576,
                human_review_multiplier=1.50)
+LATENCY_HARD_FLOOR_MS = 1.0
 TURNS = ("layout_ms", "render_ms", "total_ms")
 ERRORS = (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError,
           subprocess.SubprocessError, zipfile.BadZipFile)
@@ -443,7 +444,7 @@ def gate_for(env, budgets):
     same = next((key for key, b in budgets.items() if all(
         b["provenance"]["environment"][k] == env[k] for k in MATCH)), None)
     return dict(environment_id=same, cross_environment=same is None, advisory=same is None,
-                accepted=False, human_review_required=False, human_review=[], breaches=[],
+                accepted=False, human_review_required=False, human_review=[], breaches=[], warnings=[],
                 comparisons={}, problems=[], passed=False)
 
 
@@ -454,8 +455,9 @@ def compare(env, results, budgets):
         if results["canonical_signatures"] != b["canonical_signatures"]:
             gate["problems"].append(f"Canonical page signatures changed against {env_id}")
         for case, fields in results["p95"].items():
-            if fields["oversize_fallbacks"] > b["limits"][case]["oversize_fallbacks"]:
-                gate["problems"].append(f"{case}: oversize_fallbacks exceed frozen bound for {env_id}")
+            for field in ("oversize_fallbacks", "explicit_snapshot_bytes"):
+                if field in b["limits"][case] and fields[field] > b["limits"][case][field]:
+                    gate["problems"].append(f"{case}: {field} exceed frozen bound for {env_id}")
         if same and env_id != same:
             continue
         rows = []
@@ -463,13 +465,24 @@ def compare(env, results, budgets):
             for field, observed in fields.items():
                 baseline = b["baseline_p95"][case][field]
                 maximum = b["limits"][case][field]
+                review_limit = baseline * FORMULA["human_review_multiplier"]
                 row = dict(case=case, metric=field, observed_p95=observed, baseline_p95=baseline, limit=maximum,
                            ratio=observed / baseline if baseline else ("infinity" if observed else None))
                 rows.append(row)
-                if same and observed > maximum:
-                    gate["breaches"].append(row)
-                if same and observed > baseline * FORMULA["human_review_multiplier"]:
-                    gate["human_review"].append(row)
+                if field.endswith("_ms"):
+                    # Keep the frozen limit as a warning and allow for shared-VM timing noise.
+                    hard_limit = max(review_limit, baseline + LATENCY_HARD_FLOOR_MS)
+                    row.update(limit=hard_limit, warning_limit=maximum)
+                    if same and observed > hard_limit:
+                        gate["breaches"].append(row)
+                        gate["human_review"].append(row)
+                    elif same and observed > maximum:
+                        gate["warnings"].append(row)
+                elif same:
+                    if observed > maximum:
+                        gate["breaches"].append(row)
+                    if observed > review_limit:
+                        gate["human_review"].append(row)
         gate["comparisons"][env_id] = rows
     gate["human_review_required"] = bool(gate["human_review"])
     gate["passed"] = not (gate["problems"] or gate["breaches"] or gate["human_review"])
