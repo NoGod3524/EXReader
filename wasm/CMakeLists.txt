@@ -21,9 +21,21 @@ target_compile_definitions(exr_base_objects PRIVATE _POSIX_C_SOURCE=200809L)
 
 # Keep Release's -O3 on the reader and renderer. The bundled libraries
 # account for most of the size difference between -O3 and -Oz.
-foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx)
+foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx
+    exr_base_objects exr_text_objects exr_doc_objects exr_layout_objects exr_formats_objects exr_pdf_edit_objects)
   target_compile_options(${lib} PRIVATE -Oz)
 endforeach()
+# Procedural Symbol/ZapfDingbats fallback outlines and cold PDF parsers/metadata stay compact.
+set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_face.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ocg.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotation_paint.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotations.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_navigation.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_recovery.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_labels.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_crypto.c"
+  TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -Oz)
 
 # Several unrelated objects have a static lookup(). Give only the range
 # cache a stable name so the link does not depend on numbered suffixes.
