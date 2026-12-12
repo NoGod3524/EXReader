@@ -14,13 +14,55 @@ endforeach()
 foreach(feature PDF PDF_EDIT PDF_CRYPTO ICC PDF_JPX)
   set(EXR_ENABLE_${feature} ON CACHE BOOL "" FORCE)
 endforeach()
+# The host supplies the document fallback through web_font().
+set(EXR_PDF_EMBED_ANNOTATION_FONT OFF CACHE BOOL "" FORCE)
 add_subdirectory(.. engine EXCLUDE_FROM_ALL)
 target_compile_definitions(exr_base_objects PRIVATE _POSIX_C_SOURCE=200809L)
+
+# Keep Release's -O3 on the reader and renderer. The bundled libraries
+# account for most of the size difference between -O3 and -Oz.
+foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx
+    exr_base_objects exr_text_objects exr_doc_objects exr_layout_objects exr_formats_objects exr_pdf_edit_objects)
+  target_compile_options(${lib} PRIVATE -Oz)
+endforeach()
+# Procedural Symbol/ZapfDingbats fallback outlines and cold PDF parsers/metadata stay compact.
+set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_face.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ocg.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotation_paint.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotations.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_navigation.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_recovery.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_labels.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_crypto.c"
+  TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -Oz)
+
+# Several unrelated objects have a static lookup(). Give only the range
+# cache a stable name so the link does not depend on numbered suffixes.
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_stream_source.c"
+  TARGET_DIRECTORY exr_pdf_objects APPEND PROPERTY COMPILE_DEFINITIONS lookup=exr_web_chunk)
+
+# Binaryen follows direct calls. Mark the indirect calls that can reach
+# read_source or progress after inlining in Emscripten 4.0.21. Recheck
+# with ASYNCIFY_ADVISE and test_wasm_streaming.mjs when changing flags.
+set(asyncify_dispatch
+  # Source.read and PDF ranges.window/read, including indirect stream lengths
+  exr_web_chunk load_object indirect read_section stream_xref stream_payload
+  # Progress and lazy page providers (draw and metadata can be inlined)
+  exr_control_poll ensure_geometry exr_fixed_load_text fixed_render web_inspect
+  # Operator visitors and paint callbacks can still fetch resources
+  syntax_ops pattern_op content_operation show stream_scope path_event clip_bounds exr_pdf_shading_draw)
+list(JOIN asyncify_dispatch "," asyncify_dispatch)
+
 add_executable(exreader_web bridge.c)
 target_link_libraries(exreader_web PRIVATE EXReader::exr_pdf_edit EXReader::exr_pdf)
 target_link_options(exreader_web PRIVATE --no-entry -sMODULARIZE -sEXPORT_ES6
   -sEXPORT_NAME=createEXReader -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sABORTING_MALLOC=0
   -sMAXIMUM_MEMORY=536870912 -sSTACK_SIZE=2097152 -sFILESYSTEM=0
   -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576
+  -sASYNCIFY_IMPORTS=__asyncjs__fetch_range,__asyncjs__yield_worker
+  -sASYNCIFY_IGNORE_INDIRECT=1 "-sASYNCIFY_ADD=${asyncify_dispatch}"
+  # Cancellation reads a flag. Editing operates on materialized bytes.
+  -sASYNCIFY_REMOVE=exr_control_cancel,web_edit
   "-sEXPORTED_FUNCTIONS=['_malloc','_free']" "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','UTF8ToString','ccall']")
 set_target_properties(exreader_web PROPERTIES OUTPUT_NAME exreader SUFFIX ".js")

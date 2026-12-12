@@ -5,6 +5,10 @@
 #include "font_outline_internal.h"
 #include FT_CID_H
 typedef struct exr_pdf_face exr_pdf_face;
+static inline int exr_pdf_symbol_font(const exr_pdf_font_info *info) {
+  return !info->program && !info->composite && info->kind!=EXR_PDF_TYPE3 && info->base_name &&
+    (!strcmp(info->base_name,"Symbol") || !strcmp(info->base_name,"ZapfDingbats"));
+}
 static inline int exr_pdf_scalable_face(FT_Face face) {
   return FT_IS_SCALABLE(face) && face->units_per_EM && face->num_glyphs>0 && face->num_glyphs<=1048576;
 }

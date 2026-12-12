@@ -4,13 +4,44 @@
 #include FT_OUTLINE_H
 #include FT_SYNTHESIS_H
 #include FT_TRUETYPE_TABLES_H
+#include "pdf_symbol_glyphs.h"
 typedef struct { uint32_t cid,glyph; } cid_entry;
 struct exr_pdf_face { FT_Face face; FT_Library library; const void *bytes; size_t size; unsigned index;
   exr_pdf_font_kind kind; unsigned flags,composite,dingbats,encoding,standard,synthetic;
-  unsigned substitute,rejected,vertical,first_char,width_count;
-  double cap_scale; cid_entry *cids; size_t count; };
+  unsigned substitute,rejected,vertical,first_char,width_count,symbols;
+  double cap_scale,host_cap,x_height,target_height,figure_scale,figure_width;
+  cid_entry *cids; size_t count; };
 static int compare_cid(const void *a,const void *b) {
   const cid_entry *x=a,*y=b; return x->cid<y->cid ? -1 : x->cid>y->cid ? 1 : x->glyph<y->glyph ? -1 : x->glyph>y->glyph;
+}
+/* A proportional sans substitute has a taller lowercase and much less
+   side bearing around figures than the core serif and fixed-pitch faces.
+   Only derive corrections from usable design metrics of a substitute. */
+static void substitute_metrics(exr_pdf_face *face,const exr_pdf_font_info *info,const TT_OS2 *os2) {
+  const char *name=info->base_name;
+  double em=face->face->units_per_EM;
+  unsigned style=exr_pdf_font_style(info);
+  if(!name || face->composite || face->rejected || !os2 || os2->version<2 || os2->version==0xffff) return;
+  double cap=os2->sCapHeight/em,x=os2->sxHeight/em;
+  if(cap<.55 || cap>.85 || FT_IS_FIXED_WIDTH(face->face)) return;
+  if(face->standard && !strncmp(name,"Courier",7) && x>=.3 && x+.08<=cap) {
+    /* Courier's lining figures generally reach above its 562-unit
+       capitals. The oblique styles have a wider ink box in the same cell. */
+    face->host_cap=cap;
+    face->x_height=x;
+    face->target_height=style&EXR_GLYPH_BOLD ? .439 : .426;
+    face->figure_scale=(style==EXR_GLYPH_ITALIC ? .562 : .607)/cap;
+    face->figure_width=(style&EXR_GLYPH_BOLD ? 440 : 410)+(style&EXR_GLYPH_ITALIC ? 40 : 0);
+    return;
+  }
+  if(strlen(name)>7 && name[6]=='+') name+=7;
+  if((os2->sFamilyClass>>8)!=8 && !(os2->panose[0]==2 && os2->panose[1]>=11)) return;
+  if(((face->standard && !strncmp(name,"Times-",6)) || !strncmp(name,"TimesNewRoman",13) ||
+      !strncmp(name,"Times New Roman",15)) && x>=.48 && x+.08<=cap) {
+    face->host_cap=cap;
+    face->x_height=x;
+    face->target_height=style&EXR_GLYPH_BOLD ? .461 : style&EXR_GLYPH_ITALIC ? .441 : .45;
+  }
 }
 void exr_pdf_face_close(exr_pdf_face *face) {
   if(face) { if(face->face) FT_Done_Face(face->face); free(face->cids); free(face); }
@@ -18,7 +49,7 @@ void exr_pdf_face_close(exr_pdf_face *face) {
 size_t exr_pdf_face_memory(const exr_pdf_face *face) { return face ? sizeof(*face)+face->count*sizeof(*face->cids) : 0; }
 int exr_pdf_face_matches(const exr_pdf_face *face,const exr_pdf_font *font,const exr_font_input *fallback) {
   const exr_pdf_font_info *info=exr_pdf_font_description(font);
-  if(!face || !info) return 0;
+  if(!face || !info || !face->face) return 0;
   if(info->program) return !face->substitute && face->bytes==info->program && face->size==info->program_size && !face->index;
   return face->substitute && fallback && face->bytes==fallback->data && face->size==fallback->size && face->index==fallback->face_index;
 }
@@ -30,18 +61,20 @@ static exr_status open_face(FT_Library library,const exr_pdf_font *font,const ex
   if(!library || !info) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF face input");
   if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
   bytes=info->program; size=info->program_size;
-  if(!bytes) {
-    if(!fallback || !fallback->data || !fallback->size) return exr_fail(error,EXR_FORMAT,"PDF font requires an embedded or host-provided program");
+  if(!bytes && fallback && fallback->data && fallback->size) {
     if(fallback->face_index>INT_MAX) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF fallback face index");
     bytes=fallback->data; size=fallback->size; index=fallback->face_index;
   }
-  if(!size || size>(info->program ? EXR_MAX_TEXT : EXR_MAX_INPUT) || size>LONG_MAX) return exr_fail(error,EXR_LIMIT,"PDF font program exceeds budget");
+  if(!bytes && !exr_pdf_symbol_font(info)) return exr_fail(error,EXR_FORMAT,"PDF font requires an embedded or host-provided program");
+  if(bytes && (!size || size>(info->program ? EXR_MAX_TEXT : EXR_MAX_INPUT) || size>LONG_MAX)) return exr_fail(error,EXR_LIMIT,"PDF font program exceeds budget");
   if(shared && (shared->library!=library || !exr_pdf_face_matches(shared,font,fallback))) return exr_fail(error,EXR_ARGUMENT,"PDF shared font program does not match");
   face=calloc(1,sizeof(*face)); if(!face) return exr_fail(error,EXR_MEMORY,"PDF face allocation failed"); face->kind=info->kind; face->flags=info->flags; face->composite=info->composite;
   face->library=library; face->bytes=bytes; face->size=size; face->index=index;
   face->substitute=!info->program; face->rejected=info->rejected_program; face->vertical=info->vertical;
   face->first_char=info->first_char; face->width_count=info->width_count;
   face->dingbats=info->base_name && !strcmp(info->base_name,"ZapfDingbats"); face->encoding=info->encoding_name!=NULL; face->standard=exr_pdf_standard_font(info->base_name);
+  face->symbols=exr_pdf_symbol_font(info);
+  if(!bytes) goto ready; /* The two symbol alphabets are self-contained. */
   if(shared) {
     if(FT_Reference_Face(shared->face)) { status=exr_fail(error,EXR_FORMAT,"Cannot retain shared PDF font program"); goto done; }
     face->face=shared->face;
@@ -60,6 +93,7 @@ static exr_status open_face(FT_Library library,const exr_pdf_font *font,const ex
     /* Match the requested cap line when the substitute provides a close
        metric. Emboldening adds height of its own. */
     const TT_OS2 *os2=FT_Get_Sfnt_Table(face->face,ft_sfnt_os2);
+    substitute_metrics(face,info,os2);
     if(info->cap_height && os2 && os2->version>=2 && os2->version!=0xffff && os2->sCapHeight>0) {
       double cap=(double)os2->sCapHeight/face->face->units_per_EM;
       if(face->synthetic&EXR_GLYPH_BOLD) cap+=1./24;
@@ -147,6 +181,18 @@ static FT_UInt symbol_glyph(FT_Face ft,unsigned code) {
   }
   return 0;
 }
+/* Resolve Differences by glyph name. ToUnicode may describe entirely
+   different text, so it must not select the painted symbol. */
+static unsigned symbol_code(const exr_pdf_face *face,const exr_pdf_character *ch) {
+  const char *encoding=face->dingbats ? "ZapfDingbatsEncoding" : "SymbolSetEncoding";
+  if(!ch->glyph_name) return 0;
+  if(ch->glyph_name==exr_pdf_encoding_glyph(encoding,ch->cid)) return ch->cid;
+  for(unsigned i=32;i<256;i++) {
+    const char *name=exr_pdf_encoding_glyph(encoding,i);
+    if(name && !strcmp(ch->glyph_name,name)) return i;
+  }
+  return 0;
+}
 static FT_UInt simple_glyph(const exr_pdf_face *face,const exr_pdf_character *ch) {
   FT_Face ft=face->face;
   FT_UInt glyph=0;
@@ -170,6 +216,7 @@ static FT_UInt simple_glyph(const exr_pdf_face *face,const exr_pdf_character *ch
       glyph=FT_Get_Char_Index(ft,cp);
     if(glyph) return glyph;
   }
+  if(face->symbols && symbol_code(face,ch)) return 0;
   if(face->substitute) return unicode_glyph(face,ch);
   if(!truetype) {
     if(!name && !face->encoding && !face->standard &&
@@ -216,6 +263,7 @@ exr_status exr_pdf_face_glyph(exr_pdf_face *face,const exr_pdf_character *ch,uin
   if(!face || !ch || !out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF glyph input/output");
   ft=face->face;
   if(!face->composite && ch->cid>255) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF simple font character code");
+  if(!ft) return exr_fail(error,EXR_OK,"");
   if(face->composite && face->substitute) glyph=unicode_glyph(face,ch);
   else if(face->kind==EXR_PDF_CID_TYPE2) glyph=ch->glyph_known ? ch->glyph : 0;
   else if(face->kind==EXR_PDF_CID_TYPE0) {
@@ -244,6 +292,41 @@ static double width_scale(const exr_pdf_face *face,const exr_pdf_character *ch,F
      !(face->substitute && (ch->standard_width || face->composite)))) return 1;
   return ch->width*face->face->units_per_EM/(1000.*advance);
 }
+/* Fit only the ink. The pen and extraction regions use PDF advances.
+   Classify by the encoded name since ToUnicode can describe other text. */
+typedef struct { double height,figure; int center,lowercase,fractional; } glyph_fit;
+static glyph_fit substitute_fit(const exr_pdf_face *face,const exr_pdf_character *ch) {
+  glyph_fit fit={1,0,0,0,0};
+  const char *name=ch->glyph_name;
+  if(!face->host_cap || (face->figure_width && ch->width!=600)) return fit;
+  fit.fractional=1;
+  int lower=name && name[0]>='a' && name[0]<='z' && !name[1];
+  if(!face->figure_width) fit.lowercase=lower;
+  else {
+    fit.center=1;
+    if(lower) fit.height=face->target_height/face->x_height;
+    else if(name && name[0]>='A' && name[0]<='Z' && !name[1]) fit.height=.562/face->host_cap;
+    else if(name) {
+      for(unsigned i='0';i<='9';i++)
+        if(!strcmp(name,exr_pdf_encoding_glyph("StandardEncoding",i))) {
+          fit.height=face->figure_scale; fit.figure=face->figure_width; break;
+        }
+    }
+  }
+  return fit;
+}
+static double courier_scale(double scale,double figure,double ink) {
+  if(figure && ink>0 && figure>=.5*ink && figure<=2*ink) return figure/ink;
+  /* Keep side bearings on narrow letters and punctuation. */
+  return fmin(scale,1.6);
+}
+/* Preserve ascenders and descenders while matching the lowercase body.
+   Interpolate the correction back to zero at the cap line. */
+static double lowercase_y(const exr_pdf_face *face,double y,double em) {
+  double cap=em*face->host_cap,x=em*face->x_height;
+  if(y<=0 || y>=cap) return y;
+  return y+em*(face->target_height-face->x_height)*(y<=x ? y/x : (cap-y)/(cap-x));
+}
 /* Light hinting aligns horizontal stems without replacing the PDF's
    advances with font metrics. Keep the outline path for large type,
    non-axis-aligned text and unusual extents. */
@@ -251,7 +334,7 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
                               exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
                               const exr_control *control,exr_error *error) {
   FT_Face ft=face->face;
-  FT_GlyphSlot slot=ft->glyph;
+  FT_GlyphSlot slot;
   FT_BBox box;
   FT_Fixed advance;
   uint32_t glyph;
@@ -264,7 +347,11 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
   if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
   status=exr_pdf_face_glyph(face,ch,&glyph,error);
   if(status!=EXR_OK) return status;
+  if(!ft || (!glyph && face->symbols)) return EXR_OK; /* Use the outline instead of GID 0. */
+  slot=ft->glyph;
   em_x=m[0]*1000; em=-m[3]*1000;
+  glyph_fit adjust=glyph ? substitute_fit(face,ch) : (glyph_fit){1,0,0,0,0};
+  int fractional=adjust.fractional;
   if(glyph && ch->width>0) {
     if(FT_Get_Advance(ft,glyph,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM|FT_ADVANCE_FLAG_FAST_ONLY,&advance) || advance<=0)
       return EXR_OK;
@@ -273,25 +360,41 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
     /* Ordinary unembedded simple /Widths can include extra tracking.
        Keep the established grid-fit policy for these explicit advances. */
     if(face->substitute && !face->composite && !face->rejected && !ch->standard_width) {
-      if(advance_x-ch->width*m[0]<.25 || scale<.5) scale=1;
+      if(scale<.5 || ((scale>2 || !fractional) && advance_x-ch->width*m[0]<.25)) scale=1;
     }
-    if(em_x*scale<1 || em_x*scale>256) return EXR_OK;
+    if(em_x*scale<1 || (!adjust.center && em_x*scale>256)) return EXR_OK;
   }
   /* Only adjust plain Latin capitals. A small change in the requested em
      can flip an entire stem at tiny sizes, so ignore sub-half-pixel changes.
      Snap vertical size to a quarter pixel before FreeType grid fitting. */
-  if(face->cap_scale && fabs(face->cap_scale-1)*em>=.5 && ch->glyph_name &&
+  if(!adjust.center && face->cap_scale && fabs(face->cap_scale-1)*em>=.5 && ch->glyph_name &&
      ch->glyph_name[0]>='A' && ch->glyph_name[0]<='Z' && !ch->glyph_name[1]) em*=face->cap_scale;
+  em*=adjust.height;
   width=(FT_F26Dot6)floor(em_x*64+.5);
-  height=(FT_F26Dot6)floor(em*4+.5)*16;
+  height=fractional ? (FT_F26Dot6)floor(em*64+.5) : (FT_F26Dot6)floor(em*4+.5)*16;
+  FT_Int32 flags=fractional ? FT_LOAD_NO_HINTING : FT_LOAD_FORCE_AUTOHINT|FT_LOAD_TARGET_LIGHT;
   if(FT_Set_Char_Size(ft,width,height,72,72) ||
-     FT_Load_Glyph(ft,glyph,FT_LOAD_NO_BITMAP|FT_LOAD_IGNORE_TRANSFORM|FT_LOAD_FORCE_AUTOHINT|FT_LOAD_TARGET_LIGHT) ||
+     FT_Load_Glyph(ft,glyph,FT_LOAD_NO_BITMAP|FT_LOAD_IGNORE_TRANSFORM|flags) ||
      slot->format!=FT_GLYPH_FORMAT_OUTLINE || FT_Outline_Check(&slot->outline)) return EXR_OK;
-  if(!exr_vector_work(work,4*(size_t)slot->outline.n_points+1))
+  if(!exr_vector_work(work,(4+2*fractional+3*adjust.center)*(size_t)slot->outline.n_points+1))
     return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
   if(!slot->outline.n_points) { mask->channels=1; return EXR_OK; }
   if((face->synthetic&EXR_GLYPH_BOLD) && FT_Outline_EmboldenXY(&slot->outline,(width+12)/24,(height+12)/24))
     return EXR_OK;
+  if(fractional) {
+    /* At small sizes an unhinted stem can lose most of its coverage
+       between pixels. Darken by at most 3/16 px about the stem center. */
+    if(!(face->synthetic&EXR_GLYPH_BOLD) && !(ft->style_flags&FT_STYLE_FLAG_BOLD)) {
+      FT_Pos strong=(FT_Pos)fmin(12,floor(em+.5)),light=strong/2;
+      FT_Pos dx=adjust.figure ? light : strong,dy=adjust.figure ? strong : light;
+      if(FT_Outline_EmboldenXY(&slot->outline,dx,dy)) return EXR_OK;
+      FT_Outline_Translate(&slot->outline,-dx/2,-dy/2);
+    }
+    if(adjust.lowercase) for(int i=0;i<slot->outline.n_points;i++) {
+      FT_Vector *p=slot->outline.points+i;
+      p->y=(FT_Pos)round(lowercase_y(face,p->y,em*64));
+    }
+  }
   if(face->synthetic&EXR_GLYPH_ITALIC) {
     FT_BBox upright;
     FT_Outline_Get_CBox(&slot->outline,&upright);
@@ -304,13 +407,17 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
       if(extra>0) scale=fmax(1,scale-extra/advance_x);
     }
   }
+  if(adjust.center) {
+    FT_Outline_Get_CBox(&slot->outline,&box);
+    scale=courier_scale(scale,adjust.figure,((double)box.xMax-box.xMin)/(64*m[0]));
+  }
   /* Fit after hinting so FT_Set_Char_Size's integer ppem rounding cannot
      replace a fractional PDF width. When the two side bearings together
      occupy less than a pixel, snap the ink to the rounded cell edges. */
   if(scale!=1) {
     FT_Matrix fit={0,0,0,65536};
     FT_Pos shift=0;
-    if(ch->standard_width && scale<1) {
+    if(ch->standard_width && scale<1 && !fractional) {
       FT_Outline_Get_CBox(&slot->outline,&box);
       double left=box.xMin/64.,right=advance_x-box.xMax/64.;
       double cell=floor(advance_x*scale+.5);
@@ -323,10 +430,17 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
     FT_Outline_Transform(&slot->outline,&fit);
     if(shift) FT_Outline_Translate(&slot->outline,shift,0);
   }
-  /* Four subpixel phases along the writing axis and an integer baseline.
-     floor makes integer tile shifts consistent even at negative origins. */
-  origin=floor(4*m[4]+.5)/4;
-  FT_Outline_Translate(&slot->outline,(FT_Pos)((origin-floor(origin))*64),0);
+  /* Center the finished ink, including synthetic shear, inside the cell. */
+  if(adjust.center) {
+    FT_Outline_Get_CBox(&slot->outline,&box);
+    FT_Outline_Translate(&slot->outline,(FT_Pos)round((ch->width*m[0]*64-box.xMin-box.xMax)/2),0);
+  }
+  /* Hinted stems need an integer baseline. Unhinted substitutes retain
+     the PDF origin in both axes to the full 26.6 precision. */
+  double phases=fractional ? 64 : 4;
+  origin=floor(phases*m[4]+.5)/phases;
+  FT_Outline_Translate(&slot->outline,(FT_Pos)((origin-floor(origin))*64),
+                       fractional ? (FT_Pos)round((floor(m[5]+.5)-m[5])*64) : 0);
   FT_Outline_Get_CBox(&slot->outline,&box);
   if(box.xMin< -256*64 || box.yMin< -256*64 || box.xMax>256*64 || box.yMax>256*64) return EXR_OK;
   if(!exr_vector_work(work,(size_t)((box.xMax-box.xMin)/64+2)*((box.yMax-box.yMin)/64+2)))
@@ -345,11 +459,21 @@ exr_status exr_pdf_face_outline(exr_pdf_face *face,const exr_pdf_character *ch,e
   if(!out || !count) return exr_fail(error,EXR_ARGUMENT,"Missing PDF outline output");
   status=exr_pdf_face_glyph(face,ch,&glyph,error);
   if(status!=EXR_OK) return status;
+  if(!glyph && face->symbols)
+    return symbol_outline(symbol_code(face,ch),face->dingbats,ch->width,out,count,work,control,error);
   status=exr_font_outline_styled(face->face,glyph,face->synthetic,out,count,work,control,error);
   if(status==EXR_OK && glyph && *count) {
     const FT_Glyph_Metrics *metrics=&face->face->glyph->metrics;
     double scale=width_scale(face,ch,metrics->horiAdvance>0 ? metrics->horiAdvance : metrics->width);
-    if(scale==1) return EXR_OK;
+    glyph_fit adjust=substitute_fit(face,ch);
+    double offset=0;
+    if(adjust.center) {
+      FT_BBox box;
+      double unit=1000./face->face->units_per_EM;
+      FT_Outline_Get_CBox(&face->face->glyph->outline,&box);
+      scale=courier_scale(scale,adjust.figure,((double)box.xMax-box.xMin)*unit);
+      offset=.5*(ch->width-((double)box.xMin+box.xMax)*unit*scale);
+    } else if(scale==1 && !adjust.lowercase) return EXR_OK;
     if(work && !exr_vector_work(work,*count)) {
       status=exr_fail(error,EXR_LIMIT,"PDF glyph scaling exceeds work budget"); goto fail;
     }
@@ -358,8 +482,10 @@ exr_status exr_pdf_face_outline(exr_pdf_face *face,const exr_pdf_character *ch,e
       unsigned n=s->verb==EXR_VECTOR_CUBIC ? 3 : s->verb==EXR_VECTOR_QUAD ? 2 : s->verb==EXR_VECTOR_CLOSE ? 0 : 1;
       if(!(i&255) && (status=exr_control_cancel(control,error))!=EXR_OK) goto fail;
       for(unsigned j=0;j<n;j++) {
-        s->points[j].x*=scale;
-        if(!isfinite(s->points[j].x) || fabs(s->points[j].x)>1e7) {
+        exr_vector_point *p=s->points+j;
+        p->x=p->x*scale+offset;
+        p->y=adjust.lowercase ? lowercase_y(face,p->y,1000) : p->y*adjust.height;
+        if(!isfinite(p->x) || !isfinite(p->y) || fabs(p->x)>1e7 || fabs(p->y)>1e7) {
           status=exr_fail(error,EXR_LIMIT,"Scaled PDF outline exceeds coordinate budget"); goto fail;
         }
       }

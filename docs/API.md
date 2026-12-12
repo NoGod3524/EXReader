@@ -1,12 +1,12 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、509/509 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、513/513 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 113 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 117 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
@@ -20,8 +20,8 @@
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 113 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
-| 内部 | 0 / 509 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 117 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 513 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -65,14 +65,14 @@ provider、读取源、分配内存的接口还可能传播相应回调、I/O、
 | 字典 | 6 | [dictionary.c](examples/dictionary.c) |
 | 渲染 | 4 | [render.c](examples/render.c) |
 | 全文索引 | 9 | [textindex.c](examples/textindex.c) |
-| 文档 | 92 | [document.c](examples/document.c) |
+| 文档 | 94 | [document.c](examples/document.c) |
 | 分页 | 59 | [pagination.c](examples/pagination.c) |
 | 搜索 | 10 | [search.c](examples/search.c) |
 | 标注 | 47 | [annotation.c](examples/annotation.c) |
 | 目录 | 17 | [toc.c](examples/toc.c) |
 | 书库与持久化 | 50 | [library.c](examples/library.c) |
 | 格式与转换 | 34 | [formats.c](examples/formats.c) |
-| 固定版面与 PDF | 17 | [pdf.c](examples/pdf.c) |
+| 固定版面与 PDF | 23 | [pdf.c](examples/pdf.c) |
 | 音频 | 76 | [audio.c](examples/audio.c) |
 
 以下示例源码与 `docs/examples/*.c` 一一对应；CMake 在完整测试构建中编译并链接它们，
@@ -6353,7 +6353,7 @@ int main(void) {
 
 ## 固定版面与 PDF
 
-打开 PDF/CBZ 固定页，并以增量修订读写受支持的 PDF 标注、元数据和表单。
+打开 PDF/CBZ 固定页，读取 PDF 图层、签名字段和字节覆盖范围，并以增量修订读写受支持的 PDF 标注、元数据和表单。
 
 最小可编译示例：[pdf.c](examples/pdf.c)。
 
@@ -6457,6 +6457,88 @@ int main(int argc, char **argv) {
 **线程** 同一对象的操作与销毁由宿主串行化。
 
 **所有权** 释放数组及所有标题和替代文本，释放后不能再引用。
+
+### `exr_pdf_ocg_read`
+
+**签名** `exr_status exr_pdf_ocg_read(const void *data,size_t size, exr_pdf_ocg_item **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入未加密 PDF 的内存字节和长度，`out` 和 `count` 必填，`error` 可为 NULL。
+每个 `/OCProperties /OCGs` 图层只列一次。先按默认配置 `/D /Order` 展平，随后按 `/OCGs` 原序补列未出现的图层。
+子数组挂在前一个图层下，分组标签字符串不占索引。`parent` 是父图层在本数组中从 0 开始的索引，顶层为 `SIZE_MAX`。
+`object_number` 是间接对象号，直接字典为 0。`name` 是解码后的 `/Name`，`intent` 取 `/Intent` 名称或数组中的首个名称。字符串为 UTF-8，缺失时为 NULL。
+
+**返回与失败** EXR_OK 返回只读快照。缺少 `/OCProperties` 或没有图层时返回 NULL 和 0。
+`visible` 以 `/BaseState` 为初值，`/OFF` 表示隐藏，`/ON`、缺省或无先前状态的 `/Unchanged` 表示可见。
+再依次应用 `/ON` 和 `/OFF` 列表，冲突时隐藏。`locked` 表示是否列入 `/Locked`。读取快照不会改变渲染状态。
+缺少必填参数返回 EXR_ARGUMENT。遍历最多 64 层、4096 项、262144 步，快照文本合计最多 8 MiB。
+单个 PDF 文本串在解码前后各限 64 KiB，意图名称也限 64 KiB。循环或超限返回 EXR_LIMIT。
+文本编码错误返回 EXR_FORMAT，非法 UTF-8 名称返回 EXR_ENCODING。失败清空可写输出。
+
+**线程** 独立调用可并发。宿主应在所有读取结束后释放快照。
+
+**所有权** 输入仅在调用期间借用。数组及其字符串由快照持有，用 exr_pdf_ocg_free 一次释放。
+
+### `exr_pdf_ocg_free`
+
+**签名** `void exr_pdf_ocg_free(exr_pdf_ocg_item *items,size_t count);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入 exr_pdf_ocg_read 返回的原始数组指针和图层数。
+
+**返回与失败** 无返回值。允许传入 NULL。
+
+**线程** 同一快照的访问与销毁由宿主串行化。
+
+**所有权** 释放图层数组、名称和意图字符串。释放后不能再引用。
+
+### `exr_pdf_signatures_read`
+
+**签名** `exr_status exr_pdf_signatures_read(const void *data,size_t size, exr_pdf_signature_info **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入未加密 PDF 的完整内存字节和长度，`out` 和 `count` 必填，`error` 可为 NULL。
+按 `/AcroForm /Fields` 和 `/Kids` 顺序读取终端签名字段，继承 `/FT` 和 `/V`。每个字段返回一项，含未签名占位符。
+`field_name` 用点连接各级 `/T`。`filter`、`sub_filter` 对应 `/Filter` 和 `/SubFilter`，不带开头的斜杠。
+`signer_name`、`reason`、`location`、`signing_time` 依次取自 `/Name`、`/Reason`、`/Location`、`/M`。
+字符串为 UTF-8，缺失时为 NULL，日期保留 PDF 原格式。
+
+同一字段有多个控件时，优先取首个可见且能通过页面 `/Annots` 或控件 `/P` 定位的控件。
+`page` 从 0 开始，控件不可见或无法定位时为 `SIZE_MAX`。`bounds` 保留该控件原始 PDF 坐标系中的 `/Rect`，
+无匹配时保留首个控件的矩形，缺失时四项均为 0。
+
+**返回与失败** EXR_OK 返回结构快照。缺少表单或没有签名字段时返回 NULL 和 0。
+`has_value` 只表示存在 `/V` 字典。`contents_size` 是 `/Contents` 解码后的字节数，包含填充，未签名时为 0。
+`byte_range` 保留 `/ByteRange` 中两对偏移和长度，缺失或无法解析为四个非负整数时全部置零。
+仅当第一段从 0 开始、两段严格分离、第二段恰好结束于本次输入末尾，且唯一缺口恰好是该签名的非空 `/Contents`
+十六进制或字面字符串（含定界符）时，`covers_document` 才为 1。重叠、越界、指向其他字符串或签名后追加修订均为 0。
+**此接口不验证数字签名、摘要、证书链或签名者身份。** 即使完整覆盖，签名和元数据也可能不可信。
+
+缺少必填参数返回 EXR_ARGUMENT。遍历最多 64 层、4096 个字段及控件节点、65536 个页面标注、262144 步。
+快照文本合计最多 8 MiB，单个 PDF 文本串在解码前后各限 64 KiB，过滤器名称也限 64 KiB。
+位置核对使用临时副本，候选范围的复查累计最多 256 MiB。循环或超限返回 EXR_LIMIT。
+文本编码错误返回 EXR_FORMAT，非法 UTF-8 名称返回 EXR_ENCODING。失败清空可写输出。
+
+**线程** 独立调用可并发。宿主应在所有读取结束后释放快照。
+
+**所有权** 输入仅在调用期间借用。用 exr_pdf_signatures_free 释放数组及其全部字符串。
+
+### `exr_pdf_signatures_free`
+
+**签名** `void exr_pdf_signatures_free(exr_pdf_signature_info *items,size_t count);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入 exr_pdf_signatures_read 返回的原始数组指针和字段数。
+
+**返回与失败** 无返回值。允许传入 NULL。
+
+**线程** 同一快照的访问与销毁由宿主串行化。
+
+**所有权** 释放数组、字段名以及签名元数据字符串。释放后不能再引用。
 
 ### `exr_pdf_inspect_linearized`
 

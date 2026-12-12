@@ -37,15 +37,39 @@ static void multiply(const double a[6],const double b[6],double out[6]) {
   out[4]=a[0]*b[4]+a[2]*b[5]+a[4]; out[5]=a[1]*b[4]+a[3]*b[5]+a[5];
 }
 /* Parameter t of the cone through the two circles; 0 when the point misses it. */
-static int radial_parameter(double px,double py,const double coords[6],int extend0,int extend1,double *out) {
-  double scale=fmax(fabs(px),fabs(py)),c[6],roots[2],a,b,d,dx,dy,dr,ox,oy,best=0;unsigned i,n=0;int found=0;
-  /* Normalize before subtracting or squaring, including large coordinates that
-     a small CTM maps into an ordinary device viewport. */
-  for(i=0;i<6;i++) scale=fmax(scale,fabs(coords[i]));
-  if(!scale) return 0;
-  for(i=0;i<6;i++) c[i]=coords[i]/scale;
-  dx=c[3]-c[0];dy=c[4]-c[1];dr=c[5]-c[2];ox=px/scale-c[0];oy=py/scale-c[1];
-  a=dx*dx+dy*dy-dr*dr;b=-2*(ox*dx+oy*dy+c[2]*dr);d=ox*ox+oy*oy-c[2]*c[2];
+typedef struct {
+  double scale,x,y,r,dx,dy,dr,a;
+} radial_cone;
+
+static radial_cone radial_normalize(const double coords[6],double scale) {
+  radial_cone c={0};
+  c.scale=scale;
+  if(scale) {
+    c.x=coords[0]/scale;c.y=coords[1]/scale;c.r=coords[2]/scale;
+    c.dx=coords[3]/scale-c.x;c.dy=coords[4]/scale-c.y;c.dr=coords[5]/scale-c.r;
+    c.a=c.dx*c.dx+c.dy*c.dy-c.dr*c.dr;
+  }
+  return c;
+}
+static radial_cone radial_setup(const double coords[6]) {
+  double scale=0;
+  for(unsigned i=0;i<6;i++) scale=fmax(scale,fabs(coords[i]));
+  return radial_normalize(coords,scale);
+}
+static int radial_parameter(double px,double py,const double coords[6],const radial_cone *cone,
+                            int extend0,int extend1,double *out) {
+  double roots[2],a,b,d,ox,oy,best=0;unsigned i,n=0;int found=0;
+  radial_cone local;
+  /* The normalization is constant inside the original coordinate range.
+     Outside it retain the per-sample scale, including for very large CTMs. */
+  if(fabs(px)>cone->scale || fabs(py)>cone->scale) {
+    local=radial_normalize(coords,fmax(fabs(px),fabs(py)));
+    cone=&local;
+  }
+  if(!cone->scale) return 0;
+  ox=px/cone->scale-cone->x;oy=py/cone->scale-cone->y;
+  a=cone->a;b=-2*(ox*cone->dx+oy*cone->dy+cone->r*cone->dr);
+  d=ox*ox+oy*oy-cone->r*cone->r;
   if(!a) {
     if(b) roots[n++]=-d/b;
     /* At the shared tangent of a cone every circle contains the sample.
@@ -65,8 +89,11 @@ static int radial_parameter(double px,double py,const double coords[6],int exten
   /* ISO 32000-1 8.7.4.5.4: the last admissible circle wins. Reject negative
      radii and disabled extensions before selecting, rather than after. */
   for(i=0;i<n;i++) {
-    double t=roots[i],radius=fma(t,dr,c[2]);
-    if(!isfinite(t) || !isfinite(radius) || radius<0 || (t<0 && !extend0) || (t>1 && !extend1)) continue;
+    double t=roots[i];
+    if(!isfinite(t) || (t<0 && !extend0) || (t>1 && !extend1)) continue;
+    /* Both endpoint radii are nonnegative. Only an extension against
+       the radius gradient can cross zero. Preserve fused rounding there. */
+    if(((t<0 && cone->dr>0) || (t>1 && cone->dr<0)) && fma(t,cone->dr,cone->r)<0) continue;
     if(!found || t>best) { best=t;found=1; }
   }
   if(found) *out=best;
@@ -94,11 +121,13 @@ static double clamp_sample(double value) {
   /* Match fmax(0,fmin(1,value)), including the upper endpoint for NaN. */
   return value<=0 ? 0 : value<1 ? value : 1;
 }
+typedef struct { exr_shading_paint_source *source; radial_cone cone; } radial_context;
 static exr_status radial_sample(void *context,double x,double y,unsigned space,double color[4],double *shape,double *opacity,exr_error *e) {
-  exr_shading_paint_source *s=context;double t=0;unsigned index,count=space==EXR_GROUP_CMYK ? 4 : 3;double fraction;
+  radial_context *radial=context;
+  exr_shading_paint_source *s=radial->source;double t=0;unsigned index,count=space==EXR_GROUP_CMYK ? 4 : 3;double fraction;
   if(!exr_vector_work(s->work,2)) return exr_fail(e,EXR_LIMIT,"PDF shading scan exceeds work budget");
   *shape=0;*opacity=1;
-  if(!radial_parameter(x,y,s->coords,s->extend0,s->extend1,&t)) return EXR_OK;
+  if(!radial_parameter(x,y,s->coords,&radial->cone,s->extend0,s->extend1,&t)) return EXR_OK;
   t=clamp_sample(t)*(AXIAL_SAMPLES-1);index=(unsigned)t;fraction=t-index;
   if(index==AXIAL_SAMPLES-1) { index--;fraction=1; }
   if(space==EXR_GROUP_CMYK && !s->inks) return exr_fail(e,EXR_UNSUPPORTED,"PDF shading source lacks native CMYK samples");
@@ -115,6 +144,7 @@ static exr_status source_draw(exr_pdf_function *function,exr_pdf_colorspace *spa
   const double matrix[6],const exr_pdf_paint_state *paint,exr_raster_work *work,exr_pdf_source_fn emit,void *context,
   unsigned native_cmyk,const exr_control *control,exr_error *e) {
   exr_shading_paint_source data={0};exr_paint_source source={sizeof(source),type==2 ? exr_axial_shading_sample : radial_sample,&data};exr_bitmap inks={0};exr_status status=EXR_OK;exr_icc *profile=NULL;
+  radial_context radial;
   unsigned device=exr_pdf_colorspace_device(space);
   double *rgb=malloc(AXIAL_SAMPLES*3*sizeof(*rgb));
   if(!rgb) return exr_fail(e,EXR_MEMORY,"PDF shading colour table allocation failed");
@@ -145,6 +175,8 @@ static exr_status source_draw(exr_pdf_function *function,exr_pdf_colorspace *spa
       data.cached_coord[0]=data.cached_coord[1]=NAN;
       if(len>0 && !data.axial_ux) data.cached_axis=1;
       else if(len>0 && !data.axial_uy) data.cached_axis=2;
+    } else {
+      radial.source=&data;radial.cone=radial_setup(coords);source.context=&radial;
     }
     data.work=work;data.rgb=rgb;data.inks=inks.pixels;
     status=emit(context,&source,matrix,paint,e);
@@ -288,6 +320,7 @@ exr_status exr_pdf_shading_draw(exr_pdf_file *file,exr_pdf_file *resource_file,u
       }
     }
   } else {
+    radial_cone cone=radial_setup(coords);
     /* The union of both circles bounds every painted point. */
     double left=fmin(coords[0]-coords[2],coords[3]-coords[5]);
     double top=fmin(coords[1]-coords[2],coords[4]-coords[5]);
@@ -316,7 +349,7 @@ exr_status exr_pdf_shading_draw(exr_pdf_file *file,exr_pdf_file *resource_file,u
       double x=left+((double)col+0.5)/RADIAL_SAMPLES*(right-left);
       double y=top+((double)row+0.5)/RADIAL_SAMPLES*(bottom-top);
       double rgb[3]={0};
-      if(!radial_parameter(x,y,coords,extend0,extend1,&t)) { store(&bitmap,i,rgb,0); continue; }
+      if(!radial_parameter(x,y,coords,&cone,extend0,extend1,&t)) { store(&bitmap,i,rgb,0); continue; }
       if(t<0) { if(!extend0) { store(&bitmap,i,rgb,0); continue; } t=0; }
       if(t>1) { if(!extend1) { store(&bitmap,i,rgb,0); continue; } t=1; }
       { double input=domain[0]*(1-t)+domain[1]*t;status=sample(function,space,intent,&input,rgb,&inks,i,work,e); }

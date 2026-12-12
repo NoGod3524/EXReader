@@ -31,16 +31,18 @@ wasm/
   pdf.d.mts         NodeNext declaration entry
 ```
 
-Serve `.js` and `.mjs` as JavaScript and `.wasm` as `application/wasm`. Use localhost or HTTPS. The JS modules load their siblings relative to their own URLs. The SDK does not depend on PDF.js. The lab supplies a Liberation Sans fallback from its [local asset bundle](../showcase/runtime/README.md) for documents with unembedded fonts. Supply your own licensed font bytes with `{ fallback }` when needed.
+Serve `.js` and `.mjs` as JavaScript and `.wasm` as `application/wasm`. Use localhost or HTTPS. The JS modules load their siblings relative to their own URLs. The SDK does not depend on PDF.js.
 
-| Checked-in artifact | Bytes |
-| --- | ---: |
-| `exreader.wasm` | 3,133,588 |
-| gzip level 9 | 1,269,810 |
-| Brotli, Node defaults | 1,000,183 |
-| `exreader.js` | 27,755 |
+Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels the reader draws when a PDF omits an annotation's appearance stream (`/AP`). The lab uses Liberation Sans from its [local asset bundle](../showcase/runtime/README.md). Without a fallback, synthesized annotations retain their graphics and omit the label glyphs. Existing appearance streams still use the PDF's resources. Native builds embed Noto Sans by default.
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Compressed sizes cover the binary alone. The WASM SHA-256 is `5c710057af1af1ed8bc97724250978470e9073ace94210b10820c493f0793356`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+| Artifact | `179838178` bytes | Current bytes |
+| --- | ---: | ---: |
+| `exreader.wasm` | 3,999,148 | 2,444,635 |
+| gzip level 9 | 1,752,362 | 1,196,997 |
+| Brotli, Node defaults | 1,400,982 | 993,464 |
+| `exreader.js` | 27,755 | 27,700 |
+
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `bf457f69daa504cf49e95346eaa23e803c575a6fa813975e977ca1f6a887bbd6`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Browser Worker
 
@@ -99,7 +101,7 @@ The native reader caches up to 4 MiB of raw chunks per instance, capped at 4096 
 
 `streamStats()` returns a copy of `{ linearized, contentLength, rangeSupported, chunksFetched, bytesFetched }`. Counts include completed response bodies and repeated reads after eviction. A 200 counts as one response. Opening bytes, editing successfully or closing clears the statistics to `null`.
 
-The Worker removes aborted requests from the queue and rejects them with `AbortError`. Active fetches receive the abort. During painting, the bridge periodically yields through Emscripten Asyncify and polls the native `exr_control`. A single codec operation may take time to reach the next poll. The document can be used for the next render. Cancellation requires no shared memory or cross-origin isolation.
+The Worker removes aborted requests from the queue and rejects them with `AbortError`. Active fetches receive the abort. The bridge yields through Emscripten Asyncify at SDK progress checkpoints, including between batches of content operators. A long operator or codec call can delay cancellation until the next checkpoint. The document remains usable for the next render. Cancellation requires no shared memory or cross-origin isolation.
 
 ## Render several pages concurrently
 
@@ -280,9 +282,46 @@ python build\emsdk-4.0.21\emsdk.py activate 4.0.21 --embedded
 call build\emsdk-4.0.21\emsdk_env.bat
 ```
 
+### Size and streaming checks
+
+The packed Adobe CMaps stay in the module. The PDF reader can decode CJK text on the first synchronous call, including offline. The linker attributes 198,144 bytes of named data to these tables and their descriptors. WASM omits the 569,208-byte Noto Sans file. Zero-filled runs in initialized memory make the on-disk saving smaller than the font file.
+
+The following sizes are bytes. Code and data count section payloads, so the total also includes framing and other sections.
+
+| Revision | Code | Data | Total |
+| --- | ---: | ---: | ---: |
+| `75258d97f` | 1,623,223 | 668,229 | 2,297,692 |
+| `d24f5427e` | 2,457,756 | 669,124 | 3,133,588 |
+| `179838178` | 2,567,439 | 1,424,926 | 3,999,148 |
+| Current | 1,566,298 | 871,266 | 2,444,635 |
+
+The first increase was mostly code. The second added 755,802 bytes of data, including the font and the CMaps. With a host font and the Release `-O3` defaults, the module measured 3,442,797 bytes with default Asyncify instrumentation, 2,672,989 with the targeted callbacks and 2,579,654 with Asyncify disabled for measurement. The last configuration cannot stream PDFs.
+
+Asyncify has two suspension points, a byte-range fetch and a worker yield. The [link options](CMakeLists.txt) name indirect calls that can reach them. Binaryen follows direct callers. Rendering can fetch more data after open, including a shading function, an image mask or a Form inside a tiling pattern. The streaming test places each in a separate range and compares the pixels with an in-memory render.
+
+When changing the toolchain, optimization flags or callbacks, inspect a build with `-DCMAKE_EXE_LINKER_FLAGS=-sASYNCIFY_ADVISE=1` and rerun both suites below. Inlining can move a callback into its caller. The reader test validates the module and checks the 2.35 MiB raw and 1 MiB Brotli budgets.
+
+### Compiler comparison
+
+The release keeps the reader, graphics and link at the Release `-O3` default and uses `-Oz` for FreeType, miniz, Expat, mbedTLS, LittleCMS and OpenJPEG. This was the fastest configuration within both size limits on the sample below. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
+
+| Emscripten 4.0.21 flags | Raw bytes | Brotli bytes | Node 24.19 | Node 26.15 | Chrome 158 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `-O3` | 2,672,989 | 1,044,748 | 1.21× | 1.29× | 1.24× |
+| `-Os` | 2,208,020 | 954,053 | 1.06× | 1.15× | 1.10× |
+| `-Oz` | 2,135,656 | 933,625 | 1.01× | 1.05× | 1.05× |
+| `-O3 -msimd128` | 2,758,060 | 1,058,130 | 1.16× | 1.23× | 1.17× |
+| Release mix | 2,444,635 | 993,464 | 1.13× | 1.23× | 1.20× |
+
+The Windows x64 comparison used the same 31 first pages or requested tiles from the [PDF benchmark corpus](../docs/validation/PDFJS_200_BENCHMARK.md) in each runtime. All builds used the host font and targeted Asyncify. Every image matched `179838178`. After one warm-up, each case rotated the build order across seven timed renders. The table reports the median of the per-case speedups, dividing the original median time by each build's median time. Compare within each column because machine load varied between runs.
+
+For the full comparison, the [WASM benchmark driver](../tools/hell_corpus/run_pdfjs.mjs) ran each PDF in a fresh Node 26.0.0 process per build, alternating which build went first. Both used the same Liberation Sans fallback. The 472 documents covered 644 pages and three additional tiles. Raster hashes, text and errors matched across the two builds, including the original rendering failures. Both rendered 439 complete documents.
+
+On the 438 documents timed by all three engines in the published corpus, the median of the seven-run render medians fell from 13.7244 to 9.6044 ms (1.43×). The median per-document speedup was 1.17×. Summing the document medians gave 37.60 s before and 31.43 s after. These measurements compare the original and release binaries on the same inputs. The older 7.998 ms and 13.832 ms results came from different benchmark runs with 425 and 438 eligible documents.
+
 ## Verify a checkout
 
-Use Node 24, Python 3.10+ and an installed Chrome. Set `CHROME` to the executable path when necessary. The [headless browser test](../tests/test_pdf_browser.mjs) runs the reader checks and the [Showcase suite](../tests/test_showcase.mjs). Run `node tests/test_showcase.mjs` on its own to check the static export, loopback server, editing and live comparisons.
+Use Node 24 or 26, Python 3.10+ and an installed Chrome. Set `CHROME` to the executable path when necessary. The [headless browser test](../tests/test_pdf_browser.mjs) runs the reader checks and the [Showcase suite](../tests/test_showcase.mjs). Run `node tests/test_showcase.mjs` on its own to check the static export, loopback server, editing and live comparisons.
 
 ```sh
 node showcase/quickstart/pages.mjs
@@ -290,7 +329,7 @@ node tests/test_wasm_reader.mjs --require-extended --require-reader-pro
 node tests/test_wasm_streaming.mjs
 python tests/pdf_parity_corpus.py
 npm install --prefix build --no-audit --no-fund playwright-core@1.65.2 typescript@5.9.3
-node build/node_modules/typescript/bin/tsc --noEmit --strict --module NodeNext --target ES2022 wasm/pdf.d.mts wasm/pdf.d.ts
+node build/node_modules/typescript/bin/tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM wasm/pdf.d.mts wasm/pdf.d.ts
 node tests/test_pdf_browser.mjs
 ```
 

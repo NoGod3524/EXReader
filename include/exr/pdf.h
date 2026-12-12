@@ -65,6 +65,36 @@ typedef struct {
   uint32_t mcid,stream;
 } exr_pdf_mcid_range;
 EXR_API const exr_pdf_mcid_range *exr_pdf_text_mcids(const exr_fixed_text *text,size_t *count);
+/* One item per optional content group in default /Order, then unlisted
+   groups in /OCGs order. Labels do not consume indices. parent indexes
+   this array, or is SIZE_MAX at the top level. Missing strings are NULL.
+   Raw unencrypted PDF input. Free the snapshot with exr_pdf_ocg_free. */
+typedef struct {
+  uint32_t object_number; /* Zero for a direct dictionary. */
+  size_t parent;
+  const char *name,*intent; /* First name for an /Intent array. */
+  int visible,locked; /* Initial /D state, then /ON and /OFF; /Locked membership. */
+} exr_pdf_ocg_item;
+EXR_API exr_status exr_pdf_ocg_read(const void *data,size_t size,
+  exr_pdf_ocg_item **out,size_t *count,exr_error *error);
+EXR_API void exr_pdf_ocg_free(exr_pdf_ocg_item *items,size_t count);
+/* One item per terminal AcroForm signature field, including unsigned fields.
+   Missing strings are NULL. Structural inspection only. No cryptographic
+   signature, certificate chain or trust verification is performed.
+   Raw unencrypted PDF input. Free with exr_pdf_signatures_free. */
+typedef struct {
+  const char *field_name,*filter,*sub_filter; /* Dot-separated /T path and PDF names. */
+  const char *signer_name,*reason,*location,*signing_time; /* /M retains PDF date syntax. */
+  size_t page; /* Zero-based widget page, SIZE_MAX if invisible or unmatched. */
+  double bounds[4]; /* Widget /Rect in PDF coordinates, otherwise zeros. */
+  uint64_t byte_range[4]; /* Two offset/length pairs, otherwise zeros. */
+  size_t contents_size; /* Decoded /Contents bytes, including padding. */
+  int has_value; /* A /V dictionary is present. */
+  int covers_document; /* Ranges cover this input except the exact /Contents string. */
+} exr_pdf_signature_info;
+EXR_API exr_status exr_pdf_signatures_read(const void *data,size_t size,
+  exr_pdf_signature_info **out,size_t *count,exr_error *error);
+EXR_API void exr_pdf_signatures_free(exr_pdf_signature_info *items,size_t count);
 /* Link properties from exr_fixed_load_annotations, omitted for unsupported actions.
    exr:page is a zero-based decimal page index. URI schemes are http, https, mailto. */
 #define EXR_PDF_LINK_PAGE "exr:page"

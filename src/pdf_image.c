@@ -9,7 +9,8 @@
 #include "pdf_jpx_internal.h"
 #include <errno.h>
 typedef struct { exr_pdf_file *file; exr_error error; } image_reader;
-typedef struct { uint32_t active[16]; size_t depth,live; } image_chain;
+typedef enum { IMAGE_SOURCE,IMAGE_DISPLAY,IMAGE_INKS } image_target;
+typedef struct { uint32_t active[16]; size_t depth,live; image_target target; } image_chain;
 /* All PDF-owned textures have this private header, including mask children. */
 typedef struct { exr_vector_texture texture;size_t refs;unsigned uncacheable,uses_intent; } pdf_texture;
 static uint32_t get(image_reader *r,uint32_t dict,const char *key) {
@@ -74,6 +75,29 @@ typedef struct { uint64_t key; unsigned char valid,rgba[4],inks[4]; } pixel_memo
 #define PIXEL_MEMO_SLOTS 1024u
 static pixel_memo *memo_slot(pixel_memo *memo,uint64_t packed) {
   return memo+(size_t)(((packed^(packed>>32))*UINT64_C(0x9E3779B97F4A7C15))>>54);
+}
+/* Screen preview for untagged DeviceCMYK samples. The input is ink
+   coverage after Decode, at the source precision. Quadratic coefficients
+   rounded from PDF.js DeviceCmykCS (Mozilla, Apache-2.0, licenses/pdfjs.txt).
+   Keep this separate from profile conversion and native separations. */
+static void display_cmyk(const double *values,unsigned char *pixel) {
+  static const double model[3][14]={
+    {-285.23310,-5.49700,17.51193,-189.48181, -4.38733,1.71498,-2.52173,-21.86122,
+     54.48615,18.82291,212.25662,-5.60967,-17.87387,-21.24892},
+    {-79.29708,-190.94533,-24.86742,-187.80454, 8.84104,-15.31036,4.44434,-20.73733,
+     60.11803,6.87143,31.15910,17.57525,131.35251,9.86329},
+    {-14.18358,-112.23884,-193.58209,-180.12614, .88425,10.49593,.03296,-22.33817,
+     8.07868,30.89978,-.23883,63.02378,50.60696,115.60384}
+  };
+  double c=fmax(0,fmin(1,values[0])),m=fmax(0,fmin(1,values[1]));
+  double y=fmax(0,fmin(1,values[2])),k=fmax(0,fmin(1,values[3]));
+  for(unsigned i=0;i<3;i++) {
+    const double *a=model[i];
+    double v=255+c*(a[0]+a[4]*c+a[8]*m+a[9]*y+a[10]*k)+m*(a[1]+a[5]*m+a[11]*y+a[12]*k)
+                +y*(a[2]+a[6]*y+a[13]*k)+k*(a[3]+a[7]*k);
+    pixel[i]=(unsigned char)floor(fmax(0,fmin(255,v))+.5);
+  }
+  pixel[3]=255;
 }
 static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsigned char *samples,unsigned char *pixels,
   size_t width,unsigned channels,unsigned bits,const double *decode,unsigned intent,pixel_memo *memo,exr_error *error) {
@@ -372,7 +396,9 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       }
       free(matte_lut);
     } else {
-      int batch=!stencil && !matte && !color_key && (!inks || !inks->pixels) && exr_pdf_colorspace_can_batch(space);
+      int preview=chain->target==IMAGE_DISPLAY && chain->depth==1 && codec==EXR_PDF_STREAM_RAW &&
+        dev_space==EXR_PDF_DEVICE_CMYK && !own_intent && intent==1 && !mask_texture && !color_key;
+      int batch=!preview && !stencil && !matte && !color_key && (!inks || !inks->pixels) && exr_pdf_colorspace_can_batch(space);
       if(!matte && channels*bits<=64) memo=calloc(PIXEL_MEMO_SLOTS,sizeof(*memo)); /* optional: NULL just disables reuse */
       for(y=0;y<height;y++) {
         if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
@@ -409,7 +435,8 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
           }
           if(inks && inks->pixels) for(k=0;k<4;k++)
             inks->pixels[y*inks->stride+x*4+k]=(unsigned char)floor(fmax(0,fmin(1,values[k]))*255+.5);
-          if(stencil) { p[0]=(unsigned char)(color>>24); p[1]=(unsigned char)(color>>16); p[2]=(unsigned char)(color>>8); p[3]=(unsigned char)floor((1-values[0])*255+.5); }
+          if(preview) display_cmyk(values,p);
+          else if(stencil) { p[0]=(unsigned char)(color>>24); p[1]=(unsigned char)(color>>16); p[2]=(unsigned char)(color>>8); p[3]=(unsigned char)floor((1-values[0])*255+.5); }
           else {
             double rgb[3]; if(exr_pdf_colorspace_rgb_intent(space,values,rgb,intent,&r.error)!=EXR_OK) goto done;
             for(k=0;k<3;k++) p[k]=(unsigned char)floor(rgb[k]*255+.5);
@@ -432,6 +459,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     /* Matte was reversed using this object's decoded mask. A local intent
        replaces the caller's intent for both the image and its descendants. */
     owned_texture->uses_intent=!own_intent && (exr_pdf_colorspace_uses_intent(space) ||
+      (chain->target==IMAGE_DISPLAY && exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_CMYK) ||
       (mask_texture && ((pdf_texture *)mask_texture)->uses_intent));
     owned_texture->refs=1;owned_texture->uncacheable=(channels*bits>64 ? 2u : 0u)|
       (!exr_pdf_colorspace_cacheable(space) ? 4u : 0u)|(stencil ? 8u : 0u)|
@@ -458,7 +486,7 @@ exr_status exr_pdf_image_load(exr_pdf_file *file,uint32_t image,uint32_t resourc
   return exr_pdf_image_load_from(file,image,file,resources,color,1,out,work,control,e);
 }
 typedef struct {
-  uint32_t image,length;unsigned native,intent;
+  uint32_t image,length;unsigned intent;image_target target;
   exr_vector_texture *texture;exr_bitmap inks;size_t bytes,work,used;
 } image_cache_entry;
 typedef struct {
@@ -544,10 +572,11 @@ static exr_vector_texture *diag_placeholder(exr_pdf_file *file,uint32_t image,un
 }
 #endif
 static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t color,
-  unsigned intent,exr_vector_texture **out,exr_bitmap *inks,exr_raster_work *work,const exr_control *control,exr_error *e) {
+  unsigned intent,image_target target,exr_vector_texture **out,exr_bitmap *inks,exr_raster_work *work,const exr_control *control,exr_error *e) {
   image_chain chain={0};unsigned kind=0;size_t before,i,bytes;exr_raster_work local_work={0};exr_status status;
   image_cache *cache=NULL;image_cache_entry *entry=NULL;
   uint32_t length=0,length_id;const exr_pdf_value *length_value;
+  chain.target=target;
   if(out) *out=NULL;
   if(inks) memset(inks,0,sizeof(*inks));
   if(!file || !out) return exr_fail(e,EXR_ARGUMENT,"Missing PDF image input/output");
@@ -566,7 +595,7 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
   if(cache && cache->byte_limit && cache->entry_limit) {
     for(i=0;i<128;i++) {
       image_cache_entry *candidate=cache->entries+i;
-      if(candidate->texture && candidate->image==image && candidate->length==length && candidate->native==(inks!=NULL) &&
+      if(candidate->texture && candidate->image==image && candidate->length==length && candidate->target==target &&
          (!((pdf_texture *)candidate->texture)->uses_intent || candidate->intent==intent)) {
         if(!exr_vector_work(work,candidate->work)) return exr_fail(e,EXR_LIMIT,"PDF image sample/function work exceeds budget");
         if(inks && !bitmap_copy(&candidate->inks,inks)) return exr_fail(e,EXR_MEMORY,"PDF cached ink allocation failed");
@@ -608,7 +637,7 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
   }
   for(i=0;i<128;i++) if(!cache->entries[i].texture) { entry=cache->entries+i;break; }
   if(inks && !bitmap_copy(inks,&entry->inks)) return status; /* optional cache */
-  entry->image=image;entry->length=length;entry->native=inks!=NULL;entry->intent=intent;
+  entry->image=image;entry->length=length;entry->target=target;entry->intent=intent;
   entry->texture=*out;((pdf_texture *)*out)->refs++;
   entry->bytes=bytes;entry->work=work->used-before;entry->used=++cache->clock;
   cache->stats.bytes+=bytes;cache->stats.entries++;
@@ -616,11 +645,11 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
 }
 exr_status exr_pdf_image_load_from(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t color,
                                unsigned intent,exr_vector_texture **out,exr_raster_work *work,const exr_control *control,exr_error *e) {
-  return load_cached(file,image,resource_file,resources,color,intent,out,NULL,work,control,e);
+  return load_cached(file,image,resource_file,resources,color,intent,IMAGE_SOURCE,out,NULL,work,control,e);
 }
 exr_status exr_pdf_image_load_inks(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t color,
   unsigned intent,exr_vector_texture **out,exr_bitmap *inks,exr_raster_work *work,const exr_control *control,exr_error *e) {
-  return load_cached(file,image,resource_file,resources,color,intent,out,inks,work,control,e);
+  return load_cached(file,image,resource_file,resources,color,intent,inks ? IMAGE_INKS : IMAGE_DISPLAY,out,inks,work,control,e);
 }
 exr_status exr_pdf_image_decode(exr_pdf_file *file,uint32_t image,uint32_t resources,uint32_t color,
                                  exr_bitmap *out,int *interpolate,exr_raster_work *work,const exr_control *control,exr_error *e) {
