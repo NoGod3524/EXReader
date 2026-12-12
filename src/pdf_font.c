@@ -123,18 +123,23 @@ static const double *lookup_width(const width_table *table,uint32_t code) {
 }
 static int simple_encoding(font_reader *r,uint32_t id,exr_pdf_font *font) {
   uint32_t differences=EXR_PDF_NONE; const exr_pdf_value *v=exr_pdf_value_at(r->file,id);
+  const char *base=font->info.base_name,*builtin=NULL;
+  if(font->info.kind!=EXR_PDF_TYPE3 && exr_pdf_standard_font(base))
+    builtin=!strcmp(base,"Symbol") ? "SymbolSetEncoding" :
+      !strcmp(base,"ZapfDingbats") ? "ZapfDingbatsEncoding" : "StandardEncoding";
   if(v && v->kind==EXR_PDF_DICT) { differences=get(r,id,"Differences"); id=get(r,id,"BaseEncoding"); }
   else if(v && v->kind!=EXR_PDF_NAME) return bad(r,"Invalid PDF simple font Encoding");
   if(id!=EXR_PDF_NONE) {
     font->info.encoding_name=copy_name(r,id); if(!font->info.encoding_name) return 0;
-    if(strcmp(font->info.encoding_name,"WinAnsiEncoding") && strcmp(font->info.encoding_name,"MacRomanEncoding") &&
-       strcmp(font->info.encoding_name,"MacExpertEncoding") && strcmp(font->info.encoding_name,"StandardEncoding"))
-      return bad(r,"Unknown PDF simple font encoding");
-    font->base_encoding=font->info.encoding_name;
-  } else if(font->info.kind!=EXR_PDF_TYPE3 && exr_pdf_standard_font(font->info.base_name)) {
-    font->base_encoding=!strcmp(font->info.base_name,"Symbol") ? "SymbolSetEncoding" :
-      !strcmp(font->info.base_name,"ZapfDingbats") ? "ZapfDingbatsEncoding" : "StandardEncoding";
-  }
+    const char *encoding=font->info.encoding_name;
+    /* Some producers explicitly name the font's own symbolic encoding. */
+    if(builtin && (!strcmp(encoding,builtin) || (!strcmp(base,"Symbol") && !strcmp(encoding,"SymbolEncoding"))))
+      font->base_encoding=builtin;
+    else if(!strcmp(encoding,"WinAnsiEncoding") || !strcmp(encoding,"MacRomanEncoding") ||
+            !strcmp(encoding,"MacExpertEncoding") || !strcmp(encoding,"StandardEncoding"))
+      font->base_encoding=encoding;
+    else return bad(r,"Unknown PDF simple font encoding");
+  } else font->base_encoding=builtin;
   if(differences!=EXR_PDF_NONE) {
     uint32_t at; unsigned code=256;
     v=exr_pdf_value_at(r->file,differences); if(v->kind!=EXR_PDF_ARRAY) return bad(r,"PDF font Differences are not an array");

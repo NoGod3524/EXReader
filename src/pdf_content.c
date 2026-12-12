@@ -16,12 +16,27 @@ typedef struct {
   exr_vector_segment *segments; size_t count,capacity;
   exr_vector_point current,start; unsigned has_point,pending_clip; exr_vector_rule clip_rule;
 } content_path;
+enum { STREAM_DEPTH=64, TEXT_VISITOR_DEPTH=32 };
+/* Keep the graphics snapshot and pen off the recursive call stack. Reuse
+   a frame across sibling Forms and successive Type 3 characters. */
+typedef struct {
+  content_state state;
+  content_path path;
+  double matrix[6],line[6],previous[6];
+  uint32_t id;
+  /* At most one nested invocation, with its trailing scope closers. */
+  enum { CHILD_NONE, CHILD_FORM, CHILD_GLYPH } child;
+  uint32_t child_id,object,resources;
+  double ctm[6];
+  unsigned end_text,restores;
+} stream_frame;
 /* Marked content is independent of q/Q and BT/ET. Store indices so growth
    cannot invalidate open scopes. A Form cannot close its caller's marks. */
 typedef struct {
   exr_pdf_mcid_range *ranges;
   const size_t *text_bytes;
   size_t count,capacity,bytes,depth,floor,stack[64];
+  size_t space_depth,space_stack[64];
   uint32_t stream;
 } marked_content;
 typedef struct {
@@ -30,7 +45,10 @@ typedef struct {
   exr_pdf_draw_callbacks callbacks; void *context; unsigned graphics;
   content_path path; dash_profile *profiles; size_t profile_bytes,path_bytes,inline_work;
   content_state state,stack[128]; size_t depth,floor,sequence,font_count,font_bytes,operations,form_depth;
-  uint32_t forms[32];
+  stream_frame *forms[STREAM_DEPTH];
+  exr_pdf_text_glyph glyph,space;
+  exr_pdf_paint_state event_paint;
+  exr_error cleanup;
   double matrix[6],line[6],previous[6]; unsigned inside,compatibility,positioned;
   unsigned type3,declared,uncolored;
   cached_font fonts[128];
@@ -107,17 +125,21 @@ static exr_status select_font(content_reader *r,uint32_t id,double size,exr_erro
   if(bytes>EXR_MAX_INPUT-r->font_bytes) { exr_pdf_font_close(font); return exr_fail(error,EXR_LIMIT,"PDF page font cache exceeds 128 MiB"); }
   r->fonts[r->font_count++]=(cached_font){id,font}; r->font_bytes+=bytes; r->state.font=font; r->state.size=size; return EXR_OK;
 }
-static exr_pdf_paint_state paint_state(const content_reader *r) {
-  exr_pdf_paint_state paint=r->state.paint; memcpy(paint.matrix,r->state.ctm,sizeof(paint.matrix));
-  if(exr_pdf_colorspace_no_paint(r->state.fill.space)) paint.fill.alpha=0;
-  if(exr_pdf_colorspace_no_paint(r->state.stroke.space)) paint.stroke.alpha=0;
-  return paint;
+static void paint_state(const content_reader *r,exr_pdf_paint_state *paint) {
+  *paint=r->state.paint; memcpy(paint->matrix,r->state.ctm,sizeof(paint->matrix));
+  if(exr_pdf_colorspace_no_paint(r->state.fill.space)) paint->fill.alpha=0;
+  if(exr_pdf_colorspace_no_paint(r->state.stroke.space)) paint->stroke.alpha=0;
+}
+/* These temporaries live only for one consumer callback. The interpreter
+   never descends into another stream while the callback is active. */
+static exr_error *cleanup_error(content_reader *r) {
+  memset(&r->cleanup,0,sizeof(r->cleanup)); return &r->cleanup;
 }
 static exr_status event(content_reader *r,exr_pdf_state_event kind,exr_error *error) {
   exr_status status=r->callbacks.state ? r->callbacks.state(r->context,kind,error) : EXR_OK;
   return status==EXR_OK && error->code!=EXR_OK ? error->code : status;
 }
-static exr_status type3(content_reader *r,const exr_pdf_text_glyph *glyph,exr_error *error);
+static exr_status type3(content_reader *r,const exr_pdf_text_glyph *glyph,int last,exr_error *error);
 /* Compare the new pen position to the previous advance in its own text
    basis. This undoes rotation, skew and scaling. Use the text matrix origin
    without rise so superscripts do not move the baseline. */
@@ -126,7 +148,8 @@ static char text_separator(content_reader *r,const exr_pdf_text_glyph *g,const e
   double *p=r->previous;
   double x=c[0]*t[4]+c[2]*t[5]+c[4],y=c[1]*t[4]+c[3]*t[5]+c[5];
   char separator=0;
-  if(!g->character.text.size || font->vertical || font->kind==EXR_PDF_TYPE3 ||
+  /* Type 3 widths already include the horizontal FontMatrix scale. */
+  if(!g->character.text.size || font->vertical ||
      g->rendering_mode==3 || g->rendering_mode==7 || g->character.width<=0) {
     memset(p,0,sizeof(r->previous));
     return 0;
@@ -151,36 +174,79 @@ static char text_separator(content_reader *r,const exr_pdf_text_glyph *g,const e
   p[5]=y+(c[1]*t[0]+c[3]*t[1])*advance*r->state.scale;
   return separator;
 }
-static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,exr_error *error) {
+static exr_status emit_glyph(content_reader *r,const exr_pdf_text_glyph *g,exr_error *error) {
+  exr_status status=r->callbacks.glyph ? r->callbacks.glyph(r->context,g,error) : EXR_OK;
+  if(status!=EXR_OK) return status;
+  if(error->code!=EXR_OK) return error->code;
+  if(r->marks && g->character.text.size) {
+    marked_content *m=r->marks;
+    size_t end=m->text_bytes ? *m->text_bytes : m->bytes+g->character.text.size;
+    size_t start=end>=g->character.text.size ? end-g->character.text.size : 0;
+    m->bytes=end;
+    int deferred=g==&r->space;
+    size_t depth=deferred ? m->space_depth : m->depth;
+    for(size_t k=0;k<depth;k++) {
+      size_t idx=deferred ? m->space_stack[k] : m->stack[k];
+      if(idx==SIZE_MAX) continue;
+      if(m->ranges[idx].start==SIZE_MAX) m->ranges[idx].start=start;
+      /* Its original mark may have closed before the next glyph. */
+      if(deferred && (k>=m->depth || m->stack[k]!=idx)) m->ranges[idx].end=end;
+    }
+  }
+  return EXR_OK;
+}
+/* Some producers show a space before a tab stop, then put the next glyph
+   back at the space's origin. Defer that one region until positioning is
+   known. The space belongs to the marks active when it was shown. */
+static exr_status flush_space(content_reader *r,const exr_pdf_text_glyph *next,exr_error *error) {
+  exr_status status=EXR_OK;
+  if(next && r->positioned && !next->separator && next->character.text.size &&
+     next->character.text.utf8[0]!=' ' && next->rendering_mode==r->space.rendering_mode &&
+     !exr_pdf_font_description(next->font)->vertical) {
+    const double *p=r->space.transform,*m=next->transform;
+    double det=p[0]*p[3]-p[1]*p[2],dx=m[4]-p[4],dy=m[5]-p[5];
+    /* Within .03 em along both axes in the space's own text basis. */
+    if(det && p[0]*m[0]+p[1]*m[1]>0 && fabs(dx*p[3]-dy*p[2])<=30*fabs(det) &&
+       fabs(dy*p[0]-dx*p[1])<=30*fabs(det)) {
+      r->space.font=NULL;
+      return EXR_OK;
+    }
+  }
+  status=emit_glyph(r,&r->space,error);
+  r->space.font=NULL;
+  return status;
+}
+static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int last,exr_error *error) {
   size_t n,at=0; const unsigned char *data=exr_pdf_bytes(arena,string,&n); const exr_pdf_font_info *font;
   if(!data || exr_pdf_value_at(arena,string)->kind!=EXR_PDF_STRING || !r->state.font) return exr_fail(error,EXR_FORMAT,"PDF text needs a string and selected font");
   font=exr_pdf_font_description(r->state.font);
   while(at<n) {
-    exr_pdf_text_glyph glyph={0}; double scale[6]={0},matrix[6],advance,spacing;
+    exr_pdf_text_glyph *g=&r->glyph;
+    double scale[6]={0},matrix[6],advance,spacing;
+    exr_status status;
     if(r->sequence==EXR_MAX_ITEMS) return exr_fail(error,EXR_LIMIT,"PDF page glyph budget exceeded");
     if(!(r->sequence&255) && exr_control_cancel(r->control,error)!=EXR_OK) return error->code;
-    if(exr_pdf_font_next(r->state.font,data,n,&at,&glyph.character,error)!=EXR_OK) return error->code;
+    if(exr_pdf_font_next(r->state.font,data,n,&at,&g->character,error)!=EXR_OK) return error->code;
     scale[0]=r->state.size*r->state.scale/1000; scale[3]=r->state.size/1000; scale[5]=r->state.rise;
-    if(font->vertical) { scale[4]=-glyph.character.vertical_x*scale[0]; scale[5]-=glyph.character.vertical_y*scale[3]; }
-    if(!multiply(matrix,r->matrix,scale) || !multiply(glyph.transform,r->state.ctm,matrix)) return exr_fail(error,EXR_LIMIT,"PDF glyph transform exceeds coordinate budget");
-    glyph.font=r->state.font; glyph.sequence=r->sequence++; glyph.rendering_mode=r->state.mode; glyph.paint=paint_state(r);
-    spacing=r->state.char_space+(glyph.character.text.code_bytes==1 && glyph.character.text.code==32 ? r->state.word_space : 0);
-    advance=(font->vertical ? glyph.character.vertical_advance : glyph.character.width)*r->state.size/1000+spacing;
-    if(!r->graphics) glyph.separator=text_separator(r,&glyph,font,advance);
+    if(font->vertical) { scale[4]=-g->character.vertical_x*scale[0]; scale[5]-=g->character.vertical_y*scale[3]; }
+    if(!multiply(matrix,r->matrix,scale) || !multiply(g->transform,r->state.ctm,matrix)) return exr_fail(error,EXR_LIMIT,"PDF glyph transform exceeds coordinate budget");
+    g->font=r->state.font; g->sequence=r->sequence++; g->rendering_mode=r->state.mode; paint_state(r,&g->paint);
+    spacing=r->state.char_space+(g->character.text.code_bytes==1 && g->character.text.code==32 ? r->state.word_space : 0);
+    advance=(font->vertical ? g->character.vertical_advance : g->character.width)*r->state.size/1000+spacing;
+    g->separator=r->graphics ? 0 : text_separator(r,g,font,advance);
+    if(r->space.font && (status=flush_space(r,g,error))!=EXR_OK) return status;
     r->positioned=0;
-    { exr_status status=r->callbacks.glyph ? r->callbacks.glyph(r->context,&glyph,error) : EXR_OK; if(status!=EXR_OK) return status; if(error->code!=EXR_OK) return error->code; }
-    if(r->marks && glyph.character.text.size) {
+    if(r->marks && !font->vertical && font->kind!=EXR_PDF_TYPE3 && !g->separator &&
+       g->rendering_mode!=3 && g->rendering_mode!=7 && g->character.width>30 &&
+       g->character.text.code_bytes==1 && g->character.text.code==32 &&
+       g->character.text.size==1 && g->character.text.utf8[0]==' ') {
       marked_content *m=r->marks;
-      size_t end=m->text_bytes ? *m->text_bytes : m->bytes+glyph.character.text.size;
-      size_t start=end>=glyph.character.text.size ? end-glyph.character.text.size : 0;
-      m->bytes=end;
-      for(size_t k=0;k<m->depth;k++) {
-        size_t idx=m->stack[k];
-        if(idx!=SIZE_MAX && m->ranges[idx].start==SIZE_MAX) m->ranges[idx].start=start;
-      }
-    }
+      r->space=*g; m->space_depth=m->depth;
+      memcpy(m->space_stack,m->stack,m->depth*sizeof(*m->stack));
+    } else if((status=emit_glyph(r,g,error))!=EXR_OK) return status;
+    /* A CharProc can reuse the glyph scratch once its CTM is computed. */
     if(r->graphics && font->kind==EXR_PDF_TYPE3 && r->state.mode!=3 && r->state.mode!=7) {
-      exr_status status=type3(r,&glyph,error); if(status!=EXR_OK) return status;
+      if((status=type3(r,g,last && at==n,error))!=EXR_OK) return status;
     }
     if(!translate(r->matrix,font->vertical ? 0 : advance*r->state.scale,font->vertical ? advance : 0)) return exr_fail(error,EXR_LIMIT,"PDF text position exceeds coordinate budget");
   }
@@ -419,7 +485,7 @@ static int image_cover(const content_reader *r,const exr_pdf_file *operands,int 
 static exr_status path_event(content_reader *r,const exr_vector_segment *segments,size_t count,unsigned flags,exr_vector_rule rule,exr_error *error) {
   exr_pdf_path_paint path={0}; exr_status status;
   if(!r->callbacks.path) return EXR_OK;
-  path.segments=segments; path.count=count; path.flags=flags; path.rule=rule; path.paint=paint_state(r);
+  path.segments=segments; path.count=count; path.flags=flags; path.rule=rule; paint_state(r,&path.paint);
   status=r->callbacks.path(r->context,&path,error); return status==EXR_OK && error->code!=EXR_OK ? error->code : status;
 }
 static exr_status finish_path(content_reader *r,unsigned flags,exr_vector_rule rule,exr_error *error) {
@@ -542,7 +608,8 @@ static exr_status clip_bounds(content_reader *r,const double box[4],exr_error *e
 static exr_status shading_operation(content_reader *r,uint32_t shading,exr_error *error) {
   if(exr_pdf_diag_skip(EXR_DIAG_SHADING)) return EXR_OK;
   uint32_t id;double box[4];int clipped=0;const exr_pdf_value *v;
-  exr_pdf_paint_state paint=paint_state(r);exr_status status;
+  exr_pdf_paint_state paint;exr_status status;
+  paint_state(r,&paint);
   status=resolved(r->file,exr_pdf_get(r->file,shading,"BBox"),&id,error);if(status!=EXR_OK) return status;
   v=exr_pdf_value_at(r->file,id);
   if(v && v->kind!=EXR_PDF_NULL) {
@@ -571,31 +638,43 @@ static exr_status shading_operation(content_reader *r,uint32_t shading,exr_error
   }
   return status;
 }
+static exr_status run_child(content_reader *r,stream_frame *frame,exr_error *error);
 /* Forms and Type3 CharProcs share one interpreter, recursion guard and work
    budget. A glyph may contain its own BT/ET while the caller stays inside BT. */
 static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,const double ctm[6],const double *box,unsigned glyph,unsigned layer,exr_error *error) {
-  content_state saved=r->state; content_path saved_path; double saved_matrix[6],saved_line[6],saved_previous[6];
+  stream_frame *saved;
   uint32_t saved_resources=r->resources; size_t saved_floor=r->floor,saved_depth=r->depth,i,n;
   unsigned saved_inside=r->inside,saved_positioned=r->positioned,saved_compatibility=r->compatibility;
   unsigned saved_type3=r->type3,saved_declared=r->declared,saved_uncolored=r->uncolored;
   const unsigned char *data; exr_status status;int started=0;
-  if(r->form_depth==32) return exr_fail(error,EXR_LIMIT,"PDF Form/Type3 stream depth exceeds 32");
-  for(i=0;i<r->form_depth;i++) if(r->forms[i]==id) return exr_fail(error,EXR_FORMAT,"Cyclic PDF Form/Type3 stream invocation");
+  /* Rendering and page text snapshots share the full stream budget. The
+     private unmarked exr_pdf_text_ops visitor retains its 32-level limit. */
+  unsigned limit=r->graphics || r->marks ? STREAM_DEPTH : TEXT_VISITOR_DEPTH;
+  if(r->form_depth>=limit) return exr_fail(error,EXR_LIMIT,"PDF Form/Type3 stream depth exceeds %u",limit);
+  for(i=0;i<r->form_depth;i++) if(r->forms[i]->id==id) return exr_fail(error,EXR_FORMAT,"Cyclic PDF Form/Type3 stream invocation");
   if(exr_control_cancel(r->control,error)!=EXR_OK) return EXR_CANCELLED;
   if(exr_pdf_stream_data(r->file,id,&data,&n,error)!=EXR_OK) return error->code;
+  saved=r->forms[r->form_depth];
+  if(!saved) {
+    saved=malloc(sizeof(*saved));
+    if(!saved) return exr_fail(error,EXR_MEMORY,"PDF stream frame allocation failed");
+    r->forms[r->form_depth]=saved;
+  }
   status=event(r,EXR_PDF_SAVE,error); if(status!=EXR_OK) return status;
-  memcpy(saved_matrix,r->matrix,sizeof(saved_matrix)); memcpy(saved_line,r->line,sizeof(saved_line)); saved_path=r->path;
+  saved->id=id; saved->state=r->state; saved->path=r->path;
+  saved->child=CHILD_NONE; saved->end_text=saved->restores=0;
+  memcpy(saved->matrix,r->matrix,sizeof(r->matrix)); memcpy(saved->line,r->line,sizeof(r->line));
   /* Form text has its own pen. On return, resume the outer text run. */
-  memcpy(saved_previous,r->previous,sizeof(saved_previous)); memset(r->previous,0,sizeof(r->previous));
+  memcpy(saved->previous,r->previous,sizeof(r->previous)); memset(r->previous,0,sizeof(r->previous));
   memcpy(r->state.ctm,ctm,sizeof(r->state.ctm)); if(resources!=EXR_PDF_NONE) r->resources=resources;
   memset(&r->path,0,sizeof(r->path)); r->floor=r->depth; r->inside=r->positioned=0; r->compatibility=0; r->type3=glyph; r->declared=0;
-  identity(r->matrix); identity(r->line); r->forms[r->form_depth++]=id;
+  identity(r->matrix); identity(r->line); r->form_depth++;
   if(r->graphics && box) status=clip_bounds(r,box,error);
   if(status==EXR_OK && layer) {
     if(!r->callbacks.begin_group || !r->callbacks.end_layer) status=exr_fail(error,EXR_FORMAT,"PDF consumer does not support isolated groups");
     else {
-      exr_pdf_paint_state group_paint=paint_state(r);
-      if(status==EXR_OK) status=r->callbacks.begin_group(r->context,&group_paint,
+      paint_state(r,&r->event_paint);
+      status=r->callbacks.begin_group(r->context,&r->event_paint,
         (layer&EXR_PDF_GROUP_ISOLATED ? EXR_GROUP_ISOLATED : 0)|(layer&EXR_PDF_GROUP_KNOCKOUT ? EXR_GROUP_KNOCKOUT : 0)|
         (layer&EXR_PDF_GROUP_GRAY ? EXR_GROUP_GRAY : 0)|(layer&EXR_PDF_GROUP_CMYK ? EXR_GROUP_CMYK : 0)|
         (layer&EXR_PDF_GROUP_RGB ? EXR_GROUP_RGB : 0),error);
@@ -604,27 +683,27 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
     }
   }
   if(status==EXR_OK) status=exr_pdf_content_ops_resources(r->file,r->resources,data,n,content_operation,r,&r->inline_work,r->control,error);
+  if(status==EXR_OK && saved->child) status=run_child(r,saved,error);
   if(status==EXR_OK && glyph && !r->declared) status=exr_fail(error,EXR_FORMAT,"PDF Type3 CharProc requires d0 or d1 metrics");
   if(status==EXR_OK && (r->inside || r->depth!=saved_depth || r->compatibility)) status=exr_fail(error,EXR_FORMAT,"Unbalanced PDF Form/Type3 text/graphics state");
   if(status==EXR_OK && r->graphics && (r->path.count || r->path.pending_clip)) status=exr_fail(error,EXR_FORMAT,"Unterminated PDF Form/Type3 path object");
   /* Also balance consumer scopes on a failed stream, preserving its first
      error. A raster canvas may already be failed, but custom sinks can recover. */
-  if(r->inside) { exr_error ignored={0}; (void)event(r,EXR_PDF_END_TEXT,&ignored); }
-  for(i=r->depth;i>saved_depth;i--) { exr_error ignored={0}; (void)event(r,EXR_PDF_RESTORE,&ignored); }
+  if(r->inside) (void)event(r,EXR_PDF_END_TEXT,cleanup_error(r));
+  for(i=r->depth;i>saved_depth;i--) (void)event(r,EXR_PDF_RESTORE,cleanup_error(r));
   if(started) {
-    exr_error cleanup={0};exr_status ended=r->callbacks.end_layer(r->context,status==EXR_OK,&cleanup);
-    if(ended==EXR_OK && cleanup.code!=EXR_OK) ended=cleanup.code;
-    if(status==EXR_OK && ended!=EXR_OK) { status=ended;*error=cleanup; }
+    exr_status ended=r->callbacks.end_layer(r->context,status==EXR_OK,cleanup_error(r));
+    if(ended==EXR_OK && r->cleanup.code!=EXR_OK) ended=r->cleanup.code;
+    if(status==EXR_OK && ended!=EXR_OK) { status=ended;*error=r->cleanup; }
   }
-  r->path_bytes-=r->path.capacity*sizeof(*r->path.segments); free(r->path.segments); r->path=saved_path;
-  r->form_depth--; r->state=saved; r->resources=saved_resources; r->floor=saved_floor; r->depth=saved_depth;
-  memcpy(r->previous,saved_previous,sizeof(saved_previous));
+  r->path_bytes-=r->path.capacity*sizeof(*r->path.segments); free(r->path.segments); r->path=saved->path;
+  r->form_depth--; r->state=saved->state; r->resources=saved_resources; r->floor=saved_floor; r->depth=saved_depth;
+  memcpy(r->previous,saved->previous,sizeof(r->previous));
   r->inside=saved_inside; r->positioned=saved_positioned; r->compatibility=saved_compatibility;
   r->type3=saved_type3; r->declared=saved_declared; r->uncolored=saved_uncolored;
-  memcpy(r->matrix,saved_matrix,sizeof(saved_matrix)); memcpy(r->line,saved_line,sizeof(saved_line));
-  { exr_error restore_error={0}; exr_status restored=event(r,EXR_PDF_RESTORE,&restore_error);
-    if(status==EXR_OK && restored!=EXR_OK) { status=restored; *error=restore_error; }
-  }
+  memcpy(r->matrix,saved->matrix,sizeof(r->matrix)); memcpy(r->line,saved->line,sizeof(r->line));
+  exr_status restored=event(r,EXR_PDF_RESTORE,cleanup_error(r));
+  if(status==EXR_OK && restored!=EXR_OK) { status=restored; *error=r->cleanup; }
   return status;
 }
 static exr_status form(content_reader *r,uint32_t id,exr_error *error) {
@@ -674,18 +753,65 @@ invalid:
   if(error->code!=EXR_OK) return error->code;
   return exr_fail(error,EXR_FORMAT,"Invalid PDF Form type, bounding box, matrix or resources");
 }
-static exr_status type3(content_reader *r,const exr_pdf_text_glyph *glyph,exr_error *error) {
+static exr_status type3(content_reader *r,const exr_pdf_text_glyph *glyph,int last,exr_error *error) {
   uint32_t stream,resources; double matrix[6],ctm[6]; exr_status status;
   status=exr_pdf_font_type3(r->file,glyph->font,glyph->character.cid,&stream,&resources,matrix,error); if(status!=EXR_OK) return status;
   if(stream==EXR_PDF_NONE) return EXR_OK;
   if(!multiply(ctm,glyph->transform,matrix)) return exr_fail(error,EXR_LIMIT,"PDF Type3 glyph transform exceeds coordinate budget");
+  if(last && r->form_depth) {
+    stream_frame *frame=r->forms[r->form_depth-1];
+    frame->child=CHILD_GLYPH; frame->child_id=stream; frame->resources=resources;
+    memcpy(frame->ctm,ctm,sizeof(ctm));
+    return EXR_OK;
+  }
   return stream_scope(r,stream,resources,ctm,NULL,1,0,error);
+}
+static exr_status invoke_form(content_reader *r,uint32_t id,uint32_t object,exr_error *error) {
+  marked_content *m=r->marks;
+  if(!m) return form(r,id,error);
+  size_t floor=m->floor;
+  uint32_t stream=m->stream;
+  m->floor=m->depth; m->stream=object;
+  exr_status status=form(r,id,error);
+  m->depth=m->floor; m->floor=floor; m->stream=stream;
+  return status;
+}
+/* A chain of nested streams typically ends in Do (or Tj ET), optionally
+   followed by Q. Let the lexer release its 1024-entry operand stack before
+   descending. Any other operation flushes the call first. No operand arena
+   pointers escape the callback, and every operator is counted only once. */
+static exr_status run_child(content_reader *r,stream_frame *frame,exr_error *error) {
+  exr_status status=frame->child==CHILD_FORM ? invoke_form(r,frame->child_id,frame->object,error) :
+    stream_scope(r,frame->child_id,frame->resources,frame->ctm,NULL,1,0,error);
+  frame->child=CHILD_NONE;
+  if(status==EXR_OK && frame->end_text) {
+    r->inside=frame->end_text=0;
+    status=event(r,EXR_PDF_END_TEXT,error);
+  }
+  while(status==EXR_OK && frame->restores) {
+    frame->restores--; r->state=r->stack[--r->depth];
+    status=event(r,EXR_PDF_RESTORE,error);
+  }
+  return status;
 }
 static exr_status content_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
   content_reader *r=context; double numbers[6]; size_t i; uint32_t id;
+  stream_frame *frame=r->form_depth ? r->forms[r->form_depth-1] : NULL;
   if(++r->operations>1048576) return exr_fail(error,EXR_LIMIT,"PDF content/Form operation budget exceeded");
+  if(frame && frame->child) {
+    if(!count && r->inside && !frame->end_text && !strcmp(name,"ET")) { frame->end_text=1; return EXR_OK; }
+    if(!count && (!r->inside || frame->end_text) && r->depth>r->floor+frame->restores && !strcmp(name,"Q")) {
+      frame->restores++; return EXR_OK;
+    }
+    exr_status status=run_child(r,frame,error);
+    if(status!=EXR_OK) return status;
+  }
   if(r->marks) {
     marked_content *m=r->marks;
+    if(r->space.font && !strcmp(name,"ET")) {
+      exr_status status=flush_space(r,NULL,error);
+      if(status!=EXR_OK) return status;
+    }
     if(!strcmp(name,"BMC")) return begin_mark(r,arena,EXR_PDF_NONE,error);
     if(!strcmp(name,"BDC")) {
       /* A malformed tag still needs a stack entry for its matching EMC. */
@@ -695,10 +821,7 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     if(!strcmp(name,"EMC")) {
       if(m->depth>m->floor) {
         size_t index=m->stack[--m->depth];
-        if(index!=SIZE_MAX) {
-          if(m->ranges[index].start==SIZE_MAX) m->ranges[index].start=m->ranges[index].end=0;
-          else m->ranges[index].end=m->text_bytes ? *m->text_bytes : m->bytes;
-        }
+        if(index!=SIZE_MAX) m->ranges[index].end=m->text_bytes ? *m->text_bytes : m->bytes;
       }
       return EXR_OK;
     }
@@ -721,13 +844,13 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     if(status!=EXR_OK || handled) return status;
   }
   if(!strcmp(name,"BI")) {
-    exr_pdf_paint_state paint=paint_state(r);
+    paint_state(r,&r->event_paint);
     if(r->inside || count!=1 || exr_pdf_value_at(arena,values[0])->kind!=EXR_PDF_STREAM) goto invalid;
     if(r->uncolored) {
       const exr_pdf_value *mask=exr_pdf_value_at(arena,exr_pdf_get(arena,values[0],"ImageMask"));
       if(!mask || mask->kind!=EXR_PDF_BOOL || !mask->u.integer) return exr_fail(error,EXR_FORMAT,"Uncolored PDF Type3 inline image must be a stencil mask");
     }
-    return r->callbacks.image ? r->callbacks.image(r->context,arena,values[0],r->file,r->resources,&paint,error) : EXR_OK;
+    return r->callbacks.image ? r->callbacks.image(r->context,arena,values[0],r->file,r->resources,&r->event_paint,error) : EXR_OK;
   }
   if(!strcmp(name,"q")) { if(count) goto invalid; if(r->depth==128) goto limit; r->stack[r->depth++]=r->state; return event(r,EXR_PDF_SAVE,error); }
   if(!strcmp(name,"Q")) { if(count || r->depth==r->floor) goto invalid; r->state=r->stack[--r->depth]; return event(r,EXR_PDF_RESTORE,error); }
@@ -759,8 +882,8 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     if(r->inside || count!=1 || lookup_resource(r,arena,values[0],"XObject",&id,r->marks ? &object : NULL,0,error)!=EXR_OK) goto invalid;
     if(resolved(r->file,exr_pdf_get(r->file,id,"Subtype"),&subtype,error)!=EXR_OK) return error->code;
     if(name_is(r->file,subtype,"Image")) {
-      exr_pdf_paint_state paint=paint_state(r);
       int cover[4];
+      paint_state(r,&r->event_paint);
       if(r->graphics && exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_STREAM) return exr_fail(error,EXR_FORMAT,"PDF Image XObject is not a stream");
       if(r->uncolored) {
         uint32_t mask; const exr_pdf_value *v;
@@ -768,18 +891,13 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
         v=exr_pdf_value_at(r->file,mask);
         if(!v || v->kind!=EXR_PDF_BOOL || !v->u.integer) return exr_fail(error,EXR_FORMAT,"Uncolored PDF Type3 image must be a stencil mask");
       }
-      if(r->callbacks.image_coverage && image_cover(r,arena,cover)) paint.image_cover=cover;
-      return r->callbacks.image ? r->callbacks.image(r->context,r->file,id,r->file,r->resources,&paint,error) : EXR_OK;
+      if(r->callbacks.image_coverage && image_cover(r,arena,cover)) r->event_paint.image_cover=cover;
+      return r->callbacks.image ? r->callbacks.image(r->context,r->file,id,r->file,r->resources,&r->event_paint,error) : EXR_OK;
     }
     if(name_is(r->file,subtype,"Form")) {
-      marked_content *m=r->marks;
-      if(!m) return form(r,id,error);
-      size_t floor=m->floor;
-      uint32_t stream=m->stream;
-      m->floor=m->depth; m->stream=object;
-      exr_status status=form(r,id,error);
-      m->depth=m->floor; m->floor=floor; m->stream=stream;
-      return status;
+      if(!frame) return invoke_form(r,id,object,error);
+      frame->child=CHILD_FORM; frame->child_id=id; frame->object=object;
+      return EXR_OK;
     }
     return exr_fail(error,EXR_FORMAT,"Unsupported PDF text XObject subtype");
   }
@@ -796,7 +914,7 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
       if(!numeric(arena,values[0],&r->state.word_space) || !numeric(arena,values[1],&r->state.char_space)) goto invalid;
     }
     if(strcmp(name,"Tj") && !new_line(r,0,-r->state.leading)) goto limit;
-    return show(r,arena,values[count-1],error);
+    return show(r,arena,values[count-1],1,error);
   }
   if(!strcmp(name,"TJ")) {
     const exr_pdf_value *v; uint32_t at;
@@ -807,7 +925,10 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
         double move=-numbers[0]*r->state.size/1000;
         if(!translate(r->matrix,vertical ? 0 : move*r->state.scale,vertical ? move : 0)) goto limit;
         if(move) r->positioned=1;
-      } else { exr_status status=show(r,arena,at,error); if(status!=EXR_OK) return status; }
+      } else {
+        exr_status status=show(r,arena,at,exr_pdf_value_at(arena,at)->next==EXR_PDF_NONE,error);
+        if(status!=EXR_OK) return status;
+      }
     }
     return EXR_OK;
   }
@@ -863,6 +984,7 @@ static exr_status walk_content(exr_pdf_file *file,uint32_t resources,const void 
   if(status==EXR_OK && (r->inside || r->depth || r->compatibility)) status=exr_fail(&local,EXR_FORMAT,"Unbalanced PDF text/graphics/compatibility state");
   if(status==EXR_OK && graphics && (r->path.count || r->path.pending_clip)) status=exr_fail(&local,EXR_FORMAT,"Unterminated PDF path object");
   for(i=0;i<r->font_count;i++) exr_pdf_font_close(r->fonts[i].font);
+  for(i=0;i<STREAM_DEPTH && r->forms[i];i++) free(r->forms[i]);
   for(i=0;i<r->color_count;i++) exr_pdf_colorspace_free(r->colors[i].space);
   while(r->profiles) { dash_profile *next=r->profiles->next; free(r->profiles); r->profiles=next; }
   free(r->path.segments); free(r); if(error) *error=local; return status;
