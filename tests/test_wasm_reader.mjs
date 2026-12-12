@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { createPDFEngine, createPDFWorkerEngine } from "../wasm/pdf.mjs";
+
+const wasm = readFileSync(new URL("../wasm/exreader.wasm",import.meta.url));
+assert.ok(WebAssembly.validate(wasm), "Invalid WebAssembly module");
+const sizes = {raw:wasm.length, gzip:gzipSync(wasm,{level:9}).length, brotli:brotliCompressSync(wasm).length};
+console.log("exreader.wasm bytes",sizes);
+assert.ok(sizes.raw <= 2.35 * 1024 * 1024, "exreader.wasm exceeds 2.35 MiB");
+assert.ok(sizes.brotli < 1024 * 1024, "Brotli-compressed exreader.wasm must stay below 1 MiB");
 
 const fixture = name => new Uint8Array(readFileSync(new URL("./fixtures/pdf-reader-"+name+".pdf",import.meta.url)));
 const font = readFileSync(new URL("./fixtures/fonts/fallback.ttf",import.meta.url));
@@ -32,6 +40,9 @@ function taggedForm() {
     "<< /Type /StructElem /S /P /P 9 0 R /Pg 3 0 R /K [0 11 0 R << /Type /MCR /MCID 7 >>] >>",
     "<< /Type /StructElem /S /Span /P 10 0 R /K 2 >>",
   ];
+  return pdfBytes(objects);
+}
+function pdfBytes(objects) {
   let bytes="%PDF-1.7\n",xref="xref\n0 "+(objects.length+1)+"\n0000000000 65535 f \n";
   for (const [i,value] of objects.entries()) {
     xref+=String(bytes.length).padStart(10,"0")+" 00000 n \n";
@@ -39,6 +50,55 @@ function taggedForm() {
   }
   return new TextEncoder().encode(bytes+xref+"trailer\n<< /Root 1 0 R /Size "+(objects.length+1)+
     " >>\nstartxref\n"+bytes.length+"\n%%EOF\n");
+}
+function singlePage(page,ops="") {
+  return pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 80] /Contents 4 0 R ${page} >>`,
+    `<< /Length ${ops.length} >>\nstream\n${ops}\nendstream`,
+  ]);
+}
+async function checkFallback(create,withFont) {
+  // No /AP. The red outline must survive even when no glyphs can be drawn.
+  const note=singlePage("/Annots [<< /Type /Annot /Subtype /FreeText /Rect [8 8 152 72] "+
+    "/Border [0 0 2] /C [1 0 0] /DA (/Helv 18 Tf 0 g) /Contents (AVA) >>]");
+  const withoutFont=await create();
+  try {
+    for (const pdf of [withoutFont,withFont]) {
+      await pdf.open(note);
+      const {rgba}=await pdf.render(0,160);
+      let border=0,ink=0;
+      for (let i=0;i<rgba.length;i+=4) {
+        if (rgba[i]>200 && rgba[i+1]<50 && rgba[i+2]<50) border++;
+        if (rgba[i]<50 && rgba[i+1]<50 && rgba[i+2]<50) ink++;
+      }
+      assert.ok(border>100,"Missing synthesized annotation border");
+      if (pdf===withFont) assert.ok(ink>20,"Missing host-font annotation text");
+      else assert.equal(ink,0,"Unexpected embedded annotation text");
+    }
+  } finally { await withoutFont.destroy(); }
+}
+async function checkCMaps(pdf) {
+  // No /ToUnicode. Exercise the four Adobe collections and inverse Uni* maps.
+  for (const [encoding,code,text] of [
+    ["GBK-EUC-H","D6D0","中"],["ETen-B5-H","B0EA","國"],
+    ["90ms-RKSJ-H","82A0","あ"],["KSCms-UHC-H","C7D1","한"],
+    ["UniGB-UTF16-H","7532","甲"],["UniJIS-UTF16-V","65E5","日"],
+  ]) {
+    const bytes=singlePage(`/Resources << /Font << /F << /Type /Font /Subtype /Type0 /Encoding /${encoding} `+
+      "/DescendantFonts [<< /Subtype /CIDFontType2 >>] >> >> >>",`BT /F 12 Tf 10 30 Td <${code}> Tj ET`);
+    if (encoding==="GBK-EUC-H") {
+      await pdf.openUrl("https://example.invalid/cjk.pdf",{chunkSize:97,fetch:(_,init)=>{
+        const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(init.headers.Range);
+        const end=Math.min(+b,bytes.length-1);
+        return new Response(bytes.slice(+a,end+1),{status:206,
+          headers:{"Content-Range":`bytes ${a}-${end}/${bytes.length}`}});
+      }});
+      assert.ok(pdf.streamStats().chunksFetched>1);
+    } else await pdf.open(bytes);
+    assert.equal(await pdf.text(0),text,encoding);
+  }
 }
 async function snapshots(create) {
   const pdf=await create();
@@ -101,6 +161,9 @@ for (const create of [createPDFEngine,createPDFWorkerEngine]) {
     await assert.rejects(async()=>pdf.renderTile(0,{x:-1,y:0,w:1,h:1,scale:8}));
     await assert.rejects(async()=>pdf.open(data,{password:"x".repeat(1025)}));
     if (pdf.extended) {
+      await checkFallback(create,pdf);
+      await checkCMaps(pdf);
+      await pdf.open(data);
       console.log(create.name,"snapshots",await snapshots(create));
       const info=await pdf.pageInfo(0);
       assert.deepEqual([info.width,info.height],[160,100]);

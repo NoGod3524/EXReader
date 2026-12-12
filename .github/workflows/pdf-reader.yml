@@ -29,6 +29,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
+          node-version: 26
+      - name: Check the shipped module before replacing it
+        shell: bash
+        run: |
+          node tests/test_wasm_reader.mjs --require-extended --require-reader-pro
+          node tests/test_wasm_streaming.mjs
+      - uses: actions/setup-node@v4
+        with:
           node-version: 24
       - name: Rebuild both Emscripten artifacts together
         shell: bash
@@ -43,7 +51,7 @@ jobs:
       - run: node tests/test_wasm_reader.mjs --require-extended --require-reader-pro
       - run: node tests/test_wasm_streaming.mjs
       - run: npm install --prefix build --no-audit --no-fund typescript@5.9.3 playwright-core@1.65.2
-      - run: node build/node_modules/typescript/bin/tsc --noEmit --strict --module NodeNext --target ES2022 wasm/pdf.d.mts wasm/pdf.d.ts
+      - run: node build/node_modules/typescript/bin/tsc --noEmit --strict --target ES2022 --module NodeNext --moduleResolution NodeNext --lib ES2022,DOM wasm/pdf.d.mts wasm/pdf.d.ts
       - run: python3 tests/pdf_parity_corpus.py
       - run: CHROME="$(command -v google-chrome)" node tests/test_pdf_browser.mjs
       - uses: actions/upload-artifact@v4

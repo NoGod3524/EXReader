@@ -62,6 +62,39 @@ const fixture = (linearized,complex=false) => {
   return Buffer.from(pdf);
 };
 const ordinary=fixture(false), linear=fixture(true);
+// Put every resource in a separate chunk. Reads must resume through the
+// content visitor, a shading function, an image mask and a pattern cell.
+function resourceFixture() {
+  const stream=(dict,ops)=>`<< ${dict} /Length ${ops.length} >>\nstream\n${ops}\nendstream`;
+  const objects=[
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 80] /Contents 4 0 R "+
+      "/Resources << /XObject << /X 5 0 R >> >> /Annots [9 0 R] >>",
+    stream("","/X Do"),
+    stream("/Type /XObject /Subtype /Form /BBox [0 0 160 80] "+
+      "/Resources << /Shading << /S 6 0 R >> /Pattern << /T 12 0 R >> /Font << /F 8 0 R >> /XObject << /I 10 0 R >> >>",
+      "/S sh q 12 0 0 12 16 32 cm /I Do Q q /Pattern cs /T scn 0 0 48 12 re f Q BT /F 12 Tf 10 30 Td <D6D0> Tj ET"),
+    "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 160 0] /Function 7 0 R >>",
+    "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>",
+    "<< /Type /Font /Subtype /Type0 /Encoding /GBK-EUC-H /DescendantFonts [<< /Subtype /CIDFontType2 >>] >>",
+    "<< /Type /Annot /Subtype /FreeText /Rect [80 8 152 72] /DA (/Helv 18 Tf 0 g) /Contents (AVA) >>",
+    stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 11 0 R","RGB"),
+    stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8","x"),
+    stream("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] "+
+      "/XStep 8 /YStep 8 /Resources << /XObject << /Cell 13 0 R >> >>","/Cell Do"),
+    stream("/Type /XObject /Subtype /Form /BBox [0 0 8 8] /Resources << >>","0 1 0 rg 0 0 5 5 re f"),
+  ];
+  let pdf="%PDF-1.7\n",xref=`xref\n0 ${objects.length+1}\n0000000000 65535 f \n`;
+  for (const [i,object] of objects.entries()) {
+    pdf=pdf.padEnd((i+1)*chunkSize," ");
+    xref+=String(pdf.length).padStart(10,"0")+" 00000 n \n";
+    pdf+=`${i+1} 0 obj\n${object}\nendobj\n`;
+  }
+  pdf=pdf.padEnd((objects.length+1)*chunkSize," ");
+  return Buffer.from(pdf+xref+`trailer << /Root 1 0 R /Size ${objects.length+1} >>\nstartxref\n${pdf.length}\n%%EOF\n`);
+}
+const resources=resourceFixture();
 // A logical PDF larger than the entire WASM heap. Only two 64 KiB
 // edge regions are backed by memory. Any other read is a test failure.
 const sparseSize=0x7fffffff;
@@ -82,7 +115,8 @@ function sparsePart(start,end) {
 }
 let requests=[], stalled, concurrent=0, peak=0, waiting=[];
 const server=createServer((req,res)=>{
-  const data=req.url==="/ordinary" ? ordinary : req.url==="/encrypted" ? encrypted : req.url==="/links" ? links : linear;
+  const data=req.url==="/ordinary" ? ordinary : req.url==="/encrypted" ? encrypted :
+    req.url==="/links" ? links : req.url==="/resources" ? resources : linear;
   const range=/^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
   if (req.url==="/missing") { res.writeHead(404).end(); return; }
   if (!range || req.url==="/full" || (req.url==="/late-full" && +range[1]!==0)) {
@@ -123,6 +157,9 @@ await once(server,"listening");
 const base="http://127.0.0.1:"+server.address().port;
 const options={wasmBinary,fallback};
 const reference=await createPDFEngine(options);
+reference.open(resources);
+const nested=reference.render(0,160);
+assert.equal(reference.text(0),"中");
 reference.open(ordinary);
 
 async function checkEngine(create) {
@@ -232,6 +269,13 @@ async function checkEngine(create) {
     assert.equal(await pdf.text(0),"Secret text");
     await assert.rejects(pdf.text(1));
     assert.equal(await pdf.text(0),"Secret text");
+    assert.equal(await pdf.openUrl(base+"/resources",{chunkSize}),1);
+    requests=[];
+    assert.deepEqual(await pdf.render(0,160),nested);
+    assert.ok(requests.some(r=>r.start===7*chunkSize),"Function must load during painting");
+    assert.ok(requests.some(r=>r.start===11*chunkSize),"Image mask must load during painting");
+    assert.ok(requests.some(r=>r.start===13*chunkSize),"Pattern cell must load during painting");
+    assert.equal((await pdf.textLayer(0)).text,"中");
     requests=[];
     assert.equal(await pdf.openUrl(base+"/full"),3);
     assert.deepEqual(pdf.streamStats(),{linearized:true,contentLength:linear.length,rangeSupported:false,

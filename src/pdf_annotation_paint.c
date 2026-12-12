@@ -2,7 +2,9 @@
 #include "pdf_raster_internal.h"
 #include "canvas_internal.h"
 #include "icc_internal.h"
+#ifndef EXR_PDF_NO_EMBEDDED_ANNOTATION_FONT
 #include "pdf_annotation_font.h"
+#endif
 typedef struct { const exr_draw_sink_ex *target; size_t depth; unsigned text; } paint_scope;
 static exr_status scope_path(void *context,const exr_path_segment *path,size_t count,const double matrix[6],const exr_draw_style *style,exr_error *e) {
   paint_scope *s=context; return s->target->base.path(s->target->base.context,path,count,matrix,style,e);
@@ -643,10 +645,12 @@ static void ap_da(ap_text *t,uint32_t id) {
 }
 static exr_font *ap_font(ap_painter *p,const char *text) {
   ap_page *page=p->page;
-  if(!page->fallback) {
+  if(!page->fallback && !page->host) {
+#ifndef EXR_PDF_NO_EMBEDDED_ANNOTATION_FONT
     exr_font_input built_in={annotation_font,sizeof(annotation_font),0};
     p->status=exr_font_create(&built_in,1,&page->fallback,p->error);
     if(p->status!=EXR_OK) return NULL;
+#endif
     if(page->program) {
       exr_error probe={0};exr_pdf_font_info info={0};exr_font_input source={0};
       info.kind=EXR_PDF_TYPE1;info.base_name="Helvetica";
@@ -657,13 +661,12 @@ static exr_font *ap_font(ap_painter *p,const char *text) {
       }
     }
   }
-  if(page->host) {
+  if(page->host && page->fallback) {
     size_t at=0,n=strlen(text);uint32_t cp;
     while(at<n && exr_next(text,n,&at,&cp))
       if(cp>=32 && !exr_font_has_glyph(page->host,0,cp)) return page->fallback;
-    return page->host;
   }
-  return page->fallback;
+  return page->host ? page->host : page->fallback;
 }
 static void ap_text_line(ap_text *t,exr_font *font,const exr_shaped_glyph *glyphs,size_t n,
                          double size,double x,double y) {

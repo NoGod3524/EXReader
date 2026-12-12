@@ -1,7 +1,12 @@
 export type Bytes = Uint8Array | ArrayBuffer;
 export type Quad = [number, number, number, number, number, number, number, number];
 export type Rect = [number, number, number, number];
-export interface EngineOptions { fallback?: Bytes; wasmBinary?: Bytes }
+export interface EngineOptions {
+  /** Font for unembedded text and synthesized annotation labels. Without
+   * this font, annotations missing an appearance retain only their graphics. */
+  fallback?: Bytes;
+  wasmBinary?: Bytes;
+}
 export interface OpenOptions { password?: string | Bytes }
 export interface OpenUrlOptions extends OpenOptions {
   chunkSize?: number;
