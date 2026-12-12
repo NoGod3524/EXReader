@@ -152,6 +152,10 @@ EXR_API void exr_fixed_text_free(exr_fixed_text *text);
 EXR_API const char *exr_fixed_text_string(const exr_fixed_text *text,size_t *size);
 EXR_API const exr_text_region *exr_fixed_text_regions(const exr_fixed_text *text,size_t *count);
 EXR_API size_t exr_fixed_text_memory_size(const exr_fixed_text *text);
+/* Word snapshots preserve UTF-8 ranges and provider order. Adjacent glyphs
+   on a common affine baseline join unless separated by whitespace or a gap.
+   A single region (including a ligature) is indivisible. Free with exr_free. */
+EXR_API exr_status exr_fixed_text_words(const exr_fixed_text *text,exr_text_region **words,size_t *count,exr_error *error);
 /* Exact, case-sensitive UTF-8 byte search, including embedded NUL. A miss sets
    start/end to SIZE_MAX. Queries are limited to 1 MiB; from rounds forward to UTF-8. */
 EXR_API exr_status exr_fixed_text_find(const exr_fixed_text *text,const char *query,size_t query_size,size_t from,
@@ -280,6 +284,12 @@ EXR_API exr_status exr_fixed_render(exr_fixed_document *document,size_t page,dou
    native PDF soft masks. Pass a current exr_fixed_render_options or NULL. */
 EXR_API exr_status exr_fixed_render_ex(exr_fixed_document *document,size_t page,double scale,
   const exr_fixed_render_options *options,exr_bitmap *out,exr_error *error);
+/* Pixel rectangle in the rotated, cropped, scaled viewport, origin top left.
+   Must lie within the ceil-rounded page. Only the requested canvas is allocated.
+   Options follow render_ex. Free the bitmap with exr_bitmap_free. */
+EXR_API exr_status exr_fixed_render_tile(exr_fixed_document *document,size_t page,double scale,
+  uint32_t x,uint32_t y,uint32_t width,uint32_t height,const exr_fixed_render_options *options,
+  exr_bitmap *out,exr_error *error);
 /* Copies every input string/attribute/blob during this call. Failure leaves *out NULL. */
 EXR_API exr_status exr_document_create(const exr_document_input *input, exr_document **out,
                                        exr_error *error);

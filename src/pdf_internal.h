@@ -60,8 +60,6 @@ exr_status exr_pdf_metadata_string(exr_pdf_file *file,uint32_t id,char **out,exr
 /* Patch document-subject XMP without flattening unknown RDF structures. */
 exr_status exr_pdf_xmp_write(const void *data,size_t size,const exr_metadata_entry *changes,size_t count,
   const exr_control *control,exr_buffer *out,exr_error *error);
-exr_status exr_pdf_page_annotations(exr_pdf_file *file,uint32_t id,const exr_control *control,
-  exr_page_annotation **out,size_t *count,exr_error *error);
 uint32_t exr_pdf_info(const exr_pdf_file *file);
 uint32_t exr_pdf_root(const exr_pdf_file *file);
 /* Effective latest trailer values are borrowed and deliberately not resolved.
@@ -105,6 +103,10 @@ typedef struct {
   double media[4],crop[4],user_unit;
   unsigned rotation;
 } exr_pdf_page_info;
+exr_status exr_pdf_link_target(exr_pdf_file *file,uint32_t id,const exr_pdf_page_info *pages,size_t count,
+  size_t *steps,char **target,int *external,exr_error *error);
+exr_status exr_pdf_page_annotations(exr_pdf_file *file,uint32_t id,const exr_pdf_page_info *pages,size_t page_count,const exr_control *control,
+  exr_page_annotation **out,size_t *count,exr_error *error);
 /* A single stream borrows the file's bytes until operation_end or close.
    Multiple streams can split a token. Their contiguous copy belongs to the
    caller. Read exactly size bytes and free owned in both cases. */
