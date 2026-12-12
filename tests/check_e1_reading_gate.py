@@ -180,27 +180,53 @@ class ReadingGate(unittest.TestCase):
         self.assertEqual(result["open_ms"], 19)
         self.assertEqual(result["sequential_render_ms"], 3)
 
-    def test_strict_thresholds_and_human_review(self):
+    def compare_metric(self, field, baseline, observed):
         case = self.books[0]["id"]
-        for value, passed, review in ((10, True, False), (12.5, True, False), (12.51, False, False),
-                                      (15, False, False), (15.01, False, True)):
-            with self.subTest(value=value):
-                results = copy.deepcopy(self.summary["results"])
-                results["p95"][case]["open_ms"] = value
-                report = g.compare(self.env, results, self.budgets)
-                self.assertIs(report["accepted"], passed)
-                self.assertFalse(report["advisory"])
-                self.assertIs(report["human_review_required"], review)
-                if review:
-                    finding, = report["human_review"]
-                    self.assertEqual((finding["case"], finding["metric"], finding["ratio"]), (case, "open_ms", value / 10))
-        results["p95"][case]["peak_rss_bytes"] = self.budget["limits"][case]["peak_rss_bytes"] + 1
-        self.assertIn("peak_rss_bytes", [r["metric"] for r in g.compare(self.env, results, self.budgets)["breaches"]])
+        budget = copy.deepcopy(self.budget)
+        budget["baseline_p95"][case][field] = baseline
+        budget["limits"][case][field] = g.limit(field, baseline)
         results = copy.deepcopy(self.summary["results"])
-        results["p95"][case]["peak_rss_bytes"] *= 2
-        review_only = g.compare(self.env, results, self.budgets)
-        self.assertFalse(review_only["breaches"] or review_only["accepted"])
-        self.assertTrue(review_only["human_review_required"])
+        results["p95"][case][field] = observed
+        env_id = self.entry["id"]
+        report = g.compare(self.env, results, {env_id: budget})
+        row, = (r for r in report["comparisons"][env_id] if r["case"] == case and r["metric"] == field)
+        return report, row
+
+    def test_strict_thresholds_and_human_review(self):
+        for baseline, observed, hard_limit, outcome in (
+                (10, 10, 15, "pass"), (10, 12.5, 15, "pass"),
+                (10, 12.51, 15, "warn"), (10, 15, 15, "warn"), (10, 15.01, 15, "fail"),
+                (0.73, 1.07, 1.73, "warn"), (0.73, 1.73, 1.73, "warn"), (0.73, 1.74, 1.73, "fail"),
+                (0.0, 0.0, 1.0, "pass"), (0.0, 1.0, 1.0, "warn"), (0.0, 1.001, 1.0, "fail"),
+                (0.001, 1.001, 1.001, "warn"), (0.001, 1.002, 1.001, "fail")):
+            with self.subTest(baseline=baseline, observed=observed):
+                report, row = self.compare_metric("open_ms", baseline, observed)
+                self.assertEqual(row["limit"], hard_limit)
+                self.assertEqual(row["warning_limit"], baseline * 1.25)
+                self.assertEqual(row["ratio"], observed / baseline if baseline else ("infinity" if observed else None))
+                self.assertIs(report["passed"], outcome != "fail")
+                self.assertIs(report["accepted"], outcome != "fail")
+                self.assertFalse(report["advisory"])
+                self.assertIs(report["human_review_required"], outcome == "fail")
+                self.assertEqual(report["warnings"], [row] if outcome == "warn" else [])
+                self.assertEqual(report["breaches"], [row] if outcome == "fail" else [])
+                self.assertEqual(report["human_review"], [row] if outcome == "fail" else [])
+
+    def test_memory_bound_and_review_are_independent(self):
+        limit = 4_000_000 * 105 // 100 + 1048576
+        for baseline, observed, breach, review in (
+                (4_000_000, limit, False, False), (4_000_000, limit + 1, True, False),
+                (4_000_000, 6_000_000, True, False), (4_000_000, 6_000_001, True, True),
+                (100_000, 150_000, False, False), (100_000, 150_001, False, True)):
+            with self.subTest(baseline=baseline, observed=observed):
+                report, row = self.compare_metric("peak_rss_bytes", baseline, observed)
+                self.assertEqual(row["limit"], baseline * 105 // 100 + 1048576)
+                self.assertNotIn("warning_limit", row)
+                self.assertEqual(report["warnings"], [])
+                self.assertEqual(report["breaches"], [row] if breach else [])
+                self.assertEqual(report["human_review"], [row] if review else [])
+                self.assertIs(report["human_review_required"], review)
+                self.assertIs(report["accepted"], not (breach or review))
 
     def test_cross_environment_exact_identity_and_quality(self):
         baseline = self.summary["results"]
@@ -209,20 +235,31 @@ class ReadingGate(unittest.TestCase):
             env = dict(self.env, **{key: self.env[key] + "-different"})
             results = copy.deepcopy(baseline)
             results["p95"][case]["open_ms"] *= 1000
+            results["p95"][case]["sequential_total_ms"] *= 1.4
+            results["p95"][case]["peak_rss_bytes"] *= 1000
             report = g.compare(env, results, self.budgets)
             self.assertTrue(report["passed"] and report["advisory"] and report["cross_environment"])
             self.assertFalse(report["accepted"] or report["human_review_required"])
+            for findings in ("warnings", "breaches", "human_review"):
+                self.assertEqual(report[findings], [])
             self.assertEqual(len(report["comparisons"]), 1)
-        for field in ("pixel_hash", "text_hash", "position_hash"):
-            results = copy.deepcopy(baseline)
-            next(iter(results["canonical_signatures"][case].values()))[field] = "f" * 16
-            self.assertFalse(g.compare(env, results, self.budgets)["passed"])
-        results = copy.deepcopy(baseline)
-        results["p95"][case]["oversize_fallbacks"] += 1
-        self.assertFalse(g.compare(env, results, self.budgets)["passed"])
         empty = g.compare(self.env, baseline, {})
         self.assertTrue(empty["passed"] and empty["advisory"])
         self.assertFalse(empty["accepted"])
+
+    def test_deterministic_gates_on_every_environment(self):
+        case = next(book["id"] for book in self.books if book["format"] == "EPUB")
+        for env in (self.env, dict(self.env, cpu_model="different")):
+            for field in ("pixel_hash", "text_hash", "position_hash", "oversize_fallbacks", "explicit_snapshot_bytes"):
+                with self.subTest(cpu=env["cpu_model"], field=field):
+                    results = copy.deepcopy(self.summary["results"])
+                    if field.endswith("_hash"):
+                        next(iter(results["canonical_signatures"][case].values()))[field] = "f" * 16
+                    else:
+                        results["p95"][case][field] += 1
+                    report = g.compare(env, results, self.budgets)
+                    self.assertTrue(report["problems"])
+                    self.assertFalse(report["passed"] or report["accepted"])
 
     def test_rejects_damaged_native_records(self):
         for book in (self.books[0], self.books[-1]):
