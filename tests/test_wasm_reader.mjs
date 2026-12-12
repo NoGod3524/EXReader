@@ -59,7 +59,7 @@ async function snapshots(create) {
     assert.deepEqual(items[0].mcids,[{mcid:0,stream:0,page:0},{mcid:7,stream:0,page:0}]);
     assert.deepEqual(items[1].mcids,[{mcid:2,stream:0,page:0}]);
     assert.deepEqual(layer.mcids.map(r=>[r.mcid,r.stream,r.text,r.start,r.end]),
-      [[0,0,"R1",5,7],[2,0,"Lé",7,10],[7,0,"R2",10,12]]);
+      [[0,0,"R1",6,8],[2,0,"Lé",8,11],[7,0,"R2",12,14]]);
     assert.deepEqual(layer.words.map(w=>w.text),["Title","R1","Lé","R2","L2","1"]);
     const ordered=s=>s.readingOrder.map(i=>s.words[i.word].text);
     assert.deepEqual(ordered(layer),["Title","Lé","L2","R1","R2","1"]);

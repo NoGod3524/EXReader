@@ -34,7 +34,7 @@ static void reader_snapshots(void) {
     CHECK(contains_result("\"mcids\":[{\"mcid\":0,\"stream\":0,\"page\":0},{\"mcid\":7,\"stream\":0,\"page\":1},"
                           "{\"mcid\":0,\"stream\":11,\"page\":0},{\"mcid\":5,\"stream\":0,\"page\":0}]"));
     CHECK(contains_result("\"parent\":1,\"mcids\":[{\"mcid\":7,\"stream\":0,\"page\":0}]"));
-    CHECK(!web_inspect(1,0,NULL,0) && web_text_size()==11);
+    CHECK(!web_inspect(1,0,NULL,0) && web_text_size()==12);
     CHECK(contains_result("\"readingOrder\":[{\"word\":"));
     CHECK(contains_result("{\"mcid\":0,\"stream\":11,\"start\":7,\"end\":8}"));
     CHECK(!web_inspect(1,1,NULL,0) && web_text_size()==8);

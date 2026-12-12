@@ -259,7 +259,7 @@ exr_status exr_pdf_group_rgb(exr_pdf_file *file,uint32_t group,int page,int *pre
 exr_status exr_pdf_text_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
                             exr_pdf_text_fn glyph,void *context,const exr_control *control,exr_error *error);
 exr_status exr_pdf_marked_text_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
-  exr_pdf_text_fn glyph,void *context,exr_pdf_mcid_range **ranges,size_t *count,const exr_control *control,exr_error *error);
+  exr_pdf_text_fn glyph,void *context,const size_t *text_bytes,exr_pdf_mcid_range **ranges,size_t *count,const exr_control *control,exr_error *error);
 /* All event arrays/pointers are borrowed only during their callback. Path points
    already include construction-time CTMs; paint.matrix is the painting-time CTM. */
 exr_status exr_pdf_draw_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,

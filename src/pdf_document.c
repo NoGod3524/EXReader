@@ -169,7 +169,7 @@ static exr_status text(void *context,size_t page,const exr_control *control,exr_
   status=exr_control_cancel(control,e);
   if(status==EXR_OK) status=exr_pdf_content(d->file,d->pages[page].contents,&content,e);
   if(status==EXR_OK) status=exr_pdf_marked_text_ops(d->file,d->pages[page].resources,content.data,content.size,
-    collect_text,&b,&ranges,&count,control,e);
+    collect_text,&b,&b.bytes.size,&ranges,&count,control,e);
   if(status==EXR_OK) status=exr_fixed_text_create_extra(b.bytes.data,b.bytes.size,b.regions,b.count,
     ranges,count*sizeof(*ranges),control,out,e);
   free(ranges); free(content.owned); free(b.bytes.data); free(b.regions);

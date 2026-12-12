@@ -129,14 +129,14 @@ static void marks(void) {
   CHECK(!exr_fixed_load_text(doc,1,NULL,&second,&error));
   exr_fixed_free(doc);
   const char *s=exr_fixed_text_string(text,&n);
-  CHECK(n==11 && !strcmp(s,"X\xc3\xa9" "bccdzqrs"));
+  CHECK(n==12 && !strcmp(s,"X\xc3\xa9" "bccdz\nqrs"));
   const exr_pdf_mcid_range *r=exr_pdf_text_mcids(text,&count);
   CHECK(r && count==5 && r==exr_pdf_text_mcids(text,NULL));
   CHECK(r[0].start==1 && r[0].end==8 && r[0].mcid==0 && !r[0].stream);
   CHECK(r[1].start==4 && r[1].end==6 && r[1].mcid==7 && !r[1].stream);
   CHECK(r[2].start==7 && r[2].end==8 && r[2].mcid==0 && r[2].stream==11);
-  CHECK(r[3].start==9 && r[3].end==10 && r[3].mcid==5);
-  CHECK(r[4].start==10 && r[4].end==11 && r[4].mcid==5);
+  CHECK(r[3].start==10 && r[3].end==11 && r[3].mcid==5);
+  CHECK(r[4].start==11 && r[4].end==12 && r[4].mcid==5);
   const exr_text_region *glyphs=exr_fixed_text_regions(text,&count);
   exr_fixed_text *plain=NULL;
   CHECK(!exr_fixed_text_create(s,n,glyphs,count,NULL,&plain,&error));

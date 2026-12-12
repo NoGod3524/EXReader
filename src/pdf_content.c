@@ -20,6 +20,7 @@ typedef struct {
    cannot invalidate open scopes. A Form cannot close its caller's marks. */
 typedef struct {
   exr_pdf_mcid_range *ranges;
+  const size_t *text_bytes;
   size_t count,capacity,bytes,depth,floor,stack[64];
   uint32_t stream;
 } marked_content;
@@ -94,7 +95,7 @@ static exr_status begin_mark(content_reader *r,exr_pdf_file *arena,uint32_t prop
   if(!exr_grow((void **)&m->ranges,&m->capacity,m->count+1,sizeof(*m->ranges)))
     return exr_fail(error,EXR_MEMORY,"PDF page MCID allocation failed");
   m->stack[m->depth-1]=m->count;
-  m->ranges[m->count++]=(exr_pdf_mcid_range){m->bytes,m->bytes,(uint32_t)v->u.integer,m->stream};
+  m->ranges[m->count++]=(exr_pdf_mcid_range){SIZE_MAX,0,(uint32_t)v->u.integer,m->stream};
   return EXR_OK;
 }
 static exr_status select_font(content_reader *r,uint32_t id,double size,exr_error *error) {
@@ -168,7 +169,16 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,exr
     if(!r->graphics) glyph.separator=text_separator(r,&glyph,font,advance);
     r->positioned=0;
     { exr_status status=r->callbacks.glyph ? r->callbacks.glyph(r->context,&glyph,error) : EXR_OK; if(status!=EXR_OK) return status; if(error->code!=EXR_OK) return error->code; }
-    if(r->marks) r->marks->bytes+=glyph.character.text.size;
+    if(r->marks && glyph.character.text.size) {
+      marked_content *m=r->marks;
+      size_t end=m->text_bytes ? *m->text_bytes : m->bytes+glyph.character.text.size;
+      size_t start=end>=glyph.character.text.size ? end-glyph.character.text.size : 0;
+      m->bytes=end;
+      for(size_t k=0;k<m->depth;k++) {
+        size_t idx=m->stack[k];
+        if(idx!=SIZE_MAX && m->ranges[idx].start==SIZE_MAX) m->ranges[idx].start=start;
+      }
+    }
     if(r->graphics && font->kind==EXR_PDF_TYPE3 && r->state.mode!=3 && r->state.mode!=7) {
       exr_status status=type3(r,&glyph,error); if(status!=EXR_OK) return status;
     }
@@ -685,7 +695,10 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     if(!strcmp(name,"EMC")) {
       if(m->depth>m->floor) {
         size_t index=m->stack[--m->depth];
-        if(index!=SIZE_MAX) m->ranges[index].end=m->bytes;
+        if(index!=SIZE_MAX) {
+          if(m->ranges[index].start==SIZE_MAX) m->ranges[index].start=m->ranges[index].end=0;
+          else m->ranges[index].end=m->text_bytes ? *m->text_bytes : m->bytes;
+        }
       }
       return EXR_OK;
     }
@@ -861,8 +874,9 @@ exr_status exr_pdf_text_ops(exr_pdf_file *file,uint32_t resources,const void *da
   return walk_content(file,resources,data,size,NULL,&callbacks,0,context,NULL,control,error);
 }
 exr_status exr_pdf_marked_text_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
-  exr_pdf_text_fn glyph,void *context,exr_pdf_mcid_range **ranges,size_t *count,const exr_control *control,exr_error *error) {
+  exr_pdf_text_fn glyph,void *context,const size_t *text_bytes,exr_pdf_mcid_range **ranges,size_t *count,const exr_control *control,exr_error *error) {
   marked_content m={0};
+  m.text_bytes=text_bytes;
   exr_pdf_draw_callbacks callbacks={0}; callbacks.glyph=glyph;
   *ranges=NULL; *count=0;
   exr_status status=walk_content(file,resources,data,size,NULL,&callbacks,0,context,&m,control,error);

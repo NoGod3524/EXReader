@@ -131,15 +131,19 @@ async function checkLanding(page, base) {
   await page.selectOption("#dataset", "parity");
   const report = await readFile("PDFJS_PARITY_REPORT.md", "utf8");
   const data = JSON.parse(await page.textContent("#parity"));
+  const lines = report.split("\n");
   for (const key of ["atlas", "shs", "stream"]) {
-    const line = report.split("\n").find(line => line.startsWith("| `" + key + "` ("));
-    const columns = line.split("|").slice(2, 4).map(col => col.split("/").map(parseFloat));
-    assert.deepEqual([data[key].wasm, data[key].pdfjs], columns);
+    const parseRow = engine => {
+      const line = lines.find(l => l.startsWith(`| ${key} | ${engine} |`));
+      assert(line, `Missing parity row for ${key} (${engine})`);
+      return line.split("|").slice(3, 6).map(v => parseFloat(v.trim()));
+    };
+    assert.deepEqual([data[key].wasm, data[key].pdfjs], [parseRow("EXReader WASM"), parseRow("PDF.js")]);
   }
   assert.equal(await page.locator(".barrow").count(), 3);
-  assert.match(await page.innerText("#bars"), /44\.69 ms/);
+  assert.match(await page.innerText("#bars"), /31\.37 ms/);
   await page.selectOption("#metric", "peak_bytes");
-  assert.match(await page.innerText("#bars"), /66\.2 MiB/);
+  assert.match(await page.innerText("#bars"), /60\.5 MiB/);
   await page.selectOption("#dataset", "audit");
   assert.equal(await page.locator(".barrow").count(), 11);
   await page.selectOption("#dataset", "races");
