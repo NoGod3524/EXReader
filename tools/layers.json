@@ -246,6 +246,7 @@
     "src/pdf_raster_internal.h": "pdf",
     "src/pdf_saslprep_data.h": "pdf",
     "src/pdf_stream_internal.h": "pdf",
+    "src/pdf_symbol_glyphs.h": "pdf",
     "src/pixels_internal.h": "graphics",
     "src/ruby_internal.h": "layout",
     "src/shaping_data.h": "text",
