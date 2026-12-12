@@ -7,6 +7,17 @@ static unsigned drive_step_start;
 static char drive_action[64];
 static char drive_args[8][HOST_PATH];
 static int drive_argc;
+static int drive_window_dips;
+
+static void drive_resize_window(int width, int height) {
+#ifdef EXR_READER_WINDOWS_SHELL
+  if (drive_window_dips) {
+    width = shell_px(width, shell_dpi);
+    height = shell_px(height, shell_dpi);
+  }
+#endif
+  SetWindowPos(g.window, NULL, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
 
 static unsigned long long fnv1a(const void *data, size_t size) {
   const unsigned char *bytes = data;
@@ -602,8 +613,8 @@ static int drive_execute(void) {
     return 0;
   }
   if (!strcmp(action, "resize")) {
-    int width = atoi(drive_args[1]), height = atoi(drive_args[2]);
-    SetWindowPos(g.window, NULL, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    drive_resize_window(atoi(drive_args[1]), atoi(drive_args[2]));
+    if (drive_window_dips) { drive_expect_idle = 1; return 1; }
     drive_step_finish(1, "window resized");
     return 0;
   }
@@ -1241,6 +1252,9 @@ static void drive_tick(void) {
 static void drive_start(void) {
   wchar_t log_path[HOST_PATH];
   if (!g.script_path[0] || !g.evidence_dir[0]) return;
+  /* Only the fresh profile's default size is logical. Saved window sizes are pixels. */
+  if (drive_window_dips && !GetPrivateProfileIntW(L"Host", L"WindowWidth", 0, g.settings_path))
+    drive_resize_window(g.window_width, g.window_height);
   ensure_directory(g.evidence_dir);
   drive_file = _wfopen(g.script_path, L"rb");
   if (!drive_file) {

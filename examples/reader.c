@@ -2952,7 +2952,6 @@ static exr_status job_bounded_batch(host_job *job) {
   size_t count=0,page=g.frame.page,part=candidate.part;
   const exr_part *parts=exr_publication_parts(candidate.publication,&count);
   if(!parts || part>=count)return EXR_FORMAT;
-  candidate.hold_progress=0;
   size_t left=(size_t)(job->batch_delta<0?-(int64_t)job->batch_delta:job->batch_delta);
   while(left && status==EXR_OK) {
     if(job_cancel_check(job)) { status=EXR_CANCELLED;break; }
@@ -2996,7 +2995,6 @@ static exr_status job_bounded_go(host_job *job) {
   exr_control control = {job_cancel_check, NULL, job};
   const exr_part *parts; size_t count = 0, part = candidate.part, page = job->target_page;
   int switching = 0;
-  if (!job->use_offset && job->direction) candidate.hold_progress = 0;
   parts = exr_publication_parts(candidate.publication, &count);
   if (job->use_offset) {
     part = job->target_part;
@@ -5602,6 +5600,8 @@ static void handle_job_complete(host_job *job) {
 #ifdef EXR_READER_WINDOWS_SHELL
         sm_landed(job->kind==JOB_GO ? 0:-1);
 #endif
+        /* An accepted page turn or resolved jump establishes a new EPUB position. */
+        if (g.session.bounded && job->kind == JOB_GO) g.frame.hold_progress = 0;
         g.session.hold_progress = g.frame.hold_progress;
         memset(&g.selection, 0, sizeof(g.selection));
 #ifdef EXR_READER_WINDOWS_SHELL
@@ -5946,7 +5946,7 @@ static int selftest(wchar_t **argv, int argc) {
   unsigned checks = 0;
   int result = 1;
 #define CHECK(value) do { if(!(value)) goto done; checks++; } while(0)
-  if (argc != 7) return 2;
+  if (argc != 7 && !(argc == 8 && !wcscmp(argv[7], L"--offscreen"))) return 2;
   name = host_utf8(argv[2]);
   CHECK(name);
   CHECK(exr_font_open(name, &font, &error) == EXR_OK);
@@ -6577,6 +6577,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int sh
     if (!wcscmp(argv[i], L"--offscreen")) { host_offscreen = 1; }
 #ifdef EXR_READER_TEST_DRIVERS
     else if (!wcscmp(argv[i], L"--drive")) { copy_wstring(script, HOST_PATH, value); i++; }
+    else if (!wcscmp(argv[i], L"--drive-window-dips")) { drive_window_dips = 1; }
 #endif
     else if (!wcscmp(argv[i], L"--evidence")) { copy_wstring(evidence, HOST_PATH, value); i++; }
     else if (!wcscmp(argv[i], L"--data")) { copy_wstring(data_dir, HOST_PATH, value); i++; }

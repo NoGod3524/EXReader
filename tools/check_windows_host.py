@@ -239,7 +239,7 @@ def render_script(template, package, fixtures):
                     .replace('@@FIXTURES@@', str(fixtures)))
 
 
-def run_phase(exe, script, output, phase, data, package, timeout, offscreen=False, font=None):
+def run_phase(exe, script, output, phase, data, package, timeout, offscreen=False, font=None, window_dips=False):
     evidence = output / phase
     evidence.mkdir(parents=True, exist_ok=True)
     command = [str(exe), '--drive', str(script), '--evidence', str(evidence),
@@ -247,6 +247,8 @@ def run_phase(exe, script, output, phase, data, package, timeout, offscreen=Fals
                '--phase', str(PHASES.index(phase) + 1)]
     if offscreen:
         command.append('--offscreen')
+    if window_dips:
+        command.append('--drive-window-dips')
     if font:
         command.extend(['--font', str(font)])
     env = dict(os.environ)
@@ -414,13 +416,14 @@ def main():
     parser.add_argument('--static-link-map', type=Path, help='Explicit lightweight static SDK provider map; default shared runtime checks remain unchanged')
     parser.add_argument('--timeout', type=float, default=420)
     parser.add_argument('--offscreen', action='store_true', help='drive the host without foreground windows (local diagnosis only)')
-    parser.add_argument('--font', type=Path, default=None, help='explicit body font file for hosts without a discoverable default')
+    parser.add_argument('--font', type=Path, help='override the packaged Reader.otf body font')
     args = parser.parse_args()
     try:
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     except Exception:
         pass
     package = args.package.resolve()
+    font = args.font.resolve() if args.font else package / 'Reader.otf'
     output = args.output.resolve()
     sdk = args.sdk.resolve()
     if output.exists():
@@ -458,7 +461,8 @@ def main():
         except (OSError, ValueError) as error:
             errors.append(str(error))
             break
-        code, elapsed, pid = run_phase(exe, scripts[phase], output, phase, data, package, args.timeout, args.offscreen, args.font)
+        code, elapsed, pid = run_phase(exe, scripts[phase], output, phase, data, package, args.timeout,
+                                       args.offscreen, font, window_dips=True)
         runs[phase] = {'exit_code': code, 'elapsed_seconds': round(elapsed, 3), 'pid': pid}
         log_path = output / phase / 'drive.log'
         print('PHASE %s exit=%s elapsed=%.2fs log=%s' % (phase, code, elapsed, log_path.exists()),
