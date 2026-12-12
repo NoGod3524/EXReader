@@ -226,7 +226,7 @@ class ReadingGate(unittest.TestCase):
 
     def test_rejects_damaged_native_records(self):
         for book in (self.books[0], self.books[-1]):
-            for mutate in (lambda r: r.update(engine_version="3.40.0"), lambda r: r.update(engine_abi=True),
+            for mutate in (lambda r: r.update(engine_version="0.0.0"), lambda r: r.update(engine_abi=True),
                            lambda r: r.update(success=False), lambda r: r["samples"].pop(),
                            lambda r: r["samples"][1].update(explicit_snapshot_bytes=1),
                            lambda r: r["samples"][1].update(render_ms=float("nan")),

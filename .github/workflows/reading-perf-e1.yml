@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   measure:
@@ -31,6 +32,8 @@ jobs:
       - name: Test E1 capture, refusal and import
         run: python3 tests/check_e1_reading_gate.py
       - name: Collect eight verified originals and inspect their structure
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -38,7 +41,7 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y poppler-utils
           fi
-          python3 tools/reading_corpus/collect.py frozen tools/reading_corpus/real-v1.json build/reading-e1-inputs
+          python3 tools/reading_corpus/collect.py cached tools/reading_corpus/real-v1.json build/reading-e1-inputs
       - name: Fetch pinned Noto font
         run: python3 -c "import sys; sys.path.insert(0, 'tools'); from host_font import fetch; fetch('build/reading-e1-font')"
       - name: Build and install reading-core
