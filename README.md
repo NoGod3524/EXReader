@@ -1,19 +1,199 @@
 # EXReader
 
-An MIT-licensed C11 engine for PDF and EPUB with zero WebView dependencies. Render a PDF page to RGBA, extract its text, or paginate an EPUB inside your own native app.
+**EXReader is a cross-platform SDK with a pure C11 reading engine.** Render a PDF to RGBA, place selectable text over it, or paginate an EPUB at the size of your window. The native SDK runs without a WebView. The same PDF engine runs as WebAssembly in browsers and Node.
 
-**Try it locally.** On Windows x64, double-click [Start-Showcase.cmd](showcase/Start-Showcase.cmd) with Python 3.10+ and Chrome or Edge installed. Drop a PDF and race the native DLL or WebAssembly build against a real pdf.js browser worker.
+[Try the lab](#try-the-render-lab) · [Measurements](#measured-results) · [Quickstarts](#quickstarts) · [C API](docs/API.md) · [WebAssembly](wasm/README.md) · [中文技术参考](#native-sdk-reference) · [MIT](LICENSE)
 
-[English developer guide](docs/README_OSS_EN.md) · [中文接入指南](docs/README_OSS_ZH.md) · [Offline landing page](showcase/landing.html) · [Measured results](SHOWCASE_REPORT.md)
+## Try the render lab
 
-![EXReader and pdf.js rendering the same vector page in the local workbench](showcase/evidence/render-comparison.png)
+From the checkout, run the Python 3.10+ server and open the loopback URL it prints.
+
+```sh
+python showcase/server.py --port 0
+```
+
+The checkout includes both renderers, Workers, fonts and PDFs. No build, CDN or internet connection is needed. On Windows x64, [Start-Showcase.cmd](showcase/Start-Showcase.cmd) also opens a dedicated browser for process-tree memory sampling. The [overview](showcase/landing.html) opens directly from disk. The interactive reader uses HTTP for module Workers.
+
+![EXReader rendering the vector atlas in a WebAssembly Worker, with page geometry and extracted text available in the inspector](showcase/reader.png)
+
+- **Read** the vector atlas or drop your own PDF. Zoom with the toolbar or Ctrl/⌘ + wheel. Select text, jump to bookmarks and inspect page bounds, rotation, links and metadata.
+- **Try a form** opens [Field notes](showcase/samples/interactive/field-notes.pdf). Change the station, tide or checkbox, click **Apply**, then **Save copy**. The file keeps the original bytes and appends an incremental revision.
+- **Compare with PDF.js** runs both engines on the same bytes at 640 px, with synchronized previews, a pixel-difference overlay, timings and a downloadable JSON record. Browser memory counters are labeled by scope. Files you choose and edits stay in the tab. Only the three original bundled samples can use the optional loopback DLL, by sample name.
+
+To produce a self-contained static site, run `python showcase/build_pages.py` and serve `build/pages-showcase/` over localhost or HTTPS. No native library is required.
+
+## Measured results
+
+Across the three bundled PDFs, PDF.js 6.5.438 took **2.18×–7.13×** as long as EXReader WASM to open the file and render page one at 640 px. Totals and ratios use the sum of the open and first-render medians before rounding. The [30 raw measurements](showcase/evidence/web-bench.json) cover five interleaved pairs per sample, recorded on 2026-12-12 UTC.
+
+| Sample | EXReader WASM open + render | PDF.js 6.5.438 open + render | Time ratio | Peak RSS, EXReader / PDF.js |
+| --- | ---: | ---: | ---: | ---: |
+| [Vector atlas](showcase/samples/atlas.pdf) · 16 pages | 4.39 + 85.26 ms | 73.99 + 121.61 ms | 2.18× | 81.1 / 102.2 MiB |
+| [NIST standard](showcase/samples/shs.pdf) · 36 pages | 10.43 + 71.68 ms | 106.31 + 205.03 ms | 3.79× | 91.9 / 106.3 MiB |
+| [Interference field](showcase/samples/stream.pdf) · 1 page | 11.21 + 277.36 ms | 101.09 + 1956.25 ms | 7.13× | 87.3 / 297.6 MiB |
+
+Each measurement used a fresh Node 24.19.0 process on Windows 11 x64 with an Intel Core Ultra 7 256V. CPU utilization on this shared host averaged 99.9% in the five seconds before the run and 100% in the five seconds after it. The [December 11 parity study](PDFJS_PARITY_REPORT.md#web-delivery-and-performance) measured 2.30×–7.58× on the same inputs.
+
+Timing starts after imports and initialization. PDF.js includes page acquisition and `@napi-rs/canvas` 1.0.13 readback. Peak RSS includes Node and its libraries. The browser lab measures a fresh full-document run on your machine.
+
+[Reproduce the Node study](wasm/README.md#reproduce-the-node-benchmark) · [Benchmark source](tools/pdf_web_bench.mjs) · [Earlier browser study on a different build](SHOWCASE_REPORT.md)
+
+| Check | Verified scope |
+| --- | --- |
+| [Web delivery](PDFJS_PARITY_REPORT.md#web-delivery-and-performance) | **831,780 bytes Brotli** (831.78 kB), 2,234,743 raw WASM bytes. Includes mbedTLS PDF crypto, LittleCMS ICC, OpenJPEG JPX and AcroForm editing. JS and fonts are separate. |
+| [Visual and text comparison](PDFJS_PARITY_REPORT.md#measured-compatibility) | Native and WASM both rendered **40/40** first pages at 320 px. **38/40** normalized text matches, mean page SSIM **0.993323**, **482,510 / 2,779,840** unequal RGB pixels. The set includes 32 generated documents. |
+| [Native validation](PDFJS_PARITY_REPORT.md#build-and-robustness-evidence) | **601/601** Windows x64 Release CTests with fuzz targets enabled and AVIF off. **84/84** targeted MSVC AddressSanitizer tests passed. |
+| [SDK contract](PDFJS_PARITY_REPORT.md#build-and-robustness-evidence) | **502/502** public C APIs matched documentation, declarations and binary exports. **396/396** frozen ABI names passed the compatibility check. |
+
+### Environment-bound CI
+
+The [E1 reading gate](.github/workflows/reading-perf-e1.yml) measures the installed native SDK on eight verified documents in five fresh processes each. It checks page, text and position signatures and applies frozen latency and memory budgets on [registered runner environments](tests/reading_real_e1/environments.json). Unmatched environments are advisory. [Baseline run 48910474259](https://github.com/NoGod3524/EXReader/actions/runs/48910474259) · [Same-environment calibration run 48912147419](https://github.com/NoGod3524/EXReader/actions/runs/48912147419) · [Budget and review rules](docs/validation/PERF-BASELINE-POLICY.md#owner-decision-update-2026-12-11)
+
+## Architecture
+
+```mermaid
+flowchart LR
+    PDF[PDF bytes] --> Fixed["C11 fixed pages<br/>exr_pdf"]
+    PDF --> Edit["exr_pdf_edit<br/>Incremental revisions"]
+    Books["EPUB · HTML · TXT"] --> Reflow["C11 layout and pagination<br/>exr_core"]
+    Fixed --> API["Native C API"]
+    Edit --> API
+    Reflow --> API
+    API --> Hosts["C / C++ · Swift · JNI"]
+    Fixed --> Bridge["PDF WASM bridge"]
+    Edit --> Bridge
+    Bridge --> JS["ES module<br/>Direct or Worker"]
+    JS --> Web["Canvas · DOM layers · Node"]
+```
+
+The [native SDK](docs/ARCHITECTURE.md) can be linked as individual static components or a shared library. Windows, Linux and Apple desktop builds use the same public C interface. The [platform record](docs/READING-PLATFORMS.md) distinguishes installed SDK checks from host and device coverage.
+
+## EXReader and PDF.js
+
+| Capability | EXReader | PDF.js 6.5.438 |
+| --- | --- | --- |
+| Host | C11 SDK, Swift/JNI bridges, PDF WASM for browser or Node | JavaScript PDF library, browser Worker and canvas, Node with a canvas backend |
+| Rendering | RGBA pages or native viewport tiles. Host supplies fallback fonts. | Page viewport and canvas render tasks. The lab uses the packaged fonts and codecs. |
+| Text and navigation | UTF-8 ranges, glyph and word quads, safe links, outlines and partial tagged structure | Text content and DOM layers, annotations, outline and page-label APIs |
+| Forms | Incremental text, checkbox, radio and choice edits within the writer’s limits | Annotation storage, form widgets and `saveDocument()` |
+| Reflowable books | Native EPUB pagination and CSS subset. The web build exposes PDF. | PDF-focused |
+| Distribution | [MIT](LICENSE) project code with [dependency notices](THIRD_PARTY_NOTICES.md) | [Apache-2.0](https://github.com/mozilla/pdf.js/blob/master/LICENSE) with separate asset notices |
+
+**Current limits.** Strict parity still fails on text and pixels. Color conversion, fonts and blend modes can change output. JBIG2 supports a narrow full-page MMR subset. Text extraction follows provider order without general column or BiDi reconstruction. The writer preserves older revisions, so editing cannot redact data. Editing is limited to eligible unsigned, unencrypted PDFs. XFA, action execution and automatic line wrapping are unsupported. [Reader and forms evidence](PDFJS_PARITY_REPORT.md#reader-and-forms) · [Format matrix](docs/CAPABILITY-MATRIX.md)
+
+## Quickstarts
+
+### C11
+
+Use the [installed SDK consumer](showcase/quickstart/CMakeLists.txt) to link `EXReader::exr_pdf`. This is the core of [pages.c](showcase/quickstart/pages.c).
+
+```c
+#include <exr/pdf.h>
+#include <stdio.h>
+
+int main(void) {
+    exr_fixed_document *doc = NULL;
+    exr_error error = {0};
+    size_t count = 0;
+    if (exr_fixed_open("showcase/samples/shs.pdf", NULL, &doc, &error) != EXR_OK) {
+        fprintf(stderr, "%s\n", error.message);
+        return 1;
+    }
+    exr_fixed_pages(doc, &count);
+    printf("%zu pages\n", count);
+    exr_fixed_free(doc);
+    return 0;
+}
+```
+
+With CMake 3.24+, Ninja, a C11 toolchain and Perl for AVIF, build the [reading preset](#阅读-sdk-preset) and example from the repository root. First configuration downloads pinned dependencies.
+
+```sh
+cmake --preset reading-core
+cmake --build --preset reading-core
+cmake --install build/reading-core
+cmake -S showcase/quickstart -B build/pages -G Ninja -DCMAKE_PREFIX_PATH="$PWD/build/reading-core/stage"
+cmake --build build/pages
+./build/pages/pages showcase/samples/shs.pdf
+```
+
+### Node ESM
+
+Run `node showcase/quickstart/pages.mjs` or save this as an `.mjs` file at the repository root. The bundled WASM works without npm dependencies.
+
+```js
+import { readFile } from "node:fs/promises";
+import { createPDFEngine } from "./wasm/pdf.mjs";
+
+const pdf = await createPDFEngine();
+try {
+  pdf.open(await readFile("showcase/samples/shs.pdf"));
+  console.log(pdf.pageCount, pdf.text(0).slice(0, 160));
+} finally {
+  pdf.destroy();
+}
+```
+
+### Browser Worker
+
+Serve the [WASM module files](wasm/README.md#ship-the-module) together. Save this helper as `preview.mjs` next to the `wasm/` directory. It uses the lab’s local Liberation Sans fallback for PDFs with unembedded fonts. If you host it separately, provide the font at the same relative URL or adjust the path.
+
+```js
+import { createPDFWorkerEngine } from "./wasm/pdf.mjs";
+
+export async function firstPage(file) {
+  const font = await fetch("./pdfjs/standard_fonts/LiberationSans-Regular.ttf");
+  if (!font.ok) throw new Error("Missing fallback font");
+  const pdf = await createPDFWorkerEngine({ fallback: await font.arrayBuffer() });
+  try {
+    await pdf.open(await file.arrayBuffer());
+    const { width, height, rgba } = await pdf.render(0, 640);
+    return new ImageData(rgba, width, height);
+  } finally {
+    await pdf.destroy();
+  }
+}
+```
+
+### React
+
+Pass a browser `File` to this client component. For a bundler, leave the WASM module directory intact as described in the [web integration guide](wasm/README.md#react-and-bundlers). Each preview owns its Worker. A stale render cannot replace the next file.
+
+```jsx
+import { useEffect, useRef, useState } from "react";
+import { firstPage } from "./preview.mjs";
+
+export function Preview({ file }) {
+  const ref = useRef(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    const canvas = ref.current;
+    canvas.width = 0;
+    setError("");
+    if (!file) return;
+    firstPage(file).then(image => {
+      if (!active) return;
+      canvas.width = image.width;
+      canvas.height = image.height;
+      canvas.getContext("2d").putImageData(image, 0, 0);
+    }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [file]);
+  return <><canvas ref={ref} aria-label="First page" />{error && <p role="alert">{error}</p>}</>;
+}
+```
+
+[Worker deployment and API](wasm/README.md) · [Interactive viewer source](showcase/reader.mjs) · [SDK integration](docs/INTEGRATION.md) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md)
+
+<a id="native-sdk-reference"></a>
 
 <details>
 <summary>Native SDK reference · 原生 SDK 技术参考</summary>
 
 共享库发布包与三平台最小接入命令见 [SDK 快速开始](tools/release/README.md)。
 
-默认分支为 `main`；`codex/framework` 为 SDK 化之前的归档历史，不再接受新提交。台账与证据入口见 [docs/reader-total-progress/](docs/reader-total-progress/) 与 [evidence/INDEX.md](evidence/INDEX.md)。
+默认分支为 `main`；`codex/framework` 为 SDK 化之前的归档历史，不再接受新提交。台账与证据入口见 [docs/reader-total-progress/](docs/reader-total-progress/) 与 [PDF 对照报告](PDFJS_PARITY_REPORT.md)。
 
 EXReader 是面向桌面和移动阅读应用的 **C11 原生阅读引擎与可嵌入 SDK**，当前为 **3.42.0 开发版**，ABI epoch 1、书库 schema 7。核心自有代码使用 MIT 协议，可构建静态组件或 DLL / SO / dylib，以 C 接口供 C/C++、Swift 和 JNI 宿主调用。
 
@@ -166,7 +346,7 @@ PDF 已有固定页绘制、文字几何、搜索选择、标准密码认证、�
 | 已验证 | R2固定八份真实文档与JPX专项：源码`da1c183`、run [39899523839](https://github.com/NoGod3524/EXReader/actions/runs/39899523839)三作业成功，整本8/8、重开定位8/8、ON/ASan/OFF各24项通过。见[语料记录](docs/R2-REAL-CORPUS.md)及[R4修复](docs/R4-CORE-HOTSPOTS.md) |
 | 已验收 | H8–H11四宿主共同源码`5bc805a`：Windows、Linux、Apple、Android四组11作业与11份必需工件同源通过，见[共同验收记录](docs/R5-SDK-FREEZE.md)；旧失败保留 |
 | 已验收 | R3/R6 SDK候选：`fa54027`的run [39902467216](https://github.com/NoGod3524/EXReader/actions/runs/39902467216)17/17作业成功，严格accepted=true；三平台六包、八份语料、40进程与12参考页及冻结预算同次通过，见[R6记录](docs/R6-READING-RELEASE.md) |
-| 已启用 | PR #2已合入；当时默认分支强制reading-required且无绕过权限；2026-11-03起必需检查改为`reading-required-core`（protocol/native/profiles/platforms/corpus五组，发布者15368，strict，无bypass）；performance当前为advisory，不授予性能验收（E3，[issue #32](https://github.com/NoGod3524/EXReader/issues/32)，硬截止2026-12-15 America/New_York，见[E3性能政策](docs/validation/PERF-BASELINE-POLICY.md)）。发布准备已原样核验并导出六包，见[R6记录](docs/R6-READING-RELEASE.md)；尚未创建tag/Release |
+| 已启用 | PR #2已合入。2026-11-03起必需检查改为`reading-required-core`（protocol/native/profiles/platforms/corpus五组，发布者15368，strict，无bypass）。当时 E3 将性能检查列为 advisory。后续 [E1 工作流](.github/workflows/reading-perf-e1.yml) 对已登记环境执行冻结预算，跨环境仅提供参考。见[性能政策](docs/validation/PERF-BASELINE-POLICY.md)及 [issue #32](https://github.com/NoGod3524/EXReader/issues/32)。发布准备已原样核验并导出六包，见[R6记录](docs/R6-READING-RELEASE.md) |
 | 后续范围 | 历史1710份库存仍未恢复，本批八份独立计数；跨平台性能、真机与读屏仍待各自验收 |
 
 初始 TXT 与 PDF/CBZ 采样只针对极小合成工作负载，证明测量流程可运行，不是成熟性能基线，也不代表真实语料或任何性能预算已达标；RSS 增量为 0 只表示未超过进程先前高水位，不表示没有分配。新 profile 也不继承 S 的联合验收或旧源码长测。详见 [首轮启动记录](docs/READING-CORE-START.md) 与 [发布门槛映射](docs/READING-CORE-GATE.md)。所有构建、测试及证据汇总在 GitHub Actions 执行。

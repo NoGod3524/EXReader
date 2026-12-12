@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: MIT
+// Share one headless browser and loopback origin across the web checks.
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { extname, resolve } from "node:path";
+
+const { chromium } = createRequire(resolve("build/package.json"))("playwright-core");
+const types = {
+  ".css": "text/css", ".html": "text/html; charset=utf-8", ".js": "text/javascript",
+  ".json": "application/json", ".mjs": "text/javascript", ".pdf": "application/pdf",
+  ".png": "image/png", ".wasm": "application/wasm",
+};
+
+async function serve(req, res) {
+  try {
+    const path = new URL(req.url, "http://localhost").pathname;
+    if (path === "/") {
+      res.setHeader("Content-Type", "text/html");
+      res.end('<!doctype html><link rel="icon" href="data:,"><body></body>');
+      return;
+    }
+    if (!/^\/(wasm|showcase|build\/parity\/cases|build\/pages-showcase)\/[a-zA-Z0-9._/-]+$/.test(path) ||
+        path.includes("..")) throw new Error("Unknown path");
+    const data = await readFile(resolve("." + path));
+    res.setHeader("Content-Type", types[extname(path)] || "application/octet-stream");
+    res.end(data);
+  } catch {
+    res.writeHead(404);
+    res.end();
+  }
+}
+
+export function capturePageErrors(page) {
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+  page.on("response", r => { if (r.status() >= 400) errors.push(r.status() + " " + r.url()); });
+  return errors;
+}
+
+export async function runBrowserTests(...tests) {
+  const server = createServer(serve);
+  let browser;
+  try {
+    await new Promise((ok, fail) => server.once("error", fail).listen(0, "127.0.0.1", ok));
+    const origin = "http://127.0.0.1:" + server.address().port;
+    browser = await chromium.launch({
+      executablePath: process.env.CHROME || (process.platform === "win32"
+        ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome"),
+      headless: true, chromiumSandbox: true, timeout: 45000,
+      args: ["--disable-background-networking"],
+    });
+    for (const test of tests) await test(browser, origin);
+  } finally {
+    server.close();
+    await browser?.close();
+  }
+}

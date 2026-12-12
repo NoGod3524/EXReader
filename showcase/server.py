@@ -1,5 +1,6 @@
 """Serve the offline playground on loopback. Python 3.10+ standard library."""
 import argparse
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
@@ -15,21 +16,20 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 from zipfile import ZipFile
 
+from assets import BENCH, FORM, GUIDES, LAB, SAMPLES, WASM
 from memory import Peak
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 SCRATCH = ROOT / "build" / "showcase"
-MAX_BYTES = 128 * 1024 * 1024
-SAMPLES = {"atlas": "atlas.pdf", "book": "shs.pdf", "stream": "stream.pdf"}
-FILES = {"showcase/" + name for name in ("index.html", "landing.html", "lab.css", "lab.js", "wasm-worker.mjs",
+FILES = {"showcase/" + name for name in ("index.html", "landing.html", "reader.png", *LAB, FORM, BENCH,
          "evidence/head-to-head.json", "evidence/render-comparison.png", "evidence/charts.html",
          "samples/README.md", *("samples/" + f for f in SAMPLES.values()))}
-FILES.update("wasm/" + name for name in ("exreader.js", "exreader.wasm", "pdf.mjs", "README.md"))
+FILES.update("wasm/" + name for name in (*WASM, "README.md"))
 FILES.update("showcase/quickstart/" + name for name in ("pages.c", "pages.py", "pages.mjs", "CMakeLists.txt"))
-FILES.update(("SHOWCASE_REPORT.md", "SECURITY.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md",
+FILES.update((*GUIDES, "SECURITY.md",
               "docs/README_OSS_EN.md", "docs/README_OSS_ZH.md", "docs/SHOW_HN_LAUNCH.md",
-              "docs/CAPABILITY-MATRIX.md", "docs/validation/audit-perf-20261210.json"))
+              "docs/validation/audit-perf-20261210.json"))
 
 
 def browser_path():
@@ -55,7 +55,7 @@ class Workbench(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, port, library, landing=HERE / "landing.html"):
-        self.library = library.resolve()
+        self.library = library.resolve() if library else None
         self.landing = landing
         self.browser_pid = self.sampler = None
         self.token = secrets.token_urlsafe(20)
@@ -125,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if key == "showcase/api/status.json":
-            return self.obj({"native": True})
+            return self.obj({"native": self.server.library is not None, "rss": bool(self.server.browser_pid)})
         if key.startswith(("showcase/pdfjs/", "showcase/wasm/")):
             key = key.removeprefix("showcase/")
         try:
@@ -140,7 +140,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.obj({"error": "Unknown resource"}, 404)
         except (FileNotFoundError, KeyError):
             return self.obj({"error": "Resource missing"}, 404)
-        mime = {".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm",
+        mime = {".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm", ".css": "text/css",
                 ".md": "text/plain; charset=utf-8", ".html": "text/html; charset=utf-8"}.get(Path(key).suffix)
         self.reply(data, mime or mimetypes.guess_type(key)[0] or "application/octet-stream")
 
@@ -157,9 +157,11 @@ class Handler(BaseHTTPRequestHandler):
                                                    params.get("id", [None])[0]))
             if path not in ("/api/native/race", "/api/native/page"):
                 return self.obj({"error": "Unknown operation"}, 404)
-            length = int(self.headers.get("Content-Length", -1))
-            if not 0 < length <= MAX_BYTES:
-                return self.obj({"error": "The in-memory PDF limit is 128 MiB"}, 413)
+            # Browser-selected PDFs never enter the native subprocess. Read only
+            # the three named fixtures that are already in this checkout.
+            sample = SAMPLES.get(params.get("sample", [""])[0])
+            if not self.server.library or not sample or int(self.headers.get("Content-Length", 0)):
+                return self.obj({"error": "Native comparisons require a bundled sample name"}, 400)
             selected = []
             if path.endswith("/page"):
                 index = int(params.get("index", ["-1"])[0])
@@ -167,9 +169,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Invalid page index")
                 selected = [str(index)]
             with self.server.slots:
-                data = self.rfile.read(length)
-                if len(data) != length:
-                    raise ValueError("Incomplete upload")
+                data = (HERE / "samples" / sample).read_bytes()
                 result = subprocess.run([sys.executable, str(HERE / "native.py"), str(self.server.library), *selected],
                                         input=data, capture_output=True, timeout=120)
             if result.returncode:
@@ -184,15 +184,21 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", type=int, default=8765, help="use 0 for an available port")
     ap.add_argument("--library", type=Path, default=default_library())
+    ap.add_argument("--wasm-only", action="store_true", help="disable native sample comparisons")
     ap.add_argument("--open", action="store_true", help="open a dedicated browser with RSS measurement")
     args = ap.parse_args()
-    if not args.library or not args.library.is_file():
-        ap.error("Supply --library PATH to the Release EXReader shared library")
-    SCRATCH.mkdir(parents=True, exist_ok=True)
+    if args.wasm_only:
+        args.library = None
+    if args.library and not args.library.is_file():
+        ap.error("--library must point to an EXReader shared library")
     process = None
-    with Workbench(args.port, args.library) as server, tempfile.TemporaryDirectory(dir=SCRATCH, ignore_cleanup_errors=True) as profile:
+    profile_dir = nullcontext()
+    if args.open:
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        profile_dir = tempfile.TemporaryDirectory(dir=SCRATCH, ignore_cleanup_errors=True)
+    with Workbench(args.port, args.library) as server, profile_dir as profile:
         url = server.origin + "/showcase/index.html"
-        print(f"EXReader workbench  {url}\nNative library      {server.library}\nStop with Ctrl+C", flush=True)
+        print(f"EXReader workbench  {url}\nNative library      {server.library or 'off'}\nStop with Ctrl+C", flush=True)
         if args.open:
             exe = browser_path()
             if exe:

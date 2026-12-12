@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 from urllib.parse import quote
 
+from assets import BENCH
+
 HERE = Path(__file__).resolve().parent
 AUDIT = HERE.parent / "docs/validation/audit-perf-20261210.json"
 LABELS = {"ascii":"ASCII text boundaries", "mixed":"Mixed-script boundaries", "media":"EPUB chapter with 4,096 media entries",
@@ -33,12 +35,14 @@ def build(report, out, hero=None):
     chart = re.search(r'<!-- chart start -->(.*?)<!-- chart end -->', landing, re.S)[1]
     script = re.search(r'<script id="chart-code">.*?</script>', landing, re.S)[0]
     chart = chart.replace('href="evidence/head-to-head.json"', 'href="head-to-head.json"')
-    # Both datasets stay visible offline. Link the original audit in this checkout.
-    try:
-        audit_link = quote(Path(os.path.relpath(AUDIT, out)).as_posix())
-    except ValueError:  # A Windows export can live on another drive.
-        audit_link = AUDIT.as_uri()
-    chart = chart.replace('href="../docs/validation/audit-perf-20261210.json"', 'href="' + audit_link + '"')
+    # A standalone chart may live under build/ or on a different drive.
+    for href in (BENCH, "../PDFJS_PARITY_REPORT.md", "../docs/validation/" + AUDIT.name):
+        target = (HERE / href).resolve()
+        try:
+            link = quote(Path(os.path.relpath(target, out)).as_posix())
+        except ValueError:
+            link = target.as_uri()
+        chart = chart.replace(f'href="{href}"', f'href="{link}"')
     page = ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             '<meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>EXReader benchmark results</title>' +
             style + '<main>' + chart + '</main><script type="application/json" id="evidence">' + payload + '</script>' + script + '</html>')
