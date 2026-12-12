@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 import createEXReader from "./exreader.js";
+import { abortError, checkAbort, openHTTP } from "./range.mjs";
 export { renderTextLayer, renderAnnotationLayer } from "./layers.mjs";
 export { createPDFWorkerEngine } from "./worker-client.mjs";
+export { createPDFWorkerPool } from "./worker-pool.mjs";
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 const bytesOf = data => {
@@ -15,12 +17,30 @@ const cString = value => {
 };
 const safe = uri => typeof uri === "string" && /^(?:https?:\/\/|mailto:)[^\s\\]+$/i.test(uri);
 
+// Keep the original synchronous byte-backed API. A suspended range read
+// keeps all temporary pointers and snapshots alive until C returns.
+const map = (value, fn) => value instanceof Promise ? value.then(fn) : fn(value);
+function scoped(fn, release) {
+  let result;
+  try { result=fn(); }
+  finally { if (!(result instanceof Promise)) release(); }
+  return result instanceof Promise ? result.finally(release) : result;
+}
+function passwordBytes(password) {
+  const pass=typeof password==="string" ? encoder.encode(password) : bytesOf(password ?? new Uint8Array());
+  if (pass.length>1024) throw new RangeError("Password exceeds 1024 bytes");
+  return pass;
+}
+
 /** One owned document per engine. Page indexes are zero-based. */
 export async function createPDFEngine({ fallback, wasmBinary } = {}) {
   const m = await createEXReader(wasmBinary ? { wasmBinary: bytesOf(wasmBinary) } : {});
   const extended = typeof m._web_inspect === "function";
-  let source = null, destroyed = false;
+  let source=null, stream=null, destroyed=false, count=0;
+  let tail=Promise.resolve(), queued=0, epoch=0, active=null;
   function check(status) {
+    if (active?.error) throw active.error;
+    if (status===9) throw abortError(); // EXR_CANCELLED
     if (status) throw new Error(m.UTF8ToString(m._web_error()) || "EXReader status " + status);
   }
   function alive() {
@@ -32,7 +52,72 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
   }
   function page(i) {
     alive();
-    if (!Number.isInteger(i) || i < 0 || i >= m._web_pages()) throw new RangeError("Invalid page index");
+    if (!Number.isInteger(i) || i < 0 || i >= count) throw new RangeError("Invalid page index");
+  }
+  const invoke = (name,...args) => active && m._web_set_control
+    ? m.ccall(name,"number",[],args,{async:true}) : m["_"+name](...args);
+  // Asyncify allows one suspended stack per module. Queue the entire
+  // operation (including decode and cleanup), not just the native call.
+  function enqueue(fn,signal) {
+    if (signal?.aborted) return Promise.reject(abortError());
+    const ticket=epoch;
+    let stopWaiting;
+    queued++;
+    const result=tail.then(async()=>{
+      stopWaiting?.();
+      if (ticket!==epoch) throw abortError();
+      alive(); checkAbort(signal);
+      const controller=new AbortController();
+      const abort=()=>controller.abort();
+      signal?.addEventListener("abort",abort,{once:true});
+      active={controller,reader:stream};
+      let deadline=performance.now()+8;
+      m.exrPoll=()=>{
+        if (controller.signal.aborted) return 1;
+        const now=performance.now();
+        if (now<deadline) return 0;
+        deadline=now+8;
+        return 2;
+      };
+      m.exrRead=async(offset,ptr,n)=>{
+        try {
+          const bytes=await active.reader.read(offset,n,controller.signal);
+          checkAbort(controller.signal);
+          if (bytes.length!==n) throw new Error("Incomplete PDF chunk");
+          m.HEAPU8.set(bytes,ptr);
+          return 0;
+        } catch (error) {
+          // Never throw through a suspended C stack. Let the SDK unwind
+          // its resources first, then propagate the original network error.
+          active.error=controller.signal.aborted ? abortError() : error;
+          return active.error?.name==="AbortError" ? 1 : 2;
+        }
+      };
+      try {
+        m._web_set_control?.(1);
+        const value=await fn(controller.signal);
+        checkAbort(controller.signal);
+        return value;
+      } catch (error) {
+        if (controller.signal.aborted) throw abortError();
+        throw error;
+      } finally {
+        m._web_set_control?.(0);
+        m.exrRead=m.exrPoll=active=null;
+        signal?.removeEventListener("abort",abort);
+        if (ticket!==epoch) dispose();
+      }
+    }).finally(()=>{ queued--; });
+    tail=result.catch(()=>{});
+    if (!signal || queued===1) return result;
+    // A cancelled job must settle even if the current range is still in
+    // flight. The queue checks the signal before entering the WASM module.
+    return new Promise((resolve,reject)=>{
+      const cancel=()=>reject(abortError());
+      stopWaiting=()=>signal.removeEventListener("abort",cancel);
+      signal.addEventListener("abort",cancel,{once:true});
+      result.then(resolve,reject);
+    });
   }
   function input(data, fn, secret = false) {
     const bytes = bytesOf(data), n = bytes.byteLength;
@@ -40,13 +125,13 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     if (n > 256 * 1024 * 1024) throw new RangeError("Input exceeds 256 MiB");
     const ptr = m._malloc(n);
     if (!ptr) throw new Error("WASM allocation failed");
-    try {
+    return scoped(()=>{
       m.HEAPU8.set(bytes, ptr);
       return fn(ptr, n);
-    } finally {
+    },()=>{
       if (secret) m.HEAPU8.fill(0,ptr,ptr+n);
       m._free(ptr);
-    }
+    });
   }
   function copyBytes(ptr,n) {
     if ((!ptr && n) || n > m.HEAPU8.length - ptr) throw new Error("Invalid SDK byte range");
@@ -72,10 +157,9 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
   }
   function inspect(kind,i=0,flags=0) {
     requireReader(); page(i);
-    try {
-      if (kind>=4) input(source,(p,n)=>check(m._web_inspect(kind,i,p,n)));
-      else if (kind===1 && flags) input(Uint8Array.of(flags),(p,n)=>check(m._web_inspect(kind,i,p,n)));
-      else check(m._web_inspect(kind,i,0,0));
+    const bytes=kind>=4 ? source : kind===1 && flags ? Uint8Array.of(flags) : new Uint8Array();
+    return scoped(()=>map(input(bytes,(p,n)=>invoke("web_inspect",kind,i,p,n)),status=>{
+      check(status);
       const result=JSON.parse(decoder.decode(copyBytes(m._web_result(),m._web_result_size())));
       if (kind===1) {
         const bytes=textBytes();
@@ -87,47 +171,72 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
           for (const span of list) span.text=decoder.decode(bytes.subarray(span.start,span.end));
       }
       return result;
-    } finally {
+    }),()=>{
       if (kind===1) m._web_release_text();
       m._web_release_result();
-    }
+    });
   }
-  function open(bytes,{password}={}) {
+  function open(bytes,{password}={},owned=false) {
     alive();
-    const pass=typeof password==="string" ? encoder.encode(password) : bytesOf(password ?? new Uint8Array());
-    if (pass.length>1024) throw new RangeError("Password exceeds 1024 bytes");
+    const pass=passwordBytes(password);
     if (pass.length) requireReader();
     const data=bytesOf(bytes);
     if (!data.length || data.length>256*1024*1024) throw new RangeError("Invalid PDF length");
-    const next=extended ? new Uint8Array(data) : data;
-    input(next,(p,n)=> {
-      if (pass.length) input(pass,(q,l)=>check(m._web_open_password(p,n,q,l)),true);
-      else check(m._web_open(p,n));
+    const next=extended && !owned ? new Uint8Array(data) : data;
+    return map(input(next,(p,n)=>pass.length
+      ? input(pass,(q,l)=>invoke("web_open_password",p,n,q,l),true)
+      : invoke("web_open",p,n)),status=>{
+      check(status);
+      source=extended ? next : null;
+      stream=null;
+      return count=m._web_pages();
     });
-    source=extended ? next : null;
-    return m._web_pages();
+  }
+  function openUrl(url,options={}) {
+    return enqueue(async signal=>{
+      if (!m._web_open_source) throw new Error("Range loading requires rebuilding exreader.wasm and exreader.js");
+      const pass=passwordBytes(options.password);
+      const next=await openHTTP(url,options,signal);
+      checkAbort(signal);
+      const {contentLength,rangeSupported}=next.stats;
+      if (rangeSupported) {
+        active.reader=next;
+        check(await input(pass,(p,n)=>invoke("web_open_source",contentLength,next.chunkSize,p,n),true));
+        count=m._web_pages();
+        source=null;
+      } else await open(next.prefix,{password:pass},true);
+      next.stats.linearized=!!input(next.prefix.subarray(0,65536),(p,n)=>m._web_linearized(p,n,contentLength));
+      stream=rangeSupported ? next : {stats:next.stats};
+      return count;
+    },options.signal);
   }
   function annotations(i) {
-    return inspect(2,i).map(a=>{
+    return map(inspect(2,i),items=>items.map(a=>{
       const properties=Object.fromEntries(a.properties);
       const index=properties["exr:page"];
       return {...a,properties,
         author:properties["http://purl.org/dc/terms/creator"] ?? "",
         contents:properties["http://purl.org/dc/terms/description"] ?? "",
         uri:safe(properties["exr:uri"]) ? properties["exr:uri"] : null,
-        page:index!==undefined && /^\d+$/.test(index) && +index<m._web_pages() ? +index : null};
-    });
+        page:index!==undefined && /^\d+$/.test(index) && +index<count ? +index : null};
+    }));
   }
-  function close() { m._web_close(); source=null; }
+  function dispose() {
+    m._web_close(); source=stream=null; count=0;
+    if (destroyed) m._web_font(0,0);
+  }
+  function close() {
+    epoch++; count=0;
+    if (active) active.controller.abort();
+    else dispose();
+  }
   if (fallback) input(fallback,(p,n)=>check(m._web_font(p,n)));
-  return {
-    open,close,extended,
-    get pageCount() { return destroyed ? 0 : m._web_pages(); },
+  const methods={
     pageInfo: i=>inspect(0,i),
     render(i,width=640) {
       page(i);
       if (!Number.isInteger(width) || width<1 || width>4096) throw new RangeError("Invalid width");
-      return image(m._web_render(i,width));
+      return map(invoke("web_render",i,width),image);
     },
     renderTile(i,{x,y,w,h,scale}) {
       page(i);
@@ -135,27 +244,30 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
           !w || !h || w>4096 || h>4096 || !Number.isFinite(scale) || scale<=0)
         throw new RangeError("Invalid tile");
       requireReader();
-      return image(m._web_tile(i,scale,x,y,w,h));
+      return map(invoke("web_tile",i,scale,x,y,w,h),image);
     },
     text(i) {
       page(i);
-      try { check(m._web_text(i)); return decoder.decode(textBytes()); }
-      finally { m._web_release_text(); }
+      return scoped(()=>map(invoke("web_text",i),status=>{
+        check(status); return decoder.decode(textBytes());
+      }),()=>m._web_release_text());
     },
     textLayer(i,{rtl=false,vertical=false,yDown=false}={}) {
       return inspect(1,i,(rtl?1:0)|(vertical?2:0)|(yDown?4:0));
     },
     annotations,
-    links: i=>annotations(i).filter(a=>a.kind==="Link" && (a.uri || a.page!==null)),
-    metadata: ()=>Object.fromEntries(inspect(3)),
-    outline: ()=>inspect(5).filter(item=>!item.tagged),
+    links: i=>map(annotations(i),items=>items.filter(a=>a.kind==="Link" && (a.uri || a.page!==null))),
+    metadata: ()=>map(inspect(3),Object.fromEntries),
+    outline: ()=>map(inspect(5),items=>items.filter(item=>!item.tagged)),
     structure() {
-      const items=inspect(5), first=items.findIndex(item=>item.tagged);
-      if (first<0) return [];
-      return items.slice(first).map(item=>({...item,mcids:item.mcids??[],
-        parent:item.parent===null ? null : item.parent-first}));
+      return map(inspect(5),items=>{
+        const first=items.findIndex(item=>item.tagged);
+        if (first<0) return [];
+        return items.slice(first).map(item=>({...item,mcids:item.mcids??[],
+          parent:item.parent===null ? null : item.parent-first}));
+      });
     },
-    formFields: i=>inspect(4,i).map(f=>({...f,readOnly:!!(f.flags&1),required:!!(f.flags&2)})),
+    formFields: i=>map(inspect(4,i),fields=>fields.map(f=>({...f,readOnly:!!(f.flags&1),required:!!(f.flags&2)}))),
     setFormField(name,value) {
       requireReader(); page(0);
       const values=Array.isArray(value) ? value : [value];
@@ -167,12 +279,30 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
         input(source,(p,n)=>input(key,k=>input(list,(v,l)=>check(m._web_edit(p,n,k,v,l,values.length)))));
         bytes=copyBytes(m._web_result(),m._web_result_size());
       } finally { m._web_release_result(); }
-      open(bytes);
-      return bytes;
+      return map(open(bytes),()=>bytes);
     },
     save() { requireReader(); page(0); return source.slice(); },
+  };
+  const api={
+    open(bytes,options) {
+      if (queued) throw new Error("Await pending PDF operations before opening bytes");
+      return open(bytes,options);
+    },
+    openUrl,close,extended,
+    streamStats: ()=>count && stream ? {...stream.stats} : null,
+    get pageCount() { return count; },
     destroy() {
-      if (!destroyed) { close(); m._web_font(0,0); destroyed=true; }
+      if (!destroyed) { destroyed=true; close(); }
     },
   };
+  const complete=new Set(["save","setFormField","formFields","outline","structure"]);
+  for (const [name,fn] of Object.entries(methods)) api[name]=(...args)=>{
+    const signal=(name==="textLayer" ? args[1] : args[2])?.signal;
+    if (!queued && !stream?.stats.rangeSupported && !signal) return fn(...args);
+    return enqueue(async signal=>{
+      if (complete.has(name) && stream && !source) source=await stream.all(signal);
+      return fn(...args);
+    },signal);
+  };
+  return api;
 }
