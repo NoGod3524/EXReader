@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_raster_internal.h"
+#include "pdf_face_internal.h"
 #include <stdio.h>
 #ifdef EXR_ENABLE_DIAG_BENCH
 extern _Thread_local double diag_source_ms,diag_mask_ms,diag_image_ms;
@@ -82,7 +83,10 @@ static int fallback_family(const char *name,const char *family) {
 }
 static exr_status program(void *context,const exr_pdf_font_info *info,exr_font_input *out,exr_error *e) {
   pdf_document *d=context; const char *name=info->base_name ? info->base_name : ""; size_t i,selected=SIZE_MAX; unsigned flags=exr_pdf_font_style(info),best=8;
-  if(!d->font) return exr_fail(e,EXR_FORMAT,"PDF font is not embedded; supply fallback_font");
+  if(!d->font) {
+    if(exr_pdf_symbol_font(info)) return EXR_OK;
+    return exr_fail(e,EXR_FORMAT,"PDF font is not embedded; supply fallback_font");
+  }
   if(strlen(name)>7 && name[6]=='+') name+=7;
   for(i=0;i<d->font->base_count;i++) {
     unsigned score=((flags^d->font->faces[i].style_flags)&3)+(fallback_family(name,d->font->faces[i].family) ? 0 : 4);
