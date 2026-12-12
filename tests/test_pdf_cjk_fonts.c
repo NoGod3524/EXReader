@@ -1,0 +1,573 @@
+/* SPDX-License-Identifier: MIT */
+#include "exreader.h"
+#include "../src/pdf_face_internal.h"
+
+static unsigned checks;
+static exr_error error;
+#define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"line %d: %s (%d: %s)\n",__LINE__,#x,error.code,error.message); exit(1); } } while(0)
+#define OK(x) CHECK((x)==EXR_OK)
+#define COUNT(a) (sizeof(a)/sizeof(*(a)))
+#define NEAR(a,b) CHECK(fabs((a)-(b))<1e-7)
+
+typedef struct {
+  unsigned char *data;
+  size_t size;
+  exr_pdf_file *file;
+  exr_pdf_font *font;
+} document;
+
+/* One real page, with optional binary font, ToUnicode and CIDToGID streams.
+   Both the internal decoder and public renderer read exactly these bytes. */
+static document page(const char *dict,const char *content,const void *program,size_t length,
+                     const char *unicode,const unsigned char *gids,size_t gid_size) {
+  document d={0};
+  const void *streams[]={content,program,unicode,gids};
+  size_t sizes[]={strlen(content),length,unicode ? strlen(unicode) : 0,gid_size};
+  size_t capacity=8192+strlen(dict)+sizes[0]+length+sizes[2]+gid_size,offset[9],xref;
+  d.data=malloc(capacity); CHECK(d.data);
+#define PRINT(...) do { int n_=snprintf((char *)d.data+d.size,capacity-d.size,__VA_ARGS__); CHECK(n_>0 && (size_t)n_<capacity-d.size); d.size+=(size_t)n_; } while(0)
+  PRINT("%%PDF-1.7\n");
+  offset[1]=d.size; PRINT("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /F 4 0 R >>\nendobj\n");
+  offset[2]=d.size; PRINT("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+  offset[3]=d.size; PRINT("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] "
+    "/Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>\nendobj\n");
+  offset[4]=d.size; PRINT("4 0 obj\n<< /Type /Font %s >>\nendobj\n",dict);
+  for(unsigned i=0;i<4;i++) {
+    offset[i+5]=d.size; PRINT("%u 0 obj\n<< /Length %zu >>\nstream\n",i+5,sizes[i]);
+    if(sizes[i]) { CHECK(sizes[i]<capacity-d.size); memcpy(d.data+d.size,streams[i],sizes[i]); d.size+=sizes[i]; }
+    PRINT("\nendstream\nendobj\n");
+  }
+  xref=d.size; PRINT("xref\n0 9\n0000000000 65535 f \n");
+  for(unsigned i=1;i<=8;i++) PRINT("%010zu 00000 n \n",offset[i]);
+  PRINT("trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n",xref);
+#undef PRINT
+  OK(exr_pdf_open(d.data,d.size,&d.file,&error));
+  return d;
+}
+static exr_status open_font(document *d) {
+  return exr_pdf_font_open(d->file,exr_pdf_get(d->file,exr_pdf_root(d->file),"F"),NULL,&d->font,&error);
+}
+static void release(document *d) {
+  exr_pdf_font_close(d->font); exr_pdf_close(d->file); free(d->data);
+}
+static document composite(const char *encoding,const char *metrics) {
+  char dict[1024];
+  snprintf(dict,sizeof(dict),"/Subtype /Type0 /Encoding /%s /DescendantFonts [<< /Subtype /CIDFontType2 %s >>]",encoding,metrics);
+  return page(dict,"",NULL,0,NULL,NULL,0);
+}
+static exr_pdf_character one(const document *d,const void *data,size_t n) {
+  exr_pdf_character ch;
+  size_t at=0;
+  OK(exr_pdf_font_next(d->font,data,n,&at,&ch,&error));
+  CHECK(at==n && ch.text.code_bytes==n && !ch.text.utf8[ch.text.size]);
+  return ch;
+}
+static void invalid(const document *d,const void *data,size_t n) {
+  size_t at=1;
+  unsigned char buf[8]={0};
+  exr_pdf_character ch;
+  CHECK(n<sizeof(buf)); memcpy(buf+1,data,n);
+  CHECK(exr_pdf_font_next(d->font,buf,n+1,&at,&ch,&error)==EXR_FORMAT);
+  CHECK(at==1 && !ch.text.size && !ch.text.code_bytes && !ch.cid && !ch.glyph_known);
+}
+static unsigned encode(unsigned char data[4],uint32_t code,int unicode) {
+  if(!unicode && code<256) { data[0]=(unsigned char)code; return 1; }
+  if(code<65536) {
+    data[0]=(unsigned char)(code>>8); data[1]=(unsigned char)code; return 2;
+  }
+  code-=0x10000;
+  data[0]=(unsigned char)(0xd8+(code>>18)); data[1]=(unsigned char)(code>>10);
+  data[2]=(unsigned char)(0xdc+((code>>8)&3)); data[3]=(unsigned char)code; return 4;
+}
+static uint32_t mix(uint32_t h,uint32_t v) { return (h^v)*16777619u; }
+
+/* Independently computed from Adobe cidchar/cidrange records after
+   usecmap expansion. Hash sorted (scalar or legacy code, CID) pairs.
+   The UCS2 extension accepts the corresponding UTF16 supplementary set. */
+static uint32_t mapping_hash(const document *d,int unicode) {
+  uint32_t h=2166136261u;
+  for(uint32_t code=0;code<(unicode ? 0x40000u : 0x10000u);code++) {
+    unsigned char raw[4];
+    unsigned n=encode(raw,code,unicode);
+    size_t at=0;
+    exr_pdf_character ch;
+    if(exr_pdf_font_next(d->font,raw,n,&at,&ch,NULL)==EXR_OK && at==n && ch.cid) {
+      h=mix(mix(h,code),ch.cid);
+    }
+  }
+  return h;
+}
+static void predefined(void) {
+  static const struct {
+    const char *name;
+    unsigned ascii,code,cid,bracket,horizontal,vertical;
+    const char *text;
+    uint32_t hash[2];
+  } cases[]={
+    {"UniGB-UTF16",34,0x4e2d,4559,0xff08,269,580,"中",{0x5f234546u,0x43a3c774u}},
+    {"UniGB-UCS2",34,0x4e2d,4559,0xff08,269,580,"中",{0xd2a569dbu,0x99d2040au}},
+    {"UniCNS-UTF16",34,0x570b,2615,0xff08,128,130,"國",{0xd2004d4bu,0xba20f324u}},
+    {"UniCNS-UCS2",34,0x570b,2615,0xff08,128,130,"國",{0x4d02efe4u,0x0c36e4dfu}},
+    {"UniJIS-UTF16",34,0x65e5,3284,0xff08,674,7899,"日",{0xd654df36u,0x9e1b2a04u}},
+    {"UniJIS-UCS2",34,0x65e5,3284,0xff08,674,7899,"日",{0x9d2d683du,0xfe14ed5au}},
+    {"UniJIS-UCS2-HW",264,0x65e5,3284,0xff08,674,7899,"日",{0xfb1bd305u,0x8e977bd2u}},
+    {"UniKS-UTF16",34,0xd55c,3296,0xff08,271,8077,"한",{0xb3f86928u,0x641c9437u}},
+    {"UniKS-UCS2",34,0xd55c,3296,0xff08,271,8077,"한",{0x70bf608fu,0xc3c1e304u}},
+    {"GBK-EUC",846,0xd6d0,4559,0xa3a8,269,580,"中",{0xe6f00b4cu,0xaef3d1f4u}},
+    {"GB-EUC",846,0xb9fa,1875,0xa3a8,269,580,"国",{0x69c268e8u,0xf5fd9804u}},
+    {"B5pc",34,0xa4a4,661,0xa15d,128,130,"中",{0x748e502fu,0xc2032a5au}},
+    {"ETen-B5",13681,0xb0ea,2615,0xa15d,128,130,"國",{0x779acc11u,0x2864ee56u}},
+    {"90ms-RKSJ",264,0x82a0,843,0x8169,674,7899,"あ",{0x1b0b6d77u,0x50a4951du}},
+    {"83pv-RKSJ",34,0x8341,926,0x8169,674,0,"ア",{0xd2c445aau,0}},
+    {"KSCms-UHC",34,0xc7d1,3296,0xa3a8,271,8077,"한",{0xf4395abau,0x91a2e1e3u}}
+  };
+  for(size_t i=0;i<COUNT(cases);i++) for(unsigned v=0;v<2;v++) {
+    char name[64],metrics[200];
+    int uni=!strncmp(cases[i].name,"Uni",3);
+    unsigned char data[16];
+    size_t at=0,n=0;
+    exr_pdf_character ch;
+    unsigned bracket=v ? cases[i].vertical : cases[i].horizontal;
+    snprintf(name,sizeof(name),"%s-%c",cases[i].name,v ? 'V' : 'H');
+    snprintf(metrics,sizeof(metrics),"/DW 980 /W [%u [615]] /W2 [%u [-970 290 850]]",bracket,bracket);
+    document d=composite(name,metrics);
+    if(!bracket) { CHECK(open_font(&d)==EXR_FORMAT && !d.font); release(&d); continue; }
+    OK(open_font(&d));
+    const exr_pdf_font_info *info=exr_pdf_font_description(d.font);
+    CHECK(info->composite && info->vertical==v && !strcmp(info->encoding_name,name));
+    n+=encode(data+n,65,uni);
+    n+=encode(data+n,cases[i].code,uni);
+    n+=encode(data+n,cases[i].bracket,uni);
+    if(uni) n+=encode(data+n,0x1f600,1);
+    OK(exr_pdf_font_next(d.font,data,n,&at,&ch,&error));
+    CHECK(ch.cid==cases[i].ascii && ch.text.code==65 && !strcmp(ch.text.utf8,"A") && at==(uni ? 2u : 1u));
+    OK(exr_pdf_font_next(d.font,data,n,&at,&ch,&error));
+    CHECK(ch.text.code==cases[i].code && ch.cid==cases[i].cid && ch.glyph==ch.cid && ch.width==980);
+    CHECK(!strcmp(ch.text.utf8,cases[i].text));
+    OK(exr_pdf_font_next(d.font,data,n,&at,&ch,&error));
+    CHECK(ch.text.code==cases[i].bracket && ch.cid==bracket && !strcmp(ch.text.utf8,"（"));
+    CHECK(ch.width==615 && ch.vertical_advance==-970 && ch.vertical_x==290 && ch.vertical_y==850);
+    if(uni) {
+      OK(exr_pdf_font_next(d.font,data,n,&at,&ch,&error));
+      CHECK(ch.text.code==0xd83dde00 && ch.text.code_bytes==4 && ch.text.size==4 && !strcmp(ch.text.utf8,"😀"));
+      invalid(&d,"\x00",1); invalid(&d,"\xd8\x00",2); invalid(&d,"\xdb\xff\xdc",3);
+      invalid(&d,"\xd8\x00\x00\x41",4); invalid(&d,"\xdc\x00",2);
+      ch=one(&d,"\xdb\xff\xdf\xff",4); CHECK(!strcmp(ch.text.utf8,"\xf4\x8f\xbf\xbf") && !ch.cid);
+      if(!strcmp(cases[i].name,"UniJIS-UTF16")) {
+        ch=one(&d,"\xd8\x2c\xdd\x32",4); CHECK(ch.cid==(v ? 12270u : 12269u));
+      }
+    } else {
+      unsigned char bad[2]={(unsigned char)(cases[i].code>>8),0x7f};
+      invalid(&d,bad,1); invalid(&d,bad,2); bad[1]=0; invalid(&d,bad,2);
+      if(strstr(name,"RKSJ")) { ch=one(&d,"\xb1",1); CHECK(!strcmp(ch.text.utf8,"ｱ") && ch.cid==343); }
+      if(strstr(name,"GBK")) { ch=one(&d,"\x81\x40",2); CHECK(!strcmp(ch.text.utf8,"丂") && ch.cid==10072); }
+      if(strstr(name,"UHC")) { ch=one(&d,"\x81\x41",2); CHECK(!strcmp(ch.text.utf8,"갂") && ch.cid==9333); }
+    }
+    CHECK(at==n);
+    uint32_t hash=mapping_hash(&d,uni);
+    if(hash!=cases[i].hash[v]) fprintf(stderr,"%s mapped codes checksum %08x\n",name,hash);
+    CHECK(hash==cases[i].hash[v]);
+    release(&d);
+  }
+}
+static void collections(void) {
+  static const struct { const char *ordering; unsigned cid; const char *expected; uint32_t hash; } rows[]={
+    {"GB1",4559,"中",0x6522a68fu},{"CNS1",2615,"國",0xf9858dfau},
+    {"Japan1",3284,"日",0x70b3a4b0u},{"Korea1",3296,"한",0x05e085d0u}
+  };
+  for(size_t i=0;i<COUNT(rows);i++) for(unsigned v=0;v<2;v++) {
+    char metrics[200]; unsigned char buf[4];
+    snprintf(metrics,sizeof(metrics),"/CIDSystemInfo << /Registry (Adobe) /Ordering (%s) /Supplement 0 >>",rows[i].ordering);
+    document d=composite(v ? "Identity-V" : "Identity-H",metrics);
+    OK(open_font(&d)); CHECK(exr_pdf_font_description(d.font)->vertical==v);
+    encode(buf,rows[i].cid,1);
+    exr_pdf_character ch=one(&d,buf,2);
+    CHECK(ch.cid==rows[i].cid && !strcmp(ch.text.utf8,rows[i].expected));
+    if(!v) {
+      /* bfchar/bfrange targets, including sequences, holes and the final CID. */
+      uint32_t h=2166136261u;
+      for(unsigned cid=0;cid<=65535;cid++) {
+        encode(buf,cid,1); ch=one(&d,buf,2); h=mix(h,cid);
+        for(size_t j=0;j<ch.text.size;j++) h=mix(h,(unsigned char)ch.text.utf8[j]);
+      }
+      CHECK(h==rows[i].hash);
+    }
+    release(&d);
+  }
+  document d=composite("Identity-H","/CIDSystemInfo << /Registry (Other) /Ordering (GB1) >>");
+  OK(open_font(&d)); CHECK(!strcmp(one(&d,"\0\x22",2).text.utf8,"\xef\xbf\xbd")); release(&d);
+  d=composite("UniJIS-UTF16-H-extra",""); CHECK(open_font(&d)==EXR_FORMAT && !d.font); release(&d);
+}
+static void overrides(void) {
+  static const char unicode[]="begincmap /CMapType 2 def "
+    "3 begincodespacerange <0000> <d7ff> <e000> <ffff> <d800dc00> <dbffdfff> endcodespacerange "
+    "5 beginbfchar <0041> <00660069> <7532> <4e59> <d842dfb7> <0042> <0042> <> <0043> <fffd> endbfchar endcmap";
+  unsigned char gids[70]={0};
+  gids[69]=3;
+  document d=page("/Subtype /Type0 /Encoding /UniJIS-UTF16-H /ToUnicode 7 0 R "
+                  "/DescendantFonts [<< /Subtype /CIDFontType2 /CIDToGIDMap 8 0 R /DW 900 /W [34 [510] 13706 [770]] >>]",
+                  "",NULL,0,unicode,gids,sizeof(gids));
+  OK(open_font(&d));
+  exr_pdf_character ch=one(&d,"\0A",2);
+  CHECK(ch.text.code==65 && ch.cid==34 && ch.glyph==3 && ch.width==510 && !strcmp(ch.text.utf8,"fi"));
+  /* A hole preserves the predefined mapping. An explicit empty target
+     or U+FFFD must still win, including for a known character. */
+  CHECK(!strcmp(one(&d,"\x4e\x2d",2).text.utf8,"中"));
+  CHECK(one(&d,"\0B",2).text.size==0);
+  CHECK(!strcmp(one(&d,"\0C",2).text.utf8,"\xef\xbf\xbd"));
+  ch=one(&d,"\x75\x32",2); CHECK(ch.cid==2005 && ch.glyph==0 && ch.width==900 && !strcmp(ch.text.utf8,"乙"));
+  ch=one(&d,"\xd8\x42\xdf\xb7",4);
+  CHECK(ch.cid==13706 && ch.width==770 && ch.text.code==0xd842dfb7 && !strcmp(ch.text.utf8,"B"));
+  release(&d);
+  d=page("/Subtype /Type0 /Encoding /GBK-EUC-V /ToUnicode 7 0 R "
+         "/DescendantFonts [<< /Subtype /CIDFontType0 /W [580 [550]] >>]","",NULL,0,
+         "begincmap /CMapType 2 def 2 begincodespacerange <00> <80> <8140> <fefe> endcodespacerange "
+         "2 beginbfchar <41> <0058> <a3a8> <0059> endbfchar endcmap",NULL,0);
+  OK(open_font(&d)); ch=one(&d,"A",1); CHECK(ch.cid==846 && !strcmp(ch.text.utf8,"X"));
+  CHECK(!strcmp(one(&d,"\xd6\xd0",2).text.utf8,"中"));
+  ch=one(&d,"\xa3\xa8",2); CHECK(ch.cid==580 && ch.width==550 && !strcmp(ch.text.utf8,"Y")); release(&d);
+  d=page("/Subtype /Type0 /Encoding /UniGB-UTF16-H /ToUnicode 7 0 R /DescendantFonts [<< /Subtype /CIDFontType2 >>]",
+         "",NULL,0,"begincmap /CMapType 2 def 1 begincodespacerange <00> <ff> endcodespacerange endcmap",NULL,0);
+  OK(open_font(&d)); invalid(&d,"\0A",2); release(&d);
+}
+static unsigned char *fixture(const char *dir,const char *name,size_t *size) {
+  char path[4096]; FILE *file; long n; unsigned char *data;
+  snprintf(path,sizeof(path),"%s/fonts/%s",dir,name); file=fopen(path,"rb");
+  CHECK(file && !fseek(file,0,SEEK_END)); n=ftell(file); CHECK(n>0); rewind(file);
+  *size=(size_t)n; data=malloc(*size);
+  CHECK(data && fread(data,1,*size,file)==*size); fclose(file);
+  return data;
+}
+static uint32_t glyph(exr_pdf_face *face,const exr_pdf_character *ch) {
+  uint32_t gid;
+  OK(exr_pdf_face_glyph(face,ch,&gid,&error)); return gid;
+}
+static double outline_width(exr_pdf_face *face,const exr_pdf_character *ch) {
+  exr_vector_segment *s=NULL;
+  exr_raster_work work={0};
+  size_t count;
+  double left=1e7,right=-1e7;
+  OK(exr_pdf_face_outline(face,ch,&s,&count,&work,NULL,&error)); CHECK(count>2);
+  for(size_t i=0;i<count;i++) if(s[i].verb!=EXR_VECTOR_CLOSE) {
+    if(s[i].points[0].x<left) left=s[i].points[0].x;
+    if(s[i].points[0].x>right) right=s[i].points[0].x;
+  }
+  free(s); return right-left;
+}
+static void mask_width(exr_pdf_face *face,const exr_pdf_character *ch,double ink) {
+  exr_raster_work work={0}; exr_bitmap mask;
+  int x,y;
+  const double matrix[]={.05,0,0,-.05,0,50};
+  OK(exr_pdf_face_mask(face,ch,matrix,&mask,&x,&y,&work,NULL,&error));
+  CHECK(mask.channels==1 && fabs(mask.width-ink*.05)<=1);
+}
+static exr_fixed_document *public_pdf(const document *d,const exr_font_input *source) {
+  exr_font *font=NULL;
+  exr_fixed_open_options options={0};
+  exr_fixed_document *pdf=NULL;
+  OK(exr_font_create_glyphs(source,1,&font,&error));
+  options.struct_size=sizeof(options); options.fallback_font=font;
+  OK(exr_fixed_open_memory(EXR_PDF,d->data,d->size,&options,&pdf,&error));
+  exr_font_free(font); return pdf;
+}
+static void rendered(exr_fixed_document *pdf) {
+  exr_bitmap bitmap={0};
+  unsigned ink=0;
+  OK(exr_fixed_render(pdf,0,1,NULL,&bitmap,&error));
+  CHECK(bitmap.width==120 && bitmap.height==120 && bitmap.channels==4);
+  for(unsigned y=0;y<bitmap.height;y++) for(unsigned x=0;x<bitmap.width;x++)
+    ink+=bitmap.pixels[y*bitmap.stride+4*x]<160;
+  CHECK(ink>10);
+  exr_bitmap_free(&bitmap);
+}
+static void public_cjk(FT_Library library,const char *dir) {
+  size_t size,n;
+  unsigned char *data=fixture(dir,"fallback.ttf",&size);
+  exr_font_input source={data,size,0};
+  document d=page("/Subtype /Type0 /Encoding /UniGB-UTF16-V /DescendantFonts [<< /Subtype /CIDFontType0 "
+                  "/DW 950 /W [2122 [630]] /W2 [2122 [-920 270 840]] >>]",
+                  "BT /F 20 Tf 60 90 Td <75327532> Tj ET",NULL,0,NULL,NULL,0);
+  OK(open_font(&d));
+  exr_pdf_character ch=one(&d,"\x75\x32",2);
+  exr_pdf_face *face=NULL;
+  CHECK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error)==EXR_FORMAT && !face);
+  OK(exr_pdf_face_open(library,d.font,&source,&face,NULL,&error));
+  CHECK(glyph(face,&ch)==3); NEAR(outline_width(face,&ch),560);
+  exr_fixed_document *pdf=public_pdf(&d,&source);
+  exr_fixed_text *text=NULL;
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  CHECK(!strcmp(exr_fixed_text_string(text,&n),"甲甲") && n==6);
+  const exr_text_region *r=exr_fixed_text_regions(text,&n);
+  CHECK(n==2 && (r[0].flags&EXR_REGION_VERTICAL) && r[1].start==3);
+  NEAR(r[0].quad[0],53.7); NEAR(r[0].quad[1],90); NEAR(r[0].quad[3],71.6);
+  NEAR(r[0].quad[4],66.3); NEAR(r[1].quad[1],71.6);
+  rendered(pdf); exr_fixed_text_free(text); exr_fixed_free(pdf);
+  document second=page("/Subtype /Type0 /Encoding /GBK-EUC-H /DescendantFonts [<< /Subtype /CIDFontType2 "
+                       "/W [2122 [450]] >>]","BT /F 20 Tf 20 60 Td <bcd7bcd7> Tj ET",NULL,0,NULL,NULL,0);
+  OK(open_font(&second)); ch=one(&second,"\xbc\xd7",2);
+  CHECK(ch.glyph==2122 && exr_pdf_face_matches(face,second.font,&source));
+  exr_pdf_face *shared=NULL;
+  OK(exr_pdf_face_open_shared(library,second.font,&source,face,&shared,NULL,&error)); exr_pdf_face_close(face);
+  CHECK(glyph(shared,&ch)==3); NEAR(outline_width(shared,&ch),400); exr_pdf_face_close(shared);
+  pdf=public_pdf(&second,&source);
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  r=exr_fixed_text_regions(text,&n); CHECK(n==2 && !r[1].flags);
+  NEAR(r[0].quad[2],29); NEAR(r[1].quad[0],29); NEAR(r[1].quad[2],38);
+  rendered(pdf); exr_fixed_text_free(text); exr_fixed_free(pdf);
+  release(&second); release(&d); free(data);
+}
+static void substitute_cids(FT_Library library,const char *dir) {
+  /* Also accept a collection declared on the parent. The substitute
+     contains a non-default variation for U+7532 but has no U+65E5. */
+  size_t size;
+  unsigned char *data=fixture(dir,"uvs.ttf",&size);
+  exr_font_input source={data,size,0};
+  document d=page("/Subtype /Type0 /Encoding /Identity-H /ToUnicode 7 0 R "
+                  "/CIDSystemInfo << /Registry /Adobe /Ordering /Japan1 >> "
+                  "/DescendantFonts [<< /Subtype /CIDFontType2 >>]","",NULL,0,
+                  "begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange "
+                  "3 beginbfchar <07d5> <7532db40dd00> <0cd4> <0041> <0022> <0056> endbfchar endcmap",NULL,0);
+  exr_pdf_face *face=NULL;
+  OK(open_font(&d)); OK(exr_pdf_face_open(library,d.font,&source,&face,NULL,&error));
+  exr_pdf_character ch=one(&d,"\x07\xd5",2);
+  CHECK(ch.cid==2005 && !strcmp(ch.text.utf8,"甲\xf3\xa0\x84\x80") && glyph(face,&ch)==6);
+  ch=one(&d,"\x0c\xd4",2); CHECK(ch.cid==3284 && !strcmp(ch.text.utf8,"A") && glyph(face,&ch)==2);
+  ch=one(&d,"\x00\x22",2); CHECK(ch.cid==34 && !strcmp(ch.text.utf8,"V") && glyph(face,&ch)==2);
+  ch=one(&d,"\x04\xb0",2); CHECK(ch.cid==1200 && !strcmp(ch.text.utf8,"一"));
+  exr_pdf_face_close(face); release(&d); free(data);
+}
+static unsigned be16(const unsigned char *p) { return (unsigned)p[0]<<8|p[1]; }
+static unsigned be32(const unsigned char *p) { return be16(p)<<16|be16(p+2); }
+static void put16(unsigned char *p,unsigned n) { p[0]=(unsigned char)(n>>8); p[1]=(unsigned char)n; }
+static unsigned char *table_record(unsigned char *data,size_t size,const char *name,size_t minimum) {
+  CHECK(size>=12 && be16(data+4)<=(size-12)/16);
+  for(unsigned i=0;i<be16(data+4);i++) {
+    unsigned char *entry=data+12+i*16;
+    if(!memcmp(entry,name,4)) {
+      unsigned at=be32(entry+8),n=be32(entry+12);
+      CHECK(at<=size && n<=size-at && n>=minimum); return entry;
+    }
+  }
+  CHECK(0); return NULL;
+}
+static unsigned char *table(unsigned char *data,size_t size,const char *name,size_t minimum) {
+  return data+be32(table_record(data,size,name,minimum)+8);
+}
+/* Replace the test face's cmap in memory with a single format-4 mapping
+   to GID 1. No fixture files or host-installed fonts are required. */
+static void single_cmap(unsigned char *data,size_t size,unsigned platform,unsigned encoding,unsigned code) {
+  unsigned char *p=table(data,size,"cmap",44);
+  memset(p,0,44); put16(p+2,1); put16(p+4,platform); put16(p+6,encoding); put16(p+10,12);
+  p+=12; put16(p,4); put16(p+2,32); put16(p+6,4); put16(p+8,4); put16(p+10,1);
+  put16(p+14,code); put16(p+16,0xffff); put16(p+20,code); put16(p+22,0xffff);
+  put16(p+24,1-code); put16(p+26,1);
+}
+static void punctuation(FT_Library library,const char *dir) {
+  size_t size;
+  unsigned char *data=fixture(dir,"pdf-unicode.ttf",&size);
+  exr_font_input source={data,size,0};
+  document v=composite("UniCNS-UTF16-V",""),h=composite("UniCNS-UTF16-H","");
+  OK(open_font(&v)); OK(open_font(&h));
+  exr_pdf_character ch=one(&v,"\xff\x08",2);
+  CHECK(ch.cid==130 && !strcmp(ch.text.utf8,"（"));
+  for(unsigned alt=0;alt<=1;alt++) {
+    exr_pdf_face *vf=NULL,*hf=NULL;
+    single_cmap(data,size,3,1,alt ? 0xfe35 : 0xff08);
+    OK(exr_pdf_face_open(library,v.font,&source,&vf,NULL,&error));
+    OK(exr_pdf_face_open_shared(library,h.font,&source,vf,&hf,NULL,&error));
+    CHECK(glyph(vf,&ch)==1);
+    exr_pdf_character horizontal=one(&h,"\xff\x08",2);
+    CHECK(horizontal.cid==128 && glyph(hf,&horizontal)==1-alt);
+    exr_pdf_face_close(hf); exr_pdf_face_close(vf);
+  }
+  release(&h); release(&v); free(data);
+}
+static void embedded(FT_Library library,const char *dir) {
+  size_t size;
+  unsigned char *data=fixture(dir,"glyph-only.ttf",&size);
+  document d=page("/Subtype /TrueType /BaseFont /ABCDEF+Subset /FirstChar 2 /LastChar 2 /Widths [300] "
+                  "/Encoding << /Differences [2 /A] >> /FontDescriptor << /Flags 32 /FontFile2 6 0 R >>",
+                  "BT /F 20 Tf 10 50 Td <02> Tj ET",data,size,NULL,NULL,0);
+  OK(open_font(&d));
+  exr_pdf_character ch=one(&d,"\2",1); CHECK(!strcmp(ch.text.utf8,"A"));
+  exr_pdf_face *face=NULL;
+  OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
+  CHECK(glyph(face,&ch)==2); NEAR(outline_width(face,&ch),240);
+  exr_pdf_face_close(face); release(&d);
+
+  d=page("/Subtype /TrueType /FirstChar 65 /LastChar 70 /Widths [400 410 420 430 440 450] "
+         "/FontDescriptor << /FontFile2 6 0 R >>","",data,size,NULL,NULL,0);
+  OK(open_font(&d)); OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
+  ch=one(&d,"B",1); CHECK(glyph(face,&ch)==2);
+  ch=one(&d,"F",1); CHECK(glyph(face,&ch)==6);
+  ch=one(&d,"G",1); CHECK(glyph(face,&ch)==0);
+  exr_pdf_face_close(face); release(&d);
+
+  d=page("/Subtype /TrueType /FirstChar 65 /LastChar 66 /Widths [350 500] "
+         "/Encoding << /Differences [65 /gid2 /gid99999999999999999] >> /ToUnicode 7 0 R "
+         "/FontDescriptor << /Flags 4 /FontFile2 6 0 R >>","",data,size,
+         "begincmap /CMapType 2 def 1 begincodespacerange <00> <ff> endcodespacerange "
+         "1 beginbfchar <41> <0041> endbfchar endcmap",NULL,0);
+  free(data); OK(open_font(&d));
+  OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
+  ch=one(&d,"A",1); CHECK(glyph(face,&ch)==2 && !strcmp(ch.text.utf8,"A"));
+  ch=one(&d,"B",1); CHECK(glyph(face,&ch)==0);
+  exr_pdf_face_close(face); release(&d);
+
+  data=fixture(dir,"pdf-symbol.ttf",&size);
+  d=page("/Subtype /TrueType /FirstChar 65 /LastChar 65 /Widths [750] /Encoding /WinAnsiEncoding "
+         "/FontDescriptor << /Flags 32 /FontFile2 6 0 R >>","",data,size,NULL,NULL,0);
+  free(data); OK(open_font(&d));
+  OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
+  ch=one(&d,"A",1); CHECK(glyph(face,&ch)==2); NEAR(outline_width(face,&ch),600);
+  exr_pdf_face_close(face); release(&d);
+
+  data=fixture(dir,"pdf-unicode.ttf",&size);
+  single_cmap(data,size,1,0,65);
+  d=page("/Subtype /TrueType /FirstChar 66 /LastChar 66 /Widths [625] "
+         "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [66 /A] >> "
+         "/FontDescriptor << /Flags 32 /FontFile2 6 0 R >>","",data,size,NULL,NULL,0);
+  OK(open_font(&d)); OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
+  ch=one(&d,"B",1); CHECK(glyph(face,&ch)==1 && !strcmp(ch.text.utf8,"A"));
+  NEAR(outline_width(face,&ch),500);
+  exr_pdf_face_close(face); release(&d);
+
+  single_cmap(data,size,1,0,128);
+  d=page("/Subtype /TrueType /FirstChar 128 /LastChar 128 /Widths [500] "
+         "/FontDescriptor << /FontFile2 6 0 R >>","",data,size,NULL,NULL,0);
+  OK(open_font(&d)); OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
+  ch=one(&d,"\x80",1); CHECK(glyph(face,&ch)==1 && !strcmp(ch.text.utf8,"Ä"));
+  exr_pdf_face_close(face); release(&d);
+
+  /* A zero hmtx advance is recoverable from the ink box and PDF width. */
+  unsigned char *hmtx=table(data,size,"hmtx",4);
+  put16(hmtx,0);
+  d=page("/Subtype /Type0 /Encoding /UniGB-UCS2-H /DescendantFonts [<< /Subtype /CIDFontType2 "
+         "/W [34 [325]] /CIDToGIDMap 8 0 R /FontDescriptor << /FontFile2 6 0 R >> >>]",
+         "",data,size,NULL,(const unsigned char [70]){[69]=1},70);
+  free(data); OK(open_font(&d));
+  OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
+  ch=one(&d,"\0A",2); CHECK(ch.cid==34 && glyph(face,&ch)==1);
+  NEAR(outline_width(face,&ch),325);
+  exr_pdf_face_close(face); release(&d);
+}
+static void recovery(FT_Library library,const char *dir) {
+  size_t size,n;
+  unsigned char *data=fixture(dir,"primary.ttf",&size);
+  exr_font_input source={data,size,0};
+  const char corrupt[]="\0\1\0\0\0\x10truncated";
+  document d=page("/Subtype /TrueType /BaseFont /ABCDEF+Broken /FirstChar 65 /LastChar 66 /Widths [300 750] "
+                  "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [66 /A] >> "
+                  "/FontDescriptor << /Flags 32 /FontFile2 6 0 R >>",
+                  "BT /F 20 Tf 10 60 Td (AB) Tj ET",corrupt,sizeof(corrupt)-1,NULL,NULL,0);
+  OK(open_font(&d));
+  CHECK(!exr_pdf_font_description(d.font)->program && exr_pdf_font_description(d.font)->rejected_program);
+  exr_pdf_face *face=NULL;
+  CHECK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error)==EXR_FORMAT && !face);
+  OK(exr_pdf_face_open(library,d.font,&source,&face,NULL,&error));
+  exr_pdf_character a=one(&d,"A",1),b=one(&d,"B",1);
+  CHECK(glyph(face,&a)==2 && glyph(face,&b)==2);
+  NEAR(outline_width(face,&a),240); NEAR(outline_width(face,&b),600);
+  mask_width(face,&a,240); mask_width(face,&b,600);
+  /* A failed rescale must never hand the caller a partial path. */
+  exr_raster_work work={0};
+  exr_vector_segment *path=NULL;
+  size_t count;
+  OK(exr_pdf_face_outline(face,&a,&path,&count,&work,NULL,&error));
+  CHECK(path && count>1 && work.used>count); free(path);
+  work.limit=work.used-1; work.used=0;
+  CHECK(exr_pdf_face_outline(face,&a,&path,&count,&work,NULL,&error)==EXR_LIMIT && !path && !count);
+  exr_pdf_face_close(face);
+  exr_fixed_document *pdf=public_pdf(&d,&source);
+  exr_fixed_text *text=NULL;
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  CHECK(!strcmp(exr_fixed_text_string(text,&n),"AA") && n==2);
+  const exr_text_region *r=exr_fixed_text_regions(text,&n);
+  CHECK(n==2); NEAR(r[0].quad[2],16); NEAR(r[1].quad[0],16); NEAR(r[1].quad[2],31);
+  exr_fixed_text_free(text);
+  rendered(pdf); exr_fixed_free(pdf); release(&d);
+  d=page("/Subtype /TrueType /BaseFont /Empty /FirstChar 65 /LastChar 65 /Widths [375] "
+         "/FontDescriptor << /FontFile2 6 0 R >>","BT /F 20 Tf 10 30 Td (A) Tj ET",NULL,0,NULL,NULL,0);
+  OK(open_font(&d)); CHECK(exr_pdf_font_description(d.font)->rejected_program);
+  pdf=public_pdf(&d,&source); rendered(pdf); exr_fixed_free(pdf); release(&d);
+  /* A missing hmtx table makes this otherwise complete SFNT unusable. */
+  unsigned char *damaged=fixture(dir,"pdf-unicode.ttf",&n);
+  memcpy(table_record(damaged,n,"hmtx",4),"xxxx",4);
+  d=page("/Subtype /TrueType /FirstChar 65 /LastChar 65 /Widths [450] /FontDescriptor << /FontFile2 6 0 R >>",
+         "BT /F 20 Tf 10 30 Td (A) Tj ET",damaged,n,NULL,NULL,0);
+  free(damaged); OK(open_font(&d)); CHECK(exr_pdf_font_description(d.font)->rejected_program);
+  OK(exr_pdf_face_open(library,d.font,&source,&face,NULL,&error));
+  a=one(&d,"A",1); CHECK(a.width==450 && glyph(face,&a)==2);
+  NEAR(outline_width(face,&a),360); exr_pdf_face_close(face);
+  pdf=public_pdf(&d,&source); rendered(pdf); exr_fixed_free(pdf); release(&d);
+  d=page("/Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /Subtype /CIDFontType2 "
+         "/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) >> /DW 400 /FontDescriptor << /FontFile2 6 0 R >> >>]",
+         "BT /F 20 Tf 10 30 Td <0022> Tj ET","unsupported",11,NULL,NULL,0);
+  OK(open_font(&d)); OK(exr_pdf_face_open(library,d.font,&source,&face,NULL,&error));
+  a=one(&d,"\0\x22",2); CHECK(glyph(face,&a)==2 && a.glyph==34);
+  NEAR(outline_width(face,&a),320);
+  exr_pdf_face_close(face); pdf=public_pdf(&d,&source); rendered(pdf); exr_fixed_free(pdf);
+  release(&d); free(data);
+}
+static void standard(FT_Library library,const char *dir) {
+  static const struct { const char *name; int advance; } metrics[]={
+    {"Helvetica",667},{"Helvetica-Bold",722},{"Helvetica-Oblique",667},{"Helvetica-BoldOblique",722},
+    {"Times-Roman",722},{"Times-Bold",722},{"Times-Italic",611},{"Times-BoldItalic",667},
+    {"Courier",600},{"Courier-Bold",600},{"Courier-Oblique",600},{"Courier-BoldOblique",600},
+    {"Symbol",722},{"ZapfDingbats",692}
+  };
+  size_t size;
+  unsigned char *data=fixture(dir,"pdf-unicode.ttf",&size);
+  exr_font_input source={data,size,0};
+  for(size_t i=0;i<COUNT(metrics);i++) {
+    char dict[160];
+    snprintf(dict,sizeof(dict),"/Subtype /Type1 /BaseFont /%s",metrics[i].name);
+    document d=page(dict,"BT /F 20 Tf 10 60 Td (AA) Tj ET",NULL,0,NULL,NULL,0);
+    OK(open_font(&d));
+    exr_pdf_character ch=one(&d,"A",1);
+    CHECK(ch.standard_width && ch.width==metrics[i].advance);
+    size_t at=0;
+    uint32_t cp;
+    CHECK(exr_next(ch.text.utf8,ch.text.size,&at,&cp) && at==ch.text.size);
+    single_cmap(data,size,3,1,cp);
+    exr_pdf_face *face=NULL;
+    OK(exr_pdf_face_open(library,d.font,&source,&face,NULL,&error));
+    CHECK(glyph(face,&ch)==1);
+    if(!exr_pdf_font_style(exr_pdf_font_description(d.font))) {
+      NEAR(outline_width(face,&ch),ch.width*.8);
+      mask_width(face,&ch,ch.width*.8);
+    }
+    exr_pdf_face_close(face); release(&d);
+  }
+  free(data);
+  /* Some writers declare a core font as TrueType with no /Widths.
+     This substitute is wider than the requested core font. */
+  data=fixture(dir,"fallback.ttf",&size); source=(exr_font_input){data,size,0};
+  document d=page("/Subtype /TrueType /BaseFont /Helvetica","BT /F 20 Tf 10 60 Td (AA) Tj ET",NULL,0,NULL,NULL,0);
+  OK(open_font(&d));
+  exr_pdf_face *face=NULL;
+  OK(exr_pdf_face_open(library,d.font,&source,&face,NULL,&error));
+  exr_pdf_character ch=one(&d,"A",1);
+  CHECK(ch.standard_width && ch.width==667);
+  NEAR(outline_width(face,&ch),800.*667/900);
+  mask_width(face,&ch,800.*667/900);
+  exr_pdf_face_close(face);
+  exr_fixed_document *pdf=public_pdf(&d,&source);
+  exr_fixed_text *text=NULL;
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  size_t n;
+  const exr_text_region *r=exr_fixed_text_regions(text,&n);
+  CHECK(n==2); NEAR(r[0].quad[2],23.34); NEAR(r[1].quad[0],23.34); NEAR(r[1].quad[2],36.68);
+  rendered(pdf); exr_fixed_text_free(text); exr_fixed_free(pdf);
+  release(&d); free(data);
+}
+int main(int argc,char **argv) {
+  FT_Library library=NULL;
+  CHECK(argc==2); CHECK(!FT_Init_FreeType(&library));
+  predefined(); collections(); overrides();
+  public_cjk(library,argv[1]); substitute_cids(library,argv[1]); punctuation(library,argv[1]); embedded(library,argv[1]);
+  recovery(library,argv[1]); standard(library,argv[1]);
+  FT_Done_FreeType(library);
+  printf("%u PDF CJK, subset and Standard-14 checks passed\n",checks);
+  return 0;
+}

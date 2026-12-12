@@ -26,7 +26,7 @@ static int source(exr_pdf_file *arena,uint32_t id,uint32_t *code,unsigned *bytes
   if(!v || v->kind!=EXR_PDF_STRING || !data || !size || size>4) return 0;
   *code=0; *bytes=(unsigned)size; for(i=0;i<size;i++) *code=(*code<<8)|data[i]; return 1;
 }
-static int utf16(const unsigned char *data,size_t size,char out[256],size_t *length) {
+int exr_pdf_cmap_utf16(const unsigned char *data,size_t size,char out[256],size_t *length) {
   size_t at=0,n=0;
   if(size%2 || size>128) return 0;
   while(at<size) {
@@ -54,8 +54,8 @@ static int target_increment(const unsigned char *base,size_t size,uint32_t delta
 static exr_status add_mapping(exr_pdf_cmap *map,cmap_range range,exr_pdf_file *arena,uint32_t target,exr_error *error) {
   const exr_pdf_value *v=exr_pdf_value_at(arena,target); size_t size,n; const unsigned char *data=exr_pdf_bytes(arena,target,&size);
   char text[256]; unsigned char last[128];
-  if(!v || v->kind!=EXR_PDF_STRING || !data || !utf16(data,size,text,&n) ||
-     !target_increment(data,size,range.last-range.first,last) || !utf16(last,size,text,&n))
+  if(!v || v->kind!=EXR_PDF_STRING || !data || !exr_pdf_cmap_utf16(data,size,text,&n) ||
+     !target_increment(data,size,range.last-range.first,last) || !exr_pdf_cmap_utf16(last,size,text,&n))
     return exr_fail(error,EXR_FORMAT,"Invalid PDF ToUnicode UTF-16 target or range overflow");
   if(map->count==262144 || size>(size_t)32*1024*1024-map->strings.size) return exr_fail(error,EXR_LIMIT,"PDF ToUnicode mapping budget exceeded");
   range.offset=map->strings.size; range.length=size;
@@ -174,8 +174,24 @@ done:
 exr_status exr_pdf_cmap_parse(const void *data,size_t size,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
   return exr_pdf_cmap_parse_width(data,size,0,control,out,error);
 }
+static exr_status apply_target(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr_error *error) {
+  const cmap_range *range=find_range(map->mappings,map->count,text->code,text->code_bytes);
+  unsigned char target[128];
+  if(range) {
+    const unsigned char *base=range->length ? (const unsigned char *)map->strings.data+range->offset : NULL;
+    if(!target_increment(base,range->length,text->code-range->first,target) ||
+       !exr_pdf_cmap_utf16(target,range->length,text->utf8,&text->size))
+      return exr_fail(error,EXR_FORMAT,"PDF ToUnicode range produces invalid UTF-16");
+  }
+  return EXR_OK;
+}
+exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr_error *error) {
+  if(!find_range(map->spaces,map->space_count,text->code,text->code_bytes))
+    return exr_fail(error,EXR_FORMAT,"PDF character code is outside ToUnicode codespaces");
+  return apply_target(map,text,error);
+}
 exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,size_t size,size_t *at,exr_pdf_mapping *out,exr_error *error) {
-  uint32_t code=0; unsigned bytes; const cmap_range *range; unsigned char target[128];
+  uint32_t code=0; unsigned bytes; exr_status status;
   if(out) memset(out,0,sizeof(*out));
   if(!map || !data || !at || *at>=size || !out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF CMap character input/output");
   for(bytes=1;bytes<=4 && bytes<=size-*at;bytes++) {
@@ -183,11 +199,11 @@ exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,s
     if(find_range(map->spaces,map->space_count,code,bytes)) break;
   }
   if(bytes>4 || bytes>size-*at) return exr_fail(error,EXR_FORMAT,"PDF character code is outside ToUnicode codespaces");
-  range=find_range(map->mappings,map->count,code,bytes);
-  if(!range) { memcpy(out->utf8,"\xef\xbf\xbd",4); out->size=3; }
-  else if(!target_increment((const unsigned char *)map->strings.data+range->offset,range->length,code-range->first,target) || !utf16(target,range->length,out->utf8,&out->size))
-    return exr_fail(error,EXR_FORMAT,"PDF ToUnicode range produces invalid UTF-16");
-  out->code=code; out->code_bytes=bytes; *at+=bytes;
+  out->code=code; out->code_bytes=bytes;
+  memcpy(out->utf8,"\xef\xbf\xbd",4); out->size=3;
+  status=apply_target(map,out,error);
+  if(status!=EXR_OK) { memset(out,0,sizeof(*out)); return status; }
+  *at+=bytes;
   if(error) memset(error,0,sizeof(*error));
   return EXR_OK;
 }

@@ -133,6 +133,7 @@
     "pdf_calculator.c": "pdf",
     "pdf_ccitt.c": "pdf",
     "pdf_cmap.c": "pdf",
+    "pdf_cmap_cjk.c": "pdf",
     "pdf_color.c": "pdf",
     "pdf_content.c": "pdf",
     "pdf_crypto.c": "pdf",

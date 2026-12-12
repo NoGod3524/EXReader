@@ -25,6 +25,12 @@ const char *exr_pdf_encoding_glyph(const char *encoding,unsigned code) {
   }
   return NULL;
 }
+int exr_pdf_mac_roman_code(const char *name,unsigned *code) {
+  unsigned id=name_id(name);
+  if(id && id!=UINT_MAX) for(unsigned i=0;i<COUNT(pdf_MacRomanEncoding);i++)
+    if(pdf_MacRomanEncoding[i]==id) { *code=i; return 1; }
+  return 0;
+}
 int exr_pdf_standard_font(const char *name) {
   size_t i;
   if(!name) return 0;
@@ -65,6 +71,12 @@ static int append_scalar(uint32_t cp,char out[256],size_t *used) {
     for(i=n-1;i;i--) out[(*used)++]=(char)(0x80|((cp>>(6*(i-1)))&63));
   }
   return 1;
+}
+size_t exr_pdf_encode_scalar(uint32_t cp,char out[256]) {
+  size_t used=0;
+  append_scalar(cp,out,&used);
+  out[used]=0;
+  return used;
 }
 static int hex_scalar(const char *s,size_t n,uint32_t *out) {
   size_t i; uint32_t cp=0;
