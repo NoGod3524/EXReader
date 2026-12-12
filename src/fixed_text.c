@@ -111,3 +111,45 @@ exr_status exr_fixed_text_hit(const exr_fixed_text *text,double x,double y,doubl
   }
   *region=found; return exr_fail(e,EXR_OK,"");
 }
+
+/* Test both advance directions without converting skewed quads to bounding boxes. */
+static int join_word(exr_text_region *a,const exr_text_region *b) {
+  double ux=a->quad[2]-a->quad[0],uy=a->quad[3]-a->quad[1];
+  double vx=b->quad[2]-b->quad[0],vy=b->quad[3]-b->quad[1];
+  double u=hypot(ux,uy),v=hypot(vx,vy),h=hypot(a->quad[6]-a->quad[0],a->quad[7]-a->quad[1]);
+  if(a->flags!=b->flags || a->end!=b->start || !h || !u || !v || ux*vx+uy*vy<.999*u*v) return 0;
+  for(unsigned side=0;side<2;side++) {
+    size_t left=side ? 0 : 2,right=2-left;
+    double dx=b->quad[right]-a->quad[left],dy=b->quad[right+1]-a->quad[left+1];
+    if(fabs(dx*ux+dy*uy)>.2*h*u || fabs(dx*uy-dy*ux)>.08*h*u) continue;
+    if(hypot(b->quad[6]-b->quad[0]-a->quad[6]+a->quad[0],
+             b->quad[7]-b->quad[1]-a->quad[7]+a->quad[1])>.1*h) return 0;
+    memcpy(a->quad+left,b->quad+left,2*sizeof(double));
+    memcpy(a->quad+6-left,b->quad+6-left,2*sizeof(double));
+    a->end=b->end;
+    return 1;
+  }
+  return 0;
+}
+exr_status exr_fixed_text_words(const exr_fixed_text *text,exr_text_region **words,size_t *count,exr_error *e) {
+  exr_text_region *out;
+  size_t used=0;
+  if(words) *words=NULL;
+  if(count) *count=0;
+  if(!text || !words || !count) return exr_fail(e,EXR_ARGUMENT,"Missing word snapshot arguments");
+  /* Creation already validated the region allocation and UTF-8 boundaries. */
+  out=text->count ? malloc(text->count*sizeof(*out)) : NULL;
+  if(text->count && !out) return exr_fail(e,EXR_MEMORY,"Word snapshot allocation failed");
+  for(size_t i=0;i<text->count;i++) {
+    const exr_text_region *r=&text->regions[i];
+    size_t at=r->start;
+    uint32_t c;
+    if(at==r->end || !exr_next(text->text,r->end,&at,&c)) continue;
+    if(at==r->end && (c<=32 || c==0xa0 || c==0x1680 || (c>=0x2000 && c<=0x200b) ||
+       c==0x2028 || c==0x2029 || c==0x202f || c==0x205f || c==0x3000)) continue;
+    if(!used || !join_word(out+used-1,r)) out[used++]=*r;
+  }
+  if(!used) { free(out); out=NULL; }
+  *words=out; *count=used;
+  return exr_fail(e,EXR_OK,"");
+}

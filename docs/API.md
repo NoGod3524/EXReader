@@ -2000,6 +2000,20 @@ int main(void) {
 
 **所有权** `options` 在调用期间借用。成功时用 `exr_bitmap_free(out)` 释放像素。
 
+### `exr_fixed_render_tile`
+
+**签名** `exr_status exr_fixed_render_tile(exr_fixed_document *document,size_t page,double scale, uint32_t x,uint32_t y,uint32_t width,uint32_t height,const exr_fixed_render_options *options, exr_bitmap *out,exr_error *error);`
+
+**ABI** 实验。声明见 [document.h](../include/exr/document.h)。
+
+**参数** 按缩放和旋转后的像素坐标指定左上角 x、y 和正整数宽高。页面索引从零开始。选项与 exr_fixed_render_ex 相同。
+
+**返回与失败** EXR_OK 时只分配分块画布。空区域、越界或无效比例返回 EXR_ARGUMENT，超出画布预算返回 EXR_LIMIT。
+
+**线程** 同一对象的操作与销毁由宿主串行化。
+
+**所有权** 用 exr_bitmap_free 释放返回的位图。
+
 ### `exr_document_create`
 
 **签名** `exr_status exr_document_create(const exr_document_input *input, exr_document **out, exr_error *error);`
@@ -4135,6 +4149,20 @@ int main(void) {
 **线程** 可并发读取不可变快照；调用期间不得销毁对象或其借用视图。
 
 **所有权** 返回 *regions 由 exr_free 释放。
+
+### `exr_fixed_text_words`
+
+**签名** `exr_status exr_fixed_text_words(const exr_fixed_text *text,exr_text_region **words,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [document.h](../include/exr/document.h)。
+
+**参数** 传入固定版式文本快照。连续且基线相合的字形按几何间距合并，保持原有 UTF-8 字节范围，连字不拆分。
+
+**返回与失败** EXR_OK 返回独立的单词四边形数组及数量。失败时清空输出。
+
+**线程** 同一对象的操作与销毁由宿主串行化。
+
+**所有权** 用 exr_free 释放数组。
 
 ### `exr_fixed_text_hit`
 
@@ -6314,6 +6342,34 @@ int main(int argc, char **argv) {
 
 **所有权** 无分配。
 
+### `exr_pdf_navigation_read`
+
+**签名** `exr_status exr_pdf_navigation_read(const void *data,size_t size, exr_pdf_navigation_item **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入未加密 PDF 的内存字节和长度。先列出目录，再按 K 顺序列出标签节点。父节点和页码从零开始，缺失值为 SIZE_MAX。
+
+**返回与失败** EXR_OK 返回导航快照。深度上限 64，条目上限 4096。超出预算返回 EXR_LIMIT。
+
+**线程** 同一对象的操作与销毁由宿主串行化。
+
+**所有权** 输入只在调用时借用。调用 exr_pdf_navigation_free 释放整个数组。
+
+### `exr_pdf_navigation_free`
+
+**签名** `void exr_pdf_navigation_free(exr_pdf_navigation_item *items,size_t count);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入 exr_pdf_navigation_read 返回的原始指针和数量。
+
+**返回与失败** 无返回值。允许传入 NULL。
+
+**线程** 同一对象的操作与销毁由宿主串行化。
+
+**所有权** 释放数组及所有标题和替代文本，释放后不能再引用。
+
 ### `exr_fixed_open_memory`
 
 **签名** `exr_status exr_fixed_open_memory(exr_format format,const void *data,size_t size, const exr_fixed_open_options *options, exr_fixed_document **out,exr_error *error);`
@@ -6502,6 +6558,20 @@ int main(void) {
   return status == EXR_OK ? 0 : 1;
 }
 ```
+
+### `exr_pdf_form_write_ex`
+
+**签名** `exr_status exr_pdf_form_write_ex(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count, const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 参数同 exr_pdf_form_write。多行文本按 CR、LF 或 CRLF 分行。分格字段要求 MaxLen 在 1 到 4096 之间。
+
+**返回与失败** EXR_OK 返回包含新外观的增量修订。失败时清空输出。只读、必填项、字符数和选择限制仍然生效。
+
+**线程** 同一对象的操作与销毁由宿主串行化。
+
+**所有权** 借用输入文件、字体和改动列表。用 exr_free 释放输出。
 
 ### `exr_audio_create`
 
