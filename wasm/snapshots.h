@@ -78,6 +78,74 @@ static void page_index(size_t index) {
     if (index==SIZE_MAX) emit("null");
     else emit("%zu",index);
 }
+static int inspect_text(size_t page,unsigned flags) {
+    size_t count=0;
+    exr_text_region *words=NULL;
+    exr_reading_item *order=NULL;
+    int status=web_text(page);
+    if (status) return status;
+    const exr_text_region *glyphs=exr_fixed_text_regions(snapshot,&count);
+    emit("{\"spans\":"); regions(glyphs,count);
+    if (!json.status) status=exr_fixed_text_words(snapshot,&words,&count,&error);
+    if (!status && !json.status) { emit(",\"words\":"); regions(words,count); }
+    exr_free(words);
+    if (!status && !json.status) status=exr_fixed_text_reading_order(snapshot,flags,&order,&count,&error);
+    if (status) return status;
+    emit(",\"readingOrder\":[");
+    for (size_t i=0;i<count && !json.status;i++) {
+        emit("%s{\"word\":%zu,\"line\":%zu,\"column\":",i?",":"",order[i].word,order[i].line);
+        page_index(order[i].column); append("}",1);
+    }
+    exr_free(order);
+    const exr_pdf_mcid_range *ranges=exr_pdf_text_mcids(snapshot,&count);
+    emit("],\"mcids\":[");
+    for (size_t i=0;i<count && !json.status;i++) {
+        const exr_pdf_mcid_range *r=ranges+i;
+        emit("%s{\"mcid\":%u,\"stream\":%u,\"start\":%zu,\"end\":%zu}",i?",":"",
+            (unsigned)r->mcid,(unsigned)r->stream,r->start,r->end);
+    }
+    emit("]}");
+    return EXR_OK;
+}
+static int inspect_navigation(const void *bytes,size_t len) {
+    exr_pdf_navigation_item *items=NULL;
+    exr_pdf_mcid_ref *refs=NULL;
+    size_t count=0,n=0,*heads=NULL,*next=NULL;
+    int status=exr_pdf_navigation_read_ex(bytes,len,&items,&count,&refs,&n,&error);
+    if (status) return status;
+    /* Children can intervene between two /K references to the same item.
+       Group them in linear time without disturbing their relative order. */
+    if (n) {
+        heads=calloc(count,sizeof(*heads)); next=malloc(n*sizeof(*next));
+        if (!heads || !next) json.status=EXR_MEMORY;
+        else for (size_t k=n;k;k--) {
+            size_t item=refs[k-1].item;
+            next[k-1]=heads[item]; heads[item]=k;
+        }
+    }
+    append("[",1);
+    for (size_t i=0;i<count && !json.status;i++) {
+        emit("%s{\"title\":",i?",":""); quote(items[i].title);
+        emit(",\"alt\":"); quote(items[i].alt); emit(",\"role\":"); quote(items[i].role);
+        emit(",\"tagged\":%s,\"page\":",items[i].tagged?"true":"false"); page_index(items[i].page);
+        emit(",\"parent\":"); page_index(items[i].parent);
+        if (items[i].tagged) {
+            emit(",\"mcids\":[");
+            for (size_t k=n ? heads[i] : 0;k && !json.status;k=next[k-1]) {
+                const exr_pdf_mcid_ref *r=refs+k-1;
+                emit("%s{\"mcid\":%u,\"stream\":%u,\"page\":",k==heads[i]?"":",",
+                    (unsigned)r->mcid,(unsigned)r->stream);
+                page_index(r->page); append("}",1);
+            }
+            append("]",1);
+        }
+        append("}",1);
+    }
+    append("]",1);
+    free(heads); free(next); exr_free(refs);
+    exr_pdf_navigation_free(items,count);
+    return EXR_OK;
+}
 static int inspect_forms(const void *data,size_t len,size_t page) {
     exr_pdf_form_field *fields=NULL;
     size_t n=0,count=0;
@@ -129,15 +197,8 @@ WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
             emit(",\"label\":"); quote(pages[page].label); append("}",1);
         }
     } else if (kind==1) {
-        exr_text_region *words=NULL;
-        status=web_text(page);
-        if (!status) {
-            const exr_text_region *glyphs=exr_fixed_text_regions(snapshot,&count);
-            emit("{\"spans\":"); regions(glyphs,count);
-            if (!json.status) status=exr_fixed_text_words(snapshot,&words,&count,&error);
-            if (!status && !json.status) { emit(",\"words\":"); regions(words,count); append("}",1); }
-            exr_free(words);
-        }
+        /* Older modules ignore the optional single-byte reading flags. */
+        status=inspect_text(page,bytes && len==1 ? *(const unsigned char *)bytes : 0);
         /* The JS decoder reads the length-delimited text before release_text. */
     } else if (kind==2) {
         exr_page_annotation *a=NULL;
@@ -160,19 +221,8 @@ WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
         if (!status) entries(items,count);
         exr_metadata_free(items,count);
     } else if (kind==4) status=inspect_forms(bytes,len,page);
-    else if (kind==5) {
-        exr_pdf_navigation_item *items=NULL;
-        status=exr_pdf_navigation_read(bytes,len,&items,&count,&error);
-        append("[",1);
-        for (size_t i=0;!status && i<count && !json.status;i++) {
-            emit("%s{\"title\":",i?",":""); quote(items[i].title);
-            emit(",\"alt\":"); quote(items[i].alt); emit(",\"role\":"); quote(items[i].role);
-            emit(",\"tagged\":%s,\"page\":",items[i].tagged?"true":"false"); page_index(items[i].page);
-            emit(",\"parent\":"); page_index(items[i].parent); append("}",1);
-        }
-        append("]",1);
-        exr_pdf_navigation_free(items,count);
-    } else return EXR_ARGUMENT;
+    else if (kind==5) status=inspect_navigation(bytes,len);
+    else return EXR_ARGUMENT;
     if (!status && json.status) {
         snprintf(error.message,sizeof(error.message),"Cannot allocate reader snapshot (32 MiB maximum)");
         status=json.status;

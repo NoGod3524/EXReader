@@ -44,6 +44,27 @@ typedef struct {
 EXR_API exr_status exr_pdf_navigation_read(const void *data,size_t size,
   exr_pdf_navigation_item **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_navigation_free(exr_pdf_navigation_item *items,size_t count);
+/* Direct /K integers and marked-content references in structure order.
+   item indexes the returned navigation snapshot (including its outlines).
+   page is zero-based or SIZE_MAX if unknown. stream is zero for page content
+   or the PDF object number of a Form XObject referenced by /Stm. */
+typedef struct {
+  size_t item,page;
+  uint32_t mcid,stream;
+} exr_pdf_mcid_ref;
+/* Both output pairs are required. /MCR and /OBJR are content items and do
+   not consume element indices in this snapshot. Free out with
+   exr_pdf_navigation_free and refs with exr_free. */
+EXR_API exr_status exr_pdf_navigation_read_ex(const void *data,size_t size,
+  exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);
+/* Borrowed nonempty [start,end) UTF-8 byte ranges in exr_fixed_text_string.
+   Nested sequences may overlap. Match the page, stream and MCID to a ref.
+   Ranges remain valid until exr_fixed_text_free. */
+typedef struct {
+  size_t start,end;
+  uint32_t mcid,stream;
+} exr_pdf_mcid_range;
+EXR_API const exr_pdf_mcid_range *exr_pdf_text_mcids(const exr_fixed_text *text,size_t *count);
 /* Link properties from exr_fixed_load_annotations, omitted for unsupported actions.
    exr:page is a zero-based decimal page index. URI schemes are http, https, mailto. */
 #define EXR_PDF_LINK_PAGE "exr:page"

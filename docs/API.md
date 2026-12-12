@@ -1,28 +1,27 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、497/497 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、505/505 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 101 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 109 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
 
-合入 main 后新增的编辑模型与重排声明见 `exr/edit.h`、`exr/reflow.h`。当前 main 没有 `src/docx_edit.c`；
-模型函数须配置 `EXR_EDIT_MODEL_SOURCE` 接入匹配的 X1 实现，重排函数在缺少模型时返回 `EXR_UNSUPPORTED`。
-这里的 497 是头文件声明数。上面的编译和机器统计保留原验收时间点，
-新增接口的配置、限制和锚点字段见 [X2 接口说明](X2_REFLOW.md)。
+编辑模型与重排声明见 `exr/edit.h`、`exr/reflow.h`。默认编辑模型来自 `src/docx_edit.c`，
+可通过 `EXR_EDIT_MODEL_SOURCE` 指定匹配的实现。上面的编译和机器统计保留原验收时间点。
+重排配置、限制和锚点字段见 [X2 接口说明](X2_REFLOW.md)。
 
 ## 阅读约定与 ABI 分类
 
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 101 | 当前公开头文件已声明，尚未加入冻结清单；其中 edit.h 的模型声明需要外部 X1 实现，不能假设默认 DLL 已导出；升级时核对签名与结构布局 |
-| 内部 | 0 / 497 | 当前公开声明没有内部入口；`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 109 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 505 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -62,18 +61,18 @@ provider、读取源、分配内存的接口还可能传播相应回调、I/O、
 |---|---:|---|
 | 基础 | 8 | [base.c](examples/base.c) |
 | 图形 | 25 | [graphics.c](examples/graphics.c) |
-| 字体与文字 | 49 | [font.c](examples/font.c) |
+| 字体与文字 | 51 | [font.c](examples/font.c) |
 | 字典 | 6 | [dictionary.c](examples/dictionary.c) |
 | 渲染 | 4 | [render.c](examples/render.c) |
 | 全文索引 | 9 | [textindex.c](examples/textindex.c) |
-| 文档 | 72 | [document.c](examples/document.c) |
-| 分页 | 58 | [pagination.c](examples/pagination.c) |
+| 文档 | 92 | [document.c](examples/document.c) |
+| 分页 | 59 | [pagination.c](examples/pagination.c) |
 | 搜索 | 10 | [search.c](examples/search.c) |
-| 标注 | 45 | [annotation.c](examples/annotation.c) |
+| 标注 | 47 | [annotation.c](examples/annotation.c) |
 | 目录 | 17 | [toc.c](examples/toc.c) |
-| 书库 | 49 | [library.c](examples/library.c) |
+| 书库与持久化 | 50 | [library.c](examples/library.c) |
 | 格式与转换 | 34 | [formats.c](examples/formats.c) |
-| 固定版面与 PDF | 12 | [pdf.c](examples/pdf.c) |
+| 固定版面与 PDF | 17 | [pdf.c](examples/pdf.c) |
 | 音频 | 76 | [audio.c](examples/audio.c) |
 
 以下示例源码与 `docs/examples/*.c` 一一对应；CMake 在完整测试构建中编译并链接它们，
@@ -1896,7 +1895,11 @@ int main(void) {
 
 **参数** `document`：固定页文档句柄；`count`：可 NULL，接收固定页数量
 
-**返回与失败** 返回页面目录；NULL 文档返回 NULL/count=0。
+**返回与失败** 返回页面目录。NULL 文档返回 NULL/count=0。PDF 的 `label` 按 `/PageLabels` 数字树生成。
+页索引从 0 开始，`/St` 默认为 1，`/P` 是 UTF-8 前缀。`/S` 可选 D、R、r、A、a，
+分别为十进制、大小写罗马数字和大小写字母（Z 之后为 AA、BB）。省略 `/S` 只显示前缀。
+没有标签树时保留空字符串。树必须从键 0 开始并严格递增，最多 32 层和 32768 个节点。
+无效、循环或超出目录预算的树整体忽略，页面 ID 和内容仍可用。
 
 **线程** 可并发读取不可变快照；调用期间不得销毁对象或其借用视图。
 
@@ -4164,6 +4167,27 @@ int main(void) {
 
 **所有权** 用 exr_free 释放数组。
 
+### `exr_fixed_text_reading_order`
+
+**签名** `exr_status exr_fixed_text_reading_order(const exr_fixed_text *text,unsigned flags, exr_reading_item **order,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [document.h](../include/exr/document.h)。
+
+**参数** 用同一文本快照调用 `exr_fixed_text_words`。按返回顺序读取 `words[order[i].word]`。
+`line` 是全页连续行号，`column` 按阅读方向编号，均从 0 开始。跨栏行的 `column` 为 `SIZE_MAX`。
+默认坐标向右、向上递增。`EXR_READING_Y_DOWN` 用于向下递增的坐标，
+`EXR_READING_RTL` 反转水平阅读方向。设置 `EXR_READING_VERTICAL` 或多数词带有
+`EXR_REGION_VERTICAL` 时沿竖行自上而下读取，用 RTL 指定从右向左排竖行。
+
+**返回与失败** EXR_OK 返回按几何位置排列的词索引。算法从相邻行的重复起点估计最多三栏，
+按跨栏标题分段，识别与正文分隔的页眉、页脚。原始文本、词序和字节范围保持不变。
+复杂表格、混排和双向文字仍需要上层判断。空页返回 NULL/0。参数或标志错误返回 EXR_ARGUMENT，
+超过 262144 个词返回 EXR_LIMIT，分配失败返回 EXR_MEMORY。失败时清空输出。
+
+**线程** 不可变快照可并发读取，调用期间保持快照有效。
+
+**所有权** 用 exr_free 分别释放顺序数组和词数组。
+
 ### `exr_fixed_text_hit`
 
 **签名** `exr_status exr_fixed_text_hit(const exr_fixed_text *text,double x,double y,double max_distance,unsigned exclude_flags, const exr_control *control,size_t *region,exr_error *error);`
@@ -6356,13 +6380,49 @@ int main(int argc, char **argv) {
 
 **所有权** 输入只在调用时借用。调用 exr_pdf_navigation_free 释放整个数组。
 
+### `exr_pdf_navigation_read_ex`
+
+**签名** `exr_status exr_pdf_navigation_read_ex(const void *data,size_t size, exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 输入未加密 PDF 的字节和长度。四个输出指针必填。导航数组沿用 `exr_pdf_navigation_item` 布局。
+引用数组依 `/K` 顺序记录整数和 `/MCR`，其中 `item` 指向本次返回的导航数组（含前面的目录项）。
+`/MCR` 和 `/OBJR` 不占用结构节点。引用继承最近的 `/Pg`，单个引用可覆盖页码。
+`page` 从 0 开始，未知为 `SIZE_MAX`。`stream` 为 0 时对应页面内容，非零时是 `/Stm` 指定的 Form 对象号。
+
+**返回与失败** EXR_OK 返回独立的节点与引用快照。没有引用时 `refs` 为 NULL，数量为 0。
+循环、超过 64 层、4096 个节点、65536 条引用或遍历预算返回 EXR_LIMIT。失败时清空两组输出。
+
+**线程** 独立调用可并发，调用期间输入字节必须保持有效。
+
+**所有权** 输入仅在调用期间借用。用 exr_pdf_navigation_free 释放节点，exr_free 释放引用数组。
+
+### `exr_pdf_text_mcids`
+
+**签名** `const exr_pdf_mcid_range *exr_pdf_text_mcids(const exr_fixed_text *text,size_t *count);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入 exr_fixed_load_text 获取的页面文本快照。`count` 可为 NULL。
+通过页面索引、`stream` 和 `mcid` 与 exr_pdf_navigation_read_ex 返回的引用关联。
+
+**返回与失败** 按 BDC 出现顺序返回 exr_fixed_text_string 中的 UTF-8 字节区间 `[start,end)`。
+支持内联字典和命名的 `/Properties`。嵌套区间可重叠，同一编号可出现多次。
+空区间和未闭合的标记省略。无标记或空指针返回 NULL/0。
+提取阶段每页最多 64 层标记和 65536 个 MCID 序列，超限时加载文本返回 EXR_LIMIT。
+
+**线程** 只读，可并发访问同一有效快照。
+
+**所有权** 返回视图由文本快照持有，释放文档后仍可使用，直到 exr_fixed_text_free。
+
 ### `exr_pdf_navigation_free`
 
 **签名** `void exr_pdf_navigation_free(exr_pdf_navigation_item *items,size_t count);`
 
 **ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
 
-**参数** 传入 exr_pdf_navigation_read 返回的原始指针和数量。
+**参数** 传入 exr_pdf_navigation_read 或 exr_pdf_navigation_read_ex 返回的原始导航指针和数量。
 
 **返回与失败** 无返回值。允许传入 NULL。
 
@@ -6526,6 +6586,26 @@ Legacy PPT M2：`.ppt` 扩展名或 OLE2 签名进入内置 CFB/PowerPoint 记�
 
 **所有权** 输入借用，options.font 也仅借用；out 完整 PDF 用 exr_free；失败清空输出；不执行 JS 或动作。
 
+### `exr_pdf_form_write_ex`
+
+**签名** `exr_status exr_pdf_form_write_ex(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count, const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 同 exr_pdf_form_write。多行文本按 CR、LF 或 CRLF 强制换行，每个控件按自身宽度、
+Helvetica 字宽或传入字体的塑形结果自动折行。优先采用 Unicode 断行位置，长词按完整字素和字形簇拆行。
+软折行只改变外观，保留原始 `/V`。分格字段的 MaxLen 必须在 1 到 4096 之间。
+同时设置 Combo 和 Edit 的单选组合框可写入 `/Opt` 外的自定义值，并移除旧的 `/I`。
+选中已有导出值时仍使用对应的显示标签。非 ASCII 外观需提供覆盖文本的轮廓字体。
+
+**返回与失败** EXR_OK 返回包含新外观的增量修订。每个控件最多 4096 行，超限返回 EXR_LIMIT。
+只读、必填、MaxLen 和选择数限制仍生效。多选组合框、双向外观和缺失字形返回 EXR_UNSUPPORTED。
+失败或取消时清空输出。
+
+**线程** 同一字体对象的使用和销毁由宿主串行化。
+
+**所有权** 借用输入文件、字体和改动列表。用 exr_free 释放输出。
+
 ## 音频
 
 用不可变时间线组织音频，以宿主回调驱动播放，并提供解码、PCM 变速及系统输出。
@@ -6558,20 +6638,6 @@ int main(void) {
   return status == EXR_OK ? 0 : 1;
 }
 ```
-
-### `exr_pdf_form_write_ex`
-
-**签名** `exr_status exr_pdf_form_write_ex(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count, const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);`
-
-**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
-
-**参数** 参数同 exr_pdf_form_write。多行文本按 CR、LF 或 CRLF 分行。分格字段要求 MaxLen 在 1 到 4096 之间。
-
-**返回与失败** EXR_OK 返回包含新外观的增量修订。失败时清空输出。只读、必填项、字符数和选择限制仍然生效。
-
-**线程** 同一对象的操作与销毁由宿主串行化。
-
-**所有权** 借用输入文件、字体和改动列表。用 exr_free 释放输出。
 
 ### `exr_audio_create`
 

@@ -156,6 +156,16 @@ EXR_API size_t exr_fixed_text_memory_size(const exr_fixed_text *text);
    on a common affine baseline join unless separated by whitespace or a gap.
    A single region (including a ligature) is indivisible. Free with exr_free. */
 EXR_API exr_status exr_fixed_text_words(const exr_fixed_text *text,exr_text_region **words,size_t *count,exr_error *error);
+/* Geometric permutation of exr_fixed_text_words. word indexes that original
+   array, line is global, column counts from the reading side. All are
+   zero-based. SIZE_MAX marks a line spanning columns (e.g. a heading).
+   Default coordinates have Y increasing upwards. Vertical mode is also
+   selected when a majority of words have EXR_REGION_VERTICAL. RTL reverses
+   the horizontal axis, never the bytes within a word. Free with exr_free. */
+enum { EXR_READING_RTL=1,EXR_READING_VERTICAL=2,EXR_READING_Y_DOWN=4 };
+typedef struct { size_t word,line,column; } exr_reading_item;
+EXR_API exr_status exr_fixed_text_reading_order(const exr_fixed_text *text,unsigned flags,
+  exr_reading_item **order,size_t *count,exr_error *error);
 /* Exact, case-sensitive UTF-8 byte search, including embedded NUL. A miss sets
    start/end to SIZE_MAX. Queries are limited to 1 MiB; from rounds forward to UTF-8. */
 EXR_API exr_status exr_fixed_text_find(const exr_fixed_text *text,const char *query,size_t query_size,size_t from,

@@ -3,6 +3,11 @@
 #define EXR_DOCUMENT_INTERNAL_H
 #include "base_internal.h"
 #include "exr/document.h"
+/* Optional provider payload copied into the snapshot's allocation. Currently
+   only the PDF provider uses it, for page-local marked-content ranges. */
+exr_status exr_fixed_text_create_extra(const char *utf8,size_t size,const exr_text_region *regions,size_t count,
+  const void *extra,size_t extra_size,const exr_control *control,exr_fixed_text **out,exr_error *error);
+const void *exr_fixed_text_extra(const exr_fixed_text *text,size_t *size);
 typedef struct {
   unsigned char *bytes;
   size_t size;

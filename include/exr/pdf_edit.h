@@ -104,8 +104,11 @@ EXR_API exr_pdf_form_write_options exr_pdf_form_write_defaults(void);
    clear a field. No formatting, calculation, validation actions or JS execute. */
 EXR_API exr_status exr_pdf_form_write(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
   const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);
-/* Additional layout modes: explicit CR/LF multiline rows and comb fields
-   with MaxLen 1..4096. Other constraints and ownership are unchanged. */
+/* Multiline text wraps to each widget using font advances and Unicode line
+   and grapheme boundaries. CR, LF and CRLF force rows. /V is unchanged by
+   wrapping. Comb fields require MaxLen 1..4096. Editable single-select combos
+   (Combo + Edit) also accept custom values outside /Opt. Other constraints
+   and ownership are the same as for exr_pdf_form_write. */
 EXR_API exr_status exr_pdf_form_write_ex(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
   const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);
 #ifdef __cplusplus
