@@ -603,6 +603,10 @@ static exr_status build_mask(exr_pdf_file *file, uint32_t mask, const double set
   sample_cost=1+(kind ? 8 : 0)+exr_pdf_function_cost(function);
   result = exr_buffer_take(exr_pdf_buffer_pool(file),(size_t)width * height,0);
   if (!result) { exr_pdf_function_free(function);exr_buffer_put(exr_pdf_buffer_pool(file),bitmap.pixels,(size_t)bitmap.stride*bitmap.height); return fail(e, EXR_MEMORY, "PDF soft mask allocation failed"); }
+  /* An alpha transfer has only 256 distinct inputs. Evaluate lazily so
+     an unused input cannot trigger a function error. Keep the normal
+     sample budget and cancellation checks even on table hits. */
+  unsigned char transfer[256],known[256]={0};
   pixels = bitmap.pixels;
   for(size_t y=0;y<height;y++) {
     status=exr_control_cancel(control,e);
@@ -613,6 +617,22 @@ static exr_status build_mask(exr_pdf_file *file, uint32_t mask, const double set
        after the usual cancellation check and work charge. */
     if(y && !memcmp(pixels+y*width*4,pixels+(y-1)*width*4,(size_t)width*4)) {
       memcpy(result+y*width,result+(y-1)*width,width);
+      continue;
+    }
+    if(!kind) {
+      const unsigned char *row=pixels+y*width*4;
+      unsigned char *dst=result+y*width;
+      if(!function) {
+        for(size_t x=0;x<width;x++) dst[x]=row[4*x+3];
+      } else for(size_t x=0;x<width;x++) {
+        unsigned a=row[4*x+3];
+        if(!known[a]) {
+          status=mask_byte_from_rgba(row+4*x,0,bc,function,transfer+a,e);
+          if(status!=EXR_OK) goto done;
+          known[a]=1;
+        }
+        dst[x]=transfer[a];
+      }
       continue;
     }
     for(size_t x=0;x<width;x++) {

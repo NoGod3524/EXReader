@@ -54,10 +54,16 @@ typedef struct {
 struct pdf_painter {
   exr_draw_sink_ex sink; FT_Library library; exr_pdf_program_fn program; void *program_context; const exr_control *control; exr_raster_work *work;
   exr_icc *cmyk_profile;
+  void **borrowed_slot;
   exr_pdf_file *file; /* mask rendering needs the object arena */
   size_t font_count,font_bytes,layer_budget; paint_face fonts[128];
   paint_mask group_masks[32];size_t group_depth,*mask_bytes;
   exr_canvas *bitmap_canvas;
+  paint_mask cached_mask;
+  uint32_t cached_smask;
+  unsigned mask_width,mask_height;
+  size_t mask_work;
+  double mask_matrix[6];
   unsigned char text_coverage[8][256];
   pdf_painter *parent;
   pattern_scope *patterns;
@@ -192,6 +198,25 @@ static unsigned color_byte(double component) {
 uint32_t exr_pdf_opaque_device_rgb(const double rgb[3]) {
   return (color_byte(rgb[0])<<24)|(color_byte(rgb[1])<<16)|(color_byte(rgb[2])<<8)|255u;
 }
+/* The fixed bitmap canvas owns the two-way default transform. Colour
+   spaces opened during this walk can borrow its forward transform too.
+   Leave a pre-existing document profile alone. The reader releases all
+   its colour spaces before the painter detaches the borrowed pointer. */
+static void release_default_profile(void *profile) { exr_icc_free(profile); }
+static exr_status painter_cmyk(pdf_painter *r,exr_error *e) {
+  exr_icc **slot=r->bitmap_canvas ? &r->bitmap_canvas->cmyk_profile : &r->cmyk_profile;
+  exr_status status=*slot ? EXR_OK : exr_icc_default_cmyk(r->control,slot,e);
+  if(status==EXR_OK) r->cmyk_profile=*slot;
+  if(r->cmyk_profile && r->bitmap_canvas && r->bitmap_canvas->fixed_bitmap &&
+     (!r->control || (!r->control->cancelled && !r->control->progress))) {
+    void **cached=exr_pdf_cmyk_profile_slot(r->file,release_default_profile);
+    if(!*cached) {
+      *cached=r->cmyk_profile;
+      r->borrowed_slot=cached;
+    }
+  }
+  return status;
+}
 static uint32_t rgba(pdf_painter *paint,const exr_pdf_color *c,unsigned intent) {
   unsigned r,g,b,a=(unsigned)floor(c->alpha*255+.5);
   if(c->space==EXR_PDF_DEVICE_GRAY) r=g=b=color_byte(c->values[0]);
@@ -215,8 +240,16 @@ static void multiply(const double a[6],const double b[6],double out[6]) {
   out[2]=a[0]*b[2]+a[2]*b[3]; out[3]=a[1]*b[2]+a[3]*b[3];
   out[4]=a[0]*b[4]+a[2]*b[5]+a[4]; out[5]=a[1]*b[4]+a[3]*b[5]+a[5];
 }
-/* ISO 32000-1 11.6.5.2: the mask applies to each painted element. It is rebuilt
-   per element for now; caching waits for the scene matrix to settle. */
+/* Apply the mask separately to each element (ISO 32000-1 11.6.5.2).
+   The rendered samples only depend on the mask, device matrix and extent.
+   Keep one top-level result per fixed render. Nested masks never evict a
+   buffer in use, and controlled renders retain all callbacks. */
+static void drop_cached_mask(pdf_painter *r) {
+  if(r->cached_mask.pixels) {
+    exr_buffer_put(exr_pdf_buffer_pool(r->file),r->cached_mask.pixels,r->cached_mask.bytes);
+    r->cached_mask=(paint_mask){0};
+  }
+}
 static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,paint_mask *mask,exr_error *e) {
   unsigned width=0,height=0; exr_status status;
   memset(mask,0,sizeof(*mask));
@@ -225,7 +258,17 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
   if(!width || !height || width>(size_t)64*1024*1024/height || *r->mask_bytes>(size_t)64*1024*1024 ||
       (size_t)width*height>(size_t)64*1024*1024-*r->mask_bytes)
     return exr_fail(e,EXR_LIMIT,"PDF active soft masks exceed 64 MiB");
+  int reuse=r->bitmap_canvas && !*r->mask_bytes && (!r->control || (!r->control->cancelled && !r->control->progress));
+  size_t start_work=r->work->used;
   mask->bytes=(size_t)width*height;*r->mask_bytes+=mask->bytes;
+  if(reuse && r->cached_mask.pixels) {
+    if(r->cached_smask==paint->smask && width==r->mask_width && height==r->mask_height &&
+       !memcmp(r->mask_matrix,paint->smask_matrix,sizeof(r->mask_matrix)) && exr_vector_work(r->work,r->mask_work)) {
+      mask->pixels=r->cached_mask.pixels;
+      return exr_sink_soft_mask(&r->sink,mask->pixels,width,height,e);
+    }
+    drop_cached_mask(r);
+  }
 #ifdef EXR_ENABLE_DIAG_BENCH
   double started=exr_pdf_diag_ms();
 #endif
@@ -234,13 +277,20 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
   diag_mask_ms+=exr_pdf_diag_ms()-started;diag_masks++;
 #endif
   if(status!=EXR_OK) { *r->mask_bytes-=mask->bytes;mask->bytes=0;return status; }
+  if(reuse) {
+    r->cached_mask=*mask;r->cached_smask=paint->smask;r->mask_width=width;r->mask_height=height;
+    r->mask_work=r->work->used-start_work;
+    memcpy(r->mask_matrix,paint->smask_matrix,sizeof(r->mask_matrix));
+  }
   return exr_sink_soft_mask(&r->sink,mask->pixels,width,height,e);
 }
 static exr_status mask_end(pdf_painter *r,paint_mask *mask,exr_status prior,exr_error *e) {
   exr_status status=EXR_OK;
   exr_error cleanup={0};
   if(mask->pixels) status=exr_sink_soft_mask(&r->sink,NULL,0,0,prior==EXR_OK ? e : &cleanup);
-  *r->mask_bytes-=mask->bytes;exr_buffer_put(exr_pdf_buffer_pool(r->file),mask->pixels,mask->bytes);memset(mask,0,sizeof(*mask));
+  *r->mask_bytes-=mask->bytes;
+  if(mask->pixels!=r->cached_mask.pixels) exr_buffer_put(exr_pdf_buffer_pool(r->file),mask->pixels,mask->bytes);
+  memset(mask,0,sizeof(*mask));
   return prior==EXR_OK ? status : prior;
 }
 static exr_status blend_state(pdf_painter *r,exr_blend_mode mode,exr_error *e) {
@@ -260,7 +310,7 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
   exr_draw_style style=exr_draw_style_defaults(); exr_status status=EXR_OK; paint_mask mask={0}; int painting;
   int native_cmyk=paint->fill.space==EXR_PDF_DEVICE_CMYK || paint->stroke.space==EXR_PDF_DEVICE_CMYK;
   if((native_cmyk || (r->sink.path_cmyk && !r->sink.base.path)) && !r->cmyk_profile) {
-    status=exr_icc_default_cmyk(r->control,&r->cmyk_profile,e);if(status!=EXR_OK) return status;
+    status=painter_cmyk(r,e);if(status!=EXR_OK) return status;
   }
   style.fill=rgba(r,&paint->fill,paint->intent); style.stroke=rgba(r,&paint->stroke,paint->intent); style.flags=flags&3; style.rule=rule;
   style.line=paint->line; style.dashes=paint->dashes; style.dash_count=paint->dash_count; style.dash_phase=paint->dash_phase; style.stroke_matrix=paint->matrix;
@@ -380,7 +430,7 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
 #ifdef EXR_ENABLE_DIAG_BENCH
   double started=exr_pdf_diag_ms();
 #endif
-  if(paint->fill.space==EXR_PDF_DEVICE_CMYK && !r->cmyk_profile) { status=exr_icc_default_cmyk(r->control,&r->cmyk_profile,e);if(status!=EXR_OK) return status; }
+  if(paint->fill.space==EXR_PDF_DEVICE_CMYK && !r->cmyk_profile) { status=painter_cmyk(r,e);if(status!=EXR_OK) return status; }
   status=exr_pdf_image_load_inks(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,native ? &inks : NULL,r->work,r->control,e);
   multiply(paint->matrix,flip,matrix);
   if(ablation_paint) { exr_pdf_image_release(image);free(inks.pixels);return status; }
@@ -425,6 +475,116 @@ static exr_status begin_group_event(void *context,const exr_pdf_paint_state *pai
   else if(mask.pixels) status=mask_end(r,&mask,status,e);
   return status;
 }
+typedef struct { size_t first,last;double fraction; } ink_tap;
+static ink_tap ink_axis(double u,unsigned size,size_t stride) {
+  double t=u*size-.5;
+  t=t<0 ? 0 : t>size-1 ? size-1 : t;
+  unsigned i=(unsigned)t;
+  return (ink_tap){i*stride,(i+1<size ? i+1 : i)*stride,t-i};
+}
+/* Unmasked, bilinear shading samples. The preview and ink planes have
+   identical strides and the same alpha, so only sample the alpha once. */
+static inline void sample_inks(const unsigned char *rgba,const unsigned char *inks,
+                               ink_tap x,ink_tap y,double sums[5]) {
+  const double u=x.fraction,v=y.fraction,weight[4]={(1-u)*(1-v),u*(1-v),(1-u)*v,u*v};
+  const size_t offset[4]={x.first+y.first,x.last+y.first,x.first+y.last,x.last+y.last};
+  double sample[5]={0};
+  for(unsigned i=0;i<4;i++) {
+    double a=weight[i]*rgba[offset[i]+3];
+    for(unsigned k=0;k<4;k++) sample[k]+=a*inks[offset[i]+k];
+    sample[4]+=a;
+  }
+  for(unsigned k=0;k<5;k++) sums[k]+=sample[k];
+}
+/* Four bilinear taps per subpixel often all see the same solid ink or
+   the transparent exterior. Compare the actual texels, including alpha,
+   so edges and gradients still go through the weighted sampler. */
+static inline int flat_ink_pixel(const unsigned char *rgba,const unsigned char *inks,
+                                 const ink_tap x[2],const ink_tap y[2],float *q) {
+  const size_t col[4]={x[0].first,x[0].last,x[1].first,x[1].last};
+  const size_t row[4]={y[0].first,y[0].last,y[1].first,y[1].last};
+  const unsigned char *pixel=inks+row[0]+col[0];
+  unsigned a=rgba[row[0]+col[0]+3];
+  if(a!=0 && a!=255) return 0;
+  for(int j=0;j<4;j++) {
+    const unsigned char *alpha=rgba+row[j]+3;
+    if(!a) {
+      if(alpha[col[0]]|alpha[col[1]]|alpha[col[2]]|alpha[col[3]]) return 0;
+    } else {
+      if((alpha[col[0]]&alpha[col[1]]&alpha[col[2]]&alpha[col[3]])!=255) return 0;
+      for(int i=0;i<4;i++) if(memcmp(pixel,inks+row[j]+col[i],4)) return 0;
+    }
+  }
+  if(!a) return -1;
+  for(int k=0;k<4;k++) q[k]=(float)(pixel[k]/255.);
+  q[4]=q[5]=1;
+  return 1;
+}
+/* A shading with constant opacity gets its own isolated group. In an
+   empty ink buffer source-over is just premultiplication. Keep the four
+   affine samples and work charge, including at the edges of a mesh. */
+static int shade_empty_inks(exr_canvas *c,const exr_bitmap *bitmap,const exr_bitmap *inks,const double m[6]) {
+  exr_composite_state *s=c ? c->composite : NULL;
+  if(!s || !s->cmyk_pixels || s->pixels || s->right || !s->isolated || s->knockout || s->shape ||
+     c->control.cancelled || c->clip || c->soft_mask || c->blend!=EXR_BLEND_NORMAL ||
+     bitmap->stride!=inks->stride || m[1] || m[2] || !m[0] || !m[3]) return 0;
+  double tx=m[4]-c->offset_x,ty=m[5]-c->offset_y;
+  double left=tx+(m[0]<0 ? m[0] : 0),top=ty+(m[3]<0 ? m[3] : 0);
+  double right=tx+(m[0]>0 ? m[0] : 0),bottom=ty+(m[3]>0 ? m[3] : 0);
+  if(left!=floor(left) || right!=floor(right) || top!=floor(top) || bottom!=floor(bottom) ||
+     left< -1e7 || right>1e7 || top< -1e7 || bottom>1e7) return 0;
+  int x0=(int)fmax(0,left),x1=(int)fmin(c->bitmap.width,right);
+  int y0=(int)fmax(0,top),y1=(int)fmin(c->bitmap.height,bottom);
+  if(x0>=x1 || y0>=y1) return 1;
+  size_t cost=(size_t)(x1-x0)*(y1-y0)*(84+4*s->depth);
+  if(!exr_vector_work_fits(&c->work,cost)) return 0;
+  int solid=bitmap->width==1 && bitmap->height==1;
+  ink_tap *cols=solid ? NULL : malloc(2*(size_t)(x1-x0)*sizeof(*cols));
+  if(!solid && !cols) return 0;
+  exr_vector_work(&c->work,cost);
+  double det=m[0]*m[3],sx=m[3]/det,sy=m[0]/det;
+  if(cols) for(int x=x0;x<x1;x++) for(int i=0;i<2;i++)
+    cols[2*(x-x0)+i]=ink_axis(sx*(x+.25+.5*i)-sx*tx,bitmap->width,4);
+  for(int y=y0;y<y1;y++) {
+    float *q=s->cmyk_pixels+((size_t)y*c->bitmap.width+x0)*6;
+    int first=x1,last=x0;
+    if(solid) {
+      double a=bitmap->pixels[3]/255.;
+      if(!a) break;
+      float pixel[6];
+      for(int k=0;k<4;k++) pixel[k]=(float)(a*(inks->pixels[k]/255.));
+      pixel[4]=pixel[5]=(float)a;
+      for(int x=x0;x<x1;x++,q+=6) memcpy(q,pixel,sizeof(pixel));
+      first=x0;last=x1;
+    } else {
+      ink_tap rows[2];
+      for(int j=0;j<2;j++) rows[j]=ink_axis(sy*(y+.25+.5*j)-sy*ty,bitmap->height,bitmap->stride);
+      for(int x=x0;x<x1;x++,q+=6) {
+        const ink_tap *col=cols+2*(x-x0);
+        int flat=flat_ink_pixel(bitmap->pixels,inks->pixels,col,rows,q);
+        if(flat<0) continue;
+        if(!flat) {
+          double sums[5]={0};
+          for(int j=0;j<2;j++) for(int i=0;i<2;i++)
+            sample_inks(bitmap->pixels,inks->pixels,col[i],rows[j],sums);
+          if(!sums[4]) continue;
+          double a=sums[4]/(4*255);
+          for(int k=0;k<4;k++) q[k]=(float)(a*(sums[k]/(255*sums[4])));
+          q[4]=q[5]=(float)a;
+        }
+        if(x<first) first=x;
+        last=x+1;
+      }
+    }
+    if(first>=last) continue;
+    if((unsigned)first<s->left) s->left=(unsigned)first;
+    if((unsigned)last>s->right) s->right=(unsigned)last;
+    if((unsigned)y<s->top) s->top=(unsigned)y;
+    s->bottom=(unsigned)y+1;
+  }
+  free(cols);
+  return 1;
+}
 static exr_status shading_event(void *context,const exr_bitmap *bitmap,const exr_bitmap *inks,const double matrix[6],
                                const exr_pdf_paint_state *paint,exr_error *e) {
   pdf_painter *r=context;
@@ -438,8 +598,10 @@ static exr_status shading_event(void *context,const exr_bitmap *bitmap,const exr
   }
   if(status==EXR_OK) status=blend_state(r,begun ? EXR_BLEND_NORMAL : paint->blend,e);
   if(status==EXR_OK && inks && r->sink.image_cmyk) {
-    exr_image_layer layer={0};layer.bitmap=*bitmap;layer.interpolate=1;
-    status=r->sink.image_cmyk(r->sink.base.context,&layer,inks,matrix,1,e);
+    if(!begun || !shade_empty_inks(r->bitmap_canvas,bitmap,inks,matrix)) {
+      exr_image_layer layer={0};layer.bitmap=*bitmap;layer.interpolate=1;
+      status=r->sink.image_cmyk(r->sink.base.context,&layer,inks,matrix,1,e);
+    }
   } else if(status==EXR_OK) status=r->sink.shading(r->sink.base.context,bitmap,matrix,e);
   if(begun) { exr_error cleanup={0};exr_status closed=r->sink.end_layer(r->sink.base.context,status==EXR_OK,status==EXR_OK ? e : &cleanup);if(status==EXR_OK) status=closed; }
   if(mask.pixels) status=mask_end(r,&mask,status,e);
@@ -584,7 +746,7 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
   if(bytes+active>32u*1024*1024 || !exr_vector_work(r->work,bytes))
     return exr_fail(e,EXR_LIMIT,"PDF tiling pattern cell budget exceeded");
   if(image_space(r)==EXR_GROUP_CMYK && !r->cmyk_profile) {
-    status=exr_icc_default_cmyk(r->control,&r->cmyk_profile,e);
+    status=painter_cmyk(r,e);
     if(status!=EXR_OK) return status;
   }
   status=exr_pdf_stream_data(r->file,id,&data,&size,e);
@@ -630,7 +792,7 @@ static exr_status shading_background(pdf_painter *r,uint32_t shading,uint32_t re
     if(exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_CMYK) {
       for(unsigned k=0;k<4;k++) b.inks[k]=fmin(1,fmax(0,values[k]));
     } else {
-      if(!r->cmyk_profile) status=exr_icc_default_cmyk(r->control,&r->cmyk_profile,e);
+      if(!r->cmyk_profile) status=painter_cmyk(r,e);
       if(status==EXR_OK) exr_device_cmyk_from_rgb(r->cmyk_profile,b.rgb,b.inks);
     }
   }
@@ -788,7 +950,10 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   while(r.group_depth) { exr_error cleanup={0};exr_status closed=end_layer_event(&r,0,&cleanup);if(status==EXR_OK && closed!=EXR_OK) { status=closed;if(e) *e=cleanup; } }
   for(i=0;i<r.font_count;i++) exr_pdf_face_close(r.fonts[i].face);
   if(status==EXR_OK) status=exr_icc_deferred_status(r.cmyk_profile,e);
-  exr_icc_free(r.cmyk_profile);FT_Done_FreeType(r.library); return status;
+  drop_cached_mask(&r);
+  if(r.borrowed_slot) *r.borrowed_slot=NULL;
+  if(!r.bitmap_canvas) exr_icc_free(r.cmyk_profile);
+  FT_Done_FreeType(r.library); return status;
 }
 
 exr_status exr_pdf_paint_content(exr_pdf_file *file,uint32_t resources,const void *content,size_t size,
