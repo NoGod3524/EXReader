@@ -229,7 +229,11 @@ static exr_status dm_source(void *ctx, const exr_paint_source *source, const dou
 static exr_status mask_byte_from_rgba(const unsigned char p[4], int kind, const double bc[3],
                                       exr_pdf_function *function, unsigned char *out, exr_error *e) {
   double a = p[3] / 255.0, value = a;
-  if (kind) {
+  if (kind && p[3] == 255) {
+    /* Preserve exact neutral values (especially white) for discontinuous
+       transfer functions. Floating-point 0.3 + 0.59 + 0.11 is below 1. */
+    value = (30u * p[0] + 59u * p[1] + 11u * p[2]) / 25500.0;
+  } else if (kind) {
     double v0 = p[0] / 255.0 * a + bc[0] * (1.0 - a);
     double v1 = p[1] / 255.0 * a + bc[1] * (1.0 - a);
     double v2 = p[2] / 255.0 * a + bc[2] * (1.0 - a);
@@ -573,6 +577,7 @@ static exr_status build_mask(exr_pdf_file *file, uint32_t mask, const double set
       v = exr_pdf_value_at(file, id);
       { uint32_t at = v->first; while (at != EXR_PDF_NONE && count < 4) { uint32_t value; if (exr_pdf_resolve(file, at, &value, e) != EXR_OK || !number(file, value, &tmp[count])) return fail(e, EXR_FORMAT, "Invalid PDF soft mask backdrop"); count++; at = exr_pdf_value_at(file, at)->next; } }
     }
+    for (int k=0;k<count;k++) tmp[k]=fmax(0,fmin(1,tmp[k]));
     if (count == 1) { bc[0] = bc[1] = bc[2] = tmp[0]; }
     else if (count == 3) { bc[0] = tmp[0]; bc[1] = tmp[1]; bc[2] = tmp[2]; }
     else if (count == 4 && (group&EXR_PDF_GROUP_CMYK)) { memcpy(bc_cmyk,tmp,sizeof(bc_cmyk));config.background_cmyk=bc_cmyk; }
@@ -611,22 +616,10 @@ static exr_status build_mask(exr_pdf_file *file, uint32_t mask, const double set
       continue;
     }
     for(size_t x=0;x<width;x++) {
-      double a,value,output[4];i=y*width+x;
+      i=y*width+x;
       if(x && !memcmp(pixels+i*4,pixels+(i-1)*4,4)) { result[i]=result[i-1];continue; }
-      a=pixels[i*4+3]/255.;
-      value=a;
-      if(kind) {
-        double v0=pixels[i*4]/255.*a+bc[0]*(1-a);
-        double v1=pixels[i*4+1]/255.*a+bc[1]*(1-a);
-        double v2=pixels[i*4+2]/255.*a+bc[2]*(1-a);
-        value=.3*v0+.59*v1+.11*v2;
-      }
-      if(function) {
-        status=exr_pdf_function_eval(function,value,output,e);
-        if(status!=EXR_OK) goto done;
-        value=output[0];
-      }
-      result[i]=(unsigned char)fmax(0,fmin(255,floor(value*255+.5)));
+      status=mask_byte_from_rgba(pixels+i*4,kind,bc,function,result+i,e);
+      if(status!=EXR_OK) goto done;
     }
   }
   status=EXR_OK;

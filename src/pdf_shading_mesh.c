@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Mesh shadings, types 4 and 5 (PDF Reference 4.6.3). The mesh is rasterised into
+/* Mesh shadings, types 4 to 7 (ISO 32000-1 8.7.4.5). The mesh is rasterised into
    a bitmap covering its bounding box and emitted like axial and radial shadings,
    so the drawing sink needs no mesh interface. */
 #include "pdf_internal.h"
@@ -22,6 +22,7 @@ typedef struct {
   exr_pdf_function *function;exr_pdf_colorspace *space;unsigned components,intent;
   exr_raster_work *work;const exr_control *control;exr_error *error;
   unsigned native_cmyk;exr_bitmap inks;
+  double left,top,width,height;
 } mesh_painter;
 
 static unsigned long mesh_bits(mesh_stream *s,unsigned bits) {
@@ -53,11 +54,11 @@ static int mesh_read_vertex(mesh_stream *s,mesh_vertex *v,exr_pdf_function *func
   if(!mesh_read_point(s,v)) return 0;
   { int ok=mesh_read_color(s,v->rgb,function,space,intent,e);s->bit=(s->bit+7)&~(size_t)7;return ok; }
 }
-static exr_status mesh_triangle(exr_bitmap *bitmap,double left,double top,double scale,
+static exr_status mesh_triangle(exr_bitmap *bitmap,
                           const mesh_vertex *a,const mesh_vertex *b,const mesh_vertex *c,mesh_painter *paint) {
-  double ax=(a->x-left)*scale,ay=(a->y-top)*scale;
-  double bx=(b->x-left)*scale,by=(b->y-top)*scale;
-  double cx=(c->x-left)*scale,cy=(c->y-top)*scale;
+  double ax=(a->x-paint->left)/paint->width*bitmap->width,ay=(a->y-paint->top)/paint->height*bitmap->height;
+  double bx=(b->x-paint->left)/paint->width*bitmap->width,by=(b->y-paint->top)/paint->height*bitmap->height;
+  double cx=(c->x-paint->left)/paint->width*bitmap->width,cy=(c->y-paint->top)/paint->height*bitmap->height;
   double area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
   int x0,x1,y0,y1,x,y;
   if(fabs(area)<1e-9) return EXR_OK;
@@ -75,9 +76,11 @@ static exr_status mesh_triangle(exr_bitmap *bitmap,double left,double top,double
     double px=x+0.5,py=y+0.5;
     double w0=((bx-px)*(cy-py)-(by-py)*(cx-px))/area;
     double w1=((cx-px)*(ay-py)-(cy-py)*(ax-px))/area;
-    double w2=1.0-w0-w1;
+    double w2=((ax-px)*(by-py)-(ay-py)*(bx-px))/area;
     unsigned char *p;
-    if(w0<0||w1<0||w2<0) continue;
+    /* Evaluate all three oriented edges directly. Subtracting two
+       rounded weights from one can leave a crack on a shared diagonal. */
+    if(w0<0 || w1<0 || w2<0) continue;
     p=bitmap->pixels+(size_t)y*bitmap->stride+(size_t)x*4;
     { double native[4]={0},values[4]={0},rgb[3]={0};unsigned k;exr_status status;
       for(k=0;k<(paint->function ? 1u : paint->components);k++) native[k]=w0*a->rgb[k]+w1*b->rgb[k]+w2*c->rgb[k];
@@ -116,6 +119,32 @@ static void mesh_matrix(const double ctm[6],const double local[6],double out[6])
   out[3]=ctm[1]*local[2]+ctm[3]*local[3];
   out[4]=ctm[0]*local[4]+ctm[2]*local[5]+ctm[4];
   out[5]=ctm[1]*local[4]+ctm[3]*local[5]+ctm[5];
+}
+/* Map the *whole* decoded extent to the allocated texels. A minimum
+   common scale crops large coordinates; using a common scale after rounding
+   also loses thin lattices under a strongly anisotropic CTM. */
+static exr_status mesh_bitmap(mesh_painter *p,exr_bitmap *bitmap,const double ctm[6],
+                              double x0,double y0,double x1,double y1,double matrix[6]) {
+  double w=x1-x0,h=y1-y0,span=fmax(w,h);
+  double local[6]={w,0,0,h,x0,y0};
+  if(w<=0 || h<=0) return EXR_OK;
+  mesh_matrix(ctm,local,matrix);
+  for(unsigned i=0;i<6;i++) if(!isfinite(matrix[i]) || fabs(matrix[i])>1e7)
+    return exr_fail(p->error,EXR_LIMIT,"PDF mesh device transform exceeds budget");
+  if(matrix[0]*matrix[3]==matrix[1]*matrix[2]) return EXR_OK;
+  p->left=x0;p->top=y0;p->width=w;p->height=h;
+  double sx=fmax(w/span*MESH_MAX_SIDE,hypot(matrix[0],matrix[1]));
+  double sy=fmax(h/span*MESH_MAX_SIDE,hypot(matrix[2],matrix[3]));
+  bitmap->width=(unsigned)fmax(1,fmin(MESH_MAX_SIDE,ceil(sx)));
+  bitmap->height=(unsigned)fmax(1,fmin(MESH_MAX_SIDE,ceil(sy)));
+  bitmap->stride=bitmap->width*4;bitmap->channels=4;
+  bitmap->pixels=calloc(bitmap->height,bitmap->stride);
+  if(!bitmap->pixels) return exr_fail(p->error,EXR_MEMORY,"PDF mesh shading bitmap allocation failed");
+  if(p->native_cmyk) {
+    p->inks=*bitmap;p->inks.pixels=calloc(bitmap->height,bitmap->stride);
+    if(!p->inks.pixels) return exr_fail(p->error,EXR_MEMORY,"PDF mesh ink allocation failed");
+  }
+  return EXR_OK;
 }
 /* Types 6 and 7 (PDF 32000-1 8.7.4.5.7-8). A Coons patch carries 12 boundary
    control points; a tensor-product patch adds four interior points. Patches may
@@ -194,7 +223,7 @@ static void mesh_patch_color(const mesh_patch *p,double u,double v,double rgb[4]
   double w0=(1-u)*(1-v),w1=(1-u)*v,w2=u*v,w3=u*(1-v);unsigned k;
   for(k=0;k<4;k++) rgb[k]=w0*p->c[0].rgb[k]+w1*p->c[1].rgb[k]+w2*p->c[2].rgb[k]+w3*p->c[3].rgb[k];
 }
-static exr_status mesh_patch_paint(exr_bitmap *bitmap,double left,double top,double scale,
+static exr_status mesh_patch_paint(exr_bitmap *bitmap,
                              const mesh_patch *p,int tensor,mesh_vertex *lattice,size_t *triangles,mesh_painter *paint) {
   double minx=p->p[0].x,maxx=p->p[0].x,miny=p->p[0].y,maxy=p->p[0].y,span;
   unsigned n,iu,iv,k,points=tensor ? 16u : 12u;
@@ -204,7 +233,7 @@ static exr_status mesh_patch_paint(exr_bitmap *bitmap,double left,double top,dou
     if(p->p[k].y<miny) miny=p->p[k].y;
     if(p->p[k].y>maxy) maxy=p->p[k].y;
   }
-  span=fmax(maxx-minx,maxy-miny)*scale;
+  span=fmax((maxx-minx)/paint->width*bitmap->width,(maxy-miny)/paint->height*bitmap->height);
   n=(unsigned)ceil(span/6.0);
   if(n<4) n=4;
   if(n>MESH_PATCH_SUBDIV) n=MESH_PATCH_SUBDIV;
@@ -219,8 +248,8 @@ static exr_status mesh_patch_paint(exr_bitmap *bitmap,double left,double top,dou
     const mesh_vertex *a=&lattice[iv*(n+1)+iu],*b=a+1,*c=&lattice[(iv+1)*(n+1)+iu],*d=c+1;
     exr_status status;
     if(*triangles>MESH_MAX_TRIANGLES-2) return exr_fail(paint->error,EXR_LIMIT,"PDF mesh triangle limit exceeded");
-    status=mesh_triangle(bitmap,left,top,scale,a,b,c,paint);if(status!=EXR_OK) return status;(*triangles)++;
-    status=mesh_triangle(bitmap,left,top,scale,b,d,c,paint);if(status!=EXR_OK) return status;(*triangles)++;
+    status=mesh_triangle(bitmap,a,b,c,paint);if(status!=EXR_OK) return status;(*triangles)++;
+    status=mesh_triangle(bitmap,b,d,c,paint);if(status!=EXR_OK) return status;(*triangles)++;
   }
   return EXR_OK;
 }
@@ -231,7 +260,7 @@ static exr_status mesh_shading_patches(const double ctm[6],int type,mesh_stream 
   mesh_patch cur,prev;int tensor=type==7,have_prev=0;
   size_t patches=0,triangles=0,k;double minx=0,miny=0,maxx=0,maxy=0;
   int first=1;exr_bitmap bitmap={0};mesh_vertex *lattice=NULL;
-  double left,top,scale,local[6],matrix[6];exr_status status=EXR_OK;
+  double matrix[6];exr_status status=EXR_OK;
   for(;;) {
     int read;
     if(exr_control_cancel(paint->control,error)!=EXR_OK) return EXR_CANCELLED;
@@ -255,27 +284,10 @@ static exr_status mesh_shading_patches(const double ctm[6],int type,mesh_stream 
     if(++patches>MESH_MAX_PATCHES) return exr_fail(error,EXR_LIMIT,"PDF mesh patch limit exceeded");
   }
   if(!patches) return exr_fail(error,EXR_FORMAT,"Empty PDF mesh shading stream");
-  if(!(maxx>minx) || !(maxy>miny)) return exr_fail(error,EXR_FORMAT,"Degenerate PDF mesh shading");
-  scale=1.0;
-  { double span=maxx-minx>maxy-miny ? maxx-minx : maxy-miny; if(span>0) scale=MESH_MAX_SIDE/span; }
-  if(scale<1e-3) scale=1e-3;
-  {
-    unsigned side_x=(unsigned)fmax(1.0,ceil((maxx-minx)*scale));
-    unsigned side_y=(unsigned)fmax(1.0,ceil((maxy-miny)*scale));
-    if(side_x>MESH_MAX_SIDE) side_x=MESH_MAX_SIDE;
-    if(side_y>MESH_MAX_SIDE) side_y=MESH_MAX_SIDE;
-    bitmap.width=side_x;bitmap.height=side_y;bitmap.channels=4;bitmap.stride=side_x*4;
-    bitmap.pixels=calloc((size_t)bitmap.stride*side_y,1);
-    if(!bitmap.pixels) return exr_fail(error,EXR_MEMORY,"PDF mesh shading bitmap allocation failed");
-    if(paint->native_cmyk) {
-      paint->inks=bitmap;paint->inks.pixels=calloc((size_t)bitmap.stride*bitmap.height,1);
-      if(!paint->inks.pixels) { free(bitmap.pixels);return exr_fail(error,EXR_MEMORY,"PDF mesh ink allocation failed"); }
-    }
-  }
+  status=mesh_bitmap(paint,&bitmap,ctm,minx,miny,maxx,maxy,matrix);
+  if(status!=EXR_OK || !bitmap.pixels) { free(bitmap.pixels);return status; }
   lattice=malloc(((size_t)MESH_PATCH_SUBDIV+1)*((size_t)MESH_PATCH_SUBDIV+1)*sizeof(*lattice));
   if(!lattice) { free(bitmap.pixels); return exr_fail(error,EXR_MEMORY,"PDF mesh shading allocation failed"); }
-  left=minx;top=miny;
-  local[0]=maxx-minx;local[1]=0;local[2]=0;local[3]=maxy-miny;local[4]=left;local[5]=top;
   s->bit=0;s->truncated=0;have_prev=0;
   for(;;) {
     int read=mesh_patch_read(s,&cur,have_prev?&prev:NULL,tensor,function,space,intent,error);
@@ -283,11 +295,10 @@ static exr_status mesh_shading_patches(const double ctm[6],int type,mesh_stream 
       if(read<0) status=error->code!=EXR_OK ? error->code : exr_fail(error,EXR_FORMAT,"Truncated PDF mesh shading stream");
       break;
     }
-    status=mesh_patch_paint(&bitmap,left,top,scale,&cur,tensor,lattice,&triangles,paint);if(status!=EXR_OK) break;
+    status=mesh_patch_paint(&bitmap,&cur,tensor,lattice,&triangles,paint);if(status!=EXR_OK) break;
     prev=cur;have_prev=1;
   }
   if(status==EXR_OK) {
-    mesh_matrix(ctm,local,matrix);
     status=emit(context,&bitmap,paint->inks.pixels ? &paint->inks : NULL,matrix,state,error);
   }
   free(lattice);free(bitmap.pixels);
@@ -301,10 +312,10 @@ exr_status exr_pdf_shading_mesh(exr_pdf_file *file,exr_pdf_file *resource_file,u
   const exr_pdf_value *array;uint32_t at;
   const unsigned char *data=NULL;size_t size=0;
   double decode[12]={0,1,0,1,0,1,0,1,0,1,0,1};
-  double left,top,scale;unsigned side_x,side_y,vertices_per_row=0;
+  unsigned vertices_per_row=0;
   exr_pdf_colorspace *space=NULL;exr_pdf_function *function=NULL;
   mesh_vertex *points=NULL;size_t count=0;
-  mesh_stream stream;exr_bitmap bitmap={0};exr_status status=EXR_OK;double local[6],matrix[6];
+  mesh_stream stream;exr_bitmap bitmap={0};exr_status status=EXR_OK;double matrix[6];
   unsigned intent=state->intent;mesh_painter paint={0};
   if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
   if(type<4 || type>7) return exr_fail(error,EXR_UNSUPPORTED,"Only PDF mesh shading types 4 to 7 are implemented");
@@ -356,7 +367,7 @@ exr_status exr_pdf_shading_mesh(exr_pdf_file *file,exr_pdf_file *resource_file,u
   if(status!=EXR_OK) goto done;
   stream.data=data;stream.size=size;stream.decode=decode;
   paint=(mesh_painter){function,space,stream.components,intent,work,control,error,
-    native_cmyk && exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_CMYK,{0}};
+    native_cmyk && exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_CMYK,{0},0,0,0,0};
   if(type>=6) {
     status=mesh_shading_patches(ctm,type,&stream,function,space,intent,emit,context,error,&paint,state);
     goto done;
@@ -368,7 +379,10 @@ exr_status exr_pdf_shading_mesh(exr_pdf_file *file,exr_pdf_file *resource_file,u
       mesh_vertex v;unsigned flag=0;
       if(exr_control_cancel(control,error)!=EXR_OK) { status=EXR_CANCELLED;goto done; }
       if(stream.bit>=size*8) break;
-      if(type==4) flag=(unsigned)(mesh_bits(&stream,stream.flag)&3u);
+      if(type==4) {
+        flag=(unsigned)(mesh_bits(&stream,stream.flag)&3u);
+        if(flag==3 || (flag && !count)) { status=exr_fail(error,EXR_FORMAT,"Invalid PDF mesh shading edge flag");goto done; }
+      }
       if(!mesh_read_vertex(&stream,&v,function,space,intent,error)) { status=exr_fail(error,EXR_FORMAT,"Truncated PDF mesh shading stream"); goto done; }
       if(first_point) { minx=maxx=v.x;miny=maxy=v.y;first_point=0; }
       else { minx=fmin(minx,v.x);maxx=fmax(maxx,v.x);miny=fmin(miny,v.y);maxy=fmax(maxy,v.y); }
@@ -386,22 +400,11 @@ exr_status exr_pdf_shading_mesh(exr_pdf_file *file,exr_pdf_file *resource_file,u
       if(count>MESH_MAX_VERTICES) { status=exr_fail(error,EXR_LIMIT,"PDF mesh shading vertex limit exceeded"); goto done; }
     }
     if(!count) { status=exr_fail(error,EXR_FORMAT,"Empty PDF mesh shading stream"); goto done; }
-    if(!(maxx>minx) || !(maxy>miny)) { status=exr_fail(error,EXR_FORMAT,"Degenerate PDF mesh shading"); goto done; }
-    scale=1.0;
-    { double span=maxx-minx>maxy-miny ? maxx-minx : maxy-miny; if(span>0) scale=MESH_MAX_SIDE/span; }
-    if(scale<1e-3) scale=1e-3;
-    side_x=(unsigned)fmax(1.0,ceil((maxx-minx)*scale));side_y=(unsigned)fmax(1.0,ceil((maxy-miny)*scale));
-    if(side_x>MESH_MAX_SIDE) side_x=MESH_MAX_SIDE;
-    if(side_y>MESH_MAX_SIDE) side_y=MESH_MAX_SIDE;
-    bitmap.width=side_x;bitmap.height=side_y;bitmap.channels=4;bitmap.stride=side_x*4;
-    bitmap.pixels=calloc((size_t)bitmap.stride*side_y,1);
-    if(!bitmap.pixels) { status=exr_fail(error,EXR_MEMORY,"PDF mesh shading bitmap allocation failed"); goto done; }
-    if(paint.native_cmyk) {
-      paint.inks=bitmap;paint.inks.pixels=calloc((size_t)bitmap.stride*bitmap.height,1);
-      if(!paint.inks.pixels) { status=exr_fail(error,EXR_MEMORY,"PDF mesh ink allocation failed");goto done; }
+    if(type==5 && (count%vertices_per_row || count<=vertices_per_row)) {
+      status=exr_fail(error,EXR_FORMAT,"Invalid PDF mesh shading lattice");goto done;
     }
-    left=minx;top=miny;
-    local[0]=maxx-minx;local[1]=0;local[2]=0;local[3]=maxy-miny;local[4]=left;local[5]=top;
+    status=mesh_bitmap(&paint,&bitmap,ctm,minx,miny,maxx,maxy,matrix);
+    if(status!=EXR_OK || !bitmap.pixels) goto done;
     /* Second pass paints the mesh. */
     stream.bit=0;stream.truncated=0;
     if(type==4) {
@@ -418,13 +421,13 @@ exr_status exr_pdf_shading_mesh(exr_pdf_file *file,exr_pdf_file *resource_file,u
           (void)mesh_bits(&stream,stream.flag);
           if(!mesh_read_vertex(&stream,&vc,function,space,intent,error)) break;
           a=v;b=vb;c=vc;have_prev=1;
-          status=mesh_triangle(&bitmap,left,top,scale,&a,&b,&c,&paint);if(status!=EXR_OK) goto done;
+          status=mesh_triangle(&bitmap,&a,&b,&c,&paint);if(status!=EXR_OK) goto done;
         } else if(have_prev && flag==1) {
           a=b;b=c;c=v;
-          status=mesh_triangle(&bitmap,left,top,scale,&a,&b,&c,&paint);if(status!=EXR_OK) goto done;
+          status=mesh_triangle(&bitmap,&a,&b,&c,&paint);if(status!=EXR_OK) goto done;
         } else if(have_prev && flag==2) {
           /* PDF reference 4.6.3: flag 2 continues from the edge (va, vc). */
-          status=mesh_triangle(&bitmap,left,top,scale,&a,&c,&v,&paint);if(status!=EXR_OK) goto done;
+          status=mesh_triangle(&bitmap,&a,&c,&v,&paint);if(status!=EXR_OK) goto done;
           b=c; c=v; /* va stays at the shared corner */
         } else { status=exr_fail(error,EXR_FORMAT,"Invalid PDF mesh shading edge flag"); goto done; }
       }
@@ -438,16 +441,14 @@ exr_status exr_pdf_shading_mesh(exr_pdf_file *file,exr_pdf_file *resource_file,u
         index++;
       }
       if(index<count) { status=exr_fail(error,EXR_FORMAT,"Truncated PDF mesh shading stream"); goto done; }
-      if(count%vertices_per_row || count<=vertices_per_row) { status=exr_fail(error,EXR_FORMAT,"Invalid PDF mesh shading lattice"); goto done; }
       { size_t row,column,rows=count/vertices_per_row;
         for(row=0;row+1<rows;row++) for(column=0;column+1<vertices_per_row;column++) {
           size_t i0=row*vertices_per_row+column,i1=i0+1,i2=i0+vertices_per_row,i3=i2+1;
-          status=mesh_triangle(&bitmap,left,top,scale,&points[i0],&points[i1],&points[i2],&paint);if(status!=EXR_OK) goto done;
-          status=mesh_triangle(&bitmap,left,top,scale,&points[i1],&points[i3],&points[i2],&paint);if(status!=EXR_OK) goto done;
+          status=mesh_triangle(&bitmap,&points[i0],&points[i1],&points[i2],&paint);if(status!=EXR_OK) goto done;
+          status=mesh_triangle(&bitmap,&points[i1],&points[i3],&points[i2],&paint);if(status!=EXR_OK) goto done;
         }
       }
     }
-    mesh_matrix(ctm,local,matrix);
     status=emit(context,&bitmap,paint.inks.pixels ? &paint.inks : NULL,matrix,state,error);
   }
 done:

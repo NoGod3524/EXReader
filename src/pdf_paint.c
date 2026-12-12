@@ -32,7 +32,26 @@ _Thread_local FILE *exr_pdf_diag_trace;
 #endif
 typedef struct { const exr_pdf_font *key; exr_pdf_face *face; } paint_face;
 typedef struct { unsigned char *pixels;size_t bytes; } paint_mask;
+/* Pattern colours have a resource identity as well as components. Keep the
+   two selectors local to each content stream and its q/Q frames. The ordinary
+   walker still owns paths, clipping, text, forms, images and transparency. */
 typedef struct {
+  uint32_t id,base,resources;
+  unsigned enabled;
+  double rgb[3],anchor[6];
+} pattern_color;
+typedef struct { pattern_color fill,stroke; } pattern_pair;
+typedef struct pdf_painter pdf_painter;
+typedef struct {
+  pdf_painter *painter;
+  exr_pdf_operator_fn visit;
+  void *reader;
+  uint32_t resources;
+  double anchor[6];
+  pattern_pair current,saved[128];
+  size_t depth;
+} pattern_scope;
+struct pdf_painter {
   exr_draw_sink_ex sink; FT_Library library; exr_pdf_program_fn program; void *program_context; const exr_control *control; exr_raster_work *work;
   exr_icc *cmyk_profile;
   exr_pdf_file *file; /* mask rendering needs the object arena */
@@ -40,7 +59,122 @@ typedef struct {
   paint_mask group_masks[32];size_t group_depth,*mask_bytes;
   exr_canvas *bitmap_canvas;
   unsigned char text_coverage[8][256];
-} pdf_painter;
+  pdf_painter *parent;
+  pattern_scope *patterns;
+  void *reader;
+  double initial[6],clip_matrix[6];
+  uint32_t tile;
+  size_t tile_bytes;
+};
+/* exr_pdf_content_ops_resources receives the walker's private reader, not
+   its drawing context. Bind the two for this synchronous visit only. Nested
+   rasterizers push their own binding; unrelated text walks and mask probes
+   have a different reader and bypass the decorator. */
+#ifdef _MSC_VER
+static __declspec(thread) pdf_painter *active_painter;
+#else
+static _Thread_local pdf_painter *active_painter;
+#endif
+
+static exr_status pattern_field(exr_pdf_file *file,uint32_t id,const char *key,uint32_t *out,exr_error *e) {
+  return exr_pdf_resolve(file,exr_pdf_get(file,id,key),out,e);
+}
+static exr_status pattern_resource(pattern_scope *scope,exr_pdf_file *arena,uint32_t name,
+                                   const char *kind,uint32_t *out,exr_error *e) {
+  size_t n;char key[128];uint32_t dict;
+  const unsigned char *s=exr_pdf_bytes(arena,name,&n);
+  exr_pdf_file *file=scope->painter->file;
+  if(!s || !n || n>=sizeof(key) || exr_pdf_value_at(arena,name)->kind!=EXR_PDF_NAME || memchr(s,0,n))
+    return exr_fail(e,EXR_FORMAT,"Invalid PDF pattern resource name");
+  memcpy(key,s,n);key[n]=0;
+  exr_status status=pattern_field(file,scope->resources,kind,&dict,e);
+  return status==EXR_OK ? pattern_field(file,dict,key,out,e) : status;
+}
+static int pattern_number(exr_pdf_file *file,uint32_t id,double *out) {
+  const exr_pdf_value *v=exr_pdf_value_at(file,id);
+  if(!v || (v->kind!=EXR_PDF_INT && v->kind!=EXR_PDF_REAL)) return 0;
+  *out=v->kind==EXR_PDF_INT ? (double)v->u.integer : v->u.number;
+  return isfinite(*out) && fabs(*out)<=1e7;
+}
+static exr_status pattern_space(pattern_scope *scope,pattern_color *color,exr_pdf_file *arena,uint32_t name,exr_error *e) {
+  exr_pdf_file *file=scope->painter->file;
+  uint32_t id=EXR_PDF_NONE,base=EXR_PDF_NONE;
+  color->enabled=0;
+  if(!exr_pdf_name_is(arena,name,"Pattern")) {
+    if(exr_pdf_name_is(arena,name,"DeviceGray") || exr_pdf_name_is(arena,name,"DeviceRGB") ||
+       exr_pdf_name_is(arena,name,"DeviceCMYK")) return EXR_OK;
+    exr_status status=pattern_resource(scope,arena,name,"ColorSpace",&id,e);
+    if(status!=EXR_OK) return status;
+    const exr_pdf_value *v=exr_pdf_value_at(file,id);
+    if(v && v->kind==EXR_PDF_ARRAY && v->first!=EXR_PDF_NONE) {
+      uint32_t first=v->first,next=exr_pdf_value_at(file,first)->next;
+      status=exr_pdf_resolve(file,first,&id,e);
+      if(status!=EXR_OK) return status;
+      if(!exr_pdf_name_is(file,id,"Pattern")) return EXR_OK;
+      if(next==EXR_PDF_NONE || exr_pdf_value_at(file,next)->next!=EXR_PDF_NONE)
+        return exr_fail(e,EXR_FORMAT,"Invalid uncolored PDF pattern space");
+      status=exr_pdf_resolve(file,next,&base,e);
+      if(status!=EXR_OK) return status;
+      if(base==EXR_PDF_NONE) return exr_fail(e,EXR_FORMAT,"Missing PDF pattern base color space");
+    } else if(!exr_pdf_name_is(file,id,"Pattern")) return EXR_OK;
+  }
+  color->enabled=1;color->base=base;color->id=EXR_PDF_NONE;color->resources=scope->resources;
+  return EXR_OK;
+}
+static exr_status pattern_select(pattern_scope *scope,pattern_color *color,exr_pdf_file *arena,
+                                const uint32_t *args,size_t n,exr_error *e) {
+  pdf_painter *r=scope->painter;
+  if(!n || n>EXR_PDF_MAX_COLORANTS+1) return exr_fail(e,EXR_FORMAT,"Invalid PDF pattern operands");
+  exr_status status=pattern_resource(scope,arena,args[n-1],"Pattern",&color->id,e);
+  if(status!=EXR_OK) return status;
+  if(color->id==EXR_PDF_NONE) return exr_fail(e,EXR_FORMAT,"Missing PDF pattern resource");
+  memcpy(color->anchor,scope->anchor,sizeof(color->anchor));
+  if(color->base==EXR_PDF_NONE)
+    return n==1 ? EXR_OK : exr_fail(e,EXR_FORMAT,"Colored PDF pattern takes no base color");
+  exr_pdf_colorspace *space=NULL;
+  double components[EXR_PDF_MAX_COLORANTS]={0};
+  for(size_t i=0;i+1<n;i++) if(!pattern_number(arena,args[i],components+i))
+    return exr_fail(e,EXR_FORMAT,"Invalid PDF pattern component");
+  status=exr_pdf_colorspace_open(r->file,color->base,r->file,color->resources,r->control,&space,e);
+  if(status!=EXR_OK) return status;
+  if(n-1!=exr_pdf_colorspace_components(space)) status=exr_fail(e,EXR_FORMAT,"Wrong PDF pattern component count");
+  else if(!exr_vector_work(r->work,exr_pdf_colorspace_cost(space))) status=exr_fail(e,EXR_LIMIT,"PDF pattern color work limit");
+  else status=exr_pdf_colorspace_rgb(space,components,color->rgb,e);
+  exr_pdf_colorspace_free(space);
+  return status;
+}
+static exr_status pattern_op(void *ctx,exr_pdf_file *arena,const char *op,const uint32_t *args,size_t n,exr_error *e) {
+  pattern_scope *scope=ctx;
+  pattern_color *color=op[0]>='A' && op[0]<='Z' ? &scope->current.stroke : &scope->current.fill;
+  if(n==1 && (!strcmp(op,"cs") || !strcmp(op,"CS"))) {
+    exr_status status=pattern_space(scope,color,arena,args[0],e);
+    if(status!=EXR_OK || color->enabled) return status;
+  } else if(color->enabled && (!strcmp(op,"scn") || !strcmp(op,"SCN")))
+    return pattern_select(scope,color,arena,args,n,e);
+  else if(!strcmp(op,"rg") || !strcmp(op,"RG") || !strcmp(op,"k") || !strcmp(op,"K") ||
+          !strcmp(op,"g") || !strcmp(op,"G")) color->enabled=0;
+  else if(!strcmp(op,"q") && scope->depth<128) scope->saved[scope->depth++]=scope->current;
+  else if(!strcmp(op,"Q") && scope->depth) scope->current=scope->saved[--scope->depth];
+  return scope->visit(scope->reader,arena,op,args,n,e);
+}
+exr_status exr_pdf_paint_ops_resources(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
+  exr_pdf_operator_fn visit,void *reader,size_t *budget,const exr_control *control,exr_error *e) {
+  pdf_painter *r=active_painter;
+  int root=r && !r->reader;
+  if(root && file==r->file) r->reader=reader;
+  if(!r || file!=r->file || reader!=r->reader ||
+     (!r->patterns && exr_pdf_get(file,resources,"Pattern")==EXR_PDF_NONE))
+    return exr_pdf_content_ops_resources(file,resources,data,size,visit,reader,budget,control,e);
+  pattern_scope *outer=r->patterns,*scope=calloc(1,sizeof(*scope));
+  if(!scope) return exr_fail(e,EXR_MEMORY,"PDF pattern state allocation failed");
+  scope->painter=r;scope->visit=visit;scope->reader=reader;scope->resources=resources;
+  if(outer) scope->current=outer->current;
+  memcpy(scope->anchor,root ? r->initial : r->clip_matrix,sizeof(scope->anchor));
+  r->patterns=scope;
+  exr_status status=exr_pdf_content_ops_resources(file,resources,data,size,pattern_op,scope,budget,control,e);
+  r->patterns=outer;free(scope);
+  return status;
+}
 /* Match the unbiased byte conversion of Uint8ClampedArray. Quantize PDF
    paint operands once, before the blend function sees them. Do not depend
    on the host rounding mode or change the precision of group composition. */
@@ -52,6 +186,11 @@ static unsigned color_byte(double component) {
      a single digit can land one floating-point step above a half byte. */
   if(fabs(delta)<=DBL_EPSILON*value) return lower+(lower&1);
   return lower+(delta>0);
+}
+/* Synthetic paths use the same half-byte rule as DeviceGray and DeviceRGB
+   page operators. Inputs have already been clamped to the unit interval. */
+uint32_t exr_pdf_opaque_device_rgb(const double rgb[3]) {
+  return (color_byte(rgb[0])<<24)|(color_byte(rgb[1])<<16)|(color_byte(rgb[2])<<8)|255u;
 }
 static uint32_t rgba(pdf_painter *paint,const exr_pdf_color *c,unsigned intent) {
   unsigned r,g,b,a=(unsigned)floor(c->alpha*255+.5);
@@ -111,8 +250,13 @@ static exr_status blend_state(pdf_painter *r,exr_blend_mode mode,exr_error *e) {
   }
   return mode==EXR_BLEND_NORMAL ? EXR_OK : exr_fail(e,EXR_FORMAT,"Drawing consumer does not support blend state");
 }
+static exr_status pattern_geometry(pdf_painter *r,const exr_vector_segment *segments,size_t count,const double transform[6],
+                             const exr_pdf_paint_state *paint,unsigned flags,exr_vector_rule rule,int text_clip,exr_error *e);
 static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,size_t count,const double transform[6],
                              const exr_pdf_paint_state *paint,unsigned flags,exr_vector_rule rule,int text_clip,exr_error *e) {
+  if(r->patterns && (((flags&EXR_PDF_FILL) && r->patterns->current.fill.enabled) ||
+                     ((flags&EXR_PDF_STROKE) && r->patterns->current.stroke.enabled)))
+    return pattern_geometry(r,segments,count,transform,paint,flags,rule,text_clip,e);
   exr_draw_style style=exr_draw_style_defaults(); exr_status status=EXR_OK; paint_mask mask={0}; int painting;
   int native_cmyk=paint->fill.space==EXR_PDF_DEVICE_CMYK || paint->stroke.space==EXR_PDF_DEVICE_CMYK;
   if((native_cmyk || (r->sink.path_cmyk && !r->sink.base.path)) && !r->cmyk_profile) {
@@ -143,6 +287,9 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
   return status;
 }
 static exr_status path_event(void *context,const exr_pdf_path_paint *p,exr_error *e) {
+  /* A Form installs its transformed BBox immediately before visiting its
+     stream. That CTM becomes the default user space of its own patterns. */
+  if(p->flags&EXR_PDF_CLIP) memcpy(((pdf_painter *)context)->clip_matrix,p->paint.matrix,sizeof(p->paint.matrix));
   unsigned flags=exr_pdf_diag_skip(EXR_DIAG_PATH) ? p->flags&EXR_PDF_CLIP : p->flags;
   if(!flags) return EXR_OK;
   return geometry(context,p->segments,p->count,NULL,&p->paint,flags,p->rule,0,e);
@@ -202,7 +349,7 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
   }
   /* Restrict grid fitting to ordinary opaque fallback text on the display
      bitmap. Clipping, embedded programs and vector sinks retain outlines. */
-  if(r->bitmap_canvas && !info->program && !info->vertical && flags==EXR_PDF_FILL &&
+  if(r->bitmap_canvas && (!r->patterns || !r->patterns->current.fill.enabled) && !info->program && !info->vertical && flags==EXR_PDF_FILL &&
      g->paint.blend==EXR_BLEND_NORMAL && g->paint.fill.alpha==1 &&
      g->paint.fill.space!=EXR_PDF_DEVICE_CMYK && g->paint.smask==EXR_PDF_NONE &&
      !r->bitmap_canvas->gray_groups && !r->bitmap_canvas->cmyk_groups &&
@@ -325,6 +472,297 @@ static exr_status source_event(void *context,const exr_paint_source *source,cons
   if(mask.pixels) status=mask_end(r,&mask,status,e);
   return status;
 }
+
+static exr_status pattern_array(pdf_painter *r,uint32_t id,double *out,unsigned n,exr_error *e) {
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,id);
+  if(!v || v->kind!=EXR_PDF_ARRAY) return exr_fail(e,EXR_FORMAT,"Invalid PDF pattern array");
+  uint32_t at=v->first;
+  for(unsigned i=0;i<n;i++) {
+    uint32_t value;
+    if(at==EXR_PDF_NONE) return exr_fail(e,EXR_FORMAT,"Short PDF pattern array");
+    exr_status status=exr_pdf_resolve(r->file,at,&value,e);
+    if(status!=EXR_OK) return status;
+    if(!pattern_number(r->file,value,out+i)) return exr_fail(e,EXR_FORMAT,"Invalid PDF pattern number");
+    at=exr_pdf_value_at(r->file,at)->next;
+  }
+  return at==EXR_PDF_NONE ? EXR_OK : exr_fail(e,EXR_FORMAT,"Long PDF pattern array");
+}
+static exr_status pattern_box(pdf_painter *r,uint32_t id,double b[4],exr_error *e) {
+  exr_status status=pattern_array(r,id,b,4,e);
+  if(status==EXR_OK) for(unsigned i=0;i<2;i++) if(b[i]>b[i+2]) {
+    double a=b[i];b[i]=b[i+2];b[i+2]=a;
+  }
+  return status;
+}
+static exr_status pattern_scalar(pdf_painter *r,uint32_t id,const char *key,double *out,exr_error *e) {
+  uint32_t value;
+  exr_status status=pattern_field(r->file,id,key,&value,e);
+  if(status!=EXR_OK) return status;
+  return pattern_number(r->file,value,out) ? EXR_OK : exr_fail(e,EXR_FORMAT,"Invalid PDF pattern %s",key);
+}
+typedef struct {
+  pdf_painter *painter;
+  const pattern_color *color;
+  exr_bitmap cell;
+  double x,y,width,height,dx,dy;
+  unsigned nx,ny;
+} pattern_tile;
+static exr_status tile_sample(void *context,double x,double y,unsigned space,double color[4],
+                              double *shape,double *opacity,exr_error *e) {
+  const pattern_tile *t=context;
+  double a=0,rgb[3]={0};
+  if(!exr_vector_work(t->painter->work,t->nx*t->ny))
+    return exr_fail(e,EXR_LIMIT,"PDF pattern sampling work limit");
+  /* A step need not equal the cell extent. The positive remainder also
+     handles mirrored matrices, negative steps and nonzero BBox origins. */
+  double u=fmod(x-t->x,t->dx),v=fmod(y-t->y,t->dy);
+  if(u<0) u+=t->dx;
+  if(v<0) v+=t->dy;
+  for(unsigned j=0;j<t->ny;j++) {
+    double sy=v+j*t->dy;
+    if(!(sy<t->height)) break;
+    unsigned iy=(unsigned)fmin(t->cell.height-1,sy/t->height*t->cell.height);
+    for(unsigned i=0;i<t->nx;i++) {
+      double sx=u+i*t->dx;
+      if(!(sx<t->width)) break;
+      unsigned ix=(unsigned)fmin(t->cell.width-1,sx/t->width*t->cell.width);
+      const unsigned char *p=t->cell.pixels+iy*t->cell.stride+ix*4;
+      double alpha=p[3]/255.;
+      for(unsigned k=0;k<3;k++) rgb[k]=rgb[k]*(1-alpha)+(p[k]/255.)*alpha;
+      a=a*(1-alpha)+alpha;
+    }
+  }
+  *shape=a;*opacity=1;
+  if(!a) return EXR_OK;
+  for(unsigned k=0;k<3;k++) rgb[k]=t->color->base!=EXR_PDF_NONE ? t->color->rgb[k] : fmin(1,rgb[k]/a);
+  if(space==EXR_GROUP_CMYK) {
+    if(!exr_vector_work(t->painter->work,exr_icc_cost(t->painter->cmyk_profile)))
+      return exr_fail(e,EXR_LIMIT,"PDF pattern conversion work limit");
+    exr_device_cmyk_from_rgb(t->painter->cmyk_profile,rgb,color);
+  } else memcpy(color,rgb,sizeof(rgb));
+  return EXR_OK;
+}
+static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const double matrix[6],
+                                  const exr_pdf_paint_state *paint,exr_error *e) {
+  uint32_t id=color->id,box=EXR_PDF_NONE,resources=EXR_PDF_NONE;
+  double b[4],type=0,tiling=1;
+  const unsigned char *data;size_t size,active=0;unsigned depth=0;
+  pattern_tile tile={0};
+  exr_pdf_raster_config config={0};
+  exr_status status=pattern_scalar(r,id,"PaintType",&type,e);
+  if(status==EXR_OK && exr_pdf_get(r->file,id,"TilingType")!=EXR_PDF_NONE)
+    status=pattern_scalar(r,id,"TilingType",&tiling,e);
+  if(status==EXR_OK) status=pattern_field(r->file,id,"BBox",&box,e);
+  if(status==EXR_OK) status=pattern_box(r,box,b,e);
+  if(status==EXR_OK) status=pattern_scalar(r,id,"XStep",&tile.dx,e);
+  if(status==EXR_OK) status=pattern_scalar(r,id,"YStep",&tile.dy,e);
+  if(status==EXR_OK) status=pattern_field(r->file,id,"Resources",&resources,e);
+  if(status!=EXR_OK) return status;
+  if(exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_STREAM || !tile.dx || !tile.dy ||
+     (tiling!=1 && tiling!=2 && tiling!=3) || type!=(color->base==EXR_PDF_NONE ? 1 : 2))
+    return exr_fail(e,EXR_FORMAT,"Invalid PDF tiling pattern type, color or step");
+  if(!r->sink.paint) return exr_fail(e,EXR_UNSUPPORTED,"PDF tiling requires a paint source sink");
+  if(resources==EXR_PDF_NONE) resources=color->resources;
+  else if(exr_pdf_value_at(r->file,resources)->kind!=EXR_PDF_DICT)
+    return exr_fail(e,EXR_FORMAT,"Invalid PDF tiling resources");
+  for(pdf_painter *parent=r;parent;parent=parent->parent) if(parent->tile!=EXR_PDF_NONE) {
+    if(parent->file==r->file && parent->tile==id) return exr_fail(e,EXR_FORMAT,"Cyclic PDF tiling pattern");
+    if(++depth>=8) return exr_fail(e,EXR_LIMIT,"PDF tiling pattern depth exceeds 8");
+    active+=parent->tile_bytes;
+  }
+  tile.painter=r;tile.color=color;tile.x=b[0];tile.y=b[1];tile.width=b[2]-b[0];tile.height=b[3]-b[1];
+  tile.dx=fabs(tile.dx);tile.dy=fabs(tile.dy);
+  if(!tile.width || !tile.height) return EXR_OK;
+  double nx=ceil(tile.width/tile.dx),ny=ceil(tile.height/tile.dy);
+  if(nx*ny>256) return exr_fail(e,EXR_LIMIT,"PDF tiling pattern overlap exceeds 256 cells");
+  tile.nx=(unsigned)nx;tile.ny=(unsigned)ny;
+  /* Rasterize one clipped cell. Repetition is per sample, independent of
+     the number of tiles intersecting the page or the sign of the steps. */
+  config.width=(unsigned)fmax(1,fmin(2048,ceil(tile.width*hypot(matrix[0],matrix[1]))));
+  config.height=(unsigned)fmax(1,fmin(2048,ceil(tile.height*hypot(matrix[2],matrix[3]))));
+  size_t bytes=(size_t)config.width*config.height*4;
+  if(bytes+active>32u*1024*1024 || !exr_vector_work(r->work,bytes))
+    return exr_fail(e,EXR_LIMIT,"PDF tiling pattern cell budget exceeded");
+  if(image_space(r)==EXR_GROUP_CMYK && !r->cmyk_profile) {
+    status=exr_icc_default_cmyk(r->control,&r->cmyk_profile,e);
+    if(status!=EXR_OK) return status;
+  }
+  status=exr_pdf_stream_data(r->file,id,&data,&size,e);
+  if(status!=EXR_OK) return status;
+  if(!exr_vector_work(r->work,size)) return exr_fail(e,EXR_LIMIT,"PDF tiling content exceeds work limit");
+  double sx=config.width/tile.width,sy=config.height/tile.height;
+  double local[6]={sx,0,0,sy,-tile.x*sx,-tile.y*sy};
+  for(unsigned k=0;k<6;k++) if(!isfinite(local[k]) || fabs(local[k])>1e7)
+    return exr_fail(e,EXR_LIMIT,"PDF tiling cell transform exceeds budget");
+  config.channels=4;config.work=r->work;config.layer_budget=r->layer_budget;config.active_mask_bytes=r->mask_bytes;
+  config.program=r->program;config.context=r->program_context;
+  r->tile=id;r->tile_bytes=bytes;
+  status=exr_pdf_raster_content(r->file,resources,data,size,local,&config,r->control,&tile.cell,e);
+  r->tile=EXR_PDF_NONE;r->tile_bytes=0;
+  if(status==EXR_OK) {
+    exr_paint_source source={sizeof(source),tile_sample,&tile};
+    status=source_event(r,&source,matrix,paint,e);
+  }
+  exr_buffer_put(exr_pdf_buffer_pool(r->file),tile.cell.pixels,bytes);
+  return status;
+}
+
+typedef struct { double rgb[3],inks[4]; } pattern_background;
+static exr_status background_sample(void *context,double x,double y,unsigned space,double color[4],
+                                    double *shape,double *opacity,exr_error *e) {
+  const pattern_background *b=context;
+  (void)x;(void)y;(void)e;
+  if(space==EXR_GROUP_CMYK) memcpy(color,b->inks,sizeof(b->inks));
+  else memcpy(color,b->rgb,sizeof(b->rgb));
+  *shape=*opacity=1;
+  return EXR_OK;
+}
+static exr_status shading_background(pdf_painter *r,uint32_t shading,uint32_t resources,uint32_t bg,
+                                     const double matrix[6],const exr_pdf_paint_state *paint,exr_error *e) {
+  uint32_t cs;exr_pdf_colorspace *space=NULL;
+  double values[EXR_PDF_MAX_COLORANTS]={0};
+  pattern_background b={0};
+  exr_status status=pattern_field(r->file,shading,"ColorSpace",&cs,e);
+  if(status==EXR_OK) status=exr_pdf_colorspace_open(r->file,cs,r->file,resources,r->control,&space,e);
+  if(status==EXR_OK) status=pattern_array(r,bg,values,exr_pdf_colorspace_components(space),e);
+  if(status==EXR_OK) status=exr_pdf_colorspace_rgb_intent(space,values,b.rgb,paint->intent,e);
+  if(status==EXR_OK && image_space(r)==EXR_GROUP_CMYK) {
+    if(exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_CMYK) {
+      for(unsigned k=0;k<4;k++) b.inks[k]=fmin(1,fmax(0,values[k]));
+    } else {
+      if(!r->cmyk_profile) status=exr_icc_default_cmyk(r->control,&r->cmyk_profile,e);
+      if(status==EXR_OK) exr_device_cmyk_from_rgb(r->cmyk_profile,b.rgb,b.inks);
+    }
+  }
+  exr_pdf_colorspace_free(space);
+  if(status!=EXR_OK) return status;
+  exr_paint_source source={sizeof(source),background_sample,&b};
+  return source_event(r,&source,matrix,paint,e);
+}
+static exr_status shading_pattern(pdf_painter *r,const pattern_color *color,const double matrix[6],
+                                   const exr_pdf_paint_state *paint,exr_error *e) {
+  uint32_t id,bbox=EXR_PDF_NONE,bg=EXR_PDF_NONE;int begun=0;
+  exr_status status=pattern_field(r->file,color->id,"Shading",&id,e);
+  if(status==EXR_OK) status=pattern_field(r->file,id,"BBox",&bbox,e);
+  if(status==EXR_OK) status=pattern_field(r->file,id,"Background",&bg,e);
+  if(status!=EXR_OK) return status;
+  if(color->base!=EXR_PDF_NONE || id==EXR_PDF_NONE) return exr_fail(e,EXR_FORMAT,"Invalid PDF shading pattern");
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,bbox);
+  if(v && v->kind!=EXR_PDF_NULL) {
+    double b[4];
+    status=pattern_box(r,bbox,b,e);if(status!=EXR_OK) return status;
+    exr_path_segment rect[5]={
+      {EXR_PATH_MOVE,{{b[0],b[1]}}},{EXR_PATH_LINE,{{b[2],b[1]}}},
+      {EXR_PATH_LINE,{{b[2],b[3]}}},{EXR_PATH_LINE,{{b[0],b[3]}}},{.verb=EXR_PATH_CLOSE}};
+    status=r->sink.base.clip(r->sink.base.context,rect,5,matrix,EXR_FILL_NONZERO,0,e);
+    if(status!=EXR_OK || e->code!=EXR_OK) return status==EXR_OK ? e->code : status;
+  }
+  exr_pdf_paint_state inner=*paint;
+  v=exr_pdf_value_at(r->file,bg);
+  /* Table 78: only a pattern paints Background. Composite it and the
+     shading as one object when the caller supplies an alpha or mask. */
+  if(v && v->kind!=EXR_PDF_NULL) {
+    if(!r->sink.paint) return exr_fail(e,EXR_UNSUPPORTED,"Shading background requires a paint source sink");
+    if(paint->fill.alpha!=1 || paint->blend!=EXR_BLEND_NORMAL || paint->smask!=EXR_PDF_NONE) {
+      status=begin_group_event(r,paint,EXR_GROUP_ISOLATED,e);
+      if(status!=EXR_OK) return status;
+      begun=1;inner.fill.alpha=1;inner.blend=EXR_BLEND_NORMAL;inner.smask=EXR_PDF_NONE;
+    }
+    status=shading_background(r,id,color->resources,bg,matrix,&inner,e);
+  }
+  if(status==EXR_OK) status=exr_pdf_shading_draw(r->file,r->file,color->resources,id,matrix,&inner,
+    r->work,shading_event,r->sink.paint ? source_event : NULL,r,image_space(r)==EXR_GROUP_CMYK,r->control,e);
+  if(begun) {
+    exr_error cleanup={0};
+    exr_status ended=end_layer_event(r,status==EXR_OK,status==EXR_OK ? e : &cleanup);
+    if(status==EXR_OK) status=ended;
+  }
+  return status;
+}
+
+/* Pattern strokes use the same flatten/dash/stroke sequence and tolerances
+   as the canvas. The union of its outline contours is a nonzero clip. */
+static exr_status pattern_stroke_clip(pdf_painter *r,const exr_vector_segment *segments,size_t count,
+                                      const double transform[6],const exr_pdf_paint_state *paint,exr_error *e) {
+  const double *m=paint->matrix;
+  double det=m[0]*m[3]-m[1]*m[2];
+  if(!det) return exr_fail(e,EXR_FORMAT,"Singular PDF pattern stroke transform");
+  double inv[6]={m[3]/det,-m[1]/det,-m[2]/det,m[0]/det,0,0},local[6];
+  inv[4]=-inv[0]*m[4]-inv[2]*m[5];inv[5]=-inv[1]*m[4]-inv[3]*m[5];
+  if(transform) multiply(inv,transform,local);
+  else memcpy(local,inv,sizeof(inv));
+  double scale=hypot(m[0],m[1])+hypot(m[2],m[3]);
+  exr_vector_polyline flat={0},dash={0},outline={0};
+  exr_status status=exr_vector_flatten(segments,count,local,.125/fmax(1,scale),&flat,r->work,r->control,e);
+  if(status==EXR_OK && paint->dash_count)
+    status=exr_vector_dash(&flat,paint->dashes,paint->dash_count,paint->dash_phase,&dash,r->work,r->control,e);
+  if(status==EXR_OK)
+    status=exr_vector_stroke(paint->dash_count ? &dash : &flat,&paint->line,m,.125,&outline,r->work,r->control,e);
+  exr_vector_polyline_free(&flat);exr_vector_polyline_free(&dash);
+  if(status==EXR_OK) {
+    size_t n=outline.point_count+outline.contour_count,at=0;
+    exr_path_segment *path=NULL;
+    if(n>1048576 || !exr_vector_work(r->work,n)) status=exr_fail(e,EXR_LIMIT,"PDF pattern stroke clip limit");
+    else if(n && !(path=calloc(n,sizeof(*path)))) status=exr_fail(e,EXR_MEMORY,"PDF pattern stroke clip allocation failed");
+    for(size_t i=0;i<outline.contour_count && status==EXR_OK;i++) {
+      const exr_vector_contour *c=outline.contours+i;
+      if(!(i&255) && (status=exr_control_cancel(r->control,e))!=EXR_OK) break;
+      for(size_t j=0;j<c->count;j++) {
+        path[at].verb=j ? EXR_PATH_LINE : EXR_PATH_MOVE;path[at++].points[0]=outline.points[c->start+j];
+      }
+      path[at++].verb=EXR_PATH_CLOSE;
+    }
+    if(status==EXR_OK) status=r->sink.base.clip(r->sink.base.context,path,at,NULL,EXR_FILL_NONZERO,0,e);
+    free(path);
+  }
+  exr_vector_polyline_free(&outline);
+  return status;
+}
+static exr_status pattern_path(pdf_painter *r,const pattern_color *color,const exr_vector_segment *segments,
+                                size_t count,const double transform[6],const exr_pdf_paint_state *paint,
+                                unsigned stroke,exr_vector_rule rule,exr_error *e) {
+  double type=0,local[6]={1,0,0,1,0,0},matrix[6];uint32_t id=EXR_PDF_NONE;
+  if(!count || color->id==EXR_PDF_NONE) return EXR_OK;
+  if(!r->sink.base.state || !r->sink.base.clip)
+    return exr_fail(e,EXR_UNSUPPORTED,"PDF pattern requires scoped clipping");
+  exr_status status=pattern_scalar(r,color->id,"PatternType",&type,e);
+  if(status==EXR_OK) status=pattern_field(r->file,color->id,"Matrix",&id,e);
+  if(status!=EXR_OK) return status;
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,id);
+  if(v && v->kind!=EXR_PDF_NULL) {
+    status=pattern_array(r,id,local,6,e);if(status!=EXR_OK) return status;
+  }
+  multiply(color->anchor,local,matrix);
+  for(unsigned k=0;k<6;k++) if(!isfinite(matrix[k]) || fabs(matrix[k])>1e7)
+    return exr_fail(e,EXR_LIMIT,"PDF pattern transform exceeds budget");
+  if(matrix[0]*matrix[3]==matrix[1]*matrix[2]) return EXR_OK;
+  void *ctx=r->sink.base.context;
+  status=r->sink.base.state(ctx,EXR_DRAW_SAVE,e);
+  if(status!=EXR_OK || e->code!=EXR_OK) return status==EXR_OK ? e->code : status;
+  status=stroke ? pattern_stroke_clip(r,segments,count,transform,paint,e) :
+                  r->sink.base.clip(ctx,segments,count,transform,rule,0,e);
+  if(status==EXR_OK && e->code!=EXR_OK) status=e->code;
+  if(status==EXR_OK) {
+    exr_pdf_paint_state state=*paint;
+    if(stroke) state.fill=state.stroke;
+    if(type==1) status=tiling_pattern(r,color,matrix,&state,e);
+    else if(type==2) status=shading_pattern(r,color,matrix,&state,e);
+    else status=exr_fail(e,EXR_FORMAT,"Invalid PDF PatternType");
+  }
+  exr_error cleanup={0};
+  exr_status restored=r->sink.base.state(ctx,EXR_DRAW_RESTORE,status==EXR_OK ? e : &cleanup);
+  return status==EXR_OK ? restored : status;
+}
+static exr_status pattern_geometry(pdf_painter *r,const exr_vector_segment *segments,size_t count,const double transform[6],
+                             const exr_pdf_paint_state *paint,unsigned flags,exr_vector_rule rule,int text_clip,exr_error *e) {
+  for(unsigned flag=EXR_PDF_FILL;flag<=EXR_PDF_STROKE;flag<<=1) if(flags&flag) {
+    const pattern_color *color=flag==EXR_PDF_FILL ? &r->patterns->current.fill : &r->patterns->current.stroke;
+    exr_status status=color->enabled ? pattern_path(r,color,segments,count,transform,paint,flag==EXR_PDF_STROKE,rule,e) :
+                                      geometry(r,segments,count,transform,paint,flag,rule,text_clip,e);
+    if(status!=EXR_OK || e->code!=EXR_OK) return status==EXR_OK ? e->code : status;
+  }
+  return flags&EXR_PDF_CLIP ? geometry(r,segments,count,transform,paint,EXR_PDF_CLIP,rule,text_clip,e) : EXR_OK;
+}
 exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const void *content,size_t size,
                                   const double initial[6],const exr_draw_sink_ex *sink,exr_pdf_program_fn program,void *program_context,
                                   exr_raster_work *work,size_t layer_budget,size_t *mask_bytes,exr_canvas *bitmap_canvas,
@@ -341,7 +779,12 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   callbacks.work=r.work;
   callbacks.source=r.sink.paint ? source_event : NULL;
   if(FT_Init_FreeType(&r.library)) return exr_fail(e,EXR_MEMORY,"PDF font library initialization failed");
+  r.initial[0]=r.initial[3]=1;
+  if(initial) memcpy(r.initial,initial,sizeof(r.initial));
+  memcpy(r.clip_matrix,r.initial,sizeof(r.initial));
+  r.tile=EXR_PDF_NONE;r.parent=active_painter;active_painter=&r;
   status=exr_pdf_draw_ops(file,resources,content,size,initial,&callbacks,&r,control,e);
+  active_painter=r.parent;
   while(r.group_depth) { exr_error cleanup={0};exr_status closed=end_layer_event(&r,0,&cleanup);if(status==EXR_OK && closed!=EXR_OK) { status=closed;if(e) *e=cleanup; } }
   for(i=0;i<r.font_count;i++) exr_pdf_face_close(r.fonts[i].face);
   if(status==EXR_OK) status=exr_icc_deferred_status(r.cmyk_profile,e);
