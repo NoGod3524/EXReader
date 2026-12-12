@@ -153,6 +153,7 @@
     "pdf_pages.c": "pdf",
     "pdf_paint.c": "pdf",
     "pdf_raster.c": "pdf",
+    "pdf_recovery.c": "pdf",
     "pdf_shading.c": "pdf",
     "pdf_shading_mesh.c": "pdf",
     "pdf_softmask.c": "pdf",

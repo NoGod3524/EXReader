@@ -21,6 +21,8 @@ extern _Thread_local FILE *exr_pdf_diag_trace;
 exr_status exr_pptx_open_owned(unsigned char *data,size_t size,const char *title,
   const exr_fixed_open_options *options,exr_fixed_document **out,exr_error *error);
 #define EXR_PDF_DECODE_WORK ((size_t)256 * 1024 * 1024)
+#define EXR_PDF_PARSE_WORK ((size_t)256 * 1024 * 1024)
+#define EXR_PDF_MAX_OBJECTS 1048576u
 #define EXR_PDF_MAX_VALUES 1048576u
 typedef enum {
   EXR_PDF_NULL,EXR_PDF_BOOL,EXR_PDF_INT,EXR_PDF_REAL,EXR_PDF_NAME,
@@ -42,7 +44,37 @@ void **exr_pdf_cmyk_profile_slot(exr_pdf_file *file,void (*release)(void *));
 exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *file);
 /* The input is borrowed until close. IDs remain stable; value pointers may move
    when another indirect object is resolved. Public access uses the fixed-document adapter. */
+exr_status exr_pdf_open_strict(const void *data,size_t size,exr_pdf_file **out,exr_error *error);
+#ifdef EXR_PDF_VALIDATE_EDIT_INPUT
+/* The entire edit layer preflights stream framing and Flate data before it
+   can copy a source revision. Ordinary object consumers validate lazily. */
+static inline exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_error *error) {
+  return exr_pdf_open_strict(data,size,out,error);
+}
+#else
 exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_error *error);
+#endif
+
+/* Reader-only reconstruction. Probes use the object parser's PDF grammar and
+   discard speculative values, retaining only raw trailer dictionaries. */
+typedef enum {
+  EXR_PDF_REC_OBJECT,EXR_PDF_REC_CATALOG,EXR_PDF_REC_OBJSTM,EXR_PDF_REC_SECURITY,EXR_PDF_REC_TRAILER
+} exr_pdf_recovery_kind;
+typedef struct {
+  size_t offset;
+  uint32_t object,generation,dict;
+  exr_pdf_recovery_kind kind;
+} exr_pdf_candidate;
+typedef struct {
+  exr_pdf_candidate *items;
+  size_t count;
+  uint32_t root,info,id,encrypt;
+} exr_pdf_recovery;
+exr_status exr_pdf_recovery_probe(exr_pdf_file *file,exr_pdf_candidate *item,size_t *end);
+exr_status exr_pdf_recover_xref(exr_pdf_file *file,const unsigned char *data,size_t size,size_t prefix,
+  exr_pdf_recovery *index,size_t *work,const exr_control *control,exr_error *error);
+exr_status exr_pdf_recover_stream(const unsigned char *data,size_t size,size_t start,size_t *length,
+  size_t *after,size_t *work,const exr_control *control,exr_error *error);
 /* CCITT Group 3/4 decode to packed 1-bpp rows (ISO 32000-1 7.4.6). */
 exr_status exr_pdf_ccitt_decode(const unsigned char *data,size_t size,int k,unsigned columns,unsigned rows,
   int black_is_1,int byte_align,int end_of_line,int end_of_block,size_t *consumed,size_t *work,const exr_control *control,
