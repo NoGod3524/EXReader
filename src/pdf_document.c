@@ -33,14 +33,34 @@ static exr_status reader(pdf_document *d,exr_error *e) {
   if(status!=EXR_OK) { discard_reader(d); return status==EXR_ARGUMENT ? exr_fail(e,EXR_FORMAT,"Invalid PDF bytes") : status; }
   d->count=count; return EXR_OK;
 }
+/* PDF BaseFont is usually a PostScript name. Compare a compact family stem
+   so e.g. "ExampleSans-Bold" and "Example Sans,Bold" can both select an
+   "Example Sans" face. Keep hyphens that are part of the family itself. */
+static int fallback_family(const char *name,const char *family) {
+  static const char *const suffixes[]={"Regular","Roman","Bold","Italic","Oblique","BoldItalic","BoldOblique"};
+  char requested[128],candidate[128];
+  size_t n=0;
+  for(;*name && n<sizeof(requested)-1;name++) if(*name!=' ') requested[n++]=*name;
+  requested[n]=0; n=0;
+  for(;*family && n<sizeof(candidate)-1;family++) if(*family!=' ') candidate[n++]=*family;
+  candidate[n]=0;
+  if(exr_family_equal(requested,candidate)) return 1;
+  char *suffix=strrchr(requested,',');
+  if(!suffix) suffix=strrchr(requested,'-');
+  if(suffix) for(size_t i=0;i<sizeof(suffixes)/sizeof(*suffixes);i++) {
+    if(exr_family_equal(suffix+1,suffixes[i])) {
+      *suffix=0;
+      return exr_family_equal(requested,candidate);
+    }
+  }
+  return 0;
+}
 static exr_status program(void *context,const exr_pdf_font_info *info,exr_font_input *out,exr_error *e) {
-  pdf_document *d=context; const char *name=info->base_name ? info->base_name : ""; size_t i,selected=SIZE_MAX; unsigned flags=0,best=8;
+  pdf_document *d=context; const char *name=info->base_name ? info->base_name : ""; size_t i,selected=SIZE_MAX; unsigned flags=exr_pdf_font_style(info),best=8;
   if(!d->font) return exr_fail(e,EXR_FORMAT,"PDF font is not embedded; supply fallback_font");
   if(strlen(name)>7 && name[6]=='+') name+=7;
-  if(strstr(name,"Bold") || (info->flags&262144)) flags|=1;
-  if(strstr(name,"Italic") || strstr(name,"Oblique") || (info->flags&64)) flags|=2;
   for(i=0;i<d->font->base_count;i++) {
-    unsigned score=((flags^d->font->faces[i].style_flags)&3)+(exr_family_equal(name,d->font->faces[i].family) ? 0 : 4);
+    unsigned score=((flags^d->font->faces[i].style_flags)&3)+(fallback_family(name,d->font->faces[i].family) ? 0 : 4);
     if(score<best) { best=score; selected=i; }
   }
   if(selected==SIZE_MAX) return exr_fail(e,EXR_FORMAT,"No usable PDF fallback font face");
@@ -85,15 +105,28 @@ static exr_status draw(void *context,size_t page,const double matrix[6],const ex
   return draw_ex(context,page,matrix,&extended,control,e);
 }
 
-/* Snapshot order follows content operators, including nested Forms. No inferred
-   spaces/line breaks or glyph-outline guesses are added to semantic mappings. */
+/* Preserve content order and the exact mapping of each glyph. Inferred
+   separators occupy gaps between the UTF-8 ranges, with no invented quad. */
 typedef struct { exr_buffer bytes; exr_text_region *regions; size_t count,capacity; } text_builder;
+
+static char mapped_separator(const text_builder *b,const exr_pdf_text_glyph *g) {
+  size_t at;
+  uint32_t cp;
+  if(!b->bytes.size || !g->separator) return 0;
+  at=b->bytes.size-1;
+  while(at && ((unsigned char)b->bytes.data[at]&0xc0)==0x80) at--;
+  if(!exr_next(b->bytes.data,b->bytes.size,&at,&cp) || exr_fixed_text_space(cp)) return 0;
+  at=0;
+  if(!exr_next(g->character.text.utf8,g->character.text.size,&at,&cp) || exr_fixed_text_space(cp)) return 0;
+  return g->separator;
+}
 static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_error *e) {
   text_builder *b=context; exr_text_region r={0}; size_t i,n=g->character.text.size;
   const exr_pdf_font_info *font=exr_pdf_font_description(g->font); double points[8];
   size_t maximum=(size_t)64*1024*1024/sizeof(r);
   if(!n) return EXR_OK;
-  if(n>((size_t)32*1024*1024-1)-b->bytes.size || b->count==maximum)
+  char separator=mapped_separator(b,g);
+  if(n+(separator!=0)>((size_t)32*1024*1024-1)-b->bytes.size || b->count==maximum)
     return exr_fail(e,EXR_LIMIT,"PDF text snapshot exceeds byte/region budget");
   if(b->count==b->capacity) {
     size_t next=b->capacity ? b->capacity*2 : 64; exr_text_region *copy;
@@ -101,6 +134,7 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
     copy=realloc(b->regions,next*sizeof(r)); if(!copy) return exr_fail(e,EXR_MEMORY,"PDF text regions allocation failed");
     b->regions=copy; b->capacity=next;
   }
+  if(separator && !exr_append(&b->bytes,&separator,1)) return exr_fail(e,EXR_MEMORY,"PDF text allocation failed");
   r.start=b->bytes.size; r.end=r.start+n;
   if(font->kind==EXR_PDF_TYPE3) memcpy(points,font->type3_quad,sizeof(points));
   else if(font->vertical) {

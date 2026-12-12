@@ -9,6 +9,7 @@
 #include "canvas_internal.h"
 #include "pdf_face_internal.h"
 #include "icc_internal.h"
+#include <float.h>
 #ifdef EXR_ENABLE_DIAG_BENCH
 #include <stdio.h>
 #include <time.h>
@@ -38,11 +39,26 @@ typedef struct {
   size_t font_count,font_bytes,layer_budget; paint_face fonts[128];
   paint_mask group_masks[32];size_t group_depth,*mask_bytes;
   exr_canvas *bitmap_canvas;
+  unsigned char text_coverage[8][256];
 } pdf_painter;
+/* Match the unbiased byte conversion of Uint8ClampedArray. Quantize PDF
+   paint operands once, before the blend function sees them. Do not depend
+   on the host rounding mode or change the precision of group composition. */
+static unsigned color_byte(double component) {
+  double value=component*255;
+  unsigned lower=(unsigned)value;
+  double delta=value-(lower+.5);
+  /* PDF fractions accumulate decimal digits using powers of 0.1. Even
+     a single digit can land one floating-point step above a half byte. */
+  if(fabs(delta)<=DBL_EPSILON*value) return lower+(lower&1);
+  return lower+(delta>0);
+}
 static uint32_t rgba(pdf_painter *paint,const exr_pdf_color *c,unsigned intent) {
   unsigned r,g,b,a=(unsigned)floor(c->alpha*255+.5);
-  if(c->space==EXR_PDF_DEVICE_GRAY) r=g=b=(unsigned)floor(c->values[0]*255+.5);
-  else if(c->space==EXR_PDF_DEVICE_RGB) { r=(unsigned)floor(c->values[0]*255+.5); g=(unsigned)floor(c->values[1]*255+.5); b=(unsigned)floor(c->values[2]*255+.5); }
+  if(c->space==EXR_PDF_DEVICE_GRAY) r=g=b=color_byte(c->values[0]);
+  else if(c->space==EXR_PDF_DEVICE_RGB) {
+    r=color_byte(c->values[0]);g=color_byte(c->values[1]);b=color_byte(c->values[2]);
+  }
   else { double rgb[3];exr_device_cmyk_rgb(paint->cmyk_profile,c->values,rgb,intent);
     r=(unsigned)floor(rgb[0]*255+.5);g=(unsigned)floor(rgb[1]*255+.5);b=(unsigned)floor(rgb[2]*255+.5); }
   return (r<<24)|(g<<16)|(b<<8)|a;
@@ -104,6 +120,14 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
   }
   style.fill=rgba(r,&paint->fill,paint->intent); style.stroke=rgba(r,&paint->stroke,paint->intent); style.flags=flags&3; style.rule=rule;
   style.line=paint->line; style.dashes=paint->dashes; style.dash_count=paint->dash_count; style.dash_phase=paint->dash_phase; style.stroke_matrix=paint->matrix;
+  /* Keep thin rules legible on the display bitmap. Only use a device
+     hairline when even the widest direction of the transformed pen is
+     subpixel. Leave text outlines, dash lengths and vector sinks alone. */
+  if(r->bitmap_canvas && !transform && (flags&EXR_PDF_STROKE) && style.line.width>0) {
+    const double *m=paint->matrix;
+    double max_scale=.5*(hypot(m[0]+m[3],m[1]-m[2])+hypot(m[0]-m[3],m[1]+m[2]));
+    if(style.line.width*max_scale<1) style.line.width=0;
+  }
   painting=(style.flags!=0)&&(r->sink.base.path||r->sink.path_cmyk);
   if(painting) status=exr_sink_alpha_source(&r->sink,paint->alpha_is_shape ? EXR_ALPHA_CONSTANT_SHAPE : 0,e);
   if(status==EXR_OK && painting) status=blend_state(r,paint->blend,e);
@@ -128,11 +152,37 @@ static exr_status state_event(void *context,exr_pdf_state_event event,exr_error 
   exr_draw_state state=event==EXR_PDF_SAVE ? EXR_DRAW_SAVE : event==EXR_PDF_RESTORE ? EXR_DRAW_RESTORE : event==EXR_PDF_BEGIN_TEXT ? EXR_DRAW_BEGIN_CLIP : EXR_DRAW_END_CLIP;
   return r->sink.base.state ? r->sink.base.state(r->sink.base.context,state,e) : EXR_OK;
 }
+/* Correct grayscale coverage for sRGB display. The canvas reduces each
+   component to three bits before taking Rec. 709 luminance. Expand those
+   levels to bytes so black and white are exact. */
+static unsigned expand_level(unsigned level) { return (level*255+3)/7; }
+static double linear_gray(double v) {
+  return v<=.04045 ? v/12.92 : pow((v+.055)/1.055,2.4);
+}
+static const unsigned char *glyph_coverage(pdf_painter *r,uint32_t color) {
+  unsigned level=(54*expand_level(color>>29)+183*expand_level((color>>21)&7)+19*expand_level((color>>13)&7))>>13;
+  unsigned char *table=r->text_coverage[level];
+  if(!table[255]) {
+    /* Model the backdrop as the opposite gray. Apply half contrast
+       (128 on a byte scale) in linear light to retain thin dark stems. */
+    double fg=expand_level(level)/255.,bg=1-fg,src=linear_gray(fg),dst=linear_gray(bg);
+    for(unsigned i=1;i<255;i++) {
+      double a=i/255.;
+      a+=(128./255)*dst*a*(1-a);
+      double v=dst+(src-dst)*a;
+      double gray=v<=.0031308 ? 12.92*v : 1.055*pow(v,1/2.4)-.055;
+      table[i]=(unsigned char)floor(255*(gray-bg)/(fg-bg)+.5);
+    }
+    table[255]=255;
+  }
+  return table;
+}
 static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_error *e) {
   pdf_painter *r=context; size_t i,count=0; exr_status status; exr_vector_segment *segments=NULL; unsigned flags=0,mode=g->rendering_mode;
+  const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
   /* Type3 CharProcs are interpreted by the content walker with the same
      graphics state, resources, recursion guard and operation budget. */
-  if(exr_pdf_font_description(g->font)->kind==EXR_PDF_TYPE3) return EXR_OK;
+  if(info->kind==EXR_PDF_TYPE3) return EXR_OK;
   if(mode==3) return EXR_OK;
   if(mode==0 || mode==2 || mode==4 || mode==6) flags|=EXR_PDF_FILL;
   if(mode==1 || mode==2 || mode==5 || mode==6) flags|=EXR_PDF_STROKE;
@@ -141,7 +191,7 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
   if(!((flags&3) && r->sink.base.path) && !((flags&EXR_PDF_CLIP) && r->sink.base.clip)) return EXR_OK;
   for(i=0;i<r->font_count;i++) if(r->fonts[i].key==g->font) break;
   if(i==r->font_count) {
-    const exr_pdf_font_info *info=exr_pdf_font_description(g->font); exr_font_input fallback={0}; size_t bytes,j; const exr_pdf_face *shared=NULL;
+    exr_font_input fallback={0}; size_t bytes,j; const exr_pdf_face *shared=NULL;
     if(i==128) return exr_fail(e,EXR_LIMIT,"PDF paint face cache exceeds 128 fonts");
     if(!info->program && r->program) { status=r->program(r->program_context,info,&fallback,e); if(status!=EXR_OK) return status; }
     for(j=0;j<i;j++) if(exr_pdf_face_matches(r->fonts[j].face,g->font,&fallback)) { shared=r->fonts[j].face; break; }
@@ -149,6 +199,22 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     r->fonts[i].key=g->font; r->font_count++; bytes=exr_pdf_face_memory(r->fonts[i].face);
     if(bytes>(size_t)32*1024*1024-r->font_bytes) return exr_fail(e,EXR_LIMIT,"PDF paint CID indexes exceed 32 MiB");
     r->font_bytes+=bytes;
+  }
+  /* Restrict grid fitting to ordinary opaque fallback text on the display
+     bitmap. Clipping, embedded programs and vector sinks retain outlines. */
+  if(r->bitmap_canvas && !info->program && !info->vertical && flags==EXR_PDF_FILL &&
+     g->paint.blend==EXR_BLEND_NORMAL && g->paint.fill.alpha==1 &&
+     g->paint.fill.space!=EXR_PDF_DEVICE_CMYK && g->paint.smask==EXR_PDF_NONE &&
+     !r->bitmap_canvas->gray_groups && !r->bitmap_canvas->cmyk_groups &&
+     !r->bitmap_canvas->composite && !r->bitmap_canvas->soft_mask) {
+    exr_bitmap mask; int x=0,y=0;
+    status=exr_pdf_face_mask(r->fonts[i].face,&g->character,g->transform,&mask,&x,&y,r->work,r->control,e);
+    if(status!=EXR_OK) return status;
+    if(mask.channels) {
+      uint32_t color=rgba(r,&g->paint.fill,g->paint.intent);
+      if(!mask.width || !mask.height) return EXR_OK;
+      return exr_canvas_glyph_mask(r->bitmap_canvas,&mask,x,y,color,glyph_coverage(r,color),e);
+    }
   }
   status=exr_pdf_face_outline(r->fonts[i].face,&g->character,&segments,&count,r->work,r->control,e);
   if(status==EXR_OK) status=geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);

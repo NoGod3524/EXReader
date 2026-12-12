@@ -32,6 +32,7 @@ struct exr_canvas {
   unsigned gray_groups; /* active group blends in DeviceGray */
   unsigned cmyk_groups; /* active group blends in DeviceCMYK */
   unsigned fixed_bitmap; /* Private canvas owned by fixed_render. */
+  uint32_t tile_x,tile_y; /* Page pixel origin for screen-space dithering. */
   int offset_x,offset_y; /* canvas coordinate of the active working buffer's top-left */
   size_t canvas_width,canvas_height; /* device extent, independent of the active buffer */
   exr_clip_mask *spare_masks[4]; /* released masks kept for reuse within this canvas */
@@ -40,12 +41,16 @@ struct exr_canvas {
   unsigned path_seen_pos,path_cache_tick;
   exr_path_cache_entry *path_cache[EXR_PATH_CACHE_SLOTS];
   size_t path_cache_bytes;
+  unsigned opaque_background; /* The page layer itself starts transparent. */
 };
 exr_status exr_canvas_create_pooled(const exr_canvas_config *config,exr_buffer_pool *pool,exr_canvas **out,exr_error *error);
 /* Sets render-scoped overrides on a newly created canvas. */
 void exr_canvas_render_limits(exr_canvas *canvas,size_t layer_budget,size_t work_budget);
 /* Returns the canvas for the native sink, or NULL for external consumers. */
 exr_canvas *exr_canvas_sink_target(const exr_draw_sink_ex *sink);
+/* Single-channel FreeType coverage for a solid display glyph. */
+exr_status exr_canvas_glyph_mask(exr_canvas *canvas,const exr_bitmap *mask,int x,int y,
+                                 uint32_t color,const unsigned char coverage[256],exr_error *error);
 exr_status exr_canvas_image_excluding(exr_canvas *canvas,const exr_image_layer *image,
   const double matrix[6],double alpha,const int cover[4],exr_error *error);
 /* Graphics-state soft mask: page-space, one byte per pixel; NULL clears it. */

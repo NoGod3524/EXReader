@@ -18,7 +18,7 @@ try {
 }
 ~~~
 
-**Binary compatibility.** The existing checked-in Emscripten pair supports ordinary open, pageCount, render, text and close. Both factory functions support that pair and report `extended === false`. Extended features require the rebuild below. The JS wrapper rejects unsupported calls. It never emulates tiles by allocating a full-page bitmap. Distribute the complete wasm directory together, including the sibling modules, and serve JavaScript and WASM with their correct MIME types.
+**Binary compatibility.** The checked-in Emscripten pair supports the extended reader API. Both the direct and Worker factories report `extended === true`. With an older basic pair the factories report `extended === false` and the wrapper rejects unsupported calls. It never emulates tiles by allocating a full-page bitmap. Distribute the complete wasm directory together, including the sibling modules, and serve JavaScript and WASM with their correct MIME types.
 
 ## Extended reader API
 
@@ -46,7 +46,7 @@ try {
 ~~~
 
 - Use sibling containers in a relatively positioned full-page wrapper. Overlay and canvas scales must agree. The helpers replace only their container's children. Page geometry is in PDF source space. The six-element matrix maps it to a rotated, cropped viewport at scale 1. Tile rectangles use integer pixels in the scaled viewport. Each edge is at most 4,096 pixels.
-- Spans and words retain UTF-8 byte ranges and source quads. Ligatures may span multiple characters. Word grouping follows provider order. The helper preserves text content and uses transparent, selectable spans. It does not infer columns or perform BiDi reordering.
+- Spans and words retain UTF-8 byte ranges and source quads. Ligatures may span multiple characters. Text positioning can add a space or newline between the ranges of two glyphs. The selectable overlay preserves these separators as text nodes without assigning them glyph boxes. Word grouping follows provider order. The helper does not infer columns or perform BiDi reordering.
 - Pass a password string for UTF-8 or a Uint8Array for exact password bytes. Navigation and form operations reparse unencrypted source bytes. An authenticated read does not enable encrypted editing.
 - `outline()` and `structure()` return flattened entries. Structural roles and alt text are supplied where present. Missing page and parent references use null. `formFields(page)` exposes flags, values, options and widgets. `setFormField(name, value)` accepts one string or an array of strings and returns the full incremental revision. `save()` returns an independent copy. Unsupported actions and signed documents remain subject to native writer restrictions. The DOM helper exposes links and notes. It does not supply an AcroForm widget UI.
 - Use a fallback font for unembedded fonts. `close()` retains the font, and `destroy()` releases it. The bounded snapshot adapter accepts up to 32 MiB of serialized data. Linear memory is capped at 512 MiB. The source, render scratch and returned data can coexist during calls.

@@ -29,6 +29,17 @@ for (const create of [createPDFEngine,createPDFWorkerEngine]) {
       assert.equal(layer.text,"Hello EXReader");
       assert.deepEqual(layer.words.map(w=>w.text),["Hello","EXReader"]);
       assert.ok(layer.spans.every(s=>s.quad.length===8));
+      await pdf.open(readFileSync(new URL("../showcase/samples/atlas.pdf",import.meta.url)));
+      const positioned=await pdf.textLayer(0);
+      assert.equal(positioned.text,await pdf.text(0));
+      const bytes=new TextEncoder().encode(positioned.text),decoder=new TextDecoder();
+      let end=0,gaps="";
+      for(const span of positioned.spans) {
+        assert.equal(decoder.decode(bytes.subarray(span.start,span.end)),span.text);
+        if(span.start>end) gaps+=decoder.decode(bytes.subarray(end,span.start));
+        end=span.end;
+      }
+      assert.equal(gaps," \n\n ");
       await pdf.open(fixture("links"));
       const links=await pdf.links(0);
       assert.deepEqual(links.map(x=>x.uri??x.page),["https://example.org/",0,0]);
