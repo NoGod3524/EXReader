@@ -19,8 +19,9 @@ static exr_error error;
 static exr_control operation;
 
 #ifdef __EMSCRIPTEN__
-/* Asyncify suspends the C stack on cache misses and short, time-sliced
-   yields. The Worker can receive cancel messages without shared memory. */
+/* Only range reads and the SDK's progress checkpoints can suspend. In
+   particular, codec callbacks can poll cancellation synchronously without
+   unwinding through FreeType, OpenJPEG, LittleCMS or the raster loops. */
 EM_ASYNC_JS(int, fetch_range, (size_t offset,unsigned char *dest,size_t length), {
     return await Module['exrRead'](offset,dest,length);
 });
@@ -28,17 +29,21 @@ EM_JS(int, poll_signal, (void), { return Module['exrPoll'](); });
 EM_ASYNC_JS(void, yield_worker, (void), {
     await new Promise(resolve => setTimeout(resolve,0));
 });
-static unsigned ticks;
+static int cancelled;
 static int interrupted(void *context) {
     (void)context;
-    if (ticks++ % 32) return 0;
+    return cancelled;
+}
+static void progress(void *context,exr_stage stage,uint64_t completed,uint64_t total) {
+    (void)context; (void)stage; (void)completed; (void)total;
     int state=poll_signal();
     if (state==2) { yield_worker(); state=poll_signal(); }
-    return state==1;
+    cancelled=state==1;
 }
 WEB void web_set_control(int enabled) {
-    ticks=0;
+    cancelled=0;
     operation.cancelled=enabled ? interrupted : NULL;
+    operation.progress=enabled ? progress : NULL;
 }
 static exr_status read_source(void *context,uint64_t offset,void *dest,size_t length,size_t *got) {
     (void)context;
