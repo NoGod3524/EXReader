@@ -1,0 +1,79 @@
+name: E1 reading performance
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Check the current build or collect a new baseline
+        type: choice
+        options: [check, freeze]
+        default: check
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'freeze' && 'reading-perf-e1-freeze' || 'reading-perf-e1' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      CC: cc
+      PERF_RUNNER_LABEL: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Test E1 capture, refusal and import
+        run: python3 tests/check_e1_reading_gate.py
+      - name: Collect eight verified originals and inspect their structure
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v pdfinfo; then
+            sudo apt-get update -qq
+            sudo apt-get install -y poppler-utils
+          fi
+          python3 tools/reading_corpus/collect.py frozen tools/reading_corpus/real-v1.json build/reading-e1-inputs
+      - name: Fetch pinned Noto font
+        run: python3 -c "import sys; sys.path.insert(0, 'tools'); from host_font import fetch; fetch('build/reading-e1-font')"
+      - name: Build and install reading-core
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --preset reading-core
+          cmake --build --preset reading-core
+          cmake --install build/reading-core
+      - name: Build the installed SDK consumer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S tests/reading_real -B build/reading-e1-consumer -G Ninja -DCMAKE_BUILD_TYPE=Release -DEXR_SDK="$PWD/build/reading-core/stage"
+          cmake --build build/reading-e1-consumer
+      - name: Measure the eight books
+        env:
+          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'check' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/perf/e1_reading_gate.py "$MODE" \
+            --binary build/reading-e1-consumer/reading-real-benchmark --build build/reading-core \
+            --corpus build/reading-e1-inputs/assets --font build/reading-e1-font/Reader.otf \
+            --output build/reading-e1-out
+      - name: Retain collection diagnostics on failure
+        if: failure() && hashFiles('build/reading-e1-inputs/manifest.json') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/reading-e1-out
+          cp build/reading-e1-inputs/manifest.json build/reading-e1-out/collection.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reading-perf-e1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/reading-e1-out
+          if-no-files-found: error

@@ -102,6 +102,25 @@ def fetch_document(url, limit):
     return fetch_mirrored(url, limit, 'document')
 
 
+def frozen_document(entry):
+    # These immutable Git objects retain the registered editions after publisher regeneration.
+    snapshots = {
+        'pg11-alice': ('eed3a225c3e76fdcbc7292069d5712acbe191708',
+                       'evidence/dfinal-b-budget-security-20261114/frozen-books/pg11.epub'),
+        'pg84-frankenstein': ('037df9d34cbd290b3f6b5b2a9ce6eaa9f3e48f8c', 'tools/reading_corpus/frozen/epub/pg84.epub'),
+        'pg1342-pride': ('037df9d34cbd290b3f6b5b2a9ce6eaa9f3e48f8c', 'tools/reading_corpus/frozen/epub/pg1342.epub'),
+    }
+    limit = entry['limits']['download_bytes']
+    if entry['id'] in snapshots:
+        commit, path = snapshots[entry['id']]
+        return fetch(f'https://raw.githubusercontent.com/NoGod3524/EXReader/{commit}/{path}', limit)
+    if entry['id'] == 'pg2701-moby':
+        path = Path(__file__).resolve().parents[2] / 'tests/reading_real_e1/inputs/pg2701.epub'
+        with path.open('rb') as stream:
+            return stream.read(limit + 1), path.as_uri()
+    return fetch_document(entry['source_url'], limit)
+
+
 def fetch_license(url, limit):
     return fetch_mirrored(url, limit, 'license')
 
@@ -126,7 +145,7 @@ def structure(path, entry):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('mode', choices=['discover', 'collect', 'cached'])
+    p.add_argument('mode', choices=['discover', 'collect', 'cached', 'frozen'])
     p.add_argument('manifest', type=Path)
     p.add_argument('output', type=Path)
     a = p.parse_args()
@@ -166,6 +185,8 @@ def main():
                 final_url = (f"https://api.github.com/repos/{registry['repository']}/actions/artifacts/"
                              f"{registry['artifact_id']}/zip#inputs/assets/{entry['path']}")
                 entry['input_origin'] = dict(origins[entry['path']], artifact_id=registry['artifact_id'])
+            elif a.mode == 'frozen':
+                data, final_url = frozen_document(entry)
             else:
                 time.sleep(0.5)
                 data, final_url = fetch_document(entry['source_url'], entry['limits']['download_bytes'])
