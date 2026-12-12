@@ -11,11 +11,21 @@ function viewport(container,info,scale) {
 /** Match each text box to the full affine glyph quad. Caller owns the overlay container. */
 export function renderTextLayer(container,layer,info,{scale=1}={}) {
   const point=viewport(container,info,scale);
+  // Preserve text nodes between absolutely positioned spans when copying.
+  container.style.whiteSpace="pre";
   const doc=container.ownerDocument;
   const ctx=doc.createElement("canvas").getContext("2d");
   ctx.font="100px sans-serif";
   const fragment=doc.createDocumentFragment();
+  let byteEnd=0,offset=0;
   for (const span of layer.spans) {
+    // An inferred space or newline uses one UTF-8 byte between glyph
+    // ranges. Count JS code units separately, including surrogate pairs.
+    if (span.start===byteEnd+1 && (layer.text[offset]===" " || layer.text[offset]==="\n")) {
+      fragment.append(layer.text[offset++]);
+    }
+    byteEnd=span.end;
+    offset+=span.text.length;
     if (!span.text) continue;
     const q=span.quad;
     const [x,y]=point(q[6],q[7]), [u,v]=point(q[4],q[5]), [l,t]=point(q[0],q[1]);

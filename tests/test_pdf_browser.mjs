@@ -34,10 +34,25 @@ try{
    pdf.open(await (await fetch('/build/parity/cases/text.pdf')).arrayBuffer());
    api.renderTextLayer(root,pdf.textLayer(0),pdf.pageInfo(0),{scale:2});
    const range=document.createRange();
-   range.selectNodeContents(root);
    const selection=getSelection();
-   selection.removeAllRanges(); selection.addRange(range);
-   if (range.toString()!=="Hello EXReader") throw Error('Missing selectable text');
+   function checkSelection(expected) {
+    range.selectNodeContents(root);
+    selection.removeAllRanges(); selection.addRange(range);
+    if (range.toString()!==expected || selection.toString()!==expected) throw Error('Incorrect selected text');
+   }
+   checkSelection("Hello EXReader");
+   pdf.open(await (await fetch('/showcase/samples/atlas.pdf')).arrayBuffer());
+   const layer=pdf.textLayer(0), info=pdf.pageInfo(0);
+   api.renderTextLayer(root,layer,info);
+   if (!layer.text.includes('\n')) throw Error('Missing positioned text separators');
+   checkSelection(pdf.text(0));
+   if (root.children.length!==layer.spans.length) throw Error('Unexpected separator boxes');
+   const spans=['\u00e9','\u{1f310}','B'].map((text,i)=>({
+    ...layer.spans[i],text,start:[0,3,8][i],end:[2,7,9][i]
+   }));
+   const text='\u00e9 \u{1f310}\nB';
+   api.renderTextLayer(root,{text,spans,words:[]},info);
+   checkSelection(text);
    pdf.open(await (await fetch('/build/parity/cases/links.pdf')).arrayBuffer());
    let dest=-1;
    api.renderAnnotationLayer(root,pdf.annotations(0),pdf.pageInfo(0),{scale:2,onNavigate:p=>{dest=p;}});

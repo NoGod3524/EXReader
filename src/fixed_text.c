@@ -145,8 +145,7 @@ exr_status exr_fixed_text_words(const exr_fixed_text *text,exr_text_region **wor
     size_t at=r->start;
     uint32_t c;
     if(at==r->end || !exr_next(text->text,r->end,&at,&c)) continue;
-    if(at==r->end && (c<=32 || c==0xa0 || c==0x1680 || (c>=0x2000 && c<=0x200b) ||
-       c==0x2028 || c==0x2029 || c==0x202f || c==0x205f || c==0x3000)) continue;
+    if(at==r->end && exr_fixed_text_space(c)) continue;
     if(!used || !join_word(out+used-1,r)) out[used++]=*r;
   }
   if(!used) { free(out); out=NULL; }

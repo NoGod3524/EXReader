@@ -146,10 +146,12 @@ typedef struct {
   exr_pdf_font_kind kind; const char *base_name,*encoding_name,*program_type;
   const unsigned char *program; size_t program_size; unsigned composite,vertical,flags;
   double ascent,descent; /* Logical cell height in 1000-em units; descriptor or estimated. */
+  double cap_height; /* Optional descriptor or standard font metric, in 1000-em units. */
   double type3_quad[8]; /* Declared FontBBox after its full normalized FontMatrix. */
 } exr_pdf_font_info;
 typedef struct {
   exr_pdf_mapping text; uint32_t cid,glyph; unsigned glyph_known;
+  unsigned declared_width; /* This code has an explicit entry in /Widths. */
   double width,vertical_advance,vertical_x,vertical_y;
   const char *glyph_name;
 } exr_pdf_character;
@@ -159,6 +161,7 @@ typedef struct {
 exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dictionary,const exr_control *control,exr_pdf_font **out,exr_error *error);
 void exr_pdf_font_close(exr_pdf_font *font);
 const exr_pdf_font_info *exr_pdf_font_description(const exr_pdf_font *font);
+unsigned exr_pdf_font_style(const exr_pdf_font_info *info);
 exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,size_t size,size_t *at,
                              exr_pdf_character *out,exr_error *error);
 size_t exr_pdf_cmap_memory(const exr_pdf_cmap *map);
@@ -215,6 +218,7 @@ typedef struct {
   const exr_pdf_font *font; exr_pdf_character character;
   double transform[6]; /* glyph coordinates in 1000 units to output space */
   size_t sequence; unsigned rendering_mode;
+  char separator; /* Suggested separator before a repositioned horizontal glyph. */
   exr_pdf_paint_state paint; /* Drawing walker only; text-only traversal skips paint state. */
 } exr_pdf_text_glyph;
 /* Glyph/font/name pointers are borrowed only during each streaming callback. */

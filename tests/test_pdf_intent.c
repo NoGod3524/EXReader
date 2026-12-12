@@ -122,6 +122,25 @@ static void test_ri_operator(void) {
   near(&page,16,8,174,74,53,"ri unknown fallback");
 #endif
   exr_bitmap_free(&page);
+  /* Direct DeviceCMYK bypasses the ICCBased colour operator. Change the
+     intent after setting the ink values, and verify the RGB sink retains
+     the requested conversion. Use the bundled Argyll profile to sRGB
+     with black point compensation for RelativeColorimetric only. */
+  page=render_ri_update(base,(size_t)n,prev_xref,
+    "0 1 1 0 k 0 0 32 16 re f q /Perceptual ri 32 0 32 16 re f "
+    "/Saturation ri 64 0 32 16 re f /AbsoluteColorimetric ri 96 0 32 16 re f Q "
+    "0 0 128 2 re f",EXR_OK);
+  for(unsigned i=0;i<4;i++) {
+#ifdef EXR_ENABLE_ICC
+    static const unsigned char expected[4][3]={{231,0,17},{232,0,0},{232,0,0},{223,28,41}};
+#else
+    static const unsigned char expected[4][3]={{255,0,0},{255,0,0},{255,0,0},{255,0,0}};
+#endif
+    unsigned char rgb[3];
+    pixel(&page,16+i*32,8,rgb); CHECK(!memcmp(rgb,expected[i],3));
+    pixel(&page,16+i*32,15,rgb); CHECK(!memcmp(rgb,expected[0],3));
+  }
+  exr_bitmap_free(&page);
   /* Non-name operand for ri must fail. */
   (void)render_ri_update(base,(size_t)n,prev_xref,"1 ri",EXR_FORMAT);
   free(base);
