@@ -40,7 +40,7 @@ jobs:
           emcmake cmake -S wasm -B build/web -G Ninja
           cmake --build build/web --target exreader_web --parallel 4
           cp build/web/exreader.{js,wasm} wasm/
-      - run: node tests/test_wasm_reader.mjs --require-extended
+      - run: node tests/test_wasm_reader.mjs --require-extended --require-reader-pro
       - run: npm install --prefix build --no-audit --no-fund typescript@5.9.3 playwright-core@1.65.2
       - run: node build/node_modules/typescript/bin/tsc --noEmit --strict --module NodeNext --target ES2022 wasm/pdf.d.mts wasm/pdf.d.ts
       - run: python3 tests/pdf_parity_corpus.py

@@ -9,6 +9,7 @@ static exr_error error;
 static unsigned checks;
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"form check line %d failed: %s (%d: %s)\n",__LINE__,#x,error.code,error.message); exit(1); } } while(0)
 #define OK(x) CHECK((x)==EXR_OK)
+#include "pdf_reader_fixture.h"
 static unsigned char pdf[262144],original[262144];
 static size_t length,offset[256];
 static void add(const char *text) { size_t n=strlen(text); CHECK(n<sizeof(pdf)-length); memcpy(pdf+length,text,n); length+=n; pdf[length]=0; }
@@ -129,11 +130,144 @@ static void layout_modes(void) {
     CHECK(exr_pdf_form_write_ex(pdf,length,&change,1,NULL,&written,&size,&error)==EXR_ARGUMENT && !written && !size);
   }
 }
+/* Inspect the latest widget, not a substring of an obsolete revision. */
+static size_t occurrences(const unsigned char *bytes,size_t n,const char *part) {
+  size_t len=strlen(part),matches=0;
+  for(size_t at=0;at+len<=n;at++) if(!memcmp(bytes+at,part,len)) matches++;
+  return matches;
+}
+static void widget_check(const void *data,size_t size,int combo,int selection,size_t rows,const char *first,const char *last) {
+  exr_pdf_file *file=NULL;
+  exr_pdf_page_info *pages=NULL;
+  const unsigned char *ap;
+  size_t n;
+  uint32_t widget;
+  OK(exr_pdf_open(data,size,&file,&error));
+  OK(exr_pdf_pages(file,&pages,&n,&error)); CHECK(n==2);
+  uint32_t at=exr_pdf_value_at(file,get(file,pages[0].object,"Annots"))->first;
+  if(combo) at=exr_pdf_value_at(file,at)->next;
+  OK(exr_pdf_resolve(file,at,&widget,&error));
+  uint32_t indices=get(file,widget,"I");
+  if(selection<0) CHECK(indices==EXR_PDF_NONE);
+  else {
+    const exr_pdf_value *array=exr_pdf_value_at(file,indices);
+    CHECK(array && array->kind==EXR_PDF_ARRAY);
+    const exr_pdf_value *v=exr_pdf_value_at(file,array->first);
+    CHECK(v && v->kind==EXR_PDF_INT && v->u.integer==selection && v->next==EXR_PDF_NONE);
+  }
+  uint32_t normal=get(file,get(file,widget,"AP"),"N");
+  OK(exr_pdf_stream_data(file,normal,&ap,&n,&error));
+  if(occurrences(ap,n,"q 1 0 0 1 ")!=rows)
+    fprintf(stderr,"Expected %zu rows for widget %u, appearance %.*s\n",rows,widget,(int)(n<1024 ? n : 1024),(const char *)ap);
+  CHECK(occurrences(ap,n,"q 1 0 0 1 ")==rows);
+  if(first) CHECK(occurrences(ap,n,first)>0);
+  if(last) CHECK(occurrences(ap,n,last)>0);
+  free(pages); exr_pdf_close(file);
+}
+static void choice_modes(void) {
+  enum { combo=1<<17, edit=1<<18, multi=1<<21 };
+  const struct { unsigned flags; const char *options,*value; exr_status status; } cases[]={
+    {combo|edit,"","other",EXR_OK},
+    {combo|edit,"/Opt []","other",EXR_OK},
+    {combo|edit,"/Opt [(A) (A)]","other",EXR_FORMAT},
+    {combo,"/Opt [(A)]","other",EXR_ARGUMENT},
+    {edit,"/Opt [(A)]","A",EXR_UNSUPPORTED},
+    {combo|edit|multi,"/Opt [(A)]","A",EXR_UNSUPPORTED},
+    {combo|edit|1,"","other",EXR_ARGUMENT},
+    {combo|edit|2,"","",EXR_ARGUMENT}
+  };
+  for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>");
+    sample_object(2,"<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    sample_object(3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 80] /Annots [4 0 R] >>");
+    char field[256];
+    snprintf(field,sizeof(field),"<< /FT /Ch /T (entry) /Type /Annot /Subtype /Widget /Rect [10 10 110 30] /Ff %u %s >>",
+      cases[i].flags,cases[i].options);
+    sample_object(4,field); sample_end();
+    exr_pdf_form_change change={"entry",&cases[i].value,1};
+    void *written=(void *)1;
+    size_t size=99,n;
+    CHECK(exr_pdf_form_write_ex(sample_pdf,sample_length,&change,1,NULL,&written,&size,&error)==cases[i].status);
+    if(cases[i].status==EXR_OK) {
+      exr_pdf_form_field *fields=read_fields(written,size,&n);
+      CHECK(n==1 && fields[0].value_count==1 && !strcmp(fields[0].values[0],cases[i].value));
+      CHECK(fields[0].option_count==0);
+      exr_pdf_form_free(fields,n); exr_free(written);
+    } else CHECK(!written && !size);
+  }
+}
+static void wrap_and_combo(exr_font *font) {
+  sample_tagged(tagged_ops,tagged_kids);
+  const char *value="one two three",*custom="Coast";
+  exr_pdf_form_change changes[]={{"notes",&value,1},{"city",&custom,1}};
+  void *written=NULL,*updated=NULL;
+  size_t size=0,next=0,n;
+  OK(exr_pdf_form_write_ex(sample_pdf,sample_length,changes,2,NULL,&written,&size,&error));
+  CHECK(size>sample_length && !memcmp(written,sample_pdf,sample_length));
+  exr_pdf_form_field *fields=read_fields(written,size,&n);
+  CHECK(!strcmp(named(fields,n,"notes")->values[0],value));
+  CHECK(!strcmp(named(fields,n,"city")->values[0],custom));
+  CHECK(named(fields,n,"city")->option_count==2 && !strcmp(named(fields,n,"city")->options[0].label,"Alpha"));
+  exr_pdf_form_free(fields,n);
+  widget_check(written,size,0,-1,3,"<6F6E65> Tj","<7468726565> Tj");
+  widget_check(written,size,1,-1,0,"<436F617374> Tj",NULL);
+  custom="A";
+  OK(exr_pdf_form_write_ex(written,size,changes+1,1,NULL,&updated,&next,&error));
+  CHECK(next>size && !memcmp(updated,written,size));
+  widget_check(updated,next,1,0,0,"<416C706861> Tj",NULL);
+  fields=read_fields(updated,next,&n); CHECK(!strcmp(named(fields,n,"city")->values[0],"A"));
+  exr_pdf_form_free(fields,n); exr_free(written); exr_free(updated);
+  changes[1].value_count=0;
+  OK(exr_pdf_form_write_ex(sample_pdf,sample_length,changes+1,1,NULL,&written,&size,&error));
+  widget_check(written,size,1,-1,0,"<> Tj",NULL);
+  exr_free(written); changes[1].value_count=1;
+  custom="a\nb";
+  CHECK(exr_pdf_form_write_ex(sample_pdf,sample_length,changes,2,NULL,&written,&size,&error)==EXR_ARGUMENT && !written && !size);
+  const char *multiple[]={"A","other"};
+  exr_pdf_form_change invalid={"city",multiple,2};
+  CHECK(exr_pdf_form_write_ex(sample_pdf,sample_length,&invalid,1,NULL,&written,&size,&error)==EXR_ARGUMENT && !written && !size);
+  CHECK(exr_pdf_form_write(sample_pdf,sample_length,changes+1,1,NULL,&written,&size,&error)==EXR_UNSUPPORTED);
+  const struct { const char *value; size_t rows; const char *first,*last; } cases[]={
+    {"WWWWWWW",3,"<575757> Tj","<57> Tj"},
+    {"iiiiiiiiii",1,"<69696969696969696969> Tj",NULL},
+    {"one three\r\n\rthree\n",5,"<6F6E65> Tj","<> Tj"},
+    {"one   two",2,"<6F6E65> Tj","<74776F> Tj"},
+    {"",1,"<> Tj",NULL}
+  };
+  for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+    value=cases[i].value;
+    OK(exr_pdf_form_write_ex(sample_pdf,sample_length,changes,1,NULL,&written,&size,&error));
+    widget_check(written,size,0,-1,cases[i].rows,cases[i].first,cases[i].last);
+    fields=read_fields(written,size,&n);
+    CHECK(!strcmp(named(fields,n,"notes")->values[0],value));
+    exr_pdf_form_free(fields,n); exr_free(written);
+  }
+  /* At 900 units per glyph, three CJK characters fit inside the margins. */
+  exr_pdf_form_write_options options=exr_pdf_form_write_defaults(); options.font=font;
+  value="\xe7\x94\xb2\xe4\xb9\x99\xe7\x94\xb2\xe4\xb9\x99\xe7\x94\xb2\xe4\xb9\x99\xe7\x94\xb2";
+  custom="\xe4\xb9\x99\xf0\x9f\x98\x80";
+  CHECK(exr_pdf_form_write_ex(sample_pdf,sample_length,changes,1,NULL,&written,&size,&error)==EXR_UNSUPPORTED && !written && !size);
+  OK(exr_pdf_form_write_ex(sample_pdf,sample_length,changes,2,&options,&written,&size,&error));
+  widget_check(written,size,0,-1,3," cm\n","f\n");
+  widget_check(written,size,1,-1,0," cm\n","f\n");
+  fields=read_fields(written,size,&n);
+  CHECK(!strcmp(named(fields,n,"notes")->values[0],value));
+  CHECK(!strcmp(named(fields,n,"city")->values[0],custom));
+  exr_pdf_form_free(fields,n); exr_free(written);
+  /* Overflow and cancellation must be atomic even after layout has begun. */
+  int stop=0;
+  options.control=(exr_control){.context=&stop,.cancelled=cancelled,.progress=shape_cancel};
+  CHECK(exr_pdf_form_write_ex(sample_pdf,sample_length,changes,1,&options,&written,&size,&error)==EXR_CANCELLED && !written && !size);
+  char many[4097]; memset(many,'\n',sizeof(many)-1); many[4096]=0; value=many;
+  CHECK(exr_pdf_form_write_ex(sample_pdf,sample_length,changes,1,NULL,&written,&size,&error)==EXR_LIMIT && !written && !size);
+}
 int main(int argc,char **argv) {
-  layout_modes();
+  layout_modes(); choice_modes();
   exr_pdf_form_field *fields=NULL; const exr_pdf_form_field *field; size_t n,i,output_size=0; void *output=NULL,*second=NULL; size_t second_size=0;
   exr_pdf_form_change changes[34]; char names[34][32]; const char *values[34][2]; exr_font *font=NULL; exr_pdf_form_write_options options=exr_pdf_form_write_defaults();
   CHECK(argc==3); OK(exr_font_open(argv[1],&font,&error)); source(0); fields=read_fields(pdf,length,&n); CHECK(n==36);
+  wrap_and_combo(font);
   field=named(fields,n,"person.text00"); CHECK(field->kind==EXR_PDF_FIELD_TEXT && field->widget_count==2 && field->max_length==12 && !strcmp(field->values[0],"inherited") && !strcmp(field->default_values[0],"default"));
   CHECK(field->widgets[0].page==0 && field->widgets[1].page==1); CHECK(named(fields,n,"signature")->issues&EXR_PDF_FORM_UNSUPPORTED); CHECK(named(fields,n,"push")->kind==EXR_PDF_FIELD_PUSHBUTTON);
   CHECK(named(fields,n,"choice0")->option_count==2 && !strcmp(named(fields,n,"choice0")->options[1].label,"V")); exr_pdf_form_free(fields,n);

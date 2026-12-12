@@ -16,8 +16,16 @@ typedef struct {
   exr_vector_segment *segments; size_t count,capacity;
   exr_vector_point current,start; unsigned has_point,pending_clip; exr_vector_rule clip_rule;
 } content_path;
+/* Marked content is independent of q/Q and BT/ET. Store indices so growth
+   cannot invalidate open scopes. A Form cannot close its caller's marks. */
+typedef struct {
+  exr_pdf_mcid_range *ranges;
+  size_t count,capacity,bytes,depth,floor,stack[64];
+  uint32_t stream;
+} marked_content;
 typedef struct {
   exr_pdf_file *file; uint32_t resources; const exr_control *control;
+  marked_content *marks;
   exr_pdf_draw_callbacks callbacks; void *context; unsigned graphics;
   content_path path; dash_profile *profiles; size_t profile_bytes,path_bytes,inline_work;
   content_state state,stack[128]; size_t depth,floor,sequence,font_count,font_bytes,operations,form_depth;
@@ -44,14 +52,49 @@ static int numeric(exr_pdf_file *arena,uint32_t id,double *out) {
   return isfinite(*out) && fabs(*out)<=1e7;
 }
 static exr_status resolved(exr_pdf_file *file,uint32_t id,uint32_t *out,exr_error *error) { return exr_pdf_resolve(file,id,out,error); }
-static exr_status resource(content_reader *r,exr_pdf_file *arena,uint32_t name,const char *kind,uint32_t *out,exr_error *error) {
-  const unsigned char *data; size_t n; char key[128]; uint32_t dictionary;
+static exr_status lookup_resource(content_reader *r,exr_pdf_file *arena,uint32_t name,const char *kind,
+  uint32_t *out,uint32_t *object,int optional,exr_error *error) {
+  const unsigned char *data; size_t n; char key[128]; uint32_t dictionary,raw;
   data=exr_pdf_bytes(arena,name,&n);
-  if(!data || exr_pdf_value_at(arena,name)->kind!=EXR_PDF_NAME || !n || n>127 || memchr(data,0,n)) return exr_fail(error,EXR_FORMAT,"Invalid PDF text resource name");
+  *out=EXR_PDF_NONE;
+  if(!data || exr_pdf_value_at(arena,name)->kind!=EXR_PDF_NAME || !n || n>127 || memchr(data,0,n))
+    return optional ? EXR_OK : exr_fail(error,EXR_FORMAT,"Invalid PDF text resource name");
   memcpy(key,data,n); key[n]=0;
   if(resolved(r->file,exr_pdf_get(r->file,r->resources,kind),&dictionary,error)!=EXR_OK) return error->code;
-  if(resolved(r->file,exr_pdf_get(r->file,dictionary,key),out,error)!=EXR_OK) return error->code;
-  if(*out==EXR_PDF_NONE) return exr_fail(error,EXR_FORMAT,"Missing PDF text resource");
+  raw=exr_pdf_get(r->file,dictionary,key);
+  if(object) {
+    const exr_pdf_value *v=exr_pdf_value_at(r->file,raw);
+    *object=v && v->kind==EXR_PDF_REF ? v->u.ref.object : 0;
+  }
+  if(resolved(r->file,raw,out,error)!=EXR_OK) return error->code;
+  if(!optional && *out==EXR_PDF_NONE) return exr_fail(error,EXR_FORMAT,"Missing PDF text resource");
+  return EXR_OK;
+}
+static exr_status resource(content_reader *r,exr_pdf_file *arena,uint32_t name,const char *kind,uint32_t *out,exr_error *error) {
+  return lookup_resource(r,arena,name,kind,out,NULL,0,error);
+}
+static exr_status begin_mark(content_reader *r,exr_pdf_file *arena,uint32_t props,exr_error *error) {
+  marked_content *m=r->marks;
+  if(m->depth==64) return exr_fail(error,EXR_LIMIT,"PDF marked content exceeds 64 levels");
+  m->stack[m->depth++]=SIZE_MAX;
+  const exr_pdf_value *v=exr_pdf_value_at(arena,props);
+  if(!v) return EXR_OK;
+  uint32_t id;
+  if(v->kind==EXR_PDF_NAME) {
+    uint32_t dict;
+    if(lookup_resource(r,arena,props,"Properties",&dict,NULL,1,error)!=EXR_OK) return error->code;
+    if(resolved(r->file,exr_pdf_get(r->file,dict,"MCID"),&id,error)!=EXR_OK) return error->code;
+    v=exr_pdf_value_at(r->file,id);
+  } else {
+    id=exr_pdf_get(arena,props,"MCID");
+    v=exr_pdf_value_at(arena,id);
+  }
+  if(!v || v->kind!=EXR_PDF_INT || v->u.integer<0 || v->u.integer>UINT32_MAX) return EXR_OK;
+  if(m->count==65536) return exr_fail(error,EXR_LIMIT,"PDF page MCID limit");
+  if(!exr_grow((void **)&m->ranges,&m->capacity,m->count+1,sizeof(*m->ranges)))
+    return exr_fail(error,EXR_MEMORY,"PDF page MCID allocation failed");
+  m->stack[m->depth-1]=m->count;
+  m->ranges[m->count++]=(exr_pdf_mcid_range){m->bytes,m->bytes,(uint32_t)v->u.integer,m->stream};
   return EXR_OK;
 }
 static exr_status select_font(content_reader *r,uint32_t id,double size,exr_error *error) {
@@ -88,6 +131,7 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,exr
     if(!multiply(matrix,r->matrix,scale) || !multiply(glyph.transform,r->state.ctm,matrix)) return exr_fail(error,EXR_LIMIT,"PDF glyph transform exceeds coordinate budget");
     glyph.font=r->state.font; glyph.sequence=r->sequence++; glyph.rendering_mode=r->state.mode; glyph.paint=paint_state(r);
     { exr_status status=r->callbacks.glyph ? r->callbacks.glyph(r->context,&glyph,error) : EXR_OK; if(status!=EXR_OK) return status; if(error->code!=EXR_OK) return error->code; }
+    if(r->marks) r->marks->bytes+=glyph.character.text.size;
     if(r->graphics && font->kind==EXR_PDF_TYPE3 && r->state.mode!=3 && r->state.mode!=7) {
       exr_status status=type3(r,&glyph,error); if(status!=EXR_OK) return status;
     }
@@ -589,6 +633,22 @@ static exr_status type3(content_reader *r,const exr_pdf_text_glyph *glyph,exr_er
 static exr_status content_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
   content_reader *r=context; double numbers[6]; size_t i; uint32_t id;
   if(++r->operations>1048576) return exr_fail(error,EXR_LIMIT,"PDF content/Form operation budget exceeded");
+  if(r->marks) {
+    marked_content *m=r->marks;
+    if(!strcmp(name,"BMC")) return begin_mark(r,arena,EXR_PDF_NONE,error);
+    if(!strcmp(name,"BDC")) {
+      /* A malformed tag still needs a stack entry for its matching EMC. */
+      const exr_pdf_value *tag=count==2 ? exr_pdf_value_at(arena,values[0]) : NULL;
+      return begin_mark(r,arena,tag && tag->kind==EXR_PDF_NAME ? values[1] : EXR_PDF_NONE,error);
+    }
+    if(!strcmp(name,"EMC")) {
+      if(m->depth>m->floor) {
+        size_t index=m->stack[--m->depth];
+        if(index!=SIZE_MAX) m->ranges[index].end=m->bytes;
+      }
+      return EXR_OK;
+    }
+  }
   if(!strcmp(name,"d0") || !strcmp(name,"d1")) {
     int uncolored=!strcmp(name,"d1");
     if(!r->type3 || r->declared || count!=(uncolored ? 6u : 2u)) goto invalid;
@@ -641,8 +701,8 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     return select_font(r,id,size,error);
   }
   if(!strcmp(name,"Do")) {
-    uint32_t subtype;
-    if(r->inside || count!=1 || resource(r,arena,values[0],"XObject",&id,error)!=EXR_OK) goto invalid;
+    uint32_t subtype,object=0;
+    if(r->inside || count!=1 || lookup_resource(r,arena,values[0],"XObject",&id,r->marks ? &object : NULL,0,error)!=EXR_OK) goto invalid;
     if(resolved(r->file,exr_pdf_get(r->file,id,"Subtype"),&subtype,error)!=EXR_OK) return error->code;
     if(name_is(r->file,subtype,"Image")) {
       exr_pdf_paint_state paint=paint_state(r);
@@ -657,7 +717,16 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
       if(r->callbacks.image_coverage && image_cover(r,arena,cover)) paint.image_cover=cover;
       return r->callbacks.image ? r->callbacks.image(r->context,r->file,id,r->file,r->resources,&paint,error) : EXR_OK;
     }
-    if(name_is(r->file,subtype,"Form")) return form(r,id,error);
+    if(name_is(r->file,subtype,"Form")) {
+      marked_content *m=r->marks;
+      if(!m) return form(r,id,error);
+      size_t floor=m->floor;
+      uint32_t stream=m->stream;
+      m->floor=m->depth; m->stream=object;
+      exr_status status=form(r,id,error);
+      m->depth=m->floor; m->floor=floor; m->stream=stream;
+      return status;
+    }
     return exr_fail(error,EXR_FORMAT,"Unsupported PDF text XObject subtype");
   }
   if(!strcmp(name,"Tf")) {
@@ -722,13 +791,14 @@ limit:
 }
 static exr_status walk_content(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
                                   const double initial[6],const exr_pdf_draw_callbacks *callbacks,unsigned graphics,void *context,
-                                  const exr_control *control,exr_error *error) {
+                                  marked_content *marks,const exr_control *control,exr_error *error) {
   content_reader *r; exr_error local={0}; exr_status status; size_t i;
   if(!file || !callbacks || (!callbacks->glyph && !callbacks->path && !callbacks->state && !callbacks->image && !callbacks->shading && !callbacks->source) || (!data && size))
     return exr_fail(error,EXR_ARGUMENT,"Missing PDF content input or callbacks");
   if(initial) for(i=0;i<6;i++) if(!isfinite(initial[i]) || fabs(initial[i])>1e7) return exr_fail(error,EXR_ARGUMENT,"Invalid initial PDF drawing transform");
   r=calloc(1,sizeof(*r)); if(!r) return exr_fail(error,EXR_MEMORY,"PDF content state allocation failed");
   r->file=file; r->resources=resources; r->control=control; r->callbacks=*callbacks; r->context=context; r->state.scale=1; r->graphics=graphics;
+  r->marks=marks;
   r->color_work=callbacks->work ? callbacks->work : &r->local_color_work;
   r->state.paint.fill.space=r->state.paint.stroke.space=EXR_PDF_DEVICE_GRAY; r->state.paint.fill.alpha=r->state.paint.stroke.alpha=1;
   r->state.paint.line=(exr_vector_stroke_style){1,10,EXR_VECTOR_BUTT,EXR_VECTOR_MITER};
@@ -746,10 +816,22 @@ exr_status exr_pdf_text_ops(exr_pdf_file *file,uint32_t resources,const void *da
                             exr_pdf_text_fn glyph,void *context,const exr_control *control,exr_error *error) {
   exr_pdf_draw_callbacks callbacks={0}; callbacks.glyph=glyph;
   if(!glyph) return exr_fail(error,EXR_ARGUMENT,"Missing PDF text callback");
-  return walk_content(file,resources,data,size,NULL,&callbacks,0,context,control,error);
+  return walk_content(file,resources,data,size,NULL,&callbacks,0,context,NULL,control,error);
+}
+exr_status exr_pdf_marked_text_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
+  exr_pdf_text_fn glyph,void *context,exr_pdf_mcid_range **ranges,size_t *count,const exr_control *control,exr_error *error) {
+  marked_content m={0};
+  exr_pdf_draw_callbacks callbacks={0}; callbacks.glyph=glyph;
+  *ranges=NULL; *count=0;
+  exr_status status=walk_content(file,resources,data,size,NULL,&callbacks,0,context,&m,control,error);
+  /* Ignore empty and unterminated sequences without shifting any offsets. */
+  if(status==EXR_OK) for(size_t i=0;i<m.count;i++)
+    if(m.ranges[i].end>m.ranges[i].start) m.ranges[(*count)++]=m.ranges[i];
+  if(*count) *ranges=m.ranges; else free(m.ranges);
+  return status;
 }
 exr_status exr_pdf_draw_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
                             const double initial[6],const exr_pdf_draw_callbacks *callbacks,void *context,
                             const exr_control *control,exr_error *error) {
-  return walk_content(file,resources,data,size,initial,callbacks,1,context,control,error);
+  return walk_content(file,resources,data,size,initial,callbacks,1,context,NULL,control,error);
 }

@@ -120,16 +120,25 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
   if(!exr_append(&b->bytes,g->character.text.utf8,n)) return exr_fail(e,EXR_MEMORY,"PDF text allocation failed");
   b->regions[b->count++]=r; return EXR_OK;
 }
+const exr_pdf_mcid_range *exr_pdf_text_mcids(const exr_fixed_text *text,size_t *count) {
+  size_t bytes;
+  const exr_pdf_mcid_range *ranges=exr_fixed_text_extra(text,&bytes);
+  if(count) *count=bytes/sizeof(*ranges);
+  return ranges;
+}
 static exr_status text(void *context,size_t page,const exr_control *control,exr_fixed_text **out,exr_error *e) {
   pdf_document *d=context; text_builder b={0}; exr_pdf_page_content content={0}; exr_status status=reader(d,e);
+  exr_pdf_mcid_range *ranges=NULL; size_t count=0;
   *out=NULL; if(status!=EXR_OK) return status;
   if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"PDF page is out of range");
   exr_pdf_control(d->file,control);
   status=exr_control_cancel(control,e);
   if(status==EXR_OK) status=exr_pdf_content(d->file,d->pages[page].contents,&content,e);
-  if(status==EXR_OK) status=exr_pdf_text_ops(d->file,d->pages[page].resources,content.data,content.size,collect_text,&b,control,e);
-  if(status==EXR_OK) status=exr_fixed_text_create(b.bytes.data,b.bytes.size,b.regions,b.count,control,out,e);
-  free(content.owned); free(b.bytes.data); free(b.regions);
+  if(status==EXR_OK) status=exr_pdf_marked_text_ops(d->file,d->pages[page].resources,content.data,content.size,
+    collect_text,&b,&ranges,&count,control,e);
+  if(status==EXR_OK) status=exr_fixed_text_create_extra(b.bytes.data,b.bytes.size,b.regions,b.count,
+    ranges,count*sizeof(*ranges),control,out,e);
+  free(ranges); free(content.owned); free(b.bytes.data); free(b.regions);
   if(status!=EXR_OK) discard_reader(d); else exr_pdf_operation_end(d->file);
   return status;
 }
@@ -276,7 +285,6 @@ static exr_status open_data(unsigned char *data,size_t size,const char *title,co
   exr_pdf_crypt_snapshot(d->file,&d->crypt);
   exr_pdf_control(d->file,&options->control);
   status=exr_pdf_pages(d->file,&d->pages,&d->count,e); if(status!=EXR_OK) goto done;
-  exr_pdf_operation_end(d->file);
   if(!d->count) { status=exr_fail(e,EXR_FORMAT,"PDF has no pages"); goto done; }
   pages=calloc(d->count,sizeof(*pages)); if(!pages) { status=exr_fail(e,EXR_MEMORY,"PDF fixed directory allocation failed"); goto done; }
   for(i=0;i<d->count;i++) {
@@ -286,6 +294,14 @@ static exr_status open_data(unsigned char *data,size_t size,const char *title,co
     if(pages[i].geometry.bounds[0]>=pages[i].geometry.bounds[2] || pages[i].geometry.bounds[1]>=pages[i].geometry.bounds[3]) { status=exr_fail(e,EXR_FORMAT,"PDF page crop has no MediaBox intersection"); goto done; }
     pages[i].geometry.unit_scale=p->user_unit; pages[i].geometry.rotation=p->rotation;
   }
+  status=exr_pdf_page_labels(d->file,pages,d->count,strlen(title),&options->control,e);
+  if(status!=EXR_OK) {
+    if(status==EXR_MEMORY || status==EXR_CANCELLED) goto done;
+    /* Optional metadata is all-or-nothing. A bad indirect reference may have
+       left a sticky error, so recreate the lazy reader on its next use. */
+    for(i=0;i<d->count;i++) { free((void *)pages[i].label); pages[i].label=NULL; }
+    discard_reader(d);
+  } else exr_pdf_operation_end(d->file);
   input.struct_size=sizeof(input); input.title=title; input.pages=pages; input.page_count=d->count; input.draw=draw;input.draw_ex=draw_ex; input.context=d; input.release=release; input.text=text; input.metadata=metadata; input.annotations=annotations;
   status=exr_control_poll(&options->control,EXR_STAGE_READ,d->count,d->count,e);
   if(status==EXR_OK) status=exr_fixed_create(&input,out,e);
@@ -296,6 +312,7 @@ static exr_status open_data(unsigned char *data,size_t size,const char *title,co
     memcpy(options->pdf_security,&info,sizeof(info));
   }
 done:
+  if(pages) for(i=0;i<d->count;i++) free((void *)pages[i].label);
   free(pages); if(status!=EXR_OK) release(d); return status;
 }
 #ifdef EXR_NO_POWERPOINT
