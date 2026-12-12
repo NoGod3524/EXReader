@@ -30,7 +30,7 @@
         }
       ],
       "packageVerificationCode": {
-        "packageVerificationCodeValue": "e20c33b27be565e8a59dd8c651fa96bc240938d3"
+        "packageVerificationCodeValue": "4fcf19fe489e6a3318baac212d2d6037a6d499ba"
       },
       "hasFiles": [
         "SPDXRef-File-LICENSE",
@@ -41,7 +41,9 @@
         "SPDXRef-File-docs-READER-DISTRIBUTION-INVENTORY.md",
         "SPDXRef-File-data-hyph-en-us.LICENSE.txt",
         "SPDXRef-File-data-hyph-en-us.pat.txt",
+        "SPDXRef-File-licenses-adobe-cmaps.txt",
         "SPDXRef-File-licenses-adobe-glyph-list.txt",
+        "SPDXRef-File-bindings-assets-NotoSans-OFL.txt",
         "SPDXRef-File-licenses-default-cmyk-profile.txt",
         "SPDXRef-File-licenses-faad2-notice.txt",
         "SPDXRef-File-licenses-noto-sans-test-fonts.txt",
@@ -602,6 +604,40 @@
       ]
     },
     {
+      "SPDXID": "SPDXRef-Component-adobe-cmaps",
+      "name": "Adobe CMap and CID-to-Unicode resources",
+      "versionInfo": "cmap-resources f5cf3bca & mapping-resources-pdf 2dd5e53f",
+      "downloadLocation": "https://github.com/adobe-type-tools/cmap-resources",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/adobe-cmaps@cmap-resources%20f5cf3bca%20%26%20mapping-resources-pdf%202dd5e53f"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-Component-noto-annotation-font",
+      "name": "Noto Sans Regular annotation fallback font",
+      "versionInfo": "bindings/assets/NotoSans-Regular.ttf",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "OFL-1.1",
+      "licenseDeclared": "OFL-1.1",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/noto-annotation-font@bindings%2Fassets%2FNotoSans-Regular.ttf"
+        }
+      ]
+    },
+    {
       "SPDXID": "SPDXRef-Component-pdfjs-data",
       "name": "PDF.js encoding and metric facts",
       "versionInfo": "pdf.js commit 81525fd446779f0a29003cf06e3ba33751954826",
@@ -939,11 +975,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "27770b5562689badd64cea8a330b30d53988be1a"
+          "checksumValue": "fa4ebd3e432df47ae3ee98d48a5d0e10a42ab83a"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "80d29c10aa11fbf1348f16e2504b6b4fc18c6766bb714122da90e405553b71f8"
+          "checksumValue": "2398e09550687a7050eb120eb6fe2187f596a17b1ad59e0a1a630fbb4d853ad5"
         }
       ]
     },
@@ -1044,6 +1080,22 @@
       ]
     },
     {
+      "SPDXID": "SPDXRef-File-licenses-adobe-cmaps.txt",
+      "fileName": "licenses/adobe-cmaps.txt",
+      "licenseConcluded": "BSD-3-Clause",
+      "copyrightText": "NOASSERTION",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "e275259f85b8b533039bc07e254b334625b8eba5"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "d668b2fad1f1a5bcc931b5cd36a3ddf5a1b1af9b156d9f2f1e8a473b68e06dc0"
+        }
+      ]
+    },
+    {
       "SPDXID": "SPDXRef-File-licenses-adobe-glyph-list.txt",
       "fileName": "licenses/adobe-glyph-list.txt",
       "licenseConcluded": "Apache-2.0",
@@ -1056,6 +1108,22 @@
         {
           "algorithm": "SHA256",
           "checksumValue": "c85f2b0da9de3e0a96cb42594708d19f7696945bb185cfd98c262f8f2d6f3aa7"
+        }
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-File-bindings-assets-NotoSans-OFL.txt",
+      "fileName": "bindings/assets/NotoSans-OFL.txt",
+      "licenseConcluded": "OFL-1.1",
+      "copyrightText": "NOASSERTION",
+      "checksums": [
+        {
+          "algorithm": "SHA1",
+          "checksumValue": "a675210122a9ed315584708779c097e7d277e1d4"
+        },
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "0dab92d0544f7b233403f14b84a663bdbfa746982eda629e7f4f9ffe1b036feb"
         }
       ]
     },
@@ -1290,6 +1358,16 @@
     {
       "spdxElementId": "SPDXRef-Package-exreader-distribution",
       "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Component-adobe-cmaps"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-exreader-distribution",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Component-noto-annotation-font"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-exreader-distribution",
+      "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Component-pdfjs-data"
     },
     {
@@ -1420,7 +1498,17 @@
     {
       "spdxElementId": "SPDXRef-Package-exreader-distribution",
       "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-licenses-adobe-cmaps.txt"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-exreader-distribution",
+      "relationshipType": "CONTAINS",
       "relatedSpdxElement": "SPDXRef-File-licenses-adobe-glyph-list.txt"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-exreader-distribution",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-File-bindings-assets-NotoSans-OFL.txt"
     },
     {
       "spdxElementId": "SPDXRef-Package-exreader-distribution",
