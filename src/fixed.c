@@ -205,7 +205,7 @@ exr_status exr_fixed_draw_ex(exr_fixed_document *d,size_t page,const double matr
   return provider_end(d,status,&local,e);
 }
 static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
-  const exr_fixed_render_options *options,size_t layer_budget,size_t work_budget,exr_bitmap *out,exr_error *e) {
+  const exr_fixed_render_options *options,size_t layer_budget,size_t work_budget,const uint32_t *tile,exr_bitmap *out,exr_error *e) {
   exr_canvas_config config={0}; exr_canvas *canvas=NULL; exr_draw_sink_ex sink={0}; exr_viewport view; exr_path_segment clip[5]={0}; exr_status status;int gray=0;
   if(out) memset(out,0,sizeof(*out));
   if(!d || page>=d->count || !out || d->busy) return exr_fail(e,EXR_ARGUMENT,"Invalid or reentrant fixed page render");
@@ -214,6 +214,14 @@ static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
   if(config.channels==1 && d->draw_ex) { gray=1;config.channels=4;config.background|=255; }
   if(exr_control_cancel(&config.control,e)!=EXR_OK) return EXR_CANCELLED;
   status=exr_viewport_create(&d->pages[page].geometry,scale,&view,e); if(status!=EXR_OK) return status;
+  if(tile) {
+    uint32_t x=tile[0],y=tile[1],w=tile[2],h=tile[3];
+    if(!w || !h || x>=view.width || y>=view.height ||
+       w>ceil(view.width)-x || h>ceil(view.height)-y)
+      return exr_fail(e,EXR_ARGUMENT,"Tile is outside the scaled page");
+    view.matrix[4]-=x; view.matrix[5]-=y;
+    view.width=fmin(w,view.width-x); view.height=fmin(h,view.height-y);
+  }
   if(view.width>16384 || view.height>16384) return exr_fail(e,EXR_LIMIT,"Fixed page bitmap dimensions exceed 16384");
   config.width=(uint32_t)ceil(view.width); config.height=(uint32_t)ceil(view.height);
   status=exr_canvas_create_pooled(&config,&d->pool,&canvas,e); if(status!=EXR_OK) return status;
@@ -233,11 +241,17 @@ static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
 }
 
 exr_status exr_fixed_render(exr_fixed_document *d,size_t page,double scale,const exr_fixed_render_options *options,exr_bitmap *out,exr_error *e) {
-  return fixed_render(d,page,scale,options,0,0,out,e);
+  return fixed_render(d,page,scale,options,0,0,NULL,out,e);
 }
 
 exr_status exr_fixed_render_ex(exr_fixed_document *d,size_t page,double scale,const exr_fixed_render_options *options,exr_bitmap *out,exr_error *e) {
-  return fixed_render(d,page,scale,options,options ? options->layer_budget : 0,options ? options->work_budget : 0,out,e);
+  return fixed_render(d,page,scale,options,options ? options->layer_budget : 0,options ? options->work_budget : 0,NULL,out,e);
+}
+
+exr_status exr_fixed_render_tile(exr_fixed_document *d,size_t page,double scale,
+  uint32_t x,uint32_t y,uint32_t width,uint32_t height,const exr_fixed_render_options *options,exr_bitmap *out,exr_error *e) {
+  const uint32_t tile[4]={x,y,width,height};
+  return fixed_render(d,page,scale,options,options ? options->layer_budget : 0,options ? options->work_budget : 0,tile,out,e);
 }
 
 exr_status exr_fixed_page_text(exr_fixed_document *d,size_t page,const exr_control *control,exr_fixed_text **out,exr_error *e) {

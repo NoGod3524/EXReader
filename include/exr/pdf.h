@@ -31,6 +31,23 @@ typedef struct {
   size_t pdf_password_size; /* Explicit bytes; R2-4 PDFDocEncoding, R5-6 UTF-8. */
   exr_pdf_security_info *pdf_security; /* Optional, initialize struct_size; written on success. */
 } exr_fixed_open_options;
+/* Flattened document outlines followed by the tagged structure in K order.
+   parent and page are zero-based or SIZE_MAX. Missing strings are NULL.
+   For tagged entries, role is the PDF structure type and alt is /Alt.
+   Raw unencrypted PDF input. Free snapshots with exr_pdf_navigation_free. */
+typedef struct {
+  size_t parent,page;
+  const char *title,*alt;
+  char role[64];
+  int tagged;
+} exr_pdf_navigation_item;
+EXR_API exr_status exr_pdf_navigation_read(const void *data,size_t size,
+  exr_pdf_navigation_item **out,size_t *count,exr_error *error);
+EXR_API void exr_pdf_navigation_free(exr_pdf_navigation_item *items,size_t count);
+/* Link properties from exr_fixed_load_annotations, omitted for unsupported actions.
+   exr:page is a zero-based decimal page index. URI schemes are http, https, mailto. */
+#define EXR_PDF_LINK_PAGE "exr:page"
+#define EXR_PDF_LINK_URI "exr:uri"
 EXR_API int exr_pdf_crypto_available(void);
 /* Built-in fixed-format readers (PDF, CBZ, legacy PPT and PPTX). Legacy PPT
    uses the OLE compound-document reader and paints solid rectangles, ellipses
