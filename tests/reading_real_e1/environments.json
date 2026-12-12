@@ -11,6 +11,28 @@
       "runner_arch": "X64",
       "runner_image": "ubuntu22",
       "runner_os": "Linux"
+    },
+    {
+      "artifact_sha256": "a29a43be78fa30e600c8dbb44446b85fa686eaf3afbb464fcefdb3aeae06a7f8",
+      "budget_path": "environments/9ae77964050763cf66133235919523c61c163acb932c9c802ff393e767c6756e/budgets.json",
+      "budget_sha256": "96cb45a52307f40dbc2e72968879f775827d37698bcd404aa6232665737f84b0",
+      "compiler": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0\nCopyright (C) 2021 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+      "cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "id": "9ae77964050763cf66133235919523c61c163acb932c9c802ff393e767c6756e",
+      "runner_arch": "X64",
+      "runner_image": "ubuntu22",
+      "runner_os": "Linux"
+    },
+    {
+      "artifact_sha256": "8f247bb34b9b33d738d38517119c0303fba0c14975a9ea670c938a086f6ed4a0",
+      "budget_path": "environments/cc814418f7d8a4b7ee2f67abd4adbfbe25a635a1d99d1e97dea0312e0bffba88/budgets.json",
+      "budget_sha256": "b8d32809ddaebc54dce392b02a67e69fbaa7629e1a879f001626dcf94931e252",
+      "compiler": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0\nCopyright (C) 2021 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+      "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+      "id": "cc814418f7d8a4b7ee2f67abd4adbfbe25a635a1d99d1e97dea0312e0bffba88",
+      "runner_arch": "X64",
+      "runner_image": "ubuntu22",
+      "runner_os": "Linux"
     }
   ],
   "schema": 1,
