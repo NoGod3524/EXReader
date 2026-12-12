@@ -7,6 +7,84 @@ const fixture = name => new Uint8Array(readFileSync(new URL("./fixtures/pdf-read
 const font = readFileSync(new URL("./fixtures/fonts/fallback.ttf",import.meta.url));
 const data = fixture("text");
 const original = data.slice();
+
+// Keep fixture strings ASCII so string lengths equal PDF byte offsets.
+function taggedForm() {
+  const ops="BT /F 12 Tf 100 260 Td (Title) Tj " +
+    "/P << /MCID 0 >> BDC 1 0 0 1 160 175 Tm (R1) Tj EMC " +
+    "/Span << /MCID 2 >> BDC 1 0 0 1 10 175 Tm (L\\351) Tj EMC " +
+    "/P /Tag BDC 1 0 0 1 160 145 Tm (R2) Tj EMC 1 0 0 1 10 145 Tm (L2) Tj " +
+    "1 0 0 1 115 20 Tm (1) Tj ET";
+  const objects=[
+    "<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /P (Vol-) /S /r /St 4 >>] >> " +
+      "/Outlines 7 0 R /StructTreeRoot 9 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 300] /Contents 4 0 R /Annots [5 0 R 6 0 R] " +
+      "/Resources << /Properties << /Tag << /MCID 7 >> >> /Font << /F << /Type /Font /Subtype /Type1 " +
+      "/BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> >>",
+    "<< /Length "+ops.length+" >>\nstream\n"+ops+"\nendstream",
+    "<< /Type /Annot /Subtype /Widget /Rect [10 40 50 100] /FT /Tx /Ff 4096 /T (notes) >>",
+    "<< /Type /Annot /Subtype /Widget /Rect [70 40 210 60] /FT /Ch /Ff 393216 /T (city) " +
+      "/Opt [[(A) (Alpha)] (B)] /V (A) /I [0] >>",
+    "<< /Type /Outlines /First 8 0 R /Last 8 0 R /Count 1 >>",
+    "<< /Title (Home) /Dest [3 0 R /Fit] /Parent 7 0 R >>",
+    "<< /Type /StructTreeRoot /K [10 0 R] >>",
+    "<< /Type /StructElem /S /P /P 9 0 R /Pg 3 0 R /K [0 11 0 R << /Type /MCR /MCID 7 >>] >>",
+    "<< /Type /StructElem /S /Span /P 10 0 R /K 2 >>",
+  ];
+  let bytes="%PDF-1.7\n",xref="xref\n0 "+(objects.length+1)+"\n0000000000 65535 f \n";
+  for (const [i,value] of objects.entries()) {
+    xref+=String(bytes.length).padStart(10,"0")+" 00000 n \n";
+    bytes+=(i+1)+" 0 obj\n"+value+"\nendobj\n";
+  }
+  return new TextEncoder().encode(bytes+xref+"trailer\n<< /Root 1 0 R /Size "+(objects.length+1)+
+    " >>\nstartxref\n"+bytes.length+"\n%%EOF\n");
+}
+async function snapshots(create) {
+  const pdf=await create();
+  try {
+    await pdf.open(taggedForm());
+    const layer=await pdf.textLayer(0);
+    const items=await pdf.structure();
+    if (!layer.readingOrder.length) {
+      assert.ok(!process.argv.includes("--require-reader-pro"),"Rebuild the reader snapshots");
+      assert.deepEqual(layer.mcids,[]);
+      assert.deepEqual(items[0].mcids,[]);
+      assert.equal((await pdf.textLayer(0,{rtl:true})).text,layer.text);
+      return "legacy";
+    }
+    assert.ok(!process.argv.includes("--expect-legacy-snapshots"));
+    assert.equal((await pdf.pageInfo(0)).label,"Vol-iv");
+    assert.deepEqual(items.map(i=>[i.role,i.parent]),[["P",null],["Span",0]]);
+    assert.deepEqual(items[0].mcids,[{mcid:0,stream:0,page:0},{mcid:7,stream:0,page:0}]);
+    assert.deepEqual(items[1].mcids,[{mcid:2,stream:0,page:0}]);
+    assert.deepEqual(layer.mcids.map(r=>[r.mcid,r.stream,r.text,r.start,r.end]),
+      [[0,0,"R1",6,8],[2,0,"Lé",8,11],[7,0,"R2",12,14]]);
+    assert.deepEqual(layer.words.map(w=>w.text),["Title","R1","Lé","R2","L2","1"]);
+    const ordered=s=>s.readingOrder.map(i=>s.words[i.word].text);
+    assert.deepEqual(ordered(layer),["Title","Lé","L2","R1","R2","1"]);
+    assert.deepEqual(layer.readingOrder.map(i=>i.column),[null,0,0,1,1,null]);
+    assert.deepEqual(layer.readingOrder.map(i=>i.line),[0,1,2,3,4,5]);
+    assert.deepEqual(ordered(await pdf.textLayer(0,{rtl:true})),["Title","R1","R2","Lé","L2","1"]);
+    assert.deepEqual(ordered(await pdf.textLayer(0,{yDown:true})),["1","L2","Lé","R2","R1","Title"]);
+    assert.equal(await pdf.text(0),layer.text);
+    const value="one two three";
+    const written=await pdf.setFormField("notes",value);
+    const appearance=new TextDecoder().decode(written);
+    for (const row of ["6F6E65","74776F","7468726565"]) assert.ok(appearance.includes("<"+row+"> Tj ET"));
+    await pdf.setFormField("city","Custom");
+    const latest=await pdf.save();
+    await pdf.open(latest);
+    assert.deepEqual((await pdf.formFields(0)).map(f=>f.values),[[value],["Custom"]]);
+    await assert.rejects(async()=>pdf.setFormField("city",["one","two"]));
+    assert.deepEqual(await pdf.save(),latest);
+    await pdf.setFormField("city","A");
+    assert.deepEqual((await pdf.formFields(0))[1].values,["A"]);
+    assert.equal((await pdf.pageInfo(0)).label,"Vol-iv");
+    assert.deepEqual((await pdf.textLayer(0)).mcids,layer.mcids);
+    return "enriched";
+  } finally { await pdf.destroy(); }
+}
 for (const create of [createPDFEngine,createPDFWorkerEngine]) {
   const pdf=await create({fallback:font});
   try {
@@ -23,12 +101,24 @@ for (const create of [createPDFEngine,createPDFWorkerEngine]) {
     await assert.rejects(async()=>pdf.renderTile(0,{x:-1,y:0,w:1,h:1,scale:8}));
     await assert.rejects(async()=>pdf.open(data,{password:"x".repeat(1025)}));
     if (pdf.extended) {
+      console.log(create.name,"snapshots",await snapshots(create));
       const info=await pdf.pageInfo(0);
       assert.deepEqual([info.width,info.height],[160,100]);
       const layer=await pdf.textLayer(0);
       assert.equal(layer.text,"Hello EXReader");
       assert.deepEqual(layer.words.map(w=>w.text),["Hello","EXReader"]);
       assert.ok(layer.spans.every(s=>s.quad.length===8));
+      await pdf.open(readFileSync(new URL("../showcase/samples/atlas.pdf",import.meta.url)));
+      const positioned=await pdf.textLayer(0);
+      assert.equal(positioned.text,await pdf.text(0));
+      const bytes=new TextEncoder().encode(positioned.text),decoder=new TextDecoder();
+      let end=0,gaps="";
+      for(const span of positioned.spans) {
+        assert.equal(decoder.decode(bytes.subarray(span.start,span.end)),span.text);
+        if(span.start>end) gaps+=decoder.decode(bytes.subarray(end,span.start));
+        end=span.end;
+      }
+      assert.equal(gaps," \n\n ");
       await pdf.open(fixture("links"));
       const links=await pdf.links(0);
       assert.deepEqual(links.map(x=>x.uri??x.page),["https://example.org/",0,0]);
@@ -46,7 +136,7 @@ for (const create of [createPDFEngine,createPDFWorkerEngine]) {
       assert.deepEqual(await pdf.save(),updated);
       assert.equal((await pdf.formFields(0))[0].values[0],"AVa");
     } else {
-      assert.ok(!process.argv.includes("--require-extended"),"Rebuild the WASM pair first");
+      assert.ok(!process.argv.includes("--require-extended") && !process.argv.includes("--require-reader-pro"),"Rebuild the WASM pair first");
       await assert.rejects(async()=>pdf.pageInfo(0),/rebuilding/);
     }
     await pdf.close();

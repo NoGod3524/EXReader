@@ -6,6 +6,7 @@ struct exr_pdf_font {
   exr_pdf_font_info info; exr_pdf_cmap *unicode;
   const char *base_encoding;
   char *names[256]; double simple[256],default_width,default_vertical[2];
+  unsigned width_first,width_end;
   width_table widths,vertical;
   const unsigned char *cid_glyphs; size_t cid_glyph_size;
   uint32_t charprocs,resources; double matrix[6];
@@ -162,6 +163,25 @@ void exr_pdf_font_close(exr_pdf_font *font) {
   exr_pdf_cmap_free(font->unicode); free(font->widths.ranges); free(font->widths.values); free(font->vertical.ranges); free(font->vertical.values); free(font);
 }
 const exr_pdf_font_info *exr_pdf_font_description(const exr_pdf_font *font) { return font ? &font->info : NULL; }
+unsigned exr_pdf_font_style(const exr_pdf_font_info *info) {
+  const char *name=info->base_name ? info->base_name : "";
+  unsigned style=0;
+  if(strlen(name)>7 && name[6]=='+') name+=7;
+  if(strstr(name,"Bold") || (info->flags&262144)) style|=EXR_GLYPH_BOLD;
+  if(strstr(name,"Italic") || strstr(name,"Oblique") || (info->flags&64)) style|=EXR_GLYPH_ITALIC;
+  return style;
+}
+/* Adobe core font AFM CapHeight values for fonts without a descriptor. */
+static double standard_cap_height(const char *name) {
+  if(!exr_pdf_standard_font(name)) return 0;
+  if(!strncmp(name,"Helvetica",9)) return 718;
+  if(!strncmp(name,"Courier",7)) return 562;
+  if(!strcmp(name,"Times-Roman")) return 662;
+  if(!strcmp(name,"Times-Italic")) return 653;
+  if(!strcmp(name,"Times-Bold")) return 676;
+  if(!strcmp(name,"Times-BoldItalic")) return 669;
+  return 0;
+}
 size_t exr_pdf_font_memory(const exr_pdf_font *font) {
   size_t bytes=0,i; const char *names[3];
   if(!font) return 0;
@@ -220,6 +240,12 @@ exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dict,const exr_control 
   if(id!=EXR_PDF_NONE) {
     uint32_t flags; if(!integer(&r,id,UINT32_MAX,&flags)) goto invalid; font->info.flags=flags;
   }
+  if(!font->info.composite && font->info.kind!=EXR_PDF_TYPE3) {
+    double height;
+    id=get(&r,descriptor,"CapHeight");
+    font->info.cap_height=id!=EXR_PDF_NONE && number(&r,id,&height) && height>0 ?
+      height : standard_cap_height(font->info.base_name);
+  }
   if(font->info.kind==EXR_PDF_TYPE3 && !type3(&r,dict,font)) goto done;
   if(font->info.composite) {
     font->default_width=1000; font->default_vertical[0]=880; font->default_vertical[1]=-1000;
@@ -251,6 +277,7 @@ exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dict,const exr_control 
       if(v->kind!=EXR_PDF_ARRAY) goto invalid;
       at=v->first;
       if(!integer(&r,get(&r,metrics,"FirstChar"),255,&first) || !integer(&r,get(&r,metrics,"LastChar"),255,&last) || first>last) goto invalid;
+      font->width_first=first; font->width_end=last+1;
       for(i=first;i<=last;i++) { if(!number(&r,at,&font->simple[i])) goto invalid; at=next(file,at); }
       if(at!=EXR_PDF_NONE) goto invalid;
     }
@@ -312,7 +339,10 @@ exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,
     if(font->info.kind==EXR_PDF_CID_TYPE2) {
       out->glyph_known=1; out->glyph=font->cid_glyphs ? (code<font->cid_glyph_size/2 ? ((uint32_t)font->cid_glyphs[2*code]<<8)|font->cid_glyphs[2*code+1] : 0) : code;
     }
-  } else out->width=font->simple[code];
+  } else {
+    out->width=font->simple[code];
+    out->declared_width=code>=font->width_first && code<font->width_end;
+  }
   out->vertical_advance=font->default_vertical[1]; out->vertical_x=out->width/2; out->vertical_y=font->default_vertical[0];
   metric=lookup_width(&font->vertical,code);
   if(metric) { out->vertical_advance=metric[0]; out->vertical_x=metric[1]; out->vertical_y=metric[2]; }

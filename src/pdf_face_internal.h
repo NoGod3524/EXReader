@@ -15,6 +15,11 @@ exr_status exr_pdf_face_open_shared(FT_Library library,const exr_pdf_font *font,
 void exr_pdf_face_close(exr_pdf_face *face);
 size_t exr_pdf_face_memory(const exr_pdf_face *face);
 exr_status exr_pdf_face_glyph(exr_pdf_face *face,const exr_pdf_character *character,uint32_t *glyph,exr_error *error);
+/* A successful mask borrows the glyph slot until the next face operation.
+   Unsupported sizes/transforms leave channels zero for the outline path. */
+exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *character,const double matrix[6],
+                              exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
+                              const exr_control *control,exr_error *error);
 exr_status exr_pdf_face_outline(exr_pdf_face *face,const exr_pdf_character *character,
                                  exr_vector_segment **out,size_t *count,exr_raster_work *work,
                                  const exr_control *control,exr_error *error);

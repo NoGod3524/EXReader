@@ -1,20 +1,34 @@
 /* SPDX-License-Identifier: MIT */
 #include "document_internal.h"
-struct exr_fixed_text { char *text; size_t size,count; exr_text_region *regions; int ordered; };
+struct exr_fixed_text {
+  char *text;
+  size_t size,count;
+  exr_text_region *regions;
+  unsigned ordered:1,extra_size:31;
+};
 void exr_fixed_text_free(exr_fixed_text *text) { if(text) { free(text->text); free(text->regions); free(text); } }
 const char *exr_fixed_text_string(const exr_fixed_text *text,size_t *size) { if(size) *size=text ? text->size : 0; return text ? text->text : NULL; }
 const exr_text_region *exr_fixed_text_regions(const exr_fixed_text *text,size_t *count) { if(count) *count=text ? text->count : 0; return text ? text->regions : NULL; }
 size_t exr_fixed_text_memory_size(const exr_fixed_text *text) {
-  return text ? sizeof(*text)+text->size+1+text->count*sizeof(*text->regions) : 0;
+  return text ? sizeof(*text)+text->size+1+text->count*sizeof(*text->regions)+text->extra_size : 0;
+}
+const void *exr_fixed_text_extra(const exr_fixed_text *text,size_t *size) {
+  *size=text ? text->extra_size : 0;
+  return *size ? text+1 : NULL;
 }
 exr_status exr_fixed_text_create(const char *utf8,size_t size,const exr_text_region *regions,size_t count,
                                   const exr_control *control,exr_fixed_text **out,exr_error *e) {
+  return exr_fixed_text_create_extra(utf8,size,regions,count,NULL,0,control,out,e);
+}
+exr_status exr_fixed_text_create_extra(const char *utf8,size_t size,const exr_text_region *regions,size_t count,
+  const void *extra,size_t extra_size,const exr_control *control,exr_fixed_text **out,exr_error *e) {
   exr_fixed_text *text; size_t at=0,examined=0,i,k,bytes=sizeof(*text); uint32_t cp; exr_status status;
   int ordered=1;
   if(!out) return exr_fail(e,EXR_ARGUMENT,"Missing fixed text output");
   *out=NULL;
-  if((!utf8 && size) || (!regions && count)) return exr_fail(e,EXR_ARGUMENT,"Missing fixed text input");
-  if(size>EXR_MAX_TEXT || count>EXR_MAX_ITEMS || count>((size_t)128*1024*1024-bytes-size-1)/sizeof(*regions))
+  if((!utf8 && size) || (!regions && count) || (!extra && extra_size)) return exr_fail(e,EXR_ARGUMENT,"Missing fixed text input");
+  if(size>EXR_MAX_TEXT || count>EXR_MAX_ITEMS || extra_size>(size_t)128*1024*1024-bytes-size-1 ||
+     count>((size_t)128*1024*1024-bytes-size-1-extra_size)/sizeof(*regions))
     return exr_fail(e,EXR_LIMIT,"Fixed text snapshot exceeds byte/count budget");
   if(!utf8) utf8="";
   status=exr_control_cancel(control,e); if(status!=EXR_OK) return status;
@@ -31,7 +45,9 @@ exr_status exr_fixed_text_create(const char *utf8,size_t size,const exr_text_reg
        (r->end<size && ((unsigned char)utf8[r->end]&0xc0)==0x80)) return exr_fail(e,EXR_ARGUMENT,"Invalid fixed text region range/flags");
     for(k=0;k<8;k++) if(!isfinite(r->quad[k]) || fabs(r->quad[k])>1e7) return exr_fail(e,EXR_ARGUMENT,"Invalid fixed text region quad");
   }
-  text=calloc(1,sizeof(*text)); if(!text) return exr_fail(e,EXR_MEMORY,"Fixed text snapshot allocation failed");
+  text=calloc(1,sizeof(*text)+extra_size); if(!text) return exr_fail(e,EXR_MEMORY,"Fixed text snapshot allocation failed");
+  if(extra_size) memcpy(text+1,extra,extra_size);
+  text->extra_size=(unsigned)extra_size;
   text->text=exr_copy(utf8,size); if(count) text->regions=malloc(count*sizeof(*regions));
   if(!text->text || (count && !text->regions)) { exr_fixed_text_free(text); return exr_fail(e,EXR_MEMORY,"Fixed text payload allocation failed"); }
   if(count) memcpy(text->regions,regions,count*sizeof(*regions));
@@ -145,8 +161,7 @@ exr_status exr_fixed_text_words(const exr_fixed_text *text,exr_text_region **wor
     size_t at=r->start;
     uint32_t c;
     if(at==r->end || !exr_next(text->text,r->end,&at,&c)) continue;
-    if(at==r->end && (c<=32 || c==0xa0 || c==0x1680 || (c>=0x2000 && c<=0x200b) ||
-       c==0x2028 || c==0x2029 || c==0x202f || c==0x205f || c==0x3000)) continue;
+    if(at==r->end && exr_fixed_text_space(c)) continue;
     if(!used || !join_word(out+used-1,r)) out[used++]=*r;
   }
   if(!used) { free(out); out=NULL; }

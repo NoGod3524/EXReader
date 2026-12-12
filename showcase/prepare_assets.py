@@ -1,4 +1,4 @@
-"""Recreate the bundled browser runtime and two original PDF fixtures (stdlib)."""
+"""Recreate the bundled browser runtime and original PDFs (stdlib)."""
 import base64
 import argparse
 import hashlib
@@ -65,6 +65,10 @@ def write_pdf(path, streams, compress=True):
             filters = " /Filter /FlateDecode"
         objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 640 440] /Resources << /Font << /F1 3 0 R >> >> /Contents {len(objects)+2} 0 R >>".encode())
         objects.append(f"<< /Length {len(data)}{filters} >>\nstream\n".encode() + data + b"\nendstream")
+    write_objects(path, objects)
+
+
+def write_objects(path, objects, info=""):
     pdf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = [0]
     for i, obj in enumerate(objects, 1):
@@ -74,7 +78,7 @@ def write_pdf(path, streams, compress=True):
     pdf.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
     for offset in offsets[1:]:
         pdf.extend(f"{offset:010d} 00000 n \n".encode())
-    pdf.extend(f"trailer\n<< /Root 1 0 R /Size {len(offsets)} >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    pdf.extend(f"trailer\n<< /Root 1 0 R {info}/Size {len(offsets)} >>\nstartxref\n{xref}\n%%EOF\n".encode())
     path.write_bytes(pdf)
 
 
@@ -109,14 +113,85 @@ def mosaic():
     return "".join(parts)
 
 
+def field_notes():
+    """Standalone two-page AcroForm. Keep it out of the three-sample parity glob."""
+    target = SAMPLES / "interactive/field-notes.pdf"
+    target.parent.mkdir(exist_ok=True)
+    font = "/Font << /F1 3 0 R /Helv 3 0 R >>"
+
+    def stream(body, extra=""):
+        return f"<< {extra} /Length {len(body)} >>\nstream\n{body}\nendstream"
+
+    def appearance(w, h, body):
+        return stream(body, f"/Type /XObject /Subtype /Form /BBox [0 0 {w} {h}] /Resources << {font} >>")
+
+    def page(contents, annots):
+        return (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 640 440] /Resources << {font} >> "
+                f"/Contents {contents} 0 R /Annots [{annots}] >>")
+
+    def outline(title, dest, sibling):
+        return f"<< /Title ({title}) /Parent 8 0 R {sibling} /Dest [{dest} 0 R /Fit] >>"
+
+    def link(rect, destination):
+        return f"<< /Type /Annot /Subtype /Link /Rect [{rect}] /Border [0 0 0] {destination} >>"
+
+    def widget(name, rect, props):
+        return (f"<< /Type /Annot /Subtype /Widget /T ({name}) /Rect [{rect}] /F 4 /P 4 0 R "
+                f"/DA (/Helv 14 Tf 0 g) {props} >>")
+
+    body = (
+        ".965 .98 .963 rg 0 0 640 440 re f\n"
+        ".025 .14 .16 rg 0 288 640 152 re f\n"
+        ".65 .88 .80 rg\n" + label(36, 404, 10, "F I E L D   A T L A S     /     OBSERVATION LOG")
+        + "1 1 1 rg\n" + label(34, 337, 45, "Field notes")
+        + ".98 .60 .33 rg 534 371 29 29 re f\n"
+        + "".join(f".45 .78 .71 RG 1.3 w 373 {316+i*6} m 421 {366+i*6} 460 {271+i*6} 604 {351+i*6} c S\n"
+                  for i in range(9))
+        + ".025 .14 .16 rg\n" + label(36, 252, 15, "Select a field to edit this observation. Save a copy when you finish.")
+        + label(36, 207, 11, "STATION") + label(366, 207, 11, "TIDE")
+        + "1 1 1 rg .56 .68 .65 RG 1 w 36 154 302 40 re B 366 154 237 40 re B 36 103 20 20 re B\n"
+        + ".025 .14 .16 rg\n" + label(68, 108, 14, "Reviewed")
+        + ".72 .79 .76 RG 36 78 m 604 78 l S .01 .35 .32 rg\n"
+        + label(36, 39, 13, "View contour plate  >") + label(553, 39, 11, "01 / 02")
+    )
+    second = plate(0).replace("PLATE   01 / 16", "PLATE   02 / 02").replace(
+        "EXREADER   /   VECTOR STUDIES", "<  BACK TO FIELD NOTES").replace("NATIVE GEOMETRY", "PROJECT SOURCE")
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R /AcroForm 11 0 R >>",
+        "<< /Type /Pages /Count 2 /Kids [4 0 R 6 0 R] >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        page(5, "12 0 R 13 0 R 14 0 R 15 0 R"), stream(body),
+        page(7, "16 0 R 17 0 R"), stream(second),
+        "<< /Type /Outlines /First 9 0 R /Last 10 0 R /Count 2 >>",
+        outline("Observation log", 4, "/Next 10 0 R"), outline("Contour plate", 6, "/Prev 9 0 R"),
+        f"<< /Fields [12 0 R 13 0 R 14 0 R] /DR << {font} >> /DA (/Helv 14 Tf 0 g) >>",
+        widget("Station", "36 154 338 194", "/FT /Tx /MaxLen 28 /V (North inlet) /AP << /N 18 0 R >>"),
+        widget("Tide", "366 154 603 194", "/FT /Ch /Ff 131072 /Opt [(Rising) (Falling) (Slack)] "
+               "/V (Rising) /AP << /N 19 0 R >>"),
+        widget("Reviewed", "36 103 56 123", "/FT /Btn /V /Off /AS /Off /AP << /N << /Off 20 0 R /Yes 21 0 R >> >>"),
+        link("36 34 174 54", "/Dest [6 0 R /Fit]"),
+        link("29 18 165 37", "/Dest [4 0 R /Fit]"),
+        link("486 18 595 37", "/A << /S /URI /URI (https://github.com/NoGod3524/EXReader) >>"),
+        appearance(302, 40, label(10, 15, 14, "North inlet")),
+        appearance(237, 40, label(10, 15, 14, "Rising")),
+        appearance(20, 20, "q Q"), appearance(20, 20, "2 w 4 10 m 8 5 l 16 15 l S"),
+        "<< /Title (Field notes) /Subject (Interactive AcroForm and navigation) >>",
+    ]
+    write_objects(target, [obj.encode("ascii") for obj in objects], "/Info 22 0 R ")
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--notices", nargs=2, metavar=("INSTALLED_SDK", "EMSCRIPTEN_DIR"), type=Path)
+    cli.add_argument("--form-only", action="store_true", help="regenerate just the offline AcroForm demo")
     args = cli.parse_args()
     if args.notices:
         pack_notices(*args.notices)
         raise SystemExit(0)
     SAMPLES.mkdir(exist_ok=True)
+    field_notes()
+    if args.form_only:
+        raise SystemExit(0)
     pack_pdfjs()
     book = SAMPLES / "shs.pdf"
     original = book.read_bytes() if book.exists() else download(BOOK_URL)

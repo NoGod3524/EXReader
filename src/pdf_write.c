@@ -869,9 +869,15 @@ static exr_status form_change_valid(form_reader *r,size_t index,const exr_pdf_fo
      }
     if(f->max_length && scalars>f->max_length) return exr_fail(r->error,EXR_ARGUMENT,"PDF field value exceeds MaxLen");
   } else if(f->kind==EXR_PDF_FIELD_CHOICE) {
-    if((f->flags&(1u<<18)) || ((f->flags&(1u<<17)) && (f->flags&(1u<<21)))) return exr_fail(r->error,EXR_UNSUPPORTED,"PDF editable or multiselect combo is unsupported");
+    int combo=!!(f->flags&(1u<<17)),edit=!!(f->flags&(1u<<18));
+    if((edit && (!extended || !combo)) || (combo && (f->flags&(1u<<21))))
+      return exr_fail(r->error,EXR_UNSUPPORTED,"Unsupported PDF choice field mode");
     for(i=0;i<f->option_count;i++) for(j=0;j<i;j++) if(!strcmp(f->options[i].value,f->options[j].value)) return exr_fail(r->error,EXR_FORMAT,"PDF choice export values are ambiguous");
-    for(i=0;i<change->value_count;i++) if(form_option_index(f,change->values[i])==SIZE_MAX) return exr_fail(r->error,EXR_ARGUMENT,"PDF choice value is absent from Opt");
+    for(i=0;i<change->value_count;i++) if(form_option_index(f,change->values[i])==SIZE_MAX) {
+      if(!edit) return exr_fail(r->error,EXR_ARGUMENT,"PDF choice value is absent from Opt");
+      for(const unsigned char *s=(const unsigned char *)change->values[i];*s;s++)
+        if(*s<32 || *s==127) return exr_fail(r->error,EXR_ARGUMENT,"PDF editable combo value contains controls");
+    }
   } else {
     int found=!change->value_count || !strcmp(change->values[0],"Off");
     for(i=0;i<f->widget_count && !found;i++) if(!strcmp(f->widgets[i].on_state,change->values[0])) found=1;
@@ -908,27 +914,51 @@ static void form_outline(pdf_writer *p,const exr_path_segment *segments,size_t c
   }
   literal(p,"f\n");
 }
-static void form_text_appearance(pdf_writer *p,const char *text,double width,double height,uint32_t justification,
-  const exr_pdf_form_write_options *options,size_t *work) {
-  double size=fmin(12,height*.65),advance=0,x=2,y=fmax(1,(height-size)*.5+size*.2); size_t i,n=strlen(text);
-  if(p->status!=EXR_OK) return;
+/* Both the line breaker and painter use advances in 1000-em units. Shaping
+   clusters can span several UTF-8 scalars, or contain several glyphs. */
+static double form_measure(pdf_writer *p,const char *text,size_t n,const exr_pdf_form_write_options *options,
+  exr_shaped_glyph **out,size_t *count,double *advances) {
+  double advance=0;
+  size_t i;
+  if(!n || p->status!=EXR_OK) return 0;
   if(options->font) {
-    exr_shaped_glyph *glyphs=NULL; size_t count=0,scalar_count=0; exr_shape_options shape=exr_shape_defaults(); exr_bidi *bidi=NULL;
+    size_t scalar_count=0; exr_shape_options shape=exr_shape_defaults(); exr_bidi *bidi=NULL;
     const exr_bidi_scalar *scalars;
     p->status=exr_bidi_analyze(text,n,EXR_DIRECTION_LTR,&bidi,p->error); scalars=exr_bidi_scalars(bidi,&scalar_count);
     for(i=0;i<scalar_count && p->status==EXR_OK;i++) if(scalars[i].level!=UINT_MAX && scalars[i].level)
       p->status=exr_fail(p->error,EXR_UNSUPPORTED,"PDF form directional runs require a bidirectional appearance layout");
-    exr_bidi_free(bidi); if(p->status!=EXR_OK) return;
+    exr_bidi_free(bidi); if(p->status!=EXR_OK) return 0;
     shape.font_size=100; shape.control=options->control;
-    p->status=exr_shape(options->font,options->font_index,text,n,&shape,&glyphs,&count,p->error);
-    for(i=0;i<count && p->status==EXR_OK;i++) {
-      if(glyphs[i].flags&EXR_GLYPH_HIDDEN) continue;
-      if(!glyphs[i].glyph) p->status=exr_fail(p->error,EXR_UNSUPPORTED,"PDF form appearance font lacks a glyph");
-      advance+=glyphs[i].advance_x*10;
+    p->status=exr_shape(options->font,options->font_index,text,n,&shape,out,count,p->error);
+    for(i=0;i<*count && p->status==EXR_OK;i++) {
+      const exr_shaped_glyph *g=*out+i;
+      if(g->flags&EXR_GLYPH_HIDDEN) continue;
+      if(!g->glyph) p->status=exr_fail(p->error,EXR_UNSUPPORTED,"PDF form appearance font lacks a glyph");
+      if(advances) advances[g->end]+=g->advance_x*10;
+      advance+=g->advance_x*10;
     }
-    if(advance>0) size=fmin(size,fmax(.01,(width-4)*1000/advance));
-    if(justification==1) x=(width-advance*size/1000)*.5;
-    if(justification==2) x=width-2-advance*size/1000;
+  } else {
+    for(i=0;i<n;i++) {
+      double w;
+      if((unsigned char)text[i]<32 || (unsigned char)text[i]>126) { p->status=exr_fail(p->error,EXR_UNSUPPORTED,"Unicode PDF form appearance requires a font"); return 0; }
+      if(!exr_pdf_standard_width("Helvetica",exr_pdf_encoding_glyph("StandardEncoding",(unsigned char)text[i]),&w)) w=600;
+      if(advances) advances[i+1]=w;
+      advance+=w;
+    }
+  }
+  return advance;
+}
+static void form_text_appearance(pdf_writer *p,const char *text,size_t n,double width,double height,uint32_t justification,
+  const exr_pdf_form_write_options *options,size_t *work) {
+  double size=fmin(12,height*.65),x=2,y=fmax(1,(height-size)*.5+size*.2);
+  exr_shaped_glyph *glyphs=NULL;
+  size_t i,count=0;
+  double advance=form_measure(p,text,n,options,&glyphs,&count,NULL);
+  if(p->status!=EXR_OK) { free(glyphs); return; }
+  if(advance>0) size=fmin(size,fmax(.01,(width-4)*1000/advance));
+  if(justification==1) x=(width-advance*size/1000)*.5;
+  if(justification==2) x=width-2-advance*size/1000;
+  if(options->font) {
     for(i=0;i<count && p->status==EXR_OK;i++) {
       exr_path_segment *segments=NULL; size_t segment_count=0;
       if(glyphs[i].flags&EXR_GLYPH_HIDDEN) continue;
@@ -947,55 +977,100 @@ static void form_text_appearance(pdf_writer *p,const char *text,double width,dou
     free(glyphs);
   } else {
     static const char hex[]="0123456789ABCDEF";
-    for(i=0;i<n;i++) {
-      double w;
-      if((unsigned char)text[i]<32 || (unsigned char)text[i]>126) { p->status=exr_fail(p->error,EXR_UNSUPPORTED,"Unicode PDF form appearance requires a font"); return; }
-      if(!exr_pdf_standard_width("Helvetica",exr_pdf_encoding_glyph("StandardEncoding",(unsigned char)text[i]),&w)) w=600;
-      advance+=w;
-    }
-    if(advance>0) size=fmin(size,fmax(.01,(width-4)*1000/advance));
-    if(justification==1) x=(width-advance*size/1000)*.5;
-    if(justification==2) x=width-2-advance*size/1000;
     literal(p,"BT /Helv "); number(p,size); literal(p," Tf "); number(p,x); literal(p," "); number(p,y); literal(p," Td <");
     for(i=0;i<n;i++) { unsigned c=(unsigned char)text[i]; char code[2]={hex[c>>4],hex[c&15]}; add(p,code,2); }
     literal(p,"> Tj ET\n");
   }
 }
-/* Keep the original UTF-8 for /V. Only the appearance is split, at scalar
-   boundaries for comb cells and at explicit CR, LF or CRLF for multiline. */
+typedef struct { size_t start,end; } form_row;
+static void form_add_row(pdf_writer *p,form_row *rows,size_t *count,size_t start,size_t end) {
+  if(*count==4096) p->status=exr_fail(p->error,EXR_LIMIT,"PDF field layout exceeds 4096 rows");
+  else rows[(*count)++]=(form_row){start,end};
+}
+/* One explicit line. Prefer Unicode line breaks, then intact grapheme and
+   shaping clusters. The final painter reshapes each line in its own context. */
+static void form_wrap(pdf_writer *p,const char *text,size_t base,size_t n,double limit,
+  const exr_pdf_form_write_options *options,form_row *rows,size_t *count) {
+  exr_shaped_glyph *glyphs=NULL;
+  unsigned char *breaks=NULL;
+  size_t glyph_count=0;
+  if(!n) { form_add_row(p,rows,count,base,base); return; }
+  double *widths=calloc(n+1,sizeof(*widths));
+  if(!widths) { p->status=exr_fail(p->error,EXR_MEMORY,"PDF form wrap allocation failed"); return; }
+  double advance=form_measure(p,text,n,options,&glyphs,&glyph_count,widths);
+  if(p->status!=EXR_OK) goto done;
+  if(advance<=limit) { form_add_row(p,rows,count,base,base+n); goto done; }
+  p->status=exr_text_analyze(text,n,&breaks,p->error);
+  if(p->status!=EXR_OK) goto done;
+  if(options->font) {
+    /* Suppress breaks inside ligatures, including multi-glyph clusters. */
+    enum { cluster_start=16 };
+    for(size_t i=0;i<glyph_count;i++) breaks[glyphs[i].start]|=cluster_start;
+    for(size_t i=1;i<n;i++) if(!(breaks[i]&cluster_start)) breaks[i]=0;
+  }
+  for(size_t i=1;i<=n;i++) widths[i]+=widths[i-1];
+  for(size_t start=0;start<n && p->status==EXR_OK;) {
+    size_t fit=start,preferred=start,end=n,ink=start;
+    p->status=exr_control_cancel(p->control,p->error);
+    if(p->status!=EXR_OK) break;
+    for(size_t i=start+1;i<=n;i++) {
+      if(text[i-1]!=' ') ink=i;
+      if(!(breaks[i]&EXR_BOUNDARY_GRAPHEME) || (i<n && (breaks[i]&EXR_BOUNDARY_GLUE))) continue;
+      /* The break can be after a whole run of spaces. Test the preceding
+         word as well, excluding only the trailing spaces from its width. */
+      if(widths[ink]-widths[start]>limit) {
+        if(fit==start) end=i; /* Fit one oversize cluster in the painter. */
+        else end=preferred>start ? preferred : fit;
+        break;
+      }
+      fit=i;
+      if(breaks[i]&EXR_BOUNDARY_LINE) preferred=i;
+    }
+    size_t visible=end;
+    while(visible>start && text[visible-1]==' ') visible--;
+    form_add_row(p,rows,count,base+start,base+visible);
+    start=end;
+    while(start<n && text[start]==' ') start++;
+  }
+done:
+  free(widths); free(breaks); free(glyphs);
+}
+/* Only split the appearance. Every widget retains the original UTF-8 /V. */
 static void form_cells(pdf_writer *p,const exr_pdf_form_field *f,const char *text,
   double width,double height,uint32_t justification,const exr_pdf_form_write_options *options,size_t *work) {
   int comb=!!(f->flags&(1u<<24));
-  size_t n=strlen(text),at=0,items=comb ? 0 : 1,offset=0;
-  char *copy=exr_copy(text,n);
-  if(!copy) { p->status=exr_fail(p->error,EXR_MEMORY,"PDF field layout allocation failed"); return; }
-  while(at<n) {
-    uint32_t cp;
-    if(!exr_next(text,n,&at,&cp)) { p->status=exr_fail(p->error,EXR_ENCODING,"Invalid field value"); goto done; }
-    if(comb || cp=='\r' || cp=='\n') items++;
-    if(!comb && cp=='\r' && at<n && text[at]=='\n') at++;
-  }
-  if(items>4096 || (comb && items>f->max_length)) { p->status=exr_fail(p->error,EXR_LIMIT,"PDF field layout limit"); goto done; }
-  if(comb && justification) offset=(f->max_length-items)/(justification==1 ? 2 : 1);
-  at=0;
-  for(size_t i=0;i<items && p->status==EXR_OK;i++) {
-    size_t start=at;
-    double cell=comb ? width/f->max_length : width,row=comb ? height : fmin(18,height/items);
-    if(comb) {
+  size_t n=strlen(text),at=0,items=0,offset=0;
+  form_row *rows=malloc((n<4096 ? n+1 : 4096)*sizeof(*rows));
+  if(!rows) { p->status=exr_fail(p->error,EXR_MEMORY,"PDF field layout allocation failed"); return; }
+  if(comb) {
+    while(at<n && p->status==EXR_OK) {
+      size_t start=at;
       uint32_t cp;
       (void)exr_next(text,n,&at,&cp);
-    } else while(at<n && text[at]!='\n' && text[at]!='\r') at++;
-    char save=copy[at]; copy[at]=0;
-    literal(p,"q 1 0 0 1 "); number(p,comb ? cell*(offset+i) : 0); literal(p," ");
-    number(p,comb ? 0 : height-row*(i+1)); literal(p," cm\n");
-    form_text_appearance(p,copy+start,cell,row,comb ? 1 : justification,options,work);
-    literal(p,"Q\n"); copy[at]=save;
-    if(!comb && at<n) {
+      form_add_row(p,rows,&items,start,at);
+    }
+    if(justification) offset=(f->max_length-items)/(justification==1 ? 2 : 1);
+  } else {
+    size_t hard=1;
+    for(size_t i=0;i<n;i++) if(text[i]=='\r' || (text[i]=='\n' && (!i || text[i-1]!='\r'))) hard++;
+    double size=fmin(18,height/hard)*.65;
+    double limit=fmax(0,width-4)*1000/fmax(.01,size);
+    while(p->status==EXR_OK) {
+      size_t start=at;
+      while(at<n && text[at]!='\n' && text[at]!='\r') at++;
+      form_wrap(p,text+start,start,at-start,limit,options,rows,&items);
+      if(at==n) break;
       if(text[at++]=='\r' && at<n && text[at]=='\n') at++;
     }
   }
-done:
-  free(copy);
+  for(size_t i=0;i<items && p->status==EXR_OK;i++) {
+    double cell=comb ? width/f->max_length : width,row=comb ? height : fmin(18,height/items);
+    literal(p,"q 1 0 0 1 "); number(p,comb ? cell*(offset+i) : 0); literal(p," ");
+    number(p,comb ? 0 : height-row*(i+1)); literal(p," cm\n");
+    form_text_appearance(p,text+rows[i].start,rows[i].end-rows[i].start,cell,row,comb ? 1 : justification,options,work);
+    literal(p,"Q\n");
+  }
+  free(rows);
 }
 static void form_appearance(pdf_writer *w,uint32_t object,const exr_pdf_form_field *f,size_t widget,const exr_pdf_form_change *change,
   int selected,uint32_t justification,const exr_pdf_form_write_options *options,size_t *work) {
@@ -1013,11 +1088,15 @@ static void form_appearance(pdf_writer *w,uint32_t object,const exr_pdf_form_fie
     for(i=0;i<change->value_count && p.status==EXR_OK;i++) {
       size_t option=form_option_index(f,change->values[i]); double row=fmin(16,height/fmax(1,(double)change->value_count));
       literal(&p,"q 1 0 0 1 0 "); number(&p,height-(i+1)*row); literal(&p," cm\n");
-      form_text_appearance(&p,f->options[option].label,width,row,justification,options,work); literal(&p,"Q\n");
+      const char *label=f->options[option].label;
+      form_text_appearance(&p,label,strlen(label),width,row,justification,options,work); literal(&p,"Q\n");
     }
   } else {
-    if(f->kind==EXR_PDF_FIELD_CHOICE && change->value_count) text=f->options[form_option_index(f,text)].label;
-    form_text_appearance(&p,text,width,height,justification,options,work);
+    if(f->kind==EXR_PDF_FIELD_CHOICE && change->value_count) {
+      size_t option=form_option_index(f,text);
+      if(option!=SIZE_MAX) text=f->options[option].label;
+    }
+    form_text_appearance(&p,text,strlen(text),width,height,justification,options,work);
   }
   literal(&p,"Q\n");
   if(p.status!=EXR_OK) w->status=p.status;
@@ -1035,6 +1114,9 @@ static void form_value_write(pdf_writer *w,const exr_pdf_form_field *f,const exr
     literal(w,"]");
   } else string(w,c->value_count ? c->values[0] : "");
   if(f->kind==EXR_PDF_FIELD_CHOICE) {
+    /* /I can only name entries from /Opt. The rewritten dictionary already
+       omits the previous selection, including on a custom edit or clear. */
+    if((f->flags&(1u<<18)) && (!c->value_count || form_option_index(f,c->values[0])==SIZE_MAX)) return;
     literal(w," /I [");
     for(i=0;i<f->option_count;i++) for(j=0;j<c->value_count;j++) if(!strcmp(f->options[i].value,c->values[j])) format(w,"%zu ",i);
     literal(w,"]");

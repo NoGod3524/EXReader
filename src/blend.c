@@ -279,6 +279,16 @@ void exr_pixel_blend(exr_bitmap *bitmap,int x,int y,uint32_t color,unsigned cove
   if(mode==EXR_BLEND_NORMAL) { exr_pixel(bitmap,x,y,color,coverage);return; }
   if(!alpha) return;
   p=bitmap->pixels+(size_t)y*bitmap->stride+(size_t)x*bitmap->channels;
+  /* Opaque 8-bit canvas Exclusion uses the same fixed-point product for
+     both terms, b*(1-s) + s*(1-b). Ceil(b*s/256) preserves both endpoints
+     and symmetry. Leave partial alpha and floating group buffers alone. */
+  if(mode==EXR_BLEND_EXCLUSION && alpha==255 && bitmap->channels==4 && p[3]==255) {
+    for(k=0;k<3;k++) {
+      unsigned dst=p[k],src=(color>>(24-8*k))&255;
+      p[k]=(unsigned char)(dst+src-2*((dst*src+255)>>8));
+    }
+    return;
+  }
   ab=bitmap->channels==1 ? 1 : p[3]/255.;as=alpha/255.;a=as+ab*(1-as);
   for(k=0;k<3;k++) { b[k]=p[bitmap->channels==1 ? 0 : k]/255.;s[k]=((color>>(24-8*k))&255)/255.; }
   blend_rgb(b,s,mode,blend);

@@ -47,6 +47,10 @@ exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_erro
 exr_status exr_pdf_ccitt_decode(const unsigned char *data,size_t size,int k,unsigned columns,unsigned rows,
   int black_is_1,int byte_align,int end_of_line,int end_of_block,size_t *consumed,size_t *work,const exr_control *control,
   unsigned char **out,size_t *out_size,exr_error *error);
+/* Sequential embedded T.88. Returns owned packed PDF samples (0 = black). */
+exr_status exr_pdf_jbig2_decode(const unsigned char *data,size_t size,const unsigned char *globals,size_t globals_size,
+  unsigned width,unsigned height,size_t available,size_t *work,const exr_control *control,
+  unsigned char **out,size_t *out_size,exr_error *error);
 void exr_pdf_close(exr_pdf_file *file);
 /* Borrowed only for the duration of one synchronous adapter operation. */
 void exr_pdf_control(exr_pdf_file *file,const exr_control *control);
@@ -117,6 +121,9 @@ typedef struct {
 } exr_pdf_page_content;
 /* Caller frees the page snapshot. Object IDs borrow file. */
 exr_status exr_pdf_pages(exr_pdf_file *file,exr_pdf_page_info **pages,size_t *count,exr_error *error);
+/* The caller owns all assigned labels, including on partial failure. */
+exr_status exr_pdf_page_labels(exr_pdf_file *file,exr_fixed_page *pages,size_t count,size_t title_size,
+  const exr_control *control,exr_error *error);
 exr_status exr_pdf_content(exr_pdf_file *file,uint32_t contents,exr_pdf_page_content *out,exr_error *error);
 /* Operand arena and its IDs/bytes are borrowed only for the callback. */
 typedef exr_status (*exr_pdf_operator_fn)(void *context,exr_pdf_file *operands,const char *operator_name,
@@ -142,10 +149,12 @@ typedef struct {
   exr_pdf_font_kind kind; const char *base_name,*encoding_name,*program_type;
   const unsigned char *program; size_t program_size; unsigned composite,vertical,flags;
   double ascent,descent; /* Logical cell height in 1000-em units; descriptor or estimated. */
+  double cap_height; /* Optional descriptor or standard font metric, in 1000-em units. */
   double type3_quad[8]; /* Declared FontBBox after its full normalized FontMatrix. */
 } exr_pdf_font_info;
 typedef struct {
   exr_pdf_mapping text; uint32_t cid,glyph; unsigned glyph_known;
+  unsigned declared_width; /* This code has an explicit entry in /Widths. */
   double width,vertical_advance,vertical_x,vertical_y;
   const char *glyph_name;
 } exr_pdf_character;
@@ -155,6 +164,7 @@ typedef struct {
 exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dictionary,const exr_control *control,exr_pdf_font **out,exr_error *error);
 void exr_pdf_font_close(exr_pdf_font *font);
 const exr_pdf_font_info *exr_pdf_font_description(const exr_pdf_font *font);
+unsigned exr_pdf_font_style(const exr_pdf_font_info *info);
 exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,size_t size,size_t *at,
                              exr_pdf_character *out,exr_error *error);
 size_t exr_pdf_cmap_memory(const exr_pdf_cmap *map);
@@ -211,6 +221,7 @@ typedef struct {
   const exr_pdf_font *font; exr_pdf_character character;
   double transform[6]; /* glyph coordinates in 1000 units to output space */
   size_t sequence; unsigned rendering_mode;
+  char separator; /* Suggested separator before a repositioned horizontal glyph. */
   exr_pdf_paint_state paint; /* Drawing walker only; text-only traversal skips paint state. */
 } exr_pdf_text_glyph;
 /* Glyph/font/name pointers are borrowed only during each streaming callback. */
@@ -247,6 +258,8 @@ enum { EXR_PDF_GROUP_FORM_CONTEXT=0,EXR_PDF_GROUP_PAGE_CONTEXT=1,EXR_PDF_GROUP_M
 exr_status exr_pdf_group_rgb(exr_pdf_file *file,uint32_t group,int page,int *present,exr_error *error);
 exr_status exr_pdf_text_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
                             exr_pdf_text_fn glyph,void *context,const exr_control *control,exr_error *error);
+exr_status exr_pdf_marked_text_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
+  exr_pdf_text_fn glyph,void *context,const size_t *text_bytes,exr_pdf_mcid_range **ranges,size_t *count,const exr_control *control,exr_error *error);
 /* All event arrays/pointers are borrowed only during their callback. Path points
    already include construction-time CTMs; paint.matrix is the painting-time CTM. */
 exr_status exr_pdf_draw_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,

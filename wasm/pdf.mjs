@@ -70,16 +70,20 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       return {width,height,rgba};
     } finally { m._web_release_pixels(); }
   }
-  function inspect(kind,i=0) {
+  function inspect(kind,i=0,flags=0) {
     requireReader(); page(i);
     try {
       if (kind>=4) input(source,(p,n)=>check(m._web_inspect(kind,i,p,n)));
+      else if (kind===1 && flags) input(Uint8Array.of(flags),(p,n)=>check(m._web_inspect(kind,i,p,n)));
       else check(m._web_inspect(kind,i,0,0));
       const result=JSON.parse(decoder.decode(copyBytes(m._web_result(),m._web_result_size())));
       if (kind===1) {
         const bytes=textBytes();
         result.text=decoder.decode(bytes);
-        for (const list of [result.spans,result.words])
+        // The previous extended bridge only supplied spans and words.
+        result.readingOrder??=[];
+        result.mcids??=[];
+        for (const list of [result.spans,result.words,result.mcids])
           for (const span of list) span.text=decoder.decode(bytes.subarray(span.start,span.end));
       }
       return result;
@@ -138,7 +142,9 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       try { check(m._web_text(i)); return decoder.decode(textBytes()); }
       finally { m._web_release_text(); }
     },
-    textLayer: i=>inspect(1,i),
+    textLayer(i,{rtl=false,vertical=false,yDown=false}={}) {
+      return inspect(1,i,(rtl?1:0)|(vertical?2:0)|(yDown?4:0));
+    },
     annotations,
     links: i=>annotations(i).filter(a=>a.kind==="Link" && (a.uri || a.page!==null)),
     metadata: ()=>Object.fromEntries(inspect(3)),
@@ -146,7 +152,8 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     structure() {
       const items=inspect(5), first=items.findIndex(item=>item.tagged);
       if (first<0) return [];
-      return items.slice(first).map(item=>({...item,parent:item.parent===null ? null : item.parent-first}));
+      return items.slice(first).map(item=>({...item,mcids:item.mcids??[],
+        parent:item.parent===null ? null : item.parent-first}));
     },
     formFields: i=>inspect(4,i).map(f=>({...f,readOnly:!!(f.flags&1),required:!!(f.flags&2)})),
     setFormField(name,value) {

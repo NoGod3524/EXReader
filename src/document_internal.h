@@ -3,6 +3,11 @@
 #define EXR_DOCUMENT_INTERNAL_H
 #include "base_internal.h"
 #include "exr/document.h"
+/* Optional provider payload copied into the snapshot's allocation. Currently
+   only the PDF provider uses it, for page-local marked-content ranges. */
+exr_status exr_fixed_text_create_extra(const char *utf8,size_t size,const exr_text_region *regions,size_t count,
+  const void *extra,size_t extra_size,const exr_control *control,exr_fixed_text **out,exr_error *error);
+const void *exr_fixed_text_extra(const exr_fixed_text *text,size_t *size);
 typedef struct {
   unsigned char *bytes;
   size_t size;
@@ -107,6 +112,11 @@ exr_node_kind exr_xml_element_kind(const char *name);
 int exr_projection_boundary(exr_node_kind kind, const char *tag);
 int exr_projection_cjk(uint32_t cp);
 int exr_projection_space(uint32_t cp);
+/* Fixed-layout snapshots retain mapped spaces and control characters. */
+static inline int exr_fixed_text_space(uint32_t c) {
+  return c<=32 || c==0xa0 || c==0x1680 || (c>=0x2000 && c<=0x200b) ||
+         c==0x2028 || c==0x2029 || c==0x202f || c==0x205f || c==0x3000;
+}
 exr_status exr_xml_tree_begin(exr_document *doc,size_t resource,int in_spine,int linear,
   const char *root_name,exr_xml_position_fn position,void *context,
   exr_xml_tree_parser **out,exr_error *error);

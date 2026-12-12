@@ -9,15 +9,27 @@ export interface PageInfo {
 export interface Tile { x: number; y: number; w: number; h: number; scale: number }
 export interface Bitmap { width: number; height: number; rgba: Uint8ClampedArray }
 export interface Span { start: number; end: number; flags: number; quad: Quad; text: string }
-export interface TextLayer { text: string; spans: Span[]; words: Span[] }
+export interface TextLayer {
+  text: string; spans: Span[]; words: Span[];
+  readingOrder?: ReadingItem[]; mcids?: MCIDRange[];
+}
+export interface ReadingOptions { rtl?: boolean; vertical?: boolean; yDown?: boolean }
+/** Index into TextLayer.words, global line and column in reading order. Spanning rows have a null column. */
+export interface ReadingItem { word: number; line: number; column: number | null }
+/** Zero denotes page content, positive stream numbers identify Form XObjects. */
+export interface MCIDReference { mcid: number; stream: number; page: number | null }
+export interface MCIDRange { mcid: number; stream: number; start: number; end: number; text: string }
+/** Older extended modules return empty readingOrder and mcids arrays. */
+export interface TextLayerSnapshot extends TextLayer { readingOrder: ReadingItem[]; mcids: MCIDRange[] }
 export interface Annotation {
   id: string; kind: string; bounds: Rect; quads: Quad[]; author: string; contents: string;
   properties: Record<string,string>; page: number | null; uri: string | null;
 }
 export interface NavigationItem {
   title: string | null; role: string; alt: string | null; page: number | null;
-  parent: number | null; tagged: boolean;
+  parent: number | null; tagged: boolean; mcids?: MCIDReference[];
 }
+export interface StructureItem extends NavigationItem { mcids: MCIDReference[] }
 export interface FormField {
   name: string; kind: number; flags: number; issues: number; maxLength: number;
   required: boolean; readOnly: boolean; values: string[];
@@ -32,12 +44,12 @@ export interface PDFEngine {
   render(page: number, width?: number): Bitmap;
   renderTile(page: number, tile: Tile): Bitmap;
   text(page: number): string;
-  textLayer(page: number): TextLayer;
+  textLayer(page: number, options?: ReadingOptions): TextLayerSnapshot;
   annotations(page: number): Annotation[];
   links(page: number): Annotation[];
   metadata(): Record<string,string>;
   outline(): NavigationItem[];
-  structure(): NavigationItem[];
+  structure(): StructureItem[];
   formFields(page: number): FormField[];
   setFormField(name: string, value: string | readonly string[]): Uint8Array;
   save(): Uint8Array;

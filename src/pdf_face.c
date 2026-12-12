@@ -1,9 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_face_internal.h"
+#include FT_ADVANCES_H
 #include FT_CID_H
+#include FT_OUTLINE_H
+#include FT_SYNTHESIS_H
+#include FT_TRUETYPE_TABLES_H
 typedef struct { uint32_t cid,glyph; } cid_entry;
 struct exr_pdf_face { FT_Face face; FT_Library library; const void *bytes; size_t size; unsigned index;
-  exr_pdf_font_kind kind; unsigned flags,composite,dingbats,encoding,standard; cid_entry *cids; size_t count; };
+  exr_pdf_font_kind kind; unsigned flags,composite,dingbats,encoding,standard,synthetic;
+  double cap_scale; cid_entry *cids; size_t count; };
 static int compare_cid(const void *a,const void *b) {
   const cid_entry *x=a,*y=b; return x->cid<y->cid ? -1 : x->cid>y->cid ? 1 : x->glyph<y->glyph ? -1 : x->glyph>y->glyph;
 }
@@ -43,6 +48,22 @@ static exr_status open_face(FT_Library library,const exr_pdf_font *font,const ex
   }
   if(!FT_IS_SCALABLE(face->face) || !face->face->units_per_EM || face->face->num_glyphs<=0 || face->face->num_glyphs>1048576 || (info->program && face->face->num_faces!=1)) {
     status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
+  }
+  /* A single fallback program can be shared by several PDF font resources.
+     Keep the missing styles on the resource, never on the shared face. */
+  if(!info->program) {
+    face->synthetic=exr_pdf_font_style(info);
+    if(face->face->style_flags&FT_STYLE_FLAG_BOLD) face->synthetic&=~EXR_GLYPH_BOLD;
+    if(face->face->style_flags&FT_STYLE_FLAG_ITALIC) face->synthetic&=~EXR_GLYPH_ITALIC;
+    /* Match the requested cap line when the substitute provides a close
+       metric. Emboldening adds height of its own. */
+    const TT_OS2 *os2=FT_Get_Sfnt_Table(face->face,ft_sfnt_os2);
+    if(info->cap_height && os2 && os2->version>=2 && os2->version!=0xffff && os2->sCapHeight>0) {
+      double cap=(double)os2->sCapHeight/face->face->units_per_EM;
+      if(face->synthetic&EXR_GLYPH_BOLD) cap+=1./24;
+      double scale=info->cap_height/(cap*1000);
+      if(scale>=.8 && scale<=1.2) face->cap_scale=scale;
+    }
   }
   if(info->kind==EXR_PDF_CID_TYPE0) {
     FT_Bool keyed=0;
@@ -126,6 +147,65 @@ exr_status exr_pdf_face_glyph(exr_pdf_face *face,const exr_pdf_character *ch,uin
   if(error) memset(error,0,sizeof(*error));
   return EXR_OK;
 }
+/* Light hinting aligns horizontal stems without replacing the PDF's
+   advances with font metrics. Keep the outline path for large type,
+   non-axis-aligned text and unusual extents. */
+exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,const double m[6],
+                              exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
+                              const exr_control *control,exr_error *error) {
+  FT_Face ft=face->face;
+  FT_GlyphSlot slot=ft->glyph;
+  FT_BBox box;
+  FT_Fixed advance;
+  uint32_t glyph;
+  FT_F26Dot6 width,height;
+  double origin,em,em_x;
+  exr_status status;
+  memset(mask,0,sizeof(*mask));
+  if(m[1] || m[2] || m[0]<.001 || m[0]>.096 || m[3]>-.001 || m[3]<-.096 ||
+     fabs(m[4])>1e7-256 || fabs(m[5])>1e7-256) return EXR_OK;
+  if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
+  status=exr_pdf_face_glyph(face,ch,&glyph,error);
+  if(status!=EXR_OK) return status;
+  em_x=m[0]*1000; em=-m[3]*1000;
+  /* A wider substitute can overlap the next glyph. Fit to the authored
+     advance once the excess reaches a subpixel phase. Never stretch a
+     narrower face or distort it to fit an extreme or missing metric. */
+  if(glyph && ch->declared_width && ch->width>0 &&
+     !FT_Get_Advance(ft,glyph,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM|FT_ADVANCE_FLAG_FAST_ONLY,&advance) && advance>0) {
+    double natural=1000.*advance/ft->units_per_EM;
+    if((natural-ch->width)*m[0]>=.25 && ch->width>=natural/2) em_x*=ch->width/natural;
+  }
+  /* Only adjust plain Latin capitals. A small change in the requested em
+     can flip an entire stem at tiny sizes, so ignore sub-half-pixel changes.
+     Snap vertical size to a quarter pixel before FreeType grid fitting. */
+  if(face->cap_scale && fabs(face->cap_scale-1)*em>=.5 && ch->glyph_name &&
+     ch->glyph_name[0]>='A' && ch->glyph_name[0]<='Z' && !ch->glyph_name[1]) em*=face->cap_scale;
+  width=(FT_F26Dot6)floor(em_x*64+.5);
+  height=(FT_F26Dot6)floor(em*4+.5)*16;
+  if(FT_Set_Char_Size(ft,width,height,72,72) ||
+     FT_Load_Glyph(ft,glyph,FT_LOAD_NO_BITMAP|FT_LOAD_IGNORE_TRANSFORM|FT_LOAD_FORCE_AUTOHINT|FT_LOAD_TARGET_LIGHT) ||
+     slot->format!=FT_GLYPH_FORMAT_OUTLINE || FT_Outline_Check(&slot->outline)) return EXR_OK;
+  if(!exr_vector_work(work,4*(size_t)slot->outline.n_points+1))
+    return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
+  if(!slot->outline.n_points) { mask->channels=1; return EXR_OK; }
+  if((face->synthetic&EXR_GLYPH_BOLD) && FT_Outline_EmboldenXY(&slot->outline,(width+12)/24,(height+12)/24))
+    return EXR_OK;
+  if(face->synthetic&EXR_GLYPH_ITALIC) FT_GlyphSlot_Oblique(slot);
+  /* Four subpixel phases along the writing axis and an integer baseline.
+     floor makes integer tile shifts consistent even at negative origins. */
+  origin=floor(4*m[4]+.5)/4;
+  FT_Outline_Translate(&slot->outline,(FT_Pos)((origin-floor(origin))*64),0);
+  FT_Outline_Get_CBox(&slot->outline,&box);
+  if(box.xMin< -256*64 || box.yMin< -256*64 || box.xMax>256*64 || box.yMax>256*64) return EXR_OK;
+  if(!exr_vector_work(work,(size_t)((box.xMax-box.xMin)/64+2)*((box.yMax-box.yMin)/64+2)))
+    return exr_fail(error,EXR_LIMIT,"PDF glyph bitmap exceeds work budget");
+  if(FT_Render_Glyph(slot,FT_RENDER_MODE_NORMAL) || slot->bitmap.pixel_mode!=FT_PIXEL_MODE_GRAY || !slot->bitmap.buffer ||
+     slot->bitmap.pitch<(int)slot->bitmap.width) return EXR_OK;
+  *x=(int)floor(origin)+slot->bitmap_left; *y=(int)floor(m[5]+.5)-slot->bitmap_top;
+  *mask=(exr_bitmap){slot->bitmap.width,slot->bitmap.rows,(uint32_t)slot->bitmap.pitch,slot->bitmap.buffer,1};
+  return EXR_OK;
+}
 exr_status exr_pdf_face_outline(exr_pdf_face *face,const exr_pdf_character *ch,exr_vector_segment **out,
                                  size_t *count,exr_raster_work *work,const exr_control *control,exr_error *error) {
   uint32_t glyph; exr_status status;
@@ -133,5 +213,5 @@ exr_status exr_pdf_face_outline(exr_pdf_face *face,const exr_pdf_character *ch,e
   if(count) *count=0;
   if(!out || !count) return exr_fail(error,EXR_ARGUMENT,"Missing PDF outline output");
   status=exr_pdf_face_glyph(face,ch,&glyph,error);
-  return status==EXR_OK ? exr_font_outline(face->face,glyph,out,count,work,control,error) : status;
+  return status==EXR_OK ? exr_font_outline_styled(face->face,glyph,face->synthetic,out,count,work,control,error) : status;
 }
