@@ -225,7 +225,7 @@ class Corpus(unittest.TestCase):
         self.assertFalse(data["run"]["selection"])
         self.assertEqual(data["run"]["pdfjs"], "6.5.438")
         self.assertEqual(data["run"]["canvas"], "1.0.13")
-        self.assertEqual(data["run"]["revision"], "3866600fb669fcba1d109460a869fb2810de92f7")
+        self.assertEqual(data["run"]["revision"], "d6cf777df079ad89c90d46007d1aea1fda980412")
         for result, row in zip(data["documents"], self.rows, strict=True):
             for key in ("id", "category", "path", "tags", "source", "pages", "tile", "width"):
                 self.assertEqual(result[key], row[key], row["id"])
