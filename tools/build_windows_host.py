@@ -72,6 +72,7 @@ def main():
     parser.add_argument('--sdk', type=Path, required=True)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--offscreen', action='store_true', help='Pass --offscreen to the native self-test')
     parser.add_argument('--static-reading', action='store_true', help='Package the installed lightweight static reading consumer')
     args = parser.parse_args()
     sdk, binary, output = args.sdk.absolute(), args.binary.absolute(), args.output.absolute()
@@ -104,10 +105,12 @@ def main():
     shutil.copyfile(ROOT/'tests/fixtures/pdf-public.pdf', payload/'Sample.pdf')
     shutil.copyfile(ROOT/'tests/fixtures/pdf-public-text.pdf', payload/'Sample-Text.pdf')
     report, image = output/'report.json', output/'page.png'
+    command = [str(payload/'EXReader.exe'), '--self-test', str(payload/'Reader.otf'),
+               str(payload/'Sample.epub'), str(payload/'Sample.pdf'), str(report), str(image)]
+    if args.offscreen:
+        command.append('--offscreen')
     with (output/'application.log').open('wb') as log:
-        result = subprocess.run([str(payload/'EXReader.exe'), '--self-test',
-                                 str(payload/'Reader.otf'), str(payload/'Sample.epub'), str(payload/'Sample.pdf'),
-                                 str(report), str(image)], stdout=log, stderr=subprocess.STDOUT, timeout=120,
+        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=120,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
     if result.returncode != 0 or not report.exists():
         raise RuntimeError('Windows reference host self-check failed; see '+str(output/'application.log'))
