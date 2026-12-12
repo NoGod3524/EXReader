@@ -43,3 +43,11 @@ reading-required.yml 与 reading-required-core.yml **均不在八项受保护树
 - [ ] 同步分支过滤：reading-required.yml 的 push / pull_request 当前均为 codex/framework；native.yml 的 push 为 codex/framework，pull_request 当前无分支过滤。迁移时按最终分支名更新相应过滤，并再次核对，不在本步修改。
 
 部署验收状态见 [SPLIT-STATUS](../../evidence/ci-packaging-20261103/SPLIT-STATUS.md)。原规则集检查名已调整，PR 分支与五组 job 静态核对通过；活体验证留给第一次真实 PR。evaluate 的 422 已被接受，不再重试。
+
+## Owner decision update (2026-12-11)
+
+Owner 选择 Option A。工作流 `.github/workflows/reading-perf-e1.yml` 在 Ubuntu 22.04 上安装 `reading-core` SDK 3.42.0（ABI 1），对 `real-v1.json` 的八份开放文档各启动五个固定 CPU 的新进程。四份政府 PDF 从出版方获取，三份 EPUB 从固定 Git 提交获取，Moby Dick 原件取自登记的输入归档 14673126884。收集时逐份校验长度、SHA-256 与当前许可。
+
+首次手动运行 `freeze`，下载该 run/attempt 的原始 artifact ZIP（例如在 bash 中运行 `gh api repos/NoGod3524/EXReader/actions/artifacts/ARTIFACT_ID/zip > freeze.zip`），执行 `python3 tools/perf/e1_reading_gate.py register --artifact freeze.zip` 并提交 `tests/reading_real_e1/` 的变更。导入器向 GitHub 核实 run、job 和 ZIP 摘要，并从 40 份原始输出重算 nearest-rank p95、预算与页面签名。初始登记表为空。
+
+随后独立运行 `check`。每个环境都必须通过确定性检查；同环境执行冻结预算，超过基线 p95 的 1.5 倍须人工复核。跨环境记录 `advisory: true`、`accepted: false`。Owner 须在 2026-12-15 00:00（America/New_York）前记录同环境严格复验的源码、run/attempt 和结果，再恢复必需检查 `reading-perf-e1` 并关闭 #32；到期处置沿用上文。
