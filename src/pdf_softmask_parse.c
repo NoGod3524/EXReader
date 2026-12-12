@@ -16,7 +16,7 @@ static int number(exr_pdf_file *file, uint32_t id, double *out) {
 
 /* Validate a mask dictionary and report Alpha (0) or Luminosity (1). */
 exr_status exr_pdf_soft_mask_kind(exr_pdf_file *file, uint32_t mask, int *kind, exr_error *e) {
-  uint32_t id, g; const exr_pdf_value *v; int cmyk = 0;
+  uint32_t id, g; const exr_pdf_value *v; unsigned components = 0;
   *kind = 0;
   if (exr_pdf_resolve(file, mask, &mask, e) != EXR_OK) return e->code;
   v = exr_pdf_value_at(file, mask);
@@ -35,11 +35,11 @@ exr_status exr_pdf_soft_mask_kind(exr_pdf_file *file, uint32_t mask, int *kind, 
     const exr_pdf_value *group = exr_pdf_value_at(file, id);
     if (group->kind != EXR_PDF_DICT) return fail(e, EXR_FORMAT, "PDF soft mask group must be a dictionary");
     if (exr_pdf_resolve(file, exr_pdf_get(file, id, "CS"), &cs, e) != EXR_OK) return e->code;
-    if (cs != EXR_PDF_NONE && exr_pdf_value_at(file, cs)->kind != EXR_PDF_NULL &&
-        !name_is(file, cs, "DeviceRGB") && !name_is(file, cs, "DeviceGray") &&
-        !name_is(file, cs, "DeviceCMYK"))
+    if (name_is(file, cs, "DeviceGray") || name_is(file, cs, "G")) components = 1;
+    else if (name_is(file, cs, "DeviceRGB")) components = 3;
+    else if (name_is(file, cs, "DeviceCMYK") || name_is(file, cs, "CMYK")) components = 4;
+    else if (cs != EXR_PDF_NONE && exr_pdf_value_at(file, cs)->kind != EXR_PDF_NULL)
       return fail(e, EXR_UNSUPPORTED, "PDF soft mask group colour space is not a supported device space");
-    cmyk = name_is(file, cs, "DeviceCMYK");
   }
   if (exr_pdf_resolve(file, exr_pdf_get(file, mask, "TR"), &id, e) != EXR_OK) return e->code;
   if (id != EXR_PDF_NONE && exr_pdf_value_at(file, id)->kind != EXR_PDF_NULL && !name_is(file, id, "Identity")) {
@@ -51,13 +51,23 @@ exr_status exr_pdf_soft_mask_kind(exr_pdf_file *file, uint32_t mask, int *kind, 
     if(probe!=0 && probe!=2 && probe!=3 && probe!=4)
       return fail(e,EXR_UNSUPPORTED,"Unsupported PDF soft mask function type");
   }
+  /* Table 144: Alpha starts transparent and never consults BC, even when a
+     producer has left a stale backdrop from a luminosity mask. */
+  if (!*kind) return EXR_OK;
   if (exr_pdf_resolve(file, exr_pdf_get(file, mask, "BC"), &id, e) != EXR_OK) return e->code;
   if (id != EXR_PDF_NONE && exr_pdf_value_at(file, id)->kind != EXR_PDF_NULL) {
     double bc[4]; unsigned count = 0;
     v = exr_pdf_value_at(file, id);
     if (v->kind != EXR_PDF_ARRAY) return fail(e, EXR_FORMAT, "PDF soft mask backdrop must be an array");
-    { uint32_t at = v->first; while (at != EXR_PDF_NONE) { uint32_t value; if (count == 4 || exr_pdf_resolve(file, at, &value, e) != EXR_OK || !number(file, value, &bc[count])) return fail(e, EXR_FORMAT, "Invalid PDF soft mask backdrop"); count++; at = exr_pdf_value_at(file, at)->next; } }
-    if ((cmyk && count != 4) || (count != 1 && count != 3 && count != 4)) return fail(e, EXR_FORMAT, "Invalid PDF soft mask backdrop length");
+    for (uint32_t at = v->first; at != EXR_PDF_NONE; at = exr_pdf_value_at(file, at)->next) {
+      uint32_t value;
+      exr_status status = exr_pdf_resolve(file, at, &value, e);
+      if (status != EXR_OK) return status;
+      if (count == 4 || !number(file, value, &bc[count])) return fail(e, EXR_FORMAT, "Invalid PDF soft mask backdrop");
+      count++;
+    }
+    if ((components && count != components) || (count != 1 && count != 3 && count != 4))
+      return fail(e, EXR_FORMAT, "Invalid PDF soft mask backdrop length");
   }
   return EXR_OK;
 }
