@@ -31,6 +31,7 @@ jobs:
         with:
           node-version: 26
       - name: Verify PDF corpus evidence offline
+        shell: bash
         run: |
           python3 -B tests/check_hell_corpus.py
           python3 -B tests/check_wild_corpus.py
@@ -60,6 +61,7 @@ jobs:
       - run: python3 tests/pdf_parity_corpus.py
       - run: CHROME="$(command -v google-chrome)" node tests/test_pdf_browser.mjs
       - name: Check layers, signatures and forms in headless Firefox
+        shell: bash
         run: |
           node build/node_modules/playwright-core/cli.js install --with-deps firefox
           node tests/test_pdf_browser.mjs --features-firefox
