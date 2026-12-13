@@ -276,7 +276,7 @@ static exr_status read_packet(xfa *x,exr_pdf_file *file,uint32_t stream,const ex
   free(x->key.data);free(x->text.data);free(x->names.data);free(x->siblings);
   return status;
 }
-exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *control,
+static exr_status xfa_snapshot(exr_fixed_document *document,const void *data,size_t size,const exr_control *control,
                              exr_metadata_entry **out,size_t *count,exr_error *e) {
   exr_pdf_file *file=NULL;
   exr_pdf_xfa_packet p={0};
@@ -287,7 +287,8 @@ exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *cont
   exr_status status=exr_control_cancel(control,e);
   /* No revision is emitted. Unrelated images must not spend the packet's
      stream budget or cause extraction to fail on a document without XFA. */
-  if(status==EXR_OK) status=exr_pdf_open_snapshot(data,size,control,&file,e);
+  if(status==EXR_OK) status=document ? exr_pdf_snapshot_begin(document,control,&file,e) :
+    exr_pdf_open_snapshot(data,size,control,&file,e);
   if(status!=EXR_OK) return status;
   exr_pdf_control(file,control);
   status=exr_pdf_resolve(file,exr_pdf_get(file,exr_pdf_root(file),"AcroForm"),&form,e);
@@ -298,8 +299,16 @@ exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *cont
     if(status==EXR_OK) { *out=x.items;*count=x.fields; }
     else exr_metadata_free(x.items,x.fields);
   }
-  exr_pdf_close(file);
+  exr_pdf_snapshot_end(document,file,status);
   return status;
+}
+exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *control,
+  exr_metadata_entry **out,size_t *count,exr_error *e) {
+  return xfa_snapshot(NULL,data,size,control,out,count,e);
+}
+exr_status exr_pdf_document_xfa(exr_fixed_document *document,const exr_control *control,
+  exr_metadata_entry **out,size_t *count,exr_error *e) {
+  return xfa_snapshot(document,NULL,0,control,out,count,e);
 }
 exr_status exr_pdf_prepare_xfa(form_reader *r,const exr_pdf_form_change *changes,size_t n,
                                const size_t *indices,exr_pdf_xfa_packet *p) {

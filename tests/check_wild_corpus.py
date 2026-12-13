@@ -117,6 +117,16 @@ class Sample(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             wild_catalog.check(bad)
 
+    def test_authenticated_catalog(self):
+        report = evidence("forms/authenticated")
+        self.assertEqual(wild_catalog.check(report), dict(inspected=1000, encrypted=186, layer_files=191,
+                         layers=204, signature_files=2, unsigned=3, leaves=30150))
+        self.assertEqual(sum(report["layers"][name] for name in report["encrypted"]), 195)
+        bad = deepcopy(report)
+        bad["layer_labels"][bad["encrypted"][0]] = "00"*32
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            wild_catalog.check(bad)
+
     def test_external_signatures(self):
         report = evidence("forms/signed")
         self.assertEqual(signed_samples.check(report), dict(documents=12, current=10, earlier=12, timestamps=1))

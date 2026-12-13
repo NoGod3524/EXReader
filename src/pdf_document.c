@@ -152,6 +152,35 @@ static exr_status draw_ex(void *context,size_t page,const double matrix[6],const
   if(status!=EXR_OK) discard_reader(d); else exr_pdf_operation_end(d->file);
   return status;
 }
+exr_status exr_pdf_snapshot_begin(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_file **file,exr_error *e) {
+  pdf_document *d=exr_fixed_provider(document,draw_ex);
+  *file=NULL;
+  if(!d) return exr_fail(e,EXR_ARGUMENT,"Expected an open PDF document");
+  if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+  exr_status status=reader(d,SIZE_MAX,control,e);
+  if(status==EXR_OK) { exr_pdf_control(d->file,control);*file=d->file; }
+  return status;
+}
+void exr_pdf_snapshot_end(exr_fixed_document *document,exr_pdf_file *file,exr_status status) {
+  if(!document) { exr_pdf_close(file);return; }
+  if(!file) return;
+  if(status==EXR_OK) exr_pdf_operation_end(file);
+  else discard_reader(exr_fixed_provider(document,draw_ex));
+}
+exr_status exr_pdf_snapshot_bytes(exr_fixed_document *document,const exr_control *control,
+  const unsigned char **data,size_t *size,unsigned char **owned,exr_error *e) {
+  pdf_document *d=exr_fixed_provider(document,draw_ex);
+  if(!d) return exr_fail(e,EXR_ARGUMENT,"Expected an open PDF document");
+  if(d->source) {
+    exr_status status=exr_pdf_source_bytes(d->source,control,owned,size,e);
+    if(status==EXR_OK) *data=*owned;
+    return status;
+  }
+  if(d->size>EXR_MAX_INPUT) return exr_fail(e,EXR_LIMIT,"PDF signature input exceeds the whole-document limit");
+  *data=d->data;*size=d->size;
+  return EXR_OK;
+}
 exr_status exr_pdf_set_layer_visibility(exr_fixed_document *document,uint32_t object_number,int visible,exr_error *e) {
   pdf_document *d=exr_fixed_provider(document,draw_ex);
   if(!d || !object_number || visible < -1 || visible>1)

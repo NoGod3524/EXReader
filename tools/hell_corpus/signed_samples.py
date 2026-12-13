@@ -6,7 +6,6 @@ import ctypes as c
 from hashlib import sha256
 from io import BytesIO
 import json
-import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -121,8 +120,8 @@ def measure(args):
                     for sample, valid in ((revision, True), (changed, False)):
                         payload.write_bytes(sample[:left]+sample[right:])
                         result = subprocess.run([args.openssl, "cms", "-verify", "-binary", "-inform", "DER",
-                                                 "-content", payload, "-noverify", "-out", os.devnull],
-                                                input=cms, capture_output=True, timeout=30)
+                                                 "-content", payload, "-noverify"],
+                                                input=cms, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
                         require(result.returncode == (0 if valid else 4), name+" OpenSSL mismatch")
         documents.append(dict(name=name, sha256=digest, size=len(data), signatures=cases))
     subprocess.run(["node", Path(__file__).with_suffix(".mjs"), work],

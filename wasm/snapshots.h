@@ -107,11 +107,11 @@ static int inspect_text(size_t page,unsigned flags) {
     emit("]}");
     return EXR_OK;
 }
-static int inspect_navigation(const void *bytes,size_t len) {
+static int inspect_navigation(void) {
     exr_pdf_navigation_item *items=NULL;
     exr_pdf_mcid_ref *refs=NULL;
     size_t count=0,n=0,*heads=NULL,*next=NULL;
-    int status=exr_pdf_navigation_read_ex(bytes,len,&items,&count,&refs,&n,&error);
+    int status=exr_pdf_document_navigation(doc,&operation,&items,&count,&refs,&n,&error);
     if (status) return status;
     /* Children can intervene between two /K references to the same item.
        Group them in linear time without disturbing their relative order. */
@@ -146,10 +146,12 @@ static int inspect_navigation(const void *bytes,size_t len) {
     exr_pdf_navigation_free(items,count);
     return EXR_OK;
 }
-static int inspect_forms(const void *data,size_t len,size_t page) {
+static int inspect_forms(size_t page) {
     exr_pdf_form_field *fields=NULL;
     size_t n=0,count=0;
-    int status=exr_pdf_form_read(data,len,NULL,&fields,&n,&error);
+    exr_pdf_form_options options=exr_pdf_form_defaults();
+    options.control=operation;
+    int status=exr_pdf_document_forms(doc,&options,&fields,&n,&error);
     if (status) return status;
     append("[",1);
     for (size_t i=0;i<n && !json.status;i++) {
@@ -178,9 +180,9 @@ static int inspect_forms(const void *data,size_t len,size_t page) {
     exr_pdf_form_free(fields,n);
     return EXR_OK;
 }
-static int inspect_layers(const void *bytes,size_t len) {
+static int inspect_layers(void) {
     exr_pdf_ocg_item *items=NULL;size_t count=0;
-    int status=exr_pdf_ocg_read(bytes,len,&items,&count,&error);
+    int status=exr_pdf_document_ocgs(doc,&operation,&items,&count,&error);
     if(status) return status;
     append("[",1);
     for(size_t i=0;i<count && !json.status;i++) {
@@ -193,9 +195,9 @@ static int inspect_layers(const void *bytes,size_t len) {
     append("]",1);exr_pdf_ocg_free(items,count);
     return EXR_OK;
 }
-static int inspect_signatures(const void *bytes,size_t len) {
+static int inspect_signatures(void) {
     exr_pdf_signature_info *items=NULL;size_t count=0;
-    int status=exr_pdf_signatures_read(bytes,len,&items,&count,&error);
+    int status=exr_pdf_document_signatures(doc,&operation,&items,&count,&error);
     if(status) return status;
     append("[",1);
     for(size_t i=0;i<count && !json.status;i++) {
@@ -213,19 +215,19 @@ static int inspect_signatures(const void *bytes,size_t len) {
     append("]",1);exr_pdf_signatures_free(items,count);
     return EXR_OK;
 }
-static int inspect_xfa(const void *bytes,size_t len) {
+static int inspect_xfa(void) {
     exr_metadata_entry *items=NULL;size_t count=0;
-    int status=exr_pdf_xfa_read(bytes,len,&operation,&items,&count,&error);
+    int status=exr_pdf_document_xfa(doc,&operation,&items,&count,&error);
     if(status) return status;
     entries(items,count);
     exr_metadata_free(items,count);
     return EXR_OK;
 }
-static int inspect_verification(const void *bytes,size_t len,size_t index) {
+static int inspect_verification(size_t index) {
     static const char *const states[]={"unsigned","incomplete-coverage","unsupported","malformed",
                                       "digest-mismatch","invalid-signature","valid"};
     exr_pdf_signature_check result;
-    int status=exr_pdf_signature_verify(bytes,len,index,&result,&error);
+    int status=exr_pdf_document_verify_signature(doc,index,&operation,&result,&error);
     if(status) return status;
     emit("{\"status\":\"%s\",\"digestBits\":%u,\"rsaBits\":%u,\"padding\":%s,\"certificateSha256\":",
          states[result.state],result.digest_bits,result.rsa_bits,
@@ -238,6 +240,7 @@ static int inspect_verification(const void *bytes,size_t len,size_t index) {
     append("}",1);
     return EXR_OK;
 }
+WEB int web_document_snapshots(void) { return 1; }
 WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
     size_t count=0;
     int status=EXR_OK;
@@ -282,12 +285,12 @@ WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
         status=exr_fixed_load_metadata(doc,&operation,&items,&count,&error);
         if (!status) entries(items,count);
         exr_metadata_free(items,count);
-    } else if (kind==4) status=inspect_forms(bytes,len,page);
-    else if (kind==5) status=inspect_navigation(bytes,len);
-    else if (kind==6) status=inspect_layers(bytes,len);
-    else if (kind==7) status=inspect_signatures(bytes,len);
-    else if (kind==8) status=inspect_verification(bytes,len,page);
-    else if (kind==9) status=inspect_xfa(bytes,len);
+    } else if (kind==4) status=inspect_forms(page);
+    else if (kind==5) status=inspect_navigation();
+    else if (kind==6) status=inspect_layers();
+    else if (kind==7) status=inspect_signatures();
+    else if (kind==8) status=inspect_verification(page);
+    else if (kind==9) status=inspect_xfa();
     else return EXR_ARGUMENT;
     if (!status && json.status) {
         snprintf(error.message,sizeof(error.message),"Cannot allocate reader snapshot (32 MiB maximum)");

@@ -802,7 +802,7 @@ static exr_status form_scan(form_reader *r) {
 done:
   free(pages); return status;
 }
-exr_status exr_pdf_form_read(const void *data,size_t size,const exr_pdf_form_options *options,
+static exr_status form_snapshot(exr_fixed_document *document,const void *data,size_t size,const exr_pdf_form_options *options,
   exr_pdf_form_field **out,size_t *count,exr_error *e) {
   form_reader r={0}; exr_status status; size_t i; r.options=exr_pdf_form_defaults(); r.error=e;
   if(out) *out=NULL;
@@ -820,11 +820,21 @@ exr_status exr_pdf_form_read(const void *data,size_t size,const exr_pdf_form_opt
       return exr_fail(e,EXR_ARGUMENT,"PDF form options exceed implementation caps");
   }
   status=exr_control_cancel(&r.options.control,e); if(status!=EXR_OK) return status;
-  status=exr_pdf_open(data,size,&r.file,e); if(status!=EXR_OK) return status; exr_pdf_control(r.file,&r.options.control);
+  status=document ? exr_pdf_snapshot_begin(document,&r.options.control,&r.file,e) : exr_pdf_open(data,size,&r.file,e);
+  if(status!=EXR_OK) return status;
+  exr_pdf_control(r.file,&r.options.control);
   status=form_scan(&r);
-  if(status==EXR_OK) status=exr_control_poll(&r.options.control,EXR_STAGE_READ,size,size,e);
+  if(status==EXR_OK) status=exr_control_poll(&r.options.control,EXR_STAGE_READ,document ? 1 : size,document ? 1 : size,e);
   if(status==EXR_OK && r.count) { *out=r.fields; *count=r.count; r.fields=NULL; }
-  form_dispose(&r); exr_pdf_close(r.file); return status;
+  form_dispose(&r); exr_pdf_snapshot_end(document,r.file,status); return status;
+}
+exr_status exr_pdf_form_read(const void *data,size_t size,const exr_pdf_form_options *options,
+  exr_pdf_form_field **out,size_t *count,exr_error *e) {
+  return form_snapshot(NULL,data,size,options,out,count,e);
+}
+exr_status exr_pdf_document_forms(exr_fixed_document *document,const exr_pdf_form_options *options,
+  exr_pdf_form_field **out,size_t *count,exr_error *e) {
+  return form_snapshot(document,NULL,0,options,out,count,e);
 }
 exr_pdf_form_write_options exr_pdf_form_write_defaults(void) {
   exr_pdf_form_write_options o={0}; o.struct_size=sizeof(o); return o;

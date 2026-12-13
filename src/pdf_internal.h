@@ -38,6 +38,13 @@ typedef struct {
   union { double number; int64_t integer; struct { uint32_t offset,length; } bytes; struct { uint32_t object,generation; } ref; } u;
 } exr_pdf_value;
 typedef struct exr_pdf_file exr_pdf_file;
+/* A document operation borrows its authenticated parser. A failed lookup
+   invalidates just the parser. The next operation reopens the same source. */
+exr_status exr_pdf_snapshot_begin(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_file **file,exr_error *error);
+void exr_pdf_snapshot_end(exr_fixed_document *document,exr_pdf_file *file,exr_status status);
+exr_status exr_pdf_snapshot_bytes(exr_fixed_document *document,const exr_control *control,
+  const unsigned char **data,size_t *size,unsigned char **owned,exr_error *error);
 /* Lazy, document-owned decoded image state. The callback avoids coupling the
    object parser (also built alone) to image codecs. */
 void **exr_pdf_image_cache_slot(exr_pdf_file *file,void (*release)(void *));

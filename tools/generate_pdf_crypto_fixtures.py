@@ -109,6 +109,27 @@ def make(name, algorithm, user='reader', owner='owner', metadata=True, modern=Fa
         data += b'trailer\n<< /Size 13 /Info 12 0 R /Prev '+str(xref).encode()+b' /ID [<'+identifier.hex().encode()+b'><01020304>] >>\nstartxref\n'+str(latest).encode()+b'\n%%EOF\n'
     (root/(name+'.pdf')).write_bytes(data)
 
+def inspection_fixture():
+    """An encrypted document with every read-only reader snapshot present."""
+    from pypdf import PdfReader, PdfWriter
+    from hell_corpus.pdf_writer import PDF
+
+    doc = PDF()
+    layer = doc.obj("<< /Type /OCG /Name (Diagram) >>")
+    note = doc.obj("<< /Type /Annot /Subtype /Widget /Rect [2 2 24 10] /FT /Tx /T (note[0]) /V (Blue) >>")
+    signature = doc.obj("<< /FT /Sig /T (Approval) >>")
+    xml = doc.stream('<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">'
+                     '<xfa:data><note>Blue</note></xfa:data></xfa:datasets>')
+    doc.catalog = (f'/OCProperties << /OCGs [{layer}] /D << /OFF [{layer}] >> >> '
+                   f'/AcroForm << /Fields [{note} {signature}] /XFA [(datasets) {xml}] >>')
+    doc.page('1 0 0 rg 0 0 40 40 re f /OC /L BDC 0 0 1 rg 0 0 40 40 re f EMC',
+             f'/Properties << /L {layer} >>', box='0 0 40 40', attrs=f'/Annots [{note}]')
+    writer = PdfWriter(clone_from=PdfReader(BytesIO(doc.finish())))
+    writer.add_outline_item('Contents', 0)
+    writer.encrypt('reader', 'owner', algorithm='AES-256')
+    writer.write(root/'r6-inspect.pdf')
+
+
 if __name__ == '__main__':
     original = secrets.token_bytes
     secrets.token_bytes = fixture_random
@@ -128,6 +149,7 @@ if __name__ == '__main__':
         make('r6-bad-perms',EncryptAlgorithm.AES_256,damage='perms')
         make('r6-bad-padding',EncryptAlgorithm.AES_256,damage='padding')
         make('unsupported-handler',EncryptAlgorithm.AES_128,damage='handler')
+        inspection_fixture()
     finally:
         secrets.token_bytes = original
     print(len(list(root.glob('*.pdf'))),'original fixtures generated')

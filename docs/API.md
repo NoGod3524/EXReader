@@ -1,12 +1,12 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、513/513 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、524/524 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 117 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 128 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
@@ -20,8 +20,8 @@
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 117 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
-| 内部 | 0 / 513 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 128 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 524 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -6410,6 +6410,20 @@ int main(int argc, char **argv) {
 
 **所有权** 输入只在调用时借用。调用 exr_pdf_navigation_free 释放整个数组。
 
+### `exr_pdf_document_navigation`
+
+**签名** `exr_status exr_pdf_document_navigation(exr_fixed_document *document,const exr_control *control, exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入已打开的 PDF 和可选 `control`。`out`、`count`、`refs` 和 `ref_count` 均必填。书签、结构元素和 MCID 引用沿用 `exr_pdf_navigation_read_ex` 的下标规则。
+
+**返回与失败** 成功返回 EXR_OK。已认证的文档可直接读取。解析失败、取消或超过限制时清空两组输出。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 快照与文档相互独立。用 `exr_pdf_navigation_free` 释放导航项，用 `exr_free` 释放引用数组。
+
 ### `exr_pdf_navigation_read_ex`
 
 **签名** `exr_status exr_pdf_navigation_read_ex(const void *data,size_t size, exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);`
@@ -6459,6 +6473,20 @@ int main(int argc, char **argv) {
 **线程** 同一对象的操作与销毁由宿主串行化。
 
 **所有权** 释放数组及所有标题和替代文本，释放后不能再引用。
+
+### `exr_pdf_document_ocgs`
+
+**签名** `exr_status exr_pdf_document_ocgs(exr_fixed_document *document,const exr_control *control, exr_pdf_ocg_item **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入已打开的 PDF 和可选 `control`，`out` 与 `count` 必填。层级、顺序和锁定标记与 `exr_pdf_ocg_read` 相同。`visible` 表示文件的默认状态，临时显示设置只影响视图。
+
+**返回与失败** 成功返回 EXR_OK，无图层时返回 NULL 和 0。读取失败、取消或超限时清空输出。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 文档只在调用期间借用。使用 `exr_pdf_ocg_free` 释放独立的图层快照。
 
 ### `exr_pdf_ocg_read`
 
@@ -6510,6 +6538,20 @@ int main(int argc, char **argv) {
 
 **所有权** 图层状态随文档释放，不更改原 PDF 或已取得的快照。
 
+### `exr_pdf_document_signatures`
+
+**签名** `exr_status exr_pdf_document_signatures(exr_fixed_document *document,const exr_control *control, exr_pdf_signature_info **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入已打开的 PDF 和可选 `control`，`out` 与 `count` 必填。结果按 `exr_pdf_signatures_read` 的顺序包含未签名字段。
+
+**返回与失败** 成功返回 EXR_OK。检查有效字节范围需要完整原文件，超过 128 MiB 时返回 EXR_LIMIT。没有签名值的远程文档保留按需读取。`covers_document` 只描述覆盖范围。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 使用 `exr_pdf_signatures_free` 释放结果。调用结束后可以独立释放文档。
+
 ### `exr_pdf_signatures_read`
 
 **签名** `exr_status exr_pdf_signatures_read(const void *data,size_t size, exr_pdf_signature_info **out,size_t *count,exr_error *error);`
@@ -6541,6 +6583,20 @@ int main(int argc, char **argv) {
 **线程** 独立调用可并发。宿主应在所有读取结束后释放快照。
 
 **所有权** 输入仅在调用期间借用。用 exr_pdf_signatures_free 释放数组及其全部字符串。
+
+### `exr_pdf_document_verify_signature`
+
+**签名** `exr_status exr_pdf_document_verify_signature(exr_fixed_document *document,size_t index, const exr_control *control,exr_pdf_signature_check *out,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `document` 是已打开的 PDF。`index` 是 `exr_pdf_document_signatures` 返回的零基序号，`control` 可省略，`out` 必填。
+
+**返回与失败** EXR_OK 表示得到了检查结论，需要读取 `out->state`。沿用 `exr_pdf_signature_verify` 的完整性判断和文档覆盖限制。索引越界返回 EXR_ARGUMENT。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 调用方提供结果结构。检查期间借用原文件字节，按需分配的输入缓冲由库释放。
 
 ### `exr_pdf_signature_verify`
 
@@ -6720,6 +6776,20 @@ Legacy PPT M2：`.ppt` 扩展名或 OLE2 签名进入内置 CFB/PowerPoint 记�
 
 **所有权** 值返回，无需释放。
 
+### `exr_pdf_document_forms`
+
+**签名** `exr_status exr_pdf_document_forms(exr_fixed_document *document,const exr_pdf_form_options *options, exr_pdf_form_field **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 读取已打开 PDF 的 AcroForm 字段。`options` 可省略，字段数、控件数、深度、文字预算及取消控制与 `exr_pdf_form_read` 相同。`out` 和 `count` 必填。
+
+**返回与失败** 成功返回 EXR_OK，无字段时返回 NULL 和 0。文档已认证时允许读取。字段树无效、超限或取消时不返回部分结果。加密 PDF 仍不支持写回。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 用 `exr_pdf_form_free` 释放独立快照，字段字符串和控件由快照持有。
+
 ### `exr_pdf_form_read`
 
 **签名** `exr_status exr_pdf_form_read(const void *data,size_t size,const exr_pdf_form_options *options, exr_pdf_form_field **out,size_t *count,exr_error *error);`
@@ -6820,6 +6890,20 @@ Helvetica 字宽或传入字体的塑形结果自动折行。优先采用 Unicod
 **线程** 同一字体对象的使用和销毁由宿主串行化。
 
 **所有权** 借用输入、修改和字体，用 exr_free 释放输出。
+
+### `exr_pdf_document_xfa`
+
+**签名** `exr_status exr_pdf_document_xfa(exr_fixed_document *document,const exr_control *control, exr_metadata_entry **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 传入已打开的 PDF 和可选 `control`，`out` 与 `count` 必填。返回 XFA 数据集中简单叶节点的索引路径和值，路径规则与 `exr_pdf_xfa_read` 相同。
+
+**返回与失败** 成功返回 EXR_OK，没有可读取数据时返回 NULL 和 0。XML 解析失败、取消或超限时清空输出。该接口只读。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 用 `exr_metadata_free` 释放结果。快照可在文档关闭后使用。
 
 ### `exr_pdf_xfa_read`
 

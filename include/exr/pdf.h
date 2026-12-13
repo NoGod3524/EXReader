@@ -57,6 +57,9 @@ typedef struct {
    exr_pdf_navigation_free and refs with exr_free. */
 EXR_API exr_status exr_pdf_navigation_read_ex(const void *data,size_t size,
   exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);
+/* Same ownership and index rules, using an already opened PDF. */
+EXR_API exr_status exr_pdf_document_navigation(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);
 /* Borrowed nonempty [start,end) UTF-8 byte ranges in exr_fixed_text_string.
    Nested sequences may overlap. Match the page, stream and MCID to a ref.
    Ranges remain valid until exr_fixed_text_free. */
@@ -76,6 +79,11 @@ typedef struct {
   int visible,locked; /* Initial /D state, then /ON and /OFF; /Locked membership. */
 } exr_pdf_ocg_item;
 EXR_API exr_status exr_pdf_ocg_read(const void *data,size_t size,
+  exr_pdf_ocg_item **out,size_t *count,exr_error *error);
+/* Use the already opened PDF's authentication and range source. Returns
+   the initial layer configuration, independent of current view overrides.
+   Same output ownership as exr_pdf_ocg_read. Serialize document calls. */
+EXR_API exr_status exr_pdf_document_ocgs(exr_fixed_document *document,const exr_control *control,
   exr_pdf_ocg_item **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_ocg_free(exr_pdf_ocg_item *items,size_t count);
 /* Change one indirect optional-content group for subsequent page and tile
@@ -98,6 +106,10 @@ typedef struct {
   int covers_document; /* Ranges cover this input except the exact /Contents string. */
 } exr_pdf_signature_info;
 EXR_API exr_status exr_pdf_signatures_read(const void *data,size_t size,
+  exr_pdf_signature_info **out,size_t *count,exr_error *error);
+/* Signed fields may require the complete original input for byte coverage.
+   Unsigned fields can be inspected using the document's range reader. */
+EXR_API exr_status exr_pdf_document_signatures(exr_fixed_document *document,const exr_control *control,
   exr_pdf_signature_info **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_signatures_free(exr_pdf_signature_info *items,size_t count);
 /* Cryptographic integrity of a detached CMS signature. A valid result
@@ -123,6 +135,8 @@ typedef struct {
    With PDF crypto disabled, signed fields report EXR_PDF_SIG_UNSUPPORTED. */
 EXR_API exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t index,
   exr_pdf_signature_check *out,exr_error *error);
+EXR_API exr_status exr_pdf_document_verify_signature(exr_fixed_document *document,size_t index,
+  const exr_control *control,exr_pdf_signature_check *out,exr_error *error);
 /* Link properties from exr_fixed_load_annotations, omitted for unsupported actions.
    exr:page is a zero-based decimal page index. URI schemes are http, https, mailto. */
 #define EXR_PDF_LINK_PAGE "exr:page"

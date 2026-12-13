@@ -82,6 +82,10 @@ EXR_API exr_pdf_form_options exr_pdf_form_defaults(void);
    links fail atomically. XFA blocks ordinary AcroForm writes. */
 EXR_API exr_status exr_pdf_form_read(const void *data,size_t size,const exr_pdf_form_options *options,
   exr_pdf_form_field **out,size_t *count,exr_error *error);
+/* Owned read-only snapshot from an open PDF, including authenticated
+   documents. Opening an encrypted document does not enable editing it. */
+EXR_API exr_status exr_pdf_document_forms(exr_fixed_document *document,const exr_pdf_form_options *options,
+  exr_pdf_form_field **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_form_free(exr_pdf_form_field *fields,size_t count);
 typedef struct { const char *name; const char *const *values; size_t value_count; } exr_pdf_form_change;
 typedef struct {
@@ -119,6 +123,8 @@ EXR_API exr_status exr_pdf_form_write_calculated(const void *data,size_t size,co
 /* Read simple XFA dataset leaves from an XDP stream or packet array.
    Keys are indexed paths such as order[0].line[1].amount[0]. A dot in
    a component is escaped with a backslash. Free with exr_metadata_free. */
+EXR_API exr_status exr_pdf_document_xfa(exr_fixed_document *document,const exr_control *control,
+  exr_metadata_entry **out,size_t *count,exr_error *error);
 EXR_API exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *control,
   exr_metadata_entry **out,size_t *count,exr_error *error);
 /* Exactly one value per existing data path. For a hybrid form require

@@ -52,7 +52,9 @@ static void reader_snapshots(void) {
     CHECK(contains_result("\"mcids\":[{\"mcid\":7,\"stream\":0,\"start\":0,\"end\":8}]"));
     unsigned char flags=EXR_READING_RTL;
     CHECK(!web_inspect(1,1,&flags,1) && contains_result("\"readingOrder\":[{\"word\":1,\"line\":0,\"column\":0}"));
-    flags=8;
+    flags=EXR_READING_BIDI;
+    CHECK(!web_inspect(1,1,&flags,1) && contains_result("\"readingOrder\":[{\"word\":"));
+    flags=16; /* first unassigned bit */
     CHECK(web_inspect(1,1,&flags,1)==EXR_ARGUMENT);
     web_release_text();
     CHECK(!web_edit(sample_pdf,sample_length,"city","New town",9,1));

@@ -36,6 +36,12 @@ node tests/test_pdf_browser.mjs --features-firefox
 
 ## Layers, signature fields and XFA
 
+The [authenticated replay](authenticated.json) inspected **1,000 of 1,000** documents. Native, WASM and pypdf agreed on the layer count, object numbers and decoded labels, the signature field counts and the XFA leaf counts. Label evidence is a digest of ordered object-number and name pairs. The 186 encrypted court opinions opened with their permitted empty user password and contributed 195 layers. Across the two cohorts, 191 files contain 204 layers. The three signature fields remain unsigned. No private keys or passwords are included in this evidence.
+
+For applications that have opened a PDF, use the [document APIs](../../../../include/exr/pdf.h) and [read-only form snapshots](../../../../include/exr/pdf_edit.h). They reuse the active reader. The original raw-input APIs keep their unencrypted input requirement. The independent [encrypted fixture](../../../../tests/fixtures/pdf-crypto/README.md) requires a nonempty password and exercises layers, navigation, a form widget, a datasets packet and an unsigned signature field.
+
+### Historical raw-input results
+
 The [catalog audit](catalog.json) starts with the same 1,000 files used for the [all-page replay](../full/replay.json). For each file, the native library and Web module inspected layer, signature and XFA snapshots. pypdf independently identified the encryption flag, layer count, signature fields and XFA presence. The IRS audit above provides the independent counts for data leaves.
 
 | Read-only result | Files | Items |
@@ -61,8 +67,9 @@ The [signature evidence](signed.json) uses twelve separate [Signet PDFs](https:/
 To run the additional live checks, restore the cohorts as above. Use the same library and Web module for all three audits. Install OpenSSL 3 for the live signature comparison. Use `--openssl` to select a specific executable. The two offline checks need only Python and the published evidence.
 
 ```powershell
-python -B tools/hell_corpus/wild_catalog.py --library build/rel/libexreader.dll --out build/wild/catalog.json
+python -B tools/hell_corpus/wild_catalog.py --library build/rel/libexreader.dll --out build/wild/authenticated.json
 python -B tools/hell_corpus/signed_samples.py --library build/rel/libexreader.dll --download --out build/wild/signed.json
 python -B tools/hell_corpus/wild_catalog.py --check tools/hell_corpus/wild/forms/catalog.json
+python -B tools/hell_corpus/wild_catalog.py --check tools/hell_corpus/wild/forms/authenticated.json
 python -B tools/hell_corpus/signed_samples.py --check tools/hell_corpus/wild/forms/signed.json
 ```

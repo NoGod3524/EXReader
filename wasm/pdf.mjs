@@ -54,6 +54,7 @@ function passwordBytes(password) {
 export async function createPDFEngine({ fallback, wasmBinary } = {}) {
   const m = await createEXReader(wasmBinary ? { wasmBinary: bytesOf(wasmBinary) } : {});
   const extended = typeof m._web_inspect === "function";
+  const snapshots = !!m._web_document_snapshots?.();
   let source=null, stream=null, destroyed=false, count=0;
   const visibility=new Map();
   let tail=Promise.resolve(), queued=0, epoch=0, active=null;
@@ -176,7 +177,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
   }
   function inspect(kind,i=0,flags=0) {
     requireReader(); page(kind===8 ? 0 : i);
-    const bytes=kind>=4 ? source : kind===1 && flags ? Uint8Array.of(flags) : new Uint8Array();
+    const bytes=kind>=4 && !snapshots ? source : kind===1 && flags ? Uint8Array.of(flags) : new Uint8Array();
     return scoped(()=>map(input(bytes,(p,n)=>invoke("web_inspect",kind,i,p,n)),status=>{
       check(status);
       const result=JSON.parse(decoder.decode(copyBytes(m._web_result(),m._web_result_size())));
@@ -387,8 +388,9 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       if (!destroyed) { destroyed=true; close(); }
     },
   };
-  const complete=new Set(["save","setFormField","setCalculatedFormFields","xfaFields","setXfaFields",
-    "formFields","outline","structure","ocgs","signatures","verifySignature"]);
+  const complete=new Set(["save","setFormField","setCalculatedFormFields","setXfaFields"]);
+  if (!snapshots) for (const method of ["xfaFields","formFields","outline","structure","ocgs","signatures","verifySignature"])
+    complete.add(method);
   for (const [name,fn] of Object.entries(methods)) api[name]=(...args)=>{
     const signal=(name==="textLayer" ? args[1] : args[2])?.signal;
     if (!queued && !stream?.stats.rangeSupported && !signal) return fn(...args);

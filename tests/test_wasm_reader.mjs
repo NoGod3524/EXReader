@@ -156,6 +156,28 @@ async function checkFallback(create,withFont) {
     }
   } finally { await withoutFont.destroy(); }
 }
+async function checkAuthenticated(pdf) {
+  const bytes=readFileSync(new URL("./fixtures/pdf-crypto/r6-inspect.pdf",import.meta.url));
+  await assert.rejects(async()=>pdf.open(bytes));
+  const password=new TextEncoder().encode("reader");
+  await pdf.open(bytes,{password});
+  password.fill(0);
+  const layer=(await pdf.ocgs())[0];
+  assert.equal(layer.name,"Diagram");
+  assert.equal(layer.visible,false);
+  assert.deepEqual([...(await pdf.render(0,40)).rgba.slice(0,4)],[255,0,0,255]);
+  await pdf.setLayerVisibility(layer.objectNumber,true);
+  assert.equal((await pdf.outline())[0].title,"Contents");
+  assert.deepEqual((await pdf.formFields(0)).map(f=>[f.name,f.values]),[["note[0]",["Blue"]]]);
+  assert.deepEqual(await pdf.xfaFields(),[{path:"note[0]",value:"Blue"}]);
+  assert.equal((await pdf.signatures())[0].fieldName,"Approval");
+  await assert.rejects(async()=>pdf.verifySignature(1));
+  assert.equal((await pdf.verifySignature(0)).status,"unsigned");
+  assert.equal((await pdf.ocgs())[0].visible,true);
+  assert.deepEqual([...(await pdf.render(0,40)).rgba.slice(0,4)],[0,0,255,255]);
+  await assert.rejects(async()=>pdf.setXfaFields({"note[0]":"Red"}),/Encrypted PDF/);
+  assert.deepEqual(await pdf.save(),new Uint8Array(bytes));
+}
 async function checkLayers(pdf,expression=true) {
   const bytes=layerBytes(expression);
   await pdf.open(bytes);
@@ -418,6 +440,7 @@ for (const create of [createPDFEngine,createPDFWorkerEngine]) {
       await checkDisplayProfile(pdf);
       await checkScannedPage(pdf);
       await checkLargeFlate(pdf);
+      await checkAuthenticated(pdf);
       await checkLayers(pdf,false);
       await checkLayers(pdf);
       await checkSignatures(pdf);
