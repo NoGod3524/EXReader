@@ -329,6 +329,40 @@ def scenario_paths_and_limit(r):
     r.record("input-limit", "over-limit input rejected", code, ok, stdout, err)
     big.unlink()
 
+def scenario_windows_report_lock(r):
+    if os.name != "nt":
+        return
+    source = r.corpus / "text" / "rtf" / "ascii.rtf"
+    report = r.work / "locked-report.json"
+    for temporary in (True, False):
+        label = "transient" if temporary else "persistent"
+        out = r.work / ("locked-" + label + ".txt")
+        report.write_bytes(b"original")
+        # An ordinary CRT reader keeps the report open without delete sharing.
+        # Publish the converted document before releasing the short lock.
+        with report.open("rb"):
+            proc = subprocess.Popen([r.tool, "--input", str(source), "--to", "txt",
+                                     "--output", str(out), "--report", str(report)],
+                                    cwd=str(r.work), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if temporary:
+                deadline = time.monotonic() + 30
+                while proc.poll() is None and not out.exists() and time.monotonic() < deadline:
+                    time.sleep(.005)
+                time.sleep(.035)
+            else:
+                result = proc.communicate(timeout=30)
+        if temporary:
+            result = proc.communicate(timeout=30)
+        stdout, stderr = [data.decode("utf-8", "replace") for data in result]
+        value = json.loads(stdout)
+        ok = out.is_file() and not list(r.work.glob(".locked-report.json.*.tmp"))
+        if temporary:
+            ok = ok and proc.returncode == 0 and value["report_written"] and r.report(report)["batch_complete"]
+        else:
+            ok = ok and proc.returncode == 4 and not value["report_written"] and report.read_bytes() == b"original"
+        r.record("report-lock-" + label, "recover or preserve previous report",
+                 proc.returncode, ok, stdout, stderr)
+
 def scenario_cancel(r):
     source = r.corpus / "long" / "one-mib.txt"
     out = r.work / "cancel-out"
@@ -385,6 +419,7 @@ def main():
     scenario_batch(r)
     scenario_protection(r)
     scenario_paths_and_limit(r)
+    scenario_windows_report_lock(r)
     scenario_cancel(r)
     expected = len(r.scenarios)
     passed = expected - r.failed

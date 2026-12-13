@@ -319,9 +319,29 @@ int cv_same_file(const char *a, const char *b, int *same, char **error) {
   free(na); free(nb);
   return 1;
 }
+/* A reader can hold a short-lived handle without FILE_SHARE_DELETE.
+   MoveFileExW can report access denied as well as a sharing violation.
+   Keep the same flags and paths on retry, never remove the destination. */
+static int wait_for_publication(DWORD code, unsigned attempt, const wchar_t *path, int replace) {
+  static const DWORD delays[] = {5,10,20,40,80,120,160};
+  DWORD attrs;
+  if (attempt >= sizeof(delays)/sizeof(delays[0]) ||
+      (code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION && code != ERROR_ACCESS_DENIED))
+    return 0;
+  attrs = GetFileAttributesW(path);
+  if (attrs != INVALID_FILE_ATTRIBUTES &&
+      (!replace || (attrs & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))))
+    return 0;
+  Sleep(delays[attempt]);
+  return 1;
+}
 void cv_remove(const char *path) {
   wchar_t *w = wide(path);
-  if (w) { DeleteFileW(w); free(w); }
+  if (w) {
+    unsigned attempt = 0;
+    while (!DeleteFileW(w) && wait_for_publication(GetLastError(), attempt++, w, 1)) {}
+    free(w);
+  }
 }
 int cv_mkdir(const char *path, char **error) {
   wchar_t *w = wide(path);
@@ -413,9 +433,10 @@ int cv_publish(const char *temp, const char *target, int overwrite, char **error
   wchar_t *a = wide(temp), *b = wide(target);
   DWORD flags = MOVEFILE_WRITE_THROUGH | (overwrite ? MOVEFILE_REPLACE_EXISTING : 0);
   if (!a || !b) { free(a); free(b); set_error(error, "Publication path is not valid UTF-8"); return 0; }
-  if (!MoveFileExW(a, b, flags)) {
-    set_win_error(error, overwrite ? "Cannot replace output" : "Output already exists",
-                  GetLastError());
+  for (unsigned attempt = 0; !MoveFileExW(a, b, flags); attempt++) {
+    DWORD code = GetLastError();
+    if (wait_for_publication(code, attempt, b, overwrite)) continue;
+    set_win_error(error, overwrite ? "Cannot replace output" : "Cannot publish output", code);
     free(a); free(b); return 0;
   }
   free(a); free(b);
