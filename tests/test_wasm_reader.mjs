@@ -251,7 +251,15 @@ async function snapshots(create) {
     return "enriched";
   } finally { await pdf.destroy(); }
 }
+const collection=readFileSync(new URL("./fixtures/fonts/collection.ttc",import.meta.url));
 for (const create of [createPDFEngine,createPDFWorkerEngine]) {
+  await assert.rejects(create({fallback:[{data:collection,faceIndex:-1}]}),/face index/);
+  await assert.rejects(create({fallback:[{data:collection,faceIndex:500}]}));
+  const faces=await create({fallback:[font,{data:collection,faceIndex:1}]});
+  try {
+    assert.equal(await faces.open(data),1);
+    assert.equal(await faces.text(0),"Hello EXReader");
+  } finally { await faces.destroy(); }
   const pdf=await create({fallback:font});
   try {
     assert.equal(await pdf.open(data),1);

@@ -70,7 +70,7 @@ The [native SDK](docs/ARCHITECTURE.md) can be linked as individual static compon
 
 ## EXReader and PDF.js
 
-In the [full-page check of 1,000 public PDFs](tools/hell_corpus/wild/full/README.md), Native, WASM and PDF.js rendered **13,550/13,550 pages** and completed text extraction on every page. The [original blind sample](tools/hell_corpus/wild/tables.md#next-500-pdfs-blind-sample) recorded 906 of 909 pages rendered by EXReader before repairs. The [study notes](docs/validation/PDFJS_FULL_AND_HOLDOUT.md) explain coverage and text quality. The separate [472-file benchmark](docs/validation/PDFJS_200_BENCHMARK.md) covers generated documents, color fixtures and showcase files.
+In the [full-page check of 1,000 public PDFs](tools/hell_corpus/wild/full/README.md), Native, WASM and PDF.js rendered **13,550/13,550 pages** and completed text extraction on every page. The [original blind sample](tools/hell_corpus/wild/tables.md#next-500-pdfs-blind-sample) recorded 906 of 909 pages rendered by EXReader before repairs. The [Unicode audit](tools/hell_corpus/wild/unicode/README.md) counted 968 replacement characters with the fixed fallback, down from 12,363. Supplying additional matching fonts reduced that count to 527. The separate [472-file benchmark](docs/validation/PDFJS_200_BENCHMARK.md) covers generated documents, color fixtures and showcase files.
 
 | Capability | EXReader | PDF.js 6.5.438 |
 | --- | --- | --- |

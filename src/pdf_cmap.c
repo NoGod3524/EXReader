@@ -223,9 +223,10 @@ exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_b
 exr_status exr_pdf_cmap_parse(const void *data,size_t size,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
   return exr_pdf_cmap_parse_width(data,size,0,control,out,error);
 }
-static exr_status apply_target(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr_error *error) {
+static exr_status apply_target(const exr_pdf_cmap *map,exr_pdf_mapping *text,int *mapped,exr_error *error) {
   const cmap_range *range=find_range(map->mappings,map->count,text->code,text->code_bytes);
   unsigned char target[128];
+  if(mapped) *mapped=range!=NULL;
   if(range) {
     const unsigned char *base=range->length ? (const unsigned char *)map->strings.data+range->offset : NULL;
     if(!target_increment(base,range->length,text->code-range->first,target) ||
@@ -234,10 +235,10 @@ static exr_status apply_target(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr
   }
   return EXR_OK;
 }
-exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr_error *error) {
+exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,int *mapped,exr_error *error) {
   if(!find_range(map->spaces,map->space_count,text->code,text->code_bytes))
     return exr_fail(error,EXR_FORMAT,"PDF character code is outside ToUnicode codespaces");
-  return apply_target(map,text,error);
+  return apply_target(map,text,mapped,error);
 }
 exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,size_t size,size_t *at,exr_pdf_mapping *out,exr_error *error) {
   uint32_t code=0; unsigned bytes; exr_status status;
@@ -250,7 +251,7 @@ exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,s
   if(bytes>4 || bytes>size-*at) return exr_fail(error,EXR_FORMAT,"PDF character code is outside ToUnicode codespaces");
   out->code=code; out->code_bytes=bytes;
   memcpy(out->utf8,"\xef\xbf\xbd",4); out->size=3;
-  status=apply_target(map,out,error);
+  status=apply_target(map,out,NULL,error);
   if(status!=EXR_OK) { memset(out,0,sizeof(*out)); return status; }
   *at+=bytes;
   if(error) memset(error,0,sizeof(*error));

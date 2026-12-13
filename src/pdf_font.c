@@ -7,12 +7,133 @@ struct exr_pdf_font {
   exr_pdf_font_info info; exr_pdf_cmap *unicode; exr_pdf_cjk *cjk;
   const char *base_encoding;
   char *names[256]; double simple[256],default_width,default_vertical[2];
-  unsigned explicit_default,standard_metrics,symbolic;
+  unsigned explicit_default,standard_metrics,symbolic,indexed_latin;
   width_table widths,vertical;
   const unsigned char *cid_glyphs; size_t cid_glyph_size;
   uint32_t charprocs,resources; double matrix[6];
 };
 typedef struct { exr_pdf_file *file; const exr_control *control; exr_error error; } font_reader;
+/* Keep source glyph IDs separate from the extracted text. Some Type 3
+   writers put the glyph index of a Latin TrueType face in a uni0000xxxx
+   name. Only infer ASCII when several independent Differences agree on
+   the entire printable range that is actually present. */
+static int indexed_latin(const exr_pdf_font *font) {
+  unsigned matches=0;
+  if(font->info.kind!=EXR_PDF_TYPE3) return 0;
+  for(unsigned i=32;i<=126;i++) {
+    const char *name=font->names[i];
+    if(!name || !strcmp(name,".notdef")) continue;
+    if(strncmp(name,"uni000000",9) || strlen(name)!=11) return 0;
+    unsigned index=0;
+    for(unsigned k=9;k<11;k++) {
+      unsigned c=(unsigned char)name[k];
+      if(c>='A' && c<='F') c+='a'-'A';
+      if(c>='0' && c<='9') index=index*16+c-'0';
+      else if(c>='a' && c<='f') index=index*16+c-'a'+10;
+      else return 0;
+    }
+    if(index+29!=i) return 0;
+    matches++;
+  }
+  return matches>=3;
+}
+static int family_is(const char *font,const char *family) {
+  size_t n=strlen(family);
+  if(strncmp(font,family,n)) return 0;
+  font+=n;
+  while(*font>='0' && *font<='9') font++;
+  return !*font;
+}
+/* Adobe glyph names omit some math alphabets and sized operators.
+   The entries are restricted to the corresponding font families.
+   https://www-archive.mozilla.org/projects/mathml/fonts/encoding/cmex
+   https://www-archive.mozilla.org/projects/mathml/fonts/encoding/cmsy
+   https://www-archive.mozilla.org/projects/mathml/fonts/encoding/cmmi */
+static uint32_t extension_symbol(const char *name,unsigned code) {
+  static const uint16_t fences[]={40,41,91,93,0x230a,0x230b,0x2308,0x2309,123,125,0x27e8,0x27e9};
+  static const uint16_t large[]={0x2211,0x220f,0x222b,0x22c3,0x22c2,0x2a04,0x22c0,0x22c1};
+  static const struct {const char *name;uint16_t scalar;} forms[]={
+    {"parenleft",40},{"parenright",41},{"bracketleft",91},{"bracketright",93},
+    {"braceleft",123},{"braceright",125},{"angbracketleft",0x27e8},{"angbracketright",0x27e9},
+    {"floorleft",0x230a},{"floorright",0x230b},{"ceilingleft",0x2308},{"ceilingright",0x2309},
+    {"summation",0x2211},{"product",0x220f},{"coproduct",0x2210},{"integral",0x222b},
+    {"union",0x22c3},{"intersection",0x22c2},{"logicaland",0x22c0},{"logicalor",0x22c1},
+    {"radicaltp",0x250c},{"radicalbt",0x23b7},{"radicalvertex",0x23d0},
+    {"radical",0x221a},{"hat",0x0302},{"tilde",0x0303},{"slash",47},{"backslash",92},
+    {"vextendsingle",0x2223},{"vextenddouble",0x2225},{"bracehext",0x23af},
+    {"bracehtipdownleft",0x23de},{"bracehtipdownright",0x23de},
+    {"bracehtipupleft",0x23df},{"bracehtipupright",0x23df}
+  };
+  if(name) {
+    for(size_t i=0;i<sizeof(forms)/sizeof(*forms);i++) {
+      size_t n=strlen(forms[i].name);
+      if(strncmp(name,forms[i].name,n)) continue;
+      const char *suffix=name+n;
+      size_t len=strcspn(suffix,".");
+      static const char *const sizes[]={"","big","bigg","Big","Bigg","wide","wider","widest","text","display"};
+      for(size_t j=0;j<sizeof(sizes)/sizeof(*sizes);j++)
+        if(len==strlen(sizes[j]) && !memcmp(suffix,sizes[j],len)) return forms[i].scalar;
+    }
+    return 0;
+  }
+  /* Native TeX math-extension encoding without Differences. */
+  if(code<12) return fences[code];
+  if(code==12 || code==13) return code==12 ? 0x2223 : 0x2225;
+  if(code>=16 && code<=19) return fences[code%2];
+  if(code>=20 && code<30) return fences[code-18];
+  if(code>=32 && code<44) return fences[code-32];
+  if(code>=80 && code<96) return large[(code-80)&7];
+  if(code==96 || code==97) return 0x2210;
+  if(code>=98 && code<=103) return code<101 ? 0x0302 : 0x0303;
+  if(code>=104 && code<112) return fences[code-102];
+  if(code>=112 && code<=115) return 0x221a;
+  if(code>=122 && code<=125) return code<124 ? 0x23de : 0x23df;
+  return 0;
+}
+static size_t legacy_text(const exr_pdf_font *font,const char *glyph,unsigned code,char out[256]) {
+  const char *name=font->info.base_name;
+  uint32_t cp=0;
+  if(!name) return 0;
+  if(strlen(name)>7 && name[6]=='+') name+=7;
+  if(!strcmp(name,"Dingbats") || !strcmp(name,"ZapfDingbats") || !strcmp(name,"ITCZapfDingbats"))
+    return exr_pdf_glyph_unicode(glyph,1,out);
+  if(!strcmp(name,"SymbolMT") && font->symbolic && !font->names[code]) {
+    if(code==190) cp=0x23af; /* horizontal arrow extension */
+    else return exr_pdf_glyph_unicode(exr_pdf_encoding_glyph("SymbolSetEncoding",code),0,out);
+  } else if(family_is(name,"CMEX") || !strcmp(name,"txexs") || !strcmp(name,"txexas")) {
+    cp=extension_symbol(glyph,code);
+  } else if(glyph && family_is(name,"LCIRCLE") && !strcmp(glyph,"a114")) {
+    cp=0x2022;
+  } else if(glyph && !strcmp(name,"FontAwesome5Free-Solid") && !strcmp(glyph,"play")) {
+    cp=0x25b6;
+  } else if(glyph && !strcmp(name,"txsyc") && !strcmp(glyph,"diamond1")) {
+    cp=0x25c7;
+  } else if(glyph && family_is(name,"LASY")) {
+    if(!strcmp(glyph,"a50")) cp=0x25a1;
+    if(!strcmp(glyph,"a51")) cp=0x25c7;
+    if(!strcmp(glyph,"a58")) cp=0x223c;
+    if(!strcmp(glyph,"a3")) cp=0x22b3;
+  } else if(glyph && !strcmp(name,"bbding")) {
+    if(!strcmp(glyph,"enc-33")) cp=0x2713;
+    if(!strcmp(glyph,"enc-37")) cp=0x2717;
+  } else if(glyph && (family_is(name,"MSAM") || family_is(name,"MSBM") ||
+            family_is(name,"CMSY") || family_is(name,"CMBSY") || family_is(name,"Cmsy") ||
+            family_is(name,"CMMI") || family_is(name,"CMMIB") || family_is(name,"wasy"))) {
+    static const struct {const char *name;uint16_t scalar;} symbols[]={
+      {"square",0x25a1},{"squaresolid",0x25a0},{"shiftleft",0x21b0},{"shiftright",0x21b1},
+      {"check",0x2713},{"triangleinv",0x25bd},{"trianglesolid",0x25b2},{"triangle",0x25b3},
+      {"rightanglesw",0x231e},{"circlering",0x229a},{"prime",0x2032},{"bardbl",0x2225},
+      {"mapsto",0x21a6},{"latticetop",0x22a4},{"negationslash",0x0338},{"diamondmath",0x22c4},
+      {"circledot",0x2299},{"circledivide",0x2298},{"lessmuch",0x226a},{"greatermuch",0x226b},
+      {"arrowhookleft",0x21aa},{"arrowhookright",0x21a9},{"lscript",0x2113},{"star",0x22c6},
+      {"vector",0x20d7},{"epsilon1",0x03f5},{"triangleright",0x25b9},{"triangleleft",0x25c3},
+      {"XBox",0x2612},{"CIRCLE",0x25cf},{"rhd",0x22b3},{"beth",0x2136},{"tildewide",0x0303}
+    };
+    for(size_t i=0;i<sizeof(symbols)/sizeof(*symbols);i++)
+      if(!strcmp(glyph,symbols[i].name)) { cp=symbols[i].scalar; break; }
+  }
+  return cp ? exr_pdf_encode_scalar(cp,out) : 0;
+}
 static int bad(font_reader *r,const char *message) { if(r->error.code==EXR_OK) exr_fail(&r->error,EXR_FORMAT,"%s",message); return 0; }
 static uint32_t resolve(font_reader *r,uint32_t id) {
   uint32_t out=EXR_PDF_NONE;
@@ -547,6 +668,7 @@ exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dict,const exr_control 
        (exr_pdf_cmap_parse_width(data,size,font->info.composite ? 2 : 1,control,&font->unicode,&r.error)!=EXR_OK &&
         !retry_identity(&r,font,data,size))) goto done;
   }
+  font->indexed_latin=indexed_latin(font);
   if(embedded && !inspect_program(&r,dict,descriptor,font)) goto done;
   if(font->info.kind==EXR_PDF_TRUETYPE && !font->base_encoding && !(font->info.flags&4))
     font->base_encoding="WinAnsiEncoding";
@@ -557,7 +679,7 @@ done:
   exr_pdf_font_close(font); if(error) *error=r.error; return r.error.code;
 }
 exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,size_t size,size_t *at,exr_pdf_character *out,exr_error *error) {
-  uint32_t cid; const double *metric; int gap=0;
+  uint32_t cid; const double *metric; int gap=0,mapped=0;
   if(out) memset(out,0,sizeof(*out));
   if(!font || !data || !at || !out || *at>=size) return exr_fail(error,EXR_ARGUMENT,"Missing PDF font character input/output");
   if(font->cjk) {
@@ -572,17 +694,32 @@ exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,
     cid=data[*at];
     out->text.code=cid; out->text.code_bytes=1;
     out->glyph_name=font->names[cid] ? font->names[cid] : exr_pdf_encoding_glyph(font->base_encoding,cid);
-    /* A symbolic TrueType cmap can ignore the supplied simple Encoding. Its
-       byte-to-Unicode meaning cannot be inferred from that encoding vector. */
     gap=font->unicode && exr_pdf_cmap_simple_gap(font->unicode,cid);
-    if((!font->unicode || gap) && (!font->symbolic || font->names[cid]))
-      out->text.size=exr_pdf_glyph_unicode(out->glyph_name,font->info.base_name && !strcmp(font->info.base_name,"ZapfDingbats"),out->text.utf8);
-    if(!out->text.size) { memcpy(out->text.utf8,"\xef\xbf\xbd",4); out->text.size=3; }
   }
   if(font->unicode && !gap) {
-    exr_status status=exr_pdf_cmap_apply(font->unicode,&out->text,error);
+    exr_status status=exr_pdf_cmap_apply(font->unicode,&out->text,&mapped,error);
     if(status!=EXR_OK) { memset(out,0,sizeof(*out)); return status; }
   }
+  /* A single NUL is a common placeholder in math subsets. Recover it
+     only from an explicit, independently decodable glyph name. */
+  if(mapped && !font->cjk && out->text.size==1 && !out->text.utf8[0] && font->names[cid]) {
+    char named[256];
+    size_t n=exr_pdf_glyph_unicode(font->names[cid],0,named);
+    if(n && named[0]) { memcpy(out->text.utf8,named,n+1);out->text.size=n; }
+  }
+  if(!font->cjk && !mapped) {
+    /* A partial ToUnicode table may omit math symbols. Use only explicit
+       glyph names, verified font encodings or the declared base encoding
+       in the absence of a CMap. Preserve explicit empty mappings. */
+    if(font->indexed_latin && cid>=32 && cid<=126 && font->names[cid] && font->names[cid][0]=='u')
+      out->text.size=exr_pdf_encode_scalar(cid,out->text.utf8);
+    else if(font->names[cid] || ((!font->unicode || gap) && !font->symbolic))
+      out->text.size=exr_pdf_glyph_unicode(out->glyph_name,0,out->text.utf8);
+    if(!out->text.size)
+      out->text.size=legacy_text(font,out->glyph_name,cid,out->text.utf8);
+    if(!out->text.size) { memcpy(out->text.utf8,"\xef\xbf\xbd",4); out->text.size=3; }
+  }
+  out->unicode_mapped=mapped;
   out->cid=cid; out->width=font->default_width;
   if(font->info.composite) {
     metric=lookup_width(&font->widths,cid); if(metric) out->width=metric[0];

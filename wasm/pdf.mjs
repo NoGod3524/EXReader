@@ -242,8 +242,12 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     function add(i) {
       if (i===fallback.length)
         return input(new Uint8Array(entries.buffer),p=>check(m._web_fonts(p,i)));
-      return input(fallback[i],(p,n)=>{
-        entries[3*i]=p;entries[3*i+1]=n;
+      const face=fallback[i];
+      const index=face?.faceIndex ?? 0;
+      if (!Number.isInteger(index) || index<0 || index>65535)
+        throw new RangeError("Invalid font collection face index");
+      return input(face?.data ?? face,(p,n)=>{
+        entries[3*i]=p;entries[3*i+1]=n;entries[3*i+2]=index;
         return add(i+1);
       });
     }

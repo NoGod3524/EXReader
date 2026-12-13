@@ -29,7 +29,7 @@ export interface PDFSignature {
 export interface EngineOptions {
   /** Font for unembedded text and synthesized annotation labels. Without
    * this font, annotations missing an appearance retain only their graphics. */
-  fallback?: Bytes | readonly Bytes[];
+  fallback?: Bytes | readonly (Bytes | {data: Bytes; faceIndex: number})[];
   wasmBinary?: Bytes;
 }
 export interface OpenOptions { password?: string | Bytes }

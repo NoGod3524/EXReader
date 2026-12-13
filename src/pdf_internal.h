@@ -198,7 +198,7 @@ exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,s
                             exr_pdf_mapping *out,exr_error *error);
 /* Apply an explicit target to a code already delimited by the font's
    Encoding. An in-codespace hole leaves the supplied text unchanged. */
-exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr_error *error);
+exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,int *mapped,exr_error *error);
 int exr_pdf_cmap_utf16(const unsigned char *data,size_t size,char out[256],size_t *length);
 size_t exr_pdf_encode_scalar(uint32_t cp,char out[256]);
 /* The Encoding CMap determines character boundaries and CIDs independently
@@ -222,7 +222,8 @@ typedef struct {
 typedef struct {
   exr_pdf_mapping text; uint32_t cid,glyph; unsigned glyph_known;
   unsigned declared_width; /* Explicit /Widths, /W or /DW. */
-  unsigned standard_width; /* Adobe core font metric in lieu of /Widths. */
+  unsigned standard_width:1; /* Adobe core font metric in lieu of /Widths. */
+  unsigned unicode_mapped:1; /* An explicit ToUnicode entry wins over font inference. */
   uint32_t fallback_scalar; /* Glyph identity before a semantic ToUnicode override. */
   double width,vertical_advance,vertical_x,vertical_y;
   const char *glyph_name;

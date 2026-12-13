@@ -2,6 +2,12 @@
 
 [Source tables and diagnostics](../../tools/hell_corpus/wild/tables.md) · [Inputs and replay commands](../../tools/hell_corpus/wild/README.md) · [Original blind study](PDFJS_WILD_500.md)
 
+## Raw text recovery
+
+The [paired audit](../../tools/hell_corpus/wild/unicode/README.md) compares raw UTF-8 separately from normalized edit distance. Across all 13,550 pages, replacement characters fell from 12,363 to 968 with the same fallback. NULs fell from 2,110 to 2. All 801 documents without either defect kept their original raw text digest. Sparse ToUnicode entries can now use a known glyph name, including [TeX extension symbols](https://www-archive.mozilla.org/projects/mathml/fonts/encoding/cmex) and the [Adobe Dingbats mapping](https://github.com/adobe-type-tools/agl-aglfn/blob/master/zapfdingbats.txt). Type 3 glyph-index names must agree across the printable entries before the reader recovers ASCII.
+
+With caller-supplied reference fonts, 527 replacements remain on 44 pages in 34 files. For example, a SimHei subset used arbitrary one-byte codes with an empty ToUnicode table. The supplied SimHei face recovered 358 characters from exact matching outlines. Matching is bounded to two reference faces, 16 subsets and 131,072 glyph loads per page. The reader skips ambiguous outlines, including shapes shared by characters from different scripts. It leaves the paint path untouched. Both Native and WASM reproduced the same raw text in all three audit runs.
+
 ## Full replay of both cohorts
 
 The [three-engine results](../../tools/hell_corpus/wild/full/README.md) cover every page at 640 pixels wide. The 909-page sample and the 47-page replay of three papers overlapped by six pages. Subtracting those 950 distinct pages from the 6,821-page cohort left 5,871 pages across 354 files.

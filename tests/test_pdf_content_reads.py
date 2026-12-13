@@ -282,6 +282,83 @@ def check_reduced_flate(capture):
     capture(gray_preview(8192, 8193, False), EXR_LIMIT)
 
 
+def check_legacy_text(sdk, capture):
+    def mapping(code, target, width=2):
+        css = f'<{"0" * width}> <{"F" * width}>'
+        return (f'begincmap 1 begincodespacerange {css} endcodespacerange '
+                f'1 beginbfchar <{code:0{width}X}> <{target}> endbfchar endcmap')
+
+    def symbolic(base, glyph, code, mapped=None):
+        doc = PDF()
+        cmap = f'/ToUnicode {doc.stream(mapped)}' if mapped else ''
+        encoding = f'/Encoding << /Differences [{code} /{glyph}] >>' if glyph else ''
+        face = (f'<< /Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar {code} /LastChar {code} '
+                f'/Widths [500] {encoding} {cmap} >>')
+        doc.page(f'0 0 2 2 re f BT 3 Tr /F 10 Tf <{code:02X}> Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    # Gaps inside a codespace may use a known glyph. Actual assignments win,
+    # including intentional replacement characters and empty text.
+    assert symbolic('ABCDEF+CMEX10', 'summationdisplay', 88, mapping(65, '0041')) == '\u2211'
+    assert symbolic('CMEX10', 'summationtext', 80, mapping(80, '0058')) == 'X'
+    assert symbolic('CMEX10', 'summationtext', 80, mapping(80, 'FFFD')) == '\ufffd'
+    assert symbolic('CMSY7', 'minus', 33, mapping(33, '0000')) == '\u2212'
+    assert symbolic('CMEX10', 'summationtext', 80, mapping(80, '')) == ''
+    assert symbolic('CMEX10', 'summationtextual', 80) == '\ufffd'
+    assert symbolic('MSAM7', 'square', 3) == '\u25a1'
+    assert symbolic('ABCDEF+Dingbats', 'a19', 51) == '\u2713'
+    assert symbolic('Unrelated', 'a19', 51) == '\ufffd'
+    assert symbolic('Unrelated', 'square', 3) == '\ufffd'
+    assert symbolic('NotCMEX10', 'summationtext', 80) == '\ufffd'
+
+    def indexed(last):
+        doc = PDF()
+        proc = doc.stream('500 0 d0')
+        names = f'/uni00000024 /uni00000025 /{last}'
+        face = f'''<< /Type /Font /Subtype /Type3 /FontBBox [0 0 500 500] /FontMatrix [.001 0 0 .001 0 0]
+          /FirstChar 65 /LastChar 67 /Widths [500 500 500] /Encoding << /Differences [65 {names}] >>
+          /CharProcs << /uni00000024 {proc} /uni00000025 {proc} /{last} {proc} >> >>'''
+        doc.page('0 0 2 2 re f BT /F 10 Tf (ABC) Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1]
+
+    assert indexed('uni00000026') == b'ABC'
+    assert indexed('uni00000028') != b'ABC'
+
+    # The local shaping oracle has a unique f and i, and deliberately
+    # identical A and V outlines. Test both success and ambiguity.
+    from run_native import FontInput, OpenOptions
+    raw = (Path(__file__).parent / 'fixtures/shaping/shaping.ttf').read_bytes()
+    font, error = c.c_void_p(), Error()
+    sdk.exr_font_create.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p, c.POINTER(Error)]
+    sdk.exr_font_free.argtypes = [c.c_void_p]
+    sdk.exr_font_free.restype = None
+    assert not sdk.exr_font_create(c.byref(FontInput(raw, len(raw), 0)), 1, c.byref(font), c.byref(error))
+    options = OpenOptions(size=c.sizeof(OpenOptions), font=font)
+
+    def subset(name, target=None):
+        doc = PDF()
+        file = doc.stream(raw)
+        cmap = f'/ToUnicode {doc.stream(mapping(4, target, 4))}' if target else ''
+        cid = doc.obj(f'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDToGIDMap /Identity '
+                      f'/FontDescriptor << /Type /FontDescriptor /FontFile2 {file} >> >>')
+        face = (f'<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H '
+                f'/DescendantFonts [{cid}] {cmap} >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <000400050002> Tj ET', f'/Font << /F {face} >>')
+        return doc.finish()
+
+    try:
+        name = 'ABCDEF+EXRShapingOracle'
+        before = capture(subset(name))
+        after = capture(subset(name), options=c.byref(options))
+        assert before[0] == after[0]
+        assert before[1].decode() == '\ufffd' * 3
+        assert after[1].decode() == 'fi\ufffd'
+        assert capture(subset('Other'), options=c.byref(options)) == before
+        assert capture(subset(name, 'FFFD'), options=c.byref(options))[1].decode() == '\ufffdi\ufffd'
+    finally:
+        sdk.exr_font_free(font)
+
+
 def check_ocr(sdk, path):
     handle = c.c_void_p
     sdk.exr_fixed_load_text.argtypes = [handle, c.c_size_t, handle, c.POINTER(handle), c.POINTER(Error)]
@@ -290,10 +367,10 @@ def check_ocr(sdk, path):
     sdk.exr_fixed_text_free.argtypes = [handle]
     sdk.exr_fixed_text_free.restype = None
 
-    def capture(data, expected=0):
+    def capture(data, expected=0, options=None):
         path.write_bytes(data)
         doc, layer, bitmap, error = handle(), handle(), Bitmap(), Error()
-        assert sdk.exr_fixed_open(str(path).encode(), None, c.byref(doc), c.byref(error)) == 0, error.message
+        assert sdk.exr_fixed_open(str(path).encode(), options, c.byref(doc), c.byref(error)) == 0, error.message
         try:
             status = sdk.exr_fixed_render(doc, 0, 1, None, c.byref(bitmap), c.byref(error))
             assert status == expected, (status, error.message)
@@ -313,6 +390,7 @@ def check_ocr(sdk, path):
             sdk.exr_bitmap_free(c.byref(bitmap))
             sdk.exr_fixed_free(doc)
 
+    check_legacy_text(sdk, capture)
     check_render_compatibility(capture)
     check_math_alternates(capture)
     check_progressive_preview(capture)

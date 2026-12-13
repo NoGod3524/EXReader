@@ -27,6 +27,7 @@ import wild_holdout  # noqa: E402
 import wild_scorecard  # noqa: E402
 import wild_repair  # noqa: E402
 import wild_text  # noqa: E402
+import wild_unicode  # noqa: E402
 
 MANIFEST = wild.PUBLISHED / "manifest.json"
 HOLDOUT = wild.PUBLISHED / "holdout/manifest.json"
@@ -267,6 +268,32 @@ class Evidence(unittest.TestCase):
 
 
 class FullDocuments(unittest.TestCase):
+    def test_unicode_all_pages(self):
+        base = wild.PUBLISHED / "unicode"
+        self.assertEqual(wild_unicode.report(base), (base / "README.md").read_text(encoding="utf-8"))
+        checked = []
+        for name, bad, nul, affected in (("original", 12363, 2110, 199), ("repaired", 968, 2, 36),
+                                          ("fonts", 527, 2, 34)):
+            first, second = (evidence(f"unicode/{key}-{name}") for key in ("first", "second"))
+            rows = wild_unicode.check_pair(first, second)
+            stats = wild_unicode.stats(rows)
+            self.assertEqual((stats["files"], stats["pages"]), (1000, 13550))
+            self.assertEqual((stats["replacements"], stats["nul"], stats["files_with_replacements"]),
+                             (bad, nul, affected))
+            for engine in ("native_sha256", "wasm_sha256"):
+                if name == "original":
+                    self.assertEqual(first[engine], evidence("full/first")["run"][engine])
+                if name == "fonts":
+                    self.assertEqual(first[engine], evidence("unicode/first-repaired")[engine])
+            checked.append(rows)
+        for a, b, c in zip(*checked, strict=True):
+            if not a["problems"]:
+                self.assertEqual(a["text_sha256"], b["text_sha256"], b["id"])
+                self.assertEqual(a["text_sha256"], c["text_sha256"], c["id"])
+        first["documents"][0]["text_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "parity digest"):
+            wild_unicode.check_pair(first, second)
+
     def test_text_recovery(self):
         before, after = evidence("text-before"), evidence("text-audit")
         locked = load_rows(MANIFEST)

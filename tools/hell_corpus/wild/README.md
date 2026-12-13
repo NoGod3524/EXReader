@@ -4,6 +4,23 @@
 
 This study measures how the readers handle a mix of published documents outside the [472-file suite](../../../docs/validation/PDFJS_200_BENCHMARK.md). Its five sources get equal weight. A recurring production template can affect a whole group. Use the group breakdown when evaluating an application with a different document mix.
 
+## Raw Unicode checks
+
+The [text audit](unicode/README.md) stores page-bounded UTF-8 digests, counts and input identities. The original run uses the full-page repair build. The repaired run uses the same input PDFs and fallback font. To repeat the two new configurations after restoring the inputs and unpacking the pinned PDF.js fonts, run the following from the repository root. The second configuration needs local copies of the named fonts.
+
+```powershell
+$lib = "build/rel/libexreader.dll"
+$wild = "tools/hell_corpus/wild"
+$faces = @("--face", "build/wild/node/build/pdfjs/standard_fonts/LiberationSans-Regular.ttf", "0",
+           "--face", "C:/Windows/Fonts/simhei.ttf", "0", "--face", "C:/Windows/Fonts/calibril.ttf", "0",
+           "--face", "C:/Windows/Fonts/cambria.ttc", "1", "--face", "C:/Windows/Fonts/calibri.ttf", "0")
+foreach ($batch in "first","second") {
+  $manifest = if ($batch -eq "first") { "$wild/manifest.json" } else { "$wild/holdout/manifest.json" }
+  python -B tools/hell_corpus/wild_unicode.py --library $lib --manifest $manifest --check-wasm --out "build/wild/$batch-repaired.json"
+  python -B tools/hell_corpus/wild_unicode.py --library $lib --manifest $manifest --check-wasm @faces --out "build/wild/$batch-fonts.json"
+}
+```
+
 ## Both cohorts in full
 
 [All-page evidence and source tables](full/README.md) include the first full pass over the second cohort and both repair replays. The [initial run](full/second-initial.json) used revision `97c270e2e`. Each run identifies the exact Native and WASM binaries. The recorded revision identifies the checkout used for the build, including runs with local patches.

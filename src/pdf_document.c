@@ -172,9 +172,139 @@ static exr_status draw(void *context,size_t page,const double matrix[6],const ex
   return draw_ex(context,page,matrix,&extended,control,e);
 }
 
+/* Resolve a missing character from a matching face supplied by the caller.
+   A subset glyph ID alone says nothing about Unicode. Require the same
+   PostScript name, design units and an exact, unambiguous outline. Keep
+   this lookup local to extraction so that painting never changes. */
+typedef struct { uint64_t hash; uint32_t scalar; } text_shape;
+typedef struct {
+  FT_Face face;
+  text_shape *items;
+  size_t count,index;
+} text_reference;
+typedef struct {
+  const exr_pdf_font *font;
+  FT_Face face;
+  text_reference *reference;
+} text_subset;
+typedef struct {
+  FT_Library library;
+  text_reference references[2];
+  text_subset subsets[16];
+  unsigned reference_count,subset_count;
+  size_t glyphs,points;
+  const exr_control *control;
+  exr_font *fonts;
+} text_lookup;
+static void release_lookup(text_lookup *l) {
+  for(unsigned i=0;i<l->subset_count;i++) if(l->subsets[i].face) FT_Done_Face(l->subsets[i].face);
+  for(unsigned i=0;i<l->reference_count;i++) {
+    text_reference *ref=l->references+i;
+    if(ref->face) FT_Done_Face(ref->face);
+    free(ref->items);
+  }
+  if(l->library) FT_Done_FreeType(l->library);
+}
+static int load_shape(text_lookup *l,FT_Face face,FT_UInt id,uint64_t *hash) {
+  if(!id || l->glyphs>=131072 || l->points>=8000000) return 0;
+  l->glyphs++;
+  if(FT_Load_Glyph(face,id,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM) ||
+     face->glyph->format!=FT_GLYPH_FORMAT_OUTLINE) return 0;
+  FT_Outline *o=&face->glyph->outline;
+  if(o->n_points<=0 || o->n_contours<=0) return 0;
+  l->points+=(unsigned)o->n_points;
+  uint64_t h=(unsigned)o->n_contours;
+  for(int i=0;i<o->n_points;i++) {
+    h=h*65599+(uint32_t)o->points[i].x;
+    h=h*65599+(uint32_t)o->points[i].y;
+    h=h*5+FT_CURVE_TAG(o->tags[i]);
+  }
+  *hash=h;return 1;
+}
+static int compare_shape(const void *left,const void *right) {
+  const text_shape *a=left,*b=right;
+  return a->hash<b->hash ? -1 : a->hash>b->hash;
+}
+static int same_shape(const FT_Outline *a,const FT_Outline *b) {
+  if(a->n_points!=b->n_points || a->n_contours!=b->n_contours) return 0;
+  for(int i=0;i<a->n_contours;i++) if(a->contours[i]!=b->contours[i]) return 0;
+  for(int i=0;i<a->n_points;i++) if(a->points[i].x!=b->points[i].x || a->points[i].y!=b->points[i].y ||
+      FT_CURVE_TAG(a->tags[i])!=FT_CURVE_TAG(b->tags[i])) return 0;
+  return 1;
+}
+static text_reference *index_reference(text_lookup *l,size_t index,exr_error *error) {
+  for(unsigned i=0;i<l->reference_count;i++) if(l->references[i].index==index) return l->references+i;
+  if(l->reference_count==2) return NULL;
+  text_reference *ref=l->references+l->reference_count++;
+  ref->index=index;
+  exr_font_input input;
+  exr_error unused={0};
+  if(exr_font_source(l->fonts,index,&input,&unused)!=EXR_OK ||
+     FT_New_Memory_Face(l->library,input.data,(FT_Long)input.size,input.face_index,&ref->face) ||
+     FT_Select_Charmap(ref->face,FT_ENCODING_UNICODE)) return NULL;
+  ref->items=malloc(65536*sizeof(*ref->items));
+  if(!ref->items) return NULL;
+  FT_UInt glyph;
+  FT_ULong code=FT_Get_First_Char(ref->face,&glyph);
+  size_t visited=0,n=0;
+  while(glyph) {
+    if(!(visited&127) && exr_control_cancel(l->control,error)!=EXR_OK) return NULL;
+    /* A partial index cannot prove uniqueness. Discard it on exhaustion. */
+    if(++visited>65536 || l->glyphs>=131072 || l->points>=8000000) return NULL;
+    uint64_t key;
+    if(code>=0x20 && code<0xf0000 && (code<0xd800 || code>=0xf900) &&
+       load_shape(l,ref->face,glyph,&key))
+      ref->items[n++]=(text_shape){key,(uint32_t)code};
+    code=FT_Get_Next_Char(ref->face,code,&glyph);
+  }
+  ref->count=n;
+  qsort(ref->items,ref->count,sizeof(*ref->items),compare_shape);
+  return ref;
+}
+static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,exr_error *error) {
+  const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
+  if(!l->fonts || !info->program || !info->base_name ||
+      (info->kind!=EXR_PDF_CID_TYPE2 && (info->kind!=EXR_PDF_TRUETYPE || info->encoding_name))) return 0;
+  unsigned i=0;
+  while(i<l->subset_count && l->subsets[i].font!=g->font) i++;
+  if(i==16) return 0;
+  text_subset *subset=l->subsets+i;
+  if(i==l->subset_count) {
+    l->subset_count++; subset->font=g->font;
+    const char *name=info->base_name;
+    if(strlen(name)>7 && name[6]=='+') name+=7;
+    for(size_t j=0;j<l->fonts->base_count;j++) {
+      const char *post=FT_Get_Postscript_Name(l->fonts->faces[j].face);
+      if(!post || strcmp(name,post)) continue;
+      if(!l->library && FT_Init_FreeType(&l->library)) return 0;
+      if(FT_New_Memory_Face(l->library,info->program,(FT_Long)info->program_size,info->program_index,&subset->face) ||
+         subset->face->units_per_EM!=l->fonts->faces[j].face->units_per_EM ||
+         (info->kind==EXR_PDF_TRUETYPE && FT_Select_Charmap(subset->face,FT_ENCODING_APPLE_ROMAN))) return 0;
+      subset->reference=index_reference(l,j,error);
+      break;
+    }
+  }
+  text_reference *ref=subset->reference;
+  if(!ref || !ref->count) return 0;
+  FT_UInt id=g->character.glyph_known ? g->character.glyph : FT_Get_Char_Index(subset->face,g->character.cid);
+  uint64_t key,check;
+  if(!load_shape(l,subset->face,id,&key)) return 0;
+  size_t lo=0,hi=ref->count;
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(ref->items[mid].hash<key) lo=mid+1; else hi=mid;
+  }
+  if(lo==ref->count || ref->items[lo].hash!=key ||
+     (lo+1<ref->count && ref->items[lo+1].hash==key)) return 0;
+  uint32_t code=ref->items[lo].scalar;
+  if(!load_shape(l,ref->face,FT_Get_Char_Index(ref->face,code),&check) ||
+     !same_shape(&subset->face->glyph->outline,&ref->face->glyph->outline)) return 0;
+  return code;
+}
+
 /* Preserve content order and the exact mapping of each glyph. Inferred
    separators occupy gaps between the UTF-8 ranges, with no invented quad. */
-typedef struct { exr_buffer bytes; exr_text_region *regions; size_t count,capacity; } text_builder;
+typedef struct { text_lookup lookup; exr_buffer bytes; exr_text_region *regions; size_t count,capacity; } text_builder;
 
 static char mapped_separator(const text_builder *b,const exr_pdf_text_glyph *g) {
   size_t at;
@@ -192,6 +322,13 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
   const exr_pdf_font_info *font=exr_pdf_font_description(g->font); double points[8];
   size_t maximum=(size_t)64*1024*1024/sizeof(r);
   if(!n) return EXR_OK;
+  const char *utf8=g->character.text.utf8;
+  char resolved[256];
+  if(n==3 && !memcmp(utf8,"\xef\xbf\xbd",3) && !g->character.unicode_mapped) {
+    uint32_t scalar=resolve_shape(&b->lookup,g,e);
+    if(e && e->code!=EXR_OK) return e->code;
+    if(scalar) { n=exr_pdf_encode_scalar(scalar,resolved); utf8=resolved; }
+  }
   char separator=mapped_separator(b,g);
   if(n+(separator!=0)>((size_t)32*1024*1024-1)-b->bytes.size || b->count==maximum)
     return exr_fail(e,EXR_LIMIT,"PDF text snapshot exceeds byte/region budget");
@@ -218,7 +355,7 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
     if(!isfinite(r.quad[i*2]) || !isfinite(r.quad[i*2+1]) || fabs(r.quad[i*2])>1e7 || fabs(r.quad[i*2+1])>1e7)
       return exr_fail(e,EXR_LIMIT,"PDF text quad exceeds coordinate budget");
   }
-  if(!exr_append(&b->bytes,g->character.text.utf8,n)) return exr_fail(e,EXR_MEMORY,"PDF text allocation failed");
+  if(!exr_append(&b->bytes,utf8,n)) return exr_fail(e,EXR_MEMORY,"PDF text allocation failed");
   b->regions[b->count++]=r; return EXR_OK;
 }
 const exr_pdf_mcid_range *exr_pdf_text_mcids(const exr_fixed_text *text,size_t *count) {
@@ -230,6 +367,7 @@ const exr_pdf_mcid_range *exr_pdf_text_mcids(const exr_fixed_text *text,size_t *
 static exr_status text(void *context,size_t page,const exr_control *control,exr_fixed_text **out,exr_error *e) {
   pdf_document *d=context; text_builder b={0}; exr_pdf_page_content content={0}; exr_status status=reader(d,page,control,e);
   exr_pdf_mcid_range *ranges=NULL; size_t count=0;
+  b.lookup.fonts=d->font;b.lookup.control=control;
   *out=NULL; if(status!=EXR_OK) return status;
   if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"PDF page is out of range");
   exr_pdf_control(d->file,control);
@@ -239,6 +377,7 @@ static exr_status text(void *context,size_t page,const exr_control *control,exr_
     collect_text,&b,&b.bytes.size,&ranges,&count,control,e);
   if(status==EXR_OK) status=exr_fixed_text_create_extra(b.bytes.data,b.bytes.size,b.regions,b.count,
     ranges,count*sizeof(*ranges),control,out,e);
+  release_lookup(&b.lookup);
   free(ranges); free(content.owned); free(b.bytes.data); free(b.regions);
   if(status!=EXR_OK) discard_reader(d); else exr_pdf_operation_end(d->file);
   return status;

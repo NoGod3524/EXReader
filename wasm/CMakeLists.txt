@@ -33,6 +33,8 @@ set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_pages.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_document.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_cmap.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_cmap_cjk.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_encoding.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotation_paint.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotations.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_navigation.c"
