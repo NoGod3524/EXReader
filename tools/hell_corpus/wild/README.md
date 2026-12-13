@@ -9,6 +9,15 @@ This study measures how the readers handle a mix of published documents outside 
 
 ## Rendering performance
 
+Page 15 of [2023.acl-long.92](https://aclanthology.org/2023.acl-long.92.pdf)
+draws 37 CMYK image references through text clips in a knockout group. The
+[tile regression test](../check_display_tiles.mjs) checks the complete 640-pixel
+preview, then compares two tile grids against native RGBA hashes. It covers full
+pages at widths of 840, 1,200 and 2,000 pixels and a 1,279 × 1,197 pixel region
+at a page width of 6,000. Only cropped tiles can skip offscreen image decoding.
+After downloading the first cohort and preparing the benchmark fonts, run
+`node tools/hell_corpus/check_display_tiles.mjs build/wild` from the project root.
+
 The [paired performance runs](speed/README.md) cover 33 vector, font and shading controls, eight colour cases and an independent 40-patch CMYK comparison. All original measurements below remain available.
 
 ## Browser replay

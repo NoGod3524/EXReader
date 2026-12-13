@@ -179,7 +179,9 @@ static exr_status open_default(color_reader *r,unsigned components,unsigned dept
   const char *device_name=components==1 ? "DeviceGray" : components==3 ? "DeviceRGB" : "DeviceCMYK";
   uint32_t id=get(r,file,spaces,key);
   if(id==EXR_PDF_NONE || name_is(file,id,device_name)) return r->error->code;
-  r->used_resources=1;
+  /* The image cache keys direct device defaults by the resolved
+     ColorSpace dictionary. A named lookup inside the replacement
+     still marks the result resource-dependent in open_space. */
   r->defaults|=1u<<components;
   exr_pdf_colorspace *s=NULL;
   exr_status status=open_space(r,file,id,depth,&s);
@@ -189,7 +191,7 @@ static exr_status open_default(color_reader *r,unsigned components,unsigned dept
     exr_pdf_colorspace_free(s);
     return exr_fail(r->error,EXR_FORMAT,"Invalid PDF default color space");
   }
-  s->substituted=1;s->resource_dependent=1;
+  s->substituted=1;s->resource_dependent=r->used_resources;
   *out=s;
   return EXR_OK;
 }

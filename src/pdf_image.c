@@ -71,8 +71,8 @@ static void release_texture(exr_vector_texture *texture,image_chain *chain) {
   free(texture->bitmap.pixels); free(texture);
 }
 void exr_pdf_image_release(exr_vector_texture *texture) { release_texture(texture,NULL); }
-/* A decoded pixel is a pure function of its raw samples unless a matte mixes
-   in the soft mask, so repeated sample tuples can reuse the converted bytes. */
+/* A matte also depends on the decoded soft-mask sample. Include that byte in
+   the key or skip memoization if the full tuple cannot fit in 64 bits. */
 typedef struct { uint64_t key; unsigned char valid,rgba[4],inks[4]; } pixel_memo;
 #define PIXEL_MEMO_SLOTS 1024u
 static pixel_memo *memo_slot(pixel_memo *memo,uint64_t packed) {
@@ -101,7 +101,12 @@ static void display_cmyk(const double *values,unsigned char *pixel) {
   }
   pixel[3]=255;
 }
+static void unblend_matte(double *values,unsigned channels,const double *matte,unsigned alpha) {
+  double a=alpha/255.;
+  for(unsigned k=0;k<channels;k++) values[k]=a>0 ? fmax(0,fmin(1,matte[k]+(values[k]-matte[k])/a)) : 0;
+}
 static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsigned char *samples,unsigned char *pixels,
+  const unsigned char *mask,const double *matte,
   size_t width,unsigned channels,unsigned bits,const double *decode,unsigned intent,pixel_memo *memo,
   exr_raster_work *work,exr_error *error) {
   double values[EXR_PDF_COLOR_BATCH*4],rgb[EXR_PDF_COLOR_BATCH*3];
@@ -119,6 +124,7 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
       for(k=0;k<channels;k++) raws[k]=samples ? sample_at(samples,x*channels+k,bits) : p[k];
       if(memo) {
         for(k=0;k<channels;k++) packed=(packed<<bits)|raws[k];
+        if(mask) packed=mask[x*4] ? (packed<<8)|mask[x*4] : 0;
         slot=memo_slot(memo,packed);
         if(slot->valid && slot->key==packed) { memcpy(p,slot->rgba,4);continue; }
       }
@@ -126,6 +132,7 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
         double unit=(double)raws[k]/((1u<<bits)-1);
         values[count*channels+k]=decode[k*2]+unit*(decode[k*2+1]-decode[k*2]);
       }
+      if(mask) unblend_matte(values+count*channels,channels,matte,mask[x*4]);
       pending[count].pixel=p;pending[count].slot=slot;pending[count].key=packed;count++;
     }
     if(count) {
@@ -508,12 +515,14 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       }
       free(matte_lut);
     } else {
-      int batch=!preview && !stencil && !matte && !color_key && (!inks || !inks->pixels) && exr_pdf_colorspace_can_batch(space);
-      if(!matte && channels*bits<=64) memo=calloc(PIXEL_MEMO_SLOTS,sizeof(*memo)); /* optional: NULL just disables reuse */
+      int batch=!preview && !stencil && !color_key && (!inks || !inks->pixels) && exr_pdf_colorspace_can_batch(space);
+      if(matte ? batch && channels*bits<=56 : channels*bits<=64)
+        memo=calloc(PIXEL_MEMO_SLOTS,sizeof(*memo)); /* optional: NULL just disables reuse */
       for(y=0;y<height;y++) {
         if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
         if(batch) {
           if(convert_color_row(space,codec==EXR_PDF_STREAM_JPEG ? NULL : bytes+y*row,bitmap.pixels+y*bitmap.stride,
+            matte ? mask_texture->bitmap.pixels+y*mask_texture->bitmap.stride : NULL,matte_rgb,
             width,channels,bits,decode,intent,memo,work,&r.error)!=EXR_OK) goto done;
           continue;
         }
@@ -539,10 +548,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
             if(color_key && (raw<key[2*k] || raw>key[2*k+1])) transparent=0;
             values[k]=decode[2*k]+unit*(decode[2*k+1]-decode[2*k]);
           }
-          if(matte) {
-            double a=mask_texture->bitmap.pixels[y*mask_texture->bitmap.stride+x*4]/255.;
-            for(k=0;k<channels;k++) values[k]=a>0 ? fmax(0,fmin(1,matte_rgb[k]+(values[k]-matte_rgb[k])/a)) : 0;
-          }
+          if(matte) unblend_matte(values,channels,matte_rgb,mask_texture->bitmap.pixels[y*mask_texture->bitmap.stride+x*4]);
           if(inks && inks->pixels) for(k=0;k<4;k++)
             inks->pixels[y*inks->stride+x*4+k]=(unsigned char)floor(fmax(0,fmin(1,values[k]))*255+.5);
           if(preview) display_cmyk(values,p);
@@ -721,9 +727,10 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
          (!((pdf_texture *)candidate->texture)->bilevel ||
            (candidate->scan.width==scan.width && candidate->scan.height==scan.height)) &&
          (!((pdf_texture *)candidate->texture)->uses_intent || candidate->intent==intent)) {
-        /* A preview hit shares the texture by reference. Painting still
-           charges every output sample separately. */
-        if(!exr_vector_work(work,target==IMAGE_PREVIEW ? 1 : candidate->work))
+        /* Both display paths share a texture by reference. The painter
+           charges each output sample. Preserve the full charge for the
+           source and separation paths, which can copy decoded data. */
+        if(!exr_vector_work(work,target==IMAGE_PREVIEW || target==IMAGE_DISPLAY ? 1 : candidate->work))
           return exr_fail(e,EXR_LIMIT,"PDF image sample/function work exceeds budget");
         if(inks && !bitmap_copy(&candidate->inks,inks)) return exr_fail(e,EXR_MEMORY,"PDF cached ink allocation failed");
         candidate->used=++cache->clock;cache->stats.hits++;

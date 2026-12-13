@@ -1001,6 +1001,16 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
     left=fmin(left,px); right=fmax(right,px); top=fmin(top,py); bottom=fmax(bottom,py);
   }
   x0=(int)fmax(0,floor(left)); x1=(int)fmin(target->width,ceil(right)); y0=(int)fmax(0,floor(top)); y1=(int)fmin(target->height,ceil(bottom));
+  /* One full-size image can be drawn through many small text clips. The
+     canvas keeps a conservative bound on the nonzero mask pixels. Restrict
+     the walk before allocating spans or charging for image sampling. */
+  if(clip) {
+    if(x0<(int)clip->dirty_left) x0=(int)clip->dirty_left;
+    if(y0<(int)clip->dirty_top) y0=(int)clip->dirty_top;
+    if(x1>(int)clip->dirty_right) x1=(int)clip->dirty_right;
+    if(y1>(int)clip->dirty_bottom) y1=(int)clip->dirty_bottom;
+    if(x0>=x1 || y0>=y1) return exr_fail(e,EXR_OK,"");
+  }
   if(clip && clip->compact_height && clip->solid_is_rect && x0<x1 && y0<y1 &&
      x0>=clip->solid_rect[0] && y0>=clip->solid_rect[1] && x1<=clip->solid_rect[2] && y1<=clip->solid_rect[3])
     clip=NULL;
@@ -1116,7 +1126,9 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
 }
 exr_status exr_vector_texture_blend(exr_bitmap *target,const exr_vector_texture *source,const double m[6],double alpha,
   const exr_bitmap *clip,exr_blend_mode mode,exr_composite_state *state,exr_raster_work *work,const exr_control *control,exr_error *e) {
-  return exr_vector_texture_blend_inks(target,source,NULL,m,alpha,clip ? &(exr_clip_mask){.bitmap=*clip} : NULL,mode,state,NULL,work,control,e);
+  /* A caller-supplied bitmap has no recorded coverage bounds. */
+  return exr_vector_texture_blend_inks(target,source,NULL,m,alpha,clip ? &(exr_clip_mask){
+    .bitmap=*clip,.dirty_right=clip->width,.dirty_bottom=clip->height} : NULL,mode,state,NULL,work,control,e);
 }
 exr_status exr_vector_image(exr_bitmap *target,const exr_bitmap *source,const double m[6],double alpha,
                              int interpolate,const exr_bitmap *clip,exr_raster_work *work,const exr_control *control,exr_error *e) {

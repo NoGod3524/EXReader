@@ -258,11 +258,13 @@ static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
   if(exr_control_cancel(&config.control,e)!=EXR_OK) return EXR_CANCELLED;
   if(d->load_geometry && (status=ensure_geometry(d,page,&config.control,e))!=EXR_OK) return status;
   status=exr_viewport_create(&d->pages[page].geometry,scale,&view,e); if(status!=EXR_OK) return status;
+  unsigned cropped=0;
   if(tile) {
     uint32_t x=tile[0],y=tile[1],w=tile[2],h=tile[3];
     if(!w || !h || x>=view.width || y>=view.height ||
        w>ceil(view.width)-x || h>ceil(view.height)-y)
       return exr_fail(e,EXR_ARGUMENT,"Tile is outside the scaled page");
+    cropped=x || y || w<view.width || h<view.height;
     view.matrix[4]-=x; view.matrix[5]-=y;
     view.width=fmin(w,view.width-x); view.height=fmin(h,view.height-y);
   }
@@ -270,7 +272,7 @@ static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
   config.width=(uint32_t)ceil(view.width); config.height=(uint32_t)ceil(view.height);
   status=exr_canvas_create_pooled(&config,&d->pool,&canvas,e); if(status!=EXR_OK) return status;
   exr_canvas_render_limits(canvas,layer_budget,work_budget);
-  canvas->fixed_bitmap=1;
+  canvas->fixed_bitmap=1;canvas->partial_tile=cropped;
   if(tile) { canvas->tile_x=tile[0]; canvas->tile_y=tile[1]; }
   clip[0].verb=EXR_PATH_MOVE; clip[1].verb=EXR_PATH_LINE; clip[1].points[0]=(exr_path_point){view.width,0};
   clip[2].verb=EXR_PATH_LINE; clip[2].points[0]=(exr_path_point){view.width,view.height};

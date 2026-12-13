@@ -508,6 +508,20 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
   if(status==EXR_OK) status=geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
   free(segments); return status;
 }
+/* Skip image decoding only for a partial tile. A full page still visits
+   every image. Both the clip and the active group use buffer coordinates,
+   whereas the image matrix already includes the tile translation. */
+static int outside_tile(const exr_canvas *c,const double m[6]) {
+  const exr_clip_mask *clip=c->clip;
+  double left=clip ? clip->dirty_left : 0,top=clip ? clip->dirty_top : 0;
+  double right=clip ? clip->dirty_right : c->bitmap.width,bottom=clip ? clip->dirty_bottom : c->bitmap.height;
+  for(unsigned i=0;i<6;i++) if(!isfinite(m[i]) || fabs(m[i])>1e7) return 0;
+  if(left>=right || top>=bottom) return 1;
+  double x=m[4]-c->offset_x,y=m[5]-c->offset_y;
+  /* Leave a one-pixel fringe for grid-aligned previews and rounding. */
+  return x+fmax(0,m[0])+fmax(0,m[2])<left-1 || x+fmin(0,m[0])+fmin(0,m[2])>right+1 ||
+         y+fmax(0,m[1])+fmax(0,m[3])<top-1 || y+fmin(0,m[1])+fmin(0,m[3])>bottom+1;
+}
 static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_pdf_file *resource_file,uint32_t resources,const exr_pdf_paint_state *paint,exr_error *e) {
   pdf_painter *r=context; exr_vector_texture *image=NULL; double matrix[6]; const double flip[6]={1,0,0,-1,0,1};
   exr_bitmap inks={0};int native=r->sink.image_cmyk && (!r->sink.image_space || r->sink.image_space(r->sink.base.context)==EXR_GROUP_CMYK);
@@ -524,6 +538,8 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
   if(paint->fill.space==EXR_PDF_DEVICE_CMYK && !r->cmyk_profile) { status=painter_cmyk(r,e);if(status!=EXR_OK) return status; }
   const double *m=paint->matrix;
   multiply(paint->matrix,flip,matrix);
+  if(r->bitmap_canvas && r->bitmap_canvas->partial_tile && outside_tile(r->bitmap_canvas,matrix))
+    return exr_control_cancel(r->control,e);
   if(!native && r->bitmap_canvas && hypot(m[0],m[1])<=1024 && hypot(m[2],m[3])<=1024)
     status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),matrix,paint->intent,&image,r->work,r->control,e);
   else status=exr_pdf_image_load_inks(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,native ? &inks : NULL,r->work,r->control,e);
