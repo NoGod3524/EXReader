@@ -59,6 +59,8 @@ set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_calculator.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_pages.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_document.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_tex_text.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_variants.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_cmap.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_cmap_cjk.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_encoding.c"
@@ -84,7 +86,7 @@ set(asyncify_dispatch
   # Progress and lazy page providers (draw and metadata can be inlined)
   exr_control_poll ensure_geometry web_text fixed_render web_inspect web_layer
   # Operator visitors and paint callbacks can still fetch resources
-  syntax_ops pattern_op content_operation show stream_scope path_event clip_bounds exr_pdf_shading_draw)
+  syntax_ops pattern_op content_operation show stream_scope path_event clip_bounds collect_text exr_pdf_shading_draw)
 list(JOIN asyncify_dispatch "," asyncify_dispatch)
 
 add_executable(exreader_web bridge.c)

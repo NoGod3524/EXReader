@@ -6,6 +6,24 @@ export { createPDFWorkerEngine } from "./worker-client.mjs";
 export { createPDFWorkerPool } from "./worker-pool.mjs";
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
+// Keep byte offsets in the original text. The reading copy is a
+// convenience view, built only from the word permutation.
+function readingCopy({text,words,readingOrder}) {
+  if (!readingOrder.length) return text;
+  const parts=[];
+  let previous=null,last="";
+  for (const item of readingOrder) {
+    const next=words[item.word].text;
+    if (previous) {
+      if (previous.line!==item.line) parts.push(previous.column===item.column ? "\n" : "\n\n");
+      else if (!/^[,.;:!?،؛؟。、，；：！？）\])}]/u.test(next) && !/[（[(\{]$/u.test(last) &&
+               !(/[\u3040-\u30ff\u3400-\u9fff]$/u.test(last) && /^[\u3040-\u30ff\u3400-\u9fff]/u.test(next)))
+        parts.push(" ");
+    }
+    parts.push(next);last=next;previous=item;
+  }
+  return parts.join("");
+}
 const bytesOf = data => {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (!(data instanceof Uint8Array)) throw new TypeError("Expected Uint8Array or ArrayBuffer");
@@ -170,6 +188,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
         result.mcids??=[];
         for (const list of [result.spans,result.words,result.mcids])
           for (const span of list) span.text=decoder.decode(bytes.subarray(span.start,span.end));
+        result.readingText=readingCopy(result);
       }
       return result;
     }),()=>{
@@ -297,8 +316,8 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
         check(status); return decoder.decode(textBytes());
       }),()=>m._web_release_text());
     },
-    textLayer(i,{rtl=false,vertical=false,yDown=false}={}) {
-      return inspect(1,i,(rtl?1:0)|(vertical?2:0)|(yDown?4:0));
+    textLayer(i,{rtl=false,vertical=false,yDown=false,bidi=false}={}) {
+      return inspect(1,i,(rtl?1:0)|(vertical?2:0)|(yDown?4:0)|(bidi?8:0));
     },
     annotations,
     links: i=>map(annotations(i),items=>items.filter(a=>a.kind==="Link" && (a.uri || a.page!==null))),

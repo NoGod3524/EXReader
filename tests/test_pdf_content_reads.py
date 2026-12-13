@@ -167,10 +167,10 @@ def check_math_alternates(sdk, capture):
     def words(*values):
         return pack('>' + 'H' * len(values), *values)
 
-    def collection(substitution):
+    def collection(substitution, scalar=0x1d44b, math=None):
         result = bytearray(pack('>4sIIII', b'ttcf', 0x10000, 2, 20, 20 + size) + source[:size] * 2)
         name = 'EXRMathOracle'.encode('utf-16-be')
-        cmap = words(0, 1, 3, 10, 0, 12, 12, 0) + pack('>6I', 28, 0, 1, 0x1d44b, 0x1d44b, 2)
+        cmap = words(0, 1, 3, 10, 0, 12, 12, 0) + pack('>6I', 28, 0, 1, scalar, scalar, 2)
         overrides = {b'cmap': cmap, b'GSUB': substitution,
                      b'name': words(0, 1, 18, 3, 1, 1033, 6, len(name), 0) + name}
         for face in range(2):
@@ -180,6 +180,9 @@ def check_math_alternates(sdk, capture):
                 if face:
                     data = overrides.get(tag, data)
                 loc = 20 + size * face + pos + 8
+                if face and math is not None and tag == b'GPOS':
+                    result[loc-8:loc-4] = b'MATH'
+                    data = math
                 result[loc:loc + 8] = pack('>II', len(result), len(data))
                 result.extend(data + bytes(-len(data) % 4))
         return bytes(result)
@@ -227,8 +230,8 @@ def check_math_alternates(sdk, capture):
     pixels, original = capture(missing)
     assert original == b'\xef\xbf\xbd' * 2
 
-    def extract(table):
-        raw = collection(table)
+    def extract(table, **options):
+        raw = collection(table, **options)
         font, error = c.c_void_p(), Error()
         data = FontInput(raw, len(raw), 1)
         assert not sdk.exr_font_create(c.byref(data), 1, c.byref(font), c.byref(error))
@@ -247,6 +250,20 @@ def check_math_alternates(sdk, capture):
     assert extract(alternate[:-1]) == baseline
     assert extract(alternate.replace(b'ssty', b'liga')) == baseline
     assert extract(header + lookup + words(1, 14, 1, 8, 2, 4, 4, 1, 1, 2)) == baseline
+
+    # Independent host metadata for a repeated Latin pair and for a
+    # stretched math mark. Invalid coverage must discard the whole table.
+    liga = (header.replace(b'ssty', b'liga') + words(1, 4, 7, 0, 1, 8, 1, 4, 0, 8)
+            + words(1, 18, 1, 8, 1, 4, 4, 2, 2, 1, 1, 2))
+    assert extract(liga, scalar=65) == b'AAA'
+    assert extract(liga, scalar=48) == '\ufffd0'.encode()
+    assert extract(liga[:-1], scalar=65) == '\ufffdA'.encode()
+    assert extract(liga.replace(b'liga', b'salt'), scalar=65) == '\ufffdA'.encode()
+    math = words(1, 0, 0, 0, 10, 0, 0, 12, 0, 1, 18, 1, 1, 2, 0, 2, 2, 100, 4, 200)
+    assert extract(b'', math=math) == scripted * 2
+    assert extract(b'', math=math[:-1]) == baseline
+    assert extract(b'', math=math[:24] + words(2) + math[26:]) == baseline
+    assert extract(b'', math=math[:26] + words(65535) + math[28:]) == baseline
 
 
 def check_progressive_preview(capture):
@@ -384,6 +401,34 @@ def check_legacy_text(sdk, capture):
     assert symbolic('Unrelated', 'a19', 51) == '\ufffd'
     assert symbolic('Unrelated', 'square', 3) == '\ufffd'
     assert symbolic('NotCMEX10', 'summationtext', 80) == '\ufffd'
+    assert symbolic('ABCDEF+LINE10', 'a8', 8) == '\u2571'
+    assert symbolic('LINE10', 'a88', 88) == '\u2572'
+    assert symbolic('LINE10', 'a8', 24) == '\ufffd'
+    assert symbolic('LINE10', 'a9', 9) == '\u2199'
+    assert symbolic('LINE10', 'a18', 18) == '\u2197'
+    assert symbolic('LINE10', 'a82', 82) == '\u2198'
+    assert symbolic('LINE10', 'a91', 91) == '\ufffd'
+    assert symbolic('LINE10', 'a8', 8, mapping(8, '2605')) == '\u2605'
+    assert symbolic('xnsh14', 'char09', 9) == '\ufffd'  # unattached dot
+    assert symbolic('xnsh14', 'char41', 64) == '\ufffd'
+    assert symbolic('xnsh14', 'char40', 64, mapping(64, 'FFFD')) == '\ufffd'
+
+    def fragments(marks, base='xnsh14'):
+        doc = PDF()
+        codes = sorted(set(c for c, _, _ in marks))
+        names = ' '.join(f'{code} /char{code:02x}' for code in codes)
+        face = (f'<< /Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar 1 /LastChar 255 '
+                f'/Widths [{"500 " * 255}] /Encoding << /Differences [{names}] >> >>')
+        ops = ' '.join(f'1 0 0 1 {x} {y} Tm <{code:02X}> Tj' for code, x, y in marks)
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf '+ops+' ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    pair = [(16, 5, 23), (0x49, 5, 20), (9, 10, 23), (0x4b, 10, 20), (13, 15, 24), (64, 15, 20)]
+    assert fragments(pair) == '\u0623\u0646\u062a'
+    assert fragments(pair, 'Other').count('\ufffd') == 6
+    assert fragments([(9, 5, 17), (0x4b, 5, 20)]).count('\ufffd') == 2
+    assert fragments([(9, 5, 23)] * 2 + [(0x4b, 5, 20)]).count('\ufffd') == 3
+    assert fragments([(64, 5+i*5, 20) for i in range(129)]).count('\ufffd') == 129
 
     def indexed(last):
         doc = PDF()
@@ -398,6 +443,23 @@ def check_legacy_text(sdk, capture):
     assert indexed('uni00000026') == b'ABC'
     assert indexed('uni00000028') != b'ABC'
 
+    def bitmap_math(strokes, width='54.80', name='F100', bpc=1):
+        doc = PDF()
+        image = (f'{width} 0 0 0 16 61 d1\nq\n16 0 0 61 0 0 cm\nBI\n/W 16\n/H 61\n'
+                 f'/IM true\n/BPC {bpc}\n/D [1 0]\nID ').encode() + strokes * 61 + b'\nEI\nQ\n'
+        proc = doc.stream(image)
+        face = (f'<< /Type /Font /Subtype /Type3 /Name /{name} /FontBBox [0 0 16 61] '
+                f'/FontMatrix [.011 0 0 .011 0 0] /FirstChar 49 /LastChar 49 /Widths [{width}] '
+                f'/Encoding << /Differences [49 /a49] >> /CharProcs << /a49 {proc} >> >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf (1) Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    assert bitmap_math(b'\xc0\x03') == '\U0001d7d9'
+    assert bitmap_math(b'\xc0\0') == '\ufffd'
+    assert bitmap_math(b'\xc0\x03', width='54.5') == '\ufffd'
+    assert bitmap_math(b'\xc0\x03', name='Regular') == '\ufffd'
+    assert bitmap_math(b'\xc0\x03', bpc=2) == '\ufffd'
+
     # The local shaping oracle has a unique f and i, and deliberately
     # identical A and V outlines. Test both success and ambiguity.
     from run_native import FontInput, OpenOptions
@@ -406,6 +468,35 @@ def check_legacy_text(sdk, capture):
     sdk.exr_font_create.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p, c.POINTER(Error)]
     sdk.exr_font_free.argtypes = [c.c_void_p]
     sdk.exr_font_free.restype = None
+    # Recover from a sparse, CID-keyed CFF subset. The host face has
+    # ordinary glyph indices and may use a different design grid.
+    folder = Path(__file__).parent / 'fixtures/fonts'
+    otf = (folder / 'pdf-cid.otf').read_bytes()
+    record = next(i for i in range(12, 12+16*unpack_from('>H', otf, 4)[0], 16) if otf[i:i+4] == b'CFF ')
+    at, size = unpack_from('>II', otf, record+8)
+
+    def cubic(name):
+        doc = PDF()
+        program = doc.stream(otf[at:at+size], '/Subtype /CIDFontType0C')
+        cid = doc.obj(f'<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} '
+                      f'/FontDescriptor << /Type /FontDescriptor /FontFile3 {program} >> >>')
+        face = (f'<< /Type /Font /Subtype /Type0 /BaseFont /{name}-Identity-H /Encoding /Identity-H '
+                f'/DescendantFonts [{cid}] >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <0001002A004D> Tj ET', f'/Font << /F {face} >>')
+        return doc.finish()
+
+    original = cubic('ABCDEF+EXRPDFTest')
+    pixels, missing = capture(original)
+    assert missing.decode() == '\ufffd'*3
+    for filename in ['pdf-cubic.otf', 'pdf-cubic-512.otf']:
+        data = (folder / filename).read_bytes()
+        assert not sdk.exr_font_create(c.byref(FontInput(data, len(data), 0)), 1, c.byref(font), c.byref(error))
+        try:
+            host = c.byref(OpenOptions(size=c.sizeof(OpenOptions), font=font))
+            assert capture(original, options=host) == (pixels, 'A\ufb01Q'.encode())
+            assert capture(cubic('Other'), options=host)[1] == missing
+        finally:
+            sdk.exr_font_free(font)
     assert not sdk.exr_font_create(c.byref(FontInput(raw, len(raw), 0)), 1, c.byref(font), c.byref(error))
     options = OpenOptions(size=c.sizeof(OpenOptions), font=font)
 

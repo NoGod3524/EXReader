@@ -290,6 +290,8 @@ async function snapshots(create) {
     assert.deepEqual(ordered(layer),["Title","Lé","L2","R1","R2","1"]);
     assert.deepEqual(layer.readingOrder.map(i=>i.column),[null,0,0,1,1,null]);
     assert.deepEqual(layer.readingOrder.map(i=>i.line),[0,1,2,3,4,5]);
+    assert.equal(layer.readingText,"Title\n\nLé\nL2\n\nR1\nR2\n\n1");
+    assert.equal((await pdf.textLayer(0,{bidi:true})).readingText,layer.readingText);
     assert.deepEqual(ordered(await pdf.textLayer(0,{rtl:true})),["Title","R1","R2","Lé","L2","1"]);
     assert.deepEqual(ordered(await pdf.textLayer(0,{yDown:true})),["1","L2","Lé","R2","R1","Title"]);
     assert.equal(await pdf.text(0),layer.text);
@@ -307,8 +309,43 @@ async function snapshots(create) {
     assert.deepEqual((await pdf.formFields(0))[1].values,["A"]);
     assert.equal((await pdf.pageInfo(0)).label,"Vol-iv");
     assert.deepEqual((await pdf.textLayer(0)).mcids,layer.mcids);
+    await checkFragmentText(pdf);
     return "enriched";
   } finally { await pdf.destroy(); }
+}
+async function checkFragmentText(pdf) {
+  const page="/Resources << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+xnsh14 "+
+    "/FirstChar 1 /LastChar 75 /Widths ["+"500 ".repeat(75)+"] "+
+    "/Encoding << /Differences [9 /char09 13 /char0d 16 /char10 64 /char40 73 /char49 75 /char4b] >> >> "+
+    "/G << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>";
+  const show=(x,y,code)=>`1 0 0 1 ${x} ${y} Tm <${code}> Tj `;
+  const word=show(5,33,"10")+show(5,30,"49")+show(10,33,"09")+show(10,30,"4b")+
+    show(15,34,"0d")+show(15,30,"40");
+  await pdf.open(singlePage(page,"BT 3 Tr /F 10 Tf /P << /MCID 7 >> BDC /Span << /MCID 8 >> BDC "+
+    word+"EMC /G 10 Tf /Span << /MCID 9 >> BDC "+show(50,30,"58")+"EMC EMC ET"));
+  const layer=await pdf.textLayer(0);
+  assert.deepEqual(layer.spans.map(r=>r.text),["أ","ن","ت","X"]);
+  assert.deepEqual(layer.spans.map(r=>r.quad[0]),[15,10,5,50]);
+  assert.deepEqual(layer.mcids.map(r=>r.text),[layer.text,"أنت","X"]);
+  assert.equal(layer.text,"أنتX");
+  assert.deepEqual(layer.mcids.map(r=>[r.start,r.end]),[[0,7],[0,6],[6,7]]);
+  assert.ok(layer.spans.every(s=>s.flags===2));
+  await pdf.open(singlePage(page,"BT 3 Tr /F 10 Tf /P << /MCID 3 >> BDC "+
+    show(5,33,"10")+"EMC /P << /MCID 4 >> BDC "+show(5,30,"49")+"EMC ET"));
+  assert.deepEqual((await pdf.textLayer(0)).mcids.map(r=>r.text),["�","�"]);
+  const unicode="/Resources << /Font << /F << /Type /Font /Subtype /Type0 /Encoding /UniGB-UTF16-H "+
+    "/DescendantFonts [<< /Subtype /CIDFontType2 /DW 1000 >>] >> >> >>";
+  const mixed=["0041","0031","0032","05D1","05D0","0042"];
+  await pdf.open(singlePage(unicode,"BT /F 10 Tf "+
+    mixed.map((c,i)=>show(10+18*i,30,c)).join("")+"ET"));
+  const plain=await pdf.textLayer(0);
+  const ordered=await pdf.textLayer(0,{bidi:true});
+  assert.equal(ordered.text,plain.text);
+  assert.deepEqual(ordered.spans,plain.spans);
+  assert.equal(plain.readingText,"A 1 2 ב א B");
+  assert.equal(ordered.readingText,"A א ב 1 2 B");
+  await pdf.open(singlePage(unicode,"BT /F 10 Tf "+show(10,30,"4E2D")+show(28,30,"6587")+show(46,30,"3002")+"ET"));
+  assert.equal((await pdf.textLayer(0,{bidi:true})).readingText,"中文。");
 }
 const collection=readFileSync(new URL("./fixtures/fonts/collection.ttc",import.meta.url));
 for (const create of [createPDFEngine,createPDFWorkerEngine]) {

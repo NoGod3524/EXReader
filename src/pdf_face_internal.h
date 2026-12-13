@@ -9,6 +9,9 @@ typedef struct exr_pdf_face exr_pdf_face;
    entry glyph-to-scalar map. Discard it on failure. Added entries have
    bit 31 set until the caller chooses how to use them. */
 int exr_pdf_script_alternates(FT_Face face,uint32_t *reverse,exr_error *error);
+/* Private keys above the Unicode range preserve two Latin letters. */
+#define EXR_PDF_LETTER_PAIR 0x20000000u
+void exr_pdf_reference_variants(FT_Face face,uint32_t *map);
 /* Some CFF substitutes declare the slant only in the PostScript style
    suffix. Use the same evidence for both selection and synthesis. */
 static inline unsigned exr_pdf_host_style(FT_Face face) {

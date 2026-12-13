@@ -34,8 +34,8 @@ typedef struct {
    cannot invalidate open scopes. A Form cannot close its caller's marks. */
 typedef struct {
   exr_pdf_mcid_range *ranges;
-  const size_t *text_bytes;
-  size_t count,capacity,bytes,depth,floor,stack[64];
+  const exr_pdf_text_cursor *cursor;
+  size_t count,capacity,depth,floor,stack[64];
   size_t space_depth,space_stack[64];
   uint32_t stream;
 } marked_content;
@@ -183,11 +183,11 @@ static exr_status emit_glyph(content_reader *r,const exr_pdf_text_glyph *g,exr_e
   exr_status status=r->callbacks.glyph && !r->hidden ? r->callbacks.glyph(r->context,g,error) : EXR_OK;
   if(status!=EXR_OK) return status;
   if(error->code!=EXR_OK) return error->code;
-  if(r->marks && g->character.text.size) {
+  if(r->marks && !r->hidden && g->character.text.size) {
     marked_content *m=r->marks;
-    size_t end=m->text_bytes ? *m->text_bytes : m->bytes+g->character.text.size;
-    size_t start=end>=g->character.text.size ? end-g->character.text.size : 0;
-    m->bytes=end;
+    /* An inferred separator precedes the span. Font recovery may change
+       its UTF-8 length, so use the collector's actual glyph offsets. */
+    size_t start=m->cursor->start,end=m->cursor->end;
     int deferred=g==&r->space;
     size_t depth=deferred ? m->space_depth : m->depth;
     for(size_t k=0;k<depth;k++) {
@@ -956,7 +956,7 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     if(!strcmp(name,"EMC")) {
       if(m->depth>m->floor) {
         size_t index=m->stack[--m->depth];
-        if(index!=SIZE_MAX) m->ranges[index].end=m->text_bytes ? *m->text_bytes : m->bytes;
+        if(index!=SIZE_MAX) m->ranges[index].end=m->cursor->end;
       }
       return EXR_OK;
     }
@@ -1149,9 +1149,9 @@ exr_status exr_pdf_text_ops(exr_pdf_file *file,uint32_t resources,const void *da
   return walk_content(file,resources,data,size,NULL,&callbacks,0,context,NULL,control,error);
 }
 exr_status exr_pdf_marked_text_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
-  exr_pdf_text_fn glyph,void *context,const size_t *text_bytes,exr_pdf_mcid_range **ranges,size_t *count,const exr_control *control,exr_error *error) {
+  exr_pdf_text_fn glyph,void *context,const exr_pdf_text_cursor *cursor,exr_pdf_mcid_range **ranges,size_t *count,const exr_control *control,exr_error *error) {
   marked_content m={0};
-  m.text_bytes=text_bytes;
+  m.cursor=cursor;
   exr_pdf_draw_callbacks callbacks={0}; callbacks.glyph=glyph;
   *ranges=NULL; *count=0;
   exr_status status=walk_content(file,resources,data,size,NULL,&callbacks,0,context,&m,control,error);

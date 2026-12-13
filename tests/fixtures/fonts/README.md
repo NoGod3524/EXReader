@@ -23,11 +23,12 @@ The glyph-only font preserves the primary outlines and glyph order without a cma
 It tests direct glyph rendering independently of Unicode lookup.
 
 
-The five `pdf-*` fonts come from `tools/generate_pdf_test_fonts.py`, under the
+The six `pdf-*` fonts come from `tools/generate_pdf_test_fonts.py`, under the
 same MIT notice. They contain original rectangle/triangle/quadratic/
 cubic contours. `pdf-names.ttf` uses 2000 units per em and retains PostScript
 names; `pdf-unicode.ttf` omits them; `pdf-symbol.ttf` uses a Microsoft symbolic
-cmap. `pdf-cubic.otf` has ordinary CFF outlines and `pdf-cid.otf` has CID-keyed
+cmap. `pdf-cubic.otf` and `pdf-cubic-512.otf` have the same designs on different
+em grids for extraction tests. `pdf-cid.otf` has CID-keyed
 CFF with deliberately sparse CIDs (1, 42, 77, 99). No external outlines are used.
 
 

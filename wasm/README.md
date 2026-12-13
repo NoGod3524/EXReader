@@ -46,6 +46,9 @@ The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC 
 
 ## Font families and optional content
 
+See the [text recovery audit](../tools/hell_corpus/wild/unicode/compose.md) for measured
+differences between a single fallback and additional reference fonts.
+
 Pass one font or an array of 1–32 faces as `fallback` on the direct engine, Worker or pool. Put the general fallback first. For the Latin Standard 14 fonts, the reader uses the available family and style information to choose among sans, serif and monospaced faces and their bold and italic variants. The [12-face comparison](../tools/hell_corpus/wild/host-fonts.json) used host-supplied fonts. Applications must provide their own font bytes. The [text audit](../tools/hell_corpus/wild/unicode/README.md) shows how exact host-font matches can resolve a subset's missing Unicode entries, including script-style math glyphs. This recovery only affects extraction.
 
 Each array entry accepts font bytes or `{data, faceIndex}` for a zero-based face within a collection. When a TrueType subset lacks a Unicode mapping, extraction can use an exact, unique outline match from a supplied face with the same PostScript name and design units. The engine reads no installed fonts on its own. Unknown or ambiguous shapes retain a replacement character.
@@ -232,7 +235,7 @@ export async function drawTile(pdf, index, sheet, onNavigate) {
 ```
 
 - **Coordinates & page labels** — `pageInfo(i)` includes crop bounds, rotation, dimensions, the six-value source-to-viewport matrix, and `label` from PDF `/PageLabels` (prefixes, Roman numerals, letters or decimal; empty when absent). The DOM helpers use CSS scale. Tile rectangles use integer pixels in the scaled viewport.
-- **Text & reading order** — `textLayer(i, { rtl, vertical, yDown })` returns UTF-8 byte ranges, glyph spans, word quads, and a geometric `readingOrder` permutation (global line + column index up to three horizontal columns, RTL and vertical support). The selectable DOM layer keeps provider order and preserves positioning separators as text nodes.
+- **Text & reading order** — `textLayer(i, { rtl, vertical, yDown, bidi })` returns UTF-8 byte ranges, glyph spans, word quads and a geometric `readingOrder` permutation for up to eight horizontal columns. A full-width heading can separate sections with different gutters. Set `bidi: true` for mixed-direction horizontal lines. The reader counts words with strong characters to infer the page direction. `rtl: true` forces a right-to-left base. Numbers stay left-to-right within the run. Each word is indivisible. `readingText` joins the ordered words and inserts line and column breaks. Byte ranges and DOM selection refer to `text`, which stays in source order.
 - **Links** — `links(i)` exposes internal destinations and HTTP, HTTPS or mailto links. The helper creates external anchors with `noopener noreferrer` and passes internal page indices to `onNavigate`. It exposes notes and leaves form controls to the host.
 - **Inspection & tagged structure** — `metadata()` returns a key/value map. `outline()` and `structure()` return flattened entries with parent and page references (`null` when missing), roles, alt text, and `mcids` references that join to `textLayer(i).mcids` by `(page, stream, mcid)`.
 

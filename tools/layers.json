@@ -162,6 +162,8 @@
     "pdf_softmask.c": "pdf",
     "pdf_softmask_parse.c": "pdf",
     "pdf_stream_source.c": "pdf",
+    "pdf_tex_text.c": "pdf",
+    "pdf_variants.c": "pdf",
     "pdf_view.c": "pdf",
     "pdf_form_calc.c": "pdf_edit",
     "pdf_write.c": "pdf_edit",

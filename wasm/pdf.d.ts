@@ -71,14 +71,22 @@ export interface TextLayer {
   text: string; spans: Span[]; words: Span[];
   readingOrder?: ReadingItem[]; mcids?: MCIDRange[];
 }
-export interface ReadingOptions extends RenderOptions { rtl?: boolean; vertical?: boolean; yDown?: boolean }
+export interface ReadingOptions extends RenderOptions {
+  rtl?: boolean; vertical?: boolean; yDown?: boolean;
+  /** Infer the dominant horizontal direction and reorder mixed runs within each line. */
+  bidi?: boolean;
+}
 /** Index into TextLayer.words, global line and column in reading order. Spanning rows have a null column. */
 export interface ReadingItem { word: number; line: number; column: number | null }
 /** Zero denotes page content, positive stream numbers identify Form XObjects. */
 export interface MCIDReference { mcid: number; stream: number; page: number | null }
 export interface MCIDRange { mcid: number; stream: number; start: number; end: number; text: string }
 /** Older extended modules return empty readingOrder and mcids arrays. */
-export interface TextLayerSnapshot extends TextLayer { readingOrder: ReadingItem[]; mcids: MCIDRange[] }
+export interface TextLayerSnapshot extends TextLayer {
+  readingOrder: ReadingItem[]; mcids: MCIDRange[];
+  /** Reading-order copy. Byte offsets continue to refer to text. */
+  readingText: string;
+}
 export interface Annotation {
   id: string; kind: string; bounds: Rect; quads: Quad[]; author: string; contents: string;
   properties: Record<string,string>; page: number | null; uri: string | null;

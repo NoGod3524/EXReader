@@ -381,6 +381,40 @@ class Evidence(unittest.TestCase):
 
 
 class FullDocuments(unittest.TestCase):
+    def test_composed_unicode(self):
+        def stage(name):
+            first, second = (evidence(f"unicode/{key}-{name}") for key in ("first", "second"))
+            return first, wild_unicode.check_pair(first, second)
+
+        default, plain = stage("compose")
+        five, matched = stage("compose-five")
+        seven, extended = stage("compose-seven")
+        old, prior = stage("variants")
+        _, fallback = stage("repaired")
+        self.assertFalse(default["supplied_faces"])
+        self.assertEqual(len(five["supplied_faces"]), 5)
+        self.assertEqual(len(seven["supplied_faces"]), 7)
+        self.assertEqual(five["supplied_faces"], old["supplied_faces"])
+        self.assertEqual(five["supplied_faces"], seven["supplied_faces"][:5])
+        for key in "native_sha256", "wasm_sha256":
+            self.assertEqual(five[key], default[key])
+            self.assertEqual(seven[key], default[key])
+        for before, after, counts in ((fallback, plain, (811, 2, 16, 24)),
+                                      (prior, matched, (74, 2, 4, 6)),
+                                      (prior, extended, (41, 0, 3, 3))):
+            stats = wild_unicode.stats(after)
+            self.assertEqual((stats["files"], stats["pages"]), (1000, 13550))
+            self.assertEqual((stats["replacements"], stats["nul"], stats["files_with_replacements"],
+                              stats["pages_with_replacements"]), counts)
+            for a, b in zip(before, after, strict=True):
+                if not a["problems"]:
+                    self.assertEqual(a["text_sha256"], b["text_sha256"], a["id"])
+                pages = {n: (bad, nul) for n, bad, nul in a["problems"]}
+                for n, bad, nul in b["problems"]:
+                    self.assertIn(n, pages)
+                    self.assertLessEqual(bad, pages[n][0])
+                    self.assertLessEqual(nul, pages[n][1])
+
     def test_unicode_all_pages(self):
         base = wild.PUBLISHED / "unicode"
         self.assertEqual(wild_unicode.report(base), (base / "README.md").read_text(encoding="utf-8"))
