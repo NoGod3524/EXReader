@@ -9,7 +9,12 @@ void exr_pdf_secret_clear(void *data,size_t size) {
 #include <mbedtls/sha256.h>
 #include <mbedtls/sha512.h>
 #include <mbedtls/constant_time.h>
+#if defined(EXR_WEB_PACKED_TABLES) && !defined(__EMSCRIPTEN_PTHREADS__)
+#include "pdf_packed.h"
+#include "exr_web_prep.h"
+#else
 #include "pdf_saslprep_data.h"
+#endif
 
 static unsigned prep_flag(uint32_t cp) {
   size_t lo=0,hi=sizeof(prep_flags)/sizeof(*prep_flags);
@@ -48,6 +53,9 @@ static uint32_t compose(uint32_t a,uint32_t b) {
 static exr_status prepare(const unsigned char *input,size_t size,unsigned char output[127],size_t *length,exr_error *e) {
   uint32_t *cp; size_t count=0,at=0,i,j,n=0,starter=0,work=0; unsigned last=0,bidi=0;
   exr_status status=EXR_OK; *length=0;
+#if defined(EXR_WEB_PACKED_TABLES) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if(size && !prep_tables_ready()) return exr_fail(e,EXR_MEMORY,"Cannot unpack Unicode normalization tables");
+#endif
   cp=malloc((size+1)*PREP_MAX_EXPANSION*sizeof(*cp)); if(!cp) return exr_fail(e,EXR_MEMORY,"PDF password normalization allocation failed");
   while(at<size) {
     uint32_t c,parts[3]; unsigned f; const uint32_t *d=&c;

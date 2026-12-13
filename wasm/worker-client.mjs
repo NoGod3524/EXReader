@@ -3,6 +3,7 @@ import { abortError, checkAbort, fetchPart } from "./range.mjs";
 
 const methods = ["open","openUrl","render","renderTile","text","pageInfo","textLayer","annotations","links","metadata",
   "outline","structure","formFields","setFormField","setCalculatedFormFields","xfaFields","setXfaFields",
+  "xfaLayout","previewXfaFields","setCalculatedXfaFields",
   "ocgs","signatures","verifySignature","setLayerVisibility","save","close"];
 const optionsAt = {openUrl:1,render:2,renderTile:2,textLayer:1};
 

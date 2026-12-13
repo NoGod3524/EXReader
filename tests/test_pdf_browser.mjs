@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {capturePageErrors, runBrowserTests, runInBrowser} from './pdf_browser.mjs';
-import {layerBytes,radioLayers,dynamicForms,signatureVectors,trustVectors} from './pdf_feature_fixtures.mjs';
+import {layerBytes,radioLayers,dynamicForms,invoiceXfa,signatureVectors,trustVectors} from './pdf_feature_fixtures.mjs';
 import {testShowcase} from './test_showcase.mjs';
 
 async function testReader(browser, origin) {
@@ -93,14 +93,15 @@ async function testFeatures(browser,origin) {
   const {prefix,certificateSha256,assemble}=signatureVectors();
   const v=trustVectors();
   const samples={
-    radio:[...radioLayers()], stamped:[...v.assemble("stamp")], root:[...v.root], rootList:[...v.rootList],
+    invoice:[...invoiceXfa()], radio:[...radioLayers()], stamped:[...v.assemble("stamp")],
+    root:[...v.root], rootList:[...v.rootList],
     issuerList:[...v.issuerList], revokedTime:[...v.revokedTime],
     certificateSha256, signed:[...assemble("pss")], changed:[...assemble("pss",prefix.replace("0 0 1 rg","1 0 0 rg"))],
     layers:[...layerBytes()], xfa:[...bytes], calc:[...calc],
     protectedForm:[...await readFile("tests/fixtures/pdf-crypto/r6-inspect.pdf")],
   };
   const runs=await page.evaluate(async sample=>{
-    const {createPDFEngine,createPDFWorkerEngine}=await import("/wasm/pdf.mjs");
+    const {createPDFEngine,createPDFWorkerEngine,renderXfaLayer}=await import("/wasm/pdf.mjs");
     const done=[];
     for(const [name,create] of [["direct",createPDFEngine],["Worker",createPDFWorkerEngine]]) {
       const pdf=await create();
@@ -148,6 +149,26 @@ async function testFeatures(browser,origin) {
         const result=await pdf.xfaFields();
         if(result.length!==2 || result[0].value!=="10" || result[1].path!==key || result[1].value!==value)
           throw Error("XFA round trip");
+        await open("invoice");
+        const layer=document.createElement("div"),changes={};
+        document.body.append(layer);
+        try {
+          renderXfaLayer(layer,await pdf.xfaLayout(),await pdf.pageInfo(0),
+            {scale:2,onChange:(path,value)=>{changes[path]=value;}});
+          if(layer.childElementCount!==9 || layer.children[4].style.left!=="72px" ||
+             !layer.children[6].readOnly || layer.children[6].value!=="16.5")
+            throw Error("XFA overlay bounds, hidden or derived fields");
+          layer.children[3].value="4";
+          layer.children[3].dispatchEvent(new Event("change"));
+          layer.children[8].click();
+          if((await pdf.previewXfaFields(changes))[6].value!=="21" || (await pdf.xfaLayout())[6].value!=="16.5")
+            throw Error("A preview changed the document");
+          const bytes=await pdf.setCalculatedXfaFields(changes);
+          await pdf.open(bytes);
+          const updated=await pdf.xfaFields();
+          if(updated[5].value!=="18" || updated[6].value!=="21" || updated[8].value!=="Y")
+            throw Error("XFA input, checkbox or calculation failed");
+        } finally { layer.remove(); }
         await open("calc");
         const revision=await pdf.setCalculatedFormFields({units:"4",rate:"2.75"});
         await pdf.open(revision);

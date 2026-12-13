@@ -1,6 +1,27 @@
 export type Bytes = Uint8Array | ArrayBuffer;
 export type Quad = [number, number, number, number, number, number, number, number];
 export type Rect = [number, number, number, number];
+export interface XfaField {
+  name: string;
+  templatePath: string;
+  fromWidget: boolean;
+  path: string | null;
+  value: string;
+  caption: string | null;
+  onValue: string | null;
+  offValue: string | null;
+  kind: "text" | "numeric" | "date" | "check" | "choice" | "button" | "signature" | "other";
+  calculation: "plain" | "computed" | "unsupported" | "unresolved" | "invalid";
+  page: number;
+  /** x, y, width, height in points relative to the page's top left. */
+  bounds: Rect;
+  maxLength: number;
+  readOnly: boolean;
+  required: boolean;
+  hidden: boolean;
+  approximate: boolean;
+  multiline: boolean;
+}
 export interface PDFLayer {
   objectNumber: number;
   parent: number | null;
@@ -141,6 +162,9 @@ export interface PDFEngine {
   structure(): PDFResult<StructureItem[]>;
   formFields(page: number): PDFResult<FormField[]>;
   xfaFields(): PDFResult<{path: string; value: string}[]>;
+  xfaLayout(): PDFResult<XfaField[]>;
+  previewXfaFields(changes: Readonly<Record<string,string>>): PDFResult<XfaField[]>;
+  setCalculatedXfaFields(changes: Readonly<Record<string,string>>): PDFResult<Uint8Array>;
   setCalculatedFormFields(changes: Readonly<Record<string,string>>): PDFResult<Uint8Array>;
   setXfaFields(changes: Readonly<Record<string,string>>): PDFResult<Uint8Array>;
   setFormField(name: string, value: string | readonly string[]): PDFResult<Uint8Array>;
@@ -154,11 +178,13 @@ export type PDFWorkerEngine = {
     ? (...args: A) => Promise<Awaited<R>> : PDFEngine[K]
 };
 export interface PDFWorkerPool extends Pick<PDFWorkerEngine,"open" | "openUrl" | "pageCount" |
-  "streamStats" | "render" | "renderTile" | "textLayer" | "ocgs" | "signatures" | "verifySignature" | "xfaFields" | "setLayerVisibility" |
+  "streamStats" | "render" | "renderTile" | "textLayer" | "ocgs" | "signatures" | "verifySignature" | "xfaFields" | "xfaLayout" | "previewXfaFields" | "setLayerVisibility" |
   "close" | "destroy"> {
   readonly workers: number;
 }
 export function createPDFEngine(options?: EngineOptions): Promise<PDFEngine>;
+export function renderXfaLayer(container: HTMLElement, fields: XfaField[], info: PageInfo,
+  options?: { page?: number; scale?: number; preview?: boolean; onChange?: (path: string, value: string) => void }): HTMLElement;
 export function createPDFWorkerEngine(options?: EngineOptions): Promise<PDFWorkerEngine>;
 export function createPDFWorkerPool(options?: WorkerPoolOptions): Promise<PDFWorkerPool>;
 export function renderTextLayer(container: HTMLElement, layer: TextLayer, info: PageInfo,

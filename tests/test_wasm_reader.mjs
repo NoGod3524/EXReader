@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
-import {pdfBytes,layerBytes,radioLayers,dynamicForms,signatureVectors,trustVectors} from "./pdf_feature_fixtures.mjs";
+import {pdfBytes,layerBytes,radioLayers,dynamicForms,invoiceXfa,signatureVectors,trustVectors} from "./pdf_feature_fixtures.mjs";
 import { readFileSync } from "node:fs";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { createPDFEngine, createPDFWorkerEngine, createPDFWorkerPool } from "../wasm/pdf.mjs";
@@ -235,6 +235,50 @@ async function checkLayers(pdf,expression=true) {
   assert.deepEqual(await pixel(),[255,255,255,255]);
 }
 async function checkDynamicForms(pdf, limitedFont=false) {
+  for (const xdp of [false,true]) {
+    const sample=invoiceXfa({xdp});
+    await pdf.open(sample);
+    const fields=await pdf.xfaLayout();
+    assert.equal(fields.length,10);
+    assert.equal(fields[0].caption,"Quantity");
+    assert.equal(fields[0].required,true);
+    assert.deepEqual(fields[4].bounds,[36,24,72,24]);
+    assert.equal(fields[6].calculation,"computed");
+    assert.equal(fields[6].readOnly,true);
+    assert.equal(fields[6].value,"16.5");
+    assert.equal(fields[9].hidden,true);
+    const preview=await pdf.previewXfaFields({[fields[3].templatePath]:"6"});
+    assert.equal(preview[6].value,"30");
+    assert.equal((await pdf.xfaLayout())[6].value,"16.5");
+    if (!pdf.setCalculatedXfaFields) continue;
+    const qty="invoice[0].row[1].qty[0]";
+    const saved=await pdf.setCalculatedXfaFields({[qty]:"4","invoice[0].paid[0]":"Y","invoice[0].note[0]":"中文"});
+    assert.deepEqual(saved.slice(0,sample.length),sample);
+    assert.deepEqual((await pdf.xfaFields()).map(v=>v.value),["2","1.5","3","4","4.5","18","21","中文","Y"]);
+    for (const edits of [{[qty]:"bad"},{[qty]:""},{"invoice[0].sum[0]":"0"},{"invoice[0].note[0]":"12345"}])
+      await assert.rejects(async()=>pdf.setCalculatedXfaFields(edits));
+    assert.deepEqual(await pdf.save(),saved);
+    await pdf.open(invoiceXfa({xdp,formula:"sum + 1"}));
+    assert.equal((await pdf.xfaLayout())[6].calculation,"unresolved");
+    await assert.rejects(async()=>pdf.setCalculatedXfaFields({[qty]:"6"}));
+  }
+  const unbound="<template xmlns='http://www.xfa.org/schema/xfa-template/3.3/'>"+
+    "<subform name='bill'><field name='price' w='30pt' h='15pt'><ui><numericEdit/></ui></field>"+
+    "<field name='amount' x='30pt' w='40pt' h='15pt'><calculate><script>price*2</script></calculate></field>"+
+    "</subform></template>";
+  const noData=pdfBytes(["<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA [(template) 4 0 R] >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>","<< /Type /Page /Parent 2 0 R /MediaBox [0 0 70 15] >>",
+    "<< /Length "+unbound.length+" >>\nstream\n"+unbound+"\nendstream"]);
+  await pdf.openUrl("https://example.invalid/layout.pdf",{chunkSize:87,fetch:(_,init)=>{
+    const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(init.headers.Range),end=Math.min(+b,noData.length-1);
+    return new Response(noData.slice(+a,end+1),{status:206,
+      headers:{"Content-Range":"bytes "+a+"-"+end+"/"+noData.length}});
+  }});
+  const price="bill[0].price[0]";
+  const estimate=await pdf.previewXfaFields({[price]:"2.5"});
+  assert.deepEqual([estimate[0].path,estimate[1].value,estimate[1].calculation],[null,"5","computed"]);
+  assert.equal((await pdf.xfaLayout())[0].value,"");
+  if (pdf.save) assert.deepEqual(await pdf.save(),noData);
   const {bytes,calc}=dynamicForms();
   const first="invoice[0].row[0].amount[0]",second="invoice[0].row[1].amount[0]";
   await pdf.open(bytes);

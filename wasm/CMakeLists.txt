@@ -31,7 +31,21 @@ add_custom_command(OUTPUT "${name_header}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_pdf_names.py"
           "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font_data.h"
   VERBATIM)
-add_custom_target(exr_web_glyphs DEPENDS "${name_header}")
+function(pack_table target input unit)
+  set(header "${CMAKE_CURRENT_BINARY_DIR}/generated/exr_web_${target}.h")
+  add_custom_command(OUTPUT "${header}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_pdf_tables.py"
+      "${target}" "${CMAKE_CURRENT_SOURCE_DIR}/../src/${input}" "${header}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_pdf_tables.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../src/${input}"
+    VERBATIM)
+  set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/${unit}"
+    TARGET_DIRECTORY exr_pdf_objects APPEND PROPERTY COMPILE_DEFINITIONS EXR_WEB_PACKED_TABLES=1)
+  set(${target}_header "${header}" PARENT_SCOPE)
+endfunction()
+pack_table(cjk pdf_cmap_cjk.c pdf_cmap_cjk.c)
+pack_table(prep pdf_saslprep_data.h pdf_crypto.c)
+add_custom_target(exr_web_glyphs DEPENDS "${name_header}" "${cjk_header}" "${prep_header}")
 add_dependencies(exr_pdf_objects exr_web_glyphs)
 target_include_directories(exr_pdf_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_encoding.c"

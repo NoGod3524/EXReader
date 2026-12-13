@@ -299,7 +299,31 @@ const row = items.find(item => item.path === "order[0].row[1].amount[0]");
 if (row) await pdf.setXfaFields({[row.path]: "12.50"});
 ```
 
-XFA updates modify existing simple data values in a datasets packet or XDP stream. They preserve other XML and packet bytes. A hybrid form must have matching writable text fields with identical paths and old values. Template layout, adding new rows, script execution and signature writing are unsupported. Both writers require eligible unsigned documents. See [the native API](../docs/API.md#exr_pdf_xfa_write) for limits.
+XFA updates modify existing simple data values in a datasets packet or XDP stream. They preserve other XML and packet bytes. A hybrid form must have matching writable text fields with identical paths and old values. Writers require eligible unsigned documents. Adding dataset rows, executing arbitrary scripts and writing signatures remain unsupported. See [the native API](../docs/API.md#exr_pdf_xfa_write) for limits.
+
+### Preview a dynamic form
+
+`xfaLayout()` returns positioned fields with a zero-based page, bounds in points from the top left, an indexed `templatePath` and a nullable dataset `path`. An exact match to a PDF widget uses the widget's final rectangle and sets `fromWidget`. Pure dynamic templates can have more layout pages than the PDF's placeholder page tree. Supply a container and its width and height in points for each layout page.
+
+```js
+import {renderXfaLayer} from "./wasm/pdf.mjs";
+
+const edits = Object.create(null);
+const fields = await pdf.xfaLayout();
+const info = await pdf.pageInfo(0);
+renderXfaLayer(overlay, fields, info, {
+  page: 0, scale: 1.5, preview: true,
+  async onChange(templatePath, value) {
+    edits[templatePath] = value;
+    const next = await pdf.previewXfaFields(edits);
+    displayTotals(next.filter(field => field.calculation === "computed"));
+  },
+});
+```
+
+Preview edits use template paths and last only for the call. They work even when a blank template has no datasets. The default overlay mode supplies dataset paths and disables unbound controls. To persist eligible edits and recalculate the form, call `setCalculatedXfaFields({[field.path]: value})` with a non-null path. A rejected update leaves the previous document open. The worker pool exposes the read and preview methods. Use the direct engine or one Worker to write a revision.
+
+The [layout and calculation contract](../docs/API.md#exr_pdf_xfa_layout_read) lists the supported numeric grammar. Check each field's `calculation` status before using a total. An unsupported formula or missing source leaves the prior value visible. The overlay supplies controls and accessible labels. Rich text, full template artwork, event-driven changes and general JavaScript are outside this subset.
 
 ## Ownership and limits
 

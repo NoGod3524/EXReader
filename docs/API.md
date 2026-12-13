@@ -1,12 +1,12 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、527/527 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、532/532 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 131 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 136 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
@@ -20,8 +20,8 @@
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 131 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
-| 内部 | 0 / 527 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 136 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 532 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -72,7 +72,7 @@ provider、读取源、分配内存的接口还可能传播相应回调、I/O、
 | 目录 | 17 | [toc.c](examples/toc.c) |
 | 书库与持久化 | 50 | [library.c](examples/library.c) |
 | 格式与转换 | 34 | [formats.c](examples/formats.c) |
-| 固定版面与 PDF | 26 | [pdf.c](examples/pdf.c) |
+| 固定版面与 PDF | 31 | [pdf.c](examples/pdf.c) |
 | 音频 | 76 | [audio.c](examples/audio.c) |
 
 以下示例源码与 `docs/examples/*.c` 一一对应；CMake 在完整测试构建中编译并链接它们，
@@ -6942,6 +6942,85 @@ Helvetica 字宽或传入字体的塑形结果自动折行。优先采用 Unicod
 **线程** 同一字体对象的使用和销毁由宿主串行化。
 
 **所有权** 借用输入、修改和字体，用 exr_free 释放输出。
+
+布局接口解析 [XFA 模板](https://pdfa.org/norm-refs/XFA-3_3.pdf#page=841) 的定位、上下与左右流式排列、表格、重复组和分页区域。优先采用完整 SOM 路径唯一匹配的混合表单控件矩形。
+纯动态页面由模板估算。每页使用第一个内容区域，末页母版可重复。复杂富文本、跨页断行、事件驱动的显隐和绘图需要宿主处理。输出为字段快照，不替换 PDF 页树。
+单包上限 8 MiB，模板最多 64 层、32,768 个布局节点和 4,096 个字段实例。
+
+数值计算支持括号、四则运算、相对字段名、显式索引和集合通配符。[FormCalc](https://helpx.adobe.com/pdf/aem-forms/6-2/scripting-basics.pdf#page=75) 函数包括 Sum、Avg、Count、Min、Max、Abs 和 Round。
+还识别数值字段的 `rawValue` 算术表达式、父实例索引和母版页码。对于两个同级数据节点的空值判断，按完整表达式选择首个存在的节点。两个节点都缺失时报告 UNRESOLVED。调用不运行通用脚本。计算值最多保留六位小数，绝对值上限为 10¹²。
+在流式容器中按实际子项排布分页，`keep intact` 组在换页前先测量整体高度。定位容器和独立控件保留模板的最小高度。输出是交互控件的几何近似，不能作为完整的打印页面。
+每个字段单独报告 PLAIN、COMPUTED、UNSUPPORTED、UNRESOLVED 或 INVALID。绑定路径与模板路径可能不同。
+
+### `exr_pdf_xfa_layout_read`
+
+**签名** `exr_status exr_pdf_xfa_layout_read(const void *data,size_t size,const exr_control *control, exr_pdf_xfa_field **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `data`、`size` 指定完整未加密 PDF。`control` 可选。`out`、`count` 必填。`error` 可为 NULL。
+
+**返回与失败** 成功时按模板顺序返回展开后的字段，最后附加母版字段。没有模板时返回 NULL 和 0。坐标为页面左上角起算的点数，依次为左、上、宽、高。`template_path` 标识实例，`path` 只在绑定到现有数据叶节点时提供。`EXR_PDF_XFA_WIDGET` 表示来自同名 PDF 控件，`EXR_PDF_XFA_APPROXIMATE` 表示使用了替代尺寸或近似布局。解析错误、取消或资源超限时清空结果。
+
+**线程** 独立调用可并发。
+
+**所有权** 字符串和记录由快照持有。使用 `exr_pdf_xfa_layout_free` 成对释放。
+
+### `exr_pdf_document_xfa_layout`
+
+**签名** `exr_status exr_pdf_document_xfa_layout(exr_fixed_document *document,const exr_control *control, exr_pdf_xfa_field **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `document` 为已打开的 PDF，可复用认证或分段数据源。`control` 可选。`out` 和 `count` 必填。
+
+**返回与失败** 返回内容与 `exr_pdf_xfa_layout_read` 一致。只读布局不写回计算结果。无效文档返回 EXR_ARGUMENT。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 调用后可独立使用快照。使用 `exr_pdf_xfa_layout_free` 释放。
+
+### `exr_pdf_document_xfa_preview`
+
+**签名** `exr_status exr_pdf_document_xfa_preview(exr_fixed_document *document,const exr_pdf_form_change *changes, size_t change_count,const exr_control *control,exr_pdf_xfa_field **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `document` 为打开的 PDF。`changes` 使用 `template_path` 定位字段，每项传入一个 UTF-8 值，`change_count` 不超过 4,096。允许零处修改。`out` 与 `count` 必填。
+
+**返回与失败** 返回包含临时输入和计算结果的独立布局。可预览没有数据叶节点的空白模板。重复、未知、只读路径和违反已支持约束的值返回 EXR_ARGUMENT。遇到不支持的公式保留原值并报告字段状态。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 修改列表只在调用期间借用。释放结果调用 `exr_pdf_xfa_layout_free`。原 PDF 和后续快照保持不变。
+
+### `exr_pdf_xfa_layout_free`
+
+**签名** `void exr_pdf_xfa_layout_free(exr_pdf_xfa_field *fields,size_t count);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 传入布局读取或预览接口返回的 `fields` 与原始 `count`。
+
+**返回与失败** 无返回值。接受 NULL。
+
+**线程** 不得在其他线程仍使用这份快照时释放。
+
+**所有权** 同时释放数组和全部内联引用的字符串。释放后指针失效。
+
+### `exr_pdf_xfa_write_calculated`
+
+**签名** `exr_status exr_pdf_xfa_write_calculated(const void *data,size_t size,const exr_pdf_form_change *changes, size_t count,const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `data` 和 `size` 为未加密的完整输入。`changes` 按已绑定的 `path` 指定 1 至 4,096 项修改。每个字段提供一个字符串。`options` 可为 NULL。`out`、`out_size` 必填。
+
+**返回与失败** 先校验手动修改，再按依赖关系计算。成功时将手动值和派生值一起增量保存。缺失计算目标、循环、除零和不支持的表达式返回 EXR_UNSUPPORTED。沿用 `exr_pdf_xfa_write` 的权限、签名和混合表单限制。任一步失败均清空输出。
+
+**线程** 独立调用可并发。共用外观字体时由宿主串行化。
+
+**所有权** 原数据和修改只在调用期间借用。新文件由调用方用 `exr_free` 释放。
 
 ### `exr_pdf_document_xfa`
 

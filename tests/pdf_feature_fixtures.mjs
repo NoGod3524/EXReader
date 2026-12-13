@@ -71,6 +71,36 @@ export function dynamicForms() {
   return {bytes,calc};
 }
 
+export function invoiceXfa({formula="Sum(row[*].total)",xdp=false}={}) {
+  const template="<template xmlns='http://www.xfa.org/schema/xfa-template/3.3/'>"+
+    "<subform name='invoice' layout='tb' w='3in'><pageSet><pageArea name='sheet'>"+
+    "<medium short='3in' long='2in'/><contentArea w='3in' h='2in'/></pageArea></pageSet>"+
+    "<subform name='row' layout='row' h='24pt'><occur min='1' max='-1'/>"+
+    "<field name='qty' w='36pt' h='24pt'><ui><numericEdit/></ui><validate nullTest='error'/>"+
+    "<caption><value><text>Quantity</text></value></caption></field>"+
+    "<field name='price' w='1in' h='24pt'><ui><numericEdit/></ui></field>"+
+    "<field name='total' w='108pt' h='24pt'><ui><numericEdit/></ui>"+
+    "<calculate><script contentType='application/x-formcalc'>Round(qty * price,2)</script></calculate></field></subform>"+
+    "<field name='sum' w='216pt' h='24pt'><ui><numericEdit/></ui>"+
+    "<calculate><script>"+formula+"</script></calculate></field>"+
+    "<field name='note' w='216pt' h='24pt'><ui><textEdit multiLine='1'/></ui><value><text maxChars='4'/></value></field>"+
+    "<field name='paid' w='24pt' h='24pt'><ui><checkButton/></ui><items><text>Y</text><text>N</text></items></field>"+
+    "<field name='internal' presence='hidden'><value><text>not editable</text></value><bind match='none'/></field>"+
+    "</subform></template>";
+  const data="<xfa:datasets xmlns:xfa='http://www.xfa.org/schema/xfa-data/1.0/'><xfa:data><invoice>"+
+    "<row><qty>2</qty><price>1.5</price><total/></row><row><qty>3</qty><price>4.5</price><total/></row>"+
+    "<sum>0</sum><note>test</note><paid>N</paid></invoice></xfa:data></xfa:datasets>";
+  const stream=xml=>"<< /Length "+xml.length+" >>\nstream\n"+xml+"\nendstream";
+  const combined="<xdp:xdp xmlns:xdp='http://ns.adobe.com/xdp/'>"+template+data+"</xdp:xdp>";
+  return pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm 4 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 216 144] >>",
+    "<< /Fields [] /XFA "+(xdp ? "5 0 R" : "[(template) 5 0 R (datasets) 6 0 R]")+" >>",
+    ...(xdp ? [stream(combined)] : [stream(template),stream(data)]),
+  ]);
+}
+
 export function signatureVectors() {
   const fixture=JSON.parse(readFileSync(new URL("./fixtures/pdf-signature-cases.json",import.meta.url)));
   const {prefix,suffix,capacity,signatures,certificateSha256}=fixture;

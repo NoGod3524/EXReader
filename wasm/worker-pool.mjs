@@ -80,6 +80,8 @@ export async function createPDFWorkerPool({
     ocgs:()=>submit("ocgs",[]),
     signatures:()=>submit("signatures",[]),
     xfaFields:()=>submit("xfaFields",[]),
+    xfaLayout:()=>submit("xfaLayout",[]),
+    previewXfaFields:changes=>submit("previewXfaFields",[changes]),
     verifySignature:(index,options)=>submit("verifySignature",[index,options]),
     setLayerVisibility:(objectNumber,visible)=>submit("setLayerVisibility",[objectNumber,visible],undefined,true),
     render:(page,width,options)=>submit("render",[page,width,options],options),

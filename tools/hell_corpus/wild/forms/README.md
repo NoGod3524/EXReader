@@ -13,6 +13,23 @@ The [audit](irs-forms.json) covers all 200 distinct IRS files in the [first](../
 
 The native API, WASM and a separate pypdf 6.16.1 plus ElementTree reader agreed on every ordered path and value, including 3,898 nonempty values among 30,150 leaves. The reference reads the active catalog and decodes the datasets stream. It indexes sibling occurrences from zero, escapes literal dots in local names and skips data groups and non-plain content. Each SHA-256 covers alternating UTF-8 paths and values with a four-byte little-endian length before each string. The evidence stores counts, hashes and document identities. It omits the form contents.
 
+## Template and widget layout
+
+The [layout run](layout.json) covers the same 200 inputs. Native and WASM returned matching field snapshots for **34,561 instances** from 34,472 template declarations. Each digest covers names, indexed paths, stored or calculated values, captions, choice values, flags, calculation states and coordinates rounded to thousandths of a point. Of these instances, 31,796 bind to 29,106 distinct scalar data paths. Repeated controls can share a value.
+
+* **193 hybrid forms** contained 33,297 PDF widgets. Each widget matched one template instance by the entire qualified path. Independent pypdf enumeration agreed on the page and all four coordinates to within 0.001 point. These forms use the final PDF widget rectangles.
+* **7 dynamic forms** contained one placeholder PDF page each. Chrome 158 with PDF.js 6.5.438 and XFA enabled produced 41 layout pages. The per-page counts agreed on all 1,154 body controls, including empty pages. The comparison counts inputs, text areas, buttons and select elements. It excludes signature boxes, hidden fields and master page counters. This test measures pagination and field counts. It does not assess branding, rich text or pixel alignment on dynamic pages.
+* **27 formulas** produced numeric results. Two blank forms, `f1065sk2` and `f1065sk3`, had 2,383 unresolved date selectors. The [independent XML check](../../wild_layout.py) verifies that both named sibling inputs are absent for every such result. The reader keeps the existing value. This test set does not cover arbitrary scripts.
+
+The [native invoice test](../../../../tests/test_pdf_form_dynamic.c) exercises repeated items, master pages, live totals, cancellation and atomic rejection. [Browser checks](../../../../tests/test_pdf_browser.mjs) type into controls, toggle a checkbox, preview the invoice, then save and reopen it in direct and Worker mode. All writes use original synthetic documents.
+
+To repeat the live layout audit, restore both cohorts, prepare the pinned PDF.js distribution under the work directory and install Playwright as in the browser benchmarks. Set `CHROME` to the Chrome executable if needed.
+
+```powershell
+python -B tools/hell_corpus/wild_layout.py --work build/wild --library build/rel/libexreader.dll --out build/wild/layout.json
+python -B tools/hell_corpus/wild_layout.py --check tools/hell_corpus/wild/forms/layout.json
+```
+
 ## Reproduce
 
 From the repository root, restore both sets of pinned PDFs using the [public study instructions](../README.md). Build the release DLL and use the corresponding Web module. Install pypdf for the live audit. The offline check needs neither the library nor pypdf.

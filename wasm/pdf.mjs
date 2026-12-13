@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import createEXReader from "./exreader.js";
 import { abortError, checkAbort, openHTTP } from "./range.mjs";
-export { renderTextLayer, renderAnnotationLayer } from "./layers.mjs";
+export { renderTextLayer, renderAnnotationLayer, renderXfaLayer } from "./layers.mjs";
 export { createPDFWorkerEngine } from "./worker-client.mjs";
 export { createPDFWorkerPool } from "./worker-pool.mjs";
 
@@ -202,7 +202,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     } finally { m._web_release_pixels(); }
   }
   function inspect(kind,i=0,flags=0,payload) {
-    requireReader(); page(kind===8 || kind===10 ? 0 : i);
+    requireReader(); page(kind===8 || kind===10 || kind===12 ? 0 : i);
     const bytes=payload ?? (kind>=4 && !snapshots ? source : kind===1 && flags ? Uint8Array.of(flags) : new Uint8Array());
     return scoped(()=>map(input(bytes,(p,n)=>invoke("web_inspect",kind,i,p,n)),status=>{
       check(status);
@@ -315,6 +315,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     });
     const list=encoder.encode(strings.join(""));
     if (list.length>8*1024*1024) throw new RangeError("Form input too large");
+    if (xfa===3) return inspect(12,pairs.length,0,list);
     let bytes;
     try {
       input(source,(p,n)=>input(list,(v,l)=>check(m._web_edit_fields(p,n,xfa,v,l,pairs.length))));
@@ -391,7 +392,10 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     },
     formFields: i=>map(inspect(4,i),fields=>fields.map(f=>({...f,readOnly:!!(f.flags&1),required:!!(f.flags&2)}))),
     xfaFields: ()=>map(inspect(9),items=>items.map(([path,value])=>({path,value}))),
+    xfaLayout: ()=>inspect(11),
+    previewXfaFields: changes=>editFields(changes,3),
     setXfaFields: changes=>editFields(changes,1),
+    setCalculatedXfaFields: changes=>editFields(changes,2),
     setCalculatedFormFields: changes=>editFields(changes,0),
     setFormField(name,value) {
       requireReader(); page(0);
@@ -420,7 +424,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       if (!destroyed) { destroyed=true; close(); }
     },
   };
-  const complete=new Set(["save","setFormField","setCalculatedFormFields","setXfaFields"]);
+  const complete=new Set(["save","setFormField","setCalculatedFormFields","setXfaFields","setCalculatedXfaFields"]);
   if (!snapshots) for (const method of ["xfaFields","formFields","outline","structure","ocgs","signatures","verifySignature"])
     complete.add(method);
   for (const [name,fn] of Object.entries(methods)) api[name]=(...args)=>{

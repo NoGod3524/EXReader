@@ -29,6 +29,7 @@ import wild_repair  # noqa: E402
 import wild_text  # noqa: E402
 import wild_unicode  # noqa: E402
 import wild_forms  # noqa: E402
+import wild_layout  # noqa: E402
 import wild_catalog  # noqa: E402
 import signed_samples  # noqa: E402
 import wild_replay  # noqa: E402
@@ -43,6 +44,34 @@ def evidence(name):
 
 
 class Sample(unittest.TestCase):
+    def test_packed_unicode_tables(self):
+        import re
+        from runpy import run_path
+        import zlib
+
+        pack = run_path(str(ROOT/"tools/pack_pdf_tables.py"))["pack"]
+        for target, filename, tables in (("cjk", "pdf_cmap_cjk.c", 37), ("prep", "pdf_saslprep_data.h", 8)):
+            source = (ROOT/"src"/filename).read_text(encoding="utf-8")
+            header = pack(source, target)
+            values = header.split("char packed[]={", 1)[1].split("};", 1)[0]
+            delta = zlib.decompress(bytes(map(int, re.findall(r"\d+", values))))
+            layout = re.findall(r"\{\(unsigned char \*\)(\w+),(\d+),(\d+),(\d+)\}", header)
+            self.assertEqual(len(layout), tables)
+            offset = 0
+            for name, count, columns, width in layout:
+                count, columns, width = map(int, (count, columns, width))
+                original = source.split(name+"[]", 1)[1].split("};", 1)[0]
+                expected = [int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", original)]
+                self.assertEqual(len(expected), count*columns)
+                for c in range(columns):
+                    total = 0
+                    for i in range(count):
+                        word = delta[offset+i:offset+count*width:count]
+                        total = (total+int.from_bytes(word, "little")) % (1 << (8*width))
+                        self.assertEqual(total, expected[i*columns+c], name)
+                    offset += count*width
+            self.assertEqual(offset, len(delta))
+
     def test_packed_glyph_tables(self):
         import re
         from runpy import run_path
@@ -155,6 +184,25 @@ class Sample(unittest.TestCase):
         stamp["changed"] = "valid"
         with self.assertRaisesRegex(ValueError, "timestamp"):
             signed_samples.check(report)
+
+    def test_xfa_template_geometry(self):
+        report = evidence("forms/layout")
+        self.assertEqual(wild_layout.check(report), dict(files=200, declared=34472, instances=34561,
+                         widgets=33297, bound=31796, unique_paths=29106, leaves=30150, dynamic=7,
+                         plain=32151, computed=27, unsupported=0, unresolved=2383, invalid=0,
+                         dynamic_pages=41, controls=1154))
+        for column, expected in (("web", "Web parity"), ("body_controls", "dynamic controls"),
+                                 ("missing_sources", "missing sources")):
+            bad = deepcopy(report)
+            row = next(x for x in bad["documents"] if x["dynamic"])
+            if column == "web":
+                row[column] = "0"*64
+            elif column == "body_controls":
+                row[column][0] += 1
+            else:
+                row[column] += 1
+            with self.assertRaisesRegex(ValueError, expected):
+                wild_layout.check(bad)
 
     def test_xfa_snapshots(self):
         results = evidence("forms/irs-forms")
