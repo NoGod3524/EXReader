@@ -472,6 +472,13 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
            Cache the unrounded colour, before clip, opacity and blending. */
         if(!cached || memcmp(src,last_ink,sizeof(last_ink))) {
           exr_device_cmyk_rgb(source_state->cmyk_profile,src,rgb,1);
+          if(target_state && target_state->gray) {
+            /* Convert the finished group only once, before applying
+               the parent's blend, opacity, mask and knockout shape. */
+            uint32_t packed=((uint32_t)unit_byte(rgb[0])<<24)|((uint32_t)unit_byte(rgb[1])<<16)|
+              ((uint32_t)unit_byte(rgb[2])<<8)|255;
+            rgb[0]=rgb[1]=rgb[2]=(exr_gray_color(packed)>>24)/255.;
+          }
           memcpy(last_ink,src,sizeof(last_ink));cached=1;
         }
         if(!target_state && alpha==1 && mode==EXR_BLEND_NORMAL && target->channels==4) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { createPDFWorkerEngine, renderTextLayer, renderAnnotationLayer } from "./wasm/pdf.mjs";
 import { Tiles } from "./tiles.mjs";
+import { standardFonts } from "./fonts.mjs";
 
 const $ = id => document.getElementById(id);
 const decimal = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
@@ -121,9 +122,7 @@ export class Reader {
 
   async open(bytes) {
     if (!this.pdf) {
-      const response = await fetch("./pdfjs/standard_fonts/LiberationSans-Regular.ttf");
-      if (!response.ok) throw new Error("Bundled fallback font unavailable");
-      this.pdf = await createPDFWorkerEngine({ fallback: await response.arrayBuffer() });
+      this.pdf = await createPDFWorkerEngine({ fallback: await standardFonts() });
     }
     if (!this.pdf.extended) throw new Error("The reader needs the extended WASM pair.");
     const pages = await this.pdf.open(bytes);

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Compare one and twelve host-provided Latin fallback faces on the same pages."""
+"""Compare a single fallback with the Latin or full Standard 14 family."""
 import argparse
 import ctypes as c
 from hashlib import sha256
@@ -15,6 +15,7 @@ from metrics import visual
 from pdf_writer import ROOT
 from run_benchmark import node_command, run_worker
 from run_native import Reader, FontInput
+from native import STANDARD_FONTS
 from wild_fetch import write_json
 
 WASM = """
@@ -37,17 +38,16 @@ def main():
     parser.add_argument("--library", type=Path, required=True)
     parser.add_argument("--work", type=Path, default=ROOT / "build/wild")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--symbols", action="store_true", help="Also exercise Symbol and ZapfDingbats")
     args = parser.parse_args()
     args.work, args.library, args.out = args.work.resolve(), args.library.resolve(), args.out.resolve()
     args.rounds, args.timeout = 0, 90
     runtime = args.work / "node"
     node = node_command(runtime, None)
     rows = [r for r in json.loads(Path(__file__).with_name("baseline.json").read_bytes())["documents"]
-            if "/base14-" in r["id"] and not r["id"].endswith(("-symbol", "-zapfdingbats"))]
-    files = [runtime / "build/pdfjs/standard_fonts" / name for name in
-             (["LiberationSans-" + s + ".ttf" for s in ("Regular", "Bold", "Italic", "BoldItalic")] +
-              ["Foxit" + family + s + ".pfb" for family in ("Serif", "Fixed")
-               for s in ("", "Bold", "Italic", "BoldItalic")])]
+            if "/base14-" in r["id"] and (args.symbols or not r["id"].endswith(("-symbol", "-zapfdingbats")))]
+    files = [runtime / "build/pdfjs" / name for name in
+             (STANDARD_FONTS if args.symbols else STANDARD_FONTS[:12])]
     os.chdir(runtime)
     engine = Reader(args.library)
     blobs = [path.read_bytes() for path in files]

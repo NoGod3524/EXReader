@@ -32,6 +32,7 @@ import wild_forms  # noqa: E402
 import wild_catalog  # noqa: E402
 import signed_samples  # noqa: E402
 import wild_replay  # noqa: E402
+import wild_scans  # noqa: E402
 
 MANIFEST = wild.PUBLISHED / "manifest.json"
 HOLDOUT = wild.PUBLISHED / "holdout/manifest.json"
@@ -597,6 +598,42 @@ class FullDocuments(unittest.TestCase):
             base = source[r["id"]]
             self.assertEqual((r["sha256"], r["pdfjs"]), (base["sha256"], base["pdfjs"]["rgba_sha256"]))
             self.assertGreaterEqual(r["family"]["ssim"], max(0.98, r["single"]["ssim"]))
+
+    def test_scan_previews_and_lab_fonts(self):
+        from zipfile import ZipFile
+        scans = evidence("full/area-scans")
+        summary = wild_scans.summarize(scans)
+        self.assertEqual(scans["summary"], summary)
+        self.assertGreater(summary["after_ssim"], summary["before_ssim"])
+        self.assertLess(summary["after_mae"], summary["before_mae"])
+        self.assertEqual((summary["pages"], summary["improved"]), (1404, 200))
+        for before, after in zip(wild_scans.reference(), scans["documents"], strict=True):
+            metrics = before["native"]["vs_pdfjs"]
+            scores = metrics.get("ssim_by_target", [metrics["ssim"]])
+            self.assertTrue(all(b > a for a, b in zip(scores, after["ssim"], strict=True)), after["id"])
+        sample = evidence("full/standard-fonts")
+        for run, manifest in zip(scans["runs"], (MANIFEST, HOLDOUT), strict=True):
+            self.assertEqual(run["manifest_sha256"], sha256(manifest.read_bytes()).hexdigest())
+            self.assertEqual(run["selection"], ["acl-archive"])
+            for key in ("native_sha256", "wasm_sha256"):
+                self.assertEqual(run[key], sample[key])
+        with ZipFile(ROOT / "showcase/pdfjs.zip") as archive:
+            bundled = {Path(n).name: sha256(archive.read(n)).hexdigest() for n in archive.namelist()
+                       if n.startswith("standard_fonts/") and n.endswith((".ttf", ".pfb"))}
+        self.assertEqual(len(bundled), 14)
+        self.assertEqual(sample["fonts"], bundled)
+        source = {r["id"]: r for r in evidence("../baseline")["documents"] if "/base14-" in r["id"]}
+        self.assertEqual(set(source), {r["id"] for r in sample["documents"]})
+        self.assertEqual(len(sample["documents"]), 14)
+        for row in sample["documents"]:
+            before = source[row["id"]]
+            self.assertEqual(row["sha256"], before["sha256"])
+            self.assertEqual(row["pdfjs"], before["pdfjs"]["rgba_sha256"])
+            self.assertGreaterEqual(row["family"]["ssim"], max(0.98, row["single"]["ssim"]))
+        wrong = deepcopy(scans)
+        wrong["documents"][0]["wasm"] = "00"*32
+        with self.assertRaises(ValueError):
+            wild_scans.summarize(wrong)
 
     def test_truncated_streams(self):
         sample = evidence("recovery")

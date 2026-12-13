@@ -33,7 +33,7 @@ wasm/
 
 Serve `.js` and `.mjs` as JavaScript and `.wasm` as `application/wasm`. Use localhost or HTTPS. The JS modules load their siblings relative to their own URLs. The SDK does not depend on PDF.js.
 
-Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels the reader draws when a PDF omits an annotation's appearance stream (`/AP`). The lab uses Liberation Sans from its [local asset bundle](../showcase/runtime/README.md). Without a fallback, synthesized annotations retain their graphics and omit the label glyphs. Existing appearance streams still use the PDF's resources. Native builds embed Noto Sans by default.
+Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels the reader draws when a PDF omits an annotation's appearance stream (`/AP`). The lab uses [14 local faces](../showcase/fonts.mjs) from its [asset bundle](../showcase/runtime/README.md), with Liberation Sans Regular first. Without a fallback, synthesized annotations retain their graphics and omit the label glyphs. Existing appearance streams still use the PDF's resources. Native builds embed Noto Sans by default.
 
 | Artifact | `179838178` bytes | Current bytes |
 | --- | ---: | ---: |

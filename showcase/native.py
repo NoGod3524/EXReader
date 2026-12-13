@@ -17,6 +17,12 @@ from benchmark_pdf_rect import Page
 WIDTH = 640
 MAX_PAGES = 10000
 FONT = "standard_fonts/LiberationSans-Regular.ttf"
+STANDARD_FONTS = (
+    FONT,
+    *(f"standard_fonts/LiberationSans-{s}.ttf" for s in ("Bold", "Italic", "BoldItalic")),
+    *(f"standard_fonts/Foxit{f}{s}.pfb" for f in ("Serif", "Fixed") for s in ("", "Bold", "Italic", "BoldItalic")),
+    "standard_fonts/FoxitSymbol.pfb", "standard_fonts/FoxitDingbats.pfb",
+)
 
 
 class FontInput(c.Structure):
@@ -49,9 +55,9 @@ def run(library, data, selected):
 
     try:
         with ZipFile(HERE / "pdfjs.zip") as runtime:
-            font_bytes = runtime.read(FONT)
-        face = FontInput(font_bytes, len(font_bytes), 0)
-        check(lib.exr_font_create(c.byref(face), 1, c.byref(font), c.byref(error)))
+            blobs = [runtime.read(name) for name in STANDARD_FONTS]
+        faces = (FontInput * len(blobs))(*(FontInput(b, len(b), 0) for b in blobs))
+        check(lib.exr_font_create(faces, len(faces), c.byref(font), c.byref(error)))
         opts = OpenOptions(size=c.sizeof(OpenOptions), font=font)
         before = perf_counter()
         check(lib.exr_fixed_open_memory(8, data, len(data), c.byref(opts), c.byref(doc), c.byref(error)))  # EXR_PDF

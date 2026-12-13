@@ -1,5 +1,8 @@
 # Public PDF studies
 
+The [visual follow-up](full/visual.md) covers both cohorts of archived scans,
+all 14 standard faces in the viewer, default colour profiles and transparency groups.
+
 [Initial scorecard](../../../docs/validation/PDFJS_WILD_500.md) · [Per-file results](results.json) · [Original diagnostic groups](summary.json) · [First recheck](recheck.json) · [Final recheck](recheck-500.json) · [All pages of 23 files](full-23.json)
 
 This study measures how the readers handle a mix of published documents outside the [472-file suite](../../../docs/validation/PDFJS_200_BENCHMARK.md). Its five sources get equal weight. A recurring production template can affect a whole group. Use the group breakdown when evaluating an application with a different document mix.

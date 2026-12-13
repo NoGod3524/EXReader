@@ -1,0 +1,232 @@
+{
+  "documents": [
+    {
+      "family": {
+        "mae": 1.1009501854020296,
+        "rgba_sha256": "b231c8748e6b66b922e6a0e8c386485a52b0c2670e6d4e0a0df7cc79b7327267",
+        "ssim": 0.9910393284464551
+      },
+      "id": "fonts-multilingual/base14-helvetica",
+      "pdfjs": "0fd4e247ff764d73a09182a93931172a44f29e6dc85e4ee9e4b5024f64f76a59",
+      "sha256": "6ba6504e1ce41411079b8acce4bd9018d0aacd6a72f4031d9c19b67e675ed5dc",
+      "single": {
+        "mae": 1.1009501854020296,
+        "rgba_sha256": "b231c8748e6b66b922e6a0e8c386485a52b0c2670e6d4e0a0df7cc79b7327267",
+        "ssim": 0.9910393284464551
+      }
+    },
+    {
+      "family": {
+        "mae": 1.1494559914129587,
+        "rgba_sha256": "fe80ddaef7d0ffec49033aa8d87de5d54881d7a5741b1ef4afc8c8ca000437ef",
+        "ssim": 0.990145796594028
+      },
+      "id": "fonts-multilingual/base14-helvetica-bold",
+      "pdfjs": "3257172de14406a5185d69d35d0dc4e0f9e76a344bf51af845a7e97491f26d4a",
+      "sha256": "1843a7710003744e949f80f4c4aae115f470e87156e7149d76ffc3061c6a4e81",
+      "single": {
+        "mae": 3.6472848360655736,
+        "rgba_sha256": "1a9ca56732bf6ba5cd7d8367b06e389d4f556c03bff93c58e613cd7bc0af3b40",
+        "ssim": 0.9548903123786322
+      }
+    },
+    {
+      "family": {
+        "mae": 1.1295301522248244,
+        "rgba_sha256": "8582dce7bf1ef31fabe5548b0d5e94ec9d868b1dc06c3772d265f3a5a5c5e1dc",
+        "ssim": 0.9899526230289454
+      },
+      "id": "fonts-multilingual/base14-helvetica-oblique",
+      "pdfjs": "1ebf117552c806e6775683c906fcb61f1f4fd922201dfd48d56afd1398706a37",
+      "sha256": "75dafdbe42b4b57ab3bf7bad30c7ea0dfc47a5dc45d4abb6efd04b4895cce07a",
+      "single": {
+        "mae": 6.652305327868852,
+        "rgba_sha256": "ca9d90601879768e9ea41d5d4222811444e9d3c1f652430385335031ab5b49f3",
+        "ssim": 0.9116368042280368
+      }
+    },
+    {
+      "family": {
+        "mae": 1.1540300546448088,
+        "rgba_sha256": "1cfe20cbc49cd5ccbf454cb8fff0ccd7a7585e31aadd7c97c238c6145aeb3001",
+        "ssim": 0.9898746013174713
+      },
+      "id": "fonts-multilingual/base14-helvetica-boldoblique",
+      "pdfjs": "df0cbdd4fb1273559884bb52f1c663e5843bfb1b2ec2b7f6654adc18f1dc4324",
+      "sha256": "e1527fdc692eed9ded602660fc826dd2d5465d54360c224cecb699dc8b21400c",
+      "single": {
+        "mae": 8.032036738875878,
+        "rgba_sha256": "64d7eabca3be6b8d01e3e9c8f0ec3f1adc7cc1629e029a653481d8c121cd634c",
+        "ssim": 0.9057021260518621
+      }
+    },
+    {
+      "family": {
+        "mae": 0.1089419886807182,
+        "rgba_sha256": "8c111ae04a69458fcec86a3c5b4e828e9c38cbeeaacf2f7d8ab09c42b7f60405",
+        "ssim": 0.9997981124548077
+      },
+      "id": "fonts-multilingual/base14-times-roman",
+      "pdfjs": "98ca0fa411bb39b0b58438df60cc01fe386e2564bf253b52206c3528a261151d",
+      "sha256": "588091d00476124f53fa680ec007fcf57eadc3b0c75a556b0188711c8e6fb3d3",
+      "single": {
+        "mae": 2.9913422131147542,
+        "rgba_sha256": "1404cc67deeb20b1f60b2bae5968642305f5933987b48266c29dc7e958a1f4ee",
+        "ssim": 0.9602879331818907
+      }
+    },
+    {
+      "family": {
+        "mae": 0.1095335675253708,
+        "rgba_sha256": "37d30bb625c7bb851fbd9a4a3ca60fa13cd470af95a3095d8feaaf77a2cfdc37",
+        "ssim": 0.9998297716960725
+      },
+      "id": "fonts-multilingual/base14-times-bold",
+      "pdfjs": "32eb310ff9cb6db9055d6f1c6f4ac6dd4a8c35a31ec11aa1d910df005c0c79be",
+      "sha256": "66543ae28e5b424771f0ab3771f94093767b3d9d0f5f9f0d5341bac85de21fe5",
+      "single": {
+        "mae": 4.938064744340359,
+        "rgba_sha256": "bae8bfe2fbb5c89fdcd87b7c5ba262e5c5be63eebaeaa247fce2d7564e5afcf1",
+        "ssim": 0.9379514704826181
+      }
+    },
+    {
+      "family": {
+        "mae": 0.12848726580796252,
+        "rgba_sha256": "af8a7e82543017d7a7197742ceba832d62c24ee681c499420af607428692248a",
+        "ssim": 0.9997471150973211
+      },
+      "id": "fonts-multilingual/base14-times-italic",
+      "pdfjs": "891cbfdbfcf045e421d43ae047bb94e5cdf425f7b560954f5ee024dceec36ad8",
+      "sha256": "dfbc544f8e61dafabd6b22bf6364440ce2e573f9fa8b7ea7a7fb78c99867e8a5",
+      "single": {
+        "mae": 4.406518345042935,
+        "rgba_sha256": "9a66149ac8b2584ba2ca5dd1e093a8e80158f7cb5b89542ddf41920464c7bd33",
+        "ssim": 0.9362703886259677
+      }
+    },
+    {
+      "family": {
+        "mae": 0.12873365534738485,
+        "rgba_sha256": "d8cb857b0fc39f176154159ff3a032801fc66898a95c82301681eb20f69e3ee4",
+        "ssim": 0.9997862559406142
+      },
+      "id": "fonts-multilingual/base14-times-bolditalic",
+      "pdfjs": "64ce31cddb08b0e7300cd347197eae423d83c67a2fb0187bd332fabade89ff8a",
+      "sha256": "91c95455e7441ec9ee43c483f9913c4ba9d54df03fa37b616266cf50e363fb6c",
+      "single": {
+        "mae": 8.696363924668228,
+        "rgba_sha256": "750785e4a4a52233c6a2691d9954b1ee03c22db2cd21a49b9672d5ee67fe88c0",
+        "ssim": 0.8941162530169627
+      }
+    },
+    {
+      "family": {
+        "mae": 0.09747511709601873,
+        "rgba_sha256": "f296c7547207d5838d800b1de17e2f0c70d6ce27858b2b6f4bedbb267477dc3f",
+        "ssim": 0.9998103790557281
+      },
+      "id": "fonts-multilingual/base14-courier",
+      "pdfjs": "3a2b3b787753ab6a804fe5760775a9a86c1e2c10bee6fd47c7d9917950c84017",
+      "sha256": "16b80eec73a9cef2254404c869612c2d58a5595b1cdc0ac5cef99ab745f986c1",
+      "single": {
+        "mae": 2.90308718774395,
+        "rgba_sha256": "95adf04be83bba78a17d2cda82f851dd589e0f18c8bbe548eaf787fcb8b633ec",
+        "ssim": 0.9606326657000719
+      }
+    },
+    {
+      "family": {
+        "mae": 0.09022370218579236,
+        "rgba_sha256": "47a61051e7008c1b7ce3de8d28c13792184b84c5ad800ddc9ad9c35180e4aeb8",
+        "ssim": 0.9998288508998199
+      },
+      "id": "fonts-multilingual/base14-courier-bold",
+      "pdfjs": "b250e6886c0f5b6b823da0a8fa82204416f566ee87f2913faca68f944c10fe23",
+      "sha256": "2f19fa053a946f11df6e2e2630de15355815edd56bc91000b41d8a61eefa2eaf",
+      "single": {
+        "mae": 4.082412421935987,
+        "rgba_sha256": "7b8997a54440bdf2482cd55dc92b5d4e21c5a5e15a532a292feff0e0603d7a3b",
+        "ssim": 0.9469248641550244
+      }
+    },
+    {
+      "family": {
+        "mae": 0.12067232630757221,
+        "rgba_sha256": "d4463b157638e523b9c3222cc71e185770d1495cee40ea47ea0d6bd0205eaeca",
+        "ssim": 0.9997332685059649
+      },
+      "id": "fonts-multilingual/base14-courier-oblique",
+      "pdfjs": "2d53501544931a3d30ef55044f5b651cb6b323bfb0600d4fa4102ea8e5e4a88c",
+      "sha256": "169068b3e8dc43b15e344d03301d1c755e605792efc9807f1d939356230c3e5d",
+      "single": {
+        "mae": 3.1597299473067917,
+        "rgba_sha256": "ac5b914414bbc7eaaa33051b075510a564b42deb105b18e0ddd055604f9a99f8",
+        "ssim": 0.957455317338049
+      }
+    },
+    {
+      "family": {
+        "mae": 0.0998963212334114,
+        "rgba_sha256": "d0cc66ac4a478ed7b34962c3f5c98522b4e92cbc18a3c56004d087ceebbdfb02",
+        "ssim": 0.9998309740278212
+      },
+      "id": "fonts-multilingual/base14-courier-boldoblique",
+      "pdfjs": "f83c99b0da436590a2d686b9192331d3eb73fdb54d1840b189c8477e62daa665",
+      "sha256": "181a60fb8a14b01b2bb298e0ef3004b3774b3ffd16a455f95ea52c0bca28979a",
+      "single": {
+        "mae": 4.2951429547228726,
+        "rgba_sha256": "fdbe3a27223f32ead00d7704b0a4c194b8ee9914ebe5a2aadc120fdfefdd1347",
+        "ssim": 0.9448532096947474
+      }
+    },
+    {
+      "family": {
+        "mae": 0.1308621194379391,
+        "rgba_sha256": "65e4ee0cb96e274bd2343b64732d5b67d7e771d8fb4a24bfb8038c5d04c017bb",
+        "ssim": 0.9995693300641523
+      },
+      "id": "fonts-multilingual/base14-symbol",
+      "pdfjs": "c8aa3da5e33712e32760756848456d4ad3962032e19948ad2dcc6f1692828016",
+      "sha256": "4b33457bcf7fc6735a100478d44055621e61c122e59acf2e94c2b2b757cd9f40",
+      "single": {
+        "mae": 6.068168179156909,
+        "rgba_sha256": "2d2e0c291ef058a60935e9f4ea3bf770fa52ab0e21e145485f9239f2cb4d3074",
+        "ssim": 0.9286953336976593
+      }
+    },
+    {
+      "family": {
+        "mae": 0.22951551522248242,
+        "rgba_sha256": "d966f084b8a392aedeb330dfa2c8351111e14229563e119b40bac7a7fea8bde2",
+        "ssim": 0.9995953622581657
+      },
+      "id": "fonts-multilingual/base14-zapfdingbats",
+      "pdfjs": "3cace8961fcbe057642c4e66249a367efdd85b75a411c72a34dfb9b24153c95a",
+      "sha256": "e411b993fe185a5b21c0dc5d54a8b5a83f7df9d733244a5c85f7f9d2bde99f67",
+      "single": {
+        "mae": 4.061555913348946,
+        "rgba_sha256": "0bcf1cf49885b30e92c08a30ccbb976f33de919c35802966631fd844b71318ea",
+        "ssim": 0.9596524065560263
+      }
+    }
+  ],
+  "fonts": {
+    "FoxitDingbats.pfb": "845c752392b6c914fb989c75a08b7792b88f542d2499042ef2889f8c814a16ed",
+    "FoxitFixed.pfb": "b6c8fe53f134b8b6d4578cd2d544df4cee9624c4efa8d51a560fb40ea296101b",
+    "FoxitFixedBold.pfb": "f1b7159702973f54fc86254ea38bcf3712b2a736eb3a0995751e9f4bb45ad603",
+    "FoxitFixedBoldItalic.pfb": "8a000945843bd31add06aee63bf9fd41b7578b4f3242a4b7cd46349ad9d24d4d",
+    "FoxitFixedItalic.pfb": "5007faf8320fa1fcc08b8894b356ad976f60b992ba29ee5272578bbdebaf3876",
+    "FoxitSerif.pfb": "4f57d2b9d884af8f907bf22df6019b52d86cbf6214fdbd02b1ae05472a543f35",
+    "FoxitSerifBold.pfb": "0bdf4b04e964139818d51eda03d566ba999fc3ba2421b1c6c51f9dc969022e80",
+    "FoxitSerifBoldItalic.pfb": "a406cac82583bf98175cb62c87ed5e95c45fbb34eece63a10b0a13e793cb2e10",
+    "FoxitSerifItalic.pfb": "610ae0687198045c4db5d1a6650fd5e92536631706382eb8b72e38df578d0ae9",
+    "FoxitSymbol.pfb": "47967d055530e7357088a08403115425643ec2cdfd6201ba8af0fbd7116c1539",
+    "LiberationSans-Bold.ttf": "361c61b82d575c5c35fd9157fda8b0194bcfcd0d88ea8521a4fb5dd53d33dddc",
+    "LiberationSans-BoldItalic.ttf": "a224075ac17495ad0a3af3bc0a419ac0704a8b3fd1095456201fb9b095fc281d",
+    "LiberationSans-Italic.ttf": "832b4406dbef23628800d3aaad21048534ac84d7e3ad955be83b8172ed8ef512",
+    "LiberationSans-Regular.ttf": "f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f"
+  },
+  "native_sha256": "839b9181062760f4a68cf6251aa4612007622b199a8d50a6b5a46f65818d0114",
+  "wasm_sha256": "f1bae35d60a4a22243f5b0ddccb0cfd5db884b0566584e93085792431ba383f8"
+}

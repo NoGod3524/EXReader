@@ -56,6 +56,29 @@ async function checkDisplayProfile(pdf) {
   await render("image-intent-saturation");
   await render("intent-intents");
   assert.deepEqual(await render("shading-mesh7-cmyk"),mesh);
+
+  // Reuse the CMYK fixture's real ICC stream, including its DeviceCMYK
+  // alternate. The alternate must not recursively select DefaultCMYK.
+  const source=readFileSync(new URL("./fixtures/pdf-color/image-intent-default.pdf",import.meta.url),"latin1");
+  const profile=source.match(/6 0 obj\s+([\s\S]*?endstream)\s+endobj/)[1];
+  const page=async (spaces,color)=>{
+    const ops=color+" .3 .7 .2 .1 "+(color ? "scn" : "k")+" 0 0 40 40 re f";
+    await pdf.open(pdfBytes([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R "+
+        "/Resources << /ColorSpace << "+spaces+" >> >> >>",
+      `<< /Length ${ops.length} >>\nstream\n${ops}\nendstream`,
+      profile,
+    ]));
+    return (await pdf.render(0,40)).rgba;
+  };
+  const direct=await page("/Ink [/ICCBased 5 0 R]","/Ink cs");
+  assert.ok(direct.some(x=>x!==255));
+  assert.deepEqual(await page("/DefaultCMYK [/ICCBased 5 0 R]",""),direct);
+  await pdf.open(singlePage("/Resources << /ColorSpace << /DefaultGray "+
+    "[/CalGray << /WhitePoint [.95047 1 1.08883] >>] >> >>",".5 g 0 0 160 80 re f"));
+  assert.deepEqual([...(await pdf.render(0,160)).rgba.slice(0,4)],[188,188,188,255]);
 }
 
 async function checkScannedPage(pdf) {
@@ -84,6 +107,26 @@ async function checkScannedPage(pdf) {
   assert.equal(await pdf.text(0),"AA");
   await pdf.open(scan(Buffer.from([1]),"",""));
   await assert.rejects(async()=>pdf.render(0,80));
+
+  // One black column out of every four. Quarter-pixel point samples miss
+  // all the fine rules at 1:4, while the integrated preview preserves ink.
+  await pdf.open(pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 16] /Contents 4 0 R "+
+      "/Resources << /XObject << /Scan 5 0 R >> >> >>",
+    stream("","q 32 0 0 16 0 0 cm /Scan Do Q q 8 0 0 4 32 12 cm /Scan Do Q"),
+    stream("/Type /XObject /Subtype /Image /Width 32 /Height 16 /BitsPerComponent 1 "+
+      "/ColorSpace /DeviceGray /Filter /FlateDecode",deflateSync(Buffer.alloc(64,0x77)).toString("latin1")),
+  ]));
+  const overview=await pdf.render(0,40);
+  assert.deepEqual([...overview.rgba.slice(0,8)],[0,0,0,255,255,255,255,255]);
+  assert.deepEqual([...overview.rgba.slice(32*4,33*4)],[191,191,191,255]);
+  const crop=await pdf.renderTile(0,{x:33,y:1,w:6,h:3,scale:1});
+  assert.ok(crop.rgba.every((v,i)=>v===(i%4===3?255:191)));
+  const full=await pdf.renderTile(0,{x:128,y:0,w:32,h:16,scale:4});
+  assert.deepEqual([...full.rgba.slice(0,8)],[0,0,0,255,255,255,255,255]);
+  assert.deepEqual((await pdf.render(0,40)).rgba,overview.rgba);
 }
 function singlePage(page,ops="") {
   return pdfBytes([

@@ -261,6 +261,8 @@ typedef struct { exr_pdf_color_space space; double values[4],alpha; } exr_pdf_co
 /* Immutable source spaces shared by vector colours and image samples. CIE
    conversion targets fixed sRGB/D65; ICCBased uses its Alternate, not LUTs. */
 typedef struct exr_pdf_colorspace exr_pdf_colorspace;
+exr_status exr_pdf_colorspace_default(exr_pdf_file *file,uint32_t resources,exr_pdf_color_space device_space,
+  const exr_control *control,exr_pdf_colorspace **out,exr_error *error);
 exr_status exr_pdf_colorspace_open(exr_pdf_file *file,uint32_t value,exr_pdf_file *resource_file,
   uint32_t resources,const exr_control *control,exr_pdf_colorspace **out,exr_error *error);
 /* Resolve the image's intent before opening its ICC profile. Call prepare
@@ -274,6 +276,7 @@ size_t exr_pdf_colorspace_memory(const exr_pdf_colorspace *space);
 unsigned exr_pdf_colorspace_components(const exr_pdf_colorspace *space);
 exr_pdf_color_space exr_pdf_colorspace_device(const exr_pdf_colorspace *space);
 int exr_pdf_colorspace_indexed(const exr_pdf_colorspace *space);
+int exr_pdf_colorspace_substituted(const exr_pdf_colorspace *space);
 /* Resource-dependent colors cannot be reused by object ID alone. */
 int exr_pdf_colorspace_cacheable(const exr_pdf_colorspace *space);
 int exr_pdf_colorspace_uses_intent(const exr_pdf_colorspace *space);
@@ -337,6 +340,14 @@ typedef struct {
 } exr_pdf_draw_callbacks;
 int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double fill[4]);
 enum { EXR_PDF_GROUP_ISOLATED=1,EXR_PDF_GROUP_NONISOLATED=2,EXR_PDF_GROUP_KNOCKOUT=4,EXR_PDF_GROUP_GRAY=8,EXR_PDF_GROUP_CMYK=16,EXR_PDF_GROUP_RGB=32 };
+/* Share the mapping across page, Form, appearance and soft-mask roots. */
+static inline unsigned exr_pdf_group_flags(unsigned group) {
+  return (group&EXR_PDF_GROUP_ISOLATED ? EXR_GROUP_ISOLATED : 0)|
+    (group&EXR_PDF_GROUP_KNOCKOUT ? EXR_GROUP_KNOCKOUT : 0)|
+    (group&EXR_PDF_GROUP_GRAY ? EXR_GROUP_GRAY : 0)|
+    (group&EXR_PDF_GROUP_CMYK ? EXR_GROUP_CMYK : 0)|
+    (group&EXR_PDF_GROUP_RGB ? EXR_GROUP_RGB : 0);
+}
 enum { EXR_PDF_GROUP_FORM_CONTEXT=0,EXR_PDF_GROUP_PAGE_CONTEXT=1,EXR_PDF_GROUP_MASK_CONTEXT=2 };
 exr_status exr_pdf_group_rgb(exr_pdf_file *file,uint32_t group,int page,int *present,exr_error *error);
 exr_status exr_pdf_text_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,

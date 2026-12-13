@@ -84,9 +84,10 @@ static int fallback_family(const char *name,const char *family) {
   }
   return 0;
 }
-/* Only aliases for the three Latin Standard-14 families are substitutes.
-   Actual family names still win over a metrically compatible face. */
+/* Actual family names still win over Standard 14 substitutes. */
 static int core_family(const char *name,const char *family) {
+  if(!strcmp(name,"Symbol")) return exr_family_equal(family,"Chrom Symbol OTF");
+  if(!strcmp(name,"ZapfDingbats")) return exr_family_equal(family,"Chrom Dingbats OTF");
   static const char *const serif[]={"Times","Times New Roman","Liberation Serif","Nimbus Roman","Chrom Serif OTF",NULL};
   static const char *const sans[]={"Helvetica","Arial","Liberation Sans","Nimbus Sans",NULL};
   static const char *const mono[]={"Courier","Courier New","Liberation Mono","Nimbus Mono PS","Chrom Fixed OTF",NULL};

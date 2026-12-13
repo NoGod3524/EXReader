@@ -502,10 +502,10 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
 #endif
   if(paint->fill.space==EXR_PDF_DEVICE_CMYK && !r->cmyk_profile) { status=painter_cmyk(r,e);if(status!=EXR_OK) return status; }
   const double *m=paint->matrix;
-  if(!native && r->bitmap_canvas && hypot(m[0],m[1])<=1024 && hypot(m[2],m[3])<=1024)
-    status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,r->work,r->control,e);
-  else status=exr_pdf_image_load_inks(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,native ? &inks : NULL,r->work,r->control,e);
   multiply(paint->matrix,flip,matrix);
+  if(!native && r->bitmap_canvas && hypot(m[0],m[1])<=1024 && hypot(m[2],m[3])<=1024)
+    status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),matrix,paint->intent,&image,r->work,r->control,e);
+  else status=exr_pdf_image_load_inks(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,native ? &inks : NULL,r->work,r->control,e);
   if(ablation_paint) { exr_pdf_image_release(image);free(inks.pixels);return status; }
   if(status==EXR_OK) status=exr_sink_alpha_source(&r->sink,EXR_ALPHA_IMAGE_SHAPE|(paint->alpha_is_shape ? EXR_ALPHA_CONSTANT_SHAPE : 0),e);
   if(status==EXR_OK) status=blend_state(r,paint->blend,e);

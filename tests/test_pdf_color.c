@@ -516,10 +516,34 @@ static void icc_fixture(cmsHPROFILE profile,const char *dictionary,const char *c
   b=book_profile("[/ICCBased 6 0 R]",&content,NULL,samples,sample_size,dictionary,NULL,NULL,data,size);free(data);d=opened(&b);image=rendered(d);
   pixel(&image,4,4,expected,2);pixel(&image,14,4,expected,2);pixel(&image,24,4,expected,2);pixel(&image,34,4,expected,2);text(d);save(&b,directory,name);exr_bitmap_free(&image);exr_fixed_free(d);free(b.data);free(content.data);
 }
+static void default_profile(cmsHPROFILE p,unsigned n,const char *model,const char *values,
+                            const char *op,const unsigned char *samples,const unsigned rgb[3]) {
+  cmsUInt32Number size=0;
+  CHECK(cmsSaveProfileToMem(p,NULL,&size));
+  unsigned char *data=malloc(size);CHECK(data && cmsSaveProfileToMem(p,data,&size));
+  char resource[128],ops[512],dict[64];buffer content={0};
+  snprintf(resource,sizeof(resource),"/Device%s /Default%s [/ICCBased 6 0 R]",model,model);
+  snprintf(dict,sizeof(dict),"/N %u /Alternate /Device%s",n,model);
+  snprintf(ops,sizeof(ops),"%s %s 0 0 8 8 re f /Device%s cs %s sc 10 0 8 8 re f "
+           "/S cs %s scn 20 0 8 8 re f q 8 0 0 8 30 0 cm /Im Do Q",values,op,model,values,values);
+  add(&content,ops);label(&content);
+  buffer book_data=book_profile(resource,&content,NULL,samples,n,dict,NULL,NULL,data,size);
+  exr_fixed_document *doc=opened(&book_data);
+  exr_bitmap image=rendered(doc);
+  for(unsigned x=4;x<40;x+=10) pixel(&image,x,4,rgb,2);
+  exr_bitmap_free(&image);exr_fixed_free(doc);
+  free(data);free(book_data.data);free(content.data);
+}
 static void icc_profiles(const char *directory,const char *fixtures) {
   cmsCIExyY white={.3127,.3290,1};cmsCIExyYTRIPLE primaries={{.64,.33,1},{.30,.60,1},{.15,.06,1}};
   cmsToneCurve *linear=cmsBuildGamma(NULL,1),*curves[3]={linear,linear,linear};cmsHPROFILE rgb,gray,cmyk,lab,xyz;
   CHECK(linear);rgb=cmsCreateRGBProfile(&white,&primaries,curves);gray=cmsCreateGrayProfile(&white,linear);CHECK(rgb && gray);cmsFreeToneCurve(linear);
+  scenario="DefaultRGB converts RGB operators, aliases and images through the same ICC profile";
+  default_profile(rgb,3,"RGB",".5019607843137255 .2509803921568627 .7529411764705882","rg",
+                  (const unsigned char *)"\x80\x40\xc0",(const unsigned[3]){188,137,225});
+  scenario="DefaultGray uses linear ICC gray";
+  default_profile(gray,1,"Gray",".5019607843137255","g",(const unsigned char *)"\x80",
+                  (const unsigned[3]){188,188,188});
   scenario="ICC matrix/TRC converts linear RGB instead of using Alternate";
   icc_fixture(rgb,"/N 3 /Alternate /DeviceRGB",".5019607843137255 .2509803921568627 .7529411764705882","\x80\x40\xc0",3,(const unsigned[3]){188,137,225},directory,"pdf-color-icc-linear-rgb.pdf");
   scenario="Usable ICC ignores an unusable Alternate";
@@ -554,6 +578,8 @@ static void icc_profiles(const char *directory,const char *fixtures) {
     CHECK(cmsWriteTag(cmyk,cmsSigAToB0Tag,pipeline));cmsPipelineFree(pipeline);
   }
   scenario="ICC four-input sampled LUT and CMYK scale";
+  default_profile(cmyk,4,"CMYK","0 0 0 .5019607843137255","k",(const unsigned char *)"\0\0\0\x80",
+                  (const unsigned[3]){187,187,187});
   icc_fixture(cmyk,"/N 4","0 0 0 .5019607843137255","\x00\x00\x00\x80",4,(const unsigned[3]){187,187,187},directory,"pdf-color-icc-cmyk-lut.pdf");
   if(fixtures) icc_jpeg_fixture(cmyk,fixtures);
   /* The built-in PCS identity profiles use abstract class; make them input profiles. */

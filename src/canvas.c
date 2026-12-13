@@ -1966,10 +1966,12 @@ exr_status exr_canvas_begin_group(exr_canvas *c,double opacity,exr_blend_mode mo
      (space && (space&(space-1)))) return finish(c,exr_fail(e,EXR_ARGUMENT,"Invalid group parameters"),e);
   if((flags&EXR_GROUP_RGB) && !(flags&EXR_GROUP_ISOLATED) && (c->cmyk_groups || c->gray_groups))
     return finish(c,exr_fail(e,EXR_UNSUPPORTED,"Changing to RGB requires an isolated group"),e);
-  cmyk=!(flags&EXR_GROUP_RGB) && ((flags&EXR_GROUP_CMYK) || c->cmyk_groups);
-  gray=!(flags&EXR_GROUP_RGB) && ((flags&EXR_GROUP_GRAY) || c->gray_groups);
-  if((cmyk && (flags&EXR_GROUP_GRAY)) || (c->gray_groups && (flags&EXR_GROUP_CMYK)))
-    return finish(c,exr_fail(e,EXR_UNSUPPORTED,"Mixed-device CMYK groups are not supported"),e);
+  /* A specified space replaces the parent space. Only isolated children
+     can switch between an ink buffer and a luminance buffer. */
+  cmyk=space ? space==EXR_GROUP_CMYK : c->cmyk_groups;
+  gray=space ? space==EXR_GROUP_GRAY : c->gray_groups;
+  if(!(flags&EXR_GROUP_ISOLATED) && ((c->cmyk_groups && gray) || (c->gray_groups && cmyk)))
+    return finish(c,exr_fail(e,EXR_UNSUPPORTED,"Changing between Gray and CMYK requires isolation"),e);
   if(cmyk && !c->cmyk_profile) { status=exr_icc_default_cmyk(&c->control,&c->cmyk_profile,e);if(status!=EXR_OK) return finish(c,status,e); }
   needs_state=!(flags&EXR_GROUP_ISOLATED) || (flags&EXR_GROUP_KNOCKOUT) || cmyk || track_shape;
   region_width=c->bitmap.width;region_height=c->bitmap.height;
