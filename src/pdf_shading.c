@@ -139,12 +139,88 @@ static exr_status radial_sample(void *context,double x,double y,unsigned space,d
   *shape=1;
   return EXR_OK;
 }
+/* A pixel's four device samples form a parallelogram in gradient space.
+   Evaluate the transform once, then add its half-pixel basis vectors.
+   Keep the original path for extreme coordinates, extension boundaries,
+   near-tangent circles and colors near a quantization boundary. */
+static void gradient_setup(void *context,const double inv[6],double mx,double my,exr_gradient_steps *q) {
+  const exr_shading_paint_source *s=context;
+  const radial_context *radial=s->radial_context;
+  double scale=radial ? radial->cone.scale : s->axial_scale;
+  /* Bound the terms individually, including translations that cancel. */
+  if(!s->unit_rgb || !(scale>1e-100 && scale<1e100 &&
+       mx*fabs(inv[0])+my*fabs(inv[2])+fabs(inv[4])<4*scale &&
+       mx*fabs(inv[1])+my*fabs(inv[3])+fabs(inv[5])<4*scale)) return;
+  q->xx=inv[0]/scale;q->xy=inv[2]/scale;
+  q->yx=inv[1]/scale;q->yy=inv[3]/scale;
+  if(radial) {
+    if(!(radial->cone.a<-.05 && radial->cone.dr>0)) return;
+    q->x[0]=inv[4]/scale-radial->cone.x;
+    q->y[0]=inv[5]/scale-radial->cone.y;
+  } else {
+    if(s->axial_length<.05) return;
+    double ux=s->axial_ux/s->axial_length,uy=s->axial_uy/s->axial_length;
+    q->xx=q->xx*ux+q->yx*uy;q->xy=q->xy*ux+q->yy*uy;
+    q->x[0]=(inv[4]/scale-s->axial_x)*ux+(inv[5]/scale-s->axial_y)*uy;
+  }
+  for(unsigned i=1;i<4;i++) {
+    q->x[i]=q->x[0]+(i&1 ? .5*q->xx : 0)+(i&2 ? .5*q->xy : 0);
+    q->y[i]=q->y[0]+(i&1 ? .5*q->yx : 0)+(i&2 ? .5*q->yy : 0);
+  }
+  q->enabled=1;
+}
+static int gradient_quad(const exr_shading_paint_source *s,const exr_gradient_steps *q,
+                         double px,double py,double threshold,double rgb[4]) {
+  const radial_context *radial=s->radial_context;
+  double x=q->xx*px+q->xy*py,t[4];
+  if(!radial) {
+    for(unsigned i=0;i<4;i++) t[i]=x+q->x[i];
+  } else {
+    const radial_cone *c=&radial->cone;
+    double y=q->yx*px+q->yy*py;
+    double rr=c->r*c->r,rd=c->r*c->dr,inv_a=1/c->a;
+    for(unsigned i=0;i<4;i++) {
+      double ox=x+q->x[i],oy=y+q->y[i];
+      double b=ox*c->dx+oy*c->dy+rd,d=ox*ox+oy*oy-rr;
+      double disc=b*b-c->a*d;
+      if(!(disc>1e-6)) return -1;
+      t[i]=(b-sqrt(disc))*inv_a;
+    }
+  }
+  double r=0,g=0,b=0;
+  for(unsigned i=0;i<4;i++) {
+    if(!(t[i]>1e-8 && t[i]<1-1e-8)) {
+      if(t[i]<-1e-8 && s->extend0) t[i]=0;
+      else if(t[i]>1+1e-8 && s->extend1) t[i]=1;
+      else return -1;
+    }
+    double pos=t[i]*(AXIAL_SAMPLES-1);
+    unsigned slot=(unsigned)pos;
+    if(slot==AXIAL_SAMPLES-1) slot--;
+    const double *a=s->rgb+slot*3;
+    double f=pos-slot;
+    r+=a[0]+(a[3]-a[0])*f;
+    g+=a[1]+(a[4]-a[1])*f;
+    b+=a[2]+(a[5]-a[2])*f;
+  }
+  /* A table interval can span the full color range. Re-evaluate sensitive
+     bytes in the original order, including the tile's dither phase. */
+  double sum[3]={r,g,b};
+  for(unsigned k=0;k<3;k++) {
+    double value=sum[k]*(255./4)+threshold;
+    if((unsigned)(value-.001)!=(unsigned)(value+.001)) return -1;
+  }
+  rgb[0]=r*.25;rgb[1]=g*.25;rgb[2]=b*.25;
+  return 4;
+}
 /* Fuse four samples from an internal RGB table. Keep the scalar position,
    interpolation order and clip boundary tests, including partial pixels.
    A negative result requests the generic sampler for exceptional inputs. */
-static int gradient_pixel(void *context,double px,double py,const double inv[6],double rgb[4]) {
+static int gradient_pixel(void *context,const exr_gradient_steps *steps,double px,double py,
+                          const double inv[6],double threshold,double rgb[4]) {
   const exr_shading_paint_source *s=context;
   const radial_context *radial=s->radial_context;
+  if(steps->enabled && gradient_quad(s,steps,px,py,threshold,rgb)==4) return 4;
   unsigned hits=0;
   for(unsigned j=0;j<2;j++) for(unsigned i=0;i<2;i++) {
     double x=px+.5*i,y=py+.5*j,t;
@@ -171,7 +247,7 @@ static int gradient_pixel(void *context,double px,double py,const double inv[6],
         scale=fmax(fabs(u),fabs(v));
         ax=s->coords[0]/scale; ay=s->coords[1]/scale;
         double dx=s->coords[2]/scale-ax,dy=s->coords[3]/scale-ay;
-        len=hypot(dx,dy); if(!len) return -1;
+        len=exr_axial_norm(dx,dy); if(!len) return -1;
         ux=dx/len;uy=dy/len;
       }
       if(!len) return -1;
@@ -221,7 +297,7 @@ static exr_status source_draw(exr_pdf_function *function,exr_pdf_colorspace *spa
       double scale=0,px,py,dx,dy,len;
       for(unsigned k=0;k<4;k++) scale=fmax(scale,fabs(coords[k]));
       data.axial_scale=scale;
-      px=coords[0]/scale;py=coords[1]/scale;dx=coords[2]/scale-px;dy=coords[3]/scale-py;len=hypot(dx,dy);
+      px=coords[0]/scale;py=coords[1]/scale;dx=coords[2]/scale-px;dy=coords[3]/scale-py;len=exr_axial_norm(dx,dy);
       data.axial_x=px;data.axial_y=py;data.axial_ux=len ? dx/len : 0;data.axial_uy=len ? dy/len : 0;data.axial_length=len;
       data.cached_coord[0]=data.cached_coord[1]=NAN;
       if(len>0 && !data.axial_ux) data.cached_axis=1;
@@ -229,7 +305,10 @@ static exr_status source_draw(exr_pdf_function *function,exr_pdf_colorspace *spa
     } else {
       radial.source=&data;radial.cone=radial_setup(coords);data.radial=radial_sample;data.radial_context=&radial;
     }
-    data.work=work;data.rgb=rgb;data.inks=inks.pixels;data.rgb_pixel=gradient_pixel;
+    data.unit_rgb=1;
+    for(unsigned i=0;i<AXIAL_SAMPLES*3;i++) if(!(rgb[i]>=0 && rgb[i]<=1)) { data.unit_rgb=0;break; }
+    data.work=work;data.rgb=rgb;data.inks=inks.pixels;
+    data.rgb_setup=gradient_setup;data.rgb_pixel=gradient_pixel;
     status=emit(context,&source,matrix,paint,e);
   }
   exr_icc_free(profile);free(inks.pixels);free(rgb);return status;

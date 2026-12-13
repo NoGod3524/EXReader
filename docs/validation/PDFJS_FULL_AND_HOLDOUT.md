@@ -2,6 +2,23 @@
 
 [Source tables and diagnostics](../../tools/hell_corpus/wild/tables.md) · [Inputs and replay commands](../../tools/hell_corpus/wild/README.md) · [Original blind study](PDFJS_WILD_500.md)
 
+## Gradient sampling after the holdout repairs
+
+The [before](../../tools/hell_corpus/wild/gradient-before.json) and [after](../../tools/hell_corpus/wild/gradient-after.json) runs used the same 33 inputs on one Windows host. They compare the engine at `affac94be` with the gradient optimization built on that commit. The JSON records both binary digests. Each file contributes the median of five open-plus-render trials after an untimed capture. Times below are medians across files in milliseconds.
+
+| Selection | Native before → after | WASM before → after | PDF.js before → after |
+|:---|---:|---:|---:|
+| 6 axial gradients | 15.21 → 10.25 | 20.59 → 9.12 | 3.14 → 3.44 |
+| 6 radial gradients | 24.39 → 12.68 | 21.13 → 12.21 | 2.86 → 3.07 |
+| All 12 gradients | 22.64 → 10.41 | 21.01 → 11.75 | 2.96 → 3.29 |
+| All 28 vector controls | 11.54 → 7.84 | 16.49 → 9.36 | 3.21 → 3.44 |
+
+Opaque RGB gradients reuse the transformed half-pixel offsets for four samples. Nested expanding circles can share the same quadratic coefficients. Near extension boundaries, unstable roots and byte rounding thresholds, the renderer uses the original sampler. Both engines kept all 33 original raster hashes. PDF.js still had the lowest median on these controls.
+
+The Native median improved on all 12 gradients and WASM improved on 11. WASM's `axial-power-ft` measured 116.37 ms during the second run, with 74.18% host CPU use across that file's three readers. Its earlier median was 19.82 ms. A [separate nine-trial check](../../tools/hell_corpus/wild/gradient-repeat.json) measured 7.46 ms with 26.82% CPU use and identical pixels. The table retains the 116.37 ms observation.
+
+The [68 additional checks](../../tests/check_pdf_gradients.py) cover skew, reflection, fractional clips, several shading functions, short axes and concentric circles. The previous WASM build differed from Native on seven pixels in two of these cases. Normalized axis lengths now use the same arithmetic on both platforms. Both builds reproduce the original Native pixels in all 68 cases.
+
 ## Follow-up on the three incomplete papers
 
 After these repairs, [the same 500-file sample](../../tools/hell_corpus/wild/holdout/recheck-500.json) completed **909/909 pages** and text extraction in **500/500 files** across all three engines. The 497 previously successful EXReader raster sets and 498 successful text digests stayed identical. Native and WASM agreed on every file. Mean SSIM against PDF.js was 0.9890 and text similarity averaged 99.29%. Normalized text matched exactly on 180 files. This is a post-repair measurement.

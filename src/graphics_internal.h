@@ -104,14 +104,27 @@ exr_status exr_image_budget_status(exr_status status,exr_error *error);
 unsigned char *exr_image_take_pixels(unsigned char *pixels,size_t size);
 
 int exr_image_format_detect(const void *data,size_t size);
+/* Components of the normalized gradient axis are in [-2,2]. Evaluate
+   the same rounded length on Native and WASM, including endpoint ties.
+   A very short axis still needs hypot's underflow protection. */
+static inline double exr_axial_norm(double dx,double dy) {
+  double squared=dx*dx+dy*dy;
+  return squared>1e-280 ? sqrt(squared) : hypot(dx,dy);
+}
+typedef struct {
+  double x[4],y[4],xx,xy,yx,yy;
+  int enabled;
+} exr_gradient_steps;
 typedef struct {
   double coords[6];const double *rgb;const unsigned char *inks;exr_raster_work *work;
   double axial_scale,axial_x,axial_y,axial_ux,axial_uy,axial_length;
   double cached_coord[2],cached_color[2][4],cached_shape[2];
-  unsigned type,extend0,extend1,cached_space,cached_axis,cached_slot;
+  unsigned type,extend0,extend1,cached_space,cached_axis,cached_slot,unit_rgb;
   exr_paint_sample_fn radial;
   void *radial_context;
-  int (*rgb_pixel)(void *context,double px,double py,const double inv[6],double rgb[4]);
+  void (*rgb_setup)(void *context,const double inv[6],double mx,double my,exr_gradient_steps *steps);
+  int (*rgb_pixel)(void *context,const exr_gradient_steps *steps,double px,double py,
+                   const double inv[6],double threshold,double rgb[4]);
 } exr_shading_paint_source;
 exr_status exr_axial_shading_sample(void *context,double x,double y,unsigned space,
                                     double color[4],double *shape,double *opacity,exr_error *error);

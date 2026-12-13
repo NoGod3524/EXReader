@@ -61,15 +61,33 @@ Outcome digest `7d902fe7010833fcc893e9cc529c126264a9fcf0add71b71ac99b46529aa4ad8
 
 ## Gradient controls
 
+[Before](perf-before.json) · [After](perf-after.json)
+
 Median open plus render time in milliseconds. Each file contributes the median of five paired sums. Axial and radial rows are subsets of the vector group. PDF.js ran in both rounds.
 
 | Control | Files | Native before | After | WASM before | After | PDF.js before | After |
 |:---|---:|---:|---:|---:|---:|---:|---:|
 | All vectors | 28 | 20.04 | 13.22 | 18.04 | 15.01 | 2.55 | 3.52 |
+| Axial and radial | 12 | 32.51 | 21.65 | 28.23 | 21.04 | 2.55 | 3.79 |
 | Axial | 6 | 28.16 | 21.65 | 23.40 | 20.94 | 2.48 | 3.67 |
 | Radial | 6 | 37.79 | 21.69 | 51.80 | 21.18 | 2.80 | 4.00 |
 | CMYK tensor patch | 1 | 278.32 | 38.57 | 307.25 | 46.37 | 6.71 | 6.91 |
 | Function shading | 1 | 80.46 | 11.50 | 88.89 | 18.08 | 4.29 | 7.14 |
+
+## Gradient sampling after holdout repairs
+
+[Before](gradient-before.json) · [After](gradient-after.json)
+
+Median open plus render time in milliseconds. Each file contributes the median of five paired sums. Axial and radial rows are subsets of the vector group. PDF.js ran in both rounds.
+
+| Control | Files | Native before | After | WASM before | After | PDF.js before | After |
+|:---|---:|---:|---:|---:|---:|---:|---:|
+| All vectors | 28 | 11.54 | 7.84 | 16.49 | 9.36 | 3.21 | 3.44 |
+| Axial and radial | 12 | 22.64 | 10.41 | 21.01 | 11.75 | 2.96 | 3.29 |
+| Axial | 6 | 15.21 | 10.25 | 20.59 | 9.12 | 3.14 | 3.44 |
+| Radial | 6 | 24.39 | 12.68 | 21.13 | 12.21 | 2.86 | 3.07 |
+| CMYK tensor patch | 1 | 39.40 | 38.86 | 45.54 | 49.97 | 6.46 | 7.92 |
+| Function shading | 1 | 15.58 | 15.87 | 17.96 | 17.66 | 6.52 | 4.84 |
 
 ## Reproduction
 

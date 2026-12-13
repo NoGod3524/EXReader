@@ -278,7 +278,7 @@ exr_status exr_axial_shading_sample(void *context,double x,double y,unsigned spa
     double dx,dy;
     scale=fmax(scale,fmax(fabs(x),fabs(y)));
     px=s->coords[0]/scale;py=s->coords[1]/scale;
-    dx=s->coords[2]/scale-px;dy=s->coords[3]/scale-py;length=hypot(dx,dy);
+    dx=s->coords[2]/scale-px;dy=s->coords[3]/scale-py;length=exr_axial_norm(dx,dy);
     ux=length ? dx/length : 0;uy=length ? dy/length : 0;
   } else if(s->cached_axis) {
     coord=s->cached_axis==1 ? y : x;

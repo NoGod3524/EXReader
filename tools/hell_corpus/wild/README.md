@@ -4,6 +4,15 @@
 
 This study measures how the readers handle a mix of published documents outside the [472-file suite](../../../docs/validation/PDFJS_200_BENCHMARK.md). Its five sources get equal weight. A recurring production template can affect a whole group. Use the group breakdown when evaluating an application with a different document mix.
 
+## Gradient sampling
+
+See the [latest controlled results](tables.md#gradient-sampling-after-holdout-repairs) and [method](../../../docs/validation/PDFJS_FULL_AND_HOLDOUT.md#gradient-sampling-after-the-holdout-repairs). Both readers kept the same raster hashes for all 33 controls. For the separate 68-page gradient check, first run the benchmark command in [Reproduce the current checks](#reproduce-the-current-checks) to prepare the local font directory. Then run these commands from the repository root.
+
+```powershell
+python tests/check_pdf_gradients.py --library build/rel/libexreader.dll
+python tools/hell_corpus/wild_scorecard.py --out build/wild/tables.md
+```
+
 ## After the blind run
 
 The [original blind evidence](holdout/blind-500.json) records the three incomplete documents. The [all-page replay](holdout/full-3.json) measures the repaired engine on all 47 pages of those papers, including 41 pages outside the sample. All three readers rendered and extracted text on every page. Native and WASM produced identical per-file hashes for pixels and normalized text. Mean SSIM against PDF.js reached 0.9951, and mean text similarity reached 99.91%.

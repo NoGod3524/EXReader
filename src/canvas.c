@@ -1356,6 +1356,11 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
   for(unsigned k=0;k<6;k++) if(!isfinite(inv[k])) return finish(c,exr_fail(e,EXR_LIMIT,"Paint source inverse exceeds precision"),e);
   space=c->cmyk_groups ? EXR_GROUP_CMYK : EXR_GROUP_RGB;components=c->cmyk_groups ? 4 : 3;
   const exr_shading_paint_source *axial=source.sample==exr_axial_shading_sample ? source.context : NULL;
+  exr_gradient_steps steps={0};
+  if(axial && axial->rgb_setup && !state && alpha==1 && c->bitmap.channels==4 &&
+     space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL)
+    axial->rgb_setup(source.context,inv,fabs((double)c->offset_x)+c->bitmap.width,
+                     fabs((double)c->offset_y)+c->bitmap.height,&steps);
   unsigned phase_mask=0;
   if(axial && c->fixed_bitmap && space==EXR_GROUP_RGB && axial->axial_length>0) {
     /* Banding is visible when a full-range ramp spans more pixels than
@@ -1557,7 +1562,8 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
       unsigned coverage=clip_row ? clip_row[x] : 255;
       double colors[4]={0},sum_alpha=0,sum_shape=0,object_alpha,object_shape;
       if(fast && coverage==255) {
-        int hits=axial->rgb_pixel(source.context,(double)x+c->offset_x+.25,(double)y+c->offset_y+.25,inv,colors);
+        int hits=axial->rgb_pixel(source.context,&steps,(double)x+c->offset_x+.25,(double)y+c->offset_y+.25,inv,
+                                  threshold[x&phase_mask],colors);
         if(hits>=0) {
           axial->work->used+=sample_cost;
           if(hits==4) {

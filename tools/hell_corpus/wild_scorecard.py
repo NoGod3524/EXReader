@@ -54,18 +54,21 @@ def cohort(lines, label, data):
     lines.extend([f"Outcome digest `{data['outcomes_sha256']}`", ""])
 
 
-def controls(lines):
-    stages = [read(name) for name in ("perf-before.json", "perf-after.json")]
+def controls(lines, stem, title):
+    stages = [read(f"{stem}-{stage}.json") for stage in ("before", "after")]
     for data in stages:
         validate_controls(data)
     before, after = (data["documents"] for data in stages)
     if any(a["sha256"] != b["sha256"] for a, b in zip(before, after, strict=True)):
         raise ValueError("unpaired controls")
-    lines.extend(["## Gradient controls", "",
+    lines.extend([f"## {title}", "",
+                  f"[Before]({stem}-before.json) · [After]({stem}-after.json)", "",
                   "Median open plus render time in milliseconds. Each file contributes the median of five paired "
                   "sums. Axial and radial rows are subsets of the vector group. PDF.js ran in both rounds.", ""])
     times = []
-    for name, prefix in (("All vectors", "vectors-shadings/"), ("Axial", "vectors-shadings/axial"),
+    for name, prefix in (("All vectors", "vectors-shadings/"),
+                         ("Axial and radial", ("vectors-shadings/axial", "vectors-shadings/radial")),
+                         ("Axial", "vectors-shadings/axial"),
                          ("Radial", "vectors-shadings/radial"), ("CMYK tensor patch", "real-samples/shading-mesh7-cmyk"),
                          ("Function shading", "real-samples/shading-function-inks")):
         groups = [[r for r in rows if r["id"].startswith(prefix)] for rows in (before, after)]
@@ -92,7 +95,8 @@ def render(full, blind):
              "Exact text and similarity use complete, nonempty pairs. Each file has equal weight.", ""]
     cohort(lines, "First 500 PDFs, every page", full)
     cohort(lines, "Next 500 PDFs, blind sample", blind)
-    controls(lines)
+    controls(lines, "perf", "Gradient controls")
+    controls(lines, "gradient", "Gradient sampling after holdout repairs")
     lines.extend(["## Reproduction", "", "Run `python tools/hell_corpus/wild_scorecard.py --out build/wild/tables.md` "
                   "from the repository root. The command reads the published JSON files offline.", ""])
     for key, text in (("native_sha256", "Native DLL"), ("wasm_sha256", "WASM"),

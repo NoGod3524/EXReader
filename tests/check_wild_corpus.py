@@ -343,7 +343,21 @@ class FullDocuments(unittest.TestCase):
             wild_compare.validate(final, MANIFEST)
 
     def test_gradient_controls(self):
-        before, after = evidence("perf-before"), evidence("perf-after")
+        self.compare_controls("perf", ["real-samples/shading-mesh7-cmyk"])
+
+    def test_gradient_sampling(self):
+        self.compare_controls("gradient", [])
+        after, repeat = evidence("gradient-after"), evidence("gradient-repeat")
+        for key in ("native_sha256", "wasm_sha256", "pdfjs_zip_sha256", "runner_sha256", "manifest_sha256"):
+            self.assertEqual(after["run"][key], repeat["run"][key])
+        self.assertEqual(repeat["run"]["rounds"], 9)
+        self.assertEqual(repeat["run"]["selection"], ["vectors-shadings/axial-power-ft"])
+        validate_measurements(repeat["documents"], repeat["run"])
+        self.assertEqual(len(repeat["documents"]), 1)
+        wild.compare_repeat(after, repeat)
+
+    def compare_controls(self, stem, expected_changes):
+        before, after = evidence(stem + "-before"), evidence(stem + "-after")
         for key in ("manifest_sha256", "pdfjs_zip_sha256", "node_sha256", "selection", "build", "cpu"):
             self.assertEqual(before["run"][key], after["run"][key])
         for stage in (before, after):
@@ -361,7 +375,7 @@ class FullDocuments(unittest.TestCase):
             if a["native"]["rgba_sha256"] != b["native"]["rgba_sha256"]:
                 changed.append(b["id"])
                 self.assertGreaterEqual(b["native"]["vs_pdfjs"]["ssim"], a["native"]["vs_pdfjs"]["ssim"])
-        self.assertEqual(changed, ["real-samples/shading-mesh7-cmyk"])
+        self.assertEqual(changed, expected_changes)
 
     def test_host_fonts(self):
         sample = evidence("host-fonts")
