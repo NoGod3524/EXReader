@@ -59,3 +59,22 @@ PR #291 合入完整 JBIG2 解码器、PDF.js 文本/渲染一致性改进（40/
 PR #292 合入 5 大堡垒（全量受损 PDF 恢复、31 组内置 CJK CMap 与 Standard-14 度量修复、缺失 `/AP` 批注合成与 Tiling Pattern、Range 按需流式分页与多 Worker 池、472 份地狱级对比基准）后，真实 PDF 页面签名按预期更新（性能/内存 0 越界 0 告警，见 [check 48959387200](https://github.com/NoGod3524/EXReader/actions/runs/48959387200)），并在提交 `dbd5fe45d` 上通过真实 CI `freeze`（[48961135961](https://github.com/NoGod3524/EXReader/actions/runs/48961135961) EPYC 7763、[48961148949](https://github.com/NoGod3524/EXReader/actions/runs/48961148949) Xeon 8573C）原样重冻登记新基线。
 
 PR #293 合入 4 路加速与能力升级（Mesh 渐变 70× / 透明度组 38× 加速、Symbol/ZapfDingbats 矢量字形与小字号度量修复、2.32 MiB 定向 Asyncify 瘦身 WASM、OCG 图层与数字签名检查 API）后，真实 PDF 页面签名按预期更新（性能/内存 0 越界 0 告警，见 [check 49029496634](https://github.com/NoGod3524/EXReader/actions/runs/49029496634)），并在提交 `b498fcef8` 上通过真实 CI `freeze`（[49030129383](https://github.com/NoGod3524/EXReader/actions/runs/49030129383) Xeon 8573C、[49030136347](https://github.com/NoGod3524/EXReader/actions/runs/49030136347) EPYC 7763）原样重冻登记新基线。
+
+## PR #294 的 NIST 图片预览与 E1 复核
+
+[首次检查 49106984604](https://github.com/NoGod3524/EXReader/actions/runs/49106984604) 在 AMD EPYC 7763 上测试了 PR 提交 `b77428a8dd5cf652b60291df4d08c6354e2137aa` 的合并预览 `6d9d517363b2838c3ba1e34fcb6042c41539b0cd`。性能和内存均无越界，无警告。八份文档的 248 项页面记录中，仅 [NIST AI RMF](https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.100-1.pdf) 第 15、16 页的像素摘要改变。文本、位置及尺寸全部一致。
+
+两页各有一幅超过 8 Mi 像素的 Flate 压缩 RGB 图和软遮罩。小尺寸预览在解码时先对连续样本取平均。用 [R2 留存的同一原件](https://github.com/NoGod3524/EXReader/actions/runs/49106984515/artifacts/16672863141)、门禁固定字体和 612 × 792 白底，在 Node 中重放主分支 `8a5b6a8e5` 与 PR `b77428a8d` 的 Web 模块，四个 FNV-1a 摘要均复现了门禁记录。下表为整页 RGB 通道的平均绝对误差，取值范围为 0 至 255。两版的 alpha 全部相同。
+
+| 页码 | 改变的像素数 | 对比 PDF.js 6.5.438，原版 → 新版 | 对比 PyMuPDF 1.28.2，原版 → 新版 |
+| --- | ---: | ---: | ---: |
+| 15 | 4,920 | 0.858891 → 0.847569 | 2.553704 → 2.526796 |
+| 16 | 36,510 | 2.810982 → 2.603795 | 4.601965 → 4.566340 |
+
+在提交 [268d2b5ef39162b9c278dd3f223a63cb1118ccea](https://github.com/NoGod3524/EXReader/commit/268d2b5ef39162b9c278dd3f223a63cb1118ccea) 上独立采集三次。三次均从 40 份原始输出复算，页面签名与上述检查完全一致。每个不同环境通过 `e1_reading_gate.py register` 登记 GitHub 原始 ZIP，保留原有预算公式和门禁。
+
+| 采集任务 | CPU | 处理 |
+| --- | --- | --- |
+| [49108248603](https://github.com/NoGod3524/EXReader/actions/runs/49108248603/attempts/1) | AMD EPYC 7763 64-Core Processor | 登记原始 ZIP |
+| [49108250251](https://github.com/NoGod3524/EXReader/actions/runs/49108250251/attempts/1) | AMD EPYC 7763 64-Core Processor | 同环境复测，保留首次登记 |
+| [49108252295](https://github.com/NoGod3524/EXReader/actions/runs/49108252295/attempts/1) | INTEL(R) XEON(R) PLATINUM 8573C | 登记原始 ZIP |
