@@ -1,10 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /* L11: included by shell_docedit.inc in place of its original de_save(). */
-static DWORD de_save_error;
 static int de_save_to(const char *destination) {
   void *bytes=NULL;size_t size=0;exr_error error={0};
-  wchar_t absolute[MAX_PATH],temp[MAX_PATH]=L"",directory[MAX_PATH];
-  HANDLE file=INVALID_HANDLE_VALUE;int ok=0;DWORD failure=ERROR_SUCCESS;
+  wchar_t absolute[MAX_PATH];DWORD failure=ERROR_SUCCESS;
   char *path=NULL;
   if(!de.doc)return 0;
   de_save_error=0;
@@ -18,41 +16,13 @@ static int de_save_to(const char *destination) {
   }
   exr_status status=exr_edit_docx_write(de.doc,&bytes,&size,&error);
   if(status!=EXR_OK) {free(path);de_error(L"无法生成 DOCX",status,&error);return 0;}
-  wcscpy(directory,absolute);
-  wchar_t *slash=wcsrchr(directory,L'\\');
-  if(!slash) {failure=ERROR_BAD_PATHNAME;goto done;}
-  slash[1]=0;
-  if(!GetTempFileNameW(directory,L"exr",0,temp))goto system_error;
-  file=CreateFileW(temp,GENERIC_WRITE,0,NULL,TRUNCATE_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
-  if(file==INVALID_HANDLE_VALUE)goto system_error;
-  for(size_t at=0;at<size;) {
-    DWORD written=0,want=(DWORD)((size-at)>0x100000 ? 0x100000:size-at);
-    if(!WriteFile(file,(char *)bytes+at,want,&written,NULL))goto system_error;
-    if(written!=want) {failure=ERROR_WRITE_FAULT;goto done;}
-    at+=written;
-  }
-  if(!FlushFileBuffers(file))goto system_error;
-  if(!CloseHandle(file)) {file=INVALID_HANDLE_VALUE;goto system_error;}
-  file=INVALID_HANDLE_VALUE;
-  /* Respect the destination's read-only attribute even if rename is permitted. */
-  DWORD attributes=GetFileAttributesW(absolute);
-  if(attributes!=INVALID_FILE_ATTRIBUTES && (attributes&FILE_ATTRIBUTE_READONLY)) {
-    failure=ERROR_ACCESS_DENIED;goto done;
-  }
-  ok=ReplaceFileW(absolute,temp,NULL,0,NULL,NULL)!=0;
-  if(!ok && GetLastError()==ERROR_FILE_NOT_FOUND)
-    ok=MoveFileExW(temp,absolute,MOVEFILE_WRITE_THROUGH)!=0;
-  if(!ok)goto system_error;
-  goto done;
-system_error:
-  failure=GetLastError();
+  failure=de_write_docx(absolute,bytes,size);
 done:
-  if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
-  if(!ok && temp[0])DeleteFileW(temp);
   exr_free(bytes);
-  if(!ok) {
+  if(failure) {
+    de_save_error=failure;
+    if(failure==ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) {free(path);return 0;}
     wchar_t reason[512]=L"",message[768];
-    de_save_error=failure ? failure:ERROR_WRITE_FAULT;
     FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM|FORMAT_MESSAGE_IGNORE_INSERTS,NULL,
       de_save_error,0,reason,512,NULL);
     swprintf(message,768,L"无法保存 DOCX（%lu）：%ls 修改仍保留在编辑器中。",
