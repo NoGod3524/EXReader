@@ -4,6 +4,20 @@
 
 This study measures how the readers handle a mix of published documents outside the [472-file suite](../../../docs/validation/PDFJS_200_BENCHMARK.md). Its five sources get equal weight. A recurring production template can affect a whole group. Use the group breakdown when evaluating an application with a different document mix.
 
+## Both cohorts in full
+
+[All-page evidence and source tables](full/README.md) include the first full pass over the second cohort and both repair replays. The [initial run](full/second-initial.json) used revision `97c270e2e`. Each run identifies the exact Native and WASM binaries. The recorded revision identifies the checkout used for the build, including runs with local patches.
+
+With the two verified input sets and Node dependencies described below, repeat the two sweeps and check both against the frozen page plans. Choose unused output names or resume an interrupted sweep with `--resume` and its original binaries.
+
+```powershell
+$lib = "build/rel/libexreader.dll"
+$wild = "tools/hell_corpus/wild"
+python -B tools/hell_corpus/wild_compare.py --library $lib --wild-manifest "$wild/manifest.json" --scope all --jobs 4 --out build/wild/first-verified.json
+python -B tools/hell_corpus/wild_compare.py --library $lib --wild-manifest "$wild/holdout/manifest.json" --scope all --jobs 4 --out build/wild/second-verified.json
+python -B tools/hell_corpus/wild_complete.py build/wild/first-verified.json build/wild/second-verified.json "$wild/full/second-initial.json" --out build/wild/replay
+```
+
 ## Gradient sampling
 
 See the [latest controlled results](tables.md#gradient-sampling-after-holdout-repairs) and [method](../../../docs/validation/PDFJS_FULL_AND_HOLDOUT.md#gradient-sampling-after-the-holdout-repairs). Both readers kept the same raster hashes for all 33 controls. For the separate 68-page gradient check, first run the benchmark command in [Reproduce the current checks](#reproduce-the-current-checks) to prepare the local font directory. Then run these commands from the repository root.

@@ -10,10 +10,10 @@ typedef struct { size_t used,limit; } exr_raster_work;
 /* Internal flag: the group blends in DeviceGray, so painted colours are reduced
    to luminance before they reach the raster. */
 #define EXR_GROUP_GRAY 0x100u
-/* Private four-component JPEG samples, before PDF Decode and color conversion.
-   channels==4 stores C/M/Y/K, not RGBA. */
-exr_status exr_jpeg_cmyk_decode(const void *data,size_t size,const exr_control *control,
-                               exr_bitmap *out,exr_error *error);
+/* PDF JPEG samples. Three components produce RGBA, four preserve CMYK
+   for PDF Decode, color keys and ICC conversion. */
+exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
+                              const exr_control *control,exr_bitmap *out,exr_error *error);
 /* Non-isolated working pixels: premultiplied RGB, complete alpha, group-only
    alpha. A NULL buffer keeps the original compact 8-bit drawing path. */
 typedef struct exr_composite_state {

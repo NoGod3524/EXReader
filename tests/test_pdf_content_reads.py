@@ -96,18 +96,30 @@ def check_render_compatibility(capture):
     encoder = zlib.compressobj()
     assert capture(clipped_text(encoder.compress(head) + encoder.flush(zlib.Z_SYNC_FLUSH)))[1] == b'kept'
 
-    def reflected_type3(bounds, matrix='.001 0 0 -.001 0 0'):
+    def located(matrix, offset):
         doc = PDF()
-        glyph = doc.stream('500 0 0 -500 500 0 d1 0 -500 500 500 re f')
+        doc.page(f'0 0 2 2 re f BT /F 1 Tf 3 Tr {matrix} Tm {offset} TD (A) Tj ET',
+                 '/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>')
+        return doc.finish()
+
+    assert capture(located('.000001 0 0 .000001 0 0', '80000000 90000000'))[1] == b'A'
+    capture(located('1 0 0 1 0 0', '80000000 90000000'), EXR_FORMAT)
+
+    def reflected_type3(bounds, matrix='.001 0 0 -.001 0 0', program=None):
+        doc = PDF()
+        glyph = doc.stream(program or '500 0 0 -500 500 0 d1 0 -500 500 500 re f')
         face = f'''<< /Type /Font /Subtype /Type3 /FontBBox [{bounds}] /FontMatrix [{matrix}]
           /FirstChar 65 /LastChar 65 /Widths [500] /Encoding << /Differences [65 /A] >>
           /CharProcs << /A {glyph} >> >>'''
-        doc.page('BT /F 40 Tf 2 2 Td (A) Tj ET', f'/Font << /F {face} >>', box='0 0 32 32')
+        doc.page('0 0 1 1 re f BT /F 40 Tf 2 2 Td (A) Tj ET', f'/Font << /F {face} >>', box='0 0 32 32')
         return doc.finish()
 
     assert capture(reflected_type3('0 0 500 -500')) == capture(reflected_type3('0 -500 500 0'))
     capture(reflected_type3('0 0 500 -500', '.001 0 0 .001 0 0'), EXR_FORMAT)
     capture(reflected_type3('500 -500 0 0'), EXR_FORMAT)
+    assert capture(reflected_type3('0 -500 500 0', program='500 0 0 0 500 -500 d1')) == capture(
+        reflected_type3('0 -500 500 0', program='500 0 d0'))
+    capture(reflected_type3('0 -500 500 0', program='500 0 0 0 500 -500 d1 0 0 8 8 re f'), EXR_FORMAT)
 
 
 def check_math_alternates(capture):
@@ -163,8 +175,31 @@ def check_math_alternates(capture):
     capture(sample(header + lookup + words(1, 14, 1, 8, 2, 3, 3, 1, 1, 2)), EXR_FORMAT)
 
 
+def check_progressive_preview(capture):
+    # Flat 4:4:4 progressive JPEG with one DC and three AC scans. Coefficients
+    # plus source planes use 108 MiB. Keeping them for RGBA would add 48 MiB.
+    def marker(code, data):
+        return pack('>BBH', 255, code, len(data) + 2) + data
+
+    def render(w, h):
+        blocks = w * h // 64
+        data = b'\xff\xd8' + marker(219, b'\0' + b'\1' * 64)
+        data += marker(194, pack('>BHHB', 8, h, w, 3) + b'\1\x11\0\2\x11\0\3\x11\0')
+        data += marker(196, (b'\0\1' + bytes(16)) + (b'\x10\1' + bytes(16)))
+        data += marker(218, b'\3\1\0\2\0\3\0\0\0\0') + bytes(3 * blocks // 8)
+        for component in range(1, 4):
+            data += marker(218, bytes([1, component, 0, 1, 63, 0])) + bytes(blocks // 8)
+        doc = PDF()
+        image = doc.stream(data + b'\xff\xd9', f'/Type /XObject /Subtype /Image /Width {w} /Height {h} '
+                           '/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode')
+        doc.page('q 64 0 0 48 0 0 cm /I Do Q', f'/XObject << /I {image} >>', box='0 0 64 48')
+        return capture(doc.finish())
+
+    assert render(4096, 3072) == render(64, 64)
+
+
 def check_reduced_flate(capture):
-    def image(width, height, rgb, gray=None, damage=False):
+    def image(width, height, rgb, gray=None, damage=False, params=''):
         doc = PDF()
         dims = f'/Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /Filter /FlateDecode'
         mask = ''
@@ -174,7 +209,7 @@ def check_reduced_flate(capture):
         data = zlib.compress(rgb)
         if damage:
             data = data[:-1] + bytes([data[-1] ^ 1])
-        pixels = doc.stream(data, f'{dims} /ColorSpace /DeviceRGB {mask}')
+        pixels = doc.stream(data, f'{dims} /ColorSpace /DeviceRGB {mask} {params}')
         doc.page('q 1025 0 0 2 0 0 cm /Im Do Q', f'/XObject << /Im {pixels} >>', box='0 0 1025 2')
         return doc.finish()
 
@@ -184,6 +219,24 @@ def check_reduced_flate(capture):
     reference = bytes([50, 10, 100])*1024 + bytes([10, 30, 90]) + bytes([60, 40, 20])*1025
     ref_alpha = bytes([127])*1024 + bytes([255]) + bytes([200])*1025
     assert capture(image(8193, 9, rgb, alpha)) == capture(image(1025, 2, reference, ref_alpha))
+    # Cycle through PNG filters, including an Up row that reads across bands.
+    stride = 8193 * 3
+    encoded, above = bytearray(), bytes(stride)
+    for y, mode in enumerate([0, 1, 2, 3, 4, 1, 3, 4, 2]):
+        row = rgb[y * stride:(y + 1) * stride]
+        encoded.append(mode)
+        for x, value in enumerate(row):
+            left, up, corner = row[x - 3] if x >= 3 else 0, above[x], above[x - 3] if x >= 3 else 0
+            p = left + up - corner
+            paeth = min((left, up, corner), key=lambda v: abs(p - v))
+            encoded.append((value - (0, left, up, (left + up) // 2, paeth)[mode]) % 256)
+        above = row
+    params = '/DecodeParms << /Predictor 15 /Colors 3 /Columns 8193 >>'
+    assert capture(image(8193, 9, encoded, alpha, params=params)) == capture(image(1025, 2, reference, ref_alpha))
+    capture(image(8193, 9, encoded, params=params.replace('8193', '8192')), EXR_FORMAT)
+    capture(image(8193, 9, encoded[:-1], params=params), EXR_FORMAT)
+    encoded[0] = 5
+    capture(image(8193, 9, encoded, params=params), EXR_FORMAT)
     # A partial final block is padded to exactly 16 RGB pixels.
     pixels = bytes([6, 30, 12])*11
     assert capture(image(11, 1, pixels)) == capture(image(11, 1, pixels+bytes(15)))
@@ -194,6 +247,21 @@ def check_reduced_flate(capture):
     capture(image(8193, 9, rgb, damage=True), EXR_FORMAT)
     capture(image(16385, 1, b''), EXR_LIMIT)
     capture(image(8192, 4097, b''), EXR_LIMIT)
+
+    # Six independent PNG-predictor images fit in the decoded cache. Growing
+    # each by every power of two would exhaust the shared page work budget.
+    def panel(count):
+        doc = PDF()
+        raw = zlib.compress((b'\x02' + bytes(2880 * 3)) * 1440, 1)
+        attrs = ('/Type /XObject /Subtype /Image /Width 2880 /Height 1440 /BitsPerComponent 8 '
+                 '/ColorSpace /DeviceRGB /Filter /FlateDecode '
+                 '/DecodeParms << /Predictor 10 /Colors 3 /Columns 2880 >>')
+        objects = ' '.join(f'/I{i} {doc.stream(raw, attrs)}' for i in range(count))
+        ops = ' '.join(f'/I{i} Do' for i in range(count))
+        doc.page('64 0 0 32 0 0 cm ' + ops, f'/XObject << {objects} >>', box='0 0 64 32')
+        return capture(doc.finish())
+
+    assert panel(6) == panel(1)
 
     # Only a small display preview may cross 32 Mi pixels. Supply the
     # large gray plane in bands to keep the test's memory use bounded.
@@ -247,6 +315,7 @@ def check_ocr(sdk, path):
 
     check_render_compatibility(capture)
     check_math_alternates(capture)
+    check_progressive_preview(capture)
     check_reduced_flate(capture)
     controls = {}
     for key, variant, data in examples():

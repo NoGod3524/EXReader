@@ -132,6 +132,9 @@ exr_status exr_vector_dash(const exr_vector_polyline *source,const double *lengt
           r.remaining=0; r.active=0; continue;
         }
         if(remaining==left || equal(next,current)) { failed(&r,EXR_LIMIT,"Dash length is below coordinate precision"); goto done; }
+        /* Interpolation can round onto the endpoint while subtraction
+           still reports a sub-ULP tail. Do not dash that tail again. */
+        if(equal(next,end)) remaining=0;
         if(!(r.index&1)) {
           if(!r.active) { if(!begin(&r,current)) goto done; r.active=1; }
           if(!append(&r,next)) goto done;

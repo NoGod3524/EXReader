@@ -21,6 +21,7 @@ import wild_report as wild  # noqa: E402
 import wild_recheck  # noqa: E402
 import wild_full  # noqa: E402
 import wild_compare  # noqa: E402
+import wild_complete  # noqa: E402
 import wild_followup  # noqa: E402
 import wild_holdout  # noqa: E402
 import wild_scorecard  # noqa: E402
@@ -407,6 +408,38 @@ class FullDocuments(unittest.TestCase):
                 self.assertEqual(row[e]["text_chars"], length)
                 self.assertEqual(row[e]["text_sha256"], base["pdfjs"]["text_sha256"])
             self.assertEqual(row["native"]["rgba_sha256"], row["wasm"]["rgba_sha256"])
+
+    def test_thousand_complete_files(self):
+        missing = wild_complete.remaining()
+        self.assertEqual((len(missing), sum(map(len, missing.values()))), (354, 5871))
+        first, second, initial = map(evidence, ("full/first", "full/second", "full/second-initial"))
+        report = wild_complete.render(first, second, initial)
+        self.assertEqual(report, (wild.PUBLISHED / "full/README.md").read_text(encoding="utf-8"))
+        self.assertEqual([record["outcomes_sha256"] for record in (first, second, initial)], [
+            "01d947f8fea7217f5e83604f89fd9a86c427d4146e7a46efc8c103a38905deba",
+            "66f40179142002c6e1118d9dc1c786e8450449b80e5fe6de2f09f1e6d8f90513",
+            "64bc0270397366d98d4e8ae07784c1bfb7750a5b9c6b5c5a1ce35b910cc3674c"])
+        for a, b in zip(initial["documents"], second["documents"], strict=True):
+            for e in ("native", "wasm"):
+                for success, key in (("rendered", "rgba_sha256"), ("text_ok", "text_sha256")):
+                    if a[e][success]:
+                        self.assertEqual(a[e][key], b[e][key], a["id"])
+        self.assertEqual(initial["summary"]["native"]["captured_pages"], 6812)
+        self.assertEqual(initial["summary"]["wasm"]["text_ok"], 499)
+        self.assertEqual(len({r["sha256"] for d in (first, second) for r in d["documents"]}), 1000)
+        for data, pages in ((first, 6729), (second, 6821)):
+            for e in ENGINES:
+                s = data["summary"][e]
+                self.assertEqual((s["opened"], s["rendered"], s["captured_pages"], s["text_ok"]),
+                                 (500, 500, pages, 500))
+                self.assertEqual((s["timeouts"], s["exits"]), (0, 0))
+            self.assertFalse(data["issues"])
+            for row in data["documents"]:
+                for key in "text_sha256", "rgba_sha256":
+                    self.assertEqual(row["native"][key], row["wasm"][key], row["id"])
+                self.assertEqual(row["native"].get("white_targets"), row["pdfjs"].get("white_targets"), row["id"])
+        with self.assertRaisesRegex(ValueError, "different readers"):
+            wild_complete.check(first, initial, initial)
 
     def test_independent_holdout(self):
         self.assertEqual(sha256(HOLDOUT.read_bytes()).hexdigest(),

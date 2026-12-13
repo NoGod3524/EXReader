@@ -2,6 +2,12 @@
 
 [Source tables and diagnostics](../../tools/hell_corpus/wild/tables.md) · [Inputs and replay commands](../../tools/hell_corpus/wild/README.md) · [Original blind study](PDFJS_WILD_500.md)
 
+## Full replay of both cohorts
+
+The [three-engine results](../../tools/hell_corpus/wild/full/README.md) cover every page at 640 pixels wide. The 909-page sample and the 47-page replay of three papers overlapped by six pages. Subtracting those 950 distinct pages from the 6,821-page cohort left 5,871 pages across 354 files.
+
+On the first full pass, EXReader rendered 6,812 pages and completed text extraction in 499 files. The remaining nine pages were in five PDFs. After the image, Type 3, text positioning and path fixes, all three readers completed both the 6,729-page original cohort and the 6,821-page second cohort. This measures completion. The tables report text and visual differences separately. The blind and targeted results below describe the earlier builds.
+
 ## Gradient sampling after the holdout repairs
 
 The [before](../../tools/hell_corpus/wild/gradient-before.json) and [after](../../tools/hell_corpus/wild/gradient-after.json) runs used the same 33 inputs on one Windows host. They compare the engine at `affac94be` with the gradient optimization built on that commit. The JSON records both binary digests. Each file contributes the median of five open-plus-render trials after an untimed capture. Times below are medians across files in milliseconds.

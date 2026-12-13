@@ -470,7 +470,10 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
     if(minimum<maximum && maximum>top && row<height_rows) bucketed[starts[row]++]=(uint32_t)i;
   }
   /* starts[row] now ends bucket row; bucket row begins at starts[row-1]. */
-  reuse_coverage=write_mask && (!control || !control->cancelled);
+  /* Coverage reuse probes the entire path for the next changed crossing.
+     Restrict it to the bounded four-scan batch. The streaming path below
+     only visits bucketed edges active on this row. */
+  reuse_coverage=use_batch && write_mask && (!control || !control->cancelled);
   for(y=top;y<bottom;y++) {
     unsigned sample,x;
     int build_coverage,keep_coverage;
@@ -585,7 +588,9 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
       } else {
         for(sample=0;sample<4;sample++) {
           double scan=y+(sample+.5)/4,previous=0; size_t n=0,at=0,sorting=0,levels=0; int winding=0;
-          if(!exr_vector_work(work,count)) goto limit;
+          /* Keep the batch charge on its low-budget fallback. Large
+             streaming paths have already paid to bucket the full path. */
+          if(!exr_vector_work(work,use_batch ? count : active_count)) goto limit;
           for(i=0;i<active_count;i++) {
             active_edge *e=&active[i];
             if(scan>=e->min_y && scan<e->max_y) {

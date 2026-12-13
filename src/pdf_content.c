@@ -66,11 +66,14 @@ static int multiply(double out[6],const double left[6],const double right[6]) {
   memcpy(out,m,sizeof(m)); return 1;
 }
 static int translate(double matrix[6],double x,double y) { const double move[6]={1,0,0,1,x,y}; return multiply(matrix,matrix,move); }
-static int numeric(exr_pdf_file *arena,uint32_t id,double *out) {
+static int bounded_number(exr_pdf_file *arena,uint32_t id,double *out,double bound) {
   const exr_pdf_value *v=exr_pdf_value_at(arena,id);
   if(!v || (v->kind!=EXR_PDF_INT && v->kind!=EXR_PDF_REAL)) return 0;
   *out=v->kind==EXR_PDF_INT ? (double)v->u.integer : v->u.number;
-  return isfinite(*out) && fabs(*out)<=1e7;
+  return isfinite(*out) && fabs(*out)<=bound;
+}
+static int numeric(exr_pdf_file *arena,uint32_t id,double *out) {
+  return bounded_number(arena,id,out,1e7);
 }
 static exr_status resolved(exr_pdf_file *file,uint32_t id,uint32_t *out,exr_error *error) { return exr_pdf_resolve(file,id,out,error); }
 static exr_status lookup_resource(content_reader *r,exr_pdf_file *arena,uint32_t name,const char *kind,
@@ -911,11 +914,15 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     int uncolored=!strcmp(name,"d1");
     if(!r->type3 || r->declared || count!=(uncolored ? 6u : 2u)) goto invalid;
     for(i=0;i<count;i++) if(!numeric(arena,values[i],numbers+i)) goto invalid;
-    if(numbers[1]!=0 || (uncolored && (numbers[2]>numbers[4] || numbers[3]>numbers[5]))) goto invalid;
+    if(numbers[1]!=0 || (uncolored && numbers[2]>numbers[4])) goto invalid;
+    /* Empty Type 3 glyphs sometimes have negative height. Accept the
+       advance only when the CharProc ends with that declaration. */
+    if(uncolored && numbers[3]>numbers[5]) { r->declared=2; return EXR_OK; }
     r->declared=1; if(uncolored) r->uncolored=1;
     return uncolored && r->graphics ? clip_bounds(r,numbers+2,error) : EXR_OK;
   }
   if(r->type3 && !r->declared) return exr_fail(error,EXR_FORMAT,"PDF Type3 CharProc must start with d0 or d1");
+  if(r->type3 && r->declared==2) goto invalid;
   if(r->uncolored) {
     const char *colors[]={"G","g","RG","rg","K","k","CS","cs","SC","sc","SCN","scn"};
     for(i=0;i<sizeof(colors)/sizeof(*colors);i++) if(!strcmp(name,colors[i])) return exr_fail(error,EXR_FORMAT,"Uncolored PDF Type3 CharProc cannot set colors");
@@ -1024,7 +1031,12 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
   if(!strcmp(name,"Tm") || !strcmp(name,"Td") || !strcmp(name,"TD") || !strcmp(name,"T*")) {
     size_t expected=!strcmp(name,"Tm") ? 6 : !strcmp(name,"T*") ? 0 : 2;
     if(!r->inside || count!=expected) goto invalid;
-    for(i=0;i<count;i++) if(!numeric(arena,values[i],&numbers[i])) goto invalid;
+    /* A tiny text matrix can express ordinary page positions as very
+       large Td/TD operands. Check their displacement in text space. */
+    for(i=0;i<count;i++) if(!bounded_number(arena,values[i],&numbers[i],expected==2 ? 1e12 : 1e7)) goto invalid;
+    if(expected==2 && (fabs(numbers[0])>1e7 || fabs(numbers[1])>1e7) &&
+       (fabs(r->line[0]*numbers[0]+r->line[2]*numbers[1])>1e7 ||
+        fabs(r->line[1]*numbers[0]+r->line[3]*numbers[1])>1e7)) goto invalid;
     if(expected==6) { r->positioned=1; memcpy(r->matrix,numbers,sizeof(numbers)); memcpy(r->line,numbers,sizeof(numbers)); }
     else {
       if(!strcmp(name,"TD")) r->state.leading=-numbers[1];

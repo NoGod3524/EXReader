@@ -305,7 +305,8 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       exr_fail(&r.error,EXR_FORMAT,"PDF JPEG stencil/indexed/ColorTransform override is unsupported"); goto done;
     }
     ycck_preview=chain->target==IMAGE_PREVIEW && adobe==2 && channels==4 && id!=EXR_PDF_NONE;
-    status=channels==4 ? exr_jpeg_cmyk_decode(bytes,size,control,&bitmap,&r.error) : exr_image_decode_control(bytes,size,control,&bitmap,&r.error);
+    status=channels==1 ? exr_image_decode_control(bytes,size,control,&bitmap,&r.error) :
+      exr_pdf_jpeg_decode(bytes,size,channels,control,&bitmap,&r.error);
     if(status!=EXR_OK) { if(r.error.code==EXR_OK) r.error.code=status; goto done; }
     if(bitmap.width!=width || bitmap.height!=height) goto invalid;
   } else {

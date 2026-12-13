@@ -245,6 +245,15 @@ static void dashes(void) {
     interval(&dashed,0,11275.75,11276.75);interval(&dashed,1,11277.75,11278.75);
     exr_vector_polyline_free(&span);exr_vector_polyline_free(&dashed);
   }
+  /* The last interpolated point already rounds to the endpoint even
+     though subtraction leaves a nonzero distance. */
+  { const double steps[2]={1.92,1.92}; exr_vector_polyline span={0};
+    exr_vector_segment edge[2]={{EXR_VECTOR_MOVE,{{92.16,0}}},{EXR_VECTOR_LINE,{{96,0}}}};
+    OK(exr_vector_flatten(edge,2,NULL,.1,&span,&work,NULL,&error));
+    OK(exr_vector_dash(&span,steps,2,0,&dashed,&work,NULL,&error));
+    CHECK(dashed.contour_count==1); interval(&dashed,0,92.16,94.08);
+    exr_vector_polyline_free(&span);exr_vector_polyline_free(&dashed);
+  }
   CHECK(exr_vector_dash(&line,pattern,2,0,&line,&work,NULL,&error)==EXR_ARGUMENT && line.points);
   { exr_control control={0}; unsigned calls=2; control.context=&calls; control.cancelled=cancel;
     CHECK(exr_vector_dash(&line,pattern,2,0,&dashed,&work,&control,&error)==EXR_CANCELLED && !dashed.points);
@@ -600,6 +609,18 @@ int main(void) {
   { exr_bitmap large={0}; exr_raster_work small_work={0}; large.width=large.height=large.stride=512; large.channels=1; large.pixels=malloc(512*512); CHECK(large.pixels); memset(large.pixels,255,512*512);
     rectangle(edges,200,100,204,104,0); OK(exr_vector_fill(&large,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&small_work,NULL,&error));
     CHECK(small_work.used<1000 && pixel(&large,202,102,0)==0 && pixel(&large,100,100,0)==255); free(large.pixels);
+  }
+  /* A chart with many disjoint short edges. Only two edges are active
+     on each row. The full path is charged once when building buckets. */
+  { exr_vector_edge *strips=malloc(8192*sizeof(*strips)); unsigned char pixels[8*4096];
+    exr_bitmap chart={8,4096,8,pixels,1}; exr_raster_work bounded={.limit=400000}; CHECK(strips);
+    memset(pixels,255,sizeof(pixels));
+    for(i=0;i<2048;i++) rectangle(strips+4*i,1,2*i,7,2*i+1,0);
+    OK(exr_vector_fill(&chart,strips,8192,EXR_VECTOR_NONZERO,0x000000ff,NULL,&bounded,NULL,&error));
+    for(i=0;i<4096;i++) CHECK(pixel(&chart,4,i,0)==(i%2 ? 255 : 0));
+    bounded.used=0; bounded.limit=8192;
+    CHECK(exr_vector_fill(&chart,strips,8192,EXR_VECTOR_NONZERO,0x000000ff,NULL,&bounded,NULL,&error)==EXR_LIMIT);
+    free(strips);
   }
   free(gray.pixels); free(rgba.pixels); free(clip.pixels); printf("%u native vector fill checks passed\n",checks); return 0;
 }

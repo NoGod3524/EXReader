@@ -1249,12 +1249,17 @@ static int tail_whitespace(const unsigned char *data,size_t size,size_t at) {
   while(at<size && whitespace(data[at])) at++;
   return at==size;
 }
-static int decode_flate(exr_pdf_file *f,const unsigned char *data,size_t size,pdf_output *out,size_t temporary,size_t *end) {
+static int decode_flate(exr_pdf_file *f,const unsigned char *data,size_t size,pdf_output *out,size_t temporary,size_t *end,
+                        size_t image_hint) {
   tinfl_decompressor decomp; size_t capacity,consumed=0;
   tinfl_init(&decomp);
   for(capacity=4096;capacity<=EXR_MAX_TEXT;capacity*=2) {
+    /* Once a substantial prefix has actually inflated, avoid copying it
+       at every power of two on the way to a known image size. The hint
+       never replaces stream, checksum, predictor or work validation. */
+    if(capacity==131072) while(capacity<image_hint) capacity*=2;
     size_t in_bytes=size-consumed,out_bytes=capacity-out->size; tinfl_status status;
-    if(!output_room(f,out,capacity-out->size,temporary) || !decode_work(f,capacity)) return 0;
+    if(!output_room(f,out,out_bytes,temporary) || !decode_work(f,capacity)) return 0;
     status=tinfl_decompress(&decomp,data+consumed,&in_bytes,out->data,out->data+out->size,&out_bytes,
       TINFL_FLAG_PARSE_ZLIB_HEADER|TINFL_FLAG_COMPUTE_ADLER32|TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
     consumed+=in_bytes; out->size+=out_bytes;
@@ -1398,6 +1403,26 @@ static void sample_set(unsigned char *data,size_t bit,unsigned bits,unsigned val
     data[(bit+i)/8]=(unsigned char)((data[(bit+i)/8]&~mask)|((value>>(bits-1-i))&1 ? mask : 0));
   }
 }
+/* Reconstruct one PNG predictor row, either in place or from a later
+   position in the same buffer. The first row has an all-zero predecessor. */
+static int png_row(unsigned char *dst,const unsigned char *src,const unsigned char *above,
+                   size_t row,size_t pixel,unsigned filter) {
+  if(filter>4) return 0;
+  if(!filter) { memmove(dst,src,row);return 1; }
+  for(size_t x=0;x<row;x++) {
+    unsigned left=x>=pixel ? dst[x-pixel] : 0,up=above ? above[x] : 0;
+    unsigned upper_left=above && x>=pixel ? above[x-pixel] : 0,add;
+    if(filter==1) add=left;
+    else if(filter==2) add=up;
+    else if(filter==3) add=(left+up)/2;
+    else {
+      int p=(int)left+up-(int)upper_left,a=abs(p-(int)left),b=abs(p-(int)up),c=abs(p-(int)upper_left);
+      add=a<=b && a<=c ? left : b<=c ? up : upper_left;
+    }
+    dst[x]=(unsigned char)(src[x]+add);
+  }
+  return 1;
+}
 static int undo_predictor(exr_pdf_file *f,uint32_t parameters,pdf_output *out) {
   uint64_t predictor,colors,bits,columns; size_t row,rows,at,y,x,pixel;
   if(parameters==EXR_PDF_NONE || f->values[parameters].kind==EXR_PDF_NULL) return 1;
@@ -1422,20 +1447,8 @@ static int undo_predictor(exr_pdf_file *f,uint32_t parameters,pdf_output *out) {
   if(out->size%(row+1) || !decode_work(f,out->size)) goto bad;
   rows=out->size/(row+1);
   for(y=0;y<rows;y++) {
-    unsigned filter=out->data[y*(row+1)];
-    if(filter>4) goto bad;
-    for(x=0;x<row;x++) {
-      unsigned left=x>=pixel ? out->data[y*row+x-pixel] : 0,up=y ? out->data[(y-1)*row+x] : 0;
-      unsigned upper_left=y && x>=pixel ? out->data[(y-1)*row+x-pixel] : 0,add=0;
-      if(filter==1) add=left;
-      else if(filter==2) add=up;
-      else if(filter==3) add=(left+up)/2;
-      else if(filter==4) {
-        int p=(int)left+(int)up-(int)upper_left,a=abs(p-(int)left),b=abs(p-(int)up),c=abs(p-(int)upper_left);
-        add=a<=b && a<=c ? left : b<=c ? up : upper_left;
-      }
-      out->data[y*row+x]=(unsigned char)(out->data[y*(row+1)+1+x]+add);
-    }
+    unsigned char *dst=out->data+y*row,*src=out->data+y*(row+1);
+    if(!png_row(dst,src+1,y ? dst-row : NULL,row,pixel,*src)) goto bad;
   }
   out->size=rows*row; return 1;
 bad:
@@ -1491,22 +1504,34 @@ typedef struct {
 /* Keep miniz's history ring at a fixed address: an in-progress match can
    straddle calls. Assemble one box-filter band independently of the ring
    boundary, including RGB rows wider than the deflate history window. */
-static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,size_t held,reduced_image *image) {
+static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,size_t held,
+                        reduced_image *image,uint32_t parameters) {
   const unsigned w=image->width,h=image->height,n=image->channels,step=image->step;
-  const size_t ring=65536,row=(size_t)w*n,band=row*step;
+  uint64_t predictor=1,colors,columns,bits;
+  if(parameters!=EXR_PDF_NONE && f->values[parameters].kind!=EXR_PDF_NULL) {
+    if(f->values[parameters].kind!=EXR_PDF_DICT ||
+       !parameter(f,parameters,"Predictor",15,1,&predictor) ||
+       (predictor!=1 && (predictor<10 ||
+        !parameter(f,parameters,"BitsPerComponent",16,8,&bits) || bits!=8 ||
+        !parameter(f,parameters,"Columns",16384,1,&columns) || columns!=w ||
+        !parameter(f,parameters,"Colors",32,1,&colors) || colors!=n)))
+      return failed(f,EXR_FORMAT,"Invalid reduced PDF image predictor");
+  }
+  const unsigned png=predictor>=10;
+  const size_t ring=65536,row=(size_t)w*n,stride=row+png,band=stride*step,base_offset=ring+png*row;
   size_t bytes=(size_t)((w+step-1)/step)*((h+step-1)/step)*n;
   size_t in=0,y=0,pending=0,available=EXR_MAX_INPUT-f->decoded_bytes;
   unsigned flags=TINFL_FLAG_PARSE_ZLIB_HEADER|TINFL_FLAG_COMPUTE_ADLER32|TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
   unsigned char *buffer,*dst;
   tinfl_decompressor decomp;
-  if(held>available || band+ring+bytes>available-held)
+  if(held>available || band+base_offset+bytes>available-held)
     return failed(f,EXR_LIMIT,"PDF reduced image workspace exceeds stream budget");
   /* The largest previews pay for every inflated channel, even when a
      soft mask follows. Keep the shared page budget and ring size fixed. */
   size_t pixels=(size_t)w*h;
   if(!decode_work(f,size) || !decode_work(f,bytes) ||
-     !decode_work(f,pixels>32*1024*1024 ? pixels*n : pixels)) return 0;
-  buffer=malloc(band+ring); dst=image->samples=malloc(bytes);
+     !decode_work(f,png || pixels>32*1024*1024 ? stride*h : pixels)) return 0;
+  buffer=malloc(band+base_offset); dst=image->samples=malloc(bytes);
   if(!buffer || !dst) { free(buffer); return failed(f,EXR_MEMORY,"PDF reduced image allocation failed"); }
   tinfl_init(&decomp);
   for(;;) {
@@ -1515,18 +1540,30 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
     tinfl_status status=tinfl_decompress(&decomp,input+in,&take,buffer,buffer,&produced,flags);
     in+=take;
     if((status!=TINFL_STATUS_DONE && (status!=TINFL_STATUS_HAS_MORE_OUTPUT || produced!=ring)) ||
-       produced+pending>(h-y)*row) goto invalid;
+       produced+pending>(h-y)*stride) goto invalid;
     for(size_t base=0;base<produced;) {
       unsigned ny=h-y<step ? (unsigned)(h-y) : step;
-      size_t need=ny*row-pending,chunk=need<produced-base ? need : produced-base;
-      memcpy(buffer+ring+pending,buffer+base,chunk);
+      size_t need=ny*stride-pending,chunk=need<produced-base ? need : produced-base;
+      unsigned char *rows=buffer+base_offset;
+      memcpy(rows+pending,buffer+base,chunk);
       base+=chunk; pending+=chunk;
-      if(pending<ny*row) break;
+      if(pending<ny*stride) break;
       pending=0;
+      /* The predictor depends on the last source row, not the filtered
+         preview. Keep that single row between bands, outside miniz's ring. */
+      if(png) {
+        const unsigned char *above=y ? buffer+ring : NULL;
+        for(unsigned j=0;j<ny;j++) {
+          unsigned char *line=rows+j*stride;
+          if(!png_row(line+1,line+1,above,row,n,*line)) goto invalid;
+          above=line+1;
+        }
+        memcpy(buffer+ring,above,row);
+      }
       for(unsigned x=0;x<w;x+=step) {
         unsigned nx=w-x<step ? w-x : step,area=nx*ny,sum[3]={0};
         for(unsigned j=0;j<ny;j++) {
-          const unsigned char *p=buffer+ring+j*row+x*n;
+          const unsigned char *p=rows+j*stride+png+x*n;
           for(unsigned i=0;i<nx;i++) {
             sum[0]+=p[0];
             if(n==3) { sum[1]+=p[1]; sum[2]+=p[2]; }
@@ -1598,9 +1635,8 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
     } else { filters[count++]=filter; parms[0]=parameters; }
   }
   if(f->error.code!=EXR_OK) goto done;
-  if(reduction && (source.inline_image || count!=1 || !name_is(f,filters[0],"FlateDecode") ||
-      (parms[0]!=EXR_PDF_NONE && f->values[parms[0]].kind!=EXR_PDF_NULL))) {
-    failed(f,EXR_LIMIT,"Oversized PDF image needs plain FlateDecode"); goto done;
+  if(reduction && (source.inline_image || count!=1 || !name_is(f,filters[0],"FlateDecode"))) {
+    failed(f,EXR_LIMIT,"Oversized PDF image needs a single FlateDecode filter"); goto done;
   }
   input_size=source.size;
   input=f->data ? f->data+source.offset : NULL;
@@ -1654,7 +1690,7 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
     input=current.data; input_size=current.size;
   }
   if(reduction) {
-    reduce_flate(f,input,input_size,current.capacity,reduction);
+    reduce_flate(f,input,input_size,current.capacity,reduction,parms[0]);
     goto done;
   }
   for(i=0;i<count;i++) {
@@ -1680,7 +1716,21 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
       ok=decode_jbig2(f,id,input,input_size,globals,globals_size,current.capacity,&output);
     }
     else if(is_flate) {
-      ok=decode_flate(f,input,input_size,&output,current.capacity,end);
+      size_t hint=0;
+      if(allow_image && !source.inline_image && count==1 && parms[i]!=EXR_PDF_NONE &&
+         f->values[parms[i]].kind==EXR_PDF_DICT) {
+        uint64_t predictor,colors,columns,bits,height;
+        if(parameter(f,parms[i],"Predictor",15,1,&predictor) && predictor>=10 &&
+           parameter(f,parms[i],"Colors",32,1,&colors) &&
+           parameter(f,parms[i],"Columns",16384,1,&columns) &&
+           parameter(f,parms[i],"BitsPerComponent",16,8,&bits) &&
+           parameter(f,id,"Height",16384,0,&height)) {
+          uint64_t expected=height*(1+(colors*columns*bits+7)/8);
+          if(expected<=16*1024*1024) hint=(size_t)expected;
+        }
+        if(f->error.code!=EXR_OK) goto done;
+      }
+      ok=decode_flate(f,input,input_size,&output,current.capacity,end,hint);
       if(ok==2 && count==1 && parms[i]==EXR_PDF_NONE && !allow_image) f->streams[index].truncated=1;
     }
     else if(is_lzw) {
