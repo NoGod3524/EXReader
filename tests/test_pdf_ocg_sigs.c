@@ -382,7 +382,39 @@ static void verify_fixture(size_t index) {
   for(size_t i=0;i<sizeof(check.certificate_sha256);i++) printf("%02x",(unsigned)check.certificate_sha256[i]);
   putchar('\n');
 }
+static size_t decode(const char *in,unsigned char *out,size_t capacity) {
+  size_t n=strlen(in);
+  CHECK(n%2==0 && n/2<=capacity);
+  for(size_t i=0;i<n/2;i++) {
+    unsigned byte;
+    CHECK(sscanf(in+2*i,"%2x",&byte)==1);
+    out[i]=(unsigned char)byte;
+  }
+  return n/2;
+}
+static void report_fixture(const char *anchors,const char *lists,const char *utc) {
+  unsigned char roots[4096],crls[4096];
+  exr_pdf_trust_options policy={.struct_size=sizeof(policy),.anchors=roots,.crls=crls};
+  exr_pdf_signature_report report,zero={0};
+  policy.anchors_size=decode(anchors,roots,sizeof(roots));
+  policy.crls_size=decode(lists,crls,sizeof(crls));
+  CHECK(strlen(utc)<sizeof(policy.time_utc));
+  memcpy(policy.time_utc,utc,strlen(utc));
+  sample_length=fread(sample_pdf,1,sizeof(sample_pdf),stdin);
+  CHECK(sample_length && sample_length<sizeof(sample_pdf) && !ferror(stdin));
+  exr_status rc=exr_pdf_signature_verify_ex(sample_pdf,sample_length,0,*utc ? &policy : NULL,&report,&error);
+  if(rc!=EXR_OK) {
+    CHECK(rc==EXR_ARGUMENT && !memcmp(&report,&zero,sizeof(zero)));
+    puts("argument");return;
+  }
+  printf("%d %u %u %u %d %u %d %s\n",(int)report.integrity.state,report.integrity.digest_bits,
+         report.ec_bits,report.imprint_bits,(int)report.chain,report.chain_length,(int)report.revocation,
+         *report.timestamp_utc ? report.timestamp_utc : "-");
+}
 int main(int argc,char **argv) {
+  if(argc==5 && !strcmp(argv[1],"--report")) {
+    report_fixture(argv[2],argv[3],argv[4]);return 0;
+  }
   if(argc==3 && !strcmp(argv[1],"--verify")) {
     verify_fixture((size_t)strtoul(argv[2],NULL,10));return 0;
   }

@@ -56,15 +56,16 @@ The last three rows are subsets of the first. The encrypted files still particip
 
 In the initial check, ten files without XFA exceeded the decompression limit on unrelated streams. The reader now opens just the objects needed for a snapshot. The writer still checks all streams before copying a source revision. A [regression test](../../../../tests/test_pdf_form_dynamic.c) checks both paths with a broken stream.
 
-## Detached signatures
+## Detached signatures and document timestamps
 
 The [signature evidence](signed.json) uses twelve separate [Signet PDFs](https://github.com/lsnepomuceno/signet-pdf/tree/5a2f9dd4fc2f181967f9a6009028ae5d0a7f9180/samples). The [audit script](../../signed_samples.py) pins each input by SHA-256. These examples are outside the public cohorts.
 
 * Ten detached signatures cover the complete input. Twelve more cover earlier revisions. The latter returned `incomplete-coverage` when the reader received the latest file.
 * The test supplied each signed revision separately, matching its field by byte range. Native, Web, Worker and OpenSSL verified all 22 detached signatures on the corresponding revisions. All four rejected all 22 copies with a changed byte in the covered PDF header.
-* One additional archival timestamp returned `unsupported`. OpenSSL used binary detached CMS verification with `-noverify`. This study tests signed content integrity. It makes no assessment of certificate trust, revocation, signing time or later edits.
+* The [second run](verified-signatures.json) repeated the detached checks and verified the previously unsupported archival timestamp in `pades-b-lta.pdf`. The CMS token uses P-384 with SHA-512. Its SHA-256 message imprint covers this PDF revision. OpenSSL verified the signed timestamp content with `-noverify`. Python independently compared the imprint to both versions. All three EXReader entry points accepted the original and rejected the changed header. These public measurements cover integrity only.
+* The separate [synthetic vectors](../../../../tests/fixtures/pdf-trust-cases.json) include an explicit root, intermediate, wrong issuer, usage constraints, expired certificates and revoked leaf and issuer cases. [Regeneration](../../../generate_pdf_trust.py) creates fresh ephemeral keys with cryptography and asn1crypto. OpenSSL checks the positive chains and document timestamp before writing the public fixture. The offline tests need no signing key or network.
 
-To run the additional live checks, restore the cohorts as above. Use the same library and Web module for all three audits. Install OpenSSL 3 for the live signature comparison. Use `--openssl` to select a specific executable. The two offline checks need only Python and the published evidence.
+To run the additional live checks, restore the cohorts as above. Use the same library and Web module for all three audits. Install OpenSSL 3 for the live signature comparison. Use `--openssl` to select a specific executable. The offline checks need only Python and the published evidence.
 
 ```powershell
 python -B tools/hell_corpus/wild_catalog.py --library build/rel/libexreader.dll --out build/wild/authenticated.json
@@ -72,4 +73,5 @@ python -B tools/hell_corpus/signed_samples.py --library build/rel/libexreader.dl
 python -B tools/hell_corpus/wild_catalog.py --check tools/hell_corpus/wild/forms/catalog.json
 python -B tools/hell_corpus/wild_catalog.py --check tools/hell_corpus/wild/forms/authenticated.json
 python -B tools/hell_corpus/signed_samples.py --check tools/hell_corpus/wild/forms/signed.json
+python -B tools/hell_corpus/signed_samples.py --check tools/hell_corpus/wild/forms/verified-signatures.json
 ```

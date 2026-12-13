@@ -29,6 +29,32 @@ const bytesOf = data => {
   if (!(data instanceof Uint8Array)) throw new TypeError("Expected Uint8Array or ArrayBuffer");
   return data;
 };
+function trustInput({trustAnchors,crls=[],validationTime}) {
+  if (!Array.isArray(trustAnchors) || !trustAnchors.length ||
+      typeof validationTime!=="string" || !/^\d{14}Z$/.test(validationTime))
+    throw new TypeError("Expected DER trust anchors and validationTime YYYYMMDDHHMMSSZ");
+  const buffers=[];
+  function bundle(items) {
+    if (!Array.isArray(items) || items.length>32) throw new TypeError("Expected up to 32 DER items");
+    let size=0;
+    for (const item of items) {
+      const bytes=bytesOf(item);
+      size+=bytes.length;
+      if (!bytes.length || size>4*1024*1024) throw new RangeError("Invalid DER bundle size");
+      buffers.push(bytes);
+    }
+    return size;
+  }
+  const roots=bundle(trustAnchors), result=new Uint8Array(19+roots+bundle(crls));
+  new DataView(result.buffer).setUint32(0,roots,true);
+  result.set(encoder.encode(validationTime),4);
+  let pos=19;
+  for (const bytes of buffers) {
+    result.set(bytes,pos);
+    pos+=bytes.length;
+  }
+  return result;
+}
 const cString = value => {
   if (typeof value !== "string" || value.includes("\0")) throw new TypeError("Expected a string without NUL");
   return value + "\0";
@@ -175,9 +201,9 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       return {width,height,rgba};
     } finally { m._web_release_pixels(); }
   }
-  function inspect(kind,i=0,flags=0) {
-    requireReader(); page(kind===8 ? 0 : i);
-    const bytes=kind>=4 && !snapshots ? source : kind===1 && flags ? Uint8Array.of(flags) : new Uint8Array();
+  function inspect(kind,i=0,flags=0,payload) {
+    requireReader(); page(kind===8 || kind===10 ? 0 : i);
+    const bytes=payload ?? (kind>=4 && !snapshots ? source : kind===1 && flags ? Uint8Array.of(flags) : new Uint8Array());
     return scoped(()=>map(input(bytes,(p,n)=>invoke("web_inspect",kind,i,p,n)),status=>{
       check(status);
       const result=JSON.parse(decoder.decode(copyBytes(m._web_result(),m._web_result_size())));
@@ -326,17 +352,23 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     ocgs: ()=>map(inspect(6),items=>items.map(item=>({...item,defaultVisible:item.visible,
       visible:visibility.get(item.objectNumber) ?? item.visible}))),
     signatures: ()=>inspect(7),
-    verifySignature(index,{certificateSha256}={}) {
+    verifySignature(index,{certificateSha256,trustAnchors,crls,validationTime}={}) {
       if (!Number.isSafeInteger(index) || index<0 || index>=4096) throw new RangeError("Invalid signature index");
       if (certificateSha256!==undefined && (typeof certificateSha256!=="string" ||
           !/^[0-9a-f]{64}$/i.test(certificateSha256))) throw new TypeError("Expected a SHA-256 certificate fingerprint");
-      return map(inspect(8,index),result=>({
-        ...result,
-        integrityValid:result.status==="valid",
-        certificatePinMatches:!certificateSha256 || !result.certificateSha256 ? null :
-          certificateSha256.toLowerCase()===result.certificateSha256,
-        chainChecked:false,
-      }));
+      const policy=trustAnchors!==undefined || crls!==undefined || validationTime!==undefined;
+      if (policy && !snapshots) throw new Error("PDF certificate validation requires a newer WASM build");
+      const input=policy ? trustInput({trustAnchors,crls,validationTime}) : undefined;
+      return map(inspect(policy ? 10 : 8,index,0,input),result=>{
+        const integrityValid=result.status==="valid";
+        const certificatePinMatches=!certificateSha256 || !result.certificateSha256 ? null :
+          certificateSha256.toLowerCase()===result.certificateSha256;
+        const check={...result,integrityValid,certificatePinMatches,
+          chainChecked:policy && !!result.chainStatus && result.chainStatus!=="unchecked"};
+        if (policy) check.trusted=integrityValid && result.chainStatus==="valid" &&
+          result.revocationStatus==="clear" && (!certificateSha256 || certificatePinMatches===true);
+        return check;
+      });
     },
     setLayerVisibility(objectNumber,visible) {
       requireReader();page(0);

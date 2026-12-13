@@ -153,6 +153,7 @@
     "pdf_objects.c": "pdf",
     "pdf_ocg.c": "pdf",
     "pdf_signature.c": "pdf",
+    "pdf_trust.c": "pdf",
     "pdf_pages.c": "pdf",
     "pdf_paint.c": "pdf",
     "pdf_raster.c": "pdf",

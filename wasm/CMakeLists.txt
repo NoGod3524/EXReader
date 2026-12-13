@@ -49,6 +49,7 @@ set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ocg.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_signature.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_trust.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_stream_source.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2_symbol.c"
@@ -67,10 +68,15 @@ set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotation_paint.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotations.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_navigation.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jpx.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_recovery.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_labels.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_crypto.c"
   TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -Oz)
+set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_softmask.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_image.c"
+  TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -Os)
 
 # Several unrelated objects have a static lookup(). Give only the range
 # cache a stable name so the link does not depend on numbered suffixes.

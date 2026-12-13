@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
-import {pdfBytes,layerBytes,dynamicForms,signatureVectors} from "./pdf_feature_fixtures.mjs";
+import {pdfBytes,layerBytes,dynamicForms,signatureVectors,trustVectors} from "./pdf_feature_fixtures.mjs";
 import { readFileSync } from "node:fs";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { createPDFEngine, createPDFWorkerEngine, createPDFWorkerPool } from "../wasm/pdf.mjs";
@@ -276,6 +276,40 @@ async function checkSignatures(pdf) {
   assert.equal((await pdf.verifySignature(0)).status,"digest-mismatch");
   await pdf.open(Uint8Array.from([...data,10]));
   assert.equal((await pdf.verifySignature(0)).status,"incomplete-coverage");
+  const v=trustVectors();
+  const policy={trustAnchors:[v.root.buffer],validationTime:"20261213000000Z",crls:[v.rootList,v.issuerList]};
+  const verify=overrides=>pdf.verifySignature(0,{...policy,...overrides});
+  await pdf.open(v.assemble("document"));
+  const ok=await verify();
+  assert.ok(ok.integrityValid && ok.chainChecked && ok.trusted);
+  assert.deepEqual([ok.ecBits,ok.rsaBits,ok.digestBits,ok.chainLength,ok.chainStatus,ok.revocationStatus],
+    [384,0,384,3,"valid","clear"]);
+  assert.equal((await verify({certificateSha256:"0".repeat(64)})).trusted,false);
+  assert.equal((await verify({certificateSha256:ok.certificateSha256})).trusted,true);
+  for (const [overrides,path,rev] of [
+    [{trustAnchors:[v.other]},"untrusted","unknown"],
+    [{validationTime:"20310203000000Z"},"expired","unknown"],
+    [{crls:[]},"valid","unknown"],[{crls:[v.rootList]},"valid","unknown"],
+    [{crls:[v.rootList,v.unverified]},"valid","unknown"],
+    [{crls:[v.rootList,v.revoked]},"valid","revoked"],
+  ]) {
+    const out=await verify(overrides);
+    assert.deepEqual([out.chainStatus,out.revocationStatus,out.trusted],[path,rev,false]);
+  }
+  for (const overrides of [{trustAnchors:[]},{validationTime:undefined},{validationTime:"20260229000000Z"},
+    {crls:[Uint8Array.of(1)]},{trustAnchors:[v.leaf]},{crls:Array(33).fill(v.issuerList)}])
+    await assert.rejects(async()=>verify(overrides));
+  await pdf.open(v.assemble("wrongUsage"));
+  assert.equal((await verify()).chainStatus,"wrong-usage");
+  await pdf.open(v.assemble("stamp"));
+  const stamp=await verify();
+  assert.deepEqual([stamp.trusted,stamp.timestampUtc,stamp.digestBits,stamp.imprintBits,stamp.ecBits],
+    [true,"20260501230046.125Z",512,256,384]);
+  assert.equal((await pdf.verifySignature(0)).trusted,undefined);
+  await pdf.open(v.assemble("stampWeakUsage"));
+  const invalid=await verify();
+  assert.deepEqual([invalid.status,invalid.chainChecked,invalid.timestampUtc,invalid.trusted],
+    ["invalid-signature",false,undefined,false]);
 }
 async function checkLargeFlate(pdf) {
   // Crossing the decoder's history window must not move RGB channels or

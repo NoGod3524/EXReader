@@ -1,12 +1,12 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、524/524 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、526/526 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 128 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 130 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
@@ -20,8 +20,8 @@
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 128 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
-| 内部 | 0 / 524 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 130 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 526 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -72,7 +72,7 @@ provider、读取源、分配内存的接口还可能传播相应回调、I/O、
 | 目录 | 17 | [toc.c](examples/toc.c) |
 | 书库与持久化 | 50 | [library.c](examples/library.c) |
 | 格式与转换 | 34 | [formats.c](examples/formats.c) |
-| 固定版面与 PDF | 23 | [pdf.c](examples/pdf.c) |
+| 固定版面与 PDF | 25 | [pdf.c](examples/pdf.c) |
 | 音频 | 76 | [audio.c](examples/audio.c) |
 
 以下示例源码与 `docs/examples/*.c` 一一对应；CMake 在完整测试构建中编译并链接它们，
@@ -6598,6 +6598,41 @@ int main(int argc, char **argv) {
 
 **所有权** 调用方提供结果结构。检查期间借用原文件字节，按需分配的输入缓冲由库释放。
 
+### `exr_pdf_signature_verify_ex`
+
+**签名** `exr_status exr_pdf_signature_verify_ex(const void *data,size_t size,size_t index, const exr_pdf_trust_options *policy,exr_pdf_signature_report *out,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `data` 和 `size` 提供未加密的完整输入，`index` 是 `exr_pdf_signatures_read` 中从零开始的字段序号。`policy` 可为 NULL，此时只检查完整性。启用证书检查时，令 `struct_size = sizeof(exr_pdf_trust_options)`，填写 `time_utc`（`YYYYMMDDHHMMSSZ`）、宿主信任的 CA 根证书集合 `anchors` 和可选的完整撤销列表 `crls`。各集合按 DER 顺序拼接，分别限 32 项、4 MiB。`out` 必填，`error` 可为 NULL。
+
+**返回与失败** EXR_OK 表示取得报告。先读 `integrity.state`，通过后再分别检查 `chain` 和 `revocation`。只有宿主提供的根证书能建立信任。`chain_length` 包含签名者和根，`ec_bits` 表示椭圆曲线位数。已验证的时间戳另有 `imprint_bits` 和 `timestamp_utc`。参数或策略编码无效返回 EXR_ARGUMENT，超出字节上限返回 EXR_LIMIT。错误时清空可写输出。
+
+**线程** 独立调用可并发。
+
+**所有权** 输入和策略只在调用期间借用。报告内联，无需释放。
+
+证书路径依照 [X.509](https://www.rfc-editor.org/rfc/rfc5280.html) 在给定的时点检查签名、有效期和用途。
+文档签名者需允许签名，存在 EKU 时检查[文档签名用途](https://www.rfc-editor.org/rfc/rfc9336.html)。
+时间戳签发者必须有关键的、单一的时间戳 EKU，签发时间须在其有效期内。晚于验证时点的时间戳返回 `EXR_PDF_CHAIN_FUTURE`。
+只在路径有效且每一级签发者都有唯一、有效、签名通过的完整 CRL 时报告 `EXR_PDF_REVOCATION_CLEAR`。
+缺失、过期或签名错误的撤销记录不能证明证书未被撤销。无策略时返回 UNCHECKED，路径或列表不完整时为 UNKNOWN。
+验证器不读取系统信任库或系统时钟，不访问在线 OCSP 服务，不评估 PDF 后续修改的合法性。
+
+### `exr_pdf_document_verify_signature_ex`
+
+**签名** `exr_status exr_pdf_document_verify_signature_ex(exr_fixed_document *document,size_t index, const exr_pdf_trust_options *policy,const exr_control *control,exr_pdf_signature_report *out,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `document` 是已打开的 PDF，可复用口令验证与分段数据源。`index` 按 `exr_pdf_document_signatures` 的顺序从零计，`control` 可为 NULL。`policy` 可为 NULL，此时只检查完整性。启用证书检查时，令 `struct_size = sizeof(exr_pdf_trust_options)`，填写 `time_utc`（`YYYYMMDDHHMMSSZ`）、宿主信任的 CA 根证书集合 `anchors` 和可选的完整撤销列表 `crls`。各集合按 DER 顺序拼接，分别限 32 项、4 MiB。`out` 必填，`error` 可为 NULL。
+
+**返回与失败** 沿用 `exr_pdf_signature_verify_ex` 的报告和状态。取消读取返回 EXR_CANCELLED。验证完整覆盖需要取得所有签名字节。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 文档仍归调用者。策略和控制参数在调用期间有效，报告无需释放。
+
 ### `exr_pdf_signature_verify`
 
 **签名** `exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t index, exr_pdf_signature_check *out,exr_error *error);`
@@ -6609,11 +6644,13 @@ int main(int argc, char **argv) {
 **返回与失败** EXR_OK 表示取得验签结果。只有 `state == EXR_PDF_SIG_VALID` 表示整份输入通过嵌入公钥的密码学验证。
 先要求文件只排除本字段的 /Contents，再校验 [CMS](https://www.rfc-editor.org/rfc/rfc5652.html) 摘要、签名属性和签名。
 支持 `adbe.pkcs7.detached` 和带 SHA-256 [SigningCertificateV2](https://www.rfc-editor.org/rfc/rfc5035.html) 绑定的 `ETSI.CAdES.detached`。
-仅处理 DER、一个以颁发者和序列号标识的签名者、SHA-256/384/512 和 2048 至 8192 位的 RSA 通用公钥。
+支持 `ETSI.RFC3161` [文档时间戳](https://www.rfc-editor.org/rfc/rfc3161.html)，分别核对文档摘要、TSTInfo 签名和[签发者绑定](https://www.rfc-editor.org/rfc/rfc5816.html)。
+旧式 ESSCertID 的 SHA-1 仅用于识别时间戳证书。文档摘要和签名支持 SHA-256/384/512。
+仅处理 DER 和一个以颁发者和序列号标识的签名者。可用 [ECDSA](https://www.rfc-editor.org/rfc/rfc5753.html)（P-256、P-384、P-521）或 2048 至 8192 位 RSA 通用公钥。
 可用 PKCS#1 v1.5 或 [PSS](https://www.rfc-editor.org/rfc/rfc4056.html)，PSS 要求 MGF1 与摘要同算法并核对盐长度。
 `digest_bits` 和 `rsa_bits` 表示已识别的摘要及模数位数。`pss` 为 1 表示 PSS。
 `has_certificate` 为 1 时，`certificate_sha256` 是签名者证书完整 DER 的 32 字节 SHA-256，可与宿主另行取得的可信指纹比对。
-本接口不连接网络，不判断证书链、有效期、吊销状态、签名时间或姓名的真实性。
+本接口不连接网络。独立判断路径和吊销状态需调用 `exr_pdf_signature_verify_ex` 并提供信任策略。
 
 | state | 含义 |
 | --- | --- |

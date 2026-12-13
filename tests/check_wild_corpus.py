@@ -147,6 +147,15 @@ class Sample(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete sample"):
             signed_samples.check(bad)
 
+    def test_document_timestamps(self):
+        report = evidence("forms/verified-signatures")
+        self.assertEqual(report["schema"], 2)
+        self.assertEqual(signed_samples.check(report), dict(documents=12, current=10, earlier=12, timestamps=1))
+        stamp = next(s for doc in report["documents"] for s in doc["signatures"] if "timestamp_utc" in s)
+        stamp["changed"] = "valid"
+        with self.assertRaisesRegex(ValueError, "timestamp"):
+            signed_samples.check(report)
+
     def test_xfa_snapshots(self):
         results = evidence("forms/irs-forms")
         summary = wild_forms.check(results)

@@ -81,7 +81,20 @@ const acceptedByPin = check.integrityValid && check.certificatePinMatches === tr
 console.log(check.status, check.padding, acceptedByPin);
 ```
 
-The verifier checks one detached CMS signer, including RSA PKCS#1 v1.5 or RSA-PSS with SHA-256/384/512. Later revisions report `incomplete-coverage`. With no pin or no certificate, `certificatePinMatches` is `null`. The host handles certificate trust, expiry, revocation and timestamps. `chainChecked` is always `false`. The [native contract](../docs/API.md#exr_pdf_signature_verify) describes the accepted profiles.
+The verifier checks one CMS signer using RSA PKCS#1 v1.5, RSA-PSS or ECDSA with SHA-256/384/512. Later revisions report `incomplete-coverage`. With no pin or no certificate, `certificatePinMatches` is `null`. Without a trust policy, `chainChecked` is false and `trusted` is absent. For an intact [RFC 3161](https://www.rfc-editor.org/rfc/rfc3161.html) document timestamp, `timestampUtc` is the signed assertion. The PDF imprint (`imprintBits`) and CMS digest (`digestBits`) can use different algorithms.
+
+To check a chain, supply DER CA certificates and an explicit UTC instant. Each array accepts up to 32 entries totaling at most 4 MiB. The host chooses the roots independently of the PDF.
+
+```js
+const report = await pdf.verifySignature(0, {
+  trustAnchors: [rootDER],
+  validationTime: "20261213000000Z",
+  crls: [rootListDER, issuerListDER],
+});
+console.log(report.status, report.chainStatus, report.revocationStatus, report.trusted);
+```
+
+`trusted` requires a valid signature, a valid path, complete current CRLs and a match for any supplied pin. A missing CRL leaves revocation `unknown`. The reader never fetches certificates or consults a system clock or trust store. The [native contract](../docs/API.md#exr_pdf_signature_verify_ex) describes the supported offline policy.
 
 ## Browser Worker
 

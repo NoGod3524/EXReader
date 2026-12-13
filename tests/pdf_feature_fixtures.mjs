@@ -65,3 +65,16 @@ export function signatureVectors() {
   };
   return {prefix,signatures,certificateSha256,assemble};
 }
+
+export function trustVectors() {
+  const fixture=JSON.parse(readFileSync(new URL("./fixtures/pdf-trust-cases.json",import.meta.url)));
+  const {prefix,timestampPrefix,suffix,capacity,signatures}=fixture;
+  const entries=Object.fromEntries(Object.entries(fixture.public).map(([name,v])=>
+    [name,Uint8Array.from(Buffer.from(v,"base64"))]));
+  const assemble=key=>{
+    const left=key.startsWith("stamp") ? timestampPrefix : prefix;
+    const cms=Buffer.from(signatures[key],"base64").toString("hex").padEnd(capacity*2,"0");
+    return Uint8Array.from(Buffer.from(left+"<"+cms+">"+suffix));
+  };
+  return {assemble,...entries};
+}

@@ -60,7 +60,7 @@
       },
       {
         "name": "exr:third_party_notices_sha256",
-        "value": "1789981b9a93d1adb654b439115c7996f40f9b12e7778f9838974a80dc5d7469"
+        "value": "d586caf29c36785f521722e8688fcee57bac25ac7ebb00a11828d27b1a63c831"
       },
       {
         "name": "exr:hyph_license",
@@ -118,7 +118,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "bae42fcbc6bea5aafeb14887bff94e093376adabbebcfb58d0d47991c580ea9f"
+          "content": "ca16e875adf35f339b509346c25a50a3ec19e1f448644562e197ef9d8e66b64e"
         }
       ],
       "licenses": [
@@ -258,7 +258,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "094fd78e9c9cb21736f460a3175ce8b7be4b8e54f782ec43a81ef95dcb8a8f58"
+          "content": "e34d6113ecabf2b49f273899640d19b77bef57f3e3855cee310f55aaf8b0809d"
         }
       ],
       "licenses": [
@@ -710,7 +710,7 @@
         },
         {
           "name": "exr:linkage",
-          "value": "exr_crypto includes symmetric and digest modules, RSA and ASN.1 for PDF crypto, and Base64 for LCP. ARC4 is adapted from mbedtls-2.28.10 into src/pdf_crypto.c"
+          "value": "exr_crypto includes symmetric and digest modules, RSA, ECDSA, ASN.1, X.509 and CRL parsing for PDF crypto, and Base64 for LCP. ARC4 is adapted from mbedtls-2.28.10 into src/pdf_crypto.c"
         },
         {
           "name": "exr:source",

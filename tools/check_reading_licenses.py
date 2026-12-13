@@ -132,7 +132,7 @@ COMPONENTS = [
      'license': 'Apache-2.0 OR GPL-2.0-or-later; Apache-2.0 selected in THIRD_PARTY_NOTICES.md',
      'when': 'EXR_ENABLE_PDF&EXR_ENABLE_PDF_CRYPTO|EXR_ENABLE_LCP', 'fetch': True, 'vendor_files': ['exr_crypto'],
      'notice_marker': 'Mbed TLS', 'linkage': 'exr_crypto includes symmetric and digest modules, '
-     'RSA and ASN.1 for PDF crypto, and Base64 for LCP. ARC4 is adapted from '
+     'RSA, ECDSA, ASN.1, X.509 and CRL parsing for PDF crypto, and Base64 for LCP. ARC4 is adapted from '
      'mbedtls-2.28.10 into src/pdf_crypto.c',
      'files': [upstream('LICENSE', LICENSES + 'mbedtls/LICENSE',
                         '9b405ef4c89342f5eae1dd828882f931747f71001cfba7d114801039b52ad09b')]},

@@ -80,5 +80,69 @@ def run(runner, crypto):
     print("Verified six detached CMS vectors and failure classifications")
 
 
+def trust(runner, crypto):
+    fixture = json.loads(FIXTURE.with_name("pdf-trust-cases.json").read_bytes())
+    material = {k: b64decode(v) for k, v in fixture["public"].items()}
+    default = ("rootList", "issuerList")
+    instant = "20261213000000Z"
+    time = "20260501230046.125Z"
+
+    def decision(key="document", roots=("root",), lists=default, at=instant, change=False, signature=False):
+        prefix = fixture["timestampPrefix" if key.startswith("stamp") else "prefix"]
+        if change:
+            prefix = prefix.replace("0 0 1 rg", "1 0 0 rg")
+        data = bytearray(b64decode(fixture["signatures"][key]))
+        if signature:
+            data[-1] ^= 1
+        pdf = prefix + "<" + data.hex().ljust(2*fixture["capacity"], "0") + ">" + fixture["suffix"]
+
+        def bundle(items):
+            return "".join(material[x].hex() for x in items)
+
+        check = subprocess.check_output([runner, "--report", bundle(roots), bundle(lists), at],
+                                        input=pdf.encode(), timeout=30).decode().split()
+        return None if check == ["argument"] else (*map(int, check[:-1]), check[-1])
+
+    if not crypto:
+        assert decision()[0] == decision("stamp")[0] == UNSUPPORTED
+        return
+    valid = (VALID, 384, 384, 0, 1, 3, 2, "-")
+    assert decision() == valid, decision()
+    assert decision(roots=("other", "root")) == valid
+    assert decision(at="") == (VALID, 384, 384, 0, 0, 0, 0, "-")
+    for key, curve in (("p256", 256), ("p521", 521)):
+        assert decision(key) == (VALID, 384, curve, *valid[3:])
+    assert decision("stamp") == (VALID, 512, 384, 256, 1, 3, 2, time), decision("stamp")
+    assert decision("stamp", at="") == (VALID, 512, 384, 256, 0, 0, 0, time)
+    assert decision("stamp", lists=("rootList", "revokedTime"))[6] == 3
+    assert decision("stamp", at="20260501230046Z")[4:7] == (4, 3, 1)
+    assert decision("stamp", at="20260501230047Z")[4:7] == (1, 3, 2)
+    for key in ("stampWeakUsage", "stampWrongUsage", "stampWrongCert", "stampExpired"):
+        fail = decision(key)
+        assert fail[0] == INVALID and fail[4:] == (0, 0, 0, "-"), (key, fail)
+    for key in ("document", "stamp"):
+        changed = decision(key, change=True)
+        assert changed[0] == MISMATCH and changed[4:] == (0, 0, 0, "-"), key
+        assert decision(key, signature=True)[0] == INVALID
+    for opts, expected in ((dict(roots=("other",)), 2), (dict(key="noIssuer"), 2),
+                           (dict(at="20310101000000Z"), 3), (dict(at="20240229000000Z"), 4),
+                           (dict(key="wrongUsage"), 5)):
+        out = decision(**opts)
+        assert (out[0], out[4], out[6]) == (VALID, expected, 1), (opts, out)
+    for lists in ((), ("rootList",), ("issuerList",), (*default, "issuerList"), ("rootList", "future"),
+                  ("rootList", "unverified"), ("rootList", "stale")):
+        out = decision(lists=lists, at="20270101000000Z" if "stale" in lists else instant)
+        assert out[4:7] == (1, 3, 1), (lists, out)
+    for lists in (("rootList", "revoked"), ("revokedIssuer", "issuerList")):
+        assert decision(lists=lists)[4:7] == (1, 3, 3), lists
+    for root in ((), ("leaf",), ("issuerList",)):
+        assert decision(roots=root) is None, root
+    for invalid in ("20260229000000Z", "20260431000000Z", "20260101240000Z", "20260101000000X"):
+        assert decision(at=invalid) is None
+    print("Verified EC document signatures, timestamps, explicit roots and CRL status")
+
+
 if __name__ == "__main__":
-    run(sys.argv[1], "--no-crypto" not in sys.argv[2:])
+    enabled = "--no-crypto" not in sys.argv[2:]
+    run(sys.argv[1], enabled)
+    trust(sys.argv[1], enabled)

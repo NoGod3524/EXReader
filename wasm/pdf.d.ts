@@ -11,6 +11,11 @@ export interface PDFLayer {
   locked: boolean;
 }
 /** Cryptographic integrity only. No issuer trust, revocation or timestamp validation. */
+type DERBytes = Uint8Array | ArrayBuffer;
+export type PDFSignatureOptions = {certificateSha256?: string} & (
+  | {trustAnchors: DERBytes[]; crls?: DERBytes[]; /** YYYYMMDDHHMMSSZ */ validationTime: string}
+  | {trustAnchors?: never; crls?: never; validationTime?: never}
+);
 export interface PDFSignatureCheck {
   status: "unsigned" | "incomplete-coverage" | "unsupported" | "malformed" |
     "digest-mismatch" | "invalid-signature" | "valid";
@@ -20,7 +25,15 @@ export interface PDFSignatureCheck {
   certificateSha256: string | null;
   integrityValid: boolean;
   certificatePinMatches: boolean | null;
-  chainChecked: false;
+  ecBits?: number;
+  imprintBits?: number;
+  timestampUtc?: string;
+  chainChecked: boolean;
+  chainStatus?: "unchecked" | "valid" | "untrusted" | "expired" | "not-yet-valid" | "wrong-usage" | "invalid";
+  chainLength?: number;
+  revocationStatus?: "unchecked" | "unknown" | "clear" | "revoked";
+  /** Only present with an explicit policy. Requires a valid chain and complete, current CRLs. */
+  trusted?: boolean;
 }
 /** Structural information only. No certificate or cryptographic verification. */
 export interface PDFSignature {
@@ -121,7 +134,7 @@ export interface PDFEngine {
   metadata(): PDFResult<Record<string,string>>;
   ocgs(): PDFResult<PDFLayer[]>;
   signatures(): PDFResult<PDFSignature[]>;
-  verifySignature(index: number, options?: {certificateSha256?: string}): PDFResult<PDFSignatureCheck>;
+  verifySignature(index: number, options?: PDFSignatureOptions): PDFResult<PDFSignatureCheck>;
   /** null restores the document's default for this layer. */
   setLayerVisibility(objectNumber: number, visible: boolean | null): PDFResult<void>;
   outline(): PDFResult<NavigationItem[]>;

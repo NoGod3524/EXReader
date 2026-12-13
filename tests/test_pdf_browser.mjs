@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {capturePageErrors, runBrowserTests, runInBrowser} from './pdf_browser.mjs';
-import {layerBytes,dynamicForms,signatureVectors} from './pdf_feature_fixtures.mjs';
+import {layerBytes,dynamicForms,signatureVectors,trustVectors} from './pdf_feature_fixtures.mjs';
 import {testShowcase} from './test_showcase.mjs';
 
 async function testReader(browser, origin) {
@@ -91,7 +91,10 @@ async function testFeatures(browser,origin) {
   await page.goto(origin);
   const {bytes,calc}=dynamicForms();
   const {prefix,certificateSha256,assemble}=signatureVectors();
+  const v=trustVectors();
   const samples={
+    stamped:[...v.assemble("stamp")], root:[...v.root], rootList:[...v.rootList],
+    issuerList:[...v.issuerList], revokedTime:[...v.revokedTime],
     certificateSha256, signed:[...assemble("pss")], changed:[...assemble("pss",prefix.replace("0 0 1 rg","1 0 0 rg"))],
     layers:[...layerBytes()], xfa:[...bytes], calc:[...calc],
     protectedForm:[...await readFile("tests/fixtures/pdf-crypto/r6-inspect.pdf")],
@@ -117,6 +120,12 @@ async function testFeatures(browser,origin) {
            check.chainChecked!==false) throw Error("Incorrect PSS result");
         await open("changed");
         if((await pdf.verifySignature(0)).status!=="digest-mismatch") throw Error("Missed page change");
+        await open("stamped");
+        const verify=key=>pdf.verifySignature(0,{trustAnchors:[Uint8Array.from(sample.root)],
+          validationTime:"20261213000000Z",crls:[Uint8Array.from(sample.rootList),Uint8Array.from(sample[key])]});
+        const stamp=await verify("issuerList"), revoked=await verify("revokedTime");
+        if(!stamp.trusted || stamp.timestampUtc!=="20260501230046.125Z" || stamp.ecBits!==384 ||
+           revoked.trusted || revoked.revocationStatus!=="revoked") throw Error("Incorrect timestamp decision");
         await open("layers");
         const pixel=async()=>String((await pdf.render(0,32)).rgba.slice(-4));
         if(await pixel()!=="255,0,0,255") throw Error("Expected hidden group");
@@ -145,7 +154,7 @@ async function testFeatures(browser,origin) {
   },samples);
   assert.deepEqual(runs,["direct","Worker"]);
   assert.deepEqual(errors,[]);
-  console.log(browser.version(), "Layer expressions, PSS, XFA and AcroForm tests passed",runs);
+  console.log(browser.version(), "Layer expressions, PSS, RFC 3161, CRL, XFA and AcroForm tests passed",runs);
  } finally { await page.close(); }
 }
 

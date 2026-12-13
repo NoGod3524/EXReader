@@ -117,7 +117,11 @@ typedef struct {
 } exr_pdf_layer;
 typedef struct { exr_pdf_layer *groups; size_t count; } exr_pdf_layer_table;
 exr_status exr_pdf_check_cms(const void *input,size_t size,const exr_pdf_signature_info *item,
-                              const unsigned char *contents,exr_pdf_signature_check *result,exr_error *error);
+  const unsigned char *contents,const exr_pdf_trust_options *policy,exr_pdf_signature_report *out,exr_error *error);
+exr_status exr_pdf_check_trust_options(const exr_pdf_trust_options *policy,exr_error *error);
+exr_status exr_pdf_check_certificates(const unsigned char *leaf,size_t leaf_size,const unsigned char *certs,size_t certs_size,
+  const exr_pdf_trust_options *policy,exr_pdf_signature_report *out,exr_error *error);
+int exr_pdf_utc_time(const unsigned char *bytes,size_t size);
 exr_pdf_layer_table **exr_pdf_layer_slot(exr_pdf_file *file);
 exr_status exr_pdf_prepare_layers(exr_pdf_file *file,exr_pdf_layer_table *table,exr_error *error);
 uint32_t exr_pdf_root(const exr_pdf_file *file);

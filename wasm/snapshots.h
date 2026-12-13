@@ -223,12 +223,15 @@ static int inspect_xfa(void) {
     exr_metadata_free(items,count);
     return EXR_OK;
 }
-static int inspect_verification(size_t index) {
+static int inspect_verification(size_t index,const exr_pdf_trust_options *policy) {
     static const char *const states[]={"unsigned","incomplete-coverage","unsupported","malformed",
                                       "digest-mismatch","invalid-signature","valid"};
-    exr_pdf_signature_check result;
-    int status=exr_pdf_document_verify_signature(doc,index,&operation,&result,&error);
+    static const char *const paths[]={"unchecked","valid","untrusted","expired","not-yet-valid","wrong-usage","invalid"};
+    static const char *const rev[]={"unchecked","unknown","clear","revoked"};
+    exr_pdf_signature_report report;
+    int status=exr_pdf_document_verify_signature_ex(doc,index,policy,&operation,&report,&error);
     if(status) return status;
+    exr_pdf_signature_check result=report.integrity;
     emit("{\"status\":\"%s\",\"digestBits\":%u,\"rsaBits\":%u,\"padding\":%s,\"certificateSha256\":",
          states[result.state],result.digest_bits,result.rsa_bits,
          !result.rsa_bits ? "null" : result.pss ? "\"PSS\"" : "\"PKCS1-v1_5\"");
@@ -237,15 +240,35 @@ static int inspect_verification(size_t index) {
         for(unsigned i=0;i<32;i++) snprintf(hex+2*i,3,"%02x",(unsigned)result.certificate_sha256[i]);
         quote(hex);
     } else append("null",4);
+    if(report.ec_bits) emit(",\"ecBits\":%u",report.ec_bits);
+    if(report.timestamp_utc[0]) {
+        emit(",\"imprintBits\":%u,\"timestampUtc\":",report.imprint_bits);
+        quote(report.timestamp_utc);
+    }
+    if(policy) emit(",\"chainStatus\":\"%s\",\"chainLength\":%u,\"revocationStatus\":\"%s\"",
+                    paths[report.chain],report.chain_length,rev[report.revocation]);
     append("}",1);
     return EXR_OK;
+}
+/* The input contains a little-endian anchor length, 15 UTC bytes, then
+   concatenated DER anchors and CRLs. All borrowed bytes live through resume. */
+static int inspect_trust(size_t index,const unsigned char *p,size_t len) {
+    exr_pdf_trust_options trust={.struct_size=sizeof(trust)};
+    if(!p || len<19) return EXR_ARGUMENT;
+    trust.anchors_size=p[0]|(unsigned)p[1]<<8|(unsigned)p[2]<<16|(unsigned)p[3]<<24;
+    if(trust.anchors_size>len-19) return EXR_ARGUMENT;
+    memcpy(trust.time_utc,p+4,15);
+    trust.anchors=p+19;
+    trust.crls=p+19+trust.anchors_size;
+    trust.crls_size=len-19-trust.anchors_size;
+    return inspect_verification(index,&trust);
 }
 WEB int web_document_snapshots(void) { return 1; }
 WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
     size_t count=0;
     int status=EXR_OK;
     web_release_result();
-    if (!doc || (kind!=8 && page>=web_pages())) {
+    if (!doc || (kind!=8 && kind!=10 && page>=web_pages())) {
         snprintf(error.message,sizeof(error.message),"Invalid page");
         return EXR_ARGUMENT;
     }
@@ -289,8 +312,9 @@ WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
     else if (kind==5) status=inspect_navigation();
     else if (kind==6) status=inspect_layers();
     else if (kind==7) status=inspect_signatures();
-    else if (kind==8) status=inspect_verification(page);
+    else if (kind==8) status=inspect_verification(page,NULL);
     else if (kind==9) status=inspect_xfa();
+    else if (kind==10) status=inspect_trust(page,bytes,len);
     else return EXR_ARGUMENT;
     if (!status && json.status) {
         snprintf(error.message,sizeof(error.message),"Cannot allocate reader snapshot (32 MiB maximum)");

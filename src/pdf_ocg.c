@@ -497,30 +497,47 @@ static void signature_scan(reader *r,signatures *s) {
   free(s->pages);
 }
 static exr_status verify_signature(exr_fixed_document *document,const void *data,size_t size,size_t index,const exr_control *control,
-  exr_pdf_signature_check *out,exr_error *error) {
+  const exr_pdf_trust_options *policy,exr_pdf_signature_report *out,exr_error *error) {
   exr_error local;reader r={.error=error ? error : &local};
   signatures s={.data=data,.size=size,.document=document,.control=control,
     .checked_value=EXR_PDF_NONE,.selected=index,.contents=EXR_PDF_NONE};
   if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF signature result");
   memset(out,0,sizeof(*out));
+  r.status=exr_pdf_check_trust_options(policy,r.error);
+  if(r.status!=EXR_OK) return r.status;
   signature_scan(&r,&s);
   if(r.status==EXR_OK && index>=s.used) fail(&r,EXR_ARGUMENT,"Unknown PDF signature index");
   if(r.status==EXR_OK) {
     const unsigned char *bytes=s.contents==EXR_PDF_NONE ? NULL : exr_pdf_bytes(r.file,s.contents,NULL);
-    r.status=exr_pdf_check_cms(s.data,s.size,s.items+index,bytes,out,r.error);
+    r.status=exr_pdf_check_cms(s.data,s.size,s.items+index,bytes,policy,out,r.error);
   }
   exr_pdf_signatures_free(s.items,s.used);
   free(s.owned);
   exr_pdf_snapshot_end(document,r.file,r.status);
+  if(r.status!=EXR_OK) memset(out,0,sizeof(*out));
   return r.status;
 }
 exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t index,
   exr_pdf_signature_check *out,exr_error *error) {
-  return verify_signature(NULL,data,size,index,NULL,out,error);
+  exr_pdf_signature_report report;
+  if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF signature result");
+  exr_status status=verify_signature(NULL,data,size,index,NULL,NULL,&report,error);
+  *out=report.integrity;return status;
 }
 exr_status exr_pdf_document_verify_signature(exr_fixed_document *document,size_t index,
   const exr_control *control,exr_pdf_signature_check *out,exr_error *error) {
-  return verify_signature(document,NULL,0,index,control,out,error);
+  exr_pdf_signature_report report;
+  if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF signature result");
+  exr_status status=verify_signature(document,NULL,0,index,control,NULL,&report,error);
+  *out=report.integrity;return status;
+}
+exr_status exr_pdf_signature_verify_ex(const void *data,size_t size,size_t index,
+  const exr_pdf_trust_options *policy,exr_pdf_signature_report *out,exr_error *error) {
+  return verify_signature(NULL,data,size,index,NULL,policy,out,error);
+}
+exr_status exr_pdf_document_verify_signature_ex(exr_fixed_document *document,size_t index,
+  const exr_pdf_trust_options *policy,const exr_control *control,exr_pdf_signature_report *out,exr_error *error) {
+  return verify_signature(document,NULL,0,index,control,policy,out,error);
 }
 static exr_status read_signatures(exr_fixed_document *document,const void *data,size_t size,const exr_control *control,
   exr_pdf_signature_info **out,size_t *count,exr_error *error) {

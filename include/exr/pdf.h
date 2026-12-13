@@ -112,7 +112,7 @@ EXR_API exr_status exr_pdf_signatures_read(const void *data,size_t size,
 EXR_API exr_status exr_pdf_document_signatures(exr_fixed_document *document,const exr_control *control,
   exr_pdf_signature_info **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_signatures_free(exr_pdf_signature_info *items,size_t count);
-/* Cryptographic integrity of a detached CMS signature. A valid result
+/* Cryptographic integrity of detached CMS or a document timestamp. A valid result
    authenticates the covered bytes under the included public key. Certificate
    chain validation, revocation and trusted signing time remain host policy. */
 typedef enum {
@@ -137,6 +137,39 @@ EXR_API exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t 
   exr_pdf_signature_check *out,exr_error *error);
 EXR_API exr_status exr_pdf_document_verify_signature(exr_fixed_document *document,size_t index,
   const exr_control *control,exr_pdf_signature_check *out,exr_error *error);
+/* Local X.509 policy. Each buffer is a concatenation of DER SEQUENCEs,
+   at most 32 items and 4 MiB. Trust anchors must be selected by the host.
+   With anchors, supply the verification instant as YYYYMMDDHHMMSSZ.
+   No network requests, implicit trust store or clock access. */
+typedef struct {
+  size_t struct_size;
+  const void *anchors;size_t anchors_size;
+  const void *crls;size_t crls_size;
+  char time_utc[16];
+} exr_pdf_trust_options;
+typedef enum {
+  EXR_PDF_CHAIN_UNCHECKED,EXR_PDF_CHAIN_VALID,EXR_PDF_CHAIN_UNTRUSTED,
+  EXR_PDF_CHAIN_EXPIRED,EXR_PDF_CHAIN_FUTURE,EXR_PDF_CHAIN_USAGE,EXR_PDF_CHAIN_INVALID
+} exr_pdf_chain_state;
+typedef enum {
+  EXR_PDF_REVOCATION_UNCHECKED,EXR_PDF_REVOCATION_UNKNOWN,
+  EXR_PDF_REVOCATION_CLEAR,EXR_PDF_REVOCATION_REVOKED
+} exr_pdf_revocation_state;
+typedef struct {
+  exr_pdf_signature_check integrity;
+  unsigned ec_bits,imprint_bits,chain_length;
+  exr_pdf_chain_state chain;
+  exr_pdf_revocation_state revocation;
+  /* Present only for an integrity-verified RFC 3161 token. A timestamp
+     assertion alone proves neither issuer trust nor certificate status. */
+  char timestamp_utc[32];
+} exr_pdf_signature_report;
+/* NULL policy requests integrity only. Check integrity, chain and revocation
+   separately. A valid path without complete current CRLs reports UNKNOWN. */
+EXR_API exr_status exr_pdf_signature_verify_ex(const void *data,size_t size,size_t index,
+  const exr_pdf_trust_options *policy,exr_pdf_signature_report *out,exr_error *error);
+EXR_API exr_status exr_pdf_document_verify_signature_ex(exr_fixed_document *document,size_t index,
+  const exr_pdf_trust_options *policy,const exr_control *control,exr_pdf_signature_report *out,exr_error *error);
 /* Link properties from exr_fixed_load_annotations, omitted for unsupported actions.
    exr:page is a zero-based decimal page index. URI schemes are http, https, mailto. */
 #define EXR_PDF_LINK_PAGE "exr:page"
