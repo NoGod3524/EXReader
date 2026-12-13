@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {capturePageErrors, runBrowserTests, runInBrowser} from './pdf_browser.mjs';
-import {layerBytes,dynamicForms,signatureVectors,trustVectors} from './pdf_feature_fixtures.mjs';
+import {layerBytes,radioLayers,dynamicForms,signatureVectors,trustVectors} from './pdf_feature_fixtures.mjs';
 import {testShowcase} from './test_showcase.mjs';
 
 async function testReader(browser, origin) {
@@ -93,7 +93,7 @@ async function testFeatures(browser,origin) {
   const {prefix,certificateSha256,assemble}=signatureVectors();
   const v=trustVectors();
   const samples={
-    stamped:[...v.assemble("stamp")], root:[...v.root], rootList:[...v.rootList],
+    radio:[...radioLayers()], stamped:[...v.assemble("stamp")], root:[...v.root], rootList:[...v.rootList],
     issuerList:[...v.issuerList], revokedTime:[...v.revokedTime],
     certificateSha256, signed:[...assemble("pss")], changed:[...assemble("pss",prefix.replace("0 0 1 rg","1 0 0 rg"))],
     layers:[...layerBytes()], xfa:[...bytes], calc:[...calc],
@@ -131,6 +131,15 @@ async function testFeatures(browser,origin) {
         if(await pixel()!=="255,0,0,255") throw Error("Expected hidden group");
         await pdf.setLayerVisibility(5,true);
         if(await pixel()!=="0,255,0,255") throw Error("Nested visibility expression");
+        await open("radio");
+        if((await pdf.links(0)).length!==1 || await pixel()!=="255,255,255,255")
+          throw Error("Incorrect initial annotation layer");
+        await pdf.setLayerVisibility(6,true);
+        let blocked=false;
+        try { await pdf.setLayerVisibility(7,true); } catch { blocked=true; }
+        if(!blocked || (await pdf.links(0)).length || await pixel()!=="0,255,0,255" ||
+           (await pdf.ocgs()).map(x=>Number(x.visible)).join("")!=="0101")
+          throw Error("Radio or annotation visibility did not follow the layer view");
         await open("xfa");
         const key="invoice[0].row[1].amount[0]";
         const value="18 < & \u4e2d";

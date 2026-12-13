@@ -152,6 +152,41 @@ exr_status exr_pdf_prepare_layers(exr_pdf_file *file,exr_pdf_layer_table *table,
   *exr_pdf_layer_slot(file)=table;
   return EXR_OK;
 }
+/* ISO 32000-1 Table 101. Resolve all sets containing the selected OCG
+   before changing anything. A later locked peer or failed range read must
+   leave the previous view intact, including overlapping radio sets. */
+exr_status exr_pdf_show_group(exr_pdf_file *file,exr_pdf_layer_table *table,group *target,exr_error *e) {
+  exr_error local={0};reader r={.file=file,.error=e ? e : &local};
+  uint32_t props=get(&r,exr_pdf_root(file),"OCProperties");
+  uint32_t sets=get(&r,get(&r,props,"D"),"RBGroups");
+  if(r.status!=EXR_OK) return r.status;
+  if(sets==EXR_PDF_NONE) { target->visible=1;return exr_fail(e,EXR_OK,""); }
+  if(!kind(&r,sets,EXR_PDF_ARRAY)) return exr_fail(e,EXR_FORMAT,"Invalid PDF radio groups");
+  layers l={.groups=table->groups,.count=table->count};
+  unsigned char hide[MAX_ENTRIES]={0};
+  uint16_t index[MAX_ENTRIES];
+  for(uint32_t at=first(&r,sets);at!=EXR_PDF_NONE && r.status==EXR_OK;at=next(&r,at)) {
+    uint32_t set=resolve(&r,at);
+    unsigned n=0,found=0;
+    if(r.status!=EXR_OK) break;
+    if(set==sets || !kind(&r,set,EXR_PDF_ARRAY)) return exr_fail(e,EXR_FORMAT,"Invalid PDF radio group");
+    for(uint32_t item=first(&r,set);item!=EXR_PDF_NONE && r.status==EXR_OK;item=next(&r,item)) {
+      if(n==MAX_ENTRIES) return exr_fail(e,EXR_LIMIT,"PDF radio group size limit");
+      group *peer=lookup(&l,resolve(&r,item));
+      if(!peer) continue;
+      if(peer==target) found=1;
+      else index[n++]=(uint16_t)(peer-l.groups);
+    }
+    if(found) for(unsigned i=0;i<n;i++) hide[index[i]]=1;
+  }
+  if(r.status!=EXR_OK) return r.status;
+  for(size_t i=0;i<l.count;i++)
+    if(hide[i] && l.groups[i].visible && l.groups[i].locked)
+      return exr_fail(e,EXR_ARGUMENT,"Cannot hide a locked PDF radio group member");
+  for(size_t i=0;i<l.count;i++) if(hide[i]) l.groups[i].visible=0;
+  target->visible=1;
+  return exr_fail(e,EXR_OK,"");
+}
 static size_t emit_group(reader *r,layers *l,uint32_t id,size_t parent) {
   group *g=lookup(l,id);
   if(!g) return SIZE_MAX;

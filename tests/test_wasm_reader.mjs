@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
-import {pdfBytes,layerBytes,dynamicForms,signatureVectors,trustVectors} from "./pdf_feature_fixtures.mjs";
+import {pdfBytes,layerBytes,radioLayers,dynamicForms,signatureVectors,trustVectors} from "./pdf_feature_fixtures.mjs";
 import { readFileSync } from "node:fs";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { createPDFEngine, createPDFWorkerEngine, createPDFWorkerPool } from "../wasm/pdf.mjs";
@@ -211,6 +211,28 @@ async function checkLayers(pdf,expression=true) {
   assert.equal((await pdf.ocgs())[0].visible,true);
   for (const image of await Promise.all([pdf.render(0,32),pdf.render(0,32)]))
     assert.deepEqual(image.rgba,shown.rgba);
+  const radio=radioLayers();
+  await pdf.openUrl("https://example.invalid/overlays.pdf",{chunkSize:137,fetch:(_,init)=>{
+    const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(init.headers.Range);
+    const end=Math.min(+b,radio.length-1);
+    return new Response(radio.slice(+a,end+1),{status:206,
+      headers:{"Content-Range":"bytes "+a+"-"+end+"/"+radio.length}});
+  }});
+  const pixel=async()=>[...(await pdf.render(0,32)).rgba.slice(0,4)];
+  if (pdf.links) assert.equal((await pdf.links(0))[0].uri,"https://example.org/");
+  assert.deepEqual(await pixel(),[255,255,255,255]);
+  await pdf.setLayerVisibility(6,true);
+  await assert.rejects(async()=>pdf.setLayerVisibility(7,true));
+  assert.deepEqual((await pdf.ocgs()).map(g=>[g.visible,g.defaultVisible]),
+    [[false,true],[true,false],[false,false],[true,true]]);
+  if (pdf.links) {
+    assert.deepEqual(await pdf.links(0),[]);
+    assert.deepEqual((await pdf.annotations(0)).map(a=>a.kind),["Square"]);
+  }
+  assert.deepEqual(await pixel(),[0,255,0,255]);
+  await pdf.setLayerVisibility(5,null);
+  assert.deepEqual((await pdf.ocgs()).map(g=>g.visible),[true,false,false,true]);
+  assert.deepEqual(await pixel(),[255,255,255,255]);
 }
 async function checkDynamicForms(pdf, limitedFont=false) {
   const {bytes,calc}=dynamicForms();

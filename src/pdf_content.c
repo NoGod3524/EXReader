@@ -867,40 +867,41 @@ static int group_visible(const exr_pdf_layer_table *table,uint32_t id) {
 /* ISO 32000-1 8.11.2.3. VE takes precedence over P and OCGs. Resolve
    operands individually: loading an indirect object may relocate values.
    Validate every branch, even when an earlier operand decides the result. */
-static exr_status layer_expression(content_reader *r,uint32_t id,uint32_t path[64],
+static exr_status layer_expression(exr_pdf_file *file,const exr_control *control,size_t *steps,
+                                    uint32_t id,uint32_t path[64],
                                     unsigned depth,unsigned *remaining,unsigned *visible,exr_error *e) {
   if(depth>=64) return exr_fail(e,EXR_LIMIT,"PDF visibility expression depth limit");
   for(unsigned i=0;i<depth;i++) if(path[i]==id)
     return exr_fail(e,EXR_FORMAT,"Cyclic PDF visibility expression");
   path[depth]=id;
-  const exr_pdf_value *v=exr_pdf_value_at(r->file,id);
+  const exr_pdf_value *v=exr_pdf_value_at(file,id);
   if(!v || v->kind!=EXR_PDF_ARRAY || v->first==EXR_PDF_NONE)
     return exr_fail(e,EXR_FORMAT,"Invalid PDF visibility expression");
-  uint32_t op,first=v->first,at=exr_pdf_value_at(r->file,first)->next;
-  if(resolved(r->file,first,&op,e)!=EXR_OK) return e->code;
-  int negate=name_is(r->file,op,"Not"),all=name_is(r->file,op,"And");
-  if(!negate && !all && !name_is(r->file,op,"Or"))
+  uint32_t op,first=v->first,at=exr_pdf_value_at(file,first)->next;
+  if(resolved(file,first,&op,e)!=EXR_OK) return e->code;
+  int negate=name_is(file,op,"Not"),all=name_is(file,op,"And");
+  if(!negate && !all && !name_is(file,op,"Or"))
     return exr_fail(e,EXR_FORMAT,"Unknown PDF visibility operator");
-  if(at==EXR_PDF_NONE || (negate && exr_pdf_value_at(r->file,at)->next!=EXR_PDF_NONE))
+  if(at==EXR_PDF_NONE || (negate && exr_pdf_value_at(file,at)->next!=EXR_PDF_NONE))
     return exr_fail(e,EXR_FORMAT,"Invalid PDF visibility operand count");
   unsigned result=all;
   while(at!=EXR_PDF_NONE) {
-    uint32_t item,next=exr_pdf_value_at(r->file,at)->next,kind;
+    uint32_t item,next=exr_pdf_value_at(file,at)->next,kind;
     unsigned value=0;
-    if(!*remaining || ++r->operations>1048576)
+    if(!*remaining || ++*steps>1048576)
       return exr_fail(e,EXR_LIMIT,"PDF visibility expression work limit");
     (*remaining)--;
-    if(!(*remaining&63) && exr_control_cancel(r->control,e)!=EXR_OK) return EXR_CANCELLED;
-    if(resolved(r->file,at,&item,e)!=EXR_OK) return e->code;
-    v=exr_pdf_value_at(r->file,item);
+    if(!(*remaining&63) && exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+    if(resolved(file,at,&item,e)!=EXR_OK) return e->code;
+    v=exr_pdf_value_at(file,item);
     if(v && v->kind==EXR_PDF_ARRAY) {
-      exr_status status=layer_expression(r,item,path,depth+1,remaining,&value,e);
+      exr_status status=layer_expression(file,control,steps,item,path,depth+1,remaining,&value,e);
       if(status!=EXR_OK) return status;
     } else {
       if(!v || v->kind!=EXR_PDF_DICT) return exr_fail(e,EXR_FORMAT,"Expected a PDF layer operand");
-      if(resolved(r->file,exr_pdf_get(r->file,item,"Type"),&kind,e)!=EXR_OK) return e->code;
-      if(!name_is(r->file,kind,"OCG")) return exr_fail(e,EXR_FORMAT,"Expected a PDF layer group");
-      value=group_visible(r->layers,item);
+      if(resolved(file,exr_pdf_get(file,item,"Type"),&kind,e)!=EXR_OK) return e->code;
+      if(!name_is(file,kind,"OCG")) return exr_fail(e,EXR_FORMAT,"Expected a PDF layer group");
+      value=group_visible(*exr_pdf_layer_slot(file),item);
     }
     result=negate ? !value : all ? result && value : result || value;
     at=next;
@@ -908,36 +909,42 @@ static exr_status layer_expression(content_reader *r,uint32_t id,uint32_t path[6
   *visible=result;
   return EXR_OK;
 }
-static exr_status layer_hidden(content_reader *r,uint32_t id,unsigned *hidden,exr_error *e) {
-  uint32_t kind,policy,groups;
+exr_status exr_pdf_layer_hidden(exr_pdf_file *file,uint32_t raw,const exr_control *control,
+                                 size_t *steps,unsigned *hidden,exr_error *e) {
+  uint32_t id,kind,policy,groups;
   *hidden=0;
+  const exr_pdf_layer_table *table=*exr_pdf_layer_slot(file);
+  if(raw==EXR_PDF_NONE || !table || !table->count) return EXR_OK;
+  exr_error local={0};
+  if(!e) e=&local;
+  if(resolved(file,raw,&id,e)!=EXR_OK) return e->code;
   if(id==EXR_PDF_NONE) return EXR_OK;
-  if(resolved(r->file,exr_pdf_get(r->file,id,"Type"),&kind,e)!=EXR_OK) return e->code;
-  if(!name_is(r->file,kind,"OCMD")) {
-    *hidden=!group_visible(r->layers,id);return EXR_OK;
+  if(resolved(file,exr_pdf_get(file,id,"Type"),&kind,e)!=EXR_OK) return e->code;
+  if(!name_is(file,kind,"OCMD")) {
+    *hidden=!group_visible(table,id);return EXR_OK;
   }
   uint32_t expression;
-  if(resolved(r->file,exr_pdf_get(r->file,id,"VE"),&expression,e)!=EXR_OK) return e->code;
-  const exr_pdf_value *expr=exr_pdf_value_at(r->file,expression);
+  if(resolved(file,exr_pdf_get(file,id,"VE"),&expression,e)!=EXR_OK) return e->code;
+  const exr_pdf_value *expr=exr_pdf_value_at(file,expression);
   if(expr && expr->kind!=EXR_PDF_NULL) {
     uint32_t path[64];unsigned remaining=4096,visible=0;
-    exr_status status=layer_expression(r,expression,path,0,&remaining,&visible,e);
+    exr_status status=layer_expression(file,control,steps,expression,path,0,&remaining,&visible,e);
     if(status==EXR_OK) *hidden=!visible;
     return status;
   }
-  if(resolved(r->file,exr_pdf_get(r->file,id,"P"),&policy,e)!=EXR_OK ||
-     resolved(r->file,exr_pdf_get(r->file,id,"OCGs"),&groups,e)!=EXR_OK) return e->code;
-  const exr_pdf_value *v=exr_pdf_value_at(r->file,groups);
+  if(resolved(file,exr_pdf_get(file,id,"P"),&policy,e)!=EXR_OK ||
+     resolved(file,exr_pdf_get(file,id,"OCGs"),&groups,e)!=EXR_OK) return e->code;
+  const exr_pdf_value *v=exr_pdf_value_at(file,groups);
   int array=v && v->kind==EXR_PDF_ARRAY;
   unsigned on=0,n=0;
   for(uint32_t at=array ? v->first : groups;at!=EXR_PDF_NONE;) {
-    uint32_t g,next=array ? exr_pdf_value_at(r->file,at)->next : EXR_PDF_NONE;
-    if(++n>4096 || ++r->operations>1048576) return exr_fail(e,EXR_LIMIT,"PDF layer membership limit");
-    if(resolved(r->file,at,&g,e)!=EXR_OK) return e->code;
-    on+=group_visible(r->layers,g);at=next;
+    uint32_t g,next=array ? exr_pdf_value_at(file,at)->next : EXR_PDF_NONE;
+    if(++n>4096 || ++*steps>1048576) return exr_fail(e,EXR_LIMIT,"PDF layer membership limit");
+    if(resolved(file,at,&g,e)!=EXR_OK) return e->code;
+    on+=group_visible(table,g);at=next;
   }
-  if(n) *hidden=name_is(r->file,policy,"AllOn") ? on!=n : name_is(r->file,policy,"AllOff") ? on!=0 :
-    name_is(r->file,policy,"AnyOff") ? on==n : !on;
+  if(n) *hidden=name_is(file,policy,"AllOn") ? on!=n : name_is(file,policy,"AllOff") ? on!=0 :
+    name_is(file,policy,"AnyOff") ? on==n : !on;
   return EXR_OK;
 }
 static exr_status content_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
@@ -960,7 +967,7 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
       if(r->hidden) r->hidden++;
       else if(count==2 && !strcmp(name,"BDC") && name_is(arena,values[0],"OC")) {
         if(lookup_resource(r,arena,values[1],"Properties",&id,NULL,1,error)!=EXR_OK) return error->code;
-        return layer_hidden(r,id,&r->hidden,error);
+        return exr_pdf_layer_hidden(r->file,id,r->control,&r->operations,&r->hidden,error);
       }
       return EXR_OK;
     }
@@ -1046,9 +1053,9 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     if(r->hidden) return EXR_OK;
     if(r->inside || count!=1 || lookup_resource(r,arena,values[0],"XObject",&id,r->marks ? &object : NULL,0,error)!=EXR_OK) goto invalid;
     if(r->layers && r->layers->count) {
-      uint32_t oc;unsigned hidden;
-      if(resolved(r->file,exr_pdf_get(r->file,id,"OC"),&oc,error)!=EXR_OK ||
-         layer_hidden(r,oc,&hidden,error)!=EXR_OK) return error->code;
+      unsigned hidden;
+      if(exr_pdf_layer_hidden(r->file,exr_pdf_get(r->file,id,"OC"),r->control,
+                              &r->operations,&hidden,error)!=EXR_OK) return error->code;
       if(hidden) return EXR_OK;
     }
     if(resolved(r->file,exr_pdf_get(r->file,id,"Subtype"),&subtype,error)!=EXR_OK) return error->code;

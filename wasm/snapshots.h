@@ -187,13 +187,19 @@ static int inspect_layers(void) {
     append("[",1);
     for(size_t i=0;i<count && !json.status;i++) {
         const exr_pdf_ocg_item *v=items+i;
+        int current=v->visible;
+        if(v->object_number) {
+            status=exr_pdf_get_layer_visibility(doc,v->object_number,&current,&error);
+            if(status) break;
+        }
         emit("%s{\"objectNumber\":%u,\"parent\":",i?",":"",v->object_number);
         page_index(v->parent); emit(",\"name\":");quote(v->name);
         emit(",\"intent\":");quote(v->intent);
-        emit(",\"visible\":%s,\"locked\":%s}",v->visible?"true":"false",v->locked?"true":"false");
+        emit(",\"visible\":%s,\"defaultVisible\":%s,\"locked\":%s}",current?"true":"false",
+             v->visible?"true":"false",v->locked?"true":"false");
     }
     append("]",1);exr_pdf_ocg_free(items,count);
-    return EXR_OK;
+    return status;
 }
 static int inspect_signatures(void) {
     exr_pdf_signature_info *items=NULL;size_t count=0;

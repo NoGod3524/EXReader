@@ -181,22 +181,39 @@ exr_status exr_pdf_snapshot_bytes(exr_fixed_document *document,const exr_control
   *data=d->data;*size=d->size;
   return EXR_OK;
 }
-exr_status exr_pdf_set_layer_visibility(exr_fixed_document *document,uint32_t object_number,int visible,exr_error *e) {
+static exr_status layer_state(exr_fixed_document *document,uint32_t object_number,int visible,int *current,exr_error *e) {
   pdf_document *d=exr_fixed_provider(document,draw_ex);
+  if(current) *current=0;
   if(!d || !object_number || visible < -1 || visible>1)
     return exr_fail(e,EXR_ARGUMENT,"Invalid PDF layer, document or visibility");
-  exr_status status=reader(d,SIZE_MAX,NULL,e);
-  if(status==EXR_OK) status=exr_pdf_prepare_layers(d->file,&d->layers,e);
-  if(status!=EXR_OK) { discard_reader(d);return status; }
-  exr_pdf_operation_end(d->file);
-  for(size_t i=0;i<d->layers.count;i++) {
-    exr_pdf_layer *g=d->layers.groups+i;
-    if(g->object!=object_number) continue;
-    if(g->locked) return exr_fail(e,EXR_ARGUMENT,"PDF layer is locked");
-    g->visible=visible<0 ? g->initial : visible;
-    return exr_fail(e,EXR_OK,"");
+  int cached=current && d->layers.count;
+  exr_status status=EXR_OK;
+  if(!cached) {
+    status=reader(d,SIZE_MAX,NULL,e);
+    if(status==EXR_OK) status=exr_pdf_prepare_layers(d->file,&d->layers,e);
+    if(status!=EXR_OK) { discard_reader(d);return status; }
   }
-  return exr_fail(e,EXR_ARGUMENT,"Unknown PDF layer object number");
+  exr_pdf_layer *g=NULL;
+  for(size_t i=0;i<d->layers.count;i++) {
+    if(d->layers.groups[i].object==object_number) { g=d->layers.groups+i;break; }
+  }
+  if(!g) status=exr_fail(e,EXR_ARGUMENT,"Unknown PDF layer object number");
+  else if(current) *current=g->visible;
+  else if(g->locked) status=exr_fail(e,EXR_ARGUMENT,"PDF layer is locked");
+  else if(visible<0 ? g->initial : visible) status=exr_pdf_show_group(d->file,&d->layers,g,e);
+  else g->visible=0;
+  if(!cached) {
+    if(status==EXR_OK || status==EXR_ARGUMENT) exr_pdf_operation_end(d->file);
+    else discard_reader(d);
+  }
+  return status==EXR_OK ? exr_fail(e,EXR_OK,"") : status;
+}
+exr_status exr_pdf_set_layer_visibility(exr_fixed_document *document,uint32_t object_number,int visible,exr_error *e) {
+  return layer_state(document,object_number,visible,NULL,e);
+}
+exr_status exr_pdf_get_layer_visibility(exr_fixed_document *document,uint32_t object_number,int *visible,exr_error *e) {
+  if(!visible) return exr_fail(e,EXR_ARGUMENT,"Missing PDF layer visibility output");
+  return layer_state(document,object_number,0,visible,e);
 }
 static exr_status draw(void *context,size_t page,const double matrix[6],const exr_draw_sink *sink,const exr_control *control,exr_error *e) {
   exr_draw_sink_ex extended={0};extended.struct_size=sizeof(extended);extended.base=*sink;
@@ -789,7 +806,9 @@ static exr_status annotations(void *context,size_t page,const exr_control *contr
     free(d->pages); d->pages=pages; d->indexed=1;
   }
   exr_pdf_control(d->file,control);
-  status=exr_pdf_page_annotations(d->file,d->pages[page].annotations,d->pages,d->count,control,&d->annotations,&d->annotation_count,e);
+  if(d->pages[page].annotations!=EXR_PDF_NONE) status=exr_pdf_prepare_layers(d->file,&d->layers,e);
+  if(status==EXR_OK)
+    status=exr_pdf_page_annotations(d->file,d->pages[page].annotations,d->pages,d->count,control,&d->annotations,&d->annotation_count,e);
   if(status!=EXR_OK) discard_reader(d); else { exr_pdf_operation_end(d->file); *out=d->annotations; *count=d->annotation_count; }
   return status;
 }

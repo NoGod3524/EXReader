@@ -349,7 +349,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     annotations,
     links: i=>map(annotations(i),items=>items.filter(a=>a.kind==="Link" && (a.uri || a.page!==null))),
     metadata: ()=>map(inspect(3),Object.fromEntries),
-    ocgs: ()=>map(inspect(6),items=>items.map(item=>({...item,defaultVisible:item.visible,
+    ocgs: ()=>map(inspect(6),items=>items.map(item=>item.defaultVisible!==undefined ? item : ({...item,defaultVisible:item.visible,
       visible:visibility.get(item.objectNumber) ?? item.visible}))),
     signatures: ()=>inspect(7),
     verifySignature(index,{certificateSha256,trustAnchors,crls,validationTime}={}) {

@@ -298,6 +298,40 @@ static void covered(const char *token,size_t bytes) {
   CHECK(!strcmp(a[1].location,"New York") && !strcmp(a[1].signing_time,"D:20261212123000-05'00'"));
   exr_pdf_signatures_free(a,2);
 }
+static void view_state(void) {
+  begin("/OCProperties << /OCGs [5 0 R 6 0 R 7 0 R 8 0 R] /D << /BaseState /OFF "
+        "/ON [5 0 R 8 0 R] /Locked [8 0 R] /RBGroups [9 0 R [7 0 R 8 0 R]] >> >>",
+        "/Annots [10 0 R 11 0 R]");
+  for(unsigned i=5;i<=8;i++) sample_object(i,"<< /Type /OCG /Name (Map) >>");
+  sample_object(9,"[5 0 R 6 0 R 7 0 R]");
+  sample_object(10,"<< /Subtype /Link /Rect [0 0 16 16] /NM (A) /OC 5 0 R >>");
+  sample_object(11,"<< /Subtype /Link /Rect [16 0 32 16] /NM (B) /OC 12 0 R >>");
+  sample_object(12,"<< /Type /OCMD /VE [/And 6 0 R [/Not 5 0 R]] /P /AllOn /OCGs 5 0 R >>");
+  sample_end();
+  exr_fixed_document *doc=NULL;
+  CHECK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&doc,&error)==EXR_OK);
+  int current=-1;
+  size_t n=0;
+  exr_page_annotation *a=NULL;
+  CHECK(exr_pdf_get_layer_visibility(doc,5,NULL,NULL)==EXR_ARGUMENT);
+  CHECK(exr_pdf_get_layer_visibility(doc,90,&current,NULL)==EXR_ARGUMENT && !current);
+  CHECK(exr_pdf_get_layer_visibility(doc,5,&current,&error)==EXR_OK && current);
+  CHECK(exr_fixed_load_annotations(doc,1,NULL,&a,&n,&error)==EXR_OK && n==1 && !strcmp(a[0].id,"A"));
+  CHECK(exr_pdf_set_layer_visibility(doc,6,1,&error)==EXR_OK);
+  CHECK(!strcmp(a[0].id,"A"));exr_page_annotations_free(a,n);
+  CHECK(exr_pdf_get_layer_visibility(doc,5,&current,&error)==EXR_OK && !current);
+  CHECK(exr_fixed_load_annotations(doc,1,NULL,&a,&n,&error)==EXR_OK && n==1 && !strcmp(a[0].id,"B"));
+  exr_page_annotations_free(a,n);
+  CHECK(exr_pdf_set_layer_visibility(doc,7,1,NULL)==EXR_ARGUMENT);
+  CHECK(exr_pdf_get_layer_visibility(doc,6,&current,&error)==EXR_OK && current);
+  CHECK(exr_pdf_get_layer_visibility(doc,7,&current,&error)==EXR_OK && !current);
+  CHECK(exr_pdf_get_layer_visibility(doc,8,&current,&error)==EXR_OK && current);
+  CHECK(exr_pdf_set_layer_visibility(doc,6,0,&error)==EXR_OK);
+  CHECK(exr_fixed_load_annotations(doc,1,NULL,&a,&n,&error)==EXR_OK && !n && !a);
+  CHECK(exr_pdf_set_layer_visibility(doc,5,-1,&error)==EXR_OK);
+  CHECK(exr_pdf_get_layer_visibility(doc,5,&current,&error)==EXR_OK && current);
+  exr_fixed_free(doc);
+}
 static void uncovered(void) {
   exr_pdf_signature_info *a=signatures(2);
   CHECK(a[1].has_value && !a[1].covers_document);
@@ -419,7 +453,7 @@ int main(int argc,char **argv) {
     verify_fixture((size_t)strtoul(argv[2],NULL,10));return 0;
   }
   CHECK(argc==1);
-  empty(); hierarchy(); cycles_and_depth(); budgets();
+  empty(); hierarchy(); cycles_and_depth(); budgets(); view_state();
   widgets(); ranges(); indirect_values();
   puts("PDF layer hierarchy, signature fields and structural ByteRange checks passed.");
   return 0;

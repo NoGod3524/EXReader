@@ -1,12 +1,12 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、526/526 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、527/527 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 130 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 131 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
@@ -20,8 +20,8 @@
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 130 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
-| 内部 | 0 / 526 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 131 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 527 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -72,7 +72,7 @@ provider、读取源、分配内存的接口还可能传播相应回调、I/O、
 | 目录 | 17 | [toc.c](examples/toc.c) |
 | 书库与持久化 | 50 | [library.c](examples/library.c) |
 | 格式与转换 | 34 | [formats.c](examples/formats.c) |
-| 固定版面与 PDF | 25 | [pdf.c](examples/pdf.c) |
+| 固定版面与 PDF | 26 | [pdf.c](examples/pdf.c) |
 | 音频 | 76 | [audio.c](examples/audio.c) |
 
 以下示例源码与 `docs/examples/*.c` 一一对应；CMake 在完整测试构建中编译并链接它们，
@@ -6524,13 +6524,28 @@ int main(int argc, char **argv) {
 
 **所有权** 释放图层数组、名称和意图字符串。释放后不能再引用。
 
+### `exr_pdf_get_layer_visibility`
+
+**签名** `exr_status exr_pdf_get_layer_visibility(exr_fixed_document *document, uint32_t object_number,int *visible,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `document` 为已打开的 PDF。`object_number` 是非零的图层对象号。`visible` 指向接收当前状态的整数，`error` 可以为 NULL。
+
+**返回与失败** 成功返回 EXR_OK，显示为 1，隐藏为 0。该值包括互斥组联动。`exr_pdf_document_ocgs` 仍返回初始状态。未知对象、缺少输出或非 PDF 文档返回 EXR_ARGUMENT。失败时清零可写输出。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 只借用文档，整数值归调用方。
+
 ### `exr_pdf_set_layer_visibility`
 
 **签名** `exr_status exr_pdf_set_layer_visibility(exr_fixed_document *document, uint32_t object_number,int visible,exr_error *error);`
 
 **ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
 
-**参数** `document` 是已打开的 PDF。`object_number` 取图层快照中的非零间接对象号。`visible` 为 0 时隐藏，为 1 时显示，为 -1 时恢复默认配置。后续整页和分块渲染使用该状态，文本提取仍包含隐藏内容。
+**参数** `document` 是已打开的 PDF。`object_number` 取图层快照中的非零间接对象号。`visible` 为 0 时隐藏，为 1 时显示，为 -1 时恢复该图层的默认值。后续整页、分块渲染和批注快照都应用图层状态。文本提取仍包含隐藏内容。
+显示图层会关闭同一 [互斥组](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=238) 的其他成员。若任一组内需关闭的成员处于锁定状态，则本次修改全部取消，返回 EXR_ARGUMENT。
 
 **返回与失败** 成功返回 EXR_OK。未知对象、锁定图层、无效开关或非 PDF 文档返回 EXR_ARGUMENT。读取图层配置失败时返回解析或输入错误。支持命名属性、XObject 的 /OC 和 OCMD 的四种 /P 策略。非空的 /VE 表达式优先于 /P 与 /OCGs。/And 和 /Or 至少接受一个操作数，/Not 只接受一个。操作数可以是嵌套表达式或图层。渲染时循环、未知运算符和无效操作数返回 EXR_FORMAT。每个表达式最多 64 层、4,096 个操作数，超限返回 EXR_LIMIT。
 

@@ -124,6 +124,9 @@ exr_status exr_pdf_check_certificates(const unsigned char *leaf,size_t leaf_size
 int exr_pdf_utc_time(const unsigned char *bytes,size_t size);
 exr_pdf_layer_table **exr_pdf_layer_slot(exr_pdf_file *file);
 exr_status exr_pdf_prepare_layers(exr_pdf_file *file,exr_pdf_layer_table *table,exr_error *error);
+exr_status exr_pdf_layer_hidden(exr_pdf_file *file,uint32_t raw,const exr_control *control,
+                                 size_t *steps,unsigned *hidden,exr_error *e);
+exr_status exr_pdf_show_group(exr_pdf_file *file,exr_pdf_layer_table *table,exr_pdf_layer *target,exr_error *e);
 uint32_t exr_pdf_root(const exr_pdf_file *file);
 /* Effective latest trailer values are borrowed and deliberately not resolved.
    Missing Info/ID are EXR_PDF_NONE. size is the latest declared /Size. */

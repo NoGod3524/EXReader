@@ -1073,6 +1073,7 @@ exr_status exr_pdf_paint_page_ex(exr_pdf_file *file,const exr_pdf_page_info *pag
   status=exr_pdf_resolve(file,page->annotations,&id,e); if(status!=EXR_OK || missing(file,id)) return status;
   v=exr_pdf_value_at(file,id); if(v->kind!=EXR_PDF_ARRAY) return exr_fail(e,EXR_FORMAT,"PDF Annots is not an array");
   ap_page paint={.file=file,.sink=sink,.control=control,.work=work,.program=program,.context=context};
+  size_t visibility_steps=0;
   at=v->first;
   while(at!=EXR_PDF_NONE && status==EXR_OK) {
     uint32_t next=exr_pdf_value_at(file,at)->next,annotation;
@@ -1081,7 +1082,9 @@ exr_status exr_pdf_paint_page_ex(exr_pdf_file *file,const exr_pdf_page_info *pag
     status=exr_pdf_resolve(file,at,&annotation,e); if(status!=EXR_OK) break;
     if(!missing(file,annotation)) {
       if(exr_pdf_value_at(file,annotation)->kind!=EXR_PDF_DICT) { status=exr_fail(e,EXR_FORMAT,"PDF annotation is not a dictionary");break; }
-      status=appearance(&paint,annotation,page,initial,e);
+      unsigned hidden;
+      status=exr_pdf_layer_hidden(file,exr_pdf_get(file,annotation,"OC"),control,&visibility_steps,&hidden,e);
+      if(status==EXR_OK && !hidden) status=appearance(&paint,annotation,page,initial,e);
     }
     at=next;
   }

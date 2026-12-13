@@ -32,6 +32,21 @@ export function layerBytes(expression=true) {
   ]);
 }
 
+export function radioLayers() {
+  const paint="0 1 0 rg 0 0 32 16 re f";
+  return pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R 7 0 R 8 0 R] "+
+      "/D << /BaseState /OFF /ON [5 0 R 8 0 R] /Locked [8 0 R] /RBGroups [[5 0 R 6 0 R 7 0 R] [7 0 R 8 0 R]] >> >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 16] /Annots [9 0 R 10 0 R] >>",
+    "<< /Type /OCMD /VE [/And [/Not 5 0 R] 6 0 R] /P /AllOn /OCGs 5 0 R >>",
+    ...["First","Second","Blocked","Locked"].map(name=>"<< /Type /OCG /Name ("+name+") >>"),
+    "<< /Subtype /Link /Rect [0 0 32 16] /Border [0 0 0] /OC 5 0 R /A << /S /URI /URI (https://example.org/) >> >>",
+    "<< /Subtype /Square /Rect [0 0 32 16] /OC 4 0 R /AP << /N 11 0 R >> >>",
+    "<< /Type /XObject /Subtype /Form /BBox [0 0 32 16] /Resources <<>> /Length "+paint.length+" >>\nstream\n"+paint+"\nendstream",
+  ]);
+}
+
 export function dynamicForms() {
   const xfa="<xfa:datasets xmlns:xfa='http://www.xfa.org/schema/xfa-data/1.0/'><xfa:data>"+
     "<invoice><row><amount>10</amount></row><row><amount/></row></invoice></xfa:data></xfa:datasets>";
