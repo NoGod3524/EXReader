@@ -95,6 +95,22 @@ static void reconstruction(void) {
   two_pages("Recovered",NULL,0);
   sample_print("%%%%EOF\n");
   two_pages("Recovered",NULL,0);
+  /* Truncation inside the first table is no worse than a missing table.
+     A partial number must not be interpreted as an offset or object. */
+  for(unsigned cut=0;cut<19;cut++) {
+    xref=complete_pages();
+    char *row=strstr(sample_pdf+xref,"0000000000 65535 f");
+    CHECK(row);
+    sample_length=(size_t)(row-sample_pdf)+20+cut;
+    two_pages("Recovered",NULL,0);
+  }
+  xref=complete_pages();sample_length=xref;
+  sample_print("xref\n0 8\n0000000000 65535 f \n00000garbage");
+  reject(sample_pdf,sample_length);
+  xref=complete_pages();sample_length=xref;
+  sample_print("xref\n0 8\n0000000000 65535 f \n0000000000 00001 f \n0");
+  reject(sample_pdf,sample_length);
+
   /* Corrupt the catalog, page-tree and lazy content offsets independently. */
   for(size_t i=1;i<=6;i++) {
     xref=complete_pages();
@@ -255,6 +271,7 @@ static void encrypted(const char *path) {
   }
   fixture(path,"pdf-crypto/r4.pdf");
   reject(data,find_bytes(data,size,"xref\n"));
+  reject(data,find_bytes(data,size,"xref\n")+36);
 }
 static int cancel_scan(void *context) { return ++*(unsigned *)context>=5; }
 static void extremes(void) {
@@ -326,7 +343,13 @@ int main(int argc,char **argv) {
   check_open(copy,size+1025,0);
   check_open(copy+2,size+1023,1);
   check_open(copy+1020,size+5,1);
-  for(i=1;i<end-5;i+=11) check_open(data,i,0);
+  /* Preserve rejection before the free marker and inside a torn trailer.
+     Between them the seven pages are complete, so every row prefix must
+     open and render. Check every byte in that window. */
+  size_t first_free=find_bytes(data,size,"0000000000 65535 f")+strlen("0000000000 65535 f");
+  size_t trailer=find_bytes(data,size,"trailer\n");
+  for(i=1;i<end-5;i+=11) if(i<first_free || i>trailer) check_open(data,i,0);
+  for(i=first_free;i<=trailer;i++) check_open(data,i,1);
   offset=end-5;
   CHECK(offset<end && !memcmp(data+offset,"1071",4));
   memcpy(copy,data,size);

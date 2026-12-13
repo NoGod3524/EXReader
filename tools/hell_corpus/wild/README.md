@@ -8,6 +8,37 @@ This study measures how the readers handle a mix of published documents outside 
 
 The [paired performance runs](speed/README.md) cover 33 vector, font and shading controls, eight colour cases and an independent 40-patch CMYK comparison. All original measurements below remain available.
 
+## Browser replay
+
+The [browser measurements](browser/README.md) compare EXReader in the browser, EXReader in a dedicated Worker and PDF.js using its own worker. They include the complete standard corpus and every page of the two frozen public cohorts. The [desktop comparison](browser/node-standard.json) uses Node for the two JavaScript engines. The [native paint study](speed/README.md) measures individual optimizations.
+
+Use the Windows setup below for the release DLL, Node canvas backend and Liberation Sans. Restore both public manifests to the same work directory. The five-round desktop command generates the standard cases and extracts the repository's pinned PDF.js distribution. Install Playwright Core locally and provide a Chrome executable. The runner starts a loopback-only server and closes the temporary browser after each run. The commands below run sequentially.
+
+```powershell
+$wild = 'tools/hell_corpus/wild'
+$work = 'build/wild'
+$env:CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+$env:PLAYWRIGHT_BROWSERS_PATH = (Join-Path (Resolve-Path build) 'pw-browsers')
+npm.cmd install --prefix build --no-audit --no-fund --no-save playwright-core@1.65.2
+node build/node_modules/playwright-core/cli.js install firefox
+python -B tools/hell_corpus/wild_fetch.py --work $work --restore "$wild/manifest.json"
+python -B tools/hell_corpus/wild_fetch.py --work $work --restore "$wild/holdout/manifest.json"
+python -B tools/hell_corpus/run_benchmark.py --work $work --library build/rel/libexreader.dll --rounds 5 --idle-percent 25 --out "$work/node-standard.json"
+foreach ($suite in 'standard','public') {
+  $rounds = if ($suite -eq 'standard') {5} else {3}
+  foreach ($browser in 'chrome','firefox') {
+    node tools/hell_corpus/run_browsers.mjs --browser $browser --suite $suite --rounds $rounds --out "$work/$browser-$suite.json"
+    if ($LASTEXITCODE) {throw 'Browser benchmark stopped'}
+  }
+}
+python -B tools/hell_corpus/browser_report.py --folder $work --out "$work/browser.md"
+python -B tests/check_browser_corpus.py --library build/rel/libexreader.dll
+```
+
+Use a new output path for a fresh run. The checkpoint next to each JSON file ends in `.jsonl`. Add `--resume` to an interrupted browser command with unchanged inputs, software and options. For a quick diagnostic, repeat `--only` with case IDs or category names and choose a separate path. The full report rejects filtered runs. Omit `--library` to run offline checks. The offline checks read only the published measurements, manifests and bundled PDF.js package.
+
+For the white-background recheck use the same browser command with `--suite public --only acl-modern/2023.acl-long.609 --rounds 5` and a fresh output path per browser. The capture pass in Chrome excluded PDF.js from timing on this file. Four additional launches used `--rounds 1` to repeat the capture independently.
+
 ## Raw Unicode checks
 
 The [text audit](unicode/README.md) stores page-bounded UTF-8 digests, counts and input identities. The original run uses the full-page repair build. The repaired run uses the same input PDFs and fallback font. To repeat the two new configurations after restoring the inputs and unpacking the pinned PDF.js fonts, run the following from the repository root. The second configuration needs local copies of the named fonts.
