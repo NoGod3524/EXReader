@@ -421,14 +421,14 @@ done:
 #endif
 
 static exr_status probe_page(image_kind kind,const unsigned char *data,size_t size,size_t total,
-                             uint32_t *width,uint32_t *height,size_t *pages,exr_error *e) {
+                             uint32_t *width,uint32_t *height,size_t *pages,int *components,exr_error *e) {
   *width = *height = 0; *pages = 0;
   switch(kind) {
     case EXR_IMAGE_PNG:
     case EXR_IMAGE_JPEG:
     case EXR_IMAGE_BMP: {
       int w=0,h=0,short_read;
-      int valid=exr_stb_info(data,(int)size,&w,&h,&short_read);
+      int valid=exr_stb_info(data,(int)size,&w,&h,&short_read,components);
       if(short_read && size<total) return EXR_OK;
       if(!valid || short_read || w <= 0 || h <= 0)
         return exr_fail(e,EXR_FORMAT,"Unsupported or damaged image header");
@@ -473,7 +473,7 @@ exr_status exr_image_page_count(const void *data,size_t size,size_t *count,exr_e
   *count = 0;
   status = image_input(data,size,e);
   if(status == EXR_OK)
-    status=exr_image_budget_status(probe_page(exr_image_format_detect(data,size),data,size,size,&w,&h,count,e),e);
+    status=exr_image_budget_status(probe_page(exr_image_format_detect(data,size),data,size,size,&w,&h,count,NULL,e),e);
   return status;
 }
 /* Every page's size in one pass. GIF, WebP and AVIF frames share one canvas;
@@ -494,7 +494,7 @@ exr_status exr_image_probe(const void *data,size_t size,size_t total,uint32_t **
 #if defined(EXR_ENABLE_IMAGE_TIFF)
   if(kind==EXR_IMAGE_TIFF) return tiff_probe(data,size,total,0,&w,&h,count,sizes,e);
 #endif
-  status=exr_image_budget_status(probe_page(kind,data,size,total,&w,&h,&pages,e),e);
+  status=exr_image_budget_status(probe_page(kind,data,size,total,&w,&h,&pages,NULL,e),e);
   if(status != EXR_OK) return status;
   if(!pages) {
     if((kind==EXR_IMAGE_PNG || kind==EXR_IMAGE_JPEG || kind==EXR_IMAGE_BMP) && size>=1024*1024)
@@ -517,7 +517,7 @@ exr_status exr_image_page_dimensions(const void *data,size_t size,size_t page,ui
 #if defined(EXR_ENABLE_IMAGE_TIFF)
   if(kind==EXR_IMAGE_TIFF) return tiff_probe(data,size,size,page,width,height,&pages,NULL,e);
 #endif
-  status=exr_image_budget_status(probe_page(kind,data,size,size,width,height,&pages,e),e);
+  status=exr_image_budget_status(probe_page(kind,data,size,size,width,height,&pages,NULL,e),e);
   if(status!=EXR_OK) return status;
   if(page >= pages) { *width = *height = 0; return exr_fail(e,EXR_LIMIT,"Image page index exceeds page count"); }
   return status;
@@ -533,6 +533,7 @@ exr_status exr_image_decode_page_control(const void *data,size_t size,size_t pag
 }
 static exr_status decode_page(const void *data,size_t size,size_t page,const exr_control *control,exr_bitmap *out,exr_error *e) {
   uint32_t width=0,height=0;size_t pages=0;exr_status status;image_kind kind=exr_image_format_detect(data,size);
+  int components=0;
 #if defined(EXR_ENABLE_IMAGE_WEBP)
   if(kind==EXR_IMAGE_WEBP) return webp_decode(data,size,page,control,out,e);
 #endif
@@ -542,10 +543,14 @@ static exr_status decode_page(const void *data,size_t size,size_t page,const exr
 #if defined(EXR_ENABLE_IMAGE_AVIF)
   if(kind==EXR_IMAGE_AVIF) return avif_decode(data,size,page,control,out,e);
 #endif
-  status = probe_page(kind,data,size,size,&width,&height,&pages,e);
+  status = probe_page(kind,data,size,size,&width,&height,&pages,&components,e);
   if(status != EXR_OK) return status;
   if(page >= pages) return exr_fail(e,EXR_LIMIT,"Image page index exceeds page count");
   if(exr_control_cancel(control,e) != EXR_OK) return EXR_CANCELLED;
+  /* Three-component JPEGs have identical RGBA semantics in the PDF and
+     general readers. Leave grayscale and CMYK conversion to stb here. */
+  if(kind==EXR_IMAGE_JPEG && components==3)
+    return exr_pdf_jpeg_decode(data,size,3,control,out,e);
   /* Reject a multi-frame expansion before the codec allocates its frame
      array. GIF compositing needs every preceding frame. */
   if(kind == EXR_IMAGE_GIF && pages > 1 && (size_t)width * height * 4 > EXR_IMAGE_GIF_MAX_EXPANDED / pages)

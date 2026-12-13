@@ -95,7 +95,7 @@ exr_status exr_image_decode_control(const void *data,size_t size,const exr_contr
 /* Probe a CBZ member prefix. EXR_OK with zero pages requests a longer prefix.
    Otherwise the caller owns the width/height pairs in *sizes on success. */
 exr_status exr_image_probe(const void *data,size_t size,size_t total,uint32_t **sizes,size_t *count,exr_error *error);
-int exr_stb_info(const unsigned char *data,int size,int *width,int *height,int *short_read);
+int exr_stb_info(const unsigned char *data,int size,int *width,int *height,int *short_read,int *components);
 /* The stb allocation budget of the calling thread: reset it before a decode,
    then report its exhaustion instead of the decoder's generic EXR_FORMAT. */
 void exr_image_budget_reset(void);

@@ -342,6 +342,10 @@ static void jpeg_cases(const char *dir) {
       CHECK(b.width==16 && b.height==16);
       CHECK(b.pixels[0]>250 && b.pixels[1]<5 && b.pixels[2]<5 && b.pixels[3]==255);
       CHECK(b.pixels[15*4]<5 && b.pixels[15*4+1]>250);
+      /* The last scanline shares space with packed JPEG samples. Verify
+         both ends against the original blue and white quadrants. */
+      pixel(&b,0,15,0,0,254,255);
+      pixel(&b,15,15,255,255,255,255);
     }
     free(expected.pixels);free(b.pixels);
   }

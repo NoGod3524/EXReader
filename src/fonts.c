@@ -221,9 +221,14 @@ exr_status exr_font_open(const char *path, exr_font **out, exr_error *e) {
   status = exr_read(path, &bytes, &size, e);
   if (status == EXR_OK) {
     exr_font_input input = {bytes, size, 0};
-    status = exr_font_create(&input, 1, out, e);
+    /* exr_read owns these bytes. Share them with the face instead of
+       copying the entire file, including tables the face may never use. */
+    exr_font_blob *blob = exr_font_blob_take(bytes, size);
+    if (!blob)
+      return exr_fail(e, EXR_MEMORY, "Font file allocation failed");
+    status = create_font(&input, &blob, 1, 1, EXR_MAX_INPUT, out, e);
+    exr_font_blob_release(blob);
   }
-  free(bytes);
   return status;
 }
 size_t exr_font_count(const exr_font *font) { return font ? font->count : 0; }

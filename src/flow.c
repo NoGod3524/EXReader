@@ -465,6 +465,25 @@ exr_status exr_flow_borders(flow *f, size_t node, const exr_style *s,
   }
   return EXR_OK;
 }
+/* Only a top-level page boundary marks an image evictable. A hit clears
+   that mark even before seal() takes the page's own reference. */
+static void trim_images(exr_layout *l, size_t target) {
+  size_t i, kept = 0;
+  if (l->image_bytes <= target) return;
+  for (i = 0; i < l->image_count; ++i) {
+    exr_cached_image *old = &l->images[i];
+    if (l->image_bytes > target && old->evictable && *old->refs == 1) {
+      l->image_bytes -= (size_t)old->bitmap.stride * old->bitmap.height;
+      exr_bitmap_free(&old->bitmap);
+      free(old->refs);
+    } else {
+      if (kept != i) l->images[kept] = *old;
+      ++kept;
+    }
+  }
+  l->image_count = kept;
+}
+
 exr_status exr_layout_image_asset(const exr_document *doc,exr_layout *l,
                                     const exr_layout_config *config,size_t resource,
                                     const exr_bitmap **bitmap,exr_error *e) {
@@ -477,6 +496,9 @@ exr_status exr_layout_image_asset(const exr_document *doc,exr_layout *l,
       *bitmap = &l->images[i].bitmap;
       return EXR_OK;
     }
+  /* On a miss, retain a small reuse window before paying for the next
+     compressed resource, decoder scratch and full RGBA allocation. */
+  trim_images(l, 8u * 1024u * 1024u);
   status = exr_document_resource(doc, resource, &data, &size, e);
   if (status == EXR_OK && config->decode_image) {
     exr_bitmap supplied = {0};
@@ -511,14 +533,7 @@ exr_status exr_layout_image_asset(const exr_document *doc,exr_layout *l,
     return exr_fail(e,status,"Image decoding failed");
   }
   size = (size_t)decoded.stride * decoded.height;
-  for (i = 0; size > 64 * 1024 * 1024 - l->image_bytes && i < l->image_count;) {
-    exr_cached_image *old = &l->images[i];
-    if (!old->evictable || *old->refs != 1) { i++; continue; }
-    l->image_bytes -= (size_t)old->bitmap.stride * old->bitmap.height;
-    exr_bitmap_free(&old->bitmap);
-    free(old->refs);
-    memmove(old, old + 1, (--l->image_count - i) * sizeof(*old));
-  }
+  if (size <= 64u * 1024u * 1024u) trim_images(l, 64u * 1024u * 1024u - size);
   if (size > 64 * 1024 * 1024 - l->image_bytes ||
       !exr_grow((void **)&l->images, &l->image_cap, l->image_count + 1, sizeof(*l->images))) {
     exr_bitmap_free(&decoded);
