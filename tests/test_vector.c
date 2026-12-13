@@ -629,7 +629,42 @@ static void unit_image_equivalence(void) {
     CHECK(exr_vector_image(&actual,&input,m,1,1,NULL,&u,NULL,&error)==EXR_LIMIT);
   }
 }
+/* A white clip disables row copying. A cancellation callback also forces
+   the general four-tap sampler for paired masks. Use different backgrounds
+   on every destination row to detect invalid copies of blended pixels. */
+static void magnified_nearest_equivalence(void) {
+  enum { W=29,H=37,D=4*W+5,S=4*5+3 };
+  unsigned char input[4*S],gray[4*S],a[D*H],b[D*H],white[W*H];
+  exr_bitmap dst={W,H,D,a,4},ref={W,H,D,b,4},clip={W,H,W,white,1};
+  exr_vector_texture mask={.bitmap={5,4,S,gray,4}},image={.bitmap={5,4,S,input,4}};
+  exr_control control={0};
+  control.cancelled=keep_drawing;
+  memset(white,255,sizeof(white));
+  for(unsigned kind=0;kind<8;kind++) for(unsigned trial=0;trial<32;trial++) {
+    double sx=trial&1 ? -1 : 1,sy=trial&2 ? -1 : 1;
+    double m[6]={sx*23,0,0,sy*31,(sx<0 ? 24 : 1)+(trial&4 ? .4 : 0),
+                 (sy<0 ? 33 : 2)+(trial&8 ? .6 : 0)};
+    double opacity=trial&16 ? .63 : 1;
+    image.mask=kind>=2 ? &mask : NULL;
+    image.mask_mode=kind==7 ? 2 : 1;
+    for(unsigned y=0;y<4;y++) for(unsigned x=0;x<5;x++) {
+      unsigned char *p=input+y*S+x*4,*q=gray+y*S+x*4;
+      q[0]=q[1]=q[2]=!y || kind==3 ? 0 : (unsigned char)(x*57+y*11);
+      q[3]=kind==4 && x==3 ? 185 : 255;
+      p[0]=(unsigned char)(kind<2 || !y || kind==5 ? x*43+y*19 : 53);
+      p[1]=132;p[2]=11;p[3]=(kind==1 || kind==6) && x==2 ? 91 : 255;
+    }
+    for(size_t i=0;i<sizeof(a);i++) a[i]=b[i]=(unsigned char)(31*i+trial);
+    exr_raster_work u={0},v={0};
+    OK(exr_vector_texture_paint(&dst,&image,m,opacity,NULL,&u,NULL,&error));
+    OK(exr_vector_texture_paint(&ref,&image,m,opacity,&clip,&v,&control,&error));
+    CHECK(u.used==v.used && u.used>0 && !memcmp(a,b,sizeof(a)));
+    u.limit=u.used-1;u.used=0;
+    CHECK(exr_vector_texture_paint(&dst,&image,m,opacity,NULL,&u,NULL,&error)==EXR_LIMIT);
+  }
+}
 int main(void) {
+  magnified_nearest_equivalence();
   small_path_equivalence();
   composite_rows(); scanline_reference();unit_image_equivalence();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;

@@ -50,6 +50,8 @@ exr_status exr_pdf_snapshot_bytes(exr_fixed_document *document,const exr_control
 void **exr_pdf_image_cache_slot(exr_pdf_file *file,void (*release)(void *));
 /* Borrowed by color spaces for the duration of one render operation. */
 void **exr_pdf_cmyk_profile_slot(exr_pdf_file *file,void (*release)(void *));
+exr_status exr_pdf_display_cmyk(exr_pdf_file *file,const double values[4],unsigned intent,
+  const exr_control *control,double rgb[3],exr_error *error);
 exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *file);
 /* The input is borrowed until close. IDs remain stable; value pointers may move
    when another indirect object is resolved. Public access uses the fixed-document adapter. */

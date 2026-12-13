@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Check both PDF engines against pre-optimization raster hashes on gradients and tiling patterns."""
+"""Compare both engines with frozen rasters on gradients, patterns and image sampling."""
 import argparse
 from base64 import b64encode
 from hashlib import sha256
@@ -30,6 +30,8 @@ CELL_REFERENCE = "71babe67eaa9c973e949ffbde0a7749218c098d98f31d43a79b7e0ee272632
 # Frozen before packed axial interpolation and radial bounds at b0c2168e7.
 RAMP_REFERENCE = "03294cdb73cbc341abc6f653c666ee4ed0cada5addd72c56d52e6ba53df3de51"
 EDGE_REFERENCE = "19bb03669b15aec8659baa1bbdce2e027460385f6a9854141687fcefae71c670"
+# Magnified images, soft masks and colour transitions at ddacfde8d.
+IMAGE_REFERENCE = "ac50769490572784e017933961e049ba3d87f137d955b4fde638e75648c22d2c"
 WASM = """
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
@@ -260,6 +262,53 @@ def edge_cases():
         yield doc.finish(), 508
 
 
+def magnified_images():
+    """Repeated nearest rows, hidden matte pixels and changes in ink space."""
+    rng = random.Random(72881)
+    intents = ("RelativeColorimetric", "Perceptual", "Saturation", "AbsoluteColorimetric")
+    for i in range(64):
+        doc = PDF()
+        channels = 4 if i % 2 else 3
+        space = "DeviceCMYK" if channels == 4 else "DeviceRGB"
+        n, m = rng.randint(1, 9), rng.randint(2, 7)
+        attrs = f"/Type /XObject /Subtype /Image /Width {n} /Height {m} /BitsPerComponent 8"
+        soft = ""
+        if i % 8 < 2:
+            image = rng.randbytes(n*m*channels)
+        else:
+            mask = bytearray(rng.randbytes(n*m))
+            mask[:n] = bytes(n)
+            mask[-n:] = bytes([255])*n
+            color = bytes([51, 204, 102, 153][:channels])
+            image = b"".join(color if alpha else rng.randbytes(channels) for alpha in mask)
+            matte = "/Matte [.2 .8 .4" + (" .6" if channels == 4 else "") + "]" if i % 8 < 6 else ""
+            if i % 8 < 4:
+                image = image[:-channels] + bytes(channels)
+            obj = doc.stream(bytes(mask), f"{attrs} /ColorSpace /DeviceGray {matte}")
+            soft = f"/SMask {obj}"
+        obj = doc.stream(image, f"{attrs} /ColorSpace /{space} {soft}")
+        mx = ("84 0 0 69 3 1", "-84 0 0 69 88 1", "86.6 0 0 -71.7 -.1 73",
+              "-92.61 0 0 -70.1 92 71.2")[i // 8 % 4]
+        clip = "2 1 73 67 re W n " if i >= 32 else ""
+        doc.page(f".08 .17 .8 rg 0 0 91 38 re f .7 .2 .7 rg 0 38 91 35 re f "
+                 f"q {clip}/{intents[i // 2 % 4]} ri {mx} cm /I Do Q",
+                 f"/XObject << /I {obj} >>", box="0 0 91 73")
+        yield doc.finish(), rng.randrange(115, 361)
+    for i in range(32):
+        doc = PDF()
+        paint = ".13 .76 .51 .12 k .71 .2 .84 .02 K 3 w 3 2 80 42 re B "
+        group = ("DeviceCMYK", "DeviceGray", "DeviceRGB", "DeviceCMYK")[i // 4 % 4]
+        blend = "Multiply" if i >= 16 else "Normal"
+        form = doc.form(".3 .6 .9 rg 1 1 47 66 re f " + paint, box="0 0 95 71",
+                        attrs=f"/Group << /S /Transparency /CS /{group} /I true >>")
+        layers = f"q /{intents[i % 4]} ri /G gs {paint}Q "
+        other = f"/{intents[(i + 1) % 4]} ri .9 .1 .6 .12 k 16 31 41 35 re f "
+        doc.page(layers + ("/F Do " + other if i % 2 else other + "/F Do ") + layers,
+                 f"/ExtGState << /G << /BM /{blend} /CA .8 /ca .62 >> >> /XObject << /F {form} >>",
+                 box="0 0 95 71")
+        yield doc.finish(), 191
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", type=Path, required=True)
@@ -267,7 +316,7 @@ def main():
     parser.add_argument("--node", default="node")
     args = parser.parse_args()
     pages = (list(cases()) + list(paint_cases()) + list(function_cases()) + list(display_cases())
-             + list(cell_cases()) + list(ramp_cases()) + list(edge_cases()))
+             + list(cell_cases()) + list(ramp_cases()) + list(edge_cases()) + list(magnified_images()))
     inputs = [[b64encode(doc).decode("ascii"), w] for doc, w in pages]
     wasm = json.loads(subprocess.check_output(
         [args.node, "--input-type=module", "-e", WASM, str(ROOT / "wasm/pdf.mjs")],
@@ -301,9 +350,11 @@ def main():
         raise ValueError("Tiling pattern edge or interior changed")
     if sha256("".join(native[336:464]).encode()).hexdigest() != RAMP_REFERENCE:
         raise ValueError("Dither phase, ramp knot or radial footprint changed")
-    if sha256("".join(native[464:]).encode()).hexdigest() != EDGE_REFERENCE:
+    if sha256("".join(native[464:592]).encode()).hexdigest() != EDGE_REFERENCE:
         raise ValueError("Pattern alpha, scaled mesh or dense crossing raster changed")
-    print(f"{len(native)} gradients, patterns and ink groups match the original rasters in both engines")
+    if sha256("".join(native[592:]).encode()).hexdigest() != IMAGE_REFERENCE:
+        raise ValueError("Magnified image, soft mask or display ink raster changed")
+    print(f"{len(native)} gradients, patterns, images and ink groups match the original rasters in both engines")
 
 
 if __name__ == "__main__":

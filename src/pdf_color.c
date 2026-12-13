@@ -20,15 +20,32 @@ typedef struct {
   struct { exr_pdf_file *file; uint32_t value; } active[16];
 } color_reader;
 static void release_cmyk(void *profile) { exr_icc_free(profile); }
-static exr_status default_cmyk(color_reader *r,exr_pdf_colorspace *s) {
-  void **slot=exr_pdf_cmyk_profile_slot(r->resources_file,release_cmyk);
+static exr_status display_profile(exr_pdf_file *file,const exr_control *control,exr_icc **out,exr_error *e) {
+  void **slot=exr_pdf_cmyk_profile_slot(file,release_cmyk);
   if(!*slot) {
     exr_icc *profile=NULL;
-    exr_status status=exr_icc_default_cmyk_forward(r->control,&profile,r->error);
+    exr_status status=exr_icc_default_cmyk_forward(control,&profile,e);
     if(status!=EXR_OK) return status;
     *slot=profile;
   }
-  s->icc=*slot;s->control=r->control;s->borrowed_icc=1;
+  *out=*slot;
+  return EXR_OK;
+}
+static exr_status default_cmyk(color_reader *r,exr_pdf_colorspace *s) {
+  exr_status status=display_profile(r->resources_file,r->control,&s->icc,r->error);
+  if(status!=EXR_OK) return status;
+  s->control=r->control;s->borrowed_icc=1;
+  return EXR_OK;
+}
+/* A DeviceCMYK path on the display needs the same forward transform as
+   an image. Keep errors local to this call when borrowing the document slot. */
+exr_status exr_pdf_display_cmyk(exr_pdf_file *file,const double values[4],unsigned intent,
+                               const exr_control *control,double rgb[3],exr_error *e) {
+  exr_icc *profile=NULL;
+  exr_status status=display_profile(file,control,&profile,e);
+  if(status!=EXR_OK) return status;
+  if(profile) return exr_icc_rgb_intent_control(profile,values,rgb,intent,control,e);
+  exr_device_cmyk_rgb(NULL,values,rgb,intent);
   return EXR_OK;
 }
 #define name_is exr_pdf_name_is

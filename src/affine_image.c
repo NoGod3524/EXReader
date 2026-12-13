@@ -142,20 +142,23 @@ static void masked_nearest_sample(const exr_vector_texture *texture,double u,dou
 static uint32_t image_byte(double value) {
   uint32_t rounded=(uint32_t)(value+.5); return rounded>255 ? 255 : rounded;
 }
-/* Validate the constant color and opaque gray-mask texels before using the
-   integer sample sum. Stride padding is outside the sampled image. */
-static int solid_with_opaque_mask(const exr_bitmap *color,const exr_bitmap *mask) {
+/* With nearest taps the source RGB beneath a zero gray byte contributes
+   nothing. Matte removal can leave different colours at those positions.
+   Require identical opaque colour at every visible position. */
+static const unsigned char *solid_mask_color(const exr_bitmap *color,const exr_bitmap *mask) {
   size_t bytes=(size_t)color->width*4;
-  if(color->pixels[3]!=255) return 0;
+  const unsigned char *solid=NULL;
   for(size_t y=0;y<color->height;y++) {
     const unsigned char *row=color->pixels+y*color->stride;
     const unsigned char *gray=mask->pixels+y*mask->stride;
-    unsigned opaque=255;
-    if(memcmp(row,color->pixels,4) || memcmp(row,row+4,bytes-4)) return 0;
-    for(size_t x=3;x<bytes;x+=4) opaque&=gray[x];
-    if(opaque!=255) return 0;
+    for(size_t x=0;x<bytes;x+=4) {
+      if(gray[x+3]!=255) return NULL;
+      if(!gray[x]) continue;
+      if(row[x+3]!=255 || (solid && memcmp(row+x,solid,3))) return NULL;
+      solid=row+x;
+    }
   }
-  return 1;
+  return solid ? solid : color->pixels;
 }
 static int nearest_index(double coordinate,unsigned extent) {
   unsigned index;
@@ -288,12 +291,23 @@ static int nearest_axis(exr_bitmap *target,const exr_vector_texture *source,cons
     if(v<0 || v>=1) rows[k]=-1;
     else { uint32_t t=(uint32_t)(v*b->height); rows[k]=(int32_t)(t>=b->height ? b->height-1 : t); }
   }
+  int repeatable=0;
   for(y=y0;y<y1;y++) {
     const int32_t *ry=rows+2*(size_t)(y-y0); const unsigned char *line[2];
     const unsigned char *mask=exr_clip_row(clip,(size_t)y);
     if(exr_control_cancel(control,e)!=EXR_OK) { free(columns); *result=EXR_CANCELLED; return 1; }
     if(!exr_vector_work(work,width*cost)) { free(columns); *result=exr_fail(e,EXR_LIMIT,"Affine image work budget exceeded"); return 1; }
+    /* Only a fully overwritten scanline is independent of the destination.
+       On magnification both vertical taps often repeat. Charge each row and
+       poll cancellation before copying, including when the image is flipped. */
+    if(repeatable && ry[0]==ry[-2] && ry[1]==ry[-1]) {
+      unsigned char *dst=target->pixels+(size_t)y*target->stride+(size_t)x0*4;
+      memcpy(dst,dst-target->stride,4*width);
+      continue;
+    }
+    repeatable=0;
     if(ry[0]<0 && ry[1]<0) continue;
+    repeatable=!clip;
     for(k=0;k<2;k++) line[k]=ry[k]<0 ? NULL : b->pixels+(size_t)ry[k]*b->stride;
     for(x=x0;x<x1;x++) {
       const int32_t *cx=columns+2*(size_t)(x-x0); unsigned coverage=mask ? mask[x] : 255,sy,sx; uint32_t s[4]={0},color=0;
@@ -309,6 +323,7 @@ static int nearest_axis(exr_bitmap *target,const exr_vector_texture *source,cons
           continue;
         }
       }
+      repeatable=0;
       for(sy=0;sy<2;sy++) {
         if(!line[sy]) continue;
         for(sx=0;sx<2;sx++) {
@@ -1011,6 +1026,7 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
 #endif
   /* Bound the validation scan by the destination work. Endpoints ensure the
      separable index calculations stay finite throughout the rectangle. */
+  const unsigned char *solid;
   if(paired_nearest && source->mask_mode==1 && !state && mode==EXR_BLEND_NORMAL && alpha==1 &&
      (!control || !control->cancelled) && m[1]==0 && m[2]==0 && x1>x0 && y1>y0 &&
      (size_t)source->bitmap.width*source->bitmap.height<=8*(size_t)(x1-x0)*(y1-y0) &&
@@ -1018,11 +1034,10 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
      isfinite(inv[0]*(x1-.25)+inv[2]*(y0+.25)+inv[4]) &&
      isfinite(inv[1]*(x0+.25)+inv[3]*(y0+.25)+inv[5]) &&
      isfinite(inv[1]*(x0+.25)+inv[3]*(y1-.25)+inv[5]) && fegetround()==FE_TONEAREST &&
-     solid_with_opaque_mask(&source->bitmap,&source->mask->bitmap)) {
+     (solid=solid_mask_color(&source->bitmap,&source->mask->bitmap))!=NULL) {
     int *columns=malloc(2*(size_t)(x1-x0)*sizeof(*columns));
     if(columns) {
-      const unsigned char *p=source->bitmap.pixels;
-      uint32_t color=((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8);
+      uint32_t color=((uint32_t)solid[0]<<24)|((uint32_t)solid[1]<<16)|((uint32_t)solid[2]<<8);
       exr_status status=solid_mask_blend(target,&source->mask->bitmap,inv,clip,x0,y0,x1,y1,columns,color,cover,cost,work,control,e);
       free(columns);
       return status;

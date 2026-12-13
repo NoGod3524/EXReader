@@ -229,6 +229,10 @@ static exr_status painter_cmyk(pdf_painter *r,exr_error *e) {
   }
   return status;
 }
+static uint32_t converted_rgb(const double rgb[3],unsigned a) {
+  unsigned r=(unsigned)floor(rgb[0]*255+.5),g=(unsigned)floor(rgb[1]*255+.5),b=(unsigned)floor(rgb[2]*255+.5);
+  return (r<<24)|(g<<16)|(b<<8)|a;
+}
 static uint32_t rgba(pdf_painter *paint,const exr_pdf_color *c,unsigned intent) {
   unsigned r,g,b,a=(unsigned)floor(c->alpha*255+.5);
   if(c->space==EXR_PDF_DEVICE_GRAY) r=g=b=color_byte(c->values[0]);
@@ -236,8 +240,15 @@ static uint32_t rgba(pdf_painter *paint,const exr_pdf_color *c,unsigned intent) 
     r=color_byte(c->values[0]);g=color_byte(c->values[1]);b=color_byte(c->values[2]);
   }
   else { double rgb[3];exr_device_cmyk_rgb(paint->cmyk_profile,c->values,rgb,intent);
-    r=(unsigned)floor(rgb[0]*255+.5);g=(unsigned)floor(rgb[1]*255+.5);b=(unsigned)floor(rgb[2]*255+.5); }
+    return converted_rgb(rgb,a); }
   return (r<<24)|(g<<16)|(b<<8)|a;
+}
+static exr_status display_rgba(pdf_painter *r,const exr_pdf_color *c,unsigned intent,uint32_t *out,exr_error *e) {
+  if(c->space!=EXR_PDF_DEVICE_CMYK) { *out=rgba(r,c,intent);return EXR_OK; }
+  double rgb[3];
+  exr_status status=exr_pdf_display_cmyk(r->file,c->values,intent,r->control,rgb,e);
+  if(status==EXR_OK) *out=converted_rgb(rgb,(unsigned)floor(c->alpha*255+.5));
+  return status;
 }
 static void cmyk_color(exr_icc *profile,const exr_pdf_color *c,double out[4]) {
   double rgb[3];unsigned k;
@@ -321,10 +332,20 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
     return pattern_geometry(r,segments,count,transform,paint,flags,rule,text_clip,e);
   exr_draw_style style=exr_draw_style_defaults(); exr_status status=EXR_OK; paint_mask mask={0}; int painting;
   int native_cmyk=paint->fill.space==EXR_PDF_DEVICE_CMYK || paint->stroke.space==EXR_PDF_DEVICE_CMYK;
-  if((native_cmyk || (r->sink.path_cmyk && !r->sink.base.path)) && !r->cmyk_profile) {
-    status=painter_cmyk(r,e);if(status!=EXR_OK) return status;
+  /* The built-in canvas ignores ink arguments outside CMYK groups.
+     Do not create a reverse transform just to convert them back. */
+  int display=native_cmyk && r->file && r->bitmap_canvas && !r->bitmap_canvas->cmyk_groups && r->sink.base.path;
+  if(display && !r->cmyk_profile && !r->bitmap_canvas->cmyk_profile) {
+    status=display_rgba(r,&paint->fill,paint->intent,&style.fill,e);
+    if(status==EXR_OK) status=display_rgba(r,&paint->stroke,paint->intent,&style.stroke,e);
+    if(status!=EXR_OK) return status;
+  } else {
+    if((native_cmyk || (r->sink.path_cmyk && !r->sink.base.path)) && !r->cmyk_profile) {
+      status=painter_cmyk(r,e);if(status!=EXR_OK) return status;
+    }
+    style.fill=rgba(r,&paint->fill,paint->intent);style.stroke=rgba(r,&paint->stroke,paint->intent);
   }
-  style.fill=rgba(r,&paint->fill,paint->intent); style.stroke=rgba(r,&paint->stroke,paint->intent); style.flags=flags&3; style.rule=rule;
+  style.flags=flags&3;style.rule=rule;
   style.line=paint->line; style.dashes=paint->dashes; style.dash_count=paint->dash_count; style.dash_phase=paint->dash_phase; style.stroke_matrix=paint->matrix;
   /* Keep thin rules legible on the display bitmap. Only use a device
      hairline when even the widest direction of the transformed pen is
@@ -339,7 +360,7 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
   if(status==EXR_OK && painting) status=blend_state(r,paint->blend,e);
   if(status==EXR_OK && painting) status=mask_begin(r,paint,&mask,e);
   if(status==EXR_OK && painting) {
-    if(r->sink.path_cmyk && (native_cmyk || !r->sink.base.path)) {
+    if(!display && r->sink.path_cmyk && (native_cmyk || !r->sink.base.path)) {
       double fill[4],stroke[4];cmyk_color(r->cmyk_profile,&paint->fill,fill);cmyk_color(r->cmyk_profile,&paint->stroke,stroke);
       status=r->sink.path_cmyk(r->sink.base.context,segments,count,transform,&style,fill,stroke,e);
     } else status=r->sink.base.path(r->sink.base.context,segments,count,transform,&style,e);

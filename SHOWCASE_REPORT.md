@@ -57,8 +57,8 @@ The bundled Windows x64 Release library was built with UCRT GCC 16.2.0, CMake 4.
 
 | Shipped artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Windows x64 exreader.dll | 11,080,192 | 0314fb952c2b05df7551c60b620a4be18b44052245c1400668526c8afb36fd6b |
-| PDF exreader.wasm | 2,442,766 | d6bfac8153105d59a91e31e3e93e7388020197d449264713a504870bc343e2ee |
+| Windows x64 exreader.dll | 11,081,216 | 69bc223331c88eac8174a2d4f5f1b8099ad49ec843f584375710c9381dc24335 |
+| PDF exreader.wasm | 2,443,439 | c509c729d42900970fba0b2b25f09160e35fce27f506cdd819537fe94b0059a3 |
 | Emscripten exreader.js | 28,272 | c001bc639df9e488db0b47ae4849a4d7acea1e02085144ceac820af7466f1613 |
 | notices.zip | 68,690 | 84a12f6e775ef4d8661a38981bfaff298562f483f3b5f5bbd7b8d6597eee4313 |
 
