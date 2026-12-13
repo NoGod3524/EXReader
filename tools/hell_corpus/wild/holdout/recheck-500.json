@@ -1,0 +1,232 @@
+{
+  "changed": {
+    "acl-modern/2023.acl-long.528": {
+      "opened": true,
+      "pages": 15,
+      "rendered": true,
+      "rgba_sha256": "e426eaaf14814428769c61f6c391a2ae2045b6b4dc4fd7391d0916f7b5eede34",
+      "sizes": [
+        [
+          640,
+          906
+        ],
+        [
+          640,
+          906
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8331,
+      "text_ok": true,
+      "text_sha256": "4c7557cdd0581585178e12c9fbc9f9384ea8b6bcf6f64f12a9cecf0f042efa94",
+      "vs_pdfjs": {
+        "changed": 150737,
+        "chars_compared": 8331,
+        "edits": 0,
+        "exact_pct": 87.001845,
+        "mae": 1.19541454,
+        "pixels": 1159680,
+        "similarity": 1.0,
+        "ssim": 0.99497175,
+        "ssim_by_target": [
+          0.99468016,
+          0.99526334
+        ],
+        "text_by_target": [
+          1.0,
+          1.0
+        ],
+        "text_exact": true,
+        "worst_ssim": 0.99468016,
+        "worst_target": 1
+      }
+    },
+    "acl-modern/2023.acl-long.567": {
+      "opened": true,
+      "pages": 15,
+      "rendered": true,
+      "rgba_sha256": "a03dfe7ebaa73e4b872f366dca7afe3aae13c7bffbc8be3d974f0f3b7a24c545",
+      "sizes": [
+        [
+          640,
+          906
+        ],
+        [
+          640,
+          906
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7569,
+      "text_ok": true,
+      "text_sha256": "f3883c09b83951ec4d57e4f36cf44f07aebd4c2be910bacb8b3f5b9c50253953",
+      "vs_pdfjs": {
+        "changed": 161984,
+        "chars_compared": 7569,
+        "edits": 0,
+        "exact_pct": 86.032009,
+        "mae": 1.62584477,
+        "pixels": 1159680,
+        "similarity": 1.0,
+        "ssim": 0.98517784,
+        "ssim_by_target": [
+          0.98371588,
+          0.98663979
+        ],
+        "text_by_target": [
+          1.0,
+          1.0
+        ],
+        "text_exact": true,
+        "worst_ssim": 0.98371588,
+        "worst_target": 1
+      }
+    },
+    "acl-modern/2023.acl-long.843": {
+      "opened": true,
+      "pages": 17,
+      "rendered": true,
+      "rgba_sha256": "5338112feea957cb6292081c0c0f93f01b59ecc908063c014037ad70c98fbf24",
+      "sizes": [
+        [
+          640,
+          906
+        ],
+        [
+          640,
+          906
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8989,
+      "text_ok": true,
+      "text_sha256": "cf499ab4ab5e448eaa579cb139e69d149cafe31a6a9c02f745a38ff0acf8eed5",
+      "vs_pdfjs": {
+        "changed": 162557,
+        "chars_compared": 8989,
+        "edits": 37,
+        "exact_pct": 85.982599,
+        "first_text_diff": 1,
+        "mae": 1.26706821,
+        "pixels": 1159680,
+        "similarity": 0.99588386,
+        "ssim": 0.99518338,
+        "ssim_by_target": [
+          0.99532782,
+          0.99503894
+        ],
+        "text_by_target": [
+          0.9917796,
+          1.0
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.99503894,
+        "worst_target": 2
+      }
+    }
+  },
+  "original_sha256": "d517935998f0588824660be5c45b608d15f1fe1ab37ed8b79cd925510df23747",
+  "outcomes_sha256": "e12f96b16a97a5bb8c44652bdf8e5e400e9314884abaefe5c526a56b93970c13",
+  "peaks": {
+    "acl-modern/2023.acl-long.528": {
+      "native": 39.6562,
+      "wasm": 86.7031
+    },
+    "acl-modern/2023.acl-long.567": {
+      "native": 109.7148,
+      "wasm": 163.668
+    },
+    "acl-modern/2023.acl-long.843": {
+      "native": 41.4023,
+      "wasm": 90.082
+    }
+  },
+  "run": {
+    "build": {
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_C_COMPILER_ID": "GNU",
+      "CMAKE_C_COMPILER_VERSION": "16.2.0",
+      "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+      "CMAKE_GENERATOR": "Ninja",
+      "EXR_ENABLE_IMAGE_AVIF": "OFF",
+      "cmake": "4.4.2"
+    },
+    "canvas": "1.0.13",
+    "comparison_sha256": "54de158a44e7d3844caa35ff0b3c33b75892fbd042529999d133cd44fec27e6d",
+    "cpu": "Intel(R) Core(TM) Ultra 7 256V",
+    "host": "Windows-11-10.0.26300-SP0",
+    "idle_percent": 100,
+    "manifest_sha256": "900176bd5060997c311d517e6bc89788a0f4248f79415f2753da467b047c57b1",
+    "native_sha256": "296bd7b7679fcc51b2817c23723631b090fbe4d84726ff7afae1bc916111b704",
+    "node": "v26.0.0",
+    "node_flags": [
+      "--js-sum-precise"
+    ],
+    "node_sha256": "2d0458fa3dc95948f2101fa9ea0840321e14c117379f422ee4cec8bd802d08b2",
+    "numpy": "2.5.2",
+    "pdfjs": "6.5.438",
+    "pdfjs_zip_sha256": "459e1217df43ab22096ec9dcf85c4bd580fc958b40b4ed4e1a4ff5d561e8fec8",
+    "python": "3.14.7",
+    "revision": "95dd8de3a8575c7f0dfc2ad903004f9f999cf2a6",
+    "rounds": 0,
+    "runner_sha256": "1895de331f8539b02e39537c6ef70b768b8d1a5de1abf06e09c00f90257100fe",
+    "sampling": "exreader-wild-v1",
+    "scope": "sample",
+    "selection": [],
+    "timeout_s": 240,
+    "version": "3.42.0",
+    "wasm_sha256": "6caac4055d2551ce424d43884d57b77d3c2745db5df5624c343135744a649e51",
+    "zlib": "1.3.1.zlib-ng"
+  },
+  "schema": 1,
+  "summary": {
+    "native": {
+      "captured_pages": 909,
+      "exits": 0,
+      "mae": 1.98128719688,
+      "opened": 500,
+      "rendered": 500,
+      "similarity": 0.99288060654,
+      "ssim": 0.98896567594,
+      "text_nonempty": 500,
+      "text_nonempty_exact": 180,
+      "text_ok": 500,
+      "timeouts": 0,
+      "visual_pairs": 500,
+      "white_pages": 0
+    },
+    "pdfjs": {
+      "captured_pages": 909,
+      "exits": 0,
+      "opened": 500,
+      "rendered": 500,
+      "text_ok": 500,
+      "timeouts": 0,
+      "white_pages": 0
+    },
+    "pixels_agreement": [
+      500,
+      500
+    ],
+    "sampled_pages": 909,
+    "text_agreement": [
+      500,
+      500
+    ],
+    "wasm": {
+      "captured_pages": 909,
+      "exits": 0,
+      "mae": 1.98128719688,
+      "opened": 500,
+      "rendered": 500,
+      "similarity": 0.99288060654,
+      "ssim": 0.98896567594,
+      "text_nonempty": 500,
+      "text_nonempty_exact": 180,
+      "text_ok": 500,
+      "timeouts": 0,
+      "visual_pairs": 500,
+      "white_pages": 0
+    }
+  }
+}

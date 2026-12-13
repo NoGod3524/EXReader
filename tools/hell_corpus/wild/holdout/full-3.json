@@ -1,0 +1,1182 @@
+{
+  "documents": [
+    {
+      "bytes": 3167006,
+      "category": "acl-modern",
+      "cpu_pct": 73.65,
+      "id": "acl-modern/2023.acl-long.567",
+      "indices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "native": {
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 133.9023,
+        "rendered": true,
+        "rgba_sha256": "8111a99d5dc35ad2610d0632f42103d24de19ed951bd364bc60c60396fe26936",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 15,
+        "text_chars": 58292,
+        "text_ok": true,
+        "text_sha256": "f411c5f8f34972168891b4d77b16ca6daed830e3f9223090bf456e4319826c32",
+        "vs_pdfjs": {
+          "changed": 1095592,
+          "chars_compared": 58297,
+          "edits": 66,
+          "exact_pct": 87.403514,
+          "first_text_diff": 3,
+          "mae": 1.23191344,
+          "pixels": 8697600,
+          "similarity": 0.99886787,
+          "ssim": 0.99370542,
+          "ssim_by_target": [
+            0.98371588,
+            0.99538553,
+            0.99600066,
+            0.9912311,
+            0.99553072,
+            0.99570687,
+            0.9920454,
+            0.98663979,
+            0.98981994,
+            0.99553738,
+            0.99508649,
+            0.99675509,
+            0.99652699,
+            0.99718172,
+            0.99841771
+          ],
+          "text_by_target": [
+            1.0,
+            1.0,
+            0.99976236,
+            0.99598854,
+            0.99878552,
+            1.0,
+            1.0,
+            1.0,
+            0.99975538,
+            1.0,
+            1.0,
+            1.0,
+            0.99972067,
+            0.98654514,
+            0.99200492
+          ],
+          "text_exact": false,
+          "worst_ssim": 0.98371588,
+          "worst_target": 1
+        }
+      },
+      "order": [
+        "native",
+        "wasm",
+        "pdfjs"
+      ],
+      "pages": 15,
+      "path": "785381f2d155bc19efe32696103902ada6a1d8db606b9592ad4e2e8917b0a716.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 887.1562,
+        "rendered": true,
+        "rgba_sha256": "20e4c4e46e28d2edd61b45f8ab501e4de024d3ede16e73eee6c13dc84131d88a",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 15,
+        "text_chars": 58297,
+        "text_ok": true,
+        "text_sha256": "a18f2a852719893a363a8e0cdafdfde7ed1b3d0583431161fd932e6bf6f606b9"
+      },
+      "sha256": "785381f2d155bc19efe32696103902ada6a1d8db606b9592ad4e2e8917b0a716",
+      "tile": null,
+      "url": "https://aclanthology.org/2023.acl-long.567.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 209.2812,
+        "rendered": true,
+        "rgba_sha256": "8111a99d5dc35ad2610d0632f42103d24de19ed951bd364bc60c60396fe26936",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 15,
+        "text_chars": 58292,
+        "text_ok": true,
+        "text_sha256": "f411c5f8f34972168891b4d77b16ca6daed830e3f9223090bf456e4319826c32",
+        "vs_pdfjs": {
+          "changed": 1095592,
+          "chars_compared": 58297,
+          "edits": 66,
+          "exact_pct": 87.403514,
+          "first_text_diff": 3,
+          "mae": 1.23191344,
+          "pixels": 8697600,
+          "similarity": 0.99886787,
+          "ssim": 0.99370542,
+          "ssim_by_target": [
+            0.98371588,
+            0.99538553,
+            0.99600066,
+            0.9912311,
+            0.99553072,
+            0.99570687,
+            0.9920454,
+            0.98663979,
+            0.98981994,
+            0.99553738,
+            0.99508649,
+            0.99675509,
+            0.99652699,
+            0.99718172,
+            0.99841771
+          ],
+          "text_by_target": [
+            1.0,
+            1.0,
+            0.99976236,
+            0.99598854,
+            0.99878552,
+            1.0,
+            1.0,
+            1.0,
+            0.99975538,
+            1.0,
+            1.0,
+            1.0,
+            0.99972067,
+            0.98654514,
+            0.99200492
+          ],
+          "text_exact": false,
+          "worst_ssim": 0.98371588,
+          "worst_target": 1
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 3254232,
+      "category": "acl-modern",
+      "cpu_pct": 88.57,
+      "id": "acl-modern/2023.acl-long.843",
+      "indices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16
+      ],
+      "native": {
+        "opened": true,
+        "pages": 17,
+        "peak_mib": 60.7734,
+        "rendered": true,
+        "rgba_sha256": "a27d96f6d75c56e6c4000b2c44a25a64ed2c03737aed5687a4cef30fca0e7b3d",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 17,
+        "text_chars": 79153,
+        "text_ok": true,
+        "text_sha256": "2abdaca3e50848c670aaeef19eb5a894bf521b5eed33e6b842fd9852c4c093de",
+        "vs_pdfjs": {
+          "changed": 1297766,
+          "chars_compared": 79157,
+          "edits": 67,
+          "exact_pct": 86.834441,
+          "first_text_diff": 1,
+          "mae": 1.18968536,
+          "pixels": 9857280,
+          "similarity": 0.99915358,
+          "ssim": 0.99554857,
+          "ssim_by_target": [
+            0.99532782,
+            0.99508453,
+            0.99545832,
+            0.99535471,
+            0.99406379,
+            0.99420755,
+            0.99532905,
+            0.99510554,
+            0.99503894,
+            0.99551913,
+            0.99562775,
+            0.99386301,
+            0.99625585,
+            0.99494265,
+            0.99742747,
+            0.99727585,
+            0.99844376
+          ],
+          "text_by_target": [
+            0.9917796,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            0.99057027,
+            0.99442379
+          ],
+          "text_exact": false,
+          "worst_ssim": 0.99386301,
+          "worst_target": 12
+        }
+      },
+      "order": [
+        "wasm",
+        "pdfjs",
+        "native"
+      ],
+      "pages": 17,
+      "path": "2c919baa586b3f4dfd368d4b5c93e6afcec353ebf8ba5cc8e53aabea22173b58.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 17,
+        "peak_mib": 263.293,
+        "rendered": true,
+        "rgba_sha256": "08a534b3dd4790f092aebe51db139953dbe9b0a20c987f5de4506b61c4c04ad7",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 17,
+        "text_chars": 79157,
+        "text_ok": true,
+        "text_sha256": "7c18c75da544bab6c5c79df5dcfe1ee8c4931425b8279f36ada378b09c4520e3",
+        "warnings": [
+          "Warning: TrueType Collection does not contain \"DCWGQU+CambriaMath\" font, falling back to \"CambriaMath\" font instead."
+        ]
+      },
+      "sha256": "2c919baa586b3f4dfd368d4b5c93e6afcec353ebf8ba5cc8e53aabea22173b58",
+      "tile": null,
+      "url": "https://aclanthology.org/2023.acl-long.843.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 17,
+        "peak_mib": 136.2656,
+        "rendered": true,
+        "rgba_sha256": "a27d96f6d75c56e6c4000b2c44a25a64ed2c03737aed5687a4cef30fca0e7b3d",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 17,
+        "text_chars": 79153,
+        "text_ok": true,
+        "text_sha256": "2abdaca3e50848c670aaeef19eb5a894bf521b5eed33e6b842fd9852c4c093de",
+        "vs_pdfjs": {
+          "changed": 1297766,
+          "chars_compared": 79157,
+          "edits": 67,
+          "exact_pct": 86.834441,
+          "first_text_diff": 1,
+          "mae": 1.18968536,
+          "pixels": 9857280,
+          "similarity": 0.99915358,
+          "ssim": 0.99554857,
+          "ssim_by_target": [
+            0.99532782,
+            0.99508453,
+            0.99545832,
+            0.99535471,
+            0.99406379,
+            0.99420755,
+            0.99532905,
+            0.99510554,
+            0.99503894,
+            0.99551913,
+            0.99562775,
+            0.99386301,
+            0.99625585,
+            0.99494265,
+            0.99742747,
+            0.99727585,
+            0.99844376
+          ],
+          "text_by_target": [
+            0.9917796,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            0.99057027,
+            0.99442379
+          ],
+          "text_exact": false,
+          "worst_ssim": 0.99386301,
+          "worst_target": 12
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 401871,
+      "category": "acl-modern",
+      "cpu_pct": 93.71,
+      "id": "acl-modern/2023.acl-long.528",
+      "indices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "native": {
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 39.8086,
+        "rendered": true,
+        "rgba_sha256": "efc25aabe9df29a4dee2efe30ed94a3280fe4b2427f8da8e5a50fcfad1ec040c",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 15,
+        "text_chars": 56972,
+        "text_ok": true,
+        "text_sha256": "fa12ea419d19805bc80a43f7d462373be3459748f4ec20d4d71f850db00cb2e3",
+        "vs_pdfjs": {
+          "changed": 1020792,
+          "chars_compared": 56980,
+          "edits": 46,
+          "exact_pct": 88.263521,
+          "first_text_diff": 4,
+          "mae": 1.07855665,
+          "pixels": 8697600,
+          "similarity": 0.9991927,
+          "ssim": 0.99605887,
+          "ssim_by_target": [
+            0.99468016,
+            0.99473524,
+            0.99534113,
+            0.99464231,
+            0.99581302,
+            0.99533383,
+            0.99675425,
+            0.99526334,
+            0.99490955,
+            0.99554862,
+            0.99588807,
+            0.99839715,
+            0.99765795,
+            0.99754765,
+            0.99837082
+          ],
+          "text_by_target": [
+            1.0,
+            1.0,
+            1.0,
+            0.99978175,
+            1.0,
+            1.0,
+            0.9987715,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            0.98797767,
+            0.99233942
+          ],
+          "text_exact": false,
+          "worst_ssim": 0.99464231,
+          "worst_target": 4
+        }
+      },
+      "order": [
+        "pdfjs",
+        "native",
+        "wasm"
+      ],
+      "pages": 15,
+      "path": "d2fa872477bc0a1db61df6b80182b57ebe89eb62fec7429823cdd58a1e1abd71.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 156.6367,
+        "rendered": true,
+        "rgba_sha256": "34e1a7c9d32a2623aa2010fc7a50196505128ca076cd93002ccacbd2ea6d3331",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 15,
+        "text_chars": 56980,
+        "text_ok": true,
+        "text_sha256": "7e9294c2035a04ed6d2ec5fb2ed21994c8a35409b873093b7e63a5bd8f6cc74c"
+      },
+      "sha256": "d2fa872477bc0a1db61df6b80182b57ebe89eb62fec7429823cdd58a1e1abd71",
+      "tile": null,
+      "url": "https://aclanthology.org/2023.acl-long.528.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 104.0234,
+        "rendered": true,
+        "rgba_sha256": "efc25aabe9df29a4dee2efe30ed94a3280fe4b2427f8da8e5a50fcfad1ec040c",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 15,
+        "text_chars": 56972,
+        "text_ok": true,
+        "text_sha256": "fa12ea419d19805bc80a43f7d462373be3459748f4ec20d4d71f850db00cb2e3",
+        "vs_pdfjs": {
+          "changed": 1020792,
+          "chars_compared": 56980,
+          "edits": 46,
+          "exact_pct": 88.263521,
+          "first_text_diff": 4,
+          "mae": 1.07855665,
+          "pixels": 8697600,
+          "similarity": 0.9991927,
+          "ssim": 0.99605887,
+          "ssim_by_target": [
+            0.99468016,
+            0.99473524,
+            0.99534113,
+            0.99464231,
+            0.99581302,
+            0.99533383,
+            0.99675425,
+            0.99526334,
+            0.99490955,
+            0.99554862,
+            0.99588807,
+            0.99839715,
+            0.99765795,
+            0.99754765,
+            0.99837082
+          ],
+          "text_by_target": [
+            1.0,
+            1.0,
+            1.0,
+            0.99978175,
+            1.0,
+            1.0,
+            0.9987715,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            0.98797767,
+            0.99233942
+          ],
+          "text_exact": false,
+          "worst_ssim": 0.99464231,
+          "worst_target": 4
+        }
+      },
+      "width": 640
+    }
+  ],
+  "outcomes_sha256": "5c573423cf1c96ebe4409cf09313e0d1a4896369ac62e310a413cd36d3522626",
+  "run": {
+    "build": {
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_C_COMPILER_ID": "GNU",
+      "CMAKE_C_COMPILER_VERSION": "16.2.0",
+      "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+      "CMAKE_GENERATOR": "Ninja",
+      "EXR_ENABLE_IMAGE_AVIF": "OFF",
+      "cmake": "4.4.2"
+    },
+    "canvas": "1.0.13",
+    "cpu": "Intel(R) Core(TM) Ultra 7 256V",
+    "host": "Windows-11-10.0.26300-SP0",
+    "idle_percent": 100,
+    "manifest_sha256": "900176bd5060997c311d517e6bc89788a0f4248f79415f2753da467b047c57b1",
+    "native_sha256": "296bd7b7679fcc51b2817c23723631b090fbe4d84726ff7afae1bc916111b704",
+    "node": "v26.0.0",
+    "node_flags": [
+      "--js-sum-precise"
+    ],
+    "node_sha256": "2d0458fa3dc95948f2101fa9ea0840321e14c117379f422ee4cec8bd802d08b2",
+    "numpy": "2.5.2",
+    "original_sha256": "d517935998f0588824660be5c45b608d15f1fe1ab37ed8b79cd925510df23747",
+    "pdfjs": "6.5.438",
+    "pdfjs_zip_sha256": "459e1217df43ab22096ec9dcf85c4bd580fc958b40b4ed4e1a4ff5d561e8fec8",
+    "python": "3.14.7",
+    "replay_sha256": "2997539223a1909eee065b70d6f97b6a60cfd31db79066df5c86f2c379725a0e",
+    "revision": "95dd8de3a8575c7f0dfc2ad903004f9f999cf2a6",
+    "rounds": 0,
+    "runner_sha256": "1895de331f8539b02e39537c6ef70b768b8d1a5de1abf06e09c00f90257100fe",
+    "sampling": "exreader-wild-v1",
+    "scope": "all-failed-files",
+    "selection": [
+      "acl-modern/2023.acl-long.528",
+      "acl-modern/2023.acl-long.567",
+      "acl-modern/2023.acl-long.843"
+    ],
+    "timeout_s": 240,
+    "version": "3.42.0",
+    "wasm_sha256": "6caac4055d2551ce424d43884d57b77d3c2745db5df5624c343135744a649e51",
+    "zlib": "1.3.1.zlib-ng"
+  },
+  "schema": 1,
+  "summary": {
+    "native": {
+      "captured_pages": 47,
+      "exits": 0,
+      "mae": 1.1667184833333333,
+      "opened": 3,
+      "rendered": 3,
+      "similarity": 0.9990713833333333,
+      "ssim": 0.9951042866666666,
+      "text_nonempty": 3,
+      "text_nonempty_exact": 0,
+      "text_ok": 3,
+      "timeouts": 0,
+      "visual_pairs": 3,
+      "white_pages": 0
+    },
+    "pdfjs": {
+      "captured_pages": 47,
+      "exits": 0,
+      "opened": 3,
+      "rendered": 3,
+      "text_ok": 3,
+      "timeouts": 0,
+      "white_pages": 0
+    },
+    "pixels_agreement": [
+      3,
+      3
+    ],
+    "sampled_pages": 47,
+    "text_agreement": [
+      3,
+      3
+    ],
+    "wasm": {
+      "captured_pages": 47,
+      "exits": 0,
+      "mae": 1.1667184833333333,
+      "opened": 3,
+      "rendered": 3,
+      "similarity": 0.9990713833333333,
+      "ssim": 0.9951042866666666,
+      "text_nonempty": 3,
+      "text_nonempty_exact": 0,
+      "text_ok": 3,
+      "timeouts": 0,
+      "visual_pairs": 3,
+      "white_pages": 0
+    }
+  }
+}

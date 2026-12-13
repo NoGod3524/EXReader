@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_face_internal.h"
+#include FT_TRUETYPE_TABLES_H
 typedef struct { uint32_t first,last; size_t offset; unsigned constant; } width_range;
 typedef struct { width_range *ranges; size_t count,capacity; double *values; size_t value_count,value_capacity; unsigned dimension; } width_table;
 struct exr_pdf_font {
@@ -169,6 +170,11 @@ static int type3(font_reader *r,uint32_t dict,exr_pdf_font *font) {
   v=exr_pdf_value_at(r->file,box); if(!v || v->kind!=EXR_PDF_ARRAY) return bad(r,"PDF Type3 requires FontBBox");
   at=v->first;
   for(i=0;i<4;i++) { uint32_t following=next(r->file,at); if(!number(r,at,bounds+i)) return bad(r,"Invalid PDF Type3 FontBBox"); at=following; }
+  /* With a reflected vertical axis some producers list y in page order.
+     Normalize the box only. The glyph still uses the original matrix. */
+  if(bounds[1]>bounds[3] && font->matrix[0]>0 && !font->matrix[1] && !font->matrix[2] && font->matrix[3]<0) {
+    double y=bounds[1]; bounds[1]=bounds[3]; bounds[3]=y;
+  }
   if(at!=EXR_PDF_NONE || bounds[0]>bounds[2] || bounds[1]>bounds[3]) return bad(r,"Invalid PDF Type3 FontBBox dimensions");
   font->info.ascent=-HUGE_VAL; font->info.descent=HUGE_VAL;
   for(i=0;i<4;i++) {
@@ -247,6 +253,24 @@ static int identified_program(font_reader *r,uint32_t dict,uint32_t descriptor,c
   return name_is(r,get(r,dict,"Type"),"Font") || name_is(r,get(r,descriptor,"Type"),"FontDescriptor") ||
          get(r,descriptor,"FontName")!=EXR_PDF_NONE || get(r,descriptor,"Flags")!=EXR_PDF_NONE;
 }
+/* Collections occasionally survive subsetting. Match the PDF's declared
+   name exactly and keep the face index in both the reader and paint cache. */
+static FT_Error embedded_face(FT_Library library,exr_pdf_font_info *info,FT_Face *out) {
+  FT_Error rc=FT_New_Memory_Face(library,info->program,(FT_Long)info->program_size,info->program_index,out);
+  if(rc || (*out)->num_faces==1) return rc;
+  const char *name=info->base_name;
+  if(name && strlen(name)>7 && name[6]=='+') name+=7;
+  while(name && info->kind==EXR_PDF_CID_TYPE2 && (*out)->num_faces<=16) {
+    const char *post=FT_Get_Postscript_Name(*out);
+    if(post && !strcmp(name,post)) return 0;
+    if(info->program_index+1>=(unsigned)(*out)->num_faces) break;
+    FT_Done_Face(*out); *out=NULL;
+    rc=FT_New_Memory_Face(library,info->program,(FT_Long)info->program_size,++info->program_index,out);
+    if(rc) return rc;
+  }
+  FT_Done_Face(*out); *out=NULL;
+  return FT_Err_Invalid_Argument;
+}
 /* The painter requests a host substitute only for an absent program.
    Probe the declared font before that decision. Keep stream validation,
    resource limits and cancellation independent of outline recovery. */
@@ -265,8 +289,8 @@ static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_
   if(FT_Init_FreeType(&library)) {
     exr_fail(&r->error,EXR_MEMORY,"PDF font library initialization failed"); return 0;
   }
-  rc=FT_New_Memory_Face(library,info->program,(FT_Long)info->program_size,0,&ft);
-  usable=!rc && exr_pdf_scalable_face(ft) && ft->num_faces==1;
+  rc=embedded_face(library,info,&ft);
+  usable=!rc && exr_pdf_scalable_face(ft);
   if(usable && info->kind==EXR_PDF_CID_TYPE0) {
     FT_Bool keyed=0;
     rc=FT_Get_CID_Is_Internally_CID_Keyed(ft,&keyed);
@@ -302,6 +326,69 @@ static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_
   }
   return 1;
 }
+/* Some math fonts give script-style glyphs no direct cmap entry. Invert
+   only a single ssty AlternateSubst lookup, with no chained substitutions.
+   All offsets are relative to their parent table. Never use a partial map. */
+static unsigned table16(const unsigned char *p,size_t at) {
+  return ((unsigned)p[at]<<8)|p[at+1];
+}
+static int script_alternates(const unsigned char *p,size_t size,uint32_t *reverse) {
+  if(size<10 || table16(p,0)!=1) return 0;
+  size_t features=table16(p,6),lookups=table16(p,8),feature=0;
+  if(features+2>size || lookups+2>size) return 0;
+  unsigned count=table16(p,features);
+  if(features+2+6*count>size) return 0;
+  for(unsigned i=0;i<count;i++) {
+    size_t rec=features+2+6*i;
+    if(memcmp(p+rec,"ssty",4)) continue;
+    if(feature) return 0;
+    feature=features+table16(p,rec+4);
+  }
+  if(!feature || feature+6>size || table16(p,feature+2)!=1) return 0;
+  unsigned index=table16(p,feature+4);
+  if(index>=table16(p,lookups) || lookups+4+2*index>size) return 0;
+  size_t lookup=lookups+table16(p,lookups+2+2*index);
+  if(lookup+8>size || table16(p,lookup+4)!=1) return 0;
+  unsigned type=table16(p,lookup);
+  size_t sub=lookup+table16(p,lookup+6);
+  if(type==7) {
+    if(sub+8>size || table16(p,sub)!=1) return 0;
+    type=table16(p,sub+2);
+    size_t offset=((size_t)table16(p,sub+4)<<16)|table16(p,sub+6);
+    if(offset>size-sub) return 0;
+    sub+=offset;
+  }
+  if(type!=3 || sub+6>size || table16(p,sub)!=1) return 0;
+  size_t cov=sub+table16(p,sub+2);
+  unsigned sets=table16(p,sub+4);
+  if(!sets || sets>8192 || sub+6+2*sets>size || cov+4>size) return 0;
+  unsigned format=table16(p,cov),ranges=table16(p,cov+2),slot=0,last=0;
+  if((format!=1 && format!=2) || cov+4+(format==1 ? 2 : 6)*ranges>size) return 0;
+  for(unsigned j=0;j<ranges;j++) {
+    size_t pos=cov+4+(format==1 ? 2 : 6)*j;
+    unsigned first=table16(p,pos),end=format==1 ? first : table16(p,pos+2);
+    if(first<=last || end<first || (format==2 && table16(p,pos+4)!=slot)) return 0;
+    last=end;
+    for(unsigned base=first;base<=end;base++) {
+      if(slot>=sets) return 0;
+      size_t set=sub+table16(p,sub+6+2*slot++);
+      if(set+2>size) return 0;
+      unsigned n=table16(p,set);
+      if(!n || n>16 || set+2+2*n>size) return 0;
+      uint32_t cp=reverse[base];
+      if(cp>0x10ffff) return 0;
+      for(unsigned k=0;k<n;k++) {
+        unsigned gid=table16(p,set+2+2*k);
+        if(!gid || reverse[gid]) return 0;
+        /* Mark inferred entries until the entire lookup is validated. */
+        reverse[gid]=0x80000000u|cp;
+      }
+    }
+  }
+  if(slot!=sets) return 0;
+  for(unsigned i=0;i<65536;i++) if(reverse[i]!=UINT32_MAX) reverse[i]&=0x7fffffffu;
+  return 1;
+}
 /* A small subset of Office math fonts carries only one UTF-16 code unit
    for a supplementary glyph. Identity encoding and CIDToGID are required
    to use the embedded Unicode charmap as independent evidence. */
@@ -311,18 +398,30 @@ static int retry_identity(font_reader *r,exr_pdf_font *font,const void *data,siz
   if(r->error.code!=EXR_FORMAT || info->kind!=EXR_PDF_CID_TYPE2 || font->cid_glyphs ||
      !info->program_size || (strcmp(info->encoding_name,"Identity-H") && strcmp(info->encoding_name,"Identity-V")) ||
      FT_Init_FreeType(&lib)) return 0;
-  if(FT_New_Memory_Face(lib,info->program,(FT_Long)info->program_size,0,&ft) ||
-     !exr_pdf_scalable_face(ft) || FT_Select_Charmap(ft,FT_ENCODING_UNICODE)) goto done;
+  if(embedded_face(lib,&font->info,&ft) || !exr_pdf_scalable_face(ft) || FT_Select_Charmap(ft,FT_ENCODING_UNICODE)) goto done;
   reverse=calloc(65536,sizeof(*reverse));
   if(!reverse) { exr_fail(&r->error,EXR_MEMORY,"PDF reverse charmap allocation failed"); goto done; }
   FT_UInt gid; FT_ULong cp=FT_Get_Next_Char(ft,0xffff,&gid);
+  if(!gid || cp>0x10ffff) goto done;
   for(unsigned i=0;gid && cp<=0x10ffff && i<65536;i++) {
     if(!(i%1024) && exr_control_cancel(r->control,&r->error)!=EXR_OK) goto done;
     if(gid<65536) reverse[gid]=reverse[gid] ? UINT32_MAX : (uint32_t)cp;
     cp=FT_Get_Next_Char(ft,cp,&gid);
   }
+  if(gid && cp<=0x10ffff) goto done;
   memset(&r->error,0,sizeof(r->error));
   ok=exr_pdf_cmap_parse_identity(data,size,reverse,r->control,&font->unicode,&r->error)==EXR_OK;
+  FT_ULong length=0,tag=FT_MAKE_TAG('G','S','U','B');
+  if(!ok && r->error.code==EXR_FORMAT && !FT_Load_Sfnt_Table(ft,tag,0,NULL,&length) &&
+     length && length<=1024*1024) {
+    unsigned char *table=malloc(length);
+    if(!table) { exr_fail(&r->error,EXR_MEMORY,"PDF script lookup allocation failed"); goto done; }
+    if(!FT_Load_Sfnt_Table(ft,tag,0,table,&length) && script_alternates(table,length,reverse)) {
+      memset(&r->error,0,sizeof(r->error));
+      ok=exr_pdf_cmap_parse_identity(data,size,reverse,r->control,&font->unicode,&r->error)==EXR_OK;
+    }
+    free(table);
+  }
 done:
   free(reverse);if(ft) FT_Done_Face(ft); FT_Done_FreeType(lib); return ok;
 }

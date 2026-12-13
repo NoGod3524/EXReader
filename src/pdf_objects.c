@@ -1501,9 +1501,11 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
   tinfl_decompressor decomp;
   if(held>available || band+ring+bytes>available-held)
     return failed(f,EXR_LIMIT,"PDF reduced image workspace exceeds stream budget");
-  /* One work unit per source pixel (at most three channels), plus
-     encoded input and reduced bytes. Charge before starting inflation. */
-  if(!decode_work(f,size) || !decode_work(f,bytes) || !decode_work(f,(size_t)w*h)) return 0;
+  /* The largest previews pay for every inflated channel, even when a
+     soft mask follows. Keep the shared page budget and ring size fixed. */
+  size_t pixels=(size_t)w*h;
+  if(!decode_work(f,size) || !decode_work(f,bytes) ||
+     !decode_work(f,pixels>32*1024*1024 ? pixels*n : pixels)) return 0;
   buffer=malloc(band+ring); dst=image->samples=malloc(bytes);
   if(!buffer || !dst) { free(buffer); return failed(f,EXR_MEMORY,"PDF reduced image allocation failed"); }
   tinfl_init(&decomp);
@@ -1769,7 +1771,7 @@ exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *wid
   const unsigned char *unused; size_t size;
   *samples=NULL;
   if(!*width || !*height || *width>16384 || *height>16384 ||
-     *width>(size_t)32*1024*1024/ *height || (channels!=1 && channels!=3))
+     *width>EXR_PDF_PREVIEW_PIXELS/ *height || (channels!=1 && channels!=3))
     return exr_fail(error,EXR_LIMIT,"Oversized PDF image exceeds reduction limits");
   while(reduced.step*2048<*width || reduced.step*2048<*height) reduced.step*=2;
   exr_status status=stream_payload(file,stream,&unused,&size,1,NULL,NULL,&reduced,error);

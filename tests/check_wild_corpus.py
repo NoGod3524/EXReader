@@ -24,6 +24,7 @@ import wild_compare  # noqa: E402
 import wild_followup  # noqa: E402
 import wild_holdout  # noqa: E402
 import wild_scorecard  # noqa: E402
+import wild_repair  # noqa: E402
 import wild_text  # noqa: E402
 
 MANIFEST = wild.PUBLISHED / "manifest.json"
@@ -421,6 +422,27 @@ class FullDocuments(unittest.TestCase):
     def test_published_tables(self):
         tables = wild_scorecard.render(evidence("final-6729"), evidence("holdout/blind-500"))
         self.assertEqual(tables, (wild.PUBLISHED / "tables.md").read_text(encoding="utf-8"))
+
+    def test_post_blind_repairs(self):
+        full, sample = evidence("holdout/full-3"), evidence("holdout/recheck-500")
+        wild_repair.replay(sample, full)
+        self.assertEqual(set(sample["changed"]), {r["id"] for r in full["documents"]})
+        self.assertEqual(len(sample["changed"]), 3)
+        for record, files, pages in ((full, 3, 47), (sample, 500, 909)):
+            s = record["summary"]
+            self.assertEqual(s["pixels_agreement"], [files, files])
+            self.assertEqual(s["text_agreement"], [files, files])
+            for e in ENGINES:
+                self.assertEqual((s[e]["rendered"], s[e]["text_ok"], s[e]["captured_pages"]),
+                                 (files, files, pages))
+        bad = deepcopy(full)
+        bad["documents"][0]["indices"].pop()
+        with self.assertRaisesRegex(ValueError, "changed page plan"):
+            wild_repair.check_full(bad)
+        bad = deepcopy(sample)
+        bad["run"]["native_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "different builds"):
+            wild_repair.replay(bad, full)
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ size_t exr_pdf_face_memory(const exr_pdf_face *face) { return face ? sizeof(*fac
 int exr_pdf_face_matches(const exr_pdf_face *face,const exr_pdf_font *font,const exr_font_input *fallback) {
   const exr_pdf_font_info *info=exr_pdf_font_description(font);
   if(!face || !info || !face->face) return 0;
-  if(info->program) return !face->substitute && face->bytes==info->program && face->size==info->program_size && !face->index;
+  if(info->program) return !face->substitute && face->bytes==info->program && face->size==info->program_size && face->index==info->program_index;
   return face->substitute && fallback && face->bytes==fallback->data && face->size==fallback->size && face->index==fallback->face_index;
 }
 static exr_status open_face(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,const exr_pdf_face *shared,
@@ -60,7 +60,7 @@ static exr_status open_face(FT_Library library,const exr_pdf_font *font,const ex
   *out=NULL;
   if(!library || !info) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF face input");
   if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
-  bytes=info->program; size=info->program_size;
+  bytes=info->program; size=info->program_size; index=info->program_index;
   if(!bytes && fallback && fallback->data && fallback->size) {
     if(fallback->face_index>INT_MAX) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF fallback face index");
     bytes=fallback->data; size=fallback->size; index=fallback->face_index;
@@ -81,7 +81,7 @@ static exr_status open_face(FT_Library library,const exr_pdf_font *font,const ex
   } else if(FT_New_Memory_Face(library,bytes,(FT_Long)size,(FT_Long)index,&face->face)) {
     status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
   }
-  if(!exr_pdf_scalable_face(face->face) || (info->program && face->face->num_faces!=1)) {
+  if(!exr_pdf_scalable_face(face->face)) {
     status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
   }
   /* A single fallback program can be shared by several PDF font resources.

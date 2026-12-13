@@ -21,6 +21,8 @@ extern _Thread_local FILE *exr_pdf_diag_trace;
 exr_status exr_pptx_open_owned(unsigned char *data,size_t size,const char *title,
   const exr_fixed_open_options *options,exr_fixed_document **out,exr_error *error);
 #define EXR_PDF_DECODE_WORK ((size_t)256 * 1024 * 1024)
+/* Only the streaming box filter may read this many source pixels. */
+#define EXR_PDF_PREVIEW_PIXELS ((size_t)64 * 1024 * 1024)
 #define EXR_PDF_PARSE_WORK ((size_t)256 * 1024 * 1024)
 #define EXR_PDF_MAX_OBJECTS 1048576u
 #define EXR_PDF_MAX_VALUES 1048576u
@@ -212,7 +214,7 @@ typedef enum { EXR_PDF_TYPE1,EXR_PDF_TRUETYPE,EXR_PDF_CID_TYPE0,EXR_PDF_CID_TYPE
 typedef struct {
   exr_pdf_font_kind kind; const char *base_name,*encoding_name,*program_type;
   const unsigned char *program; size_t program_size; unsigned composite,vertical,flags;
-  unsigned rejected_program,first_char,width_count;
+  unsigned rejected_program,first_char,width_count,program_index;
   double ascent,descent; /* Logical cell height in 1000-em units; descriptor or estimated. */
   double cap_height; /* Optional descriptor or standard font metric, in 1000-em units. */
   double type3_quad[8]; /* Declared FontBBox after its full normalized FontMatrix. */

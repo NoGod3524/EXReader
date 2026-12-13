@@ -4,6 +4,7 @@
 import ctypes as c
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from struct import pack, unpack_from
 import sys
 import tempfile
 import zlib
@@ -95,6 +96,72 @@ def check_render_compatibility(capture):
     encoder = zlib.compressobj()
     assert capture(clipped_text(encoder.compress(head) + encoder.flush(zlib.Z_SYNC_FLUSH)))[1] == b'kept'
 
+    def reflected_type3(bounds, matrix='.001 0 0 -.001 0 0'):
+        doc = PDF()
+        glyph = doc.stream('500 0 0 -500 500 0 d1 0 -500 500 500 re f')
+        face = f'''<< /Type /Font /Subtype /Type3 /FontBBox [{bounds}] /FontMatrix [{matrix}]
+          /FirstChar 65 /LastChar 65 /Widths [500] /Encoding << /Differences [65 /A] >>
+          /CharProcs << /A {glyph} >> >>'''
+        doc.page('BT /F 40 Tf 2 2 Td (A) Tj ET', f'/Font << /F {face} >>', box='0 0 32 32')
+        return doc.finish()
+
+    assert capture(reflected_type3('0 0 500 -500')) == capture(reflected_type3('0 -500 500 0'))
+    capture(reflected_type3('0 0 500 -500', '.001 0 0 .001 0 0'), EXR_FORMAT)
+    capture(reflected_type3('500 -500 0 0'), EXR_FORMAT)
+
+
+def check_math_alternates(capture):
+    # Build a two-face collection from the local synthetic shaping fixture.
+    # Only face 1 has this name, supplementary cmap and script alternates.
+    source = (Path(__file__).parent / 'fixtures/shaping/shaping.ttf').read_bytes()
+    size = 12 + 16 * unpack_from('>H', source, 4)[0]
+
+    def words(*values):
+        return pack('>' + 'H' * len(values), *values)
+
+    def collection(substitution):
+        result = bytearray(pack('>4sIIII', b'ttcf', 0x10000, 2, 20, 20 + size) + source[:size] * 2)
+        name = 'EXRMathOracle'.encode('utf-16-be')
+        cmap = words(0, 1, 3, 10, 0, 12, 12, 0) + pack('>6I', 28, 0, 1, 0x1d44b, 0x1d44b, 2)
+        overrides = {b'cmap': cmap, b'GSUB': substitution,
+                     b'name': words(0, 1, 18, 3, 1, 1033, 6, len(name), 0) + name}
+        for face in range(2):
+            for pos in range(12, size, 16):
+                tag, _, off, length = unpack_from('>4sIII', source, pos)
+                data = source[off:off + length]
+                if face:
+                    data = overrides.get(tag, data)
+                loc = 20 + size * face + pos + 8
+                result[loc:loc + 8] = pack('>II', len(result), len(data))
+                result.extend(data + bytes(-len(data) % 4))
+        return bytes(result)
+
+    def sample(gsub, base='ABCDEF+EXRMathOracle', target='D835'):
+        doc = PDF()
+        file = doc.stream(collection(gsub))
+        cmap = doc.stream('begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange '
+                          f'1 beginbfchar <0003> <{target}> endbfchar endcmap')
+        cid = doc.obj(f'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base} /CIDToGIDMap /Identity '
+                      f'/FontDescriptor << /Type /FontDescriptor /FontFile2 {file} >> >>')
+        font = doc.obj(f'<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H '
+                       f'/DescendantFonts [{cid}] /ToUnicode {cmap} >>')
+        doc.page('BT /F 30 Tf 4 6 Td <0003> Tj ET', f'/Font << /F {font} >>', box='0 0 48 48')
+        return doc.finish()
+
+    # Extension lookup -> AlternateSubst, one feature, one base glyph.
+    header = words(1, 0, 10, 12, 26, 0, 1) + b'ssty' + words(8, 0, 1, 0)
+    lookup = words(1, 4, 7, 0, 1, 8, 1, 3, 0, 8)
+    sub = words(1, 12, 1, 8, 1, 3)
+    valid = header + lookup + sub + words(2, 1, 2, 2, 0)
+    expected = capture(sample(valid, target='D835DC4B'))
+    assert expected[1] == chr(0x1d44b).encode()
+    assert capture(sample(valid)) == expected
+    assert capture(sample(header + lookup + sub + words(1, 1, 2))) == expected
+    capture(sample(valid, base='Unknown'), EXR_FORMAT)
+    capture(sample(valid[:-1]), EXR_FORMAT)
+    capture(sample(valid.replace(b'ssty', b'liga')), EXR_FORMAT)
+    capture(sample(header + lookup + words(1, 14, 1, 8, 2, 3, 3, 1, 1, 2)), EXR_FORMAT)
+
 
 def check_reduced_flate(capture):
     def image(width, height, rgb, gray=None, damage=False):
@@ -127,6 +194,24 @@ def check_reduced_flate(capture):
     capture(image(8193, 9, rgb, damage=True), EXR_FORMAT)
     capture(image(16385, 1, b''), EXR_LIMIT)
     capture(image(8192, 4097, b''), EXR_LIMIT)
+
+    # Only a small display preview may cross 32 Mi pixels. Supply the
+    # large gray plane in bands to keep the test's memory use bounded.
+    def gray_preview(width, height, valid=True):
+        doc = PDF()
+        payload = b''
+        if valid:
+            encoder = zlib.compressobj(1)
+            band = b'\x40' * (width * 64)
+            payload = b''.join(encoder.compress(band) for _ in range(height // 64))
+            payload += encoder.compress(band[:width * (height % 64)]) + encoder.flush()
+        bitmap = doc.stream(payload, f'/Type /XObject /Subtype /Image /Width {width} /Height {height} '
+                            '/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode')
+        doc.page('q 64 0 0 32 0 0 cm /Im Do Q', f'/XObject << /Im {bitmap} >>', box='0 0 64 32')
+        return doc.finish()
+
+    assert capture(gray_preview(8192, 4097)) == capture(gray_preview(64, 32))
+    capture(gray_preview(8192, 8193, False), EXR_LIMIT)
 
 
 def check_ocr(sdk, path):
@@ -161,6 +246,7 @@ def check_ocr(sdk, path):
             sdk.exr_fixed_free(doc)
 
     check_render_compatibility(capture)
+    check_math_alternates(capture)
     check_reduced_flate(capture)
     controls = {}
     for key, variant, data in examples():

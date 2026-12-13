@@ -2,7 +2,21 @@
 
 [Source tables and diagnostics](../../tools/hell_corpus/wild/tables.md) · [Inputs and replay commands](../../tools/hell_corpus/wild/README.md) · [Original blind study](PDFJS_WILD_500.md)
 
-## What the final build completed
+## Follow-up on the three incomplete papers
+
+After these repairs, [the same 500-file sample](../../tools/hell_corpus/wild/holdout/recheck-500.json) completed **909/909 pages** and text extraction in **500/500 files** across all three engines. The 497 previously successful EXReader raster sets and 498 successful text digests stayed identical. Native and WASM agreed on every file. Mean SSIM against PDF.js was 0.9890 and text similarity averaged 99.29%. Normalized text matched exactly on 180 files. This is a post-repair measurement.
+
+The [separate replay](../../tools/hell_corpus/wild/holdout/full-3.json) covered every page in each of the three papers. All 47 pages rendered and returned text on Native, WASM and PDF.js. Native and WASM produced identical hashes. The [blind results](../../tools/hell_corpus/wild/holdout/blind-500.json) below still refer to the earlier build.
+
+| ACL 2023 paper | Pages | SSIM | Text similarity | Change |
+|:---|---:|---:|---:|:---|
+| 567 | 15/15 | 0.9937 | 99.89% | Reduce the large RGB image and gray soft mask in bands for small display previews. |
+| 843 | 17/17 | 0.9955 | 99.92% | Select Cambria Math in the embedded collection. Map two glyphs directly and five script alternates through the font's OpenType table. |
+| 528 | 15/15 | 0.9961 | 99.92% | Normalize vertical bounds for an axis-aligned, vertically reflected Type 3 font. |
+
+The page 1 math test recovered all seven characters in the affected mapping without inserting replacement characters on that page. Other pages can still contain replacements. The image fix preserves the full-resolution extraction limit and restricts the larger display path to small previews. [Reproduction instructions](../../tools/hell_corpus/wild/README.md#after-the-blind-run) cover both the targeted replay and the sample recheck.
+
+## What the build used for the blind run completed
 
 | Test | Native and WASM, each | PDF.js 6.5.438 | EXReader mean SSIM | Mean text similarity |
 |:---|:---|:---|---:|---:|

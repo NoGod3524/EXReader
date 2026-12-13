@@ -163,8 +163,9 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   if(!integer(&r,get(&r,image,"Width"),&width) || !integer(&r,get(&r,image,"Height"),&height) || !width || !height) goto invalid;
   int oversized=width>8192 || height>8192 || width>(size_t)16*1024*1024/height;
   int display=chain->target==IMAGE_DISPLAY || chain->target==IMAGE_PREVIEW;
+  size_t max_pixels=chain->target==IMAGE_PREVIEW ? EXR_PDF_PREVIEW_PIXELS : (size_t)32*1024*1024;
   if(oversized && (!display || file!=resource_file || width>16384 || height>16384 ||
-                   width>(size_t)32*1024*1024/height)) {
+                   width>max_pixels/height)) {
     exr_fail(&r.error,EXR_LIMIT,"PDF image exceeds display or source limits"); goto done;
   }
   if(!image_boolean(&r,get(&r,image,"ImageMask"),&stencil) || !image_boolean(&r,get(&r,image,"Interpolate"),&interpolate)) goto invalid;

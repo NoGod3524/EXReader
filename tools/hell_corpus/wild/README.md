@@ -4,9 +4,27 @@
 
 This study measures how the readers handle a mix of published documents outside the [472-file suite](../../../docs/validation/PDFJS_200_BENCHMARK.md). Its five sources get equal weight. A recurring production template can affect a whole group. Use the group breakdown when evaluating an application with a different document mix.
 
+## After the blind run
+
+The [original blind evidence](holdout/blind-500.json) records the three incomplete documents. The [all-page replay](holdout/full-3.json) measures the repaired engine on all 47 pages of those papers, including 41 pages outside the sample. All three readers rendered and extracted text on every page. Native and WASM produced identical per-file hashes for pixels and normalized text. Mean SSIM against PDF.js reached 0.9951, and mean text similarity reached 99.91%.
+
+- Large, plain Flate images and soft masks can be reduced in bands for small previews. When both transformed axes measure at most 1,024 pixels, sources above 32 Mi pixels and up to 64 Mi pixels pay for every inflated channel against the existing page work limit. The 16,384-pixel side cap and full-resolution extraction limits stay fixed.
+- For reflected Type 3 fonts, an axis-aligned negative vertical scale allows reversed vertical box endpoints. The glyph matrix stays unchanged.
+- Embedded CIDFontType2 collections with at most 16 faces can select the face named in the PDF. A malformed supplementary character can recover its Unicode value from a unique glyph mapping or a single supported OpenType `ssty` alternate lookup. The synthetic [collection test](../../../tests/test_pdf_content_reads.py) covers both coverage formats, missing faces, duplicate alternates and truncated tables.
+
+The [sample recheck](holdout/recheck-500.json) stores the changed captures and the outcome digest. It requires unchanged PDF.js output, keeps all previously successful EXReader render and text digests and compares both EXReader builds. The replay measures correctness only. After the Windows setup and input restoration below, use a new comparison stem.
+
+```powershell
+$lib = 'build/rel/libexreader.dll'
+$blind = 'tools/hell_corpus/wild/holdout/manifest.json'
+python tools/hell_corpus/wild_repair.py --library $lib --out build/wild/full-3.json
+python tools/hell_corpus/wild_compare.py --library $lib --wild-manifest $blind --scope sample --jobs 4 --out build/wild/rechecked-sample.json
+python tools/hell_corpus/wild_repair.py --compact build/wild/rechecked-sample.json --full build/wild/full-3.json --out build/wild/recheck-500.json
+```
+
 ## Full documents and the independent holdout
 
-The [full comparison and second blind study](../../../docs/validation/PDFJS_FULL_AND_HOLDOUT.md) cover the latest build. Keep the two cohorts separate. The first 500 PDFs informed repairs. The next 500 were reserved after the feature work and tested without further engine changes.
+The [full comparison and second blind study](../../../docs/validation/PDFJS_FULL_AND_HOLDOUT.md) cover the build before the holdout repairs. Keep the two cohorts separate. The first 500 PDFs informed repairs. The next 500 were reserved after the feature work and tested without further engine changes during the blind run.
 
 | Run | Inputs | Evidence |
 |:---|:---|:---|

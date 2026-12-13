@@ -28,6 +28,7 @@ endforeach()
 # Procedural Symbol/ZapfDingbats fallback outlines and cold PDF parsers/metadata stay compact.
 set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_face.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ocg.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_pages.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_document.c"
