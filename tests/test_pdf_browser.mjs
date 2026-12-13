@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
-import {capturePageErrors, runBrowserTests} from './pdf_browser.mjs';
+import {capturePageErrors, runBrowserTests, runInBrowser} from './pdf_browser.mjs';
+import {layerBytes,dynamicForms,signatureVectors} from './pdf_feature_fixtures.mjs';
 import {testShowcase} from './test_showcase.mjs';
 
 async function testReader(browser, origin) {
@@ -82,4 +83,61 @@ async function testReader(browser, origin) {
  assert.deepEqual(errors, [], "Reader console, page or HTTP errors");
 }
 
-await runBrowserTests(testReader, testShowcase);
+async function testFeatures(browser,origin) {
+ const page=await browser.newPage();
+ const errors=capturePageErrors(page);
+ try {
+  await page.goto(origin);
+  const {bytes,calc}=dynamicForms();
+  const {prefix,certificateSha256,assemble}=signatureVectors();
+  const samples={
+    certificateSha256, signed:[...assemble("pss")], changed:[...assemble("pss",prefix.replace("0 0 1 rg","1 0 0 rg"))],
+    layers:[...layerBytes()], xfa:[...bytes], calc:[...calc],
+  };
+  const runs=await page.evaluate(async sample=>{
+    const {createPDFEngine,createPDFWorkerEngine}=await import("/wasm/pdf.mjs");
+    const done=[];
+    for(const [name,create] of [["direct",createPDFEngine],["Worker",createPDFWorkerEngine]]) {
+      const pdf=await create();
+      const open=key=>pdf.open(Uint8Array.from(sample[key]));
+      try {
+        await open("signed");
+        const check=await pdf.verifySignature(0,{certificateSha256:sample.certificateSha256});
+        if(!check.integrityValid || check.padding!=="PSS" || !check.certificatePinMatches ||
+           check.chainChecked!==false) throw Error("Incorrect PSS result");
+        await open("changed");
+        if((await pdf.verifySignature(0)).status!=="digest-mismatch") throw Error("Missed page change");
+        await open("layers");
+        const pixel=async()=>String((await pdf.render(0,32)).rgba.slice(-4));
+        if(await pixel()!=="255,0,0,255") throw Error("Expected hidden group");
+        await pdf.setLayerVisibility(5,true);
+        if(await pixel()!=="0,255,0,255") throw Error("Nested visibility expression");
+        await open("xfa");
+        const key="invoice[0].row[1].amount[0]";
+        const value="18 < & \u4e2d";
+        const packet=await pdf.setXfaFields({[key]:value});
+        await pdf.open(packet);
+        const result=await pdf.xfaFields();
+        if(result.length!==2 || result[0].value!=="10" || result[1].path!==key || result[1].value!==value)
+          throw Error("XFA round trip");
+        await open("calc");
+        const revision=await pdf.setCalculatedFormFields({units:"4",rate:"2.75"});
+        await pdf.open(revision);
+        const total=async()=> (await pdf.formFields(0)).find(f=>f.name==="total").values[0];
+        if(await total()!=="11") throw Error("Wrong product");
+        let rejected=false;
+        try { await pdf.setCalculatedFormFields({units:"11",rate:"5"}); } catch { rejected=true; }
+        if(!rejected || await total()!=="11") throw Error("Range failure changed the invoice");
+        done.push(name);
+      } finally { await pdf.destroy(); }
+    }
+    return done;
+  },samples);
+  assert.deepEqual(runs,["direct","Worker"]);
+  assert.deepEqual(errors,[]);
+  console.log(browser.version(), "Layer expressions, PSS, XFA and AcroForm tests passed",runs);
+ } finally { await page.close(); }
+}
+
+if(process.argv.includes("--features-firefox")) await runInBrowser("firefox",testFeatures);
+else await runBrowserTests(testReader,testFeatures,testShowcase);

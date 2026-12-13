@@ -100,6 +100,29 @@ typedef struct {
 EXR_API exr_status exr_pdf_signatures_read(const void *data,size_t size,
   exr_pdf_signature_info **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_signatures_free(exr_pdf_signature_info *items,size_t count);
+/* Cryptographic integrity of a detached CMS signature. A valid result
+   authenticates the covered bytes under the included public key. Certificate
+   chain validation, revocation and trusted signing time remain host policy. */
+typedef enum {
+  EXR_PDF_SIG_UNSIGNED,
+  EXR_PDF_SIG_BAD_COVERAGE,
+  EXR_PDF_SIG_UNSUPPORTED,
+  EXR_PDF_SIG_MALFORMED,
+  EXR_PDF_SIG_DIGEST_MISMATCH,
+  EXR_PDF_SIG_INVALID,
+  EXR_PDF_SIG_VALID
+} exr_pdf_signature_state;
+typedef struct {
+  exr_pdf_signature_state state;
+  unsigned digest_bits,rsa_bits;
+  unsigned char certificate_sha256[32];
+  int has_certificate,pss;
+} exr_pdf_signature_check;
+/* index is zero-based in exr_pdf_signatures_read order. EXR_OK indicates
+   that a decision was returned. Check state separately. No network access.
+   With PDF crypto disabled, signed fields report EXR_PDF_SIG_UNSUPPORTED. */
+EXR_API exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t index,
+  exr_pdf_signature_check *out,exr_error *error);
 /* Link properties from exr_fixed_load_annotations, omitted for unsupported actions.
    exr:page is a zero-based decimal page index. URI schemes are http, https, mailto. */
 #define EXR_PDF_LINK_PAGE "exr:page"

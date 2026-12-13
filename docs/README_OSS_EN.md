@@ -45,7 +45,7 @@ Native peak RSS includes Python and the DLL. Browser peak RSS samples the dedica
 
 | Capability | Scope |
 | --- | --- |
-| PDF | Native fixed-page rasterization, text extraction and geometry. Embedded fonts and host fallback matter. Forms support selected fields and appearances. XFA, document JavaScript and signature writing are outside the supported editing surface. |
+| PDF | Native fixed-page rasterization, text extraction and geometry. Embedded fonts and host fallback matter. Forms support selected fields and appearances. Supports basic AcroForm calculations, XFA dataset values and selected detached CMS integrity checks. Full XFA layout, document scripts, certificate trust and signature writing are unsupported. |
 | EPUB | Reflow, pagination and chapter navigation with a CSS subset. Fixed-layout EPUB and media overlays have narrower coverage. |
 | MOBI and DOCX | DRM-free MOBI/KF8 reading and DOCX paragraph, image and table reflow. Word print pagination and protected Kindle books have different requirements. |
 | Audiobooks | Optional native audio components support PCM and MP3. M4B metadata and audio decoding have separate capabilities. Optional FAAD2 AAC decoding changes the distribution license. |

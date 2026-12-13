@@ -238,7 +238,8 @@ typedef struct {
   const unsigned char *data;
   size_t size,nodes,used,capacity,probe_bytes;
   size_t position[MAX_DEPTH];
-  uint32_t checked_value;
+  uint32_t checked_value,contents;
+  size_t selected;
   int covered;
   uint16_t *pages;
   exr_pdf_signature_info *items;
@@ -311,7 +312,10 @@ static void signature_value(reader *r,signatures *s,exr_pdf_signature_info *item
   item->location=text(r,get(r,id,"Location"));
   item->signing_time=text(r,get(r,id,"M"));
   uint32_t contents=get(r,id,"Contents");
-  if(kind(r,contents,EXR_PDF_STRING)) exr_pdf_bytes(r->file,contents,&item->contents_size);
+  if(kind(r,contents,EXR_PDF_STRING)) {
+    exr_pdf_bytes(r->file,contents,&item->contents_size);
+    if(s->selected==s->used-1) s->contents=contents;
+  }
   uint32_t at=first(r,get(r,id,"ByteRange"));
   uint64_t range[4];
   for(unsigned i=0;i<4;i++) {
@@ -456,6 +460,30 @@ void exr_pdf_signatures_free(exr_pdf_signature_info *items,size_t count) {
   }
   free(items);
 }
+static void signature_scan(reader *r,signatures *s) {
+  r->status=exr_pdf_open(s->data,s->size,&r->file,r->error);
+  if(r->status==EXR_OK) {
+    uint32_t form=get(r,exr_pdf_root(r->file),"AcroForm");
+    fields(r,s,get(r,form,"Fields"),0,EXR_PDF_NONE,EXR_PDF_NONE,0);
+  }
+  free(s->pages);
+}
+exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t index,
+  exr_pdf_signature_check *out,exr_error *error) {
+  exr_error local;reader r={.error=error ? error : &local};
+  signatures s={.data=data,.size=size,.checked_value=EXR_PDF_NONE,.selected=index,.contents=EXR_PDF_NONE};
+  if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF signature result");
+  memset(out,0,sizeof(*out));
+  signature_scan(&r,&s);
+  if(r.status==EXR_OK && index>=s.used) fail(&r,EXR_ARGUMENT,"Unknown PDF signature index");
+  if(r.status==EXR_OK) {
+    const unsigned char *bytes=s.contents==EXR_PDF_NONE ? NULL : exr_pdf_bytes(r.file,s.contents,NULL);
+    r.status=exr_pdf_check_cms(data,size,s.items+index,bytes,out,r.error);
+  }
+  exr_pdf_signatures_free(s.items,s.used);
+  exr_pdf_close(r.file);
+  return r.status;
+}
 exr_status exr_pdf_signatures_read(const void *data,size_t size,exr_pdf_signature_info **out,size_t *count,
   exr_error *error) {
   exr_error local; reader r={.error=error ? error : &local};
@@ -463,11 +491,9 @@ exr_status exr_pdf_signatures_read(const void *data,size_t size,exr_pdf_signatur
   if(out) *out=NULL;
   if(count) *count=0;
   if(!out || !count) return exr_fail(error,EXR_ARGUMENT,"Missing PDF signature output");
-  r.status=exr_pdf_open(data,size,&r.file,r.error);
-  uint32_t form=get(&r,exr_pdf_root(r.file),"AcroForm");
-  fields(&r,&s,get(&r,form,"Fields"),0,EXR_PDF_NONE,EXR_PDF_NONE,0);
+  signature_scan(&r,&s);
   if(r.status==EXR_OK && s.used) { *out=s.items; *count=s.used; }
   else exr_pdf_signatures_free(s.items,s.used);
-  free(s.pages); exr_pdf_close(r.file);
+  exr_pdf_close(r.file);
   return r.status;
 }

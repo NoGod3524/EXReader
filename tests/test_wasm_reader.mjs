@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import {pdfBytes,layerBytes,dynamicForms,signatureVectors} from "./pdf_feature_fixtures.mjs";
 import { readFileSync } from "node:fs";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { createPDFEngine, createPDFWorkerEngine, createPDFWorkerPool } from "../wasm/pdf.mjs";
@@ -41,15 +42,6 @@ function taggedForm() {
     "<< /Type /StructElem /S /Span /P 10 0 R /K 2 >>",
   ];
   return pdfBytes(objects);
-}
-function pdfBytes(objects) {
-  let bytes="%PDF-1.7\n",xref="xref\n0 "+(objects.length+1)+"\n0000000000 65535 f \n";
-  for (const [i,value] of objects.entries()) {
-    xref+=String(bytes.length).padStart(10,"0")+" 00000 n \n";
-    bytes+=(i+1)+" 0 obj\n"+value+"\nendobj\n";
-  }
-  return Uint8Array.from(Buffer.from(bytes+xref+"trailer\n<< /Root 1 0 R /Size "+(objects.length+1)+
-    " >>\nstartxref\n"+bytes.length+"\n%%EOF\n","latin1"));
 }
 async function checkScannedPage(pdf) {
   const stream=(dict,body)=>`<< ${dict} /Length ${body.length} >>\nstream\n${body}\nendstream`;
@@ -106,21 +98,8 @@ async function checkFallback(create,withFont) {
     }
   } finally { await withoutFont.destroy(); }
 }
-async function checkLayers(pdf) {
-  const content="1 0 0 rg 0 0 32 16 re f /OC /A BDC /Span BMC 0 0 1 rg 0 0 16 16 re f EMC EMC /X Do";
-  const form="0 1 0 rg 16 0 16 16 re f";
-  const bytes=pdfBytes([
-    "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] "+
-      "/D << /BaseState /OFF /ON [6 0 R] /Locked [6 0 R] >> >> /AcroForm << /Fields [8 0 R] >> >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 16] /Contents 4 0 R "+
-      "/Resources << /Properties << /A 5 0 R >> /XObject << /X 7 0 R >> >> >>",
-    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
-    "<< /Type /OCG /Name (Blue) >>",
-    "<< /Type /OCG /Name (Locked) >>",
-    `<< /Type /XObject /Subtype /Form /BBox [0 0 32 16] /OC 5 0 R /Resources << >> /Length ${form.length} >>\nstream\n${form}\nendstream`,
-    "<< /FT /Sig /T (Unsigned) >>"
-  ]);
+async function checkLayers(pdf,expression=true) {
+  const bytes=layerBytes(expression);
   await pdf.open(bytes);
   assert.deepEqual((await pdf.ocgs()).map(x=>[x.name,x.visible,x.locked]),[["Blue",false,false],["Locked",true,true]]);
   assert.deepEqual((await pdf.signatures()).map(x=>[x.fieldName,x.hasValue]),[["Unsigned",false]]);
@@ -152,6 +131,71 @@ async function checkLayers(pdf) {
   assert.equal((await pdf.ocgs())[0].visible,true);
   for (const image of await Promise.all([pdf.render(0,32),pdf.render(0,32)]))
     assert.deepEqual(image.rgba,shown.rgba);
+}
+async function checkDynamicForms(pdf, limitedFont=false) {
+  const {bytes,calc}=dynamicForms();
+  const first="invoice[0].row[0].amount[0]",second="invoice[0].row[1].amount[0]";
+  await pdf.open(bytes);
+  assert.deepEqual(await pdf.xfaFields(),[{path:first,value:"10"},{path:second,value:""}]);
+  if (!pdf.save) return;
+  const value="18 < & \u4e2d";
+  const changed=await pdf.setXfaFields({[first]:"3",[second]:value});
+  assert.deepEqual(changed.slice(0,bytes.length),bytes);
+  await pdf.open(changed);
+  assert.deepEqual(await pdf.xfaFields(),[{path:first,value:"3"},{path:second,value}]);
+  await assert.rejects(async()=>pdf.setXfaFields({[first]:"5",absent:"!"}));
+  await assert.rejects(async()=>pdf.setXfaFields({[first]:null}));
+  await assert.rejects(async()=>pdf.setXfaFields({[first]:"a\0b"}));
+  assert.deepEqual(await pdf.save(),changed);
+  await pdf.open(calc);
+  assert.deepEqual(await pdf.xfaFields(),[]);
+  await assert.rejects(async()=>pdf.setFormField("units","4"));
+  if (limitedFont) {
+    await assert.rejects(async()=>pdf.setCalculatedFormFields({units:"4",rate:"2.75"}),/lacks a glyph/);
+    assert.deepEqual(await pdf.save(),calc);
+    return;
+  }
+  const written=await pdf.setCalculatedFormFields({units:"4",rate:"2.75"});
+  assert.deepEqual(written.slice(0,calc.length),calc);
+  const values=async()=> (await pdf.formFields(0)).map(f=>f.values[0]);
+  assert.deepEqual(await values(),["4","2.75","11"]);
+  assert.ok((await pdf.render(0,300)).rgba.some(c=>!c));
+  await assert.rejects(async()=>pdf.setCalculatedFormFields({units:"11",rate:"100"}));
+  await assert.rejects(async()=>pdf.setCalculatedFormFields({total:"15"}));
+  await assert.rejects(async()=>pdf.setCalculatedFormFields({}));
+  assert.deepEqual(await pdf.save(),written);
+  await pdf.setCalculatedFormFields({rate:"5"});
+  assert.deepEqual(await values(),["4","5","20"]);
+}
+async function checkSignatures(pdf) {
+  const {prefix,signatures,certificateSha256,assemble}=signatureVectors();
+  for (const name of Object.keys(signatures)) {
+    const left=name==="cades" ? prefix.replace("adbe.pkcs7.detached","ETSI.CAdES.detached") : prefix;
+    await pdf.open(assemble(name,left));
+    const check=await pdf.verifySignature(0,{certificateSha256:certificateSha256.toUpperCase()});
+    assert.deepEqual(check,{status:"valid",integrityValid:true,certificateSha256,certificatePinMatches:true,
+      digestBits:({sha384:384,sha512:512})[name]??256,rsaBits:2048,padding:name==="pss"?"PSS":"PKCS1-v1_5",
+      chainChecked:false});
+  }
+  const data=assemble("sha256");
+  await pdf.openUrl("https://example.invalid/signed.pdf",{chunkSize:311,fetch:(_,init)=>{
+    const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(init.headers.Range);
+    const end=Math.min(+b,data.length-1);
+    return new Response(data.slice(+a,end+1),{status:206,
+      headers:{"Content-Range":"bytes "+a+"-"+end+"/"+data.length}});
+  }});
+  assert.equal((await pdf.verifySignature(0)).certificatePinMatches,null);
+  const wrong=await pdf.verifySignature(0,{certificateSha256:"0".repeat(64)});
+  assert.ok(wrong.integrityValid && !wrong.certificatePinMatches && !wrong.chainChecked);
+  assert.equal((await pdf.verifySignature(1)).status,"unsigned");
+  await assert.rejects(async()=>pdf.verifySignature(2));
+  await assert.rejects(async()=>pdf.verifySignature(-1));
+  await assert.rejects(async()=>pdf.verifySignature(0,{certificateSha256:"invalid"}));
+  await pdf.open(assemble("sha256",prefix.replace("0 0 1 rg","1 0 0 rg")));
+  assert.equal((await pdf.signatures())[0].coversDocument,true);
+  assert.equal((await pdf.verifySignature(0)).status,"digest-mismatch");
+  await pdf.open(Uint8Array.from([...data,10]));
+  assert.equal((await pdf.verifySignature(0)).status,"incomplete-coverage");
 }
 async function checkLargeFlate(pdf) {
   // Crossing the decoder's history window must not move RGB channels or
@@ -278,10 +322,16 @@ for (const create of [createPDFEngine,createPDFWorkerEngine]) {
       await checkFallback(create,pdf);
       await checkScannedPage(pdf);
       await checkLargeFlate(pdf);
+      await checkLayers(pdf,false);
       await checkLayers(pdf);
+      await checkSignatures(pdf);
+      await checkDynamicForms(pdf,true); // fallback.ttf deliberately has no digits
+      const digits=readFileSync(new URL("./fixtures/fonts/combine.ttf",import.meta.url));
+      const forms=await create({fallback:digits});
+      try { await checkDynamicForms(forms); } finally { await forms.destroy(); }
       if (create===createPDFEngine) {
         const pool=await createPDFWorkerPool({workers:2,fallback:[font,font]});
-        try { await checkLayers(pool); } finally { await pool.destroy(); }
+        try { await checkLayers(pool); await checkSignatures(pool); await checkDynamicForms(pool); } finally { await pool.destroy(); }
       }
       await checkCMaps(pdf);
       await pdf.open(data);

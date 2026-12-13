@@ -21,7 +21,43 @@ EXR_FORMAT = 5
 EXR_LIMIT = 6
 
 
+def check_expressions(capture):
+    def make(expr, *, indirect=False):
+        doc = PDF()
+        on = doc.obj("<< /Type /OCG /Name (Enabled) >>")
+        off = doc.obj("<< /Type /OCG /Name (Disabled) >>")
+        doc.catalog = f"/OCProperties << /OCGs [{on} {off}] /D << /OFF [{off}] >> >>"
+        if expr == "cycle":
+            value = doc.obj()
+            doc.set(value, f"[/Not {value}]")
+        elif expr == "deep":
+            value = on
+            for _ in range(66):
+                value = doc.obj(f"[/Not {value}]")
+        else:
+            value = expr.replace("$on", on).replace("$off", off)
+            if indirect:
+                value = doc.obj(value)
+        member = doc.obj(f"<< /Type /OCMD /P /AllOff /OCGs [{on}] /VE {value} >>")
+        doc.page("1 0 0 rg 0 0 8 8 re f /OC /Test BDC 0 1 0 rg 0 0 8 8 re f EMC",
+                 f"/Properties << /Test {member} >>", box="0 0 8 8")
+        return doc.finish()
+
+    for expr, active in (("[/Or $on]", True), ("[/And $off]", False), ("[/Not $off]", True),
+                         ("[/And $on [/Not $off] [/Or $on $off]]", True),
+                         ("[/Or $off [/And $on [/Not $on]]]", False), ("null", False)):
+        for indirect in (False, True):
+            rgba, _ = capture(make(expr, indirect=indirect))
+            assert rgba == bytes((0, 255, 0, 255) if active else (255, 0, 0, 255))*64
+    for expr in ("[]", "[/Or]", "[/Not $on $off]", "[/And $off 1]", "[/Xor $on $off]",
+                 "[/Or $on << >>]", "[/And [/Not null]]", "/Not", "cycle"):
+        capture(make(expr), EXR_FORMAT)
+    capture(make("deep"), EXR_LIMIT)
+    capture(make("[/Or " + "$on "*4097 + "]"), EXR_LIMIT)
+
+
 def check_render_compatibility(capture):
+    check_expressions(capture)
     def form(space, parent='DeviceRGB'):
         doc = PDF()
         child = doc.form('0 .6 .2 rg 8 8 32 20 re f',

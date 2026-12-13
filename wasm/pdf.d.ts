@@ -10,6 +10,18 @@ export interface PDFLayer {
   defaultVisible: boolean;
   locked: boolean;
 }
+/** Cryptographic integrity only. No issuer trust, revocation or timestamp validation. */
+export interface PDFSignatureCheck {
+  status: "unsigned" | "incomplete-coverage" | "unsupported" | "malformed" |
+    "digest-mismatch" | "invalid-signature" | "valid";
+  digestBits: number;
+  rsaBits: number;
+  padding: "PSS" | "PKCS1-v1_5" | null;
+  certificateSha256: string | null;
+  integrityValid: boolean;
+  certificatePinMatches: boolean | null;
+  chainChecked: false;
+}
 /** Structural information only. No certificate or cryptographic verification. */
 export interface PDFSignature {
   fieldName: string | null;
@@ -101,11 +113,15 @@ export interface PDFEngine {
   metadata(): PDFResult<Record<string,string>>;
   ocgs(): PDFResult<PDFLayer[]>;
   signatures(): PDFResult<PDFSignature[]>;
+  verifySignature(index: number, options?: {certificateSha256?: string}): PDFResult<PDFSignatureCheck>;
   /** null restores the document's default for this layer. */
   setLayerVisibility(objectNumber: number, visible: boolean | null): PDFResult<void>;
   outline(): PDFResult<NavigationItem[]>;
   structure(): PDFResult<StructureItem[]>;
   formFields(page: number): PDFResult<FormField[]>;
+  xfaFields(): PDFResult<{path: string; value: string}[]>;
+  setCalculatedFormFields(changes: Readonly<Record<string,string>>): PDFResult<Uint8Array>;
+  setXfaFields(changes: Readonly<Record<string,string>>): PDFResult<Uint8Array>;
   setFormField(name: string, value: string | readonly string[]): PDFResult<Uint8Array>;
   save(): PDFResult<Uint8Array>;
   close(): void;
@@ -117,7 +133,7 @@ export type PDFWorkerEngine = {
     ? (...args: A) => Promise<Awaited<R>> : PDFEngine[K]
 };
 export interface PDFWorkerPool extends Pick<PDFWorkerEngine,"open" | "openUrl" | "pageCount" |
-  "streamStats" | "render" | "renderTile" | "textLayer" | "ocgs" | "signatures" | "setLayerVisibility" |
+  "streamStats" | "render" | "renderTile" | "textLayer" | "ocgs" | "signatures" | "verifySignature" | "xfaFields" | "setLayerVisibility" |
   "close" | "destroy"> {
   readonly workers: number;
 }

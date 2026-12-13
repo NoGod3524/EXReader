@@ -28,6 +28,8 @@ import wild_scorecard  # noqa: E402
 import wild_repair  # noqa: E402
 import wild_text  # noqa: E402
 import wild_unicode  # noqa: E402
+import wild_forms  # noqa: E402
+import wild_replay  # noqa: E402
 
 MANIFEST = wild.PUBLISHED / "manifest.json"
 HOLDOUT = wild.PUBLISHED / "holdout/manifest.json"
@@ -38,6 +40,46 @@ def evidence(name):
 
 
 class Sample(unittest.TestCase):
+    def test_integrated_replay(self):
+        forms = evidence("forms/irs-forms")
+        results = evidence("full/replay")
+        wild_replay.check(results, forms)
+        for label, pages in (("first", 6729), ("second", 6821)):
+            row = results["cohorts"][label]
+            self.assertEqual(row["summary"]["sampled_pages"], pages)
+            for engine in ENGINES:
+                self.assertEqual(row["summary"][engine]["rendered"], 500)
+            self.assertEqual(row["summary"]["pixels_agreement"], [500, 500])
+            self.assertEqual(row["summary"]["text_agreement"], [500, 500])
+        bad = deepcopy(results)
+        bad["cohorts"]["first"]["outcomes_sha256"] = "0"*64
+        with self.assertRaisesRegex(ValueError, "outcomes"):
+            wild_replay.check(bad, forms)
+        bad = deepcopy(results)
+        change = next(iter(bad["cohorts"]["first"]["changes"].values()))
+        change["comparison"]["ssim"] = 1
+        with self.assertRaisesRegex(ValueError, "Only text"):
+            wild_replay.check(bad, forms)
+        bad = deepcopy(results)
+        bad["cohorts"]["first"]["raw"]["fonts"] = "0"*64
+        with self.assertRaisesRegex(ValueError, "Unicode"):
+            wild_replay.check(bad, forms)
+
+    def test_xfa_snapshots(self):
+        results = evidence("forms/irs-forms")
+        summary = wild_forms.check(results)
+        self.assertEqual(summary, dict(files=200, pages=710, acroforms=200, with_permissions=200,
+                                       with_order=0, nonempty_snapshots=187, fields=30150, populated=3898,
+                                       packet_types={"array": 197, "no-datasets": 3}))
+        bad = deepcopy(results)
+        bad["documents"][0]["reference"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            wild_forms.check(bad)
+        bad = deepcopy(results)
+        bad["documents"].pop()
+        with self.assertRaises(ValueError):
+            wild_forms.check(bad)
+
     def test_locked_prefixes(self):
         self.assertEqual(sha256(MANIFEST.read_bytes()).hexdigest(),
                          "8fdf277376aa3c6c7fc752e353e5356df00b1ba8918bce8bef0a86b1fad6f7a8")

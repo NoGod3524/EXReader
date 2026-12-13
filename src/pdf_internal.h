@@ -105,6 +105,8 @@ typedef struct {
   int visible,locked,initial;
 } exr_pdf_layer;
 typedef struct { exr_pdf_layer *groups; size_t count; } exr_pdf_layer_table;
+exr_status exr_pdf_check_cms(const void *input,size_t size,const exr_pdf_signature_info *item,
+                              const unsigned char *contents,exr_pdf_signature_check *result,exr_error *error);
 exr_pdf_layer_table **exr_pdf_layer_slot(exr_pdf_file *file);
 exr_status exr_pdf_prepare_layers(exr_pdf_file *file,exr_pdf_layer_table *table,exr_error *error);
 uint32_t exr_pdf_root(const exr_pdf_file *file);

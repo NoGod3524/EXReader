@@ -83,7 +83,7 @@ The [Chrome and Firefox comparison](tools/hell_corpus/wild/browser/README.md) co
 | Reflowable books | Native EPUB pagination and CSS subset. The web build exposes PDF. | PDF-focused |
 | Distribution | [MIT](LICENSE) project code with [dependency notices](THIRD_PARTY_NOTICES.md) | [Apache-2.0](https://github.com/mozilla/pdf.js/blob/master/LICENSE) with separate asset notices |
 
-**Current limits.** Strict parity still fails on text and pixels. Color conversion, fonts and blend modes can change output. JBIG2 supports a narrow full-page MMR subset. Text extraction follows provider order without general column or BiDi reconstruction. The writer preserves older revisions, so editing cannot redact data. Editing is limited to eligible unsigned, unencrypted PDFs. XFA, action execution and automatic line wrapping are unsupported. [Reader and forms evidence](PDFJS_PARITY_REPORT.md#reader-and-forms) · [Format matrix](docs/CAPABILITY-MATRIX.md)
+**Current limits.** Strict parity still fails on text and pixels. Color conversion, fonts and blend modes can change output. JBIG2 supports a narrow full-page MMR subset. Text extraction follows provider order without general column or BiDi reconstruction. The writer preserves older revisions, so editing cannot redact data. Editing is limited to eligible unsigned, unencrypted PDFs. [Calculated forms and XFA data](wasm/README.md#calculations-and-xfa-datasets) support selected operations. The reader does not run document scripts or lay out XFA templates. [Detached CMS checks](docs/API.md#exr_pdf_signature_verify) verify integrity under an embedded key. Certificate trust is a host decision. [Reader and forms evidence](PDFJS_PARITY_REPORT.md#reader-and-forms) · [Format matrix](docs/CAPABILITY-MATRIX.md)
 
 ## Quickstarts
 

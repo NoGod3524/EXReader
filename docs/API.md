@@ -6502,7 +6502,7 @@ int main(int argc, char **argv) {
 
 **参数** `document` 是已打开的 PDF。`object_number` 取图层快照中的非零间接对象号。`visible` 为 0 时隐藏，为 1 时显示，为 -1 时恢复默认配置。后续整页和分块渲染使用该状态，文本提取仍包含隐藏内容。
 
-**返回与失败** 成功返回 EXR_OK。未知对象、锁定图层、无效开关或非 PDF 文档返回 EXR_ARGUMENT。读取图层配置失败时返回解析或输入错误。支持命名属性、XObject 的 /OC 和 OCMD 的四种 /P 策略，暂不支持 /VE 表达式。
+**返回与失败** 成功返回 EXR_OK。未知对象、锁定图层、无效开关或非 PDF 文档返回 EXR_ARGUMENT。读取图层配置失败时返回解析或输入错误。支持命名属性、XObject 的 /OC 和 OCMD 的四种 /P 策略。非空的 /VE 表达式优先于 /P 与 /OCGs。/And 和 /Or 至少接受一个操作数，/Not 只接受一个。操作数可以是嵌套表达式或图层。渲染时循环、未知运算符和无效操作数返回 EXR_FORMAT。每个表达式最多 64 层、4,096 个操作数，超限返回 EXR_LIMIT。
 
 **线程** 宿主串行调用同一文档的渲染和图层修改，禁止在回调中重入。
 
@@ -6539,6 +6539,40 @@ int main(int argc, char **argv) {
 **线程** 独立调用可并发。宿主应在所有读取结束后释放快照。
 
 **所有权** 输入仅在调用期间借用。用 exr_pdf_signatures_free 释放数组及其全部字符串。
+
+### `exr_pdf_signature_verify`
+
+**签名** `exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t index, exr_pdf_signature_check *out,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `data` 和 `size` 提供完整、未加密的 PDF。`index` 是 `exr_pdf_signatures_read` 返回字段的从零开始的序号，含未签名字段。`out` 必填，`error` 可为 NULL。
+
+**返回与失败** EXR_OK 表示取得验签结果。只有 `state == EXR_PDF_SIG_VALID` 表示整份输入通过嵌入公钥的密码学验证。
+先要求文件只排除本字段的 /Contents，再校验 [CMS](https://www.rfc-editor.org/rfc/rfc5652.html) 摘要、签名属性和签名。
+支持 `adbe.pkcs7.detached` 和带 SHA-256 [SigningCertificateV2](https://www.rfc-editor.org/rfc/rfc5035.html) 绑定的 `ETSI.CAdES.detached`。
+仅处理 DER、一个以颁发者和序列号标识的签名者、SHA-256/384/512 和 2048 至 8192 位的 RSA 通用公钥。
+可用 PKCS#1 v1.5 或 [PSS](https://www.rfc-editor.org/rfc/rfc4056.html)，PSS 要求 MGF1 与摘要同算法并核对盐长度。
+`digest_bits` 和 `rsa_bits` 表示已识别的摘要及模数位数。`pss` 为 1 表示 PSS。
+`has_certificate` 为 1 时，`certificate_sha256` 是签名者证书完整 DER 的 32 字节 SHA-256，可与宿主另行取得的可信指纹比对。
+本接口不连接网络，不判断证书链、有效期、吊销状态、签名时间或姓名的真实性。
+
+| state | 含义 |
+| --- | --- |
+| EXR_PDF_SIG_UNSIGNED | 字段没有签名字典 |
+| EXR_PDF_SIG_BAD_COVERAGE | 缺口或范围不符，或签名之后又有修订 |
+| EXR_PDF_SIG_UNSUPPORTED | 子过滤器、算法或签名配置不支持，或构建关闭 PDF 加密组件 |
+| EXR_PDF_SIG_MALFORMED | CMS 结构或填充无效，或找不到唯一匹配的证书 |
+| EXR_PDF_SIG_DIGEST_MISMATCH | 文档摘要与签名属性不匹配 |
+| EXR_PDF_SIG_INVALID | 公钥、证书绑定或签名校验未通过 |
+| EXR_PDF_SIG_VALID | 由对应公钥验证了完整输入的签名 |
+
+索引越界或缺少输出返回 EXR_ARGUMENT。快照限制同 `exr_pdf_signatures_read`，/Contents 超过 4 MiB 返回 EXR_LIMIT。
+支持至多 32 张证书和 64 个签名属性。输入解析或内存分配失败返回对应错误，失败时清空可写输出。
+
+**线程** 独立调用可并发。
+
+**所有权** 仅读取输入。结果全部内联，调用者无需释放。
 
 ### `exr_pdf_signatures_free`
 
@@ -6759,6 +6793,71 @@ Helvetica 字宽或传入字体的塑形结果自动折行。优先采用 Unicod
 **线程** 同一字体对象的使用和销毁由宿主串行化。
 
 **所有权** 借用输入文件、字体和改动列表。用 exr_free 释放输出。
+
+### `exr_pdf_form_write_calculated`
+
+**签名** `exr_status exr_pdf_form_write_calculated(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count, const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 同 `exr_pdf_form_write_ex`。把用户修改一起提交，省略计算结果字段。
+写入时按 AcroForm 的 `/CO` 顺序更新目标文本字段和所有关联控件的外观，包括只读的计算结果。
+请求不能直接给计算结果或只读字段赋值。支持两类完整的附加动作，脚本载体可为 PDF 字符串或 UTF-8 流。
+
+- `/AA /C` 接受 `AFSimple_Calculate("PRD", new Array("units","rate"))` 一类声明。
+  支持 SUM、AVG、PRD、MIN、MAX，字段列表也可写成 `["units","rate"]`。名称须完整，不能使用转义或表达式。
+  操作数取单个文本或选项的十进制值，空值按 0 计。结果四舍五入到六位小数，恰好居中时向正方向取整。
+- `/AA /V` 接受 `AFRange_Validate(true, 1, true, 10)` 一类声明，两对参数分别启用下限和上限，边界值有效。
+  对非空值实施校验，另行检查必填和长度限制。
+
+**返回与失败** EXR_OK 返回一次增量修订。拒绝任意脚本、串联动作、继承的动作和独立控件的动作，返回 EXR_UNSUPPORTED。
+缺少引用、循环、重复或顺序不满足依赖返回 EXR_FORMAT。非法输入、越界字段值返回 EXR_ARGUMENT。
+单个动作最多 64 KiB，合计 1 MiB，每次计算最多 4,096 个操作数，输入及结果绝对值不超过 10¹²。
+工作量或结果超限返回 EXR_LIMIT。无修改时返回原文件的副本。失败或取消没有部分更新。
+
+**线程** 同一字体对象的使用和销毁由宿主串行化。
+
+**所有权** 借用输入、修改和字体，用 exr_free 释放输出。
+
+### `exr_pdf_xfa_read`
+
+**签名** `exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *control, exr_metadata_entry **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 读取未加密 PDF 中的 [XFA](https://pdfa.org/norm-refs/XFA-3_3.pdf) 数据。
+识别单个 XDP 流或 `/XFA` 数组中的 datasets 包，按 XML 顺序给出 `xfa:data` 下的文本叶节点。
+`key` 由局部名称及同名兄弟节点中从零开始的序号组成，如 `order[0].row[1].amount[0]`，名称内的点写成 `\.`。
+`value` 为 UTF-8 字符串，空元素返回空串，显式 dataGroup 和富文本不作为普通值。
+`out` 和 `count` 必填，`control` 和 `error` 可为 NULL。
+
+**返回与失败** EXR_OK 表示读取完成，没有数据包或没有字段时返回 NULL 和 0。
+UTF-8 数据包和结果文本各限 8 MiB，最多 256 个包、64 层、32,768 个节点、4,096 个值。
+路径及单个值各限 64 KiB，超限返回 EXR_LIMIT。重复数据包、DTD 或无效 XML 返回 EXR_FORMAT。
+不访问外部实体。失败清空输出。
+
+**线程** 独立调用可并发。
+
+**所有权** 输入只在调用期间借用。用 exr_metadata_free 释放快照及其全部字符串。
+
+### `exr_pdf_xfa_write`
+
+**签名** `exr_status exr_pdf_xfa_write(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count, const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `name` 取自 `exr_pdf_xfa_read` 的路径，每项恰好提供一个 UTF-8 值。空字符串清空内容。
+只替换现有文本叶节点，保留未修改的 XML 和其他数据包。若有 AcroForm 字段，同时要求同路径、同原值、可写的文本字段，
+用 `options` 指定的字体同步生成控件外观。无 AcroForm 字段时仅更新数据，模板分页和绘制由宿主处理。
+
+**返回与失败** EXR_OK 返回完整 PDF，原文件字节作为前缀保留。没有改动时复制输入。
+路径不存在、重复修改、值数量错误或只读字段返回 EXR_ARGUMENT。拒绝签名限制、无法同步的混合表单、
+额外计算依赖、含注释或处理指令的叶节点。还可能返回 EXR_ENCODING、EXR_FORMAT、EXR_UNSUPPORTED、EXR_MEMORY、EXR_LIMIT 或 EXR_CANCELLED。
+不执行脚本，不改动模板或新增行。失败时清空输出。
+
+**线程** 同一字体对象的使用和销毁由宿主串行化。
+
+**所有权** 借用输入、修改和字体，用 exr_free 释放输出。
 
 ## 音频
 

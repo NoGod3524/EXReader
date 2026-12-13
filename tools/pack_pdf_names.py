@@ -7,6 +7,29 @@ import sys
 import zlib
 
 
+def dense_agl(text, count):
+    # Almost every glyph has an AGL mapping. Use its position as the key.
+    start = text.index("static const pdf_name_mapping pdf_agl[] = {")
+    end = text.index("};", start)+2
+    lines = text[start:end].splitlines()
+    values = [0xffff]*count
+    last = -1
+    for line in lines[1:-1]:
+        match = re.fullmatch(r"\s*\{(\d+),(0x[0-9a-f]+|\d+)\},", line)
+        if not match:
+            raise ValueError("Unknown generated AGL table syntax")
+        key, value = int(match[1]), int(match[2], 0)
+        if not last < key < count or not 0 <= value < 0xffff:
+            raise ValueError("Invalid glyph number or AGL sentinel collision")
+        values[key] = value
+        last = key
+    if last < 0:
+        raise ValueError("Empty AGL table")
+    rows = ["  "+",".join(map(str, values[i:i+20]))+"," for i in range(0, count, 20)]
+    return (text[:start] + "static const uint16_t pdf_agl_dense[] = {\n" +
+            "\n".join(rows) + "\n};" + text[end:])
+
+
 def pack(text):
     start = text.index("static const char pdf_glyph_names[] = {")
     offsets = text.index("static const uint16_t pdf_glyph_offsets[] = {", start)
@@ -23,6 +46,7 @@ def pack(text):
     expected = [0] + [i+1 for i,b in enumerate(names[:-1]) if not b]
     if len(names)>65536 or names[-1] or indices!=expected:
         raise ValueError("Glyph offsets do not match the name boundaries")
+    text = dense_agl(text, len(indices))
     data = zlib.compress(names, 9)
     if zlib.decompress(data)!=names:
         raise ValueError("Inconsistent zlib round trip")

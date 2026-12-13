@@ -840,6 +840,50 @@ static int group_visible(const exr_pdf_layer_table *table,uint32_t id) {
   }
   return lo==table->count || table->groups[lo].id!=id || table->groups[lo].visible;
 }
+/* ISO 32000-1 8.11.2.3. VE takes precedence over P and OCGs. Resolve
+   operands individually: loading an indirect object may relocate values.
+   Validate every branch, even when an earlier operand decides the result. */
+static exr_status layer_expression(content_reader *r,uint32_t id,uint32_t path[64],
+                                    unsigned depth,unsigned *remaining,unsigned *visible,exr_error *e) {
+  if(depth>=64) return exr_fail(e,EXR_LIMIT,"PDF visibility expression depth limit");
+  for(unsigned i=0;i<depth;i++) if(path[i]==id)
+    return exr_fail(e,EXR_FORMAT,"Cyclic PDF visibility expression");
+  path[depth]=id;
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,id);
+  if(!v || v->kind!=EXR_PDF_ARRAY || v->first==EXR_PDF_NONE)
+    return exr_fail(e,EXR_FORMAT,"Invalid PDF visibility expression");
+  uint32_t op,first=v->first,at=exr_pdf_value_at(r->file,first)->next;
+  if(resolved(r->file,first,&op,e)!=EXR_OK) return e->code;
+  int negate=name_is(r->file,op,"Not"),all=name_is(r->file,op,"And");
+  if(!negate && !all && !name_is(r->file,op,"Or"))
+    return exr_fail(e,EXR_FORMAT,"Unknown PDF visibility operator");
+  if(at==EXR_PDF_NONE || (negate && exr_pdf_value_at(r->file,at)->next!=EXR_PDF_NONE))
+    return exr_fail(e,EXR_FORMAT,"Invalid PDF visibility operand count");
+  unsigned result=all;
+  while(at!=EXR_PDF_NONE) {
+    uint32_t item,next=exr_pdf_value_at(r->file,at)->next,kind;
+    unsigned value=0;
+    if(!*remaining || ++r->operations>1048576)
+      return exr_fail(e,EXR_LIMIT,"PDF visibility expression work limit");
+    (*remaining)--;
+    if(!(*remaining&63) && exr_control_cancel(r->control,e)!=EXR_OK) return EXR_CANCELLED;
+    if(resolved(r->file,at,&item,e)!=EXR_OK) return e->code;
+    v=exr_pdf_value_at(r->file,item);
+    if(v && v->kind==EXR_PDF_ARRAY) {
+      exr_status status=layer_expression(r,item,path,depth+1,remaining,&value,e);
+      if(status!=EXR_OK) return status;
+    } else {
+      if(!v || v->kind!=EXR_PDF_DICT) return exr_fail(e,EXR_FORMAT,"Expected a PDF layer operand");
+      if(resolved(r->file,exr_pdf_get(r->file,item,"Type"),&kind,e)!=EXR_OK) return e->code;
+      if(!name_is(r->file,kind,"OCG")) return exr_fail(e,EXR_FORMAT,"Expected a PDF layer group");
+      value=group_visible(r->layers,item);
+    }
+    result=negate ? !value : all ? result && value : result || value;
+    at=next;
+  }
+  *visible=result;
+  return EXR_OK;
+}
 static exr_status layer_hidden(content_reader *r,uint32_t id,unsigned *hidden,exr_error *e) {
   uint32_t kind,policy,groups;
   *hidden=0;
@@ -848,8 +892,15 @@ static exr_status layer_hidden(content_reader *r,uint32_t id,unsigned *hidden,ex
   if(!name_is(r->file,kind,"OCMD")) {
     *hidden=!group_visible(r->layers,id);return EXR_OK;
   }
-  if(exr_pdf_get(r->file,id,"VE")!=EXR_PDF_NONE)
-    return exr_fail(e,EXR_UNSUPPORTED,"PDF layer visibility expressions are unsupported");
+  uint32_t expression;
+  if(resolved(r->file,exr_pdf_get(r->file,id,"VE"),&expression,e)!=EXR_OK) return e->code;
+  const exr_pdf_value *expr=exr_pdf_value_at(r->file,expression);
+  if(expr && expr->kind!=EXR_PDF_NULL) {
+    uint32_t path[64];unsigned remaining=4096,visible=0;
+    exr_status status=layer_expression(r,expression,path,0,&remaining,&visible,e);
+    if(status==EXR_OK) *hidden=!visible;
+    return status;
+  }
   if(resolved(r->file,exr_pdf_get(r->file,id,"P"),&policy,e)!=EXR_OK ||
      resolved(r->file,exr_pdf_get(r->file,id,"OCGs"),&groups,e)!=EXR_OK) return e->code;
   const exr_pdf_value *v=exr_pdf_value_at(r->file,groups);

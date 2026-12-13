@@ -39,6 +39,10 @@ Use a new output path for a fresh run. The checkpoint next to each JSON file end
 
 For the white-background recheck use the same browser command with `--suite public --only acl-modern/2023.acl-long.609 --rounds 5` and a fresh output path per browser. The capture pass in Chrome excluded PDF.js from timing on this file. Four additional launches used `--rounds 1` to repeat the capture independently.
 
+## Form data
+
+The [XFA study](forms/README.md) compares native and Web snapshots against an independent XML traversal for all 200 public IRS files. It also describes the separate synthetic write tests.
+
 ## Raw Unicode checks
 
 The [text audit](unicode/README.md) stores page-bounded UTF-8 digests, counts and input identities. The original run uses the full-page repair build. The repaired run uses the same input PDFs and fallback font. To repeat the two new configurations after restoring the inputs and unpacking the pinned PDF.js fonts, run the following from the repository root. The second configuration needs local copies of the named fonts.
@@ -68,6 +72,17 @@ $wild = "tools/hell_corpus/wild"
 python -B tools/hell_corpus/wild_compare.py --library $lib --wild-manifest "$wild/manifest.json" --scope all --jobs 4 --out build/wild/first-verified.json
 python -B tools/hell_corpus/wild_compare.py --library $lib --wild-manifest "$wild/holdout/manifest.json" --scope all --jobs 4 --out build/wild/second-verified.json
 python -B tools/hell_corpus/wild_complete.py build/wild/first-verified.json build/wild/second-verified.json "$wild/full/second-initial.json" --out build/wild/replay
+```
+
+### Integrated replay
+
+The [integrated run](full/replay.json) rechecked 1,000 documents and 13,550 pages after the layer, signature and form changes. All three readers completed every page and text pass. Native and WASM matched each other, including the normalized text and raster hashes previously recorded in both browsers. The two raw text runs also matched the [Unicode audits](unicode/README.md). The two [original all-page runs](full/README.md) retain their per-file rasters and PDF.js reference digests.
+
+The replay stores the new build identities, summaries and text differences. The verifier rejects changed inputs, rasters, sizes and PDF.js text. It reconstructs both measured outcome digests using the earlier tables. No timing or memory comparisons are made in this run. After running the raw Unicode and all-page commands above and the [form audit](forms/README.md) on one build, reproduce the check with the first command below. The second works offline on the published evidence alone.
+
+```powershell
+python -B tools/hell_corpus/wild_replay.py --work build/wild --forms build/wild/irs-forms.json --out build/wild/replay.json
+python -B tools/hell_corpus/wild_replay.py --check tools/hell_corpus/wild/full/replay.json
 ```
 
 ## Gradient sampling

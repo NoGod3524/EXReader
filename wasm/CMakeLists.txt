@@ -46,6 +46,8 @@ set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_face.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ocg.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_signature.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_stream_source.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2_symbol.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2_bitmap.c"
@@ -78,12 +80,13 @@ set(asyncify_dispatch
   # Source.read and PDF ranges.window/read, including indirect stream lengths
   exr_web_chunk load_object indirect read_section stream_xref stream_payload
   # Progress and lazy page providers (draw and metadata can be inlined)
-  exr_control_poll ensure_geometry exr_fixed_load_text fixed_render web_inspect web_layer
+  exr_control_poll ensure_geometry web_text fixed_render web_inspect web_layer
   # Operator visitors and paint callbacks can still fetch resources
   syntax_ops pattern_op content_operation show stream_scope path_event clip_bounds exr_pdf_shading_draw)
 list(JOIN asyncify_dispatch "," asyncify_dispatch)
 
 add_executable(exreader_web bridge.c)
+target_compile_options(exreader_web PRIVATE -Oz)
 target_link_libraries(exreader_web PRIVATE EXReader::exr_pdf_edit EXReader::exr_pdf)
 target_link_options(exreader_web PRIVATE --no-entry -sMODULARIZE -sEXPORT_ES6
   -sEXPORT_NAME=createEXReader -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sABORTING_MALLOC=0
@@ -92,6 +95,6 @@ target_link_options(exreader_web PRIVATE --no-entry -sMODULARIZE -sEXPORT_ES6
   -sASYNCIFY_IMPORTS=__asyncjs__fetch_range,__asyncjs__yield_worker
   -sASYNCIFY_IGNORE_INDIRECT=1 "-sASYNCIFY_ADD=${asyncify_dispatch}"
   # Cancellation reads a flag. Editing operates on materialized bytes.
-  -sASYNCIFY_REMOVE=exr_control_cancel,web_edit
+  -sASYNCIFY_REMOVE=exr_control_cancel,web_edit,web_edit_fields
   "-sEXPORTED_FUNCTIONS=['_malloc','_free']" "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','UTF8ToString','ccall']")
 set_target_properties(exreader_web PROPERTIES OUTPUT_NAME exreader SUFFIX ".js")

@@ -157,7 +157,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     } finally { m._web_release_pixels(); }
   }
   function inspect(kind,i=0,flags=0) {
-    requireReader(); page(i);
+    requireReader(); page(kind===8 ? 0 : i);
     const bytes=kind>=4 ? source : kind===1 && flags ? Uint8Array.of(flags) : new Uint8Array();
     return scoped(()=>map(input(bytes,(p,n)=>invoke("web_inspect",kind,i,p,n)),status=>{
       check(status);
@@ -253,6 +253,29 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     }
     add(0);
   } else if (fallback) input(fallback,(p,n)=>check(m._web_font(p,n)));
+  function editFields(changes,xfa) {
+    requireReader(); page(0);
+    if (!changes || typeof changes!=="object" || Array.isArray(changes))
+      throw new TypeError("Expected a map of PDF field names to string values");
+    const pairs=Object.entries(changes);
+    if (!pairs.length || pairs.length>4096) throw new RangeError("Invalid PDF field count");
+    let total=0;
+    const strings=pairs.map(([name,value])=>{
+      if (typeof value!=="string") throw new TypeError("Expected a PDF field string");
+      total+=name.length+value.length+2;
+      if (total>8*1024*1024 || name.length>65536 || value.length>65536)
+        throw new RangeError("Form input too large");
+      return cString(name)+cString(value);
+    });
+    const list=encoder.encode(strings.join(""));
+    if (list.length>8*1024*1024) throw new RangeError("Form input too large");
+    let bytes;
+    try {
+      input(source,(p,n)=>input(list,(v,l)=>check(m._web_edit_fields(p,n,xfa,v,l,pairs.length))));
+      bytes=copyBytes(m._web_result(),m._web_result_size());
+    } finally { m._web_release_result(); }
+    return map(open(bytes),()=>bytes);
+  }
   const methods={
     pageInfo: i=>inspect(0,i),
     render(i,width=640) {
@@ -283,6 +306,18 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     ocgs: ()=>map(inspect(6),items=>items.map(item=>({...item,defaultVisible:item.visible,
       visible:visibility.get(item.objectNumber) ?? item.visible}))),
     signatures: ()=>inspect(7),
+    verifySignature(index,{certificateSha256}={}) {
+      if (!Number.isSafeInteger(index) || index<0 || index>=4096) throw new RangeError("Invalid signature index");
+      if (certificateSha256!==undefined && (typeof certificateSha256!=="string" ||
+          !/^[0-9a-f]{64}$/i.test(certificateSha256))) throw new TypeError("Expected a SHA-256 certificate fingerprint");
+      return map(inspect(8,index),result=>({
+        ...result,
+        integrityValid:result.status==="valid",
+        certificatePinMatches:!certificateSha256 || !result.certificateSha256 ? null :
+          certificateSha256.toLowerCase()===result.certificateSha256,
+        chainChecked:false,
+      }));
+    },
     setLayerVisibility(objectNumber,visible) {
       requireReader();page(0);
       if (!Number.isSafeInteger(objectNumber) || objectNumber<1 || objectNumber>0xffffffff ||
@@ -303,6 +338,9 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       });
     },
     formFields: i=>map(inspect(4,i),fields=>fields.map(f=>({...f,readOnly:!!(f.flags&1),required:!!(f.flags&2)}))),
+    xfaFields: ()=>map(inspect(9),items=>items.map(([path,value])=>({path,value}))),
+    setXfaFields: changes=>editFields(changes,1),
+    setCalculatedFormFields: changes=>editFields(changes,0),
     setFormField(name,value) {
       requireReader(); page(0);
       const values=Array.isArray(value) ? value : [value];
@@ -330,7 +368,8 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       if (!destroyed) { destroyed=true; close(); }
     },
   };
-  const complete=new Set(["save","setFormField","formFields","outline","structure","ocgs","signatures"]);
+  const complete=new Set(["save","setFormField","setCalculatedFormFields","xfaFields","setXfaFields",
+    "formFields","outline","structure","ocgs","signatures","verifySignature"]);
   for (const [name,fn] of Object.entries(methods)) api[name]=(...args)=>{
     const signal=(name==="textLayer" ? args[1] : args[2])?.signal;
     if (!queued && !stream?.stats.rangeSupported && !signal) return fn(...args);
