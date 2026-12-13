@@ -1,0 +1,1988 @@
+{
+  "documents": [
+    {
+      "bytes": 332984,
+      "category": "court",
+      "cpu_pct": 77.72,
+      "id": "court/596us1r27_5i36",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 33.4727,
+        "rendered": true,
+        "rgba_sha256": "2b6b21072d5a26128297e9a6407264c44ae81d34439f77633d2fb3ff7c3dcad0",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2611,
+        "text_ok": true,
+        "text_sha256": "d0bb9441e6d057b46e3bd45ebf777bd36e380deb43d734b2529b927fc4302d3a",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 49667,
+          "chars_compared": 2611,
+          "edits": 0,
+          "exact_pct": 90.638759,
+          "mae": 1.46636384,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.9935181,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "native",
+        "wasm",
+        "pdfjs"
+      ],
+      "pages": 32,
+      "path": "e63f6e3f9c14cf645ce7d18bcf2a4efae503d7c383259f0d719ea1fbf69d03a5.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 108.832,
+        "rendered": true,
+        "rgba_sha256": "7e3d1ea0ec8f4ae6ebf99b0f83cf3b1d478992e7f32496e4558c42fb1886a15d",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2611,
+        "text_ok": true,
+        "text_sha256": "d0bb9441e6d057b46e3bd45ebf777bd36e380deb43d734b2529b927fc4302d3a",
+        "timings": []
+      },
+      "sha256": "e63f6e3f9c14cf645ce7d18bcf2a4efae503d7c383259f0d719ea1fbf69d03a5",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us1r27_5i36.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 79.5586,
+        "rendered": true,
+        "rgba_sha256": "2b6b21072d5a26128297e9a6407264c44ae81d34439f77633d2fb3ff7c3dcad0",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2611,
+        "text_ok": true,
+        "text_sha256": "d0bb9441e6d057b46e3bd45ebf777bd36e380deb43d734b2529b927fc4302d3a",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 49667,
+          "chars_compared": 2611,
+          "edits": 0,
+          "exact_pct": 90.638759,
+          "mae": 1.46636384,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.9935181,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 263236,
+      "category": "court",
+      "cpu_pct": 77.09,
+      "id": "court/598us2r19_dc8f",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 23,
+        "peak_mib": 33.5195,
+        "rendered": true,
+        "rgba_sha256": "a996f663706590eb1b8d2497002668972bb17e695b74dcc6d5b726943a67288d",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2553,
+        "text_ok": true,
+        "text_sha256": "2d5da51254c4b1574b35768876268fb5736e17d196f2ac0c284eaddaf50f92b2",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 48198,
+          "chars_compared": 2553,
+          "edits": 1,
+          "exact_pct": 90.915636,
+          "first_text_diff": 1,
+          "mae": 1.41723399,
+          "pixels": 530560,
+          "similarity": 0.9996083,
+          "ssim": 0.99324944,
+          "text_exact": false
+        }
+      },
+      "order": [
+        "wasm",
+        "pdfjs",
+        "native"
+      ],
+      "pages": 23,
+      "path": "523f28ee5dcc03b08320fba42182bda07a87c6300af4eca30f8ded2febcc96ea.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 23,
+        "peak_mib": 104.4453,
+        "rendered": true,
+        "rgba_sha256": "3aaa8cba24b4b57aa81edea9b69bf0f923b27fbe7b204adc5e9297e566f4caa1",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2552,
+        "text_ok": true,
+        "text_sha256": "b54fc094cea879a70e1f92d665f3c0fd590844c7450e462f0212df2deec92f72",
+        "timings": []
+      },
+      "sha256": "523f28ee5dcc03b08320fba42182bda07a87c6300af4eca30f8ded2febcc96ea",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r19_dc8f.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 23,
+        "peak_mib": 75.8477,
+        "rendered": true,
+        "rgba_sha256": "a996f663706590eb1b8d2497002668972bb17e695b74dcc6d5b726943a67288d",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2553,
+        "text_ok": true,
+        "text_sha256": "2d5da51254c4b1574b35768876268fb5736e17d196f2ac0c284eaddaf50f92b2",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 48198,
+          "chars_compared": 2553,
+          "edits": 1,
+          "exact_pct": 90.915636,
+          "first_text_diff": 1,
+          "mae": 1.41723399,
+          "pixels": 530560,
+          "similarity": 0.9996083,
+          "ssim": 0.99324944,
+          "text_exact": false
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 1810705,
+      "category": "acl-modern",
+      "cpu_pct": 77.45,
+      "id": "acl-modern/2023.acl-long.357",
+      "indices": [
+        3
+      ],
+      "native": {
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 38.8594,
+        "rendered": true,
+        "rgba_sha256": "234fed464e7ffc10e398c8c1e70819d8357826269d1681aa2198aa5d8226ed7f",
+        "sizes": [
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 3060,
+        "text_ok": true,
+        "text_sha256": "7842b9f3318115be8cb8e2d1d30fea82086446da4ba3294eedb734d4593e5f6a",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 58469,
+          "chars_compared": 3064,
+          "edits": 36,
+          "exact_pct": 89.916356,
+          "first_text_diff": 1,
+          "mae": 0.86153939,
+          "pixels": 579840,
+          "similarity": 0.98825065,
+          "ssim": 0.99535687,
+          "text_exact": false
+        }
+      },
+      "order": [
+        "pdfjs",
+        "native",
+        "wasm"
+      ],
+      "pages": 16,
+      "path": "ea44f86a6cecc894b022a37de9368338d5ca6ce073459c65b6d28f4a1307c487.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 143.5977,
+        "rendered": true,
+        "rgba_sha256": "be0ade3c510ff10ea7a85de1180cfe44211db4cd2c7491681377a3440efd7ce3",
+        "sizes": [
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 3064,
+        "text_ok": true,
+        "text_sha256": "c2d8aca8937e432781a22c17bc45202fc345f7bf2f6a8044ac96c8a0d4693e4b",
+        "timings": [],
+        "warnings": [
+          "Warning: TT: undefined function: 21",
+          "Warning: TrueType Collection does not contain \"DCWGQU+CambriaMath\" font, falling back to \"CambriaMath\" font instead."
+        ]
+      },
+      "sha256": "ea44f86a6cecc894b022a37de9368338d5ca6ce073459c65b6d28f4a1307c487",
+      "tile": null,
+      "url": "https://aclanthology.org/2023.acl-long.357.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 87.3516,
+        "rendered": true,
+        "rgba_sha256": "234fed464e7ffc10e398c8c1e70819d8357826269d1681aa2198aa5d8226ed7f",
+        "sizes": [
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 3060,
+        "text_ok": true,
+        "text_sha256": "7842b9f3318115be8cb8e2d1d30fea82086446da4ba3294eedb734d4593e5f6a",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 58469,
+          "chars_compared": 3064,
+          "edits": 36,
+          "exact_pct": 89.916356,
+          "first_text_diff": 1,
+          "mae": 0.86153939,
+          "pixels": 579840,
+          "similarity": 0.98825065,
+          "ssim": 0.99535687,
+          "text_exact": false
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 735539,
+      "category": "court",
+      "cpu_pct": 72.54,
+      "id": "court/599us1r38_khmp",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 129,
+        "peak_mib": 34.7031,
+        "rendered": true,
+        "rgba_sha256": "637b481aeb3849f7dff231eda4e8410705272fe63abcc61905beba62c3fc8821",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2525,
+        "text_ok": true,
+        "text_sha256": "8629e4a6efec5a6e20fdf4d8533708f6b3f3aa60adcdb8b6419085a1fc703438",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 47360,
+          "chars_compared": 2525,
+          "edits": 0,
+          "exact_pct": 91.073583,
+          "mae": 1.38511007,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99358784,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "pdfjs",
+        "wasm",
+        "native"
+      ],
+      "pages": 129,
+      "path": "08d0fa77f4281addfe5bb3d7758e0e588418a39dab3dd5fd3c129a1a15bcb873.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 129,
+        "peak_mib": 107.2539,
+        "rendered": true,
+        "rgba_sha256": "4f1c720b418eb0130aa3bb8c3cac99f13aad5d465694dc57732745bbecd5d8e2",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2525,
+        "text_ok": true,
+        "text_sha256": "8629e4a6efec5a6e20fdf4d8533708f6b3f3aa60adcdb8b6419085a1fc703438",
+        "timings": []
+      },
+      "sha256": "08d0fa77f4281addfe5bb3d7758e0e588418a39dab3dd5fd3c129a1a15bcb873",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/22pdf/599us1r38_khmp.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 129,
+        "peak_mib": 83.0508,
+        "rendered": true,
+        "rgba_sha256": "637b481aeb3849f7dff231eda4e8410705272fe63abcc61905beba62c3fc8821",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2525,
+        "text_ok": true,
+        "text_sha256": "8629e4a6efec5a6e20fdf4d8533708f6b3f3aa60adcdb8b6419085a1fc703438",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 47360,
+          "chars_compared": 2525,
+          "edits": 0,
+          "exact_pct": 91.073583,
+          "mae": 1.38511007,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99358784,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 232839,
+      "category": "court",
+      "cpu_pct": 73.16,
+      "id": "court/593us1r33_4i29",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 33.2188,
+        "rendered": true,
+        "rgba_sha256": "83b88609b187defaca86852340b6ea852151872a255d66cd76d18792e2cedb6e",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2491,
+        "text_ok": true,
+        "text_sha256": "768593eb8db1832e0cdca3e7cb4e64ff8b182796b1dd2c150d87ccf308d4fec2",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 46380,
+          "chars_compared": 2491,
+          "edits": 0,
+          "exact_pct": 91.258293,
+          "mae": 1.36978287,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99368348,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "native",
+        "pdfjs",
+        "wasm"
+      ],
+      "pages": 16,
+      "path": "49fd95ba2b463c1501f57d762c31bb9c60902eb78fc5c79ad07c101bfa0c29a1.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 108.0742,
+        "rendered": true,
+        "rgba_sha256": "a909d35eec8e039ee2143c76619d135e642a7ed930eabd3aee6340dd007a3f5d",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2491,
+        "text_ok": true,
+        "text_sha256": "768593eb8db1832e0cdca3e7cb4e64ff8b182796b1dd2c150d87ccf308d4fec2",
+        "timings": []
+      },
+      "sha256": "49fd95ba2b463c1501f57d762c31bb9c60902eb78fc5c79ad07c101bfa0c29a1",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us1r33_4i29.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 76.4531,
+        "rendered": true,
+        "rgba_sha256": "83b88609b187defaca86852340b6ea852151872a255d66cd76d18792e2cedb6e",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2491,
+        "text_ok": true,
+        "text_sha256": "768593eb8db1832e0cdca3e7cb4e64ff8b182796b1dd2c150d87ccf308d4fec2",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 46380,
+          "chars_compared": 2491,
+          "edits": 0,
+          "exact_pct": 91.258293,
+          "mae": 1.36978287,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99368348,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 350331,
+      "category": "court",
+      "cpu_pct": 72.61,
+      "id": "court/595us2r14_l64n",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 44,
+        "peak_mib": 33.7148,
+        "rendered": true,
+        "rgba_sha256": "508b1d45690128aa926cae18c996a5d281d3266f18471d89434b959c2d002dc2",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2598,
+        "text_ok": true,
+        "text_sha256": "495fc278d7fda6c88eb3f3a7cf5835938436bfba959d75f19bfc8c40d668155e",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 49983,
+          "chars_compared": 2598,
+          "edits": 0,
+          "exact_pct": 90.579199,
+          "mae": 1.46099593,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99342295,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "wasm",
+        "native",
+        "pdfjs"
+      ],
+      "pages": 44,
+      "path": "ed6beaa249bdb6b9bd0e3b43b3a53797ff1b8cb468a5d68fdcbd4aea74928da6.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 44,
+        "peak_mib": 107.2461,
+        "rendered": true,
+        "rgba_sha256": "94559234a876be26314c05b445e8fef0f955d170aceac72cdcbed19c8ce11540",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2598,
+        "text_ok": true,
+        "text_sha256": "495fc278d7fda6c88eb3f3a7cf5835938436bfba959d75f19bfc8c40d668155e",
+        "timings": []
+      },
+      "sha256": "ed6beaa249bdb6b9bd0e3b43b3a53797ff1b8cb468a5d68fdcbd4aea74928da6",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us2r14_l64n.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 44,
+        "peak_mib": 79.9922,
+        "rendered": true,
+        "rgba_sha256": "508b1d45690128aa926cae18c996a5d281d3266f18471d89434b959c2d002dc2",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2598,
+        "text_ok": true,
+        "text_sha256": "495fc278d7fda6c88eb3f3a7cf5835938436bfba959d75f19bfc8c40d668155e",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 49983,
+          "chars_compared": 2598,
+          "edits": 0,
+          "exact_pct": 90.579199,
+          "mae": 1.46099593,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99342295,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 581035,
+      "category": "court",
+      "cpu_pct": 71.25,
+      "id": "court/596us2r45_3d46",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 41,
+        "peak_mib": 34.0234,
+        "rendered": true,
+        "rgba_sha256": "7f93368904a4181048c225d42f50031401ee1343d340f0be28236ef2f077df1e",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2691,
+        "text_ok": true,
+        "text_sha256": "429ce05afd10f1333c87f2ac3ca3e715d07e4a30dea6b72ff10d5e1c5f425efe",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 50710,
+          "chars_compared": 2691,
+          "edits": 0,
+          "exact_pct": 90.442174,
+          "mae": 1.49793866,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99337288,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "native",
+        "wasm",
+        "pdfjs"
+      ],
+      "pages": 41,
+      "path": "d697120ce3af1be9db27b7ede1aa75db495955868f9314a87d43b79accfe4189.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 41,
+        "peak_mib": 107.0938,
+        "rendered": true,
+        "rgba_sha256": "80bcdb96af1ef620d2ee695ece73a06a09dd1c722a71bf557d7b3e6c5eaff738",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2691,
+        "text_ok": true,
+        "text_sha256": "429ce05afd10f1333c87f2ac3ca3e715d07e4a30dea6b72ff10d5e1c5f425efe",
+        "timings": []
+      },
+      "sha256": "d697120ce3af1be9db27b7ede1aa75db495955868f9314a87d43b79accfe4189",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us2r45_3d46.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 41,
+        "peak_mib": 80.0156,
+        "rendered": true,
+        "rgba_sha256": "7f93368904a4181048c225d42f50031401ee1343d340f0be28236ef2f077df1e",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2691,
+        "text_ok": true,
+        "text_sha256": "429ce05afd10f1333c87f2ac3ca3e715d07e4a30dea6b72ff10d5e1c5f425efe",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 50710,
+          "chars_compared": 2691,
+          "edits": 0,
+          "exact_pct": 90.442174,
+          "mae": 1.49793866,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99337288,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 252247,
+      "category": "court",
+      "cpu_pct": 70.58,
+      "id": "court/600us1r57_o7kq",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 21,
+        "peak_mib": 33.4375,
+        "rendered": true,
+        "rgba_sha256": "9cca3e6f2d4d6c5d8f8a20669183cf2adcf687c6fa0d2ba8ed773df905569856",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2522,
+        "text_ok": true,
+        "text_sha256": "ea1dd7ea420b97f7656e07b9b04baa2f2ab983cf7f63582d018b382c56b8fe91",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 48874,
+          "chars_compared": 2522,
+          "edits": 1,
+          "exact_pct": 90.788224,
+          "first_text_diff": 1,
+          "mae": 1.43794293,
+          "pixels": 530560,
+          "similarity": 0.99960349,
+          "ssim": 0.99352726,
+          "text_exact": false
+        }
+      },
+      "order": [
+        "wasm",
+        "pdfjs",
+        "native"
+      ],
+      "pages": 21,
+      "path": "70318283ef0b48f1536222f5538c5184177424fd3ae256579d4d380ae5f411b4.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 21,
+        "peak_mib": 108.6406,
+        "rendered": true,
+        "rgba_sha256": "26f846cc03e50f3d8a30719d576c31827e924bc60273f69f12cb8f65ca6adf28",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2521,
+        "text_ok": true,
+        "text_sha256": "6f225b3eabfdf5453a2c55438055ea60ada085fea69772bbf646268c1e09ea02",
+        "timings": []
+      },
+      "sha256": "70318283ef0b48f1536222f5538c5184177424fd3ae256579d4d380ae5f411b4",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/22pdf/600us1r57_o7kq.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 21,
+        "peak_mib": 80.0898,
+        "rendered": true,
+        "rgba_sha256": "9cca3e6f2d4d6c5d8f8a20669183cf2adcf687c6fa0d2ba8ed773df905569856",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2522,
+        "text_ok": true,
+        "text_sha256": "ea1dd7ea420b97f7656e07b9b04baa2f2ab983cf7f63582d018b382c56b8fe91",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 48874,
+          "chars_compared": 2522,
+          "edits": 1,
+          "exact_pct": 90.788224,
+          "first_text_diff": 1,
+          "mae": 1.43794293,
+          "pixels": 530560,
+          "similarity": 0.99960349,
+          "ssim": 0.99352726,
+          "text_exact": false
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 499681,
+      "category": "court",
+      "cpu_pct": 70.12,
+      "id": "court/600us1r50_h3ci",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 67,
+        "peak_mib": 33.9062,
+        "rendered": true,
+        "rgba_sha256": "2e675c3134cbb9ee23098f71847113aceceec775857a83afc3211c28e684f8c8",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 1747,
+        "text_ok": true,
+        "text_sha256": "57297dc72919e9827b098d990f64d1cdd108a94babd4f06bb3423cb81eeea745",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 36542,
+          "chars_compared": 1747,
+          "edits": 1,
+          "exact_pct": 93.11256,
+          "first_text_diff": 1,
+          "mae": 1.12611266,
+          "pixels": 530560,
+          "similarity": 0.99942759,
+          "ssim": 0.99498894,
+          "text_exact": false
+        }
+      },
+      "order": [
+        "pdfjs",
+        "native",
+        "wasm"
+      ],
+      "pages": 67,
+      "path": "e790c40f27cfc29a71075410d857d4d414965aaa7a867def746d808999b8c4e0.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 67,
+        "peak_mib": 106.0938,
+        "rendered": true,
+        "rgba_sha256": "929a3f0be3732c43f0c4555c76584e65f78d62f1a4bd51207503f8f6a539cfdf",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 1746,
+        "text_ok": true,
+        "text_sha256": "684103aa0941e9ec0ddf86a0cfa9da9624985391d0f6462ceed6c77d6816974c",
+        "timings": []
+      },
+      "sha256": "e790c40f27cfc29a71075410d857d4d414965aaa7a867def746d808999b8c4e0",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/22pdf/600us1r50_h3ci.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 67,
+        "peak_mib": 76.832,
+        "rendered": true,
+        "rgba_sha256": "2e675c3134cbb9ee23098f71847113aceceec775857a83afc3211c28e684f8c8",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 1747,
+        "text_ok": true,
+        "text_sha256": "57297dc72919e9827b098d990f64d1cdd108a94babd4f06bb3423cb81eeea745",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 36542,
+          "chars_compared": 1747,
+          "edits": 1,
+          "exact_pct": 93.11256,
+          "first_text_diff": 1,
+          "mae": 1.12611266,
+          "pixels": 530560,
+          "similarity": 0.99942759,
+          "ssim": 0.99498894,
+          "text_exact": false
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 374315,
+      "category": "court",
+      "cpu_pct": 79.78,
+      "id": "court/596us1r22_4315",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 48,
+        "peak_mib": 33.7109,
+        "rendered": true,
+        "rgba_sha256": "7d66d9e953f47082cd37f6e825fef51dd76164e3df91836c7074c3406a1dc8da",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2679,
+        "text_ok": true,
+        "text_sha256": "5d356ed76912392e87e9f68a4fa79395ce93dd87322394f494f2396d05ff0fb2",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 50909,
+          "chars_compared": 2679,
+          "edits": 0,
+          "exact_pct": 90.404667,
+          "mae": 1.50307411,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99300523,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "pdfjs",
+        "wasm",
+        "native"
+      ],
+      "pages": 48,
+      "path": "c3b8f23b481c9fcd0bb0a84dd0676b572f1d4d19f0c746219194f5562bdad67a.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 48,
+        "peak_mib": 108.5664,
+        "rendered": true,
+        "rgba_sha256": "65e465e5189d37136d1bb6469b306c805e2798c8dc011239a903bdf329203f1f",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2679,
+        "text_ok": true,
+        "text_sha256": "5d356ed76912392e87e9f68a4fa79395ce93dd87322394f494f2396d05ff0fb2",
+        "timings": []
+      },
+      "sha256": "c3b8f23b481c9fcd0bb0a84dd0676b572f1d4d19f0c746219194f5562bdad67a",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us1r22_4315.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 48,
+        "peak_mib": 80.4648,
+        "rendered": true,
+        "rgba_sha256": "7d66d9e953f47082cd37f6e825fef51dd76164e3df91836c7074c3406a1dc8da",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2679,
+        "text_ok": true,
+        "text_sha256": "5d356ed76912392e87e9f68a4fa79395ce93dd87322394f494f2396d05ff0fb2",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 50909,
+          "chars_compared": 2679,
+          "edits": 0,
+          "exact_pct": 90.404667,
+          "mae": 1.50307411,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99300523,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 138856,
+      "category": "court",
+      "cpu_pct": 81.55,
+      "id": "court/23-719_19m2",
+      "indices": [
+        13
+      ],
+      "native": {
+        "opened": true,
+        "pages": 20,
+        "peak_mib": 32.0039,
+        "rendered": true,
+        "rgba_sha256": "a3fcc2131da1eff721ac8e5235de2b3ad1f36ffeb3ccd915eb00f5bba4456682",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 1361,
+        "text_ok": true,
+        "text_sha256": "bda213775325c9da30475d0100b1e9504b6d68bb3db87c4eaf104d2a3cf73709",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 27034,
+          "chars_compared": 1361,
+          "edits": 1,
+          "exact_pct": 94.904629,
+          "first_text_diff": 1,
+          "mae": 0.74919331,
+          "pixels": 530560,
+          "similarity": 0.99926525,
+          "ssim": 0.99426003,
+          "text_exact": false
+        }
+      },
+      "order": [
+        "native",
+        "pdfjs",
+        "wasm"
+      ],
+      "pages": 20,
+      "path": "f3015ab4890996a0cb1f1cb3e943cf27d2d6a58ced20f8dbdc3d06e79c15d07a.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 20,
+        "peak_mib": 92.0039,
+        "rendered": true,
+        "rgba_sha256": "1fa2115a4829557a77d38c7be660ab30d4770d6d5f937eb62f84d16b9c731588",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 1360,
+        "text_ok": true,
+        "text_sha256": "93fba6b3e0106eab4709bf060973170181b8ad7bc8f4e6a281ed5aadda2e0ce3",
+        "timings": []
+      },
+      "sha256": "f3015ab4890996a0cb1f1cb3e943cf27d2d6a58ced20f8dbdc3d06e79c15d07a",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/23pdf/23-719_19m2.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 20,
+        "peak_mib": 79.1172,
+        "rendered": true,
+        "rgba_sha256": "a3fcc2131da1eff721ac8e5235de2b3ad1f36ffeb3ccd915eb00f5bba4456682",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 1361,
+        "text_ok": true,
+        "text_sha256": "bda213775325c9da30475d0100b1e9504b6d68bb3db87c4eaf104d2a3cf73709",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 27034,
+          "chars_compared": 1361,
+          "edits": 1,
+          "exact_pct": 94.904629,
+          "first_text_diff": 1,
+          "mae": 0.74919331,
+          "pixels": 530560,
+          "similarity": 0.99926525,
+          "ssim": 0.99426003,
+          "text_exact": false
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 545361,
+      "category": "court",
+      "cpu_pct": 77.9,
+      "id": "court/603us1r50_e29g",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 97,
+        "peak_mib": 33.9531,
+        "rendered": true,
+        "rgba_sha256": "57839ffe78ef3f4558cb0ef151b873ea018b1355a0d644f992c5917a3c25ad2e",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2559,
+        "text_ok": true,
+        "text_sha256": "67fc35aca82b213955cfd7f88a5e5ba00a069c437e7a1f4d8274e20b10ca4c62",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 48581,
+          "chars_compared": 2559,
+          "edits": 0,
+          "exact_pct": 90.843448,
+          "mae": 1.43207617,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99347529,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "wasm",
+        "native",
+        "pdfjs"
+      ],
+      "pages": 97,
+      "path": "ade69ca391796d7988dc0f554c1b9de8157cdba8143d77bddf8fa4a4e9a6f023.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 97,
+        "peak_mib": 109.5586,
+        "rendered": true,
+        "rgba_sha256": "f5cede9176ec347eda02e8d703eb9995e8f0eb5c2216ae24b0c7e922cb25c14c",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2559,
+        "text_ok": true,
+        "text_sha256": "67fc35aca82b213955cfd7f88a5e5ba00a069c437e7a1f4d8274e20b10ca4c62",
+        "timings": []
+      },
+      "sha256": "ade69ca391796d7988dc0f554c1b9de8157cdba8143d77bddf8fa4a4e9a6f023",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/23pdf/603us1r50_e29g.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 97,
+        "peak_mib": 84.0859,
+        "rendered": true,
+        "rgba_sha256": "57839ffe78ef3f4558cb0ef151b873ea018b1355a0d644f992c5917a3c25ad2e",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2559,
+        "text_ok": true,
+        "text_sha256": "67fc35aca82b213955cfd7f88a5e5ba00a069c437e7a1f4d8274e20b10ca4c62",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 48581,
+          "chars_compared": 2559,
+          "edits": 0,
+          "exact_pct": 90.843448,
+          "mae": 1.43207617,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99347529,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 279033,
+      "category": "court",
+      "cpu_pct": 69.53,
+      "id": "court/598us1r4_1a7d",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 33.5391,
+        "rendered": true,
+        "rgba_sha256": "14a40cd9a363eb587dee4cf0bce88bdfec583252e05aecdcca5eb5080ec92ab6",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2593,
+        "text_ok": true,
+        "text_sha256": "575b0c1fa3f3470b61666bac71431d3ad8be9262cdee7a8498b944a3f5b75da0",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 48992,
+          "chars_compared": 2593,
+          "edits": 0,
+          "exact_pct": 90.765983,
+          "mae": 1.45186847,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99339736,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "native",
+        "wasm",
+        "pdfjs"
+      ],
+      "pages": 32,
+      "path": "867b8717e71a423b8175fa7667dd9be2b67ec2f5415761f962d1c343f0ec788e.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 108.7422,
+        "rendered": true,
+        "rgba_sha256": "38b923c60fe125faa55d6ada5144fc63ad97218faceef9d79746baf0000668e6",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2593,
+        "text_ok": true,
+        "text_sha256": "575b0c1fa3f3470b61666bac71431d3ad8be9262cdee7a8498b944a3f5b75da0",
+        "timings": []
+      },
+      "sha256": "867b8717e71a423b8175fa7667dd9be2b67ec2f5415761f962d1c343f0ec788e",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us1r4_1a7d.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 76.6211,
+        "rendered": true,
+        "rgba_sha256": "14a40cd9a363eb587dee4cf0bce88bdfec583252e05aecdcca5eb5080ec92ab6",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2593,
+        "text_ok": true,
+        "text_sha256": "575b0c1fa3f3470b61666bac71431d3ad8be9262cdee7a8498b944a3f5b75da0",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 48992,
+          "chars_compared": 2593,
+          "edits": 0,
+          "exact_pct": 90.765983,
+          "mae": 1.45186847,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99339736,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 417929,
+      "category": "court",
+      "cpu_pct": 70.24,
+      "id": "court/597us2r66_k537",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 58,
+        "peak_mib": 33.8125,
+        "rendered": true,
+        "rgba_sha256": "b5e670d1980da5cb635c09677c4e9cb645890af8795b17576fcf3b949221881b",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2538,
+        "text_ok": true,
+        "text_sha256": "0daab2b9b6ef91fa5fed26aafd2d50e9214d1e3fe9ba4e38ef7317d9627ed87e",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 48661,
+          "chars_compared": 2538,
+          "edits": 0,
+          "exact_pct": 90.82837,
+          "mae": 1.42330494,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99357997,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "wasm",
+        "pdfjs",
+        "native"
+      ],
+      "pages": 58,
+      "path": "6617eaffedbd3ab78aaf1c20e6ce2821c93efbe806d5060e90156953c198be76.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 58,
+        "peak_mib": 108.6328,
+        "rendered": true,
+        "rgba_sha256": "9930ec033558292a151a7f2e3c5b43b91c9531f67c61754449c3fa83a3596ee8",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2538,
+        "text_ok": true,
+        "text_sha256": "0daab2b9b6ef91fa5fed26aafd2d50e9214d1e3fe9ba4e38ef7317d9627ed87e",
+        "timings": []
+      },
+      "sha256": "6617eaffedbd3ab78aaf1c20e6ce2821c93efbe806d5060e90156953c198be76",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/597us2r66_k537.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 58,
+        "peak_mib": 76.6445,
+        "rendered": true,
+        "rgba_sha256": "b5e670d1980da5cb635c09677c4e9cb645890af8795b17576fcf3b949221881b",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2538,
+        "text_ok": true,
+        "text_sha256": "0daab2b9b6ef91fa5fed26aafd2d50e9214d1e3fe9ba4e38ef7317d9627ed87e",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 48661,
+          "chars_compared": 2538,
+          "edits": 0,
+          "exact_pct": 90.82837,
+          "mae": 1.42330494,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99357997,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 489021,
+      "category": "court",
+      "cpu_pct": 69.17,
+      "id": "court/594us1r55_5468",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 76,
+        "peak_mib": 33.9258,
+        "rendered": true,
+        "rgba_sha256": "6282683d28a864bbd02de495a380d1cff9773be83a7eaa2f7230cb5a9522b6ab",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2439,
+        "text_ok": true,
+        "text_sha256": "dfa3e429079606145062d40e6f559b404567a44bfa95ac7f9151175883e0c4a6",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 47293,
+          "chars_compared": 2439,
+          "edits": 0,
+          "exact_pct": 91.086211,
+          "mae": 1.39911791,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99344197,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "pdfjs",
+        "native",
+        "wasm"
+      ],
+      "pages": 76,
+      "path": "a83f490ef3c8fe7dff60a323e464fd4bdc73fb805602248348e30a8a8e31debd.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 76,
+        "peak_mib": 108.3359,
+        "rendered": true,
+        "rgba_sha256": "b148bc4604a4ba54800becff01469cd9bdf489043168ac0d00d0ea583b5879bf",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2439,
+        "text_ok": true,
+        "text_sha256": "dfa3e429079606145062d40e6f559b404567a44bfa95ac7f9151175883e0c4a6",
+        "timings": []
+      },
+      "sha256": "a83f490ef3c8fe7dff60a323e464fd4bdc73fb805602248348e30a8a8e31debd",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/20pdf/594us1r55_5468.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 76,
+        "peak_mib": 81.6992,
+        "rendered": true,
+        "rgba_sha256": "6282683d28a864bbd02de495a380d1cff9773be83a7eaa2f7230cb5a9522b6ab",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2439,
+        "text_ok": true,
+        "text_sha256": "dfa3e429079606145062d40e6f559b404567a44bfa95ac7f9151175883e0c4a6",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 47293,
+          "chars_compared": 2439,
+          "edits": 0,
+          "exact_pct": 91.086211,
+          "mae": 1.39911791,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99344197,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 550950,
+      "category": "court",
+      "cpu_pct": 75.59,
+      "id": "court/602us1r43_p860",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 101,
+        "peak_mib": 33.9727,
+        "rendered": true,
+        "rgba_sha256": "09b4da9c42192759e8c6e8431527599649294ec27a94f3ced9bc6f728543f6af",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2527,
+        "text_ok": true,
+        "text_sha256": "06a3a5ca256c27e7804c0c16804a4586a8a67ed70aa33e8ecc5b1dddd79b6c59",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 47378,
+          "chars_compared": 2527,
+          "edits": 0,
+          "exact_pct": 91.07019,
+          "mae": 1.39101264,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99367039,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "pdfjs",
+        "wasm",
+        "native"
+      ],
+      "pages": 101,
+      "path": "9e1e9b21f8bcd36aa37851b9413822fde23e23195ff06b3661cb91cdca9d430f.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 101,
+        "peak_mib": 108.3945,
+        "rendered": true,
+        "rgba_sha256": "f36c98fc203d0ec711a15de717229fe1688b4ebd308ea92f5712f32e8a2a4c43",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2527,
+        "text_ok": true,
+        "text_sha256": "06a3a5ca256c27e7804c0c16804a4586a8a67ed70aa33e8ecc5b1dddd79b6c59",
+        "timings": []
+      },
+      "sha256": "9e1e9b21f8bcd36aa37851b9413822fde23e23195ff06b3661cb91cdca9d430f",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r43_p860.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 101,
+        "peak_mib": 81.0117,
+        "rendered": true,
+        "rgba_sha256": "09b4da9c42192759e8c6e8431527599649294ec27a94f3ced9bc6f728543f6af",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2527,
+        "text_ok": true,
+        "text_sha256": "06a3a5ca256c27e7804c0c16804a4586a8a67ed70aa33e8ecc5b1dddd79b6c59",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 47378,
+          "chars_compared": 2527,
+          "edits": 0,
+          "exact_pct": 91.07019,
+          "mae": 1.39101264,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99367039,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 235460,
+      "category": "court",
+      "cpu_pct": 77.61,
+      "id": "court/595us2r19_8n59",
+      "indices": [
+        1
+      ],
+      "native": {
+        "opened": true,
+        "pages": 18,
+        "peak_mib": 32.6875,
+        "rendered": true,
+        "rgba_sha256": "0d5b2abe9117cb749db879481e3950e54a7169329eaf18929be03e6385dc5a7e",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2571,
+        "text_ok": true,
+        "text_sha256": "4c62cb61d48398639de11f733b85edb526e223dddb03f1f0c2fbeb923d2e2c4c",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 49253,
+          "chars_compared": 2571,
+          "edits": 0,
+          "exact_pct": 90.71679,
+          "mae": 1.45380667,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99333657,
+          "text_exact": true
+        }
+      },
+      "order": [
+        "native",
+        "pdfjs",
+        "wasm"
+      ],
+      "pages": 18,
+      "path": "379c245eb7248f0ddfce9a885dbfbf8b67a269e7f888a13fa7e65de9f898be1b.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 18,
+        "peak_mib": 107.6875,
+        "rendered": true,
+        "rgba_sha256": "878cbbac0bfd843be5ca7b550ee9a0d332ad9f7b2ea448ca4fa1f444cda51798",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2571,
+        "text_ok": true,
+        "text_sha256": "4c62cb61d48398639de11f733b85edb526e223dddb03f1f0c2fbeb923d2e2c4c",
+        "timings": []
+      },
+      "sha256": "379c245eb7248f0ddfce9a885dbfbf8b67a269e7f888a13fa7e65de9f898be1b",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us2r19_8n59.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 18,
+        "peak_mib": 76.1484,
+        "rendered": true,
+        "rgba_sha256": "0d5b2abe9117cb749db879481e3950e54a7169329eaf18929be03e6385dc5a7e",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2571,
+        "text_ok": true,
+        "text_sha256": "4c62cb61d48398639de11f733b85edb526e223dddb03f1f0c2fbeb923d2e2c4c",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 49253,
+          "chars_compared": 2571,
+          "edits": 0,
+          "exact_pct": 90.71679,
+          "mae": 1.45380667,
+          "pixels": 530560,
+          "similarity": 1.0,
+          "ssim": 0.99333657,
+          "text_exact": true
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 815199,
+      "category": "court",
+      "cpu_pct": 70.83,
+      "id": "court/596us1r29_j3ko",
+      "indices": [
+        1,
+        18
+      ],
+      "native": {
+        "opened": true,
+        "pages": 49,
+        "peak_mib": 38.9844,
+        "rendered": true,
+        "rgba_sha256": "ef3f5c0d1558e82db4cb8eb06fe42a36c0a9137970d62fd9ead31fe910d5e246",
+        "sizes": [
+          [
+            640,
+            829
+          ],
+          [
+            640,
+            495
+          ]
+        ],
+        "targets": 2,
+        "text_chars": 2880,
+        "text_ok": true,
+        "text_sha256": "13cc72394256ce74a1d5da3be9a975825cd50ed5d85fa08eca89935c2a8256b9",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 170522,
+          "chars_compared": 2880,
+          "edits": 2,
+          "exact_pct": 79.876086,
+          "first_text_diff": 1,
+          "mae": 1.87002548,
+          "pixels": 847360,
+          "similarity": 0.99930556,
+          "ssim": 0.97863072,
+          "ssim_by_target": [
+            0.99370875,
+            0.96355269
+          ],
+          "text_by_target": [
+            0.99960016,
+            0.99736148
+          ],
+          "text_exact": false,
+          "worst_ssim": 0.96355269,
+          "worst_target": 2
+        }
+      },
+      "order": [
+        "wasm",
+        "native",
+        "pdfjs"
+      ],
+      "pages": 49,
+      "path": "15e99cd593a6011d20a94bb44af6e10228e6c5bb87c3f3d97ee3638ecd857226.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 49,
+        "peak_mib": 128.3438,
+        "rendered": true,
+        "rgba_sha256": "dbb4e1278b80c63cd5abee58f478d301e9f3467788a824a19a61c771c35634fa",
+        "sizes": [
+          [
+            640,
+            829
+          ],
+          [
+            640,
+            495
+          ]
+        ],
+        "targets": 2,
+        "text_chars": 2878,
+        "text_ok": true,
+        "text_sha256": "6da9cffef50c458ddcbab62fcccb9d03a4af7a20a6022b65bdfd312b40f82b77",
+        "timings": []
+      },
+      "sha256": "15e99cd593a6011d20a94bb44af6e10228e6c5bb87c3f3d97ee3638ecd857226",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us1r29_j3ko.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 49,
+        "peak_mib": 88.7891,
+        "rendered": true,
+        "rgba_sha256": "ef3f5c0d1558e82db4cb8eb06fe42a36c0a9137970d62fd9ead31fe910d5e246",
+        "sizes": [
+          [
+            640,
+            829
+          ],
+          [
+            640,
+            495
+          ]
+        ],
+        "targets": 2,
+        "text_chars": 2880,
+        "text_ok": true,
+        "text_sha256": "13cc72394256ce74a1d5da3be9a975825cd50ed5d85fa08eca89935c2a8256b9",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 170522,
+          "chars_compared": 2880,
+          "edits": 2,
+          "exact_pct": 79.876086,
+          "first_text_diff": 1,
+          "mae": 1.87002548,
+          "pixels": 847360,
+          "similarity": 0.99930556,
+          "ssim": 0.97863072,
+          "ssim_by_target": [
+            0.99370875,
+            0.96355269
+          ],
+          "text_by_target": [
+            0.99960016,
+            0.99736148
+          ],
+          "text_exact": false,
+          "worst_ssim": 0.96355269,
+          "worst_target": 2
+        }
+      },
+      "width": 640
+    },
+    {
+      "bytes": 1899508,
+      "category": "acl-modern",
+      "cpu_pct": 36.11,
+      "id": "acl-modern/2023.acl-long.15",
+      "indices": [
+        2,
+        3,
+        4,
+        6,
+        11,
+        12
+      ],
+      "native": {
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 37.9531,
+        "rendered": true,
+        "rgba_sha256": "3c15a9e797fddd9bce96bbcb712b3593a1b17b33cd9b51d690028c492e80d7bd",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 6,
+        "text_chars": 18195,
+        "text_ok": true,
+        "text_sha256": "d7a5d05e04d2f7c8167728c1a37b41456f24d420c82c5f44940cab3d9cf46433",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 411212,
+          "chars_compared": 18331,
+          "edits": 234,
+          "exact_pct": 88.180303,
+          "first_text_diff": 1,
+          "mae": 2.02408126,
+          "pixels": 3479040,
+          "similarity": 0.98723474,
+          "ssim": 0.99120979,
+          "ssim_by_target": [
+            0.98881588,
+            0.98798296,
+            0.98867071,
+            0.98896745,
+            0.99467249,
+            0.99814923
+          ],
+          "text_by_target": [
+            0.98613175,
+            0.98882398,
+            0.98836327,
+            0.9983165,
+            0.95605057,
+            0.98630137
+          ],
+          "text_exact": false,
+          "worst_ssim": 0.98798296,
+          "worst_target": 2
+        }
+      },
+      "order": [
+        "native",
+        "wasm",
+        "pdfjs"
+      ],
+      "pages": 15,
+      "path": "cfd01b686d076cf18e0c006974e0169d457ebfa1b2647d79e5c1c579374b6e0b.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 145.4727,
+        "rendered": true,
+        "rgba_sha256": "64290b6ede8fcc1dbe4f8e3579dc76414e4c887412938f8daccacc3c3140b031",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 6,
+        "text_chars": 18331,
+        "text_ok": true,
+        "text_sha256": "8d44cd81a2e2cca6b38559a08786d8ea1189009dbc0dccd60429cfb7392598b9",
+        "timings": [],
+        "warnings": [
+          "Warning: TT: undefined function: 32"
+        ]
+      },
+      "sha256": "cfd01b686d076cf18e0c006974e0169d457ebfa1b2647d79e5c1c579374b6e0b",
+      "tile": null,
+      "url": "https://aclanthology.org/2023.acl-long.15.pdf",
+      "wasm": {
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 84.1953,
+        "rendered": true,
+        "rgba_sha256": "3c15a9e797fddd9bce96bbcb712b3593a1b17b33cd9b51d690028c492e80d7bd",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 6,
+        "text_chars": 18195,
+        "text_ok": true,
+        "text_sha256": "d7a5d05e04d2f7c8167728c1a37b41456f24d420c82c5f44940cab3d9cf46433",
+        "timings": [],
+        "vs_pdfjs": {
+          "changed": 411212,
+          "chars_compared": 18331,
+          "edits": 234,
+          "exact_pct": 88.180303,
+          "first_text_diff": 1,
+          "mae": 2.02408126,
+          "pixels": 3479040,
+          "similarity": 0.98723474,
+          "ssim": 0.99120979,
+          "ssim_by_target": [
+            0.98881588,
+            0.98798296,
+            0.98867071,
+            0.98896745,
+            0.99467249,
+            0.99814923
+          ],
+          "text_by_target": [
+            0.98613175,
+            0.98882398,
+            0.98836327,
+            0.9983165,
+            0.95605057,
+            0.98630137
+          ],
+          "text_exact": false,
+          "worst_ssim": 0.98798296,
+          "worst_target": 2
+        }
+      },
+      "width": 640
+    }
+  ],
+  "native_sha256": "e1728d832e63cc597e63722248401935a4a54d655cc68f0569319b23cf5c986b",
+  "pdfjs": "6.5.438",
+  "scope": "Native full-text extraction failures only. Page indices are zero-based.",
+  "wasm_sha256": "f1a804fca3eeafdba772ce5aac02a885b81d4d41bd232cba483f8bd3f317c635",
+  "width": 640
+}

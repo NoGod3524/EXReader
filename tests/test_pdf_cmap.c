@@ -20,6 +20,29 @@ static void bad(const char *body,exr_status expected) {
   CHECK(exr_pdf_cmap_parse(text,strlen(text),NULL,&map,&error)==expected && !map && error.code==expected && error.message[0]);
 }
 static int cancelled(void *context) { (void)context; return 1; }
+static void recovered_targets(void) {
+  const char *pair=START "1 begincodespacerange <20> <7F> endcodespacerange "
+    "4 beginbfchar <41> <FFFD> <41> <0041> <42> <0020> <42> <E407> endbfchar" END;
+  const char *conflict=START "1 begincodespacerange <00> <FF> endcodespacerange "
+    "2 beginbfchar <41> <0041> <41> <0042> endbfchar" END;
+  const char *half=START "1 begincodespacerange <0000> <ffff> endcodespacerange "
+    "2 beginbfchar <0002> <D835> <0003> <DC01> endbfchar" END;
+  static uint32_t reverse[65536];
+  exr_pdf_cmap *map=NULL;
+  CHECK(exr_pdf_cmap_parse(pair,strlen(pair),NULL,&map,&error)==EXR_FORMAT && !map);
+  CHECK(exr_pdf_cmap_parse_width(conflict,strlen(conflict),1,NULL,&map,&error)==EXR_FORMAT && !map);
+  OK(exr_pdf_cmap_parse_width(pair,strlen(pair),1,NULL,&map,&error));
+  mapped(map,"A",1,65,"A",1); mapped(map,"B",1,66," ",1);
+  CHECK(exr_pdf_cmap_simple_gap(map,10) && !exr_pdf_cmap_simple_gap(map,65));
+  exr_pdf_cmap_free(map);
+  CHECK(exr_pdf_cmap_parse_width(half,strlen(half),2,NULL,&map,&error)==EXR_FORMAT && !map);
+  reverse[2]=0x1d474;
+  CHECK(exr_pdf_cmap_parse_identity(half,strlen(half),reverse,NULL,&map,&error)==EXR_FORMAT && !map);
+  reverse[3]=0x1d475;
+  OK(exr_pdf_cmap_parse_identity(half,strlen(half),reverse,NULL,&map,&error));
+  mapped(map,"\0\2",2,2,"\xf0\x9d\x91\xb4",4); mapped(map,"\0\3",2,3,"\xf0\x9d\x91\xb5",4);
+  exr_pdf_cmap_free(map);
+}
 static void simple_font_codespaces(void) {
   const char *body="1 begincodespacerange <0000> <ffff> endcodespacerange "
     "2 beginbfchar <41> <0041> <0042> <0042> endbfchar "
@@ -104,5 +127,6 @@ int main(void) {
   CHECK(exr_pdf_cmap_parse(NULL,1,NULL,&map,&error)==EXR_ARGUMENT && !map);
   CHECK(exr_pdf_cmap_parse(START END,strlen(START END),NULL,NULL,&error)==EXR_ARGUMENT);
   simple_font_codespaces();
+  recovered_targets();
   exr_pdf_cmap_free(NULL); printf("%u native PDF ToUnicode checks passed\n",checks); return 0;
 }

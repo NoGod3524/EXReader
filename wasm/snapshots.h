@@ -178,6 +178,41 @@ static int inspect_forms(const void *data,size_t len,size_t page) {
     exr_pdf_form_free(fields,n);
     return EXR_OK;
 }
+static int inspect_layers(const void *bytes,size_t len) {
+    exr_pdf_ocg_item *items=NULL;size_t count=0;
+    int status=exr_pdf_ocg_read(bytes,len,&items,&count,&error);
+    if(status) return status;
+    append("[",1);
+    for(size_t i=0;i<count && !json.status;i++) {
+        const exr_pdf_ocg_item *v=items+i;
+        emit("%s{\"objectNumber\":%u,\"parent\":",i?",":"",v->object_number);
+        page_index(v->parent); emit(",\"name\":");quote(v->name);
+        emit(",\"intent\":");quote(v->intent);
+        emit(",\"visible\":%s,\"locked\":%s}",v->visible?"true":"false",v->locked?"true":"false");
+    }
+    append("]",1);exr_pdf_ocg_free(items,count);
+    return EXR_OK;
+}
+static int inspect_signatures(const void *bytes,size_t len) {
+    exr_pdf_signature_info *items=NULL;size_t count=0;
+    int status=exr_pdf_signatures_read(bytes,len,&items,&count,&error);
+    if(status) return status;
+    append("[",1);
+    for(size_t i=0;i<count && !json.status;i++) {
+        const exr_pdf_signature_info *v=items+i;
+        emit("%s{\"fieldName\":",i?",":"");quote(v->field_name);
+        emit(",\"filter\":");quote(v->filter);emit(",\"subFilter\":");quote(v->sub_filter);
+        emit(",\"signerName\":");quote(v->signer_name);emit(",\"reason\":");quote(v->reason);
+        emit(",\"location\":");quote(v->location);emit(",\"signingTime\":");quote(v->signing_time);
+        emit(",\"page\":");page_index(v->page);emit(",\"bounds\":");numbers(v->bounds,4);
+        emit(",\"byteRange\":[");
+        for(unsigned k=0;k<4;k++) emit("%s%llu",k?",":"",(unsigned long long)v->byte_range[k]);
+        emit("],\"contentsSize\":%zu,\"hasValue\":%s,\"coversDocument\":%s}",v->contents_size,
+             v->has_value?"true":"false",v->covers_document?"true":"false");
+    }
+    append("]",1);exr_pdf_signatures_free(items,count);
+    return EXR_OK;
+}
 WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
     size_t count=0;
     int status=EXR_OK;
@@ -224,6 +259,8 @@ WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
         exr_metadata_free(items,count);
     } else if (kind==4) status=inspect_forms(bytes,len,page);
     else if (kind==5) status=inspect_navigation(bytes,len);
+    else if (kind==6) status=inspect_layers(bytes,len);
+    else if (kind==7) status=inspect_signatures(bytes,len);
     else return EXR_ARGUMENT;
     if (!status && json.status) {
         snprintf(error.message,sizeof(error.message),"Cannot allocate reader snapshot (32 MiB maximum)");

@@ -97,6 +97,14 @@ exr_status exr_pdf_metadata_string(exr_pdf_file *file,uint32_t id,char **out,exr
 exr_status exr_pdf_xmp_write(const void *data,size_t size,const exr_metadata_entry *changes,size_t count,
   const exr_control *control,exr_buffer *out,exr_error *error);
 uint32_t exr_pdf_info(const exr_pdf_file *file);
+typedef struct {
+  uint32_t id,object;
+  size_t index;
+  int visible,locked,initial;
+} exr_pdf_layer;
+typedef struct { exr_pdf_layer *groups; size_t count; } exr_pdf_layer_table;
+exr_pdf_layer_table **exr_pdf_layer_slot(exr_pdf_file *file);
+exr_status exr_pdf_prepare_layers(exr_pdf_file *file,exr_pdf_layer_table *table,exr_error *error);
 uint32_t exr_pdf_root(const exr_pdf_file *file);
 /* Effective latest trailer values are borrowed and deliberately not resolved.
    Missing Info/ID are EXR_PDF_NONE. size is the latest declared /Size. */
@@ -134,6 +142,10 @@ typedef enum { EXR_PDF_STREAM_RAW,EXR_PDF_STREAM_JPEG,EXR_PDF_STREAM_JPX } exr_p
    decoder. Ordinary stream_data always rejects an encoded image tail. */
 exr_status exr_pdf_image_payload(exr_pdf_file *file,uint32_t stream,const unsigned char **data,size_t *size,
                                   exr_pdf_stream_codec *codec,uint32_t *parameters,exr_error *error);
+/* Display-only box reduction of a simple 8-bit Flate image. The caller
+   owns the reduced samples. Ordinary stream reads never see these bytes. */
+exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
+                                unsigned channels,unsigned char **samples,exr_error *error);
 typedef struct {
   uint32_t object,resources,contents,annotations;
   double media[4],crop[4],user_unit;
@@ -160,6 +172,7 @@ exr_status exr_pdf_page_index(exr_pdf_file *file,exr_pdf_page_info **pages,size_
 /* The caller owns all assigned labels, including on partial failure. */
 exr_status exr_pdf_page_labels(exr_pdf_file *file,exr_fixed_page *pages,size_t count,size_t title_size,
   const exr_control *control,exr_error *error);
+void exr_pdf_mark_page_stream(exr_pdf_file *file,uint32_t id);
 exr_status exr_pdf_content(exr_pdf_file *file,uint32_t contents,exr_pdf_page_content *out,exr_error *error);
 /* Operand arena and its IDs/bytes are borrowed only for the callback. */
 typedef exr_status (*exr_pdf_operator_fn)(void *context,exr_pdf_file *operands,const char *operator_name,
@@ -176,6 +189,8 @@ typedef struct exr_pdf_cmap exr_pdf_cmap;
 typedef struct { uint32_t code; unsigned code_bytes; char utf8[256]; size_t size; } exr_pdf_mapping;
 exr_status exr_pdf_cmap_parse(const void *data,size_t size,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_bytes,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
+exr_status exr_pdf_cmap_parse_identity(const void *data,size_t size,const uint32_t *reverse,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
+int exr_pdf_cmap_simple_gap(const exr_pdf_cmap *map,unsigned code);
 void exr_pdf_cmap_free(exr_pdf_cmap *map);
 exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,size_t size,size_t *at,
                             exr_pdf_mapping *out,exr_error *error);

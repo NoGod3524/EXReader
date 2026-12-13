@@ -1,0 +1,195 @@
+# Public PDF studies
+
+[Initial scorecard](../../../docs/validation/PDFJS_WILD_500.md) · [Per-file results](results.json) · [Original diagnostic groups](summary.json) · [First recheck](recheck.json) · [Final recheck](recheck-500.json) · [All pages of 23 files](full-23.json)
+
+This study measures how the readers handle a mix of published documents outside the [472-file suite](../../../docs/validation/PDFJS_200_BENCHMARK.md). Its five sources get equal weight. A recurring production template can affect a whole group. Use the group breakdown when evaluating an application with a different document mix.
+
+## Full documents and the independent holdout
+
+The [full comparison and second blind study](../../../docs/validation/PDFJS_FULL_AND_HOLDOUT.md) cover the latest build. Keep the two cohorts separate. The first 500 PDFs informed repairs. The next 500 were reserved after the feature work and tested without further engine changes.
+
+| Run | Inputs | Evidence |
+|:---|:---|:---|
+| Text audit | All 6,729 pages of the first 500 | [Before](text-before.json) · [After](text-audit.json) |
+| Failed text pages | 25 pages in 19 files, all three readers | [Before](text-pages-before.json) · [After](text-pages-after.json) |
+| First full comparison | 6,729 pages, then every page in the 16 incomplete files | [First pass](all-6729.json) · [409-page replay](fixed-16.json) |
+| Gradient optimization | 33 controlled inputs, five timed trials per engine | [Before](perf-before.json) · [After](perf-after.json) |
+| Font substitution and partial recovery | 12 Standard 14 Latin faces and two truncated streams | [Host fonts](host-fonts.json) · [Damaged streams](recovery.json) |
+| Final build | All pages of the original 500 and 909 targets from 500 other files | [Full](final-6729.json) · [Blind](holdout/blind-500.json) |
+
+The [holdout selector](../wild_holdout.py) starts from the original ranked URL lists with the first 500 URLs removed. It excludes matching content hashes from both prior cohorts and newly selected files. Three modern ACL papers exceeded the 8 MiB input limit. The [remaining candidates](holdout/candidates.json) and [frozen plan](holdout/manifest.json) record these exclusions before any captures. Reuse this plan to reproduce the study. Running the selector again requires an empty destination and could encounter different bytes online.
+
+### Reproduce the current checks
+
+Use the [Windows setup](#measure-again-on-windows) through the npm install step. Run these commands sequentially from the repository root. Each comparison writes a separate checkpoint directory under `build/wild`. For interrupted comparisons use `--resume` with the original settings. Use a different output stem for a new measurement.
+
+```powershell
+$lib = 'build/rel/libexreader.dll'
+$first = 'tools/hell_corpus/wild/manifest.json'
+$blind = 'tools/hell_corpus/wild/holdout/manifest.json'
+python tools/hell_corpus/wild_fetch.py --restore $first
+python tools/hell_corpus/wild_fetch.py --restore $blind
+python tools/hell_corpus/wild_compare.py --library $lib --wild-manifest $first --scope all --jobs 4 --out build/wild/repeat-full.json
+python tools/hell_corpus/wild_text.py --library $lib --out build/wild/repeat-text.json
+python tools/hell_corpus/wild_compare.py --library $lib --wild-manifest $blind --scope sample --jobs 3 --out build/wild/repeat-blind.json
+python tools/hell_corpus/run_benchmark.py --work build/wild --library $lib --rounds 5 --idle-percent 25 --only vectors-shadings --only real-samples/shading-mesh6 --only real-samples/shading-mesh7 --only real-samples/shading-mesh7-cmyk --only real-samples/shading-function-inks --only fonts-multilingual/base14-times-bolditalic --out build/wild/repeat-controls.json
+python tools/hell_corpus/wild_fonts.py --library $lib --out build/wild/repeat-fonts.json
+python tools/hell_corpus/run_benchmark.py --work build/wild --library $lib --rounds 1 --idle-percent 100 --only recovery-damaged/flate-tail-2 --only recovery-damaged/flate-tail-6 --out build/wild/repeat-recovery.json
+python tests/check_wild_corpus.py
+```
+
+The final checks compare successful calls, complete file hashes and paired visual and text metrics. PDF.js 6.5.438 runs locally in Node. Extraction success alone says nothing about character accuracy. The full-document and holdout runs have no timed trials. The timings below the initial scorecard and in the optimization controls apply to their own binaries only.
+
+## Final compatibility recheck
+
+**Native and WASM completed all 906 sampled pages in 500 PDFs.** The [second recheck](recheck-500.json) recovered the remaining 20 ACL papers and three IRS forms. All 477 previously complete raster sets and 498 successful text extractions kept their hashes. PDF.js 6.5.438 produced the same reference output. Native and WASM agreed on the pixel and normalized text hashes of every file. Neither build produced a white target, timed out or exited abnormally.
+
+| Measure | First recheck | Final recheck |
+|:---|---:|---:|
+| Files with every sampled page rendered | 477/500 | 500/500 |
+| Sampled pages rendered | 882/906 | 906/906 |
+| Complete text extraction | 498/500 | 500/500 |
+| Exact normalized text vs PDF.js | 168/498 | 169/500 |
+| Mean text similarity | 99.07% | 99.08% |
+| Mean SSIM vs PDF.js | 0.9890 on 477 | 0.9893 on 500 |
+
+The 23 recovered files averaged 0.9953 SSIM on their 46 sampled pages. Across all 500 files mean RGB absolute error was 1.93 on a 0–255 scale. The complete extraction count records successful calls. Text order, spacing and individual glyphs can still differ from PDF.js. For this first cohort, only the initial run was blind. These follow-ups use the same inputs after diagnosis and have no timed trials.
+
+**All 342 pages of the 23 recovered files also passed a separate [full-document check](full-23.json).** This includes the 46 sampled pages and 296 additional pages. All three engines rendered and extracted text on every page with no blank captures. Native and WASM matched one another on every raster and text digest. Relative to PDF.js the mean per-file SSIM was 0.9954, RGB absolute error averaged 1.09, and mean normalized text similarity was 99.82%. Three of the 23 complete text strings matched exactly. The other 477 files retain their original sampling plan.
+
+### What changed
+
+- A non-isolated transparency group may repeat its parent's device color space. A conflicting declaration still fails. The [blend test](../../../tests/test_blend.c) compares explicit RGB with inherited RGB pixel for pixel.
+- Office drawings can use tiny transforms and large integer path coordinates. The painter rescales the pen's linear transform and inversely adjusts line width, dash lengths and phase by powers of two. Singular matrices and excessive device coordinates still fail. A dash crossing a vertex can finish there if its residual length rounds to zero movement.
+- A font's ToUnicode stream may omit `CMapType` when a single codespace matches the font's code width and the mapping is nonempty. An explicit wrong type fails.
+- For display, oversized 8-bit gray, RGB or three-component ICC images with plain Flate compression can decode through a bounded history buffer and box filter. Inputs are capped at 16,384 pixels per side and 32 × 1,048,576 pixels overall. The reduced image has a longest side of at most 2,048 pixels, so high zoom can lose detail. Full-resolution extraction limits are unchanged. [Regression cases](../../../tests/test_pdf_content_reads.py) cover a soft mask, partial edge boxes, checksum and length errors, and rejected dimensions.
+
+The [all-page pass](../wild_full.py) selects exactly the failures from the first recheck, including pages outside the original sample. Three such pages exposed further issues. A misplaced sign in a near-zero decimal in `2023.acl-long.713` p. 5 needed a narrowly scoped drawing-operand recovery. Large integers in `2023.acl-long.234` p. 3 needed validation after a shrinking transform. On `2023.acl-long.784` p. 2 the ICC conversion budget charged cached colors again. Sampling still costs work for every pixel, and each actual transform incurs its full cost.
+
+The following commands describe the earlier build. The first command requires every earlier success to remain unchanged. Later text and image repairs deliberately change some hashes. Use the [current checks](#reproduce-the-current-checks) for those builds.
+
+```powershell
+python tools/hell_corpus/wild_recheck.py --library build/rel/libexreader.dll --jobs 3 --previous tools/hell_corpus/wild/recheck.json --out build/wild/recheck-500.json
+python tools/hell_corpus/wild_full.py --library build/rel/libexreader.dll --out build/wild/full-23.json
+python tests/check_wild_corpus.py
+```
+
+## Compatibility recheck
+
+**Native and WASM both completed 477/500 files (95.4%), up from 376/500 (75.2%).** All 100 early ACL scans and one Supreme Court opinion gained complete sampled renders. All 376 previously complete raster sets and 398 successful text extractions retained their hashes. PDF.js completed all 500, with unchanged reference output.
+
+| Measure | Initial EXReader | Repaired EXReader |
+|:---|---:|---:|
+| Opened | 500/500 | 500/500 |
+| Sampled pages rendered | 681/906 | 882/906 |
+| Complete text extraction | 398/500 | 498/500 |
+| Exact normalized text vs PDF.js | 167/398 | 168/498 |
+| Mean text similarity | 99.51% | 99.07% |
+| Mean SSIM vs PDF.js | 0.9940 on 376 | 0.9890 on 477 |
+| Abnormal exits or timeouts | 0 | 0 |
+
+Adding the 101 newly completed files changes the visual comparison set. Those files averaged 0.9705 SSIM. In the 100 scanned papers text similarity averaged 97.33%. The [court opinion](https://www.supremecourt.gov/opinions/20pdf/594us1r53_0pm1.pdf) now renders at 0.9953 SSIM, while its pre-existing text discrepancy remains at 19.40% similarity.
+
+**23 documents had incomplete renders at this stage.** The first diagnostics flagged 11 files for non-isolated transparency groups, six for stroke matrices, four for image size, two for ToUnicode mappings and one for dash precision. Counts overlap. Their original IDs and diagnostics remain in [the issue index](summary.json).
+
+The [recheck](../wild_recheck.py) runs each engine in a fresh process per file on the original bytes and indices. It compares the reference captures with the original run and checks both EXReader builds against every previously successful raster set and text extraction. It also requires Native and WASM to agree on their new captures. The [evidence](recheck.json) stores changed captures once, keyed by ID, with digests for the original run, repaired sources, binaries and all resulting outcomes. Parallel capture has no timed trials. The time and memory tables in the initial scorecard describe the earlier build.
+
+Three narrow compatibility changes address the [diagnostic pairs](#diagnostic-pairs).
+
+- Descriptorless WinAnsi TrueType fonts named TimesNewRoman, Arial and CourierNew can use corresponding Standard-14 widths, including the comma-suffixed Bold, Italic and BoldItalic styles. Explicit width tables still take precedence.
+- The lexer recognizes a device-color operator joined to `BT` when the operand count matches. Strings, names and inline images still use the original bytes across stream boundaries.
+- A one-bit DeviceGray image with a single FlateDecode filter can carry up to 16 zero bytes after the last scanline. Short images, nonzero trailing data and the existing image size limits retain their checks.
+
+All three repaired variants match their controls for pixels and normalized text. A separate [all-page check](repaired-probes.json) of [P88-1001](https://aclanthology.org/P88-1001.pdf) completed all six pages. Native and WASM agreed exactly. Against PDF.js, mean SSIM was 0.9763 and normalized text similarity was 99.08%. Only pages 1 and 4 enter the sample scores.
+
+After the setup and restore steps below, run these commands to verify a new build. Outputs default to the local work directory.
+
+```powershell
+python tools/hell_corpus/wild_recheck.py --library build/rel/libexreader.dll --jobs 3
+python tools/hell_corpus/wild_probes.py --library build/rel/libexreader.dll --verify-fixes --out build/wild/repaired-probes.json
+python tests/check_wild_corpus.py
+```
+
+## What was frozen
+
+[Candidate URLs](candidates.json) came from these public indexes. The [collector](../wild_fetch.py) contains the full index list and URL patterns.
+
+| Group | Sampling frame | URLs | Selected |
+|:---|:---|---:|---:|
+| `acl-archive` | [ACL proceedings](https://aclanthology.org/volumes/P90-1/) from 1988 through 1995, individual papers | 373 | 100 |
+| `acl-modern` | [ACL 2023 long papers](https://aclanthology.org/volumes/2023.acl-long/) | 911 | 100 |
+| `boj` | [Bank of Japan monetary policy releases](https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/index.htm) in Japanese from 2013, 2016, 2020 and 2023 | 394 | 100 |
+| `court` | [US Supreme Court opinions](https://www.supremecourt.gov/opinions/slipopinion/23), terms 2020 through 2023 | 237 | 100 |
+| `irs` | [IRS PDF index](https://www.irs.gov/downloads/irs-pdf), form links on index pages 0–11, excluding the W-9 and 1040 controls | 265 | 100 |
+
+1. Within each source sort unique candidate URLs by SHA-256 of UTF-8 `exreader-wild-v1`, a line feed and the URL. Take the first 100 distinct PDFs up to 8 MiB each with a PDF header in the first 1,024 bytes. Record any exclusions. All five ranked prefixes qualified without replacements. None of the 500 content hashes occurs in the previous 472-file baseline.
+2. Count pages independently using pypdf 6.16.1. Sample zero-based index 0 and `floor(page_count / 2)`, once each. If the counter fails, retain page 1 and record an unknown count. All counts were available here. The 94 single-page files and 406 longer files give 906 sampled pages. The study cannot establish full-book completion.
+3. Rank the 500 files by applying the same seeded hash to each lowercase content digest. Freeze the ordered [manifest](manifest.json) before the first engine run. Record file URLs, SHA-256, byte lengths, page counts and selected indices. The run uses EXReader source at `8a5b6a8e5` with the benchmark scripts in this checkout. The runner and binary digests in [results.json](results.json) identify the actual measurements.
+4. Measure the original bytes with no document-specific adjustments. All three readers use independent fresh processes for each document. The six engine orders rotate. The driver waits for system CPU use at or below 25% over half a second before each triplet. The per-process timeout is 60 seconds. Unhandled abnormal exits and timeouts remain failures. Missing runtimes and ordinary script errors stop the run for diagnosis.
+
+The repository holds URLs, metrics, hashes and diagnostics. The downloaded PDFs stay under the ignored `build/wild/corpus/` directory. Page text and RGBA files exist only during comparison. Upstream URLs can change. Replay rejects changed content, so keep the local cache for future comparisons.
+
+## Interpreting the metrics
+
+- Every input contributes to opening and completion. Opening requires a positive page count. Completion requires the expected count and a bitmap for each selected page on the capture pass. Partial page captures still contribute to the page count column. White pages, diagnostics and text failures are recorded separately.
+- Render at 640 px width on white, with Liberation Sans fallback for the two EXReader engines. The bundled PDF.js 6.5.438 uses its local standard fonts, CMaps and codecs, with system fonts disabled. This measures headless Node and canvas without DOM overlays, scripted form behavior, browser GPU rendering or network streaming.
+- [Pixel and text measurements](../metrics.py) follow the original suite. Visual comparison requires equal dimensions at every selected page. SSIM uses 8 × 8 BT.601 luma windows and MAE uses RGB on a 0–255 scale. Average pages within a file and give each file one vote. Agreement with PDF.js measures similarity. Either engine can omit content.
+- Text comparison normalizes to NFC and collapses whitespace. Page boundaries matter. Similarity is one minus summed code-point edit distance divided by summed longer-page lengths. Exclude jointly empty text from the headline text denominator. Scores include one-sided omissions when both text calls succeeded. A target number in the output is a one-based slot in `indices`, so target 2 in `[0, 5]` is page 6.
+- First pass captures bitmaps, peak process RSS before extraction, and text. RSS includes the runtime, input and readback. Three timed trials each reopen the in-memory bytes and render the same targets, including RGBA readback. Timings exclude process startup, file I/O for inputs and outputs, extraction, hashing and teardown. Compare medians of paired open plus render sums. A changed raster on a repeat disqualifies the timing. Paired win counts in the summary use the original symmetric factor of 1.10.
+- A document with no complete visual pair cannot contribute to SSIM or timings. For example, a whole source can disappear from the speed comparison. Read coverage first.
+
+## Diagnostic pairs
+
+The [probe script](../wild_probes.py) checks the source structures independently with pypdf and creates six small PDFs from scratch. It changes one condition per pair. None of the six contributes to the 500-file score. [Observed structures and control hashes](probes.json) preserve the checks without embedding any source page.
+
+| Probe | Observation in the public sample | Controlled difference |
+|:---|:---|:---|
+| `ocr-widths` | All 200 selected archive pages have a CCITT image, an invisible-text operator and a TrueType font resource without `/Widths`. | Keep a painted rectangle and invisible letter A. Omit the explicit character range and width from its TimesNewRoman font. |
+| `stream-join` | On 83 of those pages, one content stream ends in `RG` and the next begins with `BT`. | Remove just the space between the two operators in adjacent streams. |
+| `image-padding` | In `court/594us1r53_0pm1` page 1, the one-bit gray image is 202 × 160. It needs 4,160 decoded bytes. The stream has 4,176 with 16 trailing zero bytes. | Append 16 zero bytes to the decoded samples of an 8 × 8 one-bit image. |
+
+On the initial build all three engines rendered all three controls. PDF.js produced matching pixels and normalized text within each pair. Native and WASM rejected each variant with the corresponding public-file diagnostic. The first two variants also prevented text extraction. The image variant preserved the text result.
+
+The relevant code reads [simple font metrics](../../../src/pdf_font.c#L368), [joins page content streams](../../../src/pdf_pages.c#L169) and [compares decoded image length with row size times height](../../../src/pdf_image.c#L295). Diagnose these separately from the [image size budget](../../../src/pdf_image.c#L163) and the [non-isolated group rejection test](../../../tests/test_pdf_groupcs.c#L83). In particular, accepting a separator at an operator boundary must preserve content that intentionally spans streams.
+
+## Replay the published evidence offline
+
+From the repository root, the following commands use only Python's standard library. NumPy enables one additional capture test.
+
+```powershell
+python tests/check_wild_corpus.py
+python tools/hell_corpus/wild_report.py tools/hell_corpus/wild/results.json --out build/wild/scorecard.md --summary build/wild/summary.json
+```
+
+The checks reconstruct ranked selections, validate page and timing denominators, verify digest relationships and regenerate the published report. The summary's `issues` maps each distinct diagnostic to affected document IDs per engine. A file can have multiple diagnostics.
+
+## Measure again on Windows
+
+Use the repository's Release toolchain and the checked-in WASM and PDF.js builds. Run the following on an idle host. The restore step downloads missing inputs and verifies cached files. A changed URL or file requires the original bytes, stored as `build/wild/corpus/<sha256>.pdf`.
+
+```powershell
+python -m pip install numpy==2.5.2 requests==2.34.2 pypdf==6.16.1
+New-Item -ItemType Directory -Force build/rel/tmp,build/wild/node | Out-Null
+$env:TEMP = $env:TMP = (Resolve-Path build/rel/tmp).Path
+$env:SSL_CERT_FILE = python -m certifi
+$env:CURL_CA_BUNDLE = $env:SSL_CERT_FILE
+cmake -S . -B build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DEXR_ENABLE_IMAGE_AVIF=OFF
+cmake --build build/rel --target exreader --parallel 6
+npm.cmd install --prefix build/wild/node --no-audit --no-fund --no-save node-win-x64@26.0.0 @napi-rs/canvas@1.0.13
+$sample = 'tools/hell_corpus/wild/manifest.json'
+python tools/hell_corpus/wild_fetch.py --restore $sample
+python tools/hell_corpus/run_benchmark.py --wild-manifest $sample --library build/rel/libexreader.dll --rounds 3 --timeout 60 --idle-percent 25
+python tools/hell_corpus/wild_report.py build/wild/wild-results.json --out build/wild/repeat.md
+python tools/hell_corpus/wild_probes.py --library build/rel/libexreader.dll
+```
+
+Repeat the benchmark command with `--resume` to continue after an interruption with identical binaries, settings, scripts and inputs. A new run with the same selection mode replaces its checkpoint. The full sample and selected cases have separate checkpoints. To collect a new independent sample from the current indexes, use `python tools/hell_corpus/wild_fetch.py --work build/new-sample --freeze 100` and pass the new manifest explicitly to both runner and report.
+
+### Target one regression
+
+```powershell
+python tools/hell_corpus/run_benchmark.py --wild-manifest tools/hell_corpus/wild/manifest.json --library build/rel/libexreader.dll --only acl-archive/P93-1023 --rounds 3 --timeout 60
+python tools/hell_corpus/wild_report.py tools/hell_corpus/wild/results.json --check-repeat build/wild/wild-selection-results.json
+```
+
+Repeat `--only` with IDs or source groups. The comparison checks inputs, page indices, success flags, normalized text, rasters and agreement metrics for every selected file. It ignores timing and RSS. An intentional rendering change should produce a difference. Inspect the changed IDs before replacing any baseline.

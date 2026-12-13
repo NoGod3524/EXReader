@@ -70,6 +70,8 @@ The [native SDK](docs/ARCHITECTURE.md) can be linked as individual static compon
 
 ## EXReader and PDF.js
 
+The [public PDF studies](docs/validation/PDFJS_FULL_AND_HOLDOUT.md) cover 1,000 distinct papers, Japanese releases, court opinions and tax forms. After repairs, Native, WASM and PDF.js rendered and extracted text on **6,729/6,729 pages** in the [original 500](docs/validation/PDFJS_WILD_500.md). In a [blind sample of 500 other files](tools/hell_corpus/wild/tables.md#next-500-pdfs-blind-sample), both EXReader builds rendered **906/909 sampled pages** and completed text extraction in **498/500 files**. PDF.js completed all 909 targets. The [472-file benchmark](docs/validation/PDFJS_200_BENCHMARK.md) covers generated documents, color fixtures and showcase files.
+
 | Capability | EXReader | PDF.js 6.5.438 |
 | --- | --- | --- |
 | Host | C11 SDK, Swift/JNI bridges, PDF WASM for browser or Node | JavaScript PDF library, browser Worker and canvas, Node with a canvas backend |

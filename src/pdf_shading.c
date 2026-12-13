@@ -139,11 +139,62 @@ static exr_status radial_sample(void *context,double x,double y,unsigned space,d
   *shape=1;
   return EXR_OK;
 }
+/* Fuse four samples from an internal RGB table. Keep the scalar position,
+   interpolation order and clip boundary tests, including partial pixels.
+   A negative result requests the generic sampler for exceptional inputs. */
+static int gradient_pixel(void *context,double px,double py,const double inv[6],double rgb[4]) {
+  const exr_shading_paint_source *s=context;
+  const radial_context *radial=s->radial_context;
+  unsigned hits=0;
+  for(unsigned j=0;j<2;j++) for(unsigned i=0;i<2;i++) {
+    double x=px+.5*i,y=py+.5*j,t;
+    double u=inv[0]*x+inv[2]*y+inv[4],v=inv[1]*x+inv[3]*y+inv[5];
+    if(!isfinite(u) || !isfinite(v)) return -1;
+    if(radial) {
+      const radial_cone *c=&radial->cone;
+      /* Strictly nested expanding circles have just one admissible root.
+         Keep the stable quadratic form. Near the apex or for ill-conditioned
+         transforms let the general solver handle degeneracy and rounding. */
+      if(c->a<-.0001 && c->dr>0 && fabs(u)<64*c->scale && fabs(v)<64*c->scale) {
+        double ox=u/c->scale-c->x,oy=v/c->scale-c->y;
+        double b=ox*c->dx+oy*c->dy+c->r*c->dr,d=ox*ox+oy*oy-c->r*c->r;
+        double disc=b*b-c->a*d;
+        if(disc>1e-12) {
+          double root=sqrt(disc);
+          t=b>0 ? d/(b+root) : (b-root)/c->a;
+          if((t<0 && !s->extend0) || (t>1 && !s->extend1)) continue;
+        } else if(!radial_parameter(u,v,s->coords,c,s->extend0,s->extend1,&t)) continue;
+      } else if(!radial_parameter(u,v,s->coords,c,s->extend0,s->extend1,&t)) continue;
+    } else {
+      double scale=s->axial_scale,ax=s->axial_x,ay=s->axial_y,ux=s->axial_ux,uy=s->axial_uy,len=s->axial_length;
+      if(fabs(u)>scale || fabs(v)>scale) {
+        scale=fmax(fabs(u),fabs(v));
+        ax=s->coords[0]/scale; ay=s->coords[1]/scale;
+        double dx=s->coords[2]/scale-ax,dy=s->coords[3]/scale-ay;
+        len=hypot(dx,dy); if(!len) return -1;
+        ux=dx/len;uy=dy/len;
+      }
+      if(!len) return -1;
+      t=((u/scale-ax)*ux+(v/scale-ay)*uy)/len;
+      if(!isfinite(t)) return -1;
+      if((t<0 && !s->extend0) || (t>1 && !s->extend1)) continue;
+    }
+    double pos=clamp_sample(t)*(AXIAL_SAMPLES-1);
+    unsigned slot=(unsigned)pos;
+    if(slot==AXIAL_SAMPLES-1) slot--;
+    const double *a=s->rgb+3*slot;
+    double f=pos-slot;
+    for(unsigned k=0;k<3;k++) rgb[k]+=clamp_sample(a[k]*(1-f)+a[k+3]*f);
+    hits++;
+  }
+  if(hits) for(unsigned k=0;k<3;k++) rgb[k]/=hits;
+  return (int)hits;
+}
 static exr_status source_draw(exr_pdf_function *function,exr_pdf_colorspace *space,unsigned intent,
   unsigned type,const double coords[6],const double domain[4],int extend0,int extend1,
   const double matrix[6],const exr_pdf_paint_state *paint,exr_raster_work *work,exr_pdf_source_fn emit,void *context,
   unsigned native_cmyk,const exr_control *control,exr_error *e) {
-  exr_shading_paint_source data={0};exr_paint_source source={sizeof(source),type==2 ? exr_axial_shading_sample : radial_sample,&data};exr_bitmap inks={0};exr_status status=EXR_OK;exr_icc *profile=NULL;
+  exr_shading_paint_source data={0};exr_paint_source source={sizeof(source),exr_axial_shading_sample,&data};exr_bitmap inks={0};exr_status status=EXR_OK;exr_icc *profile=NULL;
   radial_context radial;
   unsigned device=exr_pdf_colorspace_device(space);
   double *rgb=malloc(AXIAL_SAMPLES*3*sizeof(*rgb));
@@ -176,9 +227,9 @@ static exr_status source_draw(exr_pdf_function *function,exr_pdf_colorspace *spa
       if(len>0 && !data.axial_ux) data.cached_axis=1;
       else if(len>0 && !data.axial_uy) data.cached_axis=2;
     } else {
-      radial.source=&data;radial.cone=radial_setup(coords);source.context=&radial;
+      radial.source=&data;radial.cone=radial_setup(coords);data.radial=radial_sample;data.radial_context=&radial;
     }
-    data.work=work;data.rgb=rgb;data.inks=inks.pixels;
+    data.work=work;data.rgb=rgb;data.inks=inks.pixels;data.rgb_pixel=gradient_pixel;
     status=emit(context,&source,matrix,paint,e);
   }
   exr_icc_free(profile);free(inks.pixels);free(rgb);return status;
@@ -282,11 +333,55 @@ exr_status exr_pdf_shading_draw(exr_pdf_file *file,exr_pdf_file *resource_file,u
       inks=bitmap;inks.pixels=calloc((size_t)bitmap.stride*bitmap.height,1);
       if(!inks.pixels) { status=exr_fail(e,EXR_MEMORY,"PDF function shading ink allocation failed");goto done; }
     }
-    for(i=0;i<RADIAL_SAMPLES*RADIAL_SAMPLES && status==EXR_OK;i++) {
-      unsigned row=i/RADIAL_SAMPLES,col=i%RADIAL_SAMPLES;double rgb[3]={0},u=(col+.5)/RADIAL_SAMPLES,vv=(row+.5)/RADIAL_SAMPLES;
-      double input[2]={domain[0]*(1-u)+domain[1]*u,domain[2]*(1-vv)+domain[3]*vv};
-      if(!col && exr_control_cancel(control,e)!=EXR_OK) { status=EXR_CANCELLED;break; }
-      status=sample(function,space,intent,input,rgb,&inks,i,work,e);store(&bitmap,i,rgb,255);
+    /* Evaluate the original function at every texel. Batch the resulting
+       device colors without interpolating across function discontinuities. */
+    int batch=components<=4 && exr_pdf_colorspace_can_batch(space),have_color=0;
+    double last_color[4],last_rgb[3];
+    for(unsigned row=0;row<RADIAL_SAMPLES && status==EXR_OK;row++) {
+      double vv=(row+.5)/RADIAL_SAMPLES;
+      if(exr_control_cancel(control,e)!=EXR_OK) { status=EXR_CANCELLED;break; }
+      for(unsigned col=0;col<RADIAL_SAMPLES && status==EXR_OK;) {
+        double rgb[3*EXR_PDF_COLOR_BATCH],values[4*EXR_PDF_COLOR_BATCH];
+        unsigned n=batch ? RADIAL_SAMPLES-col : 1;
+        if(n>EXR_PDF_COLOR_BATCH) n=EXR_PDF_COLOR_BATCH;
+        i=row*RADIAL_SAMPLES+col;
+        for(unsigned j=0;j<n;j++) {
+          double u=(col+j+.5)/RADIAL_SAMPLES;
+          double input[2]={domain[0]*(1-u)+domain[1]*u,domain[2]*(1-vv)+domain[3]*vv};
+          if(!batch) status=sample(function,space,intent,input,rgb,&inks,i,work,e);
+          else {
+            double *out=values+j*components;
+            if(!exr_vector_work(work,exr_pdf_function_cost(function)+exr_pdf_colorspace_cost(space))) {
+              status=exr_fail(e,EXR_LIMIT,"PDF shading samples exceed work budget");break;
+            }
+            status=exr_pdf_function_eval_inputs(function,input,out,e);
+            if(status==EXR_OK && inks.pixels) for(unsigned k=0;k<4;k++)
+              inks.pixels[(i+j)*4+k]=(unsigned char)floor(clamp_sample(out[k])*255+.5);
+          }
+          if(status!=EXR_OK) break;
+        }
+        if(batch && status==EXR_OK) {
+          size_t stride=components*sizeof(double);
+          unsigned same=1;
+          while(same<n && !memcmp(values,values+same*components,stride)) same++;
+          if(same==n) {
+            /* Cache only exact runs after evaluating the function. A flat
+               band may be followed by an arbitrarily sharp transition. */
+            if(!have_color || memcmp(last_color,values,stride)) {
+              memcpy(last_color,values,stride);
+              status=exr_pdf_colorspace_rgb_batch(space,values,1,last_rgb,intent,e);
+              if(status!=EXR_OK) break;
+              have_color=1;
+            }
+            store(&bitmap,i,last_rgb,255);
+            for(unsigned j=1;j<n;j++) memcpy(bitmap.pixels+4*(i+j),bitmap.pixels+4*i,4);
+            col+=n;continue;
+          }
+          status=exr_pdf_colorspace_rgb_batch(space,values,n,rgb,intent,e);
+        }
+        if(status==EXR_OK) for(unsigned j=0;j<n;j++) store(&bitmap,i+j,rgb+3*j,255);
+        col+=n;
+      }
     }
     if(status==EXR_OK) status=emit(context,&bitmap,inks.pixels ? &inks : NULL,matrix,paint,e);
   } else if(type==2) {

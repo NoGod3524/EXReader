@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Offline integrity, denominator and targeted replay checks for the blind sample."""
+from collections import Counter
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/hell_corpus"))
+
+import metrics  # noqa: E402
+from report import ENGINES, validate_measurements  # noqa: E402
+from wild_fetch import SOURCES, load_rows, pdf_path, restore, targets, write_json  # noqa: E402
+from wild_probes import examples  # noqa: E402
+import wild_report as wild  # noqa: E402
+import wild_recheck  # noqa: E402
+import wild_full  # noqa: E402
+import wild_compare  # noqa: E402
+import wild_followup  # noqa: E402
+import wild_holdout  # noqa: E402
+import wild_scorecard  # noqa: E402
+import wild_text  # noqa: E402
+
+MANIFEST = wild.PUBLISHED / "manifest.json"
+HOLDOUT = wild.PUBLISHED / "holdout/manifest.json"
+
+
+def evidence(name):
+    return json.loads((wild.PUBLISHED / (name + ".json")).read_bytes())
+
+
+class Sample(unittest.TestCase):
+    def test_locked_prefixes(self):
+        self.assertEqual(sha256(MANIFEST.read_bytes()).hexdigest(),
+                         "8fdf277376aa3c6c7fc752e353e5356df00b1ba8918bce8bef0a86b1fad6f7a8")
+        rows = wild.audit_selection(MANIFEST)
+        self.assertEqual(Counter(r["category"] for r in rows), dict.fromkeys(SOURCES, 100))
+        self.assertEqual(sum(len(r["indices"]) for r in rows), 906)
+        self.assertEqual(sum(r["pages"] for r in rows), 6729)
+        baseline = json.loads((wild.PUBLISHED.parent / "baseline.json").read_bytes())
+        known = {r["sha256"] for r in baseline["documents"]}
+        self.assertFalse(known.intersection(r["sha256"] for r in rows))
+
+    def test_targeting(self):
+        self.assertEqual([targets(n) for n in (None, 1, 2, 3, 10)], [[0], [0], [0, 1], [0, 1], [0, 5]])
+        plan = json.loads(MANIFEST.read_bytes())
+        plan["documents"][0]["indices"] = [0, 1]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "manifest.json"
+            write_json(path, plan)
+            with self.assertRaisesRegex(ValueError, "invalid sample"):
+                load_rows(path)
+
+    def test_drift_does_not_replace_input(self):
+        row = load_rows(MANIFEST)[0]
+        with TemporaryDirectory() as tmp:
+            path = pdf_path(Path(tmp), row["sha256"])
+            path.parent.mkdir()
+            path.write_bytes(b"old")
+            with self.assertRaisesRegex(ValueError, "source drift"):
+                restore(Path(tmp), row)
+            self.assertEqual(path.read_bytes(), b"old")
+
+    def test_sampled_slots(self):
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest("NumPy needed for the capture contract")
+        raw = dict(pages=7, text=["A", "B"], surfaces=[], timings=[[1, 2]], errors=[])
+        row = dict(indices=[0, 3], pages=7, tile=None)
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for i in (0, 1):
+                data = bytes((0, i, 0, 255))
+                (folder / f"{i}.rgba").write_bytes(data)
+                raw["surfaces"].append(dict(slot=i, width=1, height=1, hash=sha256(data).hexdigest()))
+            good = metrics.capture(folder, row, raw, 1)
+            self.assertTrue(good[0]["rendered"] and good[0]["text_ok"])
+            self.assertEqual(good[0]["pages"], 7)
+            wrong = metrics.capture(folder, row, dict(raw, pages=6), 1)
+            self.assertFalse(wrong[0]["rendered"] or wrong[0]["text_ok"])
+            incomplete = metrics.capture(folder, row, dict(raw, surfaces=raw["surfaces"][1:]), 1)
+            self.assertFalse(incomplete[0]["rendered"])
+            self.assertNotIn("timings", incomplete[0])
+            paired = metrics.compare(incomplete, good, folder, folder)
+            self.assertTrue(paired["text_exact"])
+            self.assertNotIn("ssim", paired)
+
+
+class Evidence(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.raw = (wild.PUBLISHED / "results.json").read_bytes()
+        cls.data = json.loads(cls.raw)
+        cls.rows = cls.data["documents"]
+
+    def test_replay(self):
+        run = self.data["run"]
+        self.assertEqual(run["revision"], "8a5b6a8e577b0133d2b660ef01619491091a1920")
+        self.assertEqual((run["pdfjs"], run["selection"], run["rounds"]), ("6.5.438", [], 3))
+        md, stats = wild.render(self.data, sha256(self.raw).hexdigest(), MANIFEST)
+        self.assertEqual(stats, json.loads((wild.PUBLISHED / "summary.json").read_bytes()))
+        self.assertEqual(md, (ROOT / "docs/validation/PDFJS_WILD_500.md").read_text(encoding="utf-8"))
+        self.assertEqual(len(self.rows), 500)
+        for r in self.rows:
+            for engine in ENGINES:
+                self.assertFalse({"text", "surfaces", "file", "output"} & r[engine].keys())
+
+    def test_missing_or_reordered_measurements(self):
+        for rows in (self.rows[:-1], list(reversed(self.rows))):
+            with self.assertRaises(ValueError):
+                wild.validate(dict(self.data, documents=rows), MANIFEST)
+        edited = deepcopy(self.rows[0])
+        edited["native"]["targets"] = 0
+        with self.assertRaises(ValueError):
+            wild.validate(dict(self.data, documents=[edited, *self.rows[1:]]), MANIFEST)
+
+    def test_selected_repetition(self):
+        row = deepcopy(self.rows[0])
+        repeat = dict(self.data, documents=[row], run=dict(self.data["run"], selection=[row["id"]]))
+        row["native"]["timings"][0][0] += 1
+        wild.validate(repeat, MANIFEST)
+        wild.compare_repeat(self.data, repeat)
+        row["native"]["rgba_sha256"] = "0"*64
+        with self.assertRaisesRegex(ValueError, "outcomes changed"):
+            wild.compare_repeat(self.data, repeat)
+
+    def test_errors_count_files(self):
+        records = wild.issues(self.rows)
+        for errors in records.values():
+            for ids in errors.values():
+                self.assertEqual(len(ids), len(set(ids)))
+        for e in ENGINES:
+            self.assertEqual({r["id"] for r in self.rows if r[e].get("errors")},
+                             {doc for issue in records.values() for doc in issue.get(e, [])})
+
+    def test_compatibility_recheck(self):
+        evidence = json.loads((wild.PUBLISHED / "recheck.json").read_bytes())
+        rows = wild_recheck.replay(self.raw, evidence)
+        recovered = set()
+        for old, new in zip(self.rows, rows, strict=True):
+            if old["category"] == "acl-archive" or old["id"] == "court/594us1r53_0pm1":
+                self.assertFalse(old["native"]["rendered"])
+                self.assertTrue(new["native"]["rendered"] and new["native"]["text_ok"], new["id"])
+                self.assertFalse(new["native"].get("white_targets"))
+                self.assertIn("ssim", new["native"]["vs_pdfjs"])
+                self.assertEqual(new["native"], new["wasm"])
+                recovered.add(new["id"])
+        self.assertEqual(set(evidence["changed"]), recovered)
+        self.assertEqual(len(recovered), 101)
+        self.assertEqual(evidence["after"]["rendered"], 477)
+        self.assertEqual(evidence["after"]["text_ok"], 498)
+        changed = deepcopy(rows[0])
+        changed["native"]["rgba_sha256"] = "0"*64
+        with self.assertRaisesRegex(ValueError, "changed native"):
+            wild_recheck.differences(self.rows[:1], [changed])
+
+    def test_final_recheck(self):
+        previous = (wild.PUBLISHED / "recheck.json").read_bytes()
+        final = json.loads((wild.PUBLISHED / "recheck-500.json").read_bytes())
+        rows = wild_recheck.replay(self.raw, final, previous)
+        self.assertEqual(set(final["changed"]), {r["id"] for r in wild_full.targets()})
+        self.assertEqual(len(final["changed"]), 23)
+        self.assertEqual(final["before"], json.loads(previous)["after"])
+        scores = final["after"]
+        self.assertEqual((scores["rendered"], scores["captured_pages"], scores["text_ok"]), (500, 906, 500))
+        self.assertEqual((scores["visual_pairs"], scores["exits"], scores["timeouts"]), (500, 0, 0))
+        for row in rows:
+            for engine in ("native", "wasm"):
+                self.assertFalse(row[engine].get("white_targets") or row[engine].get("errors"), row["id"])
+        with self.assertRaisesRegex(ValueError, "missing preceding"):
+            wild_recheck.replay(self.raw, final)
+        with self.assertRaisesRegex(ValueError, "wrong preceding"):
+            wild_recheck.replay(self.raw, final, previous + b" ")
+
+    def test_full_follow_up(self):
+        final = json.loads((wild.PUBLISHED / "recheck-500.json").read_bytes())
+        full = json.loads((wild.PUBLISHED / "full-23.json").read_bytes())
+        wild_full.validate(full)
+        for key in ("native_sha256", "wasm_sha256", "previous_sha256", "runner_sha256"):
+            self.assertEqual(final[key], full["run"][key])
+        for key in ("manifest_sha256", "pdfjs_zip_sha256"):
+            self.assertEqual(self.data["run"][key], full["run"][key])
+        self.assertEqual(full["run"]["rounds"], 0)
+        self.assertEqual(full["score"]["captured_pages"], 342)
+        self.assertEqual(full["score"]["visual_pairs"], 23)
+        self.assertEqual(full["score"]["text_ok"], 23)
+        for row in full["documents"]:
+            for engine in ENGINES:
+                self.assertFalse(row[engine].get("white_targets"), row["id"])
+        incomplete = deepcopy(full)
+        incomplete["documents"][0]["indices"].pop()
+        with self.assertRaisesRegex(ValueError, "unexpected full-paper target"):
+            wild_full.validate(incomplete)
+
+    def test_paired_probes(self):
+        results = json.loads((wild.PUBLISHED / "probes.json").read_bytes())
+        for key in ("native_sha256", "wasm_sha256", "pdfjs_zip_sha256"):
+            self.assertEqual(results[key], self.data["run"][key])
+        for key, variant, blob in examples():
+            sample = results["probes"][key]
+            record = sample["variant" if variant else "control"]
+            if key != "image-padding":  # compressed bytes can differ with zlib
+                self.assertEqual(sha256(blob).hexdigest(), record["sha256"])
+            for engine in ENGINES:
+                if not variant or engine == "pdfjs":
+                    self.assertTrue(record[engine]["rendered"] and record[engine]["text_ok"])
+                else:
+                    self.assertFalse(record[engine]["rendered"])
+                    self.assertEqual(record[engine]["text_ok"], key == "image-padding")
+                    cause = {"ocr-widths": "requires Widths", "stream-join": "'RGBT'",
+                             "image-padding": "Invalid PDF image dictionary"}[key]
+                    self.assertIn(cause, record[engine]["errors"][0])
+                for field in ("text_sha256", "rgba_sha256"):
+                    if field in record[engine]:
+                        self.assertEqual(record[engine][field], sample["control"][engine][field])
+
+    def test_repaired_probes_and_paper(self):
+        current = json.loads((wild.PUBLISHED / "repaired-probes.json").read_bytes())
+        initial = json.loads((wild.PUBLISHED / "probes.json").read_bytes())
+        evidence = json.loads((wild.PUBLISHED / "recheck.json").read_bytes())
+        for key in ("native_sha256", "wasm_sha256"):
+            self.assertEqual(current[key], evidence[key])
+        self.assertEqual(current["pdfjs_zip_sha256"], initial["pdfjs_zip_sha256"])
+        for key, old in initial["probes"].items():
+            pair = current["probes"][key]
+            self.assertEqual(pair["control"], old["control"])
+            self.assertEqual(pair["variant"]["sha256"], old["variant"]["sha256"])
+            for engine in ENGINES:
+                self.assertEqual(pair["variant"][engine], pair["control"][engine])
+        paper = current["paper"]
+        original = next(r for r in self.rows if r["id"] == "acl-archive/P88-1001")
+        self.assertEqual(paper["sha256"], original["sha256"])
+        self.assertEqual(paper["indices"], list(range(original["pages"])))
+        self.assertEqual(paper["native"], paper["wasm"])
+        for engine in ENGINES:
+            self.assertTrue(paper[engine]["text_ok"] and paper[engine]["rendered"])
+            self.assertEqual(paper[engine]["targets"], original["pages"])
+            self.assertFalse(paper[engine].get("white_targets"))
+
+    def test_public_probe_attribution(self):
+        observed = json.loads((wild.PUBLISHED / "probes.json").read_bytes())["observed"]
+        archived = {r["id"]: r for r in self.rows if r["category"] == "acl-archive"}
+        self.assertEqual(set(observed["archive"]), set(archived))
+        joins = 0
+        for key, pages in observed["archive"].items():
+            self.assertEqual(set(pages), {str(index+1) for index in archived[key]["indices"]})
+            for page, flags in pages.items():
+                self.assertTrue(flags["ccitt"] and flags["invisible_text"] and flags["no_widths"])
+                joins += flags["rg_bt"]
+                for engine in ("native", "wasm"):
+                    errors = archived[key][engine].get("errors", [])
+                    self.assertEqual(flags["rg_bt"], any(s.startswith(f"render p{page} / ") and
+                                                         "'RGBT'" in s for s in errors))
+        self.assertEqual(joins, 83)
+        padding = observed["padding"]
+        self.assertEqual(padding["expected"], ((padding["width"] + 7) // 8) * padding["height"])
+        self.assertEqual(padding["actual"] - padding["expected"], 16)
+        self.assertTrue(padding["zero_tail"])
+
+
+class FullDocuments(unittest.TestCase):
+    def test_text_recovery(self):
+        before, after = evidence("text-before"), evidence("text-audit")
+        locked = load_rows(MANIFEST)
+        for stage, ref, failed, docs, replacements in (
+                (before, evidence("recheck-500"), 25, 19, 78976),
+                (after, evidence("final-6729")["run"], 0, 0, 6398)):
+            self.assertEqual(stage["native_sha256"], ref["native_sha256"])
+            self.assertEqual(stage["manifest_sha256"], sha256(MANIFEST.read_bytes()).hexdigest())
+            self.assertEqual(stage["page_base"], 1)
+            summary = wild_text.summary(stage["documents"])
+            self.assertEqual(summary, stage["summary"])
+            self.assertEqual((summary["files"], summary["pages"]), (500, 6729))
+            self.assertEqual((summary["failed_text_pages"], summary["files_with_text_errors"],
+                              summary["replacement_characters"]), (failed, docs, replacements))
+            for row, source in zip(stage["documents"], locked, strict=True):
+                for key in ("sha256", "id", "pages"):
+                    self.assertEqual(row[key], source[key])
+                for key in ("text_errors", "replacements"):
+                    pages = [err["page"] for err in row[key]]
+                    self.assertEqual(pages, sorted(set(pages)))
+                    self.assertTrue(all(1 <= p <= row["pages"] for p in pages))
+            court = next(r for r in stage["documents"] if r["id"] == "court/594us1r53_0pm1")
+            self.assertEqual(sum(v["replacements"] for v in court["replacements"]), 72642 if failed else 0)
+
+        pins = {r["sha256"]: [v["page"] - 1 for v in r["text_errors"]]
+                for r in before["documents"] if r["text_errors"]}
+        old, fixed = evidence("text-pages-before"), evidence("text-pages-after")
+        for stage, ref in ((old, evidence("recheck-500")), (fixed, evidence("all-6729")["run"])):
+            for k in ("native_sha256", "wasm_sha256"):
+                self.assertEqual(stage[k], ref[k])
+            rows = stage["documents"]
+            validate_measurements(rows, dict(rounds=0, idle_percent=100), sampled=True)
+            self.assertEqual(len(rows), 19)
+            self.assertEqual({r["sha256"]: r["indices"] for r in rows}, pins)
+            for e in ENGINES:
+                passed = stage is fixed or e == "pdfjs"
+                self.assertEqual(sum(r[e]["targets"] for r in rows), 25 if passed else 0)
+                self.assertTrue(all(r[e]["text_ok"] == passed for r in rows))
+        for a, b in zip(old["documents"], fixed["documents"], strict=True):
+            self.assertEqual(a["id"], b["id"])
+            for k in ("text_sha256", "rgba_sha256"):
+                self.assertEqual(a["pdfjs"][k], b["pdfjs"][k])
+                self.assertEqual(b["native"][k], b["wasm"][k])
+
+    def test_full_sweeps(self):
+        raw = (wild.PUBLISHED / "all-6729.json").read_bytes()
+        first, retry = json.loads(raw), evidence("fixed-16")
+        wild_followup.validate(retry, raw)
+        self.assertEqual(first["summary"]["native"]["captured_pages"], 6707)
+        self.assertEqual(len(wild_followup.targets(first)), 16)
+        self.assertEqual(retry["summary"]["sampled_pages"], 409)
+        final = evidence("final-6729")
+        wild_compare.validate(final, MANIFEST)
+        self.assertEqual(final["run"]["scope"], "all")
+        self.assertEqual(final["summary"]["sampled_pages"], 6729)
+        self.assertEqual(final["issues"], {})
+        self.assertEqual(final["outcomes_sha256"],
+                         "31b3d67039ee88ce88acba1ea62894abe539b02f76204afff2f79c7a38ff1a7c")
+        for e in ENGINES:
+            s = final["summary"][e]
+            self.assertEqual((s["rendered"], s["captured_pages"], s["text_ok"]), (500, 6729, 500))
+        changed = set()
+        for a, b in zip(first["documents"], final["documents"], strict=True):
+            for k in ("text_sha256", "rgba_sha256"):
+                self.assertEqual(a["pdfjs"][k], b["pdfjs"][k], b["id"])
+                self.assertEqual(b["native"][k], b["wasm"][k], b["id"])
+            self.assertEqual(a["native"]["text_sha256"], b["native"]["text_sha256"])
+            self.assertEqual(b["native"].get("white_targets"), b["pdfjs"].get("white_targets"))
+            if a["native"]["rendered"] and a["native"]["rgba_sha256"] != b["native"]["rgba_sha256"]:
+                changed.add(b["id"])
+                self.assertGreaterEqual(b["native"]["vs_pdfjs"]["ssim"], a["native"]["vs_pdfjs"]["ssim"])
+        self.assertEqual(changed, {"acl-modern/2023.acl-long.761", "acl-modern/2023.acl-long.165"})
+        final["documents"][0]["indices"].pop()
+        with self.assertRaisesRegex(ValueError, "changed target"):
+            wild_compare.validate(final, MANIFEST)
+
+    def test_gradient_controls(self):
+        before, after = evidence("perf-before"), evidence("perf-after")
+        for key in ("manifest_sha256", "pdfjs_zip_sha256", "node_sha256", "selection", "build", "cpu"):
+            self.assertEqual(before["run"][key], after["run"][key])
+        for stage in (before, after):
+            self.assertEqual(stage["run"]["rounds"], 5)
+            self.assertEqual(len(stage["documents"]), 33)
+            validate_measurements(stage["documents"], stage["run"])
+            for row in stage["documents"]:
+                for e in ENGINES:
+                    self.assertEqual(len(row[e]["timings"]), 5)
+                self.assertEqual(row["native"]["rgba_sha256"], row["wasm"]["rgba_sha256"])
+        changed = []
+        for a, b in zip(before["documents"], after["documents"], strict=True):
+            self.assertEqual((a["id"], a["sha256"]), (b["id"], b["sha256"]))
+            self.assertEqual(a["pdfjs"]["rgba_sha256"], b["pdfjs"]["rgba_sha256"])
+            if a["native"]["rgba_sha256"] != b["native"]["rgba_sha256"]:
+                changed.append(b["id"])
+                self.assertGreaterEqual(b["native"]["vs_pdfjs"]["ssim"], a["native"]["vs_pdfjs"]["ssim"])
+        self.assertEqual(changed, ["real-samples/shading-mesh7-cmyk"])
+
+    def test_host_fonts(self):
+        sample = evidence("host-fonts")
+        final = evidence("final-6729")["run"]
+        for k in ("native_sha256", "wasm_sha256"):
+            self.assertEqual(sample[k], final[k])
+        source = {r["id"]: r for r in evidence("../baseline")["documents"]}
+        self.assertEqual(len(sample["fonts"]), 12)
+        self.assertEqual(len({r["id"] for r in sample["documents"]}), 12)
+        for r in sample["documents"]:
+            base = source[r["id"]]
+            self.assertEqual((r["sha256"], r["pdfjs"]), (base["sha256"], base["pdfjs"]["rgba_sha256"]))
+            self.assertGreaterEqual(r["family"]["ssim"], max(0.98, r["single"]["ssim"]))
+
+    def test_truncated_streams(self):
+        sample = evidence("recovery")
+        validate_measurements(sample["documents"], sample["run"])
+        source = {r["id"]: r for r in evidence("../baseline")["documents"]}
+        final = evidence("final-6729")["run"]
+        for k in ("native_sha256", "wasm_sha256", "pdfjs_zip_sha256"):
+            self.assertEqual(sample["run"][k], final[k])
+        self.assertEqual(len(sample["documents"]), 2)
+        for row, length in zip(sample["documents"], (25, 12), strict=True):
+            base = source[row["id"]]
+            self.assertEqual(row["sha256"], base["sha256"])
+            self.assertEqual(base["native"]["text_ok"], length == 25)
+            for e in ENGINES:
+                self.assertTrue(row[e]["rendered"])
+                self.assertEqual(row[e]["text_chars"], length)
+                self.assertEqual(row[e]["text_sha256"], base["pdfjs"]["text_sha256"])
+            self.assertEqual(row["native"]["rgba_sha256"], row["wasm"]["rgba_sha256"])
+
+    def test_independent_holdout(self):
+        self.assertEqual(sha256(HOLDOUT.read_bytes()).hexdigest(),
+                         "900176bd5060997c311d517e6bc89788a0f4248f79415f2753da467b047c57b1")
+        rows = wild_holdout.validate(HOLDOUT)
+        self.assertEqual(Counter(r["category"] for r in rows), dict.fromkeys(SOURCES, 100))
+        self.assertEqual(sum(r["pages"] for r in rows), 6821)
+        self.assertEqual(sum(len(r["indices"]) for r in rows), 909)
+        blind = evidence("holdout/blind-500")
+        wild_compare.validate(blind, HOLDOUT)
+        self.assertEqual(blind["run"]["scope"], "sample")
+        self.assertEqual(blind["summary"]["sampled_pages"], 909)
+        self.assertEqual(blind["outcomes_sha256"],
+                         "7d902fe7010833fcc893e9cc529c126264a9fcf0add71b71ac99b46529aa4ad8")
+        for e in ENGINES:
+            s = blind["summary"][e]
+            expected = (500, 909, 500) if e == "pdfjs" else (497, 906, 498)
+            self.assertEqual((s["rendered"], s["captured_pages"], s["text_ok"]), expected)
+            self.assertEqual((s["opened"], s["timeouts"], s["exits"]), (500, 0, 0))
+        final = evidence("final-6729")["run"]
+        for k in ("native_sha256", "wasm_sha256", "runner_sha256", "comparison_sha256",
+                  "pdfjs_zip_sha256", "node_sha256", "rounds"):
+            self.assertEqual(blind["run"][k], final[k])
+        with self.assertRaisesRegex(ValueError, "wrong study identity"):
+            wild_compare.validate(blind, MANIFEST)
+
+    def test_published_tables(self):
+        tables = wild_scorecard.render(evidence("final-6729"), evidence("holdout/blind-500"))
+        self.assertEqual(tables, (wild.PUBLISHED / "tables.md").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

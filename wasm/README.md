@@ -37,12 +37,37 @@ Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels t
 
 | Artifact | `179838178` bytes | Current bytes |
 | --- | ---: | ---: |
-| `exreader.wasm` | 3,999,148 | 2,444,635 |
-| gzip level 9 | 1,752,362 | 1,196,997 |
-| Brotli, Node defaults | 1,400,982 | 993,464 |
-| `exreader.js` | 27,755 | 27,700 |
+| `exreader.wasm` | 3,999,148 | 2,461,345 |
+| gzip level 9 | 1,752,362 | 1,209,199 |
+| Brotli, Node defaults | 1,400,982 | 1,005,632 |
+| `exreader.js` | 27,755 | 27,889 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `bf457f69daa504cf49e95346eaa23e803c575a6fa813975e977ca1f6a887bbd6`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `719a497b3e0d11daff2c5755ba9f29a9ba901f3faddec2f0e67ffcc5212e25d4`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+
+## Font families and optional content
+
+Pass one font or an array of 1–32 faces as `fallback` on the direct engine, Worker or pool. Put the general fallback first. For the Latin Standard 14 fonts, the reader uses the available family and style information to choose among sans, serif and monospaced faces and their bold and italic variants. The [12-face comparison](../tools/hell_corpus/wild/host-fonts.json) used host-supplied fonts. Applications must provide their own font bytes.
+
+After opening a document, the same calls work with all three engines.
+
+```js
+const layers = await pdf.ocgs();
+const layer = layers.find(item => item.objectNumber && !item.locked);
+if (layer) {
+  await pdf.setLayerVisibility(layer.objectNumber, !layer.visible);
+  try {
+    const page = await pdf.render(0, 640);
+    console.log(layer.name, page.width, page.height);
+  } finally {
+    await pdf.setLayerVisibility(layer.objectNumber, null);
+  }
+}
+const fields = await pdf.signatures();
+```
+
+Use the PDF object number for an override. `parent` indexes the snapshot. A boolean changes subsequent page and tile rendering. `null` restores the file default. Unknown or locked layers reject changes. A pool applies each change to all Workers before dispatching subsequent renders. Reopening clears overrides. The source bytes and extracted text, including text in hidden layers, stay unchanged.
+
+The painter honors marked content, XObject visibility and the four `/OCMD` membership policies. Visibility expressions (`/VE`) are unsupported. For range-backed documents, `ocgs()` and `signatures()` require the full source. Signature fields describe the PDF structure only. Verifying the signatures and certificate chain requires a separate verifier.
 
 ## Browser Worker
 
@@ -293,7 +318,7 @@ The following sizes are bytes. Code and data count section payloads, so the tota
 | `75258d97f` | 1,623,223 | 668,229 | 2,297,692 |
 | `d24f5427e` | 2,457,756 | 669,124 | 3,133,588 |
 | `179838178` | 2,567,439 | 1,424,926 | 3,999,148 |
-| Current | 1,566,298 | 871,266 | 2,444,635 |
+| Current | 1,572,932 | 881,103 | 2,461,345 |
 
 The first increase was mostly code. The second added 755,802 bytes of data, including the font and the CMaps. With a host font and the Release `-O3` defaults, the module measured 3,442,797 bytes with default Asyncify instrumentation, 2,672,989 with the targeted callbacks and 2,579,654 with Asyncify disabled for measurement. The last configuration cannot stream PDFs.
 

@@ -37,6 +37,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
   const m = await createEXReader(wasmBinary ? { wasmBinary: bytesOf(wasmBinary) } : {});
   const extended = typeof m._web_inspect === "function";
   let source=null, stream=null, destroyed=false, count=0;
+  const visibility=new Map();
   let tail=Promise.resolve(), queued=0, epoch=0, active=null;
   function check(status) {
     if (active?.error) throw active.error;
@@ -188,6 +189,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       : invoke("web_open",p,n)),status=>{
       check(status);
       source=extended ? next : null;
+      visibility.clear();
       stream=null;
       return count=m._web_pages();
     });
@@ -204,6 +206,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
         check(await input(pass,(p,n)=>invoke("web_open_source",contentLength,next.chunkSize,p,n),true));
         count=m._web_pages();
         source=null;
+        visibility.clear();
       } else await open(next.prefix,{password:pass},true);
       next.stats.linearized=!!input(next.prefix.subarray(0,65536),(p,n)=>m._web_linearized(p,n,contentLength));
       stream=rangeSupported ? next : {stats:next.stats};
@@ -222,6 +225,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     }));
   }
   function dispose() {
+    visibility.clear();
     m._web_close(); source=stream=null; count=0;
     if (destroyed) m._web_font(0,0);
   }
@@ -230,7 +234,21 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     if (active) active.controller.abort();
     else dispose();
   }
-  if (fallback) input(fallback,(p,n)=>check(m._web_font(p,n)));
+  if (Array.isArray(fallback)) {
+    if (!fallback.length || fallback.length>32) throw new RangeError("Expected 1 to 32 fallback faces");
+    if (!m._web_fonts) throw new Error("This build does not support multiple fonts");
+    // wasm32 exr_font_input is a pointer, byte length and face index.
+    const entries=new Uint32Array(3*fallback.length);
+    function add(i) {
+      if (i===fallback.length)
+        return input(new Uint8Array(entries.buffer),p=>check(m._web_fonts(p,i)));
+      return input(fallback[i],(p,n)=>{
+        entries[3*i]=p;entries[3*i+1]=n;
+        return add(i+1);
+      });
+    }
+    add(0);
+  } else if (fallback) input(fallback,(p,n)=>check(m._web_font(p,n)));
   const methods={
     pageInfo: i=>inspect(0,i),
     render(i,width=640) {
@@ -258,6 +276,19 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     annotations,
     links: i=>map(annotations(i),items=>items.filter(a=>a.kind==="Link" && (a.uri || a.page!==null))),
     metadata: ()=>map(inspect(3),Object.fromEntries),
+    ocgs: ()=>map(inspect(6),items=>items.map(item=>({...item,defaultVisible:item.visible,
+      visible:visibility.get(item.objectNumber) ?? item.visible}))),
+    signatures: ()=>inspect(7),
+    setLayerVisibility(objectNumber,visible) {
+      requireReader();page(0);
+      if (!Number.isSafeInteger(objectNumber) || objectNumber<1 || objectNumber>0xffffffff ||
+          (visible!==null && typeof visible!=="boolean")) throw new TypeError("Invalid PDF layer or visibility");
+      return map(invoke("web_layer",objectNumber,visible===null ? -1 : +visible),status=>{
+        check(status);
+        if (visible===null) visibility.delete(objectNumber);
+        else visibility.set(objectNumber,visible);
+      });
+    },
     outline: ()=>map(inspect(5),items=>items.filter(item=>!item.tagged)),
     structure() {
       return map(inspect(5),items=>{
@@ -295,7 +326,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       if (!destroyed) { destroyed=true; close(); }
     },
   };
-  const complete=new Set(["save","setFormField","formFields","outline","structure"]);
+  const complete=new Set(["save","setFormField","formFields","outline","structure","ocgs","signatures"]);
   for (const [name,fn] of Object.entries(methods)) api[name]=(...args)=>{
     const signal=(name==="textLayer" ? args[1] : args[2])?.signal;
     if (!queued && !stream?.stats.rangeSupported && !signal) return fn(...args);

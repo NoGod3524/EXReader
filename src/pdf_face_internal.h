@@ -5,6 +5,18 @@
 #include "font_outline_internal.h"
 #include FT_CID_H
 typedef struct exr_pdf_face exr_pdf_face;
+/* Some CFF substitutes declare the slant only in the PostScript style
+   suffix. Use the same evidence for both selection and synthesis. */
+static inline unsigned exr_pdf_host_style(FT_Face face) {
+  unsigned style=(face->style_flags&FT_STYLE_FLAG_BOLD ? EXR_GLYPH_BOLD : 0) |
+                 (face->style_flags&FT_STYLE_FLAG_ITALIC ? EXR_GLYPH_ITALIC : 0);
+  const char *name=FT_Get_Postscript_Name(face),*suffix=name ? strrchr(name,'-') : NULL;
+  if(suffix) {
+    if(strstr(suffix,"Italic") || strstr(suffix,"Oblique")) style|=EXR_GLYPH_ITALIC;
+    if(strstr(suffix,"Bold")) style|=EXR_GLYPH_BOLD;
+  }
+  return style;
+}
 static inline int exr_pdf_symbol_font(const exr_pdf_font_info *info) {
   return !info->program && !info->composite && info->kind!=EXR_PDF_TYPE3 && info->base_name &&
     (!strcmp(info->base_name,"Symbol") || !strcmp(info->base_name,"ZapfDingbats"));

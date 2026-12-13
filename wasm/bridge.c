@@ -63,6 +63,12 @@ WEB void web_close(void) {
     exr_fixed_free(doc);
     doc = NULL;
 }
+WEB int web_fonts(const exr_font_input *inputs,size_t count) {
+    exr_font *next=NULL;
+    int status=exr_font_create(inputs,count,&next,&error);
+    if(!status) { exr_font_free(fallback);fallback=next; }
+    return status;
+}
 WEB int web_font(const void *bytes, size_t size) {
     exr_font_input input = {bytes, size, 0};
     exr_font_free(fallback);
@@ -93,6 +99,9 @@ WEB int web_open_source(size_t size,size_t chunk,const void *password,size_t len
     return status;
 }
 #endif
+WEB int web_layer(unsigned object,int visible) {
+    return exr_pdf_set_layer_visibility(doc,object,visible,&error);
+}
 WEB int web_open(const void *bytes, size_t size) {
     return web_open_password(bytes,size,NULL,0);
 }

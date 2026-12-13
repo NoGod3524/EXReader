@@ -235,6 +235,16 @@ static void dashes(void) {
   { const double invalid[2]={0,0}; CHECK(exr_vector_dash(&line,invalid,2,0,&dashed,&work,NULL,&error)==EXR_ARGUMENT && !dashed.points); }
   { const double invalid[2]={1,-1}; CHECK(exr_vector_dash(&line,invalid,2,0,&dashed,&work,NULL,&error)==EXR_ARGUMENT && !dashed.points); }
   { const double tiny[2]={1e-300,1e-300}; CHECK(exr_vector_dash(&line,tiny,2,0,&dashed,&work,NULL,&error)==EXR_LIMIT && !dashed.points); }
+  /* The final half-ULP of a partially consumed dash rounds to the
+     current point. Preserve the following gap rather than restarting. */
+  { const double steps[2]={1,1}; exr_vector_polyline span={0};
+    exr_vector_segment edge[2]={{EXR_VECTOR_MOVE,{{11274.75,0}}},{EXR_VECTOR_LINE,{{11278.75,0}}}};
+    OK(exr_vector_flatten(edge,2,NULL,.1,&span,&work,NULL,&error));
+    OK(exr_vector_dash(&span,steps,2,1-ldexp(1.,-40),&dashed,&work,NULL,&error));
+    CHECK(dashed.contour_count==2);
+    interval(&dashed,0,11275.75,11276.75);interval(&dashed,1,11277.75,11278.75);
+    exr_vector_polyline_free(&span);exr_vector_polyline_free(&dashed);
+  }
   CHECK(exr_vector_dash(&line,pattern,2,0,&line,&work,NULL,&error)==EXR_ARGUMENT && line.points);
   { exr_control control={0}; unsigned calls=2; control.context=&calls; control.cancelled=cancel;
     CHECK(exr_vector_dash(&line,pattern,2,0,&dashed,&work,&control,&error)==EXR_CANCELLED && !dashed.points);

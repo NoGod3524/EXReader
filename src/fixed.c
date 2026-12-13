@@ -30,6 +30,9 @@ static exr_status geometry_valid(const exr_page_geometry *g,exr_error *e) {
   }
   return status;
 }
+void *exr_fixed_provider(exr_fixed_document *doc,exr_fixed_draw_ex_fn provider) {
+  return doc && doc->draw_ex==provider && !doc->busy ? doc->context : NULL;
+}
 void exr_fixed_free(exr_fixed_document *d) {
   size_t i; if(!d) return;
   if(d->release) d->release(d->context);

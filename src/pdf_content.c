@@ -43,6 +43,8 @@ typedef struct {
   exr_pdf_file *file; uint32_t resources; const exr_control *control;
   marked_content *marks;
   exr_pdf_draw_callbacks callbacks; void *context; unsigned graphics;
+  const exr_pdf_layer_table *layers;
+  unsigned hidden;
   content_path path; dash_profile *profiles; size_t profile_bytes,path_bytes,inline_work;
   content_state state,stack[128]; size_t depth,floor,sequence,font_count,font_bytes,operations,form_depth;
   stream_frame *forms[STREAM_DEPTH];
@@ -175,7 +177,7 @@ static char text_separator(content_reader *r,const exr_pdf_text_glyph *g,const e
   return separator;
 }
 static exr_status emit_glyph(content_reader *r,const exr_pdf_text_glyph *g,exr_error *error) {
-  exr_status status=r->callbacks.glyph ? r->callbacks.glyph(r->context,g,error) : EXR_OK;
+  exr_status status=r->callbacks.glyph && !r->hidden ? r->callbacks.glyph(r->context,g,error) : EXR_OK;
   if(status!=EXR_OK) return status;
   if(error->code!=EXR_OK) return error->code;
   if(r->marks && g->character.text.size) {
@@ -245,7 +247,7 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
       memcpy(m->space_stack,m->stack,m->depth*sizeof(*m->stack));
     } else if((status=emit_glyph(r,g,error))!=EXR_OK) return status;
     /* A CharProc can reuse the glyph scratch once its CTM is computed. */
-    if(r->graphics && font->kind==EXR_PDF_TYPE3 && r->state.mode!=3 && r->state.mode!=7) {
+    if(r->graphics && !r->hidden && font->kind==EXR_PDF_TYPE3 && r->state.mode!=3 && r->state.mode!=7) {
       if((status=type3(r,g,last && at==n,error))!=EXR_OK) return status;
     }
     if(!translate(r->matrix,font->vertical ? 0 : advance*r->state.scale,font->vertical ? advance : 0)) return exr_fail(error,EXR_LIMIT,"PDF text position exceeds coordinate budget");
@@ -308,7 +310,7 @@ static int line_parameter(content_reader *r,const char *name,double value) {
   }
   return 1;
 }
-static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,int parent_cmyk,int *present,exr_error *e) {
+static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,unsigned parent_space,int *present,exr_error *e) {
   uint32_t id;const exr_pdf_value *v;int isolated=0,knockout=0;exr_status status;const char *keys[]={"I","K"};size_t i;
   *present=0;status=resolved(file,group,&group,e);if(status!=EXR_OK) return status;
   v=exr_pdf_value_at(file,group);if(!v || v->kind==EXR_PDF_NULL) return EXR_OK;
@@ -323,16 +325,36 @@ static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,int par
   }
   if(resolved(file,exr_pdf_get(file,group,"CS"),&id,e)!=EXR_OK) return e->code;
   v=exr_pdf_value_at(file,id);
+  /* Isolated ICC RGB groups can composite in the display RGB space.
+     Validate the profile through the regular color-space parser. */
+  if((isolated || page==EXR_PDF_GROUP_PAGE_CONTEXT) && v && v->kind==EXR_PDF_ARRAY) {
+    uint32_t family;
+    if(resolved(file,v->first,&family,e)!=EXR_OK) return e->code;
+    if(name_is(file,family,"ICCBased")) {
+      exr_pdf_colorspace *model=NULL;
+      if(exr_pdf_colorspace_open(file,id,file,EXR_PDF_NONE,NULL,&model,e)!=EXR_OK) return e->code;
+      unsigned components=exr_pdf_colorspace_components(model);
+      exr_pdf_colorspace_free(model);
+      if(components==3) {
+        *present=EXR_PDF_GROUP_ISOLATED|EXR_PDF_GROUP_RGB|(knockout ? EXR_PDF_GROUP_KNOCKOUT : 0);
+        return EXR_OK;
+      }
+    }
+    v=exr_pdf_value_at(file,id);
+  }
   if(v && v->kind!=EXR_PDF_NULL && !name_is(file,id,"DeviceRGB") && !name_is(file,id,"DeviceGray") &&
      !name_is(file,id,"G") && !name_is(file,id,"DeviceCMYK") && !name_is(file,id,"CMYK"))
     return exr_fail(e,EXR_UNSUPPORTED,"PDF group blending space must be a device space");
   /* Context 2 is a soft-mask root, which has no parent to inherit CS from
      (ISO 32000-1 table 147). Only actual pages force isolation. */
-  /* Nonisolated groups inherit (ISO 32000-1 11.7.2). Adobe also emits a
-     redundant CMYK declaration: tolerate it only with a proven CMYK parent. */
-  if(!page && !isolated && v && v->kind!=EXR_PDF_NULL &&
-     !(parent_cmyk && (name_is(file,id,"DeviceCMYK") || name_is(file,id,"CMYK"))))
-    return exr_fail(e,EXR_FORMAT,"Only isolated PDF groups may specify a different blending space");
+  /* Nonisolated groups inherit. Some producers repeat the parent's
+     device space explicitly. A real change still requires isolation. */
+  if(!page && !isolated && v && v->kind!=EXR_PDF_NULL) {
+    unsigned space=name_is(file,id,"DeviceRGB") ? EXR_GROUP_RGB :
+      (name_is(file,id,"DeviceGray") || name_is(file,id,"G")) ? EXR_GROUP_GRAY : EXR_GROUP_CMYK;
+    if(space!=parent_space)
+      return exr_fail(e,EXR_FORMAT,"Only isolated PDF groups may specify a different blending space");
+  }
   *present=(page==EXR_PDF_GROUP_PAGE_CONTEXT || isolated ? EXR_PDF_GROUP_ISOLATED : EXR_PDF_GROUP_NONISOLATED) | (knockout ? EXR_PDF_GROUP_KNOCKOUT : 0);
   if(v && v->kind!=EXR_PDF_NULL && (name_is(file,id,"DeviceGray") || name_is(file,id,"G"))) *present|=EXR_PDF_GROUP_GRAY;
   if(v && v->kind!=EXR_PDF_NULL && (name_is(file,id,"DeviceCMYK") || name_is(file,id,"CMYK"))) *present|=EXR_PDF_GROUP_CMYK;
@@ -484,7 +506,8 @@ static int image_cover(const content_reader *r,const exr_pdf_file *operands,int 
 }
 static exr_status path_event(content_reader *r,const exr_vector_segment *segments,size_t count,unsigned flags,exr_vector_rule rule,exr_error *error) {
   exr_pdf_path_paint path={0}; exr_status status;
-  if(!r->callbacks.path) return EXR_OK;
+  if(r->hidden) flags&=EXR_PDF_CLIP;
+  if(!flags || !r->callbacks.path) return EXR_OK;
   path.segments=segments; path.count=count; path.flags=flags; path.rule=rule; paint_state(r,&path.paint);
   status=r->callbacks.path(r->context,&path,error); return status==EXR_OK && error->code!=EXR_OK ? error->code : status;
 }
@@ -561,7 +584,16 @@ static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const
   if(!strcmp(name,"m") || !strcmp(name,"l") || !strcmp(name,"c") || !strcmp(name,"v") || !strcmp(name,"y") || !strcmp(name,"h") || !strcmp(name,"re")) {
     expected=!strcmp(name,"h") ? 0 : !strcmp(name,"c") ? 6 : !strcmp(name,"re") || !strcmp(name,"v") || !strcmp(name,"y") ? 4 : 2;
     if(r->inside || count!=expected) goto invalid;
-    for(i=0;i<count;i++) if(!numeric(arena,values[i],&numbers[i])) goto invalid;
+    /* Office drawings can store paths in integer EMUs. Permit a larger
+       operand only along a shrinking axis. world_point still validates
+       every transformed coordinate against the normal device limit. */
+    for(i=0;i<count;i++) if(!numeric(arena,values[i],&numbers[i])) {
+      const exr_pdf_value *value=exr_pdf_value_at(arena,values[i]);
+      const double *m=r->state.ctm+2*(i%2);
+      if(!value || value->kind!=EXR_PDF_INT || value->u.integer<INT32_MIN ||
+         value->u.integer>INT32_MAX || hypot(m[0],m[1])>=1) goto invalid;
+      numbers[i]=(double)value->u.integer;
+    }
     if(!strcmp(name,"h")) return append_path(r,EXR_VECTOR_CLOSE,NULL,error);
     if(!strcmp(name,"re")) {
       const double x[4]={numbers[0],numbers[0]+numbers[2],numbers[0]+numbers[2],numbers[0]},y[4]={numbers[1],numbers[1],numbers[1]+numbers[3],numbers[1]+numbers[3]};
@@ -584,6 +616,7 @@ static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const
   }
   if(!strcmp(name,"sh")) {
     uint32_t shading=EXR_PDF_NONE;
+    if(r->hidden) return EXR_OK;
     if(count!=1 || resource(r,arena,values[0],"Shading",&shading,error)!=EXR_OK) goto invalid;
     if(!r->callbacks.shading && !r->callbacks.source) return exr_fail(error,EXR_UNSUPPORTED,"Drawing consumer does not support PDF shadings");
     return shading_operation(r,shading,error);
@@ -646,6 +679,7 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
   uint32_t saved_resources=r->resources; size_t saved_floor=r->floor,saved_depth=r->depth,i,n;
   unsigned saved_inside=r->inside,saved_positioned=r->positioned,saved_compatibility=r->compatibility;
   unsigned saved_type3=r->type3,saved_declared=r->declared,saved_uncolored=r->uncolored;
+  unsigned saved_hidden=r->hidden;
   const unsigned char *data; exr_status status;int started=0;
   /* Rendering and page text snapshots share the full stream budget. The
      private unmarked exr_pdf_text_ops visitor retains its 32-level limit. */
@@ -701,6 +735,7 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
   memcpy(r->previous,saved->previous,sizeof(r->previous));
   r->inside=saved_inside; r->positioned=saved_positioned; r->compatibility=saved_compatibility;
   r->type3=saved_type3; r->declared=saved_declared; r->uncolored=saved_uncolored;
+  r->hidden=saved_hidden;
   memcpy(r->matrix,saved->matrix,sizeof(r->matrix)); memcpy(r->line,saved->line,sizeof(r->line));
   exr_status restored=event(r,EXR_PDF_RESTORE,cleanup_error(r));
   if(status==EXR_OK && restored!=EXR_OK) { status=restored; *error=r->cleanup; }
@@ -739,8 +774,8 @@ static exr_status form(content_reader *r,uint32_t id,exr_error *error) {
   }
   if(r->graphics) {
     if(resolved(r->file,exr_pdf_get(r->file,id,"Group"),&value,error)!=EXR_OK) return error->code;
-    if(group_space(r->file,value,0,r->callbacks.image_space &&
-       r->callbacks.image_space(r->context)==EXR_GROUP_CMYK,&layer,error)!=EXR_OK) return error->code;
+    if(group_space(r->file,value,0,r->callbacks.image_space ?
+       r->callbacks.image_space(r->context) : 0,&layer,error)!=EXR_OK) return error->code;
   }
   if(resolved(r->file,exr_pdf_get(r->file,id,"Resources"),&value,error)!=EXR_OK) return error->code;
   if(value!=EXR_PDF_NONE && exr_pdf_value_at(r->file,value)->kind!=EXR_PDF_NULL) {
@@ -794,6 +829,39 @@ static exr_status run_child(content_reader *r,stream_frame *frame,exr_error *err
   }
   return status;
 }
+static int group_visible(const exr_pdf_layer_table *table,uint32_t id) {
+  size_t lo=0,hi=table->count;
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(table->groups[mid].id<id) lo=mid+1;else hi=mid;
+  }
+  return lo==table->count || table->groups[lo].id!=id || table->groups[lo].visible;
+}
+static exr_status layer_hidden(content_reader *r,uint32_t id,unsigned *hidden,exr_error *e) {
+  uint32_t kind,policy,groups;
+  *hidden=0;
+  if(id==EXR_PDF_NONE) return EXR_OK;
+  if(resolved(r->file,exr_pdf_get(r->file,id,"Type"),&kind,e)!=EXR_OK) return e->code;
+  if(!name_is(r->file,kind,"OCMD")) {
+    *hidden=!group_visible(r->layers,id);return EXR_OK;
+  }
+  if(exr_pdf_get(r->file,id,"VE")!=EXR_PDF_NONE)
+    return exr_fail(e,EXR_UNSUPPORTED,"PDF layer visibility expressions are unsupported");
+  if(resolved(r->file,exr_pdf_get(r->file,id,"P"),&policy,e)!=EXR_OK ||
+     resolved(r->file,exr_pdf_get(r->file,id,"OCGs"),&groups,e)!=EXR_OK) return e->code;
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,groups);
+  int array=v && v->kind==EXR_PDF_ARRAY;
+  unsigned on=0,n=0;
+  for(uint32_t at=array ? v->first : groups;at!=EXR_PDF_NONE;) {
+    uint32_t g,next=array ? exr_pdf_value_at(r->file,at)->next : EXR_PDF_NONE;
+    if(++n>4096 || ++r->operations>1048576) return exr_fail(e,EXR_LIMIT,"PDF layer membership limit");
+    if(resolved(r->file,at,&g,e)!=EXR_OK) return e->code;
+    on+=group_visible(r->layers,g);at=next;
+  }
+  if(n) *hidden=name_is(r->file,policy,"AllOn") ? on!=n : name_is(r->file,policy,"AllOff") ? on!=0 :
+    name_is(r->file,policy,"AnyOff") ? on==n : !on;
+  return EXR_OK;
+}
 static exr_status content_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
   content_reader *r=context; double numbers[6]; size_t i; uint32_t id;
   stream_frame *frame=r->form_depth ? r->forms[r->form_depth-1] : NULL;
@@ -805,6 +873,19 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     }
     exr_status status=run_child(r,frame,error);
     if(status!=EXR_OK) return status;
+  }
+  /* Hidden marked content still advances the text matrix and applies
+     state changes. Suppress only paint, including nested objects. */
+  if(r->layers && r->layers->count) {
+    if(!strcmp(name,"EMC")) { if(r->hidden) r->hidden--; return EXR_OK; }
+    if(!strcmp(name,"BDC") || !strcmp(name,"BMC")) {
+      if(r->hidden) r->hidden++;
+      else if(count==2 && !strcmp(name,"BDC") && name_is(arena,values[0],"OC")) {
+        if(lookup_resource(r,arena,values[1],"Properties",&id,NULL,1,error)!=EXR_OK) return error->code;
+        return layer_hidden(r,id,&r->hidden,error);
+      }
+      return EXR_OK;
+    }
   }
   if(r->marks) {
     marked_content *m=r->marks;
@@ -844,6 +925,7 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     if(status!=EXR_OK || handled) return status;
   }
   if(!strcmp(name,"BI")) {
+    if(r->hidden) return EXR_OK;
     paint_state(r,&r->event_paint);
     if(r->inside || count!=1 || exr_pdf_value_at(arena,values[0])->kind!=EXR_PDF_STREAM) goto invalid;
     if(r->uncolored) {
@@ -879,7 +961,14 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
   }
   if(!strcmp(name,"Do")) {
     uint32_t subtype,object=0;
+    if(r->hidden) return EXR_OK;
     if(r->inside || count!=1 || lookup_resource(r,arena,values[0],"XObject",&id,r->marks ? &object : NULL,0,error)!=EXR_OK) goto invalid;
+    if(r->layers && r->layers->count) {
+      uint32_t oc;unsigned hidden;
+      if(resolved(r->file,exr_pdf_get(r->file,id,"OC"),&oc,error)!=EXR_OK ||
+         layer_hidden(r,oc,&hidden,error)!=EXR_OK) return error->code;
+      if(hidden) return EXR_OK;
+    }
     if(resolved(r->file,exr_pdf_get(r->file,id,"Subtype"),&subtype,error)!=EXR_OK) return error->code;
     if(name_is(r->file,subtype,"Image")) {
       int cover[4];
@@ -975,6 +1064,7 @@ static exr_status walk_content(exr_pdf_file *file,uint32_t resources,const void 
   r=calloc(1,sizeof(*r)); if(!r) return exr_fail(error,EXR_MEMORY,"PDF content state allocation failed");
   r->file=file; r->resources=resources; r->control=control; r->callbacks=*callbacks; r->context=context; r->state.scale=1; r->graphics=graphics;
   r->marks=marks;
+  r->layers=graphics ? *exr_pdf_layer_slot(file) : NULL;
   r->color_work=callbacks->work ? callbacks->work : &r->local_color_work;
   r->state.paint.fill.space=r->state.paint.stroke.space=EXR_PDF_DEVICE_GRAY; r->state.paint.fill.alpha=r->state.paint.stroke.alpha=1;
   r->state.paint.line=(exr_vector_stroke_style){1,10,EXR_VECTOR_BUTT,EXR_VECTOR_MITER};

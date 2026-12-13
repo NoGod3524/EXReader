@@ -109,6 +109,9 @@ typedef struct {
   double axial_scale,axial_x,axial_y,axial_ux,axial_uy,axial_length;
   double cached_coord[2],cached_color[2][4],cached_shape[2];
   unsigned type,extend0,extend1,cached_space,cached_axis,cached_slot;
+  exr_paint_sample_fn radial;
+  void *radial_context;
+  int (*rgb_pixel)(void *context,double px,double py,const double inv[6],double rgb[4]);
 } exr_shading_paint_source;
 exr_status exr_axial_shading_sample(void *context,double x,double y,unsigned space,
                                     double color[4],double *shape,double *opacity,exr_error *error);

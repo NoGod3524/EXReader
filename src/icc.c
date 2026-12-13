@@ -269,6 +269,7 @@ exr_status exr_axial_shading_sample(void *context,double x,double y,unsigned spa
   const unsigned samples=512u;
   exr_shading_paint_source *s=context;double t=0,coord=0;unsigned index,count=space==EXR_GROUP_CMYK ? 4 : 3;double fraction;int cacheable=0;
   double scale,px,py,ux,uy,length;
+  if(s->radial) return s->radial(s->radial_context,x,y,space,color,shape,opacity,e);
   if(!exr_vector_work(s->work,1)) return exr_fail(e,EXR_LIMIT,"PDF shading scan exceeds work budget");
   *shape=0;*opacity=1;
   scale=s->axial_scale;px=s->axial_x;py=s->axial_y;ux=s->axial_ux;uy=s->axial_uy;length=s->axial_length;

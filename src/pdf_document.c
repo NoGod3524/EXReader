@@ -17,10 +17,12 @@ typedef struct {
   exr_page_annotation *annotations; size_t annotation_count;
   exr_pdf_crypt crypt; exr_mapping mapping; int mapped;
   exr_pdf_source *source; int indexed;
+  exr_pdf_layer_table layers;
 } pdf_document;
 static void discard_reader(pdf_document *d) { free(d->pages); d->pages=NULL; d->indexed=0; exr_pdf_close(d->file); d->file=NULL; }
 static void release(void *context) {
   pdf_document *d=context; if(!d) return; discard_reader(d); exr_font_free(d->font);
+  free(d->layers.groups);
   exr_metadata_free(d->metadata,d->metadata_count); exr_page_annotations_free(d->annotations,d->annotation_count);
   exr_pdf_secret_clear(&d->crypt,sizeof(d->crypt));
   exr_pdf_source_free(d->source);
@@ -81,15 +83,33 @@ static int fallback_family(const char *name,const char *family) {
   }
   return 0;
 }
+/* Only aliases for the three Latin Standard-14 families are substitutes.
+   Actual family names still win over a metrically compatible face. */
+static int core_family(const char *name,const char *family) {
+  static const char *const serif[]={"Times","Times New Roman","Liberation Serif","Nimbus Roman","Chrom Serif OTF",NULL};
+  static const char *const sans[]={"Helvetica","Arial","Liberation Sans","Nimbus Sans",NULL};
+  static const char *const mono[]={"Courier","Courier New","Liberation Mono","Nimbus Mono PS","Chrom Fixed OTF",NULL};
+  const char *const *aliases=!strncmp(name,"Times-",6) || !strncmp(name,"TimesNewRoman",13) ? serif :
+    !strncmp(name,"Helvetica",9) || !strncmp(name,"Arial",5) ? sans :
+    !strncmp(name,"Courier",7) ? mono : NULL;
+  if(aliases) for(;*aliases;aliases++) if(exr_family_equal(family,*aliases)) return 1;
+  return 0;
+}
 static exr_status program(void *context,const exr_pdf_font_info *info,exr_font_input *out,exr_error *e) {
-  pdf_document *d=context; const char *name=info->base_name ? info->base_name : ""; size_t i,selected=SIZE_MAX; unsigned flags=exr_pdf_font_style(info),best=8;
+  pdf_document *d=context; const char *name=info->base_name ? info->base_name : ""; size_t i,selected=SIZE_MAX; unsigned flags=exr_pdf_font_style(info),best=12;
   if(!d->font) {
     if(exr_pdf_symbol_font(info)) return EXR_OK;
     return exr_fail(e,EXR_FORMAT,"PDF font is not embedded; supply fallback_font");
   }
   if(strlen(name)>7 && name[6]=='+') name+=7;
   for(i=0;i<d->font->base_count;i++) {
-    unsigned score=((flags^d->font->faces[i].style_flags)&3)+(fallback_family(name,d->font->faces[i].family) ? 0 : 4);
+    const char *family=d->font->faces[i].family;
+    FT_Face face=d->font->faces[i].face;
+    const char *post=FT_Get_Postscript_Name(face);
+    int alias=core_family(name,family) ||
+      (post && !strncmp(name,"Courier",7) && fallback_family(post,"Chrom Fixed OTF"));
+    unsigned score=((flags^exr_pdf_host_style(face))&3)+
+      (fallback_family(name,family) ? 0 : alias ? 4 : 8);
     if(score<best) { best=score; selected=i; }
   }
   if(selected==SIZE_MAX) return exr_fail(e,EXR_FORMAT,"No usable PDF fallback font face");
@@ -101,6 +121,7 @@ static exr_status draw_ex(void *context,size_t page,const double matrix[6],const
   if(page>=d->count) return exr_fail(e,EXR_ARGUMENT,"PDF page is out of range");
   exr_pdf_control(d->file,control);
   status=exr_control_cancel(control,e);
+  if(status==EXR_OK) status=exr_pdf_prepare_layers(d->file,&d->layers,e);
   if(status==EXR_OK) status=exr_pdf_content(d->file,d->pages[page].contents,&content,e);
 #ifdef EXR_ENABLE_DIAG_BENCH
   const char *trace_path=getenv("EXR_ATTRIBUTION_TRACE_FILE");
@@ -128,6 +149,23 @@ static exr_status draw_ex(void *context,size_t page,const double matrix[6],const
      the reader on the next request, so another page remains independently usable. */
   if(status!=EXR_OK) discard_reader(d); else exr_pdf_operation_end(d->file);
   return status;
+}
+exr_status exr_pdf_set_layer_visibility(exr_fixed_document *document,uint32_t object_number,int visible,exr_error *e) {
+  pdf_document *d=exr_fixed_provider(document,draw_ex);
+  if(!d || !object_number || visible < -1 || visible>1)
+    return exr_fail(e,EXR_ARGUMENT,"Invalid PDF layer, document or visibility");
+  exr_status status=reader(d,SIZE_MAX,NULL,e);
+  if(status==EXR_OK) status=exr_pdf_prepare_layers(d->file,&d->layers,e);
+  if(status!=EXR_OK) { discard_reader(d);return status; }
+  exr_pdf_operation_end(d->file);
+  for(size_t i=0;i<d->layers.count;i++) {
+    exr_pdf_layer *g=d->layers.groups+i;
+    if(g->object!=object_number) continue;
+    if(g->locked) return exr_fail(e,EXR_ARGUMENT,"PDF layer is locked");
+    g->visible=visible<0 ? g->initial : visible;
+    return exr_fail(e,EXR_OK,"");
+  }
+  return exr_fail(e,EXR_ARGUMENT,"Unknown PDF layer object number");
 }
 static exr_status draw(void *context,size_t page,const double matrix[6],const exr_draw_sink *sink,const exr_control *control,exr_error *e) {
   exr_draw_sink_ex extended={0};extended.struct_size=sizeof(extended);extended.base=*sink;

@@ -104,7 +104,8 @@ def measure(job):
     if sha256(data).hexdigest() != job["sha256"]:
         raise RuntimeError("stale PDF input")
     engine = Reader(Path(job["library"]))
-    targets = [(i, None) for i in range(job["pages"])]
+    indices = job["indices"] if "indices" in job else range(job["pages"])
+    targets = [(i, None) for i in indices]
     if job["tile"]:
         targets.append((0, job["tile"]))
     result = dict(pages=0, surfaces=[], text=[], timings=[], errors=[])
@@ -121,7 +122,7 @@ def measure(job):
                 opened = perf_counter_ns() - start
                 if not trial:
                     result["pages"] = count
-                if count != job["pages"]:
+                if job["pages"] is not None and count != job["pages"]:
                     errors.append(f"page count / {count} vs {job['pages']}")
                 elapsed = 0
                 for slot, (index, tile) in enumerate(targets):
@@ -144,7 +145,10 @@ def measure(job):
                     del rgba
                 if not trial:
                     result["peak_mib"] = peak_rss() / (1024*1024)
-                    for i in range(min(count, job["pages"])):
+                    for i in indices:
+                        if i >= count:
+                            result["text"].append(None)
+                            continue
                         try:
                             result["text"].append(engine.text(i))
                         except ValueError as exc:

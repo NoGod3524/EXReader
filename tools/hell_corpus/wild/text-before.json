@@ -1,0 +1,6773 @@
+{
+  "documents": [
+    {
+      "chars_from_successful_pages": 31285,
+      "empty": [],
+      "id": "irs/fw2gu",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "97eceb995bfa2336d62596088abc14726a427628ce50d0ffa90a23c0cf729f2f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 49403,
+      "empty": [],
+      "id": "acl-archive/P93-1023",
+      "pages": 11,
+      "replacements": [],
+      "sha256": "4c434b35a0dd5a7e18a8db747d2980581111d90c84fcfa487d8e64cebdb12c76",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 16360,
+      "empty": [],
+      "id": "irs/f13614ch",
+      "pages": 6,
+      "replacements": [],
+      "sha256": "46b3496c6859d7d22226dd379730382255d987b88d34a1520289c8d59ea63b78",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 12996,
+      "empty": [],
+      "id": "acl-archive/P93-1045",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "2fcfef74d664ee84424ac5a3e0d224487d2ac581f258989f6e6b006012572bce",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 50754,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.197",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 2
+        },
+        {
+          "page": 4,
+          "replacements": 27
+        },
+        {
+          "page": 14,
+          "replacements": 13
+        },
+        {
+          "page": 15,
+          "replacements": 9
+        }
+      ],
+      "sha256": "342bd248141324091264bf8d90ea41e10e8d8e02d7a2567e970d3d4b42e3327c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 89167,
+      "empty": [],
+      "id": "court/594us1r53_0pm1",
+      "pages": 42,
+      "replacements": [
+        {
+          "page": 1,
+          "replacements": 368
+        },
+        {
+          "page": 2,
+          "replacements": 2070
+        },
+        {
+          "page": 3,
+          "replacements": 2407
+        },
+        {
+          "page": 4,
+          "replacements": 2208
+        },
+        {
+          "page": 5,
+          "replacements": 2168
+        },
+        {
+          "page": 6,
+          "replacements": 2168
+        },
+        {
+          "page": 7,
+          "replacements": 1671
+        },
+        {
+          "page": 8,
+          "replacements": 1750
+        },
+        {
+          "page": 9,
+          "replacements": 1704
+        },
+        {
+          "page": 10,
+          "replacements": 1589
+        },
+        {
+          "page": 11,
+          "replacements": 1705
+        },
+        {
+          "page": 12,
+          "replacements": 1626
+        },
+        {
+          "page": 13,
+          "replacements": 1700
+        },
+        {
+          "page": 14,
+          "replacements": 1716
+        },
+        {
+          "page": 15,
+          "replacements": 1656
+        },
+        {
+          "page": 16,
+          "replacements": 1770
+        },
+        {
+          "page": 17,
+          "replacements": 1851
+        },
+        {
+          "page": 18,
+          "replacements": 1823
+        },
+        {
+          "page": 19,
+          "replacements": 1766
+        },
+        {
+          "page": 20,
+          "replacements": 1722
+        },
+        {
+          "page": 21,
+          "replacements": 1812
+        },
+        {
+          "page": 22,
+          "replacements": 1712
+        },
+        {
+          "page": 23,
+          "replacements": 1743
+        },
+        {
+          "page": 24,
+          "replacements": 1788
+        },
+        {
+          "page": 25,
+          "replacements": 1503
+        },
+        {
+          "page": 26,
+          "replacements": 1771
+        },
+        {
+          "page": 27,
+          "replacements": 1664
+        },
+        {
+          "page": 28,
+          "replacements": 1671
+        },
+        {
+          "page": 29,
+          "replacements": 1709
+        },
+        {
+          "page": 30,
+          "replacements": 1817
+        },
+        {
+          "page": 31,
+          "replacements": 1686
+        },
+        {
+          "page": 32,
+          "replacements": 1758
+        },
+        {
+          "page": 33,
+          "replacements": 1701
+        },
+        {
+          "page": 34,
+          "replacements": 1723
+        },
+        {
+          "page": 35,
+          "replacements": 1714
+        },
+        {
+          "page": 36,
+          "replacements": 1684
+        },
+        {
+          "page": 37,
+          "replacements": 1658
+        },
+        {
+          "page": 38,
+          "replacements": 1787
+        },
+        {
+          "page": 39,
+          "replacements": 1782
+        },
+        {
+          "page": 40,
+          "replacements": 1672
+        },
+        {
+          "page": 41,
+          "replacements": 1697
+        },
+        {
+          "page": 42,
+          "replacements": 1152
+        }
+      ],
+      "sha256": "985ad4d406c5023bfe83866989b7cf8f6e411d64a621de99d45a0edf418c84f9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 9570,
+      "empty": [],
+      "id": "acl-archive/P91-1056",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "41588e2ad4193d33511a910276050e3bd078001d8b481c3583c302305359304d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 212790,
+      "empty": [],
+      "id": "court/602us1r24_j4ek",
+      "pages": 102,
+      "replacements": [],
+      "sha256": "2d689af3a7136f0c3c5e0b2a3ba4a0044f4b549ab7f2e001aaf2093792e5ba60",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 59365,
+      "empty": [],
+      "id": "court/598us1r7_3dq4",
+      "pages": 29,
+      "replacements": [],
+      "sha256": "5ddf33880c2663adbceee80eb12d49751bb866d8b61988e2017001b45e07074a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 136657,
+      "empty": [],
+      "id": "court/22-340_p86a",
+      "pages": 66,
+      "replacements": [],
+      "sha256": "ad3fa9f4f9c5bfd2e796b893376e62c6ebc6285a99c95ac2a3e93a88e3421cd3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2083,
+      "empty": [],
+      "id": "boj/rel201228c",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "7ec5dcf35ff68f118e736033e3a28d08514a3370c1dff9909f4a715e94df604e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 60596,
+      "empty": [],
+      "id": "court/596us2r41_2924",
+      "pages": 30,
+      "replacements": [],
+      "sha256": "a8b478ea4a87a7bf666a17a31581935177394d3c6e84801c89d990800500d4b5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1472,
+      "empty": [],
+      "id": "boj/rel200316d",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "78fa971057af5f8856015f571ae0ffa35a965e1065506ef3ba3bfab415a88912",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 68770,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.608",
+      "pages": 17,
+      "replacements": [
+        {
+          "page": 5,
+          "replacements": 5
+        },
+        {
+          "page": 16,
+          "replacements": 26
+        },
+        {
+          "page": 17,
+          "replacements": 18
+        }
+      ],
+      "sha256": "91630e35216785f31f90339b5fc59a55ecdb62747cfda670f4ed8202a3366e06",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 301,
+      "empty": [],
+      "id": "boj/rel160201a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "9db57bdfb9dd3431b0a0fda19576de7e34332983230ae4a5515ceae128837ba6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 245,
+      "empty": [],
+      "id": "boj/rel200601d",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "eac5a2141cb40103c9c46487c2d0bd30f48cc6aa3fe7571b6db22152779a2e2a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 23302,
+      "empty": [],
+      "id": "court/598us2r29_k5fm",
+      "pages": 12,
+      "replacements": [],
+      "sha256": "edd396522ae99e3751f9b25bff8ee62d7fb6e030cc9306b4731cd17edd4868b6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 81564,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.805",
+      "pages": 20,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 4
+        },
+        {
+          "page": 5,
+          "replacements": 4
+        },
+        {
+          "page": 19,
+          "replacements": 20
+        },
+        {
+          "page": 20,
+          "replacements": 17
+        }
+      ],
+      "sha256": "2229c28282151ee4080659e9a744453ac5dfbee23830c1d5e37865570e7e92ed",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2957,
+      "empty": [],
+      "id": "boj/k160616a",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "256e736b54cc8c016f2050595ce1d30fd62cc9e50737362ff1dd297beb6716b8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 17735,
+      "empty": [],
+      "id": "irs/f11c",
+      "pages": 6,
+      "replacements": [
+        {
+          "page": 6,
+          "replacements": 5
+        }
+      ],
+      "sha256": "fc22bf35e4d1ce8ce530f6b7c283bec25a61808bb55344277da0193ec56589c6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 40425,
+      "empty": [],
+      "id": "irs/f656sp",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "7e3da62b51a287ed89f0ea67ed9ce00c093d91687baee486af4688f3df3e67db",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 57721,
+      "empty": [],
+      "id": "acl-archive/P89-1012",
+      "pages": 11,
+      "replacements": [],
+      "sha256": "96349f87a68c1c80128c644f08d538f48ecba63cfb71130fd36ec118d31ae47b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 67284,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.92",
+      "pages": 19,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 6
+        },
+        {
+          "page": 4,
+          "replacements": 3
+        },
+        {
+          "page": 5,
+          "replacements": 9
+        },
+        {
+          "page": 6,
+          "replacements": 13
+        },
+        {
+          "page": 12,
+          "replacements": 23
+        },
+        {
+          "page": 13,
+          "replacements": 52
+        },
+        {
+          "page": 14,
+          "replacements": 12
+        },
+        {
+          "page": 16,
+          "replacements": 2
+        },
+        {
+          "page": 18,
+          "replacements": 13
+        },
+        {
+          "page": 19,
+          "replacements": 9
+        }
+      ],
+      "sha256": "cf5bf8c8af32a9d70fc3bda96c796d6987c0cc3b9335e9e986f80e11d85d2d75",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 306,
+      "empty": [],
+      "id": "boj/rel130401a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "8a2483a6fdb5ca034e845be3aceca14566d4d75ddf4124c7643bc070af7c302c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 38744,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.437",
+      "pages": 12,
+      "replacements": [
+        {
+          "page": 1,
+          "replacements": 6
+        },
+        {
+          "page": 2,
+          "replacements": 1
+        },
+        {
+          "page": 3,
+          "replacements": 4
+        },
+        {
+          "page": 4,
+          "replacements": 6
+        },
+        {
+          "page": 5,
+          "replacements": 8
+        },
+        {
+          "page": 11,
+          "replacements": 13
+        },
+        {
+          "page": 12,
+          "replacements": 9
+        }
+      ],
+      "sha256": "01ef3299ae30990ef465cd6453834a48af337b2bd5c670603a0b87f81104638d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 9204,
+      "empty": [],
+      "id": "acl-archive/P92-1047",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "3ddcd345a8e116d04e93b0e6607c000c458813ecc6b436d59a37c2003b6261cd",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 17490,
+      "empty": [],
+      "id": "court/601us2r22_o7jq",
+      "pages": 10,
+      "replacements": [],
+      "sha256": "e75b081189b42def82bc3104957a2f23724d448b465686fba5e4d075d0cd59ab",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 62944,
+      "empty": [],
+      "id": "court/596us1r27_5i36",
+      "pages": 32,
+      "replacements": [],
+      "sha256": "e63f6e3f9c14cf645ce7d18bcf2a4efae503d7c383259f0d719ea1fbf69d03a5",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 1441,
+      "empty": [],
+      "id": "boj/rel200624c",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "c6d9dd7014e7ca98139e79315e14e2e4d94da3f6da39a04b7db5b4761f7ccb20",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 36724,
+      "empty": [],
+      "id": "acl-archive/P89-1016",
+      "pages": 9,
+      "replacements": [],
+      "sha256": "44d42c5042022e2dba1b4947739c68e048f85472c49631db5cfa67c7e0825044",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 29101,
+      "empty": [],
+      "id": "acl-archive/P95-1009",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "5b9d0ce9d81cdb6953ce49267fe144860ac376e41d071aa3361f6b893b6374f6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 46524,
+      "empty": [],
+      "id": "acl-archive/P90-1025",
+      "pages": 11,
+      "replacements": [],
+      "sha256": "5836316ffd92adcb47392d24ceac7bf4e4298697fa6e5dadf33a83cf7df267f9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 79032,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.1",
+      "pages": 21,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 2
+        },
+        {
+          "page": 5,
+          "replacements": 13
+        },
+        {
+          "page": 11,
+          "replacements": 2
+        },
+        {
+          "page": 14,
+          "replacements": 10
+        },
+        {
+          "page": 15,
+          "replacements": 1
+        },
+        {
+          "page": 16,
+          "replacements": 7
+        },
+        {
+          "page": 17,
+          "replacements": 1
+        },
+        {
+          "page": 20,
+          "replacements": 20
+        },
+        {
+          "page": 21,
+          "replacements": 17
+        }
+      ],
+      "sha256": "47bb72521ad1fa454acc5156b857d2c2c18d01d842fc957e49e2212d8a45e2a1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 85374,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.355",
+      "pages": 24,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 7
+        },
+        {
+          "page": 14,
+          "replacements": 2
+        },
+        {
+          "page": 15,
+          "replacements": 15
+        },
+        {
+          "page": 16,
+          "replacements": 7
+        },
+        {
+          "page": 23,
+          "replacements": 26
+        },
+        {
+          "page": 24,
+          "replacements": 13
+        }
+      ],
+      "sha256": "332e9bd03c114e448722f4fc27aefb259db4e31685875b895fffad00b59217f5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 194180,
+      "empty": [],
+      "id": "court/597us2r65_5iel",
+      "pages": 90,
+      "replacements": [],
+      "sha256": "fee243cca15737985deefbca0f515809e38da034e1deb33aeef88c0ab2db6439",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 65258,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.801",
+      "pages": 18,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 2
+        },
+        {
+          "page": 3,
+          "replacements": 3
+        },
+        {
+          "page": 17,
+          "replacements": 13
+        },
+        {
+          "page": 18,
+          "replacements": 9
+        }
+      ],
+      "sha256": "35657e7013346e4863e8614fc44cec603200a72691461e27b8c3c8df3f4e960e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 27837,
+      "empty": [],
+      "id": "acl-archive/P91-1010",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "4f79b96411e2e7d3d9688081145e705489f2459d4a8664dbd4ad868ff8af44e5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 39322,
+      "empty": [],
+      "id": "court/22-611_ap6c",
+      "pages": 18,
+      "replacements": [],
+      "sha256": "e54d3c50538b33f25f33f626f24a3c0f492ac146ad60c755285e29cfdd4bf713",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 34491,
+      "empty": [],
+      "id": "court/598us1r5_1b72",
+      "pages": 18,
+      "replacements": [],
+      "sha256": "b690b4e2f718cd62ddc03905dc917c7f99aeb0a13a22f892f3b96dde19c065db",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 60411,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.592",
+      "pages": 14,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 2
+        },
+        {
+          "page": 5,
+          "replacements": 3
+        },
+        {
+          "page": 13,
+          "replacements": 22
+        },
+        {
+          "page": 14,
+          "replacements": 17
+        }
+      ],
+      "sha256": "76a0749c9ba99b2ad3bc8f0b566bbf5a915f0ff8693e8821dcfcd8ade4c8b454",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 56014,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.466",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 15,
+          "replacements": 23
+        },
+        {
+          "page": 16,
+          "replacements": 16
+        }
+      ],
+      "sha256": "23040df90dce53ec1435b3b6fe54e807a94e8a050235ea49d4de9360b5104b0d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 343,
+      "empty": [],
+      "id": "boj/mpr230530d",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "19929342feca97800d856fb791215f5cc04fb4fb70ce503435aec21810efad55",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 5914,
+      "empty": [],
+      "id": "irs/f1120fp",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "10764de395d31aa3754b2f911cdd1314a35c63955dd704e97e3a1bff6d82a3ee",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 939,
+      "empty": [],
+      "id": "boj/rel160428b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "5687cadc4eda980b1a04f946eb8e6157e9a75a5a5a78b414750acf24e548f015",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3070,
+      "empty": [],
+      "id": "boj/k160729a",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "066e004d3e7b259df9ce206d4bb725c66ef3ee89072451716cc9d7d19e4c814a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4849,
+      "empty": [],
+      "id": "acl-archive/P93-1030",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "ec609f415929badbd6e3145afc35ba2d2e9c3842676d7f5145eb76f2fce72606",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32031,
+      "empty": [],
+      "id": "acl-archive/P90-1029",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "41388ff2a717b3384c2b3f8ec667f1cd78b012b889b42d28b575100269f044f1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 38366,
+      "empty": [],
+      "id": "acl-archive/P92-1006",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "dfc74978d7e3dfc9c0028259f2a8a40cb07a4074e3d43ad60513041f778788bf",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 7751,
+      "empty": [],
+      "id": "irs/f8653",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "e113bb80ad82d67239d7d903901cb29ef48d1a0497e3ca60a3aebc288a20f1db",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1049,
+      "empty": [],
+      "id": "irs/f15104sp",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "a8f164061cec582d7184a5e817f31c6c2433343d2c8279085a4acb317edfb723",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 399,
+      "empty": [],
+      "id": "boj/mpr231109a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "78b36519f957fac297ead398573a0ef5423e2b7d7192b317825f64edec75b21f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 6116,
+      "empty": [],
+      "id": "irs/f1040sh",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "c973eae618b95f5fa15364c51c81d72af497c9f84ea83c08e812c670fcdf2a1e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 81057,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.905",
+      "pages": 26,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 4
+        },
+        {
+          "page": 6,
+          "replacements": 4
+        },
+        {
+          "page": 25,
+          "replacements": 26
+        },
+        {
+          "page": 26,
+          "replacements": 18
+        }
+      ],
+      "sha256": "72ea420978911ef431252e6d00a458de8867e519640dd235a1f75ffdf12e3444",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 124392,
+      "empty": [],
+      "id": "court/598us2r18_g2bh",
+      "pages": 57,
+      "replacements": [],
+      "sha256": "0028ea4c79418459882785fe66f8b64eaf0c17a2a79ef532651101ebd2638187",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 673,
+      "empty": [],
+      "id": "boj/mpr231130d",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "97a36b327a2151bcc3cd11dea6083586b54be52632db8b29f33bcba1c626ac52",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32131,
+      "empty": [],
+      "id": "court/595us1r3_n758",
+      "pages": 17,
+      "replacements": [],
+      "sha256": "6d409061791d122ef2bde2da6f7f5fbc8393791fee1a194dd96ab80e4a4bf4c0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 43787,
+      "empty": [],
+      "id": "court/598us2r19_dc8f",
+      "pages": 23,
+      "replacements": [],
+      "sha256": "523f28ee5dcc03b08320fba42182bda07a87c6300af4eca30f8ded2febcc96ea",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 1468,
+      "empty": [],
+      "id": "irs/f15080zt",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "e512669054dbb1ca173e9d3bd202a060568260cb6ec3be903e28703aa7114e02",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 17369,
+      "empty": [],
+      "id": "court/598us2r25_i32j",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "fe76c1f6e8ed6b17d3a6a0bd8f602ee9a5f1a361aa25faad62e6caf2be65b647",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2017,
+      "empty": [],
+      "id": "boj/rel200604a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "12227c6d13a613a66cf753824aa75333e9cac6c5533343938726c57a40b5a53e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4770,
+      "empty": [],
+      "id": "irs/f7206",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "863c82bd31b674d693653546a6479c34b8fa0b2e8a2a97a7a11d0d4f5030c9bb",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 57540,
+      "empty": [],
+      "id": "court/597us1r59_i4dk",
+      "pages": 28,
+      "replacements": [],
+      "sha256": "6cd983751b20af09cd946e2c166d6d1f8e754628d8fe4849801e0125ca799655",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4501,
+      "empty": [],
+      "id": "irs/f2624",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "e4528c60f0744f34b5963c6467ee7ff7ca04ce1c2ffa698e4bf71c948943fcfd",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 53014,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.612",
+      "pages": 14,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 1
+        },
+        {
+          "page": 3,
+          "replacements": 4
+        },
+        {
+          "page": 4,
+          "replacements": 5
+        },
+        {
+          "page": 5,
+          "replacements": 2
+        },
+        {
+          "page": 13,
+          "replacements": 26
+        },
+        {
+          "page": 14,
+          "replacements": 13
+        }
+      ],
+      "sha256": "6109103ec9b683e3f857a87c0d10c0cb421a5159703a19289a19bbdd14ee9aec",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 64999,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.16",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 7
+        },
+        {
+          "page": 5,
+          "replacements": 5
+        },
+        {
+          "page": 6,
+          "replacements": 4
+        },
+        {
+          "page": 15,
+          "replacements": 19
+        },
+        {
+          "page": 16,
+          "replacements": 13
+        }
+      ],
+      "sha256": "e9b6b4210a4e0a52b0ac1c8a90e765e6595bcb5e0ac5b9c9003d0db7d138d7b9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1345,
+      "empty": [],
+      "id": "boj/rel160729h",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "e5af306efb36c4de92f45bf4450bab1558c8f2c249ff062f0daf40dc624eb4f6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1164,
+      "empty": [],
+      "id": "boj/rel160428c",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "5f0c2db1209995c6066e6a0ad7b98f924482a19f8fde07766c3b175f1ce42d59",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 31216,
+      "empty": [],
+      "id": "acl-archive/P93-1034",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "526cfa600b64edbcbec48bf9082b806ec96753378fdef204a9beb4f667852f1f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 76476,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.713",
+      "pages": 19,
+      "replacements": [
+        {
+          "page": 18,
+          "replacements": 26
+        },
+        {
+          "page": 19,
+          "replacements": 18
+        }
+      ],
+      "sha256": "9a9448dbe0f347e49e20320c33db0047bdd724c3deab98cb2380874b08517905",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 82067,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.800",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 2
+        },
+        {
+          "page": 4,
+          "replacements": 25
+        },
+        {
+          "page": 5,
+          "replacements": 6
+        },
+        {
+          "page": 14,
+          "replacements": 22
+        },
+        {
+          "page": 15,
+          "replacements": 22
+        }
+      ],
+      "sha256": "b2a2415e9d853bccca38bb049f9e9910c0b85b53a7fb1d9c53d8478d0989231e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 86761,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.543",
+      "pages": 27,
+      "replacements": [
+        {
+          "page": 1,
+          "replacements": 1
+        },
+        {
+          "page": 2,
+          "replacements": 7
+        },
+        {
+          "page": 3,
+          "replacements": 9
+        },
+        {
+          "page": 4,
+          "replacements": 4
+        },
+        {
+          "page": 5,
+          "replacements": 14
+        },
+        {
+          "page": 6,
+          "replacements": 6
+        },
+        {
+          "page": 7,
+          "replacements": 29
+        },
+        {
+          "page": 8,
+          "replacements": 43
+        },
+        {
+          "page": 9,
+          "replacements": 28
+        },
+        {
+          "page": 13,
+          "replacements": 18
+        },
+        {
+          "page": 14,
+          "replacements": 20
+        },
+        {
+          "page": 15,
+          "replacements": 15
+        },
+        {
+          "page": 16,
+          "replacements": 11
+        },
+        {
+          "page": 17,
+          "replacements": 18
+        },
+        {
+          "page": 18,
+          "replacements": 14
+        },
+        {
+          "page": 19,
+          "replacements": 20
+        },
+        {
+          "page": 20,
+          "replacements": 35
+        },
+        {
+          "page": 21,
+          "replacements": 28
+        },
+        {
+          "page": 22,
+          "replacements": 32
+        },
+        {
+          "page": 23,
+          "replacements": 82
+        },
+        {
+          "page": 24,
+          "replacements": 43
+        },
+        {
+          "page": 25,
+          "replacements": 45
+        },
+        {
+          "page": 26,
+          "replacements": 19
+        },
+        {
+          "page": 27,
+          "replacements": 10
+        }
+      ],
+      "sha256": "7e20cc14eeec3cfa5dc143d3159bda8184418139d0a65eb9cbb405a4b230b01a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 25314,
+      "empty": [],
+      "id": "court/596us2r53_l6h1",
+      "pages": 14,
+      "replacements": [],
+      "sha256": "27a67cc0da8009ca93fd46a3b69801429004ed193ea6870fd35b6664f0fc2aa4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 37029,
+      "empty": [],
+      "id": "acl-archive/P89-1017",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "f0f4c10889bfbcf251b7900d04a20528713eaaf8dfe29f93e1bde4d75b815701",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 77150,
+      "empty": [],
+      "id": "court/595us2r13_n7io",
+      "pages": 37,
+      "replacements": [],
+      "sha256": "95e36bc4f6021527ad42427c03fdadd12fa9de01f65a013c7f16614e608cc898",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 397,
+      "empty": [],
+      "id": "boj/rel200115b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "47f980562e09a4da428a156db114fda6b62bc4b5941494199926e452890b6451",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 13254,
+      "empty": [],
+      "id": "irs/f5329",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "ebc438f7a940285815d43980a59c6cd5fed3ac76c4aab0e85ce0895df53fca2e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1200,
+      "empty": [],
+      "id": "boj/rel130722a",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "56279deadde2c77437cc1218ef7bd5dcfbffb4c0af3bae1f2c5a2188be44d3c9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1244,
+      "empty": [],
+      "id": "boj/rel160729e",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "8548365781cdb7c217fa0e14205ba8a3f12b973bc4601e7ef33c1178d0498ca2",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1998,
+      "empty": [],
+      "id": "boj/k130122b",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "b16763138a834c4436f3f76cb0b84e1e514ad28be017ee9b69428e512c9fe207",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3104,
+      "empty": [],
+      "id": "boj/rel201030h",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "a35b529adc8f9d2f789b6387056fca0d0e23fb8adcd56b42c58a561f0fe532a2",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 56611,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.642",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 7,
+          "replacements": 142
+        },
+        {
+          "page": 8,
+          "replacements": 2
+        },
+        {
+          "page": 13,
+          "replacements": 123
+        },
+        {
+          "page": 15,
+          "replacements": 21
+        },
+        {
+          "page": 16,
+          "replacements": 13
+        }
+      ],
+      "sha256": "2a0cbca100b7f7a999d1dfe7281765b39c88aa13a0a2f57f301730491510d189",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 65034,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.784",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 15,
+          "replacements": 25
+        },
+        {
+          "page": 16,
+          "replacements": 18
+        }
+      ],
+      "sha256": "fd543a2c2fa39b21123350c57b843fda48243643e3aa40c94a13ce63b0e0c1a8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3958,
+      "empty": [],
+      "id": "boj/rel200529b",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "1a9a0a0c133c91b2cd2e0412599711c2bc777f31a5ea6ffb2571c2cca576afea",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 51435,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.883",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 3
+        },
+        {
+          "page": 14,
+          "replacements": 22
+        },
+        {
+          "page": 15,
+          "replacements": 17
+        }
+      ],
+      "sha256": "1b68431897138821945febed438aaa2b86cba354e510c362d3bb8ccc8470485d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 58378,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.285",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 2
+        },
+        {
+          "page": 4,
+          "replacements": 6
+        },
+        {
+          "page": 5,
+          "replacements": 5
+        },
+        {
+          "page": 14,
+          "replacements": 23
+        },
+        {
+          "page": 15,
+          "replacements": 13
+        }
+      ],
+      "sha256": "68d43f42456481c7de08d3cc5c00222cb0061f6f1f868bbc3fb8885176917b8f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 302,
+      "empty": [],
+      "id": "boj/mpr230831d",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "402fab34afcaf00ca9400f09d0dc9546e50feb8ea594e11de9b58cd9abe74ba8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 34774,
+      "empty": [],
+      "id": "irs/f1065sk3",
+      "pages": 21,
+      "replacements": [],
+      "sha256": "1688ed9363f32a8c5a3e8d5ac4ef807891d66feefd09442670d2a68eaf307f67",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 12468,
+      "empty": [],
+      "id": "acl-archive/P92-1039",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "5866f623793e5bc5a494a07435d5f1bdf0b4c1afdae52ed23afee804d1201963",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 129732,
+      "empty": [
+        2,
+        30
+      ],
+      "id": "irs/f656bsp",
+      "pages": 32,
+      "replacements": [],
+      "sha256": "e285879e835c08dd5a49e78d7d0204d190fc67d33856dc66a85b1225d7705d40",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 33750,
+      "empty": [],
+      "id": "court/593us1r29_b97c",
+      "pages": 16,
+      "replacements": [],
+      "sha256": "8b2b71e9ee9279f02a149cb31b692c9ef12fd7903817fadee8cdf0fcd3adc40e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 11872,
+      "empty": [],
+      "id": "irs/f1040asp",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "28725a54bbae8acde58d776385f049acaaa6aab5d5cdbe6e26833b89b573abdf",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 51887,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.80",
+      "pages": 17,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 2
+        },
+        {
+          "page": 3,
+          "replacements": 28
+        },
+        {
+          "page": 4,
+          "replacements": 2
+        },
+        {
+          "page": 5,
+          "replacements": 1
+        },
+        {
+          "page": 6,
+          "replacements": 2
+        },
+        {
+          "page": 15,
+          "replacements": 1
+        }
+      ],
+      "sha256": "a8c20128ba4d5e117e62b2f3cf95f5e59ccb489636a0169fae28ad3a14e72a4c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 359,
+      "empty": [],
+      "id": "boj/mpr230227a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "81b5db170b1731514bc756378ba10d93fa01a17a633135624493734e88bdb7e1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3199,
+      "empty": [],
+      "id": "boj/rel200522c",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "6d99bce4166e06027097b148d3b73bb5b94abf138256285d0ff11d54a765111d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 42525,
+      "empty": [],
+      "id": "acl-archive/P92-1030",
+      "pages": 9,
+      "replacements": [],
+      "sha256": "0c0f40c88bb552027f3c6226bf8538438a5c1c2976d93d2cc728181686c0dd18",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 288,
+      "empty": [],
+      "id": "boj/rel131227a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "fe64b62a21a090486bb0d220c0e92ac3cde8dd7bfe73249692e37dbae12295fb",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 411,
+      "empty": [],
+      "id": "boj/mpr230313a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "5cb76284cd01f2783d2044c8395e3a925ec5acef13a6000a9a16ae693a06f1a3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1410,
+      "empty": [],
+      "id": "irs/f15107",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "5d2053fb74080e1b2d9902561a8ade0ea80a1ab1433b90e976f83fa9e5b6e5ec",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2110,
+      "empty": [],
+      "id": "boj/k130307a",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "63f39aebd5b977a687b270a4413c03423e06ed733bf73f581050bab3632d1d04",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 27986,
+      "empty": [],
+      "id": "acl-archive/P88-1007",
+      "pages": 12,
+      "replacements": [],
+      "sha256": "2b0662ac6bd338c4d755abaf28e615872815f3a7fdd6217208fc9885fc4ba223",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 63294,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.688",
+      "pages": 23,
+      "replacements": [
+        {
+          "page": 5,
+          "replacements": 7
+        },
+        {
+          "page": 7,
+          "replacements": 5
+        },
+        {
+          "page": 22,
+          "replacements": 26
+        },
+        {
+          "page": 23,
+          "replacements": 18
+        }
+      ],
+      "sha256": "ffb4fbba1fdfa938cdb60787323ae6e8229dc5bbe569408f91fb7f9f2d50642e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 37353,
+      "empty": [],
+      "id": "acl-archive/P89-1006",
+      "pages": 9,
+      "replacements": [],
+      "sha256": "5f0acaa078d43c358f248f95b246e9cc61f73f79354b786941e3c7b2ebd6c8f8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 38623,
+      "empty": [],
+      "id": "acl-archive/P95-1027",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "88c960e9f2ac51de06a3ca2d3695bc1dea432ea8f61b9fcfb753384ea481ca68",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 74893,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.761",
+      "pages": 17,
+      "replacements": [
+        {
+          "page": 16,
+          "replacements": 25
+        },
+        {
+          "page": 17,
+          "replacements": 16
+        }
+      ],
+      "sha256": "739615676a5e254661245859e1f8d052a5db524f4b970fbb5e6fcc27b3c69b77",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 26879,
+      "empty": [],
+      "id": "acl-archive/P94-1007",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "1c76924205bd731dfd371984a94cdd95a32e7e78fd1b0f064599433960fd770d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 331,
+      "empty": [],
+      "id": "boj/mpr230118d",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "b46d83b9dc1867978c460108c00ab41fc18cbb0a93c6f12ed698a31d07a1c83d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 58698,
+      "empty": [],
+      "id": "court/599us1r48_986b",
+      "pages": 28,
+      "replacements": [],
+      "sha256": "c3f0f38cf9abade9232171ed39804c6bb24837048492de241f3c728ea273914f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 434,
+      "empty": [],
+      "id": "boj/rel160318a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "2b85dcdf43cb56ef453c7d46f02444c69dcdef2dcd4a6b9c19ee94fe97118d2c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 36432,
+      "empty": [],
+      "id": "court/595us2r15_l537",
+      "pages": 18,
+      "replacements": [],
+      "sha256": "57ea5d9bc577453e7df11fc4173900104e1d10f11d50c1ebfc1be0bd4bc6fc5b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 49950,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.758",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 15,
+          "replacements": 13
+        },
+        {
+          "page": 16,
+          "replacements": 9
+        }
+      ],
+      "sha256": "ddde9793c967529325ed3ea0692ccdfeeb366abea3039ca943a9405d05c3abcd",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 66951,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.225",
+      "pages": 17,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 10
+        },
+        {
+          "page": 4,
+          "replacements": 2
+        },
+        {
+          "page": 6,
+          "replacements": 1
+        },
+        {
+          "page": 13,
+          "replacements": 1
+        },
+        {
+          "page": 16,
+          "replacements": 19
+        },
+        {
+          "page": 17,
+          "replacements": 13
+        }
+      ],
+      "sha256": "92f80e6fdbcab82f353f971b61157b2014597f99caf9eca8a27f7ed895ce67b7",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 53792,
+      "empty": [],
+      "id": "court/22-666_new_7758",
+      "pages": 28,
+      "replacements": [],
+      "sha256": "212635a89c1986c50ebbb6c323adf93ee165ea3798eb172c16e4849eba00e586",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 189260,
+      "empty": [],
+      "id": "court/594us2r66_5468",
+      "pages": 85,
+      "replacements": [],
+      "sha256": "eb2b04082193bdd9504dcae829d7cddd88684f276d5a06d69f85691af6d3867e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 24875,
+      "empty": [],
+      "id": "acl-archive/P93-1001",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "a7af23838c5b78c0be52015ec3615c26699d07fa1b6f3a7a15bce81a9447c5f3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 50170,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.94",
+      "pages": 13,
+      "replacements": [
+        {
+          "page": 1,
+          "replacements": 4
+        },
+        {
+          "page": 4,
+          "replacements": 3
+        },
+        {
+          "page": 5,
+          "replacements": 8
+        },
+        {
+          "page": 6,
+          "replacements": 1
+        },
+        {
+          "page": 8,
+          "replacements": 1
+        },
+        {
+          "page": 12,
+          "replacements": 24
+        },
+        {
+          "page": 13,
+          "replacements": 12
+        }
+      ],
+      "sha256": "13298017ff3b17efc5ce703bbafdfd8ac6df4702e999ce1a70d26bb7cad2c269",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 59809,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.828",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 6,
+          "replacements": 1
+        },
+        {
+          "page": 15,
+          "replacements": 26
+        },
+        {
+          "page": 16,
+          "replacements": 13
+        }
+      ],
+      "sha256": "b04b7af5a9d04708225083182f4d4bf96ec20e1c6f96ed268ced204797745c6f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 773,
+      "empty": [],
+      "id": "boj/mpr230320a1",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "c8a5e72b17b32026c9bda4ab10e6cf4db0cd3ff7357a6efd3338a39366f84ffb",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 56662,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.494",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 3
+        },
+        {
+          "page": 4,
+          "replacements": 9
+        },
+        {
+          "page": 14,
+          "replacements": 26
+        },
+        {
+          "page": 15,
+          "replacements": 13
+        }
+      ],
+      "sha256": "e5c37a6c23f7ea323c18326b56d124fab65cb367d245c004444aff72e867ac57",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 5708,
+      "empty": [],
+      "id": "irs/f14819sp",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "17f5569d53e90c3d74ae6b8ef98ab3cd798448f828f4dc4b5b547efa276a25fe",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 803,
+      "empty": [],
+      "id": "boj/rel160831c",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "a49a4f85bc0da7c4ecf76d81cf9aa2663a3bcd31ede7354afa0bdd92af8816fd",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 13841,
+      "empty": [],
+      "id": "irs/f1040srs",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "bd392d6b75d76bb2fdfd54c869403dcc31ded9142b3a2dcf1a99163b0b553d55",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 25065,
+      "empty": [],
+      "id": "court/599us1r41_2bo2",
+      "pages": 14,
+      "replacements": [],
+      "sha256": "337341fd16d462a379b89feff32c3840fed571f0a4e25e64e4e6a8154c383db4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 51784,
+      "empty": [],
+      "id": "court/598us1r9_8mjp",
+      "pages": 25,
+      "replacements": [],
+      "sha256": "6df3d6e949307ad1c40845963fefc9b67ba7bc0daf8df5a7b852cff8107b656b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2485,
+      "empty": [],
+      "id": "boj/mpr230728b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "28c72a5b286f2d90b1af855f2793675e878e001289d0382c0fe6023f8d9655eb",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4450,
+      "empty": [],
+      "id": "boj/rel160129e",
+      "pages": 16,
+      "replacements": [],
+      "sha256": "b871e885faa8c19e0289c9c321d8cdda51c9a708739eb7ab21315a6173a870fe",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 36566,
+      "empty": [],
+      "id": "acl-archive/P93-1026",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "5a26b874929d531b7dfac252c7bfc43f294ef5647aee0a35422197549ba50d9f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 241,
+      "empty": [],
+      "id": "boj/mpr230222a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "de62387ed3ae6dbc45853adbfb645261f607595c4df3ac8c8badbd543e787e86",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 25704,
+      "empty": [],
+      "id": "acl-archive/P95-1016",
+      "pages": 6,
+      "replacements": [],
+      "sha256": "a672f23fb82faf8c8ae3b4df4a783f5c2e9eb61e500281f1333c244df0f45b4f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 13859,
+      "empty": [],
+      "id": "acl-archive/P95-1042",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "e169a39ae912d0bc09c6d016e64db8bb5c31441ce8794661b24516e31cd71a1c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2080,
+      "empty": [],
+      "id": "boj/rel200630d",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "01bffd7c0dae53d903922a17c13377c9f1815413b3e4bd8437f0344226f91a55",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 90909,
+      "empty": [],
+      "id": "court/603us1r48_j4ek",
+      "pages": 44,
+      "replacements": [],
+      "sha256": "b3ebd9d3cffaa69c118f4607254be967cc8687e24b3e3f28350133b0fa2451ca",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 11456,
+      "empty": [],
+      "id": "acl-archive/P93-1047",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "0578c1158ee93097232aebc796f8d20278acadea36ee500d1b8e2358317eecc7",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 8148,
+      "empty": [],
+      "id": "irs/f1120sn",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "68718ebd5ce4bb1f8885e17a4781852a4bf0afc0484f957c3a3cdc164413a64b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 47429,
+      "empty": [],
+      "id": "acl-archive/P89-1032",
+      "pages": 10,
+      "replacements": [],
+      "sha256": "747a6612b4f966cd9fbd6be0ecd15436d5c752dc26317bfed6a6973391774bd5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 62144,
+      "empty": [],
+      "id": "court/602us1r34_e29g",
+      "pages": 30,
+      "replacements": [],
+      "sha256": "373cc31bfe284fcf067a42825234ac7236699aeac7554dce68c4bd0585ecd6c4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 33606,
+      "empty": [],
+      "id": "acl-archive/P95-1005",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "328fbaad253c28a27d811a0779553863f7e4dff31972974b142ec17e7e784bba",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 33476,
+      "empty": [],
+      "id": "acl-archive/P88-1011",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "a860552f559ad38e145544e772e6d47ec1c656d29c000fc370a23741a7a0643b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 8735,
+      "empty": [],
+      "id": "irs/f1096",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "37d8496f2b833415776a1de4af89673a929cfd7ef0e4808279c519ce02a4b323",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 14697,
+      "empty": [],
+      "id": "acl-archive/P94-1045",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "7a119455673f2da5f62129ab8c3394462149032eda598703056ed9a6c9f52e63",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 23601,
+      "empty": [],
+      "id": "acl-archive/P88-1001",
+      "pages": 6,
+      "replacements": [],
+      "sha256": "5fa36ddc466e79f549955f4b729f0a9b387c753830006b9b757fa821839b8ef2",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 306,
+      "empty": [],
+      "id": "boj/rel130501b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "9aaf6ce1bf90d31685416aff08d8f46c9d7ab3d7a843e351cdce2230b00c7cfe",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 10439,
+      "empty": [],
+      "id": "acl-archive/P92-1042",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "e92da9c13cbd83949719dc0ca57b674057535a04f126a99de73e2c4d552e59eb",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 15928,
+      "empty": [],
+      "id": "court/22-913_3204",
+      "pages": 9,
+      "replacements": [],
+      "sha256": "800ca0488dce712cbf9e45cf01fa9aaa221563baef61205a6a272c47ad3103fb",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 346,
+      "empty": [],
+      "id": "boj/rel200508e",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "f22250f72fb6d4666f251a82ca2c765945e1d8350fa41d2eb938092085728d7e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4195,
+      "empty": [],
+      "id": "irs/f15080vi",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "8ebeb5566e81eb5bf245f845cf26d2f209f8454916848e90b5b8d818262ee546",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 36161,
+      "empty": [],
+      "id": "acl-archive/P91-1031",
+      "pages": 9,
+      "replacements": [],
+      "sha256": "f8f049b5a5144798788bd8bd407672812cc289df02323c6f25981dc4019c4458",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 51190,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.357",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 2
+        },
+        {
+          "page": 5,
+          "replacements": 10
+        },
+        {
+          "page": 8,
+          "replacements": 2
+        },
+        {
+          "page": 15,
+          "replacements": 22
+        },
+        {
+          "page": 16,
+          "replacements": 13
+        }
+      ],
+      "sha256": "ea44f86a6cecc894b022a37de9368338d5ca6ce073459c65b6d28f4a1307c487",
+      "text_errors": [
+        {
+          "error": "Invalid PDF ToUnicode UTF-16 target or range overflow",
+          "page": 4,
+          "render_640": "Invalid PDF ToUnicode UTF-16 target or range overflow"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 38173,
+      "empty": [],
+      "id": "acl-archive/P94-1006",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "66d797153a7b309247063afbe1ee87a09f80197899ee05a78dac3ee0f475dfb6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 275788,
+      "empty": [],
+      "id": "court/599us1r38_khmp",
+      "pages": 129,
+      "replacements": [],
+      "sha256": "08d0fa77f4281addfe5bb3d7758e0e588418a39dab3dd5fd3c129a1a15bcb873",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 58684,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.483",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 11
+        },
+        {
+          "page": 4,
+          "replacements": 3
+        },
+        {
+          "page": 6,
+          "replacements": 7
+        },
+        {
+          "page": 14,
+          "replacements": 25
+        },
+        {
+          "page": 15,
+          "replacements": 13
+        }
+      ],
+      "sha256": "6bae400230561804141612d442d3d10e52d0bc5f3a0fbf6e2bf47f8cb1d489ff",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 941,
+      "empty": [],
+      "id": "boj/rel160331d",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "410dde5e602274350f58db26df1dee2cf4f803bab828dadacbca0a21d3827b2e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 414,
+      "empty": [],
+      "id": "boj/rel200820a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "429c54afd1725fec7724119a4f387be7772aa62875da021bed2cce706756945e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 76985,
+      "empty": [],
+      "id": "court/22-888_1b8e",
+      "pages": 39,
+      "replacements": [],
+      "sha256": "2ea2f126ea9d335096bb292da38006e5a2aa43e05f88c3f2476ea7fcc69d52f8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 339,
+      "empty": [],
+      "id": "irs/f15722",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "f934bc95816c08be3a3c6062450429fe84857bf8001e2ca108e1815966c2d806",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 34775,
+      "empty": [],
+      "id": "acl-archive/P93-1024",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "2b93102783bb33defb36902501e160dc710abe5bdbff1cae2504fcb3f25ce2a9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 9037,
+      "empty": [],
+      "id": "irs/f1066",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "036e47c2e4dc7d42bdfadf77fba0053ab92599689b145c4a60d54624284bdf5a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1244,
+      "empty": [],
+      "id": "boj/rel160630e",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "a605fc8a71b3f0d3ed9894d21c018ec9da521b0cbbbefa40dc79397bf0e220d3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1735,
+      "empty": [],
+      "id": "boj/mpr230530b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "990205e76e2a0f226fad46203346e07c5abdee82f315d1e8fda21ced337d5399",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 152414,
+      "empty": [],
+      "id": "court/595us2r12_1a72",
+      "pages": 74,
+      "replacements": [],
+      "sha256": "b1cb893711d795c32b66fad93265411e704163d6bf44e5c190951cfb8f3bf05e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 30033,
+      "empty": [],
+      "id": "acl-archive/P91-1020",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "0c6e104e83cf12e9ed0bf6d405471ae8edf22fb3baa34878d43950ffaa8f06b3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 151601,
+      "empty": [],
+      "id": "court/603us1r59_7ji4",
+      "pages": 69,
+      "replacements": [],
+      "sha256": "bd413bbc4bca28de167c1c232ac0bdb10eafc5049978173d7a558ff2f591829f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 48307,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.635",
+      "pages": 13,
+      "replacements": [
+        {
+          "page": 5,
+          "replacements": 1
+        },
+        {
+          "page": 12,
+          "replacements": 20
+        },
+        {
+          "page": 13,
+          "replacements": 13
+        }
+      ],
+      "sha256": "25f0d0916571136950062b0e538d2a35f3797af80d481ee049f6b7c5ba943a57",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 43778,
+      "empty": [],
+      "id": "acl-archive/P90-1036",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "9e9fbe9ca7dad1bc9fc3e2763f63a2e500effe9a51765c94ba4d3827085f916a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 55767,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.705",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 6
+        },
+        {
+          "page": 5,
+          "replacements": 19
+        },
+        {
+          "page": 6,
+          "replacements": 6
+        },
+        {
+          "page": 14,
+          "replacements": 25
+        },
+        {
+          "page": 15,
+          "replacements": 13
+        }
+      ],
+      "sha256": "c5ea8fe67ffb7f04d478ee35e7708744fee03ff596f55e36a2acb5e3209c8b61",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 82835,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.653",
+      "pages": 22,
+      "replacements": [
+        {
+          "page": 21,
+          "replacements": 22
+        },
+        {
+          "page": 22,
+          "replacements": 17
+        }
+      ],
+      "sha256": "dbf92693e3a7e2151d8cb9b88449c3b456e988e13c0e8ccba73ff7ab49ce5afa",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 26241,
+      "empty": [],
+      "id": "court/22-1178_p8k0",
+      "pages": 13,
+      "replacements": [],
+      "sha256": "cc5dd152df71e08942adeea2788c171529fc71b933dd1edada203494202f3afc",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 54778,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.186",
+      "pages": 14,
+      "replacements": [
+        {
+          "page": 13,
+          "replacements": 26
+        },
+        {
+          "page": 14,
+          "replacements": 16
+        }
+      ],
+      "sha256": "3d6282be621001ac2711e9fd99fdfe0fd96c577998dd58a16df0aaa4eb31bbaf",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32238,
+      "empty": [],
+      "id": "irs/f656l",
+      "pages": 10,
+      "replacements": [],
+      "sha256": "55f0f7d90d2ef67be0116e851d9f2c148d59865401bdf9cc16a92ff572a70a13",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 295,
+      "empty": [],
+      "id": "boj/rel131101b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "486b0985f3b278324615b17c6737ed488789e42fe40360b872616ee6b7880740",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 48359,
+      "empty": [],
+      "id": "court/599us1r43_jhek",
+      "pages": 24,
+      "replacements": [],
+      "sha256": "039f6a39d2c22c8ad20a186febae0c8444d060a6bb0d39fa370dd32fd06ac884",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 72909,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.765",
+      "pages": 19,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 10
+        },
+        {
+          "page": 3,
+          "replacements": 1
+        },
+        {
+          "page": 4,
+          "replacements": 15
+        },
+        {
+          "page": 5,
+          "replacements": 1
+        },
+        {
+          "page": 18,
+          "replacements": 19
+        },
+        {
+          "page": 19,
+          "replacements": 12
+        }
+      ],
+      "sha256": "4e5b802d2fa1723139b924f4493581ce992379091f1e33c1787e5a62fc1615e7",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 7777,
+      "empty": [],
+      "id": "irs/f940sa",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "0aa690d3d5f71fa17f7847f15a4d1b328d8c284dcde9438080e515dc19504fd5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 51207,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.130",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 3
+        },
+        {
+          "page": 5,
+          "replacements": 1
+        },
+        {
+          "page": 6,
+          "replacements": 44
+        },
+        {
+          "page": 7,
+          "replacements": 7
+        },
+        {
+          "page": 15,
+          "replacements": 21
+        },
+        {
+          "page": 16,
+          "replacements": 13
+        }
+      ],
+      "sha256": "fe0908deb5eecfda5efa155e868dc64c68b11b352dce800685b9e95654e0ea9e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1227,
+      "empty": [],
+      "id": "boj/rel160729g",
+      "pages": 5,
+      "replacements": [],
+      "sha256": "11a9e400bd32068dadf809484980a3f2b9258b498fa2dc6c8207bfdf0f1ca5e2",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1029,
+      "empty": [],
+      "id": "boj/rel160531d",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "b95e0939db1de97db446359eb9d75d1bde02240391cfd1616d9eb43d89871349",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 69597,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.238",
+      "pages": 20,
+      "replacements": [
+        {
+          "page": 19,
+          "replacements": 26
+        },
+        {
+          "page": 20,
+          "replacements": 18
+        }
+      ],
+      "sha256": "90b4a6f4754e7b1bcd7fa85f39bb55ede8b890163ac361b7bde17b90a2d31252",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 17424,
+      "empty": [],
+      "id": "irs/f13614cv",
+      "pages": 6,
+      "replacements": [],
+      "sha256": "da7201f1e8e055c1604bd755fc32e65c66a381256c031ea750a029caa34d0b6d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1405,
+      "empty": [],
+      "id": "boj/mpr230929a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "10e189ad01bf8aa5dbc4639165fa514f08e8384b4662308df1711e2795fea21b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 301,
+      "empty": [],
+      "id": "boj/rel160301b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "dde75c52518c98f3f2e1167d1828e471197caed236240b510667fdca7a39f783",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3139,
+      "empty": [],
+      "id": "irs/f1040sb",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "f4b1827b12113dcdc2b5e14181b3c658fa5553a277dea02e5106000b592815af",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 7451,
+      "empty": [],
+      "id": "irs/f943",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "4bbdab86863b9d1ac87b27fd8aeb088976f3430df0438a9026dbdf5954cd9f0c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 6775,
+      "empty": [],
+      "id": "irs/f8826",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "480502e4167833f1758f2a0fa200c4b0b113b8cb7d7d70ae808f1812d5d16ece",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3363,
+      "empty": [],
+      "id": "boj/rel200619b",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "7f12f454f7665507b125e75f83c2f606cd6968a3d050246ca3b0f951a0dc1976",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 69153,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.316",
+      "pages": 20,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 3
+        },
+        {
+          "page": 4,
+          "replacements": 12
+        },
+        {
+          "page": 14,
+          "replacements": 6
+        },
+        {
+          "page": 15,
+          "replacements": 6
+        },
+        {
+          "page": 19,
+          "replacements": 23
+        },
+        {
+          "page": 20,
+          "replacements": 13
+        }
+      ],
+      "sha256": "53b47300fe872e6a065c977a3645d4d251477bce658ff68caa0c1eea864eaa2e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 29223,
+      "empty": [],
+      "id": "court/593us1r33_4i29",
+      "pages": 16,
+      "replacements": [],
+      "sha256": "49fd95ba2b463c1501f57d762c31bb9c60902eb78fc5c79ad07c101bfa0c29a1",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 70020,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.611",
+      "pages": 19,
+      "replacements": [
+        {
+          "page": 5,
+          "replacements": 4
+        },
+        {
+          "page": 13,
+          "replacements": 3
+        },
+        {
+          "page": 17,
+          "replacements": 3
+        },
+        {
+          "page": 18,
+          "replacements": 20
+        },
+        {
+          "page": 19,
+          "replacements": 13
+        }
+      ],
+      "sha256": "cd9e2e3c29886f43b8a24ac8ef663f9a54d0998c4ded38a2cb6191b283bec47d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 88821,
+      "empty": [],
+      "id": "court/595us2r14_l64n",
+      "pages": 44,
+      "replacements": [],
+      "sha256": "ed6beaa249bdb6b9bd0e3b43b3a53797ff1b8cb468a5d68fdcbd4aea74928da6",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 2476,
+      "empty": [],
+      "id": "irs/f14818",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "6fb5038095aa382382a1ddc53475106f7611d54f5e25832195e396fbec86a61a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3753,
+      "empty": [],
+      "id": "irs/f886hhsp",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "2988bad3ffe3d7c72536332e81b455ca56fce451a74ea89a70f5b23063f0b400",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 13796,
+      "empty": [],
+      "id": "irs/f8804sa",
+      "pages": 5,
+      "replacements": [],
+      "sha256": "206cc809da7d00a775e877500b6ce3b42ea5485e4137b4104de0c59c206e989b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 83006,
+      "empty": [],
+      "id": "court/596us2r45_3d46",
+      "pages": 41,
+      "replacements": [],
+      "sha256": "d697120ce3af1be9db27b7ede1aa75db495955868f9314a87d43b79accfe4189",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 45951,
+      "empty": [],
+      "id": "acl-archive/P88-1010",
+      "pages": 12,
+      "replacements": [],
+      "sha256": "b7250c926741328b8957ccb6c517f06c0cd27211ee806203967c610b54339cd9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1896,
+      "empty": [],
+      "id": "boj/rel200529a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "5f4f915ca4e5df0eea0315024075fb39f8154c16553bdaa3fc9ab8e0221713c9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3252,
+      "empty": [],
+      "id": "boj/k160129b",
+      "pages": 5,
+      "replacements": [],
+      "sha256": "ee295720872f3277dd25f80e5990f92b12da7706bc910a382ee32c0fb525992a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 73538,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.399",
+      "pages": 19,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 1
+        },
+        {
+          "page": 6,
+          "replacements": 1
+        },
+        {
+          "page": 14,
+          "replacements": 2
+        },
+        {
+          "page": 18,
+          "replacements": 20
+        },
+        {
+          "page": 19,
+          "replacements": 13
+        }
+      ],
+      "sha256": "d83e54b7732198b073326fa542381225a55be4737efb79fc2f1b2867476676b1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 5183,
+      "empty": [],
+      "id": "irs/f8941",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "8dee6a9e54aed46bfb1c36c7b11abd9cbe1ac5718c825b7de4e55e80e5eac100",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 68023,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.320",
+      "pages": 18,
+      "replacements": [
+        {
+          "page": 17,
+          "replacements": 26
+        },
+        {
+          "page": 18,
+          "replacements": 17
+        }
+      ],
+      "sha256": "5e1c78f2a68a3e7bdd611f7a446f03cdbbcface0cbb6b950b548afed92753ae8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 10685,
+      "empty": [],
+      "id": "irs/f8801",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "782d879f1d6e3ca636c129a61092f957f86e028e056e5261e5feb3895410d8f1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 24292,
+      "empty": [],
+      "id": "acl-archive/P90-1007",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "de2a63c21856855efc744f08febbdc0d59285a7404c1f482d2d19ad9b19d9df3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 642,
+      "empty": [],
+      "id": "boj/rel130930a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "54778d01c64df3abda942a8a6be472da18c8a544e5378453c9a5438955a9d472",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1269,
+      "empty": [],
+      "id": "boj/rel160921c",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "296337752d03d7abc212095649f429994c285edf20061a2604906d23aac36fde",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 53108,
+      "empty": [],
+      "id": "court/598us1r13_3e04",
+      "pages": 26,
+      "replacements": [],
+      "sha256": "868a92d02c0b86ce69bb94dc1b957bbbf7281b33399377945519f10ad42cafda",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 26297,
+      "empty": [],
+      "id": "acl-archive/P89-1003",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "2b259cd8aaa23ed5d8df7a18383667f99c1df60946a37fdaee4df25d9c2c94d7",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 46150,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.287",
+      "pages": 13,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 2
+        },
+        {
+          "page": 4,
+          "replacements": 4
+        },
+        {
+          "page": 12,
+          "replacements": 24
+        },
+        {
+          "page": 13,
+          "replacements": 17
+        }
+      ],
+      "sha256": "65b10f9790a7715cc8cbcc5cf94433bf7ff2d4a16671972cc0806d25319103b1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 825,
+      "empty": [],
+      "id": "boj/rel160428a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "cb074b54a4abcce39f553f2d5f3d3a760457d69f4220c0b467ed640294d026ab",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 13544,
+      "empty": [],
+      "id": "acl-archive/P94-1049",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "824e8e912f732352ddb8f380c611ed502a18eed6583f6b1ce18742bba1b9587f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 6506,
+      "empty": [],
+      "id": "irs/f706gsd1",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "17452626901e22ac3a0906db881cda7af84f4c9edf69e6af082c054b8a7acb5f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 699,
+      "empty": [],
+      "id": "boj/rel131129a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "cb293ff4a58ffd2e1aeaef546ac897327c1e3b70f1602ed93e02b9e613c663cf",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 931,
+      "empty": [],
+      "id": "irs/f8874",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "9b5f520d9d45bfe68ba3f82af4e4796df45053f3136fd54e1f606d0fd7e4f42b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 24527,
+      "empty": [],
+      "id": "irs/f6781",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "40cf032ef46535e8695ffe22d6c76e0524f5be0eb9bc97ddd5a72207010c73c4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 11853,
+      "empty": [],
+      "id": "irs/fw3pr",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "445a1757388ebd95e31ba78e46063e6aa387dba8adccc4fa01a9e64c2042ff94",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2464,
+      "empty": [],
+      "id": "boj/mpr230530c",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "1d091488bb2a6d0249470ac79bbae8bad695525d7ba5fcfa11020e5c395fb6ff",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 33545,
+      "empty": [],
+      "id": "acl-archive/P88-1027",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "7fe237cdce19ffb8c537d3e1e0bdbd645c47ff425f7770e127d0ea49fd2a6ac7",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 8778,
+      "empty": [],
+      "id": "irs/fw12",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "5fefe844fa69bbcfa7ffd17de42adc3df8f51e7b9d995e0dcf4918e52fb35185",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 62369,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.99",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 5,
+          "replacements": 3
+        },
+        {
+          "page": 15,
+          "replacements": 25
+        },
+        {
+          "page": 16,
+          "replacements": 13
+        }
+      ],
+      "sha256": "cfc80c2ae284e1a3f36b4cec65122cc06707ac8088f107e43b328906305f609d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 74350,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.165",
+      "pages": 18,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 1
+        },
+        {
+          "page": 3,
+          "replacements": 1
+        },
+        {
+          "page": 4,
+          "replacements": 3
+        },
+        {
+          "page": 5,
+          "replacements": 68
+        },
+        {
+          "page": 6,
+          "replacements": 112
+        },
+        {
+          "page": 7,
+          "replacements": 46
+        },
+        {
+          "page": 8,
+          "replacements": 6
+        },
+        {
+          "page": 15,
+          "replacements": 68
+        },
+        {
+          "page": 16,
+          "replacements": 80
+        },
+        {
+          "page": 17,
+          "replacements": 26
+        },
+        {
+          "page": 18,
+          "replacements": 17
+        }
+      ],
+      "sha256": "6a0386f76d01d51a2c1efd0ec7f0af276afe624055fe16dcfec5985af7d3d96d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 159669,
+      "empty": [],
+      "id": "court/597us2r62_d92h",
+      "pages": 75,
+      "replacements": [],
+      "sha256": "53dc3c56a3c6a70ddb15f2c727a2973a9e6567fd1880a62bda890046e30032a0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 55114,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.678",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 5
+        },
+        {
+          "page": 5,
+          "replacements": 1
+        },
+        {
+          "page": 11,
+          "replacements": 5
+        },
+        {
+          "page": 14,
+          "replacements": 22
+        },
+        {
+          "page": 15,
+          "replacements": 13
+        }
+      ],
+      "sha256": "731e56c1c4f8f01d0118a7106781180e17661a0430f6298c34c91adbc008a8b0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 26317,
+      "empty": [],
+      "id": "acl-archive/P90-1034",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "2ca56fbf026ffe75818b07cde5f33e76b1661bed492378471b3d1a14cb987f1f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 35907,
+      "empty": [],
+      "id": "acl-archive/P94-1040",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "23893be92fc4184a4edf0425a1ff0e56aba17cd869179a423e84b451ebcc1dfb",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 339,
+      "empty": [],
+      "id": "irs/f434",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "78ca15542d78d1d5fe833aa4c91a39af4133b75dc0859f6bfe6051904845874b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3384,
+      "empty": [],
+      "id": "irs/f8027",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "551f32db4108e449241ab1efcd1721b6647ba148cf4e368a936975fba9337f78",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 9782,
+      "empty": [],
+      "id": "irs/f14157a",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "5b84a2dfee04d9d911fc13f197ab7094fac4854d8c76a202613440bfcc5ea9e0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 42441,
+      "empty": [],
+      "id": "court/601us1r02_c07d",
+      "pages": 21,
+      "replacements": [],
+      "sha256": "c2da6be076a9254714c90ed5e0957b2497e53f175a9a0ef17101690f5c31572e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 33530,
+      "empty": [],
+      "id": "acl-archive/P91-1003",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "e9e84b8eec51892075c2664e188f1bfa3612ffc01dd1691580ceb0b3c56977c1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 842,
+      "empty": [],
+      "id": "irs/f15105",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "e37f5f1997df7211dd936be8a06cb5d7930c0af4be771664ab4810b0040965d3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 632,
+      "empty": [],
+      "id": "boj/rel130830a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "1038b9ffc66b0bea427a5f9f8d0165076c5c1ab92b26c3173377e054e8e5e053",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1681,
+      "empty": [],
+      "id": "boj/k130905a",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "607ab1098b652a3d6a7b8de6d87abdd6684f80131e822695efa675eaf1418e9e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 57126,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.367",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 1
+        },
+        {
+          "page": 14,
+          "replacements": 23
+        },
+        {
+          "page": 15,
+          "replacements": 12
+        }
+      ],
+      "sha256": "f0a4543ad072f8d72e89c4ff8f67045fba93087bb2efe8579fd63fb93bf04059",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 87245,
+      "empty": [],
+      "id": "court/603us1r55_jjf0",
+      "pages": 42,
+      "replacements": [],
+      "sha256": "a42f91ea1be9b486795e642ed2e33a2b7e7d64de0e0b7cdc03489f379fbf0a9d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1227,
+      "empty": [],
+      "id": "boj/rel130826a",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "a2300a2f2eb168a3ef5f4b27319ae03e0a770f9bf354fde6a4f2d90f986a30b9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 51951,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.707",
+      "pages": 13,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 6
+        },
+        {
+          "page": 4,
+          "replacements": 2
+        },
+        {
+          "page": 5,
+          "replacements": 20
+        },
+        {
+          "page": 12,
+          "replacements": 22
+        },
+        {
+          "page": 13,
+          "replacements": 17
+        }
+      ],
+      "sha256": "bf38285c44456e3c824ff1dbc167b0c69782e33afd400bb0bf06add3e25f1904",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 250884,
+      "empty": [],
+      "id": "court/603us1r57_3lhi",
+      "pages": 116,
+      "replacements": [],
+      "sha256": "1f5ddb6130c5b80b55c31dce67061f4ca5f0c6e7c530127457871d120c4ff06b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 34875,
+      "empty": [],
+      "id": "acl-archive/P88-1028",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "279bfce6cb20b15a885d8f455e842a625a25995e0b5cf377c619c615a850ecef",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 511,
+      "empty": [],
+      "id": "boj/k131031a",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "0d927b604a154fc83cc44d91a654ddfc3b5c2c2fc6ac1e633e59bbf79b019dec",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2477,
+      "empty": [],
+      "id": "irs/f8865sk1",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "cf430b66d5a64a26ce0112b6d5448204ef9f4026655e4732c73f7cc6f4caad69",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4738,
+      "empty": [],
+      "id": "irs/f5471sq",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "d278713ec6d283b7c1b36d0bbaa671470b51e1fe08e46ce8e9b6e3817dea3e06",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 5202,
+      "empty": [],
+      "id": "irs/f15080ru",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "5cb34c0b5e794bca27cf6f16ecbe989ce8de14a692fdf1e042ee873a71a04810",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 11609,
+      "empty": [],
+      "id": "irs/f1040s",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "17b661981490833a336288a334f7625b5599440cf765025e359f659daf217032",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 9471,
+      "empty": [],
+      "id": "irs/f8925",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "0027a08d44b501a1eb08177b45621345fe1945c5768e5665841ee2fc1ef1def0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4040,
+      "empty": [],
+      "id": "irs/f13981",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "178f2aa1817de6def6753d0e33bbe01e56d58f72c05e64ab11a4ea22ce5203d1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 38228,
+      "empty": [],
+      "id": "court/596us2r40_2d93",
+      "pages": 20,
+      "replacements": [],
+      "sha256": "0aeadfe36e462b140606a8a880f5094c728c75133655604b4eb73b639001526a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 42890,
+      "empty": [],
+      "id": "court/599us1r37_8m59",
+      "pages": 21,
+      "replacements": [],
+      "sha256": "2fbe4875a7e34b0bc7ce5fe6a6f0de155d07d9af02bda33e3b37976cf4996bf2",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 37465,
+      "empty": [],
+      "id": "acl-archive/P90-1006",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "fa40187ce2d490b728cb0ead98665946569f5b9f37d47b5b7bd4be027a317f9d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 385,
+      "empty": [],
+      "id": "boj/mpr230110a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "331580ed33cbe5ed0fd5fb28b726715721721b13ffe0a244f1392a7648d08a5d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 19941,
+      "empty": [],
+      "id": "irs/f4720",
+      "pages": 10,
+      "replacements": [],
+      "sha256": "3e1c14c7c92e6f86545e9d3b9c45ef9041f9fe070502f1db5d73191e8b4790f9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 37223,
+      "empty": [],
+      "id": "acl-archive/P89-1011",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "a15b8c6e208ac7bfa8a3b39f7432b2e3fa5469a6f7e5fa78368bdce0a57a951e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 30214,
+      "empty": [],
+      "id": "acl-archive/P95-1008",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "a06008a961025a7c81fabba53a929a765221ee8de85c0afe96d1c34f8f877e9c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 237088,
+      "empty": [],
+      "id": "court/593us2r47_8m59",
+      "pages": 107,
+      "replacements": [],
+      "sha256": "7688ac1a239c89eb58922876b61bff2f301f0ae8683ca3d64e73b00eb6fb953d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 68975,
+      "empty": [],
+      "id": "court/600us1r55_3dq4",
+      "pages": 32,
+      "replacements": [],
+      "sha256": "6b17b9d84575b1bb6590eea103149bd43253bdf6004f2152b7193d2ff0b0930e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 18908,
+      "empty": [],
+      "id": "court/595us1r10_4hdj",
+      "pages": 10,
+      "replacements": [],
+      "sha256": "9bab6e2d0d8292b059b5b0ed800ef49c1bf4409ad59dd13bef356e67a1190f62",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 43392,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.732",
+      "pages": 12,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 2
+        },
+        {
+          "page": 4,
+          "replacements": 9
+        },
+        {
+          "page": 5,
+          "replacements": 7
+        },
+        {
+          "page": 11,
+          "replacements": 20
+        },
+        {
+          "page": 12,
+          "replacements": 13
+        }
+      ],
+      "sha256": "852abbd96c6305cb1527e51b2c2e3b863d94647d11aeab67dfeadc3bfd67f837",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 36483,
+      "empty": [],
+      "id": "acl-archive/P95-1033",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "ec2633299fd06ccd27b9c5320e50ad1da833d8492b8ac9ff95d16977e29c148e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 7054,
+      "empty": [],
+      "id": "irs/f1040s1",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "975a0829bf951d2fd8e9120a7e24b795eed4d7651b0fd5969cca2c7188cb62c7",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 248,
+      "empty": [],
+      "id": "boj/rel200609c",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "dcb72a6ec6e604d48ba6a60941a1537533cb64d646780bbd155e3ec519de7b11",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 12448,
+      "empty": [],
+      "id": "irs/f1099g",
+      "pages": 6,
+      "replacements": [],
+      "sha256": "65a416c52508d8a3d77ee1734194767d1e1c8a607c778fd1914dd1a62da569a2",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 9814,
+      "empty": [],
+      "id": "irs/f1065x",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "8609decaf93ffc67d95821b7512556677208939a8d22fc24bcbcee46b5e2cd70",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 34156,
+      "empty": [],
+      "id": "acl-archive/P90-1011",
+      "pages": 10,
+      "replacements": [],
+      "sha256": "a47690942aafee70929b46b8607ad49601fa9336c84d5b37d839451519321c15",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 35002,
+      "empty": [],
+      "id": "court/596us2r46_bqm1",
+      "pages": 18,
+      "replacements": [],
+      "sha256": "4a073a7488831863f1a28a7a7cd2692ca70bc6ba192bef152e63bd0c9ee59675",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 44180,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.298",
+      "pages": 12,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 2
+        },
+        {
+          "page": 4,
+          "replacements": 1
+        },
+        {
+          "page": 5,
+          "replacements": 8
+        },
+        {
+          "page": 11,
+          "replacements": 13
+        },
+        {
+          "page": 12,
+          "replacements": 9
+        }
+      ],
+      "sha256": "8d752f58c96d5dc82e9e0b9a77726fb539bad5af68ef95447e7e689eeed1f971",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 30628,
+      "empty": [],
+      "id": "acl-archive/P95-1037",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "b3923975436ceb875deb7e81409c5b17a1876ca3c4372ac4bff243eacb75da49",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2912,
+      "empty": [],
+      "id": "irs/f8966",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "98d9aaa697c020a42e78645ea23c3728eb41632a883c3c6fd9aa73a767767266",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 43398,
+      "empty": [],
+      "id": "court/598us2r27_aplc",
+      "pages": 22,
+      "replacements": [],
+      "sha256": "8420ac57fa4bfecbdf590ce6ac319787446a50b402fed94fba95c6c7af7547f5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32999,
+      "empty": [],
+      "id": "acl-archive/P88-1021",
+      "pages": 9,
+      "replacements": [],
+      "sha256": "b82ffd2c36d5f455612a054cf03f722bc6337b52019c0e501ab4024fbc1e622f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32804,
+      "empty": [],
+      "id": "acl-archive/P89-1019",
+      "pages": 9,
+      "replacements": [],
+      "sha256": "930b6cc4cf0c8418d8c3b04d901a9ff080eab397dd5fd4d2eb774a7cebfeda4d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 91708,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.218",
+      "pages": 22,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 6
+        },
+        {
+          "page": 5,
+          "replacements": 1
+        },
+        {
+          "page": 13,
+          "replacements": 2
+        },
+        {
+          "page": 21,
+          "replacements": 25
+        },
+        {
+          "page": 22,
+          "replacements": 16
+        }
+      ],
+      "sha256": "bd66cdf3c6b3ef20ab1b1e8d210038b41bfcce3fb613bea1be3d1c41348b7eab",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32513,
+      "empty": [],
+      "id": "acl-archive/P91-1035",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "c116954df7848ddb4ed33bc8da72bb30891a7f6f7346fcb3eb6a3f1be71099d7",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 48435,
+      "empty": [],
+      "id": "court/598us1r3_j4ek",
+      "pages": 24,
+      "replacements": [],
+      "sha256": "524e5d9573f8d3ff16a4c20af451ed9dfd18d45e7f14dcb56be2760b5e4e1a51",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 31516,
+      "empty": [],
+      "id": "court/592us2r16_1971",
+      "pages": 16,
+      "replacements": [],
+      "sha256": "ab86178527114df990a97e4bf003874663c9fa71072ee3b6e32bd195b993f76f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1402,
+      "empty": [],
+      "id": "boj/mpr230831a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "13dc4c036bddc05a2640dca9e8cc4978583ffa235f4b03b87c1c69580d51e1cc",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2866,
+      "empty": [],
+      "id": "irs/f1094c",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "38d4730bba33ab080d5df62921435f927c7f6f599ebbf94fa082563ef74b503a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 68448,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.446",
+      "pages": 18,
+      "replacements": [
+        {
+          "page": 5,
+          "replacements": 1
+        },
+        {
+          "page": 7,
+          "replacements": 1
+        },
+        {
+          "page": 17,
+          "replacements": 26
+        },
+        {
+          "page": 18,
+          "replacements": 13
+        }
+      ],
+      "sha256": "820f55af6fab90505f1eadd79f0577c8f6b279a36ef1601b66a1232b20d43c9b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 44652,
+      "empty": [],
+      "id": "court/596us2r42_3f14",
+      "pages": 22,
+      "replacements": [],
+      "sha256": "327a632010341d4b2dae3aa7c38aff1250e2c412bb9fcdac871ab3cdd56f0baa",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 18783,
+      "empty": [],
+      "id": "irs/f1099b",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "af28f32c74b5d7a8604024adaffc768de351a32c1818dc8d952e46d85942f5d0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 5849,
+      "empty": [],
+      "id": "irs/f14824sp",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "8fcd5c53aa112d9c23a9039f8752fc2bd9797568736bf4652184fc12b0d56044",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1806,
+      "empty": [],
+      "id": "boj/rel161130e",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "17d3f7f2420d4e3f5851232f3e6a5ce726b6d22b64bbc4da3d231005e37c169f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1644,
+      "empty": [],
+      "id": "boj/rel200228c",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "ef535281d4348e6afd63f12b8648a31033efd138497062d2e6bdac6ed11ef83d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3387,
+      "empty": [],
+      "id": "court/598us1r2_d18e",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "3fabf8e391bb523736ec4181fec8c79de94e1f2d9ea816e8ae7b92990d4f1ddc",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 21419,
+      "empty": [],
+      "id": "court/596us1r33_a86c",
+      "pages": 11,
+      "replacements": [],
+      "sha256": "5f9681d83b18ec27196b249b714269cded64cf31c4159df0d45a5463ed299cb1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 57083,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.57",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 12,
+          "replacements": 1
+        },
+        {
+          "page": 15,
+          "replacements": 26
+        },
+        {
+          "page": 16,
+          "replacements": 13
+        }
+      ],
+      "sha256": "1ea423c71446cf494a4a79846ae139d31d8bfe97ee7c70803f209a4b663d1589",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 27386,
+      "empty": [],
+      "id": "acl-archive/P91-1037",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "d13ecce9be4af053b2e4e357ec54596f6f944cadd08d50724703028300a7507d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 77466,
+      "empty": [],
+      "id": "court/602us1r30_g3bi",
+      "pages": 37,
+      "replacements": [],
+      "sha256": "abec1ef5acb7f5aba479577a5caa2783ee740579f24c28e78bf2286200efc024",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 39202,
+      "empty": [],
+      "id": "court/600us1r57_o7kq",
+      "pages": 21,
+      "replacements": [],
+      "sha256": "70318283ef0b48f1536222f5538c5184177424fd3ae256579d4d380ae5f411b4",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 390,
+      "empty": [],
+      "id": "boj/rel200415a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "838c7ff48b9d1ae1c6d22e6d30a1693c606be593058094ae71329c05411c5dd0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 100523,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.687",
+      "pages": 27,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 1
+        },
+        {
+          "page": 3,
+          "replacements": 1
+        },
+        {
+          "page": 5,
+          "replacements": 1
+        },
+        {
+          "page": 26,
+          "replacements": 20
+        },
+        {
+          "page": 27,
+          "replacements": 18
+        }
+      ],
+      "sha256": "4e97a19f16e241e318927e59cc51e3253ccb9d7780ffc9b6ff381f816eb51674",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 80784,
+      "empty": [],
+      "id": "court/594us2r64_anbf",
+      "pages": 37,
+      "replacements": [],
+      "sha256": "5a65e28396b2a936381123d98771ee5175e298b36196be235eda02d6f7ad895b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 256,
+      "empty": [],
+      "id": "boj/rel201124c",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "426012e76724c8de79f5dc24527bff9816380900347403e4625411e2918c6396",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 27034,
+      "empty": [],
+      "id": "acl-archive/P94-1014",
+      "pages": 6,
+      "replacements": [],
+      "sha256": "efd35b36d5ff69b06a59244ea68a78f60989a8c2dcd81cea61a7e7dc96ea4031",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 81033,
+      "empty": [],
+      "id": "court/597us1r57_b0nd",
+      "pages": 38,
+      "replacements": [],
+      "sha256": "86792f4b70a745703817d47d780cf8aa708a61eca0fa41b27c3df9f5dbc6584b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 48339,
+      "empty": [],
+      "id": "court/595us1r7_4315",
+      "pages": 24,
+      "replacements": [],
+      "sha256": "c85fc401dd9f7af0ef388a7d7118cee93e055fe7a5b9280e79206e9c90abeb5a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 28857,
+      "empty": [],
+      "id": "court/598us2r31_5h26",
+      "pages": 14,
+      "replacements": [],
+      "sha256": "c58e1b7c61a65c49f2b7fcd66c2f2cd20dc8529dfa400064347d37b4ade651df",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 5075,
+      "empty": [],
+      "id": "irs/f5471sp",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "dcc829be76389a673168feaf40f6cfda4925bb095b4b710b4a9c8f6006943bb3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 144771,
+      "empty": [],
+      "id": "court/600us1r50_h3ci",
+      "pages": 67,
+      "replacements": [],
+      "sha256": "e790c40f27cfc29a71075410d857d4d414965aaa7a867def746d808999b8c4e0",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 58820,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.667",
+      "pages": 14,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 10
+        },
+        {
+          "page": 13,
+          "replacements": 19
+        },
+        {
+          "page": 14,
+          "replacements": 10
+        }
+      ],
+      "sha256": "dcc051ac396e53d7b0c132fd4b4637cef76365c59bf0d230bcb01b28348c7951",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 56595,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.778",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 7,
+          "replacements": 2
+        },
+        {
+          "page": 15,
+          "replacements": 21
+        },
+        {
+          "page": 16,
+          "replacements": 19
+        }
+      ],
+      "sha256": "839e08f6fe6afd7d714f1a21f45da16f297c2ae67e083a8ba4d2a6ae3929fb53",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 81265,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.859",
+      "pages": 22,
+      "replacements": [
+        {
+          "page": 21,
+          "replacements": 25
+        },
+        {
+          "page": 22,
+          "replacements": 15
+        }
+      ],
+      "sha256": "e2dba5eb67799ae7189f577613bd33e70131e815e45dc9fd3d15144a6d5e72e4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1373,
+      "empty": [],
+      "id": "boj/mpr230130a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "8e14d02f09787ae24bb351c011111a83e312dde818112faf601e5bec7c2cecb8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32199,
+      "empty": [],
+      "id": "court/596us1r35_664c",
+      "pages": 16,
+      "replacements": [],
+      "sha256": "694d9e9fed03aca856e1ce141a4c9e7f5e1d6475ea75467b87ffad8bb5063f0c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 93921,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.583",
+      "pages": 24,
+      "replacements": [
+        {
+          "page": 23,
+          "replacements": 26
+        },
+        {
+          "page": 24,
+          "replacements": 18
+        }
+      ],
+      "sha256": "9f6a936f98663d3d3007ecba9102ed7fd649adb8be85866a12ce88557447dd38",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 10579,
+      "empty": [],
+      "id": "irs/f8879",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "37eef83ab02392f24de8ceaa7a572349a34036393476e0dc65e9a130a290af58",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 40299,
+      "empty": [],
+      "id": "court/593us2r46_1qm2",
+      "pages": 20,
+      "replacements": [],
+      "sha256": "4da2cf1422a33ae13cad6cd5904793960a9b23ae6b018ff14ce61cfbd646c189",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 68245,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.444",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 4
+        },
+        {
+          "page": 14,
+          "replacements": 3
+        },
+        {
+          "page": 15,
+          "replacements": 24
+        },
+        {
+          "page": 16,
+          "replacements": 17
+        }
+      ],
+      "sha256": "9c96c38c1e0f5b9bc8c220e6190527486976b3ffb5593c2a9745586db3055ad3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 35452,
+      "empty": [],
+      "id": "court/602us1r40_f20g",
+      "pages": 18,
+      "replacements": [],
+      "sha256": "02bfbc537038426d36b52a2e634861642d14f33c7030e5bfce1aac2ff05e816d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 25361,
+      "empty": [],
+      "id": "court/598us1r11_ca7d",
+      "pages": 14,
+      "replacements": [],
+      "sha256": "b8a5d5299d3c41cd233ebf8423a652ccd5c3a5f8df9db6d605b0b9cafa9deb94",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 40349,
+      "empty": [],
+      "id": "court/596us1r36_k5fl",
+      "pages": 20,
+      "replacements": [],
+      "sha256": "775a8ddc68188e880d9592028b515d07bfe207f528fb350a5874477ec3e08c08",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 66823,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.514",
+      "pages": 18,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 4
+        },
+        {
+          "page": 5,
+          "replacements": 2
+        },
+        {
+          "page": 13,
+          "replacements": 3
+        },
+        {
+          "page": 14,
+          "replacements": 5
+        },
+        {
+          "page": 17,
+          "replacements": 26
+        },
+        {
+          "page": 18,
+          "replacements": 17
+        }
+      ],
+      "sha256": "11b9bfefe5a394f93562564d9fcf1850deb68db44bbc3a74f3d217286de82955",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 686,
+      "empty": [],
+      "id": "boj/rel160229b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "3f658c284ed4b78bc9603360c8796236e8966333424bb4053bd5972ce010d80d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 48180,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.803",
+      "pages": 13,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 4
+        },
+        {
+          "page": 4,
+          "replacements": 3
+        },
+        {
+          "page": 5,
+          "replacements": 21
+        },
+        {
+          "page": 7,
+          "replacements": 9
+        },
+        {
+          "page": 8,
+          "replacements": 22
+        },
+        {
+          "page": 12,
+          "replacements": 26
+        },
+        {
+          "page": 13,
+          "replacements": 18
+        }
+      ],
+      "sha256": "b7a30075225f34d084ea6baf57cc78156d2719bf81c43f47d49f3d0d6dddd710",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 59587,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.471",
+      "pages": 17,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 5
+        },
+        {
+          "page": 4,
+          "replacements": 2
+        },
+        {
+          "page": 5,
+          "replacements": 6
+        },
+        {
+          "page": 16,
+          "replacements": 24
+        },
+        {
+          "page": 17,
+          "replacements": 13
+        }
+      ],
+      "sha256": "7ce6a158b53d1d97f65fe7e3bb953cb65494ce6eaba6f4835d35e75c8fbe9468",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 97992,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.872",
+      "pages": 26,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 2
+        },
+        {
+          "page": 3,
+          "replacements": 2
+        },
+        {
+          "page": 15,
+          "replacements": 2
+        },
+        {
+          "page": 16,
+          "replacements": 9
+        },
+        {
+          "page": 25,
+          "replacements": 26
+        },
+        {
+          "page": 26,
+          "replacements": 18
+        }
+      ],
+      "sha256": "eb643a6dbc96f0a37fb9058ec0c585ca0f31730d1c4d028bb474de3344bd9c34",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 6284,
+      "empty": [],
+      "id": "irs/f1041sk1",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "1fff3be843556c396f41374c4da81786ffeb9f2d9ccaf55676bbac95224c040e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 118160,
+      "empty": [],
+      "id": "court/593us1r30_4315",
+      "pages": 55,
+      "replacements": [],
+      "sha256": "e21708b8149950e5326d7bddc50b44ef694f4543740686f0b7a5045c4ba5612e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 301,
+      "empty": [],
+      "id": "boj/rel160502b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "96df4b97a2997aed3c093cb846ec64bb69ad0ebff2e1e85c16971ffbe37dde09",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 35802,
+      "empty": [],
+      "id": "acl-archive/P90-1015",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "8674f6d7b3ceaabc17bd0027b0f9a196fb61216f8c2a692d086b296e3bce075c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 33840,
+      "empty": [],
+      "id": "acl-archive/P93-1033",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "211c938c9bee6d42811e259d75986f3ca853e9875387400703e0701e08be7464",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 8093,
+      "empty": [],
+      "id": "irs/f1040s1s",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "6ced2475486fb7fa7b63982a5c5181d310a762b0baa2ac0fca7a5aec4445eb6c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4318,
+      "empty": [],
+      "id": "irs/f15080ht",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "0417c9bb044d962c06c7c0fcb26961f35287e0392f44b9c59a21d69c4533039f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 16611,
+      "empty": [],
+      "id": "irs/f911sp",
+      "pages": 5,
+      "replacements": [],
+      "sha256": "c738c9c650e90dde743b9c50cb3f7f949de9f0fdca6feb634d3a0858dcb85f64",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32705,
+      "empty": [],
+      "id": "irs/f656",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "1dd84ce06deb7f507301c7ce129d1772e363cb500474552acd7729da27267df8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 65700,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.631",
+      "pages": 17,
+      "replacements": [
+        {
+          "page": 16,
+          "replacements": 22
+        },
+        {
+          "page": 17,
+          "replacements": 17
+        }
+      ],
+      "sha256": "f884132798d2c0d86f646296796d496680495cf92cadeb685241669a33008f7c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 36048,
+      "empty": [],
+      "id": "acl-archive/P95-1030",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "f144dcfd7d563a1270d7ff2211b81dc77ef1d42396c616ced5d1a0472e84c47b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 11657,
+      "empty": [],
+      "id": "acl-archive/P93-1042",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "e45c995dbc17cceb44476574132a5df8fa70412597b5ef1b8c6050c1ca279f30",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 57509,
+      "empty": [],
+      "id": "court/592us2r19_8mjp",
+      "pages": 28,
+      "replacements": [],
+      "sha256": "370f9dc1eff8638da88f024d82e2dcd6dbcf49c91eaabcfdfb77ab6bbb14b3b8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 31567,
+      "empty": [],
+      "id": "irs/fw2vi",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "5b1fb82234ca5f92cb4b665f6faeabe733b3cbb25fe094d956ebfdaabf85ab1f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1379,
+      "empty": [],
+      "id": "boj/rel131218a",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "3082be5dcd002ae7a8ca5c0d5f517b494d3aba88b184307e9fdd923e6b9f07a1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 893,
+      "empty": [],
+      "id": "irs/f15104",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "e30e2c37ef142cc107a83ddb65382869b62edd9da98d96b2eb121bda1dac90f9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3388,
+      "empty": [],
+      "id": "irs/f1065sk1",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "a58d19ac9f6833957a1b76bf405578a6b72bed6f9f4f8542ece1cf2ed4da56b5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 54189,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.247",
+      "pages": 14,
+      "replacements": [
+        {
+          "page": 13,
+          "replacements": 26
+        },
+        {
+          "page": 14,
+          "replacements": 18
+        }
+      ],
+      "sha256": "42eae50b793a92c0be7143aa8faecd22a8c3cf3056f09cc132840a4e75d86613",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 241,
+      "empty": [],
+      "id": "boj/mpr230127b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "208283ceb04df560b62b7b9c4d4779f77b37df81ca62c42ce3822a09a9c02907",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 63549,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.745",
+      "pages": 17,
+      "replacements": [
+        {
+          "page": 1,
+          "replacements": 5
+        },
+        {
+          "page": 2,
+          "replacements": 2
+        },
+        {
+          "page": 3,
+          "replacements": 1
+        },
+        {
+          "page": 16,
+          "replacements": 24
+        },
+        {
+          "page": 17,
+          "replacements": 13
+        }
+      ],
+      "sha256": "be3bece1504a169f87495bbc6f71a76c5c33c9f64986fa1ac127ddb9b149c95b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 77438,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.815",
+      "pages": 19,
+      "replacements": [
+        {
+          "page": 18,
+          "replacements": 26
+        },
+        {
+          "page": 19,
+          "replacements": 18
+        }
+      ],
+      "sha256": "995022e113389abca7401eeea6059ae3c53ba07b6c3d1cc2fa072ee47656dbf9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 999,
+      "empty": [],
+      "id": "boj/rel160729d",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "7049ef02f5d8226eae79661f5a5b2ae8c6337feaf45f0bee77163b992fbf5bd1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 98616,
+      "empty": [],
+      "id": "court/596us1r22_4315",
+      "pages": 48,
+      "replacements": [],
+      "sha256": "c3b8f23b481c9fcd0bb0a84dd0676b572f1d4d19f0c746219194f5562bdad67a",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 1484,
+      "empty": [],
+      "id": "irs/f15080zs",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "5949076b3c2cfb8ede4c4da2a8e2a333ac696dd30ec99c9002d0277082e2125e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 78405,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.370",
+      "pages": 21,
+      "replacements": [
+        {
+          "page": 20,
+          "replacements": 26
+        },
+        {
+          "page": 21,
+          "replacements": 18
+        }
+      ],
+      "sha256": "4e5adaf8ff69c222afac8750b399004c651e156f8bf3998cf228a8c7e0180335",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 7232,
+      "empty": [],
+      "id": "acl-archive/P91-1049",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "49d2b0045485ec8db067599eb251fc872d5818213ada22aec02e94a9f965176a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 46934,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.192",
+      "pages": 13,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 1
+        },
+        {
+          "page": 5,
+          "replacements": 3
+        },
+        {
+          "page": 6,
+          "replacements": 3
+        },
+        {
+          "page": 12,
+          "replacements": 25
+        },
+        {
+          "page": 13,
+          "replacements": 14
+        }
+      ],
+      "sha256": "5db6c50893160a11b4e6cc32f9765f1fc7fb04f1fda9d6b2eed44481acae2231",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 9805,
+      "empty": [],
+      "id": "irs/f1040sfs",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "6f77659ee8cbb9720d613ebcfcc299667eade0b9411d65492d55a35023880a11",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 57679,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.397",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 6
+        },
+        {
+          "page": 4,
+          "replacements": 1
+        },
+        {
+          "page": 15,
+          "replacements": 22
+        },
+        {
+          "page": 16,
+          "replacements": 13
+        }
+      ],
+      "sha256": "641933143aebea5aad14b9f230f9f731933e4c1527f455d9d2b643c1bd122219",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 27254,
+      "empty": [],
+      "id": "acl-archive/P93-1028",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "a549470eca162e082e4e1273cf03ffe2c0a16c7da8e10b0042673f221cf6fcc7",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 10281,
+      "empty": [],
+      "id": "acl-archive/P91-1051",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "369a36c82bc9dd7f70c39ad1bb2c24243f349a6eefd0af15cbbd91061dd9fdf4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 29216,
+      "empty": [],
+      "id": "acl-archive/P91-1006",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "99895c7d95355079766f71f380aba4508b8672a0786784474afa03299d57d2c1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1457,
+      "empty": [],
+      "id": "boj/mpr231207a",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "5fe4b1bbe733a17545eaa637fba67842ce1841da16774659ec089e0712ceca94",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 242,
+      "empty": [],
+      "id": "boj/mpr230816a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "27c85e64f53d877e490c59a7d3cead66024bf2860c8e8f0da973d372e2fdf3bd",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 295,
+      "empty": [],
+      "id": "boj/mpr230707a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "06ee1589cf1e655b4c1d09f10d10ffdfc04de06ec7b8cbe42d88e9be0843883c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 31374,
+      "empty": [],
+      "id": "court/596us2r38_e29f",
+      "pages": 17,
+      "replacements": [],
+      "sha256": "97a2279601085a40a138384478198f8d6b3d2a31919e44bf994309ea44b864a4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1318,
+      "empty": [],
+      "id": "boj/rel130517a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "26c95e6a24ef52001410600cf881ecd0066e94340ecdbe77f716cab622bd3ca1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 920,
+      "empty": [],
+      "id": "boj/rel200427d",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "2a6b4aec2c9e7709d722404abbffcc2a43bc54b8298fe6f78b72d99b1a51a9db",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 28219,
+      "empty": [],
+      "id": "irs/f1042s--2026",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "cececdac2a7cad6b92fc290184d06a8068c3241e7b10796d96e8f6044a627966",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 47076,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.474",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 2
+        },
+        {
+          "page": 14,
+          "replacements": 20
+        },
+        {
+          "page": 15,
+          "replacements": 17
+        }
+      ],
+      "sha256": "81ab090e73e26b2419fc8cbea0694788fe9213a862ebfad3b588ec1ff1c106c5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 54978,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.523",
+      "pages": 17,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 8
+        },
+        {
+          "page": 3,
+          "replacements": 13
+        },
+        {
+          "page": 4,
+          "replacements": 12
+        },
+        {
+          "page": 5,
+          "replacements": 11
+        },
+        {
+          "page": 6,
+          "replacements": 16
+        },
+        {
+          "page": 7,
+          "replacements": 23
+        },
+        {
+          "page": 8,
+          "replacements": 4
+        },
+        {
+          "page": 12,
+          "replacements": 10
+        },
+        {
+          "page": 13,
+          "replacements": 50
+        },
+        {
+          "page": 14,
+          "replacements": 31
+        },
+        {
+          "page": 15,
+          "replacements": 32
+        },
+        {
+          "page": 17,
+          "replacements": 2
+        }
+      ],
+      "sha256": "034b1c277ef6544d006c2ee639f056528ba9f82c9dfbf75508bd37d33d66dbfb",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 95640,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.44",
+      "pages": 25,
+      "replacements": [
+        {
+          "page": 7,
+          "replacements": 2
+        },
+        {
+          "page": 8,
+          "replacements": 2
+        },
+        {
+          "page": 9,
+          "replacements": 3
+        },
+        {
+          "page": 24,
+          "replacements": 26
+        },
+        {
+          "page": 25,
+          "replacements": 18
+        }
+      ],
+      "sha256": "7dcb9ebf547d5045c22a0d63f4494bbf1776f8f7d468c314bbe4d0162cd759d5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 52751,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.373",
+      "pages": 13,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 5
+        },
+        {
+          "page": 12,
+          "replacements": 24
+        },
+        {
+          "page": 13,
+          "replacements": 12
+        }
+      ],
+      "sha256": "ad125df7a95ad4368199877cc9bfe85428421c0b7453b2e421ac7f2654ae304e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 17580,
+      "empty": [],
+      "id": "irs/f941x",
+      "pages": 6,
+      "replacements": [],
+      "sha256": "ef258081fb39a56ea0046f9afb2f03cb4b362eec406cd1be5ca882908baba924",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 247,
+      "empty": [],
+      "id": "boj/mpr230210a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "36243f601b683da22d8ffb03a2a1a2030d6ecc354843639a1ef0674f904d9f58",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 29775,
+      "empty": [],
+      "id": "acl-archive/P95-1007",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "28029477e801c66ceb20789ef6631a349dada860d4ea5e528f19731f91342bc4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 13300,
+      "empty": [],
+      "id": "acl-archive/P92-1053",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "e882702fe6efd79d26b1eec5392cf4086a1391e6a81fb91af0d7711fbbccd00c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 37432,
+      "empty": [],
+      "id": "court/23-719_19m2",
+      "pages": 20,
+      "replacements": [],
+      "sha256": "f3015ab4890996a0cb1f1cb3e943cf27d2d6a58ced20f8dbdc3d06e79c15d07a",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 14,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 67881,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.240",
+      "pages": 18,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 4
+        },
+        {
+          "page": 17,
+          "replacements": 26
+        },
+        {
+          "page": 18,
+          "replacements": 13
+        }
+      ],
+      "sha256": "bcb8287315411d6fd616ee7f6a5c4672eef6f4c4c81c38a27d52d643a6ebf941",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1244,
+      "empty": [],
+      "id": "boj/rel160831e",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "05e9825704b7bbe075ab1f7c2880d7fa60e21205a7715a993a5823038dec574a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 26707,
+      "empty": [],
+      "id": "acl-archive/P92-1027",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "21e2132bcf9fd5c9b76b15f9f336f69b1044309ead3ddc9c89f797f9fdf88ba9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 235957,
+      "empty": [],
+      "id": "court/599us1r33_dc8f",
+      "pages": 111,
+      "replacements": [],
+      "sha256": "6840b046da54008719ca4ba28f7caf8a99804ba229412b0f4a3d66a92497c0a0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 79686,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.103",
+      "pages": 19,
+      "replacements": [
+        {
+          "page": 5,
+          "replacements": 6
+        },
+        {
+          "page": 6,
+          "replacements": 1
+        },
+        {
+          "page": 13,
+          "replacements": 6
+        },
+        {
+          "page": 18,
+          "replacements": 22
+        },
+        {
+          "page": 19,
+          "replacements": 14
+        }
+      ],
+      "sha256": "222c61769b9764e52bf4d74c5389f32862c4378110c5085e0db312687722728d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 96036,
+      "empty": [],
+      "id": "court/592us2r20_o759",
+      "pages": 46,
+      "replacements": [],
+      "sha256": "4a0e77e7c462b1ca3a9185afa1406677b4e5b28cee2f9fdfc78f5929d4c87f53",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 51254,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.741",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 14,
+          "replacements": 21
+        },
+        {
+          "page": 15,
+          "replacements": 13
+        }
+      ],
+      "sha256": "ec231ee4dac48bb04d6d20fb158e761ef8ad38170e7453932710436b1f73f1f7",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 37015,
+      "empty": [],
+      "id": "acl-archive/P92-1007",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "7dd1c6390fb37a33ac6132db434880a1e1887c07ea37639e14e339d66731c40c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 64750,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.140",
+      "pages": 18,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 1
+        },
+        {
+          "page": 5,
+          "replacements": 1
+        },
+        {
+          "page": 7,
+          "replacements": 1
+        },
+        {
+          "page": 17,
+          "replacements": 24
+        },
+        {
+          "page": 18,
+          "replacements": 13
+        }
+      ],
+      "sha256": "92b4e1d5e73e83d12e424f3d9b24b536ea90c4cae3c9a2c75037c946efffd51c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 25234,
+      "empty": [],
+      "id": "court/593us2r37_1an2",
+      "pages": 12,
+      "replacements": [],
+      "sha256": "9d333f89c250927d1987bbf1c9318ed8c17199d88cf09447fb6882bee30910fa",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 10130,
+      "empty": [],
+      "id": "irs/f1120fi",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "ad8b6eee07d259f0b46d66c73ef374dd2f62f2c78d4d2213fd03c480377f010b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 69644,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.463",
+      "pages": 19,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 7
+        },
+        {
+          "page": 3,
+          "replacements": 7
+        },
+        {
+          "page": 7,
+          "replacements": 2
+        },
+        {
+          "page": 18,
+          "replacements": 22
+        },
+        {
+          "page": 19,
+          "replacements": 22
+        }
+      ],
+      "sha256": "7bf054d01bbf24693044a49be814afb96816a41356383a0d4749de1ec773eb67",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 25226,
+      "empty": [],
+      "id": "acl-archive/P91-1002",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "6b3805d514286759fd121fa57b46839aa53503ccf292bbbc3425fa4c0707daf3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 12916,
+      "empty": [],
+      "id": "court/593us1r27_o759",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "47930acf9be82bd01162c54b10c3f4047883c9952a584c6d6afb532300f2b05a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 36157,
+      "empty": [],
+      "id": "court/601us2r17_nmio",
+      "pages": 18,
+      "replacements": [],
+      "sha256": "34c35ef39b6e18f958a1aede9ecc2599384e55d6a891740bfc40f8b6424d825c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 17301,
+      "empty": [],
+      "id": "irs/f14157sp",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "7f9aad1f53233e26a811e16eff1ee7975a0f7ab054ec90adebd7eaf04853418a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 268,
+      "empty": [],
+      "id": "boj/rel160620a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "ae7f880eb1df9fbbfa8874dda9e7e65e0be226c31df0382bcff6f8f57a5123eb",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 67982,
+      "empty": [],
+      "id": "court/597us2r60_8oka",
+      "pages": 33,
+      "replacements": [],
+      "sha256": "e6b98b82b4883c06d01b7339f4fe86f6891b2b77b1078f5a909fe0948785d398",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32882,
+      "empty": [],
+      "id": "acl-archive/P94-1039",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "bf08ce2f813ceb998b32630f504be02d0cf39fb4ae5d48bd1b77b4a82fbff8fc",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 209151,
+      "empty": [],
+      "id": "court/603us1r50_e29g",
+      "pages": 97,
+      "replacements": [],
+      "sha256": "ade69ca391796d7988dc0f554c1b9de8157cdba8143d77bddf8fa4a4e9a6f023",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 29575,
+      "empty": [],
+      "id": "acl-archive/P89-1022",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "0fa6344110454bf168a36eb0f81a0d217987f077b541ef94b046d0625d727765",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 19755,
+      "empty": [],
+      "id": "acl-archive/P91-1034",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "91d3e5a66517022835449294e83fe0cb7f842cd2f1a4a7cfed12e2bcbdd58c4d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 8957,
+      "empty": [],
+      "id": "acl-archive/P91-1044",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "14431b952cac27ed5c039f77a03dac642e2c53d88cf216d4910467b61d6dc770",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 41565,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.126",
+      "pages": 12,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 2
+        },
+        {
+          "page": 11,
+          "replacements": 13
+        },
+        {
+          "page": 12,
+          "replacements": 9
+        }
+      ],
+      "sha256": "ae149623ff55bf95c71a3e650a188b3854f7b712dbbce307b0c9403c776dae13",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 64211,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.234",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 11
+        },
+        {
+          "page": 5,
+          "replacements": 11
+        },
+        {
+          "page": 12,
+          "replacements": 1
+        },
+        {
+          "page": 13,
+          "replacements": 3
+        },
+        {
+          "page": 14,
+          "replacements": 3
+        },
+        {
+          "page": 15,
+          "replacements": 20
+        },
+        {
+          "page": 16,
+          "replacements": 13
+        }
+      ],
+      "sha256": "df47304f97099860531824cb4030db0d7498d0f89bda69e9f794e9c73829db92",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 65603,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.36",
+      "pages": 21,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 1
+        },
+        {
+          "page": 17,
+          "replacements": 84
+        },
+        {
+          "page": 20,
+          "replacements": 25
+        },
+        {
+          "page": 21,
+          "replacements": 16
+        }
+      ],
+      "sha256": "9d733394687ba5ebcf1f561be4fac0e67eb24eaef3f8313b80a500699355558d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 31893,
+      "empty": [],
+      "id": "acl-archive/P89-1027",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "720460631bb97d0dba175c56332e91a7eddb81a54a772f738c371459cdca10f1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 267,
+      "empty": [],
+      "id": "boj/mpr231004a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "3c0c47727f237bcd6ddd17b120d37843b8045897ea9073f3437a916a0b82635c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 61188,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.419",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 15,
+          "replacements": 25
+        },
+        {
+          "page": 16,
+          "replacements": 18
+        }
+      ],
+      "sha256": "e418c6172d3981e457a7e394324c32c9dc68bea3bab99d6b2485bc6996555fff",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 31692,
+      "empty": [],
+      "id": "acl-archive/P88-1005",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "061bd9861b76231740bb5a7a47cd43e3dd709986725c9e09583f1d95e943a6b4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 293,
+      "empty": [],
+      "id": "boj/rel200427j",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "d620033805e5c44a919c8311f63d36dc710fae24f5d9c1ce40ed330c70e8e8c5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 86900,
+      "empty": [],
+      "id": "court/596us1r30_o759",
+      "pages": 41,
+      "replacements": [],
+      "sha256": "e647a0103404fbc6de6f3be3a18ceb770480c3e49676e1f2a9dcc112437ed2c5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32117,
+      "empty": [],
+      "id": "acl-archive/P90-1002",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "7f7a0dce82fd35ccbac9fe51dc5501a1ee76142c1a20b80fec344ea2ecbdfff6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 63919,
+      "empty": [],
+      "id": "court/598us1r4_1a7d",
+      "pages": 32,
+      "replacements": [],
+      "sha256": "867b8717e71a423b8175fa7667dd9be2b67ec2f5415761f962d1c343f0ec788e",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 246,
+      "empty": [],
+      "id": "boj/mpr230911a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "cb30e5e3f79d13d2b39923e17035a5095e80d7f465a3bda16f0673592f2ddc05",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 54285,
+      "empty": [],
+      "id": "court/596us1r21_5f57",
+      "pages": 27,
+      "replacements": [],
+      "sha256": "06ad0b9857e61cdf4ee8806dd0ab8a8158241a9005e23fbed5f12724b9832e9a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 45471,
+      "empty": [],
+      "id": "court/593us1r34_mlho",
+      "pages": 22,
+      "replacements": [],
+      "sha256": "c29edfc66eaffdc83532e25c1b90d2668fe5b75eb7feb4add0d57ea9cfed3557",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1630,
+      "empty": [],
+      "id": "boj/mpr230428b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "be891a504ce55dc94b4d28deec0dd1376ba5bfb94e2e38d28ee3f6873bc0f00c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 77539,
+      "empty": [],
+      "id": "court/596us2r52_886a",
+      "pages": 37,
+      "replacements": [],
+      "sha256": "85269f114e4eedd14fa0d0c0562975f5819ae1c053f7a9a650567906ec04bef2",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 120386,
+      "empty": [],
+      "id": "court/597us2r66_k537",
+      "pages": 58,
+      "replacements": [],
+      "sha256": "6617eaffedbd3ab78aaf1c20e6ce2821c93efbe806d5060e90156953c198be76",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 50328,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.722",
+      "pages": 13,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 1
+        },
+        {
+          "page": 5,
+          "replacements": 2
+        },
+        {
+          "page": 6,
+          "replacements": 1
+        },
+        {
+          "page": 12,
+          "replacements": 23
+        },
+        {
+          "page": 13,
+          "replacements": 13
+        }
+      ],
+      "sha256": "2a163711d8407e574f90ca94058a4364ce6d6d4d0945156c94bda86f28edc3ae",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 88976,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.565",
+      "pages": 23,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 10
+        },
+        {
+          "page": 5,
+          "replacements": 8
+        },
+        {
+          "page": 6,
+          "replacements": 1
+        },
+        {
+          "page": 14,
+          "replacements": 4
+        },
+        {
+          "page": 22,
+          "replacements": 13
+        },
+        {
+          "page": 23,
+          "replacements": 9
+        }
+      ],
+      "sha256": "ea45c3d6b60e5c9c1679495748b8a77f7f19fb47692694ddcb83e2b436540ed3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 136243,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.835",
+      "pages": 39,
+      "replacements": [
+        {
+          "page": 38,
+          "replacements": 25
+        },
+        {
+          "page": 39,
+          "replacements": 14
+        }
+      ],
+      "sha256": "ead8df10eed420fe4234a0a5a6110c712a27279236724cb41636f4829a42c130",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 71303,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.810",
+      "pages": 19,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 13
+        },
+        {
+          "page": 4,
+          "replacements": 20
+        },
+        {
+          "page": 5,
+          "replacements": 6
+        },
+        {
+          "page": 6,
+          "replacements": 11
+        },
+        {
+          "page": 12,
+          "replacements": 2
+        },
+        {
+          "page": 13,
+          "replacements": 45
+        },
+        {
+          "page": 14,
+          "replacements": 3
+        },
+        {
+          "page": 15,
+          "replacements": 1
+        },
+        {
+          "page": 18,
+          "replacements": 25
+        },
+        {
+          "page": 19,
+          "replacements": 13
+        }
+      ],
+      "sha256": "1ccf588da6bf25b3afc25168f89d9bf6019926228229e2e9fca87c46e1dbcb3d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 108368,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.338",
+      "pages": 29,
+      "replacements": [
+        {
+          "page": 28,
+          "replacements": 22
+        },
+        {
+          "page": 29,
+          "replacements": 22
+        }
+      ],
+      "sha256": "6932ac5bc361358e0b030784ebbcf9fd40fb2756724c0c009b94b80b8090f524",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1484,
+      "empty": [],
+      "id": "irs/f5471si1",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "853ade84004c8fdce9328b355ec115a4dcd35267ad140de447a4d06532ce2cc6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2100,
+      "empty": [],
+      "id": "boj/rel160129g",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "c4d79fa3826804b44b87e46bcfde2fd0236600301cb9d01efae7e7e5a5524722",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 162045,
+      "empty": [],
+      "id": "court/594us1r55_5468",
+      "pages": 76,
+      "replacements": [],
+      "sha256": "a83f490ef3c8fe7dff60a323e464fd4bdc73fb805602248348e30a8a8e31debd",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 40107,
+      "empty": [],
+      "id": "acl-archive/P88-1032",
+      "pages": 12,
+      "replacements": [],
+      "sha256": "809f7f2f8043870dc7d35258fe933586d64f1c13bae2a96ecbd4ab36155bc4e8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 6062,
+      "empty": [],
+      "id": "irs/f8819",
+      "pages": 2,
+      "replacements": [
+        {
+          "page": 1,
+          "replacements": 2
+        }
+      ],
+      "sha256": "b86d003e057308cf05c76dd0e60aa55077fe81d1c5f71382a93f1bd8230c31a6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 669,
+      "empty": [],
+      "id": "boj/mpr230831f",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "36d8fc2cc76ac7e2c99d8a3ac276de8ba6ec29154d11f221ad400940a0acf464",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2852,
+      "empty": [],
+      "id": "irs/f8815",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "d4d100ec4c5e18b5ecb5f0b185965a18a158a4d2da64c377dd2c40d344964419",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 40233,
+      "empty": [],
+      "id": "acl-archive/P89-1007",
+      "pages": 9,
+      "replacements": [],
+      "sha256": "d30ab21ad817bc4b4e404044472c667e131445197a178cb3fcca2e5f920b1536",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4269,
+      "empty": [],
+      "id": "irs/f14815",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "96f6ad10bc12dc82b30e3014b8b0d88037bf7befe21b499bc7a76e22ff5ebb9e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 28749,
+      "empty": [],
+      "id": "acl-archive/P92-1021",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "01c8aec28dac7ec022e620c515d01cacb244b4b769aff6b2adef0f092be91b81",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 687,
+      "empty": [],
+      "id": "boj/rel200331f",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "f85c12f294e11de81bbd5b0a9ea38993ae50f1ece08972aea9ee8d4d7b16edaa",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 57598,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.559",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 5,
+          "replacements": 11
+        },
+        {
+          "page": 6,
+          "replacements": 1
+        },
+        {
+          "page": 14,
+          "replacements": 22
+        },
+        {
+          "page": 15,
+          "replacements": 17
+        }
+      ],
+      "sha256": "8e84c4c185f7f7d9010119d4f3f306f3ae4bb636fc74161f63a3067ed74ac4d9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 13932,
+      "empty": [],
+      "id": "irs/f1041",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "cbedfd3a6e761d0df36e05a7ba8f7acc9048d6b4fceb37572d10737ca9db63ba",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4778,
+      "empty": [],
+      "id": "irs/f8993",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "23f68635d9c76ff0405602871d9fdcabfe3e22c30b98f4952a9993f17161533e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4745,
+      "empty": [],
+      "id": "irs/f14824",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "477eb52dbcb576f2753008c4439608cf4d1abf2b6c3a4fa142615ccdc4a10d92",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 13188,
+      "empty": [],
+      "id": "acl-archive/P95-1038",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "6915420d21284491269d07a34ffb0a0259399fb511ca9f5d3bdb83e14cc9bc83",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 8206,
+      "empty": [],
+      "id": "irs/f6729c",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "10451010052d8f060b6fa8320ebbcc66137638825682f2540251a55e37742b6d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 299,
+      "empty": [],
+      "id": "boj/mpr231130e",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "befb018645e0a9598b750b0295f6f84ea5d19e43070fb0178bf2aed46792c881",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 23589,
+      "empty": [],
+      "id": "acl-archive/P92-1002",
+      "pages": 6,
+      "replacements": [],
+      "sha256": "e7234dfd18a1c46263172a06781b86c82dae52df8b61dd7e4089be0da7a4f937",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 51259,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.834",
+      "pages": 14,
+      "replacements": [
+        {
+          "page": 11,
+          "replacements": 2
+        },
+        {
+          "page": 13,
+          "replacements": 26
+        },
+        {
+          "page": 14,
+          "replacements": 13
+        }
+      ],
+      "sha256": "9a854009e1fa8b832f3bf4a8e1782a15fb74788b7e6df243e92eda3f38bc4d71",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 29372,
+      "empty": [],
+      "id": "acl-archive/P91-1008",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "8367819d4d7f8da911c561479a3f3db26612421865397acc9b9f57964db46236",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 52571,
+      "empty": [],
+      "id": "court/598us2r24_m6hn",
+      "pages": 25,
+      "replacements": [],
+      "sha256": "38eee11ef8e39ed40e566961077ead7fb0ccb9ed2143eb51f71b85ab47ab174b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 16402,
+      "empty": [],
+      "id": "irs/f13614c",
+      "pages": 6,
+      "replacements": [],
+      "sha256": "0cc9ebf282b7bc9e13ad21b7e9ea169d9a85b5e72e859d697720d7a7547b7fd4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 14574,
+      "empty": [],
+      "id": "acl-archive/P92-1048",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "54f1500c15f77ba69ed13f91de118eb661c92b45ca7e11dcff4a93691a881efe",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32268,
+      "empty": [],
+      "id": "acl-archive/P93-1022",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "3a423ac17053cfe3e544eb3e9a5264f8b4372355fc68e765c0176c267f2e6ae5",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 112570,
+      "empty": [],
+      "id": "court/599us1r49_jgkn",
+      "pages": 53,
+      "replacements": [],
+      "sha256": "da6d7c826c762aa78dc8297cd23f41573001ad199e2db1c6ae55605cc41f1687",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 28023,
+      "empty": [],
+      "id": "acl-archive/P91-1001",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "a8efce8fa933066175ce682f563ef9663a53b3166ac03400e756f86d7c4c0a10",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1381,
+      "empty": [],
+      "id": "boj/mpr230728c",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "f1790820fdd6bc9d5f7ba175e3ab4ed5c4b7056dacd6a7752e39aa376f7db17d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 6400,
+      "empty": [],
+      "id": "irs/f8453",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "b7fa04f29552a75a72a837f3670f42a6d17930344ecf60d4391ea8f03ff22f89",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 84664,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.362",
+      "pages": 23,
+      "replacements": [
+        {
+          "page": 22,
+          "replacements": 23
+        },
+        {
+          "page": 23,
+          "replacements": 18
+        }
+      ],
+      "sha256": "0e3257a889b6e9379a7c935682861140572c9d093466ef5f1789112006f7f8d1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 18856,
+      "empty": [],
+      "id": "acl-archive/P92-1029",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "a026f073a2994f6d657d8aa7e721cc2c1091286884e45d4dede5720db3a490a1",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3666,
+      "empty": [],
+      "id": "irs/f15723",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "8e241f4d487a0de5feb10c7b7b907f069d5495987d16bcd4299054f9a6ef17d6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1157,
+      "empty": [],
+      "id": "boj/rel130516a",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "07b3944e98dfb0f3ad2d03ac03f09afe2f47993596a6c30484aa37599d2b78b4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 76955,
+      "empty": [],
+      "id": "court/593us2r42_n7ip",
+      "pages": 36,
+      "replacements": [],
+      "sha256": "cbd94e4c35491d0b2cb9adb545e3481816069b4cce1a25b4db614e741548140c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 674,
+      "empty": [],
+      "id": "boj/mpr231031a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "c962b965675321f27fb4879925657365a3c89cb124255188536f180459ef1099",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 11613,
+      "empty": [],
+      "id": "irs/f1120fm3",
+      "pages": 4,
+      "replacements": [],
+      "sha256": "13ce750b90bd3cd0824b3d5977fa99953808ffc8f6d870e6fe355aac8b69c55c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 212090,
+      "empty": [],
+      "id": "court/602us1r43_p860",
+      "pages": 101,
+      "replacements": [],
+      "sha256": "9e1e9b21f8bcd36aa37851b9413822fde23e23195ff06b3661cb91cdca9d430f",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 36663,
+      "empty": [],
+      "id": "acl-archive/P92-1010",
+      "pages": 9,
+      "replacements": [],
+      "sha256": "dc83e26c7ac38befd7fc11793d4c5873f21a73f8f05e83de412818676b0f40ef",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 97509,
+      "empty": [],
+      "id": "court/602us1r46_gfbi",
+      "pages": 46,
+      "replacements": [],
+      "sha256": "0119b24d81743589236cbf5aa3062f55b4be3c6cbeca87d15c6f113f8711e967",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 58928,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.136",
+      "pages": 16,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 3
+        },
+        {
+          "page": 4,
+          "replacements": 3
+        },
+        {
+          "page": 15,
+          "replacements": 22
+        },
+        {
+          "page": 16,
+          "replacements": 12
+        }
+      ],
+      "sha256": "842da0362c23d40b028bb6a8a32f685df45db67f2eecd40114861be9b8c2864f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 25896,
+      "empty": [],
+      "id": "acl-archive/P93-1015",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "e79e90f2dd76c4abf2cd234b13723ba79b9dd6b01f1bfdd0ed4483ab3d917fca",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 2543,
+      "empty": [],
+      "id": "boj/mpr230130c",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "659aa161f9f027a4bfe380bdbcef7a71c23d459f5d9f23de85b804c6011a0ded",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 502,
+      "empty": [],
+      "id": "boj/rel160909a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "1285f0944242733685c6091ba8fdc9a07ecb39efd2e61316ba1c52a38501754a",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1206,
+      "empty": [],
+      "id": "boj/rel200316g",
+      "pages": 5,
+      "replacements": [],
+      "sha256": "b4f0f7df8fc383c7af058dd33b9e63cf51cda43d269b8d2c7a68d2793bf73540",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 83343,
+      "empty": [],
+      "id": "court/593us1r32_21o3",
+      "pages": 40,
+      "replacements": [],
+      "sha256": "52e1c2d11acf20ed9b9c9c493251eace454892f9c420d41a236199b7ae3d5150",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 5911,
+      "empty": [],
+      "id": "irs/f2106",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "794f7d7f84fd3a878e18751622949403d8499474c807fb05b3ee2e0bd811bc1b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32542,
+      "empty": [],
+      "id": "court/595us2r19_8n59",
+      "pages": 18,
+      "replacements": [],
+      "sha256": "379c245eb7248f0ddfce9a885dbfbf8b67a269e7f888a13fa7e65de9f898be1b",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 28947,
+      "empty": [],
+      "id": "acl-archive/P90-1039",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "c01e98eae82717308d21893109fc87ddb7c0e26bd1b713f2080ec30468217ab2",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1259,
+      "empty": [],
+      "id": "boj/rel130920a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "31dcb520e9c04ca220f49ff8b51d57aa1c1f23d474f0ab2e6b1520412644d2e3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1612,
+      "empty": [],
+      "id": "irs/f8846",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "0c7674dc84e295461aa8d7b315262bd1d7be2d370a9c7202e98f064296d914a9",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 79577,
+      "empty": [],
+      "id": "court/592us2r17_l537",
+      "pages": 38,
+      "replacements": [],
+      "sha256": "e06fa515ec7e0ff0900f3ed7946fb40af5a67134ae5eae6b34b664120cfb0222",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1938,
+      "empty": [],
+      "id": "boj/rel200929a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "5ada51e50037c0bd2bc970f90c3c6a171874862c06b5679963db4c1744616a0f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 63523,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.166",
+      "pages": 18,
+      "replacements": [
+        {
+          "page": 2,
+          "replacements": 25
+        },
+        {
+          "page": 4,
+          "replacements": 8
+        },
+        {
+          "page": 5,
+          "replacements": 12
+        },
+        {
+          "page": 17,
+          "replacements": 30
+        },
+        {
+          "page": 18,
+          "replacements": 13
+        }
+      ],
+      "sha256": "5f3612560a6c8a3cae5c3700ee5869511e71dc3daeadf95cf9369a254f3d2e62",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1243,
+      "empty": [],
+      "id": "boj/rel160531e",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "947fd4e5fd8d86d0e9c9815c12427046de02cbd4a73dc7c7d12e44b4197dd0dd",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 18576,
+      "empty": [],
+      "id": "acl-archive/P91-1026",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "eef95e3b000c763a84d189d598cebf7fdbc74a7daf181172e1a6a229099849a0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1351,
+      "empty": [],
+      "id": "irs/f8992",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "1c6cc45e4d22bc41bd03e7fe0ec0f8fd7f684882a6914b67ea255b1275af8f21",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 56480,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.706",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 4,
+          "replacements": 3
+        },
+        {
+          "page": 7,
+          "replacements": 2
+        },
+        {
+          "page": 14,
+          "replacements": 25
+        },
+        {
+          "page": 15,
+          "replacements": 13
+        }
+      ],
+      "sha256": "1d5d1c5edc8f0472502d9511b3413adaf933eaee4dcc2279afa7c08e7ed9271f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 397,
+      "empty": [],
+      "id": "boj/mpr230413a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "dd55584998d3268e58fb87ece3b7b73a0a305a88d55648e3aa769bd40839176b",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 96039,
+      "empty": [],
+      "id": "court/596us1r29_j3ko",
+      "pages": 49,
+      "replacements": [],
+      "sha256": "15e99cd593a6011d20a94bb44af6e10228e6c5bb87c3f3d97ee3638ecd857226",
+      "text_errors": [
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 2,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        },
+        {
+          "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "page": 19,
+          "render_640": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 625,
+      "empty": [],
+      "id": "boj/rel130531c",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "90c8c2786223270da16d386ca0a4c1e39fb72c33b8c70bd027121ea26ba0d7ef",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 126480,
+      "empty": [],
+      "id": "court/593us1r26_f29g",
+      "pages": 61,
+      "replacements": [],
+      "sha256": "23827beee1980fe872d62c58a9711ba484bbdc73a9aeb0d7c2bcba8cc591c5bc",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 29808,
+      "empty": [],
+      "id": "acl-archive/P94-1004",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "4437ec8bd895857ff58e66e3ac98f0a696a5505d40078e3e7ef4da44d6449cab",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 27918,
+      "empty": [],
+      "id": "acl-archive/P91-1023",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "7a0fd5035da566ab8cffb3f4582770f7019b0142382dabe3db29370a402720d3",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 12829,
+      "empty": [],
+      "id": "irs/f4852",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "810e5e4df3022cf5421094b1d19dcf47eee020c751c47585b72d3249309cd066",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 25692,
+      "empty": [],
+      "id": "irs/f1065",
+      "pages": 6,
+      "replacements": [],
+      "sha256": "8cdecda303779fcb1fba87596b8d91bef3d875661f114e8d3ce41babecac59e6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 14459,
+      "empty": [],
+      "id": "irs/f8879sp",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "039dc353ee6c19124a5deded97893771c07d5ae30b08c70021274a5c09ed2a01",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 13161,
+      "empty": [],
+      "id": "acl-archive/P94-1048",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "0e121d4c4b26a92984aaadc09c2f5e1ad6f7926018c148e0f9b2effbb3e987ea",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 172568,
+      "empty": [],
+      "id": "court/598us2r28_hgcj",
+      "pages": 80,
+      "replacements": [],
+      "sha256": "af7b29e1907045cb3cccc7b0d8e36db50772a59a7ccb0def8afad6bbdf2c4ccb",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 32292,
+      "empty": [],
+      "id": "acl-archive/P88-1023",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "4cf0e5ebc9bc0fab9195783a2f337de3ff1f37a4e119607cd3270013173476c6",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 35446,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.15",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 1,
+          "replacements": 9
+        },
+        {
+          "page": 2,
+          "replacements": 4
+        },
+        {
+          "page": 6,
+          "replacements": 6
+        },
+        {
+          "page": 14,
+          "replacements": 22
+        },
+        {
+          "page": 15,
+          "replacements": 17
+        }
+      ],
+      "sha256": "cfd01b686d076cf18e0c006974e0169d457ebfa1b2647d79e5c1c579374b6e0b",
+      "text_errors": [
+        {
+          "error": "PDF character code is outside ToUnicode codespaces",
+          "page": 3,
+          "render_640": "PDF character code is outside ToUnicode codespaces"
+        },
+        {
+          "error": "PDF character code is outside ToUnicode codespaces",
+          "page": 4,
+          "render_640": "PDF character code is outside ToUnicode codespaces"
+        },
+        {
+          "error": "PDF character code is outside ToUnicode codespaces",
+          "page": 5,
+          "render_640": "PDF character code is outside ToUnicode codespaces"
+        },
+        {
+          "error": "PDF character code is outside ToUnicode codespaces",
+          "page": 7,
+          "render_640": "PDF character code is outside ToUnicode codespaces"
+        },
+        {
+          "error": "PDF character code is outside ToUnicode codespaces",
+          "page": 12,
+          "render_640": "PDF character code is outside ToUnicode codespaces"
+        },
+        {
+          "error": "PDF character code is outside ToUnicode codespaces",
+          "page": 13,
+          "render_640": "PDF character code is outside ToUnicode codespaces"
+        }
+      ]
+    },
+    {
+      "chars_from_successful_pages": 2899,
+      "empty": [],
+      "id": "irs/f4506b",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "77b1e5fcad5560dd4f4fe374bced8b2b9031601b3193af012f40bdbeaedbed0e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 391,
+      "empty": [],
+      "id": "boj/rel201209a",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "5b23e9cf005e4f554f349674a55b244528ad478bf567520e6342aee8f363b303",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 23684,
+      "empty": [],
+      "id": "acl-archive/P90-1022",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "3938e54f7d7fbe4ed9147199be13141dbf703312ba870232ce372f0ac4ba09bd",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 35366,
+      "empty": [],
+      "id": "acl-archive/P92-1014",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "bf25d169ea0f50f207021d37b5798a446566513aaa358e1c27dedf8d3c4e359d",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 3514,
+      "empty": [],
+      "id": "irs/f1040s3",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "86c6d0c15c80a287c61cbc01fa9c15690aaa4bec6f4d5a918eef2c3b1703f92c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 59514,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.764",
+      "pages": 15,
+      "replacements": [
+        {
+          "page": 5,
+          "replacements": 1
+        },
+        {
+          "page": 6,
+          "replacements": 1
+        },
+        {
+          "page": 14,
+          "replacements": 20
+        },
+        {
+          "page": 15,
+          "replacements": 12
+        }
+      ],
+      "sha256": "699a2a9ac88942853b49988e4952943a18403e63d66d9a3ea7519f7e25b4792f",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 54625,
+      "empty": [],
+      "id": "court/599us1r35_3f14",
+      "pages": 28,
+      "replacements": [],
+      "sha256": "45a1d9a2e608ac47828291ce48d6a830256f15642804891e3f6a9157452eb597",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 49478,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.904",
+      "pages": 14,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 15
+        },
+        {
+          "page": 4,
+          "replacements": 4
+        },
+        {
+          "page": 5,
+          "replacements": 8
+        },
+        {
+          "page": 6,
+          "replacements": 1
+        },
+        {
+          "page": 13,
+          "replacements": 13
+        },
+        {
+          "page": 14,
+          "replacements": 9
+        }
+      ],
+      "sha256": "0ea08a18b44bb0e6e645cc2bce9c7dfff0abb26abd74ab3b3afcbe69fd4284de",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 43018,
+      "empty": [],
+      "id": "acl-archive/P95-1019",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "4a513e8508173272ec1523d4da94b228e08e72c3c2a8e0a9b36a67d7001e6522",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 719,
+      "empty": [],
+      "id": "irs/f14654",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "f450b2ce50fc3a6d5fd39ec1bab08c46a778d0a8743fe54b4f57d718fc7845e0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 49439,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.607",
+      "pages": 13,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 1
+        },
+        {
+          "page": 4,
+          "replacements": 2
+        },
+        {
+          "page": 5,
+          "replacements": 6
+        },
+        {
+          "page": 6,
+          "replacements": 5
+        },
+        {
+          "page": 12,
+          "replacements": 26
+        },
+        {
+          "page": 13,
+          "replacements": 13
+        }
+      ],
+      "sha256": "b1f1d2bc34a42b611d1db76d13ba7a72bf8ebf662fb699d889acea2d8e633e4e",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 85436,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.676",
+      "pages": 22,
+      "replacements": [
+        {
+          "page": 21,
+          "replacements": 26
+        },
+        {
+          "page": 22,
+          "replacements": 13
+        }
+      ],
+      "sha256": "79d91a934c5818b177f3a47d40cbc81551bbb06f6775038ad07a8af2f70cdd10",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 9462,
+      "empty": [],
+      "id": "irs/f1040nr",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "53aa0b5ecd9e2730156d0bed5707be4a23b31cdbbb83be0ba69934dbb16457b0",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 38703,
+      "empty": [],
+      "id": "acl-archive/P90-1017",
+      "pages": 8,
+      "replacements": [],
+      "sha256": "33a320c0ff67c526b6998893848a77ac30ba81b78262dba2b80c1ac356e16c32",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 48799,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.134",
+      "pages": 14,
+      "replacements": [
+        {
+          "page": 3,
+          "replacements": 14
+        },
+        {
+          "page": 4,
+          "replacements": 1
+        },
+        {
+          "page": 13,
+          "replacements": 19
+        },
+        {
+          "page": 14,
+          "replacements": 11
+        }
+      ],
+      "sha256": "9503c013c93db10fe34d74595ad6bf82965b2ed1616fcc83d41e3e099f43156c",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 7095,
+      "empty": [],
+      "id": "irs/f1040sc",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "cc44e7d1150e54d991835814c1191f60a32617730ca9e50e6f532b51293a86b4",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 7865,
+      "empty": [],
+      "id": "irs/f8848",
+      "pages": 2,
+      "replacements": [
+        {
+          "page": 1,
+          "replacements": 1
+        }
+      ],
+      "sha256": "49b37bbf29e7bfa50d305374ebe121b04716161a15cd6effc55bad368d952589",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 25192,
+      "empty": [],
+      "id": "acl-archive/P90-1037",
+      "pages": 7,
+      "replacements": [],
+      "sha256": "1b5a8bd30a1590970343fccd95ca5b89aac85920797953731b9aa095adb28910",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 8827,
+      "empty": [],
+      "id": "irs/f940",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "595e06a3c9cdc8a11dbacd0e7c7c6c8d6b07404a9c956115bc1fa00f151f6874",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 13138,
+      "empty": [],
+      "id": "acl-archive/P92-1050",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "956e22b16dcc857b286a39910be3092279ffb51b492bcca2d2bf837cc335e013",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 79397,
+      "empty": [],
+      "id": "court/600us1r54_g3bi",
+      "pages": 37,
+      "replacements": [],
+      "sha256": "372f0e4580b4a13e6a3ad449a750ba0ed78a79045fe07b17ef24ac032161be13",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 25472,
+      "empty": [],
+      "id": "court/596us1r23_heim",
+      "pages": 13,
+      "replacements": [],
+      "sha256": "7eae21e6898a458823150ec7ede43c81a80e6cf3c6fe204d679bf6bbb75a13f8",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 4122,
+      "empty": [],
+      "id": "boj/rel200515d",
+      "pages": 3,
+      "replacements": [],
+      "sha256": "b574c7dfe7f2ecc292f35b24ede6a7dadd7e64b1e73dba3f7299c27c3103c5c7",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 1140,
+      "empty": [],
+      "id": "irs/f8888",
+      "pages": 1,
+      "replacements": [],
+      "sha256": "63aa3c2a4ede9a1263a5d4a459483bf0a985c39080f19127a49c231449e1cb17",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 11662,
+      "empty": [],
+      "id": "irs/f8508",
+      "pages": 2,
+      "replacements": [],
+      "sha256": "5212ca5e2c03a9beb214480c1a813e14c702915d12daedb6660c042fd62bb751",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 80991,
+      "empty": [],
+      "id": "acl-modern/2023.acl-long.798",
+      "pages": 19,
+      "replacements": [
+        {
+          "page": 5,
+          "replacements": 2
+        },
+        {
+          "page": 18,
+          "replacements": 26
+        },
+        {
+          "page": 19,
+          "replacements": 18
+        }
+      ],
+      "sha256": "ba293b5cb16f94fe911d417b75bf9d0210796e183e87a6fdad9ffe402d613caa",
+      "text_errors": []
+    },
+    {
+      "chars_from_successful_pages": 77806,
+      "empty": [],
+      "id": "court/599us1r46_dc8f",
+      "pages": 37,
+      "replacements": [],
+      "sha256": "613adb32bc17966b1b9be125490a4506734c9a91929d968198e7704465ebeab8",
+      "text_errors": []
+    }
+  ],
+  "engine": "Native",
+  "manifest_sha256": "8fdf277376aa3c6c7fc752e353e5356df00b1ba8918bce8bef0a86b1fad6f7a8",
+  "native_sha256": "c257b8486fde1486bb065989e6757526d3cf291fd20bb8e14253d4d272a6a49e",
+  "page_base": 1,
+  "summary": {
+    "empty_pages": 2,
+    "failed_text_pages": 25,
+    "files": 500,
+    "files_with_replacement_characters": 104,
+    "files_with_text_errors": 19,
+    "pages": 6729,
+    "pages_with_replacement_characters": 501,
+    "replacement_characters": 78976
+  }
+}

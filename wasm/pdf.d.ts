@@ -1,10 +1,35 @@
 export type Bytes = Uint8Array | ArrayBuffer;
 export type Quad = [number, number, number, number, number, number, number, number];
 export type Rect = [number, number, number, number];
+export interface PDFLayer {
+  objectNumber: number;
+  parent: number | null;
+  name: string | null;
+  intent: string | null;
+  visible: boolean;
+  defaultVisible: boolean;
+  locked: boolean;
+}
+/** Structural information only. No certificate or cryptographic verification. */
+export interface PDFSignature {
+  fieldName: string | null;
+  filter: string | null;
+  subFilter: string | null;
+  signerName: string | null;
+  reason: string | null;
+  location: string | null;
+  signingTime: string | null;
+  page: number | null;
+  bounds: Rect;
+  byteRange: [number, number, number, number];
+  contentsSize: number;
+  hasValue: boolean;
+  coversDocument: boolean;
+}
 export interface EngineOptions {
   /** Font for unembedded text and synthesized annotation labels. Without
    * this font, annotations missing an appearance retain only their graphics. */
-  fallback?: Bytes;
+  fallback?: Bytes | readonly Bytes[];
   wasmBinary?: Bytes;
 }
 export interface OpenOptions { password?: string | Bytes }
@@ -74,6 +99,10 @@ export interface PDFEngine {
   annotations(page: number): PDFResult<Annotation[]>;
   links(page: number): PDFResult<Annotation[]>;
   metadata(): PDFResult<Record<string,string>>;
+  ocgs(): PDFResult<PDFLayer[]>;
+  signatures(): PDFResult<PDFSignature[]>;
+  /** null restores the document's default for this layer. */
+  setLayerVisibility(objectNumber: number, visible: boolean | null): PDFResult<void>;
   outline(): PDFResult<NavigationItem[]>;
   structure(): PDFResult<StructureItem[]>;
   formFields(page: number): PDFResult<FormField[]>;
@@ -88,7 +117,8 @@ export type PDFWorkerEngine = {
     ? (...args: A) => Promise<Awaited<R>> : PDFEngine[K]
 };
 export interface PDFWorkerPool extends Pick<PDFWorkerEngine,"open" | "openUrl" | "pageCount" |
-  "streamStats" | "render" | "renderTile" | "textLayer" | "close" | "destroy"> {
+  "streamStats" | "render" | "renderTile" | "textLayer" | "ocgs" | "signatures" | "setLayerVisibility" |
+  "close" | "destroy"> {
   readonly workers: number;
 }
 export function createPDFEngine(options?: EngineOptions): Promise<PDFEngine>;

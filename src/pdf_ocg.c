@@ -80,11 +80,7 @@ static char *name(reader *r,uint32_t id) {
 
 /* Resolve membership by dictionary identity. /Order can omit groups,
    repeat references or use a different reference to the same dictionary. */
-typedef struct {
-  uint32_t id,object;
-  size_t index;
-  int visible,locked;
-} group;
+typedef exr_pdf_layer group;
 typedef struct {
   group *groups;
   exr_pdf_ocg_item *items;
@@ -107,7 +103,7 @@ static void collect(reader *r,layers *l,uint32_t array,int visible) {
     if(!kind(r,id,EXR_PDF_DICT)) continue;
     if(kind(r,at,EXR_PDF_REF))
       r->status=exr_pdf_resolved_identity(r->file,at,id,&object,&generation,r->error);
-    l->groups[l->count++]=(group){id,object,SIZE_MAX,visible,0};
+    l->groups[l->count++]=(group){id,object,SIZE_MAX,visible,0,visible};
   }
   qsort(l->groups,l->count,sizeof(*l->groups),compare_group);
   size_t n=0;
@@ -126,6 +122,34 @@ static void configure(reader *r,layers *l,uint32_t array,int locked,int visible)
     if(locked) g->locked=1;
     else g->visible=visible;
   }
+}
+/* Rendering does not need display names or the /Order tree. A lazy
+   reader can be recreated after an error, so rebind by object number. */
+exr_status exr_pdf_prepare_layers(exr_pdf_file *file,exr_pdf_layer_table *table,exr_error *error) {
+  if(*exr_pdf_layer_slot(file)) return EXR_OK;
+  exr_error local={0};reader r={.file=file,.error=error ? error : &local};layers l={0};
+  uint32_t props=get(&r,exr_pdf_root(file),"OCProperties");
+  if(r.status==EXR_OK && kind(&r,props,EXR_PDF_DICT)) {
+    uint32_t array=get(&r,props,"OCGs"),config=get(&r,props,"D"),base=get(&r,config,"BaseState");
+    l.groups=malloc(MAX_ENTRIES*sizeof(*l.groups));
+    if(!l.groups) fail(&r,EXR_MEMORY,"PDF OCG index allocation failed");
+    if(r.status==EXR_OK) collect(&r,&l,array,!exr_pdf_name_is(file,base,"OFF"));
+    configure(&r,&l,get(&r,config,"ON"),0,1);
+    configure(&r,&l,get(&r,config,"OFF"),0,0);
+    configure(&r,&l,get(&r,config,"Locked"),1,0);
+  }
+  if(r.status!=EXR_OK) { free(l.groups);return r.status; }
+  for(size_t i=0;i<l.count;i++) l.groups[i].initial=l.groups[i].visible;
+  for(size_t i=0;i<table->count;i++) {
+    const group *old=table->groups+i;
+    if(!old->object || old->visible==old->initial) continue;
+    for(size_t j=0;j<l.count;j++) if(l.groups[j].object==old->object && !l.groups[j].locked) {
+      l.groups[j].visible=old->visible;break;
+    }
+  }
+  free(table->groups);table->groups=l.groups;table->count=l.count;
+  *exr_pdf_layer_slot(file)=table;
+  return EXR_OK;
 }
 static size_t emit_group(reader *r,layers *l,uint32_t id,size_t parent) {
   group *g=lookup(l,id);

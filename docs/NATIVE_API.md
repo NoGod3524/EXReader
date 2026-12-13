@@ -1216,7 +1216,7 @@ Lab 使用真实 L*/a*/b* 单位及文件 Range（通常 [0 100 -128 127 -128 12
 
 DCTDecode 的四分量 JPEG 先保留 C/M/Y/K 样本，再应用 PDF Decode、颜色键 Mask 和 ColorSpace/ICCBased 转换；黑色分量不作为 alpha 使用。支持基线及渐进式、Adobe APP14 transform=0 的 CMYK、transform=2 的 YCCK，以及无 Adobe 标记的直接四分量 JPEG。YCCK 先重建 CMY，K 保持独立；所有样本的反相由 PDF Decode 明确决定，不根据 Adobe 标记额外自动反相。常见 Adobe 数据使用 Decode [1 0 1 0 1 0 1 0]。
 
-XObject 和 BI/ID/EI 内联图片复用该路径，支持已有颜色键、独立图像软遮罩和插值；可用的 ICC 配置继续转换到固定 sRGB，不可用时按既有 Alternate 规则回退。无配置的 DeviceCMYK 沿用已有屏幕近似，不表示印刷级色彩匹配。显式 DecodeParms ColorTransform override、12-bit JPEG、其他 JPEG 编码类型和 CMYK 图像 Matte 仍返回错误。未增加公开 ABI 字段或运行时依赖。
+XObject 和 BI/ID/EI 内联图片复用该路径，支持已有颜色键、独立图像软遮罩和插值。可用的 ICC 配置继续转换到固定 sRGB，不可用时按既有 Alternate 规则回退。无配置的 DeviceCMYK 沿用已有屏幕近似，不表示印刷级色彩匹配。对于四分量 JPEG，帧头前的 Adobe APP14 为 0 时可显式声明 `/ColorTransform 0`，为 2 时可声明 `/ColorTransform 1`。声明冲突、显式声明但缺少对应标记、12-bit JPEG、其他 JPEG 编码类型和 CMYK 图像 Matte 仍返回错误。
 
 沿用 32 MiB 编码、8192 边长/16 Mi 像素、128 MiB 解码临时分配和图像/遮罩载荷预算，输出转换使用现有页面工作限额。支持解码前后及输出行重建期间的协作取消；熵解码/IDCT 内部沿用 stb 的同步调用。
 

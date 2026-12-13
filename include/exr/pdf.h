@@ -78,6 +78,11 @@ typedef struct {
 EXR_API exr_status exr_pdf_ocg_read(const void *data,size_t size,
   exr_pdf_ocg_item **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_ocg_free(exr_pdf_ocg_item *items,size_t count);
+/* Change one indirect optional-content group for subsequent page and tile
+   renders. 0 hides, 1 shows, -1 restores the document default. Text
+   extraction remains independent of layer visibility. */
+EXR_API exr_status exr_pdf_set_layer_visibility(exr_fixed_document *document,
+  uint32_t object_number,int visible,exr_error *error);
 /* One item per terminal AcroForm signature field, including unsigned fields.
    Missing strings are NULL. Structural inspection only. No cryptographic
    signature, certificate chain or trust verification is performed.

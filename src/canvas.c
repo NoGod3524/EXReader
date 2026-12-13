@@ -1087,17 +1087,15 @@ static exr_status rectangle_mask(exr_canvas *c,const double box[4],int full_span
   int top=(int)fmax(0,floor(box[1])),bottom=(int)fmin(h,ceil(box[3]));
   if(!full_span) {
     if(bytes>c->mask_budget-c->mask_bytes) return exr_fail(e,EXR_LIMIT,"Canvas clip masks exceed byte budget");
-    /* Preserve the dense rectangle's edge work and cancellable row charges. */
+    /* There are at most three distinct coverage rows. The full bitmap
+       height is logical and never materialized for a compact mask. */
     if(!exr_vector_work(&c->work,9)) return exr_fail(e,EXR_LIMIT,"Vector edge work budget exceeded");
     if(left<right && top<bottom) {
       size_t row_work=5*(size_t)(right-left)+32;
-      if(c->control.cancelled) {
-        for(int y=top;y<bottom;y++) {
-          if(exr_control_cancel(&c->control,e)!=EXR_OK) return EXR_CANCELLED;
-          if(!exr_vector_work(&c->work,row_work)) return exr_fail(e,EXR_LIMIT,"Vector raster work budget exceeded");
-        }
-      } else if(!exr_vector_work(&c->work,row_work*(size_t)(bottom-top)))
-        return exr_fail(e,EXR_LIMIT,"Vector raster work budget exceeded");
+      for(int y=top;y<bottom && y<top+3;y++) {
+        if(exr_control_cancel(&c->control,e)!=EXR_OK) return EXR_CANCELLED;
+        if(!exr_vector_work(&c->work,row_work)) return exr_fail(e,EXR_LIMIT,"Vector raster work budget exceeded");
+      }
     }
   }
   mask=calloc(1,sizeof(*mask)+(full_span ? bytes : 0));
@@ -1548,9 +1546,35 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
         continue;
       }
     }
+    /* Only internally generated gradients can supply a fused sampler.
+       Keep complex compositing, ink planes and user callbacks on the
+       validated path. Charge the original four samples per active pixel. */
+    unsigned sample_cost=axial && axial->type==3 ? 8 : 4;
+    int fast=axial && axial->rgb_pixel && !state && alpha==1 && c->bitmap.channels==4 &&
+      space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL &&
+      exr_vector_work_fits(axial->work,(size_t)(last-first)*sample_cost);
     for(unsigned x=first;x<last;x++) {
       unsigned coverage=clip_row ? clip_row[x] : 255;
       double colors[4]={0},sum_alpha=0,sum_shape=0,object_alpha,object_shape;
+      if(fast && coverage==255) {
+        int hits=axial->rgb_pixel(source.context,(double)x+c->offset_x+.25,(double)y+c->offset_y+.25,inv,colors);
+        if(hits>=0) {
+          axial->work->used+=sample_cost;
+          if(hits==4) {
+            unsigned char *dst=c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x;
+            for(unsigned k=0;k<3;k++) {
+              double v=colors[k]*255+threshold[x&phase_mask];
+              dst[k]=(unsigned char)(v<255 ? v : 255);
+            }
+            dst[3]=255;
+          } else if(hits) {
+            double a=hits*.25;
+            exr_pixel_object(&c->bitmap,(int)x,(int)y,paint_rgb(colors,threshold[x&phase_mask]),a,a,c->blend,NULL);
+          }
+          continue;
+        }
+        fast=0;memset(colors,0,sizeof(colors));
+      }
       if(!coverage) continue;
       for(unsigned sy=0;sy<2;sy++) for(unsigned sx=0;sx<2;sx++) {
         double px=(double)x+c->offset_x+.25+.5*sx,py=(double)y+c->offset_y+.25+.5*sy;

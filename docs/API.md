@@ -6494,6 +6494,20 @@ int main(int argc, char **argv) {
 
 **所有权** 释放图层数组、名称和意图字符串。释放后不能再引用。
 
+### `exr_pdf_set_layer_visibility`
+
+**签名** `exr_status exr_pdf_set_layer_visibility(exr_fixed_document *document, uint32_t object_number,int visible,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `document` 是已打开的 PDF。`object_number` 取图层快照中的非零间接对象号。`visible` 为 0 时隐藏，为 1 时显示，为 -1 时恢复默认配置。后续整页和分块渲染使用该状态，文本提取仍包含隐藏内容。
+
+**返回与失败** 成功返回 EXR_OK。未知对象、锁定图层、无效开关或非 PDF 文档返回 EXR_ARGUMENT。读取图层配置失败时返回解析或输入错误。支持命名属性、XObject 的 /OC 和 OCMD 的四种 /P 策略，暂不支持 /VE 表达式。
+
+**线程** 宿主串行调用同一文档的渲染和图层修改，禁止在回调中重入。
+
+**所有权** 图层状态随文档释放，不更改原 PDF 或已取得的快照。
+
 ### `exr_pdf_signatures_read`
 
 **签名** `exr_status exr_pdf_signatures_read(const void *data,size_t size, exr_pdf_signature_info **out,size_t *count,exr_error *error);`

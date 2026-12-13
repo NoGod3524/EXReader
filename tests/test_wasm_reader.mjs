@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { brotliCompressSync, gzipSync } from "node:zlib";
-import { createPDFEngine, createPDFWorkerEngine } from "../wasm/pdf.mjs";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
+import { createPDFEngine, createPDFWorkerEngine, createPDFWorkerPool } from "../wasm/pdf.mjs";
 
 const wasm = readFileSync(new URL("../wasm/exreader.wasm",import.meta.url));
 assert.ok(WebAssembly.validate(wasm), "Invalid WebAssembly module");
@@ -16,7 +16,7 @@ const font = readFileSync(new URL("./fixtures/fonts/fallback.ttf",import.meta.ur
 const data = fixture("text");
 const original = data.slice();
 
-// Keep fixture strings ASCII so string lengths equal PDF byte offsets.
+// Treat fixture strings as single-byte data, including Flate image streams.
 function taggedForm() {
   const ops="BT /F 12 Tf 100 260 Td (Title) Tj " +
     "/P << /MCID 0 >> BDC 1 0 0 1 160 175 Tm (R1) Tj EMC " +
@@ -48,8 +48,35 @@ function pdfBytes(objects) {
     xref+=String(bytes.length).padStart(10,"0")+" 00000 n \n";
     bytes+=(i+1)+" 0 obj\n"+value+"\nendobj\n";
   }
-  return new TextEncoder().encode(bytes+xref+"trailer\n<< /Root 1 0 R /Size "+(objects.length+1)+
-    " >>\nstartxref\n"+bytes.length+"\n%%EOF\n");
+  return Uint8Array.from(Buffer.from(bytes+xref+"trailer\n<< /Root 1 0 R /Size "+(objects.length+1)+
+    " >>\nstartxref\n"+bytes.length+"\n%%EOF\n","latin1"));
+}
+async function checkScannedPage(pdf) {
+  const stream=(dict,body)=>`<< ${dict} /Length ${body.length} >>\nstream\n${body}\nendstream`;
+  function scan(padding,separator,widths) {
+    const bits=Buffer.concat([Buffer.from([85,170,85,170,85,170,85,170]),padding]);
+    return pdfBytes([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents [4 0 R 5 0 R] "+
+        "/Resources << /XObject << /I 6 0 R >> /Font << /F << /Type /Font /Subtype /TrueType "+
+        "/BaseFont /TimesNewRoman /Encoding /WinAnsiEncoding "+widths+" >> >> >> >>",
+      stream("","q 80 0 0 80 0 0 cm /I Do Q 0 0 0 RG"+separator),
+      stream("","BT 3 Tr /F 12 Tf 10 20 Td (AA) Tj ET"),
+      stream("/Type /XObject /Subtype /Image /BitsPerComponent 1 /Width 8 /Height 8 "+
+             "/ColorSpace /DeviceGray /Filter /FlateDecode",deflateSync(bits).toString("latin1")),
+    ]);
+  }
+  await pdf.open(scan(Buffer.alloc(0)," ","/FirstChar 65 /LastChar 65 /Widths [722]"));
+  const reference=await pdf.render(0,80),layer=await pdf.textLayer(0);
+  assert.ok(reference.rgba.some(v=>v===0));
+  assert.equal(layer.text,"AA");
+  await pdf.open(scan(Buffer.alloc(16),"",""));
+  assert.deepEqual((await pdf.render(0,80)).rgba,reference.rgba);
+  assert.deepEqual((await pdf.textLayer(0)).spans,layer.spans);
+  assert.equal(await pdf.text(0),"AA");
+  await pdf.open(scan(Buffer.from([1]),"",""));
+  await assert.rejects(async()=>pdf.render(0,80));
 }
 function singlePage(page,ops="") {
   return pdfBytes([
@@ -78,6 +105,85 @@ async function checkFallback(create,withFont) {
       else assert.equal(ink,0,"Unexpected embedded annotation text");
     }
   } finally { await withoutFont.destroy(); }
+}
+async function checkLayers(pdf) {
+  const content="1 0 0 rg 0 0 32 16 re f /OC /A BDC /Span BMC 0 0 1 rg 0 0 16 16 re f EMC EMC /X Do";
+  const form="0 1 0 rg 16 0 16 16 re f";
+  const bytes=pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] "+
+      "/D << /BaseState /OFF /ON [6 0 R] /Locked [6 0 R] >> >> /AcroForm << /Fields [8 0 R] >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 16] /Contents 4 0 R "+
+      "/Resources << /Properties << /A 5 0 R >> /XObject << /X 7 0 R >> >> >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    "<< /Type /OCG /Name (Blue) >>",
+    "<< /Type /OCG /Name (Locked) >>",
+    `<< /Type /XObject /Subtype /Form /BBox [0 0 32 16] /OC 5 0 R /Resources << >> /Length ${form.length} >>\nstream\n${form}\nendstream`,
+    "<< /FT /Sig /T (Unsigned) >>"
+  ]);
+  await pdf.open(bytes);
+  assert.deepEqual((await pdf.ocgs()).map(x=>[x.name,x.visible,x.locked]),[["Blue",false,false],["Locked",true,true]]);
+  assert.deepEqual((await pdf.signatures()).map(x=>[x.fieldName,x.hasValue]),[["Unsigned",false]]);
+  const red=await pdf.render(0,32);
+  assert.deepEqual([...red.rgba.slice(0,4)],[255,0,0,255]);
+  assert.deepEqual([...red.rgba.slice(-4)],[255,0,0,255]);
+  await assert.rejects(async()=>pdf.setLayerVisibility(6,false),/locked/);
+  await assert.rejects(async()=>pdf.setLayerVisibility(99,true),/Unknown/);
+  await pdf.setLayerVisibility(5,true);
+  assert.equal((await pdf.ocgs())[0].visible,true);
+  const shown=await pdf.render(0,32);
+  assert.deepEqual([...shown.rgba.slice(0,4)],[0,0,255,255]);
+  assert.deepEqual([...shown.rgba.slice(-4)],[0,255,0,255]);
+  const tile=await pdf.renderTile(0,{x:16,y:0,w:16,h:16,scale:1});
+  assert.deepEqual([...tile.rgba.slice(0,4)],[0,255,0,255]);
+  if (pdf.save) assert.deepEqual([...await pdf.save()],[...bytes]);
+  await pdf.setLayerVisibility(5,null);
+  assert.deepEqual((await pdf.render(0,32)).rgba,red.rgba);
+  await pdf.setLayerVisibility(5,true);
+  await pdf.open(bytes);
+  assert.equal((await pdf.ocgs())[0].visible,false);
+  await pdf.openUrl("https://example.invalid/layers.pdf",{chunkSize:103,fetch:(_,init)=>{
+    const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(init.headers.Range);
+    const end=Math.min(Number(b),bytes.length-1);
+    return new Response(bytes.slice(Number(a),end+1),{status:206,
+      headers:{"Content-Range":`bytes ${a}-${end}/${bytes.length}`}});
+  }});
+  await pdf.setLayerVisibility(5,true);
+  assert.equal((await pdf.ocgs())[0].visible,true);
+  for (const image of await Promise.all([pdf.render(0,32),pdf.render(0,32)]))
+    assert.deepEqual(image.rgba,shown.rgba);
+}
+async function checkLargeFlate(pdf) {
+  // Crossing the decoder's history window must not move RGB channels or
+  // discard the last partial box. A range read exercises Asyncify as well.
+  const width=8193,height=9;
+  const raw=Buffer.alloc(width*height*3);
+  for(let i=0;i<width*height;i++) {
+    raw[3*i]=i%width===width-1 ? 240 : 16;
+    raw[3*i+1]=i>=width*8 ? 200 : 80;
+    raw[3*i+2]=32;
+  }
+  const ops="q 1025 0 0 2 0 0 cm /I Do Q";
+  const compressed=deflateSync(raw).toString("latin1");
+  const bytes=pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1025 2] /Contents 4 0 R "+
+      "/Resources << /XObject << /I 5 0 R >> >> >>",
+    `<< /Length ${ops.length} >>\nstream\n${ops}\nendstream`,
+    `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB `+
+      `/BitsPerComponent 8 /Filter /FlateDecode /Length ${compressed.length} >>\nstream\n${compressed}\nendstream`,
+  ]);
+  await pdf.openUrl("https://example.invalid/large.pdf",{chunkSize:101,fetch:(_,init)=>{
+    const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(init.headers.Range);
+    const end=Math.min(Number(b),bytes.length-1);
+    return new Response(bytes.slice(Number(a),end+1),{status:206,
+      headers:{"Content-Range":`bytes ${a}-${end}/${bytes.length}`}});
+  }});
+  const out=await pdf.render(0,1025);
+  assert.equal(out.height,2);
+  assert.deepEqual([...out.rgba.slice(0,4)],[16,80,32,255]);
+  assert.deepEqual([...out.rgba.slice(-4)],[240,200,32,255]);
 }
 async function checkCMaps(pdf) {
   // No /ToUnicode. Exercise the four Adobe collections and inverse Uni* maps.
@@ -162,6 +268,13 @@ for (const create of [createPDFEngine,createPDFWorkerEngine]) {
     await assert.rejects(async()=>pdf.open(data,{password:"x".repeat(1025)}));
     if (pdf.extended) {
       await checkFallback(create,pdf);
+      await checkScannedPage(pdf);
+      await checkLargeFlate(pdf);
+      await checkLayers(pdf);
+      if (create===createPDFEngine) {
+        const pool=await createPDFWorkerPool({workers:2,fallback:[font,font]});
+        try { await checkLayers(pool); } finally { await pool.destroy(); }
+      }
       await checkCMaps(pdf);
       await pdf.open(data);
       console.log(create.name,"snapshots",await snapshots(create));

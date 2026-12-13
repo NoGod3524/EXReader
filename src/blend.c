@@ -668,14 +668,14 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
    fill. A zero-opacity stroke does not hide a visible fill. An entirely
    zero-opacity element still has shape when a knockout/shape parent needs it.
    Clip covers the resulting element once. Pixels where both coverages are zero
-   are left untouched, so only the coverage bounds are scanned; the skipped rows
-   are still charged so the work budget matches a full-canvas scan. */
+   are left untouched. Charge the actual bounding rectangle for scanning
+   and the covered pixels separately for compositing. */
 static exr_status compound_scan(const exr_bitmap *target,const uint32_t bounds[4],size_t *y0,size_t *y1,size_t *x0,size_t *x1,
   exr_raster_work *work,const exr_control *control,exr_error *e) {
   *x0=bounds[0];*y0=bounds[1];*x1=bounds[2]<target->width ? bounds[2] : target->width;*y1=bounds[3]<target->height ? bounds[3] : target->height;
   if(*x0>=*x1 || *y0>=*y1) *x0=*x1=*y0=*y1=0;
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
-  if(!exr_vector_work(work,(size_t)target->width*(target->height-(*y1-*y0)))) return exr_fail(e,EXR_LIMIT,"Compound path scan exceeds budget");
+  (void)work;
   return EXR_OK;
 }
 exr_status exr_composite_compound_at(exr_bitmap *target,const exr_bitmap *fill,const exr_bitmap *stroke,uint32_t mask_x,uint32_t mask_y,
@@ -700,7 +700,7 @@ exr_status exr_composite_compound_at(exr_bitmap *target,const exr_bitmap *fill,c
     int solid_spans;
     if(clip_row) clip_row+=x0;
     if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
-    if(!exr_vector_work(work,target->width)) return exr_fail(e,EXR_LIMIT,"Compound path scan exceeds budget");
+    if(!exr_vector_work(work,w)) return exr_fail(e,EXR_LIMIT,"Compound path scan exceeds budget");
     /* Near the limit, keep the original pixel-by-pixel failure point. */
     row_budget=*work;
     solid_spans=opaque && exr_vector_work(&row_budget,w*cost);
@@ -903,7 +903,7 @@ exr_status exr_composite_compound_cmyk_at(exr_bitmap *target,const exr_bitmap *f
     const unsigned char *fill_row=fill->pixels+(y-mask_y)*fill->stride+(x0-mask_x);
     const unsigned char *stroke_row=stroke->pixels+(y-mask_y)*stroke->stride+(x0-mask_x);
     if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
-    if(!exr_vector_work(work,target->width)) return exr_fail(e,EXR_LIMIT,"Compound path scan exceeds budget");
+    if(!exr_vector_work(work,x1-x0)) return exr_fail(e,EXR_LIMIT,"Compound path scan exceeds budget");
     const unsigned char *clip_row=exr_clip_row(clip,y);
     for(size_t i=0;i<x1-x0;i++) {
       x=x0+i;

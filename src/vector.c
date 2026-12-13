@@ -375,8 +375,9 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
       unsigned alpha=(unsigned)floor(height*255+.5);
       size_t cost=(state ? 20+state->depth*4 : 0)+(mode==EXR_BLEND_NORMAL ? 1 : mode<EXR_BLEND_HUE ? 24 : 64);
       status=exr_control_cancel(control,error); if(status!=EXR_OK) return status;
-      /* Keep the scanline path's conservative work budget and row cancellation. */
-      if(!exr_vector_work(work,(size_t)row_width*(4+cost)+scan_work)) goto limit;
+      /* The rectangle fast path computes coverage analytically. It never
+         runs four subpixel crossing passes over the interior. */
+      if(!exr_vector_work(work,(size_t)row_width*cost+scan_work)) goto limit;
       rectangle_span(bitmap,inner_left,inner_right,y,alpha,color,cmyk,cmyk_alpha,clip,mode,state);
       if(left<inner_left)
         rectangle_span(bitmap,left,left+1,y,(unsigned)floor(first_width*height*255+.5),color,cmyk,cmyk_alpha,clip,mode,state);
@@ -620,6 +621,11 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
         size_t cursor=0;
         run_count=interior_runs(spans,ends,runs_a,runs_b,&runs);
         if(run_count) {
+          /* On a tracked clip, the intersection is written once by the
+             solid-run loop. No subpixel accumulation visits its interior.
+             Keep the separate row write and crossing charges. */
+          if(write_mask && solid_out) for(size_t k=0;k<run_count;k++)
+            work->used-=4*(size_t)(runs[2*k+1]-runs[2*k]);
           for(sample=0,i=0;sample<4;sample++,cursor=0)
             for(;i<ends[sample];i++) accumulate_runs(coverage,touched_bits,&spans[i],runs,run_count,&cursor);
         } else {

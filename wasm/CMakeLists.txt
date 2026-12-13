@@ -29,6 +29,9 @@ endforeach()
 set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_face.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ocg.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_pages.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_document.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_cmap.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotation_paint.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotations.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_navigation.c"
@@ -49,7 +52,7 @@ set(asyncify_dispatch
   # Source.read and PDF ranges.window/read, including indirect stream lengths
   exr_web_chunk load_object indirect read_section stream_xref stream_payload
   # Progress and lazy page providers (draw and metadata can be inlined)
-  exr_control_poll ensure_geometry exr_fixed_load_text fixed_render web_inspect
+  exr_control_poll ensure_geometry exr_fixed_load_text fixed_render web_inspect web_layer
   # Operator visitors and paint callbacks can still fetch resources
   syntax_ops pattern_op content_operation show stream_scope path_event clip_bounds exr_pdf_shading_draw)
 list(JOIN asyncify_dispatch "," asyncify_dispatch)

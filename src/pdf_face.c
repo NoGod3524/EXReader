@@ -87,9 +87,7 @@ static exr_status open_face(FT_Library library,const exr_pdf_font *font,const ex
   /* A single fallback program can be shared by several PDF font resources.
      Keep the missing styles on the resource, never on the shared face. */
   if(!info->program) {
-    face->synthetic=exr_pdf_font_style(info);
-    if(face->face->style_flags&FT_STYLE_FLAG_BOLD) face->synthetic&=~EXR_GLYPH_BOLD;
-    if(face->face->style_flags&FT_STYLE_FLAG_ITALIC) face->synthetic&=~EXR_GLYPH_ITALIC;
+    face->synthetic=exr_pdf_font_style(info)&~exr_pdf_host_style(face->face);
     /* Match the requested cap line when the substitute provides a close
        metric. Emboldening adds height of its own. */
     const TT_OS2 *os2=FT_Get_Sfnt_Table(face->face,ft_sfnt_os2);

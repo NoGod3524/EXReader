@@ -26,7 +26,7 @@ typedef struct {
   exr_raster_work *work;const exr_control *control;exr_error *error;
   unsigned native_cmyk;exr_bitmap inks;
   double left,top,width,height;
-  unsigned device,batch;size_t cost;
+  unsigned device,batch,regular;size_t cost;
   const double *solid,*ctm;
   mesh_sample *cache;
 } mesh_painter;
@@ -262,8 +262,11 @@ static exr_status mesh_bitmap(mesh_painter *p,exr_bitmap *bitmap,const mesh_stre
     return exr_fail(p->error,EXR_LIMIT,"PDF mesh device transform exceeds budget");
   if(matrix[0]*matrix[3]==matrix[1]*matrix[2]) return EXR_OK;
   p->left=x0;p->top=y0;p->width=w;p->height=h;
-  double sx=fmax(w/span*MESH_MAX_SIDE,hypot(matrix[0],matrix[1]));
-  double sy=fmax(h/span*MESH_MAX_SIDE,hypot(matrix[2],matrix[3]));
+  /* A single, rectangular, affine CMYK patch has neither an interior
+     silhouette nor a seam. Sample its continuous colors at display density
+     with a 256-texel floor for the nonlinear device conversion. */
+  double sx=fmax(p->regular ? 256 : w/span*MESH_MAX_SIDE,hypot(matrix[0],matrix[1]));
+  double sy=fmax(p->regular ? 256 : h/span*MESH_MAX_SIDE,hypot(matrix[2],matrix[3]));
   bitmap->width=(unsigned)fmax(1,fmin(MESH_MAX_SIDE,ceil(sx)));
   bitmap->height=(unsigned)fmax(1,fmin(MESH_MAX_SIDE,ceil(sy)));
   p->ctm=ctm;
@@ -449,6 +452,21 @@ static exr_status mesh_patch_paint(exr_bitmap *bitmap,
   }
   return EXR_OK;
 }
+static int regular_patch(const mesh_patch *patch,int tensor) {
+  const mesh_vertex *a=patch->p,*b=a+3,*d=a+9;
+  double ux=d->x-a->x,uy=d->y-a->y,vx=b->x-a->x,vy=b->y-a->y;
+  if(!((ux && !uy && !vx && vy) || (!ux && uy && vx && !vy))) return 0;
+  for(unsigned u=0;u<4;u++) for(unsigned v=0;v<4;v++) {
+    unsigned index=patch_index[u][v];
+    if(!tensor && index>=12) continue;
+    const mesh_vertex *q=patch->p+index;
+    if(fabs(q->x-a->x-(ux*u+vx*v)/3.)>1e-10*(fabs(ux)+fabs(vx)) ||
+       fabs(q->y-a->y-(uy*u+vy*v)/3.)>1e-10*(fabs(uy)+fabs(vy))) return 0;
+  }
+  for(unsigned i=0;i<4;i++) for(unsigned k=0;k<4;k++)
+    if(patch->c[i].rgb[k]<0 || patch->c[i].rgb[k]>1) return 0;
+  return 1;
+}
 static exr_status mesh_shading_patches(const double ctm[6],int type,mesh_stream *s,
                                        exr_pdf_shading_fn emit,void *context,
                                        exr_error *error,mesh_painter *paint,const exr_pdf_paint_state *state) {
@@ -479,6 +497,8 @@ static exr_status mesh_shading_patches(const double ctm[6],int type,mesh_stream 
     if(++patches>MESH_MAX_PATCHES) return exr_fail(error,EXR_LIMIT,"PDF mesh patch limit exceeded");
   }
   if(!patches) return exr_fail(error,EXR_FORMAT,"Empty PDF mesh shading stream");
+  paint->regular=patches==1 && s->varying && !paint->function && !paint->native_cmyk &&
+      paint->device==EXR_PDF_DEVICE_CMYK && regular_patch(&prev,tensor);
   status=mesh_bitmap(paint,&bitmap,s,ctm,minx,miny,maxx,maxy,matrix);
   if(status!=EXR_OK || !bitmap.pixels) { free(bitmap.pixels);return status; }
   lattice=malloc(2*(MESH_PATCH_SUBDIV+1)*sizeof(*lattice));

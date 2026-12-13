@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Generate, run and compare all pages. See docs/validation/PDFJS_200_BENCHMARK.md."""
+"""Compare the generated corpus or a frozen sample of public PDF pages."""
 import argparse
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -87,7 +87,12 @@ def prepare(args):
     with ZipFile(ZIP) as archive:
         archive.extractall(runtime / "build/pdfjs")
     corpus = work / "corpus"
-    rows = generate(corpus)["documents"]
+    wild = getattr(args, "wild_manifest", None)
+    if wild:
+        from wild_fetch import load_rows
+        rows = load_rows(wild)
+    else:
+        rows = generate(corpus)["documents"]
     if args.only:
         matches = {r[k] for r in rows for k in ("id", "category")}
         unknown = set(args.only) - matches
@@ -97,6 +102,11 @@ def prepare(args):
 
     # Invalidate checkpoints when code, binaries, inputs, settings or host change.
     scripts = [HERE / f for f in ("run_benchmark.py", "metrics.py", "run_native.py", "run_pdfjs.mjs")]
+    if wild:
+        scripts.append(HERE / "wild_fetch.py")
+        for row in rows:
+            if digest(corpus / row["path"]) != row["sha256"]:
+                raise ValueError(f"stale PDF: {row['id']}")
     scripts += [ROOT / f for f in ("tools/bench_engine.py", "tools/pdfjs_node.mjs", "showcase/native.py",
                                     "wasm/pdf.mjs", "wasm/exreader.js")]
     meta = dict(revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
@@ -107,8 +117,10 @@ def prepare(args):
                 pdfjs="6.5.438", canvas="1.0.13", rounds=args.rounds, timeout_s=args.timeout,
                 idle_percent=args.idle_percent, selection=sorted(args.only), build=build_info(args.library),
                 native_sha256=digest(args.library), wasm_sha256=digest(ROOT / "wasm/exreader.wasm"),
-                pdfjs_zip_sha256=ZIP_HASH, manifest_sha256=digest(corpus / "manifest.json"),
+                pdfjs_zip_sha256=ZIP_HASH, manifest_sha256=digest(wild or corpus / "manifest.json"),
                 runner_sha256=sha256("".join(map(digest, scripts)).encode()).hexdigest())
+    if wild:
+        meta["sampling"] = "exreader-wild-v1"
     return rows, meta, node
 
 
@@ -117,6 +129,8 @@ def run_worker(args, node, row, name, directory):
     job = dict(file=str(args.work / "corpus" / row["path"]), output=str(directory),
                sha256=row["sha256"], pages=row["pages"], width=row["width"], tile=row["tile"],
                rounds=args.rounds, library=str(args.library), engine=name)
+    if "indices" in row:
+        job["indices"] = row["indices"]
     path = directory / "job.json"
     path.write_text(json.dumps(job), encoding="utf-8")
     command = ([sys.executable, "-B", str(HERE / "run_native.py")] if name == "native" else
@@ -157,7 +171,12 @@ def run_document(args, node, row, index):
         result["cpu_pct"] = round(cpu_busy_percent(before, cpu_times()), 2)
         for name in ENGINES:
             result[name] = outputs[name][0]
-            if name != "pdfjs":
+            if name == "pdfjs":
+                continue
+            if name == "wasm" and outputs[name][1:] == outputs["native"][1:] and all(
+                    result[name][k] == result["native"][k] for k in ("rendered", "text_ok")):
+                result[name]["vs_pdfjs"] = result["native"]["vs_pdfjs"].copy()
+            else:
                 result[name]["vs_pdfjs"] = compare(outputs[name], outputs["pdfjs"], folder / name, folder / "pdfjs")
     return result
 
@@ -168,7 +187,8 @@ def timestamp():
 
 def run(args):
     rows, meta, node = prepare(args)
-    checkpoint = args.work / "progress.jsonl"
+    prefix = ("wild-selection-" if args.only else "wild-") if args.wild_manifest else ""
+    checkpoint = args.work / (prefix + "progress.jsonl")
     measured = []
     if args.resume:
         with checkpoint.open(encoding="utf-8") as src:
@@ -193,7 +213,7 @@ def run(args):
 
     # Keep one full JSON object per document line for machine replay and local diffs.
     header["end_utc"] = timestamp()
-    output = args.out or args.work / "results.json"
+    output = args.out or args.work / (prefix + "results.json")
     output.parent.mkdir(parents=True, exist_ok=True)
     prefix = json.dumps(header, indent=2)[:-2] + ',\n  "documents": [\n'
     lines = [json.dumps(r, allow_nan=False, separators=(",", ":")) for r in measured]
@@ -203,7 +223,8 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--work", type=Path, default=ROOT / "build/f5")
+    parser.add_argument("--work", type=Path)
+    parser.add_argument("--wild-manifest", type=Path, help="frozen public PDF sample from wild_fetch.py")
     parser.add_argument("--library", type=Path)
     parser.add_argument("--node", type=Path)
     parser.add_argument("--rounds", type=int, default=5, help="timed reopens after the capture pass")
@@ -216,7 +237,7 @@ def main():
     args = parser.parse_args()
     if min(args.rounds, args.timeout, args.idle_timeout) < 1 or not 0 < args.idle_percent <= 100:
         parser.error("rounds and timeouts must be positive, CPU threshold in (0, 100]")
-    args.work = args.work.resolve()
+    args.work = (args.work or ROOT / ("build/wild" if args.wild_manifest else "build/f5")).resolve()
     args.library = (args.library or args.work / "libexreader.dll").resolve(strict=True)
     run(args)
 
