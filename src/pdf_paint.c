@@ -706,54 +706,12 @@ static exr_status pattern_scalar(pdf_painter *r,uint32_t id,const char *key,doub
   if(status!=EXR_OK) return status;
   return pattern_number(r->file,value,out) ? EXR_OK : exr_fail(e,EXR_FORMAT,"Invalid PDF pattern %s",key);
 }
-typedef struct {
-  pdf_painter *painter;
-  const pattern_color *color;
-  exr_bitmap cell;
-  double x,y,width,height,dx,dy;
-  unsigned nx,ny;
-} pattern_tile;
-static exr_status tile_sample(void *context,double x,double y,unsigned space,double color[4],
-                              double *shape,double *opacity,exr_error *e) {
-  const pattern_tile *t=context;
-  double a=0,rgb[3]={0};
-  if(!exr_vector_work(t->painter->work,t->nx*t->ny))
-    return exr_fail(e,EXR_LIMIT,"PDF pattern sampling work limit");
-  /* A step need not equal the cell extent. The positive remainder also
-     handles mirrored matrices, negative steps and nonzero BBox origins. */
-  double u=fmod(x-t->x,t->dx),v=fmod(y-t->y,t->dy);
-  if(u<0) u+=t->dx;
-  if(v<0) v+=t->dy;
-  for(unsigned j=0;j<t->ny;j++) {
-    double sy=v+j*t->dy;
-    if(!(sy<t->height)) break;
-    unsigned iy=(unsigned)fmin(t->cell.height-1,sy/t->height*t->cell.height);
-    for(unsigned i=0;i<t->nx;i++) {
-      double sx=u+i*t->dx;
-      if(!(sx<t->width)) break;
-      unsigned ix=(unsigned)fmin(t->cell.width-1,sx/t->width*t->cell.width);
-      const unsigned char *p=t->cell.pixels+iy*t->cell.stride+ix*4;
-      double alpha=p[3]/255.;
-      for(unsigned k=0;k<3;k++) rgb[k]=rgb[k]*(1-alpha)+(p[k]/255.)*alpha;
-      a=a*(1-alpha)+alpha;
-    }
-  }
-  *shape=a;*opacity=1;
-  if(!a) return EXR_OK;
-  for(unsigned k=0;k<3;k++) rgb[k]=t->color->base!=EXR_PDF_NONE ? t->color->rgb[k] : fmin(1,rgb[k]/a);
-  if(space==EXR_GROUP_CMYK) {
-    if(!exr_vector_work(t->painter->work,exr_icc_cost(t->painter->cmyk_profile)))
-      return exr_fail(e,EXR_LIMIT,"PDF pattern conversion work limit");
-    exr_device_cmyk_from_rgb(t->painter->cmyk_profile,rgb,color);
-  } else memcpy(color,rgb,sizeof(rgb));
-  return EXR_OK;
-}
 static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const double matrix[6],
                                   const exr_pdf_paint_state *paint,exr_error *e) {
   uint32_t id=color->id,box=EXR_PDF_NONE,resources=EXR_PDF_NONE;
   double b[4],type=0,tiling=1;
   const unsigned char *data;size_t size,active=0;unsigned depth=0;
-  pattern_tile tile={0};
+  exr_tile_source tile={0};
   exr_pdf_raster_config config={0};
   exr_status status=pattern_scalar(r,id,"PaintType",&type,e);
   if(status==EXR_OK && exr_pdf_get(r->file,id,"TilingType")!=EXR_PDF_NONE)
@@ -776,7 +734,8 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
     if(++depth>=8) return exr_fail(e,EXR_LIMIT,"PDF tiling pattern depth exceeds 8");
     active+=parent->tile_bytes;
   }
-  tile.painter=r;tile.color=color;tile.x=b[0];tile.y=b[1];tile.width=b[2]-b[0];tile.height=b[3]-b[1];
+  tile.work=r->work;tile.tint=color->base!=EXR_PDF_NONE ? color->rgb : NULL;
+  tile.x=b[0];tile.y=b[1];tile.width=b[2]-b[0];tile.height=b[3]-b[1];
   tile.dx=fabs(tile.dx);tile.dy=fabs(tile.dy);
   if(!tile.width || !tile.height) return EXR_OK;
   double nx=ceil(tile.width/tile.dx),ny=ceil(tile.height/tile.dy);
@@ -806,7 +765,8 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
   status=exr_pdf_raster_content(r->file,resources,data,size,local,&config,r->control,&tile.cell,e);
   r->tile=EXR_PDF_NONE;r->tile_bytes=0;
   if(status==EXR_OK) {
-    exr_paint_source source={sizeof(source),tile_sample,&tile};
+    tile.profile=r->cmyk_profile;
+    exr_paint_source source={sizeof(source),exr_tile_sample,&tile};
     status=source_event(r,&source,matrix,paint,e);
   }
   exr_buffer_put(exr_pdf_buffer_pool(r->file),tile.cell.pixels,bytes);

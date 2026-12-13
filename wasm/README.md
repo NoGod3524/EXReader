@@ -37,12 +37,12 @@ Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels t
 
 | Artifact | `179838178` bytes | Current bytes |
 | --- | ---: | ---: |
-| `exreader.wasm` | 3,999,148 | 2,460,704 |
-| gzip level 9 | 1,752,362 | 1,210,561 |
-| Brotli, Node defaults | 1,400,982 | 1,007,921 |
-| `exreader.js` | 27,755 | 27,962 |
+| `exreader.wasm` | 3,999,148 | 2,463,405 |
+| gzip level 9 | 1,752,362 | 1,212,104 |
+| Brotli, Node defaults | 1,400,982 | 1,010,268 |
+| `exreader.js` | 27,755 | 28,041 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `da54b3fe6043a742ff9eea1f00aecb2aed26f71a87891d98b42d452ff1c57c7c`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `9b8847e6d861a2a24705ef53c13d833a98e8948fe15b7fed658b3243da645863`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Font families and optional content
 
@@ -320,7 +320,7 @@ The following sizes are bytes. Code and data count section payloads, so the tota
 | `75258d97f` | 1,623,223 | 668,229 | 2,297,692 |
 | `d24f5427e` | 2,457,756 | 669,124 | 3,133,588 |
 | `179838178` | 2,567,439 | 1,424,926 | 3,999,148 |
-| Current | 1,570,576 | 882,766 | 2,460,704 |
+| Current | 1,573,125 | 882,842 | 2,463,405 |
 
 The first increase was mostly code. The second added 755,802 bytes of data, including the font and the CMaps. With a host font and the Release `-O3` defaults, the module measured 3,442,797 bytes with default Asyncify instrumentation, 2,672,989 with the targeted callbacks and 2,579,654 with Asyncify disabled for measurement. The last configuration cannot stream PDFs.
 
@@ -330,7 +330,7 @@ When changing the toolchain, optimization flags or callbacks, inspect a build wi
 
 ### Compiler comparison
 
-The release keeps the reader, graphics and link at the Release `-O3` default and uses `-Oz` for FreeType, miniz, Expat, mbedTLS, LittleCMS and OpenJPEG. This was the fastest configuration within both size limits on the sample below. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
+The current build keeps hot rendering and linking at `-O3`. It uses `-Oz` for FreeType, miniz, Expat, mbedTLS, LittleCMS, OpenJPEG, selected PDF parsers and the JBIG2 and CCITT decoders. The table below records the earlier compiler comparison. The [paint measurements](../tools/hell_corpus/wild/speed/README.md) cover subsequent gradient, mesh and colour changes. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
 
 | Emscripten 4.0.21 flags | Raw bytes | Brotli bytes | Node 24.19 | Node 26.15 | Chrome 158 |
 | --- | ---: | ---: | ---: | ---: | ---: |

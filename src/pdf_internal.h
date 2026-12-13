@@ -257,6 +257,12 @@ typedef struct { exr_pdf_color_space space; double values[4],alpha; } exr_pdf_co
 typedef struct exr_pdf_colorspace exr_pdf_colorspace;
 exr_status exr_pdf_colorspace_open(exr_pdf_file *file,uint32_t value,exr_pdf_file *resource_file,
   uint32_t resources,const exr_control *control,exr_pdf_colorspace **out,exr_error *error);
+/* Resolve the image's intent before opening its ICC profile. Call prepare
+   before conversion unless the display path uses only the CMYK preview. */
+exr_status exr_pdf_colorspace_open_image(exr_pdf_file *file,uint32_t value,exr_pdf_file *resource_file,
+  uint32_t resources,unsigned intent,const exr_control *control,exr_pdf_colorspace **out,exr_error *error);
+exr_status exr_pdf_colorspace_prepare_image(exr_pdf_colorspace *space,exr_pdf_file *resources,
+  const exr_control *control,exr_error *error);
 void exr_pdf_colorspace_free(exr_pdf_colorspace *space);
 size_t exr_pdf_colorspace_memory(const exr_pdf_colorspace *space);
 unsigned exr_pdf_colorspace_components(const exr_pdf_colorspace *space);

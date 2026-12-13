@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Check both PDF engines against pre-optimization raster hashes on 68 small gradients."""
+"""Check both PDF engines against pre-optimization raster hashes on gradients and tiling patterns."""
 import argparse
 from base64 import b64encode
 from hashlib import sha256
@@ -20,6 +20,8 @@ from run_native import Reader  # noqa: E402
 
 # SHA-256 of the concatenated lowercase RGBA digests at affac94be on Win64.
 REFERENCE = "144268892d5b1d444f47835e47f90cb0698959a74829b051fa4d3e78ea31d789"
+# Additional rasters from 9749f189a before the span, tile and constant optimizations.
+PAINT_REFERENCE = "ea881ac1c798779625fd7327f6d19bbb1e45dfa309fec060f2a1f6354b88d12b"
 WASM = """
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
@@ -64,13 +66,45 @@ def cases():
         yield doc.finish(), (160, 215, 287)[i % 3]
 
 
+def paint_cases():
+    """Tiling boundaries, non-constant calculator inputs and sensitive ramps."""
+    for i, matrix in enumerate(("1 0 0 1 0 0", "-1 .25 .35 1 25 7", ".6 .75 -.75 .6 3 -16",
+                                ".8 .2 -.25 -.85 -42 26", "1 0 0 1 -1000.25 1003.75")):
+        for paint in (1, 2):
+            for step in ("32 -25", "28.75 25.125", "-20 16"):
+                pdf = PDF()
+                dx, dy = step.split()
+                cell = ("0 .2 1 rg " if paint == 1 else "") + "0 0 m 26 2 l 14 22 l h f "
+                cell += (".9 .7 0 rg " if paint == 1 else "") + "2 1 13.5 8.25 re f"
+                obj = pdf.stream(cell, f"/Type /Pattern /PatternType 1 /PaintType {paint} /TilingType 1 "
+                                 f"/BBox [-1 -1 26 22] /XStep {dx} /YStep {dy} /Matrix [{matrix}] /Resources << >>")
+                color = "/Pattern cs /P scn" if paint == 1 else "/PC cs .5 .3 .9 /P scn"
+                pdf.page(f"{color} 1.3 2.65 113.1 94 re f", f"/Pattern << /P {obj} >> "
+                         "/ColorSpace << /PC [/Pattern /DeviceRGB] >>", box="0 0 128 100")
+                yield pdf.finish(), 142 + i * 19
+    for code in ("pop pop .1 .2 .3", "pop .1 .2", "exch pop .1 .3", "pop dup mul .2 .3"):
+        pdf = PDF()
+        func = pdf.stream("{ " + code + " }", "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]")
+        obj = pdf.obj(f"<< /ShadingType 1 /ColorSpace /DeviceRGB /Matrix [92 13 -11 78 14.25 6] /Function {func} >>")
+        pdf.page("/S sh", f"/Shading << /S {obj} >>", box="0 0 120 100")
+        yield pdf.finish(), 190
+    for coords in ("-200 50 600 93", "92 41 0 92 41 178", "20 90 22 172 43 210", "53 48 20 13 141 197"):
+        for mode in ("stitch", "sampled", "power"):
+            pdf = PDF()
+            kind = 2 if len(coords.split()) == 4 else 3
+            obj = pdf.obj(f"<< /ShadingType {kind} /ColorSpace /DeviceRGB /Coords [{coords}] "
+                          f"/Extend [false true] /Function {function(pdf, mode)} >>")
+            pdf.page("1 0.3 0.15 1 8 -7 cm /S sh", f"/Shading << /S {obj} >>", box="0 0 225 140")
+            yield pdf.finish(), 500
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", type=Path, required=True)
     parser.add_argument("--work", type=Path, default=ROOT / "build/wild")
     parser.add_argument("--node", default="node")
     args = parser.parse_args()
-    pages = list(cases())
+    pages = list(cases()) + list(paint_cases())
     inputs = [[b64encode(doc).decode("ascii"), w] for doc, w in pages]
     wasm = json.loads(subprocess.check_output(
         [args.node, "--input-type=module", "-e", WASM, str(ROOT / "wasm/pdf.mjs")],
@@ -92,9 +126,11 @@ def main():
     mismatch = [i for i, (a, b) in enumerate(zip(native, wasm, strict=True)) if a != b]
     if mismatch:
         raise ValueError(f"Native and WASM differ on cases {mismatch}")
-    if sha256("".join(native).encode()).hexdigest() != REFERENCE:
+    if sha256("".join(native[:68]).encode()).hexdigest() != REFERENCE:
         raise ValueError("Raster changed since affac94be")
-    print(f"{len(native)} gradients match the original rasters in both engines")
+    if sha256("".join(native[68:]).encode()).hexdigest() != PAINT_REFERENCE:
+        raise ValueError("Pattern or shading raster changed since 9749f189a")
+    print(f"68 gradients and {len(native)-68} paint cases match the original rasters in both engines")
 
 
 if __name__ == "__main__":

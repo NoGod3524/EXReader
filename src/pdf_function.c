@@ -282,5 +282,19 @@ exr_status exr_pdf_function_eval(const exr_pdf_function *f,double input,double o
   if(!f || f->inputs!=1) return exr_fail(error,EXR_ARGUMENT,"PDF scalar evaluation requires one input");
   return exr_pdf_function_eval_inputs(f,&input,out,error);
 }
+/* Structural proof only. Equal endpoint samples say nothing about the
+   interior of a sampled function or an arbitrary calculator branch. */
+int exr_pdf_function_constant(const exr_pdf_function *f) {
+  if(f->type==4) return exr_pdf_calculator_discards(f->calculator,f->inputs);
+  if(f->type==0) {
+    for(unsigned i=0;i<f->inputs;i++) if(f->sizes[i]!=1) return 0;
+    return 1;
+  }
+  if(f->type==5) {
+    for(unsigned i=0;i<f->count;i++) if(!exr_pdf_function_constant(f->children[i])) return 0;
+    return 1;
+  }
+  return 0;
+}
 size_t exr_pdf_function_memory(const exr_pdf_function *f) { return f ? f->bytes : 0; }
 size_t exr_pdf_function_cost(const exr_pdf_function *f) { return f ? f->cost : 0; }

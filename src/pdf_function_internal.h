@@ -12,4 +12,5 @@ exr_status exr_pdf_function_eval(const exr_pdf_function *function,double input,d
 exr_status exr_pdf_function_eval_inputs(const exr_pdf_function *function,const double *input,double output[4],exr_error *error);
 size_t exr_pdf_function_memory(const exr_pdf_function *function);
 size_t exr_pdf_function_cost(const exr_pdf_function *function);
+int exr_pdf_function_constant(const exr_pdf_function *function);
 #endif

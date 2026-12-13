@@ -384,13 +384,43 @@ class FullDocuments(unittest.TestCase):
         self.assertEqual(len(repeat["documents"]), 1)
         wild.compare_repeat(after, repeat)
 
-    def compare_controls(self, stem, expected_changes):
+    def test_paint_performance(self):
+        self.compare_controls("speed/controls", ["real-samples/shading-mesh7-cmyk"])
+        self.compare_controls("speed/icc", [], count=8)
+        controls = evidence("speed/controls-after")
+        color = evidence("speed/icc-after")
+        repeat = evidence("speed/repeat")
+        for key in ("native_sha256", "wasm_sha256", "pdfjs_zip_sha256", "runner_sha256", "manifest_sha256"):
+            self.assertEqual(controls["run"][key], color["run"][key])
+            self.assertEqual(controls["run"][key], repeat["run"][key])
+        self.assertEqual(repeat["run"]["rounds"], 9)
+        validate_measurements(repeat["documents"], repeat["run"])
+        original = {r["id"]: r for r in controls["documents"] + color["documents"]}
+        self.assertEqual(len(repeat["documents"]), 6)
+        for row in repeat["documents"]:
+            item = original[row["id"]]
+            self.assertEqual(item["sha256"], row["sha256"])
+            for e in ENGINES:
+                self.assertEqual(len(row[e]["timings"]), 9)
+                for k in ("rgba_sha256", "text_sha256"):
+                    self.assertEqual(row[e][k], item[e][k])
+        mesh = evidence("speed/mesh")
+        self.assertEqual(mesh["new_wasm"], controls["run"]["wasm_sha256"])
+        self.assertEqual(mesh["old_wasm"], evidence("speed/controls-before")["run"]["wasm_sha256"])
+        self.assertEqual([p["index"] for p in mesh["patches"]], list(range(40)))
+        self.assertEqual(Counter(p["kind"] for p in mesh["patches"]), {6: 20, 7: 20})
+        for p in mesh["patches"]:
+            self.assertEqual(p["changed_alpha"], 0)
+            self.assertLessEqual(p["max_rgb"], 2)
+            self.assertLessEqual(p["abs_rgb"], .1 * 3 * p["rendered"]**2)
+
+    def compare_controls(self, stem, expected_changes, count=33):
         before, after = evidence(stem + "-before"), evidence(stem + "-after")
         for key in ("manifest_sha256", "pdfjs_zip_sha256", "node_sha256", "selection", "build", "cpu"):
             self.assertEqual(before["run"][key], after["run"][key])
         for stage in (before, after):
             self.assertEqual(stage["run"]["rounds"], 5)
-            self.assertEqual(len(stage["documents"]), 33)
+            self.assertEqual(len(stage["documents"]), count)
             validate_measurements(stage["documents"], stage["run"])
             for row in stage["documents"]:
                 for e in ENGINES:

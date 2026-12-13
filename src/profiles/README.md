@@ -43,11 +43,12 @@ Path('src/profiles/default_cmyk.icc.zlib').write_bytes(packed)
 
 CMake verifies the compressed hash and creates the private C array without a Python
 build dependency. `EXR_ENABLE_ICC=OFF` excludes both LittleCMS and this payload.
-ICC-enabled contexts create four forward rendering intents and a relative inverse
-transform on first CMYK use. The raw decompressed data are then freed. Transforms
-are owned by each context, not a mutable global cache. The 16 MiB ICC allocation
-ceiling applies per context; canvas memory reporting includes its retained transform.
-The temporary decompression buffer is 227,488 bytes.
+ICC-enabled builds expand the pinned bytes once into 227,488 bytes of read-only
+profile data per library instance. A concurrent first use may decode privately.
+Each context owns its transforms and callbacks. PDF forward conversion starts
+with the relative intent and adds other intents on demand. Inverse conversion
+also prepares all four forward intents. The 16 MiB ICC allocation ceiling applies
+per context. Canvas memory reporting includes its retained transform.
 
 This fallback differs from SWOP profiles used by other readers. Comparisons must
 use the same profile or identify profile differences separately. It is not a

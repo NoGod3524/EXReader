@@ -566,8 +566,32 @@ static void scanline_reference(void) {
     }
   }
 }
+/* A full, noncompact clip keeps the reference image on the original
+   floating sampler. Include padded rows, half-byte ties, both orientations,
+   partial alpha, a nonzero integer translation, and source edges. */
+static void unit_image_equivalence(void) {
+  enum { W=79,H=67,D=4*W+12,S=4*(W-6)+7 };
+  unsigned char src[S*(H-4)],a[D*H],b[D*H],mask[W*H];
+  exr_bitmap input={W-6,H-4,S,src,4},actual={W,H,D,a,4},reference={W,H,D,b,4},clip={W,H,W,mask,1};
+  unsigned seed=4093;
+  memset(mask,255,sizeof(mask));
+  for(unsigned i=0;i<8;i++) {
+    for(size_t k=0;k<sizeof(src);k++) { seed=1664525u*seed+1013904223u;src[k]=(unsigned char)(seed>>24); }
+    for(unsigned y=0;y<input.height;y++) for(unsigned x=0;x<input.width;x++) src[y*S+x*4+3]=255;
+    if(i&2) src[5*S+19]=128;
+    if(i&4) input.width=input.height=1;
+    memset(a,91,sizeof(a));memcpy(b,a,sizeof(a));
+    double m[6]={W-6,0,0,(i&1) ? 4-H : H-4,3,(i&1) ? H-2 : 2};
+    exr_raster_work u={0},v={0};
+    OK(exr_vector_image(&actual,&input,m,1,1,NULL,&u,NULL,&error));
+    OK(exr_vector_image(&reference,&input,m,1,1,&clip,&v,NULL,&error));
+    CHECK(u.used==v.used && !memcmp(a,b,sizeof(a)));
+    u.limit=u.used-1;u.used=0;
+    CHECK(exr_vector_image(&actual,&input,m,1,1,NULL,&u,NULL,&error)==EXR_LIMIT);
+  }
+}
 int main(void) {
-  composite_rows(); scanline_reference();
+  composite_rows(); scanline_reference();unit_image_equivalence();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;
   curves(); strokes(); dashes(); mask_fill_equivalence(); compound_spans(); stable_clip_rows(); rectangle_fill_equivalence(); rectangle_area(); rectangle(edges,1,1,5,5,0); OK(exr_vector_fill(&gray,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&work,NULL,&error)); CHECK(work.used>0);
   for(y=0;y<8;y++) for(x=0;x<8;x++) CHECK(pixel(&gray,x,y,0)==(x>=1 && x<5 && y>=1 && y<5 ? 0 : 255));

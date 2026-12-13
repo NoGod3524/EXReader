@@ -25,11 +25,18 @@ foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx
     exr_base_objects exr_text_objects exr_doc_objects exr_layout_objects exr_formats_objects exr_pdf_edit_objects)
   target_compile_options(${lib} PRIVATE -Oz)
 endforeach()
-# Procedural Symbol/ZapfDingbats fallback outlines and cold PDF parsers/metadata stay compact.
+# Keep fallback outlines, decoders and cold PDF parsers compact.
 set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_face.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ocg.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2_symbol.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2_bitmap.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2_coding.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ccitt.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_softmask_parse.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_calculator.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_pages.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_document.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_cmap.c"

@@ -16,7 +16,7 @@ struct exr_pdf_colorspace {
 };
 typedef struct {
   exr_pdf_file *resources_file; uint32_t resources;
-  const exr_control *control; exr_error *error; int used_resources;
+  const exr_control *control; exr_error *error; int used_resources; unsigned intents;
   struct { exr_pdf_file *file; uint32_t value; } active[16];
 } color_reader;
 static void release_cmyk(void *profile) { exr_icc_free(profile); }
@@ -157,7 +157,9 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
   if(name_is(file,id,"DeviceGray") || name_is(file,id,"DeviceRGB") || name_is(file,id,"DeviceCMYK")) {
     channels=name_is(file,id,"DeviceGray") ? 1 : name_is(file,id,"DeviceRGB") ? 3 : 4;
     s=device(channels==1 ? SPACE_GRAY : channels==3 ? SPACE_RGB : SPACE_CMYK,channels); if(!s) goto memory;
-    if(channels==4) { exr_status status=default_cmyk(r,s);if(status!=EXR_OK) { exr_pdf_colorspace_free(s);return status; } }
+    /* A top-level image can use the display preview without the ICC profile.
+       Nested spaces need all transforms while constructing their palettes. */
+    if(channels==4 && (depth || r->intents==15)) { exr_status status=default_cmyk(r,s);if(status!=EXR_OK) { exr_pdf_colorspace_free(s);return status; } }
     *out=s; return EXR_OK;
   }
   if(v->kind==EXR_PDF_NAME) {
@@ -259,7 +261,8 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
 #ifdef EXR_ENABLE_ICC
     { const unsigned char *profile;size_t size;
       status=exr_pdf_stream_data(file,ids[1],&profile,&size,r->error);if(status!=EXR_OK) goto done;
-      status=exr_icc_open(profile,size,channels,r->control,&s->icc,r->error);if(status!=EXR_OK) goto done;
+      /* An indexed palette or other nested space can require all intents. */
+      status=exr_icc_open(profile,size,channels,depth ? 15 : r->intents,r->control,&s->icc,r->error);if(status!=EXR_OK) goto done;
       if(s->icc) { s->control=r->control;*out=s;return EXR_OK; }
     }
 #endif
@@ -302,15 +305,34 @@ bad:
 done:
   exr_pdf_colorspace_free(s); return status;
 }
-exr_status exr_pdf_colorspace_open(exr_pdf_file *file,uint32_t value,exr_pdf_file *resource_file,
-  uint32_t resources,const exr_control *control,exr_pdf_colorspace **out,exr_error *error) {
+static exr_status open_intents(exr_pdf_file *file,uint32_t value,exr_pdf_file *resource_file,
+  uint32_t resources,unsigned intents,const exr_control *control,exr_pdf_colorspace **out,exr_error *error) {
   exr_error local={0}; color_reader r={0}; exr_status status;
   if(out) *out=NULL;
   if(!file || !resource_file || !out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF color space input/output");
+  r.intents=intents;
   r.resources_file=resource_file; r.resources=resources; r.control=control; r.error=error ? error : &local; memset(r.error,0,sizeof(*r.error));
   status=open_space(&r,file,value,0,out);
   if(status==EXR_OK) (*out)->resource_dependent=r.used_resources;
   return status==EXR_OK ? exr_fail(error,EXR_OK,"") : status;
+}
+exr_status exr_pdf_colorspace_open(exr_pdf_file *file,uint32_t value,exr_pdf_file *resource_file,
+  uint32_t resources,const exr_control *control,exr_pdf_colorspace **out,exr_error *error) {
+  return open_intents(file,value,resource_file,resources,15,control,out,error);
+}
+exr_status exr_pdf_colorspace_open_image(exr_pdf_file *file,uint32_t value,exr_pdf_file *resource_file,
+  uint32_t resources,unsigned intent,const exr_control *control,exr_pdf_colorspace **out,exr_error *error) {
+  if(intent>=4) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF image rendering intent");
+  return open_intents(file,value,resource_file,resources,1u<<intent,control,out,error);
+}
+exr_status exr_pdf_colorspace_prepare_image(exr_pdf_colorspace *space,exr_pdf_file *resources,
+  const exr_control *control,exr_error *error) {
+  if(space && space->kind==SPACE_CMYK && !space->icc) {
+    color_reader r={0};
+    r.resources_file=resources;r.control=control;r.error=error;
+    return default_cmyk(&r,space);
+  }
+  return EXR_OK;
 }
 int exr_pdf_colorspace_cacheable(const exr_pdf_colorspace *s) { return !s || !s->resource_dependent; }
 int exr_pdf_colorspace_uses_intent(const exr_pdf_colorspace *s) {
@@ -327,7 +349,8 @@ exr_status exr_pdf_colorspace_rgb_batch(const exr_pdf_colorspace *s,double *samp
   unsigned intent,exr_error *error) {
   if(!exr_pdf_colorspace_can_batch(s) || !count || count>EXR_PDF_COLOR_BATCH)
     return exr_fail(error,EXR_ARGUMENT,"Invalid ICC color batch");
-  for(size_t i=0;i<count;i++) for(unsigned k=0;k<s->components;k++) {
+  /* DeviceCMYK already has the unit range enforced by transform_input. */
+  if(s->kind==SPACE_ICC) for(size_t i=0;i<count;i++) for(unsigned k=0;k<s->components;k++) {
     double *sample=samples+i*s->components+k;
     *sample=clamp(*sample,s->ranges[2*k],s->ranges[2*k+1]);
   }

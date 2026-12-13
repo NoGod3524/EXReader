@@ -172,10 +172,20 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   id=get(&r,image,"BitsPerComponent");
   if((id!=EXR_PDF_NONE || !stencil) && !integer(&r,id,&bits)) goto invalid;
   if((stencil && bits!=1) || (bits!=1 && bits!=2 && bits!=4 && bits!=8 && bits!=16)) goto invalid;
+  /* ISO 32000-1 8.6.5.8: an image may override the graphics-state intent. */
+  { uint32_t ri=EXR_PDF_NONE;
+    if(exr_pdf_resolve(file,exr_pdf_get(file,image,"Intent"),&ri,&r.error)!=EXR_OK) goto done;
+    if(ri!=EXR_PDF_NONE && exr_pdf_value_at(file,ri)->kind!=EXR_PDF_NULL) {
+      own_intent=1;
+      const char *names[4]={"Perceptual","RelativeColorimetric","Saturation","AbsoluteColorimetric"}; unsigned n;int found=0;
+      for(n=0;n<4;n++) if(exr_pdf_name_is(file,ri,names[n])) { intent=n;found=1;break; }
+      if(!found) { exr_fail(&r.error,EXR_FORMAT,"Invalid PDF image rendering intent"); goto done; }
+    }
+  }
   id=get(&r,image,"ColorSpace");
   if(stencil) { if(id!=EXR_PDF_NONE) goto invalid; }
   else {
-    if(exr_pdf_colorspace_open(file,id,resource_file,resources,control,&space,&r.error)!=EXR_OK) goto done;
+    if(exr_pdf_colorspace_open_image(file,id,resource_file,resources,intent,control,&space,&r.error)!=EXR_OK) goto done;
     channels=exr_pdf_colorspace_components(space); indexed=exr_pdf_colorspace_indexed(space);
     exr_pdf_colorspace_ranges(space,decode);
     if(!channels || (indexed && bits==16)) { if(r.error.code==EXR_OK) exr_fail(&r.error,EXR_FORMAT,"Unsupported or invalid PDF image color space"); goto done; }
@@ -324,16 +334,6 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     bitmap.width=width; bitmap.height=height; bitmap.channels=4; bitmap.stride=width*4; bitmap.pixels=malloc((size_t)bitmap.stride*height);
     if(!bitmap.pixels) { exr_fail(&r.error,EXR_MEMORY,"PDF image pixel allocation failed"); goto done; }
   }
-  /* ISO 32000-1 8.6.5.8: an image may override the graphics-state intent. */
-  { uint32_t ri=EXR_PDF_NONE;
-    if(exr_pdf_resolve(file,exr_pdf_get(file,image,"Intent"),&ri,&r.error)!=EXR_OK) goto done;
-    if(ri!=EXR_PDF_NONE && exr_pdf_value_at(file,ri)->kind!=EXR_PDF_NULL) {
-      own_intent=1;
-      const char *names[4]={"Perceptual","RelativeColorimetric","Saturation","AbsoluteColorimetric"}; unsigned n;int found=0;
-      for(n=0;n<4;n++) if(exr_pdf_name_is(file,ri,names[n])) { intent=n;found=1;break; }
-      if(!found) { exr_fail(&r.error,EXR_FORMAT,"Invalid PDF image rendering intent"); goto done; }
-    }
-  }
   if(mask!=EXR_PDF_NONE) {
     unsigned mask_kind=0;
     if(decode_image(file,mask,resource_file,resources,0xffffffff,intent,&mask_texture,work,control,&r.error,chain,&mask_kind,NULL)!=EXR_OK) goto done;
@@ -345,7 +345,11 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     int device_8bit=(bits==8 && !stencil && !color_key && (dev_space==EXR_PDF_DEVICE_GRAY || dev_space==EXR_PDF_DEVICE_RGB));
     int jpeg_rgba=codec==EXR_PDF_STREAM_JPEG && device_8bit && !matte;
     int fast_device_8bit=codec!=EXR_PDF_STREAM_JPEG && device_8bit;
-    size_t row_cost=(size_t)width*(stencil ? 1 : exr_pdf_colorspace_cost(space));
+    int preview=display && chain->depth==1 && dev_space==EXR_PDF_DEVICE_CMYK &&
+      ((codec==EXR_PDF_STREAM_RAW && !own_intent && !mask_texture) || (ycck_preview && !matte)) &&
+      intent==1 && !color_key;
+    if(!preview && exr_pdf_colorspace_prepare_image(space,resource_file,control,&r.error)!=EXR_OK) goto done;
+    size_t row_cost=(size_t)width*(preview ? channels : stencil ? 1 : exr_pdf_colorspace_cost(space));
     unsigned char (*matte_lut)[3][256]=NULL;
     if(jpeg_rgba) for(k=0;k<channels;k++) if(decode[k*2]!=0 || decode[k*2+1]!=1) { jpeg_rgba=0;break; }
     if(fast_device_8bit && matte) matte_lut=malloc(256*sizeof(*matte_lut));
@@ -448,10 +452,6 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       }
       free(matte_lut);
     } else {
-      int preview=display && chain->depth==1 && dev_space==EXR_PDF_DEVICE_CMYK &&
-        ((codec==EXR_PDF_STREAM_RAW && !own_intent && !mask_texture) || (ycck_preview && !matte)) &&
-        intent==1 && !color_key;
-      if(preview) row_cost=(size_t)width*channels;
       int batch=!preview && !stencil && !matte && !color_key && (!inks || !inks->pixels) && exr_pdf_colorspace_can_batch(space);
       if(!matte && channels*bits<=64) memo=calloc(PIXEL_MEMO_SLOTS,sizeof(*memo)); /* optional: NULL just disables reuse */
       for(y=0;y<height;y++) {

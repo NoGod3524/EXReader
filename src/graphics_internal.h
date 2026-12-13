@@ -112,7 +112,19 @@ static inline double exr_axial_norm(double dx,double dy) {
   return squared>1e-280 ? sqrt(squared) : hypot(dx,dy);
 }
 typedef struct {
+  const double *tint;
+  exr_raster_work *work;
+  struct exr_icc *profile;
+  exr_bitmap cell;
+  double x,y,width,height,dx,dy;
+  unsigned nx,ny;
+} exr_tile_source;
+exr_status exr_tile_sample(void *context,double x,double y,unsigned space,double color[4],
+                           double *shape,double *opacity,exr_error *error);
+#define EXR_GRADIENT_SLOTS 512u
+typedef struct {
   double x[4],y[4],xx,xy,yx,yy;
+  double span,curvature,error[EXR_GRADIENT_SLOTS-1][2];
   int enabled;
 } exr_gradient_steps;
 typedef struct {
@@ -123,6 +135,8 @@ typedef struct {
   exr_paint_sample_fn radial;
   void *radial_context;
   void (*rgb_setup)(void *context,const double inv[6],double mx,double my,exr_gradient_steps *steps);
+  unsigned (*rgb_run)(void *context,const exr_gradient_steps *steps,double x,double y,
+                      unsigned first,unsigned last,const double threshold[8],unsigned mask,unsigned char *row);
   int (*rgb_pixel)(void *context,const exr_gradient_steps *steps,double px,double py,
                    const double inv[6],double threshold,double rgb[4]);
 } exr_shading_paint_source;

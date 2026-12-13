@@ -4,6 +4,10 @@
 
 This study measures how the readers handle a mix of published documents outside the [472-file suite](../../../docs/validation/PDFJS_200_BENCHMARK.md). Its five sources get equal weight. A recurring production template can affect a whole group. Use the group breakdown when evaluating an application with a different document mix.
 
+## Rendering performance
+
+The [paired performance runs](speed/README.md) cover 33 vector, font and shading controls, eight colour cases and an independent 40-patch CMYK comparison. All original measurements below remain available.
+
 ## Raw Unicode checks
 
 The [text audit](unicode/README.md) stores page-bounded UTF-8 digests, counts and input identities. The original run uses the full-page repair build. The repaired run uses the same input PDFs and fallback font. To repeat the two new configurations after restoring the inputs and unpacking the pinned PDF.js fonts, run the following from the repository root. The second configuration needs local copies of the named fonts.
