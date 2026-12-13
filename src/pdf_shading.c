@@ -139,6 +139,63 @@ static exr_status radial_sample(void *context,double x,double y,unsigned space,d
   *shape=1;
   return EXR_OK;
 }
+/* Bound the three channels together in unsigned 8.8 lanes. A Bayer phase
+   adds at most 254 to each lane, so neither endpoint can carry into the
+   next one. When both endpoints quantize alike we can copy the result
+   without evaluating a slope or performing a division for each pixel. */
+#define GRADIENT_BINS 8u
+#define RADIAL_BINS 16u
+typedef struct { uint64_t lo,hi; } gradient_range;
+struct exr_gradient_bin {
+  union {
+    gradient_range axial[(AXIAL_SAMPLES-1)*GRADIENT_BINS];
+    uint32_t radial[(AXIAL_SAMPLES-1)*RADIAL_BINS];
+  };
+};
+static void gradient_bins(exr_shading_paint_source *s,const exr_gradient_steps *q) {
+  const radial_context *radial=s->radial_context;
+  double speed=radial ? radial->cone.dr-hypot(radial->cone.dx,radial->cone.dy) : 0;
+  if(!s->bins) s->bins=malloc(sizeof(*s->bins));
+  if(!s->bins) return;
+  for(unsigned i=0;i<AXIAL_SAMPLES-1;i++) {
+    const double *a=s->rgb+3*i;
+    double pad=q->error[i][0];
+    if(radial) {
+      /* sqrt(D) >= radius(t) * (dr - |delta centre|) for an expanding
+         cone. Use the smallest radius in the interval and a roundoff
+         allowance. Values below .02 take the per-pixel test. */
+      double radius=radial->cone.r+radial->cone.dr*((double)i/(AXIAL_SAMPLES-1));
+      pad+=q->error[i][1]/fmax(.02,radius*speed-1e-7);
+      /* Radial fills have a fixed half-byte phase. Store a complete
+         pixel for intervals whose three channels all round unambiguously. */
+      uint32_t *pixels=s->bins->radial+i*RADIAL_BINS;
+      for(unsigned j=0;j<RADIAL_BINS;j++) {
+        unsigned char pixel[4]={0,0,0,255};
+        for(unsigned k=0;k<3;k++) {
+          double slope=(a[k+3]-a[k])*255/RADIAL_BINS;
+          double mid=a[k]*255+(j+.5)*slope+.5,eps=pad+.5*fabs(slope)+1e-7;
+          if(eps>=.5 || (unsigned)(mid-eps)!=(unsigned)(mid+eps)) { pixel[3]=0;break; }
+          pixel[k]=(unsigned char)mid;
+        }
+        if(!pixel[3]) pixels[j]=0;
+        else memcpy(pixels+j,pixel,4);
+      }
+      continue;
+    }
+    for(unsigned j=0;j<GRADIENT_BINS;j++) {
+      uint64_t lo=0,hi=0;
+      for(unsigned k=0;k<3;k++) {
+        double slope=(a[k+3]-a[k])*255/GRADIENT_BINS;
+        double mid=a[k]*255+(j+.5)*slope,eps=pad+.5*fabs(slope)+1e-7;
+        double low=mid-eps,high=mid+eps;
+        lo|=(uint64_t)(unsigned)(low>0 ? low*256 : 0)<<(16*k);
+        hi|=(uint64_t)(unsigned)(high<255 ? ceil(high*256) : 255*256)<<(16*k);
+      }
+      s->bins->axial[i*GRADIENT_BINS+j]=(gradient_range){lo,hi};
+    }
+  }
+}
+
 /* A pixel's four device samples form a parallelogram in gradient space.
    Evaluate the transform once, then add its half-pixel basis vectors.
    Keep the original path for extreme coordinates, extension boundaries,
@@ -201,6 +258,7 @@ static void gradient_setup(void *context,const double inv[6],double mx,double my
     q->error[i][1]=255*slope*(AXIAL_SAMPLES-1)*q->curvature;
   }
   q->enabled=2;
+  if(s->bins || mx*my>=65536) gradient_bins(context,q);
 }
 static int gradient_quad(const exr_shading_paint_source *s,const exr_gradient_steps *q,
                          double px,double py,double threshold,double rgb[4]) {
@@ -255,38 +313,70 @@ static unsigned gradient_run(void *context,const exr_gradient_steps *q,double x,
   const exr_shading_paint_source *s=context;
   const radial_context *radial=s->radial_context;
   double tx=q->xy*y+q->x[0],ty=q->yy*y+q->y[0];
-  double inverse=radial ? 1/radial->cone.a : 0;
+  const struct exr_gradient_bin *bins=s->bins;
+  const double xx=q->xx,yx=q->yx,span=q->span;
+  const double dx=radial ? radial->cone.dx : 0,dy=radial ? radial->cone.dy : 0;
+  const double r=radial ? radial->cone.r : 0,dr=radial ? radial->cone.dr : 0;
+  const double a=radial ? radial->cone.a : 0,inverse=radial ? 1/a : 0;
+  const double min_root=.001+dr*span;
+  uint64_t phases[8];
+  unsigned char ends[2][8][4];
+  if(bins && !radial) for(unsigned k=0;k<=mask;k++)
+    phases[k]=UINT64_C(0x100010001)*(unsigned)(threshold[k]*256);
+  for(unsigned side=0;side<2;side++) if(side ? s->extend1 : s->extend0) {
+    const double *end=s->rgb+side*3*(AXIAL_SAMPLES-1);
+    for(unsigned j=0;j<=mask;j++) {
+      for(unsigned k=0;k<3;k++) ends[side][j][k]=(unsigned char)(end[k]*255+threshold[j]);
+      ends[side][j][3]=255;
+    }
+  }
   for(unsigned i=first;i<last;i++) {
-    double px=x+i,t=q->xx*px+tx,root=1;
+    /* Separate interior runs from the sample and edge paths. Keep the
+       full expression for t so successive tiles cannot accumulate drift. */
+    if(bins && !radial) {
+      while(i<last) {
+        double u=xx*(x+i)+tx;
+        if(!(u>span && u<1-span)) break;
+        const gradient_range *bin=bins->axial+(unsigned)(u*((AXIAL_SAMPLES-1)*GRADIENT_BINS));
+        uint64_t bias=phases[i&mask],low=bin->lo+bias;
+        if((low^(bin->hi+bias))&UINT64_C(0xff00ff00ff00)) break;
+        unsigned char *p=row+4*i++;
+        p[0]=(unsigned char)(low>>8);p[1]=(unsigned char)(low>>24);
+        p[2]=(unsigned char)(low>>40);p[3]=255;
+      }
+      if(i==last) return last;
+    }
+    double px=x+i,t=xx*px+tx,root=1;
     unsigned char *dst=row+4*i;
     if(radial) {
-      const radial_cone *c=&radial->cone;
-      double oy=q->yx*px+ty,b=t*c->dx+oy*c->dy+c->r*c->dr;
-      double d=t*t+oy*oy-c->r*c->r;
-      root=sqrt(b*b-c->a*d);
-      if(!(root>.001+c->dr*q->span)) goto resolve;
+      double oy=yx*px+ty,b=t*dx+oy*dy+r*dr;
+      double d=t*t+oy*oy-r*r;
+      root=sqrt(b*b-a*d);
+      if(!(root>min_root)) goto resolve;
       t=(b-root)*inverse;
     }
-    if(t< -q->span || t>1+q->span) {
+    if(t< -span || t>1+span) {
       if(t<0 ? !s->extend0 : !s->extend1) continue;
-      const double *end=s->rgb+(t<0 ? 0 : 3*(AXIAL_SAMPLES-1));
-      for(unsigned k=0;k<3;k++) dst[k]=(unsigned char)(end[k]*255+threshold[i&mask]);
-      dst[3]=255;continue;
+      memcpy(dst,ends[t>0][i&mask],4);continue;
     }
-    if(t>q->span && t<1-q->span) {
+    if(t>span && t<1-span) {
       double pos=t*(AXIAL_SAMPLES-1);
+      if(bins && radial && root>=.02 && !mask) {
+        uint32_t color=bins->radial[(unsigned)(pos*RADIAL_BINS)];
+        if(color) { memcpy(dst,&color,4);continue; }
+      }
       unsigned j=(unsigned)pos;
       double margin=q->error[j][0];
       if(radial) margin+=q->error[j][1]/root;
       if(margin<.5) {
-        const double *a=s->rgb+3*AXIAL_SAMPLES+6*j;
+        const double *line=s->rgb+3*AXIAL_SAMPLES+6*j;
         double offset=threshold[i&mask]*65536;
         /* Keep the fraction used for the boundary check and reuse the
            integer part for output. The phase is at least 1/128 byte. */
         unsigned edge=(unsigned)(margin*65536)+1;
-        unsigned ri=(unsigned)(a[0]+t*a[3]+offset);
-        unsigned gi=(unsigned)(a[1]+t*a[4]+offset);
-        unsigned bi=(unsigned)(a[2]+t*a[5]+offset);
+        unsigned ri=(unsigned)(line[0]+t*line[3]+offset);
+        unsigned gi=(unsigned)(line[1]+t*line[4]+offset);
+        unsigned bi=(unsigned)(line[2]+t*line[5]+offset);
         if(((ri+edge)&65535)>2*edge && ((gi+edge)&65535)>2*edge && ((bi+edge)&65535)>2*edge) {
           dst[0]=(unsigned char)(ri>>16);dst[1]=(unsigned char)(gi>>16);dst[2]=(unsigned char)(bi>>16);dst[3]=255;
           continue;
@@ -417,7 +507,7 @@ static exr_status source_draw(exr_pdf_function *function,exr_pdf_colorspace *spa
     data.rgb_setup=gradient_setup;data.rgb_pixel=gradient_pixel;data.rgb_run=gradient_run;
     status=emit(context,&source,matrix,paint,e);
   }
-  exr_icc_free(profile);free(inks.pixels);free(rgb);return status;
+  free(data.bins);exr_icc_free(profile);free(inks.pixels);free(rgb);return status;
 }
 exr_status exr_pdf_shading_draw(exr_pdf_file *file,exr_pdf_file *resource_file,uint32_t resources,
                                 uint32_t value,const double ctm[6],const exr_pdf_paint_state *paint,exr_raster_work *work,

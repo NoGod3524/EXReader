@@ -68,14 +68,37 @@ static void *resize(cmsContext context,void *memory,cmsUInt32Number size) {
 static void report(cmsContext context,cmsUInt32Number code,const char *message) {
   exr_icc *p=cmsGetContextUserData(context);(void)code;(void)message;if(p) p->invalid=1;
 }
+#if defined(EXR_WEB_PROFILE) && !defined(__EMSCRIPTEN_PTHREADS__)
+/* A single-threaded reader instance can keep one idle transform for its
+   built-in display profile. No document profile, callback, pixel cache,
+   additional intent or failed transform may enter this slot. The entire
+   context moves together, with exclusive ownership even on nested opens. */
+static exr_icc *idle_display;
+#endif
 void exr_icc_free(exr_icc *p) {
   unsigned i;
   if(!p) return;
+#if defined(EXR_WEB_PROFILE) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if(!idle_display && p->forward_only && p->intents[1] && !p->intents[0] &&
+     !p->intents[2] && !p->intents[3] && !p->limited && !p->failed &&
+     !p->cancelled && !p->invalid && !p->deferred.code && p->bytes<=2*1024*1024) {
+    memset(&p->control,0,sizeof(p->control));
+    idle_display=p;
+    return;
+  }
+#endif
   for(i=0;i<4;i++) if(p->intents[i]) cmsDeleteTransform(p->intents[i]);
   if(p->reverse) cmsDeleteTransform(p->reverse);
   if(p->context) cmsDeleteContext(p->context);
   free(p);
 }
+#if defined(EXR_WEB_PROFILE) && !defined(__EMSCRIPTEN_PTHREADS__)
+void exr_web_release_display(void) {
+  /* Keeping the slot occupied during teardown prevents recycling it. */
+  exr_icc_free(idle_display);
+  idle_display=NULL;
+}
+#endif
 /* ISO 32000-1 8.6.5.8 maps PDF rendering intents to ICC rendering intents.
    Keep the floating pipeline and compensate the black point for Relative. */
 static cmsHTRANSFORM create_forward(exr_icc *p,cmsHPROFILE input,cmsUInt32Number format,
@@ -166,6 +189,15 @@ exr_status exr_icc_default_cmyk(const exr_control *control,exr_icc **out,exr_err
   return default_cmyk(control,0,out,e);
 }
 exr_status exr_icc_default_cmyk_forward(const exr_control *control,exr_icc **out,exr_error *e) {
+#if defined(EXR_WEB_PROFILE) && !defined(__EMSCRIPTEN_PTHREADS__)
+  *out=NULL;
+  if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+  if(idle_display) {
+    *out=idle_display;
+    idle_display=NULL;
+    return EXR_OK;
+  }
+#endif
   return default_cmyk(control,1,out,e);
 }
 /* The pinned default profile and its budget were validated at open. Reopen

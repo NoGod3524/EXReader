@@ -18,6 +18,8 @@ endforeach()
 set(EXR_PDF_EMBED_ANNOTATION_FONT OFF CACHE BOOL "" FORCE)
 add_subdirectory(.. engine EXCLUDE_FROM_ALL)
 target_compile_definitions(exr_base_objects PRIVATE _POSIX_C_SOURCE=200809L)
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/icc.c"
+  TARGET_DIRECTORY exr_graphics_objects APPEND PROPERTY COMPILE_DEFINITIONS EXR_WEB_PROFILE=1)
 
 # The toolchain already requires Python. Generate this private header from
 # the checked-in font facts, without downloading fonts or CMaps.
@@ -88,7 +90,7 @@ list(JOIN asyncify_dispatch "," asyncify_dispatch)
 add_executable(exreader_web bridge.c)
 target_compile_options(exreader_web PRIVATE -Oz)
 target_link_libraries(exreader_web PRIVATE EXReader::exr_pdf_edit EXReader::exr_pdf)
-target_link_options(exreader_web PRIVATE --no-entry -sMODULARIZE -sEXPORT_ES6
+target_link_options(exreader_web PRIVATE -Os --no-entry -sMODULARIZE -sEXPORT_ES6
   -sEXPORT_NAME=createEXReader -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sABORTING_MALLOC=0
   -sMAXIMUM_MEMORY=536870912 -sSTACK_SIZE=2097152 -sFILESYSTEM=0
   -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576

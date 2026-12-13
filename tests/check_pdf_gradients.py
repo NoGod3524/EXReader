@@ -14,7 +14,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/hell_corpus"))
 
-from graphics import function  # noqa: E402
+from graphics import function, vectors  # noqa: E402
 from pdf_writer import PDF  # noqa: E402
 from run_native import Reader  # noqa: E402
 
@@ -24,6 +24,9 @@ REFERENCE = "144268892d5b1d444f47835e47f90cb0698959a74829b051fa4d3e78ea31d789"
 PAINT_REFERENCE = "ea881ac1c798779625fd7327f6d19bbb1e45dfa309fec060f2a1f6354b88d12b"
 # Additional two-input grids and CMYK groups before d44fd6087 follow-up.
 GRID_REFERENCE = "6a6674609c74eab4d4dbef30c7e4da2fbd4c6f6c7e27249ffbb7ab225c3ea68c"
+# Pre-optimization Web module at 4b6de2666, same RGBA digest protocol.
+DISPLAY_REFERENCE = "df5e37329a5c42ff87088fb3929003f181d0b6c537527c59a9f381a69ec1a555"
+CELL_REFERENCE = "71babe67eaa9c973e949ffbde0a7749218c098d98f31d43a79b7e0ee27263265"
 WASM = """
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
@@ -150,13 +153,45 @@ def function_cases():
             yield pdf.finish(), 181
 
 
+def display_cases():
+    """Exercise the larger ramp tables, opaque footprints and partial clips."""
+    for i, (data, _) in enumerate(cases()):
+        yield data, (381, 512, 641, 822)[i % 4]
+    for case in vectors():
+        for width in (339, 640):
+            yield case.data, width
+
+
+def cell_cases():
+    """Stress the 3x3 uniform-cell test, including seams and omitted cells."""
+    for i, matrix in enumerate(("1 0 0 1 0 0", "-1 .25 .35 1 25 7", ".6 .75 -.75 .6 3 -16",
+                                "1 0 .1 .15 32 23", "1 0 0 1 -20005.5 30300.25",
+                                "2 1 -1 2 38 16", "1 .999 .999 1 -6 11")):
+        for paint in (1, 2):
+            for step in ("16 14", "22.75 -18.5", "-16.001 14.125"):
+                pdf = PDF()
+                dx, dy = step.split()
+                cell = (".15 .75 .2 rg " if paint == 1 else "") + "-2 -1 16 14 re f "
+                cell += (".9 .7 0 rg " if paint == 1 else "") + "2 1 4.5 8.25 re f"
+                if paint == 1:
+                    cell = "/G gs " + cell
+                obj = pdf.stream(cell, f"/Type /Pattern /PatternType 1 /PaintType {paint} /TilingType 1 "
+                                 f"/BBox [-2 -1 14 13] /XStep {dx} /YStep {dy} /Matrix [{matrix}] "
+                                 "/Resources << /ExtGState << /G << /ca .45 >> >> >>")
+                color = "/Pattern cs /P scn" if paint == 1 else "/PC cs .5 .3 .9 /P scn"
+                pdf.page(f".4 .5 .7 rg 0 0 198 127 re f {color} 1.3 2.65 180.1 116 re f",
+                         f"/Pattern << /P {obj} >> /ColorSpace << /PC [/Pattern /DeviceRGB] >>",
+                         box="0 0 198 127")
+                yield pdf.finish(), 198 + i * 17
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", type=Path, required=True)
     parser.add_argument("--work", type=Path, default=ROOT / "build/wild")
     parser.add_argument("--node", default="node")
     args = parser.parse_args()
-    pages = list(cases()) + list(paint_cases()) + list(function_cases())
+    pages = list(cases()) + list(paint_cases()) + list(function_cases()) + list(display_cases()) + list(cell_cases())
     inputs = [[b64encode(doc).decode("ascii"), w] for doc, w in pages]
     wasm = json.loads(subprocess.check_output(
         [args.node, "--input-type=module", "-e", WASM, str(ROOT / "wasm/pdf.mjs")],
@@ -182,8 +217,12 @@ def main():
         raise ValueError("Raster changed since affac94be")
     if sha256("".join(native[68:114]).encode()).hexdigest() != PAINT_REFERENCE:
         raise ValueError("Pattern or shading raster changed since 9749f189a")
-    if sha256("".join(native[114:]).encode()).hexdigest() != GRID_REFERENCE:
+    if sha256("".join(native[114:170]).encode()).hexdigest() != GRID_REFERENCE:
         raise ValueError("Function grid or CMYK group changed")
+    if sha256("".join(native[170:294]).encode()).hexdigest() != DISPLAY_REFERENCE:
+        raise ValueError("Display-scale shading or vector raster changed")
+    if sha256("".join(native[294:]).encode()).hexdigest() != CELL_REFERENCE:
+        raise ValueError("Tiling pattern edge or interior changed")
     print(f"{len(native)} gradients, patterns and ink groups match the original rasters in both engines")
 
 

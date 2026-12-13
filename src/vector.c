@@ -230,12 +230,29 @@ static void paint_rectangle_span(exr_bitmap *bitmap,int left,int right,int y,uns
     else if(!mask) {
       uint32_t packed; memcpy(&packed,rgba,4);
       for(size_t k=0;k<n;k++) memcpy(pixel+k*4,&packed,4);
-    } else for(x=left;x<right;x++,pixel+=bitmap->channels) {
-      unsigned alpha=mask[x];
-      if(alpha==255) {
-        if(bitmap->channels==1) *pixel=gray;
-        else memcpy(pixel,rgba,4);
-      } else if(alpha) exr_pixel(bitmap,x,y,color,alpha);
+    } else {
+      /* Most of a clipped rectangle is wholly inside or outside the
+         clip. Test eight mask bytes together, keeping fractional edges. */
+      uint32_t packed;memcpy(&packed,rgba,4);
+      for(x=left;x<right;) {
+        if(right-x>=8) {
+          uint64_t word;memcpy(&word,mask+x,8);
+          if(!word || word==UINT64_MAX) {
+            if(word) {
+              if(bitmap->channels==1) memset(pixel,gray,8);
+              else for(unsigned k=0;k<8;k++) memcpy(pixel+4*k,&packed,4);
+            }
+            x+=8;pixel+=8*bitmap->channels;
+            continue;
+          }
+        }
+        unsigned alpha=mask[x];
+        if(alpha==255) {
+          if(bitmap->channels==1) *pixel=gray;
+          else memcpy(pixel,rgba,4);
+        } else if(alpha) exr_pixel(bitmap,x,y,color,alpha);
+        x++;pixel+=bitmap->channels;
+      }
     }
     return;
   }
@@ -290,6 +307,65 @@ static uint16_t *ensure_solid_spans(exr_solid_out *out,uint32_t height) {
     out->used_spans=1;
   }
   return *out->spans;
+}
+
+/* Glyph-sized paths fit in a short list of crossings per subscanline.
+   Insert in x order as each edge is visited, preserving the exact sample
+   positions and the work charge of the general active-edge scan. If any
+   line is too dense, fall back before charging work or painting a pixel. */
+static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
+                      int left,int top,unsigned width,unsigned height,uint32_t color,
+                      exr_raster_work *work,const exr_control *control,exr_error *error,
+                      exr_status *status) {
+  enum { ROWS=24, COLS=32, MAX_HITS=8 };
+  static const unsigned char costs[MAX_HITS+1]={0,1,4,9,12,20,24,28,32};
+  crossing hits[ROWS*4][MAX_HITS];
+  unsigned char sizes[ROWS*4]={0};
+  if(width>COLS || height>ROWS || count>128 ||
+     !exr_vector_work_fits(work,height*(4*(count+costs[MAX_HITS])+5*width))) return 0;
+  for(size_t i=0;i<count;i++) {
+    const exr_vector_edge *edge=edges+i;
+    double dy=edge->y1-edge->y0,dx=edge->x1-edge->x0;
+    if(!dy) continue;
+    int first=(int)ceil((dy>0 ? edge->y0 : edge->y1)*4-.5)-4*top;
+    int end=(int)ceil((dy>0 ? edge->y1 : edge->y0)*4-.5)-4*top;
+    if(first<0) first=0;
+    if(end>(int)height*4) end=(int)height*4;
+    for(int line=first;line<end;line++) {
+      unsigned j=sizes[line];
+      if(j==MAX_HITS) return 0;
+      double scan=top+.125+line*.25;
+      double x=dx==0 ? edge->x0 : edge->x0+(scan-edge->y0)/dy*dx;
+      crossing *row=hits[line];
+      while(j && x<row[j-1].x) { row[j]=row[j-1];j--; }
+      row[j]=(crossing){x,dy>0 ? 1 : -1};
+      sizes[line]++;
+    }
+  }
+  for(unsigned y=0;y<height;y++) {
+    float coverage[COLS]={0};
+    *status=exr_control_cancel(control,error);if(*status!=EXR_OK) return 1;
+    work->used+=4*count+5*width;
+    for(unsigned line=y*4;line<y*4+4;line++) {
+      const crossing *row=hits[line];
+      unsigned n=sizes[line];
+      int winding=0;
+      work->used+=costs[n];
+      for(unsigned j=0;j+1<n;j++) {
+        clamped_span span;
+        winding+=row[j].winding;
+        if(!winding || !clamp_span(left,width,row[j].x,row[j+1].x,&span)) continue;
+        coverage[span.first]+=span.c_first;
+        for(int k=span.first+1;k<span.last;k++) coverage[k]+=1;
+        if(span.first!=span.last) coverage[span.last]+=span.c_last;
+      }
+    }
+    for(unsigned x=0;x<width;x++) if(coverage[x]>0) {
+      unsigned a=coverage[x]>=4 ? 255 : (unsigned)(coverage[x]*255/4+.5);
+      exr_pixel(bitmap,left+(int)x,top+(int)y,color,a);
+    }
+  }
+  *status=exr_fail(error,EXR_OK,"");return 1;
 }
 
 static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
@@ -410,6 +486,10 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
     return exr_fail(error,EXR_OK,"");
   }
 
+  if(!clip && !state && !cmyk && bitmap->channels==4 && (color&255)==255 &&
+     mode==EXR_BLEND_NORMAL && rule==EXR_VECTOR_NONZERO &&
+     small_fill(bitmap,edges,count,left,top,row_width,(unsigned)height_rows,color,work,control,error,&status))
+    return status;
   uint16_t *solid_spans=(write_mask && solid_out) ? ensure_solid_spans(solid_out,bitmap->height) : NULL;
   blocks=((size_t)row_width+COVERAGE_BLOCK-1)>>COVERAGE_SHIFT;
   touched_words=(blocks+63)>>6;

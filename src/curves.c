@@ -13,13 +13,15 @@ static int step(flatten_reader *r) {
 static int point(flatten_reader *r,exr_vector_point p) {
   exr_vector_polyline *path=&r->path;
   if(path->point_count==1048576) return fail(r,EXR_LIMIT,"Vector flattened point count exceeds one million");
-  if(!exr_grow((void **)&path->points,&path->point_capacity,path->point_count+1,sizeof(*path->points))) return fail(r,EXR_MEMORY,"Vector point allocation failed");
+  if(path->point_count==path->point_capacity &&
+     !exr_grow((void **)&path->points,&path->point_capacity,path->point_count+1,sizeof(*path->points))) return fail(r,EXR_MEMORY,"Vector point allocation failed");
   path->points[path->point_count++]=p; path->contours[path->contour_count-1].count++; return 1;
 }
 static int contour(flatten_reader *r,exr_vector_point p) {
   exr_vector_polyline *path=&r->path;
   if(path->contour_count==1048576) return fail(r,EXR_LIMIT,"Vector contour count exceeds one million");
-  if(!exr_grow((void **)&path->contours,&path->contour_capacity,path->contour_count+1,sizeof(*path->contours))) return fail(r,EXR_MEMORY,"Vector contour allocation failed");
+  if(path->contour_count==path->contour_capacity &&
+     !exr_grow((void **)&path->contours,&path->contour_capacity,path->contour_count+1,sizeof(*path->contours))) return fail(r,EXR_MEMORY,"Vector contour allocation failed");
   path->contours[path->contour_count++]=(exr_vector_contour){path->point_count,0,0}; return point(r,p);
 }
 static int transformed(flatten_reader *r,exr_vector_point p,const double *matrix,exr_vector_point *out) {
@@ -32,23 +34,42 @@ static double distance_squared(exr_vector_point p,exr_vector_point a,exr_vector_
   double dx=b.x-a.x,dy=b.y-a.y,denominator=dx*dx+dy*dy,t=denominator ? ((p.x-a.x)*dx+(p.y-a.y)*dy)/denominator : 0;
   t=fmax(0,fmin(1,t)); dx=p.x-(a.x+t*dx); dy=p.y-(a.y+t*dy); return dx*dx+dy*dy;
 }
+static exr_vector_point midpoint(exr_vector_point a,exr_vector_point b) {
+  return (exr_vector_point){(a.x+b.x)*.5,(a.y+b.y)*.5};
+}
+/* De Casteljau at one half. Follow the left branch in place and save
+   only the right half at each depth, in the original evaluation order. */
 static int curve(flatten_reader *r,const curve_node *first,double tolerance) {
-  curve_node stack[64]; size_t count=1; stack[0]=*first;
-  while(count) {
-    curve_node node=stack[--count],left={0},right={0}; exr_vector_point points[4]; unsigned i,level; int flat=1;
+  curve_node stack[32],node=*first;
+  unsigned count=0,n=first->degree;
+  double limit=tolerance*tolerance;
+  for(;;) {
+    exr_vector_point *p=node.p;
     if(!step(r)) return 0;
-    for(i=1;i<node.degree;i++) if(distance_squared(node.p[i],node.p[0],node.p[node.degree])>tolerance*tolerance) flat=0;
-    if(flat) { if(!point(r,node.p[node.degree])) return 0; continue; }
-    if(node.depth==32 || count+2>64) return fail(r,EXR_LIMIT,"Vector curve subdivision exceeds depth budget");
-    left.degree=right.degree=node.degree; left.depth=right.depth=node.depth+1;
-    memcpy(points,node.p,sizeof(points)); left.p[0]=points[0]; right.p[node.degree]=points[node.degree];
-    for(level=1;level<=node.degree;level++) {
-      for(i=0;i<=node.degree-level;i++) { points[i].x=(points[i].x+points[i+1].x)/2; points[i].y=(points[i].y+points[i+1].y)/2; }
-      left.p[level]=points[0]; right.p[node.degree-level]=points[node.degree-level];
+    if(distance_squared(p[1],p[0],p[n])<=limit && (n==2 || distance_squared(p[2],p[0],p[3])<=limit)) {
+      if(!point(r,p[n])) return 0;
+      if(!count) return 1;
+      node=stack[--count];
+      continue;
     }
-    stack[count++]=right; stack[count++]=left;
+    if(node.depth==32 || count==32) return fail(r,EXR_LIMIT,"Vector curve subdivision exceeds depth budget");
+    curve_node *right=&stack[count++];
+    right->degree=n;right->depth=++node.depth;
+    exr_vector_point a=midpoint(p[0],p[1]),b=midpoint(p[1],p[2]);
+    right->p[n]=p[n];
+    if(n==2) {
+      right->p[1]=b;
+      right->p[0]=p[2]=midpoint(a,b);
+      right->p[3]=(exr_vector_point){0,0};
+    } else {
+      exr_vector_point c=midpoint(p[2],p[3]);
+      right->p[2]=c;
+      right->p[1]=midpoint(b,c);
+      p[2]=midpoint(a,b);
+      right->p[0]=p[3]=midpoint(p[2],right->p[1]);
+    }
+    p[1]=a;
   }
-  return 1;
 }
 void exr_vector_polyline_free(exr_vector_polyline *path) {
   if(path) { free(path->points); free(path->contours); memset(path,0,sizeof(*path)); }

@@ -32,6 +32,31 @@ static void mask_fill_equivalence(void) {
   }
   free(mask.pixels);free(rgba.pixels);free(clip.pixels);
 }
+/* An all-white mask forces the general scan converter. Check fractional
+   boundaries, coincident intersections and overflow of short scanlines. */
+static void small_path_equivalence(void) {
+  exr_bitmap a=bitmap(4,0),b=bitmap(4,0),clip=bitmap(1,255);
+  uint32_t seed=12345;
+  for(unsigned trial=0;trial<512;trial++) {
+    exr_vector_edge edges[28];
+    unsigned count=3+trial%26;
+    double x[28],y[28];
+    exr_raster_work fast={0},reference={0};
+    for(unsigned i=0;i<count;i++) {
+      seed=1664525u*seed+1013904223u;x[i]=((int)(seed>>24)-64)/16.;
+      seed=1664525u*seed+1013904223u;y[i]=((int)(seed>>24)-64)/16.;
+    }
+    for(unsigned i=0;i<count;i++) {
+      unsigned j=(i+1)%count;
+      edges[i]=(exr_vector_edge){x[i],y[i],x[j],y[j]};
+    }
+    memset(a.pixels,trial%256,256);memcpy(b.pixels,a.pixels,256);
+    OK(exr_vector_fill(&a,edges,count,EXR_VECTOR_NONZERO,0x352688ff,NULL,&fast,NULL,&error));
+    OK(exr_vector_fill(&b,edges,count,EXR_VECTOR_NONZERO,0x352688ff,&clip,&reference,NULL,&error));
+    CHECK(fast.used==reference.used && !memcmp(a.pixels,b.pixels,256));
+  }
+  free(a.pixels);free(b.pixels);free(clip.pixels);
+}
 static int cancel(void *context) { unsigned *calls=context; return ++*calls>=3; }
 static int keep_drawing(void *context) { (void)context; return 0; }
 static void compound_spans(void) {
@@ -605,6 +630,7 @@ static void unit_image_equivalence(void) {
   }
 }
 int main(void) {
+  small_path_equivalence();
   composite_rows(); scanline_reference();unit_image_equivalence();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;
   curves(); strokes(); dashes(); mask_fill_equivalence(); compound_spans(); stable_clip_rows(); rectangle_fill_equivalence(); rectangle_area(); rectangle(edges,1,1,5,5,0); OK(exr_vector_fill(&gray,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&work,NULL,&error)); CHECK(work.used>0);

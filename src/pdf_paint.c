@@ -31,6 +31,14 @@ _Thread_local size_t diag_sources,diag_masks;
 _Thread_local FILE *exr_pdf_diag_trace;
 #endif
 typedef struct { const exr_pdf_font *key; exr_pdf_face *face; } paint_face;
+/* Simple fonts have a fixed glyph name and advance for each byte. Keep
+   their untransformed outlines local to one paint operation. */
+typedef struct {
+  exr_vector_segment *segments;
+  size_t count,work;
+  unsigned key;
+} paint_outline;
+#define OUTLINE_SLOTS 128u
 typedef struct { unsigned char *pixels;size_t bytes; } paint_mask;
 /* Pattern colours have a resource identity as well as components. Keep the
    two selectors local to each content stream and its q/Q frames. The ordinary
@@ -57,6 +65,7 @@ struct pdf_painter {
   void **borrowed_slot;
   exr_pdf_file *file; /* mask rendering needs the object arena */
   size_t font_count,font_bytes,layer_budget; paint_face fonts[128];
+  paint_outline *outlines;
   paint_mask group_masks[32];size_t group_depth,*mask_bytes;
   exr_canvas *bitmap_canvas;
   paint_mask cached_mask;
@@ -453,7 +462,28 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       return exr_canvas_glyph_mask(r->bitmap_canvas,&mask,x,y,color,glyph_coverage(r,color),e);
     }
   }
+  paint_outline *entry=NULL;
+  unsigned key=1+(unsigned)i*256u+g->character.cid;
+  if(r->bitmap_canvas && info->program && !info->composite && g->character.cid<256) {
+    if(!r->outlines) r->outlines=calloc(OUTLINE_SLOTS,sizeof(*r->outlines));
+    if(r->outlines) {
+      entry=r->outlines+((key+47u*(unsigned)i)%OUTLINE_SLOTS);
+      if(entry->key==key) {
+        if(exr_control_cancel(r->control,e)!=EXR_OK) return EXR_CANCELLED;
+        if(!exr_vector_work(r->work,entry->work)) return exr_fail(e,EXR_LIMIT,"PDF glyph outline exceeds work budget");
+        return geometry(r,entry->segments,entry->count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
+      }
+    }
+  }
+  size_t before=r->work->used;
   status=exr_pdf_face_outline(r->fonts[i].face,&g->character,&segments,&count,r->work,r->control,e);
+  /* Keep at most one 64-command allocation per slot. Empty outlines
+     (notably spaces) are valid hits too. Raster work is charged on reuse. */
+  if(status==EXR_OK && entry && count<=64) {
+    free(entry->segments);
+    *entry=(paint_outline){segments,count,r->work->used-before,key};
+    return geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
+  }
   if(status==EXR_OK) status=geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
   free(segments); return status;
 }
@@ -953,6 +983,10 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   active_painter=r.parent;
   while(r.group_depth) { exr_error cleanup={0};exr_status closed=end_layer_event(&r,0,&cleanup);if(status==EXR_OK && closed!=EXR_OK) { status=closed;if(e) *e=cleanup; } }
   for(i=0;i<r.font_count;i++) exr_pdf_face_close(r.fonts[i].face);
+  if(r.outlines) {
+    for(i=0;i<OUTLINE_SLOTS;i++) free(r.outlines[i].segments);
+    free(r.outlines);
+  }
   if(status==EXR_OK) status=exr_icc_deferred_status(r.cmyk_profile,e);
   drop_cached_mask(&r);
   if(r.borrowed_slot) *r.borrowed_slot=NULL;

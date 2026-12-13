@@ -43,6 +43,21 @@ function taggedForm() {
   ];
   return pdfBytes(objects);
 }
+async function checkDisplayProfile(pdf) {
+  const render=async name=>{
+    await pdf.open(readFileSync(new URL("./fixtures/pdf-color/"+name+".pdf",import.meta.url)));
+    const {rgba}=await pdf.render(0,164);
+    await pdf.close();
+    return rgba;
+  };
+  const mesh=await render("shading-mesh7-cmyk");
+  assert.ok(mesh.some(v=>v!==255));
+  assert.deepEqual(await render("shading-mesh7-cmyk"),mesh);
+  await render("image-intent-saturation");
+  await render("intent-intents");
+  assert.deepEqual(await render("shading-mesh7-cmyk"),mesh);
+}
+
 async function checkScannedPage(pdf) {
   const stream=(dict,body)=>`<< ${dict} /Length ${body.length} >>\nstream\n${body}\nendstream`;
   function scan(padding,separator,widths) {
@@ -320,6 +335,7 @@ for (const create of [createPDFEngine,createPDFWorkerEngine]) {
     await assert.rejects(async()=>pdf.open(data,{password:"x".repeat(1025)}));
     if (pdf.extended) {
       await checkFallback(create,pdf);
+      await checkDisplayProfile(pdf);
       await checkScannedPage(pdf);
       await checkLargeFlate(pdf);
       await checkLayers(pdf,false);

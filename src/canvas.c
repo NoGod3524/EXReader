@@ -1298,6 +1298,56 @@ static double tile_phase(double x,double step,double reciprocal) {
   } else phase=fmod(x,step);
   return phase<0 ? phase+step : phase;
 }
+/* For small repeating cells, certify interiors once. A quarter-pixel
+   corner can move into an adjacent texel in either axis. Bound the
+   transformed coordinates as well as the footprint so roundoff in the
+   normalized phase is much smaller than the spare 1/64 texel. */
+typedef struct {
+  double x[3],y[3],sx,sy;
+  unsigned char solid[4096],tint[4];
+} tile_interiors;
+static int tile_setup(tile_interiors *s,const exr_tile_source *t,const double inv[6],const exr_canvas *c) {
+  unsigned w=t->cell.width,h=t->cell.height;
+  double mx=fabs((double)c->offset_x)+c->bitmap.width,my=fabs((double)c->offset_y)+c->bitmap.height;
+  if((size_t)w*h>sizeof(s->solid) || (size_t)w*h*8>(size_t)c->bitmap.width*c->bitmap.height) return 0;
+  for(unsigned k=0;k<2;k++) {
+    double d=k ? t->dy : t->dx,origin=k ? t->y : t->x;
+    double scale=k ? h/t->height : w/t->width;
+    double *v=k ? s->y : s->x;
+    double bound=fabs(inv[k])*mx+fabs(inv[k+2])*my+fabs(inv[k+4])+fabs(origin)+d;
+    if(!(scale>0 && d>=1e-6 && d<=1e6 && bound*scale<1e8 &&
+         (fabs(inv[k])+fabs(inv[k+2]))*scale<3.9375)) return 0;
+    v[0]=inv[k]/d;v[1]=inv[k+2]/d;v[2]=(inv[k+4]-origin)/d;
+    if(k) s->sy=d*scale;else s->sx=d*scale;
+  }
+  if(t->tint) {
+    for(unsigned k=0;k<3;k++) s->tint[k]=(unsigned char)(t->tint[k]*255+.5);
+    s->tint[3]=255;
+  }
+  for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++) {
+    unsigned char *flag=s->solid+y*w+x;
+    const unsigned char *p=t->cell.pixels+y*t->cell.stride+x*4;
+    *flag=0;
+    if(!x || !y || x+1==w || y+1==h || (p[3] && p[3]!=255)) continue;
+    *flag=p[3] ? 2 : 1;
+    for(unsigned j=y-1;j<=y+1 && *flag;j++) {
+      const unsigned char *q=t->cell.pixels+j*t->cell.stride+(x-1)*4;
+      for(unsigned i=0;i<3;i++,q+=4)
+        if(p[3]!=q[3] || (p[3] && !t->tint && memcmp(p,q,4))) { *flag=0;break; }
+    }
+  }
+  return 1;
+}
+static int tile_interior(const tile_interiors *s,const exr_tile_source *t,double x,double y,unsigned char *dst) {
+  double u=s->x[0]*x+s->x[1]*y+s->x[2],v=s->y[0]*x+s->y[1]*y+s->y[2];
+  u=(u-floor(u))*s->sx;v=(v-floor(v))*s->sy;
+  unsigned ix=(unsigned)u,iy=(unsigned)v;
+  if(ix>=t->cell.width || iy>=t->cell.height)
+    return (u>=t->cell.width+1 && u<s->sx-1) || (v>=t->cell.height+1 && v<s->sy-1);
+  unsigned flag=s->solid[iy*t->cell.width+ix];
+  if(flag==2) memcpy(dst,t->tint ? s->tint : t->cell.pixels+iy*t->cell.stride+ix*4,4);
+  return flag!=0;
+}
 static int tile_pixel(const exr_tile_source *t,const double inv[6],double rx,double ry,
                       double x,double y,unsigned char *dst,double colors[4],double *alpha) {
   static const unsigned char empty[4]={0};
@@ -1463,6 +1513,8 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
               space!=EXR_GROUP_RGB || c->blend!=EXR_BLEND_NORMAL)) tile=NULL;
   double rx=tile && tile->dx>=1 && tile->dx<=1048576 && tile->dx==floor(tile->dx) ? 1/tile->dx : 0;
   double ry=tile && tile->dy>=1 && tile->dy<=1048576 && tile->dy==floor(tile->dy) ? 1/tile->dy : 0;
+  tile_interiors interiors;
+  int uniform=tile && tile_setup(&interiors,tile,inv,c);
   exr_gradient_steps steps={0};
   if(axial && axial->rgb_setup && !state && alpha==1 && c->bitmap.channels==4 &&
      space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL)
@@ -1494,7 +1546,7 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
       if(first>=last) continue;
       while(!clip_row[last-1]) last--;
       active=last-first;
-      if(c->clip->full_span && clip_covers_box(c->clip,first,y,last,y+1)) clip_row=NULL;
+      if(clip_covers_box(c->clip,first,y,last,y+1)) clip_row=NULL;
       else if(!c->clip->compact_height && memchr(clip_row+first,0,active)) {
         active=0;
         for(unsigned x=first;x<last;x++) active+=clip_row[x]!=0;
@@ -1679,6 +1731,10 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
       unsigned coverage=clip_row ? clip_row[x] : 255;
       double colors[4]={0},sum_alpha=0,sum_shape=0,object_alpha,object_shape;
       if(tile_fast && coverage==255) {
+        if(uniform && tile_interior(&interiors,tile,(double)x+c->offset_x+.5,(double)y+c->offset_y+.5,
+                                     c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x)) {
+          tile->work->used+=4;continue;
+        }
         int draw=tile_pixel(tile,inv,rx,ry,(double)x+c->offset_x+.25,(double)y+c->offset_y+.25,
                             c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x,colors,&sum_alpha);
         if(draw>=0) {
@@ -1690,6 +1746,10 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
       if(fast && coverage==255) {
         if(steps.enabled==2 && axial->rgb_run) {
           if(!clip_row) run_end=last;
+          else if(c->clip->solid_is_rect && y>=c->clip->solid_rect[1] && y<c->clip->solid_rect[3] &&
+                  x>=c->clip->solid_rect[0] && x<c->clip->solid_rect[2]) {
+            run_end=last<c->clip->solid_rect[2] ? last : c->clip->solid_rect[2];
+          }
           else if(run_end<=x) {
             run_end=x+1;
             while(run_end<last && clip_row[run_end]==255) run_end++;

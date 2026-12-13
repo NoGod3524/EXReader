@@ -1,0 +1,66 @@
+{
+  "start": "2026-12-13T17:34:26.467Z",
+  "run": {
+    "schema": 1,
+    "suite": "public",
+    "selection": [
+      "court/592us2r19_8mjp",
+      "court/601us1r01_q86b",
+      "court/22-500_7k47",
+      "acl-modern/2023.acl-long.18",
+      "acl-modern/2023.acl-long.402",
+      "acl-archive/P94-1007",
+      "boj/rel130624b",
+      "irs/f8453"
+    ],
+    "rounds": 3,
+    "documents": 8,
+    "browser": "firefox",
+    "version": "159.0",
+    "playwright": "1.65.2",
+    "host": [
+      "win32",
+      "10.0.26300",
+      "x64",
+      "Intel(R) Core(TM) Ultra 7 256V"
+    ],
+    "node": "v24.19.0",
+    "manifest": [
+      "8fdf277376aa3c6c7fc752e353e5356df00b1ba8918bce8bef0a86b1fad6f7a8",
+      "900176bd5060997c311d517e6bc89788a0f4248f79415f2753da467b047c57b1"
+    ],
+    "driver": "6bbd37a3b51944e5f24e5679925fc23168f5eea66f1685489004bae69ace5cb1",
+    "wasm": "ca7346c78f9ee10a2850366a4577644c82c72db89cebd4173c7cf8057e0ad5f5",
+    "pdfjs": "6.5.438",
+    "zip": "459e1217df43ab22096ec9dcf85c4bd580fc958b40b4ed4e1a4ff5d561e8fec8",
+    "modules": [
+      "3a88402882cfa3e7e72c2c9b5149f52f0f88baf1c5b62aa11a41abdbc2072440",
+      "1e64c8240e54735ec5913b37acd5134747799cb8c6bb3777c70adbc01232d2aa"
+    ],
+    "font": "f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f",
+    "order": [
+      "direct",
+      "worker",
+      "pdfjs"
+    ],
+    "units": "microseconds",
+    "columns": [
+      "open",
+      "render",
+      "text"
+    ],
+    "refresh": 40,
+    "headless": true
+  },
+  "end": "2026-12-13T17:35:08.051Z",
+  "documents": [
+    {"id":"acl-archive/P94-1007","category":"acl-archive","cohort":1,"sha256":"1c76924205bd731dfd371984a94cdd95a32e7e78fd1b0f064599433960fd770d","pages":8,"tile":null,"width":640,"offset":0,"direct":{"pages":8,"targets":8,"textPages":8,"rgba":"a30b1cb6f9804784ae1ffa9966244872d120aa729780501275060a55faf99b87","text":"60854f35344a01d6109c59aafe99e6b4b91c5189d73e20d3bfe29c99bf4c851c","timings":[[460,523580,13600],[400,474960,13400],[460,431040,12540]]},"worker":{"pages":8,"targets":8,"textPages":8,"rgba":"a30b1cb6f9804784ae1ffa9966244872d120aa729780501275060a55faf99b87","text":"60854f35344a01d6109c59aafe99e6b4b91c5189d73e20d3bfe29c99bf4c851c","timings":[[1560,652760,18920],[980,458440,13600],[980,429680,13380]]},"pdfjs":{"pages":8,"targets":8,"textPages":8,"rgba":"9528b031b11040bb1cba1d499c86eeba14b497613e8d7d64bcaf23724967d88e","text":"da71166c1aab82ceda2e903119a4d7d6bb1b7df922332ea02e379ff982a66987","timings":[[2820,993680,59560],[2440,739340,49720],[2440,713960,45300]]},"cpuPct":52.7,"startup":{"pdfjs":"6.5.438","webWorker":true,"isolated":true,"tickUs":20,"font":"f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f","wasm":"ca7346c78f9ee10a2850366a4577644c82c72db89cebd4173c7cf8057e0ad5f5"}},
+    {"id":"court/592us2r19_8mjp","category":"court","cohort":1,"sha256":"370f9dc1eff8638da88f024d82e2dcd6dbcf49c91eaabcfdfb77ab6bbb14b3b8","pages":28,"tile":null,"width":640,"offset":1,"worker":{"pages":28,"targets":28,"textPages":28,"rgba":"6cb22e8f29791a91d6295bd6ea71f65f3afd0c4db063c7198657d181efb9b577","text":"bd48fc29174a507460fb4a5fae29f9e6c0f09b8b76a6ce399a49f890bd891722","timings":[[1260,426780,40300],[1140,432300,41760],[1780,674740,50020]]},"pdfjs":{"pages":28,"targets":28,"textPages":28,"rgba":"98ff0ee1756c03930af9ab444a0482ff2b6e114f131ae454c4cc05d1c339e62e","text":"09c8c4520a65554e0bbfc0f6eb36c193d01d87fc7d8dde55b12a00783f5bb993","timings":[[4080,461980,62620],[1880,453220,111280],[6980,502420,85560]]},"direct":{"pages":28,"targets":28,"textPages":28,"rgba":"6cb22e8f29791a91d6295bd6ea71f65f3afd0c4db063c7198657d181efb9b577","text":"bd48fc29174a507460fb4a5fae29f9e6c0f09b8b76a6ce399a49f890bd891722","timings":[[820,413920,36100],[620,424220,37120],[880,470360,41060]]},"cpuPct":31.75},
+    {"id":"irs/f8453","category":"irs","cohort":1,"sha256":"b7fa04f29552a75a72a837f3670f42a6d17930344ecf60d4391ea8f03ff22f89","pages":2,"tile":null,"width":640,"offset":2,"pdfjs":{"pages":2,"targets":2,"textPages":2,"rgba":"25fd1eb05ec3e4c6537fcb2e0c3b58e4d9737d92bb1f697955b63a9ae01215d2","text":"06afb8319eba39cb9c2ba2c14314db3bfef490c9c1b10e3195614e38094965b5","timings":[[4580,74560,7080],[3240,71740,7140],[2480,68880,8260]]},"direct":{"pages":2,"targets":2,"textPages":2,"rgba":"2271abcf5028d78bfdc65ba30e4fb5fff3fcdb17cef334201829a5c130343ccd","text":"06afb8319eba39cb9c2ba2c14314db3bfef490c9c1b10e3195614e38094965b5","timings":[[360,22720,2660],[380,23060,2080],[360,21300,2740]]},"worker":{"pages":2,"targets":2,"textPages":2,"rgba":"2271abcf5028d78bfdc65ba30e4fb5fff3fcdb17cef334201829a5c130343ccd","text":"06afb8319eba39cb9c2ba2c14314db3bfef490c9c1b10e3195614e38094965b5","timings":[[660,23620,2360],[600,22840,3740],[620,23040,2360]]},"cpuPct":18.41},
+    {"id":"court/601us1r01_q86b","category":"court","cohort":2,"sha256":"e9a4ef4eb0e5b94742b6f04226688685db00ecb8c96fd5fe3111f1cd8ae37c7f","pages":24,"tile":null,"width":640,"offset":0,"direct":{"pages":24,"targets":24,"textPages":24,"rgba":"477a4819705010b6ce2fee771e7ba9af547b8dda384fbd14a68687da4a7db978","text":"c2158eaa5dd9292c1ea700a99283fb9c0cd5dcb0f9f869d4dd7bca1a3ac4c6e6","timings":[[980,357980,33500],[840,361220,33800],[960,353580,33180]]},"worker":{"pages":24,"targets":24,"textPages":24,"rgba":"477a4819705010b6ce2fee771e7ba9af547b8dda384fbd14a68687da4a7db978","text":"c2158eaa5dd9292c1ea700a99283fb9c0cd5dcb0f9f869d4dd7bca1a3ac4c6e6","timings":[[1200,369100,38980],[1520,367480,37080],[1180,366580,37160]]},"pdfjs":{"pages":24,"targets":24,"textPages":24,"rgba":"1107ca4662d247851651ce430a6751da5cb8c7435caabd4df2135c9519b1de05","text":"5f40e7d96c098c3533545c1d22b3b0d3c6852c786cb74ac34b09412bf9b250c1","timings":[[1780,416000,52840],[2300,443920,67000],[4300,407100,51500]]},"cpuPct":24.99},
+    {"id":"acl-modern/2023.acl-long.18","category":"acl-modern","cohort":2,"sha256":"7e16a11e3e62d242a6cf0c5f64c7efbfd6f4fba8f1664125400fdb58ea5fbae7","pages":15,"tile":null,"width":640,"offset":1,"worker":{"pages":15,"targets":15,"textPages":15,"rgba":"091b0e51f029445759013d37ba38ad54021b3024ef0d10a03461418825ff83f2","text":"ba68776cb4854ec6afad3ea50a000c5dd5624d9ea20ee1788f5b61b02ec31882","timings":[[2440,444060,32540],[2020,435780,33160],[2000,460940,33300]]},"pdfjs":{"pages":15,"targets":15,"textPages":15,"rgba":"b479591c5c03bed568d26796d6019495e134e1929569c7208fb41e4d5ca4174b","text":"fbe162514e01e3da9accaba407dcd47866b9aac4286eaefc48e9ff507baf3259","timings":[[12480,726480,81380],[4560,650460,73760],[4100,620660,62500]]},"direct":{"pages":15,"targets":15,"textPages":15,"rgba":"091b0e51f029445759013d37ba38ad54021b3024ef0d10a03461418825ff83f2","text":"ba68776cb4854ec6afad3ea50a000c5dd5624d9ea20ee1788f5b61b02ec31882","timings":[[1180,445800,29720],[1380,422640,29040],[1140,433640,28320]]},"cpuPct":36.92},
+    {"id":"acl-modern/2023.acl-long.402","category":"acl-modern","cohort":2,"sha256":"9b1be6bb288d8721f118bb2a9866f54c1d1e0387fbb38779cf339f1dc3aedbb8","pages":18,"tile":null,"width":640,"offset":2,"pdfjs":{"pages":18,"targets":18,"textPages":18,"rgba":"1e8a85640931c977a387c1badc80a4b1593994d818c9408e9e1a5e730a132969","text":"922270645f02e530cf4e9d3364fdfacea0341aa04f4815ac6745da08507d90cc","timings":[[3700,520040,115820],[4340,489860,64280],[4200,464780,77540]]},"direct":{"pages":18,"targets":18,"textPages":18,"rgba":"1eca30dd7610c2836601a4d39b78e0cb09535d1246da78281abb6c3f001e1605","text":"ca7c72cf59eedfc0657519682a93beba66d1efce3244f9d93ccbd3ad654ae091","timings":[[740,293480,32320],[940,304300,33300],[840,293600,31920]]},"worker":{"pages":18,"targets":18,"textPages":18,"rgba":"1eca30dd7610c2836601a4d39b78e0cb09535d1246da78281abb6c3f001e1605","text":"ca7c72cf59eedfc0657519682a93beba66d1efce3244f9d93ccbd3ad654ae091","timings":[[1520,308300,35920],[1660,409980,40600],[1960,300200,36020]]},"cpuPct":27.92},
+    {"id":"boj/rel130624b","category":"boj","cohort":2,"sha256":"0947020e9113a3e7a07e0b7a49dde113f2e4ab142df7d7075fd78baf911081ef","pages":2,"tile":null,"width":640,"offset":0,"direct":{"pages":2,"targets":2,"textPages":2,"rgba":"4c189b4148e6152a8f3b787b9f31645d967979d33510cde8d11b0c42a24d8deb","text":"f270af639e19eb2f0897f08dc8137385eacba716088e907550ddbf2e7a66fdfe","timings":[[140,11680,820],[120,11560,840],[120,11220,860]]},"worker":{"pages":2,"targets":2,"textPages":2,"rgba":"4c189b4148e6152a8f3b787b9f31645d967979d33510cde8d11b0c42a24d8deb","text":"f270af639e19eb2f0897f08dc8137385eacba716088e907550ddbf2e7a66fdfe","timings":[[280,13160,1180],[300,12160,1140],[300,12100,1240]]},"pdfjs":{"pages":2,"targets":2,"textPages":2,"rgba":"5d84461fb608f42b17542fbf6afe5f5a52ce14337229c0260b8595ab9afa3407","text":"56cda8c2a254e70d415f6d3633d7879e01fd8a562ced113064be99fd5a65bddc","timings":[[1520,39180,2920],[1080,42020,3080],[880,44180,3000]]},"cpuPct":22.77},
+    {"id":"court/22-500_7k47","category":"court","cohort":2,"sha256":"dc6a03e640578e9035f00b5ad3cb6b47842eb744bd1bd4f3aa05e5af9fdfd4b4","pages":23,"tile":null,"width":640,"offset":1,"worker":{"pages":23,"targets":23,"textPages":23,"rgba":"cff379c11bcfd5dae56d4eae6e6ae3e3118f5ece86dc2f039e1df808b8488bb3","text":"1cd8b7489dd19fa8abe458bbc45fbf4df1c063f391a724cb933309ba45a56b44","timings":[[660,185880,15580],[500,188940,16040],[620,258720,21660]]},"pdfjs":{"pages":23,"targets":23,"textPages":23,"rgba":"0eda762b10d12e33625199fa7ab77cc1e3dda35483aae9acb2d56792c2b97b06","text":"ff5add287c4f6c4b70171a2d50136ae92b3eda266ef2d90782958982036a58ec","timings":[[1260,360120,40760],[1580,361760,67840],[3340,368460,47800]]},"direct":{"pages":23,"targets":23,"textPages":23,"rgba":"cff379c11bcfd5dae56d4eae6e6ae3e3118f5ece86dc2f039e1df808b8488bb3","text":"1cd8b7489dd19fa8abe458bbc45fbf4df1c063f391a724cb933309ba45a56b44","timings":[[360,174220,12720],[500,176920,13820],[360,188700,14460]]},"cpuPct":29.7}
+  ]
+}
