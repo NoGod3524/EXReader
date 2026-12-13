@@ -25,15 +25,39 @@ void exr_vector_scratch_free(exr_vector_scratch *scratch) {
   if(scratch) { free(scratch->data); scratch->data=NULL; scratch->capacity=0; }
 }
 
-static int compare_crossing(const void *a,const void *b) {
-  const crossing *x=a,*y=b; return x->x<y->x ? -1 : x->x>y->x;
+/* Equal abscissae are combined before filling. Use a typed heap
+   for long scanlines to avoid a comparator callback and repeated
+   structure copies per comparison. Bound the sort by O(n log n). */
+static void sift_crossing(crossing *a,size_t n,size_t i,crossing value) {
+  while(i<n/2) {
+    size_t child=2*i+1;
+    if(child+1<n && a[child+1].x>a[child].x) child++;
+    if(a[child].x<=value.x) break;
+    a[i]=a[child];
+    i=child;
+  }
+  a[i]=value;
 }
 static void sort_crossings(crossing *crossings,size_t n) {
-  if(n>64) { qsort(crossings,n,sizeof(*crossings),compare_crossing); return; }
+  /* The active list often retains the previous subpixel order.
+     Insertion usually moves only a few entries. Fall through to the
+     bounded heap if there are many new edges or intersections. */
+  size_t moves=0;
   for(size_t i=1;i<n;i++) {
-    crossing next=crossings[i]; size_t j=i;
-    while(j && next.x<crossings[j-1].x) { crossings[j]=crossings[j-1]; j--; }
+    if(crossings[i-1].x<=crossings[i].x) continue;
+    crossing next=crossings[i];size_t j=i;
+    do { crossings[j]=crossings[j-1];j--; } while(j && next.x<crossings[j-1].x);
     crossings[j]=next;
+    moves+=i-j;
+    if(n>64 && moves>n*4) {
+      for(size_t k=n/2;k>0;k--) sift_crossing(crossings,n,k-1,crossings[k-1]);
+      while(n>1) {
+        crossing tail=crossings[--n];
+        crossings[n]=crossings[0];
+        sift_crossing(crossings,n,0,tail);
+      }
+      return;
+    }
   }
 }
 static double stable_crossings_until(const exr_vector_edge *edges,size_t count,double scan) {
@@ -581,12 +605,15 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
           upward ? e->x0 : e->x1,upward ? 1 : -1,0
         };
       }
-      if(active_count>2 && active_count<=128) {
+      if(active_count>2 && active_count<=256) {
+        size_t moves=0;
         for(i=1;i<active_count;i++) {
           if(active[i].x_est<active[i-1].x_est) {
             active_edge tmp=active[i]; size_t j=i;
             do { active[j]=active[j-1]; j--; } while(j && tmp.x_est<active[j-1].x_est);
             active[j]=tmp;
+            moves+=i-j;
+            if(moves>active_count*6) break;
           }
         }
       }

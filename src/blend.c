@@ -558,7 +558,19 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
         for(x=first;x<last;) {
           size_t n=last-x<32 ? last-x : 32;
           unsigned any=0,all=255;
-          for(size_t i=0;i<n;i++) { any|=p[4*i+3]; all&=p[4*i+3]; }
+          if(n==32) {
+            /* Reduce two RGBA pixels per word. Byte indices keep the
+               alpha test independent of alignment and machine order. */
+            uint64_t ones=UINT64_MAX,bits=0;
+            for(size_t j=0;j<128;j+=32) {
+              uint64_t v[4];
+              memcpy(v,p+j,sizeof(v));
+              ones&=v[0]&v[1]&v[2]&v[3];
+              bits|=v[0]|v[1]|v[2]|v[3];
+            }
+            const unsigned char *hi=(const unsigned char *)&ones,*lo=(const unsigned char *)&bits;
+            any=lo[3]|lo[7];all=hi[3]&hi[7];
+          } else for(size_t i=0;i<n;i++) { any|=p[4*i+3]; all&=p[4*i+3]; }
           if(!any) work->used-=n;
           else if(all==255) memcpy(q,p,n*4);
           else for(size_t i=0;i<n;i++) {

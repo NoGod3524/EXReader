@@ -169,6 +169,30 @@ static exr_status mesh_triangle(exr_bitmap *bitmap,
         unit=v[k]>=-.001 && v[k]<=1.001 && end>=-.001 && end<=1.001;
       }
       if(unit) {
+        /* Interpolate long runs in 8.24 fixed point. The first two channels
+           advance together: the endpoint test keeps each result in
+           range. A truncated step loses less than one unit per add.
+           Repaint the complete run in the original order on any tie. */
+        if(last-first>=24) {
+          uint32_t start[3];int32_t step[3];
+          for(unsigned k=0;k<3;k++) {
+            start[k]=(uint32_t)((v[k]*255+.5)*16777216.);
+            step[k]=(int32_t)(delta[k]*(255.*16777216.));
+          }
+          uint64_t rg=start[0]|((uint64_t)start[1]<<32);
+          uint64_t drg=(uint64_t)(int64_t)step[0]+((uint64_t)step[1]<<32);
+          uint32_t blue=start[2],edge=(uint32_t)(last-first)+4;
+          uint64_t spread=edge*UINT64_C(0x100000001);
+          int x=first;
+          for(;x<last;x++,rg+=drg,blue+=(uint32_t)step[2]) {
+            if((((rg+spread)^(rg-spread))&UINT64_C(0xff000000ff000000)) ||
+               ((blue+edge)&0xffffffu)<=2*edge) break;
+            unsigned char *dst=row+4*x;
+            dst[0]=(unsigned char)(rg>>24);dst[1]=(unsigned char)(rg>>56);
+            dst[2]=(unsigned char)(blue>>24);dst[3]=255;
+          }
+          if(x==last) continue;
+        }
         for(int x=first;x<last;x++) {
           unsigned char *dst=row+4*x;
           dst[0]=(unsigned char)(v[0]*255+.5);dst[1]=(unsigned char)(v[1]*255+.5);
@@ -542,9 +566,15 @@ static exr_status grid_patch(mesh_painter *p,exr_bitmap *bitmap,const mesh_patch
             slope[k]=l[k+3]+v*(r[k+3]-l[k+3])-base[k];
             curve[k]=err[k]*16*v*(1-v);
           }
+          /* grid_start puts the texel centres inside the cell. The
+             bilinear term is in [0,1] and the correction is bounded
+             by |err| <= .45/255, so rounding already fits a byte. */
           for(unsigned x=x0;x<x1;x++) {
             double u=(x+.5)*dx*GRID_CELLS-i;
-            for(unsigned k=0;k<3;k++) row[x*4+k]=mesh_byte(base[k]+u*(slope[k]+(1-u)*curve[k]));
+            for(unsigned k=0;k<3;k++) {
+              double value=base[k]+u*(slope[k]+(1-u)*curve[k]);
+              row[x*4+k]=(unsigned char)(value*255+.5);
+            }
             row[x*4+3]=255;
           }
         }

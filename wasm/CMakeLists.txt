@@ -57,6 +57,10 @@ foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx
     exr_base_objects exr_text_objects exr_doc_objects exr_layout_objects exr_formats_objects exr_pdf_edit_objects)
   target_compile_options(${lib} PRIVATE -Oz)
 endforeach()
+# Keep the pinned profile's hot interpolation loop optimized.
+get_target_property(lcms_units exr_lcms SOURCES)
+list(FILTER lcms_units INCLUDE REGEX "/cms(gamma|intrp)[.]c$")
+set_property(SOURCE ${lcms_units} TARGET_DIRECTORY exr_lcms APPEND PROPERTY COMPILE_OPTIONS -O3)
 # Keep fallback outlines, decoders and cold PDF parsers compact.
 set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_face.c"

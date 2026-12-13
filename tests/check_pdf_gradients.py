@@ -14,7 +14,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/hell_corpus"))
 
-from graphics import function, vectors  # noqa: E402
+from graphics import function, mesh, vectors  # noqa: E402
 from pdf_writer import PDF  # noqa: E402
 from run_native import Reader  # noqa: E402
 
@@ -27,6 +27,9 @@ GRID_REFERENCE = "6a6674609c74eab4d4dbef30c7e4da2fbd4c6f6c7e27249ffbb7ab225c3ea6
 # Pre-optimization Web module at 4b6de2666, same RGBA digest protocol.
 DISPLAY_REFERENCE = "df5e37329a5c42ff87088fb3929003f181d0b6c537527c59a9f381a69ec1a555"
 CELL_REFERENCE = "71babe67eaa9c973e949ffbde0a7749218c098d98f31d43a79b7e0ee27263265"
+# Frozen before packed axial interpolation and radial bounds at b0c2168e7.
+RAMP_REFERENCE = "03294cdb73cbc341abc6f653c666ee4ed0cada5addd72c56d52e6ba53df3de51"
+EDGE_REFERENCE = "19bb03669b15aec8659baa1bbdce2e027460385f6a9854141687fcefae71c670"
 WASM = """
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
@@ -185,13 +188,86 @@ def cell_cases():
                 yield pdf.finish(), 198 + i * 17
 
 
+def ramp_cases():
+    """Dither phases, mirrored scanlines, narrow knots and expanding cones."""
+    for i in range(128):
+        doc = PDF()
+        radial = i % 2
+        reverse = i // 2 % 2
+        mode = i // 4 % 8
+        extend = ("false false", "true false", "false true", "true true")[i // 32]
+        coords = ("-9 77 137 14", "124 91 4 100 73 151")[radial]
+        if reverse:
+            coords = ("198 19 -38 68", "72 53 0 111 36 91")[radial]
+        if mode < 4:
+            fn = function(doc, ("stitch", "sampled", "linear", "power")[mode])
+        elif mode == 4:
+            fn = doc.stream(bytes((0, 255, 128, 255, 0, 0)) * 129,
+                            "/FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [258] /BitsPerSample 8")
+        else:
+            start, end, power = ((".9 .3 .1", ".1 .3 .9", ".2"),
+                                 ("0 .5 1", "1 .50000001 0", "1"),
+                                 (".94 0 .5", "0 1 .49999999", "5.7"))[mode - 5]
+            fn = f"<< /FunctionType 2 /Domain [0 1] /C0 [{start}] /C1 [{end}] /N {power} >>"
+        matrix = ("1 0 0 1 0 0", "-1 -.18 .23 1 163 19", ".8 .1 -.44 1.4 24 -12",
+                  ".6 .1 .55 -.89 5 108")[i // 32]
+        shade = doc.obj(f"<< /ShadingType {2+radial} /ColorSpace /DeviceRGB /Coords [{coords}] "
+                        f"/Extend [{extend}] /Function {fn} >>")
+        doc.page(f"1.125 2.25 173.75 108.5 re W n {matrix} cm /S sh",
+                 f"/Shading << /S {shade} >>", box="0 0 176 112")
+        yield doc.finish(), (365, 640, 517, 387)[(i // 4 + i // 32) % 4]
+
+
+def edge_cases():
+    """Small cells, thin gaps, alpha ties and two- or three-texel filter support."""
+    rng = random.Random(36473)
+    for i in range(80):
+        doc = PDF()
+        paint = 1 + i % 2
+        tint = (".5 .1 .9", ".234 .78 .099", ".3 .7 .5", ".59999999 .1 .022")[i // 2 % 4]
+        dx = ("17", "17.000001", "-19.125", "25.5", "21.01")[i // 8 % 5]
+        dy = ("22", "-23.0001", "25.1", "31.625")[i // 5 % 4]
+        matrix = ("1 .2 -.2 1 4.125 7.25", ".75 -.25 .15 .6 23 -3", "-1 .5 -.33 1 9 19",
+                  "1 0 0 1 19543.01 -3944.8", "1.1 -.08 -.1 -.8 44 96")[i // 4 % 5]
+        alpha = (".25", ".5", ".751", "1")[i // 2 % 4]
+        cell = "/G gs " + ("1 .5 .25 rg " if paint == 1 else "") + "-1 0 m 16 1 l 8 22 l h f "
+        cell += (".3 .9 .1 rg " if paint == 1 else "") + "3 1 13.5 6.75 re f"
+        obj = doc.stream(cell, f"/Type /Pattern /PatternType 1 /PaintType {paint} /TilingType 1 "
+                         f"/BBox [-1 0 16 22] /XStep {dx} /YStep {dy} /Matrix [{matrix}] "
+                         f"/Resources << /ExtGState << /G << /ca {alpha} >> >> >>")
+        source = "/Pattern cs /P scn" if paint == 1 else f"/PC cs {tint} /P scn"
+        background = ".1 .2 .6 rg 0 0 181 109 re f " if i >= 40 else ""
+        doc.page(f"{background}{source} 1.25 2.02 174.125 105.5 re f",
+                 f"/Pattern << /P {obj} >> /ColorSpace << /PC [/Pattern /DeviceRGB] >>", box="0 0 181 109")
+        yield doc.finish(), rng.randrange(288, 597)
+    for i in range(32):
+        doc = PDF()
+        obj = mesh(doc, 4 + i % 4)
+        matrix = ("1 0 0 1 0 0", ".87 0 0 -.93 .1 309", ".88 0 0 .74 8.3 2",
+                  "1.03 0 0 1.09 -11 -8")[i // 4 % 4]
+        doc.page(f"{matrix} cm /S sh", f"/Shading << /S {obj} >>")
+        yield doc.finish(), (320, 465, 519, 640, 797, 889, 1024, 1117)[i // 4]
+    for i in range(16):
+        doc = PDF()
+        contours = []
+        n = (63, 64, 65, 127, 128, 129, 150, 256)[i % 8]
+        for j in range(n):
+            a = rng.randrange(391)
+            b = a if i % 3 else 390-a
+            contours.append(f"{a} 5 m {b} 107 l {b+2} 106 l {a+3} 6 l h")
+        op = "f*" if i < 8 else "f"
+        doc.page(".05 .5 .66 rg " + " ".join(contours) + " " + op, "", box="0 0 400 112")
+        yield doc.finish(), 508
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", type=Path, required=True)
     parser.add_argument("--work", type=Path, default=ROOT / "build/wild")
     parser.add_argument("--node", default="node")
     args = parser.parse_args()
-    pages = list(cases()) + list(paint_cases()) + list(function_cases()) + list(display_cases()) + list(cell_cases())
+    pages = (list(cases()) + list(paint_cases()) + list(function_cases()) + list(display_cases())
+             + list(cell_cases()) + list(ramp_cases()) + list(edge_cases()))
     inputs = [[b64encode(doc).decode("ascii"), w] for doc, w in pages]
     wasm = json.loads(subprocess.check_output(
         [args.node, "--input-type=module", "-e", WASM, str(ROOT / "wasm/pdf.mjs")],
@@ -221,8 +297,12 @@ def main():
         raise ValueError("Function grid or CMYK group changed")
     if sha256("".join(native[170:294]).encode()).hexdigest() != DISPLAY_REFERENCE:
         raise ValueError("Display-scale shading or vector raster changed")
-    if sha256("".join(native[294:]).encode()).hexdigest() != CELL_REFERENCE:
+    if sha256("".join(native[294:336]).encode()).hexdigest() != CELL_REFERENCE:
         raise ValueError("Tiling pattern edge or interior changed")
+    if sha256("".join(native[336:464]).encode()).hexdigest() != RAMP_REFERENCE:
+        raise ValueError("Dither phase, ramp knot or radial footprint changed")
+    if sha256("".join(native[464:]).encode()).hexdigest() != EDGE_REFERENCE:
+        raise ValueError("Pattern alpha, scaled mesh or dense crossing raster changed")
     print(f"{len(native)} gradients, patterns and ink groups match the original rasters in both engines")
 
 

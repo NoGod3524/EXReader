@@ -339,6 +339,11 @@ async function checkRun(page, name, engine, expectedHash) {
 }
 
 export async function testShowcase(browser, origin) {
+  const runtime = await readFile("showcase/runtime/windows-x64/exreader.dll");
+  for (const prefix of ["C:/Users/", "C:\\Users\\", "/home/runner/", "/Users/runner/"]) {
+    for (const encoding of ["utf8", "utf16le"])
+      assert.ok(!runtime.includes(Buffer.from(prefix, encoding)), "Local build path in the Windows runtime");
+  }
   execFileSync(python, ["showcase/build_pages.py"], { stdio: "inherit", windowsHide: true });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme: "light", deviceScaleFactor: 2 });
   const errors = capturePageErrors(page), writes = [], outside = [], fonts = new Set();

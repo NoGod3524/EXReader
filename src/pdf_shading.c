@@ -139,13 +139,15 @@ static exr_status radial_sample(void *context,double x,double y,unsigned space,d
   *shape=1;
   return EXR_OK;
 }
-/* Bound the three channels together in unsigned 8.8 lanes. A Bayer phase
-   adds at most 254 to each lane, so neither endpoint can carry into the
-   next one. When both endpoints quantize alike we can copy the result
-   without evaluating a slope or performing a division for each pixel. */
-#define GRADIENT_BINS 8u
+/* Each affine subinterval uses three 21-bit lanes (8.13). The step
+   may be negative. Adding a packed signed step modulo 2^64 gives the
+   correct lanes as long as both endpoint sums fit, including the Bayer
+   phase. Otherwise force the ordinary per-channel test. */
+#define GRADIENT_BINS 2u
+#define GRADIENT_STEPS 64u
+#define GRADIENT_ONE (UINT64_C(1)+(UINT64_C(1)<<21)+(UINT64_C(1)<<42))
 #define RADIAL_BINS 16u
-typedef struct { uint64_t lo,hi; } gradient_range;
+typedef struct { uint64_t lo,delta,width; } gradient_range;
 struct exr_gradient_bin {
   union {
     gradient_range axial[(AXIAL_SAMPLES-1)*GRADIENT_BINS];
@@ -183,15 +185,24 @@ static void gradient_bins(exr_shading_paint_source *s,const exr_gradient_steps *
       continue;
     }
     for(unsigned j=0;j<GRADIENT_BINS;j++) {
-      uint64_t lo=0,hi=0;
+      gradient_range bin={0};
       for(unsigned k=0;k<3;k++) {
-        double slope=(a[k+3]-a[k])*255/GRADIENT_BINS;
-        double mid=a[k]*255+(j+.5)*slope,eps=pad+.5*fabs(slope)+1e-7;
-        double low=mid-eps,high=mid+eps;
-        lo|=(uint64_t)(unsigned)(low>0 ? low*256 : 0)<<(16*k);
-        hi|=(uint64_t)(unsigned)(high<255 ? ceil(high*256) : 255*256)<<(16*k);
+        double slope=(a[k+3]-a[k])*(255.*8192/(GRADIENT_BINS*GRADIENT_STEPS));
+        double start=a[k]*(255.*8192)+(j*GRADIENT_STEPS+.5)*slope;
+        int step=(int)floor(slope+.5);
+        /* Allow half a position step, accumulated slope rounding
+           and the maximum four-sample deviation from the centre. */
+        double eps=8192*pad+.5*fabs(slope)+fabs(step-slope)*(GRADIENT_STEPS-1)+.01;
+        int lo=(int)floor(start-eps),hi=(int)ceil(start+eps);
+        int change=step*((int)GRADIENT_STEPS-1);
+        if(hi-lo>=8192 || lo+(change<0 ? change : 0)<-64 || hi+(change>0 ? change : 0)>=255*8192+64) {
+          bin=(gradient_range){0,0,8192};break;
+        }
+        bin.lo+=(uint64_t)lo<<(21*k);
+        bin.delta+=(uint64_t)step<<(21*k);
+        bin.width+=(uint64_t)(hi-lo)<<(21*k);
       }
-      s->bins->axial[i*GRADIENT_BINS+j]=(gradient_range){lo,hi};
+      s->bins->axial[i*GRADIENT_BINS+j]=bin;
     }
   }
 }
@@ -234,27 +245,43 @@ static void gradient_setup(void *context,const double inv[6],double mx,double my
   if(radial) {
     const radial_cone *c=&radial->cone;
     double ax=hypot(q->xx,q->yx),ay=hypot(q->xy,q->yy);
-    span=.25*(ax+ay)/(c->dr-hypot(c->dx,c->dy));
+    double plus=hypot(q->xx+q->xy,q->yx+q->yy),minus=hypot(q->xx-q->xy,q->yx-q->yy);
+    span=.25*fmax(plus,minus)/(c->dr-hypot(c->dx,c->dy));
     q->curvature=(ax*ax+ay*ay)*c->dr*c->dr/(-32*c->a);
   }
   q->span=span+1e-8;
   double radius=q->span*(AXIAL_SAMPLES-1);
   if(!(radius<=8)) return;
   int reach=(int)ceil(radius);
+  /* Write the piecewise linear ramp as a line plus one hinge at
+     each knot. At distance d from a hinge, zero-mean offsets in
+     [-r,r] contribute at most max(0,r-d)/2 times its slope change
+     (the chord between the two extremes). The sum of these bounds
+     is convex between knots, so check the two ends of this interval.
+     For a radial cone first move the sample positions towards zero
+     mean within the footprint. The cost is bounded by the greatest
+     local slope times the displacement of the mean. */
   for(int i=0;i<(int)AXIAL_SAMPLES-1;i++) {
     const double *a=s->rgb+3*i;
-    double diff=0,slope=0;
+    double bend=0,slope=0;
     for(int k=0;k<3;k++) {
-      double delta=a[k+3]-a[k];
-      if(fabs(delta)>slope) slope=fabs(delta);
+      double left=0,right=0;
       for(int j=-reach;j<=reach;j++) if(i+j>=0 && i+j<(int)AXIAL_SAMPLES-1) {
-        double change=fabs(a[3*j+k+3]-a[3*j+k]-delta);
-        if(change>diff) diff=change;
+        const double *p=a+3*j+k;
+        double delta=p[3]-p[0];
+        if(fabs(delta)>slope) slope=fabs(delta);
+        if(j==-reach || i+j==0) continue;
+        double change=fabs(delta-(p[0]-p[-3]));
+        if(abs(j)<radius) left+=(radius-abs(j))*change;
+        if(abs(j-1)<radius) right+=(radius-abs(j-1))*change;
       }
+      if(left>bend) bend=left;
+      if(right>bend) bend=right;
     }
-    /* The distance to the tangent is bounded by the local slope change
-       times the footprint, even across a sampled or stitched ramp knot. */
-    q->error[i][0]=.001+255*diff*radius;
+    /* Scale the position uncertainty in sample units by the local
+       slope. Keep an absolute allowance for the colour arithmetic. */
+    q->error[i][2]=.000001+.001*slope;
+    q->error[i][0]=q->error[i][2]+(255./2)*bend;
     q->error[i][1]=255*slope*(AXIAL_SAMPLES-1)*q->curvature;
   }
   q->enabled=2;
@@ -278,7 +305,7 @@ static int gradient_quad(const exr_shading_paint_source *s,const exr_gradient_st
       t[i]=(b-sqrt(disc))*inv_a;
     }
   }
-  double r=0,g=0,b=0;
+  double r=0,g=0,b=0,precision=q->enabled==2 ? 0 : .001;
   for(unsigned i=0;i<4;i++) {
     if(!(t[i]>1e-8 && t[i]<1-1e-8)) {
       if(t[i]<-1e-8 && s->extend0) t[i]=0;
@@ -288,6 +315,7 @@ static int gradient_quad(const exr_shading_paint_source *s,const exr_gradient_st
     double pos=t[i]*(AXIAL_SAMPLES-1);
     unsigned slot=(unsigned)pos;
     if(slot==AXIAL_SAMPLES-1) slot--;
+    if(q->enabled==2 && q->error[slot][2]>precision) precision=q->error[slot][2];
     const double *a=s->rgb+slot*3;
     double f=pos-slot;
     r+=a[0]+(a[3]-a[0])*f;
@@ -299,7 +327,7 @@ static int gradient_quad(const exr_shading_paint_source *s,const exr_gradient_st
   double sum[3]={r,g,b};
   for(unsigned k=0;k<3;k++) {
     double value=sum[k]*(255./4)+threshold;
-    if((unsigned)(value-.001)!=(unsigned)(value+.001)) return -1;
+    if((unsigned)(value-precision)!=(unsigned)(value+precision)) return -1;
   }
   rgb[0]=r*.25;rgb[1]=g*.25;rgb[2]=b*.25;
   return 4;
@@ -322,7 +350,7 @@ static unsigned gradient_run(void *context,const exr_gradient_steps *q,double x,
   uint64_t phases[8];
   unsigned char ends[2][8][4];
   if(bins && !radial) for(unsigned k=0;k<=mask;k++)
-    phases[k]=UINT64_C(0x100010001)*(unsigned)(threshold[k]*256);
+    phases[k]=GRADIENT_ONE*(unsigned)(threshold[k]*8192);
   for(unsigned side=0;side<2;side++) if(side ? s->extend1 : s->extend0) {
     const double *end=s->rgb+side*3*(AXIAL_SAMPLES-1);
     for(unsigned j=0;j<=mask;j++) {
@@ -330,21 +358,56 @@ static unsigned gradient_run(void *context,const exr_gradient_steps *q,double x,
       ends[side][j][3]=255;
     }
   }
-  for(unsigned i=first;i<last;i++) {
-    /* Separate interior runs from the sample and edge paths. Keep the
-       full expression for t so successive tiles cannot accumulate drift. */
-    if(bins && !radial) {
+  uint64_t phase=0,advance=0,guard=0,length=0;
+  /* Forty fractional bits per sample interval bound accumulated
+     position error to < .00007 colour bytes over 2^18 pixels.
+     gradient_setup limits the individual transformed terms. */
+  if(bins && !radial && last<=262144) {
+    const double scale=(AXIAL_SAMPLES-1)*1099511627776.;
+    phase=(uint64_t)(int64_t)((xx*(x+first)+tx)*scale);
+    advance=(uint64_t)(int64_t)(xx*scale);
+    guard=(uint64_t)((span+1e-9)*scale)+1;
+    length=(uint64_t)scale-2*guard;
+  }
+  /* On a scanline b is linear and the discriminant is quadratic.
+     Use the polynomial for unambiguous interior and extended samples,
+     away from the apex. The scale bounds in gradient_setup keep the
+     expanded products small even if translated terms cancel. */
+  const int radial_bins=bins && radial && !mask;
+  const double b0=tx*dx+ty*dy+r*dr,b1=xx*dx+yx*dy;
+  const double d0=b0*b0-a*(tx*tx+ty*ty-r*r);
+  const double d1=2*(b0*b1-a*(xx*tx+yx*ty));
+  const double d2=b1*b1-a*(xx*xx+yx*yx);
+  const double factor=(AXIAL_SAMPLES-1)*RADIAL_BINS;
+  const double lower=(span+1e-9)*factor,upper=factor-lower;
+  const double limit=fmax(.020001,min_root+1e-8);
+  for(unsigned i=first;i<last;i++,phase+=advance) {
+    if(radial_bins) {
       while(i<last) {
-        double u=xx*(x+i)+tx;
-        if(!(u>span && u<1-span)) break;
-        const gradient_range *bin=bins->axial+(unsigned)(u*((AXIAL_SAMPLES-1)*GRADIENT_BINS));
-        uint64_t bias=phases[i&mask],low=bin->lo+bias;
-        if((low^(bin->hi+bias))&UINT64_C(0xff00ff00ff00)) break;
-        unsigned char *p=row+4*i++;
-        p[0]=(unsigned char)(low>>8);p[1]=(unsigned char)(low>>24);
-        p[2]=(unsigned char)(low>>40);p[3]=255;
+        double px=x+i,root=sqrt((d2*px+d1)*px+d0);
+        double pos=(b1*px+b0-root)*(inverse*factor);
+        if(!(root>limit)) break;
+        if(pos>factor+lower || pos< -lower) {
+          if(pos<0 ? s->extend0 : s->extend1) memcpy(row+4*i,ends[pos>0][0],4);
+          i++;continue;
+        }
+        if(!(pos>lower && pos<upper)) break;
+        uint32_t color=bins->radial[(unsigned)pos];
+        if(!color) break;
+        memcpy(row+4*i++,&color,4);
       }
       if(i==last) return last;
+    }
+    while(phase-guard<length) {
+      unsigned pos=(unsigned)(phase/(UINT64_C(1099511627776)/(GRADIENT_BINS*GRADIENT_STEPS)));
+      const gradient_range *bin=bins->axial+pos/GRADIENT_STEPS;
+      uint64_t low=bin->lo+bin->delta*(pos%GRADIENT_STEPS)+phases[i&mask];
+      if((low^(low+bin->width))&(GRADIENT_ONE*(255u*8192))) break;
+      unsigned char *p=row+4*i;
+      p[0]=(unsigned char)(low>>13);p[1]=(unsigned char)(low>>34);
+      p[2]=(unsigned char)(low>>55);p[3]=255;
+      if(++i==last) return last;
+      phase+=advance;
     }
     double px=x+i,t=xx*px+tx,root=1;
     unsigned char *dst=row+4*i;

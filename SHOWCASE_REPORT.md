@@ -14,6 +14,8 @@ Linux and macOS can supply an aggregate shared library using `--library`. A manu
 
 ## Recorded head-to-head
 
+The historical charts below cover revision `bd2b15a6c`. The raw samples identify each binary by SHA-256. See [build provenance](#build-provenance) for the current viewer and the [PDF comparison](docs/validation/PDFJS_200_BENCHMARK.md) for the larger corpus.
+
 [Raw per-page samples](showcase/evidence/head-to-head.json) · [Interactive charts](showcase/evidence/charts.html) · [Canvas comparison](showcase/evidence/render-comparison.png)
 
 Windows 11 build 26300, Intel Core Ultra 7 256V, headless Chrome 158.0.8127.108 and pdf.js 6.5.438. The run used four fresh paired observations per document and runtime, for 24 races. The build and test jobs had finished before capture. CPU affinity used the OS default.
@@ -51,15 +53,16 @@ The balanced before/after experiment measured the median for mixed-script bounda
 
 ## Build provenance
 
-The checkout started at bd2b15a6c. The native and WASM builds compile the branch’s existing C sources. Windows x64 Release used GCC 16.2.0, CMake 4.4.2, Ninja and EXR_REPRODUCIBLE=ON. The 497 exported names of the shipped PE binary hash to 9229a2bae38e36b5dae02e109956599de5c7350270dccd1d720e635557df6d9e, the same sorted-name SHA-256 as the native audit.
+The bundled Windows x64 Release library was built with UCRT GCC 16.2.0, CMake 4.4.2, Ninja, the default codecs and `EXR_REPRODUCIBLE=ON`. The SHA-256 of the 532 sorted PE export names, one per line with a final LF, is `1210be355c7d0e5c71f0bd51003952efac5d5b148fd5245a6a93bb6aa0fa2601`. All 396 stable names were present.
 
 | Shipped artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Windows x64 exreader.dll | 9,334,784 | f46b2b57caefccf237e6c7b02a887138d09d839f36b730286080fd26234a1730 |
-| PDF exreader.wasm | 1,277,064 | 89f82db677b4961338a81c6b655f1a14cf84482748aab036e9f57a200bc6858b |
-| Emscripten exreader.js | 17,663 | 1719efb834fcdc5a8949db511ba1e949e8f7fb3df19edb9a7d5ddaf331b157b4 |
+| Windows x64 exreader.dll | 11,080,192 | 0314fb952c2b05df7551c60b620a4be18b44052245c1400668526c8afb36fd6b |
+| PDF exreader.wasm | 2,442,766 | d6bfac8153105d59a91e31e3e93e7388020197d449264713a504870bc343e2ee |
+| Emscripten exreader.js | 28,272 | c001bc639df9e488db0b47ae4849a4d7acea1e02085144ceac820af7466f1613 |
+| notices.zip | 68,690 | 84a12f6e775ef4d8661a38981bfaff298562f483f3b5f5bbd7b8d6597eee4313 |
 
-No emcc, WASI SDK or wasm-target clang was found on the initial command path. Emscripten 4.0.21 was installed and activated under the worktree’s ignored build directory. The separate wasm/CMakeLists.txt links a small C adapter to EXReader::exr_pdf. A POSIX feature declaration enables fileno on this target. The native C headers and presets retain their original definitions. The PDF module supports open, page count, render-to-RGBA and text extraction. Its component selection omits encryption, ICC conversion and JPEG 2000. [WASM rebuild and API](wasm/README.md) · [Runtime notices](showcase/runtime/README.md)
+Emscripten 4.0.21 built the PDF module with Mbed TLS, Little CMS for ICC colour conversion and OpenJPEG for JPEG 2000. The extended reader supports range requests, RGBA rendering, text extraction and incremental editing in both direct and Worker modes. [WASM rebuild and API](wasm/README.md) · [Runtime notices](showcase/runtime/README.md)
 
 ## Reproduce
 

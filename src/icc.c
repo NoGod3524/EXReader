@@ -26,11 +26,95 @@ static int claim_profile(void) {
 static void publish_profile(int state) { atomic_store_explicit(&profile_state,state,memory_order_release); }
 #endif
 #define ICC_BUDGET ((size_t)16*1024*1024)
+typedef struct {
+  cmsToneCurve **input,**lab;
+  const cmsInterpParams *clut;
+  const double *encode,*scale,*offset,*linear,*gamma;
+  double knee,exponent;
+} display_transform;
 struct exr_icc {
   cmsContext context;cmsHTRANSFORM intents[4];cmsColorSpaceSignature space;
   size_t bytes,cost;unsigned channels;int limited,failed,invalid,cancelled,forward_only;
   exr_control control;cmsHTRANSFORM reverse;exr_error deferred;
+  display_transform display;
+  int capture_display;
 };
+/* Only the built-in CMYK display profile uses this per-context hook.
+   LittleCMS has joined the stages and removed identities. Stop here,
+   just as with NOOPTIMIZE, keeping its full-precision pipeline available.
+   Borrow its tables only for the exact sequence below. They live as long
+   as the relative-colorimetric transform that owns them. */
+static cmsBool display_stages(cmsPipeline **lut,cmsUInt32Number intent,cmsUInt32Number *in,
+                              cmsUInt32Number *out,cmsUInt32Number *flags) {
+  static const cmsStageSignature types[]={cmsSigCurveSetElemType,cmsSigCLutElemType,cmsSigCurveSetElemType,
+    cmsSigMatrixElemType,cmsSigLab2XYZElemType,cmsSigMatrixElemType,cmsSigMatrixElemType,cmsSigCurveSetElemType};
+  (void)flags;
+  if(intent!=INTENT_RELATIVE_COLORIMETRIC || *in!=TYPE_CMYK_DBL || *out!=TYPE_RGB_DBL ||
+     cmsPipelineStageCount(*lut)!=8) return 1;
+  exr_icc *p=cmsGetContextUserData(cmsGetPipelineContextID(*lut));
+  if(!p || !p->capture_display) return 1;
+  cmsStage *s=cmsPipelineGetPtrToFirstStage(*lut);
+  void *stages[8];
+  for(unsigned i=0;i<8;i++,s=cmsStageNext(s)) {
+    if(!s || cmsStageType(s)!=types[i] || cmsStageInputChannels(s)!=(i<2 ? 4u : 3u) ||
+       cmsStageOutputChannels(s)!=(i ? 3u : 4u)) return 1;
+    stages[i]=cmsStageData(s);
+    if(!stages[i] && i!=4) return 1;
+  }
+  const _cmsStageToneCurvesData *input=stages[0],*lab=stages[2],*rgb=stages[7];
+  const _cmsStageCLutData *grid=stages[1];
+  const _cmsStageMatrixData *encode=stages[3],*adapt=stages[5],*linear=stages[6];
+  if(input->nCurves!=4 || lab->nCurves!=3 || rgb->nCurves!=3 ||
+     grid->HasFloatValues || !grid->Params || !grid->Params->Interpolation.Lerp16 ||
+     encode->Offset || !adapt->Offset || linear->Offset) return 1;
+  for(unsigned k=0;k<4;k++) if(cmsGetToneCurveSegment(0,input->TheCurves[k])) return 1;
+  const double *gamma=NULL;
+  for(unsigned k=0;k<3;k++) {
+    if(cmsGetToneCurveSegment(0,lab->TheCurves[k]) || cmsGetToneCurveParametricType(rgb->TheCurves[k])!=-4)
+      return 1;
+    const double *params=cmsGetToneCurveSegment(0,rgb->TheCurves[k])->Params;
+    if(gamma && memcmp(gamma,params,5*sizeof(double))) return 1;
+    gamma=params;
+    for(unsigned j=0;j<3;j++) if(j!=k && (encode->Double[3*k+j] || adapt->Double[3*k+j])) return 1;
+  }
+  if(!(gamma[0]>1 && gamma[1]>.1 && gamma[3]>.01 && gamma[4]>0 && gamma[2]>=0)) return 1;
+  p->display=(display_transform){input->TheCurves,lab->TheCurves,grid->Params,encode->Double,
+    adapt->Double,adapt->Offset,linear->Double,gamma,pow(gamma[1]*gamma[4]+gamma[2],gamma[0]),1/gamma[0]};
+  return 1;
+}
+/* Preserve the float rounding between stages. In the middle of the
+   pipeline every 16-bit value survives the normalized float round trip.
+   Keep LittleCMS's own curve interpolation, 4-D LUT and D50 conversion. */
+static void display_batch(const display_transform *d,const double *cmyk,double *rgb,size_t count) {
+  for(size_t i=0;i<count;i++,cmyk+=4,rgb+=3) {
+    cmsUInt16Number in[4],out[3];
+    for(unsigned k=0;k<4;k++) {
+      float value=cmsEvalToneCurveFloat(d->input[k],(float)(cmyk[k]/100));
+      in[k]=(cmsUInt16Number)(value*65535.+.5);
+    }
+    d->clut->Interpolation.Lerp16(in,out,d->clut);
+    float lab[3],adapted[3];
+    for(unsigned k=0;k<3;k++) {
+      float v=(float)(cmsEvalToneCurve16(d->lab[k],out[k])/65535.);
+      lab[k]=(float)(v*d->encode[4*k]);
+    }
+    cmsCIELab color={lab[0]*100.,lab[1]*255.-128,lab[2]*255.-128};
+    cmsCIEXYZ xyz;
+    cmsLab2XYZ(NULL,&xyz,&color);
+    double components[3]={xyz.X,xyz.Y,xyz.Z};
+    for(unsigned k=0;k<3;k++) {
+      float v=(float)(components[k]/(65535./32768));
+      adapted[k]=(float)(v*d->scale[4*k]+d->offset[k]);
+    }
+    for(unsigned k=0;k<3;k++) {
+      const double *m=d->linear+3*k;
+      double sum=0;
+      for(unsigned j=0;j<3;j++) sum+=m[j]*adapted[j];
+      float v=(float)sum;
+      rgb[k]=(float)(v>=d->knee ? (pow(v,d->exponent)-d->gamma[2])/d->gamma[1] : v/d->gamma[3]);
+    }
+  }
+}
 typedef union {
   struct { size_t size;exr_icc *owner; } value;
 #ifdef _MSC_VER
@@ -106,11 +190,17 @@ static cmsHTRANSFORM create_forward(exr_icc *p,cmsHPROFILE input,cmsUInt32Number
   static const cmsUInt32Number table[4]={INTENT_PERCEPTUAL,INTENT_RELATIVE_COLORIMETRIC,INTENT_SATURATION,INTENT_ABSOLUTE_COLORIMETRIC};
   cmsUInt32Number flags=cmsFLAGS_NOOPTIMIZE|cmsFLAGS_NOCACHE;
   if(intent==1) flags|=cmsFLAGS_BLACKPOINTCOMPENSATION;
-  return cmsCreateTransformTHR(p->context,input,format,output,TYPE_RGB_DBL,table[intent],flags);
+  p->capture_display=p->forward_only && intent==1;
+  if(p->capture_display) flags&=~cmsFLAGS_NOOPTIMIZE;
+  cmsHTRANSFORM t=cmsCreateTransformTHR(p->context,input,format,output,TYPE_RGB_DBL,table[intent],flags);
+  p->capture_display=0;
+  return t;
 }
 static exr_status open_profile(const void *data,size_t size,unsigned channels,const exr_control *control,
   int reverse,int forward_only,unsigned intents,exr_icc **out,exr_error *e) {
   cmsPluginMemHandler memory={{cmsPluginMagicNumber,LCMS_VERSION,cmsPluginMemHandlerSig,NULL},allocate,deallocate,resize,NULL,NULL,NULL};
+  cmsPluginOptimization display={{cmsPluginMagicNumber,LCMS_VERSION,cmsPluginOptimizationSig,NULL},display_stages};
+  if(forward_only) memory.base.Next=&display.base;
   exr_icc *p,*previous;cmsHPROFILE input=NULL,output=NULL;cmsUInt32Number format=0;exr_status status=EXR_OK;
   *out=NULL;if(!size) return EXR_OK;
   if(size>4*1024*1024) return exr_fail(e,EXR_LIMIT,"ICC profile exceeds 4 MiB");
@@ -259,7 +349,8 @@ static void transform_input(const exr_icc *p,double *input) {
 }
 static exr_status transform_output(exr_icc *p,const double *input,double *rgb,size_t count,unsigned intent,exr_error *e) {
   p->invalid=0;
-  cmsDoTransform(p->intents[intent],input,rgb,(cmsUInt32Number)count);
+  if(intent==1 && p->display.clut) display_batch(&p->display,input,rgb,count);
+  else cmsDoTransform(p->intents[intent],input,rgb,(cmsUInt32Number)count);
   if(p->invalid) return exr_fail(e,EXR_FORMAT,"ICC color conversion failed");
   for(size_t i=0;i<count*3;i++) {
     if(!isfinite(rgb[i])) return exr_fail(e,EXR_FORMAT,"Nonfinite ICC result");

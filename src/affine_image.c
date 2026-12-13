@@ -831,24 +831,29 @@ static int unit_image(exr_bitmap *target,const exr_bitmap *src,const double inv[
   }
   *result=exr_fail(e,EXR_OK,"");return 1;
 }
-/* Both quarter-pixel taps in an axis usually touch three adjacent texels.
-   Combine the weights before reading the 3x3 footprint. The result for
-   opaque samples is a convex sum of bytes. Near a half-byte boundary use
-   the original four premultiplied samples to keep its rounding order. */
+/* Both quarter-pixel taps in an axis usually touch two or three
+   adjacent texels. Combine their weights, reusing any shared support.
+   A completely transparent footprint contributes nothing. For opaque
+   samples the result is a convex sum of bytes. Near a half-byte
+   boundary repeat the four premultiplied samples in the original order. */
 static int opaque_square(const unsigned char *rows[2][2],const double wy[2],unsigned first,
                          const image_tap *taps,unsigned char *dst) {
-  if(taps[0].first<0 || taps[0].first+1!=taps[1].first ||
-     taps[1].second!=taps[1].first+1) return 0;
-  size_t offset=(size_t)taps[0].first*4;
+  int start=taps[0].first;
+  if(start<0 || taps[0].second!=start+1 ||
+     (taps[1].first!=start && taps[1].first!=start+1)) return 0;
+  size_t offset=(size_t)start*4,end=(size_t)(taps[1].second-start)*4;
   const unsigned char *a=rows[first][0]+offset,*b=rows[first][1]+offset,*c=rows[1-first][1]+offset;
-  if((a[3]&a[7]&a[11]&b[3]&b[7]&b[11]&c[3]&c[7]&c[11])!=255) return 0;
+  if((a[3]&a[7]&a[end+3]&b[3]&b[7]&b[end+3]&c[3]&c[7]&c[end+3])!=255)
+    return !(a[3]|a[7]|a[end+3]|b[3]|b[7]|b[end+3]|c[3]|c[7]|c[end+3]);
   double left=.5*(1-taps[0].fraction),right=.5*taps[1].fraction;
+  if(taps[1].first==start) left+=.5-right;
   double top=.5*(1-wy[first]),bottom=.5*wy[1-first];
+  if(a==rows[1-first][0]+offset) top+=.5-bottom;
   unsigned char bytes[4];
   for(unsigned k=0;k<3;k++) {
-    double p=a[k+4]+left*(a[k]-a[k+4])+right*(a[k+8]-a[k+4]);
-    double q=b[k+4]+left*(b[k]-b[k+4])+right*(b[k+8]-b[k+4]);
-    double r=c[k+4]+left*(c[k]-c[k+4])+right*(c[k+8]-c[k+4]);
+    double p=a[k+4]+left*(a[k]-a[k+4])+right*(a[k+end]-a[k+4]);
+    double q=b[k+4]+left*(b[k]-b[k+4])+right*(b[k+end]-b[k+4]);
+    double r=c[k+4]+left*(c[k]-c[k+4])+right*(c[k+end]-c[k+4]);
     double value=q+top*(p-q)+bottom*(r-q)+.5;
     unsigned rounded=(unsigned)value;
     if(value-rounded<1e-7 || value-rounded>1-1e-7) return 0;
@@ -912,7 +917,8 @@ static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const doubl
       wy[sy]=tap.fraction;
     }
     unsigned first=inv[3]<0;
-    int square=alpha==1 && rows[0][0] && rows[1][0] && rows[first][1]==rows[1-first][0];
+    int square=alpha==1 && rows[0][0] && rows[1][0] &&
+      (rows[first][1]==rows[1-first][0] || rows[first][0]==rows[1-first][0]);
     for(int x=x0;x<x1;x++) {
       unsigned coverage=mask ? mask[x] : 255;
       const image_tap *taps=columns+2*(size_t)(x-x0);
