@@ -19,6 +19,22 @@ set(EXR_PDF_EMBED_ANNOTATION_FONT OFF CACHE BOOL "" FORCE)
 add_subdirectory(.. engine EXCLUDE_FROM_ALL)
 target_compile_definitions(exr_base_objects PRIVATE _POSIX_C_SOURCE=200809L)
 
+# The toolchain already requires Python. Generate this private header from
+# the checked-in font facts, without downloading fonts or CMaps.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(name_header "${CMAKE_CURRENT_BINARY_DIR}/generated/exr_web_pdf_font_data.h")
+add_custom_command(OUTPUT "${name_header}"
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_pdf_names.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font_data.h" "${name_header}"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_pdf_names.py"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font_data.h"
+  VERBATIM)
+add_custom_target(exr_web_glyphs DEPENDS "${name_header}")
+add_dependencies(exr_pdf_objects exr_web_glyphs)
+target_include_directories(exr_pdf_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_encoding.c"
+  TARGET_DIRECTORY exr_pdf_objects APPEND PROPERTY COMPILE_DEFINITIONS EXR_WEB_PACKED_GLYPHS=1)
+
 # Keep Release's -O3 on the reader and renderer. The bundled libraries
 # account for most of the size difference between -O3 and -Oz.
 foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx

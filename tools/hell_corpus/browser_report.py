@@ -62,10 +62,10 @@ def stable(row, name):
             not any(item.get(k) for k in ("errors", "rasterChanges", "textChanges")))
 
 
-def validate_browser(data, browser, suite, plan, standard, assets):
+def validate_browser(data, browser, suite, plan, standard, assets, selection=()):
     expected, hashes = plan
     run = data["run"]
-    check(run["schema"] == 1 and run["suite"] == suite and not run["selection"] and
+    check(run["schema"] == 1 and run["suite"] == suite and sorted(run["selection"]) == sorted(selection) and
           run["browser"] == browser and run["headless"] and run["version"], "Browser identity")
     check(run["columns"] == ["open", "render", "text"] and run["units"] == "microseconds" and
           run["order"] == list(READERS) and run["rounds"] == (5 if suite == "standard" else 3),

@@ -22,6 +22,8 @@ from run_native import Reader  # noqa: E402
 REFERENCE = "144268892d5b1d444f47835e47f90cb0698959a74829b051fa4d3e78ea31d789"
 # Additional rasters from 9749f189a before the span, tile and constant optimizations.
 PAINT_REFERENCE = "ea881ac1c798779625fd7327f6d19bbb1e45dfa309fec060f2a1f6354b88d12b"
+# Additional two-input grids and CMYK groups before d44fd6087 follow-up.
+GRID_REFERENCE = "6a6674609c74eab4d4dbef30c7e4da2fbd4c6f6c7e27249ffbb7ab225c3ea68c"
 WASM = """
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
@@ -98,13 +100,63 @@ def paint_cases():
             yield pdf.finish(), 500
 
 
+def function_cases():
+    """Two-input sampled shadings, calculator axes and native CMYK disks."""
+    rng = random.Random(20261213)
+    for bits in (1, 2, 4, 8, 12, 16, 24, 32):
+        for x, y, order, channels in ((2, 2, 3, 3), (5, 4, 1, 3), (1, 3, 1, 1)):
+            pdf = PDF()
+            count = x*y*channels
+            data = rng.randbytes((count*bits+7)//8)
+            space = "DeviceGray" if channels == 1 else "DeviceRGB"
+            limits = "0 1 "*channels
+            decode = "1.2 -.3 "*channels
+            func = pdf.stream(data, f"/FunctionType 0 /Domain [-1 2 0 1] /Range [{limits}] /Size [{x} {y}] "
+                              f"/Encode [{x-1} .125 0 {y}] /Decode [{decode}] /Order {order} /BitsPerSample {bits}")
+            obj = pdf.obj(f"<< /ShadingType 1 /ColorSpace /{space} /Matrix [33 5 -3 27 17 9] "
+                          f"/Domain [-2 3 -.5 1.5] /Function {func} >>")
+            pdf.page("/S sh", f"/Shading << /S {obj} >>", box="0 0 88 56")
+            yield pdf.finish(), 133
+    for code in ("0", "exch .25", "dup mul exch sqrt .75", "pop 1 exch sub .4 .6",
+                 "2 sub 2 div exch 1 add 2 div exch .25", "add .2 .3",
+                 "dup .5 gt { pop .5 } if .75", "exch pop dup mul"):
+        pdf = PDF()
+        gray = code == "exch pop dup mul"
+        space = "DeviceGray" if gray else "DeviceRGB"
+        limits = "0 1" if gray else "0 1 0 1 0 1"
+        func = pdf.stream("{ "+code+" }", f"/FunctionType 4 /Domain [0 1 0 1] /Range [{limits}]")
+        obj = pdf.obj(f"<< /ShadingType 1 /ColorSpace /{space} /Matrix [64 1 -9 52 10 4] /Function {func} >>")
+        pdf.page("/S sh", f"/Shading << /S {obj} >>", box="0 0 80 64")
+        yield pdf.finish(), 144
+    for mode in ("Normal", "Multiply", "Screen"):
+        for variant in range(8):
+            pdf = PDF()
+            color = " ".join(f"{rng.randrange(256)/255:.12f}" for _ in range(4))
+            if variant == 1:
+                color = "0 .5 1 0"
+            other = color if variant != 4 else ".5 0 .6 .7"
+            coords = ("32 24 0 32 24 90", "32 24 0 32 24 41", "32 24 0 32 24 30",
+                      "32 24 0 32 24 40", "32 24 0 32 24 90", "32 24 3 32 24 90",
+                      "32 24 0 29 24 90", "32 24 0 32 24 90")[variant]
+            obj = pdf.obj("<< /ShadingType 3 /ColorSpace /DeviceCMYK /Coords ["+coords+"] "
+                          "/Function << /FunctionType 2 /Domain [0 1] /C0 ["+color+"] /C1 ["+other+"] /N 1 >> >>")
+            res = f"/ExtGState << /G << /ca .5 /BM /{mode} >> >> /Shading << /S {obj} >>"
+            ops = ".2 .4 .6 .1 k 0 0 64 48 re f "
+            if variant == 7:
+                ops += ".4 0 .8 .7 k 2 2 30 40 re f 5.25 3.75 56 45 re W n "
+            form = pdf.form(ops+"/G gs /S sh", res, box="0 0 64 48",
+                            attrs="/Group << /S /Transparency /CS /DeviceCMYK /I true >>")
+            pdf.page("/F Do", f"/XObject << /F {form} >>", box="0 0 64 48")
+            yield pdf.finish(), 181
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", type=Path, required=True)
     parser.add_argument("--work", type=Path, default=ROOT / "build/wild")
     parser.add_argument("--node", default="node")
     args = parser.parse_args()
-    pages = list(cases()) + list(paint_cases())
+    pages = list(cases()) + list(paint_cases()) + list(function_cases())
     inputs = [[b64encode(doc).decode("ascii"), w] for doc, w in pages]
     wasm = json.loads(subprocess.check_output(
         [args.node, "--input-type=module", "-e", WASM, str(ROOT / "wasm/pdf.mjs")],
@@ -128,9 +180,11 @@ def main():
         raise ValueError(f"Native and WASM differ on cases {mismatch}")
     if sha256("".join(native[:68]).encode()).hexdigest() != REFERENCE:
         raise ValueError("Raster changed since affac94be")
-    if sha256("".join(native[68:]).encode()).hexdigest() != PAINT_REFERENCE:
+    if sha256("".join(native[68:114]).encode()).hexdigest() != PAINT_REFERENCE:
         raise ValueError("Pattern or shading raster changed since 9749f189a")
-    print(f"68 gradients and {len(native)-68} paint cases match the original rasters in both engines")
+    if sha256("".join(native[114:]).encode()).hexdigest() != GRID_REFERENCE:
+        raise ValueError("Function grid or CMYK group changed")
+    print(f"{len(native)} gradients, patterns and ink groups match the original rasters in both engines")
 
 
 if __name__ == "__main__":

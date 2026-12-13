@@ -2,6 +2,8 @@
 
 [33 controls before](controls-before.json) · [after](controls-after.json) · [8 colour cases before](icc-before.json) · [after](icc-after.json) · [9-trial follow-up](repeat.json) · [40 patch comparisons](mesh.json)
 
+The [two-input and CMYK follow-up](grids.md) measures twenty more cases across the desktop and both browsers.
+
 ## What changed
 
 One cold process per document and engine runs one warm-up followed by five timed open-and-render trials. Each cell is the median of the document medians in milliseconds. A trial pairs open and render from the same iteration. The output includes the requested RGBA buffer. Text extraction, digest checks and teardown are outside the timer. The first row is a subset of the second. Each of the two shading examples is one file. The colour group combines two untagged images, a fill, a matte, three embedded-profile images and a rendering-intent page.

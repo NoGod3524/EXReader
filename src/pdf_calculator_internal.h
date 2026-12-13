@@ -9,6 +9,7 @@ exr_status exr_pdf_calculator_open(const unsigned char *source,size_t size,const
 void exr_pdf_calculator_free(exr_pdf_calculator *program);
 size_t exr_pdf_calculator_memory(const exr_pdf_calculator *program);
 size_t exr_pdf_calculator_cost(const exr_pdf_calculator *program);
+int exr_pdf_calculator_axes(const exr_pdf_calculator *program,unsigned outputs,unsigned *axes);
 int exr_pdf_calculator_discards(const exr_pdf_calculator *program,unsigned inputs);
 exr_status exr_pdf_calculator_eval(const exr_pdf_calculator *program,double input,unsigned outputs,double out[4],exr_error *error);
 exr_status exr_pdf_calculator_eval_inputs(const exr_pdf_calculator *program,const double *inputs,unsigned count,unsigned outputs,double out[4],exr_error *error);

@@ -407,6 +407,12 @@ static exr_status source_draw(exr_pdf_function *function,exr_pdf_colorspace *spa
         line[k+3]=slope*((AXIAL_SAMPLES-1)*255*65536.);
       }
     }
+    if(type==3 && inks.pixels) {
+      data.flat_inks=1;
+      for(unsigned i=1;i<AXIAL_SAMPLES;i++) if(memcmp(inks.pixels,inks.pixels+4*i,4)) {
+        data.flat_inks=0;break;
+      }
+    }
     data.work=work;data.rgb=rgb;data.inks=inks.pixels;
     data.rgb_setup=gradient_setup;data.rgb_pixel=gradient_pixel;data.rgb_run=gradient_run;
     status=emit(context,&source,matrix,paint,e);
@@ -533,6 +539,14 @@ exr_status exr_pdf_shading_draw(exr_pdf_file *file,exr_pdf_file *resource_file,u
       }
       status=emit(context,&bitmap,inks.pixels ? &inks : NULL,matrix,paint,e);
       goto done;
+    }
+    unsigned device=exr_pdf_colorspace_device(space);
+    if(device==EXR_PDF_DEVICE_RGB || device==EXR_PDF_DEVICE_GRAY) {
+      int filled=0;
+      size_t cost=exr_pdf_function_cost(function)+exr_pdf_colorspace_cost(space);
+      status=exr_pdf_function_grid(function,domain,&bitmap,cost,work,control,&filled,e);
+      if(status!=EXR_OK) goto done;
+      if(filled) { status=emit(context,&bitmap,NULL,matrix,paint,e);goto done; }
     }
     /* Evaluate the original function at every texel. Batch the resulting
        device colors without interpolating across function discontinuities. */

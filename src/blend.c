@@ -196,6 +196,34 @@ static void write_cmyk(exr_bitmap *b,exr_composite_state *state,size_t x,size_t 
   for(k=0;k<3;k++) { v[k]=(float)(rgb[k]*a);p[k]=unit_byte(rgb[k]); }
   v[3]=(float)a;v[4]=q[5];p[3]=unit_byte(a);
 }
+/* A flat ink source over an identical isolated backdrop can be blended
+   once. The scalar radial sampler interpolates two identical 8-bit samples
+   at variable positions. Its normalized colors can therefore differ by a
+   few double ulps. Prove that the result stays in one float rounding bin
+   before copying a premultiplied run. */
+int exr_flat_ink_run(exr_bitmap *b,unsigned first,unsigned last,unsigned y,const unsigned char *ink,
+                     double alpha,exr_blend_mode mode,exr_composite_state *state) {
+  if(!state || !state->isolated || !state->cmyk_pixels || state->pixels || state->knockout ||
+     state->shape || state->soft_mask || !(alpha>0) || last<=first ||
+     (mode!=EXR_BLEND_NORMAL && mode!=EXR_BLEND_MULTIPLY && mode!=EXR_BLEND_SCREEN)) return 0;
+  float *row=state->cmyk_pixels+cmyk_index(b,first,y)*6;
+  for(unsigned i=1;i<last-first;i++) if(memcmp(row,row+6*i,6*sizeof(float))) return 0;
+  double source[4],back[5],out[5];
+  read_cmyk(b,state,first,y,back);
+  for(unsigned k=0;k<4;k++) {
+    if(!(back[k]>=0 && back[k]<=back[4] && back[4]<=1)) return 0;
+    source[k]=ink[k]/255.;
+  }
+  over_cmyk(back,source,alpha,mode,out);
+  /* Unit inputs, four weighted samples, and at most two products per
+     blend channel have absolute error far below 1e-12. An all-zero
+     source channel has no interpolation error. */
+  for(unsigned k=0;k<4;k++) if(ink[k] && (float)unit(out[k]-1e-12)!=(float)unit(out[k]+1e-12)) return 0;
+  write_cmyk(b,state,first,y,out,alpha,1);
+  for(unsigned i=1;i<last-first;i++) memcpy(row+6*i,row,6*sizeof(float));
+  if(state->right<last) state->right=last;
+  return 1;
+}
 void exr_pixel_alpha_shape(const exr_composite_state *state,size_t x,size_t y,double alpha,double shape,
                            double constant,unsigned coverage,double *out_alpha,double *out_shape) {
   double mask=1,clip=coverage/255.;

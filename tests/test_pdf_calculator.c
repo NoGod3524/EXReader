@@ -115,4 +115,17 @@ static void multiple_inputs(void) {
   strcpy(source,"{");for(i=0;i<69;i++) strcat(source," 0");strcat(source," }");
   CHECK(compile(source,NULL,&p)==EXR_OK);CHECK(exr_pdf_calculator_eval_inputs(p,inputs,32,1,out,&error)==EXR_LIMIT);exr_pdf_calculator_free(p);
 }
-int main(void) { expressions(); invalid(); limits(); multiple_inputs(); printf("%u PDF calculator checks passed\n",checks); return 0; }
+static void dependency_axes(void) {
+  exr_pdf_calculator *p=NULL;unsigned a[4]={0};
+  CHECK(compile("{ 2 sub 2 div exch 1 add 2 div .25 }",NULL,&p)==EXR_OK);
+  CHECK(exr_pdf_calculator_axes(p,3,a) && a[0]==2 && a[1]==1 && !a[2]);
+  CHECK(!exr_pdf_calculator_axes(p,1,a));exr_pdf_calculator_free(p);
+  CHECK(compile("{ dup mul exch sqrt .75 }",NULL,&p)==EXR_OK);
+  CHECK(exr_pdf_calculator_axes(p,3,a) && a[0]==2 && a[1]==1 && !a[2]);exr_pdf_calculator_free(p);
+  const char *mixed[]={"{ add 0 1 }","{ sub pop 0 1 1 }","{ 1 index }","{ true { 0 } if }","{ pop pop pop }"};
+  for(unsigned i=0;i<sizeof(mixed)/sizeof(*mixed);i++) {
+    CHECK(compile(mixed[i],NULL,&p)==EXR_OK);
+    CHECK(!exr_pdf_calculator_axes(p,3,a));exr_pdf_calculator_free(p);
+  }
+}
+int main(void) { dependency_axes(); expressions(); invalid(); limits(); multiple_inputs(); printf("%u PDF calculator checks passed\n",checks); return 0; }

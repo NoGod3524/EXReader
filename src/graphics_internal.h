@@ -131,7 +131,7 @@ typedef struct {
   double coords[6];const double *rgb;const unsigned char *inks;exr_raster_work *work;
   double axial_scale,axial_x,axial_y,axial_ux,axial_uy,axial_length;
   double cached_coord[2],cached_color[2][4],cached_shape[2];
-  unsigned type,extend0,extend1,cached_space,cached_axis,cached_slot,unit_rgb;
+  unsigned type,extend0,extend1,cached_space,cached_axis,cached_slot,unit_rgb,flat_inks;
   exr_paint_sample_fn radial;
   void *radial_context;
   void (*rgb_setup)(void *context,const double inv[6],double mx,double my,exr_gradient_steps *steps);

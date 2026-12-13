@@ -5,10 +5,35 @@ typedef struct { uint16_t offset,count; } pdf_glyph_sequence;
 typedef struct { const char *name; const uint16_t *glyphs; } pdf_encoding_vector;
 typedef struct { uint16_t name,width; } pdf_width_entry;
 typedef struct { const char *name; const pdf_width_entry *entries; size_t count; } pdf_standard_metrics;
-#include "pdf_font_data.h"
 #define COUNT(a) (sizeof(a)/sizeof(*(a)))
 
+#if defined(EXR_WEB_PACKED_GLYPHS) && !defined(__EMSCRIPTEN_PTHREADS__)
+#include "miniz.h"
+#include "exr_web_pdf_font_data.h"
+/* The direct engine and each Web Worker own separate single-threaded
+   instances. Build exactly the same offsets as the native generated table. */
+static int glyph_names_ready(void) {
+  static int ready;
+  if(ready) return 1;
+  mz_ulong size=sizeof(pdf_glyph_names);
+  if(mz_uncompress((unsigned char *)pdf_glyph_names,&size,pdf_packed_names,sizeof(pdf_packed_names))!=MZ_OK ||
+     size!=sizeof(pdf_glyph_names) || pdf_glyph_names[size-1]) return 0;
+  size_t at=0;
+  for(size_t i=0;i<COUNT(pdf_glyph_offsets);i++) {
+    if(at>=size) return 0;
+    pdf_glyph_offsets[i]=(uint16_t)at;
+    at+=strlen(pdf_glyph_names+at)+1;
+  }
+  ready=at==size;
+  return ready;
+}
+#else
+#include "pdf_font_data.h"
+static int glyph_names_ready(void) { return 1; }
+#endif
+
 static unsigned name_id(const char *name) {
+  if(!glyph_names_ready()) return UINT_MAX;
   size_t low=0,high=COUNT(pdf_glyph_offsets);
   while(low<high) {
     size_t mid=low+(high-low)/2; int cmp=strcmp(name,pdf_glyph_names+pdf_glyph_offsets[mid]);
@@ -18,7 +43,7 @@ static unsigned name_id(const char *name) {
 }
 const char *exr_pdf_encoding_glyph(const char *encoding,unsigned code) {
   size_t i;
-  if(!encoding || code>255) return NULL;
+  if(!encoding || code>255 || !glyph_names_ready()) return NULL;
   for(i=0;i<COUNT(pdf_encodings);i++) if(!strcmp(encoding,pdf_encodings[i].name)) {
     const char *name=pdf_glyph_names+pdf_glyph_offsets[pdf_encodings[i].glyphs[code]];
     return *name ? name : NULL;

@@ -1418,6 +1418,22 @@ static int axial_row_scale_safe(const exr_shading_paint_source *axial,double v0,
   }
   return 1;
 }
+/* For a disk (zero inner radius, common center), an affine sample
+   parallelogram lies inside iff its extreme corners do. Keep a margin
+   for transform and quadratic roundoff and avoid large cancellation. */
+static int flat_disk_row(const double *coords,const double *inv,double x0,double x1,double y0) {
+  double r=coords[5],mx=fmax(fabs(x0),fabs(x1)),my=fmax(fabs(y0),fabs(y0+.5));
+  if(coords[0]!=coords[3] || coords[1]!=coords[4] || coords[2]!=0 || !(r>=1e-50 && r<=1e50)) return 0;
+  for(unsigned k=0;k<2;k++)
+    if(fabs(inv[k])*mx+fabs(inv[k+2])*my+fabs(inv[k+4])+fabs(coords[k])>1024*r) return 0;
+  for(unsigned i=0;i<4;i++) {
+    double x=(i&1) ? x1 : x0,y=y0+(i>>1)*.5;
+    double dx=(inv[0]*x+inv[2]*y+inv[4]-coords[0])/r;
+    double dy=(inv[1]*x+inv[3]*y+inv[5]-coords[1])/r;
+    if(!(dx*dx+dy*dy<.999999)) return 0;
+  }
+  return 1;
+}
 exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const double transform[6],double alpha,exr_error *e) {
   const double identity[6]={1,0,0,1,0,0},*m=transform ? transform : identity;double inv[6],det,scale=0;
   exr_paint_source source;exr_composite_state *state;size_t cost;unsigned components,space;exr_error local={0};exr_status status;
@@ -1641,6 +1657,14 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
         }
         continue;
       }
+    }
+    if(axial && axial->type==3 && axial->flat_inks && axial->inks && space==EXR_GROUP_CMYK &&
+       !clip_row && exr_vector_work_fits(axial->work,active*8) &&
+       flat_disk_row(axial->coords,inv,(double)first+c->offset_x+.25,(double)last+c->offset_x-.25,
+                     (double)y+c->offset_y+.25) &&
+       exr_flat_ink_run(&c->bitmap,first,last,y,axial->inks,alpha,c->blend,state)) {
+      axial->work->used+=active*8;
+      continue;
     }
     /* Only internally generated gradients can supply a fused sampler.
        Keep complex compositing, ink planes and user callbacks on the

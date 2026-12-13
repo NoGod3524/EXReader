@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/hell_corpus"))
 
 import browser_report as report  # noqa: E402
+import grid_report  # noqa: E402
 
 
 def verify_rejections(library, work):
@@ -82,6 +83,10 @@ class BrowserEvidence(unittest.TestCase):
                     self.assertEqual(item["rgba"], expected[name]["rgba"])
                     self.assertEqual(len(item["timings"]), run["rounds"])
                 self.assertEqual(item["text"], expected[name]["text"])
+
+    def test_function_and_disk_followup(self):
+        computed = grid_report.render(grid_report.load(grid_report.ROOT))
+        self.assertEqual((grid_report.ROOT / "grids.md").read_text(encoding="utf-8"), computed)
 
     def test_tables(self):
         computed = report.render(self.standard, self.runs)
