@@ -5,10 +5,42 @@ typedef struct { uint16_t offset,count; } pdf_glyph_sequence;
 typedef struct { const char *name; const uint16_t *glyphs; } pdf_encoding_vector;
 typedef struct { uint16_t name,width; } pdf_width_entry;
 typedef struct { const char *name; const pdf_width_entry *entries; size_t count; } pdf_standard_metrics;
-#include "pdf_font_data.h"
 #define COUNT(a) (sizeof(a)/sizeof(*(a)))
 
+#if defined(EXR_WEB_PACKED_GLYPHS) && !defined(__EMSCRIPTEN_PTHREADS__)
+#include "miniz.h"
+#include "exr_web_pdf_font_data.h"
+#define EXR_WEB_DENSE_AGL 1
+/* The direct engine and each Web Worker own separate single-threaded
+   instances. Build exactly the same offsets as the native generated table. */
+static int glyph_names_ready(void) {
+  static int ready;
+  if(ready) return 1;
+  mz_ulong size=sizeof(pdf_glyph_names);
+  if(mz_uncompress((unsigned char *)pdf_glyph_names,&size,pdf_packed_names,sizeof(pdf_packed_names))!=MZ_OK ||
+     size!=sizeof(pdf_glyph_names) || pdf_glyph_names[size-1]) return 0;
+  size_t at=0;
+  for(size_t i=0;i<COUNT(pdf_glyph_offsets);i++) {
+    if(at>=size) return 0;
+    pdf_glyph_offsets[i]=(uint16_t)at;
+    at+=strlen(pdf_glyph_names+at)+1;
+  }
+  if(at!=size) return 0;
+  size=sizeof(pdf_agl_dense);
+  if(mz_uncompress((unsigned char *)pdf_agl_dense,&size,pdf_packed_agl,sizeof(pdf_packed_agl))!=MZ_OK ||
+     size!=sizeof(pdf_agl_dense)) return 0;
+  for(size_t i=1;i<COUNT(pdf_agl_dense);i++)
+    pdf_agl_dense[i]=(uint16_t)(pdf_agl_dense[i]+pdf_agl_dense[i-1]);
+  ready=1;
+  return ready;
+}
+#else
+#include "pdf_font_data.h"
+static int glyph_names_ready(void) { return 1; }
+#endif
+
 static unsigned name_id(const char *name) {
+  if(!glyph_names_ready()) return UINT_MAX;
   size_t low=0,high=COUNT(pdf_glyph_offsets);
   while(low<high) {
     size_t mid=low+(high-low)/2; int cmp=strcmp(name,pdf_glyph_names+pdf_glyph_offsets[mid]);
@@ -18,7 +50,7 @@ static unsigned name_id(const char *name) {
 }
 const char *exr_pdf_encoding_glyph(const char *encoding,unsigned code) {
   size_t i;
-  if(!encoding || code>255) return NULL;
+  if(!encoding || code>255 || !glyph_names_ready()) return NULL;
   for(i=0;i<COUNT(pdf_encodings);i++) if(!strcmp(encoding,pdf_encodings[i].name)) {
     const char *name=pdf_glyph_names+pdf_glyph_offsets[pdf_encodings[i].glyphs[code]];
     return *name ? name : NULL;
@@ -62,6 +94,21 @@ static const pdf_name_mapping *mapping(const pdf_name_mapping *rows,size_t count
   }
   return NULL;
 }
+static int glyph_mapping(unsigned id,int dingbats,uint16_t *value) {
+  const pdf_name_mapping *m=NULL;
+#ifdef EXR_WEB_DENSE_AGL
+  if(id<COUNT(pdf_agl_dense) && pdf_agl_dense[id]!=UINT16_MAX) {
+    *value=pdf_agl_dense[id];
+    return 1;
+  }
+#else
+  m=mapping(pdf_agl,COUNT(pdf_agl),id);
+#endif
+  if(!m && dingbats) m=mapping(pdf_dingbats,COUNT(pdf_dingbats),id);
+  if(!m) return 0;
+  *value=m->value;
+  return 1;
+}
 static int append_scalar(uint32_t cp,char out[256],size_t *used) {
   unsigned n=cp<0x80 ? 1 : cp<0x800 ? 2 : cp<0x10000 ? 3 : 4;
   if(cp>0x10ffff || (cp>=0xd800 && cp<=0xdfff) || *used+n>=256) return 0;
@@ -94,12 +141,9 @@ size_t exr_pdf_glyph_unicode(const char *name,int dingbats,char out[256]) {
   out[0]=0; if(!name || (n=strlen(name))>=sizeof(copy)) return 0;
   memcpy(copy,name,n+1); end=strchr(copy,'.'); if(end) *end=0;
   for(part=copy;part;part=end) {
-    const pdf_name_mapping *m; unsigned id; size_t i,len;
+    uint16_t value; size_t i,len;
     end=strchr(part,'_'); if(end) *end++=0;
-    id=name_id(part); m=mapping(pdf_agl,COUNT(pdf_agl),id);
-    if(!m && dingbats) m=mapping(pdf_dingbats,COUNT(pdf_dingbats),id);
-    if(m) {
-      uint16_t value=m->value;
+    if(glyph_mapping(name_id(part),dingbats,&value)) {
       /* The generator reserves the surrogate range for sequence indices. */
       if(value>=PDF_GLYPH_SEQUENCE_BASE && value<=0xdfff) {
         const pdf_glyph_sequence *sequence=&pdf_glyph_sequences[value-PDF_GLYPH_SEQUENCE_BASE];

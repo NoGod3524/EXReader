@@ -91,7 +91,7 @@ def compare(rows, engine):
 
 
 def summarize(rows):
-    result = {"documents": len(rows), "pages": sum(r["pages"] for r in rows)}
+    result = {"documents": len(rows), "pages": sum(r["pages"] or 0 for r in rows)}
     common = common_timings(rows)
     for engine in ENGINES:
         if engine == "pdfjs":
@@ -159,6 +159,13 @@ def validate(data):
     for r in rows:
         if r["category"] not in CATEGORIES or not r["id"].startswith(r["category"] + "/"):
             raise ValueError(f"unknown category for {r['id']}")
+    validate_measurements(rows, run)
+
+
+def validate_measurements(rows, run, *, sampled=False):
+    """Verify engine outputs after checking the corresponding input manifest."""
+    for r in rows:
+        expected = len(r["indices"]) if sampled else r["pages"] + int(bool(r["tile"]))
         if sorted(r["order"]) != sorted(ENGINES):
             raise ValueError(f"invalid engine order for {r['id']}")
         if (not 0 <= r["cpu_pct"] <= 100 or run["idle_percent"] < 100 and
@@ -166,12 +173,13 @@ def validate(data):
             raise ValueError(f"invalid CPU sample for {r['id']}")
         for e in ENGINES:
             item = r[e]
-            if item["opened"] != (item["pages"] > 0) or item["text_ok"] and item["pages"] != r["pages"]:
+            valid_count = item["pages"] > 0 and (r["pages"] is None or item["pages"] == r["pages"])
+            if item["opened"] != (item["pages"] > 0) or item["text_ok"] and not valid_count:
                 raise ValueError(f"inconsistent page count for {r['id']} {e}")
             if item["rendered"] and not 0 < item["peak_mib"] < float("inf"):
                 raise ValueError(f"invalid peak RSS for {r['id']} {e}")
-            complete = item["pages"] == r["pages"] and item["targets"] == r["pages"] + int(bool(r["tile"]))
-            if item["rendered"] != complete:
+            complete = valid_count and item["targets"] == expected
+            if item["rendered"] != complete or not 0 <= item["targets"] <= expected:
                 raise ValueError(f"incomplete render for {r['id']} {e}")
             if item["text_ok"] != ("text_sha256" in item) or bool(item["targets"]) != ("rgba_sha256" in item):
                 raise ValueError(f"missing or unexpected content digest for {r['id']} {e}")
@@ -208,6 +216,8 @@ def outcome_digest(data):
     outcomes = []
     for row in data["documents"]:
         entry = {k: row[k] for k in ("id", "sha256", "pages", "width", "tile")}
+        if "indices" in row:
+            entry["indices"] = row["indices"]
         for e in ENGINES:
             entry[e] = {k: row[e].get(k) for k in ("opened", "pages", "rendered", "targets", "text_ok",
                                                    "rgba_sha256", "text_sha256", "white_targets", "vs_pdfjs")}

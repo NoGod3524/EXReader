@@ -124,7 +124,17 @@ exr_status exr_vector_dash(const exr_vector_polyline *source,const double *lengt
         epsilon=16*DBL_EPSILON*fmax(1,fmax(left,r.remaining));
         amount=fmin(left,r.remaining); remaining=left-amount;
         next=remaining<epsilon ? end : (exr_vector_point){current.x+(end.x-current.x)*(amount/left),current.y+(end.y-current.y)*(amount/left)};
+        /* An element crossing a vertex can have a rounding residue smaller
+           than one coordinate step. Finish that element at the vertex.
+           Never skip an entire positive dash that cannot make progress. */
+        if(amount==r.remaining && amount<r.lengths[r.index%length_count] &&
+           remaining<left && equal(next,current)) {
+          r.remaining=0; r.active=0; continue;
+        }
         if(remaining==left || equal(next,current)) { failed(&r,EXR_LIMIT,"Dash length is below coordinate precision"); goto done; }
+        /* Interpolation can round onto the endpoint while subtraction
+           still reports a sub-ULP tail. Do not dash that tail again. */
+        if(equal(next,end)) remaining=0;
         if(!(r.index&1)) {
           if(!r.active) { if(!begin(&r,current)) goto done; r.active=1; }
           if(!append(&r,next)) goto done;

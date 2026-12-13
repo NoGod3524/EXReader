@@ -1344,7 +1344,10 @@ static int convert_main(int argc, char **argv) {
       if (i < 3 || i % 10 == 9) cv_memory_diag("after-release", i);
       if (g_cancelled) jobs[i].result.cancel_requested = 1;
     }
-    if (report) {
+    /* The final report already covers the last item. In particular a
+       single conversion must not immediately replace its own checkpoint.
+       Once cancelled, the remaining entries only mark unfinished jobs. */
+    if (report && !g_cancelled && i + 1 < job_count) {
       cv_text attempt;
       char now[32];
       cv_text_init(&attempt);
@@ -1352,7 +1355,7 @@ static int convert_main(int argc, char **argv) {
       build_report(&attempt, single_used ? "single" : "batch", manifest_arg, report, overwrite,
                    defaulted, g_cancelled != 0, 0, 1, jobs, job_count, started, now,
                    cv_peak_rss(), cv_now_ms() - start_ms);
-      if (!publish_report(report, &attempt, &report_error)) report_ok = 0;
+      (void)publish_report(report, &attempt, &report_error);
       cv_text_free(&attempt);
     }
   }
@@ -1365,8 +1368,10 @@ static int convert_main(int argc, char **argv) {
     cv_text final_json;
     cv_text_init(&final_json);
     build_report(&final_json, single_used ? "single" : "batch", manifest_arg, report, overwrite,
-                 defaulted, g_cancelled != 0, all_ok && !g_cancelled, report_ok, jobs, job_count,
+                 defaulted, g_cancelled != 0, all_ok && !g_cancelled, 1, jobs, job_count,
                  started, finished, cv_peak_rss(), cv_now_ms() - start_ms);
+    /* The bytes become visible only after successful final publication. */
+    free(report_error); report_error = NULL;
     report_ok = publish_report(report, &final_json, &report_error);
     cv_text_free(&final_json);
   }

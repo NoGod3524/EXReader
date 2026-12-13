@@ -171,6 +171,7 @@ typedef struct { unsigned depth,saves,restores,clips,shadings,fail; } shading_sc
 static exr_status shading_native_inks(void *ctx,const exr_bitmap *bitmap,const exr_bitmap *inks,const double matrix[6],const exr_pdf_paint_state *paint,exr_error *e) {
   const unsigned char expected[4]={64,128,191,32};unsigned *emits=ctx;(void)matrix;(void)paint;(void)e;
   CHECK(bitmap && inks && inks->pixels && bitmap->width==inks->width && bitmap->height==inks->height && inks->channels==4);
+  CHECK(bitmap->width==1 && bitmap->height==1 && bitmap->pixels[3]==255);
   for(unsigned y=0;y<inks->height;y++) for(unsigned x=0;x<inks->width;x++) CHECK(!memcmp(inks->pixels+(size_t)y*inks->stride+x*4,expected,4));
   (*emits)++;return EXR_OK;
 }

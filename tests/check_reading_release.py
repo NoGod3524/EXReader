@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Small positive/rejection checks; synthetic validator fixtures, never SDK evidence."""
+from contextlib import closing
 import copy
 import json
 from pathlib import Path
@@ -8,7 +9,6 @@ import sqlite3
 import sys
 import tempfile
 import tarfile
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from reading_release import check_profile, digest, seal
 
@@ -43,7 +43,7 @@ def fixture(root, profile):
     write(runtime, {'sdk_version': '3.40.0', 'abi': 1, 'library_header_version': '3.34.0' if library else None})
     db = root / 'library.sqlite' if library else None
     if db:
-        with sqlite3.connect(db) as connection:
+        with closing(sqlite3.connect(db)) as connection, connection:  # Release the handle before cleanup.
             connection.execute('PRAGMA application_id=1163416131')
             connection.execute('PRAGMA user_version=7')
     return stage, reports, runtime, db

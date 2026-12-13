@@ -219,39 +219,106 @@ static void de_title(void) {
 static void de_error(const wchar_t *operation,exr_status status,exr_error *error) {
   wchar_t message[768];describe_error(message,768,operation,status,error);set_status(message);
 }
+/* Keep the original on disk until a complete sibling file has been flushed.
+   A short-lived scanner or reader can deny deletion even after our own
+   handle is closed. Retry only errors that leave both names in place.
+   https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-replacefilew */
+static DWORD de_save_error;
+static int de_save_busy(DWORD code,unsigned attempt) {
+  static const DWORD delay[]={5,10,20,40,80,120,160};
+  if(attempt>=sizeof(delay)/sizeof(*delay) ||
+     (code!=ERROR_SHARING_VIOLATION && code!=ERROR_LOCK_VIOLATION &&
+      code!=ERROR_UNABLE_TO_REMOVE_REPLACED))return 0;
+  Sleep(delay[attempt]);return 1;
+}
+static void de_remove_temporary(const wchar_t *path) {
+  if(!*path)return;
+  for(unsigned attempt=0;!DeleteFileW(path);attempt++)
+    if(!de_save_busy(GetLastError(),attempt))break;
+}
+static DWORD de_commit_docx(const wchar_t *path,const wchar_t *directory,const wchar_t *temp) {
+  wchar_t backup[MAX_PATH]=L"";
+  DWORD failure=ERROR_SUCCESS,attributes=GetFileAttributesW(path);
+  if(attributes==INVALID_FILE_ATTRIBUTES) {
+    failure=GetLastError();
+    if(failure!=ERROR_FILE_NOT_FOUND)return failure;
+    /* Never overwrite a file created by a different writer meanwhile. */
+    for(unsigned attempt=0;;attempt++) {
+      if(MoveFileExW(temp,path,MOVEFILE_WRITE_THROUGH))return ERROR_SUCCESS;
+      failure=GetLastError();
+      if(!de_save_busy(failure,attempt))return failure;
+    }
+  }
+  if(attributes&(FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_DIRECTORY))return ERROR_ACCESS_DENIED;
+  if(!GetTempFileNameW(directory,L"exb",0,backup))return GetLastError();
+  for(unsigned attempt=0;;attempt++) {
+    if(ReplaceFileW(path,temp,backup,0,NULL,NULL)) {failure=ERROR_SUCCESS;break;}
+    failure=GetLastError();
+    if(failure==ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) {
+      /* The original is at the backup name. Never discard it if another
+         writer won the race or moving it back fails. */
+      if(!MoveFileExW(backup,path,MOVEFILE_WRITE_THROUGH)) {
+        wchar_t message[512];
+        swprintf(message,512,L"无法还原 DOCX，原件保留在 %ls",backup);set_status(message);
+      } else set_status(L"无法保存 DOCX，已还原原件，修改仍保留在编辑器中。");
+      return failure;
+    }
+    if(!de_save_busy(failure,attempt))break;
+  }
+  de_remove_temporary(backup);
+  return failure;
+}
+static DWORD de_write_docx(const wchar_t *path,const void *bytes,size_t size) {
+  wchar_t directory[MAX_PATH],temp[MAX_PATH]=L"";
+  HANDLE file=INVALID_HANDLE_VALUE;
+  DWORD failure=ERROR_SUCCESS;
+  if(!path || wcslen(path)>=MAX_PATH)return ERROR_BAD_PATHNAME;
+  wcscpy(directory,path);
+  wchar_t *slash=wcsrchr(directory,L'\\');
+  if(!slash)return ERROR_BAD_PATHNAME;
+  slash[1]=0;
+  if(!GetTempFileNameW(directory,L"exr",0,temp))return GetLastError();
+  for(unsigned attempt=0;;attempt++) {
+    file=CreateFileW(temp,GENERIC_WRITE,0,NULL,TRUNCATE_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+    if(file!=INVALID_HANDLE_VALUE)break;
+    failure=GetLastError();
+    if(!de_save_busy(failure,attempt))goto done;
+  }
+  for(size_t at=0;at<size;) {
+    DWORD written=0,want=(DWORD)((size-at)>0x100000 ? 0x100000:size-at);
+    if(!WriteFile(file,(const char *)bytes+at,want,&written,NULL)) {failure=GetLastError();goto done;}
+    if(written!=want) {failure=ERROR_WRITE_FAULT;goto done;}
+    at+=written;
+  }
+  if(!FlushFileBuffers(file)) {failure=GetLastError();goto done;}
+  if(!CloseHandle(file)) {file=INVALID_HANDLE_VALUE;failure=GetLastError();goto done;}
+  file=INVALID_HANDLE_VALUE;
+  failure=de_commit_docx(path,directory,temp);
+done:
+  if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
+  if(failure)de_remove_temporary(temp);
+  return failure;
+}
 static int de_save(void) {
   void *bytes=NULL;size_t size=0;exr_error error={0};
   if(!de.doc)return 0;
+  de_save_error=0;
   exr_status status=exr_edit_docx_write(de.doc,&bytes,&size,&error);
   if(status!=EXR_OK) {de_error(L"无法生成 DOCX",status,&error);return 0;}
-  wchar_t *path=host_wide(de.path,strlen(de.path)),dir[MAX_PATH],temp[MAX_PATH]=L"";
-  HANDLE file=INVALID_HANDLE_VALUE;int ok=0;
-  if(!path || wcslen(path)>=MAX_PATH)goto done;
-  wcscpy(dir,path);wchar_t *slash=wcsrchr(dir,L'\\');
-  if(!slash)slash=wcsrchr(dir,L'/');
-  if(!slash)goto done;
-  slash[1]=0;
-  if(!GetTempFileNameW(dir,L"exr",0,temp))goto done;
-  file=CreateFileW(temp,GENERIC_WRITE,0,NULL,TRUNCATE_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
-  if(file==INVALID_HANDLE_VALUE)goto done;
-  size_t at=0;
-  while(at<size) {
-    DWORD written=0,want=(DWORD)((size-at)>0x100000 ? 0x100000:size-at);
-    if(!WriteFile(file,(char *)bytes+at,want,&written,NULL) || written!=want)goto done;
-    at+=written;
+  wchar_t *path=host_wide(de.path,strlen(de.path)),absolute[MAX_PATH];
+  DWORD length=path ? GetFullPathNameW(path,MAX_PATH,absolute,NULL):0;
+  free(path);
+  de_save_error=length && length<MAX_PATH ? de_write_docx(absolute,bytes,size):ERROR_BAD_PATHNAME;
+  exr_free(bytes);
+  if(de_save_error) {
+    if(de_save_error!=ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) {
+      wchar_t message[160];
+      swprintf(message,160,L"无法保存 DOCX（%lu），修改仍保留在编辑器中。",(unsigned long)de_save_error);
+      set_status(message);
+    }
+    return 0;
   }
-  if(!FlushFileBuffers(file))goto done;
-  if(!CloseHandle(file)) {file=INVALID_HANDLE_VALUE;goto done;}file=INVALID_HANDLE_VALUE;
-  ok=ReplaceFileW(path,temp,NULL,0,NULL,NULL)!=0;
-  if(!ok && GetLastError()==ERROR_FILE_NOT_FOUND)
-    ok=MoveFileExW(temp,path,MOVEFILE_WRITE_THROUGH)!=0;
-done:
-  if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
-  if(!ok && temp[0])DeleteFileW(temp);
-  exr_free(bytes);free(path);
-  if(ok) {de.dirty=0;de.saved=1;de_title();set_status(L"DOCX 已保存。");}
-  else set_status(L"无法保存 DOCX；修改仍保留在编辑器中。");
-  return ok;
+  de.dirty=0;de.saved=1;de_title();set_status(L"DOCX 已保存。");return 1;
 }
 static int de_open(const char *path) {
   if(de.doc || !path || strlen(path)>=sizeof(de.path))return 0;

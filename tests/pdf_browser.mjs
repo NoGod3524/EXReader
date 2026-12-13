@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { extname, resolve } from "node:path";
 
-const { chromium } = createRequire(resolve("build/package.json"))("playwright-core");
+const { chromium, firefox } = createRequire(resolve("build/package.json"))("playwright-core");
 const types = {
   ".css": "text/css", ".html": "text/html; charset=utf-8", ".js": "text/javascript",
   ".json": "application/json", ".mjs": "text/javascript", ".pdf": "application/pdf",
@@ -45,13 +45,18 @@ export function capturePageErrors(page) {
   return errors;
 }
 
-export async function runBrowserTests(...tests) {
+export function runBrowserTests(...tests) {
+  return runInBrowser("chrome",...tests);
+}
+
+export async function runInBrowser(name,...tests) {
+  if (!["chrome","firefox"].includes(name)) throw new Error("Unknown browser");
   const server = createServer(serve);
   let browser;
   try {
     await new Promise((ok, fail) => server.once("error", fail).listen(0, "127.0.0.1", ok));
     const origin = "http://127.0.0.1:" + server.address().port;
-    browser = await chromium.launch({
+    browser = name==="firefox" ? await firefox.launch({headless:true, timeout:45000}) : await chromium.launch({
       executablePath: process.env.CHROME || (process.platform === "win32"
         ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome"),
       headless: true, chromiumSandbox: true, timeout: 45000,

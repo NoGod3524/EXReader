@@ -5,6 +5,22 @@
 #include "font_outline_internal.h"
 #include FT_CID_H
 typedef struct exr_pdf_face exr_pdf_face;
+/* Invert a single validated OpenType ssty lookup. Supply a private 65536
+   entry glyph-to-scalar map. Discard it on failure. Added entries have
+   bit 31 set until the caller chooses how to use them. */
+int exr_pdf_script_alternates(FT_Face face,uint32_t *reverse,exr_error *error);
+/* Some CFF substitutes declare the slant only in the PostScript style
+   suffix. Use the same evidence for both selection and synthesis. */
+static inline unsigned exr_pdf_host_style(FT_Face face) {
+  unsigned style=(face->style_flags&FT_STYLE_FLAG_BOLD ? EXR_GLYPH_BOLD : 0) |
+                 (face->style_flags&FT_STYLE_FLAG_ITALIC ? EXR_GLYPH_ITALIC : 0);
+  const char *name=FT_Get_Postscript_Name(face),*suffix=name ? strrchr(name,'-') : NULL;
+  if(suffix) {
+    if(strstr(suffix,"Italic") || strstr(suffix,"Oblique")) style|=EXR_GLYPH_ITALIC;
+    if(strstr(suffix,"Bold")) style|=EXR_GLYPH_BOLD;
+  }
+  return style;
+}
 static inline int exr_pdf_symbol_font(const exr_pdf_font_info *info) {
   return !info->program && !info->composite && info->kind!=EXR_PDF_TYPE3 && info->base_name &&
     (!strcmp(info->base_name,"Symbol") || !strcmp(info->base_name,"ZapfDingbats"));

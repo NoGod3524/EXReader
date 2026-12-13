@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* WP4: Coons (type 6) and tensor-product (type 7) mesh patches.
-   Reference pixels come from MuPDF 1.28.2; DeviceCMYK documents the engine's
-   naive DeviceCMYK model, which intentionally differs from a profile renderer. */
+   RGB reference pixels come from MuPDF 1.28.2. For DeviceCMYK compare
+   with independent conversions of the analytical native patch colours. */
 #include "exreader.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,13 +64,14 @@ int main(int argc,char **argv) {
   near(&a,75,25,178,159,204,4);
   pixel(&a,50,50,rgb); CHECK(rgb[2]>rgb[0]+20);   /* visibly not the planar grey */
   exr_bitmap_free(&a);
-  /* DeviceCMYK uses the documented naive conversion: corner colours are red,
-     cyan, blue and white, so the centre averages to (127,127,191). */
+  /* Include asymmetric positions. Reversing u and v at an off-diagonal
+     point changes the cyan plate even when the other plates are correct. */
   a=render("shading-mesh7-cmyk.pdf");
-  { unsigned rgb[3];double u=.505,v=.505;
-    cmyk_reference((const double[4]){u,(1-u)*(1-v)+u*v,(1-u)*(1-v),0},rgb);
-    near(&a,50,50,(unsigned char)rgb[0],(unsigned char)rgb[1],(unsigned char)rgb[2],3); }
-  { unsigned rgb[3];double u=.905,v=.905;cmyk_reference((const double[4]){v,(1-u)*(1-v)+u*v,(1-u)*(1-v),0},rgb);near(&a,90,90,(unsigned char)rgb[0],(unsigned char)rgb[1],(unsigned char)rgb[2],3); }
+  for(unsigned y=10;y<=90;y+=20) for(unsigned x=10;x<=90;x+=20) {
+    unsigned expected[3];double u=(x+.5)/100,v=(y+.5)/100;
+    cmyk_reference((const double[4]){v,(1-u)*(1-v)+u*v,(1-u)*(1-v),0},expected);
+    near(&a,x,y,(unsigned char)expected[0],(unsigned char)expected[1],(unsigned char)expected[2],3);
+  }
   exr_bitmap_free(&a);
   printf("%u native PDF type 6/7 mesh shading checks passed\n",checks);
   return 0;

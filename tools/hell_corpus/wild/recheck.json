@@ -1,0 +1,4287 @@
+{
+  "after": {
+    "captured_pages": 882,
+    "documents": 500,
+    "exits": 0,
+    "mae": 1.9615319814465408,
+    "opened": 500,
+    "rendered": 477,
+    "similarity": 0.9907424983333334,
+    "ssim": 0.9890140427044025,
+    "text_nonempty": 498,
+    "text_nonempty_exact": 168,
+    "text_ok": 498,
+    "timeouts": 0,
+    "visual_pairs": 477
+  },
+  "baseline_sha256": "770783af666e8ecec31e9b3c645612fda48878401d201e32013bd5cdabe96bcf",
+  "before": {
+    "captured_pages": 681,
+    "documents": 500,
+    "exits": 0,
+    "mae": 1.086843455,
+    "opened": 500,
+    "rendered": 376,
+    "similarity": 0.9951243568592965,
+    "ssim": 0.9939782405319149,
+    "text_nonempty": 398,
+    "text_nonempty_exact": 167,
+    "text_ok": 398,
+    "timeouts": 0,
+    "visual_pairs": 376
+  },
+  "changed": {
+    "acl-archive/P88-1001": {
+      "opened": true,
+      "pages": 6,
+      "rendered": true,
+      "rgba_sha256": "331b8fd2892d5e5b54e21b6a5b125f4dd17471a110c1dd018a125a336bdc591e",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7125,
+      "text_ok": true,
+      "text_sha256": "76603bafbac1df7d57834c57a96ceb82e4102052a8a5653d72be988b2cf5b248",
+      "vs_pdfjs": {
+        "changed": 130644,
+        "chars_compared": 7203,
+        "edits": 78,
+        "exact_pct": 87.688103,
+        "first_text_diff": 1,
+        "mae": 4.57038412,
+        "pixels": 1061120,
+        "similarity": 0.98917118,
+        "ssim": 0.97737789,
+        "ssim_by_target": [
+          0.98057949,
+          0.97417628
+        ],
+        "text_by_target": [
+          0.99645495,
+          0.98271346
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97417628,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P88-1005": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "d76d0508ea9c9f478abb2669c438bad578558e29b94ff47ef83441996798758a",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7645,
+      "text_ok": true,
+      "text_sha256": "6cbdeeed3d6109cba58a192a11421d6378899d724ac092b4992425046523e1af",
+      "vs_pdfjs": {
+        "changed": 134213,
+        "chars_compared": 7768,
+        "edits": 129,
+        "exact_pct": 87.35176,
+        "first_text_diff": 1,
+        "mae": 4.7276604,
+        "pixels": 1061120,
+        "similarity": 0.98339341,
+        "ssim": 0.97584369,
+        "ssim_by_target": [
+          0.97776525,
+          0.97392213
+        ],
+        "text_by_target": [
+          0.97714439,
+          0.98913312
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97392213,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P88-1007": {
+      "opened": true,
+      "pages": 12,
+      "rendered": true,
+      "rgba_sha256": "177f3bceb8310fa972121a61c4b30f54b10f3903c93ddb56002c559305f43f89",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 3952,
+      "text_ok": true,
+      "text_sha256": "83d70ca3f74d984a012958033740a70e144d2786ecadc75342333a8bc232a5a3",
+      "vs_pdfjs": {
+        "changed": 91400,
+        "chars_compared": 4402,
+        "edits": 454,
+        "exact_pct": 91.38646,
+        "first_text_diff": 1,
+        "mae": 3.27441006,
+        "pixels": 1061120,
+        "similarity": 0.89686506,
+        "ssim": 0.98177004,
+        "ssim_by_target": [
+          0.98135713,
+          0.98218295
+        ],
+        "text_by_target": [
+          0.84547882,
+          0.97248737
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.98135713,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P88-1010": {
+      "opened": true,
+      "pages": 12,
+      "rendered": true,
+      "rgba_sha256": "d6955837b74fc306e984815409bc298297caee4d33bdaf0c98a46b3f09a54700",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7923,
+      "text_ok": true,
+      "text_sha256": "6f4b6401f2ab992172cbcf7f5d0bf340907fa748ad6da90f1ddc385ad39eefa8",
+      "vs_pdfjs": {
+        "changed": 136763,
+        "chars_compared": 7971,
+        "edits": 52,
+        "exact_pct": 87.111448,
+        "first_text_diff": 1,
+        "mae": 4.82139626,
+        "pixels": 1061120,
+        "similarity": 0.99347635,
+        "ssim": 0.97629272,
+        "ssim_by_target": [
+          0.97703519,
+          0.97555025
+        ],
+        "text_by_target": [
+          0.99373796,
+          0.99319194
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97555025,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P88-1011": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "6fb57f0cd8d16a9d8d7a60501012f65f1a6dbd5aea7bf016f336bdc902ad5eb2",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9548,
+      "text_ok": true,
+      "text_sha256": "cdec8b9db4738d5ea3e0693363e502f15894b1f9d484fa52e0582cb6b3c9896e",
+      "vs_pdfjs": {
+        "changed": 157862,
+        "chars_compared": 9622,
+        "edits": 76,
+        "exact_pct": 85.123078,
+        "first_text_diff": 1,
+        "mae": 5.45034586,
+        "pixels": 1061120,
+        "similarity": 0.99210143,
+        "ssim": 0.96796312,
+        "ssim_by_target": [
+          0.96997283,
+          0.96595341
+        ],
+        "text_by_target": [
+          0.98862393,
+          0.99524847
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96595341,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P88-1021": {
+      "opened": true,
+      "pages": 9,
+      "rendered": true,
+      "rgba_sha256": "96f9678547601e4fd48636449665a951128f3b4bd6dfe4fc70a187e3a6a1fb0e",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7220,
+      "text_ok": true,
+      "text_sha256": "ee0eada09f8c3ccb5becf259ab19e6695c704288b696485ee303872719d2b19c",
+      "vs_pdfjs": {
+        "changed": 126858,
+        "chars_compared": 7335,
+        "edits": 123,
+        "exact_pct": 88.044896,
+        "first_text_diff": 1,
+        "mae": 4.34579501,
+        "pixels": 1061120,
+        "similarity": 0.98323108,
+        "ssim": 0.97494162,
+        "ssim_by_target": [
+          0.97780616,
+          0.97207709
+        ],
+        "text_by_target": [
+          0.96921255,
+          0.99519838
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97207709,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P88-1023": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "78aa6c0613f3cb7942631c054b1b25534a5e08cea6510761869144c37bf54392",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9809,
+      "text_ok": true,
+      "text_sha256": "cd75fa8ba1f48bce1dbafebb7cd205cca8047a5a44324ebe268a8b1e7c264c34",
+      "vs_pdfjs": {
+        "changed": 162940,
+        "chars_compared": 10788,
+        "edits": 1038,
+        "exact_pct": 84.644527,
+        "first_text_diff": 1,
+        "mae": 5.88649352,
+        "pixels": 1061120,
+        "similarity": 0.90378198,
+        "ssim": 0.9726248,
+        "ssim_by_target": [
+          0.97509389,
+          0.9701557
+        ],
+        "text_by_target": [
+          0.98106796,
+          0.85602879
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.9701557,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P88-1027": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "5ead009e1177b92c2b7f1d003eee73474e89218e6f30fba79b6be6a694062867",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8251,
+      "text_ok": true,
+      "text_sha256": "794aa8b410a8091201acdfb3ffcda8e6e35f5b25a10602cf06d324c7a84e3a85",
+      "vs_pdfjs": {
+        "changed": 145444,
+        "chars_compared": 8259,
+        "edits": 8,
+        "exact_pct": 86.29335,
+        "first_text_diff": 1,
+        "mae": 5.12947734,
+        "pixels": 1061120,
+        "similarity": 0.99903136,
+        "ssim": 0.97767594,
+        "ssim_by_target": [
+          0.97997225,
+          0.97537962
+        ],
+        "text_by_target": [
+          0.99887419,
+          0.99915002
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97537962,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P88-1028": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "179191c6e4840a29b5f97bcab182a3464dcbf1b55f4c1658534e287988c00b98",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8779,
+      "text_ok": true,
+      "text_sha256": "710e7a0b8424d3015e5a7986d8ee6329c494ae2624b5c125965d1e24c7a30b69",
+      "vs_pdfjs": {
+        "changed": 132612,
+        "chars_compared": 9264,
+        "edits": 501,
+        "exact_pct": 87.502639,
+        "first_text_diff": 1,
+        "mae": 4.73053189,
+        "pixels": 1061120,
+        "similarity": 0.94591969,
+        "ssim": 0.97681478,
+        "ssim_by_target": [
+          0.97667344,
+          0.97695612
+        ],
+        "text_by_target": [
+          0.92842145,
+          0.96869565
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97667344,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P88-1032": {
+      "opened": true,
+      "pages": 12,
+      "rendered": true,
+      "rgba_sha256": "012f2175f8d9214dc4d9ed36300b9f571ae74b79c39106cb0df6156822982fdb",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6123,
+      "text_ok": true,
+      "text_sha256": "1ef044909aa359989d7edb1a69503dff59386d21bf4fae58ca75567fbc0ec323",
+      "vs_pdfjs": {
+        "changed": 109339,
+        "chars_compared": 6425,
+        "edits": 340,
+        "exact_pct": 89.695887,
+        "first_text_diff": 1,
+        "mae": 3.74623888,
+        "pixels": 1061120,
+        "similarity": 0.94708171,
+        "ssim": 0.98084433,
+        "ssim_by_target": [
+          0.97846881,
+          0.98321985
+        ],
+        "text_by_target": [
+          0.94523161,
+          0.94954628
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97846881,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P89-1003": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "2e372d455612ec4a684f6d85ae052f963832ebeee57d46cb3272984694d9e4d0",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7658,
+      "text_ok": true,
+      "text_sha256": "3523bd291b3ec0ebc075391160fd3fa0e33666248b218c2a43dca86746638a78",
+      "vs_pdfjs": {
+        "changed": 121822,
+        "chars_compared": 7884,
+        "edits": 234,
+        "exact_pct": 88.519489,
+        "first_text_diff": 1,
+        "mae": 4.2949214,
+        "pixels": 1061120,
+        "similarity": 0.97031963,
+        "ssim": 0.97694342,
+        "ssim_by_target": [
+          0.9790686,
+          0.97481824
+        ],
+        "text_by_target": [
+          0.97485807,
+          0.96630824
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97481824,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P89-1006": {
+      "opened": true,
+      "pages": 9,
+      "rendered": true,
+      "rgba_sha256": "1357d3d421917ca471979277b19259025f0c08a44212885b1c26505cb9e42613",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8673,
+      "text_ok": true,
+      "text_sha256": "d570a68b1435fa23c52ab66e86a721533f905fe6c245b9a149ccb6489e8c4123",
+      "vs_pdfjs": {
+        "changed": 154823,
+        "chars_compared": 8860,
+        "edits": 207,
+        "exact_pct": 85.409473,
+        "first_text_diff": 1,
+        "mae": 5.39714453,
+        "pixels": 1061120,
+        "similarity": 0.97663657,
+        "ssim": 0.97317016,
+        "ssim_by_target": [
+          0.97352866,
+          0.97281166
+        ],
+        "text_by_target": [
+          0.97545455,
+          0.97780269
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97281166,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P89-1007": {
+      "opened": true,
+      "pages": 9,
+      "rendered": true,
+      "rgba_sha256": "95f6e4e02449ac893b22a7fe0ef9b82235d37a120c45cfd8bf45101b11cd3547",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9004,
+      "text_ok": true,
+      "text_sha256": "e307aaea5b4ce9ef74715db1707977c4add07683e6fad09c137c59dbbf93533d",
+      "vs_pdfjs": {
+        "changed": 159202,
+        "chars_compared": 9279,
+        "edits": 283,
+        "exact_pct": 84.996796,
+        "first_text_diff": 1,
+        "mae": 5.55309673,
+        "pixels": 1061120,
+        "similarity": 0.96950102,
+        "ssim": 0.97354382,
+        "ssim_by_target": [
+          0.9757915,
+          0.97129615
+        ],
+        "text_by_target": [
+          0.96303949,
+          0.97521836
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97129615,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P89-1011": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "76e4c1373e4e7efcad61a28a2b3d2d9520be7d5c3959377c8a84c573c25b8cf5",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 11601,
+      "text_ok": true,
+      "text_sha256": "48bb740a3166ee0b726e8ba60de4477f95187437aa91e578bae5a642fbd0199a",
+      "vs_pdfjs": {
+        "changed": 177767,
+        "chars_compared": 11605,
+        "edits": 33,
+        "exact_pct": 83.247229,
+        "first_text_diff": 1,
+        "mae": 6.30217883,
+        "pixels": 1061120,
+        "similarity": 0.9971564,
+        "ssim": 0.97614902,
+        "ssim_by_target": [
+          0.97645736,
+          0.97584069
+        ],
+        "text_by_target": [
+          0.99820112,
+          0.99619583
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97584069,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P89-1012": {
+      "opened": true,
+      "pages": 11,
+      "rendered": true,
+      "rgba_sha256": "76fc4808ee4cf7840297142a70ed2505d013a0f84c1768f51c16771bcfbd4425",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 10397,
+      "text_ok": true,
+      "text_sha256": "048e8f1fda3abac2efdcbf8599b5c38dd74f5655671aca29d82f92e310bd317f",
+      "vs_pdfjs": {
+        "changed": 187576,
+        "chars_compared": 10935,
+        "edits": 548,
+        "exact_pct": 82.322829,
+        "first_text_diff": 1,
+        "mae": 6.56697452,
+        "pixels": 1061120,
+        "similarity": 0.94988569,
+        "ssim": 0.9740929,
+        "ssim_by_target": [
+          0.97518713,
+          0.97299867
+        ],
+        "text_by_target": [
+          0.99917848,
+          0.91031982
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97299867,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P89-1016": {
+      "opened": true,
+      "pages": 9,
+      "rendered": true,
+      "rgba_sha256": "655dab1f1eaa4701793df27be0897cd7c575a8f9894922ab8211cda6593746bc",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7491,
+      "text_ok": true,
+      "text_sha256": "c3f4912e6d17f266a0a22ce92572a42685fee787d12d453e9bd9f4fe7a314c4c",
+      "vs_pdfjs": {
+        "changed": 154103,
+        "chars_compared": 7577,
+        "edits": 102,
+        "exact_pct": 85.477326,
+        "first_text_diff": 1,
+        "mae": 5.46564008,
+        "pixels": 1061120,
+        "similarity": 0.98653821,
+        "ssim": 0.97129913,
+        "ssim_by_target": [
+          0.97182849,
+          0.97076978
+        ],
+        "text_by_target": [
+          0.98549075,
+          0.98744461
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97076978,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P89-1017": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "bac0212d38c20c8b925e6c923f800f3c6a9d4a0b2b82f44ff51082e668a7eb95",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8029,
+      "text_ok": true,
+      "text_sha256": "5d77158ac8a2e21e6d39d606ba02fd5bf792b83801e28ef24ebe74770ee27b1c",
+      "vs_pdfjs": {
+        "changed": 128977,
+        "chars_compared": 8250,
+        "edits": 237,
+        "exact_pct": 87.845201,
+        "first_text_diff": 1,
+        "mae": 4.48663488,
+        "pixels": 1061120,
+        "similarity": 0.97127273,
+        "ssim": 0.97770153,
+        "ssim_by_target": [
+          0.97827294,
+          0.97713013
+        ],
+        "text_by_target": [
+          0.98313849,
+          0.95739085
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97713013,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P89-1019": {
+      "opened": true,
+      "pages": 9,
+      "rendered": true,
+      "rgba_sha256": "0332d909cc35b6ff49e0f6d9c6ae0791e8511910925068f57d8662dd7daa0367",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6137,
+      "text_ok": true,
+      "text_sha256": "5c0c4abebc2b246cfd4c1f49e73616d815673f3ef127704a170c86b6817dd4db",
+      "vs_pdfjs": {
+        "changed": 111123,
+        "chars_compared": 6270,
+        "edits": 143,
+        "exact_pct": 89.527763,
+        "first_text_diff": 1,
+        "mae": 3.83499698,
+        "pixels": 1061120,
+        "similarity": 0.97719298,
+        "ssim": 0.98064633,
+        "ssim_by_target": [
+          0.97583222,
+          0.98546044
+        ],
+        "text_by_target": [
+          0.98633949,
+          0.96158826
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97583222,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P89-1022": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "1ddf04e325b4a30761d0f59075a2058bba395282778933cce99a85205d09bf1a",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7685,
+      "text_ok": true,
+      "text_sha256": "7b6703c62074841138a41b98e579f8ff981c62c4cb2fdb5da69f66b3254fa21e",
+      "vs_pdfjs": {
+        "changed": 135711,
+        "chars_compared": 7793,
+        "edits": 120,
+        "exact_pct": 87.210589,
+        "first_text_diff": 1,
+        "mae": 4.726767,
+        "pixels": 1061120,
+        "similarity": 0.98460157,
+        "ssim": 0.97722366,
+        "ssim_by_target": [
+          0.9777093,
+          0.97673801
+        ],
+        "text_by_target": [
+          0.97736569,
+          0.99103248
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97673801,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P89-1027": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "71276baed73e46ca3a6724bbc1221bceb97bdd64ba76d3c5fcbf059cec69ebd6",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7837,
+      "text_ok": true,
+      "text_sha256": "f1b0ab1bf9ebbe44a441995c3273fb8f896bfb1cc34ca69e3d1f3cfacaa959c9",
+      "vs_pdfjs": {
+        "changed": 141822,
+        "chars_compared": 8276,
+        "edits": 441,
+        "exact_pct": 86.634688,
+        "first_text_diff": 1,
+        "mae": 5.04449073,
+        "pixels": 1061120,
+        "similarity": 0.94671339,
+        "ssim": 0.9748818,
+        "ssim_by_target": [
+          0.97582153,
+          0.97394207
+        ],
+        "text_by_target": [
+          0.94430693,
+          0.9490085
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97394207,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P89-1032": {
+      "opened": true,
+      "pages": 10,
+      "rendered": true,
+      "rgba_sha256": "b6d17eff3c7b2b13b398b0b56aaac688caff41cf25d6526fdf1736e8db6ac286",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8632,
+      "text_ok": true,
+      "text_sha256": "ddbcf09e2a4d31e518986bc128a4afb8ed5f2150eedc8a73a65c2f973be24c13",
+      "vs_pdfjs": {
+        "changed": 145363,
+        "chars_compared": 8635,
+        "edits": 6,
+        "exact_pct": 86.300984,
+        "first_text_diff": 1,
+        "mae": 5.13049325,
+        "pixels": 1061120,
+        "similarity": 0.99930515,
+        "ssim": 0.9769491,
+        "ssim_by_target": [
+          0.98039322,
+          0.97350498
+        ],
+        "text_by_target": [
+          0.99919181,
+          0.99939062
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97350498,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1002": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "67c2d701f90f68d558ca0a07a8c071f22a7e0856ef1a9355224f5283af445c1c",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7494,
+      "text_ok": true,
+      "text_sha256": "c97865439a6078b9ec34b4643c9cf222d80d852e2e42116033cbdbefb4371f4e",
+      "vs_pdfjs": {
+        "changed": 99042,
+        "chars_compared": 7773,
+        "edits": 294,
+        "exact_pct": 90.666277,
+        "first_text_diff": 1,
+        "mae": 5.04093693,
+        "pixels": 1061120,
+        "similarity": 0.96217677,
+        "ssim": 0.96838346,
+        "ssim_by_target": [
+          0.97184589,
+          0.96492104
+        ],
+        "text_by_target": [
+          0.99699864,
+          0.93111003
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96492104,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1006": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "1977d4e8a71efbffe49d2ecf8e863024633c21d44b464e1a7a64e7dcabb79507",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9126,
+      "text_ok": true,
+      "text_sha256": "a7082a4ca24bd5845d82529364e15dbea2c120d7993cee4850f46a7ecf55f153",
+      "vs_pdfjs": {
+        "changed": 128728,
+        "chars_compared": 9153,
+        "edits": 37,
+        "exact_pct": 87.868667,
+        "first_text_diff": 2,
+        "mae": 6.72037187,
+        "pixels": 1061120,
+        "similarity": 0.99595761,
+        "ssim": 0.96121535,
+        "ssim_by_target": [
+          0.96305531,
+          0.95937538
+        ],
+        "text_by_target": [
+          1.0,
+          0.9914923
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.95937538,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1007": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "af87b9091fa193aa95b82104a913442e9c0bef5e91ef2e9e2fe41da4b58ce1d5",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6488,
+      "text_ok": true,
+      "text_sha256": "f7b3a288a4599cdab0fba6bbf8788ac59bfe18114ccbefbc0f6b1ba54891101c",
+      "vs_pdfjs": {
+        "changed": 101995,
+        "chars_compared": 7727,
+        "edits": 1239,
+        "exact_pct": 90.387986,
+        "first_text_diff": 1,
+        "mae": 5.45311558,
+        "pixels": 1061120,
+        "similarity": 0.83965316,
+        "ssim": 0.95127892,
+        "ssim_by_target": [
+          0.96031065,
+          0.94224718
+        ],
+        "text_by_target": [
+          0.93415008,
+          0.7705065
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.94224718,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1011": {
+      "opened": true,
+      "pages": 10,
+      "rendered": true,
+      "rgba_sha256": "240bd2fe3759b6cc1e3ae353425ea284957861fa575cf3f0d823f49efea90e3a",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 5859,
+      "text_ok": true,
+      "text_sha256": "96c7213b90d5a2c6e446a41580b7dd309b149806c28e05a70727595bc607b114",
+      "vs_pdfjs": {
+        "changed": 82170,
+        "chars_compared": 5957,
+        "edits": 100,
+        "exact_pct": 92.256295,
+        "first_text_diff": 1,
+        "mae": 4.42142924,
+        "pixels": 1061120,
+        "similarity": 0.98321303,
+        "ssim": 0.96919707,
+        "ssim_by_target": [
+          0.9738131,
+          0.96458103
+        ],
+        "text_by_target": [
+          0.98824912,
+          0.97943596
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96458103,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1015": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "ae3cac496aad5ecbac9a44b1cf44dec8e5b0b8d930340521c442658837b0651b",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8711,
+      "text_ok": true,
+      "text_sha256": "7c1511714cf5188cbf0366845a812ab2c90b2fe578a301e0708adda8e8aab74c",
+      "vs_pdfjs": {
+        "changed": 124648,
+        "chars_compared": 8770,
+        "edits": 121,
+        "exact_pct": 88.253166,
+        "first_text_diff": 1,
+        "mae": 6.51083195,
+        "pixels": 1061120,
+        "similarity": 0.98620296,
+        "ssim": 0.96173392,
+        "ssim_by_target": [
+          0.96378432,
+          0.95968352
+        ],
+        "text_by_target": [
+          0.97289518,
+          0.99826125
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.95968352,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1017": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "ddedd06ef05a3b9be865697d3940e0c04061e9f58a76a78dc37b0237fdaff623",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9053,
+      "text_ok": true,
+      "text_sha256": "9870df98d81faca3571552760ed0856b41376f4a9e5be936d9e319732ddc5638",
+      "vs_pdfjs": {
+        "changed": 123966,
+        "chars_compared": 9297,
+        "edits": 246,
+        "exact_pct": 88.317438,
+        "first_text_diff": 1,
+        "mae": 6.69101515,
+        "pixels": 1061120,
+        "similarity": 0.97353985,
+        "ssim": 0.95724476,
+        "ssim_by_target": [
+          0.96574904,
+          0.94874049
+        ],
+        "text_by_target": [
+          0.98149556,
+          0.96767564
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.94874049,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1022": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "7b5f7260ee1263e58fe43f2cd26ba2ad3bbcb4aba8871148020d1ccac4fb9ebe",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7511,
+      "text_ok": true,
+      "text_sha256": "35bd5b5033418645af70b4efcf90ba436e1a4209a8c78169c40aaf23948ca1b1",
+      "vs_pdfjs": {
+        "changed": 105074,
+        "chars_compared": 8248,
+        "edits": 761,
+        "exact_pct": 90.097821,
+        "first_text_diff": 1,
+        "mae": 5.42459288,
+        "pixels": 1061120,
+        "similarity": 0.90773521,
+        "ssim": 0.95800499,
+        "ssim_by_target": [
+          0.96613009,
+          0.94987989
+        ],
+        "text_by_target": [
+          0.93848047,
+          0.88773264
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.94987989,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1025": {
+      "opened": true,
+      "pages": 11,
+      "rendered": true,
+      "rgba_sha256": "41cfbae6e31efc30ec2eeb0d796b6eb6149f5b95d3d269554d68e3c9083b3b6a",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8749,
+      "text_ok": true,
+      "text_sha256": "3c7228262892532761ef4ea5b55baf3e18eea499e222fffea44525d97de59578",
+      "vs_pdfjs": {
+        "changed": 114744,
+        "chars_compared": 8910,
+        "edits": 169,
+        "exact_pct": 89.18652,
+        "first_text_diff": 1,
+        "mae": 6.01569568,
+        "pixels": 1061120,
+        "similarity": 0.98103255,
+        "ssim": 0.96456589,
+        "ssim_by_target": [
+          0.96781919,
+          0.96131258
+        ],
+        "text_by_target": [
+          0.96889826,
+          0.99003127
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96131258,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1029": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "f323f7ce535f6e7e4804002fbe2ecd7380d1b904bbbf41095db25212fdf32b8c",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9438,
+      "text_ok": true,
+      "text_sha256": "e135c7c23142ccc35cbe58fe20f57cca367397d98bff2d475cde16acf426f4a9",
+      "vs_pdfjs": {
+        "changed": 120203,
+        "chars_compared": 9446,
+        "edits": 8,
+        "exact_pct": 88.672063,
+        "first_text_diff": 2,
+        "mae": 6.24147316,
+        "pixels": 1061120,
+        "similarity": 0.99915308,
+        "ssim": 0.96714681,
+        "ssim_by_target": [
+          0.96783213,
+          0.9664615
+        ],
+        "text_by_target": [
+          1.0,
+          0.99840859
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.9664615,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1034": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "95d7bc579417285786d41338153fb23ca790e9d7f2b7c826aa1ed3f6806d0d5b",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6420,
+      "text_ok": true,
+      "text_sha256": "215d0f5ad700f28196fd45478378212dff3165536880d7cd3fb17fd8b19911b7",
+      "vs_pdfjs": {
+        "changed": 84381,
+        "chars_compared": 6484,
+        "edits": 66,
+        "exact_pct": 92.04793,
+        "first_text_diff": 1,
+        "mae": 4.50087737,
+        "pixels": 1061120,
+        "similarity": 0.9898211,
+        "ssim": 0.97023067,
+        "ssim_by_target": [
+          0.96480921,
+          0.97565213
+        ],
+        "text_by_target": [
+          0.9908046,
+          0.9883223
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96480921,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P90-1036": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "0c9b9c324c09ebc1f9419df7d7741a5a1bdb9c08014b5ec09ea4aed201ef3216",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 10718,
+      "text_ok": true,
+      "text_sha256": "cee26d5f3b4c949c8fce36d3357a2fc68d1740f5495c9121ebd650ab6d09e13b",
+      "vs_pdfjs": {
+        "changed": 145695,
+        "chars_compared": 11000,
+        "edits": 290,
+        "exact_pct": 86.269696,
+        "first_text_diff": 1,
+        "mae": 7.58745948,
+        "pixels": 1061120,
+        "similarity": 0.97363636,
+        "ssim": 0.94914188,
+        "ssim_by_target": [
+          0.95047169,
+          0.94781207
+        ],
+        "text_by_target": [
+          0.96308096,
+          0.98358051
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.94781207,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P90-1037": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "db650bf6629c345b4a908ae3eadc472a545cf9fbc62c1be7e27ab1737345a68f",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8099,
+      "text_ok": true,
+      "text_sha256": "5e3f7af95106c4c7343685d6d7b9fb83abe455e70182eca08d2e15acb98c8387",
+      "vs_pdfjs": {
+        "changed": 107329,
+        "chars_compared": 8177,
+        "edits": 86,
+        "exact_pct": 89.88531,
+        "first_text_diff": 1,
+        "mae": 5.67266662,
+        "pixels": 1061120,
+        "similarity": 0.9894827,
+        "ssim": 0.96525835,
+        "ssim_by_target": [
+          0.96009771,
+          0.97041899
+        ],
+        "text_by_target": [
+          0.98748603,
+          0.99189627
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96009771,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P90-1039": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "1796dd6610220afd27c46afb9f21c51efdfa0cf0dd8843e9753de2acab8fab43",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7614,
+      "text_ok": true,
+      "text_sha256": "48b6138fbd946931e6d99dfc6fbf210b3afbd906e65cb208619199ffae7a2811",
+      "vs_pdfjs": {
+        "changed": 119945,
+        "chars_compared": 7808,
+        "edits": 230,
+        "exact_pct": 88.696377,
+        "first_text_diff": 1,
+        "mae": 6.32208516,
+        "pixels": 1061120,
+        "similarity": 0.97054303,
+        "ssim": 0.96174167,
+        "ssim_by_target": [
+          0.96186275,
+          0.96162058
+        ],
+        "text_by_target": [
+          0.97511111,
+          0.9643289
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96162058,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1001": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "0a50b9e47ad9b9ebf1456524460a1825daa2479f53b890189be5dc584a56e234",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8053,
+      "text_ok": true,
+      "text_sha256": "dbf06a7723d624e8ed8255da9f4c5dced89dea006ae048e1bf908284ba3de60b",
+      "vs_pdfjs": {
+        "changed": 146503,
+        "chars_compared": 8568,
+        "edits": 519,
+        "exact_pct": 86.19355,
+        "first_text_diff": 1,
+        "mae": 5.14462455,
+        "pixels": 1061120,
+        "similarity": 0.93942577,
+        "ssim": 0.96828871,
+        "ssim_by_target": [
+          0.9697267,
+          0.96685072
+        ],
+        "text_by_target": [
+          0.9144025,
+          0.96303017
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96685072,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1002": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "dca1fd5d944d061f61aa680457a0fe425a37a1489d0bd9b5346ff3fb065cf4b3",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6600,
+      "text_ok": true,
+      "text_sha256": "5cddf2942cd0a42eb9d367022e774758a86326f874cb973cf6594f300992a2fd",
+      "vs_pdfjs": {
+        "changed": 127962,
+        "chars_compared": 6882,
+        "edits": 282,
+        "exact_pct": 87.940855,
+        "first_text_diff": 1,
+        "mae": 4.45112994,
+        "pixels": 1061120,
+        "similarity": 0.95902354,
+        "ssim": 0.9730121,
+        "ssim_by_target": [
+          0.97006524,
+          0.97595895
+        ],
+        "text_by_target": [
+          0.93907837,
+          0.98421572
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97006524,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P91-1003": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "431b0dd3cbc0e3a015c12554393c4d40eb27d0654629979d86a6074c53394f64",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7796,
+      "text_ok": true,
+      "text_sha256": "a401090a894d06d4af36d33b122fb42e747d92d50c1e2f94a0d57331e36540fa",
+      "vs_pdfjs": {
+        "changed": 142022,
+        "chars_compared": 8264,
+        "edits": 468,
+        "exact_pct": 86.61584,
+        "first_text_diff": 1,
+        "mae": 4.94494779,
+        "pixels": 1061120,
+        "similarity": 0.94336883,
+        "ssim": 0.97014911,
+        "ssim_by_target": [
+          0.97503634,
+          0.96526187
+        ],
+        "text_by_target": [
+          0.90193408,
+          0.97648596
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96526187,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1006": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "d603f8236ba813c7f45673e90643073dff36ddb07db0da308641362b2aa7e2ed",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 5893,
+      "text_ok": true,
+      "text_sha256": "00bbfd968e2eea6b8ce43cfd9eed4096737523c00e7996cb166b718632aec713",
+      "vs_pdfjs": {
+        "changed": 115576,
+        "chars_compared": 5976,
+        "edits": 89,
+        "exact_pct": 89.108112,
+        "first_text_diff": 1,
+        "mae": 4.09337681,
+        "pixels": 1061120,
+        "similarity": 0.9851071,
+        "ssim": 0.97287742,
+        "ssim_by_target": [
+          0.97119227,
+          0.97456257
+        ],
+        "text_by_target": [
+          0.98731444,
+          0.98150594
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97119227,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P91-1008": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "4497ebd045adb53999809973a939149f8689a298dffbdcb43b347c0dd224b8b2",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6189,
+      "text_ok": true,
+      "text_sha256": "0aea53f64f1868011f1583ad538c275804dd131d692414f2e3515e3c858a7d75",
+      "vs_pdfjs": {
+        "changed": 110716,
+        "chars_compared": 6363,
+        "edits": 176,
+        "exact_pct": 89.566119,
+        "first_text_diff": 1,
+        "mae": 3.92481246,
+        "pixels": 1061120,
+        "similarity": 0.97234009,
+        "ssim": 0.97406413,
+        "ssim_by_target": [
+          0.97494098,
+          0.97318727
+        ],
+        "text_by_target": [
+          0.99274448,
+          0.95208268
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97318727,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1010": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "e5f6d0d60a350640184f048684f90ef0ca22c67da8141446c71e963eeb591735",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9098,
+      "text_ok": true,
+      "text_sha256": "cef2f7505afb7f18954686018eff974af503306e9065a05c01b003bdf04d5c30",
+      "vs_pdfjs": {
+        "changed": 166484,
+        "chars_compared": 9314,
+        "edits": 220,
+        "exact_pct": 84.31054,
+        "first_text_diff": 1,
+        "mae": 5.87267604,
+        "pixels": 1061120,
+        "similarity": 0.97637964,
+        "ssim": 0.9717524,
+        "ssim_by_target": [
+          0.97643631,
+          0.9670685
+        ],
+        "text_by_target": [
+          0.94678089,
+          0.99725375
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.9670685,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1020": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "5c70ea0331d9d8acc581c39091b9eb29cfbe16bb54a5cf1be9b3329b88e5b8df",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6923,
+      "text_ok": true,
+      "text_sha256": "b4e423edad5c5f351fb31c398491b2aec447782b185866630a099b0b8295986c",
+      "vs_pdfjs": {
+        "changed": 124200,
+        "chars_compared": 7217,
+        "edits": 294,
+        "exact_pct": 88.295386,
+        "first_text_diff": 1,
+        "mae": 4.34222425,
+        "pixels": 1061120,
+        "similarity": 0.95926285,
+        "ssim": 0.97987151,
+        "ssim_by_target": [
+          0.98127786,
+          0.97846517
+        ],
+        "text_by_target": [
+          0.92943548,
+          0.98691589
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97846517,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1023": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "b6f2dfb93a669f0bdcacc8be73651ed1366f18b3851ecae7ed5e6c23e705d65a",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7100,
+      "text_ok": true,
+      "text_sha256": "815174013a743451ddd1559c247ad747106dfde63a825d70ca77db051dfa36a6",
+      "vs_pdfjs": {
+        "changed": 129192,
+        "chars_compared": 7158,
+        "edits": 64,
+        "exact_pct": 87.82494,
+        "first_text_diff": 1,
+        "mae": 4.46839943,
+        "pixels": 1061120,
+        "similarity": 0.99105896,
+        "ssim": 0.9797887,
+        "ssim_by_target": [
+          0.98159973,
+          0.97797767
+        ],
+        "text_by_target": [
+          0.99940048,
+          0.98377813
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97797767,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1026": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "cd82213ff62a3fc9bbd63304800fb40f140dfaeb11f0c6c1f96aa173adb8b721",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 4316,
+      "text_ok": true,
+      "text_sha256": "7b08f2d14966818a1850559c03c995b82b5a2d7ba145bd60c80649866f926893",
+      "vs_pdfjs": {
+        "changed": 94661,
+        "chars_compared": 4670,
+        "edits": 362,
+        "exact_pct": 91.079143,
+        "first_text_diff": 1,
+        "mae": 3.43460589,
+        "pixels": 1061120,
+        "similarity": 0.92248394,
+        "ssim": 0.98064018,
+        "ssim_by_target": [
+          0.97641368,
+          0.98486667
+        ],
+        "text_by_target": [
+          0.92568564,
+          0.91399531
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97641368,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P91-1031": {
+      "opened": true,
+      "pages": 9,
+      "rendered": true,
+      "rgba_sha256": "6e3b10b148f8ac62d7496c9dbd768e72a8bf4285c14d204b458c35fd09fb4885",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6634,
+      "text_ok": true,
+      "text_sha256": "0a432a6131f7b598de0017f531edf26816c503af4a2038094d6c4c7828d08ecc",
+      "vs_pdfjs": {
+        "changed": 129699,
+        "chars_compared": 6634,
+        "edits": 10,
+        "exact_pct": 87.77716,
+        "first_text_diff": 1,
+        "mae": 4.60771732,
+        "pixels": 1061120,
+        "similarity": 0.99849261,
+        "ssim": 0.97686161,
+        "ssim_by_target": [
+          0.97618886,
+          0.97753436
+        ],
+        "text_by_target": [
+          0.99973454,
+          0.99686083
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97618886,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P91-1034": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "9600f7e5032ec7af85418ef8c154b4b7dee13926895f8ebc6f73c2d3e9e65f32",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6206,
+      "text_ok": true,
+      "text_sha256": "1d104c632e41953ca8d82a79f25ac380b2b926cf63adcb4248e11e6f5701f326",
+      "vs_pdfjs": {
+        "changed": 119885,
+        "chars_compared": 6287,
+        "edits": 81,
+        "exact_pct": 88.702032,
+        "first_text_diff": 1,
+        "mae": 4.19774484,
+        "pixels": 1061120,
+        "similarity": 0.98711627,
+        "ssim": 0.97210845,
+        "ssim_by_target": [
+          0.97541328,
+          0.96880361
+        ],
+        "text_by_target": [
+          0.97983193,
+          0.99365942
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96880361,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1035": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "d39cf26620aeb54cc16fafe833b6d4d92d0f24beafc552eb2037c1dffe46ebb4",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8685,
+      "text_ok": true,
+      "text_sha256": "36f49601ca178976591a25c3b7c1693f87db535512781b24e83b094ce87e7298",
+      "vs_pdfjs": {
+        "changed": 151102,
+        "chars_compared": 8725,
+        "edits": 86,
+        "exact_pct": 85.76014,
+        "first_text_diff": 1,
+        "mae": 5.39917351,
+        "pixels": 1061120,
+        "similarity": 0.99014327,
+        "ssim": 0.97103828,
+        "ssim_by_target": [
+          0.97426327,
+          0.96781329
+        ],
+        "text_by_target": [
+          0.98707268,
+          0.99218154
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96781329,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1037": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "3fa8cb156bd055b0e7017763eb6a44962cac6875b51d99b5d1b030cd2cb00e28",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8873,
+      "text_ok": true,
+      "text_sha256": "f5a2b4931f066ded06463a0b4e83cea0a5436dd9459c00bf3623784b7fb03b21",
+      "vs_pdfjs": {
+        "changed": 161263,
+        "chars_compared": 8932,
+        "edits": 69,
+        "exact_pct": 84.802567,
+        "first_text_diff": 1,
+        "mae": 5.58037168,
+        "pixels": 1061120,
+        "similarity": 0.99227497,
+        "ssim": 0.97373994,
+        "ssim_by_target": [
+          0.97562109,
+          0.97185879
+        ],
+        "text_by_target": [
+          0.98758491,
+          0.99656873
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97185879,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1044": {
+      "opened": true,
+      "pages": 2,
+      "rendered": true,
+      "rgba_sha256": "08340d2fd776041910dbb459d601b3cecd762fa34d3078ba7fb8f495a6f3d905",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8955,
+      "text_ok": true,
+      "text_sha256": "83e27e4d5e14bfce724db7d8338dbc400862056004d36b66a32d736b71521fed",
+      "vs_pdfjs": {
+        "changed": 161138,
+        "chars_compared": 9124,
+        "edits": 169,
+        "exact_pct": 84.814347,
+        "first_text_diff": 1,
+        "mae": 5.82380786,
+        "pixels": 1061120,
+        "similarity": 0.98147742,
+        "ssim": 0.9687947,
+        "ssim_by_target": [
+          0.97502154,
+          0.96256786
+        ],
+        "text_by_target": [
+          0.96229224,
+          0.99666209
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96256786,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1049": {
+      "opened": true,
+      "pages": 2,
+      "rendered": true,
+      "rgba_sha256": "4e479a7b8d1275125947583ffe57fec14047f28ea1e9af87e336b2cf3ae6947b",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7230,
+      "text_ok": true,
+      "text_sha256": "b6f4c6408194d6f5474e2d662679d6674b365b96c68f119348437701ca5baacb",
+      "vs_pdfjs": {
+        "changed": 129686,
+        "chars_compared": 7310,
+        "edits": 100,
+        "exact_pct": 87.778385,
+        "first_text_diff": 1,
+        "mae": 4.59526444,
+        "pixels": 1061120,
+        "similarity": 0.98632011,
+        "ssim": 0.97991873,
+        "ssim_by_target": [
+          0.97986022,
+          0.97997724
+        ],
+        "text_by_target": [
+          0.98158097,
+          0.99176713
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97986022,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P91-1051": {
+      "opened": true,
+      "pages": 2,
+      "rendered": true,
+      "rgba_sha256": "4bebc99c218865d281b08698581984c979e1dc0ee7f2d9314c4ca2132c18470b",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 10279,
+      "text_ok": true,
+      "text_sha256": "48617fd62a82f11d1ba05451e98159f076b6a81e864a847d160d70c27ae14b60",
+      "vs_pdfjs": {
+        "changed": 186175,
+        "chars_compared": 10292,
+        "edits": 13,
+        "exact_pct": 82.454859,
+        "first_text_diff": 1,
+        "mae": 6.61821754,
+        "pixels": 1061120,
+        "similarity": 0.99873688,
+        "ssim": 0.96215556,
+        "ssim_by_target": [
+          0.96842377,
+          0.95588734
+        ],
+        "text_by_target": [
+          0.9993636,
+          0.99820724
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.95588734,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P91-1056": {
+      "opened": true,
+      "pages": 2,
+      "rendered": true,
+      "rgba_sha256": "629d093fb8f269be2dff578bfdebe58bccacb68304303c9eb50a458606766a1c",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9568,
+      "text_ok": true,
+      "text_sha256": "1cb3407cd48878d17bb3bb318131944e5d2e61f190f226dc731ccc6a61e4aa60",
+      "vs_pdfjs": {
+        "changed": 177932,
+        "chars_compared": 9719,
+        "edits": 155,
+        "exact_pct": 83.23168,
+        "first_text_diff": 1,
+        "mae": 6.38009462,
+        "pixels": 1061120,
+        "similarity": 0.98405186,
+        "ssim": 0.96976331,
+        "ssim_by_target": [
+          0.97465707,
+          0.96486955
+        ],
+        "text_by_target": [
+          0.97112861,
+          0.99384949
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96486955,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1002": {
+      "opened": true,
+      "pages": 6,
+      "rendered": true,
+      "rgba_sha256": "97d3708eb9035ed26ca0b11da66168e927081c4dec5d59df7438f28eae570d39",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7850,
+      "text_ok": true,
+      "text_sha256": "1268c6fa9ca4a0b3801dcef3269d5e1e4ee216b480db061f8eccec1ced129a8d",
+      "vs_pdfjs": {
+        "changed": 146935,
+        "chars_compared": 7926,
+        "edits": 76,
+        "exact_pct": 86.152839,
+        "first_text_diff": 1,
+        "mae": 5.15935709,
+        "pixels": 1061120,
+        "similarity": 0.9904113,
+        "ssim": 0.97225347,
+        "ssim_by_target": [
+          0.97641371,
+          0.96809323
+        ],
+        "text_by_target": [
+          0.99198167,
+          0.98917456
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96809323,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1006": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "6cf34f1577dfe304c096dc3be96674f8e839334f5c830fbc197014f9564bee0f",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 10223,
+      "text_ok": true,
+      "text_sha256": "d3411ac118626c8f29fc7491ad5c9f3db4ede7a7a552bf9854d6091eeb90a111",
+      "vs_pdfjs": {
+        "changed": 172569,
+        "chars_compared": 10829,
+        "edits": 608,
+        "exact_pct": 83.737089,
+        "first_text_diff": 1,
+        "mae": 6.16361769,
+        "pixels": 1061120,
+        "similarity": 0.94385446,
+        "ssim": 0.95509596,
+        "ssim_by_target": [
+          0.95966629,
+          0.95052562
+        ],
+        "text_by_target": [
+          0.93761106,
+          0.94934074
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.95052562,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1007": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "42ff6ce989dc56d45be4b2b9563353a0490cedc8f59be37fcc25c005d9e0521b",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8754,
+      "text_ok": true,
+      "text_sha256": "4bb537f14ca8cbf0698f50d07a7d31fe9716b354f0e8b7fa5cf337b918316ff2",
+      "vs_pdfjs": {
+        "changed": 156213,
+        "chars_compared": 9000,
+        "edits": 258,
+        "exact_pct": 85.278479,
+        "first_text_diff": 1,
+        "mae": 5.33486316,
+        "pixels": 1061120,
+        "similarity": 0.97133333,
+        "ssim": 0.97030935,
+        "ssim_by_target": [
+          0.9682901,
+          0.97232859
+        ],
+        "text_by_target": [
+          0.96824395,
+          0.97479388
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.9682901,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P92-1010": {
+      "opened": true,
+      "pages": 9,
+      "rendered": true,
+      "rgba_sha256": "6335cf063734b68510634fa642727bd60ba86411264626717557dd2e8bf2f7b7",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8872,
+      "text_ok": true,
+      "text_sha256": "5f3d6288c73a9672af72731f21c93158feb4329cf6818c097871a2fb3f3160db",
+      "vs_pdfjs": {
+        "changed": 156751,
+        "chars_compared": 9142,
+        "edits": 306,
+        "exact_pct": 85.227778,
+        "first_text_diff": 1,
+        "mae": 5.45180093,
+        "pixels": 1061120,
+        "similarity": 0.96652811,
+        "ssim": 0.96726989,
+        "ssim_by_target": [
+          0.96459007,
+          0.96994971
+        ],
+        "text_by_target": [
+          0.97635605,
+          0.95449014
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96459007,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P92-1014": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "5b8326df661bd27b20868f541cc996469b474c924f7eb0df6e2d0fbbf368b356",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8228,
+      "text_ok": true,
+      "text_sha256": "a2e377cfdc595250581f7b712f73f9fd065aedfb777ef2ca63a69a1d2038e042",
+      "vs_pdfjs": {
+        "changed": 154337,
+        "chars_compared": 8319,
+        "edits": 101,
+        "exact_pct": 85.455274,
+        "first_text_diff": 1,
+        "mae": 5.39892472,
+        "pixels": 1061120,
+        "similarity": 0.98785912,
+        "ssim": 0.97385953,
+        "ssim_by_target": [
+          0.97529712,
+          0.97242195
+        ],
+        "text_by_target": [
+          0.98007876,
+          0.99625187
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97242195,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1021": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "a7a400f08650943bedddb462aadbb88756c51c889624c11ae9d4772362e6c5ae",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6940,
+      "text_ok": true,
+      "text_sha256": "9a1808a9c3149b17dd194419316e0e775fb97c1e573eb51a61cb7e391e3a0039",
+      "vs_pdfjs": {
+        "changed": 140898,
+        "chars_compared": 7077,
+        "edits": 137,
+        "exact_pct": 86.721766,
+        "first_text_diff": 1,
+        "mae": 4.94578653,
+        "pixels": 1061120,
+        "similarity": 0.98064151,
+        "ssim": 0.96726442,
+        "ssim_by_target": [
+          0.97189927,
+          0.96262958
+        ],
+        "text_by_target": [
+          0.98081925,
+          0.98050487
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96262958,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1027": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "b9326e1c40fa62342dd473607716cd4ce17be6c2faf143ff40c37fefb88ddd2f",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7250,
+      "text_ok": true,
+      "text_sha256": "73e38cd1d965d0f178c4c425b57ec84186f5e52a4975bacd0a5a3106721f1380",
+      "vs_pdfjs": {
+        "changed": 135980,
+        "chars_compared": 7410,
+        "edits": 164,
+        "exact_pct": 87.185238,
+        "first_text_diff": 1,
+        "mae": 4.76050117,
+        "pixels": 1061120,
+        "similarity": 0.97786775,
+        "ssim": 0.97263024,
+        "ssim_by_target": [
+          0.97647472,
+          0.96878576
+        ],
+        "text_by_target": [
+          0.97693018,
+          0.97860063
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96878576,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1029": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "c87449510283c9ee40bd7e828ee73f2cb1adeff7bb9a906fc875823635dbd148",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 3662,
+      "text_ok": true,
+      "text_sha256": "42190486152ca2a23e0ad8827b2f28810332067163f56f6711acc0488661d391",
+      "vs_pdfjs": {
+        "changed": 73327,
+        "chars_compared": 3710,
+        "edits": 54,
+        "exact_pct": 93.08966,
+        "first_text_diff": 1,
+        "mae": 2.50638005,
+        "pixels": 1061120,
+        "similarity": 0.98544474,
+        "ssim": 0.98453749,
+        "ssim_by_target": [
+          0.98158726,
+          0.98748773
+        ],
+        "text_by_target": [
+          0.99193206,
+          0.97416974
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.98158726,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P92-1030": {
+      "opened": true,
+      "pages": 9,
+      "rendered": true,
+      "rgba_sha256": "3777a653ae1e11493dcf7665c9e4c882181d00d6d41ec83520af3da57d1de5dd",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8584,
+      "text_ok": true,
+      "text_sha256": "4842d2c0d8ec34bd1eea17dd7e6759c7e2dd8de9531b63352bbc720d2d17cd22",
+      "vs_pdfjs": {
+        "changed": 153524,
+        "chars_compared": 8721,
+        "edits": 185,
+        "exact_pct": 85.531891,
+        "first_text_diff": 1,
+        "mae": 5.43354569,
+        "pixels": 1061120,
+        "similarity": 0.97878684,
+        "ssim": 0.96831767,
+        "ssim_by_target": [
+          0.96850926,
+          0.96812608
+        ],
+        "text_by_target": [
+          0.97539098,
+          0.98216327
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96812608,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1039": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "9e3ead0c1f81ef0d5fc50293e8f49b055fd1ae2ed6c89a408b13bd0dea9dc1c6",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8148,
+      "text_ok": true,
+      "text_sha256": "e06d31b7873e3cf9c7aaec29132ded7f40a51d04990442bdcd3dd49aad349ae4",
+      "vs_pdfjs": {
+        "changed": 151130,
+        "chars_compared": 8250,
+        "edits": 102,
+        "exact_pct": 85.757502,
+        "first_text_diff": 1,
+        "mae": 5.24015286,
+        "pixels": 1061120,
+        "similarity": 0.98763636,
+        "ssim": 0.97459532,
+        "ssim_by_target": [
+          0.97860215,
+          0.9705885
+        ],
+        "text_by_target": [
+          0.97417722,
+          1.0
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.9705885,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1042": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "9d1b7a078fb1178001e9ecfcd11a40b8b0dab5a5bd42d0834f8b9d24afb32291",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6536,
+      "text_ok": true,
+      "text_sha256": "9ebe378c6fe4d7a28d9274f6251b971b4303084cb34cb312277f9d322541a682",
+      "vs_pdfjs": {
+        "changed": 134785,
+        "chars_compared": 6731,
+        "edits": 207,
+        "exact_pct": 87.297855,
+        "first_text_diff": 1,
+        "mae": 4.75742046,
+        "pixels": 1061120,
+        "similarity": 0.96924677,
+        "ssim": 0.97324734,
+        "ssim_by_target": [
+          0.97207062,
+          0.97442406
+        ],
+        "text_by_target": [
+          0.99533991,
+          0.93837172
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97207062,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P92-1047": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "881953dc785262a7b8cfc099a833df26ab354d5880fe6f1e3317a626c11bfb02",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 6745,
+      "text_ok": true,
+      "text_sha256": "61408744404d7ba6c0c906a125a2e63a9e868aeaa8edc46963872f7a24f59ab3",
+      "vs_pdfjs": {
+        "changed": 157571,
+        "chars_compared": 6745,
+        "edits": 0,
+        "exact_pct": 85.150501,
+        "mae": 5.57942551,
+        "pixels": 1061120,
+        "similarity": 1.0,
+        "ssim": 0.97450175,
+        "ssim_by_target": [
+          0.97692292,
+          0.97208058
+        ],
+        "text_by_target": [
+          1.0,
+          1.0
+        ],
+        "text_exact": true,
+        "worst_ssim": 0.97208058,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1048": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "668daeb44338242bec74a4fdf064a27b5c7bcd81d1305dffeb355d2679cc7d00",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9640,
+      "text_ok": true,
+      "text_sha256": "7fcd7d48993c8906d66527472ae26da7b410465ce5a93c32eb90f73a3d4c689e",
+      "vs_pdfjs": {
+        "changed": 173508,
+        "chars_compared": 9667,
+        "edits": 27,
+        "exact_pct": 83.648598,
+        "first_text_diff": 1,
+        "mae": 6.14194813,
+        "pixels": 1061120,
+        "similarity": 0.99720699,
+        "ssim": 0.97340567,
+        "ssim_by_target": [
+          0.9767532,
+          0.97005813
+        ],
+        "text_by_target": [
+          0.9974903,
+          0.99697199
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97005813,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1050": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "ee64508101be9a88b0c27c241049f9918f663a5063821935b6e18f5a8546b69b",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8692,
+      "text_ok": true,
+      "text_sha256": "beee8f3aeefaef81832d3d962b554a51ffbb74e87ece8f8ce5faa3974fa90b15",
+      "vs_pdfjs": {
+        "changed": 159738,
+        "chars_compared": 8883,
+        "edits": 197,
+        "exact_pct": 84.946283,
+        "first_text_diff": 1,
+        "mae": 5.62398786,
+        "pixels": 1061120,
+        "similarity": 0.97782281,
+        "ssim": 0.9696469,
+        "ssim_by_target": [
+          0.97358717,
+          0.96570663
+        ],
+        "text_by_target": [
+          0.97149123,
+          0.9832601
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96570663,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P92-1053": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "e654b48775d187bb0772799e472446cd42d1c392d8a85db7c3077f74623c812d",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8497,
+      "text_ok": true,
+      "text_sha256": "5718471025f35d5c62eadff5c58d68bf8714ee0b204a456b5563af1aa8b0bb4b",
+      "vs_pdfjs": {
+        "changed": 160981,
+        "chars_compared": 8866,
+        "edits": 381,
+        "exact_pct": 84.829143,
+        "first_text_diff": 1,
+        "mae": 5.80117612,
+        "pixels": 1061120,
+        "similarity": 0.95702684,
+        "ssim": 0.96557367,
+        "ssim_by_target": [
+          0.97135698,
+          0.95979036
+        ],
+        "text_by_target": [
+          0.93669872,
+          0.97188598
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.95979036,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1001": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "6b5a9830887b769b8fadface5a69a63760079077239ad3d1a21092fd77dcb3cf",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 5880,
+      "text_ok": true,
+      "text_sha256": "418c653a2c62b777e744657a2940443f478ce01d6fbc49b081e808d024c4864c",
+      "vs_pdfjs": {
+        "changed": 157612,
+        "chars_compared": 5974,
+        "edits": 130,
+        "exact_pct": 85.146638,
+        "first_text_diff": 1,
+        "mae": 5.47469749,
+        "pixels": 1061120,
+        "similarity": 0.97823904,
+        "ssim": 0.96090047,
+        "ssim_by_target": [
+          0.96870265,
+          0.95309829
+        ],
+        "text_by_target": [
+          0.99644634,
+          0.93439817
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.95309829,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1015": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "8453f2e3e943a96733bfbcadb8caa832fdbebd480c8bc96a2954cbb46e3488d1",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9085,
+      "text_ok": true,
+      "text_sha256": "efeeefc7f5154aff1447e0193412b023e128e0a408eefca23282276f561da7df",
+      "vs_pdfjs": {
+        "changed": 145044,
+        "chars_compared": 9458,
+        "edits": 375,
+        "exact_pct": 86.331046,
+        "first_text_diff": 1,
+        "mae": 5.13562274,
+        "pixels": 1061120,
+        "similarity": 0.96035103,
+        "ssim": 0.95864126,
+        "ssim_by_target": [
+          0.96408928,
+          0.95319325
+        ],
+        "text_by_target": [
+          0.92032443,
+          0.9922142
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.95319325,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1022": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "dff5e0c0908cf1069f7519d521ecdb2e0d6404b0dc04b4316f99968f6c80b957",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8606,
+      "text_ok": true,
+      "text_sha256": "a1d83ee0cf4f2b96bde5ce1dc3639e165eddd50eea1150369aeccd1feecc459d",
+      "vs_pdfjs": {
+        "changed": 161462,
+        "chars_compared": 8799,
+        "edits": 199,
+        "exact_pct": 84.783813,
+        "first_text_diff": 1,
+        "mae": 5.64592977,
+        "pixels": 1061120,
+        "similarity": 0.97738379,
+        "ssim": 0.96570259,
+        "ssim_by_target": [
+          0.96783505,
+          0.96357014
+        ],
+        "text_by_target": [
+          0.97690217,
+          0.97786904
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96357014,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1023": {
+      "opened": true,
+      "pages": 11,
+      "rendered": true,
+      "rgba_sha256": "ded2a5301e610af7314a52b2fd316ccc8b1b7b204ae29eb6b7f9fa7c92642c7c",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8973,
+      "text_ok": true,
+      "text_sha256": "caf23a70ca113673b32f3465e09696cd5dea2c699cbf5fbaa7dc0b23f42ab83c",
+      "vs_pdfjs": {
+        "changed": 159808,
+        "chars_compared": 9030,
+        "edits": 59,
+        "exact_pct": 84.939686,
+        "first_text_diff": 1,
+        "mae": 5.54625679,
+        "pixels": 1061120,
+        "similarity": 0.99346622,
+        "ssim": 0.96863476,
+        "ssim_by_target": [
+          0.96941718,
+          0.96785234
+        ],
+        "text_by_target": [
+          0.98814139,
+          0.998493
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96785234,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1024": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "0fe5c3bbe2251f4f30171c9dab94a1ad1da9c79d049a4c727f20d5623c390a96",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9193,
+      "text_ok": true,
+      "text_sha256": "688cb701ce837781c75e8a5b8c5b1e0a39ce06105e242067ac784a4c99b12bf7",
+      "vs_pdfjs": {
+        "changed": 162690,
+        "chars_compared": 9343,
+        "edits": 150,
+        "exact_pct": 84.668087,
+        "first_text_diff": 1,
+        "mae": 5.66586814,
+        "pixels": 1061120,
+        "similarity": 0.9839452,
+        "ssim": 0.96668361,
+        "ssim_by_target": [
+          0.96469736,
+          0.96866985
+        ],
+        "text_by_target": [
+          0.97733306,
+          0.99122807
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96469736,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P93-1026": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "c07ee05b42ebd3bf3b135501ac3da46cfc2494576264b324b3021c2d6be6d1e2",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9081,
+      "text_ok": true,
+      "text_sha256": "cafa19c29189730f04c986223fbecb8d68a157a0707b525170a6c87645e3246c",
+      "vs_pdfjs": {
+        "changed": 157004,
+        "chars_compared": 9470,
+        "edits": 395,
+        "exact_pct": 85.203935,
+        "first_text_diff": 1,
+        "mae": 5.488629,
+        "pixels": 1061120,
+        "similarity": 0.95828933,
+        "ssim": 0.96680285,
+        "ssim_by_target": [
+          0.96686514,
+          0.96674056
+        ],
+        "text_by_target": [
+          0.965625,
+          0.95074946
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96674056,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1028": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "54f48d84a869538fa00829525142e77d3a86f4452077330a7e114ca02f9e721b",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8125,
+      "text_ok": true,
+      "text_sha256": "53549c6d4b7df0b1de55dd3322d39bc4e05eae25d4a83d4335aaebd2b861f4e3",
+      "vs_pdfjs": {
+        "changed": 145687,
+        "chars_compared": 8483,
+        "edits": 364,
+        "exact_pct": 86.27045,
+        "first_text_diff": 1,
+        "mae": 5.11188179,
+        "pixels": 1061120,
+        "similarity": 0.95709065,
+        "ssim": 0.96822106,
+        "ssim_by_target": [
+          0.96969887,
+          0.96674325
+        ],
+        "text_by_target": [
+          0.95786379,
+          0.95637355
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96674325,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1030": {
+      "opened": true,
+      "pages": 2,
+      "rendered": true,
+      "rgba_sha256": "4667ffc19de44aa20b77cd16ba8f07124abb0f9d4602c1ad35a44bceff5d6a22",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 4847,
+      "text_ok": true,
+      "text_sha256": "3113c23e4fc26d8cacfe3665e28ee96d09cc7385bdee81ecb984b07375163086",
+      "vs_pdfjs": {
+        "changed": 85339,
+        "chars_compared": 4958,
+        "edits": 111,
+        "exact_pct": 91.957649,
+        "first_text_diff": 1,
+        "mae": 2.99370194,
+        "pixels": 1061120,
+        "similarity": 0.97761194,
+        "ssim": 0.98504044,
+        "ssim_by_target": [
+          0.97653195,
+          0.99354894
+        ],
+        "text_by_target": [
+          0.97315599,
+          1.0
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97653195,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P93-1033": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "b50d11d5c0624bd80634b0cb0393eca4181397321b5bb95c7238686f41bb53fc",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8888,
+      "text_ok": true,
+      "text_sha256": "034016aef7f16113775b0a5141fb891059d50417fb090c53bd4e2ab08f075223",
+      "vs_pdfjs": {
+        "changed": 173359,
+        "chars_compared": 8908,
+        "edits": 30,
+        "exact_pct": 83.662639,
+        "first_text_diff": 1,
+        "mae": 6.04585721,
+        "pixels": 1061120,
+        "similarity": 0.99663224,
+        "ssim": 0.96790157,
+        "ssim_by_target": [
+          0.96862407,
+          0.96717906
+        ],
+        "text_by_target": [
+          0.99362622,
+          0.99955703
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96717906,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1034": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "b50c1b355866d2973e3679b307a2d89c0bb03a61be0154ecb8f387f795d76f17",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8410,
+      "text_ok": true,
+      "text_sha256": "f27395aae4b0a8395608da5b934f3c4923fdaf5f5a46df73f1184eb295967aba",
+      "vs_pdfjs": {
+        "changed": 155277,
+        "chars_compared": 8598,
+        "edits": 188,
+        "exact_pct": 85.366688,
+        "first_text_diff": 1,
+        "mae": 5.42671328,
+        "pixels": 1061120,
+        "similarity": 0.97813445,
+        "ssim": 0.96794108,
+        "ssim_by_target": [
+          0.97144016,
+          0.964442
+        ],
+        "text_by_target": [
+          0.96499014,
+          0.9898723
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.964442,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1042": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "e647ab06b3abb3810a3dc9ad5aa52c960b9ce570421e6ae96745b9c25cc9b61d",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8231,
+      "text_ok": true,
+      "text_sha256": "7d7dffb309ca00ba03ce2b84a2a1796792a70f8c8a58dcfcbc1ec23bf071c43b",
+      "vs_pdfjs": {
+        "changed": 144576,
+        "chars_compared": 8389,
+        "edits": 158,
+        "exact_pct": 86.375151,
+        "first_text_diff": 1,
+        "mae": 5.08520997,
+        "pixels": 1061120,
+        "similarity": 0.98116581,
+        "ssim": 0.96381183,
+        "ssim_by_target": [
+          0.96616925,
+          0.96145441
+        ],
+        "text_by_target": [
+          0.9657289,
+          0.99464166
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96145441,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1045": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "f67a5e045bc12397178181f303a1f26f4b35a1578d976a27ccc2cab2fd35c1ce",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8068,
+      "text_ok": true,
+      "text_sha256": "a58e65cbe707fff15e846e1daacd262e5300deb6dc154dd3b02292dd48d9d29f",
+      "vs_pdfjs": {
+        "changed": 142562,
+        "chars_compared": 8497,
+        "edits": 431,
+        "exact_pct": 86.56495,
+        "first_text_diff": 1,
+        "mae": 4.94862504,
+        "pixels": 1061120,
+        "similarity": 0.94927622,
+        "ssim": 0.96786632,
+        "ssim_by_target": [
+          0.97189543,
+          0.96383722
+        ],
+        "text_by_target": [
+          0.93962733,
+          0.95796064
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96383722,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P93-1047": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "3fbf123a5550bf12c1b8407d65c9257d25e6322abd81e6e9018ce987ef85dc41",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7244,
+      "text_ok": true,
+      "text_sha256": "9d79648164c7ee316f8b78630745f86adadc94d789fadc2a2964e2336a3a911d",
+      "vs_pdfjs": {
+        "changed": 135167,
+        "chars_compared": 7456,
+        "edits": 212,
+        "exact_pct": 87.261855,
+        "first_text_diff": 1,
+        "mae": 4.75467336,
+        "pixels": 1061120,
+        "similarity": 0.97156652,
+        "ssim": 0.9709204,
+        "ssim_by_target": [
+          0.9734688,
+          0.968372
+        ],
+        "text_by_target": [
+          0.9724214,
+          0.97075718
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.968372,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P94-1004": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "58ca695055df96611d1fc97789aa7f272704bcc5ea6cd6a59801a86b5f29d8ac",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7509,
+      "text_ok": true,
+      "text_sha256": "b0acd82c181b4ededc415bb5d0cc519c0f9e211acb3f26b72c529118c324e0dc",
+      "vs_pdfjs": {
+        "changed": 141987,
+        "chars_compared": 7554,
+        "edits": 49,
+        "exact_pct": 86.619138,
+        "first_text_diff": 1,
+        "mae": 5.14821227,
+        "pixels": 1061120,
+        "similarity": 0.99351337,
+        "ssim": 0.97060178,
+        "ssim_by_target": [
+          0.9739616,
+          0.96724197
+        ],
+        "text_by_target": [
+          0.98744555,
+          1.0
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96724197,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P94-1006": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "e42f23818b4759563ac69862211cea2abc93c43b99ad08eccd048006deb41696",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9970,
+      "text_ok": true,
+      "text_sha256": "b1999d21a7471b944400460286c97ae9636cba4e66c239f44933e9b115232670",
+      "vs_pdfjs": {
+        "changed": 173003,
+        "chars_compared": 10277,
+        "edits": 307,
+        "exact_pct": 83.696189,
+        "first_text_diff": 1,
+        "mae": 6.10633576,
+        "pixels": 1061120,
+        "similarity": 0.97012747,
+        "ssim": 0.96058876,
+        "ssim_by_target": [
+          0.96447317,
+          0.95670434
+        ],
+        "text_by_target": [
+          0.95958727,
+          0.97884444
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.95670434,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P94-1007": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "bdf1cba66a3670239f88f87665873fa1ab69ac5c26aa0e2f80c43442db67cfc2",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7752,
+      "text_ok": true,
+      "text_sha256": "4446d9bb03e895604f7e26d8d0ddeeb65e2828a466da7c48ff03bc2bbbbcde38",
+      "vs_pdfjs": {
+        "changed": 137845,
+        "chars_compared": 8129,
+        "edits": 377,
+        "exact_pct": 87.009481,
+        "first_text_diff": 1,
+        "mae": 4.88228193,
+        "pixels": 1061120,
+        "similarity": 0.95362283,
+        "ssim": 0.96930754,
+        "ssim_by_target": [
+          0.96967402,
+          0.96894106
+        ],
+        "text_by_target": [
+          0.94348634,
+          0.96238532
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96894106,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P94-1014": {
+      "opened": true,
+      "pages": 6,
+      "rendered": true,
+      "rgba_sha256": "63c00b8c9a62b8b67340306173f927e39489b08206b7e6ab4ed8dfc5c791052c",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8060,
+      "text_ok": true,
+      "text_sha256": "d7085f0b92b85594f6dff0e1dd55826fc461b7b4a031b35e99b16f5e6d35704f",
+      "vs_pdfjs": {
+        "changed": 153942,
+        "chars_compared": 8233,
+        "edits": 177,
+        "exact_pct": 85.492498,
+        "first_text_diff": 1,
+        "mae": 5.56848707,
+        "pixels": 1061120,
+        "similarity": 0.97850115,
+        "ssim": 0.96625347,
+        "ssim_by_target": [
+          0.96901091,
+          0.96349603
+        ],
+        "text_by_target": [
+          0.96693589,
+          0.98922969
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96349603,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P94-1039": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "d0b936ccce47d48f86ab3c94fc88459d71e8966840009bec5a91b788ed52fa47",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7593,
+      "text_ok": true,
+      "text_sha256": "cddff36c153aba15b210386448dba1cf10f7c8ee78503be58bd5226942d91105",
+      "vs_pdfjs": {
+        "changed": 142755,
+        "chars_compared": 7711,
+        "edits": 118,
+        "exact_pct": 86.546762,
+        "first_text_diff": 1,
+        "mae": 4.95617084,
+        "pixels": 1061120,
+        "similarity": 0.98469719,
+        "ssim": 0.97289016,
+        "ssim_by_target": [
+          0.97125489,
+          0.97452543
+        ],
+        "text_by_target": [
+          0.98943662,
+          0.97789706
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97125489,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P94-1040": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "0e73473b54f8a3955d4958b617086e2ccbbc638aa7e895180ebb091ee67ec1bf",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9363,
+      "text_ok": true,
+      "text_sha256": "636e96d572e0cd80f793dedb2a6f11f88c1847bc87b319dcf5dd33cd2efb6108",
+      "vs_pdfjs": {
+        "changed": 170427,
+        "chars_compared": 9602,
+        "edits": 239,
+        "exact_pct": 83.938951,
+        "first_text_diff": 1,
+        "mae": 6.09143546,
+        "pixels": 1061120,
+        "similarity": 0.97510935,
+        "ssim": 0.95736585,
+        "ssim_by_target": [
+          0.96303193,
+          0.95169977
+        ],
+        "text_by_target": [
+          0.95805015,
+          0.98875351
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.95169977,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P94-1045": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "caa0be2d91af6be088db07758c8a099954ad8754145ee428b9c2898362110183",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9829,
+      "text_ok": true,
+      "text_sha256": "411be13374c8fd1060f75c938b8e2e1eddec6c40f52093e1be4935ef03f235ef",
+      "vs_pdfjs": {
+        "changed": 179667,
+        "chars_compared": 10026,
+        "edits": 197,
+        "exact_pct": 83.068173,
+        "first_text_diff": 1,
+        "mae": 6.48331574,
+        "pixels": 1061120,
+        "similarity": 0.98035109,
+        "ssim": 0.96560741,
+        "ssim_by_target": [
+          0.96846005,
+          0.96275478
+        ],
+        "text_by_target": [
+          0.97266772,
+          0.98642615
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96275478,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P94-1048": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "291e2db3dc00c47fb51dd8c3a49cdc61b30baff5d1675ea2d226ed60b6c83a80",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8603,
+      "text_ok": true,
+      "text_sha256": "fcf3df891645915d71f3dc910de59d5ac79e9272c64329378a286e0984bd943b",
+      "vs_pdfjs": {
+        "changed": 162610,
+        "chars_compared": 8740,
+        "edits": 141,
+        "exact_pct": 84.675626,
+        "first_text_diff": 1,
+        "mae": 5.61605568,
+        "pixels": 1061120,
+        "similarity": 0.98386728,
+        "ssim": 0.97129268,
+        "ssim_by_target": [
+          0.97424484,
+          0.96834052
+        ],
+        "text_by_target": [
+          0.9842615,
+          0.9835141
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96834052,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P94-1049": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "cda1209d5f95ab02154bfb4d12a1933e0a303fbc4f57afa3628dfee38117967c",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8457,
+      "text_ok": true,
+      "text_sha256": "4f21b565b710085f32d44e7bd41012d56e670bb3892df84b59605585c852ef0c",
+      "vs_pdfjs": {
+        "changed": 154595,
+        "chars_compared": 8746,
+        "edits": 301,
+        "exact_pct": 85.43096,
+        "first_text_diff": 1,
+        "mae": 5.46750415,
+        "pixels": 1061120,
+        "similarity": 0.96558427,
+        "ssim": 0.96375942,
+        "ssim_by_target": [
+          0.96621671,
+          0.96130212
+        ],
+        "text_by_target": [
+          0.94670377,
+          0.98723613
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96130212,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1005": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "779ca9af362cad248f063fed0c88e065f411882777cb9013abd605b78f35adb1",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7016,
+      "text_ok": true,
+      "text_sha256": "415111d349caa1da6575f108e8ef5636f764bca6fbc346e5b6acecad0e4036aa",
+      "vs_pdfjs": {
+        "changed": 125415,
+        "chars_compared": 7235,
+        "edits": 255,
+        "exact_pct": 88.180884,
+        "first_text_diff": 1,
+        "mae": 4.2881446,
+        "pixels": 1061120,
+        "similarity": 0.96475466,
+        "ssim": 0.97242353,
+        "ssim_by_target": [
+          0.96444,
+          0.98040707
+        ],
+        "text_by_target": [
+          0.95232816,
+          0.9853211
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96444,
+        "worst_target": 1
+      }
+    },
+    "acl-archive/P95-1007": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "714caa1bdb4cbc95555b6319eecb47b73f05f1418a24f7650beadb2554047ab0",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7593,
+      "text_ok": true,
+      "text_sha256": "a53ceb5db1870c235cea925c42dbf9f595bb79a4cb298be1b5a5bf581748cef7",
+      "vs_pdfjs": {
+        "changed": 140875,
+        "chars_compared": 7769,
+        "edits": 178,
+        "exact_pct": 86.723933,
+        "first_text_diff": 1,
+        "mae": 4.84029139,
+        "pixels": 1061120,
+        "similarity": 0.97708843,
+        "ssim": 0.97220676,
+        "ssim_by_target": [
+          0.9760075,
+          0.96840602
+        ],
+        "text_by_target": [
+          0.96757184,
+          0.986167
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96840602,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1008": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "c6b4aed0d22662578f21420858cbf545b2fee26830414ad3bd3590d961eb406a",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8829,
+      "text_ok": true,
+      "text_sha256": "78c3e3805f73a9561582d19b64c62dc3b806840b9ddb16727e1b4d17fd097c21",
+      "vs_pdfjs": {
+        "changed": 159152,
+        "chars_compared": 9070,
+        "edits": 241,
+        "exact_pct": 85.001508,
+        "first_text_diff": 1,
+        "mae": 5.52100422,
+        "pixels": 1061120,
+        "similarity": 0.97342889,
+        "ssim": 0.97041341,
+        "ssim_by_target": [
+          0.97277967,
+          0.96804716
+        ],
+        "text_by_target": [
+          0.99266272,
+          0.95665635
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96804716,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1009": {
+      "opened": true,
+      "pages": 7,
+      "rendered": true,
+      "rgba_sha256": "c6637b7c78ef0884d8687321bfe4da0f205f90b9405826fb48a8f39d1d74a013",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8334,
+      "text_ok": true,
+      "text_sha256": "448a4b91b437d360cbf730c7872d6288b2b0081eae763279800c48f3d253d0e5",
+      "vs_pdfjs": {
+        "changed": 150489,
+        "chars_compared": 8575,
+        "edits": 243,
+        "exact_pct": 85.817909,
+        "first_text_diff": 1,
+        "mae": 5.25476855,
+        "pixels": 1061120,
+        "similarity": 0.97166181,
+        "ssim": 0.97080521,
+        "ssim_by_target": [
+          0.97167352,
+          0.9699369
+        ],
+        "text_by_target": [
+          0.96568859,
+          0.97746608
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.9699369,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1016": {
+      "opened": true,
+      "pages": 6,
+      "rendered": true,
+      "rgba_sha256": "efd69761ed9f9d3b230f901ec2404b9984be5c401a02b8324a061827d49efd38",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8575,
+      "text_ok": true,
+      "text_sha256": "12e5de97c2f734388b6b1e5f4836ed920de169761aff3de1ce677344820303c0",
+      "vs_pdfjs": {
+        "changed": 156986,
+        "chars_compared": 8826,
+        "edits": 261,
+        "exact_pct": 85.205632,
+        "first_text_diff": 1,
+        "mae": 5.58553509,
+        "pixels": 1061120,
+        "similarity": 0.97042828,
+        "ssim": 0.97329822,
+        "ssim_by_target": [
+          0.97543164,
+          0.97116481
+        ],
+        "text_by_target": [
+          0.99950335,
+          0.94603042
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97116481,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1019": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "047817cd99d3c1374f7a3f548dd5403a1147c8d0f3daefc96adcdc108aaa2d42",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 10042,
+      "text_ok": true,
+      "text_sha256": "5d10fadf03546174ce7fe3ea8e28a9be0a965ba4b8a24fc0260d3d2289f6cf48",
+      "vs_pdfjs": {
+        "changed": 176223,
+        "chars_compared": 10137,
+        "edits": 101,
+        "exact_pct": 83.392736,
+        "first_text_diff": 1,
+        "mae": 6.22074883,
+        "pixels": 1061120,
+        "similarity": 0.9900365,
+        "ssim": 0.97373439,
+        "ssim_by_target": [
+          0.97801505,
+          0.96945373
+        ],
+        "text_by_target": [
+          0.98023529,
+          0.99711228
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96945373,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1027": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "dcdd0c90c75e21d150c454bb5e3580de65b0890bfb8cbb8d041747c0601fab47",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9114,
+      "text_ok": true,
+      "text_sha256": "3f18dde8840688bfdf785b920cbbf6cf19b574ac3a4fdb3d8877c87c6ec4720e",
+      "vs_pdfjs": {
+        "changed": 175083,
+        "chars_compared": 9355,
+        "edits": 241,
+        "exact_pct": 83.50017,
+        "first_text_diff": 1,
+        "mae": 6.33457762,
+        "pixels": 1061120,
+        "similarity": 0.97423838,
+        "ssim": 0.95832334,
+        "ssim_by_target": [
+          0.96668517,
+          0.9499615
+        ],
+        "text_by_target": [
+          0.96028881,
+          0.9883771
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.9499615,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1030": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "7fc072719f95385f1531803c42a04fc2d38ac290df6151ea788f78eb698c621c",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9497,
+      "text_ok": true,
+      "text_sha256": "e54a749c484c123e3f2a9cb1a760d8a212387ec95ee39e1fe44fd0793a224aa2",
+      "vs_pdfjs": {
+        "changed": 166496,
+        "chars_compared": 9682,
+        "edits": 191,
+        "exact_pct": 84.309409,
+        "first_text_diff": 1,
+        "mae": 5.79496381,
+        "pixels": 1061120,
+        "similarity": 0.98027267,
+        "ssim": 0.96420877,
+        "ssim_by_target": [
+          0.96996741,
+          0.95845013
+        ],
+        "text_by_target": [
+          0.97123288,
+          0.98774048
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.95845013,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1033": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "cca6b60b54a8093226d4bec28c7a39263ea96402ced90cee49474a125ac21771",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9036,
+      "text_ok": true,
+      "text_sha256": "dfa568d5b038939e85c22d1db9aa14bd7ef8f6e5ec28719f44e0d4082d2faedc",
+      "vs_pdfjs": {
+        "changed": 166194,
+        "chars_compared": 9184,
+        "edits": 180,
+        "exact_pct": 84.337869,
+        "first_text_diff": 1,
+        "mae": 5.99705217,
+        "pixels": 1061120,
+        "similarity": 0.9804007,
+        "ssim": 0.97495163,
+        "ssim_by_target": [
+          0.97796414,
+          0.97193911
+        ],
+        "text_by_target": [
+          0.98430649,
+          0.97691198
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97193911,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1037": {
+      "opened": true,
+      "pages": 8,
+      "rendered": true,
+      "rgba_sha256": "2642d6e55ed4c5a25d04e6da5a1329a18359c6fa15df0b40944e2b840f8d4da2",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 7142,
+      "text_ok": true,
+      "text_sha256": "2e6a783d4f5017deaaa5bad1e8f4aa01746f9ceb0093a932af22db33a388b220",
+      "vs_pdfjs": {
+        "changed": 141775,
+        "chars_compared": 7252,
+        "edits": 110,
+        "exact_pct": 86.639117,
+        "first_text_diff": 1,
+        "mae": 4.93572829,
+        "pixels": 1061120,
+        "similarity": 0.98483177,
+        "ssim": 0.97389546,
+        "ssim_by_target": [
+          0.97521435,
+          0.97257657
+        ],
+        "text_by_target": [
+          0.97836668,
+          0.99155881
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97257657,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1038": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "880c78ad166b385c8d0d9dedb61dc00705cdf031be53841ea7d772fb9c3775e1",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 8404,
+      "text_ok": true,
+      "text_sha256": "3d63e5356a6a57c85382284f79a0b498460929998a44c4dbc4c47613e3927882",
+      "vs_pdfjs": {
+        "changed": 158036,
+        "chars_compared": 8488,
+        "edits": 90,
+        "exact_pct": 85.10668,
+        "first_text_diff": 1,
+        "mae": 5.5739398,
+        "pixels": 1061120,
+        "similarity": 0.9893968,
+        "ssim": 0.97279942,
+        "ssim_by_target": [
+          0.97470715,
+          0.97089168
+        ],
+        "text_by_target": [
+          0.98707002,
+          0.99156983
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97089168,
+        "worst_target": 2
+      }
+    },
+    "acl-archive/P95-1042": {
+      "opened": true,
+      "pages": 3,
+      "rendered": true,
+      "rgba_sha256": "bbbc14574333cae34095d9e80a91e8e20eb2e1769cd3e4dd7c3c1b2de75c0d45",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 9197,
+      "text_ok": true,
+      "text_sha256": "36e6bfcdf6209e4afde1caf38d80b2c279587e22bbfd7510dcefb394103d07f0",
+      "vs_pdfjs": {
+        "changed": 157904,
+        "chars_compared": 9428,
+        "edits": 272,
+        "exact_pct": 85.119119,
+        "first_text_diff": 1,
+        "mae": 5.71608301,
+        "pixels": 1061120,
+        "similarity": 0.97114977,
+        "ssim": 0.96753359,
+        "ssim_by_target": [
+          0.97104286,
+          0.96402431
+        ],
+        "text_by_target": [
+          0.98243115,
+          0.96203988
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.96402431,
+        "worst_target": 2
+      }
+    },
+    "court/594us1r53_0pm1": {
+      "opened": true,
+      "pages": 42,
+      "rendered": true,
+      "rgba_sha256": "d63d1c9e3f2f9d6446d5fe614339eabc23053d3fba25970ffb4a7b45e8b6f4ba",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 2,
+      "text_chars": 2585,
+      "text_ok": true,
+      "text_sha256": "4adbf39a2495ced12eb9ed4b8a02f1671243d81937993cfc6e4a76e74515ae1e",
+      "vs_pdfjs": {
+        "changed": 64400,
+        "chars_compared": 2588,
+        "edits": 2086,
+        "exact_pct": 93.930941,
+        "first_text_diff": 1,
+        "mae": 1.02461299,
+        "pixels": 1061120,
+        "similarity": 0.19397218,
+        "ssim": 0.99532384,
+        "ssim_by_target": [
+          0.99796749,
+          0.99268019
+        ],
+        "text_by_target": [
+          0.22851153,
+          0.18616769
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.99268019,
+        "worst_target": 2
+      }
+    }
+  },
+  "native_sha256": "4463df95e1037ff2b095b81c08c06c3220700173ad9eee2164f0b190d61d0a00",
+  "outcomes_sha256": "56043056a787830dc03787668dabb8cbb7a694030a9228d70759d7dcdefcce5f",
+  "recheck_sha256": "2f1f95bfbd10f6221e769cea48edf9d05b318ca15827faf9ba5b4ba7f87d8932",
+  "runner_sha256": "d99958144640bf785f8bcea549a47ffbbca9243f5bcdf3dc4ba2e327fad5cd76",
+  "schema": 1,
+  "source_sha256": {
+    "pdf_font.c": "9b66fc4d3385c3189321303e994aa794b758c6823c41e6317f6591b700855052",
+    "pdf_image.c": "08765b5c60b8e2550d2fcddf3e079522e616204c2a115da9bdd768c4a7a1aba2",
+    "pdf_objects.c": "5e20aa6387c03fcb90ac459a0628be1f970e44c841241ac6da9beb688118df10"
+  },
+  "wasm_sha256": "9cc50ec831e327dc08c1446b36626e1d04882ea52fc53db12592a5ca1ea3e716"
+}

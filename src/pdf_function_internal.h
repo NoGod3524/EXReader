@@ -12,4 +12,7 @@ exr_status exr_pdf_function_eval(const exr_pdf_function *function,double input,d
 exr_status exr_pdf_function_eval_inputs(const exr_pdf_function *function,const double *input,double output[4],exr_error *error);
 size_t exr_pdf_function_memory(const exr_pdf_function *function);
 size_t exr_pdf_function_cost(const exr_pdf_function *function);
+exr_status exr_pdf_function_grid(const exr_pdf_function *function,const double domain[4],exr_bitmap *bitmap,
+                                  size_t cost,exr_raster_work *work,const exr_control *control,int *filled,exr_error *error);
+int exr_pdf_function_constant(const exr_pdf_function *function);
 #endif

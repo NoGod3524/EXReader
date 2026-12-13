@@ -4,7 +4,7 @@
 #include "graphics_internal.h"
 typedef struct exr_icc exr_icc;
 /* An unusable profile returns OK/NULL for PDF Alternate fallback. */
-exr_status exr_icc_open(const void *data,size_t size,unsigned channels,const exr_control *control,exr_icc **out,exr_error *error);
+exr_status exr_icc_open(const void *data,size_t size,unsigned channels,unsigned intents,const exr_control *control,exr_icc **out,exr_error *error);
 exr_status exr_icc_default_cmyk(const exr_control *control,exr_icc **out,exr_error *error);
 exr_status exr_icc_default_cmyk_forward(const exr_control *control,exr_icc **out,exr_error *error);
 void exr_device_cmyk_rgb(exr_icc *profile,const double values[4],double rgb[3],unsigned intent);

@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "start_utc": "2026-12-13T00:42:01+00:00",
+  "run": {
+    "revision": "8a5b6a8e577b0133d2b660ef01619491091a1920",
+    "version": "3.42.0",
+    "host": "Windows-11-10.0.26300-SP0",
+    "cpu": "Intel(R) Core(TM) Ultra 7 256V",
+    "python": "3.14.7",
+    "zlib": "1.3.1.zlib-ng",
+    "numpy": "2.5.2",
+    "node": "v26.0.0",
+    "node_flags": [
+      "--js-sum-precise"
+    ],
+    "node_sha256": "2d0458fa3dc95948f2101fa9ea0840321e14c117379f422ee4cec8bd802d08b2",
+    "pdfjs": "6.5.438",
+    "canvas": "1.0.13",
+    "rounds": 1,
+    "timeout_s": 180,
+    "idle_percent": 100.0,
+    "selection": [
+      "recovery-damaged/flate-tail-2",
+      "recovery-damaged/flate-tail-6"
+    ],
+    "build": {
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+      "EXR_ENABLE_IMAGE_AVIF": "OFF",
+      "CMAKE_GENERATOR": "Ninja",
+      "cmake": "4.4.2",
+      "CMAKE_C_COMPILER_ID": "GNU",
+      "CMAKE_C_COMPILER_VERSION": "16.2.0"
+    },
+    "native_sha256": "b73c77137049b48269d31f2d0dd552e9e16d91c3446c306c161ca94c0d2f0f06",
+    "wasm_sha256": "719a497b3e0d11daff2c5755ba9f29a9ba901f3faddec2f0e67ffcc5212e25d4",
+    "pdfjs_zip_sha256": "459e1217df43ab22096ec9dcf85c4bd580fc958b40b4ed4e1a4ff5d561e8fec8",
+    "manifest_sha256": "21da9e13e32b92771eb55300ebbdac3648d051d8a50b92120a41ad03c05081ed",
+    "runner_sha256": "6a5ae552f4aa7180c0b39341e195bd1836229752d152194919233a6ae218403d"
+  },
+  "end_utc": "2026-12-13T00:42:12+00:00",
+  "documents": [
+    {"id":"recovery-damaged/flate-tail-2","path":"recovery-damaged/flate-tail-2.pdf","category":"recovery-damaged","tags":["damaged","truncated-Flate"],"source":"generated","sha256":"22d41e635cb418e6887be47d651789d954b6ba08572fda1537677a7a3c0ec46e","bytes":850,"pages":1,"width":640,"tile":null,"order":["native","wasm","pdfjs"],"cpu_pct":53.53,"native":{"opened":true,"pages":1,"rendered":true,"targets":1,"text_ok":true,"text_chars":25,"text_sha256":"d87c40d5c46d64388cd68432a56bc257035990d932b122731250c2c4095692f7","rgba_sha256":"1b887e9c2793143b1141cc90a4e0e50288988590b472a495a9c00169ecc74484","peak_mib":29.0391,"timings":[[0.1699,6.5701]],"vs_pdfjs":{"text_exact":true,"similarity":1.0,"edits":0,"chars_compared":25,"ssim":0.96525669,"mae":2.17381806,"exact_pct":97.135905,"pixels":273280,"changed":7827}},"wasm":{"opened":true,"pages":1,"rendered":true,"targets":1,"text_ok":true,"text_chars":25,"text_sha256":"d87c40d5c46d64388cd68432a56bc257035990d932b122731250c2c4095692f7","rgba_sha256":"1b887e9c2793143b1141cc90a4e0e50288988590b472a495a9c00169ecc74484","peak_mib":65.5469,"timings":[[0.1754,24.9483]],"vs_pdfjs":{"text_exact":true,"similarity":1.0,"edits":0,"chars_compared":25,"ssim":0.96525669,"mae":2.17381806,"exact_pct":97.135905,"pixels":273280,"changed":7827}},"pdfjs":{"opened":true,"pages":1,"rendered":true,"targets":1,"text_ok":true,"text_chars":25,"text_sha256":"d87c40d5c46d64388cd68432a56bc257035990d932b122731250c2c4095692f7","rgba_sha256":"07f927d95bf2ce233d2d47e81f421b72943fc7bd8f9ef31336b1193a88e39c5e","peak_mib":87.3594,"timings":[[1.6581,169.7968]]}},
+    {"id":"recovery-damaged/flate-tail-6","path":"recovery-damaged/flate-tail-6.pdf","category":"recovery-damaged","tags":["damaged","truncated-Flate"],"source":"generated","sha256":"02f9a90b4a12adfbf33e6e264fb2f58897e34851765603bee8335b15c57591fc","bytes":846,"pages":1,"width":640,"tile":null,"order":["wasm","pdfjs","native"],"cpu_pct":58.47,"native":{"opened":true,"pages":1,"rendered":true,"targets":1,"text_ok":true,"text_chars":12,"text_sha256":"ba32d4afca496ba4177133663817529b273f0c5b1f7f8f1f4d4789f6d9895aa8","rgba_sha256":"79280268d85dc70f3c6ae9bae35e108c7b0e7a476c55a06446d06d3c7ef9e87f","peak_mib":28.6328,"timings":[[0.102,7.3882]],"vs_pdfjs":{"text_exact":true,"similarity":1.0,"edits":0,"chars_compared":12,"ssim":0.97416277,"mae":1.56608729,"exact_pct":97.908006,"pixels":273280,"changed":5717}},"wasm":{"opened":true,"pages":1,"rendered":true,"targets":1,"text_ok":true,"text_chars":12,"text_sha256":"ba32d4afca496ba4177133663817529b273f0c5b1f7f8f1f4d4789f6d9895aa8","rgba_sha256":"79280268d85dc70f3c6ae9bae35e108c7b0e7a476c55a06446d06d3c7ef9e87f","peak_mib":64.5625,"timings":[[0.1681,15.8773]],"vs_pdfjs":{"text_exact":true,"similarity":1.0,"edits":0,"chars_compared":12,"ssim":0.97416277,"mae":1.56608729,"exact_pct":97.908006,"pixels":273280,"changed":5717}},"pdfjs":{"opened":true,"pages":1,"rendered":true,"targets":1,"text_ok":true,"text_chars":12,"text_sha256":"ba32d4afca496ba4177133663817529b273f0c5b1f7f8f1f4d4789f6d9895aa8","rgba_sha256":"efaf47236dda7ade925c3130d7f7e2a9b8b6c8d877613c45dab97e48071da321","warnings":["Warning: Unterminated string"],"peak_mib":87.2773,"timings":[[3.1549,145.6825]]}}
+  ]
+}

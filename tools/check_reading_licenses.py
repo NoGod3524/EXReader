@@ -131,7 +131,8 @@ COMPONENTS = [
      'archive_sha256': '807f0a1cc7c63b571180e9efeb6236b677e550869eb0442ace33aa9c69055fcc',
      'license': 'Apache-2.0 OR GPL-2.0-or-later; Apache-2.0 selected in THIRD_PARTY_NOTICES.md',
      'when': 'EXR_ENABLE_PDF&EXR_ENABLE_PDF_CRYPTO|EXR_ENABLE_LCP', 'fetch': True, 'vendor_files': ['exr_crypto'],
-     'notice_marker': 'Mbed TLS', 'linkage': 'seven upstream sources in exr_crypto; ARC4 adapted from '
+     'notice_marker': 'Mbed TLS', 'linkage': 'exr_crypto includes symmetric and digest modules, '
+     'RSA and ASN.1 for PDF crypto, and Base64 for LCP. ARC4 is adapted from '
      'mbedtls-2.28.10 into src/pdf_crypto.c',
      'files': [upstream('LICENSE', LICENSES + 'mbedtls/LICENSE',
                         '9b405ef4c89342f5eae1dd828882f931747f71001cfba7d114801039b52ad09b')]},

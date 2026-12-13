@@ -113,6 +113,48 @@ fail:
 void exr_pdf_calculator_free(exr_pdf_calculator *p) { free(p); }
 size_t exr_pdf_calculator_memory(const exr_pdf_calculator *p) { return sizeof(*p)+p->count*sizeof(instruction); }
 size_t exr_pdf_calculator_cost(const exr_pdf_calculator *p) { return p->cost; }
+/* A calculator has no ambient state. Once its entire input stack has
+   been dropped, the rest of the program can only use its own literals. */
+int exr_pdf_calculator_discards(const exr_pdf_calculator *p,unsigned inputs) {
+  if(p->count<inputs) return 0;
+  for(unsigned i=0;i<inputs;i++) if(p->code[i].op!=POP) return 0;
+  return 1;
+}
+/* Track dependencies through straight-line two-input procedures. An opcode
+   that combines both coordinates, branches or changes the stack by a
+   computed amount always takes the general path. Even discarded results
+   must pass this check: an intermediate operation can report an error. */
+int exr_pdf_calculator_axes(const exr_pdf_calculator *p,unsigned outputs,unsigned *axes) {
+  unsigned stack[100]={1,2},n=2;
+  for(size_t i=0;i<p->count;i++) {
+    switch(p->code[i].op) {
+      case PUSH_INT:case PUSH_REAL:
+        if(n==100) return 0;
+        stack[n++]=0;break;
+      case DUP:
+        if(!n || n==100) return 0;
+        stack[n]=stack[n-1];n++;break;
+      case EXCH: {
+        if(n<2) return 0;
+        unsigned tmp=stack[n-1];stack[n-1]=stack[n-2];stack[n-2]=tmp;break;
+      }
+      case POP:
+        if(!n) return 0;
+        n--;break;
+      case ABS:case CEILING:case COS:case CVI:case CVR:case FLOOR:case LN:case LOG:
+      case NEG:case ROUND:case SIN:case SQRT:case TRUNCATE:
+        if(!n) return 0;
+        break;
+      case ADD:case ATAN:case DIV:case EXP:case IDIV:case MOD:case MUL:case SUB:
+        if(n<2 || (stack[n-2]|stack[n-1])==3) return 0;
+        stack[n-2]|=stack[n-1];n--;break;
+      default:return 0;
+    }
+  }
+  if(n!=outputs) return 0;
+  for(unsigned i=0;i<n;i++) axes[i]=stack[i];
+  return 1;
+}
 enum { INTEGER,REAL,BOOLEAN };
 typedef struct { double value; unsigned type; } operand;
 static operand real(double value) { operand v={value,REAL}; return v; }

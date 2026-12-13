@@ -98,8 +98,8 @@ unsigned char *exr_image_take_pixels(unsigned char *pixels,size_t size) {
 /* Reuse the pinned stb entropy/IDCT and row resamplers. Its public JPEG loader
    converts CMYK to RGB too early for PDF Decode, color keys and ICCBased.
    Row reconstruction follows stb_image's load_jpeg_image (dual MIT/public domain). */
-exr_status exr_jpeg_cmyk_decode(const void *data,size_t size,const exr_control *control,
-                               exr_bitmap *out,exr_error *e) {
+exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
+                              const exr_control *control,exr_bitmap *out,exr_error *e) {
   stbi__context context; stbi__jpeg *jpeg=NULL; stbi__resample rows[4];
   unsigned char *planes[4]; uint32_t width,height,y,x; unsigned k;
   exr_status status;
@@ -110,10 +110,19 @@ exr_status exr_jpeg_cmyk_decode(const void *data,size_t size,const exr_control *
   stbi__start_mem(&context,data,(int)size); context.img_n=0; jpeg->s=&context; stbi__setup_jpeg(jpeg);
   status=EXR_FORMAT;
   if(!stbi__decode_jpeg_image(jpeg)) goto done;
-  if(context.img_n!=4 || context.img_x!=width || context.img_y!=height ||
-     (jpeg->app14_color_transform!=-1 && jpeg->app14_color_transform!=0 && jpeg->app14_color_transform!=2)) goto done;
+  if((components!=3 && components!=4) || context.img_n!=(int)components ||
+     context.img_x!=width || context.img_y!=height ||
+     (components==4 && jpeg->app14_color_transform!=-1 &&
+      jpeg->app14_color_transform!=0 && jpeg->app14_color_transform!=2)) goto done;
   if(exr_control_cancel(control,e)!=EXR_OK) { status=EXR_CANCELLED; goto done; }
-  for(k=0;k<4;k++) {
+  /* Progressive scans have completed IDCT. Their coefficient planes no
+     longer participate in upsampling, so release them before allocating
+     RGBA. Clear the owners for stb's normal cleanup on every exit. */
+  for(k=0;k<components;k++) {
+    image_free(jpeg->img_comp[k].raw_coeff);
+    jpeg->img_comp[k].raw_coeff=NULL; jpeg->img_comp[k].coeff=NULL;
+  }
+  for(k=0;k<components;k++) {
     stbi__resample *r=&rows[k];
     jpeg->img_comp[k].linebuf=image_allocate((size_t)width+3);
     if(!jpeg->img_comp[k].linebuf) goto done;
@@ -126,12 +135,13 @@ exr_status exr_jpeg_cmyk_decode(const void *data,size_t size,const exr_control *
     else if(r->hs==2 && r->vs==2) r->resample=jpeg->resample_row_hv_2_kernel;
     else r->resample=stbi__resample_row_generic;
   }
+  if((size_t)width*height*4>128*1024*1024-working_bytes) { status=EXR_LIMIT;goto done; }
   out->pixels=malloc((size_t)width*height*4);
   if(!out->pixels) { status=EXR_MEMORY; goto done; }
   for(y=0;y<height;y++) {
     unsigned char *p=out->pixels+(size_t)y*width*4;
     if(!(y&63) && exr_control_cancel(control,e)!=EXR_OK) { status=EXR_CANCELLED; goto done; }
-    for(k=0;k<4;k++) {
+    for(k=0;k<components;k++) {
       stbi__resample *r=&rows[k]; int bottom=r->ystep>=r->vs/2;
       planes[k]=r->resample(jpeg->img_comp[k].linebuf,bottom ? r->line1 : r->line0,
                             bottom ? r->line0 : r->line1,r->w_lores,r->hs);
@@ -140,7 +150,14 @@ exr_status exr_jpeg_cmyk_decode(const void *data,size_t size,const exr_control *
         if(++r->ypos<jpeg->img_comp[k].y) r->line1+=jpeg->img_comp[k].w2;
       }
     }
-    if(jpeg->app14_color_transform==2) {
+    if(components==3) {
+      if(jpeg->rgb==3 || (jpeg->app14_color_transform==0 && !jpeg->jfif)) {
+        for(x=0;x<width;x++) {
+          for(k=0;k<3;k++) p[x*4+k]=planes[k][x];
+          p[x*4+3]=255;
+        }
+      } else jpeg->YCbCr_to_RGB_kernel(p,planes[0],planes[1],planes[2],(int)width,4);
+    } else if(jpeg->app14_color_transform==2) {
       jpeg->YCbCr_to_RGB_kernel(p,planes[0],planes[1],planes[2],(int)width,4);
       for(x=0;x<width;x++) { for(k=0;k<3;k++) p[x*4+k]=(unsigned char)(255-p[x*4+k]); p[x*4+3]=planes[3][x]; }
     } else for(x=0;x<width;x++) for(k=0;k<4;k++) p[x*4+k]=planes[k][x];
@@ -151,7 +168,7 @@ done:
   if(status!=EXR_OK) {
     free(out->pixels); memset(out,0,sizeof(*out));
     if(status!=EXR_CANCELLED) status=allocation_limited ? EXR_LIMIT : allocation_failed ? EXR_MEMORY : status;
-    return exr_fail(e,status,"Four-component JPEG decoding failed");
+    return exr_fail(e,status,components==4 ? "Four-component JPEG decoding failed" : "RGB JPEG decoding failed");
   }
   return exr_fail(e,EXR_OK,"");
 }

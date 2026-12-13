@@ -268,6 +268,14 @@ static void covered(const char *token,size_t bytes) {
   signed_pdf(token);
   size_t length=sample_length;
   exr_pdf_signature_info *a=signatures(2);
+  exr_pdf_signature_check result,zero={0};
+  CHECK(exr_pdf_signature_verify(sample_pdf,sample_length,0,&result,NULL)==EXR_OK);
+  CHECK(result.state==EXR_PDF_SIG_UNSIGNED && !result.has_certificate);
+  CHECK(exr_pdf_signature_verify(sample_pdf,sample_length,0,NULL,NULL)==EXR_ARGUMENT);
+  memset(&result,0xff,sizeof(result));
+  CHECK(exr_pdf_signature_verify(sample_pdf,sample_length,2,&result,NULL)==EXR_ARGUMENT);
+  CHECK(!memcmp(&result,&zero,sizeof(result)));
+  CHECK(exr_pdf_signature_verify(NULL,0,0,&result,NULL)!=EXR_OK);
   CHECK(!a[0].has_value && !strcmp(a[0].field_name,"Team.Unsigned"));
   CHECK(a[1].has_value && a[1].covers_document && a[1].contents_size==bytes);
   CHECK(!a[1].byte_range[0] && a[1].byte_range[1]==gap_start && a[1].byte_range[2]==gap_end);
@@ -293,6 +301,9 @@ static void covered(const char *token,size_t bytes) {
 static void uncovered(void) {
   exr_pdf_signature_info *a=signatures(2);
   CHECK(a[1].has_value && !a[1].covers_document);
+  exr_pdf_signature_check check;
+  CHECK(exr_pdf_signature_verify(sample_pdf,sample_length,1,&check,&error)==EXR_OK);
+  CHECK(check.state==EXR_PDF_SIG_BAD_COVERAGE && !check.has_certificate);
   exr_pdf_signatures_free(a,2);
 }
 static void indirect_values(void) {
@@ -360,7 +371,22 @@ static void ranges(void) {
   signed_pdf("<>"); uncovered();
 }
 
-int main(void) {
+/* The generated public vectors are ASCII PDFs. Running the same native
+   verifier as a subprocess also covers instrumented and static builds. */
+static void verify_fixture(size_t index) {
+  exr_pdf_signature_check check;
+  sample_length=fread(sample_pdf,1,sizeof(sample_pdf),stdin);
+  CHECK(sample_length && sample_length<sizeof(sample_pdf) && !ferror(stdin));
+  CHECK(exr_pdf_signature_verify(sample_pdf,sample_length,index,&check,&error)==EXR_OK);
+  printf("%d %u %u %d %d ",(int)check.state,check.digest_bits,check.rsa_bits,check.has_certificate,check.pss);
+  for(size_t i=0;i<sizeof(check.certificate_sha256);i++) printf("%02x",(unsigned)check.certificate_sha256[i]);
+  putchar('\n');
+}
+int main(int argc,char **argv) {
+  if(argc==3 && !strcmp(argv[1],"--verify")) {
+    verify_fixture((size_t)strtoul(argv[2],NULL,10));return 0;
+  }
+  CHECK(argc==1);
   empty(); hierarchy(); cycles_and_depth(); budgets();
   widgets(); ranges(); indirect_values();
   puts("PDF layer hierarchy, signature fields and structural ByteRange checks passed.");

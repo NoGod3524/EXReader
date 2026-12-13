@@ -235,6 +235,25 @@ static void dashes(void) {
   { const double invalid[2]={0,0}; CHECK(exr_vector_dash(&line,invalid,2,0,&dashed,&work,NULL,&error)==EXR_ARGUMENT && !dashed.points); }
   { const double invalid[2]={1,-1}; CHECK(exr_vector_dash(&line,invalid,2,0,&dashed,&work,NULL,&error)==EXR_ARGUMENT && !dashed.points); }
   { const double tiny[2]={1e-300,1e-300}; CHECK(exr_vector_dash(&line,tiny,2,0,&dashed,&work,NULL,&error)==EXR_LIMIT && !dashed.points); }
+  /* The final half-ULP of a partially consumed dash rounds to the
+     current point. Preserve the following gap rather than restarting. */
+  { const double steps[2]={1,1}; exr_vector_polyline span={0};
+    exr_vector_segment edge[2]={{EXR_VECTOR_MOVE,{{11274.75,0}}},{EXR_VECTOR_LINE,{{11278.75,0}}}};
+    OK(exr_vector_flatten(edge,2,NULL,.1,&span,&work,NULL,&error));
+    OK(exr_vector_dash(&span,steps,2,1-ldexp(1.,-40),&dashed,&work,NULL,&error));
+    CHECK(dashed.contour_count==2);
+    interval(&dashed,0,11275.75,11276.75);interval(&dashed,1,11277.75,11278.75);
+    exr_vector_polyline_free(&span);exr_vector_polyline_free(&dashed);
+  }
+  /* The last interpolated point already rounds to the endpoint even
+     though subtraction leaves a nonzero distance. */
+  { const double steps[2]={1.92,1.92}; exr_vector_polyline span={0};
+    exr_vector_segment edge[2]={{EXR_VECTOR_MOVE,{{92.16,0}}},{EXR_VECTOR_LINE,{{96,0}}}};
+    OK(exr_vector_flatten(edge,2,NULL,.1,&span,&work,NULL,&error));
+    OK(exr_vector_dash(&span,steps,2,0,&dashed,&work,NULL,&error));
+    CHECK(dashed.contour_count==1); interval(&dashed,0,92.16,94.08);
+    exr_vector_polyline_free(&span);exr_vector_polyline_free(&dashed);
+  }
   CHECK(exr_vector_dash(&line,pattern,2,0,&line,&work,NULL,&error)==EXR_ARGUMENT && line.points);
   { exr_control control={0}; unsigned calls=2; control.context=&calls; control.cancelled=cancel;
     CHECK(exr_vector_dash(&line,pattern,2,0,&dashed,&work,&control,&error)==EXR_CANCELLED && !dashed.points);
@@ -547,8 +566,46 @@ static void scanline_reference(void) {
     }
   }
 }
+/* A full, noncompact clip keeps the reference image on the original
+   floating sampler. Include padded rows, half-byte ties, both orientations,
+   partial alpha, a nonzero integer translation, and source edges. */
+static void unit_image_equivalence(void) {
+  /* Translating a three-pixel image by two makes the middle pixel's
+     red channel exactly 4/8. Fusing scale and translation in one path
+     previously moved it just below the half-byte boundary. */
+  {
+    unsigned char row[]={0,0,0,255,0,0,0,255,4,0,0,255};
+    unsigned char dst[5*4]={0},ref[5*4]={0},mask[]={255,255,255,255,255};
+    exr_bitmap src={3,1,12,row,4},a={5,1,20,dst,4},b={5,1,20,ref,4},clip={5,1,5,mask,1};
+    exr_raster_work u={0},v={0};
+    const double m[6]={3,0,0,1,2,0};
+    OK(exr_vector_image(&a,&src,m,1,1,NULL,&u,NULL,&error));
+    OK(exr_vector_image(&b,&src,m,1,1,&clip,&v,NULL,&error));
+    CHECK(dst[3*4]==1 && ref[3*4]==1);
+    CHECK(u.used==v.used && !memcmp(dst,ref,sizeof(dst)));
+  }
+  enum { W=79,H=67,D=4*W+12,S=4*(W-6)+7 };
+  unsigned char src[S*(H-4)],a[D*H],b[D*H],mask[W*H];
+  exr_bitmap input={W-6,H-4,S,src,4},actual={W,H,D,a,4},reference={W,H,D,b,4},clip={W,H,W,mask,1};
+  unsigned seed=4093;
+  memset(mask,255,sizeof(mask));
+  for(unsigned i=0;i<8;i++) {
+    for(size_t k=0;k<sizeof(src);k++) { seed=1664525u*seed+1013904223u;src[k]=(unsigned char)(seed>>24); }
+    for(unsigned y=0;y<input.height;y++) for(unsigned x=0;x<input.width;x++) src[y*S+x*4+3]=255;
+    if(i&2) src[5*S+19]=128;
+    if(i&4) input.width=input.height=1;
+    memset(a,91,sizeof(a));memcpy(b,a,sizeof(a));
+    double m[6]={W-6,0,0,(i&1) ? 4-H : H-4,3,(i&1) ? H-2 : 2};
+    exr_raster_work u={0},v={0};
+    OK(exr_vector_image(&actual,&input,m,1,1,NULL,&u,NULL,&error));
+    OK(exr_vector_image(&reference,&input,m,1,1,&clip,&v,NULL,&error));
+    CHECK(u.used==v.used && !memcmp(a,b,sizeof(a)));
+    u.limit=u.used-1;u.used=0;
+    CHECK(exr_vector_image(&actual,&input,m,1,1,NULL,&u,NULL,&error)==EXR_LIMIT);
+  }
+}
 int main(void) {
-  composite_rows(); scanline_reference();
+  composite_rows(); scanline_reference();unit_image_equivalence();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;
   curves(); strokes(); dashes(); mask_fill_equivalence(); compound_spans(); stable_clip_rows(); rectangle_fill_equivalence(); rectangle_area(); rectangle(edges,1,1,5,5,0); OK(exr_vector_fill(&gray,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&work,NULL,&error)); CHECK(work.used>0);
   for(y=0;y<8;y++) for(x=0;x<8;x++) CHECK(pixel(&gray,x,y,0)==(x>=1 && x<5 && y>=1 && y<5 ? 0 : 255));
@@ -590,6 +647,18 @@ int main(void) {
   { exr_bitmap large={0}; exr_raster_work small_work={0}; large.width=large.height=large.stride=512; large.channels=1; large.pixels=malloc(512*512); CHECK(large.pixels); memset(large.pixels,255,512*512);
     rectangle(edges,200,100,204,104,0); OK(exr_vector_fill(&large,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&small_work,NULL,&error));
     CHECK(small_work.used<1000 && pixel(&large,202,102,0)==0 && pixel(&large,100,100,0)==255); free(large.pixels);
+  }
+  /* A chart with many disjoint short edges. Only two edges are active
+     on each row. The full path is charged once when building buckets. */
+  { exr_vector_edge *strips=malloc(8192*sizeof(*strips)); unsigned char pixels[8*4096];
+    exr_bitmap chart={8,4096,8,pixels,1}; exr_raster_work bounded={.limit=400000}; CHECK(strips);
+    memset(pixels,255,sizeof(pixels));
+    for(i=0;i<2048;i++) rectangle(strips+4*i,1,2*i,7,2*i+1,0);
+    OK(exr_vector_fill(&chart,strips,8192,EXR_VECTOR_NONZERO,0x000000ff,NULL,&bounded,NULL,&error));
+    for(i=0;i<4096;i++) CHECK(pixel(&chart,4,i,0)==(i%2 ? 255 : 0));
+    bounded.used=0; bounded.limit=8192;
+    CHECK(exr_vector_fill(&chart,strips,8192,EXR_VECTOR_NONZERO,0x000000ff,NULL,&bounded,NULL,&error)==EXR_LIMIT);
+    free(strips);
   }
   free(gray.pixels); free(rgba.pixels); free(clip.pixels); printf("%u native vector fill checks passed\n",checks); return 0;
 }

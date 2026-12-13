@@ -21,6 +21,8 @@ extern _Thread_local FILE *exr_pdf_diag_trace;
 exr_status exr_pptx_open_owned(unsigned char *data,size_t size,const char *title,
   const exr_fixed_open_options *options,exr_fixed_document **out,exr_error *error);
 #define EXR_PDF_DECODE_WORK ((size_t)256 * 1024 * 1024)
+/* Only the streaming box filter may read this many source pixels. */
+#define EXR_PDF_PREVIEW_PIXELS ((size_t)64 * 1024 * 1024)
 #define EXR_PDF_PARSE_WORK ((size_t)256 * 1024 * 1024)
 #define EXR_PDF_MAX_OBJECTS 1048576u
 #define EXR_PDF_MAX_VALUES 1048576u
@@ -45,9 +47,13 @@ exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *file);
 /* The input is borrowed until close. IDs remain stable; value pointers may move
    when another indirect object is resolved. Public access uses the fixed-document adapter. */
 exr_status exr_pdf_open_strict(const void *data,size_t size,exr_pdf_file **out,exr_error *error);
+/* Read-only snapshots on unencrypted input resolve just the objects they
+   inspect. Never use this entry point to copy a source revision. */
+exr_status exr_pdf_open_snapshot(const void *data,size_t size,const exr_control *control,
+                                 exr_pdf_file **out,exr_error *error);
 #ifdef EXR_PDF_VALIDATE_EDIT_INPUT
-/* The entire edit layer preflights stream framing and Flate data before it
-   can copy a source revision. Ordinary object consumers validate lazily. */
+/* Writers preflight stream framing and Flate data before copying a source
+   revision. Ordinary object consumers validate lazily. */
 static inline exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_error *error) {
   return exr_pdf_open_strict(data,size,out,error);
 }
@@ -97,6 +103,16 @@ exr_status exr_pdf_metadata_string(exr_pdf_file *file,uint32_t id,char **out,exr
 exr_status exr_pdf_xmp_write(const void *data,size_t size,const exr_metadata_entry *changes,size_t count,
   const exr_control *control,exr_buffer *out,exr_error *error);
 uint32_t exr_pdf_info(const exr_pdf_file *file);
+typedef struct {
+  uint32_t id,object;
+  size_t index;
+  int visible,locked,initial;
+} exr_pdf_layer;
+typedef struct { exr_pdf_layer *groups; size_t count; } exr_pdf_layer_table;
+exr_status exr_pdf_check_cms(const void *input,size_t size,const exr_pdf_signature_info *item,
+                              const unsigned char *contents,exr_pdf_signature_check *result,exr_error *error);
+exr_pdf_layer_table **exr_pdf_layer_slot(exr_pdf_file *file);
+exr_status exr_pdf_prepare_layers(exr_pdf_file *file,exr_pdf_layer_table *table,exr_error *error);
 uint32_t exr_pdf_root(const exr_pdf_file *file);
 /* Effective latest trailer values are borrowed and deliberately not resolved.
    Missing Info/ID are EXR_PDF_NONE. size is the latest declared /Size. */
@@ -134,6 +150,10 @@ typedef enum { EXR_PDF_STREAM_RAW,EXR_PDF_STREAM_JPEG,EXR_PDF_STREAM_JPX } exr_p
    decoder. Ordinary stream_data always rejects an encoded image tail. */
 exr_status exr_pdf_image_payload(exr_pdf_file *file,uint32_t stream,const unsigned char **data,size_t *size,
                                   exr_pdf_stream_codec *codec,uint32_t *parameters,exr_error *error);
+/* Display-only box reduction of a simple 8-bit Flate image. The caller
+   owns the reduced samples. Ordinary stream reads never see these bytes. */
+exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
+                                unsigned channels,unsigned char **samples,exr_error *error);
 typedef struct {
   uint32_t object,resources,contents,annotations;
   double media[4],crop[4],user_unit;
@@ -160,6 +180,7 @@ exr_status exr_pdf_page_index(exr_pdf_file *file,exr_pdf_page_info **pages,size_
 /* The caller owns all assigned labels, including on partial failure. */
 exr_status exr_pdf_page_labels(exr_pdf_file *file,exr_fixed_page *pages,size_t count,size_t title_size,
   const exr_control *control,exr_error *error);
+void exr_pdf_mark_page_stream(exr_pdf_file *file,uint32_t id);
 exr_status exr_pdf_content(exr_pdf_file *file,uint32_t contents,exr_pdf_page_content *out,exr_error *error);
 /* Operand arena and its IDs/bytes are borrowed only for the callback. */
 typedef exr_status (*exr_pdf_operator_fn)(void *context,exr_pdf_file *operands,const char *operator_name,
@@ -176,12 +197,14 @@ typedef struct exr_pdf_cmap exr_pdf_cmap;
 typedef struct { uint32_t code; unsigned code_bytes; char utf8[256]; size_t size; } exr_pdf_mapping;
 exr_status exr_pdf_cmap_parse(const void *data,size_t size,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_bytes,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
+exr_status exr_pdf_cmap_parse_identity(const void *data,size_t size,const uint32_t *reverse,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
+int exr_pdf_cmap_simple_gap(const exr_pdf_cmap *map,unsigned code);
 void exr_pdf_cmap_free(exr_pdf_cmap *map);
 exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,size_t size,size_t *at,
                             exr_pdf_mapping *out,exr_error *error);
 /* Apply an explicit target to a code already delimited by the font's
    Encoding. An in-codespace hole leaves the supplied text unchanged. */
-exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr_error *error);
+exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,int *mapped,exr_error *error);
 int exr_pdf_cmap_utf16(const unsigned char *data,size_t size,char out[256],size_t *length);
 size_t exr_pdf_encode_scalar(uint32_t cp,char out[256]);
 /* The Encoding CMap determines character boundaries and CIDs independently
@@ -197,7 +220,7 @@ typedef enum { EXR_PDF_TYPE1,EXR_PDF_TRUETYPE,EXR_PDF_CID_TYPE0,EXR_PDF_CID_TYPE
 typedef struct {
   exr_pdf_font_kind kind; const char *base_name,*encoding_name,*program_type;
   const unsigned char *program; size_t program_size; unsigned composite,vertical,flags;
-  unsigned rejected_program,first_char,width_count;
+  unsigned rejected_program,first_char,width_count,program_index;
   double ascent,descent; /* Logical cell height in 1000-em units; descriptor or estimated. */
   double cap_height; /* Optional descriptor or standard font metric, in 1000-em units. */
   double type3_quad[8]; /* Declared FontBBox after its full normalized FontMatrix. */
@@ -205,7 +228,8 @@ typedef struct {
 typedef struct {
   exr_pdf_mapping text; uint32_t cid,glyph; unsigned glyph_known;
   unsigned declared_width; /* Explicit /Widths, /W or /DW. */
-  unsigned standard_width; /* Adobe core font metric in lieu of /Widths. */
+  unsigned standard_width:1; /* Adobe core font metric in lieu of /Widths. */
+  unsigned unicode_mapped:1; /* An explicit ToUnicode entry wins over font inference. */
   uint32_t fallback_scalar; /* Glyph identity before a semantic ToUnicode override. */
   double width,vertical_advance,vertical_x,vertical_y;
   const char *glyph_name;
@@ -239,6 +263,12 @@ typedef struct { exr_pdf_color_space space; double values[4],alpha; } exr_pdf_co
 typedef struct exr_pdf_colorspace exr_pdf_colorspace;
 exr_status exr_pdf_colorspace_open(exr_pdf_file *file,uint32_t value,exr_pdf_file *resource_file,
   uint32_t resources,const exr_control *control,exr_pdf_colorspace **out,exr_error *error);
+/* Resolve the image's intent before opening its ICC profile. Call prepare
+   before conversion unless the display path uses only the CMYK preview. */
+exr_status exr_pdf_colorspace_open_image(exr_pdf_file *file,uint32_t value,exr_pdf_file *resource_file,
+  uint32_t resources,unsigned intent,const exr_control *control,exr_pdf_colorspace **out,exr_error *error);
+exr_status exr_pdf_colorspace_prepare_image(exr_pdf_colorspace *space,exr_pdf_file *resources,
+  const exr_control *control,exr_error *error);
 void exr_pdf_colorspace_free(exr_pdf_colorspace *space);
 size_t exr_pdf_colorspace_memory(const exr_pdf_colorspace *space);
 unsigned exr_pdf_colorspace_components(const exr_pdf_colorspace *space);

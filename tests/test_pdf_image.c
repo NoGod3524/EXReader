@@ -370,7 +370,7 @@ static void jpeg_cases(const char *dir) {
 }
 static void cmyk_jpeg_cases(const char *dir) {
   const char *names[]={"CMYK","Progressive","YCCK","YCCKProgressive","NoAdobe","ICC","Wrapped"};
-  const char *bad[]={"dimensions","channels","truncated","decode","transform"};
+  const char *bad[]={"dimensions","channels","truncated","decode"};
   unsigned char *data; size_t size,i,j; exr_pdf_file *file=NULL; exr_bitmap b;
   unsigned reference[3];cmyk_reference((const double[4]){40/255.,80/255.,120/255.,32/255.},reference);
   data=load(dir,"pdf-jpeg-cmyk.pdf",&size); OK(exr_pdf_open(data,size,&file,&error));
@@ -416,6 +416,31 @@ static void cmyk_jpeg_cases(const char *dir) {
     CHECK(exr_pdf_image_decode(file,image(file,"CMYK"),resources(file),0,&b,&interpolate,NULL,&control,&error)==EXR_CANCELLED && !b.pixels && !interpolate);
   }
   exr_pdf_close(file); free(data);
+  /* The old override fixture repeats the Adobe APP14 value. It must match
+     the same JPEG with no DecodeParms. Change only that digit to exercise
+     a real conflict and an out-of-range transform without moving the xref. */
+  data=load(dir,"pdf-jpeg-cmyk-bad-transform.pdf",&size);
+  {
+    const char marker[]="/ColorTransform 0";
+    for(i=0;i+sizeof(marker)-1<=size;i++) if(!memcmp(data+i,marker,sizeof(marker)-1)) break;
+    CHECK(i+sizeof(marker)-1<=size);
+    for(j=0;j<3;j++) {
+      data[i+sizeof(marker)-2]=(unsigned char)('0'+j);
+      OK(exr_pdf_open(data,size,&file,&error));
+      if(!j) {
+        exr_bitmap plain=decode(file,"Default");
+        b=decode(file,"CMYK");
+        CHECK(b.height==plain.height && b.width==plain.width && b.stride==plain.stride &&
+              !memcmp(b.pixels,plain.pixels,(size_t)b.height*b.stride));
+        free(plain.pixels); free(b.pixels);
+      } else {
+        int interpolate=1;
+        CHECK(exr_pdf_image_decode(file,image(file,"CMYK"),resources(file),0,&b,&interpolate,NULL,NULL,&error)==EXR_FORMAT && !b.pixels && !interpolate);
+      }
+      exr_pdf_close(file);
+    }
+  }
+  free(data);
   for(i=0;i<sizeof(bad)/sizeof(*bad);i++) {
     char name[128]; int interpolate=1; snprintf(name,sizeof(name),"pdf-jpeg-cmyk-bad-%s.pdf",bad[i]);
     data=load(dir,name,&size); OK(exr_pdf_open(data,size,&file,&error));

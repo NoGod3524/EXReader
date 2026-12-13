@@ -10,10 +10,10 @@ typedef struct { size_t used,limit; } exr_raster_work;
 /* Internal flag: the group blends in DeviceGray, so painted colours are reduced
    to luminance before they reach the raster. */
 #define EXR_GROUP_GRAY 0x100u
-/* Private four-component JPEG samples, before PDF Decode and color conversion.
-   channels==4 stores C/M/Y/K, not RGBA. */
-exr_status exr_jpeg_cmyk_decode(const void *data,size_t size,const exr_control *control,
-                               exr_bitmap *out,exr_error *error);
+/* PDF JPEG samples. Three components produce RGBA, four preserve CMYK
+   for PDF Decode, color keys and ICC conversion. */
+exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
+                              const exr_control *control,exr_bitmap *out,exr_error *error);
 /* Non-isolated working pixels: premultiplied RGB, complete alpha, group-only
    alpha. A NULL buffer keeps the original compact 8-bit drawing path. */
 typedef struct exr_composite_state {
@@ -104,11 +104,41 @@ exr_status exr_image_budget_status(exr_status status,exr_error *error);
 unsigned char *exr_image_take_pixels(unsigned char *pixels,size_t size);
 
 int exr_image_format_detect(const void *data,size_t size);
+/* Components of the normalized gradient axis are in [-2,2]. Evaluate
+   the same rounded length on Native and WASM, including endpoint ties.
+   A very short axis still needs hypot's underflow protection. */
+static inline double exr_axial_norm(double dx,double dy) {
+  double squared=dx*dx+dy*dy;
+  return squared>1e-280 ? sqrt(squared) : hypot(dx,dy);
+}
+typedef struct {
+  const double *tint;
+  exr_raster_work *work;
+  struct exr_icc *profile;
+  exr_bitmap cell;
+  double x,y,width,height,dx,dy;
+  unsigned nx,ny;
+} exr_tile_source;
+exr_status exr_tile_sample(void *context,double x,double y,unsigned space,double color[4],
+                           double *shape,double *opacity,exr_error *error);
+#define EXR_GRADIENT_SLOTS 512u
+typedef struct {
+  double x[4],y[4],xx,xy,yx,yy;
+  double span,curvature,error[EXR_GRADIENT_SLOTS-1][2];
+  int enabled;
+} exr_gradient_steps;
 typedef struct {
   double coords[6];const double *rgb;const unsigned char *inks;exr_raster_work *work;
   double axial_scale,axial_x,axial_y,axial_ux,axial_uy,axial_length;
   double cached_coord[2],cached_color[2][4],cached_shape[2];
-  unsigned type,extend0,extend1,cached_space,cached_axis,cached_slot;
+  unsigned type,extend0,extend1,cached_space,cached_axis,cached_slot,unit_rgb,flat_inks;
+  exr_paint_sample_fn radial;
+  void *radial_context;
+  void (*rgb_setup)(void *context,const double inv[6],double mx,double my,exr_gradient_steps *steps);
+  unsigned (*rgb_run)(void *context,const exr_gradient_steps *steps,double x,double y,
+                      unsigned first,unsigned last,const double threshold[8],unsigned mask,unsigned char *row);
+  int (*rgb_pixel)(void *context,const exr_gradient_steps *steps,double px,double py,
+                   const double inv[6],double threshold,double rgb[4]);
 } exr_shading_paint_source;
 exr_status exr_axial_shading_sample(void *context,double x,double y,unsigned space,
                                     double color[4],double *shape,double *opacity,exr_error *error);

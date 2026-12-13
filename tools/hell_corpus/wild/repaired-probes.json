@@ -1,0 +1,331 @@
+{
+  "native_sha256": "4463df95e1037ff2b095b81c08c06c3220700173ad9eee2164f0b190d61d0a00",
+  "paper": {
+    "bytes": 498816,
+    "category": "acl-archive",
+    "id": "acl-archive/P88-1001",
+    "indices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "native": {
+      "opened": true,
+      "pages": 6,
+      "rendered": true,
+      "rgba_sha256": "58c3b21b6fe49faef509706db5b231a95ccb33f51fe9037f33007a4095e03a7f",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 6,
+      "text_chars": 23595,
+      "text_ok": true,
+      "text_sha256": "ac2e51e9cbc8da137fc0c04eb190120b2874bcc75ccfdfdfb9f74756059ac06a",
+      "vs_pdfjs": {
+        "changed": 430216,
+        "chars_compared": 23802,
+        "edits": 220,
+        "exact_pct": 86.485474,
+        "first_text_diff": 1,
+        "mae": 4.977416,
+        "pixels": 3183360,
+        "similarity": 0.99075708,
+        "ssim": 0.97629662,
+        "ssim_by_target": [
+          0.98057949,
+          0.97709163,
+          0.97693708,
+          0.97417628,
+          0.97246818,
+          0.97652702
+        ],
+        "text_by_target": [
+          0.99645495,
+          0.99392576,
+          0.97690418,
+          0.98271346,
+          0.99509443,
+          0.99975044
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97246818,
+        "worst_target": 5
+      }
+    },
+    "order": [
+      "native",
+      "wasm",
+      "pdfjs"
+    ],
+    "pages": 6,
+    "path": "5fa36ddc466e79f549955f4b729f0a9b387c753830006b9b757fa821839b8ef2.pdf",
+    "pdfjs": {
+      "opened": true,
+      "pages": 6,
+      "rendered": true,
+      "rgba_sha256": "8ff6ba4744c1ed0ec20cfa83897620bf30b56e198ad9d31f49deb70431e6b8b4",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 6,
+      "text_chars": 23801,
+      "text_ok": true,
+      "text_sha256": "f4748aef28b897ccbab3a145f10ba9798e552b212d4d575eca01a5d63aca271a"
+    },
+    "sha256": "5fa36ddc466e79f549955f4b729f0a9b387c753830006b9b757fa821839b8ef2",
+    "tile": null,
+    "url": "https://aclanthology.org/P88-1001.pdf",
+    "wasm": {
+      "opened": true,
+      "pages": 6,
+      "rendered": true,
+      "rgba_sha256": "58c3b21b6fe49faef509706db5b231a95ccb33f51fe9037f33007a4095e03a7f",
+      "sizes": [
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ],
+        [
+          640,
+          829
+        ]
+      ],
+      "targets": 6,
+      "text_chars": 23595,
+      "text_ok": true,
+      "text_sha256": "ac2e51e9cbc8da137fc0c04eb190120b2874bcc75ccfdfdfb9f74756059ac06a",
+      "vs_pdfjs": {
+        "changed": 430216,
+        "chars_compared": 23802,
+        "edits": 220,
+        "exact_pct": 86.485474,
+        "first_text_diff": 1,
+        "mae": 4.977416,
+        "pixels": 3183360,
+        "similarity": 0.99075708,
+        "ssim": 0.97629662,
+        "ssim_by_target": [
+          0.98057949,
+          0.97709163,
+          0.97693708,
+          0.97417628,
+          0.97246818,
+          0.97652702
+        ],
+        "text_by_target": [
+          0.99645495,
+          0.99392576,
+          0.97690418,
+          0.98271346,
+          0.99509443,
+          0.99975044
+        ],
+        "text_exact": false,
+        "worst_ssim": 0.97246818,
+        "worst_target": 5
+      }
+    },
+    "width": 640
+  },
+  "pdfjs_zip_sha256": "459e1217df43ab22096ec9dcf85c4bd580fc958b40b4ed4e1a4ff5d561e8fec8",
+  "probes": {
+    "image-padding": {
+      "control": {
+        "native": {
+          "rendered": true,
+          "rgba_sha256": "c77cff7c2df89fbc454e2839905c0dfbfa3b69b2a9dfea0b46421736a733e026",
+          "text_ok": true,
+          "text_sha256": "055539df4a0b804c58caf46c0cd2941af10d64c1395ddd8e50b5f55d945841e6"
+        },
+        "pdfjs": {
+          "rendered": true,
+          "rgba_sha256": "20b09d9407485c34f8a228b1ed5edcf062fa45014bb8233fcd907c7fe839323f",
+          "text_ok": true,
+          "text_sha256": "055539df4a0b804c58caf46c0cd2941af10d64c1395ddd8e50b5f55d945841e6"
+        },
+        "sha256": "41f0df8a77e008e4100203992f635d86ff0d7b340a68a84e843e6ea21a2b548c",
+        "wasm": {
+          "rendered": true,
+          "rgba_sha256": "c77cff7c2df89fbc454e2839905c0dfbfa3b69b2a9dfea0b46421736a733e026",
+          "text_ok": true,
+          "text_sha256": "055539df4a0b804c58caf46c0cd2941af10d64c1395ddd8e50b5f55d945841e6"
+        }
+      },
+      "variant": {
+        "native": {
+          "rendered": true,
+          "rgba_sha256": "c77cff7c2df89fbc454e2839905c0dfbfa3b69b2a9dfea0b46421736a733e026",
+          "text_ok": true,
+          "text_sha256": "055539df4a0b804c58caf46c0cd2941af10d64c1395ddd8e50b5f55d945841e6"
+        },
+        "pdfjs": {
+          "rendered": true,
+          "rgba_sha256": "20b09d9407485c34f8a228b1ed5edcf062fa45014bb8233fcd907c7fe839323f",
+          "text_ok": true,
+          "text_sha256": "055539df4a0b804c58caf46c0cd2941af10d64c1395ddd8e50b5f55d945841e6"
+        },
+        "sha256": "4774eb50829ff1ce1332cbd359bdf7020ee658f3cd78b0e59e31f2b4eeb6cedb",
+        "wasm": {
+          "rendered": true,
+          "rgba_sha256": "c77cff7c2df89fbc454e2839905c0dfbfa3b69b2a9dfea0b46421736a733e026",
+          "text_ok": true,
+          "text_sha256": "055539df4a0b804c58caf46c0cd2941af10d64c1395ddd8e50b5f55d945841e6"
+        }
+      }
+    },
+    "ocr-widths": {
+      "control": {
+        "native": {
+          "rendered": true,
+          "rgba_sha256": "0bbe2bbe17fdcad75f4d1e298e1120c1a9cd6acb4c1345a406e0f5c7ce1f78c7",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        },
+        "pdfjs": {
+          "rendered": true,
+          "rgba_sha256": "3f1def687aae6d15b88049a3dafd969dde5d008bebb87b3e1497d1104e219118",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        },
+        "sha256": "74a09de87f8cc927989ae3c63d5d40daee2862c226401fab9df2959de3b2e2ef",
+        "wasm": {
+          "rendered": true,
+          "rgba_sha256": "0bbe2bbe17fdcad75f4d1e298e1120c1a9cd6acb4c1345a406e0f5c7ce1f78c7",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        }
+      },
+      "variant": {
+        "native": {
+          "rendered": true,
+          "rgba_sha256": "0bbe2bbe17fdcad75f4d1e298e1120c1a9cd6acb4c1345a406e0f5c7ce1f78c7",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        },
+        "pdfjs": {
+          "rendered": true,
+          "rgba_sha256": "3f1def687aae6d15b88049a3dafd969dde5d008bebb87b3e1497d1104e219118",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        },
+        "sha256": "2c2435be62d71760b984c065b04babcdf47fc23905b85a81cca331f5f49618a4",
+        "wasm": {
+          "rendered": true,
+          "rgba_sha256": "0bbe2bbe17fdcad75f4d1e298e1120c1a9cd6acb4c1345a406e0f5c7ce1f78c7",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        }
+      }
+    },
+    "stream-join": {
+      "control": {
+        "native": {
+          "rendered": true,
+          "rgba_sha256": "0bbe2bbe17fdcad75f4d1e298e1120c1a9cd6acb4c1345a406e0f5c7ce1f78c7",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        },
+        "pdfjs": {
+          "rendered": true,
+          "rgba_sha256": "3f1def687aae6d15b88049a3dafd969dde5d008bebb87b3e1497d1104e219118",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        },
+        "sha256": "cd6d05b4e5afa63f9052e3e48f3bead017e0aad0d94677d46a8725ce4e2cb180",
+        "wasm": {
+          "rendered": true,
+          "rgba_sha256": "0bbe2bbe17fdcad75f4d1e298e1120c1a9cd6acb4c1345a406e0f5c7ce1f78c7",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        }
+      },
+      "variant": {
+        "native": {
+          "rendered": true,
+          "rgba_sha256": "0bbe2bbe17fdcad75f4d1e298e1120c1a9cd6acb4c1345a406e0f5c7ce1f78c7",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        },
+        "pdfjs": {
+          "rendered": true,
+          "rgba_sha256": "3f1def687aae6d15b88049a3dafd969dde5d008bebb87b3e1497d1104e219118",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        },
+        "sha256": "678aa4c1826192975206b8b46d2872bcb07f26bcd34390dd09a442bbf10a8f5d",
+        "wasm": {
+          "rendered": true,
+          "rgba_sha256": "0bbe2bbe17fdcad75f4d1e298e1120c1a9cd6acb4c1345a406e0f5c7ce1f78c7",
+          "text_ok": true,
+          "text_sha256": "d2a4b37cac0a57e42b1fe002a68c2449a7e41646eec1a92a0f0acd39fae589ce"
+        }
+      }
+    }
+  },
+  "wasm_sha256": "9cc50ec831e327dc08c1446b36626e1d04882ea52fc53db12592a5ca1ea3e716"
+}

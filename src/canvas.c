@@ -1087,17 +1087,15 @@ static exr_status rectangle_mask(exr_canvas *c,const double box[4],int full_span
   int top=(int)fmax(0,floor(box[1])),bottom=(int)fmin(h,ceil(box[3]));
   if(!full_span) {
     if(bytes>c->mask_budget-c->mask_bytes) return exr_fail(e,EXR_LIMIT,"Canvas clip masks exceed byte budget");
-    /* Preserve the dense rectangle's edge work and cancellable row charges. */
+    /* There are at most three distinct coverage rows. The full bitmap
+       height is logical and never materialized for a compact mask. */
     if(!exr_vector_work(&c->work,9)) return exr_fail(e,EXR_LIMIT,"Vector edge work budget exceeded");
     if(left<right && top<bottom) {
       size_t row_work=5*(size_t)(right-left)+32;
-      if(c->control.cancelled) {
-        for(int y=top;y<bottom;y++) {
-          if(exr_control_cancel(&c->control,e)!=EXR_OK) return EXR_CANCELLED;
-          if(!exr_vector_work(&c->work,row_work)) return exr_fail(e,EXR_LIMIT,"Vector raster work budget exceeded");
-        }
-      } else if(!exr_vector_work(&c->work,row_work*(size_t)(bottom-top)))
-        return exr_fail(e,EXR_LIMIT,"Vector raster work budget exceeded");
+      for(int y=top;y<bottom && y<top+3;y++) {
+        if(exr_control_cancel(&c->control,e)!=EXR_OK) return EXR_CANCELLED;
+        if(!exr_vector_work(&c->work,row_work)) return exr_fail(e,EXR_LIMIT,"Vector raster work budget exceeded");
+      }
     }
   }
   mask=calloc(1,sizeof(*mask)+(full_span ? bytes : 0));
@@ -1254,6 +1252,92 @@ exr_status exr_canvas_image_cmyk(exr_canvas *c,const exr_image_layer *image,cons
   if(status==EXR_OK) mark_image(c,use);
   return finish(c,status,e);
 }
+exr_status exr_tile_sample(void *context,double x,double y,unsigned space,double color[4],
+                           double *shape,double *opacity,exr_error *e) {
+  const exr_tile_source *t=context;
+  double a=0,rgb[3]={0};
+  if(!exr_vector_work(t->work,t->nx*t->ny))
+    return exr_fail(e,EXR_LIMIT,"PDF pattern sampling work limit");
+  /* A step need not equal the cell extent. The positive remainder also
+     handles mirrored matrices, negative steps and nonzero BBox origins. */
+  double u=fmod(x-t->x,t->dx),v=fmod(y-t->y,t->dy);
+  if(u<0) u+=t->dx;
+  if(v<0) v+=t->dy;
+  for(unsigned j=0;j<t->ny;j++) {
+    double sy=v+j*t->dy;
+    if(!(sy<t->height)) break;
+    unsigned iy=(unsigned)fmin(t->cell.height-1,sy/t->height*t->cell.height);
+    for(unsigned i=0;i<t->nx;i++) {
+      double sx=u+i*t->dx;
+      if(!(sx<t->width)) break;
+      unsigned ix=(unsigned)fmin(t->cell.width-1,sx/t->width*t->cell.width);
+      const unsigned char *p=t->cell.pixels+iy*t->cell.stride+ix*4;
+      double alpha=p[3]/255.;
+      for(unsigned k=0;k<3;k++) rgb[k]=rgb[k]*(1-alpha)+(p[k]/255.)*alpha;
+      a=a*(1-alpha)+alpha;
+    }
+  }
+  *shape=a;*opacity=1;
+  if(!a) return EXR_OK;
+  for(unsigned k=0;k<3;k++) rgb[k]=t->tint ? t->tint[k] : fmin(1,rgb[k]/a);
+  if(space==EXR_GROUP_CMYK) {
+    if(!exr_vector_work(t->work,exr_icc_cost(t->profile)))
+      return exr_fail(e,EXR_LIMIT,"PDF pattern conversion work limit");
+    exr_device_cmyk_from_rgb(t->profile,rgb,color);
+  } else memcpy(color,rgb,sizeof(rgb));
+  return EXR_OK;
+}
+/* With integral steps and a bounded quotient the product of a cell
+   number and its step is exact. Preserve the general fmod path outside
+   that range, including inputs at a rounded quotient boundary. */
+static double tile_phase(double x,double step,double reciprocal) {
+  double phase;
+  if(reciprocal && fabs(x)<1073741824.) {
+    phase=x-(int)(x*reciprocal)*step;
+    if(fabs(phase)>=step || (phase<0 && x>0) || (phase>0 && x<0)) phase=fmod(x,step);
+  } else phase=fmod(x,step);
+  return phase<0 ? phase+step : phase;
+}
+static int tile_pixel(const exr_tile_source *t,const double inv[6],double rx,double ry,
+                      double x,double y,unsigned char *dst,double colors[4],double *alpha) {
+  static const unsigned char empty[4]={0};
+  const unsigned char *samples[4];
+  for(unsigned i=0;i<4;i++) {
+    double px=x+(i&1 ? .5 : 0),py=y+(i&2 ? .5 : 0);
+    double u=inv[0]*px+inv[2]*py+inv[4]-t->x,v=inv[1]*px+inv[3]*py+inv[5]-t->y;
+    if(!isfinite(u) || !isfinite(v)) return -1;
+    u=tile_phase(u,t->dx,rx);v=tile_phase(v,t->dy,ry);
+    if(u>=t->width || v>=t->height) samples[i]=empty;
+    else {
+      unsigned ix=(unsigned)(u/t->width*t->cell.width),iy=(unsigned)(v/t->height*t->cell.height);
+      if(ix>=t->cell.width) ix=t->cell.width-1;
+      if(iy>=t->cell.height) iy=t->cell.height-1;
+      samples[i]=t->cell.pixels+(size_t)iy*t->cell.stride+ix*4;
+    }
+  }
+  if(!(samples[0][3] | samples[1][3] | samples[2][3] | samples[3][3])) return 0;
+  if(samples[0][3]==255 && !memcmp(samples[0],samples[1],4) &&
+     !memcmp(samples[0],samples[2],4) && !memcmp(samples[0],samples[3],4)) {
+    if(!t->tint) memcpy(dst,samples[0],4);
+    else {
+      for(unsigned k=0;k<3;k++) dst[k]=(unsigned char)(t->tint[k]*255+.5);
+      dst[3]=255;
+    }
+    return 0;
+  }
+  /* Preserve the original order of premultiplication at cell edges. */
+  for(unsigned i=0;i<4;i++) if(samples[i][3]) {
+    double a=samples[i][3]/255.;
+    for(unsigned k=0;k<3;k++) {
+      double value=t->tint ? t->tint[k] : fmin(1,(samples[i][k]/255.*a)/a);
+      colors[k]+=a*value;
+    }
+    *alpha+=a;
+  }
+  for(unsigned k=0;k<3;k++) colors[k]/=*alpha;
+  *alpha*=.25;
+  return 1;
+}
 /* Quantize shallow display gradients with an 8x8 Bayer screen. All three
    channels share a threshold so a neutral ramp stays neutral. The phase
    belongs to page pixels, independent of the current tile or group. */
@@ -1334,6 +1418,22 @@ static int axial_row_scale_safe(const exr_shading_paint_source *axial,double v0,
   }
   return 1;
 }
+/* For a disk (zero inner radius, common center), an affine sample
+   parallelogram lies inside iff its extreme corners do. Keep a margin
+   for transform and quadratic roundoff and avoid large cancellation. */
+static int flat_disk_row(const double *coords,const double *inv,double x0,double x1,double y0) {
+  double r=coords[5],mx=fmax(fabs(x0),fabs(x1)),my=fmax(fabs(y0),fabs(y0+.5));
+  if(coords[0]!=coords[3] || coords[1]!=coords[4] || coords[2]!=0 || !(r>=1e-50 && r<=1e50)) return 0;
+  for(unsigned k=0;k<2;k++)
+    if(fabs(inv[k])*mx+fabs(inv[k+2])*my+fabs(inv[k+4])+fabs(coords[k])>1024*r) return 0;
+  for(unsigned i=0;i<4;i++) {
+    double x=(i&1) ? x1 : x0,y=y0+(i>>1)*.5;
+    double dx=(inv[0]*x+inv[2]*y+inv[4]-coords[0])/r;
+    double dy=(inv[1]*x+inv[3]*y+inv[5]-coords[1])/r;
+    if(!(dx*dx+dy*dy<.999999)) return 0;
+  }
+  return 1;
+}
 exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const double transform[6],double alpha,exr_error *e) {
   const double identity[6]={1,0,0,1,0,0},*m=transform ? transform : identity;double inv[6],det,scale=0;
   exr_paint_source source;exr_composite_state *state;size_t cost;unsigned components,space;exr_error local={0};exr_status status;
@@ -1358,6 +1458,16 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
   for(unsigned k=0;k<6;k++) if(!isfinite(inv[k])) return finish(c,exr_fail(e,EXR_LIMIT,"Paint source inverse exceeds precision"),e);
   space=c->cmyk_groups ? EXR_GROUP_CMYK : EXR_GROUP_RGB;components=c->cmyk_groups ? 4 : 3;
   const exr_shading_paint_source *axial=source.sample==exr_axial_shading_sample ? source.context : NULL;
+  const exr_tile_source *tile=source.sample==exr_tile_sample ? source.context : NULL;
+  if(tile && (tile->nx!=1 || tile->ny!=1 || state || alpha!=1 || c->bitmap.channels!=4 ||
+              space!=EXR_GROUP_RGB || c->blend!=EXR_BLEND_NORMAL)) tile=NULL;
+  double rx=tile && tile->dx>=1 && tile->dx<=1048576 && tile->dx==floor(tile->dx) ? 1/tile->dx : 0;
+  double ry=tile && tile->dy>=1 && tile->dy<=1048576 && tile->dy==floor(tile->dy) ? 1/tile->dy : 0;
+  exr_gradient_steps steps={0};
+  if(axial && axial->rgb_setup && !state && alpha==1 && c->bitmap.channels==4 &&
+     space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL)
+    axial->rgb_setup(source.context,inv,fabs((double)c->offset_x)+c->bitmap.width,
+                     fabs((double)c->offset_y)+c->bitmap.height,&steps);
   unsigned phase_mask=0;
   if(axial && c->fixed_bitmap && space==EXR_GROUP_RGB && axial->axial_length>0) {
     /* Banding is visible when a full-range ramp spans more pixels than
@@ -1548,9 +1658,67 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
         continue;
       }
     }
+    if(axial && axial->type==3 && axial->flat_inks && axial->inks && space==EXR_GROUP_CMYK &&
+       !clip_row && exr_vector_work_fits(axial->work,active*8) &&
+       flat_disk_row(axial->coords,inv,(double)first+c->offset_x+.25,(double)last+c->offset_x-.25,
+                     (double)y+c->offset_y+.25) &&
+       exr_flat_ink_run(&c->bitmap,first,last,y,axial->inks,alpha,c->blend,state)) {
+      axial->work->used+=active*8;
+      continue;
+    }
+    /* Only internally generated gradients can supply a fused sampler.
+       Keep complex compositing, ink planes and user callbacks on the
+       validated path. Charge the original four samples per active pixel. */
+    unsigned sample_cost=axial && axial->type==3 ? 8 : 4;
+    int tile_fast=tile && exr_vector_work_fits(tile->work,4*(size_t)(last-first));
+    unsigned run_end=first;
+    int fast=axial && axial->rgb_pixel && !state && alpha==1 && c->bitmap.channels==4 &&
+      space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL &&
+      exr_vector_work_fits(axial->work,(size_t)(last-first)*sample_cost);
     for(unsigned x=first;x<last;x++) {
       unsigned coverage=clip_row ? clip_row[x] : 255;
       double colors[4]={0},sum_alpha=0,sum_shape=0,object_alpha,object_shape;
+      if(tile_fast && coverage==255) {
+        int draw=tile_pixel(tile,inv,rx,ry,(double)x+c->offset_x+.25,(double)y+c->offset_y+.25,
+                            c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x,colors,&sum_alpha);
+        if(draw>=0) {
+          tile->work->used+=4;
+          if(draw) exr_pixel_object(&c->bitmap,(int)x,(int)y,paint_rgb(colors,.5),sum_alpha,sum_alpha,c->blend,NULL);
+          continue;
+        }
+      }
+      if(fast && coverage==255) {
+        if(steps.enabled==2 && axial->rgb_run) {
+          if(!clip_row) run_end=last;
+          else if(run_end<=x) {
+            run_end=x+1;
+            while(run_end<last && clip_row[run_end]==255) run_end++;
+          }
+          unsigned stop=axial->rgb_run(source.context,&steps,(double)c->offset_x+.5,(double)y+c->offset_y+.5,
+                                      x,run_end,threshold,phase_mask,c->bitmap.pixels+(size_t)y*c->bitmap.stride);
+          axial->work->used+=(size_t)(stop-x)*sample_cost;
+          if(stop==run_end) { x=stop-1;continue; }
+          x=stop;
+        }
+        int hits=axial->rgb_pixel(source.context,&steps,(double)x+c->offset_x+.25,(double)y+c->offset_y+.25,inv,
+                                  threshold[x&phase_mask],colors);
+        if(hits>=0) {
+          axial->work->used+=sample_cost;
+          if(hits==4) {
+            unsigned char *dst=c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x;
+            for(unsigned k=0;k<3;k++) {
+              double v=colors[k]*255+threshold[x&phase_mask];
+              dst[k]=(unsigned char)(v<255 ? v : 255);
+            }
+            dst[3]=255;
+          } else if(hits) {
+            double a=hits*.25;
+            exr_pixel_object(&c->bitmap,(int)x,(int)y,paint_rgb(colors,threshold[x&phase_mask]),a,a,c->blend,NULL);
+          }
+          continue;
+        }
+        fast=0;memset(colors,0,sizeof(colors));
+      }
       if(!coverage) continue;
       for(unsigned sy=0;sy<2;sy++) for(unsigned sx=0;sx<2;sx++) {
         double px=(double)x+c->offset_x+.25+.5*sx,py=(double)y+c->offset_y+.25+.5*sy;

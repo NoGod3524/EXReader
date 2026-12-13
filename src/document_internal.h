@@ -5,6 +5,7 @@
 #include "exr/document.h"
 /* Zero unit_scale in a private lazy directory marks an unloaded page. */
 typedef exr_status (*exr_fixed_geometry_fn)(void *,size_t,const exr_control *,exr_page_geometry *,exr_error *);
+void *exr_fixed_provider(exr_fixed_document *doc,exr_fixed_draw_ex_fn provider);
 exr_status exr_fixed_create_lazy(const exr_fixed_input *input,exr_fixed_geometry_fn load,
   exr_fixed_document **out,exr_error *error);
 /* Optional provider payload copied into the snapshot's allocation. Currently

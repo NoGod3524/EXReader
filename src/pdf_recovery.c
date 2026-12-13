@@ -97,6 +97,28 @@ static exr_status trailers(exr_pdf_file *f,exr_pdf_recovery *index,exr_error *e)
   return EXR_OK;
 }
 
+/* A first classic xref can be cut mid-row after all the objects were
+   written. Accept only a prefix of one zero-based table. These columns
+   certify framing, never offsets. Reject later free rows since a scanned
+   object could have been deleted. A complete earlier revision wins. */
+static int table_prefix(const unsigned char *p,size_t length,size_t word,int cut,size_t *rows) {
+  if(!word) return length==1 && *p=='0';
+  if(word>=2 && (word-2)/3>=*rows) return 0;
+  if(word>=2 && (word-2)%3==2) return length==1 && *p==(word==4 ? 'f' : 'n');
+  size_t width=word==1 || (word-2)%3==0 ? 10 : 5;
+  if(!length || length>width || (word>1 && !cut && length!=width)) return 0;
+  uint64_t value=0;
+  for(size_t i=0;i<length;i++) {
+    if(p[i]<'0' || p[i]>'9') return 0;
+    value=value*10+(p[i]-'0');
+  }
+  if(word==1) {
+    if(value<2 || value>EXR_PDF_MAX_OBJECTS) return 0;
+    *rows=(size_t)value;
+  }
+  return width!=5 || value<=65535;
+}
+
 /* Walk top-level syntax only. The real value parser consumes entire objects,
    including strings, nested collections and stream bodies. A damaged classic
    table supplies no offsets. Skip its rows up to a trailer or final marker. */
@@ -104,6 +126,7 @@ exr_status exr_pdf_recover_xref(exr_pdf_file *f,const unsigned char *data,size_t
   exr_pdf_recovery *index,size_t *work,const exr_control *control,exr_error *e) {
   enum { OBJECTS,TABLE,TRAILER,START } phase=OBJECTS;
   size_t at=prefix+8,checkpoint=0,capacity=0,table=0,sections=0,poll=at,tokens=0;
+  size_t words=0,rows=0;int first_table=0;
   if(size>EXR_MAX_INPUT) return exr_fail(e,EXR_LIMIT,"PDF recovery scan exceeds 128 MiB");
   if(!charge(work,size,control,e)) return e->code;
   while(at<size) {
@@ -126,6 +149,7 @@ exr_status exr_pdf_recover_xref(exr_pdf_file *f,const unsigned char *data,size_t
     }
     if(phase==START) goto bad;
     if(token(data,size,at,"xref")) {
+      first_table=phase==OBJECTS && index->count && !sections && !checkpoint;
       phase=TABLE; table=at; at+=4; continue;
     }
     if(token(data,size,at,"startxref")) {
@@ -150,7 +174,9 @@ exr_status exr_pdf_recover_xref(exr_pdf_file *f,const unsigned char *data,size_t
       /* Delimiters that could introduce a string, name or composite value
          cannot be part of a row. Never resynchronize inside such a value. */
       if(delimiter(data[at])) goto incomplete;
+      size_t start=at;
       while(at<size && !delimiter(data[at])) at++;
+      if(first_table) first_table=table_prefix(data+start,at-start,words++,at==size,&rows);
       continue;
     } else if(data[at]>='0' && data[at]<='9' && phase==OBJECTS) {
       item.offset=at;
@@ -169,7 +195,7 @@ exr_status exr_pdf_recover_xref(exr_pdf_file *f,const unsigned char *data,size_t
       return exr_fail(e,EXR_MEMORY,"PDF recovery index allocation failed");
     index->items[index->count++]=item;
   }
-  if(phase==TABLE) goto incomplete;
+  if(phase==TABLE && !(first_table && words>=5 && index->count<rows)) goto incomplete;
   if(index->count) return trailers(f,index,e);
   goto bad;
 incomplete:

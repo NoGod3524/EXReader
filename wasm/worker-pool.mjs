@@ -24,12 +24,14 @@ export async function createPDFWorkerPool({
     const states=await Promise.allSettled(engines.map(engine=>engine[job.name](...job.args)));
     if (termination) throw destroyed();
     const failure=states.find(s=>s.status==="rejected");
+    const layer=job.name==="setLayerVisibility";
+    if (layer && failure && states.every(s=>s.status==="rejected")) throw failure.reason;
     if (failure || states.some(s=>s.value!==states[0].value)) {
       count=0;
       await Promise.allSettled(engines.map(engine=>engine.close()));
       throw failure ? failure.reason : new Error("Inconsistent PDF worker page counts");
     }
-    count=states[0].value ?? 0;
+    if (!layer) count=states[0].value ?? 0;
     return states[0].value;
   }
   function dispatch() {
@@ -75,6 +77,11 @@ export async function createPDFWorkerPool({
     open:(bytes,options)=>submit("open",[bytes,options],undefined,true),
     openUrl:(url,options)=>submit("openUrl",[url,options],options,true),
     close:()=>submit("close",[],undefined,true),
+    ocgs:()=>submit("ocgs",[]),
+    signatures:()=>submit("signatures",[]),
+    xfaFields:()=>submit("xfaFields",[]),
+    verifySignature:(index,options)=>submit("verifySignature",[index,options]),
+    setLayerVisibility:(objectNumber,visible)=>submit("setLayerVisibility",[objectNumber,visible],undefined,true),
     render:(page,width,options)=>submit("render",[page,width,options],options),
     renderTile:(page,tile,options)=>submit("renderTile",[page,tile,options],options),
     textLayer:(page,options)=>submit("textLayer",[page,options],options),

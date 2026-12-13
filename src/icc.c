@@ -6,6 +6,25 @@
 #include <lcms2_plugin.h>
 #include "miniz.h"
 #include "default_cmyk_profile.h"
+/* Publish only immutable, build-pinned profile bytes. No document data,
+   transforms, callbacks or allocator state can cross a context boundary.
+   A concurrent first use decodes privately instead of waiting on the owner. */
+static unsigned char bundled[EXR_DEFAULT_CMYK_PROFILE_SIZE];
+#ifdef _MSC_VER
+#include <intrin.h>
+static volatile long profile_state;
+static int claim_profile(void) { return (int)_InterlockedCompareExchange(&profile_state,1,0); }
+static void publish_profile(int state) { (void)_InterlockedExchange(&profile_state,state); }
+#else
+#include <stdatomic.h>
+static atomic_int profile_state;
+static int claim_profile(void) {
+  int state=atomic_load_explicit(&profile_state,memory_order_acquire);
+  if(!state) atomic_compare_exchange_strong(&profile_state,&state,1);
+  return state;
+}
+static void publish_profile(int state) { atomic_store_explicit(&profile_state,state,memory_order_release); }
+#endif
 #define ICC_BUDGET ((size_t)16*1024*1024)
 struct exr_icc {
   cmsContext context;cmsHTRANSFORM intents[4];cmsColorSpaceSignature space;
@@ -67,7 +86,7 @@ static cmsHTRANSFORM create_forward(exr_icc *p,cmsHPROFILE input,cmsUInt32Number
   return cmsCreateTransformTHR(p->context,input,format,output,TYPE_RGB_DBL,table[intent],flags);
 }
 static exr_status open_profile(const void *data,size_t size,unsigned channels,const exr_control *control,
-  int reverse,int forward_only,exr_icc **out,exr_error *e) {
+  int reverse,int forward_only,unsigned intents,exr_icc **out,exr_error *e) {
   cmsPluginMemHandler memory={{cmsPluginMagicNumber,LCMS_VERSION,cmsPluginMemHandlerSig,NULL},allocate,deallocate,resize,NULL,NULL,NULL};
   exr_icc *p,*previous;cmsHPROFILE input=NULL,output=NULL;cmsUInt32Number format=0;exr_status status=EXR_OK;
   *out=NULL;if(!size) return EXR_OK;
@@ -102,7 +121,7 @@ static exr_status open_profile(const void *data,size_t size,unsigned channels,co
   p->invalid=0;
   {
     unsigned i;
-    for(i=0;i<4;i++) if(!forward_only || i==1) p->intents[i]=create_forward(p,input,format,output,i);
+    for(i=0;i<4;i++) if((intents&(1u<<i)) || i==1) p->intents[i]=create_forward(p,input,format,output,i);
     if(reverse) p->reverse=cmsCreateTransformTHR(p->context,output,TYPE_RGB_DBL,input,TYPE_CMYK_DBL,
       INTENT_RELATIVE_COLORIMETRIC,cmsFLAGS_NOOPTIMIZE|cmsFLAGS_NOCACHE|cmsFLAGS_BLACKPOINTCOMPENSATION);
   }
@@ -116,22 +135,27 @@ done:
   if(status==EXR_OK && p->intents[1] && (!reverse || p->reverse) && !p->invalid) { *out=p;return EXR_OK; }
   exr_icc_free(p);return status;
 }
-exr_status exr_icc_open(const void *data,size_t size,unsigned channels,const exr_control *control,exr_icc **out,exr_error *e) {
-  return open_profile(data,size,channels,control,0,0,out,e);
+exr_status exr_icc_open(const void *data,size_t size,unsigned channels,unsigned intents,const exr_control *control,exr_icc **out,exr_error *e) {
+  return open_profile(data,size,channels,control,0,0,intents,out,e);
 }
 static exr_status default_profile_bytes(const exr_control *control,unsigned char **out,exr_error *e) {
   mz_ulong size=EXR_DEFAULT_CMYK_PROFILE_SIZE;unsigned char *raw;*out=NULL;
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
-  raw=malloc((size_t)size);if(!raw) return exr_fail(e,EXR_MEMORY,"Default CMYK profile allocation failed");
+  int state=claim_profile();
+  if(state==2) { *out=bundled;return EXR_OK; }
+  raw=state ? malloc((size_t)size) : bundled;
+  if(!raw) return exr_fail(e,EXR_MEMORY,"Default CMYK profile allocation failed");
   if(mz_uncompress(raw,&size,default_cmyk_data,sizeof(default_cmyk_data))!=MZ_OK || size!=EXR_DEFAULT_CMYK_PROFILE_SIZE) {
-    free(raw);return exr_fail(e,EXR_FORMAT,"Invalid bundled CMYK profile");
+    if(state) free(raw);else publish_profile(0);
+    return exr_fail(e,EXR_FORMAT,"Invalid bundled CMYK profile");
   }
+  if(!state) publish_profile(2);
   *out=raw;return EXR_OK;
 }
 static exr_status default_cmyk(const exr_control *control,int forward_only,exr_icc **out,exr_error *e) {
   unsigned char *raw;exr_status status;*out=NULL;
   status=default_profile_bytes(control,&raw,e);if(status!=EXR_OK) return status;
-  status=open_profile(raw,EXR_DEFAULT_CMYK_PROFILE_SIZE,4,control,!forward_only,forward_only,out,e);free(raw);
+  status=open_profile(raw,EXR_DEFAULT_CMYK_PROFILE_SIZE,4,control,!forward_only,forward_only,forward_only ? 0 : 15,out,e);if(raw!=bundled) free(raw);
   if(status==EXR_OK && !*out) return exr_fail(e,EXR_FORMAT,"Bundled CMYK profile could not be opened");
   /* Raster loops already poll their active control, without retaining a callback
      to a completed PDF operation in the cached transform. */
@@ -145,14 +169,14 @@ exr_status exr_icc_default_cmyk_forward(const exr_control *control,exr_icc **out
   return default_cmyk(control,1,out,e);
 }
 /* The pinned default profile and its budget were validated at open. Reopen
-   it only for a newly requested intent, without retaining its decoded bytes. */
+   it only for a newly requested intent, using the shared read-only data. */
 static exr_status default_intent(exr_icc *p,unsigned intent,const exr_control *control,exr_error *e) {
   cmsHPROFILE input=NULL,output=NULL;cmsHTRANSFORM transform=NULL;
   unsigned char *raw;exr_status status=default_profile_bytes(control,&raw,e);
   if(status!=EXR_OK) return status;
   if(control) p->control=*control;
   p->cancelled=p->limited=p->failed=p->invalid=0;
-  input=cmsOpenProfileFromMemTHR(p->context,raw,EXR_DEFAULT_CMYK_PROFILE_SIZE);free(raw);
+  input=cmsOpenProfileFromMemTHR(p->context,raw,EXR_DEFAULT_CMYK_PROFILE_SIZE);if(raw!=bundled) free(raw);
   if(input) output=cmsCreate_sRGBProfileTHR(p->context);
   if(output) transform=create_forward(p,input,TYPE_CMYK_DBL,output,intent);
   if(input) cmsCloseProfile(input);
@@ -245,8 +269,8 @@ void exr_device_cmyk_from_rgb(exr_icc *p,const double rgb[3],double out[4]) {
   for(k=0;k<3;k++) out[k]=fmax(0,fmin(1,1-rgb[k]-out[3]));
 }
 exr_status exr_icc_deferred_status(const exr_icc *p,exr_error *e) { (void)p;(void)e;return EXR_OK; }
-exr_status exr_icc_open(const void *data,size_t size,unsigned channels,const exr_control *control,exr_icc **out,exr_error *e) {
-  (void)data;(void)size;(void)channels;(void)control;(void)e;*out=NULL;return EXR_OK;
+exr_status exr_icc_open(const void *data,size_t size,unsigned channels,unsigned intents,const exr_control *control,exr_icc **out,exr_error *e) {
+  (void)data;(void)size;(void)channels;(void)intents;(void)control;(void)e;*out=NULL;return EXR_OK;
 }
 void exr_icc_free(exr_icc *p) { (void)p; }
 exr_status exr_icc_rgb(exr_icc *p,const double *values,double rgb[3],exr_error *e) { (void)p;(void)values;(void)rgb;return exr_fail(e,EXR_FORMAT,"ICC conversion is disabled"); }
@@ -266,9 +290,10 @@ static double axial_clamp_sample(double value) {
 }
 exr_status exr_axial_shading_sample(void *context,double x,double y,unsigned space,
                                     double color[4],double *shape,double *opacity,exr_error *e) {
-  const unsigned samples=512u;
+  const unsigned samples=EXR_GRADIENT_SLOTS;
   exr_shading_paint_source *s=context;double t=0,coord=0;unsigned index,count=space==EXR_GROUP_CMYK ? 4 : 3;double fraction;int cacheable=0;
   double scale,px,py,ux,uy,length;
+  if(s->radial) return s->radial(s->radial_context,x,y,space,color,shape,opacity,e);
   if(!exr_vector_work(s->work,1)) return exr_fail(e,EXR_LIMIT,"PDF shading scan exceeds work budget");
   *shape=0;*opacity=1;
   scale=s->axial_scale;px=s->axial_x;py=s->axial_y;ux=s->axial_ux;uy=s->axial_uy;length=s->axial_length;
@@ -277,7 +302,7 @@ exr_status exr_axial_shading_sample(void *context,double x,double y,unsigned spa
     double dx,dy;
     scale=fmax(scale,fmax(fabs(x),fabs(y)));
     px=s->coords[0]/scale;py=s->coords[1]/scale;
-    dx=s->coords[2]/scale-px;dy=s->coords[3]/scale-py;length=hypot(dx,dy);
+    dx=s->coords[2]/scale-px;dy=s->coords[3]/scale-py;length=exr_axial_norm(dx,dy);
     ux=length ? dx/length : 0;uy=length ? dy/length : 0;
   } else if(s->cached_axis) {
     coord=s->cached_axis==1 ? y : x;

@@ -26,7 +26,7 @@ Matte在原生分量内还原，先于ICC转换；早期先转RGB的记录保留
 | 透明组 `/Group /CS` | 部分 | `pdf_content.c`、`canvas.c` | DeviceRGB、DeviceGray 支持；**DeviceCMYK 与 ICCBased 组仍 `EXR_UNSUPPORTED`** |
 | Pattern / shading（`sh`） | **未支持** | `pdf_content.c` | 有效操作符但未实现，报 `EXR_UNSUPPORTED`（不再误报 `EXR_FORMAT`） |
 | 图像过滤器 | 部分 | `pdf_objects.c` | Flate/LZW/DCT + PNG 预测器；**JBIG2/JPX/CCITT 未支持** |
-| JPEG `ColorTransform` | 部分 | `pdf_image.c:152` | 只接受 YCbCr 默认；模板/索引覆盖明确拒绝 |
+| JPEG `ColorTransform` | 部分 | `pdf_image.c` | 接受与 Adobe APP14 相符的显式值。冲突值、缺少匹配标记的显式值、模板和索引覆盖返回错误 |
 | 套印（Overprint） | 未支持 | — | 另立子包 |
 
 ## 语料证据（2026-10-18，pdf.js 样本 120 份）

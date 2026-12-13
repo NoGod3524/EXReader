@@ -79,7 +79,7 @@ EXR_API exr_pdf_form_options exr_pdf_form_defaults(void);
    Defaults/caps: 4096 fields, 16384 widgets, 64 tree levels, 8 MiB text.
    Effective FT/Ff/V/DV/DA/Q/MaxLen/Opt inherit through the validated field tree.
    Cycles, shared children, duplicate qualified names and inconsistent Parent
-   links fail atomically. XFA is recorded on fields and blocks writing. */
+   links fail atomically. XFA blocks ordinary AcroForm writes. */
 EXR_API exr_status exr_pdf_form_read(const void *data,size_t size,const exr_pdf_form_options *options,
   exr_pdf_form_field **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_form_free(exr_pdf_form_field *fields,size_t count);
@@ -110,6 +110,21 @@ EXR_API exr_status exr_pdf_form_write(const void *data,size_t size,const exr_pdf
    (Combo + Edit) also accept custom values outside /Opt. Other constraints
    and ownership are the same as for exr_pdf_form_write. */
 EXR_API exr_status exr_pdf_form_write_ex(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
+  const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);
+/* Opt in to declarative AcroForm calculations and range checks. Recognizes
+   AFSimple_Calculate in /CO order and AFRange_Validate. Updates requested
+   fields, derived values and widget appearances as one revision. No JS VM. */
+EXR_API exr_status exr_pdf_form_write_calculated(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
+  const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);
+/* Read simple XFA dataset leaves from an XDP stream or packet array.
+   Keys are indexed paths such as order[0].line[1].amount[0]. A dot in
+   a component is escaped with a backslash. Free with exr_metadata_free. */
+EXR_API exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *control,
+  exr_metadata_entry **out,size_t *count,exr_error *error);
+/* Exactly one value per existing data path. For a hybrid form require
+   matching writable text fields and regenerate their appearances. Copies
+   unchanged XML verbatim. Does not interpret scripts or reflow templates. */
+EXR_API exr_status exr_pdf_xfa_write(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
   const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);
 #ifdef __cplusplus
 }

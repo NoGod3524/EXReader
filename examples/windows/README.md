@@ -18,6 +18,25 @@ The SDK must be installed from the same source revision (`cmake --install build/
 The installed SDK exposes the same consumer project as `stage/examples/windows`, because
 the top-level install rule copies the whole `examples` directory.
 
+## DOCX save checks
+
+The editor writes and flushes a temporary file in the destination directory.
+For existing documents it keeps a sibling backup during [ReplaceFileW](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-replacefilew).
+A sharing violation, lock violation or error 1175 gets up to seven retries
+with 435 ms of total delay per operation. A read-only destination stays
+read-only. If Windows moved the original to the backup and cannot restore
+its name, the status bar gives the recovery path. Failed saves keep the
+editor dirty.
+
+Run the headless test from a Windows SDK source build. Each pass checks a
+read-only file, a reader that holds the lock, a reader that releases it
+during Ctrl+S, and a reopen of the saved text and footnotes.
+
+```powershell
+cmake --build build/rel --target exreader-docedit-ui-test --config Release
+ctest --test-dir build/rel -C Release -R '^native-docx-footnotes-ui$' --no-tests=error --output-on-failure --repeat until-fail:50
+```
+
 ## Package and accept
 
 ```powershell
@@ -67,7 +86,8 @@ point `font_file` at Reader.otf, and set `serif = Noto Serif SC` and
 
 Build with an SDK exposing `exr/font_manager.h` and its 12 symbols. Measured
 startup, real-book page hashes and DPI-aware UI captures are documented in
-[`font-manager-host evidence`](../../docs/ui/evidence/font-manager-host/README.md).
+[the archived Windows font manager study](https://github.com/NoGod3524/EXReader/blob/e7ed5eb768081c80057d09d8321a0ed113600146/docs/ui/evidence/font-manager-host/README.md).
+The [font manager guide](../../docs/FONT_MANAGER.md) describes host-supplied font directories and fallback order.
 
 ## Acceptance-only executable
 

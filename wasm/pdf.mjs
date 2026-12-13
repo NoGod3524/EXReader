@@ -37,6 +37,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
   const m = await createEXReader(wasmBinary ? { wasmBinary: bytesOf(wasmBinary) } : {});
   const extended = typeof m._web_inspect === "function";
   let source=null, stream=null, destroyed=false, count=0;
+  const visibility=new Map();
   let tail=Promise.resolve(), queued=0, epoch=0, active=null;
   function check(status) {
     if (active?.error) throw active.error;
@@ -156,7 +157,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     } finally { m._web_release_pixels(); }
   }
   function inspect(kind,i=0,flags=0) {
-    requireReader(); page(i);
+    requireReader(); page(kind===8 ? 0 : i);
     const bytes=kind>=4 ? source : kind===1 && flags ? Uint8Array.of(flags) : new Uint8Array();
     return scoped(()=>map(input(bytes,(p,n)=>invoke("web_inspect",kind,i,p,n)),status=>{
       check(status);
@@ -188,6 +189,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       : invoke("web_open",p,n)),status=>{
       check(status);
       source=extended ? next : null;
+      visibility.clear();
       stream=null;
       return count=m._web_pages();
     });
@@ -204,6 +206,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
         check(await input(pass,(p,n)=>invoke("web_open_source",contentLength,next.chunkSize,p,n),true));
         count=m._web_pages();
         source=null;
+        visibility.clear();
       } else await open(next.prefix,{password:pass},true);
       next.stats.linearized=!!input(next.prefix.subarray(0,65536),(p,n)=>m._web_linearized(p,n,contentLength));
       stream=rangeSupported ? next : {stats:next.stats};
@@ -222,6 +225,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     }));
   }
   function dispose() {
+    visibility.clear();
     m._web_close(); source=stream=null; count=0;
     if (destroyed) m._web_font(0,0);
   }
@@ -230,7 +234,48 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     if (active) active.controller.abort();
     else dispose();
   }
-  if (fallback) input(fallback,(p,n)=>check(m._web_font(p,n)));
+  if (Array.isArray(fallback)) {
+    if (!fallback.length || fallback.length>32) throw new RangeError("Expected 1 to 32 fallback faces");
+    if (!m._web_fonts) throw new Error("This build does not support multiple fonts");
+    // wasm32 exr_font_input is a pointer, byte length and face index.
+    const entries=new Uint32Array(3*fallback.length);
+    function add(i) {
+      if (i===fallback.length)
+        return input(new Uint8Array(entries.buffer),p=>check(m._web_fonts(p,i)));
+      const face=fallback[i];
+      const index=face?.faceIndex ?? 0;
+      if (!Number.isInteger(index) || index<0 || index>65535)
+        throw new RangeError("Invalid font collection face index");
+      return input(face?.data ?? face,(p,n)=>{
+        entries[3*i]=p;entries[3*i+1]=n;entries[3*i+2]=index;
+        return add(i+1);
+      });
+    }
+    add(0);
+  } else if (fallback) input(fallback,(p,n)=>check(m._web_font(p,n)));
+  function editFields(changes,xfa) {
+    requireReader(); page(0);
+    if (!changes || typeof changes!=="object" || Array.isArray(changes))
+      throw new TypeError("Expected a map of PDF field names to string values");
+    const pairs=Object.entries(changes);
+    if (!pairs.length || pairs.length>4096) throw new RangeError("Invalid PDF field count");
+    let total=0;
+    const strings=pairs.map(([name,value])=>{
+      if (typeof value!=="string") throw new TypeError("Expected a PDF field string");
+      total+=name.length+value.length+2;
+      if (total>8*1024*1024 || name.length>65536 || value.length>65536)
+        throw new RangeError("Form input too large");
+      return cString(name)+cString(value);
+    });
+    const list=encoder.encode(strings.join(""));
+    if (list.length>8*1024*1024) throw new RangeError("Form input too large");
+    let bytes;
+    try {
+      input(source,(p,n)=>input(list,(v,l)=>check(m._web_edit_fields(p,n,xfa,v,l,pairs.length))));
+      bytes=copyBytes(m._web_result(),m._web_result_size());
+    } finally { m._web_release_result(); }
+    return map(open(bytes),()=>bytes);
+  }
   const methods={
     pageInfo: i=>inspect(0,i),
     render(i,width=640) {
@@ -258,6 +303,31 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     annotations,
     links: i=>map(annotations(i),items=>items.filter(a=>a.kind==="Link" && (a.uri || a.page!==null))),
     metadata: ()=>map(inspect(3),Object.fromEntries),
+    ocgs: ()=>map(inspect(6),items=>items.map(item=>({...item,defaultVisible:item.visible,
+      visible:visibility.get(item.objectNumber) ?? item.visible}))),
+    signatures: ()=>inspect(7),
+    verifySignature(index,{certificateSha256}={}) {
+      if (!Number.isSafeInteger(index) || index<0 || index>=4096) throw new RangeError("Invalid signature index");
+      if (certificateSha256!==undefined && (typeof certificateSha256!=="string" ||
+          !/^[0-9a-f]{64}$/i.test(certificateSha256))) throw new TypeError("Expected a SHA-256 certificate fingerprint");
+      return map(inspect(8,index),result=>({
+        ...result,
+        integrityValid:result.status==="valid",
+        certificatePinMatches:!certificateSha256 || !result.certificateSha256 ? null :
+          certificateSha256.toLowerCase()===result.certificateSha256,
+        chainChecked:false,
+      }));
+    },
+    setLayerVisibility(objectNumber,visible) {
+      requireReader();page(0);
+      if (!Number.isSafeInteger(objectNumber) || objectNumber<1 || objectNumber>0xffffffff ||
+          (visible!==null && typeof visible!=="boolean")) throw new TypeError("Invalid PDF layer or visibility");
+      return map(invoke("web_layer",objectNumber,visible===null ? -1 : +visible),status=>{
+        check(status);
+        if (visible===null) visibility.delete(objectNumber);
+        else visibility.set(objectNumber,visible);
+      });
+    },
     outline: ()=>map(inspect(5),items=>items.filter(item=>!item.tagged)),
     structure() {
       return map(inspect(5),items=>{
@@ -268,6 +338,9 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       });
     },
     formFields: i=>map(inspect(4,i),fields=>fields.map(f=>({...f,readOnly:!!(f.flags&1),required:!!(f.flags&2)}))),
+    xfaFields: ()=>map(inspect(9),items=>items.map(([path,value])=>({path,value}))),
+    setXfaFields: changes=>editFields(changes,1),
+    setCalculatedFormFields: changes=>editFields(changes,0),
     setFormField(name,value) {
       requireReader(); page(0);
       const values=Array.isArray(value) ? value : [value];
@@ -295,7 +368,8 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       if (!destroyed) { destroyed=true; close(); }
     },
   };
-  const complete=new Set(["save","setFormField","formFields","outline","structure"]);
+  const complete=new Set(["save","setFormField","setCalculatedFormFields","xfaFields","setXfaFields",
+    "formFields","outline","structure","ocgs","signatures","verifySignature"]);
   for (const [name,fn] of Object.entries(methods)) api[name]=(...args)=>{
     const signal=(name==="textLayer" ? args[1] : args[2])?.signal;
     if (!queued && !stream?.stats.rangeSupported && !signal) return fn(...args);

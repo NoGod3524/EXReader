@@ -38,6 +38,8 @@ Timing starts after imports and initialization. PDF.js includes page acquisition
 
 [Reproduce the Node study](wasm/README.md#reproduce-the-node-benchmark) · [Benchmark source](tools/pdf_web_bench.mjs) · [Earlier browser study on a different build](SHOWCASE_REPORT.md)
 
+The table below records the earlier [parity build](PDFJS_PARITY_REPORT.md). For the current module size and corpus checks, see [Web delivery](wasm/README.md#size-and-streaming-checks) and [EXReader and PDF.js](#exreader-and-pdfjs).
+
 | Check | Verified scope |
 | --- | --- |
 | [Web delivery](PDFJS_PARITY_REPORT.md#web-delivery-and-performance) | **831,780 bytes Brotli** (831.78 kB), 2,234,743 raw WASM bytes. Includes mbedTLS PDF crypto, LittleCMS ICC, OpenJPEG JPX and AcroForm editing. JS and fonts are separate. |
@@ -70,16 +72,20 @@ The [native SDK](docs/ARCHITECTURE.md) can be linked as individual static compon
 
 ## EXReader and PDF.js
 
+In the [desktop full-page check of 1,000 public PDFs](tools/hell_corpus/wild/README.md#integrated-replay), Native, WASM and PDF.js rendered **13,550/13,550 pages** and completed text extraction on every page. The [original blind sample](tools/hell_corpus/wild/tables.md#next-500-pdfs-blind-sample) recorded 906 of 909 pages rendered by EXReader before repairs. The [Unicode audit](tools/hell_corpus/wild/unicode/README.md) counted 968 replacement characters with the fixed fallback, down from 12,363. Supplying four additional matching faces reduced that count to **242** in 27 files. Two NUL characters remain in a separate file. The separate [472-file benchmark](docs/validation/PDFJS_200_BENCHMARK.md) covers generated documents, color fixtures and showcase files.
+
+The [Chrome and Firefox comparison](tools/hell_corpus/wild/browser/README.md) covers the same 13,550 pages. EXReader produced matching raster and text hashes in both browsers, on the main thread and in a Worker. Among the 999 public files with complete trials for every reader, median open plus render took **338 ms vs 352 ms** in Chrome and **356 ms vs 335 ms** in Firefox (EXReader main thread vs PDF.js). The report also tracks 137 files with variable pixels in Chrome. For individual rendering workloads, see the [gradient and ICC measurements](tools/hell_corpus/wild/speed/README.md) and [two-input function and CMYK results](tools/hell_corpus/wild/speed/grids.md). The [56-case replay](tools/hell_corpus/wild/speed/reader.md) compares the integrated reader across Native, Node, Chrome and Firefox.
+
 | Capability | EXReader | PDF.js 6.5.438 |
 | --- | --- | --- |
 | Host | C11 SDK, Swift/JNI bridges, PDF WASM for browser or Node | JavaScript PDF library, browser Worker and canvas, Node with a canvas backend |
 | Rendering | RGBA pages or native viewport tiles. Host supplies fallback fonts. | Page viewport and canvas render tasks. The lab uses the packaged fonts and codecs. |
 | Text and navigation | UTF-8 ranges, glyph and word quads, safe links, outlines and partial tagged structure | Text content and DOM layers, annotations, outline and page-label APIs |
-| Forms | Incremental text, checkbox, radio and choice edits within the writer’s limits | Annotation storage, form widgets and `saveDocument()` |
+| Forms | Incremental text, checkbox, radio and choice edits, selected calculations and existing XFA data values | Annotation storage, form widgets and `saveDocument()` |
 | Reflowable books | Native EPUB pagination and CSS subset. The web build exposes PDF. | PDF-focused |
 | Distribution | [MIT](LICENSE) project code with [dependency notices](THIRD_PARTY_NOTICES.md) | [Apache-2.0](https://github.com/mozilla/pdf.js/blob/master/LICENSE) with separate asset notices |
 
-**Current limits.** Strict parity still fails on text and pixels. Color conversion, fonts and blend modes can change output. JBIG2 supports a narrow full-page MMR subset. Text extraction follows provider order without general column or BiDi reconstruction. The writer preserves older revisions, so editing cannot redact data. Editing is limited to eligible unsigned, unencrypted PDFs. XFA, action execution and automatic line wrapping are unsupported. [Reader and forms evidence](PDFJS_PARITY_REPORT.md#reader-and-forms) · [Format matrix](docs/CAPABILITY-MATRIX.md)
+**Current limits.** Strict parity still fails on text and pixels. Color conversion, fonts and blend modes can change output. The [JBIG2 decoder](src/pdf_jbig2.c) accepts sequential PDF streams and enforces memory and work limits. Text extraction follows provider order without general column or BiDi reconstruction. The writer preserves older revisions, so editing cannot redact data. Editing is limited to eligible unsigned, unencrypted PDFs. [Calculated forms and XFA data](wasm/README.md#calculations-and-xfa-datasets) support selected operations. The reader does not run document scripts or lay out XFA templates. [Detached CMS checks](docs/API.md#exr_pdf_signature_verify) verify integrity under an embedded key. Certificate trust is a host decision. [Layer, form and signature tests](tools/hell_corpus/wild/forms/README.md) · [Format matrix](docs/CAPABILITY-MATRIX.md)
 
 ## Quickstarts
 

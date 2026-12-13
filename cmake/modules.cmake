@@ -80,6 +80,13 @@ foreach(layer IN LISTS exr_layers)
   list(APPEND exr_objects $<TARGET_OBJECTS:exr_${layer}_objects>)
 endforeach()
 if(NOT MSVC AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+  # The unit-scale image filter falls back to the floating sampler at
+  # byte-rounding ties. A fused scale and translation in only one path
+  # can change a channel by one on FMA targets, including Apple silicon.
+  # The scalar WebAssembly build already has separate multiply and add.
+  if(NOT EMSCRIPTEN)
+    set_property(SOURCE src/affine_image.c APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+  endif()
   # Reduce Release code size for the stylesheet and PDF writers.
   set_property(SOURCE src/style.c src/pdf_write.c APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
 endif()

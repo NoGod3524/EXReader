@@ -95,6 +95,27 @@ function resourceFixture() {
   return Buffer.from(pdf+xref+`trailer << /Root 1 0 R /Size ${objects.length+1} >>\nstartxref\n${pdf.length}\n%%EOF\n`);
 }
 const resources=resourceFixture();
+// Put an xref stream outside the head and tail fetches. Its entries span
+// several chunks, so a range read must suspend while parsing the directory.
+function xrefStreamFixture() {
+  const size=8192, entries=Buffer.alloc(size*7);
+  let head="%PDF-1.7\n";
+  entries.writeUInt16BE(65535,5);
+  const register=id=>{
+    entries[id*7]=1;
+    entries.writeUInt32BE(head.length,id*7+1);
+  };
+  register(1);head+="1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n";
+  register(2);head+="2 0 obj << /Type /Pages /Count 1 /Kids [3 0 R] >> endobj\n";
+  register(3);head+="3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 80 40] >> endobj\n";
+  head+=" ".repeat(512*1024);
+  const offset=head.length;
+  register(4);
+  head+="4 0 obj << /Type /XRef /Root 1 0 R /Size "+size+" /W [1 4 2] /Length "+entries.length+" >>\nstream\n";
+  const tail="\nendstream\nendobj\n"+" ".repeat(128*1024)+"startxref\n"+offset+"\n%%EOF\n";
+  return Buffer.concat([Buffer.from(head),entries,Buffer.from(tail)]);
+}
+const streamDirectory=xrefStreamFixture();
 // A logical PDF larger than the entire WASM heap. Only two 64 KiB
 // edge regions are backed by memory. Any other read is a test failure.
 const sparseSize=0x7fffffff;
@@ -115,7 +136,7 @@ function sparsePart(start,end) {
 }
 let requests=[], stalled, concurrent=0, peak=0, waiting=[];
 const server=createServer((req,res)=>{
-  const data=req.url==="/ordinary" ? ordinary : req.url==="/encrypted" ? encrypted :
+  const data=req.url==="/xref-stream" ? streamDirectory : req.url==="/ordinary" ? ordinary : req.url==="/encrypted" ? encrypted :
     req.url==="/links" ? links : req.url==="/resources" ? resources : linear;
   const range=/^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
   if (req.url==="/missing") { res.writeHead(404).end(); return; }
@@ -184,6 +205,11 @@ async function checkEngine(create) {
     assert.ok(requests.every(r=>r.status===206 && (r.start<65536 || r.start>=3*1024*1024)));
     assert.ok(requests.slice(1).every(r=>r.ifRange==='"fixture"'));
     assert.equal(pdf.streamStats().bytesFetched,requests.reduce((n,r)=>n+r.length,0));
+    assert.equal(await pdf.openUrl(base+"/xref-stream",{chunkSize}),1);
+    assert.equal((await pdf.pageInfo(0)).width,80);
+    assert.equal((await pdf.render(0,160)).height,80);
+    assert.ok(requests.some(r=>r.url==="/xref-stream" && r.start>=512*1024 && r.start<568*1024));
+    assert.ok(pdf.streamStats().bytesFetched<streamDirectory.length/2);
     const custom=[];
     const fetcher=(url,init)=>{ custom.push(init.headers.Range); return fetch(url,init); };
     assert.equal(await pdf.openUrl(base+"/linear",{chunkSize,fetch:fetcher}),3);

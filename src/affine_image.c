@@ -778,6 +778,59 @@ static int bilinear_shear(exr_bitmap *target,const exr_bitmap *source,const doub
 }
 /* The separable transform gives each column the same two horizontal taps
    on every row. Keep the generic tap, weight and summation order. */
+/* When a fully opaque image maps one-to-one to integer device pixels,
+   its four bilinear taps reduce to a separable [1,6,1]/8 filter. Keep
+   16 bits per channel (the largest two-pass sum is 255 * 64). At a byte
+   rounding tie the floating transform can affect the result, so evaluate
+   all four taps in the original order there. */
+static uint64_t packed_rgb(const unsigned char *p) {
+  return (uint64_t)p[0]|((uint64_t)p[1]<<16)|((uint64_t)p[2]<<32);
+}
+static uint64_t packed_column(const unsigned char *a,const unsigned char *b,const unsigned char *c,size_t i) {
+  return packed_rgb(a+i)+6*packed_rgb(b+i)+packed_rgb(c+i);
+}
+static void unit_tie(const exr_bitmap *src,const double inv[6],int x,int y,unsigned char *out) {
+  double sums[4]={0};
+  for(unsigned i=0;i<4;i++) {
+    image_tap u=bilinear_tap(inv[0]*(x+(i&1 ? .75 : .25))+inv[4],src->width);
+    image_tap v=bilinear_tap(inv[3]*(y+(i&2 ? .75 : .25))+inv[5],src->height);
+    double rgba[4];
+    bilinear_sample(src->pixels+(size_t)v.first*src->stride,src->pixels+(size_t)v.second*src->stride,u,v.fraction,rgba);
+    for(unsigned k=0;k<4;k++) sums[k]+=rgba[k];
+  }
+  for(unsigned k=0;k<3;k++) out[k]=(unsigned char)image_byte(sums[k]/sums[3]);
+}
+static int unit_image(exr_bitmap *target,const exr_bitmap *src,const double inv[6],int x0,int y0,
+                      size_t cost,exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *result) {
+  if(!exr_vector_work_fits(work,(size_t)src->width*src->height)) return 0;
+  for(unsigned y=0;y<src->height;y++) {
+    if(exr_control_cancel(control,e)!=EXR_OK) { *result=EXR_CANCELLED;return 1; }
+    const unsigned char *row=src->pixels+(size_t)y*src->stride;
+    for(unsigned x=0;x<src->width;x++) if(row[4*x+3]!=255) return 0;
+  }
+  for(unsigned y=0;y<src->height;y++) {
+    if(exr_control_cancel(control,e)!=EXR_OK) { *result=EXR_CANCELLED;return 1; }
+    if(!exr_vector_work(work,(size_t)src->width*cost)) {
+      *result=exr_fail(e,EXR_LIMIT,"Affine image work budget exceeded");return 1;
+    }
+    unsigned j=inv[3]>0 ? y : src->height-1-y;
+    const unsigned char *b=src->pixels+(size_t)j*src->stride;
+    const unsigned char *a=j ? b-src->stride : b,*c=j+1<src->height ? b+src->stride : b;
+    unsigned char *dst=target->pixels+(size_t)(y0+y)*target->stride+(size_t)x0*4;
+    uint64_t mid=packed_column(a,b,c,0),left=mid;
+    for(unsigned x=0;x<src->width;x++,dst+=4) {
+      uint64_t right=x+1<src->width ? packed_column(a,b,c,(size_t)(x+1)*4) : mid;
+      uint64_t sum=left+6*mid+right;
+      if((sum&63)==32 || ((sum>>16)&63)==32 || ((sum>>32)&63)==32) unit_tie(src,inv,x0+(int)x,y0+(int)y,dst);
+      else {
+        sum+=UINT64_C(0x2000200020);
+        dst[0]=(unsigned char)(sum>>6);dst[1]=(unsigned char)(sum>>22);dst[2]=(unsigned char)(sum>>38);
+      }
+      dst[3]=255;left=mid;mid=right;
+    }
+  }
+  *result=exr_fail(e,EXR_OK,"");return 1;
+}
 static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const double inv[6],double alpha,
                          const exr_clip_mask *clip,int x0,int y0,int x1,int y1,size_t cost,
                          exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *result) {
@@ -785,6 +838,21 @@ static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const doubl
   double x_first=inv[0]*(x0+.25)+inv[2]*(y0+.25)+inv[4],x_last=inv[0]*(x1-.25)+inv[2]*(y0+.25)+inv[4];
   double y_first=inv[1]*(x0+.25)+inv[3]*(y0+.25)+inv[5],y_last=inv[1]*(x0+.25)+inv[3]*(y1-.25)+inv[5];
   if(!isfinite(x_first) || !isfinite(x_last) || !isfinite(y_first) || !isfinite(y_last)) return 0;
+  /* A single opaque texel covers this entire rectangle. The extrema
+     above include both subpixel offsets, so there are no partial edges. */
+  if(!clip && alpha==1 && source->width==1 && source->height==1 && source->pixels[3]==255 &&
+     x_first>=0 && x_first<1 && x_last>=0 && x_last<1 && y_first>=0 && y_first<1 && y_last>=0 && y_last<1) {
+    for(int y=y0;y<y1;y++) {
+      *result=exr_control_cancel(control,e);
+      if(*result!=EXR_OK) return 1;
+      if(!exr_vector_work(work,(size_t)(x1-x0)*cost)) {
+        *result=exr_fail(e,EXR_LIMIT,"Affine image work budget exceeded");return 1;
+      }
+      unsigned char *dst=target->pixels+(size_t)y*target->stride;
+      for(int x=x0;x<x1;x++) memcpy(dst+4*x,source->pixels,4);
+    }
+    *result=exr_fail(e,EXR_OK,"");return 1;
+  }
 #if defined(__SSE2__) || defined(_M_X64)
   if(axis_paint(target,source,NULL,0,inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,result)) return 1;
 #endif
@@ -889,6 +957,12 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
 #ifndef EXR_PROFILE_IMAGE
   if(!inks && !state) {
     exr_status fast;
+    if(source->interpolate && !source->mask && !source->has_matte && mode==EXR_BLEND_NORMAL &&
+       target->channels==4 && !clip && alpha==1 && !m[1] && !m[2] &&
+       m[0]==source->bitmap.width && fabs(m[3])==source->bitmap.height &&
+       m[4]==x0 && m[5]==(m[3]>0 ? y0 : y1) &&
+       x1-x0==(int)source->bitmap.width && y1-y0==(int)source->bitmap.height &&
+       unit_image(target,&source->bitmap,inv,x0,y0,cost,work,control,e,&fast)) return fast;
     if(nearest_axis(target,source,inv,alpha,clip,mode,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
     if(source->interpolate && !source->mask && !source->has_matte && mode==EXR_BLEND_NORMAL && target->channels==4 &&
        bilinear_shear(target,&source->bitmap,inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;

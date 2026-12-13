@@ -282,5 +282,114 @@ exr_status exr_pdf_function_eval(const exr_pdf_function *f,double input,double o
   if(!f || f->inputs!=1) return exr_fail(error,EXR_ARGUMENT,"PDF scalar evaluation requires one input");
   return exr_pdf_function_eval_inputs(f,&input,out,error);
 }
+/* Structural proof only. Equal endpoint samples say nothing about the
+   interior of a sampled function or an arbitrary calculator branch. */
+int exr_pdf_function_constant(const exr_pdf_function *f) {
+  if(f->type==4) return exr_pdf_calculator_discards(f->calculator,f->inputs);
+  if(f->type==0) {
+    for(unsigned i=0;i<f->inputs;i++) if(f->sizes[i]!=1) return 0;
+    return 1;
+  }
+  if(f->type==5) {
+    for(unsigned i=0;i<f->count;i++) if(!exr_pdf_function_constant(f->children[i])) return 0;
+    return 1;
+  }
+  return 0;
+}
+/* The type 1 shading grid is still evaluated at the original texel centres.
+   When every expression depends on at most one coordinate, its diagonal
+   includes every possible argument to every instruction, including those
+   that would report a domain error. DeviceRGB and DeviceGray have no
+   cross-component colour conversion. */
+static int independent_axes(const exr_pdf_function *f,unsigned *axes) {
+  if(f->type==4) return exr_pdf_calculator_axes(f->calculator,f->outputs,axes);
+  if(f->type!=5) return 0;
+  for(unsigned k=0;k<f->outputs;k++) if(!independent_axes(f->children[k],axes+k)) return 0;
+  return 1;
+}
+static unsigned char component_byte(double v) {
+  return v<=0 ? 0 : v>=1 ? 255 : (unsigned char)(v*255+.5);
+}
+static double position(unsigned i,unsigned side,const double *domain) {
+  double u=(i+.5)/side;
+  return domain[0]*(1-u)+domain[1]*u;
+}
+typedef struct { size_t a,b;double t; } sample_pair;
+static sample_pair grid_axis(const exr_pdf_function *f,unsigned axis,double x) {
+  double low=f->domain[2*axis],high=f->domain[2*axis+1],u=f->encode[2*axis];
+  if(low!=high) u+=(fmax(low,fmin(high,x))-low)/(high-low)*(f->encode[2*axis+1]-u);
+  u=fmax(0,fmin((double)(f->sizes[axis]-1),u));
+  size_t first=(size_t)u,stride=f->strides[axis];
+  double t=u-first;
+  return (sample_pair){first*stride,(first+(t!=0))*stride,t};
+}
+static exr_status sampled_grid(const exr_pdf_function *f,const double *domain,exr_bitmap *bitmap,
+                                const exr_control *control,exr_error *error) {
+  unsigned n=bitmap->width;
+  sample_pair horizontal[512];
+  size_t entries=f->sample_count*f->outputs;
+  double *samples=malloc(entries*sizeof(*samples));
+  if(!samples) return exr_fail(error,EXR_MEMORY,"PDF function grid allocation failed");
+  for(size_t i=0;i<entries;i++) samples[i]=sample_value(f,i);
+  for(unsigned i=0;i<n;i++) horizontal[i]=grid_axis(f,0,position(i,n,domain));
+  exr_status status=EXR_OK;
+  for(unsigned j=0;j<n;j++) {
+    status=exr_control_cancel(control,error);
+    if(status!=EXR_OK) break;
+    sample_pair y=grid_axis(f,1,position(j,n,domain+2));
+    const double *above=samples+y.a,*below=samples+y.b;
+    unsigned char *out=bitmap->pixels+j*bitmap->stride;
+    for(unsigned i=0;i<n;i++,out+=4) {
+      sample_pair x=horizontal[i];
+      /* Preserve the exact corner order in sampled_value. Reassociating
+         two linear interpolations can change a half-byte rounding tie. */
+      double a=(1-x.t)*(1-y.t),b=x.t*(1-y.t),c=(1-x.t)*y.t,d=x.t*y.t;
+      for(unsigned k=0;k<f->outputs;k++) {
+        double v=a*above[x.a+k]+b*above[x.b+k]+c*below[x.a+k]+d*below[x.b+k];
+        v=f->decode[2*k]+v*(f->decode[2*k+1]-f->decode[2*k]);
+        if(!isfinite(v)) { free(samples);return exr_fail(error,EXR_FORMAT,"Nonfinite PDF function result"); }
+        if(v<f->range[2*k]) v=f->range[2*k];
+        if(v>f->range[2*k+1]) v=f->range[2*k+1];
+        out[k]=component_byte(v);
+      }
+      if(f->outputs==1) out[2]=out[1]=out[0];
+      out[3]=255;
+    }
+  }
+  free(samples);
+  return status;
+}
+exr_status exr_pdf_function_grid(const exr_pdf_function *f,const double domain[4],exr_bitmap *bitmap,
+                                  size_t cost,exr_raster_work *work,const exr_control *control,int *filled,exr_error *error) {
+  unsigned n=bitmap->width,axes[4];
+  *filled=0;
+  if(!n || n>512 || n!=bitmap->height || f->inputs!=2 || (f->outputs!=3 && f->outputs!=1) ||
+     cost>SIZE_MAX/(n*n) || !exr_vector_work_fits(work,cost*n*n)) return EXR_OK;
+  int sampled=f->type==0 && (f->order==1 || (f->sizes[0]<=2 && f->sizes[1]<=2)) &&
+              f->sample_count*f->outputs<=16384;
+  if(!sampled && !independent_axes(f,axes)) return EXR_OK;
+  /* Retain the work limit of the scalar evaluation path. */
+  work->used+=cost*n*n;
+  *filled=1;
+  if(sampled) return sampled_grid(f,domain,bitmap,control,error);
+  unsigned char lookup[512][3];
+  for(unsigned i=0;i<n;i++) {
+    double v[4],input[2]={position(i,n,domain),position(i,n,domain+2)};
+    exr_status status=exr_control_cancel(control,error);
+    if(status==EXR_OK) status=exr_pdf_function_eval_inputs(f,input,v,error);
+    if(status!=EXR_OK) return status;
+    for(unsigned k=0;k<3;k++) lookup[i][k]=component_byte(v[f->outputs==1 ? 0 : k]);
+  }
+  if(f->outputs==1) axes[2]=axes[1]=axes[0];
+  for(unsigned j=0;j<n;j++) {
+    if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
+    unsigned char *p=bitmap->pixels+j*bitmap->stride;
+    for(unsigned i=0;i<n;i++,p+=4) {
+      for(unsigned k=0;k<3;k++) p[k]=lookup[axes[k]==2 ? j : i][k];
+      p[3]=255;
+    }
+  }
+  return EXR_OK;
+}
 size_t exr_pdf_function_memory(const exr_pdf_function *f) { return f ? f->bytes : 0; }
 size_t exr_pdf_function_cost(const exr_pdf_function *f) { return f ? f->cost : 0; }

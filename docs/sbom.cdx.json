@@ -60,7 +60,7 @@
       },
       {
         "name": "exr:third_party_notices_sha256",
-        "value": "2398e09550687a7050eb120eb6fe2187f596a17b1ad59e0a1a630fbb4d853ad5"
+        "value": "1789981b9a93d1adb654b439115c7996f40f9b12e7778f9838974a80dc5d7469"
       },
       {
         "name": "exr:hyph_license",
@@ -118,7 +118,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "49d5d42a4bec3ad83ac831f7ea9d6eb2bae3da48956623abc6eafc30f657da80"
+          "content": "bae42fcbc6bea5aafeb14887bff94e093376adabbebcfb58d0d47991c580ea9f"
         }
       ],
       "licenses": [
@@ -258,7 +258,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "04671400c68c87831d8ae122f444b48f96fc5062721c46b453d1fbcb022380b5"
+          "content": "094fd78e9c9cb21736f460a3175ce8b7be4b8e54f782ec43a81ef95dcb8a8f58"
         }
       ],
       "licenses": [
@@ -710,7 +710,7 @@
         },
         {
           "name": "exr:linkage",
-          "value": "seven upstream sources in exr_crypto; ARC4 adapted from mbedtls-2.28.10 into src/pdf_crypto.c"
+          "value": "exr_crypto includes symmetric and digest modules, RSA and ASN.1 for PDF crypto, and Base64 for LCP. ARC4 is adapted from mbedtls-2.28.10 into src/pdf_crypto.c"
         },
         {
           "name": "exr:source",

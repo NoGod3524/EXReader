@@ -1,0 +1,52 @@
+{
+  "start": "2026-12-13T09:55:41.949Z",
+  "run": {
+    "schema": 1,
+    "suite": "public",
+    "selection": [
+      "acl-modern/2023.acl-long.609"
+    ],
+    "rounds": 1,
+    "documents": 1,
+    "browser": "chrome",
+    "version": "158.0.8127.108",
+    "playwright": "1.65.2",
+    "host": [
+      "win32",
+      "10.0.26300",
+      "x64",
+      "Intel(R) Core(TM) Ultra 7 256V"
+    ],
+    "node": "v24.19.0",
+    "manifest": [
+      "8fdf277376aa3c6c7fc752e353e5356df00b1ba8918bce8bef0a86b1fad6f7a8",
+      "900176bd5060997c311d517e6bc89788a0f4248f79415f2753da467b047c57b1"
+    ],
+    "driver": "ee0c35ad36dc48513daadc1783c2fdac9e8a4fa1424dd7d6cbc96eb8ad42a5db",
+    "wasm": "6783a7b40204d6a54ed3c76c447cfc83207a396921fbc6f7105e6426680d4acb",
+    "pdfjs": "6.5.438",
+    "zip": "459e1217df43ab22096ec9dcf85c4bd580fc958b40b4ed4e1a4ff5d561e8fec8",
+    "modules": [
+      "3a88402882cfa3e7e72c2c9b5149f52f0f88baf1c5b62aa11a41abdbc2072440",
+      "1e64c8240e54735ec5913b37acd5134747799cb8c6bb3777c70adbc01232d2aa"
+    ],
+    "font": "f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f",
+    "order": [
+      "direct",
+      "worker",
+      "pdfjs"
+    ],
+    "units": "microseconds",
+    "columns": [
+      "open",
+      "render",
+      "text"
+    ],
+    "refresh": 40,
+    "headless": true
+  },
+  "end": "2026-12-13T09:55:46.953Z",
+  "documents": [
+    {"id":"acl-modern/2023.acl-long.609","category":"acl-modern","cohort":2,"sha256":"87dc9ccd3fedfd1ff4ed2189ac8bd2e74fdfd17c1d73cca30713da391eafe23e","pages":18,"tile":null,"width":640,"offset":0,"direct":{"pages":18,"targets":18,"textPages":18,"rgba":"b8f24140f6f722e0a0a7ccbacd96b4d039d96fe4c2de86824632c0977acf0f1c","text":"443991336ee57f5d55dfad5f36a4c64c29b448b96cbf135311cf0376deebd149","timings":[[870,643405,29795]]},"worker":{"pages":18,"targets":18,"textPages":18,"rgba":"b8f24140f6f722e0a0a7ccbacd96b4d039d96fe4c2de86824632c0977acf0f1c","text":"443991336ee57f5d55dfad5f36a4c64c29b448b96cbf135311cf0376deebd149","timings":[[1400,654120,37635]]},"pdfjs":{"pages":18,"targets":17,"textPages":18,"errors":[["alpha",14,"Error"]],"rgba":"0d64a37e686b7607e79ce669ec273d17dd512c6f88b228c0ecd48ac278e760ab","text":"34d6e0487e408a7eefea4ebdf5015f053a544edba24914eb3044d4f7877014a0","timings":[]},"cpuPct":51.13,"startup":{"pdfjs":"6.5.438","webWorker":true,"isolated":true,"tickUs":5,"font":"f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f","wasm":"6783a7b40204d6a54ed3c76c447cfc83207a396921fbc6f7105e6426680d4acb"}}
+  ]
+}

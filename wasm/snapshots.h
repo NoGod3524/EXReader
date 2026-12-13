@@ -178,11 +178,71 @@ static int inspect_forms(const void *data,size_t len,size_t page) {
     exr_pdf_form_free(fields,n);
     return EXR_OK;
 }
+static int inspect_layers(const void *bytes,size_t len) {
+    exr_pdf_ocg_item *items=NULL;size_t count=0;
+    int status=exr_pdf_ocg_read(bytes,len,&items,&count,&error);
+    if(status) return status;
+    append("[",1);
+    for(size_t i=0;i<count && !json.status;i++) {
+        const exr_pdf_ocg_item *v=items+i;
+        emit("%s{\"objectNumber\":%u,\"parent\":",i?",":"",v->object_number);
+        page_index(v->parent); emit(",\"name\":");quote(v->name);
+        emit(",\"intent\":");quote(v->intent);
+        emit(",\"visible\":%s,\"locked\":%s}",v->visible?"true":"false",v->locked?"true":"false");
+    }
+    append("]",1);exr_pdf_ocg_free(items,count);
+    return EXR_OK;
+}
+static int inspect_signatures(const void *bytes,size_t len) {
+    exr_pdf_signature_info *items=NULL;size_t count=0;
+    int status=exr_pdf_signatures_read(bytes,len,&items,&count,&error);
+    if(status) return status;
+    append("[",1);
+    for(size_t i=0;i<count && !json.status;i++) {
+        const exr_pdf_signature_info *v=items+i;
+        emit("%s{\"fieldName\":",i?",":"");quote(v->field_name);
+        emit(",\"filter\":");quote(v->filter);emit(",\"subFilter\":");quote(v->sub_filter);
+        emit(",\"signerName\":");quote(v->signer_name);emit(",\"reason\":");quote(v->reason);
+        emit(",\"location\":");quote(v->location);emit(",\"signingTime\":");quote(v->signing_time);
+        emit(",\"page\":");page_index(v->page);emit(",\"bounds\":");numbers(v->bounds,4);
+        emit(",\"byteRange\":[");
+        for(unsigned k=0;k<4;k++) emit("%s%llu",k?",":"",(unsigned long long)v->byte_range[k]);
+        emit("],\"contentsSize\":%zu,\"hasValue\":%s,\"coversDocument\":%s}",v->contents_size,
+             v->has_value?"true":"false",v->covers_document?"true":"false");
+    }
+    append("]",1);exr_pdf_signatures_free(items,count);
+    return EXR_OK;
+}
+static int inspect_xfa(const void *bytes,size_t len) {
+    exr_metadata_entry *items=NULL;size_t count=0;
+    int status=exr_pdf_xfa_read(bytes,len,&operation,&items,&count,&error);
+    if(status) return status;
+    entries(items,count);
+    exr_metadata_free(items,count);
+    return EXR_OK;
+}
+static int inspect_verification(const void *bytes,size_t len,size_t index) {
+    static const char *const states[]={"unsigned","incomplete-coverage","unsupported","malformed",
+                                      "digest-mismatch","invalid-signature","valid"};
+    exr_pdf_signature_check result;
+    int status=exr_pdf_signature_verify(bytes,len,index,&result,&error);
+    if(status) return status;
+    emit("{\"status\":\"%s\",\"digestBits\":%u,\"rsaBits\":%u,\"padding\":%s,\"certificateSha256\":",
+         states[result.state],result.digest_bits,result.rsa_bits,
+         !result.rsa_bits ? "null" : result.pss ? "\"PSS\"" : "\"PKCS1-v1_5\"");
+    if(result.has_certificate) {
+        char hex[65];
+        for(unsigned i=0;i<32;i++) snprintf(hex+2*i,3,"%02x",(unsigned)result.certificate_sha256[i]);
+        quote(hex);
+    } else append("null",4);
+    append("}",1);
+    return EXR_OK;
+}
 WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
     size_t count=0;
     int status=EXR_OK;
     web_release_result();
-    if (!doc || page>=web_pages()) {
+    if (!doc || (kind!=8 && page>=web_pages())) {
         snprintf(error.message,sizeof(error.message),"Invalid page");
         return EXR_ARGUMENT;
     }
@@ -224,6 +284,10 @@ WEB int web_inspect(int kind,size_t page,const void *bytes,size_t len) {
         exr_metadata_free(items,count);
     } else if (kind==4) status=inspect_forms(bytes,len,page);
     else if (kind==5) status=inspect_navigation(bytes,len);
+    else if (kind==6) status=inspect_layers(bytes,len);
+    else if (kind==7) status=inspect_signatures(bytes,len);
+    else if (kind==8) status=inspect_verification(bytes,len,page);
+    else if (kind==9) status=inspect_xfa(bytes,len);
     else return EXR_ARGUMENT;
     if (!status && json.status) {
         snprintf(error.message,sizeof(error.message),"Cannot allocate reader snapshot (32 MiB maximum)");
@@ -249,5 +313,34 @@ WEB int web_edit(const void *data,size_t len,const char *name,const char *list,s
     options.font=fallback;
     int status=exr_pdf_form_write_ex(data,len,&change,1,&options,&edited,&edited_size,&error);
     free(values);
+    return status;
+}
+/* NUL-separated name/value pairs. The complete batch is validated before
+   the SDK emits a revision and before the JS engine swaps the open PDF. */
+WEB int web_edit_fields(const void *data,size_t len,int xfa,const char *list,size_t size,size_t count) {
+    web_release_result();
+    if((xfa!=0 && xfa!=1) || !count || count>4096 || size>8u*1024*1024 || !list) return EXR_ARGUMENT;
+    exr_pdf_form_change *changes=calloc(count,sizeof(*changes));
+    const char **values=calloc(count,sizeof(*values));
+    int status=EXR_ARGUMENT;
+    if(!changes || !values) { status=EXR_MEMORY;goto done; }
+    size_t pos=0;
+    for(size_t i=0;i<count;i++) {
+        const char *name=list+pos,*end=memchr(name,0,size-pos);
+        if(!end) goto done;
+        pos=(size_t)(end-list)+1;
+        values[i]=list+pos;
+        end=memchr(values[i],0,size-pos);
+        if(!end) goto done;
+        pos=(size_t)(end-list)+1;
+        changes[i]=(exr_pdf_form_change){name,values+i,1};
+    }
+    if(pos!=size) goto done;
+    exr_pdf_form_write_options options=exr_pdf_form_write_defaults();
+    options.font=fallback;
+    if(xfa) status=exr_pdf_xfa_write(data,len,changes,count,&options,&edited,&edited_size,&error);
+    else status=exr_pdf_form_write_calculated(data,len,changes,count,&options,&edited,&edited_size,&error);
+done:
+    free(values);free(changes);
     return status;
 }

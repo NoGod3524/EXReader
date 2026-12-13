@@ -26,7 +26,7 @@ typedef struct {
   exr_raster_work *work;const exr_control *control;exr_error *error;
   unsigned native_cmyk;exr_bitmap inks;
   double left,top,width,height;
-  unsigned device,batch;size_t cost;
+  unsigned device,batch,regular;size_t cost;
   const double *solid,*ctm;
   mesh_sample *cache;
 } mesh_painter;
@@ -160,6 +160,23 @@ static exr_status mesh_triangle(exr_bitmap *bitmap,
     if(direct) {
       double v[4];
       mesh_values(a,b,c,pa,pb,pc,area,first+.5,py,n,v);
+      /* Each component is affine along this row. If both ends lie inside
+         the byte rounding range (with room for 1024 additions), avoid
+         three clamps per texel. Retain the same accumulation order. */
+      int unit=n==3 && last-first>=8;
+      for(unsigned k=0;k<3 && unit;k++) {
+        double end=v[k]+(last-first-1)*delta[k];
+        unit=v[k]>=-.001 && v[k]<=1.001 && end>=-.001 && end<=1.001;
+      }
+      if(unit) {
+        for(int x=first;x<last;x++) {
+          unsigned char *dst=row+4*x;
+          dst[0]=(unsigned char)(v[0]*255+.5);dst[1]=(unsigned char)(v[1]*255+.5);
+          dst[2]=(unsigned char)(v[2]*255+.5);dst[3]=255;
+          v[0]+=delta[0];v[1]+=delta[1];v[2]+=delta[2];
+        }
+        continue;
+      }
       for(int x=first;x<last;x++) {
         unsigned char *dst=row+4*x;
         if(n==1) { dst[0]=dst[1]=dst[2]=mesh_byte(v[0]);dst[3]=255;v[0]+=delta[0]; }
@@ -262,8 +279,11 @@ static exr_status mesh_bitmap(mesh_painter *p,exr_bitmap *bitmap,const mesh_stre
     return exr_fail(p->error,EXR_LIMIT,"PDF mesh device transform exceeds budget");
   if(matrix[0]*matrix[3]==matrix[1]*matrix[2]) return EXR_OK;
   p->left=x0;p->top=y0;p->width=w;p->height=h;
-  double sx=fmax(w/span*MESH_MAX_SIDE,hypot(matrix[0],matrix[1]));
-  double sy=fmax(h/span*MESH_MAX_SIDE,hypot(matrix[2],matrix[3]));
+  /* A single, rectangular, affine CMYK patch has neither an interior
+     silhouette nor a seam. Sample its continuous colors at display density
+     with a 256-texel floor for the nonlinear device conversion. */
+  double sx=fmax(p->regular ? 256 : w/span*MESH_MAX_SIDE,hypot(matrix[0],matrix[1]));
+  double sy=fmax(p->regular ? 256 : h/span*MESH_MAX_SIDE,hypot(matrix[2],matrix[3]));
   bitmap->width=(unsigned)fmax(1,fmin(MESH_MAX_SIDE,ceil(sx)));
   bitmap->height=(unsigned)fmax(1,fmin(MESH_MAX_SIDE,ceil(sy)));
   p->ctm=ctm;
@@ -449,6 +469,91 @@ static exr_status mesh_patch_paint(exr_bitmap *bitmap,
   }
   return EXR_OK;
 }
+static int regular_patch(const mesh_patch *patch,int tensor) {
+  const mesh_vertex *a=patch->p,*b=a+3,*d=a+9;
+  double ux=d->x-a->x,uy=d->y-a->y,vx=b->x-a->x,vy=b->y-a->y;
+  if(!((ux && !uy && !vx && vy) || (!ux && uy && vx && !vy))) return 0;
+  for(unsigned u=0;u<4;u++) for(unsigned v=0;v<4;v++) {
+    unsigned index=patch_index[u][v];
+    if(!tensor && index>=12) continue;
+    const mesh_vertex *q=patch->p+index;
+    if(fabs(q->x-a->x-(ux*u+vx*v)/3.)>1e-10*(fabs(ux)+fabs(vx)) ||
+       fabs(q->y-a->y-(uy*u+vy*v)/3.)>1e-10*(fabs(uy)+fabs(vy))) return 0;
+  }
+  for(unsigned i=0;i<4;i++) for(unsigned k=0;k<4;k++)
+    if(patch->c[i].rgb[k]<0 || patch->c[i].rgb[k]>1) return 0;
+  return 1;
+}
+/* A single axis-aligned affine patch has exact bilinear native colours and
+   no interior edges. Probe the pinned output profile at grid vertices and
+   cell centres. In smooth cells interpolate the RGB surface with a centre
+   correction which vanishes on the shared edges. Reconvert every texel of
+   cells with steep slopes or a poor midpoint fit. Custom profiles, native
+   separations and curved / shared patches always use the triangle path. */
+#define GRID_CELLS 63u
+static exr_status grid_samples(mesh_painter *p,const mesh_patch *patch,double x,double dx,double y,
+                                unsigned n,double *rgb) {
+  double cmyk[EXR_PDF_COLOR_BATCH*4];
+  if(!exr_vector_work(p->work,n*p->cost)) return exr_fail(p->error,EXR_LIMIT,"PDF patch exceeds work budget");
+  for(unsigned i=0;i<n;i++) mesh_patch_color(patch,x+i*dx,y,cmyk+i*4);
+  return exr_pdf_colorspace_rgb_batch(p->space,cmyk,n,rgb,p->intent,p->error);
+}
+static unsigned grid_start(unsigned i,unsigned length) {
+  return (2*i*length+GRID_CELLS-1)/(2*GRID_CELLS);
+}
+static exr_status grid_patch(mesh_painter *p,exr_bitmap *bitmap,const mesh_patch *src) {
+  double samples[3][3*EXR_PDF_COLOR_BATCH],*a=samples[0],*b=samples[1],*m=samples[2];
+  const double step=1./GRID_CELLS,dx=1./bitmap->width,dy=1./bitmap->height;
+  mesh_patch patch={0};
+  for(unsigned j=0;j<4;j++) {
+    const mesh_vertex *v=src->p+j*3;
+    unsigned top=v->y<p->top+p->height*.5,left=v->x<p->left+p->width*.5;
+    patch.c[left ? (top ? 0 : 1) : (top ? 3 : 2)]=src->c[j];
+  }
+  if(!exr_vector_work(p->work,4*(size_t)bitmap->width*bitmap->height))
+    return exr_fail(p->error,EXR_LIMIT,"PDF patch exceeds work budget");
+  exr_status status=grid_samples(p,&patch,0,step,0,GRID_CELLS+1,a);
+  if(status!=EXR_OK) return status;
+  for(unsigned j=0;j<GRID_CELLS;j++) {
+    unsigned y0=grid_start(j,bitmap->height),y1=grid_start(j+1,bitmap->height);
+    status=grid_samples(p,&patch,0,step,(j+1)*step,GRID_CELLS+1,b);
+    if(status==EXR_OK) status=grid_samples(p,&patch,step*.5,step,(j+.5)*step,GRID_CELLS,m);
+    if(status!=EXR_OK) return status;
+    for(unsigned i=0;i<GRID_CELLS;i++) {
+      unsigned x0=grid_start(i,bitmap->width),x1=grid_start(i+1,bitmap->width);
+      const double *l=a+3*i,*r=b+3*i;
+      double err[3];int exact=0;
+      for(unsigned k=0;k<3;k++) {
+        err[k]=m[3*i+k]-.25*(l[k]+l[k+3]+r[k]+r[k+3]);
+        if(fabs(err[k])>.45/255 || fabs(l[k]-r[k+3])>12./255 ||
+           fabs(l[k+3]-r[k])>12./255) exact=1;
+      }
+      for(unsigned y=y0;y<y1;y++) {
+        unsigned char *row=bitmap->pixels+bitmap->stride*y;
+        if(exact) {
+          double rgb[EXR_PDF_COLOR_BATCH*3];
+          status=grid_samples(p,&patch,(x0+.5)*dx,dx,(y+.5)*dy,x1-x0,rgb);
+          if(status!=EXR_OK) return status;
+          for(unsigned x=x0;x<x1;x++) mesh_rgb(row+x*4,rgb+3*(x-x0));
+        } else {
+          double v=(y+.5)*dy*GRID_CELLS-j,base[3],slope[3],curve[3];
+          for(unsigned k=0;k<3;k++) {
+            base[k]=l[k]+v*(r[k]-l[k]);
+            slope[k]=l[k+3]+v*(r[k+3]-l[k+3])-base[k];
+            curve[k]=err[k]*16*v*(1-v);
+          }
+          for(unsigned x=x0;x<x1;x++) {
+            double u=(x+.5)*dx*GRID_CELLS-i;
+            for(unsigned k=0;k<3;k++) row[x*4+k]=mesh_byte(base[k]+u*(slope[k]+(1-u)*curve[k]));
+            row[x*4+3]=255;
+          }
+        }
+      }
+    }
+    double *swap=a;a=b;b=swap;
+  }
+  return EXR_OK;
+}
 static exr_status mesh_shading_patches(const double ctm[6],int type,mesh_stream *s,
                                        exr_pdf_shading_fn emit,void *context,
                                        exr_error *error,mesh_painter *paint,const exr_pdf_paint_state *state) {
@@ -479,8 +584,15 @@ static exr_status mesh_shading_patches(const double ctm[6],int type,mesh_stream 
     if(++patches>MESH_MAX_PATCHES) return exr_fail(error,EXR_LIMIT,"PDF mesh patch limit exceeded");
   }
   if(!patches) return exr_fail(error,EXR_FORMAT,"Empty PDF mesh shading stream");
+  paint->regular=patches==1 && s->varying && !paint->function && !paint->native_cmyk &&
+      paint->device==EXR_PDF_DEVICE_CMYK && regular_patch(&prev,tensor);
   status=mesh_bitmap(paint,&bitmap,s,ctm,minx,miny,maxx,maxy,matrix);
   if(status!=EXR_OK || !bitmap.pixels) { free(bitmap.pixels);return status; }
+  if(paint->regular && paint->batch) {
+    status=grid_patch(paint,&bitmap,&prev);
+    if(status==EXR_OK) status=mesh_emit(paint,&bitmap,matrix,state,emit,context);
+    free(bitmap.pixels);return status;
+  }
   lattice=malloc(2*(MESH_PATCH_SUBDIV+1)*sizeof(*lattice));
   if(!lattice) { free(bitmap.pixels); return exr_fail(error,EXR_MEMORY,"PDF mesh shading allocation failed"); }
   s->bit=0;s->truncated=0;have_prev=0;

@@ -1,0 +1,5934 @@
+{
+  "candidates_sha256": "70899a8cda56410f3b3c28014350be6788e127eb892664f1ef5a9740562901f3",
+  "documents": [
+    {
+      "bytes": 369241,
+      "category": "court",
+      "id": "court/594us2r65_2co3",
+      "indices": [
+        0,
+        26
+      ],
+      "pages": 53,
+      "sha256": "870c1348d5ac06f36fdbf074f56424987b755a1139c15dc60c1d5230240b5515",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/594us2r65_2co3.pdf"
+    },
+    {
+      "bytes": 559002,
+      "category": "court",
+      "id": "court/600us1r52_7l48",
+      "indices": [
+        0,
+        30
+      ],
+      "pages": 61,
+      "sha256": "5149e9957088896777c37e9b85b7b4f13b1039e3b1ca526cc9a4fff773c15bbc",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/600us1r52_7l48.pdf"
+    },
+    {
+      "bytes": 84504,
+      "category": "irs",
+      "id": "irs/f706sj",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "43495ee4380b5b603a7e22a54a22feea8095706f2edb5375104edca1c1482bc3",
+      "url": "https://www.irs.gov/pub/irs-pdf/f706sj.pdf"
+    },
+    {
+      "bytes": 99112,
+      "category": "boj",
+      "id": "boj/rel200331d",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "1d8be76195643794d245609b4a25ee818b8e79a23accb73bd73adea68db3ebb7",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200331d.pdf"
+    },
+    {
+      "bytes": 344843,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.908",
+      "indices": [
+        0,
+        11
+      ],
+      "pages": 23,
+      "sha256": "b5cddb1fefe8c0b3179374c5d415ae3155240e699453b177168ae3d69be4b66d",
+      "url": "https://aclanthology.org/2023.acl-long.908.pdf"
+    },
+    {
+      "bytes": 307269,
+      "category": "court",
+      "id": "court/599us1r45_6537",
+      "indices": [
+        0,
+        18
+      ],
+      "pages": 37,
+      "sha256": "8b309a5e39a7f884d19d9f3378fd8ab8c1232437781faa9d8e0087c1ca7a652b",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/599us1r45_6537.pdf"
+    },
+    {
+      "bytes": 294996,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1053",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "76a0812630bcfdd87be6271a703d3a0fd9619a4e23cb44bf997bb898a8314765",
+      "url": "https://aclanthology.org/P95-1053.pdf"
+    },
+    {
+      "bytes": 101508,
+      "category": "boj",
+      "id": "boj/rel200731c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "93170e3fb46b206a26afb5f45d5babef226ea977e472c681aa1d7127ae76a1c7",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200731c.pdf"
+    },
+    {
+      "bytes": 75000,
+      "category": "irs",
+      "id": "irs/f15315",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 4,
+      "sha256": "1cbf3127bd228da856aff5f4b070ac6a3549b8373457fa4ec5dca04a3c35e0d6",
+      "url": "https://www.irs.gov/pub/irs-pdf/f15315.pdf"
+    },
+    {
+      "bytes": 269995,
+      "category": "court",
+      "id": "court/597us2r61_7khn",
+      "indices": [
+        0,
+        14
+      ],
+      "pages": 28,
+      "sha256": "01c2a82ed903373e126e721864e3269469120233fee779908a05b86c3ab220b2",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/597us2r61_7khn.pdf"
+    },
+    {
+      "bytes": 363907,
+      "category": "court",
+      "id": "court/597us2r63_m6ho",
+      "indices": [
+        0,
+        25
+      ],
+      "pages": 51,
+      "sha256": "0d9bd5ffa502bd21f5b05f50079d412e2fc00deb624222da935825c2ec2ba7fb",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/597us2r63_m6ho.pdf"
+    },
+    {
+      "bytes": 7102433,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.12",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 20,
+      "sha256": "952beafd925fb0c9ae69a0eda30239833abd2b2d335d2d88eb75f9e2cd073e75",
+      "url": "https://aclanthology.org/2023.acl-long.12.pdf"
+    },
+    {
+      "bytes": 55838,
+      "category": "boj",
+      "id": "boj/rel201216b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "fcc894bd7c28e9cdc1b17326ca896a322a9a0adfa5d1174b7cc610db90fc790a",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel201216b.pdf"
+    },
+    {
+      "bytes": 241343,
+      "category": "court",
+      "id": "court/602us1r29_0861",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "ed1e84847dca1c4a5159742c16aa8664c7c872fc782659e2e9060900a7ad11aa",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r29_0861.pdf"
+    },
+    {
+      "bytes": 506018,
+      "category": "irs",
+      "id": "irs/f1042",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "0113190b08f0a6c1992b6c8fd704770d44a9edb213c5e4b8eb7fd646619f597b",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1042.pdf"
+    },
+    {
+      "bytes": 619074,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.378",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 12,
+      "sha256": "80eec28451d891f8e2d0b299a004fb75aae63184062db6267215773d7d205ef0",
+      "url": "https://aclanthology.org/2023.acl-long.378.pdf"
+    },
+    {
+      "bytes": 151027,
+      "category": "irs",
+      "id": "irs/f706gst",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "6208f60785d64eeee9207df376652de40d47368113bbd8dd8dcae6b6c045d0b1",
+      "url": "https://www.irs.gov/pub/irs-pdf/f706gst.pdf"
+    },
+    {
+      "bytes": 980922,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.149",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "3f9bbb7a93af7dcb315001a575401e09189990e52396d9601283fe05024b4ab2",
+      "url": "https://aclanthology.org/2023.acl-long.149.pdf"
+    },
+    {
+      "bytes": 173754,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1054",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "b31f734616f35b4d2a3358c7b480efabbdfbf26e88de4ed23ca96a82f274de13",
+      "url": "https://aclanthology.org/P91-1054.pdf"
+    },
+    {
+      "bytes": 190846,
+      "category": "court",
+      "id": "court/595us1r2_8njq",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "b92440fdb34f3e70db57ddf314bcda88c9a11085d527ad1274da6b9f020ca4fc",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us1r2_8njq.pdf"
+    },
+    {
+      "bytes": 730819,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1001",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "df0eac310b54eec48f7bf47150658a6b67e15c66f56fb588eda89c092b5ca866",
+      "url": "https://aclanthology.org/P92-1001.pdf"
+    },
+    {
+      "bytes": 162421,
+      "category": "irs",
+      "id": "irs/f990sn",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "20a4f9d34034f4826bf531434bc39cb4fac7736614f2d0bf10dc2f07f0016484",
+      "url": "https://www.irs.gov/pub/irs-pdf/f990sn.pdf"
+    },
+    {
+      "bytes": 4432508,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.405",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "1e0dd984b36f4261db6c1ce3802ea4c385d0863e9a72fd0dbc7f1ef5ff4816eb",
+      "url": "https://aclanthology.org/2023.acl-long.405.pdf"
+    },
+    {
+      "bytes": 484917,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.369",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 12,
+      "sha256": "7f5ba09f9b06ea2f2e8f6eccc807aaf3e5a759449435a3022c0b79e7a7cf2547",
+      "url": "https://aclanthology.org/2023.acl-long.369.pdf"
+    },
+    {
+      "bytes": 843243,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1026",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "aa00ed1cb61c29ed76b9f6e0066e1073055421200cd6178a02299d24addd71ba",
+      "url": "https://aclanthology.org/P95-1026.pdf"
+    },
+    {
+      "bytes": 65554,
+      "category": "boj",
+      "id": "boj/rel201102d",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "b7d36f3e9f431070ba2d03db4058f40508a0e67146ee69faab544e7133e327c8",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel201102d.pdf"
+    },
+    {
+      "bytes": 75761,
+      "category": "boj",
+      "id": "boj/rel200619a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "6a1c9cda1ac3f2a07ff3654a88ba7bdd1fb7546e30173f62f4710afdc9da4c5c",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200619a.pdf"
+    },
+    {
+      "bytes": 614732,
+      "category": "court",
+      "id": "court/603us1r54_i425",
+      "indices": [
+        0,
+        56
+      ],
+      "pages": 113,
+      "sha256": "887152efa477129b34436a4d46de82ad8f6777c8933152597f0eca6a874c1335",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/603us1r54_i425.pdf"
+    },
+    {
+      "bytes": 222101,
+      "category": "boj",
+      "id": "boj/k130711a",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 5,
+      "sha256": "9911dac2c0ff4585adb562daaadaedbca66579884558702c1326c7af0c5bb1f3",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/k130711a.pdf"
+    },
+    {
+      "bytes": 202358,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1055",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "d562d63155074cdd65fdbe647f91246bf43d32e2a5bc5e0546af59633d6610a9",
+      "url": "https://aclanthology.org/P91-1055.pdf"
+    },
+    {
+      "bytes": 303068,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1041",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "3e324a7624e691c7360062616a2327e0505e49a3de0ad78f4e17dedfe9b17d16",
+      "url": "https://aclanthology.org/P92-1041.pdf"
+    },
+    {
+      "bytes": 169580,
+      "category": "boj",
+      "id": "boj/rel160921d",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "4f2acfdf6295bf2c7fa37bdbe1cb167508cf14345300bc354a10fcac57702e5a",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160921d.pdf"
+    },
+    {
+      "bytes": 57742,
+      "category": "court",
+      "id": "court/22-324_09m1",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "6e792dca5ccad67f6bf39602aedbfda60d1f45a3e01dd12808a6b9b8742fcb70",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/22-324_09m1.pdf"
+    },
+    {
+      "bytes": 50209,
+      "category": "irs",
+      "id": "irs/f15101",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "22309d119d7f9c23b66a6c39ab37a18c32d1743177528c107aafdc4a299a6518",
+      "url": "https://www.irs.gov/pub/irs-pdf/f15101.pdf"
+    },
+    {
+      "bytes": 296656,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1051",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "ea6dff5b4a93761e256acb900179a736aa5c584145c0ab5b98816f1a37772c71",
+      "url": "https://aclanthology.org/P95-1051.pdf"
+    },
+    {
+      "bytes": 488997,
+      "category": "court",
+      "id": "court/594us1r50_m6io",
+      "indices": [
+        0,
+        34
+      ],
+      "pages": 69,
+      "sha256": "633a2c603b56770fe0fa99f0b4d76e855e9c0fdf7970f944556640930ca0d61c",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/594us1r50_m6io.pdf"
+    },
+    {
+      "bytes": 162156,
+      "category": "boj",
+      "id": "boj/rel160315b",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 9,
+      "sha256": "ce2fa70fa5a20aa54a55cba9f82c2ef6c0288afa990c3b221ae6406ff61b8895",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160315b.pdf"
+    },
+    {
+      "bytes": 1799715,
+      "category": "irs",
+      "id": "irs/f13614cs",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "26253c52520c160dc515264575d9f8aa7a928c9be11f508c05bfdb5d8920f1ee",
+      "url": "https://www.irs.gov/pub/irs-pdf/f13614cs.pdf"
+    },
+    {
+      "bytes": 105639,
+      "category": "court",
+      "id": "court/22-1165_10n2",
+      "indices": [
+        0,
+        5
+      ],
+      "pages": 11,
+      "sha256": "65f236ff59c0b9999e9c7328d24b90e21aee79b1aeeb1721f1af289836bd908a",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/22-1165_10n2.pdf"
+    },
+    {
+      "bytes": 453688,
+      "category": "court",
+      "id": "court/603us1r56_fmqe",
+      "indices": [
+        0,
+        37
+      ],
+      "pages": 75,
+      "sha256": "ce24680fd95d27b6cc3679ec063da9950fafa3923e5442a444c6caf03c029e59",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/603us1r56_fmqe.pdf"
+    },
+    {
+      "bytes": 191322,
+      "category": "irs",
+      "id": "irs/f1040nrs",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "8c776e06eafd5eeb62402e6aea586c76a20369e679513d17c7530bb39f3f9c0a",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1040nrs.pdf"
+    },
+    {
+      "bytes": 967766,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.708",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "d3fa01ad8b8276736208a6a9b90b0d5bd6f3403377b138ea492c7ecacb925ccd",
+      "url": "https://aclanthology.org/2023.acl-long.708.pdf"
+    },
+    {
+      "bytes": 518665,
+      "category": "irs",
+      "id": "irs/f1099lps",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "f9a691f5dd902be70f0d6194bf34d4a7e093c68bc5312f7c3443d2313d235ac8",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1099lps.pdf"
+    },
+    {
+      "bytes": 414753,
+      "category": "irs",
+      "id": "irs/f990sh",
+      "indices": [
+        0,
+        5
+      ],
+      "pages": 10,
+      "sha256": "4893ed1b987490635518e8d5f32bf2a0580b1a5d2365a9097653a5fd65b0d440",
+      "url": "https://www.irs.gov/pub/irs-pdf/f990sh.pdf"
+    },
+    {
+      "bytes": 302185,
+      "category": "court",
+      "id": "court/595us1r9_5iek",
+      "indices": [
+        0,
+        16
+      ],
+      "pages": 32,
+      "sha256": "59b49428ee030541a5a545308836d6a29999e9b1d0be7442b0acfea8b82e6ba4",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us1r9_5iek.pdf"
+    },
+    {
+      "bytes": 44964,
+      "category": "boj",
+      "id": "boj/rel130902b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "eb19503e354a7e5cbb247eac6c3e2fe485b0c75cf769b3abf038d2faba27ec3b",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel130902b.pdf"
+    },
+    {
+      "bytes": 82126,
+      "category": "boj",
+      "id": "boj/rel200611c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "0df5d06cf67af2fd5a56bf45a2532d4134db3731a412594408380c81a52f69ff",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200611c.pdf"
+    },
+    {
+      "bytes": 616887,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1031",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "14e3f6fa6df07a02eb222eec2f84cbc39da9eb67611a547ca2b8bc199279274b",
+      "url": "https://aclanthology.org/P92-1031.pdf"
+    },
+    {
+      "bytes": 2281156,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.735",
+      "indices": [
+        0,
+        11
+      ],
+      "pages": 23,
+      "sha256": "4b6c03cf3660f65c1ce8ec4a231ace23fbccdea786d8de150d9155e285155197",
+      "url": "https://aclanthology.org/2023.acl-long.735.pdf"
+    },
+    {
+      "bytes": 1279816,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.394",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "a383f70ef732d40cf04b22d6e2ad3712874e9b921f47751a40ad6c8ae21d088f",
+      "url": "https://aclanthology.org/2023.acl-long.394.pdf"
+    },
+    {
+      "bytes": 172277,
+      "category": "boj",
+      "id": "boj/k131121a",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "1877f6c22bfb6dc1b54aefa20dcd703c4a61ad6adad3ceedea28c6f31194992f",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/k131121a.pdf"
+    },
+    {
+      "bytes": 752144,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.24",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "5c5394e96fb8238746e7dcfabb49bdd66a4845a4b25373b2912018c75d1c8d43",
+      "url": "https://aclanthology.org/2023.acl-long.24.pdf"
+    },
+    {
+      "bytes": 119754,
+      "category": "irs",
+      "id": "irs/f8839",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "6e32ea8ea4120914b66b7ec1de2847dccf538278e8801ad48adb0c818c0c4e8b",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8839.pdf"
+    },
+    {
+      "bytes": 506667,
+      "category": "acl-archive",
+      "id": "acl-archive/P89-1009",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "8804c909c641bffc61be8d8b80851b39d4a9fee7ae292cd51b63c42e1f48f960",
+      "url": "https://aclanthology.org/P89-1009.pdf"
+    },
+    {
+      "bytes": 60244,
+      "category": "boj",
+      "id": "boj/rel200320a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "29245a8100c208b6af001de039084aa1424e5891644ebdff57b0ff9de266dbca",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200320a.pdf"
+    },
+    {
+      "bytes": 301901,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1043",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "0dfe637506873bab7f0f4ae2ab80319d0f7cd964d8afe1ba7ca0983c350eabe3",
+      "url": "https://aclanthology.org/P94-1043.pdf"
+    },
+    {
+      "bytes": 335805,
+      "category": "court",
+      "id": "court/595us2r16_d1pf",
+      "indices": [
+        0,
+        20
+      ],
+      "pages": 40,
+      "sha256": "ab837ae57fb6896fb23040f4ed60c56727733549e5bde32a9529d49b373ffadc",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us2r16_d1pf.pdf"
+    },
+    {
+      "bytes": 1069907,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.328",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 21,
+      "sha256": "8a67d5bfcf37c9fc9a8068d1b4194f0c2451c114d968a6c2652779b0405a354d",
+      "url": "https://aclanthology.org/2023.acl-long.328.pdf"
+    },
+    {
+      "bytes": 410416,
+      "category": "court",
+      "id": "court/595us2r18_a86c",
+      "indices": [
+        0,
+        29
+      ],
+      "pages": 59,
+      "sha256": "b41787594986dab5f455267fa334f36b29b34b654ed3e781019755cfecb6548f",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us2r18_a86c.pdf"
+    },
+    {
+      "bytes": 49718,
+      "category": "boj",
+      "id": "boj/mpr230228a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "2f3110ea40146e95ae51ebcee9e77387412d5fe5b1b8146219bdfeb7d26ca398",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230228a.pdf"
+    },
+    {
+      "bytes": 621706,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1020",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "db7ff6bfae2d6e7d5fbdb858ec8ef68ee9246da41620b7612b84a2e9b8a7f635",
+      "url": "https://aclanthology.org/P95-1020.pdf"
+    },
+    {
+      "bytes": 61538,
+      "category": "boj",
+      "id": "boj/rel201228b",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "73117651d720167f748fd89bc50fbb426c9479a08db7b7997328767d7e56fec8",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel201228b.pdf"
+    },
+    {
+      "bytes": 245483,
+      "category": "court",
+      "id": "court/602us1r27_jhek",
+      "indices": [
+        0,
+        11
+      ],
+      "pages": 23,
+      "sha256": "80ae0d520411609eeb781b089588682b265b59cfcb5d08cadfb490627ad4406e",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r27_jhek.pdf"
+    },
+    {
+      "bytes": 653905,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1012",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "5b3387e7a67de6d5e5cc28a02993bf4240f97015ca85e6ba7395188ff60517ed",
+      "url": "https://aclanthology.org/P93-1012.pdf"
+    },
+    {
+      "bytes": 768123,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1036",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "783d9678c68c547189983da82fc5e1eb505c9ee409b255af3fc6c99e05f088d2",
+      "url": "https://aclanthology.org/P94-1036.pdf"
+    },
+    {
+      "bytes": 151452,
+      "category": "boj",
+      "id": "boj/k160428a",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "8e2d6e3e3ff2f907ddca4d93f811750e5a6e6a9df16fb39bf97d7c781d0557f8",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/k160428a.pdf"
+    },
+    {
+      "bytes": 752219,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1030",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "30027307f5a4f7934d8ed343c4514235ad596d28d987ce609cff816a2c0f3d92",
+      "url": "https://aclanthology.org/P94-1030.pdf"
+    },
+    {
+      "bytes": 2210035,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.510",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 20,
+      "sha256": "bf3ce8d193cd291d0d0d5626eefaba2e957f79504f029619fadd535125607b69",
+      "url": "https://aclanthology.org/2023.acl-long.510.pdf"
+    },
+    {
+      "bytes": 197332,
+      "category": "court",
+      "id": "court/593us2r38_n648",
+      "indices": [
+        0,
+        5
+      ],
+      "pages": 10,
+      "sha256": "1faec98fee6a72194cbb4d76cda220d615b520c36de727728fc8f6389577a812",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us2r38_n648.pdf"
+    },
+    {
+      "bytes": 87064,
+      "category": "boj",
+      "id": "boj/mpr230228e",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "076a605c2a6550984d8a6f9584b9cababebd8a546aa9d8db18c33e45e8ea369a",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230228e.pdf"
+    },
+    {
+      "bytes": 614478,
+      "category": "acl-archive",
+      "id": "acl-archive/P88-1018",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "d1b687917c62f02578cabd8014471a5f9f22a56467a2bd46e4bf3ad4ca2de5de",
+      "url": "https://aclanthology.org/P88-1018.pdf"
+    },
+    {
+      "bytes": 88431,
+      "category": "irs",
+      "id": "irs/f1062sa",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "dc50ba9b52db27a01492962b7349b71070812956c56feff376928dcd17a4953d",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1062sa.pdf"
+    },
+    {
+      "bytes": 692051,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.117",
+      "indices": [
+        0,
+        12
+      ],
+      "pages": 24,
+      "sha256": "0070931c6c91028ddb67e3a2e7350298443f2fffc2e3cd672f1c4454d94d4a32",
+      "url": "https://aclanthology.org/2023.acl-long.117.pdf"
+    },
+    {
+      "bytes": 468551,
+      "category": "irs",
+      "id": "irs/f8992sb",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "c95ddcd7acff43163a0c18092d6e38a7a65f5863d132a76ddb97df4ff41af565",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8992sb.pdf"
+    },
+    {
+      "bytes": 667612,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.55",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "a702d598334def4967d72e0b672b17e4bba0ef3b723e131e7e317c0834237a84",
+      "url": "https://aclanthology.org/2023.acl-long.55.pdf"
+    },
+    {
+      "bytes": 315227,
+      "category": "court",
+      "id": "court/601us2r20_09m1",
+      "indices": [
+        0,
+        20
+      ],
+      "pages": 41,
+      "sha256": "ed7893474ea45593ca9aa6dbec33823276260f4637ab0a34cbcb4f6596936d4d",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/601us2r20_09m1.pdf"
+    },
+    {
+      "bytes": 934115,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.216",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "5abb78030bcdc9719e81498dd5ad82d98b4b94e83d3fcb9c5ba401569260f757",
+      "url": "https://aclanthology.org/2023.acl-long.216.pdf"
+    },
+    {
+      "bytes": 64411,
+      "category": "boj",
+      "id": "boj/rel200722b",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "50bd2d4ab53d64113805c9f36dbc51de77c1d6727b874c41809a037abcb83625",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200722b.pdf"
+    },
+    {
+      "bytes": 120222,
+      "category": "irs",
+      "id": "irs/fss4",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "99ab6c63f717b1b99fa12e40f83b3658516526f2dfaf260304be0484afc4da84",
+      "url": "https://www.irs.gov/pub/irs-pdf/fss4.pdf"
+    },
+    {
+      "bytes": 191724,
+      "category": "boj",
+      "id": "boj/rel160210b",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 5,
+      "sha256": "ac02897a6478f9bb7378e18aac0a94e8920813a606e95b9df089c5bafd35e70c",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160210b.pdf"
+    },
+    {
+      "bytes": 152003,
+      "category": "irs",
+      "id": "irs/f1065sm3",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "dfbf85ed91fd16883032be42eb1f1d011a6d8c071bbf78cb9be79774e6e3391c",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1065sm3.pdf"
+    },
+    {
+      "bytes": 70849,
+      "category": "boj",
+      "id": "boj/mpr230410a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "6af0d684ed028cc31487caefb045d5f4582f3b3db2e5c6ac279e88958bd9e8c7",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230410a.pdf"
+    },
+    {
+      "bytes": 707810,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1029",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "deff4dc59d95c909408b52d2be9cd1fb824bcae4741f8d2d46fd07dad64108a5",
+      "url": "https://aclanthology.org/P93-1029.pdf"
+    },
+    {
+      "bytes": 545569,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1005",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "b747cecc3c193320f564933d6ee9254b346c79601cf360b8b2f70d4413eba1a5",
+      "url": "https://aclanthology.org/P93-1005.pdf"
+    },
+    {
+      "bytes": 631909,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.436",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "f801a7b457290d3b7600df3ff0f6604a90103737fb096a6d84a183e41d1954c1",
+      "url": "https://aclanthology.org/2023.acl-long.436.pdf"
+    },
+    {
+      "bytes": 661246,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1023",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "6a002c5e2958c0103b9d33443ca68a3484e0d5053352f15a7ff426c639b2c2a3",
+      "url": "https://aclanthology.org/P92-1023.pdf"
+    },
+    {
+      "bytes": 206300,
+      "category": "court",
+      "id": "court/603us1r60_ml1j",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "10da8e5d483c28c422ca35df2ed24ed0850a8ccca64a64ba9809f853f18617e4",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/603us1r60_ml1j.pdf"
+    },
+    {
+      "bytes": 803137,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1020",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "3ed41922ace0c76937eeb2c6b13d268be0a61112603bcafccf52bc70c397d486",
+      "url": "https://aclanthology.org/P94-1020.pdf"
+    },
+    {
+      "bytes": 346642,
+      "category": "irs",
+      "id": "irs/f3468",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 12,
+      "sha256": "23f4149a1809c2fdac8a56724ae7953ecf4626b32e2fb4a14420e372e24ca42e",
+      "url": "https://www.irs.gov/pub/irs-pdf/f3468.pdf"
+    },
+    {
+      "bytes": 228198,
+      "category": "court",
+      "id": "court/595us2r11_4f14",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "fbba9e12b6e0b0b17302a0fb433b8dd6440b445f459a8966a4be2f2d716dce13",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us2r11_4f14.pdf"
+    },
+    {
+      "bytes": 361515,
+      "category": "court",
+      "id": "court/599us1r44_54l8",
+      "indices": [
+        0,
+        23
+      ],
+      "pages": 47,
+      "sha256": "f96f0c9c03efaf7592ec6da75b14f04876f4838a9834a5d375f9befc15f43e4d",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/599us1r44_54l8.pdf"
+    },
+    {
+      "bytes": 263002,
+      "category": "court",
+      "id": "court/594us1r52_3e04",
+      "indices": [
+        0,
+        13
+      ],
+      "pages": 27,
+      "sha256": "f63bb538fd6b0a9af67d4588b3d65fef090ae457a7503196b09e822b7e304129",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/594us1r52_3e04.pdf"
+    },
+    {
+      "bytes": 54006,
+      "category": "boj",
+      "id": "boj/rel200826a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "5a73629fe7b8878f6ec6db51421fc268091ae2d3fb01d3f4c33d4bad83fd8f40",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200826a.pdf"
+    },
+    {
+      "bytes": 725574,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1015",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "3281286897b53a1ad4258b442fa231fcd973b4877355ae63b6bb9791fc749e84",
+      "url": "https://aclanthology.org/P92-1015.pdf"
+    },
+    {
+      "bytes": 3576416,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.716",
+      "indices": [
+        0,
+        12
+      ],
+      "pages": 25,
+      "sha256": "c417932b1737589846319297401c1081546bc76608396df4af430823bcecedb0",
+      "url": "https://aclanthology.org/2023.acl-long.716.pdf"
+    },
+    {
+      "bytes": 1132722,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.175",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "dc15550b0992309082f33d8336c68ede338b30d417461d3a7f9f1f661a332bbc",
+      "url": "https://aclanthology.org/2023.acl-long.175.pdf"
+    },
+    {
+      "bytes": 98490,
+      "category": "boj",
+      "id": "boj/rel200427g",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "697933d1bc44d4655820c95ec178e6832e0971f23ad2d1c745c197d85381bcf0",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200427g.pdf"
+    },
+    {
+      "bytes": 334132,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1044",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "05c22f966f589abcf36f631b584921a8fb8f10a8260fb795d5b2d86623dc3def",
+      "url": "https://aclanthology.org/P94-1044.pdf"
+    },
+    {
+      "bytes": 651218,
+      "category": "acl-archive",
+      "id": "acl-archive/P88-1008",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "3e568985642fab562823c2ec671c71fa28c7f1a69992412f15fd00b7edc9687a",
+      "url": "https://aclanthology.org/P88-1008.pdf"
+    },
+    {
+      "bytes": 304101,
+      "category": "court",
+      "id": "court/601us1r01_q86b",
+      "indices": [
+        0,
+        12
+      ],
+      "pages": 24,
+      "sha256": "e9a4ef4eb0e5b94742b6f04226688685db00ecb8c96fd5fe3111f1cd8ae37c7f",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/601us1r01_q86b.pdf"
+    },
+    {
+      "bytes": 3167006,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.567",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "785381f2d155bc19efe32696103902ada6a1d8db606b9592ad4e2e8917b0a716",
+      "url": "https://aclanthology.org/2023.acl-long.567.pdf"
+    },
+    {
+      "bytes": 448784,
+      "category": "court",
+      "id": "court/603us1r51_gdil",
+      "indices": [
+        0,
+        38
+      ],
+      "pages": 77,
+      "sha256": "db1717771b093bc673ad9e14b6de18a1c08ce18bb4f26ebab8f127b85597f822",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/603us1r51_gdil.pdf"
+    },
+    {
+      "bytes": 106942,
+      "category": "irs",
+      "id": "irs/f1040shs",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "1781d829b1d8a2bfd54c1e3cd19bf69bdde6146d3a27837ccf74d826f35c7e9a",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1040shs.pdf"
+    },
+    {
+      "bytes": 505694,
+      "category": "court",
+      "id": "court/602us1r41_h3dj",
+      "indices": [
+        0,
+        41
+      ],
+      "pages": 83,
+      "sha256": "34798d5ebee5d35746e0131ec1e738f32ebec87e1b7b23887f7b6801fe2b323b",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r41_h3dj.pdf"
+    },
+    {
+      "bytes": 59865,
+      "category": "irs",
+      "id": "irs/f8859",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "b8029c518fac664c6316a72c849ce5c4e9553bebc15607f956695bb908475097",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8859.pdf"
+    },
+    {
+      "bytes": 2035405,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.406",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 18,
+      "sha256": "907ab2c5faa6b6def9b56b99d214aa7efcf0d12d8177c93600d32e2372333fd6",
+      "url": "https://aclanthology.org/2023.acl-long.406.pdf"
+    },
+    {
+      "bytes": 4747258,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.62",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "4684669311319c2c0b079068efb42ab006528c813b0d0bbc3b851d006c5b0c69",
+      "url": "https://aclanthology.org/2023.acl-long.62.pdf"
+    },
+    {
+      "bytes": 453176,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.473",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 18,
+      "sha256": "dbbc77c19bcf866882e3700d3d321403b1547eb0b472b4b4b8874beb024ad4c3",
+      "url": "https://aclanthology.org/2023.acl-long.473.pdf"
+    },
+    {
+      "bytes": 90881,
+      "category": "irs",
+      "id": "irs/f1040sr",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "945275e6be3cc7353a3faf165ddd7ccb79e3c8a43abe6678d4c47f8207594cb5",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1040sr.pdf"
+    },
+    {
+      "bytes": 634951,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.724",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 18,
+      "sha256": "8ed2154d97b7cc2131ba4f00e6178a4f31cb2618ebf2000ff16a0a792d12fc78",
+      "url": "https://aclanthology.org/2023.acl-long.724.pdf"
+    },
+    {
+      "bytes": 382832,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.609",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 18,
+      "sha256": "87dc9ccd3fedfd1ff4ed2189ac8bd2e74fdfd17c1d73cca30713da391eafe23e",
+      "url": "https://aclanthology.org/2023.acl-long.609.pdf"
+    },
+    {
+      "bytes": 1406350,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.9",
+      "indices": [
+        0,
+        24
+      ],
+      "pages": 48,
+      "sha256": "920c26a81950b4549efc4a9d24ce920f737a95a73a2003e2d80b48a53012c61e",
+      "url": "https://aclanthology.org/2023.acl-long.9.pdf"
+    },
+    {
+      "bytes": 201548,
+      "category": "irs",
+      "id": "irs/f1040ss",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "9daf902374032e94440eab061f1f864744e445681c5d892b932578be9807f907",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1040ss.pdf"
+    },
+    {
+      "bytes": 417507,
+      "category": "irs",
+      "id": "irs/f433a",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "8efd2f9c29ad089b2a355af3cac408b7715e5918e5c114bda3547a9677b39393",
+      "url": "https://www.irs.gov/pub/irs-pdf/f433a.pdf"
+    },
+    {
+      "bytes": 51363,
+      "category": "boj",
+      "id": "boj/mpr230510a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "645244f8226fb6e204956c0893b8dc5183b51444617a1c251b23a29002a8497d",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230510a.pdf"
+    },
+    {
+      "bytes": 45440,
+      "category": "boj",
+      "id": "boj/rel130603a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "d547bda48e8600353a557f60aa60308f1cd429694f05e986c7276812076353cb",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel130603a.pdf"
+    },
+    {
+      "bytes": 544266,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.372",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 21,
+      "sha256": "ecfc88c3382acb8c1f20c4c8bb3502030c4de88b369041b5e196fe1f202efee5",
+      "url": "https://aclanthology.org/2023.acl-long.372.pdf"
+    },
+    {
+      "bytes": 70042,
+      "category": "irs",
+      "id": "irs/f982",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "2ef53d44f52617e93b7fc2b987e84986fcde26b6a5cf45415f5679299d1e8678",
+      "url": "https://www.irs.gov/pub/irs-pdf/f982.pdf"
+    },
+    {
+      "bytes": 328598,
+      "category": "acl-archive",
+      "id": "acl-archive/P90-1023",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "7f84ff76e869c665b1774059e5047f03b7baf49517a979f1487212c3b5066287",
+      "url": "https://aclanthology.org/P90-1023.pdf"
+    },
+    {
+      "bytes": 564046,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1022",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "7e0ea2f21831a369553fd3a8fcb5248648ec5e01d8834dede8594a90be0da41e",
+      "url": "https://aclanthology.org/P91-1022.pdf"
+    },
+    {
+      "bytes": 103723,
+      "category": "irs",
+      "id": "irs/f1040s8s",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "7068ce08c1c2febb1864d6e2bf0b7725c4ffc08f54282a0cb99590565d17fc97",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1040s8s.pdf"
+    },
+    {
+      "bytes": 371891,
+      "category": "court",
+      "id": "court/595us1r4_0861",
+      "indices": [
+        0,
+        23
+      ],
+      "pages": 46,
+      "sha256": "5bfc2df3943f04277b26094114526ecbba2b7f2ed6dc8b51fdde62743965d4a6",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us1r4_0861.pdf"
+    },
+    {
+      "bytes": 787642,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1009",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "2cd22b539b1d399d353a312c5846d64d60f55157b3275c3746ffabf11d217277",
+      "url": "https://aclanthology.org/P94-1009.pdf"
+    },
+    {
+      "bytes": 863503,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1015",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "544dd6c63602bc8a165bda66a97f8b06a29ef13b19ea52420a8a80f290d968ca",
+      "url": "https://aclanthology.org/P94-1015.pdf"
+    },
+    {
+      "bytes": 675574,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.451",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "08b48d502cf832e199f233ab3cca783806f01276939fe58e5ab8212762a8d0a1",
+      "url": "https://aclanthology.org/2023.acl-long.451.pdf"
+    },
+    {
+      "bytes": 54244,
+      "category": "boj",
+      "id": "boj/rel201022c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "42c2e22b244e6eb0264071f51a948db9c05cf92713e77c92c7de125ee1da7419",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel201022c.pdf"
+    },
+    {
+      "bytes": 90691,
+      "category": "irs",
+      "id": "irs/f1120pol",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "b4d1c9a3aba618c299b4d015cde97b53cac562e29505eecd6d98226048bbb14e",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1120pol.pdf"
+    },
+    {
+      "bytes": 388019,
+      "category": "court",
+      "id": "court/593us1r36_j4ek",
+      "indices": [
+        0,
+        28
+      ],
+      "pages": 56,
+      "sha256": "aa2a60ff15d80f6fe8e5706e9f0dc75121eb9e981c7c0b63b21fe3c301151192",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us1r36_j4ek.pdf"
+    },
+    {
+      "bytes": 698367,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1030",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "1cb442cf549ffcaba9aea53fb510f3851036a57887f99edcf6ec801ca860617b",
+      "url": "https://aclanthology.org/P91-1030.pdf"
+    },
+    {
+      "bytes": 100562,
+      "category": "boj",
+      "id": "boj/mpr230831c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "9e6cdeaa0e61e31048a8b4b7a523fcf1ef76278ba03fa6d9a7525112dddec840",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230831c.pdf"
+    },
+    {
+      "bytes": 72409,
+      "category": "irs",
+      "id": "irs/f1040s3s",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "8e39fb8bde9aeb1a98426d630efcf26b86f0ea543cfe6c2390b7cbde380c1fbd",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1040s3s.pdf"
+    },
+    {
+      "bytes": 68206,
+      "category": "boj",
+      "id": "boj/mpr230831e",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "e804cb1654f9c482586abadc8d6ac9895cb8f42fc98c0367643dfa9a00a1efb2",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230831e.pdf"
+    },
+    {
+      "bytes": 4231984,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.848",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 20,
+      "sha256": "4ac005b6de37b58cb3cf35cff117dbd1cd47f58078b425730ae3704ea46a676b",
+      "url": "https://aclanthology.org/2023.acl-long.848.pdf"
+    },
+    {
+      "bytes": 570512,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1042",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "5fcd2f53e752009c82a628a44a0e41cfd78fa25e3c572e0818355ea91301d75c",
+      "url": "https://aclanthology.org/P94-1042.pdf"
+    },
+    {
+      "bytes": 4783533,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.561",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "88b52c143ea525d13a8a88c6ebc36b4a0afd41e400fac5a54411eb93cc120a3b",
+      "url": "https://aclanthology.org/2023.acl-long.561.pdf"
+    },
+    {
+      "bytes": 61110,
+      "category": "boj",
+      "id": "boj/rel130117a",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "e6889d48b54269b073b7543d7a815dede7167275b85c90e8676ed9f2934d8a14",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel130117a.pdf"
+    },
+    {
+      "bytes": 55839,
+      "category": "boj",
+      "id": "boj/rel201118b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "ee6d7549bc01a3d064711265329428e1be5d5f450f03da2c2af444b91d6fd42e",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel201118b.pdf"
+    },
+    {
+      "bytes": 75721,
+      "category": "irs",
+      "id": "irs/f13803",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "c6f1ae488f4ba178d4801ae809b7432f9ba3a0839aaa95a25f693ebf0ddacae1",
+      "url": "https://www.irs.gov/pub/irs-pdf/f13803.pdf"
+    },
+    {
+      "bytes": 345805,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.498",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "a9a48cc320aabdd61bdf56f8a5cf7a2812a2e6bbcf19a19ca9560963deecb44f",
+      "url": "https://aclanthology.org/2023.acl-long.498.pdf"
+    },
+    {
+      "bytes": 221293,
+      "category": "court",
+      "id": "court/593us2r39_j4el",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "c3527a44373ee39b13a36c50a78a698acd1960cb90930f24a4f770f9f78caeca",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us2r39_j4el.pdf"
+    },
+    {
+      "bytes": 818305,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1025",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "e4725dd9e57232fa5a89d3a04b0bb2058476faa4d2d9a630db1add3e5467eaec",
+      "url": "https://aclanthology.org/P91-1025.pdf"
+    },
+    {
+      "bytes": 108405,
+      "category": "boj",
+      "id": "boj/rel200131c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "93d9630adf50c08a18f7bb0b5811fb089798f096a38856298c32dfd1f0a13777",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200131c.pdf"
+    },
+    {
+      "bytes": 661661,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1017",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "48e509170f6261583af8c66b01a99b698d5854e21ebdb366ce7dbdd04aa7dcbf",
+      "url": "https://aclanthology.org/P92-1017.pdf"
+    },
+    {
+      "bytes": 972826,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.577",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "de1261e82fc9eb96a652cb61ac9ee47ec767af75c266b07b048e4c66d742c1b7",
+      "url": "https://aclanthology.org/2023.acl-long.577.pdf"
+    },
+    {
+      "bytes": 59255,
+      "category": "boj",
+      "id": "boj/mpr230331b",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "fede84ca468625ec344fe8c4751b57210bb951b73221ca785f2c7d9ef8b54dbf",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230331b.pdf"
+    },
+    {
+      "bytes": 100012,
+      "category": "boj",
+      "id": "boj/rel200316h",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "16705f46b35f885eca752bca5ce2c5102b1dd9a80a713d80c57560231e864aa5",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200316h.pdf"
+    },
+    {
+      "bytes": 733235,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1021",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "3c6bd036187d1dc82cd052b987f0921f8849c1dc3624ddf75246e8d595afe247",
+      "url": "https://aclanthology.org/P95-1021.pdf"
+    },
+    {
+      "bytes": 662898,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.775",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "b5309dbad978c276de402cb5a3fde5ac781cd439e9e30ea70430ce7767a817d2",
+      "url": "https://aclanthology.org/2023.acl-long.775.pdf"
+    },
+    {
+      "bytes": 212655,
+      "category": "court",
+      "id": "court/593us2r40_j5fl",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "566e0829d217ceebfd6d4039493621f1f8de9e0a891a251db4b7b0d02efc243b",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us2r40_j5fl.pdf"
+    },
+    {
+      "bytes": 204558,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1048",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "bde7ed655ca65ce2a1906483f09ec4df1777702987a65d2f48dcfdd4c6ab4aea",
+      "url": "https://aclanthology.org/P91-1048.pdf"
+    },
+    {
+      "bytes": 517478,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1033",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "e7fd44a6a2c7d0d798394982e1b462fbdd8e1829e1cf697ef2bc48156f55d37c",
+      "url": "https://aclanthology.org/P94-1033.pdf"
+    },
+    {
+      "bytes": 291493,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.602",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "f98d4dc8a10fb21e8c968376e2460b5683bf2388808797475cadfdedbe10a6f2",
+      "url": "https://aclanthology.org/2023.acl-long.602.pdf"
+    },
+    {
+      "bytes": 244866,
+      "category": "court",
+      "id": "court/592us2r24_19m2",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 20,
+      "sha256": "f55df67f10c6598b64add503dbb460b472e5c90cdf2df518e7d98a5eefbf055d",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/592us2r24_19m2.pdf"
+    },
+    {
+      "bytes": 53800,
+      "category": "boj",
+      "id": "boj/rel200710a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "ea5b9f8a2398837f88dbaf26796f7835b00132cb9c18db45a57c7ef41381c8ff",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200710a.pdf"
+    },
+    {
+      "bytes": 58533,
+      "category": "irs",
+      "id": "irs/f14234a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "09b2579cafb2e24c686d032b59e684bd971f50523b954df8795384a8d770c3fa",
+      "url": "https://www.irs.gov/pub/irs-pdf/f14234a.pdf"
+    },
+    {
+      "bytes": 1216537,
+      "category": "irs",
+      "id": "irs/f5227",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "ff30fb7176a67bcf8466e45847457478a065e9d0ced2b4ee04fe23b965e45867",
+      "url": "https://www.irs.gov/pub/irs-pdf/f5227.pdf"
+    },
+    {
+      "bytes": 758140,
+      "category": "acl-archive",
+      "id": "acl-archive/P88-1016",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "f42275a259c4e1b57fd94b2d6ac9a233ba98dae1b7044c48eebf4d73be0549ad",
+      "url": "https://aclanthology.org/P88-1016.pdf"
+    },
+    {
+      "bytes": 326778,
+      "category": "irs",
+      "id": "irs/f433b",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "44faa52027ba0dd7f899faaea926e29552d966cc4bce12e8560d4bd0b60e4341",
+      "url": "https://www.irs.gov/pub/irs-pdf/f433b.pdf"
+    },
+    {
+      "bytes": 48046,
+      "category": "irs",
+      "id": "irs/f5695",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "d3a88424317c94e0a3939779236c101b955910ff406fb2fe93f914c83600be5a",
+      "url": "https://www.irs.gov/pub/irs-pdf/f5695.pdf"
+    },
+    {
+      "bytes": 2292061,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.600",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "6b57b09e1923bc08a009d6f99a44a9cdcdc68eed307b78fdd9233a5d157b00b8",
+      "url": "https://aclanthology.org/2023.acl-long.600.pdf"
+    },
+    {
+      "bytes": 56246,
+      "category": "boj",
+      "id": "boj/mpr231031f",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "e42b130044c841f40c625aec9fcbeadd1c3b3a7c29e7f18748060d78fead0d68",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr231031f.pdf"
+    },
+    {
+      "bytes": 771325,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1002",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "759765e8252eb854ebafcc1ce838f50663b2897ee23d5c02eb84edf7b9049ae6",
+      "url": "https://aclanthology.org/P94-1002.pdf"
+    },
+    {
+      "bytes": 477179,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.831",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "4694d6c5a47cfb64dd38b1a42cdbf1bd80ada8787f2887d78ca87acd50ec8065",
+      "url": "https://aclanthology.org/2023.acl-long.831.pdf"
+    },
+    {
+      "bytes": 3677629,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.30",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "8b2828f44d67e4d10d18df2695e80eaa27da7697168344c6bdd9786f8c5ffc38",
+      "url": "https://aclanthology.org/2023.acl-long.30.pdf"
+    },
+    {
+      "bytes": 592370,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.486",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 21,
+      "sha256": "b6c034c2b2a776ff63b8b0a35186ac4ece75b435889fbb73d1488b25af349329",
+      "url": "https://aclanthology.org/2023.acl-long.486.pdf"
+    },
+    {
+      "bytes": 1168940,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.725",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 18,
+      "sha256": "6514211af983e3077ffcd2e1fce1cf2d7aa72f600c50c91c961ae3ab9a2cdb95",
+      "url": "https://aclanthology.org/2023.acl-long.725.pdf"
+    },
+    {
+      "bytes": 82376,
+      "category": "irs",
+      "id": "irs/f1041v",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "be1ae5e1bd01fb565fe849b18fdddb1585e8a676eeb0a71fc745bccb33ba2797",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1041v.pdf"
+    },
+    {
+      "bytes": 234193,
+      "category": "court",
+      "id": "court/593us2r41_9o6b",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 18,
+      "sha256": "cb3fc816df2096195f2b8ee562f14a42eed48236d1f9158b6e39a9c6729744b9",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us2r41_9o6b.pdf"
+    },
+    {
+      "bytes": 319241,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.336",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "f615319f31dc4ceb8529ce84cc6eb241965dca5ae58fdc99e03959821bbaf860",
+      "url": "https://aclanthology.org/2023.acl-long.336.pdf"
+    },
+    {
+      "bytes": 597903,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.404",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "f0fb4bde8edd72f47a5b6f78d855e891b7e744ed697bb9c546373b9bf0c8d15d",
+      "url": "https://aclanthology.org/2023.acl-long.404.pdf"
+    },
+    {
+      "bytes": 338917,
+      "category": "court",
+      "id": "court/596us2r39_7l48",
+      "indices": [
+        0,
+        16
+      ],
+      "pages": 32,
+      "sha256": "8a8180f53db3141dd3cfc771742f22f6235dd77b0aa3a78d3513eeb301342b75",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us2r39_7l48.pdf"
+    },
+    {
+      "bytes": 270428,
+      "category": "court",
+      "id": "court/596us2r47_m6hn",
+      "indices": [
+        0,
+        12
+      ],
+      "pages": 25,
+      "sha256": "f82ca55ec7e1045cde1dc649f1a88e5b39a0d643cefc4a486f850cc0212be749",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us2r47_m6hn.pdf"
+    },
+    {
+      "bytes": 633503,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.156",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "cee197eff9c53b045d71b72af432154fbb09d1a9983050fe3db85aba34443c32",
+      "url": "https://aclanthology.org/2023.acl-long.156.pdf"
+    },
+    {
+      "bytes": 96584,
+      "category": "irs",
+      "id": "irs/f720x",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "efbf1d3682d2d1d3cc8d06840b32c0253784101f7f69e4026f631f826d8bc2e0",
+      "url": "https://www.irs.gov/pub/irs-pdf/f720x.pdf"
+    },
+    {
+      "bytes": 147980,
+      "category": "irs",
+      "id": "irs/f1040se",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "e42733cb9e7e8de228a0d8d98a0194600d62d344db5e41c77fe3f8b66e64dafa",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1040se.pdf"
+    },
+    {
+      "bytes": 127306,
+      "category": "boj",
+      "id": "boj/rel161130d",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "10a28f56f6b81ffeea2e5cc248b2e037d04b3b097ddbff05a867f4d8abe499e2",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel161130d.pdf"
+    },
+    {
+      "bytes": 535708,
+      "category": "acl-archive",
+      "id": "acl-archive/P89-1029",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "afe4d7efb7132768580caf7a4c623271d1e7181dc947a61876966568cd372399",
+      "url": "https://aclanthology.org/P89-1029.pdf"
+    },
+    {
+      "bytes": 280930,
+      "category": "court",
+      "id": "court/597us1r55_8m58",
+      "indices": [
+        0,
+        13
+      ],
+      "pages": 27,
+      "sha256": "5b39af57a191e4ffa6dc532fdfadf86f90a84f196e9c2331d6c16f91afd0a215",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/597us1r55_8m58.pdf"
+    },
+    {
+      "bytes": 3562860,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.41",
+      "indices": [
+        0,
+        13
+      ],
+      "pages": 27,
+      "sha256": "f943c57fad94a68d9f3cc9b5eae6ab9dd12ee62c41985e3b622bb1c063f53d6b",
+      "url": "https://aclanthology.org/2023.acl-long.41.pdf"
+    },
+    {
+      "bytes": 97466,
+      "category": "boj",
+      "id": "boj/rel160715a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "9b78138fd3a9e1a8bab5740039ed53003cffbeedccf04ccd1057f900b1cf7155",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160715a.pdf"
+    },
+    {
+      "bytes": 298511,
+      "category": "court",
+      "id": "court/602us1r28_9o6b",
+      "indices": [
+        0,
+        16
+      ],
+      "pages": 32,
+      "sha256": "5a0251f4a56b5deeffcbd31c9fd31a340391fe8104d200284b74f1a95df46afe",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r28_9o6b.pdf"
+    },
+    {
+      "bytes": 80624,
+      "category": "irs",
+      "id": "irs/f5498qa",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "3a84d587ef0347a3040c8342f851ba968d0938aa1f2c8e371e790d0caacbb16a",
+      "url": "https://www.irs.gov/pub/irs-pdf/f5498qa.pdf"
+    },
+    {
+      "bytes": 908463,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1034",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 9,
+      "sha256": "0789706691a19aef2ad46c2cf1b7bb78af2a232e602ce01976bd9766d4b3c85d",
+      "url": "https://aclanthology.org/P95-1034.pdf"
+    },
+    {
+      "bytes": 115296,
+      "category": "irs",
+      "id": "irs/f1045",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "0e46f2ecd489db0333f8ea2122f37b473ef57f5b132fb375c8c2a958874fbe57",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1045.pdf"
+    },
+    {
+      "bytes": 56310,
+      "category": "boj",
+      "id": "boj/mpr230831b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "cba0db9c6718138db9a35b55d8d7fd67f7e2c4eb2a43e75e6986bd103788a115",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230831b.pdf"
+    },
+    {
+      "bytes": 64324,
+      "category": "irs",
+      "id": "irs/f8586",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "c510c733f76a71220a384507a23a5842dd52846707b97501644ae0391a340922",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8586.pdf"
+    },
+    {
+      "bytes": 651986,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1013",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "4381d5d6091256e9bd032469e28c059064fd58557d2414a6031263bc12c98f76",
+      "url": "https://aclanthology.org/P91-1013.pdf"
+    },
+    {
+      "bytes": 95793,
+      "category": "irs",
+      "id": "irs/f911",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 4,
+      "sha256": "95f5e4acda2cb6e1d5fbe188370d4af84703958a78d02ea4c21f4202d8738ce6",
+      "url": "https://www.irs.gov/pub/irs-pdf/f911.pdf"
+    },
+    {
+      "bytes": 504861,
+      "category": "court",
+      "id": "court/596us1r37_7l48",
+      "indices": [
+        0,
+        24
+      ],
+      "pages": 48,
+      "sha256": "77aca25def67fac2c73605cc5f4633d292b5449bbc6616d69d09bf9a6609c853",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us1r37_7l48.pdf"
+    },
+    {
+      "bytes": 206463,
+      "category": "court",
+      "id": "court/593us2r43_22p3",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 12,
+      "sha256": "722302f40908396c270408f2d7191953217f292f724dbd52bd645719192d0cc0",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us2r43_22p3.pdf"
+    },
+    {
+      "bytes": 150041,
+      "category": "irs",
+      "id": "irs/f5472",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "e885f1535c617fa2fd572c99240ec7ac52e279a4ca6b6372dfd5790b459c8d7f",
+      "url": "https://www.irs.gov/pub/irs-pdf/f5472.pdf"
+    },
+    {
+      "bytes": 49961,
+      "category": "boj",
+      "id": "boj/mpr230728e",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "3074227d56e2d9616e52c8ac6bd8662e83a2aebb8dc0f5a51df359d904060da8",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230728e.pdf"
+    },
+    {
+      "bytes": 242126,
+      "category": "court",
+      "id": "court/596us2r44_6j37",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 21,
+      "sha256": "0b686ce3baeceade91a82826fc80957c3ba46062679b3d0eba88b20fd25a2f84",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us2r44_6j37.pdf"
+    },
+    {
+      "bytes": 44489,
+      "category": "irs",
+      "id": "irs/f14819",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "c02a3fe11c2b649e36973fa4299d4f5b918023ea07434baa70e32c25d8e39554",
+      "url": "https://www.irs.gov/pub/irs-pdf/f14819.pdf"
+    },
+    {
+      "bytes": 241813,
+      "category": "court",
+      "id": "court/601us2r18_6j37",
+      "indices": [
+        0,
+        11
+      ],
+      "pages": 22,
+      "sha256": "f3ea6203595e97e985057fbc3fcde190e2af6ae6f2fd0f2bf421398dc64ccd0f",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/601us2r18_6j37.pdf"
+    },
+    {
+      "bytes": 1111382,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.18",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "7e16a11e3e62d242a6cf0c5f64c7efbfd6f4fba8f1664125400fdb58ea5fbae7",
+      "url": "https://aclanthology.org/2023.acl-long.18.pdf"
+    },
+    {
+      "bytes": 269592,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1050",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "af7dc9e8e1d8eb51c0838345db5accf9460c13e1df20c2ac1b041a322ae48d6c",
+      "url": "https://aclanthology.org/P95-1050.pdf"
+    },
+    {
+      "bytes": 98350,
+      "category": "boj",
+      "id": "boj/mpr230728a",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "2112c67c95ad21a6f911fb6c7c8b3d7b57122c8756e3d64f55036e1b3f1da6c8",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230728a.pdf"
+    },
+    {
+      "bytes": 724937,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1018",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "39341c64b5d58fd563b4763be15eaef5305ac045e7a400e1b02a73c2b40f8a58",
+      "url": "https://aclanthology.org/P94-1018.pdf"
+    },
+    {
+      "bytes": 3647043,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.118",
+      "indices": [
+        0,
+        11
+      ],
+      "pages": 23,
+      "sha256": "120b214bacb7401fd0b99a911abffcf75fd19cd4518df7552371b2cd0eb11989",
+      "url": "https://aclanthology.org/2023.acl-long.118.pdf"
+    },
+    {
+      "bytes": 680765,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1006",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "7e59149d84684853d3cc507e4a8e0a2de1e5fdc31a4af89ea959da6b3c42d43a",
+      "url": "https://aclanthology.org/P95-1006.pdf"
+    },
+    {
+      "bytes": 301640,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1040",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "37058bbc86c7c532f27eeba7366bebc5b9f386c2068da9b2acc02a05d051b0a1",
+      "url": "https://aclanthology.org/P95-1040.pdf"
+    },
+    {
+      "bytes": 101811,
+      "category": "irs",
+      "id": "irs/f8916a",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 4,
+      "sha256": "874ff16e347db611b2b1ee26d2ae9be41b95378f37ac3fe285f4e20129a23634",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8916a.pdf"
+    },
+    {
+      "bytes": 5840710,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.365",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "53439e8823dc07e039b5e9bb46693a6e970e997939f8be318ed17af9043a8891",
+      "url": "https://aclanthology.org/2023.acl-long.365.pdf"
+    },
+    {
+      "bytes": 46705,
+      "category": "boj",
+      "id": "boj/rel161201b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "611c7e9ee0b9fe1c3bb17128b205fff64004d10ac0f83e4ecd9efaec20239f95",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel161201b.pdf"
+    },
+    {
+      "bytes": 1211853,
+      "category": "irs",
+      "id": "irs/f15080sp",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "594da2ff45bf124498dd2361e858484a077606cb63ed6a1de0b112cd33d002ed",
+      "url": "https://www.irs.gov/pub/irs-pdf/f15080sp.pdf"
+    },
+    {
+      "bytes": 337148,
+      "category": "court",
+      "id": "court/602us1r35_h3ci",
+      "indices": [
+        0,
+        20
+      ],
+      "pages": 41,
+      "sha256": "d47732e921dcb01a9c8411e7f3e09b86d402c317aa1fc3e64fea986bc7698574",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r35_h3ci.pdf"
+    },
+    {
+      "bytes": 340706,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1046",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "c64a87a6ee04cd92010f23bfa1e87ec34932173a3e82c063efffa491236594ac",
+      "url": "https://aclanthology.org/P93-1046.pdf"
+    },
+    {
+      "bytes": 936438,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1033",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "cbabdfdb4b3b50fd30fb3fc7eeac2e541118871650e796ce56a12407a0d4d3f6",
+      "url": "https://aclanthology.org/P92-1033.pdf"
+    },
+    {
+      "bytes": 63236,
+      "category": "boj",
+      "id": "boj/rel200731b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "06435c5ca9cc55d266d38b33a02a2999701da1acbf41a48cc35e934bb1737135",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200731b.pdf"
+    },
+    {
+      "bytes": 634540,
+      "category": "acl-archive",
+      "id": "acl-archive/P88-1033",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "2435862df5623fd77e558211f3a373ca80eecde43a71a9a159d1bbf3fd9172dd",
+      "url": "https://aclanthology.org/P88-1033.pdf"
+    },
+    {
+      "bytes": 46858,
+      "category": "irs",
+      "id": "irs/f15504",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "ceb543e99ba8bc15bb152e268017feeab7841f081b969ec5214e2b9c77c2dba9",
+      "url": "https://www.irs.gov/pub/irs-pdf/f15504.pdf"
+    },
+    {
+      "bytes": 753039,
+      "category": "court",
+      "id": "court/602us1r36_k537",
+      "indices": [
+        0,
+        21
+      ],
+      "pages": 43,
+      "sha256": "497d23c2a254a52957cc6474c504925fbe4b41347990a563f6e24e0c1edad9c6",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r36_k537.pdf"
+    },
+    {
+      "bytes": 107826,
+      "category": "irs",
+      "id": "irs/f8863",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "290771de5dbbbede2de9e7cb2ba8a7d51a08aa10e89b4ed74cfdbdb631af167f",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8863.pdf"
+    },
+    {
+      "bytes": 49483,
+      "category": "boj",
+      "id": "boj/mpr231207b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "38a5be41ff2e1f99af4abdb986e88cce32f44c84170544ef8b73b03a619c18a3",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr231207b.pdf"
+    },
+    {
+      "bytes": 652495,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1031",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "ffe911caca99b96987cb18a87499b34385c97a3681090b968b7c8d580687e9d4",
+      "url": "https://aclanthology.org/P95-1031.pdf"
+    },
+    {
+      "bytes": 346920,
+      "category": "court",
+      "id": "court/594us1r54_k5gm",
+      "indices": [
+        0,
+        20
+      ],
+      "pages": 41,
+      "sha256": "97b3a7a938d2e5b7c4c497fe9c0b15b24bda6f0d6aa663adb3f257ee69f974ba",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/594us1r54_k5gm.pdf"
+    },
+    {
+      "bytes": 666535,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1002",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "2e90bfaa48a7b40179ecbbbcfbfd185cda38a72ead211f8836a1564b564c26ed",
+      "url": "https://aclanthology.org/P93-1002.pdf"
+    },
+    {
+      "bytes": 929296,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1011",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 9,
+      "sha256": "42f675f1d6dcf21a2b6dea9a9c6e281cf8cc3aeab338f55f249d572b046e0e27",
+      "url": "https://aclanthology.org/P93-1011.pdf"
+    },
+    {
+      "bytes": 608839,
+      "category": "acl-archive",
+      "id": "acl-archive/P88-1017",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "9af61636839f91dbc898c9e7c8b1042aff6d75fccd75eabda7703283c697dc8f",
+      "url": "https://aclanthology.org/P88-1017.pdf"
+    },
+    {
+      "bytes": 108010,
+      "category": "boj",
+      "id": "boj/rel160729c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "2320204b23c4b5f98e115bae4a4172545a2fbda3d3b783d9dd79848fd791427e",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160729c.pdf"
+    },
+    {
+      "bytes": 63340,
+      "category": "boj",
+      "id": "boj/mpr230720a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "5515887afd14d1501447ee8bd2c275c97d12518b9de1351e83088d0a37c0d8aa",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230720a.pdf"
+    },
+    {
+      "bytes": 84583,
+      "category": "irs",
+      "id": "irs/f4137",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "9bd93a180bb4e438fc7fa6c0f912f696e14f40d3e8fb62e5749b8c925900980a",
+      "url": "https://www.irs.gov/pub/irs-pdf/f4137.pdf"
+    },
+    {
+      "bytes": 825483,
+      "category": "irs",
+      "id": "irs/f433bois",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "5bf0bb5c7efd238999c01e510e9a8f688ccd92fc9c1befdac3fa9620a46b8c41",
+      "url": "https://www.irs.gov/pub/irs-pdf/f433bois.pdf"
+    },
+    {
+      "bytes": 650138,
+      "category": "irs",
+      "id": "irs/f15080",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "1adcd6cdb9b1dad4698fca4225925d7a1b5cb296e8bff788f8a728ae49ee1bb8",
+      "url": "https://www.irs.gov/pub/irs-pdf/f15080.pdf"
+    },
+    {
+      "bytes": 172202,
+      "category": "irs",
+      "id": "irs/f8802",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "b66db5cb38b2ce656f63f7d4375191cd3c2c6c676ec14ecb6481f6efdf10fb68",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8802.pdf"
+    },
+    {
+      "bytes": 106104,
+      "category": "irs",
+      "id": "irs/f1120fh",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "df873e213f54f8dce041bcaa16bc240cad0afa527b185cdecda33ea74bfe7226",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1120fh.pdf"
+    },
+    {
+      "bytes": 892201,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1020",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "604050e7b1e9f45e6bbd8a7d94933202eab9c8c00218eb6d5a535a697a1c175e",
+      "url": "https://aclanthology.org/P93-1020.pdf"
+    },
+    {
+      "bytes": 807865,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1009",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "3dfeef4475f7aa39c5da75be5515993c39b8500c71f14593b55b84277b058a56",
+      "url": "https://aclanthology.org/P93-1009.pdf"
+    },
+    {
+      "bytes": 1098135,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.412",
+      "indices": [
+        0,
+        12
+      ],
+      "pages": 24,
+      "sha256": "05b8d7fa7141cb5cd0eb41b6a82d560ce8341aa65d614fa4fb5b73826ed6ef38",
+      "url": "https://aclanthology.org/2023.acl-long.412.pdf"
+    },
+    {
+      "bytes": 91405,
+      "category": "irs",
+      "id": "irs/f8883",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "c62a484e0b38384190e205a2b924faadc9a88a8d35aac2c5557034dfa2d0e00e",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8883.pdf"
+    },
+    {
+      "bytes": 475818,
+      "category": "acl-archive",
+      "id": "acl-archive/P90-1038",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "83909427a92507ddbb317cf4ddeca8134b8d6076ac461f3d869e7912f0d76ca1",
+      "url": "https://aclanthology.org/P90-1038.pdf"
+    },
+    {
+      "bytes": 510036,
+      "category": "irs",
+      "id": "irs/f1099s",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 4,
+      "sha256": "f682abe945492be97fa285605a2b0a78aeda93ab56c43f8c7abfcedbb47bb1bb",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1099s.pdf"
+    },
+    {
+      "bytes": 734034,
+      "category": "acl-archive",
+      "id": "acl-archive/P89-1015",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "2267d024f3e74b8a2ede6a90be99f9f4a6ac1fcbe1754b24184c19553a9bb381",
+      "url": "https://aclanthology.org/P89-1015.pdf"
+    },
+    {
+      "bytes": 246618,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1053",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "7162a1e4d6f6b4c9f7aad35295e590284b36cfc378fca6805f4dc6bc83a300a8",
+      "url": "https://aclanthology.org/P91-1053.pdf"
+    },
+    {
+      "bytes": 146471,
+      "category": "irs",
+      "id": "irs/fw2g",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "3bd6cc652d82f836778aeb95bd2cd64f2f7b0e042f783ac1573b58e9ad3e5c11",
+      "url": "https://www.irs.gov/pub/irs-pdf/fw2g.pdf"
+    },
+    {
+      "bytes": 265342,
+      "category": "court",
+      "id": "court/598us1r1_3e04",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "a9cac9ed25211c81fcf5c3177664d3950957e1148870844a198bbc3e3099e105",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us1r1_3e04.pdf"
+    },
+    {
+      "bytes": 61581,
+      "category": "boj",
+      "id": "boj/rel200828b",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "59dbb60ebee217f171ff75ba54a306fe3b88c777e2abfd35605c9fccb7d34a98",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200828b.pdf"
+    },
+    {
+      "bytes": 4150128,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.597",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "a58ad23031578e995e520b3b31b03640b801576feabf19db7792a7ad37c155f5",
+      "url": "https://aclanthology.org/2023.acl-long.597.pdf"
+    },
+    {
+      "bytes": 209611,
+      "category": "court",
+      "id": "court/595us1r6_ihdk",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 12,
+      "sha256": "d18a826d1bf7bfcf94b71134db1d5493e0acc95f69e54f9dd26de5296139d973",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us1r6_ihdk.pdf"
+    },
+    {
+      "bytes": 70426,
+      "category": "boj",
+      "id": "boj/mpr231211a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "c4b0bf5db330740a3ae367fc68b94594b9224a5a234d95de1534c0c8667d5a68",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr231211a.pdf"
+    },
+    {
+      "bytes": 428853,
+      "category": "court",
+      "id": "court/593us2r44_3eah",
+      "indices": [
+        0,
+        33
+      ],
+      "pages": 67,
+      "sha256": "e5b53a3d09a8a7fb848072e1a55f142f73034f96e3105e553d98baa3455d5e3f",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us2r44_3eah.pdf"
+    },
+    {
+      "bytes": 101791,
+      "category": "irs",
+      "id": "irs/f1041si",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "f1780ed32185b5b0d23392596ee0a79c9110e6ff42b1d6ba32828591802cddab",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1041si.pdf"
+    },
+    {
+      "bytes": 299160,
+      "category": "court",
+      "id": "court/595us1r8_8o6a",
+      "indices": [
+        0,
+        16
+      ],
+      "pages": 33,
+      "sha256": "797cd667f062a7e051d50682446c857399f07ff306ae972f72345c0721dc8fab",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us1r8_8o6a.pdf"
+    },
+    {
+      "bytes": 586406,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.675",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "244fa482ed37db626a0b867937c1ae88125539b45b0df535492b990eb24e63eb",
+      "url": "https://aclanthology.org/2023.acl-long.675.pdf"
+    },
+    {
+      "bytes": 334895,
+      "category": "court",
+      "id": "court/596us1r31_5367",
+      "indices": [
+        0,
+        20
+      ],
+      "pages": 40,
+      "sha256": "995bbf062026d06e4def821c25269e4d66e69f9be268b00d9c3a68b285067c8d",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us1r31_5367.pdf"
+    },
+    {
+      "bytes": 96757,
+      "category": "boj",
+      "id": "boj/rel160822a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "dcd454b83f4e7913a21a510d4a69f7ff94df6f93989a7f400ddee518194354ab",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160822a.pdf"
+    },
+    {
+      "bytes": 431217,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.395",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "cad2175804ab72aa3849d973ae998271c41767d4a9663ed7d8d7074f4565e0ec",
+      "url": "https://aclanthology.org/2023.acl-long.395.pdf"
+    },
+    {
+      "bytes": 529852,
+      "category": "irs",
+      "id": "irs/f5495",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "17fe49e3cb8125761582e8c66ed9a136bdbeb1880022bd1987607cca633c3108",
+      "url": "https://www.irs.gov/pub/irs-pdf/f5495.pdf"
+    },
+    {
+      "bytes": 258994,
+      "category": "court",
+      "id": "court/598us2r21_5425",
+      "indices": [
+        0,
+        12
+      ],
+      "pages": 24,
+      "sha256": "1d26b87b0bfaf22eaba67f05c3aa90eb0c1e37f8e84b969a3be84bcd251cb10f",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r21_5425.pdf"
+    },
+    {
+      "bytes": 3390326,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.147",
+      "indices": [
+        0,
+        13
+      ],
+      "pages": 26,
+      "sha256": "32015300a65ade88ebef9be64767a6851328af17315006a9aa0e3327ba527477",
+      "url": "https://aclanthology.org/2023.acl-long.147.pdf"
+    },
+    {
+      "bytes": 140989,
+      "category": "irs",
+      "id": "irs/f8938",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "dbc61d2a5b9828fed2471ff356e7af00b09b1f01ab46661e1a6f6ba23f47072e",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8938.pdf"
+    },
+    {
+      "bytes": 1367202,
+      "category": "court",
+      "id": "court/598us2r23_c0n2",
+      "indices": [
+        0,
+        44
+      ],
+      "pages": 88,
+      "sha256": "e30b7422927af494ce2dd0c56261138e27bc03f6e4bdfd13aaf654cc53564c6d",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r23_c0n2.pdf"
+    },
+    {
+      "bytes": 257412,
+      "category": "court",
+      "id": "court/593us1r35_i425",
+      "indices": [
+        0,
+        13
+      ],
+      "pages": 26,
+      "sha256": "ce7415c692bf858a28d41a6aca8c170a317841cb77e635290a80a9bfa08c7b81",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us1r35_i425.pdf"
+    },
+    {
+      "bytes": 133013,
+      "category": "boj",
+      "id": "boj/k200522a",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "c95c65b80b26e776f234d1ebf3f6d51bac169c3c513530295a885deb7096f123",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/k200522a.pdf"
+    },
+    {
+      "bytes": 158879,
+      "category": "irs",
+      "id": "irs/f8854",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 5,
+      "sha256": "13b2e73790ec64820081a93cd62bb3e1c06d3472db8722ee8b48937d0b0b99f8",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8854.pdf"
+    },
+    {
+      "bytes": 1636806,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.113",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "fee9048d22cd739b35f06ccc1f1cb0fe4873bf7fd6ed2558356c24e651ebcfd8",
+      "url": "https://aclanthology.org/2023.acl-long.113.pdf"
+    },
+    {
+      "bytes": 287097,
+      "category": "boj",
+      "id": "boj/k130122a",
+      "indices": [
+        0,
+        5
+      ],
+      "pages": 10,
+      "sha256": "0b4ba712628b5a3bd684583630fd5403230cf9f45a4258dfddb95aff5656957f",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/k130122a.pdf"
+    },
+    {
+      "bytes": 126875,
+      "category": "boj",
+      "id": "boj/rel160129h",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "ca8fc748e88d3a839c898e48bcba040c5ec3dca935ac138ffa3fadffdeca00b8",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160129h.pdf"
+    },
+    {
+      "bytes": 49961,
+      "category": "boj",
+      "id": "boj/mpr230630a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "e977dfb40e383473644780041dfd9e20c541686484b0d1fe9fd54319577838b4",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230630a.pdf"
+    },
+    {
+      "bytes": 454778,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.402",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 18,
+      "sha256": "9b1be6bb288d8721f118bb2a9866f54c1d1e0387fbb38779cf339f1dc3aedbb8",
+      "url": "https://aclanthology.org/2023.acl-long.402.pdf"
+    },
+    {
+      "bytes": 1600577,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.417",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "75afa7cc1730f1d12c4be7e1b0b6ac7fae77ac027e92c2c9afe933af27a89df7",
+      "url": "https://aclanthology.org/2023.acl-long.417.pdf"
+    },
+    {
+      "bytes": 100657,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1037",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "b631d94615b1021e3f993e595ee1edbea43fa6522d3951e081f9666dfe7f6195",
+      "url": "https://aclanthology.org/P94-1037.pdf"
+    },
+    {
+      "bytes": 349715,
+      "category": "court",
+      "id": "court/603us1r52_2co3",
+      "indices": [
+        0,
+        23
+      ],
+      "pages": 47,
+      "sha256": "d7be5b9759ba20b1560cace7e4755e4cdceca4b8b3505f67068009ad0907cdfc",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/603us1r52_2co3.pdf"
+    },
+    {
+      "bytes": 212406,
+      "category": "boj",
+      "id": "boj/rel160428h",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "b16a8f96fd5f02a12328287022f7bd576f5a7e5475f80cb0a7147e2dd7460fea",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160428h.pdf"
+    },
+    {
+      "bytes": 581818,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.65",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "0c863f7bd4d2cf5091dc6f8a26c6a3bd5783b378ea6a4897779c3cd6703befab",
+      "url": "https://aclanthology.org/2023.acl-long.65.pdf"
+    },
+    {
+      "bytes": 1529102,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.312",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 21,
+      "sha256": "19b3e7f2b8c831a01544ae99c2a486af4450d9f86a0e8b1eaab4d3c4f7834af5",
+      "url": "https://aclanthology.org/2023.acl-long.312.pdf"
+    },
+    {
+      "bytes": 260234,
+      "category": "court",
+      "id": "court/596us2r50_2034",
+      "indices": [
+        0,
+        11
+      ],
+      "pages": 23,
+      "sha256": "8efa05321ad41a05288b326714ba62acb7f259b789a5e70335653034f69d9ad2",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us2r50_2034.pdf"
+    },
+    {
+      "bytes": 789450,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1010",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "fe894924992f876296c21458174dcd1f404bce7638e75a957938826fa268fc0d",
+      "url": "https://aclanthology.org/P93-1010.pdf"
+    },
+    {
+      "bytes": 87949,
+      "category": "boj",
+      "id": "boj/mpr230530e",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "0d666eb9ca87751bf0d88ef4a72169e56a29b74cbd63299251b200a43329e404",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230530e.pdf"
+    },
+    {
+      "bytes": 113309,
+      "category": "boj",
+      "id": "boj/rel130329a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "5b69ef187555d4d82f964bce89f5497afba28ed70688b15a00e876fd870bbcab",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel130329a.pdf"
+    },
+    {
+      "bytes": 419314,
+      "category": "acl-archive",
+      "id": "acl-archive/P90-1001",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "a8da06f81957427d5b0db5ccaef21d81a1fc089cb3a412f5a0dac11b93aa1774",
+      "url": "https://aclanthology.org/P90-1001.pdf"
+    },
+    {
+      "bytes": 1513694,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.28",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "0ffe70b972cfb7c77bf6cd2e6f1c9cc0c79ebda7b2759cdc5318d8fdbaf81d34",
+      "url": "https://aclanthology.org/2023.acl-long.28.pdf"
+    },
+    {
+      "bytes": 828858,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.224",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "a6c46dc7ecf02629dc7540d798f7a7b82f0d2c528a5477af51203bab086fc12e",
+      "url": "https://aclanthology.org/2023.acl-long.224.pdf"
+    },
+    {
+      "bytes": 699368,
+      "category": "acl-archive",
+      "id": "acl-archive/P88-1030",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "b4fa11faed42e507b27c3edf4e989af1c825910b5f26e042258081e8c1424725",
+      "url": "https://aclanthology.org/P88-1030.pdf"
+    },
+    {
+      "bytes": 517544,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.11",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "23d68c938d3fdf95596784cfb86d4968e957b4aebd19b89ca980b5a04c76546d",
+      "url": "https://aclanthology.org/2023.acl-long.11.pdf"
+    },
+    {
+      "bytes": 1722796,
+      "category": "irs",
+      "id": "irs/f907",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "18fad335b4da9eb05bc0d02d4803f9c690e25940758eb5d904d48ee814a91afe",
+      "url": "https://www.irs.gov/pub/irs-pdf/f907.pdf"
+    },
+    {
+      "bytes": 348238,
+      "category": "court",
+      "id": "court/602us1r25_p86b",
+      "indices": [
+        0,
+        22
+      ],
+      "pages": 44,
+      "sha256": "a1a634288c832046e834ea1fc363b6837badb614e336eda7c88e51920f9241b2",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r25_p86b.pdf"
+    },
+    {
+      "bytes": 62052,
+      "category": "boj",
+      "id": "boj/rel200630c",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "5a11c0a6f635d492ebfae0363a68832250bd231c48718296e6a7aac951451d26",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200630c.pdf"
+    },
+    {
+      "bytes": 957671,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.875",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "81efe7391dc1973dc2ae511dbecfd26bbcc2ae03cada98a304182f484c995499",
+      "url": "https://aclanthology.org/2023.acl-long.875.pdf"
+    },
+    {
+      "bytes": 603079,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.162",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "1455c3c455ad66a67ecda26c7fc1dc85d31a63ff4cb1a33c71cd7e240ee41d95",
+      "url": "https://aclanthology.org/2023.acl-long.162.pdf"
+    },
+    {
+      "bytes": 628572,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1034",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "0b63b80eae88b32d3017914f34b68ebf85853ea82707371c384c5b1ffe70c420",
+      "url": "https://aclanthology.org/P94-1034.pdf"
+    },
+    {
+      "bytes": 1962487,
+      "category": "irs",
+      "id": "irs/f13614ct",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "7f9ec52f56899a9d8dd64ff5558a24449289fc1a6668f48a03991b6a9d2f6fa7",
+      "url": "https://www.irs.gov/pub/irs-pdf/f13614ct.pdf"
+    },
+    {
+      "bytes": 171847,
+      "category": "court",
+      "id": "court/593us1r31_g314",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 4,
+      "sha256": "4e660d3c0fc061610db5c3e5feb1b4535ce4620e524b26994a93169bcba61ead",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us1r31_g314.pdf"
+    },
+    {
+      "bytes": 257500,
+      "category": "irs",
+      "id": "irs/f14454",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 5,
+      "sha256": "791836ac5a563822f3596411d9a6baca7ed10f859f42869b118bd04de6b16778",
+      "url": "https://www.irs.gov/pub/irs-pdf/f14454.pdf"
+    },
+    {
+      "bytes": 777324,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1035",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "25ff76a63a006dc6f05306dc847ee44969ecc48fc28172537c38733b8b4a0468",
+      "url": "https://aclanthology.org/P94-1035.pdf"
+    },
+    {
+      "bytes": 365422,
+      "category": "court",
+      "id": "court/598us1r6_0813",
+      "indices": [
+        0,
+        16
+      ],
+      "pages": 32,
+      "sha256": "12b9360b9eb1a9590bd0183e90c7357bd2f60b55e2b49201f752994ab121aa91",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us1r6_0813.pdf"
+    },
+    {
+      "bytes": 161151,
+      "category": "court",
+      "id": "court/22-846_2co3",
+      "indices": [
+        0,
+        12
+      ],
+      "pages": 24,
+      "sha256": "78ce7952a1efa7ef8d4ec90a1111bb96289e72e0f486dcbaaf0d5bfb43fdec1b",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/22-846_2co3.pdf"
+    },
+    {
+      "bytes": 3306686,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.862",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "2067fbca85005101a863c56884c35cfb75a8281e6319078d916952683b06368b",
+      "url": "https://aclanthology.org/2023.acl-long.862.pdf"
+    },
+    {
+      "bytes": 894100,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.377",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 21,
+      "sha256": "a9d5bff3eb306d468e012db29838ccd8c6e25a69e9aef715b32fcd7c8c6eb9d3",
+      "url": "https://aclanthology.org/2023.acl-long.377.pdf"
+    },
+    {
+      "bytes": 101744,
+      "category": "boj",
+      "id": "boj/k130426a",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "460f040dc67a10e95bdccbe32b6459dfac4fe01a810944b4823bfbb33499bf26",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/k130426a.pdf"
+    },
+    {
+      "bytes": 365152,
+      "category": "court",
+      "id": "court/598us2r32_ca7d",
+      "indices": [
+        0,
+        23
+      ],
+      "pages": 47,
+      "sha256": "f25f8675a19b4c4ef23f53061791ccc8ecf8d7dc141ffc987fb90aa95bcb0275",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r32_ca7d.pdf"
+    },
+    {
+      "bytes": 3375162,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.38",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "72139f08440cc3e88d4b64f409da8b5f65c344d136c60376c47dc80a5d4c1126",
+      "url": "https://aclanthology.org/2023.acl-long.38.pdf"
+    },
+    {
+      "bytes": 138581,
+      "category": "irs",
+      "id": "irs/f940sp",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "1f6a2aba1182864ea72974849bef2c21b7a4a27e3a457dba5e7602388f7c7f67",
+      "url": "https://www.irs.gov/pub/irs-pdf/f940sp.pdf"
+    },
+    {
+      "bytes": 357039,
+      "category": "court",
+      "id": "court/596us1r24_9p6b",
+      "indices": [
+        0,
+        21
+      ],
+      "pages": 43,
+      "sha256": "ff6497611b8ce1f329f9edd111da0cc34d72a95879a8a20a6a711bac81ddbe92",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us1r24_9p6b.pdf"
+    },
+    {
+      "bytes": 1404225,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.689",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 20,
+      "sha256": "4b0ca134c58cd977e9317fdb7e0d48218312dcf6da582a1fff6a3a7a43c326da",
+      "url": "https://aclanthology.org/2023.acl-long.689.pdf"
+    },
+    {
+      "bytes": 108072,
+      "category": "boj",
+      "id": "boj/rel160630c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "f1a70ac11af29da1ab875b2a75d01de85c72f730572efd3b55753d4e275e1b0e",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160630c.pdf"
+    },
+    {
+      "bytes": 805512,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1034",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "64dc6e3fe465db67f100d106c7dc99809167d932a9221e0470a7ed71a81ae676",
+      "url": "https://aclanthology.org/P92-1034.pdf"
+    },
+    {
+      "bytes": 256798,
+      "category": "irs",
+      "id": "irs/f1095c",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 4,
+      "sha256": "9352f74d93a3015c48a9971b5243e7ba5bfb0cef68ff987bc6916f2fc9957c98",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1095c.pdf"
+    },
+    {
+      "bytes": 274025,
+      "category": "court",
+      "id": "court/602us1r39_2b8e",
+      "indices": [
+        0,
+        16
+      ],
+      "pages": 32,
+      "sha256": "6d9e1fd3003f8ec47087c152228678abb8010c2369b75ea5a2dd073bd446c6ae",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r39_2b8e.pdf"
+    },
+    {
+      "bytes": 276249,
+      "category": "boj",
+      "id": "boj/k160921a",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 9,
+      "sha256": "2dc1b572d1b59ea71088bb4c60090af31d9534b887c65d03d9531ac5f563305d",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/k160921a.pdf"
+    },
+    {
+      "bytes": 1091798,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.339",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "5fb5858a570e18cb56117eecfc632c4b282705a9340f6c599dd1421ba1183a79",
+      "url": "https://aclanthology.org/2023.acl-long.339.pdf"
+    },
+    {
+      "bytes": 353290,
+      "category": "irs",
+      "id": "irs/f433bsp",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "771d505629c1a52507db85aca77677c436b3aba9e8ec4b905135821af9e96c67",
+      "url": "https://www.irs.gov/pub/irs-pdf/f433bsp.pdf"
+    },
+    {
+      "bytes": 243520,
+      "category": "court",
+      "id": "court/602us1r32_2q24",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 20,
+      "sha256": "eed3e88da7134ce8672ad23000a9da9533250bba44546bdb9e0c9e6b81c16ec7",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r32_2q24.pdf"
+    },
+    {
+      "bytes": 109911,
+      "category": "boj",
+      "id": "boj/rel161230a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "374abfaf8f2e3c5f5d590f440942c7302cc5402b6ba73272f6633ac13b4a201d",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel161230a.pdf"
+    },
+    {
+      "bytes": 1066576,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.659",
+      "indices": [
+        0,
+        15
+      ],
+      "pages": 31,
+      "sha256": "3ab9b9b10977319162f94e330c84b5d2037e68b30da2fc41fc04e255d2469e56",
+      "url": "https://aclanthology.org/2023.acl-long.659.pdf"
+    },
+    {
+      "bytes": 297042,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1044",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "e651b60ab7792611083e75db2e679199395fe6739d44a381dc08a6b9ff011dbe",
+      "url": "https://aclanthology.org/P93-1044.pdf"
+    },
+    {
+      "bytes": 1308677,
+      "category": "court",
+      "id": "court/600us1r53_4g15",
+      "indices": [
+        0,
+        116
+      ],
+      "pages": 233,
+      "sha256": "4beb59d5910b71771b9a671684a3dca9ce8fd2483d4dbd8a71cc129ea0182911",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/600us1r53_4g15.pdf"
+    },
+    {
+      "bytes": 66285,
+      "category": "boj",
+      "id": "boj/rel161214a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "48bd95840f1b777d4d643b9142484e776bd2c3b4a4ef9a470b821bb4bacd01d3",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel161214a.pdf"
+    },
+    {
+      "bytes": 897486,
+      "category": "acl-archive",
+      "id": "acl-archive/P89-1018",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 9,
+      "sha256": "2a398e61e62c1839f438dac6868802157e7ab817a217be9e152f13727b22ac0a",
+      "url": "https://aclanthology.org/P89-1018.pdf"
+    },
+    {
+      "bytes": 98477,
+      "category": "irs",
+      "id": "irs/f1120fsp",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "da56bc4fe3b9a63fedf0b0c2381f0d9235a7380a84fa946bd1c5b70b4a4417ac",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1120fsp.pdf"
+    },
+    {
+      "bytes": 1666896,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.860",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "76e7663b4c9d87a2173435b6b901a829ee4ef15f3ca367ab825ad2a74135a036",
+      "url": "https://aclanthology.org/2023.acl-long.860.pdf"
+    },
+    {
+      "bytes": 392930,
+      "category": "irs",
+      "id": "irs/f720",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "d25fc332f35c40e2718e8a202e119478022d86f6ba59be991cd22014022be39f",
+      "url": "https://www.irs.gov/pub/irs-pdf/f720.pdf"
+    },
+    {
+      "bytes": 55177,
+      "category": "irs",
+      "id": "irs/f8988",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "f03c5475638f69b50ce21288c0d940c35320cdf75931181bc5d5e311561de496",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8988.pdf"
+    },
+    {
+      "bytes": 197700,
+      "category": "boj",
+      "id": "boj/k130214a",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "c9e7dfe8595a5ca423e192c34a3bf0fdc142134bf48cb02b836d64a66ad71278",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/k130214a.pdf"
+    },
+    {
+      "bytes": 618119,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1015",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "224462e04567aed669a2bed1995c34aa7bf02f0fc855ed4d00a9477c9da4f28c",
+      "url": "https://aclanthology.org/P91-1015.pdf"
+    },
+    {
+      "bytes": 354012,
+      "category": "acl-archive",
+      "id": "acl-archive/P88-1025",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "6ac14855b34da36807b8143c3b5360aa22422c8469fade284b9fe4d1650e41c2",
+      "url": "https://aclanthology.org/P88-1025.pdf"
+    },
+    {
+      "bytes": 247146,
+      "category": "court",
+      "id": "court/592us2r23_1bn2",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 20,
+      "sha256": "28e6840e19a47d85627f1a04c55d8a801073a3959a9a1ebba6ae444ac6bfe66b",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/592us2r23_1bn2.pdf"
+    },
+    {
+      "bytes": 158829,
+      "category": "irs",
+      "id": "irs/f926",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "3fe3ccb46166b168b511404a0f767b33e2163d2d8841422d09ca057b1e3ba63b",
+      "url": "https://www.irs.gov/pub/irs-pdf/f926.pdf"
+    },
+    {
+      "bytes": 131966,
+      "category": "boj",
+      "id": "boj/rel130121a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "4b57c9eb2b3b0459c9122da4d9b584c8a4146706705ce8450b3bee0a053cc178",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel130121a.pdf"
+    },
+    {
+      "bytes": 563236,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1018",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "39eee10d5442d22027855a568b818cc9e5178ac358b399ab7a1323b4e1a01792",
+      "url": "https://aclanthology.org/P92-1018.pdf"
+    },
+    {
+      "bytes": 621604,
+      "category": "irs",
+      "id": "irs/f1099r",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 9,
+      "sha256": "d3de9319bed344f02621f97760a50bd19093de22f7d1e3352bd8ff10f61a4c44",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1099r.pdf"
+    },
+    {
+      "bytes": 90285,
+      "category": "irs",
+      "id": "irs/f1040nrn",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "07ca2b168191e2e91af52dc19d4c6fd510b01ca7494f0b152b38f7e562bbe59a",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1040nrn.pdf"
+    },
+    {
+      "bytes": 5337972,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.190",
+      "indices": [
+        0,
+        44
+      ],
+      "pages": 88,
+      "sha256": "13b11aa854d1f886f9d0dba2dc9c0e9aac528ee81d4eeb7ee453d935716cba06",
+      "url": "https://aclanthology.org/2023.acl-long.190.pdf"
+    },
+    {
+      "bytes": 641951,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1023",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "2a0cd6cde7ad8f7428961402f5566b8d274843885ca7f236df27a45f7538feca",
+      "url": "https://aclanthology.org/P94-1023.pdf"
+    },
+    {
+      "bytes": 650926,
+      "category": "acl-archive",
+      "id": "acl-archive/P89-1013",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "39afcfe8ed0268d3972eeb482f90802826b49b933f4efc9be503e1f7bc4698be",
+      "url": "https://aclanthology.org/P89-1013.pdf"
+    },
+    {
+      "bytes": 349804,
+      "category": "court",
+      "id": "court/594us2r63_4f15",
+      "indices": [
+        0,
+        18
+      ],
+      "pages": 37,
+      "sha256": "27dd16f9c7089148e6a9cea4eaf12ff2edc2c91a229684885329cf93cf354270",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/594us2r63_4f15.pdf"
+    },
+    {
+      "bytes": 905673,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.350",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "32fdcaf96690b235dffd2888c1125a87470d05cdaa6aba0b77f79f6b27d31f8e",
+      "url": "https://aclanthology.org/2023.acl-long.350.pdf"
+    },
+    {
+      "bytes": 98787,
+      "category": "boj",
+      "id": "boj/rel200929c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "435d6d370e085ed38147a345aae622b8670c6b656d10955d3ba6a4b93368ca0f",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200929c.pdf"
+    },
+    {
+      "bytes": 614096,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1004",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "886d4d809be4b573dd8340170a5fb03ab2387781120898fc8c00009bb6fcb8d9",
+      "url": "https://aclanthology.org/P93-1004.pdf"
+    },
+    {
+      "bytes": 69095,
+      "category": "irs",
+      "id": "irs/f8959",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "ee48624dcd7a58e11f907e6c9ff832df605a536d6f286724683467f9bc6717fe",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8959.pdf"
+    },
+    {
+      "bytes": 538505,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.349",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "396f2838b948b094786ba21999cec4f3e10f48e2f5e2b54f6fc06adf056e88dc",
+      "url": "https://aclanthology.org/2023.acl-long.349.pdf"
+    },
+    {
+      "bytes": 111532,
+      "category": "court",
+      "id": "court/22-721_kjfl",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "f8abd00e21f3c93444f8955679befacd82354e54b236509c4c87f5c84c0eb378",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/22-721_kjfl.pdf"
+    },
+    {
+      "bytes": 1027969,
+      "category": "irs",
+      "id": "irs/f656b",
+      "indices": [
+        0,
+        16
+      ],
+      "pages": 32,
+      "sha256": "892ec5c645d4d5a8a3e48305f716196cba6a0b0416821bda65dfc1b9aedc986e",
+      "url": "https://www.irs.gov/pub/irs-pdf/f656b.pdf"
+    },
+    {
+      "bytes": 209949,
+      "category": "court",
+      "id": "court/602us1r31_6537",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "4398a03bd0521be933bb7cbe239bc52695f97563e331b9f826dc8be14eae1a9f",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r31_6537.pdf"
+    },
+    {
+      "bytes": 45098,
+      "category": "boj",
+      "id": "boj/rel131202a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "2d2c52928328cdc82648053288fa559614a91c0ff09fbcf4e1546d33c9b9c1db",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel131202a.pdf"
+    },
+    {
+      "bytes": 196090,
+      "category": "court",
+      "id": "court/598us2r26_feag",
+      "indices": [
+        0,
+        5
+      ],
+      "pages": 10,
+      "sha256": "5e0043ce6d9108c35127aac26242ce73750f3745ed0f9234a5ae83335dd0f7bc",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r26_feag.pdf"
+    },
+    {
+      "bytes": 458900,
+      "category": "irs",
+      "id": "irs/f1118",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "da91c9bc121e530453f19594876314a99b012a482f1a0f87b87f3a32272dd88e",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1118.pdf"
+    },
+    {
+      "bytes": 1548677,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.868",
+      "indices": [
+        0,
+        12
+      ],
+      "pages": 24,
+      "sha256": "3cfbf51a1ce8e91e3f2cfe5d0ff81b75a2ef991405fb4e0d420cb37625f96d70",
+      "url": "https://aclanthology.org/2023.acl-long.868.pdf"
+    },
+    {
+      "bytes": 532834,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1022",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "a5f9e9891ea2adb3ada2785f9e62df1744ba7154d1abce6021b91c9d9bace22f",
+      "url": "https://aclanthology.org/P95-1022.pdf"
+    },
+    {
+      "bytes": 779965,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1028",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "6a9d6275e9494f5f895a9f42d0d8f2815b6b425931fe87ebe5423dd2b4d6b7c5",
+      "url": "https://aclanthology.org/P92-1028.pdf"
+    },
+    {
+      "bytes": 822142,
+      "category": "acl-archive",
+      "id": "acl-archive/P88-1024",
+      "indices": [
+        0,
+        5
+      ],
+      "pages": 10,
+      "sha256": "a21a9f0b5fbe4572f66df3750e44ed457053fa6f42db5d8a91be6d41d1a6a28c",
+      "url": "https://aclanthology.org/P88-1024.pdf"
+    },
+    {
+      "bytes": 321114,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1054",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "f84683c365af89adb055063e270bb64d298b3dde3518ae161e585ba514b46e93",
+      "url": "https://aclanthology.org/P92-1054.pdf"
+    },
+    {
+      "bytes": 117166,
+      "category": "boj",
+      "id": "boj/rel200427b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "f9a4839e35375babcf3adc03eb185080761fbcfc42d7b51cad946c7a25e03910",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200427b.pdf"
+    },
+    {
+      "bytes": 442799,
+      "category": "court",
+      "id": "court/603us1r49_q8l1",
+      "indices": [
+        0,
+        34
+      ],
+      "pages": 68,
+      "sha256": "a5d4bf1606843acce4245bb0b987134abdc0408ec9b694dfc43fc1dd46cb1429",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/603us1r49_q8l1.pdf"
+    },
+    {
+      "bytes": 717805,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1026",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "665b8e5acfecb633d9333c5c52009fd1c963cb21c62a96c4654344347aed6084",
+      "url": "https://aclanthology.org/P92-1026.pdf"
+    },
+    {
+      "bytes": 660052,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1013",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "c2968070a6044b10a69f6ba169bf70484808951e1b7c4039d7c84ec1b27e11a1",
+      "url": "https://aclanthology.org/P92-1013.pdf"
+    },
+    {
+      "bytes": 200184,
+      "category": "court",
+      "id": "court/594us2r60_2c83",
+      "indices": [
+        0,
+        5
+      ],
+      "pages": 11,
+      "sha256": "24dcc08322ccaab3c00c52a41b70a21f114387a967e28a98195a91c207676a11",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/594us2r60_2c83.pdf"
+    },
+    {
+      "bytes": 62915,
+      "category": "irs",
+      "id": "irs/f8827",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "377d8bd04f9745fb64b780a69b9b7ebb71d51f0afd35f4c5e1f30acb50e4c1e5",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8827.pdf"
+    },
+    {
+      "bytes": 786569,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.104",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "2a813323a04ddfa4a95d8a8698060da2e9046b13a398b877c7caff426fa8747f",
+      "url": "https://aclanthology.org/2023.acl-long.104.pdf"
+    },
+    {
+      "bytes": 851907,
+      "category": "acl-archive",
+      "id": "acl-archive/P89-1028",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 9,
+      "sha256": "808bca45a449d002049df7468869a1d57a3e8317bb771c50d9ffc405e8df9cea",
+      "url": "https://aclanthology.org/P89-1028.pdf"
+    },
+    {
+      "bytes": 94374,
+      "category": "irs",
+      "id": "irs/f14157",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 4,
+      "sha256": "08a5375222c1e43b47d99769f9f57d479739fa08b23ad8ab34f2536cc1b2add8",
+      "url": "https://www.irs.gov/pub/irs-pdf/f14157.pdf"
+    },
+    {
+      "bytes": 54379,
+      "category": "boj",
+      "id": "boj/rel200410c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "c90259b2d02f6196f7baecadf88d086c37895f25ae4487e614addb9bd7c9ad9c",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200410c.pdf"
+    },
+    {
+      "bytes": 412233,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.389",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "c450a63b9f7cbacfe82110c63f4fd1f8f9642191024d5571dc82664f379cd815",
+      "url": "https://aclanthology.org/2023.acl-long.389.pdf"
+    },
+    {
+      "bytes": 84973,
+      "category": "irs",
+      "id": "irs/f1040nrp",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "fd22577cc1d7c343d56b7a9162d3cd89c8972d1ef7825e1a6c73a6deacc46af9",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1040nrp.pdf"
+    },
+    {
+      "bytes": 79491,
+      "category": "irs",
+      "id": "irs/f1120ssk",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "ced863e62c277207571694290b7295c2ba0f758fdb9b1324379938043e1c8a3b",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1120ssk.pdf"
+    },
+    {
+      "bytes": 126935,
+      "category": "boj",
+      "id": "boj/rel160129c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "2423427d4e23471026270e46c68a4a0f4a6a26ba5d5475a38ca28f36f3c28a6c",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160129c.pdf"
+    },
+    {
+      "bytes": 91697,
+      "category": "boj",
+      "id": "boj/rel160129f",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "fddbd1048407f171260833405cfefa37b4cabb1e07f135d6fa5721ebf07ba500",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160129f.pdf"
+    },
+    {
+      "bytes": 636753,
+      "category": "irs",
+      "id": "irs/fw2as",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "2e5c822b56e12bf2d95a7229b2b6a8058f64b5b16731658e0ead01b0300a0a2f",
+      "url": "https://www.irs.gov/pub/irs-pdf/fw2as.pdf"
+    },
+    {
+      "bytes": 1165757,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.91",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "d8dbee6a01d93749f20ca48b1a9d7c8ed7d87a9a5837c504560056a3bbb14f28",
+      "url": "https://aclanthology.org/2023.acl-long.91.pdf"
+    },
+    {
+      "bytes": 3445527,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.792",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "b806b717c9a57f9b6fdf0c7e0c9afbb7188bbdd8ac1511f231203e5308e45fbc",
+      "url": "https://aclanthology.org/2023.acl-long.792.pdf"
+    },
+    {
+      "bytes": 404053,
+      "category": "acl-archive",
+      "id": "acl-archive/P90-1004",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "ee9aea55428fdc39ba8a9567bc54bd61735383c24739a7fbf9f3a7e5fe031ad1",
+      "url": "https://aclanthology.org/P90-1004.pdf"
+    },
+    {
+      "bytes": 251034,
+      "category": "court",
+      "id": "court/598us2r16_4gdj",
+      "indices": [
+        0,
+        11
+      ],
+      "pages": 22,
+      "sha256": "5f3b062f51237430ae3a89ab85890e4cb3002f476cd3ac4f1be40f86822377b1",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r16_4gdj.pdf"
+    },
+    {
+      "bytes": 113996,
+      "category": "boj",
+      "id": "boj/rel200316j",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "8c7885ff4b38256ca46765ae58a8ad5878a440450999c9a2e625b2d68168ddff",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200316j.pdf"
+    },
+    {
+      "bytes": 66209,
+      "category": "irs",
+      "id": "irs/f8831",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "ca0692cc15ea34b581a32a10ab9f86a126df447cbb29895cbfe4dd06526b7c31",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8831.pdf"
+    },
+    {
+      "bytes": 126317,
+      "category": "boj",
+      "id": "boj/rel160229c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "94e5af9ed8db8c36e53ecb58a2cf8b272f56228ce654d44e340af9a84aa7a518",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160229c.pdf"
+    },
+    {
+      "bytes": 942036,
+      "category": "irs",
+      "id": "irs/f1065sk2",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "9039a89224d0a34b5088bfc57bbb379e63eb4e014e38e6c3da4d9d55d90a44e1",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1065sk2.pdf"
+    },
+    {
+      "bytes": 408157,
+      "category": "acl-archive",
+      "id": "acl-archive/P90-1032",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "e4b5b0b0b3757dfca786972a92f992b88d5f5e6f9486898d5a71d9b5aa68d2a1",
+      "url": "https://aclanthology.org/P90-1032.pdf"
+    },
+    {
+      "bytes": 640849,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1012",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "87c710a11018af7142d84279ac64aa0693f635c6178ab9d072d53c97a25b2ec7",
+      "url": "https://aclanthology.org/P92-1012.pdf"
+    },
+    {
+      "bytes": 382836,
+      "category": "court",
+      "id": "court/601us2r21_7648",
+      "indices": [
+        0,
+        29
+      ],
+      "pages": 58,
+      "sha256": "dca5960548787ffb568d2535786b7b5a77133a033518fd89f2397dd346f66fb0",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/601us2r21_7648.pdf"
+    },
+    {
+      "bytes": 288062,
+      "category": "irs",
+      "id": "irs/f1040sp",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "944134eb0fabdd8d2d19d6d920f050b60a56e9f221875ee13cf7be44696b79bc",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1040sp.pdf"
+    },
+    {
+      "bytes": 201465,
+      "category": "acl-archive",
+      "id": "acl-archive/P93-1025",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "abda4cf665c9a905d18e6310ba9118d6662995406052fefc9f2d18dc6a1923ff",
+      "url": "https://aclanthology.org/P93-1025.pdf"
+    },
+    {
+      "bytes": 103817,
+      "category": "court",
+      "id": "court/23-51_6647",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 12,
+      "sha256": "75ac8ed44ffccec560d9768e73b41920a3c55f3c89b244d2db85f174d064c0b1",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/23-51_6647.pdf"
+    },
+    {
+      "bytes": 553831,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1010",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "0ff1b781b519e5bb6469aeae9a496a581c30bb06e7166bf689a88d8811d08742",
+      "url": "https://aclanthology.org/P95-1010.pdf"
+    },
+    {
+      "bytes": 80821,
+      "category": "boj",
+      "id": "boj/rel200427k",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "6e768ebb35e071fee17924fdefbc5bde480ec7d54ee22569a5502ddbc3cbee6b",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200427k.pdf"
+    },
+    {
+      "bytes": 217099,
+      "category": "boj",
+      "id": "boj/rel160315f",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 5,
+      "sha256": "f0cb2fc64baf725c4e9055ce469b3b78ea7f223189c4b9ea276c973d12161b41",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160315f.pdf"
+    },
+    {
+      "bytes": 211869,
+      "category": "court",
+      "id": "court/598us1r8_limq",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 12,
+      "sha256": "2122362beae66d73dc6fcd3d85641136975f93ec7f8b8aef9cd692ce63572dca",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us1r8_limq.pdf"
+    },
+    {
+      "bytes": 71442,
+      "category": "irs",
+      "id": "irs/f8882",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "22f32092f51ecde350ca6650d75de0334a40b1633552a7f1bf9c4faf90617f8b",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8882.pdf"
+    },
+    {
+      "bytes": 98149,
+      "category": "boj",
+      "id": "boj/rel200228a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "3681c88c1510146568a6d5bc064dd90fa63d6072f63c705011ba36b68c993c0a",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200228a.pdf"
+    },
+    {
+      "bytes": 110848,
+      "category": "boj",
+      "id": "boj/rel161101c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "2a55345318e9f42e495175a1a769a22a61f309d32cc16e263e476494870812a8",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel161101c.pdf"
+    },
+    {
+      "bytes": 122403,
+      "category": "boj",
+      "id": "boj/rel160921b",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "ce24f10f9b4e22fb67585ab9ae0e660af761d5c190eb3b0edc6c592cde376ce8",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160921b.pdf"
+    },
+    {
+      "bytes": 241432,
+      "category": "court",
+      "id": "court/598us1r14_3e04",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 20,
+      "sha256": "6ee6e08cf4391831e6dec252e0ed2eedfc3afa07c1debfc5b045b4e9f98e3a74",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us1r14_3e04.pdf"
+    },
+    {
+      "bytes": 1600132,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.630",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "bc4288ed1ee4dcf316d816b40fd4775a28943a0095643d7197c17f99c49679fc",
+      "url": "https://aclanthology.org/2023.acl-long.630.pdf"
+    },
+    {
+      "bytes": 194614,
+      "category": "irs",
+      "id": "irs/f9465sp",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "21a128a1b0f2d658ad0c7533e1ca1aa2fdd3c7d89fe02de4534fe4cac7725320",
+      "url": "https://www.irs.gov/pub/irs-pdf/f9465sp.pdf"
+    },
+    {
+      "bytes": 213338,
+      "category": "court",
+      "id": "court/601us2r23_khlp",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "8a05736d69fc9f0ed415f6fdf6c1a8609798017644489f3b5f4799369d3e5712",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/601us2r23_khlp.pdf"
+    },
+    {
+      "bytes": 291281,
+      "category": "court",
+      "id": "court/594us2r58_6537",
+      "indices": [
+        0,
+        16
+      ],
+      "pages": 32,
+      "sha256": "25993d3741ea8374b33fc51610eb4a232985c549b712c94819633532bf0160d4",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/594us2r58_6537.pdf"
+    },
+    {
+      "bytes": 424512,
+      "category": "acl-archive",
+      "id": "acl-archive/P90-1008",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "c70ab5397767752f054edc48750fea2f078445c41bc019956095860559b1178f",
+      "url": "https://aclanthology.org/P90-1008.pdf"
+    },
+    {
+      "bytes": 67215,
+      "category": "irs",
+      "id": "irs/f15621",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "1c9f8a5ffcd550a6a887d082113664732ae65633d88add2a7121f35ccff96684",
+      "url": "https://www.irs.gov/pub/irs-pdf/f15621.pdf"
+    },
+    {
+      "bytes": 110255,
+      "category": "boj",
+      "id": "boj/rel160118a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "b8d9fba3a22341fdd7467ec34e1cfdea9b672d5993500a7650dbbdbb511e4412",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160118a.pdf"
+    },
+    {
+      "bytes": 210482,
+      "category": "court",
+      "id": "court/592us2r25_086c",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "6ea46c7630810f5789f9a72151390716cbcb6232eb09f133f21348a0544d28d3",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/592us2r25_086c.pdf"
+    },
+    {
+      "bytes": 160446,
+      "category": "boj",
+      "id": "boj/k161101a",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "0b94dd04e431a0ffd46dfea30d8bd30d2e1c68135b26f06396ad3ec26cff0468",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/k161101a.pdf"
+    },
+    {
+      "bytes": 1605122,
+      "category": "irs",
+      "id": "irs/f13979",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "2ca874d698a713d5d9cbf84bc2c889d88b30221e5f2dd5a38c6dd195466d1e1b",
+      "url": "https://www.irs.gov/pub/irs-pdf/f13979.pdf"
+    },
+    {
+      "bytes": 455614,
+      "category": "acl-archive",
+      "id": "acl-archive/P90-1013",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "cc10d3a46569a7e149556ecec0eb8ba120418143efc528336ff36c8fb55c4cdb",
+      "url": "https://aclanthology.org/P90-1013.pdf"
+    },
+    {
+      "bytes": 130832,
+      "category": "boj",
+      "id": "boj/k130122c",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "f56b667678a57c758dbfa41aac5a50bc193d19f64018e6a0054d0d6a0f5c4b59",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/k130122c.pdf"
+    },
+    {
+      "bytes": 654927,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.599",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "226eb938e923d26bb5d6b2c960570e16646da990b6832fe7d73b79625803ee12",
+      "url": "https://aclanthology.org/2023.acl-long.599.pdf"
+    },
+    {
+      "bytes": 2336078,
+      "category": "boj",
+      "id": "boj/k160921b",
+      "indices": [
+        0,
+        27
+      ],
+      "pages": 55,
+      "sha256": "ead414df9a91e846f48ba195296963137b0f2e9e8adecc36079b50042383aee0",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/k160921b.pdf"
+    },
+    {
+      "bytes": 88396,
+      "category": "boj",
+      "id": "boj/rel130404d",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "8e83938698f2055aecf84fda2b9e8aece4daa74f5b3f48882a3955cdd2c658c2",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel130404d.pdf"
+    },
+    {
+      "bytes": 67658,
+      "category": "boj",
+      "id": "boj/rel200316i",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "6f93bd51d2dba6029025e25626cd5acb2beefc4bd129f23c4b1ef2a9872f0e3f",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200316i.pdf"
+    },
+    {
+      "bytes": 60667,
+      "category": "boj",
+      "id": "boj/mpr231020a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "836028e561fc30dd9d4101848fe2e7873abc97adda29fa6a5e1a8566fa098b6f",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr231020a.pdf"
+    },
+    {
+      "bytes": 533849,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.799",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 20,
+      "sha256": "c215310d9b36fa4dc73b88f0eb5160b5714f801aab9ca20edcf3448548d52be8",
+      "url": "https://aclanthology.org/2023.acl-long.799.pdf"
+    },
+    {
+      "bytes": 86366,
+      "category": "irs",
+      "id": "irs/f8880",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "a85be44f0743eb3c4df9cb7523b452553275fc6725e6cf9ad28b63c7354a4802",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8880.pdf"
+    },
+    {
+      "bytes": 1619367,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.212",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "781d506a80513c141f40b1d89cab873b2faa922034adb4d8ce6cdb6b58e90c66",
+      "url": "https://aclanthology.org/2023.acl-long.212.pdf"
+    },
+    {
+      "bytes": 89135,
+      "category": "irs",
+      "id": "irs/f4952",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 4,
+      "sha256": "90b9fc0bd6778983521b61ed5c94cc5668e62af858e38e94a1a6fd4b631bfb6d",
+      "url": "https://www.irs.gov/pub/irs-pdf/f4952.pdf"
+    },
+    {
+      "bytes": 313510,
+      "category": "court",
+      "id": "court/599us1r34_p86b",
+      "indices": [
+        0,
+        16
+      ],
+      "pages": 32,
+      "sha256": "dd608b26387f3e95842727f879e7c8ae6197059dca88b53e669a28622230f8c9",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/599us1r34_p86b.pdf"
+    },
+    {
+      "bytes": 70749,
+      "category": "boj",
+      "id": "boj/mpr231006a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "f9ff9922e04e676b7e9f1cad106dd36e21e27d04dba3f715bd0113812c2ed4be",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr231006a.pdf"
+    },
+    {
+      "bytes": 46822,
+      "category": "boj",
+      "id": "boj/rel161226a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "cf26e393831b35025d4f2e543d0ffdcdaf03206a808b23e42e762092fc3530cd",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel161226a.pdf"
+    },
+    {
+      "bytes": 483271,
+      "category": "court",
+      "id": "court/599us1r42_2b35",
+      "indices": [
+        0,
+        35
+      ],
+      "pages": 70,
+      "sha256": "7fc24aa16225dbf8d0062f3010102176f90566c52d691205dba91358ab22b19d",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/599us1r42_2b35.pdf"
+    },
+    {
+      "bytes": 60747,
+      "category": "boj",
+      "id": "boj/rel201127a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "715601feb72402ef384239bc3478fdf0ae260b82b70401260038de72fb86bcc4",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel201127a.pdf"
+    },
+    {
+      "bytes": 655859,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1012",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "0b27d734566df28f69034d3c539e3431a01ba93ab32a5a709ec1a4741c1cffc5",
+      "url": "https://aclanthology.org/P94-1012.pdf"
+    },
+    {
+      "bytes": 387249,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.201",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "0962913c27b1dd23baea046be993279f5c98e88f90e3687c0a83cd06eac26586",
+      "url": "https://aclanthology.org/2023.acl-long.201.pdf"
+    },
+    {
+      "bytes": 746877,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1017",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "65c28057479ee5dda422da57e7042dfd96e0e8cac5448bce3281e7ba173d6248",
+      "url": "https://aclanthology.org/P91-1017.pdf"
+    },
+    {
+      "bytes": 1476214,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.191",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "0c74e2d7193727e5c6606c82168193d307762894e102b6ea349a164783e924da",
+      "url": "https://aclanthology.org/2023.acl-long.191.pdf"
+    },
+    {
+      "bytes": 646007,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.682",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "bee2c563995ef4d55a27efe0aad96c9ad74a3b786aafe780f78f32619b2808aa",
+      "url": "https://aclanthology.org/2023.acl-long.682.pdf"
+    },
+    {
+      "bytes": 76885,
+      "category": "irs",
+      "id": "irs/f8879f",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "4381fba51e696c28a7822bc94cb450873ce944c20061e9ecf7c17a053db52a16",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8879f.pdf"
+    },
+    {
+      "bytes": 3254232,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.843",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "2c919baa586b3f4dfd368d4b5c93e6afcec353ebf8ba5cc8e53aabea22173b58",
+      "url": "https://aclanthology.org/2023.acl-long.843.pdf"
+    },
+    {
+      "bytes": 129575,
+      "category": "boj",
+      "id": "boj/rel161101d",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "c3966a1b75614949ef4b18c4bf73308d1d5278ce1335e68da485f9a96fac2910",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel161101d.pdf"
+    },
+    {
+      "bytes": 1055286,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.651",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "75bd0d14c9344f0f03887adeae0e3e81158991db430719cd8fa08beb5b95b840",
+      "url": "https://aclanthology.org/2023.acl-long.651.pdf"
+    },
+    {
+      "bytes": 331818,
+      "category": "court",
+      "id": "court/598us2r22_hejm",
+      "indices": [
+        0,
+        19
+      ],
+      "pages": 39,
+      "sha256": "cdc4dd9267003bf8e776f7557a8afa5d9050f30f6326821aa37709120a62cb19",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r22_hejm.pdf"
+    },
+    {
+      "bytes": 353041,
+      "category": "court",
+      "id": "court/596us1r25_bpm1",
+      "indices": [
+        0,
+        21
+      ],
+      "pages": 42,
+      "sha256": "d82394826c2026eb59067cbb8bdd9174408f69c4347570d352dd967e9e6e542e",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us1r25_bpm1.pdf"
+    },
+    {
+      "bytes": 61580,
+      "category": "boj",
+      "id": "boj/rel130624b",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "0947020e9113a3e7a07e0b7a49dde113f2e4ab142df7d7075fd78baf911081ef",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel130624b.pdf"
+    },
+    {
+      "bytes": 170094,
+      "category": "irs",
+      "id": "irs/f9465",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "2c1253f4902d2ae20a3041d04b64e206f618cbd9d4500ae0aa3d859fc063191a",
+      "url": "https://www.irs.gov/pub/irs-pdf/f9465.pdf"
+    },
+    {
+      "bytes": 211789,
+      "category": "court",
+      "id": "court/601us2r19_jifl",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 13,
+      "sha256": "20a5eedd0dd474464f2ad614d118eb41de4c188465c7c0ad0eee6e7bb815746d",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/601us2r19_jifl.pdf"
+    },
+    {
+      "bytes": 102537,
+      "category": "irs",
+      "id": "irs/f8902",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "5e21dc791c22a695905bc86773430ee8e3a116c6c5d6c93d367286c6b434a93c",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8902.pdf"
+    },
+    {
+      "bytes": 244486,
+      "category": "court",
+      "id": "court/598us2r17_c0nd",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "98faec7b5e5d03104853ddbfbe548cdc29fc0199a2c9db15d17567789cef21ef",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r17_c0nd.pdf"
+    },
+    {
+      "bytes": 274319,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1036",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "56a792e8129e7e34c1134e0e12550cea0d25dca6901d574d374284a19751c317",
+      "url": "https://aclanthology.org/P92-1036.pdf"
+    },
+    {
+      "bytes": 546254,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.785",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "163d39b0139086acc34d88b232b38c961d494c0b8ac49ad50688bf7f623b7d03",
+      "url": "https://aclanthology.org/2023.acl-long.785.pdf"
+    },
+    {
+      "bytes": 133447,
+      "category": "boj",
+      "id": "boj/rel130419f",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "8399c7efbe80367065467d46dac8b0289f618a87418e97e9351e3a4083ae94f5",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel130419f.pdf"
+    },
+    {
+      "bytes": 736890,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1011",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "e83207476271a40a8fe6e687ee3ddd8b993f6dc1db24236a6bbbda272c4796ab",
+      "url": "https://aclanthology.org/P95-1011.pdf"
+    },
+    {
+      "bytes": 61398,
+      "category": "boj",
+      "id": "boj/rel200929b",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "76fd0e17411b0f0618ddb78b0096dc236e39ee86d0a4e30ae7e969f043c58725",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200929b.pdf"
+    },
+    {
+      "bytes": 533208,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.645",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "cb0d86ea09c92cedaf5af6936a8eec27a2dd41b62de138bf77ed2dce29be53ff",
+      "url": "https://aclanthology.org/2023.acl-long.645.pdf"
+    },
+    {
+      "bytes": 187263,
+      "category": "boj",
+      "id": "boj/rel130719b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "cea351499b3552dfe85724ef3b47742c15041c7f202cb14819b1e23655ac8553",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel130719b.pdf"
+    },
+    {
+      "bytes": 129661,
+      "category": "boj",
+      "id": "boj/rel131129b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "78ea14ffbcde2e3b9ca93da3241fd10adc51d8822c4bcae2528c83ef859facf2",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel131129b.pdf"
+    },
+    {
+      "bytes": 116871,
+      "category": "irs",
+      "id": "irs/f944",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "d29962bf9b6078c763c53a520b2dbbff37e32ec5d57df94b076847b273cc19d5",
+      "url": "https://www.irs.gov/pub/irs-pdf/f944.pdf"
+    },
+    {
+      "bytes": 773051,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.663",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "b2882ff4e0399455edb90cbe179ee9cd99bba5485a9b176231aa938e262cd51d",
+      "url": "https://aclanthology.org/2023.acl-long.663.pdf"
+    },
+    {
+      "bytes": 56954,
+      "category": "boj",
+      "id": "boj/mpr230130b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "74d2814be4778f6e2ab5020363a8cfb1b06a89a935dc493432f70f10902e303e",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230130b.pdf"
+    },
+    {
+      "bytes": 122936,
+      "category": "boj",
+      "id": "boj/rel200316e",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "9ce71b26df694f353c6510a7d2c6ff2a4fbf2170f936f8b6df923e05c3092849",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200316e.pdf"
+    },
+    {
+      "bytes": 1752992,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.532",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 14,
+      "sha256": "05651512221152502dc583e567a6dd7e778f3cb80487de96928d95aabe932146",
+      "url": "https://aclanthology.org/2023.acl-long.532.pdf"
+    },
+    {
+      "bytes": 68190,
+      "category": "boj",
+      "id": "boj/mpr230228d",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "03322a8ae3132bf0081d8bcec76fd6f5e025e23b5974ace8621d7fb0e8015001",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr230228d.pdf"
+    },
+    {
+      "bytes": 401871,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.528",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "d2fa872477bc0a1db61df6b80182b57ebe89eb62fec7429823cdd58a1e1abd71",
+      "url": "https://aclanthology.org/2023.acl-long.528.pdf"
+    },
+    {
+      "bytes": 52204,
+      "category": "irs",
+      "id": "irs/f1094b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "141dd9c2678509db8032d42e8a92e5f14732076a5a22cb915e96a4b9fffefd62",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1094b.pdf"
+    },
+    {
+      "bytes": 108083,
+      "category": "boj",
+      "id": "boj/rel160930a",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "d1b2e34bf8a336f3cce83ac37b64c79827f3d1c1c2ddcc14e8d388ee64566b96",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160930a.pdf"
+    },
+    {
+      "bytes": 265917,
+      "category": "acl-archive",
+      "id": "acl-archive/P95-1045",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "aff844bb4d5fc8133fc128b9404713166e628786780cc15657fd37859fbbfc2f",
+      "url": "https://aclanthology.org/P95-1045.pdf"
+    },
+    {
+      "bytes": 625758,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1020",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "e97a59971c551a74a98d5f6b807a7723f80ec22602cb2a0f93e73a2bd10b8b5f",
+      "url": "https://aclanthology.org/P92-1020.pdf"
+    },
+    {
+      "bytes": 79274,
+      "category": "irs",
+      "id": "irs/f1120ssd",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "81beba266741a0d7cbe43f51da6585dca0cbecbf50fcc59d0a5670e0cd558905",
+      "url": "https://www.irs.gov/pub/irs-pdf/f1120ssd.pdf"
+    },
+    {
+      "bytes": 980769,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.892",
+      "indices": [
+        0,
+        6
+      ],
+      "pages": 12,
+      "sha256": "0579dde22401b3b75165aef1f8fdb53ee9522073596b54cc87dad5e3c8ab5567",
+      "url": "https://aclanthology.org/2023.acl-long.892.pdf"
+    },
+    {
+      "bytes": 149026,
+      "category": "court",
+      "id": "court/22-500_7k47",
+      "indices": [
+        0,
+        11
+      ],
+      "pages": 23,
+      "sha256": "dc6a03e640578e9035f00b5ad3cb6b47842eb744bd1bd4f3aa05e5af9fdfd4b4",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/22-500_7k47.pdf"
+    },
+    {
+      "bytes": 253591,
+      "category": "court",
+      "id": "court/598us2r30_g2bh",
+      "indices": [
+        0,
+        11
+      ],
+      "pages": 22,
+      "sha256": "f61c8b24700a5622e896ddc0af619f2b5c3baf9bef0ffc1e2083039d0d33dfbf",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r30_g2bh.pdf"
+    },
+    {
+      "bytes": 99295,
+      "category": "boj",
+      "id": "boj/mpr231227c",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "9059770860ad81a1c8d2acd145bc9d48901fcfbf03084f1999d7c91e8e6e87fe",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr231227c.pdf"
+    },
+    {
+      "bytes": 362627,
+      "category": "court",
+      "id": "court/602us1r47_c07d",
+      "indices": [
+        0,
+        25
+      ],
+      "pages": 50,
+      "sha256": "56e00e5bc7273ee8efb643a83948819d50d346f550cb337ce83b3741335af870",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r47_c07d.pdf"
+    },
+    {
+      "bytes": 1956281,
+      "category": "irs",
+      "id": "irs/f13614ru",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "d094ee564cc91090d2671477e63c6cb965728df4c5ffcdf76c588fba7e68eb4e",
+      "url": "https://www.irs.gov/pub/irs-pdf/f13614ru.pdf"
+    },
+    {
+      "bytes": 239811,
+      "category": "court",
+      "id": "court/592us2r18_7l48",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "0de8cbea5e6309e6dec8901a674799104713d2fb70e0059593b1be60fd74f7df",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/592us2r18_7l48.pdf"
+    },
+    {
+      "bytes": 190642,
+      "category": "court",
+      "id": "court/594us2r61_7m58",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 9,
+      "sha256": "06e89a29e2a369390e9359b503dddfc22c304431129c7a7a426e6b5de425575a",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/594us2r61_7m58.pdf"
+    },
+    {
+      "bytes": 234797,
+      "category": "court",
+      "id": "court/593us2r45_5ifl",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 18,
+      "sha256": "94805387e04969a2d76b540582bbb3166bfe423879cc9f24af0f2eae3c16a195",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us2r45_5ifl.pdf"
+    },
+    {
+      "bytes": 432562,
+      "category": "acl-archive",
+      "id": "acl-archive/P90-1030",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "e73c16d0e924eb07cd92b18ff7209c840ff340adc60d8c5930b0cdbb0690e4e4",
+      "url": "https://aclanthology.org/P90-1030.pdf"
+    },
+    {
+      "bytes": 822766,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1007",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "0a9b12727eab3b893911c5c0af6b33f431464708a7b26af0928e3b9e78ecdaf5",
+      "url": "https://aclanthology.org/P91-1007.pdf"
+    },
+    {
+      "bytes": 229134,
+      "category": "irs",
+      "id": "irs/f941xsp",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "3897ab4c3bd6c65511a43df47afe4158cc245f14a2423fbf2e34d9ccbc80307a",
+      "url": "https://www.irs.gov/pub/irs-pdf/f941xsp.pdf"
+    },
+    {
+      "bytes": 281935,
+      "category": "court",
+      "id": "court/593us2r48_p8k0",
+      "indices": [
+        0,
+        16
+      ],
+      "pages": 32,
+      "sha256": "b783f1d65575049afa26ff673e2539f2db7eae880adc87f6eaecc808a751765f",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us2r48_p8k0.pdf"
+    },
+    {
+      "bytes": 138551,
+      "category": "boj",
+      "id": "boj/rel201009b",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 7,
+      "sha256": "cf021f7f381f95b0b01cca0d74bcc0828a0f20fbdd1e5156798e62d094a53be9",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel201009b.pdf"
+    },
+    {
+      "bytes": 420035,
+      "category": "court",
+      "id": "court/593us2r49_c0nd",
+      "indices": [
+        0,
+        29
+      ],
+      "pages": 58,
+      "sha256": "75b0f178fc2ff165aac3e6529eb21fd1b44bf6983d52194de6e1790433b82ff3",
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us2r49_c0nd.pdf"
+    },
+    {
+      "bytes": 221361,
+      "category": "court",
+      "id": "court/596us2r51_6479",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "11e8d038e8804c511df6f790afbbca61922aacab96865312e740ae0cc38bb290",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us2r51_6479.pdf"
+    },
+    {
+      "bytes": 1998283,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.211",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 17,
+      "sha256": "cf897a0884e31f0cd0ff28153772e74682eebabbbbadaf820e0a8082eb1bebeb",
+      "url": "https://aclanthology.org/2023.acl-long.211.pdf"
+    },
+    {
+      "bytes": 373274,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.447",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "d7a5d7c9085ba000a954ec828a8b789e496fc68e22078cd4a332c768787900de",
+      "url": "https://aclanthology.org/2023.acl-long.447.pdf"
+    },
+    {
+      "bytes": 68165,
+      "category": "irs",
+      "id": "irs/f8937",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "2b3cd06ce39083d7c61c8f1e91d8d44de720abe778930c18bd85509b124daa5b",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8937.pdf"
+    },
+    {
+      "bytes": 851530,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.795",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "330aa809772da1489bfd45b52ce2f412c74bfc65bdb4f2e9487655b11775d012",
+      "url": "https://aclanthology.org/2023.acl-long.795.pdf"
+    },
+    {
+      "bytes": 95009,
+      "category": "irs",
+      "id": "irs/f8610",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "0438aa94086986b18f71840ff41f8dfea2172227a09a561ca5bbb465be191a85",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8610.pdf"
+    },
+    {
+      "bytes": 691933,
+      "category": "acl-archive",
+      "id": "acl-archive/P92-1009",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "cc7d9e58c6e26b9cbf0001bae5f390e8392a0720677e8ca58cf9ba23e227f1e9",
+      "url": "https://aclanthology.org/P92-1009.pdf"
+    },
+    {
+      "bytes": 830014,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1032",
+      "indices": [
+        0,
+        5
+      ],
+      "pages": 10,
+      "sha256": "b1a205988631b45edbfea63077c16144e5c858215f0a8ab6fcc4567d855ca34a",
+      "url": "https://aclanthology.org/P91-1032.pdf"
+    },
+    {
+      "bytes": 348004,
+      "category": "court",
+      "id": "court/599us1r40_q8l1",
+      "indices": [
+        0,
+        18
+      ],
+      "pages": 36,
+      "sha256": "f2238ca1e79ff267c93cd48ecb31b40a14db3f7f5382ec3ab7dd33166d6ea34a",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/599us1r40_q8l1.pdf"
+    },
+    {
+      "bytes": 222531,
+      "category": "court",
+      "id": "court/598us2r15_d1o2",
+      "indices": [
+        0,
+        7
+      ],
+      "pages": 15,
+      "sha256": "e4dc0a4e320a58cfa025c3124c5b303866d0eea27f20924722f6839934fe6097",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r15_d1o2.pdf"
+    },
+    {
+      "bytes": 61712,
+      "category": "irs",
+      "id": "irs/f14095",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "146620a8feeb26946e9da58880bbd47a69b1cfc78c00a187690127e05bd7b11a",
+      "url": "https://www.irs.gov/pub/irs-pdf/f14095.pdf"
+    },
+    {
+      "bytes": 476935,
+      "category": "court",
+      "id": "court/602us1r45_h31i",
+      "indices": [
+        0,
+        40
+      ],
+      "pages": 80,
+      "sha256": "6f43e6db0122890d62c2cead0ed109b614eef9dc612e90619a411dd9a6186123",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r45_h31i.pdf"
+    },
+    {
+      "bytes": 1869233,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.199",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "b9de06d0acece275913fa7695ab87ebff05c73d1aafaed393769689f4c1e38c3",
+      "url": "https://aclanthology.org/2023.acl-long.199.pdf"
+    },
+    {
+      "bytes": 80362,
+      "category": "irs",
+      "id": "irs/f8453fe",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "8e137d61bcb7de983906079849d3f3c8a32fb934f66dea9f4c93d1fa5aa8688c",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8453fe.pdf"
+    },
+    {
+      "bytes": 350553,
+      "category": "acl-archive",
+      "id": "acl-archive/P90-1020",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "889c2ce4f356c80153c1d7c8dfb39d896a3909b8e8a084a32f8606ecbcbca306",
+      "url": "https://aclanthology.org/P90-1020.pdf"
+    },
+    {
+      "bytes": 490830,
+      "category": "court",
+      "id": "court/599us1r36_feah",
+      "indices": [
+        0,
+        36
+      ],
+      "pages": 72,
+      "sha256": "d9756d09297f785ff1165238e23aae0417a9acda77bcf0a380e456708297d628",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/599us1r36_feah.pdf"
+    },
+    {
+      "bytes": 307385,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1050",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "d6371ebc287d7c67f1e10d05c08171b65c5ef738cc67f4c98ae3a825d2955c54",
+      "url": "https://aclanthology.org/P94-1050.pdf"
+    },
+    {
+      "bytes": 894594,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1041",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "de9383c9724005e238d03b7dc67f6516ba9b3f1b051d02c3bd51d02e8e2d631b",
+      "url": "https://aclanthology.org/P94-1041.pdf"
+    },
+    {
+      "bytes": 2216995,
+      "category": "irs",
+      "id": "irs/fw2",
+      "indices": [
+        0,
+        5
+      ],
+      "pages": 11,
+      "sha256": "55084dd96f9f368ca54bcbcb38c4f1c4aeb521ccd61bcc58d413bdfb18017a8a",
+      "url": "https://www.irs.gov/pub/irs-pdf/fw2.pdf"
+    },
+    {
+      "bytes": 665731,
+      "category": "acl-archive",
+      "id": "acl-archive/P89-1034",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "1c6f0d78eac4dd7045bd1ddf872edd72e9920523ed16290ca10791529620b457",
+      "url": "https://aclanthology.org/P89-1034.pdf"
+    },
+    {
+      "bytes": 421183,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1028",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "7b94c75a03d0d4069879736f244ef37f1da4312c4d564f1c8174bb767ae04aa9",
+      "url": "https://aclanthology.org/P94-1028.pdf"
+    },
+    {
+      "bytes": 733131,
+      "category": "acl-archive",
+      "id": "acl-archive/P91-1014",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "df9f3b2567fdab1e59719323cf2885a78870b8f516d0f1c7693283e230abcf25",
+      "url": "https://aclanthology.org/P91-1014.pdf"
+    },
+    {
+      "bytes": 320333,
+      "category": "court",
+      "id": "court/602us1r44_kjfm",
+      "indices": [
+        0,
+        22
+      ],
+      "pages": 44,
+      "sha256": "01f4f7d3b37f6fa672d072ac8ee4675d5715425ee38fd9dd1c30eb522356abac",
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r44_kjfm.pdf"
+    },
+    {
+      "bytes": 2713817,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.902",
+      "indices": [
+        0,
+        8
+      ],
+      "pages": 16,
+      "sha256": "11505d8f09df51bfe2fd86cc2815308aebd72780231e53bb9502eb823766c01c",
+      "url": "https://aclanthology.org/2023.acl-long.902.pdf"
+    },
+    {
+      "bytes": 339488,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.179",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 21,
+      "sha256": "8f1cce9724c07433a0f07c3f23edbb0d80df9c42377e86e1b53ca9c9c653675c",
+      "url": "https://aclanthology.org/2023.acl-long.179.pdf"
+    },
+    {
+      "bytes": 1181164,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.693",
+      "indices": [
+        0,
+        12
+      ],
+      "pages": 25,
+      "sha256": "5a02f061d922f8975ea4e2580ec96afc71c58dc72956a96905053af6c85dfeea",
+      "url": "https://aclanthology.org/2023.acl-long.693.pdf"
+    },
+    {
+      "bytes": 237304,
+      "category": "court",
+      "id": "court/598us2r20_b07d",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "ed40ef933c84dc7711bb4329fc16f9eb5d364590e17b6842b44f42a142a6a6d0",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r20_b07d.pdf"
+    },
+    {
+      "bytes": 171257,
+      "category": "boj",
+      "id": "boj/rel200427c",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "d76716eae4d1710165084025803e2341a311c7d707b52f20b787ed092967af23",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2020/rel200427c.pdf"
+    },
+    {
+      "bytes": 101948,
+      "category": "boj",
+      "id": "boj/mpr231031b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "02abe78bbc3d592aaa5c61bebdcb549279aba9848b6100aef960f35f5b89de92",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2023/mpr231031b.pdf"
+    },
+    {
+      "bytes": 816493,
+      "category": "acl-archive",
+      "id": "acl-archive/P94-1022",
+      "indices": [
+        0,
+        4
+      ],
+      "pages": 8,
+      "sha256": "8e11337ddde7c9f2302ae4b73360d17f569d988a5ed1cbd48c4d70521a676049",
+      "url": "https://aclanthology.org/P94-1022.pdf"
+    },
+    {
+      "bytes": 89676,
+      "category": "boj",
+      "id": "boj/rel160921e",
+      "indices": [
+        0,
+        2
+      ],
+      "pages": 4,
+      "sha256": "49e829465972ebb78ab4613f9be08a633f0ac232cbbe2942bc79ada9d9eef74a",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2016/rel160921e.pdf"
+    },
+    {
+      "bytes": 807921,
+      "category": "court",
+      "id": "court/597us1r54_7648",
+      "indices": [
+        0,
+        67
+      ],
+      "pages": 135,
+      "sha256": "050f4a002f60f97729bd9a1da879cf1dc0c08955859b56aac8966c0a4bb3e76f",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/597us1r54_7648.pdf"
+    },
+    {
+      "bytes": 176071,
+      "category": "boj",
+      "id": "boj/rel130228b",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "f0f5f03b3110e42d917dfe5c5ad2687f4f69b31cd1306289918a665f7550f9e1",
+      "url": "https://www.boj.or.jp/mopo/mpmdeci/mpr_2013/rel130228b.pdf"
+    },
+    {
+      "bytes": 120279,
+      "category": "irs",
+      "id": "irs/f8582",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 3,
+      "sha256": "0eb48cf44c2631dfba8fcbc750b4bee620a79235da0f3901630647924deb97cc",
+      "url": "https://www.irs.gov/pub/irs-pdf/f8582.pdf"
+    },
+    {
+      "bytes": 85234,
+      "category": "irs",
+      "id": "irs/f706gsd",
+      "indices": [
+        0,
+        1
+      ],
+      "pages": 2,
+      "sha256": "6014efe7be340cdc4f2b3bb6db8e7ea5344c0c4e31354d6adda5ff2f609627a3",
+      "url": "https://www.irs.gov/pub/irs-pdf/f706gsd.pdf"
+    },
+    {
+      "bytes": 58257,
+      "category": "irs",
+      "id": "irs/f461",
+      "indices": [
+        0
+      ],
+      "pages": 1,
+      "sha256": "4cfda7e078889ea96d3f0421587c13d8c6b2a9186589dcdf8789212b7250cae1",
+      "url": "https://www.irs.gov/pub/irs-pdf/f461.pdf"
+    },
+    {
+      "bytes": 1125614,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.448",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 18,
+      "sha256": "2b2e4bd284da9f13193ced149e9734b7717e373563fe34fa25f70c886eacdd2f",
+      "url": "https://aclanthology.org/2023.acl-long.448.pdf"
+    },
+    {
+      "bytes": 1334669,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.89",
+      "indices": [
+        0,
+        10
+      ],
+      "pages": 20,
+      "sha256": "cbd708cbf236987496fdfaff4e7c6aeaea9ec91777be8b8984c1a4351ede62a7",
+      "url": "https://aclanthology.org/2023.acl-long.89.pdf"
+    },
+    {
+      "bytes": 318533,
+      "category": "court",
+      "id": "court/598us1r12_l5gm",
+      "indices": [
+        0,
+        18
+      ],
+      "pages": 36,
+      "sha256": "4cde8b7a5790b7038bf86d6952cd768906229c29b03a68b057ccb18c19a8d28f",
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us1r12_l5gm.pdf"
+    },
+    {
+      "bytes": 1072331,
+      "category": "acl-modern",
+      "id": "acl-modern/2023.acl-long.393",
+      "indices": [
+        0,
+        9
+      ],
+      "pages": 19,
+      "sha256": "d5b66e857bb136a34901321b5d9dafc4e0696d08d4e7175cd34571f60a606756",
+      "url": "https://aclanthology.org/2023.acl-long.393.pdf"
+    },
+    {
+      "bytes": 181798,
+      "category": "court",
+      "id": "court/596us2r48_fe9g",
+      "indices": [
+        0,
+        3
+      ],
+      "pages": 6,
+      "sha256": "4e7803b8ffead847691a215687afcc726eb547da5ef9cbbaaf67d76413d3e47a",
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us2r48_fe9g.pdf"
+    }
+  ],
+  "max_bytes": 8388608,
+  "per_group": 100,
+  "pypdf": "6.16.1",
+  "schema": 1,
+  "seed": "exreader-wild-v1",
+  "skipped": [
+    [
+      "https://aclanthology.org/2023.acl-long.76.pdf",
+      "size"
+    ],
+    [
+      "https://aclanthology.org/2023.acl-long.223.pdf",
+      "size"
+    ],
+    [
+      "https://aclanthology.org/2023.acl-long.340.pdf",
+      "size"
+    ]
+  ],
+  "width": 640
+}

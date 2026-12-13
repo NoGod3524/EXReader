@@ -374,6 +374,15 @@ static void invalid(void) {
         CHECK(b.pixels[8*b.stride+8*4]<60 && b.pixels[8*b.stride+8*4+1]<60 && b.pixels[8*b.stride+8*4+2]<60);
         exr_bitmap_free(&b);
       }
+      else if(i==5) {
+        /* Repeating the RGB parent space must paint exactly like inheriting it. */
+        exr_fixed_document *inherited=open_book("group-bad-0");exr_bitmap reference={0};
+        CHECK(got==EXR_OK && b.pixels);
+        OK(exr_fixed_render(inherited,0,1,NULL,&reference,&error));
+        CHECK(b.width==reference.width && b.height==reference.height && b.stride==reference.stride);
+        CHECK(!memcmp(b.pixels,reference.pixels,(size_t)b.stride*b.height));
+        exr_bitmap_free(&reference);exr_fixed_free(inherited);exr_bitmap_free(&b);
+      }
       else CHECK(got==EXR_FORMAT && !b.pixels);
       exr_fixed_free(d);} }
   unsigned i;for(i=0;i<3;i++) {char name[16];exr_fixed_document *d;exr_bitmap b={0};snprintf(name,sizeof(name),"bad-%u",i);d=open_book(name);CHECK(exr_fixed_render(d,0,1,NULL,&b,&error)==EXR_FORMAT && !b.pixels);exr_fixed_free(d);}

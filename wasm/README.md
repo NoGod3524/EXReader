@@ -2,7 +2,7 @@
 
 The checked-in [WASM module](exreader.wasm) and [Emscripten loader](exreader.js) expose the extended PDF reader. The direct engine and single Worker report **`extended === true`** with this pair. Use the Worker to keep rendering off the UI thread, or call the same engine directly from Node.
 
-[Render lab](../showcase/index.html) · [Type declarations](pdf.d.ts) · [Reader source](pdf.mjs) · [Measured results](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) · [Native SDK](../README.md)
+[Render lab](../showcase/index.html) · [Type declarations](pdf.d.ts) · [Reader source](pdf.mjs) · [Browser results](../tools/hell_corpus/wild/browser/README.md) · [Delivery and parity](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) · [Native SDK](../README.md)
 
 ## Run the lab offline
 
@@ -37,12 +37,48 @@ Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels t
 
 | Artifact | `179838178` bytes | Current bytes |
 | --- | ---: | ---: |
-| `exreader.wasm` | 3,999,148 | 2,444,635 |
-| gzip level 9 | 1,752,362 | 1,196,997 |
-| Brotli, Node defaults | 1,400,982 | 993,464 |
-| `exreader.js` | 27,755 | 27,700 |
+| `exreader.wasm` | 3,999,148 | 2,462,317 |
+| gzip level 9 | 1,752,362 | 1,221,409 |
+| Brotli, Node defaults | 1,400,982 | 1,021,130 |
+| `exreader.js` | 27,755 | 28,120 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `bf457f69daa504cf49e95346eaa23e803c575a6fa813975e977ca1f6a887bbd6`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `b7cd8ea4d5dbeb6f548c6798f5540181da430f301e09235b3f19eedea33f452b`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+
+## Font families and optional content
+
+Pass one font or an array of 1–32 faces as `fallback` on the direct engine, Worker or pool. Put the general fallback first. For the Latin Standard 14 fonts, the reader uses the available family and style information to choose among sans, serif and monospaced faces and their bold and italic variants. The [12-face comparison](../tools/hell_corpus/wild/host-fonts.json) used host-supplied fonts. Applications must provide their own font bytes. The [text audit](../tools/hell_corpus/wild/unicode/README.md) shows how exact host-font matches can resolve a subset's missing Unicode entries, including script-style math glyphs. This recovery only affects extraction.
+
+Each array entry accepts font bytes or `{data, faceIndex}` for a zero-based face within a collection. When a TrueType subset lacks a Unicode mapping, extraction can use an exact, unique outline match from a supplied face with the same PostScript name and design units. The engine reads no installed fonts on its own. Unknown or ambiguous shapes retain a replacement character.
+
+After opening a document, the same calls work with all three engines.
+
+```js
+const layers = await pdf.ocgs();
+const layer = layers.find(item => item.objectNumber && !item.locked);
+if (layer) {
+  await pdf.setLayerVisibility(layer.objectNumber, !layer.visible);
+  try {
+    const page = await pdf.render(0, 640);
+    console.log(layer.name, page.width, page.height);
+  } finally {
+    await pdf.setLayerVisibility(layer.objectNumber, null);
+  }
+}
+const fields = await pdf.signatures();
+```
+
+Use the PDF object number for an override. `parent` indexes the snapshot. A boolean changes subsequent page and tile rendering. `null` restores the file default. Unknown or locked layers reject changes. A pool applies each change to all Workers before dispatching subsequent renders. Reopening clears overrides. The source bytes and extracted text, including text in hidden layers, stay unchanged.
+
+The painter honors marked content and XObject visibility. Nested `/And`, `/Or` and `/Not` visibility expressions (`/VE`) override the four `/OCMD` policies. Each expression is limited to 64 levels and 4,096 operands. Text extraction is independent of visibility. For range-backed documents, `ocgs()`, `signatures()`, `verifySignature()` and `xfaFields()` fetch the whole file. They inspect unencrypted source bytes. Opening a document for rendering with a password does not enable these raw queries. A signature field's `coversDocument` only describes its byte ranges. For cryptographic integrity, verify that field by its zero-based index.
+
+```js
+// expectedFingerprint comes from the host's trusted configuration.
+const check = await pdf.verifySignature(0, {certificateSha256: expectedFingerprint});
+const acceptedByPin = check.integrityValid && check.certificatePinMatches === true;
+console.log(check.status, check.padding, acceptedByPin);
+```
+
+The verifier checks one detached CMS signer, including RSA PKCS#1 v1.5 or RSA-PSS with SHA-256/384/512. Later revisions report `incomplete-coverage`. With no pin or no certificate, `certificatePinMatches` is `null`. The host handles certificate trust, expiry, revocation and timestamps. `chainChecked` is always `false`. The [native contract](../docs/API.md#exr_pdf_signature_verify) describes the accepted profiles.
 
 ## Browser Worker
 
@@ -223,7 +259,31 @@ try {
 
 Each successful `setFormField(name, value)` reopens the updated document and returns the **complete PDF** with the earlier bytes preserved. `save()` copies the latest revision. In the browser, put the returned bytes in an `application/pdf` Blob and revoke its object URL after download. Incremental edits retain prior values and cannot provide secure redaction.
 
-The [field snapshot](pdf.d.ts) includes effective flags, values, options and page widgets. Use export values for controls, including the checkbox’s `onState` or `"Off"`. Text supports explicit line breaks, widget-width multiline wrapping (preserving stored values), eligible comb fields, and custom entries on editable single-select combos. Bidirectional appearances, pushbuttons, XFA and action execution remain outside the supported writing scope. Native validation rejects read-only, signed or otherwise restricted edits.
+The [field snapshot](pdf.d.ts) includes effective flags, values, options and page widgets. Use export values for controls, including the checkbox’s `onState` or `"Off"`. Text supports explicit line breaks, widget-width multiline wrapping (preserving stored values), eligible comb fields, and custom entries on editable single-select combos. Use the dedicated methods below for calculations and XFA. Bidirectional appearances and pushbuttons remain outside the writing scope.
+
+### Calculations and XFA datasets
+
+Each method runs on the direct engine and the single Worker. A pool can read XFA snapshots. Send related changes together so a rejected value leaves the entire batch unchanged.
+
+```js
+// On an AcroForm with units, rate and a computed total, supply the inputs.
+const revision = await pdf.setCalculatedFormFields({units: "4", rate: "2.75"});
+const fields = await pdf.formFields(0);
+console.log(revision.length, fields.find(f => f.name === "total")?.values);
+```
+
+For appearance updates, supply a fallback font covering all input and calculated values, including decimal digits. Without a host font, printable ASCII uses Helvetica. If the supplied font lacks a required glyph, the update is rejected.
+
+The calculator recognizes complete `AFSimple_Calculate` calls (SUM, AVG, PRD, MIN, MAX) in the PDF's calculation order and inclusive `AFRange_Validate` checks. It updates field values and appearances. Only decimal text and single-choice values are accepted as operands. The reader never executes embedded JavaScript.
+
+```js
+// On a different document with a repeated XFA group, use its exact indexed path.
+const items = await pdf.xfaFields();
+const row = items.find(item => item.path === "order[0].row[1].amount[0]");
+if (row) await pdf.setXfaFields({[row.path]: "12.50"});
+```
+
+XFA updates modify existing simple data values in a datasets packet or XDP stream. They preserve other XML and packet bytes. A hybrid form must have matching writable text fields with identical paths and old values. Template layout, adding new rows, script execution and signature writing are unsupported. Both writers require eligible unsigned documents. See [the native API](../docs/API.md#exr_pdf_xfa_write) for limits.
 
 ## Ownership and limits
 
@@ -293,7 +353,7 @@ The following sizes are bytes. Code and data count section payloads, so the tota
 | `75258d97f` | 1,623,223 | 668,229 | 2,297,692 |
 | `d24f5427e` | 2,457,756 | 669,124 | 3,133,588 |
 | `179838178` | 2,567,439 | 1,424,926 | 3,999,148 |
-| Current | 1,566,298 | 871,266 | 2,444,635 |
+| Current | 1,627,222 | 827,474 | 2,462,317 |
 
 The first increase was mostly code. The second added 755,802 bytes of data, including the font and the CMaps. With a host font and the Release `-O3` defaults, the module measured 3,442,797 bytes with default Asyncify instrumentation, 2,672,989 with the targeted callbacks and 2,579,654 with Asyncify disabled for measurement. The last configuration cannot stream PDFs.
 
@@ -303,7 +363,7 @@ When changing the toolchain, optimization flags or callbacks, inspect a build wi
 
 ### Compiler comparison
 
-The release keeps the reader, graphics and link at the Release `-O3` default and uses `-Oz` for FreeType, miniz, Expat, mbedTLS, LittleCMS and OpenJPEG. This was the fastest configuration within both size limits on the sample below. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
+The current build keeps hot rendering and linking at `-O3`. It uses `-Oz` for the Web bridge, range source, FreeType, miniz, Expat, mbedTLS, LittleCMS, OpenJPEG, selected PDF parsers and the JBIG2 and CCITT decoders. The [font packer](../tools/pack_pdf_names.py) stores compressed glyph names and a dense array of Adobe glyph values indexed by the original glyph number. It checks the name boundaries and reserves 0xffff for names with no mapping. The Web module inflates the differences between adjacent 16-bit entries once and restores the exact original values. The table below records the earlier compiler comparison. The [paint measurements](../tools/hell_corpus/wild/speed/README.md) cover subsequent gradient, mesh and colour changes. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
 
 | Emscripten 4.0.21 flags | Raw bytes | Brotli bytes | Node 24.19 | Node 26.15 | Chrome 158 |
 | --- | ---: | ---: | ---: | ---: | ---: |

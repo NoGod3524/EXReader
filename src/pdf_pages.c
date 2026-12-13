@@ -187,6 +187,7 @@ exr_status exr_pdf_content(exr_pdf_file *file,uint32_t contents,exr_pdf_page_con
       if(!pass) {
         if(size>EXR_MAX_TEXT-total) { exr_fail(&r.error,EXR_LIMIT,"PDF page content exceeds 64 MiB"); break; }
         if(at==first && next==EXR_PDF_NONE) {
+          exr_pdf_mark_page_stream(file,id);
           out->data=data; out->size=size;
           return exr_fail(error,EXR_OK,"");
         }

@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+// Supply identical bytes to the Node tests and the two headless browsers.
+import {readFileSync} from "node:fs";
+import {deflateSync} from "node:zlib";
+
+// Treat strings as single-byte data, including compressed streams.
+export function pdfBytes(objects) {
+  let bytes="%PDF-1.7\n",xref="xref\n0 "+(objects.length+1)+"\n0000000000 65535 f \n";
+  for (const [i,value] of objects.entries()) {
+    xref+=String(bytes.length).padStart(10,"0")+" 00000 n \n";
+    bytes+=(i+1)+" 0 obj\n"+value+"\nendobj\n";
+  }
+  return Uint8Array.from(Buffer.from(bytes+xref+"trailer\n<< /Root 1 0 R /Size "+(objects.length+1)+
+    " >>\nstartxref\n"+bytes.length+"\n%%EOF\n","latin1"));
+}
+
+export function layerBytes(expression=true) {
+  const content="1 0 0 rg 0 0 32 16 re f /OC /A BDC /Span BMC 0 0 1 rg 0 0 16 16 re f EMC EMC /X Do";
+  const form="0 1 0 rg 16 0 16 16 re f";
+  return pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] "+
+      "/D << /BaseState /OFF /ON [6 0 R] /Locked [6 0 R] >> >> /AcroForm << /Fields [8 0 R] >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 16] /Contents 4 0 R "+
+      "/Resources << /Properties << /A 5 0 R >> /XObject << /X 7 0 R >> >> >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    "<< /Type /OCG /Name (Blue) >>",
+    "<< /Type /OCG /Name (Locked) >>",
+    `<< /Type /XObject /Subtype /Form /BBox [0 0 32 16] /OC ${expression ? 9 : 5} 0 R /Resources << >> /Length ${form.length} >>\nstream\n${form}\nendstream`,
+    "<< /FT /Sig /T (Unsigned) >>",
+    "<< /Type /OCMD /P /AllOff /OCGs [6 0 R] /VE [/And 6 0 R [/Not [/Not 5 0 R]]] >>"
+  ]);
+}
+
+export function dynamicForms() {
+  const xfa="<xfa:datasets xmlns:xfa='http://www.xfa.org/schema/xfa-data/1.0/'><xfa:data>"+
+    "<invoice><row><amount>10</amount></row><row><amount/></row></invoice></xfa:data></xfa:datasets>";
+  const data=deflateSync(xfa).toString("latin1");
+  const pages="<< /Type /Pages /Count 1 /Kids [3 0 R] >>";
+  const page="<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 60] ";
+  const bytes=pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /XFA [(datasets) 4 0 R] >> >>",
+    pages,page+">>",
+    "<< /Filter /FlateDecode /Length "+data.length+" >>\nstream\n"+data+"\nendstream",
+  ]);
+  const widget="/FT /Tx /Type /Annot /Subtype /Widget ";
+  const calc=pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] /CO [6 0 R] >> >>",
+    pages,page+"/Annots [4 0 R 5 0 R 6 0 R] >>",
+    "<< "+widget+"/T (units) /V (3) /Rect [0 0 90 25] /AA << /V << /S /JavaScript "+
+        "/JS (AFRange_Validate\\(true, 1, true, 10\\);) >> >> >>",
+    "<< "+widget+"/T (rate) /V (2) /Rect [100 0 190 25] >>",
+    "<< "+widget+"/T (total) /V (6) /Ff 1 /Rect [200 0 290 25] /AA << /C << /S /JavaScript "+
+        "/JS (AFSimple_Calculate\\(\"PRD\",new Array\\(\"units\",\"rate\"\\)\\);) >> >> >>",
+  ]);
+  return {bytes,calc};
+}
+
+export function signatureVectors() {
+  const fixture=JSON.parse(readFileSync(new URL("./fixtures/pdf-signature-cases.json",import.meta.url)));
+  const {prefix,suffix,capacity,signatures,certificateSha256}=fixture;
+  const assemble=(key,left=prefix)=>{
+    const cms=Buffer.from(signatures[key],"base64").toString("hex").padEnd(capacity*2,"0");
+    return Uint8Array.from(Buffer.from(left+"<"+cms+">"+suffix));
+  };
+  return {prefix,signatures,certificateSha256,assemble};
+}

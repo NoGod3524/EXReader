@@ -1,0 +1,1286 @@
+{
+  "documents": [
+    {
+      "bytes": 332984,
+      "category": "court",
+      "cpu_pct": 71.59,
+      "id": "court/596us1r27_5i36",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 31.0508,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "native",
+        "wasm",
+        "pdfjs"
+      ],
+      "pages": 32,
+      "path": "e63f6e3f9c14cf645ce7d18bcf2a4efae503d7c383259f0d719ea1fbf69d03a5.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 108.4961,
+        "rendered": true,
+        "rgba_sha256": "7e3d1ea0ec8f4ae6ebf99b0f83cf3b1d478992e7f32496e4558c42fb1886a15d",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2611,
+        "text_ok": true,
+        "text_sha256": "d0bb9441e6d057b46e3bd45ebf777bd36e380deb43d734b2529b927fc4302d3a",
+        "timings": []
+      },
+      "sha256": "e63f6e3f9c14cf645ce7d18bcf2a4efae503d7c383259f0d719ea1fbf69d03a5",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us1r27_5i36.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 71.3984,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 263236,
+      "category": "court",
+      "cpu_pct": 71.53,
+      "id": "court/598us2r19_dc8f",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 23,
+        "peak_mib": 30.2773,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "wasm",
+        "pdfjs",
+        "native"
+      ],
+      "pages": 23,
+      "path": "523f28ee5dcc03b08320fba42182bda07a87c6300af4eca30f8ded2febcc96ea.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 23,
+        "peak_mib": 104.4219,
+        "rendered": true,
+        "rgba_sha256": "3aaa8cba24b4b57aa81edea9b69bf0f923b27fbe7b204adc5e9297e566f4caa1",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2552,
+        "text_ok": true,
+        "text_sha256": "b54fc094cea879a70e1f92d665f3c0fd590844c7450e462f0212df2deec92f72",
+        "timings": []
+      },
+      "sha256": "523f28ee5dcc03b08320fba42182bda07a87c6300af4eca30f8ded2febcc96ea",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us2r19_dc8f.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 23,
+        "peak_mib": 67.7266,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 1810705,
+      "category": "acl-modern",
+      "cpu_pct": 71.69,
+      "id": "acl-modern/2023.acl-long.357",
+      "indices": [
+        3
+      ],
+      "native": {
+        "errors": [
+          "render p4 / Invalid PDF ToUnicode UTF-16 target or range overflow",
+          "text p4 / Invalid PDF ToUnicode UTF-16 target or range overflow"
+        ],
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 36.9258,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "pdfjs",
+        "native",
+        "wasm"
+      ],
+      "pages": 16,
+      "path": "ea44f86a6cecc894b022a37de9368338d5ca6ce073459c65b6d28f4a1307c487.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 143.8398,
+        "rendered": true,
+        "rgba_sha256": "be0ade3c510ff10ea7a85de1180cfe44211db4cd2c7491681377a3440efd7ce3",
+        "sizes": [
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 3064,
+        "text_ok": true,
+        "text_sha256": "c2d8aca8937e432781a22c17bc45202fc345f7bf2f6a8044ac96c8a0d4693e4b",
+        "timings": [],
+        "warnings": [
+          "Warning: TT: undefined function: 21",
+          "Warning: TrueType Collection does not contain \"DCWGQU+CambriaMath\" font, falling back to \"CambriaMath\" font instead."
+        ]
+      },
+      "sha256": "ea44f86a6cecc894b022a37de9368338d5ca6ce073459c65b6d28f4a1307c487",
+      "tile": null,
+      "url": "https://aclanthology.org/2023.acl-long.357.pdf",
+      "wasm": {
+        "errors": [
+          "render p4 / Error: Invalid PDF ToUnicode UTF-16 target or range overflow",
+          "text p4 / Error: Invalid PDF ToUnicode UTF-16 target or range overflow"
+        ],
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 92.6953,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 735539,
+      "category": "court",
+      "cpu_pct": 68.64,
+      "id": "court/599us1r38_khmp",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 129,
+        "peak_mib": 32.0977,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "pdfjs",
+        "wasm",
+        "native"
+      ],
+      "pages": 129,
+      "path": "08d0fa77f4281addfe5bb3d7758e0e588418a39dab3dd5fd3c129a1a15bcb873.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 129,
+        "peak_mib": 107.4492,
+        "rendered": true,
+        "rgba_sha256": "4f1c720b418eb0130aa3bb8c3cac99f13aad5d465694dc57732745bbecd5d8e2",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2525,
+        "text_ok": true,
+        "text_sha256": "8629e4a6efec5a6e20fdf4d8533708f6b3f3aa60adcdb8b6419085a1fc703438",
+        "timings": []
+      },
+      "sha256": "08d0fa77f4281addfe5bb3d7758e0e588418a39dab3dd5fd3c129a1a15bcb873",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/22pdf/599us1r38_khmp.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 129,
+        "peak_mib": 78.2812,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 232839,
+      "category": "court",
+      "cpu_pct": 68.63,
+      "id": "court/593us1r33_4i29",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 30.5938,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "native",
+        "pdfjs",
+        "wasm"
+      ],
+      "pages": 16,
+      "path": "49fd95ba2b463c1501f57d762c31bb9c60902eb78fc5c79ad07c101bfa0c29a1.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 108.5898,
+        "rendered": true,
+        "rgba_sha256": "a909d35eec8e039ee2143c76619d135e642a7ed930eabd3aee6340dd007a3f5d",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2491,
+        "text_ok": true,
+        "text_sha256": "768593eb8db1832e0cdca3e7cb4e64ff8b182796b1dd2c150d87ccf308d4fec2",
+        "timings": []
+      },
+      "sha256": "49fd95ba2b463c1501f57d762c31bb9c60902eb78fc5c79ad07c101bfa0c29a1",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/20pdf/593us1r33_4i29.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 16,
+        "peak_mib": 66.4023,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 350331,
+      "category": "court",
+      "cpu_pct": 67.34,
+      "id": "court/595us2r14_l64n",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 44,
+        "peak_mib": 31.0781,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "wasm",
+        "native",
+        "pdfjs"
+      ],
+      "pages": 44,
+      "path": "ed6beaa249bdb6b9bd0e3b43b3a53797ff1b8cb468a5d68fdcbd4aea74928da6.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 44,
+        "peak_mib": 107.9102,
+        "rendered": true,
+        "rgba_sha256": "94559234a876be26314c05b445e8fef0f955d170aceac72cdcbed19c8ce11540",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2598,
+        "text_ok": true,
+        "text_sha256": "495fc278d7fda6c88eb3f3a7cf5835938436bfba959d75f19bfc8c40d668155e",
+        "timings": []
+      },
+      "sha256": "ed6beaa249bdb6b9bd0e3b43b3a53797ff1b8cb468a5d68fdcbd4aea74928da6",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us2r14_l64n.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 44,
+        "peak_mib": 71.4531,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 581035,
+      "category": "court",
+      "cpu_pct": 72.5,
+      "id": "court/596us2r45_3d46",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 41,
+        "peak_mib": 31.375,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "native",
+        "wasm",
+        "pdfjs"
+      ],
+      "pages": 41,
+      "path": "d697120ce3af1be9db27b7ede1aa75db495955868f9314a87d43b79accfe4189.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 41,
+        "peak_mib": 105.2188,
+        "rendered": true,
+        "rgba_sha256": "80bcdb96af1ef620d2ee695ece73a06a09dd1c722a71bf557d7b3e6c5eaff738",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2691,
+        "text_ok": true,
+        "text_sha256": "429ce05afd10f1333c87f2ac3ca3e715d07e4a30dea6b72ff10d5e1c5f425efe",
+        "timings": []
+      },
+      "sha256": "d697120ce3af1be9db27b7ede1aa75db495955868f9314a87d43b79accfe4189",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us2r45_3d46.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 41,
+        "peak_mib": 71.543,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 252247,
+      "category": "court",
+      "cpu_pct": 71.63,
+      "id": "court/600us1r57_o7kq",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 21,
+        "peak_mib": 30.418,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "wasm",
+        "pdfjs",
+        "native"
+      ],
+      "pages": 21,
+      "path": "70318283ef0b48f1536222f5538c5184177424fd3ae256579d4d380ae5f411b4.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 21,
+        "peak_mib": 107.0859,
+        "rendered": true,
+        "rgba_sha256": "26f846cc03e50f3d8a30719d576c31827e924bc60273f69f12cb8f65ca6adf28",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2521,
+        "text_ok": true,
+        "text_sha256": "6f225b3eabfdf5453a2c55438055ea60ada085fea69772bbf646268c1e09ea02",
+        "timings": []
+      },
+      "sha256": "70318283ef0b48f1536222f5538c5184177424fd3ae256579d4d380ae5f411b4",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/22pdf/600us1r57_o7kq.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 21,
+        "peak_mib": 68.4805,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 499681,
+      "category": "court",
+      "cpu_pct": 76.16,
+      "id": "court/600us1r50_h3ci",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 67,
+        "peak_mib": 30.8555,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "pdfjs",
+        "native",
+        "wasm"
+      ],
+      "pages": 67,
+      "path": "e790c40f27cfc29a71075410d857d4d414965aaa7a867def746d808999b8c4e0.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 67,
+        "peak_mib": 108.6914,
+        "rendered": true,
+        "rgba_sha256": "929a3f0be3732c43f0c4555c76584e65f78d62f1a4bd51207503f8f6a539cfdf",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 1746,
+        "text_ok": true,
+        "text_sha256": "684103aa0941e9ec0ddf86a0cfa9da9624985391d0f6462ceed6c77d6816974c",
+        "timings": []
+      },
+      "sha256": "e790c40f27cfc29a71075410d857d4d414965aaa7a867def746d808999b8c4e0",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/22pdf/600us1r50_h3ci.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 67,
+        "peak_mib": 74.7422,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 374315,
+      "category": "court",
+      "cpu_pct": 78.79,
+      "id": "court/596us1r22_4315",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 48,
+        "peak_mib": 31.0312,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "pdfjs",
+        "wasm",
+        "native"
+      ],
+      "pages": 48,
+      "path": "c3b8f23b481c9fcd0bb0a84dd0676b572f1d4d19f0c746219194f5562bdad67a.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 48,
+        "peak_mib": 104.125,
+        "rendered": true,
+        "rgba_sha256": "65e465e5189d37136d1bb6469b306c805e2798c8dc011239a903bdf329203f1f",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2679,
+        "text_ok": true,
+        "text_sha256": "5d356ed76912392e87e9f68a4fa79395ce93dd87322394f494f2396d05ff0fb2",
+        "timings": []
+      },
+      "sha256": "c3b8f23b481c9fcd0bb0a84dd0676b572f1d4d19f0c746219194f5562bdad67a",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us1r22_4315.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 48,
+        "peak_mib": 72.6914,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 138856,
+      "category": "court",
+      "cpu_pct": 78.95,
+      "id": "court/23-719_19m2",
+      "indices": [
+        13
+      ],
+      "native": {
+        "errors": [
+          "render p14 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p14 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 20,
+        "peak_mib": 28.6094,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "native",
+        "pdfjs",
+        "wasm"
+      ],
+      "pages": 20,
+      "path": "f3015ab4890996a0cb1f1cb3e943cf27d2d6a58ced20f8dbdc3d06e79c15d07a.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 20,
+        "peak_mib": 92.6133,
+        "rendered": true,
+        "rgba_sha256": "1fa2115a4829557a77d38c7be660ab30d4770d6d5f937eb62f84d16b9c731588",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 1360,
+        "text_ok": true,
+        "text_sha256": "93fba6b3e0106eab4709bf060973170181b8ad7bc8f4e6a281ed5aadda2e0ce3",
+        "timings": []
+      },
+      "sha256": "f3015ab4890996a0cb1f1cb3e943cf27d2d6a58ced20f8dbdc3d06e79c15d07a",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/23pdf/23-719_19m2.pdf",
+      "wasm": {
+        "errors": [
+          "render p14 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p14 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 20,
+        "peak_mib": 66.5625,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 545361,
+      "category": "court",
+      "cpu_pct": 76.48,
+      "id": "court/603us1r50_e29g",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 97,
+        "peak_mib": 31.3242,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "wasm",
+        "native",
+        "pdfjs"
+      ],
+      "pages": 97,
+      "path": "ade69ca391796d7988dc0f554c1b9de8157cdba8143d77bddf8fa4a4e9a6f023.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 97,
+        "peak_mib": 107.9375,
+        "rendered": true,
+        "rgba_sha256": "f5cede9176ec347eda02e8d703eb9995e8f0eb5c2216ae24b0c7e922cb25c14c",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2559,
+        "text_ok": true,
+        "text_sha256": "67fc35aca82b213955cfd7f88a5e5ba00a069c437e7a1f4d8274e20b10ca4c62",
+        "timings": []
+      },
+      "sha256": "ade69ca391796d7988dc0f554c1b9de8157cdba8143d77bddf8fa4a4e9a6f023",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/23pdf/603us1r50_e29g.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 97,
+        "peak_mib": 81.2617,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 279033,
+      "category": "court",
+      "cpu_pct": 83.84,
+      "id": "court/598us1r4_1a7d",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 30.8047,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "native",
+        "wasm",
+        "pdfjs"
+      ],
+      "pages": 32,
+      "path": "867b8717e71a423b8175fa7667dd9be2b67ec2f5415761f962d1c343f0ec788e.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 106.9648,
+        "rendered": true,
+        "rgba_sha256": "38b923c60fe125faa55d6ada5144fc63ad97218faceef9d79746baf0000668e6",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2593,
+        "text_ok": true,
+        "text_sha256": "575b0c1fa3f3470b61666bac71431d3ad8be9262cdee7a8498b944a3f5b75da0",
+        "timings": []
+      },
+      "sha256": "867b8717e71a423b8175fa7667dd9be2b67ec2f5415761f962d1c343f0ec788e",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/22pdf/598us1r4_1a7d.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 32,
+        "peak_mib": 71.6602,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 417929,
+      "category": "court",
+      "cpu_pct": 84.43,
+      "id": "court/597us2r66_k537",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 58,
+        "peak_mib": 31.1406,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "wasm",
+        "pdfjs",
+        "native"
+      ],
+      "pages": 58,
+      "path": "6617eaffedbd3ab78aaf1c20e6ce2821c93efbe806d5060e90156953c198be76.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 58,
+        "peak_mib": 107.5664,
+        "rendered": true,
+        "rgba_sha256": "9930ec033558292a151a7f2e3c5b43b91c9531f67c61754449c3fa83a3596ee8",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2538,
+        "text_ok": true,
+        "text_sha256": "0daab2b9b6ef91fa5fed26aafd2d50e9214d1e3fe9ba4e38ef7317d9627ed87e",
+        "timings": []
+      },
+      "sha256": "6617eaffedbd3ab78aaf1c20e6ce2821c93efbe806d5060e90156953c198be76",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/597us2r66_k537.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 58,
+        "peak_mib": 66.9141,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 489021,
+      "category": "court",
+      "cpu_pct": 90.0,
+      "id": "court/594us1r55_5468",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 76,
+        "peak_mib": 31.0742,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "pdfjs",
+        "native",
+        "wasm"
+      ],
+      "pages": 76,
+      "path": "a83f490ef3c8fe7dff60a323e464fd4bdc73fb805602248348e30a8a8e31debd.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 76,
+        "peak_mib": 107.8125,
+        "rendered": true,
+        "rgba_sha256": "b148bc4604a4ba54800becff01469cd9bdf489043168ac0d00d0ea583b5879bf",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2439,
+        "text_ok": true,
+        "text_sha256": "dfa3e429079606145062d40e6f559b404567a44bfa95ac7f9151175883e0c4a6",
+        "timings": []
+      },
+      "sha256": "a83f490ef3c8fe7dff60a323e464fd4bdc73fb805602248348e30a8a8e31debd",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/20pdf/594us1r55_5468.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 76,
+        "peak_mib": 72.957,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 550950,
+      "category": "court",
+      "cpu_pct": 90.21,
+      "id": "court/602us1r43_p860",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 101,
+        "peak_mib": 31.5312,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "pdfjs",
+        "wasm",
+        "native"
+      ],
+      "pages": 101,
+      "path": "9e1e9b21f8bcd36aa37851b9413822fde23e23195ff06b3661cb91cdca9d430f.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 101,
+        "peak_mib": 104.4141,
+        "rendered": true,
+        "rgba_sha256": "f36c98fc203d0ec711a15de717229fe1688b4ebd308ea92f5712f32e8a2a4c43",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2527,
+        "text_ok": true,
+        "text_sha256": "06a3a5ca256c27e7804c0c16804a4586a8a67ed70aa33e8ecc5b1dddd79b6c59",
+        "timings": []
+      },
+      "sha256": "9e1e9b21f8bcd36aa37851b9413822fde23e23195ff06b3661cb91cdca9d430f",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/23pdf/602us1r43_p860.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 101,
+        "peak_mib": 76.1953,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 235460,
+      "category": "court",
+      "cpu_pct": 90.12,
+      "id": "court/595us2r19_8n59",
+      "indices": [
+        1
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 18,
+        "peak_mib": 30.75,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "native",
+        "pdfjs",
+        "wasm"
+      ],
+      "pages": 18,
+      "path": "379c245eb7248f0ddfce9a885dbfbf8b67a269e7f888a13fa7e65de9f898be1b.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 18,
+        "peak_mib": 107.5195,
+        "rendered": true,
+        "rgba_sha256": "878cbbac0bfd843be5ca7b550ee9a0d332ad9f7b2ea448ca4fa1f444cda51798",
+        "sizes": [
+          [
+            640,
+            829
+          ]
+        ],
+        "targets": 1,
+        "text_chars": 2571,
+        "text_ok": true,
+        "text_sha256": "4c62cb61d48398639de11f733b85edb526e223dddb03f1f0c2fbeb923d2e2c4c",
+        "timings": []
+      },
+      "sha256": "379c245eb7248f0ddfce9a885dbfbf8b67a269e7f888a13fa7e65de9f898be1b",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/595us2r19_8n59.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 18,
+        "peak_mib": 66.2305,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 815199,
+      "category": "court",
+      "cpu_pct": 79.35,
+      "id": "court/596us1r29_j3ko",
+      "indices": [
+        1,
+        18
+      ],
+      "native": {
+        "errors": [
+          "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "render p19 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p19 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 49,
+        "peak_mib": 31.6875,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "wasm",
+        "native",
+        "pdfjs"
+      ],
+      "pages": 49,
+      "path": "15e99cd593a6011d20a94bb44af6e10228e6c5bb87c3f3d97ee3638ecd857226.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 49,
+        "peak_mib": 126.8984,
+        "rendered": true,
+        "rgba_sha256": "dbb4e1278b80c63cd5abee58f478d301e9f3467788a824a19a61c771c35634fa",
+        "sizes": [
+          [
+            640,
+            829
+          ],
+          [
+            640,
+            495
+          ]
+        ],
+        "targets": 2,
+        "text_chars": 2878,
+        "text_ok": true,
+        "text_sha256": "6da9cffef50c458ddcbab62fcccb9d03a4af7a20a6022b65bdfd312b40f82b77",
+        "timings": []
+      },
+      "sha256": "15e99cd593a6011d20a94bb44af6e10228e6c5bb87c3f3d97ee3638ecd857226",
+      "tile": null,
+      "url": "https://www.supremecourt.gov/opinions/21pdf/596us1r29_j3ko.pdf",
+      "wasm": {
+        "errors": [
+          "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "render p19 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+          "text p19 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+        ],
+        "opened": true,
+        "pages": 49,
+        "peak_mib": 77.9961,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    },
+    {
+      "bytes": 1899508,
+      "category": "acl-modern",
+      "cpu_pct": 41.6,
+      "id": "acl-modern/2023.acl-long.15",
+      "indices": [
+        2,
+        3,
+        4,
+        6,
+        11,
+        12
+      ],
+      "native": {
+        "errors": [
+          "render p3 / PDF character code is outside ToUnicode codespaces",
+          "render p4 / PDF character code is outside ToUnicode codespaces",
+          "render p5 / PDF character code is outside ToUnicode codespaces",
+          "render p7 / PDF character code is outside ToUnicode codespaces",
+          "render p12 / PDF character code is outside ToUnicode codespaces",
+          "render p13 / PDF character code is outside ToUnicode codespaces",
+          "text p3 / PDF character code is outside ToUnicode codespaces",
+          "text p4 / PDF character code is outside ToUnicode codespaces",
+          "text p5 / PDF character code is outside ToUnicode codespaces",
+          "text p7 / PDF character code is outside ToUnicode codespaces",
+          "text p12 / PDF character code is outside ToUnicode codespaces",
+          "text p13 / PDF character code is outside ToUnicode codespaces"
+        ],
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 36.3672,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "order": [
+        "native",
+        "wasm",
+        "pdfjs"
+      ],
+      "pages": 15,
+      "path": "cfd01b686d076cf18e0c006974e0169d457ebfa1b2647d79e5c1c579374b6e0b.pdf",
+      "pdfjs": {
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 158.8828,
+        "rendered": true,
+        "rgba_sha256": "64290b6ede8fcc1dbe4f8e3579dc76414e4c887412938f8daccacc3c3140b031",
+        "sizes": [
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ],
+          [
+            640,
+            906
+          ]
+        ],
+        "targets": 6,
+        "text_chars": 18331,
+        "text_ok": true,
+        "text_sha256": "8d44cd81a2e2cca6b38559a08786d8ea1189009dbc0dccd60429cfb7392598b9",
+        "timings": [],
+        "warnings": [
+          "Warning: TT: undefined function: 32"
+        ]
+      },
+      "sha256": "cfd01b686d076cf18e0c006974e0169d457ebfa1b2647d79e5c1c579374b6e0b",
+      "tile": null,
+      "url": "https://aclanthology.org/2023.acl-long.15.pdf",
+      "wasm": {
+        "errors": [
+          "render p3 / Error: PDF character code is outside ToUnicode codespaces",
+          "render p4 / Error: PDF character code is outside ToUnicode codespaces",
+          "render p5 / Error: PDF character code is outside ToUnicode codespaces",
+          "render p7 / Error: PDF character code is outside ToUnicode codespaces",
+          "render p12 / Error: PDF character code is outside ToUnicode codespaces",
+          "render p13 / Error: PDF character code is outside ToUnicode codespaces",
+          "text p3 / Error: PDF character code is outside ToUnicode codespaces",
+          "text p4 / Error: PDF character code is outside ToUnicode codespaces",
+          "text p5 / Error: PDF character code is outside ToUnicode codespaces",
+          "text p7 / Error: PDF character code is outside ToUnicode codespaces",
+          "text p12 / Error: PDF character code is outside ToUnicode codespaces",
+          "text p13 / Error: PDF character code is outside ToUnicode codespaces"
+        ],
+        "opened": true,
+        "pages": 15,
+        "peak_mib": 89.7539,
+        "rendered": false,
+        "targets": 0,
+        "text_ok": false,
+        "vs_pdfjs": {}
+      },
+      "width": 640
+    }
+  ],
+  "native_sha256": "c257b8486fde1486bb065989e6757526d3cf291fd20bb8e14253d4d272a6a49e",
+  "pdfjs": "6.5.438",
+  "scope": "Native full-text extraction failures only. Page indices are zero-based.",
+  "wasm_sha256": "1e49c5118469553c6bc59ee90487613ce3c99fb19c63aa3294678cca48f88a28",
+  "width": 640
+}

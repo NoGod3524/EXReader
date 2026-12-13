@@ -3,6 +3,7 @@
 typedef struct { uint32_t first,last; unsigned bytes; size_t offset,length; } cmap_range;
 struct exr_pdf_cmap {
   cmap_range *spaces,*mappings; size_t space_count,space_capacity,count,capacity;
+  const uint32_t *reverse; /* Borrowed only while reading an Identity CIDFont. */
   exr_buffer strings;
 };
 typedef struct { exr_pdf_cmap *map; unsigned block,begun,ended,type; size_t expected; } cmap_reader;
@@ -53,7 +54,20 @@ static int target_increment(const unsigned char *base,size_t size,uint32_t delta
 }
 static exr_status add_mapping(exr_pdf_cmap *map,cmap_range range,exr_pdf_file *arena,uint32_t target,exr_error *error) {
   const exr_pdf_value *v=exr_pdf_value_at(arena,target); size_t size,n; const unsigned char *data=exr_pdf_bytes(arena,target,&size);
-  char text[256]; unsigned char last[128];
+  char text[256]; unsigned char last[128],pair[4];
+  /* An isolated surrogate carries no valid text. Recover it only when
+     the embedded glyph independently identifies a supplementary scalar.
+     Some exporters reorder the dangling low surrogates. */
+  if(map->reverse && v && v->kind==EXR_PDF_STRING && data && size==2 && data[0]>=0xd8 && data[0]<=0xdf &&
+     range.bytes==2 && range.first==range.last) {
+    uint32_t cp=map->reverse[range.first];
+    if(cp>=0x10000 && cp<=0x10ffff) {
+      cp-=0x10000;
+      pair[0]=(unsigned char)(0xd8+(cp>>18)); pair[1]=(unsigned char)(cp>>10);
+      pair[2]=(unsigned char)(0xdc+((cp>>8)&3)); pair[3]=(unsigned char)cp;
+      data=pair;size=4;
+    }
+  }
   if(!v || v->kind!=EXR_PDF_STRING || !data || !exr_pdf_cmap_utf16(data,size,text,&n) ||
      !target_increment(data,size,range.last-range.first,last) || !exr_pdf_cmap_utf16(last,size,text,&n))
     return exr_fail(error,EXR_FORMAT,"Invalid PDF ToUnicode UTF-16 target or range overflow");
@@ -126,13 +140,26 @@ void exr_pdf_cmap_free(exr_pdf_cmap *map) { if(map) { free(map->spaces); free(ma
 size_t exr_pdf_cmap_memory(const exr_pdf_cmap *map) {
   return map ? sizeof(*map)+(map->space_capacity+map->capacity)*sizeof(cmap_range)+map->strings.capacity : 0;
 }
-exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_bytes,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
+static int placeholder(const exr_pdf_cmap *map,const cmap_range *range) {
+  if(range->length!=2) return 0;
+  const unsigned char *s=(const unsigned char *)map->strings.data+range->offset;
+  if(s[0]==0xff && s[1]==0xfd) return 2;
+  return s[0]>=0xe0 && s[0]<=0xf8;
+}
+static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,const uint32_t *reverse,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
   cmap_reader r={0}; exr_pdf_cmap *map; size_t i,j; exr_status status;
   if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF ToUnicode CMap output");
   *out=NULL; map=calloc(1,sizeof(*map)); if(!map) return exr_fail(error,EXR_MEMORY,"PDF CMap allocation failed");
+  map->reverse=reverse;
   r.map=map; status=exr_pdf_syntax_ops(data,size,cmap_operation,&r,1024,control,error);
+  map->reverse=NULL;
   if(status!=EXR_OK) goto done;
-  if(!r.begun || !r.ended || r.block || r.type!=2 || !map->space_count) goto invalid;
+  if(!r.begun || !r.ended || r.block || !map->space_count) goto invalid;
+  /* A font's ToUnicode entry establishes the mapping type when a producer
+     omits CMapType. Explicit wrong types are rejected in cmap_operation.
+     Require a nonempty mapping with a matching font codespace. */
+  if(!r.type && (!code_bytes || !map->count || map->space_count!=1 ||
+                 map->spaces[0].bytes!=code_bytes)) goto invalid;
   /* Adobe simple-font ToUnicode streams sometimes declare the full two-byte
      codespace while spelling their byte codes with one or two hex bytes.
      Only the font's known single-byte encoding makes this unambiguous. */
@@ -158,25 +185,48 @@ exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_b
     }
     map->space_count=merged;
   }
+  size_t kept=0;
   for(i=0;i<map->count;i++) {
     const cmap_range *range=&map->mappings[i],*space;
     if(!(i&1023)) { status=exr_control_poll(control,EXR_STAGE_READ,i,map->count,error); if(status!=EXR_OK) goto done; }
-    if(i && range->bytes==map->mappings[i-1].bytes && range->first<=map->mappings[i-1].last) goto invalid;
+    if(kept && range->bytes==map->mappings[kept-1].bytes && range->first<=map->mappings[kept-1].last) {
+      cmap_range *prev=&map->mappings[kept-1];
+      /* Some simple fonts list a placeholder and its actual target.
+         Keep real conflicts, overlapping ranges and standalone maps strict. */
+      if(code_bytes!=1 || range->bytes!=1 || prev->first!=range->first ||
+         prev->last!=range->first || range->last!=range->first) goto invalid;
+      int a=placeholder(map,prev),b=placeholder(map,range);
+      if(a==b) goto invalid;
+      if(a>b) *prev=*range;
+      continue;
+    }
     space=find_range(map->spaces,map->space_count,range->first,range->bytes);
     if(!space || space->last<range->last) goto invalid;
+    map->mappings[kept++]=*range;
   }
+  map->count=kept;
   *out=map; return EXR_OK;
 invalid:
   status=exr_fail(error,EXR_FORMAT,"Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings");
 done:
   exr_pdf_cmap_free(map); return status;
 }
+exr_status exr_pdf_cmap_parse_identity(const void *data,size_t size,const uint32_t *reverse,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
+  return parse_map(data,size,2,reverse,control,out,error);
+}
+int exr_pdf_cmap_simple_gap(const exr_pdf_cmap *map,unsigned code) {
+  return map->count && map->spaces[0].bytes==1 && !find_range(map->spaces,map->space_count,code,1);
+}
+exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_bytes,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
+  return parse_map(data,size,code_bytes,NULL,control,out,error);
+}
 exr_status exr_pdf_cmap_parse(const void *data,size_t size,const exr_control *control,exr_pdf_cmap **out,exr_error *error) {
   return exr_pdf_cmap_parse_width(data,size,0,control,out,error);
 }
-static exr_status apply_target(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr_error *error) {
+static exr_status apply_target(const exr_pdf_cmap *map,exr_pdf_mapping *text,int *mapped,exr_error *error) {
   const cmap_range *range=find_range(map->mappings,map->count,text->code,text->code_bytes);
   unsigned char target[128];
+  if(mapped) *mapped=range!=NULL;
   if(range) {
     const unsigned char *base=range->length ? (const unsigned char *)map->strings.data+range->offset : NULL;
     if(!target_increment(base,range->length,text->code-range->first,target) ||
@@ -185,10 +235,10 @@ static exr_status apply_target(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr
   }
   return EXR_OK;
 }
-exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,exr_error *error) {
+exr_status exr_pdf_cmap_apply(const exr_pdf_cmap *map,exr_pdf_mapping *text,int *mapped,exr_error *error) {
   if(!find_range(map->spaces,map->space_count,text->code,text->code_bytes))
     return exr_fail(error,EXR_FORMAT,"PDF character code is outside ToUnicode codespaces");
-  return apply_target(map,text,error);
+  return apply_target(map,text,mapped,error);
 }
 exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,size_t size,size_t *at,exr_pdf_mapping *out,exr_error *error) {
   uint32_t code=0; unsigned bytes; exr_status status;
@@ -201,7 +251,7 @@ exr_status exr_pdf_cmap_next(const exr_pdf_cmap *map,const unsigned char *data,s
   if(bytes>4 || bytes>size-*at) return exr_fail(error,EXR_FORMAT,"PDF character code is outside ToUnicode codespaces");
   out->code=code; out->code_bytes=bytes;
   memcpy(out->utf8,"\xef\xbf\xbd",4); out->size=3;
-  status=apply_target(map,out,error);
+  status=apply_target(map,out,NULL,error);
   if(status!=EXR_OK) { memset(out,0,sizeof(*out)); return status; }
   *at+=bytes;
   if(error) memset(error,0,sizeof(*error));

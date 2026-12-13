@@ -4,15 +4,588 @@
 import ctypes as c
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from struct import pack, unpack_from
 import sys
 import tempfile
+import zlib
 
 from reader_thumbnails.make_fixtures import pdf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from benchmark_pdf_blend import Bitmap, Error
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools/hell_corpus'))
+from pdf_writer import PDF
+from wild_probes import examples
 
 EXR_FORMAT = 5
+EXR_LIMIT = 6
+
+
+def check_expressions(capture):
+    def make(expr, *, indirect=False):
+        doc = PDF()
+        on = doc.obj("<< /Type /OCG /Name (Enabled) >>")
+        off = doc.obj("<< /Type /OCG /Name (Disabled) >>")
+        doc.catalog = f"/OCProperties << /OCGs [{on} {off}] /D << /OFF [{off}] >> >>"
+        if expr == "cycle":
+            value = doc.obj()
+            doc.set(value, f"[/Not {value}]")
+        elif expr == "deep":
+            value = on
+            for _ in range(66):
+                value = doc.obj(f"[/Not {value}]")
+        else:
+            value = expr.replace("$on", on).replace("$off", off)
+            if indirect:
+                value = doc.obj(value)
+        member = doc.obj(f"<< /Type /OCMD /P /AllOff /OCGs [{on}] /VE {value} >>")
+        doc.page("1 0 0 rg 0 0 8 8 re f /OC /Test BDC 0 1 0 rg 0 0 8 8 re f EMC",
+                 f"/Properties << /Test {member} >>", box="0 0 8 8")
+        return doc.finish()
+
+    for expr, active in (("[/Or $on]", True), ("[/And $off]", False), ("[/Not $off]", True),
+                         ("[/And $on [/Not $off] [/Or $on $off]]", True),
+                         ("[/Or $off [/And $on [/Not $on]]]", False), ("null", False)):
+        for indirect in (False, True):
+            rgba, _ = capture(make(expr, indirect=indirect))
+            assert rgba == bytes((0, 255, 0, 255) if active else (255, 0, 0, 255))*64
+    for expr in ("[]", "[/Or]", "[/Not $on $off]", "[/And $off 1]", "[/Xor $on $off]",
+                 "[/Or $on << >>]", "[/And [/Not null]]", "/Not", "cycle"):
+        capture(make(expr), EXR_FORMAT)
+    capture(make("deep"), EXR_LIMIT)
+    capture(make("[/Or " + "$on "*4097 + "]"), EXR_LIMIT)
+
+
+def check_render_compatibility(capture):
+    check_expressions(capture)
+    def form(space, parent='DeviceRGB'):
+        doc = PDF()
+        child = doc.form('0 .6 .2 rg 8 8 32 20 re f',
+                         attrs=f'/Group << /S /Transparency {space} >>')
+        doc.page('1 0 0 rg 0 0 60 40 re f /Child Do', f'/XObject << /Child {child} >>',
+                 attrs=f'/Group << /S /Transparency /CS /{parent} >>')
+        return doc.finish()
+
+    for parent in ('DeviceRGB', 'DeviceGray', 'DeviceCMYK'):
+        assert capture(form('/CS /' + parent, parent)) == capture(form('', parent))
+    capture(form('/CS /DeviceCMYK'), EXR_FORMAT)
+    capture(form('/CS /DeviceRGB', 'DeviceGray'), EXR_FORMAT)
+    capture(form('/CS /DeviceGray'), EXR_FORMAT)
+
+    def drawing(ops):
+        doc = PDF()
+        doc.page(ops)
+        return doc.finish()
+
+    # The same dashed rule at two unit scales. The EMU-like case has
+    # both a large inverse translation and a source coordinate above 1e7.
+    regular = '1 0 0 1 360 240 cm 2 w [4 2] 1 d -320 0 m 60 0 l S'
+    tiny = '.000030517578125 0 0 .000030517578125 360 240 cm 65536 w [131072 65536] 32768 d '
+    assert capture(drawing(tiny + '-10485760 0 m 1966080 0 l S')) == capture(drawing(regular))
+    # Rotation and nonuniform scaling retain the same metric along the rule.
+    rotated = '0 1 -2 0 60 400 cm 2 w [4 2] 1 d -320 0 m 60 0 l S'
+    small = '0 .000030517578125 -.00006103515625 0 60 400 cm 65536 w [131072 65536] 32768 d '
+    assert capture(drawing(small + '-10485760 0 m 1966080 0 l S')) == capture(drawing(rotated))
+    capture(drawing('0 0 0 1 1 1 cm 0 0 m 0 2 l S'), 1)
+    capture(drawing('0 0 m 12159978 0 l S'), EXR_FORMAT)
+    assert capture(drawing('0.0000000-37252903 50 m 12 80 l S')) == capture(
+        drawing('-0.000000037252903 50 m 12 80 l S'))
+    capture(drawing('1.2-34 50 m 12 80 l S'), EXR_FORMAT)
+
+    def mapped(header):
+        doc = PDF()
+        cmap = doc.stream('begincmap ' + header + ' 1 begincodespacerange <00> <FF> endcodespacerange '
+                          '1 beginbfrange <00> <FF> <6D00> endbfrange endcmap')
+        doc.page('0 0 12 12 re f BT 3 Tr /F 12 Tf (A) Tj ET',
+                 f'/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {cmap} >> >>')
+        return doc.finish()
+
+    assert capture(mapped('')) == capture(mapped('/CMapType 2 def'))
+    assert capture(mapped(''))[1] == '\u6d41'.encode()
+    capture(mapped('/CMapType 1 def'), EXR_FORMAT)
+
+    def pattern(cs):
+        doc = PDF()
+        tile = doc.stream('1 0 0 rg 0 0 3 4 re f', '/Type /Pattern /PatternType 1 /PaintType 1 '
+                          '/TilingType 1 /BBox [0 0 4 4] /XStep 4 /YStep 4 /Resources << >>')
+        doc.page('/P cs /T scn 0 0 32 32 re f',
+                 f'/ColorSpace << /P {cs} >> /Pattern << /T {tile} >>', box='0 0 32 32')
+        return doc.finish()
+
+    assert capture(pattern('[/Pattern]')) == capture(pattern('/Pattern'))
+    capture(pattern('[/Pattern /DeviceRGB /DeviceGray]'), EXR_FORMAT)
+
+    def clipped_text(data, compressed=True):
+        doc = PDF()
+        page = doc.stream(data, '/Filter /FlateDecode' if compressed else '')
+        doc.page('', '/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>', stream=page)
+        return doc.finish()
+
+    # Only incomplete input to the read-only Flate decoder can end the
+    # final text object. Malformed literal strings and bad checksums fail.
+    head = b'0 0 8 8 re f BT /F 12 Tf 3 Tr (kept) Tj ET\nBT /F 12 Tf 3 Tr (lost'
+    payload = zlib.compress(head + b') Tj ET\n')
+    capture(clipped_text(head, False), EXR_FORMAT)
+    capture(clipped_text(zlib.compress(head)), EXR_FORMAT)
+    capture(clipped_text(payload[:-1] + bytes([payload[-1] ^ 1])), EXR_FORMAT)
+    # SYNC_FLUSH leaves a valid prefix with no zlib end marker.
+    encoder = zlib.compressobj()
+    assert capture(clipped_text(encoder.compress(head) + encoder.flush(zlib.Z_SYNC_FLUSH)))[1] == b'kept'
+
+    def located(matrix, offset):
+        doc = PDF()
+        doc.page(f'0 0 2 2 re f BT /F 1 Tf 3 Tr {matrix} Tm {offset} TD (A) Tj ET',
+                 '/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>')
+        return doc.finish()
+
+    assert capture(located('.000001 0 0 .000001 0 0', '80000000 90000000'))[1] == b'A'
+    capture(located('1 0 0 1 0 0', '80000000 90000000'), EXR_FORMAT)
+
+    def reflected_type3(bounds, matrix='.001 0 0 -.001 0 0', program=None):
+        doc = PDF()
+        glyph = doc.stream(program or '500 0 0 -500 500 0 d1 0 -500 500 500 re f')
+        face = f'''<< /Type /Font /Subtype /Type3 /FontBBox [{bounds}] /FontMatrix [{matrix}]
+          /FirstChar 65 /LastChar 65 /Widths [500] /Encoding << /Differences [65 /A] >>
+          /CharProcs << /A {glyph} >> >>'''
+        doc.page('0 0 1 1 re f BT /F 40 Tf 2 2 Td (A) Tj ET', f'/Font << /F {face} >>', box='0 0 32 32')
+        return doc.finish()
+
+    assert capture(reflected_type3('0 0 500 -500')) == capture(reflected_type3('0 -500 500 0'))
+    capture(reflected_type3('0 0 500 -500', '.001 0 0 .001 0 0'), EXR_FORMAT)
+    capture(reflected_type3('500 -500 0 0'), EXR_FORMAT)
+    assert capture(reflected_type3('0 -500 500 0', program='500 0 0 0 500 -500 d1')) == capture(
+        reflected_type3('0 -500 500 0', program='500 0 d0'))
+    capture(reflected_type3('0 -500 500 0', program='500 0 0 0 500 -500 d1 0 0 8 8 re f'), EXR_FORMAT)
+
+
+def check_math_alternates(sdk, capture):
+    # Build a two-face collection from the local synthetic shaping fixture.
+    # Only face 1 has this name, supplementary cmap and script alternates.
+    source = (Path(__file__).parent / 'fixtures/shaping/shaping.ttf').read_bytes()
+    size = 12 + 16 * unpack_from('>H', source, 4)[0]
+
+    def words(*values):
+        return pack('>' + 'H' * len(values), *values)
+
+    def collection(substitution):
+        result = bytearray(pack('>4sIIII', b'ttcf', 0x10000, 2, 20, 20 + size) + source[:size] * 2)
+        name = 'EXRMathOracle'.encode('utf-16-be')
+        cmap = words(0, 1, 3, 10, 0, 12, 12, 0) + pack('>6I', 28, 0, 1, 0x1d44b, 0x1d44b, 2)
+        overrides = {b'cmap': cmap, b'GSUB': substitution,
+                     b'name': words(0, 1, 18, 3, 1, 1033, 6, len(name), 0) + name}
+        for face in range(2):
+            for pos in range(12, size, 16):
+                tag, _, off, length = unpack_from('>4sIII', source, pos)
+                data = source[off:off + length]
+                if face:
+                    data = overrides.get(tag, data)
+                loc = 20 + size * face + pos + 8
+                result[loc:loc + 8] = pack('>II', len(result), len(data))
+                result.extend(data + bytes(-len(data) % 4))
+        return bytes(result)
+
+    def sample(gsub, base='ABCDEF+EXRMathOracle', target='D835'):
+        doc = PDF()
+        file = doc.stream(collection(gsub))
+        cmap = doc.stream('begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange '
+                          f'1 beginbfchar <0003> <{target}> endbfchar endcmap')
+        cid = doc.obj(f'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base} /CIDToGIDMap /Identity '
+                      f'/FontDescriptor << /Type /FontDescriptor /FontFile2 {file} >> >>')
+        font = doc.obj(f'<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H '
+                       f'/DescendantFonts [{cid}] /ToUnicode {cmap} >>')
+        doc.page('BT /F 30 Tf 4 6 Td <0003> Tj ET', f'/Font << /F {font} >>', box='0 0 48 48')
+        return doc.finish()
+
+    # Extension lookup -> AlternateSubst, one feature, one base glyph.
+    header = words(1, 0, 10, 12, 26, 0, 1) + b'ssty' + words(8, 0, 1, 0)
+    lookup = words(1, 4, 7, 0, 1, 8, 1, 3, 0, 8)
+    sub = words(1, 12, 1, 8, 1, 3)
+    valid = header + lookup + sub + words(2, 1, 2, 2, 0)
+    expected = capture(sample(valid, target='D835DC4B'))
+    assert expected[1] == chr(0x1d44b).encode()
+    assert capture(sample(valid)) == expected
+    assert capture(sample(header + lookup + sub + words(1, 1, 2))) == expected
+    capture(sample(valid, base='Unknown'), EXR_FORMAT)
+    capture(sample(valid[:-1]), EXR_FORMAT)
+    capture(sample(valid.replace(b'ssty', b'liga')), EXR_FORMAT)
+    capture(sample(header + lookup + words(1, 14, 1, 8, 2, 3, 3, 1, 1, 2)), EXR_FORMAT)
+
+    # Use glyph 4 (a unique shape) as a host-only script alternate of
+    # glyph 2. Glyph 3 shares its outline with the encoded base.
+    from run_native import FontInput, OpenOptions
+    alternate = header + lookup + words(1, 12, 1, 8, 1, 4, 1, 1, 2)
+    embedded = collection(b'')
+    base = 'ABCDEF+EXRMathOracle'
+    doc = PDF()
+    program = doc.stream(embedded)
+    descendant = doc.obj(f'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base} /CIDToGIDMap /Identity '
+                         f'/FontDescriptor << /Type /FontDescriptor /FontFile2 {program} >> >>')
+    face = (f'<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H '
+            f'/DescendantFonts [{descendant}] >>')
+    doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <00040003> Tj ET', f'/Font << /F {face} >>', box='0 0 48 48')
+    missing = doc.finish()
+    pixels, original = capture(missing)
+    assert original == b'\xef\xbf\xbd' * 2
+
+    def extract(table):
+        raw = collection(table)
+        font, error = c.c_void_p(), Error()
+        data = FontInput(raw, len(raw), 1)
+        assert not sdk.exr_font_create(c.byref(data), 1, c.byref(font), c.byref(error))
+        options = OpenOptions(size=c.sizeof(OpenOptions), font=font)
+        try:
+            image, text = capture(missing, options=c.byref(options))
+            assert image == pixels
+            return text
+        finally:
+            sdk.exr_font_free(font)
+
+    scripted = chr(0x1d44b).encode()
+    baseline = b'\xef\xbf\xbd' + scripted
+    assert extract(alternate) == scripted * 2
+    assert extract(valid) == baseline
+    assert extract(alternate[:-1]) == baseline
+    assert extract(alternate.replace(b'ssty', b'liga')) == baseline
+    assert extract(header + lookup + words(1, 14, 1, 8, 2, 4, 4, 1, 1, 2)) == baseline
+
+
+def check_progressive_preview(capture):
+    # Flat 4:4:4 progressive JPEG with one DC and three AC scans. Coefficients
+    # plus source planes use 108 MiB. Keeping them for RGBA would add 48 MiB.
+    def marker(code, data):
+        return pack('>BBH', 255, code, len(data) + 2) + data
+
+    def render(w, h):
+        blocks = w * h // 64
+        data = b'\xff\xd8' + marker(219, b'\0' + b'\1' * 64)
+        data += marker(194, pack('>BHHB', 8, h, w, 3) + b'\1\x11\0\2\x11\0\3\x11\0')
+        data += marker(196, (b'\0\1' + bytes(16)) + (b'\x10\1' + bytes(16)))
+        data += marker(218, b'\3\1\0\2\0\3\0\0\0\0') + bytes(3 * blocks // 8)
+        for component in range(1, 4):
+            data += marker(218, bytes([1, component, 0, 1, 63, 0])) + bytes(blocks // 8)
+        doc = PDF()
+        image = doc.stream(data + b'\xff\xd9', f'/Type /XObject /Subtype /Image /Width {w} /Height {h} '
+                           '/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode')
+        doc.page('q 64 0 0 48 0 0 cm /I Do Q', f'/XObject << /I {image} >>', box='0 0 64 48')
+        return capture(doc.finish())
+
+    assert render(4096, 3072) == render(64, 64)
+
+
+def check_reduced_flate(capture):
+    def image(width, height, rgb, gray=None, damage=False, params=''):
+        doc = PDF()
+        dims = f'/Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /Filter /FlateDecode'
+        mask = ''
+        if gray is not None:
+            alpha = doc.stream(zlib.compress(gray), dims + ' /ColorSpace /DeviceGray')
+            mask = f'/SMask {alpha}'
+        data = zlib.compress(rgb)
+        if damage:
+            data = data[:-1] + bytes([data[-1] ^ 1])
+        pixels = doc.stream(data, f'{dims} /ColorSpace /DeviceRGB {mask} {params}')
+        doc.page('q 1025 0 0 2 0 0 cm /Im Do Q', f'/XObject << /Im {pixels} >>', box='0 0 1025 2')
+        return doc.finish()
+
+    # Odd final column and row, >3 ring wraps, and independently reduced alpha.
+    rgb = (bytes([100, 0, 0, 0, 20, 200])*4096 + bytes([10, 30, 90]))*8 + bytes([60, 40, 20])*8193
+    alpha = (bytes([0, 254])*4096 + bytes([255]))*8 + bytes([200])*8193
+    reference = bytes([50, 10, 100])*1024 + bytes([10, 30, 90]) + bytes([60, 40, 20])*1025
+    ref_alpha = bytes([127])*1024 + bytes([255]) + bytes([200])*1025
+    assert capture(image(8193, 9, rgb, alpha)) == capture(image(1025, 2, reference, ref_alpha))
+    # Cycle through PNG filters, including an Up row that reads across bands.
+    stride = 8193 * 3
+    encoded, above = bytearray(), bytes(stride)
+    for y, mode in enumerate([0, 1, 2, 3, 4, 1, 3, 4, 2]):
+        row = rgb[y * stride:(y + 1) * stride]
+        encoded.append(mode)
+        for x, value in enumerate(row):
+            left, up, corner = row[x - 3] if x >= 3 else 0, above[x], above[x - 3] if x >= 3 else 0
+            p = left + up - corner
+            paeth = min((left, up, corner), key=lambda v: abs(p - v))
+            encoded.append((value - (0, left, up, (left + up) // 2, paeth)[mode]) % 256)
+        above = row
+    params = '/DecodeParms << /Predictor 15 /Colors 3 /Columns 8193 >>'
+    assert capture(image(8193, 9, encoded, alpha, params=params)) == capture(image(1025, 2, reference, ref_alpha))
+    capture(image(8193, 9, encoded, params=params.replace('8193', '8192')), EXR_FORMAT)
+    capture(image(8193, 9, encoded[:-1], params=params), EXR_FORMAT)
+    encoded[0] = 5
+    capture(image(8193, 9, encoded, params=params), EXR_FORMAT)
+    # A partial final block is padded to exactly 16 RGB pixels.
+    pixels = bytes([6, 30, 12])*11
+    assert capture(image(11, 1, pixels)) == capture(image(11, 1, pixels+bytes(15)))
+    capture(image(11, 1, pixels+bytes(14)), EXR_FORMAT)
+    capture(image(11, 1, pixels+bytes(14)+b'\1'), EXR_FORMAT)
+    capture(image(8193, 9, rgb[:-1]), EXR_FORMAT)
+    capture(image(8193, 9, rgb+b'\0'), EXR_FORMAT)
+    capture(image(8193, 9, rgb, damage=True), EXR_FORMAT)
+    capture(image(16385, 1, b''), EXR_LIMIT)
+    capture(image(8192, 4097, b''), EXR_LIMIT)
+
+    # Six independent PNG-predictor images fit in the decoded cache. Growing
+    # each by every power of two would exhaust the shared page work budget.
+    def panel(count):
+        doc = PDF()
+        raw = zlib.compress((b'\x02' + bytes(2880 * 3)) * 1440, 1)
+        attrs = ('/Type /XObject /Subtype /Image /Width 2880 /Height 1440 /BitsPerComponent 8 '
+                 '/ColorSpace /DeviceRGB /Filter /FlateDecode '
+                 '/DecodeParms << /Predictor 10 /Colors 3 /Columns 2880 >>')
+        objects = ' '.join(f'/I{i} {doc.stream(raw, attrs)}' for i in range(count))
+        ops = ' '.join(f'/I{i} Do' for i in range(count))
+        doc.page('64 0 0 32 0 0 cm ' + ops, f'/XObject << {objects} >>', box='0 0 64 32')
+        return capture(doc.finish())
+
+    assert panel(6) == panel(1)
+
+    # Only a small display preview may cross 32 Mi pixels. Supply the
+    # large gray plane in bands to keep the test's memory use bounded.
+    def gray_preview(width, height, valid=True):
+        doc = PDF()
+        payload = b''
+        if valid:
+            encoder = zlib.compressobj(1)
+            band = b'\x40' * (width * 64)
+            payload = b''.join(encoder.compress(band) for _ in range(height // 64))
+            payload += encoder.compress(band[:width * (height % 64)]) + encoder.flush()
+        bitmap = doc.stream(payload, f'/Type /XObject /Subtype /Image /Width {width} /Height {height} '
+                            '/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode')
+        doc.page('q 64 0 0 32 0 0 cm /Im Do Q', f'/XObject << /Im {bitmap} >>', box='0 0 64 32')
+        return doc.finish()
+
+    assert capture(gray_preview(8192, 4097)) == capture(gray_preview(64, 32))
+    capture(gray_preview(8192, 8193, False), EXR_LIMIT)
+
+
+def check_legacy_text(sdk, capture):
+    def mapping(code, target, width=2):
+        css = f'<{"0" * width}> <{"F" * width}>'
+        return (f'begincmap 1 begincodespacerange {css} endcodespacerange '
+                f'1 beginbfchar <{code:0{width}X}> <{target}> endbfchar endcmap')
+
+    def symbolic(base, glyph, code, mapped=None):
+        doc = PDF()
+        cmap = f'/ToUnicode {doc.stream(mapped)}' if mapped else ''
+        encoding = f'/Encoding << /Differences [{code} /{glyph}] >>' if glyph else ''
+        face = (f'<< /Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar {code} /LastChar {code} '
+                f'/Widths [500] {encoding} {cmap} >>')
+        doc.page(f'0 0 2 2 re f BT 3 Tr /F 10 Tf <{code:02X}> Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    # Gaps inside a codespace may use a known glyph. Actual assignments win,
+    # including intentional replacement characters and empty text.
+    assert symbolic('ABCDEF+CMEX10', 'summationdisplay', 88, mapping(65, '0041')) == '\u2211'
+    assert symbolic('CMEX10', 'summationtext', 80, mapping(80, '0058')) == 'X'
+    assert symbolic('CMEX10', 'summationtext', 80, mapping(80, 'FFFD')) == '\ufffd'
+    assert symbolic('CMSY7', 'minus', 33, mapping(33, '0000')) == '\u2212'
+    assert symbolic('CMEX10', 'summationtext', 80, mapping(80, '')) == ''
+    assert symbolic('CMEX10', 'summationtextual', 80) == '\ufffd'
+    assert symbolic('MSAM7', 'square', 3) == '\u25a1'
+    assert symbolic('ABCDEF+Dingbats', 'a19', 51) == '\u2713'
+    assert symbolic('Unrelated', 'a19', 51) == '\ufffd'
+    assert symbolic('Unrelated', 'square', 3) == '\ufffd'
+    assert symbolic('NotCMEX10', 'summationtext', 80) == '\ufffd'
+
+    def indexed(last):
+        doc = PDF()
+        proc = doc.stream('500 0 d0')
+        names = f'/uni00000024 /uni00000025 /{last}'
+        face = f'''<< /Type /Font /Subtype /Type3 /FontBBox [0 0 500 500] /FontMatrix [.001 0 0 .001 0 0]
+          /FirstChar 65 /LastChar 67 /Widths [500 500 500] /Encoding << /Differences [65 {names}] >>
+          /CharProcs << /uni00000024 {proc} /uni00000025 {proc} /{last} {proc} >> >>'''
+        doc.page('0 0 2 2 re f BT /F 10 Tf (ABC) Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1]
+
+    assert indexed('uni00000026') == b'ABC'
+    assert indexed('uni00000028') != b'ABC'
+
+    # The local shaping oracle has a unique f and i, and deliberately
+    # identical A and V outlines. Test both success and ambiguity.
+    from run_native import FontInput, OpenOptions
+    raw = (Path(__file__).parent / 'fixtures/shaping/shaping.ttf').read_bytes()
+    font, error = c.c_void_p(), Error()
+    sdk.exr_font_create.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p, c.POINTER(Error)]
+    sdk.exr_font_free.argtypes = [c.c_void_p]
+    sdk.exr_font_free.restype = None
+    assert not sdk.exr_font_create(c.byref(FontInput(raw, len(raw), 0)), 1, c.byref(font), c.byref(error))
+    options = OpenOptions(size=c.sizeof(OpenOptions), font=font)
+
+    def subset(name, target=None, program=raw):
+        doc = PDF()
+        file = doc.stream(program)
+        cmap = f'/ToUnicode {doc.stream(mapping(4, target, 4))}' if target else ''
+        cid = doc.obj(f'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDToGIDMap /Identity '
+                      f'/FontDescriptor << /Type /FontDescriptor /FontFile2 {file} >> >>')
+        face = (f'<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H '
+                f'/DescendantFonts [{cid}] {cmap} >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <000400050002> Tj ET', f'/Font << /F {face} >>')
+        return doc.finish()
+
+    try:
+        name = 'ABCDEF+EXRShapingOracle'
+        before = capture(subset(name))
+        after = capture(subset(name), options=c.byref(options))
+        assert before[0] == after[0]
+        assert before[1].decode() == '\ufffd' * 3
+        assert after[1].decode() == 'fi\ufffd'
+        assert capture(subset('Other'), options=c.byref(options)) == before
+        assert capture(subset(name, 'FFFD'), options=c.byref(options))[1].decode() == '\ufffdi\ufffd'
+    finally:
+        sdk.exr_font_free(font)
+
+    # The original test font has the same outline for A, V and other
+    # letters. Use each simple glyph's last padding byte to fit one
+    # axis-select instruction. Geometry, glyph order and size stay fixed.
+    def hinted(axes, long_loca=False):
+        result = bytearray(raw)
+        records = {raw[at:at+4]: at for at in range(12, 12 + 16*unpack_from('>H', raw, 4)[0], 16)}
+        tables = {key: unpack_from('>II', raw, at+8) for key, at in records.items()}
+        head, _ = tables[b'head']
+        loca, size = tables[b'loca']
+        glyf, _ = tables[b'glyf']
+        maxp, _ = tables[b'maxp']
+        assert unpack_from('>H', raw, head+50)[0] == 0
+        offsets = [2*n for n in unpack_from('>' + 'H'*(size//2), raw, loca)]
+        result[maxp+26:maxp+28] = b'\0\1'
+        for glyph, axis in axes.items():
+            at, end = glyf+offsets[glyph], glyf+offsets[glyph+1]
+            assert raw[at:at+2] == b'\0\1' and raw[at+12:at+14] == b'\0\0' and raw[end-1] == 0
+            result[at+12:end] = bytes([0, 1, axis]) + raw[at+14:end-1]
+        if long_loca:
+            result[head+50:head+52] = b'\0\1'
+            at = records[b'loca'] + 8
+            result[at:at+8] = pack('>II', len(result), 4*len(offsets))
+            result.extend(pack('>'+'I'*len(offsets), *offsets))
+        return bytes(result)
+
+    def read_hinted(host, embedded):
+        font, error = c.c_void_p(), Error()
+        source = FontInput(host, len(host), 0)
+        assert not sdk.exr_font_create(c.byref(source), 1, c.byref(font), c.byref(error))
+        options = OpenOptions(size=c.sizeof(OpenOptions), font=font)
+        try:
+            pdf = subset(name, program=embedded)
+            image, text = capture(pdf, options=c.byref(options))
+            assert image == before[0]
+            return text.decode()
+        finally:
+            sdk.exr_font_free(font)
+
+    for long_loca in False, True:
+        host = hinted({2: 0, 3: 1}, long_loca)
+        assert read_hinted(host, hinted({2: 0}, not long_loca)) == 'fiA'
+        assert read_hinted(host, hinted({2: 1}, not long_loca)) == 'fiV'
+        assert read_hinted(host, raw) == 'fi\ufffd'
+        assert read_hinted(hinted({2: 1, 3: 1}, long_loca), hinted({2: 1})) == 'fi\ufffd'
+
+
+def check_ocr(sdk, path):
+    handle = c.c_void_p
+    sdk.exr_fixed_load_text.argtypes = [handle, c.c_size_t, handle, c.POINTER(handle), c.POINTER(Error)]
+    sdk.exr_fixed_text_string.argtypes = [handle, c.POINTER(c.c_size_t)]
+    sdk.exr_fixed_text_string.restype = handle
+    sdk.exr_fixed_text_free.argtypes = [handle]
+    sdk.exr_fixed_text_free.restype = None
+
+    def capture(data, expected=0, options=None):
+        path.write_bytes(data)
+        doc, layer, bitmap, error = handle(), handle(), Bitmap(), Error()
+        assert sdk.exr_fixed_open(str(path).encode(), options, c.byref(doc), c.byref(error)) == 0, error.message
+        try:
+            status = sdk.exr_fixed_render(doc, 0, 1, None, c.byref(bitmap), c.byref(error))
+            assert status == expected, (status, error.message)
+            if status:
+                assert not bitmap.pixels
+                return
+            pixels = b''.join(c.string_at(bitmap.pixels + y * bitmap.stride, 4 * bitmap.width)
+                              for y in range(bitmap.height))
+            assert min(pixels) < 255
+            assert sdk.exr_fixed_load_text(doc, 0, None, c.byref(layer), c.byref(error)) == 0, error.message
+            length = c.c_size_t()
+            address = sdk.exr_fixed_text_string(layer, c.byref(length))
+            return pixels, c.string_at(address, length.value) if length.value else b''
+        finally:
+            if layer.value:
+                sdk.exr_fixed_text_free(layer)
+            sdk.exr_bitmap_free(c.byref(bitmap))
+            sdk.exr_fixed_free(doc)
+
+    check_legacy_text(sdk, capture)
+    check_render_compatibility(capture)
+    check_math_alternates(sdk, capture)
+    check_progressive_preview(capture)
+    check_reduced_flate(capture)
+    controls = {}
+    for key, variant, data in examples():
+        captured = capture(data)
+        if variant:
+            assert captured == controls[key], key
+        else:
+            controls[key] = captured
+            assert captured[1] == (b'' if key == 'image-padding' else b'A')
+
+    def text_page(name, chunks, extra=''):
+        doc = PDF()
+        font = f'<< /Type /Font /Subtype /TrueType /BaseFont /{name} /Encoding /WinAnsiEncoding {extra} >>'
+        streams = ' '.join(doc.stream(chunk) for chunk in chunks)
+        doc.page('', f'/Font << /F {font} >>', stream=f'[{streams}]')
+        return doc.finish()
+
+    # Keep the stream join inside a string byte-exact, even for the same letters.
+    chunks = ['0 g 1 1 8 8 re f 0 0 0 RG', 'BT 3 Tr /F 12 Tf 5 5 Td (0 0 0 RG', 'BT) Tj ET']
+    for family in ('TimesNewRoman', 'Arial', 'CourierNew'):
+        for style in ('', ',Bold', ',Italic', ',BoldItalic'):
+            assert capture(text_page(family + style, chunks))[1] == b'0 0 0 RGBT'
+    capture(text_page('ArialUnknown', chunks), EXR_FORMAT)
+    capture(text_page('Arial', chunks, '/FirstChar 65 /LastChar 66 /Widths [600]'), EXR_FORMAT)
+    capture(text_page('Arial', ['0 0 RG', 'BT ET']), EXR_FORMAT)
+    capture(text_page('Arial', ['0 0 0 RG', 'BTX']), EXR_FORMAT)
+
+    # A short payload, nonzero tail, long pad or unrelated image type stays invalid.
+    for bits, data in [(1, bytes(7)), (1, bytes(8) + b'\1'), (1, bytes(25)), (8, bytes(65))]:
+        doc = PDF()
+        image = doc.stream(zlib.compress(data), '/Type /XObject /Subtype /Image /Width 8 /Height 8 '
+                           f'/Filter /FlateDecode /BitsPerComponent {bits} /ColorSpace /DeviceGray')
+        doc.page('q 8 0 0 8 0 0 cm /I Do Q', f'/XObject << /I {image} >>')
+        capture(doc.finish(), EXR_FORMAT)
+
+
+def check_optional_content(sdk, path):
+    doc = PDF()
+    first = doc.obj('<< /Type /OCG /Name (Red) >>')
+    second = doc.obj('<< /Type /OCG /Name (Green) >>')
+    doc.catalog = (f'/OCProperties << /OCGs [{first} {second}] /D << /OFF [{first}] '
+                   f'/Locked [{second}] >> >>')
+    member = doc.obj(f'<< /Type /OCMD /P /AllOn /OCGs [{first} {second}] >>')
+    # A hidden span still changes the graphics state. The blue rectangle
+    # following it must keep that color, independent of the layer switch.
+    doc.page('/OC /A BDC /Span BMC 1 0 0 rg 0 0 8 8 re f EMC 0 0 1 rg EMC '
+             '8 0 8 8 re f /OC /M BDC 0 1 0 rg 16 0 8 8 re f EMC',
+             f'/Properties << /A {first} /M {member} >>', box='0 0 24 8')
+    path.write_bytes(doc.finish())
+    handle, error = c.c_void_p(), Error()
+    assert sdk.exr_fixed_open(str(path).encode(), None, c.byref(handle), c.byref(error)) == 0
+    change = sdk.exr_pdf_set_layer_visibility
+    change.argtypes = [c.c_void_p, c.c_uint32, c.c_int, c.POINTER(Error)]
+
+    def colors():
+        image = Bitmap()
+        assert sdk.exr_fixed_render(handle, 0, 1, None, c.byref(image), c.byref(error)) == 0, error.message
+        try:
+            return tuple(c.string_at(image.pixels + 4*x, 3).hex() for x in (4, 12, 20))
+        finally:
+            sdk.exr_bitmap_free(c.byref(image))
+
+    try:
+        default = colors()
+        assert default == ('ffffff', '0000ff', 'ffffff')
+        assert change(handle, 4, 0, c.byref(error)) != 0
+        assert change(handle, 3, 2, c.byref(error)) != 0
+        assert change(handle, 3, 1, c.byref(error)) == 0
+        assert colors() == ('ff0000', '0000ff', '00ff00')
+        assert change(handle, 3, -1, c.byref(error)) == 0
+        assert colors() == default
+    finally:
+        sdk.exr_fixed_free(handle)
 
 
 def main(library):
@@ -25,6 +598,8 @@ def main(library):
     sdk.exr_fixed_free.restype = None
     sdk.exr_bitmap_free.argtypes = [c.POINTER(Bitmap)]
     sdk.exr_bitmap_free.restype = None
+    with tempfile.TemporaryDirectory() as directory:
+        check_optional_content(sdk, Path(directory) / 'layers.pdf')
     paints = [(8, 8, color + b' rg 0 0 8 8 re f') for color in (b'1 0 0', b'0 1 0')]
     rgba = [bytes([255, 0, 0, 255]), bytes([0, 255, 0, 255])]
 
@@ -46,6 +621,7 @@ def main(library):
 
     with tempfile.TemporaryDirectory() as temporary:
         path = Path(temporary) / 'pages.pdf'
+        check_ocr(sdk, path)
         path.write_bytes(pdf(paints * 5000))
         read(path, [9999, 0, 4999, 5000, 9998])
         path.write_bytes(pdf(paints * 5000 + paints[:1]))

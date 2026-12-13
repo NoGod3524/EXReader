@@ -26,6 +26,35 @@ static void file_text_equal(const char *path,const char *expected) {
   assert(exr_edit_docx_open(path,NULL,&readback,&error)==EXR_OK);
   char *actual=model_text(readback);assert(!strcmp(expected,actual));free(actual);exr_edit_doc_free(readback);
 }
+/* Hold an ordinary Windows read handle that denies delete sharing. */
+static HANDLE block_replace(const wchar_t *path) {
+  HANDLE reader=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,
+                            OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+  assert(reader!=INVALID_HANDLE_VALUE);return reader;
+}
+static DWORD WINAPI finish_read(void *reader) {
+  Sleep(80);return CloseHandle((HANDLE)reader) ? 0:1;
+}
+static void save_contention(const char *path,const char *before,const char *after) {
+  wchar_t *target=host_wide(path,strlen(path));assert(target);
+  DWORD attributes=GetFileAttributesW(target);assert(attributes!=INVALID_FILE_ATTRIBUTES);
+  assert(SetFileAttributesW(target,attributes|FILE_ATTRIBUTE_READONLY));
+  assert(!de_save() && de_save_error==ERROR_ACCESS_DENIED && de.dirty);
+  assert(SetFileAttributesW(target,attributes));
+  file_text_equal(path,before);same_text(after);
+
+  HANDLE reader=block_replace(target);
+  assert(!de_save() && de_save_error && de.dirty);
+  assert(CloseHandle(reader));file_text_equal(path,before);same_text(after);
+  reader=block_replace(target);
+  HANDLE worker=CreateThread(NULL,0,finish_read,reader,0,NULL);assert(worker);
+  de_key('S',1,0);
+  assert(WaitForSingleObject(worker,5000)==WAIT_OBJECT_0);
+  DWORD code=1;assert(GetExitCodeThread(worker,&code) && !code);CloseHandle(worker);
+  assert(!de.dirty && !de_save_error && de.saved);
+  file_text_equal(path,after);free(target);
+  puts("PASS read-only and locked saves retain both copies; short lock released during Ctrl+S");
+}
 static void reset_caret(void) {
   de_pos p=de_start(0);
   while(exr_edit_block_at(de.doc,p.block)->kind!=EXR_EDIT_PARAGRAPH)p.block++;
@@ -252,7 +281,7 @@ int main(int argc,char **argv) {
   const exr_edit_block *first=exr_edit_block_at(de.doc,de.caret.view);
   assert(first->runs[0].text_size>=3 && !memcmp(first->runs[0].text,"ABC",3));
   printf("2 typed=ABC dirty=%d ",de.dirty);
-  char *typed=model_text(de.doc);de_key('S',1,0);file_text_equal(path,typed);free(typed);
+  char *typed=model_text(de.doc);save_contention(path,original,typed);free(typed);
   for(int i=0;i<3;i++)de_key(VK_BACK,0,0);same_text(original);
   de_key('S',1,0);file_text_equal(path,original);
   puts("write/open ABC=1; backspace=3 write/open restored_original=1 PASS");

@@ -2,7 +2,8 @@
 import { abortError, checkAbort, fetchPart } from "./range.mjs";
 
 const methods = ["open","openUrl","render","renderTile","text","pageInfo","textLayer","annotations","links","metadata",
-  "outline","structure","formFields","setFormField","save","close"];
+  "outline","structure","formFields","setFormField","setCalculatedFormFields","xfaFields","setXfaFields",
+  "ocgs","signatures","verifySignature","setLayerVisibility","save","close"];
 const optionsAt = {openUrl:1,render:2,renderTile:2,textLayer:1};
 
 /** Exactly one operation per instance, with cancellation before dispatch.

@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-#include "pdf_internal.h"
-#include "exr/pdf_edit.h"
+#include "pdf_form_internal.h"
 #include <inttypes.h>
 static const char *const property_keys[]={
   "http://purl.org/dc/terms/description","http://purl.org/dc/terms/creator",
@@ -536,13 +535,6 @@ done:
 
 /* AcroForm uses the same bounded object arena and revision writer as annotation
    editing. IDs, never arena pointers, survive lazy indirect-object resolution. */
-typedef struct { uint32_t id,raw; } form_reference;
-typedef struct { uint32_t id,raw,inherit[8]; form_reference *widgets; size_t widget_count; } form_entry;
-typedef struct {
-  exr_pdf_file *file; exr_pdf_form_options options; exr_error *error;
-  exr_pdf_form_field *fields; form_entry *entries; size_t count,widgets,text_bytes,nodes;
-  unsigned char *seen; uint32_t *pages; uint32_t acroform,acroform_raw; unsigned issues;
-} form_reader;
 static const char *const form_inherited[]={"FT","Ff","V","DV","DA","Q","MaxLen","Opt"};
 static exr_status form_resolve(form_reader *r,uint32_t raw,uint32_t *id) {
   return exr_pdf_resolve(r->file,raw,id,r->error);
@@ -687,6 +679,7 @@ static exr_status form_widget(form_reader *r,size_t field_index,uint32_t raw,uin
 }
 static exr_status form_walk(form_reader *r,uint32_t raw,uint32_t parent,const char *prefix,const uint32_t inherited[8],size_t depth,unsigned issues) {
   uint32_t id,local[8],kids,at,parent_id,subtype,action,flags,maxlen; size_t i,index,child_count=0,widget_count=0;
+  unsigned parent_actions=issues&EXR_PDF_FORM_ACTIONS;
   char *partial=NULL,*name=NULL; exr_pdf_form_field *field; form_entry *entry; exr_status status;
   if(depth>r->options.max_depth) return exr_fail(r->error,EXR_LIMIT,"PDF field tree depth exceeded");
   if(++r->nodes>32768) return exr_fail(r->error,EXR_LIMIT,"PDF field tree node budget exceeded");
@@ -731,6 +724,7 @@ static exr_status form_walk(form_reader *r,uint32_t raw,uint32_t parent,const ch
   for(i=0;i<r->count;i++) if(!strcmp(name,r->fields[i].name)) { status=exr_fail(r->error,EXR_FORMAT,"PDF form qualified names are ambiguous"); goto done; }
   status=form_charge(r,strlen(name)+1); if(status!=EXR_OK) goto done;
   index=r->count++; field=&r->fields[index]; entry=&r->entries[index]; field->struct_size=sizeof(*field); field->name=name; name=NULL;
+  entry->parent_actions=parent_actions;
   entry->id=id; entry->raw=raw; memcpy(entry->inherit,local,sizeof(local)); field->issues=r->issues|issues;
   if(!form_kind(r,raw,EXR_PDF_REF)) field->issues|=EXR_PDF_FORM_DIRECT;
   status=form_uint(r,local[1],&flags); if(status==EXR_OK) status=form_uint(r,local[6],&maxlen); if(status!=EXR_OK) goto done;
@@ -775,6 +769,12 @@ static exr_status form_scan(form_reader *r) {
   status=form_resolve(r,r->acroform_raw,&r->acroform);
   if(status!=EXR_OK || r->acroform==EXR_PDF_NONE || form_kind(r,r->acroform,EXR_PDF_NULL)) return status;
   if(!form_kind(r,r->acroform,EXR_PDF_DICT)) return exr_fail(r->error,EXR_FORMAT,"PDF AcroForm is not a dictionary");
+  if(r->xfa_only) {
+    status=form_get(r,r->acroform,"Fields",&fields);
+    if(status!=EXR_OK) return status;
+    if(fields==EXR_PDF_NONE || (form_kind(r,fields,EXR_PDF_ARRAY) &&
+       exr_pdf_value_at(r->file,fields)->first==EXR_PDF_NONE)) return EXR_OK;
+  }
   r->fields=calloc(r->options.max_fields,sizeof(*r->fields)); r->entries=calloc(r->options.max_fields,sizeof(*r->entries));
   r->seen=calloc(EXR_PDF_MAX_VALUES,1); r->pages=malloc(EXR_PDF_MAX_VALUES*sizeof(*r->pages));
   if(!r->fields || !r->entries || !r->seen || !r->pages) return exr_fail(r->error,EXR_MEMORY,"PDF form snapshot allocation failed");
@@ -841,10 +841,13 @@ static void form_pdf_name(pdf_writer *w,const char *s) {
 static size_t form_option_index(const exr_pdf_form_field *f,const char *s) {
   size_t i; for(i=0;i<f->option_count;i++) if(!strcmp(f->options[i].value,s)) return i; return SIZE_MAX;
 }
-static exr_status form_change_valid(form_reader *r,size_t index,const exr_pdf_form_change *change,int extended) {
+typedef enum { FORM_BASE,FORM_EXTENDED,FORM_CALCULATED,FORM_XFA } form_mode;
+static exr_status form_change_valid(form_reader *r,size_t index,const exr_pdf_form_change *change,form_mode extended,int derived) {
   exr_pdf_form_field *f=&r->fields[index]; size_t i,j; exr_status status; uint32_t q;
-  if(f->issues || f->kind==EXR_PDF_FIELD_UNKNOWN) return exr_fail(r->error,EXR_UNSUPPORTED,"PDF field has unsupported type, direct objects, XFA or actions");
-  if(f->flags&1) return exr_fail(r->error,EXR_ARGUMENT,"PDF field is read only");
+  /* Only FORM_CALCULATED validates the entire action graph before serialization. */
+  unsigned allowed=extended==FORM_CALCULATED ? EXR_PDF_FORM_ACTIONS : extended==FORM_XFA ? EXR_PDF_FORM_XFA : 0;
+  if((f->issues&~allowed) || f->kind==EXR_PDF_FIELD_UNKNOWN) return exr_fail(r->error,EXR_UNSUPPORTED,"PDF field has unsupported type, direct objects, XFA or actions");
+  if((f->flags&1) && !derived) return exr_fail(r->error,EXR_ARGUMENT,"PDF field is read only");
   if(change->value_count>4096 || (change->value_count && !change->values)) return exr_fail(r->error,EXR_ARGUMENT,"Invalid PDF field value list");
   for(i=0;i<change->value_count;i++) {
     status=text_valid(change->values[i],0,1,r->error); if(status!=EXR_OK) return status;
@@ -1142,9 +1145,63 @@ static void form_widget_write(pdf_writer *w,form_reader *r,size_t field_index,si
   } else format(w,"%" PRIu32 " 0 R >>",off);
   literal(w," >>\nendobj\n");
 }
-static exr_status form_write(int extended,const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
+/* Give the replacement packet its own object. An alias in another packet,
+   a file attachment or another stream keeps pointing at the original. */
+static void xfa_stream(pdf_writer *w,const exr_pdf_xfa_packet *packet,uint32_t object) {
+  const exr_pdf_value *stream=exr_pdf_value_at(w->file,packet->stream);
+  if(!stream || stream->kind!=EXR_PDF_STREAM) { w->status=exr_fail(w->error,EXR_FORMAT,"Missing XFA stream");return; }
+  begin_object(w,object,0);
+  literal(w,"<<");
+  for(uint32_t key=stream->first;key!=EXR_PDF_NONE && w->status==EXR_OK;) {
+    uint32_t value=exr_pdf_value_at(w->file,key)->next;
+    if(exr_pdf_name_is(w->file,key,"F") || exr_pdf_name_is(w->file,key,"Params")) {
+      w->status=exr_fail(w->error,EXR_UNSUPPORTED,"XFA data requires external file or checksum");return;
+    }
+    if(!exr_pdf_name_is(w->file,key,"Length") && !exr_pdf_name_is(w->file,key,"Filter") &&
+       !exr_pdf_name_is(w->file,key,"DecodeParms") && !exr_pdf_name_is(w->file,key,"DL")) {
+      literal(w," ");serialized(w,key,NULL,0);literal(w," ");serialized(w,value,NULL,0);
+    }
+    key=exr_pdf_value_at(w->file,value)->next;
+  }
+  format(w," /Length %zu >>\nstream\n",packet->xml.size);
+  add(w,packet->xml.data,packet->xml.size);
+  literal(w,"\nendstream\nendobj\n");
+}
+static void form_dictionary(pdf_writer *w,uint32_t form,const exr_pdf_xfa_packet *packet,uint32_t object) {
+  static const char *const skip[]={"XFA"};
+  dictionary(w,form,skip,object==EXR_PDF_NONE ? 0 : 1);
+  if(object==EXR_PDF_NONE || w->status!=EXR_OK) return;
+  literal(w," /XFA ");
+  if(packet->slot==EXR_PDF_NONE) { format(w,"%" PRIu32 " 0 R",object);return; }
+  literal(w,"[");
+  uint32_t at=exr_pdf_value_at(w->file,packet->container)->first;
+  while(at!=EXR_PDF_NONE && w->status==EXR_OK) {
+    if(at==packet->slot) format(w,"%" PRIu32 " 0 R",object);
+    else serialized(w,at,NULL,0);
+    literal(w," ");
+    at=exr_pdf_value_at(w->file,at)->next;
+  }
+  literal(w,"]");
+}
+static exr_status form_check_signatures(form_reader *r) {
+  uint32_t flags=0;
+  exr_status status=form_uint(r,exr_pdf_get(r->file,r->acroform,"SigFlags"),&flags);
+  if(status!=EXR_OK) return status;
+  if(flags&1) return exr_fail(r->error,EXR_UNSUPPORTED,"PDF form contains signatures");
+  for(size_t i=0;i<r->count;i++) if(r->fields[i].kind==EXR_PDF_FIELD_SIGNATURE) {
+    uint32_t v;
+    status=form_resolve(r,r->entries[i].inherit[2],&v);
+    if(status!=EXR_OK) return status;
+    if(v!=EXR_PDF_NONE && !form_kind(r,v,EXR_PDF_NULL))
+      return exr_fail(r->error,EXR_UNSUPPORTED,"Cannot update a signed PDF form");
+  }
+  return EXR_OK;
+}
+static exr_status form_write(form_mode extended,const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
   const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *e) {
   pdf_writer w={0}; form_reader r={0}; exr_pdf_form_write_options config=exr_pdf_form_write_defaults(); exr_pdf_revision_info revision;
+  exr_pdf_form_plan plan={0}; exr_pdf_xfa_packet xfa={0}; uint32_t xfa_number=EXR_PDF_NONE;
+  r.xfa_only=extended==FORM_XFA;
   size_t i,j,k,*indices=NULL,next=0,work=0; uint32_t object,generation,root,root_generation; exr_status status;
   static const char *const value_skip[]={"V","I"},*const catalog_skip[]={"AcroForm"};
   if(out) *out=NULL;
@@ -1163,14 +1220,41 @@ static exr_status form_write(int extended,const void *data,size_t size,const exr
   status=form_scan(&r); if(status!=EXR_OK) goto done;
   if(!count) { status=output(&w,data,out,out_size); goto done; }
   status=permission(w.file,e); if(status!=EXR_OK) goto done;
-  if(r.issues&EXR_PDF_FORM_XFA) { status=exr_fail(e,EXR_UNSUPPORTED,"XFA PDF form editing is unsupported"); goto done; }
-  indices=malloc(count*sizeof(*indices)); if(!indices) { status=exr_fail(e,EXR_MEMORY,"PDF form change allocation failed"); goto done; }
+  if(extended!=FORM_XFA && (r.issues&EXR_PDF_FORM_XFA)) { status=exr_fail(e,EXR_UNSUPPORTED,"XFA PDF form editing is unsupported"); goto done; }
+  indices=malloc((extended==FORM_CALCULATED && r.count>count ? r.count : count)*sizeof(*indices)); if(!indices) { status=exr_fail(e,EXR_MEMORY,"PDF form change allocation failed"); goto done; }
   for(i=0;i<count;i++) {
     status=text_valid(changes[i].name,1,0,e); if(status!=EXR_OK) goto done;
     for(j=0;j<i;j++) if(!strcmp(changes[i].name,changes[j].name)) { status=exr_fail(e,EXR_ARGUMENT,"PDF field changed more than once"); goto done; }
+    if(extended==FORM_XFA) {
+      if(changes[i].value_count!=1 || !changes[i].values) {
+        status=exr_fail(e,EXR_ARGUMENT,"XFA changes require one value");goto done;
+      }
+      status=text_valid(changes[i].values[0],0,0,e);
+      if(status!=EXR_OK) goto done;
+      if(!r.count) continue;
+    }
     for(j=0;j<r.count;j++) if(!strcmp(changes[i].name,r.fields[j].name)) break;
     if(j==r.count) { status=exr_fail(e,EXR_ARGUMENT,"PDF form field was not found"); goto done; }
-    indices[i]=j; status=form_change_valid(&r,j,&changes[i],extended); if(status!=EXR_OK) goto done;
+    indices[i]=j; status=form_change_valid(&r,j,&changes[i],extended,0); if(status!=EXR_OK) goto done;
+  }
+  if(extended==FORM_CALCULATED || extended==FORM_XFA) {
+    status=form_check_signatures(&r);
+    if(status!=EXR_OK) goto done;
+  }
+  if(extended==FORM_XFA) {
+    status=exr_pdf_prepare_xfa(&r,changes,count,indices,&xfa);
+    if(status!=EXR_OK) goto done;
+    if(!r.count) count=0;
+  }
+  if(extended==FORM_CALCULATED) {
+    status=exr_pdf_form_evaluate(&r,changes,indices,count,&plan);
+    if(status!=EXR_OK) goto done;
+    changes=plan.changes;
+    for(i=count;i<plan.count;i++) {
+      status=form_change_valid(&r,indices[i],&changes[i],extended,1);
+      if(status!=EXR_OK) goto done;
+    }
+    count=plan.count;
   }
   exr_pdf_revision(w.file,&revision); next=revision.size;
   status=exr_pdf_object_identity(w.file,exr_pdf_root(w.file),&root,&root_generation,e); if(status!=EXR_OK) goto done;
@@ -1193,25 +1277,43 @@ static exr_status form_write(int extended,const void *data,size_t size,const exr
     }
   }
   if(w.status!=EXR_OK) { status=w.status; goto done; }
+  if(extended==FORM_XFA) {
+    if(next>=EXR_PDF_MAX_VALUES) { status=exr_fail(e,EXR_LIMIT,"XFA packet object budget exceeded");goto done; }
+    xfa_number=(uint32_t)next++;
+    xfa_stream(&w,&xfa,xfa_number);
+    if(w.status!=EXR_OK) { status=w.status;goto done; }
+  }
   if(form_kind(&r,r.acroform_raw,EXR_PDF_REF)) {
     status=exr_pdf_resolved_identity(w.file,r.acroform_raw,r.acroform,&object,&generation,e); if(status!=EXR_OK) goto done;
     /* Partial edits cannot clear another field's appearance-generation request. */
-    begin_object(&w,object,generation); dictionary(&w,r.acroform,NULL,0); literal(&w," >>\nendobj\n");
+    begin_object(&w,object,generation); form_dictionary(&w,r.acroform,&xfa,xfa_number); literal(&w," >>\nendobj\n");
   } else {
     begin_object(&w,root,root_generation); dictionary(&w,exr_pdf_root(w.file),catalog_skip,1); literal(&w," /AcroForm ");
-    dictionary(&w,r.acroform,NULL,0); literal(&w," >> >>\nendobj\n");
+    form_dictionary(&w,r.acroform,&xfa,xfa_number); literal(&w," >> >>\nendobj\n");
   }
   finish(&w,&revision,next,EXR_PDF_NONE,EXR_PDF_NONE); status=output(&w,data,out,out_size);
 done:
+  free(xfa.xml.data);
+  exr_pdf_form_plan_free(&plan,r.count);
   free(indices); free(w.objects); free(w.bytes.data); form_dispose(&r); exr_pdf_close(w.file); return status;
 }
 
 exr_status exr_pdf_form_write(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
   const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *e) {
-  return form_write(0,data,size,changes,count,options,out,out_size,e);
+  return form_write(FORM_BASE,data,size,changes,count,options,out,out_size,e);
 }
 
 exr_status exr_pdf_form_write_ex(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
   const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *e) {
-  return form_write(1,data,size,changes,count,options,out,out_size,e);
+  return form_write(FORM_EXTENDED,data,size,changes,count,options,out,out_size,e);
+}
+
+exr_status exr_pdf_form_write_calculated(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
+  const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *e) {
+  return form_write(FORM_CALCULATED,data,size,changes,count,options,out,out_size,e);
+}
+
+exr_status exr_pdf_xfa_write(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
+  const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *e) {
+  return form_write(FORM_XFA,data,size,changes,count,options,out,out_size,e);
 }

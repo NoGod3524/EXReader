@@ -50,6 +50,8 @@ typedef struct {
 /* Internal controls/probes; limits are per document, zero disables reuse. */
 void exr_pdf_image_cache_limits(exr_pdf_file *file,size_t bytes,size_t entries);
 void exr_pdf_image_cache_report(exr_pdf_file *file,exr_pdf_image_cache_stats *out);
+exr_status exr_pdf_image_load_preview(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t color,
+  unsigned intent,exr_vector_texture **out,exr_raster_work *work,const exr_control *control,exr_error *e);
 exr_status exr_pdf_image_load_inks(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t stencil_color,
   unsigned intent,exr_vector_texture **out,exr_bitmap *inks,exr_raster_work *work,const exr_control *control,exr_error *error);
 exr_status exr_pdf_page_viewport(const exr_pdf_page_info *page,double scale,exr_viewport *out,exr_error *error);

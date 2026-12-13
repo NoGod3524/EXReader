@@ -97,9 +97,10 @@ def capture(folder, row, raw, rounds):
     """Validate the worker's evidence before crediting a complete document."""
     import numpy as np
 
-    expected = row["pages"] + int(bool(row["tile"]))
+    text_pages = len(row["indices"]) if "indices" in row else row["pages"]
+    expected = text_pages + int(bool(row["tile"]))
     pages = raw["pages"]
-    valid = pages == row["pages"]
+    valid = pages > 0 and (row["pages"] is None or pages == row["pages"])
     surfaces = raw["surfaces"]
     frames, blank = {}, []
     for surface in surfaces:
@@ -112,14 +113,14 @@ def capture(folder, row, raw, rounds):
         frame = np.frombuffer(data, np.uint8).reshape(surface["height"], surface["width"], 4)
         if not frame.size or not (frame[:, :, 3] == 255).all():
             raise ValueError("expected opaque output on white")
-        if slot == row["pages"] and frame.shape[:2] != (row["tile"]["h"], row["tile"]["w"]):
+        if slot == text_pages and frame.shape[:2] != (row["tile"]["h"], row["tile"]["w"]):
             raise ValueError("invalid tile dimensions")
         if frame.min() == 255:
             blank.append(slot + 1)
         frames[slot] = surface
 
     text = raw["text"]
-    text_ok = valid and len(text) == pages and all(isinstance(s, str) for s in text)
+    text_ok = valid and len(text) == text_pages and all(isinstance(s, str) for s in text)
     normalized = [normalize(s) for s in text] if text_ok else None
     result = dict(opened=pages > 0, pages=pages, rendered=valid and len(frames) == expected,
                   targets=len(frames), text_ok=text_ok)
@@ -128,6 +129,8 @@ def capture(folder, row, raw, rounds):
         result["text_sha256"] = sha256(json.dumps(normalized, ensure_ascii=False).encode()).hexdigest()
     if frames:
         result["rgba_sha256"] = sha256(json.dumps(surfaces, sort_keys=True).encode()).hexdigest()
+        if "indices" in row:
+            result["sizes"] = [[s["width"], s["height"]] for s in surfaces]
     if blank:
         result["white_targets"] = blank
     for key in ("warnings", "errors"):
@@ -151,6 +154,8 @@ def compare(candidate, reference, left, right):
     metrics = {}
     if a is not None and b is not None:
         metrics.update(text_metrics(a, b))
+        if "sizes" in ours and len(a) > 1:
+            metrics["text_by_target"] = [text_metrics([x], [y])["similarity"] for x, y in zip(a, b)]
     if not ours["rendered"] or not theirs["rendered"]:
         return metrics
 
@@ -174,4 +179,6 @@ def compare(candidate, reference, left, right):
     if len(samples) > 1:
         worst = min(range(len(samples)), key=lambda i: samples[i]["ssim"])
         metrics.update(worst_target=worst+1, worst_ssim=round(samples[worst]["ssim"], 8))
+        if "sizes" in ours:
+            metrics["ssim_by_target"] = [round(s["ssim"], 8) for s in samples]
     return metrics

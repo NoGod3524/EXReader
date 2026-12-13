@@ -82,7 +82,8 @@ async function wasmAdapter() {
 }
 
 const engine = await (job.engine === "wasm" ? wasmAdapter() : pdfjsAdapter());
-const targets = Array.from({ length: job.pages }, (_, i) => [i, null]);
+const indices = job.indices ?? Array.from({ length: job.pages }, (_, i) => i);
+const targets = indices.map(i => [i, null]);
 if (job.tile) targets.push([0, job.tile]);
 
 async function trial(first) {
@@ -96,7 +97,7 @@ async function trial(first) {
   }
   const open = performance.now() - start;
   if (first) result.pages = count;
-  if (count !== job.pages) fail("page count", count + " vs " + job.pages);
+  if (job.pages !== null && count !== job.pages) fail("page count", count + " vs " + job.pages);
   let render = 0;
   for (const [slot, [index, tile]] of targets.entries()) {
     if (index >= count) continue;
@@ -121,7 +122,11 @@ async function trial(first) {
   }
   if (first) {
     result.peak_mib = peak();
-    for (let i = 0; i < Math.min(count, job.pages); i++) {
+    for (const i of indices) {
+      if (i >= count) {
+        result.text.push(null);
+        continue;
+      }
       try {
         result.text.push(await engine.text(i));
       } catch (e) {

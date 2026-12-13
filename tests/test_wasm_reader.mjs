@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
+import {pdfBytes,layerBytes,dynamicForms,signatureVectors} from "./pdf_feature_fixtures.mjs";
 import { readFileSync } from "node:fs";
-import { brotliCompressSync, gzipSync } from "node:zlib";
-import { createPDFEngine, createPDFWorkerEngine } from "../wasm/pdf.mjs";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
+import { createPDFEngine, createPDFWorkerEngine, createPDFWorkerPool } from "../wasm/pdf.mjs";
 
 const wasm = readFileSync(new URL("../wasm/exreader.wasm",import.meta.url));
 assert.ok(WebAssembly.validate(wasm), "Invalid WebAssembly module");
@@ -16,7 +17,7 @@ const font = readFileSync(new URL("./fixtures/fonts/fallback.ttf",import.meta.ur
 const data = fixture("text");
 const original = data.slice();
 
-// Keep fixture strings ASCII so string lengths equal PDF byte offsets.
+// Treat fixture strings as single-byte data, including Flate image streams.
 function taggedForm() {
   const ops="BT /F 12 Tf 100 260 Td (Title) Tj " +
     "/P << /MCID 0 >> BDC 1 0 0 1 160 175 Tm (R1) Tj EMC " +
@@ -42,14 +43,32 @@ function taggedForm() {
   ];
   return pdfBytes(objects);
 }
-function pdfBytes(objects) {
-  let bytes="%PDF-1.7\n",xref="xref\n0 "+(objects.length+1)+"\n0000000000 65535 f \n";
-  for (const [i,value] of objects.entries()) {
-    xref+=String(bytes.length).padStart(10,"0")+" 00000 n \n";
-    bytes+=(i+1)+" 0 obj\n"+value+"\nendobj\n";
+async function checkScannedPage(pdf) {
+  const stream=(dict,body)=>`<< ${dict} /Length ${body.length} >>\nstream\n${body}\nendstream`;
+  function scan(padding,separator,widths) {
+    const bits=Buffer.concat([Buffer.from([85,170,85,170,85,170,85,170]),padding]);
+    return pdfBytes([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents [4 0 R 5 0 R] "+
+        "/Resources << /XObject << /I 6 0 R >> /Font << /F << /Type /Font /Subtype /TrueType "+
+        "/BaseFont /TimesNewRoman /Encoding /WinAnsiEncoding "+widths+" >> >> >> >>",
+      stream("","q 80 0 0 80 0 0 cm /I Do Q 0 0 0 RG"+separator),
+      stream("","BT 3 Tr /F 12 Tf 10 20 Td (AA) Tj ET"),
+      stream("/Type /XObject /Subtype /Image /BitsPerComponent 1 /Width 8 /Height 8 "+
+             "/ColorSpace /DeviceGray /Filter /FlateDecode",deflateSync(bits).toString("latin1")),
+    ]);
   }
-  return new TextEncoder().encode(bytes+xref+"trailer\n<< /Root 1 0 R /Size "+(objects.length+1)+
-    " >>\nstartxref\n"+bytes.length+"\n%%EOF\n");
+  await pdf.open(scan(Buffer.alloc(0)," ","/FirstChar 65 /LastChar 65 /Widths [722]"));
+  const reference=await pdf.render(0,80),layer=await pdf.textLayer(0);
+  assert.ok(reference.rgba.some(v=>v===0));
+  assert.equal(layer.text,"AA");
+  await pdf.open(scan(Buffer.alloc(16),"",""));
+  assert.deepEqual((await pdf.render(0,80)).rgba,reference.rgba);
+  assert.deepEqual((await pdf.textLayer(0)).spans,layer.spans);
+  assert.equal(await pdf.text(0),"AA");
+  await pdf.open(scan(Buffer.from([1]),"",""));
+  await assert.rejects(async()=>pdf.render(0,80));
 }
 function singlePage(page,ops="") {
   return pdfBytes([
@@ -78,6 +97,137 @@ async function checkFallback(create,withFont) {
       else assert.equal(ink,0,"Unexpected embedded annotation text");
     }
   } finally { await withoutFont.destroy(); }
+}
+async function checkLayers(pdf,expression=true) {
+  const bytes=layerBytes(expression);
+  await pdf.open(bytes);
+  assert.deepEqual((await pdf.ocgs()).map(x=>[x.name,x.visible,x.locked]),[["Blue",false,false],["Locked",true,true]]);
+  assert.deepEqual((await pdf.signatures()).map(x=>[x.fieldName,x.hasValue]),[["Unsigned",false]]);
+  const red=await pdf.render(0,32);
+  assert.deepEqual([...red.rgba.slice(0,4)],[255,0,0,255]);
+  assert.deepEqual([...red.rgba.slice(-4)],[255,0,0,255]);
+  await assert.rejects(async()=>pdf.setLayerVisibility(6,false),/locked/);
+  await assert.rejects(async()=>pdf.setLayerVisibility(99,true),/Unknown/);
+  await pdf.setLayerVisibility(5,true);
+  assert.equal((await pdf.ocgs())[0].visible,true);
+  const shown=await pdf.render(0,32);
+  assert.deepEqual([...shown.rgba.slice(0,4)],[0,0,255,255]);
+  assert.deepEqual([...shown.rgba.slice(-4)],[0,255,0,255]);
+  const tile=await pdf.renderTile(0,{x:16,y:0,w:16,h:16,scale:1});
+  assert.deepEqual([...tile.rgba.slice(0,4)],[0,255,0,255]);
+  if (pdf.save) assert.deepEqual([...await pdf.save()],[...bytes]);
+  await pdf.setLayerVisibility(5,null);
+  assert.deepEqual((await pdf.render(0,32)).rgba,red.rgba);
+  await pdf.setLayerVisibility(5,true);
+  await pdf.open(bytes);
+  assert.equal((await pdf.ocgs())[0].visible,false);
+  await pdf.openUrl("https://example.invalid/layers.pdf",{chunkSize:103,fetch:(_,init)=>{
+    const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(init.headers.Range);
+    const end=Math.min(Number(b),bytes.length-1);
+    return new Response(bytes.slice(Number(a),end+1),{status:206,
+      headers:{"Content-Range":`bytes ${a}-${end}/${bytes.length}`}});
+  }});
+  await pdf.setLayerVisibility(5,true);
+  assert.equal((await pdf.ocgs())[0].visible,true);
+  for (const image of await Promise.all([pdf.render(0,32),pdf.render(0,32)]))
+    assert.deepEqual(image.rgba,shown.rgba);
+}
+async function checkDynamicForms(pdf, limitedFont=false) {
+  const {bytes,calc}=dynamicForms();
+  const first="invoice[0].row[0].amount[0]",second="invoice[0].row[1].amount[0]";
+  await pdf.open(bytes);
+  assert.deepEqual(await pdf.xfaFields(),[{path:first,value:"10"},{path:second,value:""}]);
+  if (!pdf.save) return;
+  const value="18 < & \u4e2d";
+  const changed=await pdf.setXfaFields({[first]:"3",[second]:value});
+  assert.deepEqual(changed.slice(0,bytes.length),bytes);
+  await pdf.open(changed);
+  assert.deepEqual(await pdf.xfaFields(),[{path:first,value:"3"},{path:second,value}]);
+  await assert.rejects(async()=>pdf.setXfaFields({[first]:"5",absent:"!"}));
+  await assert.rejects(async()=>pdf.setXfaFields({[first]:null}));
+  await assert.rejects(async()=>pdf.setXfaFields({[first]:"a\0b"}));
+  assert.deepEqual(await pdf.save(),changed);
+  await pdf.open(calc);
+  assert.deepEqual(await pdf.xfaFields(),[]);
+  await assert.rejects(async()=>pdf.setFormField("units","4"));
+  if (limitedFont) {
+    await assert.rejects(async()=>pdf.setCalculatedFormFields({units:"4",rate:"2.75"}),/lacks a glyph/);
+    assert.deepEqual(await pdf.save(),calc);
+    return;
+  }
+  const written=await pdf.setCalculatedFormFields({units:"4",rate:"2.75"});
+  assert.deepEqual(written.slice(0,calc.length),calc);
+  const values=async()=> (await pdf.formFields(0)).map(f=>f.values[0]);
+  assert.deepEqual(await values(),["4","2.75","11"]);
+  assert.ok((await pdf.render(0,300)).rgba.some(c=>!c));
+  await assert.rejects(async()=>pdf.setCalculatedFormFields({units:"11",rate:"100"}));
+  await assert.rejects(async()=>pdf.setCalculatedFormFields({total:"15"}));
+  await assert.rejects(async()=>pdf.setCalculatedFormFields({}));
+  assert.deepEqual(await pdf.save(),written);
+  await pdf.setCalculatedFormFields({rate:"5"});
+  assert.deepEqual(await values(),["4","5","20"]);
+}
+async function checkSignatures(pdf) {
+  const {prefix,signatures,certificateSha256,assemble}=signatureVectors();
+  for (const name of Object.keys(signatures)) {
+    const left=name==="cades" ? prefix.replace("adbe.pkcs7.detached","ETSI.CAdES.detached") : prefix;
+    await pdf.open(assemble(name,left));
+    const check=await pdf.verifySignature(0,{certificateSha256:certificateSha256.toUpperCase()});
+    assert.deepEqual(check,{status:"valid",integrityValid:true,certificateSha256,certificatePinMatches:true,
+      digestBits:({sha384:384,sha512:512})[name]??256,rsaBits:2048,padding:name==="pss"?"PSS":"PKCS1-v1_5",
+      chainChecked:false});
+  }
+  const data=assemble("sha256");
+  await pdf.openUrl("https://example.invalid/signed.pdf",{chunkSize:311,fetch:(_,init)=>{
+    const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(init.headers.Range);
+    const end=Math.min(+b,data.length-1);
+    return new Response(data.slice(+a,end+1),{status:206,
+      headers:{"Content-Range":"bytes "+a+"-"+end+"/"+data.length}});
+  }});
+  assert.equal((await pdf.verifySignature(0)).certificatePinMatches,null);
+  const wrong=await pdf.verifySignature(0,{certificateSha256:"0".repeat(64)});
+  assert.ok(wrong.integrityValid && !wrong.certificatePinMatches && !wrong.chainChecked);
+  assert.equal((await pdf.verifySignature(1)).status,"unsigned");
+  await assert.rejects(async()=>pdf.verifySignature(2));
+  await assert.rejects(async()=>pdf.verifySignature(-1));
+  await assert.rejects(async()=>pdf.verifySignature(0,{certificateSha256:"invalid"}));
+  await pdf.open(assemble("sha256",prefix.replace("0 0 1 rg","1 0 0 rg")));
+  assert.equal((await pdf.signatures())[0].coversDocument,true);
+  assert.equal((await pdf.verifySignature(0)).status,"digest-mismatch");
+  await pdf.open(Uint8Array.from([...data,10]));
+  assert.equal((await pdf.verifySignature(0)).status,"incomplete-coverage");
+}
+async function checkLargeFlate(pdf) {
+  // Crossing the decoder's history window must not move RGB channels or
+  // discard the last partial box. A range read exercises Asyncify as well.
+  const width=8193,height=9;
+  const raw=Buffer.alloc(width*height*3);
+  for(let i=0;i<width*height;i++) {
+    raw[3*i]=i%width===width-1 ? 240 : 16;
+    raw[3*i+1]=i>=width*8 ? 200 : 80;
+    raw[3*i+2]=32;
+  }
+  const ops="q 1025 0 0 2 0 0 cm /I Do Q";
+  const compressed=deflateSync(raw).toString("latin1");
+  const bytes=pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1025 2] /Contents 4 0 R "+
+      "/Resources << /XObject << /I 5 0 R >> >> >>",
+    `<< /Length ${ops.length} >>\nstream\n${ops}\nendstream`,
+    `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB `+
+      `/BitsPerComponent 8 /Filter /FlateDecode /Length ${compressed.length} >>\nstream\n${compressed}\nendstream`,
+  ]);
+  await pdf.openUrl("https://example.invalid/large.pdf",{chunkSize:101,fetch:(_,init)=>{
+    const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(init.headers.Range);
+    const end=Math.min(Number(b),bytes.length-1);
+    return new Response(bytes.slice(Number(a),end+1),{status:206,
+      headers:{"Content-Range":`bytes ${a}-${end}/${bytes.length}`}});
+  }});
+  const out=await pdf.render(0,1025);
+  assert.equal(out.height,2);
+  assert.deepEqual([...out.rgba.slice(0,4)],[16,80,32,255]);
+  assert.deepEqual([...out.rgba.slice(-4)],[240,200,32,255]);
 }
 async function checkCMaps(pdf) {
   // No /ToUnicode. Exercise the four Adobe collections and inverse Uni* maps.
@@ -145,7 +295,15 @@ async function snapshots(create) {
     return "enriched";
   } finally { await pdf.destroy(); }
 }
+const collection=readFileSync(new URL("./fixtures/fonts/collection.ttc",import.meta.url));
 for (const create of [createPDFEngine,createPDFWorkerEngine]) {
+  await assert.rejects(create({fallback:[{data:collection,faceIndex:-1}]}),/face index/);
+  await assert.rejects(create({fallback:[{data:collection,faceIndex:500}]}));
+  const faces=await create({fallback:[font,{data:collection,faceIndex:1}]});
+  try {
+    assert.equal(await faces.open(data),1);
+    assert.equal(await faces.text(0),"Hello EXReader");
+  } finally { await faces.destroy(); }
   const pdf=await create({fallback:font});
   try {
     assert.equal(await pdf.open(data),1);
@@ -162,6 +320,19 @@ for (const create of [createPDFEngine,createPDFWorkerEngine]) {
     await assert.rejects(async()=>pdf.open(data,{password:"x".repeat(1025)}));
     if (pdf.extended) {
       await checkFallback(create,pdf);
+      await checkScannedPage(pdf);
+      await checkLargeFlate(pdf);
+      await checkLayers(pdf,false);
+      await checkLayers(pdf);
+      await checkSignatures(pdf);
+      await checkDynamicForms(pdf,true); // fallback.ttf deliberately has no digits
+      const digits=readFileSync(new URL("./fixtures/fonts/combine.ttf",import.meta.url));
+      const forms=await create({fallback:digits});
+      try { await checkDynamicForms(forms); } finally { await forms.destroy(); }
+      if (create===createPDFEngine) {
+        const pool=await createPDFWorkerPool({workers:2,fallback:[font,font]});
+        try { await checkLayers(pool); await checkSignatures(pool); await checkDynamicForms(pool); } finally { await pool.destroy(); }
+      }
       await checkCMaps(pdf);
       await pdf.open(data);
       console.log(create.name,"snapshots",await snapshots(create));
