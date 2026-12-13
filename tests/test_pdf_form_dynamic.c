@@ -170,6 +170,23 @@ static void xfa(void) {
     exr_pdf_form_change duplicate[]={edits[0],edits[0]};
     CHECK(exr_pdf_xfa_write(sample_pdf,sample_length,duplicate,2,NULL,&out,&n,NULL)==EXR_ARGUMENT && !out && !n);
   }
+  /* A read only needs the datasets stream. Copying this revision would
+     also carry a broken Flate stream, which the writer must still reject. */
+  for(int present=0;present<2;present++) {
+    sample_begin();
+    sample_object(1,present ? "<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 4 0 R >> >>" :
+                             "<< /Type /Catalog /Pages 2 0 R >>");
+    sample_object(2,"<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    sample_object(3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 8 8] /Contents 5 0 R >>");
+    sample_stream(4,"",START RECORD END);
+    sample_stream(5,"/Filter /FlateDecode","unrelated bytes");
+    sample_end();
+    exr_metadata_entry *snapshot=NULL;size_t fields=0;
+    CHECK(exr_pdf_xfa_read(sample_pdf,sample_length,NULL,&snapshot,&fields,&error)==EXR_OK);
+    CHECK(present ? fields==4 && !strcmp(snapshot[0].key,first) : !fields && !snapshot);
+    exr_metadata_free(snapshot,fields);
+    if(present) xfa_refused(first,EXR_FORMAT);
+  }
   xfa_bad("<!DOCTYPE a>" START RECORD END,1,EXR_FORMAT);
   xfa_bad(START "<a></b>" END,1,EXR_FORMAT);
   xfa_bad(START RECORD END,2,EXR_FORMAT);

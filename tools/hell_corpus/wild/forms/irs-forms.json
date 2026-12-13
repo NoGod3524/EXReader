@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "pypdf": "6.16.1",
-  "library": "11427e43a61296bec956443dfa8953173e386e1e701126d076b1fd29609e447a",
-  "wasm": "1759cf51f9ebf5f097937cde8b1e5570315c788f7248ef82022e1f253eb097a5",
+  "library": "0e62d9032717a4cc794d17a7e7fb306cf30a172f5b74aa342c50f8c98dde2547",
+  "wasm": "b7cd8ea4d5dbeb6f548c6798f5540181da430f301e09235b3f19eedea33f452b",
   "documents": [
     {
       "id": "irs/fw2gu",

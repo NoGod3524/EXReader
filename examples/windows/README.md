@@ -86,7 +86,8 @@ point `font_file` at Reader.otf, and set `serif = Noto Serif SC` and
 
 Build with an SDK exposing `exr/font_manager.h` and its 12 symbols. Measured
 startup, real-book page hashes and DPI-aware UI captures are documented in
-[`font-manager-host evidence`](../../docs/ui/evidence/font-manager-host/README.md).
+[the archived Windows font manager study](https://github.com/NoGod3524/EXReader/blob/e7ed5eb768081c80057d09d8321a0ed113600146/docs/ui/evidence/font-manager-host/README.md).
+The [font manager guide](../../docs/FONT_MANAGER.md) describes host-supplied font directories and fallback order.
 
 ## Acceptance-only executable
 

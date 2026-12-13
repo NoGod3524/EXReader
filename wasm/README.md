@@ -37,12 +37,12 @@ Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels t
 
 | Artifact | `179838178` bytes | Current bytes |
 | --- | ---: | ---: |
-| `exreader.wasm` | 3,999,148 | 2,462,295 |
-| gzip level 9 | 1,752,362 | 1,221,386 |
-| Brotli, Node defaults | 1,400,982 | 1,021,029 |
+| `exreader.wasm` | 3,999,148 | 2,462,317 |
+| gzip level 9 | 1,752,362 | 1,221,409 |
+| Brotli, Node defaults | 1,400,982 | 1,021,130 |
 | `exreader.js` | 27,755 | 28,120 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `1759cf51f9ebf5f097937cde8b1e5570315c788f7248ef82022e1f253eb097a5`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `b7cd8ea4d5dbeb6f548c6798f5540181da430f301e09235b3f19eedea33f452b`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Font families and optional content
 
@@ -69,7 +69,7 @@ const fields = await pdf.signatures();
 
 Use the PDF object number for an override. `parent` indexes the snapshot. A boolean changes subsequent page and tile rendering. `null` restores the file default. Unknown or locked layers reject changes. A pool applies each change to all Workers before dispatching subsequent renders. Reopening clears overrides. The source bytes and extracted text, including text in hidden layers, stay unchanged.
 
-The painter honors marked content and XObject visibility. Nested `/And`, `/Or` and `/Not` visibility expressions (`/VE`) override the four `/OCMD` policies. Each expression is limited to 64 levels and 4,096 operands. Text extraction is independent of visibility. For range-backed documents, `ocgs()`, `signatures()` and `verifySignature()` fetch the whole file. A signature field's `coversDocument` only describes its byte ranges. For cryptographic integrity, verify that field by its zero-based index.
+The painter honors marked content and XObject visibility. Nested `/And`, `/Or` and `/Not` visibility expressions (`/VE`) override the four `/OCMD` policies. Each expression is limited to 64 levels and 4,096 operands. Text extraction is independent of visibility. For range-backed documents, `ocgs()`, `signatures()`, `verifySignature()` and `xfaFields()` fetch the whole file. They inspect unencrypted source bytes. Opening a document for rendering with a password does not enable these raw queries. A signature field's `coversDocument` only describes its byte ranges. For cryptographic integrity, verify that field by its zero-based index.
 
 ```js
 // expectedFingerprint comes from the host's trusted configuration.
@@ -353,7 +353,7 @@ The following sizes are bytes. Code and data count section payloads, so the tota
 | `75258d97f` | 1,623,223 | 668,229 | 2,297,692 |
 | `d24f5427e` | 2,457,756 | 669,124 | 3,133,588 |
 | `179838178` | 2,567,439 | 1,424,926 | 3,999,148 |
-| Current | 1,627,200 | 827,474 | 2,462,295 |
+| Current | 1,627,222 | 827,474 | 2,462,317 |
 
 The first increase was mostly code. The second added 755,802 bytes of data, including the font and the CMaps. With a host font and the Release `-O3` defaults, the module measured 3,442,797 bytes with default Asyncify instrumentation, 2,672,989 with the targeted callbacks and 2,579,654 with Asyncify disabled for measurement. The last configuration cannot stream PDFs.
 

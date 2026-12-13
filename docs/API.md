@@ -6827,6 +6827,7 @@ Helvetica 字宽或传入字体的塑形结果自动折行。优先采用 Unicod
 
 **参数** 读取未加密 PDF 中的 [XFA](https://pdfa.org/norm-refs/XFA-3_3.pdf) 数据。
 识别单个 XDP 流或 `/XFA` 数组中的 datasets 包，按 XML 顺序给出 `xfa:data` 下的文本叶节点。
+只读查询按需解析目录和数据包。无关图像的解压不占用查询预算。写入前仍检查要复制的源文件。
 `key` 由局部名称及同名兄弟节点中从零开始的序号组成，如 `order[0].row[1].amount[0]`，名称内的点写成 `\.`。
 `value` 为 UTF-8 字符串，空元素返回空串，显式 dataGroup 和富文本不作为普通值。
 `out` 和 `count` 必填，`control` 和 `error` 可为 NULL。

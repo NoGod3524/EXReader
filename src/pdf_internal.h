@@ -47,9 +47,13 @@ exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *file);
 /* The input is borrowed until close. IDs remain stable; value pointers may move
    when another indirect object is resolved. Public access uses the fixed-document adapter. */
 exr_status exr_pdf_open_strict(const void *data,size_t size,exr_pdf_file **out,exr_error *error);
+/* Read-only snapshots on unencrypted input resolve just the objects they
+   inspect. Never use this entry point to copy a source revision. */
+exr_status exr_pdf_open_snapshot(const void *data,size_t size,const exr_control *control,
+                                 exr_pdf_file **out,exr_error *error);
 #ifdef EXR_PDF_VALIDATE_EDIT_INPUT
-/* The entire edit layer preflights stream framing and Flate data before it
-   can copy a source revision. Ordinary object consumers validate lazily. */
+/* Writers preflight stream framing and Flate data before copying a source
+   revision. Ordinary object consumers validate lazily. */
 static inline exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_error *error) {
   return exr_pdf_open_strict(data,size,out,error);
 }

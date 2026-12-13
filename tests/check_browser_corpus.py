@@ -88,6 +88,16 @@ class BrowserEvidence(unittest.TestCase):
         computed = grid_report.render(grid_report.load(grid_report.ROOT))
         self.assertEqual((grid_report.ROOT / "grids.md").read_text(encoding="utf-8"), computed)
 
+    def test_integrated_controls(self):
+        runs = grid_report.load(grid_report.ROOT, True)
+        computed = grid_report.current(runs)
+        self.assertEqual((grid_report.ROOT / "reader.md").read_text(encoding="utf-8"), computed)
+
+        bad = deepcopy(runs["reader", "node"]["run"])
+        bad["native_sha256"] = "0"*64
+        with self.assertRaisesRegex(ValueError, "All-page build mismatch / native_sha256"):
+            grid_report.check_reader_build(bad, None)
+
     def test_tables(self):
         computed = report.render(self.standard, self.runs)
         self.assertEqual((report.PUBLISHED / "README.md").read_text(encoding="utf-8"), computed)

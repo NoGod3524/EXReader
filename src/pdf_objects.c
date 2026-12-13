@@ -1150,8 +1150,12 @@ static exr_status open_pdf(const void *data,size_t size,size_t limit,const void 
   free(index.items);
   return status;
 }
+exr_status exr_pdf_open_snapshot(const void *data,size_t size,const exr_control *control,
+                                 exr_pdf_file **out,exr_error *e) {
+  return open_pdf(data,size,EXR_MAX_INPUT,NULL,0,NULL,control,0,out,e);
+}
 exr_status exr_pdf_open(const void *data,size_t size,exr_pdf_file **out,exr_error *e) {
-  return open_pdf(data,size,EXR_MAX_INPUT,NULL,0,NULL,NULL,0,out,e);
+  return exr_pdf_open_snapshot(data,size,NULL,out,e);
 }
 static int validate_edit_input(exr_pdf_file *f) {
   if(!xref_offsets(f)) return 0;

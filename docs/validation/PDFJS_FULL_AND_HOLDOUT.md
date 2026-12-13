@@ -16,6 +16,8 @@ On the first full pass, EXReader rendered 6,812 pages and completed text extract
 
 ## Gradient sampling after the holdout repairs
 
+The [integrated reader comparison](../../tools/hell_corpus/wild/speed/reader.md#desktop-changes-since-the-holdout-repairs) revisits the 12 gradients, all 28 vector cases, the CMYK tensor mesh and the constant function. It uses the same files and host as this historical run. The [full timing report](../../tools/hell_corpus/wild/speed/reader.md) also covers Chrome and Firefox.
+
 The [before](../../tools/hell_corpus/wild/gradient-before.json) and [after](../../tools/hell_corpus/wild/gradient-after.json) runs used the same 33 inputs on one Windows host. They compare the engine at `affac94be` with the gradient optimization built on that commit. The JSON records both binary digests. Each file contributes the median of five open-plus-render trials after an untimed capture. Times below are medians across files in milliseconds.
 
 | Selection | Native before → after | WASM before → after | PDF.js before → after |

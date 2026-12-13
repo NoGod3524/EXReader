@@ -285,7 +285,9 @@ exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *cont
   if(count) *count=0;
   if(!out || !count) return exr_fail(e,EXR_ARGUMENT,"Missing XFA snapshot output");
   exr_status status=exr_control_cancel(control,e);
-  if(status==EXR_OK) status=exr_pdf_open(data,size,&file,e);
+  /* No revision is emitted. Unrelated images must not spend the packet's
+     stream budget or cause extraction to fail on a document without XFA. */
+  if(status==EXR_OK) status=exr_pdf_open_snapshot(data,size,control,&file,e);
   if(status!=EXR_OK) return status;
   exr_pdf_control(file,control);
   status=exr_pdf_resolve(file,exr_pdf_get(file,exr_pdf_root(file),"AcroForm"),&form,e);

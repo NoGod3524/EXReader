@@ -29,6 +29,8 @@ import wild_repair  # noqa: E402
 import wild_text  # noqa: E402
 import wild_unicode  # noqa: E402
 import wild_forms  # noqa: E402
+import wild_catalog  # noqa: E402
+import signed_samples  # noqa: E402
 import wild_replay  # noqa: E402
 
 MANIFEST = wild.PUBLISHED / "manifest.json"
@@ -93,6 +95,46 @@ class Sample(unittest.TestCase):
         bad["cohorts"]["first"]["raw"]["variants"] = "0"*64
         with self.assertRaisesRegex(ValueError, "Unicode"):
             wild_replay.check(bad, forms)
+
+    def test_catalog_snapshots(self):
+        report = evidence("forms/catalog")
+        self.assertEqual(wild_catalog.check(report), dict(inspected=814, encrypted=186, layer_files=5,
+                         layers=9, signature_files=2, unsigned=3, leaves=30150))
+        forms = evidence("forms/irs-forms")
+        self.assertEqual(report["native_sha256"], forms["library"])
+        self.assertEqual(report["wasm_sha256"], forms["wasm"])
+        bad = deepcopy(report)
+        bad["layers"][bad["encrypted"][0]] = 1
+        with self.assertRaisesRegex(ValueError, "layers"):
+            wild_catalog.check(bad)
+        bad = deepcopy(report)
+        bad["unsigned"].popitem()
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            wild_catalog.check(bad)
+        bad = deepcopy(report)
+        bad["encrypted"].pop()
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            wild_catalog.check(bad)
+
+    def test_external_signatures(self):
+        report = evidence("forms/signed")
+        self.assertEqual(signed_samples.check(report), dict(documents=12, current=10, earlier=12, timestamps=1))
+        catalog = evidence("forms/catalog")
+        for key in ("native_sha256", "wasm_sha256"):
+            self.assertEqual(report[key], catalog[key])
+        for field, value, message in (("current", "valid", "prior"),
+                                      ("changed", "valid", "detached CMS"),
+                                      ("revision", "unsupported", "detached CMS")):
+            bad = deepcopy(report)
+            earlier = next(item for d in bad["documents"] for item in d["signatures"]
+                           if item["current"] == "incomplete-coverage")
+            earlier[field] = value
+            with self.assertRaisesRegex(ValueError, message):
+                signed_samples.check(bad)
+        bad = deepcopy(report)
+        bad["documents"].pop()
+        with self.assertRaisesRegex(ValueError, "Incomplete sample"):
+            signed_samples.check(bad)
 
     def test_xfa_snapshots(self):
         results = evidence("forms/irs-forms")

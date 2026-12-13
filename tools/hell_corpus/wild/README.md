@@ -39,9 +39,9 @@ Use a new output path for a fresh run. The checkpoint next to each JSON file end
 
 For the white-background recheck use the same browser command with `--suite public --only acl-modern/2023.acl-long.609 --rounds 5` and a fresh output path per browser. The capture pass in Chrome excluded PDF.js from timing on this file. Four additional launches used `--rounds 1` to repeat the capture independently.
 
-## Form data
+## Forms, layers and signatures
 
-The [XFA study](forms/README.md) compares native and Web snapshots against an independent XML traversal for all 200 public IRS files. It also describes the separate synthetic write tests.
+The [form and signature study](forms/README.md) checks raw snapshots on all 1,000 inputs, compares XFA data with an independent XML traversal on 200 IRS files and tests detached signature integrity on 12 separate signed PDFs. It includes synthetic edits and browser tests.
 
 ## Raw Unicode checks
 

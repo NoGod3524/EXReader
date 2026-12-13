@@ -1,4 +1,6 @@
-# XFA datasets in the two public cohorts
+# PDF forms, layers and signatures
+
+## XFA datasets in the two public cohorts
 
 The [audit](irs-forms.json) covers all 200 distinct IRS files in the [first](../manifest.json) and [second](../holdout/manifest.json) cohorts, totalling 710 pages. Every file has an AcroForm and a catalog permissions entry. None has a calculation order. This is a read-only study.
 
@@ -30,4 +32,37 @@ The [headless browser tests](../../../../tests/test_pdf_browser.mjs) exercised b
 python -B tests/pdf_parity_corpus.py
 node tests/test_pdf_browser.mjs
 node tests/test_pdf_browser.mjs --features-firefox
+```
+
+## Layers, signature fields and XFA
+
+The [catalog audit](catalog.json) starts with the same 1,000 files used for the [all-page replay](../full/replay.json). For each file, the native library and Web module inspected layer, signature and XFA snapshots. pypdf independently identified the encryption flag, layer count, signature fields and XFA presence. The IRS audit above provides the independent counts for data leaves.
+
+| Read-only result | Files | Items |
+| --- | ---: | ---: |
+| Unencrypted files inspected | 814 | |
+| Encrypted inputs rejected by all three raw snapshot APIs | 186 | |
+| Optional content groups | 5 | 9 |
+| Signature fields, all unsigned | 2 | 3 |
+| XFA leaves | 187 | 30,150 |
+
+The last three rows are subsets of the first. The encrypted files still participate in rendering. Their snapshot counts remain unknown. An empty snapshot is a different result. Each of the three unsigned fields also returned `unsigned` when verified.
+
+In the initial check, ten files without XFA exceeded the decompression limit on unrelated streams. The reader now opens just the objects needed for a snapshot. The writer still checks all streams before copying a source revision. A [regression test](../../../../tests/test_pdf_form_dynamic.c) checks both paths with a broken stream.
+
+## Detached signatures
+
+The [signature evidence](signed.json) uses twelve separate [Signet PDFs](https://github.com/lsnepomuceno/signet-pdf/tree/5a2f9dd4fc2f181967f9a6009028ae5d0a7f9180/samples). The [audit script](../../signed_samples.py) pins each input by SHA-256. These examples are outside the public cohorts.
+
+* Ten detached signatures cover the complete input. Twelve more cover earlier revisions. The latter returned `incomplete-coverage` when the reader received the latest file.
+* The test supplied each signed revision separately, matching its field by byte range. Native, Web, Worker and OpenSSL verified all 22 detached signatures on the corresponding revisions. All four rejected all 22 copies with a changed byte in the covered PDF header.
+* One additional archival timestamp returned `unsupported`. OpenSSL used binary detached CMS verification with `-noverify`. This study tests signed content integrity. It makes no assessment of certificate trust, revocation, signing time or later edits.
+
+To run the additional live checks, restore the cohorts as above. Use the same library and Web module for all three audits. Install OpenSSL 3 for the live signature comparison. Use `--openssl` to select a specific executable. The two offline checks need only Python and the published evidence.
+
+```powershell
+python -B tools/hell_corpus/wild_catalog.py --library build/rel/libexreader.dll --out build/wild/catalog.json
+python -B tools/hell_corpus/signed_samples.py --library build/rel/libexreader.dll --download --out build/wild/signed.json
+python -B tools/hell_corpus/wild_catalog.py --check tools/hell_corpus/wild/forms/catalog.json
+python -B tools/hell_corpus/signed_samples.py --check tools/hell_corpus/wild/forms/signed.json
 ```
