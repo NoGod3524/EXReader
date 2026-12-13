@@ -453,7 +453,7 @@ static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_
 static unsigned table16(const unsigned char *p,size_t at) {
   return ((unsigned)p[at]<<8)|p[at+1];
 }
-static int script_alternates(const unsigned char *p,size_t size,uint32_t *reverse) {
+static int script_alternates(const unsigned char *p,size_t size,uint32_t *reverse,FT_Long glyphs) {
   if(size<10 || table16(p,0)!=1) return 0;
   size_t features=table16(p,6),lookups=table16(p,8),feature=0;
   if(features+2>size || lookups+2>size) return 0;
@@ -488,7 +488,7 @@ static int script_alternates(const unsigned char *p,size_t size,uint32_t *revers
   for(unsigned j=0;j<ranges;j++) {
     size_t pos=cov+4+(format==1 ? 2 : 6)*j;
     unsigned first=table16(p,pos),end=format==1 ? first : table16(p,pos+2);
-    if(first<=last || end<first || (format==2 && table16(p,pos+4)!=slot)) return 0;
+    if(first<=last || end<first || (FT_Long)end>=glyphs || (format==2 && table16(p,pos+4)!=slot)) return 0;
     last=end;
     for(unsigned base=first;base<=end;base++) {
       if(slot>=sets) return 0;
@@ -500,15 +500,22 @@ static int script_alternates(const unsigned char *p,size_t size,uint32_t *revers
       if(cp>0x10ffff) return 0;
       for(unsigned k=0;k<n;k++) {
         unsigned gid=table16(p,set+2+2*k);
-        if(!gid || reverse[gid]) return 0;
+        if(!gid || (FT_Long)gid>=glyphs || reverse[gid]) return 0;
         /* Mark inferred entries until the entire lookup is validated. */
         reverse[gid]=0x80000000u|cp;
       }
     }
   }
-  if(slot!=sets) return 0;
-  for(unsigned i=0;i<65536;i++) if(reverse[i]!=UINT32_MAX) reverse[i]&=0x7fffffffu;
-  return 1;
+  return slot==sets;
+}
+int exr_pdf_script_alternates(FT_Face face,uint32_t *reverse,exr_error *error) {
+  FT_ULong length=0,tag=FT_MAKE_TAG('G','S','U','B');
+  if(FT_Load_Sfnt_Table(face,tag,0,NULL,&length) || !length || length>1024*1024) return 0;
+  unsigned char *table=malloc(length);
+  if(!table) { exr_fail(error,EXR_MEMORY,"PDF script lookup allocation failed");return 0; }
+  int ok=!FT_Load_Sfnt_Table(face,tag,0,table,&length) && script_alternates(table,length,reverse,face->num_glyphs);
+  free(table);
+  return ok;
 }
 /* A small subset of Office math fonts carries only one UTF-16 code unit
    for a supplementary glyph. Identity encoding and CIDToGID are required
@@ -532,16 +539,10 @@ static int retry_identity(font_reader *r,exr_pdf_font *font,const void *data,siz
   if(gid && cp<=0x10ffff) goto done;
   memset(&r->error,0,sizeof(r->error));
   ok=exr_pdf_cmap_parse_identity(data,size,reverse,r->control,&font->unicode,&r->error)==EXR_OK;
-  FT_ULong length=0,tag=FT_MAKE_TAG('G','S','U','B');
-  if(!ok && r->error.code==EXR_FORMAT && !FT_Load_Sfnt_Table(ft,tag,0,NULL,&length) &&
-     length && length<=1024*1024) {
-    unsigned char *table=malloc(length);
-    if(!table) { exr_fail(&r->error,EXR_MEMORY,"PDF script lookup allocation failed"); goto done; }
-    if(!FT_Load_Sfnt_Table(ft,tag,0,table,&length) && script_alternates(table,length,reverse)) {
-      memset(&r->error,0,sizeof(r->error));
-      ok=exr_pdf_cmap_parse_identity(data,size,reverse,r->control,&font->unicode,&r->error)==EXR_OK;
-    }
-    free(table);
+  if(!ok && r->error.code==EXR_FORMAT && exr_pdf_script_alternates(ft,reverse,&r->error)) {
+    for(unsigned i=0;i<65536;i++) if(reverse[i]!=UINT32_MAX) reverse[i]&=0x7fffffffu;
+    memset(&r->error,0,sizeof(r->error));
+    ok=exr_pdf_cmap_parse_identity(data,size,reverse,r->control,&font->unicode,&r->error)==EXR_OK;
   }
 done:
   free(reverse);if(ft) FT_Done_Face(ft); FT_Done_FreeType(lib); return ok;

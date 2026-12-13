@@ -158,7 +158,7 @@ def check_render_compatibility(capture):
     capture(reflected_type3('0 -500 500 0', program='500 0 0 0 500 -500 d1 0 0 8 8 re f'), EXR_FORMAT)
 
 
-def check_math_alternates(capture):
+def check_math_alternates(sdk, capture):
     # Build a two-face collection from the local synthetic shaping fixture.
     # Only face 1 has this name, supplementary cmap and script alternates.
     source = (Path(__file__).parent / 'fixtures/shaping/shaping.ttf').read_bytes()
@@ -209,6 +209,44 @@ def check_math_alternates(capture):
     capture(sample(valid[:-1]), EXR_FORMAT)
     capture(sample(valid.replace(b'ssty', b'liga')), EXR_FORMAT)
     capture(sample(header + lookup + words(1, 14, 1, 8, 2, 3, 3, 1, 1, 2)), EXR_FORMAT)
+
+    # Use glyph 4 (a unique shape) as a host-only script alternate of
+    # glyph 2. Glyph 3 shares its outline with the encoded base.
+    from run_native import FontInput, OpenOptions
+    alternate = header + lookup + words(1, 12, 1, 8, 1, 4, 1, 1, 2)
+    embedded = collection(b'')
+    base = 'ABCDEF+EXRMathOracle'
+    doc = PDF()
+    program = doc.stream(embedded)
+    descendant = doc.obj(f'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base} /CIDToGIDMap /Identity '
+                         f'/FontDescriptor << /Type /FontDescriptor /FontFile2 {program} >> >>')
+    face = (f'<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H '
+            f'/DescendantFonts [{descendant}] >>')
+    doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <00040003> Tj ET', f'/Font << /F {face} >>', box='0 0 48 48')
+    missing = doc.finish()
+    pixels, original = capture(missing)
+    assert original == b'\xef\xbf\xbd' * 2
+
+    def extract(table):
+        raw = collection(table)
+        font, error = c.c_void_p(), Error()
+        data = FontInput(raw, len(raw), 1)
+        assert not sdk.exr_font_create(c.byref(data), 1, c.byref(font), c.byref(error))
+        options = OpenOptions(size=c.sizeof(OpenOptions), font=font)
+        try:
+            image, text = capture(missing, options=c.byref(options))
+            assert image == pixels
+            return text
+        finally:
+            sdk.exr_font_free(font)
+
+    scripted = chr(0x1d44b).encode()
+    baseline = b'\xef\xbf\xbd' + scripted
+    assert extract(alternate) == scripted * 2
+    assert extract(valid) == baseline
+    assert extract(alternate[:-1]) == baseline
+    assert extract(alternate.replace(b'ssty', b'liga')) == baseline
+    assert extract(header + lookup + words(1, 14, 1, 8, 2, 4, 4, 1, 1, 2)) == baseline
 
 
 def check_progressive_preview(capture):
@@ -371,9 +409,9 @@ def check_legacy_text(sdk, capture):
     assert not sdk.exr_font_create(c.byref(FontInput(raw, len(raw), 0)), 1, c.byref(font), c.byref(error))
     options = OpenOptions(size=c.sizeof(OpenOptions), font=font)
 
-    def subset(name, target=None):
+    def subset(name, target=None, program=raw):
         doc = PDF()
-        file = doc.stream(raw)
+        file = doc.stream(program)
         cmap = f'/ToUnicode {doc.stream(mapping(4, target, 4))}' if target else ''
         cid = doc.obj(f'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDToGIDMap /Identity '
                       f'/FontDescriptor << /Type /FontDescriptor /FontFile2 {file} >> >>')
@@ -393,6 +431,51 @@ def check_legacy_text(sdk, capture):
         assert capture(subset(name, 'FFFD'), options=c.byref(options))[1].decode() == '\ufffdi\ufffd'
     finally:
         sdk.exr_font_free(font)
+
+    # The original test font has the same outline for A, V and other
+    # letters. Use each simple glyph's last padding byte to fit one
+    # axis-select instruction. Geometry, glyph order and size stay fixed.
+    def hinted(axes, long_loca=False):
+        result = bytearray(raw)
+        records = {raw[at:at+4]: at for at in range(12, 12 + 16*unpack_from('>H', raw, 4)[0], 16)}
+        tables = {key: unpack_from('>II', raw, at+8) for key, at in records.items()}
+        head, _ = tables[b'head']
+        loca, size = tables[b'loca']
+        glyf, _ = tables[b'glyf']
+        maxp, _ = tables[b'maxp']
+        assert unpack_from('>H', raw, head+50)[0] == 0
+        offsets = [2*n for n in unpack_from('>' + 'H'*(size//2), raw, loca)]
+        result[maxp+26:maxp+28] = b'\0\1'
+        for glyph, axis in axes.items():
+            at, end = glyf+offsets[glyph], glyf+offsets[glyph+1]
+            assert raw[at:at+2] == b'\0\1' and raw[at+12:at+14] == b'\0\0' and raw[end-1] == 0
+            result[at+12:end] = bytes([0, 1, axis]) + raw[at+14:end-1]
+        if long_loca:
+            result[head+50:head+52] = b'\0\1'
+            at = records[b'loca'] + 8
+            result[at:at+8] = pack('>II', len(result), 4*len(offsets))
+            result.extend(pack('>'+'I'*len(offsets), *offsets))
+        return bytes(result)
+
+    def read_hinted(host, embedded):
+        font, error = c.c_void_p(), Error()
+        source = FontInput(host, len(host), 0)
+        assert not sdk.exr_font_create(c.byref(source), 1, c.byref(font), c.byref(error))
+        options = OpenOptions(size=c.sizeof(OpenOptions), font=font)
+        try:
+            pdf = subset(name, program=embedded)
+            image, text = capture(pdf, options=c.byref(options))
+            assert image == before[0]
+            return text.decode()
+        finally:
+            sdk.exr_font_free(font)
+
+    for long_loca in False, True:
+        host = hinted({2: 0, 3: 1}, long_loca)
+        assert read_hinted(host, hinted({2: 0}, not long_loca)) == 'fiA'
+        assert read_hinted(host, hinted({2: 1}, not long_loca)) == 'fiV'
+        assert read_hinted(host, raw) == 'fi\ufffd'
+        assert read_hinted(hinted({2: 1, 3: 1}, long_loca), hinted({2: 1})) == 'fi\ufffd'
 
 
 def check_ocr(sdk, path):
@@ -428,7 +511,7 @@ def check_ocr(sdk, path):
 
     check_legacy_text(sdk, capture)
     check_render_compatibility(capture)
-    check_math_alternates(capture)
+    check_math_alternates(sdk, capture)
     check_progressive_preview(capture)
     check_reduced_flate(capture)
     controls = {}

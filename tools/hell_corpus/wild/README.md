@@ -56,7 +56,7 @@ $faces = @("--face", "build/wild/node/build/pdfjs/standard_fonts/LiberationSans-
 foreach ($batch in "first","second") {
   $manifest = if ($batch -eq "first") { "$wild/manifest.json" } else { "$wild/holdout/manifest.json" }
   python -B tools/hell_corpus/wild_unicode.py --library $lib --manifest $manifest --check-wasm --out "build/wild/$batch-repaired.json"
-  python -B tools/hell_corpus/wild_unicode.py --library $lib --manifest $manifest --check-wasm @faces --out "build/wild/$batch-fonts.json"
+  python -B tools/hell_corpus/wild_unicode.py --library $lib --manifest $manifest --check-wasm @faces --out "build/wild/$batch-variants.json"
 }
 ```
 
@@ -76,7 +76,7 @@ python -B tools/hell_corpus/wild_complete.py build/wild/first-verified.json buil
 
 ### Integrated replay
 
-The [integrated run](full/replay.json) rechecked 1,000 documents and 13,550 pages after the layer, signature and form changes. All three readers completed every page and text pass. Native and WASM matched each other, including the normalized text and raster hashes previously recorded in both browsers. The two raw text runs also matched the [Unicode audits](unicode/README.md). The two [original all-page runs](full/README.md) retain their per-file rasters and PDF.js reference digests.
+The [integrated run](full/replay.json) rechecked 1,000 documents and 13,550 pages after the layer, signature, form and glyph mapping changes. All three readers completed every page and text pass. Native and WASM matched each other, including the normalized text and raster hashes previously recorded in both browsers. The two raw text runs also matched the [Unicode audits](unicode/README.md). The two [original all-page runs](full/README.md) retain their per-file rasters and PDF.js reference digests.
 
 The replay stores the new build identities, summaries and text differences. The verifier rejects changed inputs, rasters, sizes and PDF.js text. It reconstructs both measured outcome digests using the earlier tables. No timing or memory comparisons are made in this run. After running the raw Unicode and all-page commands above and the [form audit](forms/README.md) on one build, reproduce the check with the first command below. The second works offline on the published evidence alone.
 

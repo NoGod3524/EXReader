@@ -25,7 +25,13 @@ static int glyph_names_ready(void) {
     pdf_glyph_offsets[i]=(uint16_t)at;
     at+=strlen(pdf_glyph_names+at)+1;
   }
-  ready=at==size;
+  if(at!=size) return 0;
+  size=sizeof(pdf_agl_dense);
+  if(mz_uncompress((unsigned char *)pdf_agl_dense,&size,pdf_packed_agl,sizeof(pdf_packed_agl))!=MZ_OK ||
+     size!=sizeof(pdf_agl_dense)) return 0;
+  for(size_t i=1;i<COUNT(pdf_agl_dense);i++)
+    pdf_agl_dense[i]=(uint16_t)(pdf_agl_dense[i]+pdf_agl_dense[i-1]);
+  ready=1;
   return ready;
 }
 #else

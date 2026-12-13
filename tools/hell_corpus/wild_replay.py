@@ -13,7 +13,7 @@ from wild_scorecard import read
 from wild_unicode import check_pair
 
 COHORTS = ("first", "second")
-FONTS = ("repaired", "fonts")
+FONTS = ("repaired", "variants")
 TEXT = ("text_exact", "chars_compared", "edits", "similarity", "text_by_target", "first_text_diff")
 
 

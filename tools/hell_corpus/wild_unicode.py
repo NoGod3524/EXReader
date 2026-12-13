@@ -115,14 +115,16 @@ def report(folder):
         return json.loads((folder / f"{batch}-{run}.json").read_bytes())
 
     stages = {}
-    for name in ("original", "repaired", "fonts"):
+    for name in ("original", "repaired", "fonts", "variants"):
         batches = load("first", name), load("second", name)
-        if bool(batches[0]["supplied_faces"]) != (name == "fonts"):
+        if bool(batches[0]["supplied_faces"]) != (name in ("fonts", "variants")):
             raise ValueError("incorrect face selection")
         stages[name] = check_pair(*batches)
-    original, repaired, supplied = stages.values()
-    for before, after, faces in zip(original, repaired, supplied, strict=True):
-        for a, b in ((before, after), (after, faces)):
+    if load("first", "fonts")["supplied_faces"] != load("first", "variants")["supplied_faces"]:
+        raise ValueError("different reference fonts")
+    original, repaired, supplied, variants = stages.values()
+    for before, after, faces, final in zip(original, repaired, supplied, variants, strict=True):
+        for a, b in ((before, after), (after, faces), (faces, final)):
             problems = {page: (bad, nul) for page, bad, nul in a["problems"]}
             for page, bad, nul in b["problems"]:
                 old_bad, old_nul = problems.get(page, (0, 0))
@@ -134,7 +136,8 @@ def report(folder):
              "produce the same digest for every document before each file was written.", "",
              "| Run | Files with U+FFFD | Affected pages | U+FFFD | U+0000 |",
              "|:---|---:|---:|---:|---:|"]
-    for stage, title in (("original", "Before"), ("repaired", "After"), ("fonts", "With reference fonts")):
+    for stage, title in (("original", "Before"), ("repaired", "After"), ("fonts", "With reference fonts"),
+                         ("variants", "With reference fonts and glyph variants")):
         for label, subset in (("first", stages[stage][:500]), ("second", stages[stage][500:]),
                               ("both", stages[stage])):
             info = stats(subset)
@@ -147,14 +150,46 @@ def report(folder):
                   "", "The reader uses explicit glyph names when a simple font has a gap in ToUnicode. "
                   "It recognizes selected TeX operator and Dingbats names and checks for Type 3 writers "
                   "that encoded glyph indices in place of Unicode. A matching host font can supply a missing "
-                  "character when its name, design units and a single outline agree exactly. Ambiguous shapes "
-                  "and missing mappings remain unresolved. Lower counts alone cannot establish the intended "
-                  "reading order or the correctness of every valid Unicode character.", "",
+                  "character when its name, design units and outline agree exactly and the mapping is unique. "
+                  "Ambiguous mappings remain unresolved. Lower counts alone cannot establish the intended "
+                  "reading order or the correctness of every valid Unicode character.",
+                  "", "The final run uses exactly the same five supplied faces. It follows one validated "
+                  "[OpenType script-style lookup](https://learn.microsoft.com/en-us/typography/opentype/spec/features_pt#tag-ssty) "
+                  "from a math alternate back to its encoded base. If multiple characters share a shape, it also "
+                  "compares complete simple TrueType [glyph records](https://learn.microsoft.com/en-us/typography/opentype/spec/glyf) "
+                  "through the [location table](https://learn.microsoft.com/en-us/typography/opentype/spec/loca). "
+                  "The subset must preserve the hint instructions and identify just one Unicode value. "
+                  "Short and long offsets, changed instructions and indistinguishable candidates are exercised "
+                  "in the [synthetic tests](../../../../tests/test_pdf_content_reads.py).",
+                  "", "Of the 285 additional recoveries, 150 came from the script lookup and 135 from record "
+                  "comparison. Only previously unresolved positions changed in the paired check over 13 affected "
+                  "pages in ten documents. The ordinary fallback produced the same raw digests as before. "
+                  "The 84 unresolved entries in ACL 2023 paper 36 use the "
+                  "[ArabTeX xnsh14 font](https://ftp.up.pt/pub/CTAN/language/arabic/arabtex/doc/pdf/arabdoc.pdf#page=18), "
+                  "which assembles Arabic letters from fragments.", "",
+                  "## Remaining characters", "",
+                  "A separate diagnostic build counted the 244 UTF-8 regions below in "
+                  "[collect_text](../../../../src/pdf_document.c) after reference-font lookup. "
+                  "It grouped U+FFFD and NUL by font kind and base name without the six-letter subset tag. "
+                  "The 242 U+FFFD regions lack an explicit Unicode mapping. Both NULs come from an explicit "
+                  "ToUnicode entry for CID 166 in the source PDF.", "",
+                  "| Font or program | U+FFFD | U+0000 |",
+                  "|:---|---:|---:|",
+                  "| ArabTeX xnsh14 | 84 | 0 |",
+                  "| Mangal | 52 | 0 |",
+                  "| Unnamed Type 3 fonts (a49, a82, a69, a175) | 35 | 0 |",
+                  "| FontAwesome5Free-Solid | 33 | 0 |",
+                  "| LINE10 | 21 | 0 |",
+                  "| Cambria Math | 12 | 0 |",
+                  "| SimSun and its Chinese name with GBK-EUC-H | 4 | 0 |",
+                  "| Calibri | 1 | 0 |",
+                  "| Roboto Regular | 0 | 2 |",
+                  "| **Total** | **242** | **2** |", "",
                   "The remaining rows use one-based page numbers. Each entry in `problems` lists the page, "
                   "replacement count and NUL count.", "",
                   "| Remaining document with reference fonts | U+FFFD | U+0000 |",
                   "|:---|---:|---:|"])
-    for row in sorted(supplied, key=lambda r: r["id"]):
+    for row in sorted(variants, key=lambda r: r["id"]):
         if row["problems"]:
             counts = stats([row])
             lines.append(f"| {row['id']} | {counts['replacements']} | {counts['nul']} |")
@@ -165,7 +200,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=ROOT / "build/wild")
     parser.add_argument("--library", type=Path)
-    parser.add_argument("--report", type=Path, help="Check the six audits and write their README")
+    parser.add_argument("--report", type=Path, help="Check the eight audits and write their README")
     parser.add_argument("--manifest", type=Path, default=PUBLISHED / "manifest.json")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--face", nargs=2, action="append", metavar=("FONT", "INDEX"))

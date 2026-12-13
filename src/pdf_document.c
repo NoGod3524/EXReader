@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_raster_internal.h"
 #include "pdf_face_internal.h"
+#include FT_TRUETYPE_TABLES_H
 #include <stdio.h>
 #ifdef EXR_ENABLE_DIAG_BENCH
 extern _Thread_local double diag_source_ms,diag_mask_ms,diag_image_ms;
@@ -176,7 +177,7 @@ static exr_status draw(void *context,size_t page,const double matrix[6],const ex
    A subset glyph ID alone says nothing about Unicode. Require the same
    PostScript name, design units and an exact, unambiguous outline. Keep
    this lookup local to extraction so that painting never changes. */
-typedef struct { uint64_t hash; uint32_t scalar; } text_shape;
+typedef struct { uint64_t hash; uint32_t scalar,glyph; } text_shape;
 typedef struct {
   FT_Face face;
   text_shape *items;
@@ -192,7 +193,7 @@ typedef struct {
   text_reference references[2];
   text_subset subsets[16];
   unsigned reference_count,subset_count;
-  size_t glyphs,points;
+  size_t glyphs,points,record_bytes;
   const exr_control *control;
   exr_font *fonts;
 } text_lookup;
@@ -232,6 +233,32 @@ static int same_shape(const FT_Outline *a,const FT_Outline *b) {
       FT_CURVE_TAG(a->tags[i])!=FT_CURVE_TAG(b->tags[i])) return 0;
   return 1;
 }
+/* A script-style math glyph can lack its own Unicode entry. Include it
+   only when the host's ssty feature identifies a single encoded base.
+   All candidates still pass the same outline and ambiguity checks. */
+static size_t script_shapes(text_lookup *l,text_reference *ref,size_t base,exr_error *error) {
+  FT_Face face=ref->face;
+  size_t n=base;
+  if(face->num_glyphs<=0 || face->num_glyphs>65536) return n;
+  uint32_t *map=calloc(65536,sizeof(*map));
+  if(!map) return n;
+  for(size_t i=0;i<base;i++) {
+    uint32_t id=ref->items[i].glyph;
+    if(id>=65536) goto done;
+    map[id]=map[id] ? UINT32_MAX : ref->items[i].scalar;
+  }
+  if(!exr_pdf_script_alternates(face,map,NULL)) goto done;
+  for(unsigned id=1;id<(unsigned)face->num_glyphs;id++) {
+    if(!(id&127) && exr_control_cancel(l->control,error)!=EXR_OK) { n=0;break; }
+    if(map[id]<=0x80000000u || map[id]==UINT32_MAX) continue;
+    if(n==65536 || l->glyphs>=131072 || l->points>=8000000) { n=base;break; }
+    uint64_t key;
+    if(load_shape(l,face,id,&key)) ref->items[n++]=(text_shape){key,map[id]&0x7fffffffu,id};
+  }
+done:
+  free(map);
+  return n;
+}
 static text_reference *index_reference(text_lookup *l,size_t index,exr_error *error) {
   for(unsigned i=0;i<l->reference_count;i++) if(l->references[i].index==index) return l->references+i;
   if(l->reference_count==2) return NULL;
@@ -254,12 +281,69 @@ static text_reference *index_reference(text_lookup *l,size_t index,exr_error *er
     uint64_t key;
     if(code>=0x20 && code<0xf0000 && (code<0xd800 || code>=0xf900) &&
        load_shape(l,ref->face,glyph,&key))
-      ref->items[n++]=(text_shape){key,(uint32_t)code};
+      ref->items[n++]=(text_shape){key,(uint32_t)code,glyph};
     code=FT_Get_Next_Char(ref->face,code,&glyph);
   }
-  ref->count=n;
+  ref->count=script_shapes(l,ref,n,error);
   qsort(ref->items,ref->count,sizeof(*ref->items),compare_shape);
   return ref;
+}
+/* TrueType glyphs from different alphabets sometimes have identical
+   outlines. Compare the entire original record, including its hint
+   program, only for small ambiguous sets. Never infer a script from
+   the surrounding words. Table reads are local to the two open faces. */
+enum { GLYF_LIMIT=4096 };
+static size_t glyph_record(text_lookup *l,FT_Face face,FT_UInt id,unsigned char *out) {
+  TT_Header *head=FT_Get_Sfnt_Table(face,ft_sfnt_head);
+  FT_ULong loca=FT_MAKE_TAG('l','o','c','a'),glyf=FT_MAKE_TAG('g','l','y','f');
+  if(!head || head->Index_To_Loc_Format<0 || head->Index_To_Loc_Format>1 ||
+     id>=65536 || (FT_Long)id>=face->num_glyphs) return 0;
+  unsigned stride=head->Index_To_Loc_Format ? 4 : 2;
+  unsigned char raw[8];
+  FT_ULong n=2*stride,total=0;
+  if(FT_Load_Sfnt_Table(face,loca,0,NULL,&total) || total<(id+2)*stride ||
+     FT_Load_Sfnt_Table(face,loca,(FT_Long)(id*stride),raw,&n) || n!=2*stride) return 0;
+  uint32_t first=0,last=0;
+  for(unsigned i=0;i<stride;i++) {
+    first=(first<<8)|raw[i];
+    last=(last<<8)|raw[i+stride];
+  }
+  if(stride==2) { first*=2;last*=2; }
+  total=0;
+  if(first>=last || last>INT32_MAX || last-first>GLYF_LIMIT ||
+     FT_Load_Sfnt_Table(face,glyf,0,NULL,&total) || last>total) return 0;
+  n=last-first;
+  if(n>8u*1024*1024-l->record_bytes) return 0;
+  l->record_bytes+=n;
+  if(FT_Load_Sfnt_Table(face,glyf,first,out,&n) || n!=last-first) return 0;
+  return n;
+}
+static const text_shape *select_shape(text_lookup *l,FT_Face subset,FT_UInt id,const text_reference *ref,size_t lo) {
+  const text_shape *items=ref->items+lo,*match=NULL;
+  size_t count=1;
+  int ambiguous=0;
+  while(lo+count<ref->count && items[count].hash==items->hash) {
+    if(count==16) return NULL;
+    if(items[count].scalar!=items->scalar) ambiguous=1;
+    count++;
+  }
+  if(!ambiguous) return items;
+  unsigned char raw[GLYF_LIMIT],candidate[GLYF_LIMIT];
+  size_t n=glyph_record(l,subset,id,raw);
+  if(n<12 || (raw[0]&128)) return NULL; /* Exclude composites. */
+  unsigned contours=256u*raw[0]+raw[1],at=10+2*contours;
+  if(!contours || at+2>=n) return NULL;
+  unsigned instructions=256u*raw[at]+raw[at+1];
+  if(!instructions || at+2+instructions>=n) return NULL;
+  for(size_t i=0;i<count;i++) {
+    size_t m=glyph_record(l,ref->face,items[i].glyph,candidate);
+    if(!m) return NULL;
+    if(m==n && !memcmp(raw,candidate,n)) {
+      if(match && match->scalar!=items[i].scalar) return NULL;
+      match=items+i;
+    }
+  }
+  return match;
 }
 static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,exr_error *error) {
   const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
@@ -294,12 +378,11 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,exr_err
     size_t mid=lo+(hi-lo)/2;
     if(ref->items[mid].hash<key) lo=mid+1; else hi=mid;
   }
-  if(lo==ref->count || ref->items[lo].hash!=key ||
-     (lo+1<ref->count && ref->items[lo+1].hash==key)) return 0;
-  uint32_t code=ref->items[lo].scalar;
-  if(!load_shape(l,ref->face,FT_Get_Char_Index(ref->face,code),&check) ||
+  if(lo==ref->count || ref->items[lo].hash!=key) return 0;
+  const text_shape *match=select_shape(l,subset->face,id,ref,lo);
+  if(!match || !load_shape(l,ref->face,match->glyph,&check) ||
      !same_shape(&subset->face->glyph->outline,&ref->face->glyph->outline)) return 0;
-  return code;
+  return match->scalar;
 }
 
 /* Preserve content order and the exact mapping of each glyph. Inferred

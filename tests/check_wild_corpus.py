@@ -40,6 +40,35 @@ def evidence(name):
 
 
 class Sample(unittest.TestCase):
+    def test_packed_glyph_tables(self):
+        import re
+        from runpy import run_path
+        import struct
+        import zlib
+
+        source = (ROOT/"src/pdf_font_data.h").read_text(encoding="utf-8")
+        pack = run_path(str(ROOT/"tools/pack_pdf_names.py"))["pack"]
+        header = pack(source)
+
+        def array(body, name):
+            values = body.split(name+"[] = {", 1)[1].split("};", 1)[0]
+            return list(map(int, re.findall(r"\d+", values)))
+
+        names = zlib.decompress(bytes(array(header, "pdf_packed_names")))
+        self.assertEqual(names, bytes(array(source, "pdf_glyph_names")))
+        offsets = [0] + [i+1 for i, b in enumerate(names[:-1]) if not b]
+        self.assertEqual(offsets, array(source, "pdf_glyph_offsets"))
+        deltas = zlib.decompress(bytes(array(header, "pdf_packed_agl")))
+        glyphs = source.split("pdf_agl[] = {", 1)[1].split("};", 1)[0]
+        expected = {int(k): int(v, 0) for k, v in re.findall(r"\{(\d+),(0x[0-9a-f]+|\d+)\}", glyphs)}
+        value = 0
+        for i, delta in enumerate(struct.unpack(f"<{len(offsets)}H", deltas)):
+            value = (value+delta) & 0xffff
+            self.assertEqual(value, expected.get(i, 0xffff), i)
+        first = re.search(r"\{\d+,(0x[0-9a-f]+|\d+)\}", glyphs)
+        with self.assertRaisesRegex(ValueError, "sentinel"):
+            pack(source.replace(glyphs, glyphs[:first.start(1)]+"0xffff"+glyphs[first.end(1):]))
+
     def test_integrated_replay(self):
         forms = evidence("forms/irs-forms")
         results = evidence("full/replay")
@@ -61,7 +90,7 @@ class Sample(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Only text"):
             wild_replay.check(bad, forms)
         bad = deepcopy(results)
-        bad["cohorts"]["first"]["raw"]["fonts"] = "0"*64
+        bad["cohorts"]["first"]["raw"]["variants"] = "0"*64
         with self.assertRaisesRegex(ValueError, "Unicode"):
             wild_replay.check(bad, forms)
 
@@ -315,7 +344,7 @@ class FullDocuments(unittest.TestCase):
         self.assertEqual(wild_unicode.report(base), (base / "README.md").read_text(encoding="utf-8"))
         checked = []
         for name, bad, nul, affected in (("original", 12363, 2110, 199), ("repaired", 968, 2, 36),
-                                          ("fonts", 527, 2, 34)):
+                                          ("fonts", 527, 2, 34), ("variants", 242, 2, 27)):
             first, second = (evidence(f"unicode/{key}-{name}") for key in ("first", "second"))
             rows = wild_unicode.check_pair(first, second)
             stats = wild_unicode.stats(rows)
@@ -328,10 +357,13 @@ class FullDocuments(unittest.TestCase):
                 if name == "fonts":
                     self.assertEqual(first[engine], evidence("unicode/first-repaired")[engine])
             checked.append(rows)
-        for a, b, c in zip(*checked, strict=True):
+        for a, b, c, latest in zip(*checked, strict=True):
             if not a["problems"]:
                 self.assertEqual(a["text_sha256"], b["text_sha256"], b["id"])
                 self.assertEqual(a["text_sha256"], c["text_sha256"], c["id"])
+            if not c["problems"]:
+                self.assertEqual(latest["text_sha256"], c["text_sha256"], latest["id"])
+            self.assertEqual(latest["characters"], c["characters"], latest["id"])
         first["documents"][0]["text_sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "parity digest"):
             wild_unicode.check_pair(first, second)

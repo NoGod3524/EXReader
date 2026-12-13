@@ -37,16 +37,16 @@ Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels t
 
 | Artifact | `179838178` bytes | Current bytes |
 | --- | ---: | ---: |
-| `exreader.wasm` | 3,999,148 | 2,463,579 |
-| gzip level 9 | 1,752,362 | 1,221,964 |
-| Brotli, Node defaults | 1,400,982 | 1,021,677 |
+| `exreader.wasm` | 3,999,148 | 2,462,295 |
+| gzip level 9 | 1,752,362 | 1,221,386 |
+| Brotli, Node defaults | 1,400,982 | 1,021,029 |
 | `exreader.js` | 27,755 | 28,120 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `8ecbe48c9e2855303496d68fd297d6ebbbe0ccc5b9940deb926957bdec27095c`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `1759cf51f9ebf5f097937cde8b1e5570315c788f7248ef82022e1f253eb097a5`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Font families and optional content
 
-Pass one font or an array of 1–32 faces as `fallback` on the direct engine, Worker or pool. Put the general fallback first. For the Latin Standard 14 fonts, the reader uses the available family and style information to choose among sans, serif and monospaced faces and their bold and italic variants. The [12-face comparison](../tools/hell_corpus/wild/host-fonts.json) used host-supplied fonts. Applications must provide their own font bytes.
+Pass one font or an array of 1–32 faces as `fallback` on the direct engine, Worker or pool. Put the general fallback first. For the Latin Standard 14 fonts, the reader uses the available family and style information to choose among sans, serif and monospaced faces and their bold and italic variants. The [12-face comparison](../tools/hell_corpus/wild/host-fonts.json) used host-supplied fonts. Applications must provide their own font bytes. The [text audit](../tools/hell_corpus/wild/unicode/README.md) shows how exact host-font matches can resolve a subset's missing Unicode entries, including script-style math glyphs. This recovery only affects extraction.
 
 Each array entry accepts font bytes or `{data, faceIndex}` for a zero-based face within a collection. When a TrueType subset lacks a Unicode mapping, extraction can use an exact, unique outline match from a supplied face with the same PostScript name and design units. The engine reads no installed fonts on its own. Unknown or ambiguous shapes retain a replacement character.
 
@@ -353,7 +353,7 @@ The following sizes are bytes. Code and data count section payloads, so the tota
 | `75258d97f` | 1,623,223 | 668,229 | 2,297,692 |
 | `d24f5427e` | 2,457,756 | 669,124 | 3,133,588 |
 | `179838178` | 2,567,439 | 1,424,926 | 3,999,148 |
-| Current | 1,626,144 | 829,816 | 2,463,579 |
+| Current | 1,627,200 | 827,474 | 2,462,295 |
 
 The first increase was mostly code. The second added 755,802 bytes of data, including the font and the CMaps. With a host font and the Release `-O3` defaults, the module measured 3,442,797 bytes with default Asyncify instrumentation, 2,672,989 with the targeted callbacks and 2,579,654 with Asyncify disabled for measurement. The last configuration cannot stream PDFs.
 
@@ -363,7 +363,7 @@ When changing the toolchain, optimization flags or callbacks, inspect a build wi
 
 ### Compiler comparison
 
-The current build keeps hot rendering and linking at `-O3`. It uses `-Oz` for the Web bridge, range source, FreeType, miniz, Expat, mbedTLS, LittleCMS, OpenJPEG, selected PDF parsers and the JBIG2 and CCITT decoders. The [font packer](../tools/pack_pdf_names.py) stores compressed glyph names and a dense array of Adobe glyph values indexed by the original glyph number. It checks the name boundaries and reserves 0xffff for names with no mapping. The table below records the earlier compiler comparison. The [paint measurements](../tools/hell_corpus/wild/speed/README.md) cover subsequent gradient, mesh and colour changes. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
+The current build keeps hot rendering and linking at `-O3`. It uses `-Oz` for the Web bridge, range source, FreeType, miniz, Expat, mbedTLS, LittleCMS, OpenJPEG, selected PDF parsers and the JBIG2 and CCITT decoders. The [font packer](../tools/pack_pdf_names.py) stores compressed glyph names and a dense array of Adobe glyph values indexed by the original glyph number. It checks the name boundaries and reserves 0xffff for names with no mapping. The Web module inflates the differences between adjacent 16-bit entries once and restores the exact original values. The table below records the earlier compiler comparison. The [paint measurements](../tools/hell_corpus/wild/speed/README.md) cover subsequent gradient, mesh and colour changes. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
 
 | Emscripten 4.0.21 flags | Raw bytes | Brotli bytes | Node 24.19 | Node 26.15 | Chrome 158 |
 | --- | ---: | ---: | ---: | ---: | ---: |

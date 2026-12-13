@@ -5,6 +5,10 @@
 #include "font_outline_internal.h"
 #include FT_CID_H
 typedef struct exr_pdf_face exr_pdf_face;
+/* Invert a single validated OpenType ssty lookup. Supply a private 65536
+   entry glyph-to-scalar map. Discard it on failure. Added entries have
+   bit 31 set until the caller chooses how to use them. */
+int exr_pdf_script_alternates(FT_Face face,uint32_t *reverse,exr_error *error);
 /* Some CFF substitutes declare the slant only in the PostScript style
    suffix. Use the same evidence for both selection and synthesis. */
 static inline unsigned exr_pdf_host_style(FT_Face face) {

@@ -3061,8 +3061,8 @@
       "original": "01d947f8fea7217f5e83604f89fd9a86c427d4146e7a46efc8c103a38905deba",
       "outcomes_sha256": "cfb07cfe12a28a1420097b717b3bbf42a13d2d2b9a945998e332289e4d0e83cc",
       "raw": {
-        "fonts": "15793f027ae4224defc743b22063d3906982123928367eed832f45eca118d1e1",
-        "repaired": "abedd028dfd0544d0deef24b83cf62634566028a708e7c3dec3130d0b3e6a183"
+        "repaired": "abedd028dfd0544d0deef24b83cf62634566028a708e7c3dec3130d0b3e6a183",
+        "variants": "c4b1b6c413237ec2074453501a4bb516e7e57d01ebce4036cad90390242bc8ca"
       },
       "run": {
         "build": {
@@ -3080,7 +3080,7 @@
         "host": "Windows-11-10.0.26300-SP0",
         "idle_percent": 100,
         "manifest_sha256": "8fdf277376aa3c6c7fc752e353e5356df00b1ba8918bce8bef0a86b1fad6f7a8",
-        "native_sha256": "8e952a04dd8b61222d063edfe35b11cca95bf81ccf2654d2120e1f3e00f31622",
+        "native_sha256": "11427e43a61296bec956443dfa8953173e386e1e701126d076b1fd29609e447a",
         "node": "v26.0.0",
         "node_flags": [
           "--js-sum-precise"
@@ -3090,7 +3090,7 @@
         "pdfjs": "6.5.438",
         "pdfjs_zip_sha256": "459e1217df43ab22096ec9dcf85c4bd580fc958b40b4ed4e1a4ff5d561e8fec8",
         "python": "3.14.7",
-        "revision": "f730f6d455a296c93a01a8e4fad6f3a55737c132",
+        "revision": "214e345003ac11566ba60d53eb0e6893ea376d83",
         "rounds": 0,
         "runner_sha256": "cf1147320d0831167a396b075081cffe548f27b41436239c26ec616b51842610",
         "sampling": "exreader-wild-v1",
@@ -3098,7 +3098,7 @@
         "selection": [],
         "timeout_s": 240,
         "version": "3.42.0",
-        "wasm_sha256": "8ecbe48c9e2855303496d68fd297d6ebbbe0ccc5b9940deb926957bdec27095c",
+        "wasm_sha256": "1759cf51f9ebf5f097937cde8b1e5570315c788f7248ef82022e1f253eb097a5",
         "zlib": "1.3.1.zlib-ng"
       },
       "summary": {
@@ -6275,8 +6275,8 @@
       "original": "66f40179142002c6e1118d9dc1c786e8450449b80e5fe6de2f09f1e6d8f90513",
       "outcomes_sha256": "a1b7e52506221d3a81493624906e8dd02a541ad29b19f99e5c0c42d535a27835",
       "raw": {
-        "fonts": "4dd5eba1b88302e9c839f0ccabad4754a44ea0e107d97bdd4412c23f90d3a79f",
-        "repaired": "78bd193094f0e2a8c6b85a6cbf1cd5d8167f1b366f9a8226ef185e8d352ac21e"
+        "repaired": "78bd193094f0e2a8c6b85a6cbf1cd5d8167f1b366f9a8226ef185e8d352ac21e",
+        "variants": "958be1626e41b6805dd0b68136ce33a9c9f336abe6a9da626067175a0ed4aeca"
       },
       "run": {
         "build": {
@@ -6294,7 +6294,7 @@
         "host": "Windows-11-10.0.26300-SP0",
         "idle_percent": 100,
         "manifest_sha256": "900176bd5060997c311d517e6bc89788a0f4248f79415f2753da467b047c57b1",
-        "native_sha256": "8e952a04dd8b61222d063edfe35b11cca95bf81ccf2654d2120e1f3e00f31622",
+        "native_sha256": "11427e43a61296bec956443dfa8953173e386e1e701126d076b1fd29609e447a",
         "node": "v26.0.0",
         "node_flags": [
           "--js-sum-precise"
@@ -6304,7 +6304,7 @@
         "pdfjs": "6.5.438",
         "pdfjs_zip_sha256": "459e1217df43ab22096ec9dcf85c4bd580fc958b40b4ed4e1a4ff5d561e8fec8",
         "python": "3.14.7",
-        "revision": "f730f6d455a296c93a01a8e4fad6f3a55737c132",
+        "revision": "214e345003ac11566ba60d53eb0e6893ea376d83",
         "rounds": 0,
         "runner_sha256": "cf1147320d0831167a396b075081cffe548f27b41436239c26ec616b51842610",
         "sampling": "exreader-wild-v1",
@@ -6312,7 +6312,7 @@
         "selection": [],
         "timeout_s": 240,
         "version": "3.42.0",
-        "wasm_sha256": "8ecbe48c9e2855303496d68fd297d6ebbbe0ccc5b9940deb926957bdec27095c",
+        "wasm_sha256": "1759cf51f9ebf5f097937cde8b1e5570315c788f7248ef82022e1f253eb097a5",
         "zlib": "1.3.1.zlib-ng"
       },
       "summary": {

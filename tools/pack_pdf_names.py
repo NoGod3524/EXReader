@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Losslessly pack the generated Adobe glyph names for single-threaded WASM."""
+"""Losslessly pack Adobe glyph names and values for single-threaded WASM."""
 from pathlib import Path
 import re
+import struct
 import sys
 import zlib
+
+
+def compressed(name, raw):
+    data = zlib.compress(raw, 9)
+    if zlib.decompress(data) != raw:
+        raise ValueError("Inconsistent zlib round trip")
+    rows = ["  "+",".join(map(str, data[i:i+24]))+"," for i in range(0, len(data), 24)]
+    return f"static const unsigned char {name}[] = {{\n" + "\n".join(rows) + "\n};"
 
 
 def dense_agl(text, count):
@@ -25,9 +34,12 @@ def dense_agl(text, count):
         last = key
     if last < 0:
         raise ValueError("Empty AGL table")
-    rows = ["  "+",".join(map(str, values[i:i+20]))+"," for i in range(0, count, 20)]
-    return (text[:start] + "static const uint16_t pdf_agl_dense[] = {\n" +
-            "\n".join(rows) + "\n};" + text[end:])
+    # WASM uses little-endian words. Subtract adjacent entries modulo
+    # 65536 to retain exact sequence indices and the missing-name marker.
+    deltas = [(v - prev) & 0xffff for v, prev in zip(values, [0]+values[:-1])]
+    raw = struct.pack(f"<{count}H", *deltas)
+    return (text[:start] + f"static uint16_t pdf_agl_dense[{count}];\n" +
+            compressed("pdf_packed_agl", raw) + text[end:])
 
 
 def pack(text):
@@ -47,13 +59,9 @@ def pack(text):
     if len(names)>65536 or names[-1] or indices!=expected:
         raise ValueError("Glyph offsets do not match the name boundaries")
     text = dense_agl(text, len(indices))
-    data = zlib.compress(names, 9)
-    if zlib.decompress(data)!=names:
-        raise ValueError("Inconsistent zlib round trip")
-    rows = ["  "+",".join(map(str,data[i:i+24]))+"," for i in range(0,len(data),24)]
     return (text[:start] + f"static char pdf_glyph_names[{len(names)}];\n"
             f"static uint16_t pdf_glyph_offsets[{len(indices)}];\n"
-            "static const unsigned char pdf_packed_names[] = {\n" + "\n".join(rows) + "\n};" + text[end:])
+            + compressed("pdf_packed_names", names) + text[end:])
 
 
 if __name__ == "__main__":
