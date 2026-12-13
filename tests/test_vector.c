@@ -570,6 +570,20 @@ static void scanline_reference(void) {
    floating sampler. Include padded rows, half-byte ties, both orientations,
    partial alpha, a nonzero integer translation, and source edges. */
 static void unit_image_equivalence(void) {
+  /* Translating a three-pixel image by two makes the middle pixel's
+     red channel exactly 4/8. Fusing scale and translation in one path
+     previously moved it just below the half-byte boundary. */
+  {
+    unsigned char row[]={0,0,0,255,0,0,0,255,4,0,0,255};
+    unsigned char dst[5*4]={0},ref[5*4]={0},mask[]={255,255,255,255,255};
+    exr_bitmap src={3,1,12,row,4},a={5,1,20,dst,4},b={5,1,20,ref,4},clip={5,1,5,mask,1};
+    exr_raster_work u={0},v={0};
+    const double m[6]={3,0,0,1,2,0};
+    OK(exr_vector_image(&a,&src,m,1,1,NULL,&u,NULL,&error));
+    OK(exr_vector_image(&b,&src,m,1,1,&clip,&v,NULL,&error));
+    CHECK(dst[3*4]==1 && ref[3*4]==1);
+    CHECK(u.used==v.used && !memcmp(dst,ref,sizeof(dst)));
+  }
   enum { W=79,H=67,D=4*W+12,S=4*(W-6)+7 };
   unsigned char src[S*(H-4)],a[D*H],b[D*H],mask[W*H];
   exr_bitmap input={W-6,H-4,S,src,4},actual={W,H,D,a,4},reference={W,H,D,b,4},clip={W,H,W,mask,1};
