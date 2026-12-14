@@ -34,6 +34,7 @@ import wild_catalog  # noqa: E402
 import signed_samples  # noqa: E402
 import wild_replay  # noqa: E402
 import wild_scans  # noqa: E402
+import integration_report as integrated  # noqa: E402
 
 MANIFEST = wild.PUBLISHED / "manifest.json"
 HOLDOUT = wild.PUBLISHED / "holdout/manifest.json"
@@ -602,6 +603,17 @@ class FullDocuments(unittest.TestCase):
         self.assertEqual(len(repeat["documents"]), 1)
         wild.compare_repeat(after, repeat)
 
+    def test_integrated_public_and_standard_runs(self):
+        folder = integrated.FOLDER
+        self.assertEqual(integrated.render(folder), (folder / "README.md").read_text(encoding="utf-8"))
+        record = evidence("integration/public")["first"]
+        record["outcomes_sha256"] = "0"*64
+        with self.assertRaisesRegex(ValueError, "Public output digest changed"):
+            integrated.unpack("first", record)
+        record["changes"]["unlisted"] = {}
+        with self.assertRaisesRegex(ValueError, "Unknown input"):
+            integrated.unpack("first", record)
+
     def test_paint_performance(self):
         self.compare_controls("speed/controls", ["real-samples/shading-mesh7-cmyk"])
         self.compare_controls("speed/icc", [], count=8)
@@ -713,11 +725,14 @@ class FullDocuments(unittest.TestCase):
         for row, length in zip(sample["documents"], (25, 12), strict=True):
             base = source[row["id"]]
             self.assertEqual(row["sha256"], base["sha256"])
-            self.assertEqual(base["native"]["text_ok"], length == 25)
+            # The current baseline includes truncated-stream recovery. The
+            # shorter file still only contains one complete text operation.
             for e in ENGINES:
-                self.assertTrue(row[e]["rendered"])
+                self.assertTrue(row[e]["rendered"] and row[e]["text_ok"])
                 self.assertEqual(row[e]["text_chars"], length)
                 self.assertEqual(row[e]["text_sha256"], base["pdfjs"]["text_sha256"])
+                for key in ("rendered", "text_ok", "text_chars", "text_sha256", "rgba_sha256"):
+                    self.assertEqual(base[e][key], row[e][key], (row["id"], e, key))
             self.assertEqual(row["native"]["rgba_sha256"], row["wasm"]["rgba_sha256"])
 
     def test_thousand_complete_files(self):

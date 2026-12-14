@@ -80,16 +80,19 @@ WP6已验收，冻结 SDK 候选的 WP16 五项登记出口已闭合，同源四
 | --- | --- | --- | --- |
 | 对象与流解码 | 支持 | 交叉引用/对象流/压缩流，嵌套与长度上限 | `native-pdf-objects` |
 | 字体 | 支持 | Type1/TrueType/Type0/Type3、CID、编码表、字形名 | `native-pdf-font`、`native-pdf-type3` |
-| 路径/图像/内联图 | 支持 | 常见图像过滤器；Pattern 未支持 | `native-pdf-graphics`、`native-pdf-image`、`native-pdf-inline` |
+| 路径/图像/内联图 | 部分 | 常见图像过滤器、平铺与渐变图案。支持范围受颜色空间、绘制预算和图案类型限制 | `native-pdf-graphics`、`native-pdf-image`、`native-pdf-inline`、[图案复测](../tests/check_pdf_gradients.py) |
 | 渐变与网格 | 部分 | 二维函数/轴向/径向及Domain映射、网格类型 **4/5/6/7**（Gouraud 三角/晶格、Coons、张量积），32 位坐标与最多 4 个颜色分量；采样计入共享工作预算。支持临时BBox裁剪和径向有效最大根；各分量函数数组共用1MiB/16层/1024节点限界；原生轴向/径向按实际裁剪区四点采样，使用512项色表并支持完整Extend；旧宿主未提供paint时仍走有限位图外推；Type1使用512×512采样，自适应采样待实现；sh按规范忽略Background | `native-pdf-shading`、`native-pdf-shading-mesh`、`native-pdf-shading-mesh7`、`native-pdf-raster` |
-| 文字几何/搜索/选择 | 支持 | 文字位置、搜索、选择、命中 | `native-pdf-text` |
+| 文字几何/搜索/选择 | 支持 | 文字位置、搜索、选择、命中。可选词序支持横排最多八栏、跨栏标题和同一行中的双向文字。保留原始 UTF-8 偏移。复杂表格和缺字见[文字复测](../tools/hell_corpus/wild/unicode/compose.md) | `native-pdf-text`、`native-reader-layer`、`native-bidi` |
+| 可选内容 | 部分 | 支持图层的临时开关、互斥组、锁定层、OCMD 策略与嵌套 `/VE` 表达式。切换影响页面、瓦片、标注和链接，隐藏图层的文字仍可提取 | `native-pdf-ocg-sigs`、[可见性契约](API.md#exr_pdf_set_layer_visibility) |
 | 元数据 | 支持 | Info/XMP 读取与增量写回 | `native-pdf-metadata-write`、`native-metadata` |
 | 认证 | 部分 | Standard R2–R6、RC4/AES、Crypt filter；**证书 PubSec、EFOpen、加密写回未支持** | `native-pdf-crypto` |
 | 色彩 | 部分 | 支持 Device、Indexed、CalGray、CalRGB、Lab、ICCBased v2/v4→sRGB、Separation、All、None、DeviceN 和 Type 0 函数。按资源字典解析 DefaultGray、DefaultRGB、DefaultCMYK。匹配尺寸的软蒙版在 ICC 转换前还原 Matte，蒙版透明度独立于 DefaultGray。默认 DeviceCMYK 使用内嵌的 Argyll ICC，关闭 ICC 时使用朴素换算。**尚未支持 OutputIntent** | `native-pdf-color`、`native-pdf-calculator`、`native-render-audit` |
 | 合成 | 部分 | 16 种混合模式，支持 RGB、Gray、CMYK，隔离与非隔离组、页面和子组挖空、区域缓冲。隔离 Gray 和 CMYK 组可双向嵌套。DeviceCMYK 路径、图像和 1–7 型渐变保留原生墨色。零不透明度仍保留形状。ICCBased 和 DeviceN 到组空间的转换仍有限制 | `native-blend`、`native-zero-opacity`、`native-nested-groups`、`native-inks`、[扫描、色彩与混合测试](../tools/hell_corpus/wild/full/visual.md) |
 | 图形状态软遮罩 | 部分 | Alpha/Luminosity、BC、Identity及Type 0/2/3/4 TR、精确变换BBox、K/I、q/Q/None和单次整组提交；活跃mask聚合64MiB，嵌套共享工作预算。原41场景+8拒绝、作用域27+3、新函数/图像/几何72+8。AIS及图片内在shape/opacity已接入，新增166场景+4拒绝值与192个画布组合；外部参考差异逐项记录 | `native-mask-scope`、`native-mask-functions`、`native-pdf-raster`；[对照口径](MASK_SEMANTICS.md) |
 | 标注 | 部分 | Text/Highlight/Underline/StrikeOut/Squiggly 增删改与外观；**其余类型未支持**；AcroForm 见下行 | `native-pdf-markup`、`native-pdf-appearance`、`native-pdf-write` |
-| AcroForm 表单 | 部分 | `exr_pdf_form_read`：独立快照，FT/Ff/V/DV/DA/Q/MaxLen/Opt 沿校验后的字段树继承；默认上限 4096 字段、16384 widget、64 层、8 MiB 文本；环、共享子节点、重复限定名与 Parent 不一致整体失败；XFA 只记录并阻止写入。`exr_pdf_form_write`：原子增量写回，保留原字节，Tx、checkbox/radio、Ch 值与所有 widget 外观同步更新，检查 ReadOnly/Required/MaxLen/选项与单多选。**password/multiline/file-select/rich-text/comb 文本及可编辑 combo 返回 UNSUPPORTED；Sig/pushbutton/未知类型、XFA、动作、旋转与签名权限约束不可修改；不执行格式化、计算、校验动作或 JS**。边界以 `include/exr/pdf_edit.h` 为准 | `native-pdf-form` |
+| AcroForm 表单 | 部分 | 支持带继承的字段快照和文本、勾选、单选、选择控件的原子增量写回。`exr_pdf_form_write_ex` 增加多行文本、分格文本及可编辑单选下拉框。计算接口支持 `AFSimple_Calculate` 和 `AFRange_Validate`。不执行任意脚本，不写入双向文本外观或签名 | `native-pdf-form`、`native-pdf-form-dynamic`、[接口](../include/exr/pdf_edit.h) |
+| XFA | 部分 | 支持简单数据、重复组、字段定位、预览和部分算术计算。只修改符合条件的未签名、未加密文件中的既有数据。动态表单已核对分页和控件数，尚未验证整页像素 | `native-pdf-form-dynamic`、[200 份公开表单](../tools/hell_corpus/wild/forms/README.md) |
+| 数字签名 | 部分 | 支持单签名者分离式 CMS、RSA、RSA-PSS、ECDSA 与 RFC 3161 文档时间戳。离线信任策略由宿主指定时间和信任锚。缺少有效 CRL 时吊销状态为未知。后续修订需单独核对覆盖范围 | `native-pdf-signature-verify`、[离线策略](API.md#exr_pdf_signature_verify_ex) |
 | 安全 redaction | 未支持 | 现有增量删除保留历史原文，不能充当擦除 | — |
 | OCR | 部分 | 独立可选 Tesseract 5 适配器，不进入默认 SDK；清晰数字印刷中英/混排、显式旋转、文字/置信度/字框与页坐标映射已验收；真实扫描、高精度字框、自动方向检测、PDF文字层写回及搜索/选文/标注闭环未完成 | `docs/validation/wp11-ocr-adapter.json` |
 

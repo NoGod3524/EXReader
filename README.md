@@ -24,6 +24,8 @@ To produce a self-contained static site, run `python showcase/build_pages.py` an
 
 ## Measured results
 
+The [current 1,000-document comparison](#exreader-and-pdfjs) covers every page in the public sample. The three bundled examples below use a previous module and time the first page only.
+
 Across the three bundled PDFs, PDF.js 6.5.438 took **2.18×–7.13×** as long as EXReader WASM to open the file and render page one at 640 px. Totals and ratios use the sum of the open and first-render medians before rounding. The [30 raw measurements](showcase/evidence/web-bench.json) cover five interleaved pairs per sample, recorded on 2026-12-12 UTC.
 
 | Sample | EXReader WASM open + render | PDF.js 6.5.438 open + render | Time ratio | Peak RSS, EXReader / PDF.js |
@@ -32,20 +34,20 @@ Across the three bundled PDFs, PDF.js 6.5.438 took **2.18×–7.13×** as long a
 | [NIST standard](showcase/samples/shs.pdf) · 36 pages | 10.43 + 71.68 ms | 106.31 + 205.03 ms | 3.79× | 91.9 / 106.3 MiB |
 | [Interference field](showcase/samples/stream.pdf) · 1 page | 11.21 + 277.36 ms | 101.09 + 1956.25 ms | 7.13× | 87.3 / 297.6 MiB |
 
-Each measurement used a fresh Node 24.19.0 process on Windows 11 x64 with an Intel Core Ultra 7 256V. CPU utilization on this shared host averaged 99.9% in the five seconds before the run and 100% in the five seconds after it. The [December 11 parity study](PDFJS_PARITY_REPORT.md#web-delivery-and-performance) measured 2.30×–7.58× on the same inputs.
+Each measurement used a fresh Node 24.19.0 process on Windows 11 x64 with an Intel Core Ultra 7 256V. CPU utilization on this shared host averaged 99.9% in the five seconds before the run and 100% in the five seconds after it. The [December 11 parity study](https://github.com/NoGod3524/EXReader/blob/f9ec4f5a532eacf902a9b61d7b4d953c23f1e08c/PDFJS_PARITY_REPORT.md#web-delivery-and-performance) measured 2.30×–7.58× on the same inputs.
 
 Timing starts after imports and initialization. PDF.js includes page acquisition and `@napi-rs/canvas` 1.0.13 readback. Peak RSS includes Node and its libraries. The browser lab measures a fresh full-document run on your machine.
 
 [Reproduce the Node study](wasm/README.md#reproduce-the-node-benchmark) · [Benchmark source](tools/pdf_web_bench.mjs) · [Earlier browser study on a different build](SHOWCASE_REPORT.md)
 
-The table below records the earlier [parity build](PDFJS_PARITY_REPORT.md). For the current module size and corpus checks, see [Web delivery](wasm/README.md#size-and-streaming-checks) and [EXReader and PDF.js](#exreader-and-pdfjs).
+The table below records the earlier [parity build](https://github.com/NoGod3524/EXReader/blob/f9ec4f5a532eacf902a9b61d7b4d953c23f1e08c/PDFJS_PARITY_REPORT.md). The [follow-up](PDFJS_PARITY_REPORT.md#first-page-comparison) matched normalized text on all 40 pages, including 36 without text, and matched every pixel on 34. For the current module size and corpus checks, see [Web delivery](wasm/README.md#size-and-streaming-checks) and [EXReader and PDF.js](#exreader-and-pdfjs).
 
 | Check | Verified scope |
 | --- | --- |
-| [Web delivery](PDFJS_PARITY_REPORT.md#web-delivery-and-performance) | **831,780 bytes Brotli** (831.78 kB), 2,234,743 raw WASM bytes. Includes mbedTLS PDF crypto, LittleCMS ICC, OpenJPEG JPX and AcroForm editing. JS and fonts are separate. |
-| [Visual and text comparison](PDFJS_PARITY_REPORT.md#measured-compatibility) | Native and WASM both rendered **40/40** first pages at 320 px. **38/40** normalized text matches, mean page SSIM **0.993323**, **482,510 / 2,779,840** unequal RGB pixels. The set includes 32 generated documents. |
-| [Native validation](PDFJS_PARITY_REPORT.md#build-and-robustness-evidence) | **601/601** Windows x64 Release CTests with fuzz targets enabled and AVIF off. **84/84** targeted MSVC AddressSanitizer tests passed. |
-| [SDK contract](PDFJS_PARITY_REPORT.md#build-and-robustness-evidence) | **502/502** public C APIs matched documentation, declarations and binary exports. **396/396** frozen ABI names passed the compatibility check. |
+| [Web delivery](https://github.com/NoGod3524/EXReader/blob/f9ec4f5a532eacf902a9b61d7b4d953c23f1e08c/PDFJS_PARITY_REPORT.md#web-delivery-and-performance) | **831,780 bytes Brotli** (831.78 kB), 2,234,743 raw WASM bytes. Includes mbedTLS PDF crypto, LittleCMS ICC, OpenJPEG JPX and AcroForm editing. JS and fonts are separate. |
+| [Visual and text comparison](https://github.com/NoGod3524/EXReader/blob/f9ec4f5a532eacf902a9b61d7b4d953c23f1e08c/PDFJS_PARITY_REPORT.md#measured-compatibility) | Native and WASM both rendered **40/40** first pages at 320 px. **38/40** normalized text matches, mean page SSIM **0.993323**, **482,510 / 2,779,840** unequal RGB pixels. The set includes 32 generated documents. |
+| [Native validation](https://github.com/NoGod3524/EXReader/blob/f9ec4f5a532eacf902a9b61d7b4d953c23f1e08c/PDFJS_PARITY_REPORT.md#build-and-robustness-evidence) | **601/601** Windows x64 Release CTests with fuzz targets enabled and AVIF off. **84/84** targeted MSVC AddressSanitizer tests passed. |
+| [SDK contract](https://github.com/NoGod3524/EXReader/blob/f9ec4f5a532eacf902a9b61d7b4d953c23f1e08c/PDFJS_PARITY_REPORT.md#build-and-robustness-evidence) | **502/502** public C APIs matched documentation, declarations and binary exports. **396/396** frozen ABI names passed the compatibility check. |
 
 ### Environment-bound CI
 
@@ -72,20 +74,22 @@ The [native SDK](docs/ARCHITECTURE.md) can be linked as individual static compon
 
 ## EXReader and PDF.js
 
-In the [desktop full-page check of 1,000 public PDFs](tools/hell_corpus/wild/README.md#integrated-replay), Native, WASM and PDF.js rendered **13,550/13,550 pages** and completed text extraction on every page. The [original blind sample](tools/hell_corpus/wild/tables.md#next-500-pdfs-blind-sample) recorded 906 of 909 pages rendered by EXReader before repairs. The [Unicode audit](tools/hell_corpus/wild/unicode/README.md) counted 968 replacement characters with the fixed fallback, down from 12,363. Supplying four additional matching faces reduced that count to **242** in 27 files. Two NUL characters remain in a separate file. The separate [472-file benchmark](docs/validation/PDFJS_200_BENCHMARK.md) covers generated documents, color fixtures and showcase files.
+The [integrated comparison](tools/hell_corpus/wild/integration/README.md) covers **1,000 public PDFs and all 13,550 pages**. Native, Node WASM, Chrome and Firefox returned matching page pixels and normalized text across the six EXReader configurations. The [raw text audit](tools/hell_corpus/wild/unicode/compose.md) found 811 replacement characters with Liberation Sans alone, 74 with five reference faces and 41 with seven. The seven-face run had no NUL characters. All fonts were supplied explicitly. The [original blind sample](tools/hell_corpus/wild/tables.md#next-500-pdfs-blind-sample) and the separate [472-file benchmark](docs/validation/PDFJS_200_BENCHMARK.md) report their own inputs and failures.
 
-The [Chrome and Firefox comparison](tools/hell_corpus/wild/browser/README.md) covers the same 13,550 pages. EXReader produced matching raster and text hashes in both browsers, on the main thread and in a Worker. Among the 999 public files with complete trials for every reader, median open plus render took **338 ms vs 352 ms** in Chrome and **356 ms vs 335 ms** in Firefox (EXReader main thread vs PDF.js). The report also tracks 137 files with variable pixels in Chrome. For individual rendering workloads, see the [gradient and ICC measurements](tools/hell_corpus/wild/speed/README.md) and [two-input function and CMYK results](tools/hell_corpus/wild/speed/grids.md). The [56-case replay](tools/hell_corpus/wild/speed/reader.md) compares the integrated reader across Native, Node, Chrome and Firefox.
+The [browser results](tools/hell_corpus/wild/integration/README.md#full-browser-runs) measure direct WASM, a dedicated Worker and PDF.js in Chrome and Firefox. Across the 999 public files with complete trials in all modes, median open and full-document render times were **180.41 / 180.54 / 357.30 ms** in Chrome and **185.22 / 193.18 / 336.26 ms** in Firefox, respectively. All EXReader trials were stable. Chrome PDF.js returned varying pixels on 141 files and failed the white-background check on one page. The report also gives paired results for the 858 files stable in every configuration. See the separate [56-file study](tools/hell_corpus/wild/integration/README.md#paint-controls) for gradients, vectors, CMYK mesh and function shading, and the [earlier browser run](tools/hell_corpus/wild/browser/README.md) for historical measurements.
 
 | Capability | EXReader | PDF.js 6.5.438 |
 | --- | --- | --- |
 | Host | C11 SDK, Swift/JNI bridges, PDF WASM for browser or Node | JavaScript PDF library, browser Worker and canvas, Node with a canvas backend |
 | Rendering | RGBA pages or native viewport tiles. Host supplies fallback fonts. | Page viewport and canvas render tasks. The lab uses the packaged fonts and codecs. |
-| Text and navigation | UTF-8 ranges, glyph and word quads, safe links, outlines and partial tagged structure | Text content and DOM layers, annotations, outline and page-label APIs |
-| Forms | Incremental text, checkbox, radio and choice edits, selected calculations and existing XFA data values | Annotation storage, form widgets and `saveDocument()` |
+| Text and navigation | UTF-8 ranges, glyph and word quads, optional column and bidirectional reading order, links and outlines | Text content and DOM layers, annotations, outline and page-label APIs |
+| Forms | Incremental text, checkbox, radio and choice edits, selected calculations, XFA field layout, previews and updates to existing data | Annotation storage, form widgets and `saveDocument()` |
 | Reflowable books | Native EPUB pagination and CSS subset. The web build exposes PDF. | PDF-focused |
 | Distribution | [MIT](LICENSE) project code with [dependency notices](THIRD_PARTY_NOTICES.md) | [Apache-2.0](https://github.com/mozilla/pdf.js/blob/master/LICENSE) with separate asset notices |
 
-**Current limits.** Strict parity still fails on text and pixels. Color conversion, fonts and blend modes can change output. The [JBIG2 decoder](src/pdf_jbig2.c) accepts sequential PDF streams and enforces memory and work limits. Text extraction follows provider order without general column or BiDi reconstruction. The writer preserves older revisions, so editing cannot redact data. Editing is limited to eligible unsigned, unencrypted PDFs. [Calculated forms and XFA data](wasm/README.md#calculations-and-xfa-datasets) support selected operations. The reader does not run document scripts or lay out XFA templates. [Detached CMS checks](docs/API.md#exr_pdf_signature_verify) verify integrity under an embedded key. Certificate trust is a host decision. [Layer, form and signature tests](tools/hell_corpus/wild/forms/README.md) · [Format matrix](docs/CAPABILITY-MATRIX.md)
+**Current limits.** Fonts, colour profiles and blending can change the rendered pixels. The [JBIG2 decoder](src/pdf_jbig2.c) accepts sequential PDF streams within memory and work limits. [Reading order](tools/hell_corpus/wild/unicode/compose.md) preserves source offsets and supports up to eight horizontal columns. Complex tables can still require application-specific ordering.
+
+[Form edits](wasm/README.md#calculations-and-xfa-datasets) require eligible unsigned, unencrypted documents. Incremental updates preserve earlier revisions and cannot redact data. [XFA previews](wasm/README.md#preview-a-dynamic-form) cover a subset of field layouts and calculations. The reader does not execute arbitrary scripts or create signatures. [Signature and timestamp verification](docs/API.md#exr_pdf_signature_verify_ex) can check a chain offline with caller-supplied trust anchors, a validation time and revocation lists. Missing or stale lists leave revocation status unknown. [Layer, form and signature checks](tools/hell_corpus/wild/forms/README.md) · [Format matrix](docs/CAPABILITY-MATRIX.md)
 
 ## Quickstarts
 
@@ -282,6 +286,8 @@ cmake --install build/reading-core
 
 ## 当前实现
 
+[全页验证报告](tools/hell_corpus/wild/integration/README.md)覆盖 1,000 份公开 PDF 的 13,550 页。原生版、Node WASM、Chrome 和 Firefox 的主线程及 Worker 共六种配置得到了相同的页面像素和归一化文本。使用七款参考字体时，仍有三份文档共 41 个字符缺少可靠映射。另见[浏览器实测](tools/hell_corpus/wild/integration/README.md#full-browser-runs)和[渐变、矢量与 CMYK 对比](tools/hell_corpus/wild/integration/README.md#paint-controls)。
+
 | 模块 | 当前能力 |
 | --- | --- |
 | 固定版面构造 | `exr_layout_create_positioned()` 保留定位字形、图片/色块和源范围；`exr_fixed_create()` 接收任意格式的页目录和按需绘制提供者 |
@@ -294,7 +300,9 @@ cmake --install build/reading-core
 | PDF 书库 | 保存原书、Info/XMP 标题/作者、页进度与固定页备注，支持 NUL 引用、稳定锚点、备份恢复和旧库事务迁移 |
 | 固定页交互 | 语义文字快照、线性精确搜索、字格选择、源坐标命中、PDF 原生标注数据读取、页 ID 与引用/上下文稳定标注锚点，支持宿主固定格式 |
 | PDF 标注编辑 | 按页和 NM 新增、更新 Text/Highlight/Underline/StrikeOut/Squiggly，删除标注及同页 Popup；追加修订并返回完整 PDF，保留原字节；绘制已有与新写入的 normal Form 外观，SDK 书库备注由宿主显式同步 |
-| 基础 AcroForm | 字段继承、值/默认值、选项与 widget 快照；声明范围内文本、checkbox/radio/choice 的增量值与外观写回；独立交付新增 75 份语料通过，至少 30 文件出口满足，完整 WP9 仍有未覆盖项，见 [最新交付与边界](https://github.com/NoGod3524/EXReader/blob/8c25d2f67c5846b548a2aafa0060f06036c1d364/docs/handoffs/2026-10-22-AB-delivered.md) |
+| PDF 图层与阅读顺序 | 支持临时显隐、互斥图层、OCMD 可见性表达式，以及可选的分栏和双向词序。原始文字偏移保持不变。见[文字提取复测](tools/hell_corpus/wild/unicode/compose.md) |
+| PDF 表单 | 支持 AcroForm 字段快照、部分计算与控件的增量写回，以及部分 XFA 字段排版、预览和已有数据更新。见[200 份公开表单验证](tools/hell_corpus/wild/forms/README.md)和[早期 AcroForm 交付记录](https://github.com/NoGod3524/EXReader/blob/8c25d2f67c5846b548a2aafa0060f06036c1d364/docs/handoffs/2026-10-22-AB-delivered.md) |
+| PDF 签名 | 支持分离式 CMS 签名和文档时间戳的[离线验证](docs/API.md#exr_pdf_signature_verify_ex)。信任锚、校验时间和证书吊销列表由宿主提供。后续修订的内容需单独核对 |
 | 通用绘制接口 | 开放 Bézier 字形轮廓、路径/描边、分层图片、裁切、正逆视口矩阵和流式绘制回调；可用内置 C 画布或宿主绘制后端 |
 | 文档输入 | TXT（UTF-8、带 BOM 的 UTF-16）、HTML、FB2、EPUB spine、DOCX 结构、RTF 正文、MOBI / PalmDOC / HUFF-CDIC、KF8 章节、CSS、图片与字体 |
 | 宿主文档构造 | `exr_document_create()` 接收通用节点、章节和资源字节，复制输入并生成规范化正文；宿主解析器无需注册，可直接接入现有搜索、布局、渲染和正文导出 |
@@ -331,7 +339,7 @@ cmake --install build/reading-core
 
 文字与字体覆盖 Unicode 17 字素/断行/双向分析、拉丁/中日韩/阿拉伯/希伯来及声明的 Indic/东南亚脚本，支持竖排、ruby、字体回退和可变字体。新增脚本见 [WP7](docs/WP7-SCRIPTS.md)，COLR v1 和 SVG 字体按 [WP8 声明子集](docs/WP8-HANDOFF.md) 验收；完整 CSS 和所有文字脚本仍有未覆盖项。
 
-PDF 已有固定页绘制、文字几何、搜索选择、标准密码认证、标注/元数据与基础表单编辑。颜色、透明组合、图像过滤器和编辑类型各有明确边界；增量删除保留历史原文，不能当作安全 redaction。CBZ 的扩展图像和原书流式/映射口径见 [WP12A](docs/WP12A-FORMATS.md) 与 [存储专项](docs/WP12A-STREAMING.md)。
+PDF 支持固定页绘制、文字几何、搜索选择、标准密码认证、标注、元数据和部分表单编辑。颜色、透明组合、图像过滤器和编辑类型的[支持范围](docs/SUPPORT_MATRIX.md)各有差异。增量更新保留历史原文，无法彻底移除敏感信息。CBZ 的扩展图像和原书流式读取见 [WP12A](docs/WP12A-FORMATS.md) 与 [存储专项](docs/WP12A-STREAMING.md)。
 
 轻量转换只承诺正文与声明范围的 EPUB/HTML 资源 preserve；OCR 为独立可选适配器，PDF 文字层写回与完整交互闭环仍待完成。完整文档快照和有界 EPUB 章阅读使用不同入口，宿主接入与内存预算见各包契约。接口、所有权与限界见 [NATIVE_API.md](docs/NATIVE_API.md)；接口演进历史保留于 [更新日志](CHANGELOG.md)。
 

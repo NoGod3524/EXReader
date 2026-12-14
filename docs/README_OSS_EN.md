@@ -45,7 +45,7 @@ Native peak RSS includes Python and the DLL. Browser peak RSS samples the dedica
 
 | Capability | Scope |
 | --- | --- |
-| PDF | Native fixed-page rasterization, text extraction and geometry. Embedded fonts and host fallback matter. Forms support selected fields and appearances. Supports basic AcroForm calculations, XFA dataset values and selected detached CMS integrity checks. Full XFA layout, document scripts, certificate trust and signature writing are unsupported. |
+| PDF | Fixed pages, layers, text geometry and optional reading order. Font substitution can change the appearance. Supports selected AcroForm calculations, XFA field layout and preview, and updates to existing data. Detached signatures and document timestamps can use host-provided offline certificate and revocation checks. Document scripts and signing remain unsupported. [Scope and samples](../tools/hell_corpus/wild/forms/README.md) |
 | EPUB | Reflow, pagination and chapter navigation with a CSS subset. Fixed-layout EPUB and media overlays have narrower coverage. |
 | MOBI and DOCX | DRM-free MOBI/KF8 reading and DOCX paragraph, image and table reflow. Word print pagination and protected Kindle books have different requirements. |
 | Audiobooks | Optional native audio components support PCM and MP3. M4B metadata and audio decoding have separate capabilities. Optional FAAD2 AAC decoding changes the distribution license. |

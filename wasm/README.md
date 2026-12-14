@@ -2,7 +2,7 @@
 
 The checked-in [WASM module](exreader.wasm) and [Emscripten loader](exreader.js) expose the extended PDF reader. The direct engine and single Worker report **`extended === true`** with this pair. Use the Worker to keep rendering off the UI thread, or call the same engine directly from Node.
 
-[Render lab](../showcase/index.html) · [Type declarations](pdf.d.ts) · [Reader source](pdf.mjs) · [Browser results](../tools/hell_corpus/wild/browser/README.md) · [Delivery and parity](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) · [Native SDK](../README.md)
+[Render lab](../showcase/index.html) · [Type declarations](pdf.d.ts) · [Reader source](pdf.mjs) · [Browser results](../tools/hell_corpus/wild/integration/README.md#full-browser-runs) · [Delivery and parity](../PDFJS_PARITY_REPORT.md#web-artifacts) · [Native SDK](../README.md)
 
 ## Run the lab offline
 
@@ -42,7 +42,7 @@ Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels t
 | Brotli, Node defaults | 1,400,982 | 1,034,609 |
 | `exreader.js` | 27,755 | 28,272 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `32a6c766eb86d8c210fb8706a78dd2bc8143316570d803cd1d61937deea0ec30`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `32a6c766eb86d8c210fb8706a78dd2bc8143316570d803cd1d61937deea0ec30`. The [parity report](../PDFJS_PARITY_REPORT.md#web-artifacts) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Font families and optional content
 

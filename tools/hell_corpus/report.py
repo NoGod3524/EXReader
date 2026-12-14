@@ -550,13 +550,17 @@ def diagnostics(lines, rows, checks):
         diffs = [(r, m) for r, m in candidates(recovery) if m.get("text_exact") is False]
         if diffs:
             items.append(["1 · Revision choice", key(diffs[0][0]),
-                          f"{len(diffs)} recovered records differ in text. Check which content stream was used."])
-        lengths = {r["id"].split("/")[-1]: r["pdfjs"].get("text_chars") for r in recovery}
-        short, full = lengths.get("flate-tail-6"), lengths.get("preamble-physical")
-        if short is not None and full and short < full:
-            items.append(["1 · Partial recovery", "`recovery-damaged/flate-tail-6`",
-                          f"PDF.js returned a bitmap but extracted only {short} of the control’s {full} "
-                          "characters. Render success can hide lost content."])
+                          f"Text differs in {len(diffs)} recovered {'file' if len(diffs) == 1 else 'files'}. "
+                          "Check which content stream was used."])
+        by_name = {r["id"].split("/")[-1]: r for r in recovery}
+        short, full = by_name.get("flate-tail-6"), by_name.get("preamble-physical")
+        if short and full:
+            counts = [(e, short[e].get("text_chars"), full[e].get("text_chars")) for e in ENGINES]
+            partial = [f"{LABELS[e]} recovered {n} of {total}" for e, n, total in counts
+                       if short[e]["rendered"] and n is not None and total and n < total]
+            if partial:
+                items.append(["1 · Partial recovery", key(short), " · ".join(partial)
+                              + ". Counts compare extracted characters with the intact control."])
 
     def lowest(label, group, hint, engine="native"):
         visible = [(r, m) for r, m in candidates(group, engine) if "ssim" in m]

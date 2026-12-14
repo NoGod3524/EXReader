@@ -1,0 +1,74 @@
+{
+  "native_sha256": "f874092bf8c7a77e5ab36a903db46b536fc4b5916760d7bef2347afc3a5ed5f9",
+  "revision": "f9f6fdc11293127ab84e20711543e74b3bb9e149",
+  "sha256": {
+    "forms/authenticated.json": "c01cdf0f87e27d5f67602e16a65b7146343628b72bcf49d837177f44cd67c065",
+    "forms/layout.json": "6e6c02e37bd85874321b9028086b6aaa08f008511ac867638f24488923f1e811",
+    "forms/verified-signatures.json": "42bc84169e8dbb1668ff62aa5892dbda5e89b61e32351419465aea9d75625104",
+    "unicode/first-compose-five.json": "b13629715fcd31d889c8b8a14299eba60577ba33d05c75e715ab92328809fe06",
+    "unicode/first-compose-seven.json": "484dff048faee5822ed25eb3bc4f86115a4d00b07de17c901cb7b3b935e03836",
+    "unicode/first-compose.json": "bced58a196e86805977589b6bc9c9c97461279faceddda1452e7e0a4b20b55ca",
+    "unicode/second-compose-five.json": "b6998c96cbf608ffd6e49b93806bec66f83fddec500ad56260e23823b3120014",
+    "unicode/second-compose-seven.json": "b349734556a753e20cac31cd7bc5d0e553ac6cec79b027cb38504b529a1eb8bc",
+    "unicode/second-compose.json": "94173ad93dd16b2acdbd64f4ad95c6d639a91c430263a3276d00941466a72d9d"
+  },
+  "totals": {
+    "Five reference faces": {
+      "files": 1000,
+      "files_with_replacements": 4,
+      "nul": 2,
+      "pages": 13550,
+      "pages_with_replacements": 6,
+      "replacements": 74
+    },
+    "Liberation Sans": {
+      "files": 1000,
+      "files_with_replacements": 16,
+      "nul": 2,
+      "pages": 13550,
+      "pages_with_replacements": 24,
+      "replacements": 811
+    },
+    "Seven reference faces": {
+      "files": 1000,
+      "files_with_replacements": 3,
+      "nul": 0,
+      "pages": 13550,
+      "pages_with_replacements": 3,
+      "replacements": 41
+    },
+    "forms/authenticated": {
+      "encrypted": 186,
+      "inspected": 1000,
+      "layer_files": 191,
+      "layers": 204,
+      "leaves": 30150,
+      "signature_files": 2,
+      "unsigned": 3
+    },
+    "forms/layout": {
+      "bound": 31796,
+      "computed": 27,
+      "controls": 1154,
+      "declared": 34472,
+      "dynamic": 7,
+      "dynamic_pages": 41,
+      "files": 200,
+      "instances": 34561,
+      "invalid": 0,
+      "leaves": 30150,
+      "plain": 32151,
+      "unique_paths": 29106,
+      "unresolved": 2383,
+      "unsupported": 0,
+      "widgets": 33297
+    },
+    "forms/verified-signatures": {
+      "current": 10,
+      "documents": 12,
+      "earlier": 12,
+      "timestamps": 1
+    }
+  },
+  "wasm_sha256": "32a6c766eb86d8c210fb8706a78dd2bc8143316570d803cd1d61937deea0ec30"
+}

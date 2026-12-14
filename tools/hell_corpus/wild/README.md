@@ -1,5 +1,7 @@
 # Public PDF studies
 
+The [integrated validation report](integration/README.md) compares the same reader build on **all 13,550 pages of 1,000 public PDFs** and the separate 472-file suite. It includes [browser coverage and timings](integration/README.md#full-browser-runs), [rendering controls](integration/README.md#paint-controls) and [Unicode, form and signature checks](integration/README.md#text-forms-and-signatures). Run `python -B tools/hell_corpus/integration_report.py --check` from the repository root to verify the recorded data offline. The studies below document the individual changes and earlier builds.
+
 The [visual follow-up](full/visual.md) covers both cohorts of archived scans,
 all 14 standard faces in the viewer, default colour profiles and transparency groups.
 

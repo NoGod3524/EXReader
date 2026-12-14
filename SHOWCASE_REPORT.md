@@ -1,5 +1,7 @@
 # EXReader render lab validation
 
+For the shipped WASM module, see the [full-page comparison in Chrome and Firefox](tools/hell_corpus/wild/integration/README.md#full-browser-runs). It covers all 1,000 public documents in both direct and Worker modes. The sample measurements below retain their original build identities.
+
 ## Run it
 
 On Windows x64 with Python 3.10+ and Chrome or Edge installed, double-click [Start-Showcase.cmd](showcase/Start-Showcase.cmd). It opens a dedicated browser on an available loopback port. The DLL, WASM, pdf.js, fonts and PDFs are in the checkout. The standalone [landing page](showcase/landing.html) and [recorded charts](showcase/evidence/charts.html) also open directly from disk.
