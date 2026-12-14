@@ -24,7 +24,7 @@ To produce a self-contained static site, run `python showcase/build_pages.py` an
 
 ## Measured results
 
-The [current 1,000-document comparison](#exreader-and-pdfjs) covers every page in the public sample. The three bundled examples below use a previous module and time the first page only.
+The [1,000-document comparison](#exreader-and-pdfjs) covers every page in the public sample. The [zoom checks](tools/hell_corpus/wild/zoom.md) cover cropped views of large figures. The three bundled examples below use a previous module and time the first page only.
 
 Across the three bundled PDFs, PDF.js 6.5.438 took **2.18×–7.13×** as long as EXReader WASM to open the file and render page one at 640 px. Totals and ratios use the sum of the open and first-render medians before rounding. The [30 raw measurements](showcase/evidence/web-bench.json) cover five interleaved pairs per sample, recorded on 2026-12-12 UTC.
 

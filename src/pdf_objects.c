@@ -1530,11 +1530,11 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
   tinfl_decompressor decomp;
   if(held>available || band+base_offset+bytes>available-held)
     return failed(f,EXR_LIMIT,"PDF reduced image workspace exceeds stream budget");
-  /* The largest previews pay for every inflated channel, even when a
+  /* Large streamed images pay for every inflated channel, even when a
      soft mask follows. Keep the shared page budget and ring size fixed. */
   size_t pixels=(size_t)w*h;
   if(!decode_work(f,size) || !decode_work(f,bytes) ||
-     !decode_work(f,png || pixels>32*1024*1024 ? stride*h : pixels)) return 0;
+     !decode_work(f,png || pixels>EXR_PDF_DISPLAY_PIXELS ? stride*h : pixels)) return 0;
   buffer=malloc(band+base_offset); dst=image->samples=malloc(bytes);
   if(!buffer || !dst) { free(buffer); return failed(f,EXR_MEMORY,"PDF reduced image allocation failed"); }
   tinfl_init(&decomp);
@@ -1820,14 +1820,24 @@ exr_status exr_pdf_image_payload(exr_pdf_file *f,uint32_t id,const unsigned char
   return stream_payload(f,id,data,size,1,codec,parameters,NULL,e);
 }
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
-                                unsigned channels,unsigned char **samples,exr_error *error) {
+                                unsigned channels,int tile,unsigned char **samples,exr_error *error) {
   reduced_image reduced={*width,*height,channels,1,NULL};
   const unsigned char *unused; size_t size;
   *samples=NULL;
   if(!*width || !*height || *width>16384 || *height>16384 ||
-     *width>EXR_PDF_PREVIEW_PIXELS/ *height || (channels!=1 && channels!=3))
+     *width>EXR_PDF_STREAMED_PIXELS/ *height || (channels!=1 && channels!=3))
     return exr_fail(error,EXR_LIMIT,"Oversized PDF image exceeds reduction limits");
-  while(reduced.step*2048<*width || reduced.step*2048<*height) reduced.step*=2;
+  /* A newly admitted zoom image can use the same 2048 by 2048 texture area
+     across a wider aspect ratio. Round up both axes before testing the
+     area. Compute the grid once in source coordinates for every tile. */
+  if(tile && *width>EXR_PDF_DISPLAY_PIXELS/ *height) {
+    do {
+      reduced.step*=2;
+    } while(((*width+reduced.step-1)/reduced.step) >
+            (size_t)2048*2048/((*height+reduced.step-1)/reduced.step));
+  } else {
+    while(reduced.step*2048<*width || reduced.step*2048<*height) reduced.step*=2;
+  }
   exr_status status=stream_payload(file,stream,&unused,&size,1,NULL,NULL,&reduced,error);
   if(status!=EXR_OK) { free(reduced.samples); return status; }
   *samples=reduced.samples;

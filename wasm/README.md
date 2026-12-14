@@ -37,12 +37,12 @@ Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels t
 
 | Artifact | `179838178` bytes | Current bytes |
 | --- | ---: | ---: |
-| `exreader.wasm` | 3,999,148 | 2,444,330 |
-| gzip level 9 | 1,752,362 | 1,222,398 |
-| Brotli, Node defaults | 1,400,982 | 1,034,609 |
+| `exreader.wasm` | 3,999,148 | 2,444,703 |
+| gzip level 9 | 1,752,362 | 1,222,716 |
+| Brotli, Node defaults | 1,400,982 | 1,034,755 |
 | `exreader.js` | 27,755 | 28,272 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `32a6c766eb86d8c210fb8706a78dd2bc8143316570d803cd1d61937deea0ec30`. The [parity report](../PDFJS_PARITY_REPORT.md#web-artifacts) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `4515c0b2ac630291d2c65ed45c417737151232017b34ec0c29584a85ca48e106`. The [parity report](../PDFJS_PARITY_REPORT.md#web-artifacts) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Font families and optional content
 
@@ -212,6 +212,8 @@ async function createPDFWorkerEngine(options) {
 Call it inside an effect or user event. The example creates a Worker per preview and destroys it in `finally`. For a multi-page viewer, own the engine for the lifetime of the open file, ignore stale requests when switching files, and keep DOM and canvas work on the main thread.
 
 ## Tiles, selection and links
+
+Use `renderTile` to request just the visible rectangle at high zoom. For [large Flate images](../tools/hell_corpus/wild/zoom.md), a cropped view can stream a source of up to 64 Mi pixels through a box filter. The output texture for this path contains at most 4 Mi pixels. A rectangle covering the entire page uses the full-page limits. Use integer tile origins and keep the scale fixed across adjacent tiles.
 
 The [lab renderer](../showcase/tiles.mjs) chooses visible tiles from the scroll position. It scales the previous raster during a zoom gesture and discards tiles that leave the viewport. This smaller example draws one tile at the upper left of a page. Pass an open direct or Worker engine and a relatively positioned element.
 
@@ -393,7 +395,7 @@ The following sizes are bytes. Code and data count section payloads, so the tota
 | `75258d97f` | 1,623,223 | 668,229 | 2,297,692 |
 | `d24f5427e` | 2,457,756 | 669,124 | 3,133,588 |
 | `179838178` | 2,567,439 | 1,424,926 | 3,999,148 |
-| Current | 1,674,874 | 761,364 | 2,444,330 |
+| Current | 1,675,247 | 761,364 | 2,444,703 |
 
 The first increase was mostly code. The second added 755,802 bytes of data, including the font and the CMaps. With a host font and the Release `-O3` defaults, the module measured 3,442,797 bytes with default Asyncify instrumentation, 2,672,989 with the targeted callbacks and 2,579,654 with Asyncify disabled for measurement. The last configuration cannot stream PDFs.
 

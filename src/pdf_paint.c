@@ -542,6 +542,8 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
     return exr_control_cancel(r->control,e);
   if(!native && r->bitmap_canvas && hypot(m[0],m[1])<=1024 && hypot(m[2],m[3])<=1024)
     status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),matrix,paint->intent,&image,r->work,r->control,e);
+  else if(!native && r->bitmap_canvas && r->bitmap_canvas->partial_tile)
+    status=exr_pdf_image_load_tile(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,r->work,r->control,e);
   else status=exr_pdf_image_load_inks(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,native ? &inks : NULL,r->work,r->control,e);
   if(ablation_paint) { exr_pdf_image_release(image);free(inks.pixels);return status; }
   if(status==EXR_OK) status=exr_sink_alpha_source(&r->sink,EXR_ALPHA_IMAGE_SHAPE|(paint->alpha_is_shape ? EXR_ALPHA_CONSTANT_SHAPE : 0),e);

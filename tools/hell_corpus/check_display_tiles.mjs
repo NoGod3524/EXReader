@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // A paper with a knockout group and 37 CMYK image references clipped to text.
+// Pass --large-flate to include a second paper with a 10,240 by 6,400 figure.
 // Compare two independent partitions with the native RGBA capture. No page
 // content or font bytes are stored in this repository by this check.
 import assert from "node:assert/strict";
@@ -19,7 +20,7 @@ const engine=await createPDFEngine({
   fallback:readFileSync(join(work,"node/build/pdfjs/standard_fonts/LiberationSans-Regular.ttf"))
 });
 const page=14;
-function assemble(scale,[left,top,width,height],step) {
+function assemble(page,scale,[left,top,width,height],step) {
   const output=new Uint8Array(width*height*4);
   for(let y=0;y<height;y+=step) for(let x=0;x<width;x+=step) {
     const w=Math.min(step,width-x),h=Math.min(step,height-y);
@@ -45,7 +46,28 @@ try {
     const region=width===6000 ? [2360,1523,1279,1197] : [0,0,width,Math.ceil(geometry.height*scale)];
     if(width===840) assert.equal(hash(engine.render(page,width).rgba),expected);
     for(const step of [512,487])
-      assert.equal(assemble(scale,region,step),expected,"page width "+width+", tile edge "+step);
+      assert.equal(assemble(page,scale,region,step),expected,"page width "+width+", tile edge "+step);
     console.log(sample.id,"p15",width,region,"matched native RGBA with both tile grids");
+  }
+  if(process.argv.includes("--large-flate")) {
+    engine.close();
+    const holdout=JSON.parse(readFileSync(new URL("wild/holdout/manifest.json",import.meta.url)));
+    const paper=holdout.documents.find(row=>row.id==="acl-modern/2023.acl-long.405");
+    const data=readFileSync(join(work,"corpus",paper.sha256+".pdf"));
+    assert.equal(hash(data),paper.sha256);
+    assert.equal(engine.open(data),paper.pages);
+    const index=13,info=engine.pageInfo(index);
+    for(const [width,region,expected] of [
+      [640,[0,0,640,906],"dd2d3eec55747d2992dde16e9c7961168e4c69fff6c82b2b8f93a5863caff405"],
+      [1200,[0,0,1200,1698],"20cb84ba6a492bf51f8bd5845f910d396853b2fa3d247c5c7907720203a1c907"],
+      [2000,[0,0,2000,2829],"fc7651e5405042dfca75ae588c604b83f905b0193dc206fd512ce90f50b02e83"],
+      [6000,[2360,1523,1279,1197],"ddc44892b6f07c628554202b1c9b2af6a446ff5f778a3d8152f78405b819b70d"],
+      [6000,[1739,2957,1333,1191],"674ad0d6233071737856588b6e3fdb8dc34893c41fcf0b65b2e0c92d0c75169d"],
+    ]) {
+      if(width<2000) assert.equal(hash(engine.render(index,width).rgba),expected);
+      for(const step of [512,487,1280])
+        assert.equal(assemble(index,width/info.width,region,step),expected,"Flate width "+width+", tile edge "+step);
+      console.log(paper.id,"p14",width,region,"matched native RGBA with three tile grids");
+    }
   }
 } finally {engine.destroy();}

@@ -408,6 +408,30 @@ async function checkLargeFlate(pdf) {
   assert.equal(out.height,2);
   assert.deepEqual([...out.rgba.slice(0,4)],[16,80,32,255]);
   assert.deepEqual([...out.rgba.slice(-4)],[240,200,32,255]);
+
+  // A wide image has a different source grid at thumbnail and tile
+  // resolution. A successful tile must not make the full page eligible.
+  const stripes=Buffer.from([16,16,16,16,240,240,240,240]);
+  const plane=deflateSync(Buffer.alloc(10240*4096,stripes),{level:1}).toString("latin1");
+  const draw="q 2560 0 0 1024 0 0 cm /I Do Q";
+  await pdf.open(pdfBytes([
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2560 1024] /Contents 4 0 R "+
+      "/Resources << /XObject << /I 5 0 R >> >> >>",
+    `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`,
+    "<< /Type /XObject /Subtype /Image /Width 10240 /Height 4096 /ColorSpace /DeviceGray "+
+      `/BitsPerComponent 8 /Filter /FlateDecode /Length ${plane.length} >>\nstream\n${plane}\nendstream`,
+  ]));
+  const preview=await pdf.render(0,640);
+  assert.ok(preview.rgba.every((v,i)=>v===(i%4===3 ? 255 : 128)));
+  for(const x of [0,2529]) {
+    const tile=await pdf.renderTile(0,{x,y:1019,w:31,h:5,scale:1});
+    assert.equal(tile.rgba.length,31*5*4);
+    assert.ok(tile.rgba.every((v,i)=>v===(i%4===3 ? 255 : (x+(i>>2)%31)%2 ? 240 : 16)));
+  }
+  await assert.rejects(async()=>pdf.render(0,2560),/image exceeds display or source limits/i);
+  assert.deepEqual((await pdf.render(0,640)).rgba,preview.rgba);
 }
 async function checkCMaps(pdf) {
   // No /ToUnicode. Exercise the four Adobe collections and inverse Uni* maps.
