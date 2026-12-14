@@ -125,7 +125,7 @@ static exr_status open_function(function_reader *r,uint32_t id,unsigned inputs,u
     memcpy(f->decode,f->range,2*outputs*sizeof(double));
     field=get(r,id,"Decode"); if(field!=EXR_PDF_NONE && !numbers(r,field,f->decode,2*outputs)) goto bad;
     status=exr_pdf_stream_data(r->file,id,&samples,&size,r->error); if(status!=EXR_OK) goto done;
-    if(size!=needed) goto bad;
+    if(size!=needed && !(size==needed+1 && samples[needed]=='\n')) goto bad;
     f->samples=malloc(needed); if(!f->samples) goto memory;
     memcpy(f->samples,samples,needed); f->bytes+=needed+extra; r->bytes+=needed+extra;
     f->cost=32*inputs+corners*(4*inputs+8*outputs)+4*outputs;
@@ -156,7 +156,14 @@ static exr_status open_function(function_reader *r,uint32_t id,unsigned inputs,u
     if(!f->children || !f->bounds || !f->encode) goto memory;
     f->bytes+=extra; r->bytes+=extra;
     if(!numbers(r,get(r,id,"Bounds"),f->bounds,count-1) || !numbers(r,get(r,id,"Encode"),f->encode,2*count)) goto bad;
-    for(i=0;i+1<count;i++) if(f->bounds[i]<f->domain[0] || f->bounds[i]>f->domain[1] || (i && f->bounds[i]<=f->bounds[i-1])) goto bad;
+    /* A repeated interior stop describes a hard edge. The upper-bound
+       search skips empty segments and selects the right-hand color. */
+    for(i=0;i+1<count;i++) {
+      double stop=f->bounds[i];
+      if(stop<f->domain[0] || stop>f->domain[1]) goto bad;
+      if(i && stop<f->bounds[i-1]) goto bad;
+      if(i && stop==f->bounds[i-1] && (stop==f->domain[0] || stop==f->domain[1])) goto bad;
+    }
     for(i=0;i<count;i++) {
       status=open_function(r,segments[i],1,outputs,depth+1,&f->children[i]); if(status!=EXR_OK) goto done;
       f->bytes+=f->children[i]->bytes; if(f->children[i]->cost>f->cost) f->cost=f->children[i]->cost;

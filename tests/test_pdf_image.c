@@ -565,6 +565,24 @@ static void cache_cases(const char *dir) {
   exr_pdf_close(file);free(data);
 }
 static void gradient_segments(void) {
+  {
+    exr_pdf_file *file=NULL; exr_pdf_function *fn=NULL; double out[4];
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Edge 2 0 R /Table 4 0 R >>");
+    sample_object(2,"<< /FunctionType 3 /Domain [0 1] /Functions [3 0 R 3 0 R 3 0 R] "
+      "/Bounds [.5 .5] /Encode [0 0 .5 .5 1 1] >>");
+    sample_object(3,"<< /FunctionType 2 /Domain [0 1] /N 1 >>");
+    sample_stream(4,"/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8","AB\n");
+    sample_end();
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    OK(exr_pdf_function_open(file,exr_pdf_get(file,exr_pdf_root(file),"Edge"),1,NULL,&fn,&error));
+    OK(exr_pdf_function_eval(fn,.499,out,&error)); CHECK(out[0]==0);
+    OK(exr_pdf_function_eval(fn,.5,out,&error)); CHECK(out[0]==1);
+    exr_pdf_function_free(fn);
+    OK(exr_pdf_function_open(file,exr_pdf_get(file,exr_pdf_root(file),"Table"),1,NULL,&fn,&error));
+    OK(exr_pdf_function_eval(fn,1,out,&error)); CHECK(out[0]==66./255);
+    exr_pdf_function_free(fn); exr_pdf_close(file);
+  }
   for(unsigned n=255;n<=257;n++) {
     exr_pdf_file *file=NULL; exr_pdf_function *fn=NULL; double out[4];
     sample_begin();
