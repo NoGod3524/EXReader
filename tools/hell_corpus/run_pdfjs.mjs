@@ -81,7 +81,9 @@ async function wasmAdapter() {
   };
 }
 
+const init = performance.now();
 const engine = await (job.engine === "wasm" ? wasmAdapter() : pdfjsAdapter());
+if (job.profile) Object.assign(result, { init_ms: performance.now() - init, trials: [] });
 const indices = job.indices ?? Array.from({ length: job.pages }, (_, i) => i);
 const targets = indices.map(i => [i, null]);
 if (job.tile) targets.push([0, job.tile]);
@@ -98,7 +100,7 @@ async function trial(first) {
   const open = performance.now() - start;
   if (first) result.pages = count;
   if (job.pages !== null && count !== job.pages) fail("page count", count + " vs " + job.pages);
-  let render = 0;
+  let render = 0, firstPage = null;
   for (const [slot, [index, tile]] of targets.entries()) {
     if (index >= count) continue;
     let image;
@@ -106,6 +108,7 @@ async function trial(first) {
       const before = performance.now();
       image = await engine.render(index, tile);
       render += performance.now() - before;
+      if (slot === 0) firstPage = open + render;
     } catch (e) {
       fail(tile ? "tile" : "render p" + (index + 1), e);
       continue;
@@ -120,6 +123,7 @@ async function trial(first) {
       fail("repeat", "different pixels at target " + slot);
     }
   }
+  if (job.profile) result.trials.push([open, firstPage, render]);
   if (first) {
     result.peak_mib = peak();
     for (const i of indices) {

@@ -1,0 +1,634 @@
+{
+  "diagnostic": {
+    "totals": {
+      "files": 1600,
+      "expected_pages": 29719,
+      "opened": 1599,
+      "rendered_files": 1314,
+      "rendered_pages": 28309,
+      "extracted_pages": 28454,
+      "white": 2,
+      "replacements": 256392
+    },
+    "failures": {
+      "text / PDF dictionary key is not a name": 824,
+      "draw / PDF dictionary key is not a name": 820,
+      "text / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings": 219,
+      "draw / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings": 217,
+      "draw / PDF character code is outside ToUnicode codespaces": 126,
+      "text / PDF character code is outside ToUnicode codespaces": 126,
+      "text / Invalid PDF ASCIIHex stream": 54,
+      "draw / Oversized PDF image requires 8-bit gray or RGB samples": 47,
+      "draw / Oversized PDF image needs a single FlateDecode filter": 43,
+      "draw / PDF appearance has a degenerate bounding box": 33,
+      "draw / Invalid PDF image dictionary, samples or Decode array": 28,
+      "draw / Unsupported or invalid PDF color space": 16,
+      "draw / PDF group blending space must be a device space": 10,
+      "text / Invalid PDF Flate stream": 7,
+      "draw / Invalid PDF ToUnicode CMap block or operands": 6,
+      "text / Invalid PDF ToUnicode CMap block or operands": 6,
+      "draw / Unsupported or invalid PDF function": 6,
+      "draw / PDF function array exceeds work limit": 6,
+      "draw / Invalid PDF Flate stream": 6,
+      "draw / PDF image exceeds display or source limits": 5,
+      "draw / PDF decoded stream cache budget exceeded": 4,
+      "draw / Unknown PDF composite Encoding CMap": 2,
+      "text / Unknown PDF composite Encoding CMap": 2,
+      "draw / PDF image sample/function work exceeds budget": 2,
+      "draw / Only isolated PDF groups may specify a different blending space": 2,
+      "draw / PDF page font cache exceeds 128 fonts": 1,
+      "draw / PDF soft mask group colour space is not a supported device space": 1,
+      "text / PDF page font cache exceeds 128 fonts": 1,
+      "draw / Paint source work budget exceeded": 1,
+      "draw / PDF content operation budget exceeded": 1,
+      "text / PDF content operation budget exceeded": 1,
+      "document / Invalid PDF object stream index": 1,
+      "draw / PDF decompression work budget exceeded": 1,
+      "draw / PDF integer exceeds signed 64-bit range": 1,
+      "text / PDF integer exceeds signed 64-bit range": 1,
+      "draw / PDF path coordinate budget exceeded": 1
+    }
+  },
+  "holdout": {
+    "totals": {
+      "files": 400,
+      "expected_pages": 6526,
+      "opened": 400,
+      "rendered_files": 335,
+      "rendered_pages": 6168,
+      "extracted_pages": 6218,
+      "white": 0,
+      "replacements": 26440
+    },
+    "failures": {
+      "text / PDF dictionary key is not a name": 201,
+      "draw / PDF dictionary key is not a name": 200,
+      "draw / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings": 52,
+      "text / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings": 52,
+      "draw / PDF character code is outside ToUnicode codespaces": 40,
+      "text / PDF character code is outside ToUnicode codespaces": 40,
+      "draw / PDF stream filter or parameter shape is not implemented": 18,
+      "draw / Unsupported or invalid PDF color space": 15,
+      "text / Invalid PDF ASCIIHex stream": 12,
+      "draw / Oversized PDF image needs a single FlateDecode filter": 10,
+      "draw / Oversized PDF image requires 8-bit gray or RGB samples": 8,
+      "draw / Invalid PDF image dictionary, samples or Decode array": 5,
+      "text / Unknown PDF composite Encoding CMap": 3,
+      "draw / PDF decoded stream cache budget exceeded": 3,
+      "draw / Unknown PDF composite Encoding CMap": 2,
+      "draw / PDF function array exceeds work limit": 2,
+      "draw / Vector raster work budget exceeded": 1,
+      "draw / PDF group blending space must be a device space": 1,
+      "draw / Unsupported or invalid PDF function": 1
+    }
+  },
+  "all": {
+    "totals": {
+      "files": 2000,
+      "expected_pages": 36245,
+      "opened": 1999,
+      "rendered_files": 1649,
+      "rendered_pages": 34477,
+      "extracted_pages": 34672,
+      "white": 2,
+      "replacements": 282832
+    },
+    "failures": {
+      "text / PDF dictionary key is not a name": 1025,
+      "draw / PDF dictionary key is not a name": 1020,
+      "text / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings": 271,
+      "draw / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings": 269,
+      "draw / PDF character code is outside ToUnicode codespaces": 166,
+      "text / PDF character code is outside ToUnicode codespaces": 166,
+      "text / Invalid PDF ASCIIHex stream": 66,
+      "draw / Oversized PDF image requires 8-bit gray or RGB samples": 55,
+      "draw / Oversized PDF image needs a single FlateDecode filter": 53,
+      "draw / Invalid PDF image dictionary, samples or Decode array": 33,
+      "draw / PDF appearance has a degenerate bounding box": 33,
+      "draw / Unsupported or invalid PDF color space": 31,
+      "draw / PDF stream filter or parameter shape is not implemented": 18,
+      "draw / PDF group blending space must be a device space": 11,
+      "draw / PDF function array exceeds work limit": 8,
+      "draw / Unsupported or invalid PDF function": 7,
+      "draw / PDF decoded stream cache budget exceeded": 7,
+      "text / Invalid PDF Flate stream": 7,
+      "draw / Invalid PDF ToUnicode CMap block or operands": 6,
+      "text / Invalid PDF ToUnicode CMap block or operands": 6,
+      "draw / Invalid PDF Flate stream": 6,
+      "draw / PDF image exceeds display or source limits": 5,
+      "text / Unknown PDF composite Encoding CMap": 5,
+      "draw / Unknown PDF composite Encoding CMap": 4,
+      "draw / PDF image sample/function work exceeds budget": 2,
+      "draw / Only isolated PDF groups may specify a different blending space": 2,
+      "draw / PDF page font cache exceeds 128 fonts": 1,
+      "draw / PDF soft mask group colour space is not a supported device space": 1,
+      "text / PDF page font cache exceeds 128 fonts": 1,
+      "draw / Vector raster work budget exceeded": 1,
+      "draw / Paint source work budget exceeded": 1,
+      "draw / PDF content operation budget exceeded": 1,
+      "text / PDF content operation budget exceeded": 1,
+      "document / Invalid PDF object stream index": 1,
+      "draw / PDF decompression work budget exceeded": 1,
+      "draw / PDF integer exceeds signed 64-bit range": 1,
+      "text / PDF integer exceeds signed 64-bit range": 1,
+      "draw / PDF path coordinate budget exceeded": 1
+    }
+  },
+  "panel_pages": 849,
+  "native": {
+    "opened": 40,
+    "complete": 31,
+    "text": 31,
+    "failures": {
+      "fdot-0001": [
+        "render p1 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p1 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+      ],
+      "fdot-0002": [
+        "render p1 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p3 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p4 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p5 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p6 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p7 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p8 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p9 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p10 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p11 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p12 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p13 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p14 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p15 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p16 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p17 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p18 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p19 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p20 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p21 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p22 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p23 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p24 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p25 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p26 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p27 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p28 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p1 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p3 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p4 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p5 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p6 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p7 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p8 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p9 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p10 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p11 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p12 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p13 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p14 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p15 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p16 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p17 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p18 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p19 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p20 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p21 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p22 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p23 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p24 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p25 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p26 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p27 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p28 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+      ],
+      "mit-0001": [
+        "render p1 / PDF dictionary key is not a name",
+        "render p2 / PDF dictionary key is not a name",
+        "render p3 / PDF dictionary key is not a name",
+        "render p4 / PDF dictionary key is not a name",
+        "render p5 / PDF dictionary key is not a name",
+        "render p6 / PDF dictionary key is not a name",
+        "render p7 / PDF dictionary key is not a name",
+        "render p8 / PDF dictionary key is not a name",
+        "render p9 / PDF dictionary key is not a name",
+        "render p10 / PDF dictionary key is not a name",
+        "render p11 / PDF dictionary key is not a name",
+        "render p12 / PDF dictionary key is not a name",
+        "render p13 / PDF dictionary key is not a name",
+        "render p14 / PDF dictionary key is not a name",
+        "render p15 / PDF dictionary key is not a name",
+        "render p16 / PDF dictionary key is not a name",
+        "render p17 / PDF dictionary key is not a name",
+        "render p18 / PDF dictionary key is not a name",
+        "render p19 / PDF dictionary key is not a name",
+        "render p20 / PDF dictionary key is not a name",
+        "render p21 / PDF dictionary key is not a name",
+        "render p22 / PDF dictionary key is not a name",
+        "render p23 / PDF dictionary key is not a name",
+        "text p1 / PDF dictionary key is not a name",
+        "text p2 / PDF dictionary key is not a name",
+        "text p3 / PDF dictionary key is not a name",
+        "text p4 / PDF dictionary key is not a name",
+        "text p5 / PDF dictionary key is not a name",
+        "text p6 / PDF dictionary key is not a name",
+        "text p7 / PDF dictionary key is not a name",
+        "text p8 / PDF dictionary key is not a name",
+        "text p9 / PDF dictionary key is not a name",
+        "text p10 / PDF dictionary key is not a name",
+        "text p11 / PDF dictionary key is not a name",
+        "text p12 / PDF dictionary key is not a name",
+        "text p13 / PDF dictionary key is not a name",
+        "text p14 / PDF dictionary key is not a name",
+        "text p15 / PDF dictionary key is not a name",
+        "text p16 / PDF dictionary key is not a name",
+        "text p17 / PDF dictionary key is not a name",
+        "text p18 / PDF dictionary key is not a name",
+        "text p19 / PDF dictionary key is not a name",
+        "text p20 / PDF dictionary key is not a name",
+        "text p21 / PDF dictionary key is not a name",
+        "text p22 / PDF dictionary key is not a name",
+        "text p23 / PDF dictionary key is not a name"
+      ],
+      "mit-0002": [
+        "render p32 / PDF dictionary key is not a name",
+        "render p33 / PDF dictionary key is not a name",
+        "text p32 / PDF dictionary key is not a name",
+        "text p33 / PDF dictionary key is not a name"
+      ],
+      "boj-0003": [
+        "render p3 / Unknown PDF composite Encoding CMap",
+        "render p4 / Unsupported or invalid PDF color space",
+        "render p5 / Unknown PDF composite Encoding CMap",
+        "text p3 / Unknown PDF composite Encoding CMap",
+        "text p4 / Unknown PDF composite Encoding CMap",
+        "text p5 / Unknown PDF composite Encoding CMap"
+      ],
+      "fdot-0009": [
+        "render p1 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p1 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+      ],
+      "fdot-0010": [
+        "render p1 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p1 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p2 / Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+      ],
+      "mit-0006": [
+        "render p19 / PDF dictionary key is not a name",
+        "text p19 / PDF dictionary key is not a name"
+      ],
+      "mit-0007": [
+        "render p31 / PDF dictionary key is not a name",
+        "text p31 / PDF dictionary key is not a name"
+      ]
+    },
+    "paired": 31,
+    "warm_ms": [
+      316.6732,
+      3803.4868,
+      5565.9567
+    ],
+    "first_ms": [
+      22.0482,
+      88.788,
+      105.7134
+    ],
+    "init_ms": [
+      2.0033,
+      12.4171,
+      31.9242
+    ],
+    "peak_mib": [
+      36.6562,
+      115.9961,
+      142.7773
+    ]
+  },
+  "pdfium": {
+    "opened": 40,
+    "complete": 40,
+    "text": 40,
+    "failures": {},
+    "paired": 31,
+    "warm_ms": [
+      176.1839,
+      759.6614,
+      2560.0869
+    ],
+    "first_ms": [
+      47.1051,
+      241.6841,
+      256.2039
+    ],
+    "init_ms": [
+      136.0418,
+      913.3477,
+      942.8655
+    ],
+    "peak_mib": [
+      48.4492,
+      95.6523,
+      96.4297
+    ]
+  },
+  "mupdf": {
+    "opened": 40,
+    "complete": 40,
+    "text": 40,
+    "failures": {},
+    "paired": 31,
+    "warm_ms": [
+      200.6746,
+      1070.6188,
+      2213.7277
+    ],
+    "first_ms": [
+      62.3511,
+      235.3119,
+      338.0749
+    ],
+    "init_ms": [
+      102.4742,
+      390.1541,
+      605.788
+    ],
+    "peak_mib": [
+      66.2539,
+      92.9805,
+      112.9297
+    ]
+  },
+  "wasm": {
+    "opened": 40,
+    "complete": 31,
+    "text": 31,
+    "failures": {
+      "fdot-0001": [
+        "render p1 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p1 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+      ],
+      "fdot-0002": [
+        "render p1 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p3 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p4 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p5 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p6 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p7 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p8 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p9 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p10 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p11 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p12 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p13 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p14 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p15 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p16 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p17 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p18 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p19 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p20 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p21 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p22 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p23 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p24 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p25 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p26 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p27 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p28 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p1 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p3 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p4 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p5 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p6 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p7 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p8 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p9 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p10 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p11 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p12 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p13 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p14 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p15 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p16 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p17 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p18 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p19 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p20 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p21 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p22 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p23 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p24 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p25 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p26 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p27 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p28 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+      ],
+      "mit-0001": [
+        "render p1 / Error: PDF dictionary key is not a name",
+        "render p2 / Error: PDF dictionary key is not a name",
+        "render p3 / Error: PDF dictionary key is not a name",
+        "render p4 / Error: PDF dictionary key is not a name",
+        "render p5 / Error: PDF dictionary key is not a name",
+        "render p6 / Error: PDF dictionary key is not a name",
+        "render p7 / Error: PDF dictionary key is not a name",
+        "render p8 / Error: PDF dictionary key is not a name",
+        "render p9 / Error: PDF dictionary key is not a name",
+        "render p10 / Error: PDF dictionary key is not a name",
+        "render p11 / Error: PDF dictionary key is not a name",
+        "render p12 / Error: PDF dictionary key is not a name",
+        "render p13 / Error: PDF dictionary key is not a name",
+        "render p14 / Error: PDF dictionary key is not a name",
+        "render p15 / Error: PDF dictionary key is not a name",
+        "render p16 / Error: PDF dictionary key is not a name",
+        "render p17 / Error: PDF dictionary key is not a name",
+        "render p18 / Error: PDF dictionary key is not a name",
+        "render p19 / Error: PDF dictionary key is not a name",
+        "render p20 / Error: PDF dictionary key is not a name",
+        "render p21 / Error: PDF dictionary key is not a name",
+        "render p22 / Error: PDF dictionary key is not a name",
+        "render p23 / Error: PDF dictionary key is not a name",
+        "text p1 / Error: PDF dictionary key is not a name",
+        "text p2 / Error: PDF dictionary key is not a name",
+        "text p3 / Error: PDF dictionary key is not a name",
+        "text p4 / Error: PDF dictionary key is not a name",
+        "text p5 / Error: PDF dictionary key is not a name",
+        "text p6 / Error: PDF dictionary key is not a name",
+        "text p7 / Error: PDF dictionary key is not a name",
+        "text p8 / Error: PDF dictionary key is not a name",
+        "text p9 / Error: PDF dictionary key is not a name",
+        "text p10 / Error: PDF dictionary key is not a name",
+        "text p11 / Error: PDF dictionary key is not a name",
+        "text p12 / Error: PDF dictionary key is not a name",
+        "text p13 / Error: PDF dictionary key is not a name",
+        "text p14 / Error: PDF dictionary key is not a name",
+        "text p15 / Error: PDF dictionary key is not a name",
+        "text p16 / Error: PDF dictionary key is not a name",
+        "text p17 / Error: PDF dictionary key is not a name",
+        "text p18 / Error: PDF dictionary key is not a name",
+        "text p19 / Error: PDF dictionary key is not a name",
+        "text p20 / Error: PDF dictionary key is not a name",
+        "text p21 / Error: PDF dictionary key is not a name",
+        "text p22 / Error: PDF dictionary key is not a name",
+        "text p23 / Error: PDF dictionary key is not a name"
+      ],
+      "mit-0002": [
+        "render p32 / Error: PDF dictionary key is not a name",
+        "render p33 / Error: PDF dictionary key is not a name",
+        "text p32 / Error: PDF dictionary key is not a name",
+        "text p33 / Error: PDF dictionary key is not a name"
+      ],
+      "boj-0003": [
+        "render p3 / Error: Unknown PDF composite Encoding CMap",
+        "render p4 / Error: Unsupported or invalid PDF color space",
+        "render p5 / Error: Unknown PDF composite Encoding CMap",
+        "text p3 / Error: Unknown PDF composite Encoding CMap",
+        "text p4 / Error: Unknown PDF composite Encoding CMap",
+        "text p5 / Error: Unknown PDF composite Encoding CMap"
+      ],
+      "fdot-0009": [
+        "render p1 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p1 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+      ],
+      "fdot-0010": [
+        "render p1 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "render p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p1 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+        "text p2 / Error: Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings"
+      ],
+      "mit-0006": [
+        "render p19 / Error: PDF dictionary key is not a name",
+        "text p19 / Error: PDF dictionary key is not a name"
+      ],
+      "mit-0007": [
+        "render p31 / Error: PDF dictionary key is not a name",
+        "text p31 / Error: PDF dictionary key is not a name"
+      ]
+    },
+    "paired": 31,
+    "warm_ms": [
+      340.0761,
+      4446.1922,
+      4771.3625
+    ],
+    "first_ms": [
+      90.4674,
+      199.0158,
+      267.9276
+    ],
+    "init_ms": [
+      24.5163,
+      44.2708,
+      45.8528
+    ],
+    "peak_mib": [
+      94.7734,
+      185.293,
+      227.4336
+    ]
+  },
+  "pdfjs": {
+    "opened": 40,
+    "complete": 40,
+    "text": 40,
+    "failures": {},
+    "paired": 31,
+    "warm_ms": [
+      914.016,
+      4136.1213,
+      6450.014
+    ],
+    "first_ms": [
+      213.6506,
+      651.6071,
+      787.0432
+    ],
+    "init_ms": [
+      105.0567,
+      227.3355,
+      300.5539
+    ],
+    "peak_mib": [
+      162.3203,
+      365.8047,
+      807.25
+    ]
+  },
+  "native-pdfium": {
+    "ssim": [
+      28,
+      0.9281417
+    ],
+    "mae": [
+      28,
+      5.7271478
+    ],
+    "similarity": [
+      31,
+      0.9844379
+    ],
+    "geometry_mismatches": 3
+  },
+  "native-mupdf": {
+    "ssim": [
+      30,
+      0.9671447
+    ],
+    "mae": [
+      30,
+      3.4228203
+    ],
+    "similarity": [
+      31,
+      0.9884316
+    ],
+    "geometry_mismatches": 1
+  },
+  "pdfium-mupdf": {
+    "ssim": [
+      37,
+      0.9113348
+    ],
+    "mae": [
+      37,
+      6.2440899
+    ],
+    "similarity": [
+      40,
+      0.9885561
+    ],
+    "geometry_mismatches": 3
+  },
+  "wasm-pdfjs": {
+    "ssim": [
+      31,
+      0.9876353
+    ],
+    "mae": [
+      31,
+      1.6796697
+    ],
+    "similarity": [
+      31,
+      0.9948926
+    ],
+    "geometry_mismatches": 0
+  },
+  "native-wasm": {
+    "ssim": [
+      31,
+      1.0
+    ],
+    "mae": [
+      31,
+      0.0
+    ],
+    "similarity": [
+      31,
+      1.0
+    ],
+    "geometry_mismatches": 0
+  }
+}

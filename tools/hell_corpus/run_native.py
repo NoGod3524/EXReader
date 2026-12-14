@@ -99,16 +99,20 @@ class Reader:
             self.directory.close()
 
 
-def measure(job):
+def measure(job, reader=Reader):
     data, output = Path(job["file"]).read_bytes(), Path(job["output"])
     if sha256(data).hexdigest() != job["sha256"]:
         raise RuntimeError("stale PDF input")
-    engine = Reader(Path(job["library"]))
+    init = perf_counter_ns()
+    engine = reader(Path(job["library"]))
+    init_ms = (perf_counter_ns() - init) / 1e6
     indices = job["indices"] if "indices" in job else range(job["pages"])
     targets = [(i, None) for i in indices]
     if job["tile"]:
         targets.append((0, job["tile"]))
     result = dict(pages=0, surfaces=[], text=[], timings=[], errors=[])
+    if job.get("profile"):
+        result.update(init_ms=init_ms, trials=[])
     errors = result["errors"]
     try:
         for trial in range(job["rounds"]+1):
@@ -124,7 +128,7 @@ def measure(job):
                     result["pages"] = count
                 if job["pages"] is not None and count != job["pages"]:
                     errors.append(f"page count / {count} vs {job['pages']}")
-                elapsed = 0
+                elapsed, first = 0, None
                 for slot, (index, tile) in enumerate(targets):
                     if index >= count:
                         continue
@@ -132,6 +136,8 @@ def measure(job):
                         before = perf_counter_ns()
                         width, height, rgba = engine.render(index, job["width"], tile)
                         elapsed += perf_counter_ns() - before
+                        if slot == 0:
+                            first = (opened + elapsed) / 1e6
                     except ValueError as exc:
                         stage = "tile" if tile else f"render p{index+1}"
                         errors.append(f"{stage} / {exc}")
@@ -143,6 +149,8 @@ def measure(job):
                     elif digest != result["surfaces"][slot]["hash"]:
                         errors.append(f"repeat / different pixels at target {slot}")
                     del rgba
+                if job.get("profile"):
+                    result["trials"].append([opened/1e6, first, elapsed/1e6])
                 if not trial:
                     result["peak_mib"] = peak_rss() / (1024*1024)
                     for i in indices:
