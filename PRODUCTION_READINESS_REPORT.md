@@ -119,7 +119,7 @@ Follow each linked workload's commands for dependencies and inputs. Use a fresh 
 
 ## 22. Commit and CI index
 
-The development branch preserves atomic commits. Review branches contain scoped snapshots based on the audited main. Review separately before integration. CI status is live at each link.
+The development branch preserves atomic commits. Review branches contain scoped snapshots based on the audited main. Review separately before integration. [#302](https://github.com/NoGod3524/EXReader/pull/302) compares the combined report against a review-only base containing the five scoped snapshots. CI status is live at each link.
 
 | Area | Development evidence | Review |
 |---|---|---|
@@ -129,5 +129,7 @@ The development branch preserves atomic commits. Review branches contain scoped 
 | Dart and EPUB | 2626f9179, a21f532f5, 3f3424b09 | [#299](https://github.com/NoGod3524/EXReader/pull/299/checks) |
 | Corpus and panel | b2ed0b2ca, cb9b7bd9e, d947285c0, e5a6a4f6f | [#300](https://github.com/NoGod3524/EXReader/pull/300/checks) |
 | Android packaging | 56ba7334d, 943c048d9 | [#301](https://github.com/NoGod3524/EXReader/pull/301/checks) |
+
+The [latest integration E1 run](https://github.com/NoGod3524/EXReader/actions/runs/49225205712) measured 0422e44ca519676decf0cb9136f6025ed6c03370 on AMD EPYC 9V45. All 40 attempts completed with zero warnings and zero breaches. This CPU was unregistered, so advisory=true and accepted=false. Benchmark SHA-256 f501f81ecfab910cda7489ad0b590a8054d85fd0355af8d7b9dd9056bacfbae7. Artifact SHA-256 b8affde80bc59603730a16870422308a459addafa96631bd469016331f39d298. [Apple simulator reports](docs/validation/MOBILE_SDK_REPORT.md) verified 21 checks each on iPhone and iPad simulators in the separate packaging review.
 
 The [combined E1 check at d1fa59950](https://github.com/NoGod3524/EXReader/actions/runs/49224000761/attempts/2) used all eight books after the first attempt stopped at a rate-limited NASA license page. The Xeon 6973P-C result was advisory with zero breaches. The reviewer correctly refused release acceptance. [The Linux sanitizer log for #299](https://github.com/NoGod3524/EXReader/actions/runs/49222662975/job/151427650839) contained 587 passes and one disabled locale test. No release status transfers across commits.
