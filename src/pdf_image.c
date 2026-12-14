@@ -441,7 +441,11 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     if(bitmap.width!=width || bitmap.height!=height) goto invalid;
   } else {
     if(row>SIZE_MAX/height || size<row*height) goto invalid;
-    if(size!=row*height) {
+    /* Pattern stencils may include the final line feed in the samples,
+       including when the producer compressed that delimiter. */
+    int stencil_lf=stencil && codec==EXR_PDF_STREAM_RAW && size-row*height==1 &&
+      bytes[size-1]=='\n' && (filter==EXR_PDF_NONE || exr_pdf_name_is(file,filter,"FlateDecode"));
+    if(size!=row*height && !stencil_lf) {
       /* Short gray scan pads and final RGB blocks aligned to 16 pixels
          are accepted only with an all-zero tail. */
       size_t tail=size-row*height;

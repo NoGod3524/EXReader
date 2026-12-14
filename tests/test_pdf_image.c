@@ -592,6 +592,19 @@ static void gradient_segments(void) {
     exr_pdf_close(file);
   }
 }
+static void stencil_delimiter(void) {
+  exr_pdf_file *file=NULL; exr_bitmap b={0}; int interpolate=0;
+  const char *dict="/Type /XObject /Subtype /Image /Width 8 /Height 1 /ImageMask true";
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R /Bad 3 0 R >> >> >>");
+  sample_stream(2,dict,"U\n"); sample_stream(3,dict,"UX"); sample_end();
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  b=decode(file,"I");
+  CHECK(b.width==8 && b.height==1 && b.pixels[3]==255 && b.pixels[7]==0);
+  free(b.pixels);
+  CHECK(exr_pdf_image_decode(file,image(file,"Bad"),resources(file),0,&b,&interpolate,NULL,NULL,&error)==EXR_FORMAT);
+  exr_pdf_close(file);
+}
 static void packed_scan_preview(void) {
   /* One Group 4 vertical-zero code per white row. The source is large
      enough to overflow a 32-bit area times 255. */
@@ -741,6 +754,7 @@ static void intent_cache_cases(const char *dir) {
 }
 int main(int argc,char **argv) {
   gradient_segments();
+  stencil_delimiter();
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
   CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
