@@ -79,6 +79,20 @@ static void recovered_targets(void) {
   exr_pdf_cmap_free(map);
 }
 static void simple_font_codespaces(void) {
+  {
+    exr_pdf_cmap *m=NULL;
+    const char *space=START "1 begincodespacerange <0000> <FFFF> endcodespacerange "
+      "1 beginbfchar <41> <0041> <0020> <0020> endbfchar" END;
+    CHECK(exr_pdf_cmap_parse(space,strlen(space),NULL,&m,&error)==EXR_FORMAT && !m);
+    OK(exr_pdf_cmap_parse_fixed(space,strlen(space),1,NULL,&m,&error));
+    mapped(m," ",1,32," ",1); exr_pdf_cmap_free(m);
+    char table[2048]=START "1 begincodespacerange <00> <7F> endcodespacerange 128 beginbfchar ";
+    for(unsigned i=0;i<128;i++) snprintf(table+strlen(table),12,"<%02X><%04X> ",i,i);
+    strcat(table,"endbfchar" END);
+    CHECK(exr_pdf_cmap_parse(table,strlen(table),NULL,&m,&error)==EXR_FORMAT && !m);
+    OK(exr_pdf_cmap_parse_fixed(table,strlen(table),1,NULL,&m,&error));
+    mapped(m,"A",1,65,"A",1); exr_pdf_cmap_free(m);
+  }
   const char *body="1 begincodespacerange <0000> <ffff> endcodespacerange "
     "2 beginbfchar <41> <0041> <0042> <0042> endbfchar "
     "1 beginbfrange <43> <44> <0043> endbfrange";

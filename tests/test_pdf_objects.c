@@ -242,6 +242,20 @@ static void fax_work_limit(void) {
   CHECK(!out && !bytes && !consumed);
 }
 #include "pdf_sample.h"
+static void empty_flate_form(void) {
+  for(unsigned i=0;i<3;i++) {
+    exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
+    sample_stream(2,i==1 ? "/Filter /FlateDecode" : "/Subtype /Form /Filter /FlateDecode",i==2 ? "x" : "");
+    sample_end();
+    OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error));
+    exr_status status=exr_pdf_stream_data(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&data,&size,&error);
+    if(i) { CHECK(status==EXR_FORMAT); }
+    else { CHECK(status==EXR_OK && !size); }
+    exr_pdf_close(file);
+  }
+}
 static void cff_hex_tail(void) {
   for(unsigned i=0;i<4;i++) {
     exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
@@ -261,6 +275,7 @@ static void cff_hex_tail(void) {
 }
 int main(int argc,char **argv) {
   cff_hex_tail();
+  empty_flate_form();
   fax_work_limit();
   const char *bad[]={"object-header-duplicate","object-header-offset","object-header-order","object-header-tail","object-body","xref-indirect","xref-empty-index","xref-size","xref-nested-hybrid","xref-width","xref-overlap","xref-odd-index","xref-generation","object-stream-number","object-stream-index","object-stream-self","object-stream-missing","prev-cycle","prev-offset","encrypted","hybrid","xref-offset","header","eof","startxref","root-type","root-direct","size","token","root-reference","generation","string","key","hex"};
   const char *streams[]={"invalid-length","cycle-length","bad-flate","unsupported-filter","bad-parameters","unsupported-predictor","trailing"}; size_t i;

@@ -351,9 +351,10 @@ static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,unsigne
   }
   if(resolved(file,exr_pdf_get(file,group,"CS"),&id,e)!=EXR_OK) return e->code;
   v=exr_pdf_value_at(file,id);
-  /* Isolated ICC RGB groups can composite in the display RGB space.
-     Validate the profile through the regular color-space parser. */
-  if((isolated || page==EXR_PDF_GROUP_PAGE_CONTEXT) && v && v->kind==EXR_PDF_ARRAY) {
+  /* ICC RGB groups composite in display RGB. Nonisolated forms can
+     inherit that representation only when the parent already uses it. */
+  int inherit_rgb=!isolated && page==EXR_PDF_GROUP_FORM_CONTEXT && parent_space==EXR_GROUP_RGB;
+  if((isolated || page==EXR_PDF_GROUP_PAGE_CONTEXT || inherit_rgb) && v && v->kind==EXR_PDF_ARRAY) {
     uint32_t family;
     if(resolved(file,v->first,&family,e)!=EXR_OK) return e->code;
     if(name_is(file,family,"ICCBased")) {
@@ -362,7 +363,8 @@ static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,unsigne
       unsigned components=exr_pdf_colorspace_components(model);
       exr_pdf_colorspace_free(model);
       if(components==3) {
-        *present=EXR_PDF_GROUP_ISOLATED|EXR_PDF_GROUP_RGB|(knockout ? EXR_PDF_GROUP_KNOCKOUT : 0);
+        *present=(inherit_rgb ? EXR_PDF_GROUP_NONISOLATED : EXR_PDF_GROUP_ISOLATED)|
+          EXR_PDF_GROUP_RGB|(knockout ? EXR_PDF_GROUP_KNOCKOUT : 0);
         return EXR_OK;
       }
     }
