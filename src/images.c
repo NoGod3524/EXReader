@@ -99,6 +99,282 @@ unsigned char *exr_image_take_pixels(unsigned char *pixels,size_t size) {
   if(size>p->size) { free(p);return NULL; }
   return memmove(p,pixels,size);
 }
+/* Baseline, interleaved 4:2:0 JPEGs can be previewed at 1/8 scale directly
+   from block DC values. An MCU's four luma blocks become four output texels;
+   its single Cb/Cr blocks supply the shared chroma for those texels. stb's
+   marker scanner and Huffman tables are reused, but no component
+   planes are allocated or reconstructed. */
+typedef struct {
+  size_t entropy_start;
+  unsigned restart_interval;
+  unsigned scan_order[3];
+  uint32_t mcu_x,mcu_y;
+} jpeg_preview_layout;
+typedef struct {
+  const unsigned char *p,*end;
+  uint32_t buffer;
+  unsigned bits;
+} jpeg_preview_bits;
+static int jpeg_preview_marker(const unsigned char *data,size_t size,size_t *at,unsigned *marker) {
+  size_t p=*at;
+  if(p>=size || data[p]!=0xff) return 0;
+  while(p<size && data[p]==0xff) p++;
+  if(p>=size || !data[p]) return 0;
+  *marker=data[p++]; *at=p; return 1;
+}
+/* Return 1 for this preview format, 0 for unsupported sampling or scan
+   layout and -1 for an invalid marker or table. */
+static int jpeg_preview_header(const unsigned char *data,size_t size,uint32_t width,uint32_t height,
+                               jpeg_preview_layout *layout) {
+  size_t at=2; unsigned markers=0,have_sof=0;
+  int dqt[4]={0},dc[4]={0},ac[4]={0};
+  unsigned frame_id[3]={0},frame_tq[3]={0};
+  memset(layout,0,sizeof(*layout));
+  if(size<4 || data[0]!=0xff || data[1]!=0xd8) return -1;
+  for(;;) {
+    unsigned marker,sof;
+    size_t len,payload,plen;
+    if(++markers>4096 || !jpeg_preview_marker(data,size,&at,&marker)) return -1;
+    if(marker==0xd9 || marker==0xd8 || marker==0x01 || (marker>=0xd0 && marker<=0xd7)) return -1;
+    if(size-at<2) return -1;
+    len=((size_t)data[at]<<8)|data[at+1];
+    if(len<2 || len>size-at) return -1;
+    payload=at+2; plen=len-2;
+    if(marker==0xda) {
+      unsigned ns,used=0,order[3];
+      if(!have_sof || !plen) return -1;
+      ns=data[payload];
+      if(ns<1 || ns>4 || plen!=4u+2u*ns) return -1;
+      if(ns!=3) return 0;
+      for(unsigned j=0;j<3;j++) {
+        unsigned cs=data[payload+1+2*j],sel=data[payload+2+2*j];
+        int found=-1;
+        for(unsigned c=0;c<3;c++) if(frame_id[c]==cs) { found=(int)c;break; }
+        if(found<0 || (used&(1u<<found)) || (sel>>4)>3 || (sel&15)>3) return -1;
+        if(!dqt[frame_tq[found]] || !dc[sel>>4] || !ac[sel&15]) return -1;
+        used|=1u<<found; order[j]=(unsigned)found;
+      }
+      if(used!=7u || data[payload+7]!=0 || data[payload+8]!=63 || data[payload+9]!=0) return -1;
+      for(unsigned j=0;j<3;j++) layout->scan_order[j]=order[j];
+      layout->entropy_start=at+len;
+      layout->mcu_x=(width+15u)/16u; layout->mcu_y=(height+15u)/16u;
+      return 1;
+    }
+    sof=marker>=0xc0 && marker<=0xcf && marker!=0xc4 && marker!=0xc8 && marker!=0xcc;
+    if(sof && marker!=0xc0) {
+      if(!have_sof && (marker==0xc1 || marker==0xc2)) return 0;
+      return -1;
+    }
+    if(marker==0xc0) {
+      unsigned ids[3]={0};
+      if(have_sof || plen!=15 || data[payload]!=8) return -1;
+      if((((uint32_t)data[payload+1]<<8)|data[payload+2])!=height ||
+         (((uint32_t)data[payload+3]<<8)|data[payload+4])!=width ||
+         data[payload+5]!=3) return -1;
+      for(unsigned c=0;c<3;c++) {
+        unsigned id=data[payload+6+3*c],samp=data[payload+7+3*c],tq=data[payload+8+3*c];
+        unsigned hh=samp>>4,vv=samp&15;
+        if(tq>3) return -1;
+        if(c==0 ? (hh!=2 || vv!=2) : (hh!=1 || vv!=1)) return 0;
+        for(unsigned q=0;q<c;q++) if(ids[q]==id) return -1;
+        ids[c]=frame_id[c]=id; frame_tq[c]=tq;
+      }
+      have_sof=1;
+    } else if(marker==0xdb) {
+      size_t q=0;
+      if(!plen) return -1;
+      while(q<plen) {
+        unsigned spec;
+        if(plen-q<65) return -1;
+        spec=data[payload+q++];
+        if((spec>>4)!=0 || (spec&15)>3) return -1;
+        dqt[spec&15]=1;
+        for(unsigned i=0;i<64;i++) if(!data[payload+q++]) return -1;
+      }
+    } else if(marker==0xc4) {
+      size_t q=0;
+      if(!plen) return -1;
+      while(q<plen) {
+        unsigned spec,n=0;
+        if(plen-q<17) return -1;
+        spec=data[payload+q++];
+        if((spec>>4)>1 || (spec&15)>3) return -1;
+        for(unsigned i=0;i<16;i++) {
+          n+=data[payload+q++];
+          if(n>256) return -1;
+        }
+        if(!n || plen-q<n) return -1;
+        q+=n;
+        if(spec>>4) ac[spec&15]=1; else dc[spec&15]=1;
+      }
+    } else if(marker==0xdd) {
+      if(plen!=2) return -1;
+      layout->restart_interval=((unsigned)data[payload]<<8)|data[payload+1];
+    } else if((marker>=0xe0 && marker<=0xef) || marker==0xfe) {
+      /* APPn/COM payloads are covered by the validated segment length. */
+    } else return -1;
+    at+=len;
+  }
+}
+static int jpeg_preview_entropy_byte(jpeg_preview_bits *bits,unsigned *out) {
+  unsigned b;
+  if(bits->p>=bits->end) return 0;
+  b=*bits->p++;
+  if(b==0xff) {
+    unsigned c;
+    if(bits->p>=bits->end || (c=*bits->p++)!=0) return 0;
+  }
+  *out=b; return 1;
+}
+static int jpeg_preview_fill(jpeg_preview_bits *bits,unsigned need) {
+  while(bits->bits<need) {
+    unsigned byte;
+    if(!jpeg_preview_entropy_byte(bits,&byte)) return 0;
+    bits->buffer=(bits->buffer<<8)|byte;
+    bits->bits+=8;
+  }
+  return 1;
+}
+static int jpeg_preview_get_bits(jpeg_preview_bits *bits,unsigned n,unsigned *out) {
+  if(!n) { *out=0;return 1; }
+  if(n>16 || !jpeg_preview_fill(bits,n)) return 0;
+  bits->bits-=n;
+  *out=(bits->buffer>>bits->bits)&((1u<<n)-1u);
+  bits->buffer=bits->bits ? bits->buffer&((1u<<bits->bits)-1u) : 0;
+  return 1;
+}
+static int jpeg_preview_huffman(jpeg_preview_bits *bits,const stbi__huffman *table,unsigned *symbol) {
+  unsigned code=0;
+  for(unsigned len=1;len<=16;len++) {
+    unsigned bit;
+    if(!jpeg_preview_get_bits(bits,1,&bit)) return 0;
+    code=(code<<1)|bit;
+    if((code<<(16-len))<table->maxcode[len]) {
+      int index=(int)code+table->delta[len];
+      if(index<0 || index>=256 || table->size[index]!=len) return 0;
+      *symbol=table->values[index]; return 1;
+    }
+  }
+  return 0;
+}
+static int jpeg_preview_read_marker(jpeg_preview_bits *bits,unsigned *marker) {
+  if(bits->p>=bits->end || *bits->p!=0xff) return 0;
+  while(bits->p<bits->end && *bits->p==0xff) bits->p++;
+  if(bits->p>=bits->end || !(*marker=*bits->p++)) return 0;
+  return 1;
+}
+/* Validate the complete entropy syntax without writing any planes. This keeps
+   stb's permissive zero-padding at EOF from turning truncation into pixels. */
+static int jpeg_preview_block(jpeg_preview_bits *bits,const stbi__jpeg *jpeg,
+                                       unsigned component,int dc_pred[3]) {
+  const stbi__huffman *hdc=&jpeg->huff_dc[jpeg->img_comp[component].hd];
+  const stbi__huffman *hac=&jpeg->huff_ac[jpeg->img_comp[component].ha];
+  unsigned t,rs;
+  int diff=0,dc;
+  if(!jpeg_preview_huffman(bits,hdc,&t) || t>11) return 0;
+  if(t) {
+    unsigned raw;
+    if(!jpeg_preview_get_bits(bits,t,&raw)) return 0;
+    diff=(int)raw;
+    if(raw<(1u<<(t-1))) diff-=(1<<t)-1;
+  }
+  if(!stbi__addints_valid(dc_pred[component],diff)) return 0;
+  dc=dc_pred[component]+diff; dc_pred[component]=dc;
+  if(!stbi__mul2shorts_valid(dc,jpeg->dequant[jpeg->img_comp[component].tq][0])) return 0;
+  for(int k=1;k<64;) {
+    unsigned r,s;
+    if(!jpeg_preview_huffman(bits,hac,&rs)) return 0;
+    r=rs>>4; s=rs&15;
+    if(!s) {
+      if(rs==0x00) return 1;
+      if(rs!=0xf0 || k+16>64) return 0;
+      k+=16; continue;
+    }
+    if(s>10 || k+(int)r>=64) return 0;
+    k+=(int)r;
+    { unsigned magnitude; if(!jpeg_preview_get_bits(bits,s,&magnitude)) return 0; }
+    k++;
+  }
+  return 1;
+}
+static unsigned char jpeg_preview_dc_sample(int dc) {
+  int level=(int)dc+4,value;
+  if(level>=0) value=level/8+128;
+  else value=-((-level+7)/8)+128;
+  if(value<0) return 0;
+  if(value>255) return 255;
+  return (unsigned char)value;
+}
+exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,uint32_t height,
+                                   const exr_control *control,unsigned char **samples,exr_error *e) {
+  jpeg_preview_layout layout;
+  stbi__context context={0};
+  unsigned marker,rst=0;
+  int pred[3]={0};
+  unsigned char *output=NULL;
+  exr_status status=EXR_FORMAT;
+  if(samples) *samples=NULL;
+  if(!data || !size || !width || !height || !samples)
+    return exr_fail(e,EXR_ARGUMENT,"Invalid JPEG preview input/output");
+  if(size>(size_t)32*1024*1024 || width>16384 || height>16384)
+    return exr_fail(e,EXR_LIMIT,"JPEG preview exceeds decoder limits");
+  if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+  int header=jpeg_preview_header(data,size,width,height,&layout);
+  if(header!=1) return exr_fail(e,header ? EXR_FORMAT : EXR_LIMIT,"Expected an interleaved baseline 4:2:0 JPEG");
+  const uint32_t rw=(width+7)/8,rh=(height+7)/8;
+  const size_t bytes=(size_t)rw*rh*3;
+  stbi__jpeg *jpeg=calloc(1,sizeof(*jpeg));
+  if(!jpeg) return exr_fail(e,EXR_MEMORY,"JPEG preview state allocation failed");
+  exr_image_budget_reset();
+  stbi__start_mem(&context,data,(int)size);
+  jpeg->s=&context; stbi__setup_jpeg(jpeg);
+  if(!stbi__decode_jpeg_header(jpeg,STBI__SCAN_header) || jpeg->progressive ||
+     context.img_x!=width || context.img_y!=height || context.img_n!=3) goto done;
+  while((marker=stbi__get_marker(jpeg))!=0xda) {
+    if(marker==STBI__MARKER_none || !stbi__process_marker(jpeg,marker)) goto done;
+  }
+  if(!stbi__process_scan_header(jpeg) || jpeg->scan_n!=3 ||
+     context.img_buffer!=context.img_buffer_original+layout.entropy_start) goto done;
+  for(unsigned k=0;k<3;k++) if((unsigned)jpeg->order[k]!=layout.scan_order[k]) goto done;
+  output=image_allocate(bytes);
+  if(!output) { status=allocation_limited ? EXR_LIMIT : EXR_MEMORY;goto done; }
+  jpeg_preview_bits bits={(const unsigned char *)data+layout.entropy_start,(const unsigned char *)data+size,0,0};
+  const unsigned total=layout.mcu_x*layout.mcu_y;
+  for(unsigned mcu=0;mcu<total;mcu++) {
+    unsigned char y[4],cb[4],cr[4],rgba[16];
+    if(!(mcu&63) && exr_control_cancel(control,e)!=EXR_OK) { status=EXR_CANCELLED;goto done; }
+    for(unsigned k=0;k<3;k++) {
+      unsigned c=layout.scan_order[k],blocks=c ? 1 : 4;
+      for(unsigned b=0;b<blocks;b++) {
+        if(!jpeg_preview_block(&bits,jpeg,c,pred)) goto done;
+        unsigned char sample=jpeg_preview_dc_sample(pred[c]*jpeg->dequant[jpeg->img_comp[c].tq][0]);
+        if(c) memset(c==1 ? cb : cr,sample,4);
+        else y[b]=sample;
+      }
+    }
+    int rgb=jpeg->rgb==3 || (jpeg->app14_color_transform==0 && !jpeg->jfif);
+    if(!rgb) jpeg->YCbCr_to_RGB_kernel(rgba,y,cb,cr,4,4);
+    for(unsigned i=0;i<4;i++) {
+      unsigned x=2*(mcu%layout.mcu_x)+(i&1),row=2*(mcu/layout.mcu_x)+(i>>1);
+      if(x>=rw || row>=rh) continue;
+      unsigned char *dst=output+((size_t)row*rw+x)*3;
+      if(rgb) { dst[0]=y[i];dst[1]=cb[i];dst[2]=cr[i]; }
+      else memcpy(dst,rgba+4*i,3);
+    }
+    if(mcu+1==total || (layout.restart_interval && (mcu+1)%layout.restart_interval==0)) {
+      if(!jpeg_preview_read_marker(&bits,&marker)) goto done;
+      if(mcu+1==total) { if(marker!=0xd9 || bits.p!=bits.end) goto done; }
+      else if(marker!=0xd0+(rst++&7)) goto done;
+      bits.bits=bits.buffer=0;
+      memset(pred,0,sizeof(pred));
+    }
+  }
+  *samples=exr_image_take_pixels(output,bytes); output=NULL;
+  status=*samples ? EXR_OK : EXR_LIMIT;
+done:
+  image_free(output); free(jpeg);
+  return exr_fail(e,status,status==EXR_OK ? "" : "JPEG coefficient preview failed");
+}
 /* Reuse the pinned stb entropy/IDCT and row resamplers. Its public JPEG loader
    converts CMYK to RGB too early for PDF Decode, color keys and ICCBased.
    Row reconstruction follows stb_image's load_jpeg_image (dual MIT/public domain). */
