@@ -24,6 +24,23 @@ static exr_bitmap render(exr_pdf_file *file,const char *content) {
   exr_pdf_raster_config c={0}; exr_bitmap b={0}; c.width=c.height=8; c.channels=4; c.background=0xffffffff;
   OK(exr_pdf_raster_content(file,resources(file),content,strlen(content),NULL,&c,NULL,&b,&error)); return b;
 }
+static void offpage_metadata(void) {
+  const char *text[]={"<latexit test>data</latexit>","visible","<latexit test>data</latexit>","<latexit test>missing"};
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>");
+  sample_end();
+  for(unsigned i=0;i<4;i++) {
+    char ops[256]; exr_pdf_file *file=NULL; exr_bitmap b={0}; exr_pdf_raster_config c={0};
+    c.width=c.height=8; c.channels=4; c.background=0xffffffff;
+    snprintf(ops,sizeof(ops),"BT %u Tr .000001 0 0 .000001 0 999999999999999999999999 Tm "
+      "/F 1 Tf (%s) Tj ET 1 0 0 rg 0 0 8 8 re f",i==2 ? 0 : 3,text[i]);
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    exr_status status=exr_pdf_raster_content(file,resources(file),ops,strlen(ops),NULL,&c,NULL,&b,&error);
+    if(i) { CHECK(status!=EXR_OK && !b.pixels); }
+    else { CHECK(status==EXR_OK); pixel(&b,3,3,255,0,0,255); free(b.pixels); }
+    exr_pdf_close(file);
+  }
+}
 static void repeated_font_subsets(void) {
   const char *map="begincmap /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange "
     "1 beginbfchar <20> <0020> endbfchar endcmap";
@@ -791,6 +808,32 @@ static void sample_binary_stream(unsigned id,const char *dict,const unsigned cha
   sample_length+=size;
   sample_print("\nendstream\nendobj\n");
 }
+static void duplicate_masked_preview(void) {
+  static const unsigned char rgb[]={120,156,115,116,114,6,0,1,141,0,199};
+  static const unsigned char gray[]={120,156,115,0,0,0,65,0,65};
+  static const unsigned char other[]={120,156,83,0,0,0,33,0,33};
+  const char *mask="/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode";
+  exr_pdf_file *file=NULL; exr_vector_texture *textures[4]={0};
+  const char *names[]={"A","B","C","D"};
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /A 2 0 R /B 3 0 R /C 4 0 R /D 5 0 R >> >> >>");
+  for(unsigned i=0;i<4;i++) {
+    char dict[200];
+    snprintf(dict,sizeof(dict),"/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+      "/ColorSpace /DeviceRGB /Filter /FlateDecode /Interpolate %s /SMask %u 0 R",i==3 ? "true" : "false",6+i);
+    sample_binary_stream(2+i,dict,rgb,sizeof(rgb));
+    sample_binary_stream(6+i,mask,i==2 ? other : gray,sizeof(gray));
+  }
+  sample_end(); OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  for(unsigned i=0;i<4;i++) {
+    double matrix[6]={1,0,0,1,0,0};
+    OK(exr_pdf_image_load_preview(file,image(file,names[i]),file,resources(file),0,matrix,1,textures+i,NULL,NULL,&error));
+    CHECK(textures[i]->mask && textures[i]->mask->bitmap.pixels[0]==(i==2 ? 32 : 64));
+  }
+  CHECK(textures[0]==textures[1] && textures[0]!=textures[2] && textures[0]!=textures[3]);
+  for(unsigned i=0;i<4;i++) exr_pdf_image_release(textures[i]);
+  exr_pdf_close(file);
+}
 static void preview_lifetime(void) {
   /* A zlib stream containing exactly 1 MiB of zero samples. */
   unsigned char compressed[1039]={120,218,237,193,49,1,0,0,0,194,160,245,79,109,8,95,160};
@@ -1030,8 +1073,10 @@ int main(int argc,char **argv) {
   stencil_delimiter();
   raster_delimiter();
   preview_lifetime();
+  duplicate_masked_preview();
   covering_form_clip();
   repeated_font_subsets();
+  offpage_metadata();
   palette_delimiter();
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;

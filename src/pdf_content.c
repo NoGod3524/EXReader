@@ -55,6 +55,7 @@ typedef struct {
   exr_error cleanup;
   double matrix[6],line[6],previous[6]; unsigned inside,compatibility,positioned;
   unsigned type3,declared,uncolored;
+  enum { META_NONE, META_FONT, META_STRING, META_END } metadata;
   cached_font fonts[128]; size_t font_comparisons;
   cached_color colors[128]; size_t color_count,color_bytes;exr_raster_work local_color_work,*color_work;
   uint32_t default_resources;unsigned checked_defaults;
@@ -1043,6 +1044,23 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
   content_reader *r=context; double numbers[6]; size_t i; uint32_t id;
   stream_frame *frame=r->form_depth ? r->forms[r->form_depth-1] : NULL;
   if(++r->operations>1048576) return exr_fail(error,EXR_LIMIT,"PDF content/Form operation budget exceeded");
+  /* Some equation exporters put their source metadata at an unrepresentable
+     coordinate in invisible text. Never install that matrix or synthesize a
+     text position. Require a complete metadata-only run through ET. */
+  if(r->metadata==META_FONT) {
+    if(strcmp(name,"Tf")) goto limit;
+    r->metadata=META_STRING; /* ordinary Tf processing still validates the font */
+  } else if(r->metadata==META_STRING) {
+    if(strcmp(name,"Tj") || count!=1 || exr_pdf_value_at(arena,values[0])->kind!=EXR_PDF_STRING) goto limit;
+    size_t length;
+    const unsigned char *text=exr_pdf_bytes(arena,values[0],&length);
+    if(!text || length<20 || memcmp(text,"<latexit ",9) || memcmp(text+length-10,"</latexit>",10)) goto limit;
+    r->metadata=META_END;
+    return EXR_OK;
+  } else if(r->metadata==META_END) {
+    if(strcmp(name,"ET")) goto limit;
+    r->metadata=META_NONE;
+  }
   if(frame && frame->cover_clip) {
     if(!count && frame->cover_clip==1 && (!strcmp(name,"W") || !strcmp(name,"W*"))) {
       frame->cover_clip=2; return EXR_OK;
@@ -1214,7 +1232,16 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     if(!r->inside || count!=expected) goto invalid;
     /* A tiny text matrix can express ordinary page positions as very
        large Td/TD operands. Check their displacement in text space. */
-    for(i=0;i<count;i++) if(!bounded_number(arena,values[i],&numbers[i],expected==2 ? 1e12 : 1e7)) goto invalid;
+    for(i=0;i<count;i++) if(!bounded_number(arena,values[i],&numbers[i],expected==2 ? 1e12 : 1e7)) {
+      if(i==5 && expected==6 && r->state.mode==3 && numbers[0]>0 && numbers[0]<=1e-5 &&
+         numbers[3]==numbers[0] && !numbers[1] && !numbers[2] && !numbers[4]) {
+        const exr_pdf_value *v=exr_pdf_value_at(arena,values[i]);
+        if(v && v->kind==EXR_PDF_REAL && v->u.number>=0x1p63) {
+          r->metadata=META_FONT; return EXR_OK;
+        }
+      }
+      goto invalid;
+    }
     if(expected==2 && (fabs(numbers[0])>1e7 || fabs(numbers[1])>1e7) &&
        (fabs(r->line[0]*numbers[0]+r->line[2]*numbers[1])>1e7 ||
         fabs(r->line[1]*numbers[0]+r->line[3]*numbers[1])>1e7)) goto invalid;

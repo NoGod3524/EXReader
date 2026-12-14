@@ -386,7 +386,8 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       if(palette_rgb) channels=4;
       bytes=reduced; size=(size_t)width*height*channels;
     }
-  } else if(chain->target==IMAGE_PREVIEW && exr_pdf_name_is(file,filter,"FlateDecode")) {
+  } else if((chain->target==IMAGE_PREVIEW || chain->target==IMAGE_DISPLAY) &&
+            exr_pdf_name_is(file,filter,"FlateDecode")) {
     size_t hint=bits==8 && channels<=3 ? (size_t)width*height*channels : 0;
     if(exr_pdf_preview_payload(file,image,hint,&bytes,&size,&codec,&parameters,&temporary,&r.error)!=EXR_OK) goto done;
   } else if(exr_pdf_image_payload(file,image,&bytes,&size,&codec,&parameters,&r.error)!=EXR_OK) goto done;
@@ -849,10 +850,13 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
        exr_pdf_get(file,spaces,"DefaultCMYK")==EXR_PDF_NONE) spaces=EXR_PDF_NONE;
   }
   if(cache && cache->byte_limit && cache->entry_limit) {
+    size_t comparison=65536;
     for(i=0;i<128;i++) {
       image_cache_entry *candidate=cache->entries+i;
-      if(candidate->texture && candidate->image==image && candidate->length==length && candidate->target==target &&
+      if(candidate->texture && candidate->length==length && candidate->target==target &&
          candidate->spaces==spaces &&
+         (candidate->image==image || ((target==IMAGE_PREVIEW || target==IMAGE_DISPLAY) && candidate->texture->mask &&
+           exr_pdf_same_masked_image(file,candidate->image,image,&comparison))) &&
          (!((pdf_texture *)candidate->texture)->bilevel ||
            (candidate->scan.width==scan.width && candidate->scan.height==scan.height &&
             candidate->scan.oblique==scan.oblique)) &&
@@ -860,7 +864,8 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
         /* Display paths share a texture by reference. The painter
            charges each output sample. Preserve the full charge for the
            source and separation paths, which can copy decoded data. */
-        if(!exr_vector_work(work,display_target(target) ? 1 : candidate->work))
+        if(!exr_vector_work(work,65536-comparison) ||
+           !exr_vector_work(work,display_target(target) ? 1 : candidate->work))
           return exr_fail(e,EXR_LIMIT,"PDF image sample/function work exceeds budget");
         if(inks && !bitmap_copy(&candidate->inks,inks)) return exr_fail(e,EXR_MEMORY,"PDF cached ink allocation failed");
         candidate->used=++cache->clock;cache->stats.hits++;
@@ -868,6 +873,8 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
         return exr_fail(e,EXR_OK,"");
       }
     }
+    if(!exr_vector_work(work,65536-comparison))
+      return exr_fail(e,EXR_LIMIT,"PDF image comparison work exceeds budget");
   }
   if(cache) cache->stats.misses++;
 #ifdef EXR_ENABLE_DIAG_BENCH
