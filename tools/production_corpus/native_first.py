@@ -20,6 +20,30 @@ LANES = 3
 TIMEOUT = 30
 
 
+def all_pages(engine, n, result):
+    pixels, strings = sha256(), sha256()
+    result.update(draws=0, texts=0, replacement=0, failed=[], white_pages=[])
+    for page in range(n):
+        for stage in ("draw", "text"):
+            try:
+                if stage == "draw":
+                    w, h, data = engine.render(page, 640, None)
+                    pixels.update(f"{page}:{w}:{h}:".encode() + sha256(data).digest())
+                    result["draws"] += 1
+                    if data.count(255) == len(data):
+                        result["white_pages"].append(page + 1)
+                    del data
+                else:
+                    text = engine.text(page)
+                    strings.update(f"{page}:".encode() + sha256(text.encode()).digest())
+                    result["texts"] += 1
+                    result["replacement"] += text.count("\ufffd")
+            except ValueError as exc:
+                result["failed"].append([page + 1, stage, str(exc)])
+    result.update(rendered=result["count_match"] and result["draws"] == n,
+                  rgba=pixels.hexdigest(), text=strings.hexdigest())
+
+
 def worker(channel, work, library):
     os.chdir(work / "node")
     engine = Reader(library)
@@ -33,6 +57,10 @@ def worker(channel, work, library):
                 try:
                     n = engine.open(data)
                     result.update(opened=True, pages=n, count_match=n == item["pages"])
+                    if item.get("all_pages"):
+                        all_pages(engine, n, result)
+                        channel.send(result)
+                        continue
                     w, h, rgba = engine.render(0, 640, None)
                     result.update(rendered=True, width=w, height=h,
                                   rgba=sha256(rgba).hexdigest(), white=rgba.count(255) == len(rgba))
@@ -85,6 +113,11 @@ def main():
     work, out = map(lambda s: Path(s).resolve(), sys.argv[1:3])
     manifest = ROOT / "docs/validation/blind/manifest.json"
     rows = json.loads(manifest.read_bytes())["documents"]
+    if sys.argv[4:] not in ([], ["--all-pages"]):
+        raise SystemExit("Expected WORK OUT ENGINE_SHA [--all-pages]")
+    if sys.argv[4:]:
+        for row in rows:
+            row["all_pages"] = True
     lib = work / "native/libexreader.dll"
     inputs = [lib, work / "node/build/pdfjs" / FONT, manifest, Path(sys.executable),
               Path(__file__), ROOT / "tools/hell_corpus/run_native.py"]
@@ -92,6 +125,7 @@ def main():
                 python=platform.python_version(), lanes=LANES, timeout_s=TIMEOUT, width=640,
                 engine_source=sys.argv[3], files={f.name: digest(f) for f in inputs},
                 git=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())
+    meta["all_pages"] = bool(sys.argv[4:])
     lock = mp.Lock()
     with out.open("x", encoding="utf8", newline="\n") as log:
         def emit(row):
