@@ -1569,6 +1569,7 @@ exr_status exr_pdf_reduce_room(exr_pdf_file *file,size_t encoded,size_t pixels,s
 /* Keep miniz's history ring at a fixed address: an in-progress match can
    straddle calls. Assemble one box-filter band independently of the ring
    boundary, including RGB rows wider than the deflate history window. */
+#include "pdf_flate_runs.h"
 static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,size_t held,
                         reduced_image *image,uint32_t parameters) {
   const unsigned w=image->width,h=image->height,n=image->channels,step=image->step;
@@ -1592,9 +1593,13 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
   tinfl_decompressor decomp;
   if(held>available || band+base_offset+bytes>available-held)
     return failed(f,EXR_LIMIT,"PDF reduced image workspace exceeds stream budget");
-  /* Large streamed images pay for every inflated channel, even when a
-     soft mask follows. Keep the shared page budget and ring size fixed. */
+  /* Highly compressed, predictor-free planes may contain long runs.
+     Account for their actual history writes and box sums instead of
+     inflating every channel. The usual stream still pays per channel. */
   size_t pixels=(size_t)w*h;
+  if(!png && !image->palette && pixels>EXR_PDF_DISPLAY_PIXELS &&
+     size<=pixels*n/64 && (w+step-1)/step<=2048)
+    return reduce_runs(f,input,size,available-held,image,bytes);
   if(!decode_work(f,size) || !decode_work(f,bytes) ||
      !decode_work(f,png || pixels>EXR_PDF_DISPLAY_PIXELS ? stride*h : pixels)) return 0;
   buffer=malloc(band+base_offset); dst=image->samples=malloc(bytes);
