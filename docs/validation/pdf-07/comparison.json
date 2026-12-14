@@ -1,0 +1,69 @@
+{
+  "engine": "df36ffa58a7b055beede81f62b0e1a26c82a142e",
+  "lost": [],
+  "rgba_changed": [],
+  "text_changed": [],
+  "draws_lower": [],
+  "texts_lower": [],
+  "diagnostic": {
+    "files": 1600,
+    "original_failures": 2,
+    "recovered": 2,
+    "remaining": 0,
+    "rendered": 1600,
+    "pages": 29719,
+    "draws": [
+      29717,
+      29719
+    ],
+    "texts": [
+      29718,
+      29719
+    ],
+    "replacement": [
+      270160,
+      270160
+    ]
+  },
+  "holdout": {
+    "files": 400,
+    "original_failures": 5,
+    "recovered": 5,
+    "remaining": 0,
+    "rendered": 400,
+    "pages": 6526,
+    "draws": [
+      6504,
+      6526
+    ],
+    "texts": [
+      6526,
+      6526
+    ],
+    "replacement": [
+      30344,
+      30344
+    ]
+  },
+  "all": {
+    "files": 2000,
+    "original_failures": 7,
+    "recovered": 7,
+    "remaining": 0,
+    "rendered": 2000,
+    "pages": 36245,
+    "draws": [
+      36221,
+      36245
+    ],
+    "texts": [
+      36244,
+      36245
+    ],
+    "replacement": [
+      300504,
+      300504
+    ]
+  },
+  "first_draw_error": {}
+}
