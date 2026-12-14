@@ -29,7 +29,7 @@
     "B1": {
       "status": "PARTIALLY_VERIFIED",
       "evidence": "docs/validation/PRODUCTION_RELIABILITY_REPORT.md",
-      "scope": "Ordinary regression and ownership checks. Full audit and new candidate sanitizer evidence missing."
+      "scope": "PR 299 sanitizer log has 587 passes and one disabled test. Combined branch audit outstanding."
     },
     "B2": {
       "status": "PARTIALLY_VERIFIED",
@@ -69,12 +69,12 @@
     "D1": {
       "status": "PARTIALLY_VERIFIED",
       "evidence": "docs/validation/MOBILE_SDK_REPORT.md",
-      "scope": "Windows JVM smoke only. No ARM64 AAR or on-device test."
+      "scope": "Android ARM64 AAR packaged and Java classes checked on the desktop JVM. No on-device test."
     },
     "D2": {
-      "status": "BLOCKED",
+      "status": "PARTIALLY_VERIFIED",
       "evidence": "docs/validation/MOBILE_SDK_REPORT.md",
-      "scope": "Existing Swift sources only. Xcode and hardware unavailable."
+      "scope": "PR 298 ARM64 device and simulator library builds plus Swift type checking. Physical execution unavailable."
     },
     "D3": {
       "status": "PARTIALLY_VERIFIED",
@@ -209,6 +209,7 @@
     297,
     298,
     299,
-    300
+    300,
+    301
   ]
 }

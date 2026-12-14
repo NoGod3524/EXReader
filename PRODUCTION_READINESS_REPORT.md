@@ -54,7 +54,7 @@ Matching raster and normalized text digests on the 31 complete panel entries. Th
 
 ## 11. Mobile SDK readiness
 
-[JVM evidence](docs/validation/windows-candidate.json). The Java 21.0.13 desktop smoke with -Xcheck:jni passed PDF, audio, metadata and reflow lifetime checks. No AAR, XCFramework, simulator, physical device or power result from this run.
+[JVM evidence](docs/validation/windows-candidate.json). The Java 21.0.13 desktop smoke with -Xcheck:jni passed PDF, audio, metadata and reflow lifetime checks. [Android ARM64 AAR](docs/validation/ANDROID_CANDIDATE.md) packaging was byte-identical across two source paths. PR #298 built the iOS device and simulator libraries and type-checked the Swift bridge. No physical device or power result from this run.
 
 ## 12. Flutter integration status
 
@@ -112,6 +112,7 @@ gcc -shared -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Iinclude "-I$env:JAVA
 javac -encoding UTF-8 -d "$d/jni/classes" bindings/jni/EXReader.java bindings/jni/EXReaderException.java bindings/jni/Smoke.java
 java -Xcheck:jni "-Djava.library.path=$d/jni" -cp "$d/jni/classes" org.exreader.Smoke "$d/jni/stage/examples" "$d/jni/unicode"
 python -B tools/production_corpus/review.py
+python -B tools/check_production_evidence.py
 ```
 
 Follow each linked workload's commands for dependencies and inputs. Use a fresh output path for each run.
@@ -127,3 +128,6 @@ The development branch preserves atomic commits. Review branches contain scoped 
 | Packaging and Node | 284b7ed91, b5c4d75dc, 6c665266d | [#298](https://github.com/NoGod3524/EXReader/pull/298/checks) |
 | Dart and EPUB | 2626f9179, a21f532f5, 3f3424b09 | [#299](https://github.com/NoGod3524/EXReader/pull/299/checks) |
 | Corpus and panel | b2ed0b2ca, cb9b7bd9e, d947285c0, e5a6a4f6f | [#300](https://github.com/NoGod3524/EXReader/pull/300/checks) |
+| Android packaging | 56ba7334d, 943c048d9 | [#301](https://github.com/NoGod3524/EXReader/pull/301/checks) |
+
+The [combined E1 check at d1fa59950](https://github.com/NoGod3524/EXReader/actions/runs/49224000761/attempts/2) used all eight books after the first attempt stopped at a rate-limited NASA license page. The Xeon 6973P-C result was advisory with zero breaches. The reviewer correctly refused release acceptance. [The Linux sanitizer log for #299](https://github.com/NoGod3524/EXReader/actions/runs/49222662975/job/151427650839) contained 587 passes and one disabled locale test. No release status transfers across commits.
