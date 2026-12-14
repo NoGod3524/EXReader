@@ -151,7 +151,7 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,con
   if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF ToUnicode CMap output");
   *out=NULL; map=calloc(1,sizeof(*map)); if(!map) return exr_fail(error,EXR_MEMORY,"PDF CMap allocation failed");
   map->reverse=reverse;
-  r.map=map; status=exr_pdf_syntax_ops(data,size,cmap_operation,&r,1024,control,error);
+  r.map=map; status=exr_pdf_cmap_ops(data,size,cmap_operation,&r,control,error);
   map->reverse=NULL;
   if(status!=EXR_OK) goto done;
   if(!r.begun || !r.ended || r.block || !map->space_count) goto invalid;

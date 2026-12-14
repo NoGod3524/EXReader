@@ -162,7 +162,7 @@ done:
   return id;
 }
 static uint32_t parse_value(parser *p,unsigned depth);
-static uint32_t parse_collection(parser *p,int dict,unsigned depth) {
+static uint32_t parse_collection(parser *p,int dict,unsigned depth,int cid_info) {
   exr_pdf_file *f=p->file; uint32_t id=value_new(f,dict ? EXR_PDF_DICT : EXR_PDF_ARRAY),previous=EXR_PDF_NONE;
   size_t count=0;
   if(id==EXR_PDF_NONE) return id;
@@ -178,6 +178,10 @@ static uint32_t parse_collection(parser *p,int dict,unsigned depth) {
       key=parse_string(p,1,0); if(key==EXR_PDF_NONE) break;
     }
     item=parse_value(p,depth+1); if(item==EXR_PDF_NONE) break;
+    /* Some PostScript CMap writers end each CIDSystemInfo entry with def.
+       Never consume operators in normal PDF dictionaries or nested values. */
+    if(cid_info && (exr_pdf_name_is(f,key,"Registry") || exr_pdf_name_is(f,key,"Ordering") ||
+                    exr_pdf_name_is(f,key,"Supplement"))) word(p,"def");
     if(dict) f->values[key].next=item;
     if(previous==EXR_PDF_NONE) f->values[id].first=dict ? key : item;
     else f->values[previous].next=dict ? key : item;
@@ -192,9 +196,9 @@ static uint32_t parse_value(parser *p,unsigned depth) {
   if(++f->work>EXR_PDF_PARSE_WORK) { failed(f,EXR_LIMIT,"PDF parsing work budget exceeded"); return EXR_PDF_NONE; }
   if(p->data[p->at]=='/') return parse_string(p,1,0);
   if(p->data[p->at]=='(') return parse_string(p,0,0);
-  if(p->data[p->at]=='[') return parse_collection(p,0,depth);
+  if(p->data[p->at]=='[') return parse_collection(p,0,depth,0);
   if(p->data[p->at]=='<') {
-    if(p->size-p->at>=2 && p->data[p->at+1]=='<') return parse_collection(p,1,depth);
+    if(p->size-p->at>=2 && p->data[p->at+1]=='<') return parse_collection(p,1,depth,0);
     return parse_string(p,0,1);
   }
   if(word(p,"null")) return value_new(f,EXR_PDF_NULL);
@@ -1973,7 +1977,7 @@ int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double 
 }
 
 /* Content operands reuse the object lexer in a short-lived arena. */
-static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
+static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,int cmap,
                               size_t maximum_operands,exr_pdf_file *owner,uint32_t resources,int inline_images,size_t *decode_budget,const exr_control *control,exr_error *error) {
   exr_pdf_file *arena; parser p; uint32_t operands[1024]; size_t count=0,operations=0; exr_status status;
   if((!data && size) || !operation || !maximum_operands || maximum_operands>1024) return exr_fail(error,EXR_ARGUMENT,"Missing PDF content bytes or callback");
@@ -1991,7 +1995,11 @@ static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn op
        word(&probe,"true") || word(&probe,"false") || word(&probe,"null")) {
       uint32_t id;
       if(count==maximum_operands) { failed(arena,EXR_LIMIT,"PDF operand stack exceeds its limit"); break; }
-      id=parse_value(&p,0);
+      if(cmap && c=='<' && size-p.at>=2 && p.data[p.at+1]=='<' && count==1 &&
+         exr_pdf_name_is(arena,operands[0],"CIDSystemInfo")) {
+        if(++arena->work>EXR_PDF_PARSE_WORK) { failed(arena,EXR_LIMIT,"PDF parsing work budget exceeded"); break; }
+        id=parse_collection(&p,1,0,1);
+      } else id=parse_value(&p,0);
       if(id==EXR_PDF_NONE) {
         /* A truncated final literal in a read-only Flate page cannot be
            shown. Close the last BT without emitting its unfinished text.
@@ -2052,13 +2060,17 @@ static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn op
 }
 exr_status exr_pdf_syntax_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
                               size_t maximum_operands,const exr_control *control,exr_error *error) {
-  return syntax_ops(data,size,operation,context,maximum_operands,NULL,EXR_PDF_NONE,0,NULL,control,error);
+  return syntax_ops(data,size,operation,context,0,maximum_operands,NULL,EXR_PDF_NONE,0,NULL,control,error);
+}
+exr_status exr_pdf_cmap_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
+                            const exr_control *control,exr_error *error) {
+  return syntax_ops(data,size,operation,context,1,1024,NULL,EXR_PDF_NONE,0,NULL,control,error);
 }
 exr_status exr_pdf_content_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
                                const exr_control *control,exr_error *error) {
-  return syntax_ops(data,size,operation,context,64,NULL,EXR_PDF_NONE,1,NULL,control,error);
+  return syntax_ops(data,size,operation,context,0,64,NULL,EXR_PDF_NONE,1,NULL,control,error);
 }
 exr_status exr_pdf_content_ops_resources(exr_pdf_file *owner,uint32_t resources,const void *data,size_t size,
   exr_pdf_operator_fn operation,void *context,size_t *decode_budget,const exr_control *control,exr_error *error) {
-  return syntax_ops(data,size,operation,context,64,owner,resources,1,decode_budget,control,error);
+  return syntax_ops(data,size,operation,context,0,64,owner,resources,1,decode_budget,control,error);
 }

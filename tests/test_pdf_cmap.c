@@ -70,6 +70,16 @@ static void simple_font_codespaces(void) {
   }
 }
 int main(void) {
+  {
+    #define ONE_MAP " 1 begincodespacerange <00><ff> endcodespacerange 1 beginbfchar <41><0041> endbfchar "
+    exr_pdf_cmap *cid=parse(START "/CIDSystemInfo << /Registry (Adobe) def /Ordering (UCS) def /Supplement 0 def >> def " ONE_MAP END);
+    mapped(cid,"A",1,65,"A",1);
+    exr_pdf_cmap_free(cid);
+    bad("/Other << /Registry (Adobe) def >> def " ONE_MAP,EXR_FORMAT);
+    bad("/CIDSystemInfo << /Registry (Adobe) define >> def " ONE_MAP,EXR_FORMAT);
+    bad("/CIDSystemInfo << /Other (Adobe) def >> def " ONE_MAP,EXR_FORMAT);
+    #undef ONE_MAP
+  }
   const char *invalid[]={
     "1 begincodespacerange <00> <7f> endcodespacerange 1 beginbfchar <80> <0041> endbfchar",
     "1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <41> <D800> endbfchar",
