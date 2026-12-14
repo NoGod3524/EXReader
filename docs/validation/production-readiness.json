@@ -74,7 +74,7 @@
     "D2": {
       "status": "PARTIALLY_VERIFIED",
       "evidence": "docs/validation/MOBILE_SDK_REPORT.md",
-      "scope": "PR 298 ARM64 device and simulator library builds plus Swift type checking. Physical execution unavailable."
+      "scope": "PR 298 ARM64 device and simulator library builds plus Swift type checking. Simulated iPhone and iPad each passed 21 checks. Physical execution unavailable."
     },
     "D3": {
       "status": "PARTIALLY_VERIFIED",
@@ -210,6 +210,7 @@
     298,
     299,
     300,
-    301
+    301,
+    302
   ]
 }
