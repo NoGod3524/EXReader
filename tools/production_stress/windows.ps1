@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][string] $OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
-$node = (Get-Command node.exe -CommandType Application).Source
+$node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 $script = 'tools/production_stress/lifecycle.mjs'
 if (!(Test-Path -LiteralPath $script)) { throw 'Run from the repository root' }
 $folder = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
