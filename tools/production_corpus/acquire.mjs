@@ -128,3 +128,19 @@ if(process.argv[3]==='fdot'){
  const links=index.match(/https:\/\/fdotwww\.blob\.core\.windows\.net\/sitefinity\/docs\/default-source\/design\/standardplans\/2024\/idx\/[a-z0-9-]+\.pdf/gi)
  await pool('fdot','engineering',[...new Set(links)].sort((a,b)=>hash(a).localeCompare(hash(b))),110)
 }
+if(process.argv[3]==='sections'){
+ const base='https://ocw.mit.edu/courses/18-03sc-differential-equations-fall-2011/'
+ const xml=await (await fetch(base+'sitemap.xml')).text()
+ const queue=xml.match(/resources\/[^<]+/g).filter(k=>/\dtext[^/]*\/$/.test(k)&&!k.includes('_pdf'))
+ const existing=new Set(JSON.parse(readFileSync(join(root,'mit.json'))).map(d=>d.url))
+ const extra=new Set()
+ async function collect(){
+  while(queue.length){
+   const u=base+queue.shift()
+   try{for(const url of await urls(u))if(!existing.has(url))extra.add(url)}catch(e){console.error(e.message)}
+   await sleep(240)
+  }
+ }
+ await Promise.all([collect(),collect()])
+ await pool('mitsections','textbooks',[...extra].sort((a,b)=>hash(a).localeCompare(hash(b))),60)
+}

@@ -1,6 +1,6 @@
 import {readFileSync,writeFileSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
-import {execFileSync} from 'node:child_process'
+import {execFileSync,spawnSync} from 'node:child_process'
 import {platform,release,cpus,arch} from 'node:os'
 import {hash,root,get} from './acquire.mjs'
 
@@ -32,7 +32,8 @@ const basis={
  h8:'Federal Reserve H.8 weekly financial reports',
  bls:'BLS Employment Situation releases of at least 30 pages',
  boj:'Bank of Japan public Japanese-language Review and Working Paper series',
- mit:'MIT OCW public textbook chapters, course readings and companion manual sections'
+ mit:'MIT OCW public textbook chapters, course readings and companion manual sections',
+ mitsections:'MIT OCW public differential equations text sections'
 }
 const run=(...args)=>execFileSync('git',args,{encoding:'utf8'}).trim()
 const prior=['wild/manifest','wild/holdout/manifest','baseline'].flatMap(p=>read('tools/hell_corpus/'+p+'.json').documents)
@@ -83,7 +84,7 @@ for(const category of Object.keys(goals)){
   .forEach((d,i)=>d.split=(i%5===0?'holdout':'diagnostic'))
 }
 const info={schema:1,created:new Date().toISOString(),source:run('rev-parse','HEAD'),
- tools:{node:process.version,node_sha256:hash(readFileSync(process.execPath)),pdfinfo:'Poppler 26.11.0',
+ tools:{node:process.version,node_sha256:hash(readFileSync(process.execPath)),pdfinfo:spawnSync('pdfinfo',['-v'],{encoding:'utf8'}).stderr.split(/\r?\n/)[0],
  pdfinfo_sha256:hash(readFileSync(execFileSync('where.exe',['pdfinfo'],{encoding:'utf8'}).split(/\r?\n/)[0]))},
  host:[platform(),release(),arch(),cpus()[0].model],goals,counts,basis,priorInputs:prior.length,trackedPDFs:files.length,
  documents,exclusions}
