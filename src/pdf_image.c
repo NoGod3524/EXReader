@@ -181,10 +181,9 @@ static exr_status scan_preview(const unsigned char *data,size_t stride,unsigned 
       previous=total;
       sums[i]+=white*weight;
       if(finish) {
-        /* A one-bit input is limited to 16 Mi pixels. Even 255.5 times
-           the complete area fits a uint32_t. Round only once. */
+        /* Weighting fits the source area. Scale in 64 bits for large scans. */
         unsigned count=invert ? area-sums[i] : sums[i];
-        unsigned gray=(count*255u+area/2)/area;
+        unsigned gray=(unsigned)(((uint64_t)count*255u+area/2)/area);
         pixel[0]=pixel[1]=pixel[2]=(unsigned char)gray;pixel[3]=255;pixel+=4;
         sums[i]=white*(dh-weight);
       }
@@ -305,7 +304,12 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       (chain->depth>1 && exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY)) &&
     exr_pdf_name_is(file,filter,"FlateDecode") && get(&r,image,"DecodeParms")==EXR_PDF_NONE;
   if(r.error.code!=EXR_OK) goto done;
-  if(oversized || small_view) {
+  int packed_scan=oversized && chain->target==IMAGE_PREVIEW && chain->depth==1 &&
+    bits==1 && !stencil && !interpolate && !color_key && mask==EXR_PDF_NONE &&
+    exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY &&
+    chain->scan.width && chain->scan.height && width*2>=3*chain->scan.width && height*2>=3*chain->scan.height &&
+    (exr_pdf_name_is(file,filter,"JBIG2Decode") || exr_pdf_name_is(file,filter,"CCITTFaxDecode"));
+  if((oversized && !packed_scan) || small_view) {
     /* Average continuous samples before conversion. Indexed, stencil,
        colour-key and premultiplied samples need different filters. */
     exr_pdf_color_space device=exr_pdf_colorspace_device(space);
@@ -387,7 +391,9 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   if(stencil && !((decode[0]==0 && decode[1]==1) || (decode[0]==1 && decode[1]==0))) goto invalid;
   if(r.error.code!=EXR_OK) goto done;
   row=((size_t)width*channels*bits+7)/8;
-  owned=(size_t)width*height*4;
+  if(packed_scan && (codec!=EXR_PDF_STREAM_RAW ||
+       !((decode[0]==0 && decode[1]==1) || (decode[0]==1 && decode[1]==0)))) goto invalid;
+  owned=packed_scan ? (size_t)chain->scan.width*chain->scan.height*4 : (size_t)width*height*4;
   if(inks && exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_CMYK) owned*=2;
   if(owned>(size_t)128*1024*1024-chain->live) { exr_fail(&r.error,EXR_LIMIT,"PDF image/mask pixels exceed 128 MiB"); goto done; }
   chain->live+=owned; charged=1;
