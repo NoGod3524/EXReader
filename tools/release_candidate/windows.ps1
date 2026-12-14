@@ -45,8 +45,30 @@ try {
   foreach ($path in @($wheels[0].FullName, $package, "$dist/exreader-sdk-win-x64.zip",
       "$Build/libexreader.dll", "$Build/exreader-node.exe", "$Build/libexreader-outline.dll",
       'bindings/python/tests/bookmarks.pdf', 'bindings/assets/NotoSans-Regular.ttf',
-      'tests/fixtures/layout.epub', 'tools/abi/contract.json')) {
+      'tests/fixtures/layout.epub', 'tests/fixtures/pdf-public-text.pdf',
+      'tests/fixtures/toc-unicodecase.epub', 'tests/fixtures/font_manager/cjk-serif.ttf',
+      'tools/abi/contract.json')) {
     $hashes[(Split-Path -Leaf $path)] = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
+  }
+  foreach ($file in 'exreader-node.exe','libexreader.dll','NotoSans-Regular.ttf') {
+    if ((Get-FileHash -LiteralPath "$client/node_modules/exreader/native/$file").Hash -ne $hashes[$file]) {
+      throw "Native npm file differs from build input: $file"
+    }
+  }
+  foreach ($zip in "$dist/exreader-sdk-win-x64.zip",$wheels[0].FullName) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+      $expected = @('libexreader.dll')
+      if ($zip.EndsWith('.whl')) { $expected += 'libexreader-outline.dll' }
+      foreach ($name in $expected) {
+        $matchesFound = @($archive.Entries | Where-Object Name -eq $name)
+        if ($matchesFound.Count -ne 1) { throw "Expected one $name in $zip" }
+        $stream = $matchesFound[0].Open()
+        try {
+          if ((Get-FileHash -InputStream $stream).Hash -ne $hashes[$name]) { throw "Mismatched $name in $zip" }
+        } finally { $stream.Dispose() }
+      }
+    } finally { $archive.Dispose() }
   }
   $record = [ordered]@{
     native = $nativeSha; wrappers = $headSha; date = [datetime]::UtcNow.ToString('o')
