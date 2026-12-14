@@ -246,6 +246,16 @@ static uint32_t parse_value(parser *p,unsigned depth) {
     }
     p->at=end;
   }
+  /* A text matrix translation is a real operand even when the writer
+     spells it without a decimal point. Preserve an out-of-range value
+     for the text interpreter to reject or classify as off-page metadata.
+     Keep structural integers and other operators strict. */
+  if(f->content_numbers && !depth && !real && n>=0x1p63) {
+    size_t at=end;
+    while(at<p->size && at-end<32 && whitespace(p->data[at])) at++;
+    if(p->size-at>=2 && !memcmp(p->data+at,"Tm",2) &&
+       (at+2==p->size || delimiter(p->data[at+2]))) real=1;
+  }
   id=value_new(f,real ? EXR_PDF_REAL : EXR_PDF_INT);
   if(id!=EXR_PDF_NONE) {
     if(real) {
@@ -1891,6 +1901,45 @@ void exr_pdf_preview_release(exr_pdf_file *f,exr_pdf_image_buffer *buffer) {
   if(!buffer->data) return;
   f->decoded_bytes-=buffer->capacity;
   free(buffer->data); *buffer=(exr_pdf_image_buffer){0};
+}
+/* A producer may copy an image and its soft mask into many Form resources.
+   Match only immutable, unencrypted Flate streams with identical scalar
+   dictionaries and bytes. A different mask must always miss the cache. */
+static int same_image_part(exr_pdf_file *f,uint32_t a,uint32_t b,int child,size_t *remaining) {
+  const exr_pdf_value *x=exr_pdf_value_at(f,a),*y=exr_pdf_value_at(f,b);
+  if(!x || !y || x->kind!=EXR_PDF_STREAM || y->kind!=EXR_PDF_STREAM) return 0;
+  const pdf_stream *sa=f->streams+x->u.ref.object,*sb=f->streams+y->u.ref.object;
+  if(sa->inline_image || sb->inline_image || !sa->size || sa->size!=sb->size ||
+     sa->size>*remaining || sa->size>f->size || sa->offset>f->size-sa->size || sb->offset>f->size-sa->size) return 0;
+  *remaining-=sa->size;
+  if(memcmp(f->data+sa->offset,f->data+sb->offset,sa->size)) return 0;
+  uint32_t left=x->first,right=y->first,ma=EXR_PDF_NONE,mb=EXR_PDF_NONE;
+  for(unsigned i=0;left!=EXR_PDF_NONE && right!=EXR_PDF_NONE;i++) {
+    if(i==16) return 0;
+    size_t n,m;
+    const unsigned char *ka=exr_pdf_bytes(f,left,&n),*kb=exr_pdf_bytes(f,right,&m);
+    if(!ka || !kb || n!=m || n>64 || memcmp(ka,kb,n)) return 0;
+    uint32_t va=f->values[left].next,vb=f->values[right].next;
+    x=exr_pdf_value_at(f,va); y=exr_pdf_value_at(f,vb);
+    if(!x || !y || x->kind!=y->kind) return 0;
+    if(n==5 && !memcmp(ka,"SMask",5)) {
+      if(child || ma!=EXR_PDF_NONE || x->kind!=EXR_PDF_REF) return 0;
+      ma=va; mb=vb;
+    } else if(x->kind==EXR_PDF_NAME) {
+      ka=exr_pdf_bytes(f,va,&n);kb=exr_pdf_bytes(f,vb,&m);
+      if(!ka || !kb || n!=m || n>64 || memcmp(ka,kb,n)) return 0;
+    } else if((x->kind!=EXR_PDF_INT && x->kind!=EXR_PDF_BOOL) || x->u.integer!=y->u.integer) return 0;
+    left=x->next;right=y->next;
+  }
+  if(left!=right || !name_is(f,exr_pdf_get(f,a,"Filter"),"FlateDecode") ||
+     !name_is(f,exr_pdf_get(f,a,"ColorSpace"),child ? "DeviceGray" : "DeviceRGB")) return 0;
+  if(child) return 1;
+  if(ma==EXR_PDF_NONE) return 0;
+  uint32_t first=resolve(f,ma),second=resolve(f,mb);
+  return f->error.code==EXR_OK && same_image_part(f,first,second,1,remaining);
+}
+int exr_pdf_same_masked_image(exr_pdf_file *f,uint32_t a,uint32_t b,size_t *remaining) {
+  return f->data && !f->ranges && f->encrypt==EXR_PDF_NONE && same_image_part(f,a,b,0,remaining);
 }
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
                                 unsigned channels,int tile,const unsigned char *palette,unsigned char **samples,exr_error *error) {

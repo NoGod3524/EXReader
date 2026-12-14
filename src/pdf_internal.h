@@ -172,6 +172,7 @@ typedef struct { unsigned char *data; size_t capacity; } exr_pdf_image_buffer;
 exr_status exr_pdf_preview_payload(exr_pdf_file *file,uint32_t image,size_t raster_bytes,const unsigned char **data,size_t *size,
                                   exr_pdf_stream_codec *codec,uint32_t *parameters,exr_pdf_image_buffer *buffer,exr_error *error);
 void exr_pdf_preview_release(exr_pdf_file *file,exr_pdf_image_buffer *buffer);
+int exr_pdf_same_masked_image(exr_pdf_file *file,uint32_t a,uint32_t b,size_t *remaining);
 /* Display-only box reduction of a simple 8-bit Flate image. The caller
    owns the reduced samples. Ordinary stream reads never see these bytes. */
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
