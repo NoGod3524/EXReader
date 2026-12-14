@@ -7,7 +7,7 @@ struct exr_pdf_font {
   exr_pdf_font_info info; exr_pdf_cmap *unicode; exr_pdf_cjk *cjk;
   const char *base_encoding;
   char *names[256]; double simple[256],default_width,default_vertical[2];
-  unsigned explicit_default,standard_metrics,symbolic,indexed_latin,blackboard;
+  unsigned explicit_default,standard_metrics,symbolic,indexed_latin,blackboard,adobe_identity;
   width_table widths,vertical;
   const unsigned char *cid_glyphs; size_t cid_glyph_size;
   uint32_t charprocs,resources; double matrix[6];
@@ -186,7 +186,7 @@ static char *copy_name(font_reader *r,uint32_t id) {
    names. An unrelated registry must never turn Identity codes into text
    from an Adobe collection. Resolve all IDs before borrowing bytes. */
 static int composite_encoding(font_reader *r,uint32_t dict,uint32_t metrics,uint32_t encoding,exr_pdf_font *font) {
-  char ordering[8]={0};
+  char ordering[9]={0};
   font->info.encoding_name=copy_name(r,encoding);
   if(!font->info.encoding_name) return 0;
   if(!strcmp(font->info.encoding_name,"Identity-H") || !strcmp(font->info.encoding_name,"Identity-V")) {
@@ -198,6 +198,7 @@ static int composite_encoding(font_reader *r,uint32_t dict,uint32_t metrics,uint
     const unsigned char *reg=exr_pdf_bytes(r->file,registry,&rn),*ord=exr_pdf_bytes(r->file,order,&on);
     if(reg && rn==5 && !memcmp(reg,"Adobe",5) && ord && on<sizeof(ordering) && !memchr(ord,0,on))
       memcpy(ordering,ord,on);
+    font->adobe_identity=!strcmp(ordering,"Identity");
   }
   return r->error.code==EXR_OK && exr_pdf_cjk_open(font->info.encoding_name,ordering,&font->info.vertical,&font->cjk,&r->error)==EXR_OK;
 }
@@ -792,6 +793,9 @@ done:
 }
 /* The original PDF character codes can be recovered from component GIDs
    only when both the encoding and the CIDToGID mapping are identities. */
+int exr_pdf_unmapped_identity(const exr_pdf_font *font) {
+  return font->adobe_identity && !font->unicode && !font->cid_glyphs && !font->info.vertical;
+}
 uint32_t exr_pdf_component_scalar(const exr_pdf_font *font,unsigned id) {
   exr_pdf_mapping text={0};
   uint32_t cp;size_t at=0;int mapped=0;
