@@ -20,6 +20,41 @@ static void bad(const char *body,exr_status expected) {
   CHECK(exr_pdf_cmap_parse(text,strlen(text),NULL,&map,&error)==expected && !map && error.code==expected && error.message[0]);
 }
 static int cancelled(void *context) { (void)context; return 1; }
+static void engineering_codespaces(void) {
+  const char *bmp=START "1 begincodespacerange <0003><d8ff> endcodespacerange "
+    "2 beginbfrange <0003><0003><0020> <d800><d8ff><d800> endbfrange" END;
+  #define CAD START "2 begincodespacerange <00> <ff> <0100> <ffff> endcodespacerange "
+  const char *one=CAD "1 beginbfchar <41> <0041> endbfchar" END;
+  const char *two=CAD "2 beginbfchar <0003> <0020> <0100> <4E00> endbfchar" END;
+  const char *mixed=CAD "2 beginbfchar <41> <0041> <0100> <4E00> endbfchar" END;
+  const char *conflict=CAD "2 beginbfchar <41> <0041> <41> <0042> endbfchar" END;
+  exr_pdf_cmap *map=NULL;
+  CHECK(exr_pdf_cmap_parse(bmp,strlen(bmp),NULL,&map,&error)==EXR_FORMAT && !map);
+  OK(exr_pdf_cmap_parse_fixed(bmp,strlen(bmp),2,NULL,&map,&error));
+  mapped(map,"\0\3",2,3," ",1);
+  {
+    exr_pdf_mapping query={0}; int hit=1;
+    query.code=2;query.code_bytes=2;
+    OK(exr_pdf_cmap_apply(map,&query,&hit,&error));
+    CHECK(!hit);
+    query.code=0xd800;
+    CHECK(exr_pdf_cmap_apply(map,&query,&hit,&error)==EXR_FORMAT);
+  }
+  exr_pdf_cmap_free(map);
+  CHECK(exr_pdf_cmap_parse(one,strlen(one),NULL,&map,&error)==EXR_FORMAT && !map);
+  CHECK(exr_pdf_cmap_parse_width(two,strlen(two),2,NULL,&map,&error)==EXR_FORMAT && !map);
+  CHECK(exr_pdf_cmap_parse_fixed(mixed,strlen(mixed),2,NULL,&map,&error)==EXR_FORMAT && !map);
+  CHECK(exr_pdf_cmap_parse_fixed(conflict,strlen(conflict),1,NULL,&map,&error)==EXR_FORMAT && !map);
+  CHECK(exr_pdf_cmap_parse_fixed(one,strlen(one),2,NULL,&map,&error)==EXR_FORMAT && !map);
+  OK(exr_pdf_cmap_parse_fixed(one,strlen(one),1,NULL,&map,&error));
+  mapped(map,"A",1,65,"A",1);
+  exr_pdf_cmap_free(map);
+  OK(exr_pdf_cmap_parse_fixed(two,strlen(two),2,NULL,&map,&error));
+  mapped(map,"\0\3",2,3," ",1);
+  mapped(map,"\x01\0",2,256,"\xe4\xb8\x80",3);
+  exr_pdf_cmap_free(map);
+  #undef CAD
+}
 static void recovered_targets(void) {
   const char *pair=START "1 begincodespacerange <20> <7F> endcodespacerange "
     "4 beginbfchar <41> <FFFD> <41> <0041> <42> <0020> <42> <E407> endbfchar" END;
@@ -138,5 +173,6 @@ int main(void) {
   CHECK(exr_pdf_cmap_parse(START END,strlen(START END),NULL,NULL,&error)==EXR_ARGUMENT);
   simple_font_codespaces();
   recovered_targets();
+  engineering_codespaces();
   exr_pdf_cmap_free(NULL); printf("%u native PDF ToUnicode checks passed\n",checks); return 0;
 }
