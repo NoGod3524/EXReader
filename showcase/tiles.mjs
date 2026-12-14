@@ -134,6 +134,11 @@ export class Tiles {
     const top = Math.max(0, (port.top - page.top) * density);
     const right = Math.min(width, (port.right - page.left) * density);
     const bottom = Math.min(height, (port.bottom - page.top) * density);
+    const center = (top + bottom) / 2;
+    // Bias visible work by at most a quarter tile. Never enqueue offscreen tiles.
+    const motion = clamp(center - (raster.center ?? center), -EDGE / 4, EDGE / 4);
+    raster.center = center;
+    const focus = clamp(center + motion, top, bottom);
     const visible = new Set();
     const pending = [];
     for (let y = Math.floor(top / EDGE) * EDGE; y < bottom; y += EDGE) {
@@ -143,7 +148,7 @@ export class Tiles {
         if (!cache.has(key)) {
           const w = Math.min(EDGE, width - x);
           const h = Math.min(EDGE, height - y);
-          const distance = Math.hypot(x + w / 2 - (left + right) / 2, y + h / 2 - (top + bottom) / 2);
+          const distance = Math.hypot(x + w / 2 - (left + right) / 2, y + h / 2 - focus);
           pending.push({ key, distance, rect: { x, y, w, h, scale } });
         }
       }
@@ -182,7 +187,7 @@ export class Tiles {
         try {
           tile = await this.pdf.renderTile(this.page, rect);
         } catch (err) {
-          if (raster !== this.raster) continue;
+          if (raster !== this.raster || !raster.visible.has(key)) continue;
           this.sheet.dataset.state = "error";
           this.onError(err);
           return;
