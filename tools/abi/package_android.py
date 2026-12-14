@@ -47,9 +47,10 @@ def main():
         entries[f'jni/{args.abi}/{name}'] = path.read_bytes()
     with tempfile.TemporaryDirectory() as temporary:
         classes = Path(temporary)
-        subprocess.run(['javac', '--release', '8', '-d', str(classes),
-                        str(ROOT/'bindings/jni/EXReader.java'),
-                        str(ROOT/'bindings/jni/EXReaderException.java')], check=True)
+        # Some Windows JDKs lose characters in absolute checkout paths.
+        subprocess.run(['javac', '--release', '8', '-encoding', 'UTF-8', '-d', str(classes),
+                        'bindings/jni/EXReader.java', 'bindings/jni/EXReaderException.java'],
+                       cwd=ROOT, check=True)
         entries['classes.jar'] = archive({p.relative_to(classes).as_posix(): p.read_bytes()
                                           for p in classes.rglob('*.class')})
     entries['AndroidManifest.xml'] = (b'<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
