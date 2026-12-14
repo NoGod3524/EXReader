@@ -28,6 +28,8 @@ typedef struct {
   enum { CHILD_NONE, CHILD_FORM, CHILD_GLYPH } child;
   uint32_t child_id,object,resources;
   double ctm[6];
+  double form_ctm[6],bounds[4];
+  unsigned bounded,cover_clip;
   unsigned end_text,restores;
 } stream_frame;
 /* Marked content is independent of q/Q and BT/ET. Store indices so growth
@@ -53,7 +55,7 @@ typedef struct {
   exr_error cleanup;
   double matrix[6],line[6],previous[6]; unsigned inside,compatibility,positioned;
   unsigned type3,declared,uncolored;
-  cached_font fonts[128];
+  cached_font fonts[128]; size_t font_comparisons;
   cached_color colors[128]; size_t color_count,color_bytes;exr_raster_work local_color_work,*color_work;
   uint32_t default_resources;unsigned checked_defaults;
   const exr_pdf_colorspace *defaults[5];
@@ -123,9 +125,56 @@ static exr_status begin_mark(content_reader *r,exr_pdf_file *arena,uint32_t prop
   m->ranges[m->count++]=(exr_pdf_mcid_range){SIZE_MAX,0,(uint32_t)v->u.integer,m->stream};
   return EXR_OK;
 }
+/* A subset may be copied into many Forms with a new object number and
+   a byte-identical ToUnicode stream. Avoid evicting fonts still referenced
+   by saved graphics states, pending glyphs or the painter's face cache. */
+static int same_subset(exr_pdf_file *file,uint32_t a,uint32_t b,exr_error *error) {
+  const exr_pdf_value *x=exr_pdf_value_at(file,a),*y=exr_pdf_value_at(file,b);
+  if(!x || !y || x->kind!=EXR_PDF_DICT || y->kind!=EXR_PDF_DICT) return 0;
+  uint32_t left=x->first,right=y->first,ta=EXR_PDF_NONE,tb=EXR_PDF_NONE;
+  for(unsigned i=0;left!=EXR_PDF_NONE && right!=EXR_PDF_NONE;i++) {
+    if(i==16) return 0;
+    size_t n,m;
+    const unsigned char *ka=exr_pdf_bytes(file,left,&n),*kb=exr_pdf_bytes(file,right,&m);
+    if(!ka || !kb || n!=m || n>64 || memcmp(ka,kb,n)) return 0;
+    uint32_t va=exr_pdf_value_at(file,left)->next,vb=exr_pdf_value_at(file,right)->next;
+    x=exr_pdf_value_at(file,va); y=exr_pdf_value_at(file,vb);
+    if(!x || !y || x->kind!=y->kind) return 0;
+    left=x->next;right=y->next;
+    if(n==9 && !memcmp(ka,"ToUnicode",9)) {
+      if(ta!=EXR_PDF_NONE || x->kind!=EXR_PDF_REF) return 0;
+      ta=va;tb=vb;
+    } else if(x->kind==EXR_PDF_REF) {
+      if(x->u.ref.object!=y->u.ref.object || x->u.ref.generation!=y->u.ref.generation) return 0;
+    } else if(x->kind==EXR_PDF_NAME) {
+      ka=exr_pdf_bytes(file,va,&n);kb=exr_pdf_bytes(file,vb,&m);
+      if(!ka || !kb || n!=m || n>256 || memcmp(ka,kb,n)) return 0;
+    } else {
+      if(x->kind==EXR_PDF_ARRAY) {
+        x=exr_pdf_value_at(file,x->first);y=exr_pdf_value_at(file,y->first);
+        if(!x || !y || x->next!=EXR_PDF_NONE || y->next!=EXR_PDF_NONE) return 0;
+      }
+      if(x->kind!=EXR_PDF_INT || y->kind!=EXR_PDF_INT || x->u.integer!=y->u.integer) return 0;
+    }
+  }
+  if(left!=right || ta==EXR_PDF_NONE) return 0;
+  const unsigned char *first,*second; size_t n,m;
+  if(exr_pdf_stream_data(file,ta,&first,&n,error)!=EXR_OK || n>4096 ||
+     exr_pdf_stream_data(file,tb,&second,&m,error)!=EXR_OK) return 0;
+  return n==m && n && !memcmp(first,second,n);
+}
 static exr_status select_font(content_reader *r,uint32_t id,double size,exr_error *error) {
   size_t i,bytes; exr_pdf_font *font=NULL;
   for(i=0;i<r->font_count;i++) if(r->fonts[i].id==id) { r->state.font=r->fonts[i].font; r->state.size=size; return EXR_OK; }
+  if(r->font_count>=64 && exr_pdf_name_is(r->file,exr_pdf_get(r->file,id,"Subtype"),"TrueType")) {
+    for(i=0;i<r->font_count && r->font_comparisons<16384;i++) {
+      r->font_comparisons++;
+      if(same_subset(r->file,r->fonts[i].id,id,error)) {
+        r->state.font=r->fonts[i].font; r->state.size=size; return EXR_OK;
+      }
+      if(error->code!=EXR_OK) return error->code;
+    }
+  }
   if(r->font_count==128) return exr_fail(error,EXR_LIMIT,"PDF page font cache exceeds 128 fonts");
   if(exr_pdf_font_open(r->file,id,r->control,&font,error)!=EXR_OK) return error->code;
   bytes=exr_pdf_font_memory(font);
@@ -375,6 +424,19 @@ static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,unsigne
           EXR_PDF_GROUP_RGB|(knockout ? EXR_PDF_GROUP_KNOCKOUT : 0);
         return EXR_OK;
       }
+      /* Group compositing supports native inks. Use that representation
+         only when the four-channel profile explicitly declares DeviceCMYK
+         as its alternate and the group is isolated. */
+      if(components==4 && isolated && page==EXR_PDF_GROUP_FORM_CONTEXT) {
+        const exr_pdf_value *array=exr_pdf_value_at(file,id);
+        uint32_t profile,alternate,second=exr_pdf_value_at(file,array->first)->next;
+        if(resolved(file,second,&profile,e)!=EXR_OK ||
+           resolved(file,exr_pdf_get(file,profile,"Alternate"),&alternate,e)!=EXR_OK) return e->code;
+        if(name_is(file,alternate,"DeviceCMYK")) {
+          *present=EXR_PDF_GROUP_ISOLATED|EXR_PDF_GROUP_CMYK|(knockout ? EXR_PDF_GROUP_KNOCKOUT : 0);
+          return EXR_OK;
+        }
+      }
     }
     v=exr_pdf_value_at(file,id);
   }
@@ -388,6 +450,13 @@ static exr_status group_space(exr_pdf_file *file,uint32_t group,int page,unsigne
   if(!page && !isolated && v && v->kind!=EXR_PDF_NULL) {
     unsigned space=name_is(file,id,"DeviceRGB") ? EXR_GROUP_RGB :
       (name_is(file,id,"DeviceGray") || name_is(file,id,"G")) ? EXR_GROUP_GRAY : EXR_GROUP_CMYK;
+    /* Some exported knockout forms retain the print document's CMYK
+       setting. A nonisolated knockout must use its parent's backdrop
+       color space, including when restoring siblings. */
+    if(knockout && space==EXR_GROUP_CMYK && parent_space==EXR_GROUP_RGB) {
+      *present=EXR_PDF_GROUP_NONISOLATED|EXR_PDF_GROUP_KNOCKOUT|EXR_PDF_GROUP_RGB;
+      return EXR_OK;
+    }
     if(space!=parent_space)
       return exr_fail(e,EXR_FORMAT,"Only isolated PDF groups may specify a different blending space");
   }
@@ -637,7 +706,18 @@ static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const
     if(!strcmp(name,"h")) return append_path(r,EXR_VECTOR_CLOSE,NULL,error);
     if(!strcmp(name,"re")) {
       const double x[4]={numbers[0],numbers[0]+numbers[2],numbers[0]+numbers[2],numbers[0]},y[4]={numbers[1],numbers[1],numbers[1]+numbers[3],numbers[1]+numbers[3]};
-      for(i=0;i<4;i++) { if(!world_point(r,x[i],y[i],&points[i])) goto limit; if(append_path(r,i ? EXR_VECTOR_LINE : EXR_VECTOR_MOVE,&points[i],error)!=EXR_OK) return error->code; }
+      for(i=0;i<4;i++) if(!world_point(r,x[i],y[i],&points[i])) {
+        /* A producer can use a huge rectangle to mean "no extra clip".
+           The active Form BBox is already clipped in this coordinate system.
+           Only discard the rectangle if W n follows it immediately. */
+        stream_frame *f=r->form_depth ? r->forms[r->form_depth-1] : NULL;
+        if(!f || !f->bounded || r->path.count || r->path.pending_clip ||
+           memcmp(f->form_ctm,r->state.ctm,sizeof(f->form_ctm)) ||
+           fmin(x[0],x[2])>f->bounds[0] || fmax(x[0],x[2])<f->bounds[2] ||
+           fmin(y[0],y[2])>f->bounds[1] || fmax(y[0],y[2])<f->bounds[3]) goto limit;
+        f->cover_clip=1; return EXR_OK;
+      }
+      for(i=0;i<4;i++) if(append_path(r,i ? EXR_VECTOR_LINE : EXR_VECTOR_MOVE,&points[i],error)!=EXR_OK) return error->code;
       return append_path(r,EXR_VECTOR_CLOSE,NULL,error);
     }
     if(!strcmp(name,"m") || !strcmp(name,"l")) {
@@ -736,6 +816,8 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
   }
   status=event(r,EXR_PDF_SAVE,error); if(status!=EXR_OK) return status;
   saved->id=id; saved->state=r->state; saved->path=r->path;
+  saved->bounded=box && !glyph; saved->cover_clip=0;
+  if(saved->bounded) { memcpy(saved->bounds,box,sizeof(saved->bounds)); memcpy(saved->form_ctm,ctm,sizeof(saved->form_ctm)); }
   saved->child=CHILD_NONE; saved->end_text=saved->restores=0;
   memcpy(saved->matrix,r->matrix,sizeof(r->matrix)); memcpy(saved->line,r->line,sizeof(r->line));
   /* Form text has its own pen. On return, resume the outer text run. */
@@ -757,7 +839,7 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
   if(status==EXR_OK && saved->child) status=run_child(r,saved,error);
   if(status==EXR_OK && glyph && !r->declared) status=exr_fail(error,EXR_FORMAT,"PDF Type3 CharProc requires d0 or d1 metrics");
   if(status==EXR_OK && (r->inside || r->depth!=saved_depth || r->compatibility)) status=exr_fail(error,EXR_FORMAT,"Unbalanced PDF Form/Type3 text/graphics state");
-  if(status==EXR_OK && r->graphics && (r->path.count || r->path.pending_clip)) status=exr_fail(error,EXR_FORMAT,"Unterminated PDF Form/Type3 path object");
+  if(status==EXR_OK && r->graphics && (r->path.count || r->path.pending_clip || saved->cover_clip)) status=exr_fail(error,EXR_FORMAT,"Unterminated PDF Form/Type3 path object");
   /* Also balance consumer scopes on a failed stream, preserving its first
      error. A raster canvas may already be failed, but custom sinks can recover. */
   if(r->inside) (void)event(r,EXR_PDF_END_TEXT,cleanup_error(r));
@@ -961,6 +1043,13 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
   content_reader *r=context; double numbers[6]; size_t i; uint32_t id;
   stream_frame *frame=r->form_depth ? r->forms[r->form_depth-1] : NULL;
   if(++r->operations>1048576) return exr_fail(error,EXR_LIMIT,"PDF content/Form operation budget exceeded");
+  if(frame && frame->cover_clip) {
+    if(!count && frame->cover_clip==1 && (!strcmp(name,"W") || !strcmp(name,"W*"))) {
+      frame->cover_clip=2; return EXR_OK;
+    }
+    if(!count && frame->cover_clip==2 && !strcmp(name,"n")) { frame->cover_clip=0; return EXR_OK; }
+    return exr_fail(error,EXR_LIMIT,"PDF path coordinate budget exceeded");
+  }
   if(frame && frame->child) {
     if(!count && r->inside && !frame->end_text && !strcmp(name,"ET")) { frame->end_text=1; return EXR_OK; }
     if(!count && (!r->inside || frame->end_text) && r->depth>r->floor+frame->restores && !strcmp(name,"Q")) {
