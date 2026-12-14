@@ -20,6 +20,8 @@ exr_status exr_pdf_object_by_number(exr_pdf_file *file,uint32_t number,uint32_t 
 
 typedef struct exr_pdf_source exr_pdf_source;
 void exr_pdf_source_free(exr_pdf_source *source);
+exr_status exr_pdf_source_bytes(exr_pdf_source *source,const exr_control *control,
+  unsigned char **data,size_t *size,exr_error *error);
 exr_status exr_pdf_source_reader(exr_pdf_source *source,int first_only,
   const void *password,size_t password_size,const exr_pdf_crypt *saved,const exr_control *control,
   exr_pdf_file **out,size_t *count,exr_error *error);

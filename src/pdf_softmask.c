@@ -563,10 +563,7 @@ static exr_status build_mask(exr_pdf_file *file, uint32_t mask, const double set
   if(exr_pdf_resolve(file,exr_pdf_get(file,form,"Group"),&id,e)!=EXR_OK) return e->code;
   status=exr_pdf_group_rgb(file,id,EXR_PDF_GROUP_MASK_CONTEXT,&group,e);if(status!=EXR_OK) return status;
   config.group_present=1;
-  config.group_flags=(group&EXR_PDF_GROUP_ISOLATED ? EXR_GROUP_ISOLATED : 0)|
-    (group&EXR_PDF_GROUP_KNOCKOUT ? EXR_GROUP_KNOCKOUT : 0)|
-    (group&EXR_PDF_GROUP_RGB ? EXR_GROUP_RGB : 0)|(group&EXR_PDF_GROUP_GRAY ? EXR_GROUP_GRAY : 0)|
-    (group&EXR_PDF_GROUP_CMYK ? EXR_GROUP_CMYK : 0);
+  config.group_flags=exr_pdf_group_flags(group);
   if (kind) {
     double tmp[4]={0};
     /* ISO 32000-1 table 144: BC defaults to the space's initial black. */

@@ -6,7 +6,6 @@ import ctypes as c
 from hashlib import sha256
 from io import BytesIO
 import json
-import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -41,14 +40,19 @@ class Field(c.Structure):
                 ("ranges", c.c_uint64*4), ("size", c.c_size_t), ("has", c.c_int), ("covers", c.c_int)]
 
 
+class Report(c.Structure):
+    _fields_ = [("integrity", Decision), ("ec", c.c_uint), ("imprint", c.c_uint), ("depth", c.c_uint),
+                ("chain", c.c_int), ("revocation", c.c_int), ("utc", c.c_char*32)]
+
+
 def native(library):
     dll = c.CDLL(str(library.resolve()))
-    read, release, verify = dll.exr_pdf_signatures_read, dll.exr_pdf_signatures_free, dll.exr_pdf_signature_verify
+    read, release, verify = dll.exr_pdf_signatures_read, dll.exr_pdf_signatures_free, dll.exr_pdf_signature_verify_ex
     fields, size = c.POINTER(Field), c.c_size_t
     read.argtypes = [c.c_char_p, size, c.POINTER(fields), c.POINTER(size), c.c_void_p]
     release.argtypes = [fields, size]
     release.restype = None
-    verify.argtypes = [c.c_char_p, size, size, c.POINTER(Decision), c.c_void_p]
+    verify.argtypes = [c.c_char_p, size, size, c.c_void_p, c.POINTER(Report), c.c_void_p]
 
     def inspect(data):
         ptr, count, results = fields(), size(), {}
@@ -57,12 +61,19 @@ def native(library):
             for i in range(count.value):
                 if not ptr[i].has:
                     continue
-                decision = Decision()
-                require(verify(data, len(data), i, c.byref(decision), None) == 0, "No signature decision")
+                report = Report()
+                require(verify(data, len(data), i, None, c.byref(report), None) == 0, "No signature decision")
+                decision = report.integrity
+                require(not report.chain and not report.revocation, "Unexpected implicit trust")
                 key = tuple(ptr[i].ranges)
                 require(key not in results and bool(ptr[i].covers) == (sum(key[2:]) == len(data)), "Coverage")
                 if decision.state == 6:
-                    require(decision.cert and decision.digest == 256 and decision.bits == 2048, "Unexpected signer")
+                    if c.string_at(ptr[i].strings[2]) == b"ETSI.RFC3161":
+                        require(decision.cert and decision.digest == 512 and not decision.bits and
+                                report.ec == 384 and report.imprint == 256 and report.utc == b"20260902025421Z",
+                                "Unexpected timestamp signer")
+                    else:
+                        require(decision.cert and decision.digest == 256 and decision.bits == 2048, "Unexpected signer")
                 require(0 <= decision.state < len(STATES), "Unknown verification state")
                 results[key] = STATES[decision.state]
         finally:
@@ -105,9 +116,8 @@ def measure(args):
                 end = right+size
                 case = dict(byte_range=list(key), profile=profile, current=current[key])
                 cases.append(case)
-                if profile == "/ETSI.RFC3161":
-                    continue
-                require(profile in PROFILES and zero == 0 and 0 < left < right < end <= len(data), name)
+                timestamp = profile == "/ETSI.RFC3161"
+                require((timestamp or profile in PROFILES) and zero == 0 and 0 < left < right < end <= len(data), name)
                 # The archive can have a different field order. Match ByteRange
                 # in the actual prior PDF, never just a field index or name.
                 revision = data[:end]
@@ -116,24 +126,37 @@ def measure(args):
                 changed = revision[:7]+(b"6" if revision[7:8] == b"5" else b"5")+revision[8:]
                 case["changed"] = inspect(changed)[key]
                 cms = bytes.fromhex(data[left+1:right-1].decode("ascii"))
+                if timestamp:
+                    # Verify the encapsulated content independently, then compare
+                    # this pinned TSTInfo's SHA-256 messageImprint with both PDFs.
+                    tst = subprocess.check_output([args.openssl, "cms", "-verify", "-binary", "-inform", "DER",
+                                                   "-noverify"], input=cms, timeout=30)
+                    header = bytes.fromhex("3082017602010106042a030401302f300b06096086480165030402010420")
+                    require(tst.startswith(header) and b"20260902025421Z" in tst, name+" timestamp structure")
+                    imprint = tst[len(header):len(header)+32]
+                    for sample, valid in ((revision, True), (changed, False)):
+                        require((sha256(sample[:left]+sample[right:]).digest() == imprint) == valid,
+                                name+" signed message imprint")
+                    case.update(timestamp_utc="20260902025421Z", ec_bits=384, imprint_bits=256, digest_bits=512)
+                    continue
                 with TemporaryDirectory(dir=work) as folder:
                     payload = Path(folder)/"detached.bin"
                     for sample, valid in ((revision, True), (changed, False)):
                         payload.write_bytes(sample[:left]+sample[right:])
                         result = subprocess.run([args.openssl, "cms", "-verify", "-binary", "-inform", "DER",
-                                                 "-content", payload, "-noverify", "-out", os.devnull],
-                                                input=cms, capture_output=True, timeout=30)
+                                                 "-content", payload, "-noverify"],
+                                                input=cms, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=30)
                         require(result.returncode == (0 if valid else 4), name+" OpenSSL mismatch")
         documents.append(dict(name=name, sha256=digest, size=len(data), signatures=cases))
     subprocess.run(["node", Path(__file__).with_suffix(".mjs"), work],
                    input=json.dumps(documents).encode(), check=True, timeout=120)
-    return dict(schema=1, commit=COMMIT, openssl=version, pypdf=pypdf.__version__, documents=documents,
+    return dict(schema=2, commit=COMMIT, openssl=version, pypdf=pypdf.__version__, documents=documents,
                 native_sha256=sha256(args.library.read_bytes()).hexdigest(),
                 wasm_sha256=sha256((ROOT/"wasm/exreader.wasm").read_bytes()).hexdigest())
 
 
 def check(report):
-    require(report["schema"] == 1 and report["commit"] == COMMIT, "Wrong study")
+    require(report["schema"] in (1, 2) and report["commit"] == COMMIT, "Wrong study")
     require([d["name"] for d in report["documents"]] == list(INPUTS), "Incomplete sample")
     for key in ("native_sha256", "wasm_sha256"):
         require(len(bytes.fromhex(report[key])) == 32, "Invalid build digest")
@@ -148,7 +171,13 @@ def check(report):
             require(zero == 0 and 0 < a < b < end <= doc["size"] and end not in ends, name+" range")
             ends.add(end)
             if item["profile"] == "/ETSI.RFC3161":
-                require(end == doc["size"] and item["current"] == "unsupported", name+" timestamp")
+                require(end == doc["size"], name+" timestamp coverage")
+                if report["schema"] == 1:
+                    require(item["current"] == "unsupported", name+" historical timestamp")
+                else:
+                    require(item["current"] == item["revision"] == "valid" and item["changed"] == "digest-mismatch"
+                            and item["timestamp_utc"] == "20260902025421Z" and item["imprint_bits"] == 256
+                            and item["ec_bits"] == 384 and item["digest_bits"] == 512, name+" timestamp")
                 timestamps += 1
                 continue
             require(item["profile"] in PROFILES and item["revision"] == "valid" and

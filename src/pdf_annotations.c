@@ -82,6 +82,7 @@ exr_status exr_pdf_page_annotations(exr_pdf_file *file,uint32_t id,const exr_pdf
   first=v->first;
   for(at=first;at!=EXR_PDF_NONE;at=exr_pdf_value_at(file,at)->next) { if(n++==4096) return exr_fail(e,EXR_LIMIT,"PDF page exceeds 4096 annotations"); }
   if(n) { entries=calloc(n,sizeof(*entries)); if(!entries) return exr_fail(e,EXR_MEMORY,"PDF annotations allocation failed"); bytes=n*sizeof(*entries); }
+  size_t visibility_steps=0;
   for(at=first;at!=EXR_PDF_NONE;) {
     uint32_t next=exr_pdf_value_at(file,at)->next,resolved;
     status=exr_control_poll(control,EXR_STAGE_READ,used,n,e); if(status!=EXR_OK) goto failure;
@@ -89,7 +90,13 @@ exr_status exr_pdf_page_annotations(exr_pdf_file *file,uint32_t id,const exr_pdf
     v=exr_pdf_value_at(file,resolved);
     if(v && v->kind!=EXR_PDF_NULL) {
       if(v->kind!=EXR_PDF_DICT) { status=exr_fail(e,EXR_FORMAT,"PDF annotation is not a dictionary"); goto failure; }
-      status=annotation(file,resolved,pages,page_count,&steps,&bytes,&entries[used++],e); if(status!=EXR_OK) goto failure;
+      unsigned hidden;
+      status=exr_pdf_layer_hidden(file,exr_pdf_get(file,resolved,"OC"),control,&visibility_steps,&hidden,e);
+      if(status!=EXR_OK) goto failure;
+      if(!hidden) {
+        status=annotation(file,resolved,pages,page_count,&steps,&bytes,&entries[used++],e);
+        if(status!=EXR_OK) goto failure;
+      }
     }
     at=next;
   }

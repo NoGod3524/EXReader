@@ -19,8 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.serialization import pkcs7
 
 
-def template():
-    capacity = 2048
+def template(capacity=2048):
     gap = "<"+"0"*(capacity*2)+">"
     placeholder = "0000000000 0000000000 0000000000"
     paint = "0 0 1 rg 1 1 6 6 re f"

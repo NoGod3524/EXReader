@@ -114,7 +114,7 @@ static int quoted(const char **p,const char **name,size_t *length) {
   (*p)++;
   return 1;
 }
-static int decimal(const char **p,double *out) {
+int exr_pdf_form_decimal(const char **p,double *out) {
   space(p);
   const char *start=*p;
   if(**p=='-' || **p=='+') (*p)++;
@@ -129,10 +129,10 @@ static int decimal(const char **p,double *out) {
   *out=exr_strtod(start,&end);
   return end==*p && isfinite(*out) && fabs(*out)<=1e12;
 }
-static int number(const char *s,double *value) {
+int exr_pdf_form_number(const char *s,double *value) {
   space(&s);
   if(!*s) { *value=0;return 1; }
-  if(!decimal(&s,value)) return 0;
+  if(!exr_pdf_form_decimal(&s,value)) return 0;
   space(&s);
   return !*s;
 }
@@ -144,11 +144,11 @@ static int boolean(const char **p,int *out) {
 static exr_status range(form_reader *r,const char *p,const calc_field *field) {
   int lower,upper; double low,high,v;
   if(!literal(&p,"AFRange_Validate") || !literal(&p,"(") || !boolean(&p,&lower) ||
-     !literal(&p,",") || !decimal(&p,&low) || !literal(&p,",") || !boolean(&p,&upper) ||
-     !literal(&p,",") || !decimal(&p,&high) || !end_call(&p) || (lower && upper && low>high))
+     !literal(&p,",") || !exr_pdf_form_decimal(&p,&low) || !literal(&p,",") || !boolean(&p,&upper) ||
+     !literal(&p,",") || !exr_pdf_form_decimal(&p,&high) || !end_call(&p) || (lower && upper && low>high))
     return unsupported(r);
   if(field->multiple) return unsupported(r);
-  if(*field->value && (!number(field->value,&v) || (lower && v<low) || (upper && v>high)))
+  if(*field->value && (!exr_pdf_form_number(field->value,&v) || (lower && v<low) || (upper && v>high)))
     return exr_fail(r->error,EXR_ARGUMENT,"PDF field violates numeric validation");
   return EXR_OK;
 }
@@ -165,7 +165,7 @@ static exr_status operand(evaluator *ev,const char *name,size_t n,double *value)
     if(item->pending) return exr_fail(r->error,EXR_FORMAT,"Forward or cyclic PDF calculation dependency");
     if(item->multiple || (f->kind!=EXR_PDF_FIELD_TEXT && f->kind!=EXR_PDF_FIELD_CHOICE) ||
        (f->kind==EXR_PDF_FIELD_TEXT && (f->flags&((1u<<13)|(1u<<20))))) return unsupported(r);
-    if(!number(item->value,value)) return exr_fail(r->error,EXR_ARGUMENT,"Expected a numeric PDF field");
+    if(!exr_pdf_form_number(item->value,value)) return exr_fail(r->error,EXR_ARGUMENT,"Expected a numeric PDF field");
     return EXR_OK;
   }
   return exr_fail(r->error,EXR_FORMAT,"Missing PDF form calculation dependency");
@@ -206,17 +206,23 @@ static exr_status calculate(evaluator *ev,calc_field *dest) {
   value+=correction;
   if(op==1) value/=(double)count;
   if(!isfinite(value) || fabs(value)>1e12) return exr_fail(r->error,EXR_LIMIT,"PDF calculation result out of range");
-  /* Round to six fractional digits, ties toward positive infinity. */
-  double scaled=value*1e6,base=floor(scaled);
-  value=(base+(scaled-base>=.5))/1e6;
-  int len=exr_format_number(dest->text,sizeof(dest->text),"%.6f",value==0 ? 0 : value);
-  if(len<1 || (size_t)len>=sizeof(dest->text)) return exr_fail(r->error,EXR_LIMIT,"PDF calculation precision");
-  while(len && dest->text[len-1]=='0') len--;
-  if(len && dest->text[len-1]=='.') len--;
-  dest->text[len]=0;
+  if(!exr_pdf_form_format(dest->text,sizeof(dest->text),value))
+    return exr_fail(r->error,EXR_LIMIT,"PDF calculation precision");
   dest->value=dest->text;
   dest->pending=dest->multiple=0;
   return EXR_OK;
+}
+
+int exr_pdf_form_format(char *text,size_t size,double value) {
+  /* Round to six fractional digits, ties toward positive infinity. */
+  double scaled=value*1e6,base=floor(scaled);
+  value=(base+(scaled-base>=.5))/1e6;
+  int len=exr_format_number(text,size,"%.6f",value==0 ? 0 : value);
+  if(len<1 || (size_t)len>=size) return 0;
+  while(len && text[len-1]=='0') len--;
+  if(len && text[len-1]=='.') len--;
+  text[len]=0;
+  return 1;
 }
 
 exr_status exr_pdf_form_evaluate(form_reader *r,const exr_pdf_form_change *changes,

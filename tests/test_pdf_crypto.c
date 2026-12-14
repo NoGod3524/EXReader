@@ -37,6 +37,46 @@ static void usable(exr_fixed_document *d) {
   CHECK(exr_fixed_load_text(d,1,NULL,&t,&error)==EXR_FORMAT && !t);
   OK(exr_fixed_load_text(d,0,NULL,&t,&error)); text=exr_fixed_text_string(t,&n); CHECK(n==11 && !memcmp(text,"Secret text",n)); exr_fixed_text_free(t);
 }
+static void inspect_open(const char *dir) {
+  size_t size,n=0,n_fields=0,n_notes=0,n_layers=0,n_refs=0;
+  unsigned char *data=load(dir,"r6-inspect",&size);
+  exr_fixed_document *d=NULL;exr_pdf_ocg_item *layers=NULL;
+  exr_pdf_form_field *fields=NULL;exr_metadata_entry *notes=NULL;
+  exr_pdf_signature_info *sigs=NULL;exr_pdf_signature_check decision;
+  exr_pdf_navigation_item *nav=NULL;exr_pdf_mcid_ref *refs=NULL;
+  int stop=1;exr_control control={cancel,NULL,&stop};
+  /* Raw reads/writes retain their original unauthenticated contract. */
+  CHECK(exr_pdf_ocg_read(data,size,&layers,&n_layers,&error)==EXR_FORMAT && !layers && !n_layers);
+  CHECK(exr_pdf_signatures_read(data,size,&sigs,&n,&error)==EXR_FORMAT && !sigs && !n);
+  CHECK(exr_pdf_form_read(data,size,NULL,&fields,&n_fields,&error)==EXR_FORMAT && !fields && !n_fields);
+  CHECK(exr_pdf_xfa_read(data,size,NULL,&notes,&n_notes,&error)==EXR_FORMAT && !notes && !n_notes);
+  CHECK(open_bytes(data,size,NULL,NULL,&d)==EXR_PASSWORD && !d);
+  OK(open_bytes(data,size,"reader",NULL,&d));free(data);
+  CHECK(exr_pdf_document_ocgs(d,&control,&layers,&n_layers,&error)==EXR_CANCELLED && !layers && !n_layers);
+  stop=0;
+  OK(exr_pdf_document_ocgs(d,&control,&layers,&n_layers,&error));
+  CHECK(n_layers==1 && !strcmp(layers[0].name,"Diagram") && !layers[0].visible);
+  OK(exr_pdf_set_layer_visibility(d,layers[0].object_number,1,&error));
+  OK(exr_pdf_document_forms(d,NULL,&fields,&n_fields,&error));
+  CHECK(n_fields==2 && fields[0].value_count==1 && fields[0].widget_count==1 && fields[0].widgets[0].page==0);
+  OK(exr_pdf_document_xfa(d,NULL,&notes,&n_notes,&error));
+  CHECK(n_notes==1 && !strcmp(notes[0].key,"note[0]"));
+  OK(exr_pdf_document_signatures(d,NULL,&sigs,&n,&error));
+  CHECK(n==1 && !sigs[0].has_value);
+  CHECK(exr_pdf_document_verify_signature(d,1,NULL,&decision,&error)==EXR_ARGUMENT);
+  OK(exr_pdf_document_verify_signature(d,0,NULL,&decision,&error));
+  CHECK(decision.state==EXR_PDF_SIG_UNSIGNED);
+  size_t n_nav=0;
+  OK(exr_pdf_document_navigation(d,NULL,&nav,&n_nav,&refs,&n_refs,&error));
+  CHECK(n_nav==1 && nav[0].page==0 && !n_refs);
+  exr_fixed_free(d);
+  CHECK(!strcmp(layers[0].name,"Diagram") && !strcmp(nav[0].title,"Contents"));
+  CHECK(!strcmp(sigs[0].field_name,"Approval") && !strcmp(notes[0].value,"Blue"));
+  CHECK(!strcmp(fields[0].name,"note[0]") && !strcmp(fields[0].values[0],"Blue"));
+  exr_pdf_ocg_free(layers,n_layers);exr_pdf_form_free(fields,n_fields);
+  exr_pdf_signatures_free(sigs,n);exr_metadata_free(notes,n_notes);
+  exr_pdf_navigation_free(nav,n_nav);exr_free(refs);
+}
 static void standard(const char *dir,const char *name,unsigned revision,const char *password,int owner) {
   size_t size; unsigned char *bytes=load(dir,name,&size); exr_fixed_document *d=NULL;
   exr_pdf_security_info info={0}; char pw[512]; info.struct_size=sizeof(info);
@@ -90,6 +130,7 @@ int main(int argc,char **argv) {
 #ifdef EXR_ENABLE_PDF_CRYPTO
   {
     CHECK(exr_pdf_crypto_available());
+    inspect_open(argv[1]);
     unsigned revision; char name[80]; const char *suffixes[]={"-objects","-metadata-clear","-identity","-crypt"}; size_t i;
     for(revision=2;revision<=6;revision++) {
       snprintf(name,sizeof(name),"r%u",revision); standard(argv[1],name,revision,"reader",0); standard(argv[1],name,revision,"owner",1);

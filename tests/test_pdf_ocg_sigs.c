@@ -298,6 +298,40 @@ static void covered(const char *token,size_t bytes) {
   CHECK(!strcmp(a[1].location,"New York") && !strcmp(a[1].signing_time,"D:20261212123000-05'00'"));
   exr_pdf_signatures_free(a,2);
 }
+static void view_state(void) {
+  begin("/OCProperties << /OCGs [5 0 R 6 0 R 7 0 R 8 0 R] /D << /BaseState /OFF "
+        "/ON [5 0 R 8 0 R] /Locked [8 0 R] /RBGroups [9 0 R [7 0 R 8 0 R]] >> >>",
+        "/Annots [10 0 R 11 0 R]");
+  for(unsigned i=5;i<=8;i++) sample_object(i,"<< /Type /OCG /Name (Map) >>");
+  sample_object(9,"[5 0 R 6 0 R 7 0 R]");
+  sample_object(10,"<< /Subtype /Link /Rect [0 0 16 16] /NM (A) /OC 5 0 R >>");
+  sample_object(11,"<< /Subtype /Link /Rect [16 0 32 16] /NM (B) /OC 12 0 R >>");
+  sample_object(12,"<< /Type /OCMD /VE [/And 6 0 R [/Not 5 0 R]] /P /AllOn /OCGs 5 0 R >>");
+  sample_end();
+  exr_fixed_document *doc=NULL;
+  CHECK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&doc,&error)==EXR_OK);
+  int current=-1;
+  size_t n=0;
+  exr_page_annotation *a=NULL;
+  CHECK(exr_pdf_get_layer_visibility(doc,5,NULL,NULL)==EXR_ARGUMENT);
+  CHECK(exr_pdf_get_layer_visibility(doc,90,&current,NULL)==EXR_ARGUMENT && !current);
+  CHECK(exr_pdf_get_layer_visibility(doc,5,&current,&error)==EXR_OK && current);
+  CHECK(exr_fixed_load_annotations(doc,1,NULL,&a,&n,&error)==EXR_OK && n==1 && !strcmp(a[0].id,"A"));
+  CHECK(exr_pdf_set_layer_visibility(doc,6,1,&error)==EXR_OK);
+  CHECK(!strcmp(a[0].id,"A"));exr_page_annotations_free(a,n);
+  CHECK(exr_pdf_get_layer_visibility(doc,5,&current,&error)==EXR_OK && !current);
+  CHECK(exr_fixed_load_annotations(doc,1,NULL,&a,&n,&error)==EXR_OK && n==1 && !strcmp(a[0].id,"B"));
+  exr_page_annotations_free(a,n);
+  CHECK(exr_pdf_set_layer_visibility(doc,7,1,NULL)==EXR_ARGUMENT);
+  CHECK(exr_pdf_get_layer_visibility(doc,6,&current,&error)==EXR_OK && current);
+  CHECK(exr_pdf_get_layer_visibility(doc,7,&current,&error)==EXR_OK && !current);
+  CHECK(exr_pdf_get_layer_visibility(doc,8,&current,&error)==EXR_OK && current);
+  CHECK(exr_pdf_set_layer_visibility(doc,6,0,&error)==EXR_OK);
+  CHECK(exr_fixed_load_annotations(doc,1,NULL,&a,&n,&error)==EXR_OK && !n && !a);
+  CHECK(exr_pdf_set_layer_visibility(doc,5,-1,&error)==EXR_OK);
+  CHECK(exr_pdf_get_layer_visibility(doc,5,&current,&error)==EXR_OK && current);
+  exr_fixed_free(doc);
+}
 static void uncovered(void) {
   exr_pdf_signature_info *a=signatures(2);
   CHECK(a[1].has_value && !a[1].covers_document);
@@ -382,12 +416,44 @@ static void verify_fixture(size_t index) {
   for(size_t i=0;i<sizeof(check.certificate_sha256);i++) printf("%02x",(unsigned)check.certificate_sha256[i]);
   putchar('\n');
 }
+static size_t decode(const char *in,unsigned char *out,size_t capacity) {
+  size_t n=strlen(in);
+  CHECK(n%2==0 && n/2<=capacity);
+  for(size_t i=0;i<n/2;i++) {
+    unsigned byte;
+    CHECK(sscanf(in+2*i,"%2x",&byte)==1);
+    out[i]=(unsigned char)byte;
+  }
+  return n/2;
+}
+static void report_fixture(const char *anchors,const char *lists,const char *utc) {
+  unsigned char roots[4096],crls[4096];
+  exr_pdf_trust_options policy={.struct_size=sizeof(policy),.anchors=roots,.crls=crls};
+  exr_pdf_signature_report report,zero={0};
+  policy.anchors_size=decode(anchors,roots,sizeof(roots));
+  policy.crls_size=decode(lists,crls,sizeof(crls));
+  CHECK(strlen(utc)<sizeof(policy.time_utc));
+  memcpy(policy.time_utc,utc,strlen(utc));
+  sample_length=fread(sample_pdf,1,sizeof(sample_pdf),stdin);
+  CHECK(sample_length && sample_length<sizeof(sample_pdf) && !ferror(stdin));
+  exr_status rc=exr_pdf_signature_verify_ex(sample_pdf,sample_length,0,*utc ? &policy : NULL,&report,&error);
+  if(rc!=EXR_OK) {
+    CHECK(rc==EXR_ARGUMENT && !memcmp(&report,&zero,sizeof(zero)));
+    puts("argument");return;
+  }
+  printf("%d %u %u %u %d %u %d %s\n",(int)report.integrity.state,report.integrity.digest_bits,
+         report.ec_bits,report.imprint_bits,(int)report.chain,report.chain_length,(int)report.revocation,
+         *report.timestamp_utc ? report.timestamp_utc : "-");
+}
 int main(int argc,char **argv) {
+  if(argc==5 && !strcmp(argv[1],"--report")) {
+    report_fixture(argv[2],argv[3],argv[4]);return 0;
+  }
   if(argc==3 && !strcmp(argv[1],"--verify")) {
     verify_fixture((size_t)strtoul(argv[2],NULL,10));return 0;
   }
   CHECK(argc==1);
-  empty(); hierarchy(); cycles_and_depth(); budgets();
+  empty(); hierarchy(); cycles_and_depth(); budgets(); view_state();
   widgets(); ranges(); indirect_values();
   puts("PDF layer hierarchy, signature fields and structural ByteRange checks passed.");
   return 0;

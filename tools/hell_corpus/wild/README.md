@@ -1,10 +1,24 @@
 # Public PDF studies
 
+The [integrated validation report](integration/README.md) compares the same reader build on **all 13,550 pages of 1,000 public PDFs** and the separate 472-file suite. It includes [browser coverage and timings](integration/README.md#full-browser-runs), [rendering controls](integration/README.md#paint-controls) and [Unicode, form and signature checks](integration/README.md#text-forms-and-signatures). Run `python -B tools/hell_corpus/integration_report.py --check` from the repository root to verify the recorded data offline. The studies below document the individual changes and earlier builds.
+
+The [visual follow-up](full/visual.md) covers both cohorts of archived scans,
+all 14 standard faces in the viewer, default colour profiles and transparency groups.
+
 [Initial scorecard](../../../docs/validation/PDFJS_WILD_500.md) · [Per-file results](results.json) · [Original diagnostic groups](summary.json) · [First recheck](recheck.json) · [Final recheck](recheck-500.json) · [All pages of 23 files](full-23.json)
 
 This study measures how the readers handle a mix of published documents outside the [472-file suite](../../../docs/validation/PDFJS_200_BENCHMARK.md). Its five sources get equal weight. A recurring production template can affect a whole group. Use the group breakdown when evaluating an application with a different document mix.
 
 ## Rendering performance
+
+Page 15 of [2023.acl-long.92](https://aclanthology.org/2023.acl-long.92.pdf)
+draws 37 CMYK image references through text clips in a knockout group. The
+[tile regression test](../check_display_tiles.mjs) checks the complete 640-pixel
+preview, then compares two tile grids against native RGBA hashes. It covers full
+pages at widths of 840, 1,200 and 2,000 pixels and a 1,279 × 1,197 pixel region
+at a page width of 6,000. Only cropped tiles can skip offscreen image decoding.
+After downloading the first cohort and preparing the benchmark fonts, run
+`node tools/hell_corpus/check_display_tiles.mjs build/wild` from the project root.
 
 The [paired performance runs](speed/README.md) cover 33 vector, font and shading controls, eight colour cases and an independent 40-patch CMYK comparison. All original measurements below remain available.
 

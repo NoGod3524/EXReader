@@ -95,7 +95,7 @@ exr_status exr_image_decode_control(const void *data,size_t size,const exr_contr
 /* Probe a CBZ member prefix. EXR_OK with zero pages requests a longer prefix.
    Otherwise the caller owns the width/height pairs in *sizes on success. */
 exr_status exr_image_probe(const void *data,size_t size,size_t total,uint32_t **sizes,size_t *count,exr_error *error);
-int exr_stb_info(const unsigned char *data,int size,int *width,int *height,int *short_read);
+int exr_stb_info(const unsigned char *data,int size,int *width,int *height,int *short_read,int *components);
 /* The stb allocation budget of the calling thread: reset it before a decode,
    then report its exhaustion instead of the decoder's generic EXR_FORMAT. */
 void exr_image_budget_reset(void);
@@ -124,7 +124,7 @@ exr_status exr_tile_sample(void *context,double x,double y,unsigned space,double
 #define EXR_GRADIENT_SLOTS 512u
 typedef struct {
   double x[4],y[4],xx,xy,yx,yy;
-  double span,curvature,error[EXR_GRADIENT_SLOTS-1][2];
+  double span,curvature,error[EXR_GRADIENT_SLOTS-1][3];
   int enabled;
 } exr_gradient_steps;
 typedef struct {
@@ -132,6 +132,7 @@ typedef struct {
   double axial_scale,axial_x,axial_y,axial_ux,axial_uy,axial_length;
   double cached_coord[2],cached_color[2][4],cached_shape[2];
   unsigned type,extend0,extend1,cached_space,cached_axis,cached_slot,unit_rgb,flat_inks;
+  struct exr_gradient_bin *bins;
   exr_paint_sample_fn radial;
   void *radial_context;
   void (*rgb_setup)(void *context,const double inv[6],double mx,double my,exr_gradient_steps *steps);

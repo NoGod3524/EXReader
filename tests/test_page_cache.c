@@ -308,7 +308,8 @@ static void leading_image(void) {
    while retained pages and the 64 MiB per-operation limit remain protected. */
 static exr_status large_decode(void *context, const exr_resource *resource,
                                const void *encoded, size_t size, exr_bitmap *out, exr_error *e) {
-  (void)context; (void)resource; (void)e;
+  (void)resource; (void)e;
+  if (context) ++*(unsigned *)context;
   CHECK(encoded && size == 1);
   out->width = out->height = 2048; out->stride = 8192; out->channels = 4;
   out->pixels = malloc((size_t)out->stride * out->height);
@@ -356,6 +357,32 @@ static void check_large_image(const exr_layout *page, size_t resource) {
   exr_bitmap_free(&rendered);
 }
 static int cancel_images(void *context) { (void)context; return 1; }
+/* Three images fit under the hard cap. Once page 0 leaves the one-page
+   cache, the next decode should release its stale 16 MiB bitmap. */
+static void released_images(void) {
+  exr_document *doc = image_book(1, 3);
+  exr_layout_config config = exr_layout_config_defaults();
+  exr_pager *pager = NULL;
+  const exr_layout *page = NULL;
+  unsigned decoded = 0;
+  size_t i;
+  config.page = (exr_layout_options){128, 128, 8, 16, 1.25f, 0};
+  config.decode_image = large_decode; config.release_image = large_release;
+  config.image_context = &decoded;
+  OK(exr_pager_create(doc, font, &config, &pager, &error));
+  for (i = 0; i < 3; ++i) {
+    OK(exr_pager_get(pager, i, &page, &error));
+    check_large_image(page, i);
+  }
+  CHECK(decoded == 3);
+  OK(exr_pager_get(pager, 2, &page, &error));
+  CHECK(decoded == 3);
+  OK(exr_pager_get(pager, 0, &page, &error));
+  CHECK(decoded == 4);
+  check_large_image(page, 0);
+  exr_pager_free(pager);
+  exr_document_free(doc);
+}
 static void bounded_images(void) {
   exr_document *doc = image_book(1, 9);
   exr_layout_config config = exr_layout_config_defaults();
@@ -422,6 +449,7 @@ int main(int argc, char **argv) {
   exr_document_free(doc);
   images();
   leading_image();
+  released_images();
   bounded_images();
   exr_font_free(font);
   printf("%u page cache checks passed\n", checks);

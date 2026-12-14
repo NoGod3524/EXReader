@@ -18,6 +18,8 @@ endforeach()
 set(EXR_PDF_EMBED_ANNOTATION_FONT OFF CACHE BOOL "" FORCE)
 add_subdirectory(.. engine EXCLUDE_FROM_ALL)
 target_compile_definitions(exr_base_objects PRIVATE _POSIX_C_SOURCE=200809L)
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/icc.c"
+  TARGET_DIRECTORY exr_graphics_objects APPEND PROPERTY COMPILE_DEFINITIONS EXR_WEB_PROFILE=1)
 
 # The toolchain already requires Python. Generate this private header from
 # the checked-in font facts, without downloading fonts or CMaps.
@@ -29,7 +31,21 @@ add_custom_command(OUTPUT "${name_header}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_pdf_names.py"
           "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font_data.h"
   VERBATIM)
-add_custom_target(exr_web_glyphs DEPENDS "${name_header}")
+function(pack_table target input unit)
+  set(header "${CMAKE_CURRENT_BINARY_DIR}/generated/exr_web_${target}.h")
+  add_custom_command(OUTPUT "${header}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_pdf_tables.py"
+      "${target}" "${CMAKE_CURRENT_SOURCE_DIR}/../src/${input}" "${header}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_pdf_tables.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../src/${input}"
+    VERBATIM)
+  set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/${unit}"
+    TARGET_DIRECTORY exr_pdf_objects APPEND PROPERTY COMPILE_DEFINITIONS EXR_WEB_PACKED_TABLES=1)
+  set(${target}_header "${header}" PARENT_SCOPE)
+endfunction()
+pack_table(cjk pdf_cmap_cjk.c pdf_cmap_cjk.c)
+pack_table(prep pdf_saslprep_data.h pdf_crypto.c)
+add_custom_target(exr_web_glyphs DEPENDS "${name_header}" "${cjk_header}" "${prep_header}")
 add_dependencies(exr_pdf_objects exr_web_glyphs)
 target_include_directories(exr_pdf_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_encoding.c"
@@ -41,12 +57,17 @@ foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx
     exr_base_objects exr_text_objects exr_doc_objects exr_layout_objects exr_formats_objects exr_pdf_edit_objects)
   target_compile_options(${lib} PRIVATE -Oz)
 endforeach()
+# Keep the pinned profile's hot interpolation loop optimized.
+get_target_property(lcms_units exr_lcms SOURCES)
+list(FILTER lcms_units INCLUDE REGEX "/cms(gamma|intrp)[.]c$")
+set_property(SOURCE ${lcms_units} TARGET_DIRECTORY exr_lcms APPEND PROPERTY COMPILE_OPTIONS -O3)
 # Keep fallback outlines, decoders and cold PDF parsers compact.
 set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_face.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ocg.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_signature.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_trust.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_stream_source.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2_symbol.c"
@@ -57,16 +78,23 @@ set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_calculator.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_pages.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_document.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_tex_text.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_variants.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_cmap.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_cmap_cjk.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_encoding.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotation_paint.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotations.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_navigation.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jpx.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_recovery.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_labels.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_crypto.c"
   TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -Oz)
+set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_softmask.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_image.c"
+  TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -Os)
 
 # Several unrelated objects have a static lookup(). Give only the range
 # cache a stable name so the link does not depend on numbered suffixes.
@@ -82,13 +110,13 @@ set(asyncify_dispatch
   # Progress and lazy page providers (draw and metadata can be inlined)
   exr_control_poll ensure_geometry web_text fixed_render web_inspect web_layer
   # Operator visitors and paint callbacks can still fetch resources
-  syntax_ops pattern_op content_operation show stream_scope path_event clip_bounds exr_pdf_shading_draw)
+  syntax_ops pattern_op content_operation show stream_scope path_event clip_bounds collect_text exr_pdf_shading_draw)
 list(JOIN asyncify_dispatch "," asyncify_dispatch)
 
 add_executable(exreader_web bridge.c)
 target_compile_options(exreader_web PRIVATE -Oz)
 target_link_libraries(exreader_web PRIVATE EXReader::exr_pdf_edit EXReader::exr_pdf)
-target_link_options(exreader_web PRIVATE --no-entry -sMODULARIZE -sEXPORT_ES6
+target_link_options(exreader_web PRIVATE -Os --no-entry -sMODULARIZE -sEXPORT_ES6
   -sEXPORT_NAME=createEXReader -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sABORTING_MALLOC=0
   -sMAXIMUM_MEMORY=536870912 -sSTACK_SIZE=2097152 -sFILESYSTEM=0
   -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576

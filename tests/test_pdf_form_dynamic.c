@@ -220,9 +220,135 @@ static void xfa(void) {
   datasets(hybrid,5,"");
   xfa_refused(name,EXR_ARGUMENT);
 }
+static void invoice(const char *script,const char *extra) {
+  static const char data[]=START "<order>"
+    "<row><qty>2</qty><price>1.50</price><line>0</line></row>"
+    "<row><qty>3</qty><price>4.50</price><line>0</line></row>"
+    "<sum>0</sum><note>test</note><paid>N</paid></order>" END;
+  char template_xml[4096];
+  snprintf(template_xml,sizeof(template_xml),
+    "<template xmlns='http://www.xfa.org/schema/xfa-template/3.3/'>"
+    "<subform name='order' layout='tb' w='3in'><pageSet><pageArea name='sheet'>"
+    "<contentArea w='3in' h='48pt'/><field name='heading' x='4pt' y='1pt' w='12pt' h='2pt'>"
+    "<bind match='none'/><event activity='ready' ref='$layout'><script contentType='application/x-javascript'>"
+    "this.rawValue = xfa.layout.page(this);</script></event></field></pageArea></pageSet>"
+    "<subform name='row' layout='row' h='24pt'><occur min='1' max='-1'/>"
+    "<field name='qty' w='36pt' h='24pt'><ui><numericEdit/></ui><validate nullTest='error'/>"
+    "<caption><value><text>Quantity</text></value></caption></field>"
+    "<field name='price' w='1in' h='24pt'><ui><numericEdit/></ui></field>"
+    "<field name='line' w='108pt' h='24pt'><ui><numericEdit/></ui>"
+    "<calculate><script contentType='application/x-javascript'>this.rawValue = qty.rawValue * price.rawValue;"
+    "</script></calculate></field></subform>"
+    "<field name='sum' w='216pt' h='24pt'><ui><numericEdit/></ui><calculate><script>%s</script></calculate></field>"
+    "<field name='memo' w='216pt' h='24pt'><bind match='dataRef' ref='$record.note'/>"
+    "<ui><textEdit multiLine='1'/></ui><value><text maxChars='4'/></value></field>"
+    "<field name='paid' w='24pt' h='24pt'><ui><checkButton/></ui><items><text>Y</text><text>N</text></items></field>"
+    "%s</subform></template>",script,extra);
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm 4 0 R >>");
+  sample_object(2,"<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+  sample_object(3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 216 48] >>");
+  sample_object(4,"<< /Fields [] /XFA [(template) 5 0 R (datasets) 6 0 R] >>");
+  sample_stream(5,"",template_xml);
+  sample_stream(6,"",data);
+  sample_end();
+}
+static void rejected(const char *path,const char *value,exr_status expected) {
+  void *out=(void *)1;
+  size_t n=1;
+  exr_pdf_form_change change={path,&value,1};
+  CHECK(exr_pdf_xfa_write_calculated(sample_pdf,sample_length,&change,1,NULL,&out,&n,&error)==expected);
+  CHECK(!n && !out);
+}
+static void layout(void) {
+  const char *qty="order[0].row[1].qty[0]",*paid="order[0].paid[0]",*note="order[0].note[0]";
+  invoice("Sum(row[*].line)","<field name='internal' presence='hidden'><bind match='none'/></field>");
+  exr_pdf_xfa_field *f=NULL;
+  size_t n=0;
+  CHECK(exr_pdf_xfa_layout_read(sample_pdf,sample_length,NULL,&f,&n,&error)==EXR_OK);
+  CHECK(n==13 && !strcmp(f[0].caption,"Quantity") && f[0].flags&EXR_PDF_XFA_REQUIRED);
+  CHECK(f[0].kind==EXR_PDF_XFA_NUMERIC && !strcmp(f[3].path,qty));
+  CHECK(f[3].bounds[1]==24 && f[5].bounds[0]==108 && !strcmp(f[5].value,"13.5"));
+  CHECK(f[6].page==1 && f[6].bounds[1]==0 && !strcmp(f[6].value,"16.5"));
+  CHECK(f[6].calculation==EXR_PDF_XFA_COMPUTED && (f[6].flags&EXR_PDF_XFA_READ_ONLY));
+  CHECK(f[7].max_length==4 && (f[7].flags&EXR_PDF_XFA_MULTILINE) && !strcmp(f[7].path,note));
+  CHECK(f[8].page==2 && !strcmp(f[8].on_value,"Y") && !strcmp(f[8].off_value,"N"));
+  CHECK(!f[9].path && (f[9].flags&EXR_PDF_XFA_HIDDEN));
+  CHECK(f[12].page==2 && !strcmp(f[12].template_path,"order[0].#pageSet[0].sheet[2].heading[0]"));
+  CHECK(!strcmp(f[10].value,"1") && !strcmp(f[12].value,"3"));
+  exr_pdf_xfa_layout_free(f,n);
+  exr_fixed_document *doc=NULL;
+  CHECK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&doc,&error)==EXR_OK);
+  const char *six="6";
+  exr_pdf_form_change preview[]={{qty,&six,1},{"order[0].memo[0]",&six,1}};
+  CHECK(exr_pdf_document_xfa_preview(doc,preview,2,NULL,&f,&n,&error)==EXR_OK);
+  CHECK(!strcmp(f[6].value,"30") && !strcmp(f[7].value,"6"));
+  exr_pdf_xfa_layout_free(f,n);
+  CHECK(exr_pdf_document_xfa_layout(doc,NULL,&f,&n,&error)==EXR_OK);
+  CHECK(!strcmp(f[6].value,"16.5") && !strcmp(f[7].value,"test"));
+  exr_pdf_xfa_layout_free(f,n);
+  preview[1]=preview[0];
+  CHECK(exr_pdf_document_xfa_preview(doc,preview,2,NULL,&f,&n,&error)==EXR_ARGUMENT && !f && !n);
+  exr_fixed_free(doc);
+  rejected(qty,"",EXR_ARGUMENT);rejected(qty,"x",EXR_ARGUMENT);
+  rejected(note,"12345",EXR_ARGUMENT);rejected(paid,"X",EXR_ARGUMENT);
+  rejected("order[0].sum[0]","0",EXR_ARGUMENT);
+  rejected("absent[0]","test",EXR_ARGUMENT);
+  const char *four="4",*yes="Y";
+  exr_pdf_form_change updates[]={{qty,&four,1},{paid,&yes,1}};
+  void *out=NULL;size_t size=0;
+  CHECK(exr_pdf_xfa_write_calculated(sample_pdf,sample_length,updates,2,NULL,&out,&size,&error)==EXR_OK);
+  CHECK(size>sample_length && !memcmp(sample_pdf,out,sample_length));
+  exr_metadata_entry *v=NULL;
+  CHECK(exr_pdf_xfa_read(out,size,NULL,&v,&n,&error)==EXR_OK && n==9);
+  CHECK(!strcmp(v[2].value,"3") && !strcmp(v[5].value,"18") && !strcmp(v[6].value,"21") && !strcmp(v[8].value,"Y"));
+  exr_metadata_free(v,n);exr_free(out);
+  exr_control control={0};control.cancelled=cancelled;
+  CHECK(exr_pdf_xfa_layout_read(sample_pdf,sample_length,&control,&f,&n,&error)==EXR_CANCELLED && !f && !n);
+  const char *invalid[]={"sum + 1","Missing + 1","1 / 0","Unknown(2)","1; unexpected()"};
+  exr_pdf_xfa_calculation states[]={EXR_PDF_XFA_UNRESOLVED,EXR_PDF_XFA_UNRESOLVED,EXR_PDF_XFA_INVALID,
+    EXR_PDF_XFA_UNSUPPORTED,EXR_PDF_XFA_UNSUPPORTED};
+  for(unsigned i=0;i<5;i++) {
+    invoice(invalid[i],"");
+    CHECK(exr_pdf_xfa_layout_read(sample_pdf,sample_length,NULL,&f,&n,&error)==EXR_OK);
+    CHECK(f[6].calculation==states[i] && !strcmp(f[6].value,"0"));
+    exr_pdf_xfa_layout_free(f,n);
+    rejected(qty,"5",EXR_UNSUPPORTED);
+  }
+  /* A missing node selects the other input. */
+  invoice("Max(row[*].line)+Min(row[*].line)",
+    "<field name='alias'><bind match='dataRef' ref='$record.note'/>"
+    "<calculate><script contentType='application/x-javascript'>"
+    "var a=this.parent.dataNode.nodes.namedItem('unset');"
+    "var b=this.parent.dataNode.nodes.namedItem('paid');"
+    "var output; if(a!=null){output=a.value;}else{output=b.value;}"
+    "</script></calculate></field>");
+  CHECK(exr_pdf_xfa_layout_read(sample_pdf,sample_length,NULL,&f,&n,&error)==EXR_OK);
+  CHECK(!strcmp(f[6].value,"16.5") && f[9].calculation==EXR_PDF_XFA_COMPUTED && !strcmp(f[9].value,"N"));
+  exr_pdf_xfa_layout_free(f,n);
+  invoice("Abs(-2)+Round(1.25,1)",
+    "<field name='alias'><bind match='dataRef' ref='$record.note'/>"
+    "<calculate><script contentType='application/x-javascript'>"
+    "var a=this.parent.dataNode.nodes.namedItem('left');"
+    "var b=this.parent.dataNode.nodes.namedItem('right');"
+    "var result; if(a!=null){result=a.value;}else{result=b.value;}"
+    "</script></calculate></field>");
+  CHECK(exr_pdf_xfa_layout_read(sample_pdf,sample_length,NULL,&f,&n,&error)==EXR_OK);
+  CHECK(!strcmp(f[6].value,"3.3") && f[9].calculation==EXR_PDF_XFA_UNRESOLVED && !strcmp(f[9].value,"test"));
+  exr_pdf_xfa_layout_free(f,n);
+  rejected(qty,"6",EXR_UNSUPPORTED);
+  invoice("Sum(row[*].line)",
+    "<field name='ordinal'><calculate><script contentType='application/x-javascript'>"
+    "// number the current record\nthis.parent.instanceManager.count; this.parent.index+1;"
+    "</script></calculate></field>");
+  CHECK(exr_pdf_xfa_layout_read(sample_pdf,sample_length,NULL,&f,&n,&error)==EXR_OK);
+  CHECK(f[9].calculation==EXR_PDF_XFA_COMPUTED && !strcmp(f[9].value,"1"));
+  exr_pdf_xfa_layout_free(f,n);
+}
 int main(void) {
   calculations();
   xfa();
+  layout();
   puts("AcroForm calculations, range checks, XFA and synchronized hybrid updates passed");
   return 0;
 }

@@ -21,21 +21,20 @@ try {
     try {
       if(catalog) {
         const counts=[];
+        let layers;
         for(const method of ["ocgs","signatures","xfaFields"]) {
-          let items;
-          try { items=await engine[method](); }
-          catch (err) {
-            assert.match(err.message,/^Encrypted PDF requires authenticated reading/);
-            counts.push(null);
-            continue;
-          }
+          const items=await engine[method]();
           counts.push(items.length);
+          if(method==="ocgs") {
+            const pairs=items.map(x=>[x.objectNumber,x.name ?? ""]).sort((a,b)=>a[0]-b[0]);
+            layers=createHash("sha256").update(JSON.stringify(pairs)).digest("hex");
+          }
           if(method==="signatures") for(let i=0;i<items.length;i++) {
             assert.equal(items[i].hasValue,false);
             assert.equal((await engine.verifySignature(i)).status,"unsigned");
           }
         }
-        results.push([id,...counts]);
+        results.push([id,...counts,layers]);
         continue;
       }
       const values=await engine.xfaFields();

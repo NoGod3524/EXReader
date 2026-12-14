@@ -42,6 +42,51 @@ export function renderTextLayer(container,layer,info,{scale=1}={}) {
   return container;
 }
 
+/** Project a single XFA page onto an existing page-sized container.
+ * Values remain local to the controls until the host explicitly saves. */
+export function renderXfaLayer(container,fields,info,{page=0,scale=1,onChange,preview=false}={}) {
+  if (!Number.isSafeInteger(page) || page<0 || !Number.isFinite(scale) || scale<=0)
+    throw new RangeError("Invalid XFA page or scale");
+  const doc=container.ownerDocument,fragment=doc.createDocumentFragment();
+  Object.assign(container.style,{position:"absolute",left:"0",top:"0",overflow:"hidden",
+    width:info.width*scale+"px",height:info.height*scale+"px",pointerEvents:"none"});
+  for (const field of fields) {
+    if (field.page!==page || field.hidden) continue;
+    const [x,y,w,h]=field.bounds;
+    if (![x,y,w,h].every(Number.isFinite) || w<=0 || h<=0) continue;
+    const check=field.kind==="check";
+    const node=doc.createElement(field.multiline && !check ? "textarea" : "input");
+    const label=field.caption || field.name || field.templatePath;
+    node.setAttribute("aria-label",label);
+    node.title=label;
+    node.autocomplete="off";
+    node.spellcheck=false;
+    node.required=field.required;
+    const path=preview ? field.templatePath : field.path;
+    node.dataset.xfaPath=path ?? "";
+    if (check) {
+      node.type="checkbox";
+      node.checked=field.value===field.onValue;
+      node.disabled=field.readOnly || !path;
+    } else {
+      node.value=field.value;
+      node.readOnly=field.readOnly || !path;
+      if (field.kind==="numeric") node.inputMode="decimal";
+    }
+    Object.assign(node.style,{position:"absolute",boxSizing:"border-box",margin:"0",
+      left:x*scale+"px",top:y*scale+"px",width:w*scale+"px",height:h*scale+"px",
+      fontSize:Math.min(12,h*.75)*scale+"px",pointerEvents:"auto"});
+    if (!field.readOnly && path) node.addEventListener("change",()=>{
+      const value=check ? node.checked ? field.onValue : field.offValue : node.value;
+      node.setCustomValidity(field.maxLength && [...value].length>field.maxLength ? "Value too long" : "");
+      if (node.checkValidity()) onChange?.(path,value);
+    });
+    fragment.append(node);
+  }
+  container.replaceChildren(fragment);
+  return container;
+}
+
 /** A separate overlay lets pointer events reach the selectable text underneath. */
 export function renderAnnotationLayer(container,annotations,info,{scale=1,onNavigate}={}) {
   const point=viewport(container,info,scale);

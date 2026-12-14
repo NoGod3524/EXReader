@@ -28,6 +28,22 @@ static void reading_case(const exr_text_region *regions,size_t n,unsigned flags,
   }
   exr_free(order); exr_free(words);
 }
+static void directions(const char *source,const unsigned char *widths,size_t n,unsigned flags,const size_t *expected) {
+  exr_text_region regions[12];
+  exr_fixed_text *text=NULL;
+  exr_reading_item *order=NULL;
+  size_t count=0,at=0;
+  for(size_t i=0;i<n;i++) {
+    regions[i]=box(i,10+14*(double)i,20,11);
+    regions[i].start=at;regions[i].end=at+widths[i];at=regions[i].end+1;
+  }
+  CHECK(at==strlen(source)+1);
+  CHECK(!exr_fixed_text_create(source,strlen(source),regions,n,NULL,&text,&err));
+  CHECK(!exr_fixed_text_reading_order(text,flags,&order,&count,&err) && count==n);
+  for(size_t i=0;i<n;i++) CHECK(order[i].word==expected[i] && order[i].line==0);
+  CHECK(!strcmp(source,exr_fixed_text_string(text,NULL)));
+  exr_free(order);exr_fixed_text_free(text);
+}
 static void reading_order(void) {
   exr_text_region two[]={
     box(0,155,50,65),box(1,10,108,220),box(2,10,50,80),box(3,115,8,10),
@@ -54,6 +70,30 @@ static void reading_order(void) {
   const exr_reading_item columns[]={{1,0,0},{4,1,0},{2,2,1},{5,3,1},{0,4,2},{3,5,2},
     {6,6,SIZE_MAX},{8,7,0},{9,8,1},{7,9,2}};
   reading_case(three,10,0,columns);
+  const exr_text_region four[]={
+    box(0,10,80,38),box(1,70,80,38),box(2,130,80,38),box(3,190,80,38),
+    box(4,10,60,38),box(5,70,60,38),box(6,130,60,38),box(7,190,60,38)
+  };
+  const exr_reading_item newspaper[]={{0,0,0},{4,1,0},{1,2,1},{5,3,1},{2,4,2},{6,5,2},{3,6,3},{7,7,3}};
+  reading_case(four,8,0,newspaper);
+  const exr_text_region sections[]={
+    box(0,10,120,95),box(1,150,120,95),box(2,10,100,95),box(3,150,100,95),
+    box(4,10,80,235),box(5,10,60,55),box(6,100,60,55),box(7,190,60,55),
+    box(8,10,40,55),box(9,100,40,55),box(10,190,40,55)
+  };
+  const exr_reading_item bodies[]={{0,0,0},{2,1,0},{1,2,1},{3,3,1},{4,4,SIZE_MAX},
+    {5,5,0},{8,6,0},{6,7,1},{9,8,1},{7,9,2},{10,10,2}};
+  reading_case(sections,11,0,bodies);
+  directions("A \xd7\x91 - \xd7\x90 B",(unsigned char[]){1,2,1,2,1},5,EXR_READING_BIDI,
+             (size_t[]){0,3,2,1,4});
+  directions("A 12 34 \xd7\x91 \xd7\x90 B",(unsigned char[]){1,2,2,2,2,1},6,EXR_READING_BIDI,
+             (size_t[]){0,4,3,1,2,5});
+  directions("\xd8\xaa A B \xd8\xa8 \xd8\xa7",(unsigned char[]){2,1,1,2,2},5,EXR_READING_BIDI,
+             (size_t[]){4,3,1,2,0});
+  directions("\xd8\xaa A B \xd8\xa8 \xd8\xa7",(unsigned char[]){2,1,1,2,2},5,0,
+             (size_t[]){0,1,2,3,4});
+  directions("A B \xd7\x90",(unsigned char[]){1,1,2},3,EXR_READING_BIDI|EXR_READING_RTL,
+             (size_t[]){2,0,1});
   /* Ragged line ends need not align on the requested reading side. */
   const exr_text_region ragged[]={box(0,10,100,75),box(1,170,100,50),box(2,10,80,30),box(3,170,80,88)};
   const exr_reading_item forward[]={{0,0,0},{2,1,0},{1,2,1},{3,3,1}};
@@ -73,7 +113,7 @@ static void reading_order(void) {
   size_t n=2;
   CHECK(!exr_fixed_text_create(NULL,0,NULL,0,NULL,&text,&err));
   CHECK(!exr_fixed_text_reading_order(text,0,&order,&n,&err) && !order && !n);
-  CHECK(exr_fixed_text_reading_order(text,8,&order,&n,&err)==EXR_ARGUMENT && !order && !n);
+  CHECK(exr_fixed_text_reading_order(text,16,&order,&n,&err)==EXR_ARGUMENT && !order && !n);
   CHECK(exr_fixed_text_reading_order(NULL,0,&order,&n,&err)==EXR_ARGUMENT && !order && !n);
   exr_fixed_text_free(text);
 }

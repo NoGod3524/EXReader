@@ -152,6 +152,26 @@ static exr_status read_range(exr_pdf_ranges *ranges,size_t at,void *data,size_t 
   return EXR_OK;
 }
 
+/* ByteRange is relative to the original input, including any preamble
+   skipped by the PDF parser. Share the bounded range cache. */
+exr_status exr_pdf_source_bytes(exr_pdf_source *s,const exr_control *control,
+  unsigned char **data,size_t *size,exr_error *e) {
+  if(s->input.size>EXR_MAX_INPUT)
+    return exr_fail(e,EXR_LIMIT,"PDF signature input exceeds the whole-document limit");
+  size_t length=(size_t)s->input.size;
+  unsigned char *bytes=malloc(length);
+  if(!bytes) return exr_fail(e,EXR_MEMORY,"PDF signed input allocation failed");
+  for(size_t at=0;at<length;) {
+    chunk *c=NULL;
+    exr_status status=lookup(s,at,&c,control,e);
+    if(status!=EXR_OK) { free(bytes);return status; }
+    size_t n=s->input.chunk_size-(at-c->start);
+    if(n>length-at) n=length-at;
+    memcpy(bytes+at,c->data+(at-c->start),n);at+=n;
+  }
+  *data=bytes;*size=length;
+  return EXR_OK;
+}
 static int space(unsigned c) { return !c || c==9 || c==10 || c==12 || c==13 || c==32; }
 static int boundary(unsigned c) { return space(c) || strchr("()<>[]{}/%",(int)c)!=NULL; }
 typedef struct {

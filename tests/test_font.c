@@ -120,6 +120,16 @@ static void validation(const char *directory) {
   snprintf(path, sizeof(path), "%s/primary.ttf", directory);
   OK(exr_font_open(path, &font, &error));
   CHECK(exr_font_count(font) == 1 && exr_font_has_glyph(font, 0, 'A'));
+  {
+    exr_font_input file = {0};
+    exr_font *copy = NULL;
+    OK(exr_font_source(font, 0, &file, &error));
+    CHECK(file.size == sources[0].size && !memcmp(file.data, sources[0].data, file.size));
+    OK(exr_font_create(&file, 1, &copy, &error));
+    exr_font_free(font);
+    font = copy;
+    CHECK(exr_font_has_glyph(font, 0, 'A'));
+  }
   exr_font_free(font);
   bad = sources[3]; bad.face_index = 1;
   font = create(&bad, 1);

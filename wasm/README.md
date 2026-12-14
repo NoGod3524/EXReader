@@ -2,7 +2,7 @@
 
 The checked-in [WASM module](exreader.wasm) and [Emscripten loader](exreader.js) expose the extended PDF reader. The direct engine and single Worker report **`extended === true`** with this pair. Use the Worker to keep rendering off the UI thread, or call the same engine directly from Node.
 
-[Render lab](../showcase/index.html) · [Type declarations](pdf.d.ts) · [Reader source](pdf.mjs) · [Browser results](../tools/hell_corpus/wild/browser/README.md) · [Delivery and parity](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) · [Native SDK](../README.md)
+[Render lab](../showcase/index.html) · [Type declarations](pdf.d.ts) · [Reader source](pdf.mjs) · [Browser results](../tools/hell_corpus/wild/integration/README.md#full-browser-runs) · [Delivery and parity](../PDFJS_PARITY_REPORT.md#web-artifacts) · [Native SDK](../README.md)
 
 ## Run the lab offline
 
@@ -33,18 +33,21 @@ wasm/
 
 Serve `.js` and `.mjs` as JavaScript and `.wasm` as `application/wasm`. Use localhost or HTTPS. The JS modules load their siblings relative to their own URLs. The SDK does not depend on PDF.js.
 
-Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels the reader draws when a PDF omits an annotation's appearance stream (`/AP`). The lab uses Liberation Sans from its [local asset bundle](../showcase/runtime/README.md). Without a fallback, synthesized annotations retain their graphics and omit the label glyphs. Existing appearance streams still use the PDF's resources. Native builds embed Noto Sans by default.
+Pass licensed font bytes as `{ fallback }` for unembedded fonts and for labels the reader draws when a PDF omits an annotation's appearance stream (`/AP`). The lab uses [14 local faces](../showcase/fonts.mjs) from its [asset bundle](../showcase/runtime/README.md), with Liberation Sans Regular first. Without a fallback, synthesized annotations retain their graphics and omit the label glyphs. Existing appearance streams still use the PDF's resources. Native builds embed Noto Sans by default.
 
 | Artifact | `179838178` bytes | Current bytes |
 | --- | ---: | ---: |
-| `exreader.wasm` | 3,999,148 | 2,462,317 |
-| gzip level 9 | 1,752,362 | 1,221,409 |
-| Brotli, Node defaults | 1,400,982 | 1,021,130 |
-| `exreader.js` | 27,755 | 28,120 |
+| `exreader.wasm` | 3,999,148 | 2,444,330 |
+| gzip level 9 | 1,752,362 | 1,222,398 |
+| Brotli, Node defaults | 1,400,982 | 1,034,609 |
+| `exreader.js` | 27,755 | 28,272 |
 
-The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `b7cd8ea4d5dbeb6f548c6798f5540181da430f301e09235b3f19eedea33f452b`. The [parity report](../PDFJS_PARITY_REPORT.md#web-delivery-and-performance) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
+The [build](CMakeLists.txt) enables Asyncify, mbedTLS PDF crypto, LittleCMS ICC conversion, OpenJPEG JPX and PDF editing. Node 24.19.0 compressed the binary alone. The WASM SHA-256 is `32a6c766eb86d8c210fb8706a78dd2bc8143316570d803cd1d61937deea0ec30`. The [parity report](../PDFJS_PARITY_REPORT.md#web-artifacts) records measurements for its original binary. Older binaries without the reader extensions still support open, page count, full-page rendering, text and close. Check `extended` before using a separately supplied pair.
 
 ## Font families and optional content
+
+See the [text recovery audit](../tools/hell_corpus/wild/unicode/compose.md) for measured
+differences between a single fallback and additional reference fonts.
 
 Pass one font or an array of 1–32 faces as `fallback` on the direct engine, Worker or pool. Put the general fallback first. For the Latin Standard 14 fonts, the reader uses the available family and style information to choose among sans, serif and monospaced faces and their bold and italic variants. The [12-face comparison](../tools/hell_corpus/wild/host-fonts.json) used host-supplied fonts. Applications must provide their own font bytes. The [text audit](../tools/hell_corpus/wild/unicode/README.md) shows how exact host-font matches can resolve a subset's missing Unicode entries, including script-style math glyphs. This recovery only affects extraction.
 
@@ -67,9 +70,9 @@ if (layer) {
 const fields = await pdf.signatures();
 ```
 
-Use the PDF object number for an override. `parent` indexes the snapshot. A boolean changes subsequent page and tile rendering. `null` restores the file default. Unknown or locked layers reject changes. A pool applies each change to all Workers before dispatching subsequent renders. Reopening clears overrides. The source bytes and extracted text, including text in hidden layers, stay unchanged.
+Use the PDF object number for an override. `parent` indexes the snapshot. A boolean updates page and tile rendering, annotation appearances and the next `annotations()` and `links()` results. `null` restores that layer's file default. Showing a member of [a radio group](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=238) hides its peers. A visible locked peer blocks the entire change. Call `ocgs()` again to see each layer's `visible` and `defaultVisible` values. A pool applies each change to all Workers before dispatching subsequent renders. Reopening clears overrides. The source bytes and extracted text, including text in hidden layers, stay unchanged.
 
-The painter honors marked content and XObject visibility. Nested `/And`, `/Or` and `/Not` visibility expressions (`/VE`) override the four `/OCMD` policies. Each expression is limited to 64 levels and 4,096 operands. Text extraction is independent of visibility. For range-backed documents, `ocgs()`, `signatures()`, `verifySignature()` and `xfaFields()` fetch the whole file. They inspect unencrypted source bytes. Opening a document for rendering with a password does not enable these raw queries. A signature field's `coversDocument` only describes its byte ranges. For cryptographic integrity, verify that field by its zero-based index.
+The painter honors marked content and XObject visibility. Nested `/And`, `/Or` and `/Not` visibility expressions (`/VE`) override the four `/OCMD` policies. Each expression is limited to 64 levels and 4,096 operands. Text extraction is independent of visibility. After a successful `open` or `openUrl`, snapshots use the same authenticated reader. This includes layers, navigation, form fields, XFA and signatures. The host can inspect encrypted PDFs without resubmitting a password. A signature field's `coversDocument` only describes its byte ranges. For cryptographic integrity, verify that field by its zero-based index.
 
 ```js
 // expectedFingerprint comes from the host's trusted configuration.
@@ -78,7 +81,20 @@ const acceptedByPin = check.integrityValid && check.certificatePinMatches === tr
 console.log(check.status, check.padding, acceptedByPin);
 ```
 
-The verifier checks one detached CMS signer, including RSA PKCS#1 v1.5 or RSA-PSS with SHA-256/384/512. Later revisions report `incomplete-coverage`. With no pin or no certificate, `certificatePinMatches` is `null`. The host handles certificate trust, expiry, revocation and timestamps. `chainChecked` is always `false`. The [native contract](../docs/API.md#exr_pdf_signature_verify) describes the accepted profiles.
+The verifier checks one CMS signer using RSA PKCS#1 v1.5, RSA-PSS or ECDSA with SHA-256/384/512. Later revisions report `incomplete-coverage`. With no pin or no certificate, `certificatePinMatches` is `null`. Without a trust policy, `chainChecked` is false and `trusted` is absent. For an intact [RFC 3161](https://www.rfc-editor.org/rfc/rfc3161.html) document timestamp, `timestampUtc` is the signed assertion. The PDF imprint (`imprintBits`) and CMS digest (`digestBits`) can use different algorithms.
+
+To check a chain, supply DER CA certificates and an explicit UTC instant. Each array accepts up to 32 entries totaling at most 4 MiB. The host chooses the roots independently of the PDF.
+
+```js
+const report = await pdf.verifySignature(0, {
+  trustAnchors: [rootDER],
+  validationTime: "20261213000000Z",
+  crls: [rootListDER, issuerListDER],
+});
+console.log(report.status, report.chainStatus, report.revocationStatus, report.trusted);
+```
+
+`trusted` requires a valid signature, a valid path, complete current CRLs and a match for any supplied pin. A missing CRL leaves revocation `unknown`. The reader never fetches certificates or consults a system clock or trust store. The [native contract](../docs/API.md#exr_pdf_signature_verify_ex) describes the supported offline policy.
 
 ## Browser Worker
 
@@ -133,7 +149,7 @@ try {
 
 `openUrl(url, { chunkSize, password, signal, fetch })` starts with a GET for `Range: bytes=0-65535` by default. The first response is reused. A valid 206 supplies the total size via `Content-Range`. A 200 supplies the full PDF in one request. For cross-origin files, allow the requesting origin and expose `Content-Range` and any validators (`ETag` or `Last-Modified`). Allow `If-Range` when using validators. Serve byte ranges with identity encoding. A changed length, inconsistent validator, invalid range or truncated body rejects the operation. Supply a fetch-compatible function to set headers or control credentials. With a Worker this function runs in the calling context and receives a cancellable signal.
 
-The native reader caches up to 4 MiB of raw chunks per instance, capped at 4096 chunks. Set `chunkSize` in bytes from 1 to 4 MiB. A byte source may span up to 2,147,483,647 bytes. Decoded streams, images, indexes and output buffers have their own limits. A conventional PDF uses the header, trailer and cross-reference sections to locate pages. With a self-contained linearized first-page section, the reader can render the designated first page before loading the main cross-reference table. Its zero-based index is given by `/P` and defaults to zero. Later page access, metadata and internal link destinations may require additional ranges. `outline`, `structure`, `formFields`, `setFormField` and `save` need the complete original bytes. They materialize the file on first use. The limit for whole-document operations and the 200 fallback is 128 MiB.
+The native reader caches up to 4 MiB of raw chunks per instance, capped at 4096 chunks. Set `chunkSize` in bytes from 1 to 4 MiB. A byte source may span up to 2,147,483,647 bytes. Decoded streams, images, indexes and output buffers have their own limits. A conventional PDF uses the header, trailer and cross-reference sections to locate pages. With a self-contained linearized first-page section, the reader can render the designated first page before loading the main cross-reference table. Its zero-based index is given by `/P` and defaults to zero. Later page access, metadata and internal link destinations may require additional ranges. `outline`, `structure`, `formFields`, `xfaFields`, `ocgs` and unsigned signature fields can use individual ranges. Checking a signed field’s byte coverage loads the original revision for verification, including any preamble. Editing and `save` also require the complete file. Whole-document operations and the 200 fallback have a 128 MiB limit.
 
 `streamStats()` returns a copy of `{ linearized, contentLength, rangeSupported, chunksFetched, bytesFetched }`. Counts include completed response bodies and repeated reads after eviction. A 200 counts as one response. Opening bytes, editing successfully or closing clears the statistics to `null`.
 
@@ -232,7 +248,7 @@ export async function drawTile(pdf, index, sheet, onNavigate) {
 ```
 
 - **Coordinates & page labels** — `pageInfo(i)` includes crop bounds, rotation, dimensions, the six-value source-to-viewport matrix, and `label` from PDF `/PageLabels` (prefixes, Roman numerals, letters or decimal; empty when absent). The DOM helpers use CSS scale. Tile rectangles use integer pixels in the scaled viewport.
-- **Text & reading order** — `textLayer(i, { rtl, vertical, yDown })` returns UTF-8 byte ranges, glyph spans, word quads, and a geometric `readingOrder` permutation (global line + column index up to three horizontal columns, RTL and vertical support). The selectable DOM layer keeps provider order and preserves positioning separators as text nodes.
+- **Text & reading order** — `textLayer(i, { rtl, vertical, yDown, bidi })` returns UTF-8 byte ranges, glyph spans, word quads and a geometric `readingOrder` permutation for up to eight horizontal columns. A full-width heading can separate sections with different gutters. Set `bidi: true` for mixed-direction horizontal lines. The reader counts words with strong characters to infer the page direction. `rtl: true` forces a right-to-left base. Numbers stay left-to-right within the run. Each word is indivisible. `readingText` joins the ordered words and inserts line and column breaks. Byte ranges and DOM selection refer to `text`, which stays in source order.
 - **Links** — `links(i)` exposes internal destinations and HTTP, HTTPS or mailto links. The helper creates external anchors with `noopener noreferrer` and passes internal page indices to `onNavigate`. It exposes notes and leaves form controls to the host.
 - **Inspection & tagged structure** — `metadata()` returns a key/value map. `outline()` and `structure()` return flattened entries with parent and page references (`null` when missing), roles, alt text, and `mcids` references that join to `textLayer(i).mcids` by `(page, stream, mcid)`.
 
@@ -283,13 +299,37 @@ const row = items.find(item => item.path === "order[0].row[1].amount[0]");
 if (row) await pdf.setXfaFields({[row.path]: "12.50"});
 ```
 
-XFA updates modify existing simple data values in a datasets packet or XDP stream. They preserve other XML and packet bytes. A hybrid form must have matching writable text fields with identical paths and old values. Template layout, adding new rows, script execution and signature writing are unsupported. Both writers require eligible unsigned documents. See [the native API](../docs/API.md#exr_pdf_xfa_write) for limits.
+XFA updates modify existing simple data values in a datasets packet or XDP stream. They preserve other XML and packet bytes. A hybrid form must have matching writable text fields with identical paths and old values. Writers require eligible unsigned documents. Adding dataset rows, executing arbitrary scripts and writing signatures remain unsupported. See [the native API](../docs/API.md#exr_pdf_xfa_write) for limits.
+
+### Preview a dynamic form
+
+`xfaLayout()` returns positioned fields with a zero-based page, bounds in points from the top left, an indexed `templatePath` and a nullable dataset `path`. An exact match to a PDF widget uses the widget's final rectangle and sets `fromWidget`. Pure dynamic templates can have more layout pages than the PDF's placeholder page tree. Supply a container and its width and height in points for each layout page.
+
+```js
+import {renderXfaLayer} from "./wasm/pdf.mjs";
+
+const edits = Object.create(null);
+const fields = await pdf.xfaLayout();
+const info = await pdf.pageInfo(0);
+renderXfaLayer(overlay, fields, info, {
+  page: 0, scale: 1.5, preview: true,
+  async onChange(templatePath, value) {
+    edits[templatePath] = value;
+    const next = await pdf.previewXfaFields(edits);
+    displayTotals(next.filter(field => field.calculation === "computed"));
+  },
+});
+```
+
+Preview edits use template paths and last only for the call. They work even when a blank template has no datasets. The default overlay mode supplies dataset paths and disables unbound controls. To persist eligible edits and recalculate the form, call `setCalculatedXfaFields({[field.path]: value})` with a non-null path. A rejected update leaves the previous document open. The worker pool exposes the read and preview methods. Use the direct engine or one Worker to write a revision.
+
+The [layout and calculation contract](../docs/API.md#exr_pdf_xfa_layout_read) lists the supported numeric grammar. Check each field's `calculation` status before using a total. An unsupported formula or missing source leaves the prior value visible. The overlay supplies controls and accessible labels. Rich text, full template artwork, event-driven changes and general JavaScript are outside this subset.
 
 ## Ownership and limits
 
 | Operation | Contract |
 | --- | --- |
-| `open(bytes, { password })` | Accepts `ArrayBuffer` or `Uint8Array`. Strings are encoded as UTF-8. Password bytes can be passed directly. Navigation and forms reparse unencrypted source bytes. Opening with a password does not enable encrypted editing. |
+| `open(bytes, { password })` | Accepts `ArrayBuffer` or `Uint8Array`. Strings are encoded as UTF-8. Password bytes can be passed directly. Read-only snapshots share the opened document’s authentication. Incremental editing of encrypted input is unsupported. |
 | `render(i, width)` | Caller-owned RGBA. Target width is 1–4,096 pixels and output height is limited to 16,384. |
 | `renderTile(i, rect)` | Each edge is at most 4,096 pixels. The engine allocates a tile-sized canvas. Interpreting the page and decoding source images can consume additional memory. |
 | Snapshots and memory | Serialized snapshots are bounded at 32 MiB. WASM linear memory can grow to 512 MiB. Source, scratch and returned buffers can coexist. The lab caps input at 128 MiB. |
@@ -344,7 +384,7 @@ call build\emsdk-4.0.21\emsdk_env.bat
 
 ### Size and streaming checks
 
-The packed Adobe CMaps stay in the module. The PDF reader can decode CJK text on the first synchronous call, including offline. The linker attributes 198,144 bytes of named data to these tables and their descriptors. WASM omits the 569,208-byte Noto Sans file. Zero-filled runs in initialized memory make the on-disk saving smaller than the font file.
+The packed Adobe CMaps stay in the module. The PDF reader can decode CJK text on the first synchronous call, including offline. The [table packer](../tools/pack_pdf_tables.py) compresses the CMaps and Unicode preparation data losslessly. WASM omits the 569,208-byte Noto Sans file. Zero-filled runs in initialized memory make the on-disk saving smaller than the font file.
 
 The following sizes are bytes. Code and data count section payloads, so the total also includes framing and other sections.
 
@@ -353,7 +393,7 @@ The following sizes are bytes. Code and data count section payloads, so the tota
 | `75258d97f` | 1,623,223 | 668,229 | 2,297,692 |
 | `d24f5427e` | 2,457,756 | 669,124 | 3,133,588 |
 | `179838178` | 2,567,439 | 1,424,926 | 3,999,148 |
-| Current | 1,627,222 | 827,474 | 2,462,317 |
+| Current | 1,674,874 | 761,364 | 2,444,330 |
 
 The first increase was mostly code. The second added 755,802 bytes of data, including the font and the CMaps. With a host font and the Release `-O3` defaults, the module measured 3,442,797 bytes with default Asyncify instrumentation, 2,672,989 with the targeted callbacks and 2,579,654 with Asyncify disabled for measurement. The last configuration cannot stream PDFs.
 
@@ -363,7 +403,7 @@ When changing the toolchain, optimization flags or callbacks, inspect a build wi
 
 ### Compiler comparison
 
-The current build keeps hot rendering and linking at `-O3`. It uses `-Oz` for the Web bridge, range source, FreeType, miniz, Expat, mbedTLS, LittleCMS, OpenJPEG, selected PDF parsers and the JBIG2 and CCITT decoders. The [font packer](../tools/pack_pdf_names.py) stores compressed glyph names and a dense array of Adobe glyph values indexed by the original glyph number. It checks the name boundaries and reserves 0xffff for names with no mapping. The Web module inflates the differences between adjacent 16-bit entries once and restores the exact original values. The table below records the earlier compiler comparison. The [paint measurements](../tools/hell_corpus/wild/speed/README.md) cover subsequent gradient, mesh and colour changes. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
+The current build uses `-O3` for hot rendering paths and the LittleCMS tone curve and interpolation code. It links at `-Os` and uses `-Oz` for the Web bridge, range source, FreeType, miniz, Expat, mbedTLS, the rest of LittleCMS, OpenJPEG, selected PDF parsers and the JBIG2 and CCITT decoders. The [font packer](../tools/pack_pdf_names.py) stores compressed glyph names and a dense array of Adobe glyph values indexed by the original glyph number. It checks the name boundaries and reserves 0xffff for names with no mapping. The Web module inflates the differences between adjacent 16-bit entries once and restores the exact original values. The table below records the earlier compiler comparison. The [paint measurements](../tools/hell_corpus/wild/speed/README.md) cover subsequent gradient, mesh and colour changes. SIMD worked in all three runtimes, but the full `-msimd128` build exceeded both limits.
 
 | Emscripten 4.0.21 flags | Raw bytes | Brotli bytes | Node 24.19 | Node 26.15 | Chrome 158 |
 | --- | ---: | ---: | ---: | ---: | ---: |

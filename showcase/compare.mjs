@@ -2,6 +2,7 @@
 // The head-to-head runner uses fresh workers. Previews, hashes and pixel
 // inspection never contribute to the per-engine timings.
 import { createPDFWorkerEngine } from "./wasm/pdf.mjs";
+import { standardFonts } from "./fonts.mjs";
 
 const $ = id => document.getElementById(id);
 const ms = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
@@ -373,9 +374,7 @@ export class Comparison {
         let image;
         if (result.engine === "wasm") {
           if (!this.wasm) {
-            const response = await fetch("./pdfjs/standard_fonts/LiberationSans-Regular.ttf");
-            if (!response.ok) throw new Error("Bundled fallback font unavailable");
-            this.wasm = await createPDFWorkerEngine({ fallback: await response.arrayBuffer() });
+            this.wasm = await createPDFWorkerEngine({ fallback: await standardFonts() });
             await this.wasm.open(file.bytes);
           }
           image = await this.wasm.render(pageIndex, 640);

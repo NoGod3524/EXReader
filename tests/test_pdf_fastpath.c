@@ -332,8 +332,44 @@ static void groups(void) {
   exr_bitmap_free(&a);
 }
 
+static void tile_images(void) {
+  exr_fixed_document *doc=NULL;exr_bitmap page={0},part={0};
+  exr_fixed_render_options low={0};
+  char samples[128*128+1];memset(samples,'@',sizeof(samples)-1);samples[sizeof(samples)-1]=0;
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Pages 2 0 R >>");
+  sample_object(2,"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  sample_object(3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 72] /Contents 4 0 R "
+                  "/Resources << /XObject << /I 5 0 R /F 6 0 R >> >> >>");
+  sample_stream(4,"","q 0 24 -24 0 96 0 cm /I Do Q q 12 0 0 12 12 42 cm /F Do Q");
+  sample_stream(5,"/Type /XObject /Subtype /Image /Width 128 /Height 128 /BitsPerComponent 8 /ColorSpace /DeviceGray",samples);
+  sample_stream(6,"/Type /XObject /Subtype /Form /BBox [0 0 3 2] /Group << /S /Transparency /I true >> "
+                  "/Resources << /XObject << /Im 7 0 R >> >>","q .25 0 2 2 re W n -3 0 .5 2 3 0 cm /Im Do Q");
+  sample_stream(7,"/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceRGB",
+                  "ABCDEFGHIJKL");
+  sample_end();
+  OK(exr_fixed_open_memory(EXR_PDF,sample_pdf,sample_length,NULL,&doc,&error));
+  low.channels=4;low.background=0xffffffff;low.work_budget=8192;
+  /* A cropped viewport spends no image work on the remote 128x128 source.
+     The same budget still rejects it when it falls inside the viewport. */
+  OK(exr_fixed_render_tile(doc,0,1,0,0,8,8,&low,&part,&error));
+  expect_rgb(&part,2,2,(const unsigned char[3]){255,255,255});exr_bitmap_free(&part);
+  CHECK(exr_fixed_render_tile(doc,0,1,76,52,8,8,&low,&part,&error)==EXR_LIMIT && !part.pixels);
+  CHECK(exr_fixed_render_tile(doc,0,1,0,0,96,72,&low,&part,&error)==EXR_LIMIT && !part.pixels);
+  OK(exr_fixed_render(doc,0,1,NULL,&page,&error));
+  expect_rgb(&page,80,58,(const unsigned char[3]){64,64,64});
+  CHECK(pixel(&page,21,17)[0]<128);
+  for(unsigned y=0;y<72;y+=24) for(unsigned x=0;x<96;x+=24) {
+    OK(exr_fixed_render_tile(doc,0,1,x,y,24,24,NULL,&part,&error));
+    for(unsigned row=0;row<24;row++) CHECK(!memcmp(pixel(&page,x,y+row),pixel(&part,0,row),24*4));
+    exr_bitmap_free(&part);
+  }
+  exr_bitmap_free(&page);exr_fixed_free(doc);
+}
+
 int main(int argc,char **argv) {
   CHECK(argc==2);
+  tile_images();
   meshes();shallow_patches();shading_boundaries(argv[1]);repeated_groups(argv[1]);repeated_mask();groups();
   printf("%u PDF fast path checks passed\n",checks);
   return 0;

@@ -22,10 +22,24 @@ typedef struct {
 exr_status exr_pdf_form_evaluate(form_reader *r,const exr_pdf_form_change *changes,
                                   size_t *indices,size_t count,exr_pdf_form_plan *plan);
 void exr_pdf_form_plan_free(exr_pdf_form_plan *plan,size_t fields);
+int exr_pdf_form_decimal(const char **p,double *out);
+int exr_pdf_form_number(const char *s,double *value);
+int exr_pdf_form_format(char *text,size_t size,double value);
 typedef struct {
   uint32_t container,slot,stream;
   exr_buffer xml;
 } exr_pdf_xfa_packet;
 exr_status exr_pdf_prepare_xfa(form_reader *r,const exr_pdf_form_change *changes,size_t n,
                                const size_t *indices,exr_pdf_xfa_packet *p);
+exr_status exr_pdf_xfa_packets(exr_pdf_file *file,const exr_control *control,const unsigned char **xml,
+  size_t *length,exr_metadata_entry **values,size_t *count,exr_error *e);
+typedef struct {
+  const char *script;
+  unsigned language,state;
+} exr_pdf_xfa_formula;
+exr_status exr_pdf_xfa_calculate(exr_pdf_xfa_field *fields,exr_pdf_xfa_formula *formulas,size_t count,
+  const exr_metadata_entry *data,size_t leaves,const exr_pdf_form_change *changes,size_t edits,
+  int preview,const exr_control *control,exr_error *e);
+exr_status exr_pdf_xfa_widgets(exr_pdf_file *file,exr_pdf_xfa_field *fields,size_t count,
+  const exr_control *control,exr_error *e);
 #endif

@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import random
 import subprocess
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -19,10 +20,11 @@ BASE = "9749f189a130c89254708e8c65530e81dd9a9c4c"
 RENDER = """
 import {readFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
-const {createPDFEngine} = await import(pathToFileURL(process.argv[1]).href);
 const input = JSON.parse(readFileSync(0,"utf8"));
-for (const wasm of [Buffer.from(input.before,"base64"),undefined]) {
-  const engine = await createPDFEngine({wasmBinary:wasm});
+for (const source of process.argv.slice(1)) {
+  const entry = pathToFileURL(source);
+  const {createPDFEngine} = await import(entry.href);
+  const engine = await createPDFEngine({wasmBinary:readFileSync(new URL("exreader.wasm",entry))});
   try {
     for (const [doc,width] of input.cases) {
       engine.open(Buffer.from(doc,"base64"));
@@ -67,10 +69,18 @@ def measure():
     before = subprocess.check_output(["git", "show", BASE + ":wasm/exreader.wasm"], cwd=ROOT)
     after = (ROOT / "wasm/exreader.wasm").read_bytes()
     cases = list(patches())
-    request = dict(before=b64encode(before).decode(),
-                   cases=[[b64encode(doc).decode(), width] for doc, width, _ in cases])
-    pixels = subprocess.check_output(["node", "--input-type=module", "-e", RENDER, str(ROOT / "wasm/pdf.mjs")],
-                                     input=json.dumps(request).encode(), timeout=120)
+    request = dict(cases=[[b64encode(doc).decode(), width] for doc, width, _ in cases])
+    # Emscripten's internal import and export names belong to a specific
+    # binary. Run the pinned reference with its matching JavaScript files.
+    with TemporaryDirectory() as directory:
+        base = Path(directory)
+        (base / "exreader.wasm").write_bytes(before)
+        for name in ("package.json", "exreader.js", "pdf.mjs", "range.mjs", "layers.mjs",
+                     "worker-client.mjs", "worker-pool.mjs"):
+            (base / name).write_bytes(subprocess.check_output(["git", "show", BASE + ":wasm/" + name], cwd=ROOT))
+        pixels = subprocess.check_output(["node", "--input-type=module", "-e", RENDER,
+                                          str(base / "pdf.mjs"), str(ROOT / "wasm/pdf.mjs")],
+                                         input=json.dumps(request).encode(), timeout=120)
     sides = [math.ceil(width / 100 * 100) for _, width, _ in cases]
     size = sum(side * side * 4 for side in sides)
     if len(pixels) != 2 * size:

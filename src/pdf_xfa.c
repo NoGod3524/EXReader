@@ -26,7 +26,7 @@ typedef struct {
   XML_Parser parser;
   exr_status status; exr_error *error;
   const char *xml; size_t size,at;
-  unsigned depth,nodes,xdp,datasets,data,found,saw_data;
+  unsigned depth,nodes,xdp,datasets,data,found,saw_data,optional;
   level path[MAX_DEPTH];
   exr_buffer key,text,names;
   unsigned heads[BUCKETS];
@@ -222,7 +222,7 @@ static exr_status parse(xfa *x,const exr_control *control) {
   }
   XML_ParserFree(x->parser);
   x->parser=NULL;
-  if(x->status==EXR_OK && !x->found) fail(x,EXR_FORMAT,"Missing XFA datasets element");
+  if(x->status==EXR_OK && !x->found && !x->optional) fail(x,EXR_FORMAT,"Missing XFA datasets element");
   if(x->status==EXR_OK && x->count) {
     if(x->matched!=x->count) fail(x,EXR_ARGUMENT,"Unknown XFA data path");
     else put(x,x->out,x->xml+x->at,x->size-x->at);
@@ -230,7 +230,8 @@ static exr_status parse(xfa *x,const exr_control *control) {
   return x->status==EXR_OK ? exr_control_poll(control,EXR_STAGE_READ,x->size,x->size,x->error) : x->status;
 }
 
-static exr_status packet(exr_pdf_file *file,uint32_t form,exr_pdf_xfa_packet *p,int writing,exr_error *e) {
+static exr_status packet(exr_pdf_file *file,uint32_t form,exr_pdf_xfa_packet *p,
+                         const char *wanted,int writing,exr_error *e) {
   uint32_t id;
   exr_status status=exr_pdf_resolve(file,exr_pdf_get(file,form,"XFA"),&id,e);
   if(status!=EXR_OK) return status;
@@ -251,13 +252,13 @@ static exr_status packet(exr_pdf_file *file,uint32_t form,exr_pdf_xfa_packet *p,
       v=exr_pdf_value_at(file,key);
       if(!v || v->kind!=EXR_PDF_STRING) return exr_fail(e,EXR_FORMAT,"Invalid XFA packet name");
       size_t n; const unsigned char *name=exr_pdf_bytes(file,key,&n);
-      if(n==8 && !memcmp(name,"datasets",8)) {
-        if(p->slot!=EXR_PDF_NONE) return exr_fail(e,EXR_FORMAT,"Duplicate XFA data packet");
+      if(n==strlen(wanted) && !memcmp(name,wanted,n)) {
+        if(p->slot!=EXR_PDF_NONE) return exr_fail(e,EXR_FORMAT,"Duplicate XFA %s packet",wanted);
         p->slot=raw;
         status=exr_pdf_resolve(file,raw,&p->stream,e);
         if(status!=EXR_OK) return status;
         v=exr_pdf_value_at(file,p->stream);
-        if(!v || v->kind!=EXR_PDF_STREAM) return exr_fail(e,EXR_FORMAT,"XFA datasets requires a stream");
+        if(!v || v->kind!=EXR_PDF_STREAM) return exr_fail(e,EXR_FORMAT,"XFA %s requires a stream",wanted);
       } else if(writing && n==9 && !memcmp(name,"signature",9))
         return exr_fail(e,EXR_UNSUPPORTED,"Cannot edit signed XFA XML");
       at=next;
@@ -276,7 +277,28 @@ static exr_status read_packet(xfa *x,exr_pdf_file *file,uint32_t stream,const ex
   free(x->key.data);free(x->text.data);free(x->names.data);free(x->siblings);
   return status;
 }
-exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *control,
+/* Resolve all packet IDs before borrowing XML. Loading an indirect packet
+   can relocate values, and a single XDP stream may omit datasets entirely. */
+exr_status exr_pdf_xfa_packets(exr_pdf_file *file,const exr_control *control,const unsigned char **xml,
+  size_t *length,exr_metadata_entry **values,size_t *count,exr_error *e) {
+  exr_pdf_xfa_packet layout={0},data={0};
+  uint32_t form;
+  exr_status status=exr_pdf_resolve(file,exr_pdf_get(file,exr_pdf_root(file),"AcroForm"),&form,e);
+  if(status==EXR_OK) status=packet(file,form,&layout,"template",0,e);
+  if(status!=EXR_OK || layout.stream==EXR_PDF_NONE) return status;
+  status=packet(file,form,&data,"datasets",0,e);
+  if(status!=EXR_OK) return status;
+  if(data.stream!=EXR_PDF_NONE) {
+    xfa x={.error=e,.optional=data.stream==layout.stream};
+    status=read_packet(&x,file,data.stream,control);
+    if(status!=EXR_OK) { exr_metadata_free(x.items,x.fields);return status; }
+    *values=x.items;*count=x.fields;
+  }
+  status=exr_pdf_stream_data(file,layout.stream,xml,length,e);
+  if(status==EXR_OK && *length>MAX_PACKET) return exr_fail(e,EXR_LIMIT,"XFA template exceeds 8 MiB");
+  return status;
+}
+static exr_status xfa_snapshot(exr_fixed_document *document,const void *data,size_t size,const exr_control *control,
                              exr_metadata_entry **out,size_t *count,exr_error *e) {
   exr_pdf_file *file=NULL;
   exr_pdf_xfa_packet p={0};
@@ -287,23 +309,32 @@ exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *cont
   exr_status status=exr_control_cancel(control,e);
   /* No revision is emitted. Unrelated images must not spend the packet's
      stream budget or cause extraction to fail on a document without XFA. */
-  if(status==EXR_OK) status=exr_pdf_open_snapshot(data,size,control,&file,e);
+  if(status==EXR_OK) status=document ? exr_pdf_snapshot_begin(document,control,&file,e) :
+    exr_pdf_open_snapshot(data,size,control,&file,e);
   if(status!=EXR_OK) return status;
   exr_pdf_control(file,control);
   status=exr_pdf_resolve(file,exr_pdf_get(file,exr_pdf_root(file),"AcroForm"),&form,e);
-  if(status==EXR_OK) status=packet(file,form,&p,0,e);
+  if(status==EXR_OK) status=packet(file,form,&p,"datasets",0,e);
   if(status==EXR_OK && p.stream!=EXR_PDF_NONE) {
     xfa x={.error=e};
     status=read_packet(&x,file,p.stream,control);
     if(status==EXR_OK) { *out=x.items;*count=x.fields; }
     else exr_metadata_free(x.items,x.fields);
   }
-  exr_pdf_close(file);
+  exr_pdf_snapshot_end(document,file,status);
   return status;
+}
+exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *control,
+  exr_metadata_entry **out,size_t *count,exr_error *e) {
+  return xfa_snapshot(NULL,data,size,control,out,count,e);
+}
+exr_status exr_pdf_document_xfa(exr_fixed_document *document,const exr_control *control,
+  exr_metadata_entry **out,size_t *count,exr_error *e) {
+  return xfa_snapshot(document,NULL,0,control,out,count,e);
 }
 exr_status exr_pdf_prepare_xfa(form_reader *r,const exr_pdf_form_change *changes,size_t n,
                                const size_t *indices,exr_pdf_xfa_packet *p) {
-  exr_status status=packet(r->file,r->acroform,p,1,r->error);
+  exr_status status=packet(r->file,r->acroform,p,"datasets",1,r->error);
   if(status!=EXR_OK) return status;
   if(p->stream==EXR_PDF_NONE) return exr_fail(r->error,EXR_ARGUMENT,"No XFA data packet");
   if(r->count && exr_pdf_get(r->file,r->acroform,"CO")!=EXR_PDF_NONE)

@@ -78,13 +78,17 @@ static int probe_read(void *context,char *buffer,int n) {
 }
 static void probe_skip(void *context,int n) { (void)n;*(int *)context=1; }
 static int probe_eof(void *context) { return *(int *)context; }
-int exr_stb_info(const unsigned char *data,int size,int *w,int *h,int *short_read) {
+int exr_stb_info(const unsigned char *data,int size,int *w,int *h,int *short_read,int *components) {
   stbi__context s={0};
+  int valid;
   *short_read=0;
   stbi__start_mem(&s,data,size);
   s.io=(stbi_io_callbacks){probe_read,probe_skip,probe_eof};
   s.io_user_data=short_read;s.read_from_callbacks=1;s.buflen=sizeof(s.buffer_start);
-  return stbi__info_main(&s,w,h,NULL);
+  valid=stbi__info_main(&s,w,h,NULL);
+  /* stb's public JPEG info collapses four encoded planes to three. */
+  if(components) *components=valid ? s.img_n : 0;
+  return valid;
 }
 /* Remove the stb budget prefix in place so the caller owns a plain malloc
    pointer. The move overlaps and leaves no second full-size allocation. */
@@ -138,6 +142,19 @@ exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
   if((size_t)width*height*4>128*1024*1024-working_bytes) { status=EXR_LIMIT;goto done; }
   out->pixels=malloc((size_t)width*height*4);
   if(!out->pixels) { status=EXR_MEMORY; goto done; }
+  /* A full-resolution first plane needs no interpolation. Store its rows
+     in the untouched tail of the result and drop the padded IDCT plane
+     before writing RGBA. For h remaining rows, input starts 3*h rows of
+     width bytes ahead of output. Only the final row can overlap. */
+  if(rows[0].hs==1 && rows[0].vs==1) {
+    unsigned char *tail=out->pixels+(size_t)width*height*3;
+    for(y=0;y<height;y++)
+      memcpy(tail+(size_t)y*width,jpeg->img_comp[0].data+(size_t)y*jpeg->img_comp[0].w2,width);
+    image_free(jpeg->img_comp[0].raw_data);
+    jpeg->img_comp[0].raw_data=NULL; jpeg->img_comp[0].data=NULL;
+    jpeg->img_comp[0].w2=(int)width;
+    rows[0].line0=rows[0].line1=tail;
+  }
   for(y=0;y<height;y++) {
     unsigned char *p=out->pixels+(size_t)y*width*4;
     if(!(y&63) && exr_control_cancel(control,e)!=EXR_OK) { status=EXR_CANCELLED; goto done; }
@@ -150,6 +167,8 @@ exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
         if(++r->ypos<jpeg->img_comp[k].y) r->line1+=jpeg->img_comp[k].w2;
       }
     }
+    if(y+1==height && !jpeg->img_comp[0].raw_data)
+      planes[0]=memcpy(jpeg->img_comp[0].linebuf,planes[0],width);
     if(components==3) {
       if(jpeg->rgb==3 || (jpeg->app14_color_transform==0 && !jpeg->jfif)) {
         for(x=0;x<width;x++) {

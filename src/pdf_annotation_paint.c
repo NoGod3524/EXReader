@@ -97,10 +97,7 @@ static exr_status isolated(exr_pdf_file *file,uint32_t resources,const void *con
     if(status==EXR_OK && e && e->code!=EXR_OK) status=e->code;
   }
   if(status==EXR_OK && layer) {
-    status=exr_sink_begin_group(sink,1,EXR_BLEND_NORMAL,
-      (layer&EXR_PDF_GROUP_ISOLATED ? EXR_GROUP_ISOLATED : 0)|(layer&EXR_PDF_GROUP_KNOCKOUT ? EXR_GROUP_KNOCKOUT : 0)|
-      (layer&EXR_PDF_GROUP_GRAY ? EXR_GROUP_GRAY : 0)|(layer&EXR_PDF_GROUP_CMYK ? EXR_GROUP_CMYK : 0)|
-      (layer&EXR_PDF_GROUP_RGB ? EXR_GROUP_RGB : 0),e);
+    status=exr_sink_begin_group(sink,1,EXR_BLEND_NORMAL,exr_pdf_group_flags(layer),e);
     if(status==EXR_OK) begun=1;
   }
   if(status==EXR_OK) {
@@ -1058,8 +1055,7 @@ exr_status exr_pdf_paint_page_ex(exr_pdf_file *file,const exr_pdf_page_info *pag
     status=exr_pdf_resolve(file,exr_pdf_get(file,page->object,"Group"),&group,e);
     if(status==EXR_OK) status=exr_pdf_group_rgb(file,group,1,&present,e);
     if(status!=EXR_OK) return status;
-    page_flags|=(present&EXR_PDF_GROUP_GRAY ? EXR_GROUP_GRAY : 0)|(present&EXR_PDF_GROUP_CMYK ? EXR_GROUP_CMYK : 0)|
-      (present&EXR_PDF_GROUP_RGB ? EXR_GROUP_RGB : 0);
+    page_flags|=exr_pdf_group_flags(present);
   }
   if(sink->blend && !sink->begin_layer && !sink->begin_group) return exr_fail(e,EXR_FORMAT,"PDF blend consumer requires page layer support");
   if(sink->begin_layer || sink->begin_group) {
@@ -1077,6 +1073,7 @@ exr_status exr_pdf_paint_page_ex(exr_pdf_file *file,const exr_pdf_page_info *pag
   status=exr_pdf_resolve(file,page->annotations,&id,e); if(status!=EXR_OK || missing(file,id)) return status;
   v=exr_pdf_value_at(file,id); if(v->kind!=EXR_PDF_ARRAY) return exr_fail(e,EXR_FORMAT,"PDF Annots is not an array");
   ap_page paint={.file=file,.sink=sink,.control=control,.work=work,.program=program,.context=context};
+  size_t visibility_steps=0;
   at=v->first;
   while(at!=EXR_PDF_NONE && status==EXR_OK) {
     uint32_t next=exr_pdf_value_at(file,at)->next,annotation;
@@ -1085,7 +1082,9 @@ exr_status exr_pdf_paint_page_ex(exr_pdf_file *file,const exr_pdf_page_info *pag
     status=exr_pdf_resolve(file,at,&annotation,e); if(status!=EXR_OK) break;
     if(!missing(file,annotation)) {
       if(exr_pdf_value_at(file,annotation)->kind!=EXR_PDF_DICT) { status=exr_fail(e,EXR_FORMAT,"PDF annotation is not a dictionary");break; }
-      status=appearance(&paint,annotation,page,initial,e);
+      unsigned hidden;
+      status=exr_pdf_layer_hidden(file,exr_pdf_get(file,annotation,"OC"),control,&visibility_steps,&hidden,e);
+      if(status==EXR_OK && !hidden) status=appearance(&paint,annotation,page,initial,e);
     }
     at=next;
   }

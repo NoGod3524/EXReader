@@ -29,9 +29,12 @@ import wild_repair  # noqa: E402
 import wild_text  # noqa: E402
 import wild_unicode  # noqa: E402
 import wild_forms  # noqa: E402
+import wild_layout  # noqa: E402
 import wild_catalog  # noqa: E402
 import signed_samples  # noqa: E402
 import wild_replay  # noqa: E402
+import wild_scans  # noqa: E402
+import integration_report as integrated  # noqa: E402
 
 MANIFEST = wild.PUBLISHED / "manifest.json"
 HOLDOUT = wild.PUBLISHED / "holdout/manifest.json"
@@ -42,6 +45,34 @@ def evidence(name):
 
 
 class Sample(unittest.TestCase):
+    def test_packed_unicode_tables(self):
+        import re
+        from runpy import run_path
+        import zlib
+
+        pack = run_path(str(ROOT/"tools/pack_pdf_tables.py"))["pack"]
+        for target, filename, tables in (("cjk", "pdf_cmap_cjk.c", 37), ("prep", "pdf_saslprep_data.h", 8)):
+            source = (ROOT/"src"/filename).read_text(encoding="utf-8")
+            header = pack(source, target)
+            values = header.split("char packed[]={", 1)[1].split("};", 1)[0]
+            delta = zlib.decompress(bytes(map(int, re.findall(r"\d+", values))))
+            layout = re.findall(r"\{\(unsigned char \*\)(\w+),(\d+),(\d+),(\d+)\}", header)
+            self.assertEqual(len(layout), tables)
+            offset = 0
+            for name, count, columns, width in layout:
+                count, columns, width = map(int, (count, columns, width))
+                original = source.split(name+"[]", 1)[1].split("};", 1)[0]
+                expected = [int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", original)]
+                self.assertEqual(len(expected), count*columns)
+                for c in range(columns):
+                    total = 0
+                    for i in range(count):
+                        word = delta[offset+i:offset+count*width:count]
+                        total = (total+int.from_bytes(word, "little")) % (1 << (8*width))
+                        self.assertEqual(total, expected[i*columns+c], name)
+                    offset += count*width
+            self.assertEqual(offset, len(delta))
+
     def test_packed_glyph_tables(self):
         import re
         from runpy import run_path
@@ -116,6 +147,16 @@ class Sample(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             wild_catalog.check(bad)
 
+    def test_authenticated_catalog(self):
+        report = evidence("forms/authenticated")
+        self.assertEqual(wild_catalog.check(report), dict(inspected=1000, encrypted=186, layer_files=191,
+                         layers=204, signature_files=2, unsigned=3, leaves=30150))
+        self.assertEqual(sum(report["layers"][name] for name in report["encrypted"]), 195)
+        bad = deepcopy(report)
+        bad["layer_labels"][bad["encrypted"][0]] = "00"*32
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            wild_catalog.check(bad)
+
     def test_external_signatures(self):
         report = evidence("forms/signed")
         self.assertEqual(signed_samples.check(report), dict(documents=12, current=10, earlier=12, timestamps=1))
@@ -135,6 +176,34 @@ class Sample(unittest.TestCase):
         bad["documents"].pop()
         with self.assertRaisesRegex(ValueError, "Incomplete sample"):
             signed_samples.check(bad)
+
+    def test_document_timestamps(self):
+        report = evidence("forms/verified-signatures")
+        self.assertEqual(report["schema"], 2)
+        self.assertEqual(signed_samples.check(report), dict(documents=12, current=10, earlier=12, timestamps=1))
+        stamp = next(s for doc in report["documents"] for s in doc["signatures"] if "timestamp_utc" in s)
+        stamp["changed"] = "valid"
+        with self.assertRaisesRegex(ValueError, "timestamp"):
+            signed_samples.check(report)
+
+    def test_xfa_template_geometry(self):
+        report = evidence("forms/layout")
+        self.assertEqual(wild_layout.check(report), dict(files=200, declared=34472, instances=34561,
+                         widgets=33297, bound=31796, unique_paths=29106, leaves=30150, dynamic=7,
+                         plain=32151, computed=27, unsupported=0, unresolved=2383, invalid=0,
+                         dynamic_pages=41, controls=1154))
+        for column, expected in (("web", "Web parity"), ("body_controls", "dynamic controls"),
+                                 ("missing_sources", "missing sources")):
+            bad = deepcopy(report)
+            row = next(x for x in bad["documents"] if x["dynamic"])
+            if column == "web":
+                row[column] = "0"*64
+            elif column == "body_controls":
+                row[column][0] += 1
+            else:
+                row[column] += 1
+            with self.assertRaisesRegex(ValueError, expected):
+                wild_layout.check(bad)
 
     def test_xfa_snapshots(self):
         results = evidence("forms/irs-forms")
@@ -381,6 +450,40 @@ class Evidence(unittest.TestCase):
 
 
 class FullDocuments(unittest.TestCase):
+    def test_composed_unicode(self):
+        def stage(name):
+            first, second = (evidence(f"unicode/{key}-{name}") for key in ("first", "second"))
+            return first, wild_unicode.check_pair(first, second)
+
+        default, plain = stage("compose")
+        five, matched = stage("compose-five")
+        seven, extended = stage("compose-seven")
+        old, prior = stage("variants")
+        _, fallback = stage("repaired")
+        self.assertFalse(default["supplied_faces"])
+        self.assertEqual(len(five["supplied_faces"]), 5)
+        self.assertEqual(len(seven["supplied_faces"]), 7)
+        self.assertEqual(five["supplied_faces"], old["supplied_faces"])
+        self.assertEqual(five["supplied_faces"], seven["supplied_faces"][:5])
+        for key in "native_sha256", "wasm_sha256":
+            self.assertEqual(five[key], default[key])
+            self.assertEqual(seven[key], default[key])
+        for before, after, counts in ((fallback, plain, (811, 2, 16, 24)),
+                                      (prior, matched, (74, 2, 4, 6)),
+                                      (prior, extended, (41, 0, 3, 3))):
+            stats = wild_unicode.stats(after)
+            self.assertEqual((stats["files"], stats["pages"]), (1000, 13550))
+            self.assertEqual((stats["replacements"], stats["nul"], stats["files_with_replacements"],
+                              stats["pages_with_replacements"]), counts)
+            for a, b in zip(before, after, strict=True):
+                if not a["problems"]:
+                    self.assertEqual(a["text_sha256"], b["text_sha256"], a["id"])
+                pages = {n: (bad, nul) for n, bad, nul in a["problems"]}
+                for n, bad, nul in b["problems"]:
+                    self.assertIn(n, pages)
+                    self.assertLessEqual(bad, pages[n][0])
+                    self.assertLessEqual(nul, pages[n][1])
+
     def test_unicode_all_pages(self):
         base = wild.PUBLISHED / "unicode"
         self.assertEqual(wild_unicode.report(base), (base / "README.md").read_text(encoding="utf-8"))
@@ -500,6 +603,17 @@ class FullDocuments(unittest.TestCase):
         self.assertEqual(len(repeat["documents"]), 1)
         wild.compare_repeat(after, repeat)
 
+    def test_integrated_public_and_standard_runs(self):
+        folder = integrated.FOLDER
+        self.assertEqual(integrated.render(folder), (folder / "README.md").read_text(encoding="utf-8"))
+        record = evidence("integration/public")["first"]
+        record["outcomes_sha256"] = "0"*64
+        with self.assertRaisesRegex(ValueError, "Public output digest changed"):
+            integrated.unpack("first", record)
+        record["changes"]["unlisted"] = {}
+        with self.assertRaisesRegex(ValueError, "Unknown input"):
+            integrated.unpack("first", record)
+
     def test_paint_performance(self):
         self.compare_controls("speed/controls", ["real-samples/shading-mesh7-cmyk"])
         self.compare_controls("speed/icc", [], count=8)
@@ -564,6 +678,42 @@ class FullDocuments(unittest.TestCase):
             self.assertEqual((r["sha256"], r["pdfjs"]), (base["sha256"], base["pdfjs"]["rgba_sha256"]))
             self.assertGreaterEqual(r["family"]["ssim"], max(0.98, r["single"]["ssim"]))
 
+    def test_scan_previews_and_lab_fonts(self):
+        from zipfile import ZipFile
+        scans = evidence("full/area-scans")
+        summary = wild_scans.summarize(scans)
+        self.assertEqual(scans["summary"], summary)
+        self.assertGreater(summary["after_ssim"], summary["before_ssim"])
+        self.assertLess(summary["after_mae"], summary["before_mae"])
+        self.assertEqual((summary["pages"], summary["improved"]), (1404, 200))
+        for before, after in zip(wild_scans.reference(), scans["documents"], strict=True):
+            metrics = before["native"]["vs_pdfjs"]
+            scores = metrics.get("ssim_by_target", [metrics["ssim"]])
+            self.assertTrue(all(b > a for a, b in zip(scores, after["ssim"], strict=True)), after["id"])
+        sample = evidence("full/standard-fonts")
+        for run, manifest in zip(scans["runs"], (MANIFEST, HOLDOUT), strict=True):
+            self.assertEqual(run["manifest_sha256"], sha256(manifest.read_bytes()).hexdigest())
+            self.assertEqual(run["selection"], ["acl-archive"])
+            for key in ("native_sha256", "wasm_sha256"):
+                self.assertEqual(run[key], sample[key])
+        with ZipFile(ROOT / "showcase/pdfjs.zip") as archive:
+            bundled = {Path(n).name: sha256(archive.read(n)).hexdigest() for n in archive.namelist()
+                       if n.startswith("standard_fonts/") and n.endswith((".ttf", ".pfb"))}
+        self.assertEqual(len(bundled), 14)
+        self.assertEqual(sample["fonts"], bundled)
+        source = {r["id"]: r for r in evidence("../baseline")["documents"] if "/base14-" in r["id"]}
+        self.assertEqual(set(source), {r["id"] for r in sample["documents"]})
+        self.assertEqual(len(sample["documents"]), 14)
+        for row in sample["documents"]:
+            before = source[row["id"]]
+            self.assertEqual(row["sha256"], before["sha256"])
+            self.assertEqual(row["pdfjs"], before["pdfjs"]["rgba_sha256"])
+            self.assertGreaterEqual(row["family"]["ssim"], max(0.98, row["single"]["ssim"]))
+        wrong = deepcopy(scans)
+        wrong["documents"][0]["wasm"] = "00"*32
+        with self.assertRaises(ValueError):
+            wild_scans.summarize(wrong)
+
     def test_truncated_streams(self):
         sample = evidence("recovery")
         validate_measurements(sample["documents"], sample["run"])
@@ -575,11 +725,14 @@ class FullDocuments(unittest.TestCase):
         for row, length in zip(sample["documents"], (25, 12), strict=True):
             base = source[row["id"]]
             self.assertEqual(row["sha256"], base["sha256"])
-            self.assertEqual(base["native"]["text_ok"], length == 25)
+            # The current baseline includes truncated-stream recovery. The
+            # shorter file still only contains one complete text operation.
             for e in ENGINES:
-                self.assertTrue(row[e]["rendered"])
+                self.assertTrue(row[e]["rendered"] and row[e]["text_ok"])
                 self.assertEqual(row[e]["text_chars"], length)
                 self.assertEqual(row[e]["text_sha256"], base["pdfjs"]["text_sha256"])
+                for key in ("rendered", "text_ok", "text_chars", "text_sha256", "rgba_sha256"):
+                    self.assertEqual(base[e][key], row[e][key], (row["id"], e, key))
             self.assertEqual(row["native"]["rgba_sha256"], row["wasm"]["rgba_sha256"])
 
     def test_thousand_complete_files(self):

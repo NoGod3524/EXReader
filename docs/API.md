@@ -1,12 +1,12 @@
 # EXReader C SDK API 参考
 
-本参考覆盖当前 `include/` 的 **20/20 个公开头文件、513/513 个公开函数声明（100%）**，
+本参考覆盖当前 `include/` 的 **20/20 个公开头文件、532/532 个公开函数声明（100%）**，
 按 **15/15 个模块**组织，每个模块附一个完整、独立的 C11 程序。
 17 个头文件声明函数，`exreader.h`、`exr/core.h` 为聚合入口，`exr/version.h` 提供版本宏。
 `EXR_API` 函数声明是本参考的统计口径；类型、枚举、宏和回调类型不另计为导出函数。
 
 原 SDK 文档验收时，Windows 聚合 DLL 的 427 个具名导出全部覆盖：**427/427（100%）**；
-当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 117 个未冻结声明。
+当前 [ABI 契约](../tools/abi/contract.json) 的 **396/396** 项也全部覆盖，另有 136 个未冻结声明。
 任务中的“约 389”是 [历史 ABI 快照](ABI.md) 的数值，不能作为当前总数。
 真实编译、运行与导出比对见 [示例验收](examples/README.md)、[编译输出](examples/compile-output.txt)、
 [运行输出](examples/test-output.txt)、[机器统计](examples/verification.json)。
@@ -20,8 +20,8 @@
 | 标注 | 本参考中函数数 | 含义 |
 |---|---:|---|
 | 稳定 | 396 | 已列入当前 ABI 1 符号契约；沿用现有交付冻结口径，不新增跨版本二进制布局保证 |
-| 实验 | 117 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
-| 内部 | 0 / 513 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
+| 实验 | 136 | 当前公开头文件已声明，尚未加入冻结清单。升级时核对签名与结构布局 |
+| 内部 | 0 / 532 | 当前公开声明没有内部入口。`src/` 私有函数及第三方依赖不属于 SDK 合约，不应由外部调用 |
 
 “内部”适用于所有仅出现在 `src/*_internal.h` 等私有声明中的实现，例如
 `exr_fail`、`exr_control_poll`、`exr_grow`、`exr_copy`（[私有基础头](../src/base_internal.h)）。
@@ -72,7 +72,7 @@ provider、读取源、分配内存的接口还可能传播相应回调、I/O、
 | 目录 | 17 | [toc.c](examples/toc.c) |
 | 书库与持久化 | 50 | [library.c](examples/library.c) |
 | 格式与转换 | 34 | [formats.c](examples/formats.c) |
-| 固定版面与 PDF | 23 | [pdf.c](examples/pdf.c) |
+| 固定版面与 PDF | 31 | [pdf.c](examples/pdf.c) |
 | 音频 | 76 | [audio.c](examples/audio.c) |
 
 以下示例源码与 `docs/examples/*.c` 一一对应；CMake 在完整测试构建中编译并链接它们，
@@ -2039,7 +2039,9 @@ int main(void) {
 
 **参数** 按缩放和旋转后的像素坐标指定左上角 x、y 和正整数宽高。页面索引从零开始。选项与 exr_fixed_render_ex 相同。
 
-**返回与失败** EXR_OK 时只分配分块画布。空区域、越界或无效比例返回 EXR_ARGUMENT，超出画布预算返回 EXR_LIMIT。
+**返回与失败** EXR_OK 时只分配分块画布。空区域、越界或无效比例返回 EXR_ARGUMENT，超出画布预算返回 EXR_LIMIT。渲染 PDF 局部区域时，引擎可跳过裁剪范围外的图像解码。验证整页请使用整页绘制接口。
+
+高倍缩放时可按可见范围分块。如果遇到 EXR_LIMIT，可尝试更小的分块。保持同一缩放比例并按整数像素平移原点，避免分块之间出现接缝。分块仍受单张源图像的解码上限约束。
 
 **线程** 同一对象的操作与销毁由宿主串行化。
 
@@ -4204,12 +4206,14 @@ int main(void) {
 **参数** 用同一文本快照调用 `exr_fixed_text_words`。按返回顺序读取 `words[order[i].word]`。
 `line` 是全页连续行号，`column` 按阅读方向编号，均从 0 开始。跨栏行的 `column` 为 `SIZE_MAX`。
 默认坐标向右、向上递增。`EXR_READING_Y_DOWN` 用于向下递增的坐标，
-`EXR_READING_RTL` 反转水平阅读方向。设置 `EXR_READING_VERTICAL` 或多数词带有
+`EXR_READING_RTL` 反转水平阅读方向。`EXR_READING_BIDI` 按含强方向字符的词数判断横排页面的主方向，
+在每行内重排反向词组，保留数字组内部顺序。并用 `EXR_READING_RTL` 可指定从右向左的主方向。
+设置 `EXR_READING_VERTICAL` 或多数词带有
 `EXR_REGION_VERTICAL` 时沿竖行自上而下读取，用 RTL 指定从右向左排竖行。
 
-**返回与失败** EXR_OK 返回按几何位置排列的词索引。算法从相邻行的重复起点估计最多三栏，
-按跨栏标题分段，识别与正文分隔的页眉、页脚。原始文本、词序和字节范围保持不变。
-复杂表格、混排和双向文字仍需要上层判断。空页返回 NULL/0。参数或标志错误返回 EXR_ARGUMENT，
+**返回与失败** EXR_OK 返回按几何位置排列的词索引。算法从相邻行的重复起点估计最多八栏，
+按跨栏标题分段，可分别判断上下两段的栏数，识别与正文分隔的页眉、页脚。原始文本、词序和字节范围保持不变。
+方向识别以词为单位，复杂表格和词内混排仍需要上层判断。空页返回 NULL/0。参数或标志错误返回 EXR_ARGUMENT，
 超过 262144 个词返回 EXR_LIMIT，分配失败返回 EXR_MEMORY。失败时清空输出。
 
 **线程** 不可变快照可并发读取，调用期间保持快照有效。
@@ -6408,6 +6412,20 @@ int main(int argc, char **argv) {
 
 **所有权** 输入只在调用时借用。调用 exr_pdf_navigation_free 释放整个数组。
 
+### `exr_pdf_document_navigation`
+
+**签名** `exr_status exr_pdf_document_navigation(exr_fixed_document *document,const exr_control *control, exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入已打开的 PDF 和可选 `control`。`out`、`count`、`refs` 和 `ref_count` 均必填。书签、结构元素和 MCID 引用沿用 `exr_pdf_navigation_read_ex` 的下标规则。
+
+**返回与失败** 成功返回 EXR_OK。已认证的文档可直接读取。解析失败、取消或超过限制时清空两组输出。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 快照与文档相互独立。用 `exr_pdf_navigation_free` 释放导航项，用 `exr_free` 释放引用数组。
+
 ### `exr_pdf_navigation_read_ex`
 
 **签名** `exr_status exr_pdf_navigation_read_ex(const void *data,size_t size, exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);`
@@ -6458,6 +6476,20 @@ int main(int argc, char **argv) {
 
 **所有权** 释放数组及所有标题和替代文本，释放后不能再引用。
 
+### `exr_pdf_document_ocgs`
+
+**签名** `exr_status exr_pdf_document_ocgs(exr_fixed_document *document,const exr_control *control, exr_pdf_ocg_item **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入已打开的 PDF 和可选 `control`，`out` 与 `count` 必填。层级、顺序和锁定标记与 `exr_pdf_ocg_read` 相同。`visible` 表示文件的默认状态，临时显示设置只影响视图。
+
+**返回与失败** 成功返回 EXR_OK，无图层时返回 NULL 和 0。读取失败、取消或超限时清空输出。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 文档只在调用期间借用。使用 `exr_pdf_ocg_free` 释放独立的图层快照。
+
 ### `exr_pdf_ocg_read`
 
 **签名** `exr_status exr_pdf_ocg_read(const void *data,size_t size, exr_pdf_ocg_item **out,size_t *count,exr_error *error);`
@@ -6494,19 +6526,48 @@ int main(int argc, char **argv) {
 
 **所有权** 释放图层数组、名称和意图字符串。释放后不能再引用。
 
+### `exr_pdf_get_layer_visibility`
+
+**签名** `exr_status exr_pdf_get_layer_visibility(exr_fixed_document *document, uint32_t object_number,int *visible,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `document` 为已打开的 PDF。`object_number` 是非零的图层对象号。`visible` 指向接收当前状态的整数，`error` 可以为 NULL。
+
+**返回与失败** 成功返回 EXR_OK，显示为 1，隐藏为 0。该值包括互斥组联动。`exr_pdf_document_ocgs` 仍返回初始状态。未知对象、缺少输出或非 PDF 文档返回 EXR_ARGUMENT。失败时清零可写输出。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 只借用文档，整数值归调用方。
+
 ### `exr_pdf_set_layer_visibility`
 
 **签名** `exr_status exr_pdf_set_layer_visibility(exr_fixed_document *document, uint32_t object_number,int visible,exr_error *error);`
 
 **ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
 
-**参数** `document` 是已打开的 PDF。`object_number` 取图层快照中的非零间接对象号。`visible` 为 0 时隐藏，为 1 时显示，为 -1 时恢复默认配置。后续整页和分块渲染使用该状态，文本提取仍包含隐藏内容。
+**参数** `document` 是已打开的 PDF。`object_number` 取图层快照中的非零间接对象号。`visible` 为 0 时隐藏，为 1 时显示，为 -1 时恢复该图层的默认值。后续整页、分块渲染和批注快照都应用图层状态。文本提取仍包含隐藏内容。
+显示图层会关闭同一 [互斥组](https://opensource.adobe.com/dc-acrobat-sdk-docs/standards/pdfstandards/pdf/PDF32000_2008.pdf#page=238) 的其他成员。若任一组内需关闭的成员处于锁定状态，则本次修改全部取消，返回 EXR_ARGUMENT。
 
 **返回与失败** 成功返回 EXR_OK。未知对象、锁定图层、无效开关或非 PDF 文档返回 EXR_ARGUMENT。读取图层配置失败时返回解析或输入错误。支持命名属性、XObject 的 /OC 和 OCMD 的四种 /P 策略。非空的 /VE 表达式优先于 /P 与 /OCGs。/And 和 /Or 至少接受一个操作数，/Not 只接受一个。操作数可以是嵌套表达式或图层。渲染时循环、未知运算符和无效操作数返回 EXR_FORMAT。每个表达式最多 64 层、4,096 个操作数，超限返回 EXR_LIMIT。
 
 **线程** 宿主串行调用同一文档的渲染和图层修改，禁止在回调中重入。
 
 **所有权** 图层状态随文档释放，不更改原 PDF 或已取得的快照。
+
+### `exr_pdf_document_signatures`
+
+**签名** `exr_status exr_pdf_document_signatures(exr_fixed_document *document,const exr_control *control, exr_pdf_signature_info **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** 传入已打开的 PDF 和可选 `control`，`out` 与 `count` 必填。结果按 `exr_pdf_signatures_read` 的顺序包含未签名字段。
+
+**返回与失败** 成功返回 EXR_OK。检查有效字节范围需要完整原文件，超过 128 MiB 时返回 EXR_LIMIT。没有签名值的远程文档保留按需读取。`covers_document` 只描述覆盖范围。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 使用 `exr_pdf_signatures_free` 释放结果。调用结束后可以独立释放文档。
 
 ### `exr_pdf_signatures_read`
 
@@ -6540,6 +6601,55 @@ int main(int argc, char **argv) {
 
 **所有权** 输入仅在调用期间借用。用 exr_pdf_signatures_free 释放数组及其全部字符串。
 
+### `exr_pdf_document_verify_signature`
+
+**签名** `exr_status exr_pdf_document_verify_signature(exr_fixed_document *document,size_t index, const exr_control *control,exr_pdf_signature_check *out,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `document` 是已打开的 PDF。`index` 是 `exr_pdf_document_signatures` 返回的零基序号，`control` 可省略，`out` 必填。
+
+**返回与失败** EXR_OK 表示得到了检查结论，需要读取 `out->state`。沿用 `exr_pdf_signature_verify` 的完整性判断和文档覆盖限制。索引越界返回 EXR_ARGUMENT。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 调用方提供结果结构。检查期间借用原文件字节，按需分配的输入缓冲由库释放。
+
+### `exr_pdf_signature_verify_ex`
+
+**签名** `exr_status exr_pdf_signature_verify_ex(const void *data,size_t size,size_t index, const exr_pdf_trust_options *policy,exr_pdf_signature_report *out,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `data` 和 `size` 提供未加密的完整输入，`index` 是 `exr_pdf_signatures_read` 中从零开始的字段序号。`policy` 可为 NULL，此时只检查完整性。启用证书检查时，令 `struct_size = sizeof(exr_pdf_trust_options)`，填写 `time_utc`（`YYYYMMDDHHMMSSZ`）、宿主信任的 CA 根证书集合 `anchors` 和可选的完整撤销列表 `crls`。各集合按 DER 顺序拼接，分别限 32 项、4 MiB。`out` 必填，`error` 可为 NULL。
+
+**返回与失败** EXR_OK 表示取得报告。先读 `integrity.state`，通过后再分别检查 `chain` 和 `revocation`。只有宿主提供的根证书能建立信任。`chain_length` 包含签名者和根，`ec_bits` 表示椭圆曲线位数。已验证的时间戳另有 `imprint_bits` 和 `timestamp_utc`。参数或策略编码无效返回 EXR_ARGUMENT，超出字节上限返回 EXR_LIMIT。错误时清空可写输出。
+
+**线程** 独立调用可并发。
+
+**所有权** 输入和策略只在调用期间借用。报告内联，无需释放。
+
+证书路径依照 [X.509](https://www.rfc-editor.org/rfc/rfc5280.html) 在给定的时点检查签名、有效期和用途。
+文档签名者需允许签名，存在 EKU 时检查[文档签名用途](https://www.rfc-editor.org/rfc/rfc9336.html)。
+时间戳签发者必须有关键的、单一的时间戳 EKU，签发时间须在其有效期内。晚于验证时点的时间戳返回 `EXR_PDF_CHAIN_FUTURE`。
+只在路径有效且每一级签发者都有唯一、有效、签名通过的完整 CRL 时报告 `EXR_PDF_REVOCATION_CLEAR`。
+缺失、过期或签名错误的撤销记录不能证明证书未被撤销。无策略时返回 UNCHECKED，路径或列表不完整时为 UNKNOWN。
+验证器不读取系统信任库或系统时钟，不访问在线 OCSP 服务，不评估 PDF 后续修改的合法性。
+
+### `exr_pdf_document_verify_signature_ex`
+
+**签名** `exr_status exr_pdf_document_verify_signature_ex(exr_fixed_document *document,size_t index, const exr_pdf_trust_options *policy,const exr_control *control,exr_pdf_signature_report *out,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf.h](../include/exr/pdf.h)。
+
+**参数** `document` 是已打开的 PDF，可复用口令验证与分段数据源。`index` 按 `exr_pdf_document_signatures` 的顺序从零计，`control` 可为 NULL。`policy` 可为 NULL，此时只检查完整性。启用证书检查时，令 `struct_size = sizeof(exr_pdf_trust_options)`，填写 `time_utc`（`YYYYMMDDHHMMSSZ`）、宿主信任的 CA 根证书集合 `anchors` 和可选的完整撤销列表 `crls`。各集合按 DER 顺序拼接，分别限 32 项、4 MiB。`out` 必填，`error` 可为 NULL。
+
+**返回与失败** 沿用 `exr_pdf_signature_verify_ex` 的报告和状态。取消读取返回 EXR_CANCELLED。验证完整覆盖需要取得所有签名字节。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 文档仍归调用者。策略和控制参数在调用期间有效，报告无需释放。
+
 ### `exr_pdf_signature_verify`
 
 **签名** `exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t index, exr_pdf_signature_check *out,exr_error *error);`
@@ -6551,11 +6661,13 @@ int main(int argc, char **argv) {
 **返回与失败** EXR_OK 表示取得验签结果。只有 `state == EXR_PDF_SIG_VALID` 表示整份输入通过嵌入公钥的密码学验证。
 先要求文件只排除本字段的 /Contents，再校验 [CMS](https://www.rfc-editor.org/rfc/rfc5652.html) 摘要、签名属性和签名。
 支持 `adbe.pkcs7.detached` 和带 SHA-256 [SigningCertificateV2](https://www.rfc-editor.org/rfc/rfc5035.html) 绑定的 `ETSI.CAdES.detached`。
-仅处理 DER、一个以颁发者和序列号标识的签名者、SHA-256/384/512 和 2048 至 8192 位的 RSA 通用公钥。
+支持 `ETSI.RFC3161` [文档时间戳](https://www.rfc-editor.org/rfc/rfc3161.html)，分别核对文档摘要、TSTInfo 签名和[签发者绑定](https://www.rfc-editor.org/rfc/rfc5816.html)。
+旧式 ESSCertID 的 SHA-1 仅用于识别时间戳证书。文档摘要和签名支持 SHA-256/384/512。
+仅处理 DER 和一个以颁发者和序列号标识的签名者。可用 [ECDSA](https://www.rfc-editor.org/rfc/rfc5753.html)（P-256、P-384、P-521）或 2048 至 8192 位 RSA 通用公钥。
 可用 PKCS#1 v1.5 或 [PSS](https://www.rfc-editor.org/rfc/rfc4056.html)，PSS 要求 MGF1 与摘要同算法并核对盐长度。
 `digest_bits` 和 `rsa_bits` 表示已识别的摘要及模数位数。`pss` 为 1 表示 PSS。
 `has_certificate` 为 1 时，`certificate_sha256` 是签名者证书完整 DER 的 32 字节 SHA-256，可与宿主另行取得的可信指纹比对。
-本接口不连接网络，不判断证书链、有效期、吊销状态、签名时间或姓名的真实性。
+本接口不连接网络。独立判断路径和吊销状态需调用 `exr_pdf_signature_verify_ex` 并提供信任策略。
 
 | state | 含义 |
 | --- | --- |
@@ -6718,6 +6830,20 @@ Legacy PPT M2：`.ppt` 扩展名或 OLE2 签名进入内置 CFB/PowerPoint 记�
 
 **所有权** 值返回，无需释放。
 
+### `exr_pdf_document_forms`
+
+**签名** `exr_status exr_pdf_document_forms(exr_fixed_document *document,const exr_pdf_form_options *options, exr_pdf_form_field **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 读取已打开 PDF 的 AcroForm 字段。`options` 可省略，字段数、控件数、深度、文字预算及取消控制与 `exr_pdf_form_read` 相同。`out` 和 `count` 必填。
+
+**返回与失败** 成功返回 EXR_OK，无字段时返回 NULL 和 0。文档已认证时允许读取。字段树无效、超限或取消时不返回部分结果。加密 PDF 仍不支持写回。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 用 `exr_pdf_form_free` 释放独立快照，字段字符串和控件由快照持有。
+
 ### `exr_pdf_form_read`
 
 **签名** `exr_status exr_pdf_form_read(const void *data,size_t size,const exr_pdf_form_options *options, exr_pdf_form_field **out,size_t *count,exr_error *error);`
@@ -6818,6 +6944,99 @@ Helvetica 字宽或传入字体的塑形结果自动折行。优先采用 Unicod
 **线程** 同一字体对象的使用和销毁由宿主串行化。
 
 **所有权** 借用输入、修改和字体，用 exr_free 释放输出。
+
+布局接口解析 [XFA 模板](https://pdfa.org/norm-refs/XFA-3_3.pdf#page=841) 的定位、上下与左右流式排列、表格、重复组和分页区域。优先采用完整 SOM 路径唯一匹配的混合表单控件矩形。
+纯动态页面由模板估算。每页使用第一个内容区域，末页母版可重复。复杂富文本、跨页断行、事件驱动的显隐和绘图需要宿主处理。输出为字段快照，不替换 PDF 页树。
+单包上限 8 MiB，模板最多 64 层、32,768 个布局节点和 4,096 个字段实例。
+
+数值计算支持括号、四则运算、相对字段名、显式索引和集合通配符。[FormCalc](https://helpx.adobe.com/pdf/aem-forms/6-2/scripting-basics.pdf#page=75) 函数包括 Sum、Avg、Count、Min、Max、Abs 和 Round。
+还识别数值字段的 `rawValue` 算术表达式、父实例索引和母版页码。对于两个同级数据节点的空值判断，按完整表达式选择首个存在的节点。两个节点都缺失时报告 UNRESOLVED。调用不运行通用脚本。计算值最多保留六位小数，绝对值上限为 10¹²。
+在流式容器中按实际子项排布分页，`keep intact` 组在换页前先测量整体高度。定位容器和独立控件保留模板的最小高度。输出是交互控件的几何近似，不能作为完整的打印页面。
+每个字段单独报告 PLAIN、COMPUTED、UNSUPPORTED、UNRESOLVED 或 INVALID。绑定路径与模板路径可能不同。
+
+### `exr_pdf_xfa_layout_read`
+
+**签名** `exr_status exr_pdf_xfa_layout_read(const void *data,size_t size,const exr_control *control, exr_pdf_xfa_field **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `data`、`size` 指定完整未加密 PDF。`control` 可选。`out`、`count` 必填。`error` 可为 NULL。
+
+**返回与失败** 成功时按模板顺序返回展开后的字段，最后附加母版字段。没有模板时返回 NULL 和 0。坐标为页面左上角起算的点数，依次为左、上、宽、高。`template_path` 标识实例，`path` 只在绑定到现有数据叶节点时提供。`EXR_PDF_XFA_WIDGET` 表示来自同名 PDF 控件，`EXR_PDF_XFA_APPROXIMATE` 表示使用了替代尺寸或近似布局。解析错误、取消或资源超限时清空结果。
+
+**线程** 独立调用可并发。
+
+**所有权** 字符串和记录由快照持有。使用 `exr_pdf_xfa_layout_free` 成对释放。
+
+### `exr_pdf_document_xfa_layout`
+
+**签名** `exr_status exr_pdf_document_xfa_layout(exr_fixed_document *document,const exr_control *control, exr_pdf_xfa_field **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `document` 为已打开的 PDF，可复用认证或分段数据源。`control` 可选。`out` 和 `count` 必填。
+
+**返回与失败** 返回内容与 `exr_pdf_xfa_layout_read` 一致。只读布局不写回计算结果。无效文档返回 EXR_ARGUMENT。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 调用后可独立使用快照。使用 `exr_pdf_xfa_layout_free` 释放。
+
+### `exr_pdf_document_xfa_preview`
+
+**签名** `exr_status exr_pdf_document_xfa_preview(exr_fixed_document *document,const exr_pdf_form_change *changes, size_t change_count,const exr_control *control,exr_pdf_xfa_field **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `document` 为打开的 PDF。`changes` 使用 `template_path` 定位字段，每项传入一个 UTF-8 值，`change_count` 不超过 4,096。允许零处修改。`out` 与 `count` 必填。
+
+**返回与失败** 返回包含临时输入和计算结果的独立布局。可预览没有数据叶节点的空白模板。重复、未知、只读路径和违反已支持约束的值返回 EXR_ARGUMENT。遇到不支持的公式保留原值并报告字段状态。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 修改列表只在调用期间借用。释放结果调用 `exr_pdf_xfa_layout_free`。原 PDF 和后续快照保持不变。
+
+### `exr_pdf_xfa_layout_free`
+
+**签名** `void exr_pdf_xfa_layout_free(exr_pdf_xfa_field *fields,size_t count);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 传入布局读取或预览接口返回的 `fields` 与原始 `count`。
+
+**返回与失败** 无返回值。接受 NULL。
+
+**线程** 不得在其他线程仍使用这份快照时释放。
+
+**所有权** 同时释放数组和全部内联引用的字符串。释放后指针失效。
+
+### `exr_pdf_xfa_write_calculated`
+
+**签名** `exr_status exr_pdf_xfa_write_calculated(const void *data,size_t size,const exr_pdf_form_change *changes, size_t count,const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** `data` 和 `size` 为未加密的完整输入。`changes` 按已绑定的 `path` 指定 1 至 4,096 项修改。每个字段提供一个字符串。`options` 可为 NULL。`out`、`out_size` 必填。
+
+**返回与失败** 先校验手动修改，再按依赖关系计算。成功时将手动值和派生值一起增量保存。缺失计算目标、循环、除零和不支持的表达式返回 EXR_UNSUPPORTED。沿用 `exr_pdf_xfa_write` 的权限、签名和混合表单限制。任一步失败均清空输出。
+
+**线程** 独立调用可并发。共用外观字体时由宿主串行化。
+
+**所有权** 原数据和修改只在调用期间借用。新文件由调用方用 `exr_free` 释放。
+
+### `exr_pdf_document_xfa`
+
+**签名** `exr_status exr_pdf_document_xfa(exr_fixed_document *document,const exr_control *control, exr_metadata_entry **out,size_t *count,exr_error *error);`
+
+**ABI** 实验。声明见 [pdf_edit.h](../include/exr/pdf_edit.h)。
+
+**参数** 传入已打开的 PDF 和可选 `control`，`out` 与 `count` 必填。返回 XFA 数据集中简单叶节点的索引路径和值，路径规则与 `exr_pdf_xfa_read` 相同。
+
+**返回与失败** 成功返回 EXR_OK，没有可读取数据时返回 NULL 和 0。XML 解析失败、取消或超限时清空输出。该接口只读。
+
+**线程** 同一文档的读取、渲染和释放由调用方串行执行。
+
+**所有权** 用 `exr_metadata_free` 释放结果。快照可在文档关闭后使用。
 
 ### `exr_pdf_xfa_read`
 

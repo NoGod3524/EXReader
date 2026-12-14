@@ -9,6 +9,7 @@ const bytes = path => readFile(new URL(path,import.meta.url));
 const wasmBinary = await bytes("../wasm/exreader.wasm");
 const fallback = await bytes("./fixtures/fonts/fallback.ttf");
 const encrypted = await bytes("./fixtures/pdf-crypto/r4-objects.pdf");
+const protectedForm = await bytes("./fixtures/pdf-crypto/r6-inspect.pdf");
 const links = await bytes("./fixtures/pdf-reader-links.pdf");
 const chunkSize = 4096;
 const tile = {x:4,y:5,w:12,h:17,scale:2};
@@ -137,7 +138,8 @@ function sparsePart(start,end) {
 let requests=[], stalled, concurrent=0, peak=0, waiting=[];
 const server=createServer((req,res)=>{
   const data=req.url==="/xref-stream" ? streamDirectory : req.url==="/ordinary" ? ordinary : req.url==="/encrypted" ? encrypted :
-    req.url==="/links" ? links : req.url==="/resources" ? resources : linear;
+    req.url==="/links" ? links : req.url==="/resources" ? resources :
+    req.url==="/protected-form" ? protectedForm : linear;
   const range=/^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? "");
   if (req.url==="/missing") { res.writeHead(404).end(); return; }
   if (!range || req.url==="/full" || (req.url==="/late-full" && +range[1]!==0)) {
@@ -282,6 +284,8 @@ async function checkEngine(create) {
 
     assert.equal(await pdf.openUrl(base+"/sparse"),1);
     assert.equal((await pdf.render(0,8)).height,8);
+    for (const method of ["ocgs","signatures","xfaFields","outline"]) assert.deepEqual(await pdf[method](),[]);
+    assert.deepEqual(await pdf.formFields(0),[]);
     assert.deepEqual(pdf.streamStats(),{linearized:false,rangeSupported:true,contentLength:sparseSize,
       chunksFetched:2,bytesFetched:131071});
     await assert.rejects(pdf.save(),/128 MiB/);
@@ -295,6 +299,13 @@ async function checkEngine(create) {
     assert.equal(await pdf.text(0),"Secret text");
     await assert.rejects(pdf.text(1));
     assert.equal(await pdf.text(0),"Secret text");
+    assert.equal(await pdf.openUrl(base+"/protected-form",{chunkSize:83,password:"reader"}),1);
+    assert.equal((await pdf.outline())[0].title,"Contents");
+    assert.equal((await pdf.ocgs())[0].name,"Diagram");
+    assert.equal((await pdf.formFields(0))[0].values[0],"Blue");
+    assert.equal((await pdf.xfaFields())[0].value,"Blue");
+    assert.equal((await pdf.signatures())[0].fieldName,"Approval");
+    assert.equal((await pdf.verifySignature(0)).status,"unsigned");
     assert.equal(await pdf.openUrl(base+"/resources",{chunkSize}),1);
     requests=[];
     assert.deepEqual(await pdf.render(0,160),nested);

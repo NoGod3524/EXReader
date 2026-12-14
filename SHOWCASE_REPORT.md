@@ -1,5 +1,7 @@
 # EXReader render lab validation
 
+For the shipped WASM module, see the [full-page comparison in Chrome and Firefox](tools/hell_corpus/wild/integration/README.md#full-browser-runs). It covers all 1,000 public documents in both direct and Worker modes. The sample measurements below retain their original build identities.
+
 ## Run it
 
 On Windows x64 with Python 3.10+ and Chrome or Edge installed, double-click [Start-Showcase.cmd](showcase/Start-Showcase.cmd). It opens a dedicated browser on an available loopback port. The DLL, WASM, pdf.js, fonts and PDFs are in the checkout. The standalone [landing page](showcase/landing.html) and [recorded charts](showcase/evidence/charts.html) also open directly from disk.
@@ -13,6 +15,8 @@ python showcase/server.py --open --port 0
 Linux and macOS can supply an aggregate shared library using `--library`. A manually opened browser tab can run the race. The dedicated Chromium-family browser launched by `--open` also supplies process-tree memory measurements. The live workbench requires its local HTTP server.
 
 ## Recorded head-to-head
+
+The historical charts below cover revision `bd2b15a6c`. The raw samples identify each binary by SHA-256. See [build provenance](#build-provenance) for the current viewer and the [PDF comparison](docs/validation/PDFJS_200_BENCHMARK.md) for the larger corpus.
 
 [Raw per-page samples](showcase/evidence/head-to-head.json) · [Interactive charts](showcase/evidence/charts.html) · [Canvas comparison](showcase/evidence/render-comparison.png)
 
@@ -51,15 +55,16 @@ The balanced before/after experiment measured the median for mixed-script bounda
 
 ## Build provenance
 
-The checkout started at bd2b15a6c. The native and WASM builds compile the branch’s existing C sources. Windows x64 Release used GCC 16.2.0, CMake 4.4.2, Ninja and EXR_REPRODUCIBLE=ON. The 497 exported names of the shipped PE binary hash to 9229a2bae38e36b5dae02e109956599de5c7350270dccd1d720e635557df6d9e, the same sorted-name SHA-256 as the native audit.
+The bundled Windows x64 Release library was built with UCRT GCC 16.2.0, CMake 4.4.2, Ninja, the default codecs and `EXR_REPRODUCIBLE=ON`. The SHA-256 of the 532 sorted PE export names, one per line with a final LF, is `1210be355c7d0e5c71f0bd51003952efac5d5b148fd5245a6a93bb6aa0fa2601`. All 396 stable names were present.
 
 | Shipped artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Windows x64 exreader.dll | 9,334,784 | f46b2b57caefccf237e6c7b02a887138d09d839f36b730286080fd26234a1730 |
-| PDF exreader.wasm | 1,277,064 | 89f82db677b4961338a81c6b655f1a14cf84482748aab036e9f57a200bc6858b |
-| Emscripten exreader.js | 17,663 | 1719efb834fcdc5a8949db511ba1e949e8f7fb3df19edb9a7d5ddaf331b157b4 |
+| Windows x64 exreader.dll | 11,083,264 | 4e5acef7e7b2175d3217745bc272a86bfd8d21f3988d050701b476a1db2f08d9 |
+| PDF exreader.wasm | 2,444,330 | 32a6c766eb86d8c210fb8706a78dd2bc8143316570d803cd1d61937deea0ec30 |
+| Emscripten exreader.js | 28,272 | c001bc639df9e488db0b47ae4849a4d7acea1e02085144ceac820af7466f1613 |
+| notices.zip | 68,690 | 84a12f6e775ef4d8661a38981bfaff298562f483f3b5f5bbd7b8d6597eee4313 |
 
-No emcc, WASI SDK or wasm-target clang was found on the initial command path. Emscripten 4.0.21 was installed and activated under the worktree’s ignored build directory. The separate wasm/CMakeLists.txt links a small C adapter to EXReader::exr_pdf. A POSIX feature declaration enables fileno on this target. The native C headers and presets retain their original definitions. The PDF module supports open, page count, render-to-RGBA and text extraction. Its component selection omits encryption, ICC conversion and JPEG 2000. [WASM rebuild and API](wasm/README.md) · [Runtime notices](showcase/runtime/README.md)
+Emscripten 4.0.21 built the PDF module with Mbed TLS, Little CMS for ICC colour conversion and OpenJPEG for JPEG 2000. The extended reader supports range requests, RGBA rendering, text extraction and incremental editing in both direct and Worker modes. [WASM rebuild and API](wasm/README.md) · [Runtime notices](showcase/runtime/README.md)
 
 ## Reproduce
 

@@ -32,6 +32,7 @@ struct exr_canvas {
   unsigned gray_groups; /* active group blends in DeviceGray */
   unsigned cmyk_groups; /* active group blends in DeviceCMYK */
   unsigned fixed_bitmap; /* Private canvas owned by fixed_render. */
+  unsigned partial_tile; /* Only a cropped part of a fixed page was requested. */
   uint32_t tile_x,tile_y; /* Page pixel origin for screen-space dithering. */
   int offset_x,offset_y; /* canvas coordinate of the active working buffer's top-left */
   size_t canvas_width,canvas_height; /* device extent, independent of the active buffer */

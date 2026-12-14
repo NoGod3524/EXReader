@@ -71,6 +71,10 @@ WEB int web_fonts(const exr_font_input *inputs,size_t count) {
 }
 WEB int web_font(const void *bytes, size_t size) {
     exr_font_input input = {bytes, size, 0};
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    extern void exr_web_release_display(void);
+    if (!size) exr_web_release_display();
+#endif
     exr_font_free(fallback);
     fallback = NULL;
     return size ? exr_font_create(&input, 1, &fallback, &error) : EXR_OK;

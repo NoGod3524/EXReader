@@ -1,0 +1,374 @@
+{
+  "schema": 2,
+  "commit": "5a2f9dd4fc2f181967f9a6009028ae5d0a7f9180",
+  "openssl": "OpenSSL 3.5.7 9 Jun 2026 (Library: OpenSSL 3.5.7 9 Jun 2026)",
+  "pypdf": "6.16.1",
+  "documents": [
+    {
+      "name": "certified.pdf",
+      "sha256": "b815a123ac80b1eb7b1a334507dbac0f2a479d37dfcf8f7ea9802ede6b264cd2",
+      "size": 102363,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            9190,
+            41960,
+            26401
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            68490,
+            101260,
+            1103
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    },
+    {
+      "name": "legacy.pdf",
+      "sha256": "d42c9752348a4c3e5508b3537a7ad84c3f53cf39955374b13c01e8ffd29bdbb6",
+      "size": 68160,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            9190,
+            41960,
+            26200
+          ],
+          "profile": "/adbe.pkcs7.detached",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    },
+    {
+      "name": "object-stream.pdf",
+      "sha256": "410ea077acfee226422c2bb0922d0a6c8bc3a5318ee3b3c16d28a01a2e9b590c",
+      "size": 67881,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            553,
+            33323,
+            819
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            34271,
+            67041,
+            840
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    },
+    {
+      "name": "pades-b-b.pdf",
+      "sha256": "cddf2c266dacc0ef004608be9f41e908d636221db8bc5de1cca620fdbb9ec4a2",
+      "size": 68217,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            9190,
+            41960,
+            26257
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    },
+    {
+      "name": "pades-b-lt.pdf",
+      "sha256": "ceb4ed0b25fbffad7f0f0afc32b90d6ffbf5fc3ce16f1892a4e3a50b88cda4d4",
+      "size": 69727,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            9190,
+            41960,
+            26257
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    },
+    {
+      "name": "pades-b-lta.pdf",
+      "sha256": "d6749728e31f6fbd7d2d08b0c1f2212d748ef563c01d4e6515ea6bae2050aee9",
+      "size": 103571,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            9190,
+            41960,
+            26257
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            70364,
+            103134,
+            437
+          ],
+          "profile": "/ETSI.RFC3161",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch",
+          "timestamp_utc": "20260902025421Z",
+          "ec_bits": 384,
+          "imprint_bits": 256,
+          "digest_bits": 512
+        }
+      ]
+    },
+    {
+      "name": "pades-b-t.pdf",
+      "sha256": "64afcc822b77352be36b316f60f04d3476f7de02ea636d95228a21c67b899c26",
+      "size": 68217,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            9190,
+            41960,
+            26257
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    },
+    {
+      "name": "signed-into-fields.pdf",
+      "sha256": "ec4d97ab2772ee34546c700245e6f2d0adb5f96e2e09164788af024fff3fbc05",
+      "size": 118156,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            59651,
+            92421,
+            25735
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            1019,
+            33789,
+            25733
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    },
+    {
+      "name": "six-signatures.pdf",
+      "sha256": "9f6ce69a244d0a806a9f2ce7d6b1cb12e2e0071c8d46fedd07d6a21a9f0bbf9c",
+      "size": 212467,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            9190,
+            41960,
+            965
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            43054,
+            75824,
+            980
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            76933,
+            109703,
+            995
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            110827,
+            143597,
+            1010
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            144736,
+            177506,
+            1024
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            178659,
+            211429,
+            1038
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    },
+    {
+      "name": "tagged.pdf",
+      "sha256": "d7e5c11941220a853676ed7d2b7850299a82ccc16cfd2e3028a6fdf0c8ed6d15",
+      "size": 87694,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            28012,
+            60782,
+            26912
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    },
+    {
+      "name": "two-seals.pdf",
+      "sha256": "069a7f8f4cde1a517ff22c081dc8704ec5df0b4c6ba47a7fd1ce78d7775cd17f",
+      "size": 123517,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            9190,
+            41960,
+            26244
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            68333,
+            101103,
+            22414
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    },
+    {
+      "name": "xref-stream.pdf",
+      "sha256": "75396552b84fd630addf26786c4a539a37838e1832c4d4c6e5f65986f7aefbf9",
+      "size": 67890,
+      "signatures": [
+        {
+          "byte_range": [
+            0,
+            544,
+            33314,
+            835
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "incomplete-coverage",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        },
+        {
+          "byte_range": [
+            0,
+            34278,
+            67048,
+            842
+          ],
+          "profile": "/ETSI.CAdES.detached",
+          "current": "valid",
+          "revision": "valid",
+          "changed": "digest-mismatch"
+        }
+      ]
+    }
+  ],
+  "native_sha256": "9e2203cb05ef50fa804eca3deacfdd5a456d0db515e5c2b5fca2f9a9dda7410e",
+  "wasm_sha256": "9f75b6d827d7d08976a24dcc92124ef628eb702b15030e3c6e835cc26860f548"
+}

@@ -1,16 +1,60 @@
 // SPDX-License-Identifier: MIT
 import createEXReader from "./exreader.js";
 import { abortError, checkAbort, openHTTP } from "./range.mjs";
-export { renderTextLayer, renderAnnotationLayer } from "./layers.mjs";
+export { renderTextLayer, renderAnnotationLayer, renderXfaLayer } from "./layers.mjs";
 export { createPDFWorkerEngine } from "./worker-client.mjs";
 export { createPDFWorkerPool } from "./worker-pool.mjs";
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
+// Keep byte offsets in the original text. The reading copy is a
+// convenience view, built only from the word permutation.
+function readingCopy({text,words,readingOrder}) {
+  if (!readingOrder.length) return text;
+  const parts=[];
+  let previous=null,last="";
+  for (const item of readingOrder) {
+    const next=words[item.word].text;
+    if (previous) {
+      if (previous.line!==item.line) parts.push(previous.column===item.column ? "\n" : "\n\n");
+      else if (!/^[,.;:!?،؛؟。、，；：！？）\])}]/u.test(next) && !/[（[(\{]$/u.test(last) &&
+               !(/[\u3040-\u30ff\u3400-\u9fff]$/u.test(last) && /^[\u3040-\u30ff\u3400-\u9fff]/u.test(next)))
+        parts.push(" ");
+    }
+    parts.push(next);last=next;previous=item;
+  }
+  return parts.join("");
+}
 const bytesOf = data => {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (!(data instanceof Uint8Array)) throw new TypeError("Expected Uint8Array or ArrayBuffer");
   return data;
 };
+function trustInput({trustAnchors,crls=[],validationTime}) {
+  if (!Array.isArray(trustAnchors) || !trustAnchors.length ||
+      typeof validationTime!=="string" || !/^\d{14}Z$/.test(validationTime))
+    throw new TypeError("Expected DER trust anchors and validationTime YYYYMMDDHHMMSSZ");
+  const buffers=[];
+  function bundle(items) {
+    if (!Array.isArray(items) || items.length>32) throw new TypeError("Expected up to 32 DER items");
+    let size=0;
+    for (const item of items) {
+      const bytes=bytesOf(item);
+      size+=bytes.length;
+      if (!bytes.length || size>4*1024*1024) throw new RangeError("Invalid DER bundle size");
+      buffers.push(bytes);
+    }
+    return size;
+  }
+  const roots=bundle(trustAnchors), result=new Uint8Array(19+roots+bundle(crls));
+  new DataView(result.buffer).setUint32(0,roots,true);
+  result.set(encoder.encode(validationTime),4);
+  let pos=19;
+  for (const bytes of buffers) {
+    result.set(bytes,pos);
+    pos+=bytes.length;
+  }
+  return result;
+}
 const cString = value => {
   if (typeof value !== "string" || value.includes("\0")) throw new TypeError("Expected a string without NUL");
   return value + "\0";
@@ -36,6 +80,7 @@ function passwordBytes(password) {
 export async function createPDFEngine({ fallback, wasmBinary } = {}) {
   const m = await createEXReader(wasmBinary ? { wasmBinary: bytesOf(wasmBinary) } : {});
   const extended = typeof m._web_inspect === "function";
+  const snapshots = !!m._web_document_snapshots?.();
   let source=null, stream=null, destroyed=false, count=0;
   const visibility=new Map();
   let tail=Promise.resolve(), queued=0, epoch=0, active=null;
@@ -156,9 +201,9 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       return {width,height,rgba};
     } finally { m._web_release_pixels(); }
   }
-  function inspect(kind,i=0,flags=0) {
-    requireReader(); page(kind===8 ? 0 : i);
-    const bytes=kind>=4 ? source : kind===1 && flags ? Uint8Array.of(flags) : new Uint8Array();
+  function inspect(kind,i=0,flags=0,payload) {
+    requireReader(); page(kind===8 || kind===10 || kind===12 ? 0 : i);
+    const bytes=payload ?? (kind>=4 && !snapshots ? source : kind===1 && flags ? Uint8Array.of(flags) : new Uint8Array());
     return scoped(()=>map(input(bytes,(p,n)=>invoke("web_inspect",kind,i,p,n)),status=>{
       check(status);
       const result=JSON.parse(decoder.decode(copyBytes(m._web_result(),m._web_result_size())));
@@ -170,6 +215,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
         result.mcids??=[];
         for (const list of [result.spans,result.words,result.mcids])
           for (const span of list) span.text=decoder.decode(bytes.subarray(span.start,span.end));
+        result.readingText=readingCopy(result);
       }
       return result;
     }),()=>{
@@ -269,6 +315,7 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     });
     const list=encoder.encode(strings.join(""));
     if (list.length>8*1024*1024) throw new RangeError("Form input too large");
+    if (xfa===3) return inspect(12,pairs.length,0,list);
     let bytes;
     try {
       input(source,(p,n)=>input(list,(v,l)=>check(m._web_edit_fields(p,n,xfa,v,l,pairs.length))));
@@ -297,26 +344,32 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
         check(status); return decoder.decode(textBytes());
       }),()=>m._web_release_text());
     },
-    textLayer(i,{rtl=false,vertical=false,yDown=false}={}) {
-      return inspect(1,i,(rtl?1:0)|(vertical?2:0)|(yDown?4:0));
+    textLayer(i,{rtl=false,vertical=false,yDown=false,bidi=false}={}) {
+      return inspect(1,i,(rtl?1:0)|(vertical?2:0)|(yDown?4:0)|(bidi?8:0));
     },
     annotations,
     links: i=>map(annotations(i),items=>items.filter(a=>a.kind==="Link" && (a.uri || a.page!==null))),
     metadata: ()=>map(inspect(3),Object.fromEntries),
-    ocgs: ()=>map(inspect(6),items=>items.map(item=>({...item,defaultVisible:item.visible,
+    ocgs: ()=>map(inspect(6),items=>items.map(item=>item.defaultVisible!==undefined ? item : ({...item,defaultVisible:item.visible,
       visible:visibility.get(item.objectNumber) ?? item.visible}))),
     signatures: ()=>inspect(7),
-    verifySignature(index,{certificateSha256}={}) {
+    verifySignature(index,{certificateSha256,trustAnchors,crls,validationTime}={}) {
       if (!Number.isSafeInteger(index) || index<0 || index>=4096) throw new RangeError("Invalid signature index");
       if (certificateSha256!==undefined && (typeof certificateSha256!=="string" ||
           !/^[0-9a-f]{64}$/i.test(certificateSha256))) throw new TypeError("Expected a SHA-256 certificate fingerprint");
-      return map(inspect(8,index),result=>({
-        ...result,
-        integrityValid:result.status==="valid",
-        certificatePinMatches:!certificateSha256 || !result.certificateSha256 ? null :
-          certificateSha256.toLowerCase()===result.certificateSha256,
-        chainChecked:false,
-      }));
+      const policy=trustAnchors!==undefined || crls!==undefined || validationTime!==undefined;
+      if (policy && !snapshots) throw new Error("PDF certificate validation requires a newer WASM build");
+      const input=policy ? trustInput({trustAnchors,crls,validationTime}) : undefined;
+      return map(inspect(policy ? 10 : 8,index,0,input),result=>{
+        const integrityValid=result.status==="valid";
+        const certificatePinMatches=!certificateSha256 || !result.certificateSha256 ? null :
+          certificateSha256.toLowerCase()===result.certificateSha256;
+        const check={...result,integrityValid,certificatePinMatches,
+          chainChecked:policy && !!result.chainStatus && result.chainStatus!=="unchecked"};
+        if (policy) check.trusted=integrityValid && result.chainStatus==="valid" &&
+          result.revocationStatus==="clear" && (!certificateSha256 || certificatePinMatches===true);
+        return check;
+      });
     },
     setLayerVisibility(objectNumber,visible) {
       requireReader();page(0);
@@ -339,7 +392,10 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
     },
     formFields: i=>map(inspect(4,i),fields=>fields.map(f=>({...f,readOnly:!!(f.flags&1),required:!!(f.flags&2)}))),
     xfaFields: ()=>map(inspect(9),items=>items.map(([path,value])=>({path,value}))),
+    xfaLayout: ()=>inspect(11),
+    previewXfaFields: changes=>editFields(changes,3),
     setXfaFields: changes=>editFields(changes,1),
+    setCalculatedXfaFields: changes=>editFields(changes,2),
     setCalculatedFormFields: changes=>editFields(changes,0),
     setFormField(name,value) {
       requireReader(); page(0);
@@ -368,8 +424,9 @@ export async function createPDFEngine({ fallback, wasmBinary } = {}) {
       if (!destroyed) { destroyed=true; close(); }
     },
   };
-  const complete=new Set(["save","setFormField","setCalculatedFormFields","xfaFields","setXfaFields",
-    "formFields","outline","structure","ocgs","signatures","verifySignature"]);
+  const complete=new Set(["save","setFormField","setCalculatedFormFields","setXfaFields","setCalculatedXfaFields"]);
+  if (!snapshots) for (const method of ["xfaFields","formFields","outline","structure","ocgs","signatures","verifySignature"])
+    complete.add(method);
   for (const [name,fn] of Object.entries(methods)) api[name]=(...args)=>{
     const signal=(name==="textLayer" ? args[1] : args[2])?.signal;
     if (!queued && !stream?.stats.rangeSupported && !signal) return fn(...args);

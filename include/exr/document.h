@@ -179,7 +179,9 @@ EXR_API exr_status exr_fixed_text_words(const exr_fixed_text *text,exr_text_regi
    Default coordinates have Y increasing upwards. Vertical mode is also
    selected when a majority of words have EXR_REGION_VERTICAL. RTL reverses
    the horizontal axis, never the bytes within a word. Free with exr_free. */
-enum { EXR_READING_RTL=1,EXR_READING_VERTICAL=2,EXR_READING_Y_DOWN=4 };
+/* BIDI detects the dominant horizontal word direction and resolves
+   opposite runs per line. RTL forces a right-to-left base. */
+enum { EXR_READING_RTL=1,EXR_READING_VERTICAL=2,EXR_READING_Y_DOWN=4,EXR_READING_BIDI=8 };
 typedef struct { size_t word,line,column; } exr_reading_item;
 EXR_API exr_status exr_fixed_text_reading_order(const exr_fixed_text *text,unsigned flags,
   exr_reading_item **order,size_t *count,exr_error *error);

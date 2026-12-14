@@ -220,13 +220,14 @@ void exr_pdf_navigation_free(exr_pdf_navigation_item *items,size_t count) {
   if(items) for(size_t i=0;i<count;i++) { free((void *)items[i].title); free((void *)items[i].alt); }
   free(items);
 }
-static exr_status navigation_read(const void *data,size_t size,exr_pdf_navigation_item **out,size_t *count,
+static exr_status navigation_read(exr_fixed_document *document,const exr_control *control,
+  const void *data,size_t size,exr_pdf_navigation_item **out,size_t *count,
   exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error) {
   navigation n={.error=error,.extended=refs!=NULL}; exr_pdf_page_info *pages=NULL;
   if(out) *out=NULL;
   if(count) *count=0;
   if(!out || !count) return exr_fail(error,EXR_ARGUMENT,"Missing navigation output");
-  n.status=exr_pdf_open(data,size,&n.file,error);
+  n.status=document ? exr_pdf_snapshot_begin(document,control,&n.file,error) : exr_pdf_open(data,size,&n.file,error);
   if(n.status==EXR_OK) n.status=exr_pdf_pages(n.file,&pages,&n.count,error);
   n.pages=pages;
   if(n.status==EXR_OK) {
@@ -251,13 +252,14 @@ static exr_status navigation_read(const void *data,size_t size,exr_pdf_navigatio
   else exr_pdf_navigation_free(n.items,n.used);
   if(n.status==EXR_OK && refs) { *refs=n.refs; *ref_count=n.ref_count; }
   else free(n.refs);
-  free(n.index); free(pages); exr_pdf_close(n.file);
+  free(n.index); free(pages); exr_pdf_snapshot_end(document,n.file,n.status);
   return n.status;
 }
 exr_status exr_pdf_navigation_read(const void *data,size_t size,exr_pdf_navigation_item **out,size_t *count,exr_error *error) {
-  return navigation_read(data,size,out,count,NULL,NULL,error);
+  return navigation_read(NULL,NULL,data,size,out,count,NULL,NULL,error);
 }
-exr_status exr_pdf_navigation_read_ex(const void *data,size_t size,exr_pdf_navigation_item **out,size_t *count,
+static exr_status navigation_ex(exr_fixed_document *document,const exr_control *control,
+  const void *data,size_t size,exr_pdf_navigation_item **out,size_t *count,
   exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error) {
   if(refs) *refs=NULL;
   if(ref_count) *ref_count=0;
@@ -266,5 +268,13 @@ exr_status exr_pdf_navigation_read_ex(const void *data,size_t size,exr_pdf_navig
     if(count) *count=0;
     return exr_fail(error,EXR_ARGUMENT,"Missing navigation MCID output");
   }
-  return navigation_read(data,size,out,count,refs,ref_count,error);
+  return navigation_read(document,control,data,size,out,count,refs,ref_count,error);
+}
+exr_status exr_pdf_navigation_read_ex(const void *data,size_t size,exr_pdf_navigation_item **out,size_t *count,
+  exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error) {
+  return navigation_ex(NULL,NULL,data,size,out,count,refs,ref_count,error);
+}
+exr_status exr_pdf_document_navigation(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error) {
+  return navigation_ex(document,control,NULL,0,out,count,refs,ref_count,error);
 }

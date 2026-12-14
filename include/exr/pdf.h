@@ -57,6 +57,9 @@ typedef struct {
    exr_pdf_navigation_free and refs with exr_free. */
 EXR_API exr_status exr_pdf_navigation_read_ex(const void *data,size_t size,
   exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);
+/* Same ownership and index rules, using an already opened PDF. */
+EXR_API exr_status exr_pdf_document_navigation(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_navigation_item **out,size_t *count,exr_pdf_mcid_ref **refs,size_t *ref_count,exr_error *error);
 /* Borrowed nonempty [start,end) UTF-8 byte ranges in exr_fixed_text_string.
    Nested sequences may overlap. Match the page, stream and MCID to a ref.
    Ranges remain valid until exr_fixed_text_free. */
@@ -77,12 +80,21 @@ typedef struct {
 } exr_pdf_ocg_item;
 EXR_API exr_status exr_pdf_ocg_read(const void *data,size_t size,
   exr_pdf_ocg_item **out,size_t *count,exr_error *error);
+/* Use the already opened PDF's authentication and range source. Returns
+   the initial layer configuration, independent of current view overrides.
+   Same output ownership as exr_pdf_ocg_read. Serialize document calls. */
+EXR_API exr_status exr_pdf_document_ocgs(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_ocg_item **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_ocg_free(exr_pdf_ocg_item *items,size_t count);
 /* Change one indirect optional-content group for subsequent page and tile
-   renders. 0 hides, 1 shows, -1 restores the document default. Text
-   extraction remains independent of layer visibility. */
+   renders and annotation snapshots. 0 hides, 1 shows, -1 restores this
+   group's default. Showing it hides radio peers unless a visible peer
+   is locked. Text extraction remains independent of layer visibility. */
 EXR_API exr_status exr_pdf_set_layer_visibility(exr_fixed_document *document,
   uint32_t object_number,int visible,exr_error *error);
+/* Read the current view state, including radio changes. */
+EXR_API exr_status exr_pdf_get_layer_visibility(exr_fixed_document *document,
+  uint32_t object_number,int *visible,exr_error *error);
 /* One item per terminal AcroForm signature field, including unsigned fields.
    Missing strings are NULL. Structural inspection only. No cryptographic
    signature, certificate chain or trust verification is performed.
@@ -99,8 +111,12 @@ typedef struct {
 } exr_pdf_signature_info;
 EXR_API exr_status exr_pdf_signatures_read(const void *data,size_t size,
   exr_pdf_signature_info **out,size_t *count,exr_error *error);
+/* Signed fields may require the complete original input for byte coverage.
+   Unsigned fields can be inspected using the document's range reader. */
+EXR_API exr_status exr_pdf_document_signatures(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_signature_info **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_signatures_free(exr_pdf_signature_info *items,size_t count);
-/* Cryptographic integrity of a detached CMS signature. A valid result
+/* Cryptographic integrity of detached CMS or a document timestamp. A valid result
    authenticates the covered bytes under the included public key. Certificate
    chain validation, revocation and trusted signing time remain host policy. */
 typedef enum {
@@ -123,6 +139,41 @@ typedef struct {
    With PDF crypto disabled, signed fields report EXR_PDF_SIG_UNSUPPORTED. */
 EXR_API exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t index,
   exr_pdf_signature_check *out,exr_error *error);
+EXR_API exr_status exr_pdf_document_verify_signature(exr_fixed_document *document,size_t index,
+  const exr_control *control,exr_pdf_signature_check *out,exr_error *error);
+/* Local X.509 policy. Each buffer is a concatenation of DER SEQUENCEs,
+   at most 32 items and 4 MiB. Trust anchors must be selected by the host.
+   With anchors, supply the verification instant as YYYYMMDDHHMMSSZ.
+   No network requests, implicit trust store or clock access. */
+typedef struct {
+  size_t struct_size;
+  const void *anchors;size_t anchors_size;
+  const void *crls;size_t crls_size;
+  char time_utc[16];
+} exr_pdf_trust_options;
+typedef enum {
+  EXR_PDF_CHAIN_UNCHECKED,EXR_PDF_CHAIN_VALID,EXR_PDF_CHAIN_UNTRUSTED,
+  EXR_PDF_CHAIN_EXPIRED,EXR_PDF_CHAIN_FUTURE,EXR_PDF_CHAIN_USAGE,EXR_PDF_CHAIN_INVALID
+} exr_pdf_chain_state;
+typedef enum {
+  EXR_PDF_REVOCATION_UNCHECKED,EXR_PDF_REVOCATION_UNKNOWN,
+  EXR_PDF_REVOCATION_CLEAR,EXR_PDF_REVOCATION_REVOKED
+} exr_pdf_revocation_state;
+typedef struct {
+  exr_pdf_signature_check integrity;
+  unsigned ec_bits,imprint_bits,chain_length;
+  exr_pdf_chain_state chain;
+  exr_pdf_revocation_state revocation;
+  /* Present only for an integrity-verified RFC 3161 token. A timestamp
+     assertion alone proves neither issuer trust nor certificate status. */
+  char timestamp_utc[32];
+} exr_pdf_signature_report;
+/* NULL policy requests integrity only. Check integrity, chain and revocation
+   separately. A valid path without complete current CRLs reports UNKNOWN. */
+EXR_API exr_status exr_pdf_signature_verify_ex(const void *data,size_t size,size_t index,
+  const exr_pdf_trust_options *policy,exr_pdf_signature_report *out,exr_error *error);
+EXR_API exr_status exr_pdf_document_verify_signature_ex(exr_fixed_document *document,size_t index,
+  const exr_pdf_trust_options *policy,const exr_control *control,exr_pdf_signature_report *out,exr_error *error);
 /* Link properties from exr_fixed_load_annotations, omitted for unsupported actions.
    exr:page is a zero-based decimal page index. URI schemes are http, https, mailto. */
 #define EXR_PDF_LINK_PAGE "exr:page"

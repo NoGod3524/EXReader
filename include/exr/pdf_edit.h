@@ -82,6 +82,10 @@ EXR_API exr_pdf_form_options exr_pdf_form_defaults(void);
    links fail atomically. XFA blocks ordinary AcroForm writes. */
 EXR_API exr_status exr_pdf_form_read(const void *data,size_t size,const exr_pdf_form_options *options,
   exr_pdf_form_field **out,size_t *count,exr_error *error);
+/* Owned read-only snapshot from an open PDF, including authenticated
+   documents. Opening an encrypted document does not enable editing it. */
+EXR_API exr_status exr_pdf_document_forms(exr_fixed_document *document,const exr_pdf_form_options *options,
+  exr_pdf_form_field **out,size_t *count,exr_error *error);
 EXR_API void exr_pdf_form_free(exr_pdf_form_field *fields,size_t count);
 typedef struct { const char *name; const char *const *values; size_t value_count; } exr_pdf_form_change;
 typedef struct {
@@ -119,6 +123,8 @@ EXR_API exr_status exr_pdf_form_write_calculated(const void *data,size_t size,co
 /* Read simple XFA dataset leaves from an XDP stream or packet array.
    Keys are indexed paths such as order[0].line[1].amount[0]. A dot in
    a component is escaped with a backslash. Free with exr_metadata_free. */
+EXR_API exr_status exr_pdf_document_xfa(exr_fixed_document *document,const exr_control *control,
+  exr_metadata_entry **out,size_t *count,exr_error *error);
 EXR_API exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_control *control,
   exr_metadata_entry **out,size_t *count,exr_error *error);
 /* Exactly one value per existing data path. For a hybrid form require
@@ -126,6 +132,47 @@ EXR_API exr_status exr_pdf_xfa_read(const void *data,size_t size,const exr_contr
    unchanged XML verbatim. Does not interpret scripts or reflow templates. */
 EXR_API exr_status exr_pdf_xfa_write(const void *data,size_t size,const exr_pdf_form_change *changes,size_t count,
   const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);
+
+/* An XFA field view in template order. Coordinates are points from the
+   page's top left, independent of AcroForm widget rectangles. A null path
+   means that no scalar dataset binding could be established. */
+typedef enum {
+  EXR_PDF_XFA_TEXT, EXR_PDF_XFA_NUMERIC, EXR_PDF_XFA_DATE, EXR_PDF_XFA_CHECK,
+  EXR_PDF_XFA_CHOICE, EXR_PDF_XFA_BUTTON, EXR_PDF_XFA_SIGNATURE, EXR_PDF_XFA_OTHER
+} exr_pdf_xfa_kind;
+typedef enum {
+  EXR_PDF_XFA_PLAIN, EXR_PDF_XFA_COMPUTED, EXR_PDF_XFA_UNSUPPORTED,
+  EXR_PDF_XFA_UNRESOLVED, EXR_PDF_XFA_INVALID
+} exr_pdf_xfa_calculation;
+enum {
+  EXR_PDF_XFA_READ_ONLY=1, EXR_PDF_XFA_REQUIRED=2, EXR_PDF_XFA_HIDDEN=4,
+  EXR_PDF_XFA_APPROXIMATE=8, EXR_PDF_XFA_MULTILINE=16, EXR_PDF_XFA_WIDGET=32
+};
+typedef struct {
+  const char *name,*path,*value,*caption;
+  const char *on_value,*off_value;
+  size_t page,max_length;
+  double bounds[4]; /* x, y, width, height */
+  exr_pdf_xfa_kind kind;
+  exr_pdf_xfa_calculation calculation;
+  unsigned flags;
+  const char *template_path;
+} exr_pdf_xfa_field;
+/* All strings are owned by the snapshot. No script engine is invoked. */
+EXR_API exr_status exr_pdf_xfa_layout_read(const void *data,size_t size,const exr_control *control,
+  exr_pdf_xfa_field **out,size_t *count,exr_error *error);
+EXR_API exr_status exr_pdf_document_xfa_layout(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_xfa_field **out,size_t *count,exr_error *error);
+/* Apply transient edits by template_path, including fields with no stored
+   dataset leaf. Inspect each calculation status. No PDF revision is created. */
+EXR_API exr_status exr_pdf_document_xfa_preview(exr_fixed_document *document,const exr_pdf_form_change *changes,
+  size_t change_count,const exr_control *control,exr_pdf_xfa_field **out,size_t *count,exr_error *error);
+EXR_API void exr_pdf_xfa_layout_free(exr_pdf_xfa_field *fields,size_t count);
+/* Opt in to a bounded numeric expression subset. Updates and all matching
+   derived fields are written together. Unsupported calculations, missing
+   targets, cycles and read-only targets reject the whole request. */
+EXR_API exr_status exr_pdf_xfa_write_calculated(const void *data,size_t size,const exr_pdf_form_change *changes,
+  size_t count,const exr_pdf_form_write_options *options,void **out,size_t *out_size,exr_error *error);
 #ifdef __cplusplus
 }
 #endif

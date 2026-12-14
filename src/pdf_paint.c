@@ -31,6 +31,14 @@ _Thread_local size_t diag_sources,diag_masks;
 _Thread_local FILE *exr_pdf_diag_trace;
 #endif
 typedef struct { const exr_pdf_font *key; exr_pdf_face *face; } paint_face;
+/* Simple fonts have a fixed glyph name and advance for each byte. Keep
+   their untransformed outlines local to one paint operation. */
+typedef struct {
+  exr_vector_segment *segments;
+  size_t count,work;
+  unsigned key;
+} paint_outline;
+#define OUTLINE_SLOTS 128u
 typedef struct { unsigned char *pixels;size_t bytes; } paint_mask;
 /* Pattern colours have a resource identity as well as components. Keep the
    two selectors local to each content stream and its q/Q frames. The ordinary
@@ -57,6 +65,7 @@ struct pdf_painter {
   void **borrowed_slot;
   exr_pdf_file *file; /* mask rendering needs the object arena */
   size_t font_count,font_bytes,layer_budget; paint_face fonts[128];
+  paint_outline *outlines;
   paint_mask group_masks[32];size_t group_depth,*mask_bytes;
   exr_canvas *bitmap_canvas;
   paint_mask cached_mask;
@@ -220,6 +229,10 @@ static exr_status painter_cmyk(pdf_painter *r,exr_error *e) {
   }
   return status;
 }
+static uint32_t converted_rgb(const double rgb[3],unsigned a) {
+  unsigned r=(unsigned)floor(rgb[0]*255+.5),g=(unsigned)floor(rgb[1]*255+.5),b=(unsigned)floor(rgb[2]*255+.5);
+  return (r<<24)|(g<<16)|(b<<8)|a;
+}
 static uint32_t rgba(pdf_painter *paint,const exr_pdf_color *c,unsigned intent) {
   unsigned r,g,b,a=(unsigned)floor(c->alpha*255+.5);
   if(c->space==EXR_PDF_DEVICE_GRAY) r=g=b=color_byte(c->values[0]);
@@ -227,8 +240,15 @@ static uint32_t rgba(pdf_painter *paint,const exr_pdf_color *c,unsigned intent) 
     r=color_byte(c->values[0]);g=color_byte(c->values[1]);b=color_byte(c->values[2]);
   }
   else { double rgb[3];exr_device_cmyk_rgb(paint->cmyk_profile,c->values,rgb,intent);
-    r=(unsigned)floor(rgb[0]*255+.5);g=(unsigned)floor(rgb[1]*255+.5);b=(unsigned)floor(rgb[2]*255+.5); }
+    return converted_rgb(rgb,a); }
   return (r<<24)|(g<<16)|(b<<8)|a;
+}
+static exr_status display_rgba(pdf_painter *r,const exr_pdf_color *c,unsigned intent,uint32_t *out,exr_error *e) {
+  if(c->space!=EXR_PDF_DEVICE_CMYK) { *out=rgba(r,c,intent);return EXR_OK; }
+  double rgb[3];
+  exr_status status=exr_pdf_display_cmyk(r->file,c->values,intent,r->control,rgb,e);
+  if(status==EXR_OK) *out=converted_rgb(rgb,(unsigned)floor(c->alpha*255+.5));
+  return status;
 }
 static void cmyk_color(exr_icc *profile,const exr_pdf_color *c,double out[4]) {
   double rgb[3];unsigned k;
@@ -312,10 +332,20 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
     return pattern_geometry(r,segments,count,transform,paint,flags,rule,text_clip,e);
   exr_draw_style style=exr_draw_style_defaults(); exr_status status=EXR_OK; paint_mask mask={0}; int painting;
   int native_cmyk=paint->fill.space==EXR_PDF_DEVICE_CMYK || paint->stroke.space==EXR_PDF_DEVICE_CMYK;
-  if((native_cmyk || (r->sink.path_cmyk && !r->sink.base.path)) && !r->cmyk_profile) {
-    status=painter_cmyk(r,e);if(status!=EXR_OK) return status;
+  /* The built-in canvas ignores ink arguments outside CMYK groups.
+     Do not create a reverse transform just to convert them back. */
+  int display=native_cmyk && r->file && r->bitmap_canvas && !r->bitmap_canvas->cmyk_groups && r->sink.base.path;
+  if(display && !r->cmyk_profile && !r->bitmap_canvas->cmyk_profile) {
+    status=display_rgba(r,&paint->fill,paint->intent,&style.fill,e);
+    if(status==EXR_OK) status=display_rgba(r,&paint->stroke,paint->intent,&style.stroke,e);
+    if(status!=EXR_OK) return status;
+  } else {
+    if((native_cmyk || (r->sink.path_cmyk && !r->sink.base.path)) && !r->cmyk_profile) {
+      status=painter_cmyk(r,e);if(status!=EXR_OK) return status;
+    }
+    style.fill=rgba(r,&paint->fill,paint->intent);style.stroke=rgba(r,&paint->stroke,paint->intent);
   }
-  style.fill=rgba(r,&paint->fill,paint->intent); style.stroke=rgba(r,&paint->stroke,paint->intent); style.flags=flags&3; style.rule=rule;
+  style.flags=flags&3;style.rule=rule;
   style.line=paint->line; style.dashes=paint->dashes; style.dash_count=paint->dash_count; style.dash_phase=paint->dash_phase; style.stroke_matrix=paint->matrix;
   /* Keep thin rules legible on the display bitmap. Only use a device
      hairline when even the widest direction of the transformed pen is
@@ -330,7 +360,7 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
   if(status==EXR_OK && painting) status=blend_state(r,paint->blend,e);
   if(status==EXR_OK && painting) status=mask_begin(r,paint,&mask,e);
   if(status==EXR_OK && painting) {
-    if(r->sink.path_cmyk && (native_cmyk || !r->sink.base.path)) {
+    if(!display && r->sink.path_cmyk && (native_cmyk || !r->sink.base.path)) {
       double fill[4],stroke[4];cmyk_color(r->cmyk_profile,&paint->fill,fill);cmyk_color(r->cmyk_profile,&paint->stroke,stroke);
       status=r->sink.path_cmyk(r->sink.base.context,segments,count,transform,&style,fill,stroke,e);
     } else status=r->sink.base.path(r->sink.base.context,segments,count,transform,&style,e);
@@ -453,9 +483,44 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       return exr_canvas_glyph_mask(r->bitmap_canvas,&mask,x,y,color,glyph_coverage(r,color),e);
     }
   }
+  paint_outline *entry=NULL;
+  unsigned key=1+(unsigned)i*256u+g->character.cid;
+  if(r->bitmap_canvas && info->program && !info->composite && g->character.cid<256) {
+    if(!r->outlines) r->outlines=calloc(OUTLINE_SLOTS,sizeof(*r->outlines));
+    if(r->outlines) {
+      entry=r->outlines+((key+47u*(unsigned)i)%OUTLINE_SLOTS);
+      if(entry->key==key) {
+        if(exr_control_cancel(r->control,e)!=EXR_OK) return EXR_CANCELLED;
+        if(!exr_vector_work(r->work,entry->work)) return exr_fail(e,EXR_LIMIT,"PDF glyph outline exceeds work budget");
+        return geometry(r,entry->segments,entry->count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
+      }
+    }
+  }
+  size_t before=r->work->used;
   status=exr_pdf_face_outline(r->fonts[i].face,&g->character,&segments,&count,r->work,r->control,e);
+  /* Keep at most one 64-command allocation per slot. Empty outlines
+     (notably spaces) are valid hits too. Raster work is charged on reuse. */
+  if(status==EXR_OK && entry && count<=64) {
+    free(entry->segments);
+    *entry=(paint_outline){segments,count,r->work->used-before,key};
+    return geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
+  }
   if(status==EXR_OK) status=geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
   free(segments); return status;
+}
+/* Skip image decoding only for a partial tile. A full page still visits
+   every image. Both the clip and the active group use buffer coordinates,
+   whereas the image matrix already includes the tile translation. */
+static int outside_tile(const exr_canvas *c,const double m[6]) {
+  const exr_clip_mask *clip=c->clip;
+  double left=clip ? clip->dirty_left : 0,top=clip ? clip->dirty_top : 0;
+  double right=clip ? clip->dirty_right : c->bitmap.width,bottom=clip ? clip->dirty_bottom : c->bitmap.height;
+  for(unsigned i=0;i<6;i++) if(!isfinite(m[i]) || fabs(m[i])>1e7) return 0;
+  if(left>=right || top>=bottom) return 1;
+  double x=m[4]-c->offset_x,y=m[5]-c->offset_y;
+  /* Leave a one-pixel fringe for grid-aligned previews and rounding. */
+  return x+fmax(0,m[0])+fmax(0,m[2])<left-1 || x+fmin(0,m[0])+fmin(0,m[2])>right+1 ||
+         y+fmax(0,m[1])+fmax(0,m[3])<top-1 || y+fmin(0,m[1])+fmin(0,m[3])>bottom+1;
 }
 static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_pdf_file *resource_file,uint32_t resources,const exr_pdf_paint_state *paint,exr_error *e) {
   pdf_painter *r=context; exr_vector_texture *image=NULL; double matrix[6]; const double flip[6]={1,0,0,-1,0,1};
@@ -472,10 +537,12 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
 #endif
   if(paint->fill.space==EXR_PDF_DEVICE_CMYK && !r->cmyk_profile) { status=painter_cmyk(r,e);if(status!=EXR_OK) return status; }
   const double *m=paint->matrix;
-  if(!native && r->bitmap_canvas && hypot(m[0],m[1])<=1024 && hypot(m[2],m[3])<=1024)
-    status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,r->work,r->control,e);
-  else status=exr_pdf_image_load_inks(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,native ? &inks : NULL,r->work,r->control,e);
   multiply(paint->matrix,flip,matrix);
+  if(r->bitmap_canvas && r->bitmap_canvas->partial_tile && outside_tile(r->bitmap_canvas,matrix))
+    return exr_control_cancel(r->control,e);
+  if(!native && r->bitmap_canvas && hypot(m[0],m[1])<=1024 && hypot(m[2],m[3])<=1024)
+    status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),matrix,paint->intent,&image,r->work,r->control,e);
+  else status=exr_pdf_image_load_inks(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,native ? &inks : NULL,r->work,r->control,e);
   if(ablation_paint) { exr_pdf_image_release(image);free(inks.pixels);return status; }
   if(status==EXR_OK) status=exr_sink_alpha_source(&r->sink,EXR_ALPHA_IMAGE_SHAPE|(paint->alpha_is_shape ? EXR_ALPHA_CONSTANT_SHAPE : 0),e);
   if(status==EXR_OK) status=blend_state(r,paint->blend,e);
@@ -953,6 +1020,10 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   active_painter=r.parent;
   while(r.group_depth) { exr_error cleanup={0};exr_status closed=end_layer_event(&r,0,&cleanup);if(status==EXR_OK && closed!=EXR_OK) { status=closed;if(e) *e=cleanup; } }
   for(i=0;i<r.font_count;i++) exr_pdf_face_close(r.fonts[i].face);
+  if(r.outlines) {
+    for(i=0;i<OUTLINE_SLOTS;i++) free(r.outlines[i].segments);
+    free(r.outlines);
+  }
   if(status==EXR_OK) status=exr_icc_deferred_status(r.cmyk_profile,e);
   drop_cached_mask(&r);
   if(r.borrowed_slot) *r.borrowed_slot=NULL;

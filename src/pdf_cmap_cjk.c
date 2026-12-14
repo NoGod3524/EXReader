@@ -219,6 +219,10 @@ invalid:
    Vertical tables store only differences from the matching horizontal
    CMap. Supplementary keys use the low 16 bits within each plane. */
 
+#if defined(EXR_WEB_PACKED_TABLES) && !defined(__EMSCRIPTEN_PTHREADS__)
+#include "pdf_packed.h"
+#include "exr_web_cjk.h"
+#else
 /* Adobe-GB1 */
 static const uint16_t gb1_offsets[] = {
   0,7,9,13,66,142,224,232,248,263,267,271,282,286,292,296,300,310,
@@ -7501,6 +7505,7 @@ static const cjk_pair cm_kscms_uhc_v[] = {
   {41982,8093},
 };
 
+#endif
 static const cjk_collection collections[] = {
   {"GB1",gb1_offsets,gb1_data,30283,{{NULL,0},PAIRS(gb1_plane2),{NULL,0}}},
   {"CNS1",cns1_offsets,cns1_data,19178,{{NULL,0},PAIRS(cns1_plane2),{NULL,0}}},
@@ -7547,6 +7552,9 @@ exr_status exr_pdf_cjk_open(const char *encoding,const char *ordering,unsigned *
     if(!profile || (*vertical && !profile->vertical.count)) goto unsupported;
     collection=collections+profile->collection;
   }
+#if defined(EXR_WEB_PACKED_TABLES) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if(collection && !cjk_tables_ready()) return exr_fail(error,EXR_MEMORY,"Cannot unpack CMap tables");
+#endif
   map=calloc(1,allocation_size(profile));
   if(!map) return exr_fail(error,EXR_MEMORY,"PDF composite CMap allocation failed");
   map->collection=collection; map->profile=profile; map->vertical=*vertical;

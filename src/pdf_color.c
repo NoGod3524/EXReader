@@ -4,7 +4,7 @@
 #include "icc_internal.h"
 typedef enum { SPACE_GRAY,SPACE_RGB,SPACE_CMYK,SPACE_CALGRAY,SPACE_CALRGB,SPACE_LAB,SPACE_INDEXED,SPACE_ICC,SPACE_TINT,SPACE_ALL } space_kind;
 struct exr_pdf_colorspace {
-  space_kind kind; unsigned components,high; int no_paint,resource_dependent;
+  space_kind kind; unsigned components,high; int no_paint,resource_dependent,substituted;
   double ranges[2*EXR_PDF_MAX_COLORANTS],gamma[3],matrix[9],transform[9],offset[3];
   unsigned char *palette;
   unsigned palette_count;
@@ -16,19 +16,36 @@ struct exr_pdf_colorspace {
 };
 typedef struct {
   exr_pdf_file *resources_file; uint32_t resources;
-  const exr_control *control; exr_error *error; int used_resources; unsigned intents;
+  const exr_control *control; exr_error *error; int used_resources; unsigned intents,defaults;
   struct { exr_pdf_file *file; uint32_t value; } active[16];
 } color_reader;
 static void release_cmyk(void *profile) { exr_icc_free(profile); }
-static exr_status default_cmyk(color_reader *r,exr_pdf_colorspace *s) {
-  void **slot=exr_pdf_cmyk_profile_slot(r->resources_file,release_cmyk);
+static exr_status display_profile(exr_pdf_file *file,const exr_control *control,exr_icc **out,exr_error *e) {
+  void **slot=exr_pdf_cmyk_profile_slot(file,release_cmyk);
   if(!*slot) {
     exr_icc *profile=NULL;
-    exr_status status=exr_icc_default_cmyk_forward(r->control,&profile,r->error);
+    exr_status status=exr_icc_default_cmyk_forward(control,&profile,e);
     if(status!=EXR_OK) return status;
     *slot=profile;
   }
-  s->icc=*slot;s->control=r->control;s->borrowed_icc=1;
+  *out=*slot;
+  return EXR_OK;
+}
+static exr_status default_cmyk(color_reader *r,exr_pdf_colorspace *s) {
+  exr_status status=display_profile(r->resources_file,r->control,&s->icc,r->error);
+  if(status!=EXR_OK) return status;
+  s->control=r->control;s->borrowed_icc=1;
+  return EXR_OK;
+}
+/* A DeviceCMYK path on the display needs the same forward transform as
+   an image. Keep errors local to this call when borrowing the document slot. */
+exr_status exr_pdf_display_cmyk(exr_pdf_file *file,const double values[4],unsigned intent,
+                               const exr_control *control,double rgb[3],exr_error *e) {
+  exr_icc *profile=NULL;
+  exr_status status=display_profile(file,control,&profile,e);
+  if(status!=EXR_OK) return status;
+  if(profile) return exr_icc_rgb_intent_control(profile,values,rgb,intent,control,e);
+  exr_device_cmyk_rgb(NULL,values,rgb,intent);
   return EXR_OK;
 }
 #define name_is exr_pdf_name_is
@@ -72,7 +89,10 @@ static double lab_inverse(double value) { return value>=6.0/29 ? value*value*val
 exr_status exr_pdf_colorspace_rgb_intent(const exr_pdf_colorspace *s,const double *values,double rgb[3],unsigned intent,exr_error *error) {
   double v[EXR_PDF_MAX_COLORANTS],xyz[3]={0}; unsigned i,j;
   if(exr_pdf_colorspace_no_paint(s)) { memset(rgb,0,3*sizeof(double)); return EXR_OK; }
-  for(i=0;i<s->components;i++) v[i]=clamp(values[i],s->ranges[2*i],s->ranges[2*i+1]);
+  for(i=0;i<s->components;i++) {
+    double sample=s->substituted ? clamp(values[i],0,1) : values[i];
+    v[i]=clamp(sample,s->ranges[2*i],s->ranges[2*i+1]);
+  }
   if(s->kind==SPACE_GRAY) { rgb[0]=rgb[1]=rgb[2]=v[0]; return EXR_OK; }
   /* All is an ink tint on every output colorant; additive sRGB inverts it. */
   if(s->kind==SPACE_ALL) { rgb[0]=rgb[1]=rgb[2]=1-v[0]; return EXR_OK; }
@@ -144,6 +164,43 @@ static exr_pdf_colorspace *device(space_kind kind,unsigned components) {
   if(s) { s->kind=kind; s->components=components; for(i=0;i<components;i++) s->ranges[i*2+1]=1; }
   return s;
 }
+static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsigned depth,exr_pdf_colorspace **out);
+/* ISO 32000-1 8.6.5.6. A device selection in content or an underlying
+   colour space uses the current resources. Preserve device sample
+   ranges, then clamp in the replacement space without rescaling.
+   An alternate inside its own default must not re-enter that default. */
+static exr_status open_default(color_reader *r,unsigned components,unsigned depth,exr_pdf_colorspace **out) {
+  exr_pdf_file *file=r->resources_file;
+  *out=NULL;
+  if(r->resources==EXR_PDF_NONE || (r->defaults&(1u<<components))) return EXR_OK;
+  uint32_t spaces=get(r,file,r->resources,"ColorSpace");
+  if(spaces==EXR_PDF_NONE) return r->error->code;
+  const char *key=components==1 ? "DefaultGray" : components==3 ? "DefaultRGB" : "DefaultCMYK";
+  const char *device_name=components==1 ? "DeviceGray" : components==3 ? "DeviceRGB" : "DeviceCMYK";
+  uint32_t id=get(r,file,spaces,key);
+  if(id==EXR_PDF_NONE || name_is(file,id,device_name)) return r->error->code;
+  /* The image cache keys direct device defaults by the resolved
+     ColorSpace dictionary. A named lookup inside the replacement
+     still marks the result resource-dependent in open_space. */
+  r->defaults|=1u<<components;
+  exr_pdf_colorspace *s=NULL;
+  exr_status status=open_space(r,file,id,depth,&s);
+  r->defaults&=~(1u<<components);
+  if(status!=EXR_OK) return status;
+  if(s->components!=components || s->kind==SPACE_INDEXED || s->kind==SPACE_LAB) {
+    exr_pdf_colorspace_free(s);
+    return exr_fail(r->error,EXR_FORMAT,"Invalid PDF default color space");
+  }
+  s->substituted=1;s->resource_dependent=r->used_resources;
+  *out=s;
+  return EXR_OK;
+}
+exr_status exr_pdf_colorspace_default(exr_pdf_file *file,uint32_t resources,exr_pdf_color_space device_space,
+  const exr_control *control,exr_pdf_colorspace **out,exr_error *error) {
+  color_reader r={0};
+  r.resources_file=file;r.resources=resources;r.control=control;r.error=error;r.intents=15;
+  return open_default(&r,(unsigned)device_space,0,out);
+}
 static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsigned depth,exr_pdf_colorspace **out) {
   exr_pdf_colorspace *s=NULL; const exr_pdf_value *v; uint32_t ids[5],dict,value; size_t i; unsigned channels;
   double white[3]={0},black[3]={0}; exr_status status=EXR_FORMAT;
@@ -156,6 +213,8 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
   v=exr_pdf_value_at(file,id); if(!v) goto bad;
   if(name_is(file,id,"DeviceGray") || name_is(file,id,"DeviceRGB") || name_is(file,id,"DeviceCMYK")) {
     channels=name_is(file,id,"DeviceGray") ? 1 : name_is(file,id,"DeviceRGB") ? 3 : 4;
+    status=open_default(r,channels,depth+1,out);
+    if(status!=EXR_OK || *out) return status;
     s=device(channels==1 ? SPACE_GRAY : channels==3 ? SPACE_RGB : SPACE_CMYK,channels); if(!s) goto memory;
     /* A top-level image can use the display preview without the ICC profile.
        Nested spaces need all transforms while constructing their palettes. */
@@ -189,7 +248,10 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
     for(i=0;i<=s->high;i++) {
       double values[EXR_PDF_MAX_COLORANTS],rgb[3]; unsigned k;
       if(!(i&63) && exr_control_cancel(r->control,r->error)!=EXR_OK) { exr_pdf_colorspace_free(base); status=EXR_CANCELLED; goto done; }
-      for(k=0;k<base->components;k++) values[k]=base->ranges[2*k]+lookup[i*base->components+k]/255.0*(base->ranges[2*k+1]-base->ranges[2*k]);
+      for(k=0;k<base->components;k++) {
+        double t=lookup[i*base->components+k]/255.0;
+        values[k]=base->substituted ? t : base->ranges[2*k]+t*(base->ranges[2*k+1]-base->ranges[2*k]);
+      }
       for(unsigned table=0;table<s->palette_count;table++) {
         unsigned char *entry=s->palette+3*(table*(s->high+1)+i);
         status=s->palette_count==1 ? exr_pdf_colorspace_rgb(base,values,rgb,r->error)
@@ -352,6 +414,7 @@ exr_status exr_pdf_colorspace_rgb_batch(const exr_pdf_colorspace *s,double *samp
   /* DeviceCMYK already has the unit range enforced by transform_input. */
   if(s->kind==SPACE_ICC) for(size_t i=0;i<count;i++) for(unsigned k=0;k<s->components;k++) {
     double *sample=samples+i*s->components+k;
+    if(s->substituted) *sample=clamp(*sample,0,1);
     *sample=clamp(*sample,s->ranges[2*k],s->ranges[2*k+1]);
   }
   return exr_icc_rgb_batch(s->icc,samples,count,rgb,intent,s->control,error);
@@ -365,8 +428,13 @@ exr_pdf_color_space exr_pdf_colorspace_device(const exr_pdf_colorspace *s) {
   return !s ? 0 : s->kind==SPACE_GRAY ? EXR_PDF_DEVICE_GRAY : s->kind==SPACE_RGB ? EXR_PDF_DEVICE_RGB : s->kind==SPACE_CMYK ? EXR_PDF_DEVICE_CMYK : 0;
 }
 int exr_pdf_colorspace_indexed(const exr_pdf_colorspace *s) { return s && s->kind==SPACE_INDEXED; }
-void exr_pdf_colorspace_ranges(const exr_pdf_colorspace *s,double *ranges) { memcpy(ranges,s->ranges,2*s->components*sizeof(double)); }
+int exr_pdf_colorspace_substituted(const exr_pdf_colorspace *s) { return s && s->substituted; }
+void exr_pdf_colorspace_ranges(const exr_pdf_colorspace *s,double *ranges) {
+  if(!s->substituted) memcpy(ranges,s->ranges,2*s->components*sizeof(double));
+  else for(unsigned i=0;i<s->components;i++) { ranges[2*i]=0;ranges[2*i+1]=1; }
+}
 void exr_pdf_colorspace_initial(const exr_pdf_colorspace *s,double *values) {
   unsigned i; memset(values,0,s->components*sizeof(double));
+  if(s->substituted) { if(s->components==4) values[3]=1;return; }
   for(i=0;i<s->components;i++) values[i]=clamp((s->kind==SPACE_CMYK && i==3) || s->kind==SPACE_TINT || s->kind==SPACE_ALL ? 1 : 0,s->ranges[i*2],s->ranges[i*2+1]);
 }

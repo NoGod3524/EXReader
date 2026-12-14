@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_internal.h"
+#include "pdf_crypto.h"
 
 /* Both snapshots borrow the input and retain only IDs across lazy resolution.
    In particular, neither value pointers nor string bytes survive a resolve. */
@@ -151,6 +152,41 @@ exr_status exr_pdf_prepare_layers(exr_pdf_file *file,exr_pdf_layer_table *table,
   *exr_pdf_layer_slot(file)=table;
   return EXR_OK;
 }
+/* ISO 32000-1 Table 101. Resolve all sets containing the selected OCG
+   before changing anything. A later locked peer or failed range read must
+   leave the previous view intact, including overlapping radio sets. */
+exr_status exr_pdf_show_group(exr_pdf_file *file,exr_pdf_layer_table *table,group *target,exr_error *e) {
+  exr_error local={0};reader r={.file=file,.error=e ? e : &local};
+  uint32_t props=get(&r,exr_pdf_root(file),"OCProperties");
+  uint32_t sets=get(&r,get(&r,props,"D"),"RBGroups");
+  if(r.status!=EXR_OK) return r.status;
+  if(sets==EXR_PDF_NONE) { target->visible=1;return exr_fail(e,EXR_OK,""); }
+  if(!kind(&r,sets,EXR_PDF_ARRAY)) return exr_fail(e,EXR_FORMAT,"Invalid PDF radio groups");
+  layers l={.groups=table->groups,.count=table->count};
+  unsigned char hide[MAX_ENTRIES]={0};
+  uint16_t index[MAX_ENTRIES];
+  for(uint32_t at=first(&r,sets);at!=EXR_PDF_NONE && r.status==EXR_OK;at=next(&r,at)) {
+    uint32_t set=resolve(&r,at);
+    unsigned n=0,found=0;
+    if(r.status!=EXR_OK) break;
+    if(set==sets || !kind(&r,set,EXR_PDF_ARRAY)) return exr_fail(e,EXR_FORMAT,"Invalid PDF radio group");
+    for(uint32_t item=first(&r,set);item!=EXR_PDF_NONE && r.status==EXR_OK;item=next(&r,item)) {
+      if(n==MAX_ENTRIES) return exr_fail(e,EXR_LIMIT,"PDF radio group size limit");
+      group *peer=lookup(&l,resolve(&r,item));
+      if(!peer) continue;
+      if(peer==target) found=1;
+      else index[n++]=(uint16_t)(peer-l.groups);
+    }
+    if(found) for(unsigned i=0;i<n;i++) hide[index[i]]=1;
+  }
+  if(r.status!=EXR_OK) return r.status;
+  for(size_t i=0;i<l.count;i++)
+    if(hide[i] && l.groups[i].visible && l.groups[i].locked)
+      return exr_fail(e,EXR_ARGUMENT,"Cannot hide a locked PDF radio group member");
+  for(size_t i=0;i<l.count;i++) if(hide[i]) l.groups[i].visible=0;
+  target->visible=1;
+  return exr_fail(e,EXR_OK,"");
+}
 static size_t emit_group(reader *r,layers *l,uint32_t id,size_t parent) {
   group *g=lookup(l,id);
   if(!g) return SIZE_MAX;
@@ -204,12 +240,14 @@ void exr_pdf_ocg_free(exr_pdf_ocg_item *items,size_t count) {
   }
   free(items);
 }
-exr_status exr_pdf_ocg_read(const void *data,size_t size,exr_pdf_ocg_item **out,size_t *count,exr_error *error) {
+static exr_status read_layers(exr_fixed_document *document,const void *data,size_t size,const exr_control *control,
+  exr_pdf_ocg_item **out,size_t *count,exr_error *error) {
   exr_error local; reader r={.error=error ? error : &local}; layers l={0};
   if(out) *out=NULL;
   if(count) *count=0;
   if(!out || !count) return exr_fail(error,EXR_ARGUMENT,"Missing PDF OCG output");
-  r.status=exr_pdf_open(data,size,&r.file,r.error);
+  r.status=document ? exr_pdf_snapshot_begin(document,control,&r.file,r.error) : exr_pdf_open(data,size,&r.file,r.error);
+  if(r.status!=EXR_OK) return r.status;
   uint32_t props=get(&r,exr_pdf_root(r.file),"OCProperties");
   if(r.status==EXR_OK && kind(&r,props,EXR_PDF_DICT)) {
     uint32_t array=get(&r,props,"OCGs"),config=get(&r,props,"D"),base=get(&r,config,"BaseState");
@@ -230,12 +268,22 @@ exr_status exr_pdf_ocg_read(const void *data,size_t size,exr_pdf_ocg_item **out,
   }
   if(r.status==EXR_OK && l.used) { *out=l.items; *count=l.used; }
   else exr_pdf_ocg_free(l.items,l.used);
-  free(l.groups); exr_pdf_close(r.file);
+  free(l.groups); exr_pdf_snapshot_end(document,r.file,r.status);
   return r.status;
+}
+exr_status exr_pdf_ocg_read(const void *data,size_t size,exr_pdf_ocg_item **out,size_t *count,exr_error *error) {
+  return read_layers(NULL,data,size,NULL,out,count,error);
+}
+exr_status exr_pdf_document_ocgs(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_ocg_item **out,size_t *count,exr_error *error) {
+  return read_layers(document,NULL,0,control,out,count,error);
 }
 
 typedef struct {
   const unsigned char *data;
+  unsigned char *owned;
+  exr_fixed_document *document;
+  const exr_control *control;
   size_t size,nodes,used,capacity,probe_bytes;
   size_t position[MAX_DEPTH];
   uint32_t checked_value,contents;
@@ -275,8 +323,12 @@ static int single_string(const unsigned char *p,size_t size) {
    Probe work is shared across the snapshot. No caller bytes are written. */
 static int covers(reader *r,signatures *s,const exr_pdf_signature_info *item,unsigned owner) {
   const uint64_t *b=item->byte_range;
-  if(r->status!=EXR_OK || !item->contents_size || b[0] || b[1]>=b[2] ||
-     b[2]>s->size || b[3]!=s->size-b[2]) return 0;
+  if(r->status!=EXR_OK || !item->contents_size || b[0] || b[1]>=b[2]) return 0;
+  if(!s->data && s->document) {
+    r->status=exr_pdf_snapshot_bytes(s->document,s->control,&s->data,&s->size,&s->owned,r->error);
+    if(r->status!=EXR_OK) return 0;
+  }
+  if(b[2]>s->size || b[3]!=s->size-b[2]) return 0;
   size_t start=(size_t)b[1],end=(size_t)b[2];
   if(s->size>EXR_PDF_PARSE_WORK-s->probe_bytes) {
     fail(r,EXR_LIMIT,"PDF signature coverage work limit"); return 0;
@@ -289,7 +341,17 @@ static int covers(reader *r,signatures *s,const exr_pdf_signature_info *item,uns
   copy[start]='['; memset(copy+start+1,' ',end-start-2); copy[end-1]=']';
   memcpy(copy+end,s->data+end,s->size-end);
   exr_error error; reader probe={.error=&error};
-  probe.status=exr_pdf_open(copy,s->size,&probe.file,&error);
+  if(s->document) {
+    /* Reopen only this exact revision with its proposed Contents token
+       replaced. The caller never needs to resubmit a password. */
+    exr_pdf_crypt saved;
+    exr_pdf_crypt_snapshot(r->file,&saved);
+    probe.status=saved.revision ?
+      exr_pdf_open_password(copy,s->size,EXR_MAX_INPUT,NULL,0,&saved,s->control,&probe.file,&error) :
+      exr_pdf_open_snapshot(copy,s->size,s->control,&probe.file,&error);
+    exr_pdf_secret_clear(&saved,sizeof(saved));
+    if(probe.status==EXR_OK) exr_pdf_control(probe.file,s->control);
+  } else probe.status=exr_pdf_open(copy,s->size,&probe.file,&error);
   uint32_t field=get(&probe,exr_pdf_root(probe.file),"AcroForm");
   for(unsigned i=0;i<=owner && field!=EXR_PDF_NONE;i++) {
     uint32_t at=first(&probe,get(&probe,field,i ? "Kids" : "Fields"));
@@ -298,7 +360,7 @@ static int covers(reader *r,signatures *s,const exr_pdf_signature_info *item,uns
   }
   uint32_t contents=get(&probe,get(&probe,field,"V"),"Contents");
   int matched=probe.status==EXR_OK && kind(&probe,contents,EXR_PDF_ARRAY) && first(&probe,contents)==EXR_PDF_NONE;
-  if(probe.status==EXR_MEMORY || probe.status==EXR_LIMIT) fail(r,probe.status,error.message);
+  if(probe.status==EXR_MEMORY || probe.status==EXR_LIMIT || probe.status==EXR_CANCELLED) fail(r,probe.status,error.message);
   exr_pdf_close(probe.file); free(copy);
   return matched;
 }
@@ -461,39 +523,76 @@ void exr_pdf_signatures_free(exr_pdf_signature_info *items,size_t count) {
   free(items);
 }
 static void signature_scan(reader *r,signatures *s) {
-  r->status=exr_pdf_open(s->data,s->size,&r->file,r->error);
+  r->status=s->document ? exr_pdf_snapshot_begin(s->document,s->control,&r->file,r->error) :
+    exr_pdf_open(s->data,s->size,&r->file,r->error);
   if(r->status==EXR_OK) {
     uint32_t form=get(r,exr_pdf_root(r->file),"AcroForm");
     fields(r,s,get(r,form,"Fields"),0,EXR_PDF_NONE,EXR_PDF_NONE,0);
   }
   free(s->pages);
 }
-exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t index,
-  exr_pdf_signature_check *out,exr_error *error) {
+static exr_status verify_signature(exr_fixed_document *document,const void *data,size_t size,size_t index,const exr_control *control,
+  const exr_pdf_trust_options *policy,exr_pdf_signature_report *out,exr_error *error) {
   exr_error local;reader r={.error=error ? error : &local};
-  signatures s={.data=data,.size=size,.checked_value=EXR_PDF_NONE,.selected=index,.contents=EXR_PDF_NONE};
+  signatures s={.data=data,.size=size,.document=document,.control=control,
+    .checked_value=EXR_PDF_NONE,.selected=index,.contents=EXR_PDF_NONE};
   if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF signature result");
   memset(out,0,sizeof(*out));
+  r.status=exr_pdf_check_trust_options(policy,r.error);
+  if(r.status!=EXR_OK) return r.status;
   signature_scan(&r,&s);
   if(r.status==EXR_OK && index>=s.used) fail(&r,EXR_ARGUMENT,"Unknown PDF signature index");
   if(r.status==EXR_OK) {
     const unsigned char *bytes=s.contents==EXR_PDF_NONE ? NULL : exr_pdf_bytes(r.file,s.contents,NULL);
-    r.status=exr_pdf_check_cms(data,size,s.items+index,bytes,out,r.error);
+    r.status=exr_pdf_check_cms(s.data,s.size,s.items+index,bytes,policy,out,r.error);
   }
   exr_pdf_signatures_free(s.items,s.used);
-  exr_pdf_close(r.file);
+  free(s.owned);
+  exr_pdf_snapshot_end(document,r.file,r.status);
+  if(r.status!=EXR_OK) memset(out,0,sizeof(*out));
   return r.status;
 }
-exr_status exr_pdf_signatures_read(const void *data,size_t size,exr_pdf_signature_info **out,size_t *count,
-  exr_error *error) {
+exr_status exr_pdf_signature_verify(const void *data,size_t size,size_t index,
+  exr_pdf_signature_check *out,exr_error *error) {
+  exr_pdf_signature_report report;
+  if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF signature result");
+  exr_status status=verify_signature(NULL,data,size,index,NULL,NULL,&report,error);
+  *out=report.integrity;return status;
+}
+exr_status exr_pdf_document_verify_signature(exr_fixed_document *document,size_t index,
+  const exr_control *control,exr_pdf_signature_check *out,exr_error *error) {
+  exr_pdf_signature_report report;
+  if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF signature result");
+  exr_status status=verify_signature(document,NULL,0,index,control,NULL,&report,error);
+  *out=report.integrity;return status;
+}
+exr_status exr_pdf_signature_verify_ex(const void *data,size_t size,size_t index,
+  const exr_pdf_trust_options *policy,exr_pdf_signature_report *out,exr_error *error) {
+  return verify_signature(NULL,data,size,index,NULL,policy,out,error);
+}
+exr_status exr_pdf_document_verify_signature_ex(exr_fixed_document *document,size_t index,
+  const exr_pdf_trust_options *policy,const exr_control *control,exr_pdf_signature_report *out,exr_error *error) {
+  return verify_signature(document,NULL,0,index,control,policy,out,error);
+}
+static exr_status read_signatures(exr_fixed_document *document,const void *data,size_t size,const exr_control *control,
+  exr_pdf_signature_info **out,size_t *count,exr_error *error) {
   exr_error local; reader r={.error=error ? error : &local};
-  signatures s={.data=data,.size=size,.checked_value=EXR_PDF_NONE};
+  signatures s={.data=data,.size=size,.document=document,.control=control,.checked_value=EXR_PDF_NONE};
   if(out) *out=NULL;
   if(count) *count=0;
   if(!out || !count) return exr_fail(error,EXR_ARGUMENT,"Missing PDF signature output");
   signature_scan(&r,&s);
   if(r.status==EXR_OK && s.used) { *out=s.items; *count=s.used; }
   else exr_pdf_signatures_free(s.items,s.used);
-  exr_pdf_close(r.file);
+  free(s.owned);
+  exr_pdf_snapshot_end(document,r.file,r.status);
   return r.status;
+}
+exr_status exr_pdf_signatures_read(const void *data,size_t size,exr_pdf_signature_info **out,size_t *count,
+  exr_error *error) {
+  return read_signatures(NULL,data,size,NULL,out,count,error);
+}
+exr_status exr_pdf_document_signatures(exr_fixed_document *document,const exr_control *control,
+  exr_pdf_signature_info **out,size_t *count,exr_error *error) {
+  return read_signatures(document,NULL,0,control,out,count,error);
 }

@@ -7,7 +7,7 @@ struct exr_pdf_font {
   exr_pdf_font_info info; exr_pdf_cmap *unicode; exr_pdf_cjk *cjk;
   const char *base_encoding;
   char *names[256]; double simple[256],default_width,default_vertical[2];
-  unsigned explicit_default,standard_metrics,symbolic,indexed_latin;
+  unsigned explicit_default,standard_metrics,symbolic,indexed_latin,blackboard;
   width_table widths,vertical;
   const unsigned char *cid_glyphs; size_t cid_glyph_size;
   uint32_t charprocs,resources; double matrix[6];
@@ -102,6 +102,27 @@ static size_t legacy_text(const exr_pdf_font *font,const char *glyph,unsigned co
     else return exr_pdf_glyph_unicode(exr_pdf_encoding_glyph("SymbolSetEncoding",code),0,out);
   } else if(family_is(name,"CMEX") || !strcmp(name,"txexs") || !strcmp(name,"txexas")) {
     cp=extension_symbol(glyph,code);
+  } else if(glyph && family_is(name,"LINE") && font->info.kind==EXR_PDF_TYPE1 && code<128 && glyph[0]=='a') {
+    /* LaTeX line.mf uses 8*(dx-1)+(abs(dy)-1) for its coprime
+       slopes and adds 64 for descending strokes. The other slots
+       include distinct arrowheads. */
+    static const unsigned char left[]={9,11,13,15,25,29,41,43,47,57,61};
+    static const unsigned char right[]={18,21,14,23,42,30,49,51,55,58,62};
+    unsigned slot=code%64,a=1+slot/8,b=1+slot%8,value=0;
+    const char *p=glyph+1;
+    while(*p>='0' && *p<='9' && value<=127) value=value*10+(unsigned)(*p++-'0');
+    if(p>glyph+1 && !*p && value==code) {
+      if(code==27) cp=0x2190;
+      else if(code==45) cp=0x2192;
+      else if(code==54) cp=0x2191;
+      else if(code==63) cp=0x2193;
+      else if(memchr(left,(int)slot,sizeof(left))) cp=code<64 ? 0x2199 : 0x2196;
+      else if(memchr(right,(int)slot,sizeof(right))) cp=code<64 ? 0x2197 : 0x2198;
+      else if(a<=6 && b<=6) {
+        while(b) { unsigned rem=a%b;a=b;b=rem; }
+        if(a==1) cp=code<64 ? 0x2571 : 0x2572;
+      }
+    }
   } else if(glyph && family_is(name,"LCIRCLE") && !strcmp(glyph,"a114")) {
     cp=0x2022;
   } else if(glyph && !strcmp(name,"FontAwesome5Free-Solid") && !strcmp(glyph,"play")) {
@@ -306,6 +327,92 @@ static int type3(font_reader *r,uint32_t dict,exr_pdf_font *font) {
     if(y<font->info.descent) font->info.descent=y;
   }
   return 1;
+}
+/* pdfTeX packs METAFONT bitmaps into anonymous Type 3 programs. A name
+   like a49 alone has no Unicode meaning. Require a complete matching
+   subset of the bbm10 uppercase or bbm digit metrics (in 1/10000 em),
+   the pdfTeX resource convention and a square PK coordinate grid. */
+static int blackboard(font_reader *r,uint32_t dict,const exr_pdf_font *f) {
+  static const uint16_t caps[]={
+    8528,8111,8250,8667,7833,7556,8875,8528,4639,6167,8806,7278,10194,
+    8528,8806,7833,8806,8389,6583,8250,8528,8528,11306,8528,8528,7139
+  };
+  if(f->info.kind!=EXR_PDF_TYPE3 || f->info.base_name || f->unicode ||
+     f->matrix[0]<2 || f->matrix[0]>25 || f->matrix[0]!=f->matrix[3] ||
+     f->matrix[1] || f->matrix[2] || f->matrix[4] || f->matrix[5] ||
+     f->info.ascent<600 || f->info.ascent>760 || f->info.descent>10 || f->info.descent< -260) return 0;
+  uint32_t id=exr_pdf_get(r->file,dict,"Name");
+  size_t n;
+  const unsigned char *name=exr_pdf_bytes(r->file,id,&n);
+  if(!name || n<2 || n>10 || exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_NAME || name[0]!='F') return 0;
+  for(size_t j=1;j<n;j++) if(name[j]<'0' || name[j]>'9') return 0;
+  unsigned present=0,design=0;
+  for(unsigned i=0;i<256;i++) {
+    const char *s=f->names[i];
+    if(!s || !strcmp(s,".notdef")) {
+      if(f->simple[i]) return 0;
+      continue;
+    }
+    if(i!='1' && i!='2' && (i<'A' || i>'Z')) return 0;
+    static const uint16_t digits[]={7917,7176,6726,6320,6157,6028,5845,5390};
+    unsigned size=0;
+    for(unsigned j=0;j<sizeof(digits)/sizeof(*digits);j++) {
+      if(i>='A' && j!=5) continue;
+      double metric=(i<'A' ? digits[j] : caps[i-'A'])*.1;
+      if(fabs(f->simple[i]-metric)<=.06+.005*f->matrix[0]) size=j+1;
+    }
+    if(s[0]!='a' || s[1]!='0'+(int)(i/10) || s[2]!='0'+(int)(i%10) || s[3] ||
+       !size || (design && design!=size) ||
+       exr_pdf_get(r->file,f->charprocs,s)==EXR_PDF_NONE) return 0;
+    design=size;
+    present++;
+  }
+  return present!=0;
+}
+static unsigned mask_dimension(const char **cursor) {
+  const char *p=*cursor;
+  unsigned n=0;
+  while(*p>='0' && *p<='9' && n<512) n=10*n+(unsigned)(*p++-'0');
+  *cursor=p;return n;
+}
+uint32_t exr_pdf_blackboard_scalar(exr_pdf_file *file,const exr_pdf_font *font,unsigned code) {
+  const unsigned char *data;size_t n;
+  uint32_t id;exr_error ignored={0};
+  if(!font->blackboard || code>255 || !font->names[code] || !font->simple[code]) return 0;
+  if(exr_pdf_resolve(file,exr_pdf_get(file,font->charprocs,font->names[code]),&id,&ignored)!=EXR_OK ||
+     exr_pdf_stream_data(file,id,&data,&n,&ignored)!=EXR_OK || n<64 || n>32768) return 0;
+  char header[192];
+  size_t prefix=n<sizeof(header)-1 ? n : sizeof(header)-1;
+  memcpy(header,data,prefix);header[prefix]=0;
+  const char *p=strstr(header," d1\nq\n");
+  if(!p || !(p=strstr(p," cm\nBI\n/W "))) return 0;
+  p+=sizeof(" cm\nBI\n/W ")-1;
+  unsigned w=mask_dimension(&p);
+  if(strncmp(p,"\n/H ",4)) return 0;
+  p+=4;
+  unsigned h=mask_dimension(&p);
+  static const char image[]="\n/IM true\n/BPC 1\n/D [1 0]\nID ";
+  if(w<8 || w>512 || h<20 || h>512 || strncmp(p,image,sizeof(image)-1)) return 0;
+  size_t start=(size_t)(p-header)+sizeof(image)-1,stride=(w+7)/8;
+  if(start+stride*h+6!=n || memcmp(data+n-6,"\nEI\nQ\n",6)) return 0;
+  /* For a single digit one, verify two distinct upright strokes across
+     the middle of the mask. Plain Computer Modern has only one. */
+  if(code=='1') {
+    for(unsigned y=h/3;y<2*h/3;y++) {
+      unsigned prev=0,stems=0;
+      for(unsigned x=0;x<w;x++) {
+        unsigned bit=(data[start+y*stride+x/8]>>(7-x%8))&1;
+        stems+=bit && !prev;prev=bit;
+      }
+      if(stems!=2) return 0;
+    }
+  }
+  switch(code) {
+    case '1':case '2':return 0x1d7d8+code-'0';
+    case 'C':return 0x2102;case 'H':return 0x210d;case 'N':return 0x2115;
+    case 'P':return 0x2119;case 'Q':return 0x211a;case 'R':return 0x211d;case 'Z':return 0x2124;
+    default:return 0x1d538+code-'A';
+  }
 }
 void exr_pdf_font_close(exr_pdf_font *font) {
   size_t i; if(!font) return;
@@ -670,6 +777,7 @@ exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dict,const exr_control 
         !retry_identity(&r,font,data,size))) goto done;
   }
   font->indexed_latin=indexed_latin(font);
+  font->blackboard=blackboard(&r,dict,font);
   if(embedded && !inspect_program(&r,dict,descriptor,font)) goto done;
   if(font->info.kind==EXR_PDF_TRUETYPE && !font->base_encoding && !(font->info.flags&4))
     font->base_encoding="WinAnsiEncoding";
@@ -678,6 +786,18 @@ invalid:
   bad(&r,"Invalid PDF font dictionary, widths or program");
 done:
   exr_pdf_font_close(font); if(error) *error=r.error; return r.error.code;
+}
+/* The original PDF character codes can be recovered from component GIDs
+   only when both the encoding and the CIDToGID mapping are identities. */
+uint32_t exr_pdf_component_scalar(const exr_pdf_font *font,unsigned id) {
+  exr_pdf_mapping text={0};
+  uint32_t cp;size_t at=0;int mapped=0;
+  if(font->info.kind!=EXR_PDF_CID_TYPE2 || font->cid_glyphs || id>65535 || !font->unicode ||
+     !font->info.encoding_name || strcmp(font->info.encoding_name,"Identity-H")) return 0;
+  text.code=id;text.code_bytes=2;
+  if(exr_pdf_cmap_apply(font->unicode,&text,&mapped,NULL)!=EXR_OK || !mapped ||
+     !exr_next(text.utf8,text.size,&at,&cp) || at!=text.size) return 0;
+  return cp;
 }
 exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,size_t size,size_t *at,exr_pdf_character *out,exr_error *error) {
   uint32_t cid; const double *metric; int gap=0,mapped=0;

@@ -56,8 +56,116 @@ def check_expressions(capture):
     capture(make("[/Or " + "$on "*4097 + "]"), EXR_LIMIT)
 
 
+def check_device_defaults(capture):
+    gray = '[/CalGray << /WhitePoint [.95047 1 1.08883] >>]'
+    rgb = ('[/CalRGB << /WhitePoint [.95047 1 1.08883] /Matrix [.4124564 .2126729 .0193339 '
+           '.3575761 .7151522 .1191920 .1804375 .0721750 .9503041] >>]')
+
+    def draw(commands, spaces='', other=''):
+        doc = PDF()
+        doc.page(commands, f'/ColorSpace << {spaces} >> {other}', box='0 0 64 32')
+        return doc.finish()
+
+    explicit = capture(draw('/S cs .5 sc 0 0 64 32 re f', '/S '+gray))
+    for select in ('.5 g', '/DeviceGray cs .5 sc', '/Alias cs .5 scn'):
+        assert capture(draw(select+' 0 0 64 32 re f', '/Alias /DeviceGray /DefaultGray '+gray)) == explicit
+    assert explicit != capture(draw('.5 g 0 0 64 32 re f', '/DefaultGray /DeviceGray'))
+    stroke = ' 6 w 0 12 m 64 12 l S'
+    assert capture(draw('.2 .5 .7 RG'+stroke, '/DefaultRGB '+rgb)) == capture(
+        draw('/S CS .2 .5 .7 SC'+stroke, '/S '+rgb))
+    palette = '/I cs 0 sc 0 0 64 32 re f'
+    assert capture(draw(palette, '/I [/Indexed /DeviceRGB 0 <2080f2>] /DefaultRGB '+rgb)) == capture(
+        draw(palette, f'/I [/Indexed {rgb} 0 <2080f2>]'))
+    shading = '/Shading << /S << /ShadingType 2 /ColorSpace {} /Coords [0 0 64 32] ' \
+              '/Function << /FunctionType 2 /Domain [0 1] /C0 [.2 .3 .4] /C1 [.8 .7 .6] /N 1 >> >> >>'
+    assert capture(draw('/S sh', '/DefaultRGB '+rgb, shading.format('/DeviceRGB'))) == capture(
+        draw('/S sh', '', shading.format(rgb)))
+    for space in (gray, '[/Indexed /DeviceRGB 0 <202122>]', '[/Lab << /WhitePoint [1 1 1] >>]', '/Missing'):
+        capture(draw('.1 .2 .3 rg 0 0 64 32 re f', '/DefaultRGB '+space), EXR_FORMAT)
+
+    def reuse(default):
+        doc = PDF()
+        image = doc.stream(b'\x80\x40\xc0', '/Type /XObject /Subtype /Image /Width 1 /Height 1 '
+                           '/BitsPerComponent 8 /ColorSpace /DeviceRGB')
+        child = doc.form('q 16 0 0 16 16 0 cm /I Do Q .5 g 16 16 16 16 re f',
+                         f'/ColorSpace << {default} >> /XObject << /I {image} >>')
+        doc.page('q 16 0 0 16 0 0 cm /I Do Q /C Do q 16 0 0 16 32 0 cm /I Do Q .5 g 32 16 16 16 re f',
+                 f'/XObject << /I {image} /C {child} >>', box='0 0 48 32')
+        return doc.finish()
+
+    pixels, _ = capture(reuse(f'/DefaultRGB {rgb} /DefaultGray {gray}'))
+    def sample(x, y):
+        at = 4*(48*y+x)
+        return tuple(pixels[at:at+3])
+    assert sample(8, 24) == sample(40, 24) == (128, 64, 192)
+    assert sample(24, 24) == (188, 137, 225)
+    assert sample(24, 8) == (188,)*3 and sample(40, 8) == (128,)*3
+
+    def masked(defaults, matte):
+        doc = PDF()
+        shape = '/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 '
+        mask = doc.stream(b'\x80', shape+'/ColorSpace /DeviceGray /Intent /Ignored '+matte)
+        src = doc.stream(b'\x00\x00\x00', shape+f'/ColorSpace /DeviceRGB /SMask {mask}')
+        doc.page('q 16 0 0 16 0 0 cm /I Do Q', f'/ColorSpace << {defaults} >> /XObject << /I {src} >>',
+                 box='0 0 16 16')
+        return capture(doc.finish())
+
+    plain = masked('', '')
+    assert tuple(plain[0][:3]) == (127, 127, 127)
+    for matte in ('', '/Matte [0 0 0]'):
+        assert masked(f'/DefaultGray {gray} /DefaultRGB {rgb}', matte) == plain
+
+
+def check_bilevel_previews(capture):
+    # Odd dimensions, nonzero row padding and fractional source coverage.
+    # The reference integrates every source/destination rectangle overlap.
+    width, height = 13, 11
+    def bit(x, y):
+        return (x*x + 3*y + x*y) % 5 < 2
+
+    rows = b''.join((7 + sum(bit(x, y) << (15-x) for x in range(width))).to_bytes(2, 'big')
+                    for y in range(height))
+
+    def overlap(a, b, sa, sb):
+        return max(0, min((a+1)*sb, (b+1)*sa) - max(a*sb, b*sa))
+
+    def gray(x, y, w, h, inverted):
+        area = width*height
+        white = sum(overlap(x, i, w, width)*overlap(y, j, h, height)
+                    for i in range(width) for j in range(height) if bit(i, j) != inverted)
+        return (255*white + area//2)//area
+
+    for inverted in (False, True):
+        doc = PDF()
+        decode = '1 0' if inverted else '0 1'
+        im = doc.stream(rows, f'/Type /XObject /Subtype /Image /Width {width} /Height {height} '
+                        f'/BitsPerComponent 1 /ColorSpace /DeviceGray /Decode [{decode}]')
+        ops = ['13 0 0 11 0 0', '5 0 0 4 13 7', '-5 0 0 4 23 7', '3 0 0 2 13 5',
+               '0 -5 4 0 13 5', '5 0 0 4 18 3']
+        doc.page(' '.join(f'q {m} cm /I Do Q' for m in ops), f'/XObject << /I {im} >>', box='0 0 23 11')
+        pixels, _ = capture(doc.finish())
+
+        def at(x, y):
+            n = 4*(23*y+x)
+            r, g, b, a = pixels[n:n+4]
+            assert r == g == b and a == 255
+            return r
+
+        for x in range(width):
+            for y in range(height):
+                assert at(x, y) == 255*(bit(x, y) != inverted)
+        for x in range(5):
+            for y in range(4):
+                expected = gray(x, y, 5, 4, inverted)
+                assert at(13+x, y) == at(22-x, y) == at(18+x, y+4) == at(16-y, 6+x) == expected
+        for x in range(3):
+            for y in range(2):
+                assert at(13+x, y+4) == gray(x, y, 3, 2, inverted)
+
+
 def check_render_compatibility(capture):
     check_expressions(capture)
+    check_device_defaults(capture)
     def form(space, parent='DeviceRGB'):
         doc = PDF()
         child = doc.form('0 .6 .2 rg 8 8 32 20 re f',
@@ -71,6 +179,42 @@ def check_render_compatibility(capture):
     capture(form('/CS /DeviceCMYK'), EXR_FORMAT)
     capture(form('/CS /DeviceRGB', 'DeviceGray'), EXR_FORMAT)
     capture(form('/CS /DeviceGray'), EXR_FORMAT)
+    capture(form('/CS /DeviceGray', 'DeviceCMYK'), EXR_FORMAT)
+    capture(form('/CS /DeviceCMYK', 'DeviceGray'), EXR_FORMAT)
+
+    for knockout, expected in [('true', (127, 127, 255)), ('false', (127, 0, 128))]:
+        doc = PDF()
+        doc.page('1 0 0 rg 0 0 8 8 re f /H gs 0 0 1 rg 0 0 8 8 re f',
+                 '/ExtGState << /H << /ca .5 >> >>', box='0 0 8 8',
+                 attrs=f'/Group << /S /Transparency /CS /DeviceRGB /K {knockout} >>')
+        assert tuple(capture(doc.finish())[0][:3]) == expected
+
+    # Compare each isolated cross-space transition with an explicit
+    # transparent RGB intermediary at the same group boundary.
+    def mixed(parent, child, via_rgb, knockout):
+        doc = PDF()
+        gs = '/ExtGState << /H << /ca .5 >> /Mix << /ca .65 /BM /Multiply >> >>'
+        ops = ('/H gs 0 .7 .2 .1 k 0 0 12 12 re f .9 .1 0 0 k 6 0 6 10 re f' if child == 'DeviceCMYK'
+               else '/H gs 1 0 0 rg 0 0 12 12 re f 0 0 .9 rg 6 0 6 10 re f')
+        def group(space):
+            return f'/Group << /S /Transparency /CS /{space} /I true >>'
+        obj = doc.form(ops, gs, box='0 0 12 12', attrs=group(child))
+        if via_rgb:
+            obj = doc.form('/Inner Do', f'/XObject << /Inner {obj} >>', box='0 0 12 12',
+                           attrs=group('DeviceRGB'))
+        outer = doc.form('.8 g 0 0 16 16 re f q /Mix gs /Child Do Q 1 0 0 rg 13 0 3 16 re f',
+                         f'{gs} /XObject << /Child {obj} >>', box='0 0 16 16',
+                         attrs=f'/Group << /S /Transparency /CS /{parent} /I true /K {knockout} >>')
+        doc.page('/Outer Do', f'/XObject << /Outer {outer} >>', box='0 0 16 16')
+        return capture(doc.finish())[0]
+
+    for parent, child in [('DeviceCMYK', 'DeviceGray'), ('DeviceGray', 'DeviceCMYK')]:
+        for knockout in ('true', 'false'):
+            pixels = mixed(parent, child, False, knockout)
+            control = mixed(parent, child, True, knockout)
+            assert max(abs(x-y) for x, y in zip(pixels, control)) <= 2
+            if parent == 'DeviceGray':
+                assert pixels[0::4] == pixels[1::4] == pixels[2::4]
 
     def drawing(ops):
         doc = PDF()
@@ -167,10 +311,10 @@ def check_math_alternates(sdk, capture):
     def words(*values):
         return pack('>' + 'H' * len(values), *values)
 
-    def collection(substitution):
+    def collection(substitution, scalar=0x1d44b, math=None):
         result = bytearray(pack('>4sIIII', b'ttcf', 0x10000, 2, 20, 20 + size) + source[:size] * 2)
         name = 'EXRMathOracle'.encode('utf-16-be')
-        cmap = words(0, 1, 3, 10, 0, 12, 12, 0) + pack('>6I', 28, 0, 1, 0x1d44b, 0x1d44b, 2)
+        cmap = words(0, 1, 3, 10, 0, 12, 12, 0) + pack('>6I', 28, 0, 1, scalar, scalar, 2)
         overrides = {b'cmap': cmap, b'GSUB': substitution,
                      b'name': words(0, 1, 18, 3, 1, 1033, 6, len(name), 0) + name}
         for face in range(2):
@@ -180,6 +324,9 @@ def check_math_alternates(sdk, capture):
                 if face:
                     data = overrides.get(tag, data)
                 loc = 20 + size * face + pos + 8
+                if face and math is not None and tag == b'GPOS':
+                    result[loc-8:loc-4] = b'MATH'
+                    data = math
                 result[loc:loc + 8] = pack('>II', len(result), len(data))
                 result.extend(data + bytes(-len(data) % 4))
         return bytes(result)
@@ -227,8 +374,8 @@ def check_math_alternates(sdk, capture):
     pixels, original = capture(missing)
     assert original == b'\xef\xbf\xbd' * 2
 
-    def extract(table):
-        raw = collection(table)
+    def extract(table, **options):
+        raw = collection(table, **options)
         font, error = c.c_void_p(), Error()
         data = FontInput(raw, len(raw), 1)
         assert not sdk.exr_font_create(c.byref(data), 1, c.byref(font), c.byref(error))
@@ -247,6 +394,20 @@ def check_math_alternates(sdk, capture):
     assert extract(alternate[:-1]) == baseline
     assert extract(alternate.replace(b'ssty', b'liga')) == baseline
     assert extract(header + lookup + words(1, 14, 1, 8, 2, 4, 4, 1, 1, 2)) == baseline
+
+    # Independent host metadata for a repeated Latin pair and for a
+    # stretched math mark. Invalid coverage must discard the whole table.
+    liga = (header.replace(b'ssty', b'liga') + words(1, 4, 7, 0, 1, 8, 1, 4, 0, 8)
+            + words(1, 18, 1, 8, 1, 4, 4, 2, 2, 1, 1, 2))
+    assert extract(liga, scalar=65) == b'AAA'
+    assert extract(liga, scalar=48) == '\ufffd0'.encode()
+    assert extract(liga[:-1], scalar=65) == '\ufffdA'.encode()
+    assert extract(liga.replace(b'liga', b'salt'), scalar=65) == '\ufffdA'.encode()
+    math = words(1, 0, 0, 0, 10, 0, 0, 12, 0, 1, 18, 1, 1, 2, 0, 2, 2, 100, 4, 200)
+    assert extract(b'', math=math) == scripted * 2
+    assert extract(b'', math=math[:-1]) == baseline
+    assert extract(b'', math=math[:24] + words(2) + math[26:]) == baseline
+    assert extract(b'', math=math[:26] + words(65535) + math[28:]) == baseline
 
 
 def check_progressive_preview(capture):
@@ -384,6 +545,34 @@ def check_legacy_text(sdk, capture):
     assert symbolic('Unrelated', 'a19', 51) == '\ufffd'
     assert symbolic('Unrelated', 'square', 3) == '\ufffd'
     assert symbolic('NotCMEX10', 'summationtext', 80) == '\ufffd'
+    assert symbolic('ABCDEF+LINE10', 'a8', 8) == '\u2571'
+    assert symbolic('LINE10', 'a88', 88) == '\u2572'
+    assert symbolic('LINE10', 'a8', 24) == '\ufffd'
+    assert symbolic('LINE10', 'a9', 9) == '\u2199'
+    assert symbolic('LINE10', 'a18', 18) == '\u2197'
+    assert symbolic('LINE10', 'a82', 82) == '\u2198'
+    assert symbolic('LINE10', 'a91', 91) == '\ufffd'
+    assert symbolic('LINE10', 'a8', 8, mapping(8, '2605')) == '\u2605'
+    assert symbolic('xnsh14', 'char09', 9) == '\ufffd'  # unattached dot
+    assert symbolic('xnsh14', 'char41', 64) == '\ufffd'
+    assert symbolic('xnsh14', 'char40', 64, mapping(64, 'FFFD')) == '\ufffd'
+
+    def fragments(marks, base='xnsh14'):
+        doc = PDF()
+        codes = sorted(set(c for c, _, _ in marks))
+        names = ' '.join(f'{code} /char{code:02x}' for code in codes)
+        face = (f'<< /Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar 1 /LastChar 255 '
+                f'/Widths [{"500 " * 255}] /Encoding << /Differences [{names}] >> >>')
+        ops = ' '.join(f'1 0 0 1 {x} {y} Tm <{code:02X}> Tj' for code, x, y in marks)
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf '+ops+' ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    pair = [(16, 5, 23), (0x49, 5, 20), (9, 10, 23), (0x4b, 10, 20), (13, 15, 24), (64, 15, 20)]
+    assert fragments(pair) == '\u0623\u0646\u062a'
+    assert fragments(pair, 'Other').count('\ufffd') == 6
+    assert fragments([(9, 5, 17), (0x4b, 5, 20)]).count('\ufffd') == 2
+    assert fragments([(9, 5, 23)] * 2 + [(0x4b, 5, 20)]).count('\ufffd') == 3
+    assert fragments([(64, 5+i*5, 20) for i in range(129)]).count('\ufffd') == 129
 
     def indexed(last):
         doc = PDF()
@@ -398,6 +587,23 @@ def check_legacy_text(sdk, capture):
     assert indexed('uni00000026') == b'ABC'
     assert indexed('uni00000028') != b'ABC'
 
+    def bitmap_math(strokes, width='54.80', name='F100', bpc=1):
+        doc = PDF()
+        image = (f'{width} 0 0 0 16 61 d1\nq\n16 0 0 61 0 0 cm\nBI\n/W 16\n/H 61\n'
+                 f'/IM true\n/BPC {bpc}\n/D [1 0]\nID ').encode() + strokes * 61 + b'\nEI\nQ\n'
+        proc = doc.stream(image)
+        face = (f'<< /Type /Font /Subtype /Type3 /Name /{name} /FontBBox [0 0 16 61] '
+                f'/FontMatrix [.011 0 0 .011 0 0] /FirstChar 49 /LastChar 49 /Widths [{width}] '
+                f'/Encoding << /Differences [49 /a49] >> /CharProcs << /a49 {proc} >> >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf (1) Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    assert bitmap_math(b'\xc0\x03') == '\U0001d7d9'
+    assert bitmap_math(b'\xc0\0') == '\ufffd'
+    assert bitmap_math(b'\xc0\x03', width='54.5') == '\ufffd'
+    assert bitmap_math(b'\xc0\x03', name='Regular') == '\ufffd'
+    assert bitmap_math(b'\xc0\x03', bpc=2) == '\ufffd'
+
     # The local shaping oracle has a unique f and i, and deliberately
     # identical A and V outlines. Test both success and ambiguity.
     from run_native import FontInput, OpenOptions
@@ -406,6 +612,35 @@ def check_legacy_text(sdk, capture):
     sdk.exr_font_create.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p, c.POINTER(Error)]
     sdk.exr_font_free.argtypes = [c.c_void_p]
     sdk.exr_font_free.restype = None
+    # Recover from a sparse, CID-keyed CFF subset. The host face has
+    # ordinary glyph indices and may use a different design grid.
+    folder = Path(__file__).parent / 'fixtures/fonts'
+    otf = (folder / 'pdf-cid.otf').read_bytes()
+    record = next(i for i in range(12, 12+16*unpack_from('>H', otf, 4)[0], 16) if otf[i:i+4] == b'CFF ')
+    at, size = unpack_from('>II', otf, record+8)
+
+    def cubic(name):
+        doc = PDF()
+        program = doc.stream(otf[at:at+size], '/Subtype /CIDFontType0C')
+        cid = doc.obj(f'<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} '
+                      f'/FontDescriptor << /Type /FontDescriptor /FontFile3 {program} >> >>')
+        face = (f'<< /Type /Font /Subtype /Type0 /BaseFont /{name}-Identity-H /Encoding /Identity-H '
+                f'/DescendantFonts [{cid}] >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <0001002A004D> Tj ET', f'/Font << /F {face} >>')
+        return doc.finish()
+
+    original = cubic('ABCDEF+EXRPDFTest')
+    pixels, missing = capture(original)
+    assert missing.decode() == '\ufffd'*3
+    for filename in ['pdf-cubic.otf', 'pdf-cubic-512.otf']:
+        data = (folder / filename).read_bytes()
+        assert not sdk.exr_font_create(c.byref(FontInput(data, len(data), 0)), 1, c.byref(font), c.byref(error))
+        try:
+            host = c.byref(OpenOptions(size=c.sizeof(OpenOptions), font=font))
+            assert capture(original, options=host) == (pixels, 'A\ufb01Q'.encode())
+            assert capture(cubic('Other'), options=host)[1] == missing
+        finally:
+            sdk.exr_font_free(font)
     assert not sdk.exr_font_create(c.byref(FontInput(raw, len(raw), 0)), 1, c.byref(font), c.byref(error))
     options = OpenOptions(size=c.sizeof(OpenOptions), font=font)
 
@@ -513,6 +748,7 @@ def check_ocr(sdk, path):
     check_render_compatibility(capture)
     check_math_alternates(sdk, capture)
     check_progressive_preview(capture)
+    check_bilevel_previews(capture)
     check_reduced_flate(capture)
     controls = {}
     for key, variant, data in examples():

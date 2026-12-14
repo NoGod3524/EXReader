@@ -11,11 +11,11 @@ from fontTools.cffLib import FDArrayIndex, FontDict, FDSelect
 ROOT = Path(__file__).resolve().parents[1]/'tests/fixtures/fonts'
 
 
-def build(cff=False, cid=False):
+def build(cff=False, cid=False, cff_units=1000):
     names = ['.notdef', 'A', 'fi', 'Q', 'space']
     if cid:
         names = ['.notdef', 'cid00001', 'cid00042', 'cid00077', 'cid00099']
-    units = 1000 if cff else 2000
+    units = cff_units if cff else 2000
     builder = FontBuilder(units, isTTF=not cff)
     builder.setupGlyphOrder(names)
     outlines = {}
@@ -72,5 +72,6 @@ if __name__ == '__main__':
     font['cmap'].tables = [symbol]
     font.save(ROOT/'pdf-symbol.ttf')
     build(cff=True).save(ROOT/'pdf-cubic.otf')
+    build(cff=True, cff_units=512).save(ROOT/'pdf-cubic-512.otf')
     build(cff=True, cid=True).save(ROOT/'pdf-cid.otf')
-    print('Generated five original PDF outline fonts')
+    print('Generated six original PDF outline fonts')

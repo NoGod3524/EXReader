@@ -1,6 +1,27 @@
 export type Bytes = Uint8Array | ArrayBuffer;
 export type Quad = [number, number, number, number, number, number, number, number];
 export type Rect = [number, number, number, number];
+export interface XfaField {
+  name: string;
+  templatePath: string;
+  fromWidget: boolean;
+  path: string | null;
+  value: string;
+  caption: string | null;
+  onValue: string | null;
+  offValue: string | null;
+  kind: "text" | "numeric" | "date" | "check" | "choice" | "button" | "signature" | "other";
+  calculation: "plain" | "computed" | "unsupported" | "unresolved" | "invalid";
+  page: number;
+  /** x, y, width, height in points relative to the page's top left. */
+  bounds: Rect;
+  maxLength: number;
+  readOnly: boolean;
+  required: boolean;
+  hidden: boolean;
+  approximate: boolean;
+  multiline: boolean;
+}
 export interface PDFLayer {
   objectNumber: number;
   parent: number | null;
@@ -11,6 +32,11 @@ export interface PDFLayer {
   locked: boolean;
 }
 /** Cryptographic integrity only. No issuer trust, revocation or timestamp validation. */
+type DERBytes = Uint8Array | ArrayBuffer;
+export type PDFSignatureOptions = {certificateSha256?: string} & (
+  | {trustAnchors: DERBytes[]; crls?: DERBytes[]; /** YYYYMMDDHHMMSSZ */ validationTime: string}
+  | {trustAnchors?: never; crls?: never; validationTime?: never}
+);
 export interface PDFSignatureCheck {
   status: "unsigned" | "incomplete-coverage" | "unsupported" | "malformed" |
     "digest-mismatch" | "invalid-signature" | "valid";
@@ -20,7 +46,15 @@ export interface PDFSignatureCheck {
   certificateSha256: string | null;
   integrityValid: boolean;
   certificatePinMatches: boolean | null;
-  chainChecked: false;
+  ecBits?: number;
+  imprintBits?: number;
+  timestampUtc?: string;
+  chainChecked: boolean;
+  chainStatus?: "unchecked" | "valid" | "untrusted" | "expired" | "not-yet-valid" | "wrong-usage" | "invalid";
+  chainLength?: number;
+  revocationStatus?: "unchecked" | "unknown" | "clear" | "revoked";
+  /** Only present with an explicit policy. Requires a valid chain and complete, current CRLs. */
+  trusted?: boolean;
 }
 /** Structural information only. No certificate or cryptographic verification. */
 export interface PDFSignature {
@@ -71,14 +105,22 @@ export interface TextLayer {
   text: string; spans: Span[]; words: Span[];
   readingOrder?: ReadingItem[]; mcids?: MCIDRange[];
 }
-export interface ReadingOptions extends RenderOptions { rtl?: boolean; vertical?: boolean; yDown?: boolean }
+export interface ReadingOptions extends RenderOptions {
+  rtl?: boolean; vertical?: boolean; yDown?: boolean;
+  /** Infer the dominant horizontal direction and reorder mixed runs within each line. */
+  bidi?: boolean;
+}
 /** Index into TextLayer.words, global line and column in reading order. Spanning rows have a null column. */
 export interface ReadingItem { word: number; line: number; column: number | null }
 /** Zero denotes page content, positive stream numbers identify Form XObjects. */
 export interface MCIDReference { mcid: number; stream: number; page: number | null }
 export interface MCIDRange { mcid: number; stream: number; start: number; end: number; text: string }
 /** Older extended modules return empty readingOrder and mcids arrays. */
-export interface TextLayerSnapshot extends TextLayer { readingOrder: ReadingItem[]; mcids: MCIDRange[] }
+export interface TextLayerSnapshot extends TextLayer {
+  readingOrder: ReadingItem[]; mcids: MCIDRange[];
+  /** Reading-order copy. Byte offsets continue to refer to text. */
+  readingText: string;
+}
 export interface Annotation {
   id: string; kind: string; bounds: Rect; quads: Quad[]; author: string; contents: string;
   properties: Record<string,string>; page: number | null; uri: string | null;
@@ -113,13 +155,16 @@ export interface PDFEngine {
   metadata(): PDFResult<Record<string,string>>;
   ocgs(): PDFResult<PDFLayer[]>;
   signatures(): PDFResult<PDFSignature[]>;
-  verifySignature(index: number, options?: {certificateSha256?: string}): PDFResult<PDFSignatureCheck>;
+  verifySignature(index: number, options?: PDFSignatureOptions): PDFResult<PDFSignatureCheck>;
   /** null restores the document's default for this layer. */
   setLayerVisibility(objectNumber: number, visible: boolean | null): PDFResult<void>;
   outline(): PDFResult<NavigationItem[]>;
   structure(): PDFResult<StructureItem[]>;
   formFields(page: number): PDFResult<FormField[]>;
   xfaFields(): PDFResult<{path: string; value: string}[]>;
+  xfaLayout(): PDFResult<XfaField[]>;
+  previewXfaFields(changes: Readonly<Record<string,string>>): PDFResult<XfaField[]>;
+  setCalculatedXfaFields(changes: Readonly<Record<string,string>>): PDFResult<Uint8Array>;
   setCalculatedFormFields(changes: Readonly<Record<string,string>>): PDFResult<Uint8Array>;
   setXfaFields(changes: Readonly<Record<string,string>>): PDFResult<Uint8Array>;
   setFormField(name: string, value: string | readonly string[]): PDFResult<Uint8Array>;
@@ -133,11 +178,13 @@ export type PDFWorkerEngine = {
     ? (...args: A) => Promise<Awaited<R>> : PDFEngine[K]
 };
 export interface PDFWorkerPool extends Pick<PDFWorkerEngine,"open" | "openUrl" | "pageCount" |
-  "streamStats" | "render" | "renderTile" | "textLayer" | "ocgs" | "signatures" | "verifySignature" | "xfaFields" | "setLayerVisibility" |
+  "streamStats" | "render" | "renderTile" | "textLayer" | "ocgs" | "signatures" | "verifySignature" | "xfaFields" | "xfaLayout" | "previewXfaFields" | "setLayerVisibility" |
   "close" | "destroy"> {
   readonly workers: number;
 }
 export function createPDFEngine(options?: EngineOptions): Promise<PDFEngine>;
+export function renderXfaLayer(container: HTMLElement, fields: XfaField[], info: PageInfo,
+  options?: { page?: number; scale?: number; preview?: boolean; onChange?: (path: string, value: string) => void }): HTMLElement;
 export function createPDFWorkerEngine(options?: EngineOptions): Promise<PDFWorkerEngine>;
 export function createPDFWorkerPool(options?: WorkerPoolOptions): Promise<PDFWorkerPool>;
 export function renderTextLayer(container: HTMLElement, layer: TextLayer, info: PageInfo,

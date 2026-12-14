@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createPDFEngine } from "../wasm/pdf.mjs";
@@ -339,9 +339,14 @@ async function checkRun(page, name, engine, expectedHash) {
 }
 
 export async function testShowcase(browser, origin) {
+  const runtime = await readFile("showcase/runtime/windows-x64/exreader.dll");
+  for (const prefix of ["C:/Users/", "C:\\Users\\", "/home/runner/", "/Users/runner/"]) {
+    for (const encoding of ["utf8", "utf16le"])
+      assert.ok(!runtime.includes(Buffer.from(prefix, encoding)), "Local build path in the Windows runtime");
+  }
   execFileSync(python, ["showcase/build_pages.py"], { stdio: "inherit", windowsHide: true });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme: "light", deviceScaleFactor: 2 });
-  const errors = capturePageErrors(page), writes = [], outside = [];
+  const errors = capturePageErrors(page), writes = [], outside = [], fonts = new Set();
   const server = spawn(python, ["-u", "showcase/server.py", "--port", "0"], {
     windowsHide: true, stdio: ["ignore", "pipe", "inherit"],
   });
@@ -350,6 +355,7 @@ export async function testShowcase(browser, origin) {
     const local = new URL(line.toString().match(/http:\/\/127\.0\.0\.1:\d+\/showcase\/index.html/)[0]);
     page.on("request", r => {
       if (!/^https?:/.test(r.url())) return;
+      if (r.url().includes("/pdfjs/standard_fonts/")) fonts.add(new URL(r.url()).pathname.split("/").pop());
       if (![origin, local.origin].includes(new URL(r.url()).origin)) outside.push(r.url());
       if (r.method() !== "GET" || r.postDataBuffer() || r.url().includes("local-private")) {
         writes.push([r.method(), r.url(), r.postDataBuffer()?.length || 0]);
@@ -358,6 +364,9 @@ export async function testShowcase(browser, origin) {
     const base = origin + "/build/pages-showcase/";
     await checkLanding(page, base);
     await checkReader(page);
+    const bundled = (await readdir("build/pages-showcase/pdfjs/standard_fonts")).filter(s => /\.(ttf|pfb)$/.test(s));
+    assert.equal(bundled.length, 14);
+    assert.deepEqual(fonts, new Set(bundled), "Reader must load the local Standard 14 set");
     await checkForm(page);
     await checkRun(page, "field-notes.pdf", "wasm", (await page.evaluate(() => window.showcaseResult)).sha256);
     assert.deepEqual(writes, []);

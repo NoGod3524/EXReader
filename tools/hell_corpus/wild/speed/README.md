@@ -1,5 +1,7 @@
 # PDF paint and colour measurements
 
+The [reader follow-up](quality.md) covers the EPUB memory gate, 56 paint controls and a Firefox pilot.
+
 [33 controls before](controls-before.json) · [after](controls-after.json) · [8 colour cases before](icc-before.json) · [after](icc-after.json) · [9-trial follow-up](repeat.json) · [40 patch comparisons](mesh.json)
 
 The [two-input and CMYK follow-up](grids.md) measures twenty more cases across the desktop and both browsers. The [integrated build](reader.md) repeats the main paint and colour cases after the changes to signatures, forms and text extraction.

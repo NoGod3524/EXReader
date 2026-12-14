@@ -17,6 +17,10 @@ empty user password. R6 Unicode user: `I\u00adX\u2168\u00aa\u00a0\u1100\u1161\u1
 (Python escape notation); normalized: `IXIXa 각é`. Unicode owner: `اب`.
 `r6-long` uses 140 ASCII `x` characters, truncated to 127 per the PDF algorithm.
 
+`r6-inspect` has one page with an initially hidden layer, an outline, a text
+widget, a matching XFA datasets packet and an unsigned signature field. It
+exercises authenticated snapshots and view changes without editing the input.
+
 R2/R3 exercise RC4; R4 AES-128; R5/R6 AES-256. Cases cover object generation
 17, encrypted object streams and unencrypted xref streams, raw and compressed
 content, encrypted and clear XMP, string/stream Identity, explicit Crypt,

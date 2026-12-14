@@ -1298,6 +1298,112 @@ static double tile_phase(double x,double step,double reciprocal) {
   } else phase=fmod(x,step);
   return phase<0 ? phase+step : phase;
 }
+/* For small non-overlapping cells, use wrapping increments of a
+   whole turn to advance both phases. The low 32 bits guard the sum
+   along a scanline. Multiplying the high word by a 12.20 pitch gives
+   a texel coordinate with 52 fractional bits. */
+typedef struct {
+  double map[3];
+  uint64_t tap[4],step,origin;
+  uint32_t pitch;
+} tile_axis;
+static uint64_t tile_turn(double value) {
+  return (uint64_t)((value-floor(value))*4503599627370496.)<<12;
+}
+typedef struct {
+  tile_axis axis[2];
+  unsigned char solid[4096],tint[4];
+} tile_interiors;
+static int tile_setup(tile_interiors *s,const exr_tile_source *t,const double inv[6],const exr_canvas *c) {
+  unsigned w=t->cell.width,h=t->cell.height;
+  double mx=fabs((double)c->offset_x)+c->bitmap.width,my=fabs((double)c->offset_y)+c->bitmap.height;
+  if((size_t)w*h>sizeof(s->solid) || (size_t)w*h*8>(size_t)c->bitmap.width*c->bitmap.height) return 0;
+  for(unsigned k=0;k<2;k++) {
+    double d=k ? t->dy : t->dx,origin=k ? t->y : t->x;
+    double scale=k ? h/t->height : w/t->width;
+    tile_axis *axis=s->axis+k;
+    double *v=axis->map;
+    double bound=fabs(inv[k])*mx+fabs(inv[k+2])*my+fabs(inv[k+4])+fabs(origin)+d;
+    if(!(scale>0 && d>=1e-6 && d<=1e6 && bound*scale<1e8 && d*scale<4095 &&
+         (fabs(inv[k])+fabs(inv[k+2]))*scale<3.9375)) return 0;
+    v[0]=inv[k]/d;v[1]=inv[k+2]/d;v[2]=(inv[k+4]-origin)/d;
+    axis->pitch=(uint32_t)(d*scale*1048576+.5);
+    axis->step=tile_turn(v[0]);
+    for(unsigned j=0;j<4;j++)
+      axis->tap[j]=tile_turn((j&1 ? .25 : -.25)*v[0]+(j&2 ? .25 : -.25)*v[1]);
+  }
+  if(t->tint) {
+    for(unsigned k=0;k<3;k++) s->tint[k]=(unsigned char)(t->tint[k]*255+.5);
+    s->tint[3]=255;
+  }
+  for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++) {
+    unsigned char *flag=s->solid+y*w+x;
+    const unsigned char *p=t->cell.pixels+y*t->cell.stride+x*4;
+    *flag=0;
+    if(!x || !y || x+1==w || y+1==h || (p[3] && p[3]!=255)) continue;
+    *flag=p[3] ? 2 : 1;
+    for(unsigned j=y-1;j<=y+1 && *flag;j++) {
+      const unsigned char *q=t->cell.pixels+j*t->cell.stride+(x-1)*4;
+      for(unsigned i=0;i<3;i++,q+=4)
+        if(p[3]!=q[3] || (p[3] && !t->tint && memcmp(p,q,4))) { *flag=0;break; }
+    }
+  }
+  return 1;
+}
+static int tile_mix(const exr_tile_source *t,const unsigned char *samples[4],
+                    unsigned char *dst,double colors[4],double *alpha) {
+  if(!(samples[0][3] | samples[1][3] | samples[2][3] | samples[3][3])) return 0;
+  if(samples[0][3]==255 && !memcmp(samples[0],samples[1],4) &&
+     !memcmp(samples[0],samples[2],4) && !memcmp(samples[0],samples[3],4)) {
+    if(!t->tint) memcpy(dst,samples[0],4);
+    else {
+      for(unsigned k=0;k<3;k++) dst[k]=(unsigned char)(t->tint[k]*255+.5);
+      dst[3]=255;
+    }
+    return 0;
+  }
+  /* For normal paint over a clear pixel the straight RGB bytes
+     already are the result. Accumulate integer alpha-weighted channels.
+     An exact half can round either way in the original float sequence,
+     so leave those channels to the general calculation. */
+  if(!dst[3]) {
+    unsigned weight=0,rgb[3]={0};double a=0;
+    for(unsigned i=0;i<4;i++) {
+      const unsigned char *p=samples[i];
+      weight+=p[3];a+=p[3]/255.;
+      if(!t->tint) for(unsigned k=0;k<3;k++) rgb[k]+=p[k]*p[3];
+    }
+    unsigned opacity=(unsigned)(a*(255./4)+.5);
+    if(!opacity) return 0;
+    unsigned char pixel[4];
+    for(unsigned k=0;k<3;k++) {
+      if(t->tint) {
+        double c=t->tint[k]*255+.5;
+        if(fabs(c-floor(c+.5))<1e-8) goto precise;
+        pixel[k]=(unsigned char)c;
+      } else {
+        unsigned value=(rgb[k]+weight/2)/weight;
+        if(2*rgb[k]+weight==2*weight*value) goto precise;
+        pixel[k]=(unsigned char)value;
+      }
+    }
+    pixel[3]=(unsigned char)opacity;
+    memcpy(dst,pixel,4);return 0;
+  }
+precise:
+  /* Preserve the original order of premultiplication at cell edges. */
+  for(unsigned i=0;i<4;i++) if(samples[i][3]) {
+    double a=samples[i][3]/255.;
+    for(unsigned k=0;k<3;k++) {
+      double value=t->tint ? t->tint[k] : fmin(1,(samples[i][k]/255.*a)/a);
+      colors[k]+=a*value;
+    }
+    *alpha+=a;
+  }
+  for(unsigned k=0;k<3;k++) colors[k]/=*alpha;
+  *alpha*=.25;
+  return 1;
+}
 static int tile_pixel(const exr_tile_source *t,const double inv[6],double rx,double ry,
                       double x,double y,unsigned char *dst,double colors[4],double *alpha) {
   static const unsigned char empty[4]={0};
@@ -1315,28 +1421,35 @@ static int tile_pixel(const exr_tile_source *t,const double inv[6],double rx,dou
       samples[i]=t->cell.pixels+(size_t)iy*t->cell.stride+ix*4;
     }
   }
-  if(!(samples[0][3] | samples[1][3] | samples[2][3] | samples[3][3])) return 0;
-  if(samples[0][3]==255 && !memcmp(samples[0],samples[1],4) &&
-     !memcmp(samples[0],samples[2],4) && !memcmp(samples[0],samples[3],4)) {
-    if(!t->tint) memcpy(dst,samples[0],4);
-    else {
-      for(unsigned k=0;k<3;k++) dst[k]=(unsigned char)(t->tint[k]*255+.5);
-      dst[3]=255;
-    }
-    return 0;
+  return tile_mix(t,samples,dst,colors,alpha);
+}
+static int tile_fixed(const tile_interiors *s,const exr_tile_source *t,unsigned x,
+                      unsigned char *dst,double colors[4],double *alpha) {
+  static const unsigned char empty[4]={0};
+  const tile_axis *a=s->axis,*b=s->axis+1;
+  uint64_t u=a->origin+x*a->step,v=b->origin+x*b->step;
+  unsigned ix=(unsigned)(((u>>32)*a->pitch)>>52),iy=(unsigned)(((v>>32)*b->pitch)>>52);
+  if(ix<t->cell.width && iy<t->cell.height) {
+    unsigned flag=s->solid[iy*t->cell.width+ix];
+    if(flag==2) memcpy(dst,t->tint ? s->tint : t->cell.pixels+iy*t->cell.stride+ix*4,4);
+    if(flag) return 0;
+  } else if((ix>t->cell.width && ix+2<=(a->pitch>>20)) ||
+            (iy>t->cell.height && iy+2<=(b->pitch>>20))) return 0;
+  /* The footprint is under 63/64 texel in either axis. For mixed
+     cells, keep the original evaluation within 1/32768 texel of a
+     sample boundary or phase wrap. This covers pitch rounding, the
+     truncated low word, and transform error under the setup bounds. */
+  const uint64_t one=UINT64_C(1)<<52,guard=one>>15;
+  const unsigned char *samples[4];
+  for(unsigned j=0;j<4;j++) {
+    uint64_t p=((u+a->tap[j])>>32)*a->pitch,q=((v+b->tap[j])>>32)*b->pitch;
+    if(((p-guard)&(one-1))>=one-2*guard || ((q-guard)&(one-1))>=one-2*guard ||
+       p>=((uint64_t)a->pitch<<32)-guard || q>=((uint64_t)b->pitch<<32)-guard) return -1;
+    unsigned col=(unsigned)(p>>52),row=(unsigned)(q>>52);
+    samples[j]=col<t->cell.width && row<t->cell.height ?
+      t->cell.pixels+(size_t)row*t->cell.stride+col*4 : empty;
   }
-  /* Preserve the original order of premultiplication at cell edges. */
-  for(unsigned i=0;i<4;i++) if(samples[i][3]) {
-    double a=samples[i][3]/255.;
-    for(unsigned k=0;k<3;k++) {
-      double value=t->tint ? t->tint[k] : fmin(1,(samples[i][k]/255.*a)/a);
-      colors[k]+=a*value;
-    }
-    *alpha+=a;
-  }
-  for(unsigned k=0;k<3;k++) colors[k]/=*alpha;
-  *alpha*=.25;
-  return 1;
+  return tile_mix(t,samples,dst,colors,alpha);
 }
 /* Quantize shallow display gradients with an 8x8 Bayer screen. All three
    channels share a threshold so a neutral ramp stays neutral. The phase
@@ -1463,6 +1576,8 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
               space!=EXR_GROUP_RGB || c->blend!=EXR_BLEND_NORMAL)) tile=NULL;
   double rx=tile && tile->dx>=1 && tile->dx<=1048576 && tile->dx==floor(tile->dx) ? 1/tile->dx : 0;
   double ry=tile && tile->dy>=1 && tile->dy<=1048576 && tile->dy==floor(tile->dy) ? 1/tile->dy : 0;
+  tile_interiors interiors;
+  int uniform=tile && tile_setup(&interiors,tile,inv,c);
   exr_gradient_steps steps={0};
   if(axial && axial->rgb_setup && !state && alpha==1 && c->bitmap.channels==4 &&
      space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL)
@@ -1494,7 +1609,7 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
       if(first>=last) continue;
       while(!clip_row[last-1]) last--;
       active=last-first;
-      if(c->clip->full_span && clip_covers_box(c->clip,first,y,last,y+1)) clip_row=NULL;
+      if(clip_covers_box(c->clip,first,y,last,y+1)) clip_row=NULL;
       else if(!c->clip->compact_height && memchr(clip_row+first,0,active)) {
         active=0;
         for(unsigned x=first;x<last;x++) active+=clip_row[x]!=0;
@@ -1671,6 +1786,11 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
        validated path. Charge the original four samples per active pixel. */
     unsigned sample_cost=axial && axial->type==3 ? 8 : 4;
     int tile_fast=tile && exr_vector_work_fits(tile->work,4*(size_t)(last-first));
+    if(uniform && tile_fast) for(unsigned k=0;k<2;k++) {
+      tile_axis *a=interiors.axis+k;
+      const double *v=a->map;
+      a->origin=tile_turn(v[0]*(c->offset_x+.5)+v[1]*(y+.5+c->offset_y)+v[2]);
+    }
     unsigned run_end=first;
     int fast=axial && axial->rgb_pixel && !state && alpha==1 && c->bitmap.channels==4 &&
       space==EXR_GROUP_RGB && c->blend==EXR_BLEND_NORMAL &&
@@ -1679,8 +1799,10 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
       unsigned coverage=clip_row ? clip_row[x] : 255;
       double colors[4]={0},sum_alpha=0,sum_shape=0,object_alpha,object_shape;
       if(tile_fast && coverage==255) {
-        int draw=tile_pixel(tile,inv,rx,ry,(double)x+c->offset_x+.25,(double)y+c->offset_y+.25,
-                            c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x,colors,&sum_alpha);
+        unsigned char *dst=c->bitmap.pixels+(size_t)y*c->bitmap.stride+4*x;
+        int draw=uniform ? tile_fixed(&interiors,tile,x,dst,colors,&sum_alpha) : -1;
+        if(draw<0) draw=tile_pixel(tile,inv,rx,ry,(double)x+c->offset_x+.25,(double)y+c->offset_y+.25,
+                                   dst,colors,&sum_alpha);
         if(draw>=0) {
           tile->work->used+=4;
           if(draw) exr_pixel_object(&c->bitmap,(int)x,(int)y,paint_rgb(colors,.5),sum_alpha,sum_alpha,c->blend,NULL);
@@ -1690,6 +1812,10 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
       if(fast && coverage==255) {
         if(steps.enabled==2 && axial->rgb_run) {
           if(!clip_row) run_end=last;
+          else if(c->clip->solid_is_rect && y>=c->clip->solid_rect[1] && y<c->clip->solid_rect[3] &&
+                  x>=c->clip->solid_rect[0] && x<c->clip->solid_rect[2]) {
+            run_end=last<c->clip->solid_rect[2] ? last : c->clip->solid_rect[2];
+          }
           else if(run_end<=x) {
             run_end=x+1;
             while(run_end<last && clip_row[run_end]==255) run_end++;
@@ -1906,10 +2032,12 @@ exr_status exr_canvas_begin_group(exr_canvas *c,double opacity,exr_blend_mode mo
      (space && (space&(space-1)))) return finish(c,exr_fail(e,EXR_ARGUMENT,"Invalid group parameters"),e);
   if((flags&EXR_GROUP_RGB) && !(flags&EXR_GROUP_ISOLATED) && (c->cmyk_groups || c->gray_groups))
     return finish(c,exr_fail(e,EXR_UNSUPPORTED,"Changing to RGB requires an isolated group"),e);
-  cmyk=!(flags&EXR_GROUP_RGB) && ((flags&EXR_GROUP_CMYK) || c->cmyk_groups);
-  gray=!(flags&EXR_GROUP_RGB) && ((flags&EXR_GROUP_GRAY) || c->gray_groups);
-  if((cmyk && (flags&EXR_GROUP_GRAY)) || (c->gray_groups && (flags&EXR_GROUP_CMYK)))
-    return finish(c,exr_fail(e,EXR_UNSUPPORTED,"Mixed-device CMYK groups are not supported"),e);
+  /* A specified space replaces the parent space. Only isolated children
+     can switch between an ink buffer and a luminance buffer. */
+  cmyk=space ? space==EXR_GROUP_CMYK : c->cmyk_groups;
+  gray=space ? space==EXR_GROUP_GRAY : c->gray_groups;
+  if(!(flags&EXR_GROUP_ISOLATED) && ((c->cmyk_groups && gray) || (c->gray_groups && cmyk)))
+    return finish(c,exr_fail(e,EXR_UNSUPPORTED,"Changing between Gray and CMYK requires isolation"),e);
   if(cmyk && !c->cmyk_profile) { status=exr_icc_default_cmyk(&c->control,&c->cmyk_profile,e);if(status!=EXR_OK) return finish(c,status,e); }
   needs_state=!(flags&EXR_GROUP_ISOLATED) || (flags&EXR_GROUP_KNOCKOUT) || cmyk || track_shape;
   region_width=c->bitmap.width;region_height=c->bitmap.height;
