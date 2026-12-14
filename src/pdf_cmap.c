@@ -237,11 +237,15 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int
       if(r.simple && range->length && prev->length==range->length) {
         const char *lhs=map->strings.data+prev->offset,*rhs=map->strings.data+range->offset;
         if(!memcmp(lhs,rhs,range->length)) continue;
-        /* A simple font can explicitly supply a space for a slot that
-           was initially filled with a null target. Keep other conflicts. */
-        if(range->length==2 && !lhs[0] && !rhs[0]) {
-          if(!lhs[1] && rhs[1]==32) { *prev=*range; continue; }
-          if(!rhs[1] && lhs[1]==32) continue;
+        /* Some simple-font writers fill unused slots with NUL or the
+           noncharacter U+FFFF before appending an explicit space. */
+        if(range->length==2) {
+          int left_empty=!memcmp(lhs,"\0\0",2) || !memcmp(lhs,"\xff\xff",2);
+          int right_empty=!memcmp(rhs,"\0\0",2) || !memcmp(rhs,"\xff\xff",2);
+          if(left_empty && !memcmp(rhs,"\0 ",2)) { *prev=*range; continue; }
+          if(right_empty && !memcmp(lhs,"\0 ",2)) continue;
+          if(!memcmp(lhs,"\xff\xff",2) && !memcmp(rhs,"\xff\xfd",2)) { *prev=*range; continue; }
+          if(!memcmp(rhs,"\xff\xff",2) && !memcmp(lhs,"\xff\xfd",2)) continue;
         }
       }
       int a=placeholder(map,prev),b=placeholder(map,range);

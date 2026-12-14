@@ -82,10 +82,12 @@ static void simple_font_codespaces(void) {
   {
     exr_pdf_cmap *m=NULL;
     const char *pairs=START "1 begincodespacerange <00> <FF> endcodespacerange "
-      "4 beginbfchar <00> <FFFD> <00> <FFFD> <07> <0000> <07> <0020> endbfchar" END;
+      "8 beginbfchar <00> <FFFD> <00> <FFFD> <07> <0000> <07> <0020> "
+      "<08> <FFFF> <08> <0020> <09> <FFFD> <09> <FFFF> endbfchar" END;
     CHECK(exr_pdf_cmap_parse(pairs,strlen(pairs),NULL,&m,&error)==EXR_FORMAT && !m);
     OK(exr_pdf_cmap_parse_fixed(pairs,strlen(pairs),1,NULL,&m,&error));
-    mapped(m,"\7",1,7," ",1); exr_pdf_cmap_free(m);
+    mapped(m,"\7",1,7," ",1); mapped(m,"\10",1,8," ",1);
+    mapped(m,"\11",1,9,"\xef\xbf\xbd",3); exr_pdf_cmap_free(m);
   }
   {
     exr_pdf_cmap *m=NULL;

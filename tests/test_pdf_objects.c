@@ -242,6 +242,27 @@ static void fax_work_limit(void) {
   CHECK(!out && !bytes && !consumed);
 }
 #include "pdf_sample.h"
+static void indexed_duplicate(void) {
+  for(unsigned slot=0;slot<3;slot++) {
+    exr_pdf_file *file=NULL;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Chosen 2 0 R >>");
+    sample_stream(3,"/Type /ObjStm /N 2 /First 8","2 0 2 3 11 22");
+    sample_offsets[4]=sample_length;
+    sample_print("4 0 obj\n<< /Type /XRef /Root 1 0 R /Size 5 /W [1 2 1] /Length 20 >>\nstream\n");
+    for(unsigned i=0;i<5;i++) {
+      unsigned offset=i==2 ? 3 : (unsigned)sample_offsets[i];
+      sample_print("%c%c%c%c",i==2 ? 2 : i!=0,offset>>8,offset&255,i==2 ? slot : 0);
+    }
+    sample_print("\nendstream\nendobj\nstartxref\n%zu\n%%%%EOF\n",sample_offsets[4]);
+    OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error));
+    uint32_t value;
+    exr_status status=exr_pdf_resolve(file,exr_pdf_get(file,exr_pdf_root(file),"Chosen"),&value,&error);
+    if(slot==2) { CHECK(status==EXR_FORMAT); }
+    else { CHECK(status==EXR_OK && exr_pdf_value_at(file,value)->u.integer==(slot ? 22 : 11)); }
+    exr_pdf_close(file);
+  }
+}
 static void empty_flate_form(void) {
   for(unsigned i=0;i<3;i++) {
     exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
@@ -276,6 +297,7 @@ static void cff_hex_tail(void) {
 int main(int argc,char **argv) {
   cff_hex_tail();
   empty_flate_form();
+  indexed_duplicate();
   fax_work_limit();
   const char *bad[]={"object-header-duplicate","object-header-offset","object-header-order","object-header-tail","object-body","xref-indirect","xref-empty-index","xref-size","xref-nested-hybrid","xref-width","xref-overlap","xref-odd-index","xref-generation","object-stream-number","object-stream-index","object-stream-self","object-stream-missing","prev-cycle","prev-offset","encrypted","hybrid","xref-offset","header","eof","startxref","root-type","root-direct","size","token","root-reference","generation","string","key","hex"};
   const char *streams[]={"invalid-length","cycle-length","bad-flate","unsupported-filter","bad-parameters","unsupported-predictor","trailing"}; size_t i;

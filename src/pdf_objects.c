@@ -562,7 +562,7 @@ bad:
 done:
   f->loading_xref=0; free(seen); return ok;
 }
-static int object_stream_index(exr_pdf_file *f,uint32_t dict,size_t index,const unsigned char *data,size_t n) {
+static int object_stream_index(exr_pdf_file *f,uint32_t dict,size_t index,const unsigned char *data,size_t n,size_t owner) {
   uint64_t count,first; size_t i; parser p;
   if(!f->streams[index].objects) {
     uint32_t *numbers=NULL,*offsets=NULL; unsigned char *seen=NULL;
@@ -575,7 +575,16 @@ static int object_stream_index(exr_pdf_file *f,uint32_t dict,size_t index,const 
     for(i=0;i<(size_t)count;i++) {
       uint64_t number,offset;
       if(!integer_token(&p,&number) || !number || number>=PDF_MAX_OBJECTS || !integer_token(&p,&offset) || offset>=n-first ||
-         (i && offset<=offsets[i-1]) || (seen[number/8]&(1u<<(number%8)))) break;
+         (i && offset<=offsets[i-1])) break;
+      /* Some producers leave a stale entry beside the active object. A
+         type-2 xref must independently identify the slot in this stream.
+         Never infer a winner during reconstruction or strict editing. */
+      if(seen[number/8]&(1u<<(number%8))) {
+        if(!f->read_only || !owner || number>=f->xref_count) break;
+        const pdf_xref *active=f->xref+number;
+        if(active->type!=2 || active->offset!=owner || active->compressed_index>i ||
+           (active->compressed_index<i && numbers[active->compressed_index]!=number)) break;
+      }
       seen[number/8]|=(unsigned char)(1u<<(number%8)); numbers[i]=(uint32_t)number; offsets[i]=(uint32_t)offset;
     }
     free(seen);
@@ -608,7 +617,7 @@ static uint32_t compressed_object(exr_pdf_file *f,uint32_t object) {
       }
     }
   }
-  if(exr_pdf_stream_data(f,dict,&data,&n,NULL)!=EXR_OK || !object_stream_index(f,dict,index,data,n)) return EXR_PDF_NONE;
+  if(exr_pdf_stream_data(f,dict,&data,&n,NULL)!=EXR_OK || !object_stream_index(f,dict,index,data,n,entry.offset)) return EXR_PDF_NONE;
   i=entry.compressed_index;
   if(i>=f->streams[index].object_count || f->streams[index].objects[i]!=object) goto bad;
   p=(parser){f,data,n,f->streams[index].first+f->streams[index].offsets[i]};
@@ -1042,7 +1051,7 @@ static int recovered_objects(exr_pdf_file *f,const exr_pdf_recovery *index) {
     /* Include the duplicate-number bitmap initialization in the work cap. */
     if(f->work>EXR_PDF_PARSE_WORK-PDF_MAX_OBJECTS/8) return failed(f,EXR_LIMIT,"PDF object stream recovery work exceeded");
     f->work+=PDF_MAX_OBJECTS/8;
-    if(!object_stream_index(f,dict,stream,data,n)) return 0;
+    if(!object_stream_index(f,dict,stream,data,n,0)) return 0;
     if(f->streams[stream].object_count>EXR_MAX_NODES-count) return failed(f,EXR_LIMIT,"PDF recovery object limit exceeded");
     count+=f->streams[stream].object_count;
     for(size_t j=0;j<f->streams[stream].object_count;j++) {
@@ -1554,7 +1563,7 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
   }
   const unsigned png=predictor>=10;
   const size_t ring=65536,row=(size_t)w*n,stride=row+png,band=stride*step,base_offset=ring+png*row;
-  const unsigned output_channels=image->palette ? 3 : n;
+  const unsigned output_channels=image->palette ? 4 : n;
   size_t bytes=(size_t)((w+step-1)/step)*((h+step-1)/step)*output_channels;
   size_t in=0,y=0,pending=0,available=EXR_MAX_INPUT-f->decoded_bytes;
   unsigned flags=TINFL_FLAG_PARSE_ZLIB_HEADER|TINFL_FLAG_COMPUTE_ADLER32|TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
@@ -1597,17 +1606,24 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
         memcpy(buffer+ring,above,row);
       }
       for(unsigned x=0;x<w;x+=step) {
-        unsigned nx=w-x<step ? w-x : step,area=nx*ny,sum[3]={0};
+        unsigned nx=w-x<step ? w-x : step,area=nx*ny,sum[3]={0},visible=0;
         for(unsigned j=0;j<ny;j++) {
           const unsigned char *p=rows+j*stride+png+x*n;
           for(unsigned i=0;i<nx;i++) {
-            const unsigned char *rgb=image->palette ? image->palette+3*p[0] : p;
-            sum[0]+=rgb[0];
-            if(output_channels==3) { sum[1]+=rgb[1]; sum[2]+=rgb[2]; }
+            const unsigned char *rgb=image->palette ? image->palette+4*p[0] : p;
+            if(!image->palette || rgb[3]) {
+              visible++;
+              sum[0]+=rgb[0];
+              if(output_channels>=3) { sum[1]+=rgb[1]; sum[2]+=rgb[2]; }
+            }
             p+=n;
           }
         }
-        for(unsigned k=0;k<output_channels;k++) *dst++=(unsigned char)((sum[k]+area/2)/area);
+        /* Store straight RGB and box coverage. Transparent indices must
+           not bleed their palette color into the visible edge. */
+        for(unsigned k=0;k<(image->palette ? 3 : n);k++)
+          *dst++=visible ? (unsigned char)((sum[k]+visible/2)/visible) : 0;
+        if(image->palette) *dst++=(unsigned char)((255*visible+area/2)/area);
       }
       y+=ny;
     }

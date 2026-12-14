@@ -217,8 +217,11 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   int display=display_target(chain->target);
   int streamed=chain->target==IMAGE_PREVIEW || chain->target==IMAGE_TILE;
   size_t max_pixels=streamed ? EXR_PDF_STREAMED_PIXELS : EXR_PDF_DISPLAY_PIXELS;
+  /* Only the compressed-domain path can preview a JPEG beyond the
+     full sample limit. Never pass such a source to a pixel decoder. */
+  int dc_preview=width>max_pixels/height;
   if(oversized && (!display || file!=resource_file || width>16384 || height>16384 ||
-                   width>max_pixels/height)) {
+                   (dc_preview && (chain->target!=IMAGE_PREVIEW || chain->depth!=1)))) {
     exr_fail(&r.error,EXR_LIMIT,"PDF image exceeds display or source limits"); goto done;
   }
   if(!image_boolean(&r,get(&r,image,"ImageMask"),&stencil) || !image_boolean(&r,get(&r,image,"Interpolate"),&interpolate)) goto invalid;
@@ -297,7 +300,12 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   /* Large figures often share a page. When the destination is small,
      avoid retaining every full-resolution inflated stream in the parser. */
   filter=get(&r,image,"Filter");
-  int palette_rgb=oversized && indexed && bits==8 && !color_key && !matte && mask==EXR_PDF_NONE &&
+  if(dc_preview && (stencil || indexed || color_key || matte || mask!=EXR_PDF_NONE ||
+     bits!=8 || channels!=3 || exr_pdf_colorspace_device(space)!=EXR_PDF_DEVICE_RGB ||
+     !exr_pdf_name_is(file,filter,"DCTDecode"))) {
+    exr_fail(&r.error,EXR_LIMIT,"PDF image exceeds display or source limits"); goto done;
+  }
+  int palette_rgb=oversized && indexed && bits==8 && !matte && mask==EXR_PDF_NONE &&
     exr_pdf_name_is(file,filter,"FlateDecode") && get(&r,image,"Decode")==EXR_PDF_NONE;
   int small_view=chain->target==IMAGE_PREVIEW && file==resource_file &&
     (size_t)width*height>=8*1024*1024 && bits==8 && !stencil && !indexed && !color_key && !matte &&
@@ -315,7 +323,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     /* Average continuous samples before conversion. Indexed, stencil,
        colour-key and premultiplied samples need different filters. */
     exr_pdf_color_space device=exr_pdf_colorspace_device(space);
-    if(stencil || (indexed && !palette_rgb) || color_key || matte || bits!=8 || (mask!=EXR_PDF_NONE && !soft) ||
+    if(stencil || ((indexed || color_key) && !palette_rgb) || matte || bits!=8 || (mask!=EXR_PDF_NONE && !soft) ||
        (!palette_rgb && device!=EXR_PDF_DEVICE_GRAY && device!=EXR_PDF_DEVICE_RGB &&
         !(channels==3 && exr_pdf_colorspace_can_batch(space)))) {
       exr_fail(&r.error,EXR_LIMIT,"Oversized PDF image requires 8-bit gray or RGB samples"); goto done;
@@ -335,14 +343,15 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
          adobe!=(transform ? (channels==4 ? 2 : 1) : 0))) {
         exr_fail(&r.error,EXR_FORMAT,"PDF JPEG stencil/indexed/ColorTransform override is unsupported"); goto done;
       }
-      step=exr_pdf_reduce_step(width,height,chain->target==IMAGE_TILE);
+      step=dc_preview ? 8 : exr_pdf_reduce_step(width,height,chain->target==IMAGE_TILE);
       rw64=((uint64_t)width+step-1)/step; rh64=((uint64_t)height+step-1)/step;
       if(!rw64 || !rh64 || rw64*rh64>(uint64_t)2048*2048 || rw64*rh64*channels>(uint64_t)SIZE_MAX) {
         exr_fail(&r.error,EXR_LIMIT,"Reduced PDF JPEG exceeds display limits"); goto done;
       }
       expected_w=(uint32_t)rw64; expected_h=(uint32_t)rh64;
       reduced_size=(size_t)expected_w*expected_h*channels;
-      reduced_work=(size_t)width*height;
+      /* Six 8x8 coefficient blocks per 4:2:0 MCU, including edge padding. */
+      reduced_work=dc_preview ? (size_t)((width+15)/16)*((height+15)/16)*6*64 : (size_t)width*height;
       if(exr_pdf_reduce_room(file,size,reduced_work,reduced_size,&r.error)!=EXR_OK) goto done;
       if(chain->live>(size_t)128*1024*1024 || reduced_size>(size_t)128*1024*1024-chain->live) {
         exr_fail(&r.error,EXR_LIMIT,"PDF reduced JPEG samples exceed image-chain budget"); goto done;
@@ -350,7 +359,10 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       chain->live+=reduced_size; reduced_live=reduced_size;
       {
         unsigned char *jpeg_reduced=NULL; uint32_t out_w=0,out_h=0;
-        if(exr_pdf_jpeg_reduce_rgb(bytes,size,width,height,step,control,
+        if(dc_preview) {
+          if(exr_pdf_jpeg_dc_preview(bytes,size,width,height,control,&jpeg_reduced,&r.error)!=EXR_OK) goto done;
+          out_w=expected_w; out_h=expected_h;
+        } else if(exr_pdf_jpeg_reduce_rgb(bytes,size,width,height,step,control,
              &jpeg_reduced,&out_w,&out_h,&r.error)!=EXR_OK) goto done;
         if(out_w!=expected_w || out_h!=expected_h) { free(jpeg_reduced); goto invalid; }
         free(reduced); reduced=jpeg_reduced;
@@ -359,21 +371,19 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       }
     } else {
       /* Look up colors before averaging. Palette indices are not intensities. */
-      unsigned char palette[3*256];
+      unsigned char palette[4*256];
       if(palette_rgb) {
         if(exr_pdf_colorspace_prepare_image(space,resource_file,control,&r.error)!=EXR_OK) goto done;
         for(unsigned i=0;i<256;i++) {
           double index=i,rgb[3];
           if(exr_pdf_colorspace_rgb_intent(space,&index,rgb,intent,&r.error)!=EXR_OK) goto done;
-          for(k=0;k<3;k++) palette[3*i+k]=(unsigned char)floor(255*rgb[k]+.5);
+          for(k=0;k<3;k++) palette[4*i+k]=(unsigned char)floor(255*rgb[k]+.5);
+          palette[4*i+3]=color_key && key[0]<=i && i<=key[1] ? 0 : 255;
         }
       }
       if(exr_pdf_reduce_flate(file,image,&width,&height,channels,chain->target==IMAGE_TILE,
                               palette_rgb ? palette : NULL,&reduced,&r.error)!=EXR_OK) goto done;
-      if(palette_rgb) {
-        channels=3;
-        for(k=0;k<3;k++) { decode[k*2]=0; decode[k*2+1]=1; }
-      }
+      if(palette_rgb) channels=4;
       bytes=reduced; size=(size_t)width*height*channels;
     }
   } else if(chain->target==IMAGE_PREVIEW && exr_pdf_name_is(file,filter,"FlateDecode")) {
@@ -468,7 +478,9 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       width*2>=3*chain->scan.width && height*2>=3*chain->scan.height;
     bitmap.width=filtered ? chain->scan.width : width;
     bitmap.height=filtered ? chain->scan.height : height;
-    bitmap.channels=4;bitmap.stride=bitmap.width*4;bitmap.pixels=malloc((size_t)bitmap.stride*bitmap.height);
+    bitmap.channels=4;bitmap.stride=bitmap.width*4;
+    if(palette_rgb) { bitmap.pixels=reduced; reduced=NULL; }
+    else bitmap.pixels=malloc((size_t)bitmap.stride*bitmap.height);
     if(!bitmap.pixels) { exr_fail(&r.error,EXR_MEMORY,"PDF image pixel allocation failed"); goto done; }
   }
   if(mask!=EXR_PDF_NONE) {
@@ -477,7 +489,11 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     if((soft && mask_kind!=1) || (!soft && mask_kind!=0)) goto invalid;
   }
   if(matte && (!mask_texture || mask_texture->bitmap.width!=width || mask_texture->bitmap.height!=height || mask_texture->mask)) goto invalid;
-  if(filtered) {
+  if(palette_rgb) {
+    if(!exr_vector_work(work,(size_t)width*height*exr_pdf_colorspace_cost(space))) {
+      exr_fail(&r.error,EXR_LIMIT,"PDF palette image work exceeds budget"); goto done;
+    }
+  } else if(filtered) {
     if(scan_preview(bytes,row,width,height,decode[0]==1,&bitmap,work,control,&r.error)!=EXR_OK) goto done;
     /* The filtered sample is coverage. Keep stencil paint unassociated
        and interpolate actual palette colors for two-color scans. */
@@ -509,7 +525,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     exr_pdf_color_space dev_space=exr_pdf_colorspace_device(space);
     int device_8bit=(bits==8 && !stencil && !color_key && (dev_space==EXR_PDF_DEVICE_GRAY || dev_space==EXR_PDF_DEVICE_RGB));
     int jpeg_rgba=codec==EXR_PDF_STREAM_JPEG && device_8bit && !matte;
-    int fast_device_8bit=palette_rgb || (codec!=EXR_PDF_STREAM_JPEG && device_8bit);
+    int fast_device_8bit=codec!=EXR_PDF_STREAM_JPEG && device_8bit;
     int preview=display && chain->depth==1 && dev_space==EXR_PDF_DEVICE_CMYK &&
       ((codec==EXR_PDF_STREAM_RAW && !own_intent && !mask_texture) || (ycck_preview && !matte)) &&
       intent==1 && !color_key;

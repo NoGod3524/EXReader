@@ -346,6 +346,39 @@ static void affine(void) {
   }
 
 }
+static void dc_preview_cases(const unsigned char *payload,size_t length) {
+  /* Keep the fixture's baseline tables. Each 4:2:0 MCU encodes four
+     zero luma blocks (00 1010) and two zero chroma blocks (00 00). */
+  static const unsigned char interval[]={255,221,0,4,0,1};
+  static const unsigned char scan[]={0x28,0xa2,0x8a,0,255,208,0x28,0xa2,0x8a,0,255,217};
+  unsigned char jpeg[2048],*rgb=NULL;
+  size_t frame=0,sos=0;
+  CHECK(length<sizeof(jpeg)-32);
+  for(size_t i=0;i+1<length;i++) {
+    if(payload[i]==255 && payload[i+1]==192) frame=i;
+    if(payload[i]==255 && payload[i+1]==218) { sos=i;break; }
+  }
+  CHECK(frame && frame+19<=sos && sos+14<=length);
+  memcpy(jpeg,payload,sos);
+  jpeg[frame+6]=9; jpeg[frame+8]=17; jpeg[frame+11]=0x22;
+  memcpy(jpeg+sos,interval,sizeof(interval));
+  memcpy(jpeg+sos+sizeof(interval),payload+sos,14);
+  size_t at=sos+sizeof(interval)+14;
+  memcpy(jpeg+at,scan,sizeof(scan));
+  size_t n=at+sizeof(scan);
+  OK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,NULL,&rgb,&error));
+  CHECK(rgb);
+  for(unsigned i=0;i<3*2*3;i++) { CHECK(rgb[i]==128); }
+  free(rgb); rgb=NULL;
+  jpeg[n]=0x55;
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n+1,17,9,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n-2,17,9,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,16,9,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  jpeg[at+5]=209;
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  jpeg[at+5]=208; jpeg[at+6]=255; jpeg[at+7]=217;
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,at+8,17,9,NULL,&rgb,&error)!=EXR_OK && !rgb);
+}
 static void jpeg_cases(const char *dir) {
   const char *bad[]={"dimensions","channels","not-jpeg","truncated","color-transform","middle"};
   const char *names[]={"Baseline","Progressive","Wrapped","Gray"};
@@ -357,6 +390,7 @@ static void jpeg_cases(const char *dir) {
     OK(exr_pdf_image_payload(file,image(file,names[i]),&payload,&length,&codec,&parameters,&error));
     CHECK(codec==EXR_PDF_STREAM_JPEG);
     OK(exr_image_decode(payload,length,&expected,&error));
+    if(!i) dc_preview_cases(payload,length);
     CHECK(b.width==expected.width && b.height==expected.height && b.stride==expected.stride && b.channels==4);
     CHECK(!memcmp(b.pixels,expected.pixels,(size_t)b.stride*b.height));
     if(i==3) { CHECK(b.width==8 && b.height==8);pixel(&b,0,0,64,64,64,255); }
@@ -814,7 +848,9 @@ static void indexed_reduction(void) {
   exr_pdf_file *file=NULL; exr_vector_texture *texture=NULL;
   double matrix[6]={10,0,0,10,0,0};
   sample_begin();
-  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R >> >> >>");
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R /M 3 0 R >> >> >>");
+  sample_binary_stream(3,"/Type /XObject /Subtype /Image /Width 8193 /Height 1 /BitsPerComponent 8 "
+    "/ColorSpace [/Indexed /DeviceRGB 2 <FF000000FF000000FF>] /Mask [0 1] /Filter /FlateDecode",data,sizeof(data));
   sample_offsets[2]=sample_length;
   sample_print("2 0 obj\n<< /Type /XObject /Subtype /Image /Width 8193 /Height 1 /BitsPerComponent 8 "
     "/ColorSpace [/Indexed /DeviceRGB 2 <FF000000FF000000FF>] /Filter /FlateDecode /Length %zu >>\nstream\n",sizeof(data));
@@ -826,6 +862,10 @@ static void indexed_reduction(void) {
   CHECK(texture->bitmap.width==1025 && texture->bitmap.height==1);
   pixel(&texture->bitmap,0,0,128,0,128,255);
   pixel(&texture->bitmap,1024,0,0,255,0,255);
+  exr_pdf_image_release(texture);
+  OK(exr_pdf_image_load_preview(file,image(file,"M"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
+  pixel(&texture->bitmap,0,0,0,0,255,128);
+  pixel(&texture->bitmap,1024,0,0,0,0,0);
   exr_pdf_image_release(texture); exr_pdf_close(file);
 }
 static void default_cache_cases(void) {
