@@ -181,6 +181,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    # A redirected Windows console can use a code page missing the SDK path.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", type=int, default=8765, help="use 0 for an available port")
     ap.add_argument("--library", type=Path, default=default_library())
