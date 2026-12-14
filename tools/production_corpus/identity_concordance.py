@@ -41,7 +41,8 @@ def sources(folder):
                     if subtype != "Type0" or encoding != "Identity-H" or xref in seen:
                         continue
                     seen.add(xref)
-                    if re.sub(r"^[A-Z]{6}\+", "", name) not in ("MS-Gothic", "MS-Mincho"):
+                    if re.sub(r"^[A-Z]{6}\+", "", name) not in (
+                            "MS-Gothic", "MS-Mincho", "MS-PGothic", "MS-PMincho", "MS-UIGothic"):
                         continue
                     kind, ref = doc.xref_get_key(xref, "ToUnicode")
                     if kind == "xref":
@@ -54,7 +55,12 @@ def generate(maps):
     for name, comma, no in (("modern", 2058, 2146), ("legacy", 1940, 2025)):
         values = collections.defaultdict(set)
         for mapping in maps:
-            if (comma, 0x3001) not in mapping and (no, 0x306e) not in mapping:
+            # The proportional and UI variants share the ideograph slots
+            # but have additional kana and punctuation at higher IDs.
+            variant = name == "modern" and ((18174, 0x306e) in mapping or
+                      ((18436, 0xff08) in mapping and (18437, 0xff09) in mapping) or
+                      (20780, 0x30c8) in mapping)
+            if not variant and (comma, 0x3001) not in mapping and (no, 0x306e) not in mapping:
                 continue
             for cid, cp in mapping:
                 values[cid].add(cp)
