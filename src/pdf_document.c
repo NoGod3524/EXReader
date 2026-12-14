@@ -283,11 +283,18 @@ enum { JP_MODERN=1,JP_LEGACY,JP_ADOBE };
    families. Require two unscaled outline fingerprints at independent
    glyph IDs in addition to the family, registry and embedded format. */
 static unsigned identity_profile(text_lookup *l,FT_Face face,const char *name,int cff) {
+  /* Some Windows printers preserve the family name in CP932 bytes.
+     Normalize only the exact names, then check the same outlines. */
+  if(!strcmp(name,"\x82\x6c\x82\x72\x83\x53\x83\x56\x83\x62\x83\x4e")) name="MS-Gothic";
+  if(!strcmp(name,"\x82\x6c\x82\x72\x96\xbe\x92\xa9")) name="MS-Mincho";
   static const struct {
     const char *family;
     unsigned cff,profile,a,b;
     uint64_t first,second;
   } profiles[]={
+    {"MS-PGothic",0,JP_MODERN,18174,18171,UINT64_C(0x6953ec51a12e140b),UINT64_C(0x85efafb580006f23)},
+    {"MS-PMincho",0,JP_MODERN,18436,18437,UINT64_C(0x8e5192a226e9e3fd),UINT64_C(0xaa919e52fea3f68f)},
+    {"MS-UIGothic",0,JP_MODERN,20780,20832,UINT64_C(0x669222a8cf368e7e),UINT64_C(0x3d6c3b041c2fd0a9)},
     {"MS-Gothic",0,JP_MODERN,2146,2143,UINT64_C(0x6953ec51a12e140b),UINT64_C(0xd305b74a7bc15da5)},
     {"MS-Mincho",0,JP_MODERN,2146,2058,UINT64_C(0x3f02fca4c67a2ca4),UINT64_C(0x5e3633dbc104a1dc)},
     {"MS-Gothic",1,JP_MODERN,2146,2143,UINT64_C(0xa999e66c46a850d3),UINT64_C(0xd6288f2ceba90051)},
@@ -323,6 +330,71 @@ static uint32_t identity_scalar(const text_subset *subset,unsigned cid) {
     if(pairs[mid][0]<cid) lo=mid+1; else hi=mid;
   }
   return 0;
+}
+typedef struct { uint16_t gid,advance; uint32_t scalar; uint64_t outline; } math_shape;
+#include "pdf_math_data.h"
+static const math_shape *math_entry(int symbol,unsigned id) {
+  const math_shape *table=symbol ? math_symbol : math_cambria;
+  size_t lo=0,hi=(symbol ? sizeof(math_symbol) : sizeof(math_cambria))/sizeof(*table);
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(table[mid].gid==id) return table+mid;
+    if(table[mid].gid<id) lo=mid+1; else hi=mid;
+  }
+  return NULL;
+}
+/* A CFF conversion can preserve the original GID in both Differences
+   and the CFF charset, but uses cubic outlines in a different grid. */
+static uint32_t named_equation(text_lookup *l,FT_Face face,const exr_pdf_character *ch) {
+  const char *name=ch->glyph_name,*post=FT_Get_Postscript_Name(face);
+  if(!name || !post || !ch->declared_width || name[0]!='g' || !name[1]) return 0;
+  if(strlen(post)>7 && post[6]=='+') post+=7;
+  if(strcmp(post,"Cambria") || !FT_HAS_GLYPH_NAMES(face) || face->units_per_EM!=1000) return 0;
+  unsigned gid=0;
+  for(const char *p=name+1;*p;p++) {
+    if(*p<'0' || *p>'9' || gid>6553) return 0;
+    gid=gid*10+(unsigned)(*p-'0');
+  }
+  const math_shape *entry=math_entry(0,gid);
+  if(!entry || fabs(ch->width-entry->advance*1000./2048)>.51 || l->glyphs>=131072) return 0;
+  l->glyphs++;
+  FT_UInt actual=FT_Get_Name_Index(face,(FT_String *)name);
+  if(!actual || FT_Load_Glyph(face,actual,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM) ||
+     fabs(face->glyph->advance.x-ch->width)>1) return 0;
+  return entry->scalar;
+}
+/* Some equation exporters keep the original glyph order but omit the
+   math alphabet and script sizes from ToUnicode. Require both the GID
+   and an exact unscaled outline fingerprint, including contour ends.
+   A different font revision can use the same index for another symbol. */
+static uint32_t equation_scalar(text_lookup *l,FT_Face face,const char *name,FT_UInt id) {
+  if(face->units_per_EM!=2048 || !id || id>=(unsigned long)face->num_glyphs) return 0;
+  if(!strncmp(name,"CIDFont+",8)) {
+    name=FT_Get_Postscript_Name(face);
+    if(!name) return 0;
+  }
+  int symbol=!strcmp(name,"SymbolMT");
+  if(!symbol && strcmp(name,"Cambria") && strcmp(name,"CambriaMath") && strcmp(name,"Cambria Math")) return 0;
+  const math_shape *item=math_entry(symbol,id);
+  uint64_t check;
+  if(!item || !load_shape(l,face,id,&check) || face->glyph->advance.x!=item->advance) return 0;
+  const FT_Outline *o=&face->glyph->outline;
+  /* Bearings can translate the entire shape in an otherwise identical
+     subset. Compare relative positions, tags and contour boundaries. */
+  uint64_t key=(unsigned)o->n_contours;
+  for(int i=0;i<o->n_points;i++) {
+    key=key*65599+((uint32_t)o->points[i].x-(uint32_t)o->points[0].x);
+    key=key*65599+((uint32_t)o->points[i].y-(uint32_t)o->points[0].y);
+    key=key*5+FT_CURVE_TAG(o->tags[i]);
+  }
+  for(int i=0;i<o->n_contours;i++) key=key*65599+(unsigned)o->contours[i];
+  if(key!=item->outline) return 0;
+  if(!symbol) return item->scalar;
+  const char *glyph=exr_pdf_encoding_glyph("SymbolSetEncoding",item->scalar);
+  char text[256]; size_t at=0,n=glyph ? exr_pdf_glyph_unicode(glyph,0,text) : 0;
+  uint32_t cp;
+  if(!n || !exr_next(text,n,&at,&cp) || at!=n || (cp>=0xe000 && cp<=0xf8ff)) return 0;
+  return cp;
 }
 static int compare_shape(const void *left,const void *right) {
   const text_shape *a=left,*b=right;
@@ -572,10 +644,13 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
   const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
   if(info->kind==EXR_PDF_TYPE3) return exr_pdf_blackboard_scalar(l->file,g->font,g->character.cid);
   int cff=info->kind==EXR_PDF_CID_TYPE0 && info->program_type && !strcmp(info->program_type,"CIDFontType0C");
+  int named=info->kind==EXR_PDF_TYPE1 && info->program_type && !strcmp(info->program_type,"Type1C") &&
+    g->character.glyph_name && g->character.glyph_name[0]=='g';
   if(!info->program || !info->base_name ||
-      (!cff && info->kind!=EXR_PDF_CID_TYPE2 && (info->kind!=EXR_PDF_TRUETYPE || info->encoding_name))) return 0;
+      (!cff && !named && info->kind!=EXR_PDF_CID_TYPE2 && (info->kind!=EXR_PDF_TRUETYPE || info->encoding_name))) return 0;
   const char *name=info->base_name;
   if(strlen(name)>7 && name[6]=='+') name+=7;
+  if(named && strcmp(name,"Cambria")) return 0;
   int dots=info->composite && g->character.cid==258 && g->character.width==1000 &&
     info->encoding_name && !strcmp(info->encoding_name,"Identity-H") &&
     (!strcmp(name,"SimSun-GBK-EUC-H") || !strcmp(name,"\xe5\xae\x8b\xe4\xbd\x93-GBK-EUC-H"));
@@ -612,6 +687,7 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
   }
   text_reference *ref=subset->reference;
   if(!subset->face) return 0;
+  if(named) return named_equation(l,subset->face,&g->character);
   FT_UInt id=cff ? g->character.cid :
     g->character.glyph_known ? g->character.glyph : FT_Get_Char_Index(subset->face,g->character.cid);
   uint64_t key,check;
@@ -620,6 +696,10 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
     if(cp) return cp;
   }
   if(!g->character.unicode_mapped && info->kind==EXR_PDF_CID_TYPE2) {
+    if(info->encoding_name && !strcmp(info->encoding_name,"Identity-H") && g->character.glyph_known) {
+      uint32_t math=equation_scalar(l,subset->face,name,id);
+      if(math) return math;
+    }
     uint32_t base=component_pair(l,g->font,subset->face,id,tail);
     if(base) return base;
   }

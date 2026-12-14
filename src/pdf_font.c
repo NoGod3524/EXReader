@@ -57,6 +57,8 @@ static uint32_t extension_symbol(const char *name,unsigned code) {
   static const struct {const char *name;uint16_t scalar;} forms[]={
     {"parenleft",40},{"parenright",41},{"bracketleft",91},{"bracketright",93},
     {"braceleft",123},{"braceright",125},{"angbracketleft",0x27e8},{"angbracketright",0x27e9},
+    {"bracelefttp",0x23a7},{"braceleftmid",0x23a8},{"braceleftbt",0x23a9},{"braceex",0x23aa},
+    {"bracerighttp",0x23ab},{"bracerightmid",0x23ac},{"bracerightbt",0x23ad},
     {"floorleft",0x230a},{"floorright",0x230b},{"ceilingleft",0x2308},{"ceilingright",0x2309},
     {"summation",0x2211},{"product",0x220f},{"coproduct",0x2210},{"integral",0x222b},
     {"union",0x22c3},{"intersection",0x22c2},{"logicaland",0x22c0},{"logicalor",0x22c1},
@@ -102,7 +104,8 @@ static size_t legacy_text(const exr_pdf_font *font,const char *glyph,unsigned co
   if(!strcmp(name,"SymbolMT") && font->symbolic && !font->names[code]) {
     if(code==190) cp=0x23af; /* horizontal arrow extension */
     else return exr_pdf_glyph_unicode(exr_pdf_encoding_glyph("SymbolSetEncoding",code),0,out);
-  } else if(family_is(name,"CMEX") || !strcmp(name,"txexs") || !strcmp(name,"txexas")) {
+  } else if(family_is(name,"CMEX") || !strcmp(name,"txexs") || !strcmp(name,"txexas") ||
+            (glyph && !strcmp(name,"LMMathExtension10-Regular"))) {
     cp=extension_symbol(glyph,code);
   } else if(glyph && family_is(name,"LINE") && font->info.kind==EXR_PDF_TYPE1 && code<128 && glyph[0]=='a') {
     /* LaTeX line.mf uses 8*(dx-1)+(abs(dy)-1) for its coprime
@@ -157,6 +160,11 @@ static size_t legacy_text(const exr_pdf_font *font,const char *glyph,unsigned co
       {"varint",0x222b},{"varoint",0x222e},{"dispvarint",0x222b},
       {"XBox",0x2612},{"CIRCLE",0x25cf},{"rhd",0x22b3},{"beth",0x2136},{"tildewide",0x0303}
     };
+    if(family_is(name,"CMSY") || family_is(name,"CMBSY")) {
+      if(!strcmp(glyph,"circleminus")) cp=0x2296;
+      else if(!strncmp(glyph,"angbracket",10) || !strncmp(glyph,"floor",5) ||
+              !strncmp(glyph,"ceiling",7)) cp=extension_symbol(glyph,code);
+    }
     for(size_t i=0;i<sizeof(symbols)/sizeof(*symbols);i++)
       if(!strcmp(glyph,symbols[i].name)) { cp=symbols[i].scalar; break; }
   }
@@ -593,7 +601,8 @@ static FT_Error embedded_face(FT_Library library,exr_pdf_font_info *info,FT_Face
 static int latin_family(const char *name) {
   if(!name) return 0;
   if(strlen(name)>7 && name[6]=='+') name+=7;
-  static const char *const families[]={"TimesNewRoman","TimesNewRomanPSMT","Arial","ArialMT",
+  static const char *const families[]={"TimesNewRoman","TimesNewRomanPSMT","TimesNewRomanPS-ItalicMT",
+    "Arial","ArialMT","Arial-BoldItalicMT","DejaVuSans","MS-Gothic+1",
     "MS-PGothic","MS-UIGothic","MS-Gothic","MS-Mincho"};
   for(size_t i=0;i<sizeof(families)/sizeof(*families);i++) {
     size_t len=strlen(families[i]);
@@ -605,7 +614,14 @@ static void supplement_scalar(font_reader *r,exr_pdf_font *font,unsigned code,co
   char text[256]; size_t at=0,n=name ? exr_pdf_glyph_unicode(name,0,text) : 0;
   if(!n) n=legacy_text(font,name,code,text);
   uint32_t cp;
-  if(!n || !exr_next(text,n,&at,&cp) || at!=n || cp<32 || cp==0xfffd) return;
+  if(!n || !exr_next(text,n,&at,&cp) || at!=n) return;
+  /* Older glyph lists give the brace pieces private Adobe codes.
+     Prefer their standardized mathematical bracket components. */
+  if(cp>=0xe000 && cp<=0xf8ff) {
+    n=legacy_text(font,name,code,text); at=0;
+    if(!n || !exr_next(text,n,&at,&cp) || at!=n) return;
+  }
+  if(cp<32 || (cp>=127 && cp<160) || cp==0xfffd || (cp>=0xe000 && cp<=0xf8ff) || cp>=0xf0000) return;
   if(!font->supplement) {
     font->supplement=calloc(256,sizeof(*font->supplement));
     if(!font->supplement) { exr_fail(&r->error,EXR_MEMORY,"PDF text fallback allocation failed"); return; }

@@ -633,6 +633,12 @@ def check_legacy_text(sdk, capture):
     assert symbolic('wasy9', 'varoint', 117) == '\u222e'
     assert symbolic('ABCDEF+wasy10', 'dispvarint', 119) == '\u222b'
     assert symbolic('Unrelated', 'varint', 114) == '\ufffd'
+    assert symbolic('CMSY10', 'angbracketleft', 104) == '\u27e8'
+    assert symbolic('CMSY10', 'circleminus', 9) == '\u2296'
+    assert symbolic('CMSY10', 'floorright', 99) == '\u230b'
+    assert symbolic('CMSY10', 'ceilingleft', 100) == '\u2308'
+    assert symbolic('LMMathExtension10-Regular', 'parenleftbig', 0) == '('
+    assert symbolic('Unrelated', 'floorright', 99) == '\ufffd'
     assert symbolic('ABCDEF+MT2EXA', 'NUL', 0) == '('
     assert symbolic('ABCDEF+MT2EXA', 'SOH', 1) == ')'
     assert symbolic('Unrelated', 'NUL', 0) == '\ufffd'
@@ -750,6 +756,16 @@ def check_legacy_text(sdk, capture):
     # identical A and V outlines. Test both success and ambiguity.
     from run_native import FontInput, OpenOptions
     raw = (Path(__file__).parent / 'fixtures/shaping/shaping.ttf').read_bytes()
+    # GID 4 is A in the supported Cambria ordering. Renaming another
+    # embedded program must not let its unrelated outline acquire that A.
+    doc = PDF()
+    program = doc.stream(raw)
+    descendant = doc.obj(f'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Cambria '
+                         f'/CIDToGIDMap /Identity /FontDescriptor << /FontFile2 {program} >> >>')
+    impostor = (f'<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Cambria '
+                f'/Encoding /Identity-H /DescendantFonts [{descendant}] >>')
+    doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <0004> Tj ET', f'/Font << /F {impostor} >>')
+    assert capture(doc.finish())[1].decode() == '\ufffd'
     font, error = c.c_void_p(), Error()
     sdk.exr_font_create.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p, c.POINTER(Error)]
     sdk.exr_font_free.argtypes = [c.c_void_p]
