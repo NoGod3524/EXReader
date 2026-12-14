@@ -305,8 +305,8 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     exr_pdf_name_is(file,filter,"FlateDecode") && get(&r,image,"DecodeParms")==EXR_PDF_NONE;
   if(r.error.code!=EXR_OK) goto done;
   int packed_scan=oversized && chain->target==IMAGE_PREVIEW && chain->depth==1 &&
-    bits==1 && !stencil && !interpolate && !color_key && mask==EXR_PDF_NONE &&
-    exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY &&
+    bits==1 && !interpolate && !color_key && mask==EXR_PDF_NONE &&
+    (stencil || indexed || exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY) &&
     chain->scan.width && chain->scan.height && width*2>=3*chain->scan.width && height*2>=3*chain->scan.height &&
     (exr_pdf_name_is(file,filter,"JBIG2Decode") || exr_pdf_name_is(file,filter,"CCITTFaxDecode"));
   if((oversized && !packed_scan) || small_view) {
@@ -455,10 +455,10 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
          !exr_pdf_name_is(file,get(&r,image,"Filter"),"FlateDecode")) goto invalid;
       for(size_t i=row*height;i<size;i++) if(bytes[i]) goto invalid;
     }
-    bilevel=chain->target==IMAGE_PREVIEW && chain->depth==1 && codec==EXR_PDF_STREAM_RAW &&
+    bilevel=packed_scan || (chain->target==IMAGE_PREVIEW && chain->depth==1 && codec==EXR_PDF_STREAM_RAW &&
       bits==1 && !stencil && !interpolate && !color_key && mask==EXR_PDF_NONE &&
       exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY &&
-      ((decode[0]==0 && decode[1]==1) || (decode[0]==1 && decode[1]==0));
+      ((decode[0]==0 && decode[1]==1) || (decode[0]==1 && decode[1]==0)));
     filtered=bilevel && chain->scan.width && chain->scan.height &&
       width*2>=3*chain->scan.width && height*2>=3*chain->scan.height;
     bitmap.width=filtered ? chain->scan.width : width;
@@ -474,6 +474,32 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   if(matte && (!mask_texture || mask_texture->bitmap.width!=width || mask_texture->bitmap.height!=height || mask_texture->mask)) goto invalid;
   if(filtered) {
     if(scan_preview(bytes,row,width,height,decode[0]==1,&bitmap,work,control,&r.error)!=EXR_OK) goto done;
+    /* The filtered sample is coverage. Keep stencil paint unassociated
+       and interpolate actual palette colors for two-color scans. */
+    if(stencil || indexed) {
+      unsigned char palette[2][3];
+      if(indexed) {
+        if(exr_pdf_colorspace_prepare_image(space,resource_file,control,&r.error)!=EXR_OK) goto done;
+        for(unsigned i=0;i<2;i++) {
+          double index=i,rgb[3];
+          if(exr_pdf_colorspace_rgb_intent(space,&index,rgb,intent,&r.error)!=EXR_OK) goto done;
+          for(k=0;k<3;k++) palette[i][k]=(unsigned char)floor(255*rgb[k]+.5);
+        }
+      }
+      for(y=0;y<bitmap.height;y++) {
+        unsigned char *p=bitmap.pixels+y*bitmap.stride;
+        if(exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
+        if(!exr_vector_work(work,bitmap.width)) { exr_fail(&r.error,EXR_LIMIT,"PDF scan color work exceeds budget"); goto done; }
+        for(x=0;x<bitmap.width;x++,p+=4) {
+          unsigned t=p[0];
+          if(stencil) {
+            p[0]=(unsigned char)(color>>24); p[1]=(unsigned char)(color>>16);
+            p[2]=(unsigned char)(color>>8); p[3]=(unsigned char)(255-t);
+          } else for(k=0;k<3;k++)
+            p[k]=(unsigned char)(((255-t)*palette[0][k]+t*palette[1][k]+127)/255);
+        }
+      }
+    }
   } else {
     exr_pdf_color_space dev_space=exr_pdf_colorspace_device(space);
     int device_8bit=(bits==8 && !stencil && !color_key && (dev_space==EXR_PDF_DEVICE_GRAY || dev_space==EXR_PDF_DEVICE_RGB));
