@@ -67,3 +67,24 @@ python -B tools/production_corpus/summarize_first.py "$work/replay.jsonl"
 Pass the actual engine source revision if rebuilding different code. Each of three sequential reader processes handles one third of the manifest in round-robin order with the standard Liberation Sans fallback. Each request verifies bytes, opens from memory, counts pages, renders the first at 640 pixels wide, hashes RGBA and UTF-8 and closes the document. A failure ends that request. The 30-second response timeout applies per request. Elapsed wall times include IPC, disk, digest and text work, and initial worker startup on first use. Other processes were active. Use this log for coverage only.
 
 The committed log has SHA-256 6c514a694127af64b5a32a80d5f7c225150d4cedf5779b2b13eabaf9e27bcc7b. Running the summary command without an argument validates its IDs, cohort, split and completion markers and prints all counts.
+
+## Four diagnostic examples
+
+[Structured observations and tool hashes](maps.json) cover only two diagnostic documents per error family. The original input bytes and engine were unchanged. The following explanations relate document structure to checks in c82d84150, without claiming that every matching error has the same cause. No holdout example entered this analysis.
+
+| ID | First-page font evidence from pypdf | Poppler pdftoppm output |
+|---|---|---|
+| mit-0001 | 4 of 5 ToUnicode streams contain three inner def operators, including object 387 | 640 × 829, missing Symbol and ArialUnicode display font warnings |
+| mit-0003 | All 9 streams, objects 822 through 830, have the same inner operators | 640 × 828 |
+| fdot-0001 | Objects 39 and 40 both declare one-byte 00–FF and two-byte 0100–FFFF | 640 × 415 |
+| fdot-0002 | Object 363 declares those same two ranges | 640 × 415 |
+
+For the textbook files, the CIDSystemInfo dictionary includes a bare def token after individual Registry, Ordering and Supplement values inside the dictionary. The [font reader](../../../src/pdf_font.c#L776) delegates the stream to the [CMap reader](../../../src/pdf_cmap.c#L154), which uses [syntax_ops](../../../src/pdf_objects.c#L1994). The [dictionary parser](../../../src/pdf_objects.c#L177) requires another slash-prefixed key or the closing delimiter at that point. The bare token accounts for the dictionary-key message even though both page trees opened. A future compatibility study should isolate this CMap convention from PDF dictionary handling elsewhere.
+
+For the engineering files, one-byte 00–FF overlaps every possible first byte of two-byte 0100–FFFF. [The prefix check](../../../src/pdf_cmap.c#L175) shifts the latter range right by eight bits to compare 01–FF against 00–FF, then reports [ambiguous codespaces](../../../src/pdf_cmap.c#L210). A future study should distinguish fixed-width glyph selection from recovery of Unicode text. Generating a bitmap alone cannot establish which mappings are correct.
+
+To reproduce with pypdf 6.16.1 and Poppler 26.11.0 available on PATH, run the following after the input replay above. The script reads first-page font resources and hashes the original decoded mappings, then stores the first-page PPM digest, dimensions and warnings. Compiler details for the prebuilt third-party Poppler utility are **NOT VERIFIED**.
+
+~~~powershell
+python -B tools/production_corpus/diagnostic_maps.py "$work/corpus" "$work/maps.json"
+~~~
