@@ -1,0 +1,88 @@
+{
+  "engine": "2e64c66d6a89e1891773baf785e220743d772cc3",
+  "lost": [],
+  "rgba_changed": [],
+  "text_changed": [],
+  "draws_lower": [],
+  "texts_lower": [],
+  "diagnostic": {
+    "files": 1600,
+    "original_failures": 34,
+    "recovered": 13,
+    "remaining": 21,
+    "rendered": 1579,
+    "pages": 29719,
+    "draws": [
+      29604,
+      29661
+    ],
+    "texts": [
+      29673,
+      29686
+    ],
+    "replacement": [
+      270087,
+      270087
+    ]
+  },
+  "holdout": {
+    "files": 400,
+    "original_failures": 13,
+    "recovered": 3,
+    "remaining": 10,
+    "rendered": 390,
+    "pages": 6526,
+    "draws": [
+      6494,
+      6497
+    ],
+    "texts": [
+      6522,
+      6522
+    ],
+    "replacement": [
+      30240,
+      30240
+    ]
+  },
+  "all": {
+    "files": 2000,
+    "original_failures": 47,
+    "recovered": 16,
+    "remaining": 31,
+    "rendered": 1969,
+    "pages": 36245,
+    "draws": [
+      36098,
+      36158
+    ],
+    "texts": [
+      36195,
+      36208
+    ],
+    "replacement": [
+      300327,
+      300327
+    ]
+  },
+  "first_draw_error": {
+    "PDF decoded stream cache budget exceeded": 5,
+    "PDF image exceeds display or source limits": 4,
+    "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings": 2,
+    "Unknown PDF composite Encoding CMap": 2,
+    "PDF group blending space must be a device space": 2,
+    "Oversized PDF image requires 8-bit gray or RGB samples": 2,
+    "PDF image sample/function work exceeds budget": 2,
+    "PDF stream filter or parameter shape is not implemented": 2,
+    "PDF page font cache exceeds 128 fonts": 1,
+    "Vector raster work budget exceeded": 1,
+    "Paint source work budget exceeded": 1,
+    "PDF content operation budget exceeded": 1,
+    "PDF color space cache exceeds 128 entries": 1,
+    "Invalid PDF object stream index": 1,
+    "Only isolated PDF groups may specify a different blending space": 1,
+    "PDF decompression work budget exceeded": 1,
+    "PDF integer exceeds signed 64-bit range": 1,
+    "PDF path coordinate budget exceeded": 1
+  }
+}
