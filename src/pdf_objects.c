@@ -1284,7 +1284,7 @@ static int decode_flate(exr_pdf_file *f,const unsigned char *data,size_t size,pd
   }
   return failed(f,EXR_LIMIT,"PDF decoded stream exceeds 64 MiB");
 }
-static int decode_hex(exr_pdf_file *f,const unsigned char *data,size_t size,pdf_output *out,size_t temporary,size_t *end) {
+static int decode_hex(exr_pdf_file *f,uint32_t id,const unsigned char *data,size_t size,pdf_output *out,size_t temporary,size_t *end) {
   size_t at; int high=-1;
   for(at=0;at<size;at++) {
     unsigned char byte; int digit;
@@ -1293,6 +1293,11 @@ static int decode_hex(exr_pdf_file *f,const unsigned char *data,size_t size,pdf_
       if(high>=0) { byte=(unsigned char)(high<<4); if(!output_bytes(f,out,&byte,1,temporary)) return 0; }
       if(end) { *end=at+1; return 1; }
       if(tail_whitespace(data,size,at+1)) return 1;
+      /* Some drawing exports duplicate a partial endstream marker inside
+         the declared CFF length. Require an explicit EOD and a full byte. */
+      if(f->read_only && high<0 && out->size && size-at==9 &&
+         !memcmp(data+at+1,"\r\nendstr",8) &&
+         name_is(f,exr_pdf_get(f,id,"Subtype"),"CIDFontType0C")) return 1;
       break;
     }
     digit=hex(data[at]); if(digit<0) break;
@@ -1770,7 +1775,7 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
       if(!parameter(f,parms[i],"EarlyChange",1,1,&early)) { failed(f,EXR_FORMAT,"Invalid PDF LZW EarlyChange"); goto done; }
       ok=decode_lzw(f,input,input_size,&output,current.capacity,(unsigned)early,end);
     }
-    else if(name_is(f,filters[i],"ASCIIHexDecode") || name_is(f,filters[i],"AHx")) ok=decode_hex(f,input,input_size,&output,current.capacity,end);
+    else if(name_is(f,filters[i],"ASCIIHexDecode") || name_is(f,filters[i],"AHx")) ok=decode_hex(f,id,input,input_size,&output,current.capacity,end);
     else if(name_is(f,filters[i],"ASCII85Decode") || name_is(f,filters[i],"A85")) ok=decode_ascii85(f,input,input_size,&output,current.capacity,end);
     else if(name_is(f,filters[i],"RunLengthDecode") || name_is(f,filters[i],"RL")) ok=decode_runlength(f,input,input_size,&output,current.capacity,end);
     else if(name_is(f,filters[i],"CCITTFaxDecode") || name_is(f,filters[i],"CCF")) {

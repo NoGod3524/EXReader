@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "exreader.h"
 #include "../src/pdf_internal.h"
+#include "../src/pdf_crypto.h"
 #include <float.h>
 #include <locale.h>
 static exr_error error; static unsigned checks;
@@ -240,7 +241,26 @@ static void fax_work_limit(void) {
   CHECK(exr_pdf_ccitt_decode(&row,1,-1,8,1,0,0,0,0,&consumed,&work,&control,&out,&bytes,&error)==EXR_CANCELLED);
   CHECK(!out && !bytes && !consumed);
 }
+#include "pdf_sample.h"
+static void cff_hex_tail(void) {
+  for(unsigned i=0;i<4;i++) {
+    exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /FontFile3 2 0 R >>");
+    sample_stream(2,i==2 ? "/Filter /ASCIIHexDecode" : "/Filter /ASCIIHexDecode /Subtype /CIDFontType0C",
+                  i==3 ? "0100>\r\nrandom" : "0100>\r\nendstr");
+    sample_end();
+    if(i==1) { OK(exr_pdf_open(sample_pdf,sample_length,&file,&error)); }
+    else { OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error)); }
+    uint32_t id=exr_pdf_get(file,exr_pdf_root(file),"FontFile3");
+    exr_status status=exr_pdf_stream_data(file,id,&data,&size,&error);
+    if(!i) { CHECK(status==EXR_OK && size==2 && data[0]==1 && data[1]==0); }
+    else { CHECK(status==EXR_FORMAT); }
+    exr_pdf_close(file);
+  }
+}
 int main(int argc,char **argv) {
+  cff_hex_tail();
   fax_work_limit();
   const char *bad[]={"object-header-duplicate","object-header-offset","object-header-order","object-header-tail","object-body","xref-indirect","xref-empty-index","xref-size","xref-nested-hybrid","xref-width","xref-overlap","xref-odd-index","xref-generation","object-stream-number","object-stream-index","object-stream-self","object-stream-missing","prev-cycle","prev-offset","encrypted","hybrid","xref-offset","header","eof","startxref","root-type","root-direct","size","token","root-reference","generation","string","key","hex"};
   const char *streams[]={"invalid-length","cycle-length","bad-flate","unsupported-filter","bad-parameters","unsupported-predictor","trailing"}; size_t i;
