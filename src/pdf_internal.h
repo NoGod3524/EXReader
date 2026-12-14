@@ -368,6 +368,8 @@ typedef struct {
   unsigned image_coverage; /* Internal fixed bitmap renderer can skip fully overwritten pixels. */
 } exr_pdf_draw_callbacks;
 int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double fill[4]);
+const unsigned char *exr_pdf_content_tail(const exr_pdf_file *arena,size_t *length);
+int exr_pdf_match_content(exr_pdf_file *arena,const unsigned char *bytes,size_t length);
 enum { EXR_PDF_GROUP_ISOLATED=1,EXR_PDF_GROUP_NONISOLATED=2,EXR_PDF_GROUP_KNOCKOUT=4,EXR_PDF_GROUP_GRAY=8,EXR_PDF_GROUP_CMYK=16,EXR_PDF_GROUP_RGB=32 };
 /* Share the mapping across page, Form, appearance and soft-mask roots. */
 static inline unsigned exr_pdf_group_flags(unsigned group) {

@@ -950,7 +950,10 @@ static void indexed_reduction(void) {
   exr_pdf_file *file=NULL; exr_vector_texture *texture=NULL;
   double matrix[6]={10,0,0,10,0,0};
   sample_begin();
-  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R /M 3 0 R >> >> >>");
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R /M 3 0 R /A 4 0 R >> >> >>");
+  sample_binary_stream(4,"/Subtype /Image /Width 8193 /Height 1 /BitsPerComponent 8 "
+    "/ColorSpace [/Indexed /DeviceRGB 2 <FF000000FF000000FF>] /SMask 5 0 R /Filter /FlateDecode",data,sizeof(data));
+  sample_stream(5,"/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray","A");
   sample_binary_stream(3,"/Type /XObject /Subtype /Image /Width 8193 /Height 1 /BitsPerComponent 8 "
     "/ColorSpace [/Indexed /DeviceRGB 2 <FF000000FF000000FF>] /Mask [0 1] /Filter /FlateDecode",data,sizeof(data));
   sample_offsets[2]=sample_length;
@@ -964,6 +967,10 @@ static void indexed_reduction(void) {
   CHECK(texture->bitmap.width==1025 && texture->bitmap.height==1);
   pixel(&texture->bitmap,0,0,128,0,128,255);
   pixel(&texture->bitmap,1024,0,0,255,0,255);
+  exr_pdf_image_release(texture);
+  OK(exr_pdf_image_load_preview(file,image(file,"A"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
+  CHECK(texture->mask && texture->mask_mode==1);
+  pixel(&texture->bitmap,0,0,128,0,128,255);
   exr_pdf_image_release(texture);
   OK(exr_pdf_image_load_preview(file,image(file,"M"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
   pixel(&texture->bitmap,0,0,0,0,255,128);

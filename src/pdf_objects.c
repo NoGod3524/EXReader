@@ -1261,6 +1261,7 @@ static int output_room(exr_pdf_file *f,pdf_output *out,size_t extra,size_t tempo
   if(out->size+extra<=out->capacity) return 1;
   capacity=out->capacity ? out->capacity : 4096;
   while(capacity<out->size+extra) capacity*=2;
+  if(capacity>EXR_MAX_TEXT) capacity=EXR_MAX_TEXT;
   if(temporary>EXR_MAX_INPUT-f->decoded_bytes || capacity>EXR_MAX_INPUT-f->decoded_bytes-temporary)
     return failed(f,EXR_LIMIT,"PDF decoded stream cache budget exceeded");
   data=realloc(out->data,capacity);
@@ -1280,11 +1281,20 @@ static int decode_flate(exr_pdf_file *f,const unsigned char *data,size_t size,pd
                         size_t image_hint) {
   tinfl_decompressor decomp; size_t capacity,consumed=0;
   tinfl_init(&decomp);
-  for(capacity=4096;capacity<=EXR_MAX_TEXT;capacity*=2) {
+  for(capacity=4096;;capacity=capacity>EXR_MAX_TEXT/2 ? EXR_MAX_TEXT : capacity*2) {
     /* Once a substantial prefix has actually inflated, avoid copying it
        at every power of two on the way to a known image size. The hint
        never replaces stream, checksum, predictor or work validation. */
-    if(capacity==131072) while(capacity<image_hint) capacity*=2;
+    if(capacity==65536 && image_hint>capacity && image_hint<=524288) {
+      /* A sheet of small images can otherwise retain a half-megabyte
+         allocation for every 300 KiB raster. Grow once to the predicted
+         row total, then resume geometric growth if the hint was short. */
+      if(temporary>EXR_MAX_INPUT-f->decoded_bytes || image_hint>EXR_MAX_INPUT-f->decoded_bytes-temporary)
+        return failed(f,EXR_LIMIT,"PDF decoded stream cache budget exceeded");
+      unsigned char *larger=realloc(out->data,image_hint);
+      if(!larger) return failed(f,EXR_MEMORY,"PDF stream buffer allocation failed");
+      out->data=larger; out->capacity=capacity=image_hint;
+    } else if(capacity==131072) while(capacity<image_hint) capacity*=2;
     size_t in_bytes=size-consumed,out_bytes=capacity-out->size; tinfl_status status;
     if(!output_room(f,out,out_bytes,temporary) || !decode_work(f,capacity)) return 0;
     status=tinfl_decompress(&decomp,data+consumed,&in_bytes,out->data,out->data+out->size,&out_bytes,
@@ -1300,6 +1310,7 @@ static int decode_flate(exr_pdf_file *f,const unsigned char *data,size_t size,pd
     if(f->read_only && !end && status==TINFL_STATUS_FAILED_CANNOT_MAKE_PROGRESS &&
        consumed==size && out->size) return 2;
     if(status!=TINFL_STATUS_HAS_MORE_OUTPUT) return failed(f,EXR_FORMAT,"Invalid PDF Flate stream");
+    if(capacity==EXR_MAX_TEXT) break;
   }
   return failed(f,EXR_LIMIT,"PDF decoded stream exceeds 64 MiB");
 }
@@ -1785,8 +1796,17 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
       terminal=EXR_PDF_STREAM_JPEG; terminal_parameters=parms[i]; break;
     }
     if(allow_image && name_is(f,filters[i],"JPXDecode")) {
-      if(i+1!=count || source.inline_image ||
-         (parms[i]!=EXR_PDF_NONE && f->values[parms[i]].kind!=EXR_PDF_NULL)) goto unsupported;
+      if(i+1!=count || source.inline_image) goto unsupported;
+      if(parms[i]!=EXR_PDF_NONE && f->values[parms[i]].kind!=EXR_PDF_NULL) {
+        /* Quality describes the encoder. The JPEG 2000 codestream itself
+           determines decoding. Do not discard other parameter keys. */
+        uint32_t key=f->values[parms[i]].first;
+        uint64_t quality;
+        if(!f->read_only || (key!=EXR_PDF_NONE &&
+           (!name_is(f,key,"Quality") || f->values[key].next==EXR_PDF_NONE ||
+            f->values[f->values[key].next].next!=EXR_PDF_NONE ||
+            !direct_integer(f,resolve(f,f->values[key].next),100,&quality)))) goto unsupported;
+      }
       terminal=EXR_PDF_STREAM_JPX; break;
     }
     int is_jbig2=allow_image && name_is(f,filters[i],"JBIG2Decode");
@@ -1865,7 +1885,8 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
      allocation charged until release, without publishing a cache pointer.
      Already-cached streams returned above remain borrowed. */
   if(temporary && !source.inline_image && !source.retain &&
-     terminal==EXR_PDF_STREAM_RAW && current.capacity>=1024*1024) {
+     terminal==EXR_PDF_STREAM_RAW && (current.capacity>=1024*1024 ||
+     (current.capacity>=65536 && f->decoded_bytes>=EXR_MAX_INPUT/2))) {
     temporary->data=current.data; temporary->capacity=current.capacity;
     f->decoded_bytes+=current.capacity; *data=current.data; *size=input_size;
     return result(f,e);
@@ -2084,6 +2105,18 @@ static int cover_numbers(parser *p,double *out,size_t n) {
   return 1;
 }
 
+const unsigned char *exr_pdf_content_tail(const exr_pdf_file *arena,size_t *length) {
+  *length=arena->size-arena->content_position;
+  return arena->data+arena->content_position;
+}
+int exr_pdf_match_content(exr_pdf_file *arena,const unsigned char *bytes,size_t length) {
+  size_t available;
+  const unsigned char *tail=exr_pdf_content_tail(arena,&available);
+  if(!length || length>available || (length<available && !delimiter(tail[length])) ||
+     memcmp(tail,bytes,length)) return 0;
+  arena->content_position+=length;
+  return 1;
+}
 int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double fill[4]) {
   /* Bounded speculative lookahead. Use the same number parser and keep its
      storage, work counter and errors separate from the streaming lexer. */
@@ -2165,6 +2198,11 @@ static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn op
       }
       arena->content_position=p.at;
       status=operation(context,arena,name,operands,count,&arena->error);
+      if(arena->content_position!=p.at) {
+        /* A validated, compiled stroke still costs one dispatch. */
+        if(++operations>1048576) { failed(arena,EXR_LIMIT,"PDF content operation budget exceeded"); break; }
+        p.at=arena->content_position;
+      }
       if(partial) {
         if(!strcmp(name,"BT")) in_text=1;
         if(!strcmp(name,"ET")) { closed_text=1;in_text=0; }

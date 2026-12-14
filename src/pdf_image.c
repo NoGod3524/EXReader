@@ -311,7 +311,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
      !exr_pdf_name_is(file,filter,"DCTDecode"))) {
     exr_fail(&r.error,EXR_LIMIT,"PDF image exceeds display or source limits"); goto done;
   }
-  int palette_rgb=oversized && indexed && bits==8 && !matte && mask==EXR_PDF_NONE &&
+  int palette_rgb=oversized && indexed && bits==8 && !matte && (mask==EXR_PDF_NONE || soft) &&
     exr_pdf_name_is(file,filter,"FlateDecode") && get(&r,image,"Decode")==EXR_PDF_NONE;
   int small_view=chain->target==IMAGE_PREVIEW && file==resource_file &&
     (size_t)width*height>=8*1024*1024 && bits==8 && !stencil && !indexed && !color_key && !matte &&

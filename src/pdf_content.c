@@ -42,7 +42,20 @@ typedef struct {
   uint32_t stream;
 } marked_content;
 typedef struct {
+  unsigned char bytes[96];
+  size_t length;
+  unsigned intent;
+  content_color source;
+  exr_pdf_color color;
+  exr_vector_join join;
+  exr_vector_cap cap;
+  double xy[4];
+} compiled_line;
+typedef struct {
   exr_pdf_file *file; uint32_t resources; const exr_control *control;
+  compiled_line lines[16],candidate;
+  size_t line_start,line_next,line_comparisons;
+  unsigned line_step;
   marked_content *marks;
   exr_pdf_draw_callbacks callbacks; void *context; unsigned graphics;
   const exr_pdf_layer_table *layers;
@@ -1040,7 +1053,7 @@ exr_status exr_pdf_layer_hidden(exr_pdf_file *file,uint32_t raw,const exr_contro
     name_is(file,policy,"AnyOff") ? on==n : !on;
   return EXR_OK;
 }
-static exr_status content_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
+static exr_status interpret_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
   content_reader *r=context; double numbers[6]; size_t i; uint32_t id;
   stream_frame *frame=r->form_depth ? r->forms[r->form_depth-1] : NULL;
   if(++r->operations>1048576) return exr_fail(error,EXR_LIMIT,"PDF content/Form operation budget exceeded");
@@ -1273,6 +1286,72 @@ invalid:
   return exr_fail(error,EXR_FORMAT,"Invalid or unsupported PDF content operator '%s'",name);
 limit:
   return exr_fail(error,EXR_LIMIT,"PDF content state or coordinate budget exceeded");
+}
+/* Chart exporters often replay the same short stroke under different CTMs.
+   Compile only after ordinary interpretation succeeds. Retain no operand
+   pointers. Resource scope is fixed at page level, and pattern visitors,
+   Forms, text objects and partially constructed paths stay on the slow path. */
+static exr_status replay_line(content_reader *r,const compiled_line *line,exr_error *error) {
+  if(++r->operations>1048576) return exr_fail(error,EXR_LIMIT,"PDF content/Form operation budget exceeded");
+  if(!r->graphics) return EXR_OK;
+  double alpha=r->state.paint.stroke.alpha;
+  r->state.stroke=line->source;
+  r->state.paint.stroke=line->color;
+  r->state.paint.stroke.alpha=alpha;
+  r->state.paint.line.join=line->join;
+  r->state.paint.line.cap=line->cap;
+  for(unsigned i=0;i<4;i+=2) {
+    exr_vector_point p;
+    if(!world_point(r,line->xy[i],line->xy[i+1],&p))
+      return exr_fail(error,EXR_LIMIT,"PDF path coordinate budget exceeded");
+    if(append_path(r,i ? EXR_VECTOR_LINE : EXR_VECTOR_MOVE,&p,error)!=EXR_OK) return error->code;
+  }
+  return finish_path(r,EXR_PDF_STROKE,EXR_VECTOR_NONZERO,error);
+}
+static exr_status content_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
+  static const char *const sequence[]={"CS","SCN","j","J","m","l","S"};
+  content_reader *r=context;
+  exr_status status=interpret_operation(context,arena,name,values,count,error);
+  if(status!=EXR_OK || r->form_depth || r->type3) return status;
+  size_t remaining;
+  if(!strcmp(name,"cm")) {
+    r->line_step=0;
+    if(r->inside || r->compatibility || r->hidden || r->path.count || r->path.pending_clip ||
+       exr_pdf_get(r->file,r->resources,"Pattern")!=EXR_PDF_NONE) return EXR_OK;
+    for(size_t i=0;i<16 && r->lines[i].length;i++) {
+      compiled_line *line=r->lines+i;
+      if(line->intent!=r->state.paint.intent) continue;
+      /* Bound speculative byte comparisons independently of raster work. */
+      if(line->length>128u*1024*1024-r->line_comparisons) return EXR_OK;
+      r->line_comparisons+=line->length;
+      if(exr_pdf_match_content(arena,line->bytes,line->length)) return replay_line(r,line,error);
+    }
+    exr_pdf_content_tail(arena,&r->line_start);
+    r->line_step=1;
+  } else if(r->line_step) {
+    unsigned step=r->line_step-1;
+    r->line_step=0;
+    if(strcmp(name,sequence[step])) return EXR_OK;
+    const unsigned char *end=exr_pdf_content_tail(arena,&remaining);
+    size_t length=r->line_start-remaining;
+    compiled_line *line=&r->candidate;
+    if(!length || length>sizeof(line->bytes)) return EXR_OK;
+    if(step==4 || step==5) {
+      double *xy=line->xy+2*(step-4);
+      if(count!=2 || !numeric(arena,values[0],xy) || !numeric(arena,values[1],xy+1)) return EXR_OK;
+    }
+    if(step==6) {
+      memcpy(line->bytes,end-length,length);
+      line->length=length;
+      line->source=r->state.stroke;
+      line->color=r->state.paint.stroke;
+      line->intent=r->state.paint.intent;
+      line->join=r->state.paint.line.join;
+      line->cap=r->state.paint.line.cap;
+      r->lines[r->line_next++%16]=*line;
+    } else r->line_step=step+2;
+  }
+  return EXR_OK;
 }
 static exr_status walk_content(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
                                   const double initial[6],const exr_pdf_draw_callbacks *callbacks,unsigned graphics,void *context,
