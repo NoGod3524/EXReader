@@ -1,0 +1,50 @@
+{
+  "source": "e9e5d8eb8c1107c9d8102db1c11adf5f234ba6f7",
+  "platform": [
+    "win32",
+    "10.0.26300",
+    "Intel(R) Core(TM) Ultra 7 256V"
+  ],
+  "node": "v24.19.0",
+  "browser": "158.0.8127.108",
+  "browser_sha256": "b0e30c8a3b531dee8f5688da8dac56c8d3beef311d45ad4f304830f47dfc6ce7",
+  "node_sha256": "3602f2bb1a10f2cbab4c36886218a33c1ab3db87290e73b033c46c77147d0237",
+  "wasm": "4515c0b2ac630291d2c65ed45c417737151232017b34ec0c29584a85ca48e106",
+  "times_ms": [
+    {
+      "first": 556,
+      "next": 214.2000000178814,
+      "inputs": {
+        "/build/pages-showcase/samples/atlas.pdf": "50ecf53e3cb35c4bd43016614ce39b8f08e51cc0406a9350483de47120860644"
+      }
+    },
+    {
+      "first": 468.59999999403954,
+      "next": 180.7000000178814,
+      "inputs": {
+        "/build/pages-showcase/samples/atlas.pdf": "50ecf53e3cb35c4bd43016614ce39b8f08e51cc0406a9350483de47120860644"
+      }
+    },
+    {
+      "first": 484.5,
+      "next": 180.30000001192093,
+      "inputs": {
+        "/build/pages-showcase/samples/atlas.pdf": "50ecf53e3cb35c4bd43016614ce39b8f08e51cc0406a9350483de47120860644"
+      }
+    },
+    {
+      "first": 499.69999998807907,
+      "next": 180.80000001192093,
+      "inputs": {
+        "/build/pages-showcase/samples/atlas.pdf": "50ecf53e3cb35c4bd43016614ce39b8f08e51cc0406a9350483de47120860644"
+      }
+    },
+    {
+      "first": 512.6999999880791,
+      "next": 180.59999999403954,
+      "inputs": {
+        "/build/pages-showcase/samples/atlas.pdf": "50ecf53e3cb35c4bd43016614ce39b8f08e51cc0406a9350483de47120860644"
+      }
+    }
+  ]
+}

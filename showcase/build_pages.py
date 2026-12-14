@@ -69,7 +69,7 @@ def main():
     (OUTPUT / "api").mkdir(exist_ok=True)
     (OUTPUT / "api/status.json").write_text('{"native": false}\n', encoding="utf-8")
     (OUTPUT / ".nojekyll").write_bytes(b"")
-    print(f"Built GitHub Pages showcase in {OUTPUT}")
+    print(f"Built GitHub Pages showcase in {OUTPUT.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":
