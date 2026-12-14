@@ -275,8 +275,16 @@ static int device_space(exr_pdf_file *arena,uint32_t id,exr_pdf_color_space *spa
 static exr_status color_model(content_reader *r,uint32_t id,exr_pdf_color_space device,
                               const exr_pdf_colorspace **out,exr_error *error) {
   size_t i,bytes; exr_pdf_colorspace *model=NULL;
-  for(i=0;i<r->color_count;i++) if(r->colors[i].id==id && r->colors[i].resources==r->resources &&
-                                   r->colors[i].device==device) { *out=r->colors[i].space; return EXR_OK; }
+  for(i=0;i<r->color_count;i++) {
+    const cached_color *entry=r->colors+i;
+    if(entry->id!=id || entry->device!=device) continue;
+    /* Forms can bind the same resolved ICC array in distinct resources.
+       Reuse only a loaded transform independent of local substitutions. */
+    if(entry->resources!=r->resources && (device || !exr_pdf_colorspace_cacheable(entry->space) ||
+       !exr_pdf_colorspace_can_batch(entry->space) || exr_pdf_colorspace_device(entry->space) ||
+       exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_ARRAY)) continue;
+    *out=entry->space; return EXR_OK;
+  }
   if(device) {
     if(exr_pdf_colorspace_default(r->file,r->resources,device,r->control,&model,error)!=EXR_OK) return error->code;
     if(!model) { *out=NULL;return EXR_OK; }

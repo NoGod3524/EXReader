@@ -708,6 +708,30 @@ static void sample_binary_stream(unsigned id,const char *dict,const unsigned cha
   sample_length+=size;
   sample_print("\nendstream\nendobj\n");
 }
+static void preview_lifetime(void) {
+  /* A zlib stream containing exactly 1 MiB of zero samples. */
+  unsigned char compressed[1039]={120,218,237,193,49,1,0,0,0,194,160,245,79,109,8,95,160};
+  compressed[1033]=62; compressed[1034]=3; compressed[1036]=240; compressed[1038]=1;
+  exr_pdf_file *file=NULL; exr_pdf_image_buffer buffer={0};
+  const unsigned char *data,*borrowed; size_t size; uint32_t parms;
+  exr_pdf_stream_codec codec;
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R >> >> >>");
+  sample_binary_stream(2,"/Type /XObject /Subtype /Image /Width 1024 /Height 1024 /BitsPerComponent 8 "
+    "/ColorSpace /DeviceGray /Filter /FlateDecode",compressed,sizeof(compressed));
+  sample_end();
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  uint32_t id=image(file,"I");
+  OK(exr_pdf_preview_payload(file,id,1048576,&data,&size,&codec,&parms,&buffer,&error));
+  CHECK(data==buffer.data && size==1048576 && buffer.capacity>=size);
+  OK(exr_pdf_stream_data(file,id,&borrowed,&size,&error));
+  CHECK(borrowed!=data && size==1048576 && !memcmp(borrowed,data,size));
+  exr_pdf_preview_release(file,&buffer);
+  OK(exr_pdf_preview_payload(file,id,1048576,&data,&size,&codec,&parms,&buffer,&error));
+  CHECK(data==borrowed && !buffer.data && !buffer.capacity && !data[size-1]);
+  exr_pdf_preview_release(file,&buffer);
+  exr_pdf_close(file);
+}
 static void packed_mask_preview(void) {
   enum { PW=1700,PH=1100,MW=5100,MH=3298,DW=640,DH=414 };
   /* Group 4 horizontal white/black runs of 2550 each, followed by
@@ -916,6 +940,7 @@ int main(int argc,char **argv) {
   gradient_segments();
   stencil_delimiter();
   raster_delimiter();
+  preview_lifetime();
   palette_delimiter();
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;

@@ -49,7 +49,7 @@ typedef struct {
   unsigned last;
   cjk_ranges supplementary[3];
 } cjk_collection;
-typedef enum { CJK_UNI,CJK_GBK,CJK_GB,CJK_B5PC,CJK_ETEN,CJK_RKSJ90,CJK_RKSJ83,CJK_UHC } cjk_space;
+typedef enum { CJK_UNI,CJK_GBK,CJK_GB,CJK_B5PC,CJK_ETEN,CJK_RKSJ90,CJK_RKSJ83,CJK_UHC,CJK_JIS } cjk_space;
 typedef struct {
   const char *name;
   cjk_space space;
@@ -154,6 +154,7 @@ size_t exr_pdf_cjk_memory(const exr_pdf_cjk *map) {
    before lookup, but keep well-formed unassigned codes as .notdef. */
 static unsigned legacy_bytes(cjk_space space,const unsigned char *data,size_t size) {
   unsigned a=data[0],b=size>1 ? data[1] : 0;
+  if(space==CJK_JIS) return a>=0x21 && a<=0x7e && b>=0x21 && b<=0x7e ? 2 : 0;
   if(a<=0x80) return 1;
   switch(space) {
     case CJK_GBK:
@@ -7512,6 +7513,44 @@ static const cjk_collection collections[] = {
   {"Japan1",japan1_offsets,japan1_data,23059,{PAIRS(japan1_plane1),PAIRS(japan1_plane2),PAIRS(japan1_plane3)}},
   {"Korea1",korea1_offsets,korea1_data,18351,{{NULL,0},{NULL,0},{NULL,0}}},
 };
+/* Adobe-Japan1-7/CMap/H at the pinned cmap-resources revision above. */
+static const cjk_pair jis_h[] = {
+  {0x2121,33401},{0x217e,726},{0x2221,33495},{0x222e,740},{0x223a,33509},{0x2241,748},
+  {0x224a,33517},{0x2250,755},{0x225c,33524},{0x226a,770},{0x2272,33539},{0x2279,778},
+  {0x227e,779},{0x2330,33548},{0x2339,789},{0x2341,33558},{0x235a,815},{0x2361,33584},
+  {0x237a,841},{0x2421,33610},{0x2473,924},{0x2521,33693},{0x2576,1010},{0x2621,33779},
+  {0x2638,1034},{0x2641,33803},{0x2658,1058},{0x2721,33827},{0x2741,1091},{0x2751,33860},
+  {0x2771,1124},{0x2821,7479},{0x2822,7481},{0x2823,7491},{0x2824,7495},{0x2825,7503},
+  {0x2826,7499},{0x2827,7507},{0x2828,7523},{0x2829,7515},{0x282a,7531},{0x282b,7539},
+  {0x282c,7480},{0x282d,7482},{0x282e,7494},{0x282f,7498},{0x2830,7506},{0x2831,7502},
+  {0x2832,7514},{0x2833,7530},{0x2834,7522},{0x2835,7538},{0x2836,7554},{0x2837,7511},
+  {0x2838,7526},{0x2839,7519},{0x283a,7534},{0x283b,7542},{0x283c,7508},{0x283d,7527},
+  {0x283e,7516},{0x283f,7535},{0x2840,7545},{0x3021,33893},{0x307e,1218},{0x3121,33987},
+  {0x317e,1312},{0x3221,34081},{0x327e,1406},{0x3321,34175},{0x337e,1500},{0x3421,34269},
+  {0x347e,1594},{0x3521,34363},{0x357e,1688},{0x3621,34457},{0x367e,1782},{0x3721,34551},
+  {0x377e,1876},{0x3821,34645},{0x387e,1970},{0x3921,34739},{0x397e,2064},{0x3a21,34833},
+  {0x3a7e,2158},{0x3b21,34927},{0x3b7e,2252},{0x3c21,35021},{0x3c7e,2346},{0x3d21,35115},
+  {0x3d7e,2440},{0x3e21,35209},{0x3e7e,2534},{0x3f21,35303},{0x3f7e,2628},{0x4021,35397},
+  {0x407e,2722},{0x4121,35491},{0x417e,2816},{0x4221,35585},{0x427e,2910},{0x4321,35679},
+  {0x437e,3004},{0x4421,35773},{0x447e,3098},{0x4521,35867},{0x457e,3192},{0x4621,35961},
+  {0x467e,3286},{0x4721,36055},{0x477e,3380},{0x4821,36149},{0x487e,3474},{0x4921,36243},
+  {0x497e,3568},{0x4a21,36337},{0x4a7e,3662},{0x4b21,36431},{0x4b7e,3756},{0x4c21,36525},
+  {0x4c7e,3850},{0x4d21,36619},{0x4d7e,3944},{0x4e21,36713},{0x4e7e,4038},{0x4f21,36807},
+  {0x4f53,4089},{0x5021,36858},{0x507e,4183},{0x5121,36952},{0x517e,4277},{0x5221,37046},
+  {0x527e,4371},{0x5321,37140},{0x537e,4465},{0x5421,37234},{0x547e,4559},{0x5521,37328},
+  {0x557e,4653},{0x5621,37422},{0x567e,4747},{0x5721,37516},{0x577e,4841},{0x5821,37610},
+  {0x587e,4935},{0x5921,37704},{0x597e,5029},{0x5a21,37798},{0x5a7e,5123},{0x5b21,37892},
+  {0x5b7e,5217},{0x5c21,37986},{0x5c7e,5311},{0x5d21,38080},{0x5d7e,5405},{0x5e21,38174},
+  {0x5e7e,5499},{0x5f21,38268},{0x5f7e,5593},{0x6021,38362},{0x607e,5687},{0x6121,38456},
+  {0x617e,5781},{0x6221,38550},{0x627e,5875},{0x6321,38644},{0x637e,5969},{0x6421,38738},
+  {0x647e,6063},{0x6521,38832},{0x657e,6157},{0x6621,38926},{0x667e,6251},{0x6721,39020},
+  {0x677e,6345},{0x6821,39114},{0x687e,6439},{0x6921,39208},{0x697e,6533},{0x6a21,39302},
+  {0x6a7e,6627},{0x6b21,39396},{0x6b7e,6721},{0x6c21,39490},{0x6c7e,6815},{0x6d21,39584},
+  {0x6d7e,6909},{0x6e21,39678},{0x6e7e,7003},{0x6f21,39772},{0x6f7e,7097},{0x7021,39866},
+  {0x707e,7191},{0x7121,39960},{0x717e,7285},{0x7221,40054},{0x727e,7379},{0x7321,40148},
+  {0x737e,7473},{0x7421,40242},{0x7424,7477},{0x7425,41052},{0x7426,8285},
+};
+static const cjk_profile horizontal_jis={"H",CJK_JIS,2,0,PAIRS(jis_h),{NULL,0},{NULL,0}};
 static const cjk_profile profiles[] = {
   {"UniGB-UTF16",CJK_UNI,0,30283,PAIRS(cm_unigb_utf16),PAIRS(cm_unigb_utf16_v),{NULL,0}},
   {"UniGB-UCS2",CJK_UNI,0,29058,PAIRS(cm_unigb_ucs2),PAIRS(cm_unigb_ucs2_v),{NULL,0}},
@@ -7541,16 +7580,20 @@ exr_status exr_pdf_cjk_open(const char *encoding,const char *ordering,unsigned *
   if(!out || !encoding || !vertical) return exr_fail(error,EXR_ARGUMENT,"Missing PDF composite CMap input/output");
   *out=NULL;
   n=strlen(encoding);
-  if(n<3 || encoding[n-2]!='-' || (encoding[n-1]!='H' && encoding[n-1]!='V')) goto unsupported;
-  *vertical=encoding[n-1]=='V';
-  if(n==10 && !memcmp(encoding,"Identity",8)) {
-    for(size_t i=0;ordering && i<COUNT(collections);i++)
-      if(!strcmp(ordering,collections[i].ordering)) collection=&collections[i];
+  if(n==1 && encoding[0]=='H') {
+    profile=&horizontal_jis; collection=collections+profile->collection; *vertical=0;
   } else {
-    for(size_t i=0;i<COUNT(profiles);i++)
-      if(strlen(profiles[i].name)==n-2 && !memcmp(profiles[i].name,encoding,n-2)) { profile=profiles+i; break; }
-    if(!profile || (*vertical && !profile->vertical.count)) goto unsupported;
-    collection=collections+profile->collection;
+    if(n<3 || encoding[n-2]!='-' || (encoding[n-1]!='H' && encoding[n-1]!='V')) goto unsupported;
+    *vertical=encoding[n-1]=='V';
+    if(n==10 && !memcmp(encoding,"Identity",8)) {
+      for(size_t i=0;ordering && i<COUNT(collections);i++)
+        if(!strcmp(ordering,collections[i].ordering)) collection=&collections[i];
+    } else {
+      for(size_t i=0;i<COUNT(profiles);i++)
+        if(strlen(profiles[i].name)==n-2 && !memcmp(profiles[i].name,encoding,n-2)) { profile=profiles+i; break; }
+      if(!profile || (*vertical && !profile->vertical.count)) goto unsupported;
+      collection=collections+profile->collection;
+    }
   }
 #if defined(EXR_WEB_PACKED_TABLES) && !defined(__EMSCRIPTEN_PTHREADS__)
   if(collection && !cjk_tables_ready()) return exr_fail(error,EXR_MEMORY,"Cannot unpack CMap tables");

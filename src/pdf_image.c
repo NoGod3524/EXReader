@@ -77,9 +77,9 @@ void exr_pdf_image_release(exr_vector_texture *texture) { release_texture(textur
 /* A matte also depends on the decoded soft-mask sample. Include that byte in
    the key or skip memoization if the full tuple cannot fit in 64 bits. */
 typedef struct { uint64_t key; unsigned char valid,rgba[4],inks[4]; } pixel_memo;
-#define PIXEL_MEMO_SLOTS 1024u
-static pixel_memo *memo_slot(pixel_memo *memo,uint64_t packed) {
-  return memo+(size_t)(((packed^(packed>>32))*UINT64_C(0x9E3779B97F4A7C15))>>54);
+enum { MEMO_BITS=10, RGB_MEMO_BITS=16 };
+static pixel_memo *memo_slot(pixel_memo *memo,uint64_t packed,unsigned memo_bits) {
+  return memo+(size_t)(((packed^(packed>>32))*UINT64_C(0x9E3779B97F4A7C15))>>(64-memo_bits));
 }
 /* Screen preview for untagged DeviceCMYK samples. The input is ink
    coverage after Decode, at the source precision. Quadratic coefficients
@@ -110,7 +110,7 @@ static void unblend_matte(double *values,unsigned channels,const double *matte,u
 }
 static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsigned char *samples,unsigned char *pixels,
   const unsigned char *mask,const double *matte,
-  size_t width,unsigned channels,unsigned bits,const double *decode,unsigned intent,pixel_memo *memo,
+  size_t width,unsigned channels,unsigned bits,const double *decode,unsigned intent,pixel_memo *memo,unsigned memo_bits,
   exr_raster_work *work,exr_error *error) {
   double values[EXR_PDF_COLOR_BATCH*4],rgb[EXR_PDF_COLOR_BATCH*3];
   struct { unsigned char *pixel; pixel_memo *slot; uint64_t key; } pending[EXR_PDF_COLOR_BATCH];
@@ -128,7 +128,7 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
       if(memo) {
         for(k=0;k<channels;k++) packed=(packed<<bits)|raws[k];
         if(mask) packed=mask[x*4] ? (packed<<8)|mask[x*4] : 0;
-        slot=memo_slot(memo,packed);
+        slot=memo_slot(memo,packed,memo_bits);
         if(slot->valid && slot->key==packed) { memcpy(p,slot->rgba,4);continue; }
       }
       for(k=0;k<channels;k++) {
@@ -197,6 +197,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
                                  unsigned intent,exr_vector_texture **out,exr_raster_work *work,const exr_control *control,exr_error *e,
                                  image_chain *chain,unsigned *kind,exr_bitmap *inks) {
   image_reader r={0}; uint32_t width,height,bits=1,id,filter=EXR_PDF_NONE,key[2*EXR_PDF_MAX_COLORANTS]={0}; unsigned channels=1,k,indexed=0,color_key=0;
+  exr_pdf_image_buffer temporary={0};
   int stencil=0,interpolate=0; double decode[2*EXR_PDF_MAX_COLORANTS]={0,1}; exr_pdf_colorspace *space=NULL;
   const unsigned char *bytes; unsigned char *jpx_samples=NULL,*reduced=NULL; size_t size,row,y,x,owned=0,jpx_live=0,reduced_live=0; exr_raster_work local_work={0}; exr_bitmap bitmap={0}; exr_vector_texture *mask_texture=NULL; const exr_pdf_value *v;
   uint32_t mask=EXR_PDF_NONE; unsigned soft=0,entered=0,charged=0,matte=0,own_intent=0; double matte_rgb[4]={0};
@@ -375,6 +376,9 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       }
       bytes=reduced; size=(size_t)width*height*channels;
     }
+  } else if(chain->target==IMAGE_PREVIEW && exr_pdf_name_is(file,filter,"FlateDecode")) {
+    size_t hint=bits==8 && channels<=3 ? (size_t)width*height*channels : 0;
+    if(exr_pdf_preview_payload(file,image,hint,&bytes,&size,&codec,&parameters,&temporary,&r.error)!=EXR_OK) goto done;
   } else if(exr_pdf_image_payload(file,image,&bytes,&size,&codec,&parameters,&r.error)!=EXR_OK) goto done;
   /* PDF 1.7 sections 3.3.8/4.8.4: non-mask JPX ignores Decode, including Indexed. */
   id=codec==EXR_PDF_STREAM_JPX && !stencil ? EXR_PDF_NONE : get(&r,image,"Decode");
@@ -614,14 +618,19 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       free(matte_lut);
     } else {
       int batch=!preview && !stencil && !color_key && (!inks || !inks->pixels) && exr_pdf_colorspace_can_batch(space);
+      /* Large RGB figures revisit colors across many scanlines. Reserve
+         more slots only when the image chain has room for the table. */
+      unsigned memo_bits=MEMO_BITS;
+      if(batch && channels==3 && bits==8 && (size_t)width*height>=256*1024 &&
+         (1u<<RGB_MEMO_BITS)*sizeof(*memo)<=(size_t)128*1024*1024-chain->live) memo_bits=RGB_MEMO_BITS;
       if(matte ? batch && channels*bits<=56 : channels*bits<=64)
-        memo=calloc(PIXEL_MEMO_SLOTS,sizeof(*memo)); /* optional: NULL just disables reuse */
+        memo=calloc(1u<<memo_bits,sizeof(*memo));
       for(y=0;y<height;y++) {
         if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
         if(batch) {
           if(convert_color_row(space,codec==EXR_PDF_STREAM_JPEG ? NULL : bytes+y*row,bitmap.pixels+y*bitmap.stride,
             matte ? mask_texture->bitmap.pixels+y*mask_texture->bitmap.stride : NULL,matte_rgb,
-            width,channels,bits,decode,intent,memo,work,&r.error)!=EXR_OK) goto done;
+            width,channels,bits,decode,intent,memo,memo_bits,work,&r.error)!=EXR_OK) goto done;
           continue;
         }
         if(!exr_vector_work(work,row_cost)) { exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }
@@ -632,7 +641,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
           if(memo) {
             uint64_t packed=0;
             for(k=0;k<channels;k++) packed=(packed<<bits)|raws[k];
-            slot=memo_slot(memo,packed);
+            slot=memo_slot(memo,packed,memo_bits);
             if(slot->valid && slot->key==packed) {
               memcpy(p,slot->rgba,4);
               if(inks && inks->pixels) memcpy(inks->pixels+y*inks->stride+x*4,slot->inks,4);
@@ -693,6 +702,7 @@ invalid:
   if(r.error.code==EXR_OK) exr_fail(&r.error,EXR_FORMAT,"Invalid PDF image dictionary, samples or Decode array");
 done:
   if(entered) chain->depth--;
+  exr_pdf_preview_release(file,&temporary);
   chain->live-=jpx_live;free(jpx_samples);free(reduced);
   if(charged) chain->live-=owned;
   chain->live-=reduced_live;
