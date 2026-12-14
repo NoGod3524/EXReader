@@ -243,6 +243,20 @@ static void fax_work_limit(void) {
 }
 #include "pdf_sample.h"
 static void single_filter_parameters(void) {
+  const char *jpx[]={"<< /Quality 75 >>","<< >>","<< /Quality 101 >>",
+                     "<< /Quality 75 /Extra 1 >>","<< /Quality /High >>"};
+  for(size_t i=0;i<sizeof(jpx)/sizeof(*jpx);i++) {
+    exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
+    char dict[128]; exr_pdf_stream_codec codec; uint32_t params;
+    snprintf(dict,sizeof(dict),"/Filter /JPXDecode /DecodeParms %s",jpx[i]);
+    sample_begin(); sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
+    sample_stream(2,dict,"payload"); sample_end();
+    OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error));
+    exr_status status=exr_pdf_image_payload(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&data,&size,&codec,&params,&error);
+    if(i<2) { CHECK(status==EXR_OK && codec==EXR_PDF_STREAM_JPX && size==7); }
+    else { CHECK(status==EXR_FORMAT); }
+    exr_pdf_close(file);
+  }
   const char *variants[]={
     "/Filter [/ASCIIHexDecode] /DecodeParms << >>",
     "/Filter /ASCIIHexDecode /DecodeParms [<< >>]",
