@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "exreader.h"
 #include "../src/pdf_raster_internal.h"
+#include "../src/pdf_function_internal.h"
 #include "cmyk_reference.h"
 static exr_error error; static unsigned checks;
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"line %d: %s (%d: %s)\n",__LINE__,#x,error.code,error.message); exit(1); } } while(0)
@@ -563,6 +564,34 @@ static void cache_cases(const char *dir) {
   }
   exr_pdf_close(file);free(data);
 }
+static void gradient_segments(void) {
+  for(unsigned n=255;n<=257;n++) {
+    exr_pdf_file *file=NULL; exr_pdf_function *fn=NULL; double out[4];
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Gradient 2 0 R >>");
+    sample_offsets[2]=sample_length;
+    sample_print("2 0 obj\n<< /FunctionType 3 /Domain [0 %u] /Functions [",n);
+    for(unsigned i=0;i<n;i++) sample_print("3 0 R ");
+    sample_print("] /Bounds [");
+    for(unsigned i=1;i<n;i++) sample_print("%u ",i);
+    sample_print("] /Encode [");
+    for(unsigned i=0;i<n;i++) sample_print("0 1 ");
+    sample_print("] >>\nendobj\n");
+    sample_object(3,"<< /FunctionType 2 /Domain [0 1] /N 1 >>");
+    sample_end();
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    uint32_t id=exr_pdf_get(file,exr_pdf_root(file),"Gradient");
+    exr_status status=exr_pdf_function_open(file,id,1,NULL,&fn,&error);
+    if(n>256) { CHECK(status==EXR_LIMIT && !fn); }
+    else {
+      CHECK(status==EXR_OK);
+      OK(exr_pdf_function_eval(fn,n-.25,out,&error)); CHECK(out[0]==.75);
+      OK(exr_pdf_function_eval(fn,128,out,&error)); CHECK(out[0]==0);
+      exr_pdf_function_free(fn);
+    }
+    exr_pdf_close(file);
+  }
+}
 static void packed_scan_preview(void) {
   /* One Group 4 vertical-zero code per white row. The source is large
      enough to overflow a 32-bit area times 255. */
@@ -711,6 +740,7 @@ static void intent_cache_cases(const char *dir) {
   }
 }
 int main(int argc,char **argv) {
+  gradient_segments();
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
   CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
