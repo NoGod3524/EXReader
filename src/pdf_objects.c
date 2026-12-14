@@ -1685,7 +1685,10 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
         if(count==16) goto unsupported;
         filters[count++]=resolve(f,at); at=next;
       }
-      if(parameters!=EXR_PDF_NONE && f->values[parameters].kind!=EXR_PDF_NULL) {
+      if(f->read_only && count==1 && parameters!=EXR_PDF_NONE && f->values[parameters].kind==EXR_PDF_DICT) {
+        /* A one-element Filter array still has exactly one parameter slot. */
+        parms[0]=parameters;
+      } else if(parameters!=EXR_PDF_NONE && f->values[parameters].kind!=EXR_PDF_NULL) {
         if(f->values[parameters].kind!=EXR_PDF_ARRAY) goto unsupported;
         at=f->values[parameters].first;
         while(at!=EXR_PDF_NONE) {
@@ -1695,9 +1698,18 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
         }
         if(n!=count) goto unsupported;
       }
-    } else { filters[count++]=filter; parms[0]=parameters; }
+    } else {
+      filters[count++]=filter; parms[0]=parameters;
+      if(f->read_only && parameters!=EXR_PDF_NONE && f->values[parameters].kind==EXR_PDF_ARRAY) {
+        at=f->values[parameters].first;
+        if(at==EXR_PDF_NONE || f->values[at].next!=EXR_PDF_NONE) goto unsupported;
+        parms[0]=resolve(f,at);
+      }
+    }
   }
   if(f->error.code!=EXR_OK) goto done;
+  if(f->read_only && count==1 && parms[0]!=EXR_PDF_NONE && f->values[parms[0]].kind==EXR_PDF_NULL)
+    parms[0]=EXR_PDF_NONE;
   if(reduction && (source.inline_image || count!=1 || !name_is(f,filters[0],"FlateDecode"))) {
     failed(f,EXR_LIMIT,"Oversized PDF image needs a single FlateDecode filter"); goto done;
   }
