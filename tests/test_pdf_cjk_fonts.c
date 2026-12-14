@@ -98,6 +98,18 @@ static uint32_t mapping_hash(const document *d,int unicode) {
   return h;
 }
 static void predefined(void) {
+  {
+    document d=composite("H","/DW 980");
+    const unsigned char bytes[]={0x24,0x22,0x74,0x26,0x24};
+    size_t at=0; exr_pdf_character ch;
+    OK(open_font(&d));
+    OK(exr_pdf_font_next(d.font,bytes,sizeof(bytes),&at,&ch,&error));
+    CHECK(at==2 && ch.cid==843 && ch.text.code==0x2422 && !strcmp(ch.text.utf8,"あ"));
+    OK(exr_pdf_font_next(d.font,bytes,sizeof(bytes),&at,&ch,&error));
+    CHECK(at==4 && ch.cid==8285);
+    CHECK(exr_pdf_font_next(d.font,bytes,sizeof(bytes),&at,&ch,&error)==EXR_FORMAT);
+    release(&d);
+  }
   static const struct {
     const char *name;
     unsigned ascii,code,cid,bracket,horizontal,vertical;

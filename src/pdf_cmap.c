@@ -234,6 +234,16 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int
          Keep real conflicts, overlapping ranges and standalone maps strict. */
       if(code_bytes!=1 || range->bytes!=1 || prev->first!=range->first ||
          prev->last!=range->first || range->last!=range->first) goto invalid;
+      if(r.simple && range->length && prev->length==range->length) {
+        const char *lhs=map->strings.data+prev->offset,*rhs=map->strings.data+range->offset;
+        if(!memcmp(lhs,rhs,range->length)) continue;
+        /* A simple font can explicitly supply a space for a slot that
+           was initially filled with a null target. Keep other conflicts. */
+        if(range->length==2 && !lhs[0] && !rhs[0]) {
+          if(!lhs[1] && rhs[1]==32) { *prev=*range; continue; }
+          if(!rhs[1] && lhs[1]==32) continue;
+        }
+      }
       int a=placeholder(map,prev),b=placeholder(map,range);
       if(a==b) goto invalid;
       if(a>b) *prev=*range;

@@ -1628,7 +1628,7 @@ invalid:
 }
 static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char **data,size_t *size,
                                    int allow_image,exr_pdf_stream_codec *codec,uint32_t *tail_parameters,
-                                   reduced_image *reduction,exr_error *e) {
+                                   reduced_image *reduction,size_t raster_bytes,exr_pdf_image_buffer *temporary,exr_error *e) {
   uint32_t filter,parameters,filters[16],parms[16],at; size_t index,count=0,n=0,i,encoded_size=0; pdf_stream source;
   exr_pdf_stream_codec terminal=EXR_PDF_STREAM_RAW; uint32_t terminal_parameters=EXR_PDF_NONE;
   const unsigned char *input; size_t input_size; pdf_output current={0};
@@ -1758,7 +1758,8 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
       ok=decode_jbig2(f,id,input,input_size,globals,globals_size,current.capacity,&output);
     }
     else if(is_flate) {
-      size_t hint=0;
+      size_t hint=count==1 && parms[i]==EXR_PDF_NONE && !source.inline_image &&
+        raster_bytes<=EXR_MAX_TEXT ? raster_bytes : 0;
       if(allow_image && !source.inline_image && count==1 && parms[i]!=EXR_PDF_NONE &&
          f->values[parms[i]].kind==EXR_PDF_DICT) {
         uint64_t predictor,colors,columns,bits,height;
@@ -1822,6 +1823,15 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
   }
   if(f->error.code!=EXR_OK) goto done;
   if(current.capacity>EXR_MAX_INPUT-f->decoded_bytes) { failed(f,EXR_LIMIT,"PDF decoded stream cache budget exceeded"); goto done; }
+  /* A fresh, large preview buffer belongs to the conversion. Keep the
+     allocation charged until release, without publishing a cache pointer.
+     Already-cached streams returned above remain borrowed. */
+  if(temporary && !source.inline_image && !source.retain &&
+     terminal==EXR_PDF_STREAM_RAW && current.capacity>=1024*1024) {
+    temporary->data=current.data; temporary->capacity=current.capacity;
+    f->decoded_bytes+=current.capacity; *data=current.data; *size=input_size;
+    return result(f,e);
+  }
   f->streams[index].decoded=current.data; f->streams[index].decoded_size=input_size; f->streams[index].cached=current.capacity; f->streams[index].ready=1;
   f->streams[index].codec=terminal; f->streams[index].parameters=terminal_parameters;
   if(source.inline_image) f->streams[index].size=encoded_size;
@@ -1835,14 +1845,14 @@ done:
   free(current.data); return result(f,e);
 }
 exr_status exr_pdf_stream_data(exr_pdf_file *f,uint32_t id,const unsigned char **data,size_t *size,exr_error *e) {
-  return stream_payload(f,id,data,size,0,NULL,NULL,NULL,e);
+  return stream_payload(f,id,data,size,0,NULL,NULL,NULL,0,NULL,e);
 }
 void exr_pdf_mark_page_stream(exr_pdf_file *f,uint32_t id) {
   const pdf_stream *s=&f->streams[f->values[id].u.ref.object];
   f->partial_page=s->truncated ? s->decoded : NULL;
 }
 exr_status exr_pdf_stream_data_retained(exr_pdf_file *f,uint32_t id,const unsigned char **data,size_t *size,exr_error *e) {
-  exr_status status=stream_payload(f,id,data,size,0,NULL,NULL,NULL,e);
+  exr_status status=stream_payload(f,id,data,size,0,NULL,NULL,NULL,0,NULL,e);
   if(status==EXR_OK) f->streams[f->values[resolve(f,id)].u.ref.object].retain=1;
   return status;
 }
@@ -1855,7 +1865,16 @@ exr_status exr_pdf_image_payload(exr_pdf_file *f,uint32_t id,const unsigned char
     if(parameters) *parameters=EXR_PDF_NONE;
     return exr_fail(e,EXR_ARGUMENT,"Missing PDF image payload codec/parameters");
   }
-  return stream_payload(f,id,data,size,1,codec,parameters,NULL,e);
+  return stream_payload(f,id,data,size,1,codec,parameters,NULL,0,NULL,e);
+}
+exr_status exr_pdf_preview_payload(exr_pdf_file *f,uint32_t id,size_t raster_bytes,const unsigned char **data,size_t *size,
+                                  exr_pdf_stream_codec *codec,uint32_t *parameters,exr_pdf_image_buffer *buffer,exr_error *e) {
+  return stream_payload(f,id,data,size,1,codec,parameters,NULL,raster_bytes,buffer,e);
+}
+void exr_pdf_preview_release(exr_pdf_file *f,exr_pdf_image_buffer *buffer) {
+  if(!buffer->data) return;
+  f->decoded_bytes-=buffer->capacity;
+  free(buffer->data); *buffer=(exr_pdf_image_buffer){0};
 }
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
                                 unsigned channels,int tile,const unsigned char *palette,unsigned char **samples,exr_error *error) {
@@ -1869,7 +1888,7 @@ exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *wid
      across a wider aspect ratio. Round up both axes before testing the
      area. Compute the grid once in source coordinates for every tile. */
   reduced.step=exr_pdf_reduce_step(*width,*height,tile);
-  exr_status status=stream_payload(file,stream,&unused,&size,1,NULL,NULL,&reduced,error);
+  exr_status status=stream_payload(file,stream,&unused,&size,1,NULL,NULL,&reduced,0,NULL,error);
   if(status!=EXR_OK) { free(reduced.samples); return status; }
   *samples=reduced.samples;
   *width=(*width+reduced.step-1)/reduced.step;

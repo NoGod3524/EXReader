@@ -81,6 +81,14 @@ static void recovered_targets(void) {
 static void simple_font_codespaces(void) {
   {
     exr_pdf_cmap *m=NULL;
+    const char *pairs=START "1 begincodespacerange <00> <FF> endcodespacerange "
+      "4 beginbfchar <00> <FFFD> <00> <FFFD> <07> <0000> <07> <0020> endbfchar" END;
+    CHECK(exr_pdf_cmap_parse(pairs,strlen(pairs),NULL,&m,&error)==EXR_FORMAT && !m);
+    OK(exr_pdf_cmap_parse_fixed(pairs,strlen(pairs),1,NULL,&m,&error));
+    mapped(m,"\7",1,7," ",1); exr_pdf_cmap_free(m);
+  }
+  {
+    exr_pdf_cmap *m=NULL;
     const char *space=START "1 begincodespacerange <0000> <FFFF> endcodespacerange "
       "1 beginbfchar <41> <0041> <0020> <0020> endbfchar" END;
     CHECK(exr_pdf_cmap_parse(space,strlen(space),NULL,&m,&error)==EXR_FORMAT && !m);

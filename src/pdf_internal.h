@@ -168,6 +168,10 @@ typedef enum { EXR_PDF_STREAM_RAW,EXR_PDF_STREAM_JPEG,EXR_PDF_STREAM_JPX } exr_p
    decoder. Ordinary stream_data always rejects an encoded image tail. */
 exr_status exr_pdf_image_payload(exr_pdf_file *file,uint32_t stream,const unsigned char **data,size_t *size,
                                   exr_pdf_stream_codec *codec,uint32_t *parameters,exr_error *error);
+typedef struct { unsigned char *data; size_t capacity; } exr_pdf_image_buffer;
+exr_status exr_pdf_preview_payload(exr_pdf_file *file,uint32_t image,size_t raster_bytes,const unsigned char **data,size_t *size,
+                                  exr_pdf_stream_codec *codec,uint32_t *parameters,exr_pdf_image_buffer *buffer,exr_error *error);
+void exr_pdf_preview_release(exr_pdf_file *file,exr_pdf_image_buffer *buffer);
 /* Display-only box reduction of a simple 8-bit Flate image. The caller
    owns the reduced samples. Ordinary stream reads never see these bytes. */
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
