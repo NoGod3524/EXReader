@@ -1,0 +1,223 @@
+{
+  "start": "2026-12-14T05:50:59+00:00",
+  "cpu": "Intel(R) Core(TM) Ultra 7 256V",
+  "os": "Windows-11-10.0.26300-SP0",
+  "git": "aa44f98d4d6ccdc795e63f8a9a98412ff029cc5f",
+  "python": "3.14.7",
+  "pypdf": "6.16.1",
+  "poppler": "pdftoppm version 26.11.0",
+  "hashes": {
+    "manifest.json": "9913a5a9237770e49fe5edda7384b6885ede1f375233fbb363a6ffc4f9289fa2",
+    "native-first.jsonl": "6c514a694127af64b5a32a80d5f7c225150d4cedf5779b2b13eabaf9e27bcc7b",
+    "python.exe": "4942b86a6597e5aee0128daa00050ed79bc21f6e709a78eb19cbfeb0c2f39ac9",
+    "pdftoppm.EXE": "f21241cdca9ddccd70a748e72c379ba73ae044e84e41f614c1d0b9a50316a32f",
+    "diagnostic_maps.py": "1f74224b5d36711237e2d6c45d894a0f182025e579c7f460a3efc0149e804a31"
+  },
+  "rows": [
+    {
+      "id": "mit-0001",
+      "error": "PDF dictionary key is not a name",
+      "fonts": [
+        {
+          "resource": "/TT0",
+          "font": 367,
+          "subtype": "/TrueType",
+          "cmap": 387,
+          "sha256": "c008dcadcfc996a85743b87e5f193ba12de11854040bc5a6c683f1f0cc0cf4c8",
+          "inner_def": 3,
+          "codespace": "<20> <79>"
+        },
+        {
+          "resource": "/TT1",
+          "font": 368,
+          "subtype": "/TrueType",
+          "cmap": 374,
+          "sha256": "32c59ba17a3dd4775941d0bfda2c580d620a1f4ff0be09e668bf165f98f70aee",
+          "inner_def": 3,
+          "codespace": "<20> <92>"
+        },
+        {
+          "resource": "/TT2",
+          "font": 369,
+          "subtype": "/TrueType",
+          "cmap": 371,
+          "sha256": "75421eb7d19d73e9c84b43f7c4a59adea5aaa871faca3162955ba5431acee682",
+          "inner_def": 3,
+          "codespace": "<1f> <e9>"
+        },
+        {
+          "resource": "/T1_0",
+          "font": 376,
+          "subtype": "/Type1",
+          "cmap": 378,
+          "sha256": "3bdbf64ce6b903e9358bf2a82f31413f745c7540ea87a8ecc338a014754db78c",
+          "inner_def": 3,
+          "codespace": "<00> <ff>"
+        },
+        {
+          "resource": "/C2_0",
+          "font": 377,
+          "subtype": "/Type0",
+          "cmap": 381,
+          "sha256": "c597ce9272fa18e8ffe65fb50b0606b24d8b08993a1d081bcd5cddd23859b7cd",
+          "inner_def": 0,
+          "codespace": "<0003> <00bf>"
+        }
+      ],
+      "pages": 23,
+      "code": 0,
+      "warnings": [
+        "Syntax Error: No display font for 'Symbol'",
+        "Syntax Error: No display font for 'ArialUnicode'"
+      ],
+      "header": "640 829",
+      "ppm_sha256": "2c7a7dfb1b5c0e96d342263a32a023af2586e57ddc053ef3b3d8dc3b5704498a",
+      "size": 1591695
+    },
+    {
+      "id": "mit-0003",
+      "error": "PDF dictionary key is not a name",
+      "fonts": [
+        {
+          "resource": "/T1_0",
+          "font": 835,
+          "subtype": "/Type1",
+          "cmap": 822,
+          "sha256": "938110ffb8739b412d326d0cbbb0ac966955c590ac597f86149607b82b4578a4",
+          "inner_def": 3,
+          "codespace": "<00> <ff>"
+        },
+        {
+          "resource": "/T1_1",
+          "font": 838,
+          "subtype": "/Type1",
+          "cmap": 823,
+          "sha256": "ce2ad131386716253f6e47f30b9a23e1bea1f6c6dc1131156335b01c1ecaa17c",
+          "inner_def": 3,
+          "codespace": "<00> <ff>"
+        },
+        {
+          "resource": "/T1_2",
+          "font": 839,
+          "subtype": "/Type1",
+          "cmap": 824,
+          "sha256": "2e87f800368a07ae505fa7119d20299e0eea329d07a10da5e66fd1e04b5679d8",
+          "inner_def": 3,
+          "codespace": "<00> <ff>"
+        },
+        {
+          "resource": "/T1_3",
+          "font": 840,
+          "subtype": "/Type1",
+          "cmap": 825,
+          "sha256": "00bfb06c9ddc3a928f35959e97c1a8737901d85ff22592fa5b1b15ad28197e25",
+          "inner_def": 3,
+          "codespace": "<00> <ff>"
+        },
+        {
+          "resource": "/T1_4",
+          "font": 841,
+          "subtype": "/Type1",
+          "cmap": 826,
+          "sha256": "a9e84bc7005a8c5ebbecf8edc6d2985ce1bcf15488ca505ec66d47ea27f0ff34",
+          "inner_def": 3,
+          "codespace": "<00> <ff>"
+        },
+        {
+          "resource": "/T1_5",
+          "font": 842,
+          "subtype": "/Type1",
+          "cmap": 827,
+          "sha256": "11d6f984f9ca10e854510aaff0b8f6de29bebae5c99c8c71cad82ea1f26c7dc7",
+          "inner_def": 3,
+          "codespace": "<00> <ff>"
+        },
+        {
+          "resource": "/T1_6",
+          "font": 843,
+          "subtype": "/Type1",
+          "cmap": 828,
+          "sha256": "c8d4e937147f20dd624aa5654135c411bc1791b335c116c1fbfa4054e9430bac",
+          "inner_def": 3,
+          "codespace": "<00> <ff>"
+        },
+        {
+          "resource": "/T1_7",
+          "font": 844,
+          "subtype": "/Type1",
+          "cmap": 829,
+          "sha256": "d31d92d78d256857ca68af4365dda2624a21597ab9638c36d33afc3b5eb441e0",
+          "inner_def": 3,
+          "codespace": "<00> <ff>"
+        },
+        {
+          "resource": "/T1_8",
+          "font": 845,
+          "subtype": "/Type1",
+          "cmap": 830,
+          "sha256": "a4903c28d2f3f70743f5ba6cf128a45ed1cbc4440677f64eeea8c1ab1994f13d",
+          "inner_def": 3,
+          "codespace": "<00> <ff>"
+        }
+      ],
+      "pages": 13,
+      "code": 0,
+      "warnings": [],
+      "header": "640 828",
+      "ppm_sha256": "5ca91b5ab798c2e92381f9e138272897723873f2a418daac9d8cf382eeb14248",
+      "size": 1589775
+    },
+    {
+      "id": "fdot-0001",
+      "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+      "fonts": [
+        {
+          "resource": "/C2_0",
+          "font": 48,
+          "subtype": "/Type0",
+          "cmap": 39,
+          "sha256": "243339a281bafc50da69706ae736e8d2f8b5d6b2a96689feadc11f920b791eee",
+          "inner_def": 0,
+          "codespace": "<00> <FF> <0100> <FFFF>"
+        },
+        {
+          "resource": "/T1_0",
+          "font": 49,
+          "subtype": "/Type1",
+          "cmap": 40,
+          "sha256": "3ee0765c160dc8b0a08c37ad780dc840e7f056892f597d0bce556ac3cdfd89ad",
+          "inner_def": 0,
+          "codespace": "<00> <FF> <0100> <FFFF>"
+        }
+      ],
+      "pages": 1,
+      "code": 0,
+      "warnings": [],
+      "header": "640 415",
+      "ppm_sha256": "7feb908f833454c018bf8865c91614a512c5d4333bc8668fdfef065f191c0f10",
+      "size": 796815
+    },
+    {
+      "id": "fdot-0002",
+      "error": "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings",
+      "fonts": [
+        {
+          "resource": "/T1_0",
+          "font": 367,
+          "subtype": "/Type1",
+          "cmap": 363,
+          "sha256": "886cc4ecd6588e1ed2f49bcd6d0be1e84c129063cd333b8eca189ecce82b5eac",
+          "inner_def": 0,
+          "codespace": "<00> <FF> <0100> <FFFF>"
+        }
+      ],
+      "pages": 28,
+      "code": 0,
+      "warnings": [],
+      "header": "640 415",
+      "ppm_sha256": "4da1389bc5dc9a0b068d4fca7c52e76466e98918de8bc0cf88b15383e9431ee6",
+      "size": 796815
+    }
+  ],
+  "end": "2026-12-14T05:51:00+00:00"
+}
