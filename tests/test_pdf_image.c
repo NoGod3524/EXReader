@@ -563,6 +563,23 @@ static void cache_cases(const char *dir) {
   }
   exr_pdf_close(file);free(data);
 }
+static void packed_scan_preview(void) {
+  /* One Group 4 vertical-zero code per white row. The source is large
+     enough to overflow a 32-bit area times 255. */
+  char rows[421]; exr_pdf_file *file=NULL; exr_vector_texture *texture=NULL;
+  double matrix[6]={10,0,0,10,0,0};
+  memset(rows,255,sizeof(rows)-1); rows[sizeof(rows)-1]=0;
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R >> >> >>");
+  sample_stream(2,"/Type /XObject /Subtype /Image /Width 5100 /Height 3360 /BitsPerComponent 1 "
+    "/ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 5100 /Rows 3360 /EndOfBlock false >>",rows);
+  sample_end();
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  OK(exr_pdf_image_load_preview(file,image(file,"I"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
+  CHECK(texture->bitmap.width==10 && texture->bitmap.height==10);
+  pixel(&texture->bitmap,9,9,255,255,255,255);
+  exr_pdf_image_release(texture); exr_pdf_close(file);
+}
 static void indexed_reduction(void) {
   /* Deflated [0,2] repeated 4096 times, then 1. Averaging the indices
      would incorrectly produce green for the entire image. */
@@ -696,7 +713,7 @@ static void intent_cache_cases(const char *dir) {
 int main(int argc,char **argv) {
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
-  CHECK(argc==2); cache_cases(argv[1]); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
+  CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
   jpeg_cases(argv[1]); cmyk_jpeg_cases(argv[1]); data=load(argv[1],"pdf-images.pdf",&size); OK(exr_pdf_open(data,size,&file,&error)); decoded(file); rasterized(file); affine();
   { exr_vector_texture *texture=NULL; OK(exr_pdf_image_load(file,image(file,"HighMask"),resources(file),0,&texture,NULL,NULL,&error));
     CHECK(texture && texture->bitmap.width==1 && texture->mask && texture->mask->bitmap.width==4); exr_pdf_image_release(texture); exr_pdf_image_release(NULL);
