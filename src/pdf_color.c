@@ -241,7 +241,11 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
     if(v && v->kind==EXR_PDF_STRING) lookup=exr_pdf_bytes(file,ids[3],&length);
     else if(v && v->kind==EXR_PDF_STREAM) { status=exr_pdf_stream_data(file,ids[3],&lookup,&length,r->error); if(status!=EXR_OK) { exr_pdf_colorspace_free(base); goto done; } }
     else { exr_pdf_colorspace_free(base); goto bad; }
-    if(length!=((size_t)s->high+1)*base->components) { exr_pdf_colorspace_free(base); goto bad; }
+    size_t expected=((size_t)s->high+1)*base->components;
+    /* A stream can include the final LF after its last palette entry.
+       Keep string palettes and all other trailing bytes exact. */
+    if(length!=expected && !(length==expected+1 && lookup[expected]=='\n' &&
+       exr_pdf_value_at(file,ids[3])->kind==EXR_PDF_STREAM)) { exr_pdf_colorspace_free(base); goto bad; }
     s->palette_count=exr_pdf_colorspace_uses_intent(base) ? 4 : 1;
     s->palette=malloc(3*(s->high+1)*s->palette_count);
     if(!s->palette) { exr_pdf_colorspace_free(base); goto memory; }
