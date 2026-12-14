@@ -24,6 +24,55 @@ static exr_bitmap render(exr_pdf_file *file,const char *content) {
   exr_pdf_raster_config c={0}; exr_bitmap b={0}; c.width=c.height=8; c.channels=4; c.background=0xffffffff;
   OK(exr_pdf_raster_content(file,resources(file),content,strlen(content),NULL,&c,NULL,&b,&error)); return b;
 }
+static void repeated_font_subsets(void) {
+  const char *map="begincmap /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange "
+    "1 beginbfchar <20> <0020> endbfchar endcmap";
+  for(unsigned distinct=0;distinct<2;distinct++) {
+    char ops[4096]="BT ";
+    exr_pdf_file *file=NULL; exr_pdf_raster_config c={0}; exr_bitmap b={0};
+    c.width=c.height=8; c.channels=4; c.background=0xffffffff;
+    sample_begin(); sample_offsets[1]=sample_length;
+    sample_print("1 0 obj\n<< /Type /Catalog /Resources << /Font << ");
+    for(unsigned i=0;i<129;i++) {
+      sample_print("/F%u << /Type /Font /Subtype /TrueType /BaseFont /Helvetica /FirstChar 32 "
+        "/LastChar 32 /Widths [%u] /ToUnicode %u 0 R >> ",i,300+(distinct ? i : 0),2+i%2);
+      size_t n=strlen(ops);
+      snprintf(ops+n,sizeof(ops)-n,"/F%u 12 Tf ",i);
+    }
+    strcat(ops,"ET");
+    sample_print(">> >> >>\nendobj\n");
+    sample_stream(2,"",map); sample_stream(3,"",map); sample_end();
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    exr_status status=exr_pdf_raster_content(file,resources(file),ops,strlen(ops),NULL,&c,NULL,&b,&error);
+    if(distinct) { CHECK(status==EXR_LIMIT && !b.pixels); }
+    else { CHECK(status==EXR_OK); free(b.pixels); }
+    exr_pdf_close(file);
+  }
+}
+static void covering_form_clip(void) {
+  const char *ops[]={
+    "-200000000 -200000000 400000000 400000000 re W n 1 0 0 rg 0 0 8 8 re f",
+    "-200000000 -200000000 400000000 400000000 re f",
+    "-200000000 -200000000 200000003 400000000 re W n",
+    "-200000000 -200000000 400000000 400000000 re W S"
+  };
+  for(unsigned i=0;i<4;i++) {
+    exr_pdf_file *file=NULL; exr_bitmap b={0}; exr_pdf_raster_config c={0};
+    c.width=c.height=8; c.channels=4; c.background=0xffffffff;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Resources << /XObject << /F 2 0 R >> >> >>");
+    sample_stream(2,"/Type /XObject /Subtype /Form /BBox [1 1 7 7]",ops[i]); sample_end();
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    const char *paint=".75 0 0 .75 0 0 cm /F Do";
+    exr_status status=exr_pdf_raster_content(file,resources(file),paint,strlen(paint),NULL,&c,NULL,&b,&error);
+    if(i) { CHECK(status==EXR_LIMIT && !b.pixels); }
+    else {
+      CHECK(status==EXR_OK); pixel(&b,7,7,255,255,255,255); pixel(&b,3,3,255,0,0,255);
+      free(b.pixels);
+    }
+    exr_pdf_close(file);
+  }
+}
 static void decoded(exr_pdf_file *file) {
   exr_bitmap b=decode(file,"RGB"); CHECK(b.width==2 && b.height==2); pixel(&b,0,0,255,0,0,255); pixel(&b,1,0,0,255,0,255); pixel(&b,0,1,0,0,255,255); free(b.pixels);
   b=decode(file,"Gray"); pixel(&b,0,0,255,255,255,255); pixel(&b,1,0,0,0,0,255); free(b.pixels);
@@ -981,6 +1030,8 @@ int main(int argc,char **argv) {
   stencil_delimiter();
   raster_delimiter();
   preview_lifetime();
+  covering_form_clip();
+  repeated_font_subsets();
   palette_delimiter();
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
