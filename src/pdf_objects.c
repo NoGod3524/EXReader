@@ -1677,6 +1677,11 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
   }
   input_size=source.size;
   input=f->data ? f->data+source.offset : NULL;
+  /* Empty Form XObjects sometimes retain an unused Flate filter. Only
+     accept physically empty forms on the read-only path. */
+  if(f->read_only && !allow_image && !input_size && count==1 &&
+     name_is(f,filters[0],"FlateDecode") && parms[0]==EXR_PDF_NONE &&
+     name_is(f,exr_pdf_get(f,id,"Subtype"),"Form")) count=0;
   /* Resolve globals before allocating any temporary decryption/filter buffers.
      stream_data rejects image filters, so the nested read cannot recurse into
      this path. Only stable value IDs and stream indexes survive resolution. */

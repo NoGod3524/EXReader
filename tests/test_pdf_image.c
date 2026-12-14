@@ -610,6 +610,22 @@ static void gradient_segments(void) {
     exr_pdf_close(file);
   }
 }
+static void raster_delimiter(void) {
+  const char *dict="/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8";
+  const char *payload[]={"AB\n","ABC\n","ABC!","ABC\n\n","AB"};
+  for(unsigned i=0;i<5;i++) {
+    exr_pdf_file *file=NULL; exr_bitmap b={0}; int interpolate=0;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R >> >> >>");
+    sample_stream(2,dict,payload[i]); sample_end();
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    exr_status status=exr_pdf_image_decode(file,image(file,"I"),resources(file),0,&b,&interpolate,NULL,NULL,&error);
+    if(i<2) {
+      CHECK(status==EXR_OK); pixel(&b,0,0,'A','B',i ? 'C' : 10,255); free(b.pixels);
+    } else { CHECK(status==EXR_FORMAT && !b.pixels); }
+    exr_pdf_close(file);
+  }
+}
 static void stencil_delimiter(void) {
   exr_pdf_file *file=NULL; exr_bitmap b={0}; int interpolate=0;
   const char *dict="/Type /XObject /Subtype /Image /Width 8 /Height 1 /ImageMask true";
@@ -645,7 +661,9 @@ static void packed_scan_preview(void) {
   double matrix[6]={10,0,0,10,0,0};
   memset(rows,255,sizeof(rows)-1); rows[sizeof(rows)-1]=0;
   sample_begin();
-  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R /S 3 0 R /P 4 0 R >> >> >>");
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R /S 3 0 R /P 4 0 R /M 5 0 R >> >> >>");
+  sample_stream(5,"/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+    "/ColorSpace /DeviceGray /Mask 3 0 R","A");
   sample_stream(2,"/Type /XObject /Subtype /Image /Width 5100 /Height 3360 /BitsPerComponent 1 "
     "/ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 5100 /Rows 3360 /EndOfBlock false >>",rows);
   sample_stream(3,"/Type /XObject /Subtype /Image /Width 5100 /Height 3360 /ImageMask true /Decode [1 0] "
@@ -664,7 +682,105 @@ static void packed_scan_preview(void) {
   exr_pdf_image_release(texture);
   OK(exr_pdf_image_load_preview(file,image(file,"P"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
   pixel(&texture->bitmap,9,9,0,255,0,255);
+  exr_pdf_image_release(texture);
+  for(unsigned i=0;i<2;i++) {
+    matrix[0]=10.3+i; matrix[4]=.1;
+    OK(exr_pdf_image_load_preview(file,image(file,"M"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
+    CHECK(matrix[0]==10+i && matrix[4]==0 && texture->bitmap.width==1);
+    CHECK(texture->mask && texture->mask_mode==2 && texture->mask->bitmap.width==10+i);
+    pixel(&texture->mask->bitmap,9+i,9,255,255,255,255);
+    if(!i) exr_pdf_image_release(texture);
+  }
+  exr_pdf_image_release(texture);
+  double tilted[6]={10,.25,-.25,10,.1,-.1},original[6];
+  memcpy(original,tilted,sizeof(tilted));
+  OK(exr_pdf_image_load_preview(file,image(file,"M"),file,resources(file),0,tilted,1,&texture,NULL,NULL,&error));
+  CHECK(!memcmp(original,tilted,sizeof(tilted)) && texture->mask && texture->mask->bitmap.width==10);
+  pixel(&texture->mask->bitmap,0,0,255,255,255,255);
   exr_pdf_image_release(texture); exr_pdf_close(file);
+}
+static void sample_binary_stream(unsigned id,const char *dict,const unsigned char *data,size_t size) {
+  CHECK(id && id<128 && !sample_offsets[id]);
+  sample_offsets[id]=sample_length;
+  sample_print("%u 0 obj\n<< %s /Length %zu >>\nstream\n",id,dict,size);
+  CHECK(size<sizeof(sample_pdf)-sample_length);
+  if(size) memcpy(sample_pdf+sample_length,data,size);
+  sample_length+=size;
+  sample_print("\nendstream\nendobj\n");
+}
+static void packed_mask_preview(void) {
+  enum { PW=1700,PH=1100,MW=5100,MH=3298,DW=640,DH=414 };
+  /* Group 4 horizontal white/black runs of 2550 each, followed by
+     3297 pairs of vertical-zero codes, padded to the final byte. */
+  unsigned char ccitt[831]={0x20,0x3c,0x4a,0x03,0xc0,0x71};
+  memset(ccitt+6,255,sizeof(ccitt)-7); ccitt[sizeof(ccitt)-1]=0x80;
+  size_t parent_size=(size_t)((PW+7)/8)*PH;
+  unsigned char *parent=malloc(parent_size); CHECK(parent);
+  memset(parent,0,parent_size);
+  for(unsigned invert=0;invert<2;invert++) {
+    exr_pdf_file *file=NULL;
+    exr_vector_texture *a=NULL,*hit=NULL,*small=NULL;
+    exr_raster_work work={0},paint_work={0};
+    exr_bitmap out={0};
+    char parent_dict[256],child_dict[512];
+    double matrix[6]={DW,0,0,-DH,.4,DH};
+    unsigned left=invert ? 255 : 0,right=invert ? 0 : 255;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R >> >> >>");
+    snprintf(parent_dict,sizeof(parent_dict),
+      "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 1 /ColorSpace /DeviceGray /Mask 3 0 R",
+      PW,PH);
+    sample_binary_stream(2,parent_dict,parent,parent_size);
+    snprintf(child_dict,sizeof(child_dict),
+      "/Type /XObject /Subtype /Image /Width %d /Height %d /ImageMask true /BitsPerComponent 1 "
+      "/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns %d /Rows %d /EndOfBlock false >>%s",
+      MW,MH,MW,MH,invert ? " /Decode [1 0]" : "");
+    sample_binary_stream(3,child_dict,ccitt,sizeof(ccitt));
+    sample_end();
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    OK(exr_pdf_image_load_preview(file,image(file,"I"),file,resources(file),0,matrix,1,&a,&work,NULL,&error));
+    CHECK(a->bitmap.width==PW && a->bitmap.height==PH);
+    CHECK(a->mask && a->mask->bitmap.width==DW && a->mask->bitmap.height==DH);
+    CHECK(a->mask_mode==2);
+    CHECK(matrix[0]==DW && matrix[1]==0 && matrix[2]==0 && matrix[3]==-DH && matrix[4]==0 && matrix[5]==DH);
+    pixel(&a->mask->bitmap,100,100,255,255,255,left);
+    pixel(&a->mask->bitmap,319,100,255,255,255,left);
+    pixel(&a->mask->bitmap,320,100,255,255,255,right);
+    pixel(&a->mask->bitmap,539,413,255,255,255,right);
+    out.width=DW;out.height=DH;out.channels=4;out.stride=DW*4;
+    out.pixels=malloc((size_t)out.stride*out.height); CHECK(out.pixels);
+    memset(out.pixels,255,(size_t)out.stride*out.height);
+    { double place[6]={DW,0,0,DH,0,0};
+      OK(exr_vector_texture_paint(&out,a,place,1,NULL,&paint_work,NULL,&error));
+    }
+    if(invert) {
+      pixel(&out,100,100,0,0,0,255);
+      pixel(&out,500,100,255,255,255,255);
+    } else {
+      pixel(&out,100,100,255,255,255,255);
+      pixel(&out,500,100,0,0,0,255);
+    }
+    free(out.pixels);
+    exr_pdf_operation_end(file);
+    matrix[0]=DW;matrix[1]=0;matrix[2]=0;matrix[3]=-DH;matrix[4]=.4;matrix[5]=DH;
+    OK(exr_pdf_image_load_preview(file,image(file,"I"),file,resources(file),0,matrix,1,&hit,&work,NULL,&error));
+    CHECK(hit==a);
+    CHECK(matrix[4]==0 && matrix[5]==DH);
+    exr_pdf_image_release(hit);
+    exr_pdf_operation_end(file);
+    {
+      double half[6]={DW/2,0,0,-DH/2,.3,DH/2};
+      OK(exr_pdf_image_load_preview(file,image(file,"I"),file,resources(file),0,half,1,&small,&work,NULL,&error));
+      CHECK(small!=a && small->mask && small->mask->bitmap.width==DW/2 && small->mask->bitmap.height==DH/2);
+      CHECK(half[0]==DW/2 && half[1]==0 && half[2]==0 && half[3]==-DH/2 && half[4]==0 && half[5]==DH/2);
+      pixel(&small->mask->bitmap,50,50,255,255,255,left);
+      pixel(&small->mask->bitmap,270,120,255,255,255,right);
+    }
+    exr_pdf_image_release(small);
+    exr_pdf_image_release(a);
+    exr_pdf_close(file);
+  }
+  free(parent);
 }
 static void indexed_reduction(void) {
   /* Deflated [0,2] repeated 4096 times, then 1. Averaging the indices
@@ -799,10 +915,11 @@ static void intent_cache_cases(const char *dir) {
 int main(int argc,char **argv) {
   gradient_segments();
   stencil_delimiter();
+  raster_delimiter();
   palette_delimiter();
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
-  CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
+  CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview(); packed_mask_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
   jpeg_cases(argv[1]); cmyk_jpeg_cases(argv[1]); data=load(argv[1],"pdf-images.pdf",&size); OK(exr_pdf_open(data,size,&file,&error)); decoded(file); rasterized(file); affine();
   { exr_vector_texture *texture=NULL; OK(exr_pdf_image_load(file,image(file,"HighMask"),resources(file),0,&texture,NULL,NULL,&error));
     CHECK(texture && texture->bitmap.width==1 && texture->mask && texture->mask->bitmap.width==4); exr_pdf_image_release(texture); exr_pdf_image_release(NULL);

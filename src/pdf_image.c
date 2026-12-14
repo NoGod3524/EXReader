@@ -13,7 +13,7 @@ typedef enum { IMAGE_SOURCE,IMAGE_DISPLAY,IMAGE_INKS,IMAGE_PREVIEW,IMAGE_TILE } 
 static int display_target(image_target target) {
   return target==IMAGE_DISPLAY || target==IMAGE_PREVIEW || target==IMAGE_TILE;
 }
-typedef struct { unsigned width,height; } scan_size;
+typedef struct { unsigned width,height,oblique; } scan_size;
 typedef struct { uint32_t active[16]; size_t depth,live; image_target target; scan_size scan; } image_chain;
 /* All PDF-owned textures have this private header, including mask children. */
 typedef struct { exr_vector_texture texture;size_t refs;unsigned uncacheable,uses_intent,bilevel,filtered; } pdf_texture;
@@ -304,7 +304,8 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       (chain->depth>1 && exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY)) &&
     exr_pdf_name_is(file,filter,"FlateDecode") && get(&r,image,"DecodeParms")==EXR_PDF_NONE;
   if(r.error.code!=EXR_OK) goto done;
-  int packed_scan=oversized && chain->target==IMAGE_PREVIEW && chain->depth==1 &&
+  int packed_scan=oversized && chain->target==IMAGE_PREVIEW &&
+    (chain->depth==1 || (chain->depth==2 && stencil)) &&
     bits==1 && !interpolate && !color_key && mask==EXR_PDF_NONE &&
     (stencil || indexed || exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY) &&
     chain->scan.width && chain->scan.height && width*2>=3*chain->scan.width && height*2>=3*chain->scan.height &&
@@ -441,11 +442,11 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     if(bitmap.width!=width || bitmap.height!=height) goto invalid;
   } else {
     if(row>SIZE_MAX/height || size<row*height) goto invalid;
-    /* Pattern stencils may include the final line feed in the samples,
-       including when the producer compressed that delimiter. */
-    int stencil_lf=stencil && codec==EXR_PDF_STREAM_RAW && size-row*height==1 &&
+    /* Some writers include a final LF after the complete raster, even
+       when compressing the samples. Never consume it as a sample. */
+    int raster_lf=(stencil || bits==8) && codec==EXR_PDF_STREAM_RAW && size-row*height==1 &&
       bytes[size-1]=='\n' && (filter==EXR_PDF_NONE || exr_pdf_name_is(file,filter,"FlateDecode"));
-    if(size!=row*height && !stencil_lf) {
+    if(size!=row*height && !raster_lf) {
       /* Short gray scan pads and final RGB blocks aligned to 16 pixels
          are accepted only with an all-zero tail. */
       size_t tail=size-row*height;
@@ -459,7 +460,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       bits==1 && !stencil && !interpolate && !color_key && mask==EXR_PDF_NONE &&
       exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY &&
       ((decode[0]==0 && decode[1]==1) || (decode[0]==1 && decode[1]==0)));
-    filtered=bilevel && chain->scan.width && chain->scan.height &&
+    filtered=bilevel && (!chain->scan.oblique || packed_scan) && chain->scan.width && chain->scan.height &&
       width*2>=3*chain->scan.width && height*2>=3*chain->scan.height;
     bitmap.width=filtered ? chain->scan.width : width;
     bitmap.height=filtered ? chain->scan.height : height;
@@ -669,7 +670,11 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     pdf_texture *owned_texture=calloc(1,sizeof(*owned_texture));
     exr_vector_texture *texture=(exr_vector_texture *)owned_texture;
     if(!texture) { exr_fail(&r.error,EXR_MEMORY,"PDF image layer allocation failed"); goto done; }
-    owned_texture->bilevel=bilevel;owned_texture->filtered=filtered;
+    /* A filtered child stencil also depends on the aligned preview grid.
+       Key the entire texture by that grid and snap the shared transform. */
+    int mask_filtered=mask_texture && ((pdf_texture *)mask_texture)->filtered;
+    owned_texture->bilevel=bilevel || mask_filtered;
+    owned_texture->filtered=filtered || mask_filtered;
     /* Matte was reversed using this object's decoded mask. A local intent
        replaces the caller's intent for both the image and its descendants. */
     owned_texture->uses_intent=!own_intent && (exr_pdf_colorspace_uses_intent(space) ||
@@ -823,7 +828,8 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
       if(candidate->texture && candidate->image==image && candidate->length==length && candidate->target==target &&
          candidate->spaces==spaces &&
          (!((pdf_texture *)candidate->texture)->bilevel ||
-           (candidate->scan.width==scan.width && candidate->scan.height==scan.height)) &&
+           (candidate->scan.width==scan.width && candidate->scan.height==scan.height &&
+            candidate->scan.oblique==scan.oblique)) &&
          (!((pdf_texture *)candidate->texture)->uses_intent || candidate->intent==intent)) {
         /* Display paths share a texture by reference. The painter
            charges each output sample. Preserve the full charge for the
@@ -893,9 +899,17 @@ exr_status exr_pdf_image_load_preview(exr_pdf_file *file,uint32_t image,exr_pdf_
     if(fabs(aligned[x])<=1024 && fabs(aligned[2+y])<=1024) {
       scan.width=(unsigned)fabs(aligned[x]);scan.height=(unsigned)fabs(aligned[2+y]);
     }
+  } else {
+    /* Use the lengths of the transformed source axes for oversized scans.
+       Keep the original placement, including rotation and shear. */
+    double w=hypot(m[0],m[1]),h=hypot(m[2],m[3]);
+    if(w>=.5 && h>=.5 && w<=1024 && h<=1024) {
+      scan.width=(unsigned)floor(w+.5); scan.height=(unsigned)floor(h+.5);
+      scan.oblique=1;
+    }
   }
   exr_status status=load_cached(file,image,resource_file,resources,color,intent,IMAGE_PREVIEW,scan,out,NULL,work,control,e);
-  if(status==EXR_OK && ((pdf_texture *)*out)->filtered) memcpy(m,aligned,sizeof(aligned));
+  if(status==EXR_OK && !scan.oblique && ((pdf_texture *)*out)->filtered) memcpy(m,aligned,sizeof(aligned));
   return status;
 }
 exr_status exr_pdf_image_load_tile(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t color,

@@ -34,6 +34,8 @@ static exr_fixed_document *open_pdf(void) { exr_fixed_document *d=NULL; OK(exr_f
 static void render(exr_fixed_document *d,exr_bitmap *b) { OK(exr_fixed_render(d,0,1,NULL,b,&error)); CHECK(b->width==40 && b->height==40 && b->channels==4); }
 static void geometry_and_isolation(void) {
   exr_fixed_document *d; exr_bitmap b;
+  build("[6 0 R]",FIRST,"null","","/BBox [0 0 0 0]","q Q"); d=open_pdf(); render(d,&b);
+  CHECK(color(&b,15,15)==0xffffff); exr_bitmap_free(&b); exr_fixed_free(d);
   build("[6 0 R 8 0 R null 99 0 R]",FIRST,SECOND,"0 0 2 2 re W n",FORM,RED); d=open_pdf(); render(d,&b);
   CHECK(color(&b,15,15)==0xff0000 && color(&b,30,30)==0x00ff00 && color(&b,5,5)==0xffffff && color(&b,21,15)==0xffffff); exr_bitmap_free(&b); exr_fixed_free(d);
   build("[6 0 R 8 0 R]",FIRST,SECOND,"",FORM,"q 0 0 1 1 re W n 1 0 0 rg 0 0 10 10 re f Q"); d=open_pdf(); render(d,&b);

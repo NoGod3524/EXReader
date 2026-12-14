@@ -1023,7 +1023,17 @@ static exr_status appearance(ap_page *paint,uint32_t annotation,const exr_pdf_pa
     if(!i) { bounds[0]=bounds[2]=a; bounds[1]=bounds[3]=b; }
     else { bounds[0]=fmin(bounds[0],a); bounds[1]=fmin(bounds[1],b); bounds[2]=fmax(bounds[2],a); bounds[3]=fmax(bounds[3],b); }
   }
-  if(bounds[0]==bounds[2] || bounds[1]==bounds[3]) return exr_fail(e,EXR_FORMAT,"PDF appearance has a degenerate bounding box");
+  if(bounds[0]==bounds[2] || bounds[1]==bounds[3]) {
+    /* A zero-area link appearance can explicitly request no paint. Only
+       accept an empty stream or a balanced save/restore without marks. */
+    if(box[0]==box[2] && box[1]==box[3]) {
+      status=exr_pdf_stream_data(file,normal,&data,&size,e); if(status!=EXR_OK) return status;
+      if(size>(size_t)64*1024*1024-paint->bytes) return exr_fail(e,EXR_LIMIT,"PDF page appearance streams exceed 64 MiB");
+      paint->bytes+=size;
+      if(!size || (size==3 && !memcmp(data,"q Q",3))) return EXR_OK;
+    }
+    return exr_fail(e,EXR_FORMAT,"PDF appearance has a degenerate bounding box");
+  }
   fit[0]=(rect[2]-rect[0])/(bounds[2]-bounds[0]); fit[3]=(rect[3]-rect[1])/(bounds[3]-bounds[1]);
   fit[4]=rect[0]-fit[0]*bounds[0]; fit[5]=rect[1]-fit[3]*bounds[1];
   double view[6];ap_transform(initial,rect,flags,page->rotation,view);

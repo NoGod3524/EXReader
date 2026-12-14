@@ -7,7 +7,7 @@ struct exr_pdf_cmap {
   int identity;
   exr_buffer strings;
 };
-typedef struct { exr_pdf_cmap *map; unsigned block,begun,ended,type; size_t expected; } cmap_reader;
+typedef struct { exr_pdf_cmap *map; unsigned block,begun,ended,type,simple; size_t expected; } cmap_reader;
 static int compare_range(const void *a,const void *b) {
   const cmap_range *x=a,*y=b;
   if(x->bytes!=y->bytes) return x->bytes<y->bytes ? -1 : 1;
@@ -95,7 +95,11 @@ static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *n
   else if(!strcmp(name,"beginbfrange")) block=3;
   if(block) {
     const exr_pdf_value *v=count==1 ? exr_pdf_value_at(arena,values[0]) : NULL;
-    if(!r->begun || r->ended || r->block || !v || v->kind!=EXR_PDF_INT || v->u.integer<0 || v->u.integer>100) goto invalid;
+    if(!r->begun || r->ended || r->block || !v || v->kind!=EXR_PDF_INT || v->u.integer<0) goto invalid;
+    /* Some simple fonts put a complete seven-bit table in one block. */
+    if(v->u.integer>100 && !(r->simple && block==2 && v->u.integer==128 &&
+       map->space_count==1 && map->spaces[0].bytes==1 && !map->spaces[0].first &&
+       map->spaces[0].last==127)) goto invalid;
     r->block=block; r->expected=(size_t)v->u.integer; return EXR_OK;
   }
   if(!strcmp(name,"endcodespacerange")) block=1;
@@ -103,7 +107,18 @@ static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *n
   else if(!strcmp(name,"endbfrange")) block=3;
   if(block) {
     size_t stride=block==3 ? 3 : 2;
-    if(block!=r->block || count!=r->expected*stride) goto invalid;
+    if(block!=r->block) goto invalid;
+    if(count!=r->expected*stride) {
+      /* A few simple-font writers append an uncounted padded space pair.
+         Keep both operands subject to normal range and conflict checks. */
+      if(!r->simple || block!=2 || !r->expected || r->expected>=100 ||
+         count!=2*r->expected+2 || map->space_count!=1 || map->spaces[0].bytes!=2 ||
+         map->spaces[0].first || map->spaces[0].last!=65535) goto invalid;
+      for(i=count-2;i<count;i++) {
+        uint32_t code; unsigned width;
+        if(!source(arena,values[i],&code,&width) || width!=2 || code!=32) goto invalid;
+      }
+    }
     for(i=0;i<count;i+=stride) {
       cmap_range range={0}; unsigned bytes; exr_status status;
       if(!source(arena,values[i],&range.first,&range.bytes)) goto invalid;
@@ -159,6 +174,7 @@ static exr_status parse_map(const void *data,size_t size,unsigned code_bytes,int
   if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF ToUnicode CMap output");
   *out=NULL; map=calloc(1,sizeof(*map)); if(!map) return exr_fail(error,EXR_MEMORY,"PDF CMap allocation failed");
   map->identity=fixed && code_bytes==2;
+  r.simple=fixed && code_bytes==1;
   map->reverse=reverse;
   r.map=map; status=exr_pdf_cmap_ops(data,size,cmap_operation,&r,control,error);
   map->reverse=NULL;
