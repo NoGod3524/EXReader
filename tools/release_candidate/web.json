@@ -1,0 +1,38 @@
+{
+  "date": "2026-12-14T05:41:31.286Z",
+  "head": "6d8e67ff9c99924a81aa4b179c275bd2427d449e",
+  "platform": [
+    "win32",
+    "x64",
+    "10.0.26300",
+    "Intel(R) Core(TM) Ultra 7 256V"
+  ],
+  "node": "v24.19.0",
+  "npm": "11.17.0",
+  "typescript": "Version 5.9.3",
+  "inputs_sha256": {
+    "bindings/assets/NotoSans-Regular.ttf": "b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5",
+    "wasm/exreader.js": "c001bc639df9e488db0b47ae4849a4d7acea1e02085144ceac820af7466f1613",
+    "wasm/exreader.wasm": "4515c0b2ac630291d2c65ed45c417737151232017b34ec0c29584a85ca48e106",
+    "wasm/pdf.mjs": "de6c1d2babef9c804052a662d5d11a6e736a5df5187bf13a35b976ef5103b322",
+    "wasm/pdf.d.mts": "6b347a2b2942ec8b86a3be0b09e313bf26213c92ab775cea42c690aeb006b00d",
+    "wasm/pdf.d.ts": "6f51960ee4f3dd164e114d6268db02b387bf2dcba9bf68a2e0fc5d0519aa1744",
+    "wasm/layers.mjs": "d3ac039d5523a42bcb08e748bf69b0f4c5ca19212d27668bb313c643c90cef65",
+    "wasm/pdf-worker.mjs": "8bdd3aa3e1abd67ebec782e872d665e4ffad1831a14961cda36ff9def3145d9d",
+    "wasm/range.mjs": "6a03b39657c7fb8925762ecd1148b10a9030d78e10987ab7e7415547ae6d079b",
+    "wasm/worker-client.mjs": "0a2bd1acc57312ac414cfa1bba08d34649d13a8b722456a12e54c4ed2319a003",
+    "wasm/worker-pool.mjs": "b38333af0a222096a918ceba5e9720f2e0be4c563bb5c966cadcc78566377315",
+    "LICENSE": "34c6961d28223ca0c421d729913f7ae1fd6d013c005286e7c1707b26986ddb0b",
+    "THIRD_PARTY_NOTICES.md": "d586caf29c36785f521722e8688fcee57bac25ac7ebb00a11828d27b1a63c831",
+    "showcase/runtime/notices.zip": "84a12f6e775ef4d8661a38981bfaff298562f483f3b5f5bbd7b8d6597eee4313",
+    "bindings/python/tests/bookmarks.pdf": "6eb50aaeadcc8b7409d8fa467521ff4b69646d21092fe05aae058ed2726afda7"
+  },
+  "artifact": {
+    "file": "exreader-wasm-3.42.0.tgz",
+    "bytes": 1324284,
+    "sha256": "e7a08e5677ef3d8cf49d194b2732bbd617b01e26de12218437fedd60ad9eae7e"
+  },
+  "offline_install_ms": 1880.7698000000003,
+  "render_process_ms": 183.60469999999987,
+  "rgba_sha256": "64d92b116952d3812687b0d57553ea8acddc48544740aeaada666bab68cb6e32"
+}

@@ -18,6 +18,11 @@ UTF-8 byte offsets, up to 1,000 matches by default. Page indexes are zero-based.
 
 Each operation uses a short-lived native process that reopens the path. Keep
 the document file available and unchanged while using its JavaScript object.
+No persistent handle needs closing. Pass an AbortSignal per operation, for example
+`await doc.search('keyword', { signal: AbortSignal.timeout(5000) })`. Cancellation
+stops that call's bridge process. It leaves other calls on the document alone.
+Bridge failures have `code === 'EXREADER_BRIDGE'`, an `operation` and a native
+process error in `cause`. PNG buffers belong to the caller.
 
 To build and run the native tests, use `python bindings/node/build_package.py --test`
 from the repository. The result goes to `dist/<platform>/`.

@@ -10,6 +10,22 @@ import { extractText, openDocument, renderPagePng, search } from '../src/index.m
 const fixture = (name) => fileURLToPath(new URL(`../../../tests/fixtures/${name}`, import.meta.url));
 const pdf = fileURLToPath(new URL('../../python/tests/bookmarks.pdf', import.meta.url));
 
+test('abort is scoped to one operation and the path can be reused', async () => {
+  const options = { signal: AbortSignal.abort() };
+  const aborted = { name: 'AbortError' };
+  await assert.rejects(openDocument(pdf, options), aborted);
+  const doc = await openDocument(pdf);
+  await assert.rejects(renderPagePng(doc, 0, options), aborted);
+  await assert.rejects(extractText(doc, 0, options), aborted);
+  await assert.rejects(search(doc, 'keyword', options), aborted);
+  const request = new AbortController();
+  const pending = doc.search('keyword', { signal: request.signal });
+  request.abort();
+  await assert.rejects(pending, aborted);
+  assert.equal((await doc.search('keyword')).length, 2);
+  await assert.rejects(openDocument(pdf + '.missing.pdf'), { code: 'EXREADER_BRIDGE', operation: 'info' });
+});
+
 function pngPixels(data) {
   assert.equal(data.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   const width = data.readUInt32BE(16), height = data.readUInt32BE(20);
