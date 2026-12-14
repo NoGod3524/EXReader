@@ -214,6 +214,7 @@ exr_status exr_pdf_syntax_ops(const void *data,size_t size,exr_pdf_operator_fn o
 exr_status exr_pdf_cmap_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
                             const exr_control *control,exr_error *error);
 typedef struct exr_pdf_cmap exr_pdf_cmap;
+exr_status exr_pdf_cmap_parse_fixed(const void *data,size_t size,unsigned width,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 typedef struct { uint32_t code; unsigned code_bytes; char utf8[256]; size_t size; } exr_pdf_mapping;
 exr_status exr_pdf_cmap_parse(const void *data,size_t size,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_bytes,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
