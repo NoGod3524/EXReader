@@ -12,7 +12,7 @@ This is a project-run comparison with independently implemented reference reader
 | Holdout | 400 | 400 | 354 | 335 | 6,168 / 6,526 | 6,218 |
 | All | 2,000 | 1,999 | 1,738 | 1,649 | 34,477 / 36,245 | 34,672 |
 
-These are separate first-page and all-page runs of the same build. No repair or retuning between them. A document with a rejected object stream index stays in the denominator. No worker crashes or timeouts were recorded in the census. Text calls may return empty strings. The extractable pages include 282,832 U+FFFD characters with one Liberation Sans fallback. Two pages rendered solid white. Neither successful calls nor nonwhite pixels prove correctness.
+These are separate first-page and all-page runs of the same build. No repair or retuning between them. A 24-page document with a rejected object stream index stays in the denominator. Of the 36,221 pages reached, 1,744 returned drawing errors. No worker crashes or timeouts were recorded in the census. Text calls may return empty strings. The extractable pages include 282,832 U+FFFD characters with one Liberation Sans fallback. Two pages rendered solid white. Neither successful calls nor nonwhite pixels prove correctness.
 
 There were 1,020 page drawing errors for dictionary keys, 269 for ambiguous or missing ToUnicode ranges and 166 for codes outside those ranges. The diagnostic investigation identified extra def tokens in CMap metadata and competing one- and two-byte ranges. It does not establish one cause for every error in a class. Other failures include 55 unsupported large-image sample layouts, 53 large images without a single Flate filter and resource budget rejections. Keep the original limits. The full error inventory separates drawing from text.
 
@@ -71,3 +71,5 @@ python -B tools/production_corpus/review.py
 ```
 
 Output files must be new. The last command reviews the checked-in all-page and panel evidence. The census uses three independent processes and a 30 second per-document deadline. The paired workers have 120 seconds per engine per file. No original documents, raster dumps or extracted book text are checked in.
+
+For the original first-page runner use d9769a9b53b6e0a6247d8b5d248b36b36dab0400. For the full census use d947285c039fa6a327dee860184a0fed2257b609. The Windows runner had CRLF on its last line only in both runs. Git normalizes that final line to LF. For comparison with the raw header replace the final LF in the corresponding Git blob with CRLF. No document or library hash uses newline normalization.

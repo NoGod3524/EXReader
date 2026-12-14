@@ -44,6 +44,10 @@ Historical [native sanitizer](https://github.com/NoGod3524/EXReader/actions/runs
 
 ## E1 release review
 
+The [CI smoke on #297](https://github.com/NoGod3524/EXReader/actions/runs/49223156953/job/151429216618) passed. The [Linux sanitizer archive on #299](https://github.com/NoGod3524/EXReader/actions/runs/49222662975/artifacts/16722705972) matched SHA-256 bdb7ded1f8b522131911799003958be2918ec9aae0853ccfe72c9d3a9d69500d. The native Debug sanitizer job on Ubuntu 22.04 recorded 587 Test Passed entries, zero Test Failed entries and one disabled native-locale-numbers entry in the CTest logs. No ASan or UBSan report appeared in LastTest.log. PR head dca7a561b368e64ffd7dc57985a217b3eff09d25, unchanged native sources. Exact sanitizer binary hashes and physical runner hardware are NOT VERIFIED.
+
+For the [integration check](https://github.com/NoGod3524/EXReader/actions/runs/49224000761/attempts/2), attempt one collected seven inputs because the NASA license page returned HTTP 429. Attempt two collected all eight. Run `python -B tools/production_stress/review_e1.py d1fa59950488e5247ebf67a368a73313afffb289 49224000761 --attempt 2`. The 40 attempts replayed, but strict acceptance was refused on the unregistered Intel Xeon 6973P-C. Artifact SHA-256 a4b17d7b6198e84edf5262dd2a805f7865038da7b2c37122feae028bec643703, benchmark SHA-256 f501f81ecfab910cda7489ad0b590a8054d85fd0355af8d7b9dd9056bacfbae7. No thresholds or registry entries changed.
+
 The new reviewer consumes the existing gate and untouched frozen registry. From a full checkout with GitHub CLI artifact read access, run the following historical controls with Python 3.14.7 and gh 2.105.0 while Actions artifacts are retained.
 
 ```sh

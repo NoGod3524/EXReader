@@ -1,6 +1,10 @@
 # EXReader
 
-**EXReader is a cross-platform SDK with a pure C11 reading engine.** Render a PDF to RGBA, place selectable text over it, or paginate an EPUB at the size of your window. The native SDK runs without a WebView. The same PDF engine runs as WebAssembly in browsers and Node.
+**EXReader is a lightweight, MIT-licensed, cross-platform C11 document engine for native and WebAssembly applications.** Render a PDF to RGBA, place selectable text over it, or paginate an EPUB at the size of your window.
+
+[Candidate review](PRODUCTION_READINESS_REPORT.md) · [Offline install checks](docs/RELEASE_READINESS.md) · [New PDF corpus](docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md) · [Integration feedback](CONTRIBUTING.md)
+
+On the Windows candidate, 1,649 of 2,000 new PDFs rendered every page. Test your own documents and keep a fallback, especially for engineering drawings and textbooks. Earlier performance tables below describe their original builds and samples.
 
 [Try the lab](#try-the-render-lab) · [Measurements](#measured-results) · [Quickstarts](#quickstarts) · [C API](docs/API.md) · [WebAssembly](wasm/README.md) · [中文技术参考](#native-sdk-reference) · [MIT](LICENSE)
 
