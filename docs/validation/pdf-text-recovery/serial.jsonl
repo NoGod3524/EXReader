@@ -1,0 +1,5 @@
+{"start":"2026-12-14T23:41:09+00:00","source":"7b8da95737a6ba3077f0b4300fb992da72340736717d7db27c6288a07aca8257","lanes":1,"timeout_s":30,"files":{"libexreader.dll":"870e6288bcd097af9a2942de64f50a91a7459fc47463b282c11b8de67c08af91","LiberationSans-Regular.ttf":"f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f","manifest.json":"9913a5a9237770e49fe5edda7384b6885ede1f375233fbb363a6ffc4f9289fa2","python.exe":"4942b86a6597e5aee0128daa00050ed79bc21f6e709a78eb19cbfeb0c2f39ac9","native_first.py":"2af0c6438bf24a8343f6c206b60f64647589abc3866e01b5fb99ac870ee86ac4","run_native.py":"686f91b486fd5f997284969f1ba5004b20cf47b61d20bc1d24e06dc89ce7c30e"},"scope":"serial timeout recheck"}
+{"id":"plaw-0058","split":"diagnostic","lane":0,"elapsed_ms":30013.67,"error":"TimeoutError","exitcode":-15}
+{"id":"plaw-0081","split":"diagnostic","lane":0,"elapsed_ms":30012.67,"error":"TimeoutError","exitcode":-15}
+{"id":"plaw-0103","split":"diagnostic","lane":0,"elapsed_ms":30017.55,"error":"TimeoutError","exitcode":-15}
+{"end":"2026-12-14T23:42:39+00:00"}
