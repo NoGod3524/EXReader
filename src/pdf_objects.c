@@ -1507,8 +1507,30 @@ typedef struct {
   uint32_t width,height;
   unsigned channels,step;
   unsigned char *samples;
+  const unsigned char *palette;
 } reduced_image;
 
+unsigned exr_pdf_reduce_step(uint32_t width,uint32_t height,int tile) {
+  unsigned step=1;
+  if(!width || !height) return step;
+  if(tile && (size_t)width>EXR_PDF_DISPLAY_PIXELS/height) {
+    do {
+      step*=2;
+    } while(((size_t)width+step-1)/step >
+            (size_t)2048*2048/(((size_t)height+step-1)/step));
+  } else {
+    while((size_t)step*2048<width || (size_t)step*2048<height) step*=2;
+  }
+  return step;
+}
+exr_status exr_pdf_reduce_room(exr_pdf_file *file,size_t encoded,size_t pixels,size_t bytes,exr_error *error) {
+  if(!file) return exr_fail(error,EXR_ARGUMENT,"Missing PDF reduced image budget state");
+  if(file->decoded_bytes>EXR_MAX_INPUT || bytes>EXR_MAX_INPUT-file->decoded_bytes)
+    return exr_fail(error,EXR_LIMIT,"PDF reduced image workspace exceeds stream budget");
+  if(!decode_work(file,encoded) || !decode_work(file,bytes) || !decode_work(file,pixels))
+    return result(file,error);
+  return EXR_OK;
+}
 /* Keep miniz's history ring at a fixed address: an in-progress match can
    straddle calls. Assemble one box-filter band independently of the ring
    boundary, including RGB rows wider than the deflate history window. */
@@ -1527,7 +1549,8 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
   }
   const unsigned png=predictor>=10;
   const size_t ring=65536,row=(size_t)w*n,stride=row+png,band=stride*step,base_offset=ring+png*row;
-  size_t bytes=(size_t)((w+step-1)/step)*((h+step-1)/step)*n;
+  const unsigned output_channels=image->palette ? 3 : n;
+  size_t bytes=(size_t)((w+step-1)/step)*((h+step-1)/step)*output_channels;
   size_t in=0,y=0,pending=0,available=EXR_MAX_INPUT-f->decoded_bytes;
   unsigned flags=TINFL_FLAG_PARSE_ZLIB_HEADER|TINFL_FLAG_COMPUTE_ADLER32|TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
   unsigned char *buffer,*dst;
@@ -1573,12 +1596,13 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
         for(unsigned j=0;j<ny;j++) {
           const unsigned char *p=rows+j*stride+png+x*n;
           for(unsigned i=0;i<nx;i++) {
-            sum[0]+=p[0];
-            if(n==3) { sum[1]+=p[1]; sum[2]+=p[2]; }
+            const unsigned char *rgb=image->palette ? image->palette+3*p[0] : p;
+            sum[0]+=rgb[0];
+            if(output_channels==3) { sum[1]+=rgb[1]; sum[2]+=rgb[2]; }
             p+=n;
           }
         }
-        for(unsigned k=0;k<n;k++) *dst++=(unsigned char)((sum[k]+area/2)/area);
+        for(unsigned k=0;k<output_channels;k++) *dst++=(unsigned char)((sum[k]+area/2)/area);
       }
       y+=ny;
     }
@@ -1824,24 +1848,17 @@ exr_status exr_pdf_image_payload(exr_pdf_file *f,uint32_t id,const unsigned char
   return stream_payload(f,id,data,size,1,codec,parameters,NULL,e);
 }
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
-                                unsigned channels,int tile,unsigned char **samples,exr_error *error) {
-  reduced_image reduced={*width,*height,channels,1,NULL};
+                                unsigned channels,int tile,const unsigned char *palette,unsigned char **samples,exr_error *error) {
+  reduced_image reduced={*width,*height,channels,1,NULL,palette};
   const unsigned char *unused; size_t size;
   *samples=NULL;
   if(!*width || !*height || *width>16384 || *height>16384 ||
-     *width>EXR_PDF_STREAMED_PIXELS/ *height || (channels!=1 && channels!=3))
+     *width>EXR_PDF_STREAMED_PIXELS/ *height || (channels!=1 && channels!=3) || (palette && channels!=1))
     return exr_fail(error,EXR_LIMIT,"Oversized PDF image exceeds reduction limits");
   /* A newly admitted zoom image can use the same 2048 by 2048 texture area
      across a wider aspect ratio. Round up both axes before testing the
      area. Compute the grid once in source coordinates for every tile. */
-  if(tile && *width>EXR_PDF_DISPLAY_PIXELS/ *height) {
-    do {
-      reduced.step*=2;
-    } while(((*width+reduced.step-1)/reduced.step) >
-            (size_t)2048*2048/((*height+reduced.step-1)/reduced.step));
-  } else {
-    while(reduced.step*2048<*width || reduced.step*2048<*height) reduced.step*=2;
-  }
+  reduced.step=exr_pdf_reduce_step(*width,*height,tile);
   exr_status status=stream_payload(file,stream,&unused,&size,1,NULL,NULL,&reduced,error);
   if(status!=EXR_OK) { free(reduced.samples); return status; }
   *samples=reduced.samples;

@@ -361,6 +361,19 @@ static void jpeg_cases(const char *dir) {
     if(i==3) { CHECK(b.width==8 && b.height==8);pixel(&b,0,0,64,64,64,255); }
     else {
       CHECK(b.width==16 && b.height==16);
+      unsigned char *rgb=NULL; uint32_t w,h;
+      OK(exr_pdf_jpeg_reduce_rgb(payload,length,16,16,3,NULL,&rgb,&w,&h,&error));
+      CHECK(rgb && w==6 && h==6);
+      for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++) for(unsigned c=0;c<3;c++) {
+        unsigned sum=0,count=0;
+        for(unsigned j=y*3;j<y*3+3 && j<16;j++) for(unsigned k=x*3;k<x*3+3 && k<16;k++) {
+          sum+=expected.pixels[j*expected.stride+k*4+c]; count++;
+        }
+        CHECK(rgb[3*(y*w+x)+c]==(sum+count/2)/count);
+      }
+      free(rgb);
+      CHECK(exr_pdf_jpeg_reduce_rgb(payload,length,15,16,3,NULL,&rgb,&w,&h,&error)==EXR_FORMAT);
+      CHECK(!rgb && !w && !h);
       CHECK(b.pixels[0]>250 && b.pixels[1]<5 && b.pixels[2]<5 && b.pixels[3]==255);
       CHECK(b.pixels[15*4]<5 && b.pixels[15*4+1]>250);
       /* The last scanline shares space with packed JPEG samples. Verify
@@ -550,6 +563,28 @@ static void cache_cases(const char *dir) {
   }
   exr_pdf_close(file);free(data);
 }
+static void indexed_reduction(void) {
+  /* Deflated [0,2] repeated 4096 times, then 1. Averaging the indices
+     would incorrectly produce green for the entire image. */
+  static const unsigned char data[]={120,156,237,194,129,9,0,0,12,2,160,214,255,71,119,199,
+    64,52,13,0,0,0,0,0,0,0,208,223,110,94,2,32,2};
+  exr_pdf_file *file=NULL; exr_vector_texture *texture=NULL;
+  double matrix[6]={10,0,0,10,0,0};
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R >> >> >>");
+  sample_offsets[2]=sample_length;
+  sample_print("2 0 obj\n<< /Type /XObject /Subtype /Image /Width 8193 /Height 1 /BitsPerComponent 8 "
+    "/ColorSpace [/Indexed /DeviceRGB 2 <FF000000FF000000FF>] /Filter /FlateDecode /Length %zu >>\nstream\n",sizeof(data));
+  memcpy(sample_pdf+sample_length,data,sizeof(data)); sample_length+=sizeof(data);
+  sample_print("\nendstream\nendobj\n");
+  sample_end();
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  OK(exr_pdf_image_load_preview(file,image(file,"I"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
+  CHECK(texture->bitmap.width==1025 && texture->bitmap.height==1);
+  pixel(&texture->bitmap,0,0,128,0,128,255);
+  pixel(&texture->bitmap,1024,0,0,255,0,255);
+  exr_pdf_image_release(texture); exr_pdf_close(file);
+}
 static void default_cache_cases(void) {
   exr_pdf_file *file=NULL;exr_raster_work work={0};size_t cost;
   exr_vector_texture *a=NULL,*b=NULL,*other=NULL,*raw=NULL,*display=NULL;
@@ -661,7 +696,7 @@ static void intent_cache_cases(const char *dir) {
 int main(int argc,char **argv) {
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
-  CHECK(argc==2); cache_cases(argv[1]); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
+  CHECK(argc==2); cache_cases(argv[1]); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
   jpeg_cases(argv[1]); cmyk_jpeg_cases(argv[1]); data=load(argv[1],"pdf-images.pdf",&size); OK(exr_pdf_open(data,size,&file,&error)); decoded(file); rasterized(file); affine();
   { exr_vector_texture *texture=NULL; OK(exr_pdf_image_load(file,image(file,"HighMask"),resources(file),0,&texture,NULL,NULL,&error));
     CHECK(texture && texture->bitmap.width==1 && texture->mask && texture->mask->bitmap.width==4); exr_pdf_image_release(texture); exr_pdf_image_release(NULL);

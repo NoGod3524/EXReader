@@ -171,7 +171,10 @@ exr_status exr_pdf_image_payload(exr_pdf_file *file,uint32_t stream,const unsign
 /* Display-only box reduction of a simple 8-bit Flate image. The caller
    owns the reduced samples. Ordinary stream reads never see these bytes. */
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
-                                unsigned channels,int tile,unsigned char **samples,exr_error *error);
+                                unsigned channels,int tile,const unsigned char *palette,unsigned char **samples,exr_error *error);
+/* Shared box-reduction grid and budget charge for display-only JPEG reduction. */
+unsigned exr_pdf_reduce_step(uint32_t width,uint32_t height,int tile);
+exr_status exr_pdf_reduce_room(exr_pdf_file *file,size_t encoded,size_t pixels,size_t bytes,exr_error *error);
 typedef struct {
   uint32_t object,resources,contents,annotations;
   double media[4],crop[4],user_unit;
