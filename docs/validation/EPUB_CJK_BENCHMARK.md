@@ -10,6 +10,8 @@ The same call opened the repository's float-ruby and float-vertical-rl fixtures.
 
 Native engine c82d84150d04888b2c7b07f9a26be5c3051587a8, GCC 16.2.0 Release, Ninja, CMake 4.4.2, Windows 11 26300 x64, Core Ultra 7 256V. DLL SHA-256 62ea4fccd137f89a1fa07e75f6a1fa5e09fa591011abf36a3d0b0165a4d9bcb7. Dart 3.14.3 executable 0f18bf8625e1948c350fd32561afc988625fc0b8f1be7ebd5847a5baab0b3a04, ffi 2.2.0. Adapter 2626f91799008d053a24be14d67ccdeb4416711b. Manifest a21f532f5e98ef56cf4a791806d606f6553382dc, SHA-256 7777406129ba6e8ebef11c4c3250c39915a5d54ecf60b103b7fa170f3538c755.
 
+The manifest digest above describes the Windows CRLF file used during the run. Git stores the same JSON with LF as e6849ad4cb1f9dff2711529d177688f2bf1179ad61b2f10103ca3ef8ae4fe809. Input digests cover original binary bytes without normalization.
+
 From the repository root on PowerShell with Dart on PATH, set $d to the absolute scratch directory containing native/libexreader.dll. Follow the input register to populate epub. Then run
 
 ```powershell
