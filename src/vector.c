@@ -219,6 +219,7 @@ int exr_vector_rectangle_bounds(const exr_vector_polyline *path,double bounds[4]
   bounds[1]=bounds[3]=path->points[0].y;
   for(unsigned i=0;i<4;i++) {
     exr_vector_point a=path->points[i],b=path->points[(i+1)%4];
+    if(path->point_count==5 && a.x!=b.x && a.y!=b.y) return 0;
     edges[i]=(exr_vector_edge){a.x,a.y,b.x,b.y};
     bounds[0]=fmin(bounds[0],a.x); bounds[2]=fmax(bounds[2],a.x);
     bounds[1]=fmin(bounds[1],a.y); bounds[3]=fmax(bounds[3],a.y);

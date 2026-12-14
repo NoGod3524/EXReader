@@ -175,7 +175,8 @@ static int repeat_rectangle(exr_canvas *c,const exr_vector_polyline *path,uint32
   double box[4],alpha=(color&255)/255.;
   exr_bitmap *b=&c->bitmap;
   if((!s && c->blend==EXR_BLEND_NORMAL && alpha==1) || c->control.cancelled || b->channels!=4 ||
-     !alpha || (s && (s->shape || s->backdrop_state)) || !exr_vector_rectangle_bounds(path,box)) return 0;
+     !alpha || path->point_count!=4 || (s && (s->shape || s->backdrop_state)) ||
+     !exr_vector_rectangle_bounds(path,box)) return 0;
   int left=(int)fmax(0,floor(box[0])),right=(int)fmin(b->width,ceil(box[2]));
   int top=(int)fmax(0,floor(box[1])),bottom=(int)fmin(b->height,ceil(box[3]));
   if(right-left<8 || bottom-top<4 || !clip_covers_box(c->clip,left,top,right,bottom)) return 0;
@@ -1079,7 +1080,7 @@ static int covers_canvas(const exr_canvas *c,const exr_vector_polyline *path) {
 /* Rectangles have at most three nonzero row patterns. The intersection can
    only change at the first or last row common to both masks. Multiply the
    rasterized bytes there, including when both clips meet in a single pixel. */
-static exr_status rectangle_mask(exr_canvas *c,const double box[4],int full_span,exr_clip_mask **out,exr_error *e) {
+static exr_status rectangle_mask(exr_canvas *c,const double box[4],int full_span,int sampled,exr_clip_mask **out,exr_error *e) {
   uint32_t w=c->bitmap.width,h=c->bitmap.height;
   size_t bytes=(size_t)w*4;
   exr_clip_mask *parent=c->clip,*mask;
@@ -1131,6 +1132,17 @@ static exr_status rectangle_mask(exr_canvas *c,const double box[4],int full_span
       if(x==end) continue;
       double width=fmin(box[2],x+1)-fmax(box[0],x);
       unsigned a=(unsigned)floor(width*height*255+.5);
+      if(sampled) {
+        /* A five-point path previously used the general scan converter.
+           Keep its four half-open vertical samples and float rounding
+           while storing just the three distinct coverage rows. */
+        float coverage=0;
+        for(unsigned j=0;j<4;j++) {
+          double sy=y+.125+.25*j;
+          if(sy>=box[1] && sy<box[3]) coverage+=(float)width;
+        }
+        a=(unsigned)(coverage*255/4+.5);
+      }
       if(prior) a=(a*prior[x]+127)/255;
       memset(row+x,(int)a,(size_t)(end-x));
       if(a==255) {
@@ -1163,7 +1175,7 @@ static exr_status clip_path(exr_canvas *c,const exr_path_segment *segments,size_
   if(status==EXR_OK && !group) {
     double w=c->bitmap.width,h=c->bitmap.height;
     rectangular=exr_vector_rectangle_bounds(&flat,box);
-    if(rectangular) {
+    if(rectangular && flat.point_count==4) {
       full_span=box[0]<1 && box[1]<1 && box[2]>w-1 && box[3]>h-1;
       if(full_span) {
         double width=fmin(fmin(box[2],1)-fmax(box[0],0),fmin(box[2],w)-fmax(box[0],w-1));
@@ -1181,7 +1193,7 @@ static exr_status clip_path(exr_canvas *c,const exr_path_segment *segments,size_
   } else if(status==EXR_OK) {
     if(rectangular && (!c->clip || c->clip->compact_height) &&
        (full_span || (c->bitmap.height>4 && (size_t)c->bitmap.width*c->bitmap.height>=4096)))
-      status=rectangle_mask(c,box,full_span && (!c->clip || c->clip->full_span),&mask,e);
+      status=rectangle_mask(c,box,full_span && (!c->clip || c->clip->full_span),flat.point_count==5,&mask,e);
     else {
       status=new_mask(c,&mask,e);
       if(status==EXR_OK) status=mask_fill(c,&flat,rule,mask,c->clip,1,e);

@@ -514,6 +514,22 @@ def check_reduced_flate(capture):
         return doc.finish()
 
     assert capture(gray_preview(8192, 4097)) == capture(gray_preview(64, 32))
+    # Large RGB preview with both distance-one runs and multibyte copies.
+    # Each 8-row box contains four white and four colored rows. The last
+    # column is a different color and crosses DEFLATE history boundaries.
+    encoder = zlib.compressobj(6)
+    stripe = (b'\xff' * (8192 * 3) + b'\x10\x20\x30') * 4
+    stripe += (b'\x01\x03\x05' * 8192 + b'\x10\x20\x30') * 4
+    packed = b''.join(encoder.compress(stripe) for _ in range(512)) + encoder.flush()
+    def rgb_preview(w, h, payload):
+        doc = PDF()
+        obj = doc.stream(payload, f'/Type /XObject /Subtype /Image /Width {w} /Height {h} '
+                         '/BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /FlateDecode')
+        doc.page('q 640 0 0 320 0 0 cm /Im Do Q', f'/XObject << /Im {obj} >>', box='0 0 640 320')
+        return capture(doc.finish())
+
+    reduced = (bytes([128, 129, 130]) * 1024 + bytes([16, 32, 48])) * 512
+    assert rgb_preview(8193, 4096, packed) == rgb_preview(1025, 512, zlib.compress(reduced))
     capture(gray_preview(8192, 8193, False), EXR_LIMIT)
 
 
