@@ -1,0 +1,91 @@
+{
+  "engine": "f02b0c6751854f4f9307474aed28c2dd8396990a",
+  "lost": [],
+  "rgba_changed": [],
+  "text_changed": [],
+  "draws_lower": [],
+  "texts_lower": [],
+  "diagnostic": {
+    "files": 1600,
+    "original_failures": 286,
+    "recovered": 252,
+    "remaining": 34,
+    "rendered": 1566,
+    "pages": 29719,
+    "draws": [
+      28309,
+      29604
+    ],
+    "texts": [
+      28454,
+      29673
+    ],
+    "replacement": [
+      256392,
+      270087
+    ]
+  },
+  "holdout": {
+    "files": 400,
+    "original_failures": 65,
+    "recovered": 52,
+    "remaining": 13,
+    "rendered": 387,
+    "pages": 6526,
+    "draws": [
+      6168,
+      6494
+    ],
+    "texts": [
+      6218,
+      6522
+    ],
+    "replacement": [
+      26440,
+      30240
+    ]
+  },
+  "all": {
+    "files": 2000,
+    "original_failures": 351,
+    "recovered": 304,
+    "remaining": 47,
+    "rendered": 1953,
+    "pages": 36245,
+    "draws": [
+      34477,
+      36098
+    ],
+    "texts": [
+      34672,
+      36195
+    ],
+    "replacement": [
+      282832,
+      300327
+    ]
+  },
+  "first_draw_error": {
+    "Oversized PDF image requires 8-bit gray or RGB samples": 9,
+    "PDF decoded stream cache budget exceeded": 5,
+    "PDF image exceeds display or source limits": 4,
+    "Invalid PDF image dictionary, samples or Decode array": 4,
+    "Invalid PDF ToUnicode CMap block or operands": 3,
+    "PDF group blending space must be a device space": 3,
+    "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings": 2,
+    "Invalid PDF Flate stream": 2,
+    "PDF stream filter or parameter shape is not implemented": 2,
+    "PDF appearance has a degenerate bounding box": 2,
+    "Unknown PDF composite Encoding CMap": 1,
+    "PDF page font cache exceeds 128 fonts": 1,
+    "Vector raster work budget exceeded": 1,
+    "Paint source work budget exceeded": 1,
+    "PDF content operation budget exceeded": 1,
+    "PDF image sample/function work exceeds budget": 1,
+    "Invalid PDF object stream index": 1,
+    "Only isolated PDF groups may specify a different blending space": 1,
+    "PDF decompression work budget exceeded": 1,
+    "PDF integer exceeds signed 64-bit range": 1,
+    "PDF path coordinate budget exceeded": 1
+  }
+}
