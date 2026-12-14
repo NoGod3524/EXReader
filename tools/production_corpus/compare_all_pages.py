@@ -1,9 +1,9 @@
-"""Compare complete all-page runs against the original 2,000-file census."""
+"""Compare a complete all-page run against the original census or an earlier run."""
+import argparse
 from collections import Counter
 from hashlib import sha256
 import json
 from pathlib import Path
-import sys
 
 
 BLIND = Path(__file__).resolve().parents[2] / "docs/validation/blind"
@@ -24,10 +24,10 @@ def read_run(path, manifest, expected):
     return header, documents
 
 
-def compare(path):
+def compare(path, baseline=BLIND / "native-all.jsonl"):
     manifest = (BLIND / "manifest.json").read_bytes()
     expected = {r["id"]: r for r in json.loads(manifest)["documents"]}
-    before, old = read_run(BLIND / "native-all.jsonl", manifest, expected)
+    before, old = read_run(baseline, manifest, expected)
     after, new = read_run(path, manifest, expected)
     for key in ("width", "lanes", "timeout_s"):
         if before[key] != after[key]:
@@ -62,4 +62,8 @@ def compare(path):
 
 
 if __name__ == "__main__":
-    print(json.dumps(compare(Path(sys.argv[1])), indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=Path)
+    parser.add_argument("--baseline", type=Path, default=BLIND / "native-all.jsonl")
+    args = parser.parse_args()
+    print(json.dumps(compare(args.run, args.baseline), indent=2))
