@@ -627,14 +627,25 @@ static void packed_scan_preview(void) {
   double matrix[6]={10,0,0,10,0,0};
   memset(rows,255,sizeof(rows)-1); rows[sizeof(rows)-1]=0;
   sample_begin();
-  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R >> >> >>");
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R /S 3 0 R /P 4 0 R >> >> >>");
   sample_stream(2,"/Type /XObject /Subtype /Image /Width 5100 /Height 3360 /BitsPerComponent 1 "
     "/ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 5100 /Rows 3360 /EndOfBlock false >>",rows);
+  sample_stream(3,"/Type /XObject /Subtype /Image /Width 5100 /Height 3360 /ImageMask true /Decode [1 0] "
+    "/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 5100 /Rows 3360 /EndOfBlock false >>",rows);
+  sample_stream(4,"/Type /XObject /Subtype /Image /Width 5100 /Height 3360 /BitsPerComponent 1 "
+    "/ColorSpace [/Indexed /DeviceRGB 1 <FF000000FF00>] /Filter /CCITTFaxDecode "
+    "/DecodeParms << /K -1 /Columns 5100 /Rows 3360 /EndOfBlock false >>",rows);
   sample_end();
   OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
   OK(exr_pdf_image_load_preview(file,image(file,"I"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
   CHECK(texture->bitmap.width==10 && texture->bitmap.height==10);
   pixel(&texture->bitmap,9,9,255,255,255,255);
+  exr_pdf_image_release(texture);
+  OK(exr_pdf_image_load_preview(file,image(file,"S"),file,resources(file),0x123456ff,matrix,1,&texture,NULL,NULL,&error));
+  pixel(&texture->bitmap,0,0,18,52,86,255);
+  exr_pdf_image_release(texture);
+  OK(exr_pdf_image_load_preview(file,image(file,"P"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
+  pixel(&texture->bitmap,9,9,0,255,0,255);
   exr_pdf_image_release(texture); exr_pdf_close(file);
 }
 static void indexed_reduction(void) {
