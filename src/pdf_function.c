@@ -42,10 +42,17 @@ static int array(function_reader *r,uint32_t id,uint32_t *ids,size_t capacity,si
   return 1;
 }
 static int numbers(function_reader *r,uint32_t id,double *out,size_t size) {
-  uint32_t ids[128]; size_t n,i;
-  if(size>128 || !array(r,id,ids,128,&n) || n!=size) return 0;
-  for(i=0;i<n;i++) if(!number(r,ids[i],out+i)) return 0;
-  return 1;
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,id);
+  if(!v || v->kind!=EXR_PDF_ARRAY) return 0;
+  uint32_t at=v->first;
+  for(size_t i=0;i<size;i++) {
+    uint32_t value;
+    if(at==EXR_PDF_NONE || !(v=exr_pdf_value_at(r->file,at))) return 0;
+    uint32_t next=v->next;
+    if(exr_pdf_resolve(r->file,at,&value,r->error)!=EXR_OK || !number(r,value,out+i)) return 0;
+    at=next;
+  }
+  return at==EXR_PDF_NONE;
 }
 void exr_pdf_function_free(exr_pdf_function *f) {
   size_t i; if(!f) return;
@@ -139,7 +146,10 @@ static exr_status open_function(function_reader *r,uint32_t id,unsigned inputs,u
     f->cost=32+outputs;
   } else {
     size_t extra;
-    if(!array(r,get(r,id,"Functions"),ids,64,&count) || !count || (count>1 && f->domain[0]==f->domain[1])) goto bad;
+    /* Eight-bit gradients can have a separate segment at each sample.
+       All children still share the tree's node, depth and payload budgets. */
+    uint32_t segments[256];
+    if(!array(r,get(r,id,"Functions"),segments,256,&count) || !count || (count>1 && f->domain[0]==f->domain[1])) goto bad;
     f->count=(unsigned)count; extra=count*(sizeof(*f->children)+3*sizeof(double));
     if(extra>(size_t)1024*1024-r->bytes) { status=exr_fail(r->error,EXR_LIMIT,"PDF function payload exceeds 1 MiB"); goto done; }
     f->children=calloc(count,sizeof(*f->children)); f->bounds=calloc(count,sizeof(double)); f->encode=calloc(2*count,sizeof(double));
@@ -148,10 +158,10 @@ static exr_status open_function(function_reader *r,uint32_t id,unsigned inputs,u
     if(!numbers(r,get(r,id,"Bounds"),f->bounds,count-1) || !numbers(r,get(r,id,"Encode"),f->encode,2*count)) goto bad;
     for(i=0;i+1<count;i++) if(f->bounds[i]<f->domain[0] || f->bounds[i]>f->domain[1] || (i && f->bounds[i]<=f->bounds[i-1])) goto bad;
     for(i=0;i<count;i++) {
-      status=open_function(r,ids[i],1,outputs,depth+1,&f->children[i]); if(status!=EXR_OK) goto done;
+      status=open_function(r,segments[i],1,outputs,depth+1,&f->children[i]); if(status!=EXR_OK) goto done;
       f->bytes+=f->children[i]->bytes; if(f->children[i]->cost>f->cost) f->cost=f->children[i]->cost;
     }
-    f->cost+=10;
+    f->cost+=count>64 ? 12 : 10;
   }
   if(r->bytes>1024*1024) { status=exr_fail(r->error,EXR_LIMIT,"PDF function payload exceeds 1 MiB"); goto done; }
   if(r->error->code!=EXR_OK) { status=r->error->code; goto done; }
