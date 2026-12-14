@@ -754,6 +754,15 @@ static void palette_delimiter(void) {
     exr_pdf_close(file);
   }
 }
+static void sample_binary_stream(unsigned id,const char *dict,const unsigned char *data,size_t size) {
+  CHECK(id && id<128 && !sample_offsets[id]);
+  sample_offsets[id]=sample_length;
+  sample_print("%u 0 obj\n<< %s /Length %zu >>\nstream\n",id,dict,size);
+  CHECK(size<sizeof(sample_pdf)-sample_length);
+  if(size) memcpy(sample_pdf+sample_length,data,size);
+  sample_length+=size;
+  sample_print("\nendstream\nendobj\n");
+}
 static void packed_scan_preview(void) {
   /* One Group 4 vertical-zero code per white row. The source is large
      enough to overflow a 32-bit area times 255. */
@@ -761,7 +770,12 @@ static void packed_scan_preview(void) {
   double matrix[6]={10,0,0,10,0,0};
   memset(rows,255,sizeof(rows)-1); rows[sizeof(rows)-1]=0;
   sample_begin();
-  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R /S 3 0 R /P 4 0 R /M 5 0 R >> >> >>");
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R /S 3 0 R /P 4 0 R /M 5 0 R /F 6 0 R >> >> >>");
+  /* Flate stream containing 638 zero bytes for each of 3360 rows. */
+  unsigned char zeros[2100]={120,218,237,193,1,13,0,0,0,194,160,247,79,109,15,7,20};
+  zeros[2093]=192; zeros[2094]=167; zeros[2095]=1; zeros[2096]=183; zeros[2097]=160; zeros[2099]=1;
+  sample_binary_stream(6,"/Subtype /Image /Width 5104 /Height 3360 /BitsPerComponent 1 "
+    "/ColorSpace /DeviceGray /Filter [/FlateDecode]",zeros,sizeof(zeros));
   sample_stream(5,"/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
     "/ColorSpace /DeviceGray /Mask 3 0 R","A");
   sample_stream(2,"/Type /XObject /Subtype /Image /Width 5100 /Height 3360 /BitsPerComponent 1 "
@@ -776,6 +790,10 @@ static void packed_scan_preview(void) {
   OK(exr_pdf_image_load_preview(file,image(file,"I"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
   CHECK(texture->bitmap.width==10 && texture->bitmap.height==10);
   pixel(&texture->bitmap,9,9,255,255,255,255);
+  exr_pdf_image_release(texture);
+  OK(exr_pdf_image_load_preview(file,image(file,"F"),file,resources(file),0,matrix,1,&texture,NULL,NULL,&error));
+  CHECK(texture->bitmap.width==10 && texture->bitmap.height==10);
+  pixel(&texture->bitmap,9,9,0,0,0,255);
   exr_pdf_image_release(texture);
   OK(exr_pdf_image_load_preview(file,image(file,"S"),file,resources(file),0x123456ff,matrix,1,&texture,NULL,NULL,&error));
   pixel(&texture->bitmap,0,0,18,52,86,255);
@@ -799,15 +817,7 @@ static void packed_scan_preview(void) {
   pixel(&texture->mask->bitmap,0,0,255,255,255,255);
   exr_pdf_image_release(texture); exr_pdf_close(file);
 }
-static void sample_binary_stream(unsigned id,const char *dict,const unsigned char *data,size_t size) {
-  CHECK(id && id<128 && !sample_offsets[id]);
-  sample_offsets[id]=sample_length;
-  sample_print("%u 0 obj\n<< %s /Length %zu >>\nstream\n",id,dict,size);
-  CHECK(size<sizeof(sample_pdf)-sample_length);
-  if(size) memcpy(sample_pdf+sample_length,data,size);
-  sample_length+=size;
-  sample_print("\nendstream\nendobj\n");
-}
+
 static void duplicate_masked_preview(void) {
   static const unsigned char rgb[]={120,156,115,116,114,6,0,1,141,0,199};
   static const unsigned char gray[]={120,156,115,0,0,0,65,0,65};

@@ -242,6 +242,27 @@ static void fax_work_limit(void) {
   CHECK(!out && !bytes && !consumed);
 }
 #include "pdf_sample.h"
+static void single_filter_parameters(void) {
+  const char *variants[]={
+    "/Filter [/ASCIIHexDecode] /DecodeParms << >>",
+    "/Filter /ASCIIHexDecode /DecodeParms [<< >>]",
+    "/Filter /ASCIIHexDecode /DecodeParms [null]",
+    "/Filter /ASCIIHexDecode /DecodeParms [null null]",
+    "/Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms << >>",
+    "/Filter /ASCIIHexDecode /DecodeParms [/Wrong]"
+  };
+  for(size_t i=0;i<sizeof(variants)/sizeof(*variants);i++) {
+    exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
+    sample_stream(2,variants[i],"4142>"); sample_end();
+    OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error));
+    exr_status status=exr_pdf_stream_data(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&data,&size,&error);
+    if(i<3) { CHECK(status==EXR_OK && size==2 && !memcmp(data,"AB",2)); }
+    else { CHECK(status==EXR_FORMAT); }
+    exr_pdf_close(file);
+  }
+}
 static void indexed_duplicate(void) {
   for(unsigned slot=0;slot<3;slot++) {
     exr_pdf_file *file=NULL;
@@ -264,15 +285,17 @@ static void indexed_duplicate(void) {
   }
 }
 static void empty_flate_form(void) {
-  for(unsigned i=0;i<3;i++) {
+  for(unsigned i=0;i<5;i++) {
     exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
     sample_begin();
     sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
-    sample_stream(2,i==1 ? "/Filter /FlateDecode" : "/Subtype /Form /Filter /FlateDecode",i==2 ? "x" : "");
+    sample_stream(2,i==3 ? "/Subtype /Form /Filter /FlateDecode /DecodeParms null" :
+      i==4 ? "/Subtype /Form /Filter [/FlateDecode] /DecodeParms [null]" :
+      i==1 ? "/Filter /FlateDecode" : "/Subtype /Form /Filter /FlateDecode",i==2 ? "x" : "");
     sample_end();
     OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error));
     exr_status status=exr_pdf_stream_data(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&data,&size,&error);
-    if(i) { CHECK(status==EXR_FORMAT); }
+    if(i==1 || i==2) { CHECK(status==EXR_FORMAT); }
     else { CHECK(status==EXR_OK && !size); }
     exr_pdf_close(file);
   }
@@ -298,6 +321,7 @@ int main(int argc,char **argv) {
   cff_hex_tail();
   empty_flate_form();
   indexed_duplicate();
+  single_filter_parameters();
   fax_work_limit();
   const char *bad[]={"object-header-duplicate","object-header-offset","object-header-order","object-header-tail","object-body","xref-indirect","xref-empty-index","xref-size","xref-nested-hybrid","xref-width","xref-overlap","xref-odd-index","xref-generation","object-stream-number","object-stream-index","object-stream-self","object-stream-missing","prev-cycle","prev-offset","encrypted","hybrid","xref-offset","header","eof","startxref","root-type","root-direct","size","token","root-reference","generation","string","key","hex"};
   const char *streams[]={"invalid-length","cycle-length","bad-flate","unsupported-filter","bad-parameters","unsupported-predictor","trailing"}; size_t i;

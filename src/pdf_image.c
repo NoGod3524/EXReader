@@ -300,6 +300,12 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   /* Large figures often share a page. When the destination is small,
      avoid retaining every full-resolution inflated stream in the parser. */
   filter=get(&r,image,"Filter");
+  if(filter!=EXR_PDF_NONE) {
+    const exr_pdf_value *entry=exr_pdf_value_at(file,filter);
+    if(entry && entry->kind==EXR_PDF_ARRAY && entry->first!=EXR_PDF_NONE &&
+       exr_pdf_value_at(file,entry->first)->next==EXR_PDF_NONE)
+      filter=resolve(&r,entry->first);
+  }
   if(dc_preview && (stencil || indexed || color_key || matte || mask!=EXR_PDF_NONE ||
      bits!=8 || channels!=3 || exr_pdf_colorspace_device(space)!=EXR_PDF_DEVICE_RGB ||
      !exr_pdf_name_is(file,filter,"DCTDecode"))) {
@@ -318,7 +324,8 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     bits==1 && !interpolate && !color_key && mask==EXR_PDF_NONE &&
     (stencil || indexed || exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY) &&
     chain->scan.width && chain->scan.height && width*2>=3*chain->scan.width && height*2>=3*chain->scan.height &&
-    (exr_pdf_name_is(file,filter,"JBIG2Decode") || exr_pdf_name_is(file,filter,"CCITTFaxDecode"));
+    (exr_pdf_name_is(file,filter,"JBIG2Decode") || exr_pdf_name_is(file,filter,"CCITTFaxDecode") ||
+     exr_pdf_name_is(file,filter,"FlateDecode"));
   if((oversized && !packed_scan) || small_view) {
     /* Average continuous samples before conversion. Indexed, stencil,
        colour-key and premultiplied samples need different filters. */
