@@ -672,6 +672,8 @@ int main(void) {
     CHECK(box[0]==1 && box[1]==1 && box[2]==4 && box[3]==3);
     p[4].y=1.000001;
     CHECK(!exr_vector_rectangle_bounds(&line,box));
+    p[4]=p[0]; p[2].x+=1e-10;
+    CHECK(!exr_vector_rectangle_bounds(&line,box));
   }
   magnified_nearest_equivalence();
   small_path_equivalence();
