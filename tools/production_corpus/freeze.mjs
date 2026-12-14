@@ -61,9 +61,11 @@ for(const path of files){
  seen.add(hash(bytes));streams.add(fingerprint(bytes))
 }
 const exclusions=[],documents=[],counts={}
-for(const source of Object.keys(basis)){
+const candidates=Object.keys(basis).flatMap(source=>{
  const path=join(root,source+'.json')
- const list=read(existsSync(path)?path:path+'.partial').sort((a,b)=>a.id.localeCompare(b.id))
+ return read(path)
+})
+const list=candidates.sort((a,b)=>a.id.slice(-4).localeCompare(b.id.slice(-4))||a.id.localeCompare(b.id))
  for(const d of list){
   const key=d.category
   counts[key]??=0
@@ -78,7 +80,6 @@ for(const source of Object.keys(basis)){
   counts[key]++
   documents.push(d)
  }
-}
 for(const category of Object.keys(goals)){
  documents.filter(d=>d.category===category).sort((a,b)=>a.sha256.localeCompare(b.sha256))
   .forEach((d,i)=>d.split=(i%5===0?'holdout':'diagnostic'))
