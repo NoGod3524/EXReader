@@ -25,3 +25,14 @@ Re-extracting all 313 affected documents left 102,912 replacements. Only the fiv
 | boj-0024 | 46,402 | 681 |
 | boj-0114 | 26,728 | 1,252 |
 | boj-0139 | 21,826 | 822 |
+
+## Simple and bitmap fonts
+
+The second targeted run recorded 31,750 replacements across the same 313 files. Of those, 74 no longer contained replacements. Compared with the original text, 116 files changed, none increased in replacement count, and every previously readable non-whitespace run remained present in order on its page.
+
+- Incomplete Type 1 ToUnicode tables may be supplemented by the embedded custom encoding and recognized glyph names. The supplemental scalar is used only in text collection.
+- DeepSeek Harness proposed comparing Microsoft Symbol and Apple Roman charmaps. Integration further restricts this to known Latin-capable families, printable ASCII, matching glyph indices across the entire symbol map and no declared Unicode or PDF encoding. Negative tests cover conflicting, incomplete, out-of-range and unrelated inputs.
+- The math changes include integral and parenthesis variants. For anonymous Type 3 stencils we inspected individual glyphs and checked generated name sequences, metrics, matrices and mask headers. Only recognized subsets and supported codes are inferred. This remains heuristic, particularly where a bitmap contains no Unicode evidence.
+- The separate proposed changes to suppress glyph runs based on ActualText and interpret new CMap stream formats were not part of this checkpoint. No replacement was removed solely because the source did not identify a character.
+
+All five focused tests passed again. The final corpus run below is the measurement of record.

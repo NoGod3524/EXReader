@@ -689,7 +689,8 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
     unsigned code=exr_pdf_tex_fragment(font,&g->character);
     if(code) { r.flags|=code<<8;b->fragments=1; }
     uint32_t tail=0;
-    uint32_t scalar=code ? 0 : resolve_shape(&b->lookup,g,&tail,e);
+    uint32_t scalar=code || nul ? 0 : exr_pdf_supplement_scalar(g->font,g->character.cid);
+    if(!code && !scalar) scalar=resolve_shape(&b->lookup,g,&tail,e);
     if(e && e->code!=EXR_OK) return e->code;
     /* Some producers use a single NUL for a Latin ligature. Only an
        exact reference outline for a ligature may replace that value. */

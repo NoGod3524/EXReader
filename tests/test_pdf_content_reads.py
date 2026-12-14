@@ -629,6 +629,58 @@ def check_legacy_text(sdk, capture):
     assert symbolic('xnsh14', 'char41', 64) == '\ufffd'
     assert symbolic('xnsh14', 'char40', 64, mapping(64, 'FFFD')) == '\ufffd'
 
+    assert symbolic('ABCDEF+wasy10', 'varint', 114) == '\u222b'
+    assert symbolic('wasy9', 'varoint', 117) == '\u222e'
+    assert symbolic('ABCDEF+wasy10', 'dispvarint', 119) == '\u222b'
+    assert symbolic('Unrelated', 'varint', 114) == '\ufffd'
+    assert symbolic('ABCDEF+MT2EXA', 'NUL', 0) == '('
+    assert symbolic('ABCDEF+MT2EXA', 'SOH', 1) == ')'
+    assert symbolic('Unrelated', 'NUL', 0) == '\ufffd'
+
+    def symbolic_latin(mismatch=False, out_of_range=False, no_mac=False, family='ArialMT'):
+        data = bytearray((Path(__file__).parent / 'fixtures/fonts/pdf-unicode.ttf').read_bytes())
+        tables = unpack_from('>H', data, 4)[0]
+        cmap = next((off, length) for tag, _, off, length in (
+            unpack_from('>4sIII', data, 12 + 16*i) for i in range(tables)) if tag == b'cmap')
+        off, length = cmap
+        assert length >= 56
+        data[off:off+length] = bytes(length)
+
+        def put16(where, value):
+            data[where:where+2] = pack('>H', value)
+
+        def put32(where, value):
+            data[where:where+4] = pack('>I', value)
+
+        sym = 0xf141 if out_of_range else 0xf041
+        put16(off, 0)
+        put16(off+2, 1 if no_mac else 2)
+        put16(off+4, 3); put16(off+6, 0); put32(off+8, 20)
+        put16(off+20, 6); put16(off+22, 18); put16(off+24, 0)
+        put16(off+26, sym); put16(off+28, 4)
+        for i, glyph in enumerate((1, 2, 3, 4)):
+            put16(off+30+2*i, glyph)
+        if not no_mac:
+            put16(off+12, 1); put16(off+14, 0); put32(off+16, 38)
+            put16(off+38, 6); put16(off+40, 18); put16(off+42, 0)
+            put16(off+44, 0x41); put16(off+46, 4)
+            for i, glyph in enumerate((1, 2, 3, 1 if mismatch else 4)):
+                put16(off+48+2*i, glyph)
+        doc = PDF()
+        program = doc.stream(bytes(data))
+        face = doc.obj(f'<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+{family} '
+                       '/FirstChar 65 /LastChar 68 /Widths [500 500 500 500] '
+                       f'/FontDescriptor << /Flags 4 /FontFile2 {program} >> >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <41424344> Tj ET',
+                 f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    assert symbolic_latin() == 'ABCD'
+    assert symbolic_latin(mismatch=True) == '\ufffd' * 4
+    assert symbolic_latin(out_of_range=True) == '\ufffd' * 4
+    assert symbolic_latin(no_mac=True) == '\ufffd' * 4
+    assert symbolic_latin(family='Unrelated') == '\ufffd' * 4
+
     def fragments(marks, base='xnsh14'):
         doc = PDF()
         codes = sorted(set(c for c, _, _ in marks))
@@ -658,6 +710,24 @@ def check_legacy_text(sdk, capture):
 
     assert indexed('uni00000026') == b'ABC'
     assert indexed('uni00000028') != b'ABC'
+
+    def stencil_digits(last='x32', bits=1, width=50):
+        doc = PDF()
+        rows = bytes([0x81, 0x3c, 0x3c, 0x3c, 0x3c, 0x81])
+        char = (f'50 0 0 0 8 6 d1\nq\n8 0 0 6 0 0 cm\nBI\n/W 8\n/H 6\n'
+                f'/IM true\n/BPC {bits}\nID ').encode() + rows + b'\nEI\nQ\n'
+        proc = doc.stream(char)
+        face = (f'<< /Type /Font /Subtype /Type3 /FontBBox [0 0 8 6] /FontMatrix [.01 0 0 .01 0 0] '
+                f'/FirstChar 48 /LastChar 50 /Widths [50 50 {width}] '
+                f'/Encoding << /Differences [48 /x30 /x31 /{last}] >> '
+                f'/CharProcs << /x30 {proc} /x31 {proc} /{last} {proc} >> >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf (0) Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    assert stencil_digits() == '0'
+    assert stencil_digits(last='x33') == '\ufffd'
+    assert stencil_digits(bits=2) == '\ufffd'
+    assert stencil_digits(width=65) == '\ufffd'
 
     def bitmap_math(strokes, width='54.80', name='F100', bpc=1):
         doc = PDF()
