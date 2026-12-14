@@ -21,8 +21,10 @@ extern _Thread_local FILE *exr_pdf_diag_trace;
 exr_status exr_pptx_open_owned(unsigned char *data,size_t size,const char *title,
   const exr_fixed_open_options *options,exr_fixed_document **out,exr_error *error);
 #define EXR_PDF_DECODE_WORK ((size_t)256 * 1024 * 1024)
-/* Only the streaming box filter may read this many source pixels. */
-#define EXR_PDF_PREVIEW_PIXELS ((size_t)64 * 1024 * 1024)
+#define EXR_PDF_DISPLAY_PIXELS ((size_t)32 * 1024 * 1024)
+/* Only the streaming box filter for previews and cropped tiles can
+   consume this many source pixels. The reduced texture is bounded separately. */
+#define EXR_PDF_STREAMED_PIXELS ((size_t)64 * 1024 * 1024)
 #define EXR_PDF_PARSE_WORK ((size_t)256 * 1024 * 1024)
 #define EXR_PDF_MAX_OBJECTS 1048576u
 #define EXR_PDF_MAX_VALUES 1048576u
@@ -169,7 +171,7 @@ exr_status exr_pdf_image_payload(exr_pdf_file *file,uint32_t stream,const unsign
 /* Display-only box reduction of a simple 8-bit Flate image. The caller
    owns the reduced samples. Ordinary stream reads never see these bytes. */
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
-                                unsigned channels,unsigned char **samples,exr_error *error);
+                                unsigned channels,int tile,unsigned char **samples,exr_error *error);
 typedef struct {
   uint32_t object,resources,contents,annotations;
   double media[4],crop[4],user_unit;

@@ -498,8 +498,8 @@ def check_reduced_flate(capture):
 
     assert panel(6) == panel(1)
 
-    # Only a small display preview may cross 32 Mi pixels. Supply the
-    # large gray plane in bands to keep the test's memory use bounded.
+    # A small preview can read a larger source even on a complete page.
+    # Build the gray plane in bands to bound the test's own memory use.
     def gray_preview(width, height, valid=True):
         doc = PDF()
         payload = b''
@@ -515,6 +515,62 @@ def check_reduced_flate(capture):
 
     assert capture(gray_preview(8192, 4097)) == capture(gray_preview(64, 32))
     capture(gray_preview(8192, 8193, False), EXR_LIMIT)
+
+
+def check_large_tiles(sdk, path):
+    # At 1:4 each group of four columns remains distinct. A preview's
+    # 1:8 filter averages both stripes together. Never exchange the caches.
+    width, height = 10240, 4096
+    encoder = zlib.compressobj(1)
+    band = (bytes([16])*4 + bytes([240])*4) * (width*64//8)
+    data = b''.join(encoder.compress(band) for _ in range(height//64)) + encoder.flush()
+    handle = c.c_void_p
+    sdk.exr_fixed_render_tile.argtypes = [handle, c.c_size_t, c.c_double, c.c_uint32, c.c_uint32,
+                                          c.c_uint32, c.c_uint32, handle, c.POINTER(Bitmap), c.POINTER(Error)]
+
+    def inspect(w, h, samples, expected=0):
+        doc = PDF()
+        obj = doc.stream(samples, f'/Type /XObject /Subtype /Image /Width {w} /Height {h} '
+                         '/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode')
+        doc.page('q 2560 0 0 1024 0 0 cm /Im Do Q', f'/XObject << /Im {obj} >>', box='0 0 2560 1024')
+        path.write_bytes(doc.finish())
+        pdf, error = handle(), Error()
+        assert sdk.exr_fixed_open(str(path).encode(), None, c.byref(pdf), c.byref(error)) == 0, error.message
+
+        def draw(scale, rect, want=0):
+            bmp = Bitmap()
+            try:
+                rc = sdk.exr_fixed_render_tile(pdf, 0, scale, *rect, None, c.byref(bmp), c.byref(error))
+                assert rc == want, (rect, rc, error.message)
+                if rc:
+                    assert not bmp.pixels
+                    return
+                assert (bmp.width, bmp.height, bmp.channels) == (*rect[2:], 4)
+                return b''.join(c.string_at(bmp.pixels+y*bmp.stride, 4*bmp.width) for y in range(bmp.height))
+            finally:
+                sdk.exr_bitmap_free(c.byref(bmp))
+
+        try:
+            if expected:
+                draw(1, (2, 3, 4, 5), expected)
+                return
+            full = (0, 0, 2560, 1024)
+            preview = (0, 0, 640, 256)
+            draw(1, full, EXR_LIMIT)
+            small = draw(.25, preview)
+            assert small == bytes([128, 128, 128, 255])*(640*256)
+            for x, y, dx, dy in ((0, 0, 5, 3), (5, 1, 11, 4), (2529, 1019, 31, 5)):
+                stripe = b''.join(bytes([240 if i % 2 else 16])*3 + b'\xff' for i in range(x, x+dx))
+                assert draw(1, (x, y, dx, dy)) == stripe*dy
+            draw(1, full, EXR_LIMIT)
+            assert draw(.25, preview) == small
+        finally:
+            sdk.exr_fixed_free(pdf)
+
+    inspect(width, height, data)
+    inspect(width, height, data[:-1] + bytes([data[-1] ^ 1]), EXR_FORMAT)
+    inspect(8192, 8193, b'', EXR_LIMIT)
+    inspect(16385, 1, b'', EXR_LIMIT)
 
 
 def check_legacy_text(sdk, capture):
@@ -750,6 +806,7 @@ def check_ocr(sdk, path):
     check_progressive_preview(capture)
     check_bilevel_previews(capture)
     check_reduced_flate(capture)
+    check_large_tiles(sdk, path)
     controls = {}
     for key, variant, data in examples():
         captured = capture(data)

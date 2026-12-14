@@ -9,7 +9,10 @@
 #include "pdf_jpx_internal.h"
 #include <errno.h>
 typedef struct { exr_pdf_file *file; exr_error error; } image_reader;
-typedef enum { IMAGE_SOURCE,IMAGE_DISPLAY,IMAGE_INKS,IMAGE_PREVIEW } image_target;
+typedef enum { IMAGE_SOURCE,IMAGE_DISPLAY,IMAGE_INKS,IMAGE_PREVIEW,IMAGE_TILE } image_target;
+static int display_target(image_target target) {
+  return target==IMAGE_DISPLAY || target==IMAGE_PREVIEW || target==IMAGE_TILE;
+}
 typedef struct { unsigned width,height; } scan_size;
 typedef struct { uint32_t active[16]; size_t depth,live; image_target target; scan_size scan; } image_chain;
 /* All PDF-owned textures have this private header, including mask children. */
@@ -211,8 +214,9 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   chain->active[chain->depth++]=image; entered=1;
   if(!integer(&r,get(&r,image,"Width"),&width) || !integer(&r,get(&r,image,"Height"),&height) || !width || !height) goto invalid;
   int oversized=width>8192 || height>8192 || width>(size_t)16*1024*1024/height;
-  int display=chain->target==IMAGE_DISPLAY || chain->target==IMAGE_PREVIEW;
-  size_t max_pixels=chain->target==IMAGE_PREVIEW ? EXR_PDF_PREVIEW_PIXELS : (size_t)32*1024*1024;
+  int display=display_target(chain->target);
+  int streamed=chain->target==IMAGE_PREVIEW || chain->target==IMAGE_TILE;
+  size_t max_pixels=streamed ? EXR_PDF_STREAMED_PIXELS : EXR_PDF_DISPLAY_PIXELS;
   if(oversized && (!display || file!=resource_file || width>16384 || height>16384 ||
                    width>max_pixels/height)) {
     exr_fail(&r.error,EXR_LIMIT,"PDF image exceeds display or source limits"); goto done;
@@ -307,7 +311,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
         !(channels==3 && exr_pdf_colorspace_can_batch(space)))) {
       exr_fail(&r.error,EXR_LIMIT,"Oversized PDF image requires 8-bit gray or RGB samples"); goto done;
     }
-    if(exr_pdf_reduce_flate(file,image,&width,&height,channels,&reduced,&r.error)!=EXR_OK) goto done;
+    if(exr_pdf_reduce_flate(file,image,&width,&height,channels,chain->target==IMAGE_TILE,&reduced,&r.error)!=EXR_OK) goto done;
     bytes=reduced; size=(size_t)width*height*channels;
   } else if(exr_pdf_image_payload(file,image,&bytes,&size,&codec,&parameters,&r.error)!=EXR_OK) goto done;
   /* PDF 1.7 sections 3.3.8/4.8.4: non-mask JPX ignores Decode, including Indexed. */
@@ -727,10 +731,10 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
          (!((pdf_texture *)candidate->texture)->bilevel ||
            (candidate->scan.width==scan.width && candidate->scan.height==scan.height)) &&
          (!((pdf_texture *)candidate->texture)->uses_intent || candidate->intent==intent)) {
-        /* Both display paths share a texture by reference. The painter
+        /* Display paths share a texture by reference. The painter
            charges each output sample. Preserve the full charge for the
            source and separation paths, which can copy decoded data. */
-        if(!exr_vector_work(work,target==IMAGE_PREVIEW || target==IMAGE_DISPLAY ? 1 : candidate->work))
+        if(!exr_vector_work(work,display_target(target) ? 1 : candidate->work))
           return exr_fail(e,EXR_LIMIT,"PDF image sample/function work exceeds budget");
         if(inks && !bitmap_copy(&candidate->inks,inks)) return exr_fail(e,EXR_MEMORY,"PDF cached ink allocation failed");
         candidate->used=++cache->clock;cache->stats.hits++;
@@ -799,6 +803,12 @@ exr_status exr_pdf_image_load_preview(exr_pdf_file *file,uint32_t image,exr_pdf_
   exr_status status=load_cached(file,image,resource_file,resources,color,intent,IMAGE_PREVIEW,scan,out,NULL,work,control,e);
   if(status==EXR_OK && ((pdf_texture *)*out)->filtered) memcpy(m,aligned,sizeof(aligned));
   return status;
+}
+exr_status exr_pdf_image_load_tile(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t color,
+  unsigned intent,exr_vector_texture **out,exr_raster_work *work,const exr_control *control,exr_error *e) {
+  /* Keep tile entries separate. A zoomed texture must never satisfy a
+     full-page load with a different source limit, or a preview request. */
+  return load_cached(file,image,resource_file,resources,color,intent,IMAGE_TILE,(scan_size){0},out,NULL,work,control,e);
 }
 exr_status exr_pdf_image_load_inks(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t color,
   unsigned intent,exr_vector_texture **out,exr_bitmap *inks,exr_raster_work *work,const exr_control *control,exr_error *e) {

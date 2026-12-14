@@ -11,6 +11,8 @@ This study measures how the readers handle a mix of published documents outside 
 
 ## Rendering performance
 
+The [large image zoom check](zoom.md) covers the second cohort’s 10,240 × 6,400 figure. With both cohorts downloaded, run `node tools/hell_corpus/check_display_tiles.mjs build/wild --large-flate` to verify both papers and compare the shipped module with the recorded native pixel hashes.
+
 Page 15 of [2023.acl-long.92](https://aclanthology.org/2023.acl-long.92.pdf)
 draws 37 CMYK image references through text clips in a knockout group. The
 [tile regression test](../check_display_tiles.mjs) checks the complete 640-pixel

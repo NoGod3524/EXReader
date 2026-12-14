@@ -1,6 +1,6 @@
 # EXReader render lab validation
 
-For the shipped WASM module, see the [full-page comparison in Chrome and Firefox](tools/hell_corpus/wild/integration/README.md#full-browser-runs). It covers all 1,000 public documents in both direct and Worker modes. The sample measurements below retain their original build identities.
+The [full-page comparison in Chrome and Firefox](tools/hell_corpus/wild/integration/README.md#full-browser-runs) covers all 1,000 public documents on `f9f6fdc11` in both direct and Worker modes. The [zoom follow-up](tools/hell_corpus/wild/zoom.md) covers the subsequent change to cropped image tiles. Each timing table retains its measured build.
 
 ## Run it
 
@@ -59,8 +59,8 @@ The bundled Windows x64 Release library was built with UCRT GCC 16.2.0, CMake 4.
 
 | Shipped artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
-| Windows x64 exreader.dll | 11,083,264 | 4e5acef7e7b2175d3217745bc272a86bfd8d21f3988d050701b476a1db2f08d9 |
-| PDF exreader.wasm | 2,444,330 | 32a6c766eb86d8c210fb8706a78dd2bc8143316570d803cd1d61937deea0ec30 |
+| Windows x64 exreader.dll | 11,083,776 | ebe4318804e14ce0b841cb295c794f33a9ee2c2495de8b64579fb9f381a1bb34 |
+| PDF exreader.wasm | 2,444,703 | 4515c0b2ac630291d2c65ed45c417737151232017b34ec0c29584a85ca48e106 |
 | Emscripten exreader.js | 28,272 | c001bc639df9e488db0b47ae4849a4d7acea1e02085144ceac820af7466f1613 |
 | notices.zip | 68,690 | 84a12f6e775ef4d8661a38981bfaff298562f483f3b5f5bbd7b8d6597eee4313 |
 
