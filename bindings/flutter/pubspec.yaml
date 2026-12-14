@@ -1,0 +1,7 @@
+name: exreader_local
+description: Local EXReader reflow document adapter for Dart and Flutter.
+publish_to: none
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+dependencies:
+  ffi: ^2.1.3
