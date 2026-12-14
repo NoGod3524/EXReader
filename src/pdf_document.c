@@ -236,6 +236,8 @@ typedef struct {
   const exr_pdf_font *font;
   FT_Face face;
   text_reference *reference;
+  unsigned identity_profile;
+  exr_pdf_cjk *japan;
 } text_subset;
 typedef struct {
   FT_Library library;
@@ -248,7 +250,10 @@ typedef struct {
   exr_font *fonts;
 } text_lookup;
 static void release_lookup(text_lookup *l) {
-  for(unsigned i=0;i<l->subset_count;i++) if(l->subsets[i].face) FT_Done_Face(l->subsets[i].face);
+  for(unsigned i=0;i<l->subset_count;i++) {
+    free(l->subsets[i].japan);
+    if(l->subsets[i].face) FT_Done_Face(l->subsets[i].face);
+  }
   for(unsigned i=0;i<l->reference_count;i++) {
     text_reference *ref=l->references+i;
     if(ref->face) FT_Done_Face(ref->face);
@@ -271,6 +276,53 @@ static int load_shape(text_lookup *l,FT_Face face,FT_UInt id,uint64_t *hash) {
     h=h*5+FT_CURVE_TAG(o->tags[i]);
   }
   *hash=h;return 1;
+}
+#include "pdf_identity_data.h"
+enum { JP_MODERN=1,JP_LEGACY,JP_ADOBE };
+/* The same Identity-H codes occur in incompatible versions of named
+   families. Require two unscaled outline fingerprints at independent
+   glyph IDs in addition to the family, registry and embedded format. */
+static unsigned identity_profile(text_lookup *l,FT_Face face,const char *name,int cff) {
+  static const struct {
+    const char *family;
+    unsigned cff,profile,a,b;
+    uint64_t first,second;
+  } profiles[]={
+    {"MS-Gothic",0,JP_MODERN,2146,2143,UINT64_C(0x6953ec51a12e140b),UINT64_C(0xd305b74a7bc15da5)},
+    {"MS-Mincho",0,JP_MODERN,2146,2058,UINT64_C(0x3f02fca4c67a2ca4),UINT64_C(0x5e3633dbc104a1dc)},
+    {"MS-Gothic",1,JP_MODERN,2146,2143,UINT64_C(0xa999e66c46a850d3),UINT64_C(0xd6288f2ceba90051)},
+    {"MS-Mincho",1,JP_MODERN,2146,2058,UINT64_C(0x40a4af9fa778d20b),UINT64_C(0x1711ed6ad5340e79)},
+    {"MS-Gothic",1,JP_LEGACY,2025,1940,UINT64_C(0x40c5f26d7cd5fbb0),UINT64_C(0x15a9e97a32fa25c3)},
+    {"MS-Mincho",1,JP_LEGACY,2025,1940,UINT64_C(0x7aedd72476412bf0),UINT64_C(0x1401a94c863b3d9c)},
+    {"IPAexMincho",0,JP_ADOBE,887,634,UINT64_C(0xad2891bdc5103a50),UINT64_C(0x9a8068f6c4b9961)},
+    {"IPAexGothic",0,JP_ADOBE,887,1575,UINT64_C(0x405815d8a5ec20ef),UINT64_C(0xf6995bb5831732c4)},
+  };
+  for(size_t i=0;i<sizeof(profiles)/sizeof(*profiles);i++) {
+    size_t n=strlen(profiles[i].family);
+    if(profiles[i].cff!=(unsigned)cff || strncmp(name,profiles[i].family,n) || (name[n] && name[n]!='-')) continue;
+    uint64_t key;
+    if(load_shape(l,face,profiles[i].a,&key) && key==profiles[i].first &&
+       load_shape(l,face,profiles[i].b,&key) && key==profiles[i].second) return profiles[i].profile;
+  }
+  return 0;
+}
+static uint32_t identity_scalar(const text_subset *subset,unsigned cid) {
+  if(subset->identity_profile==JP_ADOBE) {
+    unsigned char bytes[2]={(unsigned char)(cid>>8),(unsigned char)cid};
+    exr_pdf_mapping m={0}; uint32_t glyph,cp; size_t at=0;
+    if(subset->japan && exr_pdf_cjk_decode(subset->japan,bytes,2,&m,&glyph,NULL)==EXR_OK &&
+       exr_next(m.utf8,m.size,&at,&cp) && at==m.size && cp!=0xfffd) return cp;
+    return 0;
+  }
+  int old=subset->identity_profile==JP_LEGACY;
+  const uint16_t (*pairs)[2]=old ? jp_legacy : jp_modern;
+  size_t lo=0,hi=(old ? sizeof(jp_legacy) : sizeof(jp_modern))/sizeof(*pairs);
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(pairs[mid][0]==cid) return pairs[mid][1];
+    if(pairs[mid][0]<cid) lo=mid+1; else hi=mid;
+  }
+  return 0;
 }
 static int compare_shape(const void *left,const void *right) {
   const text_shape *a=left,*b=right;
@@ -543,6 +595,13 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
        (info->kind==EXR_PDF_TRUETYPE && FT_Select_Charmap(subset->face,FT_ENCODING_APPLE_ROMAN))) {
       FT_Done_Face(subset->face);subset->face=NULL;return 0;
     }
+    if(exr_pdf_unmapped_identity(g->font)) {
+      subset->identity_profile=identity_profile(l,subset->face,name,cff);
+      if(subset->identity_profile==JP_ADOBE) {
+        unsigned vertical;
+        if(exr_pdf_cjk_open("Identity-H","Japan1",&vertical,&subset->japan,error)!=EXR_OK) return 0;
+      }
+    }
     for(size_t j=0;l->fonts && j<l->fonts->base_count;j++) {
       const char *post=FT_Get_Postscript_Name(l->fonts->faces[j].face);
       if(!post || length!=strlen(post) || memcmp(name,post,length)) continue;
@@ -556,6 +615,10 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
   FT_UInt id=cff ? g->character.cid :
     g->character.glyph_known ? g->character.glyph : FT_Get_Char_Index(subset->face,g->character.cid);
   uint64_t key,check;
+  if(subset->identity_profile && id && id<(unsigned long)subset->face->num_glyphs && id==g->character.cid) {
+    uint32_t cp=identity_scalar(subset,id);
+    if(cp) return cp;
+  }
   if(!g->character.unicode_mapped && info->kind==EXR_PDF_CID_TYPE2) {
     uint32_t base=component_pair(l,g->font,subset->face,id,tail);
     if(base) return base;

@@ -691,11 +691,11 @@ def check_legacy_text(sdk, capture):
     record = next(i for i in range(12, 12+16*unpack_from('>H', otf, 4)[0], 16) if otf[i:i+4] == b'CFF ')
     at, size = unpack_from('>II', otf, record+8)
 
-    def cubic(name):
+    def cubic(name, system=''):
         doc = PDF()
         program = doc.stream(otf[at:at+size], '/Subtype /CIDFontType0C')
         cid = doc.obj(f'<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} '
-                      f'/FontDescriptor << /Type /FontDescriptor /FontFile3 {program} >> >>')
+                      f'{system} /FontDescriptor << /Type /FontDescriptor /FontFile3 {program} >> >>')
         face = (f'<< /Type /Font /Subtype /Type0 /BaseFont /{name}-Identity-H /Encoding /Identity-H '
                 f'/DescendantFonts [{cid}] >>')
         doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <0001002A004D> Tj ET', f'/Font << /F {face} >>')
@@ -704,6 +704,9 @@ def check_legacy_text(sdk, capture):
     original = cubic('ABCDEF+EXRPDFTest')
     pixels, missing = capture(original)
     assert missing.decode() == '\ufffd'*3
+    # A familiar family and Adobe Identity do not prove the glyph order.
+    registry = '/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>'
+    assert capture(cubic('ABCDEF+MS-Mincho', registry))[1] == missing
     for filename in ['pdf-cubic.otf', 'pdf-cubic-512.otf']:
         data = (folder / filename).read_bytes()
         assert not sdk.exr_font_create(c.byref(FontInput(data, len(data), 0)), 1, c.byref(font), c.byref(error))
