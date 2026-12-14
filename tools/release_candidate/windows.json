@@ -1,0 +1,260 @@
+{
+  "native": "c82d84150d04888b2c7b07f9a26be5c3051587a8",
+  "wrappers": "2626f91799008d053a24be14d67ccdeb4416711b",
+  "date": "2026-12-14T05:50:34.6887099Z",
+  "platform": "Microsoft Windows NT 10.0.26300.0",
+  "cpu": "Intel(R) Core(TM) Ultra 7 256V",
+  "compiler": "gcc.exe (MinGW-W64 x86_64-ucrt-posix-seh, built by Brecht Sanders, r1) 16.2.0",
+  "cmake": "cmake version 4.4.2",
+  "ninja": "1.13.2",
+  "node": "v24.19.0",
+  "npm": "11.17.0",
+  "python": "Python 3.14.7",
+  "build_tools": [
+    "build==1.6.1",
+    "psutil==7.2.2",
+    "pytest==9.2.0",
+    "setuptools==84.2.1",
+    "twine==7.0.0"
+  ],
+  "features": [
+    "EXR_BUILD_DX_BINDINGS:BOOL=ON",
+    "EXR_BUILD_FUZZ:BOOL=OFF",
+    "EXR_BUILD_INSTANT_READER:BOOL=ON",
+    "EXR_BUILD_JNI:BOOL=OFF",
+    "EXR_BUILD_MANIFEST:BOOL=ON",
+    "EXR_BUILD_SHARED_COMPAT:BOOL=ON",
+    "EXR_BUILD_TESTS:BOOL=ON",
+    "EXR_BUILD_TEXT_INDEX:BOOL=ON",
+    "EXR_BUILD_TOOLS:BOOL=ON",
+    "EXR_ENABLE_AAC:BOOL=OFF",
+    "EXR_ENABLE_AUDIO:BOOL=ON",
+    "EXR_ENABLE_AVIF_SIMD:BOOL=OFF",
+    "EXR_ENABLE_DIAG_BENCH:BOOL=OFF",
+    "EXR_ENABLE_DOCUMENT_EXPORT:BOOL=ON",
+    "EXR_ENABLE_DOCX_EDIT:BOOL=ON",
+    "EXR_ENABLE_ICC:BOOL=ON",
+    "EXR_ENABLE_IMAGE_AVIF:BOOL=ON",
+    "EXR_ENABLE_IMAGE_TIFF:BOOL=ON",
+    "EXR_ENABLE_IMAGE_WEBP:BOOL=ON",
+    "EXR_ENABLE_LCP:BOOL=ON",
+    "EXR_ENABLE_LIBRARY:BOOL=ON",
+    "EXR_ENABLE_LTO:BOOL=OFF",
+    "EXR_ENABLE_MP3:BOOL=ON",
+    "EXR_ENABLE_OPDS:BOOL=ON",
+    "EXR_ENABLE_PDF:BOOL=ON",
+    "EXR_ENABLE_PDF_CRYPTO:BOOL=ON",
+    "EXR_ENABLE_PDF_EDIT:BOOL=ON",
+    "EXR_ENABLE_PDF_JPX:BOOL=ON",
+    "EXR_ENABLE_POWERPOINT:BOOL=ON",
+    "EXR_ENABLE_SEVENZ:BOOL=ON",
+    "EXR_ENABLE_TEXT_INDEX:BOOL=ON",
+    "EXR_INSTALL_DOCS:BOOL=ON",
+    "EXR_INSTALL_EXAMPLES:BOOL=ON",
+    "EXR_PDF_EMBED_ANNOTATION_FONT:BOOL=ON",
+    "EXR_REPRODUCIBLE:BOOL=OFF",
+    "EXR_SANITIZE:BOOL=OFF"
+  ],
+  "sha256": {
+    "exreader-3.42.0-py3-none-win_amd64.whl": "5c4824e38d025564ac62114367261abba2ce6df81728a00986403218c6ad610e",
+    "exreader-3.42.0.tgz": "4217fc3a0cecbcbf1aec6d22451bf458df46d65d00cb415db29054bfb4b06e58",
+    "exreader-sdk-win-x64.zip": "74a0bfdd4c828ed9c14f5c87d9803f22ca41ce51c2d79fa694340cc9036bed58",
+    "libexreader.dll": "62ea4fccd137f89a1fa07e75f6a1fa5e09fa591011abf36a3d0b0165a4d9bcb7",
+    "exreader-node.exe": "ccad946f3eb4c1de21a85e8bb8563c4dc2d0cf7dcaf5dd9435ef31bc918575f7",
+    "libexreader-outline.dll": "064fbf417c938fad9a04399bd67d395315fbfbaf06115709b25f7f1a375c3a80",
+    "bookmarks.pdf": "6eb50aaeadcc8b7409d8fa467521ff4b69646d21092fe05aae058ed2726afda7",
+    "NotoSans-Regular.ttf": "b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5",
+    "layout.epub": "555232f55a9f2dc0414ea0a36bb749ce027af67457d11d5924393a7cac787714",
+    "pdf-public-text.pdf": "5627a430fa04cbe11d38eb2682e336ef21e147d445753ed46ed11a7d5e3167cc",
+    "toc-unicodecase.epub": "b158fd417408af4ac937b4c597d9873c313d860d59106eab6a180b04b9619b7a",
+    "cjk-serif.ttf": "c904726468d37f2d319c30206b01e85b542258f6a52569afd6d60ff49b258197",
+    "contract.json": "73204c6c08f5828093ed676b3602503d83f8935774942e199d76d392a516e1fb"
+  },
+  "install": {
+    "platform": "win-x64",
+    "wall_time_ns": {
+      "python_fresh_venv": 382586100,
+      "python_offline_install": 3536886700,
+      "python_pdf_run": 1218774300,
+      "python_epub_run": 387612500,
+      "node_offline_install": 4596311900,
+      "node_tar_install": 145019100,
+      "node_npm_pdf_run": 731353200,
+      "node_npm_epub_run": 377311700,
+      "node_tar_pdf_run": 850088300,
+      "node_tar_epub_run": 346568300,
+      "sdk_unzip": 697046100,
+      "c_compile": 1977080500,
+      "c_pdf_run": 448043700,
+      "cpp_configure": 3332332500,
+      "cpp_build": 896525500,
+      "cpp_epub_run": 462337200
+    },
+    "artifact_bytes": {
+      "exreader-3.42.0-py3-none-win_amd64.whl": 9869455,
+      "exreader-3.42.0.tgz": 5564160,
+      "exreader-sdk-win-x64.zip": 15540061
+    },
+    "native_binary_bytes": {
+      "libexreader-outline.dll": 9189376,
+      "libexreader.dll": 11083776,
+      "exreader-node.exe": 25600
+    }
+  },
+  "abi": {
+    "public_functions": 532,
+    "documented_functions": 532,
+    "frozen_contract_functions": 396,
+    "passed": true
+  },
+  "node_tests": [
+    "✔ invalid inputs return rejected promises and leave files accessible (376.4843ms)",
+    "ℹ tests 5",
+    "ℹ suites 0",
+    "ℹ pass 5",
+    "ℹ fail 0",
+    "ℹ cancelled 0",
+    "ℹ skipped 0",
+    "ℹ todo 0",
+    "ℹ duration_ms 3562.2641",
+    "exreader-3.42.0.tgz"
+  ],
+  "python_tests": [
+    "...........                                                              [100%]",
+    "11 passed in 2.63s"
+  ],
+  "calls": {
+    "baseline_js": "c82d84150d04888b2c7b07f9a26be5c3051587a8",
+    "candidate": "48c7c4fc60d8c42a9a5b6eb2d32ba432d4fc6d76",
+    "node": "v24.19.0",
+    "runtime": [
+      "10.0.26300",
+      "x64",
+      "Intel(R) Core(TM) Ultra 7 256V"
+    ],
+    "start": "2026-12-14T05:50:28.477Z",
+    "files": {
+      "original.mjs": "39937ca52553deccd7bd0a973cdf4e57f58a6587937917a807734b6c8251610b",
+      "index.mjs": "c682aba3ef7b0fbfbc721b6275c24974f37fbfcb3ab6741f09f6db22acc2274f",
+      "bookmarks.pdf": "6eb50aaeadcc8b7409d8fa467521ff4b69646d21092fe05aae058ed2726afda7",
+      "libexreader.dll": "62ea4fccd137f89a1fa07e75f6a1fa5e09fa591011abf36a3d0b0165a4d9bcb7",
+      "exreader-node.exe": "ccad946f3eb4c1de21a85e8bb8563c4dc2d0cf7dcaf5dd9435ef31bc918575f7",
+      "NotoSans-Regular.ttf": "b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5"
+    },
+    "trials_ms": [
+      {
+        "round": 0,
+        "client": "baseline",
+        "open": 431.5046,
+        "two_serial": 111.72919999999999,
+        "two_concurrent": 73.24260000000004,
+        "three_searches": 159.8279
+      },
+      {
+        "round": 0,
+        "client": "candidate",
+        "open": 44.021600000000035,
+        "two_serial": 106.68810000000008,
+        "two_concurrent": 63.212299999999914,
+        "three_searches": 140.6753000000001
+      },
+      {
+        "round": 1,
+        "client": "candidate",
+        "open": 45.8411000000001,
+        "two_serial": 110.66009999999983,
+        "two_concurrent": 68.21789999999987,
+        "three_searches": 133.36379999999986
+      },
+      {
+        "round": 1,
+        "client": "baseline",
+        "open": 45.760499999999865,
+        "two_serial": 102.14339999999993,
+        "two_concurrent": 65.05449999999996,
+        "three_searches": 130.0680000000002
+      },
+      {
+        "round": 2,
+        "client": "baseline",
+        "open": 40.55799999999999,
+        "two_serial": 101.9976999999999,
+        "two_concurrent": 69.79100000000017,
+        "three_searches": 153.81500000000005
+      },
+      {
+        "round": 2,
+        "client": "candidate",
+        "open": 53.11189999999988,
+        "two_serial": 153.2579999999998,
+        "two_concurrent": 78.53819999999996,
+        "three_searches": 146.75059999999985
+      },
+      {
+        "round": 3,
+        "client": "candidate",
+        "open": 43.91070000000036,
+        "two_serial": 104.9065999999998,
+        "two_concurrent": 76.63590000000022,
+        "three_searches": 136.4720000000002
+      },
+      {
+        "round": 3,
+        "client": "baseline",
+        "open": 42.51720000000023,
+        "two_serial": 104.07560000000012,
+        "two_concurrent": 67.37649999999985,
+        "three_searches": 136.6257999999998
+      },
+      {
+        "round": 4,
+        "client": "baseline",
+        "open": 42.2824999999998,
+        "two_serial": 111.14980000000014,
+        "two_concurrent": 70.99590000000035,
+        "three_searches": 150.02189999999973
+      },
+      {
+        "round": 4,
+        "client": "candidate",
+        "open": 49.2819999999997,
+        "two_serial": 133.6790000000001,
+        "two_concurrent": 79.13569999999982,
+        "three_searches": 152.88780000000042
+      },
+      {
+        "round": 5,
+        "client": "candidate",
+        "open": 55.2514000000001,
+        "two_serial": 127.16960000000017,
+        "two_concurrent": 85.6842999999999,
+        "three_searches": 151.67859999999928
+      },
+      {
+        "round": 5,
+        "client": "baseline",
+        "open": 51.868899999999485,
+        "two_serial": 129.73749999999927,
+        "two_concurrent": 84.29529999999977,
+        "three_searches": 166.98670000000038
+      },
+      {
+        "round": 6,
+        "client": "baseline",
+        "open": 48.33179999999993,
+        "two_serial": 119.6838000000007,
+        "two_concurrent": 98.85370000000057,
+        "three_searches": 145.58470000000034
+      },
+      {
+        "round": 6,
+        "client": "candidate",
+        "open": 46.42690000000039,
+        "two_serial": 130.0059000000001,
+        "two_concurrent": 71.35660000000007,
+        "three_searches": 183.3128999999999
+      }
+    ],
+    "result_sha256": "2b2106782b00899f390ff092f82f77339000eb35cc4363b419da3657335db9d3"
+  }
+}
