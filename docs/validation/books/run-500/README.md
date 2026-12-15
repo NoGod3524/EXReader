@@ -6,6 +6,16 @@ The [original register](../manifest.json) and [124 additions](../supplement.json
 
 ## Import
 
+### Regression on [e011bab38](https://github.com/NoGod3524/EXReader/commit/e011bab389149f61ee25e690003fd7178a6224bf)
+
+The Windows Release DLL (SHA-256 `517ecc5f84643531de3804df349c0d7b507d25f05082c3f9d3463280557bd9f2`) and Dart 3.14.3 [imported all 500 editions](dart-recovery.jsonl) plus the two local fixtures. The original 494 successes retained the same chapter, character and replacement counts. Two replacement characters remain in classics-0068. All six recovered books returned text without U+FFFD. Eleven EPUB and XML tests passed, including malformed input and traversal checks.
+
+The package and chapter parsers recognize the UTF8 spelling. Manifest paths with an encoded line feed require an exact in-archive match. The strict path validator still rejects them. Full DOM imports retain their resource limits. Only the Dart preview retries an EPUB limit error with EXR_EPUB_TEXT, which keeps chapter text and metadata and omits styling, media and source anchors. The three oversized books still require a chapter reader for rich layout.
+
+For world-0208, buddhist-0366 and idpf-0381, [all 847 linear chapters](text-recovery.jsonl) matched an independent XML traversal after removing whitespace (16,379,079 non-whitespace characters). Reproduce with `python -B tools/production_corpus/check_epub_preview.py DLL EPUB_DIRECTORY`.
+
+### First run
+
 The [Dart log](dart.jsonl) includes every file. [Replay](summary.json) found 494 nonempty imports, including 123 of the additions. Two U+FFFD occurred in classics-0068. Median successful call time including isolate transfer after reading the file was 15.38 ms. Cumulative process peak RSS reached 396,570,624 bytes. The earlier 376-book run used a different build.
 
 Three XML trees hit EXR_LIMIT (world-0208, buddhist-0366, idpf-0381). The two invalid manifest resources in buddhist-0231 and buddhist-0360 each contain an encoded line feed in a filename. The strict URI parser rejects control characters. The package in buddhist-0345 also failed independent XML parsing. No parser limits or path rules were relaxed. Keep the host fallback for these cases.
