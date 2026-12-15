@@ -28,14 +28,15 @@ def percentiles(values):
     return [round(values[ceil(len(values)*p/100)-1], 4) for p in (50, 95, 99)]
 
 
-def summarize():
-    inputs = json.loads(MANIFEST.read_bytes())["documents"]
+def summarize(fresh=False):
+    source = ROOT / "blind-2/manifest.json" if fresh else MANIFEST
+    inputs = json.loads(source.read_bytes())["documents"]
     expected = {r["id"]: r for r in inputs}
     check(len(inputs) == len(expected) == len({r["sha256"] for r in inputs}) == 2000, "manifest")
-    meta, *rows, end = load("blind/native-all.jsonl")
-    header, *panel = load("panel.jsonl")
+    meta, *rows, end = load(source.with_name("native-all.jsonl"))
+    header, *panel = load("blind-2/panel.jsonl" if fresh else "panel.jsonl")
     check(meta["all_pages"] and end["end"] and header["per_group"] == 2 and not header["first_page"], "scope")
-    check(sha256(MANIFEST.read_bytes()).hexdigest() == meta["files"]["manifest.json"] == header["manifest"], "manifest hash")
+    check(sha256(source.read_bytes()).hexdigest() == meta["files"]["manifest.json"] == header["manifest"], "manifest hash")
     check(meta["files"]["libexreader.dll"] == header["files"]["libexreader.dll"][1], "library")
     check(Counter(r["id"] for r in rows) == Counter(expected.keys()), "census coverage")
     groups = defaultdict(list)
@@ -90,4 +91,7 @@ def summarize():
 
 
 if __name__ == "__main__":
-    print(json.dumps(summarize(), indent=2))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fresh", action="store_true", help="Review the second blind corpus")
+    print(json.dumps(summarize(parser.parse_args().fresh), indent=2))

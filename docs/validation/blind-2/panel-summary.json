@@ -1,0 +1,337 @@
+{
+  "diagnostic": {
+    "totals": {
+      "files": 1600,
+      "expected_pages": 33283,
+      "opened": 1519,
+      "rendered_files": 1497,
+      "rendered_pages": 28190,
+      "extracted_pages": 28219,
+      "white": 6,
+      "replacements": 51620
+    },
+    "failures": {
+      "document / Invalid PDF Standard security dictionary": 80,
+      "draw / Paint source clip scan exceeds work budget": 14,
+      "draw / Invalid PDF font name": 9,
+      "text / Invalid PDF font name": 9,
+      "draw / Invalid or singular canvas stroke matrix": 5,
+      "draw / PDF content/Form operation budget exceeded": 3,
+      "text / PDF content/Form operation budget exceeded": 3,
+      "draw / PDF image exceeds display or source limits": 2,
+      "draw / PDF group blending space must be a device space": 2,
+      "draw / Invalid PDF value token": 2,
+      "text / Invalid PDF value token": 2,
+      "draw / PDF page font cache exceeds 128 fonts": 2,
+      "text / PDF page font cache exceeds 128 fonts": 2,
+      "draw / Unsupported or invalid PDF color space": 1,
+      "draw / Missing PDF text resource": 1,
+      "text / Missing PDF text resource": 1,
+      "draw / Compound path scan exceeds budget": 1,
+      "draw / Invalid PDF font dictionary, widths or program": 1,
+      "text / Invalid PDF font dictionary, widths or program": 1,
+      "draw / Oversized PDF image requires 8-bit gray or RGB samples": 1,
+      "draw / Vector raster work budget exceeded": 1,
+      "document / TimeoutError": 1,
+      "draw / PDF tiling pattern overlap exceeds 256 cells": 1,
+      "draw / Invalid PDF line style or alpha graphics state": 1
+    }
+  },
+  "holdout": {
+    "totals": {
+      "files": 400,
+      "expected_pages": 6997,
+      "opened": 386,
+      "rendered_files": 382,
+      "rendered_pages": 6548,
+      "extracted_pages": 6554,
+      "white": 1,
+      "replacements": 2676
+    },
+    "failures": {
+      "document / Invalid PDF Standard security dictionary": 14,
+      "draw / PDF decompression work budget exceeded": 3,
+      "draw / Oversized PDF image requires 8-bit gray or RGB samples": 2,
+      "draw / Vector stroke work budget exceeded": 1,
+      "text / PDF content/Form operation budget exceeded": 1,
+      "draw / PDF image exceeds display or source limits": 1
+    }
+  },
+  "all": {
+    "totals": {
+      "files": 2000,
+      "expected_pages": 40280,
+      "opened": 1905,
+      "rendered_files": 1879,
+      "rendered_pages": 34738,
+      "extracted_pages": 34773,
+      "white": 7,
+      "replacements": 54296
+    },
+    "failures": {
+      "document / Invalid PDF Standard security dictionary": 94,
+      "draw / Paint source clip scan exceeds work budget": 14,
+      "draw / Invalid PDF font name": 9,
+      "text / Invalid PDF font name": 9,
+      "draw / Invalid or singular canvas stroke matrix": 5,
+      "text / PDF content/Form operation budget exceeded": 4,
+      "draw / PDF image exceeds display or source limits": 3,
+      "draw / Oversized PDF image requires 8-bit gray or RGB samples": 3,
+      "draw / PDF decompression work budget exceeded": 3,
+      "draw / PDF content/Form operation budget exceeded": 3,
+      "draw / PDF group blending space must be a device space": 2,
+      "draw / Invalid PDF value token": 2,
+      "text / Invalid PDF value token": 2,
+      "draw / PDF page font cache exceeds 128 fonts": 2,
+      "text / PDF page font cache exceeds 128 fonts": 2,
+      "draw / Vector stroke work budget exceeded": 1,
+      "draw / Unsupported or invalid PDF color space": 1,
+      "draw / Missing PDF text resource": 1,
+      "text / Missing PDF text resource": 1,
+      "draw / Compound path scan exceeds budget": 1,
+      "draw / Invalid PDF font dictionary, widths or program": 1,
+      "text / Invalid PDF font dictionary, widths or program": 1,
+      "draw / Vector raster work budget exceeded": 1,
+      "document / TimeoutError": 1,
+      "draw / PDF tiling pattern overlap exceeds 256 cells": 1,
+      "draw / Invalid PDF line style or alpha graphics state": 1
+    }
+  },
+  "panel_pages": 595,
+  "native": {
+    "opened": 37,
+    "complete": 36,
+    "text": 37,
+    "failures": {
+      "rieti-0001": [
+        "open / Invalid PDF Standard security dictionary"
+      ],
+      "rieti-0002": [
+        "open / Invalid PDF Standard security dictionary"
+      ],
+      "rieti-0008": [
+        "open / Invalid PDF Standard security dictionary"
+      ],
+      "alg-0007": [
+        "render p2 / Oversized PDF image requires 8-bit gray or RGB samples"
+      ]
+    },
+    "paired": 36,
+    "warm_ms": [
+      199.1749,
+      794.129,
+      1021.52
+    ],
+    "first_ms": [
+      21.4938,
+      96.3095,
+      418.4178
+    ],
+    "init_ms": [
+      2.5073,
+      3.7776,
+      9.8586
+    ],
+    "peak_mib": [
+      37.5312,
+      129.1016,
+      130.2188
+    ]
+  },
+  "pdfium": {
+    "opened": 40,
+    "complete": 40,
+    "text": 40,
+    "failures": {},
+    "paired": 36,
+    "warm_ms": [
+      126.3361,
+      487.5764,
+      566.4617
+    ],
+    "first_ms": [
+      39.8858,
+      98.9601,
+      246.9587
+    ],
+    "init_ms": [
+      128.6166,
+      206.678,
+      214.8535
+    ],
+    "peak_mib": [
+      48.0078,
+      80.5898,
+      115.3594
+    ]
+  },
+  "mupdf": {
+    "opened": 40,
+    "complete": 40,
+    "text": 40,
+    "failures": {},
+    "paired": 36,
+    "warm_ms": [
+      127.3984,
+      515.5598,
+      540.807
+    ],
+    "first_ms": [
+      58.0502,
+      139.8253,
+      297.5061
+    ],
+    "init_ms": [
+      102.4843,
+      155.5732,
+      169.1649
+    ],
+    "peak_mib": [
+      66.0391,
+      102.3555,
+      132.5195
+    ]
+  },
+  "wasm": {
+    "opened": 37,
+    "complete": 36,
+    "text": 37,
+    "failures": {
+      "rieti-0001": [
+        "open / Error: Invalid PDF Standard security dictionary"
+      ],
+      "rieti-0002": [
+        "open / Error: Invalid PDF Standard security dictionary"
+      ],
+      "rieti-0008": [
+        "open / Error: Invalid PDF Standard security dictionary"
+      ],
+      "alg-0007": [
+        "render p2 / Error: Oversized PDF image requires 8-bit gray or RGB samples"
+      ]
+    },
+    "paired": 36,
+    "warm_ms": [
+      220.1498,
+      1130.8483,
+      1288.5209
+    ],
+    "first_ms": [
+      81.6024,
+      512.0772,
+      898.1854
+    ],
+    "init_ms": [
+      22.8823,
+      102.065,
+      277.9848
+    ],
+    "peak_mib": [
+      92.2109,
+      193.3945,
+      224.7734
+    ]
+  },
+  "pdfjs": {
+    "opened": 40,
+    "complete": 40,
+    "text": 40,
+    "failures": {},
+    "paired": 36,
+    "warm_ms": [
+      592.333,
+      2220.2013,
+      2322.0073
+    ],
+    "first_ms": [
+      205.5845,
+      392.3298,
+      1671.8661
+    ],
+    "init_ms": [
+      108.8975,
+      148.2745,
+      184.6638
+    ],
+    "peak_mib": [
+      153.0781,
+      475.0195,
+      897.4805
+    ]
+  },
+  "native-pdfium": {
+    "ssim": [
+      32,
+      0.9280648
+    ],
+    "mae": [
+      32,
+      5.8758818
+    ],
+    "similarity": [
+      37,
+      0.9609647
+    ],
+    "geometry_mismatches": 4
+  },
+  "native-mupdf": {
+    "ssim": [
+      33,
+      0.9606799
+    ],
+    "mae": [
+      33,
+      3.9438009
+    ],
+    "similarity": [
+      37,
+      0.979693
+    ],
+    "geometry_mismatches": 3
+  },
+  "pdfium-mupdf": {
+    "ssim": [
+      36,
+      0.9096958
+    ],
+    "mae": [
+      36,
+      6.2706501
+    ],
+    "similarity": [
+      40,
+      0.9754655
+    ],
+    "geometry_mismatches": 4
+  },
+  "wasm-pdfjs": {
+    "ssim": [
+      36,
+      0.9907502
+    ],
+    "mae": [
+      36,
+      1.4540077
+    ],
+    "similarity": [
+      37,
+      0.986764
+    ],
+    "geometry_mismatches": 0
+  },
+  "native-wasm": {
+    "ssim": [
+      36,
+      1.0
+    ],
+    "mae": [
+      36,
+      0.0
+    ],
+    "similarity": [
+      37,
+      1.0
+    ],
+    "geometry_mismatches": 0
+  }
+}
