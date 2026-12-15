@@ -5,6 +5,8 @@ import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
+part 'pdf.dart';
+
 enum BookFormat {
   txt(1),
   html(2),

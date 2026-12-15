@@ -1,0 +1,21 @@
+name: exreader_preview
+publish_to: none
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  exreader_local:
+    path: ../../bindings/flutter
+  file_selector: ^1.0.3
+  shared_preferences: ^2.3.2
+  material_ui: ^1.1.0
+  crypto: ^3.0.6
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/NotoSans-Regular.ttf
+    - assets/NotoSans-OFL.txt

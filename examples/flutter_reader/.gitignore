@@ -1,0 +1,4 @@
+assets/
+build/
+.dart_tool/
+.flutter-plugins-dependencies

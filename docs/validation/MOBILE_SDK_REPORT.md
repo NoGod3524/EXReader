@@ -1,5 +1,7 @@
 # Mobile SDK status
 
+See the [updated SDK and Flutter review](FLUTTER_READER.md) for the a5bba1dfc downloads, Flutter host checks and remaining device gaps.
+
 Yinuo Xu · 2026-12-14
 
 | Target | Current integration point | Current run |
