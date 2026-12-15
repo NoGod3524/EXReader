@@ -2,6 +2,27 @@
 
 Yinuo Xu · 2026-12-15
 
+## Native whole-document regression · 2026-12-15
+
+The [paired log](native-ab.jsonl) compares [aaad9e7e9](https://github.com/NoGod3524/EXReader/commit/aaad9e7e9) (base15.dll) with [374f5f4fe](https://github.com/NoGod3524/EXReader/commit/374f5f4fe) (libexreader.dll), PDFium via pypdfium2 5.15.2 and PyMuPDF 1.28.2. Each engine completed all 40 documents and 595 pages. All files, including the former holdouts, are now regression inputs. Both native builds used GCC 16.2 Release on the same Windows machine. The two EXReader builds returned equal normalized text hashes and identical lists of all-white pages.
+
+| Reader | First page P50 (ms) | Whole document P50 / P95 / P99 (ms) | Sum of document medians (s) |
+| --- | ---: | ---: | ---: |
+| EXReader before | 42.99 | 409.95 / 1192.18 / 2561.49 | 22.33 |
+| EXReader after | 39.30 | 335.64 / 1344.82 / 2565.52 | 20.53 |
+| PDFium | 78.02 | 263.29 / 702.05 / 1304.65 | 13.48 |
+| MuPDF | 112.84 | 297.43 / 744.01 / 1200.30 | 14.42 |
+
+The new small-font raster path improved whole-document P50 by 18.1% and total time by 8.1%. It won 26 of 40 comparisons against the baseline, 11 against PDFium and 15 against MuPDF. The P95 increased 12.8%. Three of the four slowest documents contain large scans or dense artwork. Per-file timing varied even for unchanged output. This small sample cannot establish a general speed advantage.
+
+The first experimental display curve lowered text contrast and was discarded. The final path preserves geometric coverage on newly accelerated fonts. Pixel hashes changed on 22 documents. Mean SSIM against PDFium rose from 0.924687 to 0.924831 (36 matching grids), and against MuPDF from 0.958304 to 0.958980 (37). Individual pages can still differ. The figures below for the older five-engine panel use a different build and completion set.
+
+For each document, engine order rotates and reverses over eight cases. Each worker opens and draws the whole document at 640 px three times. The first pass provides first-page timing and captures pixels. The median of the remaining two open-plus-draw samples contributes to the distribution above, using nearest ranks. The timers include bitmap conversion to RGBA and exclude hashing, extraction and file I/O. Recompute with `python -B tools/production_corpus/check_native_ab.py`. To rerun with the same corpus, supply WORK/native/libexreader.dll, WORK/native/CMakeCache.txt, the earlier DLL with a distinct filename, and the corpus and reference runtime described below.
+
+```sh
+python -B tools/hell_corpus/independent.py WORK OUT --native-only --baseline base15.dll --manifest docs/validation/blind-2/manifest.json --per-group 2
+```
+
 ## Shading and colour
 
 At the parent engine revision, Emscripten compiled both PDF shading units with -Oz. The [candidate](https://github.com/NoGod3524/EXReader/commit/c8f4c033a) uses -Os for gradients and -O2 for meshes. Native code is unchanged. Optimizing both files with -O3 produced 2,471,261 bytes, above the 2.35 MiB cap. The selected Emscripten 4.0.21 module is 2,462,659 bytes, 1,040,229 with Node Brotli defaults. No change to rendering limits or work accounting.
