@@ -7,7 +7,7 @@ from pathlib import Path
 from statistics import mean, median
 import sys
 
-from review import ROOT, check, percentiles
+from review import ROOT, check, load, percentiles
 
 
 def audit(path, prior=None):
@@ -73,6 +73,42 @@ def audit(path, prior=None):
     return result
 
 
+def check_first_page():
+    base = ROOT / "blind-2"
+    prior = (base / "native-profile.jsonl").read_bytes().replace(b"\r\n", b"\n")
+    meta, *rows, end = load("blind-2/first-repeat.jsonl")
+    expected = max([json.loads(line) for line in prior.splitlines()[1:]],
+                   key=lambda r: r["runs"]["native"]["trials"][0][1])
+    panel, *current = load("blind-2/native-jbig2.jsonl")
+    check(meta["panel"] in {sha256(prior).hexdigest(),
+                             sha256(prior.replace(b"\n", b"\r\n")).hexdigest()}, "prior panel")
+    check(len(rows) == 8 and meta["width"] == 640 and meta["id"] == expected["id"], "cold sample")
+    files = json.loads((base / "manifest.json").read_bytes())["documents"]
+    check(meta["sha256"] == next(r["sha256"] for r in files if r["id"] == meta["id"]), "input")
+    check(meta["git"] == panel["git"] == "f01f864ffb9d5f8668d5b25a9d6b3b45396816c6", "JBIG2 build")
+    for key, filename in (("baseline", "base21.dll"), ("native", "libexreader.dll")):
+        check(meta["libraries"][key] == panel["files"][filename][1], filename)
+    for item, old in zip(current, map(json.loads, prior.splitlines()[1:])):
+        check(item["id"] == old["id"], "panel order")
+        for field in ("rgba_sha256", "text_sha256"):
+            check(item["runs"]["native"][field] == item["runs"]["baseline"][field] ==
+                  old["runs"]["native"][field], item["id"])
+    engines = ["baseline", "native", "pdfium", "mupdf"]
+    hashes = {}
+    for i, row in enumerate(rows):
+        order = engines[i % 4:] + engines[:i % 4]
+        check(row["round"] == i and list(row["runs"]) == (order[::-1] if i >= 4 else order),
+              "engine rotation")
+        for key, run in row["runs"].items():
+            check(run["rendered"] and run["targets"] == 1 and run["text_ok"] and
+                  not run.get("errors") and len(run["trials"]) == 3, key)
+            pair = (run["rgba_sha256"], run["text_sha256"])
+            check(hashes.setdefault("native" if key == "baseline" else key, pair) == pair, key)
+    actual = {k: median(row["runs"][k]["trials"][0][1] for row in rows) for k in engines}
+    check(actual == end["first_ms"], "cold first-page timings")
+    return actual
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         summary = audit(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else None)
@@ -80,5 +116,7 @@ if __name__ == "__main__":
         original = ROOT / "blind-2/native-ab.jsonl"
         combined = ROOT / "blind-2/native-final.jsonl"
         summary = {"embedded": audit(original), "combined": audit(combined, original),
-                   "profile": audit(ROOT / "blind-2/native-profile.jsonl", combined)}
+                   "profile": audit(ROOT / "blind-2/native-profile.jsonl", combined),
+                   "jbig2": audit(ROOT / "blind-2/native-jbig2.jsonl"),
+                   "first_repeat_ms": check_first_page()}
     print(json.dumps(summary, indent=2))

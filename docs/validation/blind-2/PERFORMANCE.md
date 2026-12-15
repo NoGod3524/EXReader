@@ -2,6 +2,23 @@
 
 Yinuo Xu · 2026-12-15
 
+## First-page tail latency
+
+The [JBIG2 run](native-jbig2.jsonl) compares a fresh build of a0fa55f3c (base21.dll) with [f01f864ff](https://github.com/NoGod3524/EXReader/commit/f01f864ff) on the same PC. All 40 documents and 595 pages completed. Pixel and normalized text hashes matched the baseline and the earlier profile run.
+
+| Engine | First page P50 / P95 / P99 (ms) | Whole document P50 / P95 / P99 (ms) |
+| --- | ---: | ---: |
+| EXReader before | 17.79 / 64.82 / 370.93 | 161.96 / 530.97 / 570.78 |
+| EXReader after | 18.06 / 66.07 / 83.76 | 133.61 / 498.23 / 665.21 |
+| PDFium | 33.87 / 57.66 / 262.65 | 137.15 / 385.52 / 527.74 |
+| MuPDF | 49.51 / 82.18 / 262.32 | 138.83 / 383.63 / 564.08 |
+
+At this sample size P99 is the maximum. It fell 77.4% on first pages. The slowest first page shifted from indot-0001 to indot-0006. First-page P50 and P95 and the whole-document maximum rose. Most of the panel does not exercise JBIG2. Differences on unrelated files are subject to timing variation.
+
+The prior panel selected indot-0001 for [eight additional runs](first-repeat.jsonl) in fresh workers, rotating and reversing the order of the four readers. The first open and render took a median 363.10 ms before and 68.93 ms after, against PDFium 248.72 ms and MuPDF 245.98 ms. These are fresh processes with potentially warm OS caches. The optimization combines aligned bytes and batches zero decisions only when arithmetic state and previous rows prove the entire run. The differential test checks 144 cases against the general decoder, including final arithmetic registers, input cursor, probability states and work counts.
+
+Repeat with `python -B tools/hell_corpus/repeat_first.py WORK base21.dll OUT` and the four-reader command below with base21.dll. Verify the evidence using `python -B tools/production_corpus/check_native_ab.py`.
+
 ## Native outline reuse and image sampling · 2026-12-15
 
 The [new panel](native-profile.jsonl) compares [4a2e29006](https://github.com/NoGod3524/EXReader/commit/4a2e29006) (base18.dll) with [1d2e8e1f1](https://github.com/NoGod3524/EXReader/commit/1d2e8e1f1). Both were built locally in Release mode with GCC 16.2 on Windows x64. All four engines opened and rendered all 595 pages in the same 40 documents at 640 px. Every EXReader raster and normalized text digest matched both the baseline and the preceding combined run. The method and engine order are described below.
