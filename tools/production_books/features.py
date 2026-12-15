@@ -21,7 +21,11 @@ patterns = {
 }
 patterns = {k:re.compile(v,re.I) for k,v in patterns.items()}
 rows = []
-for book in json.loads((root / "manifest.json").read_bytes())["documents"]:
+extra = sys.argv[2:] == ["--all"]
+books = json.loads((root / "manifest.json").read_bytes())["documents"]
+if extra:
+    books += json.loads((root / "supplement.json").read_bytes())["documents"]
+for book in books:
     path = Path(sys.argv[1]) / book["file"]
     if digest(path.read_bytes()) != book["sha256"]:
         sys.exit("Wrong input: " + book["file"])
@@ -37,4 +41,5 @@ for book in json.loads((root / "manifest.json").read_bytes())["documents"]:
     rows.append(dict(file=book["file"],largest_html_bytes=largest,signals=sorted(hits)))
 counts = {k:sum(k in row["signals"] for row in rows) for k in patterns}
 print(counts)
-(root / "features.json").write_text(json.dumps(dict(counts=counts,documents=rows), indent=2)+"\n", encoding="utf-8")
+output = root / ("features-500.json" if extra else "features.json")
+output.write_text(json.dumps(dict(counts=counts,documents=rows), indent=2)+"\n", encoding="utf-8")
