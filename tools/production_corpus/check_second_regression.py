@@ -15,7 +15,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def verify(path, full=False, performance=False):
+def verify(path, full=False, performance=False, exact=False):
     baseline = (BASE / "native-all.jsonl").read_bytes()
     manifest = (BASE / "manifest.json").read_bytes()
     original = [json.loads(line) for line in baseline.splitlines()[1:-1]]
@@ -31,6 +31,8 @@ def verify(path, full=False, performance=False):
         require(len(expected) == 2000 and meta["scope"] == "blind-2", "full cohort")
         engine = ("d9511491dda120fc3a420a43672828fdeae867fe" if performance else
                   "f6041eda0324723d7fabec1657708abf2d0ed3a3")
+        if exact:
+            engine = "1d2e8e1f1bf18c3b0f09598bca6bbc340f43e8cb"
         require(meta["engine_source"] == engine, "engine revision")
     else:
         require(meta["baseline_sha256"] == sha256(baseline).hexdigest(), "baseline changed")
@@ -60,16 +62,24 @@ def verify(path, full=False, performance=False):
     if full:
         require(pages == 40280, "total pages")
         previous_log = "regression-all.jsonl" if performance else "regression-121.jsonl"
+        if exact:
+            previous_log = "regression-final.jsonl"
         previous = [json.loads(line) for line in (BASE / previous_log).read_bytes().splitlines()[1:-1]]
         changed = [r["id"] for r in previous if results[r["id"]]["rgba"] != r["rgba"]]
         if performance:
-            panel = json.loads((BASE / "native-final.jsonl").read_bytes().splitlines()[0])
+            panel_name = "native-profile.jsonl" if exact else "native-final.jsonl"
+            panel = json.loads((BASE / panel_name).read_bytes().splitlines()[0])
+            require(meta["engine_source"] == panel["git"], "panel source")
             require(meta["files"]["libexreader.dll"] == panel["files"]["libexreader.dll"][1], "panel DLL")
             for r in previous:
                 current = results[r["id"]]
                 require(current["text"] == r["text"], r["id"] + " text changed")
                 require(current["white_pages"] == r["white_pages"], r["id"] + " white pages changed")
-            print(f"{len(changed)} documents changed pixels after font raster changes")
+            if exact:
+                require(not changed, f"pixel differences after optimization: {changed}")
+                print("All 2,000 pixel and text hashes match the previous full run")
+            else:
+                print(f"{len(changed)} documents changed pixels after font raster changes")
         else:
             require(not changed, f"render changes since compatibility fixes: {changed}")
     print(f"{len(rows)} files, {pages} pages, {white} white pages, {replacements} U+FFFD")
@@ -80,3 +90,4 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:
         verify(BASE / "regression-all.jsonl", full=True)
         verify(BASE / "regression-final.jsonl", full=True, performance=True)
+        verify(BASE / "regression-profile.jsonl", full=True, performance=True, exact=True)

@@ -6,7 +6,13 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
-### Final Windows native regression
+### Latest Windows native regression
+
+[1d2e8e1f1](https://github.com/NoGod3524/EXReader/commit/1d2e8e1f1) completed [2,000 documents and 40,280 pages](regression-profile.jsonl) at 640 px with three lanes and the original 30-second timeout. Every document matched the preceding build's raster digest, text digest and white-page list. The seven white pages and the literal replacement in acl24-0185 remain unchanged. The same Windows DLL ran the [paired performance comparison](PERFORMANCE.md). All 605 CTest cases passed. The hash comparison tests output stability at this resolution. It does not establish visual correctness at other scales or on other platforms.
+
+Run `python -B tools/production_corpus/check_second_regression.py` for the full chain and `python -B tools/production_corpus/check_native_ab.py` for the native benchmark panels.
+
+### Earlier Windows native regression
 
 The [performance build](https://github.com/NoGod3524/EXReader/commit/d9511491d) completed [all 2,000 documents](regression-final.jsonl) and 40,280 pages at width 640, on three lanes with the same 30-second timeout. All per-document text hashes and the seven white-page locations match the earlier text build. The only replacement character remains in acl24-0185. The DLL hash matches the [final benchmark](PERFORMANCE.md). All 605 CTest cases passed.
 

@@ -2,6 +2,23 @@
 
 Yinuo Xu · 2026-12-15
 
+## Native outline reuse and image sampling · 2026-12-15
+
+The [new panel](native-profile.jsonl) compares [4a2e29006](https://github.com/NoGod3524/EXReader/commit/4a2e29006) (base18.dll) with [1d2e8e1f1](https://github.com/NoGod3524/EXReader/commit/1d2e8e1f1). Both were built locally in Release mode with GCC 16.2 on Windows x64. All four engines opened and rendered all 595 pages in the same 40 documents at 640 px. Every EXReader raster and normalized text digest matched both the baseline and the preceding combined run. The method and engine order are described below.
+
+| Reader | First page P50 (ms) | Whole document P50 / P95 / P99 (ms) | Sum of document medians (s) |
+| --- | ---: | ---: | ---: |
+| EXReader before | 17.62 | 144.77 / 558.79 / 719.60 | 8.62 |
+| EXReader after | 17.02 | 138.63 / 507.59 / 603.14 | 8.01 |
+| PDFium | 33.63 | 128.97 / 377.55 / 528.71 | 6.88 |
+| MuPDF | 47.35 | 138.16 / 398.87 / 538.96 | 7.17 |
+
+Whole-document time fell 4.2% at P50, 9.2% at P95 and 7.1% in aggregate. EXReader finished sooner on 28 documents against the baseline, 20 against PDFium and 22 against MuPDF. Both references retained lower aggregate time and P95. First-page P99, the maximum on this panel, rose from 353.29 to 423.31 ms. Compare within this run only. Baseline times varied substantially across runs, and two timed trials per file cannot resolve small differences reliably.
+
+The painter retains up to 256 small scaled outlines during one paint operation. Each use applies the original FreeType subpixel translation and raster work charge. Black glyphs over opaque pixels use the existing byte truncation. On SSE2, eligible opaque images reuse vertical samples across the row. Near rounding ties, fractional coverage, masks and non-default rounding retain double-precision sampling. Experiments with cross-page font dictionaries and extra CID bitmap entries had inconsistent gains and were excluded.
+
+Reproduce with the command below using base18.dll in place of base15.dll. Run `python -B tools/production_corpus/check_native_ab.py` to validate the three panels and compare digests. These measurements cover the native Windows SDK only.
+
 ## Native whole-document regression · 2026-12-15
 
 ### Final combined result

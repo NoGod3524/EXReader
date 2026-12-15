@@ -38,13 +38,20 @@ def audit(path, prior=None):
         check(runs["native"].get("white_targets") == runs["baseline"].get("white_targets"), name)
     if prior is not None:
         old_meta, *old_rows = map(json.loads, prior.read_bytes().splitlines())
-        check(old_meta["files"]["base15.dll"] == meta["files"]["base15.dll"], "different baseline")
+        if "base15.dll" in meta["files"]:
+            check(old_meta["files"]["base15.dll"] == meta["files"]["base15.dll"], "different baseline")
+        else:
+            check("base18.dll" in meta["files"] and meta["git"] == "1d2e8e1f1bf18c3b0f09598bca6bbc340f43e8cb",
+                  "unexpected profile run")
         check(len(old_rows) == len(rows), "incomplete earlier run")
         for old, row in zip(old_rows, rows):
             check(old["id"] == row["id"], "different panel order")
             for digest in ("rgba_sha256", "text_sha256"):
                 check(old["runs"]["native"][digest] == row["runs"]["native"][digest],
-                      f"substitute cache changed {digest} on {row['id']}")
+                      f"optimization changed {digest} on {row['id']}")
+                if "base18.dll" in meta["files"]:
+                    check(row["runs"]["baseline"][digest] == row["runs"]["native"][digest],
+                          f"baseline mismatch on {row['id']}")
     times = {}
     for engine in engines:
         runs = [row["runs"][engine] for row in rows]
@@ -71,6 +78,7 @@ if __name__ == "__main__":
         summary = audit(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else None)
     else:
         original = ROOT / "blind-2/native-ab.jsonl"
-        summary = {"embedded": audit(original),
-                   "combined": audit(ROOT / "blind-2/native-final.jsonl", original)}
+        combined = ROOT / "blind-2/native-final.jsonl"
+        summary = {"embedded": audit(original), "combined": audit(combined, original),
+                   "profile": audit(ROOT / "blind-2/native-profile.jsonl", combined)}
     print(json.dumps(summary, indent=2))
