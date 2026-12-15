@@ -102,3 +102,9 @@ target_link_options(exreader_web PRIVATE -Oz --no-entry -sMODULARIZE -sEXPORT_ES
   -sASYNCIFY_REMOVE=exr_control_cancel,web_edit,web_edit_fields
   "-sEXPORTED_FUNCTIONS=['_malloc','_free']" "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','UTF8ToString','ccall']")
 set_target_properties(exreader_web PROPERTIES OUTPUT_NAME exreader SUFFIX ".js")
+
+# Keep the per-pixel shading loops optimized within the web size budget.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_shading.c"
+  TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -Os)
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_shading_mesh.c"
+  TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -O2)
