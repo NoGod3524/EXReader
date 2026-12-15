@@ -41,6 +41,7 @@ exr_status exr_pdf_face_open_shared(FT_Library library,const exr_pdf_font *font,
                                      const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error);
 void exr_pdf_face_close(exr_pdf_face *face);
 size_t exr_pdf_face_memory(const exr_pdf_face *face);
+int exr_pdf_substitute_fractional(const exr_pdf_face *face,const exr_pdf_character *ch);
 exr_status exr_pdf_face_glyph(exr_pdf_face *face,const exr_pdf_character *character,uint32_t *glyph,exr_error *error);
 /* A successful mask borrows the glyph slot until the next face operation.
    Unsupported sizes/transforms leave channels zero for the outline path. */

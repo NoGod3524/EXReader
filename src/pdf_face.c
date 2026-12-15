@@ -294,10 +294,13 @@ static double width_scale(const exr_pdf_face *face,const exr_pdf_character *ch,F
 /* Fit only the ink. The pen and extraction regions use PDF advances.
    Classify by the encoded name since ToUnicode can describe other text. */
 typedef struct { double height,figure; int center,lowercase,fractional; } glyph_fit;
+int exr_pdf_substitute_fractional(const exr_pdf_face *face,const exr_pdf_character *ch) {
+  return face->host_cap && (!face->figure_width || ch->width==600);
+}
 static glyph_fit substitute_fit(const exr_pdf_face *face,const exr_pdf_character *ch) {
   glyph_fit fit={1,0,0,0,0};
   const char *name=ch->glyph_name;
-  if(!face->host_cap || (face->figure_width && ch->width!=600)) return fit;
+  if(!exr_pdf_substitute_fractional(face,ch)) return fit;
   fit.fractional=1;
   int lower=name && name[0]>='a' && name[0]<='z' && !name[1];
   if(!face->figure_width) fit.lowercase=lower;

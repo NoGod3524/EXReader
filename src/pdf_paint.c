@@ -68,6 +68,7 @@ typedef struct {
 } small_glyph;
 struct pdf_painter {
   small_glyph *glyphs;
+  small_glyph *local_glyphs;
   exr_draw_sink_ex sink; FT_Library library; exr_pdf_program_fn program; void *program_context; const exr_control *control; exr_raster_work *work;
   exr_icc *cmyk_profile;
   void **borrowed_slot;
@@ -547,6 +548,24 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
         m=snapped;ox=(int)floor(m[4]);oy=(int)floor(m[5]);
         key=1+g->character.cid*16+(unsigned)((m[4]-ox)*4)+(unsigned)((m[5]-oy)*4)*4;
         slot=r->glyphs+(((key+info->dictionary*7919u)*2654435761u)>>20);
+      }
+    }
+    /* A host fallback can change between renders. Restrict reuse to the
+       current painter and face; preserve both possible FreeType placements
+       (hinted quarter x with integral y, or full 26.6 precision). */
+    if(!r->parent && !info->program && !info->composite && g->character.cid<256 && small_upright &&
+       fabs(m[4])<9999700 && fabs(m[5])<9999700) {
+      if(!r->local_glyphs) r->local_glyphs=calloc(1024,sizeof(*r->local_glyphs));
+      if(r->local_glyphs) {
+        int fractional=exr_pdf_substitute_fractional(r->fonts[i].face,&g->character);
+        /* Even a fractional face can return GID 0, which is grid fitted.
+           Include its quarter position without changing the original pen. */
+        ox=(int)floor(m[4]);oy=(int)floor(m[5]+.5);
+        unsigned dx4=(unsigned)floor((m[4]-ox)*4+.5);
+        unsigned dx64=fractional ? (unsigned)floor((m[4]-ox)*64+.5) : 0;
+        unsigned dy=fractional ? (unsigned)(32+round((oy-m[5])*64)) : 65;
+        key=1+((((unsigned)i*256+g->character.cid)*5+dx4)*65+dx64)*66+dy;
+        slot=r->local_glyphs+((key*2654435761u)>>22);
       }
     }
     if(slot && slot->key==key && slot->dictionary==info->dictionary && slot->sx==m[0] && slot->sy==m[3]) {
@@ -1145,6 +1164,7 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   active_painter=r.parent;
   while(r.group_depth) { exr_error cleanup={0};exr_status closed=end_layer_event(&r,0,&cleanup);if(status==EXR_OK && closed!=EXR_OK) { status=closed;if(e) *e=cleanup; } }
   for(i=0;i<r.font_count;i++) exr_pdf_face_close(r.fonts[i].face);
+  free(r.local_glyphs);
   if(r.outlines) {
     for(i=0;i<OUTLINE_SLOTS;i++) free(r.outlines[i].segments);
     free(r.outlines);
