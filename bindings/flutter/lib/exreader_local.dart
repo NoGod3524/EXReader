@@ -41,7 +41,11 @@ final class Book {
   bool _closed = false;
   Book._(this._lib, this._input, this._doc);
 
-  factory Book.open(String library, BookFormat format, Uint8List bytes) {
+  factory Book.open(String library, BookFormat format, Uint8List bytes) =>
+      Book._open(library, format, bytes, false);
+
+  factory Book._open(String library, BookFormat format, Uint8List bytes,
+      bool allowTextPreview) {
     if (bytes.isEmpty) throw const FormatException('Empty document');
     final lib = DynamicLibrary.open(library);
     final open =
@@ -53,8 +57,14 @@ final class Book {
       return using((arena) {
         final out = arena<_Doc>();
         final error = arena<_Error>();
-        final status =
+        var status =
             open(format.code, input.cast(), bytes.length, out, error);
+        // EXR_LIMIT during eager EPUB import. The native preview still
+        // validates every chapter, but retains only text and metadata.
+        if (allowTextPreview && format == BookFormat.epub && status == 6) {
+          const epubText = 12; // EXR_EPUB_TEXT
+          status = open(epubText, input.cast(), bytes.length, out, error);
+        }
         if (status != 0 || out.value == nullptr) {
           final msg = <int>[];
           for (var i = 0; i < 256 && error.ref.message[i] != 0; i++) {
@@ -113,7 +123,7 @@ final class Book {
 Future<({String title, int chapters, String text})> preview(
         String library, BookFormat format, Uint8List bytes) =>
     Isolate.run(() {
-      final doc = Book.open(library, format, bytes);
+      final doc = Book._open(library, format, bytes, true);
       try {
         return (title: doc.title, chapters: doc.chapters, text: doc.text);
       } finally {

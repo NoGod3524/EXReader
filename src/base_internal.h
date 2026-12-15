@@ -43,6 +43,7 @@ exr_status exr_decode(const void *data, size_t size, exr_buffer *buf, exr_error 
 int exr_uri_path(exr_buffer *buffer, const char *path);
 int exr_uri_decode(const char *text, size_t size, char out[2048]);
 int exr_resolve_path(const char *base, const char *href, char out[2048]);
+int exr_epub_zip_path(const char *base, const char *href, char out[2048]);
 int exr_link_case_equal(const char *a,const char *b);
 /* strtod/strtof/snprintf for one number, always with '.' whatever setlocale()
    selected. Parsing accepts only [sign]digits[.digits][exponent]; format holds

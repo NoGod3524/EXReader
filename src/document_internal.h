@@ -125,6 +125,7 @@ static inline int exr_fixed_text_space(uint32_t c) {
 exr_status exr_xml_tree_begin(exr_document *doc,size_t resource,int in_spine,int linear,
   const char *root_name,exr_xml_position_fn position,void *context,
   exr_xml_tree_parser **out,exr_error *error);
+int exr_xml_utf8_alias(const void *data, size_t n);
 exr_status exr_xml_tree_feed(exr_xml_tree_parser *parser,const void *data,size_t size,int final);
 void exr_xml_tree_free(exr_xml_tree_parser *parser);
 exr_status exr_fixed_anchor_validate(const exr_fixed_anchor *anchor,exr_error *error);

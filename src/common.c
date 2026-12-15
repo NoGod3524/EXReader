@@ -217,7 +217,7 @@ int exr_uri_path(exr_buffer *b, const char *s) {
   }
   return 1;
 }
-int exr_uri_decode(const char *s, size_t n, char out[2048]) {
+static int decode_uri(const char *s, size_t n, char out[2048], int zip_name) {
   size_t i, used = 0, at = 0;
   uint32_t cp;
   if (n >= 2048)
@@ -233,6 +233,10 @@ int exr_uri_decode(const char *s, size_t n, char out[2048]) {
       c = (unsigned char)s[++i];
       b = (unsigned)(isdigit(c) ? c - '0' : tolower(c) - 'a' + 10);
       c = (unsigned char)(a * 16 + b);
+      if (zip_name && c == '\n') {
+        out[used++] = '\n';
+        continue;
+      }
     }
     if (c < 32 || c == 127)
       return 0;
@@ -244,12 +248,15 @@ int exr_uri_decode(const char *s, size_t n, char out[2048]) {
       return 0;
   return 1;
 }
-int exr_resolve_path(const char *base, const char *href, char out[2048]) {
+int exr_uri_decode(const char *s, size_t n, char out[2048]) {
+  return decode_uri(s, n, out, 0);
+}
+static int resolve_path(const char *base, const char *href, char out[2048], int zip_name) {
   char joined[2048], decoded[2048];
   size_t len = 0, i, used = 0, segments[256], depth = 0;
   size_t href_size = strcspn(href, "#");
   const char *slash = strrchr(base, '/');
-  if (memchr(href, '?', href_size) || !exr_uri_decode(href, href_size, decoded) || decoded[0] == '/' ||
+  if (memchr(href, '?', href_size) || !decode_uri(href, href_size, decoded, zip_name) || decoded[0] == '/' ||
       strchr(decoded, ':') || strchr(decoded, '\\'))
     return 0;
   if (!decoded[0])
@@ -285,6 +292,12 @@ int exr_resolve_path(const char *base, const char *href, char out[2048]) {
   }
   out[used] = 0;
   return used > 0;
+}
+int exr_resolve_path(const char *base, const char *href, char out[2048]) {
+  return resolve_path(base, href, out, 0);
+}
+int exr_epub_zip_path(const char *base, const char *href, char out[2048]) {
+  return resolve_path(base, href, out, 1) && strchr(out, '\n') != NULL;
 }
 /* Find a delimiter outside strings/functions. Unsupported constructs are skipped as units. */
 size_t exr_css_delimiter(const char *s, size_t n, char wanted) {
