@@ -1659,7 +1659,19 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
         }
         memcpy(buffer+ring,above,row);
       }
-      for(unsigned x=0;x<w;x+=step) {
+      /* Four-row grayscale bands (including soft masks) need neither a
+         palette lookup nor a per-sample visibility count. Use the same
+         integer rounding as the general box filter. */
+      unsigned x=0;
+      if(n==1 && !image->palette && step==4 && ny==4) {
+        const unsigned char *a=rows+png,*b=a+stride,*c=b+stride,*e=c+stride;
+        for(;x+4<=w;x+=4) {
+          unsigned sum=0;
+          for(unsigned k=x;k<x+4;k++) sum+=a[k]+b[k]+c[k]+e[k];
+          *dst++=(unsigned char)((sum+8)>>4);
+        }
+      }
+      for(;x<w;x+=step) {
         unsigned nx=w-x<step ? w-x : step,area=nx*ny,sum[3]={0},visible=0;
         for(unsigned j=0;j<ny;j++) {
           const unsigned char *p=rows+j*stride+png+x*n;

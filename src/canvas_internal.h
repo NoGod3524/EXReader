@@ -38,6 +38,7 @@ struct exr_canvas {
   size_t canvas_width,canvas_height; /* device extent, independent of the active buffer */
   exr_clip_mask *spare_masks[4]; /* released masks kept for reuse within this canvas */
   exr_vector_scratch vector_scratch; /* reusable scanline workspace freed with the canvas */
+  exr_vector_polyline spare_fill;
   uint64_t path_seen[EXR_PATH_CACHE_SEEN];
   unsigned path_seen_pos,path_cache_tick;
   exr_path_cache_entry *path_cache[EXR_PATH_CACHE_SLOTS];

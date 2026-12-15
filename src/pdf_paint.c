@@ -84,6 +84,7 @@ struct pdf_painter {
   size_t mask_work;
   double mask_matrix[6];
   unsigned char text_coverage[8][256];
+  struct { double ink[4]; unsigned intent,valid; uint32_t rgb; } display_ink;
   pdf_painter *parent;
   pattern_scope *patterns;
   void *reader;
@@ -274,9 +275,24 @@ static uint32_t rgba(pdf_painter *paint,const exr_pdf_color *c,unsigned intent) 
 }
 static exr_status display_rgba(pdf_painter *r,const exr_pdf_color *c,unsigned intent,uint32_t *out,exr_error *e) {
   if(c->space!=EXR_PDF_DEVICE_CMYK) { *out=rgba(r,c,intent);return EXR_OK; }
+  /* This painter uses one document display profile. Keep exact ink values
+     and rendering intent; alpha is independent of the ICC conversion. */
+  unsigned alpha=(unsigned)floor(c->alpha*255+.5);
+  int reusable=!r->control || !r->control->cancelled;
+  if(reusable && r->display_ink.valid && r->display_ink.intent==intent &&
+     !memcmp(r->display_ink.ink,c->values,sizeof(r->display_ink.ink))) {
+    *out=r->display_ink.rgb|alpha;
+    return EXR_OK;
+  }
   double rgb[3];
   exr_status status=exr_pdf_display_cmyk(r->file,c->values,intent,r->control,rgb,e);
-  if(status==EXR_OK) *out=converted_rgb(rgb,(unsigned)floor(c->alpha*255+.5));
+  if(status==EXR_OK) {
+    *out=converted_rgb(rgb,alpha);
+    if(reusable) {
+      memcpy(r->display_ink.ink,c->values,sizeof(r->display_ink.ink));
+      r->display_ink.intent=intent;r->display_ink.rgb=*out&0xffffff00u;r->display_ink.valid=1;
+    }
+  }
   return status;
 }
 static void cmyk_color(exr_icc *profile,const exr_pdf_color *c,double out[4]) {
@@ -548,7 +564,11 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
         snapped[4]=floor(m[4]*4+.5)/4;snapped[5]=floor(m[5]*4+.5)/4;
         m=snapped;ox=(int)floor(m[4]);oy=(int)floor(m[5]);
         key=1+g->character.cid*16+(unsigned)((m[4]-ox)*4)+(unsigned)((m[5]-oy)*4)*4;
-        slot=r->glyphs+(((key+info->dictionary*7919u)*2654435761u)>>20);
+        /* Text fitting can alternate several widths for the same glyph.
+           Mix scale into the bucket only; a hit still requires both exact
+           transform scales and the original quarter-pixel phases. */
+        unsigned scale=(unsigned)(m[0]*1048576.)+257u*(unsigned)(-m[3]*1048576.);
+        slot=r->glyphs+(((key+info->dictionary*7919u+scale*65537u)*2654435761u)>>20);
       }
     }
     /* A host fallback can change between renders. Restrict reuse to the
@@ -575,7 +595,7 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       status=exr_control_cancel(r->control,e);
     } else {
       status=exr_pdf_face_mask_cached(r->fonts[i].face,&g->character,m,&mask,&x,&y,r->work,r->control,e,
-                                      !r->parent && small_upright && info->program ? &r->shapes : NULL);
+                                      !r->parent && small_upright ? &r->shapes : NULL);
       if(status==EXR_OK && slot && mask.channels==1 && mask.width<=16 && mask.height<=16) {
         slot->key=key;slot->dictionary=info->dictionary;slot->sx=m[0];slot->sy=m[3];
         slot->w=mask.width;slot->h=mask.height;slot->left=x-ox;slot->top=y-oy;

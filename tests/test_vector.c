@@ -148,6 +148,22 @@ static void curves(void) {
   OK(exr_vector_flatten(segments,3,transform,.125,&path,&work,NULL,&error));
   CHECK(path.contour_count==1 && path.contours[0].closed && path.point_count>2); curve_distance(&path,quadratic,2,transform,.125);
   OK(exr_vector_edges(&path,0,&edges,&count,&work,NULL,&error)); CHECK(count==path.point_count && edges[count-1].x1==path.points[0].x);
+  {
+    exr_vector_polyline spare={0},again={0};
+    exr_vector_edge small[64],*actual=NULL;
+    size_t n=0;
+    exr_raster_work repeated={0};
+    OK(exr_vector_flatten(segments,3,transform,.125,&spare,NULL,NULL,&error));
+    exr_vector_point *storage=spare.points;
+    OK(exr_vector_flatten_spare(segments,3,transform,.125,&again,&repeated,NULL,&error,&spare));
+    CHECK(!spare.points && !spare.contours && again.points==storage);
+    OK(exr_vector_edges_buffered(&again,0,&actual,&n,&repeated,NULL,&error,small,64));
+    CHECK(actual==small && n==count && repeated.used==work.used && !memcmp(actual,edges,n*sizeof(*edges)));
+    OK(exr_vector_edges_buffered(&again,0,&actual,&n,&repeated,NULL,&error,small,1));
+    CHECK(actual!=small && n==count && !memcmp(actual,edges,n*sizeof(*edges)));
+    free(actual);
+    exr_vector_polyline_free(&again);
+  }
   free(edges); exr_vector_polyline_free(&path); CHECK(!path.points && !path.contours);
   OK(exr_vector_flatten(segments,3,NULL,.05,&path,&work,NULL,&error));
   OK(exr_vector_edges(&path,1,&edges,&count,&work,NULL,&error));

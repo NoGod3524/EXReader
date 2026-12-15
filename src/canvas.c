@@ -225,8 +225,8 @@ static int repeat_rectangle(exr_canvas *c,const exr_vector_polyline *path,uint32
 }
 static exr_status fill(exr_canvas *c,const exr_vector_polyline *path,exr_fill_rule rule,uint32_t color,
                        const double *inks,exr_error *e) {
-  exr_vector_edge *edges=NULL;size_t count=0;
-  exr_status status=exr_vector_edges(path,1,&edges,&count,&c->work,&c->control,e);
+  exr_vector_edge small[64],*edges=NULL;size_t count=0;
+  exr_status status=exr_vector_edges_buffered(path,1,&edges,&count,&c->work,&c->control,e,small,64);
   if(status!=EXR_OK) return status;
   mark_path(c,path);
   exr_solid_clip cs;
@@ -243,7 +243,7 @@ static exr_status fill(exr_canvas *c,const exr_vector_polyline *path,exr_fill_ru
   if(count!=4 || !repeat_rectangle(c,path,color,inks,state))
     status=exr_vector_fill_blend_ex(&c->bitmap,edges,count,rule,color,inks,(color&255)/255.,c->clip,
       c->blend,state,&c->vector_scratch,NULL,solid_clip_info(c->clip,&cs),&c->work,&c->control,e);
-  free(edges);
+  if(edges!=small) free(edges);
   return status;
 }
 /* Coverage into a clip mask. Rasterized pixels lie within the path's extent;
@@ -385,6 +385,7 @@ void exr_canvas_free(exr_canvas *c) {
     free(l->soft_mask_owned);
   }
   path_cache_clear(c); free_spare_masks(c); exr_vector_scratch_free(&c->vector_scratch); exr_buffer_pool_clear(&c->local_pool);
+  exr_vector_polyline_free(&c->spare_fill);
   exr_icc_free(c->cmyk_profile);free(c->soft_mask_owned);free(c->layers);composite_free(c->composite);free(c->bitmap.pixels); free(c);
 }
 static size_t composite_size(const exr_bitmap *b,const exr_composite_state *state) {
@@ -395,6 +396,7 @@ static size_t composite_size(const exr_bitmap *b,const exr_composite_state *stat
 size_t exr_canvas_memory_size(const exr_canvas *c) {
   size_t bytes,i;if(!c) return 0;
   bytes=exr_icc_memory(c->cmyk_profile)+sizeof(*c)+c->pool->bytes+c->path_cache_bytes+(c->composite ? sizeof(*c->composite) : 0)+composite_size(&c->bitmap,c->composite)+(c->bitmap.pixels ? (size_t)c->bitmap.stride*c->bitmap.height : 0)+c->mask_bytes+c->full_span_bytes+c->mask_count*sizeof(exr_clip_mask)+c->layer_capacity*sizeof(*c->layers);
+  bytes+=c->spare_fill.point_capacity*sizeof(exr_vector_point)+c->spare_fill.contour_capacity*sizeof(exr_vector_contour);
   for(i=0;i<4;i++) if(c->spare_masks[i]) bytes+=sizeof(exr_clip_mask)+(size_t)c->spare_masks[i]->bitmap.stride*c->spare_masks[i]->bitmap.height;
   for(i=0;i<c->layer_depth;i++) bytes+=(size_t)c->layers[i].bitmap.stride*c->layers[i].bitmap.height+c->layers[i].group_depth*sizeof(exr_clip_mask *)+composite_size(&c->layers[i].bitmap,c->layers[i].composite)+(c->layers[i].composite ? sizeof(*c->layers[i].composite) : 0);
   return bytes;
@@ -1059,7 +1061,9 @@ static exr_status path_impl(exr_canvas *c,const exr_path_segment *segments,size_
        !cmyk_fill && !cmyk_stroke && !c->cmyk_groups && c->blend==EXR_BLEND_NORMAL && !masked_state(c)))) {
     return path_impl_cached(c,segments,count,transform,style,cmyk_fill,cmyk_stroke,e);
   }
-  if(style->flags&EXR_DRAW_FILL) status=exr_vector_flatten(segments,count,transform,.125,&flat,&c->work,&c->control,e);
+  if(style->flags&EXR_DRAW_FILL)
+    status=exr_vector_flatten_spare(segments,count,transform,.125,&flat,&c->work,&c->control,e,
+                                    c->fixed_bitmap && count<=128 ? &c->spare_fill : NULL);
 
   if(status==EXR_OK && (style->flags&EXR_DRAW_STROKE)) {
     const double *stroke=style->stroke_matrix ? style->stroke_matrix : transform ? transform : identity;
@@ -1101,7 +1105,13 @@ static exr_status path_impl(exr_canvas *c,const exr_path_segment *segments,size_
   }
 
 done:
-  exr_vector_polyline_free(&flat); exr_vector_polyline_free(&local); exr_vector_polyline_free(&dashed); exr_vector_polyline_free(&outline); return finish(c,status,e);
+  /* Keep at most one small allocation pair per fixed-page canvas. The
+     active path owns its arrays until all callbacks and fills return. */
+  if(c->fixed_bitmap && status==EXR_OK && flat.points && flat.point_capacity<=256 &&
+     flat.contour_capacity<=32 && !c->spare_fill.points && !c->spare_fill.contours)
+    c->spare_fill=flat;
+  else exr_vector_polyline_free(&flat);
+  exr_vector_polyline_free(&local); exr_vector_polyline_free(&dashed); exr_vector_polyline_free(&outline); return finish(c,status,e);
 }
 exr_status exr_canvas_path(exr_canvas *c,const exr_path_segment *segments,size_t count,const double transform_arg[6],const exr_draw_style *style,exr_error *e) {
   return path_impl(c,segments,count,transform_arg,style,NULL,NULL,e);

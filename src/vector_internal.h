@@ -23,6 +23,14 @@ typedef struct {
   exr_vector_contour *contours; size_t contour_count,contour_capacity;
 } exr_vector_polyline;
 void exr_vector_polyline_free(exr_vector_polyline *path);
+/* The optional spare transfers its owned storage to the new path. */
+exr_status exr_vector_flatten_spare(const exr_vector_segment *segments,size_t count,const double transform[6],
+                               double tolerance,exr_vector_polyline *out,exr_raster_work *work,
+                               const exr_control *control,exr_error *error,exr_vector_polyline *spare);
+/* The caller frees *out only when it differs from the supplied edge buffer. */
+exr_status exr_vector_edges_buffered(const exr_vector_polyline *path,int close_open,exr_vector_edge **out,
+                             size_t *count,exr_raster_work *work,const exr_control *control,exr_error *error,
+                             exr_vector_edge *buffer,size_t capacity);
 /* Tolerance is in transformed bitmap pixels. All output arrays are owned. */
 exr_status exr_vector_flatten(const exr_vector_segment *segments,size_t count,const double transform[6],
                                double tolerance,exr_vector_polyline *out,exr_raster_work *work,

@@ -77,6 +77,11 @@ void exr_vector_polyline_free(exr_vector_polyline *path) {
 exr_status exr_vector_flatten(const exr_vector_segment *segments,size_t count,const double transform[6],
                                double tolerance,exr_vector_polyline *out,exr_raster_work *work,
                                const exr_control *control,exr_error *error) {
+  return exr_vector_flatten_spare(segments,count,transform,tolerance,out,work,control,error,NULL);
+}
+exr_status exr_vector_flatten_spare(const exr_vector_segment *segments,size_t count,const double transform[6],
+                               double tolerance,exr_vector_polyline *out,exr_raster_work *work,
+                               const exr_control *control,exr_error *error,exr_vector_polyline *spare) {
   const double identity[6]={1,0,0,1,0,0}; flatten_reader r={0}; exr_raster_work local_work={0}; size_t i;
   if(out) memset(out,0,sizeof(*out));
   if(!out || (count && !segments) || !isfinite(tolerance) || tolerance<=0 || tolerance>1e7) return exr_fail(error,EXR_ARGUMENT,"Invalid vector path input or tolerance");
@@ -87,6 +92,11 @@ exr_status exr_vector_flatten(const exr_vector_segment *segments,size_t count,co
   if(!exr_vector_work(r.work,0)) return exr_fail(error,EXR_LIMIT,"Vector flatten work budget exceeded");
   r.control=control; r.error=error; r.status=exr_control_cancel(control,error);
   if(r.status!=EXR_OK) return r.status;
+  if(spare && count) {
+    r.path=*spare;
+    r.path.point_count=r.path.contour_count=0;
+    memset(spare,0,sizeof(*spare));
+  }
   for(i=0;i<count;i++) {
     const exr_vector_segment *segment=&segments[i]; exr_vector_point p[3]; unsigned points,k;
     if(!step(&r)) goto done;
@@ -113,6 +123,11 @@ done:
 }
 exr_status exr_vector_edges(const exr_vector_polyline *path,int close_open,exr_vector_edge **out,
                              size_t *count,exr_raster_work *work,const exr_control *control,exr_error *error) {
+  return exr_vector_edges_buffered(path,close_open,out,count,work,control,error,NULL,0);
+}
+exr_status exr_vector_edges_buffered(const exr_vector_polyline *path,int close_open,exr_vector_edge **out,
+                             size_t *count,exr_raster_work *work,const exr_control *control,exr_error *error,
+                             exr_vector_edge *buffer,size_t capacity) {
   exr_vector_edge *edges=NULL; size_t used=0,at=0,i,j; exr_raster_work local_work={0}; exr_status status;
   if(out) *out=NULL;
   if(count) *count=0;
@@ -121,7 +136,10 @@ exr_status exr_vector_edges(const exr_vector_polyline *path,int close_open,exr_v
   if(!work) work=&local_work;
   if(!exr_vector_work(work,path->point_count+path->contour_count)) return exr_fail(error,EXR_LIMIT,"Vector edge construction work budget exceeded");
   status=exr_control_cancel(control,error); if(status!=EXR_OK) return status;
-  if(path->point_count) { edges=malloc(path->point_count*sizeof(*edges)); if(!edges) return exr_fail(error,EXR_MEMORY,"Vector edge allocation failed"); }
+  if(path->point_count) {
+    edges=buffer && path->point_count<=capacity ? buffer : malloc(path->point_count*sizeof(*edges));
+    if(!edges) return exr_fail(error,EXR_MEMORY,"Vector edge allocation failed");
+  }
   for(i=0;i<path->contour_count;i++) {
     const exr_vector_contour *c=&path->contours[i];
     status=exr_control_cancel(control,error); if(status!=EXR_OK) goto done;
@@ -141,5 +159,6 @@ exr_status exr_vector_edges(const exr_vector_polyline *path,int close_open,exr_v
 invalid:
   status=exr_fail(error,EXR_ARGUMENT,"Invalid vector polyline spans or points");
 done:
-  free(edges); return status;
+  if(edges!=buffer) free(edges);
+  return status;
 }

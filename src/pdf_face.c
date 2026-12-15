@@ -398,7 +398,7 @@ exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *
      fabs(m[4])>1e7-256 || fabs(m[5])>1e7-256) return EXR_OK;
   if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
   scaled_shape *saved=NULL;
-  if(cache && !face->substitute && ft && !face->synthetic) {
+  if(cache && ft && !face->synthetic && (!face->substitute || (!face->composite && face->host_cap))) {
     if(!*cache) *cache=calloc(1,sizeof(**cache));
     if(*cache) {
       saved=&(*cache)->entries[((ch->cid+(uint32_t)((uintptr_t)face>>4))*2654435761u)>>24];
@@ -409,12 +409,14 @@ exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *
       }
     }
   }
-  if(!face->substitute && !face->composite && ch->cid<256 && face->mask_ids[ch->cid])
+  /* A simple font has one encoding per byte, including when the host
+     supplies its outlines. IDs are scoped to this specific face. */
+  if(!face->composite && ch->cid<256 && face->mask_ids[ch->cid])
     glyph=face->mask_ids[ch->cid]-1;
   else {
     status=exr_pdf_face_glyph(face,ch,&glyph,error);
     if(status!=EXR_OK) return status;
-    if(!face->substitute && !face->composite && ch->cid<256) face->mask_ids[ch->cid]=glyph+1;
+    if(!face->composite && ch->cid<256) face->mask_ids[ch->cid]=glyph+1;
   }
   if(!ft || (!glyph && face->symbols)) return EXR_OK; /* Use the outline instead of GID 0. */
   slot=ft->glyph;
@@ -440,18 +442,6 @@ exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *
       double px=point->x*sx,py=point->y*sy;
       if(!(fabs(px)<=16384 && fabs(py)<=16384)) return EXR_OK;
       point->x=(FT_Pos)round(px);point->y=(FT_Pos)round(py);
-    }
-    if(saved && slot->outline.n_points<=64 && slot->outline.n_contours<=12 &&
-       !(slot->outline.flags&FT_OUTLINE_OVERLAP)) {
-      saved->face=face;saved->cid=ch->cid;saved->sx=m[0];saved->sy=m[3];
-      saved->known=ch->glyph_known;saved->glyph=ch->glyph;
-      saved->width=ch->width;saved->declared=ch->declared_width;
-      saved->count=slot->outline.n_points;saved->contours=slot->outline.n_contours;
-      saved->flags=slot->outline.flags&~FT_OUTLINE_OWNER;
-      memcpy(saved->points,slot->outline.points,saved->count*sizeof(FT_Vector));
-      memcpy(saved->ends,slot->outline.contours,saved->contours*sizeof(short));
-      memcpy(saved->tags,slot->outline.tags,saved->count);
-      FT_Outline_Get_CBox(&slot->outline,&saved->box);
     }
     goto position;
   }
@@ -541,6 +531,18 @@ exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *
   /* Hinted stems need an integer baseline. Unhinted substitutes retain
      the PDF origin in both axes to the full 26.6 precision. */
 position:;
+  if(saved && fractional && !adjust.center && slot->outline.n_points<=64 && slot->outline.n_contours<=12 &&
+     !(slot->outline.flags&FT_OUTLINE_OVERLAP)) {
+    saved->face=face;saved->cid=ch->cid;saved->sx=m[0];saved->sy=m[3];
+    saved->known=ch->glyph_known;saved->glyph=ch->glyph;
+    saved->width=ch->width;saved->declared=ch->declared_width;
+    saved->count=slot->outline.n_points;saved->contours=slot->outline.n_contours;
+    saved->flags=slot->outline.flags&~FT_OUTLINE_OWNER;
+    memcpy(saved->points,slot->outline.points,saved->count*sizeof(FT_Vector));
+    memcpy(saved->ends,slot->outline.contours,saved->contours*sizeof(short));
+    memcpy(saved->tags,slot->outline.tags,saved->count);
+    FT_Outline_Get_CBox(&slot->outline,&saved->box);
+  }
   double phases=fractional ? 64 : 4;
   origin=floor(phases*m[4]+.5)/phases;
   FT_Outline_Translate(&slot->outline,(FT_Pos)((origin-floor(origin))*64),
