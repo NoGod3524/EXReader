@@ -45,6 +45,25 @@ def evidence(name):
 
 
 class Sample(unittest.TestCase):
+    def test_web_profile_preserves_cmyk_bytes(self):
+        from itertools import accumulate
+        from runpy import run_path
+        import zlib
+
+        pack = run_path(str(ROOT/"tools/pack_pdf_tables.py"))["pack_cmyk"]
+        original = (ROOT/"src/profiles/default_cmyk.icc.zlib").read_bytes()
+        values = pack(original).split("default_cmyk_data[] = {", 1)[1].split("};", 1)[0]
+        packed = bytes(map(int, values.strip().removesuffix(",").split(",")))
+        self.assertLess(len(packed), len(original))
+        lanes = bytes(v & 255 for v in accumulate(zlib.decompress(packed)))
+        n = len(lanes)//8
+        raw = bytearray(len(lanes))
+        for col in range(8):
+            raw[col::8] = lanes[col*n:(col+1)*n]
+        self.assertEqual(raw, zlib.decompress(original))
+        with self.assertRaises(ValueError):
+            pack(zlib.compress(b"truncated"))
+
     def test_packed_unicode_tables(self):
         import re
         from runpy import run_path
