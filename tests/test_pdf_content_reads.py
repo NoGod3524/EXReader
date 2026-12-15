@@ -625,6 +625,12 @@ def check_legacy_text(sdk, capture):
     assert symbolic('LINE10', 'a82', 82) == '\u2198'
     assert symbolic('LINE10', 'a91', 91) == '\ufffd'
     assert symbolic('LINE10', 'a8', 8, mapping(8, '2605')) == '\u2605'
+    assert symbolic('MathDesign-CH-Regular-Extension-10', 'parenleftbig5', 20) == '('
+    assert symbolic('MathDesign-CH-Regular-Extension-10', 'parenleftbig9', 20) == '\ufffd'
+    assert symbolic('MathDesign-CH-Bold-Symbol-10', 'radicallow', 13) == '\u221a'
+    assert symbolic('MathDesign-CH-Regular-Symbol-10', 'diamondmath', 42, mapping(42, '2605')) == '\u2605'
+    assert symbolic('Unrelated', 'parenleftbig5', 20) == '\ufffd'
+    assert symbolic('tcxtt', None, 96, mapping(96, 'FFFD')) == '\ufffd'
     assert symbolic('xnsh14', 'char09', 9) == '\ufffd'  # unattached dot
     assert symbolic('xnsh14', 'char41', 64) == '\ufffd'
     assert symbolic('xnsh14', 'char40', 64, mapping(64, 'FFFD')) == '\ufffd'

@@ -23,19 +23,35 @@ typedef struct { exr_pdf_file *file; const exr_control *control; exr_error error
 static int indexed_latin(const exr_pdf_font *font) {
   unsigned matches=0;
   if(font->info.kind!=EXR_PDF_TYPE3) return 0;
+  const char *family=font->info.base_name;
+  if(family && strlen(family)>7 && family[6]=='+') family+=7;
+  int palatino=family && !strcmp(family,"PalatinoLinotype-Roman");
+  int yahei=family && !strcmp(family,"MicrosoftYaHei");
   for(unsigned i=32;i<=126;i++) {
     const char *name=font->names[i];
     if(!name || !strcmp(name,".notdef")) continue;
-    if(strncmp(name,"uni000000",9) || strlen(name)!=11) return 0;
+    if(strncmp(name,"uni0000",7) || strlen(name)!=11) return 0;
     unsigned index=0;
-    for(unsigned k=9;k<11;k++) {
+    for(unsigned k=7;k<11;k++) {
       unsigned c=(unsigned char)name[k];
       if(c>='A' && c<='F') c+='a'-'A';
       if(c>='0' && c<='9') index=index*16+c-'0';
       else if(c>='a' && c<='f') index=index*16+c-'a'+10;
       else return 0;
     }
-    if(index+29!=i) return 0;
+    /* Require agreement for every declared printable slot, including
+       nonconsecutive punctuation in Palatino's original glyph order. */
+    unsigned expected=i-29;
+    if(palatino) {
+      if(i>='A' && i<='Z') expected=i-62;
+      else if(i>='a' && i<='z') expected=i+41;
+      else if(i>='0' && i<='9') expected=i+294;
+      else if(i==32) expected=561;
+      else if(i==40 || i==41) expected=i+467;
+      else if(i==45) expected=556;
+      else return 0;
+    } else if(yahei) expected=i==32 ? 3 : i-26;
+    if(index!=expected) return 0;
     matches++;
   }
   return matches>=3;
@@ -100,6 +116,16 @@ static size_t legacy_text(const exr_pdf_font *font,const char *glyph,unsigned co
   uint32_t cp=0;
   if(!name) return 0;
   if(strlen(name)>7 && name[6]=='+') name+=7;
+  if(font->info.kind==EXR_PDF_TYPE3 && glyph && !strcmp(name,"TimesNewRomanPSMT") &&
+     ((code==185 && !strcmp(glyph,"uni000000ef")) || (code==178 && !strcmp(glyph,"uni000000f0")) ||
+      (code==179 && !strcmp(glyph,"uni000000f1")) || (code==215 && !strcmp(glyph,"uni000000ee"))))
+    return exr_pdf_encode_scalar(code,out);
+  if(font->info.kind==EXR_PDF_TYPE1 && glyph && !strcmp(name,"CJHebLSm") &&
+     code==33 && !strcmp(glyph,"endofword")) return exr_pdf_encode_scalar(0x200b,out);
+  if(font->info.kind==EXR_PDF_TYPE1 && !strcmp(name,"tcxtt") && code==96)
+    return exr_pdf_encode_scalar(96,out);
+  if(font->info.kind==EXR_PDF_TRUETYPE && !font->info.program && !strcmp(name,"Symbol,Italic") &&
+     code==115) return exr_pdf_encode_scalar(0x03c3,out);
   if(!strcmp(name,"Dingbats") || !strcmp(name,"ZapfDingbats") || !strcmp(name,"ITCZapfDingbats"))
     return exr_pdf_glyph_unicode(glyph,1,out);
   if(!strcmp(name,"SymbolMT") && font->symbolic && !font->names[code]) {
@@ -147,6 +173,29 @@ static size_t legacy_text(const exr_pdf_font *font,const char *glyph,unsigned co
   } else if(glyph && !strcmp(name,"bbding")) {
     if(!strcmp(glyph,"enc-33")) cp=0x2713;
     if(!strcmp(glyph,"enc-37")) cp=0x2717;
+  } else if(glyph && (!strncmp(name,"MathDesign-CH-Regular-",22) ||
+                       !strncmp(name,"MathDesign-CH-Bold-",19))) {
+    /* MathDesign numbers its delimiter sizes. The suffix changes the
+       outline but not the corresponding character. */
+    static const struct {const char *name;uint32_t scalar;} names[]={
+      {"angleleft",0x27e8},{"angleright",0x27e9},{"barex",0x2223},{"radicallow",0x221a},
+      {"epsilon1",0x03f5},{"star",0x22c6},{"lscript",0x2113},{"lessmuch",0x226a},
+      {"greatermuch",0x226b},{"arrownortheast",0x2197},{"prime",0x2032},
+      {"negationslash",0x0338},{"mapstochar",0x22a2},{"diamondmath",0x22c4},
+      {"Nbbb",0x2115},{"Rbbb",0x211d},{"Zbbb",0x2124},{"square",0x25a1},
+      {"squaresolid",0x25a0},{"bigstar",0x2605},{"check",0x2713},
+      {"trianglerightsld",0x25b6},{"triangleleftsld",0x25c0},{"trianglesolid",0x25b2}
+    };
+    char base[64];size_t len=strlen(glyph);
+    if(len>=sizeof(base)) return 0;
+    memcpy(base,glyph,len+1);
+    if(len>4 && base[len-1]>='1' && base[len-1]<='7') {
+      if(!memcmp(base+len-4,"big",3)) base[len-4]=0;
+      else if(!strcmp(base,"tildewide1")) base[len-1]=0;
+    }
+    cp=extension_symbol(base,code);
+    for(size_t i=0;!cp && i<sizeof(names)/sizeof(*names);i++)
+      if(!strcmp(base,names[i].name)) cp=names[i].scalar;
   } else if(glyph && (family_is(name,"MSAM") || family_is(name,"MSBM") ||
             family_is(name,"CMSY") || family_is(name,"CMBSY") || family_is(name,"Cmsy") ||
             family_is(name,"CMMI") || family_is(name,"CMMIB") || family_is(name,"wasy"))) {

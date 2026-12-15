@@ -303,10 +303,54 @@ static exr_status flush_space(content_reader *r,const exr_pdf_text_glyph *next,e
   r->space.font=NULL;
   return status;
 }
+/* Some chart exporters tile a diagonal hatch with long runs of a
+   one-slot Type 3 font. Verify the decoded mask's cyclic row pattern
+   and the entire CharProc before classifying the run as artwork. */
+static exr_status hatch_op(void *context,exr_pdf_file *a,const char *op,const uint32_t *args,
+                           size_t n,exr_error *e) {
+  static const char *const ops[]={"d1","cm","q","cm","BI","Q"};
+  unsigned *step=context;
+  if(*step>=6 || strcmp(op,ops[*step])) return EXR_FORMAT;
+  if(*step==4) {
+    const unsigned char *p;size_t size;
+    exr_pdf_stream_codec codec;uint32_t parms;
+    if(n!=1) return EXR_FORMAT;
+    const exr_pdf_value *mask=exr_pdf_value_at(a,exr_pdf_get(a,args[0],"ImageMask"));
+    const exr_pdf_value *width=exr_pdf_value_at(a,exr_pdf_get(a,args[0],"Width"));
+    const exr_pdf_value *height=exr_pdf_value_at(a,exr_pdf_get(a,args[0],"Height"));
+    const exr_pdf_value *bits=exr_pdf_value_at(a,exr_pdf_get(a,args[0],"BitsPerComponent"));
+    if(!mask || !width || !height || mask->kind!=EXR_PDF_BOOL || !mask->u.integer ||
+       height->kind!=EXR_PDF_INT || height->u.integer<24 || height->u.integer>1024 ||
+       (bits && (bits->kind!=EXR_PDF_INT || bits->u.integer!=1)) ||
+       width->kind!=EXR_PDF_INT || width->u.integer!=8 ||
+       exr_pdf_image_payload(a,args[0],&p,&size,&codec,&parms,e)!=EXR_OK ||
+       codec!=EXR_PDF_STREAM_RAW || size!=(size_t)height->u.integer || size%8 || !p[0] || p[0]==255)
+      return EXR_FORMAT;
+    int left=1,right=1;
+    for(size_t i=1;i<size;i++) {
+      unsigned prev=p[i-1];
+      left&=p[i]==(unsigned char)((prev<<1)|(prev>>7));
+      right&=p[i]==(unsigned char)((prev>>1)|(prev<<7));
+    }
+    if(!left && !right) return EXR_FORMAT;
+  } else if(n!=((*step==2 || *step==5) ? 0u : 6u)) return EXR_FORMAT;
+  (*step)++;return EXR_OK;
+}
+static int hatch_run(content_reader *r,const exr_pdf_font_info *font,const unsigned char *data,size_t n) {
+  if(!r->marks || r->graphics || font->kind!=EXR_PDF_TYPE3 || font->base_name ||
+     font->first_char || font->width_count!=1 || n<32 || data[0] || memcmp(data,data+1,n-1)) return 0;
+  exr_error ignored={0};uint32_t id,res;double matrix[6];const unsigned char *p;size_t size;
+  unsigned step=0;
+  if(exr_pdf_font_type3(r->file,r->state.font,0,&id,&res,matrix,&ignored)!=EXR_OK ||
+     id==EXR_PDF_NONE || exr_pdf_stream_data(r->file,id,&p,&size,&ignored)!=EXR_OK ||
+     size>1024 || matrix[0]!=1000 || matrix[3]!=1000 || matrix[1] || matrix[2]) return 0;
+  return exr_pdf_content_ops_resources(r->file,res,p,size,hatch_op,&step,&r->inline_work,r->control,&ignored)==EXR_OK && step==6;
+}
 static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int last,exr_error *error) {
   size_t n,at=0; const unsigned char *data=exr_pdf_bytes(arena,string,&n); const exr_pdf_font_info *font;
   if(!data || exr_pdf_value_at(arena,string)->kind!=EXR_PDF_STRING || !r->state.font) return exr_fail(error,EXR_FORMAT,"PDF text needs a string and selected font");
   font=exr_pdf_font_description(r->state.font);
+  int hatch=hatch_run(r,font,data,n);
   while(at<n) {
     exr_pdf_text_glyph *g=&r->glyph;
     double scale[6]={0},matrix[6],advance,spacing;
@@ -324,6 +368,8 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
         r->simple[byte].ch=g->character;
       }
     }
+    if(hatch && !g->character.unicode_mapped && g->character.text.size==3 &&
+       !memcmp(g->character.text.utf8,"\xef\xbf\xbd",3)) g->character.text.size=0;
     scale[0]=r->state.size*r->state.scale/1000; scale[3]=r->state.size/1000; scale[5]=r->state.rise;
     if(font->vertical) { scale[4]=-g->character.vertical_x*scale[0]; scale[5]-=g->character.vertical_y*scale[3]; }
     if(!multiply(matrix,r->matrix,scale) || !multiply(g->transform,r->state.ctm,matrix)) return exr_fail(error,EXR_LIMIT,"PDF glyph transform exceeds coordinate budget");

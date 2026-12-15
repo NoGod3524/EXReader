@@ -246,7 +246,7 @@ typedef struct {
   unsigned reference_count,subset_count;
   size_t glyphs,points,record_bytes;
   size_t shape_work;
-  struct { const exr_pdf_font *font; uint16_t values[256]; } type3[32];
+  struct { const exr_pdf_font *font; uint32_t values[256]; } type3[32];
   const exr_control *control;
   exr_pdf_file *file;
   exr_font *fonts;
@@ -382,7 +382,9 @@ static uint64_t relative_outline(const FT_Outline *o) {
 
 /* Match reviewed glyphs in renumbered subsets. Some delimiter stems
    share both an outline and advance. Those require the original CID. */
-static uint32_t reviewed_outline(text_lookup *l,FT_Face face,unsigned id,unsigned cid) {
+#include "pdf_verified_text.inc"
+static uint32_t reviewed_outline(text_lookup *l,FT_Face face,unsigned id,unsigned cid,const char *family,
+                                 const char **run) {
   static const struct { uint64_t key; uint16_t advance,slot; uint32_t scalar; } entries[]={
 #include "pdf_reviewed_outlines.inc"
   };
@@ -397,6 +399,17 @@ static uint32_t reviewed_outline(text_lookup *l,FT_Face face,unsigned id,unsigne
   for(;lo<end && entries[lo].key==key;lo++)
     if(entries[lo].advance==face->glyph->advance.x && (!entries[lo].slot || entries[lo].slot==cid))
       return entries[lo].scalar;
+  lo=0;hi=end=sizeof(verified_shapes)/sizeof(*verified_shapes);
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(verified_shapes[mid].hash<key) lo=mid+1;else hi=mid;
+  }
+  for(;lo<end && verified_shapes[lo].hash==key;lo++)
+    if(verified_shapes[lo].advance==face->glyph->advance.x &&
+       !strcmp(verified_families[verified_shapes[lo].family],family)) return verified_shapes[lo].scalar;
+  for(size_t i=0;i<sizeof(verified_runs)/sizeof(*verified_runs);i++)
+    if(verified_runs[i].hash==key && verified_runs[i].advance==face->glyph->advance.x &&
+       !strcmp(verified_runs[i].family,family)) { *run=verified_runs[i].text;break; }
   return 0;
 }
 static uint32_t equation_scalar(text_lookup *l,FT_Face face,const char *name,FT_UInt id) {
@@ -690,10 +703,26 @@ static unsigned tip_angle(text_lookup *l,const exr_pdf_text_glyph *g,FT_Face fac
    supported encoding, an empty outline and its design advance. */
 static int checked_space(FT_Face face,unsigned id,unsigned cid,const char *name,int kind) {
   unsigned em=face->units_per_EM,advance=0;
+  if(kind==EXR_PDF_TYPE1 && !strcmp(name,"TT262oI00") && cid==18 && id==4) advance=451;
+  if(kind==EXR_PDF_TYPE1 && !strcmp(name,"TT362oI00") && cid==9 && id==9) advance=448;
+  if(kind==EXR_PDF_TRUETYPE && cid==32 && id==3 && !strcmp(name,"LinLibertine")) advance=512;
+  if(kind==EXR_PDF_TRUETYPE && cid==33 && id==1 && !strcmp(name,"Calibri")) advance=463;
   if(kind==EXR_PDF_TRUETYPE && cid==32 && em==256 &&
      (!strcmp(name,"MS-Gothic+1") || !strcmp(name,"MS-Mincho+2"))) advance=128;
   if(kind==EXR_PDF_TYPE1 && !strcmp(name,"Cambria") && em==1000) advance=220;
+  if(kind==EXR_PDF_CID_TYPE0 && id==3 && cid==3 && em==1000) {
+    if(!strcmp(name,"MicrosoftYaHei-GBK-EUC-H")) advance=296;
+    if(!strcmp(name,"MicrosoftYaHei-Bold-GBK-EUC-H")) advance=298;
+  }
   if(kind==EXR_PDF_CID_TYPE2 && id==cid) {
+    if(cid==1 && em==2048 && !strcmp(name,"Meiryo")) advance=696;
+    if(cid==3 && em==2048) {
+      if(!strcmp(name,"TimesNewRomanPSMT") || !strcmp(name,"TimesNewRomanPS-BoldMT")) advance=512;
+      if(!strcmp(name,"ArialMT") || !strcmp(name,"Arial-BoldMT") ||
+         !strcmp(name,"AlbanyAMT") || !strcmp(name,"AlbanyAMT,Bold")) advance=569;
+      if(!strcmp(name,"Calibri")) advance=463;
+      if(!strcmp(name,"Tahoma")) advance=640;
+    }
     if(cid==3 && em==256 && !strcmp(name,"\x82\x6c\x82\x72\x83\x53\x83\x56\x83\x62\x83\x4e")) advance=128;
     if(cid==3 && em==2048 && !strcmp(name,"SymbolMT")) advance=512;
     if(cid==3 && em==1000 && !strcmp(name,"MT-Extra")) advance=310;
@@ -705,7 +734,8 @@ static int checked_space(FT_Face face,unsigned id,unsigned cid,const char *name,
     face->glyph->format==FT_GLYPH_FORMAT_OUTLINE && !face->glyph->outline.n_points &&
     face->glyph->advance.x==(FT_Pos)advance;
 }
-static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_t *tail,unsigned *fragment,exr_error *error) {
+static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_t *tail,unsigned *fragment,
+                              const char **run,exr_error *error) {
   const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
   if(info->kind==EXR_PDF_TYPE3) return exr_pdf_blackboard_scalar(l->file,g->font,g->character.cid);
   int cff=info->kind==EXR_PDF_CID_TYPE0 && info->program_type && !strcmp(info->program_type,"CIDFontType0C");
@@ -765,8 +795,8 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
       index=FT_Get_Char_Index(face,g->character.cid);
     *fragment=tip_angle(l,g,face,index,name);
     if(*fragment) return 0;
-    uint32_t cp=reviewed_outline(l,face,index,g->character.cid);
-    if(cp || !named || g->character.unicode_mapped) return cp;
+    uint32_t cp=reviewed_outline(l,face,index,g->character.cid,name,run);
+    if(cp || *run || !named || g->character.unicode_mapped) return cp;
     return named_equation(l,face,&g->character);
   }
   FT_UInt id=cff ? g->character.cid :
@@ -777,8 +807,8 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
     id=FT_Get_Char_Index(subset->face,0xf000+g->character.cid);
   if(!g->character.unicode_mapped && checked_space(subset->face,id,g->character.cid,name,info->kind)) return 32;
   if(!g->character.unicode_mapped || g->character.text.size==3) {
-    uint32_t cp=reviewed_outline(l,subset->face,id,g->character.cid);
-    if(cp || g->character.unicode_mapped || (info->kind==EXR_PDF_TRUETYPE && info->encoding_name)) return cp;
+    uint32_t cp=reviewed_outline(l,subset->face,id,g->character.cid,name,run);
+    if(cp || *run || g->character.unicode_mapped || (info->kind==EXR_PDF_TRUETYPE && info->encoding_name)) return cp;
   }
   if(subset->identity_profile && id && id<(unsigned long)subset->face->num_glyphs && id==g->character.cid) {
     uint32_t cp=identity_scalar(subset,id);
@@ -833,7 +863,7 @@ typedef struct {
   size_t count,capacity;
   exr_pdf_text_cursor cursor;
   int fragments;
-  unsigned plots,legacy;
+  unsigned plots,legacy,fractions;
 } text_builder;
 #include "pdf_plot_text.h"
 
@@ -868,6 +898,8 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
      !font->encoding_name && !g->character.unicode_mapped && font->base_name &&
      !strcmp(font->base_name,"Times-Roman") && g->character.cid<=255) {
     unsigned byte=g->character.cid;
+    if(byte>=129 && byte<=152 && !g->character.width && n==3 && !memcmp(utf8,"\xef\xbf\xbd",3))
+      b->fractions++;
     if((byte==176 || byte==215) && n==3 && !memcmp(utf8,"\xef\xbf\xbd",3)) {
       n=exr_pdf_encode_scalar(byte,resolved);utf8=resolved;
     }
@@ -894,7 +926,12 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
     unsigned code=exr_pdf_tex_fragment(font,&g->character);
     uint32_t tail=0;
     uint32_t scalar=code || g->character.unicode_mapped ? 0 : exr_pdf_supplement_scalar(g->font,g->character.cid);
-    if(!code && !scalar) scalar=resolve_shape(&b->lookup,g,&tail,&code,e);
+    const char *run=NULL;
+    if(!code && !scalar) scalar=resolve_shape(&b->lookup,g,&tail,&code,&run,e);
+    if(run && !nul) {
+      utf8=run;n=strlen(run);
+      if((r.flags>>8)==16384) r.flags&=255;
+    }
     if(code) { r.flags|=code<<8;b->fragments=1; }
     if(e && e->code!=EXR_OK) return e->code;
     /* Some producers use a single NUL for a Latin ligature. Only an
@@ -968,7 +1005,8 @@ static exr_status text(void *context,size_t page,const exr_control *control,exr_
   if(status==EXR_OK) status=exr_pdf_content(d->file,d->pages[page].contents,&content,e);
   if(status==EXR_OK) status=exr_pdf_marked_text_ops(d->file,d->pages[page].resources,content.data,content.size,
     collect_text,&b,&b.cursor,&ranges,&count,control,e);
-  if(status==EXR_OK && (b.plots || b.legacy)) plot_recover(&b,&content,control);
+  if(status==EXR_OK && (b.plots || b.legacy || b.fractions))
+    status=plot_recover(&b,&content,ranges,count,control,e);
   if(status==EXR_OK && b.fragments)
     status=exr_pdf_tex_compose(&b.bytes,b.regions,&b.count,ranges,count,control,e);
   if(status==EXR_OK) status=exr_fixed_text_create_extra(b.bytes.data,b.bytes.size,b.regions,b.count,

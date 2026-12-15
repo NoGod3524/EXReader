@@ -255,6 +255,7 @@
     "src/pdf_math_data.h": "pdf",
     "src/pdf_plot_text.h": "pdf",
     "src/pdf_reviewed_outlines.inc": "pdf",
+    "src/pdf_verified_text.inc": "pdf",
     "src/pdf_type3_metrics.inc": "pdf",
     "src/pdf_type3_plots.inc": "pdf",
     "src/pdf_type3_text.h": "pdf",

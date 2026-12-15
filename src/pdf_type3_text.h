@@ -155,6 +155,27 @@ static unsigned type3_measure(text_lookup *l,const exr_pdf_font *font,unsigned c
      id==EXR_PDF_NONE || exr_pdf_stream_data(l->file,id,&bytes,&size,&ignored)!=EXR_OK ||
      !size || size>8192) return 0;
   l->shape_work+=size;
+    /* Anonymous bitmap faces have no font program or usable character
+       names. Match the full stencil, including dimensions and polarity.
+       Unlike the vector profiles, whitespace inside BI data is significant. */
+    if(size<=2048) {
+      static const struct {uint64_t hash;unsigned length,cp;} stencils[]={
+        {UINT64_C(0xd62439fa5f50a55c),385,0x1d7d9},
+        {UINT64_C(0x8bc2044164a7a107),393,0x1d7d9},
+        {UINT64_C(0xf16413316984c22e),399,0x1d7d9},
+        {UINT64_C(0x6f1df394a5389b9c),139,'='},
+        {UINT64_C(0xdf08f6ed8c1dc3cc),196,'5'},
+        {UINT64_C(0xe032d3543cea989d),167,'1'},
+        {UINT64_C(0xb0fcd94c8575ea0d),192,'4'},
+        {UINT64_C(0xcca16ef80baee577),533,0x2709},
+        {UINT64_C(0x29d30e94763bb532),1145,0x2709},
+        {UINT64_C(0x8ad68c5c08ae454e),653,0x2709}
+      };
+      uint64_t hash=UINT64_C(14695981039346656037);
+      for(size_t j=0;j<size;j++) hash=(hash^bytes[j])*UINT64_C(1099511628211);
+      for(size_t j=0;j<sizeof(stencils)/sizeof(*stencils);j++)
+        if(size==stencils[j].length && hash==stencils[j].hash) return stencils[j].cp;
+    }
   if((matrix[0]==1000 || fabs(matrix[0]-1)<1e-6) && matrix[0]==matrix[3]) {
     static const char unit_space[]="1 0 -10 -10 10 10 d1\n";
     static const char latin_space[]="278 0 0 0 0 0 d1\n0.01 0 0 0.01 0 0 cm\n";
@@ -176,14 +197,16 @@ static unsigned type3_recover(text_lookup *l,const exr_pdf_text_glyph *g) {
   char digits[4];
   snprintf(digits,sizeof(digits),"%u",code);
   const char *name=g->character.glyph_name;
-  if(strcmp(digits,name) && (g->character.unicode_mapped ||
+  int bitmap_alias=!g->character.unicode_mapped &&
+    ((name[0]=='a' && !strcmp(name+1,digits)) || (code==49 && !strcmp(name,"x31")));
+  if(!bitmap_alias && strcmp(digits,name) && (g->character.unicode_mapped ||
      (strncmp(name,"uni000000",9) && strcmp(name,"i255") && strcmp(name,"D7") &&
       (name[0]<'0' || name[0]>'9')))) return 0;
   unsigned slot=0;
   while(slot<32 && l->type3[slot].font && l->type3[slot].font!=g->font) slot++;
   if(slot==32) return 0;
   l->type3[slot].font=g->font;
-  uint16_t *cache=l->type3[slot].values;
+  uint32_t *cache=l->type3[slot].values;
   if(!cache[code]) {
     unsigned candidate=type3_measure(l,g->font,code);
     /* A blank rectangle alone does not establish a word separator.
@@ -200,7 +223,7 @@ static unsigned type3_recover(text_lookup *l,const exr_pdf_text_glyph *g) {
         anchor=cp;
       }
     }
-    cache[code]=(uint16_t)(candidate ? candidate : 255);
+    cache[code]=candidate ? candidate : 255;
   }
   return cache[code]==255 ? 0 : cache[code];
 }
