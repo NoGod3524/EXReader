@@ -340,6 +340,27 @@ static void affine(void) {
     child=unit;child.mask=&unit;child.mask_mode=2;
     color.bitmap.width=W;color.bitmap.height=H;color.bitmap.channels=4;color.bitmap.stride=W*4;color.bitmap.pixels=colors;color.interpolate=1;
     opacity.bitmap.width=W;opacity.bitmap.height=H;opacity.bitmap.channels=4;opacity.bitmap.stride=W*4;opacity.bitmap.pixels=masks;opacity.interpolate=0;
+    /* Compare separable opaque sampling to the generic path, including
+       half-byte ties, reflections, clipped edges and an alpha transition
+       that falls back to the ordinary converted-row storage. */
+    for(trial=0;trial<16;trial++) {
+      double m[6]={trial&1 ? -132 : 132,0,0,trial&2 ? -113 : 113,
+                   (trial&1 ? 132 : 0)+(trial%3)*.125,(trial&2 ? 113 : 0)+.5};
+      for(i=0;i<W*H;i++) {
+        colors[4*i]=(unsigned char)(i*17+trial);
+        colors[4*i+1]=(unsigned char)(i*83+7);
+        colors[4*i+2]=(unsigned char)((i&1) ? 255 : 0);
+        colors[4*i+3]=(trial&4) && i/W==H/2 ? 127 : 255;
+      }
+      for(i=0;i<TW*TH;i++) cover[i]=(unsigned char)(i%11 ? 255 : i);
+      for(i=0;i<sizeof(drawn);i++) drawn[i]=reference[i]=(unsigned char)(i*37);
+      const exr_bitmap *clip_used=trial&8 ? &coverage : NULL;
+      color.mask=NULL;
+      OK(exr_vector_texture_paint(&out,&color,m,1,clip_used,NULL,NULL,&error));
+      color.mask=&child;color.mask_mode=2;
+      OK(exr_vector_texture_paint(&other,&color,m,1,clip_used,NULL,NULL,&error));
+      CHECK(!memcmp(drawn,reference,sizeof(drawn)));
+    }
     for(trial=0;trial<30;trial++) {
       const double *p=placements[trial%3],m[6]={p[0],0,0,p[1],p[2],p[3]};
       unsigned dst_mode=(trial/3)%5,clip_mode=(trial/15)%2;

@@ -643,13 +643,79 @@ static void axis_flat_row_paint(const axis_row *r,const image_tap ytaps[2]) {
   }
   if(pending<r->x1) axis_row_paint(r,pending,r->x1);
 }
+static inline __m128 unpack_rgba(const unsigned char *p,unsigned *opaque) {
+  unsigned word;
+  memcpy(&word,p,4);
+  *opaque&=word;
+  __m128i v=_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)word),_mm_setzero_si128());
+  return _mm_cvtepi32_ps(_mm_unpacklo_epi16(v,_mm_setzero_si128()));
+}
+/* For opaque RGB the four bilinear samples are separable. Combine the
+   vertical taps once per source column. The normal converted-row storage
+   has more than enough room for one temporary float RGBA row. */
+static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap yt[2]) {
+  const exr_bitmap *src=layer->bitmap;
+  const unsigned char *rows[4];
+  __m128 weights[4];
+  if(!r->valid[0] || !r->valid[1] || layer->lo>=src->width) return 0;
+  for(int i=0;i<2;i++) {
+    rows[i*2]=src->pixels+(size_t)yt[i].first*src->stride;
+    rows[i*2+1]=src->pixels+(size_t)yt[i].second*src->stride;
+    weights[i*2]=_mm_set1_ps((float)(.5*(1-yt[i].fraction)));
+    weights[i*2+1]=_mm_set1_ps((float)(.5*yt[i].fraction));
+  }
+  /* A translucent texel may cause a mid-row fallback. Invalidate all
+     converted rows before borrowing their storage and delay writes to
+     the target until the complete source span passes the alpha check. */
+  for(int i=0;i<4;i++) layer->slots[i].row=-1;
+  float *tmp=(float *)layer->storage;
+  unsigned opaque=~0u;
+  for(unsigned i=layer->lo;i<=layer->hi && i<src->width;i++) {
+    __m128 v=_mm_mul_ps(weights[0],unpack_rgba(rows[0]+4*i,&opaque));
+    for(int j=1;j<4;j++)
+      v=_mm_add_ps(v,_mm_mul_ps(weights[j],unpack_rgba(rows[j]+4*i,&opaque)));
+    if((opaque>>24)!=255) return 0;
+    _mm_storeu_ps(tmp+4*(i-layer->lo),v);
+  }
+  unsigned char *dst=r->target->pixels+(size_t)r->y*r->target->stride;
+  for(int x=r->x0;x<r->x1;x++) {
+    const image_tap *t=layer->columns+2*(x-r->x0);
+    unsigned coverage=r->coverage ? r->coverage[x] : 255;
+    if(!coverage) continue;
+    if(coverage==255 && t[0].first>=0 && t[1].first>=0) {
+      __m128 v=_mm_setzero_ps();
+      for(int i=0;i<2;i++) {
+        __m128 a=_mm_loadu_ps(tmp+4*((unsigned)t[i].first-layer->lo));
+        __m128 b=_mm_loadu_ps(tmp+4*((unsigned)t[i].second-layer->lo));
+        v=_mm_add_ps(v,_mm_mul_ps(a,_mm_set1_ps((float)(.5*(1-t[i].fraction)))));
+        v=_mm_add_ps(v,_mm_mul_ps(b,_mm_set1_ps((float)(.5*t[i].fraction))));
+      }
+      /* Each stage is a convex sum of four nonnegative terms <=255.
+         The error from weights, products and additions in both stages
+         is below 0.001 byte. Reevaluate near half-integers in double. */
+      __m128i rounded=_mm_cvtps_epi32(v);
+      __m128 delta=_mm_andnot_ps(_mm_set1_ps(-0.0f),_mm_sub_ps(v,_mm_cvtepi32_ps(rounded)));
+      if(!_mm_movemask_ps(_mm_cmpge_ps(delta,_mm_set1_ps(.498f)))) {
+        __m128i words=_mm_packs_epi32(rounded,rounded);
+        int pixel=_mm_cvtsi128_si32(_mm_packus_epi16(words,words));
+        memcpy(dst+4*x,&pixel,4);
+        continue;
+      }
+    }
+    double sum[4]={0};
+    for(int j=0;j<2;j++) for(int i=0;i<2;i++) if(t[i].first>=0) {
+      double sample[4];
+      bilinear_sample(rows[2*j],rows[2*j+1],t[i],yt[j].fraction,sample);
+      for(int k=0;k<4;k++) sum[k]+=sample[k];
+    }
+    axis_store(r,x,sum,coverage);
+  }
+  return 1;
+}
 /* Axis-aligned interpolated image, optionally with an image soft mask (no
-   matte, no nested mask), without composite state. Per subsample this is
-   the generic loop's sample/texture_sample: the color sample, the mask
-   sample on the mask's own grid, out*=a, then the running sums in the same
-   sy/sx order. Unmasked, the sample adds to the sums directly as
-   bilinear_axis always did. Returns 0 when the converted-row form does not
-   apply. */
+   matte, no nested mask), without composite state. Masked samples follow
+   the generic loop's sy/sx order, sampling each layer on its own grid.
+   Returns 0 when the converted-row form does not apply. */
 static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vector_texture *mt,unsigned mask_mode,const double inv[6],double alpha,
                       const exr_clip_mask *clip,int x0,int y0,int x1,int y1,size_t cost,
                       exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *result) {
@@ -668,6 +734,7 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
   int flat=alpha==1 && inv[0]>0 && inv[0]*source->width<=2 && fabs(inv[3])*source->height<=2 &&
     (!mt || (mask_mode==1 && !mask.interpolate && mt->bitmap.width==source->width && mt->bitmap.height==source->height)) &&
     has_flat_footprints(source) && fegetround()==FE_TONEAREST;
+  int separable=!flat && !mt && alpha==1 && width>=128 && fegetround()==FE_TONEAREST;
   *result=EXR_OK;
   for(int y=y0;y<y1;y++) {
     *result=exr_control_cancel(control,e);
@@ -688,6 +755,7 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
       else { uint32_t t=(uint32_t)(v*mt->bitmap.height); if(t>=mt->bitmap.height) t=mt->bitmap.height-1; r.mline[sy]=mt->bitmap.pixels+(size_t)t*mt->bitmap.stride; }
     }
     if(!ccount) continue;
+    if(separable && opaque_axis_row(&r,&color,ctap)) continue;
     for(unsigned sy=0;sy<2;sy++) if(r.valid[sy]) {
       r.crows[sy][0]=find_row(color.slots,cneed,ccount,ctap[sy].first,source,color.lo,color.hi);
       r.crows[sy][1]=find_row(color.slots,cneed,ccount,ctap[sy].second,source,color.lo,color.hi);
