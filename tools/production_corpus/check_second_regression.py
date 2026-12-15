@@ -15,18 +15,26 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def verify(path):
+def verify(path, full=False):
     baseline = (BASE / "native-all.jsonl").read_bytes()
     manifest = (BASE / "manifest.json").read_bytes()
     original = [json.loads(line) for line in baseline.splitlines()[1:-1]]
     expected = {item["id"] for item in original if not item.get("rendered")}
-    cohort = [item for item in json.loads(manifest)["documents"] if item["id"] in expected]
+    documents = json.loads(manifest)["documents"]
+    cohort = [item for item in documents if item["id"] in expected]
     require(len(original) == 2000 and len(cohort) == len(expected) == 121, "unexpected cohort")
     require(sum(item["split"] == "holdout" for item in cohort) == 18, "former holdout count")
     meta, *rows, end = map(json.loads, path.read_bytes().splitlines())
-    require(meta["baseline_sha256"] == sha256(baseline).hexdigest(), "baseline changed")
+    if full:
+        cohort = documents
+        expected = {item["id"] for item in documents}
+        require(len(expected) == 2000 and meta["scope"] == "blind-2", "full cohort")
+        require(meta["engine_source"] == "f6041eda0324723d7fabec1657708abf2d0ed3a3", "text build")
+    else:
+        require(meta["baseline_sha256"] == sha256(baseline).hexdigest(), "baseline changed")
+        require(meta["scope"] == "blind-2-regression-failures", "scope")
     require(meta["files"]["manifest.json"] == sha256(manifest).hexdigest(), "manifest changed")
-    require(meta["independent"] is False and meta["scope"] == "blind-2-regression-failures", "scope")
+    require(meta["independent"] is False, "regression label")
     require(meta["all_pages"] and meta["width"] == 640 and meta["timeout_s"] == 30 and
             meta["lanes"] == 3 and meta["git"] == meta["engine_source"] and end["end"], "run settings")
     results = {r["id"]: r for r in rows}
@@ -43,10 +51,19 @@ def verify(path):
         require(r["white_pages"] == sorted(set(r["white_pages"])) and
                 all(1 <= p <= r["pages"] for p in r["white_pages"]), name)
         pages += r["pages"]
+        if full:
+            require(r["replacement"] == int(name == "acl24-0185"), name)
         replacements += r["replacement"]
         white += len(r["white_pages"])
+    if full:
+        require(pages == 40280, "total pages")
+        previous = [json.loads(line) for line in (BASE / "regression-121.jsonl").read_bytes().splitlines()[1:-1]]
+        changed = [r["id"] for r in previous if results[r["id"]]["rgba"] != r["rgba"]]
+        require(not changed, f"render changes since compatibility fixes: {changed}")
     print(f"{len(rows)} files, {pages} pages, {white} white pages, {replacements} U+FFFD")
 
 
 if __name__ == "__main__":
     verify(Path(sys.argv[1]) if len(sys.argv) > 1 else BASE / "regression-121.jsonl")
+    if len(sys.argv) == 1:
+        verify(BASE / "regression-all.jsonl", full=True)

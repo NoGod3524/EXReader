@@ -6,6 +6,18 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Text extraction
+
+All 2,000 PDFs completed on Windows in three lanes at width 640, with a 30-second limit per file. All 40,280 pages rendered and returned text results. Seven frames were entirely white. All 121 previously incomplete documents matched the compatibility run's pixel hashes. The Release build passed 605 of 605 CTest cases. The measured total fell from 54,296 replacement characters on the partial first run to **one** on the complete set.
+
+The [full regression](regression-all.jsonl) uses one [native build](https://github.com/NoGod3524/EXReader/commit/f6041eda0324723d7fabec1657708abf2d0ed3a3). It draws and extracts every page, including those missing from the first attempt. The text counter includes literal U+FFFD. Page 19 of acl24-0185 has one such character. Font object 1518 (AMVVAA+Roboto-Regular) explicitly maps code 01C4 to FFFD, and the embedded glyph shows the question mark inside a diamond. The extractor retains that character. The source gives no evidence of an earlier intended letter.
+
+The changes use font outlines, advance widths, Type 3 drawing programs and dimension strokes to recover missing mappings. Some symbols have descriptive labels, including [GitHub] and [Copy]. Repeated diagonal stencil fills in acl24-0283 accounted for 19,360 replacement characters. They are graphic marks and retain their positioning and paint. An unmatched glyph can still produce U+FFFD. This count cannot detect plausible but incorrect letters, invisible characters, word spacing errors or reading order problems. Three NUL mappings in acl24-0215 remain outside this metric.
+
+Run `python -B tools/production_corpus/check_second_regression.py` to check the two cohorts, per-file page counts, text replacement counts and the 121 shared RGBA digests. Repeat the native command below without `--regression-failures` to measure the complete set.
+
+### Compatibility
+
 [Engine c1c1ec978](https://github.com/NoGod3524/EXReader/commit/c1c1ec978c747c6eefe7d446991f6d10fdc9c8bf) completed [all 121 previously incomplete files](regression-121.jsonl), including the 18 former holdouts. It drew and extracted all 6,004 pages at width 640 on three worker lanes with the original 30-second timeout. The slowest file, congress116-0008, took 27.77 seconds for 2,126 pages. The one all-white page, alg-0007 page 26, also returned all-white RGB and empty text in an independent MuPDF check. Completion measures API success. Visual fidelity and text accuracy require separate checks.
 
 The new run counted 182 replacement characters. Two files already contributed 93 to the original count of 54,296. Substituting the new results for those 121 files gives a combined triage list of 54,385 across 137 unique files. This combines two builds. A full rerun is needed for a single-build total.
@@ -33,4 +45,4 @@ Of 40,280 expected pages, 34,738 returned raster data and 34,773 returned text. 
 
 All 250 archival issues, 250 financial reports, 200 Office reports, 100 forms and 150 large reports completed. CJK documents accounted for 96 of the 121 incomplete attempts. The CJK group included 186 Japanese papers, eight Korean and six Simplified Chinese publications. Shared report layouts, publishing templates and access limits constrain generalization. 596 candidates were excluded from the final selection. See the manifest for their reasons.
 
-Use only the 1,600 diagnostic documents for targeted work. The initial holdout results remain separate from any later retests. The earlier [zero-replacement regression census](../pdf-text-zero/README.md) measures different documents.
+The original protocol reserved 1,600 diagnostic documents for targeted work and kept 400 separate until publication. The earlier [zero-replacement regression census](../pdf-text-zero/README.md) measures different documents.
