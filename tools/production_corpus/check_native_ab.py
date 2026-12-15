@@ -2,6 +2,7 @@
 """Audit whole-document native A/B runs on the frozen 40-document panel."""
 from collections import defaultdict
 from hashlib import sha256
+from math import isfinite
 import json
 from pathlib import Path
 from statistics import mean, median
@@ -38,7 +39,9 @@ def audit(path, prior=None):
         check(runs["native"].get("white_targets") == runs["baseline"].get("white_targets"), name)
     if prior is not None:
         old_meta, *old_rows = map(json.loads, prior.read_bytes().splitlines())
-        if "base22.dll" in meta["files"]:
+        if "base23.dll" in meta["files"]:
+            check(meta["git"] == "ad59aaec5f5b26cce9e53e85a5b0dbc26f8f2963", "throughput build")
+        elif "base22.dll" in meta["files"]:
             check(meta["git"] == "d28084aee77eb067d895a81d5be2c76054f5be6f", "tail build")
         elif "base15.dll" in meta["files"]:
             check(old_meta["files"]["base15.dll"] == meta["files"]["base15.dll"], "different baseline")
@@ -51,7 +54,7 @@ def audit(path, prior=None):
             for digest in ("rgba_sha256", "text_sha256"):
                 check(old["runs"]["native"][digest] == row["runs"]["native"][digest],
                       f"optimization changed {digest} on {row['id']}")
-                if "base18.dll" in meta["files"] or "base22.dll" in meta["files"]:
+                if {"base18.dll", "base22.dll", "base23.dll"}.intersection(meta["files"]):
                     check(row["runs"]["baseline"][digest] == row["runs"]["native"][digest],
                           f"baseline mismatch on {row['id']}")
     times = {}
@@ -111,6 +114,32 @@ def check_first_page():
     return actual
 
 
+def check_whole_repeat():
+    base = ROOT / "blind-2"
+    panel = (base / "native-throughput.jsonl").read_bytes().replace(b"\r\n", b"\n")
+    source, *expected = map(json.loads, panel.splitlines())
+    meta, *rows, end = map(json.loads, (base / "repeat-whole.jsonl").read_bytes().splitlines())
+    check(meta["panel"] == sha256(panel).hexdigest() and meta["git"] == source["git"], "repeat panel")
+    check(meta["rounds"] == 8 and meta["width"] == 640 and meta["start"] < end["end"], "repeat protocol")
+    check(len(rows) == len(expected) == 40, "repeat count")
+    engines = ["baseline", "native", "pdfium", "mupdf"]
+    times = {key: [] for key in engines}
+    for i, (row, ref) in enumerate(zip(rows, expected)):
+        name = ref["id"]
+        check(row["id"] == name and row["pages"] == ref["runs"]["native"]["pages"], name)
+        check(len(row["runs"]) == 8 and row["hashes"]["baseline"] == row["hashes"]["native"], name)
+        for rep, run in enumerate(row["runs"]):
+            offset = (i + rep) % 4
+            order = engines[offset:] + engines[:offset]
+            check(list(run) == (order[::-1] if rep >= 4 else order), name)
+            check(all(isfinite(value) and value > 0 for value in run.values()), name)
+        for key in engines:
+            check(len(bytes.fromhex(row["hashes"][key])) == 32, name)
+            times[key].append(median(run[key] for run in row["runs"]))
+    return {key: dict(warm_ms=percentiles(values), total_ms=round(sum(values), 2))
+            for key, values in times.items()}
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         summary = audit(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else None)
@@ -121,5 +150,7 @@ if __name__ == "__main__":
                    "profile": audit(ROOT / "blind-2/native-profile.jsonl", combined),
                    "jbig2": audit(ROOT / "blind-2/native-jbig2.jsonl"),
                    "tail": audit(ROOT / "blind-2/native-tail.jsonl", ROOT / "blind-2/native-jbig2.jsonl"),
+                   "throughput": audit(ROOT / "blind-2/native-throughput.jsonl", ROOT / "blind-2/native-tail.jsonl"),
+                   "whole_repeat": check_whole_repeat(),
                    "first_repeat_ms": check_first_page()}
     print(json.dumps(summary, indent=2))

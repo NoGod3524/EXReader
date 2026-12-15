@@ -17,8 +17,8 @@ def require(condition, message):
 
 def verify(path, stage="compatibility"):
     full = stage != "compatibility"
-    performance = stage in {"performance", "profile", "tail"}
-    exact = stage in {"profile", "tail"}
+    exact = stage in {"profile", "tail", "throughput"}
+    performance = stage == "performance" or exact
     baseline = (BASE / "native-all.jsonl").read_bytes()
     manifest = (BASE / "manifest.json").read_bytes()
     original = [json.loads(line) for line in baseline.splitlines()[1:-1]]
@@ -37,6 +37,7 @@ def verify(path, stage="compatibility"):
             "performance": "d9511491dda120fc3a420a43672828fdeae867fe",
             "profile": "1d2e8e1f1bf18c3b0f09598bca6bbc340f43e8cb",
             "tail": "d28084aee77eb067d895a81d5be2c76054f5be6f",
+            "throughput": "ad59aaec5f5b26cce9e53e85a5b0dbc26f8f2963",
         }[stage]
         require(meta["engine_source"] == engine, "engine revision")
     else:
@@ -68,11 +69,13 @@ def verify(path, stage="compatibility"):
         require(pages == 40280, "total pages")
         previous_log = "regression-all.jsonl" if performance else "regression-121.jsonl"
         if exact:
-            previous_log = "regression-profile.jsonl" if stage == "tail" else "regression-final.jsonl"
+            previous_log = {"throughput": "regression-tail.jsonl", "tail": "regression-profile.jsonl",
+                            "profile": "regression-final.jsonl"}[stage]
         previous = [json.loads(line) for line in (BASE / previous_log).read_bytes().splitlines()[1:-1]]
         changed = [r["id"] for r in previous if results[r["id"]]["rgba"] != r["rgba"]]
         if performance:
             panel_name = {"profile": "native-profile.jsonl", "tail": "native-tail.jsonl",
+                          "throughput": "native-throughput.jsonl",
                           "performance": "native-final.jsonl"}[stage]
             panel = json.loads((BASE / panel_name).read_bytes().splitlines()[0])
             require(meta["engine_source"] == panel["git"], "panel source")
@@ -98,3 +101,4 @@ if __name__ == "__main__":
         verify(BASE / "regression-final.jsonl", "performance")
         verify(BASE / "regression-profile.jsonl", "profile")
         verify(BASE / "regression-tail.jsonl", "tail")
+        verify(BASE / "regression-throughput.jsonl", "throughput")

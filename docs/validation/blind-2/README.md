@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Scan and paper regression
+
+[ad59aaec5](https://github.com/NoGod3524/EXReader/commit/ad59aaec5) completed [2,000 files and 40,280 pages](regression-throughput.jsonl) at 640 px. Every pixel and text hash matched the prior run. The same seven white pages and one source U+FFFD in acl24-0185 remain. All 605 CTest cases passed. The [timing report](PERFORMANCE.md) includes both the fresh-process panel and eight rotations of the four readers. The archival scan improved in both. Whole-document P95 varied by protocol and P99 remained above the baseline.
+
 ### First-page and whole-document latency regression
 
 The [combined native build](https://github.com/NoGod3524/EXReader/commit/d28084aee) completed [all 2,000 PDFs and 40,280 pages](regression-tail.jsonl) on Windows at 640 px with three lanes and the original 30-second per-file timeout. All document-level RGBA and text hashes matched the preceding profile build, including all seven white-page positions and the one explicit source replacement. All 605 CTest cases passed. The [timing report](PERFORMANCE.md) distinguishes the eight repeated first-page measurements from the 40-document panel. The performance measurements use only the panel and the repeated first page. The full run checks compatibility and output stability.

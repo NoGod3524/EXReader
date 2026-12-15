@@ -2,6 +2,45 @@
 
 Yinuo Xu · 2026-12-15
 
+## Scan, paper and transparency regression
+
+The [fresh-process panel](native-throughput.jsonl) compared [3bf209c46](https://github.com/NoGod3524/EXReader/commit/3bf209c46) and [ad59aaec5](https://github.com/NoGod3524/EXReader/commit/ad59aaec5) on Windows x64 with GCC Release, at 640 px. The patch reuses sampling weights across scanlines, resolves indexed colors on first use, avoids redundant conversions on identity RGB and gray images, and skips untouched areas of non-isolated groups when the parent has no composite state. Small glyph paths store crossing signs separately and use a two-hit shortcut.
+
+The 40 PDFs contain 595 pages. Each process opened and rendered one document three times. The two warm times give each document's median. P95 is the third slowest median and P99 the maximum. The total sums all 40 medians. Both EXReader builds matched the prior panel's pixel and text hashes.
+
+| Reader | Whole P50 / P95 / P99 (ms) | Total (s) | First page P50 / P95 / P99 (ms) |
+| --- | ---: | ---: | ---: |
+| EXReader before | 134.96 / 415.18 / 561.48 | 7.391 | 17.41 / 64.65 / 92.70 |
+| EXReader candidate | 137.17 / 433.71 / 621.90 | 7.375 | 17.52 / 68.95 / 86.12 |
+| PDFium | 134.69 / 392.50 / 510.73 | 6.904 | 33.56 / 65.31 / 264.81 |
+| MuPDF | 137.53 / 367.45 / 539.19 | 7.275 | 47.50 / 88.59 / 263.51 |
+
+In this run P95 increased 4.5% and P99 increased 10.8%. Document ranks changed. The baseline's maximum was alg-0007 and the candidate's was acl24-0003. The latter rose from 536.80 to 621.90 ms.
+
+### Eight rotations of all four readers
+
+The [repeat run](repeat-whole.jsonl) kept the four readers in one process, reopened the document each time, and discarded one warm-up per reader per file. Each reader occupied each position twice across eight rounds. Open and render time include the RGBA transfer. Hashing, file reads and close are outside the timer. Each reader had to reproduce every page, and both EXReader versions had to agree on geometry and pixels. Compare within each table because the process lifetime and number of repetitions changed.
+
+| Reader | Whole P50 / P95 / P99 (ms) | Total (s) |
+| --- | ---: | ---: |
+| EXReader before | 128.55 / 460.92 / 545.04 | 7.277 |
+| EXReader candidate | 128.07 / 436.91 / 547.64 | 7.206 |
+| PDFium | 129.19 / 355.93 / 558.26 | 6.663 |
+| MuPDF | 129.38 / 404.42 / 526.84 | 6.966 |
+
+The repeat showed 5.2% lower P95, 0.5% higher P99 and 1.0% lower total time. The candidate beat its baseline on 20 documents, PDFium on 23 and MuPDF on 24. Neither protocol establishes a general tail-latency win. Both references retained lower P95 and lower total time.
+
+| Document | Before (ms) | Candidate (ms) | PDFium (ms) | MuPDF (ms) | Rounds faster than baseline |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| register39-0003 | 463.07 | 436.91 | 558.26 | 526.84 | 8/8 |
+| acl24-0003 | 545.04 | 547.64 | 335.17 | 454.13 | 2/8 |
+| alg-0007 | 460.92 | 465.63 | 300.14 | 310.46 | 5/8 |
+| prices-0003 | 360.12 | 375.38 | 272.99 | 263.52 | 3/8 |
+
+The archival scan improved consistently. The papers still lag both reference engines, and prices-0003 remained slower in both tests. The paper measurements include images, text and transparency together, so they cannot isolate the effect of group compositing.
+
+Run `tools/hell_corpus/repeat_whole.py WORK BASELINE PANEL OUT` with the original native panel, matching DLLs, corpus and reference packages. Run `tools/production_corpus/check_native_ab.py` to verify the panel linkage, order and timing summaries.
+
 ## Whole-document tail latency
 
 The [paired run](native-tail.jsonl) compares [53c99d538](https://github.com/NoGod3524/EXReader/commit/53c99d538) (base22.dll, including the JBIG2 changes) with [d28084aee](https://github.com/NoGod3524/EXReader/commit/d28084aee) on Windows x64. Both used the same GCC 16.2 Release configuration. All four readers completed the same 40 documents and 595 pages. Both EXReader versions matched the previous panel's pixel and normalized text hashes.
