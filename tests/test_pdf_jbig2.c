@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Synthetic PDF-embedded T.88 streams. No external files or codecs. */
 #include "../src/pdf_internal.h"
+#include "../src/pdf_jbig2.h"
 #include "exreader.h"
 
 static exr_error error;
@@ -638,7 +639,41 @@ static void pdf_globals(void) {
   }
 }
 
+/* An all-zero skip mask forces the general context walker without skipping
+   a single decision. Compare the arithmetic state as well as the pixels. */
+static void packed_rows(void) {
+  static unsigned char cx[65536],reference[65536];
+  static const unsigned widths[]={1,7,8,9,15,16,17,63,64,65,259,10030};
+  unsigned char payload[2048],a[1254*5],b[1254*5],blank[1254*5]={0};
+  jb_template t={0,0,{3,-3,2,-2},{-1,-1,-2,-2}};
+  for(unsigned i=0;i<sizeof(widths)/sizeof(*widths);i++) for(unsigned trial=0;trial<12;trial++) {
+    size_t wa=0,wb=0;
+    jb_decoder da={0},db={0};
+    da.work=&wa;db.work=&wb;
+    jb_image dst={widths[i],5,(widths[i]+7)/8,a},ref=dst,skip=dst;
+    ref.data=b;skip.data=blank;
+    memset(a,0,sizeof(a));memset(b,0,sizeof(b));memset(cx,0,sizeof(cx));
+    for(unsigned j=0;j<sizeof(payload);j++) payload[j]=(unsigned char)((j*37+trial*29)%255);
+    payload[sizeof(payload)-2]=255;payload[sizeof(payload)-1]=172;
+    jb_reader r={&da,payload,sizeof(payload),0};
+    jb_mq m,other;
+    CHECK(exr_jb_mq_start(&r,sizeof(payload),&m));
+    if(trial<6 || trial>=8) {
+      cx[0]=90;
+      m.a=trial<3 ? 0x8007+trial : 0xffff;
+      m.c=(trial<3 ? 100u : trial+4u)<<16;
+      if(trial>=8) m.c=(trial==11 ? 16384u : 55u+trial)<<16;
+    }
+    other=m;memcpy(reference,cx,sizeof(cx));
+    CHECK(exr_jb_generic(&da,&dst,&m,cx,&t,trial==7,NULL));
+    CHECK(exr_jb_generic(&db,&ref,&other,reference,&t,trial==7,&skip));
+    CHECK(wa==wb && wa==dst.w*dst.h && !memcmp(a,b,sizeof(a)));
+    CHECK(m.a==other.a && m.c==other.c && m.ct==other.ct && m.p==other.p);
+    CHECK(!memcmp(cx,reference,sizeof(cx)));
+  }
+}
 int main(void) {
+  packed_rows();
   generic_mmr();
   generic_templates();
   composition();
