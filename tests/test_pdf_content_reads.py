@@ -755,6 +755,34 @@ def check_legacy_text(sdk, capture):
     assert vector_letter('', width='.318') == '\ufffd'
     assert vector_letter(stem, bounds='1 0 0 1') == '\ufffd'
 
+    def plot_label(instructions, mode=3, target='FFFD', tag='Figure'):
+        doc = PDF()
+        cm = doc.stream(mapping(65535, target, 4))
+        descendant = doc.obj('<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial '
+                             '/CIDToGIDMap /Identity >>')
+        face = (f'<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H '
+                f'/ToUnicode {cm} /DescendantFonts [{descendant}] >>')
+        doc.page(f'BT {mode} Tr /F 10 Tf <FFFF> Tj ET /{tag} << /MCID 0 >> BDC '
+                 f'{instructions} f* EMC', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    patch = '0 0 m 5 0 l 5 5 l 0 5 l 0 0 l 1 1 m 1 4 l 4 4 l 1 1 l'
+    assert plot_label(patch) == '\u25ea'
+    assert plot_label(patch, target='0041') == 'A'
+    assert plot_label(patch.replace('4 4 l', '4 2 l')) == '\ufffd'
+    assert plot_label(patch, tag='Other') == '\ufffd'
+
+    def hidden_bytes(codes, base='Times-Roman'):
+        doc = PDF()
+        face = f'<< /Type /Font /Subtype /Type1 /BaseFont /{base} >>'
+        doc.page(f'0 0 2 2 re f BT 3 Tr /F 10 Tf <{codes}> Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    assert hidden_bytes('D7B0') == '\u00d7\u00b0'
+    assert hidden_bytes('EFBBBF41E28885') == '\ufeffA\u2205'
+    assert hidden_bytes('00BBBF').startswith('\ufffd')
+    assert hidden_bytes('D7B0', 'Helvetica') != '\u00d7\u00b0'
+
     def bitmap_math(strokes, width='54.80', name='F100', bpc=1):
         doc = PDF()
         image = (f'{width} 0 0 0 16 61 d1\nq\n16 0 0 61 0 0 cm\nBI\n/W 16\n/H 61\n'
@@ -776,6 +804,30 @@ def check_legacy_text(sdk, capture):
     # identical A and V outlines. Test both success and ambiguity.
     from run_native import FontInput, OpenOptions
     raw = (Path(__file__).parent / 'fixtures/shaping/shaping.ttf').read_bytes()
+    def paired_columns(peer='123n', shift=0, override='FFFD'):
+        doc = PDF()
+        bad = doc.obj(f'<< /Type /Font /Subtype /TrueType /BaseFont /Subset '
+                      f'/Encoding /WinAnsiEncoding /FirstChar 31 /LastChar 31 /Widths [750] '
+                      f'/FontDescriptor << /FontFile2 {doc.stream(raw)} >> '
+                      f'/ToUnicode {doc.stream(mapping(31, override))} >>')
+        ops = ['0 0 2 2 re f BT']
+        for x, labels in [(8, peer), (60, '?23n')]:
+            for row, digit in enumerate(labels):
+                y = 88 - row*18 + (shift if x == 60 else 0)
+                ops.append(f'/F 10 Tf 1 0 0 1 {x} {y} Tm (A) Tj')
+                index = '/G 6 Tf <1F> Tj /F 6 Tf ( ) Tj' if digit == '?' else f'/F 6 Tf ({digit} ) Tj'
+                ops.append(f'1 0 0 1 {x+6.67} {y-1} Tm {index}')
+        normal = doc.obj(f'<< /Type /Font /Subtype /TrueType /BaseFont /Test /Encoding /WinAnsiEncoding '
+                         f'/FirstChar 32 /LastChar 110 /Widths [{"500 "*33}667 {"500 "*45}] '
+                         f'/FontDescriptor << /FontFile2 {doc.stream(raw)} /Ascent 800 /Descent -200 >> >>')
+        doc.page(' '.join(ops) + ' ET', f'/Font << /G {bad} /F {normal} >>')
+        return ''.join(capture(doc.finish())[1].decode().split())
+
+    actual = paired_columns()
+    assert actual == 'A1A2A3An'*2, actual
+    assert '\ufffd' in paired_columns('423n')
+    assert '\ufffd' in paired_columns(shift=5)
+    assert paired_columns(override='0037').endswith('A7A2A3An')
     # GID 4 is A in the supported Cambria ordering. Renaming another
     # embedded program must not let its unrelated outline acquire that A.
     doc = PDF()
