@@ -4,6 +4,21 @@ Yinuo Xu · 2026-12-15
 
 ## Native whole-document regression · 2026-12-15
 
+### Final combined result
+
+The [final implementation](https://github.com/NoGod3524/EXReader/commit/d9511491d) also reuses small substitute glyphs within one top-level paint call. The key includes the face, code, scale and fractional position. The cache holds at most 1,024 entries and releases them before returning to the caller. It never carries host fonts across renders. The [final run](native-final.jsonl) repeated the protocol below. All 40 documents (595 pages) matched the preceding version's RGBA and normalized text hashes. All 40 returned the same normalized text as the original baseline.
+
+| Reader | First page P50 (ms) | Whole document P50 / P95 / P99 (ms) | Sum of document medians (s) |
+| --- | ---: | ---: | ---: |
+| EXReader before | 38.60 | 325.98 / 1461.59 / 1688.47 | 20.98 |
+| EXReader final | 31.41 | 310.48 / 1151.76 / 1355.16 | 17.47 |
+| PDFium | 70.58 | 253.00 / 762.39 / 950.65 | 12.98 |
+| MuPDF | 100.26 | 267.66 / 781.08 / 873.97 | 13.77 |
+
+Compared with the same-run baseline, whole-document P50 improved 4.8%, P95 improved 21.2% and total time fell 16.7%. EXReader was faster on 27 documents against the baseline, 14 against PDFium and 15 against MuPDF. Its median first page was fastest. Both reference readers still lead on median whole-document latency and summed time. Baseline timings moved substantially between runs. Use within-run comparisons only.
+
+### Embedded glyphs alone
+
 The [paired log](native-ab.jsonl) compares [aaad9e7e9](https://github.com/NoGod3524/EXReader/commit/aaad9e7e9) (base15.dll) with [374f5f4fe](https://github.com/NoGod3524/EXReader/commit/374f5f4fe) (libexreader.dll), PDFium via pypdfium2 5.15.2 and PyMuPDF 1.28.2. Each engine completed all 40 documents and 595 pages. All files, including the former holdouts, are now regression inputs. Both native builds used GCC 16.2 Release on the same Windows machine. The two EXReader builds returned equal normalized text hashes and identical lists of all-white pages.
 
 | Reader | First page P50 (ms) | Whole document P50 / P95 / P99 (ms) | Sum of document medians (s) |

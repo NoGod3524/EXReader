@@ -10,7 +10,7 @@ import sys
 from review import ROOT, check, percentiles
 
 
-def audit(path):
+def audit(path, prior=None):
     base = ROOT / "blind-2"
     manifest = (base / "manifest.json").read_bytes()
     meta, *rows = map(json.loads, path.read_bytes().splitlines())
@@ -36,6 +36,15 @@ def audit(path):
             check(all(len(pair) == 2 and min(pair) >= 0 and sum(pair) > 0 for pair in run["timings"]), name)
         check(runs["native"]["text_sha256"] == runs["baseline"]["text_sha256"], name)
         check(runs["native"].get("white_targets") == runs["baseline"].get("white_targets"), name)
+    if prior is not None:
+        old_meta, *old_rows = map(json.loads, prior.read_bytes().splitlines())
+        check(old_meta["files"]["base15.dll"] == meta["files"]["base15.dll"], "different baseline")
+        check(len(old_rows) == len(rows), "incomplete earlier run")
+        for old, row in zip(old_rows, rows):
+            check(old["id"] == row["id"], "different panel order")
+            for digest in ("rgba_sha256", "text_sha256"):
+                check(old["runs"]["native"][digest] == row["runs"]["native"][digest],
+                      f"substitute cache changed {digest} on {row['id']}")
     times = {}
     for engine in engines:
         runs = [row["runs"][engine] for row in rows]
@@ -58,5 +67,10 @@ def audit(path):
 
 
 if __name__ == "__main__":
-    print(json.dumps(audit(Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "blind-2/native-ab.jsonl"),
-                     indent=2))
+    if len(sys.argv) > 1:
+        summary = audit(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else None)
+    else:
+        original = ROOT / "blind-2/native-ab.jsonl"
+        summary = {"embedded": audit(original),
+                   "combined": audit(ROOT / "blind-2/native-final.jsonl", original)}
+    print(json.dumps(summary, indent=2))

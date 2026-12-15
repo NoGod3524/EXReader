@@ -6,6 +6,12 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Final Windows native regression
+
+The [performance build](https://github.com/NoGod3524/EXReader/commit/d9511491d) completed [all 2,000 documents](regression-final.jsonl) and 40,280 pages at width 640, on three lanes with the same 30-second timeout. All per-document text hashes and the seven white-page locations match the earlier text build. The only replacement character remains in acl24-0185. The DLL hash matches the [final benchmark](PERFORMANCE.md). All 605 CTest cases passed.
+
+The small embedded glyph rasterizer changed pixel hashes in 945 documents relative to the text build. The paired comparison against external renderers covers 40 documents. The remaining files have completion, hash and white-page checks only. Run `python -B tools/production_corpus/check_second_regression.py` to verify all three follow-up cohorts.
+
 ### Text extraction
 
 All 2,000 PDFs completed on Windows in three lanes at width 640, with a 30-second limit per file. All 40,280 pages rendered and returned text results. Seven frames were entirely white. All 121 previously incomplete documents matched the compatibility run's pixel hashes. The Release build passed 605 of 605 CTest cases. The measured total fell from 54,296 replacement characters on the partial first run to **one** on the complete set.
