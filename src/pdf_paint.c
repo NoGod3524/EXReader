@@ -74,7 +74,7 @@ struct pdf_painter {
   exr_icc *cmyk_profile;
   void **borrowed_slot;
   exr_pdf_file *file; /* mask rendering needs the object arena */
-  size_t font_count,font_bytes,layer_budget; paint_face fonts[128];
+  size_t font_count,font_bytes,layer_budget,last_font; paint_face fonts[128];
   paint_outline *outlines;
   paint_mask group_masks[32];size_t group_depth,*mask_bytes;
   exr_canvas *bitmap_canvas;
@@ -518,7 +518,13 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
   if(exr_pdf_diag_skip(EXR_DIAG_GLYPH)) flags=0;
   if(mode>=4) flags|=EXR_PDF_CLIP;
   if(!((flags&3) && r->sink.base.path) && !((flags&EXR_PDF_CLIP) && r->sink.base.clip)) return EXR_OK;
-  for(i=0;i<r->font_count;i++) if(r->fonts[i].key==g->font) break;
+  /* Runs of digits usually use a single face. Keep the full identity
+     check and the normal lookup on font changes. */
+  i=r->last_font;
+  if(i>=r->font_count || r->fonts[i].key!=g->font) {
+    for(i=0;i<r->font_count;i++) if(r->fonts[i].key==g->font) break;
+    r->last_font=i;
+  }
   if(i==r->font_count) {
     exr_font_input fallback={0}; size_t bytes,j; const exr_pdf_face *shared=NULL;
     if(i==128) return exr_fail(e,EXR_LIMIT,"PDF paint face cache exceeds 128 fonts");
@@ -605,8 +611,8 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     }
     if(status!=EXR_OK) return status;
     if(mask.channels) {
-      uint32_t color=rgba(r,&g->paint.fill,g->paint.intent);
       if(!mask.width || !mask.height) return EXR_OK;
+      uint32_t color=rgba(r,&g->paint.fill,g->paint.intent);
       /* Preserve outline coverage for the newly accelerated fonts. The
          existing Type1C and fallback masks retain their display curve. */
       int geometric=info->program && (!info->program_type || strcmp(info->program_type,"Type1C"));

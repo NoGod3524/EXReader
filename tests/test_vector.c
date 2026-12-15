@@ -54,6 +54,34 @@ static void small_path_equivalence(void) {
     OK(exr_vector_fill(&a,edges,count,EXR_VECTOR_NONZERO,0x352688ff,NULL,&fast,NULL,&error));
     OK(exr_vector_fill(&b,edges,count,EXR_VECTOR_NONZERO,0x352688ff,&clip,&reference,NULL,&error));
     CHECK(fast.used==reference.used && !memcmp(a.pixels,b.pixels,256));
+    /* A full clip forces the general scan converter. Compare the group
+       state before any byte conversion can hide a rounding difference. */
+    float fa[64*5]={0},fb[64*5]={0};
+    exr_composite_state sa={.pixels=fa,.depth=1,.isolated=1,.left=8,.top=8},sb=sa;
+    sb.pixels=fb;
+    fast.used=reference.used=0;
+    OK(exr_vector_fill_blend(&a,edges,count,EXR_VECTOR_NONZERO,0x352688ff,NULL,EXR_BLEND_NORMAL,&sa,&fast,NULL,&error));
+    OK(exr_vector_fill_blend(&b,edges,count,EXR_VECTOR_NONZERO,0x352688ff,&(exr_clip_mask){.bitmap=clip},
+                             EXR_BLEND_NORMAL,&sb,&reference,NULL,&error));
+    CHECK(fast.used==reference.used && !memcmp(a.pixels,b.pixels,256) && !memcmp(fa,fb,sizeof(fa)));
+    /* Commit over opaque paper. A distinct copy of the backdrop forces
+       ordinary removal even though its contents are identical. */
+    sa.isolated=0;sa.backdrop=a;
+    unsigned char original[256];
+    memset(a.pixels,255,256);
+    for(int j=0;j<64;j++) {
+      if(trial&1) a.pixels[j*4]=(unsigned char)(j*7);
+      if(trial&2) fa[5*j+1]=fa[5*j+2]=fa[5*j];
+    }
+    memcpy(b.pixels,a.pixels,256);memcpy(original,a.pixels,256);
+    sb=sa;sb.backdrop.pixels=original;
+    unsigned char source[256]={0};
+    exr_bitmap src={8,8,32,source,4};
+    double opacity=(trial&4) ? .37 : 1;
+    fast.used=reference.used=0;
+    OK(exr_composite_frame(&a,&src,opacity,EXR_BLEND_NORMAL,NULL,NULL,&sa,NULL,0,0,&fast,NULL,&error));
+    OK(exr_composite_frame(&b,&src,opacity,EXR_BLEND_NORMAL,NULL,NULL,&sb,NULL,0,0,&reference,NULL,&error));
+    CHECK(fast.used==reference.used && !memcmp(a.pixels,b.pixels,256));
   }
   free(a.pixels);free(b.pixels);free(clip.pixels);
 }

@@ -343,7 +343,7 @@ static uint16_t *ensure_solid_spans(exr_solid_out *out,uint32_t height) {
    positions and the work charge of the general active-edge scan. If any
    line is too dense, fall back before charging work or painting a pixel. */
 static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
-                      int left,int top,unsigned width,unsigned height,uint32_t color,
+                      int left,int top,unsigned width,unsigned height,uint32_t color,exr_composite_state *state,
                       exr_raster_work *work,const exr_control *control,exr_error *error,
                       exr_status *status) {
   enum { ROWS=24, COLS=32, MAX_HITS=8 };
@@ -353,8 +353,10 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
   double hits[ROWS*4][MAX_HITS];
   signed char signs[ROWS*4][MAX_HITS];
   unsigned char sizes[ROWS*4]={0};
+  /* Four sample rows plus the regular fill_blend composition charge. */
+  size_t row_work=4*count+(size_t)width*(5+(state ? 20+state->depth*4 : 0));
   if(width>COLS || height>ROWS || count>128 ||
-     !exr_vector_work_fits(work,height*(4*(count+costs[MAX_HITS])+5*width))) return 0;
+     !exr_vector_work_fits(work,height*(row_work+4*costs[MAX_HITS]))) return 0;
   for(size_t i=0;i<count;i++) {
     const exr_vector_edge *edge=edges+i;
     double dy=edge->y1-edge->y0,dx=edge->x1-edge->x0;
@@ -380,7 +382,7 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
   for(unsigned y=0;y<height;y++) {
     float coverage[COLS]={0};
     *status=exr_control_cancel(control,error);if(*status!=EXR_OK) return 1;
-    work->used+=4*count+5*width;
+    work->used+=row_work;
     for(unsigned line=y*4;line<y*4+4;line++) {
       double *row=hits[line];
       signed char *sign=signs[line];
@@ -408,7 +410,9 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
     for(unsigned x=0;x<width;x++) if(coverage[x]>0) {
       unsigned a=coverage[x]>=4 ? 255 : (unsigned)(coverage[x]*255/4+.5);
       unsigned char *p=bitmap->pixels+(size_t)(top+y)*bitmap->stride+4*(left+x);
-      if(color==255 && p[0]==255 && p[1]==255 && p[2]==255 && p[3]==255)
+      if(state) {
+        if(a) exr_pixel_composite(bitmap,left+(int)x,top+(int)y,color,a,EXR_BLEND_NORMAL,state);
+      } else if(color==255 && p[0]==255 && p[1]==255 && p[2]==255 && p[3]==255)
         p[0]=p[1]=p[2]=(unsigned char)(255-a);
       else exr_pixel(bitmap,left+(int)x,top+(int)y,color,a);
     }
@@ -534,9 +538,9 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
     return exr_fail(error,EXR_OK,"");
   }
 
-  if(!clip && !state && !cmyk && bitmap->channels==4 && (color&255)==255 &&
+  if(!clip && !cmyk && bitmap->channels==4 && (color&255)==255 &&
      mode==EXR_BLEND_NORMAL && rule==EXR_VECTOR_NONZERO &&
-     small_fill(bitmap,edges,count,left,top,row_width,(unsigned)height_rows,color,work,control,error,&status))
+     small_fill(bitmap,edges,count,left,top,row_width,(unsigned)height_rows,color,state,work,control,error,&status))
     return status;
   uint16_t *solid_spans=(write_mask && solid_out) ? ensure_solid_spans(solid_out,bitmap->height) : NULL;
   blocks=((size_t)row_width+COVERAGE_BLOCK-1)>>COVERAGE_SHIFT;

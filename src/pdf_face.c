@@ -342,9 +342,17 @@ typedef struct {
   unsigned char tags[64];
   FT_Vector points[64];
   FT_BBox box;
+  uint64_t serial;
 } scaled_shape;
+typedef struct {
+  uint64_t serial;
+  int dx,dy;
+  unsigned char pixels[128];
+} phase_mask;
 struct exr_pdf_shape_cache {
   scaled_shape entries[256];
+  uint64_t serial;
+  phase_mask phases[1024];
   unsigned char pixels[32*32];
 };
 static int paint_shape(exr_pdf_shape_cache *cache,scaled_shape *s,const double m[6],
@@ -361,6 +369,20 @@ static int paint_shape(exr_pdf_shape_cache *cache,scaled_shape *s,const double m
      a budget error if there is too little left for both operations. */
   size_t cost=6*(size_t)s->count+1+(size_t)((b.xMax-b.xMin)/64+2)*((b.yMax-b.yMin)/64+2);
   if(!exr_vector_work_fits(work,cost)) return 0;
+  /* Table digits revisit identical 26.6 offsets. Integer translations
+     affect placement only. Replacing a shape invalidates all its phases
+     through the serial, even if the slot and character ID are reused. */
+  phase_mask *phase=NULL;
+  if((size_t)w*h<=sizeof(cache->phases[0].pixels)) {
+    unsigned key=(unsigned)s->serial*8192u+(unsigned)(dy+32)*64u+(unsigned)dx;
+    phase=&cache->phases[(key*2654435761u)>>22];
+    if(phase->serial==s->serial && phase->dx==dx && phase->dy==dy) {
+      work->used+=cost;
+      *x=(int)floor(origin)+left;*y=baseline-bottom-h;
+      *mask=(exr_bitmap){(unsigned)w,(unsigned)h,(unsigned)w,phase->pixels,1};
+      return 1;
+    }
+  }
   FT_Vector points[64];
   for(int i=0;i<s->count;i++) {
     points[i].x=s->points[i].x+dx-left*64;
@@ -372,6 +394,10 @@ static int paint_shape(exr_pdf_shape_cache *cache,scaled_shape *s,const double m
   bitmap.pixel_mode=FT_PIXEL_MODE_GRAY;bitmap.num_grays=256;bitmap.buffer=cache->pixels;
   memset(bitmap.buffer,0,(size_t)w*h);
   if(FT_Outline_Get_Bitmap(s->face->library,&outline,&bitmap)) return 0;
+  if(phase) {
+    memcpy(phase->pixels,bitmap.buffer,(size_t)w*h);
+    phase->serial=s->serial;phase->dx=dx;phase->dy=dy;
+  }
   work->used+=cost;
   *x=(int)floor(origin)+left;*y=baseline-bottom-h;
   *mask=(exr_bitmap){bitmap.width,bitmap.rows,bitmap.width,bitmap.buffer,1};
@@ -534,6 +560,7 @@ position:;
   if(saved && fractional && !adjust.center && slot->outline.n_points<=64 && slot->outline.n_contours<=12 &&
      !(slot->outline.flags&FT_OUTLINE_OVERLAP)) {
     saved->face=face;saved->cid=ch->cid;saved->sx=m[0];saved->sy=m[3];
+    saved->serial=++(*cache)->serial;
     saved->known=ch->glyph_known;saved->glyph=ch->glyph;
     saved->width=ch->width;saved->declared=ch->declared_width;
     saved->count=slot->outline.n_points;saved->contours=slot->outline.n_contours;

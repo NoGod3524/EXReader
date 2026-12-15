@@ -89,8 +89,13 @@ static void read_rgba(const exr_bitmap *b,const exr_composite_state *state,size_
     else read_rgba(&state->backdrop,state->backdrop_state,x+(size_t)state->origin_x,y+(size_t)state->origin_y,out);
   }
   else {
-    const unsigned char *p=b->pixels+y*b->stride+x*b->channels;out[3]=b->channels==1 ? 1 : p[3]/255.;
-    for(k=0;k<3;k++) out[k]=p[b->channels==1 ? 0 : k]/255.*out[3];
+    const unsigned char *p=b->pixels+y*b->stride+x*b->channels;
+    if(b->channels==1) { out[0]=out[1]=out[2]=p[0]/255.;out[3]=1;return; }
+    if(p[3]==255 && (p[0]&p[1]&p[2])==255) {
+      out[0]=out[1]=out[2]=out[3]=1;return;
+    }
+    out[3]=p[3]/255.;
+    for(k=0;k<3;k++) out[k]=p[k]/255.*out[3];
   }
 }
 /* The group's initial backdrop: transparent for isolated groups, otherwise the
@@ -125,7 +130,10 @@ static void write_rgba(exr_bitmap *b,exr_composite_state *state,size_t x,size_t 
     }
   }
   if(b->channels==1) p[0]=a>0 ? (unsigned char)fmax(0,fmin(255,floor((77*out[0]+150*out[1]+29*out[2])*255/(256*a)+.5))) : 0;
-  else {
+  else if(a==1) {
+    for(k=0;k<3;k++) p[k]=clamp_round_u8(out[k]*255);
+    p[3]=255;
+  } else {
     for(k=0;k<3;k++) p[k]=a>0 ? clamp_round_u8(out[k]*255/a) : 0;
     p[3]=unit_byte(a);
   }
@@ -697,6 +705,22 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
           while(end<last && (!clip_row || clip_row[tx+end-x]==coverage) &&
                 !memcmp(q,q+(end-x)*5,5*sizeof(float)) && !memcmp(dst,dst+(end-x)*4,4)) end++;
           exr_vector_work(work,(end-x-1)*(cost+32));
+          /* Normal compositing back onto the same opaque pixel. Retain
+             the backdrop removal and clamp before applying coverage.
+             Antialiased gray strokes need only one channel on gray paper. */
+          if(mode==EXR_BLEND_NORMAL && dst[3]==255 && !source_state->backdrop_transparent &&
+             source_state->backdrop.stride==target->stride && source_state->backdrop.channels==4) {
+            double a=ag*(object_opacity*coverage/255.);
+            unsigned channels=q[0]==q[1] && q[0]==q[2] && dst[0]==dst[1] && dst[0]==dst[2] ? 1 : 3;
+            for(k=0;k<channels;k++) {
+              double b=dst[k]/255.;
+              double s=ag>=1 ? unit(q[k]) : unit((q[k]-(1-ag)*b)/ag);
+              dst[k]=clamp_round_u8(((1-a)*b+a*s)*255);
+            }
+            if(channels==1) dst[1]=dst[2]=dst[0];
+            for(size_t j=1;j<end-x;j++) memcpy(dst+j*4,dst,4);
+            x=end-1;continue;
+          }
         }
         read_rgba(target,target_state,tx,ty,back);
         { double initial[4];if(q && ag<1) read_backdrop(source_state,x,y,initial);

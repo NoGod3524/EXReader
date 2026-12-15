@@ -425,8 +425,11 @@ static void embedded(FT_Library library,const char *dir) {
   CHECK(glyph(face,&ch)==2); NEAR(outline_width(face,&ch),240);
   {
     exr_pdf_shape_cache *cache=NULL;
-    for(int i=0;i<65;i++) {
-      double m[]={.013,0,0,-.012,-3+i/64.,8.5-i/64.};
+    for(int i=0;i<195;i++) {
+      /* Repeat each offset at another origin, then replace the shape.
+         Bitmaps, coordinates and work limits must follow the cold path. */
+      int phase=i/3;
+      double m[]={phase%2 ? .012 : .013,0,0,-.012,-3+phase/64.+(i%3)*9,8.5-phase/64.-(i%3)*11};
       exr_bitmap expected,actual;
       int x,y,cx,cy;
       exr_raster_work a={0},b={0};
