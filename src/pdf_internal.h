@@ -52,6 +52,7 @@ exr_status exr_pdf_snapshot_bytes(exr_fixed_document *document,const exr_control
 void **exr_pdf_image_cache_slot(exr_pdf_file *file,void (*release)(void *));
 /* Borrowed by color spaces for the duration of one render operation. */
 void **exr_pdf_cmyk_profile_slot(exr_pdf_file *file,void (*release)(void *));
+void **exr_pdf_glyph_cache_slot(exr_pdf_file *file);
 exr_status exr_pdf_display_cmyk(exr_pdf_file *file,const double values[4],unsigned intent,
   const exr_control *control,double rgb[3],exr_error *error);
 exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *file);
@@ -253,6 +254,7 @@ typedef struct {
   double ascent,descent; /* Logical cell height in 1000-em units; descriptor or estimated. */
   double cap_height; /* Optional descriptor or standard font metric, in 1000-em units. */
   double type3_quad[8]; /* Declared FontBBox after its full normalized FontMatrix. */
+  uint32_t dictionary;
 } exr_pdf_font_info;
 typedef struct {
   exr_pdf_mapping text; uint32_t cid,glyph; unsigned glyph_known;
@@ -274,6 +276,7 @@ exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,
                              exr_pdf_character *out,exr_error *error);
 size_t exr_pdf_cmap_memory(const exr_pdf_cmap *map);
 size_t exr_pdf_font_memory(const exr_pdf_font *font);
+int exr_pdf_same_roman_subset(const exr_pdf_font *a,const exr_pdf_font *b);
 /* Type3 metrics stay in normalized 1000-em text units. Matrix maps raw
    CharProc glyph coordinates to those units; an absent glyph is NONE. */
 uint32_t exr_pdf_direct_proc(exr_pdf_file *file,const exr_pdf_font *font,unsigned code);
@@ -371,6 +374,7 @@ typedef struct {
 int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double fill[4]);
 const unsigned char *exr_pdf_content_tail(const exr_pdf_file *arena,size_t *length);
 int exr_pdf_match_content(exr_pdf_file *arena,const unsigned char *bytes,size_t length);
+unsigned exr_pdf_path_run(exr_pdf_file *arena,int lines,double values[32],size_t *work);
 enum { EXR_PDF_GROUP_ISOLATED=1,EXR_PDF_GROUP_NONISOLATED=2,EXR_PDF_GROUP_KNOCKOUT=4,EXR_PDF_GROUP_GRAY=8,EXR_PDF_GROUP_CMYK=16,EXR_PDF_GROUP_RGB=32 };
 /* Share the mapping across page, Form, appearance and soft-mask roots. */
 static inline unsigned exr_pdf_group_flags(unsigned group) {

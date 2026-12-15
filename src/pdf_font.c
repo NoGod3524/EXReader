@@ -10,6 +10,7 @@ struct exr_pdf_font {
   unsigned explicit_default,standard_metrics,symbolic,indexed_latin,blackboard,adobe_identity;
   unsigned bitmap_profile;
   uint32_t *supplement; /* Text-only fallback. Never changes glyph selection. */
+  uint16_t *cid_map;
   width_table widths,vertical;
   const unsigned char *cid_glyphs; size_t cid_glyph_size;
   uint32_t charprocs,resources; double matrix[6];
@@ -200,9 +201,84 @@ static char *copy_name(font_reader *r,uint32_t id) {
 /* Registry and Ordering are byte strings, though some producers use
    names. An unrelated registry must never turn Identity codes into text
    from an Adobe collection. Resolve all IDs before borrowing bytes. */
+typedef struct {
+  uint16_t *cid;
+  unsigned char space[8192],seen[8192];
+  unsigned section,expected,started,ended,mapped;
+} cid_reader;
+static int code16(exr_pdf_file *file,uint32_t id,unsigned *value) {
+  size_t n;
+  const unsigned char *s=exr_pdf_bytes(file,id,&n);
+  if(!s || n!=2 || exr_pdf_value_at(file,id)->kind!=EXR_PDF_STRING) return 0;
+  *value=256u*s[0]+s[1];
+  return 1;
+}
+static exr_status cid_op(void *context,exr_pdf_file *arena,const char *op,const uint32_t *args,size_t n,exr_error *e) {
+  cid_reader *r=context;
+  unsigned start=!strcmp(op,"begincodespacerange") ? 1 : !strcmp(op,"begincidrange") ? 2 :
+    !strcmp(op,"begincidchar") ? 3 : 0;
+  unsigned end=!strcmp(op,"endcodespacerange") ? 1 : !strcmp(op,"endcidrange") ? 2 :
+    !strcmp(op,"endcidchar") ? 3 : 0;
+  if(start) {
+    const exr_pdf_value *v=n==1 ? exr_pdf_value_at(arena,args[0]) : NULL;
+    if(!r->started || r->ended || r->section || !v || v->kind!=EXR_PDF_INT ||
+       v->u.integer<0 || v->u.integer>100) goto invalid;
+    r->section=start;r->expected=(unsigned)v->u.integer;
+  } else if(end) {
+    unsigned step=end==2 ? 3 : 2;
+    if(r->section!=end || n!=step*r->expected) goto invalid;
+    for(size_t i=0;i<n;i+=step) {
+      unsigned lo,hi,base=0;
+      if(!code16(arena,args[i],&lo)) goto invalid;
+      hi=lo;
+      if(end!=3 && (!code16(arena,args[i+1],&hi) || hi<lo)) goto invalid;
+      if(end!=1) {
+        const exr_pdf_value *v=exr_pdf_value_at(arena,args[i+step-1]);
+        if(!v || v->kind!=EXR_PDF_INT || v->u.integer<0 || v->u.integer>65535-(hi-lo)) goto invalid;
+        base=(unsigned)v->u.integer;
+      }
+      for(unsigned k=lo;k<=hi;k++) {
+        unsigned mask=1u<<(k&7);
+        if(end==1) {
+          if(r->space[k>>3]&mask) goto invalid;
+          r->space[k>>3]|=(unsigned char)mask;
+        } else {
+          if(!(r->space[k>>3]&mask) || (r->seen[k>>3]&mask)) goto invalid;
+          r->seen[k>>3]|=(unsigned char)mask;
+          r->cid[k]=(uint16_t)(base+k-lo);r->mapped++;
+        }
+      }
+    }
+    r->section=0;
+  } else if(r->section || !strcmp(op,"usecmap")) goto invalid;
+  else if(!strcmp(op,"begincmap")) {
+    if(r->started || n) goto invalid;
+    r->started=1;
+  } else if(!strcmp(op,"endcmap")) {
+    if(!r->started || r->ended || n) goto invalid;
+    r->ended=1;
+  }
+  return EXR_OK;
+invalid:
+  return exr_fail(e,EXR_FORMAT,"Invalid two-byte PDF CID encoding");
+}
 static int composite_encoding(font_reader *r,uint32_t dict,uint32_t metrics,uint32_t encoding,exr_pdf_font *font) {
   char ordering[9]={0};
-  font->info.encoding_name=copy_name(r,encoding);
+  const exr_pdf_value *v=exr_pdf_value_at(r->file,encoding);
+  if(v && v->kind==EXR_PDF_STREAM) {
+    const unsigned char *data;size_t n;
+    uint32_t mode=get(r,encoding,"WMode"),vertical=0;
+    if(get(r,encoding,"UseCMap")!=EXR_PDF_NONE ||
+       (mode!=EXR_PDF_NONE && !integer(r,mode,1,&vertical))) return bad(r,"Unsupported PDF CID encoding");
+    if(exr_pdf_stream_data(r->file,encoding,&data,&n,&r->error)!=EXR_OK) return 0;
+    font->cid_map=calloc(65536,sizeof(*font->cid_map));
+    if(!font->cid_map) { exr_fail(&r->error,EXR_MEMORY,"PDF CID table allocation failed");return 0; }
+    cid_reader reader={.cid=font->cid_map};
+    if(exr_pdf_cmap_ops(data,n,cid_op,&reader,r->control,&r->error)!=EXR_OK) return 0;
+    if(!reader.ended || !reader.mapped) return bad(r,"Incomplete PDF CID encoding");
+    font->info.encoding_name=exr_copy(vertical ? "Identity-V" : "Identity-H",10);
+    if(!font->info.encoding_name) { exr_fail(&r->error,EXR_MEMORY,"PDF CID name allocation failed");return 0; }
+  } else font->info.encoding_name=copy_name(r,encoding);
   if(!font->info.encoding_name) return 0;
   if(!strcmp(font->info.encoding_name,"Identity-H") || !strcmp(font->info.encoding_name,"Identity-V")) {
     uint32_t system=get(r,metrics,"CIDSystemInfo");
@@ -216,6 +292,42 @@ static int composite_encoding(font_reader *r,uint32_t dict,uint32_t metrics,uint
     font->adobe_identity=!strcmp(ordering,"Identity");
   }
   return r->error.code==EXR_OK && exr_pdf_cjk_open(font->info.encoding_name,ordering,&font->info.vertical,&font->cjk,&r->error)==EXR_OK;
+}
+static uint32_t table_word(const unsigned char *p) {
+  return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];
+}
+/* PDF producers can embed copies differing only in their TrueType name
+   record and subset tag. Compare all rendering tables, never checksums. */
+int exr_pdf_same_roman_subset(const exr_pdf_font *a,const exr_pdf_font *b) {
+  const exr_pdf_font_info *x=&a->info,*y=&b->info;
+  if(x->kind!=EXR_PDF_TRUETYPE || y->kind!=EXR_PDF_TRUETYPE || a->unicode || b->unicode ||
+     a->supplement || b->supplement || x->program_type || y->program_type ||
+     !x->program || !y->program || x->program_size<12 || x->program_size!=y->program_size ||
+     x->program_size>65536 || x->rejected_program || y->rejected_program ||
+     x->flags!=y->flags || x->first_char!=y->first_char || x->width_count!=y->width_count ||
+     x->ascent!=y->ascent || x->descent!=y->descent || x->cap_height!=y->cap_height ||
+     x->program_index!=y->program_index || a->default_width!=b->default_width ||
+     a->explicit_default!=b->explicit_default || a->symbolic!=b->symbolic ||
+     !x->encoding_name || !y->encoding_name || strcmp(x->encoding_name,"MacRomanEncoding") ||
+     strcmp(x->encoding_name,y->encoding_name) || !x->base_name || !y->base_name ||
+     strspn(x->base_name,"ABCDEFGHIJKLMNOPQRSTUVWXYZ")!=6 || x->base_name[6]!='+' ||
+     strspn(y->base_name,"ABCDEFGHIJKLMNOPQRSTUVWXYZ")!=6 || strcmp(x->base_name+6,y->base_name+6) ||
+     memcmp(a->simple,b->simple,sizeof(a->simple))) return 0;
+  for(unsigned i=0;i<256;i++) if(a->names[i] || b->names[i]) return 0;
+  const unsigned char *p=x->program,*q=y->program;
+  if((table_word(p)!=65536 && memcmp(p,"true",4)) || memcmp(p,q,12)) return 0;
+  size_t n=table_word(p+4)>>16,limit=x->program_size;
+  if(!n || n>64 || 12+16*n>limit) return 0;
+  size_t compared=0;
+  for(size_t i=0;i<n;i++) {
+    const unsigned char *u=p+12+16*i,*v=q+12+16*i;
+    size_t offset=table_word(u+8),length=table_word(u+12);
+    if(memcmp(u,v,4) || memcmp(u+8,v+8,8) || offset>limit || length>limit-offset ||
+       length>limit-compared) return 0;
+    compared+=length;
+    if(memcmp(u,"name",4) && memcmp(p+offset,q+offset,length)) return 0;
+  }
+  return 1;
 }
 static uint32_t next(exr_pdf_file *file,uint32_t id) { return id==EXR_PDF_NONE ? id : exr_pdf_value_at(file,id)->next; }
 static int compare_width(const void *a,const void *b) {
@@ -543,6 +655,7 @@ void exr_pdf_font_close(exr_pdf_font *font) {
   free((void *)font->info.base_name); free((void *)font->info.encoding_name); free((void *)font->info.program_type);
   for(i=0;i<256;i++) free(font->names[i]);
   free(font->supplement);
+  free(font->cid_map);
   exr_pdf_cmap_free(font->unicode); free(font->cjk); free(font->widths.ranges); free(font->widths.values); free(font->vertical.ranges); free(font->vertical.values); free(font);
 }
 const exr_pdf_font_info *exr_pdf_font_description(const exr_pdf_font *font) { return font ? &font->info : NULL; }
@@ -591,6 +704,7 @@ size_t exr_pdf_font_memory(const exr_pdf_font *font) {
   bytes=sizeof(*font)+exr_pdf_cmap_memory(font->unicode)+exr_pdf_cjk_memory(font->cjk)+(font->widths.capacity+font->vertical.capacity)*sizeof(width_range)+
     (font->widths.value_capacity+font->vertical.value_capacity)*sizeof(double);
   if(font->supplement) bytes+=256*sizeof(*font->supplement);
+  if(font->cid_map) bytes+=65536*sizeof(*font->cid_map);
   names[0]=font->info.base_name; names[1]=font->info.encoding_name; names[2]=font->info.program_type;
   for(i=0;i<3;i++) if(names[i]) bytes+=strlen(names[i])+1;
   for(i=0;i<256;i++) if(font->names[i]) bytes+=strlen(font->names[i])+1;
@@ -859,6 +973,7 @@ exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dict,const exr_control 
   r.file=file; r.control=control; font=calloc(1,sizeof(*font)); if(!font) return exr_fail(error,EXR_MEMORY,"PDF font allocation failed");
   if(exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
   dict=resolve(&r,dict); v=exr_pdf_value_at(file,dict); if(!v || v->kind!=EXR_PDF_DICT) goto invalid;
+  font->info.dictionary=dict;
   subtype=get(&r,dict,"Subtype"); encoding=get(&r,dict,"Encoding"); metrics=dict; to_unicode=get(&r,dict,"ToUnicode");
   if(name_is(&r,subtype,"Type0")) {
     uint32_t descendants=get(&r,dict,"DescendantFonts"),first;
@@ -891,7 +1006,14 @@ exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dict,const exr_control 
     if(box[1]<box[3]) { font->info.ascent=box[3]; font->info.descent=box[1]; }
   }
   { double ascent=font->info.ascent,descent=font->info.descent;
-    id=get(&r,descriptor,"Ascent"); if(id!=EXR_PDF_NONE && !number(&r,id,&ascent)) goto invalid;
+    id=get(&r,descriptor,"Ascent");
+    if(id!=EXR_PDF_NONE && !number(&r,id,&ascent)) {
+      const exr_pdf_value *metric=exr_pdf_value_at(file,id);
+      if(!metric || metric->kind!=EXR_PDF_INT || !font->info.composite ||
+         metric->u.integer<=10000000 || get(&r,descriptor,"FontBBox")==EXR_PDF_NONE) goto invalid;
+      /* A corrupt ascent is not a usable coordinate. Keep the validated box. */
+      ascent=font->info.ascent;
+    }
     id=get(&r,descriptor,"Descent"); if(id!=EXR_PDF_NONE && !number(&r,id,&descent)) goto invalid;
     if(ascent>descent) { font->info.ascent=ascent; font->info.descent=descent; }
   }
@@ -1009,8 +1131,16 @@ exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,
   if(!font || !data || !at || !out || *at>=size) return exr_fail(error,EXR_ARGUMENT,"Missing PDF font character input/output");
   if(font->cjk) {
     size_t pos=0;
-    exr_status status=exr_pdf_cjk_decode(font->cjk,data+*at,size-*at,&out->text,&cid,error);
+    const unsigned char *encoded=data+*at;
+    unsigned char translated[2];
+    if(font->cid_map && size-*at>=2) {
+      unsigned value=font->cid_map[256u*encoded[0]+encoded[1]];
+      translated[0]=(unsigned char)(value>>8);translated[1]=(unsigned char)value;
+      encoded=translated;
+    }
+    exr_status status=exr_pdf_cjk_decode(font->cjk,encoded,size-*at,&out->text,&cid,error);
     if(status!=EXR_OK) return status;
+    if(font->cid_map) out->text.code=256u*data[*at]+data[*at+1];
     if(font->unicode) {
       uint32_t cp;
       if(exr_next(out->text.utf8,out->text.size,&pos,&cp) && cp!=0xfffd) out->fallback_scalar=cp;

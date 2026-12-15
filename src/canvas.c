@@ -265,7 +265,11 @@ static exr_status mask_fill(exr_canvas *c,const exr_vector_polyline *path,exr_fi
     low=fmin(low,path->points[i].y); high=fmax(high,path->points[i].y);
     left=fmin(left,path->points[i].x); right=fmax(right,path->points[i].x);
   }
-  extent(low,high,mask->bitmap.height,&top,&bottom); extent(left,right,mask->bitmap.width,&first,&last);
+  if(!path->point_count) top=bottom=first=last=0;
+  else {
+    extent(low,high,mask->bitmap.height,&top,&bottom);
+    extent(left,right,mask->bitmap.width,&first,&last);
+  }
   for(i=0;i<path->point_count;i++) if(!isfinite(path->points[i].x) || !isfinite(path->points[i].y)) {
     top=0; bottom=mask->bitmap.height; first=0; last=mask->bitmap.width; break;
   }
@@ -947,6 +951,63 @@ static exr_status try_hairline(exr_canvas *c,const exr_path_segment *segments,si
   }
   return EXR_OK;
 }
+/* Small circular data markers: verify all eight Beziers, including both
+   tangent handles. Integrate the three disk boundaries on four subrows
+   directly into the two local coverage masks. */
+static exr_status circle_mark(exr_canvas *c,const exr_path_segment *s,const exr_draw_style *style,
+                              int *handled,exr_error *e) {
+  const double *m=style->stroke_matrix;
+  double inv[6];
+  if(!m || m[1] || m[2] || !inverse(m,inv) || fabs(m[0])!=fabs(m[3]) ||
+     style->line.join!=EXR_JOIN_ROUND || s[0].verb!=EXR_PATH_MOVE || s[9].verb!=EXR_PATH_CLOSE) return EXR_OK;
+  double cx=m[4],cy=m[5],r=cy-s[0].points[0].y;
+  double half=style->line.width ? style->line.width*fabs(m[0])*.5 : .5;
+  if(!(fabs(cx)<=9999990 && fabs(cy)<=9999990 && fabs(s[0].points[0].x-cx)<1e-5 &&
+       fabs(r)>.01 && fabs(r)+half<=5 && half>0)) return EXR_OK;
+  const double a=.7071067811865475,b=.2652,d=.5196,f=.894634;
+  const double vx[7]={0,b,d,a,f,1,1},vy[7]={-1,-1,-f,-a,-d,-b,0};
+  double rx=m[0]*r/m[3],ry=r;
+  for(unsigned q=0;q<4;q++) for(unsigned k=1;k<=6;k++) {
+    const exr_path_segment *seg=s+1+q*2+(k-1)/3;
+    if(seg->verb!=EXR_PATH_CUBIC) return EXR_OK;
+    exr_path_point p=seg->points[(k-1)%3];
+    double u=vx[k],v=vy[k];
+    if(q&1) { double t=u;u=-v;v=t; }
+    if(q>=2) { u=-u;v=-v; }
+    if(!(fabs(p.x-cx-u*rx)<.0001 && fabs(p.y-cy-v*ry)<.0001)) return EXR_OK;
+  }
+  *handled=1;
+  r=fabs(r);
+  double radii[]={r,r+half,fmax(0,r-half)};
+  int x0=(int)fmax(0,floor(cx-r-half)),y0=(int)fmax(0,floor(cy-r-half));
+  int x1=(int)fmin(c->bitmap.width,ceil(cx+r+half)),y1=(int)fmin(c->bitmap.height,ceil(cy+r+half));
+  if(x1<=x0 || y1<=y0) return EXR_OK;
+  unsigned w=(unsigned)(x1-x0),h=(unsigned)(y1-y0);
+  if(!exr_vector_work(&c->work,25+h*(12+4*w))) return exr_fail(e,EXR_LIMIT,"Marker coverage exceeds budget");
+  unsigned char fm[121],sm[121];
+  for(unsigned y=0;y<h;y++) {
+    double cover[3][11]={{0}};
+    for(unsigned j=0;j<4;j++) {
+      double dy=y0+y+(j+.5)/4-cy;
+      for(unsigned k=0;k<3;k++) {
+        double t=radii[k]*radii[k]-dy*dy;
+        if(t<=0) continue;
+        double span=sqrt(t),left=cx-span-x0,right=cx+span-x0;
+        for(unsigned x=0;x<w;x++)
+          cover[k][x]+=fmax(0,fmin(right,x+1)-fmax(left,x));
+      }
+    }
+    for(unsigned x=0;x<w;x++) {
+      fm[y*w+x]=(unsigned char)(cover[0][x]*63.75+.5);
+      sm[y*w+x]=(unsigned char)((cover[1][x]-cover[2][x])*63.75+.5);
+    }
+  }
+  uint32_t bounds[4]={(unsigned)x0,(unsigned)y0,(unsigned)x1,(unsigned)y1};
+  exr_bitmap fill={w,h,w,fm,1},stroke={w,h,w,sm,1};
+  mark_area(c,x0,y0,x1,y1);
+  return exr_composite_compound_at(&c->bitmap,&fill,&stroke,x0,y0,bounds,style->fill,style->stroke,
+                                   c->blend,c->clip,masked_state(c),&c->work,&c->control,e);
+}
 static exr_status path_impl(exr_canvas *c,const exr_path_segment *segments,size_t count,const double transform_arg[6],
                             const exr_draw_style *style,const double *cmyk_fill,const double *cmyk_stroke,exr_error *e) {
   const double identity[6]={1,0,0,1,0,0}; exr_draw_style defaults=exr_draw_style_defaults();
@@ -975,6 +1036,12 @@ static exr_status path_impl(exr_canvas *c,const exr_path_segment *segments,size_
     int handled;
     status=try_hairline(c,segments,count,style,&handled,e);
     if(status!=EXR_OK || handled) return finish(c,status,e);
+  }
+  if(!transform && count==10 && !style->dash_count && !cmyk_fill && !cmyk_stroke && !c->cmyk_groups &&
+     style->flags==(EXR_DRAW_FILL|EXR_DRAW_STROKE)) {
+    int handled=0;
+    status=circle_mark(c,segments,style,&handled,e);
+    if(handled) return finish(c,status,e);
   }
   if(!c->control.cancelled && count>=2 && count<=EXR_PATH_CACHE_MAX_SEGS &&
      (style->flags==(EXR_DRAW_FILL|EXR_DRAW_STROKE) ||
@@ -1605,7 +1672,9 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
     if(255*hypot(dx,dy)<axial->axial_length*axial->axial_scale) phase_mask=7;
   }
   cost=32+(state ? 20+state->depth*4 : 0)+(c->blend==EXR_BLEND_NORMAL ? 16 : c->blend<EXR_BLEND_HUE ? 40 : 80);
-  for(unsigned y=0;y<c->bitmap.height;y++) {
+  unsigned top=0,bottom=c->bitmap.height;
+  if(c->clip && !c->control.cancelled) { top=c->clip->dirty_top;bottom=c->clip->dirty_bottom; }
+  for(unsigned y=top;y<bottom;y++) {
     const unsigned char *clip_row=NULL;
     double threshold[8]={.5};
     if(phase_mask) for(unsigned i=0;i<8;i++)
@@ -1613,10 +1682,11 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
     unsigned first=0,last=c->bitmap.width;size_t active=c->bitmap.width;
     status=exr_control_cancel(&c->control,e);if(status!=EXR_OK) return finish(c,status,e);
     if(c->clip) {
-      if(!exr_vector_work(&c->work,c->bitmap.width)) return finish(c,exr_fail(e,EXR_LIMIT,"Paint source clip scan exceeds work budget"),e);
       if(y<c->clip->dirty_top || y>=c->clip->dirty_bottom) continue;
       clip_row=exr_clip_row(c->clip,y);
       first=c->clip->dirty_left;last=c->clip->dirty_right;
+      if(first>=last) continue;
+      if(!exr_vector_work(&c->work,last-first)) return finish(c,exr_fail(e,EXR_LIMIT,"Paint source clip scan exceeds work budget"),e);
       while(first<last && !clip_row[first]) first++;
       if(first>=last) continue;
       while(!clip_row[last-1]) last--;

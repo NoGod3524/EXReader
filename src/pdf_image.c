@@ -77,7 +77,7 @@ void exr_pdf_image_release(exr_vector_texture *texture) { release_texture(textur
 /* A matte also depends on the decoded soft-mask sample. Include that byte in
    the key or skip memoization if the full tuple cannot fit in 64 bits. */
 typedef struct { uint64_t key; unsigned char valid,rgba[4],inks[4]; } pixel_memo;
-enum { MEMO_BITS=10, RGB_MEMO_BITS=16 };
+enum { MEMO_BITS=10, RGB_MEMO_BITS=18 };
 static pixel_memo *memo_slot(pixel_memo *memo,uint64_t packed,unsigned memo_bits) {
   return memo+(size_t)(((packed^(packed>>32))*UINT64_C(0x9E3779B97F4A7C15))>>(64-memo_bits));
 }
@@ -169,14 +169,28 @@ static exr_status scan_preview(const unsigned char *data,size_t stride,unsigned 
   unsigned char *pixel=dst->pixels;
   for(unsigned y=0;y<height;y++) {
     if(!(y&31) && exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
-    if(!exr_vector_work(work,width+dw)) return exr_fail(e,EXR_LIMIT,"PDF scan preview work exceeds budget");
+    /* Count whole bytes once. Only a boundary byte needs a partial
+       population count, so work scales with packed bytes plus columns. */
+    if(!exr_vector_work(work,stride+2*dw)) return exr_fail(e,EXR_LIMIT,"PDF scan preview work exceeds budget");
     const unsigned char *row=data+(size_t)y*stride;
     unsigned x=0,ones=0,previous=0,finish=top+dh>=height;
     unsigned weight=finish ? height-top : dh;
     for(unsigned i=0;i<dw;i++) {
-      while(x<columns[i].end) { ones+=sample_at(row,x,1);x++; }
+      unsigned end=columns[i].end,whole=end>>3,tail=end&7;
+      while(x<whole) {
+        unsigned a=row[x++];
+        a-=(a>>1)&0x55;
+        a=(a&0x33)+((a>>2)&0x33);
+        ones+=(a+(a>>4))&15;
+      }
       unsigned total=ones*dw;
-      if(columns[i].part) total+=sample_at(row,x,1)*columns[i].part;
+      if(tail) {
+        unsigned a=row[whole]>>(8-tail);
+        a-=(a>>1)&0x55;
+        a=(a&0x33)+((a>>2)&0x33);
+        total+=((a+(a>>4))&15)*dw;
+      }
+      if(columns[i].part) total+=sample_at(row,end,1)*columns[i].part;
       unsigned white=total-previous;
       previous=total;
       sums[i]+=white*weight;
@@ -221,7 +235,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
      full sample limit. Never pass such a source to a pixel decoder. */
   int dc_preview=width>max_pixels/height;
   if(oversized && (!display || file!=resource_file || width>16384 || height>16384 ||
-                   (dc_preview && (chain->target!=IMAGE_PREVIEW || chain->depth!=1)))) {
+                   (dc_preview && (chain->target!=IMAGE_PREVIEW || chain->depth>2)))) {
     exr_fail(&r.error,EXR_LIMIT,"PDF image exceeds display or source limits"); goto done;
   }
   if(!image_boolean(&r,get(&r,image,"ImageMask"),&stencil) || !image_boolean(&r,get(&r,image,"Interpolate"),&interpolate)) goto invalid;
@@ -306,8 +320,19 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
        exr_pdf_value_at(file,entry->first)->next==EXR_PDF_NONE)
       filter=resolve(&r,entry->first);
   }
+  /* Beyond the full-sample cap allow only packed fax data or the
+     compressed-run reducer. Neither allocates a full sample plane. */
+  int fax=dc_preview && bits==1 && !stencil && !indexed && !color_key && !interpolate &&
+    mask==EXR_PDF_NONE && exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY &&
+    exr_pdf_name_is(file,filter,"CCITTFaxDecode");
+  int run_preview=dc_preview && bits==8 && !stencil && !indexed && !color_key && !matte &&
+    (mask==EXR_PDF_NONE || soft) && exr_pdf_name_is(file,filter,"FlateDecode") &&
+    get(&r,image,"DecodeParms")==EXR_PDF_NONE &&
+    (exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY || exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_RGB);
+  if(fax || run_preview) dc_preview=0;
+  int dc_gray=dc_preview && channels==1 && exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY;
   if(dc_preview && (stencil || indexed || color_key || matte || mask!=EXR_PDF_NONE ||
-     bits!=8 || channels!=3 || exr_pdf_colorspace_device(space)!=EXR_PDF_DEVICE_RGB ||
+     bits!=8 || (!dc_gray && (channels!=3 || exr_pdf_colorspace_device(space)!=EXR_PDF_DEVICE_RGB)) ||
      !exr_pdf_name_is(file,filter,"DCTDecode"))) {
     exr_fail(&r.error,EXR_LIMIT,"PDF image exceeds display or source limits"); goto done;
   }
@@ -320,22 +345,23 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     exr_pdf_name_is(file,filter,"FlateDecode") && get(&r,image,"DecodeParms")==EXR_PDF_NONE;
   if(r.error.code!=EXR_OK) goto done;
   int packed_scan=oversized && chain->target==IMAGE_PREVIEW &&
-    (chain->depth==1 || (chain->depth==2 && stencil)) &&
+    (chain->depth==1 || (chain->depth==2 && (stencil || exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY))) &&
     bits==1 && !interpolate && !color_key && mask==EXR_PDF_NONE &&
     (stencil || indexed || exr_pdf_colorspace_device(space)==EXR_PDF_DEVICE_GRAY) &&
     chain->scan.width && chain->scan.height && width*2>=3*chain->scan.width && height*2>=3*chain->scan.height &&
     (exr_pdf_name_is(file,filter,"JBIG2Decode") || exr_pdf_name_is(file,filter,"CCITTFaxDecode") ||
      exr_pdf_name_is(file,filter,"FlateDecode"));
   if((oversized && !packed_scan) || small_view) {
+    if(fax) { exr_fail(&r.error,EXR_LIMIT,"Oversized fax requires packed preview");goto done; }
     /* Average continuous samples before conversion. Indexed, stencil,
        colour-key and premultiplied samples need different filters. */
     exr_pdf_color_space device=exr_pdf_colorspace_device(space);
     if(stencil || ((indexed || color_key) && !palette_rgb) || matte || bits!=8 || (mask!=EXR_PDF_NONE && !soft) ||
        (!palette_rgb && device!=EXR_PDF_DEVICE_GRAY && device!=EXR_PDF_DEVICE_RGB &&
-        !(channels==3 && exr_pdf_colorspace_can_batch(space)))) {
+        !((channels==1 || channels==3) && exr_pdf_colorspace_can_batch(space)))) {
       exr_fail(&r.error,EXR_LIMIT,"Oversized PDF image requires 8-bit gray or RGB samples"); goto done;
     }
-    int dct_reduce=oversized && !small_view && channels==3 && device==EXR_PDF_DEVICE_RGB &&
+    int dct_reduce=oversized && !small_view && (dc_gray || (channels==3 && device==EXR_PDF_DEVICE_RGB)) &&
       (exr_pdf_name_is(file,filter,"DCTDecode") || exr_pdf_name_is(file,filter,"DCT"));
     if(dct_reduce) {
       exr_pdf_stream_codec jpeg_codec=EXR_PDF_STREAM_RAW;
@@ -358,7 +384,8 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       expected_w=(uint32_t)rw64; expected_h=(uint32_t)rh64;
       reduced_size=(size_t)expected_w*expected_h*channels;
       /* Six 8x8 coefficient blocks per 4:2:0 MCU, including edge padding. */
-      reduced_work=dc_preview ? (size_t)((width+15)/16)*((height+15)/16)*6*64 : (size_t)width*height;
+      reduced_work=dc_gray ? (size_t)expected_w*expected_h*64 :
+        dc_preview ? (size_t)((width+15)/16)*((height+15)/16)*6*64 : (size_t)width*height;
       if(exr_pdf_reduce_room(file,size,reduced_work,reduced_size,&r.error)!=EXR_OK) goto done;
       if(chain->live>(size_t)128*1024*1024 || reduced_size>(size_t)128*1024*1024-chain->live) {
         exr_fail(&r.error,EXR_LIMIT,"PDF reduced JPEG samples exceed image-chain budget"); goto done;
@@ -367,7 +394,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       {
         unsigned char *jpeg_reduced=NULL; uint32_t out_w=0,out_h=0;
         if(dc_preview) {
-          if(exr_pdf_jpeg_dc_preview(bytes,size,width,height,control,&jpeg_reduced,&r.error)!=EXR_OK) goto done;
+          if(exr_pdf_jpeg_dc_preview(bytes,size,width,height,channels,control,&jpeg_reduced,&r.error)!=EXR_OK) goto done;
           out_w=expected_w; out_h=expected_h;
         } else if(exr_pdf_jpeg_reduce_rgb(bytes,size,width,height,step,control,
              &jpeg_reduced,&out_w,&out_h,&r.error)!=EXR_OK) goto done;

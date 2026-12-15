@@ -27,12 +27,11 @@ def all_pages(engine, n, result):
         for stage in ("draw", "text"):
             try:
                 if stage == "draw":
-                    w, h, data = engine.render(page, 640, None)
-                    pixels.update(f"{page}:{w}:{h}:".encode() + sha256(data).digest())
+                    w, h, digest, white = engine.render_digest(page, 640)
+                    pixels.update(f"{page}:{w}:{h}:".encode() + digest)
                     result["draws"] += 1
-                    if data.count(255) == len(data):
+                    if white:
                         result["white_pages"].append(page + 1)
-                    del data
                 else:
                     text = engine.text(page)
                     strings.update(f"{page}:".encode() + sha256(text.encode()).digest())
@@ -111,11 +110,12 @@ def lane(index, rows, work, lib, emit):
 
 def main():
     work, out = map(lambda s: Path(s).resolve(), sys.argv[1:3])
-    fresh = sys.argv[4:] in (["--fresh"], ["--fresh", "--all-pages"])
+    regression = sys.argv[4:] == ["--fresh", "--all-pages", "--regression-failures"]
+    fresh = regression or sys.argv[4:] in (["--fresh"], ["--fresh", "--all-pages"])
     flags = sys.argv[5:] if fresh else sys.argv[4:]
     manifest = ROOT / "docs/validation" / ("blind-2" if fresh else "blind") / "manifest.json"
     rows = json.loads(manifest.read_bytes())["documents"]
-    if flags not in ([], ["--all-pages"], ["--all-pages", "--diagnostic-failures"]):
+    if not regression and flags not in ([], ["--all-pages"], ["--all-pages", "--diagnostic-failures"]):
         raise SystemExit("Expected WORK OUT ENGINE_SHA [--fresh] [--all-pages [--diagnostic-failures]]")
     if fresh:
         if len(rows) != 2000 or len({r["sha256"] for r in rows}) != 2000:
@@ -126,6 +126,13 @@ def main():
             if Path(row["file"]).name != row["file"] or row["file"] != row["id"] + ".pdf":
                 raise ValueError("Invalid input filename")
     diagnostic = "--diagnostic-failures" in sys.argv
+    if regression:
+        baseline = manifest.with_name("native-all.jsonl")
+        previous = [json.loads(line) for line in baseline.read_bytes().splitlines()[1:-1]]
+        ids = {r["id"] for r in previous if not r.get("rendered")}
+        rows = [r for r in rows if r["id"] in ids]
+        if len(ids) != 121 or len(rows) != len(ids) or sum(r["split"] == "holdout" for r in rows) != 18:
+            raise ValueError("Unexpected second census regression cohort")
     if diagnostic:
         baseline = manifest.with_name("native-all.jsonl")
         previous = [json.loads(line) for line in baseline.read_bytes().splitlines()[1:-1]]
@@ -145,7 +152,9 @@ def main():
                 git=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())
     meta["all_pages"] = bool(flags)
     if fresh:
-        meta["scope"] = "blind-2"
+        meta.update(scope="blind-2", independent=False)
+    if regression:
+        meta.update(scope="blind-2-regression-failures", baseline_sha256=digest(baseline))
     if diagnostic:
         meta.update(scope="diagnostic-failures", baseline_sha256=digest(baseline))
     lock = mp.Lock()

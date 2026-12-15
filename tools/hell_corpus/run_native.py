@@ -56,6 +56,13 @@ class Reader:
         return count.value
 
     def render(self, index, width, tile):
+        return self._render(index, width, tile, False)
+
+    def render_digest(self, index, width):
+        """Hash the validated RGBA rows before releasing the native bitmap."""
+        return self._render(index, width, None, True)
+
+    def _render(self, index, width, tile, digest_only):
         bitmap = Bitmap()
         try:
             args = (None, c.byref(bitmap), self.err)
@@ -71,6 +78,19 @@ class Reader:
             if (not bitmap.pixels or bitmap.channels != 4 or bitmap.stride < row
                     or not 0 < bitmap.width <= 4097 or not 0 < bitmap.height <= 16384):
                 raise ValueError("invalid RGBA")
+            if digest_only:
+                digest, white = sha256(), True
+                # A bytes prefix comparison checks every byte up to the
+                # first mismatch without copying a second page-sized image.
+                if not hasattr(self, "_white"):
+                    self._white = b"\xff" * (1024 * 1024)
+                step = max(1, len(self._white) // row) if row == bitmap.stride else 1
+                for y in range(0, bitmap.height, step):
+                    size = min(step, bitmap.height - y) * row
+                    block = (c.c_ubyte * size).from_address(bitmap.pixels + y * bitmap.stride)
+                    digest.update(block)
+                    white = white and self._white.startswith(block)
+                return bitmap.width, bitmap.height, digest.digest(), white
             if row == bitmap.stride:
                 rgba = c.string_at(bitmap.pixels, row * bitmap.height)
             else:

@@ -48,6 +48,17 @@ int exr_pdf_cmap_utf16(const unsigned char *data,size_t size,char out[256],size_
   out[n]=0; *length=n; return 1;
 }
 static int target_increment(const unsigned char *base,size_t size,uint32_t delta,unsigned char out[128]) {
+  /* A single supplementary scalar must carry across the ten-bit
+     payload of the low surrogate, not into its UTF-16 tag bits. */
+  if(size==4 && base[0]>=0xd8 && base[0]<=0xdb && base[2]>=0xdc && base[2]<=0xdf) {
+    unsigned payload=((unsigned)(base[0]&3)<<18)|((unsigned)base[1]<<10)|
+                     ((unsigned)(base[2]&3)<<8)|base[3];
+    if(delta>0xfffff-payload) return 0;
+    payload+=delta;
+    out[0]=(unsigned char)(0xd8|(payload>>18));out[1]=(unsigned char)(payload>>10);
+    out[2]=(unsigned char)(0xdc|((payload>>8)&3));out[3]=(unsigned char)payload;
+    return 1;
+  }
   size_t i=size;
   if(size) memcpy(out,base,size);
   while(i && delta) { uint32_t value=out[--i]+(delta&255); out[i]=(unsigned char)value; delta=(delta>>8)+(value>>8); }
@@ -97,18 +108,22 @@ static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *n
     const exr_pdf_value *v=count==1 ? exr_pdf_value_at(arena,values[0]) : NULL;
     if(!r->begun || r->ended || r->block || !v || v->kind!=EXR_PDF_INT || v->u.integer<0) goto invalid;
     /* Some simple fonts put a complete seven-bit table in one block. */
-    if(v->u.integer>100 && !(r->simple && block==2 && v->u.integer==128 &&
+    if(v->u.integer>100 && !(block==2 && map->identity && v->u.integer<=65536) &&
+       !(r->simple && block==2 && v->u.integer==128 &&
        map->space_count==1 && map->spaces[0].bytes==1 && !map->spaces[0].first &&
        map->spaces[0].last==127)) goto invalid;
     r->block=block; r->expected=(size_t)v->u.integer; return EXR_OK;
   }
   if(!strcmp(name,"endcodespacerange")) block=1;
-  else if(!strcmp(name,"endbfchar")) block=2;
+  else if(!strcmp(name,"endbfchar") || !*name) block=2;
   else if(!strcmp(name,"endbfrange")) block=3;
   if(block) {
     size_t stride=block==3 ? 3 : 2;
     if(block!=r->block) goto invalid;
-    if(count!=r->expected*stride) {
+    if(!*name) {
+      if(count!=200 || r->expected<=100) goto invalid;
+      r->expected-=100;
+    } else if(count!=r->expected*stride) {
       /* A few simple-font writers append an uncounted padded space pair.
          Keep both operands subject to normal range and conflict checks. */
       if(!r->simple || block!=2 || !r->expected || r->expected>=100 ||
@@ -143,7 +158,8 @@ static exr_status cmap_operation(void *context,exr_pdf_file *arena,const char *n
         } else { status=add_mapping(map,range,arena,target,error); if(status!=EXR_OK) return status; }
       }
     }
-    r->block=0; return EXR_OK;
+    if(*name) r->block=0;
+    return EXR_OK;
   }
   if(r->block) goto invalid;
   if(!strcmp(name,"def") && count && exr_pdf_value_at(arena,values[0])->kind==EXR_PDF_NAME) {

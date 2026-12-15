@@ -20,7 +20,7 @@ exr_status exr_pdf_jpeg_reduce_rgb(const void *data,size_t size,uint32_t width,u
                                   unsigned step,const exr_control *control,
                                   unsigned char **samples,uint32_t *out_width,uint32_t *out_height,
                                   exr_error *error);
-exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,uint32_t height,
+exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,uint32_t height,unsigned components,
                                    const exr_control *control,unsigned char **samples,exr_error *error);
 /* Non-isolated working pixels: premultiplied RGB, complete alpha, group-only
    alpha. A NULL buffer keeps the original compact 8-bit drawing path. */

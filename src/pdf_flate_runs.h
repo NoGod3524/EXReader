@@ -80,7 +80,8 @@ static int run_tables(run_bits *b,unsigned type,run_tree *lit,run_tree *dist) {
 typedef struct {
   /* Two windows so rewriting a partial block never invalidates a
      still-reachable back reference, including distance 32768. */
-  unsigned char history[65536],uniform[65536/16];
+  unsigned char history[65536];
+  uint16_t uniform[65536/16];
   unsigned sums[2048*3];
   unsigned row,column,stride,channels,step,span;
   size_t pos,limit,work;
@@ -90,7 +91,8 @@ typedef struct {
 } run_image;
 static unsigned run_previous(const run_image *r,unsigned distance) {
   unsigned at=(unsigned)(r->pos-distance)&65535;
-  return r->history[r->uniform[at/16] ? at&~15u : at];
+  unsigned tag=r->uniform[at/16];
+  return tag ? tag-1 : r->history[at];
 }
 static void run_row(run_image *r) {
   r->column=0;
@@ -118,8 +120,8 @@ static void run_repeat(run_image *r,unsigned v,unsigned n) {
   unsigned bulk=n&~15u;
   for(unsigned i=0;i<bulk;i+=16) {
     unsigned at=(unsigned)(r->pos+i)&65535;
-    r->uniform[at/16]=1; r->history[at]=(unsigned char)v;
-    r->work+=2;
+    r->uniform[at/16]=(uint16_t)(v+1);
+    r->work++;
   }
   /* Sum the arithmetic progression of Adler partial checksums. */
   r->b+=bulk*r->a+(uint64_t)v*bulk*(bulk+1)/2; r->a+=v*bulk;

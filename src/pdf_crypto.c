@@ -241,8 +241,15 @@ static int entry(exr_pdf_file *f,uint32_t d,const char *name,unsigned char *out,
   uint32_t id; const exr_pdf_value *v; const unsigned char *p; size_t n;
   if(get(f,d,name,&id,e)!=EXR_OK) return 0;
   v=exr_pdf_value_at(f,id); p=exr_pdf_bytes(f,id,&n);
-  if(!v || v->kind!=EXR_PDF_STRING || !p || n!=size) return 0;
-  memcpy(out,p,n); return 1;
+  if(!v || v->kind!=EXR_PDF_STRING || !p) return 0;
+  if(n!=size) {
+    /* Some AES-256 writers serialize O and U in zero-filled 127-byte
+       buffers. Only the 48-byte record participates in authentication.
+       Keep every other field and all nonzero extensions strict. */
+    if(size!=48 || n!=127 || (strcmp(name,"O") && strcmp(name,"U"))) return 0;
+    for(size_t i=size;i<n;i++) if(p[i]) return 0;
+  }
+  memcpy(out,p,size); return 1;
 }
 exr_status exr_pdf_crypt_filter(exr_pdf_file *f,uint32_t dict,uint32_t name,const exr_pdf_crypt *c,exr_crypt_method *method,exr_error *e) {
   uint32_t cf,id,type,event; char key[128]; const unsigned char *p; size_t n; int64_t length;

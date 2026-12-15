@@ -59,7 +59,15 @@ typedef struct {
   pattern_pair current,saved[128];
   size_t depth;
 } pattern_scope;
+typedef struct {
+  double sx,sy;
+  unsigned key,w,h;
+  uint32_t dictionary;
+  int left,top;
+  unsigned char pixels[256];
+} small_glyph;
 struct pdf_painter {
+  small_glyph *glyphs;
   exr_draw_sink_ex sink; FT_Library library; exr_pdf_program_fn program; void *program_context; const exr_control *control; exr_raster_work *work;
   exr_icc *cmyk_profile;
   void **borrowed_slot;
@@ -80,6 +88,13 @@ struct pdf_painter {
   double initial[6],clip_matrix[6];
   uint32_t tile;
   size_t tile_bytes;
+  struct { uint32_t id,resources; unsigned char rgba[4]; } dots[16];
+  unsigned dot_count;
+  struct {
+    uint32_t base,resources;
+    size_t count;
+    double components[EXR_PDF_MAX_COLORANTS],rgb[3];
+  } tint[4];
 };
 /* exr_pdf_content_ops_resources receives the walker's private reader, not
    its drawing context. Bind the two for this synchronous visit only. Nested
@@ -153,11 +168,23 @@ static exr_status pattern_select(pattern_scope *scope,pattern_color *color,exr_p
   double components[EXR_PDF_MAX_COLORANTS]={0};
   for(size_t i=0;i+1<n;i++) if(!pattern_number(arena,args[i],components+i))
     return exr_fail(e,EXR_FORMAT,"Invalid PDF pattern component");
+  unsigned slot=color->id%4;
+  for(unsigned i=0;i<4;i++) if(r->tint[i].count==n && r->tint[i].base==color->base && r->tint[i].resources==color->resources &&
+     !memcmp(components,r->tint[i].components,(n-1)*sizeof(double))) {
+    memcpy(color->rgb,r->tint[i].rgb,sizeof(r->tint[slot].rgb));
+    return EXR_OK;
+  }
   status=exr_pdf_colorspace_open(r->file,color->base,r->file,color->resources,r->control,&space,e);
   if(status!=EXR_OK) return status;
   if(n-1!=exr_pdf_colorspace_components(space)) status=exr_fail(e,EXR_FORMAT,"Wrong PDF pattern component count");
   else if(!exr_vector_work(r->work,exr_pdf_colorspace_cost(space))) status=exr_fail(e,EXR_LIMIT,"PDF pattern color work limit");
   else status=exr_pdf_colorspace_rgb(space,components,color->rgb,e);
+  if(status==EXR_OK) {
+    if(r->tint[slot].count) slot=(slot+1)%4;
+    r->tint[slot].count=n;r->tint[slot].base=color->base;r->tint[slot].resources=color->resources;
+    memcpy(r->tint[slot].components,components,(n-1)*sizeof(double));
+    memcpy(r->tint[slot].rgb,color->rgb,sizeof(r->tint[slot].rgb));
+  }
   exr_pdf_colorspace_free(space);
   return status;
 }
@@ -484,15 +511,53 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     if(bytes>(size_t)32*1024*1024-r->font_bytes) return exr_fail(e,EXR_LIMIT,"PDF paint CID indexes exceed 32 MiB");
     r->font_bytes+=bytes;
   }
-  /* Restrict grid fitting to ordinary opaque fallback text on the display
-     bitmap. Clipping, embedded programs and vector sinks retain outlines. */
-  if(r->bitmap_canvas && (!r->patterns || !r->patterns->current.fill.enabled) && !info->program && !info->vertical && flags==EXR_PDF_FILL &&
+  /* Embedded Type1C text uses unhinted masks. Clipping and vector sinks
+     retain outlines. Only substitute fonts use grid fitting. */
+  if(r->bitmap_canvas && (!r->patterns || !r->patterns->current.fill.enabled) &&
+     (!info->program || (info->program_type && !strcmp(info->program_type,"Type1C"))) && !info->vertical && flags==EXR_PDF_FILL &&
      g->paint.blend==EXR_BLEND_NORMAL && g->paint.fill.alpha==1 &&
      g->paint.fill.space!=EXR_PDF_DEVICE_CMYK && g->paint.smask==EXR_PDF_NONE &&
      !r->bitmap_canvas->gray_groups && !r->bitmap_canvas->cmyk_groups &&
      !r->bitmap_canvas->composite && !r->bitmap_canvas->soft_mask) {
     exr_bitmap mask; int x=0,y=0;
-    status=exr_pdf_face_mask(r->fonts[i].face,&g->character,g->transform,&mask,&x,&y,r->work,r->control,e);
+    /* As for display fallback text, cache quarter-pixel phases. Keep the
+       exact pen for layout, text extraction and all vector consumers. */
+    const double *m=g->transform;
+    double snapped[6];
+    unsigned key=0;
+    int ox=0,oy=0;
+    small_glyph *slot=NULL;
+    if(info->program && !info->composite && g->character.cid<256 && !m[1] && !m[2] &&
+       m[0]>=.001 && m[0]<=.016 && m[3]<=-.001 && m[3]>=-.016 &&
+       fabs(m[4])<9999700 && fabs(m[5])<9999700) {
+      /* Dictionary IDs are stable within a file. No pointer to a font,
+         stream or FreeType allocation outlives the current operation. */
+      if(!r->glyphs) {
+        void **cache=exr_pdf_glyph_cache_slot(r->file);
+        if(!*cache) *cache=calloc(4096,sizeof(*r->glyphs));
+        r->glyphs=*cache;
+      }
+      if(r->glyphs) {
+        memcpy(snapped,m,sizeof(snapped));
+        snapped[4]=floor(m[4]*4+.5)/4;snapped[5]=floor(m[5]*4+.5)/4;
+        m=snapped;ox=(int)floor(m[4]);oy=(int)floor(m[5]);
+        key=1+g->character.cid*16+(unsigned)((m[4]-ox)*4)+(unsigned)((m[5]-oy)*4)*4;
+        slot=r->glyphs+(((key+info->dictionary*7919u)*2654435761u)>>20);
+      }
+    }
+    if(slot && slot->key==key && slot->dictionary==info->dictionary && slot->sx==m[0] && slot->sy==m[3]) {
+      mask=(exr_bitmap){slot->w,slot->h,slot->w,slot->pixels,1};
+      x=ox+slot->left;y=oy+slot->top;
+      status=exr_control_cancel(r->control,e);
+    } else {
+      status=exr_pdf_face_mask(r->fonts[i].face,&g->character,m,&mask,&x,&y,r->work,r->control,e);
+      if(status==EXR_OK && slot && mask.channels==1 && mask.width<=16 && mask.height<=16) {
+        slot->key=key;slot->dictionary=info->dictionary;slot->sx=m[0];slot->sy=m[3];
+        slot->w=mask.width;slot->h=mask.height;slot->left=x-ox;slot->top=y-oy;
+        for(unsigned j=0;j<mask.height;j++)
+          memcpy(slot->pixels+j*mask.width,mask.pixels+j*mask.stride,mask.width);
+      }
+    }
     if(status!=EXR_OK) return status;
     if(mask.channels) {
       uint32_t color=rgba(r,&g->paint.fill,g->paint.intent);
@@ -825,8 +890,6 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
   tile.dx=fabs(tile.dx);tile.dy=fabs(tile.dy);
   if(!tile.width || !tile.height) return EXR_OK;
   double nx=ceil(tile.width/tile.dx),ny=ceil(tile.height/tile.dy);
-  if(nx*ny>256) return exr_fail(e,EXR_LIMIT,"PDF tiling pattern overlap exceeds 256 cells");
-  tile.nx=(unsigned)nx;tile.ny=(unsigned)ny;
   /* Rasterize one clipped cell. Repetition is per sample, independent of
      the number of tiles intersecting the page or the sign of the steps. */
   config.width=(unsigned)fmax(1,fmin(2048,ceil(tile.width*hypot(matrix[0],matrix[1]))));
@@ -848,14 +911,50 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
   config.channels=4;config.work=r->work;config.layer_budget=r->layer_budget;config.active_mask_bytes=r->mask_bytes;
   config.program=r->program;config.context=r->program_context;
   r->tile=id;r->tile_bytes=bytes;
-  status=exr_pdf_raster_content(r->file,resources,data,size,local,&config,r->control,&tile.cell,e);
+  /* A subpixel hatch repeatedly paints the same cell with different
+     tints. Only cache the untinted cell within its top-level painter. */
+  int dot=bytes==4 && !r->parent && !depth;
+  unsigned slot=0;
+  if(dot) for(;slot<r->dot_count;slot++)
+    if(r->dots[slot].id==id && r->dots[slot].resources==resources) break;
+  int hit=dot && slot<r->dot_count;
+  if(hit) {
+    tile.cell.width=tile.cell.height=1;
+    tile.cell.stride=tile.cell.channels=4;
+    tile.cell.pixels=r->dots[slot].rgba;
+  } else {
+    status=exr_pdf_raster_content(r->file,resources,data,size,local,&config,r->control,&tile.cell,e);
+    if(status==EXR_OK && dot && slot<16) {
+      r->dots[slot].id=id;r->dots[slot].resources=resources;
+      memcpy(r->dots[slot].rgba,tile.cell.pixels,4);
+      r->dot_count++;
+    }
+  }
   r->tile=EXR_PDF_NONE;r->tile_bytes=0;
+  if(status==EXR_OK && nx*ny>256) {
+    /* Transparent trailing rows and columns cannot contribute to any
+       repetition. Keep the full bitmap and its original sampling scale. */
+    unsigned w=0,h=0;
+    for(unsigned y=0;y<config.height;y++) {
+      const unsigned char *row=tile.cell.pixels+y*tile.cell.stride;
+      for(unsigned x=0;x<config.width;x++) if(row[x*4+3]) {
+        if(x>=w) w=x+1;
+        h=y+1;
+      }
+    }
+    if(w && h) {
+      nx=fmin(nx,1+floor(tile.width*w/config.width/tile.dx));
+      ny=fmin(ny,1+floor(tile.height*h/config.height/tile.dy));
+    }
+    if(nx*ny>256) status=exr_fail(e,EXR_LIMIT,"PDF tiling pattern overlap exceeds 256 cells");
+  }
   if(status==EXR_OK) {
+    tile.nx=(unsigned)nx;tile.ny=(unsigned)ny;
     tile.profile=r->cmyk_profile;
     exr_paint_source source={sizeof(source),exr_tile_sample,&tile};
     status=source_event(r,&source,matrix,paint,e);
   }
-  exr_buffer_put(exr_pdf_buffer_pool(r->file),tile.cell.pixels,bytes);
+  if(!hit) exr_buffer_put(exr_pdf_buffer_pool(r->file),tile.cell.pixels,bytes);
   return status;
 }
 

@@ -125,7 +125,7 @@ static int jpeg_preview_marker(const unsigned char *data,size_t size,size_t *at,
 /* Return 1 for this preview format, 0 for unsupported sampling or scan
    layout and -1 for an invalid marker or table. */
 static int jpeg_preview_header(const unsigned char *data,size_t size,uint32_t width,uint32_t height,
-                               jpeg_preview_layout *layout) {
+                               unsigned components,jpeg_preview_layout *layout) {
   size_t at=2; unsigned markers=0,have_sof=0;
   int dqt[4]={0},dc[4]={0},ac[4]={0};
   unsigned frame_id[3]={0},frame_tq[3]={0};
@@ -145,19 +145,21 @@ static int jpeg_preview_header(const unsigned char *data,size_t size,uint32_t wi
       if(!have_sof || !plen) return -1;
       ns=data[payload];
       if(ns<1 || ns>4 || plen!=4u+2u*ns) return -1;
-      if(ns!=3) return 0;
-      for(unsigned j=0;j<3;j++) {
+      if(ns!=components) return 0;
+      for(unsigned j=0;j<ns;j++) {
         unsigned cs=data[payload+1+2*j],sel=data[payload+2+2*j];
         int found=-1;
-        for(unsigned c=0;c<3;c++) if(frame_id[c]==cs) { found=(int)c;break; }
+        for(unsigned c=0;c<ns;c++) if(frame_id[c]==cs) { found=(int)c;break; }
         if(found<0 || (used&(1u<<found)) || (sel>>4)>3 || (sel&15)>3) return -1;
         if(!dqt[frame_tq[found]] || !dc[sel>>4] || !ac[sel&15]) return -1;
         used|=1u<<found; order[j]=(unsigned)found;
       }
-      if(used!=7u || data[payload+7]!=0 || data[payload+8]!=63 || data[payload+9]!=0) return -1;
-      for(unsigned j=0;j<3;j++) layout->scan_order[j]=order[j];
+      size_t tail=payload+1+2*ns;
+      if(used!=(1u<<ns)-1 || data[tail]!=0 || data[tail+1]!=63 || data[tail+2]!=0) return -1;
+      for(unsigned j=0;j<ns;j++) layout->scan_order[j]=order[j];
       layout->entropy_start=at+len;
-      layout->mcu_x=(width+15u)/16u; layout->mcu_y=(height+15u)/16u;
+      unsigned block=ns==1 ? 8 : 16;
+      layout->mcu_x=(width+block-1)/block; layout->mcu_y=(height+block-1)/block;
       return 1;
     }
     sof=marker>=0xc0 && marker<=0xcf && marker!=0xc4 && marker!=0xc8 && marker!=0xcc;
@@ -167,15 +169,15 @@ static int jpeg_preview_header(const unsigned char *data,size_t size,uint32_t wi
     }
     if(marker==0xc0) {
       unsigned ids[3]={0};
-      if(have_sof || plen!=15 || data[payload]!=8) return -1;
+      if(have_sof || plen!=6+3*components || data[payload]!=8) return -1;
       if((((uint32_t)data[payload+1]<<8)|data[payload+2])!=height ||
          (((uint32_t)data[payload+3]<<8)|data[payload+4])!=width ||
-         data[payload+5]!=3) return -1;
-      for(unsigned c=0;c<3;c++) {
+         data[payload+5]!=components) return -1;
+      for(unsigned c=0;c<components;c++) {
         unsigned id=data[payload+6+3*c],samp=data[payload+7+3*c],tq=data[payload+8+3*c];
         unsigned hh=samp>>4,vv=samp&15;
         if(tq>3) return -1;
-        if(c==0 ? (hh!=2 || vv!=2) : (hh!=1 || vv!=1)) return 0;
+        if(c==0 && components==3 ? (hh!=2 || vv!=2) : (hh!=1 || vv!=1)) return 0;
         for(unsigned q=0;q<c;q++) if(ids[q]==id) return -1;
         ids[c]=frame_id[c]=id; frame_tq[c]=tq;
       }
@@ -305,7 +307,7 @@ static unsigned char jpeg_preview_dc_sample(int dc) {
   if(value>255) return 255;
   return (unsigned char)value;
 }
-exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,uint32_t height,
+exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,uint32_t height,unsigned components,
                                    const exr_control *control,unsigned char **samples,exr_error *e) {
   jpeg_preview_layout layout;
   stbi__context context={0};
@@ -319,23 +321,24 @@ exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,u
   if(size>(size_t)32*1024*1024 || width>16384 || height>16384)
     return exr_fail(e,EXR_LIMIT,"JPEG preview exceeds decoder limits");
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
-  int header=jpeg_preview_header(data,size,width,height,&layout);
-  if(header!=1) return exr_fail(e,header ? EXR_FORMAT : EXR_LIMIT,"Expected an interleaved baseline 4:2:0 JPEG");
+  if(components!=1 && components!=3) return exr_fail(e,EXR_ARGUMENT,"Invalid JPEG preview components");
+  int header=jpeg_preview_header(data,size,width,height,components,&layout);
+  if(header!=1) return exr_fail(e,header ? EXR_FORMAT : EXR_LIMIT,"Expected a baseline gray or 4:2:0 JPEG");
   const uint32_t rw=(width+7)/8,rh=(height+7)/8;
-  const size_t bytes=(size_t)rw*rh*3;
+  const size_t bytes=(size_t)rw*rh*components;
   stbi__jpeg *jpeg=calloc(1,sizeof(*jpeg));
   if(!jpeg) return exr_fail(e,EXR_MEMORY,"JPEG preview state allocation failed");
   exr_image_budget_reset();
   stbi__start_mem(&context,data,(int)size);
   jpeg->s=&context; stbi__setup_jpeg(jpeg);
   if(!stbi__decode_jpeg_header(jpeg,STBI__SCAN_header) || jpeg->progressive ||
-     context.img_x!=width || context.img_y!=height || context.img_n!=3) goto done;
+     context.img_x!=width || context.img_y!=height || (unsigned)context.img_n!=components) goto done;
   while((marker=stbi__get_marker(jpeg))!=0xda) {
     if(marker==STBI__MARKER_none || !stbi__process_marker(jpeg,marker)) goto done;
   }
-  if(!stbi__process_scan_header(jpeg) || jpeg->scan_n!=3 ||
+  if(!stbi__process_scan_header(jpeg) || (unsigned)jpeg->scan_n!=components ||
      context.img_buffer!=context.img_buffer_original+layout.entropy_start) goto done;
-  for(unsigned k=0;k<3;k++) if((unsigned)jpeg->order[k]!=layout.scan_order[k]) goto done;
+  for(unsigned k=0;k<components;k++) if((unsigned)jpeg->order[k]!=layout.scan_order[k]) goto done;
   output=image_allocate(bytes);
   if(!output) { status=allocation_limited ? EXR_LIMIT : EXR_MEMORY;goto done; }
   jpeg_preview_bits bits={(const unsigned char *)data+layout.entropy_start,(const unsigned char *)data+size,0,0};
@@ -343,8 +346,8 @@ exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,u
   for(unsigned mcu=0;mcu<total;mcu++) {
     unsigned char y[4],cb[4],cr[4],rgba[16];
     if(!(mcu&63) && exr_control_cancel(control,e)!=EXR_OK) { status=EXR_CANCELLED;goto done; }
-    for(unsigned k=0;k<3;k++) {
-      unsigned c=layout.scan_order[k],blocks=c ? 1 : 4;
+    for(unsigned k=0;k<components;k++) {
+      unsigned c=layout.scan_order[k],blocks=c || components==1 ? 1 : 4;
       for(unsigned b=0;b<blocks;b++) {
         if(!jpeg_preview_block(&bits,jpeg,c,pred)) goto done;
         unsigned char sample=jpeg_preview_dc_sample(pred[c]*jpeg->dequant[jpeg->img_comp[c].tq][0]);
@@ -353,8 +356,9 @@ exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,u
       }
     }
     int rgb=jpeg->rgb==3 || (jpeg->app14_color_transform==0 && !jpeg->jfif);
-    if(!rgb) jpeg->YCbCr_to_RGB_kernel(rgba,y,cb,cr,4,4);
-    for(unsigned i=0;i<4;i++) {
+    if(components==1) output[mcu]=y[0];
+    else if(!rgb) jpeg->YCbCr_to_RGB_kernel(rgba,y,cb,cr,4,4);
+    for(unsigned i=0;components==3 && i<4;i++) {
       unsigned x=2*(mcu%layout.mcu_x)+(i&1),row=2*(mcu/layout.mcu_x)+(i>>1);
       if(x>=rw || row>=rh) continue;
       unsigned char *dst=output+((size_t)row*rw+x)*3;

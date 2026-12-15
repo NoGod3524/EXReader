@@ -181,6 +181,20 @@ int main(void) {
   mapped(map,"\xff",1,255,"\xc3\xbf",2); exr_pdf_cmap_free(map);
   map=parse(START "1 begincodespacerange <ffffffff> <ffffffff> endcodespacerange 1 beginbfrange <ffffffff> <ffffffff> [<0041>] endbfrange" END);
   mapped(map,"\xff\xff\xff\xff",4,UINT32_MAX,"A",1); exr_pdf_cmap_free(map);
+  map=parse(START "1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfrange <01> <02> <D800DFFF> endbfrange" END);
+  mapped(map,"\x02",1,2,"\xf0\x90\x90\x80",4);exr_pdf_cmap_free(map);
+  { exr_buffer text={0}; char entry[64];
+    const char *head=START "1 begincodespacerange <0000> <ffff> endcodespacerange 201 beginbfchar ";
+    CHECK(exr_append(&text,head,strlen(head)));
+    for(i=0;i<201;i++) {
+      int n=snprintf(entry,sizeof(entry),"<%04x> <%04x> ",(unsigned)i,(unsigned)i+32);
+      CHECK(exr_append(&text,entry,(size_t)n));
+    }
+    CHECK(exr_append(&text,"endbfchar" END,strlen("endbfchar" END)));
+    OK(exr_pdf_cmap_parse_fixed(text.data,text.size,2,NULL,&map,&error));
+    mapped(map,"\x00\xc8",2,200,"\xc3\xa8",2);
+    exr_pdf_cmap_free(map); free(text.data);
+  }
   map=parse(START "1 begincodespacerange <0000> <17ff> endcodespacerange 1 beginbfrange <0000> <17ff> <D7FF> endbfrange" END);
   at=0; CHECK(exr_pdf_cmap_next(map,(const unsigned char *)"\0\1",2,&at,&out,&error)==EXR_FORMAT && !at && !out.size); exr_pdf_cmap_free(map);
   for(i=0;i<sizeof(invalid)/sizeof(*invalid);i++) bad(invalid[i],EXR_FORMAT);

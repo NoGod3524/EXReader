@@ -432,18 +432,30 @@ static void dc_preview_cases(const unsigned char *payload,size_t length) {
   size_t at=sos+sizeof(interval)+14;
   memcpy(jpeg+at,scan,sizeof(scan));
   size_t n=at+sizeof(scan);
-  OK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,NULL,&rgb,&error));
+  OK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,3,NULL,&rgb,&error));
   CHECK(rgb);
   for(unsigned i=0;i<3*2*3;i++) { CHECK(rgb[i]==128); }
   free(rgb); rgb=NULL;
   jpeg[n]=0x55;
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n+1,17,9,NULL,&rgb,&error)!=EXR_OK && !rgb);
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n-2,17,9,NULL,&rgb,&error)!=EXR_OK && !rgb);
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,16,9,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n+1,17,9,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n-2,17,9,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,16,9,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
   jpeg[at+5]=209;
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
   jpeg[at+5]=208; jpeg[at+6]=255; jpeg[at+7]=217;
-  CHECK(exr_pdf_jpeg_dc_preview(jpeg,at+8,17,9,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,at+8,17,9,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
+  /* A one-component baseline frame has one block per MCU. Retain the
+     original luma tables and encode a single neutral block. */
+  memcpy(jpeg,payload,frame+13);
+  jpeg[frame+3]=11;jpeg[frame+6]=8;jpeg[frame+8]=8;
+  jpeg[frame+9]=1;jpeg[frame+11]=0x11;
+  memcpy(jpeg+frame+13,payload+frame+19,sos-frame-19);
+  static const unsigned char mono[]={255,218,0,8,1,1,0,0,63,0,0x2b,255,217};
+  memcpy(jpeg+sos-6,mono,sizeof(mono));
+  n=sos-6+sizeof(mono);
+  OK(exr_pdf_jpeg_dc_preview(jpeg,n,8,8,1,NULL,&rgb,&error));
+  CHECK(rgb && rgb[0]==128);free(rgb);rgb=NULL;
+  CHECK(exr_pdf_jpeg_dc_preview(jpeg,n,8,8,3,NULL,&rgb,&error)!=EXR_OK && !rgb);
 }
 static void jpeg_cases(const char *dir) {
   const char *bad[]={"dimensions","channels","not-jpeg","truncated","color-transform","middle"};

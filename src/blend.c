@@ -577,6 +577,10 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
             const unsigned char *src=p+4*i;
             if(!src[3]) work->used--;
             else if(src[3]==255) memcpy(q+4*i,src,4);
+            else if(!(src[0]|src[1]|src[2]) && q[4*i]==255 && q[4*i+1]==255 &&
+                    q[4*i+2]==255 && q[4*i+3]==255) {
+              q[4*i]=q[4*i+1]=q[4*i+2]=(unsigned char)(255-src[3]);
+            }
             else {
               uint32_t color=((uint32_t)src[0]<<24)|((uint32_t)src[1]<<16)|((uint32_t)src[2]<<8)|src[3];
               exr_pixel(target,(int)(x+i+(size_t)origin_x),(int)ty,color,255);

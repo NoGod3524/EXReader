@@ -211,6 +211,13 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
   for(i=0;i<depth;i++) if(r->active[i].file==file && r->active[i].value==id) return exr_fail(r->error,EXR_FORMAT,"Cyclic PDF color space");
   r->active[depth].file=file; r->active[depth].value=id;
   v=exr_pdf_value_at(file,id); if(!v) goto bad;
+  if(v->kind==EXR_PDF_ARRAY && v->first!=EXR_PDF_NONE &&
+     exr_pdf_value_at(file,v->first)->next==EXR_PDF_NONE) {
+    uint32_t item;
+    if(!resolve(r,file,v->first,&item)) return r->error->code;
+    if(name_is(file,item,"DeviceGray") || name_is(file,item,"DeviceRGB") || name_is(file,item,"DeviceCMYK"))
+      return open_space(r,file,item,depth+1,out);
+  }
   if(name_is(file,id,"DeviceGray") || name_is(file,id,"DeviceRGB") || name_is(file,id,"DeviceCMYK")) {
     channels=name_is(file,id,"DeviceGray") ? 1 : name_is(file,id,"DeviceRGB") ? 3 : 4;
     status=open_default(r,channels,depth+1,out);
@@ -244,7 +251,10 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
     size_t expected=((size_t)s->high+1)*base->components;
     /* A stream can include the final LF after its last palette entry.
        Keep string palettes and all other trailing bytes exact. */
-    if(length!=expected && !(length==expected+1 && lookup[expected]=='\n' &&
+    /* A byte-aligned Indexed string may be padded to an even byte count. */
+    int padded=(expected&1) && length==expected+1 && !lookup[expected] &&
+      exr_pdf_value_at(file,ids[3])->kind==EXR_PDF_STRING;
+    if(length!=expected && !padded && !(length==expected+1 && lookup[expected]=='\n' &&
        exr_pdf_value_at(file,ids[3])->kind==EXR_PDF_STREAM)) { exr_pdf_colorspace_free(base); goto bad; }
     s->palette_count=exr_pdf_colorspace_uses_intent(base) ? 4 : 1;
     s->palette=malloc(3*(s->high+1)*s->palette_count);

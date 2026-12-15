@@ -10,7 +10,8 @@ struct exr_pdf_face { FT_Face face; FT_Library library; const void *bytes; size_
   exr_pdf_font_kind kind; unsigned flags,composite,dingbats,encoding,standard,synthetic;
   unsigned substitute,rejected,vertical,first_char,width_count,symbols;
   double cap_scale,host_cap,x_height,target_height,figure_scale,figure_width;
-  cid_entry *cids; size_t count; };
+  cid_entry *cids; size_t count;
+  uint32_t mask_ids[256]; };
 static int compare_cid(const void *a,const void *b) {
   const cid_entry *x=a,*y=b; return x->cid<y->cid ? -1 : x->cid>y->cid ? 1 : x->glyph<y->glyph ? -1 : x->glyph>y->glyph;
 }
@@ -343,13 +344,40 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
   if(m[1] || m[2] || m[0]<.001 || m[0]>.096 || m[3]>-.001 || m[3]<-.096 ||
      fabs(m[4])>1e7-256 || fabs(m[5])>1e7-256) return EXR_OK;
   if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
-  status=exr_pdf_face_glyph(face,ch,&glyph,error);
-  if(status!=EXR_OK) return status;
+  if(!face->substitute && !face->composite && ch->cid<256 && face->mask_ids[ch->cid])
+    glyph=face->mask_ids[ch->cid]-1;
+  else {
+    status=exr_pdf_face_glyph(face,ch,&glyph,error);
+    if(status!=EXR_OK) return status;
+    if(!face->substitute && !face->composite && ch->cid<256) face->mask_ids[ch->cid]=glyph+1;
+  }
   if(!ft || (!glyph && face->symbols)) return EXR_OK; /* Use the outline instead of GID 0. */
   slot=ft->glyph;
   em_x=m[0]*1000; em=-m[3]*1000;
   glyph_fit adjust=glyph ? substitute_fit(face,ch) : (glyph_fit){1,0,0,0,0};
-  int fractional=adjust.fractional;
+  int fractional=adjust.fractional || !face->substitute;
+  if(!face->substitute) {
+    /* Keep the same design-space advance as the outline path. CFF does
+       not guarantee fast advances. Use the loaded unscaled metrics. */
+    /* FreeType bounds the bitmap against the active ppem even when
+       the outline was loaded unscaled. */
+    if(face->synthetic || (!ft->size->metrics.x_ppem && FT_Set_Pixel_Sizes(ft,64,64)) ||
+       FT_Load_Glyph(ft,glyph,FT_LOAD_NO_SCALE|FT_LOAD_NO_BITMAP|FT_LOAD_IGNORE_TRANSFORM) ||
+       slot->format!=FT_GLYPH_FORMAT_OUTLINE || FT_Outline_Check(&slot->outline)) return EXR_OK;
+    if(glyph) scale=width_scale(face,ch,slot->metrics.horiAdvance>0 ? slot->metrics.horiAdvance : slot->metrics.width);
+    if(!isfinite(scale) || scale<=0 || em_x*scale>256) return EXR_OK;
+    double sx=64*em_x*scale/ft->units_per_EM,sy=64*em/ft->units_per_EM;
+    if(!exr_vector_work(work,6*(size_t)slot->outline.n_points+1))
+      return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
+    if(!slot->outline.n_points) { mask->channels=1;return EXR_OK; }
+    for(int i=0;i<slot->outline.n_points;i++) {
+      FT_Vector *point=slot->outline.points+i;
+      double px=point->x*sx,py=point->y*sy;
+      if(!(fabs(px)<=16384 && fabs(py)<=16384)) return EXR_OK;
+      point->x=(FT_Pos)round(px);point->y=(FT_Pos)round(py);
+    }
+    goto position;
+  }
   if(glyph && ch->width>0) {
     if(FT_Get_Advance(ft,glyph,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM|FT_ADVANCE_FLAG_FAST_ONLY,&advance) || advance<=0)
       return EXR_OK;
@@ -435,6 +463,7 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
   }
   /* Hinted stems need an integer baseline. Unhinted substitutes retain
      the PDF origin in both axes to the full 26.6 precision. */
+position:;
   double phases=fractional ? 64 : 4;
   origin=floor(phases*m[4]+.5)/phases;
   FT_Outline_Translate(&slot->outline,(FT_Pos)((origin-floor(origin))*64),

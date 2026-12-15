@@ -6,6 +6,7 @@ exr_status exr_fail(exr_error *e, exr_status code, const char *fmt, ...) {
   if (e) {
     va_list args;
     e->code = code;
+    if (!*fmt) { e->message[0] = 0; return code; }
     va_start(args, fmt);
     vsnprintf(e->message, sizeof(e->message), fmt, args);
     va_end(args);
