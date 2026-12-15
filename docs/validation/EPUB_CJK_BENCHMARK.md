@@ -1,5 +1,7 @@
 # EPUB and CJK import check
 
+The [500-edition follow-up](books/run-500/README.md) covers the original inputs and 124 additions. It includes Japanese vertical layout and anchor restoration.
+
 [Inputs, source review and features](books/README.md) · [Raw rows](books/dart-import.jsonl)
 
 A Windows Dart caller imported **371 of 376** distinct public EPUB editions and obtained nonempty text. The target was 500, leaving 124. All five failures remain in the data. XML parsing stopped for world-0208 and buddhist-0366, manifest resources failed for buddhist-0231 and buddhist-0360, and buddhist-0345 lacked a readable spine. The last also failed the independent structural check. Two replacement characters were counted across successful books. No transcription ground truth was used.

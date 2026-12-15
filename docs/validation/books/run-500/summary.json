@@ -1,0 +1,55 @@
+{
+  "imported": 494,
+  "failures": [
+    {
+      "file": "world-0208.epub",
+      "failure": "EXReader 6 XML tree rejected: parsing aborted"
+    },
+    {
+      "file": "buddhist-0231.epub",
+      "failure": "EXReader 5 Invalid EPUB manifest resource"
+    },
+    {
+      "file": "buddhist-0345.epub",
+      "failure": "EXReader 5 EPUB has no readable spine"
+    },
+    {
+      "file": "buddhist-0360.epub",
+      "failure": "EXReader 5 Invalid EPUB manifest resource"
+    },
+    {
+      "file": "buddhist-0366.epub",
+      "failure": "EXReader 6 XML tree rejected: parsing aborted"
+    },
+    {
+      "file": "idpf-0381.epub",
+      "failure": "EXReader 6 XML tree rejected: parsing aborted"
+    }
+  ],
+  "replacements": 2,
+  "peak_bytes": 396570624,
+  "median_import_us": 15379.5,
+  "restored": 14,
+  "vertical": {
+    "vertical": true,
+    "parts": 16,
+    "pages": 465,
+    "columns": 6873,
+    "head_violations": 0,
+    "head_observations": 0,
+    "soft_wrap": 0,
+    "forced_break": 0,
+    "paragraph_start": 0,
+    "unbreakable_overflow": 0,
+    "tail_violations": 0,
+    "punctuation_pairs": 76,
+    "glyphs": 107600,
+    "excluded_ruby_glyphs": 13700,
+    "wrong_mode_pages": 0,
+    "status": 0
+  },
+  "browser_ms": {
+    "first": 578.5,
+    "next": 178.2
+  }
+}
