@@ -38,7 +38,9 @@ def audit(path, prior=None):
         check(runs["native"].get("white_targets") == runs["baseline"].get("white_targets"), name)
     if prior is not None:
         old_meta, *old_rows = map(json.loads, prior.read_bytes().splitlines())
-        if "base15.dll" in meta["files"]:
+        if "base22.dll" in meta["files"]:
+            check(meta["git"] == "d28084aee77eb067d895a81d5be2c76054f5be6f", "tail build")
+        elif "base15.dll" in meta["files"]:
             check(old_meta["files"]["base15.dll"] == meta["files"]["base15.dll"], "different baseline")
         else:
             check("base18.dll" in meta["files"] and meta["git"] == "1d2e8e1f1bf18c3b0f09598bca6bbc340f43e8cb",
@@ -49,7 +51,7 @@ def audit(path, prior=None):
             for digest in ("rgba_sha256", "text_sha256"):
                 check(old["runs"]["native"][digest] == row["runs"]["native"][digest],
                       f"optimization changed {digest} on {row['id']}")
-                if "base18.dll" in meta["files"]:
+                if "base18.dll" in meta["files"] or "base22.dll" in meta["files"]:
                     check(row["runs"]["baseline"][digest] == row["runs"]["native"][digest],
                           f"baseline mismatch on {row['id']}")
     times = {}
@@ -118,5 +120,6 @@ if __name__ == "__main__":
         summary = {"embedded": audit(original), "combined": audit(combined, original),
                    "profile": audit(ROOT / "blind-2/native-profile.jsonl", combined),
                    "jbig2": audit(ROOT / "blind-2/native-jbig2.jsonl"),
+                   "tail": audit(ROOT / "blind-2/native-tail.jsonl", ROOT / "blind-2/native-jbig2.jsonl"),
                    "first_repeat_ms": check_first_page()}
     print(json.dumps(summary, indent=2))

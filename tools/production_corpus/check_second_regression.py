@@ -15,7 +15,10 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def verify(path, full=False, performance=False, exact=False):
+def verify(path, stage="compatibility"):
+    full = stage != "compatibility"
+    performance = stage in {"performance", "profile", "tail"}
+    exact = stage in {"profile", "tail"}
     baseline = (BASE / "native-all.jsonl").read_bytes()
     manifest = (BASE / "manifest.json").read_bytes()
     original = [json.loads(line) for line in baseline.splitlines()[1:-1]]
@@ -29,10 +32,12 @@ def verify(path, full=False, performance=False, exact=False):
         cohort = documents
         expected = {item["id"] for item in documents}
         require(len(expected) == 2000 and meta["scope"] == "blind-2", "full cohort")
-        engine = ("d9511491dda120fc3a420a43672828fdeae867fe" if performance else
-                  "f6041eda0324723d7fabec1657708abf2d0ed3a3")
-        if exact:
-            engine = "1d2e8e1f1bf18c3b0f09598bca6bbc340f43e8cb"
+        engine = {
+            "text": "f6041eda0324723d7fabec1657708abf2d0ed3a3",
+            "performance": "d9511491dda120fc3a420a43672828fdeae867fe",
+            "profile": "1d2e8e1f1bf18c3b0f09598bca6bbc340f43e8cb",
+            "tail": "d28084aee77eb067d895a81d5be2c76054f5be6f",
+        }[stage]
         require(meta["engine_source"] == engine, "engine revision")
     else:
         require(meta["baseline_sha256"] == sha256(baseline).hexdigest(), "baseline changed")
@@ -63,11 +68,12 @@ def verify(path, full=False, performance=False, exact=False):
         require(pages == 40280, "total pages")
         previous_log = "regression-all.jsonl" if performance else "regression-121.jsonl"
         if exact:
-            previous_log = "regression-final.jsonl"
+            previous_log = "regression-profile.jsonl" if stage == "tail" else "regression-final.jsonl"
         previous = [json.loads(line) for line in (BASE / previous_log).read_bytes().splitlines()[1:-1]]
         changed = [r["id"] for r in previous if results[r["id"]]["rgba"] != r["rgba"]]
         if performance:
-            panel_name = "native-profile.jsonl" if exact else "native-final.jsonl"
+            panel_name = {"profile": "native-profile.jsonl", "tail": "native-tail.jsonl",
+                          "performance": "native-final.jsonl"}[stage]
             panel = json.loads((BASE / panel_name).read_bytes().splitlines()[0])
             require(meta["engine_source"] == panel["git"], "panel source")
             require(meta["files"]["libexreader.dll"] == panel["files"]["libexreader.dll"][1], "panel DLL")
@@ -88,6 +94,7 @@ def verify(path, full=False, performance=False, exact=False):
 if __name__ == "__main__":
     verify(Path(sys.argv[1]) if len(sys.argv) > 1 else BASE / "regression-121.jsonl")
     if len(sys.argv) == 1:
-        verify(BASE / "regression-all.jsonl", full=True)
-        verify(BASE / "regression-final.jsonl", full=True, performance=True)
-        verify(BASE / "regression-profile.jsonl", full=True, performance=True, exact=True)
+        verify(BASE / "regression-all.jsonl", "text")
+        verify(BASE / "regression-final.jsonl", "performance")
+        verify(BASE / "regression-profile.jsonl", "profile")
+        verify(BASE / "regression-tail.jsonl", "tail")

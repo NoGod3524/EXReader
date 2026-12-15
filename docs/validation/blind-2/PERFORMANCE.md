@@ -2,6 +2,21 @@
 
 Yinuo Xu · 2026-12-15
 
+## Whole-document tail latency
+
+The [paired run](native-tail.jsonl) compares [53c99d538](https://github.com/NoGod3524/EXReader/commit/53c99d538) (base22.dll, including the JBIG2 changes) with [d28084aee](https://github.com/NoGod3524/EXReader/commit/d28084aee) on Windows x64. Both used the same GCC 16.2 Release configuration. All four readers completed the same 40 documents and 595 pages. Both EXReader versions matched the previous panel's pixel and normalized text hashes.
+
+| Reader | First page P50 / P95 / P99 (ms) | Whole document P50 / P95 / P99 (ms) | Sum of document medians (s) |
+| --- | ---: | ---: | ---: |
+| EXReader before | 18.86 / 62.58 / 96.49 | 148.35 / 526.78 / 562.44 | 7.90 |
+| EXReader after | 16.69 / 61.70 / 87.17 | 131.52 / 479.78 / 570.06 | 7.30 |
+| PDFium | 35.24 / 52.83 / 276.24 | 139.78 / 380.68 / 534.31 | 7.00 |
+| MuPDF | 45.61 / 86.75 / 288.45 | 144.61 / 394.96 / 523.17 | 7.24 |
+
+Whole-document P95 fell 8.9% and the sum fell 7.6%. EXReader finished sooner on 27 files against its baseline, 24 against PDFium and 25 against MuPDF. In this panel the 38th result sets P95 and the maximum sets P99. The top three whole-document times were acl24-0003 (570 ms), alg-0007 (527 ms) and register39-0003 (480 ms). The maximum rose 1.4%. Both reference readers retained lower P95 and total time. PDFium also led on first-page P95. Small differences can reflect system load. Compare timings within each run.
+
+The changes reuse bounded point and contour storage on a fixed-page canvas, retain exact display ink conversions, separate different font scales in the mask cache and accelerate complete four-row grayscale bands. Edge pixels keep the original filter. Vector tests compare reused and fresh storage, heap fallback, edge coordinates and work charges. Repeat the four-reader command below with base22.dll. Use `python -B tools/production_corpus/check_native_ab.py` to check the logs.
+
 ## First-page tail latency
 
 The [JBIG2 run](native-jbig2.jsonl) compares a fresh build of a0fa55f3c (base21.dll) with [f01f864ff](https://github.com/NoGod3524/EXReader/commit/f01f864ff) on the same PC. All 40 documents and 595 pages completed. Pixel and normalized text hashes matched the baseline and the earlier profile run.
