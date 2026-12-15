@@ -1,0 +1,54 @@
+{
+  "mode": "cycles",
+  "head": "13773b8993549e7a695c1a1e92397df7a8b5b30f",
+  "elapsed": 120575,
+  "raw_sha256": "c72088cbf377b3f103dd2e1d4ad06ccc68763d7c0dcd0236a28f25818c705de4",
+  "process_sha256": "91ffd751f07c366965a24699693c9e3823805305a35dbf5dc0ed01ccea888b44",
+  "process_samples": 115,
+  "memory_samples": 59,
+  "largest_process_gap_ms": 1985,
+  "process_end_delta_ms": -71,
+  "goals": {
+    "openClose": 10000,
+    "navigate": 100000,
+    "zoomPan": 10000,
+    "editSaveReopen": 1000,
+    "worker": 1000
+  },
+  "handles": {
+    "first": 194,
+    "last": 198.0,
+    "peak": 202,
+    "min": 194
+  },
+  "privateBytes": {
+    "first": 99557376,
+    "last": 84715520.0,
+    "peak": 160186368,
+    "min": 64802816
+  },
+  "workingSetBytes": {
+    "first": 105451520,
+    "last": 105547776.0,
+    "peak": 172871680,
+    "min": 74989568
+  },
+  "heap": {
+    "first": 16777216,
+    "last": 16777216.0,
+    "peak": 16777216,
+    "min": 16777216
+  },
+  "rss": {
+    "first": 105521152,
+    "last": 101269504.0,
+    "peak": 165326848,
+    "min": 59871232
+  },
+  "heapUsed": {
+    "first": 6152304,
+    "last": 9102584.0,
+    "peak": 12676936,
+    "min": 5157104
+  }
+}
