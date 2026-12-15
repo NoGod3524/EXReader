@@ -111,10 +111,20 @@ def lane(index, rows, work, lib, emit):
 
 def main():
     work, out = map(lambda s: Path(s).resolve(), sys.argv[1:3])
-    manifest = ROOT / "docs/validation/blind/manifest.json"
+    fresh = sys.argv[4:] in (["--fresh"], ["--fresh", "--all-pages"])
+    flags = sys.argv[5:] if fresh else sys.argv[4:]
+    manifest = ROOT / "docs/validation" / ("blind-2" if fresh else "blind") / "manifest.json"
     rows = json.loads(manifest.read_bytes())["documents"]
-    if sys.argv[4:] not in ([], ["--all-pages"], ["--all-pages", "--diagnostic-failures"]):
-        raise SystemExit("Expected WORK OUT ENGINE_SHA [--all-pages [--diagnostic-failures]]")
+    if flags not in ([], ["--all-pages"], ["--all-pages", "--diagnostic-failures"]):
+        raise SystemExit("Expected WORK OUT ENGINE_SHA [--fresh] [--all-pages [--diagnostic-failures]]")
+    if fresh:
+        if len(rows) != 2000 or len({r["sha256"] for r in rows}) != 2000:
+            raise ValueError("Fresh census requires 2,000 distinct inputs")
+        if [sum(r["split"] == s for r in rows) for s in ("diagnostic", "holdout")] != [1600, 400]:
+            raise ValueError("Invalid fresh split")
+        for row in rows:
+            if Path(row["file"]).name != row["file"] or row["file"] != row["id"] + ".pdf":
+                raise ValueError("Invalid input filename")
     diagnostic = "--diagnostic-failures" in sys.argv
     if diagnostic:
         baseline = manifest.with_name("native-all.jsonl")
@@ -123,7 +133,7 @@ def main():
         rows = [r for r in rows if r["split"] == "diagnostic" and r["id"] in ids]
         if len(rows) != 286 or len(ids) != len(rows):
             raise ValueError("Unexpected diagnostic failure cohort")
-    if sys.argv[4:]:
+    if flags:
         for row in rows:
             row["all_pages"] = True
     lib = work / "native/libexreader.dll"
@@ -133,7 +143,9 @@ def main():
                 python=platform.python_version(), lanes=LANES, timeout_s=TIMEOUT, width=640,
                 engine_source=sys.argv[3], files={f.name: digest(f) for f in inputs},
                 git=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())
-    meta["all_pages"] = bool(sys.argv[4:])
+    meta["all_pages"] = bool(flags)
+    if fresh:
+        meta["scope"] = "blind-2"
     if diagnostic:
         meta.update(scope="diagnostic-failures", baseline_sha256=digest(baseline))
     lock = mp.Lock()
