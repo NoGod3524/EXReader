@@ -276,6 +276,7 @@ size_t exr_pdf_cmap_memory(const exr_pdf_cmap *map);
 size_t exr_pdf_font_memory(const exr_pdf_font *font);
 /* Type3 metrics stay in normalized 1000-em text units. Matrix maps raw
    CharProc glyph coordinates to those units; an absent glyph is NONE. */
+uint32_t exr_pdf_direct_proc(exr_pdf_file *file,const exr_pdf_font *font,unsigned code);
 exr_status exr_pdf_font_type3(exr_pdf_file *file,const exr_pdf_font *font,uint32_t code,
   uint32_t *stream,uint32_t *resources,double matrix[6],exr_error *error);
 /* Immutable normative facts; glyph names and encoded byte values are distinct
@@ -389,6 +390,8 @@ exr_status exr_pdf_marked_text_ops(exr_pdf_file *file,uint32_t resources,const v
 unsigned exr_pdf_tex_fragment(const exr_pdf_font_info *font,const exr_pdf_character *ch);
 uint32_t exr_pdf_blackboard_scalar(exr_pdf_file *file,const exr_pdf_font *font,unsigned code);
 uint32_t exr_pdf_component_scalar(const exr_pdf_font *font,unsigned id);
+int exr_pdf_unmapped_identity(const exr_pdf_font *font);
+uint32_t exr_pdf_supplement_scalar(const exr_pdf_font *font,unsigned code);
 exr_status exr_pdf_tex_compose(exr_buffer *text,exr_text_region *regions,size_t *n,
   exr_pdf_mcid_range *ranges,size_t count,const exr_control *control,exr_error *error);
 /* All event arrays/pointers are borrowed only during their callback. Path points

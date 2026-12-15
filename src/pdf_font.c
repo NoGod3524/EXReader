@@ -7,7 +7,9 @@ struct exr_pdf_font {
   exr_pdf_font_info info; exr_pdf_cmap *unicode; exr_pdf_cjk *cjk;
   const char *base_encoding;
   char *names[256]; double simple[256],default_width,default_vertical[2];
-  unsigned explicit_default,standard_metrics,symbolic,indexed_latin,blackboard;
+  unsigned explicit_default,standard_metrics,symbolic,indexed_latin,blackboard,adobe_identity;
+  unsigned bitmap_profile;
+  uint32_t *supplement; /* Text-only fallback. Never changes glyph selection. */
   width_table widths,vertical;
   const unsigned char *cid_glyphs; size_t cid_glyph_size;
   uint32_t charprocs,resources; double matrix[6];
@@ -55,6 +57,8 @@ static uint32_t extension_symbol(const char *name,unsigned code) {
   static const struct {const char *name;uint16_t scalar;} forms[]={
     {"parenleft",40},{"parenright",41},{"bracketleft",91},{"bracketright",93},
     {"braceleft",123},{"braceright",125},{"angbracketleft",0x27e8},{"angbracketright",0x27e9},
+    {"bracelefttp",0x23a7},{"braceleftmid",0x23a8},{"braceleftbt",0x23a9},{"braceex",0x23aa},
+    {"bracerighttp",0x23ab},{"bracerightmid",0x23ac},{"bracerightbt",0x23ad},
     {"floorleft",0x230a},{"floorright",0x230b},{"ceilingleft",0x2308},{"ceilingright",0x2309},
     {"summation",0x2211},{"product",0x220f},{"coproduct",0x2210},{"integral",0x222b},
     {"union",0x22c3},{"intersection",0x22c2},{"logicaland",0x22c0},{"logicalor",0x22c1},
@@ -100,7 +104,8 @@ static size_t legacy_text(const exr_pdf_font *font,const char *glyph,unsigned co
   if(!strcmp(name,"SymbolMT") && font->symbolic && !font->names[code]) {
     if(code==190) cp=0x23af; /* horizontal arrow extension */
     else return exr_pdf_glyph_unicode(exr_pdf_encoding_glyph("SymbolSetEncoding",code),0,out);
-  } else if(family_is(name,"CMEX") || !strcmp(name,"txexs") || !strcmp(name,"txexas")) {
+  } else if(family_is(name,"CMEX") || !strcmp(name,"txexs") || !strcmp(name,"txexas") ||
+            (glyph && !strcmp(name,"LMMathExtension10-Regular"))) {
     cp=extension_symbol(glyph,code);
   } else if(glyph && family_is(name,"LINE") && font->info.kind==EXR_PDF_TYPE1 && code<128 && glyph[0]=='a') {
     /* LaTeX line.mf uses 8*(dx-1)+(abs(dy)-1) for its coprime
@@ -129,6 +134,10 @@ static size_t legacy_text(const exr_pdf_font *font,const char *glyph,unsigned co
     cp=0x25b6;
   } else if(glyph && !strcmp(name,"txsyc") && !strcmp(glyph,"diamond1")) {
     cp=0x25c7;
+  } else if(glyph && !strcmp(name,"MT2EXA") && code<2 &&
+            !strcmp(glyph,code ? "SOH" : "NUL")) {
+    /* MathTime II extension names its parenthesis glyphs NUL and SOH. */
+    cp=code ? 41 : 40;
   } else if(glyph && family_is(name,"LASY")) {
     if(!strcmp(glyph,"a50")) cp=0x25a1;
     if(!strcmp(glyph,"a51")) cp=0x25c7;
@@ -148,8 +157,14 @@ static size_t legacy_text(const exr_pdf_font *font,const char *glyph,unsigned co
       {"circledot",0x2299},{"circledivide",0x2298},{"lessmuch",0x226a},{"greatermuch",0x226b},
       {"arrowhookleft",0x21aa},{"arrowhookright",0x21a9},{"lscript",0x2113},{"star",0x22c6},
       {"vector",0x20d7},{"epsilon1",0x03f5},{"triangleright",0x25b9},{"triangleleft",0x25c3},
+      {"varint",0x222b},{"varoint",0x222e},{"dispvarint",0x222b},
       {"XBox",0x2612},{"CIRCLE",0x25cf},{"rhd",0x22b3},{"beth",0x2136},{"tildewide",0x0303}
     };
+    if(family_is(name,"CMSY") || family_is(name,"CMBSY")) {
+      if(!strcmp(glyph,"circleminus")) cp=0x2296;
+      else if(!strncmp(glyph,"angbracket",10) || !strncmp(glyph,"floor",5) ||
+              !strncmp(glyph,"ceiling",7)) cp=extension_symbol(glyph,code);
+    }
     for(size_t i=0;i<sizeof(symbols)/sizeof(*symbols);i++)
       if(!strcmp(glyph,symbols[i].name)) { cp=symbols[i].scalar; break; }
   }
@@ -186,7 +201,7 @@ static char *copy_name(font_reader *r,uint32_t id) {
    names. An unrelated registry must never turn Identity codes into text
    from an Adobe collection. Resolve all IDs before borrowing bytes. */
 static int composite_encoding(font_reader *r,uint32_t dict,uint32_t metrics,uint32_t encoding,exr_pdf_font *font) {
-  char ordering[8]={0};
+  char ordering[9]={0};
   font->info.encoding_name=copy_name(r,encoding);
   if(!font->info.encoding_name) return 0;
   if(!strcmp(font->info.encoding_name,"Identity-H") || !strcmp(font->info.encoding_name,"Identity-V")) {
@@ -198,6 +213,7 @@ static int composite_encoding(font_reader *r,uint32_t dict,uint32_t metrics,uint
     const unsigned char *reg=exr_pdf_bytes(r->file,registry,&rn),*ord=exr_pdf_bytes(r->file,order,&on);
     if(reg && rn==5 && !memcmp(reg,"Adobe",5) && ord && on<sizeof(ordering) && !memchr(ord,0,on))
       memcpy(ordering,ord,on);
+    font->adobe_identity=!strcmp(ordering,"Identity");
   }
   return r->error.code==EXR_OK && exr_pdf_cjk_open(font->info.encoding_name,ordering,&font->info.vertical,&font->cjk,&r->error)==EXR_OK;
 }
@@ -356,6 +372,8 @@ static int blackboard(font_reader *r,uint32_t dict,const exr_pdf_font *f) {
     if(i!='1' && i!='2' && (i<'A' || i>'Z')) return 0;
     static const uint16_t digits[]={7917,7176,6726,6320,6157,6028,5845,5390};
     unsigned size=0;
+    /* The smaller optical size of double-struck I has wider serifs. */
+    if(i=='I' && fabs(f->simple[i]-516)<.2) size=3;
     for(unsigned j=0;j<sizeof(digits)/sizeof(*digits);j++) {
       if(i>='A' && j!=5) continue;
       double metric=(i<'A' ? digits[j] : caps[i-'A'])*.1;
@@ -369,6 +387,99 @@ static int blackboard(font_reader *r,uint32_t dict,const exr_pdf_font *f) {
   }
   return present!=0;
 }
+/* Some DVI printers assign generated names, not Unicode names, to
+   bitmap glyphs. Confirm the encoding convention across the subset
+   and require a matching stencil CharProc before emitting text. */
+enum { BITMAP_ROMAN=1, BITMAP_SYMBOL, BITMAP_EXTENSION, BITMAP_MONO };
+static unsigned bitmap_profile(const exr_pdf_font *f) {
+  static const char digits[]="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  if(f->info.kind!=EXR_PDF_TYPE3 || f->info.base_name ||
+     f->matrix[1] || f->matrix[2] || f->matrix[4] || f->matrix[5]) return 0;
+  int roman=f->matrix[0]>=5 && f->matrix[0]<=20 && f->matrix[0]==f->matrix[3] && !f->base_encoding;
+  if(!roman && (f->matrix[0]!=1000 || f->matrix[3]!=-1000 || !f->base_encoding ||
+     strcmp(f->base_encoding,"WinAnsiEncoding"))) return 0;
+  unsigned count=0,nums=0,letters=0;
+  double advance=0;
+  for(unsigned i=0;i<256;i++) {
+    const char *n=f->names[i];
+    if(!n || !strcmp(n,".notdef")) continue;
+    if(roman) {
+      if(strlen(n)!=3 || n[0]!='x' || n[1]!=digits[i/16] || n[2]!=digits[i%16]) return 0;
+      if(i>='0' && i<='9') {
+        if(f->simple[i]<440 || f->simple[i]>620 || (nums && fabs(advance-f->simple[i])>1)) return 0;
+        advance=f->simple[i]; nums++;
+      }
+      if((i>='a' && i<='z') || (i>='A' && i<='Z')) letters++;
+    } else if(strlen(n)!=2 || n[0]!='A'+(int)(i/36) || n[1]!=digits[i%36]) return 0;
+    count++;
+  }
+  if(roman) return nums>=3 || (letters>=8 && f->names['i'] && f->simple['i']>=230 &&
+    f->simple['i']<=350 && f->names['a'] && f->simple['a']>=450 && f->simple['a']<=590) ? BITMAP_ROMAN : 0;
+  if(count>=3 && f->names[1] && f->names[50] && f->names[209] &&
+     f->simple[209]>f->simple[1] && f->simple[1]>f->simple[50] && f->simple[50]>0)
+    return BITMAP_SYMBOL;
+  if(count<6) return 0;
+  /* Calculator listings use the same base-36 naming convention as the
+     equation stencils, but have uniform advances and a slashed zero
+     just before the printable ASCII slots. */
+  if(f->names[31] && f->names['1'] && f->names[':'] && f->names['A'] &&
+     f->names['E'] && f->names['I'] && f->names['T'] && f->names['X'] &&
+     f->simple[31]>0) {
+    for(unsigned i=0;i<256;i++)
+      if(f->names[i] && f->simple[i]!=f->simple[31]) return 0;
+    return BITMAP_MONO;
+  }
+  if(f->names[1] && f->names[4] && f->names[63] && f->names[66] && f->names[124] &&
+     f->simple[1]>f->simple[4] && f->simple[63]>f->simple[66]) return BITMAP_SYMBOL;
+  if(f->names[97] && f->names[98] && f->names[187] && f->simple[97]==f->simple[98] &&
+     f->simple[97]>f->simple[187] && ((f->names[99] && f->names[179]) ||
+     (f->names[34] && f->names[35] && f->names[36] && f->names[39])))
+    return BITMAP_EXTENSION;
+  return 0;
+}
+static uint32_t bitmap_scalar(unsigned profile,unsigned code,unsigned w,unsigned h) {
+  if(profile==BITMAP_MONO) {
+    if(code==31 && h>w && h<2*w) return '0';
+    return code>=33 && code<=126 ? code : 0;
+  }
+  if(profile==BITMAP_ROMAN) {
+    if(code==21 && w>8*h) return 0x2013;
+    if(code==16) return 0x201c;
+    if(code==17) return 0x201d;
+    if(code==27) return 0xfb00;
+    if(code==28) return 0xfb01;
+    if((code>='A' && code<='Z') || (code>='a' && code<='z') ||
+       (code>='0' && code<='9') || (code && code<128 && strchr("%&()+,-.:;=?@[]",(int)code))) return code;
+    return 0;
+  }
+  if(profile==BITMAP_EXTENSION) {
+    if(code==7 && h>8*w) return '|';
+    if(code==34 || code==35) return '{';
+    if(code>=36 && code<=39) return 0x23a7+(code==37 ? 2 : code==38 ? 1 : code==39 ? 3 : 0);
+    if(code>=44 && code<=46) return 0x23ab+(code==45 ? 2 : code==46 ? 1 : 0);
+    if(code==102) return 0x23b7;
+    if(code==103) return 0x23d0;
+    if(code>=97 && code<=101) return 0x221a;
+    if(code==179 || code==187) return 0x222b;
+    if(code==182 || code==190) return 0x222e;
+    return 0;
+  }
+  if(profile!=BITMAP_SYMBOL) return 0;
+  if(code==1) return w>6*h ? 0x2212 : 0;
+  if(code==221 && w>6*h) return 0x23af;
+  if(code==48 && abs((int)w-(int)h)<=2) return 0xb0;
+  if(code==4) return w==h ? 0x22c5 : 0;
+  if(code==124) return h>6*w ? '|' : 0;
+  static const uint16_t symbols[][2]={
+    {2,0x00d7},{5,0x2218},{6,0x2217},{8,0x00b1},{9,0x2213},{18,0x223c},{19,0x2248},
+    {33,0x226a},{49,0x2032},{50,0x2033},{51,0x2034},{52,0x2057},
+    {56,0x221e},{63,0x221a},{66,0x2202},{116,'{'},{117,'}'},{160,'<'},{161,'>'},
+    {164,0x2264},{165,0x2265},{168,0x2264},{169,0x2265},{208,0x2190},{209,0x2192},
+    {216,0x2194},{240,0x21d0},{241,0x21d2},{244,0x21d4}
+  };
+  for(size_t j=0;j<sizeof(symbols)/sizeof(*symbols);j++) if(symbols[j][0]==code) return symbols[j][1];
+  return 0;
+}
 static unsigned mask_dimension(const char **cursor) {
   const char *p=*cursor;
   unsigned n=0;
@@ -378,12 +489,25 @@ static unsigned mask_dimension(const char **cursor) {
 uint32_t exr_pdf_blackboard_scalar(exr_pdf_file *file,const exr_pdf_font *font,unsigned code) {
   const unsigned char *data;size_t n;
   uint32_t id;exr_error ignored={0};
-  if(!font->blackboard || code>255 || !font->names[code] || !font->simple[code]) return 0;
+  if((!font->blackboard && !font->bitmap_profile) || code>255 || !font->names[code] || !font->simple[code]) return 0;
   if(exr_pdf_resolve(file,exr_pdf_get(file,font->charprocs,font->names[code]),&id,&ignored)!=EXR_OK ||
      exr_pdf_stream_data(file,id,&data,&n,&ignored)!=EXR_OK || n<64 || n>32768) return 0;
   char header[192];
   size_t prefix=n<sizeof(header)-1 ? n : sizeof(header)-1;
   memcpy(header,data,prefix);header[prefix]=0;
+  if(font->bitmap_profile) {
+    const char *begin=strstr(header," d1\nq");
+    const char *bi=begin ? strstr(begin," cm\nBI\n") : NULL;
+    const char *p=bi ? strstr(bi,"/W ") : NULL;
+    if(!p || !strstr(bi,"/IM true\n") || !strstr(bi,"/BPC 1\n") || !strstr(bi,"\nID ")) return 0;
+    p+=3;
+    unsigned w=mask_dimension(&p);
+    if(strncmp(p,"\n/H ",4)) return 0;
+    p+=4;
+    unsigned h=mask_dimension(&p);
+    if(!w || !h || w>512 || h>512) return 0;
+    return bitmap_scalar(font->bitmap_profile,code,w,h);
+  }
   const char *p=strstr(header," d1\nq\n");
   if(!p || !(p=strstr(p," cm\nBI\n/W "))) return 0;
   p+=sizeof(" cm\nBI\n/W ")-1;
@@ -397,7 +521,7 @@ uint32_t exr_pdf_blackboard_scalar(exr_pdf_file *file,const exr_pdf_font *font,u
   if(start+stride*h+6!=n || memcmp(data+n-6,"\nEI\nQ\n",6)) return 0;
   /* For a single digit one, verify two distinct upright strokes across
      the middle of the mask. Plain Computer Modern has only one. */
-  if(code=='1') {
+  if(code=='1' || code=='I') {
     for(unsigned y=h/3;y<2*h/3;y++) {
       unsigned prev=0,stems=0;
       for(unsigned x=0;x<w;x++) {
@@ -418,6 +542,7 @@ void exr_pdf_font_close(exr_pdf_font *font) {
   size_t i; if(!font) return;
   free((void *)font->info.base_name); free((void *)font->info.encoding_name); free((void *)font->info.program_type);
   for(i=0;i<256;i++) free(font->names[i]);
+  free(font->supplement);
   exr_pdf_cmap_free(font->unicode); free(font->cjk); free(font->widths.ranges); free(font->widths.values); free(font->vertical.ranges); free(font->vertical.values); free(font);
 }
 const exr_pdf_font_info *exr_pdf_font_description(const exr_pdf_font *font) { return font ? &font->info : NULL; }
@@ -465,6 +590,7 @@ size_t exr_pdf_font_memory(const exr_pdf_font *font) {
   if(!font) return 0;
   bytes=sizeof(*font)+exr_pdf_cmap_memory(font->unicode)+exr_pdf_cjk_memory(font->cjk)+(font->widths.capacity+font->vertical.capacity)*sizeof(width_range)+
     (font->widths.value_capacity+font->vertical.value_capacity)*sizeof(double);
+  if(font->supplement) bytes+=256*sizeof(*font->supplement);
   names[0]=font->info.base_name; names[1]=font->info.encoding_name; names[2]=font->info.program_type;
   for(i=0;i<3;i++) if(names[i]) bytes+=strlen(names[i])+1;
   for(i=0;i<256;i++) if(font->names[i]) bytes+=strlen(font->names[i])+1;
@@ -502,6 +628,39 @@ static FT_Error embedded_face(FT_Library library,exr_pdf_font_info *info,FT_Face
 /* The painter requests a host substitute only for an absent program.
    Probe the declared font before that decision. Keep stream validation,
    resource limits and cancellation independent of outline recovery. */
+static int latin_family(const char *name) {
+  if(!name) return 0;
+  if(strlen(name)>7 && name[6]=='+') name+=7;
+  static const char *const families[]={"TimesNewRoman","TimesNewRomanPSMT","TimesNewRomanPS-ItalicMT",
+    "Arial","ArialMT","Arial-BoldItalicMT","DejaVuSans","MS-Gothic+1",
+    "MS-PGothic","MS-UIGothic","MS-Gothic","MS-Mincho"};
+  for(size_t i=0;i<sizeof(families)/sizeof(*families);i++) {
+    size_t len=strlen(families[i]);
+    if(!strncmp(name,families[i],len) && (!name[len] || name[len]==',')) return 1;
+  }
+  return 0;
+}
+static void supplement_scalar(font_reader *r,exr_pdf_font *font,unsigned code,const char *name) {
+  char text[256]; size_t at=0,n=name ? exr_pdf_glyph_unicode(name,0,text) : 0;
+  if(!n) n=legacy_text(font,name,code,text);
+  uint32_t cp;
+  if(!n || !exr_next(text,n,&at,&cp) || at!=n) return;
+  /* Older glyph lists give the brace pieces private Adobe codes.
+     Prefer their standardized mathematical bracket components. */
+  if(cp>=0xe000 && cp<=0xf8ff) {
+    n=legacy_text(font,name,code,text); at=0;
+    if(!n || !exr_next(text,n,&at,&cp) || at!=n) return;
+  }
+  if(cp<32 || (cp>=127 && cp<160) || cp==0xfffd || (cp>=0xe000 && cp<=0xf8ff) || cp>=0xf0000) return;
+  if(!font->supplement) {
+    font->supplement=calloc(256,sizeof(*font->supplement));
+    if(!font->supplement) { exr_fail(&r->error,EXR_MEMORY,"PDF text fallback allocation failed"); return; }
+  }
+  font->supplement[code]=cp;
+}
+uint32_t exr_pdf_supplement_scalar(const exr_pdf_font *font,unsigned code) {
+  return code<256 && font->supplement ? font->supplement[code] : 0;
+}
 static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_pdf_font *font) {
   exr_pdf_font_info *info=&font->info;
   FT_Library library=NULL;
@@ -530,6 +689,44 @@ static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_
     font->symbolic=(info->flags&4) && symbol;
     if(!font->base_encoding && mac && !symbol && FT_Select_Charmap(ft,FT_ENCODING_UNICODE))
       font->base_encoding="MacRomanEncoding";
+    /* Symbolic TrueType subsets without an Encoding or ToUnicode can still
+       carry independent Microsoft-symbol and Apple-Roman cmaps that map
+       the same byte codes to the same glyphs. Accept only a complete
+       F000..F0FF symbol cmap whose entries all agree with MacRoman. */
+    if(latin_family(info->base_name) && (info->flags&4) && !font->base_encoding && !font->unicode) {
+      unsigned named=0,count=0; FT_UInt glyphs[256]={0}, glyph; FT_ULong code;
+      for(unsigned i=0;i<256;i++) if(font->names[i]) named++;
+      if(!named && FT_Select_Charmap(ft,FT_ENCODING_UNICODE) &&
+         !FT_Select_Charmap(ft,FT_ENCODING_MS_SYMBOL)) {
+        code=FT_Get_First_Char(ft,&glyph);
+        while(glyph) {
+          if(code<0xf000 || code>0xf0ff) break;
+          unsigned index=(unsigned)(code-0xf000);
+          if(glyphs[index] || count>=256) break;
+          glyphs[index]=glyph; count++;
+          code=FT_Get_Next_Char(ft,code,&glyph);
+        }
+        if(!glyph && count>=3 && !FT_Select_Charmap(ft,FT_ENCODING_APPLE_ROMAN)) {
+          int agree=1;
+          for(unsigned i=0;i<256;i++) if(glyphs[i] && FT_Get_Char_Index(ft,i)!=glyphs[i]) {
+            agree=0; break;
+          }
+          if(agree) for(unsigned i=32;i<127;i++) if(glyphs[i])
+            supplement_scalar(r,font,i,exr_pdf_encoding_glyph("MacRomanEncoding",i));
+        }
+      }
+    }
+  }
+  /* A subset may provide ToUnicode only for ligatures. Look up the
+     remaining codes in the embedded custom encoding, never by slot
+     number or PDF font name. Keep this evidence off the paint path. */
+  if(usable && info->kind==EXR_PDF_TYPE1 && !font->base_encoding && font->unicode &&
+     FT_HAS_GLYPH_NAMES(ft) && !FT_Select_Charmap(ft,FT_ENCODING_ADOBE_CUSTOM)) {
+    for(unsigned i=0;i<256;i++) if(!font->names[i]) {
+      FT_UInt gid=FT_Get_Char_Index(ft,i); char name[128];
+      if(gid && !FT_Get_Glyph_Name(ft,gid,name,sizeof(name)) && name[0])
+        supplement_scalar(r,font,i,name);
+    }
   }
   /* Type 1 dictionaries can specify only Differences. In that case
      the embedded Adobe charmap supplies the remaining glyph names. */
@@ -781,6 +978,7 @@ exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dict,const exr_control 
   }
   font->indexed_latin=indexed_latin(font);
   font->blackboard=blackboard(&r,dict,font);
+  font->bitmap_profile=bitmap_profile(font);
   if(embedded && !inspect_program(&r,dict,descriptor,font)) goto done;
   if(font->info.kind==EXR_PDF_TRUETYPE && !font->base_encoding && !(font->info.flags&4))
     font->base_encoding="WinAnsiEncoding";
@@ -792,6 +990,9 @@ done:
 }
 /* The original PDF character codes can be recovered from component GIDs
    only when both the encoding and the CIDToGID mapping are identities. */
+int exr_pdf_unmapped_identity(const exr_pdf_font *font) {
+  return font->adobe_identity && !font->unicode && !font->cid_glyphs && !font->info.vertical;
+}
 uint32_t exr_pdf_component_scalar(const exr_pdf_font *font,unsigned id) {
   exr_pdf_mapping text={0};
   uint32_t cp;size_t at=0;int mapped=0;
@@ -864,6 +1065,13 @@ exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,
   *at+=out->text.code_bytes;
   if(error) memset(error,0,sizeof(*error));
   return EXR_OK;
+}
+uint32_t exr_pdf_direct_proc(exr_pdf_file *file,const exr_pdf_font *font,unsigned code) {
+  uint32_t id; exr_error ignored={0};
+  if(code>255 || !font->names[code] ||
+     exr_pdf_resolve(file,exr_pdf_get(file,font->charprocs,font->names[code]),&id,&ignored)!=EXR_OK)
+    return EXR_PDF_NONE;
+  return id;
 }
 exr_status exr_pdf_font_type3(exr_pdf_file *file,const exr_pdf_font *font,uint32_t code,
   uint32_t *stream,uint32_t *resources,double matrix[6],exr_error *error) {
