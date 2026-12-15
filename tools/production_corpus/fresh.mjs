@@ -156,7 +156,12 @@ if(mode==='replay'){
  const counts=Object.fromEntries(Object.keys(goals).map(k=>[k,0]))
  const documents=[],exclusions=[]
  function accept(d){
-  const reject=reason=>exclusions.push({id:d.id,url:d.url,sha256:d.sha256,streams_sha256:d.streams_sha256,reason})
+  const reject=reason=>{
+   const row={id:d.id,url:d.url}
+   if(d.sha256)row.sha256=d.sha256
+   if(d.streams_sha256)row.streams_sha256=d.streams_sha256
+   exclusions.push({...row,reason})
+  }
   if(d.error)return reject(d.error)
   if(counts[d.category]>=goals[d.category])return reject('quota')
   if(usedURLs.has(canonical(d.url))||usedBytes.has(d.sha256)||usedStreams.has(d.streams_sha256))return reject('duplicate')
@@ -189,7 +194,8 @@ if(mode==='replay'){
   const rows=documents.filter(d=>d.category===key).sort(bySeed('exreader-second-split-v1/',r=>r.sha256))
   rows.forEach((d,i)=>{
    const split=i%5===0?'holdout':'diagnostic'
-   if(mode==='verify'&&d.split!==split)throw Error('Invalid split '+d.id)
+   // Intake records precede the split. Verify the recomputed assignments
+   // against the full frozen rows below, including their split fields.
    d.split=split
   })
  }
