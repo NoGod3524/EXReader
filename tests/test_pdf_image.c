@@ -3,6 +3,9 @@
 #include "../src/pdf_raster_internal.h"
 #include "../src/pdf_function_internal.h"
 #include "cmyk_reference.h"
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 static exr_error error; static unsigned checks;
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"line %d: %s (%d: %s)\n",__LINE__,#x,error.code,error.message); exit(1); } } while(0)
 #define OK(x) CHECK((x)==EXR_OK)
@@ -343,9 +346,13 @@ static void affine(void) {
     /* Compare separable opaque sampling to the generic path, including
        half-byte ties, reflections, clipped edges and an alpha transition
        that falls back to the ordinary converted-row storage. */
-    for(trial=0;trial<16;trial++) {
+    for(trial=0;trial<17;trial++) {
       double m[6]={trial&1 ? -132 : 132,0,0,trial&2 ? -113 : 113,
                    (trial&1 ? 132 : 0)+(trial%3)*.125,(trial&2 ? 113 : 0)+.5};
+#if defined(__SSE2__) || defined(_M_X64)
+      unsigned mode=_MM_GET_ROUNDING_MODE();
+      if(trial==16) _MM_SET_ROUNDING_MODE(_MM_ROUND_UP);
+#endif
       for(i=0;i<W*H;i++) {
         colors[4*i]=(unsigned char)(i*17+trial);
         colors[4*i+1]=(unsigned char)(i*83+7);
@@ -359,6 +366,9 @@ static void affine(void) {
       OK(exr_vector_texture_paint(&out,&color,m,1,clip_used,NULL,NULL,&error));
       color.mask=&child;color.mask_mode=2;
       OK(exr_vector_texture_paint(&other,&color,m,1,clip_used,NULL,NULL,&error));
+#if defined(__SSE2__) || defined(_M_X64)
+      _MM_SET_ROUNDING_MODE(mode);
+#endif
       CHECK(!memcmp(drawn,reference,sizeof(drawn)));
     }
     for(trial=0;trial<30;trial++) {

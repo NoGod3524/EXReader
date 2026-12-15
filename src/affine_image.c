@@ -674,7 +674,7 @@ static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap y
     __m128 v=_mm_mul_ps(weights[0],unpack_rgba(rows[0]+4*i,&opaque));
     for(int j=1;j<4;j++)
       v=_mm_add_ps(v,_mm_mul_ps(weights[j],unpack_rgba(rows[j]+4*i,&opaque)));
-    if((opaque>>24)!=255) return 0;
+    if((opaque>>24)!=255) return -1;
     _mm_storeu_ps(tmp+4*(i-layer->lo),v);
   }
   unsigned char *dst=r->target->pixels+(size_t)r->y*r->target->stride;
@@ -695,7 +695,7 @@ static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap y
          is below 0.001 byte. Reevaluate near half-integers in double. */
       __m128i rounded=_mm_cvtps_epi32(v);
       __m128 delta=_mm_andnot_ps(_mm_set1_ps(-0.0f),_mm_sub_ps(v,_mm_cvtepi32_ps(rounded)));
-      if(!_mm_movemask_ps(_mm_cmpge_ps(delta,_mm_set1_ps(.498f)))) {
+      if(_mm_movemask_ps(_mm_cmplt_ps(delta,_mm_set1_ps(.498f)))==15) {
         __m128i words=_mm_packs_epi32(rounded,rounded);
         int pixel=_mm_cvtsi128_si32(_mm_packus_epi16(words,words));
         memcpy(dst+4*x,&pixel,4);
@@ -734,7 +734,8 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
   int flat=alpha==1 && inv[0]>0 && inv[0]*source->width<=2 && fabs(inv[3])*source->height<=2 &&
     (!mt || (mask_mode==1 && !mask.interpolate && mt->bitmap.width==source->width && mt->bitmap.height==source->height)) &&
     has_flat_footprints(source) && fegetround()==FE_TONEAREST;
-  int separable=!flat && !mt && alpha==1 && width>=128 && fegetround()==FE_TONEAREST;
+  int separable=!flat && !mt && source->channels==4 && alpha==1 && width>=128 &&
+    fegetround()==FE_TONEAREST && _MM_GET_ROUNDING_MODE()==_MM_ROUND_NEAREST;
   *result=EXR_OK;
   for(int y=y0;y<y1;y++) {
     *result=exr_control_cancel(control,e);
@@ -755,7 +756,12 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
       else { uint32_t t=(uint32_t)(v*mt->bitmap.height); if(t>=mt->bitmap.height) t=mt->bitmap.height-1; r.mline[sy]=mt->bitmap.pixels+(size_t)t*mt->bitmap.stride; }
     }
     if(!ccount) continue;
-    if(separable && opaque_axis_row(&r,&color,ctap)) continue;
+    if(separable) {
+      int painted=opaque_axis_row(&r,&color,ctap);
+      if(painted>0) continue;
+      /* Preserve converted rows on subsequent lines of translucent images. */
+      if(painted<0) separable=0;
+    }
     for(unsigned sy=0;sy<2;sy++) if(r.valid[sy]) {
       r.crows[sy][0]=find_row(color.slots,cneed,ccount,ctap[sy].first,source,color.lo,color.hi);
       r.crows[sy][1]=find_row(color.slots,cneed,ccount,ctap[sy].second,source,color.lo,color.hi);
