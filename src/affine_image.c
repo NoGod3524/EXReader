@@ -653,7 +653,7 @@ static inline __m128 unpack_rgba(const unsigned char *p,unsigned *opaque) {
 /* For opaque RGB the four bilinear samples are separable. Combine the
    vertical taps once per source column. The normal converted-row storage
    has more than enough room for one temporary float RGBA row. */
-static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap yt[2]) {
+static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap yt[2],const float *horizontal) {
   const exr_bitmap *src=layer->bitmap;
   const unsigned char *rows[4];
   __m128 weights[4];
@@ -670,7 +670,20 @@ static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap y
   for(int i=0;i<4;i++) layer->slots[i].row=-1;
   float *tmp=(float *)layer->storage;
   unsigned opaque=~0u;
-  for(unsigned i=layer->lo;i<=layer->hi && i<src->width;i++) {
+  unsigned limit=layer->hi<src->width ? layer->hi+1 : src->width;
+  /* Near 2:1 reduction the two bilinear pairs often share a middle
+     scanline. Unpack it once, keeping the original summation order. */
+  if(rows[1]==rows[2]) {
+    for(unsigned i=layer->lo;i<limit;i++) {
+      __m128 middle=unpack_rgba(rows[1]+4*i,&opaque);
+      __m128 v=_mm_mul_ps(weights[0],unpack_rgba(rows[0]+4*i,&opaque));
+      v=_mm_add_ps(v,_mm_mul_ps(weights[1],middle));
+      v=_mm_add_ps(v,_mm_mul_ps(weights[2],middle));
+      v=_mm_add_ps(v,_mm_mul_ps(weights[3],unpack_rgba(rows[3]+4*i,&opaque)));
+      _mm_storeu_ps(tmp+4*(i-layer->lo),v);
+    }
+    if((opaque>>24)!=255) return -1;
+  } else for(unsigned i=layer->lo;i<limit;i++) {
     __m128 v=_mm_mul_ps(weights[0],unpack_rgba(rows[0]+4*i,&opaque));
     for(int j=1;j<4;j++)
       v=_mm_add_ps(v,_mm_mul_ps(weights[j],unpack_rgba(rows[j]+4*i,&opaque)));
@@ -684,11 +697,12 @@ static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap y
     if(!coverage) continue;
     if(coverage==255 && t[0].first>=0 && t[1].first>=0) {
       __m128 v=_mm_setzero_ps();
+      const float *w=horizontal+4*(x-r->x0);
       for(int i=0;i<2;i++) {
         __m128 a=_mm_loadu_ps(tmp+4*((unsigned)t[i].first-layer->lo));
         __m128 b=_mm_loadu_ps(tmp+4*((unsigned)t[i].second-layer->lo));
-        v=_mm_add_ps(v,_mm_mul_ps(a,_mm_set1_ps((float)(.5*(1-t[i].fraction)))));
-        v=_mm_add_ps(v,_mm_mul_ps(b,_mm_set1_ps((float)(.5*t[i].fraction))));
+        v=_mm_add_ps(v,_mm_mul_ps(a,_mm_set1_ps(w[2*i])));
+        v=_mm_add_ps(v,_mm_mul_ps(b,_mm_set1_ps(w[2*i+1])));
       }
       /* Each stage is a convex sum of four nonnegative terms <=255.
          The error from weights, products and additions in both stages
@@ -736,6 +750,14 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
     has_flat_footprints(source) && fegetround()==FE_TONEAREST;
   int separable=!flat && !mt && source->channels==4 && alpha==1 && width>=128 &&
     fegetround()==FE_TONEAREST && _MM_GET_ROUNDING_MODE()==_MM_ROUND_NEAREST;
+  /* X taps are invariant across scanlines. Preserve the original double
+     fractions for the rounding guard and for partial coverage. */
+  float *horizontal=separable ? malloc(width*4*sizeof(float)) : NULL;
+  if(!horizontal) separable=0;
+  else for(size_t i=0;i<2*width;i++) {
+    horizontal[2*i]=(float)(.5*(1-color.columns[i].fraction));
+    horizontal[2*i+1]=(float)(.5*color.columns[i].fraction);
+  }
   *result=EXR_OK;
   for(int y=y0;y<y1;y++) {
     *result=exr_control_cancel(control,e);
@@ -757,7 +779,7 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
     }
     if(!ccount) continue;
     if(separable) {
-      int painted=opaque_axis_row(&r,&color,ctap);
+      int painted=opaque_axis_row(&r,&color,ctap,horizontal);
       if(painted>0) continue;
       /* Preserve converted rows on subsequent lines of translucent images. */
       if(painted<0) separable=0;
@@ -775,6 +797,7 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
     if(flat) axis_flat_row_paint(&r,ctap);
     else axis_row_paint(&r,r.x0,r.x1);
   }
+  free(horizontal);
   axis_layer_free(&color);axis_layer_free(&mask);
   if(*result==EXR_OK) *result=exr_fail(e,EXR_OK,"");
   return 1;

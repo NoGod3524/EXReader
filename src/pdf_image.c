@@ -124,6 +124,16 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
     for(;x<width && count<EXR_PDF_COLOR_BATCH;x++) {
       unsigned char *p=pixels+x*4;
       unsigned k,raws[4];uint64_t packed=0;pixel_memo *slot=NULL;
+      /* Gray ICC planes have only 256 possible keys. Keep misses in the
+         normal batch so pending conversions and their charges stay identical. */
+      if(samples && memo && channels==1 && bits==8 && !mask) {
+        packed=samples[x];
+        slot=memo_slot(memo,packed,memo_bits);
+        if(slot->valid && slot->key==packed) { memcpy(p,slot->rgba,4);continue; }
+        values[count]=decode[0]+(packed/255.)*(decode[1]-decode[0]);
+        pending[count].pixel=p;pending[count].slot=slot;pending[count].key=packed;count++;
+        continue;
+      }
       for(k=0;k<channels;k++) raws[k]=samples ? sample_at(samples,x*channels+k,bits) : p[k];
       if(memo) {
         for(k=0;k<channels;k++) packed=(packed<<bits)|raws[k];
@@ -579,7 +589,10 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     } else if(fast_device_8bit && !matte) {
       unsigned char lut[3][256];
       uint32_t gray_rgba[256];
-      for(k=0;k<channels;k++) {
+      int copy_rgb=channels==3 && decode[0]==0 && decode[1]==1 &&
+        decode[2]==0 && decode[3]==1 && decode[4]==0 && decode[5]==1;
+      int copy_gray=channels==1 && decode[0]==0 && decode[1]==1;
+      if(!copy_rgb && !copy_gray) for(k=0;k<channels;k++) {
         unsigned raw;
         for(raw=0;raw<256;raw++) {
           double unit=(double)raw/255.;
@@ -588,7 +601,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
           lut[k][raw]=(unsigned char)floor(val*255+.5);
         }
       }
-      if(channels==1) {
+      if(channels==1 && !copy_gray) {
         unsigned raw;
         for(raw=0;raw<256;raw++) {
           unsigned char g=lut[0][raw],px[4]={g,g,g,255};
@@ -600,8 +613,16 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
         unsigned char *p=bitmap.pixels+y*bitmap.stride;
         if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
         if(!exr_vector_work(work,row_cost)) { exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }
-        if(channels==1) {
+        if(copy_gray) {
+          for(x=0;x<width;x++) {
+            p[4*x]=p[4*x+1]=p[4*x+2]=s[x]; p[4*x+3]=255;
+          }
+        } else if(channels==1) {
           for(x=0;x<width;x++) memcpy(p+x*4,&gray_rgba[s[x]],4);
+        } else if(copy_rgb) {
+          for(x=0;x<width;x++,s+=3,p+=4) {
+            p[0]=s[0]; p[1]=s[1]; p[2]=s[2]; p[3]=255;
+          }
         } else {
           for(x=0;x<width;x++,s+=3,p+=4) {
             p[0]=lut[0][s[0]]; p[1]=lut[1][s[1]]; p[2]=lut[2][s[2]]; p[3]=255;
@@ -667,6 +688,28 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
         }
       }
       free(matte_lut);
+    } else if(indexed && channels==1 && bits==8 && codec==EXR_PDF_STREAM_RAW &&
+              !matte && !color_key && (!inks || !inks->pixels)) {
+      /* Key the palette by the original byte, including for reversed Decode.
+         Resolve only referenced entries, in the original sample order. */
+      unsigned char palette[256][4],valid[256]={0};
+      for(y=0;y<height;y++) {
+        const unsigned char *s=bytes+y*row;
+        unsigned char *p=bitmap.pixels+y*bitmap.stride;
+        if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
+        if(!exr_vector_work(work,row_cost)) { exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }
+        for(x=0;x<width;x++) {
+          unsigned raw=s[x];
+          if(!valid[raw]) {
+            double value=decode[0]+(raw/255.)*(decode[1]-decode[0]),rgb[3];
+            if(exr_pdf_colorspace_rgb_intent(space,&value,rgb,intent,&r.error)!=EXR_OK) goto done;
+            for(k=0;k<3;k++) palette[raw][k]=(unsigned char)floor(rgb[k]*255+.5);
+            palette[raw][3]=exr_pdf_colorspace_no_paint(space) ? 0 : 255;
+            valid[raw]=1;
+          }
+          memcpy(p+4*x,palette[raw],4);
+        }
+      }
     } else {
       int batch=!preview && !stencil && !color_key && (!inks || !inks->pixels) && exr_pdf_colorspace_can_batch(space);
       /* Large RGB figures revisit colors across many scanlines. Reserve

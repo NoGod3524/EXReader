@@ -348,7 +348,10 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
                       exr_status *status) {
   enum { ROWS=24, COLS=32, MAX_HITS=8 };
   static const unsigned char costs[MAX_HITS+1]={0,1,4,9,12,20,24,28,32};
-  crossing hits[ROWS*4][MAX_HITS];
+  /* Separate the signs from the coordinates to avoid crossing padding.
+     Single strokes need only their two endpoints, in either order. */
+  double hits[ROWS*4][MAX_HITS];
+  signed char signs[ROWS*4][MAX_HITS];
   unsigned char sizes[ROWS*4]={0};
   if(width>COLS || height>ROWS || count>128 ||
      !exr_vector_work_fits(work,height*(4*(count+costs[MAX_HITS])+5*width))) return 0;
@@ -356,8 +359,12 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
     const exr_vector_edge *edge=edges+i;
     double dy=edge->y1-edge->y0,dx=edge->x1-edge->x0;
     if(!dy) continue;
-    int first=(int)ceil((dy>0 ? edge->y0 : edge->y1)*4-.5)-4*top;
-    int end=(int)ceil((dy>0 ? edge->y1 : edge->y0)*4-.5)-4*top;
+    /* Coordinates were bounded by 1e7 in fill_blend. Truncation already
+       rounds negative values up and leaves integral endpoints unchanged. */
+    double lo=(dy>0 ? edge->y0 : edge->y1)*4-.5;
+    double hi=(dy>0 ? edge->y1 : edge->y0)*4-.5;
+    int first=(int)lo+((int)lo<lo)-4*top;
+    int end=(int)hi+((int)hi<hi)-4*top;
     if(first<0) first=0;
     if(end>(int)height*4) end=(int)height*4;
     for(int line=first;line<end;line++) {
@@ -365,9 +372,8 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
       if(j==MAX_HITS) return 0;
       double scan=top+.125+line*.25;
       double x=dx==0 ? edge->x0 : edge->x0+(scan-edge->y0)/dy*dx;
-      crossing *row=hits[line];
-      while(j && x<row[j-1].x) { row[j]=row[j-1];j--; }
-      row[j]=(crossing){x,dy>0 ? 1 : -1};
+      hits[line][j]=x;
+      signs[line][j]=dy>0 ? 1 : -1;
       sizes[line]++;
     }
   }
@@ -376,14 +382,24 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
     *status=exr_control_cancel(control,error);if(*status!=EXR_OK) return 1;
     work->used+=4*count+5*width;
     for(unsigned line=y*4;line<y*4+4;line++) {
-      const crossing *row=hits[line];
+      double *row=hits[line];
+      signed char *sign=signs[line];
       unsigned n=sizes[line];
       int winding=0;
       work->used+=costs[n];
+      if(n==2) {
+        /* Either initial sign produces nonzero winding for the sole span. */
+        double a=row[0],b=row[1];
+        row[0]=a<b ? a : b; row[1]=a<b ? b : a;
+      } else for(unsigned i=1;i<n;i++) {
+        double x=row[i];signed char direction=sign[i];unsigned j=i;
+        while(j && x<row[j-1]) { row[j]=row[j-1];sign[j]=sign[j-1];j--; }
+        row[j]=x;sign[j]=direction;
+      }
       for(unsigned j=0;j+1<n;j++) {
         clamped_span span;
-        winding+=row[j].winding;
-        if(!winding || !clamp_span(left,width,row[j].x,row[j+1].x,&span)) continue;
+        winding+=sign[j];
+        if(!winding || !clamp_span(left,width,row[j],row[j+1],&span)) continue;
         coverage[span.first]+=span.c_first;
         for(int k=span.first+1;k<span.last;k++) coverage[k]+=1;
         if(span.first!=span.last) coverage[span.last]+=span.c_last;
@@ -391,7 +407,10 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
     }
     for(unsigned x=0;x<width;x++) if(coverage[x]>0) {
       unsigned a=coverage[x]>=4 ? 255 : (unsigned)(coverage[x]*255/4+.5);
-      exr_pixel(bitmap,left+(int)x,top+(int)y,color,a);
+      unsigned char *p=bitmap->pixels+(size_t)(top+y)*bitmap->stride+4*(left+x);
+      if(color==255 && p[0]==255 && p[1]==255 && p[2]==255 && p[3]==255)
+        p[0]=p[1]=p[2]=(unsigned char)(255-a);
+      else exr_pixel(bitmap,left+(int)x,top+(int)y,color,a);
     }
   }
   *status=exr_fail(error,EXR_OK,"");return 1;

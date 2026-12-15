@@ -346,9 +346,14 @@ static void affine(void) {
     /* Compare separable opaque sampling to the generic path, including
        half-byte ties, reflections, clipped edges and an alpha transition
        that falls back to the ordinary converted-row storage. */
-    for(trial=0;trial<17;trial++) {
+    for(trial=0;trial<25;trial++) {
       double m[6]={trial&1 ? -132 : 132,0,0,trial&2 ? -113 : 113,
                    (trial&1 ? 132 : 0)+(trial%3)*.125,(trial&2 ? 113 : 0)+.5};
+      if(trial>=17) {
+        /* Keep width above the separable threshold while halving height. */
+        m[3]=trial&2 ? -70 : 70;
+        m[5]=(trial&2 ? 70 : 0)+.25;
+      }
 #if defined(__SSE2__) || defined(_M_X64)
       unsigned mode=_MM_GET_ROUNDING_MODE();
       if(trial==16) _MM_SET_ROUNDING_MODE(_MM_ROUND_UP);

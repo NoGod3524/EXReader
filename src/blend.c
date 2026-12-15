@@ -526,7 +526,6 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
   if(source_state) { left=source_state->left;top=source_state->top;right=source_state->right;bottom=source_state->bottom; }
   for(y=top;y<bottom;y++) {
     size_t ty=y+(size_t)origin_y;
-    const unsigned char *clip_row=exr_clip_row(clip,ty);
     if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
     if(!exr_vector_work(work,right-left)) return exr_fail(e,EXR_LIMIT,"Layer composite work budget exceeded");
     size_t first=left,last=right;
@@ -536,6 +535,7 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
       if(last>damage->bands[band].right) last=damage->bands[band].right;
       if(first>=last) continue;
     }
+    const unsigned char *clip_row=exr_clip_row(clip,ty);
     if(plain) {
       if(solid) {
         row_coverage=(ty>=solid[1] && ty<solid[3] &&
@@ -551,6 +551,7 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
       /* Reserve the maximum blend charge. Near the limit, retain the generic
          loop's partial-row writes and exact failure point. */
       if(row_coverage==255 && exr_vector_work(work,last-first)) {
+        size_t skipped=0;
         const unsigned char *p=source->pixels+y*source->stride+first*4;
         unsigned char *q=target->pixels+ty*target->stride+(first+(size_t)origin_x)*4;
         /* Classify a block while it is hot. Transparent blocks only refund
@@ -571,11 +572,11 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
             const unsigned char *hi=(const unsigned char *)&ones,*lo=(const unsigned char *)&bits;
             any=lo[3]|lo[7];all=hi[3]&hi[7];
           } else for(size_t i=0;i<n;i++) { any|=p[4*i+3]; all&=p[4*i+3]; }
-          if(!any) work->used-=n;
+          if(!any) skipped+=n;
           else if(all==255) memcpy(q,p,n*4);
           else for(size_t i=0;i<n;i++) {
             const unsigned char *src=p+4*i;
-            if(!src[3]) work->used--;
+            if(!src[3]) skipped++;
             else if(src[3]==255) memcpy(q+4*i,src,4);
             else if(!(src[0]|src[1]|src[2]) && q[4*i]==255 && q[4*i+1]==255 &&
                     q[4*i+2]==255 && q[4*i+3]==255) {
@@ -588,10 +589,20 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
           }
           p+=4*n; q+=4*n; x+=n;
         }
+        work->used-=skipped;
         continue;
       }
     }
+    /* A non-isolated group retains its backdrop in the byte image.
+       Only the independent group alpha can identify untouched runs.
+       A stateful parent may still consume shape at zero alpha. */
+    const float *group=!target_state && source_state && source_state->pixels && !source_state->isolated ?
+      source_state->pixels+y*source->width*5 : NULL;
     for(x=first;x<last;x++) {
+      if(group) {
+        while(x<last && group[5*x+4]==0) x++;
+        if(x==last) break;
+      }
       size_t tx=x+(size_t)origin_x;
       unsigned char gray_pixel[4];const unsigned char *p=source->pixels+y*source->stride+x*4;
       if(!source_state && !p[3] && !(target_state && (target_state->shape || target_state->knockout))) continue;
