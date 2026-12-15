@@ -69,6 +69,7 @@ typedef struct {
 struct pdf_painter {
   small_glyph *glyphs;
   small_glyph *local_glyphs;
+  exr_pdf_shape_cache *shapes;
   exr_draw_sink_ex sink; FT_Library library; exr_pdf_program_fn program; void *program_context; const exr_control *control; exr_raster_work *work;
   exr_icc *cmyk_profile;
   void **borrowed_slot;
@@ -573,7 +574,8 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       x=ox+slot->left;y=oy+slot->top;
       status=exr_control_cancel(r->control,e);
     } else {
-      status=exr_pdf_face_mask(r->fonts[i].face,&g->character,m,&mask,&x,&y,r->work,r->control,e);
+      status=exr_pdf_face_mask_cached(r->fonts[i].face,&g->character,m,&mask,&x,&y,r->work,r->control,e,
+                                      !r->parent && small_upright && info->program ? &r->shapes : NULL);
       if(status==EXR_OK && slot && mask.channels==1 && mask.width<=16 && mask.height<=16) {
         slot->key=key;slot->dictionary=info->dictionary;slot->sx=m[0];slot->sy=m[3];
         slot->w=mask.width;slot->h=mask.height;slot->left=x-ox;slot->top=y-oy;
@@ -1165,6 +1167,7 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   while(r.group_depth) { exr_error cleanup={0};exr_status closed=end_layer_event(&r,0,&cleanup);if(status==EXR_OK && closed!=EXR_OK) { status=closed;if(e) *e=cleanup; } }
   for(i=0;i<r.font_count;i++) exr_pdf_face_close(r.fonts[i].face);
   free(r.local_glyphs);
+  free(r.shapes);
   if(r.outlines) {
     for(i=0;i<OUTLINE_SLOTS;i++) free(r.outlines[i].segments);
     free(r.outlines);

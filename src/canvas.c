@@ -655,10 +655,12 @@ exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int 
   if(!exr_vector_work(&c->work,(size_t)(right-left)*(bottom-top)*4))
     return finish(c,exr_fail(e,EXR_LIMIT,"Glyph mask exceeds work budget"),e);
   mark_area(c,left,top,right,bottom);
+  int unclipped=clip_covers_box(c->clip,left,top,right,bottom);
+  int black=color==255 && c->bitmap.channels==4;
   for(int j=top;j<bottom;j++) {
-    const unsigned char *clip=exr_clip_row(c->clip,j);
+    const unsigned char *clip=unclipped ? NULL : exr_clip_row(c->clip,j);
     const unsigned char *row=mask->pixels+(size_t)(j-y)*mask->stride;
-    const unsigned char *dst=c->bitmap.pixels+(size_t)j*c->bitmap.stride;
+    unsigned char *dst=c->bitmap.pixels+(size_t)j*c->bitmap.stride;
     status=exr_control_cancel(&c->control,e);
     if(status!=EXR_OK) return finish(c,status,e);
     for(int i=left;i<right;i++) {
@@ -668,7 +670,15 @@ exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int 
          Keep geometric alpha when exporting a transparent background. */
       if(coverage && (c->opaque_background || (c->bitmap.channels==4 && dst[4*i+3]==255))) a=coverage[a];
       if(clip) a=(a*clip[i]+127)/255;
-      if(a) display_pixel(&c->bitmap,i,j,color,a);
+      if(black && dst[4*i+3]==255) {
+        /* For black ink the source contribution and lower clamp are zero.
+           Use the same byte truncation as display_pixel on each channel. */
+        unsigned char *p=dst+4*i;
+        unsigned t=256-a;
+        p[0]=(unsigned char)((p[0]*t)>>8);
+        p[1]=(unsigned char)((p[1]*t)>>8);
+        p[2]=(unsigned char)((p[2]*t)>>8);
+      } else if(a) display_pixel(&c->bitmap,i,j,color,a);
     }
   }
   return finish(c,EXR_OK,e);

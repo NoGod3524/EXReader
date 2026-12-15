@@ -329,12 +329,62 @@ static double lowercase_y(const exr_pdf_face *face,double y,double em) {
   if(y<=0 || y>=cap) return y;
   return y+em*(face->target_height-face->x_height)*(y<=x ? y/x : (cap-y)/(cap-x));
 }
-/* Light hinting aligns horizontal stems without replacing the PDF's
-   advances with font metrics. Keep the outline path for large type,
-   non-axis-aligned text and unusual extents. */
+/* A scaled outline can serve many fractional origins. Copy integer points
+   rather than retaining mutable FreeType glyph slots. Cache lifetime is
+   bounded by the painter that owns all the faces used as keys. */
+typedef struct {
+  const exr_pdf_face *face;
+  double sx,sy,width;
+  uint32_t cid,glyph;
+  unsigned declared,known;
+  int flags;
+  unsigned short count,contours,ends[12];
+  unsigned char tags[64];
+  FT_Vector points[64];
+  FT_BBox box;
+} scaled_shape;
+struct exr_pdf_shape_cache {
+  scaled_shape entries[256];
+  unsigned char pixels[32*32];
+};
+static int paint_shape(exr_pdf_shape_cache *cache,scaled_shape *s,const double m[6],
+                       exr_bitmap *mask,int *x,int *y,exr_raster_work *work) {
+  double origin=floor(m[4]*64+.5)/64;
+  int baseline=(int)floor(m[5]+.5);
+  FT_Pos dx=(FT_Pos)((origin-floor(origin))*64),dy=(FT_Pos)round((baseline-m[5])*64);
+  FT_BBox b={s->box.xMin+dx,s->box.yMin+dy,s->box.xMax+dx,s->box.yMax+dy};
+  if(b.xMin< -256*64 || b.yMin< -256*64 || b.xMax>256*64 || b.yMax>256*64) return 0;
+  int left=(int)floor(b.xMin/64.),bottom=(int)floor(b.yMin/64.);
+  int w=(int)ceil(b.xMax/64.)-left,h=(int)ceil(b.yMax/64.)-bottom;
+  if(w<1 || h<1 || w>32 || h>32) return 0;
+  /* Reserve exactly the same work as the cold path. Let that path report
+     a budget error if there is too little left for both operations. */
+  size_t cost=6*(size_t)s->count+1+(size_t)((b.xMax-b.xMin)/64+2)*((b.yMax-b.yMin)/64+2);
+  if(!exr_vector_work_fits(work,cost)) return 0;
+  FT_Vector points[64];
+  for(int i=0;i<s->count;i++) {
+    points[i].x=s->points[i].x+dx-left*64;
+    points[i].y=s->points[i].y+dy-bottom*64;
+  }
+  FT_Outline outline={s->contours,s->count,points,s->tags,s->ends,s->flags};
+  FT_Bitmap bitmap={0};
+  bitmap.rows=(unsigned)h;bitmap.width=(unsigned)w;bitmap.pitch=w;
+  bitmap.pixel_mode=FT_PIXEL_MODE_GRAY;bitmap.num_grays=256;bitmap.buffer=cache->pixels;
+  memset(bitmap.buffer,0,(size_t)w*h);
+  if(FT_Outline_Get_Bitmap(s->face->library,&outline,&bitmap)) return 0;
+  work->used+=cost;
+  *x=(int)floor(origin)+left;*y=baseline-bottom-h;
+  *mask=(exr_bitmap){bitmap.width,bitmap.rows,bitmap.width,bitmap.buffer,1};
+  return 1;
+}
 exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,const double m[6],
                               exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
                               const exr_control *control,exr_error *error) {
+  return exr_pdf_face_mask_cached(face,ch,m,mask,x,y,work,control,error,NULL);
+}
+exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *ch,const double m[6],
+                              exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
+                              const exr_control *control,exr_error *error,exr_pdf_shape_cache **cache) {
   FT_Face ft=face->face;
   FT_GlyphSlot slot;
   FT_BBox box;
@@ -347,6 +397,18 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
   if(m[1] || m[2] || m[0]<.001 || m[0]>.096 || m[3]>-.001 || m[3]<-.096 ||
      fabs(m[4])>1e7-256 || fabs(m[5])>1e7-256) return EXR_OK;
   if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
+  scaled_shape *saved=NULL;
+  if(cache && !face->substitute && ft && !face->synthetic) {
+    if(!*cache) *cache=calloc(1,sizeof(**cache));
+    if(*cache) {
+      saved=&(*cache)->entries[((ch->cid+(uint32_t)((uintptr_t)face>>4))*2654435761u)>>24];
+      if(saved->face==face && saved->cid==ch->cid && saved->width==ch->width &&
+         saved->known==ch->glyph_known && saved->glyph==ch->glyph &&
+         saved->declared==ch->declared_width && saved->sx==m[0] && saved->sy==m[3]) {
+        if(paint_shape(*cache,saved,m,mask,x,y,work)) return EXR_OK;
+      }
+    }
+  }
   if(!face->substitute && !face->composite && ch->cid<256 && face->mask_ids[ch->cid])
     glyph=face->mask_ids[ch->cid]-1;
   else {
@@ -378,6 +440,18 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
       double px=point->x*sx,py=point->y*sy;
       if(!(fabs(px)<=16384 && fabs(py)<=16384)) return EXR_OK;
       point->x=(FT_Pos)round(px);point->y=(FT_Pos)round(py);
+    }
+    if(saved && slot->outline.n_points<=64 && slot->outline.n_contours<=12 &&
+       !(slot->outline.flags&FT_OUTLINE_OVERLAP)) {
+      saved->face=face;saved->cid=ch->cid;saved->sx=m[0];saved->sy=m[3];
+      saved->known=ch->glyph_known;saved->glyph=ch->glyph;
+      saved->width=ch->width;saved->declared=ch->declared_width;
+      saved->count=slot->outline.n_points;saved->contours=slot->outline.n_contours;
+      saved->flags=slot->outline.flags&~FT_OUTLINE_OWNER;
+      memcpy(saved->points,slot->outline.points,saved->count*sizeof(FT_Vector));
+      memcpy(saved->ends,slot->outline.contours,saved->contours*sizeof(short));
+      memcpy(saved->tags,slot->outline.tags,saved->count);
+      FT_Outline_Get_CBox(&slot->outline,&saved->box);
     }
     goto position;
   }

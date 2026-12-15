@@ -423,6 +423,29 @@ static void embedded(FT_Library library,const char *dir) {
   exr_pdf_face *face=NULL;
   OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
   CHECK(glyph(face,&ch)==2); NEAR(outline_width(face,&ch),240);
+  {
+    exr_pdf_shape_cache *cache=NULL;
+    for(int i=0;i<65;i++) {
+      double m[]={.013,0,0,-.012,-3+i/64.,8.5-i/64.};
+      exr_bitmap expected,actual;
+      int x,y,cx,cy;
+      exr_raster_work a={0},b={0};
+      unsigned char pixels[1024];
+      OK(exr_pdf_face_mask(face,&ch,m,&expected,&x,&y,&a,NULL,&error));
+      CHECK(expected.channels==1 && expected.width && expected.height &&
+            expected.width*expected.height<=sizeof(pixels));
+      for(unsigned j=0;j<expected.height;j++)
+        memcpy(pixels+j*expected.width,expected.pixels+j*expected.stride,expected.width);
+      OK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache));
+      CHECK(cache && a.used==b.used && x==cx && y==cy && actual.channels==1 &&
+            actual.width==expected.width && actual.height==expected.height);
+      for(unsigned j=0;j<actual.height;j++)
+        CHECK(!memcmp(pixels+j*actual.width,actual.pixels+j*actual.stride,actual.width));
+      b.used=0;b.limit=a.used-1;
+      CHECK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache)==EXR_LIMIT);
+    }
+    free(cache);
+  }
   exr_pdf_face_close(face); release(&d);
 
   d=page("/Subtype /TrueType /FirstChar 65 /LastChar 70 /Widths [400 410 420 430 440 450] "

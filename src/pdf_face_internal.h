@@ -5,6 +5,7 @@
 #include "font_outline_internal.h"
 #include FT_CID_H
 typedef struct exr_pdf_face exr_pdf_face;
+typedef struct exr_pdf_shape_cache exr_pdf_shape_cache;
 /* Invert a single validated OpenType ssty lookup. Supply a private 65536
    entry glyph-to-scalar map. Discard it on failure. Added entries have
    bit 31 set until the caller chooses how to use them. */
@@ -48,6 +49,11 @@ exr_status exr_pdf_face_glyph(exr_pdf_face *face,const exr_pdf_character *charac
 exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *character,const double matrix[6],
                               exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
                               const exr_control *control,exr_error *error);
+/* The painter owns *cache and frees it with free(). Cached bitmaps are
+   borrowed until the next call. Do not reuse the cache across face lifetimes. */
+exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *character,const double matrix[6],
+                              exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
+                              const exr_control *control,exr_error *error,exr_pdf_shape_cache **cache);
 exr_status exr_pdf_face_outline(exr_pdf_face *face,const exr_pdf_character *character,
                                  exr_vector_segment **out,size_t *count,exr_raster_work *work,
                                  const exr_control *control,exr_error *error);
