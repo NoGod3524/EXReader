@@ -210,11 +210,16 @@ static int axis_rectangle(const exr_vector_edge edges[4],double left,double top,
 }
 int exr_vector_rectangle_bounds(const exr_vector_polyline *path,double bounds[4]) {
   exr_vector_edge edges[4];
-  if(path->point_count!=4 || path->contour_count!=1) return 0;
+  /* Some exporters close a rectangular clip with an explicit line back
+     to the first vertex. Only fold an exact duplicate, never a near miss. */
+  if(path->contour_count!=1 || (path->point_count!=4 &&
+     (path->point_count!=5 || path->points[0].x!=path->points[4].x ||
+      path->points[0].y!=path->points[4].y))) return 0;
   bounds[0]=bounds[2]=path->points[0].x;
   bounds[1]=bounds[3]=path->points[0].y;
   for(unsigned i=0;i<4;i++) {
     exr_vector_point a=path->points[i],b=path->points[(i+1)%4];
+    if(path->point_count==5 && a.x!=b.x && a.y!=b.y) return 0;
     edges[i]=(exr_vector_edge){a.x,a.y,b.x,b.y};
     bounds[0]=fmin(bounds[0],a.x); bounds[2]=fmax(bounds[2],a.x);
     bounds[1]=fmin(bounds[1],a.y); bounds[3]=fmax(bounds[3],a.y);

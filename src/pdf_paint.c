@@ -278,6 +278,23 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
   memset(mask,0,sizeof(*mask));
   if(paint->smask==EXR_PDF_NONE || exr_pdf_diag_skip(EXR_DIAG_SOFTMASK)) return EXR_OK;
   status=exr_sink_extent(&r->sink,&width,&height,e); if(status!=EXR_OK) return status;
+  /* A bounded transparency group consumes only its own rectangle of a
+     device-space mask. Rasterize that rectangle directly, and include
+     the translated origin in the mask cache key. */
+  double local[6];
+  const double *matrix=paint->smask_matrix;
+  const exr_canvas *canvas=r->bitmap_canvas;
+  if(canvas && width==canvas->canvas_width && height==canvas->canvas_height &&
+     (width!=canvas->bitmap.width || height!=canvas->bitmap.height) &&
+     canvas->offset_x>=0 && canvas->offset_y>=0 &&
+     canvas->bitmap.width<=width && canvas->bitmap.height<=height &&
+     (unsigned)canvas->offset_x<=width-canvas->bitmap.width &&
+     (unsigned)canvas->offset_y<=height-canvas->bitmap.height) {
+    width=canvas->bitmap.width; height=canvas->bitmap.height;
+    memcpy(local,matrix,sizeof(local));
+    local[4]-=canvas->offset_x; local[5]-=canvas->offset_y;
+    matrix=local;
+  }
   if(!width || !height || width>(size_t)64*1024*1024/height || *r->mask_bytes>(size_t)64*1024*1024 ||
       (size_t)width*height>(size_t)64*1024*1024-*r->mask_bytes)
     return exr_fail(e,EXR_LIMIT,"PDF active soft masks exceed 64 MiB");
@@ -286,7 +303,7 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
   mask->bytes=(size_t)width*height;*r->mask_bytes+=mask->bytes;
   if(reuse && r->cached_mask.pixels) {
     if(r->cached_smask==paint->smask && width==r->mask_width && height==r->mask_height &&
-       !memcmp(r->mask_matrix,paint->smask_matrix,sizeof(r->mask_matrix)) && exr_vector_work(r->work,r->mask_work)) {
+       !memcmp(r->mask_matrix,matrix,sizeof(r->mask_matrix)) && exr_vector_work(r->work,r->mask_work)) {
       mask->pixels=r->cached_mask.pixels;
       return exr_sink_soft_mask(&r->sink,mask->pixels,width,height,e);
     }
@@ -295,7 +312,7 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
 #ifdef EXR_ENABLE_DIAG_BENCH
   double started=exr_pdf_diag_ms();
 #endif
-  status=exr_pdf_soft_mask_build(r->file,paint->smask,paint->smask_matrix,width,height,&mask->pixels,r->work,r->layer_budget,r->mask_bytes,r->control,e);
+  status=exr_pdf_soft_mask_build(r->file,paint->smask,matrix,width,height,&mask->pixels,r->work,r->layer_budget,r->mask_bytes,r->control,e);
 #ifdef EXR_ENABLE_DIAG_BENCH
   diag_mask_ms+=exr_pdf_diag_ms()-started;diag_masks++;
 #endif
@@ -303,7 +320,7 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
   if(reuse) {
     r->cached_mask=*mask;r->cached_smask=paint->smask;r->mask_width=width;r->mask_height=height;
     r->mask_work=r->work->used-start_work;
-    memcpy(r->mask_matrix,paint->smask_matrix,sizeof(r->mask_matrix));
+    memcpy(r->mask_matrix,matrix,sizeof(r->mask_matrix));
   }
   return exr_sink_soft_mask(&r->sink,mask->pixels,width,height,e);
 }

@@ -168,10 +168,18 @@ typedef enum { EXR_PDF_STREAM_RAW,EXR_PDF_STREAM_JPEG,EXR_PDF_STREAM_JPX } exr_p
    decoder. Ordinary stream_data always rejects an encoded image tail. */
 exr_status exr_pdf_image_payload(exr_pdf_file *file,uint32_t stream,const unsigned char **data,size_t *size,
                                   exr_pdf_stream_codec *codec,uint32_t *parameters,exr_error *error);
+typedef struct { unsigned char *data; size_t capacity; } exr_pdf_image_buffer;
+exr_status exr_pdf_preview_payload(exr_pdf_file *file,uint32_t image,size_t raster_bytes,const unsigned char **data,size_t *size,
+                                  exr_pdf_stream_codec *codec,uint32_t *parameters,exr_pdf_image_buffer *buffer,exr_error *error);
+void exr_pdf_preview_release(exr_pdf_file *file,exr_pdf_image_buffer *buffer);
+int exr_pdf_same_masked_image(exr_pdf_file *file,uint32_t a,uint32_t b,size_t *remaining);
 /* Display-only box reduction of a simple 8-bit Flate image. The caller
    owns the reduced samples. Ordinary stream reads never see these bytes. */
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
-                                unsigned channels,int tile,unsigned char **samples,exr_error *error);
+                                unsigned channels,int tile,const unsigned char *palette,unsigned char **samples,exr_error *error);
+/* Shared box-reduction grid and budget charge for display-only JPEG reduction. */
+unsigned exr_pdf_reduce_step(uint32_t width,uint32_t height,int tile);
+exr_status exr_pdf_reduce_room(exr_pdf_file *file,size_t encoded,size_t pixels,size_t bytes,exr_error *error);
 typedef struct {
   uint32_t object,resources,contents,annotations;
   double media[4],crop[4],user_unit;
@@ -211,7 +219,10 @@ exr_status exr_pdf_content_ops_resources(exr_pdf_file *owner,uint32_t resources,
   exr_pdf_operator_fn operation,void *context,size_t *decode_budget,const exr_control *control,exr_error *error);
 exr_status exr_pdf_syntax_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
                               size_t maximum_operands,const exr_control *control,exr_error *error);
+exr_status exr_pdf_cmap_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
+                            const exr_control *control,exr_error *error);
 typedef struct exr_pdf_cmap exr_pdf_cmap;
+exr_status exr_pdf_cmap_parse_fixed(const void *data,size_t size,unsigned width,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 typedef struct { uint32_t code; unsigned code_bytes; char utf8[256]; size_t size; } exr_pdf_mapping;
 exr_status exr_pdf_cmap_parse(const void *data,size_t size,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_bytes,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
@@ -357,6 +368,8 @@ typedef struct {
   unsigned image_coverage; /* Internal fixed bitmap renderer can skip fully overwritten pixels. */
 } exr_pdf_draw_callbacks;
 int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double fill[4]);
+const unsigned char *exr_pdf_content_tail(const exr_pdf_file *arena,size_t *length);
+int exr_pdf_match_content(exr_pdf_file *arena,const unsigned char *bytes,size_t length);
 enum { EXR_PDF_GROUP_ISOLATED=1,EXR_PDF_GROUP_NONISOLATED=2,EXR_PDF_GROUP_KNOCKOUT=4,EXR_PDF_GROUP_GRAY=8,EXR_PDF_GROUP_CMYK=16,EXR_PDF_GROUP_RGB=32 };
 /* Share the mapping across page, Form, appearance and soft-mask roots. */
 static inline unsigned exr_pdf_group_flags(unsigned group) {

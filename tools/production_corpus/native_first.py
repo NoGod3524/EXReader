@@ -113,8 +113,16 @@ def main():
     work, out = map(lambda s: Path(s).resolve(), sys.argv[1:3])
     manifest = ROOT / "docs/validation/blind/manifest.json"
     rows = json.loads(manifest.read_bytes())["documents"]
-    if sys.argv[4:] not in ([], ["--all-pages"]):
-        raise SystemExit("Expected WORK OUT ENGINE_SHA [--all-pages]")
+    if sys.argv[4:] not in ([], ["--all-pages"], ["--all-pages", "--diagnostic-failures"]):
+        raise SystemExit("Expected WORK OUT ENGINE_SHA [--all-pages [--diagnostic-failures]]")
+    diagnostic = "--diagnostic-failures" in sys.argv
+    if diagnostic:
+        baseline = manifest.with_name("native-all.jsonl")
+        previous = [json.loads(line) for line in baseline.read_bytes().splitlines()[1:-1]]
+        ids = {r["id"] for r in previous if r["split"] == "diagnostic" and not r.get("rendered")}
+        rows = [r for r in rows if r["split"] == "diagnostic" and r["id"] in ids]
+        if len(rows) != 286 or len(ids) != len(rows):
+            raise ValueError("Unexpected diagnostic failure cohort")
     if sys.argv[4:]:
         for row in rows:
             row["all_pages"] = True
@@ -126,6 +134,8 @@ def main():
                 engine_source=sys.argv[3], files={f.name: digest(f) for f in inputs},
                 git=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())
     meta["all_pages"] = bool(sys.argv[4:])
+    if diagnostic:
+        meta.update(scope="diagnostic-failures", baseline_sha256=digest(baseline))
     lock = mp.Lock()
     with out.open("x", encoding="utf8", newline="\n") as log:
         def emit(row):

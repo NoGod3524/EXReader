@@ -162,7 +162,7 @@ done:
   return id;
 }
 static uint32_t parse_value(parser *p,unsigned depth);
-static uint32_t parse_collection(parser *p,int dict,unsigned depth) {
+static uint32_t parse_collection(parser *p,int dict,unsigned depth,int cid_info) {
   exr_pdf_file *f=p->file; uint32_t id=value_new(f,dict ? EXR_PDF_DICT : EXR_PDF_ARRAY),previous=EXR_PDF_NONE;
   size_t count=0;
   if(id==EXR_PDF_NONE) return id;
@@ -178,6 +178,10 @@ static uint32_t parse_collection(parser *p,int dict,unsigned depth) {
       key=parse_string(p,1,0); if(key==EXR_PDF_NONE) break;
     }
     item=parse_value(p,depth+1); if(item==EXR_PDF_NONE) break;
+    /* Some PostScript CMap writers end each CIDSystemInfo entry with def.
+       Never consume operators in normal PDF dictionaries or nested values. */
+    if(cid_info && (exr_pdf_name_is(f,key,"Registry") || exr_pdf_name_is(f,key,"Ordering") ||
+                    exr_pdf_name_is(f,key,"Supplement"))) word(p,"def");
     if(dict) f->values[key].next=item;
     if(previous==EXR_PDF_NONE) f->values[id].first=dict ? key : item;
     else f->values[previous].next=dict ? key : item;
@@ -192,9 +196,9 @@ static uint32_t parse_value(parser *p,unsigned depth) {
   if(++f->work>EXR_PDF_PARSE_WORK) { failed(f,EXR_LIMIT,"PDF parsing work budget exceeded"); return EXR_PDF_NONE; }
   if(p->data[p->at]=='/') return parse_string(p,1,0);
   if(p->data[p->at]=='(') return parse_string(p,0,0);
-  if(p->data[p->at]=='[') return parse_collection(p,0,depth);
+  if(p->data[p->at]=='[') return parse_collection(p,0,depth,0);
   if(p->data[p->at]=='<') {
-    if(p->size-p->at>=2 && p->data[p->at+1]=='<') return parse_collection(p,1,depth);
+    if(p->size-p->at>=2 && p->data[p->at+1]=='<') return parse_collection(p,1,depth,0);
     return parse_string(p,0,1);
   }
   if(word(p,"null")) return value_new(f,EXR_PDF_NULL);
@@ -241,6 +245,16 @@ static uint32_t parse_value(parser *p,unsigned depth) {
       return id;
     }
     p->at=end;
+  }
+  /* A text matrix translation is a real operand even when the writer
+     spells it without a decimal point. Preserve an out-of-range value
+     for the text interpreter to reject or classify as off-page metadata.
+     Keep structural integers and other operators strict. */
+  if(f->content_numbers && !depth && !real && n>=0x1p63) {
+    size_t at=end;
+    while(at<p->size && at-end<32 && whitespace(p->data[at])) at++;
+    if(p->size-at>=2 && !memcmp(p->data+at,"Tm",2) &&
+       (at+2==p->size || delimiter(p->data[at+2]))) real=1;
   }
   id=value_new(f,real ? EXR_PDF_REAL : EXR_PDF_INT);
   if(id!=EXR_PDF_NONE) {
@@ -558,7 +572,7 @@ bad:
 done:
   f->loading_xref=0; free(seen); return ok;
 }
-static int object_stream_index(exr_pdf_file *f,uint32_t dict,size_t index,const unsigned char *data,size_t n) {
+static int object_stream_index(exr_pdf_file *f,uint32_t dict,size_t index,const unsigned char *data,size_t n,size_t owner) {
   uint64_t count,first; size_t i; parser p;
   if(!f->streams[index].objects) {
     uint32_t *numbers=NULL,*offsets=NULL; unsigned char *seen=NULL;
@@ -571,7 +585,16 @@ static int object_stream_index(exr_pdf_file *f,uint32_t dict,size_t index,const 
     for(i=0;i<(size_t)count;i++) {
       uint64_t number,offset;
       if(!integer_token(&p,&number) || !number || number>=PDF_MAX_OBJECTS || !integer_token(&p,&offset) || offset>=n-first ||
-         (i && offset<=offsets[i-1]) || (seen[number/8]&(1u<<(number%8)))) break;
+         (i && offset<=offsets[i-1])) break;
+      /* Some producers leave a stale entry beside the active object. A
+         type-2 xref must independently identify the slot in this stream.
+         Never infer a winner during reconstruction or strict editing. */
+      if(seen[number/8]&(1u<<(number%8))) {
+        if(!f->read_only || !owner || number>=f->xref_count) break;
+        const pdf_xref *active=f->xref+number;
+        if(active->type!=2 || active->offset!=owner || active->compressed_index>i ||
+           (active->compressed_index<i && numbers[active->compressed_index]!=number)) break;
+      }
       seen[number/8]|=(unsigned char)(1u<<(number%8)); numbers[i]=(uint32_t)number; offsets[i]=(uint32_t)offset;
     }
     free(seen);
@@ -604,7 +627,7 @@ static uint32_t compressed_object(exr_pdf_file *f,uint32_t object) {
       }
     }
   }
-  if(exr_pdf_stream_data(f,dict,&data,&n,NULL)!=EXR_OK || !object_stream_index(f,dict,index,data,n)) return EXR_PDF_NONE;
+  if(exr_pdf_stream_data(f,dict,&data,&n,NULL)!=EXR_OK || !object_stream_index(f,dict,index,data,n,entry.offset)) return EXR_PDF_NONE;
   i=entry.compressed_index;
   if(i>=f->streams[index].object_count || f->streams[index].objects[i]!=object) goto bad;
   p=(parser){f,data,n,f->streams[index].first+f->streams[index].offsets[i]};
@@ -1038,7 +1061,7 @@ static int recovered_objects(exr_pdf_file *f,const exr_pdf_recovery *index) {
     /* Include the duplicate-number bitmap initialization in the work cap. */
     if(f->work>EXR_PDF_PARSE_WORK-PDF_MAX_OBJECTS/8) return failed(f,EXR_LIMIT,"PDF object stream recovery work exceeded");
     f->work+=PDF_MAX_OBJECTS/8;
-    if(!object_stream_index(f,dict,stream,data,n)) return 0;
+    if(!object_stream_index(f,dict,stream,data,n,0)) return 0;
     if(f->streams[stream].object_count>EXR_MAX_NODES-count) return failed(f,EXR_LIMIT,"PDF recovery object limit exceeded");
     count+=f->streams[stream].object_count;
     for(size_t j=0;j<f->streams[stream].object_count;j++) {
@@ -1238,6 +1261,7 @@ static int output_room(exr_pdf_file *f,pdf_output *out,size_t extra,size_t tempo
   if(out->size+extra<=out->capacity) return 1;
   capacity=out->capacity ? out->capacity : 4096;
   while(capacity<out->size+extra) capacity*=2;
+  if(capacity>EXR_MAX_TEXT) capacity=EXR_MAX_TEXT;
   if(temporary>EXR_MAX_INPUT-f->decoded_bytes || capacity>EXR_MAX_INPUT-f->decoded_bytes-temporary)
     return failed(f,EXR_LIMIT,"PDF decoded stream cache budget exceeded");
   data=realloc(out->data,capacity);
@@ -1257,11 +1281,20 @@ static int decode_flate(exr_pdf_file *f,const unsigned char *data,size_t size,pd
                         size_t image_hint) {
   tinfl_decompressor decomp; size_t capacity,consumed=0;
   tinfl_init(&decomp);
-  for(capacity=4096;capacity<=EXR_MAX_TEXT;capacity*=2) {
+  for(capacity=4096;;capacity=capacity>EXR_MAX_TEXT/2 ? EXR_MAX_TEXT : capacity*2) {
     /* Once a substantial prefix has actually inflated, avoid copying it
        at every power of two on the way to a known image size. The hint
        never replaces stream, checksum, predictor or work validation. */
-    if(capacity==131072) while(capacity<image_hint) capacity*=2;
+    if(capacity==65536 && image_hint>capacity && image_hint<=524288) {
+      /* A sheet of small images can otherwise retain a half-megabyte
+         allocation for every 300 KiB raster. Grow once to the predicted
+         row total, then resume geometric growth if the hint was short. */
+      if(temporary>EXR_MAX_INPUT-f->decoded_bytes || image_hint>EXR_MAX_INPUT-f->decoded_bytes-temporary)
+        return failed(f,EXR_LIMIT,"PDF decoded stream cache budget exceeded");
+      unsigned char *larger=realloc(out->data,image_hint);
+      if(!larger) return failed(f,EXR_MEMORY,"PDF stream buffer allocation failed");
+      out->data=larger; out->capacity=capacity=image_hint;
+    } else if(capacity==131072) while(capacity<image_hint) capacity*=2;
     size_t in_bytes=size-consumed,out_bytes=capacity-out->size; tinfl_status status;
     if(!output_room(f,out,out_bytes,temporary) || !decode_work(f,capacity)) return 0;
     status=tinfl_decompress(&decomp,data+consumed,&in_bytes,out->data,out->data+out->size,&out_bytes,
@@ -1277,10 +1310,11 @@ static int decode_flate(exr_pdf_file *f,const unsigned char *data,size_t size,pd
     if(f->read_only && !end && status==TINFL_STATUS_FAILED_CANNOT_MAKE_PROGRESS &&
        consumed==size && out->size) return 2;
     if(status!=TINFL_STATUS_HAS_MORE_OUTPUT) return failed(f,EXR_FORMAT,"Invalid PDF Flate stream");
+    if(capacity==EXR_MAX_TEXT) break;
   }
   return failed(f,EXR_LIMIT,"PDF decoded stream exceeds 64 MiB");
 }
-static int decode_hex(exr_pdf_file *f,const unsigned char *data,size_t size,pdf_output *out,size_t temporary,size_t *end) {
+static int decode_hex(exr_pdf_file *f,uint32_t id,const unsigned char *data,size_t size,pdf_output *out,size_t temporary,size_t *end) {
   size_t at; int high=-1;
   for(at=0;at<size;at++) {
     unsigned char byte; int digit;
@@ -1289,6 +1323,11 @@ static int decode_hex(exr_pdf_file *f,const unsigned char *data,size_t size,pdf_
       if(high>=0) { byte=(unsigned char)(high<<4); if(!output_bytes(f,out,&byte,1,temporary)) return 0; }
       if(end) { *end=at+1; return 1; }
       if(tail_whitespace(data,size,at+1)) return 1;
+      /* Some drawing exports duplicate a partial endstream marker inside
+         the declared CFF length. Require an explicit EOD and a full byte. */
+      if(f->read_only && high<0 && out->size && size-at==9 &&
+         !memcmp(data+at+1,"\r\nendstr",8) &&
+         name_is(f,exr_pdf_get(f,id,"Subtype"),"CIDFontType0C")) return 1;
       break;
     }
     digit=hex(data[at]); if(digit<0) break;
@@ -1503,11 +1542,34 @@ typedef struct {
   uint32_t width,height;
   unsigned channels,step;
   unsigned char *samples;
+  const unsigned char *palette;
 } reduced_image;
 
+unsigned exr_pdf_reduce_step(uint32_t width,uint32_t height,int tile) {
+  unsigned step=1;
+  if(!width || !height) return step;
+  if(tile && (size_t)width>EXR_PDF_DISPLAY_PIXELS/height) {
+    do {
+      step*=2;
+    } while(((size_t)width+step-1)/step >
+            (size_t)2048*2048/(((size_t)height+step-1)/step));
+  } else {
+    while((size_t)step*2048<width || (size_t)step*2048<height) step*=2;
+  }
+  return step;
+}
+exr_status exr_pdf_reduce_room(exr_pdf_file *file,size_t encoded,size_t pixels,size_t bytes,exr_error *error) {
+  if(!file) return exr_fail(error,EXR_ARGUMENT,"Missing PDF reduced image budget state");
+  if(file->decoded_bytes>EXR_MAX_INPUT || bytes>EXR_MAX_INPUT-file->decoded_bytes)
+    return exr_fail(error,EXR_LIMIT,"PDF reduced image workspace exceeds stream budget");
+  if(!decode_work(file,encoded) || !decode_work(file,bytes) || !decode_work(file,pixels))
+    return result(file,error);
+  return EXR_OK;
+}
 /* Keep miniz's history ring at a fixed address: an in-progress match can
    straddle calls. Assemble one box-filter band independently of the ring
    boundary, including RGB rows wider than the deflate history window. */
+#include "pdf_flate_runs.h"
 static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,size_t held,
                         reduced_image *image,uint32_t parameters) {
   const unsigned w=image->width,h=image->height,n=image->channels,step=image->step;
@@ -1523,16 +1585,21 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
   }
   const unsigned png=predictor>=10;
   const size_t ring=65536,row=(size_t)w*n,stride=row+png,band=stride*step,base_offset=ring+png*row;
-  size_t bytes=(size_t)((w+step-1)/step)*((h+step-1)/step)*n;
+  const unsigned output_channels=image->palette ? 4 : n;
+  size_t bytes=(size_t)((w+step-1)/step)*((h+step-1)/step)*output_channels;
   size_t in=0,y=0,pending=0,available=EXR_MAX_INPUT-f->decoded_bytes;
   unsigned flags=TINFL_FLAG_PARSE_ZLIB_HEADER|TINFL_FLAG_COMPUTE_ADLER32|TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
   unsigned char *buffer,*dst;
   tinfl_decompressor decomp;
   if(held>available || band+base_offset+bytes>available-held)
     return failed(f,EXR_LIMIT,"PDF reduced image workspace exceeds stream budget");
-  /* Large streamed images pay for every inflated channel, even when a
-     soft mask follows. Keep the shared page budget and ring size fixed. */
+  /* Highly compressed, predictor-free planes may contain long runs.
+     Account for their actual history writes and box sums instead of
+     inflating every channel. The usual stream still pays per channel. */
   size_t pixels=(size_t)w*h;
+  if(!png && !image->palette && pixels>EXR_PDF_DISPLAY_PIXELS &&
+     size<=pixels*n/64 && (w+step-1)/step<=2048)
+    return reduce_runs(f,input,size,available-held,image,bytes);
   if(!decode_work(f,size) || !decode_work(f,bytes) ||
      !decode_work(f,png || pixels>EXR_PDF_DISPLAY_PIXELS ? stride*h : pixels)) return 0;
   buffer=malloc(band+base_offset); dst=image->samples=malloc(bytes);
@@ -1565,16 +1632,24 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
         memcpy(buffer+ring,above,row);
       }
       for(unsigned x=0;x<w;x+=step) {
-        unsigned nx=w-x<step ? w-x : step,area=nx*ny,sum[3]={0};
+        unsigned nx=w-x<step ? w-x : step,area=nx*ny,sum[3]={0},visible=0;
         for(unsigned j=0;j<ny;j++) {
           const unsigned char *p=rows+j*stride+png+x*n;
           for(unsigned i=0;i<nx;i++) {
-            sum[0]+=p[0];
-            if(n==3) { sum[1]+=p[1]; sum[2]+=p[2]; }
+            const unsigned char *rgb=image->palette ? image->palette+4*p[0] : p;
+            if(!image->palette || rgb[3]) {
+              visible++;
+              sum[0]+=rgb[0];
+              if(output_channels>=3) { sum[1]+=rgb[1]; sum[2]+=rgb[2]; }
+            }
             p+=n;
           }
         }
-        for(unsigned k=0;k<n;k++) *dst++=(unsigned char)((sum[k]+area/2)/area);
+        /* Store straight RGB and box coverage. Transparent indices must
+           not bleed their palette color into the visible edge. */
+        for(unsigned k=0;k<(image->palette ? 3 : n);k++)
+          *dst++=visible ? (unsigned char)((sum[k]+visible/2)/visible) : 0;
+        if(image->palette) *dst++=(unsigned char)((255*visible+area/2)/area);
       }
       y+=ny;
     }
@@ -1595,7 +1670,7 @@ invalid:
 }
 static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char **data,size_t *size,
                                    int allow_image,exr_pdf_stream_codec *codec,uint32_t *tail_parameters,
-                                   reduced_image *reduction,exr_error *e) {
+                                   reduced_image *reduction,size_t raster_bytes,exr_pdf_image_buffer *temporary,exr_error *e) {
   uint32_t filter,parameters,filters[16],parms[16],at; size_t index,count=0,n=0,i,encoded_size=0; pdf_stream source;
   exr_pdf_stream_codec terminal=EXR_PDF_STREAM_RAW; uint32_t terminal_parameters=EXR_PDF_NONE;
   const unsigned char *input; size_t input_size; pdf_output current={0};
@@ -1626,7 +1701,10 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
         if(count==16) goto unsupported;
         filters[count++]=resolve(f,at); at=next;
       }
-      if(parameters!=EXR_PDF_NONE && f->values[parameters].kind!=EXR_PDF_NULL) {
+      if(f->read_only && count==1 && parameters!=EXR_PDF_NONE && f->values[parameters].kind==EXR_PDF_DICT) {
+        /* A one-element Filter array still has exactly one parameter slot. */
+        parms[0]=parameters;
+      } else if(parameters!=EXR_PDF_NONE && f->values[parameters].kind!=EXR_PDF_NULL) {
         if(f->values[parameters].kind!=EXR_PDF_ARRAY) goto unsupported;
         at=f->values[parameters].first;
         while(at!=EXR_PDF_NONE) {
@@ -1636,14 +1714,28 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
         }
         if(n!=count) goto unsupported;
       }
-    } else { filters[count++]=filter; parms[0]=parameters; }
+    } else {
+      filters[count++]=filter; parms[0]=parameters;
+      if(f->read_only && parameters!=EXR_PDF_NONE && f->values[parameters].kind==EXR_PDF_ARRAY) {
+        at=f->values[parameters].first;
+        if(at==EXR_PDF_NONE || f->values[at].next!=EXR_PDF_NONE) goto unsupported;
+        parms[0]=resolve(f,at);
+      }
+    }
   }
   if(f->error.code!=EXR_OK) goto done;
+  if(f->read_only && count==1 && parms[0]!=EXR_PDF_NONE && f->values[parms[0]].kind==EXR_PDF_NULL)
+    parms[0]=EXR_PDF_NONE;
   if(reduction && (source.inline_image || count!=1 || !name_is(f,filters[0],"FlateDecode"))) {
     failed(f,EXR_LIMIT,"Oversized PDF image needs a single FlateDecode filter"); goto done;
   }
   input_size=source.size;
   input=f->data ? f->data+source.offset : NULL;
+  /* Empty Form XObjects sometimes retain an unused Flate filter. Only
+     accept physically empty forms on the read-only path. */
+  if(f->read_only && !allow_image && !input_size && count==1 &&
+     name_is(f,filters[0],"FlateDecode") && parms[0]==EXR_PDF_NONE &&
+     name_is(f,exr_pdf_get(f,id,"Subtype"),"Form")) count=0;
   /* Resolve globals before allocating any temporary decryption/filter buffers.
      stream_data rejects image filters, so the nested read cannot recurse into
      this path. Only stable value IDs and stream indexes survive resolution. */
@@ -1709,8 +1801,17 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
       terminal=EXR_PDF_STREAM_JPEG; terminal_parameters=parms[i]; break;
     }
     if(allow_image && name_is(f,filters[i],"JPXDecode")) {
-      if(i+1!=count || source.inline_image ||
-         (parms[i]!=EXR_PDF_NONE && f->values[parms[i]].kind!=EXR_PDF_NULL)) goto unsupported;
+      if(i+1!=count || source.inline_image) goto unsupported;
+      if(parms[i]!=EXR_PDF_NONE && f->values[parms[i]].kind!=EXR_PDF_NULL) {
+        /* Quality describes the encoder. The JPEG 2000 codestream itself
+           determines decoding. Do not discard other parameter keys. */
+        uint32_t key=f->values[parms[i]].first;
+        uint64_t quality;
+        if(!f->read_only || (key!=EXR_PDF_NONE &&
+           (!name_is(f,key,"Quality") || f->values[key].next==EXR_PDF_NONE ||
+            f->values[f->values[key].next].next!=EXR_PDF_NONE ||
+            !direct_integer(f,resolve(f,f->values[key].next),100,&quality)))) goto unsupported;
+      }
       terminal=EXR_PDF_STREAM_JPX; break;
     }
     int is_jbig2=allow_image && name_is(f,filters[i],"JBIG2Decode");
@@ -1720,7 +1821,8 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
       ok=decode_jbig2(f,id,input,input_size,globals,globals_size,current.capacity,&output);
     }
     else if(is_flate) {
-      size_t hint=0;
+      size_t hint=count==1 && parms[i]==EXR_PDF_NONE && !source.inline_image &&
+        raster_bytes<=EXR_MAX_TEXT ? raster_bytes : 0;
       if(allow_image && !source.inline_image && count==1 && parms[i]!=EXR_PDF_NONE &&
          f->values[parms[i]].kind==EXR_PDF_DICT) {
         uint64_t predictor,colors,columns,bits,height;
@@ -1742,7 +1844,7 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
       if(!parameter(f,parms[i],"EarlyChange",1,1,&early)) { failed(f,EXR_FORMAT,"Invalid PDF LZW EarlyChange"); goto done; }
       ok=decode_lzw(f,input,input_size,&output,current.capacity,(unsigned)early,end);
     }
-    else if(name_is(f,filters[i],"ASCIIHexDecode") || name_is(f,filters[i],"AHx")) ok=decode_hex(f,input,input_size,&output,current.capacity,end);
+    else if(name_is(f,filters[i],"ASCIIHexDecode") || name_is(f,filters[i],"AHx")) ok=decode_hex(f,id,input,input_size,&output,current.capacity,end);
     else if(name_is(f,filters[i],"ASCII85Decode") || name_is(f,filters[i],"A85")) ok=decode_ascii85(f,input,input_size,&output,current.capacity,end);
     else if(name_is(f,filters[i],"RunLengthDecode") || name_is(f,filters[i],"RL")) ok=decode_runlength(f,input,input_size,&output,current.capacity,end);
     else if(name_is(f,filters[i],"CCITTFaxDecode") || name_is(f,filters[i],"CCF")) {
@@ -1784,6 +1886,16 @@ static exr_status stream_payload(exr_pdf_file *f,uint32_t id,const unsigned char
   }
   if(f->error.code!=EXR_OK) goto done;
   if(current.capacity>EXR_MAX_INPUT-f->decoded_bytes) { failed(f,EXR_LIMIT,"PDF decoded stream cache budget exceeded"); goto done; }
+  /* A fresh, large preview buffer belongs to the conversion. Keep the
+     allocation charged until release, without publishing a cache pointer.
+     Already-cached streams returned above remain borrowed. */
+  if(temporary && !source.inline_image && !source.retain &&
+     terminal==EXR_PDF_STREAM_RAW && (current.capacity>=1024*1024 ||
+     (current.capacity>=65536 && f->decoded_bytes>=EXR_MAX_INPUT/2))) {
+    temporary->data=current.data; temporary->capacity=current.capacity;
+    f->decoded_bytes+=current.capacity; *data=current.data; *size=input_size;
+    return result(f,e);
+  }
   f->streams[index].decoded=current.data; f->streams[index].decoded_size=input_size; f->streams[index].cached=current.capacity; f->streams[index].ready=1;
   f->streams[index].codec=terminal; f->streams[index].parameters=terminal_parameters;
   if(source.inline_image) f->streams[index].size=encoded_size;
@@ -1797,14 +1909,14 @@ done:
   free(current.data); return result(f,e);
 }
 exr_status exr_pdf_stream_data(exr_pdf_file *f,uint32_t id,const unsigned char **data,size_t *size,exr_error *e) {
-  return stream_payload(f,id,data,size,0,NULL,NULL,NULL,e);
+  return stream_payload(f,id,data,size,0,NULL,NULL,NULL,0,NULL,e);
 }
 void exr_pdf_mark_page_stream(exr_pdf_file *f,uint32_t id) {
   const pdf_stream *s=&f->streams[f->values[id].u.ref.object];
   f->partial_page=s->truncated ? s->decoded : NULL;
 }
 exr_status exr_pdf_stream_data_retained(exr_pdf_file *f,uint32_t id,const unsigned char **data,size_t *size,exr_error *e) {
-  exr_status status=stream_payload(f,id,data,size,0,NULL,NULL,NULL,e);
+  exr_status status=stream_payload(f,id,data,size,0,NULL,NULL,NULL,0,NULL,e);
   if(status==EXR_OK) f->streams[f->values[resolve(f,id)].u.ref.object].retain=1;
   return status;
 }
@@ -1817,28 +1929,69 @@ exr_status exr_pdf_image_payload(exr_pdf_file *f,uint32_t id,const unsigned char
     if(parameters) *parameters=EXR_PDF_NONE;
     return exr_fail(e,EXR_ARGUMENT,"Missing PDF image payload codec/parameters");
   }
-  return stream_payload(f,id,data,size,1,codec,parameters,NULL,e);
+  return stream_payload(f,id,data,size,1,codec,parameters,NULL,0,NULL,e);
+}
+exr_status exr_pdf_preview_payload(exr_pdf_file *f,uint32_t id,size_t raster_bytes,const unsigned char **data,size_t *size,
+                                  exr_pdf_stream_codec *codec,uint32_t *parameters,exr_pdf_image_buffer *buffer,exr_error *e) {
+  return stream_payload(f,id,data,size,1,codec,parameters,NULL,raster_bytes,buffer,e);
+}
+void exr_pdf_preview_release(exr_pdf_file *f,exr_pdf_image_buffer *buffer) {
+  if(!buffer->data) return;
+  f->decoded_bytes-=buffer->capacity;
+  free(buffer->data); *buffer=(exr_pdf_image_buffer){0};
+}
+/* A producer may copy an image and its soft mask into many Form resources.
+   Match only immutable, unencrypted Flate streams with identical scalar
+   dictionaries and bytes. A different mask must always miss the cache. */
+static int same_image_part(exr_pdf_file *f,uint32_t a,uint32_t b,int child,size_t *remaining) {
+  const exr_pdf_value *x=exr_pdf_value_at(f,a),*y=exr_pdf_value_at(f,b);
+  if(!x || !y || x->kind!=EXR_PDF_STREAM || y->kind!=EXR_PDF_STREAM) return 0;
+  const pdf_stream *sa=f->streams+x->u.ref.object,*sb=f->streams+y->u.ref.object;
+  if(sa->inline_image || sb->inline_image || !sa->size || sa->size!=sb->size ||
+     sa->size>*remaining || sa->size>f->size || sa->offset>f->size-sa->size || sb->offset>f->size-sa->size) return 0;
+  *remaining-=sa->size;
+  if(memcmp(f->data+sa->offset,f->data+sb->offset,sa->size)) return 0;
+  uint32_t left=x->first,right=y->first,ma=EXR_PDF_NONE,mb=EXR_PDF_NONE;
+  for(unsigned i=0;left!=EXR_PDF_NONE && right!=EXR_PDF_NONE;i++) {
+    if(i==16) return 0;
+    size_t n,m;
+    const unsigned char *ka=exr_pdf_bytes(f,left,&n),*kb=exr_pdf_bytes(f,right,&m);
+    if(!ka || !kb || n!=m || n>64 || memcmp(ka,kb,n)) return 0;
+    uint32_t va=f->values[left].next,vb=f->values[right].next;
+    x=exr_pdf_value_at(f,va); y=exr_pdf_value_at(f,vb);
+    if(!x || !y || x->kind!=y->kind) return 0;
+    if(n==5 && !memcmp(ka,"SMask",5)) {
+      if(child || ma!=EXR_PDF_NONE || x->kind!=EXR_PDF_REF) return 0;
+      ma=va; mb=vb;
+    } else if(x->kind==EXR_PDF_NAME) {
+      ka=exr_pdf_bytes(f,va,&n);kb=exr_pdf_bytes(f,vb,&m);
+      if(!ka || !kb || n!=m || n>64 || memcmp(ka,kb,n)) return 0;
+    } else if((x->kind!=EXR_PDF_INT && x->kind!=EXR_PDF_BOOL) || x->u.integer!=y->u.integer) return 0;
+    left=x->next;right=y->next;
+  }
+  if(left!=right || !name_is(f,exr_pdf_get(f,a,"Filter"),"FlateDecode") ||
+     !name_is(f,exr_pdf_get(f,a,"ColorSpace"),child ? "DeviceGray" : "DeviceRGB")) return 0;
+  if(child) return 1;
+  if(ma==EXR_PDF_NONE) return 0;
+  uint32_t first=resolve(f,ma),second=resolve(f,mb);
+  return f->error.code==EXR_OK && same_image_part(f,first,second,1,remaining);
+}
+int exr_pdf_same_masked_image(exr_pdf_file *f,uint32_t a,uint32_t b,size_t *remaining) {
+  return f->data && !f->ranges && f->encrypt==EXR_PDF_NONE && same_image_part(f,a,b,0,remaining);
 }
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
-                                unsigned channels,int tile,unsigned char **samples,exr_error *error) {
-  reduced_image reduced={*width,*height,channels,1,NULL};
+                                unsigned channels,int tile,const unsigned char *palette,unsigned char **samples,exr_error *error) {
+  reduced_image reduced={*width,*height,channels,1,NULL,palette};
   const unsigned char *unused; size_t size;
   *samples=NULL;
   if(!*width || !*height || *width>16384 || *height>16384 ||
-     *width>EXR_PDF_STREAMED_PIXELS/ *height || (channels!=1 && channels!=3))
+     *width>EXR_PDF_STREAMED_PIXELS/ *height || (channels!=1 && channels!=3) || (palette && channels!=1))
     return exr_fail(error,EXR_LIMIT,"Oversized PDF image exceeds reduction limits");
   /* A newly admitted zoom image can use the same 2048 by 2048 texture area
      across a wider aspect ratio. Round up both axes before testing the
      area. Compute the grid once in source coordinates for every tile. */
-  if(tile && *width>EXR_PDF_DISPLAY_PIXELS/ *height) {
-    do {
-      reduced.step*=2;
-    } while(((*width+reduced.step-1)/reduced.step) >
-            (size_t)2048*2048/((*height+reduced.step-1)/reduced.step));
-  } else {
-    while(reduced.step*2048<*width || reduced.step*2048<*height) reduced.step*=2;
-  }
-  exr_status status=stream_payload(file,stream,&unused,&size,1,NULL,NULL,&reduced,error);
+  reduced.step=exr_pdf_reduce_step(*width,*height,tile);
+  exr_status status=stream_payload(file,stream,&unused,&size,1,NULL,NULL,&reduced,0,NULL,error);
   if(status!=EXR_OK) { free(reduced.samples); return status; }
   *samples=reduced.samples;
   *width=(*width+reduced.step-1)/reduced.step;
@@ -1957,6 +2110,18 @@ static int cover_numbers(parser *p,double *out,size_t n) {
   return 1;
 }
 
+const unsigned char *exr_pdf_content_tail(const exr_pdf_file *arena,size_t *length) {
+  *length=arena->size-arena->content_position;
+  return arena->data+arena->content_position;
+}
+int exr_pdf_match_content(exr_pdf_file *arena,const unsigned char *bytes,size_t length) {
+  size_t available;
+  const unsigned char *tail=exr_pdf_content_tail(arena,&available);
+  if(!length || length>available || (length<available && !delimiter(tail[length])) ||
+     memcmp(tail,bytes,length)) return 0;
+  arena->content_position+=length;
+  return 1;
+}
 int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double fill[4]) {
   /* Bounded speculative lookahead. Use the same number parser and keep its
      storage, work counter and errors separate from the streaming lexer. */
@@ -1973,7 +2138,7 @@ int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double 
 }
 
 /* Content operands reuse the object lexer in a short-lived arena. */
-static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
+static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,int cmap,
                               size_t maximum_operands,exr_pdf_file *owner,uint32_t resources,int inline_images,size_t *decode_budget,const exr_control *control,exr_error *error) {
   exr_pdf_file *arena; parser p; uint32_t operands[1024]; size_t count=0,operations=0; exr_status status;
   if((!data && size) || !operation || !maximum_operands || maximum_operands>1024) return exr_fail(error,EXR_ARGUMENT,"Missing PDF content bytes or callback");
@@ -1991,7 +2156,11 @@ static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn op
        word(&probe,"true") || word(&probe,"false") || word(&probe,"null")) {
       uint32_t id;
       if(count==maximum_operands) { failed(arena,EXR_LIMIT,"PDF operand stack exceeds its limit"); break; }
-      id=parse_value(&p,0);
+      if(cmap && c=='<' && size-p.at>=2 && p.data[p.at+1]=='<' && count==1 &&
+         exr_pdf_name_is(arena,operands[0],"CIDSystemInfo")) {
+        if(++arena->work>EXR_PDF_PARSE_WORK) { failed(arena,EXR_LIMIT,"PDF parsing work budget exceeded"); break; }
+        id=parse_collection(&p,1,0,1);
+      } else id=parse_value(&p,0);
       if(id==EXR_PDF_NONE) {
         /* A truncated final literal in a read-only Flate page cannot be
            shown. Close the last BT without emitting its unfinished text.
@@ -2034,6 +2203,11 @@ static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn op
       }
       arena->content_position=p.at;
       status=operation(context,arena,name,operands,count,&arena->error);
+      if(arena->content_position!=p.at) {
+        /* A validated, compiled stroke still costs one dispatch. */
+        if(++operations>1048576) { failed(arena,EXR_LIMIT,"PDF content operation budget exceeded"); break; }
+        p.at=arena->content_position;
+      }
       if(partial) {
         if(!strcmp(name,"BT")) in_text=1;
         if(!strcmp(name,"ET")) { closed_text=1;in_text=0; }
@@ -2052,13 +2226,17 @@ static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn op
 }
 exr_status exr_pdf_syntax_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
                               size_t maximum_operands,const exr_control *control,exr_error *error) {
-  return syntax_ops(data,size,operation,context,maximum_operands,NULL,EXR_PDF_NONE,0,NULL,control,error);
+  return syntax_ops(data,size,operation,context,0,maximum_operands,NULL,EXR_PDF_NONE,0,NULL,control,error);
+}
+exr_status exr_pdf_cmap_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
+                            const exr_control *control,exr_error *error) {
+  return syntax_ops(data,size,operation,context,1,1024,NULL,EXR_PDF_NONE,0,NULL,control,error);
 }
 exr_status exr_pdf_content_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
                                const exr_control *control,exr_error *error) {
-  return syntax_ops(data,size,operation,context,64,NULL,EXR_PDF_NONE,1,NULL,control,error);
+  return syntax_ops(data,size,operation,context,0,64,NULL,EXR_PDF_NONE,1,NULL,control,error);
 }
 exr_status exr_pdf_content_ops_resources(exr_pdf_file *owner,uint32_t resources,const void *data,size_t size,
   exr_pdf_operator_fn operation,void *context,size_t *decode_budget,const exr_control *control,exr_error *error) {
-  return syntax_ops(data,size,operation,context,64,owner,resources,1,decode_budget,control,error);
+  return syntax_ops(data,size,operation,context,0,64,owner,resources,1,decode_budget,control,error);
 }

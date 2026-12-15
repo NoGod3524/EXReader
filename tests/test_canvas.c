@@ -192,7 +192,7 @@ static void path_cache_and_solid_clip(int full_span) {
 }
 /* Compare every compact coverage byte with the dense union rasterizer.
    Shared fractional edges compound, including a one-pixel intersection. */
-static void fractional_clip_rows(void) {
+static void fractional_clip_rows(int explicit_line) {
   const double boxes[][4]={
     {-5,-2,68.5,65.875},{2.25,3.125,57.5,55.625},{2.25,3.125,57.5,55.625},
     {59.25,58.375,.625,2},{59.5,59.125,.375,.25},{-8,-4,2,3}
@@ -206,6 +206,10 @@ static void fractional_clip_rows(void) {
   OK(exr_canvas_get_sink(dense,&sink,&error));
   for(size_t i=0;i<sizeof(boxes)/sizeof(*boxes);i++) {
     rectangle(path,boxes[i][0],boxes[i][1],boxes[i][2],boxes[i][3]);
+    if(explicit_line) {
+      path[4].verb=EXR_PATH_LINE;
+      path[4].points[0]=path[0].points[0];
+    }
     OK(exr_canvas_clip(compact,path,5,NULL,EXR_FILL_NONZERO,&error));
     OK(sink.state(dense,EXR_DRAW_BEGIN_CLIP,&error));
     OK(sink.clip(dense,path,5,NULL,EXR_FILL_NONZERO,1,&error));
@@ -254,7 +258,7 @@ static void fractional_full_span_clip(void) {
   exr_canvas_free(c);
 }
 int main(void) {
-  fractional_clip_rows(); fractional_full_span_clip(); backgrounds(); clip_and_ownership();
+  fractional_clip_rows(0); fractional_clip_rows(1); fractional_full_span_clip(); backgrounds(); clip_and_ownership();
   stroke_and_images(); drawing_sink(); failures(); group_churn(); sparse_isolated_group();
   path_cache_and_solid_clip(0); path_cache_and_solid_clip(1);
   printf("%u native canvas checks passed\n",checks); return 0;

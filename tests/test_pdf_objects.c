@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "exreader.h"
 #include "../src/pdf_internal.h"
+#include "../src/pdf_crypto.h"
 #include <float.h>
 #include <locale.h>
+#include <miniz.h>
 static exr_error error; static unsigned checks;
 static int cancelled(void *context);
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"line %d: %s (%d: %s)\n",__LINE__,#x,error.code,error.message); exit(1); } } while(0)
@@ -240,7 +242,138 @@ static void fax_work_limit(void) {
   CHECK(exr_pdf_ccitt_decode(&row,1,-1,8,1,0,0,0,0,&consumed,&work,&control,&out,&bytes,&error)==EXR_CANCELLED);
   CHECK(!out && !bytes && !consumed);
 }
+#include "pdf_sample.h"
+static void run_reduction(void) {
+  /* Odd width splits homogeneous runs across box, history and row edges.
+     Compare box averages against the original plane, including the last
+     one-column box. A bad Adler or mismatched output length must fail. */
+  enum { W=8193,H=4096 };
+  unsigned char *plane=malloc((size_t)W*H),*encoded=malloc(400000);
+  mz_ulong length=400000;
+  CHECK(plane && encoded);
+  for(unsigned y=0;y<H;y++) {
+    memset(plane+(size_t)y*W,(unsigned char)(y/32),W);
+    plane[(size_t)y*W+W-1]=235;
+  }
+  CHECK(mz_compress2(encoded,&length,plane,(mz_ulong)W*H,6)==MZ_OK);
+  for(unsigned test=0;test<4;test++) {
+    exr_pdf_file *file=NULL; unsigned char *samples=NULL;
+    uint32_t w=W,h=test==2 ? H+1 : H;
+    if(test==3) encoded[length-1]^=1;
+    sample_begin(); sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
+    sample_offsets[2]=sample_length;
+    size_t size=test==1 ? length-5 : length;
+    sample_print("2 0 obj\n<< /Filter /FlateDecode /Length %zu >>\nstream\n",size);
+    memcpy(sample_pdf+sample_length,encoded,size); sample_length+=size;
+    sample_print("\nendstream\nendobj\n"); sample_end();
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    exr_status status=exr_pdf_reduce_flate(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&w,&h,1,0,NULL,&samples,&error);
+    if(test) { CHECK(status==EXR_FORMAT && !samples); }
+    else {
+      CHECK(status==EXR_OK && w==1025 && h==512);
+      for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++)
+        CHECK(samples[y*w+x]==plane[(size_t)y*8*W+x*8]);
+      free(samples);
+    }
+    exr_pdf_close(file);
+  }
+  free(encoded); free(plane);
+}
+static void single_filter_parameters(void) {
+  const char *jpx[]={"<< /Quality 75 >>","<< >>","<< /Quality 101 >>",
+                     "<< /Quality 75 /Extra 1 >>","<< /Quality /High >>"};
+  for(size_t i=0;i<sizeof(jpx)/sizeof(*jpx);i++) {
+    exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
+    char dict[128]; exr_pdf_stream_codec codec; uint32_t params;
+    snprintf(dict,sizeof(dict),"/Filter /JPXDecode /DecodeParms %s",jpx[i]);
+    sample_begin(); sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
+    sample_stream(2,dict,"payload"); sample_end();
+    OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error));
+    exr_status status=exr_pdf_image_payload(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&data,&size,&codec,&params,&error);
+    if(i<2) { CHECK(status==EXR_OK && codec==EXR_PDF_STREAM_JPX && size==7); }
+    else { CHECK(status==EXR_FORMAT); }
+    exr_pdf_close(file);
+  }
+  const char *variants[]={
+    "/Filter [/ASCIIHexDecode] /DecodeParms << >>",
+    "/Filter /ASCIIHexDecode /DecodeParms [<< >>]",
+    "/Filter /ASCIIHexDecode /DecodeParms [null]",
+    "/Filter /ASCIIHexDecode /DecodeParms [null null]",
+    "/Filter [/ASCIIHexDecode /FlateDecode] /DecodeParms << >>",
+    "/Filter /ASCIIHexDecode /DecodeParms [/Wrong]"
+  };
+  for(size_t i=0;i<sizeof(variants)/sizeof(*variants);i++) {
+    exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
+    sample_stream(2,variants[i],"4142>"); sample_end();
+    OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error));
+    exr_status status=exr_pdf_stream_data(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&data,&size,&error);
+    if(i<3) { CHECK(status==EXR_OK && size==2 && !memcmp(data,"AB",2)); }
+    else { CHECK(status==EXR_FORMAT); }
+    exr_pdf_close(file);
+  }
+}
+static void indexed_duplicate(void) {
+  for(unsigned slot=0;slot<3;slot++) {
+    exr_pdf_file *file=NULL;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Chosen 2 0 R >>");
+    sample_stream(3,"/Type /ObjStm /N 2 /First 8","2 0 2 3 11 22");
+    sample_offsets[4]=sample_length;
+    sample_print("4 0 obj\n<< /Type /XRef /Root 1 0 R /Size 5 /W [1 2 1] /Length 20 >>\nstream\n");
+    for(unsigned i=0;i<5;i++) {
+      unsigned offset=i==2 ? 3 : (unsigned)sample_offsets[i];
+      sample_print("%c%c%c%c",i==2 ? 2 : i!=0,offset>>8,offset&255,i==2 ? slot : 0);
+    }
+    sample_print("\nendstream\nendobj\nstartxref\n%zu\n%%%%EOF\n",sample_offsets[4]);
+    OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error));
+    uint32_t value;
+    exr_status status=exr_pdf_resolve(file,exr_pdf_get(file,exr_pdf_root(file),"Chosen"),&value,&error);
+    if(slot==2) { CHECK(status==EXR_FORMAT); }
+    else { CHECK(status==EXR_OK && exr_pdf_value_at(file,value)->u.integer==(slot ? 22 : 11)); }
+    exr_pdf_close(file);
+  }
+}
+static void empty_flate_form(void) {
+  for(unsigned i=0;i<5;i++) {
+    exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
+    sample_stream(2,i==3 ? "/Subtype /Form /Filter /FlateDecode /DecodeParms null" :
+      i==4 ? "/Subtype /Form /Filter [/FlateDecode] /DecodeParms [null]" :
+      i==1 ? "/Filter /FlateDecode" : "/Subtype /Form /Filter /FlateDecode",i==2 ? "x" : "");
+    sample_end();
+    OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error));
+    exr_status status=exr_pdf_stream_data(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&data,&size,&error);
+    if(i==1 || i==2) { CHECK(status==EXR_FORMAT); }
+    else { CHECK(status==EXR_OK && !size); }
+    exr_pdf_close(file);
+  }
+}
+static void cff_hex_tail(void) {
+  for(unsigned i=0;i<4;i++) {
+    exr_pdf_file *file=NULL; const unsigned char *data=NULL; size_t size=0;
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /FontFile3 2 0 R >>");
+    sample_stream(2,i==2 ? "/Filter /ASCIIHexDecode" : "/Filter /ASCIIHexDecode /Subtype /CIDFontType0C",
+                  i==3 ? "0100>\r\nrandom" : "0100>\r\nendstr");
+    sample_end();
+    if(i==1) { OK(exr_pdf_open(sample_pdf,sample_length,&file,&error)); }
+    else { OK(exr_pdf_open_password(sample_pdf,sample_length,EXR_MAX_INPUT,NULL,0,NULL,NULL,&file,&error)); }
+    uint32_t id=exr_pdf_get(file,exr_pdf_root(file),"FontFile3");
+    exr_status status=exr_pdf_stream_data(file,id,&data,&size,&error);
+    if(!i) { CHECK(status==EXR_OK && size==2 && data[0]==1 && data[1]==0); }
+    else { CHECK(status==EXR_FORMAT); }
+    exr_pdf_close(file);
+  }
+}
 int main(int argc,char **argv) {
+  cff_hex_tail();
+  empty_flate_form();
+  indexed_duplicate();
+  single_filter_parameters();
+  run_reduction();
   fax_work_limit();
   const char *bad[]={"object-header-duplicate","object-header-offset","object-header-order","object-header-tail","object-body","xref-indirect","xref-empty-index","xref-size","xref-nested-hybrid","xref-width","xref-overlap","xref-odd-index","xref-generation","object-stream-number","object-stream-index","object-stream-self","object-stream-missing","prev-cycle","prev-offset","encrypted","hybrid","xref-offset","header","eof","startxref","root-type","root-direct","size","token","root-reference","generation","string","key","hex"};
   const char *streams[]={"invalid-length","cycle-length","bad-flate","unsupported-filter","bad-parameters","unsupported-predictor","trailing"}; size_t i;

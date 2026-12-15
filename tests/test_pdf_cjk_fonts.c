@@ -98,6 +98,36 @@ static uint32_t mapping_hash(const document *d,int unicode) {
   return h;
 }
 static void predefined(void) {
+  static const struct { const char *name; uint32_t checksum; } japanese[]={
+    {"V",0x9d995abbu},
+    {"EUC-H",0xc5776a54u},
+    {"EUC-V",0x88e66442u},
+    {"90msp-RKSJ-H",0x3ef0756fu},
+    {"90msp-RKSJ-V",0x970c6bb5u},
+    {"90pv-RKSJ-H",0xe1143b2cu},
+    {"Add-RKSJ-H",0x4951017cu},
+    {"Add-RKSJ-V",0xcdac4d94u},
+    {"Ext-RKSJ-H",0x9dd52d93u},
+    {"Ext-RKSJ-V",0xe636e961u},
+  };
+  for(size_t i=0;i<sizeof(japanese)/sizeof(*japanese);i++) {
+    document d=composite(japanese[i].name,"/DW 980");
+    OK(open_font(&d));
+    CHECK(mapping_hash(&d,0)==japanese[i].checksum);
+    release(&d);
+  }
+  {
+    document d=composite("H","/DW 980");
+    const unsigned char bytes[]={0x24,0x22,0x74,0x26,0x24};
+    size_t at=0; exr_pdf_character ch;
+    OK(open_font(&d));
+    OK(exr_pdf_font_next(d.font,bytes,sizeof(bytes),&at,&ch,&error));
+    CHECK(at==2 && ch.cid==843 && ch.text.code==0x2422 && !strcmp(ch.text.utf8,"あ"));
+    OK(exr_pdf_font_next(d.font,bytes,sizeof(bytes),&at,&ch,&error));
+    CHECK(at==4 && ch.cid==8285);
+    CHECK(exr_pdf_font_next(d.font,bytes,sizeof(bytes),&at,&ch,&error)==EXR_FORMAT);
+    release(&d);
+  }
   static const struct {
     const char *name;
     unsigned ascii,code,cid,bracket,horizontal,vertical;

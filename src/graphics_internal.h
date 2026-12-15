@@ -14,6 +14,14 @@ typedef struct { size_t used,limit; } exr_raster_work;
    for PDF Decode, color keys and ICC conversion. */
 exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
                               const exr_control *control,exr_bitmap *out,exr_error *error);
+/* PDF display-only row reduction of a three-component JPEG. Output is
+   tightly packed RGB at ceil(width/step) by ceil(height/step); caller owns it. */
+exr_status exr_pdf_jpeg_reduce_rgb(const void *data,size_t size,uint32_t width,uint32_t height,
+                                  unsigned step,const exr_control *control,
+                                  unsigned char **samples,uint32_t *out_width,uint32_t *out_height,
+                                  exr_error *error);
+exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,uint32_t height,
+                                   const exr_control *control,unsigned char **samples,exr_error *error);
 /* Non-isolated working pixels: premultiplied RGB, complete alpha, group-only
    alpha. A NULL buffer keeps the original compact 8-bit drawing path. */
 typedef struct exr_composite_state {

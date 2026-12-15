@@ -88,6 +88,20 @@ int main(int argc,char **argv) {
   CHECK(argc==2); snprintf(path,sizeof(path),"%s/pdf-graphics.pdf",argv[1]); input=fopen(path,"rb"); CHECK(input && !fseek(input,0,SEEK_END)); length=ftell(input); CHECK(length>0); rewind(input); data=malloc((size_t)length);
   CHECK(data && fread(data,1,(size_t)length,input)==(size_t)length); fclose(input); OK(exr_pdf_open(data,(size_t)length,&file,&error));
   OK(exr_pdf_pages(file,&pages,&count,&error)); CHECK(count==1); resources=pages[0].resources;
+  {
+    /* Identical stroke programs must use the live CTM and line width. */
+    run(file,resources,
+      "q 1 0 0 1 1 2 cm /DeviceGray CS 0 SCN 1 j 1 J 0 0 m 3 0 l S Q "
+      "q 2 w 1 0 0 1 2 5 cm /DeviceGray CS 0 SCN 1 j 1 J 0 0 m 3 0 l S Q",NULL,&r);
+    CHECK(r.paths==2 && r.saves==2 && r.restores==2 && r.last.paint.line.width==2);
+    CHECK(r.last.paint.matrix[4]==2 && r.last.paint.matrix[5]==5);
+    pixel(&r,3,5,0,0,0); release(&r);
+    const char bad[]="1 0 0 1 0 0 cm /DeviceGray CS 0 SCN 1 j 1 J 0 0 m 3 0 l S "
+                     "1 0 0 1 0 0 cm /DeviceGray CS 0 SCN 1 j 1 J 0 0 m 3 0 l SX";
+    exr_pdf_draw_callbacks cb=callbacks(); reset(&r);
+    CHECK(exr_pdf_draw_ops(file,resources,bad,sizeof(bad)-1,NULL,&cb,&r,NULL,&error)==EXR_FORMAT);
+    CHECK(r.paths==1); release(&r);
+  }
   { exr_pdf_page_content content={0}; exr_pdf_draw_callbacks cb=callbacks(); reset(&r); OK(exr_pdf_content(file,pages[0].contents,&content,&error)); OK(exr_pdf_draw_ops(file,resources,content.data,content.size,NULL,&cb,&r,NULL,&error)); free(content.owned);
     pixel(&r,0,0,255,255,255); pixel(&r,1,1,255,0,0); pixel(&r,2,2,0,0,255); pixel(&r,5,5,255,0,0); release(&r);
   }

@@ -246,6 +246,7 @@
     "src/pdf_ccitt_tables.h": "pdf",
     "src/pdf_crypto.h": "pdf",
     "src/pdf_face_internal.h": "pdf",
+    "src/pdf_flate_runs.h": "pdf",
     "src/pdf_font_data.h": "pdf",
     "src/pdf_function_internal.h": "pdf",
     "src/pdf_form_internal.h": "pdf_edit",

@@ -664,6 +664,17 @@ static void magnified_nearest_equivalence(void) {
   }
 }
 int main(void) {
+  {
+    exr_vector_point p[]={{1,1},{4,1},{4,3},{1,3},{1,1}};
+    exr_vector_polyline line={0}; double box[4];
+    line.points=p; line.point_count=5; line.contour_count=1;
+    CHECK(exr_vector_rectangle_bounds(&line,box));
+    CHECK(box[0]==1 && box[1]==1 && box[2]==4 && box[3]==3);
+    p[4].y=1.000001;
+    CHECK(!exr_vector_rectangle_bounds(&line,box));
+    p[4]=p[0]; p[2].x+=1e-10;
+    CHECK(!exr_vector_rectangle_bounds(&line,box));
+  }
   magnified_nearest_equivalence();
   small_path_equivalence();
   composite_rows(); scanline_reference();unit_image_equivalence();

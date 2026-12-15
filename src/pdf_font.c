@@ -772,8 +772,11 @@ exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dict,const exr_control 
   }
   if(to_unicode!=EXR_PDF_NONE) {
     const unsigned char *data; size_t size;
+    int fixed=!font->info.composite || (font->info.encoding_name &&
+      (!strcmp(font->info.encoding_name,"Identity-H") || !strcmp(font->info.encoding_name,"Identity-V")));
     if(exr_pdf_stream_data_retained(file,to_unicode,&data,&size,&r.error)!=EXR_OK ||
-       (exr_pdf_cmap_parse_width(data,size,font->info.composite ? 2 : 1,control,&font->unicode,&r.error)!=EXR_OK &&
+       ((fixed ? exr_pdf_cmap_parse_fixed : exr_pdf_cmap_parse_width)
+          (data,size,font->info.composite ? 2 : 1,control,&font->unicode,&r.error)!=EXR_OK &&
         !retry_identity(&r,font,data,size))) goto done;
   }
   font->indexed_latin=indexed_latin(font);

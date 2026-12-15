@@ -5,7 +5,11 @@
 #include <lcms2.h>
 #include <lcms2_plugin.h>
 #include "miniz.h"
+#ifdef EXR_WEB_PACKED_TABLES
+#include "exr_web_cmyk.h"
+#else
 #include "default_cmyk_profile.h"
+#endif
 /* Publish only immutable, build-pinned profile bytes. No document data,
    transforms, callbacks or allocator state can cross a context boundary.
    A concurrent first use decodes privately instead of waiting on the owner. */
@@ -258,10 +262,29 @@ static exr_status default_profile_bytes(const exr_control *control,unsigned char
   if(state==2) { *out=bundled;return EXR_OK; }
   raw=state ? malloc((size_t)size) : bundled;
   if(!raw) return exr_fail(e,EXR_MEMORY,"Default CMYK profile allocation failed");
-  if(mz_uncompress(raw,&size,default_cmyk_data,sizeof(default_cmyk_data))!=MZ_OK || size!=EXR_DEFAULT_CMYK_PROFILE_SIZE) {
+  unsigned char *decoded=raw;
+#ifdef EXR_WEB_PACKED_TABLES
+  decoded=malloc(size);
+  if(!decoded) {
+    if(state) free(raw);else publish_profile(0);
+    return exr_fail(e,EXR_MEMORY,"CMYK unpack buffer allocation failed");
+  }
+#endif
+  if(mz_uncompress(decoded,&size,default_cmyk_data,sizeof(default_cmyk_data))!=MZ_OK || size!=EXR_DEFAULT_CMYK_PROFILE_SIZE) {
+    if(decoded!=raw) free(decoded);
     if(state) free(raw);else publish_profile(0);
     return exr_fail(e,EXR_FORMAT,"Invalid bundled CMYK profile");
   }
+#ifdef EXR_WEB_PACKED_TABLES
+  unsigned char value=0;
+  size_t pos=0;
+  for(unsigned lane=0;lane<8;lane++)
+    for(size_t j=lane;j<size;j+=8) {
+      value=(unsigned char)(value+decoded[pos++]);
+      raw[j]=value;
+    }
+  free(decoded);
+#endif
   if(!state) publish_profile(2);
   *out=raw;return EXR_OK;
 }
