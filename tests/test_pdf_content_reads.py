@@ -735,6 +735,26 @@ def check_legacy_text(sdk, capture):
     assert stencil_digits(bits=2) == '\ufffd'
     assert stencil_digits(width=65) == '\ufffd'
 
+    def vector_letter(program, label='FFFD', slot='0', width='.278', bounds='.094 -.760 .184 0'):
+        doc = PDF()
+        stream = doc.stream(f'{width} 0 {bounds} d1 q {program} Q')
+        cmap = doc.stream(mapping(0, label))
+        face = (f'<< /Type /Font /Subtype /Type3 /FontBBox [0 -1 1 1] /FontMatrix [1 0 0 -1 0 0] '
+                f'/FirstChar 0 /LastChar 0 /Widths [{width}] /ToUnicode {cmap} '
+                f'/Encoding << /Differences [0 /{slot}] >> /CharProcs << /{slot} {stream} >> >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <00> Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    stem = '.094 -.760 .090 .760 re f'
+    assert vector_letter(stem) == 'l'
+    assert vector_letter(stem, '0041') == 'A'
+    assert vector_letter(stem, slot='unknown') == '\ufffd'
+    assert vector_letter(stem, width='.400') == '\ufffd'
+    assert vector_letter('.094 -.760 .090 .730 re f') == '\ufffd'
+    assert vector_letter('') == '\ufffd'
+    assert vector_letter('', width='.318') == '\ufffd'
+    assert vector_letter(stem, bounds='1 0 0 1') == '\ufffd'
+
     def bitmap_math(strokes, width='54.80', name='F100', bpc=1):
         doc = PDF()
         image = (f'{width} 0 0 0 16 61 d1\nq\n16 0 0 61 0 0 cm\nBI\n/W 16\n/H 61\n'

@@ -372,6 +372,8 @@ static int blackboard(font_reader *r,uint32_t dict,const exr_pdf_font *f) {
     if(i!='1' && i!='2' && (i<'A' || i>'Z')) return 0;
     static const uint16_t digits[]={7917,7176,6726,6320,6157,6028,5845,5390};
     unsigned size=0;
+    /* The smaller optical size of double-struck I has wider serifs. */
+    if(i=='I' && fabs(f->simple[i]-516)<.2) size=3;
     for(unsigned j=0;j<sizeof(digits)/sizeof(*digits);j++) {
       if(i>='A' && j!=5) continue;
       double metric=(i<'A' ? digits[j] : caps[i-'A'])*.1;
@@ -388,7 +390,7 @@ static int blackboard(font_reader *r,uint32_t dict,const exr_pdf_font *f) {
 /* Some DVI printers assign generated names, not Unicode names, to
    bitmap glyphs. Confirm the encoding convention across the subset
    and require a matching stencil CharProc before emitting text. */
-enum { BITMAP_ROMAN=1, BITMAP_SYMBOL, BITMAP_EXTENSION };
+enum { BITMAP_ROMAN=1, BITMAP_SYMBOL, BITMAP_EXTENSION, BITMAP_MONO };
 static unsigned bitmap_profile(const exr_pdf_font *f) {
   static const char digits[]="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   if(f->info.kind!=EXR_PDF_TYPE3 || f->info.base_name ||
@@ -413,15 +415,35 @@ static unsigned bitmap_profile(const exr_pdf_font *f) {
   }
   if(roman) return nums>=3 || (letters>=8 && f->names['i'] && f->simple['i']>=230 &&
     f->simple['i']<=350 && f->names['a'] && f->simple['a']>=450 && f->simple['a']<=590) ? BITMAP_ROMAN : 0;
+  if(count>=3 && f->names[1] && f->names[50] && f->names[209] &&
+     f->simple[209]>f->simple[1] && f->simple[1]>f->simple[50] && f->simple[50]>0)
+    return BITMAP_SYMBOL;
   if(count<6) return 0;
+  /* Calculator listings use the same base-36 naming convention as the
+     equation stencils, but have uniform advances and a slashed zero
+     just before the printable ASCII slots. */
+  if(f->names[31] && f->names['1'] && f->names[':'] && f->names['A'] &&
+     f->names['E'] && f->names['I'] && f->names['T'] && f->names['X'] &&
+     f->simple[31]>0) {
+    for(unsigned i=0;i<256;i++)
+      if(f->names[i] && f->simple[i]!=f->simple[31]) return 0;
+    return BITMAP_MONO;
+  }
   if(f->names[1] && f->names[4] && f->names[63] && f->names[66] && f->names[124] &&
      f->simple[1]>f->simple[4] && f->simple[63]>f->simple[66]) return BITMAP_SYMBOL;
-  if(f->names[97] && f->names[98] && f->names[99] && f->names[179] && f->names[187])
+  if(f->names[97] && f->names[98] && f->names[187] && f->simple[97]==f->simple[98] &&
+     f->simple[97]>f->simple[187] && ((f->names[99] && f->names[179]) ||
+     (f->names[34] && f->names[35] && f->names[36] && f->names[39])))
     return BITMAP_EXTENSION;
   return 0;
 }
 static uint32_t bitmap_scalar(unsigned profile,unsigned code,unsigned w,unsigned h) {
+  if(profile==BITMAP_MONO) {
+    if(code==31 && h>w && h<2*w) return '0';
+    return code>=33 && code<=126 ? code : 0;
+  }
   if(profile==BITMAP_ROMAN) {
+    if(code==21 && w>8*h) return 0x2013;
     if(code==16) return 0x201c;
     if(code==17) return 0x201d;
     if(code==27) return 0xfb00;
@@ -431,6 +453,12 @@ static uint32_t bitmap_scalar(unsigned profile,unsigned code,unsigned w,unsigned
     return 0;
   }
   if(profile==BITMAP_EXTENSION) {
+    if(code==7 && h>8*w) return '|';
+    if(code==34 || code==35) return '{';
+    if(code>=36 && code<=39) return 0x23a7+(code==37 ? 2 : code==38 ? 1 : code==39 ? 3 : 0);
+    if(code>=44 && code<=46) return 0x23ab+(code==45 ? 2 : code==46 ? 1 : 0);
+    if(code==102) return 0x23b7;
+    if(code==103) return 0x23d0;
     if(code>=97 && code<=101) return 0x221a;
     if(code==179 || code==187) return 0x222b;
     if(code==182 || code==190) return 0x222e;
@@ -438,6 +466,8 @@ static uint32_t bitmap_scalar(unsigned profile,unsigned code,unsigned w,unsigned
   }
   if(profile!=BITMAP_SYMBOL) return 0;
   if(code==1) return w>6*h ? 0x2212 : 0;
+  if(code==221 && w>6*h) return 0x23af;
+  if(code==48 && abs((int)w-(int)h)<=2) return 0xb0;
   if(code==4) return w==h ? 0x22c5 : 0;
   if(code==124) return h>6*w ? '|' : 0;
   static const uint16_t symbols[][2]={
@@ -491,7 +521,7 @@ uint32_t exr_pdf_blackboard_scalar(exr_pdf_file *file,const exr_pdf_font *font,u
   if(start+stride*h+6!=n || memcmp(data+n-6,"\nEI\nQ\n",6)) return 0;
   /* For a single digit one, verify two distinct upright strokes across
      the middle of the mask. Plain Computer Modern has only one. */
-  if(code=='1') {
+  if(code=='1' || code=='I') {
     for(unsigned y=h/3;y<2*h/3;y++) {
       unsigned prev=0,stems=0;
       for(unsigned x=0;x<w;x++) {
@@ -1035,6 +1065,13 @@ exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,
   *at+=out->text.code_bytes;
   if(error) memset(error,0,sizeof(*error));
   return EXR_OK;
+}
+uint32_t exr_pdf_direct_proc(exr_pdf_file *file,const exr_pdf_font *font,unsigned code) {
+  uint32_t id; exr_error ignored={0};
+  if(code>255 || !font->names[code] ||
+     exr_pdf_resolve(file,exr_pdf_get(file,font->charprocs,font->names[code]),&id,&ignored)!=EXR_OK)
+    return EXR_PDF_NONE;
+  return id;
 }
 exr_status exr_pdf_font_type3(exr_pdf_file *file,const exr_pdf_font *font,uint32_t code,
   uint32_t *stream,uint32_t *resources,double matrix[6],exr_error *error) {
