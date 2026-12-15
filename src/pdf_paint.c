@@ -566,7 +566,10 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     if(mask.channels) {
       uint32_t color=rgba(r,&g->paint.fill,g->paint.intent);
       if(!mask.width || !mask.height) return EXR_OK;
-      return exr_canvas_glyph_mask(r->bitmap_canvas,&mask,x,y,color,glyph_coverage(r,color),e);
+      /* Preserve outline coverage for the newly accelerated fonts. The
+         existing Type1C and fallback masks retain their display curve. */
+      int geometric=info->program && (!info->program_type || strcmp(info->program_type,"Type1C"));
+      return exr_canvas_glyph_mask(r->bitmap_canvas,&mask,x,y,color,geometric ? NULL : glyph_coverage(r,color),e);
     }
   }
   paint_outline *entry=NULL;

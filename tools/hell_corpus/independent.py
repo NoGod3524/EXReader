@@ -126,7 +126,16 @@ def main():
                     data = {n: run_one("native" if n == "baseline" else n, root/n, row, path,
                                        runtime, node, baseline if n == "baseline" else lib)
                             for n in order}
-                    pairs = {a+"-"+b: compare(data[a], data[b], root/a, root/b) for a, b in pairs_to_check}
+                    pairs = {}
+                    for a, b in pairs_to_check:
+                        # Both libraries were independently timed and hashed.
+                        # Avoid another large pixel comparison for equal output.
+                        if a == "baseline" and all(data[a][0].get(k) and
+                                                   data[a][0][k] == data["native"][0].get(k)
+                                                   for k in ("rgba_sha256", "text_sha256")):
+                            pairs[a+"-"+b] = pairs["native-"+b]
+                        else:
+                            pairs[a+"-"+b] = compare(data[a], data[b], root/a, root/b)
                     print(json.dumps(dict(id=doc["id"], split=key[0], category=key[1],
                                           runs={n: d[0] for n, d in data.items()}, pairs=pairs)),
                           file=out, flush=True)

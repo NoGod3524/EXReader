@@ -666,7 +666,7 @@ exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int 
       if(!a) continue;
       /* The isolated PDF page is transparent even on a white canvas.
          Keep geometric alpha when exporting a transparent background. */
-      if(c->opaque_background || (c->bitmap.channels==4 && dst[4*i+3]==255)) a=coverage[a];
+      if(coverage && (c->opaque_background || (c->bitmap.channels==4 && dst[4*i+3]==255))) a=coverage[a];
       if(clip) a=(a*clip[i]+127)/255;
       if(a) display_pixel(&c->bitmap,i,j,color,a);
     }
