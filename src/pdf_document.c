@@ -245,6 +245,8 @@ typedef struct {
   text_subset subsets[16];
   unsigned reference_count,subset_count;
   size_t glyphs,points,record_bytes;
+  size_t shape_work;
+  struct { const exr_pdf_font *font; uint16_t values[256]; } type3[32];
   const exr_control *control;
   exr_pdf_file *file;
   exr_font *fonts;
@@ -757,6 +759,7 @@ static char mapped_separator(const text_builder *b,const exr_pdf_text_glyph *g) 
   if(!exr_next(g->character.text.utf8,g->character.text.size,&at,&cp) || exr_fixed_text_space(cp)) return 0;
   return g->separator;
 }
+#include "pdf_type3_text.h"
 static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_error *e) {
   text_builder *b=context; exr_text_region r={0}; size_t i,n=g->character.text.size;
   const exr_pdf_font_info *font=exr_pdf_font_description(g->font); double points[8];
@@ -764,6 +767,11 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
   if(!n) return EXR_OK;
   const char *utf8=g->character.text.utf8;
   char resolved[256];
+  if(font->kind==EXR_PDF_TYPE3 && ((n==3 && !memcmp(utf8,"\xef\xbf\xbd",3)) ||
+     (!g->character.unicode_mapped && n>=2 && !utf8[0]))) {
+    unsigned cp=type3_recover(&b->lookup,g);
+    if(cp) { n=exr_pdf_encode_scalar(cp,resolved); utf8=resolved; }
+  }
   int nul=n==1 && !utf8[0] && g->character.unicode_mapped && font->kind==EXR_PDF_CID_TYPE2;
   if(nul || (n==3 && !memcmp(utf8,"\xef\xbf\xbd",3) && !g->character.unicode_mapped)) {
     unsigned code=exr_pdf_tex_fragment(font,&g->character);
