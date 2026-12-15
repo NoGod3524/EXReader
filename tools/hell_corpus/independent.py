@@ -59,26 +59,46 @@ def main():
     parser.add_argument("--manifest", type=Path, default=ROOT/"docs/validation/blind/manifest.json")
     parser.add_argument("--per-group", type=int, default=2, help="0 for all")
     parser.add_argument("--first-page", action="store_true")
+    parser.add_argument("--native-only", action="store_true",
+                        help="Rotate only EXReader Native, PDFium and MuPDF")
+    parser.add_argument("--baseline", type=Path, help="Additional pre-change native library")
     args = parser.parse_args()
     work = args.work.resolve()
     runtime = work / "node"
     lib = work / "native/libexreader.dll"
-    if digest(ZIP) != ZIP_HASH:
-        raise ValueError("Unexpected reference archive")
-    with ZipFile(ZIP) as archive:
-        archive.extractall(runtime / "build/pdfjs")
-    node = node_command(runtime, None)
+    engines = ENGINES[:3] if args.native_only else ENGINES
+    pairs_to_check = [(a, b) for a, b in PAIRS if a in engines and b in engines]
+    baseline = args.baseline.resolve() if args.baseline else None
+    if baseline:
+        if not args.native_only:
+            parser.error("--baseline requires --native-only")
+        engines = ["baseline", *engines]
+        pairs_to_check = [(a, b) for a in ("native", "baseline") for b in ("pdfium", "mupdf")]
+    node = None
+    if not args.native_only:
+        if digest(ZIP) != ZIP_HASH:
+            raise ValueError("Unexpected reference archive")
+        with ZipFile(ZIP) as archive:
+            archive.extractall(runtime / "build/pdfjs")
+        node = node_command(runtime, None)
     versions = {}
-    binaries = [lib, ROOT/"wasm/exreader.wasm", ZIP, Path(node[0]), Path(sys.executable)]
+    binaries = [lib, Path(sys.executable)]
+    if baseline:
+        if baseline.name == lib.name:
+            parser.error("use a distinct filename for the baseline library")
+        binaries.append(baseline)
+    if node:
+        binaries.extend([ROOT/"wasm/exreader.wasm", ZIP, Path(node[0])])
     for package in ["pypdfium2", "pymupdf", "numpy", "Pillow"]:
         dist = md.distribution(package)
         versions[package] = dist.version
         binaries.extend(Path(dist.locate_file(f)) for f in dist.files if f.suffix == ".dll")
-    binaries.extend(runtime.glob("node_modules/@napi-rs/*/*.node"))
+    if node:
+        binaries.extend(runtime.glob("node_modules/@napi-rs/*/*.node"))
     meta = dict(start=timestamp(), cpu=cpu_name(), os=platform.platform(), build=build_info(lib),
                 git=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                 versions=versions, python=platform.python_version(),
-                node=subprocess.check_output([node[0], "-v"], text=True).strip(),
+                node=subprocess.check_output([node[0], "-v"], text=True).strip() if node else None,
                 manifest=digest(args.manifest), per_group=args.per_group, first_page=args.first_page,
                 files={f.name: [f.stat().st_size, digest(f)] for f in binaries})
     groups = defaultdict(list)
@@ -95,12 +115,18 @@ def main():
                 row = dict(doc, tile=None)
                 if args.first_page:
                     row["indices"] = [0]
-                order = ENGINES[i % 5:] + ENGINES[:i % 5]
+                # Alternate A/B order as each pair moves around the references.
+                offset = i % len(engines)
+                order = engines[offset:] + engines[:offset]
+                if baseline and i % 8 >= 4:
+                    order.reverse()
                 i += 1
                 with tempfile.TemporaryDirectory(dir=work) as temp:
                     root = Path(temp)
-                    data = {n: run_one(n, root/n, row, path, runtime, node, lib) for n in order}
-                    pairs = {a+"-"+b: compare(data[a], data[b], root/a, root/b) for a, b in PAIRS}
+                    data = {n: run_one("native" if n == "baseline" else n, root/n, row, path,
+                                       runtime, node, baseline if n == "baseline" else lib)
+                            for n in order}
+                    pairs = {a+"-"+b: compare(data[a], data[b], root/a, root/b) for a, b in pairs_to_check}
                     print(json.dumps(dict(id=doc["id"], split=key[0], category=key[1],
                                           runs={n: d[0] for n, d in data.items()}, pairs=pairs)),
                           file=out, flush=True)

@@ -511,10 +511,15 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     if(bytes>(size_t)32*1024*1024-r->font_bytes) return exr_fail(e,EXR_LIMIT,"PDF paint CID indexes exceed 32 MiB");
     r->font_bytes+=bytes;
   }
-  /* Embedded Type1C text uses unhinted masks. Clipping and vector sinks
-     retain outlines. Only substitute fonts use grid fitting. */
+  /* Small upright embedded glyphs can share the unhinted mask renderer.
+     Keep outlines for rotated text, clipping, stroking and vector consumers.
+     CID fonts use the full glyph lookup and never enter the byte-key cache. */
+  const double *transform=g->transform;
+  int small_upright=!transform[1] && !transform[2] &&
+    transform[0]>=.001 && transform[0]<=.016 && transform[3]<=-.001 && transform[3]>=-.016;
   if(r->bitmap_canvas && (!r->patterns || !r->patterns->current.fill.enabled) &&
-     (!info->program || (info->program_type && !strcmp(info->program_type,"Type1C"))) && !info->vertical && flags==EXR_PDF_FILL &&
+     (!info->program || small_upright || (info->program_type && !strcmp(info->program_type,"Type1C"))) &&
+     !info->vertical && flags==EXR_PDF_FILL &&
      g->paint.blend==EXR_BLEND_NORMAL && g->paint.fill.alpha==1 &&
      g->paint.fill.space!=EXR_PDF_DEVICE_CMYK && g->paint.smask==EXR_PDF_NONE &&
      !r->bitmap_canvas->gray_groups && !r->bitmap_canvas->cmyk_groups &&
@@ -527,8 +532,7 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     unsigned key=0;
     int ox=0,oy=0;
     small_glyph *slot=NULL;
-    if(info->program && !info->composite && g->character.cid<256 && !m[1] && !m[2] &&
-       m[0]>=.001 && m[0]<=.016 && m[3]<=-.001 && m[3]>=-.016 &&
+    if(info->program && !info->composite && g->character.cid<256 && small_upright &&
        fabs(m[4])<9999700 && fabs(m[5])<9999700) {
       /* Dictionary IDs are stable within a file. No pointer to a font,
          stream or FreeType allocation outlives the current operation. */
