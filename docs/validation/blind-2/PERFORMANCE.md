@@ -2,6 +2,66 @@
 
 Yinuo Xu · 2026-12-15
 
+## Embedded fonts across pages and clear glyph pixels · 2026-12-16 UTC
+
+[Engine e9ce7b154](https://github.com/NoGod3524/EXReader/commit/e9ce7b154f7175ad188d565e6c30574004f6035f) is compared with a Release rebuild of [744700064](https://github.com/NoGod3524/EXReader/commit/744700064da437903fe08c663f1755beb6393ec4). Papers with many embedded subsets were reopening the same font programs on successive pages. Eligible in-memory documents can now keep up to 32 small Type 1 faces between pages. Each program is limited to 64 KiB. Lookup checks the dictionary, face index, size and all program bytes. Each resource gets a separate wrapper. Reuse resets the original character map and transform and creates a fresh size for hinting. Variable fonts, nested painters, range-backed files and active progress or cancellation callbacks take the usual path.
+
+The 2 MiB limit covers retained copies of the programs, the table, and allocations made through the private FreeType allocator, including its bookkeeping. It applies after each draw, so it never cuts off allocations needed to finish a page. During a separate instrumented run on 20 documents, 12 opened that cache. The largest retained amount was 1,976,676 bytes on alg-0024. All 271 cached faces were destroyed and every private library balanced its allocator at file close. The measurement excludes the system allocator's own overhead and the rest of the renderer.
+
+For an opaque black glyph on a clear RGBA pixel, RGB is already zero. The renderer stores only the alpha byte. Colored transparent pixels, overlaps, clips and coverage curves keep their existing behavior. Four variants that retained extra glyph bitmaps showed no consistent advantage across the papers. A second index for evicted substitute glyphs helped one scan but slowed register39-0024. Neither is enabled.
+
+In development, the 2 MiB build won 69 of 81 paired measurements across nine documents on logical processor 6. Medians fell from 333.15 to 309.52 ms on alg-0007, 270.65 to 248.73 ms on acl24-0002, 362.03 to 346.52 ms on acl24-0003, and 655.38 to 611.15 ms on the additional 50-page paper alg-0024. On prices-0003 the median rose from 271.27 to 271.46 ms. A 4 MiB limit gave no consistent further reduction. These comparisons informed selection and are separate from the following measurements.
+
+The [fresh workers](native-bookfaces.jsonl), [eight rotations](repeat-bookfaces.jsonl) and [fixed-processor rotations](fixed-bookfaces.jsonl) rendered all 595 pages of the same 40 documents at a width of 640 px, including delivery of RGBA bytes. P95 is the third slowest document and P99 is the maximum. A total is the sum of per-file medians.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 133.84 / 350.94 / 416.96 | 6.339 | 123.51 / 298.46 / 384.93 | 5.609 |
+| EXReader after | 133.60 / 345.29 / 457.96 | 6.223 | 121.31 / 289.44 / 391.42 | 5.467 |
+| PDFium | 147.64 / 481.37 / 762.12 | 7.915 | 128.45 / 340.11 / 532.12 | 6.591 |
+| MuPDF | 149.53 / 444.74 / 563.50 | 7.984 | 144.19 / 354.50 / 509.28 | 6.924 |
+
+The unpinned rotations favored the new build on 32 files. Whole-document P95 fell by 9.02 ms and total time fell by 142 ms. P99 rose by 6.49 ms on register39-0003. All three price-table medians increased, by 1.04 to 6.76 ms. The two largest fresh-process slowdowns occurred on register39-0003 and acl24-0003. Fresh first-page P95 / P99 changed from 69.81 / 79.42 to 70.94 / 77.99 ms.
+
+The [fixed-core rotation](fixed-bookfaces.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 142.16 | 334.30 | 443.05 | 6.399 | 36 / 40 |
+| EXReader after | 140.75 | 327.70 | 436.35 | 6.197 | — |
+| PDFium | 148.32 | 415.23 | 646.68 | 7.270 | 33 / 40 |
+| MuPDF | 143.73 | 389.93 | 606.89 | 7.757 | 35 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 239.27 → 231.35 | 7 / 8 | 272.98 → 255.06 | 8 / 8 | 305.00 / 374.69 |
+| acl24-0003 | 319.37 → 306.80 | 6 / 8 | 366.30 → 352.50 | 7 / 8 | 377.18 / 557.89 |
+| acl24-0016 | 195.73 → 190.56 | 7 / 8 | 229.49 → 219.25 | 8 / 8 | 175.48 / 213.14 |
+| alg-0007 | 286.35 → 266.12 | 7 / 8 | 320.58 → 292.69 | 8 / 8 | 327.85 / 334.48 |
+| prices-0002 | 268.33 → 269.37 | 5 / 8 | 266.01 → 262.60 | 6 / 8 | 289.72 / 285.12 |
+| prices-0003 | 268.66 → 275.42 | 5 / 8 | 282.35 → 282.17 | 6 / 8 | 287.37 / 279.94 |
+| prices-0016 | 233.53 → 235.42 | 3 / 8 | 262.43 → 262.05 | 5 / 8 | 282.38 / 279.57 |
+| register39-0003 | 384.93 → 391.42 | 3 / 8 | 443.05 → 436.35 | 6 / 8 | 646.68 / 606.89 |
+| register39-0024 | 298.46 → 289.44 | 7 / 8 | 334.30 → 327.70 | 6 / 8 | 415.23 / 353.82 |
+| rieti-0008 | 269.54 → 260.79 | 7 / 8 | 307.43 → 297.60 | 6 / 8 | 322.20 / 350.62 |
+
+On a fixed processor the four papers improved in 31 of 32 pairs. The price tables improved in 17 of 24, with only 0.18 to 3.41 ms less time at the median. The largest remaining gap to PDFium among the four papers was 43.77 ms on acl24-0016.
+
+A [separate experiment](fresh-check-bookfaces.csv) revisited the two large fresh-process outliers, one table and one paper. For each file and scheduling mode it ran six pairs of new native processes, alternating the build that ran first. Each process opened and rendered the document three times. The first pass was a warm-up. The times below are medians of the two-pass means, including open. The last columns count pairs where the new build finished sooner and give median process peak memory. The test checked the hashes of both libraries, each input, and the resulting pixels and text against the fresh run.
+
+| Document | Default (ms) | Faster | Peak (MiB) | Fixed (ms) | Faster | Peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| register39-0003 | 441.05 → 406.75 | 4 / 6 | 131.02 → 130.87 | 439.36 → 429.45 | 6 / 6 | 130.73 → 130.92 |
+| acl24-0003 | 365.64 → 342.52 | 5 / 6 | 111.69 → 112.45 | 379.46 → 356.90 | 6 / 6 | 111.67 → 112.11 |
+| prices-0003 | 260.64 → 257.63 | 3 / 6 | 38.13 → 38.26 | 277.15 → 278.78 | 3 / 6 | 37.90 → 38.21 |
+| alg-0007 | 308.38 → 295.59 | 5 / 6 | 54.31 → 55.69 | 334.54 → 303.40 | 4 / 6 | 54.31 → 55.60 |
+
+The fresh P99 regression did not recur at the median on register39-0003, which improved in ten of twelve pairs. The two papers improved in twenty of twenty-four pairs. Prices-0003 split evenly on each schedule. Repeating the slow cases helps distinguish scheduling variation from consistent changes but does not replace the original measurements.
+
+The 605 native tests passed. Native coverage includes 40 simultaneous face checkouts, repeated size changes, a painted background and the callback path. An isolated glyph comparison exercised 160,000 draws per implementation including 150,005 completed, 3,641 limited and 6,354 cancelled draws. The [full regression](regression-bookfaces.jsonl) reproduced every pixel and text digest on 2,000 documents and 40,280 pages. This includes seven white pages and one existing U+FFFD.
+
+In the browser build, the bundled CMYK profile stores high and low bytes of 16-bit differences separately. The generator reads the actual channel count for each color grid. This reduced the compressed table from 126,566 to 104,408 bytes. The generator and a separate C check using the engine's miniz decoder restored the exact 227,488 profile bytes. The existing compiler settings, raw size limit and Brotli limit were preserved. The module was 2,411,593 bytes raw and 1,030,613 bytes with Brotli. Direct, worker, streaming, teardown and cancellation tests passed under Node. Release bundles are unchanged.
+
 ## Digit outlines and narrow fills · 2026-12-16 UTC
 
 [Engine 08dad3a8b](https://github.com/NoGod3524/EXReader/commit/08dad3a8b) is paired with a Release rebuild of [10ce7f334](https://github.com/NoGod3524/EXReader/commit/10ce7f334). On prices-0003, 81,204 of 122,128 document outline hits repeated the same scale and baseline within a page. None of those repetitions shared both horizontal and vertical subpixel offsets with the preceding placement in that slot. Rounding the positions to reuse a bitmap would change the digits. Three alternatives that cached vertical interpolation coefficients while recomputing the exact horizontal position added overhead, so the renderer retains no new geometry cache.

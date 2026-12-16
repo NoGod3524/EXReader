@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Embedded fonts across pages and clear glyph pixels
+
+[Reuse of small Type 1 fonts](https://github.com/NoGod3524/EXReader/commit/e9ce7b154f7175ad188d565e6c30574004f6035f) helped all four tracked papers. P95 / P99 for 40 documents measured 289.44 / 391.42 ms in [eight rotations](repeat-bookfaces.jsonl), 327.70 / 436.35 ms on [one processor](fixed-bookfaces.jsonl) and 345.29 / 457.96 ms with [fresh workers](native-bookfaces.jsonl). P99 rose on both unpinned schedules. See the [alternating process check](fresh-check-bookfaces.csv) and [full results](PERFORMANCE.md#embedded-fonts-across-pages-and-clear-glyph-pixels--2026-12-16-utc). All 605 tests passed and [2,000 documents](regression-bookfaces.jsonl) matched the prior build.
+
 ### Digit outlines and narrow fills
 
 [Digit and narrow-fill changes](https://github.com/NoGod3524/EXReader/commit/08dad3a8b) improved 23 of 24 table measurements on each schedule. Whole-document P95 / P99 measured 365.11 / 422.16 ms in [eight rotations](repeat-typeset.jsonl), 344.07 / 457.84 ms on [one processor](fixed-typeset.jsonl) and 370.70 / 437.03 ms with [fresh workers](native-typeset.jsonl). Unpinned P95 rose by 6.18 ms. Both the timed build and its [extended-precision correction](https://github.com/NoGod3524/EXReader/commit/39884a768) passed 605 tests and matched all [2,000 documents](regression-typeset.jsonl). [See the full comparison](PERFORMANCE.md#digit-outlines-and-narrow-fills--2026-12-16-utc).
