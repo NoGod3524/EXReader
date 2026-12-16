@@ -2,6 +2,103 @@
 
 Yinuo Xu · 2026-12-15
 
+## Direct edges for small fills · 2026-12-16 UTC
+
+Windows x64 Release build [1d350d198](https://github.com/NoGod3524/EXReader/commit/1d350d198026427b8fe12eac73869b13caa645bb) compared with [60e471815](https://github.com/NoGod3524/EXReader/commit/60e47181559f49c11462316f296b957526539d55).
+
+On the earlier instrumented run, prices-0003 drew 122,862 small opaque paths. The small fill loop took 27.7% of measured drawing time. Flattening curves accounted for another 12.1%. The two parts need different treatment. Three changes inside the fill loop passed 150,000 generated cases each. None improved the aggregate across seven documents. Faster handling of two- and three-pixel rows won 17 of 42 pairs. Grouping odd slanted crossings for paired division and the combined variant each won nine.
+
+A filled contour with at least two points emits one edge for each point, including its closing edge. A fixed-page canvas with reusable space for 64 points and 64 contours can emit small transformed fills into a bounded stack buffer as the curves are flattened. Each curve uses the same control-point transform, flatness check, split at one half and depth-first order. Horizontal edges stay in the array because they set horizontal bounds even when they produce no scan crossings.
+
+The painter retains the original edge validation and coverage code. Each accepted path pays one unit per command, subdivision node, contour and output point before the regular fill work. If those charges exceed the remaining budget, the attempt returns without changing the counter. The ordinary path retains detailed errors and partial progress. Paths with active callbacks, oversized output, a single-point contour, a drawing command following close without a move, or four edges also use the existing code. The four-edge case retains the rectangle optimization.
+
+An early six-round comparison improved five of six price tables. A second seven-round trial improved all six. Their RGBA medians summed to 1567.03 ms, down from 1674.05 ms, and the candidate won 38 of 42 pairs. After restricting the optimization to canvases with established buffers, the final development trial won 35 of 36 table pairs with a 5.9% lower sum. On four other documents the sum fell by only 1.85 ms. An alternative that skipped repeating the bounds check saved another 5.79 ms across the tables and beat the selected variant in 32 of 60 pairs overall. We kept the single shared validation path.
+
+Four compiler configurations ran the same 140,000 generated path cases in four floating-point rounding modes. The runs covered SSE2, an x87 build, a build with AVX2 and FMA, and a build with the SSE2 path disabled. Each compared 5,912,265 ordinary points and the status, error, cancellation count and work used. In 43,286 eligible cases the direct path produced exactly the 1,225,352 expected edges. It declined a budget one unit short and succeeded with the exact required charge. The set included 1,160 cases producing 60 to 64 edges.
+
+The JPEG comparison kept the existing decoder. Three experimental 4:2:0 chroma and color conversion loops each matched 149,938,360 pixels in 41,000 rows ranging from 1 to 16,384 pixels wide. On a separate seven-document comparison the first combination won 17 of 42 pairs and the sum of medians increased by 13.27 ms. The revised combination won 20 of 35 pairs and saved just 2.70 ms out of 4848.31 ms. Neither change entered the build.
+
+In a separate instrumented build the small-edge function was called 122,822 times on prices-0003 and 123,422 times on prices-0085. The ordinary flattener ran 602 and 4,386 times on those two files. Intersection collection and coverage in the small fill loop remained the largest individual costs, taking about 29% and 26% of drawing time.
+
+The [fresh workers](native-edgefill.jsonl) and [eight rotations](repeat-edgefill.jsonl) measured opening and rendering all 595 pages of 40 documents to RGBA at 640 px wide. P95 is the third slowest document and P99 is the slowest. Each sum uses per-document medians.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 94.05 / 294.42 / 402.95 | 5.558 | 90.20 / 294.27 / 361.48 | 5.191 |
+| EXReader after | 112.80 / 304.13 / 470.58 | 5.619 | 88.74 / 293.15 / 359.26 | 5.143 |
+| PDFium | 148.37 / 396.85 / 614.13 | 7.670 | 130.78 / 367.79 / 568.62 | 6.911 |
+| MuPDF | 165.26 / 422.68 / 568.80 | 8.165 | 139.73 / 379.43 / 540.82 | 7.282 |
+
+The original panel includes three price tables. In the unpinned rotation they improved on 23 of 24 paired renders. P95 fell by 1.12 ms and P99 by 2.22 ms. In fresh processes P95 rose by 9.71 ms and P99 by 67.63 ms. First-page P95 / P99 went from 49.11 / 70.75 to 49.53 / 71.91 ms.
+
+On the slowest file, register39-0003, an instrumented build recorded zero calls to the new edge builder and 65 ordinary flattening calls. JPEG decoding took 46% of drawing time and interpolation of opaque rows another 20%. The two fresh timed passes took 404.6 and 401.3 ms before the change and 457.1 and 484.0 ms after it. In the rotation the medians were 361.48 and 359.26 ms. The new build won just two of those eight pairs.
+
+The [fixed-core rotation](fixed-edgefill.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 92.62 | 294.85 | 384.82 | 5.392 | 25 / 40 |
+| EXReader after | 92.10 | 295.83 | 383.92 | 5.349 | — |
+| PDFium | 142.55 | 396.93 | 610.36 | 6.986 | 35 / 40 |
+| MuPDF | 141.16 | 379.60 | 586.00 | 7.467 | 40 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 225.25 → 224.77 | 4 / 8 | 231.30 → 228.23 | 6 / 8 | 295.38 / 367.13 |
+| acl24-0003 | 300.61 → 305.32 | 2 / 8 | 315.98 → 313.31 | 5 / 8 | 367.58 / 538.07 |
+| acl24-0016 | 172.35 → 172.00 | 3 / 8 | 183.19 → 180.46 | 5 / 8 | 169.88 / 206.73 |
+| alg-0007 | 254.20 → 251.03 | 5 / 8 | 286.45 → 294.12 | 5 / 8 | 363.30 / 376.21 |
+| prices-0002 | 227.24 → 218.52 | 8 / 8 | 218.82 → 205.79 | 8 / 8 | 268.24 / 264.06 |
+| prices-0003 | 237.09 → 226.42 | 7 / 8 | 237.51 → 221.02 | 8 / 8 | 261.98 / 255.98 |
+| prices-0016 | 223.52 → 210.02 | 8 / 8 | 220.35 → 208.56 | 8 / 8 | 277.91 / 274.82 |
+| register39-0003 | 361.48 → 359.26 | 2 / 8 | 384.82 → 383.92 | 2 / 8 | 610.36 / 586.00 |
+
+On processor 6 the three price tables improved on all 24 paired renders. The sum of their medians fell from 676.68 to 635.37 ms. P95 on all 40 rose by 0.98 ms and P99 fell by 0.90 ms. The 40-file rotation under each scheduling policy gave EXReader lower RGBA medians than PDFium on 35 files and MuPDF on 40.
+
+In the [fresh-process recheck](fresh-check-edgefill.csv), each of four documents had six alternating pairs per scheduling mode. Each process opened and rendered the entire file twice after a warm-up. The table gives the median of the six two-pass averages and the number of pairs the candidate won.
+
+| Document | Default before → after (ms) | Faster | Processor 6 before → after (ms) | Faster |
+| --- | ---: | ---: | ---: | ---: |
+| register39-0003 | 361.02 → 359.23 | 5 / 6 | 378.62 → 382.19 | 1 / 6 |
+| indot-0003 | 89.09 → 88.75 | 4 / 6 | 92.20 → 91.26 | 5 / 6 |
+| prices-0003 | 238.57 → 223.13 | 4 / 6 | 240.28 → 224.13 | 6 / 6 |
+| acl24-0003 | 319.09 → 305.88 | 5 / 6 | 322.50 → 322.84 | 3 / 6 |
+
+The large increase on register39-0003 did not reproduce in the 96 additional worker processes. On that file the median dropped by 1.8 ms under default scheduling and increased by 3.6 ms on processor 6. The increase of 47.8 ms originally seen on indot-0003 also disappeared. On prices-0003 both follow-ups favored the new build by about 16 ms.
+
+The [targeted diagnostic run](focus-edgefill.jsonl) used the same four libraries on logical processor 6. Each file has a warm-up and eight balanced rounds. Bitmap times stop when rendering produces each native bitmap. RGBA times also include the adapter's conversion and copy. Both include opening and page geometry. Each row reports the median for a whole document. Faster counts pairs where EXReader beat its previous build.
+
+| Document | Pages | Output | Before (ms) | After (ms) | Faster | PDFium (ms) | MuPDF (ms) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| prices-0003 | 38 | RGBA | 244.22 | 226.98 | 7 / 8 | 292.06 | 283.80 |
+| prices-0003 | 38 | Bitmap | 222.14 | 203.85 | 7 / 8 | 168.58 | 148.06 |
+| prices-0085 | 38 | RGBA | 301.63 | 278.03 | 8 / 8 | 313.87 | 290.58 |
+| prices-0085 | 38 | Bitmap | 278.86 | 255.74 | 8 / 8 | 203.75 | 170.66 |
+| prices-0043 | 34 | RGBA | 317.58 | 300.36 | 8 / 8 | 379.37 | 383.83 |
+| prices-0043 | 34 | Bitmap | 297.55 | 279.45 | 8 / 8 | 282.03 | 277.44 |
+| prices-0160 | 35 | RGBA | 318.24 | 302.25 | 8 / 8 | 384.68 | 382.26 |
+| prices-0160 | 35 | Bitmap | 296.22 | 280.08 | 8 / 8 | 283.19 | 275.27 |
+| prices-0273 | 38 | RGBA | 295.31 | 271.71 | 8 / 8 | 301.66 | 298.70 |
+| prices-0273 | 38 | Bitmap | 271.67 | 248.11 | 8 / 8 | 196.71 | 180.70 |
+| prices-0002 | 37 | RGBA | 219.91 | 205.05 | 8 / 8 | 269.47 | 267.67 |
+| prices-0002 | 37 | Bitmap | 197.83 | 182.82 | 8 / 8 | 166.15 | 154.26 |
+| acl24-0003 | 24 | RGBA | 312.89 | 315.21 | 4 / 8 | 363.88 | 538.39 |
+| acl24-0003 | 24 | Bitmap | 296.46 | 298.60 | 3 / 8 | 286.83 | 454.02 |
+| register39-0003 | 18 | RGBA | 374.98 | 379.78 | 1 / 8 | 610.80 | 577.62 |
+| register39-0003 | 18 | Bitmap | 363.63 | 368.87 | 1 / 8 | 553.13 | 513.21 |
+| alg-0007 | 26 | RGBA | 272.28 | 265.05 | 6 / 8 | 318.36 | 333.06 |
+| alg-0007 | 26 | Bitmap | 253.17 | 245.04 | 7 / 8 | 236.54 | 241.88 |
+| rieti-0008 | 31 | RGBA | 280.93 | 284.47 | 3 / 8 | 313.70 | 337.34 |
+| rieti-0008 | 31 | Bitmap | 258.82 | 261.36 | 3 / 8 | 215.29 | 231.80 |
+
+Across the six price tables, 47 of 48 pairs improved at each timing boundary. The sum of their whole-document medians fell from 1696.89 to 1584.38 ms at RGBA and from 1564.27 to 1450.05 ms at bitmap. The reductions are 6.6% and 7.3%. The first-page sum on these files changed by less than one percent.
+
+All six table files beat both reference adapters when returning RGBA. Only prices-0043 and prices-0160 reached the bitmap sooner than PDFium. MuPDF delivered the bitmap faster on every table. The other four documents had mixed results. The RGBA median fell by 7.23 ms on alg-0007 and rose by 2.32 to 4.80 ms on the other three.
+
+Native tests compare explicit and implicit contour closure, quadratic and cubic curves, reflections and shears, invalid inputs, the 64-edge cutoff and exact work limits. Two canvases also render 64 paths into clipped isolated transparency groups. One uses a cancellation callback to keep the original path. Their pixels and work charges must match.
+
+All 605 native tests passed. The [full regression](regression-edgefill.jsonl) reproduced the previous pixel and text digests for all 2,000 files and 40,280 pages, including seven white pages and one U+FFFD in acl24-0185. The WASM module measured 2,428,925 bytes raw and 1,034,042 bytes with Brotli. Direct and worker rendering, streaming, cancellation and teardown passed under Node. The checked-in release bundles are unchanged.
+
 ## ICC charts and rotated scans · 2026-12-16 UTC
 
 Windows x64 Release build [5e31dfa45](https://github.com/NoGod3524/EXReader/commit/5e31dfa45fc20c49f934518742b7bdc6d84fd4bc) compared with [d131ab912](https://github.com/NoGod3524/EXReader/commit/d131ab9127ccb52e070bbdbeb94fb6adf5928ec5).

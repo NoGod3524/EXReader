@@ -120,7 +120,7 @@ def check_first_page():
     return actual
 
 
-FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6, "colorrows": 6, "fax": 6, "translations": 6, "papers": 6, "plots": 6, "rgbmatrix": 6}
+FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6, "colorrows": 6, "fax": 6, "translations": 6, "papers": 6, "plots": 6, "rgbmatrix": 6, "edgefill": 6}
 
 
 FOCUS_FILES = {
@@ -130,6 +130,7 @@ FOCUS_FILES = {
     "papers": ["acl24-0226", "rieti-0124", "prices-0003", "prices-0043"],
     "plots": ["acl24-0235", "rieti-0068", "indot-0163", "acl24-0139", "rieti-0124", "prices-0085", "prices-0273", "acl24-0232", "register39-0264", "acl24-0260"],
     "rgbmatrix": ["acl24-0139", "acl24-0006", "acl24-0228", "acl24-0298", "register39-0143", "register39-0180", "prices-0003", "prices-0085", "prices-0273", "prices-0043", "acl24-0235"],
+    "edgefill": ["prices-0003", "prices-0085", "prices-0043", "prices-0160", "prices-0273", "prices-0002", "acl24-0003", "register39-0003", "alg-0007", "rieti-0008"],
 }
 
 
@@ -218,6 +219,7 @@ def check_whole_repeat(panel_name, repeat_name, cpu=None, extension=False, block
 
 
 FRESH_CHECKS = {
+    "edgefill": ["register39-0003", "indot-0003", "prices-0003", "acl24-0003"],
     "rgbmatrix": ["register39-0003", "register39-0024", "register39-0001", "acl24-0003", "prices-0002"],
     "bookfaces": ["register39-0003", "acl24-0003", "prices-0003", "alg-0007"],
     "translations": ["register39-0024", "rieti-0008", "register39-0003",

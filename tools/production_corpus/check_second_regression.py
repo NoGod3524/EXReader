@@ -31,6 +31,7 @@ EXACT_RUNS = {
     "papers": ("9898391332f8fc4efc41eda04ddf5f2742f3718b", "base36.dll"),
     "plots": ("07295ad975663f54d65f29847b4e61f8a730398b", "base37.dll"),
     "rgbmatrix": ("5e31dfa45fc20c49f934518742b7bdc6d84fd4bc", "base38.dll"),
+    "edgefill": ("1d350d198026427b8fe12eac73869b13caa645bb", "base40.dll"),
 }
 
 
