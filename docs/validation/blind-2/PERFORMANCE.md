@@ -2,6 +2,118 @@
 
 Yinuo Xu · 2026-12-15
 
+## ICC charts and rotated scans · 2026-12-16 UTC
+
+Windows x64 Release build [5e31dfa45](https://github.com/NoGod3524/EXReader/commit/5e31dfa45fc20c49f934518742b7bdc6d84fd4bc) compared with [d131ab912](https://github.com/NoGod3524/EXReader/commit/d131ab9127ccb52e070bbdbeb94fb6adf5928ec5).
+
+The two largest RGB examples in the previous diagnostic profile spent about 48% and 33% of instrumented drawing time in ICC batch conversion. Large 8-bit RGB images can use a small channel table when the requested transform can prove that a channel quantizes to the same byte across all possible values of the other two channels.
+
+The check reads the actual LittleCMS pipeline for the image and intent. It requires three tabulated inputs, a 3 × 3 matrix without an offset, and the inverse display curves. For each of 256 levels the sign of each coefficient determines which endpoint of [0, 1] bounds the contribution from another input. A tabulated input may be nonmonotone. The matrix bounds expand by 1e-12 and one more float step in each direction. Intervals within 1e-12 of the branch junction or crossing it are rejected. The output bounds expand by 1e-6 before quantization. The table is discarded unless each channel has at least 192 stable levels.
+
+The image must have default component ranges and decoding, no matte and at least 65,536 pixels. Active callbacks and unsupported profiles retain the normal transform. The first pending sample of each batch still goes through LittleCMS. Every ambiguous triple uses the transform. Sampling, charges, hit and miss order, repeated values, row reuse and publication of cache entries remain in the original sequence.
+
+During development, on the profile extracted from acl24-0139 a direct comparison swept all 16,777,216 input triples for each of the four intents. Per intent 16,318,464 triples had unambiguous bytes and 458,752 required the original transform. No channel changed. After widening the exclusion zone at the curve junction a sweep over 18 generated profiles, four intents and four rounding modes built 224 tables and rejected 64. All 5,963,858 eligible outputs matched. The sample included nonmonotone tables.
+
+A test double for the batch converter also exercised 60,000 rows containing 8,268,122 pixels. Widths, collisions, duplicate keys, in-place sources and hit rates varied. All four candidates agreed with the original output, work sequence, cache contents and errors. The cases included 14,069 work limits and 1,419 simulated stops.
+
+In a six-round development trial on logical processor 6 the version retaining three bytes for each proven pending result won 39 of 48 pairs. The sum of whole-document medians fell from 6410.64 to 4149.05 ms. It won all 24 pairs on acl24-0139, acl24-0006, acl24-0228 and acl24-0298, reducing their medians by 51.1%, 32.6%, 18.6% and 53.4% respectively.
+
+Some scans have a quarter-turn transform. The inverse maps each destination column to two vertical sample positions and each row to two horizontal positions. The SSE2 sampler reuses shared texels. It combines opaque taps in two passes and accepts the result only when every channel lies safely away from a half-byte boundary. A translucent source footprint, fractional clip or ambiguous channel takes the original four-sample arithmetic. Other transformations, active callbacks, other rounding modes and widths over 4096 keep the ordinary sampler.
+
+Across four documents with rotated scans the sum of RGBA medians fell from 3677.99 to 2598.84 ms. The variant won 20 of 20 pairs. On three other files the outcome was mixed, including a 2.50 ms increase on prices-0003. A 48,000-case comparison included reflections, unaligned rows, translucent pixels, clips, partial sample footprints and tied values. The candidates produced the original pixels, work counts, statuses and polls in 44,297 successful, 2,797 limited and 906 cancelled draws.
+
+For clip-only form boundaries the painter can pass the path to the clip sink immediately when the sink also accepts ordinary paths and neither paint is DeviceCMYK. The CMYK setup, painting operations and callback errors retain their original behavior. Successful curve flattening returns its buffers directly to the caller.
+
+A separate vector trial tested paired point transforms, edge bounds and work checks across the 256-step cancellation boundary. All 120,000 edge and 81,000 path comparisons agreed. In a final six-round comparison, adding these changes improved the sum of six price-table medians by just 2.00 ms out of 1761.05 ms. Across 17 documents the sum increased by 39.37 ms. The extra vector code was dropped. Four white-background compositing variants also fell short. The best total improved by about 0.5% with only 30 wins in 63 comparisons.
+
+The selected combination won 81 of 102 pairs in that development run and improved the median on 15 of 17 files. The sum of whole-document medians fell from 11792.73 to 8706.34 ms. On the price tables it fell from 1788.57 to 1761.05 ms, including a 1.71 ms increase on prices-0002.
+
+Repeated trials now verify the runtime versions, recorded DLLs, interpreter and substitute font before starting a timed block. The per-page bitmap timestamp is cleared before each render. Older panels lack a font digest. For those inputs a new repeat records the current font hash, and the other recorded inputs must still match.
+
+The [fresh workers](native-rgbmatrix.jsonl) and [eight rotations](repeat-rgbmatrix.jsonl) measured opening and rendering all 595 pages of 40 documents to RGBA at 640 px wide. P95 is the third slowest document and P99 is the slowest. Each sum uses per-document medians.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 101.03 / 325.72 / 357.07 | 5.503 | 98.50 / 300.13 / 344.13 | 5.064 |
+| EXReader after | 113.83 / 328.36 / 417.70 | 5.519 | 98.93 / 291.21 / 354.70 | 5.036 |
+| PDFium | 157.27 / 396.54 / 569.34 | 7.498 | 137.48 / 400.60 / 560.55 | 6.742 |
+| MuPDF | 175.27 / 427.86 / 524.60 | 7.774 | 133.79 / 360.26 / 531.13 | 7.014 |
+
+The strongest improvements in development came from files outside the original panel. Within this panel the unpinned sum fell by 28 ms. P95 improved by 8.92 ms and P99 increased by 10.57 ms. Fresh-worker P99 increased by 60.63 ms. The two timed passes on register39-0003 took 354.9 and 359.2 ms before the change, then 425.2 and 410.2 ms after it. On register39-0024 the direction reversed, with the median falling by 48.1 ms. The first-page P95 / P99 in fresh processes went from 47.07 / 58.92 to 47.12 / 63.03 ms.
+
+The [fixed-core rotation](fixed-rgbmatrix.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 95.93 | 314.98 | 419.43 | 5.674 | 28 / 40 |
+| EXReader after | 95.20 | 312.69 | 387.95 | 5.610 | — |
+| PDFium | 137.81 | 422.70 | 624.76 | 7.287 | 35 / 40 |
+| MuPDF | 143.68 | 418.59 | 586.87 | 7.758 | 40 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 214.52 → 215.18 | 4 / 8 | 260.57 → 254.38 | 5 / 8 | 341.13 / 418.59 |
+| acl24-0003 | 300.13 → 304.88 | 1 / 8 | 336.82 → 336.57 | 5 / 8 | 390.83 / 567.00 |
+| acl24-0016 | 164.09 → 159.68 | 7 / 8 | 190.93 → 186.00 | 7 / 8 | 176.04 / 212.37 |
+| alg-0007 | 263.78 → 255.37 | 4 / 8 | 271.86 → 274.14 | 4 / 8 | 327.81 / 335.40 |
+| prices-0002 | 219.23 → 218.35 | 5 / 8 | 227.66 → 226.16 | 4 / 8 | 271.90 / 272.54 |
+| prices-0003 | 245.60 → 248.30 | 6 / 8 | 243.33 → 244.70 | 4 / 8 | 277.06 / 265.29 |
+| prices-0016 | 226.86 → 223.30 | 4 / 8 | 239.22 → 241.09 | 2 / 8 | 301.98 / 297.26 |
+| register39-0003 | 344.13 → 354.70 | 3 / 8 | 419.43 → 387.95 | 6 / 8 | 624.76 / 586.87 |
+
+On a fixed processor, P99 fell by 31.48 ms. EXReader improved on 28 of 40 whole-document medians, including six of eight pairs on register39-0003. Both unpinned and fixed rotations put EXReader ahead of PDFium on 35 documents and MuPDF on 40 at the RGBA boundary.
+
+In the [fresh-process recheck](fresh-check-rgbmatrix.csv), each of five documents had six alternating pairs per scheduling mode. Each process opened and rendered the entire file twice after a warm-up. The table gives the median of the six two-pass averages and the number of pairs the candidate won.
+
+| Document | Default before → after (ms) | Faster | Processor 6 before → after (ms) | Faster |
+| --- | ---: | ---: | ---: | ---: |
+| register39-0003 | 426.03 → 473.05 | 2 / 6 | 421.97 → 431.84 | 3 / 6 |
+| register39-0024 | 351.16 → 361.17 | 3 / 6 | 356.41 → 327.84 | 3 / 6 |
+| register39-0001 | 307.83 → 297.03 | 3 / 6 | 312.27 → 325.16 | 3 / 6 |
+| acl24-0003 | 428.48 → 365.89 | 6 / 6 | 374.79 → 358.61 | 2 / 6 |
+| prices-0002 | 250.52 → 246.76 | 3 / 6 | 254.57 → 260.17 | 3 / 6 |
+
+The recheck also found slower median times for register39-0003. The unpinned median increased by 47.02 ms and the fixed-processor median by 9.87 ms. Each version won three of six fixed-processor pairs. This leaves the fresh-process regression open even though the fixed rotation improved. An instrumented run attributed about 49% of the drawing time on this file to JPEG decoding and another 20% to interpolating opaque rows.
+
+The [targeted diagnostic run](focus-rgbmatrix.jsonl) used the same four libraries on logical processor 6. Each file has a warm-up and eight balanced rounds. Bitmap times stop when rendering produces each native bitmap. RGBA times also include the adapter's conversion and copy. Both include opening and page geometry. Each row reports the median for a whole document. Faster counts pairs where EXReader beat its previous build.
+
+| Document | Pages | Output | Before (ms) | After (ms) | Faster | PDFium (ms) | MuPDF (ms) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0139 | 16 | RGBA | 2083.98 | 1074.35 | 8 / 8 | 660.50 | 820.31 |
+| acl24-0139 | 16 | Bitmap | 2070.58 | 1061.53 | 8 / 8 | 594.61 | 756.24 |
+| acl24-0006 | 20 | RGBA | 1481.22 | 1003.02 | 8 / 8 | 658.91 | 537.71 |
+| acl24-0006 | 20 | Bitmap | 1464.95 | 985.99 | 8 / 8 | 579.81 | 455.04 |
+| acl24-0228 | 17 | RGBA | 892.19 | 736.99 | 8 / 8 | 496.33 | 435.60 |
+| acl24-0228 | 17 | Bitmap | 878.72 | 723.17 | 8 / 8 | 434.10 | 370.17 |
+| acl24-0298 | 14 | RGBA | 899.73 | 421.01 | 8 / 8 | 265.13 | 272.61 |
+| acl24-0298 | 14 | Bitmap | 888.47 | 410.13 | 8 / 8 | 215.36 | 218.36 |
+| register39-0143 | 30 | RGBA | 1360.39 | 838.83 | 8 / 8 | 1109.34 | 1011.83 |
+| register39-0143 | 30 | Bitmap | 1338.94 | 816.75 | 8 / 8 | 1002.33 | 895.78 |
+| register39-0180 | 12 | RGBA | 694.82 | 396.58 | 8 / 8 | 460.34 | 416.62 |
+| register39-0180 | 12 | Bitmap | 685.29 | 388.26 | 8 / 8 | 416.52 | 372.48 |
+| prices-0003 | 38 | RGBA | 251.72 | 250.41 | 4 / 8 | 289.34 | 278.66 |
+| prices-0003 | 38 | Bitmap | 224.80 | 224.91 | 4 / 8 | 170.96 | 144.83 |
+| prices-0085 | 38 | RGBA | 303.95 | 299.07 | 5 / 8 | 311.49 | 285.68 |
+| prices-0085 | 38 | Bitmap | 279.89 | 275.78 | 6 / 8 | 205.24 | 165.82 |
+| prices-0273 | 38 | RGBA | 301.36 | 299.06 | 4 / 8 | 306.96 | 303.05 |
+| prices-0273 | 38 | Bitmap | 277.59 | 274.97 | 4 / 8 | 199.24 | 182.89 |
+| prices-0043 | 34 | RGBA | 318.79 | 315.51 | 3 / 8 | 379.08 | 382.04 |
+| prices-0043 | 34 | Bitmap | 294.75 | 293.13 | 3 / 8 | 281.54 | 272.13 |
+| acl24-0235 | 16 | RGBA | 795.63 | 768.99 | 6 / 8 | 7682.74 | 6856.72 |
+| acl24-0235 | 16 | Bitmap | 784.44 | 757.45 | 6 / 8 | 7422.27 | 6798.09 |
+
+Across the 11 files EXReader won 70 of 88 RGBA pairs. Their medians summed to 6403.82 ms, down 31.8% from 9383.78 ms. The native bitmap time fell by 32.4% with 71 of 88 pairs faster. The sum across readers depends heavily on acl24-0235, a plot with a large number of form calls. There EXReader needed 768.99 ms to deliver RGBA, compared with 7682.74 ms for PDFium and 6856.72 ms for MuPDF.
+
+The first four papers went from 5357.12 to 3235.37 ms in total, a reduction of 39.6%. PDFium and MuPDF remained faster on all four. In a separate instrumented build, per-pixel ICC batch conversion was no longer the dominant cost. Preparing color rows took about 21% of measured drawing time on acl24-0139 and 27% on acl24-0006. JPEG decoding took another 16% and 21% respectively.
+
+On register39-0143 and register39-0180 the RGBA medians fell by 38.3% and 42.9%. Both ended ahead of PDFium and MuPDF for the full RGBA path. On register39-0180 MuPDF reached the native bitmap 15.78 ms sooner.
+
+The four price tables improved by only 1.0% in aggregate RGBA time. Each remained slower than both references before copying to RGBA. On prices-0003 the bitmap time even rose by 0.11 ms. Its instrumented run spent about 28% in small fills and 12% flattening outlines.
+
+New tests compare a 256 × 256 tabulated RGB image against both ordinary batches and per-pixel conversion. They include untrusted levels, a reversed decode range, callback delivery and a short work budget. Geometry tests cover both directions of a quarter turn, nontrivial row padding, clips, translucent footprints, limits, invalid coordinates and the 256th work step.
+
+All 605 native tests passed. The [full regression](regression-rgbmatrix.jsonl) matched the preceding pixel and text digests for 2,000 documents and 40,280 pages, including seven white pages and one existing U+FFFD in acl24-0185. The WASM module measured 2,426,903 bytes raw and 1,033,034 bytes with Brotli. Direct and worker rendering, streaming, teardown and cancellation passed under Node. The checked-in release bundles are unchanged.
+
 ## Plot coordinates and substitute digits · 2026-12-16 UTC
 
 Windows x64 Release build [07295ad97](https://github.com/NoGod3524/EXReader/commit/07295ad975663f54d65f29847b4e61f8a730398b) compared with [0b5c512bf](https://github.com/NoGod3524/EXReader/commit/0b5c512bf54c0a44ae5b40b6344633753a626aa0).

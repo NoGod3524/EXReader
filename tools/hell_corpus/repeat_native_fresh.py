@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from independent import run_one
-from repeat_whole import pin_reader_process
+from repeat_whole import pin_reader_process, verify_inputs
 from run_benchmark import ROOT, digest
 
 
@@ -32,9 +32,7 @@ def main():
     if len(ids) != len(set(ids)) or not set(ids) <= (samples.keys() & docs.keys()):
         parser.error("expected distinct IDs from the panel")
     libs = {"baseline": args.baseline.resolve(), "native": work / "native/libexreader.dll"}
-    for library in libs.values():
-        if digest(library) != meta["files"][library.name][1]:
-            raise ValueError(library.name)
+    verify_inputs(meta, libs, work / "node")
     fields = ("pages", "rgba_sha256", "text_sha256")
     cpus = [None] if args.cpu is None else [None, args.cpu]
     with args.out.open("x", encoding="ascii", newline="") as out:

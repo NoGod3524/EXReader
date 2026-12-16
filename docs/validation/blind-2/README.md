@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### ICC charts and rotated scans
+
+[ICC charts and rotated scans](https://github.com/NoGod3524/EXReader/commit/5e31dfa45fc20c49f934518742b7bdc6d84fd4bc) cut the sum of RGBA medians by 39.6% across four chart-heavy papers and 1.0% across four price tables in [targeted measurements](focus-rgbmatrix.jsonl). PDFium and MuPDF still generated the native bitmaps faster on all eight files. The [fresh-process recheck](fresh-check-rgbmatrix.csv) covers the register outlier and four additional documents. Whole-document P95 / P99 for the original 40 files measured 291.21 / 354.70 ms in [eight rotations](repeat-rgbmatrix.jsonl), 312.69 / 387.95 ms on [one processor](fixed-rgbmatrix.jsonl) and 328.36 / 417.70 ms with [fresh workers](native-rgbmatrix.jsonl). All 605 tests passed and [2,000 documents](regression-rgbmatrix.jsonl) matched the prior build. [Full comparison](PERFORMANCE.md#icc-charts-and-rotated-scans--2026-12-16-utc).
+
 ### Plot coordinates and substitute digits
 
 [Plot coordinates and substitute digits](https://github.com/NoGod3524/EXReader/commit/07295ad975663f54d65f29847b4e61f8a730398b) reduced the sum of RGBA medians on [ten diagnostic files](focus-plots.jsonl) by 22.3%, winning 78 of 80 pairs. Both 38-page price tables improved by about 30% and still trailed both references when measured at bitmap creation. Whole-document P95 / P99 for the original 40 files measured 271.73 / 341.33 ms in [eight rotations](repeat-plots.jsonl), 302.56 / 394.16 ms on [one processor](fixed-plots.jsonl) and 303.71 / 361.96 ms with [fresh workers](native-plots.jsonl). All 605 tests passed and [2,000 documents](regression-plots.jsonl) matched the prior build. [Full comparison](PERFORMANCE.md#plot-coordinates-and-substitute-digits--2026-12-16-utc).

@@ -30,6 +30,7 @@ EXACT_RUNS = {
     "translations": ("68adfbbcb3e2bb5a9b26085097c0dace2a20a95a", "base35.dll"),
     "papers": ("9898391332f8fc4efc41eda04ddf5f2742f3718b", "base36.dll"),
     "plots": ("07295ad975663f54d65f29847b4e61f8a730398b", "base37.dll"),
+    "rgbmatrix": ("5e31dfa45fc20c49f934518742b7bdc6d84fd4bc", "base38.dll"),
 }
 
 
