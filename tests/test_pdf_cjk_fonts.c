@@ -443,6 +443,67 @@ static void type1_reuse(const char *dir) {
   CHECK(exr_fixed_render_ex(pdf,0,1,&limited,&again,&error)==EXR_LIMIT && !again.pixels);
   exr_bitmap_free(&first);exr_fixed_free(pdf);release(&d);free(data);
 }
+static void compare_masks(exr_pdf_face *face,exr_pdf_character ch) {
+  exr_pdf_shape_cache *cache=NULL;
+  for(int i=0;i<260;i++) {
+    /* Repeat each offset at another origin, then replace the shape.
+       Bitmaps, coordinates and work limits must follow the cold path. */
+    int phase=i/4;
+    double m[]={(phase%2 || i%4==3) ? .012 : .013,0,0,(phase%3 || i%4==2) ? -.012 : -.015,-3+phase/64.+(i%4)*9,8.5-phase/64.-(i%4)*11};
+    exr_bitmap expected,actual;
+    int x,y,cx,cy;
+    exr_raster_work a={0},b={0};
+    unsigned char pixels[1024];
+    OK(exr_pdf_face_mask(face,&ch,m,&expected,&x,&y,&a,NULL,&error));
+    CHECK(expected.channels==1 && expected.width && expected.height &&
+          expected.width*expected.height<=sizeof(pixels));
+    for(unsigned j=0;j<expected.height;j++)
+      memcpy(pixels+j*expected.width,expected.pixels+j*expected.stride,expected.width);
+    OK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache));
+    CHECK(cache && a.used==b.used && x==cx && y==cy && actual.channels==1 &&
+          actual.width==expected.width && actual.height==expected.height);
+    for(unsigned j=0;j<actual.height;j++)
+      CHECK(!memcmp(pixels+j*actual.width,actual.pixels+j*actual.stride,actual.width));
+    /* Exercise translated hits before an insufficient budget sends
+       the next call through the cold loader. */
+    for(int repeat=0;repeat<2;repeat++) {
+      m[4]+=17;m[5]-=6;b.used=0;
+      OK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache));
+      CHECK(b.used==a.used && cx==x+17*(repeat+1) && cy==y-6*(repeat+1));
+      CHECK(actual.width==expected.width && actual.height==expected.height && actual.channels==1);
+      for(unsigned j=0;j<actual.height;j++)
+        CHECK(!memcmp(pixels+j*actual.width,actual.pixels+j*actual.stride,actual.width));
+    }
+    b.used=0;b.limit=a.used-1;
+    CHECK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache)==EXR_LIMIT);
+  }
+  free(cache);
+}
+static void complex_outlines(FT_Library library,const char *dir) {
+  /* The bundled Noto Sans has outlines on both sides of the small-shape
+     point limit. Resolve glyph indices from the fixture itself. */
+  const unsigned samples[]={0x40,0x488,0x25cc};
+  size_t size;
+  unsigned char *data=fixture(dir,"../../../bindings/assets/NotoSans-Regular.ttf",&size);
+  FT_Face ft=NULL;
+  CHECK(!FT_New_Memory_Face(library,data,(FT_Long)size,0,&ft));
+  document d=page("/Subtype /Type0 /BaseFont /NotoSans /Encoding /Identity-H /DescendantFonts ["
+                  "<< /Subtype /CIDFontType2 /BaseFont /NotoSans /CIDToGIDMap /Identity "
+                  "/FontDescriptor << /FontFile2 6 0 R >> >>]","",data,size,NULL,NULL,0);
+  OK(open_font(&d));
+  exr_pdf_face *face=NULL;
+  OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
+  for(size_t i=0;i<COUNT(samples);i++) {
+    unsigned gid=FT_Get_Char_Index(ft,samples[i]);
+    CHECK(gid && gid<65536 && !FT_Load_Glyph(ft,gid,FT_LOAD_NO_SCALE|FT_LOAD_NO_BITMAP));
+    CHECK(ft->glyph->outline.n_points>64);
+    unsigned char code[2]={(unsigned char)(gid>>8),(unsigned char)gid};
+    exr_pdf_character ch=one(&d,code,2);
+    CHECK(glyph(face,&ch)==gid);
+    compare_masks(face,ch);
+  }
+  exr_pdf_face_close(face);release(&d);FT_Done_Face(ft);free(data);
+}
 static void embedded(FT_Library library,const char *dir) {
   size_t size;
   unsigned char *data=fixture(dir,"glyph-only.ttf",&size);
@@ -454,42 +515,7 @@ static void embedded(FT_Library library,const char *dir) {
   exr_pdf_face *face=NULL;
   OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
   CHECK(glyph(face,&ch)==2); NEAR(outline_width(face,&ch),240);
-  {
-    exr_pdf_shape_cache *cache=NULL;
-    for(int i=0;i<195;i++) {
-      /* Repeat each offset at another origin, then replace the shape.
-         Bitmaps, coordinates and work limits must follow the cold path. */
-      int phase=i/3;
-      double m[]={phase%2 ? .012 : .013,0,0,phase%3 ? -.012 : -.015,-3+phase/64.+(i%3)*9,8.5-phase/64.-(i%3)*11};
-      exr_bitmap expected,actual;
-      int x,y,cx,cy;
-      exr_raster_work a={0},b={0};
-      unsigned char pixels[1024];
-      OK(exr_pdf_face_mask(face,&ch,m,&expected,&x,&y,&a,NULL,&error));
-      CHECK(expected.channels==1 && expected.width && expected.height &&
-            expected.width*expected.height<=sizeof(pixels));
-      for(unsigned j=0;j<expected.height;j++)
-        memcpy(pixels+j*expected.width,expected.pixels+j*expected.stride,expected.width);
-      OK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache));
-      CHECK(cache && a.used==b.used && x==cx && y==cy && actual.channels==1 &&
-            actual.width==expected.width && actual.height==expected.height);
-      for(unsigned j=0;j<actual.height;j++)
-        CHECK(!memcmp(pixels+j*actual.width,actual.pixels+j*actual.stride,actual.width));
-      /* Exercise translated hits before an insufficient budget sends
-         the next call through the cold loader. */
-      for(int repeat=0;repeat<2;repeat++) {
-        m[4]+=17;m[5]-=6;b.used=0;
-        OK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache));
-        CHECK(b.used==a.used && cx==x+17*(repeat+1) && cy==y-6*(repeat+1));
-        CHECK(actual.width==expected.width && actual.height==expected.height && actual.channels==1);
-        for(unsigned j=0;j<actual.height;j++)
-          CHECK(!memcmp(pixels+j*actual.width,actual.pixels+j*actual.stride,actual.width));
-      }
-      b.used=0;b.limit=a.used-1;
-      CHECK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache)==EXR_LIMIT);
-    }
-    free(cache);
-  }
+  compare_masks(face,ch);
   exr_pdf_face_close(face); release(&d);
 
   d=page("/Subtype /TrueType /FirstChar 65 /LastChar 70 /Widths [400 410 420 430 440 450] "
@@ -663,6 +689,7 @@ int main(int argc,char **argv) {
   CHECK(argc==2); CHECK(!FT_Init_FreeType(&library));
   predefined(); collections(); overrides();
   public_cjk(library,argv[1]); substitute_cids(library,argv[1]); punctuation(library,argv[1]); embedded(library,argv[1]);
+  complex_outlines(library,argv[1]);
   recovery(library,argv[1]); standard(library,argv[1]); type1_reuse(argv[1]);
   FT_Done_FreeType(library);
   printf("%u PDF CJK, subset and Standard-14 checks passed\n",checks);

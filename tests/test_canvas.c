@@ -257,7 +257,31 @@ static void fractional_full_span_clip(void) {
   CHECK(exr_canvas_clip(c,rect,5,NULL,(exr_fill_rule)99,&error)==EXR_ARGUMENT);
   exr_canvas_free(c);
 }
+static void retained_fill(void) {
+  exr_canvas *fast=create(0),*cold=create(0);
+  exr_path_segment path[5];
+  exr_draw_style style=exr_draw_style_defaults();
+  style.flags=EXR_DRAW_FILL;style.fill=0x2c395aff;
+  fast->fixed_bitmap=1;
+  rectangle(path,0,0,3,3);
+  path[1]=(exr_path_segment){EXR_PATH_CUBIC,{{1,2},{2,-1},{3,0}}};
+  for(unsigned i=0;i<16;i++) {
+    double m[]={1,0,0,1,(i%4)+.125,(i/4)+.25};
+    const void *points=fast->spare_fill.points,*contours=fast->spare_fill.contours;
+    OK(exr_canvas_path(fast,path,5,m,&style,&error));
+    OK(exr_canvas_path(cold,path,5,m,&style,&error));
+    CHECK(fast->spare_fill.points && fast->spare_fill.contours && !cold->spare_fill.points);
+    if(i) CHECK(points==fast->spare_fill.points && contours==fast->spare_fill.contours);
+    CHECK(fast->work.used==cold->work.used);
+    CHECK(!memcmp(fast->bitmap.pixels,cold->bitmap.pixels,8*8*4));
+  }
+  path[0].points[0].x=NAN;
+  CHECK(exr_canvas_path(fast,path,5,NULL,&style,&error)==EXR_ARGUMENT);
+  CHECK(!fast->spare_fill.points && !fast->spare_fill.contours);
+  exr_canvas_free(fast);exr_canvas_free(cold);
+}
 int main(void) {
+  retained_fill();
   fractional_clip_rows(0); fractional_clip_rows(1); fractional_full_span_clip(); backgrounds(); clip_and_ownership();
   stroke_and_images(); drawing_sink(); failures(); group_churn(); sparse_isolated_group();
   path_cache_and_solid_clip(0); path_cache_and_solid_clip(1);

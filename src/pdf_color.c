@@ -20,6 +20,58 @@ typedef struct {
   struct { exr_pdf_file *file; uint32_t value; } active[16];
 } color_reader;
 static void release_profile(void *profile) { exr_icc_free(profile); }
+#ifdef EXR_ENABLE_ICC
+/* Retain compiled transforms only for small, completely read profiles in
+   one immutable document. Always read the stream and validate its Range
+   first. Two dictionaries can have identical bytes but different ranges.
+   The key must also include the requested transforms and channel count. */
+typedef struct {
+  unsigned channels,intents;
+  size_t size;
+  unsigned char *data;
+  exr_icc *icc;
+} profile_entry;
+typedef struct {
+  profile_entry entries[4];
+  size_t count,bytes;
+} profile_cache;
+static void release_profiles(void *data) {
+  profile_cache *cache=data;
+  for(size_t i=0;i<cache->count;i++) {
+    free(cache->entries[i].data);
+    exr_icc_free(cache->entries[i].icc);
+  }
+  free(cache);
+}
+static exr_status open_cached_profile(exr_pdf_file *file,const unsigned char *data,size_t size,
+                                     unsigned channels,unsigned intents,exr_icc **out,exr_error *e) {
+  void **slot=exr_pdf_profile_cache_slot(file,release_profiles);
+  profile_cache *cache=slot ? *slot : NULL;
+  if(cache) for(size_t i=0;i<cache->count;i++) {
+    const profile_entry *entry=cache->entries+i;
+    if(entry->channels==channels && entry->intents==intents && entry->size==size &&
+       !memcmp(entry->data,data,size)) {
+      *out=exr_icc_retain(entry->icc);
+      return EXR_OK;
+    }
+  }
+  /* No operation-local callback or stream pointer may live in the cache.
+     The normal color-space memory and per-sample costs still apply. */
+  exr_status status=exr_icc_open(data,size,channels,intents,NULL,out,e);
+  if(status!=EXR_OK || !*out || !slot) return status;
+  size_t bytes=size+exr_icc_memory(*out);
+  if(!cache) cache=*slot=calloc(1,sizeof(*cache));
+  if(cache && cache->count<sizeof(cache->entries)/sizeof(*cache->entries) && bytes<=4u*1024*1024-cache->bytes) {
+    unsigned char *copy=malloc(size);
+    if(copy) {
+      memcpy(copy,data,size);
+      cache->entries[cache->count++]=(profile_entry){channels,intents,size,copy,exr_icc_retain(*out)};
+      cache->bytes+=bytes;
+    }
+  }
+  return status;
+}
+#endif
 static exr_status display_profile(exr_pdf_file *file,const exr_control *control,exr_icc **out,exr_error *e) {
   void **slot=exr_pdf_cmyk_profile_slot(file,release_profile);
   if(!*slot) {
@@ -351,7 +403,9 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
         slot=exr_pdf_palette_profile_slot(file,ids[1],release_profile);
       if(slot && *slot) s->icc=*slot;
       else {
-        status=exr_icc_open(profile,size,channels,depth ? 15 : r->intents,slot ? NULL : r->control,&s->icc,r->error);
+        if(!depth && size && size<=65536 && (!r->control || (!r->control->cancelled && !r->control->progress)))
+          status=open_cached_profile(file,profile,size,channels,r->intents,&s->icc,r->error);
+        else status=exr_icc_open(profile,size,channels,depth ? 15 : r->intents,slot ? NULL : r->control,&s->icc,r->error);
         if(status!=EXR_OK) goto done;
         if(slot) *slot=s->icc;
       }

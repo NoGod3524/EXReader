@@ -42,6 +42,7 @@ struct exr_icc {
   exr_control control;cmsHTRANSFORM reverse;exr_error deferred;
   display_transform display;
   int capture_display;
+  unsigned retained;
 };
 /* Only the built-in CMYK display profile uses this per-context hook.
    LittleCMS has joined the stages and removed identities. Stop here,
@@ -163,9 +164,16 @@ static void report(cmsContext context,cmsUInt32Number code,const char *message) 
    context moves together, with exclusive ownership even on nested opens. */
 static exr_icc *idle_display;
 #endif
+/* A compiled embedded transform can be retained by the owning PDF file.
+   The caller still releases its own reference on every path. */
+exr_icc *exr_icc_retain(exr_icc *p) {
+  p->retained++;
+  return p;
+}
 void exr_icc_free(exr_icc *p) {
   unsigned i;
   if(!p) return;
+  if(p->retained) { p->retained--;return; }
 #if defined(EXR_WEB_PROFILE) && !defined(__EMSCRIPTEN_PTHREADS__)
   if(!idle_display && p->forward_only && p->intents[1] && !p->intents[0] &&
      !p->intents[2] && !p->intents[3] && !p->limited && !p->failed &&

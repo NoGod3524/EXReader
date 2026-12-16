@@ -329,6 +329,7 @@ static double lowercase_y(const exr_pdf_face *face,double y,double em) {
   if(y<=0 || y>=cap) return y;
   return y+em*(face->target_height-face->x_height)*(y<=x ? y/x : (cap-y)/(cap-x));
 }
+#define SHAPE_POINTS 96
 /* A scaled outline can serve many fractional origins. Copy integer points
    rather than retaining mutable FreeType glyph slots. Cache lifetime is
    bounded by the painter that owns all the faces used as keys. */
@@ -339,8 +340,8 @@ typedef struct {
   unsigned declared,known;
   int flags;
   unsigned short count,contours,ends[12];
-  unsigned char tags[64];
-  FT_Vector points[64],design[64];
+  unsigned char tags[SHAPE_POINTS];
+  FT_Vector points[SHAPE_POINTS],design[SHAPE_POINTS];
   double fit;
   FT_BBox box;
 } scaled_shape;
@@ -348,11 +349,19 @@ struct exr_pdf_shape_cache {
   scaled_shape entries[256];
   unsigned char pixels[32*32];
 };
+/* The input is bounded to 16384 in magnitude. Subtracting its
+   truncated integer gives the exact fractional part, including the
+   representable values immediately below a half. */
+static inline FT_Pos shape_round(double value) {
+  FT_Pos whole=(FT_Pos)value;
+  double fraction=value-whole;
+  return whole+(fraction>=.5)-(fraction<=-.5);
+}
 static int scale_points(FT_Vector *out,const FT_Vector *design,int count,double sx,double sy) {
   for(int i=0;i<count;i++) {
     double px=design[i].x*sx,py=design[i].y*sy;
     if(!(fabs(px)<=16384 && fabs(py)<=16384)) return 0;
-    out[i].x=(FT_Pos)round(px);out[i].y=(FT_Pos)round(py);
+    out[i].x=shape_round(px);out[i].y=shape_round(py);
   }
   return 1;
 }
@@ -361,6 +370,21 @@ static int scale_points(FT_Vector *out,const FT_Vector *design,int count,double 
 static int refit_shape(scaled_shape *s,const double m[6]) {
   if(s->face->substitute || !(m[0]*1000*s->fit<=256)) return 0;
   double sx=64*(m[0]*1000)*s->fit/s->face->face->units_per_EM;
+  /* Horizontal fit may change between consecutive occurrences on
+     a line. Retain the exact vertical coordinates and bounds. */
+  if(s->sy==m[3]) {
+    FT_Pos left=16384,right=-16384;
+    for(int i=0;i<s->count;i++) {
+      double px=s->design[i].x*sx;
+      if(!(fabs(px)<=16384)) { s->face=NULL;return 0; }
+      FT_Pos x=shape_round(px);
+      s->points[i].x=x;
+      if(x<left) left=x;
+      if(x>right) right=x;
+    }
+    s->box.xMin=left;s->box.xMax=right;s->sx=m[0];
+    return 1;
+  }
   double sy=64*(-m[3]*1000)/s->face->face->units_per_EM;
   if(!scale_points(s->points,s->design,s->count,sx,sy)) { s->face=NULL;return 0; }
   FT_Outline outline={s->contours,s->count,s->points,s->tags,s->ends,s->flags};
@@ -382,7 +406,7 @@ static int paint_shape(exr_pdf_shape_cache *cache,scaled_shape *s,const double m
      a budget error if there is too little left for both operations. */
   size_t cost=6*(size_t)s->count+1+(size_t)((b.xMax-b.xMin)/64+2)*((b.yMax-b.yMin)/64+2);
   if(!exr_vector_work_fits(work,cost)) return 0;
-  FT_Vector points[64];
+  FT_Vector points[SHAPE_POINTS];
   for(int i=0;i<s->count;i++) {
     points[i].x=s->points[i].x+dx-left*64;
     points[i].y=s->points[i].y+dy-bottom*64;
@@ -422,7 +446,13 @@ exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *
   if(cache && ft && !face->synthetic && (!face->substitute || (!face->composite && face->host_cap))) {
     if(!*cache) *cache=calloc(1,sizeof(**cache));
     if(*cache) {
-      saved=&(*cache)->entries[((ch->cid+(uint32_t)((uintptr_t)face>>4))*2654435761u)>>24];
+      /* Probe adjacent page-local entries before replacing an outline.
+         Validate the glyph and metrics on the selected entry below. */
+      uint32_t first=((ch->cid+(uint32_t)((uintptr_t)face>>4))*2654435761u)>>24;
+      for(unsigned j=0;j<6;j++) {
+        saved=&(*cache)->entries[(first+j)&255];
+        if(!saved->face || (saved->face==face && saved->cid==ch->cid && saved->width==ch->width)) break;
+      }
       if(saved->face==face && saved->cid==ch->cid && saved->width==ch->width &&
          saved->known==ch->glyph_known && saved->glyph==ch->glyph &&
          saved->declared==ch->declared_width &&
@@ -460,7 +490,7 @@ exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *
     if(!exr_vector_work(work,6*(size_t)slot->outline.n_points+1))
       return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
     if(!slot->outline.n_points) { mask->channels=1;return EXR_OK; }
-    if(saved && !adjust.center && slot->outline.n_points<=64 && slot->outline.n_contours<=12 &&
+    if(saved && !adjust.center && slot->outline.n_points<=SHAPE_POINTS && slot->outline.n_contours<=12 &&
        !(slot->outline.flags&FT_OUTLINE_OVERLAP)) {
       saved->face=NULL;
       saved->fit=scale;
@@ -555,7 +585,7 @@ exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *
   /* Hinted stems need an integer baseline. Unhinted substitutes retain
      the PDF origin in both axes to the full 26.6 precision. */
 position:;
-  if(saved && fractional && !adjust.center && slot->outline.n_points<=64 && slot->outline.n_contours<=12 &&
+  if(saved && fractional && !adjust.center && slot->outline.n_points<=SHAPE_POINTS && slot->outline.n_contours<=12 &&
      !(slot->outline.flags&FT_OUTLINE_OVERLAP)) {
     saved->face=face;saved->cid=ch->cid;saved->sx=m[0];saved->sy=m[3];
     saved->known=ch->glyph_known;saved->glyph=ch->glyph;

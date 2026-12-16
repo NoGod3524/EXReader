@@ -52,6 +52,7 @@ exr_status exr_pdf_snapshot_bytes(exr_fixed_document *document,const exr_control
 void **exr_pdf_image_cache_slot(exr_pdf_file *file,void (*release)(void *));
 /* Borrowed by color spaces for the duration of one render operation. */
 void **exr_pdf_palette_profile_slot(exr_pdf_file *file,uint32_t stream,void (*release)(void *));
+void **exr_pdf_profile_cache_slot(exr_pdf_file *file,void (*release)(void *));
 void **exr_pdf_cmyk_profile_slot(exr_pdf_file *file,void (*release)(void *));
 void **exr_pdf_glyph_cache_slot(exr_pdf_file *file);
 void **exr_pdf_type1_cache_slot(exr_pdf_file *file);

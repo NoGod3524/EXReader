@@ -45,6 +45,7 @@ struct exr_pdf_file {
   size_t *decode_budget;
   exr_error error;
   void *image_cache;void (*image_cache_free)(void *);
+  void *profiles;void (*profiles_free)(void *);
   void *cmyk_profile;void (*cmyk_profile_free)(void *);
   void *palette_profile;void (*palette_profile_free)(void *);uint32_t palette_stream;
   void *glyph_cache,*type1_cache;
@@ -702,6 +703,7 @@ static int read_section(exr_pdf_file *f,size_t at,size_t *previous,uint32_t *roo
 void exr_pdf_close(exr_pdf_file *f) {
   size_t i; if(!f) return;
   if(f->image_cache_free) f->image_cache_free(f->image_cache);
+  if(f->profiles) f->profiles_free(f->profiles);
   if(f->cmyk_profile_free) f->cmyk_profile_free(f->cmyk_profile);
   if(f->palette_profile) f->palette_profile_free(f->palette_profile);
   if(f->outline_cache_free) f->outline_cache_free(f->outline_cache);
@@ -1239,6 +1241,11 @@ void **exr_pdf_palette_profile_slot(exr_pdf_file *f,uint32_t stream,void (*relea
      (f->palette_profile && f->palette_stream!=stream)) return NULL;
   f->palette_stream=stream;f->palette_profile_free=release;
   return &f->palette_profile;
+}
+void **exr_pdf_profile_cache_slot(exr_pdf_file *f,void (*release)(void *)) {
+  if(!f || !f->read_only || !f->data || f->ranges || !release) return NULL;
+  f->profiles_free=release;
+  return &f->profiles;
 }
 void **exr_pdf_cmyk_profile_slot(exr_pdf_file *f,void (*release)(void *)) {
   f->cmyk_profile_free=release;return &f->cmyk_profile;

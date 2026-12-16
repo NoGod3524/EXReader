@@ -1105,10 +1105,10 @@ static exr_status path_impl(exr_canvas *c,const exr_path_segment *segments,size_
   }
 
 done:
-  /* Keep at most one small allocation pair per fixed-page canvas. The
-     active path owns its arrays until all callbacks and fills return. */
+  /* exr_grow starts both arrays at 64. Keep at most one small pair
+     per fixed-page canvas, after all callbacks and fills return. */
   if(c->fixed_bitmap && status==EXR_OK && flat.points && flat.point_capacity<=256 &&
-     flat.contour_capacity<=32 && !c->spare_fill.points && !c->spare_fill.contours)
+     flat.contour_capacity<=64 && !c->spare_fill.points && !c->spare_fill.contours)
     c->spare_fill=flat;
   else exr_vector_polyline_free(&flat);
   exr_vector_polyline_free(&local); exr_vector_polyline_free(&dashed); exr_vector_polyline_free(&outline); return finish(c,status,e);

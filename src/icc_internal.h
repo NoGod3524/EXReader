@@ -10,6 +10,9 @@ exr_status exr_icc_default_cmyk_forward(const exr_control *control,exr_icc **out
 void exr_device_cmyk_rgb(exr_icc *profile,const double values[4],double rgb[3],unsigned intent);
 void exr_device_cmyk_from_rgb(exr_icc *profile,const double rgb[3],double values[4]);
 exr_status exr_icc_deferred_status(const exr_icc *profile,exr_error *error);
+#ifdef EXR_ENABLE_ICC
+exr_icc *exr_icc_retain(exr_icc *profile);
+#endif
 void exr_icc_free(exr_icc *profile);
 exr_status exr_icc_rgb(exr_icc *profile,const double *values,double rgb[3],exr_error *error);
 exr_status exr_icc_rgb_intent(exr_icc *profile,const double *values,double rgb[3],unsigned intent,exr_error *error);
