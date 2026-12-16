@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "vector_internal.h"
-#if defined(__SSE2__) || defined(_M_X64)
+#include <float.h>
+#if (defined(__SSE2__) || defined(_M_X64)) && defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+#define EXR_CURVE_SSE2 1
 #include <emmintrin.h>
 #endif
 typedef struct {
@@ -42,7 +44,7 @@ static inline double distance_squared(exr_vector_point p,exr_vector_point a,doub
 }
 static inline int curve_flat(exr_vector_point b,exr_vector_point c,exr_vector_point start,
                              unsigned degree,double dx,double dy,double denominator,double limit) {
-#if defined(__SSE2__) || defined(_M_X64)
+#ifdef EXR_CURVE_SSE2
   /* Test both control points against the infinite chord before projecting.
      A distant point rejects the segment. Accept only interior projections.
      Coordinates are bounded by 1e7. With a chord of at least 1e-6, errors

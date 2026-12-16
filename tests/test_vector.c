@@ -500,6 +500,22 @@ static void narrow_rows(void) {
     OK(exr_vector_fill(&ref,edges,n,EXR_VECTOR_NONZERO,color,&clip,&slow,NULL,&error));
     CHECK(fast.used==slow.used && !memcmp(a,b,sizeof(a)));
   }
+  /* Partially transparent paint cannot use the opaque direct store. */
+  exr_vector_edge stems[2]={{1,0,1,10},{7,10,7,0}};
+  for(unsigned i=0;i<4;i++) {
+    uint32_t red=i&1 ? 0xff000080u : 0xff000000u;
+    memset(a,i&2 ? 255 : 0,sizeof(a));memcpy(b,a,sizeof(b));
+    OK(exr_vector_fill(&dst,stems,2,EXR_VECTOR_NONZERO,red,NULL,NULL,NULL,&error));
+    OK(exr_vector_fill(&ref,stems,2,EXR_VECTOR_NONZERO,red,&clip,NULL,NULL,&error));
+    CHECK(!memcmp(a,b,sizeof(a)));
+  }
+  /* One poll precedes the scan. The third poll stops the second row. */
+  unsigned calls=0;
+  exr_control control={.cancelled=cancel,.context=&calls};
+  exr_raster_work work={0};
+  memset(a,0,sizeof(a));
+  CHECK(exr_vector_fill(&dst,stems,2,EXR_VECTOR_NONZERO,0xff0000ffu,NULL,&work,&control,&error)==EXR_CANCELLED);
+  CHECK(calls==3 && work.used==2+8+6*5+4*4 && a[1+4+3]==255 && a[1+S+4+3]==0);
   exr_vector_scratch_free(&scratch);
 }
 /* Values on opposite sides of the fixed curve tolerance must still

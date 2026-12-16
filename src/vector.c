@@ -2,7 +2,8 @@
 #include "vector_internal.h"
 #include "pixels_internal.h"
 #include <float.h>
-#if defined(__SSE2__) || defined(_M_X64)
+#if (defined(__SSE2__) || defined(_M_X64)) && defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+#define EXR_SPAN_SSE2 1
 #include <emmintrin.h>
 #endif
 #ifdef _MSC_VER
@@ -341,7 +342,7 @@ static uint16_t *ensure_solid_spans(exr_solid_out *out,uint32_t height) {
   return *out->spans;
 }
 
-#if defined(__SSE2__) || defined(_M_X64)
+#ifdef EXR_SPAN_SSE2
 /* Clip [a,b) against each pixel in double precision. Partial endpoints
    are rounded to float once before adding to coverage, as in clamp_span. */
 static inline void cover_four(float *dst,int left,double a,double b) {
@@ -355,8 +356,10 @@ static inline void cover_four(float *dst,int left,double a,double b) {
   _mm_storeu_ps(dst,_mm_add_ps(_mm_loadu_ps(dst),_mm_max_ps(values,_mm_setzero_ps())));
 }
 #endif
+/* The caller supplies 32 initialized scratch lanes. The vector path
+   may touch the next multiple of four, but only width pixels are used. */
 static inline void small_span(float *coverage,int left,unsigned width,double a,double b) {
-#if defined(__SSE2__) || defined(_M_X64)
+#ifdef EXR_SPAN_SSE2
   if(width<=8) {
     cover_four(coverage,left,a,b);
     if(width>4) cover_four(coverage+4,left+4,a,b);
@@ -369,7 +372,8 @@ static inline void small_span(float *coverage,int left,unsigned width,double a,d
   for(int k=span.first+1;k<span.last;k++) coverage[k]+=1;
   if(span.first!=span.last) coverage[span.last]+=span.c_last;
 }
-/* Gather glyph crossings before touching the bitmap. A dense line
+/* Only opaque sources with normal blending reach this path.
+   Gather glyph crossings before touching the bitmap. A dense line
    falls back without charging work or painting a partial glyph. */
 static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                       int left,int top,unsigned width,unsigned height,uint32_t color,exr_composite_state *state,
@@ -393,7 +397,7 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
     /* Coordinates were bounded by 1e7 in fill_blend. Truncation already
        rounds negative values up and leaves integral endpoints unchanged. */
     int first,end;
-#if defined(__SSE2__) || defined(_M_X64)
+#ifdef EXR_SPAN_SSE2
     /* Convert both endpoints to quarter rows. Correct truncation
        independently in each lane, including negative coordinates. */
     __m128d y=_mm_set_pd(edge->y1,edge->y0);
@@ -472,10 +476,16 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
     }
     unsigned char *dst=bitmap->pixels+(size_t)(top+y)*bitmap->stride+4*left;
     for(unsigned x=0;x<width;x++) if(coverage[x]>0) {
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
       /* Multiplication by 255 and scaling by 1/4 round once in float.
          Values just below 0.5 must not round up when adding 0.5f. */
       float value=coverage[x]*63.75f;
       unsigned a=value<.5f ? 0 : value>=255 ? 255 : (unsigned)(value+.5f);
+#else
+      /* On extended-precision targets an assignment to float here
+         could move a value across a half-byte rounding boundary. */
+      unsigned a=coverage[x]>=4 ? 255 : (unsigned)(coverage[x]*255/4+.5);
+#endif
       if(!a) continue;
       unsigned char *p=dst+4*x;
       if(state) {
