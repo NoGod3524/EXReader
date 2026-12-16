@@ -2,6 +2,85 @@
 
 Yinuo Xu · 2026-12-15
 
+## CMYK outline follow-up
+
+The [final candidate](https://github.com/NoGod3524/EXReader/commit/15c6fd9a0) keeps the group changes and last-face lookup from the group experiment below. It removes the trial bitmap cache. A diagnostic build counted 122,853 outline draws among 143,092 glyph events on prices-0003, with just 953 phase hits. On prices-0002 and prices-0016 the counts were zero and two hits respectively. The dominant CMYK text path uses vector outlines. The revised curve code shares the endpoint calculation between cubic control points and keeps the original projection order. Vector edge bounds retain the same finite range and exclusive far edges.
+
+The [fresh-process comparison](native-curves.jsonl) uses the identical baseline DLL from [bdeded51d](https://github.com/NoGod3524/EXReader/commit/bdeded51d) as the preceding experiment. All four readers processed the same 40 PDFs and 595 pages on Windows x64 at 640 px. Per document, one initial pass was followed by two timed passes. P95 is the third slowest whole-document median and P99 the maximum. Totals sum the 40 medians.
+
+| Reader | Whole P50 / P95 / P99 (ms) | Total (s) | First page P50 / P95 / P99 (ms) |
+| --- | ---: | ---: | ---: |
+| EXReader before | 137.60 / 414.55 / 568.19 | 7.387 | 17.79 / 66.52 / 86.20 |
+| EXReader final | 124.94 / 414.37 / 574.10 | 7.309 | 17.24 / 58.19 / 80.70 |
+| PDFium | 131.79 / 363.82 / 579.44 | 7.121 | 35.26 / 67.58 / 323.90 |
+| MuPDF | 144.41 / 467.17 / 538.14 | 7.511 | 51.75 / 91.58 / 312.86 |
+
+P95 moved less than 0.2 ms on register39-0003. P99 rose 1.0% on acl24-0003. Total time fell 1.1%. The final build finished sooner on 19 files against the baseline and on 25 against each reference.
+
+### Eight rotations of the final build
+
+The [repeat comparison](repeat-curves.jsonl) rotated all four readers through each position twice after warm-up. It includes open, render and RGBA transfer. Hashing and file reads were outside the timer. Each reader had to reproduce all of its pages and the two EXReader versions had to match on every round.
+
+| Reader | Whole P50 / P95 / P99 (ms) | Total (s) |
+| --- | ---: | ---: |
+| EXReader before | 137.32 / 427.26 / 608.70 | 7.321 |
+| EXReader final | 126.52 / 414.95 / 552.88 | 7.022 |
+| PDFium | 133.33 / 382.79 / 531.41 | 6.652 |
+| MuPDF | 150.42 / 373.26 / 572.19 | 7.045 |
+
+Across the eight rotations P95 fell 2.9%, P99 fell 9.2% and the total fell 4.1%. The final build beat its baseline on 28 documents, PDFium on 23 and MuPDF on 26. Both reference engines retained lower P95. PDFium also retained lower P99 and total time. The small total-time lead over MuPDF was 24 ms across 40 documents. The fresh-process results above show why the improvement in the maximum should be interpreted cautiously.
+
+| Document | Before (ms) | Final (ms) | PDFium (ms) | MuPDF (ms) | Rounds faster than baseline |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 358.00 | 332.17 | 304.88 | 373.26 | 8/8 |
+| acl24-0003 | 608.70 | 552.88 | 382.79 | 553.18 | 8/8 |
+| alg-0007 | 481.48 | 460.57 | 300.03 | 306.41 | 8/8 |
+| prices-0002 | 355.78 | 328.41 | 268.39 | 266.75 | 8/8 |
+| prices-0003 | 366.44 | 345.88 | 271.89 | 266.68 | 7/8 |
+| prices-0016 | 427.26 | 396.58 | 312.30 | 302.38 | 7/8 |
+| register39-0003 | 423.60 | 414.95 | 531.41 | 572.19 | 3/8 |
+
+These are targeted regression cases from the panel. Both references were faster on all three tables. The slowest paper mixes text, images and transparency groups. Whole-document measurements cannot attribute an individual speedup to the group compositor.
+
+## Repeated digits and transparency groups
+
+The [fresh-process run](native-groups.jsonl) compares [bdeded51d](https://github.com/NoGod3524/EXReader/commit/bdeded51d) with [fa26de5c3](https://github.com/NoGod3524/EXReader/commit/fa26de5c3) on Windows x64 with GCC Release. Both builds rendered the same 40 documents and 595 pages at 640 px. Document timings include open and render. P95 is the third slowest document median, P99 is the slowest, and the total sums all 40 medians.
+
+The painter reuses small glyph masks at identical horizontal and vertical 26.6 offsets. A new outline invalidates all old phases for that slot. A hit still pays the full raster work charge. Small paths inside groups use the compact scan converter with the additional group charge. Normal blending over the original opaque backdrop avoids fetching the same pixel twice. The tests compare translated glyphs against fresh masks, and group pixels, float buffers and work charges against the general path.
+
+| Reader | Whole P50 / P95 / P99 (ms) | Total (s) | First page P50 / P95 / P99 (ms) |
+| --- | ---: | ---: | ---: |
+| EXReader before | 137.50 / 424.82 / 581.46 | 7.729 | 18.51 / 72.76 / 153.14 |
+| EXReader candidate | 135.14 / 406.24 / 655.31 | 7.696 | 19.20 / 70.69 / 84.52 |
+| PDFium | 135.65 / 389.97 / 565.07 | 7.305 | 37.18 / 65.12 / 256.34 |
+| MuPDF | 153.08 / 378.34 / 656.60 | 7.744 | 49.06 / 98.69 / 277.03 |
+
+Each reader used a fresh process per file, one warm-up and two timed runs. P95 fell 4.4% as prices-0016 dropped from 424.82 to 363.82 ms and register39-0003 took its place. P99 rose 12.7% on acl24-0003. The other paper, alg-0007, moved from 504.06 to 505.18 ms. The candidate beat the baseline on 21 documents, PDFium on 24 and MuPDF on 27.
+
+### Eight rotations with resident readers
+
+The [repeat](repeat-groups.jsonl) used the same four readers in one process. After one warm-up for each file and reader, every reader occupied each position twice. Opening a document and transferring its pixels were timed. File reads, hashing and close were outside the timer. The two EXReader builds had to match on every page across every round.
+
+| Reader | Whole P50 / P95 / P99 (ms) | Total (s) |
+| --- | ---: | ---: |
+| EXReader before | 131.10 / 441.16 / 523.67 | 7.244 |
+| EXReader group candidate | 130.62 / 428.26 / 522.03 | 7.293 |
+| PDFium | 133.36 / 385.03 / 572.05 | 6.648 |
+| MuPDF | 149.10 / 400.45 / 551.89 | 6.966 |
+
+The repeat showed 2.9% lower P95, 0.3% lower P99 and 0.7% higher total time. The candidate beat its baseline on 20 files, PDFium on 22 and MuPDF on 24. Its maximum shifted to alg-0007. A lower maximum than the two references in this repeat did not carry over to the fresh-process run.
+
+| Document | Before (ms) | Group candidate (ms) | Rounds faster than baseline |
+| --- | ---: | ---: | ---: |
+| acl24-0002 | 401.18 | 361.55 | 7/8 |
+| acl24-0003 | 523.67 | 514.45 | 5/8 |
+| alg-0007 | 508.04 | 522.03 | 3/8 |
+| prices-0002 | 359.57 | 382.09 | 0/8 |
+| prices-0003 | 335.46 | 343.43 | 1/8 |
+| prices-0016 | 362.51 | 377.73 | 0/8 |
+
+The three tables finished faster in the fresh-process run, but lost 23 of 24 paired rounds with resident readers. This prompted a separate check of vector outlines in CMYK text.
+
 ## Scan, paper and transparency regression
 
 The [fresh-process panel](native-throughput.jsonl) compared [3bf209c46](https://github.com/NoGod3524/EXReader/commit/3bf209c46) and [ad59aaec5](https://github.com/NoGod3524/EXReader/commit/ad59aaec5) on Windows x64 with GCC Release, at 640 px. The patch reuses sampling weights across scanlines, resolves indexed colors on first use, avoids redundant conversions on identity RGB and gray images, and skips untouched areas of non-isolated groups when the parent has no composite state. Small glyph paths store crossing signs separately and use a two-hit shortcut.

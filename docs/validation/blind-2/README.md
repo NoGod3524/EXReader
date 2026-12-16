@@ -6,6 +6,12 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### CMYK outlines and group compositing
+
+The [group experiment](regression-groups.jsonl) and [final outline build](regression-curves.jsonl) each processed all 2,000 documents and 40,280 pages at 640 px. Every pixel and text hash matched the preceding run, with seven unchanged white pages and the single source replacement character in acl24-0185. Both builds passed 605 CTest cases.
+
+The [timing comparison](PERFORMANCE.md) records the table regressions in the intermediate build and the follow-up after removal of its low-hit bitmap cache. On the 40-document panel, eight rotations gave 2.9% lower P95 and 9.2% lower P99 for the final build against its baseline. The fresh-process run showed almost unchanged P95 and 1.0% higher P99. Both references retained lower P95 in the eight-rotation comparison.
+
 ### Scan and paper regression
 
 [ad59aaec5](https://github.com/NoGod3524/EXReader/commit/ad59aaec5) completed [2,000 files and 40,280 pages](regression-throughput.jsonl) at 640 px. Every pixel and text hash matched the prior run. The same seven white pages and one source U+FFFD in acl24-0185 remain. All 605 CTest cases passed. The [timing report](PERFORMANCE.md) includes both the fresh-process panel and eight rotations of the four readers. The archival scan improved in both. Whole-document P95 varied by protocol and P99 remained above the baseline.

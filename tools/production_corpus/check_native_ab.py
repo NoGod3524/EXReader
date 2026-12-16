@@ -39,7 +39,12 @@ def audit(path, prior=None):
         check(runs["native"].get("white_targets") == runs["baseline"].get("white_targets"), name)
     if prior is not None:
         old_meta, *old_rows = map(json.loads, prior.read_bytes().splitlines())
-        if "base23.dll" in meta["files"]:
+        if "base25.dll" in meta["files"]:
+            check(meta["git"] == "15c6fd9a0972a9f03b2a2a78dd9be08cb31bea0e", "curves build")
+            check(meta["files"]["base25.dll"] == old_meta["files"]["base24.dll"], "different baseline")
+        elif "base24.dll" in meta["files"]:
+            check(meta["git"] == "fa26de5c32f150125e3aa8b7a2a03f3c37eb7b8e", "group build")
+        elif "base23.dll" in meta["files"]:
             check(meta["git"] == "ad59aaec5f5b26cce9e53e85a5b0dbc26f8f2963", "throughput build")
         elif "base22.dll" in meta["files"]:
             check(meta["git"] == "d28084aee77eb067d895a81d5be2c76054f5be6f", "tail build")
@@ -54,7 +59,7 @@ def audit(path, prior=None):
             for digest in ("rgba_sha256", "text_sha256"):
                 check(old["runs"]["native"][digest] == row["runs"]["native"][digest],
                       f"optimization changed {digest} on {row['id']}")
-                if {"base18.dll", "base22.dll", "base23.dll"}.intersection(meta["files"]):
+                if {"base18.dll", "base22.dll", "base23.dll", "base24.dll", "base25.dll"}.intersection(meta["files"]):
                     check(row["runs"]["baseline"][digest] == row["runs"]["native"][digest],
                           f"baseline mismatch on {row['id']}")
     times = {}
@@ -114,11 +119,11 @@ def check_first_page():
     return actual
 
 
-def check_whole_repeat():
+def check_whole_repeat(panel_name, repeat_name):
     base = ROOT / "blind-2"
-    panel = (base / "native-throughput.jsonl").read_bytes().replace(b"\r\n", b"\n")
+    panel = (base / panel_name).read_bytes().replace(b"\r\n", b"\n")
     source, *expected = map(json.loads, panel.splitlines())
-    meta, *rows, end = map(json.loads, (base / "repeat-whole.jsonl").read_bytes().splitlines())
+    meta, *rows, end = map(json.loads, (base / repeat_name).read_bytes().splitlines())
     check(meta["panel"] == sha256(panel).hexdigest() and meta["git"] == source["git"], "repeat panel")
     check(meta["rounds"] == 8 and meta["width"] == 640 and meta["start"] < end["end"], "repeat protocol")
     check(len(rows) == len(expected) == 40, "repeat count")
@@ -151,6 +156,10 @@ if __name__ == "__main__":
                    "jbig2": audit(ROOT / "blind-2/native-jbig2.jsonl"),
                    "tail": audit(ROOT / "blind-2/native-tail.jsonl", ROOT / "blind-2/native-jbig2.jsonl"),
                    "throughput": audit(ROOT / "blind-2/native-throughput.jsonl", ROOT / "blind-2/native-tail.jsonl"),
-                   "whole_repeat": check_whole_repeat(),
+                   "whole_repeat": check_whole_repeat("native-throughput.jsonl", "repeat-whole.jsonl"),
+                   "groups": audit(ROOT / "blind-2/native-groups.jsonl", ROOT / "blind-2/native-throughput.jsonl"),
+                   "groups_repeat": check_whole_repeat("native-groups.jsonl", "repeat-groups.jsonl"),
+                   "curves": audit(ROOT / "blind-2/native-curves.jsonl", ROOT / "blind-2/native-groups.jsonl"),
+                   "curves_repeat": check_whole_repeat("native-curves.jsonl", "repeat-curves.jsonl"),
                    "first_repeat_ms": check_first_page()}
     print(json.dumps(summary, indent=2))
