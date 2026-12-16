@@ -1076,11 +1076,12 @@ def check_type1_collisions(sdk, path):
         for i in range(40):
             names = ' '.join(('/A', '/Q', '/fi', '/space')[(p+i+j) % 4] for j in range(10))
             width = 450 + 20*p + i
-            face = book.obj(f'<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+EXRPDFTest '
-                            f'/FirstChar 65 /LastChar 74 /Widths [{" ".join([str(width)]*10)}] '
-                            f'/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 {names}] >> '
-                            f'/FontDescriptor << /Flags 32 /FontFile3 {program} >> >>')
-            fonts.append(f'/F{i} {face}')
+            face = (f'<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+EXRPDFTest '
+                    f'/FirstChar 65 /LastChar 74 /Widths [{" ".join([str(width)]*10)}] '
+                    f'/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 {names}] >> '
+                    f'/FontDescriptor << /Flags 32 /FontFile3 {program} >> >>')
+            # Include both inline dictionaries and indirect objects.
+            fonts.append(f'/F{i} {face if i % 2 else book.obj(face)}')
             ops.append(f'/F{i} 12 Tf 1 0 0 1 {5+100*(i%4)} {10+18*(i//4)} Tm (ABCDEFGHIJ) Tj')
         book.page(' '.join(ops) + ' ET', '/Font << ' + ' '.join(fonts) + ' >>', box='0 0 410 190')
     path.write_bytes(book.finish())

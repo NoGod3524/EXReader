@@ -2,6 +2,48 @@
 
 Yinuo Xu · 2026-12-15
 
+## Dense typesetting and mixed transparency · 2026-12-16 UTC
+
+[Engine ab3eb377a](https://github.com/NoGod3524/EXReader/commit/ab3eb377a) was tested against a fresh Release build of [fa0bd972f](https://github.com/NoGod3524/EXReader/commit/fa0bd972f). A densely typeset paper alternated enough embedded Type 1 dictionaries to evict frequently used entries. In the tables, the costly operations included covering two adjacent stems and compositing the mixed-opacity edges of text over an opaque page.
+
+The per-file tables now check up to eight slots. Program inspections keep 128 dictionary entries. The CMYK outline table holds at most 1,024 entries of up to 64 commands each, with an attempted shrink to the actual command count on insertion. The worst-case allocation for commands on x64 rises from 1.75 to 3.50 MiB per active document. The drawing code still checks dictionary and byte identity and reserves the original face and work costs. Four sorted crossings with nonzero winding fill both outside intervals. Only the middle interval depends on the first two signs. An SSE2 compositor checks all 32 destination alphas before storing anything and returns the transparent-pixel work refund. A partial block, nonopaque backdrop or unsupported target keeps the portable path.
+
+[Fresh processes](native-glyphs.jsonl) and [eight resident rotations](repeat-glyphs.jsonl) cover the same 40 files, with all pages rendered at 640 px. Each row uses document medians, nearest-rank percentiles and the sum of those medians. P95 is the third slowest document and P99 is the maximum. These repeated cases are now regression inputs.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 133.93 / 416.45 / 503.33 | 7.120 | 117.07 / 382.25 / 427.80 | 6.266 |
+| EXReader after | 126.83 / 395.95 / 633.75 | 6.760 | 118.09 / 324.84 / 424.42 | 6.051 |
+| PDFium | 135.50 / 409.35 / 773.36 | 7.510 | 123.72 / 342.08 / 549.93 | 6.523 |
+| MuPDF | 174.25 / 418.51 / 548.85 | 7.780 | 131.26 / 347.07 / 549.13 | 6.849 |
+
+In the rotation, EXReader beat PDFium on 28 documents and MuPDF on 30. P95 improved by 15.0% and P99 by 0.8%. The median increased by 1.02 ms. The fresh run had a different maximum. Both candidate trials of acl24-0003 took over 616 ms, up from 421 and 438 ms. The resulting fresh P99 was 84.90 ms slower than MuPDF. The eight rotations did not reproduce the magnitude of that slowdown.
+
+The [fixed-core rotation](fixed-glyphs.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 140.08 | 456.26 | 461.95 | 7.305 | 33 / 40 |
+| EXReader after | 142.09 | 384.86 | 452.14 | 6.988 | — |
+| PDFium | 136.77 | 419.76 | 637.55 | 7.145 | 24 / 40 |
+| MuPDF | 145.89 | 394.20 | 591.99 | 7.618 | 27 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 253.86 → 252.42 | 6 / 8 | 297.34 → 290.70 | 7 / 8 | 297.81 / 370.88 |
+| acl24-0003 | 387.60 → 375.90 | 5 / 8 | 458.33 → 452.14 | 7 / 8 | 372.64 / 546.07 |
+| acl24-0016 | 246.56 → 252.60 | 5 / 8 | 288.81 → 284.45 | 6 / 8 | 175.74 / 213.79 |
+| alg-0007 | 382.25 → 317.59 | 8 / 8 | 461.95 → 384.86 | 8 / 8 | 330.84 / 340.39 |
+| prices-0002 | 278.23 → 264.75 | 7 / 8 | 319.22 → 297.10 | 8 / 8 | 272.10 / 267.93 |
+| prices-0003 | 311.45 → 287.29 | 7 / 8 | 323.97 → 302.14 | 8 / 8 | 260.99 / 251.95 |
+| prices-0016 | 343.71 → 308.00 | 6 / 8 | 363.07 → 333.89 | 8 / 8 | 290.39 / 285.87 |
+| register39-0003 | 427.80 → 424.42 | 4 / 8 | 456.26 → 451.43 | 4 / 8 | 637.55 / 591.99 |
+| register39-0024 | 331.39 → 324.84 | 5 / 8 | 372.63 → 367.86 | 5 / 8 | 419.76 / 357.11 |
+
+On processor 6, all 32 paired trials for alg-0007 and the three price tables were faster than the reference build. The paper improved by 16.7% and the table medians improved by 6.7–8.0%. Both competitors still finished each of those four documents faster. The 40-document P95 and P99 rankings favored EXReader under both rotation protocols, with a 9.34 ms P95 margin over MuPDF in the fixed-core run. PDFium had the lowest fixed-core median. The fixed comparison can be reproduced by adding `--cpu 6` to the [whole-document benchmark](../../../tools/hell_corpus/repeat_whole.py), using a separate output path.
+
+The [2,000-document regression](regression-glyphs.jsonl) matched all 40,280 page renders and the extracted text digests of the prior run, including seven white pages and one source replacement character. All 605 native tests passed. The new tests compare 160 font dictionaries (also checked with a mix of inline and indirect definitions) on repeated and reordered pages, 10,000 combinations of four crossings against the general fill path, and unaligned rows with mixed alpha, full backdrops and a single nonopaque lane. A local SIMD check also compared all 16,777,216 source, backdrop and alpha triples with the scalar arithmetic. A source WASM rebuild passed the extended direct, worker and range tests under Node. The module was 2,432,048 bytes raw and 1,045,045 bytes Brotli-compressed. The checked-in release binaries are unchanged.
+
 ## Complex figures and palettes · 2026-12-16 UTC
 
 [Engine 30fe0f5d5](https://github.com/NoGod3524/EXReader/commit/30fe0f5d5) was paired with a Release rebuild of [d28b69883](https://github.com/NoGod3524/EXReader/commit/d28b69883). In acl24-0003 the same ICC profile underlies several different indexed figures on page 2. On page 16 the soft masks include a black matte. For a strongly reduced image, many of the full-resolution samples never contribute to a pixel.

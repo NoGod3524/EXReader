@@ -21,6 +21,31 @@ class MuPDF(Reference):
     pdfium = False
 
 
+def pin_reader_process(cpu):
+    """Leave other applications and the launching shell untouched."""
+    if cpu < 0:
+        raise ValueError("expected a non-negative logical processor")
+    if os.name == "nt":
+        import ctypes as c
+        if cpu >= 8 * c.sizeof(c.c_size_t):
+            raise ValueError("processor outside the current group")
+        kernel = c.WinDLL("kernel32", use_last_error=True)
+        process = c.c_void_p(-1)
+        mask, system = c.c_size_t(), c.c_size_t()
+        if not kernel.SetProcessAffinityMask(process, c.c_size_t(1 << cpu)):
+            raise c.WinError(c.get_last_error())
+        if not kernel.GetProcessAffinityMask(process, c.byref(mask), c.byref(system)):
+            raise c.WinError(c.get_last_error())
+        if mask.value != 1 << cpu:
+            raise RuntimeError("unexpected processor mask")
+    elif hasattr(os, "sched_setaffinity"):
+        os.sched_setaffinity(0, {cpu})
+        if os.sched_getaffinity(0) != {cpu}:
+            raise RuntimeError("unexpected processor mask")
+    else:
+        raise RuntimeError("processor affinity is unavailable")
+
+
 def trial(reader, data, pages):
     hashes = sha256()
     try:
@@ -46,7 +71,12 @@ def main():
     parser = ArgumentParser(description=__doc__)
     for key in ("work", "baseline", "panel", "out"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--cpu", type=int, help="pin all four readers to one logical processor")
     args = parser.parse_args()
+    settings = {}
+    if args.cpu is not None:
+        pin_reader_process(args.cpu)
+        settings["cpu"] = args.cpu
     work, out = args.work.resolve(), args.out.resolve()
     panel = args.panel.read_bytes().replace(b"\r\n", b"\n")
     meta, *rows = map(json.loads, panel.splitlines())
@@ -65,7 +95,7 @@ def main():
             engines[name] = ctor(libs.get(name))
             stack.callback(engines[name].destroy)
         print(json.dumps(dict(start=timestamp(), panel=sha256(panel).hexdigest(),
-                              git=meta["git"], rounds=8, width=640)), file=stream)
+                              git=meta["git"], rounds=8, width=640, **settings)), file=stream)
         for i, row in enumerate(rows):
             doc = docs[row["id"]]
             path = (work / "corpus" / doc["file"]).resolve()

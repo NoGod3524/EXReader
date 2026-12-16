@@ -119,14 +119,25 @@ def check_first_page():
     return actual
 
 
-def check_whole_repeat(panel_name, repeat_name):
+FIXED_CPUS = {"glyphs": 6}
+
+
+def check_whole_repeat(panel_name, repeat_name, cpu=None):
     base = ROOT / "blind-2"
     panel = (base / panel_name).read_bytes().replace(b"\r\n", b"\n")
     source, *expected = map(json.loads, panel.splitlines())
     meta, *rows, end = map(json.loads, (base / repeat_name).read_bytes().splitlines())
     check(meta["panel"] == sha256(panel).hexdigest() and meta["git"] == source["git"], "repeat panel")
     check(meta["rounds"] == 8 and meta["width"] == 640 and meta["start"] < end["end"], "repeat protocol")
+    check(meta.get("cpu") == cpu, "unexpected processor selection")
     check(len(rows) == len(expected) == 40, "repeat count")
+    if cpu is not None:
+        normal = (base / repeat_name.replace("fixed-", "repeat-", 1)).read_bytes().splitlines()
+        check(len(normal) == len(rows) + 2, "missing paired repeat")
+        for row, raw in zip(rows, normal[1:-1]):
+            other = json.loads(raw)
+            check(row["id"] == other["id"] and row["hashes"] == other["hashes"],
+                  row["id"] + " processor parity")
     engines = ["baseline", "native", "pdfium", "mupdf"]
     times = {key: [] for key in engines}
     for i, (row, ref) in enumerate(zip(rows, expected)):
@@ -165,5 +176,7 @@ if __name__ == "__main__":
                 summary["whole_repeat"] = check_whole_repeat(panel.name, "repeat-whole.jsonl")
             elif name not in ("profile", "tail"):
                 summary[name + "_repeat"] = check_whole_repeat(panel.name, f"repeat-{name}.jsonl")
+            if name in FIXED_CPUS:
+                summary[name + "_fixed"] = check_whole_repeat(panel.name, f"fixed-{name}.jsonl", FIXED_CPUS[name])
             prior = panel
     print(json.dumps(summary, indent=2))
