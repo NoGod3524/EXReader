@@ -27,6 +27,9 @@ void exr_vector_polyline_free(exr_vector_polyline *path);
 exr_status exr_vector_flatten_spare(const exr_vector_segment *segments,size_t count,const double transform[6],
                                double tolerance,exr_vector_polyline *out,exr_raster_work *work,
                                const exr_control *control,exr_error *error,exr_vector_polyline *spare);
+/* Only callback-free fills with tolerance .125. Zero requests the regular path. */
+size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,const double matrix[6],
+                             exr_vector_edge edges[64],exr_raster_work *work);
 /* The caller frees *out only when it differs from the supplied edge buffer. */
 exr_status exr_vector_edges_buffered(const exr_vector_polyline *path,int close_open,exr_vector_edge **out,
                              size_t *count,exr_raster_work *work,const exr_control *control,exr_error *error,

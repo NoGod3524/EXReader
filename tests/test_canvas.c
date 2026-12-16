@@ -312,6 +312,39 @@ static void plot_markers(void) {
     exr_canvas_free(c);
   }
 }
+static void compact_group_fill(void) {
+  exr_canvas_config config={0};
+  exr_canvas *pair[2]={NULL,NULL};
+  config.width=128;config.height=96;config.background=0xffeeddff;
+  exr_draw_style style=exr_draw_style_defaults();
+  exr_path_segment shape[10],clip[5];
+  rectangle(shape,0,0,6,7);
+  shape[1]=(exr_path_segment){EXR_PATH_CUBIC,{{1,3},{3,-2},{6,0}}};
+  rectangle(shape+5,1,1,3,3);
+  rectangle(clip,3.25,3.5,118.25,89);
+  style.flags=EXR_DRAW_FILL;style.fill=255;
+  for(unsigned i=0;i<2;i++) {
+    exr_canvas *c=NULL;
+    OK(exr_canvas_create(&config,&c,&error));pair[i]=c;
+    c->fixed_bitmap=1;
+    if(i) c->control.cancelled=never_cancel;
+    OK(exr_canvas_path(c,shape,5,NULL,&style,&error));
+    CHECK(c->spare_fill.point_capacity>=64 && c->spare_fill.contour_capacity>=64);
+    OK(exr_canvas_clip(c,clip,5,NULL,EXR_FILL_NONZERO,&error));
+    OK(exr_canvas_begin_group(c,1,EXR_BLEND_NORMAL,EXR_GROUP_ISOLATED|EXR_GROUP_RGB,&error));
+    for(unsigned j=0;j<64;j++) {
+      double m[]={j&1 ? -1 : 1,.125,j&4 ? .5 : 0,1,1+(j%8)*17.125,1+(j/8)*12.25};
+      style.rule=j&2 ? EXR_FILL_EVENODD : EXR_FILL_NONZERO;
+      style.fill=j&8 ? 0x9c3266bbu : 255;
+      OK(exr_canvas_path(c,shape,10,m,&style,&error));
+    }
+    OK(exr_canvas_end_layer(c,1,&error));
+    style=exr_draw_style_defaults();style.flags=EXR_DRAW_FILL;style.fill=255;
+  }
+  CHECK(pair[0]->work.used==pair[1]->work.used);
+  CHECK(!memcmp(pair[0]->bitmap.pixels,pair[1]->bitmap.pixels,(size_t)128*96*4));
+  exr_canvas_free(pair[0]);exr_canvas_free(pair[1]);
+}
 static void retained_fill(void) {
   exr_canvas *fast=create(0),*cold=create(0);
   exr_path_segment path[5];
@@ -337,7 +370,7 @@ static void retained_fill(void) {
 }
 int main(void) {
   plot_markers();
-  retained_fill();
+  retained_fill();compact_group_fill();
   fractional_clip_rows(0); fractional_clip_rows(1); fractional_full_span_clip(); backgrounds(); clip_and_ownership();
   stroke_and_images(); drawing_sink(); failures(); group_churn(); sparse_isolated_group();
   path_cache_and_solid_clip(0); path_cache_and_solid_clip(1);

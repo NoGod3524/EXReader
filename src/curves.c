@@ -29,10 +29,15 @@ static int contour(flatten_reader *r,exr_vector_point p) {
      !exr_grow((void **)&path->contours,&path->contour_capacity,path->contour_count+1,sizeof(*path->contours))) return fail(r,EXR_MEMORY,"Vector contour allocation failed");
   path->contours[path->contour_count++]=(exr_vector_contour){path->point_count,0,0}; return point(r,p);
 }
-static int transformed(flatten_reader *r,exr_vector_point p,const double *matrix,exr_vector_point *out) {
-  if(!(fabs(p.x)<=1e7 && fabs(p.y)<=1e7)) return fail(r,EXR_ARGUMENT,"Invalid vector curve coordinates");
+static inline exr_status transform_point(exr_vector_point p,const double *matrix,exr_vector_point *out) {
+  if(!(fabs(p.x)<=1e7 && fabs(p.y)<=1e7)) return EXR_ARGUMENT;
   out->x=matrix[0]*p.x+matrix[2]*p.y+matrix[4]; out->y=matrix[1]*p.x+matrix[3]*p.y+matrix[5];
-  if(!(fabs(out->x)<=1e7 && fabs(out->y)<=1e7)) return fail(r,EXR_LIMIT,"Transformed vector coordinates exceed budget");
+  return fabs(out->x)<=1e7 && fabs(out->y)<=1e7 ? EXR_OK : EXR_LIMIT;
+}
+static int transformed(flatten_reader *r,exr_vector_point p,const double *matrix,exr_vector_point *out) {
+  exr_status status=transform_point(p,matrix,out);
+  if(status==EXR_ARGUMENT) return fail(r,status,"Invalid vector curve coordinates");
+  if(status==EXR_LIMIT) return fail(r,status,"Transformed vector coordinates exceed budget");
   return 1;
 }
 static inline double distance_squared(exr_vector_point p,exr_vector_point a,double dx,double dy,double denominator) {
@@ -67,6 +72,23 @@ static inline int curve_flat(exr_vector_point b,exr_vector_point c,exr_vector_po
 }
 static exr_vector_point midpoint(exr_vector_point a,exr_vector_point b) {
   return (exr_vector_point){(a.x+b.x)*.5,(a.y+b.y)*.5};
+}
+static inline void split_curve(curve_half *right,unsigned depth,unsigned degree,exr_vector_point start,
+                               exr_vector_point *b,exr_vector_point *c,exr_vector_point *end) {
+  right->depth=depth;right->end=*end;
+  exr_vector_point a=midpoint(start,*b);
+  if(degree==2) {
+    right->b=midpoint(*b,*end);
+    right->c=*end;
+    *end=midpoint(a,right->b);
+  } else {
+    exr_vector_point mid=midpoint(*b,*c);
+    right->c=midpoint(*c,*end);
+    right->b=midpoint(mid,right->c);
+    *c=midpoint(a,mid);
+    *end=midpoint(*c,right->b);
+  }
+  *b=a;
 }
 /* De Casteljau at one half. Follow the left branch in place and save
    only the right half at each depth, in the original evaluation order. */
@@ -117,22 +139,68 @@ static int curve(flatten_reader *r,const exr_vector_point p[3],unsigned degree,d
       r->work->used=used;
       return fail(r,EXR_LIMIT,"Vector curve subdivision exceeds depth budget");
     }
-    curve_half *right=&stack[count++];
-    right->depth=++depth;right->end=end;
-    exr_vector_point a=midpoint(start,b);
-    if(degree==2) {
-      right->b=midpoint(b,end);
-      right->c=end;
-      end=midpoint(a,right->b);
-    } else {
-      exr_vector_point mid=midpoint(b,c);
-      right->c=midpoint(c,end);
-      right->b=midpoint(mid,right->c);
-      c=midpoint(a,mid);
-      end=midpoint(c,right->b);
-    }
-    b=a;
+    split_curve(&stack[count++],++depth,degree,start,&b,&c,&end);
   }
+}
+/* A small fill has exactly one edge per point, including each closing
+   edge. Build those edges as we subdivide and keep the horizontal ones
+   for the x bounds. Unsupported paths and insufficient budgets leave
+   the work counter untouched for the ordinary flattening path. */
+size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,const double matrix[6],
+                             exr_vector_edge edges[64],exr_raster_work *work) {
+  if(!segments || !matrix || !edges || !work || !count || count>64 || segments[0].verb!=EXR_VECTOR_MOVE) return 0;
+  for(unsigned j=0;j<6;j++) if(!(fabs(matrix[j])<=1e7)) return 0;
+  /* Charge every command, curve subdivision node and contour here.
+     Edge construction adds one unit per point at the end. */
+  size_t points=0,first=0,charge=count;
+  exr_vector_point start={0},origin={0};
+  for(size_t i=0;i<count;i++) {
+    const exr_vector_segment *seg=segments+i;
+    if(seg->verb==EXR_VECTOR_CLOSE) {
+      if(i+1<count && segments[i+1].verb!=EXR_VECTOR_MOVE) return 0;
+      continue;
+    }
+    if((unsigned)seg->verb>EXR_VECTOR_CLOSE) return 0;
+    unsigned degree=seg->verb==EXR_VECTOR_CUBIC ? 3 : seg->verb==EXR_VECTOR_QUAD ? 2 : 1;
+    exr_vector_point p[3];
+    for(unsigned k=0;k<degree;k++)
+      if(transform_point(seg->points[k],matrix,&p[k])!=EXR_OK) return 0;
+    if(seg->verb==EXR_VECTOR_MOVE) {
+      if(i) {
+        if(first==points || points==64) return 0;
+        edges[points++]=(exr_vector_edge){start.x,start.y,origin.x,origin.y};
+      }
+      charge++;first=points;start=origin=p[0];
+      continue;
+    }
+    if(degree==1) {
+      if(points==64) return 0;
+      edges[points++]=(exr_vector_edge){start.x,start.y,p[0].x,p[0].y};
+      start=p[0];continue;
+    }
+    curve_half stack[32];
+    unsigned depth=0,n=0;
+    exr_vector_point b=p[0],c=p[1],end=p[degree-1];
+    for(;;) {
+      double dx=end.x-start.x,dy=end.y-start.y,denominator=dx*dx+dy*dy;
+      charge++;
+      if(curve_flat(b,c,start,degree,dx,dy,denominator,.125*.125)) {
+        if(points==64) return 0;
+        edges[points++]=(exr_vector_edge){start.x,start.y,end.x,end.y};
+        start=end;
+        if(!n) break;
+        const curve_half *right=&stack[--n];
+        b=right->b;c=right->c;end=right->end;depth=right->depth;
+      } else {
+        if(depth==32 || n==32) return 0;
+        split_curve(&stack[n++],++depth,degree,start,&b,&c,&end);
+      }
+    }
+  }
+  /* Keep the four-edge rectangle check in the canvas. */
+  if(first==points || points==64 || points==3) return 0;
+  edges[points++]=(exr_vector_edge){start.x,start.y,origin.x,origin.y};
+  return exr_vector_work(work,charge+points) ? points : 0;
 }
 void exr_vector_polyline_free(exr_vector_polyline *path) {
   if(path) { free(path->points); free(path->contours); memset(path,0,sizeof(*path)); }

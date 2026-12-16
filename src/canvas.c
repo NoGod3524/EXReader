@@ -1104,6 +1104,32 @@ static exr_status path_impl(exr_canvas *c,const exr_path_segment *segments,size_
        !cmyk_fill && !cmyk_stroke && !c->cmyk_groups && c->blend==EXR_BLEND_NORMAL && !masked_state(c)))) {
     return path_impl_cached(c,segments,count,transform,style,cmyk_fill,cmyk_stroke,e);
   }
+  /* Warm fixed-page canvases already have room for these points and
+     contours. Neither path can grow the retained buffers in this case. */
+  if(transform_arg && c->fixed_bitmap && style->flags==EXR_DRAW_FILL && !cmyk_fill &&
+     !c->cmyk_groups && !c->control.cancelled && !c->control.progress && count<=64 &&
+     c->spare_fill.point_capacity>=64 && c->spare_fill.contour_capacity>=64) {
+    exr_vector_edge edges[64];
+    size_t n=exr_vector_fill_edges(segments,count,transform,edges,&c->work);
+    if(n) {
+      if(active_damage(c)) {
+        double left=edges[0].x0,right=left,top=edges[0].y0,bottom=top;
+        for(size_t j=1;j<n;j++) {
+          double x=edges[j].x0,y=edges[j].y0;
+          if(x<left) left=x;
+          if(x>right) right=x;
+          if(y<top) top=y;
+          if(y>bottom) bottom=y;
+        }
+        mark_area(c,left,top,right,bottom);
+      }
+      exr_solid_clip cs;
+      status=exr_vector_fill_blend_ex(&c->bitmap,edges,n,style->rule,style->fill,NULL,(style->fill&255)/255.,
+        c->clip,c->blend,masked_state(c),&c->vector_scratch,NULL,solid_clip_info(c->clip,&cs),
+        &c->work,&c->control,e);
+      return finish(c,status,e);
+    }
+  }
   if(style->flags&EXR_DRAW_FILL)
     status=exr_vector_flatten_spare(segments,count,transform,.125,&flat,&c->work,&c->control,e,
                                     c->fixed_bitmap && count<=128 ? &c->spare_fill : NULL);

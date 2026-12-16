@@ -546,6 +546,58 @@ static void narrow_rows(void) {
   CHECK(calls==3 && work.used==2+8+6*5+4*4 && a[1+4+3]==255 && a[1+S+4+3]==0);
   exr_vector_scratch_free(&scratch);
 }
+static void compact_fill_edges(void) {
+  /* Closing an open contour must keep the horizontal edge, even
+     though it produces no scan crossings. Include both curve degrees. */
+  exr_vector_segment path[66]={0};
+  path[0].verb=EXR_VECTOR_MOVE;
+  path[0].points[0]=(exr_vector_point){1,1};
+  path[1].verb=EXR_VECTOR_LINE;
+  path[1].points[0]=(exr_vector_point){5,1};
+  path[2].verb=EXR_VECTOR_CUBIC;
+  path[2].points[0]=(exr_vector_point){7,2};
+  path[2].points[1]=(exr_vector_point){2,6};
+  path[2].points[2]=(exr_vector_point){1,4};
+  path[3].verb=EXR_VECTOR_CLOSE;
+  path[4].verb=EXR_VECTOR_MOVE;
+  path[4].points[0]=(exr_vector_point){2,2};
+  path[5].verb=EXR_VECTOR_QUAD;
+  path[5].points[0]=(exr_vector_point){3,5};
+  path[5].points[1]=(exr_vector_point){4,2};
+  for(unsigned i=0;i<8;i++) {
+    double m[6]={i&1 ? -1 : 1,i&2 ? .125 : 0,i&4 ? .25 : 0,1,8.125,2.625};
+    exr_vector_polyline poly={0};
+    exr_vector_edge fast[64],*edges=NULL;
+    size_t n=0;
+    exr_raster_work a={.used=249},b=a;
+    OK(exr_vector_flatten(path,6,m,.125,&poly,&a,NULL,&error));
+    OK(exr_vector_edges(&poly,1,&edges,&n,&a,NULL,&error));
+    CHECK(n>4 && n<=64);
+    b.limit=a.used-1;
+    CHECK(!exr_vector_fill_edges(path,6,m,fast,&b) && b.used==249);
+    b.limit=a.used;
+    CHECK(exr_vector_fill_edges(path,6,m,fast,&b)==n && b.used==a.used);
+    CHECK(!memcmp(fast,edges,n*sizeof(*edges)));
+    free(edges);exr_vector_polyline_free(&poly);
+  }
+  double m[6]={1,0,0,1,0,0};
+  exr_vector_edge edges[64];
+  exr_raster_work work={0};
+  for(unsigned i=1;i<=64;i++) {
+    path[i].verb=EXR_VECTOR_LINE;
+    path[i].points[0]=(exr_vector_point){i%8,i/8};
+  }
+  CHECK(!exr_vector_fill_edges(path,6,m,NULL,&work) && !work.used);
+  CHECK(!exr_vector_fill_edges(path,6,m,edges,NULL));
+  CHECK(!exr_vector_fill_edges(path,65,m,edges,&work) && !work.used);
+  CHECK(!exr_vector_fill_edges(path,4,m,edges,&work) && !work.used);
+  path[3].verb=EXR_VECTOR_CLOSE;
+  CHECK(!exr_vector_fill_edges(path,6,m,edges,&work) && !work.used);
+  path[3].verb=EXR_VECTOR_LINE;path[5].points[0].y=NAN;
+  CHECK(!exr_vector_fill_edges(path,6,m,edges,&work) && !work.used);
+  path[5].points[0].y=1;
+  CHECK(exr_vector_fill_edges(path,64,m,edges,&work)==64 && work.used==129);
+}
 static void segment_charges(void) {
   exr_vector_segment path[258]={0};
   const double matrix[]={1.5,.25,-.5,2,3,5};
@@ -932,7 +984,7 @@ int main(void) {
   }
   magnified_nearest_equivalence();
   small_path_equivalence();four_crossings();
-  narrow_rows();segment_charges();subdivision_boundaries();
+  narrow_rows();segment_charges();compact_fill_edges();subdivision_boundaries();
   composite_rows(); scanline_reference();unit_image_equivalence();quarter_turns();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;
   curves(); strokes(); dashes(); mask_fill_equivalence(); compound_spans(); stable_clip_rows(); rectangle_fill_equivalence(); rectangle_area(); rectangle(edges,1,1,5,5,0); OK(exr_vector_fill(&gray,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&work,NULL,&error)); CHECK(work.used>0);
