@@ -33,7 +33,8 @@ static document page(const char *dict,const char *content,const void *program,si
     "/Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>\nendobj\n");
   offset[4]=d.size; PRINT("4 0 obj\n<< /Type /Font %s >>\nendobj\n",dict);
   for(unsigned i=0;i<4;i++) {
-    offset[i+5]=d.size; PRINT("%u 0 obj\n<< /Length %zu >>\nstream\n",i+5,sizes[i]);
+    const char *type=i==1 && length>=4 && !memcmp(program,"OTTO",4) ? "/Subtype /OpenType " : "";
+    offset[i+5]=d.size; PRINT("%u 0 obj\n<< %s/Length %zu >>\nstream\n",i+5,type,sizes[i]);
     if(sizes[i]) { CHECK(sizes[i]<capacity-d.size); memcpy(d.data+d.size,streams[i],sizes[i]); d.size+=sizes[i]; }
     PRINT("\nendstream\nendobj\n");
   }
@@ -412,6 +413,36 @@ static void punctuation(FT_Library library,const char *dir) {
   }
   release(&h); release(&v); free(data);
 }
+static void type1_reuse(const char *dir) {
+  size_t size;
+  unsigned char *data=fixture(dir,"pdf-cubic.otf",&size);
+  const char *dict="/Subtype /Type1 /BaseFont /ABCDEF+EXRPDFTest /FirstChar 81 /LastChar 81 /Widths [500] "
+                   "/Encoding /WinAnsiEncoding /FontDescriptor << /Flags 32 /FontFile3 6 0 R >>";
+  /* The first glyph can replay its outline on a later render. Follow it
+     with gray text that needs the same face at a different scale. */
+  document d=page(dict,"BT 0 0 0 1 k /F 30 Tf 10 45 Td (QQ) Tj 0 g /F 12 Tf (QQ) Tj ET",data,size,NULL,NULL,0);
+  for(unsigned i=0;i<3;i++) {
+    OK(open_font(&d));
+    CHECK(exr_pdf_font_description(d.font)->program_size==size);
+    exr_pdf_character ch=one(&d,"Q",1);
+    CHECK(ch.width==500 && !strcmp(ch.text.utf8,"Q"));
+    exr_pdf_font_close(d.font);d.font=NULL;exr_pdf_operation_end(d.file);
+  }
+  exr_fixed_document *pdf=NULL;
+  OK(exr_fixed_open_memory(EXR_PDF,d.data,d.size,NULL,&pdf,&error));
+  exr_bitmap first={0},again={0};
+  OK(exr_fixed_render(pdf,0,1,NULL,&first,&error));
+  unsigned ink=0;
+  for(unsigned y=0;y<first.height;y++) for(unsigned x=0;x<first.width;x++) ink+=first.pixels[y*first.stride+4*x]<160;
+  CHECK(ink>10);
+  OK(exr_fixed_render(pdf,0,1,NULL,&again,&error));
+  CHECK(first.width==again.width && first.height==again.height && first.stride==again.stride &&
+        !memcmp(first.pixels,again.pixels,first.stride*first.height));
+  exr_bitmap_free(&again);
+  exr_fixed_render_options limited={.work_budget=1};
+  CHECK(exr_fixed_render_ex(pdf,0,1,&limited,&again,&error)==EXR_LIMIT && !again.pixels);
+  exr_bitmap_free(&first);exr_fixed_free(pdf);release(&d);free(data);
+}
 static void embedded(FT_Library library,const char *dir) {
   size_t size;
   unsigned char *data=fixture(dir,"glyph-only.ttf",&size);
@@ -429,7 +460,7 @@ static void embedded(FT_Library library,const char *dir) {
       /* Repeat each offset at another origin, then replace the shape.
          Bitmaps, coordinates and work limits must follow the cold path. */
       int phase=i/3;
-      double m[]={phase%2 ? .012 : .013,0,0,-.012,-3+phase/64.+(i%3)*9,8.5-phase/64.-(i%3)*11};
+      double m[]={phase%2 ? .012 : .013,0,0,phase%3 ? -.012 : -.015,-3+phase/64.+(i%3)*9,8.5-phase/64.-(i%3)*11};
       exr_bitmap expected,actual;
       int x,y,cx,cy;
       exr_raster_work a={0},b={0};
@@ -632,7 +663,7 @@ int main(int argc,char **argv) {
   CHECK(argc==2); CHECK(!FT_Init_FreeType(&library));
   predefined(); collections(); overrides();
   public_cjk(library,argv[1]); substitute_cids(library,argv[1]); punctuation(library,argv[1]); embedded(library,argv[1]);
-  recovery(library,argv[1]); standard(library,argv[1]);
+  recovery(library,argv[1]); standard(library,argv[1]); type1_reuse(argv[1]);
   FT_Done_FreeType(library);
   printf("%u PDF CJK, subset and Standard-14 checks passed\n",checks);
   return 0;

@@ -31,14 +31,23 @@ _Thread_local size_t diag_sources,diag_masks;
 _Thread_local FILE *exr_pdf_diag_trace;
 #endif
 typedef struct { const exr_pdf_font *key; exr_pdf_face *face; } paint_face;
-/* Simple fonts have a fixed glyph name and advance for each byte. Keep
-   their untransformed outlines local to one paint operation. */
+/* Simple fonts have a fixed glyph name and advance for each byte.
+   Only untransformed outline commands are reusable across pages. */
 typedef struct {
   exr_vector_segment *segments;
   size_t count,work;
   unsigned key;
+  uint32_t dictionary;
+  size_t face_bytes;
 } paint_outline;
 #define OUTLINE_SLOTS 128u
+#define BOOK_BITS 9u
+#define BOOK_OUTLINES (1u<<BOOK_BITS)
+static void free_book_outlines(void *data) {
+  paint_outline *entries=data;
+  if(entries) for(size_t i=0;i<BOOK_OUTLINES;i++) free(entries[i].segments);
+  free(entries);
+}
 typedef struct { unsigned char *pixels;size_t bytes; } paint_mask;
 /* Pattern colours have a resource identity as well as components. Keep the
    two selectors local to each content stream and its q/Q frames. The ordinary
@@ -75,7 +84,7 @@ struct pdf_painter {
   void **borrowed_slot;
   exr_pdf_file *file; /* mask rendering needs the object arena */
   size_t font_count,font_bytes,layer_budget,last_font; paint_face fonts[128];
-  paint_outline *outlines;
+  paint_outline *outlines,*book_outlines;
   paint_mask group_masks[32];size_t group_depth,*mask_bytes;
   exr_canvas *bitmap_canvas;
   paint_mask cached_mask;
@@ -506,6 +515,12 @@ static const unsigned char *glyph_coverage(pdf_painter *r,uint32_t color) {
   }
   return table;
 }
+static exr_status reserve_face(pdf_painter *r,const exr_pdf_font *font,size_t bytes,exr_error *e) {
+  r->fonts[r->font_count++].key=font;
+  if(bytes>(size_t)32*1024*1024-r->font_bytes) return exr_fail(e,EXR_LIMIT,"PDF paint CID indexes exceed 32 MiB");
+  r->font_bytes+=bytes;
+  return EXR_OK;
+}
 static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_error *e) {
   pdf_painter *r=context; size_t i,count=0; exr_status status; exr_vector_segment *segments=NULL; unsigned flags=0,mode=g->rendering_mode;
   const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
@@ -525,15 +540,49 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     for(i=0;i<r->font_count;i++) if(r->fonts[i].key==g->font) break;
     r->last_font=i;
   }
-  if(i==r->font_count) {
-    exr_font_input fallback={0}; size_t bytes,j; const exr_pdf_face *shared=NULL;
-    if(i==128) return exr_fail(e,EXR_LIMIT,"PDF paint face cache exceeds 128 fonts");
+  if(i==128) return exr_fail(e,EXR_LIMIT,"PDF paint face cache exceeds 128 fonts");
+  paint_outline *entry=NULL;
+  unsigned key=1+(unsigned)i*256u+g->character.cid;
+  /* CMYK fill always uses outlines. With a verified embedded Type 1
+     program a hit can defer opening the face until a new glyph needs it.
+     Reserve its usual page slot and memory even on an all-hit page. */
+  if(r->bitmap_canvas && !r->parent && info->kind==EXR_PDF_TYPE1 && !info->composite && info->program &&
+     g->character.cid<256 && g->paint.fill.space==EXR_PDF_DEVICE_CMYK &&
+     (!r->control || (!r->control->cancelled && !r->control->progress))) {
+    if(!r->book_outlines) {
+      void **slot=exr_pdf_outline_cache_slot(r->file,free_book_outlines);
+      if(slot && !*slot) *slot=calloc(BOOK_OUTLINES,sizeof(*entry));
+      if(slot) r->book_outlines=*slot;
+    }
+    if(r->book_outlines) {
+      key=1+g->character.cid;
+      uint32_t hash=(info->dictionary*7919u+key)*2654435761u;
+      entry=r->book_outlines+(hash>>(32-BOOK_BITS));
+      if(entry->key==key && entry->dictionary==info->dictionary) {
+        if(i==r->font_count) {
+          status=reserve_face(r,g->font,entry->face_bytes,e);
+          if(status!=EXR_OK) return status;
+        }
+        /* Near the work ceiling let the ordinary loader report the exact
+           failing step, including charges for any completed segments. */
+        if(exr_vector_work(r->work,entry->work))
+          return geometry(r,entry->segments,entry->count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
+      }
+    }
+  }
+  if(!r->fonts[i].face) {
+    exr_font_input fallback={0}; size_t j; const exr_pdf_face *shared=NULL;
     if(!info->program && r->program) { status=r->program(r->program_context,info,&fallback,e); if(status!=EXR_OK) return status; }
-    for(j=0;j<i;j++) if(exr_pdf_face_matches(r->fonts[j].face,g->font,&fallback)) { shared=r->fonts[j].face; break; }
+    for(j=0;j<r->font_count;j++) if(r->fonts[j].face && exr_pdf_face_matches(r->fonts[j].face,g->font,&fallback)) {
+      shared=r->fonts[j].face;break;
+    }
     status=exr_pdf_face_open_shared(r->library,g->font,&fallback,shared,&r->fonts[i].face,r->control,e); if(status!=EXR_OK) return status;
-    r->fonts[i].key=g->font; r->font_count++; bytes=exr_pdf_face_memory(r->fonts[i].face);
-    if(bytes>(size_t)32*1024*1024-r->font_bytes) return exr_fail(e,EXR_LIMIT,"PDF paint CID indexes exceed 32 MiB");
-    r->font_bytes+=bytes;
+    /* A deferred Type 1 face has a fixed charge, independent of sharing.
+       Only CID faces allocate a variable-size index. */
+    if(i==r->font_count) {
+      status=reserve_face(r,g->font,exr_pdf_face_memory(r->fonts[i].face),e);
+      if(status!=EXR_OK) return status;
+    }
   }
   /* Small upright embedded glyphs can share the unhinted mask renderer.
      Keep outlines for rotated text, clipping, stroking and vector consumers.
@@ -619,9 +668,7 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       return exr_canvas_glyph_mask(r->bitmap_canvas,&mask,x,y,color,geometric ? NULL : glyph_coverage(r,color),e);
     }
   }
-  paint_outline *entry=NULL;
-  unsigned key=1+(unsigned)i*256u+g->character.cid;
-  if(r->bitmap_canvas && info->program && !info->composite && g->character.cid<256) {
+  if(!entry && r->bitmap_canvas && info->program && !info->composite && g->character.cid<256) {
     if(!r->outlines) r->outlines=calloc(OUTLINE_SLOTS,sizeof(*r->outlines));
     if(r->outlines) {
       entry=r->outlines+((key+47u*(unsigned)i)%OUTLINE_SLOTS);
@@ -638,7 +685,7 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
      (notably spaces) are valid hits too. Raster work is charged on reuse. */
   if(status==EXR_OK && entry && count<=64) {
     free(entry->segments);
-    *entry=(paint_outline){segments,count,r->work->used-before,key};
+    *entry=(paint_outline){segments,count,r->work->used-before,key,info->dictionary,exr_pdf_face_memory(r->fonts[i].face)};
     return geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
   }
   if(status==EXR_OK) status=geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);

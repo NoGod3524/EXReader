@@ -824,6 +824,15 @@ static void supplement_scalar(font_reader *r,exr_pdf_font *font,unsigned code,co
 uint32_t exr_pdf_supplement_scalar(const exr_pdf_font *font,unsigned code) {
   return code<256 && font->supplement ? font->supplement[code] : 0;
 }
+/* For simple Type 1 fonts with an explicit base encoding or ToUnicode,
+   inspection can only validate the program and supply extra scalars.
+   Dictionaries are stable within a file. Never retain stream pointers,
+   charmaps or FreeType objects across operations. */
+typedef struct {
+  size_t bytes;
+  uint32_t dict,has_supplement;
+  uint32_t supplement[256];
+} type1_check;
 static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_pdf_font *font) {
   exr_pdf_font_info *info=&font->info;
   FT_Library library=NULL;
@@ -835,6 +844,24 @@ static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_
     if(!identified_program(r,dict,descriptor,font)) return bad(r,"Empty PDF font program");
     info->program=NULL; info->rejected_program=1;
     return 1;
+  }
+  type1_check *check=NULL;
+  if(info->kind==EXR_PDF_TYPE1 && !font->supplement && (font->base_encoding || font->unicode)) {
+    void **slot=exr_pdf_type1_cache_slot(r->file);
+    if(slot && !*slot) *slot=calloc(64,sizeof(*check));
+    if(slot && *slot) {
+      check=(type1_check *)*slot+((uint32_t)(dict*2654435761u)>>26);
+      if(check->dict==dict && check->bytes==info->program_size) {
+        if(check->has_supplement) {
+          font->supplement=malloc(sizeof(check->supplement));
+          if(!font->supplement) {
+            exr_fail(&r->error,EXR_MEMORY,"PDF text fallback allocation failed");return 0;
+          }
+          memcpy(font->supplement,check->supplement,sizeof(check->supplement));
+        }
+        return 1;
+      }
+    }
   }
   if(FT_Init_FreeType(&library)) {
     exr_fail(&r->error,EXR_MEMORY,"PDF font library initialization failed"); return 0;
@@ -908,6 +935,11 @@ static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_
   FT_Done_FreeType(library);
   if(rc==FT_Err_Out_Of_Memory) {
     exr_fail(&r->error,EXR_MEMORY,"PDF embedded face allocation failed"); return 0;
+  }
+  if(check && usable && r->error.code==EXR_OK) {
+    check->dict=dict;check->bytes=info->program_size;
+    check->has_supplement=font->supplement!=NULL;
+    if(font->supplement) memcpy(check->supplement,font->supplement,sizeof(check->supplement));
   }
   if(!usable && identified_program(r,dict,descriptor,font)) {
     info->program=NULL; info->program_size=0; info->rejected_program=1;

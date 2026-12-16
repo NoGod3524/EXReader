@@ -60,6 +60,15 @@ foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx
     exr_base_objects exr_text_objects exr_doc_objects exr_layout_objects exr_formats_objects exr_pdf_edit_objects exr_pdf_objects)
   target_compile_options(${lib} PRIVATE -Oz)
 endforeach()
+# Limit code expansion in canvas dispatch, path setup and decoding. Keep the blend,
+# image sampling, span and profile loops at -O3.
+set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/canvas.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/images.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/dash.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/stroke.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/image_formats.c"
+  TARGET_DIRECTORY exr_graphics_objects PROPERTIES COMPILE_OPTIONS -Oz)
 # Keep the pinned profile's hot interpolation loop optimized.
 get_target_property(lcms_units exr_lcms SOURCES)
 list(FILTER lcms_units INCLUDE REGEX "/cms(gamma|intrp)[.]c$")

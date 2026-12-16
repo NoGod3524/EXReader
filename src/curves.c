@@ -3,7 +3,7 @@
 typedef struct {
   exr_vector_polyline path; exr_raster_work *work; const exr_control *control; exr_error *error; exr_status status;
 } flatten_reader;
-typedef struct { exr_vector_point p[4]; unsigned degree,depth; } curve_node;
+typedef struct { exr_vector_point b,c,end; unsigned depth; } curve_half;
 static int fail(flatten_reader *r,exr_status code,const char *message) { r->status=exr_fail(r->error,code,"%s",message); return 0; }
 static int step(flatten_reader *r) {
   if(!exr_vector_work(r->work,1)) return fail(r,EXR_LIMIT,"Vector flatten work budget exceeded");
@@ -42,39 +42,40 @@ static exr_vector_point midpoint(exr_vector_point a,exr_vector_point b) {
 }
 /* De Casteljau at one half. Follow the left branch in place and save
    only the right half at each depth, in the original evaluation order. */
-static int curve(flatten_reader *r,const curve_node *first,double tolerance) {
-  curve_node stack[32],node=*first;
-  unsigned count=0,n=first->degree;
+static int curve(flatten_reader *r,const exr_vector_point p[3],unsigned degree,double tolerance) {
+  curve_half stack[32];
+  unsigned count=0,depth=0;
   double limit=tolerance*tolerance;
+  exr_vector_point start=r->path.points[r->path.point_count-1],b=p[0],c=p[1],end=p[degree-1];
   for(;;) {
-    exr_vector_point *p=node.p;
     if(!step(r)) return 0;
-    /* Both cubic control points project onto the same chord. */
-    double dx=p[n].x-p[0].x,dy=p[n].y-p[0].y,denominator=dx*dx+dy*dy;
-    if(distance_squared(p[1],p[0],dx,dy,denominator)<=limit &&
-       (n==2 || distance_squared(p[2],p[0],dx,dy,denominator)<=limit)) {
-      if(!point(r,p[n])) return 0;
+    double dx=end.x-start.x,dy=end.y-start.y,denominator=dx*dx+dy*dy;
+    if(distance_squared(b,start,dx,dy,denominator)<=limit &&
+       (degree==2 || distance_squared(c,start,dx,dy,denominator)<=limit)) {
+      if(!point(r,end)) return 0;
       if(!count) return 1;
-      node=stack[--count];
+      /* The next right half starts exactly where this one ended. */
+      start=end;
+      const curve_half *next=&stack[--count];
+      b=next->b;c=next->c;end=next->end;depth=next->depth;
       continue;
     }
-    if(node.depth==32 || count==32) return fail(r,EXR_LIMIT,"Vector curve subdivision exceeds depth budget");
-    curve_node *right=&stack[count++];
-    right->degree=n;right->depth=++node.depth;
-    exr_vector_point a=midpoint(p[0],p[1]),b=midpoint(p[1],p[2]);
-    right->p[n]=p[n];
-    if(n==2) {
-      right->p[1]=b;
-      right->p[0]=p[2]=midpoint(a,b);
-      right->p[3]=(exr_vector_point){0,0};
+    if(depth==32 || count==32) return fail(r,EXR_LIMIT,"Vector curve subdivision exceeds depth budget");
+    curve_half *right=&stack[count++];
+    right->depth=++depth;right->end=end;
+    exr_vector_point a=midpoint(start,b);
+    if(degree==2) {
+      right->b=midpoint(b,end);
+      right->c=end;
+      end=midpoint(a,right->b);
     } else {
-      exr_vector_point c=midpoint(p[2],p[3]);
-      right->p[2]=c;
-      right->p[1]=midpoint(b,c);
-      p[2]=midpoint(a,b);
-      right->p[0]=p[3]=midpoint(p[2],right->p[1]);
+      exr_vector_point mid=midpoint(b,c);
+      right->c=midpoint(c,end);
+      right->b=midpoint(mid,right->c);
+      c=midpoint(a,mid);
+      end=midpoint(c,right->b);
     }
-    p[1]=a;
+    b=a;
   }
 }
 void exr_vector_polyline_free(exr_vector_polyline *path) {
@@ -111,15 +112,13 @@ exr_status exr_vector_flatten_spare(const exr_vector_segment *segments,size_t co
     for(k=0;k<points;k++) if(!transformed(&r,segment->points[k],transform,&p[k])) goto done;
     if(segment->verb==EXR_VECTOR_MOVE) { if(!contour(&r,p[0])) goto done; }
     else {
-      exr_vector_contour *current; curve_node node={0};
+      exr_vector_contour *current;
       if(!r.path.contour_count) { fail(&r,EXR_ARGUMENT,"Vector drawing command has no current point"); goto done; }
       current=&r.path.contours[r.path.contour_count-1];
       if(segment->verb==EXR_VECTOR_CLOSE) { current->closed=1; continue; }
       if(current->closed && !contour(&r,r.path.points[current->start])) goto done;
       if(segment->verb==EXR_VECTOR_LINE) { if(!point(&r,p[0])) goto done; continue; }
-      node.p[0]=r.path.points[r.path.point_count-1]; node.degree=points;
-      for(k=0;k<points;k++) node.p[k+1]=p[k];
-      if(!curve(&r,&node,tolerance)) goto done;
+      if(!curve(&r,p,points,tolerance)) goto done;
     }
   }
   r.status=exr_control_cancel(control,error);

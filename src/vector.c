@@ -338,10 +338,15 @@ static uint16_t *ensure_solid_spans(exr_solid_out *out,uint32_t height) {
   return *out->spans;
 }
 
-/* Glyph-sized paths fit in a short list of crossings per subscanline.
-   Insert in x order as each edge is visited, preserving the exact sample
-   positions and the work charge of the general active-edge scan. If any
-   line is too dense, fall back before charging work or painting a pixel. */
+static inline void small_span(float *coverage,int left,unsigned width,double a,double b) {
+  clamped_span span;
+  if(!clamp_span(left,width,a,b,&span)) return;
+  coverage[span.first]+=span.c_first;
+  for(int k=span.first+1;k<span.last;k++) coverage[k]+=1;
+  if(span.first!=span.last) coverage[span.last]+=span.c_last;
+}
+/* Gather glyph crossings before touching the bitmap. A dense line
+   falls back without charging work or painting a partial glyph. */
 static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                       int left,int top,unsigned width,unsigned height,uint32_t color,exr_composite_state *state,
                       exr_raster_work *work,const exr_control *control,exr_error *error,
@@ -380,36 +385,39 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
     }
   }
   for(unsigned y=0;y<height;y++) {
+    if(control && control->cancelled) {
+      *status=exr_control_cancel(control,error);if(*status!=EXR_OK) return 1;
+    }
+    const unsigned char *ns=sizes+4*y;
+    work->used+=row_work+costs[ns[0]]+costs[ns[1]]+costs[ns[2]]+costs[ns[3]];
+    if((ns[0]|ns[1]|ns[2]|ns[3])<2) continue;
     float coverage[COLS]={0};
-    *status=exr_control_cancel(control,error);if(*status!=EXR_OK) return 1;
-    work->used+=row_work;
     for(unsigned line=y*4;line<y*4+4;line++) {
       double *row=hits[line];
       signed char *sign=signs[line];
       unsigned n=sizes[line];
       int winding=0;
-      work->used+=costs[n];
+      if(n<2) continue;
       if(n==2) {
         /* Either initial sign produces nonzero winding for the sole span. */
         double a=row[0],b=row[1];
-        row[0]=a<b ? a : b; row[1]=a<b ? b : a;
-      } else for(unsigned i=1;i<n;i++) {
+        small_span(coverage,left,width,a<b ? a : b,a<b ? b : a);
+        continue;
+      }
+      for(unsigned i=1;i<n;i++) {
         double x=row[i];signed char direction=sign[i];unsigned j=i;
         while(j && x<row[j-1]) { row[j]=row[j-1];sign[j]=sign[j-1];j--; }
         row[j]=x;sign[j]=direction;
       }
       for(unsigned j=0;j+1<n;j++) {
-        clamped_span span;
         winding+=sign[j];
-        if(!winding || !clamp_span(left,width,row[j],row[j+1],&span)) continue;
-        coverage[span.first]+=span.c_first;
-        for(int k=span.first+1;k<span.last;k++) coverage[k]+=1;
-        if(span.first!=span.last) coverage[span.last]+=span.c_last;
+        if(winding) small_span(coverage,left,width,row[j],row[j+1]);
       }
     }
+    unsigned char *dst=bitmap->pixels+(size_t)(top+y)*bitmap->stride+4*left;
     for(unsigned x=0;x<width;x++) if(coverage[x]>0) {
       unsigned a=coverage[x]>=4 ? 255 : (unsigned)(coverage[x]*255/4+.5);
-      unsigned char *p=bitmap->pixels+(size_t)(top+y)*bitmap->stride+4*(left+x);
+      unsigned char *p=dst+4*x;
       if(state) {
         if(a) exr_pixel_composite(bitmap,left+(int)x,top+(int)y,color,a,EXR_BLEND_NORMAL,state);
       } else if(color==255 && p[0]==255 && p[1]==255 && p[2]==255 && p[3]==255)

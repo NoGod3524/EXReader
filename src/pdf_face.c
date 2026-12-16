@@ -340,13 +340,34 @@ typedef struct {
   int flags;
   unsigned short count,contours,ends[12];
   unsigned char tags[64];
-  FT_Vector points[64];
+  FT_Vector points[64],design[64];
+  double fit;
   FT_BBox box;
 } scaled_shape;
 struct exr_pdf_shape_cache {
   scaled_shape entries[256];
   unsigned char pixels[32*32];
 };
+static int scale_points(FT_Vector *out,const FT_Vector *design,int count,double sx,double sy) {
+  for(int i=0;i<count;i++) {
+    double px=design[i].x*sx,py=design[i].y*sy;
+    if(!(fabs(px)<=16384 && fabs(py)<=16384)) return 0;
+    out[i].x=(FT_Pos)round(px);out[i].y=(FT_Pos)round(py);
+  }
+  return 1;
+}
+/* The same embedded outline can have several horizontal fits within
+   a line. Always scale from the unrounded design coordinates. */
+static int refit_shape(scaled_shape *s,const double m[6]) {
+  if(s->face->substitute || !(m[0]*1000*s->fit<=256)) return 0;
+  double sx=64*(m[0]*1000)*s->fit/s->face->face->units_per_EM;
+  double sy=64*(-m[3]*1000)/s->face->face->units_per_EM;
+  if(!scale_points(s->points,s->design,s->count,sx,sy)) { s->face=NULL;return 0; }
+  FT_Outline outline={s->contours,s->count,s->points,s->tags,s->ends,s->flags};
+  FT_Outline_Get_CBox(&outline,&s->box);
+  s->sx=m[0];s->sy=m[3];
+  return 1;
+}
 static int paint_shape(exr_pdf_shape_cache *cache,scaled_shape *s,const double m[6],
                        exr_bitmap *mask,int *x,int *y,exr_raster_work *work) {
   double origin=floor(m[4]*64+.5)/64;
@@ -404,7 +425,9 @@ exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *
       saved=&(*cache)->entries[((ch->cid+(uint32_t)((uintptr_t)face>>4))*2654435761u)>>24];
       if(saved->face==face && saved->cid==ch->cid && saved->width==ch->width &&
          saved->known==ch->glyph_known && saved->glyph==ch->glyph &&
-         saved->declared==ch->declared_width && saved->sx==m[0] && saved->sy==m[3]) {
+         saved->declared==ch->declared_width &&
+         ((saved->sx==m[0] && saved->sy==m[3]) ||
+          (exr_vector_work_fits(work,6*(size_t)saved->count+1) && refit_shape(saved,m)))) {
         if(paint_shape(*cache,saved,m,mask,x,y,work)) return EXR_OK;
       }
     }
@@ -437,12 +460,13 @@ exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *
     if(!exr_vector_work(work,6*(size_t)slot->outline.n_points+1))
       return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
     if(!slot->outline.n_points) { mask->channels=1;return EXR_OK; }
-    for(int i=0;i<slot->outline.n_points;i++) {
-      FT_Vector *point=slot->outline.points+i;
-      double px=point->x*sx,py=point->y*sy;
-      if(!(fabs(px)<=16384 && fabs(py)<=16384)) return EXR_OK;
-      point->x=(FT_Pos)round(px);point->y=(FT_Pos)round(py);
+    if(saved && !adjust.center && slot->outline.n_points<=64 && slot->outline.n_contours<=12 &&
+       !(slot->outline.flags&FT_OUTLINE_OVERLAP)) {
+      saved->face=NULL;
+      saved->fit=scale;
+      memcpy(saved->design,slot->outline.points,(size_t)slot->outline.n_points*sizeof(FT_Vector));
     }
+    if(!scale_points(slot->outline.points,slot->outline.points,slot->outline.n_points,sx,sy)) return EXR_OK;
     goto position;
   }
   if(glyph && ch->width>0) {

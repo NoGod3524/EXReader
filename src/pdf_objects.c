@@ -46,7 +46,8 @@ struct exr_pdf_file {
   exr_error error;
   void *image_cache;void (*image_cache_free)(void *);
   void *cmyk_profile;void (*cmyk_profile_free)(void *);
-  void *glyph_cache;
+  void *glyph_cache,*type1_cache;
+  void *outline_cache;void (*outline_cache_free)(void *);
   exr_buffer_pool buffer_pool;
 };
 typedef struct { exr_pdf_file *file; const unsigned char *data; size_t size,at; } parser;
@@ -701,7 +702,8 @@ void exr_pdf_close(exr_pdf_file *f) {
   size_t i; if(!f) return;
   if(f->image_cache_free) f->image_cache_free(f->image_cache);
   if(f->cmyk_profile_free) f->cmyk_profile_free(f->cmyk_profile);
-  free(f->glyph_cache);
+  if(f->outline_cache_free) f->outline_cache_free(f->outline_cache);
+  free(f->glyph_cache);free(f->type1_cache);
   exr_buffer_pool_clear(&f->buffer_pool);
   for(i=0;i<f->stream_count;i++) { free(f->streams[i].decoded); free(f->streams[i].objects); free(f->streams[i].offsets); }
   free(f->streams); free(f->xref); free(f->values); free(f->strings.data); exr_pdf_secret_clear(&f->crypt,sizeof(f->crypt)); free(f);
@@ -1232,6 +1234,13 @@ void **exr_pdf_cmyk_profile_slot(exr_pdf_file *f,void (*release)(void *)) {
   f->cmyk_profile_free=release;return &f->cmyk_profile;
 }
 void **exr_pdf_glyph_cache_slot(exr_pdf_file *f) { return &f->glyph_cache; }
+void **exr_pdf_outline_cache_slot(exr_pdf_file *f,void (*release)(void *)) {
+  if(!f || !f->data || f->ranges || !release) return NULL;
+  f->outline_cache_free=release;return &f->outline_cache;
+}
+void **exr_pdf_type1_cache_slot(exr_pdf_file *f) {
+  return f && f->data && !f->ranges ? &f->type1_cache : NULL;
+}
 exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *f) {
   return f ? &f->buffer_pool : NULL;
 }
