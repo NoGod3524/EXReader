@@ -2,6 +2,54 @@
 
 Yinuo Xu · 2026-12-15
 
+## Paired mask sampling and scan rows · 2026-12-16 UTC
+
+[Engine 90c2a3deb](https://github.com/NoGod3524/EXReader/commit/90c2a3deb) is paired with a Release rebuild of [3aba938b5](https://github.com/NoGod3524/EXReader/commit/3aba938b5). On acl24-0003 the previous renderer sampled over 2.4 million aligned color and soft-mask taps. The corresponding count on prices-0016 exceeded 1.5 million. The new path computes the two horizontal and vertical indices separately. A zero mask contributes no color. Fully opaque taps use exact integer sums. Any fractional tap restores the original four-sample arithmetic, including matte correction. Shape-dependent groups use the general path.
+
+On x86-64, opaque interpolated rows unpack four adjacent source pixels at a time and combine weights for shared samples. Half-byte ties still use the double-precision path. JPEG blocks with no AC coefficients use the DC result when the pinned decoder has selected its SSE2 kernel. The original scan plane storage policy is unchanged. In two fresh workers per variant on each of three scans, keeping an extra luma plane increased median peak working set by about 2 MiB. That alternative was dropped.
+
+A ten-round fixed-core development comparison on seven selected documents reduced acl24-0003 from 422.65 to 369.46 ms and prices-0016 from 317.70 to 281.16 ms, with ten paired wins each. Results were mixed on other documents. The same build took 343.40 vs 337.78 ms on alg-0007 and 267.04 vs 258.02 ms on acl24-0016. These exploratory runs informed candidate selection. The following three measurements used the final DLL and retained every document.
+
+The [fresh workers](native-sampling.jsonl), [eight rotations](repeat-sampling.jsonl) and [fixed-processor rotations](fixed-sampling.jsonl) used the same 40 documents and 595 pages at width 640. Each rank is taken over one whole-document median per file. P95 is the third slowest and P99 is the maximum.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 135.59 / 390.03 / 429.54 | 7.160 | 124.66 / 358.64 / 528.02 | 6.846 |
+| EXReader after | 120.90 / 415.46 / 420.22 | 7.007 | 128.24 / 350.36 / 488.11 | 6.708 |
+| PDFium | 149.26 / 476.24 / 647.89 | 8.382 | 144.88 / 472.73 / 682.60 | 7.850 |
+| MuPDF | 215.57 / 488.30 / 548.47 | 9.012 | 130.67 / 507.04 / 652.74 | 8.222 |
+
+In the rotated run, the candidate improved P95 by 8.28 ms and P99 by 39.91 ms. Its total fell by 138 ms. Gains were concentrated in slow documents. P50 rose by 3.58 ms and 16 of 40 files were faster than the previous DLL. Taking the ranks separately in each rotation, the candidate beat the previous P95 in all eight and its P99 in six. Against PDFium those counts were eight and eight, against MuPDF eight and seven. The highest individual EXReader time was 742.6 ms. It remains in the raw measurements.
+
+Fresh workers gave a different result. P95 rose by 25.43 ms even as P99 fell by 9.32 ms. In two runs per worker acl24-0003 rose from 374.53 to 418.02 ms and alg-0007 rose from 390.03 to 415.46 ms. First-page P95 / P99 went from 71.28 / 79.47 to 75.23 / 82.23 ms. PDFium and MuPDF recorded 72.63 / 304.34 and 118.19 / 334.65 ms respectively.
+
+The [fixed-core rotation](fixed-sampling.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 149.34 | 371.13 | 463.70 | 6.831 | 20 / 40 |
+| EXReader after | 145.49 | 341.35 | 444.46 | 6.700 | — |
+| PDFium | 145.70 | 412.28 | 632.72 | 7.384 | 26 / 40 |
+| MuPDF | 164.76 | 455.72 | 594.38 | 7.891 | 30 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 327.30 → 330.19 | 3 / 8 | 327.47 → 328.62 | 2 / 8 | 370.14 / 455.72 |
+| acl24-0003 | 504.21 → 460.12 | 8 / 8 | 428.98 → 381.68 | 8 / 8 | 372.66 / 546.88 |
+| acl24-0016 | 233.25 → 226.40 | 4 / 8 | 230.01 → 232.01 | 3 / 8 | 177.17 / 215.33 |
+| alg-0007 | 290.78 → 294.50 | 1 / 8 | 330.75 → 341.07 | 3 / 8 | 332.47 / 339.40 |
+| prices-0002 | 322.81 → 318.28 | 8 / 8 | 284.45 → 272.98 | 8 / 8 | 270.60 / 268.42 |
+| prices-0003 | 349.78 → 350.36 | 3 / 8 | 299.14 → 314.15 | 2 / 8 | 294.56 / 278.94 |
+| prices-0016 | 283.38 → 265.03 | 7 / 8 | 335.70 → 302.18 | 8 / 8 | 301.31 / 301.80 |
+| register39-0003 | 528.02 → 488.11 | 6 / 8 | 463.70 → 444.46 | 7 / 8 | 632.72 / 594.38 |
+| register39-0001 | 358.31 → 340.66 | 7 / 8 | 371.13 → 341.35 | 6 / 8 | 478.30 / 404.27 |
+| register39-0024 | 319.16 → 309.80 | 7 / 8 | 340.71 → 333.69 | 7 / 8 | 412.28 / 364.89 |
+| rieti-0008 | 358.64 → 343.91 | 8 / 8 | 308.14 → 301.83 | 7 / 8 | 318.85 / 344.04 |
+
+The fixed-core P95 and P99 fell by 29.78 and 19.24 ms. Each was lower than both other engines. On individual rotations EXReader won eight P95 and seven P99 comparisons against each other engine. The candidate improved both the paper acl24-0003 and the table prices-0016 in all eight comparisons with the previous DLL. On prices-0016 the medians of all three current engines were within 0.87 ms. The other price tables still trailed both, and prices-0003 took 15.01 ms longer than the previous build. The papers alg-0007 and acl24-0016 also regressed on this processor.
+
+The [2,000-file regression](regression-sampling.jsonl) retained every pixel and text digest across 40,280 pages, seven white pages and one replacement character in the source. All 605 native tests passed. The new cases use a doubled mask grid to force a separate sampling path and check output bytes, row padding, partial alpha, gray compositing, work exhaustion and cancellation. Additional isolated checks compared the filtered rows with double sampling for 19.2 million outputs and checked 600,000 translucent fallbacks. The constant-block calculation matched the decoder on all 65,536 signed 16-bit DC values. The WASM rebuild passed direct, worker and range tests under Node (2,436,099 bytes raw, 1,046,854 Brotli). Release bundles are unchanged.
+
 ## Embedded profiles and text buffers · 2026-12-16 UTC
 
 [Engine f80e4d374](https://github.com/NoGod3524/EXReader/commit/f80e4d374) was compared with a Release rebuild of [4b28776cc](https://github.com/NoGod3524/EXReader/commit/4b28776cc). Instrumented runs on the previous build put about 13% of alg-0007 in color-space selection. Another paper used the same 3,144 profile bytes in fourteen different streams. Profiling also showed that small text fills never reused the canvas scratch arrays. The allocator starts at 64 contours and the retention check was capped at 32.

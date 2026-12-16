@@ -22,6 +22,7 @@ EXACT_RUNS = {
     "texels": ("30fe0f5d513c0d492efa0964d3b083ff6e6c356c", "base27.dll"),
     "glyphs": ("ab3eb377a5cb5e423c25f34d040a2716f0610aba", "base28.dll"),
     "paintreuse": ("f80e4d3743756778e1e99f64af753e7b0b6a6681", "base29.dll"),
+    "sampling": ("90c2a3deb7ec3008265dae6892e37b9eb820d064", "base30.dll"),
 }
 
 

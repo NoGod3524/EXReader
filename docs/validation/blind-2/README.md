@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Paired mask sampling and scan rows
+
+[Engine 90c2a3deb](https://github.com/NoGod3524/EXReader/commit/90c2a3deb) matched all [2,000 documents and 40,280 pages](regression-sampling.jsonl) and passed 605 native tests. Whole-document P95 / P99 were 350.36 / 488.11 ms in [eight rotations](repeat-sampling.jsonl) and 341.35 / 444.46 ms on a [fixed processor](fixed-sampling.jsonl). [Fresh processes](native-sampling.jsonl) gave 415.46 / 420.22 ms. Fresh P95 rose and prices-0003 regressed on the fixed processor. [See the comparison](PERFORMANCE.md#paired-mask-sampling-and-scan-rows--2026-12-16-utc).
+
 ### Embedded profiles and text buffers
 
 [Engine f80e4d374](https://github.com/NoGod3524/EXReader/commit/f80e4d374) matched [all 2,000 documents](regression-paintreuse.jsonl) across 40,280 pages. It passed 605 native tests. [Eight rotations](repeat-paintreuse.jsonl) gave whole-document P95 / P99 of 319.19 / 403.62 ms. The [fixed-core run](fixed-paintreuse.jsonl) gave 349.66 / 449.45 ms. [Fresh processes](native-paintreuse.jsonl) gave 393.00 / 993.57 ms. The maximum was slower than both comparison engines. [See the comparison and fresh-worker follow-up](PERFORMANCE.md#embedded-profiles-and-text-buffers--2026-12-16-utc).

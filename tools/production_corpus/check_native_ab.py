@@ -119,7 +119,7 @@ def check_first_page():
     return actual
 
 
-FIXED_CPUS = {"glyphs": 6, "paintreuse": 6}
+FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6}
 
 
 def check_whole_repeat(panel_name, repeat_name, cpu=None):
