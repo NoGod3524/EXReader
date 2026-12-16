@@ -95,6 +95,10 @@ static unsigned run_previous(const run_image *r,unsigned distance) {
   return tag ? tag-1 : r->history[at];
 }
 static void run_row(run_image *r) {
+  /* A full 16384-square RGB plane can overflow a 64-bit Adler sum.
+     Reduce at each source row. A repeat may already include the rest
+     of its match, so at most 16384*3+257 bytes separate reductions. */
+  r->a%=65521;r->b%=65521;
   r->column=0;
   if(++r->row%r->step && r->pos!=r->limit) return;
   unsigned rows=(r->row-1)%r->step+1;
@@ -140,7 +144,7 @@ static void run_repeat(run_image *r,unsigned v,unsigned n) {
   }
   /* Sum Adler over the entire run. Charge leading and trailing bytes
      individually, and each box crossed by the tagged portion once. */
-  r->b+=n*r->a+(uint64_t)v*n*(n+1)/2;r->a+=n*v;
+  r->b+=n*r->a+(uint64_t)v*n*(n+1)/2;r->a+=(uint64_t)n*v;
   r->work+=head+tail+bulk/16;
   unsigned bucket=r->column/r->span;
   for(unsigned i=0;i<n;) {

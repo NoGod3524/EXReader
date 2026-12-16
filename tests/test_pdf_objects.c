@@ -332,21 +332,21 @@ static void run_reduction(void) {
   }
   free(encoded); free(plane);
 }
-static void rgb_run_boundaries(void) {
-  /* This predictor-free plane enters the run decoder. Feed rows to
-     miniz incrementally so the test never allocates the 96 MiB plane. */
-  enum { W=8195,H=4095,STEP=8,MAX=440000 };
-  unsigned char row[W*3],*encoded=malloc(MAX);
+static void rgb_run_plane(unsigned width,unsigned height,int uniform) {
+  /* Feed complete rows to miniz without allocating the original plane. */
+  enum { STEP=8,MAX=480000 };
+  unsigned char row[16384*3],*encoded=malloc(MAX);
+  CHECK(width<=16384 && (width>8192 || height>8192));
   CHECK(encoded);
-  for(unsigned x=0;x<W;x++) for(unsigned k=0;k<3;k++) {
-    row[3*x+k]=x<3101 ? 255 : x<4107 ? 0 : x<7655 ? (unsigned char)(69*k+35) : (unsigned char)(x*11+k*17);
+  for(unsigned x=0;x<width;x++) for(unsigned k=0;k<3;k++) {
+    row[3*x+k]=uniform || x<3101 ? 255 : x<4107 ? 0 : x<7655 ? (unsigned char)(69*k+35) : (unsigned char)(x*11+k*17);
   }
   mz_stream stream={0};
   CHECK(mz_deflateInit(&stream,6)==MZ_OK);
   stream.next_out=encoded;stream.avail_out=MAX;
-  for(unsigned y=0;y<H;y++) {
-    row[W*3-1]=(unsigned char)(y&1 ? 255 : 17);
-    stream.next_in=row;stream.avail_in=sizeof(row);
+  for(unsigned y=0;y<height;y++) {
+    if(!uniform) row[width*3-1]=(unsigned char)(y&1 ? 255 : 17);
+    stream.next_in=row;stream.avail_in=width*3;
     CHECK(mz_deflate(&stream,MZ_NO_FLUSH)==MZ_OK && !stream.avail_in);
   }
   CHECK(mz_deflate(&stream,MZ_FINISH)==MZ_STREAM_END);
@@ -356,25 +356,45 @@ static void rgb_run_boundaries(void) {
   sample_offsets[2]=sample_length;
   sample_print("2 0 obj\n<< /Filter /FlateDecode /Length %zu >>\nstream\n",n);
   CHECK(n<sizeof(sample_pdf)-sample_length);
+  size_t payload=sample_length;
   memcpy(sample_pdf+sample_length,encoded,n);sample_length+=n;
   sample_print("\nendstream\nendobj\n");sample_end();free(encoded);
   exr_pdf_file *file=NULL;unsigned char *result=NULL;
-  uint32_t w=W,h=H;
+  uint32_t w=width,h=height;
   OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
   OK(exr_pdf_reduce_flate(file,exr_pdf_get(file,exr_pdf_root(file),"Runs"),&w,&h,3,0,NULL,&result,&error));
-  CHECK(w==(W+STEP-1)/STEP && h==(H+STEP-1)/STEP);
-  for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++) for(unsigned k=0;k<3;k++) {
-    unsigned rows=y==h-1 ? H%STEP : STEP;
-    unsigned cols=x==w-1 ? W%STEP : STEP;
+  CHECK(w==(width+STEP-1)/STEP && h==(height+STEP-1)/STEP);
+  if(uniform) {
+    for(size_t i=0;i<(size_t)w*h*3;i++) CHECK(result[i]==255);
+  } else for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++) for(unsigned k=0;k<3;k++) {
+    unsigned rows=height-y*STEP<STEP ? height-y*STEP : STEP;
+    unsigned cols=width-x*STEP<STEP ? width-x*STEP : STEP;
     unsigned sum=0,area=rows*cols;
     for(unsigned i=0;i<cols;i++) {
       unsigned p=(x*STEP+i)*3+k;
-      if(p==W*3-1) sum+=255*(rows/2)+17*((rows+1)/2);
+      if(p==width*3-1) sum+=255*(rows/2)+17*((rows+1)/2);
       else sum+=row[p]*rows;
     }
     CHECK(result[3*(y*w+x)+k]==(sum+area/2)/area);
   }
   free(result);exr_pdf_close(file);
+  if(uniform) {
+    /* This plane would wrap an unreduced 64-bit Adler B exactly once.
+       Its wrapped checksum must fail even though the samples are valid. */
+    unsigned char *tail=(unsigned char *)sample_pdf+payload+n-4;
+    unsigned b=tail[0]*256u+tail[1];
+    b=(b+65521u-50625u)%65521u; /* 2^64 modulo 65521 is 50625. */
+    tail[0]=(unsigned char)(b>>8);tail[1]=(unsigned char)b;
+    w=width;h=height;result=NULL;
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    CHECK(exr_pdf_reduce_flate(file,exr_pdf_get(file,exr_pdf_root(file),"Runs"),&w,&h,3,0,NULL,&result,&error)==EXR_FORMAT);
+    CHECK(!result);
+    exr_pdf_close(file);
+  }
+}
+static void rgb_run_boundaries(void) {
+  rgb_run_plane(8195,4095,0);
+  rgb_run_plane(16384,8192,1);
 }
 static void rgb_box_reduction(void) {
   /* A band crosses the inflater ring. Use asymmetric component values,
