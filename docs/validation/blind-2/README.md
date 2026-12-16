@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Digit outlines and narrow fills
+
+[Digit and narrow-fill changes](https://github.com/NoGod3524/EXReader/commit/08dad3a8b) improved 23 of 24 table measurements on each schedule. Whole-document P95 / P99 measured 365.11 / 422.16 ms in [eight rotations](repeat-typeset.jsonl), 344.07 / 457.84 ms on [one processor](fixed-typeset.jsonl) and 370.70 / 437.03 ms with [fresh workers](native-typeset.jsonl). Unpinned P95 rose by 6.18 ms. Both the timed build and its [extended-precision correction](https://github.com/NoGod3524/EXReader/commit/39884a768) passed 605 tests and matched all [2,000 documents](regression-typeset.jsonl). [See the full comparison](PERFORMANCE.md#digit-outlines-and-narrow-fills--2026-12-16-utc).
+
 ### Paired mask sampling and scan rows
 
 [Engine 90c2a3deb](https://github.com/NoGod3524/EXReader/commit/90c2a3deb) matched all [2,000 documents and 40,280 pages](regression-sampling.jsonl) and passed 605 native tests. Whole-document P95 / P99 were 350.36 / 488.11 ms in [eight rotations](repeat-sampling.jsonl) and 341.35 / 444.46 ms on a [fixed processor](fixed-sampling.jsonl). [Fresh processes](native-sampling.jsonl) gave 415.46 / 420.22 ms. Fresh P95 rose and prices-0003 regressed on the fixed processor. [See the comparison](PERFORMANCE.md#paired-mask-sampling-and-scan-rows--2026-12-16-utc).

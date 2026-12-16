@@ -2,6 +2,53 @@
 
 Yinuo Xu · 2026-12-15
 
+## Digit outlines and narrow fills · 2026-12-16 UTC
+
+[Engine 08dad3a8b](https://github.com/NoGod3524/EXReader/commit/08dad3a8b) is paired with a Release rebuild of [10ce7f334](https://github.com/NoGod3524/EXReader/commit/10ce7f334). On prices-0003, 81,204 of 122,128 document outline hits repeated the same scale and baseline within a page. None of those repetitions shared both horizontal and vertical subpixel offsets with the preceding placement in that slot. Rounding the positions to reuse a bitmap would change the digits. Three alternatives that cached vertical interpolation coefficients while recomputing the exact horizontal position added overhead, so the renderer retains no new geometry cache.
+
+The curve walker batches accounting only until the next cancellation check. It reverts to single-node charges near the remaining work limit. SSE2 can test two cubic controls against the chord in parallel. The shortcut only applies at the existing 1/8-pixel tolerance. It accepts interior projections safely below that distance and rejects points clearly too far from the line. The original segment projection decides near ties, short chords and ambiguous endpoints. The scan converter maps both edge endpoints to quarter rows and intersects narrow spans with four or eight pixels at a time. Partial lengths still round once to float before accumulation.
+
+In a nine-round development comparison on logical processor 6 the final candidate reduced prices-0002 from 270.75 to 251.61 ms, prices-0003 from 286.22 to 270.92 ms and prices-0016 from 273.24 to 259.32 ms. It won 26 of those 27 comparisons. The median for alg-0007 fell from 324.98 to 311.48 ms. The change on acl24-0016 was small in the opposite direction, from 220.92 to 221.37 ms.
+
+The [fresh processes](native-typeset.jsonl), [eight rotations](repeat-typeset.jsonl) and [fixed-core rotations](fixed-typeset.jsonl) used the same 40 documents, 595 pages and width of 640 px. P95 is the third slowest document and P99 is the slowest. The sums include one median per document.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 134.78 / 378.59 / 480.13 | 6.728 | 128.38 / 358.93 / 428.98 | 6.556 |
+| EXReader after | 159.65 / 370.70 / 437.03 | 6.672 | 127.97 / 365.11 / 422.16 | 6.453 |
+| PDFium | 148.07 / 448.53 / 660.18 | 8.084 | 142.05 / 442.28 / 576.31 | 7.399 |
+| MuPDF | 206.56 / 489.80 / 672.91 | 8.861 | 153.64 / 422.62 / 539.58 | 7.764 |
+
+Fresh-process P95 fell by 7.89 ms and P99 by 43.10 ms, with a higher P50. Fresh first-page P95 / P99 went from 60.82 / 77.90 to 69.17 / 78.04 ms. PDFium recorded 74.05 / 277.78 ms and MuPDF 106.58 / 282.44 ms. In the unpinned rotations, whole-document P95 increased by 6.18 ms on acl24-0003. P99 improved by 6.82 ms. EXReader finished ahead of its previous build on 25 of 40 documents, PDFium on 31 and MuPDF on 35.
+
+The [fixed-core rotation](fixed-typeset.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 144.32 | 346.61 | 460.67 | 6.590 | 25 / 40 |
+| EXReader after | 142.23 | 344.07 | 457.84 | 6.523 | — |
+| PDFium | 145.73 | 419.45 | 640.66 | 7.381 | 31 / 40 |
+| MuPDF | 148.67 | 393.81 | 601.64 | 7.904 | 33 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 300.88 → 291.32 | 4 / 8 | 283.85 → 284.08 | 4 / 8 | 319.50 / 391.63 |
+| acl24-0003 | 358.93 → 365.11 | 4 / 8 | 383.31 → 378.95 | 5 / 8 | 386.39 / 560.80 |
+| acl24-0016 | 257.65 → 257.34 | 3 / 8 | 239.48 → 236.46 | 5 / 8 | 188.71 / 218.80 |
+| alg-0007 | 338.73 → 322.72 | 7 / 8 | 336.02 → 327.36 | 6 / 8 | 329.94 / 349.29 |
+| prices-0002 | 281.87 → 260.48 | 8 / 8 | 283.67 → 272.44 | 7 / 8 | 294.77 / 294.68 |
+| prices-0003 | 280.13 → 255.51 | 8 / 8 | 301.50 → 281.29 | 8 / 8 | 285.80 / 279.29 |
+| prices-0016 | 289.16 → 264.94 | 7 / 8 | 287.89 → 269.39 | 8 / 8 | 303.48 / 299.14 |
+| register39-0003 | 428.98 → 422.16 | 6 / 8 | 460.67 → 457.84 | 6 / 8 | 640.66 / 601.64 |
+| register39-0024 | 368.96 → 389.27 | 4 / 8 | 346.61 → 344.07 | 4 / 8 | 419.45 / 363.70 |
+| rieti-0008 | 329.51 → 330.23 | 4 / 8 | 317.22 → 320.31 | 3 / 8 | 338.03 / 366.68 |
+
+The three price tables improved in 23 of 24 paired measurements on each schedule. Their unpinned medians were lower than both other engines. With the fixed processor, prices-0003 still trailed MuPDF by 2.00 ms, and the paper acl24-0016 trailed PDFium by 47.75 ms and MuPDF by 17.66 ms. All of the comparisons above include producing RGBA bytes. Conversion and transfer costs differ across readers, so they cannot establish which rasterizer alone is fastest.
+
+The [full regression](regression-typeset.jsonl) matched every pixel and text digest across 2,000 files and 40,280 pages. Seven white pages and one source replacement character were unchanged. All 605 native tests passed. The WASM build was 2,436,382 bytes raw and 1,046,704 bytes with Brotli. Direct, worker, streaming and cancellation tests passed under Node. The checked-in release bundle is unchanged.
+
+An isolated comparison of 765 values around half-byte coverage boundaries found 127 differences under GCC x87 extended evaluation and zero with SSE. The [portability fix](https://github.com/NoGod3524/EXReader/commit/39884a768315ceae01b51531bbef17fbd396c5f3) retains the original arithmetic when the compiler can evaluate float expressions in wider precision. It also tests partially transparent fills, work charges and the row where cancellation stops a draw. The timing files identify the original measured commit. After the fix, the Windows DLL code, read-only data, data and unwind sections matched its build byte for byte, as did the entire WASM file. Both floating-point configurations matched the reference on 280,000 isolated fills and 169,200 curve cases each. All 605 tests and the complete PDF regression also passed on the corrected build.
+
 ## Paired mask sampling and scan rows · 2026-12-16 UTC
 
 [Engine 90c2a3deb](https://github.com/NoGod3524/EXReader/commit/90c2a3deb) is paired with a Release rebuild of [3aba938b5](https://github.com/NoGod3524/EXReader/commit/3aba938b5). On acl24-0003 the previous renderer sampled over 2.4 million aligned color and soft-mask taps. The corresponding count on prices-0016 exceeded 1.5 million. The new path computes the two horizontal and vertical indices separately. A zero mask contributes no color. Fully opaque taps use exact integer sums. Any fractional tap restores the original four-sample arithmetic, including matte correction. Shape-dependent groups use the general path.
