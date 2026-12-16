@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Embedded font and table rendering
+
+The [font and outline update](https://github.com/NoGod3524/EXReader/commit/88cef799e) passed 605 native tests. The [full run](regression-fontreuse.jsonl) preserved all 2,000 ordered pixel and text digests across 40,280 pages, including the seven white pages and the single source U+FFFD. The [fresh-process panel](native-fontreuse.jsonl) and [eight rotations](repeat-fontreuse.jsonl) use the same 40 documents. In the rotations P95 moved from 429.42 to 425.62 ms and P99 from 540.91 to 475.77 ms. In fresh processes P99 increased. See the [timings and individual documents](PERFORMANCE.md#embedded-font-and-table-rendering--2026-12-16-utc).
+
 ### CMYK outlines and group compositing
 
 The [group experiment](regression-groups.jsonl) and [final outline build](regression-curves.jsonl) each processed all 2,000 documents and 40,280 pages at 640 px. Every pixel and text hash matched the preceding run, with seven unchanged white pages and the single source replacement character in acl24-0185. Both builds passed 605 CTest cases.

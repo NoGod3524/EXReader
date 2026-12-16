@@ -2,6 +2,34 @@
 
 Yinuo Xu · 2026-12-15
 
+## Embedded font and table rendering · 2026-12-16 UTC
+
+[Engine 88cef799e](https://github.com/NoGod3524/EXReader/commit/88cef799e) was compared with a local Release rebuild of [2cb5d6415](https://github.com/NoGod3524/EXReader/commit/2cb5d6415). Immutable, in-memory PDFs can reuse successful Type 1 checks and a bounded set of untransformed glyph outlines. The outline path reserves the usual face slot and work before a hit, and opens the face on demand. Small embedded glyphs with different horizontal fits restart from unrounded design points. Cubic subdivision retains the right half of the curve while following the left. Short scanlines handle a single span directly.
+
+Both runs use the frozen 40-document panel (595 pages, Windows x64, 640 px). [Fresh processes](native-fontreuse.jsonl) use two timed passes after warm-up. The [resident process](repeat-fontreuse.jsonl) rotates all four engines over eight timed rounds after warm-up. Times include opening, rendering and pixel transfer. The sum adds the document medians. P95 is the third slowest median and P99 is the maximum, so one document can move the latter substantially.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 130.93 / 448.67 / 539.80 | 7.657 | 131.18 / 429.42 / 540.91 | 7.386 |
+| EXReader after | 137.91 / 413.03 / 588.46 | 7.343 | 134.21 / 425.62 / 475.77 | 6.975 |
+| PDFium | 163.56 / 450.67 / 576.35 | 8.014 | 134.05 / 358.58 / 578.28 | 7.062 |
+| MuPDF | 151.86 / 404.78 / 787.71 | 8.293 | 138.55 / 384.99 / 536.54 | 7.427 |
+
+In the rotations, the candidate took 5.6% less total time, won 26 paired comparisons against the previous build, 23 against PDFium and 28 against MuPDF. P99 fell 12.0%. P95 fell 0.9% and trailed both reference engines. The fresh-process maximum rose 9.0%, driven by acl24-0003. The rotated medians below show how sensitive the maximum was to the run. Neither measurement establishes a consistent lead across the panel.
+
+| Document | Before (ms) | After (ms) | PDFium (ms) | MuPDF (ms) | Faster than before |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 337.23 | 288.25 | 304.55 | 384.99 | 7 / 8 |
+| acl24-0003 | 529.96 | 475.77 | 354.58 | 481.93 | 8 / 8 |
+| acl24-0016 | 306.06 | 277.15 | 175.15 | 224.03 | 8 / 8 |
+| alg-0007 | 540.91 | 425.62 | 329.11 | 365.68 | 8 / 8 |
+| prices-0002 | 340.63 | 327.30 | 312.44 | 284.40 | 8 / 8 |
+| prices-0003 | 343.85 | 314.35 | 285.73 | 274.29 | 7 / 8 |
+| prices-0016 | 374.23 | 330.56 | 298.13 | 308.07 | 8 / 8 |
+| register39-0003 | 429.42 | 427.23 | 578.28 | 536.54 | 5 / 8 |
+
+The [full regression](regression-fontreuse.jsonl) compares all 2,000 documents and 40,280 pages to the curves run. All ordered RGBA and text digests, white-page lists and replacement counts matched. All 605 native tests passed, including repeated Type 1 drawing with a late face open and a constrained work budget. The Emscripten 4.0.21 build uses size optimization for canvas, path setup and decoding while retaining the optimization level for the main raster loops. The rebuilt module was 2,431,211 bytes (1,045,429 Brotli). Reader, worker and range-loading tests passed under Node. The shipped binaries were unchanged.
+
 ## CMYK outline follow-up
 
 The [final candidate](https://github.com/NoGod3524/EXReader/commit/15c6fd9a0) keeps the group changes and last-face lookup from the group experiment below. It removes the trial bitmap cache. A diagnostic build counted 122,853 outline draws among 143,092 glyph events on prices-0003, with just 953 phase hits. On prices-0002 and prices-0016 the counts were zero and two hits respectively. The dominant CMYK text path uses vector outlines. The revised curve code shares the endpoint calculation between cubic control points and keeps the original projection order. Vector edge bounds retain the same finite range and exclusive far edges.

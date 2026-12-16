@@ -10,6 +10,18 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / "docs/validation/blind-2"
 
 
+# Chronological, pixel-exact follow-ups. Each entry pins the candidate
+# source and its paired reference DLL name for both evidence checks.
+EXACT_RUNS = {
+    "profile": ("1d2e8e1f1bf18c3b0f09598bca6bbc340f43e8cb", "base18.dll"),
+    "tail": ("d28084aee77eb067d895a81d5be2c76054f5be6f", "base22.dll"),
+    "throughput": ("ad59aaec5f5b26cce9e53e85a5b0dbc26f8f2963", "base23.dll"),
+    "groups": ("fa26de5c32f150125e3aa8b7a2a03f3c37eb7b8e", "base24.dll"),
+    "curves": ("15c6fd9a0972a9f03b2a2a78dd9be08cb31bea0e", "base25.dll"),
+    "fontreuse": ("88cef799ef4925f1fa5c039665cca42a50f420b0", "base26.dll"),
+}
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -17,7 +29,7 @@ def require(condition, message):
 
 def verify(path, stage="compatibility"):
     full = stage != "compatibility"
-    exact = stage in {"profile", "tail", "throughput", "groups", "curves"}
+    exact = stage in EXACT_RUNS
     performance = stage == "performance" or exact
     baseline = (BASE / "native-all.jsonl").read_bytes()
     manifest = (BASE / "manifest.json").read_bytes()
@@ -35,11 +47,7 @@ def verify(path, stage="compatibility"):
         engine = {
             "text": "f6041eda0324723d7fabec1657708abf2d0ed3a3",
             "performance": "d9511491dda120fc3a420a43672828fdeae867fe",
-            "profile": "1d2e8e1f1bf18c3b0f09598bca6bbc340f43e8cb",
-            "tail": "d28084aee77eb067d895a81d5be2c76054f5be6f",
-            "curves": "15c6fd9a0972a9f03b2a2a78dd9be08cb31bea0e",
-            "groups": "fa26de5c32f150125e3aa8b7a2a03f3c37eb7b8e",
-            "throughput": "ad59aaec5f5b26cce9e53e85a5b0dbc26f8f2963",
+            **{name: build[0] for name, build in EXACT_RUNS.items()},
         }[stage]
         require(meta["engine_source"] == engine, "engine revision")
     else:
@@ -71,17 +79,12 @@ def verify(path, stage="compatibility"):
         require(pages == 40280, "total pages")
         previous_log = "regression-all.jsonl" if performance else "regression-121.jsonl"
         if exact:
-            previous_log = {"curves": "regression-groups.jsonl",
-                            "groups": "regression-throughput.jsonl",
-                            "throughput": "regression-tail.jsonl", "tail": "regression-profile.jsonl",
-                            "profile": "regression-final.jsonl"}[stage]
+            stages = ["final", *EXACT_RUNS]
+            previous_log = f"regression-{stages[stages.index(stage) - 1]}.jsonl"
         previous = [json.loads(line) for line in (BASE / previous_log).read_bytes().splitlines()[1:-1]]
         changed = [r["id"] for r in previous if results[r["id"]]["rgba"] != r["rgba"]]
         if performance:
-            panel_name = {"profile": "native-profile.jsonl", "tail": "native-tail.jsonl",
-                          "throughput": "native-throughput.jsonl", "groups": "native-groups.jsonl",
-                          "curves": "native-curves.jsonl",
-                          "performance": "native-final.jsonl"}[stage]
+            panel_name = f"native-{stage}.jsonl" if exact else "native-final.jsonl"
             panel = json.loads((BASE / panel_name).read_bytes().splitlines()[0])
             require(meta["engine_source"] == panel["git"], "panel source")
             require(meta["files"]["libexreader.dll"] == panel["files"]["libexreader.dll"][1], "panel DLL")
@@ -104,8 +107,5 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:
         verify(BASE / "regression-all.jsonl", "text")
         verify(BASE / "regression-final.jsonl", "performance")
-        verify(BASE / "regression-profile.jsonl", "profile")
-        verify(BASE / "regression-tail.jsonl", "tail")
-        verify(BASE / "regression-throughput.jsonl", "throughput")
-        verify(BASE / "regression-groups.jsonl", "groups")
-        verify(BASE / "regression-curves.jsonl", "curves")
+        for name in EXACT_RUNS:
+            verify(BASE / f"regression-{name}.jsonl", name)

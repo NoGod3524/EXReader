@@ -8,10 +8,11 @@ from pathlib import Path
 from statistics import mean, median
 import sys
 
+from check_second_regression import EXACT_RUNS
 from review import ROOT, check, load, percentiles
 
 
-def audit(path, prior=None):
+def audit(path, prior=None, stage=None):
     base = ROOT / "blind-2"
     manifest = (base / "manifest.json").read_bytes()
     meta, *rows = map(json.loads, path.read_bytes().splitlines())
@@ -39,27 +40,26 @@ def audit(path, prior=None):
         check(runs["native"].get("white_targets") == runs["baseline"].get("white_targets"), name)
     if prior is not None:
         old_meta, *old_rows = map(json.loads, prior.read_bytes().splitlines())
-        if "base25.dll" in meta["files"]:
-            check(meta["git"] == "15c6fd9a0972a9f03b2a2a78dd9be08cb31bea0e", "curves build")
-            check(meta["files"]["base25.dll"] == old_meta["files"]["base24.dll"], "different baseline")
-        elif "base24.dll" in meta["files"]:
-            check(meta["git"] == "fa26de5c32f150125e3aa8b7a2a03f3c37eb7b8e", "group build")
-        elif "base23.dll" in meta["files"]:
-            check(meta["git"] == "ad59aaec5f5b26cce9e53e85a5b0dbc26f8f2963", "throughput build")
-        elif "base22.dll" in meta["files"]:
-            check(meta["git"] == "d28084aee77eb067d895a81d5be2c76054f5be6f", "tail build")
-        elif "base15.dll" in meta["files"]:
-            check(old_meta["files"]["base15.dll"] == meta["files"]["base15.dll"], "different baseline")
+        references = {name: ref for name, (_, ref) in EXACT_RUNS.items() if ref in meta["files"]}
+        exact = "base15.dll" not in meta["files"]
+        if stage:
+            check(stage in references, stage + " reference DLL")
+        if exact:
+            check(len(references) == 1, "expected one paired baseline")
+            name, ref = next(iter(references.items()))
+            check(meta["git"] == EXACT_RUNS[name][0], name + " build")
+            if name == "curves":
+                check(meta["files"][ref] == old_meta["files"]["base24.dll"], "different baseline")
         else:
-            check("base18.dll" in meta["files"] and meta["git"] == "1d2e8e1f1bf18c3b0f09598bca6bbc340f43e8cb",
-                  "unexpected profile run")
+            check(not references and old_meta["files"]["base15.dll"] == meta["files"]["base15.dll"],
+                  "different baseline")
         check(len(old_rows) == len(rows), "incomplete earlier run")
         for old, row in zip(old_rows, rows):
             check(old["id"] == row["id"], "different panel order")
             for digest in ("rgba_sha256", "text_sha256"):
                 check(old["runs"]["native"][digest] == row["runs"]["native"][digest],
                       f"optimization changed {digest} on {row['id']}")
-                if {"base18.dll", "base22.dll", "base23.dll", "base24.dll", "base25.dll"}.intersection(meta["files"]):
+                if exact:
                     check(row["runs"]["baseline"][digest] == row["runs"]["native"][digest],
                           f"baseline mismatch on {row['id']}")
     times = {}
@@ -152,14 +152,18 @@ if __name__ == "__main__":
         original = ROOT / "blind-2/native-ab.jsonl"
         combined = ROOT / "blind-2/native-final.jsonl"
         summary = {"embedded": audit(original), "combined": audit(combined, original),
-                   "profile": audit(ROOT / "blind-2/native-profile.jsonl", combined),
                    "jbig2": audit(ROOT / "blind-2/native-jbig2.jsonl"),
-                   "tail": audit(ROOT / "blind-2/native-tail.jsonl", ROOT / "blind-2/native-jbig2.jsonl"),
-                   "throughput": audit(ROOT / "blind-2/native-throughput.jsonl", ROOT / "blind-2/native-tail.jsonl"),
-                   "whole_repeat": check_whole_repeat("native-throughput.jsonl", "repeat-whole.jsonl"),
-                   "groups": audit(ROOT / "blind-2/native-groups.jsonl", ROOT / "blind-2/native-throughput.jsonl"),
-                   "groups_repeat": check_whole_repeat("native-groups.jsonl", "repeat-groups.jsonl"),
-                   "curves": audit(ROOT / "blind-2/native-curves.jsonl", ROOT / "blind-2/native-groups.jsonl"),
-                   "curves_repeat": check_whole_repeat("native-curves.jsonl", "repeat-curves.jsonl"),
                    "first_repeat_ms": check_first_page()}
+        prior = combined
+        for name in EXACT_RUNS:
+            # The intervening JBIG2 panel has no separate full census.
+            if name == "tail":
+                prior = ROOT / "blind-2/native-jbig2.jsonl"
+            panel = ROOT / f"blind-2/native-{name}.jsonl"
+            summary[name] = audit(panel, prior, name)
+            if name == "throughput":
+                summary["whole_repeat"] = check_whole_repeat(panel.name, "repeat-whole.jsonl")
+            elif name not in ("profile", "tail"):
+                summary[name + "_repeat"] = check_whole_repeat(panel.name, f"repeat-{name}.jsonl")
+            prior = panel
     print(json.dumps(summary, indent=2))
