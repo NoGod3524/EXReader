@@ -6,11 +6,13 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import sys
 from time import perf_counter_ns
 
+from independent import reference_inputs
 from reference_worker import Reference
 from run_benchmark import ROOT, digest, timestamp
-from run_native import Reader
+from run_native import FONT, Reader
 
 
 class Pdfium(Reference):
@@ -19,6 +21,22 @@ class Pdfium(Reference):
 
 class MuPDF(Reference):
     pdfium = False
+
+
+def verify_inputs(meta, libs, runtime):
+    """Check the binaries and fallback font before starting a new timed block."""
+    versions, references = reference_inputs()
+    paths = [*libs.values(), Path(sys.executable), *references]
+    if len({p.name for p in paths}) != len(paths):
+        raise ValueError("ambiguous benchmark filenames")
+    files = {p.name: [p.stat().st_size, digest(p)] for p in paths}
+    if versions != meta["versions"] or files != meta["files"]:
+        raise ValueError("benchmark runtime differs from the panel")
+    # Older panels recorded the DLLs but omitted the substitute font.
+    fallback = digest(runtime / "build/pdfjs" / FONT)
+    if fallback != meta.get("fallback_sha256", fallback):
+        raise ValueError("fallback font differs from the panel")
+    return fallback
 
 
 def pin_reader_process(cpu):
@@ -56,12 +74,14 @@ def trial(reader, data, pages, detail=None, regression=None):
         if count != pages:
             raise ValueError("page count changed")
         for index in range(count):
+            if detail is not None:
+                reader.bitmap_ns = None
             start = perf_counter_ns()
             width, height, pixels = reader.render(index, 640, None)
             done = perf_counter_ns()
             elapsed += done - start
             if detail is not None:
-                if not start <= reader.bitmap_ns <= done:
+                if reader.bitmap_ns is None or not start <= reader.bitmap_ns <= done:
                     raise ValueError("missing bitmap timestamp")
                 bitmap += reader.bitmap_ns - start
                 if index == 0:
@@ -145,9 +165,7 @@ def main():
     if args.breakdown:
         settings["breakdown"] = True
     libs = {"baseline": args.baseline.resolve(), "native": work / "native/libexreader.dll"}
-    for lib in libs.values():
-        if digest(lib) != meta["files"][lib.name][1]:
-            raise ValueError(lib.name)
+    settings["fallback_sha256"] = verify_inputs(meta, libs, work / "node")
     os.chdir(work / "node")
     with ExitStack() as stack, out.open("x", encoding="utf8") as stream:
         engines = {}

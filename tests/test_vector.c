@@ -546,6 +546,35 @@ static void narrow_rows(void) {
   CHECK(calls==3 && work.used==2+8+6*5+4*4 && a[1+4+3]==255 && a[1+S+4+3]==0);
   exr_vector_scratch_free(&scratch);
 }
+static void segment_charges(void) {
+  exr_vector_segment path[258]={0};
+  const double matrix[]={1.5,.25,-.5,2,3,5};
+  exr_vector_polyline flat={0};
+  exr_raster_work work={0};
+  path[0].verb=EXR_VECTOR_MOVE;
+  for(unsigned i=1;i<258;i++) {
+    path[i].verb=EXR_VECTOR_LINE;path[i].points[0]=(exr_vector_point){i,2};
+  }
+  OK(exr_vector_flatten(path,258,matrix,.125,&flat,&work,NULL,&error));
+  CHECK(flat.point_count==258 && work.used==258);
+  for(unsigned i=1;i<258;i++) CHECK(flat.points[i].x==1.5*i+2 && flat.points[i].y==.25*i+9);
+  exr_vector_polyline_free(&flat);
+  unsigned calls=1;
+  exr_control control={.context=&calls,.cancelled=cancel};
+  work.used=0;
+  CHECK(exr_vector_flatten(path,258,matrix,.125,&flat,&work,&control,&error)==EXR_CANCELLED);
+  CHECK(work.used==256 && calls==3 && !flat.points);
+  for(size_t n=254;n<258;n++) {
+    work=(exr_raster_work){.limit=n};
+    CHECK(exr_vector_flatten(path,258,matrix,.125,&flat,&work,NULL,&error)==EXR_LIMIT);
+    CHECK(work.used==n && !flat.points && !flat.contours);
+  }
+  path[256].points[0].y=1e7;
+  work=(exr_raster_work){0};
+  CHECK(exr_vector_flatten(path,258,matrix,.125,&flat,&work,NULL,&error)==EXR_LIMIT && work.used==257);
+  path[256].points[0].x=NAN;work.used=0;
+  CHECK(exr_vector_flatten(path,258,matrix,.125,&flat,&work,NULL,&error)==EXR_ARGUMENT && work.used==257);
+}
 /* Values on opposite sides of the fixed curve tolerance must still
    choose opposite branches. A rejected node adds both children. */
 static void subdivision_boundaries(void) {
@@ -787,6 +816,36 @@ static void scanline_reference(void) {
     }
   }
 }
+/* A cancel callback that always continues keeps the reference on the
+   generic four-sample loop. Include reflections, clipped image edges,
+   unaligned texels, a translucent footprint and pre-painted pixels. */
+static void quarter_turns(void) {
+  enum { W=53,H=39,S=4*W+3,R=87,C=64,L=4*R+5 };
+  unsigned char src[L*C+1],a[S*H+3],b[sizeof(a)],mask[W*H];
+  exr_bitmap input={R,C,L,src+1,4},actual={W,H,S,a+1,4},reference={W,H,S,b+1,4},clip={W,H,W,mask,1};
+  exr_control control={.cancelled=keep_drawing};
+  unsigned seed=117;
+  for(unsigned i=0;i<32;i++) {
+    for(size_t k=0;k<sizeof(src);k++) { seed=1664525u*seed+1013904223u;src[k]=(unsigned char)(seed>>24); }
+    for(unsigned y=0;y<C;y++) for(unsigned x=0;x<R;x++) input.pixels[y*L+4*x+3]=255;
+    if(i&4) input.pixels[31*L+4*26+3]=111;
+    if(i>=24) input.width=input.height=1;
+    for(unsigned k=0;k<sizeof(mask);k++) mask[k]=k%4 ? 255 : (unsigned char)(i+k);
+    for(unsigned k=0;k<sizeof(a);k++) a[k]=(unsigned char)(i*37+k);
+    memcpy(b,a,sizeof(a));
+    double w=i&16 ? 49.75 : 53,h=i&16 ? 39.125 : 37;
+    double m[6]={0,i&1 ? -h : h,i&2 ? -w : w,0,(i&2 ? w : 0)+1.25,(i&1 ? h : 0)-.375};
+    exr_raster_work u={0},v={0};
+    exr_bitmap *coverage=i&8 ? &clip : NULL;
+    OK(exr_vector_image(&actual,&input,m,1,1,coverage,&u,NULL,&error));
+    OK(exr_vector_image(&reference,&input,m,1,1,coverage,&v,&control,&error));
+    CHECK(u.used==v.used && !memcmp(a,b,sizeof(a)));
+    u.limit=v.limit=u.used-1;u.used=v.used=0;
+    CHECK(exr_vector_image(&actual,&input,m,1,1,coverage,&u,NULL,&error)==EXR_LIMIT);
+    CHECK(exr_vector_image(&reference,&input,m,1,1,coverage,&v,&control,&error)==EXR_LIMIT);
+    CHECK(u.used==v.used && !memcmp(a,b,sizeof(a)));
+  }
+}
 /* A full, noncompact clip keeps the reference image on the original
    floating sampler. Include padded rows, half-byte ties, both orientations,
    partial alpha, a nonzero integer translation, and source edges. */
@@ -873,8 +932,8 @@ int main(void) {
   }
   magnified_nearest_equivalence();
   small_path_equivalence();four_crossings();
-  narrow_rows();subdivision_boundaries();
-  composite_rows(); scanline_reference();unit_image_equivalence();
+  narrow_rows();segment_charges();subdivision_boundaries();
+  composite_rows(); scanline_reference();unit_image_equivalence();quarter_turns();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;
   curves(); strokes(); dashes(); mask_fill_equivalence(); compound_spans(); stable_clip_rows(); rectangle_fill_equivalence(); rectangle_area(); rectangle(edges,1,1,5,5,0); OK(exr_vector_fill(&gray,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&work,NULL,&error)); CHECK(work.used>0);
   for(y=0;y<8;y++) for(x=0;x<8;x++) CHECK(pixel(&gray,x,y,0)==(x>=1 && x<5 && y>=1 && y<5 ? 0 : 255));

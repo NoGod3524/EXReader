@@ -489,6 +489,19 @@ int exr_pdf_colorspace_uses_intent(const exr_pdf_colorspace *s) {
     return s->icc!=NULL || exr_pdf_colorspace_uses_intent(s->alternate);
   return s->kind==SPACE_TINT && exr_pdf_colorspace_uses_intent(s->alternate);
 }
+int exr_pdf_colorspace_rgb8_levels(const exr_pdf_colorspace *s,const double *decode,
+  unsigned intent,exr_rgb8_levels *levels) {
+#ifdef EXR_ENABLE_ICC
+  if(!s || s->kind!=SPACE_ICC || s->components!=3 || s->substituted ||
+     (s->control && (s->control->cancelled || s->control->progress))) return 0;
+  for(unsigned k=0;k<3;k++)
+    if(decode[2*k]!=0 || decode[2*k+1]!=1 || s->ranges[2*k]!=0 || s->ranges[2*k+1]!=1)
+      return 0;
+  return exr_icc_rgb8_levels(s->icc,intent,levels->byte);
+#else
+  (void)s;(void)decode;(void)intent;(void)levels;return 0;
+#endif
+}
 int exr_pdf_colorspace_can_batch(const exr_pdf_colorspace *s) {
   return s && (s->kind==SPACE_CMYK || s->kind==SPACE_ICC) && s->icc;
 }

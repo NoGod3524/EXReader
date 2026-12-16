@@ -12,6 +12,7 @@ void exr_device_cmyk_from_rgb(exr_icc *profile,const double rgb[3],double values
 exr_status exr_icc_deferred_status(const exr_icc *profile,exr_error *error);
 #ifdef EXR_ENABLE_ICC
 exr_icc *exr_icc_retain(exr_icc *profile);
+int exr_icc_rgb8_levels(const exr_icc *p,unsigned intent,uint16_t levels[3][256]);
 #endif
 void exr_icc_free(exr_icc *profile);
 exr_status exr_icc_rgb(exr_icc *profile,const double *values,double rgb[3],exr_error *error);

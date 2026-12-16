@@ -1124,6 +1124,78 @@ static void glyph_rows(void) {
   ref->clip=NULL;exr_canvas_free(ref);exr_canvas_free(fast);
 }
 #ifdef EXR_ENABLE_ICC
+static int count_rgb_checks(void *context) {
+  ++*(unsigned *)context;return 0;
+}
+static void rgb_matrix_bytes(void) {
+  /* A tabulated input curve and a tiny primary shift make a few
+     channel levels depend on their neighbors at byte precision. */
+  cmsCIExyY white={.3127,.329,1};
+  cmsCIExyYTRIPLE primaries={{.64,.33,1},{.30008,.60,1},{.15,.06,1}};
+  cmsHPROFILE reference=cmsCreate_sRGBProfile();
+  CHECK(reference);
+  cmsToneCurve *red=cmsReadTag(reference,cmsSigRedTRCTag);
+  CHECK(red);
+  cmsUInt16Number table[1024];
+  for(unsigned i=0;i<1024;i++) table[i]=cmsEvalToneCurve16(red,(cmsUInt16Number)((65535u*i+511)/1023));
+  cmsCloseProfile(reference);
+  cmsToneCurve *curve=cmsBuildTabulatedToneCurve16(NULL,1024,table);
+  cmsToneCurve *curves[3]={curve,curve,curve};
+  CHECK(curve);
+  cmsHPROFILE profile=cmsCreateRGBProfile(&white,&primaries,curves);
+  cmsFreeToneCurve(curve);
+  cmsUInt32Number length=0;
+  CHECK(profile && cmsSaveProfileToMem(profile,NULL,&length) && length);
+  unsigned char *data=malloc(length),*samples=malloc(256*256*3);
+  CHECK(data && samples && cmsSaveProfileToMem(profile,data,&length));
+  cmsCloseProfile(profile);
+  for(unsigned y=0;y<256;y++) for(unsigned x=0;x<256;x++) {
+    unsigned char *p=samples+(y*256+x)*3;
+    p[0]=(unsigned char)x;p[1]=(unsigned char)y;p[2]=(unsigned char)(x^y);
+  }
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /Grid 2 0 R /Ordinary 3 0 R >> >> >>");
+  sample_binary_stream(2,"/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 "
+    "/ColorSpace [/ICCBased 4 0 R]",samples,256*256*3);
+  sample_binary_stream(3,"/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 "
+    "/ColorSpace [/ICCBased 4 0 R] /Mask [0 0 0 0 1 1]",samples,256*256*3);
+  sample_binary_stream(4,"/N 3",data,length);
+  sample_end();free(data);free(samples);
+  exr_pdf_file *file=NULL;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  exr_pdf_image_cache_limits(file,0,0);
+  uint32_t id=image(file,"Grid"),res=resources(file),obj;
+  OK(exr_pdf_resolve(file,id,&obj,&error));
+  uint32_t space=exr_pdf_get(file,obj,"ColorSpace");
+  exr_pdf_colorspace *cs=NULL;
+  OK(exr_pdf_colorspace_open_image(file,space,file,res,1,NULL,&cs,&error));
+  double decode[]={0,1,0,1,0,1};
+  exr_rgb8_levels levels;
+  CHECK(exr_pdf_colorspace_rgb8_levels(cs,decode,1,&levels));
+  unsigned trusted=0;
+  for(unsigned i=0;i<3;i++) for(unsigned k=0;k<256;k++) trusted+=levels.byte[i][k]<256;
+  CHECK(trusted>=3*192 && trusted<3*256);
+  decode[0]=1;decode[1]=0;
+  CHECK(!exr_pdf_colorspace_rgb8_levels(cs,decode,1,&levels));
+  exr_pdf_colorspace_free(cs);
+  exr_bitmap a={0},b={0},c={0};int interp=0;
+  exr_raster_work fast={0},ordinary={0},scalar={0};
+  unsigned calls=0;
+  exr_control control={.context=&calls,.cancelled=count_rgb_checks};
+  OK(exr_pdf_image_decode(file,id,res,0,&a,&interp,&fast,NULL,&error));
+  OK(exr_pdf_image_decode(file,id,res,0,&b,&interp,&ordinary,&control,&error));
+  OK(exr_pdf_image_decode(file,image(file,"Ordinary"),res,0,&c,&interp,&scalar,NULL,&error));
+  CHECK(a.width==256 && b.width==256 && c.width==256 && a.height==256 && b.height==256 && c.height==256);
+  CHECK(calls && fast.used==ordinary.used && fast.used>0);
+  for(unsigned y=0;y<256;y++) {
+    CHECK(!memcmp(a.pixels+y*a.stride,b.pixels+y*b.stride,256*4));
+    CHECK(!memcmp(a.pixels+y*a.stride,c.pixels+y*c.stride,256*4));
+  }
+  free(a.pixels);free(b.pixels);free(c.pixels);
+  fast.limit=fast.used-1;fast.used=0;
+  CHECK(exr_pdf_image_decode(file,id,res,0,&a,&interp,&fast,NULL,&error)==EXR_LIMIT && !a.pixels);
+  exr_pdf_close(file);
+}
 /* The color key is absent from the samples. It disables batching and
    provides an independent scalar reference for the repeated rows. */
 static void repeated_icc_rows(unsigned n) {
@@ -1594,7 +1666,7 @@ int main(int argc,char **argv) {
   glyph_rows();
   repeated_palette_rows();
 #ifdef EXR_ENABLE_ICC
-  repeated_icc_rows(1);repeated_icc_rows(3);
+  repeated_icc_rows(1);repeated_icc_rows(3);rgb_matrix_bytes();
 #endif
   compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray",0);
   compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0 0 0]",1);

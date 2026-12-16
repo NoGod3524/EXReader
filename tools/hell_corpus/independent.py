@@ -19,6 +19,16 @@ PAIRS = [("native", "pdfium"), ("native", "mupdf"), ("pdfium", "mupdf"),
          ("wasm", "pdfjs"), ("native", "wasm")]
 
 
+def reference_inputs():
+    """Describe the same installed wheels for both native timing protocols."""
+    versions, binaries = {}, []
+    for package in ["pypdfium2", "pymupdf", "numpy", "Pillow"]:
+        dist = md.distribution(package)
+        versions[package] = dist.version
+        binaries.extend(Path(dist.locate_file(f)) for f in dist.files if f.suffix == ".dll")
+    return versions, binaries
+
+
 def run_one(name, directory, row, path, runtime, node, lib):
     directory.mkdir()
     job = dict(file=str(path), output=str(directory), sha256=row["sha256"],
@@ -81,7 +91,6 @@ def main():
         with ZipFile(ZIP) as archive:
             archive.extractall(runtime / "build/pdfjs")
         node = node_command(runtime, None)
-    versions = {}
     binaries = [lib, Path(sys.executable)]
     if baseline:
         if baseline.name == lib.name:
@@ -89,10 +98,8 @@ def main():
         binaries.append(baseline)
     if node:
         binaries.extend([ROOT/"wasm/exreader.wasm", ZIP, Path(node[0])])
-    for package in ["pypdfium2", "pymupdf", "numpy", "Pillow"]:
-        dist = md.distribution(package)
-        versions[package] = dist.version
-        binaries.extend(Path(dist.locate_file(f)) for f in dist.files if f.suffix == ".dll")
+    versions, references = reference_inputs()
+    binaries.extend(references)
     if node:
         binaries.extend(runtime.glob("node_modules/@napi-rs/*/*.node"))
     meta = dict(start=timestamp(), cpu=cpu_name(), os=platform.platform(), build=build_info(lib),
@@ -101,6 +108,9 @@ def main():
                 node=subprocess.check_output([node[0], "-v"], text=True).strip() if node else None,
                 manifest=digest(args.manifest), per_group=args.per_group, first_page=args.first_page,
                 files={f.name: [f.stat().st_size, digest(f)] for f in binaries})
+    if baseline:
+        from run_native import FONT
+        meta["fallback_sha256"] = digest(runtime / "build/pdfjs" / FONT)
     groups = defaultdict(list)
     for doc in json.loads(args.manifest.read_text(encoding="utf8"))["documents"]:
         groups[doc["split"], doc["category"]].append(doc)

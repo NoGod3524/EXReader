@@ -379,6 +379,73 @@ static exr_status transform_ready(exr_icc *p,unsigned intent,const exr_control *
     return p->forward_only ? default_intent(p,intent,control,e) : exr_fail(e,EXR_FORMAT,"ICC rendering intent is unavailable");
   return EXR_OK;
 }
+/* The transform is a table of input curves followed by a single RGB
+   matrix and the installed sRGB output curves. For each input level
+   bound the whole output channel over all other input levels. A common
+   byte is usable only if the interval stays inside its rounding bin. */
+static int rgb8_levels(const cmsPipeline *pipeline,uint16_t levels[3][256]) {
+  if(!pipeline || cmsPipelineStageCount(pipeline)!=3) return 0;
+  const cmsStage *s=cmsPipelineGetPtrToFirstStage(pipeline);
+  if(!s || cmsStageType(s)!=cmsSigCurveSetElemType || cmsStageInputChannels(s)!=3 ||
+     cmsStageOutputChannels(s)!=3) return 0;
+  const _cmsStageToneCurvesData *in=cmsStageData(s);
+  s=cmsStageNext(s);
+  if(!s || cmsStageType(s)!=cmsSigMatrixElemType || cmsStageInputChannels(s)!=3 ||
+     cmsStageOutputChannels(s)!=3) return 0;
+  const _cmsStageMatrixData *mat=cmsStageData(s);
+  s=cmsStageNext(s);
+  if(!s || cmsStageType(s)!=cmsSigCurveSetElemType || cmsStageInputChannels(s)!=3 ||
+     cmsStageOutputChannels(s)!=3) return 0;
+  const _cmsStageToneCurvesData *out=cmsStageData(s);
+  if(!in || !mat || !out || in->nCurves!=3 || out->nCurves!=3 || mat->Offset ||
+     !in->TheCurves || !out->TheCurves || !mat->Double) return 0;
+  /* A tabulated curve returns a normalized 16-bit value, even for
+     non-monotone inputs. Bound the other two channels by [0,1]. */
+  for(unsigned i=0;i<3;i++)
+    if(!in->TheCurves[i] || !out->TheCurves[i] || cmsGetToneCurveSegment(0,in->TheCurves[i])) return 0;
+  for(unsigned i=0;i<9;i++) if(!(fabs(mat->Double[i])<=8)) return 0;
+  for(unsigned i=0;i<3;i++) {
+    const double *a=mat->Double+i*3;
+    const cmsToneCurve *curve=out->TheCurves[i];
+    const cmsCurveSegment *segment=cmsGetToneCurveSegment(0,curve);
+    if(!segment || cmsGetToneCurveParametricType(curve)!=-4 || cmsGetToneCurveSegment(1,curve)) return 0;
+    const double *g=segment->Params;
+    if(!(g[0]>1 && g[0]<3 && g[1]>.1 && g[1]<2 && g[2]>=0 && g[2]<1 &&
+         g[3]>.01 && g[3]<1 && g[4]>0 && g[4]<1)) return 0;
+    double knee=pow(g[1]*g[4]+g[2],g[0]);
+    unsigned stable=0;
+    for(unsigned v=0;v<256;v++) {
+      float input=cmsEvalToneCurveFloat(in->TheCurves[i],(float)(v/255.));
+      double low=0,high=0;
+      for(unsigned j=0;j<3;j++) {
+        low+=a[j]*(i==j ? input : (a[j]<0 ? 1.f : 0.f));
+        high+=a[j]*(i==j ? input : (a[j]>0 ? 1.f : 0.f));
+      }
+      /* Keep clear of the junction of the two increasing branches.
+         Expand the matrix and curve intervals before testing a byte. */
+      float lo=nextafterf((float)(low-1e-12),-INFINITY);
+      float hi=nextafterf((float)(high+1e-12),INFINITY);
+      levels[i][v]=256;
+      /* Allow for different contraction of the knee calculation in LittleCMS. */
+      if(!(lo>segment->x0 && hi<=segment->x1) || !(hi<knee-1e-12 || lo>knee+1e-12)) continue;
+      double left=cmsEvalToneCurveFloat(curve,lo)-1e-6;
+      double right=cmsEvalToneCurveFloat(curve,hi)+1e-6;
+      if(!isfinite(left) || !isfinite(right) || left>right) return 0;
+      unsigned x=left<=0 ? 0 : left>=1 ? 255 : (unsigned)(left*255+.5);
+      unsigned y=right<=0 ? 0 : right>=1 ? 255 : (unsigned)(right*255+.5);
+      if(x==y) { levels[i][v]=(uint16_t)x;stable++; }
+    }
+    if(stable<192) return 0;
+  }
+  return 1;
+}
+int exr_icc_rgb8_levels(const exr_icc *p,unsigned intent,uint16_t levels[3][256]) {
+  if(!p || intent>3 || !p->intents[intent] || p->space!=cmsSigRgbData || p->invalid ||
+     p->control.cancelled || p->control.progress) return 0;
+  /* Borrow the read-only pipeline only for this call. The full-precision
+     RGB transform keeps its original flags, allocator and lifetime. */
+  return rgb8_levels(cmsGetTransformPipeline(p->intents[intent]),levels);
+}
 static void transform_input(const exr_icc *p,double *input) {
   unsigned i;
   if(p->space==cmsSigCmykData) for(i=0;i<4;i++) input[i]=fmax(0,fmin(1,input[i]))*100;

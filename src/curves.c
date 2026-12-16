@@ -178,7 +178,7 @@ exr_status exr_vector_flatten_spare(const exr_vector_segment *segments,size_t co
     }
   }
   r.status=exr_control_cancel(control,error);
-  if(r.status==EXR_OK) { *out=r.path; memset(&r.path,0,sizeof(r.path)); r.status=exr_fail(error,EXR_OK,""); }
+  if(r.status==EXR_OK) { *out=r.path; return exr_fail(error,EXR_OK,""); }
 done:
   exr_vector_polyline_free(&r.path); return r.status;
 }

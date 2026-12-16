@@ -2,6 +2,7 @@
 #include "vector_internal.h"
 #include "pixels_internal.h"
 #include <fenv.h>
+#include <float.h>
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
 #endif
@@ -756,6 +757,18 @@ static inline void vertical_four(__m128 sum[4],const unsigned char *p,__m128 wei
   sum[2]=_mm_add_ps(sum[2],_mm_mul_ps(weight,_mm_cvtepi32_ps(_mm_unpacklo_epi16(hi,zero))));
   sum[3]=_mm_add_ps(sum[3],_mm_mul_ps(weight,_mm_cvtepi32_ps(_mm_unpackhi_epi16(hi,zero))));
 }
+/* Each stage is a convex sum of at most four nonnegative terms <=255.
+   The error from weights, products and additions in both stages
+   is below 0.001 byte. Reevaluate near half-integers in double. */
+static inline int opaque_rounded(unsigned char *dst,__m128 v) {
+  __m128i rounded=_mm_cvtps_epi32(v);
+  __m128 delta=_mm_andnot_ps(_mm_set1_ps(-0.0f),_mm_sub_ps(v,_mm_cvtepi32_ps(rounded)));
+  if(_mm_movemask_ps(_mm_cmplt_ps(delta,_mm_set1_ps(.498f)))!=15) return 0;
+  __m128i words=_mm_packs_epi32(rounded,rounded);
+  int pixel=_mm_cvtsi128_si32(_mm_packus_epi16(words,words));
+  memcpy(dst,&pixel,4);
+  return 1;
+}
 /* For opaque RGB the four bilinear samples are separable. Combine the
    vertical taps once per source column. The normal converted-row storage
    has more than enough room for one temporary float RGBA row. */
@@ -812,17 +825,7 @@ static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap y
       v=_mm_add_ps(v,_mm_mul_ps(_mm_loadu_ps(tmp+4*((unsigned)t[0].second-layer->lo)),w1));
       if(!same) v=_mm_add_ps(v,_mm_mul_ps(_mm_loadu_ps(tmp+4*((unsigned)t[1].first-layer->lo)),w2));
       v=_mm_add_ps(v,_mm_mul_ps(_mm_loadu_ps(tmp+4*((unsigned)t[1].second-layer->lo)),w3));
-      /* Each stage is a convex sum of four nonnegative terms <=255.
-         The error from weights, products and additions in both stages
-         is below 0.001 byte. Reevaluate near half-integers in double. */
-      __m128i rounded=_mm_cvtps_epi32(v);
-      __m128 delta=_mm_andnot_ps(_mm_set1_ps(-0.0f),_mm_sub_ps(v,_mm_cvtepi32_ps(rounded)));
-      if(_mm_movemask_ps(_mm_cmplt_ps(delta,_mm_set1_ps(.498f)))==15) {
-        __m128i words=_mm_packs_epi32(rounded,rounded);
-        int pixel=_mm_cvtsi128_si32(_mm_packus_epi16(words,words));
-        memcpy(dst+4*x,&pixel,4);
-        continue;
-      }
+      if(opaque_rounded(dst+4*x,v)) continue;
     }
     double sum[4]={0};
     for(int j=0;j<2;j++) for(int i=0;i<2;i++) if(t[i].first>=0) {
@@ -910,6 +913,89 @@ static int axis_paint(exr_bitmap *target,const exr_bitmap *source,const exr_vect
   if(*result==EXR_OK) *result=exr_fail(e,EXR_OK,"");
   return 1;
 }
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD==0 && !defined(__FMA__) && !defined(__FMA4__) && \
+    !defined(__FAST_MATH__) && !defined(_M_FP_FAST) && !defined(__AVX2__) && !defined(EXR_PROFILE_IMAGE)
+#define EXR_TURNED_IMAGE 1
+/* Quarter turns map a destination column to two vertical taps and a
+   row to two horizontal taps. Keep the source in its original order
+   for partial coverage, non-opaque texels and ambiguous rounding. */
+static int turned_image(exr_bitmap *target,const exr_bitmap *src,const double inv[6],
+                        const exr_clip_mask *clip,int x0,int y0,int x1,int y1,size_t cost,
+                        exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *status) {
+  if(inv[0]!=0 || inv[3]!=0 || x0>=x1 || y0>=y1 || x1-x0>4096 ||
+     (control && (control->cancelled || control->progress)) || fegetround()!=FE_TONEAREST ||
+     _MM_GET_ROUNDING_MODE()!=_MM_ROUND_NEAREST) return 0;
+  for(unsigned k=0;k<2;k++) {
+    double py=k ? y1-.25 : y0+.25;
+    if(!isfinite(inv[0]*(x0+.25)+inv[2]*py+inv[4])) return 0;
+  }
+  size_t width=(size_t)(x1-x0);
+  image_tap *columns=malloc(2*width*sizeof(*columns));
+  if(!columns) return 0;
+  for(size_t i=0;i<2*width;i++) {
+    double px=(x0+(int)(i/2))+.25+.5*(i&1);
+    double v=inv[1]*px+inv[3]*(y0+.25)+inv[5];
+    if(!isfinite(v)) { free(columns);return 0; }
+    columns[i]=v<0 || v>=1 ? (image_tap){0,-1,-1} : bilinear_tap(v,src->height);
+  }
+  axis_row row={.target=target,.alpha=1};
+  *status=EXR_OK;
+  for(int y=y0;y<y1;y++) {
+    *status=exr_control_cancel(control,e);
+    if(*status!=EXR_OK) break;
+    if(!exr_vector_work(work,width*cost)) { *status=exr_fail(e,EXR_LIMIT,"Affine image work budget exceeded");break; }
+    row.y=y;
+    const unsigned char *mask=exr_clip_row(clip,(size_t)y);
+    image_tap u[2];
+    for(int i=0;i<2;i++) {
+      double py=y+.25+.5*i,a=inv[0]*(x0+.25)+inv[2]*py+inv[4];
+      u[i]=a<0 || a>=1 ? (image_tap){0,-1,-1} : bilinear_tap(a,src->width);
+    }
+    int pair=u[0].first>=0 && u[1].first>=0;
+    const int taps[4]={u[0].first,u[0].second,u[1].first,u[1].second};
+    __m128 weights[4];
+    for(int j=0;j<2;j++) {
+      weights[2*j]=_mm_set1_ps((float)(.5*(1-u[j].fraction)));
+      weights[2*j+1]=_mm_set1_ps((float)(.5*u[j].fraction));
+    }
+    int shared=pair && u[0].second==u[1].first ? 1 : pair && u[0].first==u[1].second ? 2 : 0;
+    if(shared==1) weights[1]=_mm_add_ps(weights[1],weights[2]);
+    if(shared==2) weights[0]=_mm_add_ps(weights[0],weights[3]);
+    for(int x=x0;x<x1;x++) {
+      unsigned coverage=mask ? mask[x] : 255;
+      if(!coverage) continue;
+      const image_tap *v=columns+2*(x-x0);
+      if(pair && coverage==255 && v[0].first>=0 && v[1].first>=0) {
+        unsigned opaque=~0u;
+        __m128 total=_mm_setzero_ps();
+        for(int j=0;j<2;j++) for(int i=0;i<2;i++) {
+          const unsigned char *line=src->pixels+(size_t)(i ? v[j].second : v[j].first)*src->stride;
+          __m128 sum=_mm_mul_ps(weights[0],unpack_rgba(line+4*taps[0],&opaque));
+          sum=_mm_add_ps(sum,_mm_mul_ps(weights[1],unpack_rgba(line+4*taps[1],&opaque)));
+          if(shared!=1) sum=_mm_add_ps(sum,_mm_mul_ps(weights[2],unpack_rgba(line+4*taps[2],&opaque)));
+          if(shared!=2) sum=_mm_add_ps(sum,_mm_mul_ps(weights[3],unpack_rgba(line+4*taps[3],&opaque)));
+          double factor=i ? v[j].fraction : 1-v[j].fraction;
+          total=_mm_add_ps(total,_mm_mul_ps(sum,_mm_set1_ps((float)(.5*factor))));
+        }
+        if((opaque>>24)==255 && opaque_rounded(target->pixels+(size_t)y*target->stride+4*x,total)) continue;
+      }
+      double sum[4]={0};
+      for(int sy=0;sy<2;sy++) if(u[sy].first>=0)
+        for(int sx=0;sx<2;sx++) if(v[sx].first>=0) {
+          double parts[4];
+          bilinear_sample(src->pixels+(size_t)v[sx].first*src->stride,
+                          src->pixels+(size_t)v[sx].second*src->stride,
+                          u[sy],v[sx].fraction,parts);
+          for(unsigned k=0;k<4;k++) sum[k]+=parts[k];
+        }
+      axis_store(&row,x,sum,coverage);
+    }
+  }
+  free(columns);
+  if(*status==EXR_OK) *status=exr_fail(e,EXR_OK,"");
+  return 1;
+}
+#endif
 #endif
 /* A one-axis shear keeps horizontal taps constant down each column. When
    both vertical taps stay on the same source rows across a destination row,
@@ -1242,6 +1328,10 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
     if(source->interpolate && !source->mask && !source->has_matte && mode==EXR_BLEND_NORMAL && target->channels==4 &&
        bilinear_axis(target,&source->bitmap,inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
 #if defined(__SSE2__) || defined(_M_X64)
+#ifdef EXR_TURNED_IMAGE
+    if(source->interpolate && !source->mask && !source->has_matte && mode==EXR_BLEND_NORMAL && alpha==1 &&
+       target->channels==4 && turned_image(target,&source->bitmap,inv,clip,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
+#endif
     if(source->interpolate && source->mask && !source->mask->mask && !source->has_matte && mode==EXR_BLEND_NORMAL && target->channels==4 &&
        axis_paint(target,&source->bitmap,source->mask,source->mask_mode,inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
 #endif

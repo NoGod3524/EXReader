@@ -402,6 +402,11 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
   if(r->patterns && (((flags&EXR_PDF_FILL) && r->patterns->current.fill.enabled) ||
                      ((flags&EXR_PDF_STROKE) && r->patterns->current.stroke.enabled)))
     return pattern_geometry(r,segments,count,transform,paint,flags,rule,text_clip,e);
+  /* A clip-only form boundary has no paint to send to the sink.
+     Keep the ordinary setup when a CMYK profile may be needed. */
+  if(flags==EXR_PDF_CLIP && r->sink.base.path && r->sink.base.clip &&
+     paint->fill.space!=EXR_PDF_DEVICE_CMYK && paint->stroke.space!=EXR_PDF_DEVICE_CMYK)
+    return r->sink.base.clip(r->sink.base.context,segments,count,transform,rule,text_clip!=0,e);
   exr_draw_style style=exr_draw_style_defaults(); exr_status status=EXR_OK; paint_mask mask={0}; int painting;
   int native_cmyk=paint->fill.space==EXR_PDF_DEVICE_CMYK || paint->stroke.space==EXR_PDF_DEVICE_CMYK;
   /* The built-in canvas ignores ink arguments outside CMYK groups.

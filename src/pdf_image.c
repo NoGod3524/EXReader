@@ -122,6 +122,7 @@ static void unblend_matte(double *values,unsigned channels,const double *matte,u
 static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsigned char *samples,unsigned char *pixels,
   const unsigned char *mask,const double *matte,
   size_t width,unsigned channels,unsigned bits,const double *decode,unsigned intent,void *slots,unsigned memo_bits,int *unchanged,
+  const exr_rgb8_levels *levels,
   exr_raster_work *work,exr_error *error) {
   double values[EXR_PDF_COLOR_BATCH*4],rgb[EXR_PDF_COLOR_BATCH*3];
   struct { unsigned char *pixel; pixel_memo *slot; uint64_t key; } pending[EXR_PDF_COLOR_BATCH];
@@ -135,7 +136,8 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
     return exr_fail(error,EXR_LIMIT,"PDF image sample/function work exceeds budget");
   while(x<width) {
     size_t count=0,i;
-    unsigned char source[EXR_PDF_COLOR_BATCH];
+    _Static_assert(EXR_PDF_COLOR_BATCH<=UINT8_MAX,"Batch sentinel must fit a byte");
+    unsigned char source[EXR_PDF_COLOR_BATCH],ready[EXR_PDF_COLOR_BATCH][3];
     unsigned unique=0;
     for(;x<width && count<EXR_PDF_COLOR_BATCH;x++) {
       unsigned char *p=pixels+x*4;
@@ -170,7 +172,19 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
         pending[count].pixel=p;pending[count].slot=NULL;pending[count].key=packed;
         if(count && pending[count-1].key==packed) {
           source[count]=source[count-1];
+          if(source[count]==EXR_PDF_COLOR_BATCH) memcpy(ready[count],ready[count-1],3);
           count++;continue;
+        }
+        /* Keep the first conversion in every batch. This preserves
+           transform availability, cancellation and the original charges. */
+        if(levels && count) {
+          unsigned red=levels->byte[0][s[0]],green=levels->byte[1][s[1]],blue=levels->byte[2][s[2]];
+          if((red|green|blue)<256) {
+            ready[count][0]=(unsigned char)red;
+            ready[count][1]=(unsigned char)green;
+            ready[count][2]=(unsigned char)blue;
+            source[count++]=EXR_PDF_COLOR_BATCH;continue;
+          }
         }
         for(k=0;k<3;k++) values[unique*3+k]=decode[2*k]+(s[k]/255.)*(decode[2*k+1]-decode[2*k]);
         source[count++]=(unsigned char)unique++;
@@ -199,7 +213,8 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
       for(i=0;i<count;i++) {
         unsigned char *p=pending[i].pixel;pixel_memo *slot=pending[i].slot;unsigned k;
         size_t j=compact ? source[i] : i;
-        for(k=0;k<3;k++) p[k]=(unsigned char)floor(rgb[j*3+k]*255+.5);
+        if(j==EXR_PDF_COLOR_BATCH) memcpy(p,ready[i],3);
+        else for(k=0;k<3;k++) p[k]=(unsigned char)floor(rgb[j*3+k]*255+.5);
         p[3]=255;
         if(compact) {
           uint32_t key=(uint32_t)pending[i].key;
@@ -833,6 +848,10 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
          (1u<<RGB_MEMO_BITS)*sizeof(*memo)<=(size_t)128*1024*1024-chain->live) memo_bits=RGB_MEMO_BITS;
       if(matte ? batch && channels*bits<=56 : channels*bits<=64)
         memo=calloc(1u<<memo_bits,batch && channels==3 && bits==8 && !matte ? sizeof(rgb_memo) : sizeof(*memo));
+      exr_rgb8_levels table;
+      const exr_rgb8_levels *levels=NULL;
+      if(batch && memo && !matte && channels==3 && bits==8 && (size_t)width*height>=65536 &&
+         exr_pdf_colorspace_rgb8_levels(space,decode,intent,&table)) levels=&table;
       for(y=0;y<height;y++) {
         if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
         if(batch) {
@@ -849,7 +868,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
           unchanged=1;
           if(convert_color_row(space,s,p,
             matte ? mask_texture->bitmap.pixels+y*mask_texture->bitmap.stride : NULL,matte_rgb,
-            width,channels,bits,decode,intent,memo,memo_bits,&unchanged,work,&r.error)!=EXR_OK) goto done;
+            width,channels,bits,decode,intent,memo,memo_bits,&unchanged,levels,work,&r.error)!=EXR_OK) goto done;
           continue;
         }
         if(!exr_vector_work(work,row_cost)) { exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }
