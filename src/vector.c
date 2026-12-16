@@ -2,6 +2,9 @@
 #include "vector_internal.h"
 #include "pixels_internal.h"
 #include <float.h>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
@@ -338,7 +341,28 @@ static uint16_t *ensure_solid_spans(exr_solid_out *out,uint32_t height) {
   return *out->spans;
 }
 
+#if defined(__SSE2__) || defined(_M_X64)
+/* Clip [a,b) against each pixel in double precision. Partial endpoints
+   are rounded to float once before adding to coverage, as in clamp_span. */
+static inline void cover_four(float *dst,int left,double a,double b) {
+  __m128d l=_mm_set1_pd(a),r=_mm_set1_pd(b);
+  __m128d low=_mm_set_pd(left+1,left),high=_mm_set_pd(left+2,left+1);
+  __m128d v=_mm_sub_pd(_mm_min_pd(r,high),_mm_max_pd(l,low));
+  low=_mm_add_pd(low,_mm_set1_pd(2));
+  high=_mm_add_pd(high,_mm_set1_pd(2));
+  __m128d w=_mm_sub_pd(_mm_min_pd(r,high),_mm_max_pd(l,low));
+  __m128 values=_mm_movelh_ps(_mm_cvtpd_ps(v),_mm_cvtpd_ps(w));
+  _mm_storeu_ps(dst,_mm_add_ps(_mm_loadu_ps(dst),_mm_max_ps(values,_mm_setzero_ps())));
+}
+#endif
 static inline void small_span(float *coverage,int left,unsigned width,double a,double b) {
+#if defined(__SSE2__) || defined(_M_X64)
+  if(width<=8) {
+    cover_four(coverage,left,a,b);
+    if(width>4) cover_four(coverage+4,left+4,a,b);
+    return;
+  }
+#endif
   clamped_span span;
   if(!clamp_span(left,width,a,b,&span)) return;
   coverage[span.first]+=span.c_first;
@@ -368,10 +392,25 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
     if(!dy) continue;
     /* Coordinates were bounded by 1e7 in fill_blend. Truncation already
        rounds negative values up and leaves integral endpoints unchanged. */
+    int first,end;
+#if defined(__SSE2__) || defined(_M_X64)
+    /* Convert both endpoints to quarter rows. Correct truncation
+       independently in each lane, including negative coordinates. */
+    __m128d y=_mm_set_pd(edge->y1,edge->y0);
+    __m128d limits=_mm_sub_pd(_mm_mul_pd(y,_mm_set1_pd(4)),_mm_set1_pd(.5));
+    __m128i trunc=_mm_cvttpd_epi32(limits);
+    __m128d inc=_mm_cmplt_pd(_mm_cvtepi32_pd(trunc),limits);
+    __m128i rounded=_mm_sub_epi32(trunc,_mm_shuffle_epi32(_mm_castpd_si128(inc),_MM_SHUFFLE(2,0,2,0)));
+    __m128i index=_mm_sub_epi32(rounded,_mm_set1_epi32(4*top));
+    int u=_mm_cvtsi128_si32(index),v=_mm_cvtsi128_si32(_mm_srli_si128(index,4));
+    first=u<v ? u : v;
+    end=u<v ? v : u;
+#else
     double lo=(dy>0 ? edge->y0 : edge->y1)*4-.5;
     double hi=(dy>0 ? edge->y1 : edge->y0)*4-.5;
-    int first=(int)lo+((int)lo<lo)-4*top;
-    int end=(int)hi+((int)hi<hi)-4*top;
+    first=(int)lo+((int)lo<lo)-4*top;
+    end=(int)hi+((int)hi<hi)-4*top;
+#endif
     if(first<0) first=0;
     if(end>(int)height*4) end=(int)height*4;
     for(int line=first;line<end;line++) {
@@ -384,6 +423,7 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
       sizes[line]++;
     }
   }
+  unsigned char fill_rgba[4]={(unsigned char)(color>>24),(unsigned char)(color>>16),(unsigned char)(color>>8),0};
   for(unsigned y=0;y<height;y++) {
     if(control && control->cancelled) {
       *status=exr_control_cancel(control,error);if(*status!=EXR_OK) return 1;
@@ -432,14 +472,17 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
     }
     unsigned char *dst=bitmap->pixels+(size_t)(top+y)*bitmap->stride+4*left;
     for(unsigned x=0;x<width;x++) if(coverage[x]>0) {
-      unsigned a=coverage[x]>=4 ? 255 : (unsigned)(coverage[x]*255/4+.5);
+      /* Multiplication by 255 and scaling by 1/4 round once in float.
+         Values just below 0.5 must not round up when adding 0.5f. */
+      float value=coverage[x]*63.75f;
+      unsigned a=value<.5f ? 0 : value>=255 ? 255 : (unsigned)(value+.5f);
+      if(!a) continue;
       unsigned char *p=dst+4*x;
       if(state) {
-        if(a) exr_pixel_composite(bitmap,left+(int)x,top+(int)y,color,a,EXR_BLEND_NORMAL,state);
-      } else if(a && (!p[3] || a==255)) {
-        /* small_fill has a fully opaque source and normal blending. */
-        p[0]=(unsigned char)(color>>24);p[1]=(unsigned char)(color>>16);
-        p[2]=(unsigned char)(color>>8);p[3]=(unsigned char)a;
+        exr_pixel_composite(bitmap,left+(int)x,top+(int)y,color,a,EXR_BLEND_NORMAL,state);
+      } else if(!p[3] || a==255) {
+        fill_rgba[3]=(unsigned char)a;
+        memcpy(p,fill_rgba,4);
       } else if(color==255 && p[0]==255 && p[1]==255 && p[2]==255 && p[3]==255)
         p[0]=p[1]=p[2]=(unsigned char)(255-a);
       else exr_pixel(bitmap,left+(int)x,top+(int)y,color,a);

@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "vector_internal.h"
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 typedef struct {
   exr_vector_polyline path; exr_raster_work *work; const exr_control *control; exr_error *error; exr_status status;
 } flatten_reader;
@@ -37,30 +40,81 @@ static inline double distance_squared(exr_vector_point p,exr_vector_point a,doub
   t=t<=0 ? 0 : t<1 ? t : 1;
   dx=p.x-(a.x+t*dx); dy=p.y-(a.y+t*dy); return dx*dx+dy*dy;
 }
+static inline int curve_flat(exr_vector_point b,exr_vector_point c,exr_vector_point start,
+                             unsigned degree,double dx,double dy,double denominator,double limit) {
+#if defined(__SSE2__) || defined(_M_X64)
+  /* Test both control points against the infinite chord before projecting.
+     A distant point rejects the segment. Accept only interior projections.
+     Coordinates are bounded by 1e7. With a chord of at least 1e-6, errors
+     from the cross products and projection are below 1e-5 pixels. Use the
+     original segment distances near the 1/8-pixel boundary. */
+  if(degree==3 && limit==.125*.125 && denominator>=1e-12) {
+    __m128d x=_mm_sub_pd(_mm_set_pd(c.x,b.x),_mm_set1_pd(start.x));
+    __m128d y=_mm_sub_pd(_mm_set_pd(c.y,b.y),_mm_set1_pd(start.y));
+    __m128d cross=_mm_sub_pd(_mm_mul_pd(x,_mm_set1_pd(dy)),_mm_mul_pd(y,_mm_set1_pd(dx)));
+    __m128d square=_mm_mul_pd(cross,cross);
+    if(_mm_movemask_pd(_mm_cmpgt_pd(square,_mm_set1_pd((.12501*.12501)*denominator)))) return 0;
+    __m128d dot=_mm_add_pd(_mm_mul_pd(x,_mm_set1_pd(dx)),_mm_mul_pd(y,_mm_set1_pd(dy)));
+    __m128d inside=_mm_and_pd(_mm_cmpge_pd(dot,_mm_setzero_pd()),_mm_cmple_pd(dot,_mm_set1_pd(denominator)));
+    __m128d close=_mm_cmplt_pd(square,_mm_set1_pd((.12499*.12499)*denominator));
+    if(_mm_movemask_pd(_mm_and_pd(inside,close))==3) return 1;
+  }
+#endif
+  return distance_squared(b,start,dx,dy,denominator)<=limit &&
+         (degree==2 || distance_squared(c,start,dx,dy,denominator)<=limit);
+}
 static exr_vector_point midpoint(exr_vector_point a,exr_vector_point b) {
   return (exr_vector_point){(a.x+b.x)*.5,(a.y+b.y)*.5};
 }
 /* De Casteljau at one half. Follow the left branch in place and save
    only the right half at each depth, in the original evaluation order. */
+/* A curve can contain many more nodes than output vertices. Count
+   locally only through the node before the next cancellation poll.
+   Near the budget use step() for each node so a failure reports the
+   exact amount of work completed. */
+static inline size_t curve_stop(const exr_raster_work *work) {
+  size_t last=work->used|255u;
+  return exr_vector_work_fits(work,last-work->used) ? last : work->used;
+}
 static int curve(flatten_reader *r,const exr_vector_point p[3],unsigned degree,double tolerance) {
   curve_half stack[32];
   unsigned count=0,depth=0;
   double limit=tolerance*tolerance;
+  size_t used=r->work->used;
+  size_t stop=curve_stop(r->work);
+  size_t size=r->path.point_count;
+  exr_vector_contour *current=r->path.contours+r->path.contour_count-1;
   exr_vector_point start=r->path.points[r->path.point_count-1],b=p[0],c=p[1],end=p[degree-1];
   for(;;) {
-    if(!step(r)) return 0;
+    if(used<stop) used++;
+    else {
+      r->work->used=used;
+      if(!step(r)) return 0;
+      used=r->work->used;stop=curve_stop(r->work);
+    }
     double dx=end.x-start.x,dy=end.y-start.y,denominator=dx*dx+dy*dy;
-    if(distance_squared(b,start,dx,dy,denominator)<=limit &&
-       (degree==2 || distance_squared(c,start,dx,dy,denominator)<=limit)) {
-      if(!point(r,end)) return 0;
-      if(!count) return 1;
+    if(curve_flat(b,c,start,degree,dx,dy,denominator,limit)) {
+      /* A point allocation cannot move the current contour. Publish the
+         count before calling point() in case it needs to grow the array. */
+      if(size<r->path.point_capacity && size<1048576) {
+        r->path.points[size++]=end;
+        current->count++;
+      } else {
+        r->work->used=used;r->path.point_count=size;
+        if(!point(r,end)) return 0;
+        size=r->path.point_count;
+      }
+      if(!count) { r->path.point_count=size;r->work->used=used;return 1; }
       /* The next right half starts exactly where this one ended. */
       start=end;
       const curve_half *next=&stack[--count];
       b=next->b;c=next->c;end=next->end;depth=next->depth;
       continue;
     }
-    if(depth==32 || count==32) return fail(r,EXR_LIMIT,"Vector curve subdivision exceeds depth budget");
+    if(depth==32 || count==32) {
+      r->work->used=used;
+      return fail(r,EXR_LIMIT,"Vector curve subdivision exceeds depth budget");
+    }
     curve_half *right=&stack[count++];
     right->depth=++depth;right->end=end;
     exr_vector_point a=midpoint(start,b);

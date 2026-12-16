@@ -470,6 +470,87 @@ static void rectangle_area(void) {
   }
   free(clip.pixels);
 }
+/* Sweep adjacent half-byte thresholds, including a full 32-pixel row.
+   Vary the horizontal phase without moving the sample lines. The full
+   clip on the reference forces the general scan converter. */
+static void narrow_rows(void) {
+  enum { W=32,H=12,S=W*4+5 };
+  unsigned char a[H*S+2],b[sizeof(a)],coverage[H*W];
+  exr_bitmap dst={W,H,S,a+1,4},ref=dst,clip={W,H,W,coverage,1};ref.pixels=b+1;
+  exr_vector_scratch scratch={0};
+  memset(coverage,255,sizeof(coverage));
+  for(unsigned t=0;t<256;t++) for(unsigned j=0;j<5;j++) {
+    double u=(t+.5)/255.,phase=(t%13)/19.;
+    if(j==1 || j==2) u=nextafter(u,j==1 ? 0 : 2);
+    unsigned n=j<3 ? 2 : (t&1) ? 4 : 8;
+    double end=j==0 ? (double)W : j<3 ? 3+u : 7.875-phase;
+    exr_vector_edge edges[8]={{u,1.125,u,10.625},{end,10.625,end,1.125}};
+    for(unsigned i=2;i<n;i++) {
+      double x=(i+phase)*.75,y=i&1 ? 1.125 : 10.625;
+      if(j==4) x=i<4 ? -.25 : i>5 ? W+.5 : 2+phase;
+      edges[i]=(exr_vector_edge){x,y,x+(t%5)*.125,11.75-y};
+    }
+    for(unsigned i=0;i<sizeof(a);i++) a[i]=(unsigned char)(i*23+t);
+    for(unsigned y=0;y<H;y++) for(unsigned x=0;x<W;x++)
+      if(j<3 || x%5) a[1+y*S+4*x+3]=j==2 ? 255 : 0;
+    memcpy(b,a,sizeof(a));
+    exr_raster_work fast={0},slow={0};uint32_t color=0x4217f3ff;
+    OK(exr_vector_fill_blend_ex(&dst,edges,n,EXR_FILL_NONZERO,color,NULL,0,NULL,
+      EXR_BLEND_NORMAL,NULL,&scratch,NULL,NULL,&fast,NULL,&error));
+    OK(exr_vector_fill(&ref,edges,n,EXR_VECTOR_NONZERO,color,&clip,&slow,NULL,&error));
+    CHECK(fast.used==slow.used && !memcmp(a,b,sizeof(a)));
+  }
+  exr_vector_scratch_free(&scratch);
+}
+/* Values on opposite sides of the fixed curve tolerance must still
+   choose opposite branches. A rejected node adds both children. */
+static void subdivision_boundaries(void) {
+  exr_vector_segment path[2]={{EXR_VECTOR_MOVE,{{0,0}}},{EXR_VECTOR_QUAD,{{1,0},{2,0}}}};
+  exr_vector_polyline flat={0};
+  for(unsigned i=0;i<3;i++) {
+    double y=i==0 ? nextafter(.125,0.) : i==1 ? .125 : nextafter(.125,1.);
+    path[1]=(exr_vector_segment){EXR_VECTOR_QUAD,{{1,y},{2,0}}};
+    exr_raster_work work={0};
+    OK(exr_vector_flatten(path,2,NULL,.125,&flat,&work,NULL,&error));
+    CHECK(flat.point_count==(i==2 ? 3u : 2u) && work.used==(i==2 ? 5u : 3u));
+    exr_vector_polyline_free(&flat);
+    path[1]=(exr_vector_segment){EXR_VECTOR_CUBIC,{{1,y},{2,-y},{3,0}}};
+    const double offset[]={1,0,0,1,9999997,0};
+    work.used=0;
+    OK(exr_vector_flatten(path,2,offset,.125,&flat,&work,NULL,&error));
+    CHECK(flat.point_count==(i==2 ? 3u : 2u) && work.used==(i==2 ? 5u : 3u));
+    exr_vector_polyline_free(&flat);
+  }
+  /* Collinear controls beyond the endpoints and a zero-length chord
+     both need the original distance-to-segment test. */
+  for(unsigned i=0;i<2;i++) {
+    path[1]=(exr_vector_segment){EXR_VECTOR_CUBIC,{{-2,0},{2,0},{i ? 0 : 1,0}}};
+    OK(exr_vector_flatten(path,2,NULL,.125,&flat,NULL,NULL,&error));
+    CHECK(flat.point_count>2);
+    exr_vector_polyline_free(&flat);
+  }
+  path[1]=(exr_vector_segment){EXR_VECTOR_CUBIC,{{0,95},{31,-117},{57,23}}};
+  exr_raster_work ref={0};
+  OK(exr_vector_flatten(path,2,NULL,.125,&flat,&ref,NULL,&error));
+  CHECK(ref.used>16);
+  exr_vector_polyline_free(&flat);
+  for(size_t start=240;start<=256;start++) {
+    /* The callback must see the same 256-unit boundary even if the
+       budget will be exhausted on the following subdivision. */
+    unsigned calls=1;
+    exr_control control={.cancelled=cancel,.context=&calls};
+    exr_raster_work work={.used=start,.limit=257};
+    if(start<256) {
+      CHECK(exr_vector_flatten(path,2,NULL,.125,&flat,&work,&control,&error)==EXR_CANCELLED);
+      CHECK(work.used==256 && calls==3 && !flat.points && !flat.contours);
+    }
+    for(size_t cap=1;cap<ref.used;cap++) {
+      work=(exr_raster_work){.used=start,.limit=start+cap};
+      CHECK(exr_vector_flatten(path,2,NULL,.125,&flat,&work,NULL,&error)==EXR_LIMIT);
+      CHECK(work.used==work.limit && !flat.points && !flat.contours);
+    }
+  }
+}
 /* A four-crossing row can have paired, nested or coincident stems.
    Exercise every sign and permutation, including partially clipped spans. */
 static void four_crossings(void) {
@@ -748,6 +829,7 @@ int main(void) {
   }
   magnified_nearest_equivalence();
   small_path_equivalence();four_crossings();
+  narrow_rows();subdivision_boundaries();
   composite_rows(); scanline_reference();unit_image_equivalence();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;
   curves(); strokes(); dashes(); mask_fill_equivalence(); compound_spans(); stable_clip_rows(); rectangle_fill_equivalence(); rectangle_area(); rectangle(edges,1,1,5,5,0); OK(exr_vector_fill(&gray,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&work,NULL,&error)); CHECK(work.used>0);
