@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Whole-document timing checkpoint
+
+The [December 16 comparison](whole-20261216/README.md) covers 240 documents under both scheduling settings. The fixed-processor run also recorded 148 more documents before it stopped. The matched results separate RGBA delivery, native bitmap rendering and first-page latency.
+
 ### Direct edges for small fills
 
 [Direct edges for small fills](https://github.com/NoGod3524/EXReader/commit/1d350d198026427b8fe12eac73869b13caa645bb) reduced the sum of native bitmap medians by 7.3% on [six dense price tables](focus-edgefill.jsonl). The new build won 47 of 48 pairs against the preceding one. It delivered RGBA faster than both reference adapters on all six, while MuPDF still produced the bitmap first on each. The [four-file recheck](fresh-check-edgefill.csv) repeats process launches. Whole-document P95 / P99 for the original 40 files measured 293.15 / 359.26 ms in [eight rotations](repeat-edgefill.jsonl), 295.83 / 383.92 ms on [one processor](fixed-edgefill.jsonl) and 304.13 / 470.58 ms with [fresh workers](native-edgefill.jsonl). All 605 tests passed and [2,000 documents](regression-edgefill.jsonl) matched the prior build. [Full comparison](PERFORMANCE.md#direct-edges-for-small-fills--2026-12-16-utc).
