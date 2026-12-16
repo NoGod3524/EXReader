@@ -2,6 +2,76 @@
 
 Yinuo Xu · 2026-12-15
 
+## Large paper figures and narrow table rows · 2026-12-16 UTC
+
+Windows x64 Release build [989839133](https://github.com/NoGod3524/EXReader/commit/9898391332f8fc4efc41eda04ddf5f2742f3718b) compared with [f6a04373f](https://github.com/NoGod3524/EXReader/commit/f6a04373f20a14809039abeb7f9f7ad29a77e640).
+
+Three 10,000 × 10,000 RGB figures in acl24-0226 account for 900 million uncompressed bytes. Of these, 854,159,495 bytes came from DEFLATE matches that repeat the preceding byte at least 32 times. The preview decoder adds complete boxes to consecutive channel sums together. Only the leading and trailing parts of a box require channel alignment. It computes the checksum on the original byte sequence, maintains tagged history and still charges each box crossed by a tagged run. Other long matches expand into at most 258 bytes before any history changes, including overlapping copies. In a six-round trial before the checksum correction of this decoder the median went from 2362.57 to 1597.84 ms. Adding a prefix table on its own to the earlier back-reference version did not repeat its initial gain.
+
+A separate maximum-size check exposed an older Adler-32 bug. The second sum could wrap a 64-bit integer before the final reduction. This rejected a valid compressed image and accepted a checksum based on the wrapped value. Both sums now reduce modulo 65521 at each input row. A repeat can contribute the rest of its match early, so each interval covers at most 49,152 + 257 bytes. Tests included 16,384 × 7,739, 16,384 × 8,192 and two 16,384 × 16,384 RGB planes. All four valid streams passed and their incorrect wrapped checksums failed. Sample bytes and the sequence of decoder charges matched the reference. The formal panels below use the corrected build.
+
+Pages 21 and 22 of rieti-0124 draw 294,888 masks. The content walker retains one resource lookup with an owned name and the original dictionary scan cost. Saving state, restoring it, setting a matrix, invoking an XObject and handling text no longer pass through the path dispatcher. A cover probe that requires `re` and `rg` can stop if its bounded input contains no `r`.
+
+The file image cache can retain one small preview stencil keyed by its stream, paint, length, color space and rendering intent. It uses spare capacity and yields to regular entries. Only an already decoded raw stream with stable objects qualifies. A hit repeats the successful lookup and raster charges. Callbacks, short budgets, dependent masks and scan-filtered images keep their ordinary processing.
+
+On prices-0003, 122,657 of 122,857 small fills were at most eight pixels wide. SSE2 accumulators now hold their coverage until the end of each row. Two quarter-row intersections can share one vector divide without reassociating the coordinates. Fused, fast-math and extended-precision targets retain scalar intersection arithmetic. In seven rotations on five price tables, alg-0024 and acl24-0003, the narrow-fill changes alone won 41 of 49 pairs. The sum of whole-document medians fell from 2462.85 to 2383.63 ms.
+
+The exploratory combined trial before the checksum correction on the two illustrated papers, acl24-0235, acl24-0003, prices-0003 and prices-0043 won 26 of 30 pairs. The sum of RGBA medians fell from 6836.72 to 5355.73 ms. Five files improved. The median on acl24-0003 rose from 354.94 to 360.94 ms.
+
+The [fresh workers](native-papers.jsonl) and [eight rotations](repeat-papers.jsonl) measured opening and rendering all 595 pages of 40 documents to RGBA at 640 px wide. P95 is the third slowest document and P99 is the slowest. Each sum uses per-document medians.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 121.49 / 325.65 / 408.38 | 5.899 | 120.15 / 296.96 / 376.20 | 5.284 |
+| EXReader after | 128.21 / 321.14 / 424.66 | 5.919 | 118.85 / 293.33 / 378.65 | 5.235 |
+| PDFium | 144.74 / 394.22 / 578.37 | 7.397 | 133.10 / 360.84 / 532.00 | 6.591 |
+| MuPDF | 167.28 / 414.47 / 558.78 | 7.848 | 147.70 / 381.37 / 514.95 | 6.925 |
+
+In fresh processes the P95 fell by 4.51 ms, while the P99 increased by 16.28 ms and the sum rose by 0.35%. The first-page P95 and P99 fell from 56.96 and 67.97 ms to 54.27 and 64.02 ms. With resident readers the new build won on 24 of 40 files. The P95 fell by 3.63 ms and the P99 rose by 2.45 ms.
+
+The [fixed-core rotation](fixed-papers.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 141.09 | 331.61 | 427.40 | 6.067 | 33 / 40 |
+| EXReader after | 135.47 | 329.34 | 420.60 | 5.947 | — |
+| PDFium | 141.94 | 418.80 | 631.78 | 7.239 | 34 / 40 |
+| MuPDF | 151.97 | 400.46 | 587.84 | 7.726 | 38 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 231.58 → 226.82 | 3 / 8 | 246.87 → 249.08 | 4 / 8 | 302.09 / 379.44 |
+| acl24-0003 | 311.13 → 312.83 | 4 / 8 | 344.48 → 344.45 | 5 / 8 | 372.83 / 554.27 |
+| acl24-0016 | 185.94 → 189.63 | 3 / 8 | 202.00 → 197.66 | 7 / 8 | 179.71 / 220.97 |
+| alg-0007 | 257.17 → 258.97 | 4 / 8 | 298.25 → 290.70 | 7 / 8 | 344.88 / 348.03 |
+| prices-0002 | 224.15 → 217.41 | 6 / 8 | 246.64 → 233.47 | 7 / 8 | 275.12 / 270.61 |
+| prices-0003 | 240.58 → 234.95 | 7 / 8 | 264.92 → 250.66 | 8 / 8 | 270.27 / 261.33 |
+| prices-0016 | 225.25 → 217.83 | 6 / 8 | 259.34 → 246.76 | 8 / 8 | 296.12 / 299.45 |
+| register39-0003 | 376.20 → 378.65 | 2 / 8 | 427.40 → 420.60 | 5 / 8 | 631.78 / 587.84 |
+
+With one logical processor the new build won 33 files, including 23 of 24 individual pairs for the three price tables. The sum of these three medians dropped from 770.90 to 730.89 ms. The same tables won 19 of 24 pairs in the unpinned rotation. Both rotations had the same slowest document, register39-0003, but the direction of its change differed. The 40-file panel does not establish a consistent P99 improvement against the previous build. All three protocols placed both EXReader tail ranks ahead of both references for end-to-end RGBA.
+
+The [targeted diagnostic run](focus-papers.jsonl) used the same four libraries on logical processor 6. Each file has a warm-up and eight balanced rounds. Bitmap times stop when rendering produces each native bitmap. RGBA times also include the adapter's conversion and copy. Both include opening and page geometry. Each row reports the median for a whole document. Faster counts pairs where EXReader beat its previous build.
+
+| Document | Pages | Output | Before (ms) | After (ms) | Faster | PDFium (ms) | MuPDF (ms) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0226 | 24 | RGBA | 2347.26 | 1594.19 | 8 / 8 | 1264.24 | 3849.01 |
+| acl24-0226 | 24 | Bitmap | 2328.07 | 1576.59 | 8 / 8 | 1150.96 | 3752.34 |
+| rieti-0124 | 30 | RGBA | 2011.76 | 1477.44 | 8 / 8 | 2789.38 | 1421.20 |
+| rieti-0124 | 30 | Bitmap | 1987.20 | 1452.81 | 8 / 8 | 2637.71 | 1314.06 |
+| prices-0003 | 38 | RGBA | 267.76 | 252.86 | 8 / 8 | 277.22 | 267.24 |
+| prices-0003 | 38 | Bitmap | 244.32 | 228.51 | 8 / 8 | 166.71 | 144.24 |
+| prices-0043 | 34 | RGBA | 339.88 | 330.34 | 8 / 8 | 385.04 | 383.89 |
+| prices-0043 | 34 | Bitmap | 316.09 | 306.47 | 8 / 8 | 287.80 | 275.66 |
+
+All 32 pairs improved for both RGBA and bitmap time. The four RGBA medians totaled 3654.83 ms, down 26.4%. The large figures in acl24-0226 still took 329.95 ms longer than PDFium. Repeated masks in rieti-0124 finished 56.24 ms behind MuPDF. Both price tables beat both readers through RGBA conversion and trailed both at bitmap creation. The first-page results were split, with 16 wins out of 32.
+
+A separate decoder comparison covered 193,954,670 samples with 1,896 history wraps and 368,357 matches at distance 32,768. Another 3,400 streams included truncated data and work ceilings. The reference and candidates agreed on output, status and accounting. A narrow-fill comparison used four rounding modes across 75,000 cases, including 4,853 cancellations and 13,707 fallbacks. It checked coverage, work and polling.
+
+New native cases cover partial RGB boxes in an 8195 × 4095 plane, masks across paint and matrix changes, a failed cache replacement, duplicate resource names, tight budgets, cover lookahead, odd numbers of quarter rows and overflow of the small intersection buffer.
+
+All 605 native tests passed. The [full regression](regression-papers.jsonl) matched the previous pixel and text digests for 2,000 documents and 40,280 pages, including seven white pages and one existing U+FFFD. The WASM module measured 2,422,941 bytes raw and 1,031,522 bytes with Brotli. Direct and worker rendering, streaming, cancellation and teardown passed under Node. The checked-in release bundles are unchanged.
+
 ## Horizontal text runs and black outlines · 2026-12-16 UTC
 
 Windows x64 Release build [68adfbbcb](https://github.com/NoGod3524/EXReader/commit/68adfbbcb3e2bb5a9b26085097c0dace2a20a95a) compared with [288219e39](https://github.com/NoGod3524/EXReader/commit/288219e39409fb56acc9ac06bc7ea47ae7356c88).

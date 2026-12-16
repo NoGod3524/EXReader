@@ -28,6 +28,7 @@ EXACT_RUNS = {
     "colorrows": ("954b7fde30a0e570199898d7bf50902d871e8d92", "base33.dll"),
     "fax": ("b3edebca4ea112b1672347ef77dd6c6a9b2e6074", "base34.dll"),
     "translations": ("68adfbbcb3e2bb5a9b26085097c0dace2a20a95a", "base35.dll"),
+    "papers": ("9898391332f8fc4efc41eda04ddf5f2742f3718b", "base36.dll"),
 }
 
 
