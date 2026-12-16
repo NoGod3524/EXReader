@@ -449,8 +449,7 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
   if(!exr_vector_work(work,count)) goto limit;
   for(i=0;i<count;i++) {
     const exr_vector_edge *edge=&edges[i];
-    if(!isfinite(edge->x0) || !isfinite(edge->y0) || !isfinite(edge->x1) || !isfinite(edge->y1) ||
-       fabs(edge->x0)>1e7 || fabs(edge->x1)>1e7 || fabs(edge->y0)>1e7 || fabs(edge->y1)>1e7)
+    if(!(fabs(edge->x0)<=1e7 && fabs(edge->y0)<=1e7 && fabs(edge->x1)<=1e7 && fabs(edge->y1)<=1e7))
       return exr_fail(error,EXR_ARGUMENT,"Invalid vector edge coordinates");
     if(edge->x0<left_bound) left_bound=edge->x0;
     if(edge->x1<left_bound) left_bound=edge->x1;
@@ -468,8 +467,12 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
   if((!(cmyk ? cmyk_alpha>0 : (color&255)) && (!state || !(state->knockout || state->shape) || (state->alpha_flags&EXR_ALPHA_CONSTANT_SHAPE))) ||
      high<=0 || low>=bitmap->height || low>=high || right_bound<=0 || left_bound>=bitmap->width || left_bound>=right_bound)
     return exr_fail(error,EXR_OK,"");
-  top=(int)fmax(0,floor(low)); bottom=(int)fmin(bitmap->height,ceil(high));
-  left=(int)fmax(0,floor(left_bound)); right=(int)fmin(bitmap->width,ceil(right_bound));
+  /* The visible bounds are positive at the far edges and every input
+     coordinate fits in int. Keep exact right and bottom edges exclusive. */
+  top=low>0 ? (int)low : 0;
+  left=left_bound>0 ? (int)left_bound : 0;
+  bottom=high>=bitmap->height ? (int)bitmap->height : (int)high+((int)high<high);
+  right=right_bound>=bitmap->width ? (int)bitmap->width : (int)right_bound+((int)right_bound<right_bound);
   row_width=(uint32_t)(right-left);
   height_rows=(size_t)(bottom-top);
   /* If the active clip is identically 255 across this draw's integer bbox,

@@ -25,14 +25,17 @@ static int contour(flatten_reader *r,exr_vector_point p) {
   path->contours[path->contour_count++]=(exr_vector_contour){path->point_count,0,0}; return point(r,p);
 }
 static int transformed(flatten_reader *r,exr_vector_point p,const double *matrix,exr_vector_point *out) {
-  if(!isfinite(p.x) || !isfinite(p.y) || fabs(p.x)>1e7 || fabs(p.y)>1e7) return fail(r,EXR_ARGUMENT,"Invalid vector curve coordinates");
+  if(!(fabs(p.x)<=1e7 && fabs(p.y)<=1e7)) return fail(r,EXR_ARGUMENT,"Invalid vector curve coordinates");
   out->x=matrix[0]*p.x+matrix[2]*p.y+matrix[4]; out->y=matrix[1]*p.x+matrix[3]*p.y+matrix[5];
-  if(!isfinite(out->x) || !isfinite(out->y) || fabs(out->x)>1e7 || fabs(out->y)>1e7) return fail(r,EXR_LIMIT,"Transformed vector coordinates exceed budget");
+  if(!(fabs(out->x)<=1e7 && fabs(out->y)<=1e7)) return fail(r,EXR_LIMIT,"Transformed vector coordinates exceed budget");
   return 1;
 }
-static double distance_squared(exr_vector_point p,exr_vector_point a,exr_vector_point b) {
-  double dx=b.x-a.x,dy=b.y-a.y,denominator=dx*dx+dy*dy,t=denominator ? ((p.x-a.x)*dx+(p.y-a.y)*dy)/denominator : 0;
-  t=fmax(0,fmin(1,t)); dx=p.x-(a.x+t*dx); dy=p.y-(a.y+t*dy); return dx*dx+dy*dy;
+static inline double distance_squared(exr_vector_point p,exr_vector_point a,double dx,double dy,double denominator) {
+  double t=denominator ? ((p.x-a.x)*dx+(p.y-a.y)*dy)/denominator : 0;
+  /* Keep the original projection and distance evaluation order. As in
+     fmax(0,fmin(1,t)), the upper endpoint also handles unordered t. */
+  t=t<=0 ? 0 : t<1 ? t : 1;
+  dx=p.x-(a.x+t*dx); dy=p.y-(a.y+t*dy); return dx*dx+dy*dy;
 }
 static exr_vector_point midpoint(exr_vector_point a,exr_vector_point b) {
   return (exr_vector_point){(a.x+b.x)*.5,(a.y+b.y)*.5};
@@ -46,7 +49,10 @@ static int curve(flatten_reader *r,const curve_node *first,double tolerance) {
   for(;;) {
     exr_vector_point *p=node.p;
     if(!step(r)) return 0;
-    if(distance_squared(p[1],p[0],p[n])<=limit && (n==2 || distance_squared(p[2],p[0],p[3])<=limit)) {
+    /* Both cubic control points project onto the same chord. */
+    double dx=p[n].x-p[0].x,dy=p[n].y-p[0].y,denominator=dx*dx+dy*dy;
+    if(distance_squared(p[1],p[0],dx,dy,denominator)<=limit &&
+       (n==2 || distance_squared(p[2],p[0],dx,dy,denominator)<=limit)) {
       if(!point(r,p[n])) return 0;
       if(!count) return 1;
       node=stack[--count];
@@ -146,7 +152,7 @@ exr_status exr_vector_edges_buffered(const exr_vector_polyline *path,int close_o
     if(c->start!=at || !c->count || c->count>path->point_count-at || c->closed>1) goto invalid;
     for(j=0;j<c->count;j++) {
       const exr_vector_point *p=&path->points[at+j];
-      if(!isfinite(p->x) || !isfinite(p->y) || fabs(p->x)>1e7 || fabs(p->y)>1e7) goto invalid;
+      if(!(fabs(p->x)<=1e7 && fabs(p->y)<=1e7)) goto invalid;
       if(j) { const exr_vector_point *previous=p-1; edges[used++]=(exr_vector_edge){previous->x,previous->y,p->x,p->y}; }
     }
     if(c->count>1 && (c->closed || close_open)) {

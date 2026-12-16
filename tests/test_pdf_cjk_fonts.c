@@ -444,6 +444,16 @@ static void embedded(FT_Library library,const char *dir) {
             actual.width==expected.width && actual.height==expected.height);
       for(unsigned j=0;j<actual.height;j++)
         CHECK(!memcmp(pixels+j*actual.width,actual.pixels+j*actual.stride,actual.width));
+      /* Exercise translated hits before an insufficient budget sends
+         the next call through the cold loader. */
+      for(int repeat=0;repeat<2;repeat++) {
+        m[4]+=17;m[5]-=6;b.used=0;
+        OK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache));
+        CHECK(b.used==a.used && cx==x+17*(repeat+1) && cy==y-6*(repeat+1));
+        CHECK(actual.width==expected.width && actual.height==expected.height && actual.channels==1);
+        for(unsigned j=0;j<actual.height;j++)
+          CHECK(!memcmp(pixels+j*actual.width,actual.pixels+j*actual.stride,actual.width));
+      }
       b.used=0;b.limit=a.used-1;
       CHECK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache)==EXR_LIMIT);
     }
