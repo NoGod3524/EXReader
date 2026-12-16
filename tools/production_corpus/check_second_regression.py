@@ -21,6 +21,7 @@ EXACT_RUNS = {
     "fontreuse": ("88cef799ef4925f1fa5c039665cca42a50f420b0", "base26.dll"),
     "texels": ("30fe0f5d513c0d492efa0964d3b083ff6e6c356c", "base27.dll"),
     "glyphs": ("ab3eb377a5cb5e423c25f34d040a2716f0610aba", "base28.dll"),
+    "paintreuse": ("f80e4d3743756778e1e99f64af753e7b0b6a6681", "base29.dll"),
 }
 
 

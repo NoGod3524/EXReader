@@ -2,6 +2,63 @@
 
 Yinuo Xu · 2026-12-15
 
+## Embedded profiles and text buffers · 2026-12-16 UTC
+
+[Engine f80e4d374](https://github.com/NoGod3524/EXReader/commit/f80e4d374) was compared with a Release rebuild of [4b28776cc](https://github.com/NoGod3524/EXReader/commit/4b28776cc). Instrumented runs on the previous build put about 13% of alg-0007 in color-space selection. Another paper used the same 3,144 profile bytes in fourteen different streams. Profiling also showed that small text fills never reused the canvas scratch arrays. The allocator starts at 64 contours and the retention check was capped at 32.
+
+A read-only memory-backed PDF can retain at most four top-level ICC transforms with up to 4 MiB of profile data and measured transform storage in total. Each profile must fit 64 KiB. The decoder still reads the stream, checks the current dictionary and Range, and charges the original color model and sample costs. Reuse requires matching profile bytes, channel count and requested rendering intents. Operations with cancellation or progress callbacks bypass this cache. The file and each live color space hold their own references.
+
+A fixed bitmap can now reuse one pair of fill arrays. Each page-local shape slot can hold up to 96 points and 12 contours. Six nearby slots are probed. When only the width of an embedded glyph changes, the exact vertical positions can be retained. At 640 px a seven-round comparison on nine selected documents gave lower median times on all nine. The 160-point experiment used larger temporary arrays and did not consistently improve on 96 points.
+
+The [fresh tests](native-paintreuse.jsonl), [rotations](repeat-paintreuse.jsonl) and [fixed-core rotations](fixed-paintreuse.jsonl) cover the same 40 regression documents. The nearest-rank P95 is the third slowest document and P99 is the maximum. The sums use one median per document.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 157.36 / 413.87 / 684.68 | 7.311 | 122.09 / 342.59 / 405.69 | 6.264 |
+| EXReader after | 131.61 / 393.00 / 993.57 | 7.202 | 123.95 / 319.19 / 403.62 | 5.974 |
+| PDFium | 151.17 / 432.68 / 601.90 | 7.493 | 123.56 / 361.04 / 523.45 | 6.660 |
+| MuPDF | 157.55 / 473.03 / 749.17 | 8.456 | 133.78 / 351.66 / 505.17 | 7.006 |
+
+The unpinned rotation reduced P95 by 6.8% and the sum by 4.6%. It also increased P50 by 1.86 ms. EXReader was faster on 29 of 40 documents against PDFium and 32 of 40 against MuPDF. In particular, alg-0007 and prices-0003 finished faster than either comparison engine. The worst fresh-process time increased from 684.68 to 993.57 ms, behind both comparison engines. New-process first-page P95 rose from 86.07 to 87.11 ms while first-page P99 fell from 150.86 to 130.19 ms.
+
+The [fixed-core rotation](fixed-paintreuse.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 142.56 | 387.36 | 457.75 | 7.015 | 32 / 40 |
+| EXReader after | 140.27 | 349.66 | 449.45 | 6.641 | — |
+| PDFium | 140.41 | 418.89 | 632.43 | 7.142 | 26 / 40 |
+| MuPDF | 145.18 | 395.56 | 587.11 | 7.651 | 31 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 258.33 → 240.30 | 7 / 8 | 296.92 → 275.79 | 8 / 8 | 303.44 / 379.62 |
+| acl24-0003 | 401.98 → 395.42 | 7 / 8 | 457.75 → 433.64 | 8 / 8 | 378.72 / 555.81 |
+| acl24-0016 | 281.32 → 227.12 | 8 / 8 | 289.15 → 231.63 | 8 / 8 | 178.71 / 216.50 |
+| alg-0007 | 327.44 → 290.35 | 8 / 8 | 387.36 → 337.56 | 8 / 8 | 335.11 / 338.24 |
+| prices-0002 | 319.80 → 304.13 | 8 / 8 | 306.31 → 286.94 | 8 / 8 | 272.90 / 275.13 |
+| prices-0003 | 295.01 → 282.52 | 8 / 8 | 319.15 → 303.56 | 8 / 8 | 269.54 / 263.29 |
+| prices-0016 | 292.54 → 282.97 | 7 / 8 | 328.29 → 312.30 | 8 / 8 | 286.25 / 282.97 |
+| register39-0003 | 405.69 → 403.62 | 5 / 8 | 457.18 → 449.45 | 6 / 8 | 632.43 / 587.11 |
+| register39-0024 | 342.59 → 316.51 | 7 / 8 | 370.58 → 349.66 | 8 / 8 | 418.89 / 355.81 |
+| rieti-0003 | 187.62 → 157.32 | 8 / 8 | 241.35 → 193.92 | 8 / 8 | 140.41 / 175.30 |
+| rieti-0008 | 287.86 → 279.11 | 8 / 8 | 333.89 → 316.98 | 8 / 8 | 322.57 / 349.12 |
+
+On processor 6, alg-0007 improved by 12.9% and acl24-0016 by 19.9%. Each of the three ACL papers, alg-0007 and three price tables was faster than the previous build in every pair. The fixed-core P95 decreased by 37.70 ms. On individual files the lead varied. EXReader took 2.45 ms longer than PDFium on alg-0007 and trailed both comparison engines on all three price tables.
+
+The fresh process for rieti-0008 took 1,155.52 and 831.63 ms on its two trials. register39-0003 also ran slower than its paired reference. To check whether these results persisted, a separate [fresh-process comparison](fresh-check-paintreuse.csv) repeated both documents. Each processor setting had six pairs of workers per document. Order alternated within each pair series. The workers used the same independent benchmark, two whole-book trials per new process, with the same file and DLL digests. The table reports medians and ranges of the two-trial process averages. Each worker's pixels and text were checked against the original panel. These targeted measurements are separate from the panel ranks.
+
+| Document | Processor | Before (ms) | After (ms) | Range after (ms) | Pairs faster |
+| --- | --- | ---: | ---: | ---: | ---: |
+| rieti-0008 | default | 315.11 | 327.49 | 291.45–378.42 | 4 / 6 |
+| register39-0003 | default | 413.33 | 405.70 | 397.20–458.47 | 4 / 6 |
+| rieti-0008 | 6 | 338.56 | 326.63 | 317.33–329.39 | 6 / 6 |
+| register39-0003 | 6 | 459.93 | 457.26 | 451.59–479.28 | 4 / 6 |
+
+The maximum of the twelve new process averages for rieti-0008 was 378.42 ms. The 993.57 ms maximum in the original panel did not recur. With the default scheduler the median on that document still rose by 12.38 ms, while all six fixed-core pairs improved. For register39-0003 the new medians were slightly lower under both settings.
+
+The [full comparison](regression-paintreuse.jsonl) matched the previous 2,000 document digests for pixels and text across 40,280 pages. It retained seven white pages and one source replacement character. All 605 native tests passed. Added checks cover equal-size profiles with different transfer curves, per-dictionary ranges, channel mismatch and cancellation. They also check work charges and canvas storage reuse across shifted curves, and compare cached and cold masks for four glyphs over 260 transforms each. The rebuilt WASM passed the direct, worker and range tests under Node (2,433,107 bytes raw, 1,045,823 Brotli). The checked-in release binaries are unchanged.
+
 ## Dense typesetting and mixed transparency · 2026-12-16 UTC
 
 [Engine ab3eb377a](https://github.com/NoGod3524/EXReader/commit/ab3eb377a) was tested against a fresh Release build of [fa0bd972f](https://github.com/NoGod3524/EXReader/commit/fa0bd972f). A densely typeset paper alternated enough embedded Type 1 dictionaries to evict frequently used entries. In the tables, the costly operations included covering two adjacent stems and compositing the mixed-opacity edges of text over an opaque page.

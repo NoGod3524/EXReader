@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Embedded profiles and text buffers
+
+[Engine f80e4d374](https://github.com/NoGod3524/EXReader/commit/f80e4d374) matched [all 2,000 documents](regression-paintreuse.jsonl) across 40,280 pages. It passed 605 native tests. [Eight rotations](repeat-paintreuse.jsonl) gave whole-document P95 / P99 of 319.19 / 403.62 ms. The [fixed-core run](fixed-paintreuse.jsonl) gave 349.66 / 449.45 ms. [Fresh processes](native-paintreuse.jsonl) gave 393.00 / 993.57 ms. The maximum was slower than both comparison engines. [See the comparison and fresh-worker follow-up](PERFORMANCE.md#embedded-profiles-and-text-buffers--2026-12-16-utc).
+
 ### Dense typesetting and mixed transparency
 
 The [outline and compositing changes](https://github.com/NoGod3524/EXReader/commit/ab3eb377a) passed all 605 native tests and preserved the pixel and text digests of [all 40,280 pages](regression-glyphs.jsonl). On [eight rotations](repeat-glyphs.jsonl) of the 40-document panel, P95 fell from 382.25 to 324.84 ms and P99 from 427.80 to 424.42 ms. [Processor 6](fixed-glyphs.jsonl) gave 384.86 / 452.14 ms. The [fresh-process](native-glyphs.jsonl) maximum rose to 633.75 ms on acl24-0003. See [all three protocols and document-level comparisons](PERFORMANCE.md#dense-typesetting-and-mixed-transparency--2026-12-16-utc).
