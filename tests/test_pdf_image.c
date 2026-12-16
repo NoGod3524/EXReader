@@ -820,6 +820,91 @@ static void sample_binary_stream(unsigned id,const char *dict,const unsigned cha
   sample_length+=size;
   sample_print("\nendstream\nendobj\n");
 }
+/* Compare the packed scan accumulator to a common integer subpixel
+   grid. Neighboring rows repeat and both axes have fractional edges. */
+static void partial_scan_pixels(void) {
+  enum { W=127,H=73,DW=61,DH=17,ROW=(W+7)/8 };
+  unsigned char bytes[H][ROW];
+  for(unsigned y=0;y<H;y++) for(unsigned j=0;j<ROW;j++) {
+    unsigned band=y/5;
+    bytes[y][j]=(unsigned char)(band%3==0 ? 255 : band%3==1 ? 0 : 31*j+13*band);
+  }
+  /* The low bit of the last byte is outside the image. */
+  for(unsigned y=0;y<H;y+=7) bytes[y][ROW-1]^=1;
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /A 2 0 R /B 3 0 R >> >> >>");
+  for(unsigned i=0;i<2;i++) {
+    char fields[200];
+    snprintf(fields,sizeof(fields),"/Subtype /Image /Width %d /Height %d /BitsPerComponent 1 "
+      "/ColorSpace /DeviceGray /Decode %s",W,H,i ? "[1 0]" : "[0 1]");
+    sample_binary_stream(2+i,fields,&bytes[0][0],sizeof(bytes));
+  }
+  sample_end();
+  exr_pdf_file *file=NULL;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  exr_pdf_image_cache_limits(file,0,0);
+  double matrix[6]={DW,0,0,DH,0,0};
+  for(unsigned invert=0;invert<2;invert++) {
+    exr_vector_texture *texture=NULL;
+    exr_raster_work w={0};
+    uint32_t id=image(file,invert ? "B" : "A");
+    OK(exr_pdf_image_load_preview(file,id,file,resources(file),0,matrix,1,&texture,&w,NULL,&error));
+    CHECK(texture->bitmap.width==DW && texture->bitmap.height==DH);
+    for(unsigned y=0;y<DH;y++) for(unsigned x=0;x<DW;x++) {
+      unsigned white=0;
+      for(unsigned j=0;j<H;j++) for(unsigned k=0;k<W;k++) {
+        unsigned sy=(y*H+j)/DH,sx=(x*W+k)/DW;
+        white+=((bytes[sy][sx/8]>>(7-sx%8))&1u)^invert;
+      }
+      unsigned gray=(white*255+W*H/2)/(W*H);
+      pixel(&texture->bitmap,x,y,gray,gray,gray,255);
+    }
+    exr_pdf_image_release(texture);texture=NULL;
+    CHECK(w.used>1);
+    w.limit=w.used-1;w.used=0;
+    CHECK(exr_pdf_image_load_preview(file,id,file,resources(file),0,matrix,1,&texture,&w,NULL,&error)==EXR_LIMIT);
+    CHECK(!texture);
+  }
+  exr_pdf_close(file);
+}
+static void stencil_samples(void) {
+  enum { W=23,H=131,ROW=(W+7)/8 };
+  unsigned char src[ROW*H];
+  for(unsigned y=0;y<H;y++) {
+    src[y*ROW]=(unsigned char)(y&1 ? 255 : 0);
+    src[y*ROW+1]=(unsigned char)(y*53);
+    src[y*ROW+2]=(unsigned char)(y*31+1);
+  }
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /Pos 2 0 R /Neg 3 0 R >> >> >>");
+  for(unsigned i=0;i<2;i++) {
+    char dict[200];
+    snprintf(dict,sizeof(dict),"/Subtype /Image /Width %d /Height %d /ImageMask true /Decode %s",
+      W,H,i ? "[1 0]" : "[0 1]");
+    sample_binary_stream(2+i,dict,src,sizeof(src));
+  }
+  sample_end();
+  exr_pdf_file *file=NULL;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  exr_pdf_image_cache_limits(file,0,0);
+  for(unsigned invert=0;invert<2;invert++) {
+    uint32_t id=image(file,invert ? "Neg" : "Pos"),res=resources(file);
+    int interp=0;exr_bitmap b={0};exr_raster_work work={0};
+    OK(exr_pdf_image_decode(file,id,res,0x71aa4380,&b,&interp,&work,NULL,&error));
+    CHECK(b.width==W && b.height==H && b.channels==4 && work.used>=W*H);
+    for(unsigned y=0;y<H;y++) for(unsigned x=0;x<W;x++) {
+      unsigned code=(src[y*ROW+x/8]>>(7-x%8))&1u;
+      pixel(&b,x,y,113,170,67,(code^invert) ? 0 : 255);
+    }
+    free(b.pixels);
+    work.limit=work.used-1;work.used=0;
+    CHECK(exr_pdf_image_decode(file,id,res,0x71aa4380,&b,&interp,&work,NULL,&error)==EXR_LIMIT && !b.pixels);
+    exr_control c={.context=&work,.cancelled=cancel_after_image_work};
+    work=(exr_raster_work){0};
+    CHECK(exr_pdf_image_decode(file,id,res,0x71aa4380,&b,&interp,&work,&c,&error)==EXR_CANCELLED && !b.pixels);
+  }
+  exr_pdf_close(file);
+}
 static void packed_scan_preview(void) {
   /* One Group 4 vertical-zero code per white row. The source is large
      enough to overflow a 32-bit area times 255. */
@@ -1413,7 +1498,7 @@ static void intent_cache_cases(const char *dir) {
 }
 int main(int argc,char **argv) {
   gradient_segments();
-  stencil_delimiter();
+  stencil_delimiter();stencil_samples();
   raster_delimiter();
   glyph_rows();
   repeated_palette_rows();
@@ -1432,7 +1517,7 @@ int main(int argc,char **argv) {
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
   nearest_pairs();
-  CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview(); packed_mask_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
+  CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview();partial_scan_pixels(); packed_mask_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
   jpeg_cases(argv[1]); cmyk_jpeg_cases(argv[1]); data=load(argv[1],"pdf-images.pdf",&size); OK(exr_pdf_open(data,size,&file,&error)); decoded(file); rasterized(file); affine();
   { exr_vector_texture *texture=NULL; OK(exr_pdf_image_load(file,image(file,"HighMask"),resources(file),0,&texture,NULL,NULL,&error));
     CHECK(texture && texture->bitmap.width==1 && texture->mask && texture->mask->bitmap.width==4); exr_pdf_image_release(texture); exr_pdf_image_release(NULL);

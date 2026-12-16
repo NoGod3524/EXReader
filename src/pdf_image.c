@@ -211,6 +211,16 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
   }
   return EXR_OK;
 }
+/* Bit population in a byte, shared by whole and partial spans. */
+#define BYTE_POP4(n) n,n+1,n+1,n+2
+#define BYTE_POP16(n) BYTE_POP4(n),BYTE_POP4(n+1),BYTE_POP4(n+1),BYTE_POP4(n+2)
+#define BYTE_POP64(n) BYTE_POP16(n),BYTE_POP16(n+1),BYTE_POP16(n+1),BYTE_POP16(n+2)
+static const unsigned char byte_ones[256]={
+  BYTE_POP64(0),BYTE_POP64(1),BYTE_POP64(1),BYTE_POP64(2)
+};
+#undef BYTE_POP64
+#undef BYTE_POP16
+#undef BYTE_POP4
 /* Integrate packed one-bit samples directly into the preview. A source
    sample spans dst.width by dst.height integer units. Each output pixel
    covers exactly width*height units, including fractional source edges.
@@ -218,11 +228,13 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
 static exr_status scan_preview(const unsigned char *data,size_t stride,unsigned width,unsigned height,
   unsigned invert,exr_bitmap *dst,exr_raster_work *work,const exr_control *control,exr_error *e) {
   unsigned dw=dst->width,dh=dst->height,area=width*height,top=0;
-  uint32_t sums[1024]={0};
-  struct { unsigned end,part; } columns[1024];
+  uint32_t sums[1024]={0};uint16_t weights[1024];
+  struct { uint16_t whole,shift,part; } columns[1024];
   for(unsigned i=0;i<dw;i++) {
     unsigned boundary=(i+1)*width;
-    columns[i].end=boundary/dw;columns[i].part=boundary%dw;
+    unsigned end=boundary/dw;
+    columns[i].whole=(uint16_t)(end>>3);columns[i].shift=(uint16_t)(7-(end&7));
+    columns[i].part=(uint16_t)(boundary%dw);
   }
   unsigned char *pixel=dst->pixels;
   for(unsigned y=0;y<height;y++) {
@@ -231,33 +243,32 @@ static exr_status scan_preview(const unsigned char *data,size_t stride,unsigned 
        population count, so work scales with packed bytes plus columns. */
     if(!exr_vector_work(work,stride+2*dw)) return exr_fail(e,EXR_LIMIT,"PDF scan preview work exceeds budget");
     const unsigned char *row=data+(size_t)y*stride;
-    unsigned x=0,ones=0,previous=0,finish=top+dh>=height;
+    unsigned finish=top+dh>=height;
     unsigned weight=finish ? height-top : dh;
-    for(unsigned i=0;i<dw;i++) {
-      unsigned end=columns[i].end,whole=end>>3,tail=end&7;
-      while(x<whole) {
-        unsigned a=row[x++];
-        a-=(a>>1)&0x55;
-        a=(a&0x33)+((a>>2)&0x33);
-        ones+=(a+(a>>4))&15;
+    if(!y || memcmp(row,row-stride,stride)) {
+      /* At most 16,384 columns. Only complete source bytes contribute
+         to the prefix and the last partial byte is read separately. */
+      uint16_t prefix[2049];
+      prefix[0]=0;
+      unsigned full=width>>3,x=0;
+      for(;x<full;x++) prefix[x+1]=(uint16_t)(prefix[x]+byte_ones[row[x]]);
+      unsigned previous=0;
+      for(unsigned i=0;i<dw;i++) {
+        unsigned whole=columns[i].whole;
+        unsigned boundary=whole<stride ? row[whole]>>columns[i].shift : 0;
+        unsigned total=(prefix[whole]+byte_ones[boundary>>1])*dw+(boundary&1)*columns[i].part;
+        weights[i]=(uint16_t)(total-previous);
+        previous=total;
       }
-      unsigned total=ones*dw;
-      if(tail) {
-        unsigned a=row[whole]>>(8-tail);
-        a-=(a>>1)&0x55;
-        a=(a&0x33)+((a>>2)&0x33);
-        total+=((a+(a>>4))&15)*dw;
-      }
-      if(columns[i].part) total+=sample_at(row,end,1)*columns[i].part;
-      unsigned white=total-previous;
-      previous=total;
-      sums[i]+=white*weight;
-      if(finish) {
+    }
+    for(unsigned i=0;i<dw;i++) sums[i]+=weights[i]*weight;
+    if(finish) {
+      for(unsigned i=0;i<dw;i++) {
         /* Weighting fits the source area. Scale in 64 bits for large scans. */
         unsigned count=invert ? area-sums[i] : sums[i];
-        unsigned gray=(unsigned)(((uint64_t)count*255u+area/2)/area);
+        unsigned gray=count==area ? 255 : !count ? 0 : (unsigned)(((uint64_t)count*255u+area/2)/area);
         pixel[0]=pixel[1]=pixel[2]=(unsigned char)gray;pixel[3]=255;pixel+=4;
-        sums[i]=white*(dh-weight);
+        sums[i]=weights[i]*(dh-weight);
       }
     }
     top+=dh;
@@ -656,6 +667,33 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
         if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
         if(!exr_vector_work(work,row_cost)) { exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }
         if(packed && !transfer) memcpy(bitmap.pixels+y*row,bytes+y*row,row);
+      }
+    } else if(stencil && codec==EXR_PDF_STREAM_RAW && !matte && (!inks || !inks->pixels)) {
+      /* Decode was validated as one of the two polarities. Stencils
+         store the caller's RGB even when a sample is transparent. */
+      unsigned char colors[2][4];
+      for(unsigned i=0;i<2;i++) {
+        colors[i][0]=(unsigned char)(color>>24);
+        colors[i][1]=(unsigned char)(color>>16);
+        colors[i][2]=(unsigned char)(color>>8);
+        colors[i][3]=decode[i] ? 0 : 255;
+      }
+      /* Each nibble expands to four complete RGBA pixels. */
+      unsigned char four[16][16];
+      for(unsigned v=0;v<16;v++) for(unsigned i=0;i<4;i++)
+        memcpy(four[v]+4*i,colors[(v>>(3-i))&1],4);
+      for(y=0;y<height;y++) {
+        if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
+        if(!exr_vector_work(work,row_cost)) { exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }
+        const unsigned char *s=bytes+y*row;
+        unsigned char *p=bitmap.pixels+y*bitmap.stride;
+        x=0;
+        for(;x+8<=width;x+=8) {
+          unsigned v=s[x>>3];
+          memcpy(p+4*x,four[v>>4],16);
+          memcpy(p+4*x+16,four[v&15],16);
+        }
+        for(;x<width;x++) memcpy(p+4*x,colors[(s[x>>3]>>(7-(x&7)))&1],4);
       }
     } else if(fast_device_8bit && !matte) {
       unsigned char lut[3][256];
