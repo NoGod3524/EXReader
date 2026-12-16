@@ -372,6 +372,58 @@ static inline void small_span(float *coverage,int left,unsigned width,double a,d
   for(int k=span.first+1;k<span.last;k++) coverage[k]+=1;
   if(span.first!=span.last) coverage[span.last]+=span.c_last;
 }
+static inline void put_small_row(exr_bitmap *bitmap,int left,int row,unsigned width,
+                                 uint32_t color,exr_composite_state *state,const float *coverage) {
+  unsigned char fill_rgba[4]={(unsigned char)(color>>24),(unsigned char)(color>>16),(unsigned char)(color>>8),0};
+  unsigned char *dst=bitmap->pixels+(size_t)row*bitmap->stride+4*left;
+#ifdef EXR_SPAN_SSE2
+  if(!state && color==255) {
+    /* On solid white, opaque black reduces all channels by coverage.
+       On transparent black, only alpha changes. Leave mixed backdrops
+       and incomplete blocks to the ordinary source-over loop. */
+    __m128i zero=_mm_setzero_si128(),white=_mm_set1_epi32(-1);
+    __m128 half=_mm_set1_ps(.5f);
+    while(width>=4) {
+      __m128i old=_mm_loadu_si128((const __m128i *)dst);
+      __m128i light=_mm_cmpeq_epi32(old,white);
+      if(_mm_movemask_epi8(_mm_or_si128(light,_mm_cmpeq_epi32(old,zero)))!=65535) break;
+      __m128 v=_mm_mul_ps(_mm_loadu_ps(coverage),_mm_set1_ps(63.75f));
+      v=_mm_and_ps(_mm_cmpge_ps(v,half),_mm_min_ps(v,_mm_set1_ps(255.f)));
+      __m128i a=_mm_cvttps_epi32(_mm_add_ps(v,half));
+      __m128i rgb=_mm_or_si128(a,_mm_or_si128(_mm_slli_epi32(a,8),_mm_slli_epi32(a,16)));
+      __m128i pixel=_mm_or_si128(_mm_andnot_si128(rgb,light),
+                                _mm_andnot_si128(light,_mm_slli_epi32(a,24)));
+      _mm_storeu_si128((__m128i *)dst,pixel);
+      dst+=16;coverage+=4;left+=4;width-=4;
+    }
+  }
+#endif
+  for(unsigned x=0;x<width;x++) if(coverage[x]>0) {
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+    /* Multiplication by 255 and scaling by 1/4 round once in float.
+       Values just below 0.5 must not round up when adding 0.5f. */
+    float value=coverage[x]*63.75f;
+    unsigned a=value<.5f ? 0 : value>=255 ? 255 : (unsigned)(value+.5f);
+#else
+    /* On extended-precision targets an assignment to float here
+       could move a value across a half-byte rounding boundary. */
+    unsigned a=coverage[x]>=4 ? 255 : (unsigned)(coverage[x]*255/4+.5);
+#endif
+    if(!a) continue;
+    unsigned char *p=dst+4*x;
+    if(state) {
+      exr_pixel_composite(bitmap,left+(int)x,row,color,a,EXR_BLEND_NORMAL,state);
+    } else if(!p[3] || a==255) {
+      fill_rgba[3]=(unsigned char)a;
+      memcpy(p,fill_rgba,4);
+    } else if(color==255) {
+      uint32_t back;
+      memcpy(&back,p,sizeof(back));
+      if(back==UINT32_MAX) memset(p,255-a,3);
+      else exr_pixel(bitmap,left+(int)x,row,color,a);
+    } else exr_pixel(bitmap,left+(int)x,row,color,a);
+  }
+}
 /* Only opaque sources with normal blending reach this path.
    Gather glyph crossings before touching the bitmap. A dense line
    falls back without charging work or painting a partial glyph. */
@@ -427,7 +479,6 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
       sizes[line]++;
     }
   }
-  unsigned char fill_rgba[4]={(unsigned char)(color>>24),(unsigned char)(color>>16),(unsigned char)(color>>8),0};
   for(unsigned y=0;y<height;y++) {
     if(control && control->cancelled) {
       *status=exr_control_cancel(control,error);if(*status!=EXR_OK) return 1;
@@ -474,29 +525,7 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
         if(winding) small_span(coverage,left,width,row[j],row[j+1]);
       }
     }
-    unsigned char *dst=bitmap->pixels+(size_t)(top+y)*bitmap->stride+4*left;
-    for(unsigned x=0;x<width;x++) if(coverage[x]>0) {
-#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
-      /* Multiplication by 255 and scaling by 1/4 round once in float.
-         Values just below 0.5 must not round up when adding 0.5f. */
-      float value=coverage[x]*63.75f;
-      unsigned a=value<.5f ? 0 : value>=255 ? 255 : (unsigned)(value+.5f);
-#else
-      /* On extended-precision targets an assignment to float here
-         could move a value across a half-byte rounding boundary. */
-      unsigned a=coverage[x]>=4 ? 255 : (unsigned)(coverage[x]*255/4+.5);
-#endif
-      if(!a) continue;
-      unsigned char *p=dst+4*x;
-      if(state) {
-        exr_pixel_composite(bitmap,left+(int)x,top+(int)y,color,a,EXR_BLEND_NORMAL,state);
-      } else if(!p[3] || a==255) {
-        fill_rgba[3]=(unsigned char)a;
-        memcpy(p,fill_rgba,4);
-      } else if(color==255 && p[0]==255 && p[1]==255 && p[2]==255 && p[3]==255)
-        p[0]=p[1]=p[2]=(unsigned char)(255-a);
-      else exr_pixel(bitmap,left+(int)x,top+(int)y,color,a);
-    }
+    put_small_row(bitmap,left,top+(int)y,width,color,state,coverage);
   }
   *status=exr_fail(error,EXR_OK,"");return 1;
 }

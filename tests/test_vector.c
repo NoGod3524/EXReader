@@ -499,6 +499,17 @@ static void narrow_rows(void) {
       EXR_BLEND_NORMAL,NULL,&scratch,NULL,NULL,&fast,NULL,&error));
     OK(exr_vector_fill(&ref,edges,n,EXR_VECTOR_NONZERO,color,&clip,&slow,NULL,&error));
     CHECK(fast.used==slow.used && !memcmp(a,b,sizeof(a)));
+    /* Mix transparent and white lanes on an unaligned row, including
+       one partly transparent backdrop that requires real blending. */
+    memset(a,0x5a,sizeof(a));
+    for(unsigned y=0;y<H;y++) for(unsigned k=0;k<W;k++)
+      if(j!=3 || k!=5) memset(dst.pixels+y*S+4*k,(y+k+t)&1 ? 255 : 0,4);
+    memcpy(b,a,sizeof(a));
+    fast.used=slow.used=0;
+    OK(exr_vector_fill_blend_ex(&dst,edges,n,EXR_FILL_NONZERO,255,NULL,0,NULL,
+      EXR_BLEND_NORMAL,NULL,&scratch,NULL,NULL,&fast,NULL,&error));
+    OK(exr_vector_fill(&ref,edges,n,EXR_VECTOR_NONZERO,255,&clip,&slow,NULL,&error));
+    CHECK(fast.used==slow.used && !memcmp(a,b,sizeof(a)));
   }
   /* Partially transparent paint cannot use the opaque direct store. */
   exr_vector_edge stems[2]={{1,0,1,10},{7,10,7,0}};

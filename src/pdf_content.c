@@ -1,5 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include "pdf_internal.h"
+#include <float.h>
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__SSE2__) || defined(_M_X64)) && \
+    defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD==0 && !defined(__FMA__) && \
+    !defined(__FAST_MATH__) && !defined(_M_FP_FAST) && !defined(__AVX2__)
+#define EXR_TEXT_SSE2 1
+#include <emmintrin.h>
+#endif
 typedef struct {
   const exr_pdf_colorspace *space;
   double values[EXR_PDF_MAX_COLORANTS];
@@ -80,6 +87,22 @@ typedef struct {
   const exr_pdf_colorspace *defaults[5];
 } content_reader;
 static void identity(double matrix[6]) { memset(matrix,0,6*sizeof(double)); matrix[0]=matrix[3]=1; }
+#ifdef EXR_TEXT_SSE2
+/* Process the x and y rows together in the original arithmetic order.
+   Either input may alias out. Validate all three columns before storing. */
+static int multiply(double out[6],const double left[6],const double right[6]) {
+  __m128d a=_mm_loadu_pd(left),b=_mm_loadu_pd(left+2);
+  __m128d x=_mm_add_pd(_mm_mul_pd(a,_mm_set1_pd(right[0])),_mm_mul_pd(b,_mm_set1_pd(right[1])));
+  __m128d y=_mm_add_pd(_mm_mul_pd(a,_mm_set1_pd(right[2])),_mm_mul_pd(b,_mm_set1_pd(right[3])));
+  __m128d t=_mm_add_pd(_mm_add_pd(_mm_mul_pd(a,_mm_set1_pd(right[4])),
+                                  _mm_mul_pd(b,_mm_set1_pd(right[5]))),_mm_loadu_pd(left+4));
+  __m128d sign=_mm_set1_pd(-0.),limit=_mm_set1_pd(1e12);
+  __m128d valid=_mm_and_pd(_mm_cmple_pd(_mm_andnot_pd(sign,x),limit),
+                           _mm_cmple_pd(_mm_andnot_pd(sign,y),limit));
+  if(_mm_movemask_pd(_mm_and_pd(valid,_mm_cmple_pd(_mm_andnot_pd(sign,t),limit)))!=3) return 0;
+  _mm_storeu_pd(out,x);_mm_storeu_pd(out+2,y);_mm_storeu_pd(out+4,t);return 1;
+}
+#else
 static int multiply(double out[6],const double left[6],const double right[6]) {
   double m[6]; size_t i;
   m[0]=left[0]*right[0]+left[2]*right[1]; m[1]=left[1]*right[0]+left[3]*right[1];
@@ -88,6 +111,7 @@ static int multiply(double out[6],const double left[6],const double right[6]) {
   for(i=0;i<6;i++) if(!isfinite(m[i]) || fabs(m[i])>1e12) return 0;
   memcpy(out,m,sizeof(m)); return 1;
 }
+#endif
 static int translate(double matrix[6],double x,double y) { const double move[6]={1,0,0,1,x,y}; return multiply(matrix,matrix,move); }
 static int bounded_number(exr_pdf_file *arena,uint32_t id,double *out,double bound) {
   const exr_pdf_value *v=exr_pdf_value_at(arena,id);
@@ -346,11 +370,28 @@ static int hatch_run(content_reader *r,const exr_pdf_font_info *font,const unsig
      size>1024 || matrix[0]!=1000 || matrix[3]!=1000 || matrix[1] || matrix[2]) return 0;
   return exr_pdf_content_ops_resources(r->file,res,p,size,hatch_op,&step,&r->inline_work,r->control,&ignored)==EXR_OK && step==6;
 }
-static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int last,exr_error *error) {
+/* One Tj string or TJ array. Numeric TJ entries move the pen but
+   cannot change the font, paint, rise or linear part of the matrix. */
+typedef struct { double offset,baseline; int placed,painted; } text_run;
+static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int last,
+                       text_run *run,exr_error *error) {
   size_t n,at=0; const unsigned char *data=exr_pdf_bytes(arena,string,&n); const exr_pdf_font_info *font;
   if(!data || exr_pdf_value_at(arena,string)->kind!=EXR_PDF_STRING || !r->state.font) return exr_fail(error,EXR_FORMAT,"PDF text needs a string and selected font");
   font=exr_pdf_font_description(r->state.font);
   int hatch=hatch_run(r,font,data,n);
+  /* Only an upright text matrix with a stable nonzero y translation
+     can retain its first four entries and baseline, including zero signs. */
+#ifdef EXR_TEXT_SSE2
+  const double *t=r->matrix;
+  int steady=r->graphics && !r->marks && !r->space.font && !font->vertical && font->kind!=EXR_PDF_TYPE3 &&
+    (!r->control || (!r->control->progress && !r->control->cancelled)) &&
+    t[0]>0 && t[0]<=1e12 && t[3]>0 && t[3]<=1e12 && t[1]==0 && t[2]==0 &&
+    !signbit(t[1]) && !signbit(t[2]) && fabs(t[5])>=1e-12 && fabs(t[5])<=1e12 &&
+    !(_mm_getcsr()&0xe040u);
+#else
+  int steady=0;
+#endif
+  if(!steady) run->placed=0;
   while(at<n) {
     exr_pdf_text_glyph *g=&r->glyph;
     double scale[6]={0},matrix[6],advance,spacing;
@@ -370,10 +411,31 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
     }
     if(hatch && !g->character.unicode_mapped && g->character.text.size==3 &&
        !memcmp(g->character.text.utf8,"\xef\xbf\xbd",3)) g->character.text.size=0;
-    scale[0]=r->state.size*r->state.scale/1000; scale[3]=r->state.size/1000; scale[5]=r->state.rise;
-    if(font->vertical) { scale[4]=-g->character.vertical_x*scale[0]; scale[5]-=g->character.vertical_y*scale[3]; }
-    if(!multiply(matrix,r->matrix,scale) || !multiply(g->transform,r->state.ctm,matrix)) return exr_fail(error,EXR_LIMIT,"PDF glyph transform exceeds coordinate budget");
-    g->font=r->state.font; g->sequence=r->sequence++; g->rendering_mode=r->state.mode; paint_state(r,&g->paint);
+    if(run->placed) {
+      /* The next pen has already passed the translation limit. Repeat
+         just the translation column using the same multiply/add order. */
+      const double *c=r->state.ctm;
+      double x=run->offset+r->matrix[4],baseline=run->baseline;
+      g->transform[4]=c[0]*x+c[2]*baseline+c[4];
+      g->transform[5]=c[1]*x+c[3]*baseline+c[5];
+      if(!(fabs(g->transform[4])<=1e12 && fabs(g->transform[5])<=1e12))
+        return exr_fail(error,EXR_LIMIT,"PDF glyph transform exceeds coordinate budget");
+    } else {
+      scale[0]=r->state.size*r->state.scale/1000; scale[3]=r->state.size/1000; scale[5]=r->state.rise;
+      if(font->vertical) { scale[4]=-g->character.vertical_x*scale[0]; scale[5]-=g->character.vertical_y*scale[3]; }
+      if(!multiply(matrix,r->matrix,scale) || !multiply(g->transform,r->state.ctm,matrix)) return exr_fail(error,EXR_LIMIT,"PDF glyph transform exceeds coordinate budget");
+      if(steady) {
+        run->placed=1;run->baseline=matrix[5];
+        run->offset=r->matrix[0]*scale[4]+r->matrix[2]*scale[5];
+      }
+    }
+    g->font=r->state.font; g->sequence=r->sequence++; g->rendering_mode=r->state.mode;
+    if(!run->painted) {
+      /* The paint is constant within a run unless a CharProc can
+         borrow the glyph scratch. The callback sees it read-only. */
+      paint_state(r,&g->paint);
+      run->painted=r->graphics && !r->marks && !r->space.font && font->kind!=EXR_PDF_TYPE3;
+    }
     spacing=r->state.char_space+(g->character.text.code_bytes==1 && g->character.text.code==32 ? r->state.word_space : 0);
     advance=(font->vertical ? g->character.vertical_advance : g->character.width)*r->state.size/1000+spacing;
     g->separator=r->graphics ? 0 : text_separator(r,g,font,advance);
@@ -391,7 +453,12 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
     if(r->graphics && !r->hidden && font->kind==EXR_PDF_TYPE3 && r->state.mode!=3 && r->state.mode!=7) {
       if((status=type3(r,g,last && at==n,error))!=EXR_OK) return status;
     }
-    if(!translate(r->matrix,font->vertical ? 0 : advance*r->state.scale,font->vertical ? advance : 0)) return exr_fail(error,EXR_LIMIT,"PDF text position exceeds coordinate budget");
+    if(steady) {
+      double dx=advance*r->state.scale;
+      double next=r->matrix[0]*dx+r->matrix[2]*0+r->matrix[4];
+      if(!(fabs(next)<=1e12)) return exr_fail(error,EXR_LIMIT,"PDF text position exceeds coordinate budget");
+      r->matrix[4]=next;
+    } else if(!translate(r->matrix,font->vertical ? 0 : advance*r->state.scale,font->vertical ? advance : 0)) return exr_fail(error,EXR_LIMIT,"PDF text position exceeds coordinate budget");
   }
   return EXR_OK;
 }
@@ -1337,9 +1404,11 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
       if(!numeric(arena,values[0],&r->state.word_space) || !numeric(arena,values[1],&r->state.char_space)) goto invalid;
     }
     if(strcmp(name,"Tj") && !new_line(r,0,-r->state.leading)) goto limit;
-    return show(r,arena,values[count-1],1,error);
+    text_run run={0};
+    return show(r,arena,values[count-1],1,&run,error);
   }
   if(!strcmp(name,"TJ")) {
+    text_run run={0};
     const exr_pdf_value *v; uint32_t at;
     if(!r->inside || count!=1 || !(v=exr_pdf_value_at(arena,values[0])) || v->kind!=EXR_PDF_ARRAY || !r->state.font) goto invalid;
     for(at=v->first;at!=EXR_PDF_NONE;at=exr_pdf_value_at(arena,at)->next) {
@@ -1349,7 +1418,7 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
         if(!translate(r->matrix,vertical ? 0 : move*r->state.scale,vertical ? move : 0)) goto limit;
         if(move) r->positioned=1;
       } else {
-        exr_status status=show(r,arena,at,exr_pdf_value_at(arena,at)->next==EXR_PDF_NONE,error);
+        exr_status status=show(r,arena,at,exr_pdf_value_at(arena,at)->next==EXR_PDF_NONE,&run,error);
         if(status!=EXR_OK) return status;
       }
     }
