@@ -207,6 +207,43 @@ static void serialization(void) {
   CHECK(exr_pdf_real(&real,INFINITY,&error)==EXR_ARGUMENT && exr_pdf_real(&real,NAN,&error)==EXR_ARGUMENT);
   free(first.data); free(second.data); free(real.data);
 }
+static exr_status inspect_numbers(void *context,exr_pdf_file *arena,const char *name,
+                                  const uint32_t *ids,size_t n,exr_error *e) {
+  (void)e;
+  CHECK(!strcmp(name,"Check") && n==12);
+  const int64_t integers[]={999999999999999LL,1000000000000001LL,-123456,INT64_MIN,INT64_MAX};
+  for(unsigned i=0;i<5;i++) {
+    const exr_pdf_value *v=exr_pdf_value_at(arena,ids[i]);
+    CHECK(v && v->kind==EXR_PDF_INT && v->u.integer==integers[i]);
+  }
+  const double expected[]={.5,-.0,1.,999999999999999.5};
+  for(unsigned i=0;i<4;i++) {
+    const exr_pdf_value *v=exr_pdf_value_at(arena,ids[i+5]);
+    CHECK(v && v->kind==EXR_PDF_REAL && v->u.number==expected[i]);
+  }
+  CHECK(signbit(exr_pdf_value_at(arena,ids[6])->u.number));
+  const exr_pdf_value *real=exr_pdf_value_at(arena,ids[9]);
+  CHECK(real->kind==EXR_PDF_REAL && real->u.number>0 && real->u.number<1e-32);
+  CHECK(exr_pdf_value_at(arena,ids[10])->kind==EXR_PDF_BOOL);
+  CHECK(exr_pdf_value_at(arena,ids[11])->kind==EXR_PDF_NULL);
+  ++*(unsigned *)context;
+  return EXR_OK;
+}
+static void number_boundaries(void) {
+  const char input[]="999999999999999 1000000000000001 % next\r\n"
+    "-123456 -9223372036854775808 9223372036854775807\0"
+    ".5 -.0 +1. 999999999999999.5 .000000000000000000000000000000000001 true null Check";
+  unsigned calls=0;
+  OK(exr_pdf_content_ops(input,sizeof(input)-1,inspect_numbers,&calls,NULL,&error));
+  CHECK(calls==1);
+  const char *bad[]={"0 0 R Check","3 1 % ref\n R Check","123456789012345.2.0 Check",
+                     "+. Check","-9223372036854775809 Check","9223372036854775808 Check"};
+  for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
+    CHECK(exr_pdf_content_ops(bad[i],strlen(bad[i]),inspect_numbers,&calls,NULL,&error)==
+          (i<4 ? EXR_FORMAT : EXR_LIMIT));
+    CHECK(calls==1);
+  }
+}
 static void content_operations(void) {
   const char sample[]="% operators\nq 1 0 0 1 10 20 cm BT /F#31 12 Tf [(A\\053) -120 <42>] TJ true false null /tag << /K [1 2] >> DP ET Q";
   const char *bad[]={"1","1 0 R Do","[1 0 R] TJ","<< /Key 1 0 R >> DP","(open Tj","<GG> Tj","[1 2 TJ",">","/Name << DP","BI /W 1 ID x EI"};
@@ -258,6 +295,55 @@ static exr_status inspect_cover(void *context,exr_pdf_file *arena,const char *na
   }
   state[0]++;
   return EXR_OK;
+}
+static exr_status inspect_run(void *context,exr_pdf_file *arena,const char *name,
+                              const uint32_t *values,size_t count,exr_error *e) {
+  (void)values;(void)e;
+  if(strcmp(name,"Probe")) return EXR_OK;
+  double args[32];size_t left,after,work=0;
+  const unsigned char *tail=exr_pdf_content_tail(arena,&left);
+  unsigned mode=*(unsigned *)context;
+  CHECK(count==0);
+  if(mode<2) {
+    /* A matrix before a resource name leaves the main parser at the
+       original position. Speculation stops and pays through the space. */
+    const unsigned char *slash=memchr(tail,'/',left);
+    CHECK(slash!=NULL && !exr_pdf_path_run(arena,0,args,&work));
+    CHECK(exr_pdf_content_tail(arena,&after)==tail && left==after);
+    CHECK(work==(size_t)(slash-tail));
+  } else if(mode==2) {
+    CHECK(exr_pdf_path_run(arena,0,args,&work)==1 && work==left);
+    CHECK(args[0]==1 && args[5]==6 && args[6]==7 && args[9]==10);
+  } else if(mode==3) {
+    CHECK(exr_pdf_path_run(arena,1,args,&work)==(16|32) && work==left);
+    CHECK(args[0]==1 && args[29]==30 && args[31]==32);
+  } else if(mode==4) {
+    CHECK(exr_pdf_path_run(arena,1,args,&work)==(2|32) && work==left);
+    CHECK(!args[0] && signbit(args[0]) && !args[1] && !signbit(args[1]));
+    CHECK(args[2]==1.5 && args[3]==.5);
+  } else {
+    /* An operator ending at the probe limit still needs a delimiter
+       in the original stream. The trailing x belongs to lx. */
+    CHECK(left==513 && !exr_pdf_path_run(arena,1,args,&work) && work==512);
+    CHECK(exr_pdf_content_tail(arena,&after)==tail && after==left);
+  }
+  return EXR_OK;
+}
+static void path_lookahead(void) {
+  const char *const samples[]={
+    "Probe q .1 +.3 -0 4. 5.8 9999999 cm/Name Do Q",
+    "Probe q -1.3 2 3 4 5 % offset\n 6 cm /Name Do Q",
+    "Probe q 1 2 3 4 5 6 cm 7 8 9 10 re f Q",
+    "Probe 1 2 l 3 4 l 5 6 l 7 8 l 9 10 l 11 12 l 13 14 l 15 16 l "
+    "17 18 l 19 20 l 21 22 l 23 24 l 25 26 l 27 28 l 29 30 l 31 32 l f",
+    "Probe -.0 -0 l +1.5 .5 l f"
+  };
+  for(unsigned i=0;i<5;i++) OK(exr_pdf_content_ops(samples[i],strlen(samples[i]),inspect_run,&i,NULL,&error));
+  char split[5+513];
+  unsigned mode=5;
+  memset(split,' ',sizeof(split));memcpy(split,"Probe",5);
+  memcpy(split+sizeof(split)-6,"1 2 lx",6);
+  OK(exr_pdf_content_ops(split,sizeof(split),inspect_run,&mode,NULL,&error));
 }
 static void content_boundaries(void) {
   static const char *const tails[]={
@@ -532,7 +618,7 @@ int main(int argc,char **argv) {
   fax_work_limit();
   const char *bad[]={"object-header-duplicate","object-header-offset","object-header-order","object-header-tail","object-body","xref-indirect","xref-empty-index","xref-size","xref-nested-hybrid","xref-width","xref-overlap","xref-odd-index","xref-generation","object-stream-number","object-stream-index","object-stream-self","object-stream-missing","prev-cycle","prev-offset","encrypted","hybrid","xref-offset","header","eof","startxref","root-type","root-direct","size","token","root-reference","generation","string","key","hex"};
   const char *streams[]={"invalid-length","cycle-length","bad-flate","unsupported-filter","bad-parameters","unsupported-predictor","trailing"}; size_t i;
-  CHECK(argc==2); content_operations(); content_boundaries(); serialization(); filter_cases(argv[1]); repeated_resource(); basic(argv[1],"pdf-objects.pdf"); basic(argv[1],"pdf-objects-predictor-one.pdf"); basic(argv[1],"pdf-stream-whitespace.pdf");
+  CHECK(argc==2); number_boundaries();content_operations(); path_lookahead(); content_boundaries(); serialization(); filter_cases(argv[1]); repeated_resource(); basic(argv[1],"pdf-objects.pdf"); basic(argv[1],"pdf-objects-predictor-one.pdf"); basic(argv[1],"pdf-stream-whitespace.pdf");
   basic(argv[1],"pdf-stream-after-classic.pdf"); incremental(argv[1],"pdf-classic-after-stream.pdf");
   basic(argv[1],"pdf-xref-predictor.pdf"); basic(argv[1],"pdf-hybrid-predictor.pdf"); basic(argv[1],"pdf-xref-stream.pdf"); basic(argv[1],"pdf-object-stream.pdf"); basic(argv[1],"pdf-hybrid.pdf");
   basic(argv[1],"pdf-xref-index.pdf"); basic(argv[1],"pdf-xref-wide.pdf"); basic(argv[1],"pdf-xref-default-type.pdf");

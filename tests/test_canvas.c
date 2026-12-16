@@ -257,6 +257,61 @@ static void fractional_full_span_clip(void) {
   CHECK(exr_canvas_clip(c,rect,5,NULL,(exr_fill_rule)99,&error)==EXR_ARGUMENT);
   exr_canvas_free(c);
 }
+static double disk_coverage(unsigned x,unsigned y,double cx,double cy,double r) {
+  double area=0;
+  for(unsigned line=0;line<4;line++) {
+    double dy=y+(line+.5)/4-cy;
+    double t=r*r-dy*dy;
+    if(t>0) {
+      double extent=sqrt(t);
+      area+=fmax(0,fmin(x+1,cx+extent)-fmax(x,cx-extent));
+    }
+  }
+  return area;
+}
+static void plot_markers(void) {
+  /* Compare the local bounding box against independent full-canvas
+     masks, including clipped markers, tangencies and heavy outlines. */
+  static const double cases[][4]={{4,4,1.5,.25},{.125,4.875,2,1},{7.5,7,3.25,.625},
+                                   {-1.75,1.125,2.5,.375},{3.875,4.25,.5,1.5}};
+  static const double u[]={.2652,.5196,.7071067811865475,.894634,1,1};
+  static const double v[]={-1,-.894634,-.7071067811865475,-.5196,-.2652,0};
+  for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+    double cx=cases[i][0],cy=cases[i][1],r=cases[i][2],half=cases[i][3];
+    double matrix[]={1,0,0,1,cx,cy};
+    exr_path_segment s[10]={0};
+    s[0].verb=EXR_PATH_MOVE;s[0].points[0]=(exr_path_point){cx,cy-r};
+    s[9].verb=EXR_PATH_CLOSE;
+    for(unsigned q=0;q<4;q++) for(unsigned j=0;j<6;j++) {
+      double x=u[j],y=v[j];
+      for(unsigned rotate=0;rotate<q;rotate++) { double tmp=x;x=-y;y=tmp; }
+      exr_path_segment *p=s+1+2*q+j/3;
+      p->verb=EXR_PATH_CUBIC;p->points[j%3]=(exr_path_point){cx+x*r,cy+y*r};
+    }
+    exr_canvas *c=create(0);
+    exr_draw_style style=exr_draw_style_defaults();
+    style.flags=EXR_DRAW_FILL|EXR_DRAW_STROKE;style.fill=0x224488ff;style.stroke=0xee7722ff;
+    style.line.join=EXR_JOIN_ROUND;style.line.width=half*2;style.stroke_matrix=matrix;
+    OK(exr_canvas_path(c,s,10,NULL,&style,&error));
+    const exr_bitmap *result=exr_canvas_bitmap(c);
+    for(unsigned y=0;y<8;y++) for(unsigned x=0;x<8;x++) {
+      double fill=disk_coverage(x,y,cx,cy,r);
+      double outer=disk_coverage(x,y,cx,cy,r+half);
+      double inner=disk_coverage(x,y,cx,cy,fmax(0,r-half));
+      double f=floor(fill*63.75+.5)/255.;
+      double stroke=floor((outer-inner)*63.75+.5)/255.;
+      const unsigned char *pixel=result->pixels+y*result->stride+4*x;
+      for(unsigned channel=0;channel<3;channel++) {
+        unsigned shift=24-8*channel;
+        double base=f*((style.fill>>shift)&255)+(1-f)*255;
+        double color=stroke*((style.stroke>>shift)&255)+(1-stroke)*base;
+        CHECK(pixel[channel]==(unsigned char)floor(color+.5));
+      }
+      CHECK(pixel[3]==255);
+    }
+    exr_canvas_free(c);
+  }
+}
 static void retained_fill(void) {
   exr_canvas *fast=create(0),*cold=create(0);
   exr_path_segment path[5];
@@ -281,6 +336,7 @@ static void retained_fill(void) {
   exr_canvas_free(fast);exr_canvas_free(cold);
 }
 int main(void) {
+  plot_markers();
   retained_fill();
   fractional_clip_rows(0); fractional_clip_rows(1); fractional_full_span_clip(); backgrounds(); clip_and_ownership();
   stroke_and_images(); drawing_sink(); failures(); group_churn(); sparse_isolated_group();

@@ -261,17 +261,20 @@ static exr_status mask_fill(exr_canvas *c,const exr_vector_polyline *path,exr_fi
   exr_vector_edge *edges=NULL; size_t count=0; exr_status status;
   exr_solid_clip cs; const exr_solid_clip *cs_ptr=solid_clip_info(clip,&cs);
   exr_solid_out sout={0},*sout_ptr=NULL;
+  /* Track the dirty extent once. A non-finite coordinate conservatively
+     dirties the full mask before the normal edge validation. */
   for(i=0;i<path->point_count;i++) {
-    low=fmin(low,path->points[i].y); high=fmax(high,path->points[i].y);
-    left=fmin(left,path->points[i].x); right=fmax(right,path->points[i].x);
+    double x=path->points[i].x,y=path->points[i].y;
+    if(!isfinite(x) || !isfinite(y)) { low=left=-INFINITY;high=right=INFINITY;break; }
+    if(y<low) low=y;
+    if(y>high) high=y;
+    if(x<left) left=x;
+    if(x>right) right=x;
   }
   if(!path->point_count) top=bottom=first=last=0;
   else {
     extent(low,high,mask->bitmap.height,&top,&bottom);
     extent(left,right,mask->bitmap.width,&first,&last);
-  }
-  for(i=0;i<path->point_count;i++) if(!isfinite(path->points[i].x) || !isfinite(path->points[i].y)) {
-    top=0; bottom=mask->bitmap.height; first=0; last=mask->bitmap.width; break;
   }
   if(top<bottom) {
     if(top<mask->dirty_top) mask->dirty_top=top;
@@ -1041,8 +1044,12 @@ static exr_status circle_mark(exr_canvas *c,const exr_path_segment *s,const exr_
         double t=radii[k]*radii[k]-dy*dy;
         if(t<=0) continue;
         double span=sqrt(t),left=cx-span-x0,right=cx+span-x0;
-        for(unsigned x=0;x<w;x++)
-          cover[k][x]+=fmax(0,fmin(right,x+1)-fmax(left,x));
+        /* Bounds above ensure finite inputs. Keep subrows in the same
+           order and intersect each span with a unit-width pixel. */
+        for(unsigned x=0;x<w;x++) {
+          double part=(right<x+1 ? right : x+1)-(left>x ? left : x);
+          cover[k][x]+=part>0 ? part : 0;
+        }
       }
     }
     for(unsigned x=0;x<w;x++) {

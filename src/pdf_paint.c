@@ -85,7 +85,7 @@ struct pdf_painter {
   void **borrowed_slot;
   exr_pdf_file *file; /* mask rendering needs the object arena */
   size_t font_count,font_bytes,layer_budget,last_font; paint_face fonts[128];
-  paint_outline *outlines,*book_outlines;
+  paint_outline *outlines,*book_outlines,*local_outlines;
   paint_mask group_masks[32];size_t group_depth,*mask_bytes;
   exr_canvas *bitmap_canvas;
   paint_mask cached_mask;
@@ -674,6 +674,20 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       return exr_canvas_glyph_mask(r->bitmap_canvas,&mask,x,y,color,geometric ? NULL : glyph_coverage(r,color),e);
     }
   }
+  /* A host font can change between renders. Limit its outlines to one
+     top-level painter and leave the embedded cache intact. Simple font
+     byte codes have fixed glyphs and metrics within a resource.
+     Exclude empty text, which hatch processing may have suppressed. */
+  if(!entry && r->bitmap_canvas && !r->parent && !info->program && !info->composite &&
+     g->character.cid<256 && g->character.text.size &&
+     (!r->control || (!r->control->cancelled && !r->control->progress))) {
+    if(!r->local_outlines) r->local_outlines=calloc(OUTLINE_SLOTS,sizeof(*r->local_outlines));
+    if(r->local_outlines) {
+      entry=r->local_outlines+((key+47u*(unsigned)i)%OUTLINE_SLOTS);
+      if(entry->key==key && exr_vector_work(r->work,entry->work))
+        return geometry(r,entry->segments,entry->count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
+    }
+  }
   if(!entry && r->bitmap_canvas && info->program && !info->composite && g->character.cid<256) {
     if(!r->outlines) r->outlines=calloc(OUTLINE_SLOTS,sizeof(*r->outlines));
     if(r->outlines) {
@@ -1257,6 +1271,10 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   exr_pdf_end_book_faces(r.face_storage);
   free(r.local_glyphs);
   free(r.shapes);
+  if(r.local_outlines) {
+    for(i=0;i<OUTLINE_SLOTS;i++) free(r.local_outlines[i].segments);
+    free(r.local_outlines);
+  }
   if(r.outlines) {
     for(i=0;i<OUTLINE_SLOTS;i++) free(r.outlines[i].segments);
     free(r.outlines);

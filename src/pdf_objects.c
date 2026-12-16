@@ -3,6 +3,7 @@
 #include "pdf_stream_internal.h"
 #include <miniz.h>
 #include <inttypes.h>
+#include <float.h>
 #ifdef EXR_ENABLE_DIAG_BENCH
 static int diag_mode_snapshot(void) {
 #ifdef _MSC_VER
@@ -58,8 +59,25 @@ static int failed(exr_pdf_file *f,exr_status status,const char *message) {
   if(f->error.code==EXR_OK) exr_fail(&f->error,status,"%s",message);
   return 0;
 }
-static int whitespace(unsigned c) { return !c || c==9 || c==10 || c==12 || c==13 || c==32; }
-static int delimiter(unsigned c) { return whitespace(c) || strchr("()<>[]{}/%",(int)c)!=NULL; }
+/* Only share the short decimal path when both the main parser and
+   the lookahead evaluate each product and sum in binary64. */
+#if (defined(__SSE2__) || defined(_M_X64) || defined(__wasm__)) && \
+    defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0 && FLT_RADIX == 2 && DBL_MANT_DIG == 53 && \
+    !defined(__FMA__) && !defined(__FMA4__) && !defined(__AVX2__) && \
+    !defined(__FAST_MATH__) && !defined(_M_FP_FAST)
+enum { PDF_SHORT_DECIMALS=1 };
+#else
+enum { PDF_SHORT_DECIMALS=0 };
+#endif
+/* PDF lexical classes, independent of the current locale. */
+enum { PDF_SPACE=1,PDF_DELIM=2 };
+static const unsigned char byte_class[256]={
+  [0]=3,[9]=3,[10]=3,[12]=3,[13]=3,[32]=3,
+  ['(']=2,[')']=2,['<']=2,['>']=2,['[']=2,[']']=2,
+  ['{']=2,['}']=2,['/']=2,['%']=2
+};
+static int whitespace(unsigned c) { return c<256 && (byte_class[c]&PDF_SPACE); }
+static int delimiter(unsigned c) { return c<256 && (byte_class[c]&PDF_DELIM); }
 static int skip(parser *p) {
   size_t first=p->at;
   if(p->file->error.code!=EXR_OK) return 0;
@@ -93,7 +111,8 @@ static int integer_token(parser *p,uint64_t *out) {
 static uint32_t value_new(exr_pdf_file *f,exr_pdf_kind kind) {
   uint32_t id; exr_pdf_value *v;
   if(f->value_count>=PDF_MAX_VALUES) { failed(f,EXR_LIMIT,"PDF value limit exceeded"); return EXR_PDF_NONE; }
-  if(!exr_grow((void **)&f->values,&f->value_capacity,f->value_count+1,sizeof(*f->values))) {
+  if(f->value_count>=f->value_capacity &&
+     !exr_grow((void **)&f->values,&f->value_capacity,f->value_count+1,sizeof(*f->values))) {
     failed(f,EXR_MEMORY,"PDF value allocation failed"); return EXR_PDF_NONE;
   }
   id=(uint32_t)f->value_count++; v=&f->values[id]; memset(v,0,sizeof(*v));
@@ -194,10 +213,9 @@ static uint32_t parse_collection(parser *p,int dict,unsigned depth,int cid_info)
   }
   failed(f,EXR_FORMAT,"Unterminated PDF array or dictionary"); return EXR_PDF_NONE;
 }
-static uint32_t parse_value(parser *p,unsigned depth) {
+/* The caller has checked the depth and advanced to a token. */
+static uint32_t parse_token(parser *p,unsigned depth) {
   exr_pdf_file *f=p->file; uint32_t id; size_t first,end; int negative=0,real=0,digits=0; double n=0,fraction=0.1;
-  if(depth>128) { failed(f,EXR_LIMIT,"PDF value nesting exceeds 128"); return EXR_PDF_NONE; }
-  if(!skip(p) || p->at==p->size) goto bad;
   if(++f->work>EXR_PDF_PARSE_WORK) { failed(f,EXR_LIMIT,"PDF parsing work budget exceeded"); return EXR_PDF_NONE; }
   if(p->data[p->at]=='/') return parse_string(p,1,0);
   if(p->data[p->at]=='(') return parse_string(p,0,0);
@@ -206,11 +224,33 @@ static uint32_t parse_value(parser *p,unsigned depth) {
     if(p->size-p->at>=2 && p->data[p->at+1]=='<') return parse_collection(p,1,depth,0);
     return parse_string(p,0,1);
   }
-  if(word(p,"null")) return value_new(f,EXR_PDF_NULL);
-  if(word(p,"true")) { id=value_new(f,EXR_PDF_BOOL); if(id!=EXR_PDF_NONE) f->values[id].u.integer=1; return id; }
-  if(word(p,"false")) return value_new(f,EXR_PDF_BOOL);
+  if(p->data[p->at]=='n' && word(p,"null")) return value_new(f,EXR_PDF_NULL);
+  if(p->data[p->at]=='t' && word(p,"true")) { id=value_new(f,EXR_PDF_BOOL); if(id!=EXR_PDF_NONE) f->values[id].u.integer=1; return id; }
+  if(p->data[p->at]=='f' && word(p,"false")) return value_new(f,EXR_PDF_BOOL);
   first=p->at;
   if(p->data[p->at]=='-' || p->data[p->at]=='+') negative=p->data[p->at++]=='-';
+  uint64_t prefix=0;
+  if(PDF_SHORT_DECIMALS) {
+    /* The first 15 integer digits and all of their prefixes fit in
+       53 bits. Longer numbers continue in the original evaluation order. */
+    while(p->at<p->size && digits<15) {
+      unsigned digit=p->data[p->at]-'0';
+      if(digit>9) break;
+      prefix=prefix*10+digit;
+      digits++;p->at++;
+    }
+    n=(double)prefix;
+    if(p->at<p->size && p->data[p->at]=='.') {
+      p->at++;real=1;
+      while(p->at<p->size && digits<32) {
+        unsigned digit=p->data[p->at]-'0';
+        if(digit>9) break;
+        n+=digit*fraction;fraction*=0.1;
+        digits++;p->at++;
+      }
+    }
+    if(p->at==p->size || delimiter(p->data[p->at])) goto token_end;
+  }
   while(p->at<p->size) {
     unsigned c=p->data[p->at];
     if(c=='.' && !real) { real=1; p->at++; continue; }
@@ -232,7 +272,9 @@ static uint32_t parse_value(parser *p,unsigned depth) {
     if(p->at==mantissa || (digits<7 && p->at-mantissa<6)) goto bad;
     negative=1;
   }
-  if(!digits || (p->at<p->size && !delimiter(p->data[p->at]))) goto bad;
+  if(p->at<p->size && !delimiter(p->data[p->at])) goto bad;
+token_end:
+  if(!digits) goto bad;
   end=p->at;
   if(!real && !negative && n<=PDF_MAX_OBJECTS) {
     uint64_t generation=0;int valid=1;size_t start;
@@ -278,6 +320,7 @@ static uint32_t parse_value(parser *p,unsigned depth) {
         if(!append(f,&f->strings,length,2) || !append(f,&f->strings,p->data+first,end-first)) return EXR_PDF_NONE;
       }
     }
+    else if(PDF_SHORT_DECIMALS && digits<=15) f->values[id].u.integer=negative ? -(int64_t)prefix : (int64_t)prefix;
     else {
       uint64_t whole=0,maximum=negative ? (UINT64_C(1)<<63) : INT64_MAX; size_t at=first;
       if(p->data[at]=='+' || p->data[at]=='-') at++;
@@ -292,6 +335,14 @@ static uint32_t parse_value(parser *p,unsigned depth) {
   return id;
 bad:
   failed(f,EXR_FORMAT,"Invalid PDF value token"); return EXR_PDF_NONE;
+}
+static uint32_t parse_value(parser *p,unsigned depth) {
+  exr_pdf_file *f=p->file;
+  if(depth>128) { failed(f,EXR_LIMIT,"PDF value nesting exceeds 128"); return EXR_PDF_NONE; }
+  if(!skip(p) || p->at==p->size) {
+    failed(f,EXR_FORMAT,"Invalid PDF value token"); return EXR_PDF_NONE;
+  }
+  return parse_token(p,depth);
 }
 const exr_pdf_value *exr_pdf_value_at(const exr_pdf_file *f,uint32_t id) { return f && id<f->value_count ? &f->values[id] : NULL; }
 const unsigned char *exr_pdf_bytes(const exr_pdf_file *f,uint32_t id,size_t *size) {
@@ -2225,10 +2276,40 @@ static uint32_t parse_inline(parser *p,exr_pdf_file *owner,uint32_t resources) {
 bad:
   failed(f,EXR_FORMAT,"Invalid PDF inline image dictionary, bounds or EI terminator"); return EXR_PDF_NONE;
 }
-static int cover_numbers(parser *p,double *out,size_t n) {
+/* The bounded lookahead discards all operand objects. Recognize
+   ordinary coordinates directly when there is no possible reference
+   marker in this window. Decline without moving the parser so the
+   full lexer retains its exact stop position on every other input. */
+static int probe_coordinate(parser *p,double *out) {
+  size_t i=p->at;
+  unsigned neg=p->data[i]=='-',digits=0;
+  uint32_t whole=0;
+  if(neg || p->data[i]=='+') i++;
+  while(i<p->size && (unsigned)(p->data[i]-'0')<=9) {
+    if(++digits>7) return 0;
+    whole=10*whole+(p->data[i++]-'0');
+  }
+  double value=whole;
+  int real=i<p->size && p->data[i]=='.';
+  if(real) {
+    double fraction=.1;
+    i++;
+    while(i<p->size && (unsigned)(p->data[i]-'0')<=9) {
+      if(++digits>20) return 0;
+      value+=(p->data[i++]-'0')*fraction;
+      fraction*=.1;
+    }
+  }
+  if(!digits || value>1e7 || (i<p->size && !delimiter(p->data[i]))) return 0;
+  p->at=i;
+  *out=neg && (real || whole) ? -value : value;
+  return 1;
+}
+static int probe_numbers(parser *p,double *out,size_t n,int direct) {
   for(size_t i=0;i<n;i++) {
     if(!skip(p) || p->at==p->size ||
        !strchr("+-.0123456789",p->data[p->at])) return 0;
+    if(direct && probe_coordinate(p,out+i)) continue;
     uint32_t id=parse_value(p,0);
     const exr_pdf_value *v=exr_pdf_value_at(p->file,id);
     if(!v || (v->kind!=EXR_PDF_INT && v->kind!=EXR_PDF_REAL)) return 0;
@@ -2251,16 +2332,17 @@ int exr_pdf_match_content(exr_pdf_file *arena,const unsigned char *bytes,size_t 
   return 1;
 }
 /* Bounded speculative parse. Commit only complete line pairs or one
-   saved-state rectangle. Use the ordinary numeric lexer and delimiters. */
+   saved-state rectangle. Delegate uncommon numbers to the full lexer. */
 unsigned exr_pdf_path_run(exr_pdf_file *arena,int lines,double values[32],size_t *work) {
   size_t start=arena->content_position,limit=arena->size-start;
   if(limit>512) limit=512;
   if(*work>128u*1024*1024-limit) return 0;
+  int direct=PDF_SHORT_DECIMALS && limit && !memchr(arena->data+start,'R',limit);
   exr_pdf_file tmp={.data=arena->data,.size=arena->size,.borrow_real_text=1};
   parser p={&tmp,arena->data,start+limit,start};
   unsigned n=0;
   if(lines) {
-    while(n<16 && cover_numbers(&p,values+2*n,2) && word(&p,"l") &&
+    while(n<16 && probe_numbers(&p,values+2*n,2,direct) && word(&p,"l") &&
           (p.at==arena->size || delimiter(arena->data[p.at]))) {
       arena->content_position=p.at;
       n++;
@@ -2272,8 +2354,8 @@ unsigned exr_pdf_path_run(exr_pdf_file *arena,int lines,double values[32],size_t
         n|=32;
       }
     }
-  } else if(word(&p,"q") && cover_numbers(&p,values,6) && word(&p,"cm") &&
-            cover_numbers(&p,values+6,4) && word(&p,"re") && word(&p,"f") && word(&p,"Q") &&
+  } else if(word(&p,"q") && probe_numbers(&p,values,6,direct) && word(&p,"cm") &&
+            probe_numbers(&p,values+6,4,direct) && word(&p,"re") && word(&p,"f") && word(&p,"Q") &&
             (p.at==arena->size || delimiter(arena->data[p.at]))) {
     arena->content_position=p.at;
     n=1;
@@ -2294,9 +2376,9 @@ int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double 
      storage, work counter and errors separate from the streaming lexer. */
   exr_pdf_file scratch={.data=operands->data,.size=operands->size,.borrow_real_text=1}; double color[3];
   parser p={&scratch,operands->data,end,operands->content_position};
-  int match=word(&p,"Q") && word(&p,"q") && cover_numbers(&p,clip,4) &&
+  int match=word(&p,"Q") && word(&p,"q") && probe_numbers(&p,clip,4,0) &&
     word(&p,"re") && (word(&p,"W*") || word(&p,"W")) && word(&p,"n") &&
-    cover_numbers(&p,color,3) && word(&p,"rg") && cover_numbers(&p,fill,4) &&
+    probe_numbers(&p,color,3,0) && word(&p,"rg") && probe_numbers(&p,fill,4,0) &&
     word(&p,"re") && (word(&p,"f*") || word(&p,"f")) &&
     (p.at<operands->size ? delimiter(operands->data[p.at]) : 1);
   free(scratch.values); free(scratch.strings.data);
@@ -2319,7 +2401,7 @@ static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn op
   while(status==EXR_OK && skip(&p) && p.at<p.size) {
     unsigned c=p.data[p.at]; parser probe=p;
     if(c=='/' || c=='(' || c=='<' || c=='[' || c=='+' || c=='-' || c=='.' || (c>='0' && c<='9') ||
-       word(&probe,"true") || word(&probe,"false") || word(&probe,"null")) {
+       (c=='t' && word(&probe,"true")) || (c=='f' && word(&probe,"false")) || (c=='n' && word(&probe,"null"))) {
       uint32_t id;
       /* Stream long two-byte character tables in 100-pair batches.
          Keep the ordinary operand stack and total parse limits. */
@@ -2337,7 +2419,7 @@ static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn op
          exr_pdf_name_is(arena,operands[0],"CIDSystemInfo")) {
         if(++arena->work>EXR_PDF_PARSE_WORK) { failed(arena,EXR_LIMIT,"PDF parsing work budget exceeded"); break; }
         id=parse_collection(&p,1,0,1);
-      } else id=parse_value(&p,0);
+      } else id=cmap ? parse_value(&p,0) : parse_token(&p,0);
       if(id==EXR_PDF_NONE) {
         /* A truncated final literal in a read-only Flate page cannot be
            shown. Close the last BT without emitting its unfinished text.

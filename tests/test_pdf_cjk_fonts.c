@@ -508,6 +508,52 @@ static void type1_reuse(FT_Library library,const char *dir) {
   CHECK(exr_fixed_render_ex(pdf,0,1,&limited,&again,&error)==EXR_LIMIT && !again.pixels);
   exr_bitmap_free(&first);exr_fixed_free(pdf);release(&d);free(data);
 }
+/* Host outlines belong to this render only. Active callbacks read each
+   outline from the host again, providing a cold reference. Mix repeated
+   figures, spaces, changes of scale and paint, and text stroking. */
+static void host_figures(const char *dir) {
+  size_t size;
+  unsigned char *data=fixture(dir,"../../../bindings/assets/NotoSans-Regular.ttf",&size);
+  exr_font_input source={data,size,0};
+  document d=page("/Subtype /Type1 /BaseFont /Times-BoldItalic /Encoding /WinAnsiEncoding",
+    "BT /F 8 Tf 0 0 0 1 k 1 0 0 1 5 94 Tm [(001111) 27 ( 99) -12 (223344)] TJ "
+    "0 1 0 0 k /F 13 Tf 1 0 0 1 6 70 Tm (004413003321) Tj "
+    "1 Tr 0 G .25 w 0 1 -1 0 95 10 Tm (001122003) Tj ET",NULL,0,NULL,NULL,0);
+  exr_fixed_document *pdf=public_pdf(&d,&source);
+  for(unsigned i=0;i<2;i++) {
+    unsigned ticks=0;
+    exr_fixed_render_options options={.channels=4,.background=i ? 0 : 0xffffffffu};
+    exr_bitmap fast={0},cold={0};
+    double scale=i ? 1.25 : 1;
+    OK(exr_fixed_render_ex(pdf,0,scale,&options,&fast,&error));
+    options.control=(exr_control){.context=&ticks,.cancelled=check_book_cancel};
+    OK(exr_fixed_render_ex(pdf,0,scale,&options,&cold,&error));
+    CHECK(ticks && cold.width==fast.width && cold.height==fast.height && cold.stride==fast.stride &&
+          !memcmp(cold.pixels,fast.pixels,fast.stride*fast.height));
+    exr_bitmap_free(&cold);exr_bitmap_free(&fast);
+  }
+  /* Find the work boundary without reuse. Check it on both sides
+     without a callback to catch a missing or duplicate charge. */
+  size_t low=1,high=1u<<24;
+  unsigned ticks=0;
+  while(low<high) {
+    exr_fixed_render_options options={.channels=4,.work_budget=low+(high-low)/2,
+      .control={.context=&ticks,.cancelled=check_book_cancel}};
+    exr_bitmap image={0};
+    exr_status status=exr_fixed_render_ex(pdf,0,1,&options,&image,&error);
+    if(status==EXR_LIMIT) low=options.work_budget+1;
+    else { CHECK(status==EXR_OK);high=options.work_budget; }
+    exr_bitmap_free(&image);
+  }
+  CHECK(low>1 && high<(1u<<24) && ticks);
+  exr_fixed_render_options options={.channels=4,.work_budget=low-1};
+  exr_bitmap image={0};
+  CHECK(exr_fixed_render_ex(pdf,0,1,&options,&image,&error)==EXR_LIMIT && !image.pixels);
+  options.work_budget=low;
+  OK(exr_fixed_render_ex(pdf,0,1,&options,&image,&error));
+  exr_bitmap_free(&image);
+  exr_fixed_free(pdf);release(&d);free(data);
+}
 static void compare_masks(exr_pdf_face *face,exr_pdf_character ch) {
   exr_pdf_shape_cache *cache=NULL;
   for(int i=0;i<260;i++) {
@@ -543,6 +589,32 @@ static void compare_masks(exr_pdf_face *face,exr_pdf_character ch) {
     CHECK(exr_pdf_face_mask_cached(face,&ch,m,&actual,&cx,&cy,&b,NULL,&error,&cache)==EXR_LIMIT);
   }
   free(cache);
+}
+static void substitute_masks(FT_Library library,const char *dir) {
+  /* The same regular font supplies the missing styles. Compare copied
+     outlines to the original FreeType renderer at each phase, including
+     changes of scale and work that runs out before the last pixel. */
+  const char *const names[]={"Times-Roman","Times-Bold","Times-Italic","Times-BoldItalic",
+                             "Helvetica","Helvetica-BoldOblique"};
+  const char *samples="aA08";
+  size_t size;
+  unsigned char *data=fixture(dir,"../../../bindings/assets/NotoSans-Regular.ttf",&size);
+  exr_font_input source={data,size,0};
+  for(unsigned i=0;i<COUNT(names);i++) {
+    char dict[128];
+    snprintf(dict,sizeof(dict),"/Subtype /Type1 /BaseFont /%s",names[i]);
+    document d=page(dict,"",NULL,0,NULL,NULL,0);
+    OK(open_font(&d));
+    exr_pdf_face *face=NULL;
+    OK(exr_pdf_face_open(library,d.font,&source,&face,NULL,&error));
+    for(unsigned j=0;samples[j];j++) {
+      exr_pdf_character ch=one(&d,samples+j,1);
+      CHECK(ch.standard_width && glyph(face,&ch)!=0);
+      compare_masks(face,ch);
+    }
+    exr_pdf_face_close(face);release(&d);
+  }
+  free(data);
 }
 static void complex_outlines(FT_Library library,const char *dir) {
   /* The bundled Noto Sans has outlines on both sides of the small-shape
@@ -754,7 +826,8 @@ int main(int argc,char **argv) {
   CHECK(argc==2); CHECK(!FT_Init_FreeType(&library));
   predefined(); collections(); overrides();
   public_cjk(library,argv[1]); substitute_cids(library,argv[1]); punctuation(library,argv[1]); embedded(library,argv[1]);
-  complex_outlines(library,argv[1]);
+  complex_outlines(library,argv[1]);substitute_masks(library,argv[1]);
+  host_figures(argv[1]);
   recovery(library,argv[1]); standard(library,argv[1]); type1_reuse(library,argv[1]);
   FT_Done_FreeType(library);
   printf("%u PDF CJK, subset and Standard-14 checks passed\n",checks);
