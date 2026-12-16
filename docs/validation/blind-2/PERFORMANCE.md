@@ -2,6 +2,100 @@
 
 Yinuo Xu · 2026-12-15
 
+## Plot coordinates and substitute digits · 2026-12-16 UTC
+
+Windows x64 Release build [07295ad97](https://github.com/NoGod3524/EXReader/commit/07295ad975663f54d65f29847b4e61f8a730398b) compared with [0b5c512bf](https://github.com/NoGod3524/EXReader/commit/0b5c512bf54c0a44ae5b40b6344633753a626aa0).
+
+Several papers draw plots as instructions in a PDF form. One roughly 32 MB uncompressed form in acl24-0232 contains 554,954 rectangles and 554,964 matrix changes. Another article, acl24-0260, has 484,896 line segments. Reading the coordinates and checking which instructions can run together took a large part of the rendering time.
+
+The parser uses a byte table for lexical classes and reuses the token start in ordinary content streams. Up to 15 integral digits fit exactly in binary64. The parser accumulates these digits as an integer, then adds fractional terms in their original order. Longer tokens continue through the existing precision checks. A comparison across 760,000 generated cases included signed zero, large integers, unusual decimal spellings, references and incomplete tokens. All seven candidates matched the original results.
+
+An eight-file trial on logical processor 6 compared each parser with the previous build. The selected change won all 48 pairs and reduced the sum of whole-document medians from 7512.72 to 6182.67 ms. On acl24-0232 the median fell from 1073.63 to 789.96 ms. The price table prices-0003 went from 262.97 to 255.36 ms.
+
+The 512-byte path probe can read common coordinates directly in windows with no possible indirect reference. It declines unusual tokens without moving the cursor. The existing lexer then decides how far to advance. Across 360,000 generated probes in four rounding modes the return flags, coordinates, position and speculative charges agreed. In a separate five-round trial this change won 26 of 35 pairs. It helped most on acl24-0232 and lost all five on acl24-0235.
+
+Page 13 of acl24-0235 has 198,873 small circular markers. For each finite span the renderer now intersects the span with the unit pixels using comparisons. The four subrows are accumulated in the original order. On that paper the median dropped from 1138.10 to 877.11 ms with seven wins in seven pairs. The other two files in this trial moved by less than 1%. A separate 340,000-case comparison checked coverage for clipped markers, thick strokes and off-page locations.
+
+The combined lexer and path probe also faced 800,000 cases on each of three compiler configurations, including operators split by the limit, signed zeros and reference markers. The ordinary x64 build handled 1,009,811 coordinates directly. Extended x87 evaluation and an AVX2 build with fused multiply-add used the general numeric loop. All three builds matched their respective originals under four rounding modes.
+
+Computing a mask's dirty bounds now checks finite coordinates in the same pass. On five documents this took the sum of medians from 5064.69 to 4885.85 ms. Reusing more path storage saved another 19.65 ms in that trial, with the same 16 wins in 25 pairs. This build keeps the single-pass change. Two alternative integer compositors changed total times by less than 0.4% on a separate five-file trial and were left out.
+
+A substitute font may provide synthetic bold or italic outlines. The painter can retain a copy after hinting, synthetic styling and width adjustment. Reuse requires the resource, glyph, width inputs, style and both scales to match. Each draw still translates the outline and rasterizes the actual placement. Hinted substitutes snap to quarters horizontally and integer baselines. Fractional text keeps both 1/64-pixel offsets. Each mode pays the original outline and bitmap costs.
+
+On register39-0264 an instrumented run recorded 242,522 mask requests. Of these, 232,969 involved synthetic styles. In the seven-file timing trial the selected mask variant won 26 of 35 pairs. The medians fell from 1312.78 to 914.14 ms on register39-0264 and from 411.22 to 394.41 ms on register39-0003. On prices-0085 it cost 1.43 ms.
+
+Some numbers reach the outline path instead of the mask rasterizer. Each of prices-0085 and prices-0273 requested about 86,000 outlines in 38 pages. One top-level painter may now retain up to 128 simple-font outlines with at most 64 commands each, separate from the embedded font table. Render callbacks, nested painters, composite fonts and empty text bypass the new table. The isolated change reduced the two medians from 424.88 and 422.34 ms to 324.99 and 314.71 ms, winning all ten pairs. The shared-table alternative had a slightly lower total across seven files but could evict embedded glyphs. The separate table won 30 of 35 pairs.
+
+Combining the selected changes won all 70 pairs on 14 diagnostic documents. The sum of medians fell from 13885.87 to 11113.46 ms. The largest reductions in milliseconds were on acl24-0232 (406.55), register39-0264 (395.86) and acl24-0235 (357.51). Every measured page matched the baseline RGBA digest. The trials above use warm readers on a single logical processor and were used to select the changes. The tables below come from the separate final build.
+
+The [fresh workers](native-plots.jsonl) and [eight rotations](repeat-plots.jsonl) measured opening and rendering all 595 pages of 40 documents to RGBA at 640 px wide. P95 is the third slowest document and P99 is the slowest. Each sum uses per-document medians.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 124.52 / 305.28 / 395.42 | 5.806 | 114.01 / 284.82 / 374.99 | 5.194 |
+| EXReader after | 109.08 / 303.71 / 361.96 | 5.605 | 85.62 / 271.73 / 341.33 | 4.962 |
+| PDFium | 146.60 / 403.70 / 628.99 | 7.705 | 126.80 / 343.76 / 540.84 | 6.602 |
+| MuPDF | 171.62 / 452.79 / 555.74 | 8.132 | 132.67 / 378.49 / 506.29 | 6.867 |
+
+Fresh processes won on 29 of 40 files. The first-page P95 and P99 fell from 53.65 and 83.24 ms to 51.15 and 79.82 ms. With resident readers, 36 of 40 file medians improved and the sum fell by 4.5%. The P95 and P99 fell by 13.09 and 33.66 ms.
+
+The [fixed-core rotation](fixed-plots.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 134.29 | 318.22 | 421.46 | 5.855 | 40 / 40 |
+| EXReader after | 93.51 | 302.56 | 394.16 | 5.530 | — |
+| PDFium | 147.49 | 409.26 | 626.98 | 7.144 | 34 / 40 |
+| MuPDF | 143.34 | 390.02 | 589.78 | 7.642 | 40 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 233.48 → 226.59 | 6 / 8 | 247.92 → 235.97 | 7 / 8 | 300.74 / 371.71 |
+| acl24-0003 | 305.89 → 297.90 | 6 / 8 | 346.86 → 326.41 | 7 / 8 | 376.13 / 552.79 |
+| acl24-0016 | 166.09 → 164.28 | 7 / 8 | 193.57 → 188.29 | 8 / 8 | 177.96 / 213.09 |
+| alg-0007 | 246.96 → 239.15 | 5 / 8 | 280.74 → 276.16 | 7 / 8 | 327.13 / 332.88 |
+| prices-0002 | 218.75 → 217.42 | 5 / 8 | 234.82 → 225.96 | 7 / 8 | 273.80 / 266.95 |
+| prices-0003 | 237.33 → 240.23 | 2 / 8 | 254.09 → 249.41 | 8 / 8 | 276.77 / 272.51 |
+| prices-0016 | 217.95 → 213.82 | 6 / 8 | 237.83 → 230.56 | 6 / 8 | 285.59 / 283.39 |
+| register39-0003 | 374.99 → 341.33 | 7 / 8 | 421.46 → 394.16 | 8 / 8 | 626.98 / 589.78 |
+
+The fixed rotation had a lower median on each of the 40 documents, although the gap on rieti-0003 was only 0.01 ms. The same files set both tail ranks in both resident rotations. They were register39-0024 at P95 and register39-0003 at P99. Together the three price tables won 21 of 24 fixed pairs and 13 of 24 unpinned pairs. On prices-0003 the direction reversed between the schedules. The fixed rotation was faster than MuPDF through RGBA delivery on all 40 documents. PDFium remained faster on six.
+
+The [targeted diagnostic run](focus-plots.jsonl) used the same four libraries on logical processor 6. Each file has a warm-up and eight balanced rounds. Bitmap times stop when rendering produces each native bitmap. RGBA times also include the adapter's conversion and copy. Both include opening and page geometry. Each row reports the median for a whole document. Faster counts pairs where EXReader beat its previous build.
+
+| Document | Pages | Output | Before (ms) | After (ms) | Faster | PDFium (ms) | MuPDF (ms) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0235 | 16 | RGBA | 1137.52 | 777.13 | 8 / 8 | 6808.92 | 6696.98 |
+| acl24-0235 | 16 | Bitmap | 1123.39 | 763.79 | 8 / 8 | 6547.97 | 6631.78 |
+| rieti-0068 | 65 | RGBA | 1450.47 | 1185.17 | 7 / 8 | 1410.62 | 1801.86 |
+| rieti-0068 | 65 | Bitmap | 1399.03 | 1133.16 | 8 / 8 | 1190.00 | 1559.20 |
+| indot-0163 | 22 | RGBA | 742.97 | 526.16 | 8 / 8 | 739.80 | 661.65 |
+| indot-0163 | 22 | Bitmap | 733.40 | 515.37 | 8 / 8 | 684.65 | 623.43 |
+| acl24-0139 | 16 | RGBA | 2172.86 | 2082.18 | 7 / 8 | 648.40 | 823.82 |
+| acl24-0139 | 16 | Bitmap | 2160.29 | 2070.43 | 7 / 8 | 593.81 | 762.97 |
+| rieti-0124 | 30 | RGBA | 1489.48 | 1202.11 | 8 / 8 | 2693.67 | 1427.83 |
+| rieti-0124 | 30 | Bitmap | 1463.83 | 1178.12 | 8 / 8 | 2545.17 | 1323.22 |
+| prices-0085 | 38 | RGBA | 435.44 | 306.76 | 8 / 8 | 319.71 | 294.36 |
+| prices-0085 | 38 | Bitmap | 406.54 | 282.39 | 8 / 8 | 210.21 | 171.99 |
+| prices-0273 | 38 | RGBA | 428.86 | 301.47 | 8 / 8 | 313.37 | 306.00 |
+| prices-0273 | 38 | Bitmap | 400.94 | 276.49 | 8 / 8 | 201.71 | 184.70 |
+| acl24-0232 | 20 | RGBA | 1122.54 | 726.79 | 8 / 8 | 1494.09 | 1063.89 |
+| acl24-0232 | 20 | Bitmap | 1106.97 | 711.82 | 8 / 8 | 1304.35 | 990.08 |
+| register39-0264 | 32 | RGBA | 1316.46 | 903.28 | 8 / 8 | 1190.40 | 907.69 |
+| register39-0264 | 32 | Bitmap | 1297.06 | 884.03 | 8 / 8 | 1079.89 | 797.03 |
+| acl24-0260 | 17 | RGBA | 991.42 | 757.89 | 8 / 8 | 967.21 | 1077.99 |
+| acl24-0260 | 17 | Bitmap | 981.00 | 747.23 | 8 / 8 | 850.92 | 1014.15 |
+
+The ten medians fell 22.3% in total for RGBA and 22.7% for bitmap production. EXReader won 78 of 80 RGBA pairs and 79 of 80 bitmap pairs against its previous build. The first page improved in 56 pairs. Both plot-heavy ACL papers with large instruction streams, the marker plot, the two economics papers and the engineering drawing finished ahead of both references on both measures.
+
+Across all ten files EXReader led both references on eight through RGBA delivery and six through bitmap production. Both 38-page price tables improved by about 30%. On prices-0085 the RGBA median was still 12.40 ms behind MuPDF. Both tables trailed both references at the bitmap boundary. The narrow RGBA lead over MuPDF on register39-0264 also reversed on bitmap time. The slowest remaining example in this group, acl24-0139, spent about 48% of instrumented drawing time inside ICC batch conversion. Its uninstrumented RGBA median was 1433.78 ms behind PDFium.
+
+A separate placement count on prices-0003 found 7,647 full-transform repeats across pages out of 122,853 simple embedded Type 1 fills with CMYK paint. No complete placements repeated within a page. This result argues against retaining another large table of final glyph bitmaps.
+
+Tests compare full-canvas disk coverage against bounded markers, exercise number and path limits and verify substitute glyphs at 260 combinations of origins and scales for four characters in six styles. Additional host-font checks cover rotated strokes, paint changes, cold and warm draws, and the exact work limit on both sides of a successful render.
+
+All 605 native tests passed. The [full regression](regression-plots.jsonl) matched the previous pixel and text digests for 2,000 documents and 40,280 pages, including seven white pages and one existing U+FFFD in acl24-0185. The WASM module measured 2,424,536 bytes raw and 1,032,975 bytes with Brotli. Direct and worker rendering, streaming, teardown and cancellation passed under Node. The checked-in release bundles are unchanged.
+
 ## Large paper figures and narrow table rows · 2026-12-16 UTC
 
 Windows x64 Release build [989839133](https://github.com/NoGod3524/EXReader/commit/9898391332f8fc4efc41eda04ddf5f2742f3718b) compared with [f6a04373f](https://github.com/NoGod3524/EXReader/commit/f6a04373f20a14809039abeb7f9f7ad29a77e640).

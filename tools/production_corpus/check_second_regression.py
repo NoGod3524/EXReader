@@ -29,6 +29,7 @@ EXACT_RUNS = {
     "fax": ("b3edebca4ea112b1672347ef77dd6c6a9b2e6074", "base34.dll"),
     "translations": ("68adfbbcb3e2bb5a9b26085097c0dace2a20a95a", "base35.dll"),
     "papers": ("9898391332f8fc4efc41eda04ddf5f2742f3718b", "base36.dll"),
+    "plots": ("07295ad975663f54d65f29847b4e61f8a730398b", "base37.dll"),
 }
 
 

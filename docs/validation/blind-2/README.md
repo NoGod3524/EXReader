@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Plot coordinates and substitute digits
+
+[Plot coordinates and substitute digits](https://github.com/NoGod3524/EXReader/commit/07295ad975663f54d65f29847b4e61f8a730398b) reduced the sum of RGBA medians on [ten diagnostic files](focus-plots.jsonl) by 22.3%, winning 78 of 80 pairs. Both 38-page price tables improved by about 30% and still trailed both references when measured at bitmap creation. Whole-document P95 / P99 for the original 40 files measured 271.73 / 341.33 ms in [eight rotations](repeat-plots.jsonl), 302.56 / 394.16 ms on [one processor](fixed-plots.jsonl) and 303.71 / 361.96 ms with [fresh workers](native-plots.jsonl). All 605 tests passed and [2,000 documents](regression-plots.jsonl) matched the prior build. [Full comparison](PERFORMANCE.md#plot-coordinates-and-substitute-digits--2026-12-16-utc).
+
 ### Large paper figures and narrow table rows
 
 [Large paper figures and narrow table rows](https://github.com/NoGod3524/EXReader/commit/9898391332f8fc4efc41eda04ddf5f2742f3718b) reduced RGBA time by 32.1% and 26.6% on two [illustrated papers](focus-papers.jsonl), and by 5.6% and 2.8% on two dense tables. The same change fixes a checksum overflow in large valid RGB streams. Whole-document P95 / P99 for the original 40 files measured 293.33 / 378.65 ms in [eight rotations](repeat-papers.jsonl), 329.34 / 420.60 ms on [one processor](fixed-papers.jsonl) and 321.14 / 424.66 ms with [fresh workers](native-papers.jsonl). All 605 tests passed and [2,000 documents](regression-papers.jsonl) matched the prior build. [Full comparison](PERFORMANCE.md#large-paper-figures-and-narrow-table-rows--2026-12-16-utc).
