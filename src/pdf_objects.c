@@ -46,6 +46,7 @@ struct exr_pdf_file {
   exr_error error;
   void *image_cache;void (*image_cache_free)(void *);
   void *cmyk_profile;void (*cmyk_profile_free)(void *);
+  void *palette_profile;void (*palette_profile_free)(void *);uint32_t palette_stream;
   void *glyph_cache,*type1_cache;
   void *outline_cache;void (*outline_cache_free)(void *);
   exr_buffer_pool buffer_pool;
@@ -702,6 +703,7 @@ void exr_pdf_close(exr_pdf_file *f) {
   size_t i; if(!f) return;
   if(f->image_cache_free) f->image_cache_free(f->image_cache);
   if(f->cmyk_profile_free) f->cmyk_profile_free(f->cmyk_profile);
+  if(f->palette_profile) f->palette_profile_free(f->palette_profile);
   if(f->outline_cache_free) f->outline_cache_free(f->outline_cache);
   free(f->glyph_cache);free(f->type1_cache);
   exr_buffer_pool_clear(&f->buffer_pool);
@@ -1230,6 +1232,14 @@ void **exr_pdf_image_cache_slot(exr_pdf_file *f,void (*release)(void *)) {
   if(!f) return NULL;
   f->image_cache_free=release;return &f->image_cache;
 }
+/* Repeated indexed figures can borrow one RGB transform for the current
+   operation. Never replace it while palettes may still be using it. */
+void **exr_pdf_palette_profile_slot(exr_pdf_file *f,uint32_t stream,void (*release)(void *)) {
+  if(!f || !f->data || f->ranges || !release || stream==EXR_PDF_NONE ||
+     (f->palette_profile && f->palette_stream!=stream)) return NULL;
+  f->palette_stream=stream;f->palette_profile_free=release;
+  return &f->palette_profile;
+}
 void **exr_pdf_cmyk_profile_slot(exr_pdf_file *f,void (*release)(void *)) {
   f->cmyk_profile_free=release;return &f->cmyk_profile;
 }
@@ -1246,6 +1256,9 @@ exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *f) {
 }
 void exr_pdf_operation_end(exr_pdf_file *f) {
   size_t i; if(!f) return;
+  if(f->palette_profile) {
+    f->palette_profile_free(f->palette_profile);f->palette_profile=NULL;
+  }
   exr_buffer_pool_clear(&f->buffer_pool);
   f->buffer_pool.allocations=f->buffer_pool.reuses=0;
   /* Callers own any returned snapshots. Font programs/CID maps and recursive
@@ -1680,6 +1693,19 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
           *dst++=(unsigned char)((sum+8)>>4);
         }
       }
+      /* Average each source component before colour conversion. Only
+         complete 4 by 4 boxes have the fixed denominator. The last columns
+         and partial bands retain their original per-box area. */
+      if(n==3 && !image->palette && step==4 && ny==4) {
+        for(;x+4<=w;x+=4) {
+          unsigned sum[3]={0};
+          for(unsigned j=0;j<4;j++) {
+            const unsigned char *p=rows+j*stride+png+3*x;
+            for(unsigned k=0;k<3;k++) sum[k]+=p[k]+p[k+3]+p[k+6]+p[k+9];
+          }
+          for(unsigned k=0;k<3;k++) *dst++=(unsigned char)((sum[k]+8)>>4);
+        }
+      }
       for(;x<w;x+=step) {
         unsigned nx=w-x<step ? w-x : step,area=nx*ny,sum[3]={0},visible=0;
         for(unsigned j=0;j<ny;j++) {
@@ -1984,10 +2010,18 @@ exr_status exr_pdf_preview_payload(exr_pdf_file *f,uint32_t id,size_t raster_byt
                                   exr_pdf_stream_codec *codec,uint32_t *parameters,exr_pdf_image_buffer *buffer,exr_error *e) {
   return stream_payload(f,id,data,size,1,codec,parameters,NULL,raster_bytes,buffer,e);
 }
+/* A successful preview may retain a private inflate buffer as its texture.
+   Transfer it out of the stream budget only after processing all children. */
+unsigned char *exr_pdf_preview_take(exr_pdf_file *f,exr_pdf_image_buffer *buffer) {
+  unsigned char *data=buffer->data;
+  if(data) {
+    f->decoded_bytes-=buffer->capacity;
+    *buffer=(exr_pdf_image_buffer){0};
+  }
+  return data;
+}
 void exr_pdf_preview_release(exr_pdf_file *f,exr_pdf_image_buffer *buffer) {
-  if(!buffer->data) return;
-  f->decoded_bytes-=buffer->capacity;
-  free(buffer->data); *buffer=(exr_pdf_image_buffer){0};
+  free(exr_pdf_preview_take(f,buffer));
 }
 /* A producer may copy an image and its soft mask into many Form resources.
    Match only immutable, unencrypted Flate streams with identical scalar

@@ -145,10 +145,10 @@ static void affine(void) {
       exr_raster_work tight={.limit=6*12};
       memset(target,255,sizeof(target));memset(expected,255,sizeof(expected));
       OK(exr_vector_texture_paint(&ref,&t,m,1,&full,NULL,NULL,&error));
-      OK(exr_vector_texture_blend_inks(&dst,&t,NULL,m,1,&bounds,EXR_BLEND_NORMAL,NULL,NULL,&tight,NULL,&error));
+      OK(exr_vector_texture_blend_inks(&dst,&t,NULL,m,1,&bounds,EXR_BLEND_NORMAL,NULL,NULL,0,&tight,NULL,&error));
       CHECK(tight.used==tight.limit && !memcmp(target,expected,sizeof(target)));
       tight.used=0;tight.limit--;
-      CHECK(exr_vector_texture_blend_inks(&dst,&t,NULL,m,1,&bounds,EXR_BLEND_NORMAL,NULL,NULL,&tight,NULL,&error)==EXR_LIMIT);
+      CHECK(exr_vector_texture_blend_inks(&dst,&t,NULL,m,1,&bounds,EXR_BLEND_NORMAL,NULL,NULL,0,&tight,NULL,&error)==EXR_LIMIT);
     }
   }
   memset(target,255,sizeof(target)); OK(exr_vector_image(&dst,&src,matrix,.5,0,&clip,&work,NULL,&error)); pixel(&dst,0,0,255,191,191,255);
@@ -892,6 +892,74 @@ static void duplicate_masked_preview(void) {
   for(unsigned i=0;i<4;i++) exr_pdf_image_release(textures[i]);
   exr_pdf_close(file);
 }
+static void repeated_palette_rows(void) {
+  unsigned char indices[4][81]={0};
+  memset(indices[2]+32,255,49);memcpy(indices[3],indices[2],81);
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R >> >> >>");
+  sample_binary_stream(2,"/Subtype /Image /Width 81 /Height 4 /BitsPerComponent 8 "
+    "/ColorSpace [/Indexed /DeviceRGB 1 <FF000000FF00>] /Decode [1 0]",(const unsigned char *)indices,sizeof(indices));
+  sample_end();
+  exr_pdf_file *file=NULL;exr_bitmap image_data={0};int interpolate=1;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  OK(exr_pdf_image_decode(file,image(file,"I"),resources(file),0,&image_data,&interpolate,NULL,NULL,&error));
+  for(unsigned y=0;y<4;y++) for(unsigned x=0;x<81;x++) {
+    unsigned red=indices[y][x];
+    pixel(&image_data,x,y,red,255-red,0,255);
+  }
+  free(image_data.pixels);exr_pdf_close(file);
+}
+static void compact_preview(const char *mask_dict,int matte) {
+  static unsigned char rgb[3*256*256],gray[256*256];
+  for(unsigned i=0;i<sizeof(gray);i++) {
+    rgb[3*i]=(unsigned char)i;rgb[3*i+1]=(unsigned char)(i>>8);
+    rgb[3*i+2]=(unsigned char)(i*7);gray[i]=(unsigned char)(i^(i>>8));
+  }
+  exr_pdf_file *file=NULL;exr_vector_texture *source=NULL,*preview=NULL,*hit=NULL;
+  double transforms[][6]={{30,0,0,22,.25,.75},{-22.25,0,0,21.5,27.75,.25},
+    {0,21,-17,0,23,2},{19.2,-5,4,13.5,1,7},{26.5,3,-2,-12,2.5,18.75}};
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R /B 4 0 R >> >> >>");
+  sample_binary_stream(2,"/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 "
+    "/ColorSpace /DeviceRGB /SMask 3 0 R",rgb,sizeof(rgb));
+  sample_binary_stream(3,mask_dict,gray,sizeof(gray));
+  sample_binary_stream(4,"/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 "
+    "/ColorSpace /DeviceRGB /Interpolate true /SMask 3 0 R",rgb,sizeof(rgb));
+  sample_end();OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  uint32_t id=image(file,"I"),res=resources(file);
+  exr_raster_work full={0},work={0};
+  OK(exr_pdf_image_load(file,id,res,0,&source,&full,NULL,&error));
+  CHECK(source->bitmap.channels==4 && source->mask && source->mask->bitmap.channels==4);
+  exr_control ctrl={0};ctrl.cancelled=cancel_after_image_work;ctrl.context=&work;
+  CHECK(exr_pdf_image_load_preview(file,id,file,res,0,transforms[0],1,&preview,&work,&ctrl,&error)==EXR_CANCELLED && !preview);
+  work=(exr_raster_work){.limit=full.used-1};
+  CHECK(exr_pdf_image_load_preview(file,id,file,res,0,transforms[0],1,&preview,&work,NULL,&error)==EXR_LIMIT && !preview);
+  work=(exr_raster_work){.limit=full.used};
+  OK(exr_pdf_image_load_preview(file,id,file,res,0,transforms[0],1,&preview,&work,NULL,&error));
+  CHECK(preview->bitmap.channels==3 && preview->mask && preview->mask->bitmap.channels==1 && work.used==full.used);
+  CHECK(preview->has_matte==(unsigned)matte);
+  exr_pdf_operation_end(file);
+  OK(exr_pdf_image_load_preview(file,id,file,res,0,transforms[3],1,&hit,NULL,NULL,&error));
+  CHECK(hit==preview);exr_pdf_image_release(hit);
+  for(unsigned i=0;i<sizeof(transforms)/sizeof(*transforms);i++) {
+    unsigned char a[32*24*4],b[sizeof(a)];
+    exr_bitmap original={32,24,32*4,a,4},compact=original;compact.pixels=b;
+    memset(a,177,sizeof(a));memcpy(b,a,sizeof(a));
+    exr_raster_work wa={0},wb={0};
+    double alpha=i%2 ? .7 : 1;
+    CHECK(exr_vector_texture_paint(&compact,preview,transforms[i],alpha,NULL,NULL,NULL,&error)==EXR_ARGUMENT);
+    OK(exr_vector_texture_paint(&original,source,transforms[i],alpha,NULL,&wa,NULL,&error));
+    OK(exr_vector_texture_blend_inks(&compact,preview,NULL,transforms[i],alpha,NULL,
+      EXR_BLEND_NORMAL,NULL,NULL,1,&wb,NULL,&error));
+    CHECK(!memcmp(a,b,sizeof(a)) && wa.used==wb.used && wa.used);
+  }
+  OK(exr_pdf_image_load_preview(file,image(file,"B"),file,res,0,transforms[0],1,&hit,NULL,NULL,&error));
+  CHECK(hit->interpolate && hit->bitmap.channels==4 && hit->mask && hit->mask->bitmap.channels==4);
+  exr_pdf_image_release(hit);
+  OK(exr_pdf_image_load(file,id,res,0,&hit,NULL,NULL,&error));
+  CHECK(hit->bitmap.channels==4 && hit->mask && hit->mask->bitmap.channels==4);
+  exr_pdf_image_release(hit);exr_pdf_image_release(preview);exr_pdf_image_release(source);exr_pdf_close(file);
+}
 static void preview_lifetime(void) {
   /* A zlib stream containing exactly 1 MiB of zero samples. */
   unsigned char compressed[1039]={120,218,237,193,49,1,0,0,0,194,160,245,79,109,8,95,160};
@@ -908,13 +976,30 @@ static void preview_lifetime(void) {
   uint32_t id=image(file,"I");
   OK(exr_pdf_preview_payload(file,id,1048576,&data,&size,&codec,&parms,&buffer,&error));
   CHECK(data==buffer.data && size==1048576 && buffer.capacity>=size);
+  unsigned char *taken=exr_pdf_preview_take(file,&buffer);
+  CHECK(taken==data && !buffer.data && !buffer.capacity);
   OK(exr_pdf_stream_data(file,id,&borrowed,&size,&error));
   CHECK(borrowed!=data && size==1048576 && !memcmp(borrowed,data,size));
+  free(taken);
   exr_pdf_preview_release(file,&buffer);
   OK(exr_pdf_preview_payload(file,id,1048576,&data,&size,&codec,&parms,&buffer,&error));
   CHECK(data==borrowed && !buffer.data && !buffer.capacity && !data[size-1]);
   exr_pdf_preview_release(file,&buffer);
   exr_pdf_close(file);
+  /* Both the source and the soft mask can transfer private allocations. */
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /I 2 0 R >> >> >>");
+  sample_binary_stream(2,"/Subtype /Image /Width 1024 /Height 1024 /BitsPerComponent 8 "
+    "/ColorSpace /DeviceGray /Filter /FlateDecode /SMask 3 0 R",compressed,sizeof(compressed));
+  sample_binary_stream(3,"/Subtype /Image /Width 1024 /Height 1024 /BitsPerComponent 8 "
+    "/ColorSpace /DeviceGray /Filter /FlateDecode",compressed,sizeof(compressed));
+  sample_end();OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  exr_vector_texture *texture=NULL;double m[6]={100,0,0,100,0,0};
+  OK(exr_pdf_image_load_preview(file,image(file,"I"),file,resources(file),0,m,1,&texture,NULL,NULL,&error));
+  exr_pdf_operation_end(file);
+  CHECK(texture->bitmap.channels==1 && texture->mask && texture->mask->bitmap.channels==1);
+  CHECK(!texture->bitmap.pixels[1048575] && !texture->mask->bitmap.pixels[1048575]);
+  exr_pdf_image_release(texture);exr_pdf_close(file);
 }
 static void packed_mask_preview(void) {
   enum { PW=1700,PH=1100,MW=5100,MH=3298,DW=640,DH=414 };
@@ -1137,6 +1222,10 @@ int main(int argc,char **argv) {
   gradient_segments();
   stencil_delimiter();
   raster_delimiter();
+  repeated_palette_rows();
+  compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray",0);
+  compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0 0 0]",1);
+  compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0.3 0.7 1]",1);
   preview_lifetime();
   duplicate_masked_preview();
   covering_form_clip();

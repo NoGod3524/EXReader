@@ -54,7 +54,7 @@ exr_canvas *exr_canvas_sink_target(const exr_draw_sink_ex *sink);
 exr_status exr_canvas_glyph_mask(exr_canvas *canvas,const exr_bitmap *mask,int x,int y,
                                  uint32_t color,const unsigned char coverage[256],exr_error *error);
 exr_status exr_canvas_image_excluding(exr_canvas *canvas,const exr_image_layer *image,
-  const double matrix[6],double alpha,const int cover[4],exr_error *error);
+  const double matrix[6],double alpha,const int cover[4],int packed,exr_error *error);
 /* Graphics-state soft mask: page-space, one byte per pixel; NULL clears it. */
 exr_status exr_canvas_soft_mask(exr_canvas *canvas,const unsigned char *mask,size_t width,size_t height,exr_error *error);
 /* Clip-union construction is internal until the generic scene API is settled. */

@@ -51,6 +51,7 @@ exr_status exr_pdf_snapshot_bytes(exr_fixed_document *document,const exr_control
    object parser (also built alone) to image codecs. */
 void **exr_pdf_image_cache_slot(exr_pdf_file *file,void (*release)(void *));
 /* Borrowed by color spaces for the duration of one render operation. */
+void **exr_pdf_palette_profile_slot(exr_pdf_file *file,uint32_t stream,void (*release)(void *));
 void **exr_pdf_cmyk_profile_slot(exr_pdf_file *file,void (*release)(void *));
 void **exr_pdf_glyph_cache_slot(exr_pdf_file *file);
 void **exr_pdf_type1_cache_slot(exr_pdf_file *file);
@@ -174,6 +175,7 @@ exr_status exr_pdf_image_payload(exr_pdf_file *file,uint32_t stream,const unsign
 typedef struct { unsigned char *data; size_t capacity; } exr_pdf_image_buffer;
 exr_status exr_pdf_preview_payload(exr_pdf_file *file,uint32_t image,size_t raster_bytes,const unsigned char **data,size_t *size,
                                   exr_pdf_stream_codec *codec,uint32_t *parameters,exr_pdf_image_buffer *buffer,exr_error *error);
+unsigned char *exr_pdf_preview_take(exr_pdf_file *file,exr_pdf_image_buffer *buffer);
 void exr_pdf_preview_release(exr_pdf_file *file,exr_pdf_image_buffer *buffer);
 int exr_pdf_same_masked_image(exr_pdf_file *file,uint32_t a,uint32_t b,size_t *remaining);
 /* Display-only box reduction of a simple 8-bit Flate image. The caller

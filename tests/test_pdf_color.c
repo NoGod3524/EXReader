@@ -567,6 +567,24 @@ static void icc_profiles(const char *directory,const char *fixtures) {
     }
     image=rendered(d);pixel(&image,4,4,(const unsigned[3]){188,137,225},2);exr_bitmap_free(&image);exr_fixed_free(d);free(b.data);free(data);free(content.data);
   }
+  {
+    cmsUInt32Number size=0;buffer content={0},b;
+    CHECK(cmsSaveProfileToMem(rgb,NULL,&size));
+    void *data=malloc(size);CHECK(data && cmsSaveProfileToMem(rgb,data,&size));
+    scenario="Two Indexed palettes can share a profile without sharing colours";
+    add(&content,"/S cs 0 sc 0 0 8 8 re f /Fm Do q 8 0 0 8 20 0 cm /Im Do Q ");label(&content);
+    b=book_profile("[/Indexed [/ICCBased 6 0 R] 0 <8040c0>]",&content,NULL,"\x00",1,"/N 3",
+      "/S cs 0 sc 10 0 8 8 re f","[/Indexed [/ICCBased 6 0 R] 0 <c08040>]",data,size);
+    exr_fixed_document *d=opened(&b);
+    for(unsigned pass=0;pass<2;pass++) {
+      exr_bitmap image=rendered(d);
+      pixel(&image,4,4,(const unsigned[3]){188,137,225},2);
+      pixel(&image,14,4,(const unsigned[3]){225,188,137},2);
+      pixel(&image,24,4,(const unsigned[3]){188,137,225},2);
+      exr_bitmap_free(&image);
+    }
+    exr_fixed_free(d);free(b.data);free(data);free(content.data);
+  }
   /* An original 4D CMYK -> XYZ LUT: just K drives a neutral linear ramp. */
   cmyk=cmsCreateProfilePlaceholder(NULL);CHECK(cmyk);cmsSetProfileVersion(cmyk,2.1);cmsSetDeviceClass(cmyk,cmsSigInputClass);cmsSetColorSpace(cmyk,cmsSigCmykData);cmsSetPCS(cmyk,cmsSigXYZData);
   CHECK(cmsWriteTag(cmyk,cmsSigMediaWhitePointTag,cmsD50_XYZ()));

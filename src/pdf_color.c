@@ -16,12 +16,12 @@ struct exr_pdf_colorspace {
 };
 typedef struct {
   exr_pdf_file *resources_file; uint32_t resources;
-  const exr_control *control; exr_error *error; int used_resources; unsigned intents,defaults;
+  const exr_control *control; exr_error *error; int used_resources; unsigned intents,defaults,palette_depth;
   struct { exr_pdf_file *file; uint32_t value; } active[16];
 } color_reader;
-static void release_cmyk(void *profile) { exr_icc_free(profile); }
+static void release_profile(void *profile) { exr_icc_free(profile); }
 static exr_status display_profile(exr_pdf_file *file,const exr_control *control,exr_icc **out,exr_error *e) {
-  void **slot=exr_pdf_cmyk_profile_slot(file,release_cmyk);
+  void **slot=exr_pdf_cmyk_profile_slot(file,release_profile);
   if(!*slot) {
     exr_icc *profile=NULL;
     exr_status status=exr_icc_default_cmyk_forward(control,&profile,e);
@@ -242,7 +242,11 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
     if(!array(r,file,id,ids,4)) goto bad;
     v=exr_pdf_value_at(file,ids[2]); if(!v || v->kind!=EXR_PDF_INT || v->u.integer<0 || v->u.integer>255) goto bad;
     s=device(SPACE_INDEXED,1); if(!s) goto memory; s->high=(unsigned)v->u.integer; s->ranges[1]=s->high;
-    status=open_space(r,file,ids[1],depth+1,&base); if(status!=EXR_OK) goto done;
+    unsigned previous_depth=r->palette_depth;
+    r->palette_depth=depth+1;
+    status=open_space(r,file,ids[1],depth+1,&base);
+    r->palette_depth=previous_depth;
+    if(status!=EXR_OK) goto done;
     if(base->kind==SPACE_INDEXED) { exr_pdf_colorspace_free(base); goto bad; }
     v=exr_pdf_value_at(file,ids[3]);
     if(v && v->kind==EXR_PDF_STRING) lookup=exr_pdf_bytes(file,ids[3],&length);
@@ -338,7 +342,20 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
     { const unsigned char *profile;size_t size;
       status=exr_pdf_stream_data(file,ids[1],&profile,&size,r->error);if(status!=EXR_OK) goto done;
       /* An indexed palette or other nested space can require all intents. */
-      status=exr_icc_open(profile,size,channels,depth ? 15 : r->intents,r->control,&s->icc,r->error);if(status!=EXR_OK) goto done;
+      /* An Indexed base is consumed immediately to build the palette.
+         Share only the transform, keeping each palette and Range separate.
+         The stream read and all of its resource checks still run above. */
+      void **slot=NULL;
+      if(depth && depth==r->palette_depth && channels==3 && size<=65536 &&
+         (!r->control || (!r->control->cancelled && !r->control->progress)))
+        slot=exr_pdf_palette_profile_slot(file,ids[1],release_profile);
+      if(slot && *slot) s->icc=*slot;
+      else {
+        status=exr_icc_open(profile,size,channels,depth ? 15 : r->intents,slot ? NULL : r->control,&s->icc,r->error);
+        if(status!=EXR_OK) goto done;
+        if(slot) *slot=s->icc;
+      }
+      s->borrowed_icc=slot!=NULL && s->icc!=NULL;
       if(s->icc) { s->control=r->control;*out=s;return EXR_OK; }
     }
 #endif

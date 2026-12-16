@@ -102,6 +102,8 @@ add_executable(exreader_web bridge.c)
 target_compile_options(exreader_web PRIVATE -Oz)
 target_link_libraries(exreader_web PRIVATE EXReader::exr_pdf_edit EXReader::exr_pdf)
 target_link_options(exreader_web PRIVATE -Oz --no-entry -sMODULARIZE -sEXPORT_ES6
+  # Compact repeated control flow after the Asyncify transformation.
+  "-sBINARYEN_EXTRA_PASSES=-Oz,merge-similar-functions"
   -sEXPORT_NAME=createEXReader -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sABORTING_MALLOC=0
   -sMAXIMUM_MEMORY=536870912 -sSTACK_SIZE=2097152 -sFILESYSTEM=0
   -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576

@@ -744,8 +744,9 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
   }
   if(status==EXR_OK) status=mask_begin(r,&image_paint,&mask,e);
   if(status==EXR_OK && inks.pixels) status=r->sink.image_cmyk(r->sink.base.context,image,&inks,matrix,paint->fill.alpha,e);
-  else if(status==EXR_OK && paint->image_cover && !mask.pixels)
-    status=exr_canvas_image_excluding(r->bitmap_canvas,image,matrix,paint->fill.alpha,paint->image_cover,e);
+  else if(status==EXR_OK && r->bitmap_canvas && (image->bitmap.channels!=4 || (paint->image_cover && !mask.pixels)))
+    status=exr_canvas_image_excluding(r->bitmap_canvas,image,matrix,paint->fill.alpha,
+      mask.pixels ? NULL : paint->image_cover,image->bitmap.channels!=4,e);
   else if(status==EXR_OK && r->sink.base.image) status=r->sink.base.image(r->sink.base.context,image,matrix,paint->fill.alpha,e);
   else if(status==EXR_OK) status=exr_fail(e,EXR_UNSUPPORTED,"Drawing consumer lacks RGB image support");
   if(mask.pixels) status=mask_end(r,&mask,status,e);

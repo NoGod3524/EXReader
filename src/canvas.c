@@ -1324,7 +1324,7 @@ static void mark_image(exr_canvas *c,const double m[6]) {
   mark_area(c,left,top,right,bottom);
 }
 exr_status exr_canvas_image_excluding(exr_canvas *c,const exr_image_layer *image,const double matrix[6],
-                                     double alpha,const int cover[4],exr_error *e) {
+                                     double alpha,const int cover[4],int packed,exr_error *e) {
   const double *use;double local[6];
   exr_status status=ready(c,e);if(status!=EXR_OK) return status;
   use=shifted(c,matrix,local);
@@ -1335,19 +1335,19 @@ exr_status exr_canvas_image_excluding(exr_canvas *c,const exr_image_layer *image
      c->group || c->group_depth || c->offset_x || c->offset_y || c->bitmap.channels!=4))
     cover=NULL;
   status=exr_vector_texture_blend_inks(&c->bitmap,image,NULL,use,alpha,c->clip,
-    c->blend,masked_state(c),cover,&c->work,&c->control,e);
+    c->blend,masked_state(c),cover,packed,&c->work,&c->control,e);
   if(status==EXR_OK) mark_image(c,use);
   return finish(c,status,e);
 }
 exr_status exr_canvas_image(exr_canvas *c,const exr_image_layer *image,const double matrix[6],double alpha,exr_error *e) {
-  return exr_canvas_image_excluding(c,image,matrix,alpha,NULL,e);
+  return exr_canvas_image_excluding(c,image,matrix,alpha,NULL,0,e);
 }
 exr_status exr_canvas_image_cmyk(exr_canvas *c,const exr_image_layer *image,const exr_bitmap *inks,const double matrix[6],double alpha,exr_error *e) {
   const double *use;double local[6];exr_status status=ready(c,e);if(status!=EXR_OK) return status;
   if(!inks) return finish(c,exr_fail(e,EXR_ARGUMENT,"Missing native CMYK image samples"),e);
   use=shifted(c,matrix,local);
   status=exr_vector_texture_blend_inks(&c->bitmap,image,inks,use,alpha,c->clip,
-    c->blend,masked_state(c),NULL,&c->work,&c->control,e);
+    c->blend,masked_state(c),NULL,0,&c->work,&c->control,e);
   if(status==EXR_OK) mark_image(c,use);
   return finish(c,status,e);
 }

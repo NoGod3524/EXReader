@@ -279,6 +279,43 @@ static void run_reduction(void) {
   }
   free(encoded); free(plane);
 }
+static void rgb_box_reduction(void) {
+  /* A band crosses the inflater ring. Use asymmetric component values,
+     a partial last column and a partial last row, with and without PNG. */
+  enum { W=4101,H=11 };
+  unsigned char *plane=malloc((3*W+1)*H),*encoded=malloc(200000);
+  CHECK(plane && encoded);
+  for(unsigned png=0;png<=1;png++) {
+    unsigned stride=3*W+png;
+    for(unsigned y=0;y<H;y++) {
+      if(png) plane[y*stride]=0;
+      for(unsigned x=0;x<3*W;x++) plane[y*stride+png+x]=(unsigned char)(x*(x%3+5)+y*29);
+    }
+    mz_ulong length=200000;
+    CHECK(mz_compress2(encoded,&length,plane,stride*H,6)==MZ_OK);
+    exr_pdf_file *file=NULL;unsigned char *samples=NULL;
+    uint32_t w=W,h=H;
+    sample_begin();sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
+    sample_offsets[2]=sample_length;
+    sample_print("2 0 obj\n<< /Filter /FlateDecode %s/Length %zu >>\nstream\n",
+      png ? "/DecodeParms << /Predictor 15 /Colors 3 /Columns 4101 /BitsPerComponent 8 >> " : "",(size_t)length);
+    CHECK(length<sizeof(sample_pdf)-sample_length);
+    memcpy(sample_pdf+sample_length,encoded,length);sample_length+=length;
+    sample_print("\nendstream\nendobj\n");sample_end();
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    OK(exr_pdf_reduce_flate(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&w,&h,3,0,NULL,&samples,&error));
+    CHECK(w==(W+3)/4 && h==(H+3)/4);
+    for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++) for(unsigned k=0;k<3;k++) {
+      unsigned sum=0,n=0;
+      for(unsigned j=y*4;j<y*4+4 && j<H;j++) for(unsigned i=x*4;i<x*4+4 && i<W;i++) {
+        sum+=plane[j*stride+png+i*3+k];n++;
+      }
+      CHECK(samples[(y*w+x)*3+k]==(sum+n/2)/n);
+    }
+    free(samples);exr_pdf_close(file);
+  }
+  free(encoded);free(plane);
+}
 static void single_filter_parameters(void) {
   const char *jpx[]={"<< /Quality 75 >>","<< >>","<< /Quality 101 >>",
                      "<< /Quality 75 /Extra 1 >>","<< /Quality /High >>"};
@@ -374,6 +411,7 @@ int main(int argc,char **argv) {
   indexed_duplicate();
   single_filter_parameters();
   run_reduction();
+  rgb_box_reduction();
   fax_work_limit();
   const char *bad[]={"object-header-duplicate","object-header-offset","object-header-order","object-header-tail","object-body","xref-indirect","xref-empty-index","xref-size","xref-nested-hybrid","xref-width","xref-overlap","xref-odd-index","xref-generation","object-stream-number","object-stream-index","object-stream-self","object-stream-missing","prev-cycle","prev-offset","encrypted","hybrid","xref-offset","header","eof","startxref","root-type","root-direct","size","token","root-reference","generation","string","key","hex"};
   const char *streams[]={"invalid-length","cycle-length","bad-flate","unsupported-filter","bad-parameters","unsupported-predictor","trailing"}; size_t i;
