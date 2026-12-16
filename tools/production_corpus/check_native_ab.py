@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Audit whole-document native A/B runs on the frozen 40-document panel."""
+"""Audit native A/B runs on frozen panels and named diagnostic files."""
 from collections import defaultdict
 from hashlib import sha256
 from math import isfinite
@@ -122,7 +122,8 @@ def check_first_page():
 FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6}
 
 
-def check_whole_repeat(panel_name, repeat_name, cpu=None):
+def check_whole_repeat(panel_name, repeat_name, cpu=None, extension=False, block=None,
+                       breakdown=False, focus=None):
     base = ROOT / "blind-2"
     panel = (base / panel_name).read_bytes().replace(b"\r\n", b"\n")
     source, *expected = map(json.loads, panel.splitlines())
@@ -130,21 +131,67 @@ def check_whole_repeat(panel_name, repeat_name, cpu=None):
     check(meta["panel"] == sha256(panel).hexdigest() and meta["git"] == source["git"], "repeat panel")
     check(meta["rounds"] == 8 and meta["width"] == 640 and meta["start"] < end["end"], "repeat protocol")
     check(meta.get("cpu") == cpu, "unexpected processor selection")
-    check(len(rows) == len(expected) == 40, "repeat count")
-    if cpu is not None:
+    check(meta.get("extension", False) == extension, "unexpected extension setting")
+    check(meta.get("block") == block and not (extension and block is not None), "invalid block")
+    check(meta.get("breakdown", False) == breakdown, "invalid timing mode")
+    check(len(expected) == 40, "panel count")
+    expected = [(r["id"], r["runs"]["native"]["pages"]) for r in expected]
+    if extension or block is not None:
+        excluded = {name for name, _ in expected}
+        manifest = json.loads((base / "manifest.json").read_bytes())
+        groups = defaultdict(list)
+        for doc in manifest["documents"]:
+            if doc["id"] not in excluded:
+                groups[doc["split"], doc["category"]].append((doc["sha256"], doc["id"], doc["pages"]))
+        expected = [(name, pages) for key in sorted(groups)
+                    for _, name, pages in sorted(groups[key])[:10]]
+        fingerprint = sha256("".join(name + "\n" for name, _ in expected).encode()).hexdigest()
+        check(fingerprint == "7f48c5a1df32eadec8ce99622e7a16c507072b4f411ec76a8ea994c9d842b469", "extension sample")
+        check(len(expected) == 200 and sum(p for _, p in expected) == 3387, "extension size")
+        if block is not None:
+            check(0 <= block < 22, "block number")
+            remaining = [(name, pages) for key in sorted(groups)
+                         for _, name, pages in sorted(groups[key])[10:]]
+            fingerprint = sha256("".join(name + "\n" for name, _ in remaining).encode()).hexdigest()
+            check(fingerprint == "28bd24a89ec547df95e917dfed47ced8c2f1990ca01f31d5c5d07efe7bad648b", "blocks sample")
+            check(len(remaining) == 1760 and sum(p for _, p in remaining) == 36298, "blocks size")
+            expected = remaining[80 * block:80 * (block + 1)]
+    check(meta.get("focus") == focus, "unexpected diagnostic files")
+    if focus is not None:
+        check(not extension and block is None and breakdown and len(set(focus)) == len(focus) > 0,
+              "invalid diagnostic panel")
+        manifest = json.loads((base / "manifest.json").read_bytes())
+        counts = {doc["id"]: doc["pages"] for doc in manifest["documents"]}
+        expected = [(name, counts[name]) for name in focus]
+        census = (base / panel_name.replace("native-", "regression-", 1)).read_bytes()
+        pixels = {r["id"]: r["rgba"] for r in map(json.loads, census.splitlines()) if "id" in r}
+        for row in rows:
+            check(row["regression_rgba"] == pixels[row["id"]], row["id"] + " regression pixels")
+    check(len(rows) == len(expected), "repeat count")
+    if cpu is not None and block is None and focus is None:
         normal = (base / repeat_name.replace("fixed-", "repeat-", 1)).read_bytes().splitlines()
         check(len(normal) == len(rows) + 2, "missing paired repeat")
         for row, raw in zip(rows, normal[1:-1]):
             other = json.loads(raw)
-            check(row["id"] == other["id"] and row["hashes"] == other["hashes"],
-                  row["id"] + " processor parity")
+            check(row["id"] == other["id"] and row["hashes"] == other["hashes"] and
+                  row.get("regression_rgba") == other.get("regression_rgba"), row["id"] + " processor parity")
     engines = ["baseline", "native", "pdfium", "mupdf"]
     times = {key: [] for key in engines}
     for i, (row, ref) in enumerate(zip(rows, expected)):
-        name = ref["id"]
-        check(row["id"] == name and row["pages"] == ref["runs"]["native"]["pages"], name)
+        name, pages = ref
+        check(row["id"] == name and row["pages"] == pages, name)
         check(len(row["runs"]) == 8 and row["hashes"]["baseline"] == row["hashes"]["native"], name)
+        if breakdown:
+            check(len(row["details"]) == 8 and len(bytes.fromhex(row["regression_rgba"])) == 32, name)
+        else:
+            check("details" not in row and "regression_rgba" not in row, name)
         for rep, run in enumerate(row["runs"]):
+            if breakdown:
+                timings = row["details"][rep]
+                check(list(timings) == list(run), name)
+                for engine, values in timings.items():
+                    check(set(values) == {"bitmap", "first"}, name)
+                    check(all(isfinite(t) and 0 < t <= run[engine] for t in values.values()), name)
             offset = (i + rep) % 4
             order = engines[offset:] + engines[:offset]
             check(list(run) == (order[::-1] if rep >= 4 else order), name)

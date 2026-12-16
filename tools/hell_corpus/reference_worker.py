@@ -3,10 +3,13 @@
 import json
 from pathlib import Path
 import sys
+from time import perf_counter_ns
 from run_native import measure
 
 
 class Reference:
+    track_bitmap = False
+
     def __init__(self, _):
         self.doc = None
         if self.pdfium:
@@ -29,10 +32,14 @@ class Reference:
             if self.pdfium:
                 bitmap = page.render(scale=scale, rev_byteorder=True, prefer_bgrx=True)
                 try:
+                    if self.track_bitmap:
+                        self.bitmap_ns = perf_counter_ns()
                     return bitmap.width, bitmap.height, bitmap.to_pil().convert("RGBA").tobytes()
                 finally:
                     bitmap.close()
             pix = page.get_pixmap(matrix=self.api.Matrix(scale, scale), alpha=False)
+            if self.track_bitmap:
+                self.bitmap_ns = perf_counter_ns()
             from PIL import Image
             rgb = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
             return pix.width, pix.height, rgb.convert("RGBA").tobytes()

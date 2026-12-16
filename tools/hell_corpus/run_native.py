@@ -16,6 +16,8 @@ from native import Bitmap, Error, FONT, FontInput, OpenOptions, Page, peak_rss  
 
 
 class Reader:
+    track_bitmap = False
+
     def __init__(self, library):
         if os.name == "nt":
             self.directory = os.add_dll_directory(str(library.parent))
@@ -74,6 +76,8 @@ class Reader:
                 axis = 1 if g.rotation % 180 else 0
                 scale = width / ((g.bounds[axis+2] - g.bounds[axis]) * g.unit_scale)
                 self.check(self.lib.exr_fixed_render(self.doc, index, scale, *args))
+            if self.track_bitmap:
+                self.bitmap_ns = perf_counter_ns()
             row = bitmap.width * 4
             if (not bitmap.pixels or bitmap.channels != 4 or bitmap.stride < row
                     or not 0 < bitmap.width <= 4097 or not 0 < bitmap.height <= 16384):

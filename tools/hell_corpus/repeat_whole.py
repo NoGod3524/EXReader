@@ -46,25 +46,63 @@ def pin_reader_process(cpu):
         raise RuntimeError("processor affinity is unavailable")
 
 
-def trial(reader, data, pages):
+def trial(reader, data, pages, detail=None, regression=None):
     hashes = sha256()
     try:
         start = perf_counter_ns()
         count = reader.open(data)
         elapsed = perf_counter_ns() - start
+        bitmap = elapsed
         if count != pages:
             raise ValueError("page count changed")
         for index in range(count):
             start = perf_counter_ns()
             width, height, pixels = reader.render(index, 640, None)
-            elapsed += perf_counter_ns() - start
+            done = perf_counter_ns()
+            elapsed += done - start
+            if detail is not None:
+                if not start <= reader.bitmap_ns <= done:
+                    raise ValueError("missing bitmap timestamp")
+                bitmap += reader.bitmap_ns - start
+                if index == 0:
+                    detail["first"] = elapsed / 1e6
             hashes.update(width.to_bytes(4, "big"))
             hashes.update(height.to_bytes(4, "big"))
             hashes.update(pixels)
+            if regression is not None:
+                regression.update(f"{index}:{width}:{height}:".encode() + sha256(pixels).digest())
             del pixels
+        if detail is not None:
+            detail["bitmap"] = bitmap / 1e6
         return elapsed / 1e6, hashes.hexdigest()
     finally:
         reader.close()
+
+
+def extension(docs, original, block=None):
+    """Select a separate panel or one of 22 disjoint blocks of 80 files."""
+    groups = {}
+    excluded = {row["id"] for row in original}
+    for doc in docs.values():
+        if doc["id"] not in excluded:
+            groups.setdefault((doc["split"], doc["category"]), []).append(doc)
+    rows = [d for key in sorted(groups)
+            for d in sorted(groups[key], key=lambda item: (item["sha256"], item["id"]))[:10]]
+    ids = "".join(d["id"] + "\n" for d in rows).encode()
+    if (len(groups) != 20 or len(rows) != 200 or sum(d["pages"] for d in rows) != 3387 or
+            sha256(ids).hexdigest() != "7f48c5a1df32eadec8ce99622e7a16c507072b4f411ec76a8ea994c9d842b469"):
+        raise ValueError("unexpected extension panel")
+    if block is None:
+        return rows
+    excluded.update(row["id"] for row in rows)
+    rest = [d for key in sorted(groups)
+            for d in sorted(groups[key], key=lambda item: (item["sha256"], item["id"]))
+            if d["id"] not in excluded]
+    ids = "".join(d["id"] + "\n" for d in rest).encode()
+    if (len(rest) != 1760 or sum(d["pages"] for d in rest) != 36298 or
+            sha256(ids).hexdigest() != "28bd24a89ec547df95e917dfed47ced8c2f1990ca01f31d5c5d07efe7bad648b"):
+        raise ValueError("unexpected remaining documents")
+    return rest[80 * block:80 * (block + 1)]
 
 
 def main():
@@ -72,6 +110,15 @@ def main():
     for key in ("work", "baseline", "panel", "out"):
         parser.add_argument(key, type=Path)
     parser.add_argument("--cpu", type=int, help="pin all four readers to one logical processor")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--extension", action="store_true",
+                       help="time 200 separate documents outside the original 40")
+    group.add_argument("--block", type=int, choices=range(22),
+                       help="time one block of 80 documents outside the first 240")
+    group.add_argument("--focus", nargs="+", metavar="ID",
+                       help="time named diagnostic files separately from the frozen panels")
+    parser.add_argument("--breakdown", action="store_true",
+                        help="also record time to native bitmap and to first RGBA page")
     args = parser.parse_args()
     settings = {}
     if args.cpu is not None:
@@ -84,6 +131,19 @@ def main():
     if sha256(manifest).hexdigest() != meta["manifest"] or len(rows) != 40 or meta["first_page"]:
         raise ValueError("unexpected panel")
     docs = {d["id"]: d for d in json.loads(manifest)["documents"]}
+    if args.extension or args.block is not None:
+        rows = extension(docs, rows, args.block)
+        if args.extension:
+            settings["extension"] = True
+        else:
+            settings["block"] = args.block
+    if args.focus:
+        if len(set(args.focus)) != len(args.focus) or not set(args.focus) <= docs.keys():
+            raise ValueError("expected unique document IDs from the frozen manifest")
+        rows = [docs[name] for name in args.focus]
+        settings["focus"] = args.focus
+    if args.breakdown:
+        settings["breakdown"] = True
     libs = {"baseline": args.baseline.resolve(), "native": work / "native/libexreader.dll"}
     for lib in libs.values():
         if digest(lib) != meta["files"][lib.name][1]:
@@ -94,6 +154,7 @@ def main():
         for name, ctor in (("baseline", Reader), ("native", Reader), ("pdfium", Pdfium), ("mupdf", MuPDF)):
             engines[name] = ctor(libs.get(name))
             stack.callback(engines[name].destroy)
+            engines[name].track_bitmap = args.breakdown
         print(json.dumps(dict(start=timestamp(), panel=sha256(panel).hexdigest(),
                               git=meta["git"], rounds=8, width=640, **settings)), file=stream)
         for i, row in enumerate(rows):
@@ -102,16 +163,22 @@ def main():
             if not path.is_relative_to(work / "corpus") or digest(path) != doc["sha256"]:
                 raise ValueError(doc["id"])
             data = path.read_bytes()
-            hashes, runs = {}, []
+            hashes, runs, details = {}, [], []
+            regression = sha256() if args.breakdown else None
             keys = list(engines)
             for rep in range(-1, 8):
                 offset = (i + rep) % 4
                 order = keys[offset:] + keys[:offset]
                 if rep >= 4:
                     order.reverse()
-                result = {}
+                result, times = {}, {}
                 for name in order:
-                    ms, rgba = trial(engines[name], data, doc["pages"])
+                    timing = {} if args.breakdown else None
+                    # Cross-check against native_first.py using only the warm-up draw.
+                    check = regression if rep == -1 and name == "native" else None
+                    ms, rgba = trial(engines[name], data, doc["pages"], timing, check)
+                    if timing is not None:
+                        times[name] = timing
                     if hashes.setdefault(name, rgba) != rgba:
                         raise ValueError((doc["id"], name, "unstable pixels"))
                     result[name] = ms
@@ -119,8 +186,13 @@ def main():
                     raise ValueError((doc["id"], "different pixels"))
                 if rep >= 0:
                     runs.append(result)
-            print(json.dumps(dict(id=doc["id"], pages=doc["pages"], hashes=hashes, runs=runs)),
-                  file=stream, flush=True)
+                    if args.breakdown:
+                        details.append(times)
+            record = dict(id=doc["id"], pages=doc["pages"], hashes=hashes, runs=runs)
+            if args.breakdown:
+                record["details"] = details
+                record["regression_rgba"] = regression.hexdigest()
+            print(json.dumps(record), file=stream, flush=True)
         print(json.dumps(dict(end=timestamp())), file=stream)
 
 
