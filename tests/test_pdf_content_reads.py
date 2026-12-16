@@ -1064,6 +1064,50 @@ def check_optional_content(sdk, path):
         sdk.exr_fixed_free(handle)
 
 
+def check_type1_collisions(sdk, path):
+    # Four pages share the program and reuse the same ten byte codes.
+    # The 160 dictionaries choose different glyphs and advances. This
+    # exceeds both the inspection and the cross-page outline capacities.
+    book = PDF()
+    raw = (Path(__file__).parent / 'fixtures/fonts/pdf-cubic.otf').read_bytes()
+    program = book.stream(raw, '/Subtype /OpenType')
+    for p in range(4):
+        fonts, ops = [], ['BT 0 0 0 1 k']
+        for i in range(40):
+            names = ' '.join(('/A', '/Q', '/fi', '/space')[(p+i+j) % 4] for j in range(10))
+            width = 450 + 20*p + i
+            face = book.obj(f'<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+EXRPDFTest '
+                            f'/FirstChar 65 /LastChar 74 /Widths [{" ".join([str(width)]*10)}] '
+                            f'/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 {names}] >> '
+                            f'/FontDescriptor << /Flags 32 /FontFile3 {program} >> >>')
+            fonts.append(f'/F{i} {face}')
+            ops.append(f'/F{i} 12 Tf 1 0 0 1 {5+100*(i%4)} {10+18*(i//4)} Tm (ABCDEFGHIJ) Tj')
+        book.page(' '.join(ops) + ' ET', '/Font << ' + ' '.join(fonts) + ' >>', box='0 0 410 190')
+    path.write_bytes(book.finish())
+
+    def render(order):
+        doc, error = c.c_void_p(), Error()
+        assert sdk.exr_fixed_open(str(path).encode(), None, c.byref(doc), c.byref(error)) == 0, error.message
+        results = []
+        try:
+            for page in order:
+                bitmap = Bitmap()
+                assert sdk.exr_fixed_render(doc, page, 1, None, c.byref(bitmap), c.byref(error)) == 0, error.message
+                try:
+                    results.append(b''.join(c.string_at(bitmap.pixels + y*bitmap.stride, 4*bitmap.width)
+                                            for y in range(bitmap.height)))
+                finally:
+                    sdk.exr_bitmap_free(c.byref(bitmap))
+        finally:
+            sdk.exr_fixed_free(doc)
+        return results
+
+    cold = [render([i])[0] for i in range(4)]
+    assert len(set(cold)) == 4
+    order = [2, 2, 0, 1, 3, 0, 3, 2, 1, 1]
+    assert render(order) == [cold[i] for i in order]
+
+
 def main(library):
     sdk = c.CDLL(str(library))
     handle = c.c_void_p
@@ -1098,6 +1142,7 @@ def main(library):
     with tempfile.TemporaryDirectory() as temporary:
         path = Path(temporary) / 'pages.pdf'
         check_ocr(sdk, path)
+        check_type1_collisions(sdk, path)
         path.write_bytes(pdf(paints * 5000))
         read(path, [9999, 0, 4999, 5000, 9998])
         path.write_bytes(pdf(paints * 5000 + paints[:1]))

@@ -2,6 +2,38 @@
 #include "pixels_internal.h"
 #include "vector_internal.h"
 #include "icc_internal.h"
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+
+static inline __m128i opaque_over(__m128i src,__m128i dst) {
+  __m128i alpha=_mm_shufflelo_epi16(src,_MM_SHUFFLE(3,3,3,3));
+  alpha=_mm_shufflehi_epi16(alpha,_MM_SHUFFLE(3,3,3,3));
+  __m128i inv=_mm_sub_epi16(_mm_set1_epi16(255),alpha);
+  __m128i mix=_mm_add_epi16(_mm_mullo_epi16(src,alpha),_mm_mullo_epi16(dst,inv));
+  /* (v + 127) / 255 for the complete 0..65025 numerator range. */
+  return _mm_mulhi_epu16(_mm_add_epi16(mix,_mm_set1_epi16(128)),_mm_set1_epi16(257));
+}
+/* The full block is visible. Verify the backdrop before the first
+   store, then return the same transparent-pixel work refund as scalar. */
+static int opaque_block(const unsigned char *p,unsigned char *q,size_t *skipped) {
+  __m128i zero=_mm_setzero_si128(),all=_mm_set1_epi32(-1),empty=zero;
+  __m128i alpha=_mm_set1_epi32(-16777216);
+  for(int i=0;i<128;i+=16) all=_mm_and_si128(all,_mm_loadu_si128((const __m128i *)(q+i)));
+  if((_mm_movemask_epi8(_mm_cmpeq_epi8(all,_mm_set1_epi8(-1)))&0x8888)!=0x8888) return 0;
+  for(int i=0;i<128;i+=16) {
+    __m128i s=_mm_loadu_si128((const __m128i *)(p+i));
+    __m128i d=_mm_loadu_si128((const __m128i *)(q+i));
+    empty=_mm_sub_epi32(empty,_mm_cmpeq_epi32(_mm_srli_epi32(s,24),zero));
+    __m128i lo=opaque_over(_mm_unpacklo_epi8(s,zero),_mm_unpacklo_epi8(d,zero));
+    __m128i hi=opaque_over(_mm_unpackhi_epi8(s,zero),_mm_unpackhi_epi8(d,zero));
+    _mm_storeu_si128((__m128i *)(q+i),_mm_or_si128(_mm_packus_epi16(lo,hi),alpha));
+  }
+  empty=_mm_add_epi32(empty,_mm_srli_si128(empty,8));
+  *skipped+=(unsigned)_mm_cvtsi128_si32(_mm_add_epi32(empty,_mm_srli_si128(empty,4)));
+  return 1;
+}
+#endif
+
 uint32_t exr_gray_color(uint32_t color) {
   double linear[3],gray;unsigned k,r=(color>>24)&255,g=(color>>16)&255,b=(color>>8)&255,l;
   if(r==g && g==b) return color;
@@ -582,6 +614,9 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
           } else for(size_t i=0;i<n;i++) { any|=p[4*i+3]; all&=p[4*i+3]; }
           if(!any) skipped+=n;
           else if(all==255) memcpy(q,p,n*4);
+#if defined(__SSE2__) || defined(_M_X64)
+          else if(n==32 && opaque_block(p,q,&skipped)) { /* composited */ }
+#endif
           else for(size_t i=0;i<n;i++) {
             const unsigned char *src=p+4*i;
             if(!src[3]) skipped++;

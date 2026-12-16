@@ -833,6 +833,8 @@ typedef struct {
   uint32_t dict,has_supplement;
   uint32_t supplement[256];
 } type1_check;
+#define TYPE1_BITS 7u
+#define TYPE1_CHECKS (1u<<TYPE1_BITS)
 static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_pdf_font *font) {
   exr_pdf_font_info *info=&font->info;
   FT_Library library=NULL;
@@ -848,9 +850,16 @@ static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_
   type1_check *check=NULL;
   if(info->kind==EXR_PDF_TYPE1 && !font->supplement && (font->base_encoding || font->unicode)) {
     void **slot=exr_pdf_type1_cache_slot(r->file);
-    if(slot && !*slot) *slot=calloc(64,sizeof(*check));
+    if(slot && !*slot) *slot=calloc(TYPE1_CHECKS,sizeof(*check));
     if(slot && *slot) {
-      check=(type1_check *)*slot+((uint32_t)(dict*2654435761u)>>26);
+      /* Probe a bounded neighbourhood. Math-heavy pages often switch
+         among many different, repeatedly used subset dictionaries. */
+      uint32_t first=(uint32_t)(dict*2654435761u)>>(32-TYPE1_BITS);
+      type1_check *entries=*slot;
+      for(unsigned j=0;j<8;j++) {
+        check=entries+((first+j)&(TYPE1_CHECKS-1));
+        if(!check->bytes || check->dict==dict) break;
+      }
       if(check->dict==dict && check->bytes==info->program_size) {
         if(check->has_supplement) {
           font->supplement=malloc(sizeof(check->supplement));

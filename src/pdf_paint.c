@@ -41,7 +41,7 @@ typedef struct {
   size_t face_bytes;
 } paint_outline;
 #define OUTLINE_SLOTS 128u
-#define BOOK_BITS 9u
+#define BOOK_BITS 10u
 #define BOOK_OUTLINES (1u<<BOOK_BITS)
 static void free_book_outlines(void *data) {
   paint_outline *entries=data;
@@ -557,7 +557,11 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     if(r->book_outlines) {
       key=1+g->character.cid;
       uint32_t hash=(info->dictionary*7919u+key)*2654435761u;
-      entry=r->book_outlines+(hash>>(32-BOOK_BITS));
+      uint32_t first=hash>>(32-BOOK_BITS);
+      for(unsigned j=0;j<8;j++) {
+        entry=r->book_outlines+((first+j)&(BOOK_OUTLINES-1));
+        if(!entry->key || (entry->key==key && entry->dictionary==info->dictionary)) break;
+      }
       if(entry->key==key && entry->dictionary==info->dictionary) {
         if(i==r->font_count) {
           status=reserve_face(r,g->font,entry->face_bytes,e);
@@ -684,6 +688,12 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
   /* Keep at most one 64-command allocation per slot. Empty outlines
      (notably spaces) are valid hits too. Raster work is charged on reuse. */
   if(status==EXR_OK && entry && count<=64) {
+    /* The outline builder grows in chunks of at least 64 commands.
+       Avoid retaining the unused tail across pages when possible. */
+    if(r->book_outlines && count && count<64) {
+      exr_vector_segment *shorter=realloc(segments,count*sizeof(*segments));
+      if(shorter) segments=shorter;
+    }
     free(entry->segments);
     *entry=(paint_outline){segments,count,r->work->used-before,key,info->dictionary,exr_pdf_face_memory(r->fonts[i].face)};
     return geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);

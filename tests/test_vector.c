@@ -470,6 +470,27 @@ static void rectangle_area(void) {
   }
   free(clip.pixels);
 }
+/* A four-crossing row can have paired, nested or coincident stems.
+   Exercise every sign and permutation, including partially clipped spans. */
+static void four_crossings(void) {
+  static const double positions[]={-.25,.125,1.75,3.,7.875};
+  exr_bitmap a=bitmap(4,0),b=bitmap(4,0),clip=bitmap(1,255);
+  for(unsigned t=0;t<625;t++) for(unsigned bits=0;bits<16;bits++) {
+    unsigned order=t;
+    exr_vector_edge edges[4];
+    for(unsigned j=0;j<4;j++) {
+      double x=positions[order%5];order/=5;
+      int up=(bits>>j)&1;
+      edges[j]=(exr_vector_edge){x,up ? 1 : 3,x,up ? 3 : 1};
+    }
+    exr_raster_work wa={0},wb={0};
+    memset(a.pixels,(int)(bits*17),256);memcpy(b.pixels,a.pixels,256);
+    OK(exr_vector_fill(&a,edges,4,EXR_VECTOR_NONZERO,0x378facff,NULL,&wa,NULL,&error));
+    OK(exr_vector_fill(&b,edges,4,EXR_VECTOR_NONZERO,0x378facff,&clip,&wb,NULL,&error));
+    CHECK(wa.used==wb.used && !memcmp(a.pixels,b.pixels,256));
+  }
+  free(a.pixels);free(b.pixels);free(clip.pixels);
+}
 static void composite_rows(void) {
   /* Every source/destination alpha pair, padded/unaligned rows and an offset
      destination. The existing integer pixel compositor is the pixel oracle. */
@@ -480,7 +501,7 @@ static void composite_rows(void) {
   expected=target;expected.pixels=malloc(bytes);CHECK(source.pixels && target.pixels && clip.pixels && expected.pixels);
   isolated.isolated=1;isolated.pixels=&unused;isolated.left=3;isolated.top=1;isolated.right=253;isolated.bottom=255;
   flags.alpha_flags=EXR_ALPHA_CONSTANT_SHAPE|EXR_ALPHA_IMAGE_SHAPE;
-  for(test=0;test<8;test++) {
+  for(test=0;test<10;test++) {
     const exr_composite_state *state=test==5 ? &isolated : NULL;
     size_t left=state ? state->left : 0,top=state ? state->top : 0,right=state ? state->right : 256,bottom=state ? state->bottom : 256;
     double opacity=test==7 ? .37 : 1;
@@ -490,6 +511,12 @@ static void composite_rows(void) {
       s[0]=(unsigned char)(x*73+y*19);s[1]=(unsigned char)(x*11+y*53);s[2]=(unsigned char)(x*37+y*7);
       s[3]=(unsigned char)(test==1 ? 255 : test==2 && y%3!=2 ? (y%3 ? 0 : 255) : x);
       d[0]=(unsigned char)(x*13+y*23);d[1]=(unsigned char)(x*59+y*3);d[2]=(unsigned char)(x*17+y*31);d[3]=(unsigned char)y;
+      /* Mixed-alpha blocks over an opaque backdrop, then one nonopaque
+         destination at a changing offset to exercise block fallback. */
+      if(test>=8) {
+        d[3]=test==9 && x%32==y%32 ? 254 : 255;
+        s[3]=x%7 ? (unsigned char)(x*y+3*x+y) : 0;
+      }
       if(test==4 && y%2) clip.pixels[(y+2)*clip.stride+x+2]=(unsigned char)(x*29);
     }
     memcpy(expected.pixels,target.pixels,bytes);want=(right-left)*(bottom-top);
@@ -720,7 +747,7 @@ int main(void) {
     CHECK(!exr_vector_rectangle_bounds(&line,box));
   }
   magnified_nearest_equivalence();
-  small_path_equivalence();
+  small_path_equivalence();four_crossings();
   composite_rows(); scanline_reference();unit_image_equivalence();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;
   curves(); strokes(); dashes(); mask_fill_equivalence(); compound_spans(); stable_clip_rows(); rectangle_fill_equivalence(); rectangle_area(); rectangle(edges,1,1,5,5,0); OK(exr_vector_fill(&gray,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&work,NULL,&error)); CHECK(work.used>0);

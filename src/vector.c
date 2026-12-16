@@ -404,6 +404,22 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
         small_span(coverage,left,width,a<b ? a : b,a<b ? b : a);
         continue;
       }
+      if(n==4) {
+        /* Two strokes have three intervals after sorting. An odd
+           number of signed crossings always leaves nonzero winding.
+           Only the middle interval depends on the first pair of signs. */
+        double a=row[0],b=row[1],c=row[2],d=row[3];
+        double l0=a<b ? a : b,h0=a<b ? b : a,l1=c<d ? c : d,h1=c<d ? d : c;
+        double l=l0<l1 ? l0 : l1,r=h0>h1 ? h0 : h1;
+        double m=l0<l1 ? l1 : l0,t=h0>h1 ? h1 : h0;
+        double u=m<t ? m : t,v=m<t ? t : m;
+        int span=h0<=l1 ? sign[0]==sign[1] : h1<=l0 ? sign[2]==sign[3] :
+                 sign[a>b]==sign[2+(c>d)];
+        small_span(coverage,left,width,l,u);
+        if(span) small_span(coverage,left,width,u,v);
+        small_span(coverage,left,width,v,r);
+        continue;
+      }
       for(unsigned i=1;i<n;i++) {
         double x=row[i];signed char direction=sign[i];unsigned j=i;
         while(j && x<row[j-1]) { row[j]=row[j-1];sign[j]=sign[j-1];j--; }
@@ -420,6 +436,10 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
       unsigned char *p=dst+4*x;
       if(state) {
         if(a) exr_pixel_composite(bitmap,left+(int)x,top+(int)y,color,a,EXR_BLEND_NORMAL,state);
+      } else if(a && (!p[3] || a==255)) {
+        /* small_fill has a fully opaque source and normal blending. */
+        p[0]=(unsigned char)(color>>24);p[1]=(unsigned char)(color>>16);
+        p[2]=(unsigned char)(color>>8);p[3]=(unsigned char)a;
       } else if(color==255 && p[0]==255 && p[1]==255 && p[2]==255 && p[3]==255)
         p[0]=p[1]=p[2]=(unsigned char)(255-a);
       else exr_pixel(bitmap,left+(int)x,top+(int)y,color,a);
