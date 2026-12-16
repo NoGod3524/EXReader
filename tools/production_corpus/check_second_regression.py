@@ -19,6 +19,7 @@ EXACT_RUNS = {
     "groups": ("fa26de5c32f150125e3aa8b7a2a03f3c37eb7b8e", "base24.dll"),
     "curves": ("15c6fd9a0972a9f03b2a2a78dd9be08cb31bea0e", "base25.dll"),
     "fontreuse": ("88cef799ef4925f1fa5c039665cca42a50f420b0", "base26.dll"),
+    "texels": ("30fe0f5d513c0d492efa0964d3b083ff6e6c356c", "base27.dll"),
 }
 
 

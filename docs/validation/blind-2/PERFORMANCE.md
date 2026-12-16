@@ -2,6 +2,54 @@
 
 Yinuo Xu · 2026-12-15
 
+## Complex figures and palettes · 2026-12-16 UTC
+
+[Engine 30fe0f5d5](https://github.com/NoGod3524/EXReader/commit/30fe0f5d5) was paired with a Release rebuild of [d28b69883](https://github.com/NoGod3524/EXReader/commit/d28b69883). In acl24-0003 the same ICC profile underlies several different indexed figures on page 2. On page 16 the soft masks include a black matte. For a strongly reduced image, many of the full-resolution samples never contribute to a pixel.
+
+The bitmap canvas can now keep noninterpolated, 8-bit RGB or gray samples with a soft mask in the original layout. The same four sampling positions are used. When both layers use matching nearest samples, the renderer removes the matte and rounds to a byte before applying mask opacity. The decoded stream must still be complete and the RGBA memory and per-row work charges remain. Public image consumers still get RGBA. The decoder also reuses equal indexed rows and averages complete 4 by 4 RGB boxes with integer sums. An operation can reuse one RGB profile across indexed palettes, each with its own lookup table.
+
+### Whole-document comparison
+
+Both measurements use the frozen 40-document, 595-page Windows x64 panel at 640 px. [Fresh processes](native-texels.jsonl) timed two visits after warm-up. The [eight rotations](repeat-texels.jsonl) used resident engines with alternating order. Each row gives the nearest ranks of the 40 document medians, then their sum. P95 is the third slowest and P99 the maximum.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 137.15 / 466.05 / 510.56 | 7.151 | 135.32 / 427.13 / 490.23 | 6.982 |
+| EXReader after | 131.16 / 450.11 / 498.55 | 7.251 | 135.06 / 414.48 / 484.18 | 6.912 |
+| PDFium | 144.50 / 379.38 / 569.07 | 7.507 | 151.50 / 366.72 / 605.25 | 7.129 |
+| MuPDF | 151.26 / 406.25 / 646.99 | 8.159 | 163.65 / 378.41 / 566.76 | 7.478 |
+
+The rotated run reduced P95 by 3.0%, P99 by 1.2% and summed time by 1.0%. The candidate was faster on 22 documents against the previous version, 24 against PDFium and 27 against MuPDF. Both references retained lower P95. In fresh processes the candidate improved P95 and P99 but added 100 ms to the total. Two timed visits to prices-0003 took 321.8 and 486.6 ms. In the rotations its median was within 1 ms of the baseline. On prices-0002 the median improved despite a win in only one of eight paired rounds, so the lower median alone gives weak evidence for that table.
+
+| Document | Before (ms) | After (ms) | PDFium (ms) | MuPDF (ms) | Faster than before |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 283.68 | 278.89 | 309.48 | 378.41 | 7 / 8 |
+| acl24-0003 | 490.23 | 414.48 | 366.72 | 517.15 | 8 / 8 |
+| acl24-0016 | 256.95 | 260.07 | 164.00 | 197.77 | 3 / 8 |
+| alg-0007 | 427.13 | 424.04 | 332.96 | 332.10 | 5 / 8 |
+| prices-0002 | 336.85 | 318.71 | 315.72 | 313.08 | 1 / 8 |
+| prices-0003 | 311.21 | 311.92 | 278.16 | 272.11 | 5 / 8 |
+| prices-0016 | 371.76 | 363.60 | 328.78 | 355.40 | 3 / 8 |
+| register39-0003 | 441.90 | 484.18 | 605.25 | 566.76 | 3 / 8 |
+
+The figures above are rotated medians. The 15.5% reduction on acl24-0003 held across all eight comparisons. The slowest document changed from acl24-0003 to register39-0003. That scan was 42.28 ms slower in the rotations and 15.94 ms faster in fresh processes.
+
+A separate [fixed-core check](pinned-texels.csv) used the same verified DLLs and 640 px width. Both EXReader versions were pinned to Windows logical processor 6. After one warm-up each, the order alternated for twelve timed opens and whole-document renders per version. Every page matched the reference dimensions and RGBA digest. This selected subset is for diagnosing scheduler variation and does not replace the 40-document ranks.
+
+| Document | Before (ms) | After (ms) | Change | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| register39-0003 | 443.57 | 444.61 | +0.2% | 7 / 12 |
+| register39-0024 | 353.40 | 356.44 | +0.9% | 3 / 12 |
+| prices-0002 | 322.55 | 320.61 | -0.6% | 5 / 12 |
+| prices-0003 | 328.04 | 328.25 | +0.1% | 6 / 12 |
+| prices-0016 | 339.38 | 337.19 | -0.6% | 6 / 12 |
+| acl24-0003 | 500.72 | 453.20 | -9.5% | 12 / 12 |
+| alg-0007 | 452.25 | 448.04 | -0.9% | 8 / 12 |
+
+On the fixed core, acl24-0003 improved in every pair. The two scans and three price tables were within 1% of their respective baselines. These trials did not reproduce the 42 ms slowdown.
+
+The [full regression](regression-texels.jsonl) matched the previous pixel and text digests for all 2,000 documents and 40,280 pages. The same seven white pages and single source replacement character were retained. The native suite passed 605 tests. The image tests compare compact and full storage at five transforms and three matte settings, check cancellation and work limits, and cover palette reuse, partial bands and PNG predictors. A local C comparison checked all 16,777,216 byte combinations of source, gray mask and per-channel matte against the previous conversion order with no mismatches. The Emscripten 4.0.21 rebuild used another size optimization pass after Asyncify. The 2,430,581-byte module (1,045,047 Brotli) passed reader, worker and range tests under Node. The release binaries were unchanged.
+
 ## Embedded font and table rendering · 2026-12-16 UTC
 
 [Engine 88cef799e](https://github.com/NoGod3524/EXReader/commit/88cef799e) was compared with a local Release rebuild of [2cb5d6415](https://github.com/NoGod3524/EXReader/commit/2cb5d6415). Immutable, in-memory PDFs can reuse successful Type 1 checks and a bounded set of untransformed glyph outlines. The outline path reserves the usual face slot and work before a hit, and opens the face on demand. Small embedded glyphs with different horizontal fits restart from unrounded design points. Cubic subdivision retains the right half of the curve while following the left. Short scanlines handle a single span directly.

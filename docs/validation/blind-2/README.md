@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Complex figures and palettes
+
+The [figure update](https://github.com/NoGod3524/EXReader/commit/30fe0f5d5) preserved every pixel and text digest across [2,000 PDFs and 40,280 pages](regression-texels.jsonl) and passed 605 native tests. In [eight whole-document rotations](repeat-texels.jsonl), P95 fell from 427.13 to 414.48 ms and P99 from 490.23 to 484.18 ms. [Fresh processes](native-texels.jsonl) also improved both tail ranks but took longer in total. The [performance report](PERFORMANCE.md#complex-figures-and-palettes--2026-12-16-utc) includes the per-document results.
+
 ### Embedded font and table rendering
 
 The [font and outline update](https://github.com/NoGod3524/EXReader/commit/88cef799e) passed 605 native tests. The [full run](regression-fontreuse.jsonl) preserved all 2,000 ordered pixel and text digests across 40,280 pages, including the seven white pages and the single source U+FFFD. The [fresh-process panel](native-fontreuse.jsonl) and [eight rotations](repeat-fontreuse.jsonl) use the same 40 documents. In the rotations P95 moved from 429.42 to 425.62 ms and P99 from 540.91 to 475.77 ms. In fresh processes P99 increased. See the [timings and individual documents](PERFORMANCE.md#embedded-font-and-table-rendering--2026-12-16-utc).
