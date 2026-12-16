@@ -119,11 +119,12 @@ def check_first_page():
     return actual
 
 
-FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6, "colorrows": 6}
+FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6, "colorrows": 6, "fax": 6}
 
 
 FOCUS_FILES = {
     "colorrows": ["acl24-0139", "acl24-0006"],
+    "fax": ["prices-0043", "prices-0181", "prices-0160", "prices-0240", "rieti-0117", "rieti-0124"],
 }
 
 

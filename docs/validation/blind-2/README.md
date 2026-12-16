@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Packed scans and one-bit stencil expansion
+
+[Packed scans and stencil expansion](https://github.com/NoGod3524/EXReader/commit/b3edebca4ea112b1672347ef77dd6c6a9b2e6074) reduced the sum of whole-document medians by 42.1% on [six selected files](focus-fax.jsonl). Every paired trial improved. The original panel's total changed by less than 6 ms in each rotation. Whole-document P95 / P99 for the original 40 files measured 295.27 / 375.79 ms in [eight rotations](repeat-fax.jsonl), 337.14 / 439.01 ms on [one processor](fixed-fax.jsonl) and 329.50 / 421.76 ms with [fresh workers](native-fax.jsonl). All 605 tests passed and [2,000 documents](regression-fax.jsonl) matched the prior build. [Full comparison](PERFORMANCE.md#packed-scans-and-one-bit-stencil-expansion--2026-12-16-utc).
+
 ### ICC image rows and repeated samples
 
 [ICC row and batch reuse](https://github.com/NoGod3524/EXReader/commit/954b7fde30a0e570199898d7bf50902d871e8d92) cut median time by 20.7% and 31.1% on [two long papers](focus-colorrows.jsonl). Both remained slower than PDFium and MuPDF. On the main panel, unpinned P95 rose by 3.67 ms while P99 fell by 13.59 ms. Whole-document P95 / P99 for the original 40 files measured 333.58 / 388.01 ms in [eight rotations](repeat-colorrows.jsonl), 332.23 / 453.93 ms on [one processor](fixed-colorrows.jsonl) and 326.84 / 427.51 ms with [fresh workers](native-colorrows.jsonl). All 605 tests passed and [2,000 documents](regression-colorrows.jsonl) matched the prior build. [Full comparison](PERFORMANCE.md#icc-image-rows-and-repeated-samples--2026-12-16-utc).

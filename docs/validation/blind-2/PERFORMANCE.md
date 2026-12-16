@@ -2,6 +2,80 @@
 
 Yinuo Xu · 2026-12-15
 
+## Packed scans and one-bit stencil expansion · 2026-12-16 UTC
+
+Windows x64 Release build [b3edebca4](https://github.com/NoGod3524/EXReader/commit/b3edebca4ea112b1672347ef77dd6c6a9b2e6074) compared with [854867882](https://github.com/NoGod3524/EXReader/commit/8548678828fde6039b7b3c9e6bbc4bbefc8d0742).
+
+Dense price tables and scanned papers spend time at different stages. Some files contain large one-bit strips that are reduced to the preview grid. Smaller strips can reach the full RGBA stencil expansion path. This change addresses both paths without changing the sampling grid.
+
+The Group 3 and 4 decoder records the columns where color actually changes. It writes black spans directly into packed output, then applies the requested polarity and masks unused bits in the final byte. Zero-length runs still advance the bit reader and switch the pen. A short lookup built from the existing white and black code trees accelerates frequent prefixes on larger inputs. The tree reader still handles long codes and the end of the buffer.
+
+The reference line starts white. Two-dimensional strips store alternating change locations plus three sentinels per row. For wide strips this costs four bytes per column plus twelve bytes, up from two bytes per column, with one allocation for both rows. Widths up to 256 use local storage. One-dimensional and single-row strips need no separate heap space for change locations. The preview has a fixed 2,049-entry prefix array for inputs up to 16,384 pixels wide.
+
+The preview uses cumulative counts for whole source bytes. At fractional edges it adds only the relevant bits of the boundary byte, using the same integer area weights. Identical adjacent rows reuse horizontal sums. Each row retains its sampling charge and cancellation checks. For full-size stencils a 16-entry table converts four bits at a time into complete RGBA samples, including RGB beneath zero alpha.
+
+In development, replacing the decoder alone reduced the median for prices-0181 from 750.57 to 420.60 ms. On prices-0043, the same change only reduced 669.18 to 569.23 ms. Testing four-pixel stencil expansion alone on the latter reduced 686.68 to 480.57 ms. The combined portable implementation won 36 of 36 pairs on six documents. The sum of their medians fell from 8.046 to 4.769 s. On three files, adding SSE2 to the prefix step saved 14.14 ms in total across a separate set of ten-round medians that summed to 1900.03 ms. The portable version was retained.
+
+The [fresh workers](native-fax.jsonl) and [eight rotations](repeat-fax.jsonl) measured opening and rendering all 595 pages of 40 documents to RGBA at 640 px wide. P95 is the third slowest document and P99 is the slowest. Each sum uses per-document medians.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 127.24 / 366.20 / 522.74 | 6.243 | 124.53 / 293.50 / 382.22 | 5.320 |
+| EXReader after | 132.76 / 329.50 / 421.76 | 5.949 | 122.95 / 295.27 / 375.79 | 5.325 |
+| PDFium | 141.16 / 400.79 / 587.23 | 7.345 | 125.59 / 350.33 / 543.01 | 6.504 |
+| MuPDF | 153.23 / 408.98 / 557.07 | 7.803 | 133.61 / 356.96 / 511.59 | 6.823 |
+
+The fresh-process tail is sensitive to one slow reference run. On register39-0024 the earlier library took 567.19 and 478.28 ms for the two timed opens and renders. Its unpinned eight-round median was 293.50 ms. The approximately 101 ms drop in fresh P99 did not repeat. The two builds' unpinned totals differed by 5.56 ms. In those rotations P95 increased by 1.77 ms and P99 fell by 6.43 ms. The three usual price tables moved by less than 2 ms each. Fresh first-page P95 / P99 went from 57.05 / 67.56 to 49.63 / 63.92 ms.
+
+The [fixed-core rotation](fixed-fax.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 141.83 | 334.70 | 440.01 | 6.214 | 20 / 40 |
+| EXReader after | 139.89 | 337.14 | 439.01 | 6.211 | — |
+| PDFium | 148.54 | 423.97 | 642.75 | 7.298 | 33 / 40 |
+| MuPDF | 143.47 | 397.66 | 609.68 | 7.806 | 36 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 224.65 → 231.58 | 4 / 8 | 262.91 → 261.33 | 5 / 8 | 321.88 / 397.20 |
+| acl24-0003 | 308.08 → 308.68 | 3 / 8 | 347.97 → 350.86 | 2 / 8 | 373.22 / 549.00 |
+| acl24-0016 | 172.10 → 173.72 | 3 / 8 | 194.87 → 198.54 | 2 / 8 | 174.89 / 212.85 |
+| alg-0007 | 258.22 → 259.95 | 3 / 8 | 291.28 → 289.83 | 6 / 8 | 324.06 / 335.71 |
+| prices-0002 | 227.47 → 227.72 | 4 / 8 | 263.46 → 263.08 | 3 / 8 | 292.60 / 284.09 |
+| prices-0003 | 243.88 → 244.77 | 5 / 8 | 289.39 → 286.30 | 5 / 8 | 288.40 / 281.53 |
+| prices-0016 | 234.46 → 232.93 | 5 / 8 | 256.23 → 260.21 | 3 / 8 | 281.23 / 278.42 |
+| register39-0003 | 382.22 → 375.79 | 5 / 8 | 440.01 → 439.01 | 3 / 8 | 642.75 / 609.68 |
+
+On the fixed processor the two sums differed by 3.33 ms. The new library was faster on 20 of 40 documents, with P95 up 2.44 ms and P99 down 1.00 ms. These numbers give no evidence of an overall gain on this panel. Both tail measurements stayed below the corresponding PDFium and MuPDF times.
+
+The [targeted diagnostic run](focus-fax.jsonl) used the same four libraries on logical processor 6. Each file has a warm-up and eight balanced rounds. Bitmap times stop when rendering produces each native bitmap. RGBA times also include the adapter's conversion and copy. Both include opening and page geometry. Each row reports the median for a whole document. Faster counts pairs where EXReader beat its previous build.
+
+| Document | Pages | Output | Before (ms) | After (ms) | Faster | PDFium (ms) | MuPDF (ms) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| prices-0043 | 34 | RGBA | 662.03 | 355.46 | 8 / 8 | 391.35 | 392.21 |
+| prices-0043 | 34 | Bitmap | 637.14 | 330.04 | 8 / 8 | 286.94 | 276.39 |
+| prices-0181 | 34 | RGBA | 760.75 | 399.41 | 8 / 8 | 587.87 | 588.86 |
+| prices-0181 | 34 | Bitmap | 736.71 | 373.94 | 8 / 8 | 484.79 | 479.58 |
+| prices-0160 | 35 | RGBA | 665.14 | 353.47 | 8 / 8 | 388.30 | 390.59 |
+| prices-0160 | 35 | Bitmap | 637.86 | 328.32 | 8 / 8 | 287.34 | 278.99 |
+| prices-0240 | 36 | RGBA | 770.51 | 403.85 | 8 / 8 | 591.82 | 613.85 |
+| prices-0240 | 36 | Bitmap | 743.33 | 376.58 | 8 / 8 | 489.39 | 492.08 |
+| rieti-0117 | 56 | RGBA | 2350.21 | 1078.35 | 8 / 8 | 1507.30 | 1559.81 |
+| rieti-0117 | 56 | Bitmap | 2298.06 | 1028.12 | 8 / 8 | 1321.83 | 1352.70 |
+| rieti-0124 | 30 | RGBA | 2780.69 | 2035.35 | 8 / 8 | 2675.79 | 1489.59 |
+| rieti-0124 | 30 | Bitmap | 2754.97 | 2010.02 | 8 / 8 | 2526.95 | 1377.10 |
+
+The six selected documents improved in all 48 paired rounds. The sum of RGBA medians fell 42.1%, from 7.989 to 4.626 s. The four price tables improved by 46.3% to 47.6%. All six finished ahead of PDFium and five ahead of MuPDF. MuPDF retained a 546 ms lead on rieti-0124. The first pages changed by less than half a millisecond each. PDFium opened both papers to their first complete page substantially faster.
+
+When timing stopped at bitmap creation, EXReader led both alternatives on three of the six documents. On prices-0043 and prices-0160 it trailed by 41 to 54 ms. The bitmap totals were 4.447 s for EXReader, 5.397 s for PDFium and 4.257 s for MuPDF. These documents were chosen for diagnosis and do not represent an independent sample.
+
+New native tests check a 101-column strip with horizontal, vertical and pass modes, both bit polarities, optional byte alignment and truncated input. Another compares odd-width scans against an independent integer grid. A third checks transparent stencil pixels, a short work budget and cancellation. All three also passed on the original code.
+
+The decoder comparison covered 80,000 cases per variant. The reference completed 15,972 cases, reached the work limit on 16,000, cancelled 15,993 and reported format errors on 32,035. In 29 generated Group 3 cases, byte padding can also be read as end-of-line bits. For those cases the comparison used the original decoder’s result. Status, message, bytes consumed, work, polls and output matched. Both vector and portable preview builds matched on 12,000 cases, including 448,897 repeated rows. The stencil comparison covered 32,000 cases, including 24,952 completed images, 4,157 limits and 2,891 cancellations.
+
+All 605 native tests passed. The [full regression](regression-fax.jsonl) matched all pixel and text digests for 2,000 documents and 40,280 pages, including seven white pages and one existing U+FFFD. The WASM module measured 2,418,909 bytes raw and 1,030,602 bytes with Brotli. Direct and worker rendering, streaming, teardown and cancellation passed under Node. Checked-in release bundles are unchanged.
+
 ## ICC image rows and repeated samples · 2026-12-16 UTC
 
 Windows x64 Release build [954b7fde3](https://github.com/NoGod3524/EXReader/commit/954b7fde30a0e570199898d7bf50902d871e8d92) compared with [081bf21ce](https://github.com/NoGod3524/EXReader/commit/081bf21ced4d295a10a6407fc1718238a5d028df).
