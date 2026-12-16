@@ -50,6 +50,7 @@ struct exr_pdf_file {
   void *palette_profile;void (*palette_profile_free)(void *);uint32_t palette_stream;
   void *glyph_cache,*type1_cache;
   void *outline_cache;void (*outline_cache_free)(void *);
+  void *face_cache;void (*face_cache_free)(void *);
   exr_buffer_pool buffer_pool;
 };
 typedef struct { exr_pdf_file *file; const unsigned char *data; size_t size,at; } parser;
@@ -707,6 +708,7 @@ void exr_pdf_close(exr_pdf_file *f) {
   if(f->cmyk_profile_free) f->cmyk_profile_free(f->cmyk_profile);
   if(f->palette_profile) f->palette_profile_free(f->palette_profile);
   if(f->outline_cache_free) f->outline_cache_free(f->outline_cache);
+  if(f->face_cache_free) f->face_cache_free(f->face_cache);
   free(f->glyph_cache);free(f->type1_cache);
   exr_buffer_pool_clear(&f->buffer_pool);
   for(i=0;i<f->stream_count;i++) { free(f->streams[i].decoded); free(f->streams[i].objects); free(f->streams[i].offsets); }
@@ -1254,6 +1256,10 @@ void **exr_pdf_glyph_cache_slot(exr_pdf_file *f) { return &f->glyph_cache; }
 void **exr_pdf_outline_cache_slot(exr_pdf_file *f,void (*release)(void *)) {
   if(!f || !f->data || f->ranges || !release) return NULL;
   f->outline_cache_free=release;return &f->outline_cache;
+}
+void **exr_pdf_face_cache_slot(exr_pdf_file *f,void (*release)(void *)) {
+  if(!f || !f->data || f->ranges || !release) return NULL;
+  f->face_cache_free=release;return &f->face_cache;
 }
 void **exr_pdf_type1_cache_slot(exr_pdf_file *f) {
   return f && f->data && !f->ranges ? &f->type1_cache : NULL;

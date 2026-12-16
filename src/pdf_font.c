@@ -826,8 +826,8 @@ uint32_t exr_pdf_supplement_scalar(const exr_pdf_font *font,unsigned code) {
 }
 /* For simple Type 1 fonts with an explicit base encoding or ToUnicode,
    inspection can only validate the program and supply extra scalars.
-   Dictionaries are stable within a file. Never retain stream pointers,
-   charmaps or FreeType objects across operations. */
+   Dictionaries are stable within a file. This inspection cache retains
+   no stream pointers, charmaps or FreeType objects. */
 typedef struct {
   size_t bytes;
   uint32_t dict,has_supplement;

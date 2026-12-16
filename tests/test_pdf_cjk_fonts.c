@@ -413,7 +413,49 @@ static void punctuation(FT_Library library,const char *dir) {
   }
   release(&h); release(&v); free(data);
 }
-static void type1_reuse(const char *dir) {
+static int check_book_cancel(void *opaque) {
+  unsigned *ticks=opaque;(*ticks)++;
+  return 0;
+}
+static void compare_book_face(FT_Library library,document *d,exr_pdf_character ch,unsigned cycle) {
+  void **storage=exr_pdf_face_cache_slot(d->file,exr_pdf_book_faces_free);
+  exr_pdf_face *ordinary=NULL,*warm=NULL,*shared=NULL;
+  CHECK(storage);
+  OK(exr_pdf_face_open(library,d->font,NULL,&ordinary,NULL,&error));
+  OK(exr_pdf_face_open_page(library,d->font,NULL,NULL,&warm,NULL,&error,storage));
+  CHECK(*storage && exr_pdf_face_memory(ordinary)==exr_pdf_face_memory(warm));
+  /* Sharing a program must keep the client wrapper usable after the
+     first caller closes its own wrapper. */
+  OK(exr_pdf_face_open_page(library,d->font,NULL,warm,&shared,NULL,&error,storage));
+  exr_pdf_face_close(warm);
+  CHECK(glyph(ordinary,&ch)==glyph(shared,&ch));
+  CHECK(outline_width(ordinary,&ch)==outline_width(shared,&ch));
+  for(unsigned i=0;i<8;i++) {
+    double m[]={.01+i*.001,0,0,-.012,i*.125+cycle,8.5-cycle*.0625};
+    exr_raster_work wa={0},wb={0};exr_bitmap a,b;int ax,ay,bx,by;
+    OK(exr_pdf_face_mask(ordinary,&ch,m,&a,&ax,&ay,&wa,NULL,&error));
+    OK(exr_pdf_face_mask(shared,&ch,m,&b,&bx,&by,&wb,NULL,&error));
+    CHECK(a.channels==1 && b.channels==1 && a.width && a.height);
+    CHECK(wa.used==wb.used && a.width==b.width && a.height==b.height && ax==bx && ay==by);
+    for(unsigned j=0;j<a.height;j++) CHECK(!memcmp(a.pixels+j*a.stride,b.pixels+j*b.stride,a.width));
+  }
+  if(cycle==1) {
+    /* Exhaust the slots with live clients. No borrowed bytes may be freed
+       while another resource can still access its glyph program. */
+    exr_pdf_face *others[40];
+    for(unsigned i=0;i<COUNT(others);i++)
+      OK(exr_pdf_face_open_page(library,d->font,NULL,NULL,others+i,NULL,&error,storage));
+    for(unsigned i=0;i<COUNT(others);i++) {
+      CHECK(glyph(others[i],&ch)==glyph(ordinary,&ch));
+      exr_pdf_face_close(others[i]);
+    }
+    CHECK(outline_width(ordinary,&ch)==outline_width(shared,&ch));
+  }
+  exr_pdf_face_close(shared);
+  exr_pdf_face_close(ordinary);
+  exr_pdf_end_book_faces(storage);
+}
+static void type1_reuse(FT_Library library,const char *dir) {
   size_t size;
   unsigned char *data=fixture(dir,"pdf-cubic.otf",&size);
   const char *dict="/Subtype /Type1 /BaseFont /ABCDEF+EXRPDFTest /FirstChar 81 /LastChar 81 /Widths [500] "
@@ -426,6 +468,7 @@ static void type1_reuse(const char *dir) {
     CHECK(exr_pdf_font_description(d.font)->program_size==size);
     exr_pdf_character ch=one(&d,"Q",1);
     CHECK(ch.width==500 && !strcmp(ch.text.utf8,"Q"));
+    compare_book_face(library,&d,ch,i);
     exr_pdf_font_close(d.font);d.font=NULL;exr_pdf_operation_end(d.file);
   }
   exr_fixed_document *pdf=NULL;
@@ -437,6 +480,28 @@ static void type1_reuse(const char *dir) {
   CHECK(ink>10);
   OK(exr_fixed_render(pdf,0,1,NULL,&again,&error));
   CHECK(first.width==again.width && first.height==again.height && first.stride==again.stride &&
+        !memcmp(first.pixels,again.pixels,first.stride*first.height));
+  exr_bitmap_free(&again);
+  /* Active callbacks take the original cold path. Switching back after
+     a scaled draw must not inherit a transform or stale glyph metrics. */
+  unsigned ticks=0;
+  exr_fixed_render_options polling={.channels=4,.background=0xffffffff,
+                                    .control={.context=&ticks,.cancelled=check_book_cancel}};
+  OK(exr_fixed_render_ex(pdf,0,1,&polling,&again,&error));
+  CHECK(ticks>0 && again.width==first.width && again.height==first.height && first.stride==again.stride &&
+        !memcmp(first.pixels,again.pixels,first.stride*first.height));
+  exr_bitmap_free(&again);
+  /* Supplying zeroed options requests a transparent background. */
+  exr_fixed_render_options transparent={0};
+  exr_bitmap clear={0};polling.background=0;
+  OK(exr_fixed_render(pdf,0,1,&transparent,&clear,&error));
+  OK(exr_fixed_render_ex(pdf,0,1,&polling,&again,&error));
+  CHECK(clear.width==again.width && clear.height==again.height && clear.stride==again.stride &&
+        !memcmp(clear.pixels,again.pixels,clear.stride*clear.height));
+  exr_bitmap_free(&clear);exr_bitmap_free(&again);
+  OK(exr_fixed_render(pdf,0,1.25,NULL,&again,&error));exr_bitmap_free(&again);
+  OK(exr_fixed_render(pdf,0,1,NULL,&again,&error));
+  CHECK(again.width==first.width && again.height==first.height && again.stride==first.stride &&
         !memcmp(first.pixels,again.pixels,first.stride*first.height));
   exr_bitmap_free(&again);
   exr_fixed_render_options limited={.work_budget=1};
@@ -690,7 +755,7 @@ int main(int argc,char **argv) {
   predefined(); collections(); overrides();
   public_cjk(library,argv[1]); substitute_cids(library,argv[1]); punctuation(library,argv[1]); embedded(library,argv[1]);
   complex_outlines(library,argv[1]);
-  recovery(library,argv[1]); standard(library,argv[1]); type1_reuse(argv[1]);
+  recovery(library,argv[1]); standard(library,argv[1]); type1_reuse(library,argv[1]);
   FT_Done_FreeType(library);
   printf("%u PDF CJK, subset and Standard-14 checks passed\n",checks);
   return 0;

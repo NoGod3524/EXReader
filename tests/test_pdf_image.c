@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "exreader.h"
 #include "../src/pdf_raster_internal.h"
+#include "../src/canvas_internal.h"
 #include "../src/pdf_function_internal.h"
 #include "cmyk_reference.h"
 #if defined(__SSE2__) || defined(_M_X64)
@@ -897,6 +898,52 @@ static void duplicate_masked_preview(void) {
   for(unsigned i=0;i<4;i++) exr_pdf_image_release(textures[i]);
   exr_pdf_close(file);
 }
+static int stop_in_glyph(void *data) { return ++*(int *)data==4; }
+/* A fully covered clip with no solid bounds forces the normal pixel
+   loop. Repeated draws cross from clear pixels to overlapping glyphs. */
+static void glyph_rows(void) {
+  exr_canvas *fast=NULL,*ref=NULL;
+  exr_canvas_config config={.width=8,.height=8,.background=0xffffffff};
+  OK(exr_canvas_create(&config,&fast,&error));
+  OK(exr_canvas_create(&config,&ref,&error));
+  unsigned char image[13*19+1],lut[256],white[9*8];
+  exr_clip_mask all={.bitmap={8,8,9,white,1}};
+  memset(white,255,sizeof(white));ref->clip=&all;
+  for(unsigned i=0;i<sizeof(image);i++) image[i]=i%5 ? (unsigned char)(37*i) : 0;
+  for(unsigned i=0;i<256;i++) lut[i]=(unsigned char)(i%11 ? 17*i : 0);
+  for(unsigned trial=0;trial<768;trial++) {
+    exr_bitmap mask={1+trial%13,1+(trial/13)%13,19,image+1,1};
+    unsigned type=(trial/5)%6;
+    uint32_t color=trial%4==1 ? 0x035ba2ffu : trial%4==2 ? 0x1937a289u : 255u;
+    int x=(int)(trial%7)-3,y=(int)((trial/7)%7)-2;
+    fast->opaque_background=ref->opaque_background=(trial>>1)&1;
+    for(int j=0;j<8;j++) for(int i=0;i<8;i++) {
+      unsigned char *p=fast->bitmap.pixels+j*fast->bitmap.stride+4*i;
+      for(unsigned k=0;k<4;k++) p[k]=(unsigned char)(trial+17*k+31*i+53*j);
+      if(type<2) memset(p,type ? 255 : 0,4);
+      else if(type<4) p[3]=type==2 ? 0 : 255;
+      else if(i!=4) memset(p,type==4 ? 255 : 0,4);
+    }
+    size_t size=fast->bitmap.stride*8;
+    memcpy(ref->bitmap.pixels,fast->bitmap.pixels,size);
+    lut[0]=trial%17 ? 0 : 99;
+    for(int repeat=0;repeat<2;repeat++) {
+      const unsigned char *curve=trial%3 ? lut : NULL;
+      OK(exr_canvas_glyph_mask(fast,&mask,x+repeat,y,color,curve,&error));
+      OK(exr_canvas_glyph_mask(ref,&mask,x+repeat,y,color,curve,&error));
+      CHECK(fast->work.used==ref->work.used && !memcmp(fast->bitmap.pixels,ref->bitmap.pixels,size));
+    }
+  }
+  exr_bitmap mask={8,8,19,image+1,1};
+  int a=0,b=0;
+  fast->control=(exr_control){.cancelled=stop_in_glyph,.context=&a};
+  ref->control=(exr_control){.cancelled=stop_in_glyph,.context=&b};
+  CHECK(exr_canvas_glyph_mask(fast,&mask,0,0,255,NULL,&error)==EXR_CANCELLED);
+  CHECK(exr_canvas_glyph_mask(ref,&mask,0,0,255,NULL,&error)==EXR_CANCELLED);
+  CHECK(a==4 && b==4 && fast->work.used==ref->work.used &&
+        !memcmp(fast->bitmap.pixels,ref->bitmap.pixels,fast->bitmap.stride*8));
+  ref->clip=NULL;exr_canvas_free(ref);exr_canvas_free(fast);
+}
 static void repeated_palette_rows(void) {
   unsigned char indices[4][81]={0};
   memset(indices[2]+32,255,49);memcpy(indices[3],indices[2],81);
@@ -1308,6 +1355,7 @@ int main(int argc,char **argv) {
   gradient_segments();
   stencil_delimiter();
   raster_delimiter();
+  glyph_rows();
   repeated_palette_rows();
   compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray",0);
   compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0 0 0]",1);

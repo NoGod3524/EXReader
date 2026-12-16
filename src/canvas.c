@@ -658,6 +658,42 @@ exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int 
     return finish(c,exr_fail(e,EXR_LIMIT,"Glyph mask exceeds work budget"),e);
   mark_area(c,left,top,right,bottom);
   int unclipped=clip_covers_box(c->clip,left,top,right,bottom);
+  if(unclipped && color==255 && c->bitmap.channels==4 && (!coverage || !coverage[0])) {
+    const unsigned char *curve=c->opaque_background ? coverage : NULL;
+    for(int j=top;j<bottom;j++) {
+      if(c->control.cancelled && (status=exr_control_cancel(&c->control,e))!=EXR_OK)
+        return finish(c,status,e);
+      const unsigned char *q=mask->pixels+(size_t)(j-y)*mask->stride+(left-x);
+      unsigned char *dst=c->bitmap.pixels+(size_t)j*c->bitmap.stride+4*left;
+      for(int k=0;k<right-left;k++) {
+        unsigned a=q[k];
+        unsigned char *p=dst+4*k;
+        uint32_t old;
+        memcpy(&old,p,4);
+        if(!old) {
+          /* Black RGB is already present in a cleared RGBA pixel.
+             A zero mask leaves all four bytes unchanged. */
+          p[3]=curve ? curve[a] : (unsigned char)a;
+          continue;
+        }
+        if(!a) continue;
+        if(coverage && (curve || p[3]==255)) a=coverage[a];
+        if(old==UINT32_MAX) {
+          p[0]=p[1]=p[2]=(unsigned char)(255-a);
+          continue;
+        }
+        if(p[3]==255) {
+          unsigned t=256-a;
+          p[0]=(unsigned char)((p[0]*t)>>8);
+          p[1]=(unsigned char)((p[1]*t)>>8);
+          p[2]=(unsigned char)((p[2]*t)>>8);
+        } else if(a && !p[3]) {
+          p[0]=p[1]=p[2]=0;p[3]=(unsigned char)a;
+        } else if(a) exr_pixel(&c->bitmap,left+k,j,color,a);
+      }
+    }
+    return finish(c,EXR_OK,e);
+  }
   int black=color==255 && c->bitmap.channels==4;
   for(int j=top;j<bottom;j++) {
     const unsigned char *clip=unclipped ? NULL : exr_clip_row(c->clip,j);

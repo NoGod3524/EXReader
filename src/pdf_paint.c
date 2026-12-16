@@ -79,6 +79,7 @@ struct pdf_painter {
   small_glyph *glyphs;
   small_glyph *local_glyphs;
   exr_pdf_shape_cache *shapes;
+  void **face_storage;
   exr_draw_sink_ex sink; FT_Library library; exr_pdf_program_fn program; void *program_context; const exr_control *control; exr_raster_work *work;
   exr_icc *cmyk_profile;
   void **borrowed_slot;
@@ -580,7 +581,8 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     for(j=0;j<r->font_count;j++) if(r->fonts[j].face && exr_pdf_face_matches(r->fonts[j].face,g->font,&fallback)) {
       shared=r->fonts[j].face;break;
     }
-    status=exr_pdf_face_open_shared(r->library,g->font,&fallback,shared,&r->fonts[i].face,r->control,e); if(status!=EXR_OK) return status;
+    status=exr_pdf_face_open_page(r->library,g->font,&fallback,shared,&r->fonts[i].face,r->control,e,r->face_storage);
+    if(status!=EXR_OK) return status;
     /* A deferred Type 1 face has a fixed charge, independent of sharing.
        Only CID faces allocate a variable-size index. */
     if(i==r->font_count) {
@@ -611,8 +613,8 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     small_glyph *slot=NULL;
     if(info->program && !info->composite && g->character.cid<256 && small_upright &&
        fabs(m[4])<9999700 && fabs(m[5])<9999700) {
-      /* Dictionary IDs are stable within a file. No pointer to a font,
-         stream or FreeType allocation outlives the current operation. */
+      /* Dictionary IDs are stable within a file. The bitmap slots do
+         not borrow page-local font, stream or FreeType allocations. */
       if(!r->glyphs) {
         void **cache=exr_pdf_glyph_cache_slot(r->file);
         if(!*cache) *cache=calloc(4096,sizeof(*r->glyphs));
@@ -1246,10 +1248,13 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   if(initial) memcpy(r.initial,initial,sizeof(r.initial));
   memcpy(r.clip_matrix,r.initial,sizeof(r.initial));
   r.tile=EXR_PDF_NONE;r.parent=active_painter;active_painter=&r;
+  if(bitmap_canvas && !r.parent && (!control || (!control->cancelled && !control->progress)))
+    r.face_storage=exr_pdf_face_cache_slot(file,exr_pdf_book_faces_free);
   status=exr_pdf_draw_ops(file,resources,content,size,initial,&callbacks,&r,control,e);
   active_painter=r.parent;
   while(r.group_depth) { exr_error cleanup={0};exr_status closed=end_layer_event(&r,0,&cleanup);if(status==EXR_OK && closed!=EXR_OK) { status=closed;if(e) *e=cleanup; } }
   for(i=0;i<r.font_count;i++) exr_pdf_face_close(r.fonts[i].face);
+  exr_pdf_end_book_faces(r.face_storage);
   free(r.local_glyphs);
   free(r.shapes);
   if(r.outlines) {

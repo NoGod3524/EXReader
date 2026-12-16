@@ -40,6 +40,12 @@ exr_status exr_pdf_face_open(FT_Library library,const exr_pdf_font *font,const e
 int exr_pdf_face_matches(const exr_pdf_face *face,const exr_pdf_font *font,const exr_font_input *fallback);
 exr_status exr_pdf_face_open_shared(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
                                      const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error);
+/* Page-local wrappers must all close before ending the page. The file
+   owns a separate font library when storage is available. */
+exr_status exr_pdf_face_open_page(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
+                                  const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage);
+void exr_pdf_end_book_faces(void **slot);
+void exr_pdf_book_faces_free(void *opaque);
 void exr_pdf_face_close(exr_pdf_face *face);
 size_t exr_pdf_face_memory(const exr_pdf_face *face);
 int exr_pdf_substitute_fractional(const exr_pdf_face *face,const exr_pdf_character *ch);

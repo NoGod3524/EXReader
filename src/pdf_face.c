@@ -54,8 +54,150 @@ int exr_pdf_face_matches(const exr_pdf_face *face,const exr_pdf_font *font,const
   if(info->program) return !face->substitute && face->bytes==info->program && face->size==info->program_size && face->index==info->program_index;
   return face->substitute && fallback && face->bytes==fallback->data && face->size==fallback->size && face->index==fallback->face_index;
 }
-static exr_status open_face(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,const exr_pdf_face *shared,
-                             exr_pdf_face **out,const exr_control *control,exr_error *error) {
+#include FT_MODULE_H
+#include FT_SIZES_H
+/* Retain only small embedded, non-composite Type 1 programs. Each
+   live painter still opens an independent resource wrapper. A cache
+   miss has no impact on the normal per-page library. */
+enum { BOOK_FACE_SLOTS=32, PROGRAM_LIMIT=64*1024, BOOK_FACE_LIMIT=2*1024*1024 };
+typedef struct {
+  FT_Face face;
+  FT_CharMap original;
+  unsigned char *program;
+  size_t size;
+  uint32_t dictionary;
+  unsigned index,busy;
+  uint64_t used;
+} book_face_slot;
+typedef struct {
+  struct FT_MemoryRec_ memory;
+  FT_Library library;
+  size_t used;
+  uint64_t clock;
+  book_face_slot slots[BOOK_FACE_SLOTS];
+} book_faces;
+typedef union { max_align_t align; size_t bytes; } allocation_header;
+static void *book_allocate(FT_Memory memory,long bytes) {
+  book_faces *book=memory->user;
+  if(bytes<=0 || (size_t)bytes>SIZE_MAX-sizeof(allocation_header)) return NULL;
+  size_t n=sizeof(allocation_header)+(size_t)bytes;
+  if(n>SIZE_MAX-book->used) return NULL;
+  allocation_header *p=malloc(n);
+  if(!p) return NULL;
+  p->bytes=n;book->used+=n;
+  return p+1;
+}
+static void book_free(FT_Memory memory,void *address) {
+  if(!address) return;
+  book_faces *book=memory->user;
+  allocation_header *p=(allocation_header *)address-1;
+  book->used-=p->bytes;free(p);
+}
+static void *book_resize(FT_Memory memory,long previous,long bytes,void *address) {
+  (void)previous;
+  if(!address) return book_allocate(memory,bytes);
+  if(bytes<=0) { book_free(memory,address);return NULL; }
+  if((size_t)bytes>SIZE_MAX-sizeof(allocation_header)) return NULL;
+  book_faces *book=memory->user;
+  allocation_header *p=(allocation_header *)address-1;
+  size_t n=sizeof(allocation_header)+(size_t)bytes,old=p->bytes;
+  if(n>SIZE_MAX-(book->used-old)) return NULL;
+  p=realloc(p,n);
+  if(!p) return NULL;
+  p->bytes=n;book->used=book->used-old+n;
+  return p+1;
+}
+static void book_discard(book_faces *book,book_face_slot *entry) {
+  if(entry->face) FT_Done_Face(entry->face);
+  book->used-=entry->size;free(entry->program);
+  *entry=(book_face_slot){0};
+}
+void exr_pdf_book_faces_free(void *opaque) {
+  book_faces *book=opaque;
+  if(!book) return;
+  for(unsigned i=0;i<BOOK_FACE_SLOTS;i++) book_discard(book,book->slots+i);
+  if(book->library) FT_Done_Library(book->library);
+  free(book);
+}
+static book_faces *book_create(void) {
+  book_faces *book=calloc(1,sizeof(*book));
+  if(!book) return NULL;
+  book->used=sizeof(*book);
+  book->memory=(struct FT_MemoryRec_){book,book_allocate,book_free,book_resize};
+  if(FT_New_Library(&book->memory,&book->library)) { free(book);return NULL; }
+  FT_Add_Default_Modules(book->library);
+  FT_Set_Default_Properties(book->library);
+  /* Adding the default modules has no status return. A partial library
+     cannot safely stand in for the normal per-page one. */
+  if(!FT_Get_Module(book->library,"psaux") || !FT_Get_Module(book->library,"psnames") ||
+     !FT_Get_Module(book->library,"sfnt") || !FT_Get_Module(book->library,"truetype") ||
+     !FT_Get_Module(book->library,"type1") || !FT_Get_Module(book->library,"cff") ||
+     !FT_Get_Module(book->library,"pshinter") || !FT_Get_Module(book->library,"smooth")) {
+    exr_pdf_book_faces_free(book);return NULL;
+  }
+  return book;
+}
+static int book_reset(book_face_slot *entry) {
+  FT_Face ft=entry->face;
+  if(ft->charmap!=entry->original && (!entry->original || FT_Set_Charmap(ft,entry->original))) return 0;
+  FT_Set_Transform(ft,NULL,NULL);
+  /* Start each checkout with a fresh size, including private hint state. */
+  FT_Size old=ft->size,next=NULL;
+  if(!old || FT_New_Size(ft,&next)) return 0;
+  if(FT_Activate_Size(next)) { FT_Done_Size(next);return 0; }
+  return FT_Done_Size(old)==0;
+}
+/* Never evict a checkout until every page-local reference is closed.
+   The file owns both the library and a private copy of each program. */
+static FT_Face book_lookup(book_faces *book,const exr_pdf_font_info *info) {
+  book_face_slot *target=NULL;
+  for(unsigned j=0;j<BOOK_FACE_SLOTS;j++) {
+    book_face_slot *s=book->slots+j;
+    if(s->busy) continue;
+    if(!s->face) { if(!target || target->face) target=s;continue; }
+    if(s->dictionary==info->dictionary && s->index==info->program_index &&
+       s->size==info->program_size && !memcmp(s->program,info->program,s->size)) {
+      if(!book_reset(s)) { book_discard(book,s);return NULL; }
+      if(FT_Reference_Face(s->face)) return NULL;
+      s->used=++book->clock;s->busy=1;return s->face;
+    }
+    if(!target || s->used<target->used) target=s;
+  }
+  if(!target || book->used>BOOK_FACE_LIMIT-info->program_size) return NULL;
+  unsigned char *program=malloc(info->program_size);
+  if(!program) return NULL;
+  memcpy(program,info->program,info->program_size);
+  FT_Face ft=NULL;
+  if(FT_New_Memory_Face(book->library,program,(FT_Long)info->program_size,
+                        (FT_Long)info->program_index,&ft)) { free(program);return NULL; }
+  if(!exr_pdf_scalable_face(ft) || FT_HAS_MULTIPLE_MASTERS(ft) ||
+     book->used>SIZE_MAX-info->program_size || FT_Reference_Face(ft)) {
+    FT_Done_Face(ft);free(program);return NULL;
+  }
+  book_discard(book,target);
+  *target=(book_face_slot){ft,ft->charmap,program,info->program_size,info->dictionary,info->program_index,1,++book->clock};
+  book->used+=target->size;
+  return ft;
+}
+void exr_pdf_end_book_faces(void **slot) {
+  if(!slot || !*slot) return;
+  book_faces *book=*slot;
+  /* Includes glyph storage and driver allocations, not just source bytes.
+     Do not constrain a running render with a retention limit. */
+  for(unsigned i=0;i<BOOK_FACE_SLOTS;i++) book->slots[i].busy=0;
+  while(book->used>BOOK_FACE_LIMIT-PROGRAM_LIMIT) {
+    book_face_slot *victim=NULL;
+    for(unsigned i=0;i<BOOK_FACE_SLOTS;i++) {
+      book_face_slot *s=book->slots+i;
+      if(s->face && (!victim || s->used<victim->used)) victim=s;
+    }
+    if(!victim) break;
+    book_discard(book,victim);
+  }
+  if(book->used>BOOK_FACE_LIMIT) { exr_pdf_book_faces_free(book);*slot=NULL; }
+}
+exr_status exr_pdf_face_open_page(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
+                                  const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage) {
   const exr_pdf_font_info *info=exr_pdf_font_description(font); const unsigned char *bytes; size_t size,i; unsigned index=0; exr_pdf_face *face; exr_status status=EXR_OK;
   if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF face output");
   *out=NULL;
@@ -68,6 +210,8 @@ static exr_status open_face(FT_Library library,const exr_pdf_font *font,const ex
   }
   if(!bytes && !exr_pdf_symbol_font(info)) return exr_fail(error,EXR_FORMAT,"PDF font requires an embedded or host-provided program");
   if(bytes && (!size || size>(info->program ? EXR_MAX_TEXT : EXR_MAX_INPUT) || size>LONG_MAX)) return exr_fail(error,EXR_LIMIT,"PDF font program exceeds budget");
+  book_faces *book=storage ? *storage : NULL;
+  if(shared && book && shared->library==book->library) library=book->library;
   if(shared && (shared->library!=library || !exr_pdf_face_matches(shared,font,fallback))) return exr_fail(error,EXR_ARGUMENT,"PDF shared font program does not match");
   face=calloc(1,sizeof(*face)); if(!face) return exr_fail(error,EXR_MEMORY,"PDF face allocation failed"); face->kind=info->kind; face->flags=info->flags; face->composite=info->composite;
   face->library=library; face->bytes=bytes; face->size=size; face->index=index;
@@ -79,8 +223,18 @@ static exr_status open_face(FT_Library library,const exr_pdf_font *font,const ex
   if(shared) {
     if(FT_Reference_Face(shared->face)) { status=exr_fail(error,EXR_FORMAT,"Cannot retain shared PDF font program"); goto done; }
     face->face=shared->face;
-  } else if(FT_New_Memory_Face(library,bytes,(FT_Long)size,(FT_Long)index,&face->face)) {
-    status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
+  } else {
+    if(storage && info->program && info->kind==EXR_PDF_TYPE1 && !info->composite &&
+       size<=PROGRAM_LIMIT && index<=INT_MAX && (!control || (!control->cancelled && !control->progress))) {
+      if(!book) *storage=book=book_create();
+      if(book) {
+        face->face=book_lookup(book,info);
+        if(face->face) face->library=book->library;
+      }
+    }
+    if(!face->face && FT_New_Memory_Face(library,bytes,(FT_Long)size,(FT_Long)index,&face->face)) {
+      status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
+    }
   }
   if(!exr_pdf_scalable_face(face->face)) {
     status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
@@ -124,11 +278,11 @@ done:
 }
 exr_status exr_pdf_face_open(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
                               exr_pdf_face **out,const exr_control *control,exr_error *error) {
-  return open_face(library,font,fallback,NULL,out,control,error);
+  return exr_pdf_face_open_page(library,font,fallback,NULL,out,control,error,NULL);
 }
 exr_status exr_pdf_face_open_shared(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,const exr_pdf_face *shared,
                                      exr_pdf_face **out,const exr_control *control,exr_error *error) {
-  return open_face(library,font,fallback,shared,out,control,error);
+  return exr_pdf_face_open_page(library,font,fallback,shared,out,control,error,NULL);
 }
 /* A host substitute does not have the source font's vertical CIDs.
    Prefer Unicode vertical punctuation when the substitute provides it.
