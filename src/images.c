@@ -307,6 +307,27 @@ static unsigned char jpeg_preview_dc_sample(int dc) {
   if(value>255) return 255;
   return (unsigned char)value;
 }
+#if defined(STBI_SSE2)
+/* An all-zero AC plane reconstructs a constant block. The column pass
+   saturates only outside the output range. The row pass rounds DC/8
+   before applying the level shift and the unsigned byte clamp. */
+static void jpeg_idct_flat(stbi_uc *out,int stride,short block[64]) {
+  __m128i ac=_mm_srli_si128(_mm_loadu_si128((const __m128i *)block),2);
+  for(int i=8;i<64;i+=8) ac=_mm_or_si128(ac,_mm_loadu_si128((const __m128i *)(block+i)));
+  if(_mm_movemask_epi8(_mm_cmpeq_epi8(ac,_mm_setzero_si128()))!=65535) {
+    stbi__idct_simd(out,stride,block);
+    return;
+  }
+  unsigned char sample=jpeg_preview_dc_sample(block[0]);
+  for(int y=0;y<8;y++) memset(out+y*stride,sample,8);
+}
+#endif
+static void jpeg_setup_planes(stbi__jpeg *jpeg) {
+  stbi__setup_jpeg(jpeg);
+#if defined(STBI_SSE2)
+  if(jpeg->idct_block_kernel==stbi__idct_simd) jpeg->idct_block_kernel=jpeg_idct_flat;
+#endif
+}
 exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,uint32_t height,unsigned components,
                                    const exr_control *control,unsigned char **samples,exr_error *e) {
   jpeg_preview_layout layout;
@@ -391,7 +412,7 @@ exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
   status=exr_image_dimensions(data,size,&width,&height,e); if(status!=EXR_OK) return status;
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
   jpeg=calloc(1,sizeof(*jpeg)); if(!jpeg) return exr_fail(e,EXR_MEMORY,"JPEG component state allocation failed");
-  stbi__start_mem(&context,data,(int)size); context.img_n=0; jpeg->s=&context; stbi__setup_jpeg(jpeg);
+  stbi__start_mem(&context,data,(int)size); context.img_n=0; jpeg->s=&context; jpeg_setup_planes(jpeg);
   status=EXR_FORMAT;
   if(!stbi__decode_jpeg_image(jpeg)) goto done;
   if((components!=3 && components!=4) || context.img_n!=(int)components ||
@@ -505,7 +526,7 @@ exr_status exr_pdf_jpeg_reduce_rgb(const void *data,size_t size,uint32_t width,u
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
   jpeg=calloc(1,sizeof(*jpeg));
   if(!jpeg) return exr_fail(e,EXR_MEMORY,"JPEG component state allocation failed");
-  stbi__start_mem(&context,data,(int)size); context.img_n=0; jpeg->s=&context; stbi__setup_jpeg(jpeg);
+  stbi__start_mem(&context,data,(int)size); context.img_n=0; jpeg->s=&context; jpeg_setup_planes(jpeg);
   status=EXR_FORMAT;
   if(!stbi__decode_jpeg_image(jpeg)) goto done;
   if(context.img_n!=3 || context.img_x!=width || context.img_y!=height) goto done;

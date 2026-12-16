@@ -346,7 +346,10 @@ static void affine(void) {
     /* Compare separable opaque sampling to the generic path, including
        half-byte ties, reflections, clipped edges and an alpha transition
        that falls back to the ordinary converted-row storage. */
-    for(trial=0;trial<25;trial++) {
+    for(trial=0;trial<33;trial++) {
+      /* Include each scalar tail after a four-texel group, with stride
+         padding and a transverse alpha transition in the last pixels. */
+      color.bitmap.width=trial>=25 ? W-(trial%4) : W;
       double m[6]={trial&1 ? -132 : 132,0,0,trial&2 ? -113 : 113,
                    (trial&1 ? 132 : 0)+(trial%3)*.125,(trial&2 ? 113 : 0)+.5};
       if(trial>=17) {
@@ -362,7 +365,8 @@ static void affine(void) {
         colors[4*i]=(unsigned char)(i*17+trial);
         colors[4*i+1]=(unsigned char)(i*83+7);
         colors[4*i+2]=(unsigned char)((i&1) ? 255 : 0);
-        colors[4*i+3]=(trial&4) && i/W==H/2 ? 127 : 255;
+        colors[4*i+3]=(trial&4) && i/W==H/2 &&
+          (trial<25 || i%W+1==color.bitmap.width) ? 127 : 255;
       }
       for(i=0;i<TW*TH;i++) cover[i]=(unsigned char)(i%11 ? 255 : i);
       for(i=0;i<sizeof(drawn);i++) drawn[i]=reference[i]=(unsigned char)(i*37);
@@ -376,6 +380,7 @@ static void affine(void) {
 #endif
       CHECK(!memcmp(drawn,reference,sizeof(drawn)));
     }
+    color.bitmap.width=W;
     for(trial=0;trial<30;trial++) {
       const double *p=placements[trial%3],m[6]={p[0],0,0,p[1],p[2],p[3]};
       unsigned dst_mode=(trial/3)%5,clip_mode=(trial/15)%2;
@@ -909,6 +914,87 @@ static void repeated_palette_rows(void) {
   }
   free(image_data.pixels);exr_pdf_close(file);
 }
+/* Compare the compact nearest pair against a separately expanded RGBA
+   source and mask. Include partial masks, padding, clipped edges, flips,
+   a rotated fallback, and a budget failure on the last affected row. */
+static void nearest_pairs(void) {
+  static const double matrix[][6]={
+    {19,0,0,13,0,0},{-17,0,0,-11,18.25,12.5},{14.5,0,0,8.75,-.5,3.25},
+    {7.9,0,0,4.7,2.5,2.75},{0,10,-8,0,12,1},{11,1,-2,8,1,1}
+  };
+  unsigned char samples[31*97],mask[31*36],rgb[31*131],alpha[31*131],doubled[31*253];
+  unsigned char a[13*79],b[sizeof(a)],plain[sizeof(a)],coverage[13*22];
+  exr_vector_texture compact={0},packed_mask={0},full={0},full_mask={0},wide_mask={0};
+  compact.mask=&packed_mask;compact.mask_mode=1;
+  full.mask=&full_mask;full.mask_mode=1;
+  packed_mask.bitmap=(exr_bitmap){31,31,36,mask,1};
+  full_mask.bitmap=(exr_bitmap){31,31,131,alpha,4};
+  full.bitmap=(exr_bitmap){31,31,131,rgb,4};
+  /* Duplicating mask columns preserves every nearest tap while the
+     differing layer sizes force the general sampling loop. */
+  wide_mask.bitmap=(exr_bitmap){62,31,253,doubled,4};
+  exr_clip_mask clip={.bitmap={19,13,22,coverage,1},.dirty_right=19,.dirty_bottom=13};
+  for(unsigned i=0;i<sizeof(coverage);i++) coverage[i]=i%3 ? (unsigned char)(17*i) : 255;
+  for(unsigned n=1;n<=3;n+=2) for(unsigned pattern=0;pattern<4;pattern++) {
+    compact.bitmap=(exr_bitmap){31,31,97,samples,n};
+    compact.has_matte=pattern!=0;
+    compact.matte[0]=.3;compact.matte[1]=.7;compact.matte[2]=1;
+    for(unsigned y=0;y<31;y++) for(unsigned x=0;x<31;x++) {
+      unsigned g=pattern==0 ? 255 : pattern==1 ? 0 : pattern==2 ? 255*((x+y)%2) : (x*71+y*23)%256;
+      mask[y*36+x]=(unsigned char)g;
+      unsigned char *q=alpha+y*131+4*x,*p=rgb+y*131+4*x,*s=samples+y*97+n*x;
+      q[0]=q[1]=q[2]=(unsigned char)g;q[3]=p[3]=255;
+      memcpy(doubled+y*253+x*8,q,4);memcpy(doubled+y*253+x*8+4,q,4);
+      for(unsigned k=0;k<n;k++) s[k]=(unsigned char)(x*173+y*101+k*71);
+      for(unsigned k=0;k<3;k++) {
+        double v=s[n==1 ? 0 : k]/255.,bg=compact.matte[k];
+        if(compact.has_matte) v=g ? bg+(v-bg)/(g/255.) : 0;
+        p[k]=(unsigned char)floor(fmax(0,fmin(1,v))*255+.5);
+      }
+    }
+    for(unsigned j=0;j<sizeof(matrix)/sizeof(*matrix);j++) for(unsigned test=0;test<6;test++) {
+      exr_bitmap dst={19,13,79,a,4},ref=dst,expanded=dst;ref.pixels=b;expanded.pixels=plain;
+      exr_vector_texture slow=full;slow.mask=&wide_mask;
+      exr_raster_work wa={0},wb={0};
+      exr_composite_state gray={.gray=1};
+      exr_composite_state *state=test==4 ? &gray : NULL;
+      exr_control ca={.cancelled=cancel_after_image_work,.context=&wa};
+      exr_control cb={.cancelled=cancel_after_image_work,.context=&wb};
+      double opacity=test==2 ? .65 : 1;
+      const exr_clip_mask *m=test==1 ? &clip : NULL;
+      for(unsigned i=0;i<sizeof(a);i++) a[i]=b[i]=plain[i]=(unsigned char)(i*31+j);
+      if(test==3) {
+        OK(exr_vector_texture_blend_inks(&ref,&slow,NULL,matrix[j],1,NULL,EXR_BLEND_NORMAL,NULL,NULL,0,&wb,NULL,&error));
+        CHECK(wb.used>1);wa.limit=wb.limit=wb.used-1;wb.used=0;memcpy(b,a,sizeof(a));
+      }
+      exr_status expected=test==3 ? EXR_LIMIT : test==5 ? EXR_CANCELLED : EXR_OK;
+      CHECK(exr_vector_texture_blend_inks(&ref,&slow,NULL,matrix[j],opacity,m,EXR_BLEND_NORMAL,state,NULL,0,&wb,test==5 ? &cb : NULL,&error)==expected);
+      CHECK(exr_vector_texture_blend_inks(&dst,&compact,NULL,matrix[j],opacity,m,EXR_BLEND_NORMAL,state,NULL,1,&wa,test==5 ? &ca : NULL,&error)==expected);
+      CHECK(wa.used==wb.used && !memcmp(a,b,sizeof(a)));
+      wa.used=0;
+      CHECK(exr_vector_texture_blend_inks(&expanded,&full,NULL,matrix[j],opacity,m,EXR_BLEND_NORMAL,state,NULL,0,&wa,test==5 ? &ca : NULL,&error)==expected);
+      CHECK(wa.used==wb.used && !memcmp(plain,b,sizeof(b)));
+    }
+  }
+  /* RGBA source and luminosity mask can each have their own alpha.
+     Verify that a white mask with reduced alpha stays fractional and
+     that transparent texels do not affect the colour of their neighbors. */
+  exr_vector_texture slow=full;slow.mask=&wide_mask;
+  for(unsigned y=0;y<31;y++) for(unsigned x=0;x<31;x++) {
+    unsigned char *p=rgb+y*131+4*x,*q=alpha+y*131+4*x;
+    p[3]=x%4==1 ? 0 : x%4==2 ? 128 : 255;
+    q[0]=q[1]=q[2]=255;
+    q[3]=y%4==1 ? 0 : y%4==2 ? 127 : 255;
+    memcpy(doubled+y*253+x*8,q,4);memcpy(doubled+y*253+x*8+4,q,4);
+  }
+  for(unsigned j=0;j<sizeof(matrix)/sizeof(*matrix);j++) {
+    exr_bitmap dst={19,13,79,a,4},ref=dst;ref.pixels=b;
+    memset(a,77,sizeof(a));memcpy(b,a,sizeof(b));
+    OK(exr_vector_texture_blend_inks(&ref,&slow,NULL,matrix[j],1,NULL,EXR_BLEND_NORMAL,NULL,NULL,0,NULL,NULL,&error));
+    OK(exr_vector_texture_blend_inks(&dst,&full,NULL,matrix[j],1,NULL,EXR_BLEND_NORMAL,NULL,NULL,0,NULL,NULL,&error));
+    CHECK(!memcmp(a,b,sizeof(a)));
+  }
+}
 static void compact_preview(const char *mask_dict,int matte) {
   static unsigned char rgb[3*256*256],gray[256*256];
   for(unsigned i=0;i<sizeof(gray);i++) {
@@ -1234,6 +1320,7 @@ int main(int argc,char **argv) {
   palette_delimiter();
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
+  nearest_pairs();
   CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview(); packed_mask_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
   jpeg_cases(argv[1]); cmyk_jpeg_cases(argv[1]); data=load(argv[1],"pdf-images.pdf",&size); OK(exr_pdf_open(data,size,&file,&error)); decoded(file); rasterized(file); affine();
   { exr_vector_texture *texture=NULL; OK(exr_pdf_image_load(file,image(file,"HighMask"),resources(file),0,&texture,NULL,NULL,&error));

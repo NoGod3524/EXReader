@@ -120,13 +120,10 @@ static void texture_sample(const exr_vector_texture *texture,double u,double v,d
 }
 /* Matching nearest-neighbor layers share the texel address. Keep the two mask
    divisions and subsequent products in the same order as texture_sample. */
-static void masked_nearest_sample(const exr_vector_texture *texture,double u,double v,double out[4],double *shape,unsigned flags) {
+static inline void masked_nearest_at(const exr_vector_texture *texture,uint32_t x,uint32_t y,double out[4],double *shape,unsigned flags) {
   const exr_bitmap *b=&texture->bitmap,*mask=&texture->mask->bitmap;
   const unsigned char *q; unsigned k; double a;
   IMAGE_START(source_start);
-  uint32_t x=(uint32_t)(u*b->width),y=(uint32_t)(v*b->height);
-  if(x>=b->width) x=b->width-1;
-  if(y>=b->height) y=b->height-1;
   nearest_texel(b,x,y,out);
   IMAGE_STOP(source_start,0);
 #if defined(EXR_PROFILE_IMAGE) && EXR_PROFILE_IMAGE == 1
@@ -155,6 +152,13 @@ static void masked_nearest_sample(const exr_vector_texture *texture,double u,dou
   out[3]*=a;
   if(texture->mask_mode==2 || (flags&EXR_ALPHA_CONSTANT_SHAPE)) *shape*=a;
   IMAGE_STOP(apply_start,2);
+}
+static void masked_nearest_sample(const exr_vector_texture *texture,double u,double v,double out[4],double *shape,unsigned flags) {
+  const exr_bitmap *b=&texture->bitmap;
+  uint32_t x=(uint32_t)(u*b->width),y=(uint32_t)(v*b->height);
+  if(x>=b->width) x=b->width-1;
+  if(y>=b->height) y=b->height-1;
+  masked_nearest_at(texture,x,y,out,shape,flags);
 }
 /* Sample sums produce finite, nonnegative channel values bounded by 255.
    Truncation after +.5 is the same rounding as floor, including saturation. */
@@ -185,6 +189,78 @@ static int nearest_index(double coordinate,unsigned extent) {
   index=(unsigned)(coordinate*extent);
   return (int)(index<extent ? index : extent-1);
 }
+#ifndef EXR_PROFILE_IMAGE
+/* Matching, axis-aligned soft masks share the same texel grid. Read the
+   mask before the source. Zero mask samples need no source colours.
+   At full opacity the matte reversal rounds back to the input byte. */
+static exr_status mask_axis(exr_bitmap *target,const exr_vector_texture *source,const double inv[6],
+                            const exr_clip_mask *clip,int x0,int y0,int x1,int y1,
+                            int *columns,exr_composite_state *state,size_t cost,
+                            exr_raster_work *work,const exr_control *control,exr_error *e) {
+  const exr_bitmap *src=&source->bitmap,*mask=&source->mask->bitmap;
+  unsigned n=src->channels,mc=mask->channels;
+  double px0=x0+.25,py0=y0+.25;
+  for(int x=x0;x<x1;x++) {
+    columns[2*(x-x0)]=nearest_index(inv[0]*(x+.25)+inv[2]*py0+inv[4],src->width);
+    columns[2*(x-x0)+1]=nearest_index(inv[0]*(x+.75)+inv[2]*py0+inv[4],src->width);
+  }
+  for(int y=y0;y<y1;y++) {
+    if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+    if(!exr_vector_work(work,(size_t)(x1-x0)*cost)) return exr_fail(e,EXR_LIMIT,"Affine image work budget exceeded");
+    const unsigned char *cr=exr_clip_row(clip,(size_t)y);
+    int a=nearest_index(inv[1]*px0+inv[3]*(y+.25)+inv[5],src->height);
+    int b=nearest_index(inv[1]*px0+inv[3]*(y+.75)+inv[5],src->height);
+    int row[2]={a,b};
+    unsigned char *dst=target->pixels+(size_t)y*target->stride;
+    for(int x=x0;x<x1;x++) {
+      unsigned coverage=cr ? cr[x] : 255;
+      if(!coverage) continue;
+      const int *col=columns+2*(x-x0);
+      unsigned red=0,green=0,blue=0,count=0;
+      int binary=1;
+      for(int i=0;i<4;i++) {
+        int sx=col[i&1],sy=row[i>>1];
+        if(sx<0 || sy<0) continue;
+        const unsigned char *q=mask->pixels+(size_t)sy*mask->stride+mc*sx;
+        if(!q[0] || (mc==4 && !q[3])) continue;
+        const unsigned char *p=src->pixels+(size_t)sy*src->stride+n*sx;
+        if(q[0]!=255 || (mc==4 && q[3]!=255) || (n==4 && p[3]!=255)) { binary=0;break; }
+        red+=p[0];green+=p[n==1 ? 0 : 1];blue+=p[n==1 ? 0 : 2];count++;
+      }
+      uint32_t color;
+      /* Fully covered samples have alpha 255 and contribute whole bytes.
+         RGB divides by the number of opaque taps, alpha by all four. */
+      if(binary) {
+        if(!count) continue;
+        if(count==4 && !state && coverage==255) {
+          unsigned char *p=dst+4*x;
+          p[0]=(unsigned char)((red+2)/4);p[1]=(unsigned char)((green+2)/4);
+          p[2]=(unsigned char)((blue+2)/4);p[3]=255;continue;
+        }
+        unsigned h=count/2;
+        color=((red+h)/count)<<24|((green+h)/count)<<16|((blue+h)/count)<<8|(255*count+2)/4;
+      } else {
+        /* Any fractional tap requires the original sample arithmetic and
+           accumulation order, including the matte correction. */
+        double sums[4]={0};
+        for(int i=0;i<4;i++) {
+          int sx=col[i&1],sy=row[i>>1];
+          if(sx<0 || sy<0) continue;
+          double value[4],shape;
+          masked_nearest_at(source,(unsigned)sx,(unsigned)sy,value,&shape,0);
+          for(unsigned k=0;k<4;k++) sums[k]+=value[k];
+        }
+        if(!sums[3]) continue;
+        color=image_byte(sums[3]/4);
+        for(unsigned k=0;k<3;k++) color|=image_byte(sums[k]/sums[3])<<(24-8*k);
+      }
+      if(state) exr_pixel_composite(target,x,y,color,coverage,EXR_BLEND_NORMAL,state);
+      else exr_pixel(target,x,y,color,coverage);
+    }
+  }
+  return exr_fail(e,EXR_OK,"");
+}
+#endif
 #if defined(__GNUC__)
 __attribute__((noinline))
 #elif defined(_MSC_VER)
@@ -669,6 +745,17 @@ static inline __m128 unpack_rgba(const unsigned char *p,unsigned *opaque) {
   __m128i v=_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)word),_mm_setzero_si128());
   return _mm_cvtepi32_ps(_mm_unpacklo_epi16(v,_mm_setzero_si128()));
 }
+/* Four adjacent RGBA texels. Unpack to the same per-texel float
+   accumulators, with one unaligned load and one alpha check per group. */
+static inline void vertical_four(__m128 sum[4],const unsigned char *p,__m128 weight,__m128i *opaque) {
+  __m128i bytes=_mm_loadu_si128((const __m128i *)p),zero=_mm_setzero_si128();
+  *opaque=_mm_and_si128(*opaque,bytes);
+  __m128i lo=_mm_unpacklo_epi8(bytes,zero),hi=_mm_unpackhi_epi8(bytes,zero);
+  sum[0]=_mm_add_ps(sum[0],_mm_mul_ps(weight,_mm_cvtepi32_ps(_mm_unpacklo_epi16(lo,zero))));
+  sum[1]=_mm_add_ps(sum[1],_mm_mul_ps(weight,_mm_cvtepi32_ps(_mm_unpackhi_epi16(lo,zero))));
+  sum[2]=_mm_add_ps(sum[2],_mm_mul_ps(weight,_mm_cvtepi32_ps(_mm_unpacklo_epi16(hi,zero))));
+  sum[3]=_mm_add_ps(sum[3],_mm_mul_ps(weight,_mm_cvtepi32_ps(_mm_unpackhi_epi16(hi,zero))));
+}
 /* For opaque RGB the four bilinear samples are separable. Combine the
    vertical taps once per source column. The normal converted-row storage
    has more than enough room for one temporary float RGBA row. */
@@ -690,39 +777,41 @@ static int opaque_axis_row(const axis_row *r,axis_layer *layer,const image_tap y
   float *tmp=(float *)layer->storage;
   unsigned opaque=~0u;
   unsigned limit=layer->hi<src->width ? layer->hi+1 : src->width;
-  /* Near 2:1 reduction the two bilinear pairs often share a middle
-     scanline. Unpack it once, keeping the original summation order. */
-  if(rows[1]==rows[2]) {
-    for(unsigned i=layer->lo;i<limit;i++) {
-      __m128 middle=unpack_rgba(rows[1]+4*i,&opaque);
-      __m128 v=_mm_mul_ps(weights[0],unpack_rgba(rows[0]+4*i,&opaque));
-      v=_mm_add_ps(v,_mm_mul_ps(weights[1],middle));
-      v=_mm_add_ps(v,_mm_mul_ps(weights[2],middle));
-      v=_mm_add_ps(v,_mm_mul_ps(weights[3],unpack_rgba(rows[3]+4*i,&opaque)));
-      _mm_storeu_ps(tmp+4*(i-layer->lo),v);
-    }
-    if((opaque>>24)!=255) return -1;
-  } else for(unsigned i=layer->lo;i<limit;i++) {
+  unsigned i=layer->lo;
+  __m128i solid=_mm_set1_epi32(-1);
+  int joined=rows[1]==rows[2];
+  if(joined) weights[1]=_mm_add_ps(weights[1],weights[2]);
+  for(;i+4<=limit;i+=4) {
+    __m128 sum[4]={_mm_setzero_ps(),_mm_setzero_ps(),_mm_setzero_ps(),_mm_setzero_ps()};
+    vertical_four(sum,rows[0]+4*i,weights[0],&solid);
+    vertical_four(sum,rows[1]+4*i,weights[1],&solid);
+    if(!joined) vertical_four(sum,rows[2]+4*i,weights[2],&solid);
+    vertical_four(sum,rows[3]+4*i,weights[3],&solid);
+    for(int k=0;k<4;k++) _mm_storeu_ps(tmp+4*(i-layer->lo+k),sum[k]);
+  }
+  if((_mm_movemask_epi8(_mm_cmpeq_epi8(solid,_mm_set1_epi8(-1)))&0x8888)!=0x8888) return -1;
+  for(;i<limit;i++) {
     __m128 v=_mm_mul_ps(weights[0],unpack_rgba(rows[0]+4*i,&opaque));
-    for(int j=1;j<4;j++)
+    for(int j=1;j<4;j++) if(j!=2 || !joined)
       v=_mm_add_ps(v,_mm_mul_ps(weights[j],unpack_rgba(rows[j]+4*i,&opaque)));
-    if((opaque>>24)!=255) return -1;
     _mm_storeu_ps(tmp+4*(i-layer->lo),v);
   }
+  if((opaque>>24)!=255) return -1;
   unsigned char *dst=r->target->pixels+(size_t)r->y*r->target->stride;
   for(int x=r->x0;x<r->x1;x++) {
     const image_tap *t=layer->columns+2*(x-r->x0);
     unsigned coverage=r->coverage ? r->coverage[x] : 255;
     if(!coverage) continue;
     if(coverage==255 && t[0].first>=0 && t[1].first>=0) {
-      __m128 v=_mm_setzero_ps();
-      const float *w=horizontal+4*(x-r->x0);
-      for(int i=0;i<2;i++) {
-        __m128 a=_mm_loadu_ps(tmp+4*((unsigned)t[i].first-layer->lo));
-        __m128 b=_mm_loadu_ps(tmp+4*((unsigned)t[i].second-layer->lo));
-        v=_mm_add_ps(v,_mm_mul_ps(a,_mm_set1_ps(w[2*i])));
-        v=_mm_add_ps(v,_mm_mul_ps(b,_mm_set1_ps(w[2*i+1])));
-      }
+      __m128 w=_mm_loadu_ps(horizontal+4*(x-r->x0));
+      __m128 w0=_mm_shuffle_ps(w,w,0),w1=_mm_shuffle_ps(w,w,85);
+      __m128 w2=_mm_shuffle_ps(w,w,170),w3=_mm_shuffle_ps(w,w,255);
+      int same=t[0].second==t[1].first;
+      if(same) w1=_mm_add_ps(w1,w2);
+      __m128 v=_mm_mul_ps(_mm_loadu_ps(tmp+4*((unsigned)t[0].first-layer->lo)),w0);
+      v=_mm_add_ps(v,_mm_mul_ps(_mm_loadu_ps(tmp+4*((unsigned)t[0].second-layer->lo)),w1));
+      if(!same) v=_mm_add_ps(v,_mm_mul_ps(_mm_loadu_ps(tmp+4*((unsigned)t[1].first-layer->lo)),w2));
+      v=_mm_add_ps(v,_mm_mul_ps(_mm_loadu_ps(tmp+4*((unsigned)t[1].second-layer->lo)),w3));
       /* Each stage is a convex sum of four nonnegative terms <=255.
          The error from weights, products and additions in both stages
          is below 0.001 byte. Reevaluate near half-integers in double. */
@@ -1177,6 +1266,23 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
       return status;
     }
   }
+#ifndef EXR_PROFILE_IMAGE
+  /* The shape-aware path needs each tap's separate shape contribution. */
+  if(paired_nearest && source->mask_mode==1 &&
+     target->channels==4 && (!state || (!state->knockout && !state->shape)) && mode==EXR_BLEND_NORMAL && alpha==1 &&
+     !inv[1] && !inv[2] && x0<x1 && y0<y1 &&
+     isfinite(inv[0]*(x0+.25)+inv[2]*(y0+.25)+inv[4]) &&
+     isfinite(inv[0]*(x1-.25)+inv[2]*(y0+.25)+inv[4]) &&
+     isfinite(inv[1]*(x0+.25)+inv[3]*(y0+.25)+inv[5]) &&
+     isfinite(inv[1]*(x0+.25)+inv[3]*(y1-.25)+inv[5])) {
+    int *columns=malloc((size_t)(x1-x0)*2*sizeof(*columns));
+    if(columns) {
+      exr_status status=mask_axis(target,source,inv,clip,x0,y0,x1,y1,columns,state,cost,work,control,e);
+      free(columns);
+      return status;
+    }
+  }
+#endif
 #ifdef EXR_PROFILE_IMAGE
   memset(&image_profile,0,sizeof(image_profile));
   unsigned long long loop_start=image_tick();
