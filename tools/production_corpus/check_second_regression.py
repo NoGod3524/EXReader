@@ -27,6 +27,7 @@ EXACT_RUNS = {
     "bookfaces": ("e9ce7b154f7175ad188d565e6c30574004f6035f", "base32.dll"),
     "colorrows": ("954b7fde30a0e570199898d7bf50902d871e8d92", "base33.dll"),
     "fax": ("b3edebca4ea112b1672347ef77dd6c6a9b2e6074", "base34.dll"),
+    "translations": ("68adfbbcb3e2bb5a9b26085097c0dace2a20a95a", "base35.dll"),
 }
 
 

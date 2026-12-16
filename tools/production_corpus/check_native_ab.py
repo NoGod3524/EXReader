@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Audit native A/B runs on frozen panels and named diagnostic files."""
 from collections import defaultdict
+import csv
 from hashlib import sha256
 from math import isfinite
 import json
@@ -119,12 +120,13 @@ def check_first_page():
     return actual
 
 
-FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6, "colorrows": 6, "fax": 6}
+FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6, "colorrows": 6, "fax": 6, "translations": 6}
 
 
 FOCUS_FILES = {
     "colorrows": ["acl24-0139", "acl24-0006"],
     "fax": ["prices-0043", "prices-0181", "prices-0160", "prices-0240", "rieti-0117", "rieti-0124"],
+    "translations": ["prices-0043", "prices-0160", "alg-0024"],
 }
 
 
@@ -209,6 +211,51 @@ def check_whole_repeat(panel_name, repeat_name, cpu=None, extension=False, block
             for key, values in times.items()}
 
 
+FRESH_CHECKS = {
+    "bookfaces": ["register39-0003", "acl24-0003", "prices-0003", "alg-0007"],
+    "translations": ["register39-0024", "rieti-0008", "register39-0003",
+                     "prices-0002", "prices-0003", "acl24-0003"],
+}
+
+
+def check_fresh_pairs(stage):
+    """Check the order and two-pass measurements of the independent worker processes."""
+    docs = FRESH_CHECKS[stage]
+    with (ROOT / f"blind-2/fresh-check-{stage}.csv").open(encoding="ascii", newline="") as f:
+        rows = list(csv.DictReader(f))
+    check(len(rows) == len(docs) * 24, stage + " worker count")
+    fields = ("open1_ms", "render1_ms", "open2_ms", "render2_ms", "peak_mib")
+    index = 0
+    results = {}
+    for cpu in ("default", "6"):
+        samples = defaultdict(list)
+        for pair in range(6):
+            for pos in range(len(docs)):
+                slot = (pos + pair) % len(docs)
+                name = docs[slot]
+                order = ["baseline", "native"]
+                if (slot + pair) % 2:
+                    order.reverse()
+                values = {}
+                for rank, build in enumerate(order, 1):
+                    row = rows[index]
+                    index += 1
+                    check((row["document"], row["cpu"], row["pair"], row["order"], row["build"]) ==
+                          (name, cpu, str(pair + 1), str(rank), build), stage + " worker order")
+                    timings = [float(row[k]) for k in fields]
+                    check(all(isfinite(v) and v > 0 for v in timings), stage + " worker values")
+                    values[build] = (sum(timings[:4]) / 2, timings[4])
+                samples[name].append(values)
+        results[cpu] = {
+            name: {
+                "ms": [median(r[b][0] for r in pairs) for b in ("baseline", "native")],
+                "peak_mib": [median(r[b][1] for r in pairs) for b in ("baseline", "native")],
+                "faster": sum(r["native"][0] < r["baseline"][0] for r in pairs),
+            } for name, pairs in samples.items()
+        }
+    return results
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         summary = audit(Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else None)
@@ -231,6 +278,8 @@ if __name__ == "__main__":
                 summary[name + "_repeat"] = check_whole_repeat(panel.name, f"repeat-{name}.jsonl")
             if name in FIXED_CPUS:
                 summary[name + "_fixed"] = check_whole_repeat(panel.name, f"fixed-{name}.jsonl", FIXED_CPUS[name])
+            if name in FRESH_CHECKS:
+                summary[name + "_workers"] = check_fresh_pairs(name)
             if name in FOCUS_FILES:
                 summary[name + "_focus"] = check_whole_repeat(
                     panel.name, f"focus-{name}.jsonl", FIXED_CPUS[name], breakdown=True,

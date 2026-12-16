@@ -2,6 +2,91 @@
 
 Yinuo Xu · 2026-12-15
 
+## Horizontal text runs and black outlines · 2026-12-16 UTC
+
+Windows x64 Release build [68adfbbcb](https://github.com/NoGod3524/EXReader/commit/68adfbbcb3e2bb5a9b26085097c0dace2a20a95a) compared with [288219e39](https://github.com/NoGod3524/EXReader/commit/288219e39409fb56acc9ac06bc7ea47ae7356c88).
+
+A price table may position each number as a series of short strings separated by numeric kerning adjustments. For one PDF text command the font, rise and paint stay constant. The graphics reader now carries paint across those strings unless the glyph scratch can be reused by another operation. Marked content and Type 3 procedures keep their full setup.
+
+For an upright, horizontal run with a stable baseline, the first glyph establishes the linear transform. Later glyphs repeat the translation arithmetic in the same order. The reader checks the coordinate limit at each glyph and pen advance. This optimization requires ordinary binary64 evaluation with round-to-nearest and gradual underflow on x64. A two-lane SSE2 matrix product checks all six components before copying the result, including when an input aliases the output. Other builds keep the scalar product.
+
+Four adjacent pixels of black text can be written together when each backdrop pixel is transparent black or opaque white. Coverage still rounds once to float before conversion to a byte. The original compositing path handles other backgrounds, colors, group state and short tails.
+
+A separate prototype replayed horizontal scan intervals from an outline cache. In an instrumented run, 51,485 of 122,853 candidate draws in prices-0003 reused intervals. The cache also recorded 68,122 new entries. The additional memory and bookkeeping made it less useful on mixed documents.
+
+In seven timed rotations on nine diagnostic documents, the chosen implementation reduced the sum of whole-document RGBA medians from 3289.13 to 3203.76 ms. All nine medians fell, with 51 wins in 63 pairs. For five price tables the sum fell from 1578.77 to 1533.08 ms. Adding the larger outline cache saved another 7.17 ms over all nine but increased alg-0007 from 295.65 to 307.42 ms. The shipped source has no extra per-canvas outline cache.
+
+The [fresh workers](native-translations.jsonl) and [eight rotations](repeat-translations.jsonl) measured opening and rendering all 595 pages of 40 documents to RGBA at 640 px wide. P95 is the third slowest document and P99 is the slowest. Each sum uses per-document medians.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 124.74 / 335.67 / 430.94 | 6.088 | 122.77 / 288.87 / 373.98 | 5.479 |
+| EXReader after | 122.93 / 375.86 / 434.23 | 6.194 | 121.53 / 285.98 / 372.16 | 5.417 |
+| PDFium | 140.78 / 424.12 / 556.68 | 7.503 | 125.15 / 348.98 / 529.85 | 6.641 |
+| MuPDF | 150.13 / 409.93 / 628.45 | 8.113 | 129.73 / 361.44 / 503.36 | 7.010 |
+
+In the eight unpinned rotations the new build led its predecessor on 30 of 40 documents. The sum fell by 1.1%. The P95 and P99 reductions were 2.89 and 1.82 ms. The fresh workers showed a 40.19 ms increase in whole-document P95 and a 3.29 ms increase in P99. First-page P95 / P99 went from 54.58 / 66.34 to 59.46 / 66.49 ms. The two timed renders of rieti-0008 in its new worker took 411.58 and 374.77 ms including open, up from 323.09 and 322.34 ms. That file fell from 267.11 to 263.35 ms in the rotation.
+
+The [fixed-core rotation](fixed-translations.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 140.21 | 329.70 | 426.36 | 6.178 | 31 / 40 |
+| EXReader after | 144.13 | 330.98 | 422.30 | 6.116 | — |
+| PDFium | 145.69 | 422.74 | 629.43 | 7.299 | 33 / 40 |
+| MuPDF | 143.32 | 390.62 | 588.00 | 7.791 | 37 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 225.10 → 225.99 | 3 / 8 | 264.05 → 260.39 | 5 / 8 | 316.54 / 390.62 |
+| acl24-0003 | 323.75 → 320.85 | 6 / 8 | 360.82 → 359.45 | 5 / 8 | 390.09 / 561.86 |
+| acl24-0016 | 173.05 → 168.13 | 7 / 8 | 197.12 → 196.55 | 4 / 8 | 174.28 / 214.19 |
+| alg-0007 | 250.77 → 255.24 | 1 / 8 | 292.58 → 290.78 | 6 / 8 | 325.81 / 334.08 |
+| prices-0002 | 231.48 → 228.35 | 5 / 8 | 262.21 → 258.70 | 7 / 8 | 284.48 / 284.65 |
+| prices-0003 | 251.11 → 250.72 | 5 / 8 | 281.43 → 272.62 | 7 / 8 | 286.50 / 279.67 |
+| prices-0016 | 230.78 → 228.00 | 6 / 8 | 271.58 → 263.81 | 6 / 8 | 299.26 / 294.49 |
+| register39-0003 | 373.98 → 372.16 | 4 / 8 | 426.36 → 422.30 | 7 / 8 | 629.43 / 588.00 |
+
+With all engines pinned, the native sum fell by 62.35 ms. The three price tables improved in 20 of 24 pairs, by 1.3%, 3.1% and 2.9% at the median. P95 rose 1.28 ms while P99 fell 4.06 ms. Both processor settings placed EXReader ahead of both references at these two whole-document percentiles.
+
+The [targeted diagnostic run](focus-translations.jsonl) used the same four libraries on logical processor 6. Each file has a warm-up and eight balanced rounds. Bitmap times stop when rendering produces each native bitmap. RGBA times also include the adapter's conversion and copy. Both include opening and page geometry. Each row reports the median for a whole document. Faster counts pairs where EXReader beat its previous build.
+
+| Document | Pages | Output | Before (ms) | After (ms) | Faster | PDFium (ms) | MuPDF (ms) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| prices-0043 | 34 | RGBA | 356.82 | 342.47 | 7 / 8 | 401.20 | 391.03 |
+| prices-0043 | 34 | Bitmap | 330.91 | 319.85 | 7 / 8 | 286.71 | 276.72 |
+| prices-0160 | 35 | RGBA | 374.96 | 368.60 | 6 / 8 | 406.40 | 408.93 |
+| prices-0160 | 35 | Bitmap | 345.98 | 341.85 | 4 / 8 | 291.83 | 284.65 |
+| alg-0024 | 50 | RGBA | 608.35 | 601.45 | 6 / 8 | 500.71 | 569.56 |
+| alg-0024 | 50 | Bitmap | 567.63 | 561.25 | 6 / 8 | 342.40 | 390.79 |
+
+Both additional price tables rendered to RGBA faster than either reference. They still trailed at bitmap creation, by 33 to 57 ms. The textbook alg-0024 took 601.45 ms for the full render, about 101 ms more than PDFium and 32 ms more than MuPDF. All three medians improved from the previous build, with 19 faster trials in 24 pairs.
+
+The [fresh-process check](fresh-check-translations.csv) repeated six pairs per file and scheduling mode, alternating which library ran first. Each of the 144 new workers warmed up once, then opened and rendered twice. The table reports medians of those two-pass means. The [runner](../../../tools/hell_corpus/repeat_native_fresh.py) verified both libraries, source hashes, page counts, pixel and text hashes. It accepts the corpus workspace, baseline library, original panel, output CSV and file IDs in the order below, with `--cpu 6` to add the pinned trials.
+
+| File | Scheduling | Before (ms) | After (ms) | Faster | Median peak MiB before → after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| register39-0024 | Default | 321.30 | 323.84 | 2 / 6 | 124.69 → 124.79 |
+| register39-0024 | CPU 6 | 331.96 | 328.73 | 5 / 6 | 124.68 → 124.68 |
+| rieti-0008 | Default | 297.74 | 300.63 | 3 / 6 | 87.36 → 87.21 |
+| rieti-0008 | CPU 6 | 313.54 | 309.91 | 4 / 6 | 87.28 → 87.33 |
+| register39-0003 | Default | 420.25 | 411.03 | 6 / 6 | 130.96 → 131.06 |
+| register39-0003 | CPU 6 | 426.37 | 424.92 | 3 / 6 | 130.94 → 130.96 |
+| prices-0002 | Default | 241.74 | 239.20 | 4 / 6 | 43.71 → 43.70 |
+| prices-0002 | CPU 6 | 265.26 | 255.31 | 4 / 6 | 43.72 → 43.67 |
+| prices-0003 | Default | 277.49 | 257.82 | 5 / 6 | 38.38 → 38.35 |
+| prices-0003 | CPU 6 | 274.63 | 272.58 | 4 / 6 | 38.27 → 38.26 |
+| acl24-0003 | Default | 345.79 | 347.00 | 3 / 6 | 112.34 → 112.29 |
+| acl24-0003 | CPU 6 | 362.86 | 355.11 | 4 / 6 | 112.14 → 112.22 |
+
+The new library won 47 of 72 fresh pairs, including 17 of 24 for the two price tables. On register39-0024 and rieti-0008, fresh medians increased 2.54 and 2.89 ms under ordinary scheduling and fell 3.23 and 3.63 ms with affinity. The much larger slowdown in the initial fresh run did not repeat at the median. The original timings remain in the panel.
+
+A new native test compares drawing and text extraction for strings with spacing, signed scale, skew, rise, vertical text and two coordinate failures. It also passed against the original code. Another test checks mixed backgrounds and unaligned row storage against the clipped reference rasterizer.
+
+A direct comparison against the previous text interpreter covered 64,000 cases with 949,369 glyph callbacks in four rounding modes. There were 56,307 successes, 4,321 limit failures and 3,372 cancellations. The same cases passed with x87 evaluation and the portable fallback. A separate matrix comparison covered 800,000 pairs with aliased buffers, exceptional inputs and coordinate limits. The coverage comparison tested all 4,294,967,296 binary32 encodings at default rounding and 600,000 complete rows under four rounding modes. Another 12,800 comparisons covered signed zero, extreme kerning, very small baselines and negative rise. All 197,121 emitted positions agreed. Long-line controls also checked a stop after exactly 256 glyphs and two complete 521-glyph runs per rounding mode.
+
+All 605 native tests passed. The [full regression](regression-translations.jsonl) matched the preceding pixel and text digests for 2,000 documents and 40,280 pages, including seven white pages and one existing U+FFFD. The web module measured 2,419,608 bytes raw and 1,030,678 bytes with Brotli. Direct and worker rendering, streaming, teardown and cancellation passed under Node. Checked-in release bundles are unchanged.
+
 ## Packed scans and one-bit stencil expansion · 2026-12-16 UTC
 
 Windows x64 Release build [b3edebca4](https://github.com/NoGod3524/EXReader/commit/b3edebca4ea112b1672347ef77dd6c6a9b2e6074) compared with [854867882](https://github.com/NoGod3524/EXReader/commit/8548678828fde6039b7b3c9e6bbc4bbefc8d0742).
