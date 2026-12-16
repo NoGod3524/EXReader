@@ -119,7 +119,12 @@ def check_first_page():
     return actual
 
 
-FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6}
+FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6, "colorrows": 6}
+
+
+FOCUS_FILES = {
+    "colorrows": ["acl24-0139", "acl24-0006"],
+}
 
 
 def check_whole_repeat(panel_name, repeat_name, cpu=None, extension=False, block=None,
@@ -225,5 +230,9 @@ if __name__ == "__main__":
                 summary[name + "_repeat"] = check_whole_repeat(panel.name, f"repeat-{name}.jsonl")
             if name in FIXED_CPUS:
                 summary[name + "_fixed"] = check_whole_repeat(panel.name, f"fixed-{name}.jsonl", FIXED_CPUS[name])
+            if name in FOCUS_FILES:
+                summary[name + "_focus"] = check_whole_repeat(
+                    panel.name, f"focus-{name}.jsonl", FIXED_CPUS[name], breakdown=True,
+                    focus=FOCUS_FILES[name])
             prior = panel
     print(json.dumps(summary, indent=2))

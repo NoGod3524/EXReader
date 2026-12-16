@@ -2,6 +2,66 @@
 
 Yinuo Xu · 2026-12-15
 
+## ICC image rows and repeated samples · 2026-12-16 UTC
+
+Windows x64 Release build [954b7fde3](https://github.com/NoGod3524/EXReader/commit/954b7fde30a0e570199898d7bf50902d871e8d92) compared with [081bf21ce](https://github.com/NoGod3524/EXReader/commit/081bf21ced4d295a10a6407fc1718238a5d028df).
+
+Large RGB plots use the same primary color slots in a smaller table. A valid bit fits next to a 24-bit key. On this build each entry fell from 24 to 8 bytes and the large table fell from 6 to 2 MiB. Its eligibility, bucket count and overwrite order stayed the same. Consecutive pending misses for one key share a conversion. A matching row can reuse output only after a row consisting entirely of hits. Sampling, pending conversion charges and cancellation points are unchanged. The range checks in the batch path avoid redundant clamps in the interior and retain the original handling of signed zero and exceptional values.
+
+In a six-round comparison on processor 6 the chosen variant won 34 of 42 pairs. Its medians fell from 2920.94 to 2256.64 ms on acl24-0139, 2193.99 to 1472.78 ms on acl24-0006 and 216.88 to 193.19 ms on acl24-0016. On acl24-0003 it lost six pairs and the median increased by 1.09 ms. A second cache for displaced colors helped the first paper in a preliminary run and cost more on the second. Extending the scan for identical samples to in-place JPEG pixels also gave mixed results. Neither change was selected.
+
+The [measurement update](https://github.com/NoGod3524/EXReader/commit/f1808dd2299c50bffcf5dae449b38f8544991b09) adds optional timing for bitmap production and first-page delivery. It also supports separate, named diagnostic files and a partition of the 2,000-file set without overlap. These files form a regression corpus. Targeted documents were chosen from earlier profiles and are reported separately from the original panel.
+
+The [fresh workers](native-colorrows.jsonl) and [eight rotations](repeat-colorrows.jsonl) measured opening and rendering all 595 pages of 40 documents to RGBA at 640 px wide. P95 is the third slowest document and P99 is the slowest. Each sum uses per-document medians.
+
+| Engine | Fresh P50 / P95 / P99 (ms) | Sum (s) | Rotated P50 / P95 / P99 (ms) | Sum (s) |
+| --- | ---: | ---: | ---: | ---: |
+| EXReader before | 129.28 / 325.52 / 427.31 | 6.074 | 135.46 / 329.91 / 401.60 | 5.830 |
+| EXReader after | 122.89 / 326.84 / 427.51 | 6.034 | 132.34 / 333.58 / 388.01 | 5.783 |
+| PDFium | 139.45 / 377.29 / 671.75 | 7.445 | 134.50 / 405.32 / 541.41 | 6.980 |
+| MuPDF | 143.98 / 438.40 / 565.78 | 7.834 | 155.61 / 361.95 / 543.93 | 7.392 |
+
+The new build won 26 of 40 unpinned medians. P99 improved by 13.59 ms. P95 rose by 3.67 ms as the third slowest file changed from acl24-0003 to register39-0024. The largest repeat improvement among the four tracked papers was 18.02 ms on acl24-0016, still 23.11 ms behind PDFium. The three price tables changed by −1.63, +6.71 and +2.29 ms. Fresh workers showed almost no change in whole-document tail latency. First-page P95 / P99 went from 61.45 / 73.74 to 67.82 / 72.40 ms.
+
+The [fixed-core rotation](fixed-colorrows.jsonl) repeated the same eight orders with all four readers pinned to logical processor 6. Only the benchmark process was pinned. The run used the same verified DLLs, panel, page order and 640 px target. The per-document digests for every reader matched those in the unpinned rotation.
+
+| Engine | P50 (ms) | P95 (ms) | P99 (ms) | Sum (s) | EXReader faster (documents) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EXReader before | 142.84 | 337.20 | 448.40 | 6.243 | 28 / 40 |
+| EXReader after | 138.78 | 332.23 | 453.93 | 6.190 | — |
+| PDFium | 147.56 | 428.30 | 646.12 | 7.299 | 33 / 40 |
+| MuPDF | 149.06 | 393.97 | 606.05 | 7.777 | 37 / 40 |
+
+| Document | Rotated before → after (ms) | Faster | Fixed before → after (ms) | Faster | Fixed PDFium / MuPDF (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0002 | 226.46 → 224.63 | 4 / 8 | 261.96 → 264.13 | 3 / 8 | 319.61 / 393.07 |
+| acl24-0003 | 329.91 → 338.90 | 4 / 8 | 366.83 → 359.85 | 7 / 8 | 391.93 / 566.22 |
+| acl24-0016 | 226.30 → 208.28 | 7 / 8 | 224.48 → 202.77 | 8 / 8 | 178.27 / 217.30 |
+| alg-0007 | 263.16 → 263.23 | 6 / 8 | 298.24 → 296.77 | 5 / 8 | 341.68 / 348.14 |
+| prices-0002 | 231.74 → 230.11 | 5 / 8 | 267.54 → 272.12 | 2 / 8 | 300.17 / 298.05 |
+| prices-0003 | 256.70 → 263.41 | 4 / 8 | 277.23 → 276.22 | 5 / 8 | 285.05 / 281.19 |
+| prices-0016 | 277.36 → 279.65 | 0 / 8 | 264.86 → 265.09 | 4 / 8 | 294.59 / 295.10 |
+| register39-0003 | 401.60 → 388.01 | 6 / 8 | 448.40 → 453.93 | 4 / 8 | 646.12 / 606.05 |
+| register39-0024 | 335.12 → 333.58 | 5 / 8 | 337.20 → 332.23 | 6 / 8 | 428.30 / 363.03 |
+| rieti-0003 | 146.07 → 148.18 | 5 / 8 | 180.34 → 175.65 | 8 / 8 | 147.56 / 183.37 |
+
+With one logical processor, P95 fell by 4.97 ms and P99 rose by 5.53 ms. The slowest file, register39-0003, split the eight pairs evenly. On the paper acl24-0016 the new build won all eight rounds. Its median beat MuPDF by 14.53 ms and trailed PDFium by 24.50 ms. Across the three schedules EXReader led both references at P95 and P99 on the original panel, with mixed changes against its own previous build.
+
+The [targeted diagnostic run](focus-colorrows.jsonl) used the same four libraries on logical processor 6. Each file has a warm-up and eight balanced rounds. Bitmap times stop when rendering produces each native bitmap. RGBA times also include the adapter's conversion and copy. Both include opening and page geometry. Each row reports the median for a whole document. Faster counts pairs where EXReader beat its previous build.
+
+| Document | Pages | Output | Before (ms) | After (ms) | Faster | PDFium (ms) | MuPDF (ms) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| acl24-0139 | 16 | RGBA | 2734.50 | 2168.07 | 7 / 8 | 658.57 | 826.99 |
+| acl24-0139 | 16 | Bitmap | 2722.32 | 2156.14 | 7 / 8 | 596.09 | 762.52 |
+| acl24-0006 | 20 | RGBA | 2186.92 | 1506.04 | 8 / 8 | 665.59 | 542.43 |
+| acl24-0006 | 20 | Bitmap | 2171.05 | 1488.24 | 8 / 8 | 586.12 | 458.95 |
+
+The two additional papers improved in 15 of 16 pairs. Whole-document medians fell by 20.7% and 31.1%. Both still took more than twice as long as either reference, including when the comparison stopped at bitmap creation. The first page of acl24-0006 fell from 111.40 to 74.91 ms. The first page of acl24-0139 stayed near 25.9 ms.
+
+The new tests compare ICC gray and RGB images against scalar transforms, including a change within a repeated row, collisions between distinct colors, reversed Decode ranges and an exact work limit. They also passed on the original implementation. An isolated comparison reproduced the output, charges and status on 64,825 rows, including 6,845 budget failures, 817 cancellations and 4,693 reusable repeats. Every batch retained its transform and poll. The number of samples sent for conversion fell from 2,429,711 to 2,310,675 in the comparison.
+
+All 605 native tests passed. The [complete regression](regression-colorrows.jsonl) matched all prior pixel and text digests for 2,000 documents and 40,280 pages, including seven white pages and one existing U+FFFD. The web module measured 2,417,348 bytes raw and 1,029,643 with Brotli. Direct and worker rendering, streaming, teardown and cancellation passed under Node. Checked-in release bundles are unchanged.
+
 ## Embedded fonts across pages and clear glyph pixels · 2026-12-16 UTC
 
 [Engine e9ce7b154](https://github.com/NoGod3524/EXReader/commit/e9ce7b154f7175ad188d565e6c30574004f6035f) is compared with a Release rebuild of [744700064](https://github.com/NoGod3524/EXReader/commit/744700064da437903fe08c663f1755beb6393ec4). Papers with many embedded subsets were reopening the same font programs on successive pages. Eligible in-memory documents can now keep up to 32 small Type 1 faces between pages. Each program is limited to 64 KiB. Lookup checks the dictionary, face index, size and all program bytes. Each resource gets a separate wrapper. Reuse resets the original character map and transform and creates a fresh size for hinting. Variable fonts, nested painters, range-backed files and active progress or cancellation callbacks take the usual path.

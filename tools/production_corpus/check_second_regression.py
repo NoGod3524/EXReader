@@ -25,6 +25,7 @@ EXACT_RUNS = {
     "sampling": ("90c2a3deb7ec3008265dae6892e37b9eb820d064", "base30.dll"),
     "typeset": ("08dad3a8bc48208bbbb97f92868888c758ea3ef4", "base31.dll"),
     "bookfaces": ("e9ce7b154f7175ad188d565e6c30574004f6035f", "base32.dll"),
+    "colorrows": ("954b7fde30a0e570199898d7bf50902d871e8d92", "base33.dll"),
 }
 
 
