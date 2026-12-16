@@ -345,7 +345,7 @@ static uint16_t *ensure_solid_spans(exr_solid_out *out,uint32_t height) {
 #ifdef EXR_SPAN_SSE2
 /* Clip [a,b) against each pixel in double precision. Partial endpoints
    are rounded to float once before adding to coverage, as in clamp_span. */
-static inline void cover_four(float *dst,int left,double a,double b) {
+static inline __m128 cover_four(__m128 sum,int left,double a,double b) {
   __m128d l=_mm_set1_pd(a),r=_mm_set1_pd(b);
   __m128d low=_mm_set_pd(left+1,left),high=_mm_set_pd(left+2,left+1);
   __m128d v=_mm_sub_pd(_mm_min_pd(r,high),_mm_max_pd(l,low));
@@ -353,19 +353,26 @@ static inline void cover_four(float *dst,int left,double a,double b) {
   high=_mm_add_pd(high,_mm_set1_pd(2));
   __m128d w=_mm_sub_pd(_mm_min_pd(r,high),_mm_max_pd(l,low));
   __m128 values=_mm_movelh_ps(_mm_cvtpd_ps(v),_mm_cvtpd_ps(w));
-  _mm_storeu_ps(dst,_mm_add_ps(_mm_loadu_ps(dst),_mm_max_ps(values,_mm_setzero_ps())));
+  return _mm_add_ps(sum,_mm_max_ps(values,_mm_setzero_ps()));
 }
 #endif
-/* The caller supplies 32 initialized scratch lanes. The vector path
-   may touch the next multiple of four, but only width pixels are used. */
-static inline void small_span(float *coverage,int left,unsigned width,double a,double b) {
+typedef struct {
+  float coverage[32];
+#ifdef EXR_SPAN_SSE2
+  /* Narrow fills accumulate four lanes at a time. Only materialize
+     the active blocks when all quarter-row spans have been added. */
+  __m128 first4,last4;
+#endif
+} small_row;
+static inline void small_span(small_row *row,int left,unsigned width,double a,double b) {
 #ifdef EXR_SPAN_SSE2
   if(width<=8) {
-    cover_four(coverage,left,a,b);
-    if(width>4) cover_four(coverage+4,left+4,a,b);
+    row->first4=cover_four(row->first4,left,a,b);
+    if(width>4) row->last4=cover_four(row->last4,left+4,a,b);
     return;
   }
 #endif
+  float *coverage=row->coverage;
   clamped_span span;
   if(!clamp_span(left,width,a,b,&span)) return;
   coverage[span.first]+=span.c_first;
@@ -469,13 +476,40 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
 #endif
     if(first<0) first=0;
     if(end>(int)height*4) end=(int)height*4;
+    if(first>=end) continue;
+    signed char sign=dy>0 ? 1 : -1;
+    if(dx==0) {
+      for(int line=first;line<end;line++) {
+        unsigned j=sizes[line];
+        if(j==MAX_HITS) return 0;
+        hits[line][j]=edge->x0;signs[line][j]=sign;
+        sizes[line]++;
+      }
+      continue;
+    }
+#if defined(EXR_SPAN_SSE2) && !defined(__FMA__) && !defined(__FMA4__) && \
+    !defined(_M_FP_FAST) && !defined(__FAST_MATH__) && !defined(__AVX2__)
+    /* Quarter-row heights are exact. Compute two intersections in the
+       same subtract, divide, multiply, add order as a scalar line. */
+    for(;first+1<end;first+=2) {
+      unsigned j=sizes[first],k=sizes[first+1];
+      if(j==MAX_HITS || k==MAX_HITS) return 0;
+      double y=top+.125+first*.25;
+      __m128d scan=_mm_set_pd(y+.25,y);
+      __m128d q=_mm_div_pd(_mm_sub_pd(scan,_mm_set1_pd(edge->y0)),_mm_set1_pd(dy));
+      __m128d v=_mm_add_pd(_mm_set1_pd(edge->x0),_mm_mul_pd(q,_mm_set1_pd(dx)));
+      _mm_storel_pd(&hits[first][j],v);
+      _mm_storeh_pd(&hits[first+1][k],v);
+      signs[first][j]=signs[first+1][k]=sign;
+      sizes[first]++;sizes[first+1]++;
+    }
+#endif
     for(int line=first;line<end;line++) {
       unsigned j=sizes[line];
       if(j==MAX_HITS) return 0;
       double scan=top+.125+line*.25;
-      double x=dx==0 ? edge->x0 : edge->x0+(scan-edge->y0)/dy*dx;
-      hits[line][j]=x;
-      signs[line][j]=dy>0 ? 1 : -1;
+      hits[line][j]=edge->x0+(scan-edge->y0)/dy*dx;
+      signs[line][j]=sign;
       sizes[line]++;
     }
   }
@@ -486,7 +520,12 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
     const unsigned char *ns=sizes+4*y;
     work->used+=row_work+costs[ns[0]]+costs[ns[1]]+costs[ns[2]]+costs[ns[3]];
     if((ns[0]|ns[1]|ns[2]|ns[3])<2) continue;
-    float coverage[COLS]={0};
+    small_row current;
+#ifdef EXR_SPAN_SSE2
+    if(width<=8) current.first4=current.last4=_mm_setzero_ps();
+    else
+#endif
+      memset(current.coverage,0,sizeof(current.coverage));
     for(unsigned line=y*4;line<y*4+4;line++) {
       double *row=hits[line];
       signed char *sign=signs[line];
@@ -496,7 +535,7 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
       if(n==2) {
         /* Either initial sign produces nonzero winding for the sole span. */
         double a=row[0],b=row[1];
-        small_span(coverage,left,width,a<b ? a : b,a<b ? b : a);
+        small_span(&current,left,width,a<b ? a : b,a<b ? b : a);
         continue;
       }
       if(n==4) {
@@ -510,9 +549,9 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
         double u=m<t ? m : t,v=m<t ? t : m;
         int span=h0<=l1 ? sign[0]==sign[1] : h1<=l0 ? sign[2]==sign[3] :
                  sign[a>b]==sign[2+(c>d)];
-        small_span(coverage,left,width,l,u);
-        if(span) small_span(coverage,left,width,u,v);
-        small_span(coverage,left,width,v,r);
+        small_span(&current,left,width,l,u);
+        if(span) small_span(&current,left,width,u,v);
+        small_span(&current,left,width,v,r);
         continue;
       }
       for(unsigned i=1;i<n;i++) {
@@ -522,10 +561,16 @@ static int small_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t cou
       }
       for(unsigned j=0;j+1<n;j++) {
         winding+=sign[j];
-        if(winding) small_span(coverage,left,width,row[j],row[j+1]);
+        if(winding) small_span(&current,left,width,row[j],row[j+1]);
       }
     }
-    put_small_row(bitmap,left,top+(int)y,width,color,state,coverage);
+#ifdef EXR_SPAN_SSE2
+    if(width<=8) {
+      _mm_storeu_ps(current.coverage,current.first4);
+      _mm_storeu_ps(current.coverage+4,current.last4);
+    }
+#endif
+    put_small_row(bitmap,left,top+(int)y,width,color,state,current.coverage);
   }
   *status=exr_fail(error,EXR_OK,"");return 1;
 }

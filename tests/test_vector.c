@@ -511,6 +511,23 @@ static void narrow_rows(void) {
     OK(exr_vector_fill(&ref,edges,n,EXR_VECTOR_NONZERO,255,&clip,&slow,NULL,&error));
     CHECK(fast.used==slow.used && !memcmp(a,b,sizeof(a)));
   }
+  /* Sloped edges crossing an odd number of quarter rows exercise both
+     lanes and the scalar tail. Vary the width across both block ends.
+     A ninth crossing has to fall back before any row is painted. */
+  for(unsigned width=1;width<=9;width++) for(unsigned n=2;n<=10;n+=2) {
+    exr_vector_edge edges[10];
+    for(unsigned i=0;i<n;i++) {
+      double x=1+(i+.125)*width/n,y=1.125+(i%3)*.25;
+      double u=1+(n-i-.25)*width/n,v=10.375-(i%2)*.5;
+      edges[i]=i&1 ? (exr_vector_edge){u,v,x,y} : (exr_vector_edge){x,y,u,v};
+    }
+    for(unsigned i=0;i<sizeof(a);i++) a[i]=(unsigned char)(i*37+n*width);
+    memcpy(b,a,sizeof(a));
+    exr_raster_work fast={0},slow={0};
+    OK(exr_vector_fill(&dst,edges,n,EXR_VECTOR_NONZERO,255,NULL,&fast,NULL,&error));
+    OK(exr_vector_fill(&ref,edges,n,EXR_VECTOR_NONZERO,255,&clip,&slow,NULL,&error));
+    CHECK(fast.used==slow.used && !memcmp(a,b,sizeof(a)));
+  }
   /* Partially transparent paint cannot use the opaque direct store. */
   exr_vector_edge stems[2]={{1,0,1,10},{7,10,7,0}};
   for(unsigned i=0;i<4;i++) {

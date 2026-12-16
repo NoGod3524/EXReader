@@ -2,6 +2,7 @@
 #include "exreader.h"
 #include "../src/pdf_internal.h"
 #include "../src/pdf_crypto.h"
+#include "../src/pdf_stream_internal.h"
 #include <float.h>
 #include <locale.h>
 #include <miniz.h>
@@ -20,6 +21,31 @@ static uint32_t get(exr_pdf_file *file,uint32_t dict,const char *key) {
 }
 static void bytes(exr_pdf_file *file,uint32_t id,const void *expected,size_t length) {
   size_t size; const unsigned char *data=exr_pdf_bytes(file,id,&size); CHECK(data && size==length && !memcmp(data,expected,length));
+}
+static void repeated_resource(void) {
+  const char input[]="1 0 obj << /Item 11 /Other 20 /Item 99 /Child << /Item 77 >> >> endobj";
+  exr_pdf_file *file=NULL;
+  size_t end;
+  OK(exr_pdf_prefix_dict(input,sizeof(input)-1,&file,&end,&error));
+  CHECK(end==sizeof(input)-1);
+  uint32_t root=exr_pdf_root(file),child=exr_pdf_get(file,root,"Child");
+  exr_pdf_last_resource entry={0};
+  char key[8]="Item";
+  uint32_t item=exr_pdf_resource_get(file,root,key,&entry);
+  CHECK(entry.work==4 && exr_pdf_value_at(file,item)->u.integer==99);
+  key[0]='Z';
+  CHECK(exr_pdf_resource_get(file,root,key,&entry)==EXR_PDF_NONE);
+  CHECK(exr_pdf_resource_get(file,root,"Item",&entry)==item);
+  uint32_t nested=exr_pdf_resource_get(file,child,"Item",&entry);
+  CHECK(entry.work==1 && exr_pdf_value_at(file,nested)->u.integer==77);
+  CHECK(exr_pdf_resource_get(file,root,"Item",&entry)==item && entry.work==4);
+  exr_pdf_operation_end(file);
+  CHECK(exr_pdf_repeat_lookup_work(file,EXR_PDF_PARSE_WORK-4));
+  CHECK(exr_pdf_resource_get(file,root,"Item",&entry)==item);
+  CHECK(!exr_pdf_repeat_lookup_work(file,1));
+  CHECK(exr_pdf_resource_get(file,root,"Item",&entry)==EXR_PDF_NONE);
+  CHECK(exr_pdf_resolve(file,item,&nested,&error)==EXR_LIMIT);
+  exr_pdf_close(file);
 }
 static void basic(const char *dir,const char *name) {
   size_t size,n,again; unsigned char *data=read_fixture(dir,name,&size); const unsigned char *stream,*same;
@@ -218,7 +244,34 @@ static exr_status inspect_predicted_rgb(void *context,exr_pdf_file *arena,const 
   CHECK(size==sizeof(expected) && !memcmp(decoded,expected,size));
   return EXR_OK;
 }
+/* Speculative cover detection must not consume the following operands.
+   Exercise a full match, a matrix-only tail, a near match and EOF. */
+static exr_status inspect_cover(void *context,exr_pdf_file *arena,const char *name,
+                                const uint32_t *values,size_t count,exr_error *e) {
+  unsigned *state=context;
+  (void)values;(void)e;
+  if(!state[0]) {
+    double clip[4],fill[4];
+    CHECK(!strcmp(name,"Do") && count==1);
+    CHECK(exr_pdf_peek_image_cover(arena,clip,fill)==(int)state[1]);
+    if(state[1]) CHECK(clip[0]==1 && clip[3]==4 && fill[0]==5 && fill[3]==8);
+  }
+  state[0]++;
+  return EXR_OK;
+}
 static void content_boundaries(void) {
+  static const char *const tails[]={
+    "/I Do Q % comment\nq 1 2 3 4 re W* n 0 0 1 rg 5 6 7 8 re f*",
+    "/I Do Q q 1 0 0 1 0 0 cm",
+    "/I Do Q q 1 2 3 4 re W n 0 0 1 rg 5 6 7 8 re falseName",
+    "/I Do"
+  };
+  static const unsigned counts[]={9,4,9,1};
+  for(unsigned j=0;j<4;j++) {
+    unsigned state[2]={0,j==0};
+    OK(exr_pdf_content_ops(tails[j],strlen(tails[j]),inspect_cover,state,NULL,&error));
+    CHECK(state[0]==counts[j]);
+  }
   /* Two RGB rows, with modulo-256 horizontal differences. */
   static const char rgb[]="BI /W 3 /H 2 /CS /RGB /BPC 8 /F /Fl /DP << /Predictor 2 /Colors 3 /Columns 3 >> ID "
     "\x78\x9c\xfb\xc5\x75\x82\xfb\xc3\x1c\x7e\x6e\x23\xe6\x7b\x5c\xff\xd5\x3e\xfc\x77\xe2\x06\x00\x4c\xf7\x07\xfc" " EI";
@@ -278,6 +331,50 @@ static void run_reduction(void) {
     exr_pdf_close(file);
   }
   free(encoded); free(plane);
+}
+static void rgb_run_boundaries(void) {
+  /* This predictor-free plane enters the run decoder. Feed rows to
+     miniz incrementally so the test never allocates the 96 MiB plane. */
+  enum { W=8195,H=4095,STEP=8,MAX=440000 };
+  unsigned char row[W*3],*encoded=malloc(MAX);
+  CHECK(encoded);
+  for(unsigned x=0;x<W;x++) for(unsigned k=0;k<3;k++) {
+    row[3*x+k]=x<3101 ? 255 : x<4107 ? 0 : x<7655 ? (unsigned char)(69*k+35) : (unsigned char)(x*11+k*17);
+  }
+  mz_stream stream={0};
+  CHECK(mz_deflateInit(&stream,6)==MZ_OK);
+  stream.next_out=encoded;stream.avail_out=MAX;
+  for(unsigned y=0;y<H;y++) {
+    row[W*3-1]=(unsigned char)(y&1 ? 255 : 17);
+    stream.next_in=row;stream.avail_in=sizeof(row);
+    CHECK(mz_deflate(&stream,MZ_NO_FLUSH)==MZ_OK && !stream.avail_in);
+  }
+  CHECK(mz_deflate(&stream,MZ_FINISH)==MZ_STREAM_END);
+  size_t n=stream.total_out;
+  CHECK(mz_deflateEnd(&stream)==MZ_OK && n<MAX);
+  sample_begin();sample_object(1,"<< /Type /Catalog /Runs 2 0 R >>");
+  sample_offsets[2]=sample_length;
+  sample_print("2 0 obj\n<< /Filter /FlateDecode /Length %zu >>\nstream\n",n);
+  CHECK(n<sizeof(sample_pdf)-sample_length);
+  memcpy(sample_pdf+sample_length,encoded,n);sample_length+=n;
+  sample_print("\nendstream\nendobj\n");sample_end();free(encoded);
+  exr_pdf_file *file=NULL;unsigned char *result=NULL;
+  uint32_t w=W,h=H;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  OK(exr_pdf_reduce_flate(file,exr_pdf_get(file,exr_pdf_root(file),"Runs"),&w,&h,3,0,NULL,&result,&error));
+  CHECK(w==(W+STEP-1)/STEP && h==(H+STEP-1)/STEP);
+  for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++) for(unsigned k=0;k<3;k++) {
+    unsigned rows=y==h-1 ? H%STEP : STEP;
+    unsigned cols=x==w-1 ? W%STEP : STEP;
+    unsigned sum=0,area=rows*cols;
+    for(unsigned i=0;i<cols;i++) {
+      unsigned p=(x*STEP+i)*3+k;
+      if(p==W*3-1) sum+=255*(rows/2)+17*((rows+1)/2);
+      else sum+=row[p]*rows;
+    }
+    CHECK(result[3*(y*w+x)+k]==(sum+area/2)/area);
+  }
+  free(result);exr_pdf_close(file);
 }
 static void rgb_box_reduction(void) {
   /* A band crosses the inflater ring. Use asymmetric component values,
@@ -410,12 +507,12 @@ int main(int argc,char **argv) {
   empty_flate_form();
   indexed_duplicate();
   single_filter_parameters();
-  run_reduction();
+  run_reduction();rgb_run_boundaries();
   rgb_box_reduction();
   fax_work_limit();
   const char *bad[]={"object-header-duplicate","object-header-offset","object-header-order","object-header-tail","object-body","xref-indirect","xref-empty-index","xref-size","xref-nested-hybrid","xref-width","xref-overlap","xref-odd-index","xref-generation","object-stream-number","object-stream-index","object-stream-self","object-stream-missing","prev-cycle","prev-offset","encrypted","hybrid","xref-offset","header","eof","startxref","root-type","root-direct","size","token","root-reference","generation","string","key","hex"};
   const char *streams[]={"invalid-length","cycle-length","bad-flate","unsupported-filter","bad-parameters","unsupported-predictor","trailing"}; size_t i;
-  CHECK(argc==2); content_operations(); content_boundaries(); serialization(); filter_cases(argv[1]); basic(argv[1],"pdf-objects.pdf"); basic(argv[1],"pdf-objects-predictor-one.pdf"); basic(argv[1],"pdf-stream-whitespace.pdf");
+  CHECK(argc==2); content_operations(); content_boundaries(); serialization(); filter_cases(argv[1]); repeated_resource(); basic(argv[1],"pdf-objects.pdf"); basic(argv[1],"pdf-objects-predictor-one.pdf"); basic(argv[1],"pdf-stream-whitespace.pdf");
   basic(argv[1],"pdf-stream-after-classic.pdf"); incremental(argv[1],"pdf-classic-after-stream.pdf");
   basic(argv[1],"pdf-xref-predictor.pdf"); basic(argv[1],"pdf-hybrid-predictor.pdf"); basic(argv[1],"pdf-xref-stream.pdf"); basic(argv[1],"pdf-object-stream.pdf"); basic(argv[1],"pdf-hybrid.pdf");
   basic(argv[1],"pdf-xref-index.pdf"); basic(argv[1],"pdf-xref-wide.pdf"); basic(argv[1],"pdf-xref-default-type.pdf");

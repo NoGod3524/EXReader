@@ -942,6 +942,11 @@ typedef struct {
 } image_cache_entry;
 typedef struct {
   image_cache_entry entries[128];size_t byte_limit,entry_limit,clock;
+  /* A stencil is baked with the current fill. Only keep the last small
+     preview, and always discard it before evicting an ordinary image. */
+  image_cache_entry stencil;
+  uint32_t stencil_color;
+  size_t stencil_work;
 #ifdef EXR_ENABLE_DIAG_BENCH
   unsigned profile;
 #endif
@@ -951,8 +956,12 @@ static void cache_evict(image_cache *cache,image_cache_entry *entry) {
   cache->stats.bytes-=entry->bytes;cache->stats.entries--;
   exr_pdf_image_release(entry->texture);free(entry->inks.pixels);memset(entry,0,sizeof(*entry));
 }
+static void drop_stencil(image_cache *cache) {
+  if(cache->stencil.texture) cache_evict(cache,&cache->stencil);
+}
 static void cache_free(void *data) {
   image_cache *cache=data;size_t i;if(!cache) return;
+  drop_stencil(cache);
   for(i=0;i<128;i++) if(cache->entries[i].texture) cache_evict(cache,cache->entries+i);
   free(cache);
 }
@@ -977,6 +986,7 @@ static image_cache *cache_get(exr_pdf_file *file) {
 }
 void exr_pdf_image_cache_limits(exr_pdf_file *file,size_t bytes,size_t entries) {
   image_cache *cache=cache_get(file);size_t i;if(!cache) return;
+  drop_stencil(cache);
   for(i=0;i<128;i++) if(cache->entries[i].texture) cache_evict(cache,cache->entries+i);
   cache->byte_limit=bytes;cache->entry_limit=entries<128 ? entries : 128;
 }
@@ -1055,9 +1065,12 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
   }
   if(cache && cache->byte_limit && cache->entry_limit) {
     size_t comparison=65536;
-    for(i=0;i<128;i++) {
+    size_t remaining=cache->stats.entries-(cache->stencil.texture!=NULL);
+    for(i=0;i<128 && remaining;i++) {
       image_cache_entry *candidate=cache->entries+i;
-      if(candidate->texture && candidate->length==length && candidate->target==target &&
+      if(!candidate->texture) continue;
+      remaining--;
+      if(candidate->length==length && candidate->target==target &&
          candidate->spaces==spaces &&
          (candidate->image==image || ((target==IMAGE_PREVIEW || target==IMAGE_DISPLAY) && candidate->texture->mask &&
            exr_pdf_same_masked_image(file,candidate->image,image,&comparison))) &&
@@ -1080,6 +1093,27 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
     if(!exr_vector_work(work,65536-comparison))
       return exr_fail(e,EXR_LIMIT,"PDF image comparison work exceeds budget");
   }
+  /* Check after regular lookups so stream comparisons still charge
+     exactly the same work. Retry the ordinary row loop for a short
+     budget or a callback. It owns the partial charges and polls. */
+  int preview_stencil=cache && cache->entry_limit && cache->byte_limit &&
+    target==IMAGE_PREVIEW && !inks && (!control || (!control->cancelled && !control->progress));
+#ifdef EXR_ENABLE_DIAG_BENCH
+  if(exr_pdf_diag_skip(EXR_DIAG_IMAGE_DECODE)) preview_stencil=0;
+#endif
+  size_t parsed=0;
+  size_t lookup=preview_stencil ? exr_pdf_ready_image_work(file,image,&parsed) : SIZE_MAX;
+  if(lookup!=SIZE_MAX) {
+    image_cache_entry *s=&cache->stencil;
+    if(s->texture && s->image==image && s->length==length && s->spaces==spaces &&
+       cache->stencil_color==color && s->intent==intent && exr_vector_work_fits(work,s->work) &&
+       exr_pdf_repeat_lookup_work(file,cache->stencil_work)) {
+      work->used+=s->work;
+      ((pdf_texture *)s->texture)->refs++;
+      *out=s->texture;cache->stats.hits++;
+      return exr_fail(e,EXR_OK,"");
+    }
+  }
   if(cache) cache->stats.misses++;
 #ifdef EXR_ENABLE_DIAG_BENCH
   if(exr_pdf_diag_skip(EXR_DIAG_IMAGE_DECODE) && !inks) {
@@ -1100,12 +1134,43 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
   if(status==EXR_OK && cache) {
     unsigned skip=((pdf_texture *)*out)->uncacheable;
     if(skip&2) cache->stats.wide_bypasses++;
+    /* Only oversized stencils can undergo scan-dependent filtering.
+       Exclude those even if their resulting bitmap fits this slot. */
+    if(lookup!=SIZE_MAX && skip==8 && !kind && !(*out)->mask && !(*out)->has_matte &&
+       !((pdf_texture *)*out)->bilevel && !((pdf_texture *)*out)->filtered &&
+       (size_t)(*out)->bitmap.width*(*out)->bitmap.height<=4096) {
+      /* Resolving an indirect field may have loaded new objects. Never
+         charge a later draw for that first parse or a cold decompression. */
+      size_t values=0;
+      size_t after=exr_pdf_ready_image_work(file,image,&values);
+      bytes=texture_bytes(*out);
+      /* Leave the previous stencil in place when this one cannot fit.
+         Neither small stencil may evict an ordinary decoded image. */
+      if(after!=SIZE_MAX && values==parsed && after>=lookup && bytes<=cache->byte_limit &&
+         cache->stats.bytes-cache->stencil.bytes<=cache->byte_limit-bytes) {
+        if(cache->stencil.texture) {
+          drop_stencil(cache);cache->stats.evictions++;
+        }
+        if(cache->stats.entries<cache->entry_limit) {
+          cache->stencil=(image_cache_entry){.image=image,.length=length,.spaces=spaces,.intent=intent,
+            .texture=*out,.work=work->used-before,.bytes=bytes};
+          cache->stencil_color=color;
+          cache->stencil_work=after-lookup;
+          ((pdf_texture *)*out)->refs++;
+          cache->stats.bytes+=bytes;cache->stats.entries++;
+          return status;
+        }
+      }
+    }
     if(skip&12) cache->stats.state_bypasses++;
   }
   if(status!=EXR_OK || !cache || !cache->byte_limit || !cache->entry_limit || ((pdf_texture *)*out)->uncacheable) return status;
   bytes=texture_bytes(*out)+(inks && inks->pixels ? (size_t)inks->stride*inks->height : 0);
   if(bytes>cache->byte_limit) return status;
   while(cache->stats.bytes>cache->byte_limit-bytes || cache->stats.entries>=cache->entry_limit) {
+    if(cache->stencil.texture) {
+      drop_stencil(cache);cache->stats.evictions++;continue;
+    }
     image_cache_entry *oldest=NULL;
     for(i=0;i<128;i++) if(cache->entries[i].texture && (!oldest || cache->entries[i].used<oldest->used)) oldest=cache->entries+i;
     cache_evict(cache,oldest);cache->stats.evictions++;

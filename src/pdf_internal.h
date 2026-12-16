@@ -161,6 +161,11 @@ const exr_pdf_value *exr_pdf_value_at(const exr_pdf_file *file,uint32_t value);
 const unsigned char *exr_pdf_bytes(const exr_pdf_file *file,uint32_t value,size_t *size);
 int exr_pdf_name_is(const exr_pdf_file *file,uint32_t value,const char *name);
 uint32_t exr_pdf_get(exr_pdf_file *file,uint32_t dict,const char *key);
+size_t exr_pdf_ready_image_work(const exr_pdf_file *file,uint32_t image,size_t *values);
+int exr_pdf_repeat_lookup_work(exr_pdf_file *file,size_t amount);
+typedef struct { uint32_t dict,value; size_t work; char key[128]; } exr_pdf_last_resource;
+uint32_t exr_pdf_resource_get(exr_pdf_file *file,uint32_t dict,const char *name,
+                              exr_pdf_last_resource *last);
 exr_status exr_pdf_resolve(exr_pdf_file *file,uint32_t value,uint32_t *out,exr_error *error);
 exr_status exr_pdf_stream_data(exr_pdf_file *file,uint32_t stream,const unsigned char **data,
                                  size_t *size,exr_error *error);

@@ -2,7 +2,7 @@
 #include "pdf_internal.h"
 #include <float.h>
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__SSE2__) || defined(_M_X64)) && \
-    defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD==0 && !defined(__FMA__) && \
+    defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD==0 && !defined(__FMA__) && !defined(__FMA4__) && \
     !defined(__FAST_MATH__) && !defined(_M_FP_FAST) && !defined(__AVX2__)
 #define EXR_TEXT_SSE2 1
 #include <emmintrin.h>
@@ -81,6 +81,7 @@ typedef struct {
   unsigned type3,declared,uncolored;
   enum { META_NONE, META_FONT, META_STRING, META_END } metadata;
   cached_font fonts[128]; size_t font_comparisons;
+  exr_pdf_last_resource last_resource;
   struct { const exr_pdf_font *font; exr_pdf_character ch; } simple[256];
   cached_color colors[128]; size_t color_count,color_bytes;exr_raster_work local_color_work,*color_work;
   uint32_t default_resources;unsigned checked_defaults;
@@ -132,7 +133,7 @@ static exr_status lookup_resource(content_reader *r,exr_pdf_file *arena,uint32_t
     return optional ? EXR_OK : exr_fail(error,EXR_FORMAT,"Invalid PDF text resource name");
   memcpy(key,data,n); key[n]=0;
   if(resolved(r->file,exr_pdf_get(r->file,r->resources,kind),&dictionary,error)!=EXR_OK) return error->code;
-  raw=exr_pdf_get(r->file,dictionary,key);
+  raw=exr_pdf_resource_get(r->file,dictionary,key,&r->last_resource);
   if(object) {
     const exr_pdf_value *v=exr_pdf_value_at(r->file,raw);
     *object=v && v->kind==EXR_PDF_REF ? v->u.ref.object : 0;
@@ -416,10 +417,10 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
          just the translation column using the same multiply/add order. */
       const double *c=r->state.ctm;
       double x=run->offset+r->matrix[4],baseline=run->baseline;
-      g->transform[4]=c[0]*x+c[2]*baseline+c[4];
-      g->transform[5]=c[1]*x+c[3]*baseline+c[5];
-      if(!(fabs(g->transform[4])<=1e12 && fabs(g->transform[5])<=1e12))
+      double tx=c[0]*x+c[2]*baseline+c[4],ty=c[1]*x+c[3]*baseline+c[5];
+      if(!(fabs(tx)<=1e12 && fabs(ty)<=1e12))
         return exr_fail(error,EXR_LIMIT,"PDF glyph transform exceeds coordinate budget");
+      g->transform[4]=tx;g->transform[5]=ty;
     } else {
       scale[0]=r->state.size*r->state.scale/1000; scale[3]=r->state.size/1000; scale[5]=r->state.rise;
       if(font->vertical) { scale[4]=-g->character.vertical_x*scale[0]; scale[5]-=g->character.vertical_y*scale[3]; }
@@ -1312,7 +1313,10 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
     const char *colors[]={"G","g","RG","rg","K","k","CS","cs","SC","sc","SCN","scn"};
     for(i=0;i<sizeof(colors)/sizeof(*colors);i++) if(!strcmp(name,colors[i])) return exr_fail(error,EXR_FORMAT,"Uncolored PDF Type3 CharProc cannot set colors");
   }
-  if(r->graphics) {
+  /* Saves, matrices, XObjects and text operators have their own
+     handlers below. Keep them out of the path and paint dispatcher. */
+  if(r->graphics && name[0]!='q' && name[0]!='Q' && name[0]!='T' &&
+     strcmp(name,"cm") && strcmp(name,"Do")) {
     int handled; exr_status status=graphics_operation(r,arena,name,values,count,&handled,error);
     if(status!=EXR_OK || handled) return status;
   }

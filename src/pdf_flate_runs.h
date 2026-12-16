@@ -98,13 +98,22 @@ static void run_row(run_image *r) {
   r->column=0;
   if(++r->row%r->step && r->pos!=r->limit) return;
   unsigned rows=(r->row-1)%r->step+1;
-  unsigned *sum=r->sums;
-  for(unsigned x=0;x<r->stride;x+=r->span) {
-    unsigned area=rows*((r->stride-x<r->span ? r->stride-x : r->span)/r->channels);
-    for(unsigned k=0;k<r->channels;k++,sum++) {
-      *r->out++=(unsigned char)((*sum+area/2)/area); *sum=0;
-    }
+  unsigned blocks=r->stride/r->span,tail=r->stride%r->span;
+  unsigned count=blocks*r->channels,area=rows*r->step;
+  if(!(area&(area-1))) {
+    unsigned shift=0;
+    for(unsigned v=area;v>1;v>>=1) shift++;
+    for(unsigned k=0;k<count;k++)
+      r->out[k]=(unsigned char)((r->sums[k]+area/2)>>shift);
+  } else for(unsigned k=0;k<count;k++)
+    r->out[k]=(unsigned char)((r->sums[k]+area/2)/area);
+  if(tail) {
+    area=rows*(tail/r->channels);
+    for(unsigned k=0;k<r->channels;k++,count++)
+      r->out[count]=(unsigned char)((r->sums[count]+area/2)/area);
   }
+  r->out+=count;
+  memset(r->sums,0,count*sizeof(*r->sums));
 }
 static void run_byte(run_image *r,unsigned v) {
   unsigned at=(unsigned)r->pos&65535;
@@ -116,31 +125,109 @@ static void run_byte(run_image *r,unsigned v) {
   if(++r->column==r->stride) run_row(r);
 }
 static void run_repeat(run_image *r,unsigned v,unsigned n) {
-  while(n && (r->pos&15)) { run_byte(r,v); n--; }
-  unsigned bulk=n&~15u;
-  for(unsigned i=0;i<bulk;i+=16) {
-    unsigned at=(unsigned)(r->pos+i)&65535;
-    r->uniform[at/16]=(uint16_t)(v+1);
-    r->work++;
+  if(n<32) { while(n--) run_byte(r,v);return; }
+  /* An aligned full block has a tag in history. The leading fragment
+     can only extend a materialized block and the tail starts a new one. */
+  unsigned head=(-(unsigned)r->pos)&15;
+  unsigned bulk=(n-head)&~15u,tail=n-head-bulk;
+  if(head) memset(r->history+((unsigned)r->pos&65535),v,head);
+  for(unsigned i=0;i<bulk;i+=16)
+    r->uniform[(((unsigned)r->pos+head+i)&65535u)>>4]=(uint16_t)(v+1);
+  if(tail) {
+    unsigned slot=((unsigned)r->pos+head+bulk)&65535;
+    r->uniform[slot>>4]=0;
+    memset(r->history+slot,v,tail);
   }
-  /* Sum the arithmetic progression of Adler partial checksums. */
-  r->b+=bulk*r->a+(uint64_t)v*bulk*(bulk+1)/2; r->a+=v*bulk;
-  n-=bulk;
-  while(bulk) {
-    unsigned take=r->span-r->column%r->span;
-    if(take>bulk) take=bulk;
+  /* Sum Adler over the entire run. Charge leading and trailing bytes
+     individually, and each box crossed by the tagged portion once. */
+  r->b+=n*r->a+(uint64_t)v*n*(n+1)/2;r->a+=n*v;
+  r->work+=head+tail+bulk/16;
+  unsigned bucket=r->column/r->span;
+  for(unsigned i=0;i<n;) {
+    unsigned take=(bucket+1)*r->span-r->column;
+    if(take>n-i) take=n-i;
     if(take>r->stride-r->column) take=r->stride-r->column;
-    unsigned *sum=r->sums+r->column/r->span*r->channels;
-    unsigned first=r->column%r->channels;
-    for(unsigned k=0;k<r->channels;k++)
-      sum[(first+k)%r->channels]+=v*((take+r->channels-1-k)/r->channels);
-    r->work+=r->channels; r->pos+=take; bulk-=take;
-    r->column+=take;
-    if(r->column==r->stride) run_row(r);
+    unsigned *sum=r->sums+bucket*r->channels;
+    if(r->channels==1) *sum+=v*take;
+    else {
+      unsigned add=v*(take/3);
+      sum[0]+=add;sum[1]+=add;sum[2]+=add;
+      if(take%3) sum[r->column%3]+=v;
+      if(take%3==2) sum[(r->column+1)%3]+=v;
+    }
+    if(i<head+bulk && i+take>head) r->work+=r->channels;
+    i+=take;r->pos+=take;r->column+=take;bucket++;
+    /* All following complete boxes before the row ends start at
+       channel zero. At span >=16 neither untagged fragment can cover
+       an entire box, so each of these boxes overlaps tagged history. */
+    if(r->column!=r->stride && i<n && r->span>=16) {
+      unsigned len=n-i;
+      if(len>r->stride-r->column) len=r->stride-r->column;
+      unsigned full=len/r->span;
+      unsigned count=full*r->channels,add=v*r->step;
+      sum+=r->channels;
+      for(unsigned k=0;k<count;k++) sum[k]+=add;
+      r->work+=count;
+      len=full*r->span;
+      i+=len;r->pos+=len;r->column+=len;bucket+=full;
+    }
+    if(r->column==r->stride) { run_row(r);bucket=0; }
   }
-  while(n--) run_byte(r,v);
 }
 
+/* Expand one validated match (at most 258 bytes) before replacing any
+   history. Copy from tagged regions a block at a time. Overlaps repeat
+   the beginning of the same match, including at the window boundary. */
+static void run_copy(run_image *r,unsigned distance,unsigned n) {
+  unsigned char bytes[258];
+  unsigned count=n<distance ? n : distance;
+  for(unsigned i=0;i<count;) {
+    unsigned at=(unsigned)(r->pos-distance+i)&65535;
+    unsigned take=16-(at&15);
+    if(take>count-i) take=count-i;
+    unsigned tag=r->uniform[at>>4];
+    if(tag) memset(bytes+i,(int)(tag-1),take);
+    else memcpy(bytes+i,r->history+at,take);
+    i+=take;
+  }
+  while(count<n) {
+    unsigned take=n-count<count ? n-count : count;
+    memcpy(bytes+count,bytes,take);count+=take;
+  }
+  unsigned offset=(unsigned)r->pos&65535;
+  unsigned first=n<65536-offset ? n : 65536-offset;
+  memcpy(r->history+offset,bytes,first);
+  if(n>first) memcpy(r->history,bytes+first,n-first);
+  for(unsigned i=(-offset)&15;i<n;i+=16)
+    r->uniform[((offset+i)&65535)>>4]=0;
+  r->work+=n;
+  unsigned bucket=r->column/r->span;
+  for(unsigned i=0;i<n;) {
+    unsigned take=(bucket+1)*r->span-r->column;
+    if(take>n-i) take=n-i;
+    if(take>r->stride-r->column) take=r->stride-r->column;
+    unsigned *sum=r->sums+bucket*r->channels;
+    unsigned j=i;
+    if(r->channels==3) {
+      unsigned phase=r->column%3;
+      unsigned red=0,green=0,blue=0;
+      for(;j+3<=i+take;j+=3) {
+        unsigned a=bytes[j],b=bytes[j+1],c=bytes[j+2];
+        r->b+=3*r->a+3*a+2*b+c;r->a+=a+b+c;
+        red+=a;green+=b;blue+=c;
+      }
+      sum[phase]+=red;sum[(phase+1)%3]+=green;sum[(phase+2)%3]+=blue;
+      for(;j<i+take;j++) {
+        r->a+=bytes[j];r->b+=r->a;
+        sum[(phase+j-i)%3]+=bytes[j];
+      }
+    } else for(;j<i+take;j++) {
+      *sum+=bytes[j];r->a+=bytes[j];r->b+=r->a;
+    }
+    i+=take;r->pos+=take;r->column+=take;bucket++;
+    if(r->column==r->stride) { run_row(r);bucket=0; }
+  }
+}
 static int run_stream(exr_pdf_file *f,run_bits *b,run_image *r) {
   static const unsigned base[]={3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,
     51,59,67,83,99,115,131,163,195,227,258};
@@ -176,6 +263,7 @@ static int run_stream(exr_pdf_file *f,run_bits *b,run_image *r) {
         unsigned distance=code<4 ? code+1 : 1+((2+(code&1))<<shift)+run_get(b,shift);
         if(b->invalid || distance>window || distance>r->pos) return 0;
         if(distance==1 && n>=32) run_repeat(r,run_previous(r,1),n);
+        else if(n>=32) run_copy(r,distance,n);
         else while(n--) run_byte(r,run_previous(r,distance));
       }
       if(r->work>=32768) {

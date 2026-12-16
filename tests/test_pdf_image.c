@@ -905,6 +905,97 @@ static void stencil_samples(void) {
   }
   exr_pdf_close(file);
 }
+/* A tiled stencil must keep its RGB even beneath zero alpha. A
+   different paint, a callback and a short budget cannot use a stale
+   result. A live consumer can also outlast cache replacement. */
+static void stencil_preview(void) {
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /Tile 2 0 R /Gray 3 0 R /Large 4 0 R >> >> >>");
+  const unsigned char src[]={0x80,0, 0x55,0, 0xff,0x80};
+  sample_binary_stream(2,"/Subtype /Image /Width 9 /Height 3 /ImageMask true /Decode [1 0]",src,sizeof(src));
+  sample_binary_stream(3,"/Subtype /Image /Width 2 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8",src,sizeof(src));
+  unsigned char pattern[512];
+  memset(pattern,0x5a,sizeof(pattern));
+  sample_binary_stream(4,"/Subtype /Image /Width 64 /Height 64 /ImageMask true",pattern,sizeof(pattern));
+  sample_end();
+  exr_pdf_file *file=NULL;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  uint32_t id=image(file,"Tile"),res=resources(file),gray=image(file,"Gray");
+  double matrix[6]={3,0,0,2,4.25,5.125};
+  exr_pdf_image_cache_limits(file,4096,1);
+  exr_raster_work first={0},again={0};
+  exr_vector_texture *a=NULL,*b=NULL,*c=NULL;
+  const uint32_t red=0xb4102080,blue=0x2536eaff;
+  OK(exr_pdf_image_load_preview(file,id,file,res,red,matrix,1,&a,&first,NULL,&error));
+  CHECK(first.used==27);
+  matrix[4]+=7.125;
+  OK(exr_pdf_image_load_preview(file,id,file,res,red,matrix,1,&b,&again,NULL,&error));
+  CHECK(again.used==first.used && b->bitmap.width==9 && b->bitmap.height==3);
+  CHECK(!memcmp(a->bitmap.pixels,b->bitmap.pixels,9*3*4));
+  uint32_t stream;
+  OK(exr_pdf_resolve(file,id,&stream,&error));
+  size_t before=exr_pdf_ready_image_work(file,stream,NULL);
+  again=(exr_raster_work){0};
+  matrix[0]=9;matrix[1]=.25;
+  OK(exr_pdf_image_load_preview(file,id,file,res,red,matrix,1,&c,&again,NULL,&error));
+  CHECK(c==b && again.used==first.used && exr_pdf_ready_image_work(file,stream,NULL)>before);
+  exr_pdf_image_release(c);
+  exr_pdf_image_release(b);
+  again=(exr_raster_work){.limit=first.used-1};
+  CHECK(exr_pdf_image_load_preview(file,id,file,res,red,matrix,1,&b,&again,NULL,&error)==EXR_LIMIT);
+  CHECK(!b && again.used==18);
+  again=(exr_raster_work){0};
+  exr_control ctl={.context=&again,.cancelled=cancel_after_image_work};
+  CHECK(exr_pdf_image_load_preview(file,id,file,res,red,matrix,1,&b,&again,&ctl,&error)==EXR_CANCELLED);
+  CHECK(!b && again.used==first.used);
+  OK(exr_pdf_image_load_preview(file,id,file,res,blue,matrix,1,&b,NULL,NULL,&error));
+  pixel(&b->bitmap,0,0,37,54,234,255);pixel(&b->bitmap,1,0,37,54,234,0);
+  pixel(&a->bitmap,0,0,180,16,32,255);pixel(&a->bitmap,1,0,180,16,32,0);
+  exr_pdf_image_release(a);exr_pdf_image_release(b);
+  OK(exr_pdf_image_load_preview(file,gray,file,res,0,matrix,1,&a,NULL,NULL,&error));
+  OK(exr_pdf_image_load_preview(file,id,file,res,red,matrix,1,&b,NULL,NULL,&error));
+  OK(exr_pdf_image_load_preview(file,gray,file,res,0,matrix,1,&c,NULL,NULL,&error));
+  CHECK(a==c);
+  exr_pdf_image_cache_stats stats;
+  exr_pdf_image_cache_report(file,&stats);
+  CHECK(stats.entries==1 && stats.bytes<=4096);
+  exr_pdf_image_cache_limits(file,0,0);
+  exr_pdf_image_cache_report(file,&stats);CHECK(!stats.entries && !stats.bytes);
+  pixel(&b->bitmap,0,0,180,16,32,255);
+  exr_pdf_image_release(a);exr_pdf_image_release(b);exr_pdf_image_release(c);
+  /* A 64x64 stencil is never scan-filtered. Even when the preview
+     grid changes, the cached and cold textures must agree. */
+  uint32_t large=image(file,"Large");
+  matrix[0]=64;matrix[1]=0;matrix[3]=64;
+  exr_pdf_image_cache_limits(file,65536,3);
+  OK(exr_pdf_image_load_preview(file,large,file,res,red,matrix,1,&a,NULL,NULL,&error));
+  OK(exr_pdf_image_load_preview(file,large,file,res,red,matrix,1,&b,NULL,NULL,&error));
+  exr_pdf_image_cache_report(file,&stats);
+  CHECK(stats.entries==1);
+  size_t capacity=stats.bytes;
+  matrix[0]=8;matrix[3]=8;
+  OK(exr_pdf_image_load_preview(file,large,file,res,red,matrix,1,&c,NULL,NULL,&error));
+  CHECK(c==b && c->bitmap.width==64 && c->bitmap.height==64);
+  exr_pdf_image_release(c);
+  exr_pdf_image_cache_limits(file,0,0);
+  OK(exr_pdf_image_load_preview(file,large,file,res,red,matrix,1,&c,NULL,NULL,&error));
+  CHECK(c->bitmap.width==64 && c->bitmap.height==64 && !memcmp(b->bitmap.pixels,c->bitmap.pixels,64*64*4));
+  exr_pdf_image_release(a);exr_pdf_image_release(b);exr_pdf_image_release(c);
+  /* The large stencil fits by itself, but cannot displace an ordinary
+     image. A previously cached tile should survive that failed insert. */
+  exr_pdf_image_cache_limits(file,capacity,3);
+  OK(exr_pdf_image_load_preview(file,gray,file,res,red,matrix,1,&a,NULL,NULL,&error));
+  OK(exr_pdf_image_load_preview(file,id,file,res,red,matrix,1,&b,NULL,NULL,&error));
+  OK(exr_pdf_image_load_preview(file,large,file,res,red,matrix,1,&c,NULL,NULL,&error));
+  exr_pdf_image_release(c);
+  OK(exr_pdf_image_load_preview(file,id,file,res,red,matrix,1,&c,NULL,NULL,&error));
+  exr_pdf_image_cache_report(file,&stats);
+  CHECK(c==b && stats.entries==2 && stats.bytes<=capacity);
+  exr_pdf_operation_end(file);
+  CHECK(exr_pdf_ready_image_work(file,stream,NULL)==SIZE_MAX);
+  exr_pdf_image_release(a);exr_pdf_image_release(b);exr_pdf_image_release(c);
+  exr_pdf_close(file);
+}
 static void packed_scan_preview(void) {
   /* One Group 4 vertical-zero code per white row. The source is large
      enough to overflow a 32-bit area times 255. */
@@ -1498,7 +1589,7 @@ static void intent_cache_cases(const char *dir) {
 }
 int main(int argc,char **argv) {
   gradient_segments();
-  stencil_delimiter();stencil_samples();
+  stencil_delimiter();stencil_samples();stencil_preview();
   raster_delimiter();
   glyph_rows();
   repeated_palette_rows();

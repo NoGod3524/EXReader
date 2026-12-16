@@ -318,6 +318,37 @@ uint32_t exr_pdf_get(exr_pdf_file *f,uint32_t dict,const char *key) {
   }
   return result;
 }
+/* Only remember a lookup in the immutable resource dictionaries of
+   one content walk. Operand IDs are short-lived, so own the name bytes.
+   Charge the full scan again, including any duplicate keys. */
+uint32_t exr_pdf_resource_get(exr_pdf_file *f,uint32_t dict,const char *name,
+                              exr_pdf_last_resource *last) {
+  if(last->work && last->dict==dict && !strcmp(last->key,name) &&
+     exr_pdf_repeat_lookup_work(f,last->work)) return last->value;
+  size_t before=f->work;
+  uint32_t value=exr_pdf_get(f,dict,name);
+  if(value!=EXR_PDF_NONE) {
+    size_t length=strlen(name);
+    if(length<sizeof(last->key)) {
+      last->dict=dict;last->value=value;last->work=f->work-before;
+      memcpy(last->key,name,length+1);
+    }
+  }
+  return value;
+}
+/* A cold stream must still parse its filter chain, reserve space and
+   pay decompression work. Only a ready raw stream can skip that step. */
+size_t exr_pdf_ready_image_work(const exr_pdf_file *f,uint32_t image,size_t *values) {
+  if(values) *values=f->value_count;
+  if(image>=f->value_count || f->values[image].kind!=EXR_PDF_STREAM || f->error.code!=EXR_OK ||
+     (f->control && (f->control->cancelled || f->control->progress))) return SIZE_MAX;
+  const pdf_stream *s=&f->streams[f->values[image].u.ref.object];
+  return s->ready && s->codec==EXR_PDF_STREAM_RAW ? f->work : SIZE_MAX;
+}
+int exr_pdf_repeat_lookup_work(exr_pdf_file *f,size_t amount) {
+  if(amount>EXR_PDF_PARSE_WORK || f->work>EXR_PDF_PARSE_WORK-amount) return 0;
+  f->work+=amount;return 1;
+}
 static int direct_integer(exr_pdf_file *f,uint32_t id,uint64_t maximum,uint64_t *out) {
   const exr_pdf_value *v=exr_pdf_value_at(f,id);
   if(!v || v->kind!=EXR_PDF_INT || v->u.integer<0 || (uint64_t)v->u.integer>maximum) return 0;
@@ -2252,11 +2283,17 @@ unsigned exr_pdf_path_run(exr_pdf_file *arena,int lines,double values[32],size_t
   return n;
 }
 int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double fill[4]) {
+  /* A match requires both rectangle operators and the RGB operator.
+     Reject a window without any 'r' before setting up the scratch
+     parser. A possible match still needs the complete lexical check. */
+  if(operands->content_position>=operands->size) return 0;
+  size_t left=operands->size-operands->content_position;
+  size_t end=operands->content_position+(left<256 ? left : 256);
+  if(!memchr(operands->data+operands->content_position,'r',end-operands->content_position)) return 0;
   /* Bounded speculative lookahead. Use the same number parser and keep its
      storage, work counter and errors separate from the streaming lexer. */
   exr_pdf_file scratch={.data=operands->data,.size=operands->size,.borrow_real_text=1}; double color[3];
-  size_t end=operands->content_position+256;
-  parser p={&scratch,operands->data,end<operands->size ? end : operands->size,operands->content_position};
+  parser p={&scratch,operands->data,end,operands->content_position};
   int match=word(&p,"Q") && word(&p,"q") && cover_numbers(&p,clip,4) &&
     word(&p,"re") && (word(&p,"W*") || word(&p,"W")) && word(&p,"n") &&
     cover_numbers(&p,color,3) && word(&p,"rg") && cover_numbers(&p,fill,4) &&
