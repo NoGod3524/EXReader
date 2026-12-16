@@ -499,8 +499,11 @@ exr_status exr_pdf_colorspace_rgb_batch(const exr_pdf_colorspace *s,double *samp
   /* DeviceCMYK already has the unit range enforced by transform_input. */
   if(s->kind==SPACE_ICC) for(size_t i=0;i<count;i++) for(unsigned k=0;k<s->components;k++) {
     double *sample=samples+i*s->components+k;
-    if(s->substituted) *sample=clamp(*sample,0,1);
-    *sample=clamp(*sample,s->ranges[2*k],s->ranges[2*k+1]);
+    /* Keep libm evaluation at signed zero and for exceptional values. */
+    double value=*sample,lo=s->ranges[2*k],hi=s->ranges[2*k+1];
+    if(value>0 && value<=1 && value>=lo && value<=hi) continue;
+    if(s->substituted) value=clamp(value,0,1);
+    *sample=clamp(value,lo,hi);
   }
   return exr_icc_rgb_batch(s->icc,samples,count,rgb,intent,s->control,error);
 }

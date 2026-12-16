@@ -4,6 +4,9 @@
 #include "../src/canvas_internal.h"
 #include "../src/pdf_function_internal.h"
 #include "cmyk_reference.h"
+#ifdef EXR_ENABLE_ICC
+#include <lcms2.h>
+#endif
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
 #endif
@@ -944,6 +947,63 @@ static void glyph_rows(void) {
         !memcmp(fast->bitmap.pixels,ref->bitmap.pixels,fast->bitmap.stride*8));
   ref->clip=NULL;exr_canvas_free(ref);exr_canvas_free(fast);
 }
+#ifdef EXR_ENABLE_ICC
+/* The color key is absent from the samples. It disables batching and
+   provides an independent scalar reference for the repeated rows. */
+static void repeated_icc_rows(unsigned n) {
+  enum { W=193,H=9 };
+  cmsUInt32Number length=0;
+  cmsToneCurve *gamma=cmsBuildGamma(NULL,2);
+  CHECK(gamma);
+  cmsHPROFILE profile=n==1 ? cmsCreateGrayProfile(cmsD50_xyY(),gamma) : cmsCreate_sRGBProfile();
+  cmsFreeToneCurve(gamma);
+  CHECK(profile && cmsSaveProfileToMem(profile,NULL,&length) && length);
+  unsigned char *data=malloc(length),samples[W*H*3];
+  CHECK(data && cmsSaveProfileToMem(profile,data,&length));
+  cmsCloseProfile(profile);
+  for(unsigned y=0;y<H;y++) for(unsigned x=0;x<W;x++) {
+    /* Repeat whole rows, then change a boundary within a long run.
+       Include key zero, a full batch of pending misses and an odd tail. */
+    unsigned v=y<4 ? (x<95 ? 0 : 255) : y<7 ? (x<96 ? 0 : 255) : x%127;
+    unsigned char *p=samples+n*(y*W+x);
+    p[0]=(unsigned char)v;
+    if(n==3) {
+      p[1]=(unsigned char)(v*13);p[2]=(unsigned char)(v*71);
+      /* Keys 0 and 610 share a primary bucket in the small table. */
+      if(y>=7 && x<80) { p[0]=0;p[1]=x&1 ? 2 : 0;p[2]=x&1 ? 98 : 0; }
+    }
+  }
+  char dict[256];
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /Batch 2 0 R /Scalar 3 0 R >> >> >>");
+  for(unsigned i=0;i<2;i++) {
+    snprintf(dict,sizeof(dict),"/Subtype /Image /Width %d /Height %d /BitsPerComponent 8 "
+      "/ColorSpace [/ICCBased 4 0 R] /Decode %s %s",W,H,n==1 ? "[1 0]" : "[1 0 0 1 1 0]",
+      !i ? "" : n==1 ? "/Mask [201 201]" : "/Mask [201 201 201 201 201 201]");
+    sample_binary_stream(2+i,dict,samples,W*H*n);
+  }
+  sample_binary_stream(4,n==1 ? "/N 1" : "/N 3",data,length);
+  sample_end();free(data);
+  exr_pdf_file *file=NULL;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  exr_pdf_image_cache_limits(file,0,0);
+  exr_bitmap a={0},b={0};int interp=0;
+  exr_raster_work fast={0},slow={0};
+  uint32_t id=image(file,"Batch"),res=resources(file);
+  OK(exr_pdf_image_decode(file,id,res,0,&a,&interp,&fast,NULL,&error));
+  OK(exr_pdf_image_decode(file,image(file,"Scalar"),res,0,&b,&interp,&slow,NULL,&error));
+  CHECK(a.width==W && b.width==W && a.height==H && b.height==H && a.channels==4 && b.channels==4);
+  CHECK(fast.used>=W*H*n && fast.used<slow.used);
+  for(unsigned y=0;y<H;y++) CHECK(!memcmp(a.pixels+y*a.stride,b.pixels+y*b.stride,W*4));
+  free(a.pixels);free(b.pixels);
+  exr_raster_work limit={.limit=fast.used-1};
+  CHECK(exr_pdf_image_decode(file,id,res,0,&a,&interp,&limit,NULL,&error)==EXR_LIMIT && !a.pixels);
+  limit=(exr_raster_work){.limit=fast.used};
+  OK(exr_pdf_image_decode(file,id,res,0,&a,&interp,&limit,NULL,&error));
+  CHECK(limit.used==fast.used);
+  free(a.pixels);exr_pdf_close(file);
+}
+#endif
 static void repeated_palette_rows(void) {
   unsigned char indices[4][81]={0};
   memset(indices[2]+32,255,49);memcpy(indices[3],indices[2],81);
@@ -1357,6 +1417,9 @@ int main(int argc,char **argv) {
   raster_delimiter();
   glyph_rows();
   repeated_palette_rows();
+#ifdef EXR_ENABLE_ICC
+  repeated_icc_rows(1);repeated_icc_rows(3);
+#endif
   compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray",0);
   compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0 0 0]",1);
   compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0.3 0.7 1]",1);

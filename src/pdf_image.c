@@ -83,9 +83,15 @@ void exr_pdf_image_release(exr_vector_texture *texture) { release_texture(textur
    the key or skip memoization if the full tuple cannot fit in 64 bits. */
 typedef struct { uint64_t key; unsigned char valid,rgba[4],inks[4]; } pixel_memo;
 enum { MEMO_BITS=10, RGB_MEMO_BITS=18 };
-static pixel_memo *memo_slot(pixel_memo *memo,uint64_t packed,unsigned memo_bits) {
-  return memo+(size_t)(((packed^(packed>>32))*UINT64_C(0x9E3779B97F4A7C15))>>(64-memo_bits));
+static size_t memo_index(uint64_t packed,unsigned memo_bits) {
+  return (size_t)(((packed^(packed>>32))*UINT64_C(0x9E3779B97F4A7C15))>>(64-memo_bits));
 }
+static pixel_memo *memo_slot(pixel_memo *memo,uint64_t packed,unsigned memo_bits) {
+  return memo+memo_index(packed,memo_bits);
+}
+/* Twenty-four input bits leave room for a valid bit next to the key.
+   Only the RGB batch path can use these slots. It has no native inks. */
+typedef struct { uint32_t key;unsigned char rgba[4]; } rgb_memo;
 /* Screen preview for untagged DeviceCMYK samples. The input is ink
    coverage after Decode, at the source precision. Quadratic coefficients
    rounded from PDF.js DeviceCmykCS (Mozilla, Apache-2.0, licenses/pdfjs.txt).
@@ -115,17 +121,22 @@ static void unblend_matte(double *values,unsigned channels,const double *matte,u
 }
 static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsigned char *samples,unsigned char *pixels,
   const unsigned char *mask,const double *matte,
-  size_t width,unsigned channels,unsigned bits,const double *decode,unsigned intent,pixel_memo *memo,unsigned memo_bits,
+  size_t width,unsigned channels,unsigned bits,const double *decode,unsigned intent,void *slots,unsigned memo_bits,int *unchanged,
   exr_raster_work *work,exr_error *error) {
   double values[EXR_PDF_COLOR_BATCH*4],rgb[EXR_PDF_COLOR_BATCH*3];
   struct { unsigned char *pixel; pixel_memo *slot; uint64_t key; } pending[EXR_PDF_COLOR_BATCH];
   size_t x=0,conversion=exr_pdf_colorspace_cost(space)-channels;
-  /* Every pixel pays for sampling. Only misses sent to the ICC transform
-     pay its additional cost, including all pending entries in a batch. */
+  rgb_memo *compact=channels==3 && bits==8 && !mask ? slots : NULL;
+  pixel_memo *memo=compact ? NULL : slots;
+  /* Charge every sample and every pending miss in the original order.
+     Equal pending RGB keys share the transform result, but keep their
+     own charge and table write. A hit cannot change that table. */
   if(!exr_vector_work(work,width*channels))
     return exr_fail(error,EXR_LIMIT,"PDF image sample/function work exceeds budget");
   while(x<width) {
     size_t count=0,i;
+    unsigned char source[EXR_PDF_COLOR_BATCH];
+    unsigned unique=0;
     for(;x<width && count<EXR_PDF_COLOR_BATCH;x++) {
       unsigned char *p=pixels+x*4;
       unsigned k,raws[4];uint64_t packed=0;pixel_memo *slot=NULL;
@@ -134,9 +145,35 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
       if(samples && memo && channels==1 && bits==8 && !mask) {
         packed=samples[x];
         slot=memo_slot(memo,packed,memo_bits);
-        if(slot->valid && slot->key==packed) { memcpy(p,slot->rgba,4);continue; }
+        if(slot->valid && slot->key==packed) {
+          uint32_t color;
+          memcpy(&color,slot->rgba,4);memcpy(p,&color,4);
+          while(x+1<width && samples[x+1]==packed) memcpy(pixels+4*(++x),&color,4);
+          continue;
+        }
         values[count]=decode[0]+(packed/255.)*(decode[1]-decode[0]);
         pending[count].pixel=p;pending[count].slot=slot;pending[count].key=packed;count++;
+        continue;
+      }
+      if(compact) {
+        const unsigned char *s=samples ? samples+3*x : p;
+        packed=(unsigned)s[0]<<16|(unsigned)s[1]<<8|s[2];
+        rgb_memo *entry=compact+memo_index(packed,memo_bits);
+        if(entry->key==(packed|0x1000000u)) {
+          uint32_t color;
+          memcpy(&color,entry->rgba,4);memcpy(p,&color,4);
+          if(samples) while(x+1<width && s[0]==s[3] && s[1]==s[4] && s[2]==s[5]) {
+            memcpy(pixels+4*(++x),&color,4);s+=3;
+          }
+          continue;
+        }
+        pending[count].pixel=p;pending[count].slot=NULL;pending[count].key=packed;
+        if(count && pending[count-1].key==packed) {
+          source[count]=source[count-1];
+          count++;continue;
+        }
+        for(k=0;k<3;k++) values[unique*3+k]=decode[2*k]+(s[k]/255.)*(decode[2*k+1]-decode[2*k]);
+        source[count++]=(unsigned char)unique++;
         continue;
       }
       for(k=0;k<channels;k++) raws[k]=samples ? sample_at(samples,x*channels+k,bits) : p[k];
@@ -154,15 +191,21 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
       pending[count].pixel=p;pending[count].slot=slot;pending[count].key=packed;count++;
     }
     if(count) {
+      *unchanged=0;
       if(!exr_vector_work(work,count*conversion))
         return exr_fail(error,EXR_LIMIT,"PDF image sample/function work exceeds budget");
-      exr_status status=exr_pdf_colorspace_rgb_batch(space,values,count,rgb,intent,error);
+      exr_status status=exr_pdf_colorspace_rgb_batch(space,values,compact ? unique : count,rgb,intent,error);
       if(status!=EXR_OK) return status;
       for(i=0;i<count;i++) {
         unsigned char *p=pending[i].pixel;pixel_memo *slot=pending[i].slot;unsigned k;
-        for(k=0;k<3;k++) p[k]=(unsigned char)floor(rgb[i*3+k]*255+.5);
+        size_t j=compact ? source[i] : i;
+        for(k=0;k<3;k++) p[k]=(unsigned char)floor(rgb[j*3+k]*255+.5);
         p[3]=255;
-        if(slot) { slot->key=pending[i].key;memcpy(slot->rgba,p,4);slot->valid=1; }
+        if(compact) {
+          uint32_t key=(uint32_t)pending[i].key;
+          rgb_memo *entry=compact+memo_index(key,memo_bits);
+          entry->key=key|0x1000000u;memcpy(entry->rgba,p,4);
+        } else if(slot) { slot->key=pending[i].key;memcpy(slot->rgba,p,4);slot->valid=1; }
       }
     }
   }
@@ -746,17 +789,29 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       int batch=!preview && !stencil && !color_key && (!inks || !inks->pixels) && exr_pdf_colorspace_can_batch(space);
       /* Large RGB figures revisit colors across many scanlines. Reserve
          more slots only when the image chain has room for the table. */
+      int unchanged=0;
       unsigned memo_bits=MEMO_BITS;
       if(batch && channels==3 && bits==8 && (size_t)width*height>=256*1024 &&
          (1u<<RGB_MEMO_BITS)*sizeof(*memo)<=(size_t)128*1024*1024-chain->live) memo_bits=RGB_MEMO_BITS;
       if(matte ? batch && channels*bits<=56 : channels*bits<=64)
-        memo=calloc(1u<<memo_bits,sizeof(*memo));
+        memo=calloc(1u<<memo_bits,batch && channels==3 && bits==8 && !matte ? sizeof(rgb_memo) : sizeof(*memo));
       for(y=0;y<height;y++) {
         if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
         if(batch) {
-          if(convert_color_row(space,codec==EXR_PDF_STREAM_JPEG ? NULL : bytes+y*row,bitmap.pixels+y*bitmap.stride,
+          const unsigned char *s=codec==EXR_PDF_STREAM_JPEG ? NULL : bytes+y*row;
+          unsigned char *p=bitmap.pixels+y*bitmap.stride;
+          /* Only reuse a row that had no conversions. Every entry must
+             then still be present and no pending miss can be skipped. */
+          if(unchanged && s && !matte && width>=64 && !memcmp(s,s-row,row)) {
+            if(!exr_vector_work(work,(size_t)width*channels)) {
+              exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget");goto done;
+            }
+            memcpy(p,p-bitmap.stride,(size_t)width*4);continue;
+          }
+          unchanged=1;
+          if(convert_color_row(space,s,p,
             matte ? mask_texture->bitmap.pixels+y*mask_texture->bitmap.stride : NULL,matte_rgb,
-            width,channels,bits,decode,intent,memo,memo_bits,work,&r.error)!=EXR_OK) goto done;
+            width,channels,bits,decode,intent,memo,memo_bits,&unchanged,work,&r.error)!=EXR_OK) goto done;
           continue;
         }
         if(!exr_vector_work(work,row_cost)) { exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }

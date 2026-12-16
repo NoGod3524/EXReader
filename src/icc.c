@@ -393,7 +393,7 @@ static exr_status transform_output(exr_icc *p,const double *input,double *rgb,si
   if(p->invalid) return exr_fail(e,EXR_FORMAT,"ICC color conversion failed");
   for(size_t i=0;i<count*3;i++) {
     if(!isfinite(rgb[i])) return exr_fail(e,EXR_FORMAT,"Nonfinite ICC result");
-    rgb[i]=fmax(0,fmin(1,rgb[i]));
+    if(!(rgb[i]>0 && rgb[i]<=1)) rgb[i]=fmax(0,fmin(1,rgb[i]));
   }
   return EXR_OK;
 }
@@ -413,7 +413,13 @@ exr_status exr_icc_rgb_batch(exr_icc *p,double *samples,size_t count,double *rgb
   exr_status status=transform_ready(p,intent,control,e);
   if(status!=EXR_OK) return status;
   if(exr_control_cancel(control ? control : &p->control,e)!=EXR_OK) return EXR_CANCELLED;
-  for(size_t i=0;i<count;i++) transform_input(p,samples+i*p->channels);
+  if(p->space==cmsSigRgbData || p->space==cmsSigGrayData) {
+    /* Most image samples are already in the unit interval. */
+    for(size_t i=0;i<count*p->channels;i++) {
+      double value=samples[i];
+      if(!(value>0 && value<=1)) samples[i]=fmax(0,fmin(1,value));
+    }
+  } else for(size_t i=0;i<count;i++) transform_input(p,samples+i*p->channels);
   return transform_output(p,samples,rgb,count,intent,e);
 }
 exr_status exr_icc_rgb(exr_icc *p,const double *values,double rgb[3],exr_error *e) {
