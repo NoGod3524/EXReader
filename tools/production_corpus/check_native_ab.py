@@ -120,13 +120,15 @@ def check_first_page():
     return actual
 
 
-PANEL_BREAKDOWNS = {"turnrows"}
+PANEL_BREAKDOWNS = {"turnrows", "widefill"}
 FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6, "colorrows": 6,
                "fax": 6, "translations": 6, "papers": 6, "plots": 6, "rgbmatrix": 6, "edgefill": 6,
-               "turnrows": 6}
+               "turnrows": 6, "widefill": 6}
 
 
 FOCUS_FILES = {
+    "widefill": ["prices-0003", "prices-0085", "prices-0043", "prices-0160", "prices-0273", "prices-0002",
+                 "alg-0007", "acl24-0003"],
     "turnrows": ["rieti-0003", "rieti-0008", "rieti-0100", "rieti-0107", "rieti-0118", "rieti-0063",
                  "acl24-0003", "prices-0003"],
     "colorrows": ["acl24-0139", "acl24-0006"],

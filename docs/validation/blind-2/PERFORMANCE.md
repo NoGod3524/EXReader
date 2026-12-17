@@ -2,6 +2,30 @@
 
 Yinuo Xu · 2026-12-15
 
+## Vector fills for dense tables · 2026-12-17 UTC
+
+[06833431c](https://github.com/NoGod3524/EXReader/commit/06833431c733461e1bad2c0475bfbb14123196d5) vs [b7079b3fe](https://github.com/NoGod3524/EXReader/commit/b7079b3fe963fa18415d51f53b9c76aa41caf256) on Windows x64 Release. Compatible x64 builds select AVX2 once per eligible small path. Four double-precision lanes clip each stroke. The conversion to float and order of accumulation stay the same. The default implementation remains available on other targets.
+
+During screening, skipping unused blocks, combining that with shorter clears, and branching on two-pixel halves failed to show consistent wins. The dispatched version won 53 of 60 paired table trials against the previous DLL. Both dispatch and forced fallback passed 150,000 generated cases each. All 605 native tests and browser rendering, worker and streaming checks passed. The [full regression](regression-widefill.jsonl) matched the previous pixel and text hashes across 2,000 documents and 40,280 pages.
+
+The [fresh comparison](native-widefill.jsonl) favored EXReader over the previous build on only 19 of 40 documents. The [default](repeat-widefill.jsonl) and [CPU 6](fixed-widefill.jsonl) repeats below use the same 595 pages, 640-pixel width and eight paired rounds per document. Each cell gives nearest-rank P95 / P99 in ms across document medians. P99 is the maximum on this panel. RGBA includes adapter copies and format conversion. Bitmap stops at native output.
+
+| Schedule and output | Previous | EXReader | PDFium | MuPDF |
+| --- | ---: | ---: | ---: | ---: |
+| Default RGBA | 251.08 / 395.25 | 259.20 / 350.31 | 375.60 / 547.55 | 329.97 / 532.19 |
+| Default bitmap | 233.13 / 374.64 | 236.44 / 332.86 | 322.10 / 473.49 | 280.51 / 458.47 |
+| Default first RGBA | 40.38 / 65.40 | 39.89 / 66.62 | 35.08 / 236.40 | 46.85 / 227.37 |
+| CPU 6 RGBA | 302.44 / 368.36 | 308.50 / 358.75 | 409.09 / 587.46 | 392.43 / 541.59 |
+| CPU 6 bitmap | 282.73 / 356.30 | 291.22 / 347.02 | 361.57 / 530.40 | 313.81 / 479.86 |
+| CPU 6 first RGBA | 47.86 / 74.16 | 46.58 / 74.62 | 36.72 / 231.98 | 62.67 / 286.81 |
+
+Whole-document RGBA P99 improved 11.4% and 2.6% on register39-0003. P95 increased 3.2% and 2.0%. The sums of document medians fell 0.5% and 0.7%. First-page P99 increased slightly under both schedules. The paper acl24-0003 slowed from 251.08 to 259.20 ms and from 302.44 to 314.94 ms. Compare within each paired run because absolute clocks varied between rounds.
+
+The [focused run](focus-widefill.jsonl) covered 270 pages. On six tables, RGBA improved in 46 of 48 pairs and the sum of medians fell from 1,461.65 to 1,426.29 ms. All six finished RGBA ahead of both references. At the bitmap stage only prices-0043 and prices-0160 beat both. Totals were 1,301.81 ms for EXReader, 1,180.78 for PDFium and 1,106.87 for MuPDF. The two papers changed little in this run. The RGBA medians moved from 240.77 to 238.67 ms on alg-0007 and 297.43 to 296.45 ms on acl24-0003. The evidence supports a table improvement. It leaves the paper slowdown in the larger panel unresolved.
+
+
+A separate prototype used packed comparisons to sort four crossings. It passed 150,000 generated cases but won only 17 of 48 paired whole-document runs against the dispatched build. It was discarded.
+
 ## Quarter-turn gradients · 2026-12-17 UTC
 
 [802c615b8](https://github.com/NoGod3524/EXReader/commit/802c615b84b2282718e79a8b66166f275fedbb99) vs [4d389bb32](https://github.com/NoGod3524/EXReader/commit/4d389bb3274ccdc02911326b364bfcde581a9235) on Windows x64 Release. A quarter turn can put an axial gradient along the page height. Reuse a row only when both subrows stay clear of uncertain endpoint and channel rounding decisions and the drawing budget covers the span. Otherwise keep sampling per pixel.
