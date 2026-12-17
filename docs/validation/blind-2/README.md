@@ -6,6 +6,10 @@ Yinuo Xu · 2026-12-14
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.
 
+### Quarter-turn gradients
+
+The [paired measurements](PERFORMANCE.md#quarter-turn-gradients--2026-12-17-utc) show about 21 ms saved on the first page of six reports. Whole-document RGBA P95 increased on the 40-document panel under both schedules. [All 40,280 pages](regression-turnrows.jsonl) retained the previous pixel and text hashes.
+
 ### Whole-document timing checkpoint
 
 The [December 16 comparison](whole-20261216/README.md) covers 240 documents under both scheduling settings. The fixed-processor run also recorded 148 more documents before it stopped. The matched results separate RGBA delivery, native bitmap rendering and first-page latency.

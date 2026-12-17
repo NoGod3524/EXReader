@@ -221,6 +221,7 @@ static void turned_gradient(void) {
   unsigned char mask[64];
   for(unsigned i=0;i<64;i++) mask[i]=(unsigned char)(i*17);
   for(unsigned trial=0;trial<24;trial++) {
+    error=(exr_error){0};
     for(unsigned i=0;i<EXR_GRADIENT_SLOTS;i++) {
       rgb[3*i]=trial%4 ? (double)i/(EXR_GRADIENT_SLOTS-1) : 126.5/255.;
       rgb[3*i+1]=(i%5)*.25;rgb[3*i+2]=1.-rgb[3*i];
@@ -247,6 +248,9 @@ static void turned_gradient(void) {
     }
     /* The varying coordinate starts outside the gradient's scale. */
     double m[6]={0,trial&1 ? -7 : 7,1,0,-5,trial&1 ? 7.5 : .5};
+    /* Put a quarter sample directly on each unextended endpoint. */
+    if(trial==2 || trial==8) m[5]=trial==2 ? .25 : .75;
+    if(trial==5 || trial==11) m[5]=trial==5 ? 7.25 : 7.75;
     exr_error other={0};
     exr_status result=exr_canvas_paint(fast,&src,m,1,&error);
     CHECK(result==(trial>=12 ? EXR_LIMIT : EXR_OK));

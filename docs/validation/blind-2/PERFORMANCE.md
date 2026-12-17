@@ -2,6 +2,27 @@
 
 Yinuo Xu · 2026-12-15
 
+## Quarter-turn gradients · 2026-12-17 UTC
+
+[802c615b8](https://github.com/NoGod3524/EXReader/commit/802c615b84b2282718e79a8b66166f275fedbb99) vs [4d389bb32](https://github.com/NoGod3524/EXReader/commit/4d389bb3274ccdc02911326b364bfcde581a9235) on Windows x64 Release. A quarter turn can put an axial gradient along the page height. Reuse a row only when both subrows stay clear of uncertain endpoint and channel rounding decisions and the drawing budget covers the span. Otherwise keep sampling per pixel.
+
+The [fresh run](native-turnrows.jsonl) and [2,000-document regression](regression-turnrows.jsonl) retained pixel parity with the baseline. The latter covered 40,280 pages. All 605 native tests passed. Additional endpoint cases passed the raster test. Browser checks covered direct and worker rendering, streaming, cancellation and teardown.
+
+The [default](repeat-turnrows.jsonl) and [CPU 6](fixed-turnrows.jsonl) runs cover the same 40 documents and 595 pages at 640 pixels. Values are nearest-rank P95 / P99 in milliseconds across eight-run document medians. P99 here is the slowest document. RGBA includes adapter conversion and copying, including Pillow work where applicable. Bitmap stops at each engine's native output.
+
+| Schedule and output | Previous | EXReader | PDFium | MuPDF |
+| --- | ---: | ---: | ---: | ---: |
+| Default RGBA | 229.59 / 286.18 | 238.25 / 280.43 | 323.65 / 421.84 | 356.27 / 408.60 |
+| Default bitmap | 218.01 / 272.20 | 222.88 / 265.45 | 250.35 / 363.00 | 247.33 / 346.31 |
+| Default first RGBA | 35.21 / 56.13 | 32.95 / 57.71 | 26.44 / 212.53 | 46.85 / 210.97 |
+| CPU 6 RGBA | 276.41 / 389.02 | 278.80 / 389.71 | 384.41 / 602.55 | 359.07 / 570.05 |
+| CPU 6 bitmap | 270.05 / 376.92 | 272.49 / 376.65 | 347.60 / 544.12 | 310.59 / 508.54 |
+| CPU 6 first RGBA | 49.33 / 74.86 | 43.34 / 76.45 | 36.82 / 233.10 | 62.44 / 290.38 |
+
+Default RGBA P95 rose 3.8%. The document at that rank changed from rieti-0008 (229.59 → 209.50 ms) to acl24-0003 (226.27 → 238.25 ms). The sum of document medians fell from 4,100.36 to 4,018.38 ms. On CPU 6, acl24-0003 took 297.62 → 295.01 ms. The sum fell from 5,064.80 to 4,984.27 ms while both RGBA tail values rose slightly. First-page P99 rose in both schedules. These regression samples cannot establish a corpus-wide tail improvement.
+
+The [eight-document diagnostic](focus-turnrows.jsonl) covered 284 pages. Across six RIETI reports the first page saved 20.51–21.53 ms and the new build won 45 of 48 whole-document pairs. All six remained behind both references at the native bitmap stage. The 86-page rieti-0063 still took 1,378.34 ms for RGBA against MuPDF's 1,192.48 ms. The controls acl24-0003 and prices-0003 changed by +2.04 and +0.71 ms for RGBA. The table's bitmap time was 190.25 ms against 152.13 for PDFium and 131.69 for MuPDF.
+
 ## Direct edges for small fills · 2026-12-16 UTC
 
 Windows x64 Release build [1d350d198](https://github.com/NoGod3524/EXReader/commit/1d350d198026427b8fe12eac73869b13caa645bb) compared with [60e471815](https://github.com/NoGod3524/EXReader/commit/60e47181559f49c11462316f296b957526539d55).

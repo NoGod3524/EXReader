@@ -120,10 +120,15 @@ def check_first_page():
     return actual
 
 
-FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6, "colorrows": 6, "fax": 6, "translations": 6, "papers": 6, "plots": 6, "rgbmatrix": 6, "edgefill": 6}
+PANEL_BREAKDOWNS = {"turnrows"}
+FIXED_CPUS = {"glyphs": 6, "paintreuse": 6, "sampling": 6, "typeset": 6, "bookfaces": 6, "colorrows": 6,
+               "fax": 6, "translations": 6, "papers": 6, "plots": 6, "rgbmatrix": 6, "edgefill": 6,
+               "turnrows": 6}
 
 
 FOCUS_FILES = {
+    "turnrows": ["rieti-0003", "rieti-0008", "rieti-0100", "rieti-0107", "rieti-0118", "rieti-0063",
+                 "acl24-0003", "prices-0003"],
     "colorrows": ["acl24-0139", "acl24-0006"],
     "fax": ["prices-0043", "prices-0181", "prices-0160", "prices-0240", "rieti-0117", "rieti-0124"],
     "translations": ["prices-0043", "prices-0160", "alg-0024"],
@@ -178,6 +183,7 @@ def check_whole_repeat(panel_name, repeat_name, cpu=None, extension=False, block
         manifest = json.loads((base / "manifest.json").read_bytes())
         counts = {doc["id"]: doc["pages"] for doc in manifest["documents"]}
         expected = [(name, counts[name]) for name in focus]
+    if breakdown and (focus is not None or panel_name in {f"native-{name}.jsonl" for name in PANEL_BREAKDOWNS}):
         census = (base / panel_name.replace("native-", "regression-", 1)).read_bytes()
         pixels = {r["id"]: r["rgba"] for r in map(json.loads, census.splitlines()) if "id" in r}
         for row in rows:
@@ -284,9 +290,11 @@ if __name__ == "__main__":
             if name == "throughput":
                 summary["whole_repeat"] = check_whole_repeat(panel.name, "repeat-whole.jsonl")
             elif name not in ("profile", "tail"):
-                summary[name + "_repeat"] = check_whole_repeat(panel.name, f"repeat-{name}.jsonl")
+                summary[name + "_repeat"] = check_whole_repeat(
+                    panel.name, f"repeat-{name}.jsonl", breakdown=name in PANEL_BREAKDOWNS)
             if name in FIXED_CPUS:
-                summary[name + "_fixed"] = check_whole_repeat(panel.name, f"fixed-{name}.jsonl", FIXED_CPUS[name])
+                summary[name + "_fixed"] = check_whole_repeat(
+                    panel.name, f"fixed-{name}.jsonl", FIXED_CPUS[name], breakdown=name in PANEL_BREAKDOWNS)
             if name in FRESH_CHECKS:
                 summary[name + "_workers"] = check_fresh_pairs(name)
             if name in FOCUS_FILES:
