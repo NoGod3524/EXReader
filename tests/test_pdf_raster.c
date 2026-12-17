@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "exreader.h"
 #include "../src/pdf_raster_internal.h"
+#include "../src/canvas_internal.h"
 static exr_error error; static unsigned checks;
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"line %d: %s (%d: %s)\n",__LINE__,#x,error.code,error.message); exit(1); } } while(0)
 #define OK(x) CHECK((x)==EXR_OK)
@@ -210,7 +211,57 @@ static void shading_cleanup(const char *dir) {
   }
   free(pages);exr_pdf_close(file);free(data);
 }
+/* Forwarding forces per-sample evaluation without the internal row shortcut. */
+static exr_status sample_turn(void *ctx,double x,double y,unsigned space,double color[4],
+                              double *shape,double *opacity,exr_error *e) {
+  return exr_axial_shading_sample(ctx,x,y,space,color,shape,opacity,e);
+}
+static void turned_gradient(void) {
+  double rgb[EXR_GRADIENT_SLOTS*3];
+  unsigned char mask[64];
+  for(unsigned i=0;i<64;i++) mask[i]=(unsigned char)(i*17);
+  for(unsigned trial=0;trial<24;trial++) {
+    for(unsigned i=0;i<EXR_GRADIENT_SLOTS;i++) {
+      rgb[3*i]=trial%4 ? (double)i/(EXR_GRADIENT_SLOTS-1) : 126.5/255.;
+      rgb[3*i+1]=(i%5)*.25;rgb[3*i+2]=1.-rgb[3*i];
+    }
+    exr_raster_work wa={0},wb={0};
+    if(trial>=12) wa.limit=wb.limit=32+trial;
+    exr_shading_paint_source a={0};
+    a.rgb=rgb;a.type=2;a.unit_rgb=1;a.work=&wa;
+    a.axial_scale=a.axial_ux=a.axial_length=a.coords[2]=1;
+    a.extend0=a.extend1=trial%3!=2;a.cached_axis=2;
+    a.cached_coord[0]=a.cached_coord[1]=NAN;
+    exr_shading_paint_source b=a;b.work=&wb;
+    exr_paint_source src={sizeof(src),exr_axial_shading_sample,&a};
+    exr_paint_source ref={sizeof(ref),sample_turn,&b};
+    exr_canvas_config cfg={0};cfg.width=cfg.height=8;cfg.background=0xffffffff;
+    exr_canvas *fast=NULL,*normal=NULL;
+    OK(exr_canvas_create(&cfg,&fast,&error));OK(exr_canvas_create(&cfg,&normal,&error));
+    if(trial%3==1) {
+      OK(exr_canvas_begin_group(fast,1,EXR_BLEND_NORMAL,EXR_GROUP_ISOLATED|EXR_GROUP_RGB,&error));
+      OK(exr_canvas_begin_group(normal,1,EXR_BLEND_NORMAL,EXR_GROUP_ISOLATED|EXR_GROUP_RGB,&error));
+    } else if(trial%3==2) {
+      OK(exr_canvas_soft_mask(fast,mask,8,8,&error));
+      OK(exr_canvas_soft_mask(normal,mask,8,8,&error));
+    }
+    /* The varying coordinate starts outside the gradient's scale. */
+    double m[6]={0,trial&1 ? -7 : 7,1,0,-5,trial&1 ? 7.5 : .5};
+    exr_error other={0};
+    exr_status result=exr_canvas_paint(fast,&src,m,1,&error);
+    CHECK(result==(trial>=12 ? EXR_LIMIT : EXR_OK));
+    CHECK(exr_canvas_paint(normal,&ref,m,1,&other)==result);
+    CHECK(wa.used==wb.used && fast->work.used==normal->work.used);
+    CHECK(!strcmp(error.message,other.message));
+    if(trial%3==1 && result==EXR_OK) {
+      OK(exr_canvas_end_layer(fast,1,&error));OK(exr_canvas_end_layer(normal,1,&error));
+    }
+    CHECK(!memcmp(fast->bitmap.pixels,normal->bitmap.pixels,8*8*4));
+    exr_canvas_free(fast);exr_canvas_free(normal);
+  }
+}
 int main(int argc,char **argv) {
+  turned_gradient();
   unsigned char *data; size_t size; exr_pdf_file *file=NULL; uint32_t resources; exr_bitmap b; exr_pdf_raster_config config={0}; exr_control control={0};
   CHECK(argc==2); page_cases(argv[1]);mask_controls(argv[1]);mask_recursion_budget(argv[1]);
   shading_budget(argv[1],"pdf-color/shading-domain-0.pdf");shading_budget(argv[1],"pdf-color/shading-function-0.pdf");

@@ -1652,23 +1652,27 @@ static int axial_columns_in_scale(double multiplier,double translation,int offse
   double px0=(double)x+offset+.25,px1=px0+.5;
   return fabs(multiplier*px0+translation)<=scale && fabs(multiplier*px1+translation)<=scale;
 }
-/* For a vertical axial shading (axial_ux == 0), changing the normalization
-   scale past axial_scale for out-of-scale x only perturbs t by rounding error.
+/* When a ramp varies only between rows, changing the normalization
+   within a row only perturbs the parameter through rounding.
    Skip per-column renormalization when that bound cannot cross a colour-byte
    quantization boundary on this row. */
 static int axial_row_scale_safe(const exr_shading_paint_source *axial,double v0,double v1,
-                                double u_max,const double colors[4],unsigned dither) {
-  const unsigned samples=512u;
+                                double u_max,const double colors[4],unsigned dither,int turned) {
+  const unsigned samples=EXR_GRADIENT_SLOTS;
   double s=axial->axial_scale,ratio,max_dc[3]={0,0,0};
   if(u_max<=s) return 1;
   if(!isfinite(u_max) || s<=0 || axial->axial_length<=0 || !axial->rgb || u_max/s>1e6) return 0;
   ratio=u_max/s;
   for(unsigned sy=0;sy<2;sy++) {
     double v=sy ? v1 : v0;
-    double t=((v/s-axial->axial_y)*axial->axial_uy)/axial->axial_length;
+    double origin=turned ? axial->axial_x : axial->axial_y;
+    double direction=turned ? axial->axial_ux : axial->axial_uy;
+    double t=((v/s-origin)*direction)/axial->axial_length;
     double dt,u_t,frac,du;unsigned idx;
     if(!isfinite(t)) return 0;
-    dt=64.0*DBL_EPSILON*ratio/axial->axial_length*(1.0+fabs(t));
+    /* For a quarter turn even the first sample can be outside the
+       original scale. Allow error in both the seed and the later taps. */
+    dt=(turned ? 128.0 : 64.0)*DBL_EPSILON*ratio/axial->axial_length*(1.0+fabs(t));
     if(dt>=1e-6) return 0;
     if(t<=-dt) { if(axial->extend0) continue; return 0; }
     if(t>=1.0+dt) { if(axial->extend1) continue; return 0; }
@@ -1695,9 +1699,25 @@ static int axial_row_scale_safe(const exr_shading_paint_source *axial,double v0,
     double scaled=colors[k]*255.0*steps+0.5;
     double dist=fabs(scaled-floor(scaled+0.5))/steps;
     double margin=fmax(1e-7,255.0*max_dc[k]*16.0);
-    if(dist<=margin) return 0;
+    if(!(dist>margin)) return 0;
   }
   return 1;
+}
+/* A quarter turn makes u constant per subrow. Check the actual endpoints
+   for equal y before rescaling, since normalization can hide a small
+   difference. A short budget must still fail at the original subpixel. */
+static int quarter_row_safe(const exr_shading_paint_source *axial,const double inv[6],
+                            double py,int offset,unsigned first,unsigned last,
+                            const double colors[4],unsigned dither) {
+  double s=axial->axial_scale;
+  if(first>=last || inv[0] || inv[3] || axial->axial_uy || axial->coords[1]!=axial->coords[3] ||
+     axial->radial || !axial->unit_rgb || !(s>=1e-100 && s<=1e100) ||
+     !exr_vector_work_fits(axial->work,4*(size_t)(last-first-1))) return 0;
+  double u0=inv[2]*py+inv[4],u1=inv[2]*(py+.5)+inv[4];
+  double v0=inv[1]*((double)first+offset+.25)+inv[5];
+  double v1=inv[1]*((double)last+offset-.25)+inv[5];
+  if(!(fabs(u0)<=s && fabs(u1)<=s && isfinite(v0) && isfinite(v1))) return 0;
+  return axial_row_scale_safe(axial,u0,u1,fmax(fabs(v0),fabs(v1)),colors,dither,1);
 }
 /* For a disk (zero inner radius, common center), an affine sample
    parallelogram lies inside iff its extreme corners do. Keep a margin
@@ -1812,8 +1832,9 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
           int in_scale;
           double colors[4]={0},row_alpha,row_shape,object_alpha,object_shape;uint32_t pixel_color=0;
           if(!coverage) continue;
-          if(aligned) {
-            in_scale=v_ok && (row_scale_safe || (fabs(inv[0]*px0+inv[4])<=s && fabs(inv[0]*px1+inv[4])<=s));
+          if(row_scale_safe) in_scale=1;
+          else if(aligned) {
+            in_scale=v_ok && fabs(inv[0]*px0+inv[4])<=s && fabs(inv[0]*px1+inv[4])<=s;
           } else {
             double u00=inv[0]*px0+inv[2]*py0+inv[4],v00=inv[1]*px0+v_row0;
             double u10=inv[0]*px1+inv[2]*py0+inv[4],v10=inv[1]*px1+v_row0;
@@ -1825,7 +1846,7 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
           /* The aligned column transform is monotone and independent of y.
              When row_scale_safe holds, out-of-scale columns cannot change the
              quantized row colour; otherwise stop at axial_right. */
-          if(aligned && in_scale && have_in && coverage==255 && in_alpha*alpha==1 &&
+          if((aligned || row_scale_safe) && in_scale && have_in && coverage==255 && in_alpha*alpha==1 &&
              (((fast_group || fast_opaque) && in_shape==1) ||
               (fast_mask && in_shape>0 && (size_t)x<state->soft_mask_width))) {
             exr_raster_work budget=*axial->work;unsigned end;int over=0;
@@ -1925,6 +1946,9 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
             }
             if(sum_alpha) for(unsigned k=0;k<components;k++) colors[k]/=sum_alpha;
             row_alpha=sum_alpha/4;row_shape=sum_shape/4;
+            if(!aligned && x==first && row_alpha==1 && row_shape==1 && space==EXR_GROUP_RGB &&
+               quarter_row_safe(axial,inv,py0,c->offset_x,first,last,colors,phase_mask))
+              row_scale_safe=in_scale=1;
             if(in_scale) {
               for(unsigned k=0;k<components;k++) in_colors[k]=colors[k];
               if(space!=EXR_GROUP_CMYK) {
@@ -1933,7 +1957,7 @@ exr_status exr_canvas_paint(exr_canvas *c,const exr_paint_source *input,const do
               }
               in_alpha=row_alpha;in_shape=row_shape;have_in=1;
               if(aligned && v_ok && space!=EXR_GROUP_CMYK && in_shape==1)
-                row_scale_safe=axial_row_scale_safe(axial,v_row0,v_row1,u_max,in_colors,phase_mask);
+                row_scale_safe=axial_row_scale_safe(axial,v_row0,v_row1,u_max,in_colors,phase_mask,0);
             } else if(space!=EXR_GROUP_CMYK) pixel_color=paint_rgb(colors,threshold[x&phase_mask]);
           }
           exr_pixel_alpha_shape(state,x,y,row_alpha,row_shape,alpha,coverage,&object_alpha,&object_shape);
