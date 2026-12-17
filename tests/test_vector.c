@@ -37,6 +37,19 @@ static void mask_fill_equivalence(void) {
 static void small_path_equivalence(void) {
   exr_bitmap a=bitmap(4,0),b=bitmap(4,0),clip=bitmap(1,255);
   uint32_t seed=12345;
+  /* Two narrow strokes across the four-lane boundary. Move the top
+     and bottom just across sample centres, including clipped rows. */
+  for(int row=-4;row<32;row++) for(int step=-1;step<=1;step++) {
+    exr_vector_edge edges[8];
+    exr_raster_work fast={0},reference={0};
+    double shift=step*0x1p-40,top=.125+row*.25+shift;
+    rectangle(edges,.25+shift,top,4.0+shift,top+1.5,0);
+    rectangle(edges,4.5-shift,top-.25,7.75-shift,top+1.25,1);
+    memset(a.pixels,255,256);memcpy(b.pixels,a.pixels,256);
+    OK(exr_vector_fill(&a,edges,8,EXR_VECTOR_NONZERO,0x000000ff,NULL,&fast,NULL,&error));
+    OK(exr_vector_fill(&b,edges,8,EXR_VECTOR_NONZERO,0x000000ff,&clip,&reference,NULL,&error));
+    CHECK(fast.used==reference.used && !memcmp(a.pixels,b.pixels,256));
+  }
   for(unsigned trial=0;trial<512;trial++) {
     exr_vector_edge edges[28];
     unsigned count=3+trial%26;
