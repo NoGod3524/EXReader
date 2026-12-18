@@ -4,6 +4,10 @@
 #include <miniz.h>
 #include <inttypes.h>
 #include <float.h>
+#if defined(__SSE2__) || defined(_M_X64)
+#define EXR_PDF_SSE2 1
+#include <emmintrin.h>
+#endif
 #ifdef EXR_ENABLE_DIAG_BENCH
 static int diag_mode_snapshot(void) {
 #ifdef _MSC_VER
@@ -1397,9 +1401,53 @@ static int tail_whitespace(const unsigned char *data,size_t size,size_t at) {
   while(at<size && whitespace(data[at])) at++;
   return at==size;
 }
+static int flate_zlib_header(const unsigned char *data,size_t size,int check_window) {
+  if(size<2) return 0;
+  unsigned cmf=data[0],flg=data[1];
+  if(((cmf*256u+flg)%31u)!=0 || (flg&32u) || (cmf&15u)!=8u) return 0;
+  if(check_window && (cmf>>4)>7u) return 0;
+  return 1;
+}
+static uint32_t flate_adler32(uint32_t adler,const unsigned char *data,size_t len) {
+  uint32_t s1=adler&0xffffu,s2=adler>>16;
+#ifdef EXR_PDF_SSE2
+  const __m128i zero=_mm_setzero_si128();
+  const __m128i wlo=_mm_setr_epi16(16,15,14,13,12,11,10,9);
+  const __m128i whi=_mm_setr_epi16(8,7,6,5,4,3,2,1);
+  while(len>=16) {
+    size_t chunks=len>>4;
+    if(chunks>192) chunks=192;
+    __m128i v_s1=zero,v_ps=zero,v_s2=zero;
+    for(size_t i=0;i<chunks;i++,data+=16) {
+      __m128i v=_mm_loadu_si128((const __m128i *)data);
+      v_ps=_mm_add_epi32(v_ps,v_s1);
+      v_s1=_mm_add_epi32(v_s1,_mm_sad_epu8(v,zero));
+      v_s2=_mm_add_epi32(v_s2,_mm_madd_epi16(_mm_unpacklo_epi8(v,zero),wlo));
+      v_s2=_mm_add_epi32(v_s2,_mm_madd_epi16(_mm_unpackhi_epi8(v,zero),whi));
+    }
+    uint32_t t_s1[4],t_ps[4],t_s2[4];
+    _mm_storeu_si128((__m128i *)t_s1,v_s1);
+    _mm_storeu_si128((__m128i *)t_ps,v_ps);
+    _mm_storeu_si128((__m128i *)t_s2,v_s2);
+    s2+=(uint32_t)(chunks*16u)*s1+(t_ps[0]+t_ps[2])*16u+t_s2[0]+t_s2[1]+t_s2[2]+t_s2[3];
+    s1+=t_s1[0]+t_s1[2];
+    s1%=65521u; s2%=65521u;
+    len-=chunks*16u;
+  }
+#endif
+  while(len) {
+    size_t block=len<5552 ? len : 5552;
+    len-=block;
+    while(block--) { s1+=*data++; s2+=s1; }
+    s1%=65521u; s2%=65521u;
+  }
+  return (s2<<16)|s1;
+}
 static int decode_flate(exr_pdf_file *f,const unsigned char *data,size_t size,pdf_output *out,size_t temporary,size_t *end,
                         size_t image_hint) {
-  tinfl_decompressor decomp; size_t capacity,consumed=0;
+  tinfl_decompressor decomp; size_t capacity,consumed=2;
+  uint32_t adler=1;
+  if(!flate_zlib_header(data,size,0)) return failed(f,EXR_FORMAT,"Invalid PDF Flate stream");
   tinfl_init(&decomp);
   for(capacity=4096;;capacity=capacity>EXR_MAX_TEXT/2 ? EXR_MAX_TEXT : capacity*2) {
     /* Once a substantial prefix has actually inflated, avoid copying it
@@ -1419,9 +1467,22 @@ static int decode_flate(exr_pdf_file *f,const unsigned char *data,size_t size,pd
     size_t in_bytes=size-consumed,out_bytes=capacity-out->size; tinfl_status status;
     if(!output_room(f,out,out_bytes,temporary) || !decode_work(f,capacity)) return 0;
     status=tinfl_decompress(&decomp,data+consumed,&in_bytes,out->data,out->data+out->size,&out_bytes,
-      TINFL_FLAG_PARSE_ZLIB_HEADER|TINFL_FLAG_COMPUTE_ADLER32|TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-    consumed+=in_bytes; out->size+=out_bytes;
+      TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    consumed+=in_bytes;
+    if(out_bytes) adler=flate_adler32(adler,out->data+out->size,out_bytes);
+    out->size+=out_bytes;
     if(status==TINFL_STATUS_DONE) {
+      size_t putback=decomp.m_num_bits>>3;
+      if(putback>consumed) return failed(f,EXR_FORMAT,"Invalid PDF Flate stream");
+      consumed-=putback;
+      if(size-consumed<4) {
+        if(f->read_only && !end && out->size) return 2;
+        return failed(f,EXR_FORMAT,"Invalid PDF Flate stream");
+      }
+      uint32_t expected=((uint32_t)data[consumed]<<24)|((uint32_t)data[consumed+1]<<16)|
+        ((uint32_t)data[consumed+2]<<8)|data[consumed+3];
+      consumed+=4;
+      if(adler!=expected) return failed(f,EXR_FORMAT,"Invalid PDF Flate stream");
       if(end) *end=consumed;
       else if(!tail_whitespace(data,size,consumed)) return failed(f,EXR_FORMAT,"Trailing bytes in PDF Flate stream");
       return 1;
@@ -1567,24 +1628,133 @@ static void sample_set(unsigned char *data,size_t bit,unsigned bits,unsigned val
     data[(bit+i)/8]=(unsigned char)((data[(bit+i)/8]&~mask)|((value>>(bits-1-i))&1 ? mask : 0));
   }
 }
+static inline unsigned png_paeth(unsigned left,unsigned up,unsigned upper_left) {
+  int p=(int)left+(int)up-(int)upper_left;
+  int a=p-(int)left; if(a<0) a=-a;
+  int b=p-(int)up; if(b<0) b=-b;
+  int c=p-(int)upper_left; if(c<0) c=-c;
+  return a<=b && a<=c ? left : b<=c ? up : upper_left;
+}
 /* Reconstruct one PNG predictor row, either in place or from a later
    position in the same buffer. The first row has an all-zero predecessor. */
 static int png_row(unsigned char *dst,const unsigned char *src,const unsigned char *above,
                    size_t row,size_t pixel,unsigned filter) {
   if(filter>4) return 0;
-  if(!filter) { memmove(dst,src,row);return 1; }
-  for(size_t x=0;x<row;x++) {
-    unsigned left=x>=pixel ? dst[x-pixel] : 0,up=above ? above[x] : 0;
-    unsigned upper_left=above && x>=pixel ? above[x-pixel] : 0,add;
-    if(filter==1) add=left;
-    else if(filter==2) add=up;
-    else if(filter==3) add=(left+up)/2;
-    else {
-      int p=(int)left+up-(int)upper_left,a=abs(p-(int)left),b=abs(p-(int)up),c=abs(p-(int)upper_left);
-      add=a<=b && a<=c ? left : b<=c ? up : upper_left;
-    }
-    dst[x]=(unsigned char)(src[x]+add);
+  if(!filter || (filter==2 && !above)) {
+    if(dst!=src) memmove(dst,src,row);
+    return 1;
   }
+  if(filter==2) {
+    size_t x=0;
+#ifdef EXR_PDF_SSE2
+    for(;x+16<=row;x+=16) {
+      __m128i s=_mm_loadu_si128((const __m128i *)(src+x));
+      __m128i u=_mm_loadu_si128((const __m128i *)(above+x));
+      _mm_storeu_si128((__m128i *)(dst+x),_mm_add_epi8(s,u));
+    }
+#else
+    const uint64_t lo=UINT64_C(0x7f7f7f7f7f7f7f7f);
+    for(;x+8<=row;x+=8) {
+      uint64_t a,b;
+      memcpy(&a,src+x,8);memcpy(&b,above+x,8);
+      a=((a&lo)+(b&lo))^((a^b)&~lo);
+      memcpy(dst+x,&a,8);
+    }
+#endif
+    for(;x<row;x++) dst[x]=(unsigned char)(src[x]+above[x]);
+    return 1;
+  }
+  if(filter==1 || (filter==4 && !above)) {
+    if(pixel==3 && row>=3) {
+      unsigned r=src[0],g=src[1],b=src[2];
+      dst[0]=(unsigned char)r;dst[1]=(unsigned char)g;dst[2]=(unsigned char)b;
+      size_t x=3;
+      for(;x+3<=row;x+=3) {
+        r=(r+src[x])&255u; g=(g+src[x+1])&255u; b=(b+src[x+2])&255u;
+        dst[x]=(unsigned char)r;dst[x+1]=(unsigned char)g;dst[x+2]=(unsigned char)b;
+      }
+      for(;x<row;x++) dst[x]=(unsigned char)(src[x]+dst[x-3]);
+      return 1;
+    }
+    if(pixel==1) {
+      unsigned v=0;
+      for(size_t x=0;x<row;x++) { v=(v+src[x])&255u; dst[x]=(unsigned char)v; }
+      return 1;
+    }
+    if(pixel==4 && row>=4) {
+      unsigned c0=src[0],c1=src[1],c2=src[2],c3=src[3];
+      dst[0]=(unsigned char)c0;dst[1]=(unsigned char)c1;dst[2]=(unsigned char)c2;dst[3]=(unsigned char)c3;
+      size_t x=4;
+      for(;x+4<=row;x+=4) {
+        c0=(c0+src[x])&255u; c1=(c1+src[x+1])&255u; c2=(c2+src[x+2])&255u; c3=(c3+src[x+3])&255u;
+        dst[x]=(unsigned char)c0;dst[x+1]=(unsigned char)c1;dst[x+2]=(unsigned char)c2;dst[x+3]=(unsigned char)c3;
+      }
+      for(;x<row;x++) dst[x]=(unsigned char)(src[x]+dst[x-4]);
+      return 1;
+    }
+    size_t head=pixel<row ? pixel : row;
+    if(dst!=src) memmove(dst,src,head);
+    for(size_t x=head;x<row;x++) dst[x]=(unsigned char)(src[x]+dst[x-pixel]);
+    return 1;
+  }
+  if(filter==3) {
+    if(!above) {
+      size_t head=pixel<row ? pixel : row;
+      if(dst!=src) memmove(dst,src,head);
+      for(size_t x=head;x<row;x++) dst[x]=(unsigned char)(src[x]+(dst[x-pixel]>>1));
+      return 1;
+    }
+    if(pixel==3 && row>=3) {
+      unsigned r=(src[0]+(above[0]>>1))&255u,g=(src[1]+(above[1]>>1))&255u,b=(src[2]+(above[2]>>1))&255u;
+      dst[0]=(unsigned char)r;dst[1]=(unsigned char)g;dst[2]=(unsigned char)b;
+      size_t x=3;
+      for(;x+3<=row;x+=3) {
+        r=(src[x]+((r+above[x])>>1))&255u;
+        g=(src[x+1]+((g+above[x+1])>>1))&255u;
+        b=(src[x+2]+((b+above[x+2])>>1))&255u;
+        dst[x]=(unsigned char)r;dst[x+1]=(unsigned char)g;dst[x+2]=(unsigned char)b;
+      }
+      for(;x<row;x++) dst[x]=(unsigned char)(src[x]+((dst[x-3]+above[x])>>1));
+      return 1;
+    }
+    if(pixel==1) {
+      unsigned v=0;
+      for(size_t x=0;x<row;x++) { v=(src[x]+((v+above[x])>>1))&255u; dst[x]=(unsigned char)v; }
+      return 1;
+    }
+    size_t head=pixel<row ? pixel : row;
+    for(size_t x=0;x<head;x++) dst[x]=(unsigned char)(src[x]+(above[x]>>1));
+    for(size_t x=head;x<row;x++) dst[x]=(unsigned char)(src[x]+((dst[x-pixel]+above[x])>>1));
+    return 1;
+  }
+  /* filter == 4 (Paeth) with above != NULL */
+  if(pixel==3 && row>=3) {
+    unsigned lr=(src[0]+above[0])&255u,lg=(src[1]+above[1])&255u,lb=(src[2]+above[2])&255u;
+    unsigned ulr=above[0],ulg=above[1],ulb=above[2];
+    dst[0]=(unsigned char)lr;dst[1]=(unsigned char)lg;dst[2]=(unsigned char)lb;
+    size_t x=3;
+    for(;x+3<=row;x+=3) {
+      unsigned ur=above[x],ug=above[x+1],ub=above[x+2];
+      lr=(src[x]+png_paeth(lr,ur,ulr))&255u; ulr=ur;
+      lg=(src[x+1]+png_paeth(lg,ug,ulg))&255u; ulg=ug;
+      lb=(src[x+2]+png_paeth(lb,ub,ulb))&255u; ulb=ub;
+      dst[x]=(unsigned char)lr;dst[x+1]=(unsigned char)lg;dst[x+2]=(unsigned char)lb;
+    }
+    for(;x<row;x++) dst[x]=(unsigned char)(src[x]+png_paeth(dst[x-3],above[x],above[x-3]));
+    return 1;
+  }
+  if(pixel==1) {
+    unsigned left=0,ul=0;
+    for(size_t x=0;x<row;x++) {
+      unsigned up=above[x];
+      left=(src[x]+png_paeth(left,up,ul))&255u; ul=up;
+      dst[x]=(unsigned char)left;
+    }
+    return 1;
+  }
+  size_t head=pixel<row ? pixel : row;
+  for(size_t x=0;x<head;x++) dst[x]=(unsigned char)(src[x]+above[x]);
+  for(size_t x=head;x<row;x++) dst[x]=(unsigned char)(src[x]+png_paeth(dst[x-pixel],above[x],above[x-pixel]));
   return 1;
 }
 static int undo_predictor(exr_pdf_file *f,uint32_t parameters,pdf_output *out) {
@@ -1617,15 +1787,7 @@ static int undo_predictor(exr_pdf_file *f,uint32_t parameters,pdf_output *out) {
     if(*src==2 && y) {
       size_t words=row/8;
       if(!decode_work(f,1+words+row%8)) return 0;
-      const unsigned char *above=dst-row;
-      const uint64_t lo=UINT64_C(0x7f7f7f7f7f7f7f7f);
-      for(x=0;x<words*8;x+=8) {
-        uint64_t a,b;
-        memcpy(&a,src+1+x,8);memcpy(&b,above+x,8);
-        a=((a&lo)+(b&lo))^((a^b)&~lo);
-        memcpy(dst+x,&a,8);
-      }
-      for(;x<row;x++) dst[x]=(unsigned char)(src[x+1]+above[x]);
+      png_row(dst,src+1,dst-row,row,pixel,2);
       continue;
     }
     if(!decode_work(f,row+1)) return 0;
@@ -1725,8 +1887,9 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
   const size_t ring=65536,row=(size_t)w*n,stride=row+png,band=stride*step,base_offset=ring+png*row;
   const unsigned output_channels=image->palette ? 4 : n;
   size_t bytes=(size_t)((w+step-1)/step)*((h+step-1)/step)*output_channels;
-  size_t in=0,y=0,pending=0,available=EXR_MAX_INPUT-f->decoded_bytes;
-  unsigned flags=TINFL_FLAG_PARSE_ZLIB_HEADER|TINFL_FLAG_COMPUTE_ADLER32|TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+  size_t in=2,y=0,pending=0,available=EXR_MAX_INPUT-f->decoded_bytes;
+  unsigned flags=TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+  uint32_t adler=1;
   unsigned char *buffer,*dst;
   tinfl_decompressor decomp;
   if(held>available || band+base_offset+bytes>available-held)
@@ -1747,6 +1910,7 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
     return reduce_runs(f,input,size,available-held,image,bytes);
   if(!decode_work(f,size) || !decode_work(f,bytes) ||
      !decode_work(f,png || pixels>EXR_PDF_DISPLAY_PIXELS ? stride*h : pixels)) return 0;
+  if(!flate_zlib_header(input,size,1)) return failed(f,EXR_FORMAT,"Invalid PDF reduced Flate image data");
   buffer=malloc(band+base_offset); dst=image->samples=malloc(bytes);
   if(!buffer || !dst) { free(buffer); return failed(f,EXR_MEMORY,"PDF reduced image allocation failed"); }
   tinfl_init(&decomp);
@@ -1757,6 +1921,7 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
     in+=take;
     if((status!=TINFL_STATUS_DONE && (status!=TINFL_STATUS_HAS_MORE_OUTPUT || produced!=ring)) ||
        produced+pending>(h-y)*stride) goto invalid;
+    if(produced) adler=flate_adler32(adler,buffer,produced);
     for(size_t base=0;base<produced;) {
       unsigned ny=h-y<step ? (unsigned)(h-y) : step;
       size_t need=ny*stride-pending,chunk=need<produced-base ? need : produced-base;
@@ -1776,29 +1941,72 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
         }
         memcpy(buffer+ring,above,row);
       }
-      /* Four-row grayscale bands (including soft masks) need neither a
-         palette lookup nor a per-sample visibility count. Use the same
-         integer rounding as the general box filter. */
+      /* Complete 2x2 and 4x4 bands without palettes use fixed shifts with
+         exact integer rounding identical to the general box filter. */
       unsigned x=0;
-      if(n==1 && !image->palette && step==4 && ny==4) {
-        const unsigned char *a=rows+png,*b=a+stride,*c=b+stride,*e=c+stride;
-        for(;x+4<=w;x+=4) {
-          unsigned sum=0;
-          for(unsigned k=x;k<x+4;k++) sum+=a[k]+b[k]+c[k]+e[k];
-          *dst++=(unsigned char)((sum+8)>>4);
-        }
-      }
-      /* Average each source component before colour conversion. Only
-         complete 4 by 4 boxes have the fixed denominator. The last columns
-         and partial bands retain their original per-box area. */
-      if(n==3 && !image->palette && step==4 && ny==4) {
-        for(;x+4<=w;x+=4) {
-          unsigned sum[3]={0};
-          for(unsigned j=0;j<4;j++) {
-            const unsigned char *p=rows+j*stride+png+3*x;
-            for(unsigned k=0;k<3;k++) sum[k]+=p[k]+p[k+3]+p[k+6]+p[k+9];
+      if(!image->palette && step==2 && ny==2) {
+        const unsigned char *a=rows+png,*b=a+stride;
+        if(n==1) {
+#ifdef EXR_PDF_SSE2
+          const __m128i mask=_mm_set1_epi16(0x00ff),bias=_mm_set1_epi16(2);
+          for(;x+16<=w;x+=16) {
+            __m128i va=_mm_loadu_si128((const __m128i *)(a+x));
+            __m128i vb=_mm_loadu_si128((const __m128i *)(b+x));
+            __m128i sa=_mm_add_epi16(_mm_and_si128(va,mask),_mm_srli_epi16(va,8));
+            __m128i sb=_mm_add_epi16(_mm_and_si128(vb,mask),_mm_srli_epi16(vb,8));
+            __m128i avg=_mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(sa,sb),bias),2);
+            __m128i packed=_mm_packus_epi16(avg,avg);
+            _mm_storel_epi64((__m128i *)dst,packed);
+            dst+=8;
           }
-          for(unsigned k=0;k<3;k++) *dst++=(unsigned char)((sum[k]+8)>>4);
+#endif
+          for(;x+2<=w;x+=2) *dst++=(unsigned char)((a[x]+a[x+1]+b[x]+b[x+1]+2)>>2);
+        } else {
+          for(;x+2<=w;x+=2) {
+            const unsigned char *pa=a+3*x,*pb=b+3*x;
+            dst[0]=(unsigned char)((pa[0]+pa[3]+pb[0]+pb[3]+2)>>2);
+            dst[1]=(unsigned char)((pa[1]+pa[4]+pb[1]+pb[4]+2)>>2);
+            dst[2]=(unsigned char)((pa[2]+pa[5]+pb[2]+pb[5]+2)>>2);
+            dst+=3;
+          }
+        }
+      } else if(!image->palette && step==4 && ny==4) {
+        const unsigned char *a=rows+png,*b=a+stride,*c=b+stride,*e=c+stride;
+        if(n==1) {
+#ifdef EXR_PDF_SSE2
+          const __m128i mask=_mm_set1_epi16(0x00ff),bias=_mm_set1_epi32(8),ones=_mm_set1_epi16(1);
+          for(;x+16<=w;x+=16) {
+            __m128i va=_mm_loadu_si128((const __m128i *)(a+x));
+            __m128i vb=_mm_loadu_si128((const __m128i *)(b+x));
+            __m128i vc=_mm_loadu_si128((const __m128i *)(c+x));
+            __m128i ve=_mm_loadu_si128((const __m128i *)(e+x));
+            __m128i s=_mm_add_epi16(_mm_add_epi16(_mm_and_si128(va,mask),_mm_srli_epi16(va,8)),
+                                    _mm_add_epi16(_mm_and_si128(vb,mask),_mm_srli_epi16(vb,8)));
+            s=_mm_add_epi16(s,_mm_add_epi16(_mm_add_epi16(_mm_and_si128(vc,mask),_mm_srli_epi16(vc,8)),
+                                            _mm_add_epi16(_mm_and_si128(ve,mask),_mm_srli_epi16(ve,8))));
+            __m128i sums=_mm_srli_epi32(_mm_add_epi32(_mm_madd_epi16(s,ones),bias),4);
+            __m128i packed=_mm_packus_epi16(_mm_packs_epi32(sums,sums),_mm_setzero_si128());
+            uint32_t out4=(uint32_t)_mm_cvtsi128_si32(packed);
+            memcpy(dst,&out4,4);
+            dst+=4;
+          }
+#endif
+          for(;x+4<=w;x+=4) {
+            unsigned sum=0;
+            for(unsigned k=x;k<x+4;k++) sum+=a[k]+b[k]+c[k]+e[k];
+            *dst++=(unsigned char)((sum+8)>>4);
+          }
+        } else {
+          for(;x+4<=w;x+=4) {
+            const unsigned char *pa=a+3*x,*pb=b+3*x,*pc=c+3*x,*pe=e+3*x;
+            unsigned r=pa[0]+pa[3]+pa[6]+pa[9]+pb[0]+pb[3]+pb[6]+pb[9]+pc[0]+pc[3]+pc[6]+pc[9]+pe[0]+pe[3]+pe[6]+pe[9];
+            unsigned g=pa[1]+pa[4]+pa[7]+pa[10]+pb[1]+pb[4]+pb[7]+pb[10]+pc[1]+pc[4]+pc[7]+pc[10]+pe[1]+pe[4]+pe[7]+pe[10];
+            unsigned bl=pa[2]+pa[5]+pa[8]+pa[11]+pb[2]+pb[5]+pb[8]+pb[11]+pc[2]+pc[5]+pc[8]+pc[11]+pe[2]+pe[5]+pe[8]+pe[11];
+            dst[0]=(unsigned char)((r+8)>>4);
+            dst[1]=(unsigned char)((g+8)>>4);
+            dst[2]=(unsigned char)((bl+8)>>4);
+            dst+=3;
+          }
         }
       }
       for(;x<w;x+=step) {
@@ -1824,7 +2032,14 @@ static int reduce_flate(exr_pdf_file *f,const unsigned char *input,size_t size,s
       y+=ny;
     }
     if(status==TINFL_STATUS_DONE) {
-      if(y!=h || pending || !tail_whitespace(input,size,in)) goto invalid;
+      size_t putback=decomp.m_num_bits>>3;
+      if(putback>in) goto invalid;
+      in-=putback;
+      if(size-in<4) goto invalid;
+      uint32_t expected=((uint32_t)input[in]<<24)|((uint32_t)input[in+1]<<16)|
+        ((uint32_t)input[in+2]<<8)|input[in+3];
+      in+=4;
+      if(adler!=expected || y!=h || pending || !tail_whitespace(input,size,in)) goto invalid;
       free(buffer);
       return 1;
     }

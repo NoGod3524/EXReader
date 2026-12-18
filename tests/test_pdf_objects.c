@@ -5,6 +5,7 @@
 #include "../src/pdf_stream_internal.h"
 #include <float.h>
 #include <locale.h>
+#include <stdlib.h>
 #include <miniz.h>
 static exr_error error; static unsigned checks;
 static int cancelled(void *context);
@@ -519,6 +520,95 @@ static void rgb_box_reduction(void) {
   }
   free(encoded);free(plane);
 }
+static unsigned png_paeth(unsigned left,unsigned up,unsigned upper_left) {
+  int p=(int)left+(int)up-(int)upper_left;
+  int a=abs(p-(int)left),b=abs(p-(int)up),c=abs(p-(int)upper_left);
+  return a<=b && a<=c ? left : b<=c ? up : upper_left;
+}
+static void png_filter_rows(unsigned char *out,const unsigned char *pixels,
+                            unsigned rows,unsigned columns,unsigned colors,unsigned shift) {
+  size_t row=(size_t)columns*colors;
+  for(unsigned y=0;y<rows;y++) {
+    const unsigned char *current=pixels+(size_t)y*row;
+    const unsigned char *above=y ? current-row : NULL;
+    unsigned char *filtered=out+(size_t)y*(row+1);
+    unsigned filter=(y+shift)%5;
+    filtered[0]=(unsigned char)filter;
+    for(size_t x=0;x<row;x++) {
+      unsigned left=x>=colors ? current[x-colors] : 0;
+      unsigned up=above ? above[x] : 0;
+      unsigned upper_left=above && x>=colors ? above[x-colors] : 0;
+      unsigned add=filter==0 ? 0 : filter==1 ? left : filter==2 ? up :
+        filter==3 ? (left+up)>>1 : png_paeth(left,up,upper_left);
+      filtered[1+x]=(unsigned char)(current[x]-add);
+    }
+  }
+}
+static void png_filtered_streams(void) {
+  static const unsigned columns[]={1,2,3,4,5,7,8,15,16,17,31,32,33,47};
+  unsigned rows=7;
+  for(unsigned colors=1;colors<=4;colors++) for(size_t i=0;i<sizeof(columns)/sizeof(*columns);i++) {
+    size_t row=(size_t)columns[i]*colors,size=row*rows;
+    unsigned char *plane=malloc(size),*filtered=malloc((row+1)*rows);
+    mz_ulong length=mz_compressBound((mz_ulong)((row+1)*rows));
+    unsigned char *encoded=malloc(length);
+    CHECK(plane && filtered && encoded);
+    for(size_t x=0;x<size;x++) plane[x]=(unsigned char)(x*37+(x/row)*71+(x*13)%251);
+    png_filter_rows(filtered,plane,rows,columns[i],colors,(unsigned)(i%5));
+    CHECK(mz_compress2(encoded,&length,filtered,(mz_ulong)((row+1)*rows),6)==MZ_OK);
+    for(unsigned corrupt=0;corrupt<2;corrupt++) {
+      if(corrupt) encoded[length-1]^=1;
+      exr_pdf_file *file=NULL;const unsigned char *data=NULL;size_t got=0;
+      sample_begin();sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
+      sample_offsets[2]=sample_length;
+      sample_print("2 0 obj\n<< /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors %u /Columns %u /BitsPerComponent 8 >> /Length %zu >>\nstream\n",colors,columns[i],(size_t)length);
+      CHECK(length<sizeof(sample_pdf)-sample_length);
+      memcpy(sample_pdf+sample_length,encoded,length);sample_length+=length;
+      sample_print("\nendstream\nendobj\n");sample_end();
+      OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+      exr_status status=exr_pdf_stream_data(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&data,&got,&error);
+      if(corrupt) CHECK(status==EXR_FORMAT);
+      else CHECK(status==EXR_OK && got==size && !memcmp(data,plane,size));
+      exr_pdf_close(file);
+    }
+    free(encoded);free(filtered);free(plane);
+  }
+}
+static void png_reduced_rows(void) {
+  static const unsigned widths[]={2049,2064,4097,4112};
+  unsigned height=9;
+  for(unsigned channels=1;channels<=3;channels+=2) for(size_t wi=0;wi<sizeof(widths)/sizeof(*widths);wi++) {
+    unsigned width=widths[wi],step=width>4096 ? 4 : 2;
+    size_t row=(size_t)width*channels,size=row*height;
+    unsigned char *plane=malloc(size),*filtered=malloc((row+1)*height);
+    mz_ulong length=mz_compressBound((mz_ulong)((row+1)*height));
+    unsigned char *encoded=malloc(length);
+    CHECK(plane && filtered && encoded);
+    for(unsigned y=0;y<height;y++) for(unsigned x=0;x<width;x++) for(unsigned k=0;k<channels;k++)
+      plane[(size_t)y*row+x*channels+k]=(unsigned char)(x*17+y*53+(x>>3)*11+k*89);
+    png_filter_rows(filtered,plane,height,width,channels,(wi+channels)%5);
+    CHECK(mz_compress2(encoded,&length,filtered,(mz_ulong)((row+1)*height),6)==MZ_OK);
+    exr_pdf_file *file=NULL;unsigned char *samples=NULL;
+    sample_begin();sample_object(1,"<< /Type /Catalog /F 2 0 R >>");
+    sample_offsets[2]=sample_length;
+    sample_print("2 0 obj\n<< /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors %u /Columns %u /BitsPerComponent 8 >> /Length %zu >>\nstream\n",channels,width,(size_t)length);
+    CHECK(length<sizeof(sample_pdf)-sample_length);
+    memcpy(sample_pdf+sample_length,encoded,length);sample_length+=length;
+    sample_print("\nendstream\nendobj\n");sample_end();
+    uint32_t w=width,h=height;
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    OK(exr_pdf_reduce_flate(file,exr_pdf_get(file,exr_pdf_root(file),"F"),&w,&h,channels,0,NULL,&samples,&error));
+    CHECK(w==(width+step-1)/step && h==(height+step-1)/step);
+    for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++) for(unsigned k=0;k<channels;k++) {
+      unsigned sum=0,area=0;
+      for(unsigned j=y*step;j<height && j<(y+1)*step;j++)
+        for(unsigned i=x*step;i<width && i<(x+1)*step;i++,area++)
+          sum+=plane[(size_t)j*row+i*channels+k];
+      CHECK(samples[((size_t)y*w+x)*channels+k]==(unsigned char)((sum+area/2)/area));
+    }
+    free(samples);exr_pdf_close(file);free(encoded);free(filtered);free(plane);
+  }
+}
 static void single_filter_parameters(void) {
   const char *jpx[]={"<< /Quality 75 >>","<< >>","<< /Quality 101 >>",
                      "<< /Quality 75 /Extra 1 >>","<< /Quality /High >>"};
@@ -615,6 +705,7 @@ int main(int argc,char **argv) {
   single_filter_parameters();
   run_reduction();rgb_run_boundaries();
   rgb_box_reduction();
+  png_filtered_streams();png_reduced_rows();
   fax_work_limit();
   const char *bad[]={"object-header-duplicate","object-header-offset","object-header-order","object-header-tail","object-body","xref-indirect","xref-empty-index","xref-size","xref-nested-hybrid","xref-width","xref-overlap","xref-odd-index","xref-generation","object-stream-number","object-stream-index","object-stream-self","object-stream-missing","prev-cycle","prev-offset","encrypted","hybrid","xref-offset","header","eof","startxref","root-type","root-direct","size","token","root-reference","generation","string","key","hex"};
   const char *streams[]={"invalid-length","cycle-length","bad-flate","unsupported-filter","bad-parameters","unsupported-predictor","trailing"}; size_t i;
