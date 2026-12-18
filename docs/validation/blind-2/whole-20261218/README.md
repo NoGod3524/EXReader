@@ -74,9 +74,10 @@ categories. The complete category P50/P95 values are in the summary.
 
 ## Integrity and files
 
-Both schedules contain 2,000 unique manifest ids and 40,280 pages, with eight rounds and four
-readers for every document: 128,000 timed RGBA measurements and the same number of first-page and
-native-bitmap measurements. The two EXReader versions produced the same pixel hash on every
+Each schedule contains the same 2,000 unique manifest ids and 40,280 pages, with eight rounds and
+four readers for every document. That gives 64,000 timed RGBA measurements per schedule, or
+128,000 across the two schedules; the same per-schedule and combined counts apply to first-page
+and native-bitmap measurements. The two EXReader versions produced the same pixel hash on every
 document; each reader reproduced its hash in both schedules; the warm-up RGBA digest of the current
 EXReader matched the checked-in [full regression](../regression-widefill.jsonl) for all 2,000
 documents. The runner would have stopped on a hash change, missing reader or failed render. The
