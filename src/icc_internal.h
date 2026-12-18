@@ -25,6 +25,8 @@ exr_status exr_icc_rgb_batch(exr_icc *profile,double *samples,size_t count,doubl
 /* Exact 8-bit rounded RGB output for display images; returns 1 when handled, 0 to fall back. */
 int exr_icc_display_batch_u8(exr_icc *profile,const double *samples,size_t count,unsigned char *rgb_u8,
   unsigned intent,const exr_control *control,exr_error *error,exr_status *out_status);
+int exr_icc_rgb8_batch_u8(exr_icc *profile,const unsigned char *raw_rgb,size_t count,unsigned char *rgb_u8,
+  unsigned intent,const exr_control *control,exr_error *error,exr_status *out_status);
 size_t exr_icc_memory(const exr_icc *profile);
 size_t exr_icc_cost(const exr_icc *profile);
 #endif

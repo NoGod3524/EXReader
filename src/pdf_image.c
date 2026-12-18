@@ -137,7 +137,7 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
   while(x<width) {
     size_t count=0,i;
     _Static_assert(EXR_PDF_COLOR_BATCH<=UINT8_MAX,"Batch sentinel must fit a byte");
-    unsigned char source[EXR_PDF_COLOR_BATCH],ready[EXR_PDF_COLOR_BATCH][3];
+    unsigned char source[EXR_PDF_COLOR_BATCH],ready[EXR_PDF_COLOR_BATCH][3],raw_rgb[EXR_PDF_COLOR_BATCH*3];
     unsigned unique=0;
     for(;x<width && count<EXR_PDF_COLOR_BATCH;x++) {
       unsigned char *p=pixels+x*4;
@@ -186,7 +186,7 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
             source[count++]=EXR_PDF_COLOR_BATCH;continue;
           }
         }
-        for(k=0;k<3;k++) values[unique*3+k]=decode[2*k]+(s[k]/255.)*(decode[2*k+1]-decode[2*k]);
+        for(k=0;k<3;k++) raw_rgb[unique*3+k]=s[k];
         source[count++]=(unsigned char)unique++;
         continue;
       }
@@ -219,6 +219,21 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
         }
         continue;
       }
+      if(compact && unique && exr_pdf_colorspace_rgb8_batch_u8(space,decode,raw_rgb,unique,rgb_u8,intent,error,&status)) {
+        if(status!=EXR_OK) return status;
+        for(i=0;i<count;i++) {
+          unsigned char *p=pending[i].pixel;size_t j=source[i];
+          if(j==EXR_PDF_COLOR_BATCH) memcpy(p,ready[i],3);
+          else { p[0]=rgb_u8[j*3]; p[1]=rgb_u8[j*3+1]; p[2]=rgb_u8[j*3+2]; }
+          p[3]=255;
+          uint32_t key=(uint32_t)pending[i].key;
+          rgb_memo *entry=compact+memo_index(key,memo_bits);
+          entry->key=key|0x1000000u;memcpy(entry->rgba,p,4);
+        }
+        continue;
+      }
+      if(compact) for(i=0;i<unique;i++) for(unsigned k=0;k<3;k++)
+        values[i*3+k]=decode[2*k]+(raw_rgb[i*3+k]/255.)*(decode[2*k+1]-decode[2*k]);
       status=exr_pdf_colorspace_rgb_batch(space,values,compact ? unique : count,rgb,intent,error);
       if(status!=EXR_OK) return status;
       for(i=0;i<count;i++) {

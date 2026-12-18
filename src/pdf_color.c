@@ -516,6 +516,20 @@ int exr_pdf_colorspace_display_batch_u8(const exr_pdf_colorspace *s,const double
   return 0;
 #endif
 }
+int exr_pdf_colorspace_rgb8_batch_u8(const exr_pdf_colorspace *s,const double *decode,
+  const unsigned char *raw_rgb,size_t count,unsigned char *rgb_u8,unsigned intent,exr_error *error,exr_status *out_status) {
+#ifdef EXR_ENABLE_ICC
+  if(!s || s->kind!=SPACE_ICC || s->components!=3 || s->substituted || !s->icc || !count || count>EXR_PDF_COLOR_BATCH)
+    return 0;
+  for(unsigned k=0;k<3;k++)
+    if(decode[2*k]!=0 || decode[2*k+1]!=1 || s->ranges[2*k]!=0 || s->ranges[2*k+1]!=1)
+      return 0;
+  return exr_icc_rgb8_batch_u8(s->icc,raw_rgb,count,rgb_u8,intent,s->control,error,out_status);
+#else
+  (void)s;(void)decode;(void)raw_rgb;(void)count;(void)rgb_u8;(void)intent;(void)error;(void)out_status;
+  return 0;
+#endif
+}
 exr_status exr_pdf_colorspace_rgb_batch(const exr_pdf_colorspace *s,double *samples,size_t count,double *rgb,
   unsigned intent,exr_error *error) {
   if(!exr_pdf_colorspace_can_batch(s) || !count || count>EXR_PDF_COLOR_BATCH)

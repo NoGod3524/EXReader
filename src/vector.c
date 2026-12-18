@@ -42,10 +42,50 @@ static void sift_crossing(crossing *a,size_t n,size_t i,crossing value) {
   }
   a[i]=value;
 }
+static void heap_crossings(crossing *a,size_t n) {
+  for(size_t k=n/2;k>0;k--) sift_crossing(a,n,k-1,a[k-1]);
+  while(n>1) {
+    crossing tail=a[--n];
+    a[n]=a[0];
+    sift_crossing(a,n,0,tail);
+  }
+}
+static void intro_crossings(crossing *a,size_t n,unsigned depth) {
+  while(n>24) {
+    if(!depth) { heap_crossings(a,n); return; }
+    depth--;
+    size_t mid=n/2,last=n-1;
+    if(a[mid].x<a[0].x) { crossing t=a[0]; a[0]=a[mid]; a[mid]=t; }
+    if(a[last].x<a[mid].x) {
+      crossing t=a[mid]; a[mid]=a[last]; a[last]=t;
+      if(a[mid].x<a[0].x) { t=a[0]; a[0]=a[mid]; a[mid]=t; }
+    }
+    /* Sentinels guarantee a[0] <= pivot <= a[last]; park pivot at a[last-1]. */
+    double pivot=a[mid].x;
+    { crossing t=a[mid]; a[mid]=a[last-1]; a[last-1]=t; }
+    size_t i=0,j=last-1;
+    for(;;) {
+      do { i++; } while(a[i].x<pivot);
+      do { j--; } while(a[j].x>pivot);
+      if(i>=j) break;
+      crossing tmp=a[i]; a[i]=a[j]; a[j]=tmp;
+    }
+    { crossing t=a[i]; a[i]=a[last-1]; a[last-1]=t; }
+    size_t left=i,right=n-i-1;
+    if(left<right) { intro_crossings(a,left,depth); a+=i+1; n=right; }
+    else { intro_crossings(a+i+1,right,depth); n=left; }
+  }
+  for(size_t i=1;i<n;i++) {
+    if(a[i-1].x<=a[i].x) continue;
+    crossing next=a[i]; size_t j=i;
+    do { a[j]=a[j-1]; j--; } while(j && next.x<a[j-1].x);
+    a[j]=next;
+  }
+}
 static void sort_crossings(crossing *crossings,size_t n) {
   /* The active list often retains the previous subpixel order.
-     Insertion usually moves only a few entries. Fall through to the
-     bounded heap if there are many new edges or intersections. */
+     Insertion usually moves only a few entries. Fall through to
+     median-of-3 introsort (bounded O(n log n) via heap fallback). */
   size_t moves=0;
   for(size_t i=1;i<n;i++) {
     if(crossings[i-1].x<=crossings[i].x) continue;
@@ -53,13 +93,10 @@ static void sort_crossings(crossing *crossings,size_t n) {
     do { crossings[j]=crossings[j-1];j--; } while(j && next.x<crossings[j-1].x);
     crossings[j]=next;
     moves+=i-j;
-    if(n>64 && moves>n*4) {
-      for(size_t k=n/2;k>0;k--) sift_crossing(crossings,n,k-1,crossings[k-1]);
-      while(n>1) {
-        crossing tail=crossings[--n];
-        crossings[n]=crossings[0];
-        sift_crossing(crossings,n,0,tail);
-      }
+    if(n>64 && moves>n*2) {
+      unsigned depth=0;
+      for(size_t k=n;k>1;k>>=1) depth+=2;
+      intro_crossings(crossings,n,depth);
       return;
     }
   }

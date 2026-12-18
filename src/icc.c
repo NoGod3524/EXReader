@@ -31,21 +31,54 @@ static void publish_profile(int state) { atomic_store_explicit(&profile_state,st
 #endif
 #define ICC_BUDGET ((size_t)16*1024*1024)
 typedef struct {
+  double knee,exponent;
+  unsigned char srgb_lo[4096],srgb_hi[4096];
+} srgb_u8_lut;
+typedef struct {
+  float in_lut[3][256];
+  double mat[9];
+  double gamma[5];
+  srgb_u8_lut srgb;
+} rgb_shaper;
+typedef struct {
   cmsToneCurve **input,**lab;
   const cmsInterpParams *clut;
   const double *encode,*scale,*offset,*linear,*gamma;
   cmsCIEXYZ d50;
-  double knee,exponent;
-  unsigned char srgb_lo[4096],srgb_hi[4096];
+  srgb_u8_lut srgb;
 } display_transform;
 struct exr_icc {
   cmsContext context;cmsHTRANSFORM intents[4];cmsColorSpaceSignature space;
   size_t bytes,cost;unsigned channels;int limited,failed,invalid,cancelled,forward_only;
   exr_control control;cmsHTRANSFORM reverse;exr_error deferred;
   display_transform display;
+  rgb_shaper *shapers[4];
+  unsigned char shaper_checked;
   int capture_display;
   unsigned retained;
 };
+static void build_srgb_lut(const double *gamma,srgb_u8_lut *out) {
+  out->knee=pow(gamma[1]*gamma[4]+gamma[2],gamma[0]);
+  out->exponent=1/gamma[0];
+  for(unsigned i=0;i<4096;i++) {
+    float v0=(float)i/4096.f,v1=(float)(i+1)/4096.f;
+    float s0=v0>=out->knee ? (float)((pow(v0,out->exponent)-gamma[2])/gamma[1]) : (float)(v0/gamma[3]);
+    float s1=v1>=out->knee ? (float)((pow(v1,out->exponent)-gamma[2])/gamma[1]) : (float)(v1/gamma[3]);
+    double lo=fmax(0,fmin(1,(double)s0-1e-6)),hi=fmax(0,fmin(1,(double)s1+1e-6));
+    out->srgb_lo[i]=(unsigned char)floor(lo*255.+.5);
+    out->srgb_hi[i]=(unsigned char)floor(hi*255.+.5);
+  }
+}
+static inline unsigned char eval_srgb_u8(const srgb_u8_lut *lut,const double *gamma,float v) {
+  if(v>=0.f && v<1.f) {
+    unsigned idx=(unsigned)(v*4096.f);
+    unsigned char lo=lut->srgb_lo[idx];
+    if(lo==lut->srgb_hi[idx]) return lo;
+  }
+  double r=(float)(v>=lut->knee ? (pow(v,lut->exponent)-gamma[2])/gamma[1] : v/gamma[3]);
+  if(!(r>0 && r<=1)) r=fmax(0,fmin(1,r));
+  return (unsigned char)floor(r*255.+.5);
+}
 /* Only the built-in CMYK display profile uses this per-context hook.
    LittleCMS has joined the stages and removed identities. Stop here,
    just as with NOOPTIMIZE, keeping its full-precision pipeline available.
@@ -86,16 +119,8 @@ static cmsBool display_stages(cmsPipeline **lut,cmsUInt32Number intent,cmsUInt32
   }
   if(!(gamma[0]>1 && gamma[1]>.1 && gamma[3]>.01 && gamma[4]>0 && gamma[2]>=0)) return 1;
   p->display=(display_transform){input->TheCurves,lab->TheCurves,grid->Params,encode->Double,
-    adapt->Double,adapt->Offset,linear->Double,gamma,*cmsD50_XYZ(),
-    pow(gamma[1]*gamma[4]+gamma[2],gamma[0]),1/gamma[0],{0},{0}};
-  for(unsigned i=0;i<4096;i++) {
-    float v0=(float)i/4096.f,v1=(float)(i+1)/4096.f;
-    float s0=v0>=p->display.knee ? (float)((pow(v0,p->display.exponent)-gamma[2])/gamma[1]) : (float)(v0/gamma[3]);
-    float s1=v1>=p->display.knee ? (float)((pow(v1,p->display.exponent)-gamma[2])/gamma[1]) : (float)(v1/gamma[3]);
-    double lo=fmax(0,fmin(1,(double)s0-1e-6)),hi=fmax(0,fmin(1,(double)s1+1e-6));
-    p->display.srgb_lo[i]=(unsigned char)floor(lo*255.+.5);
-    p->display.srgb_hi[i]=(unsigned char)floor(hi*255.+.5);
-  }
+    adapt->Double,adapt->Offset,linear->Double,gamma,*cmsD50_XYZ(),{0,0,{0},{0}}};
+  build_srgb_lut(gamma,&p->display.srgb);
   return 1;
 }
 static inline double lab_f_inv(double t) {
@@ -130,7 +155,7 @@ static void display_batch(const display_transform *d,const double *cmyk,double *
       const double *m=d->linear+3*k;
       double sum=m[0]*adapted[0]+m[1]*adapted[1]+m[2]*adapted[2];
       float v=(float)sum;
-      rgb[k]=(float)(v>=d->knee ? (pow(v,d->exponent)-d->gamma[2])/d->gamma[1] : v/d->gamma[3]);
+      rgb[k]=(float)(v>=d->srgb.knee ? (pow(v,d->srgb.exponent)-d->gamma[2])/d->gamma[1] : v/d->gamma[3]);
     }
   }
 }
@@ -160,14 +185,7 @@ static void display_batch_u8(const display_transform *d,const double *cmyk,unsig
     for(unsigned k=0;k<3;k++) {
       const double *m=d->linear+3*k;
       float v=(float)(m[0]*adapted[0]+m[1]*adapted[1]+m[2]*adapted[2]);
-      if(v>=0.f && v<1.f) {
-        unsigned idx=(unsigned)(v*4096.f);
-        unsigned char lo=d->srgb_lo[idx];
-        if(lo==d->srgb_hi[idx]) { rgb_u8[k]=lo; continue; }
-      }
-      double r=(float)(v>=d->knee ? (pow(v,d->exponent)-d->gamma[2])/d->gamma[1] : v/d->gamma[3]);
-      if(!(r>0 && r<=1)) r=fmax(0,fmin(1,r));
-      rgb_u8[k]=(unsigned char)floor(r*255.+.5);
+      rgb_u8[k]=eval_srgb_u8(&d->srgb,d->gamma,v);
     }
   }
 }
@@ -234,7 +252,7 @@ void exr_icc_free(exr_icc *p) {
     return;
   }
 #endif
-  for(i=0;i<4;i++) if(p->intents[i]) cmsDeleteTransform(p->intents[i]);
+  for(i=0;i<4;i++) { if(p->intents[i]) cmsDeleteTransform(p->intents[i]); free(p->shapers[i]); }
   if(p->reverse) cmsDeleteTransform(p->reverse);
   if(p->context) cmsDeleteContext(p->context);
   free(p);
@@ -537,6 +555,70 @@ int exr_icc_display_batch_u8(exr_icc *p,const double *samples,size_t count,unsig
   *out_status=p->invalid ? exr_fail(e,EXR_FORMAT,"ICC color conversion failed") : EXR_OK;
   return 1;
 }
+static const rgb_shaper *get_rgb_shaper(exr_icc *p,unsigned intent) {
+  unsigned bit=1u<<intent;
+  if(p->shaper_checked&bit) return p->shapers[intent];
+  p->shaper_checked|=(unsigned char)bit;
+  const cmsPipeline *pl=cmsGetTransformPipeline(p->intents[intent]);
+  if(!pl || cmsPipelineStageCount(pl)!=3) return NULL;
+  const cmsStage *s0=cmsPipelineGetPtrToFirstStage(pl);
+  const cmsStage *s1=s0 ? cmsStageNext(s0) : NULL;
+  const cmsStage *s2=s1 ? cmsStageNext(s1) : NULL;
+  if(!s0 || !s1 || !s2 ||
+     cmsStageType(s0)!=cmsSigCurveSetElemType || cmsStageInputChannels(s0)!=3 || cmsStageOutputChannels(s0)!=3 ||
+     cmsStageType(s1)!=cmsSigMatrixElemType   || cmsStageInputChannels(s1)!=3 || cmsStageOutputChannels(s1)!=3 ||
+     cmsStageType(s2)!=cmsSigCurveSetElemType || cmsStageInputChannels(s2)!=3 || cmsStageOutputChannels(s2)!=3)
+    return NULL;
+  const _cmsStageToneCurvesData *in=cmsStageData(s0),*out=cmsStageData(s2);
+  const _cmsStageMatrixData *mat=cmsStageData(s1);
+  if(!in || !mat || !out || in->nCurves!=3 || out->nCurves!=3 || mat->Offset ||
+     !in->TheCurves || !out->TheCurves || !mat->Double)
+    return NULL;
+  for(unsigned i=0;i<9;i++) if(!isfinite(mat->Double[i])) return NULL;
+  const double *gamma=NULL;
+  for(unsigned i=0;i<3;i++) {
+    if(!in->TheCurves[i] || !out->TheCurves[i]) return NULL;
+    const cmsCurveSegment *seg=cmsGetToneCurveSegment(0,out->TheCurves[i]);
+    if(!seg || cmsGetToneCurveParametricType(out->TheCurves[i])!=-4 || cmsGetToneCurveSegment(1,out->TheCurves[i]))
+      return NULL;
+    if(gamma && memcmp(gamma,seg->Params,5*sizeof(double))) return NULL;
+    gamma=seg->Params;
+  }
+  if(!(gamma[0]>1 && gamma[1]>.1 && gamma[3]>.01 && gamma[4]>0 && gamma[2]>=0)) return NULL;
+  rgb_shaper *sh=calloc(1,sizeof(*sh));
+  if(!sh) return NULL;
+  memcpy(sh->mat,mat->Double,sizeof(sh->mat));
+  memcpy(sh->gamma,gamma,sizeof(sh->gamma));
+  for(unsigned k=0;k<3;k++) for(unsigned v=0;v<256;v++)
+    sh->in_lut[k][v]=cmsEvalToneCurveFloat(in->TheCurves[k],(float)(v/255.));
+  build_srgb_lut(sh->gamma,&sh->srgb);
+  p->shapers[intent]=sh;
+  return sh;
+}
+int exr_icc_rgb8_batch_u8(exr_icc *p,const unsigned char *raw_rgb,size_t count,unsigned char *rgb_u8,
+  unsigned intent,const exr_control *control,exr_error *e,exr_status *out_status) {
+  if(!p || intent>3 || p->space!=cmsSigRgbData) return 0;
+  exr_status status=transform_ready(p,intent,control,e);
+  if(status==EXR_OK) status=exr_control_cancel(control ? control : &p->control,e);
+  if(status!=EXR_OK) { *out_status=status; return 1; }
+  const rgb_shaper *sh=get_rgb_shaper(p,intent);
+  if(!sh) return 0;
+  const double *m=sh->mat;
+  for(size_t i=0;i<count;i++) {
+    float c0=sh->in_lut[0][raw_rgb[i*3]];
+    float c1=sh->in_lut[1][raw_rgb[i*3+1]];
+    float c2=sh->in_lut[2][raw_rgb[i*3+2]];
+    float v0=(float)(m[0]*c0+m[1]*c1+m[2]*c2);
+    float v1=(float)(m[3]*c0+m[4]*c1+m[5]*c2);
+    float v2=(float)(m[6]*c0+m[7]*c1+m[8]*c2);
+    if(!isfinite(v0) || !isfinite(v1) || !isfinite(v2)) return 0;
+    rgb_u8[i*3]=eval_srgb_u8(&sh->srgb,sh->gamma,v0);
+    rgb_u8[i*3+1]=eval_srgb_u8(&sh->srgb,sh->gamma,v1);
+    rgb_u8[i*3+2]=eval_srgb_u8(&sh->srgb,sh->gamma,v2);
+  }
+  *out_status=EXR_OK;
+  return 1;
+}
 exr_status exr_icc_rgb_batch(exr_icc *p,double *samples,size_t count,double *rgb,unsigned intent,
   const exr_control *control,exr_error *e) {
   exr_status status=transform_ready(p,intent,control,e);
@@ -578,6 +660,11 @@ exr_status exr_icc_rgb_intent_control(exr_icc *p,const double *values,double rgb
 int exr_icc_display_batch_u8(exr_icc *p,const double *samples,size_t count,unsigned char *rgb_u8,
   unsigned intent,const exr_control *control,exr_error *e,exr_status *out_status) {
   (void)p;(void)samples;(void)count;(void)rgb_u8;(void)intent;(void)control;(void)e;(void)out_status;
+  return 0;
+}
+int exr_icc_rgb8_batch_u8(exr_icc *p,const unsigned char *raw_rgb,size_t count,unsigned char *rgb_u8,
+  unsigned intent,const exr_control *control,exr_error *e,exr_status *out_status) {
+  (void)p;(void)raw_rgb;(void)count;(void)rgb_u8;(void)intent;(void)control;(void)e;(void)out_status;
   return 0;
 }
 exr_status exr_icc_rgb_batch(exr_icc *p,double *samples,size_t count,double *rgb,unsigned intent,const exr_control *control,exr_error *e) {

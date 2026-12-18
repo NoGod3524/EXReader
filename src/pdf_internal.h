@@ -349,6 +349,8 @@ exr_status exr_pdf_colorspace_rgb_batch(const exr_pdf_colorspace *space,double *
   unsigned intent,exr_error *error);
 int exr_pdf_colorspace_display_batch_u8(const exr_pdf_colorspace *space,const double *samples,size_t count,
   unsigned char *rgb_u8,unsigned intent,exr_error *error,exr_status *out_status);
+int exr_pdf_colorspace_rgb8_batch_u8(const exr_pdf_colorspace *space,const double *decode,
+  const unsigned char *raw_rgb,size_t count,unsigned char *rgb_u8,unsigned intent,exr_error *error,exr_status *out_status);
 int exr_pdf_colorspace_no_paint(const exr_pdf_colorspace *space);
 size_t exr_pdf_colorspace_cost(const exr_pdf_colorspace *space);
 typedef struct {
