@@ -32,7 +32,7 @@ typedef struct {
   exr_icc *icc;
 } profile_entry;
 typedef struct {
-  profile_entry entries[4];
+  profile_entry entries[64];
   size_t count,bytes;
 } profile_cache;
 static void release_profiles(void *data) {
@@ -61,7 +61,7 @@ static exr_status open_cached_profile(exr_pdf_file *file,const unsigned char *da
   if(status!=EXR_OK || !*out || !slot) return status;
   size_t bytes=size+exr_icc_memory(*out);
   if(!cache) cache=*slot=calloc(1,sizeof(*cache));
-  if(cache && cache->count<sizeof(cache->entries)/sizeof(*cache->entries) && bytes<=4u*1024*1024-cache->bytes) {
+  if(cache && cache->count<sizeof(cache->entries)/sizeof(*cache->entries) && bytes<=16u*1024*1024-cache->bytes) {
     unsigned char *copy=malloc(size);
     if(copy) {
       memcpy(copy,data,size);
