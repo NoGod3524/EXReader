@@ -34,7 +34,9 @@ typedef struct {
   cmsToneCurve **input,**lab;
   const cmsInterpParams *clut;
   const double *encode,*scale,*offset,*linear,*gamma;
+  cmsCIEXYZ d50;
   double knee,exponent;
+  unsigned char srgb_lo[4096],srgb_hi[4096];
 } display_transform;
 struct exr_icc {
   cmsContext context;cmsHTRANSFORM intents[4];cmsColorSpaceSignature space;
@@ -84,13 +86,26 @@ static cmsBool display_stages(cmsPipeline **lut,cmsUInt32Number intent,cmsUInt32
   }
   if(!(gamma[0]>1 && gamma[1]>.1 && gamma[3]>.01 && gamma[4]>0 && gamma[2]>=0)) return 1;
   p->display=(display_transform){input->TheCurves,lab->TheCurves,grid->Params,encode->Double,
-    adapt->Double,adapt->Offset,linear->Double,gamma,pow(gamma[1]*gamma[4]+gamma[2],gamma[0]),1/gamma[0]};
+    adapt->Double,adapt->Offset,linear->Double,gamma,*cmsD50_XYZ(),
+    pow(gamma[1]*gamma[4]+gamma[2],gamma[0]),1/gamma[0],{0},{0}};
+  for(unsigned i=0;i<4096;i++) {
+    float v0=(float)i/4096.f,v1=(float)(i+1)/4096.f;
+    float s0=v0>=p->display.knee ? (float)((pow(v0,p->display.exponent)-gamma[2])/gamma[1]) : (float)(v0/gamma[3]);
+    float s1=v1>=p->display.knee ? (float)((pow(v1,p->display.exponent)-gamma[2])/gamma[1]) : (float)(v1/gamma[3]);
+    double lo=fmax(0,fmin(1,(double)s0-1e-6)),hi=fmax(0,fmin(1,(double)s1+1e-6));
+    p->display.srgb_lo[i]=(unsigned char)floor(lo*255.+.5);
+    p->display.srgb_hi[i]=(unsigned char)floor(hi*255.+.5);
+  }
   return 1;
+}
+static inline double lab_f_inv(double t) {
+  return t<=(24.0/116.0) ? (108.0/841.0)*(t-(16.0/116.0)) : t*t*t;
 }
 /* Preserve the float rounding between stages. In the middle of the
    pipeline every 16-bit value survives the normalized float round trip.
    Keep LittleCMS's own curve interpolation, 4-D LUT and D50 conversion. */
 static void display_batch(const display_transform *d,const double *cmyk,double *rgb,size_t count) {
+  const double inv_scale=1.0/(65535./32768);
   for(size_t i=0;i<count;i++,cmyk+=4,rgb+=3) {
     cmsUInt16Number in[4],out[3];
     for(unsigned k=0;k<4;k++) {
@@ -103,20 +118,56 @@ static void display_batch(const display_transform *d,const double *cmyk,double *
       float v=(float)(cmsEvalToneCurve16(d->lab[k],out[k])/65535.);
       lab[k]=(float)(v*d->encode[4*k]);
     }
-    cmsCIELab color={lab[0]*100.,lab[1]*255.-128,lab[2]*255.-128};
-    cmsCIEXYZ xyz;
-    cmsLab2XYZ(NULL,&xyz,&color);
-    double components[3]={xyz.X,xyz.Y,xyz.Z};
+    double fy=(lab[0]*100.+16.0)/116.0;
+    double fx=fy+0.002*(lab[1]*255.-128);
+    double fz=fy-0.005*(lab[2]*255.-128);
+    double components[3]={lab_f_inv(fx)*d->d50.X,lab_f_inv(fy)*d->d50.Y,lab_f_inv(fz)*d->d50.Z};
     for(unsigned k=0;k<3;k++) {
-      float v=(float)(components[k]/(65535./32768));
+      float v=(float)(components[k]*inv_scale);
       adapted[k]=(float)(v*d->scale[4*k]+d->offset[k]);
     }
     for(unsigned k=0;k<3;k++) {
       const double *m=d->linear+3*k;
-      double sum=0;
-      for(unsigned j=0;j<3;j++) sum+=m[j]*adapted[j];
+      double sum=m[0]*adapted[0]+m[1]*adapted[1]+m[2]*adapted[2];
       float v=(float)sum;
       rgb[k]=(float)(v>=d->knee ? (pow(v,d->exponent)-d->gamma[2])/d->gamma[1] : v/d->gamma[3]);
+    }
+  }
+}
+static void display_batch_u8(const display_transform *d,const double *cmyk,unsigned char *rgb_u8,size_t count) {
+  const double inv_scale=1.0/(65535./32768);
+  for(size_t i=0;i<count;i++,cmyk+=4,rgb_u8+=3) {
+    cmsUInt16Number in[4],out[3];
+    for(unsigned k=0;k<4;k++) {
+      float c=(float)fmax(0,fmin(1,cmyk[k]));
+      float value=cmsEvalToneCurveFloat(d->input[k],c);
+      in[k]=(cmsUInt16Number)(value*65535.+.5);
+    }
+    d->clut->Interpolation.Lerp16(in,out,d->clut);
+    float lab[3],adapted[3];
+    for(unsigned k=0;k<3;k++) {
+      float v=(float)(cmsEvalToneCurve16(d->lab[k],out[k])/65535.);
+      lab[k]=(float)(v*d->encode[4*k]);
+    }
+    double fy=(lab[0]*100.+16.0)/116.0;
+    double fx=fy+0.002*(lab[1]*255.-128);
+    double fz=fy-0.005*(lab[2]*255.-128);
+    double components[3]={lab_f_inv(fx)*d->d50.X,lab_f_inv(fy)*d->d50.Y,lab_f_inv(fz)*d->d50.Z};
+    for(unsigned k=0;k<3;k++) {
+      float v=(float)(components[k]*inv_scale);
+      adapted[k]=(float)(v*d->scale[4*k]+d->offset[k]);
+    }
+    for(unsigned k=0;k<3;k++) {
+      const double *m=d->linear+3*k;
+      float v=(float)(m[0]*adapted[0]+m[1]*adapted[1]+m[2]*adapted[2]);
+      if(v>=0.f && v<1.f) {
+        unsigned idx=(unsigned)(v*4096.f);
+        unsigned char lo=d->srgb_lo[idx];
+        if(lo==d->srgb_hi[idx]) { rgb_u8[k]=lo; continue; }
+      }
+      double r=(float)(v>=d->knee ? (pow(v,d->exponent)-d->gamma[2])/d->gamma[1] : v/d->gamma[3]);
+      if(!(r>0 && r<=1)) r=fmax(0,fmin(1,r));
+      rgb_u8[k]=(unsigned char)floor(r*255.+.5);
     }
   }
 }
@@ -475,6 +526,17 @@ exr_status exr_icc_rgb_intent_control(exr_icc *p,const double *values,double rgb
 exr_status exr_icc_rgb_intent(exr_icc *p,const double *values,double rgb[3],unsigned intent,exr_error *e) {
   return exr_icc_rgb_intent_control(p,values,rgb,intent,NULL,e);
 }
+int exr_icc_display_batch_u8(exr_icc *p,const double *samples,size_t count,unsigned char *rgb_u8,
+  unsigned intent,const exr_control *control,exr_error *e,exr_status *out_status) {
+  if(!p || intent!=1 || !p->display.clut || p->space!=cmsSigCmykData) return 0;
+  exr_status status=transform_ready(p,intent,control,e);
+  if(status==EXR_OK) status=exr_control_cancel(control ? control : &p->control,e);
+  if(status!=EXR_OK) { *out_status=status; return 1; }
+  p->invalid=0;
+  display_batch_u8(&p->display,samples,rgb_u8,count);
+  *out_status=p->invalid ? exr_fail(e,EXR_FORMAT,"ICC color conversion failed") : EXR_OK;
+  return 1;
+}
 exr_status exr_icc_rgb_batch(exr_icc *p,double *samples,size_t count,double *rgb,unsigned intent,
   const exr_control *control,exr_error *e) {
   exr_status status=transform_ready(p,intent,control,e);
@@ -512,6 +574,11 @@ exr_status exr_icc_rgb(exr_icc *p,const double *values,double rgb[3],exr_error *
 exr_status exr_icc_rgb_intent(exr_icc *p,const double *values,double rgb[3],unsigned intent,exr_error *e) { (void)p;(void)values;(void)rgb;(void)intent;return exr_fail(e,EXR_FORMAT,"ICC conversion is disabled"); }
 exr_status exr_icc_rgb_intent_control(exr_icc *p,const double *values,double rgb[3],unsigned intent,const exr_control *control,exr_error *e) {
   (void)control;return exr_icc_rgb_intent(p,values,rgb,intent,e);
+}
+int exr_icc_display_batch_u8(exr_icc *p,const double *samples,size_t count,unsigned char *rgb_u8,
+  unsigned intent,const exr_control *control,exr_error *e,exr_status *out_status) {
+  (void)p;(void)samples;(void)count;(void)rgb_u8;(void)intent;(void)control;(void)e;(void)out_status;
+  return 0;
 }
 exr_status exr_icc_rgb_batch(exr_icc *p,double *samples,size_t count,double *rgb,unsigned intent,const exr_control *control,exr_error *e) {
   (void)count;return exr_icc_rgb_intent_control(p,samples,rgb,intent,control,e);

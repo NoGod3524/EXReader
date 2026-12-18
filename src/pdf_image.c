@@ -208,7 +208,18 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
       *unchanged=0;
       if(!exr_vector_work(work,count*conversion))
         return exr_fail(error,EXR_LIMIT,"PDF image sample/function work exceeds budget");
-      exr_status status=exr_pdf_colorspace_rgb_batch(space,values,compact ? unique : count,rgb,intent,error);
+      unsigned char rgb_u8[EXR_PDF_COLOR_BATCH*3];
+      exr_status status=EXR_OK;
+      if(!compact && exr_pdf_colorspace_display_batch_u8(space,values,count,rgb_u8,intent,error,&status)) {
+        if(status!=EXR_OK) return status;
+        for(i=0;i<count;i++) {
+          unsigned char *p=pending[i].pixel;pixel_memo *slot=pending[i].slot;
+          p[0]=rgb_u8[i*3]; p[1]=rgb_u8[i*3+1]; p[2]=rgb_u8[i*3+2]; p[3]=255;
+          if(slot) { slot->key=pending[i].key;memcpy(slot->rgba,p,4);slot->valid=1; }
+        }
+        continue;
+      }
+      status=exr_pdf_colorspace_rgb_batch(space,values,compact ? unique : count,rgb,intent,error);
       if(status!=EXR_OK) return status;
       for(i=0;i<count;i++) {
         unsigned char *p=pending[i].pixel;pixel_memo *slot=pending[i].slot;unsigned k;

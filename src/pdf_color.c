@@ -506,6 +506,16 @@ int exr_pdf_colorspace_rgb8_levels(const exr_pdf_colorspace *s,const double *dec
 int exr_pdf_colorspace_can_batch(const exr_pdf_colorspace *s) {
   return s && (s->kind==SPACE_CMYK || s->kind==SPACE_ICC) && s->icc;
 }
+int exr_pdf_colorspace_display_batch_u8(const exr_pdf_colorspace *s,const double *samples,size_t count,
+  unsigned char *rgb_u8,unsigned intent,exr_error *error,exr_status *out_status) {
+#ifdef EXR_ENABLE_ICC
+  if(!s || s->kind!=SPACE_CMYK || !s->icc || !count || count>EXR_PDF_COLOR_BATCH) return 0;
+  return exr_icc_display_batch_u8(s->icc,samples,count,rgb_u8,intent,s->control,error,out_status);
+#else
+  (void)s;(void)samples;(void)count;(void)rgb_u8;(void)intent;(void)error;(void)out_status;
+  return 0;
+#endif
+}
 exr_status exr_pdf_colorspace_rgb_batch(const exr_pdf_colorspace *s,double *samples,size_t count,double *rgb,
   unsigned intent,exr_error *error) {
   if(!exr_pdf_colorspace_can_batch(s) || !count || count>EXR_PDF_COLOR_BATCH)
