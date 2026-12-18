@@ -66,7 +66,7 @@ typedef struct {
   unsigned char *program;
   size_t size;
   uint32_t dictionary;
-  unsigned index,busy;
+  unsigned index,busy,fresh;
   uint64_t used;
 } book_face_slot;
 typedef struct {
@@ -157,9 +157,9 @@ static FT_Face book_lookup(book_faces *book,const exr_pdf_font_info *info) {
     if(!s->face) { if(!target || target->face) target=s;continue; }
     if(s->dictionary==info->dictionary && s->index==info->program_index &&
        s->size==info->program_size && !memcmp(s->program,info->program,s->size)) {
-      if(!book_reset(s)) { book_discard(book,s);return NULL; }
+      if(!s->fresh && !book_reset(s)) { book_discard(book,s);return NULL; }
       if(FT_Reference_Face(s->face)) return NULL;
-      s->used=++book->clock;s->busy=1;return s->face;
+      s->fresh=0;s->used=++book->clock;s->busy=1;return s->face;
     }
     if(!target || s->used<target->used) target=s;
   }
@@ -175,9 +175,54 @@ static FT_Face book_lookup(book_faces *book,const exr_pdf_font_info *info) {
     FT_Done_Face(ft);free(program);return NULL;
   }
   book_discard(book,target);
-  *target=(book_face_slot){ft,ft->charmap,program,info->program_size,info->dictionary,info->program_index,1,++book->clock};
+  *target=(book_face_slot){ft,ft->charmap,program,info->program_size,info->dictionary,info->program_index,1,0,++book->clock};
   book->used+=target->size;
   return ft;
+}
+void *exr_pdf_book_face_prepare(void **storage,const exr_pdf_font_info *info,unsigned *slot) {
+  if(!storage || !info || !info->program || !info->program_size ||
+     info->kind!=EXR_PDF_TYPE1 || info->composite ||
+     info->program_size>PROGRAM_LIMIT || info->program_index>INT_MAX) return NULL;
+  book_faces *book=*storage;
+  if(!book) *storage=book=book_create();
+  if(!book) return NULL;
+  book_face_slot *target=NULL;
+  for(unsigned j=0;j<BOOK_FACE_SLOTS;j++) {
+    book_face_slot *s=book->slots+j;
+    if(s->busy) continue;
+    if(!s->face) { if(!target || target->face) target=s;continue; }
+    if(s->dictionary==info->dictionary && s->index==info->program_index &&
+       s->size==info->program_size && !memcmp(s->program,info->program,s->size)) {
+      s->used=++book->clock;
+      if(slot) *slot=j;
+      return s->face;
+    }
+    if(!target || s->used<target->used) target=s;
+  }
+  if(!target || book->used>BOOK_FACE_LIMIT-info->program_size) return NULL;
+  unsigned char *program=malloc(info->program_size);
+  if(!program) return NULL;
+  memcpy(program,info->program,info->program_size);
+  FT_Face ft=NULL;
+  if(FT_New_Memory_Face(book->library,program,(FT_Long)info->program_size,
+                        (FT_Long)info->program_index,&ft)) { free(program);return NULL; }
+  if(ft->num_faces!=1 || !exr_pdf_scalable_face(ft) || FT_HAS_MULTIPLE_MASTERS(ft) ||
+     book->used>SIZE_MAX-info->program_size) {
+    FT_Done_Face(ft);free(program);return NULL;
+  }
+  book_discard(book,target);
+  *target=(book_face_slot){ft,ft->charmap,program,info->program_size,info->dictionary,info->program_index,0,1,++book->clock};
+  book->used+=target->size;
+  if(slot) *slot=(unsigned)(target-book->slots);
+  return ft;
+}
+void exr_pdf_book_face_finish(void **storage,unsigned slot) {
+  if(!storage || !*storage || slot>=BOOK_FACE_SLOTS) return;
+  book_faces *book=*storage;
+  book_face_slot *s=book->slots+slot;
+  if(!s->face || s->busy) return;
+  if(s->face->charmap!=s->original && (!s->original || FT_Set_Charmap(s->face,s->original)))
+    book_discard(book,s);
 }
 void exr_pdf_end_book_faces(void **slot) {
   if(!slot || !*slot) return;
@@ -196,12 +241,13 @@ void exr_pdf_end_book_faces(void **slot) {
   }
   if(book->used>BOOK_FACE_LIMIT) { exr_pdf_book_faces_free(book);*slot=NULL; }
 }
-exr_status exr_pdf_face_open_page(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
-                                  const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage) {
+static exr_status face_open_impl(FT_Library library,FT_Library *lazy_library,const exr_pdf_font *font,const exr_font_input *fallback,
+                                 const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage) {
   const exr_pdf_font_info *info=exr_pdf_font_description(font); const unsigned char *bytes; size_t size,i; unsigned index=0; exr_pdf_face *face; exr_status status=EXR_OK;
   if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF face output");
   *out=NULL;
-  if(!library || !info) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF face input");
+  if((!library && !lazy_library) || !info) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF face input");
+  if(!library) library=*lazy_library;
   if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
   bytes=info->program; size=info->program_size; index=info->program_index;
   if(!bytes && fallback && fallback->data && fallback->size) {
@@ -232,8 +278,23 @@ exr_status exr_pdf_face_open_page(FT_Library library,const exr_pdf_font *font,co
         if(face->face) face->library=book->library;
       }
     }
-    if(!face->face && FT_New_Memory_Face(library,bytes,(FT_Long)size,(FT_Long)index,&face->face)) {
-      status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
+    if(!face->face && info->program && library) {
+      FT_Face inspected=exr_pdf_font_inspected_face(font,library);
+      if(inspected) {
+        if(FT_Reference_Face(inspected)) { status=exr_fail(error,EXR_FORMAT,"Cannot retain inspected PDF font program"); goto done; }
+        face->face=inspected;
+      }
+    }
+    if(!face->face) {
+      if(!library && lazy_library) {
+        if(!*lazy_library && FT_Init_FreeType(lazy_library)) {
+          status=exr_fail(error,EXR_MEMORY,"PDF font library initialization failed"); goto done;
+        }
+        library=*lazy_library; face->library=library;
+      }
+      if(FT_New_Memory_Face(library,bytes,(FT_Long)size,(FT_Long)index,&face->face)) {
+        status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
+      }
     }
   }
   if(!exr_pdf_scalable_face(face->face)) {
@@ -275,6 +336,14 @@ ready:
 done:
   if(status==EXR_OK) { *out=face; if(error) memset(error,0,sizeof(*error)); } else exr_pdf_face_close(face);
   return status;
+}
+exr_status exr_pdf_face_open_page(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
+                                  const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage) {
+  return face_open_impl(library,NULL,font,fallback,shared,out,control,error,storage);
+}
+exr_status exr_pdf_face_open_lazy(FT_Library *library,const exr_pdf_font *font,const exr_font_input *fallback,
+                                  const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage) {
+  return face_open_impl(NULL,library,font,fallback,shared,out,control,error,storage);
 }
 exr_status exr_pdf_face_open(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
                               exr_pdf_face **out,const exr_control *control,exr_error *error) {

@@ -81,6 +81,7 @@ typedef struct {
   unsigned type3,declared,uncolored;
   enum { META_NONE, META_FONT, META_STRING, META_END } metadata;
   cached_font fonts[128]; size_t font_comparisons;
+  exr_pdf_font_session *font_session;
   exr_pdf_last_resource last_resource;
   struct { const exr_pdf_font *font; exr_pdf_character ch; } simple[256];
   cached_color colors[128]; size_t color_count,color_bytes;exr_raster_work local_color_work,*color_work;
@@ -220,7 +221,7 @@ static exr_status select_font(content_reader *r,uint32_t id,double size,exr_erro
       if(error->code!=EXR_OK) return error->code;
     }
   }
-  if(exr_pdf_font_open(r->file,id,r->control,&font,error)!=EXR_OK) return error->code;
+  if(exr_pdf_font_open_session(r->file,id,r->font_session,r->control,&font,error)!=EXR_OK) return error->code;
   if(exr_pdf_font_description(font)->kind==EXR_PDF_TRUETYPE &&
      exr_pdf_font_description(font)->encoding_name &&
      !strcmp(exr_pdf_font_description(font)->encoding_name,"MacRomanEncoding")) {
@@ -1597,14 +1598,16 @@ coord:
 }
 static exr_status walk_content(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
                                   const double initial[6],const exr_pdf_draw_callbacks *callbacks,unsigned graphics,void *context,
-                                  marked_content *marks,const exr_control *control,exr_error *error) {
+                                  marked_content *marks,exr_pdf_font_session *fonts,const exr_control *control,exr_error *error) {
   content_reader *r; exr_error local={0}; exr_status status; size_t i;
+  exr_pdf_font_session local_fonts={0};
   if(!file || !callbacks || (!callbacks->glyph && !callbacks->path && !callbacks->state && !callbacks->image && !callbacks->shading && !callbacks->source) || (!data && size))
     return exr_fail(error,EXR_ARGUMENT,"Missing PDF content input or callbacks");
   if(initial) for(i=0;i<6;i++) if(!isfinite(initial[i]) || fabs(initial[i])>1e7) return exr_fail(error,EXR_ARGUMENT,"Invalid initial PDF drawing transform");
   r=calloc(1,sizeof(*r)); if(!r) return exr_fail(error,EXR_MEMORY,"PDF content state allocation failed");
   r->file=file; r->resources=resources; r->control=control; r->callbacks=*callbacks; r->context=context; r->state.scale=1; r->graphics=graphics;
   r->marks=marks;
+  r->font_session=fonts ? fonts : &local_fonts;
   r->layers=graphics ? *exr_pdf_layer_slot(file) : NULL;
   r->color_work=callbacks->work ? callbacks->work : &r->local_color_work;
   r->state.paint.fill.space=r->state.paint.stroke.space=EXR_PDF_DEVICE_GRAY; r->state.paint.fill.alpha=r->state.paint.stroke.alpha=1;
@@ -1620,6 +1623,7 @@ static exr_status walk_content(exr_pdf_file *file,uint32_t resources,const void 
   if(status==EXR_OK && (r->inside || r->depth || r->compatibility)) status=exr_fail(&local,EXR_FORMAT,"Unbalanced PDF text/graphics/compatibility state");
   if(status==EXR_OK && graphics && (r->path.count || r->path.pending_clip)) status=exr_fail(&local,EXR_FORMAT,"Unterminated PDF path object");
   for(i=0;i<r->font_count;i++) exr_pdf_font_close(r->fonts[i].font);
+  if(!fonts) exr_pdf_font_session_clear(&local_fonts);
   for(i=0;i<STREAM_DEPTH && r->forms[i];i++) free(r->forms[i]);
   for(i=0;i<r->color_count;i++) exr_pdf_colorspace_free(r->colors[i].space);
   while(r->profiles) { dash_profile *next=r->profiles->next; free(r->profiles); r->profiles=next; }
@@ -1629,7 +1633,7 @@ exr_status exr_pdf_text_ops(exr_pdf_file *file,uint32_t resources,const void *da
                             exr_pdf_text_fn glyph,void *context,const exr_control *control,exr_error *error) {
   exr_pdf_draw_callbacks callbacks={0}; callbacks.glyph=glyph;
   if(!glyph) return exr_fail(error,EXR_ARGUMENT,"Missing PDF text callback");
-  return walk_content(file,resources,data,size,NULL,&callbacks,0,context,NULL,control,error);
+  return walk_content(file,resources,data,size,NULL,&callbacks,0,context,NULL,NULL,control,error);
 }
 exr_status exr_pdf_marked_text_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
   exr_pdf_text_fn glyph,void *context,const exr_pdf_text_cursor *cursor,exr_pdf_mcid_range **ranges,size_t *count,const exr_control *control,exr_error *error) {
@@ -1637,7 +1641,7 @@ exr_status exr_pdf_marked_text_ops(exr_pdf_file *file,uint32_t resources,const v
   m.cursor=cursor;
   exr_pdf_draw_callbacks callbacks={0}; callbacks.glyph=glyph;
   *ranges=NULL; *count=0;
-  exr_status status=walk_content(file,resources,data,size,NULL,&callbacks,0,context,&m,control,error);
+  exr_status status=walk_content(file,resources,data,size,NULL,&callbacks,0,context,&m,NULL,control,error);
   /* Ignore empty and unterminated sequences without shifting any offsets. */
   if(status==EXR_OK) for(size_t i=0;i<m.count;i++)
     if(m.ranges[i].end>m.ranges[i].start) m.ranges[(*count)++]=m.ranges[i];
@@ -1647,5 +1651,10 @@ exr_status exr_pdf_marked_text_ops(exr_pdf_file *file,uint32_t resources,const v
 exr_status exr_pdf_draw_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
                             const double initial[6],const exr_pdf_draw_callbacks *callbacks,void *context,
                             const exr_control *control,exr_error *error) {
-  return walk_content(file,resources,data,size,initial,callbacks,1,context,NULL,control,error);
+  return walk_content(file,resources,data,size,initial,callbacks,1,context,NULL,NULL,control,error);
+}
+exr_status exr_pdf_draw_ops_session(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
+                                    const double initial[6],const exr_pdf_draw_callbacks *callbacks,void *context,
+                                    exr_pdf_font_session *fonts,const exr_control *control,exr_error *error) {
+  return walk_content(file,resources,data,size,initial,callbacks,1,context,NULL,fonts,control,error);
 }

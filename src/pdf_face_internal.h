@@ -44,6 +44,11 @@ exr_status exr_pdf_face_open_shared(FT_Library library,const exr_pdf_font *font,
    owns a separate font library when storage is available. */
 exr_status exr_pdf_face_open_page(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
                                   const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage);
+exr_status exr_pdf_face_open_lazy(FT_Library *library,const exr_pdf_font *font,const exr_font_input *fallback,
+                                  const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage);
+FT_Face exr_pdf_font_inspected_face(const exr_pdf_font *font,FT_Library library);
+void *exr_pdf_book_face_prepare(void **storage,const exr_pdf_font_info *info,unsigned *slot);
+void exr_pdf_book_face_finish(void **storage,unsigned slot);
 void exr_pdf_end_book_faces(void **slot);
 void exr_pdf_book_faces_free(void *opaque);
 void exr_pdf_face_close(exr_pdf_face *face);

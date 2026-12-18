@@ -14,8 +14,10 @@ struct exr_pdf_font {
   width_table widths,vertical;
   const unsigned char *cid_glyphs; size_t cid_glyph_size;
   uint32_t charprocs,resources; double matrix[6];
+  FT_Face face;
+  FT_Library library;
 };
-typedef struct { exr_pdf_file *file; const exr_control *control; exr_error error; } font_reader;
+typedef struct { exr_pdf_file *file; exr_pdf_font_session *session; const exr_control *control; exr_error error; } font_reader;
 /* Keep source glyph IDs separate from the extracted text. Some Type 3
    writers put the glyph index of a Latin TrueType face in a uni0000xxxx
    name. Only infer ASCII when several independent Differences agree on
@@ -701,11 +703,21 @@ uint32_t exr_pdf_blackboard_scalar(exr_pdf_file *file,const exr_pdf_font *font,u
 }
 void exr_pdf_font_close(exr_pdf_font *font) {
   size_t i; if(!font) return;
+  if(font->face) FT_Done_Face(font->face);
   free((void *)font->info.base_name); free((void *)font->info.encoding_name); free((void *)font->info.program_type);
   for(i=0;i<256;i++) free(font->names[i]);
   free(font->supplement);
   free(font->cid_map);
   exr_pdf_cmap_free(font->unicode); free(font->cjk); free(font->widths.ranges); free(font->widths.values); free(font->vertical.ranges); free(font->vertical.values); free(font);
+}
+FT_Face exr_pdf_font_inspected_face(const exr_pdf_font *font,FT_Library library) {
+  return font && font->face && font->info.program && font->library==library ? font->face : NULL;
+}
+void exr_pdf_font_session_clear(exr_pdf_font_session *session) {
+  if(session && session->library) {
+    FT_Done_FreeType((FT_Library)session->library);
+    session->library=NULL;
+  }
 }
 const exr_pdf_font_info *exr_pdf_font_description(const exr_pdf_font *font) { return font ? &font->info : NULL; }
 unsigned exr_pdf_font_style(const exr_pdf_font_info *info) {
@@ -839,8 +851,10 @@ static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_
   exr_pdf_font_info *info=&font->info;
   FT_Library library=NULL;
   FT_Face ft=NULL;
-  FT_Error rc;
-  int usable;
+  FT_CharMap original=NULL;
+  FT_Error rc=0;
+  int usable=0,owned_library=0,from_book=0;
+  unsigned book_slot=0;
   if(r->error.code!=EXR_OK || exr_control_cancel(r->control,&r->error)!=EXR_OK) return 0;
   if(!info->program_size) {
     if(!identified_program(r,dict,descriptor,font)) return bad(r,"Empty PDF font program");
@@ -872,15 +886,38 @@ static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_
       }
     }
   }
-  if(FT_Init_FreeType(&library)) {
-    exr_fail(&r->error,EXR_MEMORY,"PDF font library initialization failed"); return 0;
+  /* Eligible small Type 1 subsets open directly into the document's
+     book-face cache so cold pages parse each program once. */
+  if(r->session && r->session->book_storage && r->session->book_prepare &&
+     info->kind==EXR_PDF_TYPE1 && !info->composite &&
+     (!r->control || (!r->control->cancelled && !r->control->progress))) {
+    ft=(FT_Face)r->session->book_prepare(r->session->book_storage,info,&book_slot);
+    if(ft) { from_book=1; usable=1; }
   }
-  rc=embedded_face(library,info,&ft);
-  usable=!rc && exr_pdf_scalable_face(ft);
-  if(usable && info->kind==EXR_PDF_CID_TYPE0) {
-    FT_Bool keyed=0;
-    rc=FT_Get_CID_Is_Internally_CID_Keyed(ft,&keyed);
-    usable=!rc && keyed;
+  if(!from_book) {
+    if(r->session) {
+      if(!r->session->library) {
+        FT_Library created=NULL;
+        if(FT_Init_FreeType(&created)) {
+          exr_fail(&r->error,EXR_MEMORY,"PDF font library initialization failed"); return 0;
+        }
+        r->session->library=created;
+      }
+      library=(FT_Library)r->session->library;
+    } else {
+      if(FT_Init_FreeType(&library)) {
+        exr_fail(&r->error,EXR_MEMORY,"PDF font library initialization failed"); return 0;
+      }
+      owned_library=1;
+    }
+    rc=embedded_face(library,info,&ft);
+    original=ft ? ft->charmap : NULL;
+    usable=!rc && exr_pdf_scalable_face(ft);
+    if(usable && info->kind==EXR_PDF_CID_TYPE0) {
+      FT_Bool keyed=0;
+      rc=FT_Get_CID_Is_Internally_CID_Keyed(ft,&keyed);
+      usable=!rc && keyed;
+    }
   }
   if(usable && info->kind==EXR_PDF_TRUETYPE) {
     int mac=!FT_Select_Charmap(ft,FT_ENCODING_APPLE_ROMAN);
@@ -940,8 +977,19 @@ static int inspect_program(font_reader *r,uint32_t dict,uint32_t descriptor,exr_
       memcpy(font->names[i],name,strlen(name)+1);
     }
   }
-  if(ft) FT_Done_Face(ft);
-  FT_Done_FreeType(library);
+  if(from_book) {
+    if(r->session->book_finish) r->session->book_finish(r->session->book_storage,book_slot);
+  } else {
+    int keep=r->session && r->session->retain_face && usable && ft && r->error.code==EXR_OK;
+    if(keep && original && ft->charmap!=original && FT_Set_Charmap(ft,original)) keep=0;
+    if(keep) {
+      font->face=ft;
+      font->library=library;
+      ft=NULL;
+    }
+    if(ft) FT_Done_Face(ft);
+    if(owned_library) FT_Done_FreeType(library);
+  }
   if(rc==FT_Err_Out_Of_Memory) {
     exr_fail(&r->error,EXR_MEMORY,"PDF embedded face allocation failed"); return 0;
   }
@@ -1030,10 +1078,20 @@ int exr_pdf_script_alternates(FT_Face face,uint32_t *reverse,exr_error *error) {
    to use the embedded Unicode charmap as independent evidence. */
 static int retry_identity(font_reader *r,exr_pdf_font *font,const void *data,size_t size) {
   const exr_pdf_font_info *info=&font->info;
-  FT_Library lib=NULL; FT_Face ft=NULL; uint32_t *reverse=NULL; int ok=0;
+  FT_Library lib=NULL; FT_Face ft=NULL; uint32_t *reverse=NULL; int ok=0,owned=0;
   if(r->error.code!=EXR_FORMAT || info->kind!=EXR_PDF_CID_TYPE2 || font->cid_glyphs ||
-     !info->program_size || (strcmp(info->encoding_name,"Identity-H") && strcmp(info->encoding_name,"Identity-V")) ||
-     FT_Init_FreeType(&lib)) return 0;
+     !info->program_size || (strcmp(info->encoding_name,"Identity-H") && strcmp(info->encoding_name,"Identity-V"))) return 0;
+  if(r->session) {
+    if(!r->session->library) {
+      FT_Library created=NULL;
+      if(FT_Init_FreeType(&created)) return 0;
+      r->session->library=created;
+    }
+    lib=(FT_Library)r->session->library;
+  } else {
+    if(FT_Init_FreeType(&lib)) return 0;
+    owned=1;
+  }
   if(embedded_face(lib,&font->info,&ft) || !exr_pdf_scalable_face(ft) || FT_Select_Charmap(ft,FT_ENCODING_UNICODE)) goto done;
   reverse=calloc(65536,sizeof(*reverse));
   if(!reverse) { exr_fail(&r->error,EXR_MEMORY,"PDF reverse charmap allocation failed"); goto done; }
@@ -1053,14 +1111,14 @@ static int retry_identity(font_reader *r,exr_pdf_font *font,const void *data,siz
     ok=exr_pdf_cmap_parse_identity(data,size,reverse,r->control,&font->unicode,&r->error)==EXR_OK;
   }
 done:
-  free(reverse);if(ft) FT_Done_Face(ft); FT_Done_FreeType(lib); return ok;
+  free(reverse);if(ft) FT_Done_Face(ft); if(owned) FT_Done_FreeType(lib); return ok;
 }
-exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dict,const exr_control *control,exr_pdf_font **out,exr_error *error) {
+exr_status exr_pdf_font_open_session(exr_pdf_file *file,uint32_t dict,exr_pdf_font_session *session,const exr_control *control,exr_pdf_font **out,exr_error *error) {
   font_reader r={0}; exr_pdf_font *font; uint32_t subtype,metrics,descriptor,encoding,id,to_unicode; const exr_pdf_value *v; size_t i;
   unsigned embedded=0;
   if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF font output");
   *out=NULL; if(!file) return exr_fail(error,EXR_ARGUMENT,"Missing PDF font file");
-  r.file=file; r.control=control; font=calloc(1,sizeof(*font)); if(!font) return exr_fail(error,EXR_MEMORY,"PDF font allocation failed");
+  r.file=file; r.session=session; r.control=control; font=calloc(1,sizeof(*font)); if(!font) return exr_fail(error,EXR_MEMORY,"PDF font allocation failed");
   if(exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
   dict=resolve(&r,dict); v=exr_pdf_value_at(file,dict); if(!v || v->kind!=EXR_PDF_DICT) goto invalid;
   font->info.dictionary=dict;
@@ -1199,6 +1257,9 @@ invalid:
   bad(&r,"Invalid PDF font dictionary, widths or program");
 done:
   exr_pdf_font_close(font); if(error) *error=r.error; return r.error.code;
+}
+exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dict,const exr_control *control,exr_pdf_font **out,exr_error *error) {
+  return exr_pdf_font_open_session(file,dict,NULL,control,out,error);
 }
 /* The original PDF character codes can be recovered from component GIDs
    only when both the encoding and the CIDToGID mapping are identities. */

@@ -279,7 +279,16 @@ typedef struct {
 /* Font metadata/mapping are owned; decoded program bytes borrow the PDF file
    until close or exr_pdf_operation_end, whichever comes first (retained bytes
    may outlive the operation, but callers must not rely on it). */
+typedef struct {
+  void *library;
+  void **book_storage;
+  void *(*book_prepare)(void **storage,const exr_pdf_font_info *info,unsigned *slot);
+  void (*book_finish)(void **storage,unsigned slot);
+  int retain_face;
+} exr_pdf_font_session;
 exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dictionary,const exr_control *control,exr_pdf_font **out,exr_error *error);
+exr_status exr_pdf_font_open_session(exr_pdf_file *file,uint32_t dictionary,exr_pdf_font_session *session,const exr_control *control,exr_pdf_font **out,exr_error *error);
+void exr_pdf_font_session_clear(exr_pdf_font_session *session);
 void exr_pdf_font_close(exr_pdf_font *font);
 const exr_pdf_font_info *exr_pdf_font_description(const exr_pdf_font *font);
 unsigned exr_pdf_font_style(const exr_pdf_font_info *info);
@@ -417,6 +426,9 @@ exr_status exr_pdf_tex_compose(exr_buffer *text,exr_text_region *regions,size_t 
 exr_status exr_pdf_draw_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
                             const double initial[6],const exr_pdf_draw_callbacks *callbacks,void *context,
                             const exr_control *control,exr_error *error);
+exr_status exr_pdf_draw_ops_session(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
+                                    const double initial[6],const exr_pdf_draw_callbacks *callbacks,void *context,
+                                    exr_pdf_font_session *fonts,const exr_control *control,exr_error *error);
 /* CBZ memory takes ownership of bytes on every path. File keeps a lazy source. */
 exr_status exr_cbz_open_owned(unsigned char *data,size_t size,const char *title,
   const exr_fixed_open_options *options,exr_fixed_document **out,exr_error *error);
