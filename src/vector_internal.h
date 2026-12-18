@@ -30,6 +30,14 @@ exr_status exr_vector_flatten_spare(const exr_vector_segment *segments,size_t co
 /* Only callback-free fills with tolerance .125. Zero requests the regular path. */
 size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,const double matrix[6],
                              exr_vector_edge edges[64],exr_raster_work *work);
+size_t exr_vector_fill_edges_bounds(const exr_vector_segment *segments,size_t count,const double matrix[6],
+                                    exr_vector_edge edges[64],double bounds[4],exr_raster_work *work);
+/* Fast path for unclipped, opaque, normal-blend nonzero fills whose edges and
+   bounds came from exr_vector_fill_edges_bounds. Returns 0 without modifying
+   pixels or work when the bounded small-fill path cannot handle the shape. */
+int exr_vector_fill_small_direct(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
+                                 const double bounds[4],uint32_t color,exr_raster_work *work,
+                                 const exr_control *control,exr_error *error,exr_status *status);
 /* The caller frees *out only when it differs from the supplied edge buffer. */
 exr_status exr_vector_edges_buffered(const exr_vector_polyline *path,int close_open,exr_vector_edge **out,
                              size_t *count,exr_raster_work *work,const exr_control *control,exr_error *error,

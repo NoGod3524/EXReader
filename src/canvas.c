@@ -647,6 +647,31 @@ static void display_pixel(exr_bitmap *bitmap,int x,int y,uint32_t color,unsigned
     p[k]=(unsigned char)(v<src && v<dst ? (src<dst ? src : dst) : v);
   }
 }
+int exr_canvas_small_fill_direct(exr_canvas *c,const exr_path_segment *segments,size_t count,
+                                 const double transform[6],uint32_t color,exr_status *out_status,exr_error *e) {
+  if(!c || !c->fixed_bitmap || !c->bitmap.pixels || c->failure.code!=EXR_OK ||
+     c->offset_x || c->offset_y || c->clip || c->cmyk_groups || c->gray_groups ||
+     c->composite || c->soft_mask || c->bitmap.channels!=4 || c->blend!=EXR_BLEND_NORMAL ||
+     c->control.cancelled || c->control.progress || (color&255)!=255 || count>64 ||
+     c->spare_fill.point_capacity<64 || c->spare_fill.contour_capacity<64)
+    return 0;
+  exr_vector_edge edges[64];
+  double bounds[4];
+  size_t n=exr_vector_fill_edges_bounds(segments,count,transform,edges,bounds,&c->work);
+  if(!n) return 0;
+  c->alpha_flags=0;
+  if(active_damage(c) && bounds[0]<=bounds[2] && bounds[1]<=bounds[3])
+    mark_area(c,bounds[0],bounds[1],bounds[2],bounds[3]);
+  exr_status status=EXR_OK;
+  if(!exr_vector_fill_small_direct(&c->bitmap,edges,n,bounds,color,&c->work,&c->control,e,&status)) {
+    exr_solid_clip cs;
+    status=exr_vector_fill_blend_ex(&c->bitmap,edges,n,EXR_FILL_NONZERO,color,NULL,1.,
+      NULL,EXR_BLEND_NORMAL,NULL,&c->vector_scratch,NULL,solid_clip_info(NULL,&cs),
+      &c->work,&c->control,e);
+  }
+  *out_status=finish(c,status,e);
+  return 1;
+}
 exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int y,
                                  uint32_t color,const unsigned char coverage[256],exr_error *e) {
   exr_status status=ready(c,e);
@@ -1110,19 +1135,15 @@ static exr_status path_impl(exr_canvas *c,const exr_path_segment *segments,size_
      !c->cmyk_groups && !c->control.cancelled && !c->control.progress && count<=64 &&
      c->spare_fill.point_capacity>=64 && c->spare_fill.contour_capacity>=64) {
     exr_vector_edge edges[64];
-    size_t n=exr_vector_fill_edges(segments,count,transform,edges,&c->work);
+    double bounds[4];
+    size_t n=exr_vector_fill_edges_bounds(segments,count,transform,edges,bounds,&c->work);
     if(n) {
-      if(active_damage(c)) {
-        double left=edges[0].x0,right=left,top=edges[0].y0,bottom=top;
-        for(size_t j=1;j<n;j++) {
-          double x=edges[j].x0,y=edges[j].y0;
-          if(x<left) left=x;
-          if(x>right) right=x;
-          if(y<top) top=y;
-          if(y>bottom) bottom=y;
-        }
-        mark_area(c,left,top,right,bottom);
-      }
+      if(active_damage(c) && bounds[0]<=bounds[2] && bounds[1]<=bounds[3])
+        mark_area(c,bounds[0],bounds[1],bounds[2],bounds[3]);
+      if(!c->clip && c->bitmap.channels==4 && (style->fill&255)==255 &&
+         c->blend==EXR_BLEND_NORMAL && style->rule==EXR_FILL_NONZERO && !masked_state(c) &&
+         exr_vector_fill_small_direct(&c->bitmap,edges,n,bounds,style->fill,&c->work,&c->control,e,&status))
+        return finish(c,status,e);
       exr_solid_clip cs;
       status=exr_vector_fill_blend_ex(&c->bitmap,edges,n,style->rule,style->fill,NULL,(style->fill&255)/255.,
         c->clip,c->blend,masked_state(c),&c->vector_scratch,NULL,solid_clip_info(c->clip,&cs),

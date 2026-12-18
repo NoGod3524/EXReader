@@ -407,6 +407,20 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
   if(flags==EXR_PDF_CLIP && r->sink.base.path && r->sink.base.clip &&
      paint->fill.space!=EXR_PDF_DEVICE_CMYK && paint->stroke.space!=EXR_PDF_DEVICE_CMYK)
     return r->sink.base.clip(r->sink.base.context,segments,count,transform,rule,text_clip!=0,e);
+  if(flags==EXR_PDF_FILL && rule==EXR_VECTOR_NONZERO && transform && count<=64 && r->file && r->bitmap_canvas &&
+     r->sink.base.path && r->sink.base.context==r->bitmap_canvas && !r->bitmap_canvas->clip &&
+     !r->bitmap_canvas->cmyk_groups && !r->bitmap_canvas->gray_groups &&
+     !r->bitmap_canvas->composite && !r->bitmap_canvas->soft_mask &&
+     !r->cmyk_profile && !r->bitmap_canvas->cmyk_profile &&
+     paint->blend==EXR_BLEND_NORMAL && paint->fill.alpha==1 &&
+     paint->smask==EXR_PDF_NONE && !paint->alpha_is_shape &&
+     (!r->control || (!r->control->cancelled && !r->control->progress))) {
+    uint32_t color;
+    exr_status fast_status=display_rgba(r,&paint->fill,paint->intent,&color,e);
+    if(fast_status!=EXR_OK) return fast_status;
+    if((color&255)==255 && exr_canvas_small_fill_direct(r->bitmap_canvas,segments,count,transform,color,&fast_status,e))
+      return fast_status;
+  }
   exr_draw_style style=exr_draw_style_defaults(); exr_status status=EXR_OK; paint_mask mask={0}; int painting;
   int native_cmyk=paint->fill.space==EXR_PDF_DEVICE_CMYK || paint->stroke.space==EXR_PDF_DEVICE_CMYK;
   /* The built-in canvas ignores ink arguments outside CMYK groups.

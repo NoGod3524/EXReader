@@ -942,6 +942,27 @@ done:
   free(owned_mem); return status;
 }
 
+int exr_vector_fill_small_direct(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
+                                 const double bounds[4],uint32_t color,exr_raster_work *work,
+                                 const exr_control *control,exr_error *error,exr_status *status) {
+  if(!exr_vector_work(work,count)) {
+    *status=exr_fail(error,EXR_LIMIT,"Vector raster work budget exceeded");
+    return 1;
+  }
+  double left_bound=bounds[0],low=bounds[1],right_bound=bounds[2],high=bounds[3];
+  if(high<=0 || low>=bitmap->height || low>=high || right_bound<=0 || left_bound>=bitmap->width || left_bound>=right_bound) {
+    *status=exr_fail(error,EXR_OK,"");
+    return 1;
+  }
+  int top=low>0 ? (int)low : 0;
+  int left=left_bound>0 ? (int)left_bound : 0;
+  int bottom=high>=bitmap->height ? (int)bitmap->height : (int)high+((int)high<high);
+  int right=right_bound>=bitmap->width ? (int)bitmap->width : (int)right_bound+((int)right_bound<right_bound);
+  if(EXR_SMALL_FILL(bitmap,edges,count,left,top,(uint32_t)(right-left),(unsigned)(bottom-top),color,NULL,work,control,error,status))
+    return 1;
+  work->used-=count;
+  return 0;
+}
 exr_status exr_vector_fill_blend_ex(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
   exr_vector_rule rule,uint32_t color,const double *cmyk,double cmyk_alpha,const exr_clip_mask *clip,
   exr_blend_mode mode,exr_composite_state *state,exr_vector_scratch *scratch,

@@ -403,9 +403,10 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
         slot=exr_pdf_palette_profile_slot(file,ids[1],release_profile);
       if(slot && *slot) s->icc=*slot;
       else {
-        if(!depth && size && size<=65536 && (!r->control || (!r->control->cancelled && !r->control->progress)))
-          status=open_cached_profile(file,profile,size,channels,r->intents,&s->icc,r->error);
-        else status=exr_icc_open(profile,size,channels,depth ? 15 : r->intents,slot ? NULL : r->control,&s->icc,r->error);
+        unsigned open_intents=depth ? 15 : r->intents;
+        if(size && size<=65536 && (!r->control || (!r->control->cancelled && !r->control->progress)))
+          status=open_cached_profile(file,profile,size,channels,open_intents,&s->icc,r->error);
+        else status=exr_icc_open(profile,size,channels,open_intents,slot ? NULL : r->control,&s->icc,r->error);
         if(status!=EXR_OK) goto done;
         if(slot) *slot=s->icc;
       }

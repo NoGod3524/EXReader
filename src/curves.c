@@ -153,6 +153,24 @@ static int curve(flatten_reader *r,const exr_vector_point p[3],unsigned degree,d
     split_curve(&stack[count++],++depth,degree,start,&b,&c,&end);
   }
 }
+static inline void fill_edges_set_bounds(const exr_vector_edge *edges,size_t count,double bounds[4]) {
+  if(!bounds) return;
+  double lx=DBL_MAX,ly=DBL_MAX,rx=-DBL_MAX,ry=-DBL_MAX;
+  for(size_t i=0;i<count;i++) {
+    const exr_vector_edge *e=&edges[i];
+    if(e->x0<lx) lx=e->x0;
+    if(e->x1<lx) lx=e->x1;
+    if(e->x0>rx) rx=e->x0;
+    if(e->x1>rx) rx=e->x1;
+    if(e->y0!=e->y1) {
+      if(e->y0<ly) ly=e->y0;
+      if(e->y1<ly) ly=e->y1;
+      if(e->y0>ry) ry=e->y0;
+      if(e->y1>ry) ry=e->y1;
+    }
+  }
+  bounds[0]=lx;bounds[1]=ly;bounds[2]=rx;bounds[3]=ry;
+}
 #ifdef EXR_CURVE_AXIS_SSE2
 typedef struct { __m128d b,c,end; unsigned depth; } curve_half_sse;
 static inline exr_vector_point sse_point(__m128d p) {
@@ -204,7 +222,7 @@ static inline int curve_flat_quad_sse(__m128d start,__m128d b,__m128d end) {
 }
 static EXR_CURVE_NOINLINE size_t fill_edges_general(const exr_vector_segment *segments,size_t count,
                                                     const double matrix[6],exr_vector_edge edges[64],
-                                                    exr_raster_work *work) {
+                                                    double bounds[4],exr_raster_work *work) {
 #else
 /* A small fill has exactly one edge per point, including each closing
    edge. Build those edges as we subdivide and keep the horizontal ones
@@ -212,6 +230,10 @@ static EXR_CURVE_NOINLINE size_t fill_edges_general(const exr_vector_segment *se
    the work counter untouched for the ordinary flattening path. */
 size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,const double matrix[6],
                              exr_vector_edge edges[64],exr_raster_work *work) {
+  return exr_vector_fill_edges_bounds(segments,count,matrix,edges,NULL,work);
+}
+size_t exr_vector_fill_edges_bounds(const exr_vector_segment *segments,size_t count,const double matrix[6],
+                                    exr_vector_edge edges[64],double bounds[4],exr_raster_work *work) {
   if(!segments || !matrix || !edges || !work || !count || count>64 || segments[0].verb!=EXR_VECTOR_MOVE) return 0;
   for(unsigned j=0;j<6;j++) if(!(fabs(matrix[j])<=1e7)) return 0;
 #endif
@@ -265,7 +287,9 @@ size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,con
   /* Keep the four-edge rectangle check in the canvas. */
   if(first==points || points==64 || points==3) return 0;
   edges[points++]=(exr_vector_edge){start.x,start.y,origin.x,origin.y};
-  return exr_vector_work(work,charge+points) ? points : 0;
+  if(!exr_vector_work(work,charge+points)) return 0;
+  fill_edges_set_bounds(edges,points,bounds);
+  return points;
 }
 #ifdef EXR_CURVE_AXIS_SSE2
 /* A small fill has exactly one edge per point, including each closing
@@ -274,6 +298,10 @@ size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,con
    including signed zeros across all rounding modes. */
 size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,const double matrix[6],
                              exr_vector_edge edges[64],exr_raster_work *work) {
+  return exr_vector_fill_edges_bounds(segments,count,matrix,edges,NULL,work);
+}
+size_t exr_vector_fill_edges_bounds(const exr_vector_segment *segments,size_t count,const double matrix[6],
+                                    exr_vector_edge edges[64],double bounds[4],exr_raster_work *work) {
   if(!segments || !matrix || !edges || !work || !count || count>64 || segments[0].verb!=EXR_VECTOR_MOVE) return 0;
   const __m128d sign=_mm_set1_pd(-0.),bound=_mm_set1_pd(1e7);
   __m128d m01=_mm_loadu_pd(matrix),m23=_mm_loadu_pd(matrix+2),trans=_mm_loadu_pd(matrix+4);
@@ -285,7 +313,7 @@ size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,con
   __m128d off=_mm_shuffle_pd(m01,m23,_MM_SHUFFLE2(0,1));
   if(_mm_movemask_pd(_mm_and_pd(_mm_cmpeq_pd(off,_mm_setzero_pd()),
                                 _mm_cmpneq_pd(trans,_mm_setzero_pd())))!=3)
-    return fill_edges_general(segments,count,matrix,edges,work);
+    return fill_edges_general(segments,count,matrix,edges,bounds,work);
   const __m128d scale=_mm_shuffle_pd(m01,m23,_MM_SHUFFLE2(1,0)),half=_mm_set1_pd(.5);
   /* When |sx|,|sy|<=0.5 and |tx|,|ty|<=4e6, valid inputs (<=1e7) always
      map within 9e6<=1e7 in every IEEE-754 rounding mode. */
@@ -410,7 +438,9 @@ size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,con
   /* Keep the four-edge rectangle check in the canvas. */
   if(first==points || points==64 || points==3) return 0;
   store_edge_sse(edges+points++,start,origin);
-  return exr_vector_work(work,charge+points) ? points : 0;
+  if(!exr_vector_work(work,charge+points)) return 0;
+  fill_edges_set_bounds(edges,points,bounds);
+  return points;
 }
 #endif
 void exr_vector_polyline_free(exr_vector_polyline *path) {
