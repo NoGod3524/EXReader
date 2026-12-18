@@ -9,6 +9,7 @@
 #include "canvas_internal.h"
 #include "pdf_face_internal.h"
 #include "icc_internal.h"
+#include "pixels_internal.h"
 #include <float.h>
 #ifdef EXR_ENABLE_DIAG_BENCH
 #include <stdio.h>
@@ -79,6 +80,7 @@ struct pdf_painter {
   small_glyph *glyphs;
   small_glyph *local_glyphs;
   exr_pdf_shape_cache *shapes;
+  unsigned shapes_shared;
   void **face_storage;
   exr_draw_sink_ex sink; exr_pdf_font_session font_session; exr_pdf_program_fn program; void *program_context; const exr_control *control; exr_raster_work *work;
   exr_icc *cmyk_profile;
@@ -535,6 +537,26 @@ static const unsigned char *glyph_coverage(pdf_painter *r,uint32_t color) {
   }
   return table;
 }
+typedef struct {
+  exr_canvas *canvas;
+  uint32_t color;
+  const unsigned char *coverage;
+  exr_error *error;
+} pdf_direct_glyph_ctx;
+static int pdf_direct_begin(void *context,int x,int y,unsigned w,unsigned h,
+                            unsigned char **base,size_t *stride,const unsigned char **coverage,
+                            int *curve_opaque,void **bitmap,int *dx,int *dy,exr_status *out_status) {
+  pdf_direct_glyph_ctx *d=context;
+  exr_glyph_direct_target t;
+  int ok=exr_canvas_glyph_direct_begin(d->canvas,x,y,w,h,d->color,d->coverage,&t,out_status,d->error);
+  if(ok<=0) return ok;
+  *base=t.base; *stride=t.stride; *coverage=t.coverage; *curve_opaque=t.curve_opaque;
+  *bitmap=t.bitmap; *dx=t.dx; *dy=t.dy;
+  return 1;
+}
+static void pdf_direct_pixel(void *bitmap,int x,int y,unsigned alpha) {
+  exr_pixel(bitmap,x,y,255,alpha);
+}
 static exr_status reserve_face(pdf_painter *r,const exr_pdf_font *font,size_t bytes,exr_error *e) {
   r->fonts[r->font_count++].key=font;
   if(bytes>(size_t)32*1024*1024-r->font_bytes) return exr_fail(e,EXR_LIMIT,"PDF paint CID indexes exceed 32 MiB");
@@ -676,8 +698,16 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       x=ox+slot->left;y=oy+slot->top;
       status=exr_control_cancel(r->control,e);
     } else {
-      status=exr_pdf_face_mask_cached(r->fonts[i].face,&g->character,m,&mask,&x,&y,r->work,r->control,e,
-                                      !r->parent && small_upright ? &r->shapes : NULL);
+      int painted=0;
+      uint32_t color=rgba(r,&g->paint.fill,g->paint.intent);
+      int geometric=info->program && (!info->program_type || strcmp(info->program_type,"Type1C"));
+      const unsigned char *cov=geometric ? NULL : glyph_coverage(r,color);
+      pdf_direct_glyph_ctx dctx={r->bitmap_canvas,color,cov,e};
+      exr_pdf_glyph_direct direct={&dctx,pdf_direct_begin,pdf_direct_pixel};
+      status=exr_pdf_face_mask_direct(r->fonts[i].face,&g->character,m,&mask,&x,&y,&painted,r->work,r->control,e,
+                                      !r->parent && small_upright ? &r->shapes : NULL,
+                                      (!slot && color==255) ? &direct : NULL);
+      if(status==EXR_OK && painted) return EXR_OK;
       if(status==EXR_OK && slot && mask.channels==1 && mask.width<=16 && mask.height<=16) {
         slot->key=key;slot->dictionary=info->dictionary;slot->sx=m[0];slot->sy=m[3];
         slot->w=mask.width;slot->h=mask.height;slot->left=x-ox;slot->top=y-oy;
@@ -1282,8 +1312,12 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   if(initial) memcpy(r.initial,initial,sizeof(r.initial));
   memcpy(r.clip_matrix,r.initial,sizeof(r.initial));
   r.tile=EXR_PDF_NONE;r.parent=active_painter;active_painter=&r;
-  if(bitmap_canvas && !r.parent && (!control || (!control->cancelled && !control->progress)))
+  if(bitmap_canvas && !r.parent && (!control || (!control->cancelled && !control->progress))) {
     r.face_storage=exr_pdf_face_cache_slot(file,exr_pdf_book_faces_free);
+    void **shapes_slot=exr_pdf_shape_cache_slot(file,free);
+    if(shapes_slot) { r.shapes=*shapes_slot; r.shapes_shared=1; }
+  }
+  exr_pdf_shape_cache_begin_page(r.shapes);
   r.font_session.book_storage=r.face_storage;
   r.font_session.book_prepare=exr_pdf_book_face_prepare;
   r.font_session.book_finish=exr_pdf_book_face_finish;
@@ -1294,7 +1328,10 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   for(i=0;i<r.font_count;i++) exr_pdf_face_close(r.fonts[i].face);
   exr_pdf_end_book_faces(r.face_storage);
   free(r.local_glyphs);
-  free(r.shapes);
+  if(r.shapes_shared) {
+    void **shapes_slot=exr_pdf_shape_cache_slot(file,free);
+    if(shapes_slot) *shapes_slot=r.shapes;
+  } else free(r.shapes);
   if(r.local_outlines) {
     for(i=0;i<OUTLINE_SLOTS;i++) free(r.local_outlines[i].segments);
     free(r.local_outlines);

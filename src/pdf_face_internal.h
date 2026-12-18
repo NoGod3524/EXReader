@@ -60,11 +60,26 @@ exr_status exr_pdf_face_glyph(exr_pdf_face *face,const exr_pdf_character *charac
 exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *character,const double matrix[6],
                               exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
                               const exr_control *control,exr_error *error);
-/* The painter owns *cache and frees it with free(). Cached bitmaps are
-   borrowed until the next call. Do not reuse the cache across face lifetimes. */
+/* The caller owns *cache (or reuses a file-level slot) and frees it with free().
+   Call exr_pdf_shape_cache_begin_page() once per top-level page before use.
+   Cached bitmaps are borrowed until the next call. */
+void exr_pdf_shape_cache_begin_page(exr_pdf_shape_cache *cache);
 exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *character,const double matrix[6],
                               exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
                               const exr_control *control,exr_error *error,exr_pdf_shape_cache **cache);
+/* Optional direct-span callback: returns 1 to paint directly into *ctx, 0 to fall back,
+   or -1 on error (written to *out_status). */
+typedef struct {
+  void *context;
+  int (*begin)(void *context,int x,int y,unsigned w,unsigned h,
+               unsigned char **base,size_t *stride,const unsigned char **coverage,
+               int *curve_opaque,void **bitmap,int *dx,int *dy,exr_status *out_status);
+  void (*pixel)(void *bitmap,int x,int y,unsigned alpha);
+} exr_pdf_glyph_direct;
+exr_status exr_pdf_face_mask_direct(exr_pdf_face *face,const exr_pdf_character *character,const double matrix[6],
+                              exr_bitmap *mask,int *x,int *y,int *painted,exr_raster_work *work,
+                              const exr_control *control,exr_error *error,exr_pdf_shape_cache **cache,
+                              const exr_pdf_glyph_direct *direct);
 exr_status exr_pdf_face_outline(exr_pdf_face *face,const exr_pdf_character *character,
                                  exr_vector_segment **out,size_t *count,exr_raster_work *work,
                                  const exr_control *control,exr_error *error);

@@ -53,6 +53,16 @@ exr_canvas *exr_canvas_sink_target(const exr_draw_sink_ex *sink);
 /* Single-channel FreeType coverage for a solid display glyph. */
 exr_status exr_canvas_glyph_mask(exr_canvas *canvas,const exr_bitmap *mask,int x,int y,
                                  uint32_t color,const unsigned char coverage[256],exr_error *error);
+typedef struct {
+  exr_bitmap *bitmap;
+  unsigned char *base;
+  size_t stride;
+  const unsigned char *coverage;
+  int curve_opaque,dx,dy,h;
+} exr_glyph_direct_target;
+int exr_canvas_glyph_direct_begin(exr_canvas *canvas,int x,int y,unsigned w,unsigned h,
+                                  uint32_t color,const unsigned char coverage[256],
+                                  exr_glyph_direct_target *target,exr_status *out_status,exr_error *error);
 int exr_canvas_small_fill_direct(exr_canvas *canvas,const exr_path_segment *segments,size_t count,
                                  const double transform[6],uint32_t color,exr_status *out_status,exr_error *error);
 exr_status exr_canvas_image_excluding(exr_canvas *canvas,const exr_image_layer *image,

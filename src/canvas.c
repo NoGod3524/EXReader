@@ -672,6 +672,29 @@ int exr_canvas_small_fill_direct(exr_canvas *c,const exr_path_segment *segments,
   *out_status=finish(c,status,e);
   return 1;
 }
+int exr_canvas_glyph_direct_begin(exr_canvas *c,int x,int y,unsigned w,unsigned h,
+                                  uint32_t color,const unsigned char coverage[256],
+                                  exr_glyph_direct_target *target,exr_status *out_status,exr_error *e) {
+  if(!c || !c->bitmap.pixels || c->failure.code!=EXR_OK || c->control.cancelled) return 0;
+  if(color!=255 || c->bitmap.channels!=4 || (coverage && coverage[0])) return 0;
+  int dx=x-c->offset_x,dy=y-c->offset_y;
+  if(dx<0 || dy<0 || w==0 || h==0 || (unsigned)dx+w>c->bitmap.width || (unsigned)dy+h>c->bitmap.height) return 0;
+  if(!clip_covers_box(c->clip,dx,dy,dx+(int)w,dy+(int)h)) return 0;
+  if(!exr_vector_work(&c->work,(size_t)w*h*4)) {
+    *out_status=finish(c,exr_fail(e,EXR_LIMIT,"Glyph mask exceeds work budget"),e);
+    return -1;
+  }
+  mark_area(c,dx,dy,dx+(int)w,dy+(int)h);
+  target->bitmap=&c->bitmap;
+  target->base=c->bitmap.pixels+(size_t)dy*c->bitmap.stride+(size_t)dx*4;
+  target->stride=c->bitmap.stride;
+  target->coverage=coverage;
+  target->curve_opaque=c->opaque_background!=0;
+  target->dx=dx;
+  target->dy=dy;
+  target->h=(int)h;
+  return 1;
+}
 exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int y,
                                  uint32_t color,const unsigned char coverage[256],exr_error *e) {
   exr_status status=ready(c,e);
