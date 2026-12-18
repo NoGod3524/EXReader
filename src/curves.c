@@ -5,6 +5,17 @@
 #define EXR_CURVE_SSE2 1
 #include <emmintrin.h>
 #endif
+#if defined(EXR_CURVE_SSE2) && !defined(__FMA__) && !defined(__FMA4__) && \
+    !defined(_M_FP_FAST) && !defined(__FAST_MATH__) && !defined(__AVX2__)
+#define EXR_CURVE_AXIS_SSE2 1
+#if defined(__GNUC__) || defined(__clang__)
+#define EXR_CURVE_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define EXR_CURVE_NOINLINE __declspec(noinline)
+#else
+#define EXR_CURVE_NOINLINE
+#endif
+#endif
 typedef struct {
   exr_vector_polyline path; exr_raster_work *work; const exr_control *control; exr_error *error; exr_status status;
 } flatten_reader;
@@ -142,6 +153,59 @@ static int curve(flatten_reader *r,const exr_vector_point p[3],unsigned degree,d
     split_curve(&stack[count++],++depth,degree,start,&b,&c,&end);
   }
 }
+#ifdef EXR_CURVE_AXIS_SSE2
+typedef struct { __m128d b,c,end; unsigned depth; } curve_half_sse;
+static inline exr_vector_point sse_point(__m128d p) {
+  return (exr_vector_point){_mm_cvtsd_f64(p),_mm_cvtsd_f64(_mm_unpackhi_pd(p,p))};
+}
+static inline __m128d midpoint_sse(__m128d a,__m128d b,__m128d half) {
+  return _mm_mul_pd(_mm_add_pd(a,b),half);
+}
+static inline void store_edge_sse(exr_vector_edge *edge,__m128d a,__m128d b) {
+  _mm_storeu_pd(&edge->x0,a);
+  _mm_storeu_pd(&edge->x1,b);
+}
+static inline int curve_flat_cubic_sse(__m128d start,__m128d b,__m128d c,__m128d end) {
+  __m128d d=_mm_sub_pd(end,start);
+  __m128d d2=_mm_mul_pd(d,d);
+  __m128d vdx=_mm_unpacklo_pd(d,d),vdy=_mm_unpackhi_pd(d,d);
+  __m128d vden=_mm_add_pd(d2,_mm_shuffle_pd(d2,d2,_MM_SHUFFLE2(0,1)));
+  double denominator=_mm_cvtsd_f64(vden);
+  if(denominator>=1e-12) {
+    __m128d br=_mm_sub_pd(b,start),cr=_mm_sub_pd(c,start);
+    __m128d x=_mm_unpacklo_pd(br,cr),y=_mm_unpackhi_pd(br,cr);
+    __m128d cross=_mm_sub_pd(_mm_mul_pd(x,vdy),_mm_mul_pd(y,vdx));
+    __m128d square=_mm_mul_pd(cross,cross);
+    if(_mm_movemask_pd(_mm_cmpgt_pd(square,_mm_mul_pd(_mm_set1_pd(.12501*.12501),vden)))) return 0;
+    __m128d dot=_mm_add_pd(_mm_mul_pd(x,vdx),_mm_mul_pd(y,vdy));
+    __m128d inside=_mm_and_pd(_mm_cmpge_pd(dot,_mm_setzero_pd()),_mm_cmple_pd(dot,vden));
+    __m128d close=_mm_cmplt_pd(square,_mm_mul_pd(_mm_set1_pd(.12499*.12499),vden));
+    if(_mm_movemask_pd(_mm_and_pd(inside,close))==3) return 1;
+  }
+  double dx=_mm_cvtsd_f64(d),dy=_mm_cvtsd_f64(vdy);
+  exr_vector_point s=sse_point(start);
+  return distance_squared(sse_point(b),s,dx,dy,denominator)<=.125*.125 &&
+         distance_squared(sse_point(c),s,dx,dy,denominator)<=.125*.125;
+}
+static inline int curve_flat_quad_sse(__m128d start,__m128d b,__m128d end) {
+  __m128d d=_mm_sub_pd(end,start);
+  __m128d d2=_mm_mul_pd(d,d);
+  double dx=_mm_cvtsd_f64(d),dy=_mm_cvtsd_f64(_mm_unpackhi_pd(d,d));
+  double denominator=_mm_cvtsd_f64(_mm_add_sd(d2,_mm_unpackhi_pd(d2,d2)));
+  if(denominator>=1e-12) {
+    __m128d br=_mm_sub_pd(b,start);
+    double rx=_mm_cvtsd_f64(br),ry=_mm_cvtsd_f64(_mm_unpackhi_pd(br,br));
+    double cross=rx*dy-ry*dx,square=cross*cross;
+    if(square>(.12501*.12501)*denominator) return 0;
+    double dot=rx*dx+ry*dy;
+    if(dot>=0 && dot<=denominator && square<(.12499*.12499)*denominator) return 1;
+  }
+  return distance_squared(sse_point(b),sse_point(start),dx,dy,denominator)<=.125*.125;
+}
+static EXR_CURVE_NOINLINE size_t fill_edges_general(const exr_vector_segment *segments,size_t count,
+                                                    const double matrix[6],exr_vector_edge edges[64],
+                                                    exr_raster_work *work) {
+#else
 /* A small fill has exactly one edge per point, including each closing
    edge. Build those edges as we subdivide and keep the horizontal ones
    for the x bounds. Unsupported paths and insufficient budgets leave
@@ -150,6 +214,7 @@ size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,con
                              exr_vector_edge edges[64],exr_raster_work *work) {
   if(!segments || !matrix || !edges || !work || !count || count>64 || segments[0].verb!=EXR_VECTOR_MOVE) return 0;
   for(unsigned j=0;j<6;j++) if(!(fabs(matrix[j])<=1e7)) return 0;
+#endif
   /* Charge every command, curve subdivision node and contour here.
      Edge construction adds one unit per point at the end. */
   size_t points=0,first=0,charge=count;
@@ -202,6 +267,152 @@ size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,con
   edges[points++]=(exr_vector_edge){start.x,start.y,origin.x,origin.y};
   return exr_vector_work(work,charge+points) ? points : 0;
 }
+#ifdef EXR_CURVE_AXIS_SSE2
+/* A small fill has exactly one edge per point, including each closing
+   edge. Specialize axis-aligned transforms with nonzero translations,
+   where omitting the zero cross-terms preserves exact IEEE-754 results
+   including signed zeros across all rounding modes. */
+size_t exr_vector_fill_edges(const exr_vector_segment *segments,size_t count,const double matrix[6],
+                             exr_vector_edge edges[64],exr_raster_work *work) {
+  if(!segments || !matrix || !edges || !work || !count || count>64 || segments[0].verb!=EXR_VECTOR_MOVE) return 0;
+  const __m128d sign=_mm_set1_pd(-0.),bound=_mm_set1_pd(1e7);
+  __m128d m01=_mm_loadu_pd(matrix),m23=_mm_loadu_pd(matrix+2),trans=_mm_loadu_pd(matrix+4);
+  __m128d mok=_mm_and_pd(_mm_and_pd(
+    _mm_cmple_pd(_mm_andnot_pd(sign,m01),bound),
+    _mm_cmple_pd(_mm_andnot_pd(sign,m23),bound)),
+    _mm_cmple_pd(_mm_andnot_pd(sign,trans),bound));
+  if(_mm_movemask_pd(mok)!=3) return 0;
+  __m128d off=_mm_shuffle_pd(m01,m23,_MM_SHUFFLE2(0,1));
+  if(_mm_movemask_pd(_mm_and_pd(_mm_cmpeq_pd(off,_mm_setzero_pd()),
+                                _mm_cmpneq_pd(trans,_mm_setzero_pd())))!=3)
+    return fill_edges_general(segments,count,matrix,edges,work);
+  const __m128d scale=_mm_shuffle_pd(m01,m23,_MM_SHUFFLE2(1,0)),half=_mm_set1_pd(.5);
+  /* When |sx|,|sy|<=0.5 and |tx|,|ty|<=4e6, valid inputs (<=1e7) always
+     map within 9e6<=1e7 in every IEEE-754 rounding mode. */
+  const int safe=_mm_movemask_pd(_mm_and_pd(
+    _mm_cmple_pd(_mm_andnot_pd(sign,scale),half),
+    _mm_cmple_pd(_mm_andnot_pd(sign,trans),_mm_set1_pd(4e6))))==3;
+  __m128d p0=_mm_loadu_pd(&segments[0].points[0].x);
+  __m128d ok0=_mm_cmple_pd(_mm_andnot_pd(sign,p0),bound);
+  __m128d start=_mm_add_pd(_mm_mul_pd(p0,scale),trans);
+  if(!safe) ok0=_mm_and_pd(ok0,_mm_cmple_pd(_mm_andnot_pd(sign,start),bound));
+  if(_mm_movemask_pd(ok0)!=3) return 0;
+  __m128d origin=start;
+  size_t points=0,first=0,charge=count+1;
+  curve_half_sse stack[32];
+  for(size_t i=1;i<count;i++) {
+    const exr_vector_segment *seg=segments+i;
+    switch(seg->verb) {
+      case EXR_VECTOR_CLOSE:
+        if(i+1<count && segments[i+1].verb!=EXR_VECTOR_MOVE) return 0;
+        break;
+      case EXR_VECTOR_MOVE: {
+        __m128d in=_mm_loadu_pd(&seg->points[0].x);
+        __m128d ok=_mm_cmple_pd(_mm_andnot_pd(sign,in),bound);
+        __m128d q=_mm_add_pd(_mm_mul_pd(in,scale),trans);
+        if(!safe) ok=_mm_and_pd(ok,_mm_cmple_pd(_mm_andnot_pd(sign,q),bound));
+        if(_mm_movemask_pd(ok)!=3 || first==points || points==64) return 0;
+        store_edge_sse(edges+points++,start,origin);
+        charge++;first=points;start=origin=q;
+        break;
+      }
+      case EXR_VECTOR_LINE: {
+        __m128d in=_mm_loadu_pd(&seg->points[0].x);
+        __m128d ok=_mm_cmple_pd(_mm_andnot_pd(sign,in),bound);
+        __m128d q=_mm_add_pd(_mm_mul_pd(in,scale),trans);
+        if(!safe) ok=_mm_and_pd(ok,_mm_cmple_pd(_mm_andnot_pd(sign,q),bound));
+        if(_mm_movemask_pd(ok)!=3 || points==64) return 0;
+        store_edge_sse(edges+points++,start,q);
+        start=q;
+        break;
+      }
+      case EXR_VECTOR_CUBIC: {
+        __m128d in0=_mm_loadu_pd(&seg->points[0].x);
+        __m128d in1=_mm_loadu_pd(&seg->points[1].x);
+        __m128d in2=_mm_loadu_pd(&seg->points[2].x);
+        __m128d ok=_mm_and_pd(_mm_and_pd(
+          _mm_cmple_pd(_mm_andnot_pd(sign,in0),bound),
+          _mm_cmple_pd(_mm_andnot_pd(sign,in1),bound)),
+          _mm_cmple_pd(_mm_andnot_pd(sign,in2),bound));
+        __m128d b=_mm_add_pd(_mm_mul_pd(in0,scale),trans);
+        __m128d c=_mm_add_pd(_mm_mul_pd(in1,scale),trans);
+        __m128d end=_mm_add_pd(_mm_mul_pd(in2,scale),trans);
+        if(!safe) {
+          ok=_mm_and_pd(ok,_mm_and_pd(_mm_and_pd(
+            _mm_cmple_pd(_mm_andnot_pd(sign,b),bound),
+            _mm_cmple_pd(_mm_andnot_pd(sign,c),bound)),
+            _mm_cmple_pd(_mm_andnot_pd(sign,end),bound)));
+        }
+        if(_mm_movemask_pd(ok)!=3) return 0;
+        unsigned depth=0,n=0;
+        for(;;) {
+          charge++;
+          if(curve_flat_cubic_sse(start,b,c,end)) {
+            if(points==64) return 0;
+            store_edge_sse(edges+points++,start,end);
+            start=end;
+            if(!n) break;
+            const curve_half_sse *right=&stack[--n];
+            b=right->b;c=right->c;end=right->end;depth=right->depth;
+          } else {
+            if(depth==32 || n==32) return 0;
+            __m128d a=midpoint_sse(start,b,half);
+            __m128d mid=midpoint_sse(b,c,half);
+            __m128d rc=midpoint_sse(c,end,half);
+            __m128d rb=midpoint_sse(mid,rc,half);
+            c=midpoint_sse(a,mid,half);
+            stack[n++]=(curve_half_sse){rb,rc,end,++depth};
+            end=midpoint_sse(c,rb,half);
+            b=a;
+          }
+        }
+        break;
+      }
+      case EXR_VECTOR_QUAD: {
+        __m128d in0=_mm_loadu_pd(&seg->points[0].x);
+        __m128d in1=_mm_loadu_pd(&seg->points[1].x);
+        __m128d ok=_mm_and_pd(
+          _mm_cmple_pd(_mm_andnot_pd(sign,in0),bound),
+          _mm_cmple_pd(_mm_andnot_pd(sign,in1),bound));
+        __m128d b=_mm_add_pd(_mm_mul_pd(in0,scale),trans);
+        __m128d end=_mm_add_pd(_mm_mul_pd(in1,scale),trans);
+        if(!safe) {
+          ok=_mm_and_pd(ok,_mm_and_pd(
+            _mm_cmple_pd(_mm_andnot_pd(sign,b),bound),
+            _mm_cmple_pd(_mm_andnot_pd(sign,end),bound)));
+        }
+        if(_mm_movemask_pd(ok)!=3) return 0;
+        unsigned depth=0,n=0;
+        for(;;) {
+          charge++;
+          if(curve_flat_quad_sse(start,b,end)) {
+            if(points==64) return 0;
+            store_edge_sse(edges+points++,start,end);
+            start=end;
+            if(!n) break;
+            const curve_half_sse *right=&stack[--n];
+            b=right->b;end=right->end;depth=right->depth;
+          } else {
+            if(depth==32 || n==32) return 0;
+            __m128d a=midpoint_sse(start,b,half);
+            __m128d rb=midpoint_sse(b,end,half);
+            stack[n++]=(curve_half_sse){rb,end,end,++depth};
+            end=midpoint_sse(a,rb,half);
+            b=a;
+          }
+        }
+        break;
+      }
+      default:
+        return 0;
+    }
+  }
+  /* Keep the four-edge rectangle check in the canvas. */
+  if(first==points || points==64 || points==3) return 0;
+  store_edge_sse(edges+points++,start,origin);
+  return exr_vector_work(work,charge+points) ? points : 0;
+}
+#endif
 void exr_vector_polyline_free(exr_vector_polyline *path) {
   if(path) { free(path->points); free(path->contours); memset(path,0,sizeof(*path)); }
 }

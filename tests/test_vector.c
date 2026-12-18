@@ -2,6 +2,7 @@
 #include "exreader.h"
 #include "../src/vector_internal.h"
 #include "../src/pixels_internal.h"
+#include <fenv.h>
 static exr_error error; static unsigned checks;
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"line %d: %s (%d: %s)\n",__LINE__,#x,error.code,error.message); exit(1); } } while(0)
 #define OK(x) CHECK((x)==EXR_OK)
@@ -611,6 +612,73 @@ static void compact_fill_edges(void) {
   path[5].points[0].y=1;
   CHECK(exr_vector_fill_edges(path,64,m,edges,&work)==64 && work.used==129);
 }
+static unsigned axis_edge_seed=0x7f4a7c15u;
+static unsigned axis_edge_random(void) {
+  axis_edge_seed^=axis_edge_seed<<13;
+  axis_edge_seed^=axis_edge_seed>>17;
+  axis_edge_seed^=axis_edge_seed<<5;
+  return axis_edge_seed;
+}
+static double axis_edge_coordinate(void) {
+  return (int)(axis_edge_random()%200001)/1024.0-97.65625;
+}
+static void axis_fill_edges_differential(void) {
+  static const int rounding[]={FE_TONEAREST,FE_DOWNWARD,FE_UPWARD,FE_TOWARDZERO};
+  exr_vector_segment path[64];
+  unsigned compared=0;
+  int previous=fegetround();
+  CHECK(previous>=0);
+  for(unsigned round=0;round<sizeof(rounding)/sizeof(*rounding);round++) {
+    CHECK(fesetround(rounding[round])==0);
+    axis_edge_seed=0x7f4a7c15u;
+    for(unsigned trial=0;trial<1000;trial++) {
+      memset(path,0,sizeof(path));
+      unsigned count=0,contours=1+axis_edge_random()%4;
+      for(unsigned contour=0;contour<contours && count+5<64;contour++) {
+        path[count].verb=EXR_VECTOR_MOVE;
+        path[count++].points[0]=(exr_vector_point){axis_edge_coordinate(),axis_edge_coordinate()};
+        unsigned parts=1+axis_edge_random()%4;
+        for(unsigned part=0;part<parts && count<62;part++) {
+          unsigned kind=axis_edge_random()%10,degree=kind<4 ? 1 : kind<7 ? 2 : 3;
+          path[count].verb=degree==1 ? EXR_VECTOR_LINE : degree==2 ? EXR_VECTOR_QUAD : EXR_VECTOR_CUBIC;
+          for(unsigned k=0;k<degree;k++)
+            path[count].points[k]=(exr_vector_point){axis_edge_coordinate(),axis_edge_coordinate()};
+          count++;
+        }
+        if((axis_edge_random()&1) && count<63) path[count++].verb=EXR_VECTOR_CLOSE;
+      }
+      if(count<3) continue;
+      double m[6]={0.25,0,0,0.375,11.5,-7.25};
+      switch(trial%8) {
+        case 0: m[0]=0.05+(trial%17)*0.02;m[3]=0.075+(trial%13)*0.03;m[4]=-333.25;m[5]=75.5;break;
+        case 1: m[0]=-0.11-(trial%7)*0.03;m[3]=-0.07-(trial%5)*0.04;m[4]=-3999999.0;m[5]=3999999.0;break;
+        case 2: m[0]=0.75+(trial%7)*0.2;m[3]=-0.6-(trial%5)*0.25;m[4]=1.25;m[5]=-3.5;break;
+        case 3: m[0]=0.3;m[1]=0.1;m[2]=-0.05;m[3]=0.4;break;
+        case 4: m[0]=0.25;m[3]=0.3;m[4]=trial&1 ? 0 : 5;m[5]=trial&2 ? -3 : 0;break;
+        case 5: m[0]=0.5;m[3]=-0.5;m[4]=4000000.0;m[5]=-4000000.0;break;
+        case 6: m[0]=0;m[3]=-0.37;m[4]=1.25;m[5]=-2.5;break;
+        default: m[0]=-0.42;m[3]=0.13;m[4]=-127.75;m[5]=63.25;break;
+      }
+      exr_vector_polyline poly={0};exr_vector_edge *reference=NULL;size_t n=0;
+      exr_raster_work refwork={0},fillwork={0};
+      OK(exr_vector_flatten(path,count,m,.125,&poly,&refwork,NULL,&error));
+      OK(exr_vector_edges(&poly,1,&reference,&n,&refwork,NULL,&error));
+      if(n && n!=3 && n!=4 && n<64) {
+        exr_vector_edge actual[64];
+        size_t got=exr_vector_fill_edges(path,count,m,actual,&fillwork);
+        if(got!=n) fprintf(stderr,"axis trial %u mode %u count %u edges %zu got %zu matrix %g %g %g %g %g %g\n",
+                           trial,trial%8,count,n,got,m[0],m[1],m[2],m[3],m[4],m[5]);
+        CHECK(got==n);
+        CHECK(fillwork.used==refwork.used);
+        CHECK(!memcmp(actual,reference,n*sizeof(*reference)));
+        compared++;
+      }
+      free(reference);exr_vector_polyline_free(&poly);
+    }
+  }
+  CHECK(fesetround(previous)==0);
+  CHECK(compared>1000);
+}
 static void segment_charges(void) {
   exr_vector_segment path[258]={0};
   const double matrix[]={1.5,.25,-.5,2,3,5};
@@ -997,7 +1065,7 @@ int main(void) {
   }
   magnified_nearest_equivalence();
   small_path_equivalence();four_crossings();
-  narrow_rows();segment_charges();compact_fill_edges();subdivision_boundaries();
+  narrow_rows();segment_charges();compact_fill_edges();axis_fill_edges_differential();subdivision_boundaries();
   composite_rows(); scanline_reference();unit_image_equivalence();quarter_turns();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;
   curves(); strokes(); dashes(); mask_fill_equivalence(); compound_spans(); stable_clip_rows(); rectangle_fill_equivalence(); rectangle_area(); rectangle(edges,1,1,5,5,0); OK(exr_vector_fill(&gray,edges,4,EXR_VECTOR_NONZERO,0x000000ff,NULL,&work,NULL,&error)); CHECK(work.used>0);
