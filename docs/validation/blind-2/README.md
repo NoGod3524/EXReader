@@ -2,6 +2,18 @@
 
 Yinuo Xu · 2026-12-14
 
+## Complete 2,000-document comparison · 2026-12-18 UTC
+
+The [complete four-reader timing comparison](whole-20261218/README.md) covers every document and all
+40,280 pages under default Windows scheduling and on logical processor 6, with eight paired rounds
+after one warm-up per document. It compares EXReader before the three recent optimizations
+(`ad7e384766a4ea32700a4b172d66131c6b5f5ad0`) with the current build
+(`615935ecc4467930d37074cfaa7f83fe367ec7dc`), PDFium and MuPDF. The current build has the lowest
+point estimate at whole-document RGBA and native-bitmap P95 under both schedules and at first-page
+P95. It also reduced the sum of document medians against the earlier build in all six rows. It
+still loses on some per-document, category and P99 comparisons; the evidence and limitations are
+recorded with the [raw records and summary](whole-20261218/README.md).
+
 ## Regression follow-up · 2026-12-15
 
 After publication, the owner authorized targeted work on the entire second census, including the 400 former holdouts. All subsequent results are regression evidence. The split labels below preserve the original selection. The first-pass records remain unchanged.

@@ -2,6 +2,25 @@
 
 Yinuo Xu · 2026-12-15
 
+## Complete 2,000-document comparison · 2026-12-18 UTC
+
+The [complete whole-corpus comparison](whole-20261218/README.md) is the final validation of the three
+optimization commits between `ad7e384766a4ea32700a4b172d66131c6b5f5ad0` and
+`615935ecc4467930d37074cfaa7f83fe367ec7dc`. It timed all 2,000 documents and 40,280 pages with
+the earlier and current EXReader, PDFium and MuPDF in eight rounds after one warm-up, first under
+default Windows scheduling and then pinned to logical processor 6.
+
+The current EXReader has the lowest P95 point estimate in all six schedule/output rows and the
+lowest P50 in all six. Against the earlier EXReader, the sum of document medians fell 2.2% and
+1.9% for whole-document RGBA, 2.4% and 2.1% for native bitmap, and 3.4% and 3.0% for first-page
+RGBA (default and fixed respectively). It beats both independent references on the per-document
+median in 1,792 / 1,790 RGBA and 1,612 / 1,617 first-page cases, but only 891 / 882 native-bitmap
+cases. PDFium retains the lower first-page P99 under both schedules, and the fixed first-page P95
+margin over the earlier EXReader is only 0.03 ms. The evidence therefore supports a small,
+consistent aggregate improvement, not universal dominance. The [raw eight-round records,
+summary and audit](whole-20261218/README.md) cover every document; the two EXReader versions have
+identical pixel hashes and both match the checked-in full regression.
+
 ## Vector fills for dense tables · 2026-12-17 UTC
 
 [06833431c](https://github.com/NoGod3524/EXReader/commit/06833431c733461e1bad2c0475bfbb14123196d5) vs [b7079b3fe](https://github.com/NoGod3524/EXReader/commit/b7079b3fe963fa18415d51f53b9c76aa41caf256) on Windows x64 Release. Compatible x64 builds select AVX2 once per eligible small path. Four double-precision lanes clip each stroke. The conversion to float and order of accumulation stay the same. The default implementation remains available on other targets.
