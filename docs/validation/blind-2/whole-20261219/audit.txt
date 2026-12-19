@@ -1,0 +1,19 @@
+Checked 2,000 documents / 40,280 pages in both schedules.
+All 8 rounds x 4 readers present per document; baseline/native hashes identical; regression hashes match; default/fixed hashes identical.
+Schedule durations: default 13891 s; fixed 15829 s.
+
+default
+rgba baseline P50 80.59 P95 445.84 P99 803.77 sum 302390.2 | native P50 74.93 P95 431.36 P99 751.18 sum 282668.8 | pdfium P50 116.23 P95 559.02 P99 1130.36 sum 406573.8 | mupdf P50 123.48 P95 561.45 P99 1079.62 sum 419555.7
+  counts {'native_faster_than_both': 1868, 'native_faster_than_baseline': 1560, 'native_faster_than_pdfium': 1910, 'native_faster_than_mupdf': 1935, 'native_fastest_of_all_four': 1461, 'documents': 2000}
+bitmap baseline P50 72.46 P95 426.88 P99 759.27 sum 275282.3 | native P50 65.19 P95 408.93 P99 715.02 sum 255832.3 | pdfium P50 72.16 P95 488.53 P99 907.60 sum 293180.0 | mupdf P50 80.82 P95 464.57 P99 893.67 sum 299203.6
+  counts {'native_faster_than_both': 1143, 'native_faster_than_baseline': 1572, 'native_faster_than_pdfium': 1410, 'native_faster_than_mupdf': 1431, 'native_fastest_of_all_four': 921, 'documents': 2000}
+first baseline P50 9.92 P95 27.75 P99 55.34 sum 26567.3 | native P50 9.92 P95 25.61 P99 45.41 sum 25709.9 | pdfium P50 13.97 P95 32.39 P99 47.11 sum 32785.9 | mupdf P50 16.76 P95 50.82 P99 62.67 sum 41497.3
+  counts {'native_faster_than_both': 1646, 'native_faster_than_baseline': 1096, 'native_faster_than_pdfium': 1684, 'native_faster_than_mupdf': 1919, 'native_fastest_of_all_four': 889, 'documents': 2000}
+
+fixed
+rgba baseline P50 93.86 P95 515.65 P99 935.87 sum 345699.2 | native P50 88.43 P95 485.87 P99 867.86 sum 322775.9 | pdfium P50 130.33 P95 662.53 P99 1309.11 sum 462503.5 | mupdf P50 138.15 P95 650.10 P99 1262.09 sum 479685.6
+  counts {'native_faster_than_both': 1890, 'native_faster_than_baseline': 1725, 'native_faster_than_pdfium': 1905, 'native_faster_than_mupdf': 1959, 'native_fastest_of_all_four': 1622, 'documents': 2000}
+bitmap baseline P50 86.29 P95 495.43 P99 882.32 sum 319588.1 | native P50 77.31 P95 468.34 P99 821.50 sum 297212.0 | pdfium P50 86.69 P95 588.84 P99 1108.27 sum 349156.3 | mupdf P50 91.90 P95 556.99 P99 1046.38 sum 355639.5
+  counts {'native_faster_than_both': 1178, 'native_faster_than_baseline': 1731, 'native_faster_than_pdfium': 1465, 'native_faster_than_mupdf': 1439, 'native_fastest_of_all_four': 1009, 'documents': 2000}
+first baseline P50 10.91 P95 31.36 P99 65.92 sum 29949.8 | native P50 10.83 P95 28.84 P99 53.54 sum 28848.3 | pdfium P50 16.25 P95 36.44 P99 59.05 sum 37812.9 | mupdf P50 18.53 P95 61.93 P99 73.77 sum 48120.4
+  counts {'native_faster_than_both': 1662, 'native_faster_than_baseline': 1110, 'native_faster_than_pdfium': 1688, 'native_faster_than_mupdf': 1943, 'native_fastest_of_all_four': 889, 'documents': 2000}

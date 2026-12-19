@@ -79,11 +79,30 @@ def checkpoint_fields(args, docs, manifest_digest, baseline_digest, native_diges
         "rounds": args.rounds,
         "width": 640,
         "breakdown": True,
-        "baseline_git": args.before_git,
-        "native_git": args.after_git,
+        "before_git": args.before_git,
+        "after_git": args.after_git,
         "baseline_sha256": baseline_digest,
         "native_sha256": native_digest,
     }
+
+
+def validate_checkpoint_header(header, schedule, identity, args, versions, files, path):
+    expected = dict(identity, schedule=schedule, git=args.after_git,
+                    versions=versions, files=files)
+    if schedule == "fixed":
+        expected["cpu"] = args.cpu
+    elif "cpu" in header:
+        raise ValueError(f"{path}: unexpected CPU pin")
+    for key, value in expected.items():
+        if header.get(key) != value:
+            raise ValueError(f"{path}: changed {key}")
+
+
+def validate_checkpoint_records(path, records, ended, docs):
+    if [r["id"] for r in records] != [d["id"] for d in docs[:len(records)]]:
+        raise ValueError(f"{path}: non-prefix records")
+    if ended and len(records) != len(docs):
+        raise ValueError(f"{path}: premature end marker")
 
 
 def write_status(path, state, active, counts, pages, started, schedule_started,
@@ -152,13 +171,8 @@ def main():
     for name, path in paths.items():
         header, records, ended = read_checkpoint(path)
         if header is not None:
-            for key, value in identity.items():
-                if header.get(key) != value:
-                    raise ValueError(f"{path}: changed {key}")
-            if [r["id"] for r in records] != [d["id"] for d in docs[:len(records)]]:
-                raise ValueError(f"{path}: non-prefix records")
-            if ended and len(records) != len(docs):
-                raise ValueError(f"{path}: premature end marker")
+            validate_checkpoint_header(header, name, identity, args, versions, files, path)
+            validate_checkpoint_records(path, records, ended, docs)
         counts[name], pages[name] = len(records), sum(r["pages"] for r in records[:len(records)])
     WINDOWS_HELD = 0x80000000 | 0x00000001
     if os.name == "nt":

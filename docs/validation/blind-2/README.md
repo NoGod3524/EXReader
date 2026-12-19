@@ -2,6 +2,15 @@
 
 Yinuo Xu · 2026-12-14
 
+## Optimization regression comparison · 2026-12-19 UTC
+
+The [complete optimization regression comparison](whole-20261219/README.md) uses the same frozen
+2,000-document manifest and all 40,280 pages under default scheduling and logical processor 6.
+It compares the pre-optimization baseline (`536a0091389e2c2a053ab43b15faf21cc28538f8`) with the
+final build (`27ae38f592d9e877b924b0867fd9f80a5d23f782`), PDFium and MuPDF. This is regression
+evidence on a previously examined corpus, not a fresh blind or holdout test. The original
+[2026-12-18 comparison](whole-20261218/README.md) and its checker remain unchanged.
+
 ## Complete 2,000-document comparison · 2026-12-18 UTC
 
 The [complete four-reader timing comparison](whole-20261218/README.md) covers every document and all
