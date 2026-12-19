@@ -114,7 +114,7 @@ exr_status exr_decode(const void *data, size_t n, exr_buffer *out, exr_error *e)
 }
 void exr_bitmap_free(exr_bitmap *b) {
   if (b) {
-    free(b->pixels);
+    if (b->pixels && !exr_output_bitmap_release(b->pixels)) free(b->pixels);
     memset(b, 0, sizeof(*b));
   }
 }

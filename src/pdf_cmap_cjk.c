@@ -149,6 +149,9 @@ static size_t allocation_size(const cjk_profile *p) {
 size_t exr_pdf_cjk_memory(const exr_pdf_cjk *map) {
   return map ? allocation_size(map->profile) : 0;
 }
+int exr_pdf_cjk_identity(const exr_pdf_cjk *map) {
+  return map && !map->profile && !map->vertical;
+}
 
 /* Multi-byte codespaces contain holes. Reject illegal byte combinations
    before lookup, but keep well-formed unassigned codes as .notdef. */

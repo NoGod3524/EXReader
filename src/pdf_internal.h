@@ -257,6 +257,7 @@ exr_status exr_pdf_cjk_open(const char *encoding,const char *ordering,unsigned *
 size_t exr_pdf_cjk_memory(const exr_pdf_cjk *map);
 exr_status exr_pdf_cjk_decode(const exr_pdf_cjk *map,const unsigned char *data,size_t size,
                               exr_pdf_mapping *text,uint32_t *cid,exr_error *error);
+int exr_pdf_cjk_identity(const exr_pdf_cjk *map);
 typedef struct exr_pdf_font exr_pdf_font;
 typedef enum { EXR_PDF_TYPE1,EXR_PDF_TRUETYPE,EXR_PDF_CID_TYPE0,EXR_PDF_CID_TYPE2,EXR_PDF_TYPE3 } exr_pdf_font_kind;
 typedef struct {
@@ -286,6 +287,7 @@ typedef struct {
   void *(*book_prepare)(void **storage,const exr_pdf_font_info *info,unsigned *slot);
   void (*book_finish)(void **storage,unsigned slot);
   int retain_face;
+  unsigned glyph_paint_only;
 } exr_pdf_font_session;
 exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dictionary,const exr_control *control,exr_pdf_font **out,exr_error *error);
 exr_status exr_pdf_font_open_session(exr_pdf_file *file,uint32_t dictionary,exr_pdf_font_session *session,const exr_control *control,exr_pdf_font **out,exr_error *error);
@@ -295,6 +297,8 @@ const exr_pdf_font_info *exr_pdf_font_description(const exr_pdf_font *font);
 unsigned exr_pdf_font_style(const exr_pdf_font_info *info);
 exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,size_t size,size_t *at,
                              exr_pdf_character *out,exr_error *error);
+exr_status exr_pdf_font_next_paint(const exr_pdf_font *font,const unsigned char *data,size_t size,size_t *at,
+                                   exr_pdf_character *out,exr_error *error);
 size_t exr_pdf_cmap_memory(const exr_pdf_cmap *map);
 size_t exr_pdf_font_memory(const exr_pdf_font *font);
 int exr_pdf_same_roman_subset(const exr_pdf_font *a,const exr_pdf_font *b);
@@ -369,6 +373,7 @@ typedef struct {
   double transform[6]; /* glyph coordinates in 1000 units to output space */
   size_t sequence; unsigned rendering_mode;
   char separator; /* Suggested separator before a repositioned horizontal glyph. */
+  unsigned char paint_empty; /* Drawing-only: callback found no ink for this glyph. */
   exr_pdf_paint_state paint; /* Drawing walker only; text-only traversal skips paint state. */
 } exr_pdf_text_glyph;
 /* Glyph/font/name pointers are borrowed only during each streaming callback. */

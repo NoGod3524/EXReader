@@ -443,7 +443,8 @@ exr_status exr_bitmap_to_gray(exr_bitmap *b,const exr_control *control,exr_error
     if(exr_control_cancel(control,e)!=EXR_OK) { free(gray);return EXR_CANCELLED; }
     for(x=0;x<b->width;x++) { const unsigned char *p=b->pixels+y*b->stride+x*4;gray[y*b->width+x]=(unsigned char)((77*p[0]+150*p[1]+29*p[2]+128)>>8); }
   }
-  free(b->pixels);b->pixels=gray;b->channels=1;b->stride=b->width;return EXR_OK;
+  if(!exr_output_bitmap_release(b->pixels)) free(b->pixels);
+  b->pixels=gray;b->channels=1;b->stride=b->width;return EXR_OK;
 }
 
 static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,

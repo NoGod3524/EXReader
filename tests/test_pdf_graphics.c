@@ -116,6 +116,11 @@ int main(int argc,char **argv) {
   run(file,resources,"1 1 m 2 3 4 5 v 6 7 2 1 y S",NULL,&r);
   CHECK(r.last.count==3 && r.segments[1].points[0].x==1 && r.segments[1].points[1].x==2 && r.segments[1].points[2].x==4 && r.segments[2].points[1].x==2); release(&r);
   run(file,resources,"1 1 m 5 1 l 3 5 l b*",NULL,&r); CHECK(r.last.flags==(EXR_PDF_FILL|EXR_PDF_STROKE) && r.last.rule==EXR_VECTOR_EVENODD && r.segments[3].verb==EXR_VECTOR_CLOSE); release(&r);
+  run(file,resources,"1 1 m 5 1 l 3 5 l B*",NULL,&r); CHECK(r.last.flags==(EXR_PDF_FILL|EXR_PDF_STROKE) && r.last.rule==EXR_VECTOR_EVENODD && r.last.count==3); release(&r);
+  run(file,resources,"1 0 0 rg 1 1 6 6 re 2 2 2 2 re f*",NULL,&r);
+  pixel(&r,1,1,255,0,0); pixel(&r,3,3,255,255,255); release(&r);
+  run(file,resources,"/RgbAlias cs 1 0 0 sc q 0 1 0 sc Q 1 1 2 2 re f",NULL,&r);
+  pixel(&r,1,1,255,0,0); release(&r);
   run(file,resources,"/A gs /RgbAlias cs 1 0 0 sc 1 1 2 2 re f",NULL,&r);
   pixel(&r,1,1,255,127,127); CHECK(r.last.paint.line.width==2 && r.last.paint.line.cap==EXR_VECTOR_SQUARE && r.last.paint.line.join==EXR_VECTOR_BEVEL && r.last.paint.line.miter_limit==3 && r.last.paint.dash_count==2 && r.dashes[0]==2 && r.dashes[1]==1 && r.last.paint.stroke.alpha==.25); release(&r);
   run(file,resources,"0 1 0 0 k 1 1 2 2 re f",NULL,&r); pixel(&r,1,1,255,0,255); CHECK(r.last.paint.fill.space==EXR_PDF_DEVICE_CMYK && r.last.paint.fill.values[1]==1); release(&r);

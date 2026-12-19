@@ -2,6 +2,65 @@
 #include "base_internal.h"
 #include "css_internal.h"
 #include <ctype.h>
+#ifdef _WIN32
+#include <windows.h>
+typedef struct { void *pixels; size_t bytes; unsigned active; uint64_t used; } exr_output_slot;
+#define EXR_OUTPUT_SLOTS 8
+#define EXR_OUTPUT_IDLE 2
+static SRWLOCK exr_output_lock=SRWLOCK_INIT;
+static exr_output_slot exr_output_slots[EXR_OUTPUT_SLOTS];
+static uint64_t exr_output_clock;
+static void exr_output_trim_locked(void) {
+  for(;;) {
+    unsigned idle=0,oldest=(unsigned)-1;
+    for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
+      exr_output_slot *s=&exr_output_slots[i];
+      if(!s->pixels || s->active) continue;
+      idle++;
+      if(oldest==(unsigned)-1 || s->used<exr_output_slots[oldest].used) oldest=i;
+    }
+    if(idle<=EXR_OUTPUT_IDLE || oldest==(unsigned)-1) return;
+    VirtualFree(exr_output_slots[oldest].pixels,0,MEM_RELEASE);
+    exr_output_slots[oldest]=(exr_output_slot){0};
+  }
+}
+void *exr_output_bitmap_alloc(size_t size) {
+  if(!size) return NULL;
+  AcquireSRWLockExclusive(&exr_output_lock);
+  unsigned empty=EXR_OUTPUT_SLOTS;
+  for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
+    exr_output_slot *s=&exr_output_slots[i];
+    if(s->pixels && !s->active && s->bytes==size) {
+      s->active=1; s->used=++exr_output_clock; void *p=s->pixels;
+      ReleaseSRWLockExclusive(&exr_output_lock); return p;
+    }
+    if(!s->pixels && empty==EXR_OUTPUT_SLOTS) empty=i;
+  }
+  if(empty==EXR_OUTPUT_SLOTS) { ReleaseSRWLockExclusive(&exr_output_lock); return malloc(size); }
+  void *pixels=VirtualAlloc(NULL,size,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+  if(pixels) {
+    exr_output_slots[empty]=(exr_output_slot){pixels,size,1,++exr_output_clock};
+  }
+  ReleaseSRWLockExclusive(&exr_output_lock);
+  return pixels ? pixels : NULL;
+}
+int exr_output_bitmap_release(void *pixels) {
+  if(!pixels) return 0;
+  AcquireSRWLockExclusive(&exr_output_lock);
+  for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
+    exr_output_slot *s=&exr_output_slots[i];
+    if(s->pixels==pixels) {
+      if(s->active) { s->active=0; s->used=++exr_output_clock; exr_output_trim_locked(); }
+      ReleaseSRWLockExclusive(&exr_output_lock); return 1;
+    }
+  }
+  ReleaseSRWLockExclusive(&exr_output_lock);
+  return 0;
+}
+#else
+void *exr_output_bitmap_alloc(size_t size) { return size ? malloc(size) : NULL; }
+int exr_output_bitmap_release(void *pixels) { (void)pixels; return 0; }
+#endif
 exr_status exr_fail(exr_error *e, exr_status code, const char *fmt, ...) {
   if (e) {
     va_list args;

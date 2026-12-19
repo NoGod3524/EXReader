@@ -717,7 +717,10 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
     }
     if(status!=EXR_OK) return status;
     if(mask.channels) {
-      if(!mask.width || !mask.height) return EXR_OK;
+      if(!mask.width || !mask.height) {
+        if(r->font_session.glyph_paint_only) ((exr_pdf_text_glyph *)g)->paint_empty=1;
+        return EXR_OK;
+      }
       uint32_t color=rgba(r,&g->paint.fill,g->paint.intent);
       /* Preserve outline coverage for the newly accelerated fonts. The
          existing Type1C and fallback masks retain their display curve. */
@@ -1322,6 +1325,7 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   r.font_session.book_prepare=exr_pdf_book_face_prepare;
   r.font_session.book_finish=exr_pdf_book_face_finish;
   r.font_session.retain_face=1;
+  r.font_session.glyph_paint_only=1;
   status=exr_pdf_draw_ops_session(file,resources,content,size,initial,&callbacks,&r,&r.font_session,control,e);
   active_painter=r.parent;
   while(r.group_depth) { exr_error cleanup={0};exr_status closed=end_layer_event(&r,0,&cleanup);if(status==EXR_OK && closed!=EXR_OK) { status=closed;if(e) *e=cleanup; } }

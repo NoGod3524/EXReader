@@ -1347,6 +1347,35 @@ exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,
   if(error) memset(error,0,sizeof(*error));
   return EXR_OK;
 }
+/* Painting uses glyph metrics and outlines, not the Unicode mapping. Keep the
+   complete text decoder for extraction and public callbacks, and decode only
+   the two-byte CID for a horizontal Identity composite face while painting. */
+exr_status exr_pdf_font_next_paint(const exr_pdf_font *font,const unsigned char *data,size_t size,size_t *at,exr_pdf_character *out,exr_error *error) {
+  uint32_t cid; const double *metric;
+  if(!font || !data || !at || !out || *at>=size) return exr_fail(error,EXR_ARGUMENT,"Missing PDF font character input/output");
+  if(!font->cjk || !font->info.composite || font->info.vertical ||
+     !font->adobe_identity || font->cid_map || !exr_pdf_cjk_identity(font->cjk))
+    return exr_pdf_font_next(font,data,size,at,out,error);
+  if(size-*at<2) return exr_fail(error,EXR_FORMAT,"Invalid or truncated PDF composite character code");
+  cid=((uint32_t)data[*at]<<8)|data[*at+1];
+  out->text.code=cid; out->text.code_bytes=2; out->text.size=0;
+  out->glyph_name=NULL; out->fallback_scalar=0; out->unicode_mapped=0;
+  out->glyph_known=0; out->glyph=0; out->standard_width=0;
+  out->cid=cid; out->width=font->default_width;
+  metric=lookup_width(&font->widths,cid); if(metric) out->width=metric[0];
+  out->declared_width=metric!=NULL || font->explicit_default;
+  if(font->info.kind==EXR_PDF_CID_TYPE2) {
+    out->glyph_known=1;
+    out->glyph=font->cid_glyphs ? (cid<font->cid_glyph_size/2 ?
+      ((uint32_t)font->cid_glyphs[2*cid]<<8)|font->cid_glyphs[2*cid+1] : 0) : cid;
+  }
+  out->vertical_advance=font->default_vertical[1];
+  out->vertical_x=out->width/2;
+  out->vertical_y=font->default_vertical[0];
+  *at+=2;
+  if(error) memset(error,0,sizeof(*error));
+  return EXR_OK;
+}
 uint32_t exr_pdf_direct_proc(exr_pdf_file *file,const exr_pdf_font *font,unsigned code) {
   uint32_t id; exr_error ignored={0};
   if(code>255 || !font->names[code] ||

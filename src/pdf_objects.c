@@ -281,7 +281,10 @@ static uint32_t parse_token(parser *p,unsigned depth) {
 token_end:
   if(!digits) goto bad;
   end=p->at;
-  if(!real && !negative && n<=PDF_MAX_OBJECTS) {
+  /* Content-stream operands are direct objects; indirect references are
+     rejected after parsing and never appear in valid page streams. Skip the
+     speculative "generation R" lookahead on every non-negative integer. */
+  if(!real && !negative && n<=PDF_MAX_OBJECTS && !f->content_numbers) {
     uint64_t generation=0;int valid=1;size_t start;
     /* This is speculative reference lookahead: the next token may instead be
        a real with hundreds of digits. Do not run the checked integer parser. */
@@ -1589,36 +1592,68 @@ static int bool_parameter(exr_pdf_file *f,uint32_t dict,const char *key,int fall
   *out=v->u.integer!=0; return 1;
 }
 static int decode_lzw(exr_pdf_file *f,const unsigned char *data,size_t size,pdf_output *out,size_t temporary,unsigned early,size_t *end) {
-  uint16_t prefix[4096]; unsigned char suffix[4096],stack[4096];
-  size_t bit=0; unsigned width=9,next=258,previous=UINT_MAX; int started=0;
-  while(size*8-bit>=width) {
-    unsigned code=0,current,k,first; size_t count=0; int special;
-    for(k=0;k<width;k++,bit++) code=(code<<1)|((data[bit/8]>>(7-bit%8))&1);
+  uint32_t entry_pos[4096];
+  uint16_t entry_len[4096];
+  unsigned char entry_extra[4096];
+  size_t byte=0,consumed=0; uint64_t buffer=0; unsigned buffered=0;
+  unsigned width=9,next=258; int started=0,have_previous=0;
+  uint32_t previous_pos=0; uint16_t previous_len=0;
+  size_t *work=f->decode_budget ? f->decode_budget : &f->decode_work;
+  for(;;) {
+    while(buffered<width && byte<size) {
+      buffer=(buffer<<8)|data[byte++];
+      buffered+=8;
+    }
+    if(buffered<width) break;
+    buffered-=width;
+    unsigned code=(unsigned)((buffer>>buffered)&((1u<<width)-1u));
+    buffer=buffered ? buffer&((UINT64_C(1)<<buffered)-1u) : 0;
+    consumed+=width;
+    int special;
     if(!started && code!=256) break;
     started=1;
-    if(code==256) { width=9; next=258; previous=UINT_MAX; continue; }
+    if(code==256) { width=9; next=258; have_previous=0; continue; }
     if(code==257) {
-      if(end) { *end=(bit+7)/8; return 1; }
-      if(tail_whitespace(data,size,(bit+7)/8)) return 1;
+      if(end) { *end=(consumed+7)/8; return 1; }
+      if(tail_whitespace(data,size,(consumed+7)/8)) return 1;
       break;
     }
-    special=code==next && previous!=UINT_MAX;
+    special=code==next && have_previous;
     if(code>next || (code==next && !special)) break;
-    current=special ? previous : code;
-    while(current>=258) {
-      if(current>=next || count==sizeof(stack)-1) goto bad;
-      stack[count++]=suffix[current]; current=prefix[current];
+    unsigned src_pos=0,prefix_len=0,full_len=0; unsigned char extra=0,first_byte=0;
+    if(code<256) {
+      first_byte=(unsigned char)code; full_len=1;
+    } else if(special) {
+      prefix_len=previous_len; src_pos=previous_pos; full_len=prefix_len+1;
+    } else {
+      if(code<258) break;
+      src_pos=entry_pos[code]; prefix_len=entry_len[code]-1; extra=entry_extra[code];
+      full_len=(unsigned)entry_len[code];
     }
-    if(current>=256) break;
-    first=current; stack[count++]=(unsigned char)first;
-    if(!decode_work(f,count+(size_t)special) || !output_room(f,out,count+(size_t)special,temporary)) return 0;
-    for(k=0;k<count;k++) out->data[out->size++]=stack[count-1-k];
-    if(special) out->data[out->size++]=(unsigned char)first;
-    if(previous!=UINT_MAX && next<4096) {
-      prefix[next]=(uint16_t)previous; suffix[next++]=(unsigned char)first;
+    if(full_len>4096) goto bad;
+    size_t amount=full_len;
+    if(*work>EXR_PDF_DECODE_WORK || amount>EXR_PDF_DECODE_WORK-*work) {
+      if(!decode_work(f,amount)) return 0;
+    } else {
+      if(f->control && (*work>>16)!=((*work+amount)>>16) && exr_control_cancel(f->control,&f->error)!=EXR_OK) return 0;
+      *work+=amount;
+    }
+    if(out->capacity-out->size<4097 && !output_room(f,out,amount,temporary)) return 0;
+    unsigned char *dst=out->data+out->size;
+    if(code<256) dst[0]=(unsigned char)code;
+    else {
+      if(prefix_len) memcpy(dst,out->data+src_pos,prefix_len);
+      if(special) dst[prefix_len]=out->data[src_pos];
+      else dst[prefix_len]=(unsigned char)extra;
+    }
+    if(code>=256) first_byte=out->data[src_pos];
+    if(have_previous && next<4096) {
+      entry_pos[next]=previous_pos; entry_len[next]=(uint16_t)(previous_len+1);
+      entry_extra[next]=first_byte; next++;
       if(width<12 && next+early==(1u<<width)) width++;
     }
-    previous=code;
+    previous_pos=(uint32_t)out->size; previous_len=(uint16_t)full_len; have_previous=1;
+    out->size+=amount;
   }
 bad:
   return failed(f,EXR_FORMAT,"Invalid PDF LZW codes or terminator");
@@ -2675,7 +2710,8 @@ static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn op
       }
       memcpy(name,p.data+start,p.at-start); name[p.at-start]=0;
       if(++operations>1048576) { failed(arena,EXR_LIMIT,"PDF content operation budget exceeded"); break; }
-      for(i=0;i<arena->value_count;i++) if(arena->values[i].kind==EXR_PDF_REF) { failed(arena,EXR_FORMAT,"Indirect reference in PDF content operands"); break; }
+      if(!arena->content_numbers)
+        for(i=0;i<arena->value_count;i++) if(arena->values[i].kind==EXR_PDF_REF) { failed(arena,EXR_FORMAT,"Indirect reference in PDF content operands"); break; }
       if(arena->error.code!=EXR_OK) break;
       if(!strcmp(name,"BI")) {
         if(!inline_images || count) { failed(arena,EXR_FORMAT,"Unexpected PDF inline image"); break; }

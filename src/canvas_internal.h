@@ -32,11 +32,13 @@ struct exr_canvas {
   unsigned gray_groups; /* active group blends in DeviceGray */
   unsigned cmyk_groups; /* active group blends in DeviceCMYK */
   unsigned fixed_bitmap; /* Private canvas owned by fixed_render. */
+  unsigned output_bitmap; /* Page pixels come from the reusable output pool. */
   unsigned partial_tile; /* Only a cropped part of a fixed page was requested. */
   uint32_t tile_x,tile_y; /* Page pixel origin for screen-space dithering. */
   int offset_x,offset_y; /* canvas coordinate of the active working buffer's top-left */
   size_t canvas_width,canvas_height; /* device extent, independent of the active buffer */
   exr_clip_mask *spare_masks[4]; /* released masks kept for reuse within this canvas */
+  exr_clip_mask *spare_compact[4]; /* released four-row rectangle masks kept for reuse */
   exr_vector_scratch vector_scratch; /* reusable scanline workspace freed with the canvas */
   exr_vector_polyline spare_fill;
   uint64_t path_seen[EXR_PATH_CACHE_SEEN];
@@ -46,6 +48,7 @@ struct exr_canvas {
   unsigned opaque_background; /* The page layer itself starts transparent. */
 };
 exr_status exr_canvas_create_pooled(const exr_canvas_config *config,exr_buffer_pool *pool,exr_canvas **out,exr_error *error);
+exr_status exr_canvas_create_fixed(const exr_canvas_config *config,exr_buffer_pool *pool,exr_canvas **out,exr_error *error);
 /* Sets render-scoped overrides on a newly created canvas. */
 void exr_canvas_render_limits(exr_canvas *canvas,size_t layer_budget,size_t work_budget);
 /* Returns the canvas for the native sink, or NULL for external consumers. */

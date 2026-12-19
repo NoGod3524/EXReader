@@ -28,6 +28,11 @@ exr_status exr_kmp_prefix(const char *query,size_t size,const exr_control *contr
 exr_status exr_find_bytes(const char *text,size_t size,const char *query,size_t query_size,size_t from,
                             const exr_control *control,size_t *start,size_t *end,exr_error *error);
 int exr_grow(void **data, size_t *capacity, size_t count, size_t element);
+/* Bounded, thread-safe reuse of fixed-page render output pixel buffers.
+   Windows uses VirtualAlloc so an arbitrary CRT pointer can never alias a
+   pooled block; other platforms return plain malloc storage. */
+void *exr_output_bitmap_alloc(size_t size);
+int exr_output_bitmap_release(void *pixels);
 char *exr_copy(const char *text, size_t size);
 exr_status exr_export_time(char modified[32], exr_error *error);
 exr_status exr_xml_text(const char *text, size_t size, const char *field, exr_error *error);

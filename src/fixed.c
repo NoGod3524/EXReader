@@ -270,7 +270,7 @@ static exr_status fixed_render(exr_fixed_document *d,size_t page,double scale,
   }
   if(view.width>16384 || view.height>16384) return exr_fail(e,EXR_LIMIT,"Fixed page bitmap dimensions exceed 16384");
   config.width=(uint32_t)ceil(view.width); config.height=(uint32_t)ceil(view.height);
-  status=exr_canvas_create_pooled(&config,&d->pool,&canvas,e); if(status!=EXR_OK) return status;
+  status=exr_canvas_create_fixed(&config,&d->pool,&canvas,e); if(status!=EXR_OK) return status;
   exr_canvas_render_limits(canvas,layer_budget,work_budget);
   canvas->fixed_bitmap=1;canvas->partial_tile=cropped;
   if(tile) { canvas->tile_x=tile[0]; canvas->tile_y=tile[1]; }

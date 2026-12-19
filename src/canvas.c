@@ -36,12 +36,15 @@ static void unref(exr_canvas *c,exr_clip_mask *mask) {
   c->mask_bytes-=(size_t)mask->bitmap.stride*mask->bitmap.height; c->mask_count--;
   /* Fresh masks start zeroed and come from large, page-faulting allocations;
      a released one is cheaper to clean, since only its written rows are dirty. */
-  if(!mask->compact_height) for(i=0;i<4;i++) if(!c->spare_masks[i]) { c->spare_masks[i]=mask; return; }
+  if(mask->compact_height) {
+    for(i=0;i<4;i++) if(!c->spare_compact[i]) { c->spare_compact[i]=mask; return; }
+  } else for(i=0;i<4;i++) if(!c->spare_masks[i]) { c->spare_masks[i]=mask; return; }
   free(mask->solid_spans); free(mask->bitmap.pixels); free(mask);
 }
 static void free_spare_masks(exr_canvas *c) {
   size_t i;
   for(i=0;i<4;i++) if(c->spare_masks[i]) { free(c->spare_masks[i]->solid_spans); free(c->spare_masks[i]->bitmap.pixels); free(c->spare_masks[i]); c->spare_masks[i]=NULL; }
+  for(i=0;i<4;i++) if(c->spare_compact[i]) { free(c->spare_compact[i]->solid_spans); free(c->spare_compact[i]->bitmap.pixels); free(c->spare_compact[i]); c->spare_compact[i]=NULL; }
 }
 static void composite_free(exr_composite_state *state) {
   if(state) { free(state->shape);free(state->cmyk_pixels);free(state->pixels);free(state); }
@@ -340,10 +343,7 @@ static const double *shifted(exr_canvas *c,const double transform[6],double out[
 exr_draw_style exr_draw_style_defaults(void) {
   exr_draw_style style={0}; style.fill=style.stroke=0x000000ff; style.flags=EXR_DRAW_FILL; style.line.width=1; style.line.miter_limit=10; return style;
 }
-exr_status exr_canvas_create(const exr_canvas_config *config,exr_canvas **out,exr_error *e) {
-  return exr_canvas_create_pooled(config,NULL,out,e);
-}
-exr_status exr_canvas_create_pooled(const exr_canvas_config *config,exr_buffer_pool *pool,exr_canvas **out,exr_error *e) {
+static exr_status canvas_create(const exr_canvas_config *config,exr_buffer_pool *pool,int output,exr_canvas **out,exr_error *e) {
   exr_canvas *c; unsigned channels; size_t bytes,i;
   if(!out) return exr_fail(e,EXR_ARGUMENT,"Missing canvas output");
   *out=NULL;
@@ -353,6 +353,7 @@ exr_status exr_canvas_create_pooled(const exr_canvas_config *config,exr_buffer_p
   if(config->width>(size_t)64*1024*1024/channels/config->height) return exr_fail(e,EXR_LIMIT,"Canvas bitmap exceeds 64 MiB");
   if(exr_control_cancel(&config->control,e)!=EXR_OK) return EXR_CANCELLED;
   c=calloc(1,sizeof(*c)); if(!c) return exr_fail(e,EXR_MEMORY,"Canvas allocation failed");
+  c->output_bitmap=(unsigned)output;
   c->pool=pool ? pool : &c->local_pool;
   if(!pool) { const char *enabled=getenv("EXR_BUFFER_POOL");c->local_pool.disabled=enabled && !strcmp(enabled,"0"); }
   c->layer_budget=64*1024*1024;
@@ -360,7 +361,8 @@ exr_status exr_canvas_create_pooled(const exr_canvas_config *config,exr_buffer_p
   c->bitmap.width=config->width; c->bitmap.height=config->height;
   c->opaque_background=(config->background&255)==255;
   c->canvas_width=config->width; c->canvas_height=config->height; c->bitmap.channels=channels; c->bitmap.stride=config->width*channels;
-  bytes=(size_t)c->bitmap.stride*c->bitmap.height; c->bitmap.pixels=exr_buffer_take(c->pool,bytes,0);
+  bytes=(size_t)c->bitmap.stride*c->bitmap.height;
+  c->bitmap.pixels=output ? exr_output_bitmap_alloc(bytes) : exr_buffer_take(c->pool,bytes,0);
   if(!c->bitmap.pixels) { free(c); return exr_fail(e,EXR_MEMORY,"Canvas bitmap allocation failed"); }
   if(channels==1) {
     unsigned r=config->background>>24,g=(config->background>>16)&255,b=(config->background>>8)&255;
@@ -372,6 +374,15 @@ exr_status exr_canvas_create_pooled(const exr_canvas_config *config,exr_buffer_p
     for(i=0;i<bytes;i+=4) memcpy(c->bitmap.pixels+i,px,4);
   }
   *out=c; return exr_fail(e,EXR_OK,"");
+}
+exr_status exr_canvas_create(const exr_canvas_config *config,exr_canvas **out,exr_error *e) {
+  return canvas_create(config,NULL,0,out,e);
+}
+exr_status exr_canvas_create_pooled(const exr_canvas_config *config,exr_buffer_pool *pool,exr_canvas **out,exr_error *e) {
+  return canvas_create(config,pool,0,out,e);
+}
+exr_status exr_canvas_create_fixed(const exr_canvas_config *config,exr_buffer_pool *pool,exr_canvas **out,exr_error *e) {
+  return canvas_create(config,pool,1,out,e);
 }
 static void path_cache_clear(exr_canvas *c);
 void exr_canvas_union_abort(exr_canvas *c) { if(c) { unref(c,c->group); c->group=NULL; } }
@@ -389,7 +400,9 @@ void exr_canvas_free(exr_canvas *c) {
   }
   path_cache_clear(c); free_spare_masks(c); exr_vector_scratch_free(&c->vector_scratch); exr_buffer_pool_clear(&c->local_pool);
   exr_vector_polyline_free(&c->spare_fill);
-  exr_icc_free(c->cmyk_profile);free(c->soft_mask_owned);free(c->layers);composite_free(c->composite);free(c->bitmap.pixels); free(c);
+  exr_icc_free(c->cmyk_profile);free(c->soft_mask_owned);free(c->layers);composite_free(c->composite);
+  if(c->bitmap.pixels && !(c->output_bitmap && exr_output_bitmap_release(c->bitmap.pixels))) free(c->bitmap.pixels);
+  free(c);
 }
 static size_t composite_size(const exr_bitmap *b,const exr_composite_state *state) {
   size_t bytes=state && state->pixels ? (size_t)b->width*b->height*5*sizeof(float) : 0;
@@ -401,6 +414,7 @@ size_t exr_canvas_memory_size(const exr_canvas *c) {
   bytes=exr_icc_memory(c->cmyk_profile)+sizeof(*c)+c->pool->bytes+c->path_cache_bytes+(c->composite ? sizeof(*c->composite) : 0)+composite_size(&c->bitmap,c->composite)+(c->bitmap.pixels ? (size_t)c->bitmap.stride*c->bitmap.height : 0)+c->mask_bytes+c->full_span_bytes+c->mask_count*sizeof(exr_clip_mask)+c->layer_capacity*sizeof(*c->layers);
   bytes+=c->spare_fill.point_capacity*sizeof(exr_vector_point)+c->spare_fill.contour_capacity*sizeof(exr_vector_contour);
   for(i=0;i<4;i++) if(c->spare_masks[i]) bytes+=sizeof(exr_clip_mask)+(size_t)c->spare_masks[i]->bitmap.stride*c->spare_masks[i]->bitmap.height;
+  for(i=0;i<4;i++) if(c->spare_compact[i]) bytes+=sizeof(exr_clip_mask)+(size_t)c->spare_compact[i]->bitmap.stride*c->spare_compact[i]->bitmap.height;
   for(i=0;i<c->layer_depth;i++) bytes+=(size_t)c->layers[i].bitmap.stride*c->layers[i].bitmap.height+c->layers[i].group_depth*sizeof(exr_clip_mask *)+composite_size(&c->layers[i].bitmap,c->layers[i].composite)+(c->layers[i].composite ? sizeof(*c->layers[i].composite) : 0);
   return bytes;
 }
@@ -1299,11 +1313,23 @@ static exr_status rectangle_mask(exr_canvas *c,const double box[4],int full_span
       }
     }
   }
-  mask=calloc(1,sizeof(*mask)+(full_span ? bytes : 0));
-  if(!mask) return exr_fail(e,EXR_MEMORY,"Canvas clip mask allocation failed");
-  mask->bitmap=c->bitmap; mask->bitmap.channels=1; mask->bitmap.stride=w; mask->bitmap.height=4;
-  mask->bitmap.pixels=full_span ? (unsigned char *)(mask+1) : calloc(bytes,1);
-  if(!mask->bitmap.pixels) { free(mask); return exr_fail(e,EXR_MEMORY,"Canvas clip pixel allocation failed"); }
+  mask=NULL;
+  if(!full_span) for(size_t i=0;i<4;i++) if(c->spare_compact[i] && c->spare_compact[i]->bitmap.stride==w) {
+    mask=c->spare_compact[i]; c->spare_compact[i]=NULL; break;
+  }
+  if(mask) {
+    unsigned char *pixels=mask->bitmap.pixels;
+    memset(mask,0,sizeof(*mask));
+    memset(pixels,0,bytes);
+    mask->bitmap=c->bitmap; mask->bitmap.channels=1; mask->bitmap.stride=w; mask->bitmap.height=4;
+    mask->bitmap.pixels=pixels;
+  } else {
+    mask=calloc(1,sizeof(*mask)+(full_span ? bytes : 0));
+    if(!mask) return exr_fail(e,EXR_MEMORY,"Canvas clip mask allocation failed");
+    mask->bitmap=c->bitmap; mask->bitmap.channels=1; mask->bitmap.stride=w; mask->bitmap.height=4;
+    mask->bitmap.pixels=full_span ? (unsigned char *)(mask+1) : calloc(bytes,1);
+    if(!mask->bitmap.pixels) { free(mask); return exr_fail(e,EXR_MEMORY,"Canvas clip pixel allocation failed"); }
+  }
   mask->compact_height=h; mask->full_span=(uint8_t)full_span; mask->refs=1;
   if(full_span) c->full_span_bytes+=bytes; else c->mask_bytes+=bytes;
   c->mask_count++; *out=mask;
@@ -1370,7 +1396,7 @@ static exr_status clip_path(exr_canvas *c,const exr_path_segment *segments,size_
   if(rule!=EXR_FILL_NONZERO && rule!=EXR_FILL_EVENODD)
     return finish(c,exr_fail(e,EXR_ARGUMENT,"Invalid clip fill rule"),e);
   { double local[6]; const double *use=shifted(c,matrix,local);
-    status=exr_vector_flatten(segments,count,use,.125,&flat,&c->work,&c->control,e); }
+    status=exr_vector_flatten_spare(segments,count,use,.125,&flat,&c->work,&c->control,e,&c->spare_fill); }
   double box[4]; int rectangular=0,full_span=0,identity=0;
   if(status==EXR_OK && !group) {
     double w=c->bitmap.width,h=c->bitmap.height;
@@ -1385,6 +1411,7 @@ static exr_status clip_path(exr_canvas *c,const exr_path_segment *segments,size_
     } else identity=covers_canvas(c,&flat);
   }
   if(identity) {
+    if(flat.points || flat.contours) { c->spare_fill=flat; flat=(exr_vector_polyline){0}; }
     exr_vector_polyline_free(&flat); return finish(c,EXR_OK,e);
   }
   if(status==EXR_OK && group) {
@@ -1400,7 +1427,9 @@ static exr_status clip_path(exr_canvas *c,const exr_path_segment *segments,size_
     }
     if(status==EXR_OK) { unref(c,c->clip); c->clip=mask; mask=NULL; }
   }
-  unref(c,mask); exr_vector_polyline_free(&flat); return finish(c,status,e);
+  unref(c,mask);
+  if(flat.points || flat.contours) { c->spare_fill=flat; flat=(exr_vector_polyline){0}; }
+  exr_vector_polyline_free(&flat); return finish(c,status,e);
 }
 exr_status exr_canvas_clip(exr_canvas *c,const exr_path_segment *segments,size_t count,const double matrix[6],exr_fill_rule rule,exr_error *e) {
   return clip_path(c,segments,count,matrix,rule,0,e);

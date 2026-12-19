@@ -16,6 +16,20 @@ typedef struct {
   exr_pdf_font *font; unsigned mode; exr_pdf_paint_state paint;
   content_color fill,stroke;
 } content_state;
+static void copy_content_color(content_color *dst,const content_color *src) {
+  dst->space=src->space;
+  if(src->space) {
+    size_t count=exr_pdf_colorspace_components(src->space);
+    if(count>EXR_PDF_MAX_COLORANTS) count=EXR_PDF_MAX_COLORANTS;
+    memcpy(dst->values,src->values,count*sizeof(double));
+  }
+}
+static void copy_content_state(content_state *dst,const content_state *src) {
+  if(dst==src) return;
+  memcpy(dst,src,offsetof(content_state,fill));
+  copy_content_color(&dst->fill,&src->fill);
+  copy_content_color(&dst->stroke,&src->stroke);
+}
 typedef struct { uint32_t id; exr_pdf_font *font; } cached_font;
 typedef struct { uint32_t id,resources; exr_pdf_colorspace *space;exr_pdf_color_space device; } cached_color;
 typedef struct dash_profile { struct dash_profile *next; size_t count; double phase; double values[]; } dash_profile;
@@ -84,6 +98,7 @@ typedef struct {
   exr_pdf_font_session *font_session;
   exr_pdf_last_resource last_resource;
   struct { const exr_pdf_font *font; exr_pdf_character ch; } simple[256];
+  struct { const exr_pdf_font *font; uint32_t cid; unsigned char valid; } empty_glyph[128];
   cached_color colors[128]; size_t color_count,color_bytes;exr_raster_work local_color_work,*color_work;
   uint32_t default_resources;unsigned checked_defaults;
   const exr_pdf_colorspace *defaults[5];
@@ -378,6 +393,7 @@ typedef struct { double offset,baseline; int placed,painted; } text_run;
 static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int last,
                        text_run *run,exr_error *error) {
   size_t n,at=0; const unsigned char *data=exr_pdf_bytes(arena,string,&n); const exr_pdf_font_info *font;
+  int paint_only=r->graphics && !r->marks && r->font_session && r->font_session->glyph_paint_only;
   if(!data || exr_pdf_value_at(arena,string)->kind!=EXR_PDF_STRING || !r->state.font) return exr_fail(error,EXR_FORMAT,"PDF text needs a string and selected font");
   font=exr_pdf_font_description(r->state.font);
   int hatch=hatch_run(r,font,data,n);
@@ -387,7 +403,7 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
   const double *t=r->matrix;
   int steady=r->graphics && !r->marks && !r->space.font && !font->vertical && font->kind!=EXR_PDF_TYPE3 &&
     (!r->control || (!r->control->progress && !r->control->cancelled)) &&
-    t[0]>0 && t[0]<=1e12 && t[3]>0 && t[3]<=1e12 && t[1]==0 && t[2]==0 &&
+    t[0]!=0 && fabs(t[0])<=1e12 && t[3]!=0 && fabs(t[3])<=1e12 && t[1]==0 && t[2]==0 &&
     !signbit(t[1]) && !signbit(t[2]) && fabs(t[5])>=1e-12 && fabs(t[5])<=1e12 &&
     !(_mm_getcsr()&0xe040u);
 #else
@@ -401,11 +417,15 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
     if(r->sequence==EXR_MAX_ITEMS) return exr_fail(error,EXR_LIMIT,"PDF page glyph budget exceeded");
     if(!(r->sequence&255) && exr_control_cancel(r->control,error)!=EXR_OK) return error->code;
     unsigned byte=data[at];
+    int skip_empty=0;
     if(!font->composite && r->simple[byte].font==r->state.font) {
       g->character=r->simple[byte].ch;
       at++;
     } else {
-      if(exr_pdf_font_next(r->state.font,data,n,&at,&g->character,error)!=EXR_OK) return error->code;
+      exr_status glyph_status=paint_only
+        ? exr_pdf_font_next_paint(r->state.font,data,n,&at,&g->character,error)
+        : exr_pdf_font_next(r->state.font,data,n,&at,&g->character,error);
+      if(glyph_status!=EXR_OK) return error->code;
       if(!font->composite) {
         r->simple[byte].font=r->state.font;
         r->simple[byte].ch=g->character;
@@ -438,6 +458,12 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
       paint_state(r,&g->paint);
       run->painted=r->graphics && !r->marks && !r->space.font && font->kind!=EXR_PDF_TYPE3;
     }
+    if(paint_only && font->composite) {
+      uint32_t slot=((g->character.cid*2654435761u)^(uint32_t)((uintptr_t)r->state.font>>4))&127u;
+      if(r->empty_glyph[slot].valid && r->empty_glyph[slot].font==r->state.font &&
+         r->empty_glyph[slot].cid==g->character.cid) skip_empty=1;
+    }
+    g->paint_empty=0;
     spacing=r->state.char_space+(g->character.text.code_bytes==1 && g->character.text.code==32 ? r->state.word_space : 0);
     advance=(font->vertical ? g->character.vertical_advance : g->character.width)*r->state.size/1000+spacing;
     g->separator=r->graphics ? 0 : text_separator(r,g,font,advance);
@@ -450,7 +476,17 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
       marked_content *m=r->marks;
       r->space=*g; m->space_depth=m->depth;
       memcpy(m->space_stack,m->stack,m->depth*sizeof(*m->stack));
-    } else if((status=emit_glyph(r,g,error))!=EXR_OK) return status;
+    } else if(!skip_empty) {
+      status=emit_glyph(r,g,error); if(status!=EXR_OK) return status;
+      if(paint_only && g->paint_empty && font->composite) {
+        uint32_t slot=((g->character.cid*2654435761u)^(uint32_t)((uintptr_t)r->state.font>>4))&127u;
+        r->empty_glyph[slot].font=r->state.font; r->empty_glyph[slot].cid=g->character.cid;
+        r->empty_glyph[slot].valid=1;
+      }
+    } else {
+      if(r->callbacks.work && !exr_vector_work(r->callbacks.work,1))
+        return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
+    }
     /* A CharProc can reuse the glyph scratch once its CTM is computed. */
     if(r->graphics && !r->hidden && font->kind==EXR_PDF_TYPE3 && r->state.mode!=3 && r->state.mode!=7) {
       if((status=type3(r,g,last && at==n,error))!=EXR_OK) return status;
@@ -722,13 +758,17 @@ invalid:
   return exr_fail(error,EXR_FORMAT,"Invalid PDF line style or alpha graphics state");
 }
 static exr_status append_path(content_reader *r,exr_vector_verb verb,const exr_vector_point *points,exr_error *error) {
-  content_path *path=&r->path; size_t old=path->capacity,next=old ? old*2 : 64; unsigned count=verb==EXR_VECTOR_CUBIC ? 3 : verb==EXR_VECTOR_CLOSE ? 0 : 1;
+  content_path *path=&r->path; size_t old=path->capacity; unsigned count=verb==EXR_VECTOR_CUBIC ? 3 : verb==EXR_VECTOR_CLOSE ? 0 : 1;
   exr_vector_segment segment={0}; unsigned i;
   if(verb!=EXR_VECTOR_MOVE && !path->has_point) return exr_fail(error,EXR_FORMAT,"PDF path command has no current point");
   if(path->count==1048576) return exr_fail(error,EXR_LIMIT,"PDF path exceeds one million commands");
-  if(path->count==old && (next-old)*sizeof(segment)>EXR_MAX_INPUT-r->path_bytes) return exr_fail(error,EXR_LIMIT,"PDF active path storage exceeds 128 MiB");
-  if(!exr_grow((void **)&path->segments,&path->capacity,path->count+1,sizeof(segment))) return exr_fail(error,EXR_MEMORY,"PDF path allocation failed");
-  r->path_bytes+=(path->capacity-old)*sizeof(segment); segment.verb=verb;
+  if(path->count==old) {
+    size_t next=old ? old*2 : 64;
+    if((next-old)*sizeof(segment)>EXR_MAX_INPUT-r->path_bytes) return exr_fail(error,EXR_LIMIT,"PDF active path storage exceeds 128 MiB");
+    if(!exr_grow((void **)&path->segments,&path->capacity,path->count+1,sizeof(segment))) return exr_fail(error,EXR_MEMORY,"PDF path allocation failed");
+    r->path_bytes+=(path->capacity-old)*sizeof(segment);
+  }
+  segment.verb=verb;
   for(i=0;i<count;i++) segment.points[i]=points[i];
   path->segments[path->count++]=segment;
   if(verb==EXR_VECTOR_CLOSE) path->current=path->start;
@@ -787,126 +827,241 @@ static exr_status finish_path(content_reader *r,unsigned flags,exr_vector_rule r
   if(status==EXR_OK && r->path.pending_clip) status=path_event(r,r->path.segments,r->path.count,EXR_PDF_CLIP,r->path.clip_rule,error);
   r->path.count=0; r->path.has_point=r->path.pending_clip=0; return status;
 }
+enum {
+  OP_UNKNOWN=0,
+  OP_BI,OP_q,OP_Q,OP_BT,OP_ET,OP_BX,OP_EX,OP_cm,OP_gs,OP_Do,
+  OP_Tf,OP_Tj,OP_quote,OP_dquote,OP_TJ,OP_Tm,OP_Td,OP_TD,OP_Tstar,
+  OP_Tc,OP_Tw,OP_Tz,OP_TL,OP_Ts,OP_Tr,OP_d0,OP_d1,OP_BMC,OP_BDC,OP_EMC,OP_MP,OP_DP,OP_i,
+  OP_w,OP_J,OP_j,OP_M,OP_d,OP_ri,
+  OP_G,OP_g,OP_RG,OP_rg,OP_K,OP_k,OP_SC,OP_sc,OP_SCN,OP_scn,
+  OP_CS,OP_cs,OP_W,OP_Wstar,
+  OP_S,OP_s,OP_f,OP_F,OP_fstar,OP_B,OP_Bstar,OP_b,OP_bstar,OP_n,
+  OP_m,OP_l,OP_c,OP_v,OP_y,OP_h,OP_re,OP_sh
+};
+/* Content operators are short ASCII tokens. Dispatch once by code so the
+   interpreter does not run dozens of strcmp calls per operand group. */
+static unsigned op_code(const char *s) {
+  unsigned char c=(unsigned char)s[0];
+  if(!c) return OP_UNKNOWN;
+  switch(c) {
+    case 'q': return s[1] ? OP_UNKNOWN : OP_q;
+    case 'Q': return s[1] ? OP_UNKNOWN : OP_Q;
+    case 'B':
+      if(!s[1]) return OP_B;
+      if(s[1]=='*' && !s[2]) return OP_Bstar;
+      if(s[1]=='I' && !s[2]) return OP_BI;
+      if(s[1]=='T' && !s[2]) return OP_BT;
+      if(s[1]=='X' && !s[2]) return OP_BX;
+      if(s[1]=='D' && s[2]=='C' && !s[3]) return OP_BDC;
+      if(s[1]=='M' && s[2]=='C' && !s[3]) return OP_BMC;
+      return OP_UNKNOWN;
+    case 'b':
+      if(!s[1]) return OP_b;
+      return s[1]=='*' && !s[2] ? OP_bstar : OP_UNKNOWN;
+    case 'c':
+      if(!s[1]) return OP_c;
+      if(s[1]=='m' && !s[2]) return OP_cm;
+      return s[1]=='s' && !s[2] ? OP_cs : OP_UNKNOWN;
+    case 'C': return s[1]=='S' && !s[2] ? OP_CS : OP_UNKNOWN;
+    case 'd':
+      if(!s[1]) return OP_d;
+      if(s[1]=='0' && !s[2]) return OP_d0;
+      if(s[1]=='1' && !s[2]) return OP_d1;
+      return OP_UNKNOWN;
+    case 'D':
+      if(s[1]=='o' && !s[2]) return OP_Do;
+      return s[1]=='P' && !s[2] ? OP_DP : OP_UNKNOWN;
+    case 'E':
+      if(s[1]=='T' && !s[2]) return OP_ET;
+      if(s[1]=='X' && !s[2]) return OP_EX;
+      return s[1]=='M' && s[2]=='C' && !s[3] ? OP_EMC : OP_UNKNOWN;
+    case 'f':
+      if(!s[1]) return OP_f;
+      return s[1]=='*' && !s[2] ? OP_fstar : OP_UNKNOWN;
+    case 'F': return s[1] ? OP_UNKNOWN : OP_F;
+    case 'g':
+      if(!s[1]) return OP_g;
+      return s[1]=='s' && !s[2] ? OP_gs : OP_UNKNOWN;
+    case 'G': return s[1] ? OP_UNKNOWN : OP_G;
+    case 'h': return s[1] ? OP_UNKNOWN : OP_h;
+    case 'i': return s[1] ? OP_UNKNOWN : OP_i;
+    case 'j': return s[1] ? OP_UNKNOWN : OP_j;
+    case 'J': return s[1] ? OP_UNKNOWN : OP_J;
+    case 'k': return s[1] ? OP_UNKNOWN : OP_k;
+    case 'K': return s[1] ? OP_UNKNOWN : OP_K;
+    case 'l': return s[1] ? OP_UNKNOWN : OP_l;
+    case 'm': return s[1] ? OP_UNKNOWN : OP_m;
+    case 'M':
+      if(!s[1]) return OP_M;
+      return s[1]=='P' && !s[2] ? OP_MP : OP_UNKNOWN;
+    case 'n': return s[1] ? OP_UNKNOWN : OP_n;
+    case 'r':
+      if(s[1]=='i' && !s[2]) return OP_ri;
+      if(s[1]=='e' && !s[2]) return OP_re;
+      return s[1]=='g' && !s[2] ? OP_rg : OP_UNKNOWN;
+    case 'R': return s[1]=='G' && !s[2] ? OP_RG : OP_UNKNOWN;
+    case 's':
+      if(!s[1]) return OP_s;
+      if(s[1]=='c' && !s[2]) return OP_sc;
+      if(s[1]=='c' && s[2]=='n' && !s[3]) return OP_scn;
+      return s[1]=='h' && !s[2] ? OP_sh : OP_UNKNOWN;
+    case 'S':
+      if(!s[1]) return OP_S;
+      if(s[1]=='C' && !s[2]) return OP_SC;
+      return s[1]=='C' && s[2]=='N' && !s[3] ? OP_SCN : OP_UNKNOWN;
+    case 'T':
+      if(s[1]=='f' && !s[2]) return OP_Tf;
+      if(s[1]=='j' && !s[2]) return OP_Tj;
+      if(s[1]=='J' && !s[2]) return OP_TJ;
+      if(s[1]=='m' && !s[2]) return OP_Tm;
+      if(s[1]=='d' && !s[2]) return OP_Td;
+      if(s[1]=='D' && !s[2]) return OP_TD;
+      if(s[1]=='*' && !s[2]) return OP_Tstar;
+      if(s[1]=='c' && !s[2]) return OP_Tc;
+      if(s[1]=='w' && !s[2]) return OP_Tw;
+      if(s[1]=='z' && !s[2]) return OP_Tz;
+      if(s[1]=='L' && !s[2]) return OP_TL;
+      if(s[1]=='s' && !s[2]) return OP_Ts;
+      return s[1]=='r' && !s[2] ? OP_Tr : OP_UNKNOWN;
+    case 'v': return s[1] ? OP_UNKNOWN : OP_v;
+    case 'w': return s[1] ? OP_UNKNOWN : OP_w;
+    case 'W':
+      if(!s[1]) return OP_W;
+      return s[1]=='*' && !s[2] ? OP_Wstar : OP_UNKNOWN;
+    case 'y': return s[1] ? OP_UNKNOWN : OP_y;
+    case '\'': return s[1] ? OP_UNKNOWN : OP_quote;
+    case '"': return s[1] ? OP_UNKNOWN : OP_dquote;
+    default: return OP_UNKNOWN;
+  }
+}
+static int color_op(unsigned op) {
+  return (op>=OP_G && op<=OP_scn) || op==OP_CS || op==OP_cs;
+}
 static exr_status shading_operation(content_reader *r,uint32_t shading,exr_error *error);
-static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,int *handled,exr_error *error) {
+static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const char *name,unsigned op,
+                                      const uint32_t *values,size_t count,int *handled,exr_error *error) {
   double numbers[EXR_PDF_MAX_COLORANTS]; size_t i,expected; exr_vector_point points[4]; exr_vector_verb verb; uint32_t id;
   *handled=1;
-  if(!strcmp(name,"w") || !strcmp(name,"J") || !strcmp(name,"j") || !strcmp(name,"M")) {
-    if(count!=1 || !numeric(arena,values[0],&numbers[0]) || !line_parameter(r,name,numbers[0])) goto invalid;
-    return EXR_OK;
-  }
-  if(!strcmp(name,"d")) { if(count!=2) goto invalid; return set_dash(r,arena,values[0],values[1],error); }
-  if(!strcmp(name,"ri")) {
-    const exr_pdf_value *v; unsigned intent;
-    if(count!=1 || !(v=exr_pdf_value_at(arena,values[0])) || v->kind!=EXR_PDF_NAME) goto invalid;
-    if(!rendering_intent(arena,values[0],&intent)) intent=1;
-    return set_rendering_intent(r,intent,error);
-  }
-  if(!strcmp(name,"G") || !strcmp(name,"g") || !strcmp(name,"RG") || !strcmp(name,"rg") || !strcmp(name,"K") || !strcmp(name,"k") ||
-     !strcmp(name,"SC") || !strcmp(name,"sc") || !strcmp(name,"SCN") || !strcmp(name,"scn")) {
-    int stroke=name[0]>='A' && name[0]<='Z'; exr_pdf_color *color=stroke ? &r->state.paint.stroke : &r->state.paint.fill;
-    content_color *source=stroke ? &r->state.stroke : &r->state.fill;
-    if(name[0]!='S' && name[0]!='s') {
-      color->space=(name[0]=='G' || name[0]=='g') ? EXR_PDF_DEVICE_GRAY :
-                   (name[0]=='R' || name[0]=='r') ? EXR_PDF_DEVICE_RGB : EXR_PDF_DEVICE_CMYK;
-      if(select_device(r,color->space,source,error)!=EXR_OK) return error->code;
+  switch(op) {
+    case OP_w: case OP_J: case OP_j: case OP_M:
+      if(count!=1 || !numeric(arena,values[0],&numbers[0]) || !line_parameter(r,name,numbers[0])) goto invalid;
+      return EXR_OK;
+    case OP_d:
+      if(count!=2) goto invalid;
+      return set_dash(r,arena,values[0],values[1],error);
+    case OP_ri: {
+      const exr_pdf_value *v; unsigned intent;
+      if(count!=1 || !(v=exr_pdf_value_at(arena,values[0])) || v->kind!=EXR_PDF_NAME) goto invalid;
+      if(!rendering_intent(arena,values[0],&intent)) intent=1;
+      return set_rendering_intent(r,intent,error);
     }
-    if(count!=(source->space ? exr_pdf_colorspace_components(source->space) : (size_t)color->space)) goto invalid;
-    for(i=0;i<count;i++) if(!numeric(arena,values[i],&numbers[i])) goto invalid;
-    if(source->space) {
-      memcpy(source->values,numbers,count*sizeof(double));
-      return convert_color(r,source,color,error);
-    }
-    for(i=0;i<count;i++) color->values[i]=fmax(0,fmin(1,numbers[i]));
-    for(;i<4;i++) color->values[i]=0;
-    return EXR_OK;
-  }
-  if(!strcmp(name,"CS") || !strcmp(name,"cs")) {
-    int stroke=!strcmp(name,"CS"); exr_pdf_color *color=stroke ? &r->state.paint.stroke : &r->state.paint.fill;
-    content_color *source=stroke ? &r->state.stroke : &r->state.fill;
-    if(count!=1) goto invalid;
-    source->space=NULL;
-    if(device_space(arena,values[0],&color->space)) {
-      if(select_device(r,color->space,source,error)!=EXR_OK) return error->code;
-    } else {
-      exr_pdf_color_space device;
-      if(resource(r,arena,values[0],"ColorSpace",&id,error)!=EXR_OK || color_model(r,id,0,&source->space,error)!=EXR_OK) return error->code;
-      device=exr_pdf_colorspace_device(source->space);
-      if(device) { color->space=device; source->space=NULL; }
-    }
-    memset(color->values,0,sizeof(color->values));
-    if(source->space) {
-      exr_pdf_colorspace_initial(source->space,source->values);
-      return convert_color(r,source,color,error);
-    }
-    if(color->space==EXR_PDF_DEVICE_CMYK) color->values[3]=1;
-    return EXR_OK;
-  }
-  if(!strcmp(name,"W") || !strcmp(name,"W*")) {
-    if(count || r->inside) goto invalid;
-    r->path.pending_clip=1; r->path.clip_rule=!strcmp(name,"W*") ? EXR_VECTOR_EVENODD : EXR_VECTOR_NONZERO; return EXR_OK;
-  }
-  if(!strcmp(name,"S") || !strcmp(name,"s") || !strcmp(name,"f") || !strcmp(name,"F") || !strcmp(name,"f*") ||
-     !strcmp(name,"B") || !strcmp(name,"B*") || !strcmp(name,"b") || !strcmp(name,"b*") || !strcmp(name,"n")) {
-    unsigned flags=0; exr_vector_rule rule=strchr(name,'*') ? EXR_VECTOR_EVENODD : EXR_VECTOR_NONZERO;
-    if(count || r->inside) goto invalid;
-    if((name[0]=='s' || name[0]=='b') && r->path.has_point && append_path(r,EXR_VECTOR_CLOSE,NULL,error)!=EXR_OK) return error->code;
-    if(name[0]=='S' || name[0]=='s' || name[0]=='B' || name[0]=='b') flags|=EXR_PDF_STROKE;
-    if(name[0]=='f' || name[0]=='F' || name[0]=='B' || name[0]=='b') flags|=EXR_PDF_FILL;
-    return finish_path(r,flags,rule,error);
-  }
-  if(!strcmp(name,"m") || !strcmp(name,"l") || !strcmp(name,"c") || !strcmp(name,"v") || !strcmp(name,"y") || !strcmp(name,"h") || !strcmp(name,"re")) {
-    expected=!strcmp(name,"h") ? 0 : !strcmp(name,"c") ? 6 : !strcmp(name,"re") || !strcmp(name,"v") || !strcmp(name,"y") ? 4 : 2;
-    if(r->inside || count!=expected) goto invalid;
-    /* Office drawings can store paths in integer EMUs. Permit a larger
-       operand only along a shrinking axis. world_point still validates
-       every transformed coordinate against the normal device limit. */
-    for(i=0;i<count;i++) if(!numeric(arena,values[i],&numbers[i])) {
-      const exr_pdf_value *value=exr_pdf_value_at(arena,values[i]);
-      const double *m=r->state.ctm+2*(i%2);
-      if(!value || value->kind!=EXR_PDF_INT || value->u.integer<INT32_MIN ||
-         value->u.integer>INT32_MAX || hypot(m[0],m[1])>=1) goto invalid;
-      numbers[i]=(double)value->u.integer;
-    }
-    if(!strcmp(name,"h")) return append_path(r,EXR_VECTOR_CLOSE,NULL,error);
-    if(!strcmp(name,"re")) {
-      const double x[4]={numbers[0],numbers[0]+numbers[2],numbers[0]+numbers[2],numbers[0]},y[4]={numbers[1],numbers[1],numbers[1]+numbers[3],numbers[1]+numbers[3]};
-      for(i=0;i<4;i++) if(!world_point(r,x[i],y[i],&points[i])) {
-        /* A producer can use a huge rectangle to mean "no extra clip".
-           The active Form BBox is already clipped in this coordinate system.
-           Only discard the rectangle if W n follows it immediately. */
-        stream_frame *f=r->form_depth ? r->forms[r->form_depth-1] : NULL;
-        if(!f || !f->bounded || r->path.count || r->path.pending_clip ||
-           memcmp(f->form_ctm,r->state.ctm,sizeof(f->form_ctm)) ||
-           fmin(x[0],x[2])>f->bounds[0] || fmax(x[0],x[2])<f->bounds[2] ||
-           fmin(y[0],y[2])>f->bounds[1] || fmax(y[0],y[2])<f->bounds[3]) goto limit;
-        f->cover_clip=1; return EXR_OK;
+    case OP_G: case OP_g: case OP_RG: case OP_rg: case OP_K: case OP_k:
+    case OP_SC: case OP_sc: case OP_SCN: case OP_scn: {
+      int stroke=op==OP_G || op==OP_RG || op==OP_K || op==OP_SC || op==OP_SCN;
+      exr_pdf_color *color=stroke ? &r->state.paint.stroke : &r->state.paint.fill;
+      content_color *source=stroke ? &r->state.stroke : &r->state.fill;
+      if(op!=OP_SC && op!=OP_sc && op!=OP_SCN && op!=OP_scn) {
+        color->space=(op==OP_G || op==OP_g) ? EXR_PDF_DEVICE_GRAY :
+                     (op==OP_RG || op==OP_rg) ? EXR_PDF_DEVICE_RGB : EXR_PDF_DEVICE_CMYK;
+        if(select_device(r,color->space,source,error)!=EXR_OK) return error->code;
       }
-      for(i=0;i<4;i++) if(append_path(r,i ? EXR_VECTOR_LINE : EXR_VECTOR_MOVE,&points[i],error)!=EXR_OK) return error->code;
-      return append_path(r,EXR_VECTOR_CLOSE,NULL,error);
+      if(count!=(source->space ? exr_pdf_colorspace_components(source->space) : (size_t)color->space)) goto invalid;
+      for(i=0;i<count;i++) if(!numeric(arena,values[i],&numbers[i])) goto invalid;
+      if(source->space) {
+        memcpy(source->values,numbers,count*sizeof(double));
+        return convert_color(r,source,color,error);
+      }
+      for(i=0;i<count;i++) color->values[i]=fmax(0,fmin(1,numbers[i]));
+      for(;i<4;i++) color->values[i]=0;
+      return EXR_OK;
     }
-    if(!strcmp(name,"m") || !strcmp(name,"l")) {
-      if(!world_point(r,numbers[0],numbers[1],&points[0])) goto limit;
-      verb=!strcmp(name,"m") ? EXR_VECTOR_MOVE : EXR_VECTOR_LINE; return append_path(r,verb,points,error);
+    case OP_CS: case OP_cs: {
+      int stroke=op==OP_CS; exr_pdf_color *color=stroke ? &r->state.paint.stroke : &r->state.paint.fill;
+      content_color *source=stroke ? &r->state.stroke : &r->state.fill;
+      if(count!=1) goto invalid;
+      source->space=NULL;
+      if(device_space(arena,values[0],&color->space)) {
+        if(select_device(r,color->space,source,error)!=EXR_OK) return error->code;
+      } else {
+        exr_pdf_color_space device;
+        if(resource(r,arena,values[0],"ColorSpace",&id,error)!=EXR_OK || color_model(r,id,0,&source->space,error)!=EXR_OK) return error->code;
+        device=exr_pdf_colorspace_device(source->space);
+        if(device) { color->space=device; source->space=NULL; }
+      }
+      memset(color->values,0,sizeof(color->values));
+      if(source->space) {
+        exr_pdf_colorspace_initial(source->space,source->values);
+        return convert_color(r,source,color,error);
+      }
+      if(color->space==EXR_PDF_DEVICE_CMYK) color->values[3]=1;
+      return EXR_OK;
     }
-    if(!strcmp(name,"v")) {
-      if(!r->path.has_point) goto invalid;
-      points[0]=r->path.current;
-      if(!world_point(r,numbers[0],numbers[1],&points[1]) || !world_point(r,numbers[2],numbers[3],&points[2])) goto limit;
-    } else if(!strcmp(name,"y")) {
-      if(!world_point(r,numbers[0],numbers[1],&points[0]) || !world_point(r,numbers[2],numbers[3],&points[2])) goto limit;
-      points[1]=points[2];
-    } else for(i=0;i<3;i++) if(!world_point(r,numbers[2*i],numbers[2*i+1],&points[i])) goto limit;
-    return append_path(r,EXR_VECTOR_CUBIC,points,error);
+    case OP_W: case OP_Wstar:
+      if(count || r->inside) goto invalid;
+      r->path.pending_clip=1; r->path.clip_rule=op==OP_Wstar ? EXR_VECTOR_EVENODD : EXR_VECTOR_NONZERO; return EXR_OK;
+    case OP_S: case OP_s: case OP_f: case OP_F: case OP_fstar:
+    case OP_B: case OP_Bstar: case OP_b: case OP_bstar: case OP_n: {
+      unsigned flags=0; exr_vector_rule rule=(op==OP_fstar || op==OP_Bstar || op==OP_bstar) ? EXR_VECTOR_EVENODD : EXR_VECTOR_NONZERO;
+      if(count || r->inside) goto invalid;
+      if((op==OP_s || op==OP_b || op==OP_bstar) && r->path.has_point && append_path(r,EXR_VECTOR_CLOSE,NULL,error)!=EXR_OK) return error->code;
+      if(op==OP_S || op==OP_s || op==OP_B || op==OP_Bstar || op==OP_b || op==OP_bstar) flags|=EXR_PDF_STROKE;
+      if(op==OP_f || op==OP_F || op==OP_fstar || op==OP_B || op==OP_Bstar || op==OP_b || op==OP_bstar) flags|=EXR_PDF_FILL;
+      return finish_path(r,flags,rule,error);
+    }
+    case OP_m: case OP_l: case OP_c: case OP_v: case OP_y: case OP_h: case OP_re: {
+      expected=op==OP_h ? 0 : op==OP_c ? 6 : (op==OP_re || op==OP_v || op==OP_y) ? 4 : 2;
+      if(r->inside || count!=expected) goto invalid;
+      /* Office drawings can store paths in integer EMUs. Permit a larger
+         operand only along a shrinking axis. world_point still validates
+         every transformed coordinate against the normal device limit. */
+      for(i=0;i<count;i++) if(!numeric(arena,values[i],&numbers[i])) {
+        const exr_pdf_value *value=exr_pdf_value_at(arena,values[i]);
+        const double *m=r->state.ctm+2*(i%2);
+        if(!value || value->kind!=EXR_PDF_INT || value->u.integer<INT32_MIN ||
+           value->u.integer>INT32_MAX || hypot(m[0],m[1])>=1) goto invalid;
+        numbers[i]=(double)value->u.integer;
+      }
+      if(op==OP_h) return append_path(r,EXR_VECTOR_CLOSE,NULL,error);
+      if(op==OP_re) {
+        const double x[4]={numbers[0],numbers[0]+numbers[2],numbers[0]+numbers[2],numbers[0]},y[4]={numbers[1],numbers[1],numbers[1]+numbers[3],numbers[1]+numbers[3]};
+        for(i=0;i<4;i++) if(!world_point(r,x[i],y[i],&points[i])) {
+          /* A producer can use a huge rectangle to mean "no extra clip".
+             The active Form BBox is already clipped in this coordinate system.
+             Only discard the rectangle if W n follows it immediately. */
+          stream_frame *f=r->form_depth ? r->forms[r->form_depth-1] : NULL;
+          if(!f || !f->bounded || r->path.count || r->path.pending_clip ||
+             memcmp(f->form_ctm,r->state.ctm,sizeof(f->form_ctm)) ||
+             fmin(x[0],x[2])>f->bounds[0] || fmax(x[0],x[2])<f->bounds[2] ||
+             fmin(y[0],y[2])>f->bounds[1] || fmax(y[0],y[2])<f->bounds[3]) goto limit;
+          f->cover_clip=1; return EXR_OK;
+        }
+        for(i=0;i<4;i++) if(append_path(r,i ? EXR_VECTOR_LINE : EXR_VECTOR_MOVE,&points[i],error)!=EXR_OK) return error->code;
+        return append_path(r,EXR_VECTOR_CLOSE,NULL,error);
+      }
+      if(op==OP_m || op==OP_l) {
+        if(!world_point(r,numbers[0],numbers[1],&points[0])) goto limit;
+        verb=op==OP_m ? EXR_VECTOR_MOVE : EXR_VECTOR_LINE; return append_path(r,verb,points,error);
+      }
+      if(op==OP_v) {
+        if(!r->path.has_point) goto invalid;
+        points[0]=r->path.current;
+        if(!world_point(r,numbers[0],numbers[1],&points[1]) || !world_point(r,numbers[2],numbers[3],&points[2])) goto limit;
+      } else if(op==OP_y) {
+        if(!world_point(r,numbers[0],numbers[1],&points[0]) || !world_point(r,numbers[2],numbers[3],&points[2])) goto limit;
+        points[1]=points[2];
+      } else for(i=0;i<3;i++) if(!world_point(r,numbers[2*i],numbers[2*i+1],&points[i])) goto limit;
+      return append_path(r,EXR_VECTOR_CUBIC,points,error);
+    }
+    case OP_sh: {
+      uint32_t shading=EXR_PDF_NONE;
+      if(r->hidden) return EXR_OK;
+      if(count!=1 || resource(r,arena,values[0],"Shading",&shading,error)!=EXR_OK) goto invalid;
+      if(!r->callbacks.shading && !r->callbacks.source) return exr_fail(error,EXR_UNSUPPORTED,"Drawing consumer does not support PDF shadings");
+      return shading_operation(r,shading,error);
+    }
+    default:
+      *handled=0; return EXR_OK;
   }
-  if(!strcmp(name,"sh")) {
-    uint32_t shading=EXR_PDF_NONE;
-    if(r->hidden) return EXR_OK;
-    if(count!=1 || resource(r,arena,values[0],"Shading",&shading,error)!=EXR_OK) goto invalid;
-    if(!r->callbacks.shading && !r->callbacks.source) return exr_fail(error,EXR_UNSUPPORTED,"Drawing consumer does not support PDF shadings");
-    return shading_operation(r,shading,error);
-  }
-  *handled=0; return EXR_OK;
 invalid:
   if(error->code!=EXR_OK) return error->code;
   return exr_fail(error,EXR_FORMAT,"Invalid PDF path, color or line-style operands");
@@ -996,7 +1151,7 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
     r->forms[r->form_depth]=saved;
   }
   status=event(r,EXR_PDF_SAVE,error); if(status!=EXR_OK) return status;
-  saved->id=id; saved->state=r->state; saved->path=r->path;
+  saved->id=id; copy_content_state(&saved->state,&r->state); saved->path=r->path;
   saved->bounded=box && !glyph; saved->cover_clip=0;
   if(saved->bounded) { memcpy(saved->bounds,box,sizeof(saved->bounds)); memcpy(saved->form_ctm,ctm,sizeof(saved->form_ctm)); }
   saved->child=CHILD_NONE; saved->end_text=saved->restores=0;
@@ -1039,7 +1194,7 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
     if(status==EXR_OK && ended!=EXR_OK) { status=ended;*error=r->cleanup; }
   }
   r->path_bytes-=r->path.capacity*sizeof(*r->path.segments); free(r->path.segments); r->path=saved->path;
-  r->form_depth--; r->state=saved->state; r->resources=saved_resources; r->floor=saved_floor; r->depth=saved_depth;
+  r->form_depth--; copy_content_state(&r->state,&saved->state); r->resources=saved_resources; r->floor=saved_floor; r->depth=saved_depth;
   memcpy(r->previous,saved->previous,sizeof(r->previous));
   r->inside=saved_inside; r->positioned=saved_positioned; r->compatibility=saved_compatibility;
   r->type3=saved_type3; r->declared=saved_declared; r->uncolored=saved_uncolored;
@@ -1132,7 +1287,7 @@ static exr_status run_child(content_reader *r,stream_frame *frame,exr_error *err
     status=event(r,EXR_PDF_END_TEXT,error);
   }
   while(status==EXR_OK && frame->restores) {
-    frame->restores--; r->state=r->stack[--r->depth];
+    frame->restores--; copy_content_state(&r->state,&r->stack[--r->depth]);
     status=event(r,EXR_PDF_RESTORE,error);
   }
   return status;
@@ -1228,7 +1383,7 @@ exr_status exr_pdf_layer_hidden(exr_pdf_file *file,uint32_t raw,const exr_contro
     name_is(file,policy,"AnyOff") ? on==n : !on;
   return EXR_OK;
 }
-static exr_status interpret_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
+static exr_status interpret_operation(void *context,exr_pdf_file *arena,const char *name,unsigned op,const uint32_t *values,size_t count,exr_error *error) {
   content_reader *r=context; double numbers[6]; size_t i; uint32_t id;
   stream_frame *frame=r->form_depth ? r->forms[r->form_depth-1] : NULL;
   if(++r->operations>1048576) return exr_fail(error,EXR_LIMIT,"PDF content/Form operation budget exceeded");
@@ -1236,29 +1391,29 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
      coordinate in invisible text. Never install that matrix or synthesize a
      text position. Require a complete metadata-only run through ET. */
   if(r->metadata==META_FONT) {
-    if(strcmp(name,"Tf")) goto limit;
+    if(op!=OP_Tf) goto limit;
     r->metadata=META_STRING; /* ordinary Tf processing still validates the font */
   } else if(r->metadata==META_STRING) {
-    if(strcmp(name,"Tj") || count!=1 || exr_pdf_value_at(arena,values[0])->kind!=EXR_PDF_STRING) goto limit;
+    if(op!=OP_Tj || count!=1 || exr_pdf_value_at(arena,values[0])->kind!=EXR_PDF_STRING) goto limit;
     size_t length;
     const unsigned char *text=exr_pdf_bytes(arena,values[0],&length);
     if(!text || length<20 || memcmp(text,"<latexit ",9) || memcmp(text+length-10,"</latexit>",10)) goto limit;
     r->metadata=META_END;
     return EXR_OK;
   } else if(r->metadata==META_END) {
-    if(strcmp(name,"ET")) goto limit;
+    if(op!=OP_ET) goto limit;
     r->metadata=META_NONE;
   }
   if(frame && frame->cover_clip) {
-    if(!count && frame->cover_clip==1 && (!strcmp(name,"W") || !strcmp(name,"W*"))) {
+    if(!count && frame->cover_clip==1 && (op==OP_W || op==OP_Wstar)) {
       frame->cover_clip=2; return EXR_OK;
     }
-    if(!count && frame->cover_clip==2 && !strcmp(name,"n")) { frame->cover_clip=0; return EXR_OK; }
+    if(!count && frame->cover_clip==2 && op==OP_n) { frame->cover_clip=0; return EXR_OK; }
     return exr_fail(error,EXR_LIMIT,"PDF path coordinate budget exceeded");
   }
   if(frame && frame->child) {
-    if(!count && r->inside && !frame->end_text && !strcmp(name,"ET")) { frame->end_text=1; return EXR_OK; }
-    if(!count && (!r->inside || frame->end_text) && r->depth>r->floor+frame->restores && !strcmp(name,"Q")) {
+    if(!count && r->inside && !frame->end_text && op==OP_ET) { frame->end_text=1; return EXR_OK; }
+    if(!count && (!r->inside || frame->end_text) && r->depth>r->floor+frame->restores && op==OP_Q) {
       frame->restores++; return EXR_OK;
     }
     exr_status status=run_child(r,frame,error);
@@ -1267,10 +1422,10 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
   /* Hidden marked content still advances the text matrix and applies
      state changes. Suppress only paint, including nested objects. */
   if(r->layers && r->layers->count) {
-    if(!strcmp(name,"EMC")) { if(r->hidden) r->hidden--; return EXR_OK; }
-    if(!strcmp(name,"BDC") || !strcmp(name,"BMC")) {
+    if(op==OP_EMC) { if(r->hidden) r->hidden--; return EXR_OK; }
+    if(op==OP_BDC || op==OP_BMC) {
       if(r->hidden) r->hidden++;
-      else if(count==2 && !strcmp(name,"BDC") && name_is(arena,values[0],"OC")) {
+      else if(count==2 && op==OP_BDC && name_is(arena,values[0],"OC")) {
         if(lookup_resource(r,arena,values[1],"Properties",&id,NULL,1,error)!=EXR_OK) return error->code;
         return exr_pdf_layer_hidden(r->file,id,r->control,&r->operations,&r->hidden,error);
       }
@@ -1279,17 +1434,17 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
   }
   if(r->marks) {
     marked_content *m=r->marks;
-    if(r->space.font && !strcmp(name,"ET")) {
+    if(r->space.font && op==OP_ET) {
       exr_status status=flush_space(r,NULL,error);
       if(status!=EXR_OK) return status;
     }
-    if(!strcmp(name,"BMC")) return begin_mark(r,arena,EXR_PDF_NONE,error);
-    if(!strcmp(name,"BDC")) {
+    if(op==OP_BMC) return begin_mark(r,arena,EXR_PDF_NONE,error);
+    if(op==OP_BDC) {
       /* A malformed tag still needs a stack entry for its matching EMC. */
       const exr_pdf_value *tag=count==2 ? exr_pdf_value_at(arena,values[0]) : NULL;
       return begin_mark(r,arena,tag && tag->kind==EXR_PDF_NAME ? values[1] : EXR_PDF_NONE,error);
     }
-    if(!strcmp(name,"EMC")) {
+    if(op==OP_EMC) {
       if(m->depth>m->floor) {
         size_t index=m->stack[--m->depth];
         if(index!=SIZE_MAX) m->ranges[index].end=m->cursor->end;
@@ -1297,8 +1452,8 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
       return EXR_OK;
     }
   }
-  if(!strcmp(name,"d0") || !strcmp(name,"d1")) {
-    int uncolored=!strcmp(name,"d1");
+  if(op==OP_d0 || op==OP_d1) {
+    int uncolored=op==OP_d1;
     if(!r->type3 || r->declared || count!=(uncolored ? 6u : 2u)) goto invalid;
     for(i=0;i<count;i++) if(!numeric(arena,values[i],numbers+i)) goto invalid;
     if(numbers[1]!=0 || (uncolored && numbers[2]>numbers[4])) goto invalid;
@@ -1311,17 +1466,16 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
   if(r->type3 && !r->declared) return exr_fail(error,EXR_FORMAT,"PDF Type3 CharProc must start with d0 or d1");
   if(r->type3 && r->declared==2) goto invalid;
   if(r->uncolored) {
-    const char *colors[]={"G","g","RG","rg","K","k","CS","cs","SC","sc","SCN","scn"};
-    for(i=0;i<sizeof(colors)/sizeof(*colors);i++) if(!strcmp(name,colors[i])) return exr_fail(error,EXR_FORMAT,"Uncolored PDF Type3 CharProc cannot set colors");
+    if(color_op(op)) return exr_fail(error,EXR_FORMAT,"Uncolored PDF Type3 CharProc cannot set colors");
   }
   /* Saves, matrices, XObjects and text operators have their own
      handlers below. Keep them out of the path and paint dispatcher. */
   if(r->graphics && name[0]!='q' && name[0]!='Q' && name[0]!='T' &&
-     strcmp(name,"cm") && strcmp(name,"Do")) {
-    int handled; exr_status status=graphics_operation(r,arena,name,values,count,&handled,error);
+     op!=OP_cm && op!=OP_Do) {
+    int handled; exr_status status=graphics_operation(r,arena,name,op,values,count,&handled,error);
     if(status!=EXR_OK || handled) return status;
   }
-  if(!strcmp(name,"BI")) {
+  if(op==OP_BI) {
     if(r->hidden) return EXR_OK;
     paint_state(r,&r->event_paint);
     if(r->inside || count!=1 || exr_pdf_value_at(arena,values[0])->kind!=EXR_PDF_STREAM) goto invalid;
@@ -1331,19 +1485,19 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
     }
     return r->callbacks.image ? r->callbacks.image(r->context,arena,values[0],r->file,r->resources,&r->event_paint,error) : EXR_OK;
   }
-  if(!strcmp(name,"q")) { if(count) goto invalid; if(r->depth==128) goto limit; r->stack[r->depth++]=r->state; return event(r,EXR_PDF_SAVE,error); }
-  if(!strcmp(name,"Q")) { if(count || r->depth==r->floor) goto invalid; r->state=r->stack[--r->depth]; return event(r,EXR_PDF_RESTORE,error); }
-  if(!strcmp(name,"BT")) { if(count || r->inside) goto invalid; r->inside=1; r->positioned=1; identity(r->matrix); identity(r->line); return event(r,EXR_PDF_BEGIN_TEXT,error); }
-  if(!strcmp(name,"ET")) { if(count || !r->inside) goto invalid; r->inside=0; return event(r,EXR_PDF_END_TEXT,error); }
-  if(!strcmp(name,"BX")) { if(count) goto invalid; if(r->compatibility==128) goto limit; r->compatibility++; return EXR_OK; }
-  if(!strcmp(name,"EX")) { if(count || !r->compatibility) goto invalid; r->compatibility--; return EXR_OK; }
-  if(!strcmp(name,"cm")) {
+  if(op==OP_q) { if(count) goto invalid; if(r->depth==128) goto limit; copy_content_state(&r->stack[r->depth++],&r->state); return event(r,EXR_PDF_SAVE,error); }
+  if(op==OP_Q) { if(count || r->depth==r->floor) goto invalid; copy_content_state(&r->state,&r->stack[--r->depth]); return event(r,EXR_PDF_RESTORE,error); }
+  if(op==OP_BT) { if(count || r->inside) goto invalid; r->inside=1; r->positioned=1; identity(r->matrix); identity(r->line); return event(r,EXR_PDF_BEGIN_TEXT,error); }
+  if(op==OP_ET) { if(count || !r->inside) goto invalid; r->inside=0; return event(r,EXR_PDF_END_TEXT,error); }
+  if(op==OP_BX) { if(count) goto invalid; if(r->compatibility==128) goto limit; r->compatibility++; return EXR_OK; }
+  if(op==OP_EX) { if(count || !r->compatibility) goto invalid; r->compatibility--; return EXR_OK; }
+  if(op==OP_cm) {
     if(count!=6) goto invalid;
     for(i=0;i<6;i++) if(!numeric(arena,values[i],&numbers[i])) goto invalid;
     if(!multiply(r->state.ctm,r->state.ctm,numbers)) goto limit;
     return EXR_OK;
   }
-  if(!strcmp(name,"gs")) {
+  if(op==OP_gs) {
     uint32_t font,at,size_id; const exr_pdf_value *v; double size;
     if(count!=1 || exr_pdf_value_at(arena,values[0])->kind!=EXR_PDF_NAME ||
        lookup_resource(r,arena,values[0],"ExtGState",&id,NULL,1,error)!=EXR_OK) goto invalid;
@@ -1365,7 +1519,7 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
        resolved(r->file,at,&id,error)!=EXR_OK || resolved(r->file,size_id,&size_id,error)!=EXR_OK || !numeric(r->file,size_id,&size)) goto invalid;
     return select_font(r,id,size,error);
   }
-  if(!strcmp(name,"Do")) {
+  if(op==OP_Do) {
     uint32_t subtype,object=0;
     if(r->hidden) return EXR_OK;
     if(r->inside || count!=1 || lookup_resource(r,arena,values[0],"XObject",&id,r->marks ? &object : NULL,0,error)!=EXR_OK) goto invalid;
@@ -1396,23 +1550,23 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
     }
     return exr_fail(error,EXR_FORMAT,"Unsupported PDF text XObject subtype");
   }
-  if(!strcmp(name,"Tf")) {
+  if(op==OP_Tf) {
     /* Font selection outside BT/ET is malformed; it only changes text state. */
     if(count!=2 || !numeric(arena,values[1],&numbers[0])) goto invalid;
     if(resource(r,arena,values[0],"Font",&id,error)!=EXR_OK) return error->code;
     return select_font(r,id,numbers[0],error);
   }
-  if(!strcmp(name,"Tj") || !strcmp(name,"'") || !strcmp(name,"\"")) {
-    size_t expected=!strcmp(name,"\"") ? 3 : 1;
+  if(op==OP_Tj || op==OP_quote || op==OP_dquote) {
+    size_t expected=op==OP_dquote ? 3 : 1;
     if(!r->inside || count!=expected) goto invalid;
     if(expected==3) {
       if(!numeric(arena,values[0],&r->state.word_space) || !numeric(arena,values[1],&r->state.char_space)) goto invalid;
     }
-    if(strcmp(name,"Tj") && !new_line(r,0,-r->state.leading)) goto limit;
+    if(op!=OP_Tj && !new_line(r,0,-r->state.leading)) goto limit;
     text_run run={0};
     return show(r,arena,values[count-1],1,&run,error);
   }
-  if(!strcmp(name,"TJ")) {
+  if(op==OP_TJ) {
     text_run run={0};
     const exr_pdf_value *v; uint32_t at;
     if(!r->inside || count!=1 || !(v=exr_pdf_value_at(arena,values[0])) || v->kind!=EXR_PDF_ARRAY || !r->state.font) goto invalid;
@@ -1429,8 +1583,8 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
     }
     return EXR_OK;
   }
-  if(!strcmp(name,"Tm") || !strcmp(name,"Td") || !strcmp(name,"TD") || !strcmp(name,"T*")) {
-    size_t expected=!strcmp(name,"Tm") ? 6 : !strcmp(name,"T*") ? 0 : 2;
+  if(op==OP_Tm || op==OP_Td || op==OP_TD || op==OP_Tstar) {
+    size_t expected=op==OP_Tm ? 6 : op==OP_Tstar ? 0 : 2;
     if(!r->inside || count!=expected) goto invalid;
     /* A tiny text matrix can express ordinary page positions as very
        large Td/TD operands. Check their displacement in text space. */
@@ -1449,26 +1603,24 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
         fabs(r->line[1]*numbers[0]+r->line[3]*numbers[1])>1e7)) goto invalid;
     if(expected==6) { r->positioned=1; memcpy(r->matrix,numbers,sizeof(numbers)); memcpy(r->line,numbers,sizeof(numbers)); }
     else {
-      if(!strcmp(name,"TD")) r->state.leading=-numbers[1];
+      if(op==OP_TD) r->state.leading=-numbers[1];
       if(!new_line(r,expected ? numbers[0] : 0,expected ? numbers[1] : -r->state.leading)) goto limit;
     }
     return EXR_OK;
   }
-  if(!strcmp(name,"Tc") || !strcmp(name,"Tw") || !strcmp(name,"Tz") || !strcmp(name,"TL") || !strcmp(name,"Ts") || !strcmp(name,"Tr")) {
+  if(op==OP_Tc || op==OP_Tw || op==OP_Tz || op==OP_TL || op==OP_Ts || op==OP_Tr) {
     /* Text state outside BT/ET is malformed but common; it stays harmless as
        long as no showing operator runs. */
     if(count!=1 || !numeric(arena,values[0],&numbers[0])) goto invalid;
-    if(!strcmp(name,"Tc")) r->state.char_space=numbers[0];
-    else if(!strcmp(name,"Tw")) r->state.word_space=numbers[0];
-    else if(!strcmp(name,"Tz")) r->state.scale=numbers[0]/100;
-    else if(!strcmp(name,"TL")) r->state.leading=numbers[0];
-    else if(!strcmp(name,"Ts")) r->state.rise=numbers[0];
+    if(op==OP_Tc) r->state.char_space=numbers[0];
+    else if(op==OP_Tw) r->state.word_space=numbers[0];
+    else if(op==OP_Tz) r->state.scale=numbers[0]/100;
+    else if(op==OP_TL) r->state.leading=numbers[0];
+    else if(op==OP_Ts) r->state.rise=numbers[0];
     else { if(numbers[0]<0 || numbers[0]>7 || floor(numbers[0])!=numbers[0]) goto invalid; r->state.mode=(unsigned)numbers[0]; }
     return EXR_OK;
   }
-  { const char *ignored[]={"m","l","c","v","y","h","re","S","s","f","F","f*","B","B*","b","b*","n","W","W*","w","J","j","M","d","ri","i","G","g","RG","rg","K","k","CS","cs","SC","sc","SCN","scn","sh","d0","d1","BMC","BDC","EMC","MP","DP"};
-    for(i=0;i<sizeof(ignored)/sizeof(*ignored);i++) if(!strcmp(name,ignored[i])) return EXR_OK;
-  }
+  if(op) return EXR_OK;
   if(r->compatibility) return EXR_OK;
 invalid:
   if(error->code!=EXR_OK) return error->code;
@@ -1484,7 +1636,7 @@ static exr_status replay_line(content_reader *r,const compiled_line *line,exr_er
   if(++r->operations>1048576) return exr_fail(error,EXR_LIMIT,"PDF content/Form operation budget exceeded");
   if(!r->graphics) return EXR_OK;
   double alpha=r->state.paint.stroke.alpha;
-  r->state.stroke=line->source;
+  copy_content_color(&r->state.stroke,&line->source);
   r->state.paint.stroke=line->color;
   r->state.paint.stroke.alpha=alpha;
   r->state.paint.line.join=line->join;
@@ -1500,6 +1652,7 @@ static exr_status replay_line(content_reader *r,const compiled_line *line,exr_er
 static exr_status content_operation(void *context,exr_pdf_file *arena,const char *name,const uint32_t *values,size_t count,exr_error *error) {
   static const char *const sequence[]={"CS","SCN","j","J","m","l","S"};
   content_reader *r=context;
+  unsigned op=op_code(name);
   if(r->form_depth && r->curve.id==r->forms[r->form_depth-1]->id && r->curve.step<=13) {
     unsigned i=r->curve.step;
     char op=i<3 ? "jJm"[i] : i<11 ? 'c' : i<13 ? "hB"[i-11] : 0;
@@ -1514,11 +1667,11 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
       }
     }
   }
-  exr_status status=interpret_operation(context,arena,name,values,count,error);
+  exr_status status=interpret_operation(context,arena,name,op,values,count,error);
   if(status==EXR_OK && !r->inside && !r->type3 && !r->compatibility && !r->hidden &&
      !r->path.pending_clip && (r->form_depth || !r->line_step) && r->metadata==META_NONE) {
     double args[32];
-    if((!strcmp(name,"m") || !strcmp(name,"l")) && (!r->graphics || r->path.has_point)) {
+    if((op==OP_m || op==OP_l) && (!r->graphics || r->path.has_point)) {
       unsigned run=exr_pdf_path_run(arena,1,args,&r->line_comparisons);
       if(run) {
         if(++r->operations>1048576) goto budget;
@@ -1530,7 +1683,7 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
         }
         return run&32 ? finish_path(r,EXR_PDF_FILL,EXR_VECTOR_NONZERO,error) : EXR_OK;
       }
-    } else if(!r->path.count && r->depth<128 && (!strcmp(name,"rg") || !strcmp(name,"Q"))) {
+    } else if(!r->path.count && r->depth<128 && (op==OP_rg || op==OP_Q)) {
       for(unsigned j=0;j<16 && exr_pdf_path_run(arena,0,args,&r->line_comparisons);j++) {
         if(++r->operations>1048576) goto budget;
         double previous[6];
@@ -1553,7 +1706,7 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
   }
   if(status!=EXR_OK || r->form_depth || r->type3) return status;
   size_t remaining;
-  if(!strcmp(name,"cm")) {
+  if(op==OP_cm) {
     r->line_step=0;
     if(r->inside || r->compatibility || r->hidden || r->path.count || r->path.pending_clip ||
        exr_pdf_get(r->file,r->resources,"Pattern")!=EXR_PDF_NONE) return EXR_OK;
@@ -1582,7 +1735,7 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
     if(step==6) {
       memcpy(line->bytes,end-length,length);
       line->length=length;
-      line->source=r->state.stroke;
+      copy_content_color(&line->source,&r->state.stroke);
       line->color=r->state.paint.stroke;
       line->intent=r->state.paint.intent;
       line->join=r->state.paint.line.join;
