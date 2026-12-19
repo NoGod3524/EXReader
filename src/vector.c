@@ -11,7 +11,7 @@
 #endif
 
 typedef struct { double x; int winding; } crossing;
-typedef struct { double x0,y0,dy,dx,min_y,max_y,x_est; int winding,pad; } active_edge;
+typedef struct { double x0,y0,dy,dx,min_y,max_y; int winding,pad; } active_edge;
 typedef struct { int32_t first,last; float c_first,c_last; } clamped_span;
 
 static inline unsigned ctz64(uint64_t v) {
@@ -93,7 +93,7 @@ static void sort_crossings(crossing *crossings,size_t n) {
     do { crossings[j]=crossings[j-1];j--; } while(j && next.x<crossings[j-1].x);
     crossings[j]=next;
     moves+=i-j;
-    if(n>64 && moves>n*2) {
+    if(n>128 && moves>n*2) {
       unsigned depth=0;
       for(size_t k=n;k>1;k>>=1) depth+=2;
       intro_crossings(crossings,n,depth);
@@ -606,10 +606,10 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
     int build_coverage,keep_coverage;
     status=exr_control_cancel(control,error); if(status!=EXR_OK) goto done;
     {
-      /* Drop edges ending at or above y+0.125, append new edges for row y, and
-         maintain active edges roughly in x order so per-sample crossing sorts
-         run in near-linear time. Equal crossings are summed as a group, so
-         active-list order does not affect results. */
+      /* Drop edges ending at or above y+0.125 and append new edges for row y.
+         Preserve the surviving order so the per-sample crossing sorts stay
+         close to their previous order. Equal crossings are summed as a group,
+         so correctness does not depend on order. */
       double drop_y=y+0.125;
       size_t r=(size_t)(y-top),first=r ? starts[r-1] : 0,last=starts[r],kept=0;
       for(i=0;i<active_count;i++) {
@@ -625,20 +625,8 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
         active[active_count++]=(active_edge){
           e->x0,e->y0,e->y1-e->y0,e->x1-e->x0,
           upward ? e->y0 : e->y1,upward ? e->y1 : e->y0,
-          upward ? e->x0 : e->x1,upward ? 1 : -1,0
+          upward ? 1 : -1,0
         };
-      }
-      if(active_count>2 && active_count<=256) {
-        size_t moves=0;
-        for(i=1;i<active_count;i++) {
-          if(active[i].x_est<active[i-1].x_est) {
-            active_edge tmp=active[i]; size_t j=i;
-            do { active[j]=active[j-1]; j--; } while(j && tmp.x_est<active[j-1].x_est);
-            active[j]=tmp;
-            moves+=i-j;
-            if(moves>active_count*6) break;
-          }
-        }
       }
     }
     build_coverage=y+.875>=stable_until || !exr_vector_work(work,stable_work);
@@ -681,15 +669,13 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
               double cx0=x0+(s0-y0)/dy*dx,cx1=x0+(s1-y0)/dy*dx,cx2=x0+(s2-y0)/dy*dx,cx3=x0+(s3-y0)/dy*dx;
               c_arr[0][n_arr[0]++]=(crossing){cx0,w}; c_arr[1][n_arr[1]++]=(crossing){cx1,w};
               c_arr[2][n_arr[2]++]=(crossing){cx2,w}; c_arr[3][n_arr[3]++]=(crossing){cx3,w};
-              e->x_est=cx3;
             }
           } else {
-            double x0=e->x0,y0=e->y0,dy=e->dy,dx=e->dx,miny=e->min_y,maxy=e->max_y,last_x=e->x_est;
-            if(s0>=miny && s0<maxy) { last_x=dx==0.0 ? x0 : x0+(s0-y0)/dy*dx; c_arr[0][n_arr[0]++]=(crossing){last_x,w}; }
-            if(s1>=miny && s1<maxy) { last_x=dx==0.0 ? x0 : x0+(s1-y0)/dy*dx; c_arr[1][n_arr[1]++]=(crossing){last_x,w}; }
-            if(s2>=miny && s2<maxy) { last_x=dx==0.0 ? x0 : x0+(s2-y0)/dy*dx; c_arr[2][n_arr[2]++]=(crossing){last_x,w}; }
-            if(s3>=miny && s3<maxy) { last_x=dx==0.0 ? x0 : x0+(s3-y0)/dy*dx; c_arr[3][n_arr[3]++]=(crossing){last_x,w}; }
-            e->x_est=last_x;
+            double x0=e->x0,y0=e->y0,dy=e->dy,dx=e->dx,miny=e->min_y,maxy=e->max_y;
+            if(s0>=miny && s0<maxy) { double cx=dx==0.0 ? x0 : x0+(s0-y0)/dy*dx; c_arr[0][n_arr[0]++]=(crossing){cx,w}; }
+            if(s1>=miny && s1<maxy) { double cx=dx==0.0 ? x0 : x0+(s1-y0)/dy*dx; c_arr[1][n_arr[1]++]=(crossing){cx,w}; }
+            if(s2>=miny && s2<maxy) { double cx=dx==0.0 ? x0 : x0+(s2-y0)/dy*dx; c_arr[2][n_arr[2]++]=(crossing){cx,w}; }
+            if(s3>=miny && s3<maxy) { double cx=dx==0.0 ? x0 : x0+(s3-y0)/dy*dx; c_arr[3][n_arr[3]++]=(crossing){cx,w}; }
           }
         }
         for(sample=0;sample<4;sample++) {
@@ -726,7 +712,6 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
             if(scan>=e->min_y && scan<e->max_y) {
               double cx=e->dx==0.0 ? e->x0 : e->x0+(scan-e->y0)/e->dy*e->dx;
               crossings[n++]=(crossing){cx,e->winding};
-              e->x_est=cx;
             }
           }
           for(i=n;i>1;i=(i+1)/2) levels++;

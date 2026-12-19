@@ -46,6 +46,8 @@ typedef struct {
   const double *encode,*scale,*offset,*linear,*gamma;
   cmsCIEXYZ d50;
   srgb_u8_lut srgb;
+  const cmsUInt16Number *input_table[4],*lab_table[3];
+  cmsUInt32Number input_domain[4],lab_domain[3];
 } display_transform;
 struct exr_icc {
   cmsContext context;cmsHTRANSFORM intents[4];cmsColorSpaceSignature space;
@@ -78,6 +80,37 @@ static inline unsigned char eval_srgb_u8(const srgb_u8_lut *lut,const double *ga
   double r=(float)(v>=lut->knee ? (pow(v,lut->exponent)-gamma[2])/gamma[1] : v/gamma[3]);
   if(!(r>0 && r<=1)) r=fmax(0,fmin(1,r));
   return (unsigned char)floor(r*255.+.5);
+}
+static inline cmsUInt16Number curve16_table(const cmsUInt16Number *table,cmsUInt32Number domain,
+                                            cmsUInt16Number value) {
+  if(value==0xffff || domain==0) return table[domain];
+  int val3=domain*value;
+  val3=val3+((val3+0x7fff)/0xffff);
+  int cell0=val3>>16;
+  int rest=val3&0xFFFFU;
+  cmsS15Fixed16Number y0=table[cell0],y1=table[cell0+1];
+  cmsUInt32Number dif=(cmsUInt32Number)(y1-y0)*(cmsUInt32Number)rest+0x8000;
+  dif=(dif>>16)+(cmsUInt32Number)y0;
+  return (cmsUInt16Number)dif;
+}
+static inline cmsUInt16Number quick_saturate_word(double d) {
+  d+=0.5;
+  if(d<=0) return 0;
+  if(d>=65535.0) return 0xffff;
+  const double magic=68719476736.0*1.5;
+  union { double val; int halves[2]; } temp;
+  temp.val=d-32767.0+magic;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
+  int floor_value=temp.halves[1]>>16;
+#else
+  int floor_value=temp.halves[0]>>16;
+#endif
+  return (cmsUInt16Number)(floor_value+32767);
+}
+static inline float curve_float_table(const cmsUInt16Number *table,cmsUInt32Number domain,float v) {
+  cmsUInt16Number in=quick_saturate_word((double)v*65535.0);
+  cmsUInt16Number out=curve16_table(table,domain,in);
+  return (float)(out/65535.0);
 }
 /* Only the built-in CMYK display profile uses this per-context hook.
    LittleCMS has joined the stages and removed identities. Stop here,
@@ -119,7 +152,20 @@ static cmsBool display_stages(cmsPipeline **lut,cmsUInt32Number intent,cmsUInt32
   }
   if(!(gamma[0]>1 && gamma[1]>.1 && gamma[3]>.01 && gamma[4]>0 && gamma[2]>=0)) return 1;
   p->display=(display_transform){input->TheCurves,lab->TheCurves,grid->Params,encode->Double,
-    adapt->Double,adapt->Offset,linear->Double,gamma,*cmsD50_XYZ(),{0,0,{0},{0}}};
+    adapt->Double,adapt->Offset,linear->Double,gamma,*cmsD50_XYZ(),{0,0,{0},{0}},
+    {0},{0},{0},{0}};
+  for(unsigned k=0;k<4;k++) {
+    cmsUInt32Number n=cmsGetToneCurveEstimatedTableEntries(input->TheCurves[k]);
+    const cmsUInt16Number *table=cmsGetToneCurveEstimatedTable(input->TheCurves[k]);
+    if(!n || !table) return 1;
+    p->display.input_table[k]=table;p->display.input_domain[k]=n-1;
+  }
+  for(unsigned k=0;k<3;k++) {
+    cmsUInt32Number n=cmsGetToneCurveEstimatedTableEntries(lab->TheCurves[k]);
+    const cmsUInt16Number *table=cmsGetToneCurveEstimatedTable(lab->TheCurves[k]);
+    if(!n || !table) return 1;
+    p->display.lab_table[k]=table;p->display.lab_domain[k]=n-1;
+  }
   build_srgb_lut(gamma,&p->display.srgb);
   return 1;
 }
@@ -165,13 +211,13 @@ static void display_batch_u8(const display_transform *d,const double *cmyk,unsig
     cmsUInt16Number in[4],out[3];
     for(unsigned k=0;k<4;k++) {
       float c=(float)fmax(0,fmin(1,cmyk[k]));
-      float value=cmsEvalToneCurveFloat(d->input[k],c);
+      float value=curve_float_table(d->input_table[k],d->input_domain[k],c);
       in[k]=(cmsUInt16Number)(value*65535.+.5);
     }
     d->clut->Interpolation.Lerp16(in,out,d->clut);
     float lab[3],adapted[3];
     for(unsigned k=0;k<3;k++) {
-      float v=(float)(cmsEvalToneCurve16(d->lab[k],out[k])/65535.);
+      float v=(float)(curve16_table(d->lab_table[k],d->lab_domain[k],out[k])/65535.);
       lab[k]=(float)(v*d->encode[4*k]);
     }
     double fy=(lab[0]*100.+16.0)/116.0;
