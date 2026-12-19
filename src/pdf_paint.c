@@ -410,7 +410,7 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
      paint->fill.space!=EXR_PDF_DEVICE_CMYK && paint->stroke.space!=EXR_PDF_DEVICE_CMYK)
     return r->sink.base.clip(r->sink.base.context,segments,count,transform,rule,text_clip!=0,e);
   if(flags==EXR_PDF_FILL && rule==EXR_VECTOR_NONZERO && transform && count<=64 && r->file && r->bitmap_canvas &&
-     r->sink.base.path && r->sink.base.context==r->bitmap_canvas && !r->bitmap_canvas->clip &&
+     r->sink.base.path && !r->bitmap_canvas->clip &&
      !r->bitmap_canvas->cmyk_groups && !r->bitmap_canvas->gray_groups &&
      !r->bitmap_canvas->composite && !r->bitmap_canvas->soft_mask &&
      !r->cmyk_profile && !r->bitmap_canvas->cmyk_profile &&

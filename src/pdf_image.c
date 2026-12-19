@@ -8,6 +8,45 @@
 #include "pdf_raster_internal.h"
 #include "pdf_jpx_internal.h"
 #include <errno.h>
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(_M_X64))
+#include <tmmintrin.h>
+__attribute__((target("ssse3")))
+static void expand_rgb_row(unsigned char *dst,const unsigned char *src,unsigned width) {
+  const __m128i shuffle=_mm_setr_epi8(0,1,2,-1,3,4,5,-1,6,7,8,-1,9,10,11,-1);
+  const __m128i alpha=_mm_set1_epi32((int)0xff000000u);
+  unsigned x=0;
+  while(x+10<=width) {
+    __m128i a=_mm_loadu_si128((const __m128i *)src);
+    __m128i b=_mm_loadu_si128((const __m128i *)(src+12));
+    _mm_storeu_si128((__m128i *)dst,_mm_or_si128(_mm_shuffle_epi8(a,shuffle),alpha));
+    _mm_storeu_si128((__m128i *)(dst+16),_mm_or_si128(_mm_shuffle_epi8(b,shuffle),alpha));
+    src+=24;dst+=32;x+=8;
+  }
+  for(;x<width;x++,src+=3,dst+=4) {
+    dst[0]=src[0];dst[1]=src[1];dst[2]=src[2];dst[3]=255;
+  }
+}
+__attribute__((target("ssse3")))
+static void expand_gray_row(unsigned char *dst,const unsigned char *src,unsigned width) {
+  const __m128i shuffle=_mm_setr_epi8(0,0,0,-1,1,1,1,-1,2,2,2,-1,3,3,3,-1);
+  const __m128i alpha=_mm_set1_epi32((int)0xff000000u);
+  unsigned x=0;
+  for(;x+4<=width;x+=4,src+=4,dst+=16) {
+    unsigned raw=0;
+    memcpy(&raw,src,4);
+    __m128i v=_mm_cvtsi32_si128((int)raw);
+    _mm_storeu_si128((__m128i *)dst,_mm_or_si128(_mm_shuffle_epi8(v,shuffle),alpha));
+  }
+  for(;x<width;x++,src++,dst+=4) {
+    dst[0]=dst[1]=dst[2]=src[0];dst[3]=255;
+  }
+}
+static int image_have_ssse3(void) {
+  static int cached=-1;
+  if(cached<0) { __builtin_cpu_init(); cached=__builtin_cpu_supports("ssse3") ? 1 : 0; }
+  return cached;
+}
+#endif
 typedef struct { exr_pdf_file *file; exr_error error; } image_reader;
 typedef enum { IMAGE_SOURCE,IMAGE_DISPLAY,IMAGE_INKS,IMAGE_PREVIEW,IMAGE_TILE } image_target;
 static int display_target(image_target target) {
@@ -810,6 +849,9 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       unsigned char lut[3][256];
       uint32_t gray_rgba[256];
       int copy_rgb=channels==3 && identity,copy_gray=channels==1 && identity;
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(_M_X64))
+      int simd=image_have_ssse3();
+#endif
       if(!copy_rgb && !copy_gray) for(k=0;k<channels;k++) {
         unsigned raw;
         for(raw=0;raw<256;raw++) {
@@ -832,12 +874,18 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
         if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
         if(!exr_vector_work(work,row_cost)) { exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }
         if(copy_gray) {
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(_M_X64))
+          if(simd) expand_gray_row(p,s,width); else
+#endif
           for(x=0;x<width;x++) {
             p[4*x]=p[4*x+1]=p[4*x+2]=s[x]; p[4*x+3]=255;
           }
         } else if(channels==1) {
           for(x=0;x<width;x++) memcpy(p+x*4,&gray_rgba[s[x]],4);
         } else if(copy_rgb) {
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(_M_X64))
+          if(simd) expand_rgb_row(p,s,width); else
+#endif
           for(x=0;x<width;x++,s+=3,p+=4) {
             p[0]=s[0]; p[1]=s[1]; p[2]=s[2]; p[3]=255;
           }
