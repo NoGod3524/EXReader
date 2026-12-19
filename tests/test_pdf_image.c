@@ -14,6 +14,7 @@ static exr_error error; static unsigned checks;
 #define CHECK(x) do { checks++; if(!(x)) { fprintf(stderr,"line %d: %s (%d: %s)\n",__LINE__,#x,error.code,error.message); exit(1); } } while(0)
 #define OK(x) CHECK((x)==EXR_OK)
 #include "pdf_sample.h"
+static void sample_binary_stream(unsigned id,const char *dict,const unsigned char *data,size_t size);
 static unsigned char *load(const char *dir,const char *name,size_t *size) {
   char path[4096]; FILE *f; long n; unsigned char *data;
   snprintf(path,sizeof(path),"%s/%s",dir,name); f=fopen(path,"rb"); CHECK(f && !fseek(f,0,SEEK_END)); n=ftell(f); CHECK(n>0); rewind(f);
@@ -117,6 +118,41 @@ static void decoded(exr_pdf_file *file) {
   b=decode(file,"Matte"); pixel(&b,0,0,255,0,0,128); free(b.pixels);
   b=decode(file,"SoftInvert"); pixel(&b,0,0,255,0,0,255); pixel(&b,1,0,0,0,0,0); free(b.pixels);
   b=decode(file,"GrayMatte"); pixel(&b,0,0,255,255,255,128); free(b.pixels);
+}
+static void wide_identity_rows(void) {
+  /* Raw 8-bit identity images bypass the ICC batch path and expand each row
+     directly to RGBA. Cover widths on both sides of the SSSE3 loop and every
+     scalar tail, with multiple rows so each row advances its source pointer. */
+  unsigned char samples[20*3*3];
+  uint32_t seed=0x12345678u;
+  for(unsigned gray=0;gray<2;gray++) for(unsigned width=1;width<=20;width++) {
+    unsigned channels=gray ? 1 : 3,height=3;
+    for(unsigned i=0;i<width*height*channels;i++) {
+      seed=1664525u*seed+1013904223u;
+      samples[i]=(unsigned char)(seed>>24);
+    }
+    char dict[256];
+    snprintf(dict,sizeof(dict),"/Type /XObject /Subtype /Image /Width %u /Height %u "
+      "/BitsPerComponent 8 /ColorSpace %s",width,height,gray ? "/DeviceGray" : "/DeviceRGB");
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Resources << /XObject << /Rows 2 0 R >> >> >>");
+    sample_binary_stream(2,dict,samples,width*height*channels);
+    sample_end();
+    exr_pdf_file *file=NULL; exr_bitmap b={0}; int interp=0; exr_raster_work work={0};
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    OK(exr_pdf_image_decode(file,image(file,"Rows"),resources(file),0,&b,&interp,&work,NULL,&error));
+    CHECK(!interp && b.width==width && b.height==height && b.channels==4 && work.used>0);
+    for(unsigned y=0;y<height;y++) for(unsigned x=0;x<width;x++) {
+      const unsigned char *s=samples+(y*width+x)*channels;
+      const unsigned char *p=b.pixels+(size_t)y*b.stride+x*4;
+      if(gray) {
+        CHECK(p[0]==s[0] && p[1]==s[0] && p[2]==s[0] && p[3]==255);
+      } else {
+        CHECK(p[0]==s[0] && p[1]==s[1] && p[2]==s[2] && p[3]==255);
+      }
+    }
+    free(b.pixels); exr_pdf_close(file);
+  }
 }
 static void rasterized(exr_pdf_file *file) {
   exr_bitmap b=render(file,"4 0 0 4 0 0 cm /RGB Do"); pixel(&b,0,3,255,0,0,255); pixel(&b,3,3,0,255,0,255); pixel(&b,0,0,0,0,255,255); pixel(&b,6,6,255,255,255,255); free(b.pixels);
@@ -1677,6 +1713,7 @@ int main(int argc,char **argv) {
   repeated_font_subsets();
   offpage_metadata();
   palette_delimiter();
+  wide_identity_rows();
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
   nearest_pairs();

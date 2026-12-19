@@ -2,6 +2,7 @@
 /* Compare the built-in display transform with the unmodified full
    LittleCMS pipeline, before raster quantization hides small differences. */
 #include "../src/icc_internal.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -24,12 +25,31 @@ int main(void) {
         a[4*j+k]=(v+(pass==1 ? .5 : 0))/65535.;
       }
       memcpy(b,a,sizeof(a));
+      unsigned char bytes[192];
+      if(intent==1) {
+        exr_status status=EXR_OK;
+        CHECK(exr_icc_display_batch_u8(display,a,64,bytes,intent,NULL,&error,&status)==1 &&
+              status==EXR_OK);
+      }
       CHECK(exr_icc_rgb_intent(display,a,single,intent,&error)==EXR_OK);
       CHECK(exr_icc_rgb_batch(full,a,64,expected,intent,NULL,&error)==EXR_OK);
       CHECK(exr_icc_rgb_batch(display,b,64,actual,intent,NULL,&error)==EXR_OK);
       CHECK(!memcmp(actual,expected,sizeof(actual)));
       CHECK(!memcmp(single,expected,sizeof(single)));
       CHECK(!memcmp(a,b,sizeof(a)));
+      if(intent==1) {
+        unsigned mismatches=0;
+        for(unsigned j=0;j<192;j++) {
+          double v=fmax(0,fmin(1,expected[j]));
+          unsigned char want=(unsigned char)floor(v*255+.5);
+          if(bytes[j]!=want) {
+            if(mismatches<8) fprintf(stderr,"pass%u i%u j%u expected=%.17g want=%u got=%u\n",
+              pass,i,j,v,want,bytes[j]);
+            mismatches++;
+          }
+        }
+        CHECK(!mismatches);
+      }
     }
   }
   exr_icc_free(display);

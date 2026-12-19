@@ -42,9 +42,7 @@ static void expand_gray_row(unsigned char *dst,const unsigned char *src,unsigned
   }
 }
 static int image_have_ssse3(void) {
-  static int cached=-1;
-  if(cached<0) { __builtin_cpu_init(); cached=__builtin_cpu_supports("ssse3") ? 1 : 0; }
-  return cached;
+  return __builtin_cpu_supports("ssse3") != 0;
 }
 #endif
 typedef struct { exr_pdf_file *file; exr_error error; } image_reader;
