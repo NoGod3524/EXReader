@@ -85,7 +85,9 @@ static int body(stroke_reader *r,exr_vector_point a,exr_vector_point b,exr_vecto
 static int join(stroke_reader *r,exr_vector_point center,exr_vector_point incoming,exr_vector_point outgoing) {
   double cross=incoming.x*outgoing.y-incoming.y*outgoing.x,dot=incoming.x*outgoing.x+incoming.y*outgoing.y;
   if(cross==0 && dot>0) return 1;
-  double side=atan2(cross,dot)>=0 ? -1 : 1;
+  int negative_angle=(cross<0) || (cross==0 && signbit(cross) &&
+    (dot<0 || (dot==0 && signbit(dot))));
+  double side=negative_angle ? 1 : -1;
   double ax=-side*incoming.y*r->radius,ay=side*incoming.x*r->radius;
   double bx=-side*outgoing.y*r->radius,by=side*outgoing.x*r->radius;
   exr_vector_point a={center.x+ax,center.y+ay};

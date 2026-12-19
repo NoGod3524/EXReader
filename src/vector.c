@@ -612,11 +612,14 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
          so correctness does not depend on order. */
       double drop_y=y+0.125;
       size_t r=(size_t)(y-top),first=r ? starts[r-1] : 0,last=starts[r],kept=0;
-      for(i=0;i<active_count;i++) {
-        if(active[i].max_y>drop_y) {
-          if(kept!=i) active[kept]=active[i];
-          kept++;
-        }
+      i=0;
+      while(i<active_count) {
+        if(active[i].max_y<=drop_y) { i++; continue; }
+        size_t start=i;
+        do { i++; } while(i<active_count && active[i].max_y>drop_y);
+        size_t run=i-start;
+        if(kept!=start) memmove(active+kept,active+start,run*sizeof(*active));
+        kept+=run;
       }
       active_count=kept;
       for(size_t b=first;b<last;b++) {
