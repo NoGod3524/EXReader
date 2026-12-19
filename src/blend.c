@@ -60,12 +60,9 @@ static inline double soft_light_component(double b,double s) {
 #define EXR_SOFTLIGHT_AVX2 1
 #include <immintrin.h>
 static int softlight_avx2_available(void) {
-  static int cached=-1;
-  if(cached<0) {
-    __builtin_cpu_init();
-    cached=__builtin_cpu_supports("avx2")!=0;
-  }
-  return cached;
+  /* GCC/Clang initialize the CPU feature mask before application code runs.
+     Reading it directly avoids an unsynchronized lazy-cache data race. */
+  return __builtin_cpu_supports("avx2")!=0;
 }
 __attribute__((target("avx2")))
 static void softlight_pixel_avx2(unsigned char dst[4],const float q[5],double ag) {

@@ -24,7 +24,8 @@ static void release_profile(void *profile) { exr_icc_free(profile); }
 /* Retain compiled transforms only for small, completely read profiles in
    one immutable document. Always read the stream and validate its Range
    first. Two dictionaries can have identical bytes but different ranges.
-   The key must also include the requested transforms and channel count. */
+   Profiles are keyed by bytes and channel count and opened with all intents;
+   individual transforms are created lazily on first paint use. */
 typedef struct {
   unsigned channels;
   size_t size;
@@ -56,18 +57,27 @@ static exr_status open_cached_profile(exr_pdf_file *file,const unsigned char *da
     }
   }
   /* No operation-local callback or stream pointer may live in the cache.
-     The normal color-space memory and per-sample costs still apply. */
+     Re-measure live profile memory before admitting another entry so
+     lazily-created transforms are charged to the cache budget. */
   (void)intents;
   exr_status status=exr_icc_open(data,size,channels,15,NULL,out,e);
   if(status!=EXR_OK || !*out || !slot) return status;
   size_t bytes=size+exr_icc_memory(*out);
   if(!cache) cache=*slot=calloc(1,sizeof(*cache));
-  if(cache && cache->count<sizeof(cache->entries)/sizeof(*cache->entries) && bytes<=16u*1024*1024-cache->bytes) {
+  size_t used=cache ? sizeof(*cache) : 0;
+  if(cache) for(size_t i=0;i<cache->count;i++) {
+    size_t entry=cache->entries[i].size+exr_icc_memory(cache->entries[i].icc);
+    if(entry>SIZE_MAX-used) { used=SIZE_MAX; break; }
+    used+=entry;
+  }
+  if(cache) cache->bytes=used;
+  if(cache && cache->count<sizeof(cache->entries)/sizeof(*cache->entries) &&
+     used<=16u*1024*1024 && bytes<=16u*1024*1024-used) {
     unsigned char *copy=malloc(size);
     if(copy) {
       memcpy(copy,data,size);
       cache->entries[cache->count++]=(profile_entry){channels,size,copy,exr_icc_retain(*out)};
-      cache->bytes+=bytes;
+      cache->bytes=used+bytes;
     }
   }
   return status;
@@ -160,7 +170,8 @@ exr_status exr_pdf_colorspace_rgb_intent(const exr_pdf_colorspace *s,const doubl
     for(i=0;i<3;i++) rgb[i]=s->palette[index*3+i]/255.0;
     return EXR_OK;
   }
-  if(s->kind==SPACE_ICC) return s->icc ? exr_icc_rgb_intent(s->icc,v,rgb,intent,error) : exr_pdf_colorspace_rgb_intent(s->alternate,v,rgb,intent,error);
+  if(s->kind==SPACE_ICC) return s->icc ? exr_icc_rgb_intent_control(s->icc,v,rgb,intent,s->control,error) :
+    exr_pdf_colorspace_rgb_intent(s->alternate,v,rgb,intent,error);
   if(s->kind==SPACE_TINT) {
     double alternate[4]={0}; exr_status status=exr_pdf_function_eval_inputs(s->function,v,alternate,error);
     return status==EXR_OK ? exr_pdf_colorspace_rgb_intent(s->alternate,alternate,rgb,intent,error) : status;

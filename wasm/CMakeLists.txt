@@ -64,6 +64,7 @@ endforeach()
 # image sampling, span and profile loops at -O3.
 set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/canvas.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/curves.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/images.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/dash.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/stroke.c"

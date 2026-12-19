@@ -191,7 +191,7 @@ done:
   return id;
 }
 static uint32_t parse_value(parser *p,unsigned depth);
-static uint32_t parse_collection(parser *p,int dict,unsigned depth,int cid_info) {
+EXR_WEB_MINSIZE static uint32_t parse_collection(parser *p,int dict,unsigned depth,int cid_info) {
   exr_pdf_file *f=p->file; uint32_t id=value_new(f,dict ? EXR_PDF_DICT : EXR_PDF_ARRAY),previous=EXR_PDF_NONE;
   size_t count=0;
   if(id==EXR_PDF_NONE) return id;
@@ -702,7 +702,7 @@ static int object_stream_index(exr_pdf_file *f,uint32_t dict,size_t index,const 
 bad:
   return failed(f,EXR_FORMAT,"Invalid PDF object stream index");
 }
-static uint32_t compressed_object(exr_pdf_file *f,uint32_t object) {
+EXR_WEB_MINSIZE static uint32_t compressed_object(exr_pdf_file *f,uint32_t object) {
   pdf_xref entry=f->xref[object]; uint32_t ref=value_new(f,EXR_PDF_REF),dict,id,result;
   size_t index,n,i; const unsigned char *data; parser p;
   if(ref==EXR_PDF_NONE) return ref;
@@ -907,7 +907,7 @@ static int serialize_skip(const pdf_serializer *s,uint32_t key) {
   for(i=0;bytes && i<s->skip_count;i++) if(strlen(s->skip_keys[i])==size && !memcmp(bytes,s->skip_keys[i],size)) return 1;
   return 0;
 }
-static exr_status serialize_value(pdf_serializer *s,uint32_t id,unsigned depth) {
+EXR_WEB_MINSIZE static exr_status serialize_value(pdf_serializer *s,uint32_t id,unsigned depth) {
   const exr_pdf_value *v=exr_pdf_value_at(s->file,id); exr_status status;
   char number[64]; int length; uint32_t at;
   if(!v) return exr_fail(s->error,EXR_FORMAT,"Invalid PDF serialized value");
@@ -1061,7 +1061,7 @@ static int xref_offsets(exr_pdf_file *f) {
   }
   return 1;
 }
-static int read_sections(exr_pdf_file *f,size_t offset,int first_only,int *retry) {
+EXR_WEB_MINSIZE static int read_sections(exr_pdf_file *f,size_t offset,int first_only,int *retry) {
   size_t at,visited[10000],count=0,i;
   uint32_t root=EXR_PDF_NONE;
   at=f->startxref=offset;
@@ -1203,7 +1203,7 @@ static exr_pdf_file *new_file(const unsigned char *data,size_t size,const exr_co
   f->buffer_pool.disabled=pool && !strcmp(pool,"0");
   return f;
 }
-static exr_status finish_open(exr_pdf_file *f,const exr_pdf_recovery *index,const void *password,size_t password_size,
+EXR_WEB_MINSIZE static exr_status finish_open(exr_pdf_file *f,const exr_pdf_recovery *index,const void *password,size_t password_size,
   const exr_pdf_crypt *saved,const exr_control *control,int allow_encrypted,exr_pdf_file **out,exr_error *e) {
   uint32_t root;
   if(f->encrypt!=EXR_PDF_NONE && f->values[f->encrypt].kind!=EXR_PDF_NULL) {
@@ -1238,7 +1238,7 @@ exr_status exr_pdf_open_ranges(exr_pdf_ranges *ranges,size_t offset,int first_on
   }
   return finish_open(f,NULL,password,password_size,saved,control,1,out,e);
 }
-static exr_status open_pdf(const void *data,size_t size,size_t limit,const void *password,size_t password_size,const exr_pdf_crypt *saved,
+EXR_WEB_MINSIZE static exr_status open_pdf(const void *data,size_t size,size_t limit,const void *password,size_t password_size,const exr_pdf_crypt *saved,
   const exr_control *control,int allow_encrypted,exr_pdf_file **out,exr_error *e) {
   const unsigned char *bytes=data; exr_pdf_file *f; size_t prefix=0,i;
   exr_pdf_recovery index={0}; int retry=allow_encrypted;
@@ -1527,7 +1527,7 @@ static int decode_hex(exr_pdf_file *f,uint32_t id,const unsigned char *data,size
   }
   return failed(f,EXR_FORMAT,"Invalid PDF ASCIIHex stream");
 }
-static int decode_ascii85(exr_pdf_file *f,const unsigned char *data,size_t size,pdf_output *out,size_t temporary,size_t *end) {
+EXR_WEB_MINSIZE static int decode_ascii85(exr_pdf_file *f,const unsigned char *data,size_t size,pdf_output *out,size_t temporary,size_t *end) {
   size_t at; uint64_t tuple=0; unsigned count=0;
   for(at=0;at<size;at++) {
     unsigned char bytes[4]; unsigned k;
@@ -2477,7 +2477,7 @@ static unsigned inline_components(exr_pdf_file *f,uint32_t id,exr_pdf_file *owne
   }
   return 0;
 }
-static uint32_t parse_inline(parser *p,exr_pdf_file *owner,uint32_t resources) {
+EXR_WEB_MINSIZE static uint32_t parse_inline(parser *p,exr_pdf_file *owner,uint32_t resources) {
   static const char *short_keys[]={"BPC","CS","D","DP","F","H","IM","I","W"};
   static const char *long_keys[]={"BitsPerComponent","ColorSpace","Decode","DecodeParms","Filter","Height","ImageMask","Interpolate","Width"};
   exr_pdf_file *f=p->file; uint32_t dict=value_new(f,EXR_PDF_DICT),previous=EXR_PDF_NONE,filter,id; size_t count=0,start,index,n,i;

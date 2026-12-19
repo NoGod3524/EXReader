@@ -278,6 +278,7 @@
     "src/unicode_data.h": "text",
     "src/variable_internal.h": "text",
     "src/vector_internal.h": "graphics",
+    "src/vector_small_fill.inc": "graphics",
     "src/vertical_data.h": "text",
     "include/exr/base.h": "base",
     "include/exr/dictionary.h": "text",

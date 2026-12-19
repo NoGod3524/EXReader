@@ -45,7 +45,7 @@ static void small_path_equivalence(void) {
     exr_raster_work fast={0},reference={0};
     double shift=step*0x1p-40,top=.125+row*.25+shift;
     rectangle(edges,.25+shift,top,4.0+shift,top+1.5,0);
-    rectangle(edges,4.5-shift,top-.25,7.75-shift,top+1.25,1);
+    rectangle(edges+4,4.5-shift,top-.25,7.75-shift,top+1.25,1);
     memset(a.pixels,255,256);memcpy(b.pixels,a.pixels,256);
     OK(exr_vector_fill(&a,edges,8,EXR_VECTOR_NONZERO,0x000000ff,NULL,&fast,NULL,&error));
     OK(exr_vector_fill(&b,edges,8,EXR_VECTOR_NONZERO,0x000000ff,&clip,&reference,NULL,&error));
@@ -1051,6 +1051,73 @@ static void magnified_nearest_equivalence(void) {
     CHECK(exr_vector_texture_paint(&dst,&image,m,opacity,NULL,&u,NULL,&error)==EXR_LIMIT);
   }
 }
+static void softlight_fast_equivalence(void) {
+  enum {W=16,H=8};
+  unsigned char target_pixels[W*H*4],expected_pixels[W*H*4],backup[W*H*4],source_pixels[W*H*4]={0};
+  float fast_plane[W*H*5],slow_plane[W*H*5];
+  static const double alphas[]={0,.25,.5,.75,1};
+  for(unsigned y=0;y<H;y++) for(unsigned x=0;x<W;x++) {
+    size_t i=(size_t)y*W+x; unsigned char px=(unsigned char)(x*17+y*3+1);
+    target_pixels[4*i]=px; target_pixels[4*i+1]=(unsigned char)(px^0x5a);
+    target_pixels[4*i+2]=(unsigned char)(px*3+7);
+    target_pixels[4*i+3]=(unsigned char)(x%3==0 ? 255 : (px|1));
+    memcpy(expected_pixels+4*i,target_pixels+4*i,4);
+    memcpy(backup+4*i,target_pixels+4*i,4);
+    double ag=alphas[(x+y)%5],src[3]={0.1+x/31.0,0.2+y/23.0,0.7-x/41.0};
+    for(unsigned k=0;k<3;k++) {
+      double b=target_pixels[4*i+k]/255.;
+      fast_plane[5*i+k]=slow_plane[5*i+k]=(float)((1-ag)*b+ag*src[k]);
+    }
+    fast_plane[5*i+3]=slow_plane[5*i+3]=1.0f;
+    fast_plane[5*i+4]=slow_plane[5*i+4]=(float)ag;
+  }
+  exr_bitmap fast_target={W,H,W*4,target_pixels,4},slow_target={W,H,W*4,expected_pixels,4};
+  exr_bitmap fast_backdrop={W,H,W*4,target_pixels,4},slow_backdrop={W,H,W*4,backup,4};
+  exr_bitmap source={W,H,W*4,source_pixels,4};
+  exr_composite_state fast={0},slow={0};
+  fast.pixels=fast_plane;fast.backdrop=fast_backdrop;fast.left=0;fast.top=0;fast.right=W;fast.bottom=H;fast.depth=1;
+  slow.pixels=slow_plane;slow.backdrop=slow_backdrop;slow.left=0;slow.top=0;slow.right=W;slow.bottom=H;slow.depth=1;
+  exr_raster_work fast_work={0},slow_work={0};
+  OK(exr_composite_frame(&fast_target,&source,1,EXR_BLEND_SOFT_LIGHT,NULL,NULL,&fast,NULL,0,0,&fast_work,NULL,&error));
+  OK(exr_composite_frame(&slow_target,&source,1,EXR_BLEND_SOFT_LIGHT,NULL,NULL,&slow,NULL,0,0,&slow_work,NULL,&error));
+  CHECK(fast_work.used==slow_work.used && !memcmp(target_pixels,expected_pixels,sizeof(target_pixels)));
+}
+static void span_state_equivalence(void) {
+  enum {W=8,H=8};
+  unsigned char target_pixels[W*H*4],expected_pixels[W*H*4],backup[W*H*4],backup2[W*H*4],clip_data[W*H];
+  float fast_plane[W*H*5],slow_plane[W*H*5];
+  exr_vector_edge edges[5]={{1.25,1.125,6.75,2.375},{6.75,2.375,4.5,6.875},
+    {4.5,6.875,2.25,5.5},{2.25,5.5,.75,3.25},{.75,3.25,1.25,1.125}};
+  for(unsigned i=0;i<W*H;i++) {
+    for(unsigned k=0;k<4;k++) target_pixels[4*i+k]=(unsigned char)(i*29+k*47+11);
+    if(!(i%5)) target_pixels[4*i+3]=255;
+    else if(!(i%7)) target_pixels[4*i+3]=0;
+    memcpy(expected_pixels+4*i,target_pixels+4*i,4);
+    memcpy(backup+4*i,target_pixels+4*i,4);
+    memcpy(backup2+4*i,target_pixels+4*i,4);
+    clip_data[i]=255;
+    double ag=(double)(i%4)*.25;
+    for(unsigned k=0;k<3;k++)
+      fast_plane[5*i+k]=slow_plane[5*i+k]=(float)(((i*13+k*37)%211)/255.0*ag);
+    fast_plane[5*i+3]=slow_plane[5*i+3]=1.0f;
+    fast_plane[5*i+4]=slow_plane[5*i+4]=(float)ag;
+  }
+  exr_bitmap target={W,H,W*4,target_pixels,4},expected={W,H,W*4,expected_pixels,4};
+  exr_bitmap fast_backdrop={W,H,W*4,backup,4},slow_backdrop={W,H,W*4,backup2,4};
+  exr_bitmap clip={W,H,W,clip_data,1};
+  exr_composite_state fast={0},slow={0};
+  fast.pixels=fast_plane;fast.backdrop=fast_backdrop;fast.left=W;fast.top=H;fast.depth=1;
+  slow.pixels=slow_plane;slow.backdrop=slow_backdrop;slow.left=W;slow.top=H;slow.depth=1;
+  exr_raster_work fast_work={0},slow_work={0};
+  OK(exr_vector_fill_blend(&target,edges,5,EXR_VECTOR_NONZERO,0x336699ff,NULL,EXR_BLEND_NORMAL,
+    &fast,&fast_work,NULL,&error));
+  OK(exr_vector_fill_blend(&expected,edges,5,EXR_VECTOR_NONZERO,0x336699ff,&(exr_clip_mask){.bitmap=clip},
+    EXR_BLEND_NORMAL,&slow,&slow_work,NULL,&error));
+  CHECK(!memcmp(target_pixels,expected_pixels,sizeof(target_pixels)));
+  CHECK(!memcmp(fast_plane,slow_plane,sizeof(fast_plane)));
+  CHECK(fast.left==slow.left && fast.top==slow.top && fast.right==slow.right && fast.bottom==slow.bottom);
+  (void)fast_work;(void)slow_work;
+}
 int main(void) {
   {
     exr_vector_point p[]={{1,1},{4,1},{4,3},{1,3},{1,1}};
@@ -1063,8 +1130,8 @@ int main(void) {
     p[4]=p[0]; p[2].x+=1e-10;
     CHECK(!exr_vector_rectangle_bounds(&line,box));
   }
-  magnified_nearest_equivalence();
-  small_path_equivalence();four_crossings();
+  magnified_nearest_equivalence();small_path_equivalence();four_crossings();
+  softlight_fast_equivalence();span_state_equivalence();
   narrow_rows();segment_charges();compact_fill_edges();axis_fill_edges_differential();subdivision_boundaries();
   composite_rows(); scanline_reference();unit_image_equivalence();quarter_turns();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;

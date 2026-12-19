@@ -672,7 +672,7 @@ typedef struct {
 } direct_span_ctx;
 static int render_direct(FT_Library library,FT_Outline *outline,int gx,int gy,unsigned w,unsigned h,
                          const exr_pdf_glyph_direct *direct,exr_status *out_status) {
-  if(!direct) return 0;
+  if(!direct || !outline || !w || !h || w>32 || h>32) return 0;
   direct_span_ctx ctx={0};
   ctx.h=(int)h;
   ctx.pixel=direct->pixel;

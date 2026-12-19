@@ -229,11 +229,17 @@ if((EXR_ENABLE_PDF AND EXR_ENABLE_PDF_CRYPTO) OR EXR_ENABLE_LCP)
   FetchContent_Declare(mbedtls URL "https://codeload.github.com/Mbed-TLS/mbedtls/tar.gz/refs/tags/mbedtls-3.6.7" URL_HASH SHA256=807f0a1cc7c63b571180e9efeb6236b677e550869eb0442ace33aa9c69055fcc SOURCE_SUBDIR exreader-crypto-only)
   FetchContent_MakeAvailable(mbedtls)
   add_library(exr_crypto STATIC ${mbedtls_SOURCE_DIR}/library/aes.c ${mbedtls_SOURCE_DIR}/library/md5.c ${mbedtls_SOURCE_DIR}/library/sha256.c ${mbedtls_SOURCE_DIR}/library/sha512.c ${mbedtls_SOURCE_DIR}/library/platform.c ${mbedtls_SOURCE_DIR}/library/platform_util.c ${mbedtls_SOURCE_DIR}/library/constant_time.c)
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|X86_64|AMD64|amd64|i.86)$")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|X86_64|AMD64|amd64|x86|i.86)$" AND NOT EMSCRIPTEN)
     target_sources(exr_crypto PRIVATE ${mbedtls_SOURCE_DIR}/library/aesni.c)
     target_compile_definitions(exr_crypto PRIVATE EXR_MBEDTLS_AESNI)
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-      set_source_files_properties(${mbedtls_SOURCE_DIR}/library/aes.c ${mbedtls_SOURCE_DIR}/library/aesni.c
+      # Only the AES-NI translation unit needs the target ISA flags. Keeping
+      # generic aes.c on the baseline ISA protects software fallbacks; its
+      # header only needs the feature macros to declare the dispatched calls.
+      set_source_files_properties(${mbedtls_SOURCE_DIR}/library/aes.c
+        PROPERTIES COMPILE_OPTIONS "-mno-aes;-mno-pclmul"
+        COMPILE_DEFINITIONS "__AES__=1;__PCLMUL__=1")
+      set_source_files_properties(${mbedtls_SOURCE_DIR}/library/aesni.c
         PROPERTIES COMPILE_OPTIONS "-maes;-mpclmul")
     endif()
   endif()

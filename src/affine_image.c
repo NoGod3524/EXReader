@@ -1334,7 +1334,7 @@ static int bilinear_axis(exr_bitmap *target,const exr_bitmap *source,const doubl
   return 1;
 }
 
-exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_texture *source,const exr_bitmap *inks,const double m[6],double alpha,
+EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_texture *source,const exr_bitmap *inks,const double m[6],double alpha,
                                      const exr_clip_mask *clip,exr_blend_mode mode,exr_composite_state *state,const int cover[4],int packed,
                                      exr_raster_work *work,const exr_control *control,exr_error *e) {
   exr_raster_work local_work={0}; size_t i; double det,inv[6],left=1e7,top=1e7,right=-1e7,bottom=-1e7; int x0,y0,x1,y1,x,y;

@@ -365,7 +365,28 @@ static void substitute_cids(FT_Library library,const char *dir) {
   ch=one(&d,"\x0c\xd4",2); CHECK(ch.cid==3284 && !strcmp(ch.text.utf8,"A") && glyph(face,&ch)==2);
   ch=one(&d,"\x00\x22",2); CHECK(ch.cid==34 && !strcmp(ch.text.utf8,"V") && glyph(face,&ch)==2);
   ch=one(&d,"\x04\xb0",2); CHECK(ch.cid==1200 && !strcmp(ch.text.utf8,"一"));
-  exr_pdf_face_close(face); release(&d); free(data);
+  exr_pdf_face_close(face); release(&d);
+  /* An unembedded composite Identity-H font still needs ToUnicode when a
+     host fallback supplies glyphs. The paint-only decoder must not drop it. */
+  document painted=page("/Subtype /Type0 /Encoding /Identity-H /ToUnicode 7 0 R "
+                        "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) >> "
+                        "/DescendantFonts [<< /Subtype /CIDFontType2 >>]",
+                        "BT /F 20 Tf 60 90 Td <07d5> Tj ET",NULL,0,
+                        "begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange "
+                        "1 beginbfchar <07d5> <7532> endbfchar endcmap",NULL,0);
+  OK(open_font(&painted));
+  { exr_pdf_character full,fast; size_t at=0;
+    const unsigned char code[2]={0x07,0xd5};
+    OK(exr_pdf_font_next(painted.font,code,2,&at,&full,&error));
+    CHECK(full.cid==2005 && !strcmp(full.text.utf8,"甲"));
+    at=0; memset(&fast,0,sizeof(fast));
+    OK(exr_pdf_font_next_paint(painted.font,code,2,&at,&fast,&error));
+    CHECK(at==2 && fast.cid==full.cid && fast.text.size==full.text.size &&
+          !memcmp(fast.text.utf8,full.text.utf8,full.text.size));
+    exr_fixed_document *pdf=public_pdf(&painted,&source);
+    rendered(pdf); exr_fixed_free(pdf);
+  }
+  release(&painted); free(data);
 }
 static unsigned be16(const unsigned char *p) { return (unsigned)p[0]<<8|p[1]; }
 static unsigned be32(const unsigned char *p) { return be16(p)<<16|be16(p+2); }
@@ -624,7 +645,8 @@ static void complex_outlines(FT_Library library,const char *dir) {
   unsigned char *data=fixture(dir,"../../../bindings/assets/NotoSans-Regular.ttf",&size);
   FT_Face ft=NULL;
   CHECK(!FT_New_Memory_Face(library,data,(FT_Long)size,0,&ft));
-  document d=page("/Subtype /Type0 /BaseFont /NotoSans /Encoding /Identity-H /DescendantFonts ["
+  document d=page("/Subtype /Type0 /BaseFont /NotoSans /Encoding /Identity-H "
+                  "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) >> /DescendantFonts ["
                   "<< /Subtype /CIDFontType2 /BaseFont /NotoSans /CIDToGIDMap /Identity "
                   "/FontDescriptor << /FontFile2 6 0 R >> >>]","",data,size,NULL,NULL,0);
   OK(open_font(&d));
@@ -637,6 +659,11 @@ static void complex_outlines(FT_Library library,const char *dir) {
     unsigned char code[2]={(unsigned char)(gid>>8),(unsigned char)gid};
     exr_pdf_character ch=one(&d,code,2);
     CHECK(glyph(face,&ch)==gid);
+    { exr_pdf_character fast; size_t at=0; memset(&fast,0,sizeof(fast));
+      OK(exr_pdf_font_next_paint(d.font,code,2,&at,&fast,&error));
+      CHECK(at==2 && fast.cid==ch.cid && fast.glyph==ch.glyph && fast.glyph_known==ch.glyph_known &&
+            fast.width==ch.width && fast.declared_width==ch.declared_width && fast.text.size==0);
+    }
     compare_masks(face,ch);
   }
   exr_pdf_face_close(face);release(&d);FT_Done_Face(ft);free(data);

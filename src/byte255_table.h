@@ -1,5 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 /* Exact double(i)/255. values used to keep byte conversions bit-identical. */
+#if defined(__EMSCRIPTEN__)
+/* Keep the 2 KiB table out of the web module's initialized data section.
+   Constructors run before any exported entry point; values are identical to
+   the pinned literal table below on all other platforms. */
+static double exr_byte255[256];
+static void exr_byte255_init(void) __attribute__((constructor));
+static void exr_byte255_init(void) {
+  for(unsigned i=0;i<256;i++) exr_byte255[i]=(double)i/255.0;
+}
+#else
 static const double exr_byte255[256]={
   0.0,0.00392156862745098,0.00784313725490196,0.011764705882352941,0.01568627450980392,0.0196078431372549,0.023529411764705882,0.027450980392156862,
   0.03137254901960784,0.03529411764705882,0.0392156862745098,0.043137254901960784,0.047058823529411764,0.050980392156862744,0.054901960784313725,0.058823529411764705,
@@ -34,3 +44,4 @@ static const double exr_byte255[256]={
   0.9411764705882353,0.9450980392156862,0.9490196078431372,0.9529411764705882,0.9568627450980393,0.9607843137254902,0.9647058823529412,0.9686274509803922,
   0.9725490196078431,0.9764705882352941,0.9803921568627451,0.984313725490196,0.9882352941176471,0.9921568627450981,0.996078431372549,1.0,
 };
+#endif

@@ -62,7 +62,7 @@ struct exr_icc {
   cmsUInt32Number input_format;
   unsigned allowed_intents;
 };
-static void build_srgb_lut(const double *gamma,srgb_u8_lut *out) {
+EXR_WEB_MINSIZE static void build_srgb_lut(const double *gamma,srgb_u8_lut *out) {
   out->knee=pow(gamma[1]*gamma[4]+gamma[2],gamma[0]);
   out->exponent=1/gamma[0];
   for(unsigned i=0;i<4096;i++) {
@@ -120,7 +120,7 @@ static inline float curve_float_table(const cmsUInt16Number *table,cmsUInt32Numb
    just as with NOOPTIMIZE, keeping its full-precision pipeline available.
    Borrow its tables only for the exact sequence below. They live as long
    as the relative-colorimetric transform that owns them. */
-static cmsBool display_stages(cmsPipeline **lut,cmsUInt32Number intent,cmsUInt32Number *in,
+EXR_WEB_MINSIZE static cmsBool display_stages(cmsPipeline **lut,cmsUInt32Number intent,cmsUInt32Number *in,
                               cmsUInt32Number *out,cmsUInt32Number *flags) {
   static const cmsStageSignature types[]={cmsSigCurveSetElemType,cmsSigCLutElemType,cmsSigCurveSetElemType,
     cmsSigMatrixElemType,cmsSigLab2XYZElemType,cmsSigMatrixElemType,cmsSigMatrixElemType,cmsSigCurveSetElemType};
@@ -251,7 +251,7 @@ static __declspec(thread) exr_icc *creating;
 #else
 static _Thread_local exr_icc *creating;
 #endif
-static void *allocate(cmsContext context,cmsUInt32Number size) {
+EXR_WEB_MINSIZE static void *allocate(cmsContext context,cmsUInt32Number size) {
   exr_icc *p=context ? cmsGetContextUserData(context) : NULL;icc_allocation *a;size_t bytes=(size_t)size+sizeof(*a);
   if(!p) p=creating;
   if(!p) return NULL;
@@ -260,10 +260,10 @@ static void *allocate(cmsContext context,cmsUInt32Number size) {
   a=malloc(bytes);if(!a) { p->failed=1;return NULL; }
   a->value.size=bytes;a->value.owner=p;p->bytes+=bytes;return a+1;
 }
-static void deallocate(cmsContext context,void *memory) {
+EXR_WEB_MINSIZE static void deallocate(cmsContext context,void *memory) {
   icc_allocation *a;(void)context;if(!memory) return;a=(icc_allocation *)memory-1;a->value.owner->bytes-=a->value.size;free(a);
 }
-static void *resize(cmsContext context,void *memory,cmsUInt32Number size) {
+EXR_WEB_MINSIZE static void *resize(cmsContext context,void *memory,cmsUInt32Number size) {
   icc_allocation *a,*next;exr_icc *p;size_t bytes=(size_t)size+sizeof(*a),old;
   if(!memory) return allocate(context,size);
   a=(icc_allocation *)memory-1;p=a->value.owner;old=a->value.size;
@@ -288,7 +288,7 @@ exr_icc *exr_icc_retain(exr_icc *p) {
   p->retained++;
   return p;
 }
-void exr_icc_free(exr_icc *p) {
+EXR_WEB_MINSIZE void exr_icc_free(exr_icc *p) {
   unsigned i;
   if(!p) return;
   if(p->retained) { p->retained--;return; }
@@ -328,7 +328,7 @@ static cmsHTRANSFORM create_forward(exr_icc *p,cmsHPROFILE input,cmsUInt32Number
   p->capture_display=0;
   return t;
 }
-static exr_status open_profile(const void *data,size_t size,unsigned channels,const exr_control *control,
+EXR_WEB_MINSIZE static exr_status open_profile(const void *data,size_t size,unsigned channels,const exr_control *control,
   int reverse,int forward_only,unsigned intents,exr_icc **out,exr_error *e) {
   cmsPluginMemHandler memory={{cmsPluginMagicNumber,LCMS_VERSION,cmsPluginMemHandlerSig,NULL},allocate,deallocate,resize,NULL,NULL,NULL};
   cmsPluginOptimization display={{cmsPluginMagicNumber,LCMS_VERSION,cmsPluginOptimizationSig,NULL},display_stages};
@@ -369,7 +369,7 @@ static exr_status open_profile(const void *data,size_t size,unsigned channels,co
   {
     unsigned i;
     if(forward_only) p->intents[1]=create_forward(p,input,format,output,1);
-    for(i=0;i<4 && forward_only;i++) if(intents&(1u<<i)) p->intents[i]=create_forward(p,input,format,output,i);
+    for(i=0;i<4 && forward_only;i++) if(i!=1 && (intents&(1u<<i))) p->intents[i]=create_forward(p,input,format,output,i);
     if(reverse) p->reverse=cmsCreateTransformTHR(p->context,output,TYPE_RGB_DBL,input,TYPE_CMYK_DBL,
       INTENT_RELATIVE_COLORIMETRIC,cmsFLAGS_NOOPTIMIZE|cmsFLAGS_NOCACHE|cmsFLAGS_BLACKPOINTCOMPENSATION);
   }
@@ -380,13 +380,18 @@ done:
   else if(p->failed || !p->context) status=exr_fail(e,EXR_MEMORY,"ICC processing allocation failed");
   else if(status==EXR_OK) status=exr_control_cancel(control,e);
   if(status==EXR_OK && (forward_only ? p->intents[1]!=NULL : p->input_profile!=NULL) &&
-     (!reverse || p->reverse) && !p->invalid) { *out=p;return EXR_OK; }
+     (!reverse || p->reverse) && !p->invalid) {
+    /* Operation-local callbacks must be supplied by each later conversion;
+       keeping an open-time context here can outlive its stack frame. */
+    memset(&p->control,0,sizeof(p->control));
+    *out=p;return EXR_OK;
+  }
   exr_icc_free(p);return status;
 }
 exr_status exr_icc_open(const void *data,size_t size,unsigned channels,unsigned intents,const exr_control *control,exr_icc **out,exr_error *e) {
   return open_profile(data,size,channels,control,0,0,intents,out,e);
 }
-static exr_status default_profile_bytes(const exr_control *control,unsigned char **out,exr_error *e) {
+EXR_WEB_MINSIZE static exr_status default_profile_bytes(const exr_control *control,unsigned char **out,exr_error *e) {
   mz_ulong size=EXR_DEFAULT_CMYK_PROFILE_SIZE;unsigned char *raw;*out=NULL;
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
   int state=claim_profile();
@@ -427,7 +432,7 @@ static exr_status default_profile_bytes(const exr_control *control,unsigned char
   if(!state) publish_profile(2);
   *out=raw;return EXR_OK;
 }
-static exr_status default_cmyk(const exr_control *control,int forward_only,exr_icc **out,exr_error *e) {
+EXR_WEB_MINSIZE static exr_status default_cmyk(const exr_control *control,int forward_only,exr_icc **out,exr_error *e) {
   unsigned char *raw;exr_status status;*out=NULL;
   status=default_profile_bytes(control,&raw,e);if(status!=EXR_OK) return status;
   status=open_profile(raw,EXR_DEFAULT_CMYK_PROFILE_SIZE,4,control,!forward_only,forward_only,forward_only ? 0 : 15,out,e);if(raw!=bundled) free(raw);
@@ -437,10 +442,10 @@ static exr_status default_cmyk(const exr_control *control,int forward_only,exr_i
   if(*out) memset(&(*out)->control,0,sizeof((*out)->control));
   return status;
 }
-exr_status exr_icc_default_cmyk(const exr_control *control,exr_icc **out,exr_error *e) {
+EXR_WEB_MINSIZE exr_status exr_icc_default_cmyk(const exr_control *control,exr_icc **out,exr_error *e) {
   return default_cmyk(control,0,out,e);
 }
-exr_status exr_icc_default_cmyk_forward(const exr_control *control,exr_icc **out,exr_error *e) {
+EXR_WEB_MINSIZE exr_status exr_icc_default_cmyk_forward(const exr_control *control,exr_icc **out,exr_error *e) {
 #if defined(EXR_WEB_PROFILE) && !defined(__EMSCRIPTEN_PTHREADS__)
   *out=NULL;
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
@@ -454,7 +459,7 @@ exr_status exr_icc_default_cmyk_forward(const exr_control *control,exr_icc **out
 }
 /* The pinned default profile and its budget were validated at open. Reopen
    it only for a newly requested intent, using the shared read-only data. */
-static exr_status default_intent(exr_icc *p,unsigned intent,const exr_control *control,exr_error *e) {
+EXR_WEB_MINSIZE static exr_status default_intent(exr_icc *p,unsigned intent,const exr_control *control,exr_error *e) {
   cmsHPROFILE input=NULL,output=NULL;cmsHTRANSFORM transform=NULL;
   unsigned char *raw;exr_status status=default_profile_bytes(control,&raw,e);
   if(status!=EXR_OK) return status;
@@ -492,7 +497,7 @@ void exr_device_cmyk_from_rgb(exr_icc *p,const double rgb[3],double out[4]) {
   if(p->invalid) (void)exr_fail(&p->deferred,EXR_FORMAT,"Default CMYK inverse conversion failed");
   for(k=0;k<4;k++) { if(!isfinite(out[k])) { out[k]=0;(void)exr_fail(&p->deferred,EXR_FORMAT,"Nonfinite CMYK conversion result"); }out[k]=fmax(0,fmin(1,out[k]/100)); }
 }
-exr_status exr_icc_deferred_status(const exr_icc *p,exr_error *e) {
+EXR_WEB_MINSIZE exr_status exr_icc_deferred_status(const exr_icc *p,exr_error *e) {
   if(p && p->deferred.code!=EXR_OK) { if(e) *e=p->deferred;return p->deferred.code; }return EXR_OK;
 }
 static exr_status transform_ready(exr_icc *p,unsigned intent,const exr_control *control,exr_error *e) {
@@ -505,6 +510,7 @@ static exr_status transform_ready(exr_icc *p,unsigned intent,const exr_control *
   if(!(p->allowed_intents&(1u<<intent)) || !p->input_profile || !p->output_profile)
     return exr_fail(e,EXR_FORMAT,"ICC rendering intent is unavailable");
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+  if(!control && exr_control_cancel(&p->control,e)!=EXR_OK) return EXR_CANCELLED;
   saved=p->control;
   if(control) p->control=*control;
   p->invalid=0;p->cancelled=p->limited=p->failed=0;
@@ -580,7 +586,7 @@ static int rgb8_levels(const cmsPipeline *pipeline,uint16_t levels[3][256]) {
   }
   return 1;
 }
-int exr_icc_rgb8_levels(exr_icc *p,unsigned intent,uint16_t levels[3][256]) {
+EXR_WEB_MINSIZE int exr_icc_rgb8_levels(exr_icc *p,unsigned intent,uint16_t levels[3][256]) {
   exr_error local={0};
   if(!p || intent>3 || p->space!=cmsSigRgbData ||
      p->control.cancelled || p->control.progress) return 0;
@@ -611,7 +617,7 @@ exr_status exr_icc_rgb_intent_control(exr_icc *p,const double *values,double rgb
   const exr_control *control,exr_error *e) {
   double input[4];exr_status status=transform_ready(p,intent,control,e);
   if(status!=EXR_OK) return status;
-  if(exr_control_cancel(&p->control,e)!=EXR_OK) return EXR_CANCELLED;
+  if(exr_control_cancel(control ? control : &p->control,e)!=EXR_OK) return EXR_CANCELLED;
   memcpy(input,values,p->channels*sizeof(*input));transform_input(p,input);
   return transform_output(p,input,rgb,1,intent,e);
 }
@@ -629,7 +635,7 @@ int exr_icc_display_batch_u8(exr_icc *p,const double *samples,size_t count,unsig
   *out_status=p->invalid ? exr_fail(e,EXR_FORMAT,"ICC color conversion failed") : EXR_OK;
   return 1;
 }
-static const rgb_shaper *get_rgb_shaper(exr_icc *p,unsigned intent) {
+EXR_WEB_MINSIZE static const rgb_shaper *get_rgb_shaper(exr_icc *p,unsigned intent) {
   unsigned bit=1u<<intent;
   if(p->shaper_checked&bit) return p->shapers[intent];
   p->shaper_checked|=(unsigned char)bit;
@@ -660,7 +666,7 @@ static const rgb_shaper *get_rgb_shaper(exr_icc *p,unsigned intent) {
   }
   if(!(gamma[0]>1 && gamma[1]>.1 && gamma[3]>.01 && gamma[4]>0 && gamma[2]>=0)) return NULL;
   rgb_shaper *sh=calloc(1,sizeof(*sh));
-  if(!sh) return NULL;
+  if(!sh) { p->shaper_checked&=~(unsigned char)bit; return NULL; }
   memcpy(sh->mat,mat->Double,sizeof(sh->mat));
   memcpy(sh->gamma,gamma,sizeof(sh->gamma));
   for(unsigned k=0;k<3;k++) for(unsigned v=0;v<256;v++)
@@ -710,8 +716,13 @@ exr_status exr_icc_rgb_batch(exr_icc *p,double *samples,size_t count,double *rgb
 exr_status exr_icc_rgb(exr_icc *p,const double *values,double rgb[3],exr_error *e) {
   return exr_icc_rgb_intent(p,values,rgb,1,e);
 }
-size_t exr_icc_memory(const exr_icc *p) { return p ? sizeof(*p)+p->bytes : 0; }
-size_t exr_icc_cost(const exr_icc *p) { return p ? p->cost : 0; }
+EXR_WEB_MINSIZE size_t exr_icc_memory(const exr_icc *p) {
+  if(!p) return 0;
+  size_t bytes=sizeof(*p)+p->bytes;
+  for(unsigned i=0;i<4;i++) if(p->shapers[i]) bytes+=sizeof(rgb_shaper);
+  return bytes;
+}
+EXR_WEB_MINSIZE size_t exr_icc_cost(const exr_icc *p) { return p ? p->cost : 0; }
 #else
 struct exr_icc { unsigned unused; };
 exr_status exr_icc_default_cmyk(const exr_control *control,exr_icc **out,exr_error *e) { *out=NULL;return exr_control_cancel(control,e); }

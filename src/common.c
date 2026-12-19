@@ -7,19 +7,22 @@
 typedef struct { void *pixels; size_t bytes; unsigned active; uint64_t used; } exr_output_slot;
 #define EXR_OUTPUT_SLOTS 8
 #define EXR_OUTPUT_IDLE 2
+#define EXR_OUTPUT_IDLE_BYTES ((size_t)16*1024*1024)
 static SRWLOCK exr_output_lock=SRWLOCK_INIT;
 static exr_output_slot exr_output_slots[EXR_OUTPUT_SLOTS];
 static uint64_t exr_output_clock;
 static void exr_output_trim_locked(void) {
   for(;;) {
-    unsigned idle=0,oldest=(unsigned)-1;
+    unsigned idle=0,oldest=(unsigned)-1; size_t bytes=0;
     for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
       exr_output_slot *s=&exr_output_slots[i];
       if(!s->pixels || s->active) continue;
       idle++;
+      if(s->bytes>SIZE_MAX-bytes) bytes=SIZE_MAX;
+      else bytes+=s->bytes;
       if(oldest==(unsigned)-1 || s->used<exr_output_slots[oldest].used) oldest=i;
     }
-    if(idle<=EXR_OUTPUT_IDLE || oldest==(unsigned)-1) return;
+    if((idle<=EXR_OUTPUT_IDLE && bytes<=EXR_OUTPUT_IDLE_BYTES) || oldest==(unsigned)-1) return;
     VirtualFree(exr_output_slots[oldest].pixels,0,MEM_RELEASE);
     exr_output_slots[oldest]=(exr_output_slot){0};
   }
@@ -57,9 +60,41 @@ int exr_output_bitmap_release(void *pixels) {
   ReleaseSRWLockExclusive(&exr_output_lock);
   return 0;
 }
+void exr_output_bitmap_shutdown(void) {
+  AcquireSRWLockExclusive(&exr_output_lock);
+  for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
+    exr_output_slot *s=&exr_output_slots[i];
+    if(s->pixels) VirtualFree(s->pixels,0,MEM_RELEASE);
+    *s=(exr_output_slot){0};
+  }
+  exr_output_clock=0;
+  ReleaseSRWLockExclusive(&exr_output_lock);
+}
+size_t exr_output_bitmap_idle_bytes(void) {
+  size_t bytes=0;
+  AcquireSRWLockShared(&exr_output_lock);
+  for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
+    const exr_output_slot *s=&exr_output_slots[i];
+    if(!s->pixels || s->active) continue;
+    if(s->bytes>SIZE_MAX-bytes) bytes=SIZE_MAX;
+    else bytes+=s->bytes;
+  }
+  ReleaseSRWLockShared(&exr_output_lock);
+  return bytes;
+}
+/* The pool lock serializes exported allocation/release; per-thread loader
+   callbacks are disabled. Unload releases pooled storage after callers have
+   joined; process exit already returns it to the OS. */
+BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved) {
+  if(reason==DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(instance);
+  else if(reason==DLL_PROCESS_DETACH && !reserved) exr_output_bitmap_shutdown();
+  return TRUE;
+}
 #else
 void *exr_output_bitmap_alloc(size_t size) { return size ? malloc(size) : NULL; }
 int exr_output_bitmap_release(void *pixels) { (void)pixels; return 0; }
+void exr_output_bitmap_shutdown(void) {}
+size_t exr_output_bitmap_idle_bytes(void) { return 0; }
 #endif
 exr_status exr_fail(exr_error *e, exr_status code, const char *fmt, ...) {
   if (e) {

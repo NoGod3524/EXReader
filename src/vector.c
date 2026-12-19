@@ -418,7 +418,7 @@ typedef struct {
    accumulation, but avoid materializing a full-row coverage array and
    touched-bit set when the path stays narrow. */
 typedef struct { double x0,y0,dy,dx,min_y,max_y,xs[4]; int winding; } narrow_edge;
-static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
+EXR_WEB_MINSIZE static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                               int top,int bottom,int left,uint32_t row_width,uint32_t color,
                               exr_composite_state *state,exr_raster_work *work,
                               const exr_control *control,exr_error *error,int *handled) {

@@ -31,17 +31,17 @@ typedef struct {
   mesh_sample *cache;
 } mesh_painter;
 
-static unsigned long mesh_bits(mesh_stream *s,unsigned bits) {
+EXR_WEB_MINSIZE static unsigned long mesh_bits(mesh_stream *s,unsigned bits) {
   unsigned long value=0;unsigned k;
   if(!bits || bits>32 || s->bit+bits>s->size*8) { s->truncated=1; return 0; }
   for(k=0;k<bits;k++,s->bit++) value=(value<<1)|((s->data[s->bit>>3]>>(7-(s->bit&7)))&1);
   return value;
 }
-static double mesh_map(unsigned long raw,unsigned bits,double lo,double hi) {
+EXR_WEB_MINSIZE static double mesh_map(unsigned long raw,unsigned bits,double lo,double hi) {
   double maximum=bits>=32 ? 4294967295.0 : (double)((1UL<<bits)-1);
   return maximum<=0 ? lo : lo+((double)raw/maximum)*(hi-lo);
 }
-static int mesh_read_color(mesh_stream *s,double out[4]) {
+EXR_WEB_MINSIZE static int mesh_read_color(mesh_stream *s,double out[4]) {
   unsigned i,n=s->components;
   for(i=0;i<n;i++) out[i]=mesh_map(mesh_bits(s,s->component),s->component,s->decode[4+i*2],s->decode[5+i*2]);
   for(;i<4;i++) out[i]=0;
@@ -50,25 +50,25 @@ static int mesh_read_color(mesh_stream *s,double out[4]) {
   return !s->truncated;
 }
 
-static int mesh_read_point(mesh_stream *s,mesh_vertex *v) {
+EXR_WEB_MINSIZE static int mesh_read_point(mesh_stream *s,mesh_vertex *v) {
   v->x=mesh_map(mesh_bits(s,s->coordinate),s->coordinate,s->decode[0],s->decode[1]);
   v->y=mesh_map(mesh_bits(s,s->coordinate),s->coordinate,s->decode[2],s->decode[3]);
   return !s->truncated;
 }
-static int mesh_read_vertex(mesh_stream *s,mesh_vertex *v) {
+EXR_WEB_MINSIZE static int mesh_read_vertex(mesh_stream *s,mesh_vertex *v) {
   if(!mesh_read_point(s,v) || !mesh_read_color(s,v->rgb)) return 0;
   s->bit=(s->bit+7)&~(size_t)7;
   return 1;
 }
-static unsigned char mesh_byte(double v) {
+EXR_WEB_MINSIZE static unsigned char mesh_byte(double v) {
   return v<=0 ? 0 : v<1 ? (unsigned char)(v*255+.5) : 255;
 }
-static void mesh_rgb(unsigned char *p,const double *rgb) {
+EXR_WEB_MINSIZE static void mesh_rgb(unsigned char *p,const double *rgb) {
   p[0]=mesh_byte(rgb[0]);p[1]=mesh_byte(rgb[1]);p[2]=mesh_byte(rgb[2]);p[3]=255;
 }
 /* Function and tint transforms can be discontinuous. Cache exact scalar
    inputs for this shading only, without quantizing the function domain. */
-static exr_status mesh_color(mesh_painter *p,const double native[4],unsigned char *rgba,unsigned char *inks) {
+EXR_WEB_MINSIZE static exr_status mesh_color(mesh_painter *p,const double native[4],unsigned char *rgba,unsigned char *inks) {
   double result[4],rgb[3];const double *values=native;exr_status status;
   mesh_sample *entry=NULL;
   if(p->cache) {
@@ -100,23 +100,23 @@ static exr_status mesh_color(mesh_painter *p,const double native[4],unsigned cha
 /* Clip a scanline to the three half-planes. Keep both ends inclusive:
    shared edges must be evaluated in the same order as the original raster. */
 typedef struct { double x,y; } mesh_point;
-static mesh_point mesh_project(const mesh_painter *p,const exr_bitmap *bitmap,double x,double y) {
+EXR_WEB_MINSIZE static mesh_point mesh_project(const mesh_painter *p,const exr_bitmap *bitmap,double x,double y) {
   return (mesh_point){(x-p->left)/p->width*bitmap->width,(y-p->top)/p->height*bitmap->height};
 }
-static double mesh_side(mesh_point a,mesh_point b,double x,double y) {
+EXR_WEB_MINSIZE static double mesh_side(mesh_point a,mesh_point b,double x,double y) {
   return (a.x-x)*(b.y-y)-(a.y-y)*(b.x-x);
 }
-static void mesh_intersect(mesh_point a,mesh_point b,double y,double *lo,double *hi) {
+EXR_WEB_MINSIZE static void mesh_intersect(mesh_point a,mesh_point b,double y,double *lo,double *hi) {
   if(a.y==b.y || (y<a.y && y<b.y) || (y>a.y && y>b.y)) return;
   double x=a.x+(y-a.y)*(b.x-a.x)/(b.y-a.y);
   if(x<*lo) *lo=x;
   if(x>*hi) *hi=x;
 }
-static int mesh_inside(mesh_point a,mesh_point b,mesh_point c,double x,double y,double area) {
+EXR_WEB_MINSIZE static int mesh_inside(mesh_point a,mesh_point b,mesh_point c,double x,double y,double area) {
   double s=area<0 ? -1 : 1;
   return s*mesh_side(b,c,x,y)>=0 && s*mesh_side(c,a,x,y)>=0 && s*mesh_side(a,b,x,y)>=0;
 }
-static void mesh_values(const mesh_vertex *a,const mesh_vertex *b,const mesh_vertex *c,
+EXR_WEB_MINSIZE static void mesh_values(const mesh_vertex *a,const mesh_vertex *b,const mesh_vertex *c,
   mesh_point pa,mesh_point pb,mesh_point pc,double area,double x,double y,unsigned n,double out[4]) {
   double w0=mesh_side(pb,pc,x,y)/area,w1=mesh_side(pc,pa,x,y)/area,w2=mesh_side(pa,pb,x,y)/area;
   for(unsigned k=0;k<n;k++) out[k]=w0*a->rgb[k]+w1*b->rgb[k]+w2*c->rgb[k];
@@ -235,7 +235,7 @@ static exr_status mesh_triangle(exr_bitmap *bitmap,
 /* A constant mesh only needs coverage during rasterization. If the union
    covers the entire rectangle, bilinear filtering a single opaque texel
    gives the same result at every device sample, at any rotation or scale. */
-static exr_status mesh_emit(mesh_painter *p,exr_bitmap *bitmap,const double matrix[6],
+EXR_WEB_MINSIZE static exr_status mesh_emit(mesh_painter *p,exr_bitmap *bitmap,const double matrix[6],
                             const exr_pdf_paint_state *state,exr_pdf_shading_fn emit,void *context) {
   if(!p->solid) return emit(context,bitmap,p->inks.pixels ? &p->inks : NULL,matrix,state,p->error);
   unsigned char rgba[4]={0},ink[4]={0};
@@ -267,7 +267,7 @@ static exr_status mesh_emit(mesh_painter *p,exr_bitmap *bitmap,const double matr
   return emit(context,bitmap,p->inks.pixels ? &p->inks : NULL,matrix,state,p->error);
 }
 
-static int mesh_number(exr_pdf_file *file,uint32_t id,double *out) {
+EXR_WEB_MINSIZE static int mesh_number(exr_pdf_file *file,uint32_t id,double *out) {
   uint32_t resolved;const exr_pdf_value *v;
   if(exr_pdf_resolve(file,id,&resolved,NULL)!=EXR_OK) return 0;
   v=exr_pdf_value_at(file,resolved);
@@ -275,14 +275,14 @@ static int mesh_number(exr_pdf_file *file,uint32_t id,double *out) {
   *out=v->kind==EXR_PDF_INT ? (double)v->u.integer : v->u.number;
   return isfinite(*out) && fabs(*out)<=1e7;
 }
-static int mesh_integer(exr_pdf_file *file,uint32_t dict,const char *key,unsigned fallback,unsigned *out) {
+EXR_WEB_MINSIZE static int mesh_integer(exr_pdf_file *file,uint32_t dict,const char *key,unsigned fallback,unsigned *out) {
   uint32_t id=exr_pdf_get(file,dict,key);double value;
   if(id==EXR_PDF_NONE) { *out=fallback; return 1; }
   if(!mesh_number(file,id,&value) || value<0 || value>4096 || floor(value)!=value) return 0;
   *out=(unsigned)value;
   return 1;
 }
-static void mesh_matrix(const double ctm[6],const double local[6],double out[6]) {
+EXR_WEB_MINSIZE static void mesh_matrix(const double ctm[6],const double local[6],double out[6]) {
   out[0]=ctm[0]*local[0]+ctm[2]*local[1];
   out[1]=ctm[1]*local[0]+ctm[3]*local[1];
   out[2]=ctm[0]*local[2]+ctm[2]*local[3];
@@ -293,7 +293,7 @@ static void mesh_matrix(const double ctm[6],const double local[6],double out[6])
 /* Map the *whole* decoded extent to the allocated texels. A minimum
    common scale crops large coordinates; using a common scale after rounding
    also loses thin lattices under a strongly anisotropic CTM. */
-static exr_status mesh_bitmap(mesh_painter *p,exr_bitmap *bitmap,const mesh_stream *s,const double ctm[6],
+EXR_WEB_MINSIZE static exr_status mesh_bitmap(mesh_painter *p,exr_bitmap *bitmap,const mesh_stream *s,const double ctm[6],
                               double x0,double y0,double x1,double y1,double matrix[6]) {
   double w=x1-x0,h=y1-y0,span=fmax(w,h);
   double local[6]={w,0,0,h,x0,y0};
@@ -331,7 +331,7 @@ static exr_status mesh_bitmap(mesh_painter *p,exr_bitmap *bitmap,const mesh_stre
 typedef struct { mesh_vertex p[16],c[4]; } mesh_patch;
 static const unsigned patch_index[4][4]={{0,1,2,3},{11,12,13,4},{10,15,14,5},{9,8,7,6}};
 
-static int mesh_patch_read(mesh_stream *s,mesh_patch *cur,const mesh_patch *prev,int tensor) {
+EXR_WEB_MINSIZE static int mesh_patch_read(mesh_stream *s,mesh_patch *cur,const mesh_patch *prev,int tensor) {
   static const unsigned edge_points[4][4]={{0,1,2,3},{3,4,5,6},{6,7,8,9},{9,10,11,0}};
   static const unsigned edge_colors[4][2]={{0,1},{1,2},{2,3},{3,0}};
   unsigned flag,k;
@@ -353,16 +353,16 @@ static int mesh_patch_read(mesh_stream *s,mesh_patch *cur,const mesh_patch *prev
     if(!mesh_read_color(s,cur->c[k].rgb)) return -1;
   return 1;
 }
-static double mesh_cubic(double a,double b,double c,double d,double t) {
+EXR_WEB_MINSIZE static double mesh_cubic(double a,double b,double c,double d,double t) {
   double m=1-t;
   return m*m*m*a+3*t*m*m*b+3*t*t*m*c+t*t*t*d;
 }
-static void mesh_edge(const mesh_patch *p,unsigned a,unsigned b,unsigned c,unsigned d,double t,
+EXR_WEB_MINSIZE static void mesh_edge(const mesh_patch *p,unsigned a,unsigned b,unsigned c,unsigned d,double t,
                       double *x,double *y) {
   *x=mesh_cubic(p->p[a].x,p->p[b].x,p->p[c].x,p->p[d].x,t);
   *y=mesh_cubic(p->p[a].y,p->p[b].y,p->p[c].y,p->p[d].y,t);
 }
-static void mesh_patch_point(const mesh_patch *p,int tensor,double u,double v,double *x,double *y) {
+EXR_WEB_MINSIZE static void mesh_patch_point(const mesh_patch *p,int tensor,double u,double v,double *x,double *y) {
   double c1x,c1y,c2x,c2y,d1x,d1y,d2x,d2y,sbx,sby;
   if(tensor) {
     double bu[4],bv[4],px=0,py=0,mu=1-u,mv=1-v;int i,j;
@@ -385,7 +385,7 @@ static void mesh_patch_point(const mesh_patch *p,int tensor,double u,double v,do
   *x=(1-v)*c1x+v*c2x+(1-u)*d1x+u*d2x-sbx;
   *y=(1-v)*c1y+v*c2y+(1-u)*d1y+u*d2y-sby;
 }
-static void mesh_patch_color(const mesh_patch *p,double u,double v,double rgb[4]) {
+EXR_WEB_MINSIZE static void mesh_patch_color(const mesh_patch *p,double u,double v,double rgb[4]) {
   double w0=(1-u)*(1-v),w1=(1-u)*v,w2=u*v,w3=u*(1-v);unsigned k;
   for(k=0;k<4;k++) rgb[k]=w0*p->c[0].rgb[k]+w1*p->c[1].rgb[k]+w2*p->c[2].rgb[k]+w3*p->c[3].rgb[k];
 }
@@ -393,7 +393,7 @@ static void mesh_patch_color(const mesh_patch *p,double u,double v,double rgb[4]
    changed texture sample can have a large weight in a bilinear lookup.
    Test the strips swept out by replacing each run of fine boundary edges
    with its chord. If a texel centre lies in a strip, keep the finer grid. */
-static int mesh_strip_covered(mesh_point a,mesh_point b,mesh_point c) {
+EXR_WEB_MINSIZE static int mesh_strip_covered(mesh_point a,mesh_point b,mesh_point c) {
   double low=fmin(a.y,fmin(b.y,c.y)),high=fmax(a.y,fmax(b.y,c.y));
   if(a.x==b.x && a.x==c.x) return 0;
   if(low==high) return 0;
@@ -404,7 +404,7 @@ static int mesh_strip_covered(mesh_point a,mesh_point b,mesh_point c) {
   }
   return 0;
 }
-static int mesh_edges_fit(const mesh_patch *p,int tensor,const mesh_painter *paint,const exr_bitmap *bitmap,
+EXR_WEB_MINSIZE static int mesh_edges_fit(const mesh_patch *p,int tensor,const mesh_painter *paint,const exr_bitmap *bitmap,
                           unsigned n,unsigned limit) {
   if(limit%n) return 0;
   unsigned stride=limit/n;
@@ -427,7 +427,7 @@ static int mesh_edges_fit(const mesh_patch *p,int tensor,const mesh_painter *pai
    interpolation on an n x n grid therefore costs at most
    (24/8 + 24/8 + 36/4)d / n^2. A Coons residual is the sum of two
    interpolated edge residuals. Include the bilinear twist separately. */
-static unsigned mesh_steps(const mesh_patch *p,int tensor,const mesh_painter *paint,const exr_bitmap *bitmap) {
+EXR_WEB_MINSIZE static unsigned mesh_steps(const mesh_patch *p,int tensor,const mesh_painter *paint,const exr_bitmap *bitmap) {
   const double *m=paint->ctm;
   const mesh_vertex *a=p->p,*b=a+3,*c=a+6,*d=a+9;
   double dx=a->x-b->x+c->x-d->x,dy=a->y-b->y+c->y-d->y;
@@ -493,7 +493,7 @@ static exr_status mesh_patch_paint(exr_bitmap *bitmap,
   }
   return EXR_OK;
 }
-static int regular_patch(const mesh_patch *patch,int tensor) {
+EXR_WEB_MINSIZE static int regular_patch(const mesh_patch *patch,int tensor) {
   const mesh_vertex *a=patch->p,*b=a+3,*d=a+9;
   double ux=d->x-a->x,uy=d->y-a->y,vx=b->x-a->x,vy=b->y-a->y;
   if(!((ux && !uy && !vx && vy) || (!ux && uy && vx && !vy))) return 0;
@@ -515,14 +515,14 @@ static int regular_patch(const mesh_patch *patch,int tensor) {
    cells with steep slopes or a poor midpoint fit. Custom profiles, native
    separations and curved / shared patches always use the triangle path. */
 #define GRID_CELLS 63u
-static exr_status grid_samples(mesh_painter *p,const mesh_patch *patch,double x,double dx,double y,
+EXR_WEB_MINSIZE static exr_status grid_samples(mesh_painter *p,const mesh_patch *patch,double x,double dx,double y,
                                 unsigned n,double *rgb) {
   double cmyk[EXR_PDF_COLOR_BATCH*4];
   if(!exr_vector_work(p->work,n*p->cost)) return exr_fail(p->error,EXR_LIMIT,"PDF patch exceeds work budget");
   for(unsigned i=0;i<n;i++) mesh_patch_color(patch,x+i*dx,y,cmyk+i*4);
   return exr_pdf_colorspace_rgb_batch(p->space,cmyk,n,rgb,p->intent,p->error);
 }
-static unsigned grid_start(unsigned i,unsigned length) {
+EXR_WEB_MINSIZE static unsigned grid_start(unsigned i,unsigned length) {
   return (2*i*length+GRID_CELLS-1)/(2*GRID_CELLS);
 }
 static exr_status grid_patch(mesh_painter *p,exr_bitmap *bitmap,const mesh_patch *src) {

@@ -354,7 +354,7 @@ static int run_stream(exr_pdf_file *f,run_bits *b,run_image *r) {
   for(unsigned i=0;i<4;i++) check=check*256+b->input[b->at++];
   return check==((r->b%65521)<<16 | (r->a%65521)) && tail_whitespace(b->input,b->size,b->at);
 }
-static int reduce_runs(exr_pdf_file *f,const unsigned char *input,size_t size,size_t available,
+EXR_WEB_MINSIZE static int reduce_runs(exr_pdf_file *f,const unsigned char *input,size_t size,size_t available,
                        reduced_image *image,size_t bytes) {
   if(bytes>available || sizeof(run_image)>available-bytes)
     return failed(f,EXR_LIMIT,"PDF reduced image workspace exceeds stream budget");

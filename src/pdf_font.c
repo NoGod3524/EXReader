@@ -1353,7 +1353,7 @@ exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,
 exr_status exr_pdf_font_next_paint(const exr_pdf_font *font,const unsigned char *data,size_t size,size_t *at,exr_pdf_character *out,exr_error *error) {
   uint32_t cid; const double *metric;
   if(!font || !data || !at || !out || *at>=size) return exr_fail(error,EXR_ARGUMENT,"Missing PDF font character input/output");
-  if(!font->cjk || !font->info.composite || font->info.vertical ||
+  if(!font->cjk || !font->info.composite || !font->info.program || font->info.vertical ||
      !font->adobe_identity || font->cid_map || !exr_pdf_cjk_identity(font->cjk))
     return exr_pdf_font_next(font,data,size,at,out,error);
   if(size-*at<2) return exr_fail(error,EXR_FORMAT,"Invalid or truncated PDF composite character code");
