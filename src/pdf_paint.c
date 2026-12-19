@@ -704,10 +704,10 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       int geometric=info->program && (!info->program_type || strcmp(info->program_type,"Type1C"));
       const unsigned char *cov=geometric ? NULL : glyph_coverage(r,color);
       pdf_direct_glyph_ctx dctx={r->bitmap_canvas,color,cov,e};
-      exr_pdf_glyph_direct direct={&dctx,pdf_direct_begin,pdf_direct_pixel};
+      exr_pdf_glyph_direct direct={&dctx,pdf_direct_begin,pdf_direct_pixel,color};
       status=exr_pdf_face_mask_direct(r->fonts[i].face,&g->character,m,&mask,&x,&y,&painted,r->work,r->control,e,
                                       !r->parent && small_upright ? &r->shapes : NULL,
-                                      (!slot && color==255) ? &direct : NULL);
+                                      (!slot && (color==255 || (!cov && (color&255)==255))) ? &direct : NULL);
       if(status==EXR_OK && painted) return EXR_OK;
       if(status==EXR_OK && slot && mask.channels==1 && mask.width<=16 && mask.height<=16) {
         slot->key=key;slot->dictionary=info->dictionary;slot->sx=m[0];slot->sy=m[3];

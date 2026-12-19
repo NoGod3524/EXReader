@@ -75,6 +75,7 @@ typedef struct {
                unsigned char **base,size_t *stride,const unsigned char **coverage,
                int *curve_opaque,void **bitmap,int *dx,int *dy,exr_status *out_status);
   void (*pixel)(void *bitmap,int x,int y,unsigned alpha);
+  uint32_t color;
 } exr_pdf_glyph_direct;
 exr_status exr_pdf_face_mask_direct(exr_pdf_face *face,const exr_pdf_character *character,const double matrix[6],
                               exr_bitmap *mask,int *x,int *y,int *painted,exr_raster_work *work,

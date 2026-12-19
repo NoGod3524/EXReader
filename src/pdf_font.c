@@ -8,7 +8,7 @@ struct exr_pdf_font {
   const char *base_encoding;
   char *names[256]; double simple[256],default_width,default_vertical[2];
   unsigned explicit_default,standard_metrics,symbolic,indexed_latin,blackboard,adobe_identity;
-  unsigned bitmap_profile;
+  unsigned bitmap_profile,unicode_borrowed;
   uint32_t *supplement; /* Text-only fallback. Never changes glyph selection. */
   uint16_t *cid_map;
   width_table widths,vertical;
@@ -708,7 +708,8 @@ void exr_pdf_font_close(exr_pdf_font *font) {
   for(i=0;i<256;i++) free(font->names[i]);
   free(font->supplement);
   free(font->cid_map);
-  exr_pdf_cmap_free(font->unicode); free(font->cjk); free(font->widths.ranges); free(font->widths.values); free(font->vertical.ranges); free(font->vertical.values); free(font);
+  if(!font->unicode_borrowed) exr_pdf_cmap_free(font->unicode);
+  free(font->cjk); free(font->widths.ranges); free(font->widths.values); free(font->vertical.ranges); free(font->vertical.values); free(font);
 }
 FT_Face exr_pdf_font_inspected_face(const exr_pdf_font *font,FT_Library library) {
   return font && font->face && font->info.program && font->library==library ? font->face : NULL;
@@ -1113,6 +1114,41 @@ static int retry_identity(font_reader *r,exr_pdf_font *font,const void *data,siz
 done:
   free(reverse);if(ft) FT_Done_Face(ft); if(owned) FT_Done_FreeType(lib); return ok;
 }
+enum { UNICODE_CACHE_ENTRIES=32, UNICODE_CACHE_LIMIT=1024*1024 };
+typedef struct { uint32_t dictionary,stream; exr_pdf_cmap *map; size_t bytes; } unicode_cache_entry;
+typedef struct { unicode_cache_entry entries[UNICODE_CACHE_ENTRIES]; unsigned count; size_t bytes; } unicode_cache;
+static void unicode_cache_free(void *storage) {
+  unicode_cache *cache=storage; if(!cache) return;
+  for(unsigned i=0;i<cache->count;i++) exr_pdf_cmap_free(cache->entries[i].map);
+  free(cache);
+}
+static int font_to_unicode(font_reader *r,exr_pdf_font *font,uint32_t to_unicode) {
+  const unsigned char *data; size_t size;
+  void **slot=exr_pdf_unicode_cache_slot(r->file,unicode_cache_free);
+  unicode_cache *cache=slot ? *slot : NULL;
+  if(cache) for(unsigned i=0;i<cache->count;i++) if(cache->entries[i].dictionary==font->info.dictionary &&
+     cache->entries[i].stream==to_unicode) {
+    font->unicode=cache->entries[i].map;
+    font->unicode_borrowed=1;
+    return 1;
+  }
+  int fixed=!font->info.composite || (font->info.encoding_name &&
+    (!strcmp(font->info.encoding_name,"Identity-H") || !strcmp(font->info.encoding_name,"Identity-V")));
+  if(exr_pdf_stream_data_retained(r->file,to_unicode,&data,&size,&r->error)!=EXR_OK) return 0;
+  int ok=(fixed ? exr_pdf_cmap_parse_fixed : exr_pdf_cmap_parse_width)
+      (data,size,font->info.composite ? 2 : 1,r->control,&font->unicode,&r->error)==EXR_OK ||
+      retry_identity(r,font,data,size);
+  if(ok && font->unicode && slot) {
+    if(!cache) { cache=calloc(1,sizeof(*cache)); if(cache) *slot=cache; }
+    size_t bytes=cache ? exr_pdf_cmap_memory(font->unicode) : 0;
+    if(cache && cache->count<UNICODE_CACHE_ENTRIES && bytes<=UNICODE_CACHE_LIMIT-cache->bytes) {
+      cache->entries[cache->count++]=(unicode_cache_entry){font->info.dictionary,to_unicode,font->unicode,bytes};
+      cache->bytes+=bytes;
+      font->unicode_borrowed=1;
+    }
+  }
+  return ok;
+}
 exr_status exr_pdf_font_open_session(exr_pdf_file *file,uint32_t dict,exr_pdf_font_session *session,const exr_control *control,exr_pdf_font **out,exr_error *error) {
   font_reader r={0}; exr_pdf_font *font; uint32_t subtype,metrics,descriptor,encoding,id,to_unicode; const exr_pdf_value *v; size_t i;
   unsigned embedded=0;
@@ -1237,19 +1273,19 @@ exr_status exr_pdf_font_open_session(exr_pdf_file *file,uint32_t dict,exr_pdf_fo
       }
     }
   }
-  if(to_unicode!=EXR_PDF_NONE) {
-    const unsigned char *data; size_t size;
-    int fixed=!font->info.composite || (font->info.encoding_name &&
-      (!strcmp(font->info.encoding_name,"Identity-H") || !strcmp(font->info.encoding_name,"Identity-V")));
-    if(exr_pdf_stream_data_retained(file,to_unicode,&data,&size,&r.error)!=EXR_OK ||
-       ((fixed ? exr_pdf_cmap_parse_fixed : exr_pdf_cmap_parse_width)
-          (data,size,font->info.composite ? 2 : 1,control,&font->unicode,&r.error)!=EXR_OK &&
-        !retry_identity(&r,font,data,size))) goto done;
-  }
+  /* Painting a validated embedded CID-keyed composite font uses CID/glyph
+     metrics only; callers that extract text parse ToUnicode separately.
+     CIDFontType2 keeps ToUnicode available because its identity recovery
+     can validate script alternates in the embedded program. */
+  int defer_unicode=to_unicode!=EXR_PDF_NONE && session && session->glyph_paint_only &&
+    font->info.kind==EXR_PDF_CID_TYPE0 && font->info.composite && font->info.program;
+  if(to_unicode!=EXR_PDF_NONE && !defer_unicode && !font_to_unicode(&r,font,to_unicode)) goto done;
   font->indexed_latin=indexed_latin(font);
   font->blackboard=blackboard(&r,dict,font);
   font->bitmap_profile=bitmap_profile(font);
   if(embedded && !inspect_program(&r,dict,descriptor,font)) goto done;
+  if(defer_unicode && (!font->info.program || !font->info.composite) &&
+     !font_to_unicode(&r,font,to_unicode)) goto done;
   if(font->info.kind==EXR_PDF_TRUETYPE && !font->base_encoding && !(font->info.flags&4))
     font->base_encoding="WinAnsiEncoding";
   if(r.error.code==EXR_OK && exr_control_cancel(control,&r.error)==EXR_OK) { *out=font; font=NULL; } goto done;

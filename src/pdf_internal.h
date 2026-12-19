@@ -59,6 +59,7 @@ void **exr_pdf_type1_cache_slot(exr_pdf_file *file);
 void **exr_pdf_face_cache_slot(exr_pdf_file *file,void (*release)(void *));
 void **exr_pdf_outline_cache_slot(exr_pdf_file *file,void (*release)(void *));
 void **exr_pdf_shape_cache_slot(exr_pdf_file *file,void (*release)(void *));
+void **exr_pdf_unicode_cache_slot(exr_pdf_file *file,void (*release)(void *));
 exr_status exr_pdf_display_cmyk(exr_pdf_file *file,const double values[4],unsigned intent,
   const exr_control *control,double rgb[3],exr_error *error);
 exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *file);

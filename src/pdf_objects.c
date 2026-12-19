@@ -56,6 +56,7 @@ struct exr_pdf_file {
   void *glyph_cache,*type1_cache;
   void *outline_cache;void (*outline_cache_free)(void *);
   void *shape_cache;void (*shape_cache_free)(void *);
+  void *unicode_cache;void (*unicode_cache_free)(void *);
   void *face_cache;void (*face_cache_free)(void *);
   exr_buffer_pool buffer_pool;
 };
@@ -799,6 +800,7 @@ void exr_pdf_close(exr_pdf_file *f) {
   if(f->palette_profile) f->palette_profile_free(f->palette_profile);
   if(f->outline_cache_free) f->outline_cache_free(f->outline_cache);
   if(f->shape_cache_free) f->shape_cache_free(f->shape_cache);
+  if(f->unicode_cache_free) f->unicode_cache_free(f->unicode_cache);
   if(f->face_cache_free) f->face_cache_free(f->face_cache);
   free(f->glyph_cache);free(f->type1_cache);
   exr_buffer_pool_clear(&f->buffer_pool);
@@ -1351,6 +1353,10 @@ void **exr_pdf_outline_cache_slot(exr_pdf_file *f,void (*release)(void *)) {
 void **exr_pdf_shape_cache_slot(exr_pdf_file *f,void (*release)(void *)) {
   if(!f || !f->data || f->ranges || !release) return NULL;
   f->shape_cache_free=release;return &f->shape_cache;
+}
+void **exr_pdf_unicode_cache_slot(exr_pdf_file *f,void (*release)(void *)) {
+  if(!f || !f->data || f->ranges || !release) return NULL;
+  f->unicode_cache_free=release;return &f->unicode_cache;
 }
 void **exr_pdf_face_cache_slot(exr_pdf_file *f,void (*release)(void *)) {
   if(!f || !f->data || f->ranges || !release) return NULL;

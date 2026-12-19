@@ -690,7 +690,7 @@ int exr_canvas_glyph_direct_begin(exr_canvas *c,int x,int y,unsigned w,unsigned 
                                   uint32_t color,const unsigned char coverage[256],
                                   exr_glyph_direct_target *target,exr_status *out_status,exr_error *e) {
   if(!c || !c->bitmap.pixels || c->failure.code!=EXR_OK || c->control.cancelled) return 0;
-  if(color!=255 || c->bitmap.channels!=4 || (coverage && coverage[0])) return 0;
+  if((color&255)!=255 || c->bitmap.channels!=4 || (coverage && coverage[0])) return 0;
   int dx=x-c->offset_x,dy=y-c->offset_y;
   if(dx<0 || dy<0 || w==0 || h==0 || (unsigned)dx+w>c->bitmap.width || (unsigned)dy+h>c->bitmap.height) return 0;
   if(!clip_covers_box(c->clip,dx,dy,dx+(int)w,dy+(int)h)) return 0;

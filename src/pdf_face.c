@@ -687,7 +687,41 @@ static int render_direct(FT_Library library,FT_Outline *outline,int gx,int gy,un
   if(FT_Outline_Get_Bitmap(library,outline,&bitmap)) return 0;
   const unsigned char *cov=ctx.coverage;
   const int co=ctx.curve_opaque;
-  for(unsigned j=0;j<h;j++) {
+  uint32_t color=direct->color;
+  if(color!=255u) {
+    unsigned sr=color>>24,sg=(color>>16)&255,sb=(color>>8)&255;
+    for(unsigned j=0;j<h;j++) {
+      unsigned char *p=ctx.base+(size_t)j*ctx.stride;
+      const unsigned char *row=bits+(size_t)j*w;
+      for(unsigned x=0;x<w;x++,p+=4) {
+        unsigned raw=row[x];
+        if(!raw) continue;
+        unsigned curved=cov ? cov[raw] : raw;
+        if(!p[3]) {
+          p[0]=(unsigned char)sr;p[1]=(unsigned char)sg;p[2]=(unsigned char)sb;
+          p[3]=(unsigned char)curved;
+          continue;
+        }
+        unsigned dr=p[0],dg=p[1],db=p[2];
+        if(p[3]==255) {
+          unsigned t=256-curved;
+          unsigned vr=((sr*(curved+1))>>8)+((p[0]*t)>>8);
+          unsigned vg=((sg*(curved+1))>>8)+((p[1]*t)>>8);
+          unsigned vb=((sb*(curved+1))>>8)+((p[2]*t)>>8);
+          p[0]=(unsigned char)(vr<sr && vr<dr ? (sr<dr?sr:dr) : vr);
+          p[1]=(unsigned char)(vg<sg && vg<dg ? (sg<dg?sg:dg) : vg);
+          p[2]=(unsigned char)(vb<sb && vb<db ? (sb<db?sb:db) : vb);
+          continue;
+        }
+        unsigned alpha=curved,da=p[3];
+        unsigned denominator=alpha*255+da*(255-alpha);
+        p[0]=(unsigned char)((sr*alpha*255+dr*da*(255-alpha)+denominator/2)/denominator);
+        p[1]=(unsigned char)((sg*alpha*255+dg*da*(255-alpha)+denominator/2)/denominator);
+        p[2]=(unsigned char)((sb*alpha*255+db*da*(255-alpha)+denominator/2)/denominator);
+        p[3]=(unsigned char)((denominator+127)/255);
+      }
+    }
+  } else for(unsigned j=0;j<h;j++) {
     unsigned char *p=ctx.base+(size_t)j*ctx.stride;
     const unsigned char *row=bits+(size_t)j*w;
     for(unsigned x=0;x<w;x++,p+=4) {
