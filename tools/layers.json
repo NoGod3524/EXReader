@@ -213,6 +213,7 @@
     "src/bidi_data.h": "text",
     "src/bidi_internal.h": "text",
     "src/bmff_internal.h": "audio",
+    "src/byte255_table.h": "graphics",
     "src/canvas_internal.h": "graphics",
     "src/case_internal.h": "base",
     "src/case_unicode_data.h": "base",

@@ -15,6 +15,57 @@ void exr_pdf_secret_clear(void *data,size_t size) {
 #else
 #include "pdf_saslprep_data.h"
 #endif
+#ifdef _WIN32
+#include <windows.h>
+#include <bcrypt.h>
+#endif
+#ifdef _WIN32
+static INIT_ONCE exr_cng_once=INIT_ONCE_STATIC_INIT;
+static BCRYPT_ALG_HANDLE exr_cng_sha256,exr_cng_sha384,exr_cng_sha512;
+typedef NTSTATUS (WINAPI *exr_bcrypt_open_fn)(BCRYPT_ALG_HANDLE *,LPCWSTR,LPCWSTR,ULONG);
+typedef NTSTATUS (WINAPI *exr_bcrypt_create_fn)(BCRYPT_ALG_HANDLE,BCRYPT_HASH_HANDLE *,PUCHAR,ULONG,PUCHAR,ULONG,ULONG);
+typedef NTSTATUS (WINAPI *exr_bcrypt_hash_fn)(BCRYPT_HASH_HANDLE,PUCHAR,ULONG,ULONG);
+typedef NTSTATUS (WINAPI *exr_bcrypt_finish_fn)(BCRYPT_HASH_HANDLE,PUCHAR,ULONG,ULONG);
+typedef NTSTATUS (WINAPI *exr_bcrypt_destroy_fn)(BCRYPT_HASH_HANDLE);
+static exr_bcrypt_open_fn exr_bcrypt_open;
+static exr_bcrypt_create_fn exr_bcrypt_create;
+static exr_bcrypt_hash_fn exr_bcrypt_hash_data;
+static exr_bcrypt_finish_fn exr_bcrypt_finish;
+static exr_bcrypt_destroy_fn exr_bcrypt_destroy;
+static BOOL CALLBACK exr_cng_init(PINIT_ONCE once,PVOID param,PVOID *context) {
+  (void)once;(void)param;(void)context;
+  HMODULE module=LoadLibraryW(L"bcrypt.dll");
+  if(!module) return TRUE;
+  union { FARPROC proc; exr_bcrypt_open_fn fn; } uo;
+  union { FARPROC proc; exr_bcrypt_create_fn fn; } uc;
+  union { FARPROC proc; exr_bcrypt_hash_fn fn; } uh;
+  union { FARPROC proc; exr_bcrypt_finish_fn fn; } uf;
+  union { FARPROC proc; exr_bcrypt_destroy_fn fn; } ud;
+  uo.proc=GetProcAddress(module,"BCryptOpenAlgorithmProvider");exr_bcrypt_open=uo.fn;
+  uc.proc=GetProcAddress(module,"BCryptCreateHash");exr_bcrypt_create=uc.fn;
+  uh.proc=GetProcAddress(module,"BCryptHashData");exr_bcrypt_hash_data=uh.fn;
+  uf.proc=GetProcAddress(module,"BCryptFinishHash");exr_bcrypt_finish=uf.fn;
+  ud.proc=GetProcAddress(module,"BCryptDestroyHash");exr_bcrypt_destroy=ud.fn;
+  if(!exr_bcrypt_open || !exr_bcrypt_create || !exr_bcrypt_hash_data || !exr_bcrypt_finish || !exr_bcrypt_destroy) {
+    exr_bcrypt_open=NULL;exr_bcrypt_create=NULL;exr_bcrypt_hash_data=NULL;
+    exr_bcrypt_finish=NULL;exr_bcrypt_destroy=NULL;
+    return TRUE;
+  }
+  exr_bcrypt_open(&exr_cng_sha256,BCRYPT_SHA256_ALGORITHM,NULL,0);
+  exr_bcrypt_open(&exr_cng_sha384,BCRYPT_SHA384_ALGORITHM,NULL,0);
+  exr_bcrypt_open(&exr_cng_sha512,BCRYPT_SHA512_ALGORITHM,NULL,0);
+  return TRUE;
+}
+static int exr_cng_hash(BCRYPT_ALG_HANDLE alg,const unsigned char *data,size_t size,unsigned char *out,unsigned out_size) {
+  BCRYPT_HASH_HANDLE hash=NULL; NTSTATUS status;
+  if(!alg) return 0;
+  if(exr_bcrypt_create(alg,&hash,NULL,0,NULL,0,0)<0) return 0;
+  status=exr_bcrypt_hash_data(hash,(PUCHAR)data,(ULONG)size,0);
+  if(status>=0) status=exr_bcrypt_finish(hash,out,out_size,0);
+  exr_bcrypt_destroy(hash);
+  return status>=0;
+}
+#endif
 
 static unsigned prep_flag(uint32_t cp) {
   size_t lo=0,hi=sizeof(prep_flags)/sizeof(*prep_flags);
@@ -183,7 +234,8 @@ static int aes_cbc(const unsigned char *key,unsigned bits,int encrypt,unsigned c
   mbedtls_aes_context ctx; int result; mbedtls_aes_init(&ctx);
   result=encrypt ? mbedtls_aes_setkey_enc(&ctx,key,bits) : mbedtls_aes_setkey_dec(&ctx,key,bits);
   if(!result) result=mbedtls_aes_crypt_cbc(&ctx,encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,size,iv,data,data);
-  mbedtls_aes_free(&ctx); return result;
+  mbedtls_aes_free(&ctx);
+  return result;
 }
 static exr_status modern_hash(unsigned revision,const unsigned char *password,size_t size,const unsigned char salt[8],
   const unsigned char *user,unsigned char out[32],const exr_control *control,exr_error *e) {
@@ -197,8 +249,23 @@ static exr_status modern_hash(unsigned revision,const unsigned char *password,si
     for(i=1;i<64;i++) memcpy(block+i*n,block,n);
     memcpy(iv,k+16,16); result=aes_cbc(k,128,1,iv,block,n*64); if(result) break;
     for(i=0;i<16;i++) sum+=block[i];
-    if(sum%3==0) { kn=32; result=mbedtls_sha256(block,n*64,k,0); }
-    else { kn=sum%3==1 ? 48 : 64; result=mbedtls_sha512(block,n*64,k,kn==48); }
+    if(sum%3==0) {
+      kn=32;
+#ifdef _WIN32
+      InitOnceExecuteOnce(&exr_cng_once,exr_cng_init,NULL,NULL);
+      if(exr_cng_hash(exr_cng_sha256,block,n*64,k,32)) result=0;
+      else
+#endif
+      result=mbedtls_sha256(block,n*64,k,0);
+    } else {
+      kn=sum%3==1 ? 48 : 64;
+#ifdef _WIN32
+      InitOnceExecuteOnce(&exr_cng_once,exr_cng_init,NULL,NULL);
+      result=exr_cng_hash(kn==48 ? exr_cng_sha384 : exr_cng_sha512,block,n*64,k,kn) ? 0 : -1;
+      if(result)
+#endif
+      result=mbedtls_sha512(block,n*64,k,kn==48);
+    }
     if(round>=63 && block[n*64-1]<=round+1-32) break;
   }
   if(!result) memcpy(out,k,32); else status=exr_fail(e,EXR_FORMAT,"PDF password digest failed");

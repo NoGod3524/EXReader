@@ -33,6 +33,12 @@ void exr_pixel_alpha_shape(const exr_composite_state *state,size_t x,size_t y,do
                            unsigned coverage,double *out_alpha,double *out_shape);
 void exr_pixel_blend(exr_bitmap *bitmap,int x,int y,uint32_t color,unsigned coverage,exr_blend_mode mode);
 void exr_pixel_composite(exr_bitmap *bitmap,int x,int y,uint32_t color,unsigned coverage,exr_blend_mode mode,exr_composite_state *state);
+void exr_pixel_composite_span(exr_bitmap *bitmap,int x,int y,int count,uint32_t color,
+  const unsigned char *coverage,exr_blend_mode mode,exr_composite_state *state);
+typedef struct { exr_bitmap *bitmap; exr_composite_state *state; uint32_t color; double src[3]; int fast; } exr_pixel_span_prep;
+void exr_pixel_span_prepare(exr_pixel_span_prep *prep,exr_bitmap *bitmap,uint32_t color,
+  exr_blend_mode mode,exr_composite_state *state);
+void exr_pixel_span_emit(exr_pixel_span_prep *prep,int x,int y,int count,const unsigned char *coverage);
 /* DeviceCMYK source into a CMYK group buffer; converts to RGBA when the active
    state is not CMYK. alpha is the source paint alpha (0..1). */
 void exr_pixel_composite_cmyk(exr_bitmap *bitmap,int x,int y,const double cmyk[4],double alpha,unsigned coverage,

@@ -338,6 +338,7 @@ int exr_pdf_colorspace_substituted(const exr_pdf_colorspace *space);
 /* Resource-dependent colors cannot be reused by object ID alone. */
 int exr_pdf_colorspace_cacheable(const exr_pdf_colorspace *space);
 int exr_pdf_colorspace_uses_intent(const exr_pdf_colorspace *space);
+int exr_pdf_colorspace_lazy_intent(const exr_pdf_colorspace *space);
 #define EXR_PDF_MAX_COLORANTS 32u
 void exr_pdf_colorspace_ranges(const exr_pdf_colorspace *space,double *ranges);
 void exr_pdf_colorspace_initial(const exr_pdf_colorspace *space,double *values);

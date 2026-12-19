@@ -40,8 +40,9 @@ typedef struct {
   unsigned key;
   uint32_t dictionary;
   size_t face_bytes;
+  double width;
 } paint_outline;
-#define OUTLINE_SLOTS 128u
+#define OUTLINE_SLOTS 512u
 #define BOOK_BITS 10u
 #define BOOK_OUTLINES (1u<<BOOK_BITS)
 static void free_book_outlines(void *data) {
@@ -753,6 +754,21 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       }
     }
   }
+  if(!entry && r->bitmap_canvas && !r->parent && info->program && info->composite && g->character.cid<=65535) {
+    key=1u+(unsigned)g->character.cid;
+    if(!r->outlines) r->outlines=calloc(OUTLINE_SLOTS,sizeof(*r->outlines));
+    if(r->outlines) {
+      unsigned slot=((info->dictionary*7919u ^ ((unsigned)g->character.cid*65537u))*2654435761u)%OUTLINE_SLOTS;
+      paint_outline *candidate=r->outlines+slot;
+      if(candidate->key==1u+(unsigned)g->character.cid && candidate->dictionary==info->dictionary &&
+         candidate->width==g->character.width) {
+        if(exr_control_cancel(r->control,e)!=EXR_OK) return EXR_CANCELLED;
+        if(!exr_vector_work(r->work,candidate->work)) return exr_fail(e,EXR_LIMIT,"PDF glyph outline exceeds work budget");
+        return geometry(r,candidate->segments,candidate->count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
+      }
+      entry=candidate;
+    }
+  }
   size_t before=r->work->used;
   status=exr_pdf_face_outline(r->fonts[i].face,&g->character,&segments,&count,r->work,r->control,e);
   /* Keep at most one 64-command allocation per slot. Empty outlines
@@ -765,7 +781,7 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       if(shorter) segments=shorter;
     }
     free(entry->segments);
-    *entry=(paint_outline){segments,count,r->work->used-before,key,info->dictionary,exr_pdf_face_memory(r->fonts[i].face)};
+    *entry=(paint_outline){segments,count,r->work->used-before,key,info->dictionary,exr_pdf_face_memory(r->fonts[i].face),g->character.width};
     return geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
   }
   if(status==EXR_OK) status=geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);

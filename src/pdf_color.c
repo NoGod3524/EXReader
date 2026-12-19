@@ -26,7 +26,7 @@ static void release_profile(void *profile) { exr_icc_free(profile); }
    first. Two dictionaries can have identical bytes but different ranges.
    The key must also include the requested transforms and channel count. */
 typedef struct {
-  unsigned channels,intents;
+  unsigned channels;
   size_t size;
   unsigned char *data;
   exr_icc *icc;
@@ -49,7 +49,7 @@ static exr_status open_cached_profile(exr_pdf_file *file,const unsigned char *da
   profile_cache *cache=slot ? *slot : NULL;
   if(cache) for(size_t i=0;i<cache->count;i++) {
     const profile_entry *entry=cache->entries+i;
-    if(entry->channels==channels && entry->intents==intents && entry->size==size &&
+    if(entry->channels==channels && entry->size==size &&
        !memcmp(entry->data,data,size)) {
       *out=exr_icc_retain(entry->icc);
       return EXR_OK;
@@ -57,7 +57,8 @@ static exr_status open_cached_profile(exr_pdf_file *file,const unsigned char *da
   }
   /* No operation-local callback or stream pointer may live in the cache.
      The normal color-space memory and per-sample costs still apply. */
-  exr_status status=exr_icc_open(data,size,channels,intents,NULL,out,e);
+  (void)intents;
+  exr_status status=exr_icc_open(data,size,channels,15,NULL,out,e);
   if(status!=EXR_OK || !*out || !slot) return status;
   size_t bytes=size+exr_icc_memory(*out);
   if(!cache) cache=*slot=calloc(1,sizeof(*cache));
@@ -65,7 +66,7 @@ static exr_status open_cached_profile(exr_pdf_file *file,const unsigned char *da
     unsigned char *copy=malloc(size);
     if(copy) {
       memcpy(copy,data,size);
-      cache->entries[cache->count++]=(profile_entry){channels,intents,size,copy,exr_icc_retain(*out)};
+      cache->entries[cache->count++]=(profile_entry){channels,size,copy,exr_icc_retain(*out)};
       cache->bytes+=bytes;
     }
   }
@@ -489,6 +490,9 @@ int exr_pdf_colorspace_uses_intent(const exr_pdf_colorspace *s) {
   if(s->kind==SPACE_CMYK || s->kind==SPACE_ICC)
     return s->icc!=NULL || exr_pdf_colorspace_uses_intent(s->alternate);
   return s->kind==SPACE_TINT && exr_pdf_colorspace_uses_intent(s->alternate);
+}
+int exr_pdf_colorspace_lazy_intent(const exr_pdf_colorspace *s) {
+  return s && s->kind==SPACE_ICC && s->icc!=NULL;
 }
 int exr_pdf_colorspace_rgb8_levels(const exr_pdf_colorspace *s,const double *decode,
   unsigned intent,exr_rgb8_levels *levels) {

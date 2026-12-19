@@ -412,6 +412,139 @@ typedef struct {
 #define EXR_SMALL_FILL small_fill
 #endif
 
+/* Small edge-count fills inside non-isolated groups often have a wide
+   bounding box but only a few pixels per row (for example thin diagonal
+   strokes). Keep the exact four-sample crossing arithmetic and coverage
+   accumulation, but avoid materializing a full-row coverage array and
+   touched-bit set when the path stays narrow. */
+typedef struct { double x0,y0,dy,dx,min_y,max_y,xs[4]; int winding; } narrow_edge;
+static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
+                              int top,int bottom,int left,uint32_t row_width,uint32_t color,
+                              exr_composite_state *state,exr_raster_work *work,
+                              const exr_control *control,exr_error *error,int *handled) {
+  narrow_edge active[8]; size_t active_count=0;
+  unsigned cost=(20+state->depth*4)+1;
+  if(count>8) return EXR_OK;
+  for(size_t i=0;i<count;i++) {
+    const exr_vector_edge *e=&edges[i];
+    double low=e->y0<e->y1 ? e->y0 : e->y1,high=e->y0<e->y1 ? e->y1 : e->y0;
+    if(!(low<high)) continue;
+    int upward=e->y1>e->y0;
+    active[active_count++]=(narrow_edge){e->x0,e->y0,e->y1-e->y0,e->x1-e->x0,low,high,{0,0,0,0},upward ? 1 : -1};
+  }
+  size_t worst_row=4*(count+count*25+row_width)+(size_t)row_width*cost;
+  size_t worst_total=count+(size_t)(bottom-top)*worst_row;
+  if(!exr_vector_work_fits(work,worst_total)) return EXR_OK;
+  *handled=1;
+  float *wide=NULL;
+  exr_pixel_span_prep span_prep;
+  exr_pixel_span_prepare(&span_prep,bitmap,color,EXR_BLEND_NORMAL,state);
+  for(int y=top;y<bottom;y++) {
+    clamped_span spans[4][16]; size_t nspans[4]={0,0,0,0};
+    int min_x=INT_MAX,max_x=INT_MIN;
+    double samples[4]={y+0.125,y+0.375,y+0.625,y+0.875};
+    if(control) { exr_status status=exr_control_cancel(control,error); if(status!=EXR_OK) { free(wide); return status; } }
+#ifdef EXR_SPAN_SSE2
+    {
+      __m128d s01=_mm_set_pd(samples[1],samples[0]),s23=_mm_set_pd(samples[3],samples[2]);
+      for(size_t i=0;i<active_count;i++) {
+        narrow_edge *e=active+i;
+        if(e->max_y<=samples[0] || e->min_y>samples[3]) continue;
+        if(e->dx==0.0) { e->xs[0]=e->xs[1]=e->xs[2]=e->xs[3]=e->x0; continue; }
+        __m128d y0=_mm_set1_pd(e->y0),dy=_mm_set1_pd(e->dy),dx=_mm_set1_pd(e->dx),x0=_mm_set1_pd(e->x0);
+        __m128d r01=_mm_add_pd(x0,_mm_mul_pd(_mm_div_pd(_mm_sub_pd(s01,y0),dy),dx));
+        __m128d r23=_mm_add_pd(x0,_mm_mul_pd(_mm_div_pd(_mm_sub_pd(s23,y0),dy),dx));
+        _mm_storeu_pd(e->xs,r01);_mm_storeu_pd(e->xs+2,r23);
+      }
+    }
+#endif
+    for(unsigned sample=0;sample<4;sample++) {
+      crossing cs[16]; size_t n=0,levels=0;
+      double scan=samples[sample];
+      for(size_t i=0;i<active_count;i++) {
+        const narrow_edge *e=active+i;
+        if(scan>=e->min_y && scan<e->max_y) {
+#ifdef EXR_SPAN_SSE2
+          double cx=e->xs[sample];
+#else
+          double cx=e->dx==0.0 ? e->x0 : e->x0+(scan-e->y0)/e->dy*e->dx;
+#endif
+          cs[n++]=(crossing){cx,e->winding};
+        }
+      }
+      if(n<=1) { work->used+=count+n+row_width; continue; }
+      if(n==2) {
+        work->used+=count+4+row_width;
+        double a=cs[0].x,b=cs[1].x;
+        if(a>b) { double tmp=a;a=b;b=tmp; }
+        clamped_span sp;
+        if(clamp_span(left,row_width,a,b,&sp)) {
+          spans[sample][0]=sp;nspans[sample]=1;
+          int first=left+sp.first,last=left+sp.last;
+          if(first<min_x) min_x=first;
+          if(last>max_x) max_x=last;
+        }
+        continue;
+      }
+      for(size_t k=n;k>1;k=(k+1)/2) levels++;
+      work->used+=count+n*(levels+1)+row_width;
+      sort_crossings(cs,n);
+      size_t at=0; double previous=0; int winding=0;
+      while(at<n) {
+        double current=cs[at].x; int delta=0;
+        if(winding) {
+          clamped_span sp;
+          if(clamp_span(left,row_width,previous,current,&sp)) {
+            spans[sample][nspans[sample]++]=sp;
+            int first=left+sp.first,last=left+sp.last;
+            if(first<min_x) min_x=first;
+            if(last>max_x) max_x=last;
+          }
+        }
+        do { delta+=cs[at].winding; at++; } while(at<n && cs[at].x==current);
+        winding+=delta;
+        previous=current;
+      }
+    }
+    if(!exr_vector_work(work,(size_t)row_width*cost)) { free(wide); return exr_fail(error,EXR_LIMIT,"Vector raster work budget exceeded"); }
+    if(min_x>max_x) continue;
+    int width=max_x-min_x+1;
+    float small[32]; float *coverage=small;
+    if(width>(int)(sizeof(small)/sizeof(*small))) {
+      if(!wide) wide=malloc((size_t)row_width*sizeof(*wide));
+      if(!wide) return exr_fail(error,EXR_MEMORY,"Vector scanline allocation failed");
+      coverage=wide;
+      memset(coverage,0,(size_t)row_width*sizeof(*coverage));
+      min_x=left; width=(int)row_width;
+    } else for(int x=0;x<width;x++) coverage[x]=0;
+    for(unsigned sample=0;sample<4;sample++) for(size_t si=0;si<nspans[sample];si++) {
+      const clamped_span *sp=&spans[sample][si];
+      int first=left+sp->first-min_x,last=left+sp->last-min_x;
+      if(first==last) coverage[first]+=sp->c_first;
+      else {
+        coverage[first]+=sp->c_first;
+        for(int x=first+1;x<last;x++) coverage[x]+=1.f;
+        coverage[last]+=sp->c_last;
+      }
+    }
+    if(width<=32) {
+      unsigned char alphas[32];
+      for(int x=0;x<width;x++) {
+        float cov=coverage[x];
+        alphas[x]=(unsigned char)(cov>=4.0f ? 255u : (unsigned)(cov*255/4+.5));
+      }
+      exr_pixel_span_emit(&span_prep,min_x,y,width,alphas);
+    } else for(int x=0;x<width;x++) {
+      float cov=coverage[x];
+      if(!cov) continue;
+      unsigned alpha=cov>=4.0f ? 255u : (unsigned)(cov*255/4+.5);
+      if(alpha) exr_pixel_composite(bitmap,min_x+x,y,color,alpha,EXR_BLEND_NORMAL,state);
+    }
+  }
+  free(wide);
+  return EXR_OK;
+}
+
 static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                             exr_vector_rule rule,uint32_t color,const double *cmyk,double cmyk_alpha,
                             const exr_clip_mask *clip,exr_blend_mode mode,exr_composite_state *state,
@@ -533,6 +666,12 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
     return exr_fail(error,EXR_OK,"");
   }
 
+  if(state && !cmyk && !write_mask && !clip && bitmap->channels==4 && rule==EXR_VECTOR_NONZERO &&
+     mode==EXR_BLEND_NORMAL && (color&255)==255 && count>=3 && count<=8) {
+    int handled=0;
+    status=narrow_fill(bitmap,edges,count,top,bottom,left,row_width,color,state,work,control,error,&handled);
+    if(handled) return status;
+  }
   if(!clip && !cmyk && bitmap->channels==4 && (color&255)==255 &&
      mode==EXR_BLEND_NORMAL && rule==EXR_VECTOR_NONZERO &&
      EXR_SMALL_FILL(bitmap,edges,count,left,top,row_width,(unsigned)height_rows,color,state,work,control,error,&status))

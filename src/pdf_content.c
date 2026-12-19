@@ -14,6 +14,7 @@ typedef struct {
 typedef struct {
   double ctm[6],size,char_space,word_space,scale,leading,rise;
   exr_pdf_font *font; unsigned mode; exr_pdf_paint_state paint;
+  unsigned fill_dirty,stroke_dirty;
   content_color fill,stroke;
 } content_state;
 static void copy_content_color(content_color *dst,const content_color *src) {
@@ -103,6 +104,8 @@ typedef struct {
   uint32_t default_resources;unsigned checked_defaults;
   const exr_pdf_colorspace *defaults[5];
 } content_reader;
+static exr_status sync_colors(content_reader *r,exr_error *error);
+static exr_status sync_stroke(content_reader *r,exr_error *error);
 static void identity(double matrix[6]) { memset(matrix,0,6*sizeof(double)); matrix[0]=matrix[3]=1; }
 #ifdef EXR_TEXT_SSE2
 /* Process the x and y rows together in the original arithmetic order.
@@ -455,6 +458,7 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
     if(!run->painted) {
       /* The paint is constant within a run unless a CharProc can
          borrow the glyph scratch. The callback sees it read-only. */
+      status=sync_colors(r,error); if(status!=EXR_OK) return status;
       paint_state(r,&g->paint);
       run->painted=r->graphics && !r->marks && !r->space.font && font->kind!=EXR_PDF_TYPE3;
     }
@@ -697,16 +701,36 @@ static exr_status convert_color(content_reader *r,const content_color *source,ex
   color->values[3]=0;
   return exr_pdf_colorspace_rgb_intent(source->space,source->values,color->values,r->state.paint.intent,error);
 }
+static exr_status sync_fill(content_reader *r,exr_error *error) {
+  if(!r->state.fill_dirty) return EXR_OK;
+  exr_status status=convert_color(r,&r->state.fill,&r->state.paint.fill,error);
+  if(status==EXR_OK) r->state.fill_dirty=0;
+  return status;
+}
+static exr_status sync_stroke(content_reader *r,exr_error *error) {
+  if(!r->state.stroke_dirty) return EXR_OK;
+  exr_status status=convert_color(r,&r->state.stroke,&r->state.paint.stroke,error);
+  if(status==EXR_OK) r->state.stroke_dirty=0;
+  return status;
+}
+static exr_status sync_colors(content_reader *r,exr_error *error) {
+  exr_status status=sync_fill(r,error);
+  return status==EXR_OK ? sync_stroke(r,error) : status;
+}
 /* Keep the paint colors in sync with the effective intent, even when ri/RI
    follows scn. Repeated draws can then reuse the converted RGB values. */
 static exr_status set_rendering_intent(content_reader *r,unsigned intent,exr_error *error) {
   content_state *s=&r->state;
   if(s->paint.intent==intent) return EXR_OK;
   s->paint.intent=intent;
-  if(exr_pdf_colorspace_uses_intent(s->fill.space) && convert_color(r,&s->fill,&s->paint.fill,error)!=EXR_OK)
-    return error->code;
-  if(exr_pdf_colorspace_uses_intent(s->stroke.space))
-    return convert_color(r,&s->stroke,&s->paint.stroke,error);
+  if(exr_pdf_colorspace_uses_intent(s->fill.space)) {
+    if(exr_pdf_colorspace_lazy_intent(s->fill.space)) s->fill_dirty=1;
+    else if(convert_color(r,&s->fill,&s->paint.fill,error)!=EXR_OK) return error->code;
+  }
+  if(exr_pdf_colorspace_uses_intent(s->stroke.space)) {
+    if(exr_pdf_colorspace_lazy_intent(s->stroke.space)) s->stroke_dirty=1;
+    else if(convert_color(r,&s->stroke,&s->paint.stroke,error)!=EXR_OK) return error->code;
+  }
   return EXR_OK;
 }
 static exr_status apply_ext_state(content_reader *r,uint32_t dictionary,exr_error *error) {
@@ -818,6 +842,7 @@ static exr_status path_event(content_reader *r,const exr_vector_segment *segment
   if((flags&EXR_PDF_STROKE) && !r->state.ctm[0] && !r->state.ctm[1] &&
      !r->state.ctm[2] && !r->state.ctm[3]) flags&=~EXR_PDF_STROKE;
   if(!flags || !r->callbacks.path) return EXR_OK;
+  status=sync_colors(r,error); if(status!=EXR_OK) return status;
   path.segments=segments; path.count=count; path.flags=flags; path.rule=rule; paint_state(r,&path.paint);
   status=r->callbacks.path(r->context,&path,error); return status==EXR_OK && error->code!=EXR_OK ? error->code : status;
 }
@@ -960,6 +985,7 @@ static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const
       int stroke=op==OP_G || op==OP_RG || op==OP_K || op==OP_SC || op==OP_SCN;
       exr_pdf_color *color=stroke ? &r->state.paint.stroke : &r->state.paint.fill;
       content_color *source=stroke ? &r->state.stroke : &r->state.fill;
+      unsigned *dirty=stroke ? &r->state.stroke_dirty : &r->state.fill_dirty;
       if(op!=OP_SC && op!=OP_sc && op!=OP_SCN && op!=OP_scn) {
         color->space=(op==OP_G || op==OP_g) ? EXR_PDF_DEVICE_GRAY :
                      (op==OP_RG || op==OP_rg) ? EXR_PDF_DEVICE_RGB : EXR_PDF_DEVICE_CMYK;
@@ -969,15 +995,18 @@ static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const
       for(i=0;i<count;i++) if(!numeric(arena,values[i],&numbers[i])) goto invalid;
       if(source->space) {
         memcpy(source->values,numbers,count*sizeof(double));
+        if(exr_pdf_colorspace_lazy_intent(source->space)) { *dirty=1; return EXR_OK; }
         return convert_color(r,source,color,error);
       }
       for(i=0;i<count;i++) color->values[i]=fmax(0,fmin(1,numbers[i]));
       for(;i<4;i++) color->values[i]=0;
+      *dirty=0;
       return EXR_OK;
     }
     case OP_CS: case OP_cs: {
       int stroke=op==OP_CS; exr_pdf_color *color=stroke ? &r->state.paint.stroke : &r->state.paint.fill;
       content_color *source=stroke ? &r->state.stroke : &r->state.fill;
+      unsigned *dirty=stroke ? &r->state.stroke_dirty : &r->state.fill_dirty;
       if(count!=1) goto invalid;
       source->space=NULL;
       if(device_space(arena,values[0],&color->space)) {
@@ -991,9 +1020,11 @@ static exr_status graphics_operation(content_reader *r,exr_pdf_file *arena,const
       memset(color->values,0,sizeof(color->values));
       if(source->space) {
         exr_pdf_colorspace_initial(source->space,source->values);
+        if(exr_pdf_colorspace_lazy_intent(source->space)) { *dirty=1; return EXR_OK; }
         return convert_color(r,source,color,error);
       }
       if(color->space==EXR_PDF_DEVICE_CMYK) color->values[3]=1;
+      *dirty=0;
       return EXR_OK;
     }
     case OP_W: case OP_Wstar:
@@ -1082,6 +1113,7 @@ static exr_status shading_operation(content_reader *r,uint32_t shading,exr_error
   if(exr_pdf_diag_skip(EXR_DIAG_SHADING)) return EXR_OK;
   uint32_t id;double box[4];int clipped=0;const exr_pdf_value *v;
   exr_pdf_paint_state paint;exr_status status;
+  status=sync_colors(r,error);if(status!=EXR_OK) return status;
   paint_state(r,&paint);
   status=resolved(r->file,exr_pdf_get(r->file,shading,"BBox"),&id,error);if(status!=EXR_OK) return status;
   v=exr_pdf_value_at(r->file,id);
@@ -1165,10 +1197,13 @@ static exr_status stream_scope(content_reader *r,uint32_t id,uint32_t resources,
   if(status==EXR_OK && layer) {
     if(!r->callbacks.begin_group || !r->callbacks.end_layer) status=exr_fail(error,EXR_FORMAT,"PDF consumer does not support isolated groups");
     else {
-      paint_state(r,&r->event_paint);
-      status=r->callbacks.begin_group(r->context,&r->event_paint,exr_pdf_group_flags(layer),error);
-      if(status==EXR_OK && error->code!=EXR_OK) status=error->code;
-      if(status==EXR_OK) { started=1;r->state.paint.fill.alpha=r->state.paint.stroke.alpha=1;r->state.paint.blend=EXR_BLEND_NORMAL;r->state.paint.smask=EXR_PDF_NONE; }
+      status=sync_colors(r,error);
+      if(status==EXR_OK) {
+        paint_state(r,&r->event_paint);
+        status=r->callbacks.begin_group(r->context,&r->event_paint,exr_pdf_group_flags(layer),error);
+        if(status==EXR_OK && error->code!=EXR_OK) status=error->code;
+        if(status==EXR_OK) { started=1;r->state.paint.fill.alpha=r->state.paint.stroke.alpha=1;r->state.paint.blend=EXR_BLEND_NORMAL;r->state.paint.smask=EXR_PDF_NONE; }
+      }
     }
   }
   if(status==EXR_OK) {
@@ -1477,6 +1512,7 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
   }
   if(op==OP_BI) {
     if(r->hidden) return EXR_OK;
+    { exr_status color_status=sync_colors(r,error); if(color_status!=EXR_OK) return color_status; }
     paint_state(r,&r->event_paint);
     if(r->inside || count!=1 || exr_pdf_value_at(arena,values[0])->kind!=EXR_PDF_STREAM) goto invalid;
     if(r->uncolored) {
@@ -1532,6 +1568,7 @@ static exr_status interpret_operation(void *context,exr_pdf_file *arena,const ch
     if(resolved(r->file,exr_pdf_get(r->file,id,"Subtype"),&subtype,error)!=EXR_OK) return error->code;
     if(name_is(r->file,subtype,"Image")) {
       int cover[4];
+      { exr_status color_status=sync_colors(r,error); if(color_status!=EXR_OK) return color_status; }
       paint_state(r,&r->event_paint);
       if(r->graphics && exr_pdf_value_at(r->file,id)->kind!=EXR_PDF_STREAM) return exr_fail(error,EXR_FORMAT,"PDF Image XObject is not a stream");
       if(r->uncolored) {
@@ -1639,6 +1676,7 @@ static exr_status replay_line(content_reader *r,const compiled_line *line,exr_er
   copy_content_color(&r->state.stroke,&line->source);
   r->state.paint.stroke=line->color;
   r->state.paint.stroke.alpha=alpha;
+  r->state.stroke_dirty=0;
   r->state.paint.line.join=line->join;
   r->state.paint.line.cap=line->cap;
   for(unsigned i=0;i<4;i+=2) {
@@ -1733,6 +1771,7 @@ static exr_status content_operation(void *context,exr_pdf_file *arena,const char
       if(count!=2 || !numeric(arena,values[0],xy) || !numeric(arena,values[1],xy+1)) return EXR_OK;
     }
     if(step==6) {
+      exr_status color_status=sync_stroke(r,error); if(color_status!=EXR_OK) return color_status;
       memcpy(line->bytes,end-length,length);
       line->length=length;
       copy_content_color(&line->source,&r->state.stroke);

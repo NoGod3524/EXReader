@@ -58,6 +58,9 @@ struct exr_icc {
   unsigned char shaper_checked;
   int capture_display;
   unsigned retained;
+  cmsHPROFILE input_profile,output_profile;
+  cmsUInt32Number input_format;
+  unsigned allowed_intents;
 };
 static void build_srgb_lut(const double *gamma,srgb_u8_lut *out) {
   out->knee=pow(gamma[1]*gamma[4]+gamma[2],gamma[0]);
@@ -300,6 +303,8 @@ void exr_icc_free(exr_icc *p) {
 #endif
   for(i=0;i<4;i++) { if(p->intents[i]) cmsDeleteTransform(p->intents[i]); free(p->shapers[i]); }
   if(p->reverse) cmsDeleteTransform(p->reverse);
+  if(p->input_profile) cmsCloseProfile(p->input_profile);
+  if(p->output_profile) cmsCloseProfile(p->output_profile);
   if(p->context) cmsDeleteContext(p->context);
   free(p);
 }
@@ -359,20 +364,23 @@ static exr_status open_profile(const void *data,size_t size,unsigned channels,co
   }
   output=cmsCreate_sRGBProfileTHR(p->context);if(!output) goto done;
   p->invalid=0;
+  p->input_profile=input;p->output_profile=output;p->input_format=format;
+  p->allowed_intents=forward_only ? (1u<<1) : (intents | (1u<<1));
   {
     unsigned i;
-    for(i=0;i<4;i++) if((intents&(1u<<i)) || i==1) p->intents[i]=create_forward(p,input,format,output,i);
+    if(forward_only) p->intents[1]=create_forward(p,input,format,output,1);
+    for(i=0;i<4 && forward_only;i++) if(intents&(1u<<i)) p->intents[i]=create_forward(p,input,format,output,i);
     if(reverse) p->reverse=cmsCreateTransformTHR(p->context,output,TYPE_RGB_DBL,input,TYPE_CMYK_DBL,
       INTENT_RELATIVE_COLORIMETRIC,cmsFLAGS_NOOPTIMIZE|cmsFLAGS_NOCACHE|cmsFLAGS_BLACKPOINTCOMPENSATION);
   }
 done:
-  if(input) cmsCloseProfile(input);
-  if(output) cmsCloseProfile(output);
+  if(!p->input_profile) { if(input) cmsCloseProfile(input); if(output) cmsCloseProfile(output); }
   if(p->cancelled) status=exr_fail(e,EXR_CANCELLED,"ICC processing cancelled");
   else if(p->limited) status=exr_fail(e,EXR_LIMIT,"ICC profile processing exceeds 16 MiB");
   else if(p->failed || !p->context) status=exr_fail(e,EXR_MEMORY,"ICC processing allocation failed");
   else if(status==EXR_OK) status=exr_control_cancel(control,e);
-  if(status==EXR_OK && p->intents[1] && (!reverse || p->reverse) && !p->invalid) { *out=p;return EXR_OK; }
+  if(status==EXR_OK && (forward_only ? p->intents[1]!=NULL : p->input_profile!=NULL) &&
+     (!reverse || p->reverse) && !p->invalid) { *out=p;return EXR_OK; }
   exr_icc_free(p);return status;
 }
 exr_status exr_icc_open(const void *data,size_t size,unsigned channels,unsigned intents,const exr_control *control,exr_icc **out,exr_error *e) {
@@ -488,10 +496,28 @@ exr_status exr_icc_deferred_status(const exr_icc *p,exr_error *e) {
   if(p && p->deferred.code!=EXR_OK) { if(e) *e=p->deferred;return p->deferred.code; }return EXR_OK;
 }
 static exr_status transform_ready(exr_icc *p,unsigned intent,const exr_control *control,exr_error *e) {
+  cmsHTRANSFORM created;
+  exr_control saved;
   if(!p) return exr_fail(e,EXR_ARGUMENT,"Missing ICC profile");
   if(intent>3) return exr_fail(e,EXR_ARGUMENT,"Invalid rendering intent");
-  if(!p->intents[intent])
-    return p->forward_only ? default_intent(p,intent,control,e) : exr_fail(e,EXR_FORMAT,"ICC rendering intent is unavailable");
+  if(p->intents[intent]) return EXR_OK;
+  if(p->forward_only) return default_intent(p,intent,control,e);
+  if(!(p->allowed_intents&(1u<<intent)) || !p->input_profile || !p->output_profile)
+    return exr_fail(e,EXR_FORMAT,"ICC rendering intent is unavailable");
+  if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+  saved=p->control;
+  if(control) p->control=*control;
+  p->invalid=0;p->cancelled=p->limited=p->failed=0;
+  created=create_forward(p,p->input_profile,p->input_format,p->output_profile,intent);
+  p->control=saved;
+  if(p->cancelled) return exr_fail(e,EXR_CANCELLED,"ICC processing cancelled");
+  if(p->limited) return exr_fail(e,EXR_LIMIT,"ICC profile processing exceeds 16 MiB");
+  if(p->failed) return exr_fail(e,EXR_MEMORY,"ICC processing allocation failed");
+  if(!created || p->invalid) {
+    if(created) cmsDeleteTransform(created);
+    return exr_fail(e,EXR_FORMAT,"ICC rendering intent is unavailable");
+  }
+  p->intents[intent]=created;
   return EXR_OK;
 }
 /* The transform is a table of input curves followed by a single RGB
@@ -554,9 +580,11 @@ static int rgb8_levels(const cmsPipeline *pipeline,uint16_t levels[3][256]) {
   }
   return 1;
 }
-int exr_icc_rgb8_levels(const exr_icc *p,unsigned intent,uint16_t levels[3][256]) {
-  if(!p || intent>3 || !p->intents[intent] || p->space!=cmsSigRgbData || p->invalid ||
+int exr_icc_rgb8_levels(exr_icc *p,unsigned intent,uint16_t levels[3][256]) {
+  exr_error local={0};
+  if(!p || intent>3 || p->space!=cmsSigRgbData ||
      p->control.cancelled || p->control.progress) return 0;
+  if(transform_ready(p,intent,NULL,&local)!=EXR_OK || !p->intents[intent] || p->invalid) return 0;
   /* Borrow the read-only pipeline only for this call. The full-precision
      RGB transform keeps its original flags, allocator and lifetime. */
   return rgb8_levels(cmsGetTransformPipeline(p->intents[intent]),levels);
