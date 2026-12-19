@@ -778,6 +778,34 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
         }
         for(;x<width;x++) memcpy(p+4*x,colors[(s[x>>3]>>(7-(x&7)))&1],4);
       }
+    } else if(indexed && channels==1 && bits==1 && codec==EXR_PDF_STREAM_RAW &&
+              !stencil && !matte && !color_key && (!inks || !inks->pixels)) {
+      /* Two-entry 1-bit indexed images with a separate stencil mask keep the
+         mask in the texture layer. Expand both palette entries once and write
+         complete RGBA nibbles per source byte. */
+      unsigned char colors[2][4];
+      for(unsigned raw=0;raw<2;raw++) {
+        double value=decode[0]+raw*(decode[1]-decode[0]),rgb[3];
+        if(exr_pdf_colorspace_rgb_intent(space,&value,rgb,intent,&r.error)!=EXR_OK) goto done;
+        for(k=0;k<3;k++) colors[raw][k]=(unsigned char)floor(rgb[k]*255+.5);
+        colors[raw][3]=exr_pdf_colorspace_no_paint(space) ? 0 : 255;
+      }
+      unsigned char four[16][16];
+      for(unsigned v=0;v<16;v++) for(unsigned i=0;i<4;i++)
+        memcpy(four[v]+4*i,colors[(v>>(3-i))&1],4);
+      for(y=0;y<height;y++) {
+        if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
+        if(!exr_vector_work(work,row_cost)) { exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }
+        const unsigned char *s=bytes+y*row;
+        unsigned char *p=bitmap.pixels+y*bitmap.stride;
+        x=0;
+        for(;x+8<=width;x+=8) {
+          unsigned v=s[x>>3];
+          memcpy(p+4*x,four[v>>4],16);
+          memcpy(p+4*x+16,four[v&15],16);
+        }
+        for(;x<width;x++) memcpy(p+4*x,colors[(s[x>>3]>>(7-(x&7)))&1],4);
+      }
     } else if(fast_device_8bit && !matte) {
       unsigned char lut[3][256];
       uint32_t gray_rgba[256];

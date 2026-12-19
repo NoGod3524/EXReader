@@ -219,13 +219,16 @@ static exr_status mask_axis(exr_bitmap *target,const exr_vector_texture *source,
       const int *col=columns+2*(x-x0);
       unsigned red=0,green=0,blue=0,count=0;
       int binary=1;
+      int mode1=source->mask_mode==1;
       for(int i=0;i<4;i++) {
         int sx=col[i&1],sy=row[i>>1];
         if(sx<0 || sy<0) continue;
         const unsigned char *q=mask->pixels+(size_t)sy*mask->stride+mc*sx;
-        if(!q[0] || (mc==4 && !q[3])) continue;
+        unsigned opacity=mc==4 ? q[3] : 255;
+        if(mode1) { if(!q[0] || !opacity) continue; }
+        else if(!opacity) continue;
         const unsigned char *p=src->pixels+(size_t)sy*src->stride+n*sx;
-        if(q[0]!=255 || (mc==4 && q[3]!=255) || (n==4 && p[3]!=255)) { binary=0;break; }
+        if((mode1 && q[0]!=255) || opacity!=255 || (n==4 && p[3]!=255)) { binary=0;break; }
         red+=p[0];green+=p[n==1 ? 0 : 1];blue+=p[n==1 ? 0 : 2];count++;
       }
       uint32_t color;
@@ -439,6 +442,87 @@ static int nearest_axis(exr_bitmap *target,const exr_vector_texture *source,cons
     }
   }
   free(columns); *result=exr_fail(e,EXR_OK,""); return 1;
+}
+/* General nearest-neighbor images with a rotated, transposed or sheared
+   affine transform and no mask, matte or composite state. Precompute the
+   separable terms of the generic loop's exact IEEE-754 expressions. Four
+   valid opaque taps reduce to the same integer byte average as nearest_axis;
+   partial, transparent and clipped pixels use the generic double sums. */
+static int nearest_general(exr_bitmap *target,const exr_vector_texture *source,const double inv[6],double alpha,
+                           const exr_clip_mask *clip,exr_blend_mode mode,int x0,int y0,int x1,int y1,size_t cost,
+                           exr_raster_work *work,const exr_control *control,exr_error *e,exr_status *result) {
+  const exr_bitmap *b=&source->bitmap; size_t width=(size_t)(x1-x0);
+  if(source->interpolate || source->mask || source->has_matte || target->channels!=4 ||
+     alpha!=1 || mode!=EXR_BLEND_NORMAL || x1<=x0 || y1<=y0 || (inv[1]==0 && inv[2]==0)) return 0;
+  double mag=fabs(inv[0])+fabs(inv[1])+fabs(inv[2])+fabs(inv[3])+fabs(inv[4])+fabs(inv[5]);
+  if(!isfinite(mag) || mag>1e100) return 0;
+  double *cols=malloc(4*width*sizeof(*cols));
+  if(!cols) return 0;
+  for(size_t k=0;k<width;k++) {
+    double px=(double)(x0+(int)k)+.25;
+    cols[4*k+0]=inv[0]*px;
+    cols[4*k+1]=inv[0]*(px+.5);
+    cols[4*k+2]=inv[1]*px;
+    cols[4*k+3]=inv[1]*(px+.5);
+  }
+  unsigned n=b->channels;
+  for(int y=y0;y<y1;y++) {
+    if(exr_control_cancel(control,e)!=EXR_OK) { free(cols); *result=EXR_CANCELLED; return 1; }
+    if(!exr_vector_work(work,width*cost)) {
+      free(cols); *result=exr_fail(e,EXR_LIMIT,"Affine image work budget exceeded"); return 1;
+    }
+    const unsigned char *clip_row=exr_clip_row(clip,(size_t)y);
+    unsigned char *dst=target->pixels+(size_t)y*target->stride;
+    double py=(double)y+.25;
+    double uy[2]={inv[2]*py,inv[2]*(py+.5)};
+    double vy[2]={inv[3]*py,inv[3]*(py+.5)};
+    for(size_t k=0;k<width;k++) {
+      int x=x0+(int)k;
+      unsigned coverage=clip_row ? clip_row[x] : 255;
+      if(!coverage) continue;
+      const double *cx=cols+4*k;
+      int xi[4]={0,0,0,0},yi[4]={0,0,0,0}; unsigned char valid[4]={0,0,0,0};
+      for(unsigned sy=0;sy<2;sy++) for(unsigned sx=0;sx<2;sx++) {
+        unsigned idx=(sy<<1)|sx;
+        double u=(cx[sx]+uy[sy])+inv[4];
+        double v=(cx[2+sx]+vy[sy])+inv[5];
+        if(u>=0 && u<1 && v>=0 && v<1) {
+          uint32_t tx=(uint32_t)(u*b->width),ty=(uint32_t)(v*b->height);
+          xi[idx]=(int)(tx>=b->width ? b->width-1 : tx);
+          yi[idx]=(int)(ty>=b->height ? b->height-1 : ty);
+          valid[idx]=1;
+        }
+      }
+      if(valid[0]&&valid[1]&&valid[2]&&valid[3] && n==4 && coverage==255) {
+        const unsigned char *p0=b->pixels+(size_t)yi[0]*b->stride+(size_t)xi[0]*4;
+        const unsigned char *p1=b->pixels+(size_t)yi[1]*b->stride+(size_t)xi[1]*4;
+        const unsigned char *p2=b->pixels+(size_t)yi[2]*b->stride+(size_t)xi[2]*4;
+        const unsigned char *p3=b->pixels+(size_t)yi[3]*b->stride+(size_t)xi[3]*4;
+        if((p0[3]&p1[3]&p2[3]&p3[3])==255) {
+          uint32_t a,bv,c,d;
+          memcpy(&a,p0,4); memcpy(&bv,p1,4); memcpy(&c,p2,4); memcpy(&d,p3,4);
+          uint32_t rgba=average_four_rgba(a,bv,c,d);
+          memcpy(dst+(size_t)x*4,&rgba,4);
+          continue;
+        }
+      }
+      double sums[4]={0,0,0,0};
+      for(unsigned sy=0;sy<2;sy++) for(unsigned sx=0;sx<2;sx++) {
+        unsigned idx=(sy<<1)|sx;
+        if(!valid[idx]) continue;
+        const unsigned char *p=b->pixels+(size_t)yi[idx]*b->stride+(size_t)xi[idx]*n;
+        double s[4]; s[3]=n==4 ? p[3] : 255;
+        if(n==1) s[0]=s[1]=s[2]=p[0]*s[3];
+        else { s[0]=p[0]*s[3]; s[1]=p[1]*s[3]; s[2]=p[2]*s[3]; }
+        sums[0]+=s[0]; sums[1]+=s[1]; sums[2]+=s[2]; sums[3]+=s[3];
+      }
+      if(!sums[3]) continue;
+      uint32_t color=image_byte(sums[3]/4);
+      for(unsigned c=0;c<3;c++) color|=image_byte(sums[c]/sums[3])<<(24-8*c);
+      exr_pixel(target,x,y,color,coverage);
+    }
+  }
+  free(cols); *result=exr_fail(e,EXR_OK,""); return 1;
 }
 #if defined(__SSE2__) || defined(_M_X64)
 /* A source row converted once to doubles: {r,g,b,1} per texel plus a separate
@@ -1323,6 +1407,7 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
        x1-x0==(int)source->bitmap.width && y1-y0==(int)source->bitmap.height &&
        unit_image(target,&source->bitmap,inv,x0,y0,cost,work,control,e,&fast)) return fast;
     if(nearest_axis(target,source,inv,alpha,clip,mode,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
+    if(nearest_general(target,source,inv,alpha,clip,mode,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
     if(source->interpolate && !source->mask && !source->has_matte && mode==EXR_BLEND_NORMAL && target->channels==4 &&
        bilinear_shear(target,&source->bitmap,inv,alpha,clip,x0,y0,x1,y1,cost,work,control,e,&fast)) return fast;
     if(source->interpolate && !source->mask && !source->has_matte && mode==EXR_BLEND_NORMAL && target->channels==4 &&
@@ -1358,7 +1443,7 @@ exr_status exr_vector_texture_blend_inks(exr_bitmap *target,const exr_vector_tex
   }
 #ifndef EXR_PROFILE_IMAGE
   /* The shape-aware path needs each tap's separate shape contribution. */
-  if(paired_nearest && source->mask_mode==1 &&
+  if(paired_nearest && (source->mask_mode==1 || source->mask_mode==2) &&
      target->channels==4 && (!state || (!state->knockout && !state->shape)) && mode==EXR_BLEND_NORMAL && alpha==1 &&
      !inv[1] && !inv[2] && x0<x1 && y0<y1 &&
      isfinite(inv[0]*(x0+.25)+inv[2]*(y0+.25)+inv[4]) &&
