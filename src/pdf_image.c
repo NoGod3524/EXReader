@@ -139,7 +139,82 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
     _Static_assert(EXR_PDF_COLOR_BATCH<=UINT8_MAX,"Batch sentinel must fit a byte");
     unsigned char source[EXR_PDF_COLOR_BATCH],ready[EXR_PDF_COLOR_BATCH][3],raw_rgb[EXR_PDF_COLOR_BATCH*3];
     unsigned unique=0;
-    for(;x<width && count<EXR_PDF_COLOR_BATCH;x++) {
+    if(compact) {
+      if(!samples) for(;x+8<=width && count+8<=EXR_PDF_COLOR_BATCH;x+=8) {
+        unsigned char *p0=pixels+x*4;
+        uint32_t keys[8],tags[8];
+        rgb_memo *entries[8];
+        for(unsigned m=0;m<8;m++) {
+          const unsigned char *sm=p0+m*4;
+          uint32_t key=(uint32_t)sm[0]<<16|(uint32_t)sm[1]<<8|sm[2];
+          keys[m]=key;
+          tags[m]=key|0x1000000u;
+          entries[m]=compact+memo_index(key,memo_bits);
+#if defined(__GNUC__) || defined(__clang__)
+          __builtin_prefetch(entries[m],0,1);
+#endif
+        }
+        for(unsigned m=0;m<8;m++) {
+          unsigned char *p=p0+m*4;
+          if(entries[m]->key==tags[m]) {
+            memcpy(p,entries[m]->rgba,4);
+            continue;
+          }
+          uint32_t key=keys[m];
+          pending[count].pixel=p;pending[count].slot=NULL;pending[count].key=key;
+          if(count && pending[count-1].key==key) {
+            source[count]=source[count-1];
+            if(source[count]==EXR_PDF_COLOR_BATCH) memcpy(ready[count],ready[count-1],3);
+            count++;continue;
+          }
+          if(levels && count) {
+            unsigned red=levels->byte[0][p[0]],green=levels->byte[1][p[1]],blue=levels->byte[2][p[2]];
+            if((red|green|blue)<256) {
+              ready[count][0]=(unsigned char)red;
+              ready[count][1]=(unsigned char)green;
+              ready[count][2]=(unsigned char)blue;
+              source[count++]=EXR_PDF_COLOR_BATCH;continue;
+            }
+          }
+          raw_rgb[unique*3]=p[0];raw_rgb[unique*3+1]=p[1];raw_rgb[unique*3+2]=p[2];
+          source[count++]=(unsigned char)unique++;
+        }
+      }
+      for(;x<width && count<EXR_PDF_COLOR_BATCH;x++) {
+        unsigned char *p=pixels+x*4;
+        const unsigned char *s=samples ? samples+3*x : p;
+        unsigned char r0=s[0],g0=s[1],b0=s[2];
+        uint32_t key=(uint32_t)r0<<16|(uint32_t)g0<<8|b0;
+        rgb_memo *entry=compact+memo_index(key,memo_bits);
+        if(entry->key==(key|0x1000000u)) {
+          uint32_t color;
+          memcpy(&color,entry->rgba,4);memcpy(p,&color,4);
+          if(samples) while(x+1<width && s[0]==s[3] && s[1]==s[4] && s[2]==s[5]) {
+            memcpy(pixels+4*(++x),&color,4);s+=3;
+          }
+          continue;
+        }
+        pending[count].pixel=p;pending[count].slot=NULL;pending[count].key=key;
+        if(count && pending[count-1].key==key) {
+          source[count]=source[count-1];
+          if(source[count]==EXR_PDF_COLOR_BATCH) memcpy(ready[count],ready[count-1],3);
+          count++;continue;
+        }
+        /* Keep the first conversion in every batch. This preserves
+           transform availability, cancellation and the original charges. */
+        if(levels && count) {
+          unsigned red=levels->byte[0][r0],green=levels->byte[1][g0],blue=levels->byte[2][b0];
+          if((red|green|blue)<256) {
+            ready[count][0]=(unsigned char)red;
+            ready[count][1]=(unsigned char)green;
+            ready[count][2]=(unsigned char)blue;
+            source[count++]=EXR_PDF_COLOR_BATCH;continue;
+          }
+        }
+        raw_rgb[unique*3]=r0;raw_rgb[unique*3+1]=g0;raw_rgb[unique*3+2]=b0;
+        source[count++]=(unsigned char)unique++;
+      }
+    } else for(;x<width && count<EXR_PDF_COLOR_BATCH;x++) {
       unsigned char *p=pixels+x*4;
       unsigned k,raws[4];uint64_t packed=0;pixel_memo *slot=NULL;
       /* Gray ICC planes have only 256 possible keys. Keep misses in the
@@ -155,39 +230,6 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
         }
         values[count]=decode[0]+(packed/255.)*(decode[1]-decode[0]);
         pending[count].pixel=p;pending[count].slot=slot;pending[count].key=packed;count++;
-        continue;
-      }
-      if(compact) {
-        const unsigned char *s=samples ? samples+3*x : p;
-        packed=(unsigned)s[0]<<16|(unsigned)s[1]<<8|s[2];
-        rgb_memo *entry=compact+memo_index(packed,memo_bits);
-        if(entry->key==(packed|0x1000000u)) {
-          uint32_t color;
-          memcpy(&color,entry->rgba,4);memcpy(p,&color,4);
-          if(samples) while(x+1<width && s[0]==s[3] && s[1]==s[4] && s[2]==s[5]) {
-            memcpy(pixels+4*(++x),&color,4);s+=3;
-          }
-          continue;
-        }
-        pending[count].pixel=p;pending[count].slot=NULL;pending[count].key=packed;
-        if(count && pending[count-1].key==packed) {
-          source[count]=source[count-1];
-          if(source[count]==EXR_PDF_COLOR_BATCH) memcpy(ready[count],ready[count-1],3);
-          count++;continue;
-        }
-        /* Keep the first conversion in every batch. This preserves
-           transform availability, cancellation and the original charges. */
-        if(levels && count) {
-          unsigned red=levels->byte[0][s[0]],green=levels->byte[1][s[1]],blue=levels->byte[2][s[2]];
-          if((red|green|blue)<256) {
-            ready[count][0]=(unsigned char)red;
-            ready[count][1]=(unsigned char)green;
-            ready[count][2]=(unsigned char)blue;
-            source[count++]=EXR_PDF_COLOR_BATCH;continue;
-          }
-        }
-        for(k=0;k<3;k++) raw_rgb[unique*3+k]=s[k];
-        source[count++]=(unsigned char)unique++;
         continue;
       }
       for(k=0;k<channels;k++) raws[k]=samples ? sample_at(samples,x*channels+k,bits) : p[k];
@@ -232,11 +274,11 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
         }
         continue;
       }
-      if(compact) for(i=0;i<unique;i++) for(unsigned k=0;k<3;k++)
+      if(compact && count<=EXR_PDF_COLOR_BATCH) for(i=0;i<unique;i++) for(unsigned k=0;k<3;k++)
         values[i*3+k]=decode[2*k]+(raw_rgb[i*3+k]/255.)*(decode[2*k+1]-decode[2*k]);
       status=exr_pdf_colorspace_rgb_batch(space,values,compact ? unique : count,rgb,intent,error);
       if(status!=EXR_OK) return status;
-      for(i=0;i<count;i++) {
+      for(i=0;i<count && i<EXR_PDF_COLOR_BATCH;i++) {
         unsigned char *p=pending[i].pixel;pixel_memo *slot=pending[i].slot;unsigned k;
         size_t j=compact ? source[i] : i;
         if(j==EXR_PDF_COLOR_BATCH) memcpy(p,ready[i],3);
@@ -876,7 +918,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
         memo=calloc(1u<<memo_bits,batch && channels==3 && bits==8 && !matte ? sizeof(rgb_memo) : sizeof(*memo));
       exr_rgb8_levels table;
       const exr_rgb8_levels *levels=NULL;
-      if(batch && memo && !matte && channels==3 && bits==8 && (size_t)width*height>=65536 &&
+      if(batch && memo && !matte && channels==3 && bits==8 && (size_t)width*height>=4096 &&
          exr_pdf_colorspace_rgb8_levels(space,decode,intent,&table)) levels=&table;
       for(y=0;y<height;y++) {
         if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) goto done;
