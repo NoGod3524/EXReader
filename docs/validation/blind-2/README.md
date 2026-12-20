@@ -2,6 +2,18 @@
 
 Yinuo Xu · 2026-12-14
 
+## Item 17b regression comparison and CJK validation · 2026-12-20 UTC
+
+The [item 17b complete comparison and CJK text validation](whole-20261220/README.md)
+uses the same frozen 2,000-document manifest and all 40,280 pages under default
+scheduling and logical processor 6. It compares baseline
+`e4cc6880c01cde709aba8a72b1aa373cf624003d` with final
+`ad756ba4828aaf22f5b29a02c002e1446857af69`, PDFium and MuPDF, and records the
+two expected text corrections (`rieti-0020` pages 26–37 and `acl24-0223` page 3),
+the unchanged source U+FFFD and seven blank pages, reviewed glyph-conflict
+guard, and preserved test/WASM gates. This is regression evidence on a
+previously examined corpus, not a fresh blind or holdout test.
+
 ## Optimization regression comparison · 2026-12-19 UTC
 
 The [complete optimization regression comparison](whole-20261219/README.md) uses the same frozen
