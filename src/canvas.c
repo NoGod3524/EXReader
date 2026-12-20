@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "canvas_internal.h"
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 #include "icc_internal.h"
 #include "pixels_internal.h"
 #include <float.h>
@@ -140,11 +143,13 @@ static exr_layer_damage *active_damage(const exr_canvas *c) {
   exr_layer_damage *d=&c->layers[c->layer_depth-1].damage;
   return d->band_height ? d : NULL;
 }
-static void mark_area(exr_canvas *c,double x0,double y0,double x1,double y1) {
+static void mark_box(exr_canvas *c,int left,int top,int right,int bottom) {
   exr_layer_damage *d=active_damage(c);
   if(!d) return;
-  int left=(int)fmax(0,floor(x0)),right=(int)fmin(c->bitmap.width,ceil(x1));
-  int top=(int)fmax(0,floor(y0)),bottom=(int)fmin(c->bitmap.height,ceil(y1));
+  if(left<0) left=0;
+  if(top<0) top=0;
+  if(right>(int)c->bitmap.width) right=(int)c->bitmap.width;
+  if(bottom>(int)c->bitmap.height) bottom=(int)c->bitmap.height;
   if(c->clip) {
     if(left<(int)c->clip->dirty_left) left=(int)c->clip->dirty_left;
     if(top<(int)c->clip->dirty_top) top=(int)c->clip->dirty_top;
@@ -156,6 +161,11 @@ static void mark_area(exr_canvas *c,double x0,double y0,double x1,double y1) {
     if(!d->bands[i].right || left<d->bands[i].left) d->bands[i].left=(uint16_t)left;
     if(right>d->bands[i].right) d->bands[i].right=(uint16_t)right;
   }
+}
+static void mark_area(exr_canvas *c,double x0,double y0,double x1,double y1) {
+  int left=(int)fmax(0,floor(x0)),right=(int)fmin(c->bitmap.width,ceil(x1));
+  int top=(int)fmax(0,floor(y0)),bottom=(int)fmin(c->bitmap.height,ceil(y1));
+  mark_box(c,left,top,right,bottom);
 }
 static void mark_path(exr_canvas *c,const exr_vector_polyline *path) {
   if(!active_damage(c) || !path->point_count) return;
@@ -664,20 +674,39 @@ static void display_pixel(exr_bitmap *bitmap,int x,int y,uint32_t color,unsigned
 int exr_canvas_small_fill_direct(exr_canvas *c,const exr_path_segment *segments,size_t count,
                                  const double transform[6],uint32_t color,exr_status *out_status,exr_error *e) {
   if(!c || !c->fixed_bitmap || !c->bitmap.pixels || c->failure.code!=EXR_OK ||
-     c->offset_x || c->offset_y || c->clip || c->cmyk_groups || c->gray_groups ||
+     c->offset_x || c->offset_y || c->cmyk_groups || c->gray_groups ||
      c->composite || c->soft_mask || c->bitmap.channels!=4 || c->blend!=EXR_BLEND_NORMAL ||
      c->control.cancelled || c->control.progress || (color&255)!=255 || count>64 ||
      c->spare_fill.point_capacity<64 || c->spare_fill.contour_capacity<64)
     return 0;
   exr_vector_edge edges[64];
   double bounds[4];
+  size_t work_before=c->work.used;
+  int had_clip=c->clip!=NULL;
   size_t n=exr_vector_fill_edges_bounds(segments,count,transform,edges,bounds,&c->work);
   if(!n) return 0;
+  int valid_bounds=bounds[0]<=bounds[2] && bounds[1]<=bounds[3];
+  int left=0,top=0,right=0,bottom=0;
+  if(valid_bounds) {
+    left=bounds[0]>0 ? (int)bounds[0] : 0;
+    top=bounds[1]>0 ? (int)bounds[1] : 0;
+    right=bounds[2]>=(double)c->bitmap.width ? (int)c->bitmap.width :
+      (int)bounds[2]+((int)bounds[2]<bounds[2]);
+    bottom=bounds[3]>=(double)c->bitmap.height ? (int)c->bitmap.height :
+      (int)bounds[3]+((int)bounds[3]<bounds[3]);
+  }
+  if(had_clip) {
+    if(!valid_bounds || left>=right || top>=bottom ||
+       !clip_covers_box(c->clip,(uint32_t)left,(uint32_t)top,(uint32_t)right,(uint32_t)bottom)) {
+      c->work.used=work_before;
+      return 0;
+    }
+  }
   c->alpha_flags=0;
-  if(active_damage(c) && bounds[0]<=bounds[2] && bounds[1]<=bounds[3])
-    mark_area(c,bounds[0],bounds[1],bounds[2],bounds[3]);
+  if(valid_bounds) mark_box(c,left,top,right,bottom);
   exr_status status=EXR_OK;
   if(!exr_vector_fill_small_direct(&c->bitmap,edges,n,bounds,color,&c->work,&c->control,e,&status)) {
+    if(had_clip) c->work.used=work_before;
     exr_solid_clip cs;
     status=exr_vector_fill_blend_ex(&c->bitmap,edges,n,EXR_FILL_NONZERO,color,NULL,1.,
       NULL,EXR_BLEND_NORMAL,NULL,&c->vector_scratch,NULL,solid_clip_info(NULL,&cs),
@@ -698,7 +727,7 @@ int exr_canvas_glyph_direct_begin(exr_canvas *c,int x,int y,unsigned w,unsigned 
     *out_status=finish(c,exr_fail(e,EXR_LIMIT,"Glyph mask exceeds work budget"),e);
     return -1;
   }
-  mark_area(c,dx,dy,dx+(int)w,dy+(int)h);
+  mark_box(c,dx,dy,dx+(int)w,dy+(int)h);
   target->bitmap=&c->bitmap;
   target->base=c->bitmap.pixels+(size_t)dy*c->bitmap.stride+(size_t)dx*4;
   target->stride=c->bitmap.stride;
@@ -721,7 +750,7 @@ exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int 
   if(right<=left || bottom<=top) return EXR_OK;
   if(!exr_vector_work(&c->work,(size_t)(right-left)*(bottom-top)*4))
     return finish(c,exr_fail(e,EXR_LIMIT,"Glyph mask exceeds work budget"),e);
-  mark_area(c,left,top,right,bottom);
+  mark_box(c,left,top,right,bottom);
   int unclipped=clip_covers_box(c->clip,left,top,right,bottom);
   if(unclipped && color==255 && c->bitmap.channels==4 && (!coverage || !coverage[0])) {
     const unsigned char *curve=c->opaque_background ? coverage : NULL;
@@ -730,7 +759,22 @@ exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int 
         return finish(c,status,e);
       const unsigned char *q=mask->pixels+(size_t)(j-y)*mask->stride+(left-x);
       unsigned char *dst=c->bitmap.pixels+(size_t)j*c->bitmap.stride+4*left;
-      for(int k=0;k<right-left;k++) {
+      int k=0,width=right-left;
+#if defined(__SSE2__) || defined(_M_X64)
+      if(!curve && width>=4) {
+        __m128i zero=_mm_setzero_si128();
+        for(;k+4<=width;k+=4) {
+          __m128i old=_mm_loadu_si128((const __m128i *)(dst+4*k));
+          if(_mm_movemask_epi8(_mm_cmpeq_epi8(old,zero))!=0xffff) break;
+          uint32_t m; memcpy(&m,q+k,4);
+          __m128i bytes=_mm_cvtsi32_si128((int)m);
+          __m128i words=_mm_unpacklo_epi8(bytes,zero);
+          __m128i alpha=_mm_slli_epi32(_mm_unpacklo_epi16(words,zero),24);
+          _mm_storeu_si128((__m128i *)(dst+4*k),alpha);
+        }
+      }
+#endif
+      for(;k<width;k++) {
         unsigned a=q[k];
         unsigned char *p=dst+4*k;
         uint32_t old;
@@ -2409,6 +2453,7 @@ exr_status exr_canvas_end_layer(exr_canvas *c,unsigned commit,exr_error *e) {
   if(!c || !c->bitmap.pixels || !c->layer_depth) return finish(c,exr_fail(e,EXR_ARGUMENT,"Missing isolated layer"),e);
   if(commit>1) return finish(c,exr_fail(e,EXR_ARGUMENT,"Invalid layer commit flag"),e);
   layer=c->layers[c->layer_depth-1];source=c->bitmap;source_state=c->composite;status=c->failure.code;
+  int only_layer=c->layer_depth==1;
   if(commit && status==EXR_OK && (c->depth!=layer.depth || c->group_depth || c->group)) status=exr_fail(e,EXR_ARGUMENT,"Unbalanced isolated layer scopes");
   unref(c,c->clip);exr_canvas_union_abort(c);while(c->group_depth) unref(c,c->groups[--c->group_depth]);
   while(c->depth>layer.depth) { unref(c,c->saved[--c->depth]);c->saved[c->depth]=NULL; }
@@ -2436,9 +2481,25 @@ exr_status exr_canvas_end_layer(exr_canvas *c,unsigned commit,exr_error *e) {
       }
     } else mark_area(c,x,y,x+source.width,y+source.height);
   }
-  if(commit && status==EXR_OK) status=exr_composite_frame(&c->bitmap,&source,layer.opacity,layer.blend,c->clip,masked_state(c),source_state,&layer.damage,layer.origin_x,layer.origin_y,&c->work,&c->control,e);
+  int recycle_zeroed=0;
+  int recycle_clean=commit && status==EXR_OK && only_layer && !source_state &&
+    !masked_state(c) && !c->composite && !c->soft_mask && !c->gray_groups && !c->cmyk_groups &&
+    layer.opacity==1 && layer.blend==EXR_BLEND_NORMAL && source.channels==4 &&
+    c->bitmap.channels==4 && layer.damage.band_height;
+  if(commit && status==EXR_OK) {
+    if(recycle_clean) {
+      status=exr_composite_frame_zeroed(&c->bitmap,&source,layer.opacity,layer.blend,c->clip,masked_state(c),
+        source_state,&layer.damage,layer.origin_x,layer.origin_y,&c->work,&c->control,e,&recycle_zeroed);
+    } else {
+      status=exr_composite_frame(&c->bitmap,&source,layer.opacity,layer.blend,c->clip,masked_state(c),
+        source_state,&layer.damage,layer.origin_x,layer.origin_y,&c->work,&c->control,e);
+    }
+  }
   composite_recycle(c->pool,source_state,(size_t)source.width*source.height);
-  exr_buffer_put(c->pool,source.pixels,(size_t)source.stride*source.height);
+  if(status==EXR_OK && recycle_zeroed)
+    exr_buffer_put_zeroed(c->pool,source.pixels,(size_t)source.stride*source.height);
+  else
+    exr_buffer_put(c->pool,source.pixels,(size_t)source.stride*source.height);
   for(i=c->depth;i<160;i++) c->saved_blend[i]=EXR_BLEND_NORMAL;
   return finish(c,status,e);
 }

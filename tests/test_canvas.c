@@ -368,13 +368,99 @@ static void retained_fill(void) {
   CHECK(!fast->spare_fill.points && !fast->spare_fill.contours);
   exr_canvas_free(fast);exr_canvas_free(cold);
 }
+static int all_zero(const void *data,size_t bytes) {
+  const unsigned char *p=data;
+  for(size_t i=0;i<bytes;i++) if(p[i]) return 0;
+  return 1;
+}
+static void buffer_pool_zero_state(void) {
+  exr_buffer_pool pool={0};
+  unsigned char *p=exr_buffer_take(&pool,37,1);
+  CHECK(p && pool.allocations==1 && pool.bytes==0 && all_zero(p,37));
+  memset(p,0xa5,37);
+  exr_buffer_put(&pool,p,37);
+  CHECK(pool.bytes==37 && pool.reuses==0);
+  p=exr_buffer_take(&pool,37,1);
+  CHECK(p && pool.reuses==1 && pool.bytes==0 && all_zero(p,37));
+  memset(p,0,37);
+  exr_buffer_put_zeroed(&pool,p,37);
+  CHECK(pool.bytes==37 && pool.slots[0].data==p && pool.slots[0].zeroed==1);
+  p=exr_buffer_take(&pool,37,0);
+  CHECK(p && pool.bytes==0 && pool.slots[0].data==NULL && pool.slots[0].zeroed==0 && all_zero(p,37));
+  memset(p,0x77,37);
+  exr_buffer_put(&pool,p,37);
+  p=exr_buffer_take(&pool,37,1);
+  CHECK(p && all_zero(p,37));
+  exr_buffer_pool_clear(&pool);
+}
+static int cancel_after(void *context) {
+  unsigned *calls=context;
+  return ++*calls>=5;
+}
+static void layer_zero_recycle(void) {
+  enum { W=256,H=64 };
+  exr_canvas_config config={0};
+  exr_canvas *c=NULL;
+  exr_path_segment rect[5];
+  exr_draw_style style=exr_draw_style_defaults();
+  size_t bytes=(size_t)W*H*4,i;
+  void *source;
+  config.width=W;config.height=H;config.channels=4;config.background=0xffffffffu;
+  OK(exr_canvas_create(&config,&c,&error));
+  exr_buffer_pool *pool=&c->local_pool;
+  OK(exr_canvas_begin_layer(c,1,EXR_BLEND_NORMAL,&error));
+  source=c->bitmap.pixels;
+  CHECK(source && c->layer_depth==1 && c->layers[0].damage.band_height && all_zero(source,bytes));
+  rectangle(rect,0,0,3,2);style.fill=0xff0000ffu;OK(exr_canvas_path(c,rect,5,NULL,&style,&error));
+  rectangle(rect,10,0,4,3);style.fill=0x00ff00ffu;OK(exr_canvas_path(c,rect,5,NULL,&style,&error));
+  rectangle(rect,0,33,5,2);style.fill=0x0000ffffu;OK(exr_canvas_path(c,rect,5,NULL,&style,&error));
+  rectangle(rect,250,60,4,2);style.fill=0x123456ffu;OK(exr_canvas_path(c,rect,5,NULL,&style,&error));
+  CHECK(!all_zero(source,bytes));
+  OK(exr_canvas_end_layer(c,1,&error));
+  int found=0;
+  for(i=0;i<16;i++) if(pool->slots[i].data==source) {
+    found=1;
+    CHECK(pool->slots[i].size==bytes && pool->slots[i].zeroed==1 && all_zero(source,bytes));
+  }
+  CHECK(found);
+  const exr_bitmap *b=exr_canvas_bitmap(c);
+  pixel(b,0,0,255,0,0);pixel(b,12,1,0,255,0);pixel(b,1,34,0,0,255);
+  pixel(b,251,61,0x12,0x34,0x56);pixel(b,100,20,255,255,255);
+  /* The next top-level layer reuses the zeroed slot and has no ghost ink. */
+  size_t reuses=pool->reuses;
+  OK(exr_canvas_begin_layer(c,1,EXR_BLEND_NORMAL,&error));
+  CHECK(c->bitmap.pixels==source && pool->reuses==reuses+1 && all_zero(source,bytes));
+  rectangle(rect,100,20,2,2);style.fill=0x804020ffu;OK(exr_canvas_path(c,rect,5,NULL,&style,&error));
+  OK(exr_canvas_end_layer(c,1,&error));
+  b=exr_canvas_bitmap(c);
+  pixel(b,100,20,0x80,0x40,0x20);pixel(b,101,21,0x80,0x40,0x20);
+  pixel(b,0,0,255,0,0);pixel(b,50,50,255,255,255);
+  /* A cancelled commit clears part of the source at most and must not mark
+     the buffer clean for reuse. */
+  OK(exr_canvas_begin_layer(c,1,EXR_BLEND_NORMAL,&error));
+  source=c->bitmap.pixels;
+  rectangle(rect,30,10,5,5);style.fill=0x00ccffffu;OK(exr_canvas_path(c,rect,5,NULL,&style,&error));
+  unsigned calls=0;exr_control saved=c->control;
+  c->control.cancelled=cancel_after;c->control.context=&calls;
+  CHECK(exr_canvas_end_layer(c,1,&error)==EXR_CANCELLED);
+  c->control=saved;
+  CHECK(calls>=5 && c->layer_depth==0);
+  found=0;
+  for(i=0;i<16;i++) if(pool->slots[i].data==source) { found=1; CHECK(pool->slots[i].zeroed==0); }
+  CHECK(found);
+  exr_canvas_free(c);
+  c=NULL;
+  OK(exr_canvas_create(&config,&c,&error));
+  b=exr_canvas_bitmap(c);
+  pixel(b,30,10,255,255,255);pixel(b,0,0,255,255,255);
+  exr_canvas_free(c);
+}
 int main(void) {
   plot_markers();
   retained_fill();compact_group_fill();
   fractional_clip_rows(0); fractional_clip_rows(1); fractional_full_span_clip(); backgrounds(); clip_and_ownership();
   stroke_and_images(); drawing_sink(); failures(); group_churn(); sparse_isolated_group();
   path_cache_and_solid_clip(0); path_cache_and_solid_clip(1);
+  buffer_pool_zero_state();layer_zero_recycle();
   printf("%u native canvas checks passed\n",checks); return 0;
 }
-
-

@@ -99,7 +99,7 @@ typedef struct {
   exr_pdf_font_session *font_session;
   exr_pdf_last_resource last_resource;
   struct { const exr_pdf_font *font; exr_pdf_character ch; } simple[256];
-  struct { const exr_pdf_font *font; uint32_t cid; unsigned char valid; } empty_glyph[128];
+  struct { const exr_pdf_font *font; double sx,sy; uint32_t cid; unsigned char valid; } empty_glyph[128];
   cached_color colors[128]; size_t color_count,color_bytes;exr_raster_work local_color_work,*color_work;
   uint32_t default_resources;unsigned checked_defaults;
   const exr_pdf_colorspace *defaults[5];
@@ -462,10 +462,12 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
       paint_state(r,&g->paint);
       run->painted=r->graphics && !r->marks && !r->space.font && font->kind!=EXR_PDF_TYPE3;
     }
-    if(paint_only && font->composite) {
+    int empty_eligible=paint_only && (font->composite || r->state.mode==0);
+    if(empty_eligible) {
       uint32_t slot=((g->character.cid*2654435761u)^(uint32_t)((uintptr_t)r->state.font>>4))&127u;
       if(r->empty_glyph[slot].valid && r->empty_glyph[slot].font==r->state.font &&
-         r->empty_glyph[slot].cid==g->character.cid) skip_empty=1;
+         r->empty_glyph[slot].cid==g->character.cid &&
+         r->empty_glyph[slot].sx==g->transform[0] && r->empty_glyph[slot].sy==g->transform[3]) skip_empty=1;
     }
     g->paint_empty=0;
     spacing=r->state.char_space+(g->character.text.code_bytes==1 && g->character.text.code==32 ? r->state.word_space : 0);
@@ -482,9 +484,10 @@ static exr_status show(content_reader *r,exr_pdf_file *arena,uint32_t string,int
       memcpy(m->space_stack,m->stack,m->depth*sizeof(*m->stack));
     } else if(!skip_empty) {
       status=emit_glyph(r,g,error); if(status!=EXR_OK) return status;
-      if(paint_only && g->paint_empty && font->composite) {
+      if(empty_eligible && g->paint_empty) {
         uint32_t slot=((g->character.cid*2654435761u)^(uint32_t)((uintptr_t)r->state.font>>4))&127u;
         r->empty_glyph[slot].font=r->state.font; r->empty_glyph[slot].cid=g->character.cid;
+        r->empty_glyph[slot].sx=g->transform[0]; r->empty_glyph[slot].sy=g->transform[3];
         r->empty_glyph[slot].valid=1;
       }
     } else {

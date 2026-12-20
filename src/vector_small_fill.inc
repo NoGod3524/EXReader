@@ -62,6 +62,24 @@ EXR_FILL_TARGET static inline void EXR_FILL_NAME(put_small_row)(exr_bitmap *bitm
       dst+=16;coverage+=4;left+=4;width-=4;
     }
   }
+  if(!state && (color&255)==255 && color!=255) {
+    /* Colored opaque coverage on a still-transparent destination. The
+       isolated page layer is usually zero here, so batch four pixels
+       with the same float coverage rounding as the scalar loop. */
+    __m128i zero=_mm_setzero_si128();
+    __m128 half=_mm_set1_ps(.5f),limit=_mm_set1_ps(255.f),scale=_mm_set1_ps(63.75f);
+    __m128i base=_mm_set1_epi32((int)((color>>24)|(((color>>16)&255)<<8)|(((color>>8)&255)<<16)));
+    while(width>=4) {
+      __m128i old=_mm_loadu_si128((const __m128i *)dst);
+      if(_mm_movemask_epi8(_mm_cmpeq_epi32(old,zero))!=65535) break;
+      __m128 v=_mm_mul_ps(_mm_loadu_ps(coverage),scale);
+      v=_mm_and_ps(_mm_cmpge_ps(v,half),_mm_min_ps(v,limit));
+      __m128i a=_mm_cvttps_epi32(_mm_add_ps(v,half));
+      __m128i pixel=_mm_or_si128(base,_mm_slli_epi32(a,24));
+      _mm_storeu_si128((__m128i *)dst,_mm_andnot_si128(_mm_cmpeq_epi32(a,zero),pixel));
+      dst+=16;coverage+=4;left+=4;width-=4;
+    }
+  }
 #endif
   for(unsigned x=0;x<width;x++) if(coverage[x]>0) {
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
@@ -149,7 +167,24 @@ EXR_FILL_TARGET static int EXR_FILL_NAME(small_fill)(exr_bitmap *bitmap,const ex
       }
       continue;
     }
-#if defined(EXR_SPAN_SSE2) && !defined(__FMA__) && !defined(__FMA4__) && \
+#ifdef EXR_WIDE_FILL
+    /* Four quarter-row crossings per division in the AVX2 specialization.
+       Keep the scalar subtract/divide/multiply/add order and no-FMA target
+       so every intersection is bit-identical to the scalar expression. */
+    for(;first+3<end;first+=4) {
+      unsigned j0=sizes[first],j1=sizes[first+1],j2=sizes[first+2],j3=sizes[first+3];
+      if(j0==MAX_HITS || j1==MAX_HITS || j2==MAX_HITS || j3==MAX_HITS) return 0;
+      double y=top+.125+first*.25;
+      __m256d scan=_mm256_set_pd(y+.75,y+.5,y+.25,y);
+      __m256d q=_mm256_div_pd(_mm256_sub_pd(scan,_mm256_set1_pd(edge->y0)),_mm256_set1_pd(dy));
+      __m256d v=_mm256_add_pd(_mm256_set1_pd(edge->x0),_mm256_mul_pd(q,_mm256_set1_pd(dx)));
+      double vals[4]; _mm256_storeu_pd(vals,v);
+      hits[first][j0]=vals[0];signs[first][j0]=sign;sizes[first]++;
+      hits[first+1][j1]=vals[1];signs[first+1][j1]=sign;sizes[first+1]++;
+      hits[first+2][j2]=vals[2];signs[first+2][j2]=sign;sizes[first+2]++;
+      hits[first+3][j3]=vals[3];signs[first+3][j3]=sign;sizes[first+3]++;
+    }
+#elif defined(EXR_SPAN_SSE2) && !defined(__FMA__) && !defined(__FMA4__) && \
     !defined(_M_FP_FAST) && !defined(__FAST_MATH__) && !defined(__AVX2__)
     /* Quarter-row heights are exact. Compute two intersections in the
        same subtract, divide, multiply, add order as a scalar line. */

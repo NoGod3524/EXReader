@@ -5,6 +5,9 @@
 #include FT_SYNTHESIS_H
 #include FT_TRUETYPE_TABLES_H
 #include "pdf_symbol_glyphs.h"
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 typedef struct { uint32_t cid,glyph; } cid_entry;
 struct exr_pdf_face { FT_Face face; FT_Library library; const void *bytes; size_t size; unsigned index;
   exr_pdf_font_kind kind; unsigned flags,composite,dingbats,encoding,standard,synthetic;
@@ -642,11 +645,17 @@ static unsigned shape_style(const exr_pdf_face *face,const exr_pdf_character *ch
 }
 /* Cache the absence of an outline too: spaces and other empty glyphs
    otherwise reload and inspect the face on every occurrence. */
+static int outline_empty(const FT_Outline *outline) {
+  if(!outline || !outline->n_points || !outline->n_contours) return 1;
+  FT_BBox box;
+  FT_Outline_Get_CBox(outline,&box);
+  return box.xMin==box.xMax || box.yMin==box.yMax;
+}
 static void cache_empty_shape(exr_pdf_shape_cache *sc,scaled_shape *saved,const exr_pdf_face *face,
                               const exr_pdf_character *ch,const double m[6],FT_Face ft,
                               const FT_Outline *outline,double fit,int fractional,int glyph,int centered) {
   if(!sc || !saved || (!glyph && face->substitute) || centered) return;
-  if(outline->n_points || outline->n_contours || (outline->flags&FT_OUTLINE_OVERLAP)) return;
+  if(!outline_empty(outline) || (outline->flags&FT_OUTLINE_OVERLAP)) return;
   saved->face=face->substitute ? face : NULL;
   saved->dictionary=face->substitute ? 0 : face->dictionary;
   saved->substitute=face->substitute;
@@ -722,15 +731,33 @@ static int render_direct(FT_Library library,FT_Outline *outline,int gx,int gy,un
       }
     }
   } else for(unsigned j=0;j<h;j++) {
-    unsigned char *p=ctx.base+(size_t)j*ctx.stride;
+    unsigned char *base=ctx.base+(size_t)j*ctx.stride;
     const unsigned char *row=bits+(size_t)j*w;
-    for(unsigned x=0;x<w;x++,p+=4) {
+    unsigned x=0;
+#if defined(__SSE2__) || defined(_M_X64)
+    if(!cov && w>=4) {
+      __m128i zero=_mm_setzero_si128();
+      for(;x+4<=w;x+=4) {
+        __m128i old=_mm_loadu_si128((const __m128i *)(base+4*x));
+        if(_mm_movemask_epi8(_mm_cmpeq_epi8(old,zero))!=0xffff) break;
+        uint32_t m; memcpy(&m,row+x,4);
+        __m128i alpha=_mm_slli_epi32(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)m),zero),zero),24);
+        _mm_storeu_si128((__m128i *)(base+4*x),alpha);
+      }
+    }
+#endif
+    for(;x<w;x++) {
+      unsigned char *p=base+4*x;
       unsigned raw=row[x];
       if(!raw) continue;
       unsigned curved=cov ? cov[raw] : raw;
       unsigned char inv=(unsigned char)(255-curved);
       uint32_t old;
       memcpy(&old,p,4);
+      if(!old) {
+        p[3]=(unsigned char)(co ? curved : raw);
+        continue;
+      }
       if(old==UINT32_MAX) {
         if(inv!=255) { p[0]=inv; p[1]=inv; p[2]=inv; }
         continue;
@@ -741,9 +768,7 @@ static int render_direct(FT_Library library,FT_Outline *outline,int gx,int gy,un
       }
       unsigned opa_a=co ? curved : raw;
       unsigned t=256-curved;
-      if(!old) {
-        p[3]=(unsigned char)opa_a;
-      } else if(p[3]==255) {
+      if(p[3]==255) {
         p[0]=(unsigned char)((p[0]*t)>>8);
         p[1]=(unsigned char)((p[1]*t)>>8);
         p[2]=(unsigned char)((p[2]*t)>>8);
@@ -926,7 +951,7 @@ exr_status exr_pdf_face_mask_direct(exr_pdf_face *face,const exr_pdf_character *
     double sx=64*em_x*scale/ft->units_per_EM,sy=64*em/ft->units_per_EM;
     if(!exr_vector_work(work,6*(size_t)slot->outline.n_points+1))
       return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
-    if(!slot->outline.n_points) {
+    if(outline_empty(&slot->outline)) {
       saved_fit=scale;
       cache_empty_shape(sc,saved,face,ch,m,ft,&slot->outline,scale,fractional,glyph,adjust.center);
       mask->channels=1;return EXR_OK;
@@ -966,7 +991,7 @@ exr_status exr_pdf_face_mask_direct(exr_pdf_face *face,const exr_pdf_character *
      slot->format!=FT_GLYPH_FORMAT_OUTLINE || FT_Outline_Check(&slot->outline)) return EXR_OK;
   if(!exr_vector_work(work,(4+2*fractional+3*adjust.center)*(size_t)slot->outline.n_points+1))
     return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
-  if(!slot->outline.n_points) {
+  if(outline_empty(&slot->outline)) {
     cache_empty_shape(sc,saved,face,ch,m,ft,&slot->outline,scale,fractional,glyph,adjust.center);
     mask->channels=1; return EXR_OK;
   }

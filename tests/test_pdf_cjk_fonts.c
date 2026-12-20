@@ -740,6 +740,55 @@ static void embedded(FT_Library library,const char *dir) {
   NEAR(outline_width(face,&ch),325);
   exr_pdf_face_close(face); release(&d);
 }
+static void degenerate_outline(FT_Library library,const char *dir) {
+  /* A one-point CJK-style space contour has zero area. The mask path must
+     report it as an empty mask, cache that absence across phases/scales and
+     let repeated paint-only text skip it without errors or ink. */
+  size_t size,fallback_size;
+  unsigned char *data=fixture(dir,"pdf-unicode.ttf",&size);
+  unsigned char *fallback=fixture(dir,"fallback.ttf",&fallback_size);
+  exr_font_input source={fallback,fallback_size,0};
+  unsigned char *head=table(data,size,"head",54);
+  unsigned char *loca=table(data,size,"loca",6);
+  unsigned char *glyf=table(data,size,"glyf",21);
+  CHECK(be16(head+50)==0);
+  unsigned start=be16(loca+2)*2u,end=be16(loca+4)*2u;
+  CHECK(end>start && end-start>=15 && end<=be32(table_record(data,size,"glyf",76)+12));
+  static const unsigned char one_point[15]={0,1, 0,0,0,0,0,0,0,0, 0,0, 0,0, 0x31};
+  memset(glyf+start,0,end-start);
+  memcpy(glyf+start,one_point,sizeof(one_point));
+  single_cmap(data,size,3,1,65);
+  const char dict[]="/Subtype /TrueType /BaseFont /ABCDEF+Degenerate /FirstChar 65 /LastChar 65 /Widths [500] "
+    "/Encoding /WinAnsiEncoding /FontDescriptor << /Flags 32 /FontFile2 6 0 R >>";
+  document d=page(dict,"BT /F 10 Tf 40 50 Td (AAAA) Tj ET",data,size,NULL,NULL,0);
+  OK(open_font(&d));
+  exr_pdf_character ch=one(&d,"A",1); CHECK(ch.width==500);
+  exr_pdf_face *face=NULL;
+  OK(exr_pdf_face_open(library,d.font,NULL,&face,NULL,&error));
+  CHECK(glyph(face,&ch)==1);
+  exr_pdf_shape_cache *cache=NULL;
+  exr_bitmap mask={0}; exr_raster_work cold={0},hit={0}; int x=0,y=0;
+  double m[6]={.05,0,0,-.05,10,50};
+  OK(exr_pdf_face_mask_cached(face,&ch,m,&mask,&x,&y,&cold,NULL,&error,&cache));
+  CHECK(cache && mask.channels==1 && mask.width==0 && mask.height==0 && cold.used>=1);
+  unsigned cold_work=cold.used;
+  OK(exr_pdf_face_mask_cached(face,&ch,m,&mask,&x,&y,&hit,NULL,&error,&cache));
+  CHECK(mask.channels==1 && mask.width==0 && mask.height==0 && hit.used==1 && cold_work>hit.used);
+  double m2[6]={.02,0,0,-.02,20,60}; hit.used=0;
+  OK(exr_pdf_face_mask_cached(face,&ch,m2,&mask,&x,&y,&hit,NULL,&error,&cache));
+  CHECK(mask.channels==1 && mask.width==0 && mask.height==0 && hit.used==1);
+  exr_pdf_face_close(face);
+  exr_fixed_document *pdf=public_pdf(&d,&source);
+  exr_fixed_render_options options={.channels=4,.background=0xffffffffu};
+  exr_bitmap a={0},b={0};
+  OK(exr_fixed_render_ex(pdf,0,1,&options,&a,&error));
+  CHECK(a.width==120 && a.height==120 && a.stride==480);
+  for(size_t i=0;i<(size_t)a.stride*a.height;i++) CHECK(a.pixels[i]==255);
+  OK(exr_fixed_render_ex(pdf,0,1,&options,&b,&error));
+  CHECK(b.stride==a.stride && !memcmp(a.pixels,b.pixels,(size_t)a.stride*a.height));
+  exr_bitmap_free(&a); exr_bitmap_free(&b); exr_fixed_free(pdf); release(&d);
+  free(fallback); free(data);
+}
 static void recovery(FT_Library library,const char *dir) {
   size_t size,n;
   unsigned char *data=fixture(dir,"primary.ttf",&size);
@@ -1231,6 +1280,7 @@ int main(int argc,char **argv) {
   CHECK(argc==2); CHECK(!FT_Init_FreeType(&library));
   predefined(); collections(); overrides();
   public_cjk(library,argv[1]); substitute_cids(library,argv[1]); punctuation(library,argv[1]); embedded(library,argv[1]);
+  degenerate_outline(library,argv[1]);
   complex_outlines(library,argv[1]);substitute_masks(library,argv[1]);
   host_figures(argv[1]);
   recovery(library,argv[1]); standard(library,argv[1]); type1_reuse(library,argv[1]);

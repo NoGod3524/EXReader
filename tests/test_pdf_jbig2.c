@@ -2,6 +2,7 @@
 /* Synthetic PDF-embedded T.88 streams. No external files or codecs. */
 #include "../src/pdf_internal.h"
 #include "../src/pdf_jbig2.h"
+#include "../src/pdf_jbig2_mq.h"
 #include "exreader.h"
 
 static exr_error error;
@@ -10,6 +11,80 @@ static unsigned decodes,rendered;
   fprintf(stderr,"line %d, decode %u: %s (%d, %s)\n",__LINE__,decodes,#x,error.code,error.message); exit(1); \
 } } while(0)
 typedef struct { unsigned char bytes[8192]; size_t n,mark; } buffer;
+
+/* Pre-change 47-state MQ decoder, retained here only as an independent
+   differential oracle for the inline 94-entry decoder in pdf_jbig2_mq.h. */
+static const struct { uint16_t qe; unsigned char nmps,nlps,flip; } ref_states[47]={
+  {0x5601,1,1,1}, {0x3401,2,6,0}, {0x1801,3,9,0}, {0x0ac1,4,12,0}, {0x0521,5,29,0},
+  {0x0221,38,33,0}, {0x5601,7,6,1}, {0x5401,8,14,0}, {0x4801,9,14,0}, {0x3801,10,14,0},
+  {0x3001,11,17,0}, {0x2401,12,18,0}, {0x1c01,13,20,0}, {0x1601,29,21,0}, {0x5601,15,14,1},
+  {0x5401,16,14,0}, {0x5101,17,15,0}, {0x4801,18,16,0}, {0x3801,19,17,0}, {0x3401,20,18,0},
+  {0x3001,21,19,0}, {0x2801,22,19,0}, {0x2401,23,20,0}, {0x2201,24,21,0}, {0x1c01,25,22,0},
+  {0x1801,26,23,0}, {0x1601,27,24,0}, {0x1401,28,25,0}, {0x1201,29,26,0}, {0x1101,30,27,0},
+  {0x0ac1,31,28,0}, {0x09c1,32,29,0}, {0x08a1,33,30,0}, {0x0521,34,31,0}, {0x0441,35,32,0},
+  {0x02a1,36,33,0}, {0x0221,37,34,0}, {0x0141,38,35,0}, {0x0111,39,36,0}, {0x0085,40,37,0},
+  {0x0049,41,38,0}, {0x0025,42,39,0}, {0x0015,43,40,0}, {0x0009,44,41,0}, {0x0005,45,42,0},
+  {0x0001,45,43,0}, {0x5601,46,46,0}
+};
+static void ref_byte_in(jb_mq *m) {
+  if(m->p==m->end) { m->c+=0xff00; m->ct=8; }
+  else if(*m->p==0xff) { m->c+=(uint32_t)*++m->p<<9; m->ct=7; }
+  else { m->c+=(uint32_t)*++m->p<<8; m->ct=8; }
+}
+static unsigned ref_bit(jb_mq *m,unsigned char *cx) {
+  unsigned state=*cx>>1,mps=*cx&1,qe=ref_states[state].qe,lps;
+  m->a-=qe;
+  if((m->c>>16)>=qe) {
+    m->c-=(uint32_t)qe<<16;
+    if(m->a>=0x8000) return mps;
+    lps=m->a<qe;
+  } else {
+    lps=m->a>=qe;
+    m->a=qe;
+  }
+  if(lps) *cx=(unsigned char)(2*ref_states[state].nlps+(mps^ref_states[state].flip));
+  else *cx=(unsigned char)(2*ref_states[state].nmps+mps);
+  do {
+    if(!m->ct) ref_byte_in(m);
+    m->ct--;m->c<<=1;m->a<<=1;
+  } while(m->a<0x8000);
+  return mps^lps;
+}
+static uint32_t mq_random(uint32_t *state) {
+  *state=*state*1664525u+1013904223u;
+  return *state;
+}
+static void mq_differential(void) {
+  unsigned char payload[260],cx1[512],cx2[512];
+  CHECK(sizeof(exr_jb_mq_states)/sizeof(exr_jb_mq_states[0])==94);
+  for(unsigned trial=0;trial<512;trial++) {
+    uint32_t random=0x9e3779b9u^(trial*2654435761u);
+    for(unsigned i=0;i<sizeof(payload);i++) {
+      unsigned r=mq_random(&random);
+      payload[i]=(i%7==3) ? 0xff : (unsigned char)(r>>24);
+    }
+    unsigned length=8+mq_random(&random)%240;
+    payload[length]=0xac; /* spare byte for the legacy FF increment path */
+    memset(cx1,0,sizeof(cx1));
+    for(unsigned i=0;i<sizeof(cx1);i++) cx1[i]=(unsigned char)(mq_random(&random)%94);
+    memcpy(cx2,cx1,sizeof(cx1));
+    jb_mq a={0},b;
+    a.a=0x8000u+mq_random(&random)%0x8000u;
+    a.c=mq_random(&random);
+    a.ct=mq_random(&random)%9u;
+    a.p=payload+mq_random(&random)%length;
+    a.end=payload+length;
+    b=a;
+    for(unsigned step=0;step<320;step++) {
+      unsigned index=step<94 ? step : mq_random(&random)%sizeof(cx1);
+      unsigned x=exr_jb_bit(&a,cx1+index);
+      unsigned y=ref_bit(&b,cx2+index);
+      CHECK(x==y && cx1[index]==cx2[index]);
+      CHECK(a.a==b.a && a.c==b.c && a.ct==b.ct && a.p==b.p);
+    }
+    CHECK(!memcmp(cx1,cx2,sizeof(cx1)));
+  }
+}
 
 static void put(buffer *b,unsigned x) {
   CHECK(b->n<sizeof(b->bytes));
@@ -673,6 +748,7 @@ static void packed_rows(void) {
   }
 }
 int main(void) {
+  mq_differential();
   packed_rows();
   generic_mmr();
   generic_templates();

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* T.88 6.2, 6.3, 6.6, 6.7 and Annex C. Packed rows, MSB first, one = ink. */
-#include "pdf_jbig2.h"
+#include "pdf_jbig2_mq.h"
 
 static unsigned pixel(const jb_image *im,int64_t x,int64_t y) {
   if((uint64_t)x>=im->w || (uint64_t)y>=im->h) return 0;
@@ -109,6 +109,7 @@ static int blank64(const unsigned char *row,size_t col,size_t stride) {
          (col+8==stride || !(row[col+8]&0xe0));
 }
 static void default_row(jb_image *im,unsigned y,jb_mq *mq,unsigned char *cx) {
+  jb_mq q=*mq;
   unsigned char *out=im->data+y*im->stride;
   const unsigned char *upper=y>=2 ? out-2*im->stride : NULL,*prior=y ? out-im->stride : NULL;
   unsigned history=0;
@@ -119,13 +120,13 @@ static void default_row(jb_image *im,unsigned y,jb_mq *mq,unsigned char *cx) {
        changes. Include three neighboring pixels on each side of the run. */
     if(!history && n==8 && cx[0]==2*45) {
       unsigned run=0;
-      if(im->w-x>=64 && mq->a>=0x8040 && (mq->c>>16)>=64 &&
+      if(im->w-x>=64 && q.a>=0x8040 && (q.c>>16)>=64 &&
          blank64(upper,x/8,im->stride) && blank64(prior,x/8,im->stride)) run=64;
-      else if(mq->a>=0x8008 && (mq->c>>16)>=8 &&
+      else if(q.a>=0x8008 && (q.c>>16)>=8 &&
               !row_window(upper,x/8,im->stride) && !row_window(prior,x/8,im->stride)) run=8;
       if(run) {
-        mq->a-=run;
-        mq->c-=(uint32_t)run<<16;
+        q.a-=run;
+        q.c-=(uint32_t)run<<16;
         memset(out+x/8,0,run/8);
         x+=run;
         continue;
@@ -133,14 +134,31 @@ static void default_row(jb_image *im,unsigned y,jb_mq *mq,unsigned char *cx) {
     }
     unsigned hi=row_window(upper,x/8,im->stride);
     unsigned lo=row_window(prior,x/8,im->stride);
+    if(n==8) {
+      unsigned index;
+#define EXR_JB_DEFAULT_BIT(SHIFT) do { \
+        index=(((hi>>(SHIFT))&31)<<11)|(((lo>>((SHIFT)-1))&127)<<4)|(history&15); \
+        history=(history<<1)|exr_jb_bit(&q,cx+index); \
+      } while(0)
+      EXR_JB_DEFAULT_BIT(13); EXR_JB_DEFAULT_BIT(12);
+      EXR_JB_DEFAULT_BIT(11); EXR_JB_DEFAULT_BIT(10);
+      EXR_JB_DEFAULT_BIT(9);  EXR_JB_DEFAULT_BIT(8);
+      EXR_JB_DEFAULT_BIT(7);  EXR_JB_DEFAULT_BIT(6);
+#undef EXR_JB_DEFAULT_BIT
+      out[x/8]=(unsigned char)history;
+      history&=15;
+      x+=8;
+      continue;
+    }
     for(unsigned i=0;i<n;i++) {
       unsigned index=(((hi>>(13-i))&31)<<11)|(((lo>>(12-i))&127)<<4)|(history&15);
-      history=(history<<1)|exr_jb_bit(mq,cx+index);
+      history=(history<<1)|exr_jb_bit(&q,cx+index);
     }
     out[x/8]=(unsigned char)(history<<(8-n));
     history&=15;
     x+=n;
   }
+  *mq=q;
 }
 int exr_jb_generic(jb_decoder *d,jb_image *im,jb_mq *mq,unsigned char *cx,
                    const jb_template *t,int typical,const jb_image *skip) {
