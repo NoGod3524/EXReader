@@ -238,6 +238,7 @@ typedef struct {
   text_reference *reference;
   unsigned identity_profile;
   exr_pdf_cjk *japan;
+  int prepared;
 } text_subset;
 typedef struct {
   FT_Library library;
@@ -383,6 +384,27 @@ static uint64_t relative_outline(const FT_Outline *o) {
 /* Match reviewed glyphs in renumbered subsets. Some delimiter stems
    share both an outline and advance. Those require the original CID. */
 #include "pdf_verified_text.inc"
+/* Family-guarded reviewed shapes resolve a conflicting single-scalar
+   ToUnicode entry only when the embedded outline and advance agree and
+   no conflicting scalar shares the same key. */
+static uint32_t verified_family_scalar(text_lookup *l,FT_Face face,unsigned id,const char *family) {
+  uint64_t key;
+  if(!id || id>=(unsigned long)face->num_glyphs || !load_shape(l,face,id,&key)) return 0;
+  key=relative_outline(&face->glyph->outline);
+  size_t lo=0,end=sizeof(verified_shapes)/sizeof(*verified_shapes),hi=end;
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(verified_shapes[mid].hash<key) lo=mid+1;else hi=mid;
+  }
+  uint32_t scalar=0;
+  for(;lo<end && verified_shapes[lo].hash==key;lo++) {
+    if(verified_shapes[lo].advance!=face->glyph->advance.x ||
+       strcmp(verified_families[verified_shapes[lo].family],family)) continue;
+    if(scalar && scalar!=verified_shapes[lo].scalar) return 0;
+    scalar=verified_shapes[lo].scalar;
+  }
+  return scalar;
+}
 static uint32_t reviewed_outline(text_lookup *l,FT_Face face,unsigned id,unsigned cid,const char *family,
                                  const char **run) {
   static const struct { uint64_t key; uint16_t advance,slot; uint32_t scalar; } entries[]={
@@ -734,6 +756,47 @@ static int checked_space(FT_Face face,unsigned id,unsigned cid,const char *name,
     face->glyph->format==FT_GLYPH_FORMAT_OUTLINE && !face->glyph->outline.n_points &&
     face->glyph->advance.x==(FT_Pos)advance;
 }
+static text_subset *text_subset_face(text_lookup *l,const exr_pdf_text_glyph *g,
+                                     const exr_pdf_font_info *info,int cff,int prepare,exr_error *error) {
+  const char *name=info->base_name;
+  if(strlen(name)>7 && name[6]=='+') name+=7;
+  unsigned i=0;
+  while(i<l->subset_count && l->subsets[i].font!=g->font) i++;
+  if(i==16) return NULL;
+  text_subset *subset=l->subsets+i;
+  if(i==l->subset_count) {
+    l->subset_count++; subset->font=g->font;
+    if(!l->library && FT_Init_FreeType(&l->library)) return NULL;
+    if(FT_New_Memory_Face(l->library,info->program,(FT_Long)info->program_size,info->program_index,&subset->face))
+      return NULL;
+    if((cff && !FT_IS_CID_KEYED(subset->face)) ||
+       (info->kind==EXR_PDF_TRUETYPE && FT_Select_Charmap(subset->face,FT_ENCODING_APPLE_ROMAN) &&
+        FT_Select_Charmap(subset->face,FT_ENCODING_MS_SYMBOL))) {
+      FT_Done_Face(subset->face);subset->face=NULL;return NULL;
+    }
+  }
+  if(prepare && subset->face && !subset->prepared) {
+    subset->prepared=1;
+    if(exr_pdf_unmapped_identity(g->font)) {
+      subset->identity_profile=identity_profile(l,subset->face,name,cff);
+      if(subset->identity_profile==JP_ADOBE) {
+        unsigned vertical;
+        if(exr_pdf_cjk_open("Identity-H","Japan1",&vertical,&subset->japan,error)!=EXR_OK) return NULL;
+      }
+    }
+    size_t length=strlen(name);
+    if(cff && length>11 && (!strcmp(name+length-11,"-Identity-H") || !strcmp(name+length-11,"-Identity-V")))
+      length-=11;
+    for(size_t j=0;l->fonts && j<l->fonts->base_count;j++) {
+      const char *post=FT_Get_Postscript_Name(l->fonts->faces[j].face);
+      if(!post || length!=strlen(post) || memcmp(name,post,length)) continue;
+      if(!cff && subset->face->units_per_EM!=l->fonts->faces[j].face->units_per_EM) continue;
+      subset->reference=index_reference(l,j,cff,error);
+      break;
+    }
+  }
+  return subset->face ? subset : NULL;
+}
 static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_t *tail,unsigned *fragment,
                               const char **run,exr_error *error) {
   const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
@@ -749,40 +812,9 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
   int dots=info->composite && g->character.cid==258 && g->character.width==1000 &&
     info->encoding_name && !strcmp(info->encoding_name,"Identity-H") &&
     (!strcmp(name,"SimSun-GBK-EUC-H") || !strcmp(name,"\xe5\xae\x8b\xe4\xbd\x93-GBK-EUC-H"));
-  unsigned i=0;
-  while(i<l->subset_count && l->subsets[i].font!=g->font) i++;
-  if(i==16) return 0;
-  text_subset *subset=l->subsets+i;
-  if(i==l->subset_count) {
-    l->subset_count++; subset->font=g->font;
-    size_t length=strlen(name);
-    if(cff && length>11 && (!strcmp(name+length-11,"-Identity-H") || !strcmp(name+length-11,"-Identity-V")))
-      length-=11;
-    if(!l->library && FT_Init_FreeType(&l->library)) return 0;
-    if(FT_New_Memory_Face(l->library,info->program,(FT_Long)info->program_size,info->program_index,&subset->face))
-      return 0;
-    if((cff && !FT_IS_CID_KEYED(subset->face)) ||
-       (info->kind==EXR_PDF_TRUETYPE && FT_Select_Charmap(subset->face,FT_ENCODING_APPLE_ROMAN) &&
-        FT_Select_Charmap(subset->face,FT_ENCODING_MS_SYMBOL))) {
-      FT_Done_Face(subset->face);subset->face=NULL;return 0;
-    }
-    if(exr_pdf_unmapped_identity(g->font)) {
-      subset->identity_profile=identity_profile(l,subset->face,name,cff);
-      if(subset->identity_profile==JP_ADOBE) {
-        unsigned vertical;
-        if(exr_pdf_cjk_open("Identity-H","Japan1",&vertical,&subset->japan,error)!=EXR_OK) return 0;
-      }
-    }
-    for(size_t j=0;l->fonts && j<l->fonts->base_count;j++) {
-      const char *post=FT_Get_Postscript_Name(l->fonts->faces[j].face);
-      if(!post || length!=strlen(post) || memcmp(name,post,length)) continue;
-      if(!cff && subset->face->units_per_EM!=l->fonts->faces[j].face->units_per_EM) continue;
-      subset->reference=index_reference(l,j,cff,error);
-      break;
-    }
-  }
+  text_subset *subset=text_subset_face(l,g,info,cff,1,error);
+  if(!subset) return 0;
   text_reference *ref=subset->reference;
-  if(!subset->face) return 0;
   if(type1) {
     FT_Face face=subset->face;
     if(!FT_HAS_GLYPH_NAMES(face)) return 0;
@@ -853,6 +885,21 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
   }
   return match->scalar;
 }
+static uint32_t explicit_conflict_scalar(text_lookup *l,const exr_pdf_text_glyph *g) {
+  const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
+  if(info->kind!=EXR_PDF_CID_TYPE2 || !info->composite || info->vertical ||
+     !info->program || !info->base_name || !info->encoding_name ||
+     strcmp(info->encoding_name,"Identity-H")) return 0;
+  const char *name=info->base_name;
+  if(strlen(name)>7 && name[6]=='+') name+=7;
+  int known=0;
+  for(size_t i=0;i<sizeof(verified_families)/sizeof(*verified_families);i++)
+    if(!strcmp(verified_families[i],name)) { known=1;break; }
+  if(!known) return 0;
+  text_subset *subset=text_subset_face(l,g,info,0,0,NULL);
+  if(!subset || !g->character.glyph_known || !g->character.glyph) return 0;
+  return verified_family_scalar(l,subset->face,g->character.glyph,name);
+}
 
 /* Preserve content order and the exact mapping of each glyph. Inferred
    separators occupy gaps between the UTF-8 ranges, with no invented quad. */
@@ -886,6 +933,22 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
   if(!n) return EXR_OK;
   const char *utf8=g->character.text.utf8;
   char resolved[256];
+  size_t decoded=0;
+  uint32_t explicit_cp=0;
+  /* A printable ASCII destination on a glyph whose reviewed outline names a
+     different character is a broken producer map (renumbered subsets or
+     punctuation mapped to space). Keep explicit non-ASCII mappings so math
+     alphabets, compatibility forms and language punctuation stay faithful. */
+  if(g->character.unicode_mapped && n && !(n==1 && !utf8[0]) &&
+     !(n==3 && !memcmp(utf8,"\xef\xbf\xbd",3)) &&
+     exr_next(utf8,n,&decoded,&explicit_cp) && decoded==n &&
+     explicit_cp>=0x20 && explicit_cp<=0x7e) {
+    uint32_t verified=explicit_conflict_scalar(&b->lookup,g);
+    if(verified && verified!=explicit_cp) {
+      n=exr_pdf_encode_scalar(verified,resolved);
+      utf8=resolved;
+    }
+  }
   /* A control slot with no character in WinAnsi can be an unresolved
      index in one copy of a repeated diagram. Never decode it by code. */
   if(n==3 && !memcmp(utf8,"\xef\xbf\xbd",3) && font->kind==EXR_PDF_TRUETYPE &&
@@ -1343,5 +1406,3 @@ exr_status exr_fixed_open(const char *path,const exr_fixed_open_options *input,e
   }
   return open_data(data,size,title,&options,mapped ? &mapping : NULL,mapped,out,e);
 }
-
-

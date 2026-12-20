@@ -1110,6 +1110,88 @@ static void rejected_fallback(FT_Library library,const char *dir) {
   exr_fixed_free(plain_pdf); exr_fixed_free(broken_pdf);
   release(&plain); release(&broken); free(fallback);
 }
+static document conflict_page(const char *base,const char *encoding,const char *code,
+                              const char *unicode,const unsigned char *program,size_t program_size) {
+  char dict[1024],content[160];
+  snprintf(dict,sizeof(dict),"/Subtype /Type0 /BaseFont /ABCDEF+%s /Encoding /%s /ToUnicode 7 0 R "
+    "/DescendantFonts [<< /Subtype /CIDFontType2 /DW 1000 /FontDescriptor << /Type /FontDescriptor "
+    "/FontName /ABCDEF+%s /Flags 4 /FontFile2 6 0 R >> >>]",base,encoding,base);
+  snprintf(content,sizeof(content),"BT /F 20 Tf 10 60 Td <%s> Tj ET",code);
+  return page(dict,content,program,program_size,unicode,NULL,0);
+}
+static unsigned char *reviewed_period_font(const char *dir,int advance,size_t *size) {
+  /* Turn project-owned pdf-unicode.ttf GID 1 into the reviewed ArialMT period
+     rectangle (advance 569, relative outline hash 0x5a4877c85c75b69e). */
+  unsigned char *data=fixture(dir,"pdf-unicode.ttf",size);
+  unsigned char *loca=table(data,*size,"loca",12);
+  unsigned char *glyf=table(data,*size,"glyf",76);
+  unsigned char *hmtx=table(data,*size,"hmtx",4);
+  unsigned char *head=table(data,*size,"head",54);
+  static const unsigned char glyph[21]={
+    0x00,0x01,0x00,0x00,0x00,0x00,0x00,0xcd,0x00,0xcd,0x00,0x03,0x00,0x00,
+    0x31,0x35,0x33,0x15,0xcd,0xcd,0xcd
+  };
+  CHECK(be16(head+50)==0);
+  unsigned start=be16(loca+2)*2u,end=be16(loca+4)*2u;
+  CHECK(end>start && end-start>=sizeof(glyph) &&
+        end<=be32(table_record(data,*size,"glyf",76)+12));
+  memset(glyf+start,0,end-start);
+  memcpy(glyf+start,glyph,sizeof(glyph));
+  put16(head+18,2048);
+  put16(hmtx,(unsigned)advance);
+  return data;
+}
+static void explicit_conflicts(const char *dir) {
+  size_t size,slow_size,fallback_size;
+  unsigned char *data=reviewed_period_font(dir,569,&size);
+  unsigned char *slow=reviewed_period_font(dir,568,&slow_size);
+  unsigned char *fallback=fixture(dir,"fallback.ttf",&fallback_size);
+  exr_font_input source={fallback,fallback_size,0};
+  static const char wrong[]="begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange "
+    "1 beginbfchar <0001> <0031> endbfchar endcmap";
+  static const char same[]="begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange "
+    "1 beginbfchar <0001> <002e> endbfchar endcmap";
+  static const char sequence[]="begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange "
+    "1 beginbfchar <0001> <0042 0043> endbfchar endcmap";
+  static const char replacement[]="begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange "
+    "1 beginbfchar <0003> <fffd> endbfchar endcmap";
+  static const char space[]="begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange "
+    "1 beginbfchar <0001> <0020> endbfchar endcmap";
+  static const char space_glyph[]="begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange "
+    "1 beginbfchar <0004> <0020> endbfchar endcmap";
+  static const char nonascii[]="begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange "
+    "1 beginbfchar <0001> <2160> endbfchar endcmap";
+  static const char fullwidth[]="begincmap /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange "
+    "1 beginbfchar <0001> <ff0e> endbfchar endcmap";
+  struct { const char *base,*encoding,*code,*unicode,*expected; } cases[]={
+    {"ArialMT","Identity-H","0001",wrong,"."},
+    {"ArialMT","Identity-H","0001",space,"."},
+    {"ArialMT","Identity-H","0001",same,"."},
+    {"ArialMT","Identity-H","0001",sequence,"BC"},
+    {"ArialMT","Identity-H","0001",nonascii,"\xe2\x85\xa0"},
+    {"ArialMT","Identity-H","0001",fullwidth,"\xef\xbc\x8e"},
+    {"ArialMT","Identity-H","0004",space_glyph," "},
+    {"ArialMT","Identity-V","0001",wrong,"1"},
+    {"Calibri","Identity-H","0001",wrong,"1"},
+    {"Unrelated","Identity-H","0001",wrong,"1"},
+    {"ArialMT","Identity-H","0003",replacement,"\xef\xbf\xbd"}
+  };
+  for(size_t i=0;i<COUNT(cases);i++) {
+    document d=conflict_page(cases[i].base,cases[i].encoding,cases[i].code,cases[i].unicode,data,size);
+    exr_fixed_document *pdf=public_pdf(&d,&source);
+    exr_fixed_text *text=NULL; size_t n=0;
+    OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+    CHECK(!strcmp(exr_fixed_text_string(text,&n),cases[i].expected) && n==strlen(cases[i].expected));
+    exr_fixed_text_free(text); exr_fixed_free(pdf); release(&d);
+  }
+  document d=conflict_page("ArialMT","Identity-H","0001",wrong,slow,slow_size);
+  exr_fixed_document *pdf=public_pdf(&d,&source);
+  exr_fixed_text *text=NULL; size_t n=0;
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  CHECK(!strcmp(exr_fixed_text_string(text,&n),"1") && n==1);
+  exr_fixed_text_free(text); exr_fixed_free(pdf); release(&d);
+  free(fallback); free(data); free(slow);
+}
 static void vertical_languages(const char *dir) {
   size_t size;
   unsigned char *fallback=fixture(dir,"fallback.ttf",&size);
@@ -1154,6 +1236,7 @@ int main(int argc,char **argv) {
   recovery(library,argv[1]); standard(library,argv[1]); type1_reuse(library,argv[1]);
   language_mappings(); vertical_languages(argv[1]); embedded_composite(library,argv[1]);
   compare_colored_direct(library,argv[1]); rejected_fallback(library,argv[1]);
+  explicit_conflicts(argv[1]);
   FT_Done_FreeType(library);
   printf("%u PDF CJK, subset and Standard-14 checks passed\n",checks);
   return 0;
