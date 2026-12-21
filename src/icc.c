@@ -418,13 +418,15 @@ EXR_WEB_MINSIZE static exr_status default_profile_bytes(const exr_control *contr
   size_t pos=0,begin=0;
   for(size_t i=0;i<sizeof(default_cmyk_sections)/sizeof(default_cmyk_sections[0]);i++) {
     size_t end=default_cmyk_sections[i].end,channels=default_cmyk_sections[i].channels;
+    size_t step=default_cmyk_sections[i].step;
     for(size_t lane=0;lane<channels;lane++)
-      for(size_t j=begin+2*lane;j<end;j+=2*channels) {
-        unsigned delta=((unsigned)decoded[pos]<<8)|decoded[size/2+pos];
-        value=(value+delta)&65535u;
-        raw[j]=(unsigned char)(value>>8);raw[j+1]=(unsigned char)value;
-        pos++;
-      }
+      for(size_t base=begin+2*lane;base<begin+step;base+=2*channels)
+        for(size_t j=base;j<end;j+=step) {
+          unsigned delta=((unsigned)decoded[pos]<<8)|decoded[size/2+pos];
+          value=(value+delta)&65535u;
+          raw[j]=(unsigned char)(value>>8);raw[j+1]=(unsigned char)value;
+          pos++;
+        }
     begin=end;
   }
   free(decoded);
