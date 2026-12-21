@@ -2,6 +2,13 @@
 
 Yinuo Xu · 2026-12-14
 
+## Native rendering and CJK selection · 2026-12-21 UTC
+
+The [zoom and text selection report](zoom-20261221/README.md) covers 6,660
+renders at three widths, 4,266,343 CJK region centers and 1,844,547 digit
+centers. It includes a paired native comparison across 400 PDFs and checks all
+40,280 pages against the last reviewed pixel and text digests.
+
 ## Item 17b regression comparison and CJK validation · 2026-12-20 UTC
 
 The [item 17b complete comparison and CJK text validation](whole-20261220/README.md)
