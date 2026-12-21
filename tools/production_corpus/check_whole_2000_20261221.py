@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Recompute the native bitmap and CJK comparison, with explicit resume boundaries."""
+from argparse import ArgumentParser
+from hashlib import sha256
+import json
+from math import isfinite
+from pathlib import Path
+from statistics import median
+
+from check_whole_2000_20261220 import (
+    BASE, BEFORE_GIT, BEFORE_SHA, FILES, GOLDEN_FIELDS, GOLDEN_SHA, MANIFEST_SHA,
+    READERS, REG_FILES, VERSIONS, digest, is_hex_digest, is_number,
+    load_jsonl, measure, require, series_for, stat, utc_timestamp,
+)
+
+EVIDENCE = BASE / "whole-20261221"
+AFTER_GIT = "8c34a4c74478e351777a8195ebfa5ff9faea0b85"
+AFTER_SHA = "3a265157b77ed7dfc27abe665b6eca0f11b977081f5310a9285f3ccd1da6fcad"
+BINARIES = {name: value for name, value in FILES.items() if not name.startswith("final-")}
+BINARIES["final-8c34a4c.dll"] = [11486208, AFTER_SHA]
+PREVIOUS = BASE / "whole-20261220"
+PREVIOUS_REGRESSION = "dd72176b965825149c98b881711803e97823e5723b7ab96877e3acf15fd18a9e"
+PREVIOUS_CLOCKS = {
+    "default": "846bfdda89fca2116eb2293e25c04e68bf5e908076390a8ee2253312b87c0562",
+    "fixed": "94be2c067ce8d85eab3213e133065e213d31d06fa4bf343b85b7975ee44d5ef3",
+}
+REGRESSIONS = {
+    "baseline": (BEFORE_SHA, "cba8508ed2b6b87a4710e5e316b3666d2855036f9a755551037fcd2d5de96283"),
+    "native": (AFTER_SHA, "bbbd3af863819b8254541578d4b1707ed6923d8d182e4617ec59239a8cc17864"),
+}
+# The prefix includes the schedule header, every complete record and their LFs.
+# Times are the last flushed record and the next reader process start in UTC.
+BREAKS = {
+    "default": (1907, "4e2e4ecd0011b9df221a4a25bd9625379822a681dbb32e85a2805396797a8454",
+                "2026-12-20T16:49:59+00:00", "2026-12-20T20:52:50+00:00"),
+    "fixed": (482, "03367a36fce3553a712ee25b84ca82a4e0739c1ccfd198599bba78d97fe2ed47",
+              "2026-12-20T23:10:25+00:00", "2026-12-21T14:29:11+00:00"),
+}
+TIMINGS = {
+    "resumed": {
+        "default": "748cf882effcfdf0a1b7bb03cb29823164b18547d6272d717d6a5979594a171e",
+        "fixed": "30903aae7ec920121ffa22d1dd77dd2d34255a327e78d27fa5673c13fdc89672",
+    },
+}
+FOCUS = {
+    "office_bitmap": ("office", "bitmap"),
+    "office_first": ("office", "first"),
+    "cjk_first": ("cjk", "first"),
+    "cjk_bitmap": ("cjk", "bitmap"),
+    "large_bitmap": ("large", "bitmap"),
+}
+
+
+def index_rows(path, expected_sha, docs):
+    require(digest(path) == expected_sha, f"{path}: unexpected file digest")
+    header, rows, footer, _ = load_jsonl(path)
+    by_id = {r["id"]: r for r in rows}
+    require(len(rows) == len(by_id) == len(docs) and set(by_id) == {d["id"] for d in docs},
+            f"{path}: missing or duplicate document")
+    return header, by_id, footer
+
+
+def check_regressions(folder, docs):
+    _, before, _ = index_rows(BASE / "regression-widefill.jsonl", GOLDEN_SHA, docs)
+    _, after, _ = index_rows(PREVIOUS / "regression-final.jsonl", PREVIOUS_REGRESSION, docs)
+    changed = {key: [a["text"], after[key]["text"]]
+               for key, a in before.items() if a["text"] != after[key]["text"]}
+    require(set(changed) == {"rieti-0020", "acl24-0223"}, "unexpected text corrections")
+    for reader, (dll, pin) in REGRESSIONS.items():
+        header, by_id, footer = index_rows(folder / f"regression-{reader}.jsonl", pin, docs)
+        # git is the harness checkout. engine_source identifies the loaded DLL.
+        require(header["git"] == AFTER_GIT and header["engine_source"] == dll and
+                header["files"] == dict(REG_FILES, **{"libexreader.dll": dll}), "regression build")
+        require(header["all_pages"] is True and header["independent"] is False and
+                header["width"] == 640 and header["lanes"] == 3 and header["timeout_s"] == 30,
+                "regression protocol")
+        require(utc_timestamp(header["start"], reader) < utc_timestamp(footer["end"], reader),
+                "regression timestamps")
+        for doc in docs:
+            key = doc["id"]
+            row = by_id[key]
+            reference = (before if reader == "baseline" else after)[key]
+            require(row["split"] == doc["split"] and row["pages"] == doc["pages"] and
+                    row["draws"] == row["texts"] == doc["pages"] and not row["failed"],
+                    f"{reader}/{key}: incomplete pages")
+            for field in GOLDEN_FIELDS:
+                require(row[field] == reference[field], f"{reader}/{key}: changed {field}")
+                if field != "text":
+                    require(row[field] == before[key][field], f"{reader}/{key}: {field} vs baseline")
+    return {k: v["rgba"] for k, v in before.items()}, changed
+
+
+def check_record(row, index, doc, rgba):
+    key = doc["id"]
+    require(set(row) == {"id", "pages", "hashes", "runs", "details", "regression_rgba"} and
+            row["id"] == key and row["pages"] == doc["pages"], f"manifest row {index + 1}")
+    hashes = row["hashes"]
+    require(set(hashes) == set(READERS) and all(is_hex_digest(v) for v in hashes.values())
+            and hashes["baseline"] == hashes["native"] and row["regression_rgba"] == rgba,
+            f"{key}: pixel mismatch")
+    require(len(row["runs"]) == len(row["details"]) == 8, f"{key}: rounds")
+    for i, (run, details) in enumerate(zip(row["runs"], row["details"])):
+        offset = (index + i) % len(READERS)
+        order = READERS[offset:] + READERS[:offset]
+        if i >= 4:
+            order = order[::-1]
+        require(tuple(run) == tuple(details) == order, f"{key} round {i}: reader rotation")
+        for name in READERS:
+            detail = details[name]
+            require(set(detail) == {"first", "bitmap"}, f"{key}: timing fields")
+            times = (run[name], detail["first"], detail["bitmap"])
+            require(all(is_number(t) and isfinite(t) and 0 < t <= times[0] for t in times),
+                    f"{key} round {i}: inconsistent {name} timings")
+
+
+def verify_schedule(folder, run, schedule, docs, rgba):
+    path = folder / run / (schedule + ".jsonl")
+    header, rows, footer, raw = load_jsonl(path)
+    expected = dict(schema="whole-2000-v1", start=header["start"], schedule=schedule,
+                    git=AFTER_GIT, after_git=AFTER_GIT, before_git=BEFORE_GIT,
+                    manifest=MANIFEST_SHA, documents=2000, pages=40280, rounds=8,
+                    width=640, breakdown=True, versions=VERSIONS, files=BINARIES,
+                    baseline_sha256=BEFORE_SHA, native_sha256=AFTER_SHA)
+    if schedule == "fixed":
+        expected["cpu"] = 6
+    require(header == expected, f"{path}: unexpected protocol or runtime")
+    start = utc_timestamp(header["start"], schedule)
+    end = utc_timestamp(footer["end"], schedule)
+    require(start < end and len(rows) == len(docs), f"{path}: incomplete schedule")
+    for index, (row, doc) in enumerate(zip(rows, docs)):
+        check_record(row, index, doc, rgba[doc["id"]])
+    info = dict(start=header["start"], end=footer["end"], wall_seconds=int((end-start).total_seconds()),
+                sha256=sha256(raw).hexdigest())
+    if run == "resumed":
+        boundary, pin, last, restart = BREAKS[schedule]
+        prefix = b"".join(raw.splitlines(keepends=True)[:boundary+1])
+        require(sha256(prefix).hexdigest() == pin, f"{path}: changed checkpoint prefix")
+        stop = utc_timestamp(last, schedule)
+        resumed = utc_timestamp(restart, schedule)
+        require(start < stop < resumed < end, "resume timeline")
+        info["pause_seconds"] = int((resumed-stop).total_seconds())
+        info["checkpoint"] = dict(completed=boundary, prefix_sha256=pin,
+                                  last_flush=last, next_start=restart)
+    require(info["sha256"] == TIMINGS[run][schedule], f"{path}: unrecognized timing bytes")
+    return rows, info
+
+
+def focus(rows, docs, metric):
+    med = {k: series_for(rows, metric, k) for k in READERS}
+    data = {k: stat(v) for k, v in med.items()}
+    data["documents"] = len(rows)
+    data["pages"] = sum(doc["pages"] for doc in docs)
+    ours = med["native"]
+    best = [min(p, m) for p, m in zip(med["pdfium"], med["mupdf"])]
+    data["slower_than_both"] = [d["id"] for d, n, p, m in
+                               zip(docs, ours, med["pdfium"], med["mupdf"]) if n > max(p, m)]
+    comparisons = {}
+    for name, values in (("baseline", med["baseline"]), ("pdfium", med["pdfium"]),
+                         ("mupdf", med["mupdf"]), ("faster_reference", best)):
+        comparisons[name] = {
+            "wins": sum(a < b for a, b in zip(ours, values)),
+            "ties": sum(a == b for a, b in zip(ours, values)),
+            "losses": [d["id"] for d, a, b in zip(docs, ours, values) if a > b],
+            "median_paired_ratio": median(a / b for a, b in zip(ours, values)),
+        }
+    data["paired"] = comparisons
+    return data
+
+
+def focus_groups(rows, docs):
+    out = {}
+    for label, (category, metric) in FOCUS.items():
+        indices = [i for i, d in enumerate(docs) if d["category"] == category]
+        out[label] = focus([rows[i] for i in indices], [docs[i] for i in indices], metric)
+        if category == "cjk":
+            for lang, source, n in (("zh", "ssaZh", 6), ("ja", "rieti", 186), ("ko", "ssaKo", 8)):
+                ids = [i for i in indices if docs[i]["source"] == source]
+                require(len(ids) == n, "CJK language split")
+                out[lang+"_"+metric] = focus([rows[i] for i in ids], [docs[i] for i in ids], metric)
+    return out
+
+
+def speed_check(rows, schedule):
+    """Use only unchanged readers for a same-document host speed diagnostic."""
+    ref_path = PREVIOUS / (schedule + ".jsonl")
+    require(digest(ref_path) == PREVIOUS_CLOCKS[schedule], "previous timing identity")
+    _, old, _, _ = load_jsonl(ref_path)
+    require([r["id"] for r in old] == [r["id"] for r in rows], "different timing order")
+    split = BREAKS[schedule][0]
+    result = []
+    for start, stop in ((0, split), (split, len(rows))):
+        ratios = {}
+        for name in ("baseline", "pdfium", "mupdf"):
+            here = series_for(rows[start:stop], "bitmap", name)
+            there = series_for(old[start:stop], "bitmap", name)
+            ratios[name] = median(x/y for x, y in zip(here, there))
+        result.append({"start_rank": start + 1, "end_rank": stop, "ratio_to_previous": ratios})
+    return result
+
+
+def verify(folder):
+    path = BASE / "manifest.json"
+    require(digest(path) == MANIFEST_SHA, "wrong manifest")
+    docs = json.loads(path.read_bytes())["documents"]
+    require(len(docs) == len({d["id"] for d in docs}) == 2000 and
+            sum(d["pages"] for d in docs) == 40280, "manifest shape")
+    rgba, changes = check_regressions(folder, docs)
+    summary = dict(manifest=MANIFEST_SHA, baseline=BEFORE_GIT, native=AFTER_GIT,
+                   text_changes=changes, runs={})
+    canonical = None
+    for name in TIMINGS:
+        report = {}
+        for sched in ("default", "fixed"):
+            rows, info = verify_schedule(folder, name, sched, docs, rgba)
+            hashes = [r["hashes"] for r in rows]
+            if canonical is None:
+                canonical = hashes
+            require(hashes == canonical, f"{name}/{sched}: cross-run pixel mismatch")
+            report[sched] = dict(record=info, measurements=measure(rows, docs),
+                                 focus=focus_groups(rows, docs), controls=speed_check(rows, sched))
+        require(utc_timestamp(report["default"]["record"]["end"], name) <=
+                utc_timestamp(report["fixed"]["record"]["start"], name), "overlapping schedules")
+        report["persistent_losses"] = {}
+        for key in FOCUS:
+            first = report["default"]["focus"][key]["paired"]
+            second = report["fixed"]["focus"][key]["paired"]
+            report["persistent_losses"][key] = {
+                k: sorted(set(v["losses"]).intersection(second[k]["losses"]))
+                for k, v in first.items()
+            }
+        summary["runs"][name] = report
+    return summary
+
+
+def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path, nargs="?", default=EVIDENCE)
+    parser.add_argument("--write", action="store_true", help="regenerate summary and SHA256SUMS")
+    args = parser.parse_args()
+    folder = args.folder
+    result = verify(folder)
+    summary = (json.dumps(result, indent=2) + "\n").encode("utf-8")
+    files = [f"{run}/{s}.jsonl" for run in TIMINGS for s in ("default", "fixed")]
+    files.extend(f"regression-{k}.jsonl" for k in REGRESSIONS)
+    checks = "".join(f"{digest(folder / file)}  {file}\n" for file in files)
+    checks += f"{sha256(summary).hexdigest()}  summary.json\n"
+    for file, data in (("summary.json", summary), ("SHA256SUMS", checks.encode("ascii"))):
+        if args.write:
+            (folder / file).write_bytes(data)
+        else:
+            require((folder / file).read_bytes() == data, f"{file}: stale output")
+    print("Verified 2,000 PDFs / 40,280 pages per schedule and both full-page text regressions.")
+    for name, report in result["runs"].items():
+        for sched in ("default", "fixed"):
+            print(f"{name}/{sched}: 192,000 valid timings, reader order and hashes verified")
+            for key in FOCUS:
+                f = report[sched]["focus"][key]
+                wins = f["paired"]["faster_reference"]["wins"]
+                print(f"  {key}: {wins}/{f['documents']} faster than both (P50/P95/P99 in ms)")
+                for reader in READERS:
+                    s = f[reader]
+                    print(f"    {reader:8} {s['p50']:.3f} / {s['p95']:.3f} / {s['p99']:.3f}")
+
+
+if __name__ == "__main__":
+    main()

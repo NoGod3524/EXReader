@@ -2,6 +2,13 @@
 
 Yinuo Xu · 2026-12-14
 
+## Four-reader PDF rendering · 2026-12-21 UTC
+
+The [four-reader report](whole-20261221/README.md) compares whole-document
+bitmap and RGBA delivery with first-page latency. It includes the original
+checkpoint boundaries, measurements from the unchanged readers and per-file
+losses for Office, CJK and large PDFs.
+
 ## Native rendering and CJK selection · 2026-12-21 UTC
 
 The [zoom and text selection report](zoom-20261221/README.md) covers 6,660
