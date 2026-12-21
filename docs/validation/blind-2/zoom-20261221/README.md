@@ -145,6 +145,46 @@ document. The process ran at idle priority on logical CPU 2 while another
 timing run used CPU 6. This is a paired diagnostic. The four-reader tests
 use separate full-corpus runs.
 
+### Rechecking individual slowdowns
+
+The 400-document table above is the original result. We took all 56 PDFs
+where the newer build failed to win on at least one measure, totaling
+1,611 pages, then repeated the eight-round protocol twice per file.
+The [first repeat](recheck-1.jsonl) uses reverse document order and the
+[second repeat](recheck-2.jsonl) restores manifest order. The columns count
+only the files that were slower on that measure in the original panel.
+
+| Group | Measure | Slower initially | Slower or tied once more | Slower or tied both times |
+| --- | --- | ---: | ---: | ---: |
+| Office | Whole RGBA | 2 | 0 | 0 |
+| Office | Bitmap | 0 | 0 | 0 |
+| Office | First page | 18 | 3 | 0 |
+| CJK | Whole RGBA | 3 | 0 | 0 |
+| CJK | Bitmap | 2 | 0 | 0 |
+| CJK | First page | 37 | 15 | 3 |
+
+The two whole bitmap losses reversed in both repeats. Three CJK documents
+had longer first-page times in all three blocks. We kept these three in
+manifest order and ran [12 additional eight-round blocks](first-96.jsonl)
+with the same whole-book protocol and one warm-up per reader per block.
+For each file below the medians use all 96 new first-page times per reader.
+The last column counts lower candidate medians within each eight-round block.
+
+| Document | Earlier median (ms) | Candidate median (ms) | Faster blocks |
+| --- | ---: | ---: | ---: |
+| `rieti-0031` | 12.825 | 12.372 | 12/12 |
+| `rieti-0107` | 10.209 | 9.850 | 10/12 |
+| `ssaZh-0005` | 7.741 | 7.336 | 9/12 |
+
+In the longer follow-up, all three first-page medians were lower for the
+candidate. The short runs show why a slowdown on a single file needs to
+be checked again. All outputs matched the original RGBA digests.
+
+Selection by the first result makes these repeats useful for locating
+repeatable slowdowns. Retesting a selected subset cannot provide a new
+overall win rate. The verifier lists the individual document IDs that
+were slower or tied in the original run and both shorter repeats.
+
 ## All pages and reproduction
 
 [regression.jsonl](regression.jsonl) records 2,000 documents and 40,280 pages
@@ -156,7 +196,7 @@ U+FFFD on page 19 of `acl24-0185` and seven white pages in six files.
 
 The [offline checker](../../../../tools/production_corpus/check_pdf_zoom_20261221.py)
 verifies the input identities, expected document rows, original regression
-digests and all five result files. Run it from the repository root.
+digests and all eight result files. Run it from the repository root.
 
 ```powershell
 python -B -X utf8 tools/production_corpus/check_pdf_zoom_20261221.py
@@ -184,8 +224,12 @@ Get-Content "$out/zoom-input.txt" | & "$out/probe.exe" $base $final $font "$work
 Get-Content "$out/hits-input.txt" | & "$out/probe.exe" --hits $textBase $final $font "$work/corpus" > "$out/hits.tsv"
 Get-Content "$out/digits-input.txt" | & "$out/probe.exe" --digits $textBase $final $font "$work/corpus" > "$out/digits.tsv"
 python -B -X utf8 tools/production_corpus/check_pdf_zoom_20261221.py --native-pair $work $textBase $final "$out/native-pair.jsonl"
+python -B -X utf8 tools/production_corpus/check_pdf_zoom_20261221.py --recheck $work $textBase $final $out
 ```
 
+The repeat command selects its panel from the checked-in initial timings.
+Both timing commands expect new output files. To match the diagnostic setup,
+use an idle-priority process. The runner pins itself to logical processor 2.
 Normalize CRLF to LF when comparing the three ASCII tables. For the all-page
 replay, put the candidate at `$work/native/libexreader.dll`, use the fallback
 under `$work/node/build/pdfjs/standard_fonts` and run the following at the

@@ -23,6 +23,9 @@ PINNED = {
     "hits.tsv": "ff5011c4b37cdf1e56fd9f8c6d989ef29ae1a44c3fd04609854be9422cf3ad46",
     "digits.tsv": "e18f5a74590d62c55fbf62b16b41185f5fd523bdeb86b247ee810a5eef26ba16",
     "native-pair.jsonl": "b48482086f806caa56eee5c20492ea0cdc686d55d64ccaebd93c738b72d08f9d",
+    "recheck-1.jsonl": "85c0eb3bff93eaadb9b09196ac50624d27ce87b7e188a03356075826a01b6b8b",
+    "recheck-2.jsonl": "8ae8ba3f3c075c7930609b47a998221ab70f4a99a40c82f9d92666cc2db026e0",
+    "first-96.jsonl": "1f4b9b9df6b918f95301add1c51264dbe90decf58fbd2490f7d037f97dddf25c",
     "regression.jsonl": "fda9b9ea971c751c160e6bbf2f134f69e2a8014c84aaf08533ff6d913898cfff",
 }
 
@@ -204,12 +207,13 @@ def run_pair(docs, work, prior, current, output):
         record({"end": datetime.now(timezone.utc).isoformat()})
 
 
-def check_pair(path, docs):
+def pair_rows(path, docs):
     values = [json.loads(line) for line in path.read_bytes().splitlines()]
     require(len(values) == len(docs) + 2, "native pair record count")
     header, *rows, end = values
-    require(header == pair_header(header["start"]) and set(end) == {"end"} and
-            utc_timestamp(header["start"], "start") < utc_timestamp(end["end"], "end"), "pair header")
+    start = utc_timestamp(header["start"], "start")
+    stop = utc_timestamp(end["end"], "end")
+    require(header == pair_header(header["start"]) and set(end) == {"end"} and start < stop, "pair header")
     clocks = BASE / "whole-20261220" / "default.jsonl"
     require(digest(clocks) == "846bfdda89fca2116eb2293e25c04e68bf5e908076390a8ee2253312b87c0562",
             "previous reader record identity")
@@ -225,6 +229,11 @@ def check_pair(path, docs):
             for v in sample.values():
                 require(len(v) == 3 and all(is_number(t) and isfinite(t) and 0 < t <= v[0] for t in v),
                         f"{key}: invalid timing")
+    return start, rows, stop
+
+
+def check_pair(path, docs):
+    _, rows, _ = pair_rows(path, docs)
     result = {}
     for category in ("office", "cjk"):
         selected = [r for r, d in zip(rows, docs) if d["category"] == category]
@@ -239,15 +248,76 @@ def check_pair(path, docs):
     return result
 
 
+def recheck_losses(primary, docs, output, repeat=None):
+    """Keep the full panel immutable and report repeatability on its non-wins."""
+    require(digest(primary) == PINNED["native-pair.jsonl"], "wrong selection panel")
+    _, original, end = pair_rows(primary, docs)
+
+    def slower_or_tied(row, metric):
+        before, after = (median(v[k][metric] for v in row["samples"]) for k in ("prior", "current"))
+        return after >= before
+
+    selected = [d for d, row in zip(docs, original) if any(slower_or_tied(row, j) for j in range(3))]
+    require(len(selected) == 56 and sum(d["pages"] for d in selected) == 1611, "different recheck panel")
+    blocks = []
+    for i, group in enumerate((selected[::-1], selected), 1):
+        path = output / f"recheck-{i}.jsonl"
+        if repeat is not None:
+            run_pair(group, *repeat, path)
+        start, rows, stop = pair_rows(path, group)
+        require(start >= end, "overlapping native runs")
+        end = stop
+        blocks.append({r["id"]: r for r in rows})
+    results = {}
+    for category in ("office", "cjk"):
+        for j, metric in enumerate(("rgba", "bitmap", "first")):
+            ids = [r["id"] for d, r in zip(docs, original)
+                   if d["category"] == category and slower_or_tied(r, j)]
+            times = {key: sum(slower_or_tied(b[key], j) for b in blocks) for key in ids}
+            results[category + "_" + metric] = {
+                "initial": len(ids), "one_repeat": list(times.values()).count(1),
+                "both_repeats": [key for key, n in times.items() if n == 2],
+            }
+    # The three IDs are fixed from the published rechecks. A local repeat
+    # must keep the same panel even if the earlier counts change on that host.
+    keys = {"rieti-0031", "rieti-0107", "ssaZh-0005"}
+    if repeat is None:
+        require(set(results["cjk_first"]["both_repeats"]) == keys, "first-page selection")
+    panel = [d for d in selected if d["id"] in keys] * 12
+    path = output / "first-96.jsonl"
+    if repeat is not None:
+        run_pair(panel, *repeat, path)
+    start, more, _ = pair_rows(path, panel)
+    require(start >= end, "overlapping first-page follow-up")
+    follow_up = {}
+    for key in sorted(keys):
+        blocks = [r["samples"] for r in more if r["id"] == key]
+        require(len(blocks) == 12, f"{key}: incomplete first-page follow-up")
+        old, new = ([v[k][2] for block in blocks for v in block] for k in ("prior", "current"))
+        follow_up[key] = {
+            "prior": stat(old), "current": stat(new),
+            "faster_blocks": sum(median(v["current"][2] for v in b) <
+                                 median(v["prior"][2] for v in b) for b in blocks),
+        }
+    results["first_96"] = follow_up
+    return results
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--prepare", nargs=2, type=Path, metavar=("CORPUS", "OUT"))
     parser.add_argument("--native-pair", nargs=4, type=Path, metavar=("WORK", "PRIOR", "CURRENT", "OUTPUT"))
+    parser.add_argument("--recheck", nargs=4, type=Path, metavar=("WORK", "PRIOR", "CURRENT", "OUT_DIR"))
     parser.add_argument("--folder", type=Path, default=DIRECTORY)
     args = parser.parse_args()
     manifest = BASE / "manifest.json"
     require(digest(manifest) == MANIFEST_SHA, "manifest mismatch")
     docs = json.loads(manifest.read_bytes())["documents"]
+    if args.recheck:
+        report = recheck_losses(args.folder / "native-pair.jsonl", numeric_sample(docs),
+                                args.recheck[-1], args.recheck[:3])
+        print(json.dumps(report, indent=2))
+        return
     if args.native_pair:
         selected = numeric_sample(docs)
         run_pair(selected, *args.native_pair)
@@ -262,6 +332,7 @@ def main():
               "hits": hit_checks(folder / "hits.tsv", hits),
               "digits": hit_checks(folder / "digits.tsv", numeric_sample(docs)),
               "paired": check_pair(folder / "native-pair.jsonl", numeric_sample(docs)),
+              "recheck": recheck_losses(folder / "native-pair.jsonl", numeric_sample(docs), folder),
               "regression": regression_checks(folder / "regression.jsonl", docs)}
     for name, pin in PINNED.items():
         require(digest(folder / name) == pin, f"{name}: digest mismatch")
