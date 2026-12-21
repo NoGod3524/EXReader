@@ -48,20 +48,22 @@ def read_checkpoint(path):
             break
         try:
             value = json.loads(line)
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            break
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            # A complete malformed line may precede valid records. Never
+            # truncate the rest of a checkpoint to repair such a line.
+            raise ValueError(f"{path}: invalid checkpoint line {index + 1}") from exc
+        if not isinstance(value, dict) or ended:
+            raise ValueError(f"{path}: unexpected checkpoint line {index + 1}")
         if index == 0:
-            if not isinstance(value, dict) or value.get("schema") != "whole-2000-v1":
+            if value.get("schema") != "whole-2000-v1":
                 raise ValueError("unexpected checkpoint header")
             header = value
         elif set(value) == {"end"}:
             ended = True
         elif "id" in value:
-            if ended:
-                break
             records.append(value)
         else:
-            break
+            raise ValueError(f"{path}: unexpected checkpoint line {index + 1}")
         good += len(line)
     if good != len(raw):
         with path.open("r+b") as stream:
@@ -105,25 +107,35 @@ def validate_checkpoint_records(path, records, ended, docs):
         raise ValueError(f"{path}: premature end marker")
 
 
-def write_status(path, state, active, counts, pages, started, schedule_started,
+def remaining_time(elapsed, resumed_at, completed, total):
+    """Estimate using only documents timed since this process started."""
+    if completed == total:
+        return duration(0)
+    if completed <= resumed_at:
+        return "pending"
+    return duration(elapsed * (total - completed) / (completed - resumed_at))
+
+
+def write_status(args, state, active, counts, pages, started, schedule_started,
                  last_id, detail):
+    path = args.status
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     lines = [
-        "EXREADER ITEM 4 - 2,000-PDF FOUR-READER FULL-PAGE VALIDATION",
+        "EXREADER 2,000-PDF FOUR-READER FULL-PAGE VALIDATION",
         f"UPDATED: {now}",
         f"STATE: {state}",
-        "PROTOCOL: blind-2 manifest, 2,000 documents / 40,280 pages, width 640; default Windows scheduling first, then logical processor 6 pinned; each has one warm-up and 8 timed rounds, rotating four resident readers, tracking RGBA, native bitmap and first page.",
-        "READERS: baseline=ad7e38476(EXReader before three optimizations), native=615935ec(EXReader after three optimizations), pdfium, mupdf.",
-        f"PROGRESS: default {counts.get('default',0)}/2000 docs ({pages.get('default',0)}/40280 pages); fixed-CPU6 {counts.get('fixed',0)}/2000 docs ({pages.get('fixed',0)}/40280 pages).",
+        f"PROTOCOL: blind-2 manifest, 2,000 documents / 40,280 pages, width 640. Windows default then logical processor {args.cpu}. One warm-up and {args.rounds} timed rounds per document.",
+        f"READERS: baseline={args.before_git}, native={args.after_git}, pdfium, mupdf.",
+        f"PROGRESS: default {counts.get('default',0)}/2000 docs ({pages.get('default',0)}/40280 pages), fixed-CPU{args.cpu} {counts.get('fixed',0)}/2000 docs ({pages.get('fixed',0)}/40280 pages).",
     ]
     if active:
-        lines.append(f"ACTIVE: {active}; last completed id={last_id}; elapsed={duration(time.monotonic()-schedule_started)}; ETA={detail}")
+        lines.append(f"ACTIVE: {active}, last completed id={last_id}, session elapsed={duration(time.monotonic()-schedule_started)}, schedule ETA={detail}")
     if started is not None:
         lines.append(f"SESSION ELAPSED: {duration(time.monotonic()-started)}")
     lines += [
-        "RAW RECORD DIRECTORY: " + str(path.parent / "whole2000-run"),
-        "NOTE: process updates this file after every completed document; JSONL records are flushed and fsynced one document at a time. Records are retained if the run is stopped.",
-        "NEXT AFTER BOTH SCHEDULES COMPLETE: verify 2,000 unique ids per schedule, 8 rounds and 4 readers per document, bit-identical baseline/native pixel hashes, regression hashes, then write DSH-READY-4.txt.",
+        "RAW RECORD DIRECTORY: " + str(args.out_dir),
+        "NOTE: Each document is flushed to disk before progress is reported. ETA covers the active schedule using the rate since the latest start.",
+        "NEXT: Check both schedules for full document coverage, timing rounds, pixel hashes and regression hashes.",
     ]
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
@@ -146,6 +158,7 @@ def main():
     if args.rounds != 8:
         raise ValueError("the frozen protocol requires eight timed rounds")
     work, out_dir = args.work.resolve(), args.out_dir.resolve()
+    args.out_dir, args.status = out_dir, args.status.resolve()
     args.before, args.after = args.before.resolve(), args.after.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest_bytes = MANIFEST.read_bytes()
@@ -187,6 +200,7 @@ def main():
             continue
         if schedule == "fixed":
             pin_reader_process(args.cpu)
+        resumed_at = len(records)
         schedule_started = time.monotonic()
         with ExitStack() as stack, path.open("a", encoding="utf8", newline="\n") as stream:
             if header is None:
@@ -244,16 +258,16 @@ def main():
                 records.append(item)
                 counts[schedule], pages[schedule] = len(records), sum(r["pages"] for r in records)
                 elapsed = time.monotonic() - schedule_started
-                eta = elapsed / len(records) * (len(docs) - len(records)) if records else 0
-                write_status(args.status, f"RUNNING {schedule.upper()}", schedule, counts, pages, started,
-                             schedule_started, doc["id"], duration(eta))
+                eta = remaining_time(elapsed, resumed_at, len(records), len(docs))
+                write_status(args, f"RUNNING {schedule.upper()}", schedule, counts, pages, started,
+                             schedule_started, doc["id"], eta)
                 print(f"{schedule} {len(records):4d}/2000 {doc['id']} pages={doc['pages']} elapsed={duration(elapsed)}", flush=True)
             stream.write(json.dumps({"end": timestamp()}, separators=(",", ":")) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
-            write_status(args.status, f"{schedule.upper()} COMPLETE", schedule, counts, pages, started,
+            write_status(args, f"{schedule.upper()} COMPLETE", schedule, counts, pages, started,
                          schedule_started, docs[-1]["id"], duration(0))
-    write_status(args.status, "COMPLETE - pending independent audit", None, counts, pages, started,
+    write_status(args, "COMPLETE - pending independent audit", None, counts, pages, started,
                  time.monotonic(), docs[-1]["id"], duration(0))
     if os.name == "nt":
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)

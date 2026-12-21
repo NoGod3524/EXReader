@@ -158,10 +158,45 @@ def test_prefix_and_end_marker():
         path, [{"id": "a"}, {"id": "c"}], False, docs), "skipped record rejected")
 
 
+def test_bad_complete_records_preserved():
+    header = b'{"schema":"whole-2000-v1"}\n'
+    row = b'{"id":"a"}\n'
+    footer = b'{"end":"2026-12-19T00:01:00+00:00"}\n'
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "fixed.jsonl"
+        for tail in (b'{bad}\n' + row, b'null\n', b'{"unexpected":1}\n',
+                     footer + row, footer + footer):
+            original = header + row + tail
+            path.write_bytes(original)
+            raises_value_error(lambda: runner.read_checkpoint(path),
+                               "malformed complete record rejected")
+            check(path.read_bytes() == original, "malformed checkpoint left intact")
+
+
+def test_resume_progress():
+    check(runner.remaining_time(30, 0, 3, 12) == "00:01:30", "new schedule ETA")
+    check(runner.remaining_time(30, 480, 483, 2000) == "04:12:50", "resume ETA")
+    check(runner.remaining_time(0, 482, 482, 2000) == "pending", "no new sample")
+    check(runner.remaining_time(1, 1999, 2000, 2000) == "00:00:00", "complete")
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "progress.txt"
+        args = types.SimpleNamespace(status=path, out_dir=Path(directory) / "timings",
+                                     before_git="b" * 40, after_git="a" * 40,
+                                     rounds=8, cpu=3)
+        runner.write_status(args, "RUNNING FIXED", "fixed", {"fixed": 483},
+                            {"fixed": 8400}, None, 0, "sample", "04:12:50")
+        report = path.read_text(encoding="utf8")
+        for expected in (args.before_git, args.after_git, str(args.out_dir),
+                         "fixed-CPU3 483/2000", "schedule ETA=04:12:50"):
+            check(expected in report, f"missing live status value {expected}")
+
+
 def main():
     test_torn_line_recovery()
     test_checkpoint_fields_and_identity_validation()
     test_prefix_and_end_marker()
+    test_bad_complete_records_preserved()
+    test_resume_progress()
     print(f"{CHECKS} whole_2000 resume checks passed")
 
 
