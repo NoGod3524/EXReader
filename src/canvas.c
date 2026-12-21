@@ -32,6 +32,7 @@ static exr_status ready(exr_canvas *c,exr_error *e) {
 static void unref(exr_canvas *c,exr_clip_mask *mask) {
   size_t i;
   if(!mask || --mask->refs) return;
+  if(c->quad.mask && c->quad.parent==mask) c->quad.mask=NULL;
   if(mask->full_span) {
     c->full_span_bytes-=(size_t)mask->bitmap.stride*mask->bitmap.height;
     c->mask_count--; free(mask); return;
@@ -42,6 +43,7 @@ static void unref(exr_canvas *c,exr_clip_mask *mask) {
   if(mask->compact_height) {
     for(i=0;i<4;i++) if(!c->spare_compact[i]) { c->spare_compact[i]=mask; return; }
   } else for(i=0;i<4;i++) if(!c->spare_masks[i]) { c->spare_masks[i]=mask; return; }
+  if(c->quad.mask==mask) c->quad.mask=NULL;
   free(mask->solid_spans); free(mask->bitmap.pixels); free(mask);
 }
 static void free_spare_masks(exr_canvas *c) {
@@ -58,12 +60,16 @@ static void composite_recycle(exr_buffer_pool *pool,exr_composite_state *state,s
   exr_buffer_put(pool,state->cmyk_pixels,count*6*sizeof(float));
   exr_buffer_put(pool,state->shape,count*sizeof(float));free(state);
 }
-static exr_status new_mask(exr_canvas *c,exr_clip_mask **out,exr_error *e) {
+static exr_status acquire_mask(exr_canvas *c,const exr_clip_mask *match,exr_clip_mask **out,exr_error *e) {
   size_t bytes=(size_t)c->bitmap.width*c->bitmap.height,i; exr_clip_mask *mask;
   *out=NULL;
   if(bytes>c->mask_budget-c->mask_bytes) return exr_fail(e,EXR_LIMIT,"Canvas clip masks exceed byte budget");
   for(i=0;i<4;i++) if((mask=c->spare_masks[i]) && mask->bitmap.width==c->bitmap.width && mask->bitmap.height==c->bitmap.height) {
     c->spare_masks[i]=NULL;
+    if(mask==match) {
+      mask->refs=1; c->mask_bytes+=bytes; c->mask_count++; *out=mask; return EXR_OK;
+    }
+    if(c->quad.mask==mask) c->quad.mask=NULL;
     if(mask->dirty_bottom>mask->dirty_top && mask->dirty_right>mask->dirty_left) {
       if(mask->dirty_left==0 && mask->dirty_right==mask->bitmap.stride)
         memset(mask->bitmap.pixels+(size_t)mask->dirty_top*mask->bitmap.stride,0,(size_t)(mask->dirty_bottom-mask->dirty_top)*mask->bitmap.stride);
@@ -83,6 +89,9 @@ static exr_status new_mask(exr_canvas *c,exr_clip_mask **out,exr_error *e) {
   mask->dirty_top=mask->bitmap.height; mask->dirty_bottom=0; mask->dirty_left=mask->bitmap.width; mask->dirty_right=0;
   mask->solid_top=mask->bitmap.height; mask->solid_bottom=0; mask->solid_is_rect=0;
   mask->refs=1; c->mask_bytes+=bytes; c->mask_count++; *out=mask; return EXR_OK;
+}
+static exr_status new_mask(exr_canvas *c,exr_clip_mask **out,exr_error *e) {
+  return acquire_mask(c,NULL,out,e);
 }
 /* The soft mask rides on the composite state so every pixel writer applies it. */
 static exr_composite_state *masked_state(exr_canvas *c) {
@@ -1434,6 +1443,32 @@ static exr_status rectangle_mask(exr_canvas *c,const double box[4],int full_span
   }
   return EXR_OK;
 }
+/* Table exporters often repeat the same slightly rotated clip after each
+   restore. Reuse the exact coverage, including its intersection with the
+   still-live parent. A cancellation callback must see the normal scanlines. */
+static exr_status dense_clip(exr_canvas *c,const exr_vector_polyline *flat,exr_fill_rule rule,
+                             exr_clip_mask **out,exr_error *e) {
+  int quad=!c->control.cancelled && flat->point_count==4 && flat->contour_count==1 &&
+    flat->contours[0].start==0 && flat->contours[0].count==4;
+  exr_clip_mask *match=NULL;
+  if(quad && c->quad.mask && c->quad.parent==c->clip && c->quad.rule==rule &&
+     !memcmp(flat->points,c->quad.points,sizeof(c->quad.points)) && exr_vector_work_fits(&c->work,c->quad.work))
+    match=c->quad.mask;
+  exr_status status=acquire_mask(c,match,out,e);
+  if(status!=EXR_OK) return status;
+  if(*out==match) {
+    c->work.used+=c->quad.work;
+    return EXR_OK;
+  }
+  size_t before=c->work.used;
+  status=mask_fill(c,flat,rule,*out,c->clip,1,e);
+  if(status==EXR_OK && quad) {
+    c->quad.mask=*out;c->quad.parent=c->clip;c->quad.rule=rule;
+    memcpy(c->quad.points,flat->points,sizeof(c->quad.points));
+    c->quad.work=c->work.used-before;
+  }
+  return status;
+}
 static exr_status clip_path(exr_canvas *c,const exr_path_segment *segments,size_t count,const double matrix[6],exr_fill_rule rule,int group,exr_error *e) {
   exr_vector_polyline flat={0}; exr_clip_mask *mask=NULL; exr_status status=ready(c,e);
   if(status!=EXR_OK) return status;
@@ -1465,10 +1500,7 @@ static exr_status clip_path(exr_canvas *c,const exr_path_segment *segments,size_
     if(rectangular && (!c->clip || c->clip->compact_height) &&
        (full_span || (c->bitmap.height>4 && (size_t)c->bitmap.width*c->bitmap.height>=4096)))
       status=rectangle_mask(c,box,full_span && (!c->clip || c->clip->full_span),flat.point_count==5,&mask,e);
-    else {
-      status=new_mask(c,&mask,e);
-      if(status==EXR_OK) status=mask_fill(c,&flat,rule,mask,c->clip,1,e);
-    }
+    else status=dense_clip(c,&flat,rule,&mask,e);
     if(status==EXR_OK) { unref(c,c->clip); c->clip=mask; mask=NULL; }
   }
   unref(c,mask);
@@ -1548,11 +1580,11 @@ exr_status exr_tile_sample(void *context,double x,double y,unsigned space,double
   double u=fmod(x-t->x,t->dx),v=fmod(y-t->y,t->dy);
   if(u<0) u+=t->dx;
   if(v<0) v+=t->dy;
-  for(unsigned j=0;j<t->ny;j++) {
+  for(unsigned j=0;j<t->live_ny;j++) {
     double sy=v+j*t->dy;
     if(!(sy<t->height)) break;
     unsigned iy=(unsigned)fmin(t->cell.height-1,sy/t->height*t->cell.height);
-    for(unsigned i=0;i<t->nx;i++) {
+    for(unsigned i=0;i<t->live_nx;i++) {
       double sx=u+i*t->dx;
       if(!(sx<t->width)) break;
       unsigned ix=(unsigned)fmin(t->cell.width-1,sx/t->width*t->cell.width);

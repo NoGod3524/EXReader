@@ -1091,7 +1091,7 @@ static void diagonal_group_budget(void) {
   exr_bitmap dst={W,H,S,a,4},expected={W,H,S,b,4},bg={W,H,S,white,4};
   exr_clip_mask clip={.bitmap={W,H,W,mask,1}};
   memset(white,255,sizeof(white));memset(mask,255,sizeof(mask));
-  const unsigned widths[]={1,31,32,45};
+  const unsigned widths[]={1,2,3,4,31,32,45};
   for(size_t i=0;i<sizeof(widths)/sizeof(*widths);i++) {
     unsigned k=widths[i];
     exr_vector_edge edges[]={{0,0,H,H},{H,H,H+k,H},{H+k,H,k,0},{k,0,0,0}};
@@ -1120,6 +1120,34 @@ static void diagonal_group_budget(void) {
       CHECK(!memcmp(active,ref,rows*W*5*sizeof(float)));
       if(!trial) CHECK(fast.left==slow.left && fast.right==slow.right && fast.top==slow.top);
     }
+  }
+}
+static void diagonal_groups(void) {
+  enum { W=72,H=43,S=4*W+1 };
+  static unsigned char a[H*S],b[H*S],white[H*S],mask[W*H];
+  static float active[W*H*5],ref[W*H*5];
+  exr_bitmap dst={W,H,S,a,4},expected={W,H,S,b,4},bg={W,H,S,white,4};
+  exr_clip_mask clip={.bitmap={W,H,W,mask,1}};
+  memset(white,255,sizeof(white));memset(mask,255,sizeof(mask));
+  for(unsigned t=0;t<256;t++) {
+    /* Include fractional coverage thresholds, exact grid intersections,
+       both slopes, crossed sides, clipped rows and the four-pixel cutoff. */
+    double k=(t%5)+(t+.5)/255.,x=(int)(t%15)-7,y=(t%4)*.25+.125;
+    double end=x+42.75+(t%3)*.125;
+    if(t&1) { double tmp=x;x=end;end=tmp; }
+    double right=t%7 ? end+k : end-k;
+    exr_vector_edge e[]={{x,y,end,H},{end,H,right,H},{right,H,x+k,y},{x+k,y,x,y}};
+    exr_composite_state fast={.pixels=active,.backdrop=bg,.depth=1,.left=W,.top=H};
+    exr_composite_state slow={.pixels=ref,.backdrop=bg,.depth=1,.left=W,.top=H};
+    exr_raster_work work={0},full={0};
+    memcpy(a,white,sizeof(a));memcpy(b,white,sizeof(b));
+    memset(active,0,sizeof(active));memset(ref,0,sizeof(ref));
+    OK(exr_vector_fill_blend(&dst,e,4,EXR_VECTOR_NONZERO,0x674523ff,NULL,
+        EXR_BLEND_NORMAL,&fast,&work,NULL,&error));
+    OK(exr_vector_fill_blend(&expected,e,4,EXR_VECTOR_NONZERO,0x674523ff,&clip,
+        EXR_BLEND_NORMAL,&slow,&full,NULL,&error));
+    CHECK(!memcmp(a,b,sizeof(a)) && !memcmp(active,ref,sizeof(active)));
+    CHECK(fast.left==slow.left && fast.right==slow.right && fast.top==slow.top && fast.bottom==slow.bottom);
   }
 }
 static void span_state_equivalence(void) {
@@ -1171,7 +1199,7 @@ int main(void) {
     CHECK(!exr_vector_rectangle_bounds(&line,box));
   }
   magnified_nearest_equivalence();small_path_equivalence();four_crossings();
-  softlight_fast_equivalence();span_state_equivalence();diagonal_group_budget();
+  softlight_fast_equivalence();span_state_equivalence();diagonal_group_budget();diagonal_groups();
   narrow_rows();segment_charges();compact_fill_edges();axis_fill_edges_differential();subdivision_boundaries();
   composite_rows(); scanline_reference();unit_image_equivalence();quarter_turns();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;

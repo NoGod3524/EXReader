@@ -1064,6 +1064,16 @@ static exr_status pattern_scalar(pdf_painter *r,uint32_t id,const char *key,doub
   if(status!=EXR_OK) return status;
   return pattern_number(r->file,value,out) ? EXR_OK : exr_fail(e,EXR_FORMAT,"Invalid PDF pattern %s",key);
 }
+/* Repetitions of a cell can have a large transparent tail. At phase zero
+   the sampler reaches the smallest possible pixel index for each copy.
+   Match its division and rounding exactly, including boundaries. */
+static unsigned contributing_copies(unsigned count,double step,double extent,unsigned pixels,unsigned visible) {
+  for(unsigned i=1;i<count;i++) {
+    double p=i*step;
+    if(!(p<extent) || (unsigned)fmin(pixels-1,p/extent*pixels)>=visible) return i;
+  }
+  return count;
+}
 static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const double matrix[6],
                                   const exr_pdf_paint_state *paint,exr_error *e) {
   uint32_t id=color->id,box=EXR_PDF_NONE,resources=EXR_PDF_NONE;
@@ -1138,7 +1148,8 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
     }
   }
   r->tile=EXR_PDF_NONE;r->tile_bytes=0;
-  if(status==EXR_OK && nx*ny>256) {
+  int sparse=nx*ny>=8 && nx*ny<=256 && bytes<=65536;
+  if(status==EXR_OK && (nx*ny>256 || sparse)) {
     /* Transparent trailing rows and columns cannot contribute to any
        repetition. Keep the full bitmap and its original sampling scale. */
     unsigned w=0,h=0;
@@ -1149,7 +1160,10 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
         h=y+1;
       }
     }
-    if(w && h) {
+    if(sparse) {
+      tile.live_nx=contributing_copies((unsigned)nx,tile.dx,tile.width,config.width,w);
+      tile.live_ny=contributing_copies((unsigned)ny,tile.dy,tile.height,config.height,h);
+    } else if(w && h) {
       nx=fmin(nx,1+floor(tile.width*w/config.width/tile.dx));
       ny=fmin(ny,1+floor(tile.height*h/config.height/tile.dy));
     }
@@ -1157,6 +1171,7 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
   }
   if(status==EXR_OK) {
     tile.nx=(unsigned)nx;tile.ny=(unsigned)ny;
+    if(!sparse) { tile.live_nx=tile.nx;tile.live_ny=tile.ny; }
     tile.profile=r->cmyk_profile;
     exr_paint_source source={sizeof(source),exr_tile_sample,&tile};
     status=source_event(r,&source,matrix,paint,e);

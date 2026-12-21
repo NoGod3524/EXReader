@@ -251,6 +251,7 @@
     "src/pdf_font_data.h": "pdf",
     "src/pdf_function_internal.h": "pdf",
     "src/pdf_form_internal.h": "pdf_edit",
+    "src/pdf_glyph_grid.h": "pdf",
     "src/pdf_identity_data.h": "pdf",
     "src/pdf_internal.h": "pdf",
     "src/pdf_math_data.h": "pdf",

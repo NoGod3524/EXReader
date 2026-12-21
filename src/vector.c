@@ -418,6 +418,39 @@ typedef struct {
    accumulation, but avoid materializing a full-row coverage array and
    touched-bit set when the path stays narrow. */
 typedef struct { double x0,y0,dy,dx,min_y,max_y,xs[4]; int winding; } narrow_edge;
+#ifdef EXR_SPAN_SSE2
+/* A thin convex strip has exactly two crossings at each sample in its
+   interior rows. Work directly in the covered columns, retaining the
+   per-sample float rounding of clamp_span and the same work charge. */
+static inline int narrow_strip(const double *a,const double *b,int left,uint32_t row_width,
+                               int *x,unsigned char alphas[4]) {
+  double lo=a[0]<a[3] ? a[0] : a[3],hi=a[0]>a[3] ? a[0] : a[3];
+  if(b[0]<lo) lo=b[0];
+  if(b[3]<lo) lo=b[3];
+  if(b[0]>hi) hi=b[0];
+  if(b[3]>hi) hi=b[3];
+  if(!(lo>=left && hi<=left+(double)row_width)) return 0;
+  int first=(int)lo,width=(int)hi-first+((int)hi<hi);
+  if(width<=0 || width>4) return 0;
+  float row[5]={0};
+  for(unsigned i=0;i<4;i++) {
+    double l=a[i],r=b[i];
+    if(l>r) { double t=l;l=r;r=t; }
+    if(!(l>=first && l<r && r<=first+width)) return 0;
+    int u=(int)l,v=(int)r;
+    if(u==v) row[u-first]+=(float)(r-l);
+    else {
+      row[u-first]+=(float)(u+1-l);
+      for(int j=u+1;j<v;j++) row[j-first]+=1.f;
+      row[v-first]+=(float)(r-v);
+    }
+  }
+  for(int j=0;j<width;j++)
+    alphas[j]=(unsigned char)(row[j]>=4.f ? 255u : (unsigned)(row[j]*255/4+.5));
+  *x=first;
+  return width;
+}
+#endif
 EXR_WEB_MINSIZE static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                               int top,int bottom,int left,uint32_t row_width,uint32_t color,
                               exr_composite_state *state,exr_raster_work *work,
@@ -443,14 +476,29 @@ EXR_WEB_MINSIZE static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vecto
 #ifdef EXR_SPAN_SSE2
     {
       __m128d s01=_mm_set_pd(samples[1],samples[0]),s23=_mm_set_pd(samples[3],samples[2]);
+      const double *pair[2]={NULL,NULL};unsigned lines=0;
       for(size_t i=0;i<active_count;i++) {
         narrow_edge *e=active+i;
         if(e->max_y<=samples[0] || e->min_y>samples[3]) continue;
+        if(lines<2 && e->min_y<=samples[0] && e->max_y>samples[3]) pair[lines++]=e->xs;
+        else lines=3;
         if(e->dx==0.0) { e->xs[0]=e->xs[1]=e->xs[2]=e->xs[3]=e->x0; continue; }
         __m128d y0=_mm_set1_pd(e->y0),dy=_mm_set1_pd(e->dy),dx=_mm_set1_pd(e->dx),x0=_mm_set1_pd(e->x0);
         __m128d r01=_mm_add_pd(x0,_mm_mul_pd(_mm_div_pd(_mm_sub_pd(s01,y0),dy),dx));
         __m128d r23=_mm_add_pd(x0,_mm_mul_pd(_mm_div_pd(_mm_sub_pd(s23,y0),dy),dx));
         _mm_storeu_pd(e->xs,r01);_mm_storeu_pd(e->xs+2,r23);
+      }
+      if(lines==2) {
+        unsigned char alphas[4];int x;
+        int n=narrow_strip(pair[0],pair[1],left,row_width,&x,alphas);
+        if(n) {
+          size_t charged=row_width<=32 ? row_width : (size_t)n;
+          if(!exr_vector_work(work,scan_work+16+charged*(4+cost))) {
+            free(wide);return exr_fail(error,EXR_LIMIT,"Vector raster work budget exceeded");
+          }
+          exr_pixel_span_emit(&span_prep,x,y,n,alphas);
+          continue;
+        }
       }
     }
 #endif

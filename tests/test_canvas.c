@@ -455,7 +455,65 @@ static void layer_zero_recycle(void) {
   pixel(b,30,10,255,255,255);pixel(b,0,0,255,255,255);
   exr_canvas_free(c);
 }
+static int cancel_fourth(void *ctx) { return ++*(int *)ctx>=4; }
+static void repeated_quad_clip(void) {
+  exr_path_segment parent[5],quad[5];
+  exr_canvas *c=create(128);
+  unsigned char pixels[64]; size_t cost=0;
+  rectangle(quad,1,1,6,6);
+  quad[0].points[0].x+=.25;
+  quad[2].points[0].y-=.125;
+  /* The pool can return the same parent address for different coverages. */
+  for(unsigned side=0;side<2;side++) {
+    OK(exr_canvas_save(c,&error));
+    rectangle(parent,4*side,0,4,8);
+    OK(exr_canvas_clip(c,parent,5,NULL,EXR_FILL_NONZERO,&error));
+    for(unsigned rep=0;rep<3;rep++) {
+      OK(exr_canvas_save(c,&error));
+      size_t before=c->work.used;
+      OK(exr_canvas_clip(c,quad,5,NULL,EXR_FILL_NONZERO,&error));
+      CHECK(c->mask_bytes==128 && c->mask_count==2 && c->quad.mask==c->clip);
+      CHECK(c->clip->bitmap.pixels[3*8+2]==(side ? 0 : 255));
+      CHECK(c->clip->bitmap.pixels[3*8+5]==(side ? 255 : 0));
+      if(!rep) {
+        cost=c->work.used-before;
+        memcpy(pixels,c->clip->bitmap.pixels,sizeof(pixels));
+      }
+      CHECK(cost>1 && c->work.used-before==cost);
+      CHECK(!memcmp(pixels,c->clip->bitmap.pixels,sizeof(pixels)));
+      OK(exr_canvas_restore(c,&error));
+      CHECK(c->mask_bytes==64 && c->mask_count==1);
+    }
+    OK(exr_canvas_restore(c,&error));
+    CHECK(c->mask_bytes==0 && !c->quad.mask);
+  }
+  /* A different shape and fill rule must replace the key. A hit may not
+     skip the work limit or the scanline cancellation callback. */
+  OK(exr_canvas_save(c,&error));
+  OK(exr_canvas_clip(c,quad,5,NULL,EXR_FILL_NONZERO,&error));
+  OK(exr_canvas_restore(c,&error));
+  quad[0].points[0].x=6;
+  OK(exr_canvas_save(c,&error));
+  size_t before=c->work.used;
+  OK(exr_canvas_clip(c,quad,5,NULL,EXR_FILL_EVENODD,&error));
+  cost=c->work.used-before;
+  CHECK(c->quad.rule==EXR_FILL_EVENODD && !c->clip->bitmap.pixels[2*8+2]);
+  OK(exr_canvas_restore(c,&error));
+  c->work.limit=c->work.used+cost-1;
+  CHECK(exr_canvas_clip(c,quad,5,NULL,EXR_FILL_EVENODD,&error)==EXR_LIMIT);
+  exr_canvas_free(c);
+  c=create(64);
+  OK(exr_canvas_save(c,&error));
+  OK(exr_canvas_clip(c,quad,5,NULL,EXR_FILL_EVENODD,&error));
+  OK(exr_canvas_restore(c,&error));
+  int polls=0;
+  c->control.cancelled=cancel_fourth;c->control.context=&polls;
+  CHECK(exr_canvas_clip(c,quad,5,NULL,EXR_FILL_EVENODD,&error)==EXR_CANCELLED);
+  CHECK(polls==4);
+  exr_canvas_free(c);
+}
 int main(void) {
+  repeated_quad_clip();
   plot_markers();
   retained_fill();compact_group_fill();
   fractional_clip_rows(0); fractional_clip_rows(1); fractional_full_span_clip(); backgrounds(); clip_and_ownership();

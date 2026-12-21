@@ -129,7 +129,8 @@ typedef struct {
   struct exr_icc *profile;
   exr_bitmap cell;
   double x,y,width,height,dx,dy;
-  unsigned nx,ny;
+  unsigned nx,ny; /* nominal overlap charged for every sample */
+  unsigned live_nx,live_ny; /* copies that can touch the painted area */
 } exr_tile_source;
 exr_status exr_tile_sample(void *context,double x,double y,unsigned space,double color[4],
                            double *shape,double *opacity,exr_error *error);

@@ -5,6 +5,7 @@
 #include FT_SYNTHESIS_H
 #include FT_TRUETYPE_TABLES_H
 #include "pdf_symbol_glyphs.h"
+#include "pdf_glyph_grid.h"
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
 #endif
@@ -679,6 +680,16 @@ typedef struct {
   void (*pixel)(void *bitmap,int x,int y,unsigned alpha);
   int curve_opaque,dx,dy,h;
 } direct_span_ctx;
+static int small_mask(FT_Library library,FT_Outline *outline,unsigned w,unsigned h,unsigned char *bits) {
+#ifdef EXR_SMALL_GLYPH_GRID
+  if(exr_pdf_glyph_grid(outline,w,h,bits)) return 1;
+#endif
+  memset(bits,0,(size_t)w*h);
+  FT_Bitmap bitmap={0};
+  bitmap.rows=h; bitmap.width=w; bitmap.pitch=(int)w;
+  bitmap.pixel_mode=FT_PIXEL_MODE_GRAY; bitmap.num_grays=256; bitmap.buffer=bits;
+  return !FT_Outline_Get_Bitmap(library,outline,&bitmap);
+}
 static int render_direct(FT_Library library,FT_Outline *outline,int gx,int gy,unsigned w,unsigned h,
                          const exr_pdf_glyph_direct *direct,exr_status *out_status) {
   if(!direct || !outline || !w || !h || w>32 || h>32) return 0;
@@ -689,11 +700,7 @@ static int render_direct(FT_Library library,FT_Outline *outline,int gx,int gy,un
                        &ctx.curve_opaque,&ctx.bitmap,&ctx.dx,&ctx.dy,out_status);
   if(ok<=0) return ok;
   unsigned char bits[32*32];
-  memset(bits,0,(size_t)w*h);
-  FT_Bitmap bitmap={0};
-  bitmap.rows=h; bitmap.width=w; bitmap.pitch=(int)w;
-  bitmap.pixel_mode=FT_PIXEL_MODE_GRAY; bitmap.num_grays=256; bitmap.buffer=bits;
-  if(FT_Outline_Get_Bitmap(library,outline,&bitmap)) return 0;
+  if(!small_mask(library,outline,w,h,bits)) return 0;
   const unsigned char *cov=ctx.coverage;
   const int co=ctx.curve_opaque;
   uint32_t color=direct->color;
@@ -818,14 +825,10 @@ static int paint_shape(exr_pdf_shape_cache *cache,scaled_shape *s,FT_Library lib
       return 1;
     }
   }
-  FT_Bitmap bitmap={0};
-  bitmap.rows=(unsigned)h;bitmap.width=(unsigned)w;bitmap.pitch=w;
-  bitmap.pixel_mode=FT_PIXEL_MODE_GRAY;bitmap.num_grays=256;bitmap.buffer=cache->pixels;
-  memset(bitmap.buffer,0,(size_t)w*h);
-  if(FT_Outline_Get_Bitmap(library,&outline,&bitmap)) return 0;
+  if(!small_mask(library,&outline,(unsigned)w,(unsigned)h,cache->pixels)) return 0;
   work->used+=cost;
   *x=gx;*y=gy;
-  *mask=(exr_bitmap){bitmap.width,bitmap.rows,bitmap.width,bitmap.buffer,1};
+  *mask=(exr_bitmap){(uint32_t)w,(uint32_t)h,(uint32_t)w,cache->pixels,1};
   return 1;
 }
 exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,const double m[6],

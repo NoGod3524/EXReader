@@ -424,6 +424,29 @@ static void tiles(void) {
   near_color(&b,65,38,0xffffff,0);
   exr_bitmap_free(&b);
 
+  /* The two patterns have identical painted pixels. Empty trailing cell
+     area can be skipped, but the second translucent copy in each axis
+     still contributes, including at an exact step boundary. */
+  exr_bitmap reference={0};
+  for(unsigned wide=0;wide<2;wide++) {
+    page("",FILL_PATTERN,TILES,"","");
+    const char *body="/H gs 1 0 0 rg 0 0 9 9 re f 0 0 1 rg 8 8 1 1 re f";
+    const char *small=COLORED "/BBox [0 0 9 9] /XStep -8 /YStep 8 "
+       "/Resources << /ExtGState << /H << /ca .5 >> >> >>";
+    const char *large=COLORED "/BBox [0 0 64 64] /XStep -8 /YStep 8 "
+       "/Resources << /ExtGState << /H << /ca .5 >> >> >>";
+    stream(5,wide ? large : small,body);
+    b=render();
+    if(!wide) reference=b;
+    else {
+      CHECK(b.width==reference.width && b.height==reference.height && b.stride==reference.stride);
+      CHECK(!memcmp(b.pixels,reference.pixels,(size_t)b.height*b.stride));
+      near_color(&b,3,3,0xff7f7f,1);
+      near_color(&b,8,3,0xff3f3f,1);
+      exr_bitmap_free(&b);
+      exr_bitmap_free(&reference);
+    }
+  }
   page("",FILL_PATTERN,TILES,"","");
   stream(5,COLORED "/BBox [0 0 8 8] /XStep 0 /YStep 8","0 0 8 8 re f");
   reject(EXR_FORMAT);

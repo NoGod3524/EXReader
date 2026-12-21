@@ -45,6 +45,13 @@ struct exr_canvas {
   unsigned path_seen_pos,path_cache_tick;
   exr_path_cache_entry *path_cache[EXR_PATH_CACHE_SLOTS];
   size_t path_cache_bytes;
+  /* A non-owning key for an immutable clip while its mask is in the spare pool. */
+  struct {
+    exr_clip_mask *mask,*parent;
+    exr_vector_point points[4];
+    size_t work;
+    exr_fill_rule rule;
+  } quad;
   unsigned opaque_background; /* The page layer itself starts transparent. */
 };
 exr_status exr_canvas_create_pooled(const exr_canvas_config *config,exr_buffer_pool *pool,exr_canvas **out,exr_error *error);

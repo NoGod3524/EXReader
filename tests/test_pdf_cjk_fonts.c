@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "exreader.h"
 #include "../src/pdf_face_internal.h"
+#include "../src/pdf_glyph_grid.h"
 #include "../src/canvas_internal.h"
 #include <float.h>
 
@@ -349,6 +350,59 @@ static void public_cjk(FT_Library library,const char *dir) {
   rendered(pdf); exr_fixed_text_free(text); exr_fixed_free(pdf);
   release(&second); release(&d); free(data);
 }
+#ifdef EXR_SMALL_GLYPH_GRID
+static unsigned grid_random(uint32_t *seed) {
+  *seed^=*seed<<13;*seed^=*seed>>17;*seed^=*seed<<5;return *seed;
+}
+static void small_glyph_grids(FT_Library library) {
+  uint32_t state=0xc0719171u;
+  FT_Vector points[64];
+  unsigned char tags[64],actual[258],expected[256];
+  unsigned short ends[8];
+  FT_Outline o={0};o.points=points;o.tags=tags;o.contours=ends;
+  /* Include grid corners, touching contours and implied conic points.
+     The oracle is the linked FreeType renderer on the very same outline. */
+  for(unsigned n=0;n<20000;n++) {
+    unsigned w=1+grid_random(&state)%16,h=1+grid_random(&state)%16,kind=n%5;
+    unsigned k=0;
+    o.n_contours=(unsigned short)(kind==4 ? 1+grid_random(&state)%6 : 1);
+    for(unsigned c=0;c<o.n_contours;c++) {
+      unsigned count=kind==0 ? 3 : kind==3 ? 4 : 3+grid_random(&state)%6;
+      for(unsigned j=0;j<count;j++,k++) {
+        points[k].x=grid_random(&state)%(64*w+1);points[k].y=grid_random(&state)%(64*h+1);
+        if(!(grid_random(&state)&3)) points[k].x=64*(grid_random(&state)%(1+w));
+        if(!(grid_random(&state)&3)) points[k].y=64*(grid_random(&state)%(1+h));
+        tags[k]=kind==3 && (j==1 || j==2) ? FT_CURVE_TAG_CUBIC :
+          (kind==2 || kind==4) && (grid_random(&state)&1) ? FT_CURVE_TAG_CONIC : FT_CURVE_TAG_ON;
+      }
+      ends[c]=(unsigned short)(k-1);
+    }
+    o.n_points=(unsigned short)k;
+    FT_Bitmap ref={0};ref.pitch=(int)w;ref.width=w;ref.rows=h;ref.buffer=expected;
+    ref.pixel_mode=FT_PIXEL_MODE_GRAY;ref.num_grays=256;
+    memset(expected,0,sizeof(expected));memset(actual,0x99,sizeof(actual));
+    CHECK(!FT_Outline_Get_Bitmap(library,&o,&ref));
+    CHECK(exr_pdf_glyph_grid(&o,w,h,actual+1));
+    CHECK(actual[0]==0x99 && actual[1+w*h]==0x99 && !memcmp(actual+1,expected,w*h));
+  }
+  /* Reject out-of-bounds outlines and unsupported fill rules before writing. */
+  memset(actual,0x55,sizeof(actual));
+  CHECK(!exr_pdf_glyph_grid(&o,17,16,actual));
+  CHECK(!exr_pdf_glyph_grid(&o,16,0,actual));
+  o.flags=FT_OUTLINE_EVEN_ODD_FILL;CHECK(!exr_pdf_glyph_grid(&o,16,16,actual));
+  o.flags=FT_OUTLINE_OVERLAP;CHECK(!exr_pdf_glyph_grid(&o,16,16,actual));
+  o.flags=0;
+  CHECK(!exr_pdf_glyph_grid(NULL,4,4,actual));
+  CHECK(!exr_pdf_glyph_grid(&o,16,16,NULL));
+  points[0].x=-1;CHECK(!exr_pdf_glyph_grid(&o,16,16,actual));
+  points[0].x=1025;CHECK(!exr_pdf_glyph_grid(&o,16,16,actual));
+  points[0].x=0;ends[0]=o.n_points;CHECK(!exr_pdf_glyph_grid(&o,16,16,actual));
+  ends[0]=1;o.n_points=2;o.n_contours=1;
+  tags[0]=FT_CURVE_TAG_CUBIC;tags[1]=FT_CURVE_TAG_ON;
+  CHECK(!exr_pdf_glyph_grid(&o,16,16,actual));
+  for(size_t i=0;i<sizeof(actual);i++) CHECK(actual[i]==0x55);
+}
+#endif
 static void oversized_cid_cells(void) {
   /* Each glyph is 20 pt on a 24 pt baseline grid. Using the whole
      font's vertical extent would make the top line steal the next hit. */
@@ -1474,6 +1528,9 @@ static void vertical_languages(const char *dir) {
 int main(int argc,char **argv) {
   FT_Library library=NULL;
   CHECK(argc==2); CHECK(!FT_Init_FreeType(&library));
+#ifdef EXR_SMALL_GLYPH_GRID
+  small_glyph_grids(library);
+#endif
   predefined(); collections(); overrides(); oversized_cid_cells(); adjusted_cjk_cells();
   type1_cells(argv[1]);
   numeric_cells(argv[1]);
