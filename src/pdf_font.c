@@ -1188,7 +1188,8 @@ exr_status exr_pdf_font_open_session(exr_pdf_file *file,uint32_t dict,exr_pdf_fo
     v=exr_pdf_value_at(file,id); if(!v || v->kind!=EXR_PDF_ARRAY) goto invalid; at=v->first;
     for(i=0;i<4;i++) { if(!number(&r,at,&box[i])) goto invalid; at=next(file,at); }
     if(at!=EXR_PDF_NONE || box[0]>box[2] || box[1]>box[3]) goto invalid;
-    oversized_box=box[2]-box[0]>2000 && box[3]-box[1]>2000;
+    double height=box[3]-box[1];
+    oversized_box=box[2]-box[0]>2000 && (height>2000 || (font->info.composite && height>=1500));
     if(box[1]<box[3]) { font->info.ascent=box[3]; font->info.descent=box[1]; }
   }
   { double ascent=font->info.ascent,descent=font->info.descent;
@@ -1204,7 +1205,8 @@ exr_status exr_pdf_font_open_session(exr_pdf_file *file,uint32_t dict,exr_pdf_fo
     }
     id=get(&r,descriptor,"Descent"); if(id!=EXR_PDF_NONE && !number(&r,id,&descent)) goto invalid;
     /* Some exporters copy the extrema of every glyph in a CJK or math font
-       into both line metrics. Such boxes can cover three adjacent lines.
+       into both line metrics. Even a 1.5-em CID box can cover superscript
+       digits on the next line in a closely spaced table.
        Keep the declared midline and use one em for the logical text cell
        only when both metrics repeat an oversized, centered font box. */
     if(oversized_box && (font->info.composite || font->info.kind==EXR_PDF_TRUETYPE) &&

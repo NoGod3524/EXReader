@@ -374,6 +374,9 @@ static void oversized_cid_cells(void) {
   exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);
   const struct { const char *encoding,*metrics;double ascent,descent; } cases[]={
     {"Identity-H","/FontBBox [-1000 -1050 2930 1810] /Ascent 1810 /Descent -1050",880,-120},
+    {"Identity-H","/FontBBox [-984 -440 1822 1060] /Ascent 1060 /Descent -440",810,-190},
+    {"Identity-H","/FontBBox [-984 -439 1822 1060] /Ascent 1060 /Descent -439",1060,-439},
+    {"Identity-V","/FontBBox [-984 -440 1822 1060] /Ascent 1060 /Descent -440",1060,-440},
     {"Identity-V","/FontBBox [-1000 -1050 2930 1810] /Ascent 1810 /Descent -1050",1810,-1050},
     {"Identity-H","/FontBBox [-1000 -1050 2930 1810] /Ascent 1050 /Descent -220",1050,-220},
     {"Identity-H","/FontBBox [-1000 -1050 2930 1810] /Ascent 1810",1810,-1050},
@@ -432,6 +435,30 @@ static void adjusted_cjk_cells(void) {
   NEAR(r[4].quad[0],25);NEAR(r[4].quad[2],35);
   OK(exr_fixed_text_hit(text,20,78,0,0,NULL,&hit,&error));CHECK(hit==3);
   OK(exr_fixed_text_hit(text,30,78,0,0,NULL,&hit,&error));CHECK(hit==4);
+  exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);
+  /* A smaller digit follows a compressed ideographic comma and an
+     overprinted blank. Leave punctuation on a different row intact. */
+  d=page(dict,"BT /F 20 Tf 10 90 Td <3001> Tj /F 10 Tf 10 0 Td <0032> Tj "
+              "/F 20 Tf -10 -30 Td <0020> Tj /F 10 Tf 0 0 Td <0030> Tj "
+              "/F 20 Tf 0 -25 Td <3001> Tj /F 10 Tf 10 -18 Td <0031> Tj ET",NULL,0,NULL,NULL,0);
+  OK(exr_fixed_open_memory(EXR_PDF,d.data,d.size,NULL,&pdf,&error));
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  r=exr_fixed_text_regions(text,&n);CHECK(r && n==6);
+  NEAR(r[0].quad[2],20);NEAR(r[1].quad[0],20);
+  NEAR(r[2].quad[2],10);NEAR(r[3].quad[0],10);
+  NEAR(r[4].quad[2],30);NEAR(r[5].quad[0],20);
+  OK(exr_fixed_text_hit(text,25,93,0,0,NULL,&hit,&error));CHECK(hit==1);
+  OK(exr_fixed_text_hit(text,15,63,0,0,NULL,&hit,&error));CHECK(hit==3);
+  exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);
+  d=page(dict,"BT /F 10 Tf 10 90 Td <0020002000200020> Tj 10 0 Td <0032> Tj "
+              "0 -25 Td [<FF3D> 500 <0039>] TJ ET",NULL,0,NULL,NULL,0);
+  OK(exr_fixed_open_memory(EXR_PDF,d.data,d.size,NULL,&pdf,&error));
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  r=exr_fixed_text_regions(text,&n);CHECK(r && n==7);
+  NEAR(r[0].quad[2],20);NEAR(r[1].quad[2],20);
+  NEAR(r[2].quad[2],40);NEAR(r[3].quad[2],50);NEAR(r[5].quad[2],25);
+  OK(exr_fixed_text_hit(text,25,93,0,0,NULL,&hit,&error));CHECK(hit==4);
+  OK(exr_fixed_text_hit(text,30,68,0,0,NULL,&hit,&error));CHECK(hit==6);
   exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);
   d=page(dict,"BT /F 10 Tf 15 75 Td [<0020> 1000 <7532>] TJ "
               "0 -20 Td [<0020> 600 <7532>] TJ ET",NULL,0,NULL,NULL,0);
@@ -584,6 +611,68 @@ static void compare_book_face(FT_Library library,document *d,exr_pdf_character c
   exr_pdf_face_close(shared);
   exr_pdf_face_close(ordinary);
   exr_pdf_end_book_faces(storage);
+}
+static void numeric_cells(const char *dir) {
+  for(unsigned i=0;i<4;i++) {
+    size_t bytes;
+    int hyphen=i==3;
+    unsigned char *data=fixture(dir,hyphen ? "latin-hyphen.ttf" : "combine.ttf",&bytes);
+    const char *metrics=i==1 ? "/Ascent 900 /Descent -300 /CapHeight 700" :
+                        i==2 ? "/Ascent 1200 /Descent -300 /CapHeight 1100" :
+                               "/Ascent 1200 /Descent -300 /CapHeight 700";
+    char dict[384];
+    snprintf(dict,sizeof(dict),"/Subtype /TrueType /BaseFont /ABCDEF+EXRPDFTest /Encoding /WinAnsiEncoding "
+      "/FirstChar 45 /LastChar 48 /Widths [500 500 500 500] /FontDescriptor << /Flags 32 /FontFile2 6 0 R "
+      "/FontBBox [-165 -300 1246 1200] %s >>",metrics);
+    document d=page(dict,hyphen ? "BT /F 10 Tf 20 80 Td (-) Tj ET" :
+      "BT /F 10 Tf 20 80 Td (0.) Tj 0 -6 Td (0.) Tj ET",data,bytes,NULL,NULL,0);
+    exr_fixed_document *pdf=NULL;
+    exr_fixed_text *text=NULL;
+    size_t n=0,hit=SIZE_MAX;
+    OK(exr_fixed_open_memory(EXR_PDF,d.data,d.size,NULL,&pdf,&error));
+    OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+    const exr_text_region *r=exr_fixed_text_regions(text,&n);
+    CHECK(r && n==(hyphen ? 1u : 4u));
+    if(i==0) {
+      NEAR(r[0].quad[1],79.5);NEAR(r[0].quad[5],89.5);
+      NEAR(r[1].quad[1],79.5);NEAR(r[1].quad[5],89.5);
+      OK(exr_fixed_text_hit(text,22.5,78.5,0,0,NULL,&hit,&error));CHECK(hit==2);
+      OK(exr_fixed_text_hit(text,27.5,78.5,0,0,NULL,&hit,&error));CHECK(hit==3);
+    } else if(hyphen) {
+      /* The outline reaches -100 design units. Keep its full depth. */
+      NEAR(r[0].quad[1],79);NEAR(r[0].quad[5],90);
+    } else {
+      NEAR(r[0].quad[1],77);NEAR(r[0].quad[5],i==1 ? 89 : 92);
+    }
+    exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);free(data);
+  }
+}
+static void type1_cells(const char *dir) {
+  size_t bytes;
+  unsigned char *data=fixture(dir,"pdf-cubic.otf",&bytes);
+  for(unsigned i=0;i<2;i++) {
+    const char *metrics=i ? "/Ascent 850 /Descent -250" : "/Ascent 0 /Descent 0";
+    char dict[384];
+    snprintf(dict,sizeof(dict),"/Subtype /Type1 /BaseFont /ABCDEF+EXRPDFTest /Encoding /WinAnsiEncoding "
+      "/FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor << /Flags 32 /FontFile3 6 0 R "
+      "/FontBBox [-400 -2960 1460 900] %s >>",metrics);
+    document d=page(dict,"BT /F 20 Tf 20 80 Td (AA) Tj 0 -24 Td (AA) Tj ET",data,bytes,NULL,NULL,0);
+    exr_fixed_document *pdf=NULL;
+    exr_fixed_text *text=NULL;
+    size_t n=0,hit=SIZE_MAX;
+    OK(exr_fixed_open_memory(EXR_PDF,d.data,d.size,NULL,&pdf,&error));
+    OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+    const exr_text_region *r=exr_fixed_text_regions(text,&n);
+    CHECK(r && n==4);
+    /* A spans [0,600] design units at 1000 UPM. A normal nonzero
+       descriptor still controls selection even in this oversized box. */
+    NEAR(r[0].quad[1],i ? 75 : 80);NEAR(r[0].quad[5],i ? 97 : 92);
+    NEAR(r[2].quad[1],i ? 51 : 56);NEAR(r[2].quad[5],i ? 73 : 68);
+    OK(exr_fixed_text_hit(text,25,62,0,0,NULL,&hit,&error));CHECK(hit==2);
+    OK(exr_fixed_text_hit(text,35,62,0,0,NULL,&hit,&error));CHECK(hit==3);
+    exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);
+  }
+  free(data);
 }
 static void type1_reuse(FT_Library library,const char *dir) {
   size_t size;
@@ -1386,6 +1475,8 @@ int main(int argc,char **argv) {
   FT_Library library=NULL;
   CHECK(argc==2); CHECK(!FT_Init_FreeType(&library));
   predefined(); collections(); overrides(); oversized_cid_cells(); adjusted_cjk_cells();
+  type1_cells(argv[1]);
+  numeric_cells(argv[1]);
   public_cjk(library,argv[1]); substitute_cids(library,argv[1]); punctuation(library,argv[1]); embedded(library,argv[1]);
   degenerate_outline(library,argv[1]);
   complex_outlines(library,argv[1]);substitute_masks(library,argv[1]);

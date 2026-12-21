@@ -240,10 +240,18 @@ typedef struct {
   exr_pdf_cjk *japan;
   int prepared;
 } text_subset;
+/* Keep these faces separate from the subset slots used by character
+   recovery. An extra cell measurement must never evict a Unicode map. */
+typedef struct {
+  const exr_pdf_font *font;
+  FT_Face face;
+  double bounds[256][2];
+} text_extents;
 typedef struct {
   FT_Library library;
   text_reference references[2];
   text_subset subsets[16];
+  text_extents *extents[2][2];
   unsigned reference_count,subset_count;
   size_t glyphs,points,record_bytes;
   size_t shape_work;
@@ -253,6 +261,10 @@ typedef struct {
   exr_font *fonts;
 } text_lookup;
 static void release_lookup(text_lookup *l) {
+  for(unsigned k=0;k<2;k++) for(unsigned i=0;i<2;i++) if(l->extents[k][i]) {
+    if(l->extents[k][i]->face) FT_Done_Face(l->extents[k][i]->face);
+    free(l->extents[k][i]);
+  }
   for(unsigned i=0;i<l->subset_count;i++) {
     free(l->subsets[i].japan);
     if(l->subsets[i].face) FT_Done_Face(l->subsets[i].face);
@@ -926,6 +938,74 @@ static char mapped_separator(const text_builder *b,const exr_pdf_text_glyph *g) 
   return g->separator;
 }
 #include "pdf_type3_text.h"
+/* A Type 1 math font can store a three-em descender for extensible
+   delimiters. A small accent in the same font must not cover the line
+   below. Some simple TrueType fonts also include considerable leading
+   above cap height, obscuring adjacent table rows. Only tighten cells
+   when the embedded outline confirms the ink fits. */
+static void measured_bounds(text_lookup *l,const exr_pdf_text_glyph *g,
+                            const exr_pdf_font_info *f,double *lo,double *hi) {
+  unsigned code=g->character.cid;
+  if(!f->program || code>255) return;
+  int latin=f->kind==EXR_PDF_TRUETYPE;
+  double center=(*lo+*hi)*.5;
+  if(latin) {
+    if(*hi-*lo<1500 || *hi<=1000 || center<=0 || center>=500 ||
+       f->cap_height<=0 || f->cap_height>center+500 || (f->flags&4) ||
+       code<33 || code>126 || !f->encoding_name || strcmp(f->encoding_name,"WinAnsiEncoding") ||
+       !g->character.glyph_name || g->character.text.size!=1 ||
+       (unsigned char)g->character.text.utf8[0]!=code) return;
+    const char *expected=exr_pdf_encoding_glyph("WinAnsiEncoding",code);
+    if(!expected || strcmp(expected,g->character.glyph_name)) return;
+  } else if(*lo>=-1500 || *hi<=0 || *hi-*lo<=2000) return;
+  text_extents **slots=l->extents[latin];
+  unsigned i=0;
+  while(i<2 && slots[i] && slots[i]->font!=g->font) i++;
+  if(i==2) return;
+  text_extents *u=slots[i];
+  if(!u) {
+    u=calloc(1,sizeof(*u));if(!u) return;
+    slots[i]=u;u->font=g->font;
+    if((!l->library && FT_Init_FreeType(&l->library)) ||
+       FT_New_Memory_Face(l->library,f->program,(FT_Long)f->program_size,f->program_index,&u->face)) return;
+  }
+  FT_Face face=u->face;
+  if(!face || !face->units_per_EM) return;
+  double *q=u->bounds[code];
+  if(q[0]==q[1]) {
+    q[0]=*lo;q[1]=*hi;
+    const char *name=g->character.glyph_name;
+    FT_UInt id=0;
+    if(latin) {
+      if(!FT_Select_Charmap(face,FT_ENCODING_UNICODE)) id=FT_Get_Char_Index(face,code);
+    } else if(name) id=FT_Get_Name_Index(face,(FT_String *)name);
+    else if(!f->encoding_name && (!FT_Select_Charmap(face,FT_ENCODING_ADOBE_CUSTOM) ||
+       !FT_Select_Charmap(face,FT_ENCODING_ADOBE_STANDARD))) id=FT_Get_Char_Index(face,code);
+    if(id && !FT_Load_Glyph(face,id,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM|FT_LOAD_NO_BITMAP) &&
+       face->glyph->format==FT_GLYPH_FORMAT_OUTLINE) {
+      FT_Glyph_Metrics *m=&face->glyph->metrics;
+      double scale=1000.0/face->units_per_EM;
+      double a=((double)m->horiBearingY-m->height)*scale,b=m->horiBearingY*scale;
+      if(a<b && a>=*lo && b<=*hi) {
+        if(latin) {
+          /* Preserve the original center and at least one em, expanding
+             symmetrically for descenders or other protruding ink. */
+          double half=fmax(500,fmax(center-a,b-center));
+          q[0]=center-half;q[1]=center+half;
+        } else {
+          /* An above-baseline mark can sit directly over a subscript.
+             Its empty space down to the baseline belongs to neither. */
+          q[0]=a;q[1]=b;
+        }
+      }
+    }
+  }
+  *lo=q[0];*hi=q[1];
+}
+static int overlapping_rows(const double *p,const double *q) {
+  /* The midline of each cell must lie inside the other. */
+  return fabs((p[1]-q[1])+(p[5]-q[5]))<fmin(p[5]-p[1],q[5]-q[1]);
+}
 /* Compressed closing punctuation often has a full-em font width but only
    a half-em advance. Use the next origin on the same line as the boundary.
    Preserve the UTF-8 and the provider's hit-test order. */
@@ -933,14 +1013,36 @@ static void adjacent_cells(text_builder *b,exr_text_region *r) {
   exr_text_region *prev=b->regions+b->count-1;
   const char *s=b->bytes.data;
   double *q=r->quad,*p=prev->quad;
-  if(prev->flags || prev->end!=r->start || q[0]!=q[6] || q[1]!=q[3] ||
-     p[0]!=p[6] || p[1]!=p[3] || q[5]<=q[1]) return;
-  if(r->end-r->start==3 && p[1]==q[1] && p[5]==q[5] && p[0]<p[2] &&
+  int digit=r->end-r->start==1 && s[r->start]>='0' && s[r->start]<='9';
+  if(prev->flags || q[0]!=q[6] || q[1]!=q[3] || p[0]!=p[6] || p[1]!=p[3] || q[5]<=q[1]) return;
+  /* A font change can insert a synthetic space between two adjacent
+     regions. Never cross an inferred line break. */
+  if(prev->end!=r->start && !(digit && prev->end+1==r->start && s[prev->end]==' ')) return;
+  if(digit && q[0]<q[2] && prev->end-prev->start==1 && s[prev->start]==' ') {
+    /* Some page numbers are placed over a run of positioning spaces.
+       Visit each contiguous run at most once. Other rows are unaffected. */
+    size_t end=prev->end;
+    for(size_t j=b->count;j;j--) {
+      exr_text_region *space=b->regions+j-1;
+      if(space->flags || space->end!=end || end-space->start!=1 || s[space->start]!=' ') break;
+      double *a=space->quad;
+      if(a[0]==a[6] && a[1]==a[3] && a[0]<a[2] && q[0]<a[2] && a[0]<q[2] && overlapping_rows(a,q))
+        a[2]=a[4]=fmax(a[0],q[0]);
+      end=space->start;
+    }
+    return;
+  }
+  if((digit || r->end-r->start==3) && p[0]<p[2] &&
      q[0]<p[2] && p[0]<q[2] && q[0]<q[2]) {
     size_t at=r->start;uint32_t close,next;
-    if(!exr_next(s,r->end,&at,&next) || at!=r->end ||
-       !((next>=0x3041 && next<=0x30ff) || (next>=0x3400 && next<=0x4dbf) ||
-         (next>=0x4e00 && next<=0x9fff) || (next>=0xac00 && next<=0xd7a3))) return;
+    if(digit) {
+      /* Numeric runs often switch from a full-width CJK font to a
+         proportional face. Require each vertical midpoint to fall
+         inside the other cell before shortening punctuation or blanks. */
+      if(!overlapping_rows(p,q)) return;
+    } else if(p[1]!=q[1] || p[5]!=q[5] || !exr_next(s,r->end,&at,&next) || at!=r->end ||
+              !((next>=0x3041 && next<=0x30ff) || (next>=0x3400 && next<=0x4dbf) ||
+                (next>=0x4e00 && next<=0x9fff) || (next>=0xac00 && next<=0xd7a3))) return;
     /* A spacing correction can move a glyph back over a preceding blank.
        Only the unoccupied portion is still a selectable space. */
     if(prev->end-prev->start==1 && exr_fixed_text_space((unsigned char)s[prev->start])) {
@@ -949,10 +1051,11 @@ static void adjacent_cells(text_builder *b,exr_text_region *r) {
     }
     double step=q[0]-p[0],width=p[2]-p[0];
     at=prev->start;
-    if(step<.25*width || step>.75*width || prev->end-at!=3 ||
+    if(step<.25*width || (!digit && step>.75*width) || prev->end-at!=3 ||
        !exr_next(s,prev->end,&at,&close) || at!=prev->end) return;
     if(close==0x3001 || close==0x3002 || (close>=0x3009 && close<=0x3011 && (close&1)) ||
-       close==0xff09 || close==0xff0c || close==0xff0e || close==0x2019 || close==0x201d)
+       close==0xff09 || close==0xff0c || close==0xff0e || close==0xff3d || close==0xff5d ||
+       close==0x2019 || close==0x201d || (digit && (close==0xff1a || close==0xff1b)))
       p[2]=p[4]=q[0];
   }
   /* Some exports place an empty paragraph on each line behind the
@@ -1080,7 +1183,10 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
     double x=g->character.vertical_x,y=g->character.vertical_y,w=g->character.width,a=g->character.vertical_advance;
     double p[8]={x-w/2,y,x-w/2,y+a,x+w/2,y+a,x+w/2,y}; memcpy(points,p,sizeof(p)); r.flags|=EXR_REGION_VERTICAL;
   } else {
-    double p[8]={0,font->descent,g->character.width,font->descent,g->character.width,font->ascent,0,font->ascent}; memcpy(points,p,sizeof(p));
+    double lo=font->descent,hi=font->ascent;
+    if(!r.flags && (font->kind==EXR_PDF_TYPE1 || (font->kind==EXR_PDF_TRUETYPE &&
+       hi-lo>=1500 && utf8==g->character.text.utf8))) measured_bounds(&b->lookup,g,font,&lo,&hi);
+    double p[8]={0,lo,g->character.width,lo,g->character.width,hi,0,hi}; memcpy(points,p,sizeof(p));
   }
   if(g->rendering_mode==3 || g->rendering_mode==7) r.flags|=EXR_REGION_INVISIBLE;
   for(i=0;i<4;i++) {
