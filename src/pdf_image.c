@@ -341,6 +341,31 @@ static const unsigned char byte_ones[256]={
 #undef BYTE_POP64
 #undef BYTE_POP16
 #undef BYTE_POP4
+enum { SCAN_EDGE=2048 };
+static uint32_t single_filter(image_reader *r,uint32_t image) {
+  uint32_t filter=get(r,image,"Filter");
+  const exr_pdf_value *entry=exr_pdf_value_at(r->file,filter);
+  if(entry && entry->kind==EXR_PDF_ARRAY && entry->first!=EXR_PDF_NONE &&
+     exr_pdf_value_at(r->file,entry->first)->next==EXR_PDF_NONE)
+    return resolve(r,entry->first);
+  return filter;
+}
+/* Keep the normal 1024-pixel policy for ordinary images. Larger display
+   sizes can still integrate oversized 1-bit fax rows directly. These
+   sources exceed the full display decoder's pixel cap. */
+int exr_pdf_image_use_preview(exr_pdf_file *file,uint32_t image,const double m[6]) {
+  double w=hypot(m[0],m[1]),h=hypot(m[2],m[3]);
+  if(w<=1024 && h<=1024) return 1;
+  if(!(w<=SCAN_EDGE && h<=SCAN_EDGE)) return 0;
+  image_reader r={.file=file};
+  uint32_t width,height,bits;
+  image=resolve(&r,image);
+  return integer(&r,get(&r,image,"BitsPerComponent"),&bits) && bits==1 &&
+    integer(&r,get(&r,image,"Width"),&width) && integer(&r,get(&r,image,"Height"),&height) &&
+    height && width>EXR_PDF_DISPLAY_PIXELS/height &&
+    exr_pdf_name_is(file,single_filter(&r,image),"CCITTFaxDecode") &&
+    exr_pdf_name_is(file,get(&r,image,"ColorSpace"),"DeviceGray");
+}
 /* Integrate packed one-bit samples directly into the preview. A source
    sample spans dst.width by dst.height integer units. Each output pixel
    covers exactly width*height units, including fractional source edges.
@@ -348,8 +373,11 @@ static const unsigned char byte_ones[256]={
 static exr_status scan_preview(const unsigned char *data,size_t stride,unsigned width,unsigned height,
   unsigned invert,exr_bitmap *dst,exr_raster_work *work,const exr_control *control,exr_error *e) {
   unsigned dw=dst->width,dh=dst->height,area=width*height,top=0;
-  uint32_t sums[1024]={0};uint16_t weights[1024];
-  struct { uint16_t whole,shift,part; } columns[1024];
+  uint32_t sums[SCAN_EDGE];uint16_t weights[SCAN_EDGE];
+  struct { uint16_t whole,shift,part; } columns[SCAN_EDGE];
+  if(!dw || dw>SCAN_EDGE || !dh || dh>SCAN_EDGE)
+    return exr_fail(e,EXR_LIMIT,"Invalid PDF scan preview dimensions");
+  memset(sums,0,dw*sizeof(*sums));
   for(unsigned i=0;i<dw;i++) {
     unsigned boundary=(i+1)*width;
     unsigned end=boundary/dw;
@@ -502,13 +530,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   if(r.error.code!=EXR_OK) goto done;
   /* Large figures often share a page. When the destination is small,
      avoid retaining every full-resolution inflated stream in the parser. */
-  filter=get(&r,image,"Filter");
-  if(filter!=EXR_PDF_NONE) {
-    const exr_pdf_value *entry=exr_pdf_value_at(file,filter);
-    if(entry && entry->kind==EXR_PDF_ARRAY && entry->first!=EXR_PDF_NONE &&
-       exr_pdf_value_at(file,entry->first)->next==EXR_PDF_NONE)
-      filter=resolve(&r,entry->first);
-  }
+  filter=single_filter(&r,image);
   /* Beyond the full-sample cap allow only packed fax data or the
      compressed-run reducer. Neither allocates a full sample plane. */
   int fax=dc_preview && bits==1 && !stencil && !indexed && !color_key && !interpolate &&
@@ -1359,14 +1381,14 @@ exr_status exr_pdf_image_load_preview(exr_pdf_file *file,uint32_t image,exr_pdf_
     aligned[4]=floor(m[4]+.5);aligned[5]=floor(m[5]+.5);
     aligned[x]=floor(m[4+x]+m[x]+.5)-aligned[4+x];
     aligned[2+y]=floor(m[4+y]+m[2+y]+.5)-aligned[4+y];
-    if(fabs(aligned[x])<=1024 && fabs(aligned[2+y])<=1024) {
+    if(fabs(aligned[x])<=SCAN_EDGE && fabs(aligned[2+y])<=SCAN_EDGE) {
       scan.width=(unsigned)fabs(aligned[x]);scan.height=(unsigned)fabs(aligned[2+y]);
     }
   } else {
     /* Use the lengths of the transformed source axes for oversized scans.
        Keep the original placement, including rotation and shear. */
     double w=hypot(m[0],m[1]),h=hypot(m[2],m[3]);
-    if(w>=.5 && h>=.5 && w<=1024 && h<=1024) {
+    if(w>=.5 && h>=.5 && w<=SCAN_EDGE && h<=SCAN_EDGE) {
       scan.width=(unsigned)floor(w+.5); scan.height=(unsigned)floor(h+.5);
       scan.oblique=1;
     }

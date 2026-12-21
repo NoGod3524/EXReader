@@ -50,6 +50,7 @@ typedef struct {
 /* Internal controls/probes; limits are per document, zero disables reuse. */
 void exr_pdf_image_cache_limits(exr_pdf_file *file,size_t bytes,size_t entries);
 void exr_pdf_image_cache_report(exr_pdf_file *file,exr_pdf_image_cache_stats *out);
+int exr_pdf_image_use_preview(exr_pdf_file *file,uint32_t image,const double matrix[6]);
 /* Bitmap canvas only. A prefiltered bilevel scan returns an aligned
    placement matrix. A nearest-neighbor preview with a soft mask can
    retain RGB or gray samples, indicated by bitmap.channels != 4. */

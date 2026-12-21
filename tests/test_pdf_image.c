@@ -1032,6 +1032,54 @@ static void stencil_preview(void) {
   exr_pdf_image_release(a);exr_pdf_image_release(b);exr_pdf_image_release(c);
   exr_pdf_close(file);
 }
+static void large_fax_preview(void) {
+  /* Eight thousand white rows, each a single G4 vertical-zero code.
+     This source must never become a full 320 MiB RGBA allocation. */
+  unsigned char fax[1024];memset(fax,255,sizeof(fax));
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /A 2 0 R /B 3 0 R /C 4 0 R /D 5 0 R >> >> >>");
+  sample_binary_stream(2,"/Subtype /Image /Width 10240 /Height 8192 /BitsPerComponent 1 "
+    "/ColorSpace /DeviceGray /Decode [1 0] /Filter /CCITTFaxDecode "
+    "/DecodeParms << /K -1 /Columns 10240 /Rows 8192 /EndOfBlock false >>",fax,sizeof(fax));
+  sample_binary_stream(3,"/Subtype /Image /Width 8 /Height 1 /BitsPerComponent 1 "
+    "/ColorSpace /DeviceGray /Filter /CCITTFaxDecode",fax,1);
+  sample_binary_stream(4,"/Subtype /Image /Width 10240 /Height 8192 /BitsPerComponent 1 "
+    "/ColorSpace /DeviceGray /Filter [/CCITTFaxDecode] "
+    "/DecodeParms [<< /K -1 /Columns 10240 /Rows 8192 /EndOfBlock false >>]",fax,sizeof(fax));
+  sample_binary_stream(5,"/Subtype /Image /Width 10240 /Height 8192 /BitsPerComponent 1 "
+    "/ColorSpace /DeviceGray /Filter /FlateDecode",fax,1);
+  sample_end();
+  exr_pdf_file *file=NULL;exr_vector_texture *texture=NULL;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  exr_pdf_image_cache_limits(file,0,0);
+  uint32_t id=image(file,"A"),res=resources(file);
+  double m[6]={0,2048,-1280,0,.1,0};
+  CHECK(exr_pdf_image_use_preview(file,id,m));
+  CHECK(!exr_pdf_image_use_preview(file,image(file,"B"),m));
+  CHECK(exr_pdf_image_use_preview(file,image(file,"C"),m));
+  CHECK(!exr_pdf_image_use_preview(file,image(file,"D"),m));
+  m[1]=2049;
+  CHECK(!exr_pdf_image_use_preview(file,id,m));
+  m[1]=2048;
+  CHECK(exr_pdf_image_load_inks(file,id,file,res,0,1,&texture,NULL,NULL,NULL,&error)==EXR_LIMIT && !texture);
+  exr_raster_work w={0};
+  OK(exr_pdf_image_load_preview(file,id,file,res,0,m,1,&texture,&w,NULL,&error));
+  CHECK(texture->bitmap.width==2048 && texture->bitmap.height==1280 && m[4]==0);
+  pixel(&texture->bitmap,0,0,0,0,0,255);
+  pixel(&texture->bitmap,2047,1279,0,0,0,255);
+  exr_pdf_image_release(texture);texture=NULL;
+  CHECK(w.used>1);
+  w.limit=w.used-1;w.used=0;
+  CHECK(exr_pdf_image_load_preview(file,id,file,res,0,m,1,&texture,&w,NULL,&error)==EXR_LIMIT && !texture);
+  w.limit=w.used=0;
+  OK(exr_pdf_image_load_preview(file,image(file,"C"),file,res,0,m,1,&texture,&w,NULL,&error));
+  pixel(&texture->bitmap,2047,1279,255,255,255,255);
+  exr_pdf_image_release(texture);texture=NULL;
+  w.used=0;
+  exr_control ctl={.context=&w,.cancelled=cancel_after_image_work};
+  CHECK(exr_pdf_image_load_preview(file,id,file,res,0,m,1,&texture,&w,&ctl,&error)==EXR_CANCELLED && !texture);
+  exr_pdf_close(file);
+}
 static void packed_scan_preview(void) {
   /* One Group 4 vertical-zero code per white row. The source is large
      enough to overflow a 32-bit area times 255. */
@@ -1717,7 +1765,7 @@ int main(int argc,char **argv) {
   const char *bad[]={"soft-color","explicit-type","matte-short","palette-short","palette-high","key-range","short","extra","bits","decode-short","decode-extra","space","mask","soft","stencil-space","stencil-bits","stencil-decode","interpolate","zero"};
   size_t size,i; unsigned char *data; exr_pdf_file *file=NULL;
   nearest_pairs();
-  CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview();partial_scan_pixels(); packed_mask_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
+  CHECK(argc==2); cache_cases(argv[1]); packed_scan_preview();partial_scan_pixels(); large_fax_preview(); packed_mask_preview(); indexed_reduction(); default_cache_cases(); matte_cache_cases(); intent_cache_cases(argv[1]);
   jpeg_cases(argv[1]); cmyk_jpeg_cases(argv[1]); data=load(argv[1],"pdf-images.pdf",&size); OK(exr_pdf_open(data,size,&file,&error)); decoded(file); rasterized(file); affine();
   { exr_vector_texture *texture=NULL; OK(exr_pdf_image_load(file,image(file,"HighMask"),resources(file),0,&texture,NULL,NULL,&error));
     CHECK(texture && texture->bitmap.width==1 && texture->mask && texture->mask->bitmap.width==4); exr_pdf_image_release(texture); exr_pdf_image_release(NULL);

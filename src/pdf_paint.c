@@ -828,7 +828,7 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
   multiply(paint->matrix,flip,matrix);
   if(r->bitmap_canvas && r->bitmap_canvas->partial_tile && outside_tile(r->bitmap_canvas,matrix))
     return exr_control_cancel(r->control,e);
-  if(!native && r->bitmap_canvas && hypot(m[0],m[1])<=1024 && hypot(m[2],m[3])<=1024)
+  if(!native && r->bitmap_canvas && exr_pdf_image_use_preview(file,id,m))
     status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),matrix,paint->intent,&image,r->work,r->control,e);
   else if(!native && r->bitmap_canvas && r->bitmap_canvas->partial_tile)
     status=exr_pdf_image_load_tile(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,r->work,r->control,e);
