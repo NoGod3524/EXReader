@@ -349,6 +349,113 @@ static void public_cjk(FT_Library library,const char *dir) {
   rendered(pdf); exr_fixed_text_free(text); exr_fixed_free(pdf);
   release(&second); release(&d); free(data);
 }
+static void oversized_cid_cells(void) {
+  /* Each glyph is 20 pt on a 24 pt baseline grid. Using the whole
+     font's vertical extent would make the top line steal the next hit. */
+  document d=page("/Subtype /Type0 /Encoding /UniGB-UTF16-H /DescendantFonts [<<"
+    " /Subtype /CIDFontType0 /FontDescriptor << /FontBBox [-997 -1049 2929 1809]"
+    " /Ascent 1809 /Descent -1049 /CapHeight 729 >> >>]",
+    "BT /F 20 Tf 20 84 Td <7532> Tj 0 -24 Td <7532> Tj ET",NULL,0,NULL,NULL,0);
+  exr_fixed_document *pdf=NULL;
+  exr_fixed_text *text=NULL;
+  size_t n=0,hit=SIZE_MAX;
+  OK(exr_fixed_open_memory(EXR_PDF,d.data,d.size,NULL,&pdf,&error));
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  const exr_text_region *r=exr_fixed_text_regions(text,&n);
+  CHECK(r && n==2 && !r[0].flags && !r[1].flags);
+  OK(exr_fixed_text_hit(text,30,67.6,0,0,NULL,&hit,&error));
+  CHECK(hit==1);
+  OK(exr_fixed_text_hit(text,30,91.6,0,0,NULL,&hit,&error));
+  CHECK(hit==0);
+  OK(exr_fixed_text_hit(text,30,79.6,0,0,NULL,&hit,&error));
+  CHECK(hit==SIZE_MAX);
+  NEAR(r[0].quad[1],81.6);NEAR(r[0].quad[5],101.6);
+  NEAR(r[1].quad[1],57.6);NEAR(r[1].quad[5],77.6);
+  exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);
+  const struct { const char *encoding,*metrics;double ascent,descent; } cases[]={
+    {"Identity-H","/FontBBox [-1000 -1050 2930 1810] /Ascent 1810 /Descent -1050",880,-120},
+    {"Identity-V","/FontBBox [-1000 -1050 2930 1810] /Ascent 1810 /Descent -1050",1810,-1050},
+    {"Identity-H","/FontBBox [-1000 -1050 2930 1810] /Ascent 1050 /Descent -220",1050,-220},
+    {"Identity-H","/FontBBox [-1000 -1050 2930 1810] /Ascent 1810",1810,-1050},
+    {"Identity-H","/FontBBox [-1000 -1050 2930 1810] /Descent -1050",1810,-1050},
+    {"Identity-H","/FontBBox [-1000 -1050 2930 1810] /Ascent 1810 /Descent -1049",1810,-1049},
+    {"Identity-H","/FontBBox [0 -1050 1000 1810] /Ascent 1810 /Descent -1050",1810,-1050},
+    {"Identity-H","/FontBBox [-1000 -300 2910 2100] /Ascent 2100 /Descent -300",2100,-300},
+    {"Identity-H","/FontBBox [-1000 -200 2910 900] /Ascent 900 /Descent -200",900,-200}
+  };
+  for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+    char descriptor[256];
+    snprintf(descriptor,sizeof(descriptor),"/FontDescriptor << %s >>",cases[i].metrics);
+    d=composite(cases[i].encoding,descriptor);
+    OK(open_font(&d));
+    const exr_pdf_font_info *f=exr_pdf_font_description(d.font);
+    NEAR(f->ascent,cases[i].ascent);NEAR(f->descent,cases[i].descent);
+    release(&d);
+  }
+  /* A simple TrueType subset can supply the same kind of extrema, for
+     example the mathematical numerals on the line above a CID string. */
+  d=page("/Subtype /TrueType /BaseFont /Formula /Encoding /WinAnsiEncoding "
+    "/FirstChar 48 /LastChar 48 /Widths [500] "
+    "/FontDescriptor << /FontBBox [-1475 -2464 2868 3117] /Ascent 3117 /Descent -2464 >>",
+    "",NULL,0,NULL,NULL,0);
+  OK(open_font(&d));
+  NEAR(exr_pdf_font_description(d.font)->ascent,826.5);
+  NEAR(exr_pdf_font_description(d.font)->descent,-173.5);
+  release(&d);
+}
+static void adjusted_cjk_cells(void) {
+  const char *dict="/Subtype /Type0 /Encoding /UniGB-UTF16-H /DescendantFonts [<<"
+                   " /Subtype /CIDFontType0 /DW 1000 >>]";
+  document d=page(dict,"BT /F 20 Tf 10 85 Td [<3001> 500 <7532>] TJ "
+    "0 -25 Td <30017532> Tj 0 -25 Td [<7532> 500 <7532>] TJ ET",NULL,0,NULL,NULL,0);
+  exr_fixed_document *pdf=NULL;
+  exr_fixed_text *text=NULL;
+  size_t n=0,hit=SIZE_MAX;
+  OK(exr_fixed_open_memory(EXR_PDF,d.data,d.size,NULL,&pdf,&error));
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  const exr_text_region *r=exr_fixed_text_regions(text,&n);
+  CHECK(r && n==6);
+  NEAR(r[0].quad[2],20);NEAR(r[0].quad[4],20);NEAR(r[1].quad[0],20);
+  NEAR(r[2].quad[2],30);NEAR(r[3].quad[0],30);
+  NEAR(r[4].quad[2],30);NEAR(r[5].quad[0],20);
+  OK(exr_fixed_text_hit(text,28,90,0,0,NULL,&hit,&error));CHECK(hit==1);
+  exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);
+  /* The first three spaces are blank paragraphs behind another text
+     object. The last space belongs to a word and keeps its cell. */
+  d=page(dict,"BT /F 10 Tf 15 90 Td <0020> Tj 0 -15 Td <0020> Tj 0 -15 Td <0020> Tj ET "
+              "BT /F 10 Tf 15 75 Td <753200207532> Tj ET",NULL,0,NULL,NULL,0);
+  OK(exr_fixed_open_memory(EXR_PDF,d.data,d.size,NULL,&pdf,&error));
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  r=exr_fixed_text_regions(text,&n);
+  CHECK(r && n==6);
+  for(size_t i=0;i<3;i++) { NEAR(r[i].quad[0],15);NEAR(r[i].quad[2],i==1 ? 15 : 25); }
+  NEAR(r[4].quad[0],25);NEAR(r[4].quad[2],35);
+  OK(exr_fixed_text_hit(text,20,78,0,0,NULL,&hit,&error));CHECK(hit==3);
+  OK(exr_fixed_text_hit(text,30,78,0,0,NULL,&hit,&error));CHECK(hit==4);
+  exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);
+  d=page(dict,"BT /F 10 Tf 15 75 Td [<0020> 1000 <7532>] TJ "
+              "0 -20 Td [<0020> 600 <7532>] TJ ET",NULL,0,NULL,NULL,0);
+  OK(exr_fixed_open_memory(EXR_PDF,d.data,d.size,NULL,&pdf,&error));
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  r=exr_fixed_text_regions(text,&n);CHECK(r && n==4);
+  NEAR(r[0].quad[2],15);NEAR(r[2].quad[2],19);
+  OK(exr_fixed_text_hit(text,20,78,0,0,NULL,&hit,&error));CHECK(hit==1);
+  OK(exr_fixed_text_hit(text,17,58,0,0,NULL,&hit,&error));CHECK(hit==2);
+  OK(exr_fixed_text_hit(text,21,58,0,0,NULL,&hit,&error));CHECK(hit==3);
+  exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);
+  /* Do not infer a CJK advance for arbitrary three-byte destinations,
+     an offset baseline, or a nearly coincident punctuation mark. */
+  d=page(dict,"BT /F 10 Tf 15 90 Td [<0020> 600 <3001>] TJ "
+              "0 -20 Td <0020> Tj 4 -1 Td <7532> Tj "
+              "-4 -19 Td [<3001> 900 <7532>] TJ ET",NULL,0,NULL,NULL,0);
+  OK(exr_fixed_open_memory(EXR_PDF,d.data,d.size,NULL,&pdf,&error));
+  OK(exr_fixed_load_text(pdf,0,NULL,&text,&error));
+  r=exr_fixed_text_regions(text,&n);CHECK(r && n==6);
+  NEAR(r[0].quad[2],25);NEAR(r[1].quad[0],19);
+  NEAR(r[2].quad[2],25);NEAR(r[3].quad[0],19);
+  NEAR(r[4].quad[2],25);NEAR(r[5].quad[0],16);
+  exr_fixed_text_free(text);exr_fixed_free(pdf);release(&d);
+}
 static void substitute_cids(FT_Library library,const char *dir) {
   /* Also accept a collection declared on the parent. The substitute
      contains a non-default variation for U+7532 but has no U+65E5. */
@@ -1278,7 +1385,7 @@ static void vertical_languages(const char *dir) {
 int main(int argc,char **argv) {
   FT_Library library=NULL;
   CHECK(argc==2); CHECK(!FT_Init_FreeType(&library));
-  predefined(); collections(); overrides();
+  predefined(); collections(); overrides(); oversized_cid_cells(); adjusted_cjk_cells();
   public_cjk(library,argv[1]); substitute_cids(library,argv[1]); punctuation(library,argv[1]); embedded(library,argv[1]);
   degenerate_outline(library,argv[1]);
   complex_outlines(library,argv[1]);substitute_masks(library,argv[1]);

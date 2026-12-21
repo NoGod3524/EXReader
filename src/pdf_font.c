@@ -1181,24 +1181,39 @@ exr_status exr_pdf_font_open_session(exr_pdf_file *file,uint32_t dict,exr_pdf_fo
   descriptor=get(&r,metrics,"FontDescriptor"); v=exr_pdf_value_at(file,descriptor);
   if(v && v->kind!=EXR_PDF_DICT) goto invalid;
   font->info.ascent=800; font->info.descent=-200;
+  int oversized_box=0;
   id=get(&r,descriptor,"FontBBox");
   if(id!=EXR_PDF_NONE) {
     double box[4]; uint32_t at;
     v=exr_pdf_value_at(file,id); if(!v || v->kind!=EXR_PDF_ARRAY) goto invalid; at=v->first;
     for(i=0;i<4;i++) { if(!number(&r,at,&box[i])) goto invalid; at=next(file,at); }
     if(at!=EXR_PDF_NONE || box[0]>box[2] || box[1]>box[3]) goto invalid;
+    oversized_box=box[2]-box[0]>2000 && box[3]-box[1]>2000;
     if(box[1]<box[3]) { font->info.ascent=box[3]; font->info.descent=box[1]; }
   }
   { double ascent=font->info.ascent,descent=font->info.descent;
     id=get(&r,descriptor,"Ascent");
+    int explicit_ascent=id!=EXR_PDF_NONE;
     if(id!=EXR_PDF_NONE && !number(&r,id,&ascent)) {
       const exr_pdf_value *metric=exr_pdf_value_at(file,id);
       if(!metric || metric->kind!=EXR_PDF_INT || !font->info.composite ||
          metric->u.integer<=10000000 || get(&r,descriptor,"FontBBox")==EXR_PDF_NONE) goto invalid;
       /* A corrupt ascent is not a usable coordinate. Keep the validated box. */
+      explicit_ascent=0;
       ascent=font->info.ascent;
     }
     id=get(&r,descriptor,"Descent"); if(id!=EXR_PDF_NONE && !number(&r,id,&descent)) goto invalid;
+    /* Some exporters copy the extrema of every glyph in a CJK or math font
+       into both line metrics. Such boxes can cover three adjacent lines.
+       Keep the declared midline and use one em for the logical text cell
+       only when both metrics repeat an oversized, centered font box. */
+    if(oversized_box && (font->info.composite || font->info.kind==EXR_PDF_TRUETYPE) &&
+       !font->info.vertical &&
+       explicit_ascent && id!=EXR_PDF_NONE &&
+       ascent==font->info.ascent && descent==font->info.descent) {
+      double center=(ascent+descent)*.5;
+      if(center>0 && center<500) { ascent=center+500;descent=center-500; }
+    }
     if(ascent>descent) { font->info.ascent=ascent; font->info.descent=descent; }
   }
   id=get(&r,descriptor,"Flags");

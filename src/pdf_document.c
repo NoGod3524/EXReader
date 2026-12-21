@@ -926,6 +926,48 @@ static char mapped_separator(const text_builder *b,const exr_pdf_text_glyph *g) 
   return g->separator;
 }
 #include "pdf_type3_text.h"
+/* Compressed closing punctuation often has a full-em font width but only
+   a half-em advance. Use the next origin on the same line as the boundary.
+   Preserve the UTF-8 and the provider's hit-test order. */
+static void adjacent_cells(text_builder *b,exr_text_region *r) {
+  exr_text_region *prev=b->regions+b->count-1;
+  const char *s=b->bytes.data;
+  double *q=r->quad,*p=prev->quad;
+  if(prev->flags || prev->end!=r->start || q[0]!=q[6] || q[1]!=q[3] ||
+     p[0]!=p[6] || p[1]!=p[3] || q[5]<=q[1]) return;
+  if(r->end-r->start==3 && p[1]==q[1] && p[5]==q[5] && p[0]<p[2] &&
+     q[0]<p[2] && p[0]<q[2] && q[0]<q[2]) {
+    size_t at=r->start;uint32_t close,next;
+    if(!exr_next(s,r->end,&at,&next) || at!=r->end ||
+       !((next>=0x3041 && next<=0x30ff) || (next>=0x3400 && next<=0x4dbf) ||
+         (next>=0x4e00 && next<=0x9fff) || (next>=0xac00 && next<=0xd7a3))) return;
+    /* A spacing correction can move a glyph back over a preceding blank.
+       Only the unoccupied portion is still a selectable space. */
+    if(prev->end-prev->start==1 && exr_fixed_text_space((unsigned char)s[prev->start])) {
+      p[2]=p[4]=fmax(p[0],q[0]);
+      return;
+    }
+    double step=q[0]-p[0],width=p[2]-p[0];
+    at=prev->start;
+    if(step<.25*width || step>.75*width || prev->end-at!=3 ||
+       !exr_next(s,prev->end,&at,&close) || at!=prev->end) return;
+    if(close==0x3001 || close==0x3002 || (close>=0x3009 && close<=0x3011 && (close&1)) ||
+       close==0xff09 || close==0xff0c || close==0xff0e || close==0x2019 || close==0x201d)
+      p[2]=p[4]=q[0];
+  }
+  /* Some exports place an empty paragraph on each line behind the
+     artwork. Anchor interior blank lines as carets, leaving possible
+     trailing and leading spaces at the ends of the run intact. */
+  if(b->count<2 || r->end-r->start!=1 || s[r->start]!=' ' ||
+     prev->end-prev->start!=1 || s[prev->start]!=' ' || p[0]!=q[0]) return;
+  exr_text_region *first=prev-1;
+  double *f=first->quad,em=q[5]-q[1],gap=p[1]-q[1];
+  if(first->flags || first->end!=prev->start || first->end-first->start!=1 ||
+     s[first->start]!=' ' || f[0]!=q[0] || f[0]!=f[6] || f[1]!=f[3] ||
+     gap<em || gap>3*em || fabs(f[1]-p[1]-gap)>.01*em ||
+     fabs(f[5]-f[1]-em)>.01*em || fabs(p[5]-p[1]-em)>.01*em) return;
+  p[2]=p[4]=q[0];
+}
 static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_error *e) {
   text_builder *b=context; exr_text_region r={0}; size_t i,n=g->character.text.size;
   const exr_pdf_font_info *font=exr_pdf_font_description(g->font); double points[8];
@@ -1048,6 +1090,7 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
       return exr_fail(e,EXR_LIMIT,"PDF text quad exceeds coordinate budget");
   }
   if(!exr_append(&b->bytes,utf8,n)) return exr_fail(e,EXR_MEMORY,"PDF text allocation failed");
+  if(b->count && !r.flags && font->kind!=EXR_PDF_TYPE3) adjacent_cells(b,&r);
   b->cursor=(exr_pdf_text_cursor){r.start,r.end};
   b->regions[b->count++]=r; return EXR_OK;
 }
