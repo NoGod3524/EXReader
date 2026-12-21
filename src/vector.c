@@ -421,10 +421,9 @@ typedef struct { double x0,y0,dy,dx,min_y,max_y,xs[4]; int winding; } narrow_edg
 EXR_WEB_MINSIZE static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                               int top,int bottom,int left,uint32_t row_width,uint32_t color,
                               exr_composite_state *state,exr_raster_work *work,
-                              const exr_control *control,exr_error *error,int *handled) {
+                              const exr_control *control,exr_error *error) {
   narrow_edge active[8]; size_t active_count=0;
   unsigned cost=(20+state->depth*4)+1;
-  if(count>8) return EXR_OK;
   for(size_t i=0;i<count;i++) {
     const exr_vector_edge *e=&edges[i];
     double low=e->y0<e->y1 ? e->y0 : e->y1,high=e->y0<e->y1 ? e->y1 : e->y0;
@@ -432,15 +431,12 @@ EXR_WEB_MINSIZE static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vecto
     int upward=e->y1>e->y0;
     active[active_count++]=(narrow_edge){e->x0,e->y0,e->y1-e->y0,e->x1-e->x0,low,high,{0,0,0,0},upward ? 1 : -1};
   }
-  size_t worst_row=4*(count+count*25+row_width)+(size_t)row_width*cost;
-  size_t worst_total=count+(size_t)(bottom-top)*worst_row;
-  if(!exr_vector_work_fits(work,worst_total)) return EXR_OK;
-  *handled=1;
   float *wide=NULL;
   exr_pixel_span_prep span_prep;
   exr_pixel_span_prepare(&span_prep,bitmap,color,EXR_BLEND_NORMAL,state);
   for(int y=top;y<bottom;y++) {
     clamped_span spans[4][16]; size_t nspans[4]={0,0,0,0};
+    size_t scan_work=4*count;
     int min_x=INT_MAX,max_x=INT_MIN;
     double samples[4]={y+0.125,y+0.375,y+0.625,y+0.875};
     if(control) { exr_status status=exr_control_cancel(control,error); if(status!=EXR_OK) { free(wide); return status; } }
@@ -472,9 +468,9 @@ EXR_WEB_MINSIZE static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vecto
           cs[n++]=(crossing){cx,e->winding};
         }
       }
-      if(n<=1) { work->used+=count+n+row_width; continue; }
+      if(n<=1) { scan_work+=n; continue; }
       if(n==2) {
-        work->used+=count+4+row_width;
+        scan_work+=4;
         double a=cs[0].x,b=cs[1].x;
         if(a>b) { double tmp=a;a=b;b=tmp; }
         clamped_span sp;
@@ -487,7 +483,7 @@ EXR_WEB_MINSIZE static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vecto
         continue;
       }
       for(size_t k=n;k>1;k=(k+1)/2) levels++;
-      work->used+=count+n*(levels+1)+row_width;
+      scan_work+=n*(levels+1);
       sort_crossings(cs,n);
       size_t at=0; double previous=0; int winding=0;
       while(at<n) {
@@ -506,16 +502,22 @@ EXR_WEB_MINSIZE static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vecto
         previous=current;
       }
     }
-    if(!exr_vector_work(work,(size_t)row_width*cost)) { free(wide); return exr_fail(error,EXR_LIMIT,"Vector raster work budget exceeded"); }
-    if(min_x>max_x) continue;
-    int width=max_x-min_x+1;
-    float small[32]; float *coverage=small;
+    /* Always charge the four scans. Retain the ordinary rasterizer's
+       full-row charge for small paths that fit in the local buffer.
+       For larger boxes only the active interval is cleared and painted. */
+    float small[32];
+    int width=min_x>max_x ? 0 : max_x-min_x+1;
+    size_t charged=row_width<=sizeof(small)/sizeof(*small) ? row_width : (size_t)width;
+    if(!exr_vector_work(work,scan_work+charged*(4+cost))) {
+      free(wide); return exr_fail(error,EXR_LIMIT,"Vector raster work budget exceeded");
+    }
+    if(!width) continue;
+    float *coverage=small;
     if(width>(int)(sizeof(small)/sizeof(*small))) {
       if(!wide) wide=malloc((size_t)row_width*sizeof(*wide));
       if(!wide) return exr_fail(error,EXR_MEMORY,"Vector scanline allocation failed");
       coverage=wide;
-      memset(coverage,0,(size_t)row_width*sizeof(*coverage));
-      min_x=left; width=(int)row_width;
+      memset(coverage,0,(size_t)width*sizeof(*coverage));
     } else for(int x=0;x<width;x++) coverage[x]=0;
     for(unsigned sample=0;sample<4;sample++) for(size_t si=0;si<nspans[sample];si++) {
       const clamped_span *sp=&spans[sample][si];
@@ -668,9 +670,7 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
 
   if(state && !cmyk && !write_mask && !clip && bitmap->channels==4 && rule==EXR_VECTOR_NONZERO &&
      mode==EXR_BLEND_NORMAL && (color&255)==255 && count>=3 && count<=8) {
-    int handled=0;
-    status=narrow_fill(bitmap,edges,count,top,bottom,left,row_width,color,state,work,control,error,&handled);
-    if(handled) return status;
+    return narrow_fill(bitmap,edges,count,top,bottom,left,row_width,color,state,work,control,error);
   }
   if(!clip && !cmyk && bitmap->channels==4 && (color&255)==255 &&
      mode==EXR_BLEND_NORMAL && rule==EXR_VECTOR_NONZERO &&

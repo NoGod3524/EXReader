@@ -1082,6 +1082,46 @@ static void softlight_fast_equivalence(void) {
   OK(exr_composite_frame(&slow_target,&source,1,EXR_BLEND_SOFT_LIGHT,NULL,NULL,&slow,NULL,0,0,&slow_work,NULL,&error));
   CHECK(fast_work.used==slow_work.used && !memcmp(target_pixels,expected_pixels,sizeof(target_pixels)));
 }
+/* A diagonal inside a non-isolated group spans a large box but shades a
+   short interval on each row. A solid clip forces the reference rasterizer. */
+static void diagonal_group_budget(void) {
+  enum { W=112,H=64,S=4*W+3 };
+  static unsigned char a[H*S],b[H*S],white[H*S],mask[W*H];
+  static float active[W*H*5],ref[W*H*5];
+  exr_bitmap dst={W,H,S,a,4},expected={W,H,S,b,4},bg={W,H,S,white,4};
+  exr_clip_mask clip={.bitmap={W,H,W,mask,1}};
+  memset(white,255,sizeof(white));memset(mask,255,sizeof(mask));
+  const unsigned widths[]={1,31,32,45};
+  for(size_t i=0;i<sizeof(widths)/sizeof(*widths);i++) {
+    unsigned k=widths[i];
+    exr_vector_edge edges[]={{0,0,H,H},{H,H,H+k,H},{H+k,H,k,0},{k,0,0,0}};
+    /* Two crossings per sample. Each row touches k+1 pixels, including
+       both partial edge pixels. Group depth one costs 25 per composite. */
+    size_t row=4*(4+4)+(k+1)*(4+25),total=4+H*row;
+    exr_composite_state slow={.pixels=ref,.backdrop=bg,.depth=1,.left=W,.top=H};
+    exr_raster_work full={0};
+    memcpy(b,white,sizeof(b));memset(ref,0,sizeof(ref));
+    OK(exr_vector_fill_blend(&expected,edges,4,EXR_VECTOR_NONZERO,0x674523ff,&clip,
+        EXR_BLEND_NORMAL,&slow,&full,NULL,&error));
+    CHECK(full.used>total && slow.bottom==H);
+    for(unsigned trial=0;trial<3;trial++) {
+      exr_composite_state fast={.pixels=active,.backdrop=bg,.depth=1,.left=W,.top=H};
+      exr_raster_work work={.limit=total-(trial==1)};
+      unsigned calls=0;
+      exr_control control={.context=&calls,.cancelled=cancel};
+      memcpy(a,white,sizeof(a));memset(active,0,sizeof(active));
+      exr_status status=exr_vector_fill_blend(&dst,edges,4,EXR_VECTOR_NONZERO,0x674523ff,NULL,
+        EXR_BLEND_NORMAL,&fast,&work,trial==2 ? &control : NULL,&error);
+      unsigned rows=trial==0 ? H : trial==1 ? H-1 : 1;
+      CHECK(status==(trial==0 ? EXR_OK : trial==1 ? EXR_LIMIT : EXR_CANCELLED));
+      CHECK(work.used==4+rows*row && work.used<=work.limit && fast.bottom==rows);
+      CHECK(trial!=2 || calls==3);
+      CHECK(!memcmp(a,b,rows*S) && !memcmp(a+rows*S,white+rows*S,(H-rows)*S));
+      CHECK(!memcmp(active,ref,rows*W*5*sizeof(float)));
+      if(!trial) CHECK(fast.left==slow.left && fast.right==slow.right && fast.top==slow.top);
+    }
+  }
+}
 static void span_state_equivalence(void) {
   enum {W=8,H=8};
   unsigned char target_pixels[W*H*4],expected_pixels[W*H*4],backup[W*H*4],backup2[W*H*4],clip_data[W*H];
@@ -1131,7 +1171,7 @@ int main(void) {
     CHECK(!exr_vector_rectangle_bounds(&line,box));
   }
   magnified_nearest_equivalence();small_path_equivalence();four_crossings();
-  softlight_fast_equivalence();span_state_equivalence();
+  softlight_fast_equivalence();span_state_equivalence();diagonal_group_budget();
   narrow_rows();segment_charges();compact_fill_edges();axis_fill_edges_differential();subdivision_boundaries();
   composite_rows(); scanline_reference();unit_image_equivalence();quarter_turns();
   exr_vector_edge edges[8]; exr_bitmap gray=bitmap(1,255),rgba=bitmap(4,0),clip=bitmap(1,255); size_t i;exr_raster_work work={0}; unsigned x,y;
