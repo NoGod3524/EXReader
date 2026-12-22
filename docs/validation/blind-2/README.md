@@ -2,6 +2,13 @@
 
 Yinuo Xu · 2026-12-14
 
+## Parallel rendering on Windows · 2026-12-22 UTC
+
+The [page-worker experiment](page-workers-20261222/README.md) compares
+one, two, four and eight workers on 40 PDFs. It measures both immediate
+and delayed startup, checks all 944 pages for exact pixels and reports
+peak memory per configuration.
+
 ## Four-reader PDF rendering · December 21–22, 2026 UTC
 
 The [four-reader report](whole-20261221/README.md) compares whole-document
