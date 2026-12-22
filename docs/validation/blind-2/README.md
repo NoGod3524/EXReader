@@ -8,6 +8,9 @@ The [page-worker experiment](page-workers-20261222/README.md) compares
 one, two, four and eight workers on 40 PDFs. It measures both immediate
 and delayed startup, checks all 944 pages for exact pixels and reports
 peak memory per configuration.
+In the [full 2,000-PDF comparison](page-workers-20261222/corpus/README.md),
+using up to four workers after page one gave a median 2.06× speedup.
+All 1,584 documents with at least five pages finished faster.
 
 ## Four-reader PDF rendering · December 21–22, 2026 UTC
 

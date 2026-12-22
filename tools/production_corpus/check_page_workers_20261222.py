@@ -5,7 +5,6 @@
 from hashlib import sha256
 import json
 from math import isfinite
-from pathlib import Path
 from statistics import median
 
 from check_whole_2000_20261220 import (
@@ -42,7 +41,7 @@ def check_workers(folder, docs):
     for name, value in WORKER_FILES.items():
         require(digest(folder / name) == value, f"worker record changed: {name}")
     meta = json.loads((folder / "workers.json").read_bytes())
-    code = Path(__file__).with_name("check_page_workers.cpp")
+    code = folder / "study.cpp"
     require(sha256(code.read_bytes().replace(b"\r\n", b"\n")).hexdigest() == meta["source"] and
             meta["library"] == UPDATED_DLL and meta["font"] == REG_FILES["LiberationSans-Regular.ttf"]
             and meta["affinity"] == 255 and meta["workers_cpu_count"] == 8 and is_hex_digest(meta["probe"])

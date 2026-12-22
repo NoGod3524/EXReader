@@ -2,7 +2,11 @@
 
 Yinuo Xu · December 22, 2026 UTC
 
-This [C++17 experiment](../../../../tools/production_corpus/check_page_workers.cpp) measures the time to the first bitmap and the time to render all pages with EXReader [`86785e4`](https://github.com/NoGod3524/EXReader/commit/86785e43c10941150aa59b4ab8226b031f384ecc). It uses 40 public PDFs with 944 pages. The ordinary reader and the four-reader comparison keep their existing scheduling.
+The [full-corpus follow-up](corpus/README.md) compares serial rendering
+with four workers after page one across 2,000 PDFs and 40,280 pages.
+It includes 313 documents with only one or two pages.
+
+This [C++17 experiment](study.cpp) measures the time to the first bitmap and the time to render all pages with EXReader [`86785e4`](https://github.com/NoGod3524/EXReader/commit/86785e43c10941150aa59b4ab8226b031f384ecc). It uses 40 public PDFs with 944 pages. The ordinary reader and the four-reader comparison keep their existing scheduling.
 
 Across the 40 PDFs, starting eight workers together gave a median 3.42× whole-document speedup. The first page took 24.05% longer at the median. Starting the other seven workers after the first page gave a median 2.40× speedup. The first-page difference in that test (-2.96%) is subject to scheduling noise.
 
@@ -57,7 +61,7 @@ To measure again, use the matching 64-bit Windows Release build and MinGW GCC 16
 $ids = "docs/validation/blind-2/page-workers-20261222/workers-input.txt"
 $font = "$work/node/build/pdfjs/standard_fonts/LiberationSans-Regular.ttf"
 $exe = "$build/check_page_workers.exe"
-g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -municode -pthread -static -Iinclude tools/production_corpus/check_page_workers.cpp "$build/libexreader.dll.a" -lpsapi -o $exe
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -municode -pthread -static -Iinclude docs/validation/blind-2/page-workers-20261222/study.cpp "$build/libexreader.dll.a" -lpsapi -o $exe
 Get-Content -LiteralPath $ids | & $exe $font "$work/corpus"
 foreach ($mode in "serial","2","4","8","lead2","lead4","lead8") {
   Get-Content -LiteralPath $ids | & $exe $font "$work/corpus" --memory $mode
