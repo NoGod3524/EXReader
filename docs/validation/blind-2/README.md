@@ -2,12 +2,12 @@
 
 Yinuo Xu · 2026-12-14
 
-## Four-reader PDF rendering · 2026-12-21 UTC
+## Four-reader PDF rendering · December 21–22, 2026 UTC
 
 The [four-reader report](whole-20261221/README.md) compares whole-document
-bitmap and RGBA delivery with first-page latency. It includes the original
-checkpoint boundaries, measurements from the unchanged readers and per-file
-losses for Office, CJK and large PDFs.
+bitmap and RGBA delivery with first-page latency. It separates continuous
+measurements from resumed runs, reports losses for Office, CJK, science
+and large PDFs, and checks how MuPDF diagnostics affect the comparison.
 
 ## Native rendering and CJK selection · 2026-12-21 UTC
 

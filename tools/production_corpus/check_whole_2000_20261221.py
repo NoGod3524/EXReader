@@ -8,6 +8,9 @@ from math import isfinite
 from pathlib import Path
 from statistics import median
 
+from check_pdf_zoom_20261221 import (
+    DIRECTORY as ZOOM, FINAL_DLL, FINAL_GIT, PINNED, regression_checks,
+)
 from check_whole_2000_20261220 import (
     BASE, BEFORE_GIT, BEFORE_SHA, FILES, GOLDEN_FIELDS, GOLDEN_SHA, MANIFEST_SHA,
     READERS, REG_FILES, VERSIONS, digest, is_hex_digest, is_number,
@@ -38,6 +41,12 @@ BREAKS = {
               "2026-12-20T23:10:25+00:00", "2026-12-21T14:29:11+00:00"),
 }
 TIMINGS = {
+    "final": {
+        "default": "2a99981a84a51811b4c5b1b989f0cf5b3a4e248fc59915f50f29e9c05937ca80",
+        "fixed": "eed4c8ef31d37a43dc839657cf988f114722de1dd334e7fad975b5ebf8691393",
+        "progress.txt": "9f3cc67bd3706498bf8821e303cf03d5fe3eb06f8331200abda0cc9f3081f98d",
+        "execution.json": "77b4e8e7bcd52dd708272e694f5ffeb7365a0934d7d155985cb20d4e0ec73d92",
+    },
     "resumed": {
         "default": "748cf882effcfdf0a1b7bb03cb29823164b18547d6272d717d6a5979594a171e",
         "fixed": "30903aae7ec920121ffa22d1dd77dd2d34255a327e78d27fa5673c13fdc89672",
@@ -49,6 +58,9 @@ FOCUS = {
     "cjk_first": ("cjk", "first"),
     "cjk_bitmap": ("cjk", "bitmap"),
     "large_bitmap": ("large", "bitmap"),
+    "large_first": ("large", "first"),
+    "science_bitmap": ("science", "bitmap"),
+    "science_first": ("science", "first"),
 }
 
 
@@ -117,11 +129,16 @@ def check_record(row, index, doc, rgba):
 def verify_schedule(folder, run, schedule, docs, rgba):
     path = folder / run / (schedule + ".jsonl")
     header, rows, footer, raw = load_jsonl(path)
+    git, sha, files = AFTER_GIT, AFTER_SHA, BINARIES
+    if run == "final":
+        git, sha = FINAL_GIT, FINAL_DLL
+        files = {name: spec for name, spec in BINARIES.items() if not name.startswith("final-")}
+        files[f"final-{git[:7]}.dll"] = [11500544, sha]
     expected = dict(schema="whole-2000-v1", start=header["start"], schedule=schedule,
-                    git=AFTER_GIT, after_git=AFTER_GIT, before_git=BEFORE_GIT,
+                    git=git, after_git=git, before_git=BEFORE_GIT,
                     manifest=MANIFEST_SHA, documents=2000, pages=40280, rounds=8,
-                    width=640, breakdown=True, versions=VERSIONS, files=BINARIES,
-                    baseline_sha256=BEFORE_SHA, native_sha256=AFTER_SHA)
+                    width=640, breakdown=True, versions=VERSIONS, files=files,
+                    baseline_sha256=BEFORE_SHA, native_sha256=sha)
     if schedule == "fixed":
         expected["cpu"] = 6
     require(header == expected, f"{path}: unexpected protocol or runtime")
@@ -199,6 +216,83 @@ def speed_check(rows, schedule):
     return result
 
 
+# The runner prints a progress record after the nine passes on each PDF.
+# Preserve the intervening diagnostics verbatim in the LF-normalised log.
+ICC_ERROR = "MuPDF error: format error: cmsOpenProfileFromMem failed"
+GS_ERROR = "MuPDF error: syntax error: cannot find ExtGState resource 'gs0'"
+DIAGNOSTICS = {
+    "indot-0100": (ICC_ERROR, 9),
+    "acl24-0111": (GS_ERROR, 486),
+    "indot-0086": (ICC_ERROR, 9),
+}
+
+
+def progress_lines(content, docs, schedules=("default", "fixed")):
+    lines = iter(content.splitlines())
+    records = []
+    affected = {s: {} for s in schedules}
+    for schedule in schedules:
+        for doc in docs:
+            line = next(lines, None)
+            message, count = DIAGNOSTICS.get(doc["id"], (None, 0))
+            for _ in range(count):
+                require(line == message and next(lines, None) == "",
+                        f"{doc['id']}: missing or unexpected MuPDF diagnostic")
+                line = next(lines, None)
+            if count:
+                affected[schedule][doc["id"]] = {"message": message, "count": count}
+            require(line and line.startswith(schedule + " "), f"{doc['id']}: missing progress")
+            records.append(line)
+    require(next(lines, None) is None, "unexpected trailing output")
+    return records, affected
+
+
+def without_diagnostics(rows, docs):
+    """Sensitivity check only. The main comparison uses every document."""
+    keep = [i for i, d in enumerate(docs) if d["id"] not in DIAGNOSTICS]
+    require(len(keep) == 1997, "diagnostic subset")
+    subset = [rows[i] for i in keep]
+    return dict(documents=len(keep), pages=sum(docs[i]["pages"] for i in keep),
+                excluded=sorted(DIAGNOSTICS),
+                timings={metric: {k: stat(series_for(subset, metric, k)) for k in READERS}
+                         for metric in ("bitmap", "first", "rgba")})
+
+
+def check_execution(folder, run, docs, report):
+    """Verify the process times and all 4,000 flushed progress records."""
+    events = {}
+    for name in ("progress.txt", "execution.json"):
+        path = folder / run / name
+        require(digest(path) == TIMINGS[run][name], f"{path}: execution record identity")
+        events[name] = path.read_text(encoding="ascii")
+    meta = json.loads(events["execution.json"])
+    require(set(meta) == {"id", "began", "end", "exit_code"} and type(meta["id"]) is int and meta["id"] > 0
+            and meta["exit_code"] == 0, f"{run}: process did not exit successfully")
+    start, stop = (utc_timestamp(meta[k], k) for k in ("began", "end"))
+    records, meta["diagnostics"] = progress_lines(events["progress.txt"], docs)
+    require(len(records) == 2 * len(docs), f"{run}: incomplete progress log")
+    for index, schedule in enumerate(("default", "fixed")):
+        record = report[schedule]["record"]
+        # Schedule timestamps discard fractional seconds.
+        require(start.replace(microsecond=0) <= utc_timestamp(record["start"], schedule)
+                < utc_timestamp(record["end"], schedule) <= stop, f"{run}: process bounds")
+        elapsed = 0
+        for i, doc in enumerate(docs):
+            line = records[index * len(docs) + i]
+            prefix = f"{schedule} {i+1:4d}/2000 {doc['id']} pages={doc['pages']} elapsed="
+            require(line.startswith(prefix), f"{run}: unexpected progress at {schedule} {i+1}")
+            fields = line[len(prefix):].split(":")
+            require(len(fields) == 3 and all(len(n) == 2 and n.isdigit() for n in fields),
+                    f"{run}: invalid elapsed time")
+            h, m, s = map(int, fields)
+            now = h*3600 + m*60 + s
+            require(m < 60 and s < 60 and now >= elapsed, f"{run}: elapsed time reset")
+            elapsed = now
+        record["progress_seconds"] = elapsed
+        require(abs(elapsed - record["wall_seconds"]) <= 5, f"{run}/{schedule}: clock mismatch")
+    return meta
+
+
 def verify(folder):
     path = BASE / "manifest.json"
     require(digest(path) == MANIFEST_SHA, "wrong manifest")
@@ -206,11 +300,14 @@ def verify(folder):
     require(len(docs) == len({d["id"] for d in docs}) == 2000 and
             sum(d["pages"] for d in docs) == 40280, "manifest shape")
     rgba, changes = check_regressions(folder, docs)
-    summary = dict(manifest=MANIFEST_SHA, baseline=BEFORE_GIT, native=AFTER_GIT,
+    final_path = ZOOM / "regression.jsonl"
+    require(digest(final_path) == PINNED["regression.jsonl"], "wrong final regression")
+    summary = dict(manifest=MANIFEST_SHA, baseline=BEFORE_GIT,
+                   final_regression=regression_checks(final_path, docs),
                    text_changes=changes, runs={})
     canonical = None
     for name in TIMINGS:
-        report = {}
+        report = {"candidate": FINAL_GIT if name == "final" else AFTER_GIT}
         for sched in ("default", "fixed"):
             rows, info = verify_schedule(folder, name, sched, docs, rgba)
             hashes = [r["hashes"] for r in rows]
@@ -219,8 +316,12 @@ def verify(folder):
             require(hashes == canonical, f"{name}/{sched}: cross-run pixel mismatch")
             report[sched] = dict(record=info, measurements=measure(rows, docs),
                                  focus=focus_groups(rows, docs), controls=speed_check(rows, sched))
+            if name != "resumed":
+                report[sched]["without_mupdf_diagnostics"] = without_diagnostics(rows, docs)
         require(utc_timestamp(report["default"]["record"]["end"], name) <=
                 utc_timestamp(report["fixed"]["record"]["start"], name), "overlapping schedules")
+        if name != "resumed":
+            report["execution"] = check_execution(folder, name, docs, report)
         report["persistent_losses"] = {}
         for key in FOCUS:
             first = report["default"]["focus"][key]["paired"]
@@ -242,6 +343,7 @@ def main():
     result = verify(folder)
     summary = (json.dumps(result, indent=2) + "\n").encode("utf-8")
     files = [f"{run}/{s}.jsonl" for run in TIMINGS for s in ("default", "fixed")]
+    files.extend(f"{run}/{s}" for run in TIMINGS if run != "resumed" for s in ("execution.json", "progress.txt"))
     files.extend(f"regression-{k}.jsonl" for k in REGRESSIONS)
     checks = "".join(f"{digest(folder / file)}  {file}\n" for file in files)
     checks += f"{sha256(summary).hexdigest()}  summary.json\n"
@@ -250,7 +352,7 @@ def main():
             (folder / file).write_bytes(data)
         else:
             require((folder / file).read_bytes() == data, f"{file}: stale output")
-    print("Verified 2,000 PDFs / 40,280 pages per schedule and both full-page text regressions.")
+    print("Verified 2,000 PDFs / 40,280 pages per schedule and all three full-page text regressions.")
     for name, report in result["runs"].items():
         for sched in ("default", "fixed"):
             print(f"{name}/{sched}: 192,000 valid timings, reader order and hashes verified")

@@ -1,11 +1,108 @@
 # Whole-document PDF rendering on Windows
 
-Yinuo Xu · 2026-12-21 UTC
+Yinuo Xu · December 21–22, 2026 UTC
 
-This report compares native EXReader builds with PDFium and MuPDF on the
-same 2,000 public PDFs. The [zoom and selection results](../zoom-20261221/README.md)
-also cover 400 Office and CJK documents with a paired comparison of the two
-most recent revisions.
+The full comparison covers 2,000 public PDFs and 40,280 pages. Each run
+uses two native EXReader revisions, PDFium and MuPDF on the same input.
+The [zoom and selection results](../zoom-20261221/README.md) also compare
+`8c34a4c` and `9eff37d` directly across 400 Office and CJK documents.
+
+## Uninterrupted comparison of `e4cc688` and `9eff37d`
+
+This run compares `e4cc688` (baseline) with `9eff37d` (candidate). The
+[process record](final/execution.json) and [progress log](final/progress.txt)
+cover both schedules in one process. It finished with exit code zero.
+In the tables, each timing cell gives P50 / P95 / P99 in milliseconds.
+Paired wins count PDFs where the candidate beat both PDFium and MuPDF.
+
+### Default scheduling
+
+[Raw results](final/default.jsonl) cover 2026-12-21 18:09:45 to 2026-12-21 22:21:11 UTC.
+
+| Group | Baseline | Candidate | PDFium | MuPDF | Paired wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Whole RGBA | 85.80 / 489.56 / 896.11 | 64.93 / 422.89 / 733.73 | 133.33 / 645.07 / 1,197.56 | 134.43 / 664.79 / 1,283.73 | 1,929/2,000 |
+| Bitmap | 76.31 / 464.19 / 834.56 | 55.95 / 402.35 / 706.96 | 81.96 / 548.40 / 970.39 | 87.07 / 521.55 / 981.12 | 1,805/2,000 |
+| First page | 11.12 / 30.30 / 55.74 | 9.00 / 26.82 / 50.41 | 15.04 / 37.32 / 63.00 | 18.44 / 54.55 / 73.80 | 1,882/2,000 |
+| Office bitmap | 50.49 / 69.85 / 119.28 | 32.37 / 45.13 / 74.43 | 48.74 / 71.82 / 109.01 | 47.80 / 66.05 / 106.71 | 200/200 |
+| Office first page | 10.46 / 13.95 / 20.24 | 7.55 / 10.05 / 13.51 | 16.49 / 21.52 / 33.05 | 17.49 / 22.43 / 33.47 | 200/200 |
+| CJK bitmap | 218.02 / 783.57 / 1,306.62 | 149.70 / 552.64 / 810.28 | 187.68 / 780.58 / 1,356.13 | 231.63 / 837.94 / 1,347.51 | 193/200 |
+| CJK first page | 20.78 / 31.45 / 47.80 | 12.01 / 18.16 / 25.26 | 15.03 / 21.36 / 33.63 | 45.34 / 67.99 / 109.63 | 198/200 |
+| Large bitmap | 168.75 / 355.01 / 573.77 | 143.33 / 291.29 / 524.81 | 180.07 / 388.23 / 598.55 | 162.30 / 375.63 / 523.28 | 142/150 |
+| Large first page | 11.91 / 25.91 / 50.52 | 10.06 / 19.13 / 50.02 | 14.69 / 30.23 / 46.78 | 15.87 / 33.90 / 59.85 | 146/150 |
+| Science bitmap | 155.20 / 455.87 / 753.09 | 125.97 / 414.35 / 675.19 | 163.34 / 481.71 / 891.43 | 207.64 / 606.94 / 1,242.73 | 255/300 |
+| Science first page | 14.69 / 42.20 / 96.16 | 13.24 / 40.57 / 88.25 | 20.26 / 46.78 / 113.75 | 25.30 / 54.46 / 88.92 | 250/300 |
+
+### Logical CPU 6
+
+[Raw results](final/fixed.jsonl) cover 2026-12-21 22:21:11 to 2026-12-22 02:48:11 UTC.
+
+| Group | Baseline | Candidate | PDFium | MuPDF | Paired wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Whole RGBA | 93.62 / 496.36 / 958.62 | 70.91 / 442.37 / 792.01 | 141.25 / 698.81 / 1,397.37 | 148.03 / 684.72 / 1,321.23 | 1,929/2,000 |
+| Bitmap | 82.65 / 480.13 / 875.03 | 65.25 / 424.27 / 764.17 | 95.63 / 599.09 / 1,129.21 | 99.69 / 591.68 / 1,087.21 | 1,834/2,000 |
+| First page | 11.26 / 31.07 / 56.20 | 9.78 / 28.11 / 52.57 | 16.48 / 38.40 / 63.52 | 19.59 / 61.48 / 80.34 | 1,892/2,000 |
+| Office bitmap | 51.76 / 65.66 / 74.52 | 33.92 / 42.57 / 47.93 | 51.21 / 64.99 / 79.06 | 50.27 / 61.13 / 74.56 | 200/200 |
+| Office first page | 10.45 / 12.30 / 16.10 | 7.65 / 8.99 / 10.94 | 16.91 / 19.48 / 24.45 | 18.08 / 20.70 / 24.14 | 200/200 |
+| CJK bitmap | 245.48 / 807.76 / 1,273.41 | 167.00 / 575.08 / 955.89 | 205.94 / 782.04 / 1,475.66 | 263.52 / 798.74 / 1,340.76 | 193/200 |
+| CJK first page | 23.68 / 28.16 / 32.97 | 13.61 / 16.01 / 19.99 | 16.23 / 19.28 / 21.41 | 46.83 / 66.83 / 71.59 | 198/200 |
+| Large bitmap | 197.64 / 260.47 / 302.55 | 164.92 / 234.11 / 265.53 | 202.47 / 271.07 / 437.25 | 193.29 / 288.43 / 443.98 | 141/150 |
+| Large first page | 12.13 / 21.13 / 22.42 | 10.28 / 17.81 / 19.21 | 14.81 / 27.16 / 28.48 | 16.31 / 28.48 / 32.49 | 149/150 |
+| Science bitmap | 165.07 / 488.81 / 796.17 | 139.26 / 469.06 / 752.92 | 181.73 / 559.30 / 1,154.74 | 233.60 / 659.87 / 1,573.36 | 255/300 |
+| Science first page | 14.70 / 44.06 / 84.13 | 13.42 / 41.15 / 97.58 | 21.86 / 48.14 / 113.28 | 26.76 / 57.68 / 94.84 | 249/300 |
+
+### Paired changes and losses
+
+Changes are the median percentage differences from the baseline on the
+same documents. Negative values mean less time. The last column counts
+files slower than at least one reference reader under both schedules.
+
+| Group | Default change | CPU 6 change | Persistent losses |
+| --- | ---: | ---: | ---: |
+| Office bitmap | -37.02% | -34.31% | 0 |
+| Office first page | -28.60% | -26.63% | 0 |
+| CJK bitmap | -32.42% | -30.81% | 6 |
+| CJK first page | -42.67% | -42.70% | 1 |
+| Large bitmap | -17.04% | -15.08% | 4 |
+| Large first page | -13.48% | -12.24% | 1 |
+
+Of the 120 comparisons across ten categories, three measurements,
+two percentiles and two schedules, the following 3 did not beat both
+references. The gap is relative to the faster reference percentile, in ms.
+Different documents can occupy the same rank in different readers.
+
+| Schedule | Category | Metric | Rank | Candidate | PDFium | MuPDF | Gap |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| Default | large | Bitmap | P99 | 524.81 | 598.55 | 523.28 | 1.53 |
+| Default | large | First page | P99 | 50.02 | 46.78 | 59.85 | 3.24 |
+| CPU 6 | science | First page | P99 | 97.58 | 113.28 | 94.84 | 2.74 |
+
+The large-document bitmap P99 under default scheduling is `prices-0062`.
+Across eight rounds its EXReader time ranged from 284 to 1,509 ms. On
+CPU 6 the same file took 182.21 ms at the median, compared with 222.58 ms
+for PDFium and 225.64 ms for MuPDF. Both runs remain in the report.
+The 200 Office PDFs were faster in both measurements under both schedules.
+The six CJK documents with persistent bitmap losses were `rieti-0014`,
+`rieti-0034`, `rieti-0062`, `rieti-0193`, `rieti-0202` and `rieti-0204`.
+The persistent first-page loss was `rieti-0196`. The
+[summary](summary.json) includes the individual losses for each schedule.
+
+### MuPDF diagnostic check
+
+The main tables include all 2,000 PDFs. MuPDF reported a colour profile
+error on `indot-0100` and `indot-0086` and a missing `gs0` graphics state
+on `acl24-0111`. It returned repeatable page pixels in each case.
+The table below excludes those three documents for all four readers,
+leaving 1,997 PDFs and 40,252 pages. Cells show P95 / P99 in ms.
+
+| Schedule | Metric | Baseline | Candidate | PDFium | MuPDF |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Default | Bitmap | 465.83 / 835.65 | 403.19 / 708.99 | 550.36 / 988.00 | 523.28 / 1,012.22 |
+| Default | First page | 30.32 / 55.87 | 26.88 / 51.60 | 37.32 / 63.31 | 55.51 / 74.15 |
+| Default | Whole RGBA | 489.61 / 905.46 | 423.87 / 759.80 | 650.42 / 1,226.24 | 665.55 / 1,310.98 |
+| CPU 6 | Bitmap | 482.10 / 935.54 | 425.12 / 768.48 | 614.93 / 1,136.17 | 591.73 / 1,089.37 |
+| CPU 6 | First page | 31.07 / 56.20 | 28.11 / 52.99 | 38.41 / 67.33 | 61.51 / 80.64 |
+| CPU 6 | Whole RGBA | 497.39 / 964.21 | 444.50 / 810.48 | 708.03 / 1,455.98 | 685.16 / 1,420.90 |
 
 ## Resumed comparison of `e4cc688` with `8c34a4c`
 
@@ -123,12 +220,12 @@ also checks EXReader against the [published full-page digest](../regression-wide
 The [earlier text audit](../whole-20261220/README.md) documents two
 intentional text changes in `rieti-0020` and `acl24-0223`.
 The [zoom and selection audit](../zoom-20261221/README.md) covers the
-latest engine and records the remaining ambiguities separately.
+engine at `9eff37d` and records the remaining ambiguities separately.
 
 Run the [offline verifier](../../../../tools/production_corpus/check_whole_2000_20261221.py)
 from the repository root. It checks file digests, every document, all
 eight rotations, runtime identities, timing fields, checkpoint prefixes,
-cross-run pixels and both text regressions. It also recomputes
+cross-run pixels, MuPDF diagnostics and three text regressions. It also recomputes
 [summary.json](summary.json) and [SHA256SUMS](SHA256SUMS).
 
 ```powershell
@@ -137,13 +234,14 @@ python -B -X utf8 tools/production_corpus/check_whole_2000_20261221.py
 
 To repeat a timing run with the original device-local corpus and the
 same native binaries, use the frozen runner at its linked revision and
-the full reader commit IDs. Set `$repo` to that checkout, `$work` to the
+the full reader commit IDs listed below. Set `$repo` to that checkout, `$work` to the
 prepared corpus root and `$out` to a new result directory. The header
 of each JSONL lists the matching binary names, sizes and SHA-256 values.
 
 ```powershell
 $beforeGit = "e4cc6880c01cde709aba8a72b1aa373cf624003d"
-$afterGit = "8c34a4c74478e351777a8195ebfa5ff9faea0b85"
+$afterGit = "9eff37de8ec5bf886987be07d39c461a57b20163"
+# For the earlier candidate use 8c34a4c74478e351777a8195ebfa5ff9faea0b85
 python -B -X utf8 "$repo/tools/production_corpus/whole_2000.py" $work --before $baseline --after $candidate --out-dir $out --status "$out/status.txt" --regression "$repo/docs/validation/blind-2/regression-widefill.jsonl" --before-git $beforeGit --after-git $afterGit --rounds 8 --cpu 6
 ```
 
