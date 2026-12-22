@@ -116,15 +116,15 @@ def hit_checks(path, docs):
     return {key: dict(entry) for key, entry in groups.items()}
 
 
-def regression_checks(path, docs):
+def regression_checks(path, docs, *, commit=FINAL_GIT, binary=FINAL_DLL):
     previous = BASE / "whole-20261220/regression-final.jsonl"
     require(digest(previous) == PREVIOUS_REGRESSION, "previous regression changed")
     old = {r["id"]: r for r in load_jsonl(previous)[1]}
     header, rows, footer, _ = load_jsonl(path)
     require(header["all_pages"] is True and header["independent"] is False and
-            header["scope"] == "blind-2" and header["git"] == FINAL_GIT and
-            header["engine_source"] == FINAL_DLL and
-            header["files"] == {**REG_FILES, "libexreader.dll": FINAL_DLL} and
+            header["scope"] == "blind-2" and header["git"] == commit and
+            header["engine_source"] == binary and
+            header["files"] == {**REG_FILES, "libexreader.dll": binary} and
             (header["width"], header["lanes"], header["timeout_s"]) == (640, 3, 30),
             "unexpected native regression inputs")
     require(utc_timestamp(header["start"], "start") < utc_timestamp(footer["end"], "end"),
@@ -154,13 +154,13 @@ def pair_order(index, rep):
     return ("current", "prior") if reverse else ("prior", "current")
 
 
-def pair_header(start):
+def pair_header(start, binaries=(PAIR_BASE, FINAL_DLL)):
     return dict(schema="native-400-v1", start=start, manifest=MANIFEST_SHA,
-                prior=PAIR_BASE, current=FINAL_DLL, font=REG_FILES[FONT], runner=PAIR_RUNNER,
+                prior=binaries[0], current=binaries[1], font=REG_FILES[FONT], runner=PAIR_RUNNER,
                 cpu=2, width=640, warmups=1, rounds=8)
 
 
-def run_pair(docs, work, prior, current, output):
+def run_pair(docs, work, prior, current, output, *, binaries=(PAIR_BASE, FINAL_DLL)):
     """Diagnostic comparison between native revisions on the same machine."""
     import os
     import sys
@@ -174,7 +174,7 @@ def run_pair(docs, work, prior, current, output):
     from run_native import Reader
 
     work, prior, current, output = (p.resolve() for p in (work, prior, current, output))
-    require(digest(prior) == PAIR_BASE and digest(current) == FINAL_DLL, "wrong DLL")
+    require((digest(prior), digest(current)) == binaries, "wrong DLL")
     require(digest(work / "node/build/pdfjs/standard_fonts" / FONT) == REG_FILES[FONT], "wrong font")
     pin_reader_process(2)
     with chdir(work / "node"), output.open("x", encoding="ascii", newline="\n") as stream:
@@ -185,7 +185,7 @@ def run_pair(docs, work, prior, current, output):
         readers = {"prior": Reader(prior), "current": Reader(current)}
         for reader in readers.values():
             reader.track_bitmap = True
-        record(pair_header(datetime.now(timezone.utc).isoformat()))
+        record(pair_header(datetime.now(timezone.utc).isoformat(), binaries))
         for i, doc in enumerate(docs):
             data = (work / "corpus" / doc["file"]).read_bytes()
             require(sha256(data).hexdigest() == doc["sha256"], doc["id"])
@@ -207,13 +207,13 @@ def run_pair(docs, work, prior, current, output):
         record({"end": datetime.now(timezone.utc).isoformat()})
 
 
-def pair_rows(path, docs):
+def pair_rows(path, docs, *, binaries=(PAIR_BASE, FINAL_DLL)):
     values = [json.loads(line) for line in path.read_bytes().splitlines()]
     require(len(values) == len(docs) + 2, "native pair record count")
     header, *rows, end = values
     start = utc_timestamp(header["start"], "start")
     stop = utc_timestamp(end["end"], "end")
-    require(header == pair_header(header["start"]) and set(end) == {"end"} and start < stop, "pair header")
+    require(header == pair_header(header["start"], binaries) and set(end) == {"end"} and start < stop, "pair header")
     clocks = BASE / "whole-20261220" / "default.jsonl"
     require(digest(clocks) == "846bfdda89fca2116eb2293e25c04e68bf5e908076390a8ee2253312b87c0562",
             "previous reader record identity")
@@ -232,8 +232,8 @@ def pair_rows(path, docs):
     return start, rows, stop
 
 
-def check_pair(path, docs):
-    _, rows, _ = pair_rows(path, docs)
+def check_pair(path, docs, *, binaries=(PAIR_BASE, FINAL_DLL)):
+    _, rows, _ = pair_rows(path, docs, binaries=binaries)
     result = {}
     for category in ("office", "cjk"):
         selected = [r for r, d in zip(rows, docs) if d["category"] == category]
@@ -246,6 +246,40 @@ def check_pair(path, docs):
                 "median_paired_ratio": median(y/x for x, y in zip(a, b)),
             }
     return result
+
+
+def repeat_hotspots(primary, docs, output, binaries, *, repeat=None):
+    """Repeat material slowdowns without replacing any primary measurements."""
+    _, base_rows, end = pair_rows(primary, docs, binaries=binaries)
+
+    def ratio(samples, metric):
+        a, b = (median(v[k][metric] for v in samples) for k in ("prior", "current"))
+        return b/a
+
+    selected = [doc for doc, row in zip(docs, base_rows)
+                if any(ratio(row["samples"], metric) > 1.05 for metric in (1, 2))]
+    require(selected, "empty follow-up panel")
+    panel = selected[::-1] + selected + selected + selected[::-1]
+    if repeat is not None:
+        run_pair(panel, *repeat, output, binaries=binaries)
+    start, rows, _ = pair_rows(output, panel, binaries=binaries)
+    require(start >= end, "overlapping native measurements")
+    checks = {d["id"]: [] for d in selected}
+    for row in rows:
+        checks[row["id"]].append(row["samples"])
+    report = dict(documents=len(selected), pages=sum(d["pages"] for d in selected))
+    for j, label in ((1, "bitmap"), (2, "first")):
+        ids = [r["id"] for r in base_rows if ratio(r["samples"], j) > 1.05]
+        changes = {}
+        for key in ids:
+            blocks = checks[key]
+            all_samples = [s for block in blocks for s in block]
+            require(len(blocks) == 4 and len(all_samples) == 32, f"{key}: repeat count")
+            changes[key] = dict(ratio=ratio(all_samples, j),
+                                slower_blocks=sum(ratio(b, j) > 1.05 for b in blocks))
+        report[label] = dict(initial=len(ids), details=changes,
+                             repeated=[k for k in ids if changes[k]["ratio"] > 1.05])
+    return report
 
 
 def recheck_losses(primary, docs, output, repeat=None):

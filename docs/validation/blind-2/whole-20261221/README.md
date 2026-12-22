@@ -7,6 +7,14 @@ uses two native EXReader revisions, PDFium and MuPDF on the same input.
 The [zoom and selection results](../zoom-20261221/README.md) also compare
 `8c34a4c` and `9eff37d` directly across 400 Office and CJK documents.
 
+## Native comparison of `9eff37d` and `86785e4`
+
+The [400-document report](repeat/README.md) records eight alternating
+rounds, a 32-round follow-up on 52 first-page slowdowns and the full
+40,280-page audit. Median paired bitmap time fell by 6.11% for Office
+and 3.48% for CJK. First-page P99 improved for Office and rose by
+0.25 ms for CJK.
+
 ## Uninterrupted comparison of `e4cc688` and `9eff37d`
 
 This run compares `e4cc688` (baseline) with `9eff37d` (candidate). The
@@ -225,7 +233,7 @@ engine at `9eff37d` and records the remaining ambiguities separately.
 Run the [offline verifier](../../../../tools/production_corpus/check_whole_2000_20261221.py)
 from the repository root. It checks file digests, every document, all
 eight rotations, runtime identities, timing fields, checkpoint prefixes,
-cross-run pixels, MuPDF diagnostics and three text regressions. It also recomputes
+cross-run pixels, MuPDF diagnostics and four text regressions. It also recomputes
 [summary.json](summary.json) and [SHA256SUMS](SHA256SUMS).
 
 ```powershell

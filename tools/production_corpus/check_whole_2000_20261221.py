@@ -10,6 +10,7 @@ from statistics import median
 
 from check_pdf_zoom_20261221 import (
     DIRECTORY as ZOOM, FINAL_DLL, FINAL_GIT, PINNED, regression_checks,
+    check_pair, numeric_sample, repeat_hotspots, run_pair,
 )
 from check_whole_2000_20261220 import (
     BASE, BEFORE_GIT, BEFORE_SHA, FILES, GOLDEN_FIELDS, GOLDEN_SHA, MANIFEST_SHA,
@@ -40,6 +41,13 @@ BREAKS = {
     "fixed": (482, "03367a36fce3553a712ee25b84ca82a4e0739c1ccfd198599bba78d97fe2ed47",
               "2026-12-20T23:10:25+00:00", "2026-12-21T14:29:11+00:00"),
 }
+UPDATED_GIT = "86785e43c10941150aa59b4ab8226b031f384ecc"
+UPDATED_DLL = "783f4f3dc3a70b906fdc32817507a37e3a4f42c9a98d2b7efad03bd93b3b2cb5"
+UPDATED_SIZE = 11512832
+UPDATED_REGRESSION = "505bf582f189c71b9b68519b042a4da4c9a1bcec5bdb45b0343fb3df1e1182cd"
+UPDATED_PAIR = "a91c6d342b1610d765b36cb4a476898bab9987c37f70e9a2b17852b592679e48"
+UPDATED_RECHECK = "f2857c1c3f9d8b9a8835a936bc61364dff71983008cc840bd99a459bdc3b728d"
+
 TIMINGS = {
     "final": {
         "default": "2a99981a84a51811b4c5b1b989f0cf5b3a4e248fc59915f50f29e9c05937ca80",
@@ -130,15 +138,21 @@ def verify_schedule(folder, run, schedule, docs, rgba):
     path = folder / run / (schedule + ".jsonl")
     header, rows, footer, raw = load_jsonl(path)
     git, sha, files = AFTER_GIT, AFTER_SHA, BINARIES
+    before, before_sha = BEFORE_GIT, BEFORE_SHA
     if run == "final":
         git, sha = FINAL_GIT, FINAL_DLL
         files = {name: spec for name, spec in BINARIES.items() if not name.startswith("final-")}
         files[f"final-{git[:7]}.dll"] = [11500544, sha]
+    elif run == "repeat":
+        before, before_sha = AFTER_GIT, AFTER_SHA
+        git, sha = UPDATED_GIT, UPDATED_DLL
+        files = {name: spec for name, spec in BINARIES.items() if not name.startswith("base-")}
+        files[f"final-{git[:7]}.dll"] = [UPDATED_SIZE, sha]
     expected = dict(schema="whole-2000-v1", start=header["start"], schedule=schedule,
-                    git=git, after_git=git, before_git=BEFORE_GIT,
+                    git=git, after_git=git, before_git=before,
                     manifest=MANIFEST_SHA, documents=2000, pages=40280, rounds=8,
                     width=640, breakdown=True, versions=VERSIONS, files=files,
-                    baseline_sha256=BEFORE_SHA, native_sha256=sha)
+                    baseline_sha256=before_sha, native_sha256=sha)
     if schedule == "fixed":
         expected["cpu"] = 6
     require(header == expected, f"{path}: unexpected protocol or runtime")
@@ -198,7 +212,7 @@ def focus_groups(rows, docs):
     return out
 
 
-def speed_check(rows, schedule):
+def speed_check(rows, schedule, baseline_unchanged):
     """Use only unchanged readers for a same-document host speed diagnostic."""
     ref_path = PREVIOUS / (schedule + ".jsonl")
     require(digest(ref_path) == PREVIOUS_CLOCKS[schedule], "previous timing identity")
@@ -208,7 +222,8 @@ def speed_check(rows, schedule):
     result = []
     for start, stop in ((0, split), (split, len(rows))):
         ratios = {}
-        for name in ("baseline", "pdfium", "mupdf"):
+        controls = ("baseline", "pdfium", "mupdf") if baseline_unchanged else ("pdfium", "mupdf")
+        for name in controls:
             here = series_for(rows[start:stop], "bitmap", name)
             there = series_for(old[start:stop], "bitmap", name)
             ratios[name] = median(x/y for x, y in zip(here, there))
@@ -302,12 +317,23 @@ def verify(folder):
     rgba, changes = check_regressions(folder, docs)
     final_path = ZOOM / "regression.jsonl"
     require(digest(final_path) == PINNED["regression.jsonl"], "wrong final regression")
-    summary = dict(manifest=MANIFEST_SHA, baseline=BEFORE_GIT,
+    updated_path = folder / "repeat" / "regression.jsonl"
+    require(digest(updated_path) == UPDATED_REGRESSION, "wrong updated regression")
+    summary = dict(manifest=MANIFEST_SHA,
+                   updated_regression=regression_checks(updated_path, docs, commit=UPDATED_GIT, binary=UPDATED_DLL),
                    final_regression=regression_checks(final_path, docs),
                    text_changes=changes, runs={})
+    pair = folder / "repeat" / "native-pair.jsonl"
+    require(digest(pair) == UPDATED_PAIR, "wrong updated pair")
+    require(digest(folder / "repeat" / "native-recheck.jsonl") == UPDATED_RECHECK, "wrong native recheck")
+    bins = (FINAL_DLL, UPDATED_DLL)
+    panel = numeric_sample(docs)
+    summary["updated_pair"] = check_pair(pair, panel, binaries=bins)
+    summary["updated_recheck"] = repeat_hotspots(pair, panel, folder / "repeat" / "native-recheck.jsonl", bins)
     canonical = None
     for name in TIMINGS:
-        report = {"candidate": FINAL_GIT if name == "final" else AFTER_GIT}
+        report = {"baseline": AFTER_GIT if name == "repeat" else BEFORE_GIT,
+                  "candidate": {"final": FINAL_GIT, "repeat": UPDATED_GIT, "resumed": AFTER_GIT}[name]}
         for sched in ("default", "fixed"):
             rows, info = verify_schedule(folder, name, sched, docs, rgba)
             hashes = [r["hashes"] for r in rows]
@@ -315,7 +341,8 @@ def verify(folder):
                 canonical = hashes
             require(hashes == canonical, f"{name}/{sched}: cross-run pixel mismatch")
             report[sched] = dict(record=info, measurements=measure(rows, docs),
-                                 focus=focus_groups(rows, docs), controls=speed_check(rows, sched))
+                                 focus=focus_groups(rows, docs),
+                                 controls=speed_check(rows, sched, name != "repeat"))
             if name != "resumed":
                 report[sched]["without_mupdf_diagnostics"] = without_diagnostics(rows, docs)
         require(utc_timestamp(report["default"]["record"]["end"], name) <=
@@ -338,11 +365,30 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, nargs="?", default=EVIDENCE)
     parser.add_argument("--write", action="store_true", help="regenerate summary and SHA256SUMS")
+    parser.add_argument("--native-pair", type=Path, nargs=4, metavar=("WORK", "PRIOR", "UPDATED", "OUT"))
+    parser.add_argument("--repeat-hotspots", type=Path, nargs=4, metavar=("WORK", "PRIOR", "UPDATED", "OUT"))
     args = parser.parse_args()
+    if args.native_pair or args.repeat_hotspots:
+        manifest = BASE / "manifest.json"
+        require(digest(manifest) == MANIFEST_SHA, "wrong manifest")
+        entries = json.loads(manifest.read_bytes())["documents"]
+        panel = numeric_sample(entries)
+        bins = (FINAL_DLL, UPDATED_DLL)
+        if args.native_pair:
+            run_pair(panel, *args.native_pair, binaries=bins)
+        if args.repeat_hotspots:
+            pair = EVIDENCE / "repeat" / "native-pair.jsonl"
+            require(digest(pair) == UPDATED_PAIR, "wrong selection panel")
+            *inputs, target = args.repeat_hotspots
+            repeat_hotspots(pair, panel, target, bins, repeat=inputs)
+        return
     folder = args.folder
     result = verify(folder)
     summary = (json.dumps(result, indent=2) + "\n").encode("utf-8")
     files = [f"{run}/{s}.jsonl" for run in TIMINGS for s in ("default", "fixed")]
+    files.append("repeat/regression.jsonl")
+    files.append("repeat/native-pair.jsonl")
+    files.append("repeat/native-recheck.jsonl")
     files.extend(f"{run}/{s}" for run in TIMINGS if run != "resumed" for s in ("execution.json", "progress.txt"))
     files.extend(f"regression-{k}.jsonl" for k in REGRESSIONS)
     checks = "".join(f"{digest(folder / file)}  {file}\n" for file in files)
@@ -352,7 +398,7 @@ def main():
             (folder / file).write_bytes(data)
         else:
             require((folder / file).read_bytes() == data, f"{file}: stale output")
-    print("Verified 2,000 PDFs / 40,280 pages per schedule and all three full-page text regressions.")
+    print("Verified 2,000 PDFs / 40,280 pages per schedule and all four full-page text regressions.")
     for name, report in result["runs"].items():
         for sched in ("default", "fixed"):
             print(f"{name}/{sched}: 192,000 valid timings, reader order and hashes verified")
