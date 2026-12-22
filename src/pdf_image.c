@@ -47,6 +47,7 @@ static int image_have_ssse3(void) {
 #endif
 typedef struct { exr_pdf_file *file; exr_error error; } image_reader;
 typedef enum { IMAGE_SOURCE,IMAGE_DISPLAY,IMAGE_INKS,IMAGE_PREVIEW,IMAGE_TILE } image_target;
+typedef enum { MASK_RGBA, MASK_GRAY_NEAREST, MASK_GRAY_BILINEAR } mask_storage;
 static int display_target(image_target target) {
   return target==IMAGE_DISPLAY || target==IMAGE_PREVIEW || target==IMAGE_TILE;
 }
@@ -508,7 +509,7 @@ static exr_status scan_preview(const unsigned char *data,size_t stride,unsigned 
 }
 static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t color,
                                  unsigned intent,exr_vector_texture **out,exr_raster_work *work,const exr_control *control,exr_error *e,
-                                 image_chain *chain,unsigned *kind,exr_bitmap *inks,int packed_parent) {
+                                 image_chain *chain,unsigned *kind,exr_bitmap *inks,mask_storage requested) {
   image_reader r={0}; uint32_t width,height,bits=1,id,filter=EXR_PDF_NONE,key[2*EXR_PDF_MAX_COLORANTS]={0}; unsigned channels=1,k,indexed=0,color_key=0;
   exr_pdf_image_buffer temporary={0};
   int stencil=0,interpolate=0; double decode[2*EXR_PDF_MAX_COLORANTS]={0,1}; exr_pdf_colorspace *space=NULL;
@@ -767,6 +768,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
     if(!inks->pixels) { exr_fail(&r.error,EXR_MEMORY,"PDF native ink allocation failed");goto done; }
   }
   int ycck_preview=0,bilevel=0,filtered=0,packed=0,transfer=0;
+  mask_storage child=MASK_RGBA;
   exr_pdf_color_space dev_space=exr_pdf_colorspace_device(space);
   int device_8bit=bits==8 && !stencil && !color_key &&
     (dev_space==EXR_PDF_DEVICE_GRAY || dev_space==EXR_PDF_DEVICE_RGB);
@@ -813,22 +815,27 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       width*2>=3*chain->scan.width && height*2>=3*chain->scan.height;
     bitmap.width=filtered ? chain->scan.width : width;
     bitmap.height=filtered ? chain->scan.height : height;
-    /* A strongly reduced, noninterpolated DeviceRGB or DeviceGray
-       figure uses only a fraction of its texels. Preserve source dimensions,
-       sample positions and any independent soft mask. A child may use
-       single-channel storage only when the parent can sample it directly. */
-    packed=chain->target==IMAGE_PREVIEW && identity && !interpolate && !indexed &&
-      codec==EXR_PDF_STREAM_RAW && !reduced && !inks && !filtered && (channels==1 || channels==3) &&
+    /* Even when color conversion or interpolation needs RGBA, a small
+       preview can sample an independent gray mask directly. Require
+       matching sampling modes and keep the full mask for matte removal. */
+    int minified=chain->target==IMAGE_PREVIEW && !indexed &&
+      codec==EXR_PDF_STREAM_RAW && !reduced && !inks && !filtered &&
       (size_t)width*height>=65536 && chain->scan.width && chain->scan.height &&
-      (size_t)width*height>8*(size_t)chain->scan.width*chain->scan.height &&
-      ((chain->depth==1 && soft) ||
-       (chain->depth==2 && packed_parent && mask==EXR_PDF_NONE && channels==1));
+      (size_t)width*height>8*(size_t)chain->scan.width*chain->scan.height;
+    if(minified && chain->depth==1 && soft) {
+      packed=identity && !interpolate && (channels==1 || channels==3);
+      if(packed) child=MASK_GRAY_NEAREST;
+      else if(!matte && !color_key && !stencil && bits==8 && channels==3)
+        child=interpolate ? MASK_GRAY_BILINEAR : MASK_GRAY_NEAREST;
+    } else if(minified && chain->depth==2 && identity && channels==1 && mask==EXR_PDF_NONE) {
+      packed=requested==(interpolate ? MASK_GRAY_BILINEAR : MASK_GRAY_NEAREST);
+    }
     bitmap.channels=4;bitmap.stride=bitmap.width*4;
     if(palette_rgb) { bitmap.pixels=reduced; reduced=NULL; }
   }
   if(mask!=EXR_PDF_NONE) {
     unsigned mask_kind=0;
-    if(decode_image(file,mask,resource_file,resources,0xffffffff,intent,&mask_texture,work,control,&r.error,chain,&mask_kind,NULL,packed)!=EXR_OK) goto done;
+    if(decode_image(file,mask,resource_file,resources,0xffffffff,intent,&mask_texture,work,control,&r.error,chain,&mask_kind,NULL,child)!=EXR_OK) goto done;
     if((soft && mask_kind!=1) || (!soft && mask_kind!=0)) goto invalid;
   }
   if(matte && (!mask_texture || mask_texture->bitmap.width!=width || mask_texture->bitmap.height!=height || mask_texture->mask)) goto invalid;
@@ -879,15 +886,15 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       }
     }
   } else {
-    int jpeg_rgba=codec==EXR_PDF_STREAM_JPEG && identity && !matte;
-    int fast_device_8bit=codec!=EXR_PDF_STREAM_JPEG && device_8bit;
+    int jpeg=codec==EXR_PDF_STREAM_JPEG;
+    int jpeg_rgba=jpeg && identity && !matte;
     int preview=display && chain->depth==1 && dev_space==EXR_PDF_DEVICE_CMYK &&
       ((codec==EXR_PDF_STREAM_RAW && !own_intent && !mask_texture) || (ycck_preview && !matte)) &&
       intent==1 && !color_key;
     if(!preview && exr_pdf_colorspace_prepare_image(space,resource_file,control,&r.error)!=EXR_OK) goto done;
     size_t row_cost=(size_t)width*(preview ? channels : stencil ? 1 : exr_pdf_colorspace_cost(space));
     unsigned char (*matte_lut)[3][256]=NULL;
-    if(fast_device_8bit && matte && !packed) matte_lut=malloc(256*sizeof(*matte_lut));
+    if(device_8bit && matte && !packed) matte_lut=malloc(256*sizeof(*matte_lut));
     if(jpeg_rgba || packed) {
       /* Charge each row even if the texture can take ownership directly.
          Borrowed streams must be copied before the operation ends. */
@@ -951,7 +958,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
         }
         for(;x<width;x++) memcpy(p+4*x,colors[(s[x>>3]>>(7-(x&7)))&1],4);
       }
-    } else if(fast_device_8bit && !matte) {
+    } else if(!jpeg && device_8bit && !matte) {
       unsigned char lut[3][256];
       uint32_t gray_rgba[256];
       int copy_rgb=channels==3 && identity,copy_gray=channels==1 && identity;
@@ -1001,22 +1008,28 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
           }
         }
       }
-    } else if(fast_device_8bit && matte && matte_lut) {
+    } else if(matte_lut) {
+      /* A decoded JPEG already occupies the destination RGBA rows.
+         Read each channel before replacing it, and keep opaque identity
+         samples intact. Raw streams use the original component stride. */
+      unsigned step=jpeg ? 4 : channels;
+      int keep_opaque=jpeg && identity;
       unsigned char matte_ready[256]={0};
       uint32_t opaque_black;
       { unsigned char z[4]={0,0,0,255}; memcpy(&opaque_black,z,4); }
       for(y=0;y<height;y++) {
-        const unsigned char *s=bytes+y*row;
         const unsigned char *m=mask_texture->bitmap.pixels+y*mask_texture->bitmap.stride;
         unsigned char *p=bitmap.pixels+y*bitmap.stride;
+        const unsigned char *s=jpeg ? p : bytes+y*row;
         unsigned last_ma=256;
         unsigned char (*mlut)[256]=NULL;
         if(!(y&63) && exr_control_cancel(control,&r.error)!=EXR_OK) { free(matte_lut); goto done; }
         if(!exr_vector_work(work,row_cost)) { free(matte_lut); exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }
         if(channels==3) {
-          for(x=0;x<width;x++,s+=3,m+=4,p+=4) {
+          for(x=0;x<width;x++,s+=step,m+=4,p+=4) {
             unsigned ma=m[0];
             if(!ma) { memcpy(p,&opaque_black,4); continue; }
+            if(keep_opaque && ma==255) continue;
             if(ma!=last_ma) {
               if(!matte_ready[ma]) {
                 double a=ma/255.;
@@ -1037,9 +1050,10 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
             p[0]=mlut[0][s[0]]; p[1]=mlut[1][s[1]]; p[2]=mlut[2][s[2]]; p[3]=255;
           }
         } else {
-          for(x=0;x<width;x++,s++,m+=4,p+=4) {
+          for(x=0;x<width;x++,s+=step,m+=4,p+=4) {
             unsigned ma=m[0],g;
             if(!ma) { memcpy(p,&opaque_black,4); continue; }
+            if(keep_opaque && ma==255) continue;
             if(ma!=last_ma) {
               if(!matte_ready[ma]) {
                 double a=ma/255.; unsigned raw;
@@ -1089,12 +1103,14 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
         }
       }
     } else {
-      int batch=!preview && !stencil && !color_key && (!inks || !inks->pixels) && exr_pdf_colorspace_can_batch(space);
+      int large_rgb=channels==3 && bits==8 && (size_t)width*height>=256*1024;
+      int batch=!preview && !stencil && !color_key && (!inks || !inks->pixels) &&
+        (exr_pdf_colorspace_can_batch(space) || (large_rgb && !matte && exr_pdf_colorspace_calrgb(space)));
       /* Large RGB figures revisit colors across many scanlines. Reserve
          more slots only when the image chain has room for the table. */
       int unchanged=0;
       unsigned memo_bits=MEMO_BITS;
-      if(batch && channels==3 && bits==8 && (size_t)width*height>=256*1024 &&
+      if(batch && large_rgb &&
          (1u<<RGB_MEMO_BITS)*sizeof(*memo)<=(size_t)128*1024*1024-chain->live) memo_bits=RGB_MEMO_BITS;
       if(matte ? batch && channels*bits<=56 : channels*bits<=64)
         memo=calloc(1u<<memo_bits,batch && channels==3 && bits==8 && !matte ? sizeof(rgb_memo) : sizeof(*memo));
@@ -1401,7 +1417,7 @@ static exr_status load_cached(exr_pdf_file *file,uint32_t image,exr_pdf_file *re
 #ifdef EXR_ENABLE_DIAG_BENCH
   double started=cache && cache->profile ? exr_pdf_diag_ms() : 0;
 #endif
-  status=decode_image(file,image,resource_file,resources,color,intent,out,work,control,e,&chain,&kind,inks,0);
+  status=decode_image(file,image,resource_file,resources,color,intent,out,work,control,e,&chain,&kind,inks,MASK_RGBA);
 #ifdef EXR_ENABLE_DIAG_BENCH
   if(cache && cache->profile) cache->stats.decode_ms+=exr_pdf_diag_ms()-started;
   if(cache && cache->profile && exr_pdf_diag_trace) { const exr_vector_texture *t=status==EXR_OK ? *out : NULL;

@@ -521,6 +521,9 @@ int exr_pdf_colorspace_rgb8_levels(const exr_pdf_colorspace *s,const double *dec
 int exr_pdf_colorspace_can_batch(const exr_pdf_colorspace *s) {
   return s && (s->kind==SPACE_CMYK || s->kind==SPACE_ICC) && s->icc;
 }
+int exr_pdf_colorspace_calrgb(const exr_pdf_colorspace *s) {
+  return s && s->kind==SPACE_CALRGB;
+}
 int exr_pdf_colorspace_display_batch_u8(const exr_pdf_colorspace *s,const double *samples,size_t count,
   unsigned char *rgb_u8,unsigned intent,exr_error *error,exr_status *out_status) {
 #ifdef EXR_ENABLE_ICC
@@ -547,8 +550,17 @@ int exr_pdf_colorspace_rgb8_batch_u8(const exr_pdf_colorspace *s,const double *d
 }
 exr_status exr_pdf_colorspace_rgb_batch(const exr_pdf_colorspace *s,double *samples,size_t count,double *rgb,
   unsigned intent,exr_error *error) {
-  if(!exr_pdf_colorspace_can_batch(s) || !count || count>EXR_PDF_COLOR_BATCH)
-    return exr_fail(error,EXR_ARGUMENT,"Invalid ICC color batch");
+  if(!count || count>EXR_PDF_COLOR_BATCH || (!exr_pdf_colorspace_can_batch(s) && !exr_pdf_colorspace_calrgb(s)))
+    return exr_fail(error,EXR_ARGUMENT,"Invalid PDF color batch");
+  /* A CalRGB image batches cache misses only. Preserve the original
+     gamma, matrix and transfer operations for each distinct sample. */
+  if(s->kind==SPACE_CALRGB) {
+    for(size_t i=0;i<count;i++) {
+      exr_status status=exr_pdf_colorspace_rgb_intent(s,samples+3*i,rgb+3*i,intent,error);
+      if(status!=EXR_OK) return status;
+    }
+    return EXR_OK;
+  }
   /* DeviceCMYK already has the unit range enforced by transform_input. */
   if(s->kind==SPACE_ICC) for(size_t i=0;i<count;i++) for(unsigned k=0;k<s->components;k++) {
     double *sample=samples+i*s->components+k;

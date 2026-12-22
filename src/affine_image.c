@@ -87,7 +87,14 @@ static void sample(const exr_bitmap *b,double u,double v,int interpolate,double 
     nearest_texel(b,x,y,out);
   } else {
     image_tap x=bilinear_tap(u,b->width),y=bilinear_tap(v,b->height);
-    bilinear_sample(b->pixels+(size_t)y.first*b->stride,b->pixels+(size_t)y.second*b->stride,x,y.fraction,out);
+    const unsigned char *a=b->pixels+(size_t)y.first*b->stride,*c=b->pixels+(size_t)y.second*b->stride;
+    if(b->channels==1) {
+      /* Expand only the four mask texels. Reuse the RGBA arithmetic,
+         including the order of accumulation of the alpha weights. */
+      unsigned char p=a[x.first],q=a[x.second],r=c[x.first],s=c[x.second];
+      unsigned char taps[16]={p,p,p,255,q,q,q,255,r,r,r,255,s,s,s,255};
+      bilinear_sample(taps,taps+8,(image_tap){x.fraction,0,1},y.fraction,out);
+    } else bilinear_sample(a,c,x,y.fraction,out);
   }
 }
 static void texture_sample(const exr_vector_texture *texture,double u,double v,double out[4],double *shape,unsigned flags) {
@@ -1362,13 +1369,16 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
       inks->height!=source->bitmap.height || overlap(target,inks) || source->has_matte))
     return exr_fail(e,EXR_ARGUMENT,"Invalid native CMYK image samples");
   if(inks && (!state || !state->cmyk_pixels)) inks=NULL;
+  int gray_mask=packed && source->bitmap.channels==4 && !source->has_matte &&
+    source->mask && source->mask_mode==1 && !source->mask->mask && !source->mask->has_matte &&
+    source->interpolate==source->mask->interpolate && source->mask->bitmap.channels==1;
   while(layer) {
     if(depth==16) return exr_fail(e,EXR_LIMIT,"Affine image mask depth exceeds 16");
     for(i=0;i<depth;i++) if(layers[i]==layer) return exr_fail(e,EXR_ARGUMENT,"Cyclic affine image mask");
-    /* Only the private preview entry may supply a packed root and a
-       single-channel soft mask. All public image layers require RGBA. */
+    /* Only private previews can use a packed root or a gray soft mask.
+       All public image layers still require RGBA. */
     if(!storage(&layer->bitmap,packed) ||
-       (layer->bitmap.channels!=4 && (!packed || layer->interpolate || (depth && layer->has_matte) ||
+       (layer->bitmap.channels!=4 && (!packed || (layer->interpolate && !gray_mask) || (depth && layer->has_matte) ||
         (depth && (depth!=1 || source->mask_mode!=1 || layer->bitmap.channels!=1)))) ||
        overlap(target,&layer->bitmap) ||
        (layer->mask && layer->mask_mode!=1 && layer->mask_mode!=2)) return exr_fail(e,EXR_ARGUMENT,"Invalid affine image layer");
@@ -1382,7 +1392,7 @@ EXR_WEB_MINSIZE exr_status exr_vector_texture_blend_inks(exr_bitmap *target,cons
   paired_nearest=!inks && !source->interpolate && (!source->has_matte || packed) && source->mask &&
     !source->mask->interpolate && !source->mask->mask && source->bitmap.width==source->mask->bitmap.width &&
     source->bitmap.height==source->mask->bitmap.height;
-  if(packed && (source->bitmap.channels==4 || source->mask_mode!=1 || !source->mask ||
+  if(packed && !gray_mask && (source->bitmap.channels==4 || source->mask_mode!=1 || !source->mask ||
                 (source->has_matte && !paired_nearest)))
     return exr_fail(e,EXR_ARGUMENT,"Invalid packed image layers");
   for(i=0;i<6;i++) if(!isfinite(m[i]) || fabs(m[i])>1e7) return exr_fail(e,EXR_ARGUMENT,"Invalid affine image transform");

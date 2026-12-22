@@ -347,6 +347,7 @@ exr_status exr_pdf_colorspace_rgb(const exr_pdf_colorspace *space,const double *
 exr_status exr_pdf_colorspace_rgb_intent(const exr_pdf_colorspace *space,const double *values,double rgb[3],unsigned intent,exr_error *error);
 #define EXR_PDF_COLOR_BATCH 64u
 int exr_pdf_colorspace_can_batch(const exr_pdf_colorspace *space);
+int exr_pdf_colorspace_calrgb(const exr_pdf_colorspace *space);
 typedef struct { uint16_t byte[3][256]; } exr_rgb8_levels;
 int exr_pdf_colorspace_rgb8_levels(const exr_pdf_colorspace *space,const double *decode,
   unsigned intent,exr_rgb8_levels *levels);

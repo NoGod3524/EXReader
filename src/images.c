@@ -492,6 +492,24 @@ done:
   }
   return exr_fail(e,EXR_OK,"");
 }
+#if defined(STBI_SSE2)
+/* Sum four or eight RGBA pixels in 16-bit lanes. A complete output box
+   adds at most 8 * 8 * 255 per lane, so adding rows as uint64_t cannot
+   carry into another channel. */
+static uint64_t jpeg_box_sum(const unsigned char *p,unsigned step) {
+  const __m128i zero=_mm_setzero_si128();
+  __m128i v=_mm_loadu_si128((const __m128i *)p);
+  __m128i sum=_mm_add_epi16(_mm_unpacklo_epi8(v,zero),_mm_unpackhi_epi8(v,zero));
+  if(step==8) {
+    v=_mm_loadu_si128((const __m128i *)(p+16));
+    sum=_mm_add_epi16(sum,_mm_add_epi16(_mm_unpacklo_epi8(v,zero),_mm_unpackhi_epi8(v,zero)));
+  }
+  sum=_mm_add_epi16(sum,_mm_srli_si128(sum,8));
+  uint64_t lanes;
+  _mm_storel_epi64((__m128i *)&lanes,sum);
+  return lanes;
+}
+#endif
 /* PDF display-only box reduction. The caller has already enforced PDF display
    admission limits. stb still stages full component planes inside the existing
    128 MiB image allocation budget, but reconstruction and averaging are row-wise
@@ -573,6 +591,15 @@ exr_status exr_pdf_jpeg_reduce_rgb(const void *data,size_t size,uint32_t width,u
         rgba[x*4+2]=planes[2][x]; rgba[x*4+3]=255;
       }
     } else jpeg->YCbCr_to_RGB_kernel(rgba,planes[0],planes[1],planes[2],(int)width,4);
+#if defined(STBI_SSE2)
+    if(step==4 || step==8) {
+      for(x=0;x+step<=width;x+=step) sums[rx++]+=jpeg_box_sum(rgba+4*x,step);
+      for(;x<width;x++) {
+        const unsigned char *p=rgba+4*x;
+        sums[rx]+=p[0]|((uint64_t)p[1]<<16)|((uint64_t)p[2]<<32);
+      }
+    } else
+#endif
     for(x=0;x<width;x++) {
       uint64_t *s=sums+(size_t)rx*3; unsigned char *p=rgba+(size_t)x*4;
       s[0]+=p[0]; s[1]+=p[1]; s[2]+=p[2];
@@ -587,6 +614,17 @@ exr_status exr_pdf_jpeg_reduce_rgb(const void *data,size_t size,uint32_t width,u
         uint64_t area=(uint64_t)nx*sy;
         uint64_t *s=sums+(size_t)ox*3;
         unsigned char *dst=output+((size_t)ry*rw+ox)*3;
+#if defined(STBI_SSE2)
+        if(step==4 || step==8) {
+          uint64_t lanes=sums[ox];
+          unsigned count=nx*sy;
+          for(k=0;k<3;k++) {
+            unsigned channel=(unsigned)(lanes>>(16*k))&65535;
+            dst[k]=(unsigned char)((channel+count/2)/count);
+          }
+          continue;
+        }
+#endif
         dst[0]=(unsigned char)((s[0]+area/2)/area);
         dst[1]=(unsigned char)((s[1]+area/2)/area);
         dst[2]=(unsigned char)((s[2]+area/2)/area);
