@@ -49,6 +49,12 @@ UPDATED_PAIR = "a91c6d342b1610d765b36cb4a476898bab9987c37f70e9a2b17852b592679e48
 UPDATED_RECHECK = "f2857c1c3f9d8b9a8835a936bc61364dff71983008cc840bd99a459bdc3b728d"
 
 TIMINGS = {
+    "repeat": {
+        "default": "1749ef0c4b79c085c33b1b6d4d3409cefb1644eaba2bc5a76b7b980dab2bdf76",
+        "fixed": "e86c3e3226b7ccc3851522934fd326354dd627c2d74ec19f3cdbd9a873df6394",
+        "progress.txt": "13e0caa9d9c6ffb6fee85ea88fe64ce6e2e02e838b3ccbd5f76b9c7738afe4b5",
+        "execution.json": "1444843b6c2ed3a6d98ce95b56a2a5170d3d9e2082563729e435e5fff4eb01dd",
+    },
     "final": {
         "default": "2a99981a84a51811b4c5b1b989f0cf5b3a4e248fc59915f50f29e9c05937ca80",
         "fixed": "eed4c8ef31d37a43dc839657cf988f114722de1dd334e7fad975b5ebf8691393",

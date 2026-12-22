@@ -7,6 +7,105 @@ uses two native EXReader revisions, PDFium and MuPDF on the same input.
 The [zoom and selection results](../zoom-20261221/README.md) also compare
 `8c34a4c` and `9eff37d` directly across 400 Office and CJK documents.
 
+## Uninterrupted comparison of `8c34a4c` and `86785e4`
+
+This run compares `8c34a4c` (baseline) with `86785e4` (candidate). The
+[process record](repeat/execution.json) and [progress log](repeat/progress.txt)
+cover both schedules in one process. It finished with exit code zero.
+In the tables, each timing cell gives P50 / P95 / P99 in milliseconds.
+Paired wins count PDFs where the candidate beat both PDFium and MuPDF.
+
+Across ten categories, the candidate beat both reference readers in all
+120 comparisons of P95 and P99 for first page, whole-document bitmap and
+RGBA delivery under two schedules. The smallest lead was 3.00% at the
+default-schedule P99 for the first page of scientific papers. The same
+rank can correspond to different documents in each reader.
+
+### Default scheduling
+
+[Raw results](repeat/default.jsonl) cover 2026-12-22 04:40:52 to 2026-12-22 08:18:55 UTC.
+
+| Group | Baseline | Candidate | PDFium | MuPDF | Paired wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Whole RGBA | 62.85 / 408.09 / 701.05 | 59.09 / 382.12 / 639.57 | 117.63 / 567.12 / 1,148.02 | 125.67 / 572.96 / 1,112.64 | 1,935/2,000 |
+| Bitmap | 57.03 / 385.65 / 678.11 | 52.79 / 366.00 / 621.45 | 78.01 / 497.92 / 954.72 | 80.40 / 472.17 / 903.79 | 1,811/2,000 |
+| First page | 8.65 / 24.78 / 45.14 | 8.26 / 24.49 / 44.08 | 14.43 / 33.14 / 49.84 | 16.89 / 52.11 / 66.09 | 1,887/2,000 |
+| Office bitmap | 34.75 / 43.44 / 47.20 | 27.73 / 33.83 / 36.00 | 44.42 / 52.09 / 57.62 | 43.18 / 50.02 / 52.90 | 200/200 |
+| Office first page | 7.63 / 8.23 / 8.38 | 7.02 / 7.57 / 7.78 | 15.37 / 16.59 / 17.21 | 16.24 / 17.55 / 17.84 | 200/200 |
+| CJK bitmap | 166.34 / 567.86 / 877.45 | 134.58 / 482.54 / 682.81 | 171.07 / 639.89 / 1,098.44 | 219.50 / 678.69 / 1,043.73 | 197/200 |
+| CJK first page | 12.03 / 14.35 / 15.62 | 11.49 / 14.54 / 15.18 | 14.20 / 16.66 / 17.15 | 39.29 / 57.02 / 59.32 | 195/200 |
+| Large bitmap | 143.31 / 203.48 / 237.47 | 137.13 / 172.08 / 221.86 | 168.43 / 230.39 / 382.46 | 143.93 / 239.22 / 383.59 | 142/150 |
+| Large first page | 9.66 / 16.81 / 17.51 | 8.96 / 15.89 / 16.41 | 13.13 / 22.91 / 24.79 | 14.46 / 24.50 / 26.42 | 149/150 |
+| Science bitmap | 128.86 / 401.84 / 625.37 | 117.61 / 387.54 / 607.20 | 153.80 / 449.21 / 1,013.43 | 194.97 / 513.72 / 1,229.51 | 253/300 |
+| Science first page | 12.28 / 34.72 / 70.70 | 11.76 / 36.18 / 69.93 | 18.93 / 41.72 / 97.64 | 23.54 / 47.15 / 72.09 | 255/300 |
+
+### Logical CPU 6
+
+[Raw results](repeat/fixed.jsonl) cover 2026-12-22 08:18:55 to 2026-12-22 12:24:29 UTC.
+
+| Group | Baseline | Candidate | PDFium | MuPDF | Paired wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Whole RGBA | 71.35 / 456.16 / 776.65 | 67.67 / 429.18 / 727.48 | 131.60 / 666.82 / 1,364.68 | 139.79 / 653.65 / 1,253.73 | 1,933/2,000 |
+| Bitmap | 65.02 / 437.46 / 761.50 | 62.80 / 420.31 / 710.14 | 88.29 / 599.58 / 1,122.14 | 94.00 / 554.70 / 1,052.10 | 1,853/2,000 |
+| First page | 9.85 / 27.28 / 49.14 | 9.28 / 26.82 / 47.51 | 16.29 / 36.83 / 60.63 | 18.39 / 61.25 / 74.71 | 1,897/2,000 |
+| Office bitmap | 38.80 / 49.24 / 50.77 | 31.88 / 39.33 / 40.52 | 49.86 / 58.73 / 65.66 | 49.08 / 56.26 / 59.61 | 200/200 |
+| Office first page | 8.07 / 8.50 / 8.68 | 7.44 / 7.91 / 8.07 | 16.73 / 17.49 / 17.88 | 17.99 / 18.59 / 18.88 | 200/200 |
+| CJK bitmap | 192.82 / 643.64 / 1,032.19 | 160.83 / 542.52 / 811.54 | 198.98 / 753.29 / 1,314.45 | 253.40 / 784.12 / 1,199.35 | 196/200 |
+| CJK first page | 13.31 / 15.52 / 16.75 | 13.03 / 15.32 / 16.31 | 16.04 / 18.02 / 19.65 | 44.14 / 63.88 / 65.75 | 198/200 |
+| Large bitmap | 168.65 / 218.88 / 244.66 | 160.81 / 191.77 / 238.04 | 199.93 / 264.64 / 442.09 | 171.90 / 272.26 / 450.69 | 143/150 |
+| Large first page | 10.24 / 17.41 / 18.19 | 9.81 / 16.58 / 17.20 | 13.97 / 27.00 / 27.74 | 16.11 / 28.95 / 29.50 | 150/150 |
+| Science bitmap | 144.89 / 447.43 / 706.19 | 136.06 / 439.37 / 688.82 | 179.15 / 519.87 / 1,189.08 | 227.25 / 614.80 / 1,546.05 | 249/300 |
+| Science first page | 13.97 / 42.05 / 70.44 | 13.03 / 40.65 / 66.45 | 20.97 / 47.32 / 104.33 | 25.84 / 52.15 / 94.20 | 254/300 |
+
+### Paired changes and losses
+
+Changes are the median percentage differences from the baseline on the
+same documents. Negative values mean less time. The last column counts
+files slower than at least one reference reader under both schedules.
+
+| Group | Default change | CPU 6 change | Persistent losses |
+| --- | ---: | ---: | ---: |
+| Office bitmap | -20.44% | -18.10% | 0 |
+| Office first page | -8.18% | -7.71% | 0 |
+| CJK bitmap | -17.26% | -15.38% | 3 |
+| CJK first page | -2.26% | -2.70% | 0 |
+| Large bitmap | -6.45% | -5.53% | 6 |
+| Large first page | -4.91% | -5.81% | 0 |
+
+Across all categories, 91 PDFs took at least as long as the faster
+reference on the first page under both schedules. This count was 132 for
+bitmap delivery and 60 for RGBA. The counts for trailing both references
+on both schedules were 11, 33 and 7 respectively. Three CJK bitmap cases
+recurred (`rieti-0014`, `rieti-0034` and `rieti-0193`), along with six
+price tables (`prices-0034`, `prices-0036`, `prices-0085`, `prices-0197`,
+`prices-0216` and `prices-0273`).
+
+Against the earlier EXReader baseline `8c34a4c`, 13 of the 120 category
+percentiles increased. Nine were first-page measurements. The other
+four were the forms category at default scheduling for both whole-document
+metrics. The largest increases were forms bitmap P95 (41.82 to 45.36 ms)
+and engineering first-page P99 (68.98 to 73.75 ms). First-page P99 for
+textbooks increased under both schedules. These figures compare the
+independent rankings for each reader. The raw results above contain all
+eight rounds used to calculate each document's median.
+
+### MuPDF diagnostic check
+
+The main tables include all 2,000 PDFs. MuPDF reported a colour profile
+error on `indot-0100` and `indot-0086` and a missing `gs0` graphics state
+on `acl24-0111`. It returned repeatable page pixels in each case.
+The table below excludes those three documents for all four readers,
+leaving 1,997 PDFs and 40,252 pages. Cells show P95 / P99 in ms.
+
+| Schedule | Metric | Baseline | Candidate | PDFium | MuPDF |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Default | Bitmap | 386.07 / 681.93 | 370.49 / 628.72 | 500.30 / 968.24 | 473.03 / 905.07 |
+| Default | First page | 24.78 / 45.23 | 24.49 / 44.71 | 33.19 / 51.11 | 52.13 / 66.10 |
+| Default | Whole RGBA | 410.63 / 722.38 | 390.07 / 650.58 | 571.43 / 1,155.62 | 573.47 / 1,148.59 |
+| CPU 6 | Bitmap | 438.25 / 780.95 | 420.40 / 731.56 | 602.86 / 1,139.16 | 556.60 / 1,052.63 |
+| CPU 6 | First page | 27.28 / 50.76 | 26.82 / 48.35 | 36.83 / 61.16 | 61.26 / 77.15 |
+| CPU 6 | Whole RGBA | 466.48 / 798.98 | 433.94 / 749.71 | 669.71 / 1,366.92 | 654.69 / 1,305.24 |
+
 ## Native comparison of `9eff37d` and `86785e4`
 
 The [400-document report](repeat/README.md) records eight alternating
@@ -247,11 +346,19 @@ prepared corpus root and `$out` to a new result directory. The header
 of each JSONL lists the matching binary names, sizes and SHA-256 values.
 
 ```powershell
-$beforeGit = "e4cc6880c01cde709aba8a72b1aa373cf624003d"
-$afterGit = "9eff37de8ec5bf886987be07d39c461a57b20163"
-# For the earlier candidate use 8c34a4c74478e351777a8195ebfa5ff9faea0b85
+$beforeGit = "8c34a4c74478e351777a8195ebfa5ff9faea0b85"
+$afterGit = "86785e43c10941150aa59b4ab8226b031f384ecc"
 python -B -X utf8 "$repo/tools/production_corpus/whole_2000.py" $work --before $baseline --after $candidate --out-dir $out --status "$out/status.txt" --regression "$repo/docs/validation/blind-2/regression-widefill.jsonl" --before-git $beforeGit --after-git $afterGit --rounds 8 --cpu 6
 ```
+
+The two older comparisons used
+`e4cc6880c01cde709aba8a72b1aa373cf624003d` as the baseline and
+`8c34a4c74478e351777a8195ebfa5ff9faea0b85` or
+`9eff37de8ec5bf886987be07d39c461a57b20163` as the candidate.
+The [400-document comparison](repeat/README.md) uses the intermediate
+revision `9eff37d` as its baseline. The [parallel experiment](../page-workers-20261222/README.md)
+uses the candidate on a separate 40-document panel. The four-reader
+measurements here use serial page delivery throughout.
 
 Clock values depend on the host. The verifier checks identities and
 timings in the archived records. A new timing run will have its own

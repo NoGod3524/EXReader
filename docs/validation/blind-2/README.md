@@ -15,6 +15,10 @@ The [four-reader report](whole-20261221/README.md) compares whole-document
 bitmap and RGBA delivery with first-page latency. It separates continuous
 measurements from resumed runs, reports losses for Office, CJK, science
 and large PDFs, and checks how MuPDF diagnostics affect the comparison.
+Its latest run compares `8c34a4c` and `86785e4` over 2,000 documents and
+40,280 pages under both Windows scheduling settings. The
+[Office and CJK comparison](whole-20261221/repeat/README.md) isolates
+the changes since `9eff37d` on 400 documents.
 
 ## Native rendering and CJK selection · 2026-12-21 UTC
 
