@@ -1051,6 +1051,104 @@ static void magnified_nearest_equivalence(void) {
     CHECK(exr_vector_texture_paint(&dst,&image,m,opacity,NULL,&u,NULL,&error)==EXR_LIMIT);
   }
 }
+static void nearest_stencil_equivalence(void) {
+  unsigned char white[4]={255,255,255,255};
+  exr_vector_texture unit={.bitmap={1,1,4,white,4}};
+  /* Exhaustive check of all 4-tap alpha sums 0..1020 with identical RGB
+     (including asum=1 rounding to alpha 0) over varied dst alphas. */
+  {
+    enum { SW=128,SH=32,TW=64,TH=16,SS=SW*4+3,TD=TW*4+5 };
+    unsigned char src[SH*SS],a[TH*TD],b[TH*TD],initial[TH*TD];
+    exr_bitmap dst={TW,TH,TD,a,4},ref={TW,TH,TD,b,4};
+    exr_vector_texture image={.bitmap={SW,SH,SS,src,4}};
+    const double m[6]={TW,0,0,TH,0,0};
+    memset(initial,0x5a,sizeof(initial));
+    for(unsigned y=0;y<TH;y++) for(unsigned x=0;x<TW;x++) {
+      unsigned sum=y*TW+x,rem=sum<=1020 ? sum : 1020;
+      unsigned char r=(unsigned char)((x*17+y*29+13)&255);
+      unsigned char g=(unsigned char)((x*43+y*7+91)&255);
+      unsigned char bl=(unsigned char)((x*3+y*53+211)&255);
+      for(unsigned sy=0;sy<2;sy++) for(unsigned sx=0;sx<2;sx++) {
+        unsigned take=rem>255 ? 255 : rem; rem-=take;
+        unsigned char *p=src+(size_t)(2*y+sy)*SS+(size_t)(2*x+sx)*4;
+        p[0]=r; p[1]=g; p[2]=bl; p[3]=(unsigned char)take;
+      }
+      unsigned char *d=initial+(size_t)y*TD+(size_t)x*4;
+      d[0]=(unsigned char)(x*31+y*11); d[1]=(unsigned char)(x*7+y*41); d[2]=(unsigned char)(x*59+y*19);
+      d[3]=x%3==0 ? 255 : x%3==1 ? 0 : (unsigned char)(1+((x*17+y*23)%254));
+    }
+    memcpy(a,initial,sizeof(a)); memcpy(b,initial,sizeof(b));
+    exr_raster_work u={0},v={0};
+    image.mask=NULL;
+    OK(exr_vector_texture_blend(&dst,&image,m,1,NULL,EXR_BLEND_NORMAL,NULL,&u,NULL,&error));
+    image.mask=&unit; image.mask_mode=2;
+    OK(exr_vector_texture_blend(&ref,&image,m,1,NULL,EXR_BLEND_NORMAL,NULL,&v,NULL,&error));
+    CHECK(u.used>0 && v.used==u.used+(size_t)TW*TH*12 && !memcmp(a,b,sizeof(a)));
+  }
+  /* Minified halftone stencils (0xAA, 0x55, 0x11), magnified repeated rows
+     over row-varying backgrounds, clips, flips, off-target edges, alpha<1,
+     non-normal blend mode, non-stencil mixed RGB (including transparent tap
+     with different RGB), opaque photo, budget limit and cancellation order. */
+  {
+    enum { SW=24,SH=12,TW=29,TH=21,SS=SW*4+3,TD=TW*4+5 };
+    static const unsigned char halftone[3]={0xAA,0x55,0x11};
+    static const double placements[][4]={{6,3,0,0},{-6.2,3.1,12.4,1.2},{48,42,-2.5,-3.5},{11.5,-9.5,4.25,18.75}};
+    unsigned char src[SH*SS],a[TH*TD],b[TH*TD],initial[TH*TD],mask[TW*TH];
+    exr_bitmap dst={TW,TH,TD,a,4},ref={TW,TH,TD,b,4},clip={TW,TH,TW,mask,1};
+    exr_vector_texture image={.bitmap={SW,SH,SS,src,4}};
+    for(unsigned i=0;i<TW*TH;i++) mask[i]=i%5==0 ? 255 : i%5==1 ? 0 : (unsigned char)(1+(i*53)%254);
+    for(unsigned kind=0;kind<5;kind++) for(unsigned trial=0;trial<16;trial++) {
+      const double *p=placements[trial&3],m[6]={p[0],0,0,p[1],p[2],p[3]};
+      double opacity=trial&4 ? .63 : 1;
+      exr_blend_mode mode=trial&8 ? EXR_BLEND_MULTIPLY : EXR_BLEND_NORMAL;
+      const exr_bitmap *cover=(trial&1) && !(kind==2 && !(trial&4)) ? &clip : NULL;
+      for(unsigned y=0;y<SH;y++) for(unsigned x=0;x<SW;x++) {
+        unsigned char *q=src+(size_t)y*SS+(size_t)x*4;
+        if(kind<2) {
+          /* Stencil: constant RGB with 0/255 halftone alpha (including zero-alpha row). */
+          unsigned byte=kind==0 ? halftone[(x/8+y)%3] : ((y&2) ? 0x00 : 0xFF);
+          unsigned bit=(byte>>(7-(x&7)))&1;
+          q[0]=17; q[1]=139; q[2]=223; q[3]=bit ? 255 : 0;
+        } else if(kind==2) {
+          /* Magnified mixed stencil + partial alpha with transparent bands. */
+          q[0]=93; q[1]=41; q[2]=207;
+          q[3]=y<3 ? 0 : y<6 ? 255 : (unsigned char)((x*37+y*61)%256);
+        } else if(kind==3) {
+          /* Non-stencil: different RGB including transparent tap with distinct RGB. */
+          q[0]=(unsigned char)(x*43+y*19); q[1]=(unsigned char)(x*11+y*71); q[2]=(unsigned char)(x*29+y*5);
+          q[3]=(x+y)%3==0 ? 0 : (x+y)%3==1 ? 255 : (unsigned char)(1+((x*17+y*31)%254));
+        } else {
+          /* Non-stencil fully opaque photo. */
+          q[0]=(unsigned char)(x*17+y*53); q[1]=(unsigned char)(x*67+y*13); q[2]=(unsigned char)(x*31+y*97);
+          q[3]=255;
+        }
+      }
+      /* Distinct background per row so invalid row copying is caught. */
+      memset(initial,0x5a,sizeof(initial));
+      for(unsigned y=0;y<TH;y++) for(unsigned x=0;x<TW;x++) {
+        unsigned char *d=initial+(size_t)y*TD+(size_t)x*4;
+        d[0]=(unsigned char)(y*11+x*29+trial); d[1]=(unsigned char)(y*37+x*7+trial*3);
+        d[2]=(unsigned char)(y*53+x*13+trial*7);
+        d[3]=y%4==0 ? 0 : y%4==1 ? 255 : (unsigned char)(1+((y*19+x*41)%254));
+      }
+      memcpy(a,initial,sizeof(a)); memcpy(b,initial,sizeof(b));
+      exr_raster_work u={0},v={0};
+      image.mask=NULL;
+      OK(exr_vector_texture_blend(&dst,&image,m,opacity,cover,mode,NULL,&u,NULL,&error));
+      image.mask=&unit; image.mask_mode=2;
+      OK(exr_vector_texture_blend(&ref,&image,m,opacity,cover,mode,NULL,&v,NULL,&error));
+      CHECK(u.used>0 && v.used>u.used && (v.used-u.used)%12==0 && !memcmp(a,b,sizeof(a)));
+      if(kind==0 && trial==0) {
+        u.limit=u.used-1; u.used=0; image.mask=NULL;
+        CHECK(exr_vector_texture_blend(&dst,&image,m,opacity,cover,mode,NULL,&u,NULL,&error)==EXR_LIMIT);
+        unsigned calls=0; exr_control control={.cancelled=cancel,.context=&calls};
+        memcpy(a,initial,sizeof(a)); u=(exr_raster_work){0};
+        CHECK(exr_vector_texture_blend(&dst,&image,m,opacity,cover,mode,NULL,&u,&control,&error)==EXR_CANCELLED);
+        CHECK(calls==3 && u.used==6*12 && !memcmp(a,b,TD) && !memcmp(a+TD,initial+TD,(TH-1)*TD));
+      }
+    }
+  }
+}
 static void softlight_fast_equivalence(void) {
   enum {W=16,H=8};
   unsigned char target_pixels[W*H*4],expected_pixels[W*H*4],backup[W*H*4],source_pixels[W*H*4]={0};
@@ -1186,6 +1284,328 @@ static void span_state_equivalence(void) {
   CHECK(fast.left==slow.left && fast.top==slow.top && fast.right==slow.right && fast.bottom==slow.bottom);
   (void)fast_work;(void)slow_work;
 }
+static void small_fill_tiny_equivalence(void) {
+  enum { W=12, H=10 };
+  const unsigned widths[]={1,2,3,4,5,6,8,9};
+  const unsigned heights[]={1,2,2,4,5,7,8,9};
+  const uint32_t colors[]={0x0c0013ff,0x000000ff,0xffffffff,0x357bd1ff};
+  unsigned char a_px[W*H*4],b_px[W*H*4],clip_px[W*H];
+  exr_bitmap a={W,H,W*4,a_px,4},b={W,H,W*4,b_px,4},clip={W,H,W,clip_px,1};
+  memset(clip_px,255,sizeof(clip_px));
+  for(size_t wi=0;wi<sizeof(widths)/sizeof(widths[0]);wi++) {
+    unsigned w=widths[wi],h=heights[wi];
+    for(unsigned mode=0;mode<3;mode++) {
+      /* mode 0: negative/fractional origin clipped at (0,0) (5 edges)
+         mode 1: fractional positive origin (5 edges)
+         mode 2: overlapping contour + vertical edges (12 edges) */
+      double ox=mode==0 ? -.375 : 1.125+(wi%3)*.125;
+      double oy=mode==0 ? -.25 : .375;
+      double x1=mode==0 ? (double)w-.25 : 1.0+(double)w-(wi&1 ? 0.0 : .125);
+      double y1=(double)h-.125;
+      exr_vector_edge edges[12];
+      size_t count=5;
+      edges[0]=(exr_vector_edge){ox,oy+.125,x1,oy};
+      edges[1]=(exr_vector_edge){x1,oy,x1-.125,y1};
+      edges[2]=(exr_vector_edge){x1-.125,y1,(ox+x1)*.5,y1-.0625};
+      edges[3]=(exr_vector_edge){(ox+x1)*.5,y1-.0625,ox+.0625,y1};
+      edges[4]=(exr_vector_edge){ox+.0625,y1,ox,oy+.125};
+      if(mode==2) {
+        double ix0=ox+.25,ix1=x1-.25,iy0=oy+.25,iy1=y1-.25;
+        if(ix1>ix0 && iy1>iy0) {
+          rectangle(edges+5,ix0,iy0,ix1,iy1,1);
+          edges[9]=(exr_vector_edge){ox+.125,oy,ox+.125,y1};
+          edges[10]=(exr_vector_edge){ox+.125,y1,ox+.5,y1};
+          edges[11]=(exr_vector_edge){ox+.5,y1,ox+.125,oy};
+          count=12;
+        }
+      }
+      for(size_t ci=0;ci<sizeof(colors)/sizeof(colors[0]);ci++) {
+        for(unsigned bg=0;bg<4;bg++) {
+          for(unsigned i=0;i<W*H;i++) {
+            unsigned char px[4];
+            if(bg==0) { px[0]=px[1]=px[2]=px[3]=0; }
+            else if(bg==1) { px[0]=px[1]=px[2]=px[3]=255; }
+            else if(bg==2) { unsigned char v=(i&1) ? 255 : 0; px[0]=px[1]=px[2]=px[3]=v; }
+            else {
+              px[0]=(unsigned char)(i*37+13);px[1]=(unsigned char)(i*53+7);
+              px[2]=(unsigned char)(i*71+29);
+              px[3]=(i%5)==0 ? 0 : (i%5)==1 ? 255 : (unsigned char)((i*41+1)%255);
+            }
+            memcpy(a_px+4*i,px,4);memcpy(b_px+4*i,px,4);
+          }
+          exr_raster_work fast={0},reference={0};
+          OK(exr_vector_fill(&a,edges,count,EXR_VECTOR_NONZERO,colors[ci],NULL,&fast,NULL,&error));
+          OK(exr_vector_fill(&b,edges,count,EXR_VECTOR_NONZERO,colors[ci],&clip,&reference,NULL,&error));
+          CHECK(fast.used==reference.used && !memcmp(a_px,b_px,sizeof(a_px)));
+        }
+      }
+    }
+  }
+}
+static void prepared_crossings_equivalence(void) {
+  enum { MAX_EDGES=8192 };
+  exr_vector_edge *edges=malloc(MAX_EDGES*sizeof(*edges));
+  exr_vector_scratch scratch={0};
+  exr_control force_stream={.cancelled=keep_drawing};
+  CHECK(edges);
+  for(unsigned sub=0;sub<6;sub++) {
+    unsigned w=16,h=sub==4 ? 42u : sub==2 ? 32u : sub==5 ? 16u : 12u;
+    size_t count=sub==5 ? 8192u : 4097u;
+    size_t mask_sz=(size_t)w*h,rgba_sz=mask_sz*4;
+    unsigned char *a_buf=malloc(rgba_sz),*b_buf=malloc(rgba_sz);
+    CHECK(a_buf && b_buf);
+    if(sub==0) {
+      /* Negative coords, clipped top, horizontal, vertical, exact sample and
+         row-drop boundaries, edges ending <= row+0.125 on their start row,
+         and near-endpoint offsets (both +/- 2^-40). */
+      size_t k=0;
+      double eps=ldexp(1.0,-40);
+      edges[k++]=(exr_vector_edge){-2.5,-5.0,8.5,-1.0};
+      edges[k++]=(exr_vector_edge){1.0,-2.25,3.0,1.125};
+      edges[k++]=(exr_vector_edge){3.0,1.125,3.0,1.125+eps};
+      edges[k++]=(exr_vector_edge){3.0,1.125+eps,4.5,2.125-eps};
+      edges[k++]=(exr_vector_edge){4.5,2.125-eps,4.5,2.125};
+      edges[k++]=(exr_vector_edge){4.5,2.125,6.0,3.125+eps};
+      edges[k++]=(exr_vector_edge){6.0,3.125+eps,1.0,-2.25};
+      /* Horizontal edges are ignored. Other edges can be charged even
+         when they hit no sample lines. */
+      edges[k++]=(exr_vector_edge){0.5,2.5,14.5,2.5};
+      edges[k++]=(exr_vector_edge){2.25,0.0,2.25,0.125};
+      edges[k++]=(exr_vector_edge){5.25,0.125,5.25,0.375};
+      edges[k++]=(exr_vector_edge){7.25,0.9,7.5,0.95};
+      edges[k++]=(exr_vector_edge){9.0,1.0,9.0,1.125};
+      edges[k++]=(exr_vector_edge){11.0,1.125,11.0,1.125+eps};
+      while(k+4<=count) {
+        size_t idx=(k-13)/4;
+        double oy=(double)(idx%10)+(idx%4)*0.25-0.5;
+        double ox=0.5+(double)((idx*3)%13);
+        double dh=(idx%5==0) ? 0.125 : (idx%5==1) ? 0.125+eps : (idx%5==2) ? 0.25 : (idx%5==3) ? 1.125 : 1.125-eps;
+        rectangle(edges+k,ox,oy,ox+1.25,oy+dh,(int)(idx&1));
+        k+=4;
+      }
+      while(k<count) {
+        edges[k]=(exr_vector_edge){2.5,0.2,2.5,0.3};
+        k++;
+      }
+    } else if(sub==1) {
+      /* Dense ties at exact vertical coordinates plus tiny sub-pixel triangles. */
+      size_t k=0;
+      double xs[4]={2.5,5.25,8.0,12.75};
+      while(k+3<=count) {
+        size_t idx=k/3;
+        double x=xs[idx&3];
+        double y=(double)(idx%11)+(idx%4)*0.25-0.25;
+        double hspan=(idx%7==0) ? 0.0625 : (idx%3==0) ? 0.5 : 0.25;
+        double x2=x+((idx&4) ? 0.75 : -0.75);
+        if(idx&1) {
+          edges[k++]=(exr_vector_edge){x,y,x,y+hspan};
+          edges[k++]=(exr_vector_edge){x,y+hspan,x2,y+hspan*0.5};
+          edges[k++]=(exr_vector_edge){x2,y+hspan*0.5,x,y};
+        } else {
+          edges[k++]=(exr_vector_edge){x,y+hspan,x,y};
+          edges[k++]=(exr_vector_edge){x,y,x2,y+hspan*0.5};
+          edges[k++]=(exr_vector_edge){x2,y+hspan*0.5,x,y+hspan};
+        }
+      }
+      while(k<count) {
+        edges[k]=(exr_vector_edge){5.25,0.0,5.25,11.5};
+        k++;
+      }
+    } else if(sub==2) {
+      /* High hit count (>4*count) forcing fallback from prepared to streaming. */
+      size_t k=0;
+      while(k+4<=count) {
+        size_t idx=k/4;
+        double ox=0.25+(double)(idx%12);
+        rectangle(edges+k,ox,-0.5,ox+2.5,32.5,(int)(idx&1));
+        k+=4;
+      }
+      while(k<count) {
+        edges[k]=(exr_vector_edge){1.0,0.0,1.0,32.0};
+        k++;
+      }
+    } else if(sub==3) {
+      /* Zero quarter-row hits across all edges while keeping active_count > 0. */
+      size_t k=0;
+      while(k<count) {
+        double row=(double)(k%10);
+        double off=(k&1) ? 0.90 : 0.20;
+        edges[k]=(exr_vector_edge){(double)(k%14)+0.25,row+off,(double)(k%14)+0.75,row+off+0.05};
+        k++;
+      }
+      edges[0]=(exr_vector_edge){-2.0,-3.0,1.0,-1.0};
+    } else if(sub==4) {
+      /* Positive clipped top (top=10) and clipped bottom (bottom=42, height_rows=32). */
+      size_t k=0;
+      double eps=ldexp(1.0,-40);
+      while(k+4<=count) {
+        size_t idx=k/4;
+        double oy=10.25+(double)(idx%34);
+        double ox=1.0+(double)(idx%13);
+        double dh=(idx%3==0) ? 0.875 : (idx%3==1) ? 1.125+eps : 1.125;
+        rectangle(edges+k,ox,oy,ox+1.5,oy+dh,(int)(idx&1));
+        k+=4;
+      }
+      while(k<count) {
+        edges[k]=(exr_vector_edge){3.5,10.5,3.5,44.0};
+        k++;
+      }
+    } else {
+      /* Marker-like 8192-edge 16x16 stroke cluster (<=4 hits/edge average). */
+      size_t k=0;
+      uint32_t seed=0x51f15eedu;
+      while(k+4<=count) {
+        seed=1664525u*seed+1013904223u;
+        double ox=((double)(seed&255))/256.0*14.0+0.25;
+        seed=1664525u*seed+1013904223u;
+        double oy=((double)(seed&255))/256.0*14.0+0.25;
+        seed=1664525u*seed+1013904223u;
+        double dx=0.125+((double)(seed&63))/64.0*1.25;
+        seed=1664525u*seed+1013904223u;
+        double dy=0.0625+((double)(seed&63))/64.0*0.625;
+        edges[k++]=(exr_vector_edge){ox,oy,ox+dx,oy+0.03125};
+        edges[k++]=(exr_vector_edge){ox+dx,oy+0.03125,ox+dx*0.75,oy+dy};
+        edges[k++]=(exr_vector_edge){ox+dx*0.75,oy+dy,ox+0.0625,oy+dy*0.875};
+        edges[k++]=(exr_vector_edge){ox+0.0625,oy+dy*0.875,ox,oy};
+      }
+      while(k<count) {
+        edges[k]=(exr_vector_edge){2.0,2.0,2.0,2.5};
+        k++;
+      }
+    }
+    for(unsigned rule_i=0;rule_i<2;rule_i++) {
+      exr_vector_rule rule=rule_i ? EXR_VECTOR_EVENODD : EXR_VECTOR_NONZERO;
+      for(unsigned is_mask=0;is_mask<2;is_mask++) {
+        size_t bytes=is_mask ? mask_sz : rgba_sz;
+        unsigned ch=is_mask ? 1u : 4u;
+        uint32_t col=is_mask ? 0xffffffffu : 0x357bd1ffu;
+        exr_bitmap a={w,h,w*ch,a_buf,ch},b={w,h,w*ch,b_buf,ch};
+        exr_raster_work wf={0},ws={0};
+        uint16_t *sp_a=NULL,*sp_b=NULL;
+        exr_solid_out so_a={.spans=&sp_a},so_b={.spans=&sp_b};
+        memset(a_buf,is_mask ? 25 : 200,bytes);
+        memset(b_buf,is_mask ? 25 : 200,bytes);
+        OK(exr_vector_fill_blend_ex(&a,edges,count,rule,col,NULL,0,NULL,EXR_BLEND_NORMAL,
+                                    NULL,&scratch,is_mask ? &so_a : NULL,NULL,&wf,NULL,&error));
+        OK(exr_vector_fill_blend_ex(&b,edges,count,rule,col,NULL,0,NULL,EXR_BLEND_NORMAL,
+                                    NULL,NULL,is_mask ? &so_b : NULL,NULL,&ws,&force_stream,&error));
+        CHECK(wf.used==ws.used && !memcmp(a_buf,b_buf,bytes));
+        if(is_mask) {
+          CHECK(so_a.used_spans==so_b.used_spans);
+          if(so_a.used_spans) CHECK(sp_a && sp_b && !memcmp(sp_a,sp_b,(size_t)h*2*sizeof(uint16_t)));
+        }
+        free(sp_a); free(sp_b);
+        /* Low-work cases on sub 0 (prepared eligible) and sub 2 (fallback). */
+        if(rule_i==0 && (sub==0 || sub==2)) {
+          size_t full_used=wf.used;
+          size_t limits[5]={count-1,count+100,count*2+10,full_used>0 ? full_used-1 : 0,full_used};
+          for(size_t li=0;li<5;li++) {
+            exr_raster_work lf={.limit=limits[li]},ls={.limit=limits[li]};
+            memset(a_buf,is_mask ? 25 : 200,bytes);
+            memset(b_buf,is_mask ? 25 : 200,bytes);
+            exr_status sf=exr_vector_fill_blend_ex(&a,edges,count,rule,col,NULL,0,NULL,EXR_BLEND_NORMAL,
+                                                   NULL,&scratch,NULL,NULL,&lf,NULL,&error);
+            exr_status ss=exr_vector_fill_blend_ex(&b,edges,count,rule,col,NULL,0,NULL,EXR_BLEND_NORMAL,
+                                                   NULL,NULL,NULL,NULL,&ls,&force_stream,&error);
+            CHECK(sf==ss && lf.used==ls.used && !memcmp(a_buf,b_buf,bytes));
+          }
+        }
+      }
+    }
+    free(a_buf); free(b_buf);
+  }
+  exr_vector_scratch_free(&scratch);
+  free(edges);
+}
+static int cancel_after_one(void *context) { unsigned *calls=context; return ++*calls>=2; }
+static void small_fill_five_edge_rect_equivalence(void) {
+  enum { W=6, H=6, S=W*4+5 };
+  static const double boxes[][4]={
+    {-.375,-.25,.875,.75},
+    {-.25,-.375,1.5,1.25},
+    {1.25,1.2,1.75,1.3},
+    {1.125,1.125,2.375,1.375},
+    {1.1,1.125,1.4,1.875},
+    {1.25,4.5,2.5,6.5},
+    {4.75,1.25,6.5,2.75},
+    {5.25,5.375,6.5,6.25},
+    {0.0,0.0,1.0,1.0},
+    {2.0,3.0,4.0,5.0},
+    {1.0,1.125-1e-12,2.0,1.375+1e-12}
+  };
+  static const uint32_t colors[]={0x357bd1ff,0x0c0013ff,0xffffffff,0x000000ff};
+  unsigned char a_buf[H*S+2],b_buf[sizeof(a_buf)],clip_px[W*H];
+  exr_bitmap a={W,H,S,a_buf+1,4},b={W,H,S,b_buf+1,4},clip={W,H,W,clip_px,1};
+  memset(clip_px,255,sizeof(clip_px));
+  for(size_t bi=0;bi<sizeof(boxes)/sizeof(boxes[0]);bi++) {
+    const double *box=boxes[bi];
+    double px[4]={box[0],box[2],box[2],box[0]},py[4]={box[1],box[1],box[3],box[3]};
+    for(unsigned reverse=0;reverse<2;reverse++) for(unsigned start=0;start<2;start++) {
+      exr_vector_edge edges[5];
+      for(unsigned i=0;i<4;i++) {
+        unsigned u=(start+(reverse ? 4-i : i))%4;
+        unsigned v=(start+(reverse ? 3-i : i+1))%4;
+        edges[i]=(exr_vector_edge){px[u],py[u],px[v],py[v]};
+      }
+      edges[4]=(exr_vector_edge){edges[3].x1,edges[3].y1,edges[0].x0,edges[0].y0};
+      for(size_t ci=0;ci<sizeof(colors)/sizeof(colors[0]);ci++) for(unsigned bg=0;bg<4;bg++) {
+        for(unsigned i=0;i<sizeof(a_buf);i++) a_buf[i]=(unsigned char)(0xa5+i);
+        for(unsigned y=0;y<H;y++) for(unsigned x=0;x<W;x++) {
+          unsigned idx=y*W+x;
+          unsigned char p[4];
+          if(bg==0) { p[0]=p[1]=p[2]=p[3]=0; }
+          else if(bg==1) { p[0]=p[1]=p[2]=p[3]=255; }
+          else if(bg==2) { unsigned char v=(idx&1) ? 255 : 0; p[0]=p[1]=p[2]=p[3]=v; }
+          else {
+            p[0]=(unsigned char)(idx*37+13); p[1]=(unsigned char)(idx*53+7);
+            p[2]=(unsigned char)(idx*71+29);
+            p[3]=(idx%5)==0 ? 0 : (idx%5)==1 ? 255 : (unsigned char)((idx*41+1)%255);
+          }
+          memcpy(a.pixels+(size_t)y*S+4*x,p,4);
+        }
+        memcpy(b_buf,a_buf,sizeof(a_buf));
+        exr_raster_work fast={0},reference={0};
+        exr_status status=EXR_OK;
+        CHECK(exr_vector_fill_small_direct(&a,edges,5,box,colors[ci],&fast,NULL,&error,&status));
+        OK(status);
+        OK(exr_vector_fill(&b,edges,5,EXR_VECTOR_NONZERO,colors[ci],&clip,&reference,NULL,&error));
+        CHECK(fast.used==reference.used && !memcmp(a_buf,b_buf,sizeof(a_buf)));
+      }
+    }
+  }
+  /* Conservative work-budget fallback and per-row cancellation on a 2x2 rect. */
+  {
+    const double box[4]={1.1,1.125,3.0,2.875};
+    exr_vector_edge edges[5]={
+      {1.1,1.125,3.0,1.125},{3.0,1.125,3.0,2.875},
+      {3.0,2.875,1.1,2.875},{1.1,2.875,1.1,1.125},
+      {1.1,1.125,1.1,1.125}
+    };
+    unsigned char ref_buf[sizeof(a_buf)];
+    exr_bitmap ref={W,H,S,ref_buf+1,4};
+    exr_raster_work fast={0},reference={0};
+    exr_status status=EXR_OK;
+    size_t threshold=2*(4*5+2*5+4*32);
+    memset(a_buf,0,sizeof(a_buf));
+    memset(b_buf,0,sizeof(b_buf));
+    memset(ref_buf,0,sizeof(ref_buf));
+    fast.limit=5+threshold-1;
+    CHECK(!exr_vector_fill_small_direct(&a,edges,5,box,0x357bd1ff,&fast,NULL,&error,&status));
+    CHECK(fast.used==0 && !memcmp(a_buf,b_buf,sizeof(a_buf)));
+    fast=(exr_raster_work){.limit=5+threshold};
+    CHECK(exr_vector_fill_small_direct(&a,edges,5,box,0x357bd1ff,&fast,NULL,&error,&status));
+    OK(status);
+    OK(exr_vector_fill(&ref,edges,5,EXR_VECTOR_NONZERO,0x357bd1ff,&clip,&reference,NULL,&error));
+    CHECK(fast.used==reference.used && !memcmp(a_buf,ref_buf,sizeof(a_buf)));
+    unsigned calls=0;
+    exr_control control={.cancelled=cancel_after_one,.context=&calls};
+    memset(a_buf,0,sizeof(a_buf));
+    fast=(exr_raster_work){0};
+    CHECK(exr_vector_fill_small_direct(&a,edges,5,box,0x357bd1ff,&fast,&control,&error,&status));
+    CHECK(status==EXR_CANCELLED && calls==2 && fast.used==5+(4*5+2*5+4*4));
+    CHECK(!memcmp(a.pixels+S,ref.pixels+S,S) && !memcmp(a.pixels+2*S,b.pixels+2*S,S));
+  }
+}
 int main(void) {
   {
     exr_vector_point p[]={{1,1},{4,1},{4,3},{1,3},{1,1}};
@@ -1198,7 +1618,9 @@ int main(void) {
     p[4]=p[0]; p[2].x+=1e-10;
     CHECK(!exr_vector_rectangle_bounds(&line,box));
   }
-  magnified_nearest_equivalence();small_path_equivalence();four_crossings();
+  magnified_nearest_equivalence();nearest_stencil_equivalence();small_path_equivalence();small_fill_tiny_equivalence();four_crossings();
+  small_fill_five_edge_rect_equivalence();
+  prepared_crossings_equivalence();
   softlight_fast_equivalence();span_state_equivalence();diagonal_group_budget();diagonal_groups();
   narrow_rows();segment_charges();compact_fill_edges();axis_fill_edges_differential();subdivision_boundaries();
   composite_rows(); scanline_reference();unit_image_equivalence();quarter_turns();

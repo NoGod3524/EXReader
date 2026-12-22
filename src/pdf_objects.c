@@ -2542,7 +2542,7 @@ bad:
    ordinary coordinates directly when there is no possible reference
    marker in this window. Decline without moving the parser so the
    full lexer retains its exact stop position on every other input. */
-static int probe_coordinate(parser *p,double *out) {
+static inline int probe_coordinate(parser *p,double *out,exr_pdf_kind *kind) {
   size_t i=p->at;
   unsigned neg=p->data[i]=='-',digits=0;
   uint32_t whole=0;
@@ -2564,6 +2564,7 @@ static int probe_coordinate(parser *p,double *out) {
   }
   if(!digits || value>1e7 || (i<p->size && !delimiter(p->data[i]))) return 0;
   p->at=i;
+  if(kind) *kind=real ? EXR_PDF_REAL : EXR_PDF_INT;
   *out=neg && (real || whole) ? -value : value;
   return 1;
 }
@@ -2571,7 +2572,7 @@ static int probe_numbers(parser *p,double *out,size_t n,int direct) {
   for(size_t i=0;i<n;i++) {
     if(!skip(p) || p->at==p->size ||
        !strchr("+-.0123456789",p->data[p->at])) return 0;
-    if(direct && probe_coordinate(p,out+i)) continue;
+    if(direct && probe_coordinate(p,out+i,NULL)) continue;
     uint32_t id=parse_value(p,0);
     const exr_pdf_value *v=exr_pdf_value_at(p->file,id);
     if(!v || (v->kind!=EXR_PDF_INT && v->kind!=EXR_PDF_REAL)) return 0;
@@ -2677,7 +2678,27 @@ static exr_status syntax_ops(const void *data,size_t size,exr_pdf_operator_fn op
         count=arena->value_count=arena->strings.size=arena->borrowed_real_bytes=0;
       }
       if(count==maximum_operands) { failed(arena,EXR_LIMIT,"PDF operand stack exceeds its limit"); break; }
-      if(cmap && c=='<' && size-p.at>=2 && p.data[p.at+1]=='<' && count==1 &&
+      /* Page and form operands are direct and borrow the source text.
+         Reuse the path probe's exact short-decimal arithmetic. Keep each
+         token in the ordinary arena so spelling, budgets and callback
+         positions match the general reader. A failed probe consumes nothing. */
+      size_t first=p.at;
+      double coordinate;
+      exr_pdf_kind kind;
+      if(PDF_SHORT_DECIMALS && arena->content_numbers &&
+         ((c>='0' && c<='9') || c=='-' || c=='+' || c=='.') &&
+         probe_coordinate(&p,&coordinate,&kind)) {
+        if(++arena->work>EXR_PDF_PARSE_WORK) { failed(arena,EXR_LIMIT,"PDF parsing work budget exceeded"); break; }
+        id=value_new(arena,kind);
+        if(id==EXR_PDF_NONE) break;
+        if(kind==EXR_PDF_REAL) {
+          size_t bytes=p.at-first+2;
+          if(!strings_room(arena,arena->strings.size+arena->borrowed_real_bytes,bytes)) break;
+          arena->borrowed_real_bytes+=bytes;
+          arena->values[id].first=(uint32_t)first;
+          arena->values[id].u.number=coordinate;
+        } else arena->values[id].u.integer=(int64_t)coordinate;
+      } else if(cmap && c=='<' && size-p.at>=2 && p.data[p.at+1]=='<' && count==1 &&
          exr_pdf_name_is(arena,operands[0],"CIDSystemInfo")) {
         if(++arena->work>EXR_PDF_PARSE_WORK) { failed(arena,EXR_LIMIT,"PDF parsing work budget exceeded"); break; }
         id=parse_collection(&p,1,0,1);

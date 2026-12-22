@@ -43,6 +43,7 @@ exr_status exr_pdf_image_load(exr_pdf_file *file,uint32_t image,uint32_t resourc
 exr_status exr_pdf_image_load_from(exr_pdf_file *file,uint32_t image,exr_pdf_file *resource_file,uint32_t resources,uint32_t stencil_color,unsigned intent,
                                exr_vector_texture **out,exr_raster_work *work,const exr_control *control,exr_error *error);
 void exr_pdf_image_release(exr_vector_texture *texture);
+void exr_pdf_image_release_painted(exr_pdf_file *file,exr_vector_texture *texture);
 typedef struct {
   size_t hits,misses,bytes,entries,evictions,matte_bypasses,wide_bypasses,state_bypasses;
   double decode_ms; /* Opt-in EXR_PDF_IMAGE_PROFILE=1; includes inflate and masks. */

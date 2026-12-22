@@ -313,6 +313,40 @@ static exr_status cid_op(void *context,exr_pdf_file *arena,const char *op,const 
 invalid:
   return exr_fail(e,EXR_FORMAT,"Invalid two-byte PDF CID encoding");
 }
+#define CID_MAP_BYTES ((size_t)65536*sizeof(uint16_t))
+enum { UNICODE_CACHE_ENTRIES=32, UNICODE_CACHE_LIMIT=1024*1024, CID_MAP_SOURCE_LIMIT=128*1024 };
+typedef struct { uint32_t dictionary,stream; exr_pdf_cmap *map; size_t bytes; } unicode_cache_entry;
+typedef struct {
+  unicode_cache_entry entries[UNICODE_CACHE_ENTRIES];
+  unsigned count;
+  size_t bytes;
+  /* One replaceable entry, decoded Encoding bytes followed by a copy
+     of the table. The two share the space left by ToUnicode maps. */
+  unsigned char *cid;
+  size_t cid_size;
+} unicode_cache;
+static void unicode_cache_free(void *storage) {
+  unicode_cache *cache=storage; if(!cache) return;
+  for(unsigned i=0;i<cache->count;i++) exr_pdf_cmap_free(cache->entries[i].map);
+  free(cache->cid);
+  free(cache);
+}
+static void remember_cid_map(void **slot,const unsigned char *data,size_t n,const uint16_t *map) {
+  unicode_cache *cache=*slot;
+  if(!cache) {
+    cache=calloc(1,sizeof(*cache));
+    if(!cache) return;
+    *slot=cache;
+  }
+  size_t bytes=n+CID_MAP_BYTES;
+  if(bytes>UNICODE_CACHE_LIMIT-cache->bytes) return;
+  unsigned char *entry=realloc(cache->cid,bytes);
+  if(!entry) return;
+  memcpy(entry,data,n);
+  memcpy(entry+n,map,CID_MAP_BYTES);
+  cache->cid=entry;
+  cache->cid_size=n;
+}
 static int composite_encoding(font_reader *r,uint32_t dict,uint32_t metrics,uint32_t encoding,exr_pdf_font *font) {
   char ordering[9]={0};
   const exr_pdf_value *v=exr_pdf_value_at(r->file,encoding);
@@ -322,13 +356,25 @@ static int composite_encoding(font_reader *r,uint32_t dict,uint32_t metrics,uint
     if(get(r,encoding,"UseCMap")!=EXR_PDF_NONE ||
        (mode!=EXR_PDF_NONE && !integer(r,mode,1,&vertical))) return bad(r,"Unsupported PDF CID encoding");
     if(exr_pdf_stream_data(r->file,encoding,&data,&n,&r->error)!=EXR_OK) return 0;
-    font->cid_map=calloc(65536,sizeof(*font->cid_map));
+    /* Only reuse a completely parsed Encoding in this file. WMode is
+       checked per dictionary. The CMap reader has its own parse budget
+       and must run again when the caller observes its callbacks. */
+    int can_cache=data && n && n<=CID_MAP_SOURCE_LIMIT &&
+      (!r->control || (!r->control->cancelled && !r->control->progress));
+    void **slot=can_cache ? exr_pdf_unicode_cache_slot(r->file,unicode_cache_free) : NULL;
+    unicode_cache *cache=slot ? *slot : NULL;
+    int hit=cache && cache->cid && cache->cid_size==n && !memcmp(cache->cid,data,n);
+    font->cid_map=hit ? malloc(CID_MAP_BYTES) : calloc(65536,sizeof(*font->cid_map));
     if(!font->cid_map) { exr_fail(&r->error,EXR_MEMORY,"PDF CID table allocation failed");return 0; }
-    cid_reader reader={.cid=font->cid_map};
-    if(exr_pdf_cmap_ops(data,n,cid_op,&reader,r->control,&r->error)!=EXR_OK) return 0;
-    if(!reader.ended || !reader.mapped) return bad(r,"Incomplete PDF CID encoding");
+    if(hit) memcpy(font->cid_map,cache->cid+n,CID_MAP_BYTES);
+    else {
+      cid_reader reader={.cid=font->cid_map};
+      if(exr_pdf_cmap_ops(data,n,cid_op,&reader,r->control,&r->error)!=EXR_OK) return 0;
+      if(!reader.ended || !reader.mapped) return bad(r,"Incomplete PDF CID encoding");
+    }
     font->info.encoding_name=exr_copy(vertical ? "Identity-V" : "Identity-H",10);
     if(!font->info.encoding_name) { exr_fail(&r->error,EXR_MEMORY,"PDF CID name allocation failed");return 0; }
+    if(!hit && slot) remember_cid_map(slot,data,n,font->cid_map);
   } else font->info.encoding_name=copy_name(r,encoding);
   if(!font->info.encoding_name) return 0;
   if(!strcmp(font->info.encoding_name,"Identity-H") || !strcmp(font->info.encoding_name,"Identity-V")) {
@@ -1114,14 +1160,6 @@ static int retry_identity(font_reader *r,exr_pdf_font *font,const void *data,siz
 done:
   free(reverse);if(ft) FT_Done_Face(ft); if(owned) FT_Done_FreeType(lib); return ok;
 }
-enum { UNICODE_CACHE_ENTRIES=32, UNICODE_CACHE_LIMIT=1024*1024 };
-typedef struct { uint32_t dictionary,stream; exr_pdf_cmap *map; size_t bytes; } unicode_cache_entry;
-typedef struct { unicode_cache_entry entries[UNICODE_CACHE_ENTRIES]; unsigned count; size_t bytes; } unicode_cache;
-static void unicode_cache_free(void *storage) {
-  unicode_cache *cache=storage; if(!cache) return;
-  for(unsigned i=0;i<cache->count;i++) exr_pdf_cmap_free(cache->entries[i].map);
-  free(cache);
-}
 static int font_to_unicode(font_reader *r,exr_pdf_font *font,uint32_t to_unicode) {
   const unsigned char *data; size_t size;
   void **slot=exr_pdf_unicode_cache_slot(r->file,unicode_cache_free);
@@ -1142,6 +1180,12 @@ static int font_to_unicode(font_reader *r,exr_pdf_font *font,uint32_t to_unicode
     if(!cache) { cache=calloc(1,sizeof(*cache)); if(cache) *slot=cache; }
     size_t bytes=cache ? exr_pdf_cmap_memory(font->unicode) : 0;
     if(cache && cache->count<UNICODE_CACHE_ENTRIES && bytes<=UNICODE_CACHE_LIMIT-cache->bytes) {
+      /* ToUnicode keeps its original budget. No open font borrows cid. */
+      if(cache->cid && CID_MAP_BYTES+cache->cid_size>UNICODE_CACHE_LIMIT-cache->bytes-bytes) {
+        free(cache->cid);
+        cache->cid=NULL;
+        cache->cid_size=0;
+      }
       cache->entries[cache->count++]=(unicode_cache_entry){font->info.dictionary,to_unicode,font->unicode,bytes};
       cache->bytes+=bytes;
       font->unicode_borrowed=1;

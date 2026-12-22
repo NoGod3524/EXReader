@@ -749,8 +749,18 @@ int exr_canvas_glyph_direct_begin(exr_canvas *c,int x,int y,unsigned w,unsigned 
 }
 exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int y,
                                  uint32_t color,const unsigned char coverage[256],exr_error *e) {
-  exr_status status=ready(c,e);
-  if(status!=EXR_OK) return status;
+  /* A small text run can submit thousands of masks. If there is no
+     cancellation callback or deferred colour error, the only remaining
+     failure after ready() would be the work charge below. */
+  int fast=c && c->bitmap.pixels && c->failure.code==EXR_OK && !c->cmyk_profile && !c->control.cancelled;
+  exr_status status=EXR_OK;
+  if(!fast) {
+    status=ready(c,e);
+    if(status!=EXR_OK) return status;
+  } else if(e) {
+    e->code=EXR_OK;
+    e->message[0]=0;
+  }
   x-=c->offset_x; y-=c->offset_y;
   int left=x<0 ? 0 : x,top=y<0 ? 0 : y;
   int right=x+(int)mask->width,bottom=y+(int)mask->height;
@@ -770,12 +780,17 @@ exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int 
       unsigned char *dst=c->bitmap.pixels+(size_t)j*c->bitmap.stride+4*left;
       int k=0,width=right-left;
 #if defined(__SSE2__) || defined(_M_X64)
-      if(!curve && width>=4) {
+      if(width>=4) {
         __m128i zero=_mm_setzero_si128();
         for(;k+4<=width;k+=4) {
+          uint32_t m; memcpy(&m,q+k,4);
+          if(!m) continue;
           __m128i old=_mm_loadu_si128((const __m128i *)(dst+4*k));
           if(_mm_movemask_epi8(_mm_cmpeq_epi8(old,zero))!=0xffff) break;
-          uint32_t m; memcpy(&m,q+k,4);
+          /* Wide stores only touch cleared RGBA pixels. A curved mask
+             uses the very same lookup as four individual alpha writes. */
+          if(curve) m=(uint32_t)curve[q[k]]|((uint32_t)curve[q[k+1]]<<8)|
+                       ((uint32_t)curve[q[k+2]]<<16)|((uint32_t)curve[q[k+3]]<<24);
           __m128i bytes=_mm_cvtsi32_si128((int)m);
           __m128i words=_mm_unpacklo_epi8(bytes,zero);
           __m128i alpha=_mm_slli_epi32(_mm_unpacklo_epi16(words,zero),24);
@@ -785,16 +800,15 @@ exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int 
 #endif
       for(;k<width;k++) {
         unsigned a=q[k];
+        if(!a) continue;
         unsigned char *p=dst+4*k;
         uint32_t old;
         memcpy(&old,p,4);
         if(!old) {
-          /* Black RGB is already present in a cleared RGBA pixel.
-             A zero mask leaves all four bytes unchanged. */
+          /* Black RGB is already present in a cleared RGBA pixel. */
           p[3]=curve ? curve[a] : (unsigned char)a;
           continue;
         }
-        if(!a) continue;
         if(coverage && (curve || p[3]==255)) a=coverage[a];
         if(old==UINT32_MAX) {
           p[0]=p[1]=p[2]=(unsigned char)(255-a);
@@ -810,15 +824,15 @@ exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int 
         } else if(a) exr_pixel(&c->bitmap,left+k,j,color,a);
       }
     }
-    return finish(c,EXR_OK,e);
+    return fast ? EXR_OK : finish(c,EXR_OK,e);
   }
   int black=color==255 && c->bitmap.channels==4;
   for(int j=top;j<bottom;j++) {
     const unsigned char *clip=unclipped ? NULL : exr_clip_row(c->clip,j);
     const unsigned char *row=mask->pixels+(size_t)(j-y)*mask->stride;
     unsigned char *dst=c->bitmap.pixels+(size_t)j*c->bitmap.stride;
-    status=exr_control_cancel(&c->control,e);
-    if(status!=EXR_OK) return finish(c,status,e);
+    if(c->control.cancelled && (status=exr_control_cancel(&c->control,e))!=EXR_OK)
+      return finish(c,status,e);
     for(int i=left;i<right;i++) {
       unsigned a=row[i-x];
       if(!a) continue;
@@ -837,7 +851,7 @@ exr_status exr_canvas_glyph_mask(exr_canvas *c,const exr_bitmap *mask,int x,int 
       } else if(a) display_pixel(&c->bitmap,i,j,color,a);
     }
   }
-  return finish(c,EXR_OK,e);
+  return fast ? EXR_OK : finish(c,EXR_OK,e);
 }
 static void blit_coverage_mask(exr_canvas *c,const unsigned char *mask,uint32_t w,uint32_t h,
                                uint32_t dx0,uint32_t dy0,uint32_t color) {

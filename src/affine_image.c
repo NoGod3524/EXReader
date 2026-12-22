@@ -414,11 +414,26 @@ static int nearest_axis(exr_bitmap *target,const exr_vector_texture *source,cons
       if(!coverage) continue;
       if(alpha==1 && mode==EXR_BLEND_NORMAL && coverage==255 && line[0] && line[1] && cx[0]>=0 && cx[1]>=0) {
         const unsigned char *p0=line[0]+cx[0],*p1=line[0]+cx[1],*p2=line[1]+cx[0],*p3=line[1]+cx[1];
-        if((p0[3]&p1[3]&p2[3]&p3[3])==255) {
+        unsigned a0=p0[3],a1=p1[3],a2=p2[3],a3=p3[3];
+        if((a0&a1&a2&a3)==255) {
           uint32_t a,bv,c,d;
           memcpy(&a,p0,4); memcpy(&bv,p1,4); memcpy(&c,p2,4); memcpy(&d,p3,4);
           uint32_t rgba=average_four_rgba(a,bv,c,d);
           memcpy(target->pixels+(size_t)y*target->stride+(size_t)x*4,&rgba,4);
+          continue;
+        }
+        repeatable=0;
+        unsigned asum=a0+a1+a2+a3;
+        if(!asum) continue;
+        /* Identical RGB across four valid taps reduces exact double quotients
+           to p0's RGB and (asum+2)/4 (exact for 0 <= asum <= 1020). */
+        uint32_t a,bv,c,d,rgb_mask;
+        unsigned char am[4]={255,255,255,0};
+        memcpy(&rgb_mask,am,4);
+        memcpy(&a,p0,4); memcpy(&bv,p1,4); memcpy(&c,p2,4); memcpy(&d,p3,4);
+        if(!(((a^bv)|(a^c)|(a^d))&rgb_mask)) {
+          color=((uint32_t)p0[0]<<24)|((uint32_t)p0[1]<<16)|((uint32_t)p0[2]<<8)|((asum+2)>>2);
+          exr_pixel(target,x,y,color,255);
           continue;
         }
       }

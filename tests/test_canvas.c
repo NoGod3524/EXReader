@@ -512,7 +512,132 @@ static void repeated_quad_clip(void) {
   CHECK(polls==4);
   exr_canvas_free(c);
 }
+static int count_cancel(void *ctx) {
+  (*(unsigned *)ctx)++;
+  return 0;
+}
+static void sparse_dense_rect_clip(void) {
+  enum { W=160,H=120 };
+  exr_canvas_config config={0};
+  exr_canvas *c=NULL,*wide_c=NULL;
+  exr_path_segment parent[5]={
+    {EXR_PATH_MOVE,{{80.25,44.375}}},
+    {EXR_PATH_LINE,{{97.625,58.125}}},
+    {EXR_PATH_LINE,{{78.875,75.625}}},
+    {EXR_PATH_LINE,{{62.375,61.25}}},
+    {EXR_PATH_CLOSE,{{0}}}
+  };
+  exr_path_segment wide[5]={
+    {EXR_PATH_MOVE,{{0.25,0.375}}},
+    {EXR_PATH_LINE,{{159.75,0.25}}},
+    {EXR_PATH_LINE,{{159.5,119.625}}},
+    {EXR_PATH_LINE,{{0.375,119.5}}},
+    {EXR_PATH_CLOSE,{{0}}}
+  };
+  exr_path_segment large[5],slice[5],disj_both[5],disj_x[5],disj_y[5],paint[5];
+  exr_draw_style style=exr_draw_style_defaults();
+  unsigned char parent_pixels[(size_t)W*H];
+  uint32_t pl,pt,pr,pb;
+  unsigned sparse_polls=0,wide_polls=0;
+  size_t sparse_work,wide_work,parent_bytes;
+  config.width=W; config.height=H; config.background=0xffffffffu;
+  config.control.cancelled=count_cancel; config.control.context=&sparse_polls;
+  OK(exr_canvas_create(&config,&c,&error));
+  OK(exr_canvas_save(c,&error));
+  OK(exr_canvas_clip(c,parent,5,NULL,EXR_FILL_NONZERO,&error));
+  CHECK(c->clip && !c->clip->compact_height);
+  pl=c->clip->dirty_left; pt=c->clip->dirty_top;
+  pr=c->clip->dirty_right; pb=c->clip->dirty_bottom;
+  CHECK(pl==61 && pt==43 && pr==99 && pb==77);
+  CHECK(c->clip->bitmap.stride==W);
+  memcpy(parent_pixels,c->clip->bitmap.pixels,sizeof(parent_pixels));
+  parent_bytes=c->mask_bytes;
+
+  /* Compare exact work and cancellation callback counts against a wide
+     noncompact parent for the same large fractional rectangle clip. */
+  config.control.context=&wide_polls;
+  OK(exr_canvas_create(&config,&wide_c,&error));
+  OK(exr_canvas_save(wide_c,&error));
+  OK(exr_canvas_clip(wide_c,wide,5,NULL,EXR_FILL_NONZERO,&error));
+  CHECK(wide_c->clip && !wide_c->clip->compact_height);
+  /* Curve flattening also polls on multiples of 256 cumulative work
+     units. Align the starting counter after drawing different parents. */
+  size_t initial=c->work.used>wide_c->work.used ? c->work.used : wide_c->work.used;
+  c->work.used=wide_c->work.used=initial;
+  rectangle(large,0,0,159.75,119.625);
+
+  /* Repeated nested large rectangle save/restore/reuse preserves
+     parent coverage and the usual mask budget. */
+  for(unsigned rep=0;rep<4;rep++) {
+    OK(exr_canvas_save(wide_c,&error));
+    wide_polls=0; wide_work=wide_c->work.used;
+    OK(exr_canvas_clip(wide_c,large,5,NULL,EXR_FILL_NONZERO,&error));
+    wide_work=wide_c->work.used-wide_work;
+    OK(exr_canvas_save(c,&error));
+    sparse_polls=0; sparse_work=c->work.used;
+    OK(exr_canvas_clip(c,large,5,NULL,EXR_FILL_NONZERO,&error));
+    sparse_work=c->work.used-sparse_work;
+    CHECK(sparse_polls==wide_polls && sparse_work==wide_work);
+    CHECK(c->clip && !c->clip->compact_height);
+    CHECK(c->mask_bytes==parent_bytes*2 && c->mask_count==2);
+    CHECK(!memcmp(c->clip->bitmap.pixels,parent_pixels,sizeof(parent_pixels)));
+    OK(exr_canvas_restore(wide_c,&error));
+    OK(exr_canvas_restore(c,&error));
+    CHECK(c->mask_bytes==parent_bytes && c->mask_count==1);
+  }
+
+  exr_canvas_free(wide_c);
+  /* Large rectangle with fractional edges slicing through the sparse parent. */
+  rectangle(slice,0.25,0.375,79.5,59.25);
+  OK(exr_canvas_save(c,&error));
+  OK(exr_canvas_clip(c,slice,5,NULL,EXR_FILL_NONZERO,&error));
+  CHECK(c->clip && !c->clip->compact_height);
+  CHECK(c->clip->bitmap.pixels[59*W+79]==120);
+  CHECK(c->clip->bitmap.pixels[55*W+79]==191);
+  CHECK(c->clip->bitmap.pixels[59*W+70]==159);
+  CHECK(c->clip->bitmap.pixels[55*W+80]==0);
+  CHECK(c->clip->bitmap.pixels[60*W+70]==0);
+  rectangle(paint,0,0,159.5,119.375);
+  style.flags=EXR_DRAW_FILL; style.fill=0x204080ffu;
+  OK(exr_canvas_path(c,paint,5,NULL,&style,&error));
+  {
+    const exr_bitmap *b=exr_canvas_bitmap(c);
+    const unsigned char *edge=b->pixels+59*b->stride+79*4;
+    pixel(b,75,55,0x20,0x40,0x80);
+    CHECK(edge[0]>0x20 && edge[0]<255 && edge[3]==255);
+    pixel(b,0,0,255,255,255); pixel(b,80,55,255,255,255);
+    pixel(b,70,60,255,255,255); pixel(b,159,119,255,255,255);
+  }
+  OK(exr_canvas_restore(c,&error));
+
+  /* Disjoint clips (both axes, X-only, Y-only) remain
+     empty even when reusing a previously dirty spare mask. */
+  rectangle(disj_both,120.25,90.5,20.5,15.25);
+  rectangle(disj_x,10.25,50.5,20.5,15.25);
+  rectangle(disj_y,70.25,10.5,20.5,15.25);
+  const exr_path_segment *disjoint[3]={disj_both,disj_x,disj_y};
+  for(unsigned i=0;i<3;i++) {
+    OK(exr_canvas_save(c,&error));
+    OK(exr_canvas_clip(c,disjoint[i],5,NULL,EXR_FILL_NONZERO,&error));
+    CHECK(c->clip && !c->clip->compact_height);
+    CHECK(all_zero(c->clip->bitmap.pixels,(size_t)c->clip->bitmap.stride*c->clip->bitmap.height));
+    /* Nested large rectangle against the empty clip stays valid empty. */
+    OK(exr_canvas_save(c,&error));
+    OK(exr_canvas_clip(c,large,5,NULL,EXR_FILL_NONZERO,&error));
+    CHECK(all_zero(c->clip->bitmap.pixels,(size_t)c->clip->bitmap.stride*c->clip->bitmap.height));
+    OK(exr_canvas_path(c,paint,5,NULL,&style,&error));
+    pixel(exr_canvas_bitmap(c),130,96,255,255,255);
+    pixel(exr_canvas_bitmap(c),20,58,255,255,255);
+    pixel(exr_canvas_bitmap(c),80,18,255,255,255);
+    OK(exr_canvas_restore(c,&error));
+    OK(exr_canvas_restore(c,&error));
+  }
+  OK(exr_canvas_restore(c,&error));
+  CHECK(!c->clip && c->mask_bytes==0);
+  exr_canvas_free(c);
+}
 int main(void) {
+  sparse_dense_rect_clip();
   repeated_quad_clip();
   plot_markers();
   retained_fill();compact_group_fill();

@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /* Differential area raster for small, fully bounded native glyph masks.
    Match the subpixel grid, chord tolerances and rounding of FreeType
-   2.15's smooth renderer (src/smooth/ftgrays.c). FreeType handles curve
-   tags, implied points and contour closure. Each edge fragment adds two
-   increments, so a single horizontal prefix sum recovers the coverage. */
+   2.15's smooth renderer (src/smooth/ftgrays.c). A direct loop handles
+   validated On/Conic outlines; FreeType handles all others. Each edge
+   fragment adds two increments, so a single horizontal prefix sum recovers
+   the coverage. */
 #ifndef EXR_PDF_GLYPH_GRID_H
 #define EXR_PDF_GLYPH_GRID_H
 #include <stdint.h>
@@ -47,6 +48,23 @@ static void grid_segment(glyph_grid *g,int x,int y) {
       fy=256-out;v+=step;col+=step*pitch;
     } while(v!=ty);
   } else {
+    int du=tx-u,dv=ty-v;
+    /* A short chord crossing one edge has only two contributions.
+       Use the same integer intersection and tie rule as the loop below. */
+    if(!dv && abs(du)==1) {
+      int ax=abs(dx),edge_x=dx>0 ? 256 : 0;
+      int next=grid_ratio(fy*ax+dy*abs(edge_x-fx),UINT32_MAX/(unsigned)ax);
+      grid_add(col,next-fy,fx+edge_x);
+      grid_add(col+du,(y&255)-next,256-edge_x+(x&255));
+      return;
+    }
+    if(!du && abs(dv)==1) {
+      int ay=abs(dy),edge_y=dy>0 ? 256 : 0;
+      int next=grid_ratio(fx*ay+dx*abs(edge_y-fy),UINT32_MAX/(unsigned)ay);
+      grid_add(col,edge_y-fy,fx+next);
+      grid_add(col+dv*pitch,(y&255)-(256-edge_y),next+(x&255));
+      return;
+    }
     /* Compare the distances to the next vertical and horizontal grid
        lines by cross multiplication. Backward edges start at the other
        side of a cell. A corner follows the same half-open convention as
@@ -112,24 +130,61 @@ static int grid_cubic(const FT_Vector *p,const FT_Vector *q,const FT_Vector *r,v
   grid_point b={(int)p->x*4,(int)p->y*4},c={(int)q->x*4,(int)q->y*4},d={(int)r->x*4,(int)r->y*4};
   return grid_bezier(context,b,c,d,5);
 }
+static void grid_decompose_conic(glyph_grid *g,const FT_Outline *o) {
+  int first=0;
+  for(int c=0;c<o->n_contours;c++) {
+    int last=o->contours[c],limit=last,i=first;
+    FT_Vector start=o->points[first],ctrl=start;
+    if(FT_CURVE_TAG(o->tags[first])==FT_CURVE_TAG_CONIC) {
+      if(FT_CURVE_TAG(o->tags[last])==FT_CURVE_TAG_ON) {
+        start=o->points[last];limit--;
+      } else {
+        start.x=(start.x+o->points[last].x)/2;
+        start.y=(start.y+o->points[last].y)/2;
+      }
+    } else i++;
+    g->x=(int)start.x*4;g->y=(int)start.y*4;
+    int pending=0;
+    for(;i<=limit;i++) {
+      FT_Vector p=o->points[i];
+      if(FT_CURVE_TAG(o->tags[i])==FT_CURVE_TAG_ON) {
+        if(pending) { grid_quad(&ctrl,&p,g);pending=0; }
+        else grid_segment(g,(int)p.x*4,(int)p.y*4);
+      } else {
+        if(pending) {
+          FT_Vector mid={(ctrl.x+p.x)/2,(ctrl.y+p.y)/2};
+          grid_quad(&ctrl,&mid,g);
+        }
+        ctrl=p;pending=1;
+      }
+    }
+    if(pending) grid_quad(&ctrl,&start,g);
+    else grid_segment(g,(int)start.x*4,(int)start.y*4);
+    first=last+1;
+  }
+}
 static int exr_pdf_glyph_grid(FT_Outline *o,unsigned w,unsigned h,unsigned char *dst) {
   static const FT_Outline_Funcs ops={grid_move,grid_line,grid_quad,grid_cubic,0,0};
   if(!w || !h || w>GRID_EDGE || h>GRID_EDGE || !o || !dst ||
      o->n_points<=0 || o->n_points>192 || o->n_contours<=0 || o->n_contours>o->n_points ||
      (o->flags&(FT_OUTLINE_EVEN_ODD_FILL|FT_OUTLINE_OVERLAP)) || !o->tags || !o->points || !o->contours) return 0;
-  int last=-1;
+  int last=-1,conic_only=1;
   for(int i=0;i<o->n_contours;i++) {
     if(o->contours[i]<=last || o->contours[i]>=o->n_points) return 0;
     last=o->contours[i];
   }
   if(last+1!=o->n_points) return 0;
-  for(int i=0;i<o->n_points;i++)
+  for(int i=0;i<o->n_points;i++) {
     if((unsigned long)o->points[i].x>w*64 || (unsigned long)o->points[i].y>h*64) return 0;
+    int tag=FT_CURVE_TAG(o->tags[i]);
+    if(tag!=FT_CURVE_TAG_ON && tag!=FT_CURVE_TAG_CONIC) conic_only=0;
+  }
   glyph_grid g;
   g.x=g.y=0;
   g.pitch=(int)w+2;
   memset(g.area,0,(h+1)*(w+2)*sizeof(*g.area));
-  if(FT_Outline_Decompose(o,&ops,&g)) return 0;
+  if(conic_only) grid_decompose_conic(&g,o);
+  else if(FT_Outline_Decompose(o,&ops,&g)) return 0;
   for(unsigned y=0;y<h;y++) {
     const uint32_t *row=g.area+(h-1-y)*(w+2);
     uint32_t total=0;

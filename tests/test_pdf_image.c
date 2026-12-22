@@ -493,6 +493,48 @@ static void affine(void) {
   }
 
 }
+#ifdef EXR_ENABLE_ICC
+/* Reuse both JPEGs below. The colour key never occurs, so it disables
+   batching but leaves the scalar reference fully opaque. */
+static void icc_jpeg_uniform_blocks(const unsigned char *payload,size_t length,unsigned w,unsigned h,int dim) {
+  cmsUInt32Number size=0;
+  cmsHPROFILE profile=cmsCreate_sRGBProfile();
+  CHECK(profile && cmsSaveProfileToMem(profile,NULL,&size) && size);
+  unsigned char *data=malloc(size);
+  CHECK(data && cmsSaveProfileToMem(profile,data,&size));
+  cmsCloseProfile(profile);
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /Batch 2 0 R /Scalar 3 0 R >> >> >>");
+  for(unsigned i=0;i<2;i++) {
+    char dict[256];
+    snprintf(dict,sizeof(dict),"/Subtype /Image /Width %u /Height %u /BitsPerComponent 8 "
+      "/ColorSpace [/ICCBased 4 0 R] /Filter /DCTDecode %s %s",w,h,
+      dim ? "/Decode [0 .5 0 .5 0 .5]" : "",i ? "/Mask [201 201 201 201 201 201]" : "");
+    sample_binary_stream(2+i,dict,payload,length);
+  }
+  sample_binary_stream(4,"/N 3",data,size);
+  sample_end();free(data);
+  exr_pdf_file *file=NULL;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  exr_pdf_image_cache_limits(file,0,0);
+  uint32_t res=resources(file),id=image(file,"Batch");
+  exr_bitmap a={0},b={0};int interp=0;
+  exr_raster_work fast={0},slow={0};
+  OK(exr_pdf_image_decode(file,id,res,0,&a,&interp,&fast,NULL,&error));
+  OK(exr_pdf_image_decode(file,image(file,"Scalar"),res,0,&b,&interp,&slow,NULL,&error));
+  CHECK(a.width==w && b.width==w && a.height==h && b.height==h && a.channels==4 && b.channels==4);
+  CHECK(fast.used>=w*h*3 && fast.used<slow.used);
+  for(unsigned y=0;y<h;y++) CHECK(!memcmp(a.pixels+y*a.stride,b.pixels+y*b.stride,w*4));
+  if(dim) CHECK(a.pixels[0]!=128);
+  free(a.pixels);free(b.pixels);
+  exr_raster_work limit={.limit=fast.used-1};
+  CHECK(exr_pdf_image_decode(file,id,res,0,&a,&interp,&limit,NULL,&error)==EXR_LIMIT && !a.pixels);
+  limit=(exr_raster_work){.limit=fast.used};
+  OK(exr_pdf_image_decode(file,id,res,0,&a,&interp,&limit,NULL,&error));
+  CHECK(limit.used==fast.used);
+  free(a.pixels);exr_pdf_close(file);
+}
+#endif
 static void dc_preview_cases(const unsigned char *payload,size_t length) {
   /* Keep the fixture's baseline tables. Each 4:2:0 MCU encodes four
      zero luma blocks (00 1010) and two zero chroma blocks (00 00). */
@@ -513,6 +555,12 @@ static void dc_preview_cases(const unsigned char *payload,size_t length) {
   size_t at=sos+sizeof(interval)+14;
   memcpy(jpeg+at,scan,sizeof(scan));
   size_t n=at+sizeof(scan);
+#ifdef EXR_ENABLE_ICC
+  /* Four 8x8 colour quadrants, then an odd row of two equal blocks
+     and a single-pixel tail with a non-identity Decode. */
+  icc_jpeg_uniform_blocks(payload,length,16,16,0);
+  icc_jpeg_uniform_blocks(jpeg,n,17,9,1);
+#endif
   OK(exr_pdf_jpeg_dc_preview(jpeg,n,17,9,3,NULL,&rgb,&error));
   CHECK(rgb);
   for(unsigned i=0;i<3*2*3;i++) { CHECK(rgb[i]==128); }
@@ -941,6 +989,64 @@ static void stencil_samples(void) {
   }
   exr_pdf_close(file);
 }
+/* A reused stencil allocation must be wholly overwritten, even in rows
+   with odd widths and pixels whose output alpha is zero. */
+static void stencil_buffers(void) {
+  enum { W=2007,H=72,ROW=(W+7)/8,SIZE=W*H*4 };
+  unsigned char src[ROW*H];
+  for(unsigned y=0;y<H;y++) for(unsigned x=0;x<ROW;x++)
+    src[y*ROW+x]=(unsigned char)(x*37u+(y%8u)*91u);
+  src[55*ROW+ROW-1]^=2;
+  sample_begin();
+  sample_object(1,"<< /Type /Catalog /Resources << /XObject << /Pos 2 0 R /Neg 3 0 R >> >> >>");
+  for(unsigned i=0;i<2;i++) {
+    char dict[128];
+    snprintf(dict,sizeof(dict),"/Subtype /Image /Width %d /Height %d /ImageMask true /Decode %s",
+             W,H,i ? "[1 0]" : "[0 1]");
+    sample_binary_stream(2+i,dict,src,sizeof(src));
+  }
+  sample_end();
+  exr_pdf_file *file=NULL;
+  OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+  exr_buffer_pool *pool=exr_pdf_buffer_pool(file);
+  uint32_t res=resources(file),pos=image(file,"Pos"),neg=image(file,"Neg");
+  exr_vector_texture *a=NULL,*b=NULL;
+  double matrix[6]={480,0,0,20,3.5,6.5};
+  exr_raster_work work={0};
+  /* Keep a live consumer across two releases of a second texture. */
+  OK(exr_pdf_image_load_preview(file,pos,file,res,0xe14132ff,matrix,1,&a,&work,NULL,&error));
+  CHECK(work.used==W*H && a->bitmap.stride==W*4);
+  for(unsigned invert=0;invert<2;invert++) {
+    uint32_t paint=invert ? 0x5ca13e6b : 0x8273abff;
+    work=(exr_raster_work){.limit=W*H};
+    OK(exr_pdf_image_load_preview(file,invert ? neg : pos,file,res,paint,matrix,1,&b,&work,NULL,&error));
+    CHECK(work.used==W*H && a!=b && a->bitmap.pixels!=b->bitmap.pixels);
+    CHECK(b->bitmap.width==W && b->bitmap.height==H && b->bitmap.stride==W*4 && b->bitmap.channels==4);
+    for(unsigned y=0;y<H;y++) for(unsigned x=0;x<W;x++) {
+      unsigned code=(src[y*ROW+x/8]>>(7-x%8))&1u;
+      const unsigned char *p=b->bitmap.pixels+y*b->bitmap.stride+x*4;
+      CHECK(p[0]==(paint>>24) && p[1]==((paint>>16)&255) && p[2]==((paint>>8)&255));
+      CHECK(p[3]==((code^invert) ? 0 : 255));
+    }
+    exr_pdf_image_release_painted(file,b); b=NULL;
+    CHECK(pool->bytes==(pool->disabled ? 0 : SIZE));
+  }
+  CHECK(pool->disabled || (pool->reuses==1 && pool->allocations==2));
+  work=(exr_raster_work){.limit=W*H-1};
+  CHECK(exr_pdf_image_load_preview(file,neg,file,res,0,matrix,1,&b,&work,NULL,&error)==EXR_LIMIT && !b);
+  CHECK(work.used==(H-1)*W && pool->bytes==0);
+  work=(exr_raster_work){0};
+  exr_control ctl={.context=&work,.cancelled=cancel_after_image_work};
+  CHECK(exr_pdf_image_load_preview(file,pos,file,res,0,matrix,1,&b,&work,&ctl,&error)==EXR_CANCELLED && !b);
+  CHECK(work.used==64*W);
+  OK(exr_pdf_image_load_preview(file,pos,file,res,0,matrix,1,&b,NULL,NULL,&error));
+  exr_pdf_image_release_painted(file,b);
+  exr_pdf_operation_end(file);
+  CHECK(!pool->bytes && !pool->reuses);
+  exr_pdf_close(file);
+  CHECK(!memcmp(a->bitmap.pixels,"\xe1\x41\x32\xff",4));
+  exr_pdf_image_release(a);
+}
 /* A tiled stencil must keep its RGB even beneath zero alpha. A
    different paint, a callback and a short budget cannot use a stale
    result. A live consumer can also outlast cache replacement. */
@@ -1283,7 +1389,7 @@ static void rgb_matrix_bytes(void) {
 /* The color key is absent from the samples. It disables batching and
    provides an independent scalar reference for the repeated rows. */
 static void repeated_icc_rows(unsigned n) {
-  enum { W=193,H=9 };
+  enum { W=193,H=12 };
   cmsUInt32Number length=0;
   cmsToneCurve *gamma=cmsBuildGamma(NULL,2);
   CHECK(gamma);
@@ -1301,8 +1407,16 @@ static void repeated_icc_rows(unsigned n) {
     p[0]=(unsigned char)v;
     if(n==3) {
       p[1]=(unsigned char)(v*13);p[2]=(unsigned char)(v*71);
+      if(y>=7 && y<10) {
+        /* Hit runs start after five or eight pixels. Vary only the last
+           byte of a block and then only green at the very end of a row. */
+        if(x<(y==9 ? 8u : 5u)) memcpy(p,samples+3*95,3);
+        else memset(p,0,3);
+        if(y==8 && x==45) p[2]=1;
+        if(y==9 && x==W-1) p[1]=1;
+      }
       /* Keys 0 and 610 share a primary bucket in the small table. */
-      if(y>=7 && x<80) { p[0]=0;p[1]=x&1 ? 2 : 0;p[2]=x&1 ? 98 : 0; }
+      if(y>=10 && x<80) { p[0]=0;p[1]=x&1 ? 2 : 0;p[2]=x&1 ? 98 : 0; }
     }
   }
   char dict[256];
@@ -1334,6 +1448,92 @@ static void repeated_icc_rows(unsigned n) {
   OK(exr_pdf_image_decode(file,id,res,0,&a,&interp,&limit,NULL,&error));
   CHECK(limit.used==fast.used);
   free(a.pixels);exr_pdf_close(file);
+}
+static size_t test_cmyk_primary(uint32_t key) {
+  return (size_t)(((uint64_t)key*UINT64_C(0x9E3779B97F4A7C15))>>54);
+}
+static int stop_after_cmyk_checks(void *context) {
+  return ++*(unsigned *)context>=20;
+}
+/* Cycle 64 keys that share one primary bucket across a 256x256 DeviceCMYK
+   image so repeated primary misses exercise the secondary table, including
+   boundary keys 0x00000000 and 0xFFFFFFFF and a reversed Decode array. */
+static void cmyk_secondary_cache(void) {
+  enum { W=256,H=256 };
+  uint32_t colliding[64];
+  unsigned found=0;
+  size_t target=test_cmyk_primary(0);
+  colliding[found++]=0;
+  for(uint32_t step=0;found<64 && step<256;step++) {
+    uint32_t base=step*0x070B0000u;
+    for(uint32_t lo=0;lo<65536u;lo++) {
+      uint32_t k=base|lo;
+      if(k && test_cmyk_primary(k)==target) {
+        colliding[found++]=k;
+        break;
+      }
+    }
+  }
+  CHECK(found==64);
+  unsigned char *samples=malloc((size_t)W*H*4);
+  CHECK(samples);
+  for(unsigned y=0;y<H;y++) for(unsigned x=0;x<W;x++) {
+    uint32_t k=y<H-2 ? colliding[x&63] :
+      y==H-2 ? (x<128 ? 0xffffffffu : 0u) :
+      ((x&1) ? 0xffffffffu : colliding[x&63]);
+    unsigned char *p=samples+((size_t)y*W+x)*4;
+    p[0]=(unsigned char)(k>>24);p[1]=(unsigned char)(k>>16);
+    p[2]=(unsigned char)(k>>8);p[3]=(unsigned char)k;
+  }
+  unsigned char first0[4]={0};
+  for(unsigned rev=0;rev<2;rev++) {
+    sample_begin();
+    sample_object(1,"<< /Type /Catalog /Resources << /XObject << /CMYK 2 0 R >> >> >>");
+    sample_binary_stream(2,rev
+      ? "/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceCMYK /Decode [1 0 0 1 1 0 0 1]"
+      : "/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceCMYK",
+      samples,(size_t)W*H*4);
+    sample_end();
+    exr_pdf_file *file=NULL;
+    OK(exr_pdf_open(sample_pdf,sample_length,&file,&error));
+    exr_pdf_image_cache_limits(file,0,0);
+    uint32_t id=image(file,"CMYK"),res=resources(file);
+    exr_vector_texture *batch=NULL,*scalar=NULL;
+    exr_bitmap inks={0};
+    exr_raster_work fast={0},slow={0};
+    unsigned calls=0;
+    exr_control control={.context=&calls,.cancelled=count_rgb_checks};
+    OK(exr_pdf_image_load_from(file,id,file,res,0,1,&batch,&fast,&control,&error));
+    OK(exr_pdf_image_load_inks(file,id,file,res,0,1,&scalar,&inks,&slow,NULL,&error));
+    CHECK(batch && scalar && inks.pixels);
+    CHECK(batch->bitmap.width==W && batch->bitmap.height==H &&
+          scalar->bitmap.width==W && scalar->bitmap.height==H);
+    CHECK(fast.used>=(size_t)W*H*4 && fast.used<slow.used);
+    CHECK(calls>=(H-1)*(W/EXR_PDF_COLOR_BATCH));
+    for(unsigned y=0;y<H;y++)
+      CHECK(!memcmp(batch->bitmap.pixels+y*batch->bitmap.stride,
+                    scalar->bitmap.pixels+y*scalar->bitmap.stride,W*4));
+    if(!rev) memcpy(first0,batch->bitmap.pixels,4);
+    else CHECK(memcmp(first0,batch->bitmap.pixels,4)!=0);
+    exr_pdf_image_release(scalar);
+    exr_pdf_image_release(batch);
+    free(inks.pixels);
+    if(!rev) {
+      exr_raster_work limit={.limit=fast.used-1};
+      batch=NULL;
+      CHECK(exr_pdf_image_load_from(file,id,file,res,0,1,&batch,&limit,NULL,&error)==EXR_LIMIT && !batch);
+      limit=(exr_raster_work){.limit=fast.used};
+      OK(exr_pdf_image_load_from(file,id,file,res,0,1,&batch,&limit,NULL,&error));
+      CHECK(limit.used==fast.used);
+      exr_pdf_image_release(batch);
+      calls=0;
+      control.cancelled=stop_after_cmyk_checks;
+      batch=NULL;
+      CHECK(exr_pdf_image_load_from(file,id,file,res,0,1,&batch,NULL,&control,&error)==EXR_CANCELLED && !batch);
+    }
+    exr_pdf_close(file);
+  }
+  free(samples);
 }
 #endif
 static void repeated_palette_rows(void) {
@@ -1745,12 +1945,12 @@ static void intent_cache_cases(const char *dir) {
 }
 int main(int argc,char **argv) {
   gradient_segments();
-  stencil_delimiter();stencil_samples();stencil_preview();
+  stencil_delimiter();stencil_samples();stencil_buffers();stencil_preview();
   raster_delimiter();
   glyph_rows();
   repeated_palette_rows();
 #ifdef EXR_ENABLE_ICC
-  repeated_icc_rows(1);repeated_icc_rows(3);rgb_matrix_bytes();
+  repeated_icc_rows(1);repeated_icc_rows(3);rgb_matrix_bytes();cmyk_secondary_cache();
 #endif
   compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray",0);
   compact_preview("/Subtype /Image /Width 256 /Height 256 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0 0 0]",1);

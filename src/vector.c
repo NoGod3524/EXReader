@@ -338,6 +338,15 @@ static void paint_rectangle_span(exr_bitmap *bitmap,int left,int right,int y,uns
 static void rectangle_span(exr_bitmap *bitmap,int left,int right,int y,unsigned coverage,uint32_t color,
                            const double *cmyk,double cmyk_alpha,const exr_clip_mask *clip,
                            exr_blend_mode mode,exr_composite_state *state) {
+  /* Live canvas clips track an outer bound on nonzero coverage. Bare
+     masks passed to exr_vector_fill have no such bounds. Trim only the
+     stores, after the full row charge and cancellation check. */
+  if(clip && clip->refs) {
+    if(y<(int)clip->dirty_top || y>=(int)clip->dirty_bottom) return;
+    if(left<(int)clip->dirty_left) left=(int)clip->dirty_left;
+    if(right>(int)clip->dirty_right) right=(int)clip->dirty_right;
+    if(left>=right) return;
+  }
   const unsigned char *mask=exr_clip_row(clip,(size_t)y);
   if(compact_clip_solid_row(clip,y)) {
     int first=left>=(int)clip->solid_rect[0] ? left : (int)clip->solid_rect[0];
@@ -595,6 +604,66 @@ EXR_WEB_MINSIZE static exr_status narrow_fill(exr_bitmap *bitmap,const exr_vecto
   return EXR_OK;
 }
 
+/* In a heavily reduced drawing most edges span less than one pixel.
+   Bucket their actual intersections by quarter row, retaining the original
+   per-row active edge counts for work accounting. Reuse the normal scan
+   buffer up to the first coverage byte. Long edges fall back to streaming. */
+enum { SHORT_BAND_ROWS=32 };
+typedef struct {
+  uint32_t active[SHORT_BAND_ROWS+1],end[4*SHORT_BAND_ROWS+1];
+} short_band;
+static inline unsigned first_sample(double y,int top,unsigned lines) {
+  /* Clipped ceil(4*y - 0.5), with coordinates already bounded by 1e7. */
+  double v=4*y-.5;
+  int q=(int)v+((int)v<v)-4*top;
+  return q<=0 ? 0 : (unsigned)q<lines ? (unsigned)q : lines;
+}
+static short_band *prepare_band(unsigned char *mem,size_t bytes,const exr_vector_edge *edges,
+                                size_t count,int top,unsigned height) {
+  size_t capacity=4*count,total=0;
+  if(capacity*sizeof(crossing)+2*count+align8(sizeof(short_band))>bytes) return NULL;
+  crossing *dest=(crossing *)mem;
+  unsigned char *ranges=mem+capacity*sizeof(crossing);
+  short_band *band=(short_band *)(mem+bytes-align8(sizeof(short_band)));
+  unsigned lines=4*height;
+  memset(band,0,sizeof(*band));
+  for(size_t i=0;i<count;i++) {
+    const exr_vector_edge *e=edges+i;
+    double lo=e->y0<e->y1 ? e->y0 : e->y1,hi=e->y0<e->y1 ? e->y1 : e->y0;
+    unsigned row=lo<=top ? 0 : (unsigned)lo-(unsigned)top;
+    if(hi<=top || row>=height || lo==hi) {
+      ranges[2*i]=ranges[2*i+1]=0;
+      continue;
+    }
+    unsigned first=first_sample(lo,top,lines),end=first_sample(hi,top,lines);
+    total+=end-first;
+    if(total>capacity) return NULL;
+    ranges[2*i]=(unsigned char)first;ranges[2*i+1]=(unsigned char)end;
+    /* An edge is charged on insertion even if it ends before the first
+       sample. On subsequent rows it is dropped before that sample. */
+    unsigned after=(end+3)/4;
+    band->active[row]++;band->active[after>row ? after : row+1]--;
+    band->end[first]++;band->end[end]--;
+  }
+  for(unsigned r=1;r<height;r++) band->active[r]+=band->active[r-1];
+  uint32_t n=0,start=0;
+  for(unsigned q=0;q<lines;q++) {
+    n+=band->end[q];band->end[q]=start;start+=n;
+  }
+  for(size_t i=0;i<count;i++) {
+    unsigned q=ranges[2*i],end=ranges[2*i+1];
+    if(q==end) continue;
+    const exr_vector_edge *e=edges+i;
+    double dx=e->x1-e->x0,dy=e->y1-e->y0;
+    int winding=dy>0 ? 1 : -1;
+    for(;q<end;q++) {
+      double scan=top+.125+q*.25;
+      double x=dx==0 ? e->x0 : e->x0+(scan-e->y0)/dy*dx;
+      dest[band->end[q]++]=(crossing){x,winding};
+    }
+  }
+  return band;
+}
 static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                             exr_vector_rule rule,uint32_t color,const double *cmyk,double cmyk_alpha,
                             const exr_clip_mask *clip,exr_blend_mode mode,exr_composite_state *state,
@@ -607,6 +676,7 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
   uint32_t row_width; size_t height_rows,blocks,touched_words,active_count=0,run_count=0;
   size_t span_capacity=4*count+4;
   int use_runs,use_batch;
+  short_band *band=NULL;
   unsigned char stack_buf[2048];
   unsigned char *mem=NULL,*owned_mem=NULL;
   crossing *crossings=NULL; active_edge *active=NULL; uint32_t *bucketed=NULL,*starts=NULL;
@@ -755,6 +825,9 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
       if(!owned_mem) { status=exr_fail(error,EXR_MEMORY,"Vector scanline allocation failed"); goto done; }
       mem=owned_mem;
     }
+    if(!use_batch && height_rows<=SHORT_BAND_ROWS && (!control || (!control->cancelled && !control->progress)) &&
+       exr_vector_work_fits(work,4*count))
+      band=prepare_band(mem,o_cov,edges,count,top,(unsigned)height_rows);
     crossings=(crossing *)(mem+o_cross);
     active=(active_edge *)(mem+o_active);
     bucketed=(uint32_t *)(mem+o_bucket);
@@ -769,19 +842,21 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
   memset(coverage,0,(size_t)row_width*sizeof(*coverage));
   memset(touched_bits,0,touched_words*sizeof(*touched_bits));
 
-  memset(starts,0,(height_rows+1)*sizeof(*starts));
-  for(i=0;i<count;i++) {
-    const exr_vector_edge *edge=&edges[i];
-    double minimum=edge->y0<edge->y1 ? edge->y0 : edge->y1,maximum=edge->y0<edge->y1 ? edge->y1 : edge->y0;
-    size_t row=minimum<=top ? 0 : (size_t)minimum-(size_t)top;
-    if(minimum<maximum && maximum>top && row<height_rows) starts[row+1]++;
-  }
-  for(i=0;i<height_rows;i++) starts[i+1]+=starts[i];
-  for(i=0;i<count;i++) {
-    const exr_vector_edge *edge=&edges[i];
-    double minimum=edge->y0<edge->y1 ? edge->y0 : edge->y1,maximum=edge->y0<edge->y1 ? edge->y1 : edge->y0;
-    size_t row=minimum<=top ? 0 : (size_t)minimum-(size_t)top;
-    if(minimum<maximum && maximum>top && row<height_rows) bucketed[starts[row]++]=(uint32_t)i;
+  if(!band) {
+    memset(starts,0,(height_rows+1)*sizeof(*starts));
+    for(i=0;i<count;i++) {
+      const exr_vector_edge *edge=&edges[i];
+      double minimum=edge->y0<edge->y1 ? edge->y0 : edge->y1,maximum=edge->y0<edge->y1 ? edge->y1 : edge->y0;
+      size_t row=minimum<=top ? 0 : (size_t)minimum-(size_t)top;
+      if(minimum<maximum && maximum>top && row<height_rows) starts[row+1]++;
+    }
+    for(i=0;i<height_rows;i++) starts[i+1]+=starts[i];
+    for(i=0;i<count;i++) {
+      const exr_vector_edge *edge=&edges[i];
+      double minimum=edge->y0<edge->y1 ? edge->y0 : edge->y1,maximum=edge->y0<edge->y1 ? edge->y1 : edge->y0;
+      size_t row=minimum<=top ? 0 : (size_t)minimum-(size_t)top;
+      if(minimum<maximum && maximum>top && row<height_rows) bucketed[starts[row]++]=(uint32_t)i;
+    }
   }
   /* starts[row] now ends bucket row; bucket row begins at starts[row-1]. */
   /* Coverage reuse probes the entire path for the next changed crossing.
@@ -791,14 +866,17 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
   for(y=top;y<bottom;y++) {
     unsigned sample,x;
     int build_coverage,keep_coverage;
+    size_t r=(size_t)(y-top),row_active_count;
     status=exr_control_cancel(control,error); if(status!=EXR_OK) goto done;
-    {
+    if(band) {
+      row_active_count=band->active[r];
+    } else {
       /* Drop edges ending at or above y+0.125 and append new edges for row y.
          Preserve the surviving order so the per-sample crossing sorts stay
          close to their previous order. Equal crossings are summed as a group,
          so correctness does not depend on order. */
       double drop_y=y+0.125;
-      size_t r=(size_t)(y-top),first=r ? starts[r-1] : 0,last=starts[r],kept=0;
+      size_t first=r ? starts[r-1] : 0,last=starts[r],kept=0;
       i=0;
       while(i<active_count) {
         if(active[i].max_y<=drop_y) { i++; continue; }
@@ -818,6 +896,7 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
           upward ? 1 : -1,0
         };
       }
+      row_active_count=active_count;
     }
     build_coverage=y+.875>=stable_until || !exr_vector_work(work,stable_work);
     if(build_coverage) {
@@ -893,23 +972,31 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
         }
       } else {
         for(sample=0;sample<4;sample++) {
-          double scan=y+(sample+.5)/4,previous=0; size_t n=0,at=0,sorting=0,levels=0; int winding=0;
+          double previous=0; crossing *cs=crossings; size_t n=0,at=0,sorting=0,levels=0; int winding=0;
           /* Keep the batch charge on its low-budget fallback. Large
              streaming paths have already paid to bucket the full path. */
-          if(!exr_vector_work(work,use_batch ? count : active_count)) goto limit;
-          for(i=0;i<active_count;i++) {
-            active_edge *e=&active[i];
-            if(scan>=e->min_y && scan<e->max_y) {
-              double cx=e->dx==0.0 ? e->x0 : e->x0+(scan-e->y0)/e->dy*e->dx;
-              crossings[n++]=(crossing){cx,e->winding};
+          if(!exr_vector_work(work,use_batch ? count : row_active_count)) goto limit;
+          if(band) {
+            size_t q=r*4+sample;
+            size_t q0=q ? band->end[q-1] : 0,q1=band->end[q];
+            n=q1-q0;
+            cs=crossings+q0;
+          } else {
+            double scan=y+(sample+.5)/4;
+            for(i=0;i<active_count;i++) {
+              active_edge *e=&active[i];
+              if(scan>=e->min_y && scan<e->max_y) {
+                double cx=e->dx==0.0 ? e->x0 : e->x0+(scan-e->y0)/e->dy*e->dx;
+                cs[n++]=(crossing){cx,e->winding};
+              }
             }
           }
           for(i=n;i>1;i=(i+1)/2) levels++;
           sorting=n*(levels+1);
           if(!exr_vector_work(work,sorting) || !exr_vector_work(work,row_width)) goto limit;
-          sort_crossings(crossings,n);
+          sort_crossings(cs,n);
           while(at<n) {
-            double current=crossings[at].x; int delta=0;
+            double current=cs[at].x; int delta=0;
             if(winding) {
               clamped_span sp;
               if(clamp_span(left,row_width,previous,current,&sp)) {
@@ -919,7 +1006,7 @@ static exr_status fill_blend(exr_bitmap *bitmap,const exr_vector_edge *edges,siz
                 } else accumulate_plain(coverage,touched_bits,&sp);
               }
             }
-            do { delta+=rule==EXR_VECTOR_EVENODD ? 1 : crossings[at].winding; at++; } while(at<n && crossings[at].x==current);
+            do { delta+=rule==EXR_VECTOR_EVENODD ? 1 : cs[at].winding; at++; } while(at<n && cs[at].x==current);
             if(rule==EXR_VECTOR_EVENODD) winding=(winding+delta)&1; else winding+=delta;
             previous=current;
           }
@@ -1154,6 +1241,22 @@ done:
   free(owned_mem); return status;
 }
 
+/* An explicit close after tracing a box adds a fifth, empty edge.
+   Only two full-height vertical crossings contribute to the small fill.
+   Do not use axis_rectangle here: near-vertical lines must stay distinct. */
+static int tiny_box_edges(const exr_vector_edge *edges,const double bounds[4]) {
+  unsigned seen=0;
+  for(unsigned i=0;i<5;i++) {
+    const exr_vector_edge *e=edges+i;
+    if(e->y0==e->y1) continue;
+    if(e->x0!=e->x1 || !((e->y0==bounds[1] && e->y1==bounds[3]) ||
+                          (e->y1==bounds[1] && e->y0==bounds[3]))) return 0;
+    unsigned side=e->x0==bounds[0] ? 1u : e->x0==bounds[2] ? 2u : 0;
+    if(!side || (seen&side)) return 0;
+    seen|=side;
+  }
+  return seen==3;
+}
 int exr_vector_fill_small_direct(exr_bitmap *bitmap,const exr_vector_edge *edges,size_t count,
                                  const double bounds[4],uint32_t color,exr_raster_work *work,
                                  const exr_control *control,exr_error *error,exr_status *status) {
@@ -1170,7 +1273,33 @@ int exr_vector_fill_small_direct(exr_bitmap *bitmap,const exr_vector_edge *edges
   int left=left_bound>0 ? (int)left_bound : 0;
   int bottom=high>=bitmap->height ? (int)bitmap->height : (int)high+((int)high<high);
   int right=right_bound>=bitmap->width ? (int)bitmap->width : (int)right_bound+((int)right_bound<right_bound);
-  if(EXR_SMALL_FILL(bitmap,edges,count,left,top,(uint32_t)(right-left),(unsigned)(bottom-top),color,NULL,work,control,error,status))
+  /* Keep quarter-row sampling, float additions and the small-fill work
+     check even when there are only one or two punctuation pixels. */
+  unsigned w=(unsigned)(right-left),h=(unsigned)(bottom-top);
+  if(count==5 && w<=2 && h<=2 && (!control || !control->cancelled) && tiny_box_edges(edges,bounds)) {
+    size_t row_work=4*count+w*5;
+    clamped_span span;
+    if(exr_vector_work_fits(work,h*(row_work+4*32)) && clamp_span(left,w,left_bound,right_bound,&span)) {
+      unsigned start=first_sample(low,top,4*h),end=first_sample(high,top,4*h);
+      for(unsigned row=0;row<h;row++) {
+        unsigned a=row*4,b=a+4;
+        if(a<start) a=start;
+        if(b>end) b=end;
+        work->used+=row_work;
+        if(a>=b) continue;
+        work->used+=(b-a)*4;
+        float coverage[2]={0};
+        for(;a<b;a++) {
+          coverage[0]+=span.c_first;
+          coverage[1]+=span.c_last;
+        }
+        put_small_row(bitmap,left,top+(int)row,w,color,NULL,coverage);
+      }
+      *status=exr_fail(error,EXR_OK,"");
+      return 1;
+    }
+  }
+  if(EXR_SMALL_FILL(bitmap,edges,count,left,top,w,h,color,NULL,work,control,error,status))
     return 1;
   work->used-=count;
   return 0;

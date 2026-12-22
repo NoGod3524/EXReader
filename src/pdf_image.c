@@ -116,19 +116,59 @@ static void release_texture(exr_vector_texture *texture,image_chain *chain) {
   free(texture->bitmap.pixels); free(texture);
 }
 void exr_pdf_image_release(exr_vector_texture *texture) { release_texture(texture,NULL); }
+/* Paint consumes the samples synchronously. Only recycle a private stencil
+   while the file is live. Shared textures keep their pixels and ordinary
+   releases never need to access the file. */
+static int stencil_scratch(size_t bytes) {
+  /* Leave tiny images to the stencil cache. A single return should
+     occupy at most one sixteenth of the 64 MiB operation pool. */
+  return bytes>=64u*1024 && bytes<=4u*1024*1024;
+}
+void exr_pdf_image_release_painted(exr_pdf_file *file,exr_vector_texture *texture) {
+  pdf_texture *t=(pdf_texture *)texture;
+  if(t && t->refs==1 && t->uncacheable==8 && !t->bilevel && !t->filtered) {
+    size_t bytes=(size_t)texture->bitmap.stride*texture->bitmap.height;
+    if(stencil_scratch(bytes)) {
+      exr_buffer_put(exr_pdf_buffer_pool(file),texture->bitmap.pixels,bytes);
+      texture->bitmap.pixels=NULL;
+    }
+  }
+  exr_pdf_image_release(texture);
+}
 /* A matte also depends on the decoded soft-mask sample. Include that byte in
    the key or skip memoization if the full tuple cannot fit in 64 bits. */
 typedef struct { uint64_t key; unsigned char valid,rgba[4],inks[4]; } pixel_memo;
-enum { MEMO_BITS=10, RGB_MEMO_BITS=18 };
+typedef struct { unsigned char *pixel; pixel_memo *slot; uint64_t key; } pending_pixel;
+enum { MEMO_BITS=10, RGB_MEMO_BITS=18, CMYK_MEMO_BITS=16 };
 static size_t memo_index(uint64_t packed,unsigned memo_bits) {
   return (size_t)(((packed^(packed>>32))*UINT64_C(0x9E3779B97F4A7C15))>>(64-memo_bits));
 }
 static pixel_memo *memo_slot(pixel_memo *memo,uint64_t packed,unsigned memo_bits) {
   return memo+memo_index(packed,memo_bits);
 }
-/* Twenty-four input bits leave room for a valid bit next to the key.
-   Only the RGB batch path can use these slots. It has no native inks. */
+/* RGB keys reserve a tag bit. CMYK needs all 32 bits, so its separate
+   table uses the output alpha as a valid bit instead. */
 typedef struct { uint32_t key;unsigned char rgba[4]; } rgb_memo;
+/* JPEG samples are converted in place. Eight identical pixels can share a
+   hit in the committed table. Leave misses in their normal batch so that
+   pending conversions, collision order and work charges stay the same. */
+static inline int uniform_rgb_hit(unsigned char *p,const rgb_memo *memo,unsigned bits) {
+  uint32_t first,second,color;
+  memcpy(&first,p,4); memcpy(&second,p+4,4);
+  if(first!=second) return 0;
+  uint64_t pair[4];
+  memcpy(pair,p,sizeof(pair));
+  if((pair[0]^pair[1])|(pair[0]^pair[2])|(pair[0]^pair[3])) return 0;
+  uint32_t key=(uint32_t)p[0]<<16|(uint32_t)p[1]<<8|p[2];
+  const rgb_memo *entry=memo+memo_index(key,bits);
+  if(entry->key!=(key|0x1000000u)) return 0;
+  memcpy(&color,entry->rgba,4);
+  if(color!=first) {
+    uint32_t fill[8]={color,color,color,color,color,color,color,color};
+    memcpy(p,fill,sizeof(fill));
+  }
+  return 1;
+}
 /* Screen preview for untagged DeviceCMYK samples. The input is ink
    coverage after Decode, at the source precision. Quadratic coefficients
    rounded from PDF.js DeviceCmykCS (Mozilla, Apache-2.0, licenses/pdfjs.txt).
@@ -156,13 +196,44 @@ static void unblend_matte(double *values,unsigned channels,const double *matte,u
   double a=alpha/255.;
   for(unsigned k=0;k<channels;k++) values[k]=a>0 ? fmax(0,fmin(1,matte[k]+(values[k]-matte[k])/a)) : 0;
 }
+/* This cache is local to one image with a fixed Decode, profile and intent.
+   Do not disturb the primary table. Its misses still determine batch order,
+   work charges and cancellation checks. Keep one real transform per batch. */
+static int cached_cmyk_batch(const exr_pdf_colorspace *space,const double *values,const pending_pixel *pending,
+                             size_t count,rgb_memo *cache,unsigned char *pixels,unsigned intent,
+                             exr_error *error,exr_status *status) {
+  double inputs[EXR_PDF_COLOR_BATCH*4];
+  unsigned char source[EXR_PDF_COLOR_BATCH],converted[EXR_PDF_COLOR_BATCH*3];
+  size_t n=0;
+  for(size_t i=0;i<count;i++) {
+    uint32_t key=(uint32_t)pending[i].key;
+    const rgb_memo *entry=cache+memo_index(key,CMYK_MEMO_BITS);
+    if(i && entry->rgba[3] && entry->key==key) {
+      memcpy(pixels+3*i,entry->rgba,3);
+      source[i]=EXR_PDF_COLOR_BATCH;
+    } else if(i && pending[i-1].key==key && source[i-1]<EXR_PDF_COLOR_BATCH) {
+      source[i]=source[i-1];
+    } else {
+      memcpy(inputs+4*n,values+4*i,4*sizeof(double));
+      source[i]=(unsigned char)n++;
+    }
+  }
+  if(!exr_pdf_colorspace_display_batch_u8(space,inputs,n,converted,intent,error,status)) return 0;
+  if(*status==EXR_OK) for(size_t i=0;i<count;i++) if(source[i]<EXR_PDF_COLOR_BATCH) {
+    uint32_t key=(uint32_t)pending[i].key;
+    rgb_memo *entry=cache+memo_index(key,CMYK_MEMO_BITS);
+    memcpy(pixels+3*i,converted+3*source[i],3);
+    entry->key=key;
+    memcpy(entry->rgba,pixels+3*i,3);entry->rgba[3]=255;
+  }
+  return 1;
+}
 static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsigned char *samples,unsigned char *pixels,
   const unsigned char *mask,const double *matte,
-  size_t width,unsigned channels,unsigned bits,const double *decode,unsigned intent,void *slots,unsigned memo_bits,int *unchanged,
-  const exr_rgb8_levels *levels,
-  exr_raster_work *work,exr_error *error) {
+  size_t width,unsigned channels,unsigned bits,const double *decode,unsigned intent,void *slots,unsigned memo_bits,
+  rgb_memo *cmyk,int *unchanged,const exr_rgb8_levels *levels,exr_raster_work *work,exr_error *error) {
   double values[EXR_PDF_COLOR_BATCH*4],rgb[EXR_PDF_COLOR_BATCH*3];
-  struct { unsigned char *pixel; pixel_memo *slot; uint64_t key; } pending[EXR_PDF_COLOR_BATCH];
+  pending_pixel pending[EXR_PDF_COLOR_BATCH];
   size_t x=0,conversion=exr_pdf_colorspace_cost(space)-channels;
   rgb_memo *compact=channels==3 && bits==8 && !mask ? slots : NULL;
   pixel_memo *memo=compact ? NULL : slots;
@@ -179,6 +250,7 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
     if(compact) {
       if(!samples) for(;x+8<=width && count+8<=EXR_PDF_COLOR_BATCH;x+=8) {
         unsigned char *p0=pixels+x*4;
+        if(uniform_rgb_hit(p0,compact,memo_bits)) continue;
         uint32_t keys[8],tags[8];
         rgb_memo *entries[8];
         for(unsigned m=0;m<8;m++) {
@@ -226,8 +298,17 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
         if(entry->key==(key|0x1000000u)) {
           uint32_t color;
           memcpy(&color,entry->rgba,4);memcpy(p,&color,4);
-          if(samples) while(x+1<width && s[0]==s[3] && s[1]==s[4] && s[2]==s[5]) {
-            memcpy(pixels+4*(++x),&color,4);s+=3;
+          if(samples && x+1<width && r0==s[3] && g0==s[4] && b0==s[5]) {
+            /* The current triplet is a committed hit. A 24-byte match
+               at offset three extends it by exactly eight RGB pixels. */
+            while(width-x>8 && !memcmp(s,s+3,24)) {
+              uint32_t fill[8]={color,color,color,color,color,color,color,color};
+              memcpy(pixels+4*(x+1),fill,sizeof(fill));
+              x+=8;s+=24;
+            }
+            while(x+1<width && r0==s[3] && g0==s[4] && b0==s[5]) {
+              memcpy(pixels+4*(++x),&color,4);s+=3;
+            }
           }
           continue;
         }
@@ -289,7 +370,8 @@ static exr_status convert_color_row(const exr_pdf_colorspace *space,const unsign
         return exr_fail(error,EXR_LIMIT,"PDF image sample/function work exceeds budget");
       unsigned char rgb_u8[EXR_PDF_COLOR_BATCH*3];
       exr_status status=EXR_OK;
-      if(!compact && exr_pdf_colorspace_display_batch_u8(space,values,count,rgb_u8,intent,error,&status)) {
+      if(!compact && (cmyk ? cached_cmyk_batch(space,values,pending,count,cmyk,rgb_u8,intent,error,&status) :
+                     exr_pdf_colorspace_display_batch_u8(space,values,count,rgb_u8,intent,error,&status))) {
         if(status!=EXR_OK) return status;
         for(i=0;i<count;i++) {
           unsigned char *p=pending[i].pixel;pixel_memo *slot=pending[i].slot;
@@ -433,6 +515,8 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
   const unsigned char *bytes; unsigned char *jpx_samples=NULL,*reduced=NULL; size_t size,row,y,x,owned=0,jpx_live=0,reduced_live=0; exr_raster_work local_work={0}; exr_bitmap bitmap={0}; exr_vector_texture *mask_texture=NULL; const exr_pdf_value *v;
   uint32_t mask=EXR_PDF_NONE; unsigned soft=0,entered=0,charged=0,matte=0,own_intent=0; double matte_rgb[4]={0};
   exr_pdf_stream_codec codec=EXR_PDF_STREAM_RAW; uint32_t parameters=EXR_PDF_NONE; pixel_memo *memo=NULL;
+  rgb_memo *cmyk=NULL;
+  size_t cmyk_live=0;
   if(out) *out=NULL;
   if(inks) memset(inks,0,sizeof(*inks));
   if(!file || !out) return exr_fail(e,EXR_ARGUMENT,"Missing PDF image input/output");
@@ -756,7 +840,9 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
       temporary.capacity>=row*height && temporary.capacity<=owned;
     if(packed) { bitmap.channels=channels;bitmap.stride=bitmap.width*channels; }
     if(!transfer) {
-      bitmap.pixels=malloc((size_t)bitmap.stride*bitmap.height);
+      size_t bytes_needed=(size_t)bitmap.stride*bitmap.height;
+      bitmap.pixels=stencil && !filtered && stencil_scratch(bytes_needed) ?
+        exr_buffer_take(exr_pdf_buffer_pool(file),bytes_needed,0) : malloc(bytes_needed);
       if(!bitmap.pixels) { exr_fail(&r.error,EXR_MEMORY,"PDF image pixel allocation failed"); goto done; }
     }
   }
@@ -1012,6 +1098,12 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
          (1u<<RGB_MEMO_BITS)*sizeof(*memo)<=(size_t)128*1024*1024-chain->live) memo_bits=RGB_MEMO_BITS;
       if(matte ? batch && channels*bits<=56 : channels*bits<=64)
         memo=calloc(1u<<memo_bits,batch && channels==3 && bits==8 && !matte ? sizeof(rgb_memo) : sizeof(*memo));
+      size_t cmyk_bytes=(size_t)(1u<<CMYK_MEMO_BITS)*sizeof(*cmyk);
+      if(batch && memo && !matte && dev_space==EXR_PDF_DEVICE_CMYK && channels==4 && bits==8 && intent==1 &&
+         (size_t)width*height>=65536 && chain->live<=(size_t)128*1024*1024-cmyk_bytes-(1u<<MEMO_BITS)*sizeof(*memo)) {
+        cmyk=calloc(1u<<CMYK_MEMO_BITS,sizeof(*cmyk));
+        if(cmyk) { cmyk_live=cmyk_bytes; chain->live+=cmyk_live; }
+      }
       exr_rgb8_levels table;
       const exr_rgb8_levels *levels=NULL;
       if(batch && memo && !matte && channels==3 && bits==8 && (size_t)width*height>=4096 &&
@@ -1032,7 +1124,7 @@ static exr_status decode_image(exr_pdf_file *file,uint32_t image,exr_pdf_file *r
           unchanged=1;
           if(convert_color_row(space,s,p,
             matte ? mask_texture->bitmap.pixels+y*mask_texture->bitmap.stride : NULL,matte_rgb,
-            width,channels,bits,decode,intent,memo,memo_bits,&unchanged,levels,work,&r.error)!=EXR_OK) goto done;
+            width,channels,bits,decode,intent,memo,memo_bits,cmyk,&unchanged,levels,work,&r.error)!=EXR_OK) goto done;
           continue;
         }
         if(!exr_vector_work(work,row_cost)) { exr_fail(&r.error,EXR_LIMIT,"PDF image sample/function work exceeds budget"); goto done; }
@@ -1110,6 +1202,7 @@ done:
   chain->live-=jpx_live;free(jpx_samples);free(reduced);
   if(charged) chain->live-=owned;
   chain->live-=reduced_live;
+  chain->live-=cmyk_live; free(cmyk);
   release_texture(mask_texture,chain); free(bitmap.pixels); free(memo); exr_pdf_colorspace_free(space);
   if(r.error.code!=EXR_OK && inks) { free(inks->pixels);memset(inks,0,sizeof(*inks)); }
   if(e) *e=r.error;

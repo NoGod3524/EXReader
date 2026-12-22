@@ -70,7 +70,10 @@ set_source_files_properties(
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/stroke.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/image_formats.c"
   TARGET_DIRECTORY exr_graphics_objects PROPERTIES COMPILE_OPTIONS -Oz)
-# Keep the pinned profile's hot interpolation loop optimized.
+# Avoid expanding the ICC wrapper while keeping the hot profile
+# interpolation and gamma loops at -O3.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../src/icc.c"
+  TARGET_DIRECTORY exr_graphics_objects PROPERTIES COMPILE_OPTIONS -O2)
 get_target_property(lcms_units exr_lcms SOURCES)
 list(FILTER lcms_units INCLUDE REGEX "/cms(gamma|intrp)[.]c$")
 set_property(SOURCE ${lcms_units} TARGET_DIRECTORY exr_lcms APPEND PROPERTY COMPILE_OPTIONS -O3)

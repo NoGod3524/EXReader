@@ -385,6 +385,122 @@ static void small_glyph_grids(FT_Library library) {
     CHECK(exr_pdf_glyph_grid(&o,w,h,actual+1));
     CHECK(actual[0]==0x99 && actual[1+w*h]==0x99 && !memcmp(actual+1,expected,w*h));
   }
+  /* Focused single-edge crossing tests covering all sign quadrants, exact
+     reciprocal ties (including zero numerator), borders and both windings. */
+  {
+    static const int cases[][3][2]={
+      {{103,75},{128,100},{103,100}},
+      {{103,76},{128,64},{103,100}},
+      {{103,75},{153,125},{103,125}},
+      {{103,125},{153,75},{103,75}},
+      {{256,89},{231,100},{256,115}},
+      {{256,100},{231,75},{256,70}},
+      {{0,110},{90,70},{0,70}},
+      {{89,103},{114,128},{114,103}},
+      {{76,103},{64,128},{100,103}},
+      {{75,103},{125,153},{125,103}},
+      {{125,103},{75,153},{75,103}},
+      {{89,256},{100,231},{115,256}},
+      {{100,256},{75,231},{70,256}},
+      {{110,0},{70,90},{70,0}},
+      {{110,210},{80,256},{120,256}}
+    };
+    o.n_contours=1;o.n_points=3;o.flags=0;ends[0]=2;
+    tags[0]=tags[1]=tags[2]=FT_CURVE_TAG_ON;
+    for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+      for(int rev=0;rev<2;rev++) {
+        for(int j=0;j<3;j++) {
+          int idx=rev ? 2-j : j;
+          points[j].x=cases[i][idx][0];
+          points[j].y=cases[i][idx][1];
+        }
+        FT_Bitmap ref={0};ref.pitch=4;ref.width=4;ref.rows=4;ref.buffer=expected;
+        ref.pixel_mode=FT_PIXEL_MODE_GRAY;ref.num_grays=256;
+        memset(expected,0,16);memset(actual,0x99,18);
+        CHECK(!FT_Outline_Get_Bitmap(library,&o,&ref));
+        CHECK(exr_pdf_glyph_grid(&o,4,4,actual+1));
+        CHECK(actual[0]==0x99 && actual[17]==0x99 && !memcmp(actual+1,expected,16));
+      }
+    }
+  }
+  /* Focused quadratic decomposition cases: odd-sum 26.6 midpoints at
+     first/last and interior pairs, consecutive off-curve starts, single-point
+     and multi-contour closure, high tag bits, cubic fallback and malformed tags. */
+  {
+    static const struct {
+      unsigned short n_points,n_contours;
+      unsigned short ends[6];
+      FT_Vector pts[13];
+      unsigned char tags[13];
+    } conic_cases[]={
+      /* Both ends off-curve with odd sums on every midpoint pair. */
+      {4,1,{3},{{13,19},{380,42},{491,431},{44,490}},
+       {FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC}},
+      /* Same contour with upper tag bits set; low 2-bit tags remain On/Conic. */
+      {4,1,{3},{{13,19},{380,42},{491,431},{44,490}},
+       {FT_CURVE_TAG_CONIC|0x04,FT_CURVE_TAG_CONIC|0x08,FT_CURVE_TAG_CONIC|0x10,FT_CURVE_TAG_CONIC|0xf0}},
+      /* Consecutive off-curve start ending on-curve. */
+      {4,1,{3},{{17,21},{250,44},{463,415},{290,480}},
+       {FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_ON}},
+      /* On-curve start ending off-curve. */
+      {4,1,{3},{{290,480},{17,21},{250,44},{463,415}},
+       {FT_CURVE_TAG_ON,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC}},
+      /* Single-point ON, single-point CONIC, 2-point CONIC/ON, 2-point CONIC/CONIC,
+         outer odd-sum all-CONIC contour, and opposite-winding inner triangle. */
+      {13,6,{0,1,3,5,9,12},
+       {{128,128},{257,259},{101,103},{150,152},{201,203},{250,252},
+        {13,19},{380,42},{491,431},{44,490},{191,193},{195,317},{317,195}},
+       {FT_CURVE_TAG_ON,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_ON,
+        FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,
+        FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_ON,FT_CURVE_TAG_ON,FT_CURVE_TAG_ON}},
+      /* Valid cubic outline must fall back to FreeType and match. */
+      {4,1,{3},{{32,32},{128,460},{384,460},{480,32}},
+       {FT_CURVE_TAG_ON,FT_CURVE_TAG_CUBIC,FT_CURVE_TAG_CUBIC,FT_CURVE_TAG_ON}},
+      /* Mixed conic + cubic contours must fall back to FreeType and match. */
+      {7,2,{2,6},{{20,20},{120,200},{200,20},{260,32},{320,440},{440,440},{480,32}},
+       {FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CONIC,FT_CURVE_TAG_ON,
+        FT_CURVE_TAG_ON,FT_CURVE_TAG_CUBIC,FT_CURVE_TAG_CUBIC,FT_CURVE_TAG_ON}}
+    };
+    o.flags=0;
+    for(size_t i=0;i<COUNT(conic_cases);i++) {
+      o.n_points=conic_cases[i].n_points;
+      o.n_contours=conic_cases[i].n_contours;
+      memcpy(ends,conic_cases[i].ends,o.n_contours*sizeof(*ends));
+      memcpy(points,conic_cases[i].pts,o.n_points*sizeof(*points));
+      memcpy(tags,conic_cases[i].tags,o.n_points);
+      FT_Bitmap ref={0};ref.pitch=8;ref.width=8;ref.rows=8;ref.buffer=expected;
+      ref.pixel_mode=FT_PIXEL_MODE_GRAY;ref.num_grays=256;
+      memset(expected,0,64);memset(actual,0x99,66);
+      CHECK(!FT_Outline_Get_Bitmap(library,&o,&ref));
+      CHECK(exr_pdf_glyph_grid(&o,8,8,actual+1));
+      CHECK(actual[0]==0x99 && actual[65]==0x99 && !memcmp(actual+1,expected,64));
+    }
+    /* Malformed tags (including cubic and low 2-bit tag 3) must preserve
+       FreeType's exact return/fallback behavior without corrupting dst. */
+    static const unsigned char bad_tags[][3]={
+      {FT_CURVE_TAG_CONIC,0x03,FT_CURVE_TAG_ON},
+      {FT_CURVE_TAG_CONIC,0xff,FT_CURVE_TAG_ON},
+      {FT_CURVE_TAG_CONIC,FT_CURVE_TAG_CUBIC,FT_CURVE_TAG_ON},
+      {FT_CURVE_TAG_ON,FT_CURVE_TAG_CUBIC,FT_CURVE_TAG_ON},
+      {0x03,FT_CURVE_TAG_ON,FT_CURVE_TAG_ON}
+    };
+    o.n_contours=1;o.n_points=3;ends[0]=2;
+    points[0]=(FT_Vector){32,32};points[1]=(FT_Vector){240,440};points[2]=(FT_Vector){460,32};
+    for(size_t i=0;i<COUNT(bad_tags);i++) {
+      memcpy(tags,bad_tags[i],3);
+      FT_Bitmap ref={0};ref.pitch=8;ref.width=8;ref.rows=8;ref.buffer=expected;
+      ref.pixel_mode=FT_PIXEL_MODE_GRAY;ref.num_grays=256;
+      memset(expected,0,64);memset(actual,0x55,sizeof(actual));
+      int ft_err=FT_Outline_Get_Bitmap(library,&o,&ref);
+      int ok=exr_pdf_glyph_grid(&o,8,8,actual+1);
+      /* FreeType accepts some reserved tags. An incomplete cubic
+         pair must still fail and leave the output untouched. */
+      CHECK(ok==!ft_err);
+      if(i==2 || i==3) CHECK(!ok);
+      if(ok) CHECK(actual[0]==0x55 && actual[65]==0x55 && !memcmp(actual+1,expected,64));
+      else for(size_t j=0;j<sizeof(actual);j++) CHECK(actual[j]==0x55);
+    }
+  }
   /* Reject out-of-bounds outlines and unsupported fill rules before writing. */
   memset(actual,0x55,sizeof(actual));
   CHECK(!exr_pdf_glyph_grid(&o,17,16,actual));
@@ -1195,6 +1311,92 @@ static void test_multiply(const double a[6],const double b[6],double out[6]) {
   out[2]=a[0]*b[2]+a[2]*b[3];out[3]=a[1]*b[2]+a[3]*b[3];
   out[4]=a[0]*b[4]+a[2]*b[5]+a[4];out[5]=a[1]*b[4]+a[3]*b[5]+a[5];
 }
+static int never_cancel(void *ctx) { (void)ctx; return 0; }
+static int cancel_fourth(void *ctx) { return ++*(int *)ctx>=4; }
+static void glyph_mask_cache_paths(void) {
+  unsigned char curve[256],slow[256],identity[256];
+  for(unsigned i=0;i<256;i++) {
+    slow[i]=curve[i]=(unsigned char)(i<=3 ? 0 : (i*3)/4);
+    identity[i]=(unsigned char)i;
+  }
+  /* A nonzero coverage[0] selects the generic compositor. It ignores
+     zero-alpha samples before indexing either coverage table. */
+  slow[0]=identity[0]=1;
+  for(int opaque=0;opaque<2;opaque++) {
+    exr_canvas_config cfg={0},ref_cfg={0};
+    exr_canvas *fast=NULL,*ref=NULL;
+    cfg.width=32; cfg.height=16; cfg.background=opaque ? 0xffffffffu : 0u;
+    ref_cfg=cfg; ref_cfg.control.cancelled=never_cancel;
+    OK(exr_canvas_create(&cfg,&fast,&error));
+    OK(exr_canvas_create(&ref_cfg,&ref,&error));
+    /* Seed all pixel states: cleared, white, colored opaque, semi-transparent, non-zero transparent. */
+    const unsigned char seed[][4]={{0,0,0,0},{255,255,255,255},{200,100,50,255},{10,20,30,128},{10,20,30,0}};
+    for(int c=0;c<2;c++) {
+      exr_canvas *t=c ? ref : fast;
+      /* The page layer starts clear even over an opaque display. */
+      memset(t->bitmap.pixels,0,t->bitmap.stride);
+      for(unsigned col=0;col<5;col++) memcpy(t->bitmap.pixels+4*t->bitmap.stride+4*(2+col),seed[col],4);
+      memcpy(t->bitmap.pixels+6*t->bitmap.stride+4*2,(const unsigned char[]){255,255,255,255},4);
+      memcpy(t->bitmap.pixels+8*t->bitmap.stride+4*2,(const unsigned char[]){10,20,30,0},4);
+      /* Explicit cleared row for raw-vs-curve assertion and SSE2 empty-chunk skip. */
+      memset(t->bitmap.pixels+0*t->bitmap.stride,0,t->bitmap.stride);
+    }
+    unsigned char m_mix[8]={160,160,160,160,160,0,2,255};
+    unsigned char m_zero_lead[8]={0,0,0,0,80,120,160,200};
+    unsigned char m_narrow[3*2]={160,0,2,0,200,40};
+    unsigned char m_edge[4]={2,2,2,2};
+    exr_bitmap bm_mix={5,1,8,m_mix,1};
+    exr_bitmap bm_zero_lead={8,1,8,m_zero_lead,1};
+    exr_bitmap bm_narrow={3,2,3,m_narrow,1};
+    exr_bitmap bm_edge={4,1,4,m_edge,1};
+    /* Stale error must be cleared on both out-of-bounds and normal fast-path draws. */
+    error.code=EXR_FORMAT; snprintf(error.message,sizeof(error.message),"stale");
+    OK(exr_canvas_glyph_mask(fast,&bm_narrow,40,40,255,curve,&error));
+    CHECK(error.code==EXR_OK && !error.message[0]);
+    OK(exr_canvas_glyph_mask(ref,&bm_narrow,40,40,255,curve,&error));
+    /* Cleared row with curve: raw alpha on transparent, curved alpha on opaque. */
+    error.code=EXR_FORMAT; snprintf(error.message,sizeof(error.message),"stale");
+    OK(exr_canvas_glyph_mask(fast,&bm_zero_lead,0,0,255,curve,&error));
+    CHECK(error.code==EXR_OK && !error.message[0]);
+    OK(exr_canvas_glyph_mask(ref,&bm_zero_lead,0,0,255,slow,&error));
+    /* Mixed backdrop row starting with cleared then white/opaque/semi/transparent. */
+    OK(exr_canvas_glyph_mask(fast,&bm_mix,2,4,255,curve,&error));
+    OK(exr_canvas_glyph_mask(ref,&bm_mix,2,4,255,slow,&error));
+    /* Narrow width<4 mask with NULL curve (geometric font) and with curve. */
+    OK(exr_canvas_glyph_mask(fast,&bm_narrow,2,6,255,curve,&error));
+    OK(exr_canvas_glyph_mask(ref,&bm_narrow,2,6,255,slow,&error));
+    OK(exr_canvas_glyph_mask(fast,&bm_narrow,10,6,255,NULL,&error));
+    OK(exr_canvas_glyph_mask(ref,&bm_narrow,10,6,255,identity,&error));
+    OK(exr_canvas_glyph_mask(fast,&bm_zero_lead,-3,15,255,NULL,&error));
+    OK(exr_canvas_glyph_mask(ref,&bm_zero_lead,-3,15,255,identity,&error));
+    /* Non-zero transparent destination with mask value mapping to curve==0. */
+    OK(exr_canvas_glyph_mask(fast,&bm_edge,2,8,255,curve,&error));
+    OK(exr_canvas_glyph_mask(ref,&bm_edge,2,8,255,slow,&error));
+    /* General non-black fallback. */
+    OK(exr_canvas_glyph_mask(fast,&bm_narrow,16,10,0x336699ffu,curve,&error));
+    OK(exr_canvas_glyph_mask(ref,&bm_narrow,16,10,0x336699ffu,curve,&error));
+    CHECK(fast->work.used==ref->work.used);
+    CHECK(!memcmp(fast->bitmap.pixels,ref->bitmap.pixels,(size_t)32*16*4));
+    /* Spot-check transparent vs opaque display-curve semantics. */
+    const unsigned char *p0=fast->bitmap.pixels+0*fast->bitmap.stride+4*6;
+    CHECK(p0[0]==0 && p0[1]==0 && p0[2]==0 && p0[3]==(opaque ? 120 : 160));
+    const unsigned char *pw=fast->bitmap.pixels+4*fast->bitmap.stride+4*3;
+    CHECK(pw[0]==135 && pw[1]==135 && pw[2]==135 && pw[3]==255);
+    const unsigned char *pt=fast->bitmap.pixels+8*fast->bitmap.stride+4*2;
+    if(!opaque) CHECK(pt[0]==0 && pt[1]==0 && pt[2]==0 && pt[3]==2);
+    else CHECK(pt[0]==10 && pt[1]==20 && pt[2]==30 && pt[3]==0);
+    /* Work limit failure latches canvas failure. */
+    fast->work.limit=fast->work.used+3;
+    CHECK(exr_canvas_glyph_mask(fast,&bm_edge,0,12,255,curve,&error)==EXR_LIMIT);
+    CHECK(!exr_canvas_bitmap(fast));
+    /* Cancellation callback still fires per entry and per row. */
+    int polls=2;
+    ref->control.cancelled=cancel_fourth; ref->control.context=&polls;
+    CHECK(exr_canvas_glyph_mask(ref,&bm_narrow,0,12,255,curve,&error)==EXR_CANCELLED);
+    CHECK(polls==4);
+    exr_canvas_free(fast); exr_canvas_free(ref);
+  }
+}
 typedef struct { exr_canvas *canvas; FT_Library library; } reference_paint;
 static exr_status reference_glyph(void *context,const exr_pdf_text_glyph *g,exr_error *e) {
   reference_paint *r=context;
@@ -1528,6 +1730,7 @@ static void vertical_languages(const char *dir) {
 int main(int argc,char **argv) {
   FT_Library library=NULL;
   CHECK(argc==2); CHECK(!FT_Init_FreeType(&library));
+  glyph_mask_cache_paths();
 #ifdef EXR_SMALL_GLYPH_GRID
   small_glyph_grids(library);
 #endif
