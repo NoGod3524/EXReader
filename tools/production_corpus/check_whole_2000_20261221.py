@@ -44,11 +44,21 @@ BREAKS = {
 UPDATED_GIT = "86785e43c10941150aa59b4ab8226b031f384ecc"
 UPDATED_DLL = "783f4f3dc3a70b906fdc32817507a37e3a4f42c9a98d2b7efad03bd93b3b2cb5"
 UPDATED_SIZE = 11512832
+IMAGE_GIT = "98e9c8e72dae9985ea207335bcd0cc9f6c3c0d66"
+IMAGE_DLL = "10e7eb90d9c9b0510eaec7a78606374276349c75f91766e5336edd96243690f0"
+IMAGE_SIZE = 11514880
+IMAGE_REGRESSION = "85e94cd36f140442b4c0d76496f37c8d19ed1848a4abc2b9123e28e433e0bb4d"
 UPDATED_REGRESSION = "505bf582f189c71b9b68519b042a4da4c9a1bcec5bdb45b0343fb3df1e1182cd"
 UPDATED_PAIR = "a91c6d342b1610d765b36cb4a476898bab9987c37f70e9a2b17852b592679e48"
 UPDATED_RECHECK = "f2857c1c3f9d8b9a8835a936bc61364dff71983008cc840bd99a459bdc3b728d"
 
 TIMINGS = {
+    "colors": {
+        "default": "212f0e08ba66cdc5e325b794300766e34d25ef89a53fe78b058b9dbc3e7b56fc",
+        "fixed": "aeaa49dd92a0072ebaae940b4d5421981e6ea99f3440aa9ce1729d34122c3446",
+        "progress.txt": "0ecd9eff34ece4448b27c927bc9c05b9b0354fdde71c7742c24f76db9ee00527",
+        "execution.json": "e03179c21037081ce098f1c02f3cd28f814805f2f2617344cad14950f4adbea1",
+    },
     "repeat": {
         "default": "1749ef0c4b79c085c33b1b6d4d3409cefb1644eaba2bc5a76b7b980dab2bdf76",
         "fixed": "e86c3e3226b7ccc3851522934fd326354dd627c2d74ec19f3cdbd9a873df6394",
@@ -154,6 +164,12 @@ def verify_schedule(folder, run, schedule, docs, rgba):
         git, sha = UPDATED_GIT, UPDATED_DLL
         files = {name: spec for name, spec in BINARIES.items() if not name.startswith("base-")}
         files[f"final-{git[:7]}.dll"] = [UPDATED_SIZE, sha]
+    elif run == "colors":
+        before, before_sha = UPDATED_GIT, UPDATED_DLL
+        git, sha = IMAGE_GIT, IMAGE_DLL
+        files = {name: spec for name, spec in BINARIES.items() if not name.startswith(("base-", "final-"))}
+        files[f"final-{before[:7]}.dll"] = [UPDATED_SIZE, before_sha]
+        files[f"final-{git[:7]}.dll"] = [IMAGE_SIZE, sha]
     expected = dict(schema="whole-2000-v1", start=header["start"], schedule=schedule,
                     git=git, after_git=git, before_git=before,
                     manifest=MANIFEST_SHA, documents=2000, pages=40280, rounds=8,
@@ -325,7 +341,10 @@ def verify(folder):
     require(digest(final_path) == PINNED["regression.jsonl"], "wrong final regression")
     updated_path = folder / "repeat" / "regression.jsonl"
     require(digest(updated_path) == UPDATED_REGRESSION, "wrong updated regression")
+    image_path = folder / "colors" / "regression.jsonl"
+    require(digest(image_path) == IMAGE_REGRESSION, "wrong image regression")
     summary = dict(manifest=MANIFEST_SHA,
+                   image_regression=regression_checks(image_path, docs, commit=IMAGE_GIT, binary=IMAGE_DLL),
                    updated_regression=regression_checks(updated_path, docs, commit=UPDATED_GIT, binary=UPDATED_DLL),
                    final_regression=regression_checks(final_path, docs),
                    text_changes=changes, runs={})
@@ -338,8 +357,10 @@ def verify(folder):
     summary["updated_recheck"] = repeat_hotspots(pair, panel, folder / "repeat" / "native-recheck.jsonl", bins)
     canonical = None
     for name in TIMINGS:
-        report = {"baseline": AFTER_GIT if name == "repeat" else BEFORE_GIT,
-                  "candidate": {"final": FINAL_GIT, "repeat": UPDATED_GIT, "resumed": AFTER_GIT}[name]}
+        prior = {"repeat": AFTER_GIT, "colors": UPDATED_GIT}.get(name, BEFORE_GIT)
+        report = {"baseline": prior, "candidate": {
+            "final": FINAL_GIT, "repeat": UPDATED_GIT, "resumed": AFTER_GIT, "colors": IMAGE_GIT
+        }[name]}
         for sched in ("default", "fixed"):
             rows, info = verify_schedule(folder, name, sched, docs, rgba)
             hashes = [r["hashes"] for r in rows]
@@ -348,7 +369,7 @@ def verify(folder):
             require(hashes == canonical, f"{name}/{sched}: cross-run pixel mismatch")
             report[sched] = dict(record=info, measurements=measure(rows, docs),
                                  focus=focus_groups(rows, docs),
-                                 controls=speed_check(rows, sched, name != "repeat"))
+                                 controls=speed_check(rows, sched, prior == BEFORE_GIT))
             if name != "resumed":
                 report[sched]["without_mupdf_diagnostics"] = without_diagnostics(rows, docs)
         require(utc_timestamp(report["default"]["record"]["end"], name) <=
@@ -393,6 +414,7 @@ def main():
     summary = (json.dumps(result, indent=2) + "\n").encode("utf-8")
     files = [f"{run}/{s}.jsonl" for run in TIMINGS for s in ("default", "fixed")]
     files.append("repeat/regression.jsonl")
+    files.append("colors/regression.jsonl")
     files.append("repeat/native-pair.jsonl")
     files.append("repeat/native-recheck.jsonl")
     files.extend(f"{run}/{s}" for run in TIMINGS if run != "resumed" for s in ("execution.json", "progress.txt"))
@@ -404,7 +426,7 @@ def main():
             (folder / file).write_bytes(data)
         else:
             require((folder / file).read_bytes() == data, f"{file}: stale output")
-    print("Verified 2,000 PDFs / 40,280 pages per schedule and all four full-page text regressions.")
+    print("Verified 2,000 PDFs / 40,280 pages per schedule and all five full-page text regressions.")
     for name, report in result["runs"].items():
         for sched in ("default", "fixed"):
             print(f"{name}/{sched}: 192,000 valid timings, reader order and hashes verified")
