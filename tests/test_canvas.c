@@ -391,7 +391,9 @@ static void buffer_pool_zero_state(void) {
   exr_buffer_put(&pool,p,37);
   p=exr_buffer_take(&pool,37,1);
   CHECK(p && all_zero(p,37));
+  exr_buffer_put(&pool,p,37);
   exr_buffer_pool_clear(&pool);
+  CHECK(!pool.bytes && !pool.slots[0].data);
 }
 static int cancel_after(void *context) {
   unsigned *calls=context;

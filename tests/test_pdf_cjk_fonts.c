@@ -1143,6 +1143,7 @@ static void degenerate_outline(FT_Library library,const char *dir) {
   double m2[6]={.02,0,0,-.02,20,60}; hit.used=0;
   OK(exr_pdf_face_mask_cached(face,&ch,m2,&mask,&x,&y,&hit,NULL,&error,&cache));
   CHECK(mask.channels==1 && mask.width==0 && mask.height==0 && hit.used==1);
+  free(cache);
   exr_pdf_face_close(face);
   exr_fixed_document *pdf=public_pdf(&d,&source);
   exr_fixed_render_options options={.channels=4,.background=0xffffffffu};
@@ -1476,6 +1477,7 @@ static void compare_colored_direct(FT_Library library,const char *dir) {
     OK(exr_pdf_draw_ops(d.file,resources,content_data,content_size,identity,&callbacks,&reference,NULL,&error));
     OK(exr_canvas_end_layer(canvas,1,&error));
     OK(exr_canvas_take(canvas,&expected,&error));
+    exr_canvas_free(canvas);
     CHECK(actual.width==expected.width && actual.height==expected.height && actual.stride==expected.stride);
     if(memcmp(actual.pixels,expected.pixels,(size_t)actual.stride*actual.height)) {
       unsigned shown=0;
