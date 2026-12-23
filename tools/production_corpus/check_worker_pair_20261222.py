@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Replay the two Windows worker modes over the complete regression corpus."""
 
+import argparse
 from hashlib import sha256
 import json
 from math import isfinite
@@ -9,6 +10,7 @@ from pathlib import Path
 from statistics import median
 
 from check_page_workers_20261222 import UPDATED_DLL
+from check_whole_2000_20261221 import IMAGE_DLL
 from check_whole_2000_20261220 import (
     BASE, GOLDEN_SHA, MANIFEST_SHA, REG_FILES, digest, is_hex_digest, pct, require, utc_timestamp,
 )
@@ -19,6 +21,13 @@ FILES = {
     "serial.tsv": "52b65d7301410b567e0d8708d351d0f2d89cc9ed9402851b723557bf45477e95",
     "lead4.tsv": "979c9eeb5faf3722434e3f4a0ad1e52a0d51a905c2bf0477117da6552922d618",
     "execution.json": "1865590715014c4ff2cddd2d3436bd5082df81c5429f94af38e2d737698ab12f"
+}
+IMAGE_FILES = {
+    "input.txt": "97e9ce5b575f8cbf9259ae8e4dfff5efcadc0def9ae58f909770bf7bd8a49ced",
+    "pair.tsv": "50b4f2aedb02be4b9486f29b7c8af8a6fd40c0591b925cdd09ec6c6b30387487",
+    "serial.tsv": "3d74ca5ce039050a1ea422d406a1af8f3db597da55288fac24f3b3670cfadd79",
+    "lead4.tsv": "bfe3f5417700d96026cbe84156071feca2c0fd4ac58d031f48bd287d59903afa",
+    "execution.json": "83427721d0ff7eee20a7e2a5b6e9d2712e93be2a3cba24ffa530cba82d1a06eb"
 }
 MODES = ("serial", "lead4")
 FIRST = (0, 1, 1, 0, 1, 0, 0, 1)
@@ -94,15 +103,15 @@ def group_results(docs, readings):
     return groups
 
 
-def verify(folder):
-    for name, sha in FILES.items():
+def verify(folder, files=FILES, library=UPDATED_DLL):
+    for name, sha in files.items():
         require(digest(folder / name) == sha, f"{name}: wrong file digest")
     docs, golden = load_corpus()
     meta = json.loads((folder / "execution.json").read_bytes())
     order = "".join(f"{d['id']} {d['pages']}\n" for d in docs).encode("ascii")
     require((folder / "input.txt").read_bytes() == order, "worker input order")
     require(meta["input"] == sha256(order).hexdigest() and meta["source"] == digest(SOURCE) and
-            meta["library"] == UPDATED_DLL and meta["font"] == REG_FILES["LiberationSans-Regular.ttf"] and
+            meta["library"] == library and meta["font"] == REG_FILES["LiberationSans-Regular.ttf"] and
             meta["affinity"] == 255 and meta["workers_cpu_count"] == 8 and
             is_hex_digest(meta["probe"]), "unexpected reader or host")
     processes = meta["processes"]
@@ -136,4 +145,10 @@ def verify(folder):
 
 
 if __name__ == "__main__":
-    print(json.dumps(verify(FOLDER), indent=2))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--images", action="store_true", help="check the 98e9c8e image changes")
+    if parser.parse_args().images:
+        summary = verify(FOLDER.parent / "images", IMAGE_FILES, IMAGE_DLL)
+    else:
+        summary = verify(FOLDER)
+    print(json.dumps(summary, indent=2))

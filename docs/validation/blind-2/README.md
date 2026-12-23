@@ -2,13 +2,19 @@
 
 Yinuo Xu · 2026-12-14
 
-## Parallel rendering on Windows · 2026-12-22 UTC
+## Parallel rendering on Windows · December 22–23, 2026 UTC
+
+The [image revision](page-workers-20261222/images/README.md)
+repeats the complete paired test with `98e9c8e`. Up to four workers
+after page one finished 1,807 of 2,000 PDFs faster, with a median
+1.78× speedup. Both modes reproduced the expected pixels. The report
+also covers first-page timing, document length and peak memory.
 
 The [page-worker experiment](page-workers-20261222/README.md) compares
 one, two, four and eight workers on 40 PDFs. It measures both immediate
 and delayed startup, checks all 944 pages for exact pixels and reports
 peak memory per configuration.
-In the [full 2,000-PDF comparison](page-workers-20261222/corpus/README.md),
+In the [earlier full comparison](page-workers-20261222/corpus/README.md),
 using up to four workers after page one gave a median 2.06× speedup.
 All 1,584 documents with at least five pages finished faster.
 

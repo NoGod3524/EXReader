@@ -2,7 +2,12 @@
 
 Yinuo Xu · December 22, 2026 UTC
 
-The [full-corpus follow-up](corpus/README.md) compares serial rendering
+The [latest full-corpus test](images/README.md) uses `98e9c8e` with the
+image changes. Across 2,000 PDFs, up to four workers after page one
+gave a median 1.78× whole-document speedup. The parallel mode finished
+1,807 PDFs faster. The reader's default scheduling stays unchanged.
+
+The [earlier full-corpus test](corpus/README.md) compares serial rendering
 with four workers after page one across 2,000 PDFs and 40,280 pages.
 It includes 313 documents with only one or two pages.
 
