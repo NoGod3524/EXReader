@@ -81,7 +81,15 @@ typedef struct {
   uint64_t clock;
   book_face_slot slots[BOOK_FACE_SLOTS];
 } book_faces;
-typedef union { max_align_t align; size_t bytes; } allocation_header;
+typedef union {
+  size_t bytes;
+#ifdef _MSC_VER
+  /* MSVC C has no max_align_t. Keep the payload on a malloc alignment boundary. */
+  unsigned char padding[16];
+#else
+  max_align_t align;
+#endif
+} allocation_header;
 static void *book_allocate(FT_Memory memory,long bytes) {
   book_faces *book=memory->user;
   if(bytes<=0 || (size_t)bytes>SIZE_MAX-sizeof(allocation_header)) return NULL;
