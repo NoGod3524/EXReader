@@ -78,3 +78,36 @@ PR #293 合入 4 路加速与能力升级（Mesh 渐变 70× / 透明度组 38×
 | [49108248603](https://github.com/NoGod3524/EXReader/actions/runs/49108248603/attempts/1) | AMD EPYC 7763 64-Core Processor | 登记原始 ZIP |
 | [49108250251](https://github.com/NoGod3524/EXReader/actions/runs/49108250251/attempts/1) | AMD EPYC 7763 64-Core Processor | 同环境复测，保留首次登记 |
 | [49108252295](https://github.com/NoGod3524/EXReader/actions/runs/49108252295/attempts/1) | INTEL(R) XEON(R) PLATINUM 8573C | 登记原始 ZIP |
+
+## PR #305 的 PDF 字形与选择范围复核
+
+[首次完整检查 51215952768](https://github.com/NoGod3524/EXReader/actions/runs/51215952768/attempts/1) 对合并预览 `bbc92407fb46378482f00217448829989a9350e1` 运行了 40 个进程。复算确认 248 条页面记录中有 94 条发生变化，其中 82 条像素摘要和 29 条位置摘要改变，17 条两者都变。所有页面的文字、范围计数和尺寸都一致。四本 EPUB 的 132 条记录完全一致。
+
+[逐页数据](pr305-e1-pages.csv) 比较 [原主分支](https://github.com/NoGod3524/EXReader/commit/c82d84150d04888b2c7b07f9a26be5c3051587a8) 和候选版。在 Windows x64 上用同一批原件和固定的 Noto 字体，以 1 倍比例、白底 RGBA 调用 `exr_fixed_render`，并读回每页的 UTF-8 与选区。两版各自精确复现 Linux Actions 的全部 116 条 PDF 记录。表中页码从 0 起，`e1=0` 标出另外复核的 12 页。哈希沿用 E1 口径，RGB 平均绝对误差使用 0 到 255 的尺度。Poppler 26.11.0 和 MuPDF 1.28.2 都按 72 dpi 渲染。只有原有 12 个参考页使用 [Poppler 误差上限](../../tests/reading_real/budgets.json)，全部在界内。
+
+| 文档 | 页数 | 像素变化页 | 选区变化页 | 对 Poppler 的页均误差，原版 → 候选 | 对 MuPDF 的页均误差，原版 → 候选 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| IRS W-9 | 6 | 6 | 0 | 14.475 → 14.907 | 6.252 → 7.340 |
+| NASA Solar System | 42 | 5 | 13 | 8.509 → 8.510 | 6.075 → 6.077 |
+| NIST AI RMF | 48 | 48 | 0 | 6.000 → 6.094 | 3.337 → 2.762 |
+| NIST CSF 2 | 32 | 32 | 17 | 6.329 → 6.356 | 3.195 → 2.644 |
+
+Codex 对照查看了 W-9 的税号框和小字、NASA 第 20 页的图像与小标签、NIST AI RMF 第 13 页的正文和 CSF 第 27 页的列表圆点。W-9 的小字在取消小号内嵌字形的网格对齐后变浅，两种参考误差均上升。表线和内容位置保持稳定。检查像素发生变化页面上的非空白文字区域时，按外接矩形比较白底上的墨迹，未发现原先有墨迹的矩形变成全白。此项检查无法识别所有单字错误。
+
+128 页文本逐字节相同。338,420 个选区中，144 个边界有变化。NASA 的 22 个空格和 5 个制表符中心最多移动 1.064 点。CSF 的 106 个圆点和 11 个空格中心不变，边界最多移动 4.206 点。变化的选区均在页内，字节范围和标志位不变。接受这些差异作为此次 E1 对照，保留 W-9 小字变浅的观察结果。
+
+首次检查的 Ubuntu 22.04 编译器包从 `22.04.3` 更新为 `22.04.4`，旧预算只作跨环境参考。NASA 的峰值内存为 171,671,552 字节，高于两套旧上限 171,321,548 和 171,188,224 字节。其余指标未超过旧硬上限。原检查因页面签名变动失败。
+
+在 [独立采集提交](https://github.com/NoGod3524/EXReader/commit/efc58f5b32fd31d3e97142a35decca807a5cda9f) 上重复采集。每次都使用相同的 SDK 消费程序（二进制 SHA-256 为 `2c3d0c23f95924753d1b7515e38206e711f2ad441a16144f8d674c09d755dec7`），从 40 个原始输出复算，248 条签名与已复核版本一致。每种环境通过 `e1_reading_gate.py register` 导入首个通过来源验证的 GitHub Actions 原始 ZIP，旧 ZIP 仍可按[历史登记表](https://github.com/NoGod3524/EXReader/blob/c82d84150d04888b2c7b07f9a26be5c3051587a8/tests/reading_real_e1/environments.json)查阅。保留原有的延迟、内存、超限回退和跨环境规则，独立检查由 PR 运行。
+
+| 采集任务 | CPU | NASA 峰值内存（字节） | 处理 |
+| --- | --- | ---: | --- |
+| [51219179053](https://github.com/NoGod3524/EXReader/actions/runs/51219179053/attempts/1) | Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz | 171671552 | 登记原始 ZIP |
+| [51219182965](https://github.com/NoGod3524/EXReader/actions/runs/51219182965/attempts/1) | INTEL(R) XEON(R) PLATINUM 8573C | 171540480 | 登记原始 ZIP |
+| [51219186718](https://github.com/NoGod3524/EXReader/actions/runs/51219186718/attempts/1) | Intel(R) Xeon(R) 6973P-C | 171540480 | 登记原始 ZIP |
+| [51219822563](https://github.com/NoGod3524/EXReader/actions/runs/51219822563/attempts/1) | AMD EPYC 9V74 80-Core Processor | 171671552 | 登记原始 ZIP |
+| [51219826733](https://github.com/NoGod3524/EXReader/actions/runs/51219826733/attempts/1) | AMD EPYC 9V74 80-Core Processor | 171536384 | 同环境复测 |
+| [51220420548](https://github.com/NoGod3524/EXReader/actions/runs/51220420548/attempts/1) | AMD EPYC 9V45 96-Core Processor | 171671552 | 登记原始 ZIP |
+| [51220424524](https://github.com/NoGod3524/EXReader/actions/runs/51220424524/attempts/1) | AMD EPYC 9V45 96-Core Processor | 171667456 | 同环境复测 |
+
+用首次登记的预算离线复算两次同环境重复采样，均未触及硬上限。9V45 上《爱丽丝》的连续阅读排版、渲染和总耗时分别为首次的 1.401、1.268 和 1.351 倍，产生三项延迟警告。七次采样中未分配到旧环境的 EPYC 7763。未登记的环境继续按跨环境规则记录。
