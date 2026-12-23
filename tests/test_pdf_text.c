@@ -40,6 +40,34 @@ static void forms(const char *dir) {
     exr_pdf_close(file); free(data);
   }
 }
+/* The graphics path can reuse the baseline and paint within one
+   string. The text walk still evaluates every complete transform. */
+static void string_geometry(exr_pdf_file *file,uint32_t resources) {
+  const char *cases[]={
+    "q 1.125 .25 -.375 -1.5 100 200 cm BT /Simple 11.75 Tf -.125 Tc 1.25 Tw 57 Tz 2.5 Ts "
+    "1.5 0 0 1.25 -7.25 11 Tm (AA CBAC A) Tj [(CAB) 12.25 (C B)] TJ ET Q",
+    "BT /Simple 9 Tf -110 Tz -1.5 Ts 1 0 0 1 0 -20 Tm (AC A BC) Tj ET",
+    "BT /Simple 12 Tf 0 1 -1 0 10 20 Tm (ABCA) Tj ET",
+    "BT /Vertical 20 Tf 1 Tc 2 Tw 80 Tz 1 0 0 1 100 200 Tm <00010002000a> Tj ET",
+    "10000000 0 0 1 0 0 cm BT /Simple 10 Tf 10000000 0 0 1 0 3 Tm (AA) Tj ET",
+    "BT /Simple 10 Tf 1000000 Tc 10000000 0 0 1 0 3 Tm (AA) Tj ET"
+  };
+  exr_pdf_draw_callbacks callbacks={0};callbacks.glyph=collect;
+  for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+    capture text={0},draw={0};
+    size_t length=strlen(cases[i]);
+    exr_status status=exr_pdf_text_ops(file,resources,cases[i],length,collect,&text,NULL,&error);
+    CHECK(status==(i<4 ? EXR_OK : EXR_LIMIT));
+    CHECK(exr_pdf_draw_ops(file,resources,cases[i],length,NULL,&callbacks,&draw,NULL,&error)==status);
+    CHECK(draw.count==text.count && (i<4 ? draw.count>=3 : draw.count==1));
+    for(size_t j=0;j<draw.count;j++) {
+      const exr_pdf_text_glyph *a=&draw.glyphs[j],*b=&text.glyphs[j];
+      CHECK(!memcmp(a->transform,b->transform,sizeof(a->transform)));
+      CHECK(!memcmp(a->paint.matrix,b->paint.matrix,sizeof(a->paint.matrix)));
+      CHECK(a->character.text.code==b->character.text.code && a->rendering_mode==b->rendering_mode);
+    }
+  }
+}
 int main(int argc,char **argv) {
   char path[4096]; FILE *input; long length; unsigned char *data; exr_pdf_file *file=NULL; uint32_t resources; capture out; size_t i;
   const char *bad[]={"Q","q","BT","ET","BT BT ET ET","BT (A) Tj ET","BT /Missing 10 Tf (A) Tj ET","BT /Simple /Size Tf ET","BT /Simple 10 Tf 2 3 Td 1 Tm ET","BT 8 Tr ET","BT /Simple 10 Tf [true] TJ ET","/MissingForm Do","BI ID x EI","Unknown","BX","EX","1 cm","BT /Composite 10 Tf <00> Tj ET"};
@@ -47,6 +75,7 @@ int main(int argc,char **argv) {
   CHECK(!fseek(input,0,SEEK_END)); length=ftell(input); CHECK(length>0); rewind(input); data=malloc((size_t)length);
   CHECK(data && fread(data,1,(size_t)length,input)==(size_t)length); fclose(input); OK(exr_pdf_open(data,(size_t)length,&file,&error));
   OK(exr_pdf_resolve(file,exr_pdf_get(file,exr_pdf_root(file),"Resources"),&resources,&error)); CHECK(resources!=EXR_PDF_NONE);
+  string_geometry(file,resources);
   out=run(file,resources,"q 2 0 0 3 10 20 cm BT /Simple 10 Tf 1 Tc 2 Tw 50 Tz 4 Ts 1 0 0 1 100 200 Tm (AB) Tj [(C) 100 (A)] TJ ET Q");
   CHECK(out.count==4); position(&out,0,210,632); position(&out,1,216,632); position(&out,2,223,632); position(&out,3,230,632);
   NEAR(out.glyphs[0].transform[0],.01); NEAR(out.glyphs[0].transform[3],.03); CHECK(out.glyphs[1].character.text.size==2 && !memcmp(out.glyphs[1].character.text.utf8,"fi",2));

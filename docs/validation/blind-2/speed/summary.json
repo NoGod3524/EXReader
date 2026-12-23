@@ -1,0 +1,94 @@
+{
+  "before-node": {
+    "native": {
+      "gradients": 2.2609,
+      "vectors": 2.5101,
+      "mesh": 5.9183,
+      "constant": 1.2629,
+      "colour": 1.6063
+    },
+    "wasm": {
+      "gradients": 3.3879,
+      "vectors": 3.9468,
+      "mesh": 8.3236,
+      "constant": 0.3932,
+      "colour": 2.6181
+    },
+    "pdfjs": {
+      "gradients": 4.6753,
+      "vectors": 4.5278,
+      "mesh": 9.922,
+      "constant": 5.8994,
+      "colour": 2.8521
+    }
+  },
+  "after-node": {
+    "native": {
+      "gradients": 2.0171,
+      "vectors": 2.4257,
+      "mesh": 5.2571,
+      "constant": 2.4414,
+      "colour": 1.9123
+    },
+    "wasm": {
+      "gradients": 3.0579,
+      "vectors": 3.596,
+      "mesh": 7.3929,
+      "constant": 0.8894,
+      "colour": 2.9297
+    },
+    "pdfjs": {
+      "gradients": 4.5484,
+      "vectors": 4.6355,
+      "mesh": 12.1178,
+      "constant": 10.4158,
+      "colour": 3.0589
+    }
+  },
+  "after-chrome": {
+    "direct": {
+      "gradients": 3.1125,
+      "vectors": 2.755,
+      "mesh": 5.57,
+      "constant": 0.37,
+      "colour": 2.355
+    },
+    "worker": {
+      "gradients": 3.45,
+      "vectors": 3.05,
+      "mesh": 5.685,
+      "constant": 0.715,
+      "colour": 2.9475
+    },
+    "pdfjs": {
+      "gradients": 10.7225,
+      "vectors": 10.1125,
+      "mesh": 10.355,
+      "constant": 14.91,
+      "colour": 16.44
+    }
+  },
+  "after-firefox": {
+    "direct": {
+      "gradients": 3.09,
+      "vectors": 3.26,
+      "mesh": 5.48,
+      "constant": 0.54,
+      "colour": 2.68
+    },
+    "worker": {
+      "gradients": 3.56,
+      "vectors": 3.77,
+      "mesh": 6.16,
+      "constant": 0.88,
+      "colour": 4.28
+    },
+    "pdfjs": {
+      "gradients": 10.59,
+      "vectors": 10.53,
+      "mesh": 9.02,
+      "constant": 14.1,
+      "colour": 20.03
+    }
+  }
+}

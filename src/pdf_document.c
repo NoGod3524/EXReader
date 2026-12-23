@@ -236,19 +236,39 @@ typedef struct {
   const exr_pdf_font *font;
   FT_Face face;
   text_reference *reference;
+  unsigned identity_profile;
+  exr_pdf_cjk *japan;
+  int prepared;
 } text_subset;
+/* Keep these faces separate from the subset slots used by character
+   recovery. An extra cell measurement must never evict a Unicode map. */
+typedef struct {
+  const exr_pdf_font *font;
+  FT_Face face;
+  double bounds[256][2];
+} text_extents;
 typedef struct {
   FT_Library library;
   text_reference references[2];
   text_subset subsets[16];
+  text_extents *extents[2][2];
   unsigned reference_count,subset_count;
   size_t glyphs,points,record_bytes;
+  size_t shape_work;
+  struct { const exr_pdf_font *font; uint32_t values[256]; } type3[32];
   const exr_control *control;
   exr_pdf_file *file;
   exr_font *fonts;
 } text_lookup;
 static void release_lookup(text_lookup *l) {
-  for(unsigned i=0;i<l->subset_count;i++) if(l->subsets[i].face) FT_Done_Face(l->subsets[i].face);
+  for(unsigned k=0;k<2;k++) for(unsigned i=0;i<2;i++) if(l->extents[k][i]) {
+    if(l->extents[k][i]->face) FT_Done_Face(l->extents[k][i]->face);
+    free(l->extents[k][i]);
+  }
+  for(unsigned i=0;i<l->subset_count;i++) {
+    free(l->subsets[i].japan);
+    if(l->subsets[i].face) FT_Done_Face(l->subsets[i].face);
+  }
   for(unsigned i=0;i<l->reference_count;i++) {
     text_reference *ref=l->references+i;
     if(ref->face) FT_Done_Face(ref->face);
@@ -271,6 +291,182 @@ static int load_shape(text_lookup *l,FT_Face face,FT_UInt id,uint64_t *hash) {
     h=h*5+FT_CURVE_TAG(o->tags[i]);
   }
   *hash=h;return 1;
+}
+#include "pdf_identity_data.h"
+enum { JP_MODERN=1,JP_LEGACY,JP_ADOBE };
+/* The same Identity-H codes occur in incompatible versions of named
+   families. Require two unscaled outline fingerprints at independent
+   glyph IDs in addition to the family, registry and embedded format. */
+static unsigned identity_profile(text_lookup *l,FT_Face face,const char *name,int cff) {
+  /* Some Windows printers preserve the family name in CP932 bytes.
+     Normalize only the exact names, then check the same outlines. */
+  if(!strcmp(name,"\x82\x6c\x82\x72\x83\x53\x83\x56\x83\x62\x83\x4e")) name="MS-Gothic";
+  if(!strcmp(name,"\x82\x6c\x82\x72\x96\xbe\x92\xa9")) name="MS-Mincho";
+  static const struct {
+    const char *family;
+    unsigned cff,profile,a,b;
+    uint64_t first,second;
+  } profiles[]={
+    {"MS-PGothic",0,JP_MODERN,18174,18171,UINT64_C(0x6953ec51a12e140b),UINT64_C(0x85efafb580006f23)},
+    {"MS-PMincho",0,JP_MODERN,18436,18437,UINT64_C(0x8e5192a226e9e3fd),UINT64_C(0xaa919e52fea3f68f)},
+    {"MS-UIGothic",0,JP_MODERN,20780,20832,UINT64_C(0x669222a8cf368e7e),UINT64_C(0x3d6c3b041c2fd0a9)},
+    {"MS-Gothic",0,JP_MODERN,2146,2143,UINT64_C(0x6953ec51a12e140b),UINT64_C(0xd305b74a7bc15da5)},
+    {"MS-Mincho",0,JP_MODERN,2146,2058,UINT64_C(0x3f02fca4c67a2ca4),UINT64_C(0x5e3633dbc104a1dc)},
+    {"MS-Gothic",1,JP_MODERN,2146,2143,UINT64_C(0xa999e66c46a850d3),UINT64_C(0xd6288f2ceba90051)},
+    {"MS-Mincho",1,JP_MODERN,2146,2058,UINT64_C(0x40a4af9fa778d20b),UINT64_C(0x1711ed6ad5340e79)},
+    {"MS-Gothic",1,JP_LEGACY,2025,1940,UINT64_C(0x40c5f26d7cd5fbb0),UINT64_C(0x15a9e97a32fa25c3)},
+    {"MS-Mincho",1,JP_LEGACY,2025,1940,UINT64_C(0x7aedd72476412bf0),UINT64_C(0x1401a94c863b3d9c)},
+    {"IPAexMincho",0,JP_ADOBE,887,634,UINT64_C(0xad2891bdc5103a50),UINT64_C(0x9a8068f6c4b9961)},
+    {"IPAexGothic",0,JP_ADOBE,887,1575,UINT64_C(0x405815d8a5ec20ef),UINT64_C(0xf6995bb5831732c4)},
+  };
+  for(size_t i=0;i<sizeof(profiles)/sizeof(*profiles);i++) {
+    size_t n=strlen(profiles[i].family);
+    if(profiles[i].cff!=(unsigned)cff || strncmp(name,profiles[i].family,n) || (name[n] && name[n]!='-')) continue;
+    uint64_t key;
+    if(load_shape(l,face,profiles[i].a,&key) && key==profiles[i].first &&
+       load_shape(l,face,profiles[i].b,&key) && key==profiles[i].second) return profiles[i].profile;
+  }
+  return 0;
+}
+static uint32_t identity_scalar(const text_subset *subset,unsigned cid) {
+  if(subset->identity_profile==JP_ADOBE) {
+    unsigned char bytes[2]={(unsigned char)(cid>>8),(unsigned char)cid};
+    exr_pdf_mapping m={0}; uint32_t glyph,cp; size_t at=0;
+    if(subset->japan && exr_pdf_cjk_decode(subset->japan,bytes,2,&m,&glyph,NULL)==EXR_OK &&
+       exr_next(m.utf8,m.size,&at,&cp) && at==m.size && cp!=0xfffd) return cp;
+    return 0;
+  }
+  int old=subset->identity_profile==JP_LEGACY;
+  const uint16_t (*pairs)[2]=old ? jp_legacy : jp_modern;
+  size_t lo=0,hi=(old ? sizeof(jp_legacy) : sizeof(jp_modern))/sizeof(*pairs);
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(pairs[mid][0]==cid) return pairs[mid][1];
+    if(pairs[mid][0]<cid) lo=mid+1; else hi=mid;
+  }
+  return 0;
+}
+typedef struct { uint16_t gid,advance; uint32_t scalar; uint64_t outline; } math_shape;
+#include "pdf_math_data.h"
+static const math_shape *math_entry(int symbol,unsigned id) {
+  const math_shape *table=symbol ? math_symbol : math_cambria;
+  size_t lo=0,hi=(symbol ? sizeof(math_symbol) : sizeof(math_cambria))/sizeof(*table);
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(table[mid].gid==id) return table+mid;
+    if(table[mid].gid<id) lo=mid+1; else hi=mid;
+  }
+  return NULL;
+}
+/* A CFF conversion can preserve the original GID in both Differences
+   and the CFF charset, but uses cubic outlines in a different grid. */
+static uint32_t named_equation(text_lookup *l,FT_Face face,const exr_pdf_character *ch) {
+  const char *name=ch->glyph_name,*post=FT_Get_Postscript_Name(face);
+  if(!name || !post || !ch->declared_width || name[0]!='g' || !name[1]) return 0;
+  if(strlen(post)>7 && post[6]=='+') post+=7;
+  if(strcmp(post,"Cambria") || !FT_HAS_GLYPH_NAMES(face) || face->units_per_EM!=1000) return 0;
+  unsigned gid=0;
+  for(const char *p=name+1;*p;p++) {
+    if(*p<'0' || *p>'9' || gid>6553) return 0;
+    gid=gid*10+(unsigned)(*p-'0');
+  }
+  const math_shape *entry=math_entry(0,gid);
+  if(!entry || fabs(ch->width-entry->advance*1000./2048)>.51 || l->glyphs>=131072) return 0;
+  l->glyphs++;
+  FT_UInt actual=FT_Get_Name_Index(face,(FT_String *)name);
+  if(!actual || FT_Load_Glyph(face,actual,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM) ||
+     fabs(face->glyph->advance.x-ch->width)>1) return 0;
+  return entry->scalar;
+}
+/* Some equation exporters keep the original glyph order but omit the
+   math alphabet and script sizes from ToUnicode. Require both the GID
+   and an exact unscaled outline fingerprint, including contour ends.
+   A different font revision can use the same index for another symbol. */
+static uint64_t relative_outline(const FT_Outline *o) {
+  uint64_t key=(unsigned)o->n_contours;
+  for(int i=0;i<o->n_points;i++) {
+    key=key*65599+((uint32_t)o->points[i].x-(uint32_t)o->points[0].x);
+    key=key*65599+((uint32_t)o->points[i].y-(uint32_t)o->points[0].y);
+    key=key*5+FT_CURVE_TAG(o->tags[i]);
+  }
+  for(int i=0;i<o->n_contours;i++) key=key*65599+(unsigned)o->contours[i];
+  return key;
+}
+
+/* Match reviewed glyphs in renumbered subsets. Some delimiter stems
+   share both an outline and advance. Those require the original CID. */
+#include "pdf_verified_text.inc"
+/* Family-guarded reviewed shapes resolve a conflicting single-scalar
+   ToUnicode entry only when the embedded outline and advance agree and
+   no conflicting scalar shares the same key. */
+static uint32_t verified_family_scalar(text_lookup *l,FT_Face face,unsigned id,const char *family) {
+  uint64_t key;
+  if(!id || id>=(unsigned long)face->num_glyphs || !load_shape(l,face,id,&key)) return 0;
+  key=relative_outline(&face->glyph->outline);
+  size_t lo=0,end=sizeof(verified_shapes)/sizeof(*verified_shapes),hi=end;
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(verified_shapes[mid].hash<key) lo=mid+1;else hi=mid;
+  }
+  uint32_t scalar=0;
+  for(;lo<end && verified_shapes[lo].hash==key;lo++) {
+    if(verified_shapes[lo].advance!=face->glyph->advance.x ||
+       strcmp(verified_families[verified_shapes[lo].family],family)) continue;
+    if(scalar && scalar!=verified_shapes[lo].scalar) return 0;
+    scalar=verified_shapes[lo].scalar;
+  }
+  return scalar;
+}
+static uint32_t reviewed_outline(text_lookup *l,FT_Face face,unsigned id,unsigned cid,const char *family,
+                                 const char **run) {
+  static const struct { uint64_t key; uint16_t advance,slot; uint32_t scalar; } entries[]={
+#include "pdf_reviewed_outlines.inc"
+  };
+  uint64_t key;
+  if(!id || id>=(unsigned long)face->num_glyphs || !load_shape(l,face,id,&key)) return 0;
+  key=relative_outline(&face->glyph->outline);
+  size_t lo=0,end=sizeof(entries)/sizeof(*entries),hi=end;
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(entries[mid].key<key) lo=mid+1; else hi=mid;
+  }
+  for(;lo<end && entries[lo].key==key;lo++)
+    if(entries[lo].advance==face->glyph->advance.x && (!entries[lo].slot || entries[lo].slot==cid))
+      return entries[lo].scalar;
+  lo=0;hi=end=sizeof(verified_shapes)/sizeof(*verified_shapes);
+  while(lo<hi) {
+    size_t mid=lo+(hi-lo)/2;
+    if(verified_shapes[mid].hash<key) lo=mid+1;else hi=mid;
+  }
+  for(;lo<end && verified_shapes[lo].hash==key;lo++)
+    if(verified_shapes[lo].advance==face->glyph->advance.x &&
+       !strcmp(verified_families[verified_shapes[lo].family],family)) return verified_shapes[lo].scalar;
+  for(size_t i=0;i<sizeof(verified_runs)/sizeof(*verified_runs);i++)
+    if(verified_runs[i].hash==key && verified_runs[i].advance==face->glyph->advance.x &&
+       !strcmp(verified_runs[i].family,family)) { *run=verified_runs[i].text;break; }
+  return 0;
+}
+static uint32_t equation_scalar(text_lookup *l,FT_Face face,const char *name,FT_UInt id) {
+  if(face->units_per_EM!=2048 || !id || id>=(unsigned long)face->num_glyphs) return 0;
+  if(!strncmp(name,"CIDFont+",8)) {
+    name=FT_Get_Postscript_Name(face);
+    if(!name) return 0;
+  }
+  int symbol=!strcmp(name,"SymbolMT");
+  if(!symbol && strcmp(name,"Cambria") && strcmp(name,"CambriaMath") && strcmp(name,"Cambria Math")) return 0;
+  const math_shape *item=math_entry(symbol,id);
+  uint64_t check;
+  if(!item || !load_shape(l,face,id,&check) || face->glyph->advance.x!=item->advance) return 0;
+  const FT_Outline *o=&face->glyph->outline;
+  /* Bearings can translate the entire shape in an otherwise identical
+     subset. Compare relative positions, tags and contour boundaries. */
+  if(relative_outline(o)!=item->outline) return 0;
+  if(!symbol) return item->scalar;
+  const char *glyph=exr_pdf_encoding_glyph("SymbolSetEncoding",item->scalar);
+  char text[256]; size_t at=0,n=glyph ? exr_pdf_glyph_unicode(glyph,0,text) : 0;
+  uint32_t cp;
+  if(!n || !exr_next(text,n,&at,&cp) || at!=n || (cp>=0xe000 && cp<=0xf8ff)) return 0;
+  return cp;
 }
 static int compare_shape(const void *left,const void *right) {
   const text_shape *a=left,*b=right;
@@ -516,33 +712,93 @@ static int horizontal_ellipsis(FT_Face face) {
   }
   return slots==7;
 }
-static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_t *tail,exr_error *error) {
-  const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
-  if(info->kind==EXR_PDF_TYPE3) return exr_pdf_blackboard_scalar(l->file,g->font,g->character.cid);
-  int cff=info->kind==EXR_PDF_CID_TYPE0 && info->program_type && !strcmp(info->program_type,"CIDFontType0C");
-  if(!info->program || !info->base_name ||
-      (!cff && info->kind!=EXR_PDF_CID_TYPE2 && (info->kind!=EXR_PDF_TRUETYPE || info->encoding_name))) return 0;
+/* XY-pic superimposes two individually rotated zero-width strokes.
+   Preserve their angles for the region-aware composition pass. */
+static unsigned tip_angle(text_lookup *l,const exr_pdf_text_glyph *g,FT_Face face,FT_UInt id,const char *name) {
+  int side=!strcmp(name,"XYATIP-Medium") ? 1 : !strcmp(name,"XYBTIP-Medium") ? 2 : 0;
+  uint64_t hash;
+  if(!side || !id || face->units_per_EM!=1000 || !load_shape(l,face,id,&hash) ||
+     face->glyph->advance.x) return 0;
+  FT_Outline *o=&face->glyph->outline;
+  if(o->n_points<12 || o->n_points>40 || o->n_contours!=1) return 0;
+  double x=0,y=0,far=0,nearby=1000;
+  for(int i=0;i<o->n_points;i++) {
+    double dx=o->points[i].x,dy=o->points[i].y,r=hypot(dx,dy);
+    if(r>far) { far=r; x=-dx; y=-dy; }
+    nearby=fmin(nearby,r);
+  }
+  if(far<530 || far>560 || nearby>30) return 0;
+  const double *t=g->transform;
+  double u=t[0]*x+t[2]*y,v=t[1]*x+t[3]*y;
+  if(!isfinite(u) || !isfinite(v) || (!u && !v)) return 0;
+  return side*512+(unsigned)lround(360+atan2(v,u)*57.29577951308232)%360;
+}
+/* Blank glyphs have no contour hash. Require the space slot of a
+   supported encoding, an empty outline and its design advance. */
+static int checked_space(FT_Face face,unsigned id,unsigned cid,const char *name,int kind) {
+  unsigned em=face->units_per_EM,advance=0;
+  if(kind==EXR_PDF_TYPE1 && !strcmp(name,"TT262oI00") && cid==18 && id==4) advance=451;
+  if(kind==EXR_PDF_TYPE1 && !strcmp(name,"TT362oI00") && cid==9 && id==9) advance=448;
+  if(kind==EXR_PDF_TRUETYPE && cid==32 && id==3 && !strcmp(name,"LinLibertine")) advance=512;
+  if(kind==EXR_PDF_TRUETYPE && cid==33 && id==1 && !strcmp(name,"Calibri")) advance=463;
+  if(kind==EXR_PDF_TRUETYPE && cid==32 && em==256 &&
+     (!strcmp(name,"MS-Gothic+1") || !strcmp(name,"MS-Mincho+2"))) advance=128;
+  if(kind==EXR_PDF_TYPE1 && !strcmp(name,"Cambria") && em==1000) advance=220;
+  if(kind==EXR_PDF_CID_TYPE0 && id==3 && cid==3 && em==1000) {
+    if(!strcmp(name,"MicrosoftYaHei-GBK-EUC-H")) advance=296;
+    if(!strcmp(name,"MicrosoftYaHei-Bold-GBK-EUC-H")) advance=298;
+  }
+  if(kind==EXR_PDF_CID_TYPE2 && id==cid) {
+    if(cid==1 && em==2048 && !strcmp(name,"Meiryo")) advance=696;
+    if(cid==3 && em==2048) {
+      if(!strcmp(name,"TimesNewRomanPSMT") || !strcmp(name,"TimesNewRomanPS-BoldMT")) advance=512;
+      if(!strcmp(name,"ArialMT") || !strcmp(name,"Arial-BoldMT") ||
+         !strcmp(name,"AlbanyAMT") || !strcmp(name,"AlbanyAMT,Bold")) advance=569;
+      if(!strcmp(name,"Calibri")) advance=463;
+      if(!strcmp(name,"Tahoma")) advance=640;
+    }
+    if(cid==3 && em==256 && !strcmp(name,"\x82\x6c\x82\x72\x83\x53\x83\x56\x83\x62\x83\x4e")) advance=128;
+    if(cid==3 && em==2048 && !strcmp(name,"SymbolMT")) advance=512;
+    if(cid==3 && em==1000 && !strcmp(name,"MT-Extra")) advance=310;
+    if(cid==4 && em==1000 && !strncmp(name,"Z@R",3) && strstr(name,".tmp")) advance=277;
+    if(cid==16076 && em==256 && !strncmp(name,"lroSVbN",7)) advance=78;
+  }
+  return advance && id && id<(unsigned long)face->num_glyphs &&
+    !FT_Load_Glyph(face,id,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM) &&
+    face->glyph->format==FT_GLYPH_FORMAT_OUTLINE && !face->glyph->outline.n_points &&
+    face->glyph->advance.x==(FT_Pos)advance;
+}
+static text_subset *text_subset_face(text_lookup *l,const exr_pdf_text_glyph *g,
+                                     const exr_pdf_font_info *info,int cff,int prepare,exr_error *error) {
   const char *name=info->base_name;
   if(strlen(name)>7 && name[6]=='+') name+=7;
-  int dots=info->composite && g->character.cid==258 && g->character.width==1000 &&
-    info->encoding_name && !strcmp(info->encoding_name,"Identity-H") &&
-    (!strcmp(name,"SimSun-GBK-EUC-H") || !strcmp(name,"\xe5\xae\x8b\xe4\xbd\x93-GBK-EUC-H"));
   unsigned i=0;
   while(i<l->subset_count && l->subsets[i].font!=g->font) i++;
-  if(i==16) return 0;
+  if(i==16) return NULL;
   text_subset *subset=l->subsets+i;
   if(i==l->subset_count) {
     l->subset_count++; subset->font=g->font;
+    if(!l->library && FT_Init_FreeType(&l->library)) return NULL;
+    if(FT_New_Memory_Face(l->library,info->program,(FT_Long)info->program_size,info->program_index,&subset->face))
+      return NULL;
+    if((cff && !FT_IS_CID_KEYED(subset->face)) ||
+       (info->kind==EXR_PDF_TRUETYPE && FT_Select_Charmap(subset->face,FT_ENCODING_APPLE_ROMAN) &&
+        FT_Select_Charmap(subset->face,FT_ENCODING_MS_SYMBOL))) {
+      FT_Done_Face(subset->face);subset->face=NULL;return NULL;
+    }
+  }
+  if(prepare && subset->face && !subset->prepared) {
+    subset->prepared=1;
+    if(exr_pdf_unmapped_identity(g->font)) {
+      subset->identity_profile=identity_profile(l,subset->face,name,cff);
+      if(subset->identity_profile==JP_ADOBE) {
+        unsigned vertical;
+        if(exr_pdf_cjk_open("Identity-H","Japan1",&vertical,&subset->japan,error)!=EXR_OK) return NULL;
+      }
+    }
     size_t length=strlen(name);
     if(cff && length>11 && (!strcmp(name+length-11,"-Identity-H") || !strcmp(name+length-11,"-Identity-V")))
       length-=11;
-    if(!l->library && FT_Init_FreeType(&l->library)) return 0;
-    if(FT_New_Memory_Face(l->library,info->program,(FT_Long)info->program_size,info->program_index,&subset->face))
-      return 0;
-    if((cff && !FT_IS_CID_KEYED(subset->face)) ||
-       (info->kind==EXR_PDF_TRUETYPE && FT_Select_Charmap(subset->face,FT_ENCODING_APPLE_ROMAN))) {
-      FT_Done_Face(subset->face);subset->face=NULL;return 0;
-    }
     for(size_t j=0;l->fonts && j<l->fonts->base_count;j++) {
       const char *post=FT_Get_Postscript_Name(l->fonts->faces[j].face);
       if(!post || length!=strlen(post) || memcmp(name,post,length)) continue;
@@ -551,12 +807,62 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
       break;
     }
   }
+  return subset->face ? subset : NULL;
+}
+static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_t *tail,unsigned *fragment,
+                              const char **run,exr_error *error) {
+  const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
+  if(info->kind==EXR_PDF_TYPE3) return exr_pdf_blackboard_scalar(l->file,g->font,g->character.cid);
+  int cff=info->kind==EXR_PDF_CID_TYPE0 && info->program_type && !strcmp(info->program_type,"CIDFontType0C");
+  int named=info->kind==EXR_PDF_TYPE1 && info->program_type && !strcmp(info->program_type,"Type1C") &&
+    g->character.glyph_name && g->character.glyph_name[0]=='g';
+  int type1=info->kind==EXR_PDF_TYPE1;
+  if(!info->program || !info->base_name ||
+      (!cff && !type1 && info->kind!=EXR_PDF_CID_TYPE2 && info->kind!=EXR_PDF_TRUETYPE)) return 0;
+  const char *name=info->base_name;
+  if(strlen(name)>7 && name[6]=='+') name+=7;
+  int dots=info->composite && g->character.cid==258 && g->character.width==1000 &&
+    info->encoding_name && !strcmp(info->encoding_name,"Identity-H") &&
+    (!strcmp(name,"SimSun-GBK-EUC-H") || !strcmp(name,"\xe5\xae\x8b\xe4\xbd\x93-GBK-EUC-H"));
+  text_subset *subset=text_subset_face(l,g,info,cff,1,error);
+  if(!subset) return 0;
   text_reference *ref=subset->reference;
-  if(!subset->face) return 0;
+  if(type1) {
+    FT_Face face=subset->face;
+    if(!FT_HAS_GLYPH_NAMES(face)) return 0;
+    const char *glyph=g->character.glyph_name;
+    FT_UInt index=glyph ? FT_Get_Name_Index(face,(FT_String *)glyph) : 0;
+    if(!g->character.unicode_mapped && glyph && !strcmp(glyph,"g3") &&
+       checked_space(face,index,g->character.cid,name,info->kind)) return 32;
+    if(!glyph && (!FT_Select_Charmap(face,FT_ENCODING_ADOBE_CUSTOM) ||
+                  !FT_Select_Charmap(face,FT_ENCODING_ADOBE_STANDARD)))
+      index=FT_Get_Char_Index(face,g->character.cid);
+    *fragment=tip_angle(l,g,face,index,name);
+    if(*fragment) return 0;
+    uint32_t cp=reviewed_outline(l,face,index,g->character.cid,name,run);
+    if(cp || *run || !named || g->character.unicode_mapped) return cp;
+    return named_equation(l,face,&g->character);
+  }
   FT_UInt id=cff ? g->character.cid :
     g->character.glyph_known ? g->character.glyph : FT_Get_Char_Index(subset->face,g->character.cid);
   uint64_t key,check;
+  if(info->kind==EXR_PDF_TRUETYPE && !id && subset->face->charmap &&
+     subset->face->charmap->encoding==FT_ENCODING_MS_SYMBOL)
+    id=FT_Get_Char_Index(subset->face,0xf000+g->character.cid);
+  if(!g->character.unicode_mapped && checked_space(subset->face,id,g->character.cid,name,info->kind)) return 32;
+  if(!g->character.unicode_mapped || g->character.text.size==3) {
+    uint32_t cp=reviewed_outline(l,subset->face,id,g->character.cid,name,run);
+    if(cp || *run || g->character.unicode_mapped || (info->kind==EXR_PDF_TRUETYPE && info->encoding_name)) return cp;
+  }
+  if(subset->identity_profile && id && id<(unsigned long)subset->face->num_glyphs && id==g->character.cid) {
+    uint32_t cp=identity_scalar(subset,id);
+    if(cp) return cp;
+  }
   if(!g->character.unicode_mapped && info->kind==EXR_PDF_CID_TYPE2) {
+    if(info->encoding_name && !strcmp(info->encoding_name,"Identity-H") && g->character.glyph_known) {
+      uint32_t math=equation_scalar(l,subset->face,name,id);
+      if(math) return math;
+    }
     uint32_t base=component_pair(l,g->font,subset->face,id,tail);
     if(base) return base;
   }
@@ -591,6 +897,21 @@ static uint32_t resolve_shape(text_lookup *l,const exr_pdf_text_glyph *g,uint32_
   }
   return match->scalar;
 }
+static uint32_t explicit_conflict_scalar(text_lookup *l,const exr_pdf_text_glyph *g) {
+  const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
+  if(info->kind!=EXR_PDF_CID_TYPE2 || !info->composite || info->vertical ||
+     !info->program || !info->base_name || !info->encoding_name ||
+     strcmp(info->encoding_name,"Identity-H")) return 0;
+  const char *name=info->base_name;
+  if(strlen(name)>7 && name[6]=='+') name+=7;
+  int known=0;
+  for(size_t i=0;i<sizeof(verified_families)/sizeof(*verified_families);i++)
+    if(!strcmp(verified_families[i],name)) { known=1;break; }
+  if(!known) return 0;
+  text_subset *subset=text_subset_face(l,g,info,0,0,NULL);
+  if(!subset || !g->character.glyph_known || !g->character.glyph) return 0;
+  return verified_family_scalar(l,subset->face,g->character.glyph,name);
+}
 
 /* Preserve content order and the exact mapping of each glyph. Inferred
    separators occupy gaps between the UTF-8 ranges, with no invented quad. */
@@ -601,7 +922,9 @@ typedef struct {
   size_t count,capacity;
   exr_pdf_text_cursor cursor;
   int fragments;
+  unsigned plots,legacy,fractions;
 } text_builder;
+#include "pdf_plot_text.h"
 
 static char mapped_separator(const text_builder *b,const exr_pdf_text_glyph *g) {
   size_t at;
@@ -614,6 +937,140 @@ static char mapped_separator(const text_builder *b,const exr_pdf_text_glyph *g) 
   if(!exr_next(g->character.text.utf8,g->character.text.size,&at,&cp) || exr_fixed_text_space(cp)) return 0;
   return g->separator;
 }
+#include "pdf_type3_text.h"
+/* A Type 1 math font can store a three-em descender for extensible
+   delimiters. A small accent in the same font must not cover the line
+   below. Some simple TrueType fonts also include considerable leading
+   above cap height, obscuring adjacent table rows. Only tighten cells
+   when the embedded outline confirms the ink fits. */
+static void measured_bounds(text_lookup *l,const exr_pdf_text_glyph *g,
+                            const exr_pdf_font_info *f,double *lo,double *hi) {
+  unsigned code=g->character.cid;
+  if(!f->program || code>255) return;
+  int latin=f->kind==EXR_PDF_TRUETYPE;
+  double center=(*lo+*hi)*.5;
+  if(latin) {
+    if(*hi-*lo<1500 || *hi<=1000 || center<=0 || center>=500 ||
+       f->cap_height<=0 || f->cap_height>center+500 || (f->flags&4) ||
+       code<33 || code>126 || !f->encoding_name || strcmp(f->encoding_name,"WinAnsiEncoding") ||
+       !g->character.glyph_name || g->character.text.size!=1 ||
+       (unsigned char)g->character.text.utf8[0]!=code) return;
+    const char *expected=exr_pdf_encoding_glyph("WinAnsiEncoding",code);
+    if(!expected || strcmp(expected,g->character.glyph_name)) return;
+  } else if(*lo>=-1500 || *hi<=0 || *hi-*lo<=2000) return;
+  text_extents **slots=l->extents[latin];
+  unsigned i=0;
+  while(i<2 && slots[i] && slots[i]->font!=g->font) i++;
+  if(i==2) return;
+  text_extents *u=slots[i];
+  if(!u) {
+    u=calloc(1,sizeof(*u));if(!u) return;
+    slots[i]=u;u->font=g->font;
+    if((!l->library && FT_Init_FreeType(&l->library)) ||
+       FT_New_Memory_Face(l->library,f->program,(FT_Long)f->program_size,f->program_index,&u->face)) return;
+  }
+  FT_Face face=u->face;
+  if(!face || !face->units_per_EM) return;
+  double *q=u->bounds[code];
+  if(q[0]==q[1]) {
+    q[0]=*lo;q[1]=*hi;
+    const char *name=g->character.glyph_name;
+    FT_UInt id=0;
+    if(latin) {
+      if(!FT_Select_Charmap(face,FT_ENCODING_UNICODE)) id=FT_Get_Char_Index(face,code);
+    } else if(name) id=FT_Get_Name_Index(face,(FT_String *)name);
+    else if(!f->encoding_name && (!FT_Select_Charmap(face,FT_ENCODING_ADOBE_CUSTOM) ||
+       !FT_Select_Charmap(face,FT_ENCODING_ADOBE_STANDARD))) id=FT_Get_Char_Index(face,code);
+    if(id && !FT_Load_Glyph(face,id,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM|FT_LOAD_NO_BITMAP) &&
+       face->glyph->format==FT_GLYPH_FORMAT_OUTLINE) {
+      FT_Glyph_Metrics *m=&face->glyph->metrics;
+      double scale=1000.0/face->units_per_EM;
+      double a=((double)m->horiBearingY-m->height)*scale,b=m->horiBearingY*scale;
+      if(a<b && a>=*lo && b<=*hi) {
+        if(latin) {
+          /* Preserve the original center and at least one em, expanding
+             symmetrically for descenders or other protruding ink. */
+          double half=fmax(500,fmax(center-a,b-center));
+          q[0]=center-half;q[1]=center+half;
+        } else {
+          /* An above-baseline mark can sit directly over a subscript.
+             Its empty space down to the baseline belongs to neither. */
+          q[0]=a;q[1]=b;
+        }
+      }
+    }
+  }
+  *lo=q[0];*hi=q[1];
+}
+static int overlapping_rows(const double *p,const double *q) {
+  /* The midline of each cell must lie inside the other. */
+  return fabs((p[1]-q[1])+(p[5]-q[5]))<fmin(p[5]-p[1],q[5]-q[1]);
+}
+/* Compressed closing punctuation often has a full-em font width but only
+   a half-em advance. Use the next origin on the same line as the boundary.
+   Preserve the UTF-8 and the provider's hit-test order. */
+static void adjacent_cells(text_builder *b,exr_text_region *r) {
+  exr_text_region *prev=b->regions+b->count-1;
+  const char *s=b->bytes.data;
+  double *q=r->quad,*p=prev->quad;
+  int digit=r->end-r->start==1 && s[r->start]>='0' && s[r->start]<='9';
+  if(prev->flags || q[0]!=q[6] || q[1]!=q[3] || p[0]!=p[6] || p[1]!=p[3] || q[5]<=q[1]) return;
+  /* A font change can insert a synthetic space between two adjacent
+     regions. Never cross an inferred line break. */
+  if(prev->end!=r->start && !(digit && prev->end+1==r->start && s[prev->end]==' ')) return;
+  if(digit && q[0]<q[2] && prev->end-prev->start==1 && s[prev->start]==' ') {
+    /* Some page numbers are placed over a run of positioning spaces.
+       Visit each contiguous run at most once. Other rows are unaffected. */
+    size_t end=prev->end;
+    for(size_t j=b->count;j;j--) {
+      exr_text_region *space=b->regions+j-1;
+      if(space->flags || space->end!=end || end-space->start!=1 || s[space->start]!=' ') break;
+      double *a=space->quad;
+      if(a[0]==a[6] && a[1]==a[3] && a[0]<a[2] && q[0]<a[2] && a[0]<q[2] && overlapping_rows(a,q))
+        a[2]=a[4]=fmax(a[0],q[0]);
+      end=space->start;
+    }
+    return;
+  }
+  if((digit || r->end-r->start==3) && p[0]<p[2] &&
+     q[0]<p[2] && p[0]<q[2] && q[0]<q[2]) {
+    size_t at=r->start;uint32_t close,next;
+    if(digit) {
+      /* Numeric runs often switch from a full-width CJK font to a
+         proportional face. Require each vertical midpoint to fall
+         inside the other cell before shortening punctuation or blanks. */
+      if(!overlapping_rows(p,q)) return;
+    } else if(p[1]!=q[1] || p[5]!=q[5] || !exr_next(s,r->end,&at,&next) || at!=r->end ||
+              !((next>=0x3041 && next<=0x30ff) || (next>=0x3400 && next<=0x4dbf) ||
+                (next>=0x4e00 && next<=0x9fff) || (next>=0xac00 && next<=0xd7a3))) return;
+    /* A spacing correction can move a glyph back over a preceding blank.
+       Only the unoccupied portion is still a selectable space. */
+    if(prev->end-prev->start==1 && exr_fixed_text_space((unsigned char)s[prev->start])) {
+      p[2]=p[4]=fmax(p[0],q[0]);
+      return;
+    }
+    double step=q[0]-p[0],width=p[2]-p[0];
+    at=prev->start;
+    if(step<.25*width || (!digit && step>.75*width) || prev->end-at!=3 ||
+       !exr_next(s,prev->end,&at,&close) || at!=prev->end) return;
+    if(close==0x3001 || close==0x3002 || (close>=0x3009 && close<=0x3011 && (close&1)) ||
+       close==0xff09 || close==0xff0c || close==0xff0e || close==0xff3d || close==0xff5d ||
+       close==0x2019 || close==0x201d || (digit && (close==0xff1a || close==0xff1b)))
+      p[2]=p[4]=q[0];
+  }
+  /* Some exports place an empty paragraph on each line behind the
+     artwork. Anchor interior blank lines as carets, leaving possible
+     trailing and leading spaces at the ends of the run intact. */
+  if(b->count<2 || r->end-r->start!=1 || s[r->start]!=' ' ||
+     prev->end-prev->start!=1 || s[prev->start]!=' ' || p[0]!=q[0]) return;
+  exr_text_region *first=prev-1;
+  double *f=first->quad,em=q[5]-q[1],gap=p[1]-q[1];
+  if(first->flags || first->end!=prev->start || first->end-first->start!=1 ||
+     s[first->start]!=' ' || f[0]!=q[0] || f[0]!=f[6] || f[1]!=f[3] ||
+     gap<em || gap>3*em || fabs(f[1]-p[1]-gap)>.01*em ||
+     fabs(f[5]-f[1]-em)>.01*em || fabs(p[5]-p[1]-em)>.01*em) return;
+  p[2]=p[4]=q[0];
+}
 static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_error *e) {
   text_builder *b=context; exr_text_region r={0}; size_t i,n=g->character.text.size;
   const exr_pdf_font_info *font=exr_pdf_font_description(g->font); double points[8];
@@ -621,23 +1078,93 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
   if(!n) return EXR_OK;
   const char *utf8=g->character.text.utf8;
   char resolved[256];
+  size_t decoded=0;
+  uint32_t explicit_cp=0;
+  /* A printable ASCII destination on a glyph whose reviewed outline names a
+     different character is a broken producer map (renumbered subsets or
+     punctuation mapped to space). Keep explicit non-ASCII mappings so math
+     alphabets, compatibility forms and language punctuation stay faithful. */
+  if(g->character.unicode_mapped && n && !(n==1 && !utf8[0]) &&
+     !(n==3 && !memcmp(utf8,"\xef\xbf\xbd",3)) &&
+     exr_next(utf8,n,&decoded,&explicit_cp) && decoded==n &&
+     explicit_cp>=0x20 && explicit_cp<=0x7e) {
+    uint32_t verified=explicit_conflict_scalar(&b->lookup,g);
+    if(verified && verified!=explicit_cp) {
+      n=exr_pdf_encode_scalar(verified,resolved);
+      utf8=resolved;
+    }
+  }
+  /* A control slot with no character in WinAnsi can be an unresolved
+     index in one copy of a repeated diagram. Never decode it by code. */
+  if(n==3 && !memcmp(utf8,"\xef\xbf\xbd",3) && font->kind==EXR_PDF_TRUETYPE &&
+     font->program && font->encoding_name && !strcmp(font->encoding_name,"WinAnsiEncoding") &&
+     g->character.unicode_mapped && !g->character.glyph_name && g->character.cid<32 &&
+     g->character.cid==font->first_char && g->rendering_mode==0) {
+    r.flags|=16384u<<8; b->fragments=1;
+  }
+  if(g->rendering_mode==3 && font->kind==EXR_PDF_TYPE1 && !font->program &&
+     !font->encoding_name && !g->character.unicode_mapped && font->base_name &&
+     !strcmp(font->base_name,"Times-Roman") && g->character.cid<=255) {
+    unsigned byte=g->character.cid;
+    if(byte>=129 && byte<=152 && !g->character.width && n==3 && !memcmp(utf8,"\xef\xbf\xbd",3))
+      b->fractions++;
+    if((byte==176 || byte==215) && n==3 && !memcmp(utf8,"\xef\xbf\xbd",3)) {
+      n=exr_pdf_encode_scalar(byte,resolved);utf8=resolved;
+    }
+    if(!byte || byte==239) b->legacy++;
+    if(!byte || byte>=128 || (byte>='0' && byte<='9')) {
+      r.flags|=(4096+byte)<<8;
+      b->fragments=1;
+    }
+  }
+  if(n==3 && !memcmp(utf8,"\xef\xbf\xbd",3) && font->kind==EXR_PDF_TRUETYPE &&
+     !font->program && font->encoding_name && !strcmp(font->encoding_name,"WinAnsiEncoding") &&
+     font->base_name && !strcmp(font->base_name,"Arial") && !g->character.glyph_name &&
+     g->character.unicode_mapped && (g->character.cid==10 || g->character.cid==13)) {
+    resolved[0]=(char)g->character.cid; utf8=resolved; n=1;
+  }
+  if(font->kind==EXR_PDF_TYPE3 && ((n==3 && !memcmp(utf8,"\xef\xbf\xbd",3)) ||
+     (!g->character.unicode_mapped && n>=2 && !utf8[0]))) {
+    unsigned cp=type3_recover(&b->lookup,g);
+    if(cp) { n=exr_pdf_encode_scalar(cp,resolved); utf8=resolved; }
+  }
   int nul=n==1 && !utf8[0] && g->character.unicode_mapped && font->kind==EXR_PDF_CID_TYPE2;
-  if(nul || (n==3 && !memcmp(utf8,"\xef\xbf\xbd",3) && !g->character.unicode_mapped)) {
+  if(nul || (n==3 && !memcmp(utf8,"\xef\xbf\xbd",3) &&
+     (!g->character.unicode_mapped || (font->program && font->kind!=EXR_PDF_TYPE3)))) {
     unsigned code=exr_pdf_tex_fragment(font,&g->character);
-    if(code) { r.flags|=code<<8;b->fragments=1; }
     uint32_t tail=0;
-    uint32_t scalar=code ? 0 : resolve_shape(&b->lookup,g,&tail,e);
+    uint32_t scalar=code || g->character.unicode_mapped ? 0 : exr_pdf_supplement_scalar(g->font,g->character.cid);
+    const char *run=NULL;
+    if(!code && !scalar) scalar=resolve_shape(&b->lookup,g,&tail,&code,&run,e);
+    if(run && !nul) {
+      utf8=run;n=strlen(run);
+      if((r.flags>>8)==16384) r.flags&=255;
+    }
+    if(code) { r.flags|=code<<8;b->fragments=1; }
     if(e && e->code!=EXR_OK) return e->code;
     /* Some producers use a single NUL for a Latin ligature. Only an
        exact reference outline for a ligature may replace that value. */
     if(nul && (scalar<0xfb00 || scalar>0xfb06)) scalar=0;
     if(scalar) {
+      if((r.flags>>8)==16384) r.flags&=255;
+      if((scalar==0x23df || scalar==0x23af) && font->kind==EXR_PDF_TYPE1 &&
+         g->character.glyph_name) {
+        const char *glyph=g->character.glyph_name;
+        unsigned part=!strcmp(glyph,"dcurlyleft") ? 2048 : !strcmp(glyph,"udcurlymod") ? 2049 :
+          !strcmp(glyph,"dcurlymid") ? 2050 : !strcmp(glyph,"dcurlyright") ? 2051 : 0;
+        if(part) { r.flags|=part<<8; b->fragments=1; }
+      }
       n=exr_pdf_encode_scalar(scalar,resolved); utf8=resolved;
       if(tail) {
         char extra[256];size_t k=exr_pdf_encode_scalar(tail,extra);
         memcpy(resolved+n,extra,k);n+=k;
       }
     }
+  }
+  if(n==3 && !memcmp(utf8,"\xef\xbf\xbd",3) && g->rendering_mode==3 &&
+     font->kind==EXR_PDF_CID_TYPE2 && g->character.cid==65535 && g->character.unicode_mapped &&
+     font->encoding_name && !strcmp(font->encoding_name,"Identity-H")) {
+    r.flags|=PLOT_MARK; b->plots++;
   }
   char separator=mapped_separator(b,g);
   if(n+(separator!=0)>((size_t)32*1024*1024-1)-b->bytes.size || b->count==maximum)
@@ -656,7 +1183,10 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
     double x=g->character.vertical_x,y=g->character.vertical_y,w=g->character.width,a=g->character.vertical_advance;
     double p[8]={x-w/2,y,x-w/2,y+a,x+w/2,y+a,x+w/2,y}; memcpy(points,p,sizeof(p)); r.flags|=EXR_REGION_VERTICAL;
   } else {
-    double p[8]={0,font->descent,g->character.width,font->descent,g->character.width,font->ascent,0,font->ascent}; memcpy(points,p,sizeof(p));
+    double lo=font->descent,hi=font->ascent;
+    if(!r.flags && (font->kind==EXR_PDF_TYPE1 || (font->kind==EXR_PDF_TRUETYPE &&
+       hi-lo>=1500 && utf8==g->character.text.utf8))) measured_bounds(&b->lookup,g,font,&lo,&hi);
+    double p[8]={0,lo,g->character.width,lo,g->character.width,hi,0,hi}; memcpy(points,p,sizeof(p));
   }
   if(g->rendering_mode==3 || g->rendering_mode==7) r.flags|=EXR_REGION_INVISIBLE;
   for(i=0;i<4;i++) {
@@ -666,6 +1196,7 @@ static exr_status collect_text(void *context,const exr_pdf_text_glyph *g,exr_err
       return exr_fail(e,EXR_LIMIT,"PDF text quad exceeds coordinate budget");
   }
   if(!exr_append(&b->bytes,utf8,n)) return exr_fail(e,EXR_MEMORY,"PDF text allocation failed");
+  if(b->count && !r.flags && font->kind!=EXR_PDF_TYPE3) adjacent_cells(b,&r);
   b->cursor=(exr_pdf_text_cursor){r.start,r.end};
   b->regions[b->count++]=r; return EXR_OK;
 }
@@ -686,6 +1217,8 @@ static exr_status text(void *context,size_t page,const exr_control *control,exr_
   if(status==EXR_OK) status=exr_pdf_content(d->file,d->pages[page].contents,&content,e);
   if(status==EXR_OK) status=exr_pdf_marked_text_ops(d->file,d->pages[page].resources,content.data,content.size,
     collect_text,&b,&b.cursor,&ranges,&count,control,e);
+  if(status==EXR_OK && (b.plots || b.legacy || b.fractions))
+    status=plot_recover(&b,&content,ranges,count,control,e);
   if(status==EXR_OK && b.fragments)
     status=exr_pdf_tex_compose(&b.bytes,b.regions,&b.count,ranges,count,control,e);
   if(status==EXR_OK) status=exr_fixed_text_create_extra(b.bytes.data,b.bytes.size,b.regions,b.count,
@@ -1022,5 +1555,3 @@ exr_status exr_fixed_open(const char *path,const exr_fixed_open_options *input,e
   }
   return open_data(data,size,title,&options,mapped ? &mapping : NULL,mapped,out,e);
 }
-
-

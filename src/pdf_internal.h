@@ -51,7 +51,15 @@ exr_status exr_pdf_snapshot_bytes(exr_fixed_document *document,const exr_control
    object parser (also built alone) to image codecs. */
 void **exr_pdf_image_cache_slot(exr_pdf_file *file,void (*release)(void *));
 /* Borrowed by color spaces for the duration of one render operation. */
+void **exr_pdf_palette_profile_slot(exr_pdf_file *file,uint32_t stream,void (*release)(void *));
+void **exr_pdf_profile_cache_slot(exr_pdf_file *file,void (*release)(void *));
 void **exr_pdf_cmyk_profile_slot(exr_pdf_file *file,void (*release)(void *));
+void **exr_pdf_glyph_cache_slot(exr_pdf_file *file);
+void **exr_pdf_type1_cache_slot(exr_pdf_file *file);
+void **exr_pdf_face_cache_slot(exr_pdf_file *file,void (*release)(void *));
+void **exr_pdf_outline_cache_slot(exr_pdf_file *file,void (*release)(void *));
+void **exr_pdf_shape_cache_slot(exr_pdf_file *file,void (*release)(void *));
+void **exr_pdf_unicode_cache_slot(exr_pdf_file *file,void (*release)(void *));
 exr_status exr_pdf_display_cmyk(exr_pdf_file *file,const double values[4],unsigned intent,
   const exr_control *control,double rgb[3],exr_error *error);
 exr_buffer_pool *exr_pdf_buffer_pool(exr_pdf_file *file);
@@ -155,6 +163,11 @@ const exr_pdf_value *exr_pdf_value_at(const exr_pdf_file *file,uint32_t value);
 const unsigned char *exr_pdf_bytes(const exr_pdf_file *file,uint32_t value,size_t *size);
 int exr_pdf_name_is(const exr_pdf_file *file,uint32_t value,const char *name);
 uint32_t exr_pdf_get(exr_pdf_file *file,uint32_t dict,const char *key);
+size_t exr_pdf_ready_image_work(const exr_pdf_file *file,uint32_t image,size_t *values);
+int exr_pdf_repeat_lookup_work(exr_pdf_file *file,size_t amount);
+typedef struct { uint32_t dict,value; size_t work; char key[128]; } exr_pdf_last_resource;
+uint32_t exr_pdf_resource_get(exr_pdf_file *file,uint32_t dict,const char *name,
+                              exr_pdf_last_resource *last);
 exr_status exr_pdf_resolve(exr_pdf_file *file,uint32_t value,uint32_t *out,exr_error *error);
 exr_status exr_pdf_stream_data(exr_pdf_file *file,uint32_t stream,const unsigned char **data,
                                  size_t *size,exr_error *error);
@@ -168,10 +181,19 @@ typedef enum { EXR_PDF_STREAM_RAW,EXR_PDF_STREAM_JPEG,EXR_PDF_STREAM_JPX } exr_p
    decoder. Ordinary stream_data always rejects an encoded image tail. */
 exr_status exr_pdf_image_payload(exr_pdf_file *file,uint32_t stream,const unsigned char **data,size_t *size,
                                   exr_pdf_stream_codec *codec,uint32_t *parameters,exr_error *error);
+typedef struct { unsigned char *data; size_t capacity; } exr_pdf_image_buffer;
+exr_status exr_pdf_preview_payload(exr_pdf_file *file,uint32_t image,size_t raster_bytes,const unsigned char **data,size_t *size,
+                                  exr_pdf_stream_codec *codec,uint32_t *parameters,exr_pdf_image_buffer *buffer,exr_error *error);
+unsigned char *exr_pdf_preview_take(exr_pdf_file *file,exr_pdf_image_buffer *buffer);
+void exr_pdf_preview_release(exr_pdf_file *file,exr_pdf_image_buffer *buffer);
+int exr_pdf_same_masked_image(exr_pdf_file *file,uint32_t a,uint32_t b,size_t *remaining);
 /* Display-only box reduction of a simple 8-bit Flate image. The caller
    owns the reduced samples. Ordinary stream reads never see these bytes. */
 exr_status exr_pdf_reduce_flate(exr_pdf_file *file,uint32_t stream,uint32_t *width,uint32_t *height,
-                                unsigned channels,int tile,unsigned char **samples,exr_error *error);
+                                unsigned channels,int tile,const unsigned char *palette,unsigned char **samples,exr_error *error);
+/* Shared box-reduction grid and budget charge for display-only JPEG reduction. */
+unsigned exr_pdf_reduce_step(uint32_t width,uint32_t height,int tile);
+exr_status exr_pdf_reduce_room(exr_pdf_file *file,size_t encoded,size_t pixels,size_t bytes,exr_error *error);
 typedef struct {
   uint32_t object,resources,contents,annotations;
   double media[4],crop[4],user_unit;
@@ -211,7 +233,10 @@ exr_status exr_pdf_content_ops_resources(exr_pdf_file *owner,uint32_t resources,
   exr_pdf_operator_fn operation,void *context,size_t *decode_budget,const exr_control *control,exr_error *error);
 exr_status exr_pdf_syntax_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
                               size_t maximum_operands,const exr_control *control,exr_error *error);
+exr_status exr_pdf_cmap_ops(const void *data,size_t size,exr_pdf_operator_fn operation,void *context,
+                            const exr_control *control,exr_error *error);
 typedef struct exr_pdf_cmap exr_pdf_cmap;
+exr_status exr_pdf_cmap_parse_fixed(const void *data,size_t size,unsigned width,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 typedef struct { uint32_t code; unsigned code_bytes; char utf8[256]; size_t size; } exr_pdf_mapping;
 exr_status exr_pdf_cmap_parse(const void *data,size_t size,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
 exr_status exr_pdf_cmap_parse_width(const void *data,size_t size,unsigned code_bytes,const exr_control *control,exr_pdf_cmap **out,exr_error *error);
@@ -233,6 +258,7 @@ exr_status exr_pdf_cjk_open(const char *encoding,const char *ordering,unsigned *
 size_t exr_pdf_cjk_memory(const exr_pdf_cjk *map);
 exr_status exr_pdf_cjk_decode(const exr_pdf_cjk *map,const unsigned char *data,size_t size,
                               exr_pdf_mapping *text,uint32_t *cid,exr_error *error);
+int exr_pdf_cjk_identity(const exr_pdf_cjk *map);
 typedef struct exr_pdf_font exr_pdf_font;
 typedef enum { EXR_PDF_TYPE1,EXR_PDF_TRUETYPE,EXR_PDF_CID_TYPE0,EXR_PDF_CID_TYPE2,EXR_PDF_TYPE3 } exr_pdf_font_kind;
 typedef struct {
@@ -242,6 +268,7 @@ typedef struct {
   double ascent,descent; /* Logical cell height in 1000-em units; descriptor or estimated. */
   double cap_height; /* Optional descriptor or standard font metric, in 1000-em units. */
   double type3_quad[8]; /* Declared FontBBox after its full normalized FontMatrix. */
+  uint32_t dictionary;
 } exr_pdf_font_info;
 typedef struct {
   exr_pdf_mapping text; uint32_t cid,glyph; unsigned glyph_known;
@@ -255,16 +282,30 @@ typedef struct {
 /* Font metadata/mapping are owned; decoded program bytes borrow the PDF file
    until close or exr_pdf_operation_end, whichever comes first (retained bytes
    may outlive the operation, but callers must not rely on it). */
+typedef struct {
+  void *library;
+  void **book_storage;
+  void *(*book_prepare)(void **storage,const exr_pdf_font_info *info,unsigned *slot);
+  void (*book_finish)(void **storage,unsigned slot);
+  int retain_face;
+  unsigned glyph_paint_only;
+} exr_pdf_font_session;
 exr_status exr_pdf_font_open(exr_pdf_file *file,uint32_t dictionary,const exr_control *control,exr_pdf_font **out,exr_error *error);
+exr_status exr_pdf_font_open_session(exr_pdf_file *file,uint32_t dictionary,exr_pdf_font_session *session,const exr_control *control,exr_pdf_font **out,exr_error *error);
+void exr_pdf_font_session_clear(exr_pdf_font_session *session);
 void exr_pdf_font_close(exr_pdf_font *font);
 const exr_pdf_font_info *exr_pdf_font_description(const exr_pdf_font *font);
 unsigned exr_pdf_font_style(const exr_pdf_font_info *info);
 exr_status exr_pdf_font_next(const exr_pdf_font *font,const unsigned char *data,size_t size,size_t *at,
                              exr_pdf_character *out,exr_error *error);
+exr_status exr_pdf_font_next_paint(const exr_pdf_font *font,const unsigned char *data,size_t size,size_t *at,
+                                   exr_pdf_character *out,exr_error *error);
 size_t exr_pdf_cmap_memory(const exr_pdf_cmap *map);
 size_t exr_pdf_font_memory(const exr_pdf_font *font);
+int exr_pdf_same_roman_subset(const exr_pdf_font *a,const exr_pdf_font *b);
 /* Type3 metrics stay in normalized 1000-em text units. Matrix maps raw
    CharProc glyph coordinates to those units; an absent glyph is NONE. */
+uint32_t exr_pdf_direct_proc(exr_pdf_file *file,const exr_pdf_font *font,unsigned code);
 exr_status exr_pdf_font_type3(exr_pdf_file *file,const exr_pdf_font *font,uint32_t code,
   uint32_t *stream,uint32_t *resources,double matrix[6],exr_error *error);
 /* Immutable normative facts; glyph names and encoded byte values are distinct
@@ -298,6 +339,7 @@ int exr_pdf_colorspace_substituted(const exr_pdf_colorspace *space);
 /* Resource-dependent colors cannot be reused by object ID alone. */
 int exr_pdf_colorspace_cacheable(const exr_pdf_colorspace *space);
 int exr_pdf_colorspace_uses_intent(const exr_pdf_colorspace *space);
+int exr_pdf_colorspace_lazy_intent(const exr_pdf_colorspace *space);
 #define EXR_PDF_MAX_COLORANTS 32u
 void exr_pdf_colorspace_ranges(const exr_pdf_colorspace *space,double *ranges);
 void exr_pdf_colorspace_initial(const exr_pdf_colorspace *space,double *values);
@@ -305,9 +347,17 @@ exr_status exr_pdf_colorspace_rgb(const exr_pdf_colorspace *space,const double *
 exr_status exr_pdf_colorspace_rgb_intent(const exr_pdf_colorspace *space,const double *values,double rgb[3],unsigned intent,exr_error *error);
 #define EXR_PDF_COLOR_BATCH 64u
 int exr_pdf_colorspace_can_batch(const exr_pdf_colorspace *space);
+int exr_pdf_colorspace_calrgb(const exr_pdf_colorspace *space);
+typedef struct { uint16_t byte[3][256]; } exr_rgb8_levels;
+int exr_pdf_colorspace_rgb8_levels(const exr_pdf_colorspace *space,const double *decode,
+  unsigned intent,exr_rgb8_levels *levels);
 /* Input scratch is count tightly packed samples, output is count RGB triples. */
 exr_status exr_pdf_colorspace_rgb_batch(const exr_pdf_colorspace *space,double *samples,size_t count,double *rgb,
   unsigned intent,exr_error *error);
+int exr_pdf_colorspace_display_batch_u8(const exr_pdf_colorspace *space,const double *samples,size_t count,
+  unsigned char *rgb_u8,unsigned intent,exr_error *error,exr_status *out_status);
+int exr_pdf_colorspace_rgb8_batch_u8(const exr_pdf_colorspace *space,const double *decode,
+  const unsigned char *raw_rgb,size_t count,unsigned char *rgb_u8,unsigned intent,exr_error *error,exr_status *out_status);
 int exr_pdf_colorspace_no_paint(const exr_pdf_colorspace *space);
 size_t exr_pdf_colorspace_cost(const exr_pdf_colorspace *space);
 typedef struct {
@@ -326,6 +376,7 @@ typedef struct {
   double transform[6]; /* glyph coordinates in 1000 units to output space */
   size_t sequence; unsigned rendering_mode;
   char separator; /* Suggested separator before a repositioned horizontal glyph. */
+  unsigned char paint_empty; /* Drawing-only: callback found no ink for this glyph. */
   exr_pdf_paint_state paint; /* Drawing walker only; text-only traversal skips paint state. */
 } exr_pdf_text_glyph;
 /* Glyph/font/name pointers are borrowed only during each streaming callback. */
@@ -357,6 +408,9 @@ typedef struct {
   unsigned image_coverage; /* Internal fixed bitmap renderer can skip fully overwritten pixels. */
 } exr_pdf_draw_callbacks;
 int exr_pdf_peek_image_cover(const exr_pdf_file *operands,double clip[4],double fill[4]);
+const unsigned char *exr_pdf_content_tail(const exr_pdf_file *arena,size_t *length);
+int exr_pdf_match_content(exr_pdf_file *arena,const unsigned char *bytes,size_t length);
+unsigned exr_pdf_path_run(exr_pdf_file *arena,int lines,double values[32],size_t *work);
 enum { EXR_PDF_GROUP_ISOLATED=1,EXR_PDF_GROUP_NONISOLATED=2,EXR_PDF_GROUP_KNOCKOUT=4,EXR_PDF_GROUP_GRAY=8,EXR_PDF_GROUP_CMYK=16,EXR_PDF_GROUP_RGB=32 };
 /* Share the mapping across page, Form, appearance and soft-mask roots. */
 static inline unsigned exr_pdf_group_flags(unsigned group) {
@@ -376,6 +430,8 @@ exr_status exr_pdf_marked_text_ops(exr_pdf_file *file,uint32_t resources,const v
 unsigned exr_pdf_tex_fragment(const exr_pdf_font_info *font,const exr_pdf_character *ch);
 uint32_t exr_pdf_blackboard_scalar(exr_pdf_file *file,const exr_pdf_font *font,unsigned code);
 uint32_t exr_pdf_component_scalar(const exr_pdf_font *font,unsigned id);
+int exr_pdf_unmapped_identity(const exr_pdf_font *font);
+uint32_t exr_pdf_supplement_scalar(const exr_pdf_font *font,unsigned code);
 exr_status exr_pdf_tex_compose(exr_buffer *text,exr_text_region *regions,size_t *n,
   exr_pdf_mcid_range *ranges,size_t count,const exr_control *control,exr_error *error);
 /* All event arrays/pointers are borrowed only during their callback. Path points
@@ -383,6 +439,9 @@ exr_status exr_pdf_tex_compose(exr_buffer *text,exr_text_region *regions,size_t 
 exr_status exr_pdf_draw_ops(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
                             const double initial[6],const exr_pdf_draw_callbacks *callbacks,void *context,
                             const exr_control *control,exr_error *error);
+exr_status exr_pdf_draw_ops_session(exr_pdf_file *file,uint32_t resources,const void *data,size_t size,
+                                    const double initial[6],const exr_pdf_draw_callbacks *callbacks,void *context,
+                                    exr_pdf_font_session *fonts,const exr_control *control,exr_error *error);
 /* CBZ memory takes ownership of bytes on every path. File keeps a lazy source. */
 exr_status exr_cbz_open_owned(unsigned char *data,size_t size,const char *title,
   const exr_fixed_open_options *options,exr_fixed_document **out,exr_error *error);

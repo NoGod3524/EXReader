@@ -5,12 +5,18 @@
 #include FT_SYNTHESIS_H
 #include FT_TRUETYPE_TABLES_H
 #include "pdf_symbol_glyphs.h"
+#include "pdf_glyph_grid.h"
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 typedef struct { uint32_t cid,glyph; } cid_entry;
 struct exr_pdf_face { FT_Face face; FT_Library library; const void *bytes; size_t size; unsigned index;
   exr_pdf_font_kind kind; unsigned flags,composite,dingbats,encoding,standard,synthetic;
   unsigned substitute,rejected,vertical,first_char,width_count,symbols;
   double cap_scale,host_cap,x_height,target_height,figure_scale,figure_width;
-  cid_entry *cids; size_t count; };
+  uint32_t dictionary;
+  cid_entry *cids; size_t count;
+  uint32_t mask_ids[256]; };
 static int compare_cid(const void *a,const void *b) {
   const cid_entry *x=a,*y=b; return x->cid<y->cid ? -1 : x->cid>y->cid ? 1 : x->glyph<y->glyph ? -1 : x->glyph>y->glyph;
 }
@@ -53,13 +59,209 @@ int exr_pdf_face_matches(const exr_pdf_face *face,const exr_pdf_font *font,const
   if(info->program) return !face->substitute && face->bytes==info->program && face->size==info->program_size && face->index==info->program_index;
   return face->substitute && fallback && face->bytes==fallback->data && face->size==fallback->size && face->index==fallback->face_index;
 }
-static exr_status open_face(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,const exr_pdf_face *shared,
-                             exr_pdf_face **out,const exr_control *control,exr_error *error) {
+#include FT_MODULE_H
+#include FT_SIZES_H
+/* Retain only small embedded, non-composite Type 1 programs. Each
+   live painter still opens an independent resource wrapper. A cache
+   miss has no impact on the normal per-page library. */
+enum { BOOK_FACE_SLOTS=32, PROGRAM_LIMIT=64*1024, BOOK_FACE_LIMIT=2*1024*1024 };
+typedef struct {
+  FT_Face face;
+  FT_CharMap original;
+  unsigned char *program;
+  size_t size;
+  uint32_t dictionary;
+  unsigned index,busy,fresh;
+  uint64_t used;
+} book_face_slot;
+typedef struct {
+  struct FT_MemoryRec_ memory;
+  FT_Library library;
+  size_t used;
+  uint64_t clock;
+  book_face_slot slots[BOOK_FACE_SLOTS];
+} book_faces;
+typedef union {
+  size_t bytes;
+#ifdef _MSC_VER
+  /* MSVC C has no max_align_t. Keep the payload on a malloc alignment boundary. */
+  unsigned char padding[16];
+#else
+  max_align_t align;
+#endif
+} allocation_header;
+static void *book_allocate(FT_Memory memory,long bytes) {
+  book_faces *book=memory->user;
+  if(bytes<=0 || (size_t)bytes>SIZE_MAX-sizeof(allocation_header)) return NULL;
+  size_t n=sizeof(allocation_header)+(size_t)bytes;
+  if(n>SIZE_MAX-book->used) return NULL;
+  allocation_header *p=malloc(n);
+  if(!p) return NULL;
+  p->bytes=n;book->used+=n;
+  return p+1;
+}
+static void book_free(FT_Memory memory,void *address) {
+  if(!address) return;
+  book_faces *book=memory->user;
+  allocation_header *p=(allocation_header *)address-1;
+  book->used-=p->bytes;free(p);
+}
+static void *book_resize(FT_Memory memory,long previous,long bytes,void *address) {
+  (void)previous;
+  if(!address) return book_allocate(memory,bytes);
+  if(bytes<=0) { book_free(memory,address);return NULL; }
+  if((size_t)bytes>SIZE_MAX-sizeof(allocation_header)) return NULL;
+  book_faces *book=memory->user;
+  allocation_header *p=(allocation_header *)address-1;
+  size_t n=sizeof(allocation_header)+(size_t)bytes,old=p->bytes;
+  if(n>SIZE_MAX-(book->used-old)) return NULL;
+  p=realloc(p,n);
+  if(!p) return NULL;
+  p->bytes=n;book->used=book->used-old+n;
+  return p+1;
+}
+static void book_discard(book_faces *book,book_face_slot *entry) {
+  if(entry->face) FT_Done_Face(entry->face);
+  book->used-=entry->size;free(entry->program);
+  *entry=(book_face_slot){0};
+}
+void exr_pdf_book_faces_free(void *opaque) {
+  book_faces *book=opaque;
+  if(!book) return;
+  for(unsigned i=0;i<BOOK_FACE_SLOTS;i++) book_discard(book,book->slots+i);
+  if(book->library) FT_Done_Library(book->library);
+  free(book);
+}
+static book_faces *book_create(void) {
+  book_faces *book=calloc(1,sizeof(*book));
+  if(!book) return NULL;
+  book->used=sizeof(*book);
+  book->memory=(struct FT_MemoryRec_){book,book_allocate,book_free,book_resize};
+  if(FT_New_Library(&book->memory,&book->library)) { free(book);return NULL; }
+  FT_Add_Default_Modules(book->library);
+  FT_Set_Default_Properties(book->library);
+  /* Adding the default modules has no status return. A partial library
+     cannot safely stand in for the normal per-page one. */
+  if(!FT_Get_Module(book->library,"psaux") || !FT_Get_Module(book->library,"psnames") ||
+     !FT_Get_Module(book->library,"sfnt") || !FT_Get_Module(book->library,"truetype") ||
+     !FT_Get_Module(book->library,"type1") || !FT_Get_Module(book->library,"cff") ||
+     !FT_Get_Module(book->library,"pshinter") || !FT_Get_Module(book->library,"smooth")) {
+    exr_pdf_book_faces_free(book);return NULL;
+  }
+  return book;
+}
+static int book_reset(book_face_slot *entry) {
+  FT_Face ft=entry->face;
+  if(ft->charmap!=entry->original && (!entry->original || FT_Set_Charmap(ft,entry->original))) return 0;
+  FT_Set_Transform(ft,NULL,NULL);
+  /* Start each checkout with a fresh size, including private hint state. */
+  FT_Size old=ft->size,next=NULL;
+  if(!old || FT_New_Size(ft,&next)) return 0;
+  if(FT_Activate_Size(next)) { FT_Done_Size(next);return 0; }
+  return FT_Done_Size(old)==0;
+}
+/* Never evict a checkout until every page-local reference is closed.
+   The file owns both the library and a private copy of each program. */
+static FT_Face book_lookup(book_faces *book,const exr_pdf_font_info *info) {
+  book_face_slot *target=NULL;
+  for(unsigned j=0;j<BOOK_FACE_SLOTS;j++) {
+    book_face_slot *s=book->slots+j;
+    if(s->busy) continue;
+    if(!s->face) { if(!target || target->face) target=s;continue; }
+    if(s->dictionary==info->dictionary && s->index==info->program_index &&
+       s->size==info->program_size && !memcmp(s->program,info->program,s->size)) {
+      if(!s->fresh && !book_reset(s)) { book_discard(book,s);return NULL; }
+      if(FT_Reference_Face(s->face)) return NULL;
+      s->fresh=0;s->used=++book->clock;s->busy=1;return s->face;
+    }
+    if(!target || s->used<target->used) target=s;
+  }
+  if(!target || book->used>BOOK_FACE_LIMIT-info->program_size) return NULL;
+  unsigned char *program=malloc(info->program_size);
+  if(!program) return NULL;
+  memcpy(program,info->program,info->program_size);
+  FT_Face ft=NULL;
+  if(FT_New_Memory_Face(book->library,program,(FT_Long)info->program_size,
+                        (FT_Long)info->program_index,&ft)) { free(program);return NULL; }
+  if(!exr_pdf_scalable_face(ft) || FT_HAS_MULTIPLE_MASTERS(ft) ||
+     book->used>SIZE_MAX-info->program_size || FT_Reference_Face(ft)) {
+    FT_Done_Face(ft);free(program);return NULL;
+  }
+  book_discard(book,target);
+  *target=(book_face_slot){ft,ft->charmap,program,info->program_size,info->dictionary,info->program_index,1,0,++book->clock};
+  book->used+=target->size;
+  return ft;
+}
+void *exr_pdf_book_face_prepare(void **storage,const exr_pdf_font_info *info,unsigned *slot) {
+  if(!storage || !info || !info->program || !info->program_size ||
+     info->kind!=EXR_PDF_TYPE1 || info->composite ||
+     info->program_size>PROGRAM_LIMIT || info->program_index>INT_MAX) return NULL;
+  book_faces *book=*storage;
+  if(!book) *storage=book=book_create();
+  if(!book) return NULL;
+  book_face_slot *target=NULL;
+  for(unsigned j=0;j<BOOK_FACE_SLOTS;j++) {
+    book_face_slot *s=book->slots+j;
+    if(s->busy) continue;
+    if(!s->face) { if(!target || target->face) target=s;continue; }
+    if(s->dictionary==info->dictionary && s->index==info->program_index &&
+       s->size==info->program_size && !memcmp(s->program,info->program,s->size)) {
+      s->used=++book->clock;
+      if(slot) *slot=j;
+      return s->face;
+    }
+    if(!target || s->used<target->used) target=s;
+  }
+  if(!target || book->used>BOOK_FACE_LIMIT-info->program_size) return NULL;
+  unsigned char *program=malloc(info->program_size);
+  if(!program) return NULL;
+  memcpy(program,info->program,info->program_size);
+  FT_Face ft=NULL;
+  if(FT_New_Memory_Face(book->library,program,(FT_Long)info->program_size,
+                        (FT_Long)info->program_index,&ft)) { free(program);return NULL; }
+  if(ft->num_faces!=1 || !exr_pdf_scalable_face(ft) || FT_HAS_MULTIPLE_MASTERS(ft) ||
+     book->used>SIZE_MAX-info->program_size) {
+    FT_Done_Face(ft);free(program);return NULL;
+  }
+  book_discard(book,target);
+  *target=(book_face_slot){ft,ft->charmap,program,info->program_size,info->dictionary,info->program_index,0,1,++book->clock};
+  book->used+=target->size;
+  if(slot) *slot=(unsigned)(target-book->slots);
+  return ft;
+}
+void exr_pdf_book_face_finish(void **storage,unsigned slot) {
+  if(!storage || !*storage || slot>=BOOK_FACE_SLOTS) return;
+  book_faces *book=*storage;
+  book_face_slot *s=book->slots+slot;
+  if(!s->face || s->busy) return;
+  if(s->face->charmap!=s->original && (!s->original || FT_Set_Charmap(s->face,s->original)))
+    book_discard(book,s);
+}
+void exr_pdf_end_book_faces(void **slot) {
+  if(!slot || !*slot) return;
+  book_faces *book=*slot;
+  /* Includes glyph storage and driver allocations, not just source bytes.
+     Do not constrain a running render with a retention limit. */
+  for(unsigned i=0;i<BOOK_FACE_SLOTS;i++) book->slots[i].busy=0;
+  while(book->used>BOOK_FACE_LIMIT-PROGRAM_LIMIT) {
+    book_face_slot *victim=NULL;
+    for(unsigned i=0;i<BOOK_FACE_SLOTS;i++) {
+      book_face_slot *s=book->slots+i;
+      if(s->face && (!victim || s->used<victim->used)) victim=s;
+    }
+    if(!victim) break;
+    book_discard(book,victim);
+  }
+  if(book->used>BOOK_FACE_LIMIT) { exr_pdf_book_faces_free(book);*slot=NULL; }
+}
+static exr_status face_open_impl(FT_Library library,FT_Library *lazy_library,const exr_pdf_font *font,const exr_font_input *fallback,
+                                 const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage) {
   const exr_pdf_font_info *info=exr_pdf_font_description(font); const unsigned char *bytes; size_t size,i; unsigned index=0; exr_pdf_face *face; exr_status status=EXR_OK;
   if(!out) return exr_fail(error,EXR_ARGUMENT,"Missing PDF face output");
   *out=NULL;
-  if(!library || !info) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF face input");
-  if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
+  if((!library && !lazy_library) || !info) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF face input");
+  if(!library) library=*lazy_library;
+  if(control && control->cancelled && exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
   bytes=info->program; size=info->program_size; index=info->program_index;
   if(!bytes && fallback && fallback->data && fallback->size) {
     if(fallback->face_index>INT_MAX) return exr_fail(error,EXR_ARGUMENT,"Invalid PDF fallback face index");
@@ -67,10 +269,13 @@ static exr_status open_face(FT_Library library,const exr_pdf_font *font,const ex
   }
   if(!bytes && !exr_pdf_symbol_font(info)) return exr_fail(error,EXR_FORMAT,"PDF font requires an embedded or host-provided program");
   if(bytes && (!size || size>(info->program ? EXR_MAX_TEXT : EXR_MAX_INPUT) || size>LONG_MAX)) return exr_fail(error,EXR_LIMIT,"PDF font program exceeds budget");
+  book_faces *book=storage ? *storage : NULL;
+  if(shared && book && shared->library==book->library) library=book->library;
   if(shared && (shared->library!=library || !exr_pdf_face_matches(shared,font,fallback))) return exr_fail(error,EXR_ARGUMENT,"PDF shared font program does not match");
   face=calloc(1,sizeof(*face)); if(!face) return exr_fail(error,EXR_MEMORY,"PDF face allocation failed"); face->kind=info->kind; face->flags=info->flags; face->composite=info->composite;
   face->library=library; face->bytes=bytes; face->size=size; face->index=index;
   face->substitute=!info->program; face->rejected=info->rejected_program; face->vertical=info->vertical;
+  face->dictionary=info->dictionary;
   face->first_char=info->first_char; face->width_count=info->width_count;
   face->dingbats=info->base_name && !strcmp(info->base_name,"ZapfDingbats"); face->encoding=info->encoding_name!=NULL; face->standard=exr_pdf_standard_font(info->base_name);
   face->symbols=exr_pdf_symbol_font(info);
@@ -78,8 +283,33 @@ static exr_status open_face(FT_Library library,const exr_pdf_font *font,const ex
   if(shared) {
     if(FT_Reference_Face(shared->face)) { status=exr_fail(error,EXR_FORMAT,"Cannot retain shared PDF font program"); goto done; }
     face->face=shared->face;
-  } else if(FT_New_Memory_Face(library,bytes,(FT_Long)size,(FT_Long)index,&face->face)) {
-    status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
+  } else {
+    if(storage && info->program && info->kind==EXR_PDF_TYPE1 && !info->composite &&
+       size<=PROGRAM_LIMIT && index<=INT_MAX && (!control || (!control->cancelled && !control->progress))) {
+      if(!book) *storage=book=book_create();
+      if(book) {
+        face->face=book_lookup(book,info);
+        if(face->face) face->library=book->library;
+      }
+    }
+    if(!face->face && info->program && library) {
+      FT_Face inspected=exr_pdf_font_inspected_face(font,library);
+      if(inspected) {
+        if(FT_Reference_Face(inspected)) { status=exr_fail(error,EXR_FORMAT,"Cannot retain inspected PDF font program"); goto done; }
+        face->face=inspected;
+      }
+    }
+    if(!face->face) {
+      if(!library && lazy_library) {
+        if(!*lazy_library && FT_Init_FreeType(lazy_library)) {
+          status=exr_fail(error,EXR_MEMORY,"PDF font library initialization failed"); goto done;
+        }
+        library=*lazy_library; face->library=library;
+      }
+      if(FT_New_Memory_Face(library,bytes,(FT_Long)size,(FT_Long)index,&face->face)) {
+        status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
+      }
+    }
   }
   if(!exr_pdf_scalable_face(face->face)) {
     status=exr_fail(error,EXR_FORMAT,"Invalid scalable PDF font program"); goto done;
@@ -121,13 +351,21 @@ done:
   if(status==EXR_OK) { *out=face; if(error) memset(error,0,sizeof(*error)); } else exr_pdf_face_close(face);
   return status;
 }
+exr_status exr_pdf_face_open_page(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
+                                  const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage) {
+  return face_open_impl(library,NULL,font,fallback,shared,out,control,error,storage);
+}
+exr_status exr_pdf_face_open_lazy(FT_Library *library,const exr_pdf_font *font,const exr_font_input *fallback,
+                                  const exr_pdf_face *shared,exr_pdf_face **out,const exr_control *control,exr_error *error,void **storage) {
+  return face_open_impl(NULL,library,font,fallback,shared,out,control,error,storage);
+}
 exr_status exr_pdf_face_open(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,
                               exr_pdf_face **out,const exr_control *control,exr_error *error) {
-  return open_face(library,font,fallback,NULL,out,control,error);
+  return exr_pdf_face_open_page(library,font,fallback,NULL,out,control,error,NULL);
 }
 exr_status exr_pdf_face_open_shared(FT_Library library,const exr_pdf_font *font,const exr_font_input *fallback,const exr_pdf_face *shared,
                                      exr_pdf_face **out,const exr_control *control,exr_error *error) {
-  return open_face(library,font,fallback,shared,out,control,error);
+  return exr_pdf_face_open_page(library,font,fallback,shared,out,control,error,NULL);
 }
 /* A host substitute does not have the source font's vertical CIDs.
    Prefer Unicode vertical punctuation when the substitute provides it.
@@ -293,10 +531,13 @@ static double width_scale(const exr_pdf_face *face,const exr_pdf_character *ch,F
 /* Fit only the ink. The pen and extraction regions use PDF advances.
    Classify by the encoded name since ToUnicode can describe other text. */
 typedef struct { double height,figure; int center,lowercase,fractional; } glyph_fit;
+int exr_pdf_substitute_fractional(const exr_pdf_face *face,const exr_pdf_character *ch) {
+  return face->host_cap && (!face->figure_width || ch->width==600);
+}
 static glyph_fit substitute_fit(const exr_pdf_face *face,const exr_pdf_character *ch) {
   glyph_fit fit={1,0,0,0,0};
   const char *name=ch->glyph_name;
-  if(!face->host_cap || (face->figure_width && ch->width!=600)) return fit;
+  if(!exr_pdf_substitute_fractional(face,ch)) return fit;
   fit.fractional=1;
   int lower=name && name[0]>='a' && name[0]<='z' && !name[1];
   if(!face->figure_width) fit.lowercase=lower;
@@ -325,12 +566,294 @@ static double lowercase_y(const exr_pdf_face *face,double y,double em) {
   if(y<=0 || y>=cap) return y;
   return y+em*(face->target_height-face->x_height)*(y<=x ? y/x : (cap-y)/(cap-x));
 }
-/* Light hinting aligns horizontal stems without replacing the PDF's
-   advances with font metrics. Keep the outline path for large type,
-   non-axis-aligned text and unusual extents. */
+#define SHAPE_POINTS 192
+#define SHAPE_CONTOURS 24
+#define SHAPE_SLOTS 2048
+#define SHAPE_ARENA_POINTS 65536
+#define SHAPE_ARENA_ENDS 16384
+/* Scaled outlines serve many fractional origins and, for embedded fonts,
+   persist across pages keyed on the PDF font dictionary ID. Variable-length
+   point data lives in a bump arena protected by arena_gen; substitute entries
+   are scoped to a single page via page_gen so no dangling pointers remain. */
+typedef struct {
+  const exr_pdf_face *face;
+  double sx,sy,width,fit;
+  uint32_t dictionary,cid,glyph,pts_off,ends_off,arena_gen,page_gen,units_per_em;
+  unsigned declared,known,style,fractional,substitute;
+  int flags;
+  unsigned short count,contours;
+  FT_BBox box;
+} scaled_shape;
+struct exr_pdf_shape_cache {
+  scaled_shape entries[SHAPE_SLOTS];
+  FT_Vector points[SHAPE_ARENA_POINTS];
+  FT_Vector design[SHAPE_ARENA_POINTS];
+  unsigned char tags[SHAPE_ARENA_POINTS];
+  unsigned short ends[SHAPE_ARENA_ENDS];
+  uint32_t pts_used,ends_used,arena_gen,page_gen;
+  unsigned char pixels[32*32];
+};
+void exr_pdf_shape_cache_begin_page(exr_pdf_shape_cache *cache) {
+  if(!cache) return;
+  if(!++cache->page_gen) cache->page_gen=1;
+}
+/* The input is bounded to 16384 in magnitude. Subtracting its
+   truncated integer gives the exact fractional part, including the
+   representable values immediately below a half. */
+static inline FT_Pos shape_round(double value) {
+  FT_Pos whole=(FT_Pos)value;
+  double fraction=value-whole;
+  return whole+(fraction>=.5)-(fraction<=-.5);
+}
+static int scale_points(FT_Vector *out,const FT_Vector *design,int count,double sx,double sy) {
+  for(int i=0;i<count;i++) {
+    double px=design[i].x*sx,py=design[i].y*sy;
+    if(!(fabs(px)<=16384 && fabs(py)<=16384)) return 0;
+    out[i].x=shape_round(px);out[i].y=shape_round(py);
+  }
+  return 1;
+}
+/* The same embedded outline can have several horizontal fits within
+   a line. Always scale from the unrounded design coordinates. */
+static int refit_shape(exr_pdf_shape_cache *cache,scaled_shape *s,const exr_pdf_face *face,const double m[6]) {
+  if(s->substitute || face->substitute || !s->units_per_em || !(m[0]*1000*s->fit<=256)) return 0;
+  FT_Vector *pts=cache->points+s->pts_off;
+  const FT_Vector *des=cache->design+s->pts_off;
+  double sx=64*(m[0]*1000)*s->fit/s->units_per_em;
+  /* Horizontal fit may change between consecutive occurrences on
+     a line. Retain the exact vertical coordinates and bounds. */
+  if(s->sy==m[3]) {
+    FT_Pos left=16384,right=-16384;
+    for(int i=0;i<s->count;i++) {
+      double px=des[i].x*sx;
+      if(!(fabs(px)<=16384)) { s->arena_gen=0;return 0; }
+      FT_Pos x=shape_round(px);
+      pts[i].x=x;
+      if(x<left) left=x;
+      if(x>right) right=x;
+    }
+    s->box.xMin=left;s->box.xMax=right;s->sx=m[0];
+    return 1;
+  }
+  double sy=64*(-m[3]*1000)/s->units_per_em;
+  if(!scale_points(pts,des,s->count,sx,sy)) { s->arena_gen=0;return 0; }
+  FT_Outline outline={s->contours,s->count,pts,cache->tags+s->pts_off,cache->ends+s->ends_off,s->flags};
+  FT_Outline_Get_CBox(&outline,&s->box);
+  s->sx=m[0];s->sy=m[3];
+  return 1;
+}
+static unsigned shape_style(const exr_pdf_face *face,const exr_pdf_character *ch) {
+  if(!face->substitute) return 0;
+  unsigned style=ch->standard_width;
+  const char *name=ch->glyph_name;
+  if(name && name[0] && !name[1]) {
+    if(name[0]>='A' && name[0]<='Z') style|=2;
+    if(name[0]>='a' && name[0]<='z') style|=4;
+  }
+  return style;
+}
+/* Cache the absence of an outline too: spaces and other empty glyphs
+   otherwise reload and inspect the face on every occurrence. */
+static int outline_empty(const FT_Outline *outline) {
+  if(!outline || !outline->n_points || !outline->n_contours) return 1;
+  FT_BBox box;
+  FT_Outline_Get_CBox(outline,&box);
+  return box.xMin==box.xMax || box.yMin==box.yMax;
+}
+static void cache_empty_shape(exr_pdf_shape_cache *sc,scaled_shape *saved,const exr_pdf_face *face,
+                              const exr_pdf_character *ch,const double m[6],FT_Face ft,
+                              const FT_Outline *outline,double fit,int fractional,int glyph,int centered) {
+  if(!sc || !saved || (!glyph && face->substitute) || centered) return;
+  if(!outline_empty(outline) || (outline->flags&FT_OUTLINE_OVERLAP)) return;
+  saved->face=face->substitute ? face : NULL;
+  saved->dictionary=face->substitute ? 0 : face->dictionary;
+  saved->substitute=face->substitute;
+  saved->page_gen=face->substitute ? sc->page_gen : 0;
+  saved->arena_gen=sc->arena_gen;
+  saved->pts_off=0; saved->ends_off=0;
+  saved->units_per_em=(uint32_t)ft->units_per_EM;
+  saved->fit=fit;
+  saved->cid=ch->cid; saved->sx=m[0]; saved->sy=m[3];
+  saved->known=ch->glyph_known; saved->glyph=ch->glyph;
+  saved->width=ch->width; saved->declared=ch->declared_width;
+  saved->style=shape_style(face,ch); saved->fractional=fractional;
+  saved->count=0; saved->contours=0; saved->flags=0;
+  saved->box=(FT_BBox){0,0,0,0};
+}
+typedef struct {
+  unsigned char *base;
+  size_t stride;
+  const unsigned char *coverage;
+  void *bitmap;
+  void (*pixel)(void *bitmap,int x,int y,unsigned alpha);
+  int curve_opaque,dx,dy,h;
+} direct_span_ctx;
+static int small_mask(FT_Library library,FT_Outline *outline,unsigned w,unsigned h,unsigned char *bits) {
+#ifdef EXR_SMALL_GLYPH_GRID
+  if(exr_pdf_glyph_grid(outline,w,h,bits)) return 1;
+#endif
+  memset(bits,0,(size_t)w*h);
+  FT_Bitmap bitmap={0};
+  bitmap.rows=h; bitmap.width=w; bitmap.pitch=(int)w;
+  bitmap.pixel_mode=FT_PIXEL_MODE_GRAY; bitmap.num_grays=256; bitmap.buffer=bits;
+  return !FT_Outline_Get_Bitmap(library,outline,&bitmap);
+}
+static int render_direct(FT_Library library,FT_Outline *outline,int gx,int gy,unsigned w,unsigned h,
+                         const exr_pdf_glyph_direct *direct,exr_status *out_status) {
+  if(!direct || !outline || !w || !h || w>32 || h>32) return 0;
+  direct_span_ctx ctx={0};
+  ctx.h=(int)h;
+  ctx.pixel=direct->pixel;
+  int ok=direct->begin(direct->context,gx,gy,w,h,&ctx.base,&ctx.stride,&ctx.coverage,
+                       &ctx.curve_opaque,&ctx.bitmap,&ctx.dx,&ctx.dy,out_status);
+  if(ok<=0) return ok;
+  unsigned char bits[32*32];
+  if(!small_mask(library,outline,w,h,bits)) return 0;
+  const unsigned char *cov=ctx.coverage;
+  const int co=ctx.curve_opaque;
+  uint32_t color=direct->color;
+  if(color!=255u) {
+    unsigned sr=color>>24,sg=(color>>16)&255,sb=(color>>8)&255;
+    for(unsigned j=0;j<h;j++) {
+      unsigned char *p=ctx.base+(size_t)j*ctx.stride;
+      const unsigned char *row=bits+(size_t)j*w;
+      for(unsigned x=0;x<w;x++,p+=4) {
+        unsigned raw=row[x];
+        if(!raw) continue;
+        unsigned curved=cov ? cov[raw] : raw;
+        if(!p[3]) {
+          p[0]=(unsigned char)sr;p[1]=(unsigned char)sg;p[2]=(unsigned char)sb;
+          p[3]=(unsigned char)curved;
+          continue;
+        }
+        unsigned dr=p[0],dg=p[1],db=p[2];
+        if(p[3]==255) {
+          unsigned t=256-curved;
+          unsigned vr=((sr*(curved+1))>>8)+((p[0]*t)>>8);
+          unsigned vg=((sg*(curved+1))>>8)+((p[1]*t)>>8);
+          unsigned vb=((sb*(curved+1))>>8)+((p[2]*t)>>8);
+          p[0]=(unsigned char)(vr<sr && vr<dr ? (sr<dr?sr:dr) : vr);
+          p[1]=(unsigned char)(vg<sg && vg<dg ? (sg<dg?sg:dg) : vg);
+          p[2]=(unsigned char)(vb<sb && vb<db ? (sb<db?sb:db) : vb);
+          continue;
+        }
+        unsigned alpha=curved,da=p[3];
+        unsigned denominator=alpha*255+da*(255-alpha);
+        p[0]=(unsigned char)((sr*alpha*255+dr*da*(255-alpha)+denominator/2)/denominator);
+        p[1]=(unsigned char)((sg*alpha*255+dg*da*(255-alpha)+denominator/2)/denominator);
+        p[2]=(unsigned char)((sb*alpha*255+db*da*(255-alpha)+denominator/2)/denominator);
+        p[3]=(unsigned char)((denominator+127)/255);
+      }
+    }
+  } else for(unsigned j=0;j<h;j++) {
+    unsigned char *base=ctx.base+(size_t)j*ctx.stride;
+    const unsigned char *row=bits+(size_t)j*w;
+    unsigned x=0;
+#if defined(__SSE2__) || defined(_M_X64)
+    if(!cov && w>=4) {
+      __m128i zero=_mm_setzero_si128();
+      for(;x+4<=w;x+=4) {
+        __m128i old=_mm_loadu_si128((const __m128i *)(base+4*x));
+        if(_mm_movemask_epi8(_mm_cmpeq_epi8(old,zero))!=0xffff) break;
+        uint32_t m; memcpy(&m,row+x,4);
+        __m128i alpha=_mm_slli_epi32(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)m),zero),zero),24);
+        _mm_storeu_si128((__m128i *)(base+4*x),alpha);
+      }
+    }
+#endif
+    for(;x<w;x++) {
+      unsigned char *p=base+4*x;
+      unsigned raw=row[x];
+      if(!raw) continue;
+      unsigned curved=cov ? cov[raw] : raw;
+      unsigned char inv=(unsigned char)(255-curved);
+      uint32_t old;
+      memcpy(&old,p,4);
+      if(!old) {
+        p[3]=(unsigned char)(co ? curved : raw);
+        continue;
+      }
+      if(old==UINT32_MAX) {
+        if(inv!=255) { p[0]=inv; p[1]=inv; p[2]=inv; }
+        continue;
+      }
+      if(raw==255 && curved==255) {
+        p[0]=0; p[1]=0; p[2]=0; p[3]=255;
+        continue;
+      }
+      unsigned opa_a=co ? curved : raw;
+      unsigned t=256-curved;
+      if(p[3]==255) {
+        p[0]=(unsigned char)((p[0]*t)>>8);
+        p[1]=(unsigned char)((p[1]*t)>>8);
+        p[2]=(unsigned char)((p[2]*t)>>8);
+      } else if(!p[3]) {
+        p[0]=p[1]=p[2]=0; p[3]=(unsigned char)opa_a;
+      } else if(opa_a && ctx.pixel) {
+        ctx.pixel(ctx.bitmap,ctx.dx+(int)x,ctx.dy+(int)j,opa_a);
+      }
+    }
+  }
+  *out_status=EXR_OK;
+  return 1;
+}
+static int paint_shape(exr_pdf_shape_cache *cache,scaled_shape *s,FT_Library library,const double m[6],
+                       exr_bitmap *mask,int *x,int *y,int *painted,exr_raster_work *work,
+                       const exr_pdf_glyph_direct *direct,exr_status *out_status) {
+  double phases=s->fractional ? 64 : 4;
+  double origin=floor(m[4]*phases+.5)/phases;
+  int baseline=(int)floor(m[5]+.5);
+  FT_Pos dx=(FT_Pos)((origin-floor(origin))*64);
+  FT_Pos dy=s->fractional ? (FT_Pos)round((baseline-m[5])*64) : 0;
+  FT_BBox b={s->box.xMin+dx,s->box.yMin+dy,s->box.xMax+dx,s->box.yMax+dy};
+  if(b.xMin< -256*64 || b.yMin< -256*64 || b.xMax>256*64 || b.yMax>256*64) return 0;
+  int left=(int)floor(b.xMin/64.),bottom=(int)floor(b.yMin/64.);
+  int w=(int)ceil(b.xMax/64.)-left,h=(int)ceil(b.yMax/64.)-bottom;
+  if(w<1 || h<1 || w>32 || h>32) return 0;
+  /* Reserve exactly the same work as the cold path. Let that path report
+     a budget error if there is too little left for both operations. */
+  size_t cost=(s->fractional ? 6u : 4u)*(size_t)s->count+1+(size_t)((b.xMax-b.xMin)/64+2)*((b.yMax-b.yMin)/64+2);
+  if(!exr_vector_work_fits(work,cost)) return 0;
+  int gx=(int)floor(origin)+left,gy=baseline-bottom-h;
+  const FT_Vector *src=cache->points+s->pts_off;
+  FT_Vector points[SHAPE_POINTS];
+  FT_Pos sx=dx-left*64,sy=dy-bottom*64;
+  for(int i=0;i<s->count;i++) {
+    points[i].x=src[i].x+sx;
+    points[i].y=src[i].y+sy;
+  }
+  FT_Outline outline={s->contours,s->count,points,cache->tags+s->pts_off,cache->ends+s->ends_off,s->flags};
+  if(direct) {
+    exr_status ds=EXR_OK;
+    int dr=render_direct(library,&outline,gx,gy,(unsigned)w,(unsigned)h,direct,&ds);
+    if(dr<0) { *out_status=ds; return -1; }
+    if(dr>0) {
+      work->used+=cost;
+      *painted=1;
+      return 1;
+    }
+  }
+  if(!small_mask(library,&outline,(unsigned)w,(unsigned)h,cache->pixels)) return 0;
+  work->used+=cost;
+  *x=gx;*y=gy;
+  *mask=(exr_bitmap){(uint32_t)w,(uint32_t)h,(uint32_t)w,cache->pixels,1};
+  return 1;
+}
 exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,const double m[6],
                               exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
                               const exr_control *control,exr_error *error) {
+  return exr_pdf_face_mask_cached(face,ch,m,mask,x,y,work,control,error,NULL);
+}
+exr_status exr_pdf_face_mask_cached(exr_pdf_face *face,const exr_pdf_character *ch,const double m[6],
+                              exr_bitmap *mask,int *x,int *y,exr_raster_work *work,
+                              const exr_control *control,exr_error *error,exr_pdf_shape_cache **cache) {
+  int painted=0;
+  return exr_pdf_face_mask_direct(face,ch,m,mask,x,y,&painted,work,control,error,cache,NULL);
+}
+exr_status exr_pdf_face_mask_direct(exr_pdf_face *face,const exr_pdf_character *ch,const double m[6],
+                              exr_bitmap *mask,int *x,int *y,int *painted,exr_raster_work *work,
+                              const exr_control *control,exr_error *error,exr_pdf_shape_cache **cache,
+                              const exr_pdf_glyph_direct *direct) {
   FT_Face ft=face->face;
   FT_GlyphSlot slot;
   FT_BBox box;
@@ -340,16 +863,119 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
   double origin,em,em_x,scale=1,advance_x=0;
   exr_status status;
   memset(mask,0,sizeof(*mask));
+  if(painted) *painted=0;
   if(m[1] || m[2] || m[0]<.001 || m[0]>.096 || m[3]>-.001 || m[3]<-.096 ||
      fabs(m[4])>1e7-256 || fabs(m[5])>1e7-256) return EXR_OK;
-  if(exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
-  status=exr_pdf_face_glyph(face,ch,&glyph,error);
-  if(status!=EXR_OK) return status;
+  if(control && control->cancelled && exr_control_cancel(control,error)!=EXR_OK) return EXR_CANCELLED;
+  scaled_shape *saved=NULL;
+  exr_pdf_shape_cache *sc=NULL;
+  /* Embedded fonts key on PDF dictionary ID so shapes persist across pages.
+     Substitute fonts include synthetic weight/slant and stay scoped to the
+     current page via page_gen and face pointer. */
+  if(cache && ft && (!face->substitute || !face->composite) && (face->substitute || face->dictionary)) {
+    if(!*cache) {
+      exr_pdf_shape_cache *fresh=malloc(sizeof(**cache));
+      if(fresh) {
+        memset(fresh->entries,0,sizeof(fresh->entries));
+        fresh->pts_used=0; fresh->ends_used=0;
+        fresh->arena_gen=1; fresh->page_gen=1;
+        *cache=fresh;
+      }
+    }
+    sc=*cache;
+    if(sc) {
+      uint32_t hash=ch->cid+(face->substitute ? (uint32_t)((uintptr_t)face>>4) : face->dictionary*7919u);
+      if(face->substitute && m[0]>0 && m[3]<0) hash+=(unsigned)(m[0]*64000.)+257u*(unsigned)(-m[3]*64000.);
+      uint32_t first=(hash*2654435761u)>>21;
+      for(unsigned j=0;j<8;j++) {
+        scaled_shape *e=&sc->entries[(first+j)&(SHAPE_SLOTS-1)];
+        int live=e->arena_gen==sc->arena_gen && (!e->substitute || e->page_gen==sc->page_gen);
+        if(!live) { saved=e; break; }
+        int match=!face->substitute
+          ? (!e->substitute && e->dictionary==face->dictionary && e->cid==ch->cid && e->width==ch->width)
+          : (e->substitute && e->face==face && e->cid==ch->cid && e->width==ch->width && e->sx==m[0] && e->sy==m[3]);
+        saved=e;
+        if(match) break;
+      }
+      if(saved && saved->arena_gen==sc->arena_gen &&
+         saved->substitute==face->substitute &&
+         (face->substitute ? (saved->page_gen==sc->page_gen && saved->face==face) : saved->dictionary==face->dictionary) &&
+         saved->cid==ch->cid && saved->width==ch->width &&
+         saved->known==ch->glyph_known && saved->glyph==ch->glyph &&
+         saved->declared==ch->declared_width && saved->style==shape_style(face,ch) &&
+         ((saved->count==0 && saved->contours==0) ||
+          (saved->sx==m[0] && saved->sy==m[3]) ||
+          (exr_vector_work_fits(work,6*(size_t)saved->count+1) && refit_shape(sc,saved,face,m)))) {
+        if(!saved->count && !saved->contours) {
+          if(!exr_vector_work(work,1))
+            return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
+          mask->channels=1;
+          return EXR_OK;
+        }
+        exr_status ds=EXR_OK;
+        int pr=paint_shape(sc,saved,face->library,m,mask,x,y,painted,work,direct,&ds);
+        if(pr<0) return ds;
+        if(pr>0) return EXR_OK;
+      }
+    }
+  }
+  /* A simple font has one encoding per byte, including when the host
+     supplies its outlines. IDs are scoped to this specific face.
+     CID-keyed Type 0 faces validate CID existence by loading the glyph, so
+     defer that single load to the outline path below instead of loading twice. */
+  int cid_loaded=0;
+  if(!face->composite && ch->cid<256 && face->mask_ids[ch->cid])
+    glyph=face->mask_ids[ch->cid]-1;
+  else if(ft && !face->substitute && face->kind==EXR_PDF_CID_TYPE0 && FT_IS_CID_KEYED(ft)) {
+    if(face->synthetic || (!ft->size->metrics.x_ppem && FT_Set_Pixel_Sizes(ft,64,64))) return EXR_OK;
+    glyph=ch->cid<(uint64_t)ft->num_glyphs ? ch->cid : 0;
+    int ft_status=glyph ? FT_Load_Glyph(ft,glyph,FT_LOAD_NO_SCALE|FT_LOAD_NO_BITMAP|FT_LOAD_IGNORE_TRANSFORM) : FT_Err_Invalid_Argument;
+    if(ft_status==FT_Err_Invalid_Argument) {
+      glyph=0;
+      if(FT_Load_Glyph(ft,0,FT_LOAD_NO_SCALE|FT_LOAD_NO_BITMAP|FT_LOAD_IGNORE_TRANSFORM)) return EXR_OK;
+    } else if(ft_status) return exr_fail(error,EXR_FORMAT,"Cannot load PDF CID outline");
+    cid_loaded=1;
+  } else {
+    status=exr_pdf_face_glyph(face,ch,&glyph,error);
+    if(status!=EXR_OK) return status;
+    if(!face->composite && ch->cid<256) face->mask_ids[ch->cid]=glyph+1;
+  }
   if(!ft || (!glyph && face->symbols)) return EXR_OK; /* Use the outline instead of GID 0. */
   slot=ft->glyph;
   em_x=m[0]*1000; em=-m[3]*1000;
   glyph_fit adjust=glyph ? substitute_fit(face,ch) : (glyph_fit){1,0,0,0,0};
-  int fractional=adjust.fractional;
+  int fractional=adjust.fractional || !face->substitute;
+  FT_Vector raw_design[SHAPE_POINTS];
+  int have_design=0;
+  double saved_fit=1;
+  if(!face->substitute) {
+    /* Keep the same design-space advance as the outline path. CFF does
+       not guarantee fast advances. Use the loaded unscaled metrics. */
+    /* FreeType bounds the bitmap against the active ppem even when
+       the outline was loaded unscaled. */
+    if(!cid_loaded &&
+       (face->synthetic || (!ft->size->metrics.x_ppem && FT_Set_Pixel_Sizes(ft,64,64)) ||
+        FT_Load_Glyph(ft,glyph,FT_LOAD_NO_SCALE|FT_LOAD_NO_BITMAP|FT_LOAD_IGNORE_TRANSFORM))) return EXR_OK;
+    if(slot->format!=FT_GLYPH_FORMAT_OUTLINE || FT_Outline_Check(&slot->outline)) return EXR_OK;
+    if(glyph) scale=width_scale(face,ch,slot->metrics.horiAdvance>0 ? slot->metrics.horiAdvance : slot->metrics.width);
+    if(!isfinite(scale) || scale<=0 || em_x*scale>256) return EXR_OK;
+    double sx=64*em_x*scale/ft->units_per_EM,sy=64*em/ft->units_per_EM;
+    if(!exr_vector_work(work,6*(size_t)slot->outline.n_points+1))
+      return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
+    if(outline_empty(&slot->outline)) {
+      saved_fit=scale;
+      cache_empty_shape(sc,saved,face,ch,m,ft,&slot->outline,scale,fractional,glyph,adjust.center);
+      mask->channels=1;return EXR_OK;
+    }
+    if(saved && !adjust.center && slot->outline.n_points<=SHAPE_POINTS && slot->outline.n_contours<=SHAPE_CONTOURS &&
+       !(slot->outline.flags&FT_OUTLINE_OVERLAP)) {
+      saved_fit=scale;
+      have_design=1;
+      memcpy(raw_design,slot->outline.points,(size_t)slot->outline.n_points*sizeof(FT_Vector));
+    }
+    if(!scale_points(slot->outline.points,slot->outline.points,slot->outline.n_points,sx,sy)) return EXR_OK;
+    goto position;
+  }
   if(glyph && ch->width>0) {
     if(FT_Get_Advance(ft,glyph,FT_LOAD_NO_SCALE|FT_LOAD_IGNORE_TRANSFORM|FT_ADVANCE_FLAG_FAST_ONLY,&advance) || advance<=0)
       return EXR_OK;
@@ -376,7 +1002,10 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
      slot->format!=FT_GLYPH_FORMAT_OUTLINE || FT_Outline_Check(&slot->outline)) return EXR_OK;
   if(!exr_vector_work(work,(4+2*fractional+3*adjust.center)*(size_t)slot->outline.n_points+1))
     return exr_fail(error,EXR_LIMIT,"PDF glyph mask exceeds work budget");
-  if(!slot->outline.n_points) { mask->channels=1; return EXR_OK; }
+  if(outline_empty(&slot->outline)) {
+    cache_empty_shape(sc,saved,face,ch,m,ft,&slot->outline,scale,fractional,glyph,adjust.center);
+    mask->channels=1; return EXR_OK;
+  }
   if((face->synthetic&EXR_GLYPH_BOLD) && FT_Outline_EmboldenXY(&slot->outline,(width+12)/24,(height+12)/24))
     return EXR_OK;
   if(fractional) {
@@ -435,6 +1064,38 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
   }
   /* Hinted stems need an integer baseline. Unhinted substitutes retain
      the PDF origin in both axes to the full 26.6 precision. */
+position:;
+  if(saved && sc && (glyph || !face->substitute) && !adjust.center &&
+     slot->outline.n_points>0 && slot->outline.n_points<=SHAPE_POINTS &&
+     slot->outline.n_contours>0 && slot->outline.n_contours<=SHAPE_CONTOURS &&
+     !(slot->outline.flags&FT_OUTLINE_OVERLAP)) {
+    uint32_t np=(uint32_t)slot->outline.n_points,nc=(uint32_t)slot->outline.n_contours;
+    if(sc->pts_used+np>SHAPE_ARENA_POINTS || sc->ends_used+nc>SHAPE_ARENA_ENDS) {
+      sc->pts_used=0; sc->ends_used=0;
+      if(!++sc->arena_gen) sc->arena_gen=1;
+    }
+    uint32_t po=sc->pts_used,eo=sc->ends_used;
+    sc->pts_used+=np; sc->ends_used+=nc;
+    saved->face=face->substitute ? face : NULL;
+    saved->dictionary=face->substitute ? 0 : face->dictionary;
+    saved->substitute=face->substitute;
+    saved->page_gen=face->substitute ? sc->page_gen : 0;
+    saved->arena_gen=sc->arena_gen;
+    saved->pts_off=po; saved->ends_off=eo;
+    saved->units_per_em=(uint32_t)ft->units_per_EM;
+    saved->fit=saved_fit;
+    saved->cid=ch->cid;saved->sx=m[0];saved->sy=m[3];
+    saved->known=ch->glyph_known;saved->glyph=ch->glyph;
+    saved->width=ch->width;saved->declared=ch->declared_width;
+    saved->style=shape_style(face,ch);saved->fractional=fractional;
+    saved->count=(unsigned short)np;saved->contours=(unsigned short)nc;
+    saved->flags=slot->outline.flags&~FT_OUTLINE_OWNER;
+    if(have_design) memcpy(sc->design+po,raw_design,np*sizeof(FT_Vector));
+    memcpy(sc->points+po,slot->outline.points,np*sizeof(FT_Vector));
+    memcpy(sc->ends+eo,slot->outline.contours,nc*sizeof(short));
+    memcpy(sc->tags+po,slot->outline.tags,np);
+    FT_Outline_Get_CBox(&slot->outline,&saved->box);
+  }
   double phases=fractional ? 64 : 4;
   origin=floor(phases*m[4]+.5)/phases;
   FT_Outline_Translate(&slot->outline,(FT_Pos)((origin-floor(origin))*64),
@@ -443,6 +1104,22 @@ exr_status exr_pdf_face_mask(exr_pdf_face *face,const exr_pdf_character *ch,cons
   if(box.xMin< -256*64 || box.yMin< -256*64 || box.xMax>256*64 || box.yMax>256*64) return EXR_OK;
   if(!exr_vector_work(work,(size_t)((box.xMax-box.xMin)/64+2)*((box.yMax-box.yMin)/64+2)))
     return exr_fail(error,EXR_LIMIT,"PDF glyph bitmap exceeds work budget");
+  if(direct && !(slot->outline.flags&FT_OUTLINE_OVERLAP)) {
+    int left=(int)floor(box.xMin/64.),bottom=(int)floor(box.yMin/64.);
+    int w=(int)ceil(box.xMax/64.)-left,h=(int)ceil(box.yMax/64.)-bottom;
+    if(w>=1 && h>=1 && w<=32 && h<=32) {
+      int gx=(int)floor(origin)+left,gy=(int)floor(m[5]+.5)-bottom-h;
+      FT_Outline_Translate(&slot->outline,-left*64,-bottom*64);
+      exr_status ds=EXR_OK;
+      int dr=render_direct(face->library,&slot->outline,gx,gy,(unsigned)w,(unsigned)h,direct,&ds);
+      if(dr<0) return ds;
+      if(dr>0) {
+        if(painted) *painted=1;
+        return EXR_OK;
+      }
+      FT_Outline_Translate(&slot->outline,left*64,bottom*64);
+    }
+  }
   if(FT_Render_Glyph(slot,FT_RENDER_MODE_NORMAL) || slot->bitmap.pixel_mode!=FT_PIXEL_MODE_GRAY || !slot->bitmap.buffer ||
      slot->bitmap.pitch<(int)slot->bitmap.width) return EXR_OK;
   *x=(int)floor(origin)+slot->bitmap_left; *y=(int)floor(m[5]+.5)-slot->bitmap_top;

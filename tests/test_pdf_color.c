@@ -534,10 +534,63 @@ static void default_profile(cmsHPROFILE p,unsigned n,const char *model,const cha
   exr_bitmap_free(&image);exr_fixed_free(doc);
   free(data);free(book_data.data);free(content.data);
 }
+/* Reopen the same transform from different streams and resources.
+   Equal lengths alone must not merge distinct transfer curves. */
+static void shared_profiles(cmsHPROFILE linear,const cmsCIExyY *white) {
+  scenario="Embedded ICC cache keeps profile bytes, channels, intent and Range distinct";
+  cmsToneCurve *gamma=cmsBuildGamma(NULL,2);CHECK(gamma);
+  cmsHPROFILE square=cmsCreateGrayProfile(white,gamma);CHECK(square);cmsFreeToneCurve(gamma);
+  cmsUInt32Number n=0,m=0;
+  CHECK(cmsSaveProfileToMem(linear,NULL,&n) && cmsSaveProfileToMem(square,NULL,&m) && n==m);
+  unsigned char *a=malloc(n),*b=malloc(m);
+  CHECK(a && b && cmsSaveProfileToMem(linear,a,&n) && cmsSaveProfileToMem(square,b,&m));
+  CHECK(memcmp(a,b,n));
+  cmsCloseProfile(square);
+  buffer pdf={0};size_t offsets[11];char line[128];
+  const char *ops="/A cs .5 sc 0 0 8 8 re f /B cs .5 sc 10 0 8 8 re f "
+                  "/C cs .5 sc 20 0 8 8 re f /D cs .5 0 0 sc 30 0 8 8 re f "
+                  "q 8 0 0 8 40 0 cm /Im Do Q /Perceptual ri /E cs .5 sc 50 0 8 8 re f";
+  add(&pdf,"%PDF-1.7\n");
+  object(&pdf,offsets,1,"<< /Type /Catalog /Pages 2 0 R >>");
+  object(&pdf,offsets,2,"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  object(&pdf,offsets,3,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 32] /Contents 4 0 R "
+         "/Resources << /ColorSpace << /A [/ICCBased 5 0 R] /B [/ICCBased 6 0 R] /C [/ICCBased 7 0 R] "
+         "/D [/ICCBased 8 0 R] /E [/ICCBased 9 0 R] >> /XObject << /Im 10 0 R >> >> >>");
+  stream(&pdf,offsets,4,"",ops,strlen(ops));
+  stream(&pdf,offsets,5,"/N 1",a,n);
+  stream(&pdf,offsets,6,"/N 1",b,m);
+  stream(&pdf,offsets,7,"/N 1 /Range [0 .25]",a,n);
+  stream(&pdf,offsets,8,"/N 3 /Alternate /DeviceRGB",a,n);
+  stream(&pdf,offsets,9,"/N 1",a,n);
+  stream(&pdf,offsets,10,"/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 "
+         "/ColorSpace [/ICCBased 5 0 R] /Intent /RelativeColorimetric","\x80",1);
+  size_t xref=pdf.size;
+  add(&pdf,"xref\n0 11\n0000000000 65535 f \n");
+  for(unsigned i=1;i<=10;i++) {
+    snprintf(line,sizeof(line),"%010zu 00000 n \n",offsets[i]);add(&pdf,line);
+  }
+  snprintf(line,sizeof(line),"trailer\n<< /Root 1 0 R /Size 11 >>\nstartxref\n%zu\n%%%%EOF\n",xref);add(&pdf,line);
+  exr_fixed_document *doc=opened(&pdf);
+  for(unsigned pass=0;pass<3;pass++) {
+    exr_bitmap image=rendered(doc);
+    pixel(&image,4,4,(const unsigned[3]){188,188,188},2);
+    pixel(&image,14,4,(const unsigned[3]){137,137,137},2);
+    pixel(&image,24,4,(const unsigned[3]){137,137,137},2);
+    pixel(&image,34,4,(const unsigned[3]){128,0,0},2);
+    pixel(&image,44,4,(const unsigned[3]){188,188,188},2);
+    pixel(&image,54,4,(const unsigned[3]){188,188,188},2);
+    exr_bitmap_free(&image);
+    unsigned remaining=40;exr_fixed_render_options options={0};
+    options.control.cancelled=cancelled_later;options.control.context=&remaining;
+    CHECK(exr_fixed_render(doc,0,1,&options,&image,&error)==EXR_CANCELLED && !image.pixels);
+  }
+  exr_fixed_free(doc);free(pdf.data);free(b);free(a);
+}
 static void icc_profiles(const char *directory,const char *fixtures) {
   cmsCIExyY white={.3127,.3290,1};cmsCIExyYTRIPLE primaries={{.64,.33,1},{.30,.60,1},{.15,.06,1}};
   cmsToneCurve *linear=cmsBuildGamma(NULL,1),*curves[3]={linear,linear,linear};cmsHPROFILE rgb,gray,cmyk,lab,xyz;
   CHECK(linear);rgb=cmsCreateRGBProfile(&white,&primaries,curves);gray=cmsCreateGrayProfile(&white,linear);CHECK(rgb && gray);cmsFreeToneCurve(linear);
+  shared_profiles(gray,&white);
   scenario="DefaultRGB converts RGB operators, aliases and images through the same ICC profile";
   default_profile(rgb,3,"RGB",".5019607843137255 .2509803921568627 .7529411764705882","rg",
                   (const unsigned char *)"\x80\x40\xc0",(const unsigned[3]){188,137,225});
@@ -566,6 +619,24 @@ static void icc_profiles(const char *directory,const char *fixtures) {
       CHECK(exr_fixed_render(d,0,1,&options,&image,&error)==EXR_CANCELLED && !image.pixels);
     }
     image=rendered(d);pixel(&image,4,4,(const unsigned[3]){188,137,225},2);exr_bitmap_free(&image);exr_fixed_free(d);free(b.data);free(data);free(content.data);
+  }
+  {
+    cmsUInt32Number size=0;buffer content={0},b;
+    CHECK(cmsSaveProfileToMem(rgb,NULL,&size));
+    void *data=malloc(size);CHECK(data && cmsSaveProfileToMem(rgb,data,&size));
+    scenario="Two Indexed palettes can share a profile without sharing colours";
+    add(&content,"/S cs 0 sc 0 0 8 8 re f /Fm Do q 8 0 0 8 20 0 cm /Im Do Q ");label(&content);
+    b=book_profile("[/Indexed [/ICCBased 6 0 R] 0 <8040c0>]",&content,NULL,"\x00",1,"/N 3",
+      "/S cs 0 sc 10 0 8 8 re f","[/Indexed [/ICCBased 6 0 R] 0 <c08040>]",data,size);
+    exr_fixed_document *d=opened(&b);
+    for(unsigned pass=0;pass<2;pass++) {
+      exr_bitmap image=rendered(d);
+      pixel(&image,4,4,(const unsigned[3]){188,137,225},2);
+      pixel(&image,14,4,(const unsigned[3]){225,188,137},2);
+      pixel(&image,24,4,(const unsigned[3]){188,137,225},2);
+      exr_bitmap_free(&image);
+    }
+    exr_fixed_free(d);free(b.data);free(data);free(content.data);
   }
   /* An original 4D CMYK -> XYZ LUT: just K drives a neutral linear ramp. */
   cmyk=cmsCreateProfilePlaceholder(NULL);CHECK(cmyk);cmsSetProfileVersion(cmyk,2.1);cmsSetDeviceClass(cmyk,cmsSigInputClass);cmsSetColorSpace(cmyk,cmsSigCmykData);cmsSetPCS(cmyk,cmsSigXYZData);

@@ -16,12 +16,75 @@ struct exr_pdf_colorspace {
 };
 typedef struct {
   exr_pdf_file *resources_file; uint32_t resources;
-  const exr_control *control; exr_error *error; int used_resources; unsigned intents,defaults;
+  const exr_control *control; exr_error *error; int used_resources; unsigned intents,defaults,palette_depth;
   struct { exr_pdf_file *file; uint32_t value; } active[16];
 } color_reader;
-static void release_cmyk(void *profile) { exr_icc_free(profile); }
+static void release_profile(void *profile) { exr_icc_free(profile); }
+#ifdef EXR_ENABLE_ICC
+/* Retain compiled transforms only for small, completely read profiles in
+   one immutable document. Always read the stream and validate its Range
+   first. Two dictionaries can have identical bytes but different ranges.
+   Profiles are keyed by bytes and channel count and opened with all intents;
+   individual transforms are created lazily on first paint use. */
+typedef struct {
+  unsigned channels;
+  size_t size;
+  unsigned char *data;
+  exr_icc *icc;
+} profile_entry;
+typedef struct {
+  profile_entry entries[64];
+  size_t count,bytes;
+} profile_cache;
+static void release_profiles(void *data) {
+  profile_cache *cache=data;
+  for(size_t i=0;i<cache->count;i++) {
+    free(cache->entries[i].data);
+    exr_icc_free(cache->entries[i].icc);
+  }
+  free(cache);
+}
+static exr_status open_cached_profile(exr_pdf_file *file,const unsigned char *data,size_t size,
+                                     unsigned channels,unsigned intents,exr_icc **out,exr_error *e) {
+  void **slot=exr_pdf_profile_cache_slot(file,release_profiles);
+  profile_cache *cache=slot ? *slot : NULL;
+  if(cache) for(size_t i=0;i<cache->count;i++) {
+    const profile_entry *entry=cache->entries+i;
+    if(entry->channels==channels && entry->size==size &&
+       !memcmp(entry->data,data,size)) {
+      *out=exr_icc_retain(entry->icc);
+      return EXR_OK;
+    }
+  }
+  /* No operation-local callback or stream pointer may live in the cache.
+     Re-measure live profile memory before admitting another entry so
+     lazily-created transforms are charged to the cache budget. */
+  (void)intents;
+  exr_status status=exr_icc_open(data,size,channels,15,NULL,out,e);
+  if(status!=EXR_OK || !*out || !slot) return status;
+  size_t bytes=size+exr_icc_memory(*out);
+  if(!cache) cache=*slot=calloc(1,sizeof(*cache));
+  size_t used=cache ? sizeof(*cache) : 0;
+  if(cache) for(size_t i=0;i<cache->count;i++) {
+    size_t entry=cache->entries[i].size+exr_icc_memory(cache->entries[i].icc);
+    if(entry>SIZE_MAX-used) { used=SIZE_MAX; break; }
+    used+=entry;
+  }
+  if(cache) cache->bytes=used;
+  if(cache && cache->count<sizeof(cache->entries)/sizeof(*cache->entries) &&
+     used<=16u*1024*1024 && bytes<=16u*1024*1024-used) {
+    unsigned char *copy=malloc(size);
+    if(copy) {
+      memcpy(copy,data,size);
+      cache->entries[cache->count++]=(profile_entry){channels,size,copy,exr_icc_retain(*out)};
+      cache->bytes=used+bytes;
+    }
+  }
+  return status;
+}
+#endif
 static exr_status display_profile(exr_pdf_file *file,const exr_control *control,exr_icc **out,exr_error *e) {
-  void **slot=exr_pdf_cmyk_profile_slot(file,release_cmyk);
+  void **slot=exr_pdf_cmyk_profile_slot(file,release_profile);
   if(!*slot) {
     exr_icc *profile=NULL;
     exr_status status=exr_icc_default_cmyk_forward(control,&profile,e);
@@ -107,7 +170,8 @@ exr_status exr_pdf_colorspace_rgb_intent(const exr_pdf_colorspace *s,const doubl
     for(i=0;i<3;i++) rgb[i]=s->palette[index*3+i]/255.0;
     return EXR_OK;
   }
-  if(s->kind==SPACE_ICC) return s->icc ? exr_icc_rgb_intent(s->icc,v,rgb,intent,error) : exr_pdf_colorspace_rgb_intent(s->alternate,v,rgb,intent,error);
+  if(s->kind==SPACE_ICC) return s->icc ? exr_icc_rgb_intent_control(s->icc,v,rgb,intent,s->control,error) :
+    exr_pdf_colorspace_rgb_intent(s->alternate,v,rgb,intent,error);
   if(s->kind==SPACE_TINT) {
     double alternate[4]={0}; exr_status status=exr_pdf_function_eval_inputs(s->function,v,alternate,error);
     return status==EXR_OK ? exr_pdf_colorspace_rgb_intent(s->alternate,alternate,rgb,intent,error) : status;
@@ -211,6 +275,13 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
   for(i=0;i<depth;i++) if(r->active[i].file==file && r->active[i].value==id) return exr_fail(r->error,EXR_FORMAT,"Cyclic PDF color space");
   r->active[depth].file=file; r->active[depth].value=id;
   v=exr_pdf_value_at(file,id); if(!v) goto bad;
+  if(v->kind==EXR_PDF_ARRAY && v->first!=EXR_PDF_NONE &&
+     exr_pdf_value_at(file,v->first)->next==EXR_PDF_NONE) {
+    uint32_t item;
+    if(!resolve(r,file,v->first,&item)) return r->error->code;
+    if(name_is(file,item,"DeviceGray") || name_is(file,item,"DeviceRGB") || name_is(file,item,"DeviceCMYK"))
+      return open_space(r,file,item,depth+1,out);
+  }
   if(name_is(file,id,"DeviceGray") || name_is(file,id,"DeviceRGB") || name_is(file,id,"DeviceCMYK")) {
     channels=name_is(file,id,"DeviceGray") ? 1 : name_is(file,id,"DeviceRGB") ? 3 : 4;
     status=open_default(r,channels,depth+1,out);
@@ -235,13 +306,24 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
     if(!array(r,file,id,ids,4)) goto bad;
     v=exr_pdf_value_at(file,ids[2]); if(!v || v->kind!=EXR_PDF_INT || v->u.integer<0 || v->u.integer>255) goto bad;
     s=device(SPACE_INDEXED,1); if(!s) goto memory; s->high=(unsigned)v->u.integer; s->ranges[1]=s->high;
-    status=open_space(r,file,ids[1],depth+1,&base); if(status!=EXR_OK) goto done;
+    unsigned previous_depth=r->palette_depth;
+    r->palette_depth=depth+1;
+    status=open_space(r,file,ids[1],depth+1,&base);
+    r->palette_depth=previous_depth;
+    if(status!=EXR_OK) goto done;
     if(base->kind==SPACE_INDEXED) { exr_pdf_colorspace_free(base); goto bad; }
     v=exr_pdf_value_at(file,ids[3]);
     if(v && v->kind==EXR_PDF_STRING) lookup=exr_pdf_bytes(file,ids[3],&length);
     else if(v && v->kind==EXR_PDF_STREAM) { status=exr_pdf_stream_data(file,ids[3],&lookup,&length,r->error); if(status!=EXR_OK) { exr_pdf_colorspace_free(base); goto done; } }
     else { exr_pdf_colorspace_free(base); goto bad; }
-    if(length!=((size_t)s->high+1)*base->components) { exr_pdf_colorspace_free(base); goto bad; }
+    size_t expected=((size_t)s->high+1)*base->components;
+    /* A stream can include the final LF after its last palette entry.
+       Keep string palettes and all other trailing bytes exact. */
+    /* A byte-aligned Indexed string may be padded to an even byte count. */
+    int padded=(expected&1) && length==expected+1 && !lookup[expected] &&
+      exr_pdf_value_at(file,ids[3])->kind==EXR_PDF_STRING;
+    if(length!=expected && !padded && !(length==expected+1 && lookup[expected]=='\n' &&
+       exr_pdf_value_at(file,ids[3])->kind==EXR_PDF_STREAM)) { exr_pdf_colorspace_free(base); goto bad; }
     s->palette_count=exr_pdf_colorspace_uses_intent(base) ? 4 : 1;
     s->palette=malloc(3*(s->high+1)*s->palette_count);
     if(!s->palette) { exr_pdf_colorspace_free(base); goto memory; }
@@ -324,7 +406,23 @@ static exr_status open_space(color_reader *r,exr_pdf_file *file,uint32_t id,unsi
     { const unsigned char *profile;size_t size;
       status=exr_pdf_stream_data(file,ids[1],&profile,&size,r->error);if(status!=EXR_OK) goto done;
       /* An indexed palette or other nested space can require all intents. */
-      status=exr_icc_open(profile,size,channels,depth ? 15 : r->intents,r->control,&s->icc,r->error);if(status!=EXR_OK) goto done;
+      /* An Indexed base is consumed immediately to build the palette.
+         Share only the transform, keeping each palette and Range separate.
+         The stream read and all of its resource checks still run above. */
+      void **slot=NULL;
+      if(depth && depth==r->palette_depth && channels==3 && size<=65536 &&
+         (!r->control || (!r->control->cancelled && !r->control->progress)))
+        slot=exr_pdf_palette_profile_slot(file,ids[1],release_profile);
+      if(slot && *slot) s->icc=*slot;
+      else {
+        unsigned open_intents=depth ? 15 : r->intents;
+        if(size && size<=65536 && (!r->control || (!r->control->cancelled && !r->control->progress)))
+          status=open_cached_profile(file,profile,size,channels,open_intents,&s->icc,r->error);
+        else status=exr_icc_open(profile,size,channels,open_intents,slot ? NULL : r->control,&s->icc,r->error);
+        if(status!=EXR_OK) goto done;
+        if(slot) *slot=s->icc;
+      }
+      s->borrowed_icc=slot!=NULL && s->icc!=NULL;
       if(s->icc) { s->control=r->control;*out=s;return EXR_OK; }
     }
 #endif
@@ -404,18 +502,73 @@ int exr_pdf_colorspace_uses_intent(const exr_pdf_colorspace *s) {
     return s->icc!=NULL || exr_pdf_colorspace_uses_intent(s->alternate);
   return s->kind==SPACE_TINT && exr_pdf_colorspace_uses_intent(s->alternate);
 }
+int exr_pdf_colorspace_lazy_intent(const exr_pdf_colorspace *s) {
+  return s && s->kind==SPACE_ICC && s->icc!=NULL;
+}
+int exr_pdf_colorspace_rgb8_levels(const exr_pdf_colorspace *s,const double *decode,
+  unsigned intent,exr_rgb8_levels *levels) {
+#ifdef EXR_ENABLE_ICC
+  if(!s || s->kind!=SPACE_ICC || s->components!=3 || s->substituted ||
+     (s->control && (s->control->cancelled || s->control->progress))) return 0;
+  for(unsigned k=0;k<3;k++)
+    if(decode[2*k]!=0 || decode[2*k+1]!=1 || s->ranges[2*k]!=0 || s->ranges[2*k+1]!=1)
+      return 0;
+  return exr_icc_rgb8_levels(s->icc,intent,levels->byte);
+#else
+  (void)s;(void)decode;(void)intent;(void)levels;return 0;
+#endif
+}
 int exr_pdf_colorspace_can_batch(const exr_pdf_colorspace *s) {
   return s && (s->kind==SPACE_CMYK || s->kind==SPACE_ICC) && s->icc;
 }
+int exr_pdf_colorspace_calrgb(const exr_pdf_colorspace *s) {
+  return s && s->kind==SPACE_CALRGB;
+}
+int exr_pdf_colorspace_display_batch_u8(const exr_pdf_colorspace *s,const double *samples,size_t count,
+  unsigned char *rgb_u8,unsigned intent,exr_error *error,exr_status *out_status) {
+#ifdef EXR_ENABLE_ICC
+  if(!s || s->kind!=SPACE_CMYK || !s->icc || !count || count>EXR_PDF_COLOR_BATCH) return 0;
+  return exr_icc_display_batch_u8(s->icc,samples,count,rgb_u8,intent,s->control,error,out_status);
+#else
+  (void)s;(void)samples;(void)count;(void)rgb_u8;(void)intent;(void)error;(void)out_status;
+  return 0;
+#endif
+}
+int exr_pdf_colorspace_rgb8_batch_u8(const exr_pdf_colorspace *s,const double *decode,
+  const unsigned char *raw_rgb,size_t count,unsigned char *rgb_u8,unsigned intent,exr_error *error,exr_status *out_status) {
+#ifdef EXR_ENABLE_ICC
+  if(!s || s->kind!=SPACE_ICC || s->components!=3 || s->substituted || !s->icc || !count || count>EXR_PDF_COLOR_BATCH)
+    return 0;
+  for(unsigned k=0;k<3;k++)
+    if(decode[2*k]!=0 || decode[2*k+1]!=1 || s->ranges[2*k]!=0 || s->ranges[2*k+1]!=1)
+      return 0;
+  return exr_icc_rgb8_batch_u8(s->icc,raw_rgb,count,rgb_u8,intent,s->control,error,out_status);
+#else
+  (void)s;(void)decode;(void)raw_rgb;(void)count;(void)rgb_u8;(void)intent;(void)error;(void)out_status;
+  return 0;
+#endif
+}
 exr_status exr_pdf_colorspace_rgb_batch(const exr_pdf_colorspace *s,double *samples,size_t count,double *rgb,
   unsigned intent,exr_error *error) {
-  if(!exr_pdf_colorspace_can_batch(s) || !count || count>EXR_PDF_COLOR_BATCH)
-    return exr_fail(error,EXR_ARGUMENT,"Invalid ICC color batch");
+  if(!count || count>EXR_PDF_COLOR_BATCH || (!exr_pdf_colorspace_can_batch(s) && !exr_pdf_colorspace_calrgb(s)))
+    return exr_fail(error,EXR_ARGUMENT,"Invalid PDF color batch");
+  /* A CalRGB image batches cache misses only. Preserve the original
+     gamma, matrix and transfer operations for each distinct sample. */
+  if(s->kind==SPACE_CALRGB) {
+    for(size_t i=0;i<count;i++) {
+      exr_status status=exr_pdf_colorspace_rgb_intent(s,samples+3*i,rgb+3*i,intent,error);
+      if(status!=EXR_OK) return status;
+    }
+    return EXR_OK;
+  }
   /* DeviceCMYK already has the unit range enforced by transform_input. */
   if(s->kind==SPACE_ICC) for(size_t i=0;i<count;i++) for(unsigned k=0;k<s->components;k++) {
     double *sample=samples+i*s->components+k;
-    if(s->substituted) *sample=clamp(*sample,0,1);
-    *sample=clamp(*sample,s->ranges[2*k],s->ranges[2*k+1]);
+    /* Keep libm evaluation at signed zero and for exceptional values. */
+    double value=*sample,lo=s->ranges[2*k],hi=s->ranges[2*k+1];
+    if(value>0 && value<=1 && value>=lo && value<=hi) continue;
+    if(s->substituted) value=clamp(value,0,1);
+    *sample=clamp(value,lo,hi);
   }
   return exr_icc_rgb_batch(s->icc,samples,count,rgb,intent,s->control,error);
 }

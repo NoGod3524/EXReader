@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "repository": "NoGod3524/EXReader",
-  "run_id": 44823373053,
+  "run_id": 49458650701,
   "run_attempt": 1,
-  "source_sha": "0bd98635abdd7096b79f31439678f471456c8fe5",
+  "source_sha": "a5bba1dfc78ca0de874f0e011faf7ea813bef385",
   "workflow": ".github/workflows/reading-required-core.yml",
-  "artifact_id": 14673126884,
-  "artifact_name": "r2-real-corpus-44823373053-1",
-  "artifact_bytes": 41725284,
-  "artifact_digest": "sha256:80ee90a34bef04f4887c3eb41e88f912b0a6ccda38114873f36b9c8b8156fed0",
+  "artifact_id": 16841911258,
+  "artifact_name": "r2-real-corpus-49458650701-1",
+  "artifact_bytes": 42602912,
+  "artifact_digest": "sha256:01d0bacf57dca9e9b55173d6600be536d5c6f1a77616e10153014bd5f2268f10",
   "manifest_sha256": "f71f8a24faff664a03b7e15a7f424ec354f83c53fbd14f602d4b050f3fd19de1",
-  "expires_at_observed": "2026-12-20T21:49:55Z",
+  "expires_at_observed": "2027-01-14T03:56:12Z",
   "scope": "Raw inputs only; all current-source engine and reference measurements must run again"
 }

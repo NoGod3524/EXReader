@@ -1,0 +1,121 @@
+{
+  "documents": 1600,
+  "pages": 4393,
+  "sha256": "15be02f3a89d690e8d9d7a66912bb3873d23bea6e10afdde230f8fa38a5fb0a2",
+  "engines": {
+    "native": {
+      "text": 4150,
+      "draw": 4147,
+      "errors": {
+        "open_error": 240,
+        "draw_error": 6,
+        "text_error": 3
+      },
+      "replacements": 3335,
+      "nul": 5
+    },
+    "pdfium": {
+      "text": 4393,
+      "draw": 4393,
+      "errors": {},
+      "replacements": 18,
+      "nul": 0
+    },
+    "mupdf": {
+      "text": 4393,
+      "draw": 4393,
+      "errors": {},
+      "replacements": 0,
+      "nul": 13
+    }
+  },
+  "selection": {
+    "passed": 4007,
+    "failed": 0,
+    "unavailable": 386
+  },
+  "comparisons": {
+    "native-pdfium": {
+      "ordered": {
+        "nonempty_pairs": 4006,
+        "exact": 704,
+        "edits": 165203,
+        "total": 13024323,
+        "similarity": 0.987316
+      },
+      "symbols": {
+        "nonempty_pairs": 1422,
+        "exact": 1376,
+        "edits": 533,
+        "total": 14684,
+        "similarity": 0.963702
+      },
+      "visual": {
+        "same_grid": 4045,
+        "different_grid": 102,
+        "mean_ssim": 0.93602,
+        "median_ssim": 0.939725,
+        "mean_mae": 5.131505
+      },
+      "over_text_budget": 1
+    },
+    "native-mupdf": {
+      "ordered": {
+        "nonempty_pairs": 4006,
+        "exact": 1383,
+        "edits": 84637,
+        "total": 13026155,
+        "similarity": 0.993503
+      },
+      "symbols": {
+        "nonempty_pairs": 1424,
+        "exact": 1369,
+        "edits": 510,
+        "total": 14728,
+        "similarity": 0.965372
+      },
+      "visual": {
+        "same_grid": 4108,
+        "different_grid": 39,
+        "mean_ssim": 0.96461,
+        "median_ssim": 0.972678,
+        "mean_mae": 3.389613
+      },
+      "over_text_budget": 1
+    },
+    "pdfium-mupdf": {
+      "ordered": {
+        "nonempty_pairs": 4249,
+        "exact": 1063,
+        "edits": 133154,
+        "total": 13162705,
+        "similarity": 0.989884
+      },
+      "symbols": {
+        "nonempty_pairs": 1490,
+        "exact": 1461,
+        "edits": 126,
+        "total": 15361,
+        "similarity": 0.991797
+      },
+      "visual": {
+        "same_grid": 4328,
+        "different_grid": 65,
+        "mean_ssim": 0.9276,
+        "median_ssim": 0.930824,
+        "mean_mae": 5.294324
+      },
+      "over_text_budget": 0
+    }
+  },
+  "reference_consensus": {
+    "ordered": {
+      "reference_exact": 955,
+      "native_agrees": 629
+    },
+    "symbols": {
+      "reference_exact": 1393,
+      "native_agrees": 1362
+    }
+  }
+}

@@ -8,29 +8,40 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 const defaultNative = fileURLToPath(new URL('../native/', import.meta.url));
 
-async function invoke(command, format, path, font, args = [], input) {
+async function invoke(command, format, path, font, args = [], input, signal) {
+  if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
+  signal?.throwIfAborted();
   const native = process.env.EXREADER_NODE_NATIVE_DIR || defaultNative;
   const bridge = join(native, process.platform === 'win32' ? 'exreader-node.exe' : 'exreader-node');
   const task = exec(bridge, [command, format, path, font, ...args], {
     encoding: 'buffer', maxBuffer: 128 * 1024 * 1024, windowsHide: true,
   });
   task.child.stdin.on('error', () => {}); // An early native failure is delivered by execFile.
-  task.child.stdin.end(input);
+  // Wait for the bridge to close before removing its temporary output on Windows.
+  const cancel = () => { task.child.kill(); };
   try {
-    return (await task).stdout;
+    signal?.addEventListener('abort', cancel, { once: true });
+    task.child.stdin.end(input);
+    const result = await task;
+    signal?.throwIfAborted();
+    return result.stdout;
   } catch (cause) {
+    signal?.throwIfAborted();
     const message = cause.stderr?.toString('utf8').trim() || cause.message;
-    throw new Error(`EXReader ${command}: ${message}`, { cause });
+    throw Object.assign(new Error(`EXReader ${command}: ${message}`, { cause }),
+      { code: 'EXREADER_BRIDGE', operation: command });
+  } finally {
+    signal?.removeEventListener('abort', cancel);
   }
 }
 
-export async function openDocument(path, { font } = {}) {
+export async function openDocument(path, { font, signal } = {}) {
   const file = resolve(path);
   const format = extname(file).slice(1).toLowerCase();
   if (format !== 'pdf' && format !== 'epub') throw new TypeError('Expected a .pdf or .epub path');
   const native = process.env.EXREADER_NODE_NATIVE_DIR || defaultNative;
   const fontPath = font === undefined ? join(native, 'NotoSans-Regular.ttf') : resolve(font);
-  const pageCount = Number((await invoke('info', format, file, fontPath)).toString('utf8'));
+  const pageCount = Number((await invoke('info', format, file, fontPath, [], undefined, signal)).toString('utf8'));
 
   function pageArgument(page) {
     if (!Number.isSafeInteger(page) || page < 0 || page >= pageCount) {
@@ -42,7 +53,8 @@ export async function openDocument(path, { font } = {}) {
   return Object.freeze({
     format,
     pageCount,
-    async renderPagePng(page = 0, { dpi } = {}) {
+    async renderPagePng(page = 0, { dpi, signal } = {}) {
+      signal?.throwIfAborted();
       const index = pageArgument(page);
       if (dpi !== undefined && (format !== 'pdf' || !Number.isFinite(dpi) || dpi <= 0)) {
         throw new RangeError('A positive finite dpi applies only to PDF pages');
@@ -50,16 +62,17 @@ export async function openDocument(path, { font } = {}) {
       const temporary = await mkdtemp(join(tmpdir(), 'exreader-'));
       try {
         const output = join(temporary, 'page.png');
-        await invoke('render', format, file, fontPath, [index, String(dpi ?? 72), output]);
-        return await readFile(output);
+        await invoke('render', format, file, fontPath, [index, String(dpi ?? 72), output], undefined, signal);
+        return await readFile(output, { signal });
       } finally {
         await rm(temporary, { recursive: true, force: true });
       }
     },
-    async extractText(page = 0) {
-      return (await invoke('text', format, file, fontPath, [pageArgument(page)])).toString('utf8');
+    async extractText(page = 0, { signal } = {}) {
+      return (await invoke('text', format, file, fontPath, [pageArgument(page)], undefined, signal)).toString('utf8');
     },
-    async search(query, { limit = 1000 } = {}) {
+    async search(query, { limit = 1000, signal } = {}) {
+      signal?.throwIfAborted();
       if (typeof query !== 'string') throw new TypeError('Expected a search string');
       const needle = Buffer.from(query, 'utf8');
       if (!needle.length || needle.length > 1024 * 1024 || needle.toString('utf8') !== query) {
@@ -67,12 +80,12 @@ export async function openDocument(path, { font } = {}) {
       }
       if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError('Expected a nonnegative search limit');
       if (!limit) return [];
-      const result = await invoke('search', format, file, fontPath, [String(limit), String(needle.length)], needle);
+      const result = await invoke('search', format, file, fontPath, [String(limit), String(needle.length)], needle, signal);
       return JSON.parse(result.toString('utf8'));
     },
   });
 }
 
 export const renderPagePng = (document, page, options) => document.renderPagePng(page, options);
-export const extractText = (document, page) => document.extractText(page);
+export const extractText = (document, page, options) => document.extractText(page, options);
 export const search = (document, query, options) => document.search(query, options);

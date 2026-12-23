@@ -514,6 +514,22 @@ def check_reduced_flate(capture):
         return doc.finish()
 
     assert capture(gray_preview(8192, 4097)) == capture(gray_preview(64, 32))
+    # Large RGB preview with both distance-one runs and multibyte copies.
+    # Each 8-row box contains four white and four colored rows. The last
+    # column is a different color and crosses DEFLATE history boundaries.
+    encoder = zlib.compressobj(6)
+    stripe = (b'\xff' * (8192 * 3) + b'\x10\x20\x30') * 4
+    stripe += (b'\x01\x03\x05' * 8192 + b'\x10\x20\x30') * 4
+    packed = b''.join(encoder.compress(stripe) for _ in range(512)) + encoder.flush()
+    def rgb_preview(w, h, payload):
+        doc = PDF()
+        obj = doc.stream(payload, f'/Type /XObject /Subtype /Image /Width {w} /Height {h} '
+                         '/BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /FlateDecode')
+        doc.page('q 640 0 0 320 0 0 cm /Im Do Q', f'/XObject << /Im {obj} >>', box='0 0 640 320')
+        return capture(doc.finish())
+
+    reduced = (bytes([128, 129, 130]) * 1024 + bytes([16, 32, 48])) * 512
+    assert rgb_preview(8193, 4096, packed) == rgb_preview(1025, 512, zlib.compress(reduced))
     capture(gray_preview(8192, 8193, False), EXR_LIMIT)
 
 
@@ -609,9 +625,73 @@ def check_legacy_text(sdk, capture):
     assert symbolic('LINE10', 'a82', 82) == '\u2198'
     assert symbolic('LINE10', 'a91', 91) == '\ufffd'
     assert symbolic('LINE10', 'a8', 8, mapping(8, '2605')) == '\u2605'
+    assert symbolic('MathDesign-CH-Regular-Extension-10', 'parenleftbig5', 20) == '('
+    assert symbolic('MathDesign-CH-Regular-Extension-10', 'parenleftbig9', 20) == '\ufffd'
+    assert symbolic('MathDesign-CH-Bold-Symbol-10', 'radicallow', 13) == '\u221a'
+    assert symbolic('MathDesign-CH-Regular-Symbol-10', 'diamondmath', 42, mapping(42, '2605')) == '\u2605'
+    assert symbolic('Unrelated', 'parenleftbig5', 20) == '\ufffd'
+    assert symbolic('tcxtt', None, 96, mapping(96, 'FFFD')) == '\ufffd'
     assert symbolic('xnsh14', 'char09', 9) == '\ufffd'  # unattached dot
     assert symbolic('xnsh14', 'char41', 64) == '\ufffd'
     assert symbolic('xnsh14', 'char40', 64, mapping(64, 'FFFD')) == '\ufffd'
+
+    assert symbolic('ABCDEF+wasy10', 'varint', 114) == '\u222b'
+    assert symbolic('wasy9', 'varoint', 117) == '\u222e'
+    assert symbolic('ABCDEF+wasy10', 'dispvarint', 119) == '\u222b'
+    assert symbolic('Unrelated', 'varint', 114) == '\ufffd'
+    assert symbolic('CMSY10', 'angbracketleft', 104) == '\u27e8'
+    assert symbolic('CMSY10', 'circleminus', 9) == '\u2296'
+    assert symbolic('CMSY10', 'floorright', 99) == '\u230b'
+    assert symbolic('CMSY10', 'ceilingleft', 100) == '\u2308'
+    assert symbolic('LMMathExtension10-Regular', 'parenleftbig', 0) == '('
+    assert symbolic('Unrelated', 'floorright', 99) == '\ufffd'
+    assert symbolic('ABCDEF+MT2EXA', 'NUL', 0) == '('
+    assert symbolic('ABCDEF+MT2EXA', 'SOH', 1) == ')'
+    assert symbolic('Unrelated', 'NUL', 0) == '\ufffd'
+
+    def symbolic_latin(mismatch=False, out_of_range=False, no_mac=False, family='ArialMT'):
+        data = bytearray((Path(__file__).parent / 'fixtures/fonts/pdf-unicode.ttf').read_bytes())
+        tables = unpack_from('>H', data, 4)[0]
+        cmap = next((off, length) for tag, _, off, length in (
+            unpack_from('>4sIII', data, 12 + 16*i) for i in range(tables)) if tag == b'cmap')
+        off, length = cmap
+        assert length >= 56
+        data[off:off+length] = bytes(length)
+
+        def put16(where, value):
+            data[where:where+2] = pack('>H', value)
+
+        def put32(where, value):
+            data[where:where+4] = pack('>I', value)
+
+        sym = 0xf141 if out_of_range else 0xf041
+        put16(off, 0)
+        put16(off+2, 1 if no_mac else 2)
+        put16(off+4, 3); put16(off+6, 0); put32(off+8, 20)
+        put16(off+20, 6); put16(off+22, 18); put16(off+24, 0)
+        put16(off+26, sym); put16(off+28, 4)
+        for i, glyph in enumerate((1, 2, 3, 4)):
+            put16(off+30+2*i, glyph)
+        if not no_mac:
+            put16(off+12, 1); put16(off+14, 0); put32(off+16, 38)
+            put16(off+38, 6); put16(off+40, 18); put16(off+42, 0)
+            put16(off+44, 0x41); put16(off+46, 4)
+            for i, glyph in enumerate((1, 2, 3, 1 if mismatch else 4)):
+                put16(off+48+2*i, glyph)
+        doc = PDF()
+        program = doc.stream(bytes(data))
+        face = doc.obj(f'<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+{family} '
+                       '/FirstChar 65 /LastChar 68 /Widths [500 500 500 500] '
+                       f'/FontDescriptor << /Flags 4 /FontFile2 {program} >> >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <41424344> Tj ET',
+                 f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    assert symbolic_latin() == 'ABCD'
+    assert symbolic_latin(mismatch=True) == '\ufffd' * 4
+    assert symbolic_latin(out_of_range=True) == '\ufffd' * 4
+    assert symbolic_latin(no_mac=True) == '\ufffd' * 4
+    assert symbolic_latin(family='Unrelated') == '\ufffd' * 4
 
     def fragments(marks, base='xnsh14'):
         doc = PDF()
@@ -643,6 +723,72 @@ def check_legacy_text(sdk, capture):
     assert indexed('uni00000026') == b'ABC'
     assert indexed('uni00000028') != b'ABC'
 
+    def stencil_digits(last='x32', bits=1, width=50):
+        doc = PDF()
+        rows = bytes([0x81, 0x3c, 0x3c, 0x3c, 0x3c, 0x81])
+        char = (f'50 0 0 0 8 6 d1\nq\n8 0 0 6 0 0 cm\nBI\n/W 8\n/H 6\n'
+                f'/IM true\n/BPC {bits}\nID ').encode() + rows + b'\nEI\nQ\n'
+        proc = doc.stream(char)
+        face = (f'<< /Type /Font /Subtype /Type3 /FontBBox [0 0 8 6] /FontMatrix [.01 0 0 .01 0 0] '
+                f'/FirstChar 48 /LastChar 50 /Widths [50 50 {width}] '
+                f'/Encoding << /Differences [48 /x30 /x31 /{last}] >> '
+                f'/CharProcs << /x30 {proc} /x31 {proc} /{last} {proc} >> >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf (0) Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    assert stencil_digits() == '0'
+    assert stencil_digits(last='x33') == '\ufffd'
+    assert stencil_digits(bits=2) == '\ufffd'
+    assert stencil_digits(width=65) == '\ufffd'
+
+    def vector_letter(program, label='FFFD', slot='0', width='.278', bounds='.094 -.760 .184 0'):
+        doc = PDF()
+        stream = doc.stream(f'{width} 0 {bounds} d1 q {program} Q')
+        cmap = doc.stream(mapping(0, label))
+        face = (f'<< /Type /Font /Subtype /Type3 /FontBBox [0 -1 1 1] /FontMatrix [1 0 0 -1 0 0] '
+                f'/FirstChar 0 /LastChar 0 /Widths [{width}] /ToUnicode {cmap} '
+                f'/Encoding << /Differences [0 /{slot}] >> /CharProcs << /{slot} {stream} >> >>')
+        doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <00> Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    stem = '.094 -.760 .090 .760 re f'
+    assert vector_letter(stem) == 'l'
+    assert vector_letter(stem, '0041') == 'A'
+    assert vector_letter(stem, slot='unknown') == '\ufffd'
+    assert vector_letter(stem, width='.400') == '\ufffd'
+    assert vector_letter('.094 -.760 .090 .730 re f') == '\ufffd'
+    assert vector_letter('') == '\ufffd'
+    assert vector_letter('', width='.318') == '\ufffd'
+    assert vector_letter(stem, bounds='1 0 0 1') == '\ufffd'
+
+    def plot_label(instructions, mode=3, target='FFFD', tag='Figure'):
+        doc = PDF()
+        cm = doc.stream(mapping(65535, target, 4))
+        descendant = doc.obj('<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Arial '
+                             '/CIDToGIDMap /Identity >>')
+        face = (f'<< /Type /Font /Subtype /Type0 /BaseFont /Arial /Encoding /Identity-H '
+                f'/ToUnicode {cm} /DescendantFonts [{descendant}] >>')
+        doc.page(f'BT {mode} Tr /F 10 Tf <FFFF> Tj ET /{tag} << /MCID 0 >> BDC '
+                 f'{instructions} f* EMC', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    patch = '0 0 m 5 0 l 5 5 l 0 5 l 0 0 l 1 1 m 1 4 l 4 4 l 1 1 l'
+    assert plot_label(patch) == '\u25ea'
+    assert plot_label(patch, target='0041') == 'A'
+    assert plot_label(patch.replace('4 4 l', '4 2 l')) == '\ufffd'
+    assert plot_label(patch, tag='Other') == '\ufffd'
+
+    def hidden_bytes(codes, base='Times-Roman'):
+        doc = PDF()
+        face = f'<< /Type /Font /Subtype /Type1 /BaseFont /{base} >>'
+        doc.page(f'0 0 2 2 re f BT 3 Tr /F 10 Tf <{codes}> Tj ET', f'/Font << /F {face} >>')
+        return capture(doc.finish())[1].decode()
+
+    assert hidden_bytes('D7B0') == '\u00d7\u00b0'
+    assert hidden_bytes('EFBBBF41E28885') == '\ufeffA\u2205'
+    assert hidden_bytes('00BBBF').startswith('\ufffd')
+    assert hidden_bytes('D7B0', 'Helvetica') != '\u00d7\u00b0'
+
     def bitmap_math(strokes, width='54.80', name='F100', bpc=1):
         doc = PDF()
         image = (f'{width} 0 0 0 16 61 d1\nq\n16 0 0 61 0 0 cm\nBI\n/W 16\n/H 61\n'
@@ -664,6 +810,40 @@ def check_legacy_text(sdk, capture):
     # identical A and V outlines. Test both success and ambiguity.
     from run_native import FontInput, OpenOptions
     raw = (Path(__file__).parent / 'fixtures/shaping/shaping.ttf').read_bytes()
+    def paired_columns(peer='123n', shift=0, override='FFFD'):
+        doc = PDF()
+        bad = doc.obj(f'<< /Type /Font /Subtype /TrueType /BaseFont /Subset '
+                      f'/Encoding /WinAnsiEncoding /FirstChar 31 /LastChar 31 /Widths [750] '
+                      f'/FontDescriptor << /FontFile2 {doc.stream(raw)} >> '
+                      f'/ToUnicode {doc.stream(mapping(31, override))} >>')
+        ops = ['0 0 2 2 re f BT']
+        for x, labels in [(8, peer), (60, '?23n')]:
+            for row, digit in enumerate(labels):
+                y = 88 - row*18 + (shift if x == 60 else 0)
+                ops.append(f'/F 10 Tf 1 0 0 1 {x} {y} Tm (A) Tj')
+                index = '/G 6 Tf <1F> Tj /F 6 Tf ( ) Tj' if digit == '?' else f'/F 6 Tf ({digit} ) Tj'
+                ops.append(f'1 0 0 1 {x+6.67} {y-1} Tm {index}')
+        normal = doc.obj(f'<< /Type /Font /Subtype /TrueType /BaseFont /Test /Encoding /WinAnsiEncoding '
+                         f'/FirstChar 32 /LastChar 110 /Widths [{"500 "*33}667 {"500 "*45}] '
+                         f'/FontDescriptor << /FontFile2 {doc.stream(raw)} /Ascent 800 /Descent -200 >> >>')
+        doc.page(' '.join(ops) + ' ET', f'/Font << /G {bad} /F {normal} >>')
+        return ''.join(capture(doc.finish())[1].decode().split())
+
+    actual = paired_columns()
+    assert actual == 'A1A2A3An'*2, actual
+    assert '\ufffd' in paired_columns('423n')
+    assert '\ufffd' in paired_columns(shift=5)
+    assert paired_columns(override='0037').endswith('A7A2A3An')
+    # GID 4 is A in the supported Cambria ordering. Renaming another
+    # embedded program must not let its unrelated outline acquire that A.
+    doc = PDF()
+    program = doc.stream(raw)
+    descendant = doc.obj(f'<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Cambria '
+                         f'/CIDToGIDMap /Identity /FontDescriptor << /FontFile2 {program} >> >>')
+    impostor = (f'<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Cambria '
+                f'/Encoding /Identity-H /DescendantFonts [{descendant}] >>')
+    doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <0004> Tj ET', f'/Font << /F {impostor} >>')
+    assert capture(doc.finish())[1].decode() == '\ufffd'
     font, error = c.c_void_p(), Error()
     sdk.exr_font_create.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p, c.POINTER(Error)]
     sdk.exr_font_free.argtypes = [c.c_void_p]
@@ -675,11 +855,11 @@ def check_legacy_text(sdk, capture):
     record = next(i for i in range(12, 12+16*unpack_from('>H', otf, 4)[0], 16) if otf[i:i+4] == b'CFF ')
     at, size = unpack_from('>II', otf, record+8)
 
-    def cubic(name):
+    def cubic(name, system=''):
         doc = PDF()
         program = doc.stream(otf[at:at+size], '/Subtype /CIDFontType0C')
         cid = doc.obj(f'<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} '
-                      f'/FontDescriptor << /Type /FontDescriptor /FontFile3 {program} >> >>')
+                      f'{system} /FontDescriptor << /Type /FontDescriptor /FontFile3 {program} >> >>')
         face = (f'<< /Type /Font /Subtype /Type0 /BaseFont /{name}-Identity-H /Encoding /Identity-H '
                 f'/DescendantFonts [{cid}] >>')
         doc.page('0 0 2 2 re f BT 3 Tr /F 10 Tf <0001002A004D> Tj ET', f'/Font << /F {face} >>')
@@ -688,6 +868,9 @@ def check_legacy_text(sdk, capture):
     original = cubic('ABCDEF+EXRPDFTest')
     pixels, missing = capture(original)
     assert missing.decode() == '\ufffd'*3
+    # A familiar family and Adobe Identity do not prove the glyph order.
+    registry = '/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>'
+    assert capture(cubic('ABCDEF+MS-Mincho', registry))[1] == missing
     for filename in ['pdf-cubic.otf', 'pdf-cubic-512.otf']:
         data = (folder / filename).read_bytes()
         assert not sdk.exr_font_create(c.byref(FontInput(data, len(data), 0)), 1, c.byref(font), c.byref(error))
@@ -881,6 +1064,51 @@ def check_optional_content(sdk, path):
         sdk.exr_fixed_free(handle)
 
 
+def check_type1_collisions(sdk, path):
+    # Four pages share the program and reuse the same ten byte codes.
+    # The 160 dictionaries choose different glyphs and advances. This
+    # exceeds both the inspection and the cross-page outline capacities.
+    book = PDF()
+    raw = (Path(__file__).parent / 'fixtures/fonts/pdf-cubic.otf').read_bytes()
+    program = book.stream(raw, '/Subtype /OpenType')
+    for p in range(4):
+        fonts, ops = [], ['BT 0 0 0 1 k']
+        for i in range(40):
+            names = ' '.join(('/A', '/Q', '/fi', '/space')[(p+i+j) % 4] for j in range(10))
+            width = 450 + 20*p + i
+            face = (f'<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+EXRPDFTest '
+                    f'/FirstChar 65 /LastChar 74 /Widths [{" ".join([str(width)]*10)}] '
+                    f'/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 {names}] >> '
+                    f'/FontDescriptor << /Flags 32 /FontFile3 {program} >> >>')
+            # Include both inline dictionaries and indirect objects.
+            fonts.append(f'/F{i} {face if i % 2 else book.obj(face)}')
+            ops.append(f'/F{i} 12 Tf 1 0 0 1 {5+100*(i%4)} {10+18*(i//4)} Tm (ABCDEFGHIJ) Tj')
+        book.page(' '.join(ops) + ' ET', '/Font << ' + ' '.join(fonts) + ' >>', box='0 0 410 190')
+    path.write_bytes(book.finish())
+
+    def render(order):
+        doc, error = c.c_void_p(), Error()
+        assert sdk.exr_fixed_open(str(path).encode(), None, c.byref(doc), c.byref(error)) == 0, error.message
+        results = []
+        try:
+            for page in order:
+                bitmap = Bitmap()
+                assert sdk.exr_fixed_render(doc, page, 1, None, c.byref(bitmap), c.byref(error)) == 0, error.message
+                try:
+                    results.append(b''.join(c.string_at(bitmap.pixels + y*bitmap.stride, 4*bitmap.width)
+                                            for y in range(bitmap.height)))
+                finally:
+                    sdk.exr_bitmap_free(c.byref(bitmap))
+        finally:
+            sdk.exr_fixed_free(doc)
+        return results
+
+    cold = [render([i])[0] for i in range(4)]
+    assert len(set(cold)) == 4
+    order = [2, 2, 0, 1, 3, 0, 3, 2, 1, 1]
+    assert render(order) == [cold[i] for i in order]
+
+
 def main(library):
     sdk = c.CDLL(str(library))
     handle = c.c_void_p
@@ -915,6 +1143,7 @@ def main(library):
     with tempfile.TemporaryDirectory() as temporary:
         path = Path(temporary) / 'pages.pdf'
         check_ocr(sdk, path)
+        check_type1_collisions(sdk, path)
         path.write_bytes(pdf(paints * 5000))
         read(path, [9999, 0, 4999, 5000, 9998])
         path.write_bytes(pdf(paints * 5000 + paints[:1]))

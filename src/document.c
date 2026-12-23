@@ -3,6 +3,26 @@
 #include "document_internal.h"
 #include "case_internal.h"
 #include <expat.h>
+#include <ctype.h>
+
+/* Recognize the UTF8 spelling only inside the leading XML declaration.
+   Set Expat's encoding before parsing so byte offsets are unchanged. */
+int exr_xml_utf8_alias(const void *data, size_t n) {
+  const unsigned char *s = data;
+  size_t i = n >= 3 && !memcmp(s, "\xef\xbb\xbf", 3) ? 3 : 0;
+  if (n < i + 6 || memcmp(s+i, "<?xml", 5) || !isspace(s[i+5])) return 0;
+  for (i += 5; i + 8 < n && s[i] != '>'; i++) {
+    if (!isspace(s[i]) || memcmp(s+i+1, "encoding", 8)) continue;
+    i += 9;
+    while (i < n && isspace(s[i])) i++;
+    if (i == n || s[i++] != '=') return 0;
+    while (i < n && isspace(s[i])) i++;
+    return n-i >= 6 && (s[i] == '\'' || s[i] == '"') && s[i+5] == s[i] &&
+           tolower(s[i+1]) == 'u' && tolower(s[i+2]) == 't' &&
+           tolower(s[i+3]) == 'f' && s[i+4] == '8';
+  }
+  return 0;
+}
 
 static const char *local_name(const char *name) {
   const char *p = strrchr(name, '|');
@@ -186,6 +206,9 @@ typedef struct exr_xml_tree_parser {
   exr_document *doc;
   XML_Parser parser;
   size_t chapter, stack[257], depth;
+  size_t hidden;
+  unsigned char prefix[256];
+  size_t prefix_size;
   exr_buffer text;
   exr_status failed;
   const char *root_name;
@@ -208,12 +231,21 @@ static int tree_text_flush(tree_parser *p) {
   p->text.size = 0;
   return 1;
 }
+/* Keep only one buffer per chapter for text-only imports. Use line feeds
+   exclusively for block boundaries, normalizing source wrapping to spaces. */
+static void preview_boundary(tree_parser *p, const char *name) {
+  if (p->text.size && p->text.data[p->text.size-1] != '\n' &&
+      exr_projection_boundary(exr_xml_element_kind(name), local_name(name)) &&
+      !exr_append(&p->text, "\n", 1))
+    stop(p, EXR_LIMIT);
+}
 static void XMLCALL tree_start(void *user, const char *name, const char **attrs) {
   tree_parser *p = user;
   exr_node *node;
   exr_attribute *a;
   size_t index, count = 0, i;
-  if (!tree_text_flush(p))
+  int preview = p->doc->format == EXR_EPUB_TEXT;
+  if (!preview && !tree_text_flush(p))
     return;
   if (p->depth == 256) {
     stop(p, EXR_LIMIT);
@@ -223,18 +255,31 @@ static void XMLCALL tree_start(void *user, const char *name, const char **attrs)
     stop(p, EXR_FORMAT);
     return;
   }
-  index = exr_model_node(p->doc, p->stack[p->depth], p->chapter, exr_xml_element_kind(name), name, NULL, 0);
-  if (index == SIZE_MAX) {
-    stop(p, EXR_LIMIT);
-    return;
-  }
-  p->stack[++p->depth] = index;
   while (attrs[count * 2])
     count++;
   if (count > 256) {
     stop(p, EXR_LIMIT);
     return;
   }
+  if (preview) {
+    const char *tag = local_name(name);
+    p->depth++;
+    if (p->hidden) return;
+    for (i = 0; i < count; i++)
+      if (!strcmp(attrs[i*2], "hidden")) break;
+    if (i < count || !strcmp(tag, "head") || !strcmp(tag, "script") ||
+        !strcmp(tag, "style") || !strcmp(tag, "template") || !strcmp(tag, "object"))
+      p->hidden = p->depth;
+    else
+      preview_boundary(p, name);
+    return;
+  }
+  index = exr_model_node(p->doc, p->stack[p->depth], p->chapter, exr_xml_element_kind(name), name, NULL, 0);
+  if (index == SIZE_MAX) {
+    stop(p, EXR_LIMIT);
+    return;
+  }
+  p->stack[++p->depth] = index;
   a = count ? calloc(count, sizeof(*a)) : NULL;
   if (count && !a) {
     stop(p, EXR_MEMORY);
@@ -272,14 +317,25 @@ static void XMLCALL tree_start(void *user, const char *name, const char **attrs)
 }
 static void XMLCALL tree_end(void *user, const char *name) {
   tree_parser *p = user;
-  (void)name;
+  if (p->doc->format == EXR_EPUB_TEXT) {
+    if (!p->hidden) preview_boundary(p, name);
+    if (p->hidden == p->depth) p->hidden = 0;
+    if (p->depth && !--p->depth && !p->failed) tree_text_flush(p);
+    return;
+  }
   if (tree_text_flush(p) && p->depth)
     p->depth--;
 }
 static void XMLCALL tree_text(void *user, const XML_Char *s, int n) {
   tree_parser *p = user;
+  size_t start = p->text.size;
+  if (p->hidden || (p->doc->format == EXR_EPUB_TEXT && !p->depth)) return;
   if (!exr_append(&p->text, s, (size_t)n))
     stop(p, EXR_LIMIT);
+  else if (p->doc->format == EXR_EPUB_TEXT)
+    for (; start < p->text.size; start++)
+      if (p->text.data[start] == '\n' || p->text.data[start] == '\r')
+        p->text.data[start] = ' ';
 }
 static void XMLCALL tree_entity(void *user, const XML_Char *name, int parameter,
                                 const XML_Char *value, int length, const XML_Char *base,
@@ -355,8 +411,24 @@ exr_status exr_xml_tree_feed(exr_xml_tree_parser *p,const void *data,size_t n,in
   if(!p) return EXR_ARGUMENT;
   if(p->failed) return p->failed;
   if(p->finished || (!data && n)) return exr_fail(p->error,EXR_ARGUMENT,"Invalid XML feed state");
-  if(n>EXR_MAX_INPUT-p->fed) {
+  if(n>EXR_MAX_INPUT-p->fed-p->prefix_size) {
     p->failed=exr_fail(p->error,EXR_LIMIT,"XML input exceeds 128 MiB");return p->failed;
+  }
+  if (!p->fed && (p->doc->format == EXR_EPUB || p->doc->format == EXR_EPUB_TEXT)) {
+    if (p->prefix_size || (!final && n < sizeof(p->prefix))) {
+      size_t copy = sizeof(p->prefix) - p->prefix_size;
+      if (copy > n) copy = n;
+      if (copy) memcpy(p->prefix + p->prefix_size, data, copy);
+      p->prefix_size += copy;
+      if (!final && p->prefix_size < sizeof(p->prefix)) return EXR_OK;
+      size_t used = p->prefix_size;
+      p->prefix_size = 0;
+      exr_status status = exr_xml_tree_feed(p, p->prefix, used, final && copy == n);
+      if (status != EXR_OK || copy == n) return status;
+      at = copy;
+    } else if (exr_xml_utf8_alias(data, n < sizeof(p->prefix) ? n : sizeof(p->prefix)) &&
+               !XML_SetEncoding(p->parser, "UTF-8"))
+      return p->failed = exr_fail(p->error, EXR_MEMORY, "XML encoding setup failed");
   }
   do {
     size_t chunk=n-at>32768 ? 32768 : n-at;
@@ -427,6 +499,10 @@ static int project_text(projection *p, exr_node *node, unsigned heading) {
     uint32_t cp;
     if (!exr_next(s, length, &i, &cp))
       return 0;
+    if (cp == '\n' && p->doc->format == EXR_EPUB_TEXT) {
+      end_block(p);
+      continue;
+    }
     if (exr_projection_space(cp)) {
       if (p->block != SIZE_MAX)
         p->pending_space = 1;

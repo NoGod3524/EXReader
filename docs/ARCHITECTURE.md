@@ -1,5 +1,7 @@
 # 模块与稳定核心
 
+本轮验证沿用原生 C11 核心。Node 通过独立进程调用原生程序，Web 版通过 WebAssembly 和 Worker 调用，Dart 预览在隔离线程内持有文档，复制文本后释放。[发行审查](RELEASE_READINESS.md)列出安装边界，[实测结果](validation/INDEPENDENT_ENGINE_BENCHMARK.md)区分运行时。
+
 2026-10-19结构快照：C11 SDK3.38.0，MIT，ABI1，schema6。
 当前SDK3.40.0及schema7有界存储/宿主接入见[SDK冻结记录](R5-SDK-FREEZE.md)。
 

@@ -37,6 +37,29 @@ static void usable(exr_fixed_document *d) {
   CHECK(exr_fixed_load_text(d,1,NULL,&t,&error)==EXR_FORMAT && !t);
   OK(exr_fixed_load_text(d,0,NULL,&t,&error)); text=exr_fixed_text_string(t,&n); CHECK(n==11 && !memcmp(text,"Secret text",n)); exr_fixed_text_free(t);
 }
+static void padded_records(const char *dir) {
+  size_t n;
+  unsigned char *data=load(dir,"r6",&n);
+  exr_fixed_document *d=NULL;
+  /* Expand the two hex records in the fixture and relocate its last
+     two objects and classic cross-reference table. */
+  CHECK(n==2326 && !memcmp(data+1179,"/O <",4) && !memcmp(data+1281,"/U <",4));
+  unsigned char *p=malloc(n+316);CHECK(p);
+  memcpy(p,data,1279);memset(p+1279,'0',158);
+  memcpy(p+1437,data+1279,102);memset(p+1539,'0',158);
+  memcpy(p+1697,data+1381,n-1381);
+  free(data);n+=316;
+  for(size_t i=2194;i+4<=n;i++) {
+    if(!memcmp(p+i,"1691",4)) memcpy(p+i,"2007",4);
+    else if(!memcmp(p+i,"1778",4)) memcpy(p+i,"2094",4);
+    else if(!memcmp(p+i,"1878",4)) memcpy(p+i,"2194",4);
+  }
+  OK(open_bytes(p,n,"reader",NULL,&d));usable(d);exr_fixed_free(d);d=NULL;
+  CHECK(open_bytes(p,n,"incorrect",NULL,&d)==EXR_PASSWORD && !d);
+  p[1696]='1';
+  CHECK(open_bytes(p,n,"reader",NULL,&d)==EXR_FORMAT && !d);
+  free(p);
+}
 static void inspect_open(const char *dir) {
   size_t size,n=0,n_fields=0,n_notes=0,n_layers=0,n_refs=0;
   unsigned char *data=load(dir,"r6-inspect",&size);
@@ -131,6 +154,7 @@ int main(int argc,char **argv) {
   {
     CHECK(exr_pdf_crypto_available());
     inspect_open(argv[1]);
+    padded_records(argv[1]);
     unsigned revision; char name[80]; const char *suffixes[]={"-objects","-metadata-clear","-identity","-crypt"}; size_t i;
     for(revision=2;revision<=6;revision++) {
       snprintf(name,sizeof(name),"r%u",revision); standard(argv[1],name,revision,"reader",0); standard(argv[1],name,revision,"owner",1);

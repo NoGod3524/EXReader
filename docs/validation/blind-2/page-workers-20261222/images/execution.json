@@ -1,0 +1,38 @@
+{
+  "source": "24f6f18a51241e14c2f47612aa3f2b430e9013ac5aff16e667fb5636b33d7084",
+  "font": "f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f",
+  "input": "97e9ce5b575f8cbf9259ae8e4dfff5efcadc0def9ae58f909770bf7bd8a49ced",
+  "library": "10e7eb90d9c9b0510eaec7a78606374276349c75f91766e5336edd96243690f0",
+  "probe": "586da9b7a9f3d94be8dd2bcc6f75fbe6c239ef37a91cf193524f3133c61eb2b7",
+  "affinity": 255,
+  "workers_cpu_count": 8,
+  "processes": [
+    {
+      "name": "pair",
+      "id": 32376,
+      "start": "2026-12-22T23:51:28.0331703Z",
+      "end": "2026-12-23T00:35:18.7428439Z",
+      "exit_code": 0,
+      "errors": 0,
+      "data": "555a4e5552a14105db6ce9987f51d900d12ac4fc49305d49f3a2bb7f16c5d2a0"
+    },
+    {
+      "name": "serial",
+      "id": 34592,
+      "start": "2026-12-23T00:35:18.8073114Z",
+      "end": "2026-12-23T00:39:05.0107773Z",
+      "exit_code": 0,
+      "errors": 0,
+      "data": "b6d76c41335fe2e5937603421a9366e4c748c92490851cb83358dca9985d7cac"
+    },
+    {
+      "name": "lead4",
+      "id": 36524,
+      "start": "2026-12-23T00:39:05.0287314Z",
+      "end": "2026-12-23T00:40:58.3222186Z",
+      "exit_code": 0,
+      "errors": 0,
+      "data": "645434afd48f256827f6c382463090a4831622f26ee8892df121733a6b32529a"
+    }
+  ]
+}

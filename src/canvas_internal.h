@@ -32,19 +32,30 @@ struct exr_canvas {
   unsigned gray_groups; /* active group blends in DeviceGray */
   unsigned cmyk_groups; /* active group blends in DeviceCMYK */
   unsigned fixed_bitmap; /* Private canvas owned by fixed_render. */
+  unsigned output_bitmap; /* Page pixels come from the reusable output pool. */
   unsigned partial_tile; /* Only a cropped part of a fixed page was requested. */
   uint32_t tile_x,tile_y; /* Page pixel origin for screen-space dithering. */
   int offset_x,offset_y; /* canvas coordinate of the active working buffer's top-left */
   size_t canvas_width,canvas_height; /* device extent, independent of the active buffer */
   exr_clip_mask *spare_masks[4]; /* released masks kept for reuse within this canvas */
+  exr_clip_mask *spare_compact[4]; /* released four-row rectangle masks kept for reuse */
   exr_vector_scratch vector_scratch; /* reusable scanline workspace freed with the canvas */
+  exr_vector_polyline spare_fill;
   uint64_t path_seen[EXR_PATH_CACHE_SEEN];
   unsigned path_seen_pos,path_cache_tick;
   exr_path_cache_entry *path_cache[EXR_PATH_CACHE_SLOTS];
   size_t path_cache_bytes;
+  /* A non-owning key for an immutable clip while its mask is in the spare pool. */
+  struct {
+    exr_clip_mask *mask,*parent;
+    exr_vector_point points[4];
+    size_t work;
+    exr_fill_rule rule;
+  } quad;
   unsigned opaque_background; /* The page layer itself starts transparent. */
 };
 exr_status exr_canvas_create_pooled(const exr_canvas_config *config,exr_buffer_pool *pool,exr_canvas **out,exr_error *error);
+exr_status exr_canvas_create_fixed(const exr_canvas_config *config,exr_buffer_pool *pool,exr_canvas **out,exr_error *error);
 /* Sets render-scoped overrides on a newly created canvas. */
 void exr_canvas_render_limits(exr_canvas *canvas,size_t layer_budget,size_t work_budget);
 /* Returns the canvas for the native sink, or NULL for external consumers. */
@@ -52,8 +63,20 @@ exr_canvas *exr_canvas_sink_target(const exr_draw_sink_ex *sink);
 /* Single-channel FreeType coverage for a solid display glyph. */
 exr_status exr_canvas_glyph_mask(exr_canvas *canvas,const exr_bitmap *mask,int x,int y,
                                  uint32_t color,const unsigned char coverage[256],exr_error *error);
+typedef struct {
+  exr_bitmap *bitmap;
+  unsigned char *base;
+  size_t stride;
+  const unsigned char *coverage;
+  int curve_opaque,dx,dy,h;
+} exr_glyph_direct_target;
+int exr_canvas_glyph_direct_begin(exr_canvas *canvas,int x,int y,unsigned w,unsigned h,
+                                  uint32_t color,const unsigned char coverage[256],
+                                  exr_glyph_direct_target *target,exr_status *out_status,exr_error *error);
+int exr_canvas_small_fill_direct(exr_canvas *canvas,const exr_path_segment *segments,size_t count,
+                                 const double transform[6],uint32_t color,exr_status *out_status,exr_error *error);
 exr_status exr_canvas_image_excluding(exr_canvas *canvas,const exr_image_layer *image,
-  const double matrix[6],double alpha,const int cover[4],exr_error *error);
+  const double matrix[6],double alpha,const int cover[4],int packed,exr_error *error);
 /* Graphics-state soft mask: page-space, one byte per pixel; NULL clears it. */
 exr_status exr_canvas_soft_mask(exr_canvas *canvas,const unsigned char *mask,size_t width,size_t height,exr_error *error);
 /* Clip-union construction is internal until the generic scene API is settled. */

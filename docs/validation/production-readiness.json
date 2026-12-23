@@ -1,0 +1,216 @@
+{
+  "schema": 1,
+  "date": "2026-12-14",
+  "base": "c82d84150d04888b2c7b07f9a26be5c3051587a8",
+  "decision": "HOLD",
+  "released": false,
+  "merged": false,
+  "workstream_tasks": {
+    "A1": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md",
+      "scope": "2000 new public PDFs. Exact and stream dedup with limits. CJK and template gaps remain."
+    },
+    "A2": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md",
+      "scope": "Five engines on 40 documents. Whole native census on 2000."
+    },
+    "A3": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md",
+      "scope": "Latency distributions, RSS, output and text. Range, steady memory and selection geometry missing."
+    },
+    "A4": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md",
+      "scope": "Rotated order, paired trials, unmatched fonts and CPU load remain."
+    },
+    "B1": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/PRODUCTION_RELIABILITY_REPORT.md",
+      "scope": "PR 299 sanitizer log has 587 passes and one disabled test. Combined branch audit outstanding."
+    },
+    "B2": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/PRODUCTION_RELIABILITY_REPORT.md",
+      "scope": "Count targets complete on bounded WASM workload. Continuous 24 hours unverified."
+    },
+    "B3": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/PRODUCTION_RELIABILITY_REPORT.md",
+      "scope": "Exact revision E1 replay available. PR success alone does not establish release acceptance."
+    },
+    "C1": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/RELEASE_READINESS.md",
+      "scope": "Existing channels audited. Registry ownership unconfirmed."
+    },
+    "C2": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/RELEASE_READINESS.md",
+      "scope": "Local Windows, Node, wheel, private WASM packages only. No release."
+    },
+    "C3": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/RELEASE_READINESS.md",
+      "scope": "Local clean installs measured. Cross-platform installs unverified."
+    },
+    "C4": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/RELEASE_READINESS.md",
+      "scope": "Per-call cancellation and errors tested. Higher timing medians. Persistent handle design deferred."
+    },
+    "C5": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/RELEASE_READINESS.md",
+      "scope": "Local integrity, notices and SBOM. Final signing and artifact-specific review pending."
+    },
+    "D1": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/MOBILE_SDK_REPORT.md",
+      "scope": "Android ARM64 AAR packaged and Java classes checked on the desktop JVM. No on-device test."
+    },
+    "D2": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/MOBILE_SDK_REPORT.md",
+      "scope": "PR 298 ARM64 device and simulator library builds plus Swift type checking. Simulated iPhone and iPad each passed 21 checks. Physical execution unavailable."
+    },
+    "D3": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/MOBILE_SDK_REPORT.md",
+      "scope": "Desktop Dart reflow adapter. Flutter view, pagination and PDF bridge missing."
+    },
+    "D4": {
+      "status": "BLOCKED",
+      "evidence": "docs/validation/MOBILE_SDK_REPORT.md",
+      "scope": "No measured smartphones, tablets or mobile power equipment."
+    },
+    "E1": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/PDF_READER_EXPERIENCE.md",
+      "scope": "Visible tile motion priority and stale-error handling. Adaptive preview and prefetch missing."
+    },
+    "E2": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/PDF_READER_EXPERIENCE.md",
+      "scope": "Chrome showcase flows exercised. Range latency, general selection and screen-reader coverage incomplete."
+    },
+    "E3": {
+      "status": "NOT_IMPLEMENTED",
+      "evidence": "docs/validation/PDF_READER_EXPERIENCE.md",
+      "scope": "Existing budget unchanged. New oversized-image detail study pending."
+    },
+    "F1": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/EPUB_CJK_BENCHMARK.md",
+      "scope": "376/500 EPUBs. Import only, five failures."
+    },
+    "F2": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/EPUB_CJK_BENCHMARK.md",
+      "scope": "Chinese and Japanese text probes. Vertical real novel corpus missing."
+    },
+    "F3": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/validation/EPUB_CJK_BENCHMARK.md",
+      "scope": "Native regression and wrapper checks. No broad matched reflow study."
+    },
+    "G1": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/ECOSYSTEM_ADOPTION_REPORT.md",
+      "scope": "Seven candidate boundaries inspected, no user interviews."
+    },
+    "G2": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/ECOSYSTEM_ADOPTION_REPORT.md",
+      "scope": "Separate Dart prototype with fallback. No actual host deployment."
+    },
+    "G3": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/ECOSYSTEM_ADOPTION_REPORT.md",
+      "scope": "Review links, integration docs and contribution template. No public announcement."
+    },
+    "G4": {
+      "status": "PARTIALLY_VERIFIED",
+      "evidence": "docs/ECOSYSTEM_ADOPTION_REPORT.md",
+      "scope": "Draft materials only. No contact."
+    }
+  },
+  "checks": {
+    "windows_ctest": {
+      "status": "VERIFIED",
+      "pass": 605,
+      "total": 605
+    },
+    "windows_abi": {
+      "status": "VERIFIED",
+      "exports": 532,
+      "frozen": 396
+    },
+    "windows_jni_smoke": {
+      "status": "VERIFIED"
+    },
+    "first_page": {
+      "status": "VERIFIED",
+      "pass": 1738,
+      "total": 2000
+    },
+    "native_all_pages": {
+      "status": "VERIFIED",
+      "pass": 34477,
+      "total": 36245,
+      "complete_docs": 1649,
+      "total_docs": 2000
+    },
+    "holdout": {
+      "status": "VERIFIED",
+      "complete": 335,
+      "total": 400
+    },
+    "panel": {
+      "status": "VERIFIED",
+      "total_docs": 40,
+      "complete": {
+        "native": 31,
+        "wasm": 31,
+        "pdfjs": 40,
+        "pdfium": 40,
+        "mupdf": 40
+      }
+    },
+    "epub_import": {
+      "status": "VERIFIED",
+      "nonempty": 371,
+      "total": 376
+    },
+    "mobile_devices": {
+      "status": "BLOCKED"
+    },
+    "formal_publication": {
+      "status": "NOT_APPLICABLE"
+    },
+    "upstream_outreach": {
+      "status": "NOT_APPLICABLE"
+    }
+  },
+  "weights": {
+    "correctness": 20,
+    "reliability": 20,
+    "performance": 15,
+    "developer_experience": 15,
+    "cross_platform": 10,
+    "maintainability": 10,
+    "ecosystem": 10
+  },
+  "score": null,
+  "score_reason": "No approved thresholds for converting incomplete coverage to weighted points. See evidence table.",
+  "reviews": [
+    297,
+    298,
+    299,
+    300,
+    301,
+    302
+  ]
+}

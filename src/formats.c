@@ -493,7 +493,7 @@ static void XMLCALL package_entity(void *user, const XML_Char *name, int paramet
 }
 static int package_parse(package *p, const void *data, size_t n) {
   enum XML_Status ok;
-  p->parser = XML_ParserCreateNS(NULL, '|');
+  p->parser = XML_ParserCreateNS(exr_xml_utf8_alias(data, n) ? "UTF-8" : NULL, '|');
   if (!p->parser)
     return 0;
   XML_SetUserData(p->parser, p);
@@ -800,7 +800,12 @@ static exr_status epub_metadata(exr_document *d, archive *z, int strict, const c
   d->page_progression=p.page_progression;
   for (i = 0; i < p.count; i++) {
     exr_resource r;
-    if (!exr_resolve_path(p.root, p.items[i].href, path) || !p.items[i].id[0]) {
+    /* Some EPUBs percent-encode LF in a ZIP member. Require an exact match
+       inside this archive, with the usual path checks and no normalization
+       to an unrelated member. Strict validation keeps the original rule. */
+    if (!p.items[i].id[0] || (!exr_resolve_path(p.root, p.items[i].href, path) &&
+        (strict || !exr_epub_zip_path(p.root, p.items[i].href, path) ||
+         mz_zip_reader_locate_file(&z->archive, path, NULL, MZ_ZIP_FLAG_CASE_SENSITIVE) < 0))) {
       result = exr_fail(e, EXR_FORMAT, "Invalid EPUB manifest resource");
       goto done;
     }
@@ -1698,6 +1703,7 @@ exr_status exr_parse(exr_document *d, const void *data, size_t n, exr_error *e) 
   case EXR_FB2:
     return exr_fb2(d, data, n, e);
   case EXR_DOCX:
+  case EXR_EPUB_TEXT:
   case EXR_EPUB:
     return zip_document(d, data, n, e);
   case EXR_RTF:

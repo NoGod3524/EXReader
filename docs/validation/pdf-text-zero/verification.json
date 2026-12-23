@@ -1,0 +1,54 @@
+{
+  "stages": [
+    {
+      "documents": 2000,
+      "pages": 36245,
+      "affected": 313,
+      "replacements": 300504
+    },
+    {
+      "documents": 2000,
+      "pages": 36245,
+      "affected": 209,
+      "replacements": 8491
+    },
+    {
+      "documents": 2000,
+      "pages": 36245,
+      "affected": 0,
+      "replacements": 0
+    }
+  ],
+  "previous_segmented": [
+    "plaw-0058",
+    "plaw-0081",
+    "plaw-0103"
+  ],
+  "final_segmented": [],
+  "changed_pages_or_pixels": [],
+  "increased": [],
+  "text_changed_outside_affected": [],
+  "local_audit": {
+    "documents": 209,
+    "pages": 3814,
+    "changed": 714,
+    "nul_before": 296,
+    "nul_after": 0,
+    "ordered_run_exceptions": [
+      [
+        "pmlr-0033",
+        8
+      ],
+      [
+        "wsdot-0065",
+        2
+      ],
+      [
+        "wsdot-0070",
+        1
+      ]
+    ],
+    "added_private_use": [],
+    "added_nul": []
+  }
+}

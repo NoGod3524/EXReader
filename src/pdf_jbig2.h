@@ -102,7 +102,6 @@ typedef struct {
   signed char range;                /* -32 means subtract, -1 means OOB */
 } jb_line;
 int exr_jb_mq_start(jb_reader *r,size_t bytes,jb_mq *mq);
-unsigned exr_jb_bit(jb_mq *mq,unsigned char *cx);
 int64_t exr_jb_integer(jb_mq *mq,unsigned char cx[512]);
 unsigned exr_jb_id(jb_mq *mq,unsigned char *cx,unsigned bits);
 jb_huff *exr_jb_huffman(jb_decoder *d,const jb_line *lines,unsigned n);

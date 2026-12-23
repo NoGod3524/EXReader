@@ -38,6 +38,12 @@ exr_status exr_pdf_soft_mask_kind(exr_pdf_file *file, uint32_t mask, int *kind, 
     if (name_is(file, cs, "DeviceGray") || name_is(file, cs, "G")) components = 1;
     else if (name_is(file, cs, "DeviceRGB")) components = 3;
     else if (name_is(file, cs, "DeviceCMYK") || name_is(file, cs, "CMYK")) components = 4;
+    else if (cs != EXR_PDF_NONE && exr_pdf_value_at(file, cs)->kind == EXR_PDF_ARRAY) {
+      int flags=0;
+      if(exr_pdf_group_rgb(file,id,EXR_PDF_GROUP_MASK_CONTEXT,&flags,e)!=EXR_OK) return e->code;
+      if(!(flags&EXR_PDF_GROUP_RGB)) return fail(e,EXR_UNSUPPORTED,"Unsupported PDF soft mask group profile");
+      components=3;
+    }
     else if (cs != EXR_PDF_NONE && exr_pdf_value_at(file, cs)->kind != EXR_PDF_NULL)
       return fail(e, EXR_UNSUPPORTED, "PDF soft mask group colour space is not a supported device space");
   }

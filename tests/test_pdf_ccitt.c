@@ -41,6 +41,63 @@ static buf make_ccitt(unsigned w,unsigned h,const char *parms,const unsigned cha
 static buf make_ccitt_pdf(unsigned w,unsigned h,const char *parms,const unsigned char *data,size_t size) {
   return make_ccitt(w,h,parms,data,size,0);
 }
+static void fax_bits(unsigned char *bytes,size_t capacity,size_t *bit,const char *code) {
+  for(;*code;code++,(*bit)++) {
+    CHECK(*bit/8<capacity);
+    if(*code=='1') bytes[*bit/8]|=(unsigned char)(128u>>(*bit%8));
+  }
+}
+/* Cross byte and word boundaries, including the last partial byte.
+   The seven-row unit ends in white, so the reference row repeats. */
+static void wide_strips(const exr_fixed_render_options *render) {
+  enum { W=101,H=42 };
+  for(int aligned=0;aligned<2;aligned++) {
+    unsigned char bytes[1024]={0};size_t at=0;
+    for(unsigned y=0;y<H;y++) {
+      if(aligned) at=(at+7)&~(size_t)7;
+      switch(y%7) {
+      case 0: /* 48 horizontal pairs of white 1 and black 1, then V(0). */
+        for(unsigned i=0;i<48;i++) fax_bits(bytes,sizeof(bytes),&at,"001000111010");
+        fax_bits(bytes,sizeof(bytes),&at,"1");break;
+      case 1: /* Reproduce all 96 changes, then the right edge. */
+        for(unsigned i=0;i<97;i++) fax_bits(bytes,sizeof(bytes),&at,"1");
+        break;
+      case 2: /* Pass over every black run and finish in white. */
+        for(unsigned i=0;i<48;i++) fax_bits(bytes,sizeof(bytes),&at,"0001");
+        fax_bits(bytes,sizeof(bytes),&at,"1");break;
+      case 3: /* Horizontal pair with a zero-length initial white run. */
+        fax_bits(bytes,sizeof(bytes),&at,"001001101010101");break;
+      case 4: fax_bits(bytes,sizeof(bytes),&at,"0000111");break; /* VR(2), V(0) */
+      case 5: fax_bits(bytes,sizeof(bytes),&at,"0101");break;    /* VL(1), V(0) */
+      case 6: fax_bits(bytes,sizeof(bytes),&at,"0001");break;    /* pass */
+      }
+    }
+    for(int invert=0;invert<2;invert++) {
+      char parms[160];
+      snprintf(parms,sizeof(parms),"/K -1 /Columns %d /Rows %d /BlackIs1 %s /EncodedByteAlign %s /EndOfBlock false",
+               W,H,invert ? "true" : "false",aligned ? "true" : "false");
+      exr_fixed_open_options options={.struct_size=sizeof(options)};
+      exr_fixed_document *doc=NULL;exr_bitmap page={0};
+      size_t size=(at+7)/8;
+      buf b=make_ccitt_pdf(W,H,parms,bytes,size);
+      OK(exr_fixed_open_memory(EXR_PDF,b.data,b.size,&options,&doc,&error));
+      OK(exr_fixed_render(doc,0,1,render,&page,&error));
+      CHECK(page.width==W && page.height==H && page.channels==4);
+      for(unsigned y=0;y<H;y++) for(unsigned x=0;x<W;x++) {
+        unsigned row=y%7;
+        int black=row<2 ? x<96 && (x&1) : row==3 ? x==0 : row==4 ? x>=2 : row==5 ? x>=1 : 0;
+        unsigned value=black==invert ? 255 : 0;
+        const unsigned char *p=page.pixels+(size_t)y*page.stride+4*x;
+        CHECK(p[0]==value && p[1]==value && p[2]==value && p[3]==255);
+      }
+      exr_bitmap_free(&page);exr_fixed_free(doc);free(b.data);
+      b=make_ccitt_pdf(W,H,parms,bytes,size-1);
+      OK(exr_fixed_open_memory(EXR_PDF,b.data,b.size,&options,&doc,&error));
+      CHECK(exr_fixed_render(doc,0,1,render,&page,&error)==EXR_FORMAT && !page.pixels);
+      exr_fixed_free(doc);free(b.data);
+    }
+  }
+}
 static void extra_ccitt_cases(const exr_fixed_render_options *render) {
   exr_fixed_open_options options={0}; exr_fixed_document *d=NULL; exr_bitmap page={0};
   options.struct_size=sizeof(options);
@@ -195,6 +252,7 @@ int main(int argc,char **argv) {
   OK(exr_fixed_open(path,&options,&d,&error)); CHECK(d);
   CHECK(exr_fixed_render(d,0,1,&render,&page,&error)==EXR_FORMAT && !page.pixels);
   exr_fixed_free(d);
+  wide_strips(&render);
   extra_ccitt_cases(&render);
   printf("%u native PDF CCITT checks passed\n",checks);
   return 0;

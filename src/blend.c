@@ -2,6 +2,78 @@
 #include "pixels_internal.h"
 #include "vector_internal.h"
 #include "icc_internal.h"
+#include "byte255_table.h"
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(__wasm__)
+#include <immintrin.h>
+#define EXR_OPAQUE_AVX2 1
+#endif
+
+static inline __m128i opaque_over(__m128i src,__m128i dst) {
+  __m128i alpha=_mm_shufflelo_epi16(src,_MM_SHUFFLE(3,3,3,3));
+  alpha=_mm_shufflehi_epi16(alpha,_MM_SHUFFLE(3,3,3,3));
+  __m128i inv=_mm_sub_epi16(_mm_set1_epi16(255),alpha);
+  __m128i mix=_mm_add_epi16(_mm_mullo_epi16(src,alpha),_mm_mullo_epi16(dst,inv));
+  /* (v + 127) / 255 for the complete 0..65025 numerator range. */
+  return _mm_mulhi_epu16(_mm_add_epi16(mix,_mm_set1_epi16(128)),_mm_set1_epi16(257));
+}
+/* The full block is visible. Verify the backdrop before the first
+   store, then return the same transparent-pixel work refund as scalar. */
+static int opaque_block(const unsigned char *p,unsigned char *q,size_t *skipped) {
+  __m128i zero=_mm_setzero_si128(),all=_mm_set1_epi32(-1),empty=zero;
+  __m128i alpha=_mm_set1_epi32(-16777216);
+  for(int i=0;i<128;i+=16) all=_mm_and_si128(all,_mm_loadu_si128((const __m128i *)(q+i)));
+  if((_mm_movemask_epi8(_mm_cmpeq_epi8(all,_mm_set1_epi8(-1)))&0x8888)!=0x8888) return 0;
+  for(int i=0;i<128;i+=16) {
+    __m128i s=_mm_loadu_si128((const __m128i *)(p+i));
+    __m128i d=_mm_loadu_si128((const __m128i *)(q+i));
+    empty=_mm_sub_epi32(empty,_mm_cmpeq_epi32(_mm_srli_epi32(s,24),zero));
+    __m128i lo=opaque_over(_mm_unpacklo_epi8(s,zero),_mm_unpacklo_epi8(d,zero));
+    __m128i hi=opaque_over(_mm_unpackhi_epi8(s,zero),_mm_unpackhi_epi8(d,zero));
+    _mm_storeu_si128((__m128i *)(q+i),_mm_or_si128(_mm_packus_epi16(lo,hi),alpha));
+  }
+  empty=_mm_add_epi32(empty,_mm_srli_si128(empty,8));
+  *skipped+=(unsigned)_mm_cvtsi128_si32(_mm_add_epi32(empty,_mm_srli_si128(empty,4)));
+  return 1;
+}
+#ifdef EXR_OPAQUE_AVX2
+__attribute__((target("avx2")))
+static inline __m256i opaque_over_avx2(__m256i src,__m256i dst) {
+  __m256i alpha=_mm256_shufflelo_epi16(src,_MM_SHUFFLE(3,3,3,3));
+  alpha=_mm256_shufflehi_epi16(alpha,_MM_SHUFFLE(3,3,3,3));
+  __m256i inv=_mm256_sub_epi16(_mm256_set1_epi16(255),alpha);
+  __m256i mix=_mm256_add_epi16(_mm256_mullo_epi16(src,alpha),_mm256_mullo_epi16(dst,inv));
+  return _mm256_mulhi_epu16(_mm256_add_epi16(mix,_mm256_set1_epi16(128)),_mm256_set1_epi16(257));
+}
+__attribute__((target("avx2")))
+static int opaque_block_avx2(const unsigned char *p,unsigned char *q,size_t *skipped) {
+  __m256i zero=_mm256_setzero_si256(),all=_mm256_set1_epi8(-1),empty=zero;
+  __m256i alpha=_mm256_set1_epi32(-16777216);
+  for(int i=0;i<128;i+=32) all=_mm256_and_si256(all,_mm256_loadu_si256((const __m256i *)(q+i)));
+  if(((uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(all,_mm256_set1_epi8(-1)))&0x88888888u)!=0x88888888u) return 0;
+  for(int i=0;i<128;i+=32) {
+    __m256i s=_mm256_loadu_si256((const __m256i *)(p+i));
+    __m256i d=_mm256_loadu_si256((const __m256i *)(q+i));
+    empty=_mm256_sub_epi32(empty,_mm256_cmpeq_epi32(_mm256_srli_epi32(s,24),zero));
+    __m256i lo=opaque_over_avx2(_mm256_unpacklo_epi8(s,zero),_mm256_unpacklo_epi8(d,zero));
+    __m256i hi=opaque_over_avx2(_mm256_unpackhi_epi8(s,zero),_mm256_unpackhi_epi8(d,zero));
+    _mm256_storeu_si256((__m256i *)(q+i),_mm256_or_si256(_mm256_packus_epi16(lo,hi),alpha));
+  }
+  __m128i e=_mm_add_epi32(_mm256_castsi256_si128(empty),_mm256_extracti128_si256(empty,1));
+  e=_mm_add_epi32(e,_mm_srli_si128(e,8));
+  *skipped+=(unsigned)_mm_cvtsi128_si32(_mm_add_epi32(e,_mm_srli_si128(e,4)));
+  return 1;
+}
+static int opaque_block_best(const unsigned char *p,unsigned char *q,size_t *skipped) {
+  if(__builtin_cpu_supports("avx2")) return opaque_block_avx2(p,q,skipped);
+  return opaque_block(p,q,skipped);
+}
+#else
+#define opaque_block_best opaque_block
+#endif
+#endif
+
 uint32_t exr_gray_color(uint32_t color) {
   double linear[3],gray;unsigned k,r=(color>>24)&255,g=(color>>16)&255,b=(color>>8)&255,l;
   if(r==g && g==b) return color;
@@ -19,6 +91,48 @@ static double high_channel(const double c[3]) {
   double v=c[0]>c[1] ? c[0] : c[1];return v>c[2] ? v : c[2];
 }
 static double saturation(const double c[3]) { return high_channel(c)-low_channel(c); }
+static inline double soft_light_component(double b,double s) {
+  return s<=.5 ? b-(1-2*s)*b*(1-b) :
+    b+(2*s-1)*((b<=.25 ? ((16*b-12)*b+4)*b : sqrt(b))-b);
+}
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(__wasm__)
+#define EXR_SOFTLIGHT_AVX2 1
+#include <immintrin.h>
+static int softlight_avx2_available(void) {
+  /* GCC/Clang initialize the CPU feature mask before application code runs.
+     Reading it directly avoids an unsynchronized lazy-cache data race. */
+  return __builtin_cpu_supports("avx2")!=0;
+}
+__attribute__((target("avx2")))
+static void softlight_pixel_avx2(unsigned char dst[4],const float q[5],double ag) {
+  __m256d b=_mm256_set_pd(1.0,exr_byte255[dst[2]],exr_byte255[dst[1]],exr_byte255[dst[0]]);
+  __m256d qv=_mm256_cvtps_pd(_mm_loadu_ps(q));
+  __m256d one=_mm256_set1_pd(1.0),zero=_mm256_setzero_pd(),two=_mm256_set1_pd(2.0);
+  __m256d agv=_mm256_set1_pd(ag);
+  __m256d sraw=_mm256_div_pd(_mm256_sub_pd(qv,_mm256_mul_pd(_mm256_set1_pd(1.0-ag),b)),agv);
+  __m256d s=_mm256_max_pd(zero,_mm256_min_pd(one,sraw));
+  __m256d low=_mm256_sub_pd(b,_mm256_mul_pd(_mm256_mul_pd(_mm256_sub_pd(one,_mm256_mul_pd(two,s)),b),_mm256_sub_pd(one,b)));
+  __m256d mask_s=_mm256_cmp_pd(s,_mm256_set1_pd(0.5),_CMP_LE_OQ);
+  __m256d blend;
+  if(_mm256_movemask_pd(mask_s)==0xF) blend=low;
+  else {
+    __m256d t1=_mm256_sub_pd(_mm256_mul_pd(_mm256_set1_pd(16.0),b),_mm256_set1_pd(12.0));
+    __m256d t2=_mm256_add_pd(_mm256_mul_pd(t1,b),_mm256_set1_pd(4.0));
+    __m256d cubic=_mm256_mul_pd(t2,b);
+    __m256d inner=_mm256_blendv_pd(_mm256_sqrt_pd(b),cubic,_mm256_cmp_pd(b,_mm256_set1_pd(0.25),_CMP_LE_OQ));
+    __m256d high=_mm256_add_pd(b,_mm256_mul_pd(_mm256_sub_pd(_mm256_mul_pd(two,s),one),_mm256_sub_pd(inner,b)));
+    blend=_mm256_blendv_pd(high,low,mask_s);
+  }
+  __m256d outv=_mm256_add_pd(_mm256_mul_pd(_mm256_sub_pd(one,agv),b),_mm256_mul_pd(agv,blend));
+  __m256d r=_mm256_add_pd(_mm256_mul_pd(outv,_mm256_set1_pd(255.0)),_mm256_set1_pd(0.5));
+  r=_mm256_max_pd(zero,_mm256_min_pd(_mm256_set1_pd(255.0),r));
+  __m128i iv=_mm256_cvttpd_epi32(r);
+  iv=_mm_packs_epi32(iv,iv);
+  iv=_mm_packus_epi16(iv,iv);
+  uint32_t packed=(uint32_t)_mm_cvtsi128_si32(iv);
+  memcpy(dst,&packed,4);dst[3]=255;
+}
+#endif
 static void set_lum(double c[3],double l) {
   double d=l-lum(c),n,x;unsigned k;
   for(k=0;k<3;k++) c[k]+=d;
@@ -44,7 +158,7 @@ static double component(double b,double s,exr_blend_mode mode) {
   case EXR_BLEND_COLOR_DODGE:return s==1 ? 1 : fmin(1,b/(1-s));
   case EXR_BLEND_COLOR_BURN:return s==0 ? 0 : 1-fmin(1,(1-b)/s);
   case EXR_BLEND_HARD_LIGHT:return s<=.5 ? 2*b*s : 1-2*(1-b)*(1-s);
-  case EXR_BLEND_SOFT_LIGHT:return s<=.5 ? b-(1-2*s)*b*(1-b) : b+(2*s-1)*((b<=.25 ? ((16*b-12)*b+4)*b : sqrt(b))-b);
+  case EXR_BLEND_SOFT_LIGHT:return soft_light_component(b,s);
   case EXR_BLEND_DIFFERENCE:return fabs(b-s);
   case EXR_BLEND_EXCLUSION:return b+s-2*b*s;
   default:return s;
@@ -89,8 +203,13 @@ static void read_rgba(const exr_bitmap *b,const exr_composite_state *state,size_
     else read_rgba(&state->backdrop,state->backdrop_state,x+(size_t)state->origin_x,y+(size_t)state->origin_y,out);
   }
   else {
-    const unsigned char *p=b->pixels+y*b->stride+x*b->channels;out[3]=b->channels==1 ? 1 : p[3]/255.;
-    for(k=0;k<3;k++) out[k]=p[b->channels==1 ? 0 : k]/255.*out[3];
+    const unsigned char *p=b->pixels+y*b->stride+x*b->channels;
+    if(b->channels==1) { out[0]=out[1]=out[2]=exr_byte255[p[0]];out[3]=1;return; }
+    if(p[3]==255 && (p[0]&p[1]&p[2])==255) {
+      out[0]=out[1]=out[2]=out[3]=1;return;
+    }
+    out[3]=exr_byte255[p[3]];
+    for(k=0;k<3;k++) out[k]=exr_byte255[p[k]]*out[3];
   }
 }
 /* The group's initial backdrop: transparent for isolated groups, otherwise the
@@ -125,7 +244,10 @@ static void write_rgba(exr_bitmap *b,exr_composite_state *state,size_t x,size_t 
     }
   }
   if(b->channels==1) p[0]=a>0 ? (unsigned char)fmax(0,fmin(255,floor((77*out[0]+150*out[1]+29*out[2])*255/(256*a)+.5))) : 0;
-  else {
+  else if(a==1) {
+    for(k=0;k<3;k++) p[k]=clamp_round_u8(out[k]*255);
+    p[3]=255;
+  } else {
     for(k=0;k<3;k++) p[k]=a>0 ? clamp_round_u8(out[k]*255/a) : 0;
     p[3]=unit_byte(a);
   }
@@ -226,7 +348,8 @@ int exr_flat_ink_run(exr_bitmap *b,unsigned first,unsigned last,unsigned y,const
 }
 void exr_pixel_alpha_shape(const exr_composite_state *state,size_t x,size_t y,double alpha,double shape,
                            double constant,unsigned coverage,double *out_alpha,double *out_shape) {
-  double mask=1,clip=coverage/255.;
+  double mask=1;
+  double clip=coverage<=255 ? exr_byte255[coverage] : coverage/255.;
   if(state && state->soft_mask) mask=x<state->soft_mask_width && y<state->soft_mask_height ?
     state->soft_mask[y*state->soft_mask_width+x]/255. : 0;
   *out_alpha=alpha*constant*mask*clip;
@@ -258,7 +381,7 @@ void exr_pixel_object(exr_bitmap *bitmap,int x,int y,uint32_t color,double alpha
   if(!state || (!state->pixels && !state->cmyk_pixels)) {
     color=(color&0xffffff00u)|unit_byte(alpha);exr_pixel_blend(bitmap,x,y,color,255,mode);return;
   }
-  for(k=0;k<3;k++) source[k]=((color>>(24-8*k))&255)/255.;
+  for(k=0;k<3;k++) source[k]=exr_byte255[(color>>(24-8*k))&255];
   if(state->cmyk_pixels) {
     double cmyk[4];exr_device_cmyk_from_rgb(state->cmyk_profile,source,cmyk);
     exr_pixel_object_cmyk(bitmap,x,y,cmyk,alpha,shape,mode,state);return;
@@ -273,6 +396,30 @@ void exr_pixel_object(exr_bitmap *bitmap,int x,int y,uint32_t color,double alpha
     if((size_t)x>=state->right) state->right=(uint32_t)x+1;
     if((size_t)y>=state->bottom) state->bottom=(uint32_t)y+1;
     return;
+  }
+  if(state->pixels && !state->isolated && !state->backdrop_transparent && !state->backdrop_state &&
+     !state->knockout && !state->shape && !state->gray && !state->cmyk_pixels && !state->soft_mask &&
+     mode==EXR_BLEND_NORMAL && bitmap->channels==4 && (color&255)==255 &&
+     alpha>0 && alpha<1 && shape==alpha) {
+    float *q=state->pixels+buffer_index(state,bitmap->width,(size_t)x,(size_t)y)*5;
+    unsigned char *p=bitmap->pixels+(size_t)y*bitmap->stride+(size_t)x*4;
+    if(q[4]==0 && p[3]==255) {
+      double aout=unit(alpha+1.0*(1-alpha));unsigned j;
+      for(j=0;j<3;j++) {
+        double back=exr_byte255[p[j]];
+        double src=exr_byte255[(color>>(24-8*j))&255];
+        double outv=(1-alpha)*back+alpha*src;
+        q[j]=(float)(outv<0?0:outv<aout?outv:aout);
+        p[j]=aout==1 ? clamp_round_u8(outv*255) : (aout>0 ? clamp_round_u8(outv*255/aout) : 0);
+      }
+      q[3]=(float)aout;q[4]=(float)unit(alpha);
+      p[3]=aout==1 ? 255 : unit_byte(aout);
+      if((size_t)x<state->left) state->left=(uint32_t)x;
+      if((size_t)y<state->top) state->top=(uint32_t)y;
+      if((size_t)x>=state->right) state->right=(uint32_t)x+1;
+      if((size_t)y>=state->bottom) state->bottom=(uint32_t)y+1;
+      return;
+    }
   }
   if(state->knockout) {
     double base[4],painted[4],current[4];
@@ -305,8 +452,139 @@ void exr_pixel_composite(exr_bitmap *bitmap,int x,int y,uint32_t color,unsigned 
     }
     exr_pixel_blend(bitmap,x,y,color,coverage,mode);return;
   }
-  exr_pixel_alpha_shape(state,(size_t)x,(size_t)y,1,1,(color&255)/255.,coverage,&alpha,&shape);
+  exr_pixel_alpha_shape(state,(size_t)x,(size_t)y,1,1,exr_byte255[color&255],coverage,&alpha,&shape);
   exr_pixel_object(bitmap,x,y,color,alpha,shape,mode,state);
+}
+void exr_pixel_composite_span(exr_bitmap *bitmap,int x,int y,int count,uint32_t color,
+  const unsigned char *coverage,exr_blend_mode mode,exr_composite_state *state) {
+  if(count<=0) return;
+  if(state && state->pixels && !state->isolated && !state->backdrop_transparent && !state->backdrop_state &&
+     !state->knockout && !state->shape && !state->gray && !state->cmyk_pixels && !state->soft_mask &&
+     mode==EXR_BLEND_NORMAL && bitmap->channels==4 && (color&255)==255) {
+    double src[3];unsigned j;
+    for(j=0;j<3;j++) src[j]=exr_byte255[(color>>(24-8*j))&255];
+    for(int i=0;i<count;i++) {
+      unsigned cov=coverage[i];if(!cov) continue;
+      size_t px=(size_t)(x+i);
+      float *q=state->pixels+((size_t)y*bitmap->width+px)*5;
+      unsigned char *p=bitmap->pixels+(size_t)y*bitmap->stride+px*4;
+      double alpha=exr_byte255[cov];
+      if(q[4]!=0 || p[3]!=255 || cov==255) {
+        exr_pixel_composite(bitmap,(int)px,y,color,cov,mode,state);
+        continue;
+      }
+      double aout=unit(alpha+1.0*(1-alpha));
+      int one=aout==1;
+      for(j=0;j<3;j++) {
+        double back=exr_byte255[p[j]];
+        double outv=(1-alpha)*back+alpha*src[j];
+        q[j]=(float)(outv<0?0:outv<aout?outv:aout);
+        if(one) p[j]=clamp_round_u8(outv*255);
+        else p[j]=aout>0?clamp_round_u8(outv*255/aout):0;
+      }
+      q[3]=(float)aout;q[4]=(float)unit(alpha);
+      p[3]=one ? 255 : unit_byte(aout);
+      if(px<state->left) state->left=(uint32_t)px;
+      if((size_t)y<state->top) state->top=(uint32_t)y;
+      if(px>=state->right) state->right=(uint32_t)px+1;
+      if((size_t)y>=state->bottom) state->bottom=(uint32_t)y+1;
+    }
+    return;
+  }
+  for(int i=0;i<count;i++) if(coverage[i])
+    exr_pixel_composite(bitmap,x+i,y,color,coverage[i],mode,state);
+}
+void exr_pixel_span_prepare(exr_pixel_span_prep *prep,exr_bitmap *bitmap,uint32_t color,
+  exr_blend_mode mode,exr_composite_state *state) {
+  prep->bitmap=bitmap;prep->state=state;prep->color=color;prep->fast=0;
+  if(state && state->pixels && !state->isolated && !state->backdrop_transparent && !state->backdrop_state &&
+     !state->knockout && !state->shape && !state->gray && !state->cmyk_pixels && !state->soft_mask &&
+     mode==EXR_BLEND_NORMAL && bitmap->channels==4 && (color&255)==255) {
+    prep->fast=1;
+    for(unsigned j=0;j<3;j++) prep->src[j]=exr_byte255[(color>>(24-8*j))&255];
+  }
+}
+static void span_emit_scalar(exr_pixel_span_prep *prep,int x,int y,int count,const unsigned char *coverage) {
+  exr_bitmap *bitmap=prep->bitmap;exr_composite_state *state=prep->state;
+  float *q=state->pixels+((size_t)y*bitmap->width+(size_t)x)*5;
+  unsigned char *dst=bitmap->pixels+(size_t)y*bitmap->stride+(size_t)x*4;
+  size_t minx=0,maxx=0;int wrote=0;
+  for(int i=0;i<count;i++,q+=5,dst+=4) {
+    unsigned cov=coverage[i];if(!cov) continue;
+    if(q[4]!=0 || dst[3]!=255 || cov==255) {
+      exr_pixel_composite(bitmap,x+i,y,prep->color,cov,EXR_BLEND_NORMAL,state);
+      continue;
+    }
+    double alpha=exr_byte255[cov];
+    for(unsigned j=0;j<3;j++) {
+      double back=exr_byte255[dst[j]];
+      double outv=(1-alpha)*back+alpha*prep->src[j];
+      double cl=outv<0?0:outv<1?outv:1;
+      q[j]=(float)cl;
+      dst[j]=clamp_round_u8(outv*255);
+    }
+    q[3]=1.0f;q[4]=(float)alpha;dst[3]=255;
+    size_t px=(size_t)(x+i);
+    if(!wrote) { minx=px;wrote=1; }
+    maxx=px;
+  }
+  if(wrote) {
+    if(minx<state->left) state->left=(uint32_t)minx;
+    if((size_t)y<state->top) state->top=(uint32_t)y;
+    if(maxx>=state->right) state->right=(uint32_t)maxx+1;
+    if((size_t)y>=state->bottom) state->bottom=(uint32_t)y+1;
+  }
+}
+#ifdef EXR_SOFTLIGHT_AVX2
+__attribute__((target("avx2")))
+static void span_emit_avx2(exr_pixel_span_prep *prep,int x,int y,int count,const unsigned char *coverage) {
+  exr_bitmap *bitmap=prep->bitmap;exr_composite_state *state=prep->state;
+  __m256d src=_mm256_set_pd(0.0,prep->src[2],prep->src[1],prep->src[0]);
+  __m256d one=_mm256_set1_pd(1.0),zero=_mm256_setzero_pd();
+  float *q=state->pixels+((size_t)y*bitmap->width+(size_t)x)*5;
+  unsigned char *dst=bitmap->pixels+(size_t)y*bitmap->stride+(size_t)x*4;
+  size_t minx=0,maxx=0;int wrote=0;
+  for(int i=0;i<count;i++,q+=5,dst+=4) {
+    unsigned cov=coverage[i];if(!cov) continue;
+    if(q[4]!=0 || dst[3]!=255 || cov==255) {
+      exr_pixel_composite(bitmap,x+i,y,prep->color,cov,EXR_BLEND_NORMAL,state);
+      continue;
+    }
+    double alpha=exr_byte255[cov];
+    __m256d b=_mm256_set_pd(0.0,exr_byte255[dst[2]],exr_byte255[dst[1]],exr_byte255[dst[0]]);
+    __m256d a=_mm256_set1_pd(alpha);
+    __m256d outv=_mm256_add_pd(_mm256_mul_pd(_mm256_sub_pd(one,a),b),_mm256_mul_pd(a,src));
+    __m256d qv=_mm256_max_pd(zero,_mm256_min_pd(one,outv));
+    qv=_mm256_blend_pd(qv,one,0x8);
+    _mm_storeu_ps(q,_mm256_cvtpd_ps(qv));q[4]=(float)alpha;
+    __m256d r=_mm256_add_pd(_mm256_mul_pd(outv,_mm256_set1_pd(255.0)),_mm256_set1_pd(0.5));
+    r=_mm256_max_pd(zero,_mm256_min_pd(_mm256_set1_pd(255.0),r));
+    __m128i iv=_mm256_cvttpd_epi32(r);
+    iv=_mm_packs_epi32(iv,iv);iv=_mm_packus_epi16(iv,iv);
+    uint32_t packed=(uint32_t)_mm_cvtsi128_si32(iv);
+    memcpy(dst,&packed,4);dst[3]=255;
+    size_t px=(size_t)(x+i);
+    if(!wrote) { minx=px;wrote=1; }
+    maxx=px;
+  }
+  if(wrote) {
+    if(minx<state->left) state->left=(uint32_t)minx;
+    if((size_t)y<state->top) state->top=(uint32_t)y;
+    if(maxx>=state->right) state->right=(uint32_t)maxx+1;
+    if((size_t)y>=state->bottom) state->bottom=(uint32_t)y+1;
+  }
+}
+#endif
+void exr_pixel_span_emit(exr_pixel_span_prep *prep,int x,int y,int count,const unsigned char *coverage) {
+  if(!prep->fast) {
+    for(int i=0;i<count;i++) if(coverage[i])
+      exr_pixel_composite(prep->bitmap,x+i,y,prep->color,coverage[i],EXR_BLEND_NORMAL,prep->state);
+    return;
+  }
+#ifdef EXR_SOFTLIGHT_AVX2
+  if(softlight_avx2_available()) { span_emit_avx2(prep,x,y,count,coverage); return; }
+#endif
+  span_emit_scalar(prep,x,y,count,coverage);
 }
 exr_status exr_composite_initialize(exr_bitmap *child,exr_composite_state *state,const exr_bitmap *parent,
   const exr_composite_state *parent_state,int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,exr_error *e) {
@@ -403,7 +681,8 @@ exr_status exr_bitmap_to_gray(exr_bitmap *b,const exr_control *control,exr_error
     if(exr_control_cancel(control,e)!=EXR_OK) { free(gray);return EXR_CANCELLED; }
     for(x=0;x<b->width;x++) { const unsigned char *p=b->pixels+y*b->stride+x*4;gray[y*b->width+x]=(unsigned char)((77*p[0]+150*p[1]+29*p[2]+128)>>8); }
   }
-  free(b->pixels);b->pixels=gray;b->channels=1;b->stride=b->width;return EXR_OK;
+  if(!exr_output_bitmap_release(b->pixels)) free(b->pixels);
+  b->pixels=gray;b->channels=1;b->stride=b->width;return EXR_OK;
 }
 
 static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,
@@ -508,10 +787,35 @@ static exr_status frame_cmyk(exr_bitmap *target,const exr_bitmap *source,double 
   }
   return EXR_OK;
 }
-exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,
+static int zero_source_nonzero(const unsigned char *source,size_t bytes) {
+  if(!bytes) return 0;
+#if defined(__SSE2__) || defined(_M_X64)
+  __m128i any=_mm_setzero_si128();
+  size_t i=0;
+  for(;i+16<=bytes;i+=16) any=_mm_or_si128(any,_mm_loadu_si128((const __m128i *)(source+i)));
+  if(_mm_movemask_epi8(_mm_cmpeq_epi8(any,_mm_setzero_si128()))!=0xffff) return 1;
+  for(;i<bytes;i++) if(source[i]) return 1;
+  return 0;
+#else
+  for(size_t i=0;i<bytes;i++) if(source[i]) return 1;
+  return 0;
+#endif
+}
+static exr_status composite_frame_impl(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,
   const exr_clip_mask *clip,exr_composite_state *target_state,const exr_composite_state *source_state,
-  const exr_layer_damage *damage,int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,exr_error *e) {
+  const exr_layer_damage *damage,int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,exr_error *e,
+  int clear_source,int *source_zeroed) {
   size_t y,x,left=0,top=0,right=source->width,bottom=source->height;unsigned cost=mode==EXR_BLEND_NORMAL ? 1 : mode<EXR_BLEND_HUE ? 24 : 64;
+  int clean=clear_source!=0;
+  if(source_zeroed) *source_zeroed=0;
+  int sl_fast=mode==EXR_BLEND_SOFT_LIGHT && opacity==1 && !target_state && target->channels==4 &&
+    source_state && source_state->pixels && !source_state->isolated && !source_state->knockout &&
+    !source_state->shape && !source_state->soft_mask && !source_state->backdrop_transparent &&
+    source_state->backdrop.pixels==target->pixels && !source_state->backdrop_state &&
+    source_state->origin_x==origin_x && source_state->origin_y==origin_y;
+#ifdef EXR_SOFTLIGHT_AVX2
+  int sl_avx2=sl_fast ? softlight_avx2_available() : 0;
+#endif
   const uint16_t *solid=clip && clip->solid_is_rect ? clip->solid_rect : NULL;
   const unsigned char *previous_mask=NULL;
   unsigned char last_rgb[3];double inks[4];int have_inks=0;
@@ -524,9 +828,53 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
     return frame_cmyk(target,source,opacity,mode,clip,target_state,source_state,origin_x,origin_y,work,control,e);
   if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
   if(source_state) { left=source_state->left;top=source_state->top;right=source_state->right;bottom=source_state->bottom; }
+  if(sl_fast && (!damage || !damage->band_height)) {
+    clean=0;
+    for(y=top;y<bottom;y++) {
+      size_t ty=y+(size_t)origin_y;
+      if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
+      if(!exr_vector_work(work,right-left)) return exr_fail(e,EXR_LIMIT,"Layer composite work budget exceeded");
+      const unsigned char *clip_row=exr_clip_row(clip,ty);
+      const float *g=source_state->pixels+y*source->width*5;
+      unsigned char *dstrow=target->pixels+ty*target->stride;
+      for(x=left;x<right;x++) {
+        double ag=g[5*x+4];
+        if(ag==0) continue;
+        size_t tx=x+(size_t)origin_x;
+        unsigned cov=clip_row ? clip_row[tx] : 255;
+        if(!cov) continue;
+        if(!exr_vector_work(work,cost+32)) return exr_fail(e,EXR_LIMIT,"Group backdrop removal exceeds work budget");
+        unsigned char *dst=dstrow+tx*4;
+        const float *q=g+5*x;
+        if(cov==255 && dst[3]==255) {
+#ifdef EXR_SOFTLIGHT_AVX2
+          if(sl_avx2 && ag<1) { softlight_pixel_avx2(dst,q,ag); continue; }
+#endif
+          double b,s,blend,outv;
+          for(unsigned k=0;k<3;k++) {
+            b=exr_byte255[dst[k]];
+            s=ag>=1 ? fmax(0,fmin(1,(double)q[k])) :
+              fmax(0,fmin(1,(q[k]-(1-ag)*b)/ag));
+            blend=soft_light_component(b,s);
+            outv=(1-ag)*b+ag*((1-1.0)*s+1.0*blend);
+            dst[k]=clamp_round_u8(outv*255);
+          }
+          dst[3]=255;continue;
+        }
+        double back[4],initial[4],rgb[3],out[4];unsigned k;
+        read_rgba(target,NULL,tx,ty,back);
+        if(ag<1) read_backdrop(source_state,x,y,initial);
+        for(k=0;k<3;k++) rgb[k]=ag>=1 ? fmax(0,fmin(1,(double)q[k])) :
+          (ag>0 ? fmax(0,fmin(1,(q[k]-(1-ag)*initial[k])/ag)) : 0);
+        double a2=ag*((double)cov/255.0);
+        over_rgba(back,rgb,a2,EXR_BLEND_SOFT_LIGHT,out);
+        write_rgba(target,NULL,tx,ty,out,a2,(double)cov/255.0);
+      }
+    }
+    return EXR_OK;
+  }
   for(y=top;y<bottom;y++) {
     size_t ty=y+(size_t)origin_y;
-    const unsigned char *clip_row=exr_clip_row(clip,ty);
     if(exr_control_cancel(control,e)!=EXR_OK) return EXR_CANCELLED;
     if(!exr_vector_work(work,right-left)) return exr_fail(e,EXR_LIMIT,"Layer composite work budget exceeded");
     size_t first=left,last=right;
@@ -536,6 +884,7 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
       if(last>damage->bands[band].right) last=damage->bands[band].right;
       if(first>=last) continue;
     }
+    const unsigned char *clip_row=exr_clip_row(clip,ty);
     if(plain) {
       if(solid) {
         row_coverage=(ty>=solid[1] && ty<solid[3] &&
@@ -551,6 +900,7 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
       /* Reserve the maximum blend charge. Near the limit, retain the generic
          loop's partial-row writes and exact failure point. */
       if(row_coverage==255 && exr_vector_work(work,last-first)) {
+        size_t skipped=0;
         const unsigned char *p=source->pixels+y*source->stride+first*4;
         unsigned char *q=target->pixels+ty*target->stride+(first+(size_t)origin_x)*4;
         /* Classify a block while it is hot. Transparent blocks only refund
@@ -558,6 +908,7 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
         for(x=first;x<last;) {
           size_t n=last-x<32 ? last-x : 32;
           unsigned any=0,all=255;
+          int nonzero=0;
           if(n==32) {
             /* Reduce two RGBA pixels per word. Byte indices keep the
                alpha test independent of alignment and machine order. */
@@ -570,24 +921,47 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
             }
             const unsigned char *hi=(const unsigned char *)&ones,*lo=(const unsigned char *)&bits;
             any=lo[3]|lo[7];all=hi[3]&hi[7];
-          } else for(size_t i=0;i<n;i++) { any|=p[4*i+3]; all&=p[4*i+3]; }
-          if(!any) work->used-=n;
+            nonzero=bits!=0;
+          } else for(size_t i=0;i<n;i++) {
+            any|=p[4*i+3]; all&=p[4*i+3];
+            nonzero|=p[4*i]|p[4*i+1]|p[4*i+2]|p[4*i+3];
+          }
+          if(!any) skipped+=n;
           else if(all==255) memcpy(q,p,n*4);
+#if defined(__SSE2__) || defined(_M_X64)
+          else if(n==32 && opaque_block_best(p,q,&skipped)) { /* composited */ }
+#endif
           else for(size_t i=0;i<n;i++) {
             const unsigned char *src=p+4*i;
-            if(!src[3]) work->used--;
+            if(!src[3]) skipped++;
             else if(src[3]==255) memcpy(q+4*i,src,4);
+            else if(!(src[0]|src[1]|src[2]) && q[4*i]==255 && q[4*i+1]==255 &&
+                    q[4*i+2]==255 && q[4*i+3]==255) {
+              q[4*i]=q[4*i+1]=q[4*i+2]=(unsigned char)(255-src[3]);
+            }
             else {
               uint32_t color=((uint32_t)src[0]<<24)|((uint32_t)src[1]<<16)|((uint32_t)src[2]<<8)|src[3];
               exr_pixel(target,(int)(x+i+(size_t)origin_x),(int)ty,color,255);
             }
           }
+          if(clear_source && nonzero) memset((unsigned char *)p,0,n*4);
           p+=4*n; q+=4*n; x+=n;
         }
+        work->used-=skipped;
         continue;
       }
     }
+    if(clear_source && !plain) clean=0;
+    /* A non-isolated group retains its backdrop in the byte image.
+       Only the independent group alpha can identify untouched runs.
+       A stateful parent may still consume shape at zero alpha. */
+    const float *group=!target_state && source_state && source_state->pixels && !source_state->isolated ?
+      source_state->pixels+y*source->width*5 : NULL;
     for(x=first;x<last;x++) {
+      if(group) {
+        while(x<last && group[5*x+4]==0) x++;
+        if(x==last) break;
+      }
       size_t tx=x+(size_t)origin_x;
       unsigned char gray_pixel[4];const unsigned char *p=source->pixels+y*source->stride+x*4;
       if(!source_state && !p[3] && !(target_state && (target_state->shape || target_state->knockout))) continue;
@@ -644,12 +1018,33 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
         continue;
       }
       if((source_state && source_state->pixels && !source_state->isolated) || (target_state && target_state->pixels)) {
-        double back[4],rgb[3],out[4],ag=p[3]/255.;unsigned k;
+        double back[4],rgb[3],out[4],ag=exr_byte255[p[3]];unsigned k;
         const float *q=source_state && source_state->pixels && !source_state->isolated ? source_state->pixels+(y*source->width+x)*5 : NULL;
         if(q) ag=q[4];
         if((!ag || !object_opacity) && !(target_state && target_state->shape)) continue;
-        if(!exr_vector_work(work,cost+32+(target_state ? target_state->depth*4 : 0))) return exr_fail(e,EXR_LIMIT,"Group backdrop removal exceeds work budget");
-        if(q && ag==1 && object_opacity==1 && coverage==255 && mode==EXR_BLEND_NORMAL && !target_state && target->channels==4) {
+      if(!exr_vector_work(work,cost+32+(target_state ? target_state->depth*4 : 0))) return exr_fail(e,EXR_LIMIT,"Group backdrop removal exceeds work budget");
+      if(sl_fast && q && ag>0 && object_opacity==1 && coverage==255) {
+        unsigned char *dst=target->pixels+ty*target->stride+tx*4;
+        if(dst[3]==255) {
+#ifdef EXR_SOFTLIGHT_AVX2
+          if(sl_avx2 && ag<1) {
+            softlight_pixel_avx2(dst,q,ag);
+            continue;
+          }
+#endif
+          double b,s,blend,outv;
+          for(k=0;k<3;k++) {
+            b=exr_byte255[dst[k]];
+            s=ag>=1 ? fmax(0,fmin(1,(double)q[k])) :
+              fmax(0,fmin(1,(q[k]-(1-ag)*b)/ag));
+            blend=soft_light_component(b,s);
+            outv=(1-ag)*b+ag*((1-1.0)*s+1.0*blend);
+            dst[k]=clamp_round_u8(outv*255);
+          }
+          dst[3]=255;continue;
+        }
+      }
+      if(q && ag==1 && object_opacity==1 && coverage==255 && mode==EXR_BLEND_NORMAL && !target_state && target->channels==4) {
           unsigned char *dst=target->pixels+ty*target->stride+tx*4;
           const unsigned char *mask=clip_row ? clip_row+(size_t)origin_x : NULL;
           const unsigned char rgba[4]={unit_byte(q[0]),unit_byte(q[1]),unit_byte(q[2]),255};
@@ -682,10 +1077,26 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
           while(end<last && (!clip_row || clip_row[tx+end-x]==coverage) &&
                 !memcmp(q,q+(end-x)*5,5*sizeof(float)) && !memcmp(dst,dst+(end-x)*4,4)) end++;
           exr_vector_work(work,(end-x-1)*(cost+32));
+          /* Normal compositing back onto the same opaque pixel. Retain
+             the backdrop removal and clamp before applying coverage.
+             Antialiased gray strokes need only one channel on gray paper. */
+          if(mode==EXR_BLEND_NORMAL && dst[3]==255 && !source_state->backdrop_transparent &&
+             source_state->backdrop.stride==target->stride && source_state->backdrop.channels==4) {
+            double a=ag*(object_opacity*coverage/255.);
+            unsigned channels=q[0]==q[1] && q[0]==q[2] && dst[0]==dst[1] && dst[0]==dst[2] ? 1 : 3;
+            for(k=0;k<channels;k++) {
+              double b=exr_byte255[dst[k]];
+              double s=ag>=1 ? unit(q[k]) : unit((q[k]-(1-ag)*b)/ag);
+              dst[k]=clamp_round_u8(((1-a)*b+a*s)*255);
+            }
+            if(channels==1) dst[1]=dst[2]=dst[0];
+            for(size_t j=1;j<end-x;j++) memcpy(dst+j*4,dst,4);
+            x=end-1;continue;
+          }
         }
         read_rgba(target,target_state,tx,ty,back);
         { double initial[4];if(q && ag<1) read_backdrop(source_state,x,y,initial);
-          for(k=0;k<3;k++) rgb[k]=q ? (ag>=1 ? fmax(0,fmin(1,(double)q[k])) : (ag>0 ? fmax(0,fmin(1,(q[k]-(1-ag)*initial[k])/ag)) : 0)) : p[k]/255.; }
+          for(k=0;k<3;k++) rgb[k]=q ? (ag>=1 ? fmax(0,fmin(1,(double)q[k])) : (ag>0 ? fmax(0,fmin(1,(q[k]-(1-ag)*initial[k])/ag)) : 0)) : exr_byte255[p[k]]; }
         ag*=object_opacity*coverage/255.;over_rgba(back,rgb,ag,mode,out);
         write_rgba(target,target_state,tx,ty,out,ag,shape*coverage/255.);
         for(size_t j=1;j<end-x;j++) memcpy(dst+j*4,dst,4);
@@ -706,8 +1117,27 @@ exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,doubl
         x=end-1;
       } else exr_pixel_blend(target,(int)tx,(int)ty,color,coverage,mode);
     }
+    if(clear_source) {
+      unsigned char *row=(unsigned char *)source->pixels+y*source->stride+first*4;
+      size_t bytes=(last-first)*4;
+      if(zero_source_nonzero(row,bytes)) memset(row,0,bytes);
+    }
   }
+  if(source_zeroed) *source_zeroed=clean;
   return EXR_OK;
+}
+exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,
+  const exr_clip_mask *clip,exr_composite_state *target_state,const exr_composite_state *source_state,
+  const exr_layer_damage *damage,int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,exr_error *e) {
+  return composite_frame_impl(target,source,opacity,mode,clip,target_state,source_state,damage,origin_x,origin_y,
+                              work,control,e,0,NULL);
+}
+exr_status exr_composite_frame_zeroed(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,
+  const exr_clip_mask *clip,exr_composite_state *target_state,const exr_composite_state *source_state,
+  const exr_layer_damage *damage,int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,exr_error *e,
+  int *source_zeroed) {
+  return composite_frame_impl(target,source,opacity,mode,clip,target_state,source_state,damage,origin_x,origin_y,
+                              work,control,e,1,source_zeroed);
 }
 
 /* ISO 32000-1 11.6.2: fill+stroke form one transparency element. Each

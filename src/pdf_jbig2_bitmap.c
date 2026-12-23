@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* T.88 6.2, 6.3, 6.6, 6.7 and Annex C. Packed rows, MSB first, one = ink. */
-#include "pdf_jbig2.h"
+#include "pdf_jbig2_mq.h"
 
 static unsigned pixel(const jb_image *im,int64_t x,int64_t y) {
   if((uint64_t)x>=im->w || (uint64_t)y>=im->h) return 0;
@@ -26,7 +26,23 @@ int exr_jb_compose(jb_decoder *d,jb_image *dst,const jb_image *src,unsigned left
   for(unsigned row=0;row<h;row++) {
     const unsigned char *from=src->data+(sy+row)*src->stride;
     unsigned char *to=dst->data+(y0+row)*dst->stride;
-    for(unsigned i=0;i<w;) {
+    unsigned i=0;
+    /* Aligned, disjoint regions can combine complete bytes. Keep the
+       original masked loop for the final partial byte and sliced regions. */
+    if(!((x0|(left+sx))&7) && src->data!=dst->data) {
+      const unsigned char *a=from+((left+sx)>>3);
+      unsigned char *b=to+(x0>>3);
+      unsigned bytes=w>>3;
+      switch(op) {
+        case 0: for(unsigned j=0;j<bytes;j++) b[j]|=a[j]; break;
+        case 1: for(unsigned j=0;j<bytes;j++) b[j]&=a[j]; break;
+        case 2: for(unsigned j=0;j<bytes;j++) b[j]^=a[j]; break;
+        case 3: for(unsigned j=0;j<bytes;j++) b[j]=(unsigned char)~(b[j]^a[j]); break;
+        case 4: memcpy(b,a,bytes); break;
+      }
+      i=bytes*8;
+    }
+    for(;i<w;) {
       unsigned at=x0+i,bit=left+sx+i,shift=at&7,take=8-shift;
       unsigned pair=(unsigned)from[bit>>3]<<8,old=to[at>>3],value,mask;
       if(take>w-i) take=w-i;
@@ -78,12 +94,81 @@ static const sample positions[4][16]={
   {{-3,-1,0},{-2,-1,0},{-1,-1,0},{0,-1,0},{1,-1,0},{0,0,1},
    {-4,0,0},{-3,0,0},{-2,0,0},{-1,0,0}}
 };
+/* Default template 0 samples five bits from y-2, seven from y-1 and
+   four already decoded bits from this row. Zero-pad both row edges. */
+static unsigned row_window(const unsigned char *row,size_t col,size_t stride) {
+  if(!row) return 0;
+  return (col ? (unsigned)row[col-1]<<16 : 0) | ((unsigned)row[col]<<8) |
+         (col+1<stride ? row[col+1] : 0);
+}
+static int blank64(const unsigned char *row,size_t col,size_t stride) {
+  uint64_t bits;
+  if(!row) return 1;
+  memcpy(&bits,row+col,sizeof(bits));
+  return !bits && (!col || !(row[col-1]&7)) &&
+         (col+8==stride || !(row[col+8]&0xe0));
+}
+static void default_row(jb_image *im,unsigned y,jb_mq *mq,unsigned char *cx) {
+  jb_mq q=*mq;
+  unsigned char *out=im->data+y*im->stride;
+  const unsigned char *upper=y>=2 ? out-2*im->stride : NULL,*prior=y ? out-im->stride : NULL;
+  unsigned history=0;
+  for(unsigned x=0;x<im->w;) {
+    unsigned n=im->w-x<8 ? im->w-x : 8;
+    /* T.88 E.1 state 45, MPS 0, Qe 1. If every decision stays in
+       the normalized MPS interval, neither the state nor the byte reader
+       changes. Include three neighboring pixels on each side of the run. */
+    if(!history && n==8 && cx[0]==2*45) {
+      unsigned run=0;
+      if(im->w-x>=64 && q.a>=0x8040 && (q.c>>16)>=64 &&
+         blank64(upper,x/8,im->stride) && blank64(prior,x/8,im->stride)) run=64;
+      else if(q.a>=0x8008 && (q.c>>16)>=8 &&
+              !row_window(upper,x/8,im->stride) && !row_window(prior,x/8,im->stride)) run=8;
+      if(run) {
+        q.a-=run;
+        q.c-=(uint32_t)run<<16;
+        memset(out+x/8,0,run/8);
+        x+=run;
+        continue;
+      }
+    }
+    unsigned hi=row_window(upper,x/8,im->stride);
+    unsigned lo=row_window(prior,x/8,im->stride);
+    if(n==8) {
+      unsigned index;
+#define EXR_JB_DEFAULT_BIT(SHIFT) do { \
+        index=(((hi>>(SHIFT))&31)<<11)|(((lo>>((SHIFT)-1))&127)<<4)|(history&15); \
+        history=(history<<1)|exr_jb_bit(&q,cx+index); \
+      } while(0)
+      EXR_JB_DEFAULT_BIT(13); EXR_JB_DEFAULT_BIT(12);
+      EXR_JB_DEFAULT_BIT(11); EXR_JB_DEFAULT_BIT(10);
+      EXR_JB_DEFAULT_BIT(9);  EXR_JB_DEFAULT_BIT(8);
+      EXR_JB_DEFAULT_BIT(7);  EXR_JB_DEFAULT_BIT(6);
+#undef EXR_JB_DEFAULT_BIT
+      out[x/8]=(unsigned char)history;
+      history&=15;
+      x+=8;
+      continue;
+    }
+    for(unsigned i=0;i<n;i++) {
+      unsigned index=(((hi>>(13-i))&31)<<11)|(((lo>>(12-i))&127)<<4)|(history&15);
+      history=(history<<1)|exr_jb_bit(&q,cx+index);
+    }
+    out[x/8]=(unsigned char)(history<<(8-n));
+    history&=15;
+    x+=n;
+  }
+  *mq=q;
+}
 int exr_jb_generic(jb_decoder *d,jb_image *im,jb_mq *mq,unsigned char *cx,
                    const jb_template *t,int typical,const jb_image *skip) {
   static const unsigned lengths[]={16,13,10,10},sltp[]={0x9b25,0x795,0xe5,0x195};
   static const unsigned extended[]={11,4,2,5,9,12,3,0,0,0,6,10,8,7,1,0};
   unsigned len=lengths[t->templ],carry=0,n=0,ltp=0;
   sample all[16],fresh[16];
+  int packed=!skip && !t->templ && !t->extended &&
+    t->x[0]==3 && t->y[0]==-1 && t->x[1]==-3 && t->y[1]==-1 &&
+    t->x[2]==2 && t->y[2]==-2 && t->x[3]==-2 && t->y[3]==-2;
   if(!exr_jb_charge(d,(uint64_t)im->w*im->h)) return 0;
   /* Reuse context bits from x-1 when adjacent samples are contiguous.
      This works for moved, overlapping and extended AT locations as well. */
@@ -106,6 +191,7 @@ int exr_jb_generic(jb_decoder *d,jb_image *im,jb_mq *mq,unsigned char *cx,
       if(y) memcpy(im->data+y*im->stride,im->data+(y-1)*im->stride,im->stride);
       continue;
     }
+    if(packed) { default_row(im,y,mq,cx); continue; }
     for(unsigned i=0;i<len;i++)
       context|=all[i].weight*pixel(im,all[i].x-1,(int)y+all[i].y);
     for(unsigned x=0;x<im->w;x++) {

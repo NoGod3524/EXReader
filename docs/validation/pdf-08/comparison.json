@@ -1,0 +1,76 @@
+{
+  "engine": "4b840a26e61c9e2c1e7371617e44efb6cdde42c1",
+  "lost": [],
+  "rgba_changed": [],
+  "text_changed": [],
+  "draws_lower": [],
+  "texts_lower": [],
+  "diagnostic": {
+    "files": 1600,
+    "original_failures": 2,
+    "recovered": 0,
+    "remaining": 2,
+    "rendered": 1598,
+    "pages": 29719,
+    "draws": [
+      29717,
+      29717
+    ],
+    "texts": [
+      29718,
+      29718
+    ],
+    "replacement": [
+      270160,
+      270160
+    ]
+  },
+  "holdout": {
+    "files": 400,
+    "original_failures": 6,
+    "recovered": 1,
+    "remaining": 5,
+    "rendered": 395,
+    "pages": 6526,
+    "draws": [
+      6501,
+      6504
+    ],
+    "texts": [
+      6523,
+      6526
+    ],
+    "replacement": [
+      30344,
+      30344
+    ]
+  },
+  "all": {
+    "files": 2000,
+    "original_failures": 8,
+    "recovered": 1,
+    "remaining": 7,
+    "rendered": 1993,
+    "pages": 36245,
+    "draws": [
+      36218,
+      36221
+    ],
+    "texts": [
+      36241,
+      36244
+    ],
+    "replacement": [
+      300504,
+      300504
+    ]
+  },
+  "first_draw_error": {
+    "PDF stream filter or parameter shape is not implemented": 2,
+    "Vector raster work budget exceeded": 1,
+    "PDF content operation budget exceeded": 1,
+    "PDF decoded stream cache budget exceeded": 1,
+    "Oversized PDF image requires 8-bit gray or RGB samples": 1,
+    "PDF decompression work budget exceeded": 1
+  }
+}

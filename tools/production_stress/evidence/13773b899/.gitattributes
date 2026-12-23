@@ -1,0 +1,2 @@
+*/process.csv -text whitespace=cr-at-eol
+*/samples.jsonl -text whitespace=cr-at-eol

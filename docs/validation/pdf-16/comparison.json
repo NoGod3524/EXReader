@@ -1,0 +1,79 @@
+{
+  "engine": "75d15f914f0322f6064c325a596d09a2796f41e6",
+  "lost": [],
+  "rgba_changed": [],
+  "text_changed": [],
+  "draws_lower": [],
+  "texts_lower": [],
+  "diagnostic": {
+    "files": 1600,
+    "original_failures": 9,
+    "recovered": 4,
+    "remaining": 5,
+    "rendered": 1595,
+    "pages": 29719,
+    "draws": [
+      29703,
+      29713
+    ],
+    "texts": [
+      29716,
+      29717
+    ],
+    "replacement": [
+      270160,
+      270160
+    ]
+  },
+  "holdout": {
+    "files": 400,
+    "original_failures": 7,
+    "recovered": 1,
+    "remaining": 6,
+    "rendered": 394,
+    "pages": 6526,
+    "draws": [
+      6500,
+      6501
+    ],
+    "texts": [
+      6523,
+      6523
+    ],
+    "replacement": [
+      30344,
+      30344
+    ]
+  },
+  "all": {
+    "files": 2000,
+    "original_failures": 16,
+    "recovered": 5,
+    "remaining": 11,
+    "rendered": 1989,
+    "pages": 36245,
+    "draws": [
+      36203,
+      36214
+    ],
+    "texts": [
+      36239,
+      36240
+    ],
+    "replacement": [
+      300504,
+      300504
+    ]
+  },
+  "first_draw_error": {
+    "PDF decompression work budget exceeded": 2,
+    "PDF stream filter or parameter shape is not implemented": 2,
+    "Unknown PDF composite Encoding CMap": 1,
+    "Vector raster work budget exceeded": 1,
+    "Paint source work budget exceeded": 1,
+    "PDF content operation budget exceeded": 1,
+    "PDF decoded stream cache budget exceeded": 1,
+    "Oversized PDF image requires 8-bit gray or RGB samples": 1,
+    "PDF integer exceeds signed 64-bit range": 1
+  }
+}

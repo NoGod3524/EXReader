@@ -2,10 +2,105 @@
 #include "base_internal.h"
 #include "css_internal.h"
 #include <ctype.h>
+#ifdef _WIN32
+#include <windows.h>
+typedef struct { void *pixels; size_t bytes; unsigned active; uint64_t used; } exr_output_slot;
+#define EXR_OUTPUT_SLOTS 8
+#define EXR_OUTPUT_IDLE 2
+#define EXR_OUTPUT_IDLE_BYTES ((size_t)16*1024*1024)
+static SRWLOCK exr_output_lock=SRWLOCK_INIT;
+static exr_output_slot exr_output_slots[EXR_OUTPUT_SLOTS];
+static uint64_t exr_output_clock;
+static void exr_output_trim_locked(void) {
+  for(;;) {
+    unsigned idle=0,oldest=(unsigned)-1; size_t bytes=0;
+    for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
+      exr_output_slot *s=&exr_output_slots[i];
+      if(!s->pixels || s->active) continue;
+      idle++;
+      if(s->bytes>SIZE_MAX-bytes) bytes=SIZE_MAX;
+      else bytes+=s->bytes;
+      if(oldest==(unsigned)-1 || s->used<exr_output_slots[oldest].used) oldest=i;
+    }
+    if((idle<=EXR_OUTPUT_IDLE && bytes<=EXR_OUTPUT_IDLE_BYTES) || oldest==(unsigned)-1) return;
+    VirtualFree(exr_output_slots[oldest].pixels,0,MEM_RELEASE);
+    exr_output_slots[oldest]=(exr_output_slot){0};
+  }
+}
+void *exr_output_bitmap_alloc(size_t size) {
+  if(!size) return NULL;
+  AcquireSRWLockExclusive(&exr_output_lock);
+  unsigned empty=EXR_OUTPUT_SLOTS;
+  for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
+    exr_output_slot *s=&exr_output_slots[i];
+    if(s->pixels && !s->active && s->bytes==size) {
+      s->active=1; s->used=++exr_output_clock; void *p=s->pixels;
+      ReleaseSRWLockExclusive(&exr_output_lock); return p;
+    }
+    if(!s->pixels && empty==EXR_OUTPUT_SLOTS) empty=i;
+  }
+  if(empty==EXR_OUTPUT_SLOTS) { ReleaseSRWLockExclusive(&exr_output_lock); return malloc(size); }
+  void *pixels=VirtualAlloc(NULL,size,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+  if(pixels) {
+    exr_output_slots[empty]=(exr_output_slot){pixels,size,1,++exr_output_clock};
+  }
+  ReleaseSRWLockExclusive(&exr_output_lock);
+  return pixels ? pixels : NULL;
+}
+int exr_output_bitmap_release(void *pixels) {
+  if(!pixels) return 0;
+  AcquireSRWLockExclusive(&exr_output_lock);
+  for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
+    exr_output_slot *s=&exr_output_slots[i];
+    if(s->pixels==pixels) {
+      if(s->active) { s->active=0; s->used=++exr_output_clock; exr_output_trim_locked(); }
+      ReleaseSRWLockExclusive(&exr_output_lock); return 1;
+    }
+  }
+  ReleaseSRWLockExclusive(&exr_output_lock);
+  return 0;
+}
+void exr_output_bitmap_shutdown(void) {
+  AcquireSRWLockExclusive(&exr_output_lock);
+  for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
+    exr_output_slot *s=&exr_output_slots[i];
+    if(s->pixels) VirtualFree(s->pixels,0,MEM_RELEASE);
+    *s=(exr_output_slot){0};
+  }
+  exr_output_clock=0;
+  ReleaseSRWLockExclusive(&exr_output_lock);
+}
+size_t exr_output_bitmap_idle_bytes(void) {
+  size_t bytes=0;
+  AcquireSRWLockShared(&exr_output_lock);
+  for(unsigned i=0;i<EXR_OUTPUT_SLOTS;i++) {
+    const exr_output_slot *s=&exr_output_slots[i];
+    if(!s->pixels || s->active) continue;
+    if(s->bytes>SIZE_MAX-bytes) bytes=SIZE_MAX;
+    else bytes+=s->bytes;
+  }
+  ReleaseSRWLockShared(&exr_output_lock);
+  return bytes;
+}
+/* The pool lock serializes exported allocation/release; per-thread loader
+   callbacks are disabled. Unload releases pooled storage after callers have
+   joined; process exit already returns it to the OS. */
+BOOL WINAPI DllMain(HINSTANCE instance,DWORD reason,LPVOID reserved) {
+  if(reason==DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(instance);
+  else if(reason==DLL_PROCESS_DETACH && !reserved) exr_output_bitmap_shutdown();
+  return TRUE;
+}
+#else
+void *exr_output_bitmap_alloc(size_t size) { return size ? malloc(size) : NULL; }
+int exr_output_bitmap_release(void *pixels) { (void)pixels; return 0; }
+void exr_output_bitmap_shutdown(void) {}
+size_t exr_output_bitmap_idle_bytes(void) { return 0; }
+#endif
 exr_status exr_fail(exr_error *e, exr_status code, const char *fmt, ...) {
   if (e) {
     va_list args;
     e->code = code;
+    if (!*fmt) { e->message[0] = 0; return code; }
     va_start(args, fmt);
     vsnprintf(e->message, sizeof(e->message), fmt, args);
     va_end(args);
@@ -216,7 +311,7 @@ int exr_uri_path(exr_buffer *b, const char *s) {
   }
   return 1;
 }
-int exr_uri_decode(const char *s, size_t n, char out[2048]) {
+static int decode_uri(const char *s, size_t n, char out[2048], int zip_name) {
   size_t i, used = 0, at = 0;
   uint32_t cp;
   if (n >= 2048)
@@ -232,6 +327,10 @@ int exr_uri_decode(const char *s, size_t n, char out[2048]) {
       c = (unsigned char)s[++i];
       b = (unsigned)(isdigit(c) ? c - '0' : tolower(c) - 'a' + 10);
       c = (unsigned char)(a * 16 + b);
+      if (zip_name && c == '\n') {
+        out[used++] = '\n';
+        continue;
+      }
     }
     if (c < 32 || c == 127)
       return 0;
@@ -243,12 +342,15 @@ int exr_uri_decode(const char *s, size_t n, char out[2048]) {
       return 0;
   return 1;
 }
-int exr_resolve_path(const char *base, const char *href, char out[2048]) {
+int exr_uri_decode(const char *s, size_t n, char out[2048]) {
+  return decode_uri(s, n, out, 0);
+}
+static int resolve_path(const char *base, const char *href, char out[2048], int zip_name) {
   char joined[2048], decoded[2048];
   size_t len = 0, i, used = 0, segments[256], depth = 0;
   size_t href_size = strcspn(href, "#");
   const char *slash = strrchr(base, '/');
-  if (memchr(href, '?', href_size) || !exr_uri_decode(href, href_size, decoded) || decoded[0] == '/' ||
+  if (memchr(href, '?', href_size) || !decode_uri(href, href_size, decoded, zip_name) || decoded[0] == '/' ||
       strchr(decoded, ':') || strchr(decoded, '\\'))
     return 0;
   if (!decoded[0])
@@ -284,6 +386,12 @@ int exr_resolve_path(const char *base, const char *href, char out[2048]) {
   }
   out[used] = 0;
   return used > 0;
+}
+int exr_resolve_path(const char *base, const char *href, char out[2048]) {
+  return resolve_path(base, href, out, 0);
+}
+int exr_epub_zip_path(const char *base, const char *href, char out[2048]) {
+  return resolve_path(base, href, out, 1) && strchr(out, '\n') != NULL;
 }
 /* Find a delimiter outside strings/functions. Unsupported constructs are skipped as units. */
 size_t exr_css_delimiter(const char *s, size_t n, char wanted) {

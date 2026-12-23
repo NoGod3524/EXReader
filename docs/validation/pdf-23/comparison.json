@@ -1,0 +1,83 @@
+{
+  "engine": "66914b4c53a628807d0a9bed1c7df2075097448e",
+  "lost": [],
+  "rgba_changed": [],
+  "text_changed": [],
+  "draws_lower": [],
+  "texts_lower": [],
+  "diagnostic": {
+    "files": 1600,
+    "original_failures": 15,
+    "recovered": 6,
+    "remaining": 9,
+    "rendered": 1591,
+    "pages": 29719,
+    "draws": [
+      29672,
+      29703
+    ],
+    "texts": [
+      29690,
+      29716
+    ],
+    "replacement": [
+      270092,
+      270160
+    ]
+  },
+  "holdout": {
+    "files": 400,
+    "original_failures": 8,
+    "recovered": 1,
+    "remaining": 7,
+    "rendered": 393,
+    "pages": 6526,
+    "draws": [
+      6499,
+      6500
+    ],
+    "texts": [
+      6522,
+      6523
+    ],
+    "replacement": [
+      30240,
+      30344
+    ]
+  },
+  "all": {
+    "files": 2000,
+    "original_failures": 23,
+    "recovered": 7,
+    "remaining": 16,
+    "rendered": 1984,
+    "pages": 36245,
+    "draws": [
+      36171,
+      36203
+    ],
+    "texts": [
+      36212,
+      36239
+    ],
+    "replacement": [
+      300332,
+      300504
+    ]
+  },
+  "first_draw_error": {
+    "PDF group blending space must be a device space": 2,
+    "PDF decompression work budget exceeded": 2,
+    "PDF stream filter or parameter shape is not implemented": 2,
+    "Unknown PDF composite Encoding CMap": 1,
+    "PDF page font cache exceeds 128 fonts": 1,
+    "Vector raster work budget exceeded": 1,
+    "Paint source work budget exceeded": 1,
+    "PDF content operation budget exceeded": 1,
+    "PDF decoded stream cache budget exceeded": 1,
+    "Oversized PDF image requires 8-bit gray or RGB samples": 1,
+    "Only isolated PDF groups may specify a different blending space": 1,
+    "PDF integer exceeds signed 64-bit range": 1,
+    "PDF path coordinate budget exceeded": 1
+  }
+}

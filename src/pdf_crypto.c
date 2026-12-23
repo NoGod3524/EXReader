@@ -15,6 +15,68 @@ void exr_pdf_secret_clear(void *data,size_t size) {
 #else
 #include "pdf_saslprep_data.h"
 #endif
+#ifdef _WIN32
+#include <windows.h>
+#include <bcrypt.h>
+#endif
+#ifdef _WIN32
+typedef NTSTATUS (WINAPI *exr_bcrypt_open_fn)(BCRYPT_ALG_HANDLE *,LPCWSTR,LPCWSTR,ULONG);
+typedef NTSTATUS (WINAPI *exr_bcrypt_create_fn)(BCRYPT_ALG_HANDLE,BCRYPT_HASH_HANDLE *,PUCHAR,ULONG,PUCHAR,ULONG,ULONG);
+typedef NTSTATUS (WINAPI *exr_bcrypt_hash_fn)(BCRYPT_HASH_HANDLE,PUCHAR,ULONG,ULONG);
+typedef NTSTATUS (WINAPI *exr_bcrypt_finish_fn)(BCRYPT_HASH_HANDLE,PUCHAR,ULONG,ULONG);
+typedef NTSTATUS (WINAPI *exr_bcrypt_destroy_fn)(BCRYPT_HASH_HANDLE);
+typedef NTSTATUS (WINAPI *exr_bcrypt_close_fn)(BCRYPT_ALG_HANDLE);
+typedef struct {
+  HMODULE module;
+  exr_bcrypt_open_fn open;
+  exr_bcrypt_create_fn create;
+  exr_bcrypt_hash_fn hash;
+  exr_bcrypt_finish_fn finish;
+  exr_bcrypt_destroy_fn destroy;
+  exr_bcrypt_close_fn close;
+} exr_cng_api;
+/* Load the optional system provider for one password attempt and release
+   every handle and module reference before returning. No process-global
+   handle survives DLL unload, and machines without bcrypt keep Mbed TLS. */
+static int exr_cng_load(exr_cng_api *api) {
+  memset(api,0,sizeof(*api));
+  HMODULE module=LoadLibraryW(L"bcrypt.dll");
+  if(!module) return 0;
+  union { FARPROC proc; exr_bcrypt_open_fn fn; } uo;
+  union { FARPROC proc; exr_bcrypt_create_fn fn; } uc;
+  union { FARPROC proc; exr_bcrypt_hash_fn fn; } uh;
+  union { FARPROC proc; exr_bcrypt_finish_fn fn; } uf;
+  union { FARPROC proc; exr_bcrypt_destroy_fn fn; } ud;
+  union { FARPROC proc; exr_bcrypt_close_fn fn; } ux;
+  uo.proc=GetProcAddress(module,"BCryptOpenAlgorithmProvider");
+  uc.proc=GetProcAddress(module,"BCryptCreateHash");
+  uh.proc=GetProcAddress(module,"BCryptHashData");
+  uf.proc=GetProcAddress(module,"BCryptFinishHash");
+  ud.proc=GetProcAddress(module,"BCryptDestroyHash");
+  ux.proc=GetProcAddress(module,"BCryptCloseAlgorithmProvider");
+  if(!uo.fn || !uc.fn || !uh.fn || !uf.fn || !ud.fn || !ux.fn) {
+    FreeLibrary(module);
+    return 0;
+  }
+  api->module=module; api->open=uo.fn; api->create=uc.fn; api->hash=uh.fn;
+  api->finish=uf.fn; api->destroy=ud.fn; api->close=ux.fn;
+  return 1;
+}
+static void exr_cng_unload(exr_cng_api *api) {
+  if(api->module) FreeLibrary(api->module);
+  memset(api,0,sizeof(*api));
+}
+static int exr_cng_hash(const exr_cng_api *api,BCRYPT_ALG_HANDLE alg,
+                        const unsigned char *data,size_t size,unsigned char *out,unsigned out_size) {
+  BCRYPT_HASH_HANDLE hash=NULL; NTSTATUS status;
+  if(!api || !alg || !api->create) return 0;
+  if(api->create(alg,&hash,NULL,0,NULL,0,0)<0) return 0;
+  status=api->hash(hash,(PUCHAR)data,(ULONG)size,0);
+  if(status>=0) status=api->finish(hash,out,out_size,0);
+  api->destroy(hash);
+  return status>=0;
+}
+#endif
 
 static unsigned prep_flag(uint32_t cp) {
   size_t lo=0,hi=sizeof(prep_flags)/sizeof(*prep_flags);
@@ -183,26 +245,57 @@ static int aes_cbc(const unsigned char *key,unsigned bits,int encrypt,unsigned c
   mbedtls_aes_context ctx; int result; mbedtls_aes_init(&ctx);
   result=encrypt ? mbedtls_aes_setkey_enc(&ctx,key,bits) : mbedtls_aes_setkey_dec(&ctx,key,bits);
   if(!result) result=mbedtls_aes_crypt_cbc(&ctx,encrypt ? MBEDTLS_AES_ENCRYPT : MBEDTLS_AES_DECRYPT,size,iv,data,data);
-  mbedtls_aes_free(&ctx); return result;
+  mbedtls_aes_free(&ctx);
+  return result;
 }
 static exr_status modern_hash(unsigned revision,const unsigned char *password,size_t size,const unsigned char salt[8],
   const unsigned char *user,unsigned char out[32],const exr_control *control,exr_error *e) {
   unsigned char block[64*(127+64+48)],k[64],iv[16]; size_t us=user ? 48 : 0,n=size+8+us,kn=32,round,i; int result;
   exr_status status=EXR_OK;
+#ifdef _WIN32
+  exr_cng_api cng;
+  BCRYPT_ALG_HANDLE cng_alg[3]={0};
+  int cng_ready=0;
+  memset(&cng,0,sizeof(cng));
+#endif
   memcpy(block,password,size); memcpy(block+size,salt,8); if(us) memcpy(block+size+8,user,us);
   result=mbedtls_sha256(block,n,k,0);
+#ifdef _WIN32
+  if(revision>=6 && exr_cng_load(&cng)) {
+    cng_ready=cng.open(&cng_alg[0],BCRYPT_SHA256_ALGORITHM,NULL,0)>=0 &&
+              cng.open(&cng_alg[1],BCRYPT_SHA384_ALGORITHM,NULL,0)>=0 &&
+              cng.open(&cng_alg[2],BCRYPT_SHA512_ALGORITHM,NULL,0)>=0;
+  }
+#endif
   if(revision>=6) for(round=0;!result && round<288;round++) {
     unsigned sum=0; status=exr_control_cancel(control,e); if(status!=EXR_OK) goto done;
     n=size+kn+us; memcpy(block,password,size); memcpy(block+size,k,kn); if(us) memcpy(block+size+kn,user,us);
     for(i=1;i<64;i++) memcpy(block+i*n,block,n);
     memcpy(iv,k+16,16); result=aes_cbc(k,128,1,iv,block,n*64); if(result) break;
     for(i=0;i<16;i++) sum+=block[i];
-    if(sum%3==0) { kn=32; result=mbedtls_sha256(block,n*64,k,0); }
-    else { kn=sum%3==1 ? 48 : 64; result=mbedtls_sha512(block,n*64,k,kn==48); }
+    if(sum%3==0) {
+      kn=32;
+#ifdef _WIN32
+      if(cng_ready && exr_cng_hash(&cng,cng_alg[0],block,n*64,k,32)) result=0;
+      else
+#endif
+      result=mbedtls_sha256(block,n*64,k,0);
+    } else {
+      kn=sum%3==1 ? 48 : 64;
+#ifdef _WIN32
+      result=cng_ready ? (exr_cng_hash(&cng,kn==48 ? cng_alg[1] : cng_alg[2],block,n*64,k,kn) ? 0 : -1) : -1;
+      if(result)
+#endif
+      result=mbedtls_sha512(block,n*64,k,kn==48);
+    }
     if(round>=63 && block[n*64-1]<=round+1-32) break;
   }
   if(!result) memcpy(out,k,32); else status=exr_fail(e,EXR_FORMAT,"PDF password digest failed");
 done:
+#ifdef _WIN32
+  for(i=0;i<3;i++) if(cng_alg[i]) cng.close(cng_alg[i]);
+  exr_cng_unload(&cng);
+#endif
   exr_pdf_secret_clear(block,sizeof(block)); exr_pdf_secret_clear(k,sizeof(k)); exr_pdf_secret_clear(iv,sizeof(iv)); return status;
 }
 static exr_status modern_auth(exr_pdf_crypt *c,const unsigned char *password,size_t size,const unsigned char *o,const unsigned char *u,
@@ -241,8 +334,15 @@ static int entry(exr_pdf_file *f,uint32_t d,const char *name,unsigned char *out,
   uint32_t id; const exr_pdf_value *v; const unsigned char *p; size_t n;
   if(get(f,d,name,&id,e)!=EXR_OK) return 0;
   v=exr_pdf_value_at(f,id); p=exr_pdf_bytes(f,id,&n);
-  if(!v || v->kind!=EXR_PDF_STRING || !p || n!=size) return 0;
-  memcpy(out,p,n); return 1;
+  if(!v || v->kind!=EXR_PDF_STRING || !p) return 0;
+  if(n!=size) {
+    /* Some AES-256 writers serialize O and U in zero-filled 127-byte
+       buffers. Only the 48-byte record participates in authentication.
+       Keep every other field and all nonzero extensions strict. */
+    if(size!=48 || n!=127 || (strcmp(name,"O") && strcmp(name,"U"))) return 0;
+    for(size_t i=size;i<n;i++) if(p[i]) return 0;
+  }
+  memcpy(out,p,size); return 1;
 }
 exr_status exr_pdf_crypt_filter(exr_pdf_file *f,uint32_t dict,uint32_t name,const exr_pdf_crypt *c,exr_crypt_method *method,exr_error *e) {
   uint32_t cf,id,type,event; char key[128]; const unsigned char *p; size_t n; int64_t length;

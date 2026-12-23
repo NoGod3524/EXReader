@@ -154,11 +154,51 @@ static void container_tests(void) {
   CHECK(exr_epub_validate_memory(NULL, 0, &error) == EXR_ARGUMENT);
   CHECK(exr_epub_validate(NULL, &error) == EXR_ARGUMENT);
 }
+static void preview_case(const char *encoding, const char *href, const char *member,
+                         const char *body, exr_status expected) {
+  mz_zip_archive z = {0};
+  char opf[512];
+  void *data = NULL;
+  size_t n, len;
+  exr_document *d = NULL;
+  snprintf(opf, sizeof(opf), "<?xml version='1.0' encoding='%s' standalone='yes'?>"
+    "<package><manifest><item id='main' href='%s' media-type='application/xhtml+xml'/>"
+    "</manifest><spine><itemref idref='main'/></spine></package>", encoding, href);
+  CHECK(mz_zip_writer_init_heap(&z, 0, 0));
+  add(&z, "mimetype", "application/epub+zip", 0);
+  add(&z, "META-INF/container.xml", container, 0);
+  add(&z, "OPS/book.opf", opf, 0);
+  add(&z, member, body, 0);
+  CHECK(mz_zip_writer_finalize_heap_archive(&z, &data, &n));
+  CHECK(mz_zip_writer_end(&z));
+  CHECK(exr_document_open_memory(EXR_EPUB_TEXT, data, n, &d, &error) == expected);
+  if (expected == EXR_OK) {
+    CHECK(!strcmp(exr_document_text(d, &len), "One two\nThree"));
+    exr_document_free(d);
+    d = NULL;
+    CHECK(exr_document_open_memory(EXR_EPUB, data, n, &d, &error) == EXR_OK);
+    CHECK(!strcmp(exr_document_text(d, &len), "One two\nThree"));
+    exr_document_free(d);
+    CHECK(exr_epub_validate_memory(data, n, &error) == EXR_FORMAT);
+  } else CHECK(!d);
+  mz_free(data);
+}
+static void preview_tests(void) {
+  const char *body = "<?xml version='1.0' encoding='utf8'?><html><head><title>Title</title></head><body><p>One\n<b>two</b>"
+    "<span hidden='hidden'>gone</span></p><p>Three</p></body></html>";
+  preview_case("UTF8", "m%0Aain", "OPS/m\nain", body, EXR_OK);
+  preview_case("UTF-8", "m%0Aain", "OPS/main", body, EXR_FORMAT);
+  preview_case("UTF-8", "m%0Dain", "OPS/m\rain", body, EXR_FORMAT);
+  preview_case("UTF-8", "../../m%0Aain", "m\nain", body, EXR_FORMAT);
+  preview_case("UTF-8", "main", "OPS/main", "<html><p></html>", EXR_FORMAT);
+  preview_case("UTF-8", "main", "OPS/main", "<!DOCTYPE html [<!ENTITY x 'x'>]><html/>", EXR_FORMAT);
+  preview_case("UTF8x", "main", "OPS/main", body, EXR_FORMAT);
+}
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   if (!strcmp(argv[1], "mimetype")) mimetype_tests();
   else if (!strcmp(argv[1], "directory")) directory_tests();
-  else if (!strcmp(argv[1], "container")) container_tests();
+  else if (!strcmp(argv[1], "container")) { container_tests(); preview_tests(); }
   else CHECK(0);
   puts("strict/tolerant EPUB checks passed");
   return 0;

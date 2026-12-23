@@ -88,6 +88,20 @@ int main(int argc,char **argv) {
   CHECK(argc==2); snprintf(path,sizeof(path),"%s/pdf-graphics.pdf",argv[1]); input=fopen(path,"rb"); CHECK(input && !fseek(input,0,SEEK_END)); length=ftell(input); CHECK(length>0); rewind(input); data=malloc((size_t)length);
   CHECK(data && fread(data,1,(size_t)length,input)==(size_t)length); fclose(input); OK(exr_pdf_open(data,(size_t)length,&file,&error));
   OK(exr_pdf_pages(file,&pages,&count,&error)); CHECK(count==1); resources=pages[0].resources;
+  {
+    /* Identical stroke programs must use the live CTM and line width. */
+    run(file,resources,
+      "q 1 0 0 1 1 2 cm /DeviceGray CS 0 SCN 1 j 1 J 0 0 m 3 0 l S Q "
+      "q 2 w 1 0 0 1 2 5 cm /DeviceGray CS 0 SCN 1 j 1 J 0 0 m 3 0 l S Q",NULL,&r);
+    CHECK(r.paths==2 && r.saves==2 && r.restores==2 && r.last.paint.line.width==2);
+    CHECK(r.last.paint.matrix[4]==2 && r.last.paint.matrix[5]==5);
+    pixel(&r,3,5,0,0,0); release(&r);
+    const char bad[]="1 0 0 1 0 0 cm /DeviceGray CS 0 SCN 1 j 1 J 0 0 m 3 0 l S "
+                     "1 0 0 1 0 0 cm /DeviceGray CS 0 SCN 1 j 1 J 0 0 m 3 0 l SX";
+    exr_pdf_draw_callbacks cb=callbacks(); reset(&r);
+    CHECK(exr_pdf_draw_ops(file,resources,bad,sizeof(bad)-1,NULL,&cb,&r,NULL,&error)==EXR_FORMAT);
+    CHECK(r.paths==1); release(&r);
+  }
   { exr_pdf_page_content content={0}; exr_pdf_draw_callbacks cb=callbacks(); reset(&r); OK(exr_pdf_content(file,pages[0].contents,&content,&error)); OK(exr_pdf_draw_ops(file,resources,content.data,content.size,NULL,&cb,&r,NULL,&error)); free(content.owned);
     pixel(&r,0,0,255,255,255); pixel(&r,1,1,255,0,0); pixel(&r,2,2,0,0,255); pixel(&r,5,5,255,0,0); release(&r);
   }
@@ -102,6 +116,11 @@ int main(int argc,char **argv) {
   run(file,resources,"1 1 m 2 3 4 5 v 6 7 2 1 y S",NULL,&r);
   CHECK(r.last.count==3 && r.segments[1].points[0].x==1 && r.segments[1].points[1].x==2 && r.segments[1].points[2].x==4 && r.segments[2].points[1].x==2); release(&r);
   run(file,resources,"1 1 m 5 1 l 3 5 l b*",NULL,&r); CHECK(r.last.flags==(EXR_PDF_FILL|EXR_PDF_STROKE) && r.last.rule==EXR_VECTOR_EVENODD && r.segments[3].verb==EXR_VECTOR_CLOSE); release(&r);
+  run(file,resources,"1 1 m 5 1 l 3 5 l B*",NULL,&r); CHECK(r.last.flags==(EXR_PDF_FILL|EXR_PDF_STROKE) && r.last.rule==EXR_VECTOR_EVENODD && r.last.count==3); release(&r);
+  run(file,resources,"1 0 0 rg 1 1 6 6 re 2 2 2 2 re f*",NULL,&r);
+  pixel(&r,1,1,255,0,0); pixel(&r,3,3,255,255,255); release(&r);
+  run(file,resources,"/RgbAlias cs 1 0 0 sc q 0 1 0 sc Q 1 1 2 2 re f",NULL,&r);
+  pixel(&r,1,1,255,0,0); release(&r);
   run(file,resources,"/A gs /RgbAlias cs 1 0 0 sc 1 1 2 2 re f",NULL,&r);
   pixel(&r,1,1,255,127,127); CHECK(r.last.paint.line.width==2 && r.last.paint.line.cap==EXR_VECTOR_SQUARE && r.last.paint.line.join==EXR_VECTOR_BEVEL && r.last.paint.line.miter_limit==3 && r.last.paint.dash_count==2 && r.dashes[0]==2 && r.dashes[1]==1 && r.last.paint.stroke.alpha==.25); release(&r);
   run(file,resources,"0 1 0 0 k 1 1 2 2 re f",NULL,&r); pixel(&r,1,1,255,0,255); CHECK(r.last.paint.fill.space==EXR_PDF_DEVICE_CMYK && r.last.paint.fill.values[1]==1); release(&r);

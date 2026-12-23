@@ -9,6 +9,7 @@
 #include "canvas_internal.h"
 #include "pdf_face_internal.h"
 #include "icc_internal.h"
+#include "pixels_internal.h"
 #include <float.h>
 #ifdef EXR_ENABLE_DIAG_BENCH
 #include <stdio.h>
@@ -30,15 +31,25 @@ _Thread_local double diag_source_ms,diag_mask_ms,diag_image_ms;
 _Thread_local size_t diag_sources,diag_masks;
 _Thread_local FILE *exr_pdf_diag_trace;
 #endif
-typedef struct { const exr_pdf_font *key; exr_pdf_face *face; } paint_face;
-/* Simple fonts have a fixed glyph name and advance for each byte. Keep
-   their untransformed outlines local to one paint operation. */
+typedef struct { const exr_pdf_font *key; exr_pdf_face *face; unsigned char geometric; } paint_face;
+/* Simple fonts have a fixed glyph name and advance for each byte.
+   Only untransformed outline commands are reusable across pages. */
 typedef struct {
   exr_vector_segment *segments;
   size_t count,work;
   unsigned key;
+  uint32_t dictionary;
+  size_t face_bytes;
+  double width;
 } paint_outline;
-#define OUTLINE_SLOTS 128u
+#define OUTLINE_SLOTS 512u
+#define BOOK_BITS 10u
+#define BOOK_OUTLINES (1u<<BOOK_BITS)
+static void free_book_outlines(void *data) {
+  paint_outline *entries=data;
+  if(entries) for(size_t i=0;i<BOOK_OUTLINES;i++) free(entries[i].segments);
+  free(entries);
+}
 typedef struct { unsigned char *pixels;size_t bytes; } paint_mask;
 /* Pattern colours have a resource identity as well as components. Keep the
    two selectors local to each content stream and its q/Q frames. The ordinary
@@ -59,13 +70,25 @@ typedef struct {
   pattern_pair current,saved[128];
   size_t depth;
 } pattern_scope;
+typedef struct {
+  double sx,sy;
+  unsigned key,w,h;
+  uint32_t dictionary;
+  int left,top;
+  unsigned char pixels[256];
+} small_glyph;
 struct pdf_painter {
-  exr_draw_sink_ex sink; FT_Library library; exr_pdf_program_fn program; void *program_context; const exr_control *control; exr_raster_work *work;
+  small_glyph *glyphs;
+  small_glyph *local_glyphs;
+  exr_pdf_shape_cache *shapes;
+  unsigned shapes_shared;
+  void **face_storage;
+  exr_draw_sink_ex sink; exr_pdf_font_session font_session; exr_pdf_program_fn program; void *program_context; const exr_control *control; exr_raster_work *work;
   exr_icc *cmyk_profile;
   void **borrowed_slot;
   exr_pdf_file *file; /* mask rendering needs the object arena */
-  size_t font_count,font_bytes,layer_budget; paint_face fonts[128];
-  paint_outline *outlines;
+  size_t font_count,font_bytes,layer_budget,last_font; paint_face fonts[128];
+  paint_outline *outlines,*book_outlines,*local_outlines;
   paint_mask group_masks[32];size_t group_depth,*mask_bytes;
   exr_canvas *bitmap_canvas;
   paint_mask cached_mask;
@@ -74,13 +97,31 @@ struct pdf_painter {
   size_t mask_work;
   double mask_matrix[6];
   unsigned char text_coverage[8][256];
+  struct { double values[3]; const unsigned char *coverage; unsigned space; uint32_t color; } glyph_ink;
+  struct { double sx,sy,y; uint32_t dictionary; unsigned py4,base_hash,valid; int qy,oy; } glyph_run;
+  struct { double ink[4]; unsigned intent,valid; uint32_t rgb; } display_ink;
   pdf_painter *parent;
   pattern_scope *patterns;
   void *reader;
   double initial[6],clip_matrix[6];
   uint32_t tile;
   size_t tile_bytes;
+  struct { uint32_t id,resources; unsigned char rgba[4]; } dots[16];
+  unsigned dot_count;
+  struct {
+    uint32_t base,resources;
+    size_t count;
+    double components[EXR_PDF_MAX_COLORANTS],rgb[3];
+  } tint[4];
 };
+static paint_outline *book_outline_cache(pdf_painter *r) {
+  if(!r->book_outlines) {
+    void **slot=exr_pdf_outline_cache_slot(r->file,free_book_outlines);
+    if(slot && !*slot) *slot=calloc(BOOK_OUTLINES,sizeof(paint_outline));
+    if(slot) r->book_outlines=*slot;
+  }
+  return r->book_outlines;
+}
 /* exr_pdf_content_ops_resources receives the walker's private reader, not
    its drawing context. Bind the two for this synchronous visit only. Nested
    rasterizers push their own binding; unrelated text walks and mask probes
@@ -153,11 +194,23 @@ static exr_status pattern_select(pattern_scope *scope,pattern_color *color,exr_p
   double components[EXR_PDF_MAX_COLORANTS]={0};
   for(size_t i=0;i+1<n;i++) if(!pattern_number(arena,args[i],components+i))
     return exr_fail(e,EXR_FORMAT,"Invalid PDF pattern component");
+  unsigned slot=color->id%4;
+  for(unsigned i=0;i<4;i++) if(r->tint[i].count==n && r->tint[i].base==color->base && r->tint[i].resources==color->resources &&
+     !memcmp(components,r->tint[i].components,(n-1)*sizeof(double))) {
+    memcpy(color->rgb,r->tint[i].rgb,sizeof(r->tint[slot].rgb));
+    return EXR_OK;
+  }
   status=exr_pdf_colorspace_open(r->file,color->base,r->file,color->resources,r->control,&space,e);
   if(status!=EXR_OK) return status;
   if(n-1!=exr_pdf_colorspace_components(space)) status=exr_fail(e,EXR_FORMAT,"Wrong PDF pattern component count");
   else if(!exr_vector_work(r->work,exr_pdf_colorspace_cost(space))) status=exr_fail(e,EXR_LIMIT,"PDF pattern color work limit");
   else status=exr_pdf_colorspace_rgb(space,components,color->rgb,e);
+  if(status==EXR_OK) {
+    if(r->tint[slot].count) slot=(slot+1)%4;
+    r->tint[slot].count=n;r->tint[slot].base=color->base;r->tint[slot].resources=color->resources;
+    memcpy(r->tint[slot].components,components,(n-1)*sizeof(double));
+    memcpy(r->tint[slot].rgb,color->rgb,sizeof(r->tint[slot].rgb));
+  }
   exr_pdf_colorspace_free(space);
   return status;
 }
@@ -245,9 +298,24 @@ static uint32_t rgba(pdf_painter *paint,const exr_pdf_color *c,unsigned intent) 
 }
 static exr_status display_rgba(pdf_painter *r,const exr_pdf_color *c,unsigned intent,uint32_t *out,exr_error *e) {
   if(c->space!=EXR_PDF_DEVICE_CMYK) { *out=rgba(r,c,intent);return EXR_OK; }
+  /* This painter uses one document display profile. Keep exact ink values
+     and rendering intent; alpha is independent of the ICC conversion. */
+  unsigned alpha=(unsigned)floor(c->alpha*255+.5);
+  int reusable=!r->control || !r->control->cancelled;
+  if(reusable && r->display_ink.valid && r->display_ink.intent==intent &&
+     !memcmp(r->display_ink.ink,c->values,sizeof(r->display_ink.ink))) {
+    *out=r->display_ink.rgb|alpha;
+    return EXR_OK;
+  }
   double rgb[3];
   exr_status status=exr_pdf_display_cmyk(r->file,c->values,intent,r->control,rgb,e);
-  if(status==EXR_OK) *out=converted_rgb(rgb,(unsigned)floor(c->alpha*255+.5));
+  if(status==EXR_OK) {
+    *out=converted_rgb(rgb,alpha);
+    if(reusable) {
+      memcpy(r->display_ink.ink,c->values,sizeof(r->display_ink.ink));
+      r->display_ink.intent=intent;r->display_ink.rgb=*out&0xffffff00u;r->display_ink.valid=1;
+    }
+  }
   return status;
 }
 static void cmyk_color(exr_icc *profile,const exr_pdf_color *c,double out[4]) {
@@ -278,6 +346,23 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
   memset(mask,0,sizeof(*mask));
   if(paint->smask==EXR_PDF_NONE || exr_pdf_diag_skip(EXR_DIAG_SOFTMASK)) return EXR_OK;
   status=exr_sink_extent(&r->sink,&width,&height,e); if(status!=EXR_OK) return status;
+  /* A bounded transparency group consumes only its own rectangle of a
+     device-space mask. Rasterize that rectangle directly, and include
+     the translated origin in the mask cache key. */
+  double local[6];
+  const double *matrix=paint->smask_matrix;
+  const exr_canvas *canvas=r->bitmap_canvas;
+  if(canvas && width==canvas->canvas_width && height==canvas->canvas_height &&
+     (width!=canvas->bitmap.width || height!=canvas->bitmap.height) &&
+     canvas->offset_x>=0 && canvas->offset_y>=0 &&
+     canvas->bitmap.width<=width && canvas->bitmap.height<=height &&
+     (unsigned)canvas->offset_x<=width-canvas->bitmap.width &&
+     (unsigned)canvas->offset_y<=height-canvas->bitmap.height) {
+    width=canvas->bitmap.width; height=canvas->bitmap.height;
+    memcpy(local,matrix,sizeof(local));
+    local[4]-=canvas->offset_x; local[5]-=canvas->offset_y;
+    matrix=local;
+  }
   if(!width || !height || width>(size_t)64*1024*1024/height || *r->mask_bytes>(size_t)64*1024*1024 ||
       (size_t)width*height>(size_t)64*1024*1024-*r->mask_bytes)
     return exr_fail(e,EXR_LIMIT,"PDF active soft masks exceed 64 MiB");
@@ -286,7 +371,7 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
   mask->bytes=(size_t)width*height;*r->mask_bytes+=mask->bytes;
   if(reuse && r->cached_mask.pixels) {
     if(r->cached_smask==paint->smask && width==r->mask_width && height==r->mask_height &&
-       !memcmp(r->mask_matrix,paint->smask_matrix,sizeof(r->mask_matrix)) && exr_vector_work(r->work,r->mask_work)) {
+       !memcmp(r->mask_matrix,matrix,sizeof(r->mask_matrix)) && exr_vector_work(r->work,r->mask_work)) {
       mask->pixels=r->cached_mask.pixels;
       return exr_sink_soft_mask(&r->sink,mask->pixels,width,height,e);
     }
@@ -295,7 +380,7 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
 #ifdef EXR_ENABLE_DIAG_BENCH
   double started=exr_pdf_diag_ms();
 #endif
-  status=exr_pdf_soft_mask_build(r->file,paint->smask,paint->smask_matrix,width,height,&mask->pixels,r->work,r->layer_budget,r->mask_bytes,r->control,e);
+  status=exr_pdf_soft_mask_build(r->file,paint->smask,matrix,width,height,&mask->pixels,r->work,r->layer_budget,r->mask_bytes,r->control,e);
 #ifdef EXR_ENABLE_DIAG_BENCH
   diag_mask_ms+=exr_pdf_diag_ms()-started;diag_masks++;
 #endif
@@ -303,7 +388,7 @@ static exr_status mask_begin(pdf_painter *r,const exr_pdf_paint_state *paint,pai
   if(reuse) {
     r->cached_mask=*mask;r->cached_smask=paint->smask;r->mask_width=width;r->mask_height=height;
     r->mask_work=r->work->used-start_work;
-    memcpy(r->mask_matrix,paint->smask_matrix,sizeof(r->mask_matrix));
+    memcpy(r->mask_matrix,matrix,sizeof(r->mask_matrix));
   }
   return exr_sink_soft_mask(&r->sink,mask->pixels,width,height,e);
 }
@@ -330,6 +415,25 @@ static exr_status geometry(pdf_painter *r,const exr_vector_segment *segments,siz
   if(r->patterns && (((flags&EXR_PDF_FILL) && r->patterns->current.fill.enabled) ||
                      ((flags&EXR_PDF_STROKE) && r->patterns->current.stroke.enabled)))
     return pattern_geometry(r,segments,count,transform,paint,flags,rule,text_clip,e);
+  /* A clip-only form boundary has no paint to send to the sink.
+     Keep the ordinary setup when a CMYK profile may be needed. */
+  if(flags==EXR_PDF_CLIP && r->sink.base.path && r->sink.base.clip &&
+     paint->fill.space!=EXR_PDF_DEVICE_CMYK && paint->stroke.space!=EXR_PDF_DEVICE_CMYK)
+    return r->sink.base.clip(r->sink.base.context,segments,count,transform,rule,text_clip!=0,e);
+  if(flags==EXR_PDF_FILL && rule==EXR_VECTOR_NONZERO && transform && count<=64 && r->file && r->bitmap_canvas &&
+     r->sink.base.path &&
+     !r->bitmap_canvas->cmyk_groups && !r->bitmap_canvas->gray_groups &&
+     !r->bitmap_canvas->composite && !r->bitmap_canvas->soft_mask &&
+     !r->cmyk_profile && !r->bitmap_canvas->cmyk_profile &&
+     paint->blend==EXR_BLEND_NORMAL && paint->fill.alpha==1 &&
+     paint->smask==EXR_PDF_NONE && !paint->alpha_is_shape &&
+     (!r->control || (!r->control->cancelled && !r->control->progress))) {
+    uint32_t color;
+    exr_status fast_status=display_rgba(r,&paint->fill,paint->intent,&color,e);
+    if(fast_status!=EXR_OK) return fast_status;
+    if((color&255)==255 && exr_canvas_small_fill_direct(r->bitmap_canvas,segments,count,transform,color,&fast_status,e))
+      return fast_status;
+  }
   exr_draw_style style=exr_draw_style_defaults(); exr_status status=EXR_OK; paint_mask mask={0}; int painting;
   int native_cmyk=paint->fill.space==EXR_PDF_DEVICE_CMYK || paint->stroke.space==EXR_PDF_DEVICE_CMYK;
   /* The built-in canvas ignores ink arguments outside CMYK groups.
@@ -444,6 +548,53 @@ static const unsigned char *glyph_coverage(pdf_painter *r,uint32_t color) {
   }
   return table;
 }
+/* The mask path accepts opaque DeviceGray and DeviceRGB only. A zero
+   packed colour is therefore an empty slot. Coverage belongs to this
+   painter and is selected separately for every font. */
+static uint32_t glyph_fill_color(pdf_painter *r,const exr_pdf_paint_state *paint,
+                                 const unsigned char **out_cov,int geometric) {
+  const exr_pdf_color *c=&paint->fill;
+  if(!r->glyph_ink.color || r->glyph_ink.space!=c->space ||
+     r->glyph_ink.values[0]!=c->values[0] || (c->space!=EXR_PDF_DEVICE_GRAY &&
+     (r->glyph_ink.values[1]!=c->values[1] || r->glyph_ink.values[2]!=c->values[2]))) {
+    r->glyph_ink.color=rgba(r,c,paint->intent);
+    r->glyph_ink.space=c->space;
+    r->glyph_ink.coverage=NULL;
+    memcpy(r->glyph_ink.values,c->values,(c->space==EXR_PDF_DEVICE_GRAY ? 1 : 3)*sizeof(double));
+  }
+  if(!geometric && !r->glyph_ink.coverage)
+    r->glyph_ink.coverage=glyph_coverage(r,r->glyph_ink.color);
+  *out_cov=geometric ? NULL : r->glyph_ink.coverage;
+  return r->glyph_ink.color;
+}
+typedef struct {
+  exr_canvas *canvas;
+  uint32_t color;
+  const unsigned char *coverage;
+  exr_error *error;
+} pdf_direct_glyph_ctx;
+static int pdf_direct_begin(void *context,int x,int y,unsigned w,unsigned h,
+                            unsigned char **base,size_t *stride,const unsigned char **coverage,
+                            int *curve_opaque,void **bitmap,int *dx,int *dy,exr_status *out_status) {
+  pdf_direct_glyph_ctx *d=context;
+  exr_glyph_direct_target t;
+  int ok=exr_canvas_glyph_direct_begin(d->canvas,x,y,w,h,d->color,d->coverage,&t,out_status,d->error);
+  if(ok<=0) return ok;
+  *base=t.base; *stride=t.stride; *coverage=t.coverage; *curve_opaque=t.curve_opaque;
+  *bitmap=t.bitmap; *dx=t.dx; *dy=t.dy;
+  return 1;
+}
+static void pdf_direct_pixel(void *bitmap,int x,int y,unsigned alpha) {
+  exr_pixel(bitmap,x,y,255,alpha);
+}
+static exr_status reserve_face(pdf_painter *r,const exr_pdf_font *font,const exr_pdf_font_info *info,size_t bytes,exr_error *e) {
+  paint_face *f=&r->fonts[r->font_count++];
+  f->key=font;
+  f->geometric=(unsigned char)(info->program && (!info->program_type || strcmp(info->program_type,"Type1C")));
+  if(bytes>(size_t)32*1024*1024-r->font_bytes) return exr_fail(e,EXR_LIMIT,"PDF paint CID indexes exceed 32 MiB");
+  r->font_bytes+=bytes;
+  return EXR_OK;
+}
 static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_error *e) {
   pdf_painter *r=context; size_t i,count=0; exr_status status; exr_vector_segment *segments=NULL; unsigned flags=0,mode=g->rendering_mode;
   const exr_pdf_font_info *info=exr_pdf_font_description(g->font);
@@ -456,36 +607,203 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
   if(exr_pdf_diag_skip(EXR_DIAG_GLYPH)) flags=0;
   if(mode>=4) flags|=EXR_PDF_CLIP;
   if(!((flags&3) && r->sink.base.path) && !((flags&EXR_PDF_CLIP) && r->sink.base.clip)) return EXR_OK;
-  for(i=0;i<r->font_count;i++) if(r->fonts[i].key==g->font) break;
-  if(i==r->font_count) {
-    exr_font_input fallback={0}; size_t bytes,j; const exr_pdf_face *shared=NULL;
-    if(i==128) return exr_fail(e,EXR_LIMIT,"PDF paint face cache exceeds 128 fonts");
-    if(!info->program && r->program) { status=r->program(r->program_context,info,&fallback,e); if(status!=EXR_OK) return status; }
-    for(j=0;j<i;j++) if(exr_pdf_face_matches(r->fonts[j].face,g->font,&fallback)) { shared=r->fonts[j].face; break; }
-    status=exr_pdf_face_open_shared(r->library,g->font,&fallback,shared,&r->fonts[i].face,r->control,e); if(status!=EXR_OK) return status;
-    r->fonts[i].key=g->font; r->font_count++; bytes=exr_pdf_face_memory(r->fonts[i].face);
-    if(bytes>(size_t)32*1024*1024-r->font_bytes) return exr_fail(e,EXR_LIMIT,"PDF paint CID indexes exceed 32 MiB");
-    r->font_bytes+=bytes;
+  /* Runs of digits usually use a single face. Keep the full identity
+     check and the normal lookup on font changes. */
+  i=r->last_font;
+  if(i>=r->font_count || r->fonts[i].key!=g->font) {
+    for(i=0;i<r->font_count;i++) if(r->fonts[i].key==g->font) break;
+    r->last_font=i;
   }
-  /* Restrict grid fitting to ordinary opaque fallback text on the display
-     bitmap. Clipping, embedded programs and vector sinks retain outlines. */
-  if(r->bitmap_canvas && (!r->patterns || !r->patterns->current.fill.enabled) && !info->program && !info->vertical && flags==EXR_PDF_FILL &&
-     g->paint.blend==EXR_BLEND_NORMAL && g->paint.fill.alpha==1 &&
-     g->paint.fill.space!=EXR_PDF_DEVICE_CMYK && g->paint.smask==EXR_PDF_NONE &&
-     !r->bitmap_canvas->gray_groups && !r->bitmap_canvas->cmyk_groups &&
-     !r->bitmap_canvas->composite && !r->bitmap_canvas->soft_mask) {
-    exr_bitmap mask; int x=0,y=0;
-    status=exr_pdf_face_mask(r->fonts[i].face,&g->character,g->transform,&mask,&x,&y,r->work,r->control,e);
-    if(status!=EXR_OK) return status;
-    if(mask.channels) {
-      uint32_t color=rgba(r,&g->paint.fill,g->paint.intent);
-      if(!mask.width || !mask.height) return EXR_OK;
-      return exr_canvas_glyph_mask(r->bitmap_canvas,&mask,x,y,color,glyph_coverage(r,color),e);
-    }
-  }
+  if(i==128) return exr_fail(e,EXR_LIMIT,"PDF paint face cache exceeds 128 fonts");
   paint_outline *entry=NULL;
   unsigned key=1+(unsigned)i*256u+g->character.cid;
-  if(r->bitmap_canvas && info->program && !info->composite && g->character.cid<256) {
+  const double *transform=g->transform;
+  int small_upright=!transform[1] && !transform[2] &&
+    transform[0]>=.001 && transform[0]<=.016 && transform[3]<=-.001 && transform[3]>=-.016;
+  int mask_candidate=r->bitmap_canvas && (!r->patterns || !r->patterns->current.fill.enabled) &&
+    (!info->program || small_upright || (info->program_type && !strcmp(info->program_type,"Type1C"))) &&
+    !info->vertical && flags==EXR_PDF_FILL &&
+    g->paint.blend==EXR_BLEND_NORMAL && g->paint.fill.alpha==1 &&
+    (g->paint.fill.space==EXR_PDF_DEVICE_GRAY || g->paint.fill.space==EXR_PDF_DEVICE_RGB) &&
+    g->paint.smask==EXR_PDF_NONE &&
+    !r->bitmap_canvas->gray_groups && !r->bitmap_canvas->cmyk_groups &&
+    !r->bitmap_canvas->composite && !r->bitmap_canvas->soft_mask;
+  /* Embedded simple-font glyphs that need vector outlines can reuse their
+     segment lists across pages. A hit also defers opening the face until a
+     glyph actually needs FreeType. Unembedded fallback outlines stay in the
+     painter-local cache below, because the host callback can change between
+     renders. */
+  if(r->bitmap_canvas && !r->parent && info->program && !info->composite &&
+     g->character.cid<256 && g->character.text.size && !mask_candidate &&
+     (!r->control || (!r->control->cancelled && !r->control->progress))) {
+    paint_outline *book=book_outline_cache(r);
+    if(book) {
+      key=1+g->character.cid;
+      uint32_t hash=(info->dictionary*7919u+key)*2654435761u;
+      uint32_t first=hash>>(32-BOOK_BITS);
+      for(unsigned j=0;j<8;j++) {
+        entry=book+((first+j)&(BOOK_OUTLINES-1));
+        if(!entry->key || (entry->key==key && entry->dictionary==info->dictionary)) break;
+      }
+      if(entry->key==key && entry->dictionary==info->dictionary &&
+         entry->width==g->character.width) {
+        if(i==r->font_count) {
+          status=reserve_face(r,g->font,info,entry->face_bytes,e);
+          if(status!=EXR_OK) return status;
+        }
+        /* Near the work ceiling let the ordinary loader report the exact
+           failing step, including charges for any completed segments. */
+        if(exr_vector_work(r->work,entry->work))
+          return geometry(r,entry->segments,entry->count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
+      }
+    }
+  }
+  if(!r->fonts[i].face) {
+    exr_font_input fallback={0}; size_t j; const exr_pdf_face *shared=NULL;
+    if(!info->program && r->program) { status=r->program(r->program_context,info,&fallback,e); if(status!=EXR_OK) return status; }
+    for(j=0;j<r->font_count;j++) if(r->fonts[j].face && exr_pdf_face_matches(r->fonts[j].face,g->font,&fallback)) {
+      shared=r->fonts[j].face;break;
+    }
+    FT_Library lib=(FT_Library)r->font_session.library;
+    status=exr_pdf_face_open_lazy(&lib,g->font,&fallback,shared,&r->fonts[i].face,r->control,e,r->face_storage);
+    r->font_session.library=lib;
+    if(status!=EXR_OK) return status;
+    /* A deferred Type 1 face has a fixed charge, independent of sharing.
+       Only CID faces allocate a variable-size index. */
+    if(i==r->font_count) {
+      status=reserve_face(r,g->font,info,exr_pdf_face_memory(r->fonts[i].face),e);
+      if(status!=EXR_OK) return status;
+    }
+  }
+  /* Small upright embedded glyphs can share the unhinted mask renderer.
+     Keep outlines for rotated text, clipping, stroking and vector consumers.
+     CID fonts use the full glyph lookup and never enter the byte-key cache. */
+  if(mask_candidate) {
+    exr_bitmap mask; int x=0,y=0;
+    /* As for display fallback text, cache quarter-pixel phases. Keep the
+       exact pen for layout, text extraction and all vector consumers. */
+    const double *m=g->transform;
+    double snapped[6];
+    int have_snapped=0,qx=0,qy=0;
+    unsigned key=0;
+    int ox=0,oy=0;
+    small_glyph *slot=NULL;
+    if(info->program && !info->composite && g->character.cid<256 && small_upright &&
+       fabs(m[4])<9999700 && fabs(m[5])<9999700) {
+      /* Dictionary IDs are stable within a file. The bitmap slots do
+         not borrow page-local font, stream or FreeType allocations. */
+      if(!r->glyphs) {
+        void **cache=exr_pdf_glyph_cache_slot(r->file);
+        if(!*cache) *cache=calloc(8192,sizeof(*r->glyphs));
+        r->glyphs=*cache;
+      }
+      if(r->glyphs) {
+        /* Quantise once, including negative positions. Reuse the row's
+           integer origin and scale hash, never its horizontal phase. */
+        qx=(int)floor(m[4]*4+.5);
+        ox=qx>=0 ? (qx>>2) : -((-qx+3)>>2);
+        unsigned px=(unsigned)(qx-ox*4);
+        unsigned base_hash;
+        if(r->glyph_run.valid && r->glyph_run.dictionary==info->dictionary &&
+           r->glyph_run.sx==m[0] && r->glyph_run.sy==m[3] && r->glyph_run.y==m[5]) {
+          qy=r->glyph_run.qy;
+          oy=r->glyph_run.oy;
+          key=1+g->character.cid*16+px+r->glyph_run.py4;
+          base_hash=r->glyph_run.base_hash;
+        } else {
+          qy=(int)floor(m[5]*4+.5);
+          oy=qy>=0 ? (qy>>2) : -((-qy+3)>>2);
+          unsigned py4=(unsigned)(qy-oy*4)*4;
+          /* Text fitting can alternate several widths for the same glyph.
+             Mix scale into the bucket only; a hit still requires both exact
+             transform scales and the original quarter-pixel phases. */
+          unsigned scale=(unsigned)(m[0]*1048576.)+257u*(unsigned)(-m[3]*1048576.);
+          base_hash=info->dictionary*7919u+scale*65537u;
+          r->glyph_run.valid=1;
+          r->glyph_run.dictionary=info->dictionary;
+          r->glyph_run.sx=m[0]; r->glyph_run.sy=m[3]; r->glyph_run.y=m[5];
+          r->glyph_run.qy=qy; r->glyph_run.oy=oy;
+          r->glyph_run.py4=py4; r->glyph_run.base_hash=base_hash;
+          key=1+g->character.cid*16+px+py4;
+        }
+        have_snapped=1;
+        slot=r->glyphs+(((key+base_hash)*2654435761u)>>19);
+      }
+    }
+    /* A host fallback can change between renders. Restrict reuse to the
+       current painter and face; preserve both possible FreeType placements
+       (hinted quarter x with integral y, or full 26.6 precision). */
+    if(!r->parent && !info->program && !info->composite && g->character.cid<256 && small_upright &&
+       fabs(m[4])<9999700 && fabs(m[5])<9999700) {
+      if(!r->local_glyphs) r->local_glyphs=calloc(1024,sizeof(*r->local_glyphs));
+      if(r->local_glyphs) {
+        int fractional=exr_pdf_substitute_fractional(r->fonts[i].face,&g->character);
+        /* Even a fractional face can return GID 0, which is grid fitted.
+           Include its quarter position without changing the original pen. */
+        ox=(int)floor(m[4]);oy=(int)floor(m[5]+.5);
+        unsigned dx4=(unsigned)floor((m[4]-ox)*4+.5);
+        unsigned dx64=fractional ? (unsigned)floor((m[4]-ox)*64+.5) : 0;
+        unsigned dy=fractional ? (unsigned)(32+round((oy-m[5])*64)) : 65;
+        key=1+((((unsigned)i*256+g->character.cid)*5+dx4)*65+dx64)*66+dy;
+        slot=r->local_glyphs+((key*2654435761u)>>22);
+      }
+    }
+    if(slot && slot->key==key && slot->dictionary==info->dictionary && slot->sx==m[0] && slot->sy==m[3]) {
+      if(r->control && r->control->cancelled && (status=exr_control_cancel(r->control,e))!=EXR_OK) return status;
+      if(!slot->w || !slot->h) {
+        if(r->font_session.glyph_paint_only) ((exr_pdf_text_glyph *)g)->paint_empty=1;
+        return EXR_OK;
+      }
+      mask=(exr_bitmap){slot->w,slot->h,slot->w,slot->pixels,1};
+      x=ox+slot->left; y=oy+slot->top;
+      const unsigned char *cov;
+      uint32_t color=glyph_fill_color(r,&g->paint,&cov,r->fonts[i].geometric);
+      return exr_canvas_glyph_mask(r->bitmap_canvas,&mask,x,y,color,cov,e);
+    }
+    if(have_snapped) {
+      snapped[0]=m[0]; snapped[1]=m[1]; snapped[2]=m[2]; snapped[3]=m[3];
+      snapped[4]=qx*.25; snapped[5]=qy*.25;
+      m=snapped;
+    }
+    int painted=0;
+    const unsigned char *cov;
+    uint32_t color=glyph_fill_color(r,&g->paint,&cov,r->fonts[i].geometric);
+    pdf_direct_glyph_ctx dctx={r->bitmap_canvas,color,cov,e};
+    exr_pdf_glyph_direct direct={&dctx,pdf_direct_begin,pdf_direct_pixel,color};
+    status=exr_pdf_face_mask_direct(r->fonts[i].face,&g->character,m,&mask,&x,&y,&painted,r->work,r->control,e,
+                                    !r->parent && small_upright ? &r->shapes : NULL,
+                                    (!slot && (color==255 || (!cov && (color&255)==255))) ? &direct : NULL);
+    if(status==EXR_OK && painted) return EXR_OK;
+    if(status==EXR_OK && slot && mask.channels==1 && mask.width<=16 && mask.height<=16) {
+      slot->key=key;slot->dictionary=info->dictionary;slot->sx=m[0];slot->sy=m[3];
+      slot->w=mask.width;slot->h=mask.height;slot->left=x-ox;slot->top=y-oy;
+      for(unsigned j=0;j<mask.height;j++)
+        memcpy(slot->pixels+j*mask.width,mask.pixels+j*mask.stride,mask.width);
+    }
+    if(status!=EXR_OK) return status;
+    if(mask.channels) {
+      if(!mask.width || !mask.height) {
+        if(r->font_session.glyph_paint_only) ((exr_pdf_text_glyph *)g)->paint_empty=1;
+        return EXR_OK;
+      }
+      return exr_canvas_glyph_mask(r->bitmap_canvas,&mask,x,y,color,cov,e);
+    }
+  }
+  /* A host font can change between renders. Limit its outlines to one
+     top-level painter and leave the embedded cache intact. Simple font
+     byte codes have fixed glyphs and metrics within a resource.
+     Exclude empty text, which hatch processing may have suppressed. */
+  if(!entry && r->bitmap_canvas && !r->parent && !info->program && !info->composite &&
+     g->character.cid<256 && g->character.text.size &&
+     (!r->control || (!r->control->cancelled && !r->control->progress))) {
+    if(!r->local_outlines) r->local_outlines=calloc(OUTLINE_SLOTS,sizeof(*r->local_outlines));
+    if(r->local_outlines) {
+      entry=r->local_outlines+((key+47u*(unsigned)i)%OUTLINE_SLOTS);
+      if(entry->key==key && exr_vector_work(r->work,entry->work))
+        return geometry(r,entry->segments,entry->count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
+    }
+  }
+  if(!entry && r->bitmap_canvas && info->program && !info->composite && g->character.cid<256) {
     if(!r->outlines) r->outlines=calloc(OUTLINE_SLOTS,sizeof(*r->outlines));
     if(r->outlines) {
       entry=r->outlines+((key+47u*(unsigned)i)%OUTLINE_SLOTS);
@@ -496,13 +814,35 @@ static exr_status glyph_event(void *context,const exr_pdf_text_glyph *g,exr_erro
       }
     }
   }
+  if(!entry && r->bitmap_canvas && !r->parent && info->program && info->composite && g->character.cid<=65535) {
+    key=1u+(unsigned)g->character.cid;
+    if(!r->outlines) r->outlines=calloc(OUTLINE_SLOTS,sizeof(*r->outlines));
+    if(r->outlines) {
+      unsigned slot=((info->dictionary*7919u ^ ((unsigned)g->character.cid*65537u))*2654435761u)%OUTLINE_SLOTS;
+      paint_outline *candidate=r->outlines+slot;
+      if(candidate->key==1u+(unsigned)g->character.cid && candidate->dictionary==info->dictionary &&
+         candidate->width==g->character.width) {
+        if(exr_control_cancel(r->control,e)!=EXR_OK) return EXR_CANCELLED;
+        if(!exr_vector_work(r->work,candidate->work)) return exr_fail(e,EXR_LIMIT,"PDF glyph outline exceeds work budget");
+        return geometry(r,candidate->segments,candidate->count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
+      }
+      entry=candidate;
+    }
+  }
   size_t before=r->work->used;
   status=exr_pdf_face_outline(r->fonts[i].face,&g->character,&segments,&count,r->work,r->control,e);
   /* Keep at most one 64-command allocation per slot. Empty outlines
      (notably spaces) are valid hits too. Raster work is charged on reuse. */
   if(status==EXR_OK && entry && count<=64) {
+    /* The outline builder grows in chunks of at least 64 commands.
+       Avoid retaining the unused tail across pages when possible. */
+    if(r->book_outlines && count && count<64) {
+      exr_vector_segment *shorter=realloc(segments,count*sizeof(*segments));
+      if(shorter) segments=shorter;
+    }
     free(entry->segments);
-    *entry=(paint_outline){segments,count,r->work->used-before,key};
+    *entry=(paint_outline){segments,count,r->work->used-before,key,info->dictionary,
+      exr_pdf_face_memory(r->fonts[i].face),g->character.width};
     return geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
   }
   if(status==EXR_OK) status=geometry(r,segments,count,g->transform,&g->paint,flags,EXR_VECTOR_NONZERO,1,e);
@@ -540,7 +880,7 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
   multiply(paint->matrix,flip,matrix);
   if(r->bitmap_canvas && r->bitmap_canvas->partial_tile && outside_tile(r->bitmap_canvas,matrix))
     return exr_control_cancel(r->control,e);
-  if(!native && r->bitmap_canvas && hypot(m[0],m[1])<=1024 && hypot(m[2],m[3])<=1024)
+  if(!native && r->bitmap_canvas && exr_pdf_image_use_preview(file,id,m))
     status=exr_pdf_image_load_preview(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),matrix,paint->intent,&image,r->work,r->control,e);
   else if(!native && r->bitmap_canvas && r->bitmap_canvas->partial_tile)
     status=exr_pdf_image_load_tile(file,id,resource_file,resources,rgba(r,&paint->fill,paint->intent),paint->intent,&image,r->work,r->control,e);
@@ -560,13 +900,15 @@ static exr_status image_event(void *context,exr_pdf_file *file,uint32_t id,exr_p
     }
   }
   if(status==EXR_OK) status=mask_begin(r,&image_paint,&mask,e);
+  int packed=status==EXR_OK && (image->bitmap.channels!=4 || (image->mask && image->mask->bitmap.channels!=4));
   if(status==EXR_OK && inks.pixels) status=r->sink.image_cmyk(r->sink.base.context,image,&inks,matrix,paint->fill.alpha,e);
-  else if(status==EXR_OK && paint->image_cover && !mask.pixels)
-    status=exr_canvas_image_excluding(r->bitmap_canvas,image,matrix,paint->fill.alpha,paint->image_cover,e);
+  else if(status==EXR_OK && r->bitmap_canvas && (packed || (paint->image_cover && !mask.pixels)))
+    status=exr_canvas_image_excluding(r->bitmap_canvas,image,matrix,paint->fill.alpha,
+      mask.pixels ? NULL : paint->image_cover,packed,e);
   else if(status==EXR_OK && r->sink.base.image) status=r->sink.base.image(r->sink.base.context,image,matrix,paint->fill.alpha,e);
   else if(status==EXR_OK) status=exr_fail(e,EXR_UNSUPPORTED,"Drawing consumer lacks RGB image support");
   if(mask.pixels) status=mask_end(r,&mask,status,e);
-  exr_pdf_image_release(image);free(inks.pixels);
+  exr_pdf_image_release_painted(file,image);free(inks.pixels);
 #ifdef EXR_ENABLE_DIAG_BENCH
   diag_image_ms+=exr_pdf_diag_ms()-started;
 #endif
@@ -775,6 +1117,16 @@ static exr_status pattern_scalar(pdf_painter *r,uint32_t id,const char *key,doub
   if(status!=EXR_OK) return status;
   return pattern_number(r->file,value,out) ? EXR_OK : exr_fail(e,EXR_FORMAT,"Invalid PDF pattern %s",key);
 }
+/* Repetitions of a cell can have a large transparent tail. At phase zero
+   the sampler reaches the smallest possible pixel index for each copy.
+   Match its division and rounding exactly, including boundaries. */
+static unsigned contributing_copies(unsigned count,double step,double extent,unsigned pixels,unsigned visible) {
+  for(unsigned i=1;i<count;i++) {
+    double p=i*step;
+    if(!(p<extent) || (unsigned)fmin(pixels-1,p/extent*pixels)>=visible) return i;
+  }
+  return count;
+}
 static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const double matrix[6],
                                   const exr_pdf_paint_state *paint,exr_error *e) {
   uint32_t id=color->id,box=EXR_PDF_NONE,resources=EXR_PDF_NONE;
@@ -808,8 +1160,6 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
   tile.dx=fabs(tile.dx);tile.dy=fabs(tile.dy);
   if(!tile.width || !tile.height) return EXR_OK;
   double nx=ceil(tile.width/tile.dx),ny=ceil(tile.height/tile.dy);
-  if(nx*ny>256) return exr_fail(e,EXR_LIMIT,"PDF tiling pattern overlap exceeds 256 cells");
-  tile.nx=(unsigned)nx;tile.ny=(unsigned)ny;
   /* Rasterize one clipped cell. Repetition is per sample, independent of
      the number of tiles intersecting the page or the sign of the steps. */
   config.width=(unsigned)fmax(1,fmin(2048,ceil(tile.width*hypot(matrix[0],matrix[1]))));
@@ -831,14 +1181,55 @@ static exr_status tiling_pattern(pdf_painter *r,const pattern_color *color,const
   config.channels=4;config.work=r->work;config.layer_budget=r->layer_budget;config.active_mask_bytes=r->mask_bytes;
   config.program=r->program;config.context=r->program_context;
   r->tile=id;r->tile_bytes=bytes;
-  status=exr_pdf_raster_content(r->file,resources,data,size,local,&config,r->control,&tile.cell,e);
+  /* A subpixel hatch repeatedly paints the same cell with different
+     tints. Only cache the untinted cell within its top-level painter. */
+  int dot=bytes==4 && !r->parent && !depth;
+  unsigned slot=0;
+  if(dot) for(;slot<r->dot_count;slot++)
+    if(r->dots[slot].id==id && r->dots[slot].resources==resources) break;
+  int hit=dot && slot<r->dot_count;
+  if(hit) {
+    tile.cell.width=tile.cell.height=1;
+    tile.cell.stride=tile.cell.channels=4;
+    tile.cell.pixels=r->dots[slot].rgba;
+  } else {
+    status=exr_pdf_raster_content(r->file,resources,data,size,local,&config,r->control,&tile.cell,e);
+    if(status==EXR_OK && dot && slot<16) {
+      r->dots[slot].id=id;r->dots[slot].resources=resources;
+      memcpy(r->dots[slot].rgba,tile.cell.pixels,4);
+      r->dot_count++;
+    }
+  }
   r->tile=EXR_PDF_NONE;r->tile_bytes=0;
+  int sparse=nx*ny>=8 && nx*ny<=256 && bytes<=65536;
+  if(status==EXR_OK && (nx*ny>256 || sparse)) {
+    /* Transparent trailing rows and columns cannot contribute to any
+       repetition. Keep the full bitmap and its original sampling scale. */
+    unsigned w=0,h=0;
+    for(unsigned y=0;y<config.height;y++) {
+      const unsigned char *row=tile.cell.pixels+y*tile.cell.stride;
+      for(unsigned x=0;x<config.width;x++) if(row[x*4+3]) {
+        if(x>=w) w=x+1;
+        h=y+1;
+      }
+    }
+    if(sparse) {
+      tile.live_nx=contributing_copies((unsigned)nx,tile.dx,tile.width,config.width,w);
+      tile.live_ny=contributing_copies((unsigned)ny,tile.dy,tile.height,config.height,h);
+    } else if(w && h) {
+      nx=fmin(nx,1+floor(tile.width*w/config.width/tile.dx));
+      ny=fmin(ny,1+floor(tile.height*h/config.height/tile.dy));
+    }
+    if(nx*ny>256) status=exr_fail(e,EXR_LIMIT,"PDF tiling pattern overlap exceeds 256 cells");
+  }
   if(status==EXR_OK) {
+    tile.nx=(unsigned)nx;tile.ny=(unsigned)ny;
+    if(!sparse) { tile.live_nx=tile.nx;tile.live_ny=tile.ny; }
     tile.profile=r->cmyk_profile;
     exr_paint_source source={sizeof(source),exr_tile_sample,&tile};
     status=source_event(r,&source,matrix,paint,e);
   }
-  exr_buffer_put(exr_pdf_buffer_pool(r->file),tile.cell.pixels,bytes);
+  if(!hit) exr_buffer_put(exr_pdf_buffer_pool(r->file),tile.cell.pixels,bytes);
   return status;
 }
 
@@ -1013,15 +1404,35 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
     !exr_pdf_diag_skip(EXR_DIAG_PATH);
   callbacks.work=r.work;
   callbacks.source=r.sink.paint ? source_event : NULL;
-  if(FT_Init_FreeType(&r.library)) return exr_fail(e,EXR_MEMORY,"PDF font library initialization failed");
   r.initial[0]=r.initial[3]=1;
   if(initial) memcpy(r.initial,initial,sizeof(r.initial));
   memcpy(r.clip_matrix,r.initial,sizeof(r.initial));
   r.tile=EXR_PDF_NONE;r.parent=active_painter;active_painter=&r;
-  status=exr_pdf_draw_ops(file,resources,content,size,initial,&callbacks,&r,control,e);
+  if(bitmap_canvas && !r.parent && (!control || (!control->cancelled && !control->progress))) {
+    r.face_storage=exr_pdf_face_cache_slot(file,exr_pdf_book_faces_free);
+    void **shapes_slot=exr_pdf_shape_cache_slot(file,free);
+    if(shapes_slot) { r.shapes=*shapes_slot; r.shapes_shared=1; }
+  }
+  exr_pdf_shape_cache_begin_page(r.shapes);
+  r.font_session.book_storage=r.face_storage;
+  r.font_session.book_prepare=exr_pdf_book_face_prepare;
+  r.font_session.book_finish=exr_pdf_book_face_finish;
+  r.font_session.retain_face=1;
+  r.font_session.glyph_paint_only=1;
+  status=exr_pdf_draw_ops_session(file,resources,content,size,initial,&callbacks,&r,&r.font_session,control,e);
   active_painter=r.parent;
   while(r.group_depth) { exr_error cleanup={0};exr_status closed=end_layer_event(&r,0,&cleanup);if(status==EXR_OK && closed!=EXR_OK) { status=closed;if(e) *e=cleanup; } }
   for(i=0;i<r.font_count;i++) exr_pdf_face_close(r.fonts[i].face);
+  exr_pdf_end_book_faces(r.face_storage);
+  free(r.local_glyphs);
+  if(r.shapes_shared) {
+    void **shapes_slot=exr_pdf_shape_cache_slot(file,free);
+    if(shapes_slot) *shapes_slot=r.shapes;
+  } else free(r.shapes);
+  if(r.local_outlines) {
+    for(i=0;i<OUTLINE_SLOTS;i++) free(r.local_outlines[i].segments);
+    free(r.local_outlines);
+  }
   if(r.outlines) {
     for(i=0;i<OUTLINE_SLOTS;i++) free(r.outlines[i].segments);
     free(r.outlines);
@@ -1030,7 +1441,7 @@ exr_status exr_pdf_paint_content_ex(exr_pdf_file *file,uint32_t resources,const 
   drop_cached_mask(&r);
   if(r.borrowed_slot) *r.borrowed_slot=NULL;
   if(!r.bitmap_canvas) exr_icc_free(r.cmyk_profile);
-  FT_Done_FreeType(r.library); return status;
+  exr_pdf_font_session_clear(&r.font_session); return status;
 }
 
 exr_status exr_pdf_paint_content(exr_pdf_file *file,uint32_t resources,const void *content,size_t size,

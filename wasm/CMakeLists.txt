@@ -31,7 +31,7 @@ add_custom_command(OUTPUT "${name_header}"
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_pdf_names.py"
           "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font_data.h"
   VERBATIM)
-function(pack_table target input unit)
+function(pack_table target input unit owner)
   set(header "${CMAKE_CURRENT_BINARY_DIR}/generated/exr_web_${target}.h")
   add_custom_command(OUTPUT "${header}"
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/pack_pdf_tables.py"
@@ -40,58 +40,47 @@ function(pack_table target input unit)
             "${CMAKE_CURRENT_SOURCE_DIR}/../src/${input}"
     VERBATIM)
   set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/${unit}"
-    TARGET_DIRECTORY exr_pdf_objects APPEND PROPERTY COMPILE_DEFINITIONS EXR_WEB_PACKED_TABLES=1)
+    TARGET_DIRECTORY ${owner} APPEND PROPERTY COMPILE_DEFINITIONS EXR_WEB_PACKED_TABLES=1)
   set(${target}_header "${header}" PARENT_SCOPE)
 endfunction()
-pack_table(cjk pdf_cmap_cjk.c pdf_cmap_cjk.c)
-pack_table(prep pdf_saslprep_data.h pdf_crypto.c)
-add_custom_target(exr_web_glyphs DEPENDS "${name_header}" "${cjk_header}" "${prep_header}")
+pack_table(cjk pdf_cmap_cjk.c pdf_cmap_cjk.c exr_pdf_objects)
+pack_table(prep pdf_saslprep_data.h pdf_crypto.c exr_pdf_objects)
+pack_table(cmyk profiles/default_cmyk.icc.zlib icc.c exr_graphics_objects)
+add_custom_target(exr_web_glyphs DEPENDS "${name_header}" "${cjk_header}" "${prep_header}" "${cmyk_header}")
+add_dependencies(exr_graphics_objects exr_web_glyphs)
+target_include_directories(exr_graphics_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 add_dependencies(exr_pdf_objects exr_web_glyphs)
 target_include_directories(exr_pdf_objects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_encoding.c"
   TARGET_DIRECTORY exr_pdf_objects APPEND PROPERTY COMPILE_DEFINITIONS EXR_WEB_PACKED_GLYPHS=1)
 
-# Keep Release's -O3 on the reader and renderer. The bundled libraries
-# account for most of the size difference between -O3 and -Oz.
+# Compact the PDF interpreter and dependencies while retaining -O3
+# for the graphics rasterizer and profile interpolation loops.
 foreach(lib freetype miniz expat exr_crypto exr_lcms exr_jpx
-    exr_base_objects exr_text_objects exr_doc_objects exr_layout_objects exr_formats_objects exr_pdf_edit_objects)
+    exr_base_objects exr_text_objects exr_doc_objects exr_layout_objects exr_formats_objects exr_pdf_edit_objects exr_pdf_objects)
   target_compile_options(${lib} PRIVATE -Oz)
 endforeach()
-# Keep the pinned profile's hot interpolation loop optimized.
+# Limit code expansion in canvas dispatch, path setup and decoding. Keep the blend,
+# image sampling, span and profile loops at -O3.
+set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/canvas.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/curves.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/images.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/dash.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/stroke.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/image_formats.c"
+  TARGET_DIRECTORY exr_graphics_objects PROPERTIES COMPILE_OPTIONS -Oz)
+# Avoid expanding the ICC wrapper while keeping the hot profile
+# interpolation and gamma loops at -O3.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../src/icc.c"
+  TARGET_DIRECTORY exr_graphics_objects PROPERTIES COMPILE_OPTIONS -O2)
 get_target_property(lcms_units exr_lcms SOURCES)
 list(FILTER lcms_units INCLUDE REGEX "/cms(gamma|intrp)[.]c$")
 set_property(SOURCE ${lcms_units} TARGET_DIRECTORY exr_lcms APPEND PROPERTY COMPILE_OPTIONS -O3)
-# Keep fallback outlines, decoders and cold PDF parsers compact.
+# Keep range-reader rewind working across indirect fetches. With -Oz,
+# Emscripten 4.0.21 traps in read_section during a range-reader rewind.
 set_source_files_properties(
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_face.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_font.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ocg.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_signature.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_trust.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_stream_source.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2_symbol.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2_bitmap.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jbig2_coding.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_ccitt.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_softmask_parse.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_calculator.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_pages.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_document.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_tex_text.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_variants.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_cmap.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_cmap_cjk.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_encoding.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotation_paint.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_annotations.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_navigation.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_jpx.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_recovery.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_labels.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_crypto.c"
-  TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -Oz)
-set_source_files_properties(
+  "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_objects.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_softmask.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_image.c"
   TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -Os)
@@ -116,7 +105,9 @@ list(JOIN asyncify_dispatch "," asyncify_dispatch)
 add_executable(exreader_web bridge.c)
 target_compile_options(exreader_web PRIVATE -Oz)
 target_link_libraries(exreader_web PRIVATE EXReader::exr_pdf_edit EXReader::exr_pdf)
-target_link_options(exreader_web PRIVATE -Os --no-entry -sMODULARIZE -sEXPORT_ES6
+target_link_options(exreader_web PRIVATE -Oz --no-entry -sMODULARIZE -sEXPORT_ES6
+  # Compact repeated control flow after the Asyncify transformation.
+  "-sBINARYEN_EXTRA_PASSES=-Oz,merge-similar-functions"
   -sEXPORT_NAME=createEXReader -sENVIRONMENT=web,worker,node -sALLOW_MEMORY_GROWTH -sABORTING_MALLOC=0
   -sMAXIMUM_MEMORY=536870912 -sSTACK_SIZE=2097152 -sFILESYSTEM=0
   -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576
@@ -126,3 +117,9 @@ target_link_options(exreader_web PRIVATE -Os --no-entry -sMODULARIZE -sEXPORT_ES
   -sASYNCIFY_REMOVE=exr_control_cancel,web_edit,web_edit_fields
   "-sEXPORTED_FUNCTIONS=['_malloc','_free']" "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','UTF8ToString','ccall']")
 set_target_properties(exreader_web PROPERTIES OUTPUT_NAME exreader SUFFIX ".js")
+
+# Keep the per-pixel shading loops optimized within the web size budget.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_shading.c"
+  TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -Os)
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../src/pdf_shading_mesh.c"
+  TARGET_DIRECTORY exr_pdf_objects PROPERTIES COMPILE_OPTIONS -O2)

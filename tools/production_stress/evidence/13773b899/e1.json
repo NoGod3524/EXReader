@@ -1,0 +1,37 @@
+{
+  "artifact": "sha256:f130e8fed2679c0849472e57f3d316bc4001156688bf73e6a07aa3e1f1fc0553",
+  "environment": {
+    "binary_sha256": "883f0b2901d8f53f8a483ed00a9bda2cb8a00564a03764082ccf17474411c288",
+    "compiler": "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0\nCopyright (C) 2021 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+    "compiler_flags": {
+      "CMAKE_C_FLAGS": "",
+      "CMAKE_C_FLAGS_DEBUG": "-g",
+      "CMAKE_C_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
+      "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
+      "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG"
+    },
+    "cores": 4,
+    "corpus_manifest_sha256": "f71f8a24faff664a03b7e15a7f424ec354f83c53fbd14f602d4b050f3fd19de1",
+    "cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "exporter_sha256": "58473a1f735923fb34f22475d183bd6ae30f43ac294cef0038b5ca23e60e7c93",
+    "font_sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+    "kernel": "6.8.0-1073-azure",
+    "memory_bytes": 16764334080,
+    "os": "Linux",
+    "os_version": "22.04",
+    "pinned_cpu": 0,
+    "raw_samples_sha256": "ac64ace1517a8c5d9998250a70f3ed44652d71623f00369be0b0178eb15a6b15",
+    "run_attempt": "1",
+    "run_id": "49471942538",
+    "runner_arch": "X64",
+    "runner_image": "ubuntu22",
+    "runner_image_version": "20261207.385.1",
+    "runner_label": "ubuntu-22.04",
+    "runner_os": "Linux",
+    "source_sha": "13773b8993549e7a695c1a1e92397df7a8b5b30f"
+  },
+  "accepted": true,
+  "warnings": [],
+  "processes": 40,
+  "books": 8
+}

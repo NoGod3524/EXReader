@@ -1,0 +1,5015 @@
+{
+  "counts": {
+    "ruby": 1,
+    "vertical": 1,
+    "tables": 146,
+    "note_role": 11,
+    "stylesheet": 500,
+    "embedded_font_rule": 108,
+    "image_reference": 486,
+    "jpeg_or_png": 486,
+    "nav": 261
+  },
+  "documents": [
+    {
+      "file": "e1-0001.epub",
+      "largest_html_bytes": 20177,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "e1-0002.epub",
+      "largest_html_bytes": 47362,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "e1-0003.epub",
+      "largest_html_bytes": 168419,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "e1-0004.epub",
+      "largest_html_bytes": 141609,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "classics-0005.epub",
+      "largest_html_bytes": 4535,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0006.epub",
+      "largest_html_bytes": 45152,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0007.epub",
+      "largest_html_bytes": 42697,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0008.epub",
+      "largest_html_bytes": 22463,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0009.epub",
+      "largest_html_bytes": 7562,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0010.epub",
+      "largest_html_bytes": 8816,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0011.epub",
+      "largest_html_bytes": 24296,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0012.epub",
+      "largest_html_bytes": 15815,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0013.epub",
+      "largest_html_bytes": 27433,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0014.epub",
+      "largest_html_bytes": 4277,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0015.epub",
+      "largest_html_bytes": 36658,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0016.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0017.epub",
+      "largest_html_bytes": 18457,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0018.epub",
+      "largest_html_bytes": 74557,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0019.epub",
+      "largest_html_bytes": 8750,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0020.epub",
+      "largest_html_bytes": 27323,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0021.epub",
+      "largest_html_bytes": 32894,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0022.epub",
+      "largest_html_bytes": 22449,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0023.epub",
+      "largest_html_bytes": 24311,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0024.epub",
+      "largest_html_bytes": 55969,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0025.epub",
+      "largest_html_bytes": 27193,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0026.epub",
+      "largest_html_bytes": 4982,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0027.epub",
+      "largest_html_bytes": 7190,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0028.epub",
+      "largest_html_bytes": 5280,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0029.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0030.epub",
+      "largest_html_bytes": 12835,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0031.epub",
+      "largest_html_bytes": 20967,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0032.epub",
+      "largest_html_bytes": 58876,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0033.epub",
+      "largest_html_bytes": 10238,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0034.epub",
+      "largest_html_bytes": 72862,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0035.epub",
+      "largest_html_bytes": 55529,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0036.epub",
+      "largest_html_bytes": 5612,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0037.epub",
+      "largest_html_bytes": 37063,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0038.epub",
+      "largest_html_bytes": 37385,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0039.epub",
+      "largest_html_bytes": 50576,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0040.epub",
+      "largest_html_bytes": 55879,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0041.epub",
+      "largest_html_bytes": 8309,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0042.epub",
+      "largest_html_bytes": 110359,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0043.epub",
+      "largest_html_bytes": 47803,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0044.epub",
+      "largest_html_bytes": 4172,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0045.epub",
+      "largest_html_bytes": 3581,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0046.epub",
+      "largest_html_bytes": 41438,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0047.epub",
+      "largest_html_bytes": 24317,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0048.epub",
+      "largest_html_bytes": 4539,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0049.epub",
+      "largest_html_bytes": 32858,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0050.epub",
+      "largest_html_bytes": 7061,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0051.epub",
+      "largest_html_bytes": 7935,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0052.epub",
+      "largest_html_bytes": 98466,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0053.epub",
+      "largest_html_bytes": 6335,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0054.epub",
+      "largest_html_bytes": 63700,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0055.epub",
+      "largest_html_bytes": 5237,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0056.epub",
+      "largest_html_bytes": 18322,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0057.epub",
+      "largest_html_bytes": 24100,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0058.epub",
+      "largest_html_bytes": 31482,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0059.epub",
+      "largest_html_bytes": 8942,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0060.epub",
+      "largest_html_bytes": 22934,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0061.epub",
+      "largest_html_bytes": 16570,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0062.epub",
+      "largest_html_bytes": 4088,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0063.epub",
+      "largest_html_bytes": 37277,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0064.epub",
+      "largest_html_bytes": 43361,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0065.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0066.epub",
+      "largest_html_bytes": 22938,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0067.epub",
+      "largest_html_bytes": 62194,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0068.epub",
+      "largest_html_bytes": 112857,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0069.epub",
+      "largest_html_bytes": 37041,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0070.epub",
+      "largest_html_bytes": 18511,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0071.epub",
+      "largest_html_bytes": 6354,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0072.epub",
+      "largest_html_bytes": 26187,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0073.epub",
+      "largest_html_bytes": 10532,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0074.epub",
+      "largest_html_bytes": 4472,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0075.epub",
+      "largest_html_bytes": 3924,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0076.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0077.epub",
+      "largest_html_bytes": 32334,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0078.epub",
+      "largest_html_bytes": 73417,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0079.epub",
+      "largest_html_bytes": 69392,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0080.epub",
+      "largest_html_bytes": 38398,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0081.epub",
+      "largest_html_bytes": 27415,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0082.epub",
+      "largest_html_bytes": 6128,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0083.epub",
+      "largest_html_bytes": 4371,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0084.epub",
+      "largest_html_bytes": 24278,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0085.epub",
+      "largest_html_bytes": 8807,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0086.epub",
+      "largest_html_bytes": 6839,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0087.epub",
+      "largest_html_bytes": 33723,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0088.epub",
+      "largest_html_bytes": 29916,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0089.epub",
+      "largest_html_bytes": 9070,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0090.epub",
+      "largest_html_bytes": 18875,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0091.epub",
+      "largest_html_bytes": 18665,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0092.epub",
+      "largest_html_bytes": 13277,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0093.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0094.epub",
+      "largest_html_bytes": 28281,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0095.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0096.epub",
+      "largest_html_bytes": 15912,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0097.epub",
+      "largest_html_bytes": 12278,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0098.epub",
+      "largest_html_bytes": 60377,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0099.epub",
+      "largest_html_bytes": 26851,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0100.epub",
+      "largest_html_bytes": 25990,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0101.epub",
+      "largest_html_bytes": 10803,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0102.epub",
+      "largest_html_bytes": 21796,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0103.epub",
+      "largest_html_bytes": 7412,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0104.epub",
+      "largest_html_bytes": 6167,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0105.epub",
+      "largest_html_bytes": 40834,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0106.epub",
+      "largest_html_bytes": 97865,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0107.epub",
+      "largest_html_bytes": 92152,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0108.epub",
+      "largest_html_bytes": 32602,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0109.epub",
+      "largest_html_bytes": 149365,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0110.epub",
+      "largest_html_bytes": 83216,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0111.epub",
+      "largest_html_bytes": 18990,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0112.epub",
+      "largest_html_bytes": 66384,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0113.epub",
+      "largest_html_bytes": 28522,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0114.epub",
+      "largest_html_bytes": 27288,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0115.epub",
+      "largest_html_bytes": 5294,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0116.epub",
+      "largest_html_bytes": 94135,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0117.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0118.epub",
+      "largest_html_bytes": 15733,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0119.epub",
+      "largest_html_bytes": 15491,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0120.epub",
+      "largest_html_bytes": 13667,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0121.epub",
+      "largest_html_bytes": 55517,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0122.epub",
+      "largest_html_bytes": 19490,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0123.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0124.epub",
+      "largest_html_bytes": 28592,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0125.epub",
+      "largest_html_bytes": 58577,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0126.epub",
+      "largest_html_bytes": 48938,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0127.epub",
+      "largest_html_bytes": 64149,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0128.epub",
+      "largest_html_bytes": 10487,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0129.epub",
+      "largest_html_bytes": 27655,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0130.epub",
+      "largest_html_bytes": 7032,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0131.epub",
+      "largest_html_bytes": 45393,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0132.epub",
+      "largest_html_bytes": 39097,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0133.epub",
+      "largest_html_bytes": 175654,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0134.epub",
+      "largest_html_bytes": 41970,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0135.epub",
+      "largest_html_bytes": 27565,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0136.epub",
+      "largest_html_bytes": 11528,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0137.epub",
+      "largest_html_bytes": 14489,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0138.epub",
+      "largest_html_bytes": 42477,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0139.epub",
+      "largest_html_bytes": 11680,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0140.epub",
+      "largest_html_bytes": 29216,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0141.epub",
+      "largest_html_bytes": 28632,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0142.epub",
+      "largest_html_bytes": 21296,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0143.epub",
+      "largest_html_bytes": 16139,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0144.epub",
+      "largest_html_bytes": 42271,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0145.epub",
+      "largest_html_bytes": 30570,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0146.epub",
+      "largest_html_bytes": 56442,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0147.epub",
+      "largest_html_bytes": 24931,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0148.epub",
+      "largest_html_bytes": 4058,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0149.epub",
+      "largest_html_bytes": 24151,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0150.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0151.epub",
+      "largest_html_bytes": 36136,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0152.epub",
+      "largest_html_bytes": 62717,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0153.epub",
+      "largest_html_bytes": 34225,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0154.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0155.epub",
+      "largest_html_bytes": 39111,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0156.epub",
+      "largest_html_bytes": 21662,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0157.epub",
+      "largest_html_bytes": 54186,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0158.epub",
+      "largest_html_bytes": 23769,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0159.epub",
+      "largest_html_bytes": 9432,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0160.epub",
+      "largest_html_bytes": 48746,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0161.epub",
+      "largest_html_bytes": 17699,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0162.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0163.epub",
+      "largest_html_bytes": 13776,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0164.epub",
+      "largest_html_bytes": 16836,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0165.epub",
+      "largest_html_bytes": 10169,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0166.epub",
+      "largest_html_bytes": 40970,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0167.epub",
+      "largest_html_bytes": 115528,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0168.epub",
+      "largest_html_bytes": 25067,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0169.epub",
+      "largest_html_bytes": 6364,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0170.epub",
+      "largest_html_bytes": 32723,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0171.epub",
+      "largest_html_bytes": 28993,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0172.epub",
+      "largest_html_bytes": 18895,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0173.epub",
+      "largest_html_bytes": 39342,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0174.epub",
+      "largest_html_bytes": 24913,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0175.epub",
+      "largest_html_bytes": 13049,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0176.epub",
+      "largest_html_bytes": 19694,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0177.epub",
+      "largest_html_bytes": 10001,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0178.epub",
+      "largest_html_bytes": 102622,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0179.epub",
+      "largest_html_bytes": 4171,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0180.epub",
+      "largest_html_bytes": 9813,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0181.epub",
+      "largest_html_bytes": 45802,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0182.epub",
+      "largest_html_bytes": 33548,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0183.epub",
+      "largest_html_bytes": 24337,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0184.epub",
+      "largest_html_bytes": 12808,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0185.epub",
+      "largest_html_bytes": 43466,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0186.epub",
+      "largest_html_bytes": 15476,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0187.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0188.epub",
+      "largest_html_bytes": 39708,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0189.epub",
+      "largest_html_bytes": 14463,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0190.epub",
+      "largest_html_bytes": 83893,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0191.epub",
+      "largest_html_bytes": 57276,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0192.epub",
+      "largest_html_bytes": 12009,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0193.epub",
+      "largest_html_bytes": 9890,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0194.epub",
+      "largest_html_bytes": 23765,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0195.epub",
+      "largest_html_bytes": 7794,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0196.epub",
+      "largest_html_bytes": 30889,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0197.epub",
+      "largest_html_bytes": 30908,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0198.epub",
+      "largest_html_bytes": 3378,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0199.epub",
+      "largest_html_bytes": 115747,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0200.epub",
+      "largest_html_bytes": 38614,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0201.epub",
+      "largest_html_bytes": 7193,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0202.epub",
+      "largest_html_bytes": 5084,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "classics-0203.epub",
+      "largest_html_bytes": 403420,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "world-0204.epub",
+      "largest_html_bytes": 216400,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0205.epub",
+      "largest_html_bytes": 621752,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0206.epub",
+      "largest_html_bytes": 2969734,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0207.epub",
+      "largest_html_bytes": 473635,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0208.epub",
+      "largest_html_bytes": 3891320,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0209.epub",
+      "largest_html_bytes": 799385,
+      "signals": [
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0210.epub",
+      "largest_html_bytes": 78273,
+      "signals": [
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0211.epub",
+      "largest_html_bytes": 811557,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0212.epub",
+      "largest_html_bytes": 193252,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0213.epub",
+      "largest_html_bytes": 346655,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0214.epub",
+      "largest_html_bytes": 4362566,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0215.epub",
+      "largest_html_bytes": 344283,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0216.epub",
+      "largest_html_bytes": 531355,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0217.epub",
+      "largest_html_bytes": 173834,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0218.epub",
+      "largest_html_bytes": 562938,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0219.epub",
+      "largest_html_bytes": 590017,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0220.epub",
+      "largest_html_bytes": 472262,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0221.epub",
+      "largest_html_bytes": 22607,
+      "signals": [
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0222.epub",
+      "largest_html_bytes": 769479,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0223.epub",
+      "largest_html_bytes": 106573,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0224.epub",
+      "largest_html_bytes": 27584,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0225.epub",
+      "largest_html_bytes": 158168,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0226.epub",
+      "largest_html_bytes": 56727,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0227.epub",
+      "largest_html_bytes": 231083,
+      "signals": [
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0228.epub",
+      "largest_html_bytes": 69502,
+      "signals": [
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "world-0229.epub",
+      "largest_html_bytes": 66132,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0230.epub",
+      "largest_html_bytes": 254464,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0231.epub",
+      "largest_html_bytes": 46668,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0232.epub",
+      "largest_html_bytes": 20336,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0233.epub",
+      "largest_html_bytes": 21563,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0234.epub",
+      "largest_html_bytes": 102509,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0235.epub",
+      "largest_html_bytes": 23638,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0236.epub",
+      "largest_html_bytes": 45845,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0237.epub",
+      "largest_html_bytes": 57268,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0238.epub",
+      "largest_html_bytes": 35578,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0239.epub",
+      "largest_html_bytes": 233335,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0240.epub",
+      "largest_html_bytes": 29279,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0241.epub",
+      "largest_html_bytes": 155016,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0242.epub",
+      "largest_html_bytes": 118742,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0243.epub",
+      "largest_html_bytes": 79470,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0244.epub",
+      "largest_html_bytes": 120060,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0245.epub",
+      "largest_html_bytes": 153751,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0246.epub",
+      "largest_html_bytes": 246601,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0247.epub",
+      "largest_html_bytes": 41777,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0248.epub",
+      "largest_html_bytes": 127545,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0249.epub",
+      "largest_html_bytes": 83787,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0250.epub",
+      "largest_html_bytes": 75264,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0251.epub",
+      "largest_html_bytes": 42606,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0252.epub",
+      "largest_html_bytes": 9591,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0253.epub",
+      "largest_html_bytes": 36801,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0254.epub",
+      "largest_html_bytes": 53081,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0255.epub",
+      "largest_html_bytes": 7214,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0256.epub",
+      "largest_html_bytes": 152507,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0257.epub",
+      "largest_html_bytes": 56487,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0258.epub",
+      "largest_html_bytes": 81065,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0259.epub",
+      "largest_html_bytes": 61055,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0260.epub",
+      "largest_html_bytes": 159753,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "note_role",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0261.epub",
+      "largest_html_bytes": 143296,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "note_role",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0262.epub",
+      "largest_html_bytes": 82480,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0263.epub",
+      "largest_html_bytes": 148003,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0264.epub",
+      "largest_html_bytes": 55283,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0265.epub",
+      "largest_html_bytes": 15678,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0266.epub",
+      "largest_html_bytes": 50509,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0267.epub",
+      "largest_html_bytes": 114425,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0268.epub",
+      "largest_html_bytes": 81431,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0269.epub",
+      "largest_html_bytes": 20460,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0270.epub",
+      "largest_html_bytes": 199008,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0271.epub",
+      "largest_html_bytes": 361647,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0272.epub",
+      "largest_html_bytes": 59179,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0273.epub",
+      "largest_html_bytes": 99622,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0274.epub",
+      "largest_html_bytes": 218781,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0275.epub",
+      "largest_html_bytes": 75405,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0276.epub",
+      "largest_html_bytes": 26071,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0277.epub",
+      "largest_html_bytes": 50098,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0278.epub",
+      "largest_html_bytes": 53983,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0279.epub",
+      "largest_html_bytes": 173894,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0280.epub",
+      "largest_html_bytes": 39909,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0281.epub",
+      "largest_html_bytes": 135377,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "note_role",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0282.epub",
+      "largest_html_bytes": 114559,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0283.epub",
+      "largest_html_bytes": 39234,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0284.epub",
+      "largest_html_bytes": 38521,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0285.epub",
+      "largest_html_bytes": 163716,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0286.epub",
+      "largest_html_bytes": 12068,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0287.epub",
+      "largest_html_bytes": 242462,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0288.epub",
+      "largest_html_bytes": 76590,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0289.epub",
+      "largest_html_bytes": 22830,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0290.epub",
+      "largest_html_bytes": 264863,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "note_role",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0291.epub",
+      "largest_html_bytes": 61502,
+      "signals": [
+        "embedded_font_rule",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0292.epub",
+      "largest_html_bytes": 106854,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0293.epub",
+      "largest_html_bytes": 84875,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0294.epub",
+      "largest_html_bytes": 53157,
+      "signals": [
+        "embedded_font_rule",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0295.epub",
+      "largest_html_bytes": 122745,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0296.epub",
+      "largest_html_bytes": 158049,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0297.epub",
+      "largest_html_bytes": 201147,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0298.epub",
+      "largest_html_bytes": 103251,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0299.epub",
+      "largest_html_bytes": 86324,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0300.epub",
+      "largest_html_bytes": 54295,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0301.epub",
+      "largest_html_bytes": 27911,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0302.epub",
+      "largest_html_bytes": 67317,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0303.epub",
+      "largest_html_bytes": 298982,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0304.epub",
+      "largest_html_bytes": 41992,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0305.epub",
+      "largest_html_bytes": 134956,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0306.epub",
+      "largest_html_bytes": 40954,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0307.epub",
+      "largest_html_bytes": 57854,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "note_role",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0308.epub",
+      "largest_html_bytes": 149913,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0309.epub",
+      "largest_html_bytes": 345803,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "note_role",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0310.epub",
+      "largest_html_bytes": 154918,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0311.epub",
+      "largest_html_bytes": 45117,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0312.epub",
+      "largest_html_bytes": 46652,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0313.epub",
+      "largest_html_bytes": 27110,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0314.epub",
+      "largest_html_bytes": 141838,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0315.epub",
+      "largest_html_bytes": 88949,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0316.epub",
+      "largest_html_bytes": 110491,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0317.epub",
+      "largest_html_bytes": 45560,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0318.epub",
+      "largest_html_bytes": 71892,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0319.epub",
+      "largest_html_bytes": 34202,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0320.epub",
+      "largest_html_bytes": 28924,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0321.epub",
+      "largest_html_bytes": 158244,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0322.epub",
+      "largest_html_bytes": 64808,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0323.epub",
+      "largest_html_bytes": 52209,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0324.epub",
+      "largest_html_bytes": 131549,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0325.epub",
+      "largest_html_bytes": 98082,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0326.epub",
+      "largest_html_bytes": 83484,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0327.epub",
+      "largest_html_bytes": 44085,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0328.epub",
+      "largest_html_bytes": 80830,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0329.epub",
+      "largest_html_bytes": 42566,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0330.epub",
+      "largest_html_bytes": 156124,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0331.epub",
+      "largest_html_bytes": 91432,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0332.epub",
+      "largest_html_bytes": 127395,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0333.epub",
+      "largest_html_bytes": 208921,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0334.epub",
+      "largest_html_bytes": 143811,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0335.epub",
+      "largest_html_bytes": 49557,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0336.epub",
+      "largest_html_bytes": 97124,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0337.epub",
+      "largest_html_bytes": 99791,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0338.epub",
+      "largest_html_bytes": 212119,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0339.epub",
+      "largest_html_bytes": 107264,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0340.epub",
+      "largest_html_bytes": 132002,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0341.epub",
+      "largest_html_bytes": 73536,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0342.epub",
+      "largest_html_bytes": 20605,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0343.epub",
+      "largest_html_bytes": 21198,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0344.epub",
+      "largest_html_bytes": 248333,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0345.epub",
+      "largest_html_bytes": 338876,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0346.epub",
+      "largest_html_bytes": 61245,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0347.epub",
+      "largest_html_bytes": 54174,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0348.epub",
+      "largest_html_bytes": 101771,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0349.epub",
+      "largest_html_bytes": 7626,
+      "signals": [
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0350.epub",
+      "largest_html_bytes": 15965,
+      "signals": [
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0351.epub",
+      "largest_html_bytes": 21846,
+      "signals": [
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0352.epub",
+      "largest_html_bytes": 20915,
+      "signals": [
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0353.epub",
+      "largest_html_bytes": 8740,
+      "signals": [
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0354.epub",
+      "largest_html_bytes": 19997,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0355.epub",
+      "largest_html_bytes": 52376,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0356.epub",
+      "largest_html_bytes": 104238,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0357.epub",
+      "largest_html_bytes": 25650,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0358.epub",
+      "largest_html_bytes": 23413,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0359.epub",
+      "largest_html_bytes": 97515,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0360.epub",
+      "largest_html_bytes": 11899,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0361.epub",
+      "largest_html_bytes": 179929,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "note_role",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0362.epub",
+      "largest_html_bytes": 19473,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0363.epub",
+      "largest_html_bytes": 43201,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0364.epub",
+      "largest_html_bytes": 133896,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0365.epub",
+      "largest_html_bytes": 131313,
+      "signals": [
+        "embedded_font_rule",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0366.epub",
+      "largest_html_bytes": 12170797,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "note_role",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0367.epub",
+      "largest_html_bytes": 59359,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "note_role",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0368.epub",
+      "largest_html_bytes": 115480,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0369.epub",
+      "largest_html_bytes": 180716,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0370.epub",
+      "largest_html_bytes": 268891,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0371.epub",
+      "largest_html_bytes": 91140,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0372.epub",
+      "largest_html_bytes": 48009,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0373.epub",
+      "largest_html_bytes": 249603,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "buddhist-0374.epub",
+      "largest_html_bytes": 67267,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0375.epub",
+      "largest_html_bytes": 13223,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "buddhist-0376.epub",
+      "largest_html_bytes": 18813,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "idpf-0377.epub",
+      "largest_html_bytes": 76024,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "ruby",
+        "stylesheet",
+        "vertical"
+      ]
+    },
+    {
+      "file": "idpf-0378.epub",
+      "largest_html_bytes": 258495,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "idpf-0379.epub",
+      "largest_html_bytes": 200569,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "idpf-0380.epub",
+      "largest_html_bytes": 68490,
+      "signals": [
+        "embedded_font_rule",
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "note_role",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "idpf-0381.epub",
+      "largest_html_bytes": 2020786,
+      "signals": [
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "idpf-0382.epub",
+      "largest_html_bytes": 214636,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "note_role",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "idpf-0383.epub",
+      "largest_html_bytes": 157256,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "idpf-0384.epub",
+      "largest_html_bytes": 342935,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "nav",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0385.epub",
+      "largest_html_bytes": 56000,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0386.epub",
+      "largest_html_bytes": 28468,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0387.epub",
+      "largest_html_bytes": 67134,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0388.epub",
+      "largest_html_bytes": 78311,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0389.epub",
+      "largest_html_bytes": 26548,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0390.epub",
+      "largest_html_bytes": 66788,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0391.epub",
+      "largest_html_bytes": 40181,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0392.epub",
+      "largest_html_bytes": 78361,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0393.epub",
+      "largest_html_bytes": 81367,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0394.epub",
+      "largest_html_bytes": 77285,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0395.epub",
+      "largest_html_bytes": 76839,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0396.epub",
+      "largest_html_bytes": 51603,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0397.epub",
+      "largest_html_bytes": 33369,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0398.epub",
+      "largest_html_bytes": 27904,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0399.epub",
+      "largest_html_bytes": 27801,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0400.epub",
+      "largest_html_bytes": 66899,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0401.epub",
+      "largest_html_bytes": 85882,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0402.epub",
+      "largest_html_bytes": 49064,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0403.epub",
+      "largest_html_bytes": 52293,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0404.epub",
+      "largest_html_bytes": 69450,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0405.epub",
+      "largest_html_bytes": 33511,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0406.epub",
+      "largest_html_bytes": 55410,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0407.epub",
+      "largest_html_bytes": 65961,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0408.epub",
+      "largest_html_bytes": 26025,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0409.epub",
+      "largest_html_bytes": 31252,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0410.epub",
+      "largest_html_bytes": 23133,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0411.epub",
+      "largest_html_bytes": 59796,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0412.epub",
+      "largest_html_bytes": 37956,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0413.epub",
+      "largest_html_bytes": 30272,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0414.epub",
+      "largest_html_bytes": 55109,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0415.epub",
+      "largest_html_bytes": 42869,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0416.epub",
+      "largest_html_bytes": 37009,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0417.epub",
+      "largest_html_bytes": 63077,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0418.epub",
+      "largest_html_bytes": 71290,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0419.epub",
+      "largest_html_bytes": 56393,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0420.epub",
+      "largest_html_bytes": 74461,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0421.epub",
+      "largest_html_bytes": 74071,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0422.epub",
+      "largest_html_bytes": 58111,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0423.epub",
+      "largest_html_bytes": 72591,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0424.epub",
+      "largest_html_bytes": 64768,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0425.epub",
+      "largest_html_bytes": 66800,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0426.epub",
+      "largest_html_bytes": 33066,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0427.epub",
+      "largest_html_bytes": 80499,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0428.epub",
+      "largest_html_bytes": 46478,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0429.epub",
+      "largest_html_bytes": 96450,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0430.epub",
+      "largest_html_bytes": 79024,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0431.epub",
+      "largest_html_bytes": 51820,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0432.epub",
+      "largest_html_bytes": 59461,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0433.epub",
+      "largest_html_bytes": 79384,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0434.epub",
+      "largest_html_bytes": 75271,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0435.epub",
+      "largest_html_bytes": 81249,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0436.epub",
+      "largest_html_bytes": 62574,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0437.epub",
+      "largest_html_bytes": 78174,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0438.epub",
+      "largest_html_bytes": 79293,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0439.epub",
+      "largest_html_bytes": 67740,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0440.epub",
+      "largest_html_bytes": 50677,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0441.epub",
+      "largest_html_bytes": 83932,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0442.epub",
+      "largest_html_bytes": 78882,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0443.epub",
+      "largest_html_bytes": 74654,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0444.epub",
+      "largest_html_bytes": 80784,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0445.epub",
+      "largest_html_bytes": 85614,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0446.epub",
+      "largest_html_bytes": 78582,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0447.epub",
+      "largest_html_bytes": 81891,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0448.epub",
+      "largest_html_bytes": 72053,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0449.epub",
+      "largest_html_bytes": 37819,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0450.epub",
+      "largest_html_bytes": 58730,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0451.epub",
+      "largest_html_bytes": 24983,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0452.epub",
+      "largest_html_bytes": 74587,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0453.epub",
+      "largest_html_bytes": 40799,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0454.epub",
+      "largest_html_bytes": 78456,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0455.epub",
+      "largest_html_bytes": 23470,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0456.epub",
+      "largest_html_bytes": 72481,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0457.epub",
+      "largest_html_bytes": 76855,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0458.epub",
+      "largest_html_bytes": 79794,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0459.epub",
+      "largest_html_bytes": 80528,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0460.epub",
+      "largest_html_bytes": 43447,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0461.epub",
+      "largest_html_bytes": 29423,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0462.epub",
+      "largest_html_bytes": 69123,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0463.epub",
+      "largest_html_bytes": 60611,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0464.epub",
+      "largest_html_bytes": 80878,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0465.epub",
+      "largest_html_bytes": 56924,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0466.epub",
+      "largest_html_bytes": 78818,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0467.epub",
+      "largest_html_bytes": 70031,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0468.epub",
+      "largest_html_bytes": 80609,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0469.epub",
+      "largest_html_bytes": 78130,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0470.epub",
+      "largest_html_bytes": 52323,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0471.epub",
+      "largest_html_bytes": 72998,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0472.epub",
+      "largest_html_bytes": 73756,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0473.epub",
+      "largest_html_bytes": 37379,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0474.epub",
+      "largest_html_bytes": 55234,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0475.epub",
+      "largest_html_bytes": 58808,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0476.epub",
+      "largest_html_bytes": 43116,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0477.epub",
+      "largest_html_bytes": 73730,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0478.epub",
+      "largest_html_bytes": 70355,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0479.epub",
+      "largest_html_bytes": 64210,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0480.epub",
+      "largest_html_bytes": 71232,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0481.epub",
+      "largest_html_bytes": 83462,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0482.epub",
+      "largest_html_bytes": 78190,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0483.epub",
+      "largest_html_bytes": 55815,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0484.epub",
+      "largest_html_bytes": 52288,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0485.epub",
+      "largest_html_bytes": 78767,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0486.epub",
+      "largest_html_bytes": 59808,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0487.epub",
+      "largest_html_bytes": 70720,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0488.epub",
+      "largest_html_bytes": 62325,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0489.epub",
+      "largest_html_bytes": 76514,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0490.epub",
+      "largest_html_bytes": 66000,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0491.epub",
+      "largest_html_bytes": 33414,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0492.epub",
+      "largest_html_bytes": 68845,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0493.epub",
+      "largest_html_bytes": 71108,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0494.epub",
+      "largest_html_bytes": 57285,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0495.epub",
+      "largest_html_bytes": 67385,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0496.epub",
+      "largest_html_bytes": 73616,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0497.epub",
+      "largest_html_bytes": 55055,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0498.epub",
+      "largest_html_bytes": 73074,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    },
+    {
+      "file": "litra-0499.epub",
+      "largest_html_bytes": 74984,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet",
+        "tables"
+      ]
+    },
+    {
+      "file": "litra-0500.epub",
+      "largest_html_bytes": 73750,
+      "signals": [
+        "image_reference",
+        "jpeg_or_png",
+        "stylesheet"
+      ]
+    }
+  ]
+}

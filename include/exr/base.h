@@ -53,7 +53,9 @@ typedef enum {
   EXR_PDF,
   EXR_CBZ,
   EXR_PPT /* PowerPoint 97-2003 OLE compound document; fixed pages. */,
-  EXR_PPTX /* PresentationML fixed pages; appended to preserve format ABI values. */
+  EXR_PPTX, /* PresentationML fixed pages; appended to preserve format ABI values. */
+  EXR_EPUB_TEXT /* Opt-in exr_document_open_memory EPUB preview. Linear text and
+                   chapter metadata only. No source DOM, styles, media or CFIs. */
 } exr_format;
 typedef struct {
   exr_status code;

@@ -45,6 +45,47 @@ def evidence(name):
 
 
 class Sample(unittest.TestCase):
+    def test_web_profile_preserves_cmyk_bytes(self):
+        import re
+        from runpy import run_path
+        import zlib
+
+        pack = run_path(str(ROOT/"tools/pack_pdf_tables.py"))["pack_cmyk"]
+        original = (ROOT/"src/profiles/default_cmyk.icc.zlib").read_bytes()
+        header = pack(original)
+        values = header.split("default_cmyk_data[] = {", 1)[1].split("};", 1)[0]
+        packed = bytes(map(int, values.strip().removesuffix(",").split(",")))
+        self.assertLess(len(packed), len(original))
+        # Read the serialized layout and recover each word independently
+        # from its transposed index. Neither the packer's input indices nor
+        # the C decoder's nested loops are used as the reference.
+        planes = zlib.decompress(packed)
+        half = len(planes)//2
+        words = []
+        value = 0
+        for high, low in zip(planes[:half], planes[half:]):
+            value = (value + (high << 8) + low) & 65535
+            words.append(value)
+        raw = bytearray()
+        layout = header.split("default_cmyk_sections[]={", 1)[1].split("};", 1)[0]
+        for fields in re.findall(r"{(\d+),(\d+),(\d+)}", layout):
+            end, channels, step = map(int, fields)
+            start = len(raw)
+            self.assertGreater(end, start)
+            self.assertEqual(step % (2*channels), 0)
+            groups, rem = divmod(end-start, step)
+            self.assertEqual(rem, 0)
+            samples = (end-start)//(2*channels)
+            for offset in range(0, end-start, 2):
+                group, within = divmod(offset, step)
+                sample, channel = divmod(within//2, channels)
+                pos = start//2 + channel*samples + sample*groups + group
+                raw.extend(words[pos].to_bytes(2, "big"))
+        self.assertEqual(len(raw), len(planes))
+        self.assertEqual(raw, zlib.decompress(original))
+        with self.assertRaises(ValueError):
+            pack(zlib.compress(b"truncated"))
+
     def test_packed_unicode_tables(self):
         import re
         from runpy import run_path

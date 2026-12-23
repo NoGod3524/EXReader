@@ -16,6 +16,8 @@ from native import Bitmap, Error, FONT, FontInput, OpenOptions, Page, peak_rss  
 
 
 class Reader:
+    track_bitmap = False
+
     def __init__(self, library):
         if os.name == "nt":
             self.directory = os.add_dll_directory(str(library.parent))
@@ -56,6 +58,13 @@ class Reader:
         return count.value
 
     def render(self, index, width, tile):
+        return self._render(index, width, tile, False)
+
+    def render_digest(self, index, width):
+        """Hash the validated RGBA rows before releasing the native bitmap."""
+        return self._render(index, width, None, True)
+
+    def _render(self, index, width, tile, digest_only):
         bitmap = Bitmap()
         try:
             args = (None, c.byref(bitmap), self.err)
@@ -67,10 +76,25 @@ class Reader:
                 axis = 1 if g.rotation % 180 else 0
                 scale = width / ((g.bounds[axis+2] - g.bounds[axis]) * g.unit_scale)
                 self.check(self.lib.exr_fixed_render(self.doc, index, scale, *args))
+            if self.track_bitmap:
+                self.bitmap_ns = perf_counter_ns()
             row = bitmap.width * 4
             if (not bitmap.pixels or bitmap.channels != 4 or bitmap.stride < row
                     or not 0 < bitmap.width <= 4097 or not 0 < bitmap.height <= 16384):
                 raise ValueError("invalid RGBA")
+            if digest_only:
+                digest, white = sha256(), True
+                # A bytes prefix comparison checks every byte up to the
+                # first mismatch without copying a second page-sized image.
+                if not hasattr(self, "_white"):
+                    self._white = b"\xff" * (1024 * 1024)
+                step = max(1, len(self._white) // row) if row == bitmap.stride else 1
+                for y in range(0, bitmap.height, step):
+                    size = min(step, bitmap.height - y) * row
+                    block = (c.c_ubyte * size).from_address(bitmap.pixels + y * bitmap.stride)
+                    digest.update(block)
+                    white = white and self._white.startswith(block)
+                return bitmap.width, bitmap.height, digest.digest(), white
             if row == bitmap.stride:
                 rgba = c.string_at(bitmap.pixels, row * bitmap.height)
             else:
@@ -99,16 +123,20 @@ class Reader:
             self.directory.close()
 
 
-def measure(job):
+def measure(job, reader=Reader):
     data, output = Path(job["file"]).read_bytes(), Path(job["output"])
     if sha256(data).hexdigest() != job["sha256"]:
         raise RuntimeError("stale PDF input")
-    engine = Reader(Path(job["library"]))
+    init = perf_counter_ns()
+    engine = reader(Path(job["library"]))
+    init_ms = (perf_counter_ns() - init) / 1e6
     indices = job["indices"] if "indices" in job else range(job["pages"])
     targets = [(i, None) for i in indices]
     if job["tile"]:
         targets.append((0, job["tile"]))
     result = dict(pages=0, surfaces=[], text=[], timings=[], errors=[])
+    if job.get("profile"):
+        result.update(init_ms=init_ms, trials=[])
     errors = result["errors"]
     try:
         for trial in range(job["rounds"]+1):
@@ -124,7 +152,7 @@ def measure(job):
                     result["pages"] = count
                 if job["pages"] is not None and count != job["pages"]:
                     errors.append(f"page count / {count} vs {job['pages']}")
-                elapsed = 0
+                elapsed, first = 0, None
                 for slot, (index, tile) in enumerate(targets):
                     if index >= count:
                         continue
@@ -132,6 +160,8 @@ def measure(job):
                         before = perf_counter_ns()
                         width, height, rgba = engine.render(index, job["width"], tile)
                         elapsed += perf_counter_ns() - before
+                        if slot == 0:
+                            first = (opened + elapsed) / 1e6
                     except ValueError as exc:
                         stage = "tile" if tile else f"render p{index+1}"
                         errors.append(f"{stage} / {exc}")
@@ -143,6 +173,8 @@ def measure(job):
                     elif digest != result["surfaces"][slot]["hash"]:
                         errors.append(f"repeat / different pixels at target {slot}")
                     del rgba
+                if job.get("profile"):
+                    result["trials"].append([opened/1e6, first, elapsed/1e6])
                 if not trial:
                     result["peak_mib"] = peak_rss() / (1024*1024)
                     for i in indices:

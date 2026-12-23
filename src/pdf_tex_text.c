@@ -124,6 +124,34 @@ static size_t decode(const exr_text_region *r,size_t n,exr_text_region *dst,char
   return m;
 }
 
+/* Repeated indexed diagrams. Require a parallel four-row column with
+   the identical variable, matching suffixes and a consecutive sequence.
+   Work before compaction while both columns still have source offsets. */
+static unsigned repeated_index(const char *s,const exr_text_region *r) {
+  size_t len=r->end-r->start;
+  if(!len || len>4) return 0;
+  double h=r->quad[5]-r->quad[1];
+  if(h<=0 || fabs(r[12].quad[0]-r->quad[0])<3*h) return 0;
+  for(unsigned i=0;i<8;i++) {
+    const exr_text_region *base=r+3*i,*index=base+1,*space=base+2;
+    double height=base->quad[5]-base->quad[1],small=index->quad[5]-index->quad[1];
+    if(base->end-base->start!=len || memcmp(s+base->start,s+r->start,len) ||
+       fabs(height-h)>.15*h || small<.4*h || small>.8*h ||
+       fabs(base->quad[2]-index->quad[0])>.15*h ||
+       fabs(base->quad[0]-r[i<4 ? 0 : 12].quad[0])>.15*h ||
+       fabs(base->quad[1]-r[3*(i%4)].quad[1])>.1*h ||
+       (i%4 && base[-3].quad[1]-base->quad[1]<h) ||
+       space->end-space->start!=1 || s[space->start]!=' ' ||
+       ((base->flags|index->flags|space->flags)&255)) return 0;
+    if(i==4) continue;
+    if(index->end-index->start!=1) return 0;
+    char ch=s[index->start];
+    if(i%4<3 && ch!='1'+(int)(i%4)) return 0;
+    if(i%4==3 && !((ch>='a' && ch<='z') || ch=='4')) return 0;
+    if(i>4 && ch!=s[index[-12].start]) return 0;
+  }
+  return (unsigned char)s[r[1].start];
+}
 typedef struct { size_t offset,*target; } boundary;
 static int by_offset(const void *a,const void *b) {
   size_t x=((const boundary *)a)->offset,y=((const boundary *)b)->offset;
@@ -134,6 +162,11 @@ static int by_offset(const void *a,const void *b) {
 exr_status exr_pdf_tex_compose(exr_buffer *text,exr_text_region *regions,size_t *n,
   exr_pdf_mcid_range *ranges,size_t count,const exr_control *control,exr_error *error) {
   size_t old=0,pos=0,used=0,edge=0;
+  for(size_t i=0;i<*n;i++) if((regions[i].flags>>8)==16384) {
+    unsigned digit=i>=13 && *n-i>=11 ? repeated_index(text->data,regions+i-13) : 0;
+    regions[i].flags&=255;
+    if(digit) regions[i].flags|=(8192+digit)<<8;
+  }
   boundary *cuts=NULL;
   if(count) {
     cuts=malloc(2*count*sizeof(*cuts));
@@ -156,9 +189,84 @@ exr_status exr_pdf_tex_compose(exr_buffer *text,exr_text_region *regions,size_t 
     pos+=start-old;
     j=i+1;
     size_t out=0;
-    if(r->flags>>8) {
+    unsigned part=r->flags>>8;
+    if(part>=4096) {
+      old=r->end;
+      unsigned scalar=part>=8192 ? part-8192 : 0;
+      if(!scalar && j+1<*n && regions[j].start==old && regions[j+1].start==regions[j].end &&
+         (edge==2*count || regions[j+1].end<=cuts[edge].offset)) {
+        unsigned x=regions[j].flags>>8,y=regions[j+1].flags>>8;
+        /* Some plotters put UTF-8 strings in a simple hidden face.
+           A numeric E000 suffix is the plotter's degree glyph. */
+        if(part==4096+239 && x==4096+187 && y==4096+191) scalar=0xfeff;
+        if(part==4096+226 && x==4096+136 && y==4096+133) scalar=0x2205;
+        if(part==4096+238 && x==4096+128 && y==4096+128 && pos &&
+           text->data[pos-1]>='0' && text->data[pos-1]<='9') scalar=176;
+        if(scalar) { old=regions[j+1].end; j+=2; }
+      }
+      if(scalar) {
+        char value[256];
+        size_t len=exr_pdf_encode_scalar(scalar,value);
+        if(len<=old-pos) {
+          exr_text_region box=*r;
+          box.flags&=255;box.start=pos;box.end=pos+len;
+          if(j>i+1) {
+            box.quad[2]=regions[j-1].quad[2];box.quad[3]=regions[j-1].quad[3];
+            box.quad[4]=regions[j-1].quad[4];box.quad[5]=regions[j-1].quad[5];
+          }
+          memcpy(text->data+pos,value,len);pos+=len;
+          regions[used++]=box;
+          continue;
+        }
+      }
+    } else if(part>=2048) {
+      old=r->end;
+      /* Two chains of extenders around an underbrace cusp. Leave
+         incomplete assemblies intact, including at MCID boundaries. */
+      if(part==2048) {
+        unsigned mid=0;
+        for(size_t t=j;t<*n && t-i<512;t++) {
+          const exr_text_region *next=regions+t;
+          if(next->start!=next[-1].end || (next->flags&255)!=(r->flags&255) ||
+             (edge<2*count && next->end>cuts[edge].offset)) break;
+          unsigned piece=next->flags>>8;
+          if(piece==2049) continue;
+          if(!mid && piece==2050) { mid=1;continue; }
+          if(mid && piece==2051) {
+            exr_text_region box=*r;
+            box.flags&=255;box.start=pos;box.end=pos+3;
+            box.quad[2]=next->quad[2];box.quad[3]=next->quad[3];
+            box.quad[4]=next->quad[4];box.quad[5]=next->quad[5];
+            old=next->end;j=t+1;
+            memmove(text->data+pos,text->data+start,3);pos+=3;
+            regions[used++]=box;out=1;
+          }
+          break;
+        }
+        if(out) continue;
+      }
+    } else if(part>=512) {
+      old=r->end;
+      if(part<1024 && j<*n && (regions[j].flags>>8)>=1024 &&
+         (regions[j].flags&255)==(r->flags&255) && regions[j].start==old &&
+         (edge==2*count || regions[j].end<=cuts[edge].offset) &&
+         fabs(regions[j].quad[0]-r->quad[0])<.1 && fabs(regions[j].quad[1]-r->quad[1])<.1) {
+        unsigned a=part-512,b=(regions[j].flags>>8)-1024,delta=(b+360-a)%360;
+        if(delta>=30 && delta<=80) {
+          static const unsigned arrows[]={0x2192,0x2197,0x2191,0x2196,0x2190,0x2199,0x2193,0x2198};
+          char value[256];
+          size_t len=exr_pdf_encode_scalar(arrows[((a*2+delta+45)/90)%8],value);
+          exr_text_region box=*r;
+          box.flags&=255;box.start=pos;box.end=pos+len;
+          memcpy(text->data+pos,value,len);pos+=len;
+          old=regions[j++].end;
+          regions[used++]=box;
+          continue;
+        }
+      }
+    } else if(part) {
       double em=r->quad[5]-r->quad[1];
-      while(j<*n && (regions[j].flags>>8) && (regions[j].flags&255)==(r->flags&255) &&
+      while(j<*n && (regions[j].flags>>8) && (regions[j].flags>>8)<512 && (regions[j].flags&255)==(r->flags&255) &&
             (edge==2*count || regions[j].start<cuts[edge].offset) &&
             regions[j].quad[0]>=regions[j-1].quad[0]-.8*em &&
             regions[j].quad[0]<=regions[j-1].quad[2]+em &&

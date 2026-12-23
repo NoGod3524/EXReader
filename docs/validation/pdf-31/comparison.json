@@ -1,0 +1,86 @@
+{
+  "engine": "b001246f15eebd75d830b5e3d43a2ebbcafdd591",
+  "lost": [],
+  "rgba_changed": [],
+  "text_changed": [],
+  "draws_lower": [],
+  "texts_lower": [],
+  "diagnostic": {
+    "files": 1600,
+    "original_failures": 21,
+    "recovered": 6,
+    "remaining": 15,
+    "rendered": 1585,
+    "pages": 29719,
+    "draws": [
+      29661,
+      29672
+    ],
+    "texts": [
+      29686,
+      29690
+    ],
+    "replacement": [
+      270087,
+      270092
+    ]
+  },
+  "holdout": {
+    "files": 400,
+    "original_failures": 10,
+    "recovered": 2,
+    "remaining": 8,
+    "rendered": 392,
+    "pages": 6526,
+    "draws": [
+      6497,
+      6499
+    ],
+    "texts": [
+      6522,
+      6522
+    ],
+    "replacement": [
+      30240,
+      30240
+    ]
+  },
+  "all": {
+    "files": 2000,
+    "original_failures": 31,
+    "recovered": 8,
+    "remaining": 23,
+    "rendered": 1977,
+    "pages": 36245,
+    "draws": [
+      36158,
+      36171
+    ],
+    "texts": [
+      36208,
+      36212
+    ],
+    "replacement": [
+      300327,
+      300332
+    ]
+  },
+  "first_draw_error": {
+    "PDF image exceeds display or source limits": 4,
+    "PDF group blending space must be a device space": 2,
+    "PDF decompression work budget exceeded": 2,
+    "Oversized PDF image requires 8-bit gray or RGB samples": 2,
+    "PDF stream filter or parameter shape is not implemented": 2,
+    "Missing, overlapping or ambiguous PDF ToUnicode codespaces/mappings": 1,
+    "Unknown PDF composite Encoding CMap": 1,
+    "PDF page font cache exceeds 128 fonts": 1,
+    "Vector raster work budget exceeded": 1,
+    "Paint source work budget exceeded": 1,
+    "PDF content operation budget exceeded": 1,
+    "PDF decoded stream cache budget exceeded": 1,
+    "Invalid PDF object stream index": 1,
+    "Only isolated PDF groups may specify a different blending space": 1,
+    "PDF integer exceeds signed 64-bit range": 1,
+    "PDF path coordinate budget exceeded": 1
+  }
+}

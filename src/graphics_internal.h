@@ -14,6 +14,14 @@ typedef struct { size_t used,limit; } exr_raster_work;
    for PDF Decode, color keys and ICC conversion. */
 exr_status exr_pdf_jpeg_decode(const void *data,size_t size,unsigned components,
                               const exr_control *control,exr_bitmap *out,exr_error *error);
+/* PDF display-only row reduction of a three-component JPEG. Output is
+   tightly packed RGB at ceil(width/step) by ceil(height/step); caller owns it. */
+exr_status exr_pdf_jpeg_reduce_rgb(const void *data,size_t size,uint32_t width,uint32_t height,
+                                  unsigned step,const exr_control *control,
+                                  unsigned char **samples,uint32_t *out_width,uint32_t *out_height,
+                                  exr_error *error);
+exr_status exr_pdf_jpeg_dc_preview(const void *data,size_t size,uint32_t width,uint32_t height,unsigned components,
+                                   const exr_control *control,unsigned char **samples,exr_error *error);
 /* Non-isolated working pixels: premultiplied RGB, complete alpha, group-only
    alpha. A NULL buffer keeps the original compact 8-bit drawing path. */
 typedef struct exr_composite_state {
@@ -83,6 +91,10 @@ typedef struct {
 exr_status exr_composite_frame(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,
   const exr_clip_mask *clip,exr_composite_state *target_state,const exr_composite_state *source_state,
   const exr_layer_damage *damage,int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,exr_error *error);
+exr_status exr_composite_frame_zeroed(exr_bitmap *target,const exr_bitmap *source,double opacity,exr_blend_mode mode,
+  const exr_clip_mask *clip,exr_composite_state *target_state,const exr_composite_state *source_state,
+  const exr_layer_damage *damage,int origin_x,int origin_y,exr_raster_work *work,const exr_control *control,
+  exr_error *error,int *source_zeroed);
 
 exr_status exr_draw_sink_snapshot(const exr_draw_sink_ex *input,exr_draw_sink_ex *out,exr_error *error);
 exr_status exr_image_dimensions(const void *data,size_t size,uint32_t *width,uint32_t *height,exr_error *error);
@@ -117,7 +129,8 @@ typedef struct {
   struct exr_icc *profile;
   exr_bitmap cell;
   double x,y,width,height,dx,dy;
-  unsigned nx,ny;
+  unsigned nx,ny; /* nominal overlap charged for every sample */
+  unsigned live_nx,live_ny; /* copies that can touch the painted area */
 } exr_tile_source;
 exr_status exr_tile_sample(void *context,double x,double y,unsigned space,double color[4],
                            double *shape,double *opacity,exr_error *error);

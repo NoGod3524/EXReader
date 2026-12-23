@@ -1,5 +1,7 @@
 # 宿主接入指南
 
+本地候选包先核对 SHA256SUMS，再按平台选择 [Python](../bindings/python/README.md)、[Node](../bindings/node/README.md)、[WebAssembly](../tools/release_candidate/WEB.md) 或 [Dart 导入预览](validation/EPUB_CJK_BENCHMARK.md)。保留原始文件和现有后端，分开捕获打开、逐页绘制和文本读取错误。导入时核对换行和字符位置再保存书签。
+
 SDK 提供同步的 C 调用；窗口、任务队列、设备像素比例、文件选择和持久化策略由宿主负责。完整可编译入口见 [分页示例](examples/pagination.c)、[渲染示例](examples/render.c)、[字体示例](examples/font.c) 和 [标注示例](examples/annotation.c)。逐函数契约见 [API.md](API.md)，格式边界见 [能力矩阵](CAPABILITY-MATRIX.md)。
 
 ## 1. 生命周期：create → open → layout → render → free
