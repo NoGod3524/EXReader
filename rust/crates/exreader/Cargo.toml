@@ -12,11 +12,13 @@ repository.workspace = true
 workspace = true
 
 [features]
-default = ["pdf", "formats"]
+default = ["pdf", "formats", "reflow"]
 pdf = ["dep:exreader-pdf"]
 formats = ["dep:exreader-formats"]
+reflow = ["dep:exreader-reflow", "formats"]
 
 [dependencies]
 exreader-core.workspace = true
 exreader-pdf = { workspace = true, optional = true }
 exreader-formats = { workspace = true, optional = true }
+exreader-reflow = { workspace = true, optional = true }

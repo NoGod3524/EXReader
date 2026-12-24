@@ -166,8 +166,12 @@ pub fn parse_xml(text: &str) -> Result<XmlDoc<'_>> {
         nodes_limit: Limits::MAX_NODES as u32,
         entity_resolver: None,
     };
-    XmlDoc::parse_with_options(text, opts)
-        .map_err(|err| Error::format(format!("XML tree rejected: {err}")))
+    XmlDoc::parse_with_options(text, opts).map_err(|err| match err {
+        roxmltree::Error::NodesLimitReached => {
+            Error::limit(format!("XML node limit exceeded: {err}"))
+        }
+        _ => Error::format(format!("XML tree rejected: {err}")),
+    })
 }
 
 /// Parse an XML chapter into `doc` under a new [`NodeKind::Chapter`] root.

@@ -245,20 +245,405 @@ fn cli_reflow_info_text_search_links_and_unsupported_pdf_cmds() {
     assert_eq!(links.as_array().unwrap().len(), 1);
     assert_eq!(links[0]["role"], "doc-noteref");
 
-    // render & hit return unsupported error cleanly for reflow inputs
-    let tmp_png = std::env::temp_dir().join("exreader_cli_reflow_unsupported.png");
-    let out = Command::new(exreader_bin())
-        .args(["render", fb2.to_str().unwrap(), tmp_png.to_str().unwrap()])
-        .output()
-        .expect("run render fb2");
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("EXR_UNSUPPORTED"));
-    let _ = std::fs::remove_file(&tmp_png);
+    // Reflow pages, render (with --width, --height, --font, --theme), and hit tests
+    let latin_font = repo_root()
+        .join("tests")
+        .join("fixtures")
+        .join("font_manager")
+        .join("latin-serif.ttf");
+    let tmp = std::env::temp_dir().join("exreader_cli_reflow_render");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    for file in [
+        "sample.epub",
+        "rich.fb2",
+        "rich.docx",
+        "sample.rtf",
+        "sample.mobi",
+        "sample.html",
+        "utf16.txt",
+    ] {
+        let path = fixtures.join(file);
+        let out = Command::new(exreader_bin())
+            .args([
+                "pages",
+                path.to_str().unwrap(),
+                "--width",
+                "320",
+                "--height",
+                "480",
+                "--font",
+                latin_font.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .unwrap_or_else(|e| panic!("run pages {file}: {e}"));
+        assert!(
+            out.status.success(),
+            "pages {file}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let pjson: serde_json::Value = serde_json::from_slice(&out.stdout).expect("pages json");
+        assert!(pjson["page_count"].as_u64().unwrap() >= 1, "{file}");
 
-    let out = Command::new(exreader_bin())
-        .args(["hit", fb2.to_str().unwrap(), "0", "10", "10"])
+        let out_png = tmp.join(format!("{file}.png"));
+        let r_out = Command::new(exreader_bin())
+            .args([
+                "render",
+                path.to_str().unwrap(),
+                out_png.to_str().unwrap(),
+                "--page",
+                "0",
+                "--width",
+                "320",
+                "--height",
+                "480",
+                "--font",
+                latin_font.to_str().unwrap(),
+                "--theme",
+                "sepia",
+            ])
+            .output()
+            .unwrap_or_else(|e| panic!("run render {file}: {e}"));
+        assert!(
+            r_out.status.success(),
+            "render {file}: {}",
+            String::from_utf8_lossy(&r_out.stderr)
+        );
+        let png_bytes = std::fs::read(&out_png).expect("read rendered png");
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{file}");
+        let w = u32::from_be_bytes([png_bytes[16], png_bytes[17], png_bytes[18], png_bytes[19]]);
+        let h = u32::from_be_bytes([png_bytes[20], png_bytes[21], png_bytes[22], png_bytes[23]]);
+        assert_eq!((w, h), (320, 480), "{file}");
+        let _ = std::fs::remove_file(&out_png);
+    }
+
+    let h_out = Command::new(exreader_bin())
+        .args([
+            "hit",
+            fb2.to_str().unwrap(),
+            "0",
+            "60",
+            "60",
+            "--width",
+            "320",
+            "--height",
+            "480",
+            "--font",
+            latin_font.to_str().unwrap(),
+            "--json",
+        ])
         .output()
         .expect("run hit fb2");
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("EXR_UNSUPPORTED"));
+    assert!(
+        h_out.status.success(),
+        "hit fb2: {}",
+        String::from_utf8_lossy(&h_out.stderr)
+    );
+    let hit_json: serde_json::Value = serde_json::from_slice(&h_out.stdout).expect("hit json");
+    assert_eq!(hit_json["found"], true);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn decode_png_rgba(path: &Path) -> (u32, u32, Vec<u8>) {
+    let file = std::fs::File::open(path).expect("open png");
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().expect("read png info");
+    let buf_len = reader.output_buffer_size().expect("png buf size");
+    let mut buf = vec![0u8; buf_len];
+    let info = reader.next_frame(&mut buf).expect("decode png frame");
+    let raw = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => raw.to_vec(),
+        png::ColorType::Rgb => raw
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|c| [c[0], c[0], c[0], c[1]])
+            .collect(),
+        png::ColorType::Grayscale => raw.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        other @ png::ColorType::Indexed => panic!("unexpected PNG color type: {other:?}"),
+    };
+    (info.width, info.height, rgba)
+}
+
+fn count_ink_pixels(rgba: &[u8], w: u32, y_start: u32, y_end: u32, bg: [u8; 3]) -> usize {
+    let mut ink = 0usize;
+    for y in y_start..y_end {
+        let row = (y as usize) * (w as usize) * 4;
+        for x in 0..w as usize {
+            let px = &rgba[row + x * 4..row + x * 4 + 4];
+            let delta = px[0]
+                .abs_diff(bg[0])
+                .max(px[1].abs_diff(bg[1]))
+                .max(px[2].abs_diff(bg[2]));
+            if delta >= 24 {
+                ink += 1;
+            }
+        }
+    }
+    ink
+}
+
+#[test]
+fn cli_reflow_no_font_renders_visible_ink_for_all_themes() {
+    let fixtures = repo_root().join("tests").join("fixtures");
+    let tmp = std::env::temp_dir().join("exreader_cli_no_font_ink");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+
+    let sample_epub = fixtures.join("sample.epub");
+    let sample_txt = fixtures.join("sample.txt");
+
+    // Exact coordinator repro: sample.epub without --font in dark mode.
+    let epub_png = tmp.join("epub_dark.png");
+    let out = Command::new(exreader_bin())
+        .args([
+            "render",
+            sample_epub.to_str().unwrap(),
+            epub_png.to_str().unwrap(),
+            "--width",
+            "530",
+            "--height",
+            "250",
+            "--theme",
+            "dark",
+        ])
+        .output()
+        .expect("render sample.epub dark without --font");
+    assert!(
+        out.status.success(),
+        "epub dark: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (w, h, rgba) = decode_png_rgba(&epub_png);
+    assert_eq!((w, h), (530, 250));
+    let dark_bg = [0x18, 0x1a, 0x1f];
+    assert_eq!([rgba[0], rgba[1], rgba[2]], dark_bg);
+    let epub_ink = count_ink_pixels(&rgba, w, 0, h, dark_bg);
+    assert!(
+        epub_ink > 100,
+        "expected visible ink in sample.epub dark render, got {epub_ink}"
+    );
+
+    // sample.txt (Latin + CJK) without --font across default, light, sepia, dark.
+    for (name, theme_arg, expected_bg) in [
+        ("default", None, [0xff, 0xff, 0xff]),
+        ("light", Some("light"), [0xff, 0xff, 0xff]),
+        ("sepia", Some("sepia"), [0xf4, 0xec, 0xd8]),
+        ("dark", Some("dark"), [0x18, 0x1a, 0x1f]),
+    ] {
+        let out_png = tmp.join(format!("txt_{name}.png"));
+        let mut cmd = Command::new(exreader_bin());
+        cmd.args([
+            "render",
+            sample_txt.to_str().unwrap(),
+            out_png.to_str().unwrap(),
+            "--width",
+            "530",
+            "--height",
+            "250",
+        ]);
+        if let Some(theme) = theme_arg {
+            cmd.args(["--theme", theme]);
+        }
+        let out = cmd.output().expect("render sample.txt without --font");
+        assert!(
+            out.status.success(),
+            "sample.txt {name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let (w, h, rgba) = decode_png_rgba(&out_png);
+        assert_eq!((w, h), (530, 250));
+        assert_eq!([rgba[0], rgba[1], rgba[2]], expected_bg, "bg {name}");
+        let ink = count_ink_pixels(&rgba, w, 0, h, expected_bg);
+        assert!(
+            ink > 200,
+            "expected visible ink in sample.txt {name} render, got {ink}"
+        );
+    }
+
+    // Two-line Latin + CJK sample verifies both script lines paint visible ink.
+    let mixed_txt = tmp.join("mixed_latin_cjk.txt");
+    std::fs::write(&mixed_txt, "Hello EXReader\n中文测试阅读\n").expect("write mixed");
+    let mixed_png = tmp.join("mixed_light.png");
+    let out = Command::new(exreader_bin())
+        .args([
+            "render",
+            mixed_txt.to_str().unwrap(),
+            mixed_png.to_str().unwrap(),
+            "--width",
+            "530",
+            "--height",
+            "200",
+            "--theme",
+            "light",
+        ])
+        .output()
+        .expect("render mixed latin+cjk");
+    assert!(
+        out.status.success(),
+        "mixed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (w, h, rgba) = decode_png_rgba(&mixed_png);
+    let white = [0xff, 0xff, 0xff];
+    let top_ink = count_ink_pixels(&rgba, w, 40, 92, white);
+    let bottom_ink = count_ink_pixels(&rgba, w, 86, h, white);
+    assert!(top_ink > 100, "expected Latin line ink, got {top_ink}");
+    assert!(bottom_ink > 100, "expected CJK line ink, got {bottom_ink}");
+
+    // Ensure pages and hit succeed consistently without --font.
+    for file in [&sample_epub, &sample_txt] {
+        let p_out = Command::new(exreader_bin())
+            .args([
+                "pages",
+                file.to_str().unwrap(),
+                "--width",
+                "530",
+                "--height",
+                "250",
+                "--json",
+            ])
+            .output()
+            .expect("pages without --font");
+        assert!(
+            p_out.status.success(),
+            "pages {}: {}",
+            file.display(),
+            String::from_utf8_lossy(&p_out.stderr)
+        );
+        let pjson: serde_json::Value = serde_json::from_slice(&p_out.stdout).expect("pages json");
+        assert!(pjson["page_count"].as_u64().unwrap() >= 1);
+
+        let h_out = Command::new(exreader_bin())
+            .args([
+                "hit",
+                file.to_str().unwrap(),
+                "0",
+                "60",
+                "60",
+                "--width",
+                "530",
+                "--height",
+                "250",
+                "--json",
+            ])
+            .output()
+            .expect("hit without --font");
+        assert!(
+            h_out.status.success(),
+            "hit {}: {}",
+            file.display(),
+            String::from_utf8_lossy(&h_out.stderr)
+        );
+        let hjson: serde_json::Value = serde_json::from_slice(&h_out.stdout).expect("hit json");
+        assert_eq!(hjson["found"], true, "hit {}", file.display());
+    }
+
+    // Explicit TTC font choice continues to work cleanly.
+    #[cfg(target_os = "windows")]
+    {
+        let msyh = Path::new("C:/Windows/Fonts/msyh.ttc");
+        if msyh.is_file() {
+            let ttc_png = tmp.join("explicit_msyh.png");
+            let out = Command::new(exreader_bin())
+                .args([
+                    "render",
+                    sample_txt.to_str().unwrap(),
+                    ttc_png.to_str().unwrap(),
+                    "--width",
+                    "530",
+                    "--height",
+                    "250",
+                    "--font",
+                    msyh.to_str().unwrap(),
+                    "--theme",
+                    "dark",
+                ])
+                .output()
+                .expect("render with explicit msyh.ttc");
+            assert!(
+                out.status.success(),
+                "explicit msyh.ttc: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let (w, h, rgba) = decode_png_rgba(&ttc_png);
+            assert!(count_ink_pixels(&rgba, w, 0, h, [0x18, 0x1a, 0x1f]) > 200);
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn cli_reflow_fontless_env_returns_exr_font() {
+    let fixtures = repo_root().join("tests").join("fixtures");
+    let tmp = std::env::temp_dir().join("exreader_cli_fontless_env");
+    let empty_dir = tmp.join("empty_fonts");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&empty_dir).expect("mkdir empty fonts");
+
+    for file in ["sample.txt", "sample.epub"] {
+        let path = fixtures.join(file);
+        let out_png = tmp.join(format!("{file}.png"));
+        for args in [
+            vec![
+                "render",
+                path.to_str().unwrap(),
+                out_png.to_str().unwrap(),
+                "--width",
+                "530",
+                "--height",
+                "250",
+                "--theme",
+                "dark",
+            ],
+            vec![
+                "pages",
+                path.to_str().unwrap(),
+                "--width",
+                "530",
+                "--height",
+                "250",
+                "--json",
+            ],
+            vec![
+                "hit",
+                path.to_str().unwrap(),
+                "0",
+                "60",
+                "60",
+                "--width",
+                "530",
+                "--height",
+                "250",
+                "--json",
+            ],
+        ] {
+            let out = Command::new(exreader_bin())
+                .args(&args)
+                .env("WINDIR", &empty_dir)
+                .env("LOCALAPPDATA", &empty_dir)
+                .output()
+                .expect("run fontless cli");
+            assert!(!out.status.success(), "{file} {:?} should fail", args[0]);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("EXR_FONT") && stderr.contains("--font"),
+                "{file} {:?} stderr: {stderr}",
+                args[0]
+            );
+        }
+        assert!(!out_png.exists(), "{file} should not write blank PNG");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -1,0 +1,1648 @@
+// SPDX-License-Identifier: MIT
+
+//! CSS parsing, selector matching, cascade, inheritance, `@font-face` discovery,
+//! and computed node styles mirroring `src/style.c`.
+
+use std::sync::Arc;
+
+use exreader_core::document::{Document, NodeKind, local_name};
+use exreader_core::error::{Control, Result, check_cancelled};
+use exreader_core::text::{Direction, resolve_path};
+
+use crate::text::{FontInput, TextOrientation, WritingMode};
+
+/// CSS `display` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CssDisplay {
+    /// Inline flow element.
+    #[default]
+    Inline,
+    /// Block container.
+    Block,
+    /// Inline-level block container.
+    InlineBlock,
+    /// Hidden element producing no layout boxes or glyphs.
+    None,
+    /// List item (`li`).
+    ListItem,
+    /// Table container (`table`).
+    Table,
+    /// Table row (`tr`).
+    TableRow,
+    /// Table cell (`td`/`th`).
+    TableCell,
+    /// Table header group (`thead`).
+    TableHeaderGroup,
+    /// Table body/footer group (`tbody`/`tfoot`).
+    TableRowGroup,
+}
+
+/// CSS `text-align` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextAlign {
+    /// Logical start (left in LTR, right in RTL).
+    #[default]
+    Start,
+    /// Physical left.
+    Left,
+    /// Physical right.
+    Right,
+    /// Centered.
+    Center,
+    /// Justified.
+    Justify,
+}
+
+/// CSS `border-style` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BorderStyle {
+    /// No border.
+    #[default]
+    None,
+    /// Hidden border (wins collapse ties).
+    Hidden,
+    /// Solid rectangle border.
+    Solid,
+    /// Dashed border.
+    Dashed,
+    /// Dotted border.
+    Dotted,
+    /// Double parallel-line border.
+    Double,
+}
+
+/// One physical side border (`top`, `right`, `bottom`, `left`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BorderSide {
+    /// Width in pixels.
+    pub width: f32,
+    /// Color as straight `0xRRGGBBAA`.
+    pub color: u32,
+    /// Line style.
+    pub style: BorderStyle,
+}
+
+/// CSS `float` side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FloatSide {
+    /// In normal flow.
+    #[default]
+    None,
+    /// Float left (or inline-start).
+    Left,
+    /// Float right (or inline-end).
+    Right,
+}
+
+/// CSS `clear` side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ClearSide {
+    /// No clear.
+    #[default]
+    None,
+    /// Clear left floats.
+    Left,
+    /// Clear right floats.
+    Right,
+    /// Clear both sides.
+    Both,
+}
+
+/// CSS `vertical-align` values for table cells and inline boxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VerticalAlign {
+    /// Baseline alignment.
+    #[default]
+    Baseline,
+    /// Top alignment.
+    Top,
+    /// Middle alignment.
+    Middle,
+    /// Bottom alignment.
+    Bottom,
+    /// Subscript shift.
+    Sub,
+    /// Superscript shift.
+    Super,
+}
+
+/// CSS `table-layout` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TableLayout {
+    /// Intrinsic content-based auto column sizing.
+    #[default]
+    Auto,
+    /// Fixed equal or declared column sizing.
+    Fixed,
+}
+
+/// CSS `border-collapse` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BorderCollapse {
+    /// Separate cell borders with `border-spacing`.
+    #[default]
+    Separate,
+    /// Collapsed shared grid borders.
+    Collapse,
+}
+
+/// CSS `position` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PositionMode {
+    /// Normal flow.
+    #[default]
+    Static,
+    /// Relative offset.
+    Relative,
+    /// Absolute positioning (honored on pre-paginated fixed pages).
+    Absolute,
+}
+
+/// CSS `hyphens` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum HyphensMode {
+    /// Break only at soft hyphens / explicit hyphens.
+    #[default]
+    Manual,
+    /// Never break inside words.
+    None,
+    /// Allow automatic dictionary hyphenation.
+    Auto,
+}
+
+/// CSS `text-combine-upright` mode (tate-chu-yoko).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CombineUpright {
+    /// No combining.
+    #[default]
+    None,
+    /// Combine all characters of the element horizontally in one em.
+    All,
+    /// Combine short ASCII digit runs.
+    Digits,
+}
+
+/// Length value used for dimensions and offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum CssLength {
+    /// Automatic / unspecified.
+    #[default]
+    Auto,
+    /// Absolute pixel length.
+    Px(f32),
+    /// Percentage of containing block.
+    Percent(f32),
+}
+
+/// Discovered `@font-face` rule referencing a local document resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontFaceRule {
+    /// Declared font family name.
+    pub family: String,
+    /// Local relative URLs inside `src:`.
+    pub sources: Vec<String>,
+    /// Chapter index owning the stylesheet (`None` for user CSS).
+    pub chapter: Option<usize>,
+    /// Bold weight requested.
+    pub bold: bool,
+    /// Italic style requested.
+    pub italic: bool,
+}
+
+/// Computed CSS style for one DOM node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComputedStyle {
+    /// Font size in pixels.
+    pub font_size: f32,
+    /// Bold flag (`font-weight >= 600` or `bold`).
+    pub bold: bool,
+    /// Italic/oblique flag.
+    pub italic: bool,
+    /// Foreground color (`0xRRGGBBAA`).
+    pub color: u32,
+    /// Background color (`0xRRGGBBAA`, 0 = transparent).
+    pub background: u32,
+    /// Unitless line-height multiplier.
+    pub line_height: f32,
+    /// Horizontal text alignment.
+    pub text_align: TextAlign,
+    /// First-line indent in pixels.
+    pub text_indent: f32,
+    /// Letter spacing in pixels.
+    pub letter_spacing: f32,
+    /// Underline decoration.
+    pub underline: bool,
+    /// Strikethrough decoration.
+    pub strike: bool,
+    /// Box display mode.
+    pub display: CssDisplay,
+    /// Explicit width.
+    pub width: CssLength,
+    /// Explicit height.
+    pub height: CssLength,
+    /// Optional maximum width.
+    pub max_width: CssLength,
+    /// Optional maximum height.
+    pub max_height: CssLength,
+    /// Margins `[top, right, bottom, left]` in pixels.
+    pub margin: [f32; 4],
+    /// Padding `[top, right, bottom, left]` in pixels.
+    pub padding: [f32; 4],
+    /// Borders `[top, right, bottom, left]`.
+    pub borders: [BorderSide; 4],
+    /// Table border collapse mode.
+    pub border_collapse: BorderCollapse,
+    /// Table border spacing in pixels.
+    pub border_spacing: f32,
+    /// Table layout algorithm.
+    pub table_layout: TableLayout,
+    /// Vertical alignment.
+    pub vertical_align: VerticalAlign,
+    /// Float side.
+    pub float_side: FloatSide,
+    /// Clear side.
+    pub clear_side: ClearSide,
+    /// Inline base direction.
+    pub direction: Direction,
+    /// Block/inline writing mode.
+    pub writing_mode: WritingMode,
+    /// Vertical text orientation.
+    pub text_orientation: TextOrientation,
+    /// Tate-chu-yoko combining mode.
+    pub combine_upright: CombineUpright,
+    /// Positioning scheme.
+    pub position: PositionMode,
+    /// Inset `[top, right, bottom, left]` for positioned elements.
+    pub inset: [CssLength; 4],
+    /// Hyphenation mode.
+    pub hyphens: HyphensMode,
+    /// Comma-separated `font-family` list.
+    pub family: String,
+    /// True when `list-style: none`.
+    pub list_style_none: bool,
+    /// True when `break-before: page` / `page-break-before: always`.
+    pub page_break_before: bool,
+    /// True when `break-after: page` / `page-break-after: always`.
+    pub page_break_after: bool,
+    /// Inherited BCP 47 language tag (from `lang`/`xml:lang`).
+    pub lang: String,
+}
+
+impl ComputedStyle {
+    /// Root default style matching `exr_layout_options`.
+    pub fn root(font_size: f32, line_height: f32, direction: Direction) -> Self {
+        Self {
+            font_size,
+            bold: false,
+            italic: false,
+            color: 0x0000_00ff,
+            background: 0,
+            line_height,
+            text_align: TextAlign::Start,
+            text_indent: 0.0,
+            letter_spacing: 0.0,
+            underline: false,
+            strike: false,
+            display: CssDisplay::Block,
+            width: CssLength::Auto,
+            height: CssLength::Auto,
+            max_width: CssLength::Auto,
+            max_height: CssLength::Auto,
+            margin: [0.0; 4],
+            padding: [0.0; 4],
+            borders: [BorderSide::default(); 4],
+            border_collapse: BorderCollapse::Separate,
+            border_spacing: 0.0,
+            table_layout: TableLayout::Auto,
+            vertical_align: VerticalAlign::Baseline,
+            float_side: FloatSide::None,
+            clear_side: ClearSide::None,
+            direction,
+            writing_mode: WritingMode::HorizontalTb,
+            text_orientation: TextOrientation::Mixed,
+            combine_upright: CombineUpright::None,
+            position: PositionMode::Static,
+            inset: [CssLength::Auto; 4],
+            hyphens: HyphensMode::Manual,
+            family: String::new(),
+            list_style_none: false,
+            page_break_before: false,
+            page_break_after: false,
+            lang: String::new(),
+        }
+    }
+
+    fn inherit_from(parent: &Self) -> Self {
+        Self {
+            font_size: parent.font_size,
+            bold: parent.bold,
+            italic: parent.italic,
+            color: parent.color,
+            background: 0,
+            line_height: parent.line_height,
+            text_align: parent.text_align,
+            text_indent: parent.text_indent,
+            letter_spacing: parent.letter_spacing,
+            underline: parent.underline,
+            strike: parent.strike,
+            display: CssDisplay::Inline,
+            width: CssLength::Auto,
+            height: CssLength::Auto,
+            max_width: CssLength::Auto,
+            max_height: CssLength::Auto,
+            margin: [0.0; 4],
+            padding: [0.0; 4],
+            borders: [BorderSide::default(); 4],
+            border_collapse: parent.border_collapse,
+            border_spacing: parent.border_spacing,
+            table_layout: TableLayout::Auto,
+            vertical_align: VerticalAlign::Baseline,
+            float_side: FloatSide::None,
+            clear_side: ClearSide::None,
+            direction: parent.direction,
+            writing_mode: parent.writing_mode,
+            text_orientation: parent.text_orientation,
+            combine_upright: CombineUpright::None,
+            position: PositionMode::Static,
+            inset: [CssLength::Auto; 4],
+            hyphens: parent.hyphens,
+            family: parent.family.clone(),
+            list_style_none: parent.list_style_none,
+            page_break_before: false,
+            page_break_after: false,
+            lang: parent.lang.clone(),
+        }
+    }
+}
+
+/// Complete computed style table + discovered `@font-face` rules for a [`Document`].
+#[derive(Debug, Clone)]
+pub struct StyleSheet {
+    /// One computed style per DOM node index.
+    pub styles: Vec<ComputedStyle>,
+    /// Discovered local `@font-face` rules.
+    pub font_rules: Vec<FontFaceRule>,
+}
+
+#[derive(Clone)]
+struct Decl {
+    prop: String,
+    value: String,
+    important: bool,
+}
+
+#[derive(Clone)]
+struct SimpleSelector {
+    tag: Option<String>,
+    id: Option<String>,
+    classes: Vec<String>,
+    attrs: Vec<(String, Option<String>)>,
+}
+
+#[derive(Clone)]
+struct Selector {
+    /// Pairs of `(combinator_is_child, compound)` from left to right.
+    parts: Vec<(bool, SimpleSelector)>,
+    specificity: u32,
+}
+
+#[derive(Clone)]
+struct Rule {
+    selector: Selector,
+    decls: Vec<Decl>,
+    chapter: Option<usize>,
+    user: bool,
+    order: usize,
+}
+
+impl StyleSheet {
+    /// Resolve styles across all nodes in `doc`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute(
+        doc: &Document,
+        font_size: f32,
+        line_height: f32,
+        paragraph_spacing: f32,
+        direction: Direction,
+        document_css: bool,
+        user_css: Option<&str>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        let mut rules = Vec::new();
+        let mut font_rules = Vec::new();
+        let mut order = 0usize;
+
+        if document_css {
+            // Collect linked stylesheets and inline <style> elements per chapter.
+            for (idx, node) in doc.nodes().iter().enumerate() {
+                if idx.trailing_zeros() >= 8 {
+                    check_cancelled(control)?;
+                }
+                let tag = node.name.as_deref().map_or("", local_name);
+                if tag.eq_ignore_ascii_case("style") {
+                    let mut css = String::new();
+                    let mut child = node.first_child;
+                    while let Some(c) = child {
+                        if let Some(t) = doc.nodes()[c].text.as_deref() {
+                            css.push_str(t);
+                        }
+                        child = doc.nodes()[c].next_sibling;
+                    }
+                    parse_stylesheet(
+                        &css,
+                        node.chapter,
+                        false,
+                        &mut rules,
+                        &mut font_rules,
+                        &mut order,
+                    );
+                } else if tag.eq_ignore_ascii_case("link")
+                    && node
+                        .attribute("rel")
+                        .is_some_and(|r| r.to_ascii_lowercase().contains("stylesheet"))
+                    && let Some(href) = node.attribute("href")
+                {
+                    let base_ch = node.chapter.unwrap_or(0);
+                    let base_path = doc.chapters().get(base_ch).map_or("", |c| c.path.as_str());
+                    if let Some(resolved) = resolve_path(base_path, href)
+                        && let Some(res_idx) =
+                            doc.resources().iter().position(|r| r.path == resolved)
+                        && let Ok(bytes) = doc.resource_bytes(res_idx)
+                        && let Ok(css_text) = exreader_core::text::decode_text(&bytes)
+                    {
+                        parse_stylesheet(
+                            &css_text,
+                            node.chapter,
+                            false,
+                            &mut rules,
+                            &mut font_rules,
+                            &mut order,
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some(ucss) = user_css
+            && !ucss.trim().is_empty()
+        {
+            parse_stylesheet(ucss, None, true, &mut rules, &mut font_rules, &mut order);
+        }
+
+        let root_dir = direction;
+        let mut root_style = ComputedStyle::root(font_size, line_height, root_dir);
+        if let Some(lang) = doc.language() {
+            lang.clone_into(&mut root_style.lang);
+        }
+        let mut styles = vec![root_style.clone(); doc.nodes().len()];
+
+        for i in 0..doc.nodes().len() {
+            if i.trailing_zeros() >= 8 {
+                check_cancelled(control)?;
+            }
+            let parent_style = doc.nodes()[i].parent.map_or(&root_style, |p| &styles[p]);
+            let mut st = ComputedStyle::inherit_from(parent_style);
+            apply_ua_defaults(doc, i, paragraph_spacing, &mut st);
+
+            // Apply HTML dir/lang attributes before CSS cascade.
+            if let Some(dir_attr) = doc.nodes()[i].attribute("dir") {
+                match dir_attr.trim().to_ascii_lowercase().as_str() {
+                    "rtl" => st.direction = Direction::Rtl,
+                    "ltr" => st.direction = Direction::Ltr,
+                    "auto" => st.direction = Direction::Auto,
+                    _ => {}
+                }
+            }
+            if let Some(lang_attr) = doc.nodes()[i]
+                .attribute("http://www.w3.org/XML/1998/namespace|lang")
+                .or_else(|| doc.nodes()[i].attribute("lang"))
+                && !lang_attr.trim().is_empty()
+            {
+                lang_attr.trim().clone_into(&mut st.lang);
+            }
+
+            // Collect matching author + user declarations sorted by cascade rank.
+            let mut matched: Vec<(u64, &Decl)> = Vec::new();
+            for rule in &rules {
+                if rule.chapter.is_some() && rule.chapter != doc.nodes()[i].chapter {
+                    continue;
+                }
+                if selector_matches(doc, i, &rule.selector) {
+                    for decl in &rule.decls {
+                        let rank = cascade_rank(
+                            rule.user,
+                            decl.important,
+                            false,
+                            rule.selector.specificity,
+                            rule.order,
+                        );
+                        matched.push((rank, decl));
+                    }
+                }
+            }
+
+            // Inline style attribute (author origin, highest specificity).
+            let inline_decls =
+                if document_css && let Some(raw_inline) = doc.nodes()[i].attribute("style") {
+                    parse_declarations(raw_inline)
+                } else {
+                    Vec::new()
+                };
+            for (di, decl) in inline_decls.iter().enumerate() {
+                let rank = cascade_rank(false, decl.important, true, 0, order + di);
+                matched.push((rank, decl));
+            }
+            matched.sort_by_key(|&(rank, _)| rank);
+            let root_fs = font_size;
+            let parent_fs = parent_style.font_size;
+            for (_, decl) in matched {
+                apply_declaration(&mut st, &decl.prop, &decl.value, parent_fs, root_fs);
+            }
+            styles[i] = st;
+        }
+
+        // Propagate document writing-mode from <html>/<body> when set on either.
+        Ok(Self { styles, font_rules })
+    }
+
+    /// Borrow computed style for DOM node `node`.
+    pub fn get(&self, node: usize) -> &ComputedStyle {
+        &self.styles[node]
+    }
+
+    /// Load used local `@font-face` fonts referenced by computed styles.
+    pub fn load_embedded_fonts(&self, doc: &Document) -> Vec<FontInput> {
+        let mut out = Vec::new();
+        for rule in &self.font_rules {
+            if out.len() >= crate::text::MAX_FONT_FACES {
+                break;
+            }
+            let used = self.styles.iter().any(|st| {
+                st.display != CssDisplay::None
+                    && st.family.split(',').any(|f| {
+                        f.trim()
+                            .trim_matches(['\'', '"'])
+                            .eq_ignore_ascii_case(&rule.family)
+                    })
+            });
+            if !used {
+                continue;
+            }
+            let base_path = rule
+                .chapter
+                .and_then(|ci| doc.chapters().get(ci))
+                .map_or("", |c| c.path.as_str());
+            for src in &rule.sources {
+                if let Some(resolved) = resolve_path(base_path, src)
+                    && let Some(idx) = doc.resources().iter().position(|r| r.path == resolved)
+                    && let Ok(bytes) = doc.resource_bytes(idx)
+                    && bytes.len() <= 32 * 1024 * 1024
+                    && (bytes.starts_with(b"\0\x01\0\0")
+                        || bytes.starts_with(b"OTTO")
+                        || bytes.starts_with(b"true")
+                        || bytes.starts_with(b"ttcf"))
+                {
+                    out.push(FontInput {
+                        data: Arc::new(bytes),
+                        face_index: 0,
+                    });
+                    break;
+                }
+            }
+        }
+        out
+    }
+}
+
+fn cascade_rank(user: bool, important: bool, inline: bool, specificity: u32, order: usize) -> u64 {
+    let origin_band: u64 = match (user, important) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (true, true) => 3,
+    };
+    let inline_bit = u64::from(inline) << 59;
+    (origin_band << 60)
+        | inline_bit
+        | (u64::from(specificity.min(0x00ff_ffff)) << 32)
+        | (order as u64 & 0xffff_ffff)
+}
+
+fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mut ComputedStyle) {
+    let node = &doc.nodes()[idx];
+    let tag = node.name.as_deref().map_or("", local_name);
+    if node.attribute("hidden").is_some()
+        || matches!(
+            tag,
+            "head" | "script" | "style" | "template" | "title" | "meta" | "link"
+        )
+    {
+        st.display = CssDisplay::None;
+        return;
+    }
+    match node.kind {
+        NodeKind::Document | NodeKind::Chapter | NodeKind::Section | NodeKind::Note => {
+            st.display = CssDisplay::Block;
+        }
+        NodeKind::Paragraph => {
+            st.display = CssDisplay::Block;
+            st.margin[2] = paragraph_spacing;
+        }
+        NodeKind::Heading => {
+            st.display = CssDisplay::Block;
+            st.bold = true;
+            let mult = match tag {
+                "h1" => 1.5,
+                "h2" => 1.35,
+                "h3" => 1.2,
+                "h4" => 1.1,
+                _ => 1.0,
+            };
+            st.font_size *= mult;
+            st.margin[0] = paragraph_spacing * 0.5;
+            st.margin[2] = paragraph_spacing * 0.75;
+        }
+        NodeKind::List => {
+            st.display = CssDisplay::Block;
+            st.padding[3] = st.font_size * 1.5;
+            st.margin[2] = paragraph_spacing * 0.5;
+        }
+        NodeKind::ListItem => {
+            st.display = CssDisplay::ListItem;
+            st.margin[2] = paragraph_spacing * 0.25;
+        }
+        NodeKind::Table => {
+            st.display = CssDisplay::Table;
+            st.margin[2] = paragraph_spacing * 0.5;
+        }
+        NodeKind::Row => st.display = CssDisplay::TableRow,
+        NodeKind::Cell => {
+            st.display = CssDisplay::TableCell;
+            if tag == "th" {
+                st.bold = true;
+                st.text_align = TextAlign::Center;
+            }
+            st.padding = [4.0, 6.0, 4.0, 6.0];
+        }
+        NodeKind::Link => {
+            st.display = CssDisplay::Inline;
+            st.color = 0x1a56_dbff;
+            st.underline = true;
+        }
+        NodeKind::Image => st.display = CssDisplay::InlineBlock,
+        NodeKind::Break | NodeKind::Text => st.display = CssDisplay::Inline,
+        NodeKind::Element => match tag {
+            "div" | "body" | "html" | "blockquote" | "pre" | "header" | "footer" | "main"
+            | "figure" | "figcaption" | "hr" | "nav" => {
+                st.display = CssDisplay::Block;
+                if tag == "blockquote" {
+                    st.margin[3] = st.font_size * 1.25;
+                    st.margin[2] = paragraph_spacing;
+                }
+            }
+            "thead" => st.display = CssDisplay::TableHeaderGroup,
+            "tbody" | "tfoot" => st.display = CssDisplay::TableRowGroup,
+            "b" | "strong" => st.bold = true,
+            "i" | "em" | "cite" | "dfn" => st.italic = true,
+            "u" | "ins" => st.underline = true,
+            "s" | "del" | "strike" => st.strike = true,
+            "sup" => {
+                st.font_size *= 0.72;
+                st.vertical_align = VerticalAlign::Super;
+            }
+            "sub" => {
+                st.font_size *= 0.72;
+                st.vertical_align = VerticalAlign::Sub;
+            }
+            "rt" => {
+                st.font_size *= 0.5;
+            }
+            "center" => {
+                st.display = CssDisplay::Block;
+                st.text_align = TextAlign::Center;
+            }
+            _ => {}
+        },
+    }
+    if node
+        .attribute("align")
+        .is_some_and(|a| a.eq_ignore_ascii_case("center"))
+    {
+        st.text_align = TextAlign::Center;
+    } else if node
+        .attribute("align")
+        .is_some_and(|a| a.eq_ignore_ascii_case("right"))
+    {
+        st.text_align = TextAlign::Right;
+    }
+}
+
+fn parse_stylesheet(
+    css: &str,
+    chapter: Option<usize>,
+    user: bool,
+    rules: &mut Vec<Rule>,
+    font_rules: &mut Vec<FontFaceRule>,
+    order: &mut usize,
+) {
+    let clean = strip_css_comments(css);
+    let mut i = 0usize;
+    let bytes = clean.as_bytes();
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'@' {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'{' && bytes[i] != b';' {
+                i += 1;
+            }
+            let prelude = clean[start..i].trim();
+            if i < bytes.len() && bytes[i] == b';' {
+                i += 1;
+                continue;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let block = read_brace_block(&clean, &mut i);
+            if prelude.to_ascii_lowercase().starts_with("@font-face") {
+                if let Some(ff) = parse_font_face(&block, chapter) {
+                    font_rules.push(ff);
+                }
+            } else if prelude.to_ascii_lowercase().starts_with("@media")
+                && (prelude.to_ascii_lowercase().contains("all")
+                    || prelude.to_ascii_lowercase().contains("screen")
+                    || prelude.to_ascii_lowercase().contains("print"))
+            {
+                parse_stylesheet(&block, chapter, user, rules, font_rules, order);
+            }
+            continue;
+        }
+        let sel_start = i;
+        while i < bytes.len() && bytes[i] != b'{' {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let sel_text = clean[sel_start..i].trim();
+        let body = read_brace_block(&clean, &mut i);
+        let decls = parse_declarations(&body);
+        if decls.is_empty() {
+            continue;
+        }
+        for raw_sel in split_top_level(sel_text, b',') {
+            if let Some(selector) = parse_selector(raw_sel.trim()) {
+                rules.push(Rule {
+                    selector,
+                    decls: decls.clone(),
+                    chapter,
+                    user,
+                    order: *order,
+                });
+                *order += 1;
+            }
+        }
+    }
+}
+
+fn strip_css_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let bytes = css.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            let ch = css[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn read_brace_block(s: &str, i: &mut usize) -> String {
+    let bytes = s.as_bytes();
+    if *i >= bytes.len() || bytes[*i] != b'{' {
+        return String::new();
+    }
+    *i += 1;
+    let start = *i;
+    let mut depth = 1usize;
+    while *i < bytes.len() && depth > 0 {
+        match bytes[*i] {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            b'"' | b'\'' => {
+                let q = bytes[*i];
+                *i += 1;
+                while *i < bytes.len() && bytes[*i] != q {
+                    if bytes[*i] == b'\\' {
+                        *i += 1;
+                    }
+                    *i = (*i + 1).min(bytes.len());
+                }
+            }
+            _ => {}
+        }
+        *i = (*i + 1).min(bytes.len());
+    }
+    let end = if depth == 0 { *i - 1 } else { *i };
+    s[start..end].to_owned()
+}
+
+fn split_top_level(s: &str, delim: u8) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut quote = 0u8;
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = b,
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            _ if b == delim && paren == 0 && bracket == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+fn parse_declarations(body: &str) -> Vec<Decl> {
+    let mut out = Vec::new();
+    for chunk in split_top_level(body, b';') {
+        let trimmed = chunk.trim();
+        let Some((prop, raw_val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let prop = prop.trim().to_ascii_lowercase();
+        let mut val = raw_val.trim();
+        let mut important = false;
+        if let Some(pos) = val.to_ascii_lowercase().rfind("!important") {
+            let tail = val[pos + 10..].trim();
+            if tail.is_empty() {
+                important = true;
+                val = val[..pos].trim();
+            }
+        }
+        if !prop.is_empty() && !val.is_empty() {
+            out.push(Decl {
+                prop,
+                value: val.to_owned(),
+                important,
+            });
+        }
+    }
+    out
+}
+
+fn parse_font_face(block: &str, chapter: Option<usize>) -> Option<FontFaceRule> {
+    let mut family = String::new();
+    let mut sources = Vec::new();
+    let mut bold = false;
+    let mut italic = false;
+    for d in parse_declarations(block) {
+        match d.prop.as_str() {
+            "font-family" => d.value.trim_matches(['\'', '"']).clone_into(&mut family),
+            "font-weight" => bold = is_bold_weight(&d.value),
+            "font-style" => italic = d.value.to_ascii_lowercase().contains("italic"),
+            "src" => {
+                let mut rest = d.value.as_str();
+                while let Some(pos) = rest.to_ascii_lowercase().find("url(") {
+                    let after = &rest[pos + 4..];
+                    if let Some(end) = after.find(')') {
+                        let url = after[..end].trim().trim_matches(['\'', '"']);
+                        if !url.is_empty() {
+                            sources.push(url.to_owned());
+                        }
+                        rest = &after[end + 1..];
+                    } else {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (!family.is_empty() && !sources.is_empty()).then_some(FontFaceRule {
+        family,
+        sources,
+        chapter,
+        bold,
+        italic,
+    })
+}
+
+fn parse_selector(raw: &str) -> Option<Selector> {
+    let mut parts = Vec::new();
+    let mut next_child = false;
+    let mut i = 0usize;
+    let bytes = raw.as_bytes();
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'>' {
+            next_child = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'+' || bytes[i] == b'~' {
+            // Skip unsupported sibling combinators cleanly rather than mis-matching.
+            return None;
+        }
+        let start = i;
+        let mut bracket = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'[' {
+                bracket = true;
+            } else if b == b']' {
+                bracket = false;
+            } else if !bracket && (b.is_ascii_whitespace() || b == b'>') {
+                break;
+            }
+            i += 1;
+        }
+        let compound = parse_simple_selector(&raw[start..i]);
+        parts.push((next_child, compound));
+        next_child = false;
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let mut ids = 0u32;
+    let mut classes = 0u32;
+    let mut tags = 0u32;
+    for (_, s) in &parts {
+        if s.id.is_some() {
+            ids += 1;
+        }
+        classes += s.classes.len() as u32 + s.attrs.len() as u32;
+        if s.tag.is_some() {
+            tags += 1;
+        }
+    }
+    Some(Selector {
+        parts,
+        specificity: (ids << 16) | (classes << 8) | tags,
+    })
+}
+
+fn parse_simple_selector(raw: &str) -> SimpleSelector {
+    let mut s = SimpleSelector {
+        tag: None,
+        id: None,
+        classes: Vec::new(),
+        attrs: Vec::new(),
+    };
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'*' => {
+                i += 1;
+            }
+            b'#' => {
+                i += 1;
+                let st = i;
+                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[' | b':') {
+                    i += 1;
+                }
+                s.id = Some(raw[st..i].to_owned());
+            }
+            b'.' => {
+                i += 1;
+                let st = i;
+                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[' | b':') {
+                    i += 1;
+                }
+                s.classes.push(raw[st..i].to_owned());
+            }
+            b'[' => {
+                i += 1;
+                let st = i;
+                while i < bytes.len() && bytes[i] != b']' {
+                    i += 1;
+                }
+                let inner = &raw[st..i];
+                if i < bytes.len() {
+                    i += 1;
+                }
+                if let Some((k, v)) = inner.split_once('=') {
+                    s.attrs.push((
+                        k.trim().to_ascii_lowercase(),
+                        Some(v.trim().trim_matches(['\'', '"']).to_owned()),
+                    ));
+                } else {
+                    s.attrs.push((inner.trim().to_ascii_lowercase(), None));
+                }
+            }
+            b':' => {
+                // Skip pseudo-classes/elements.
+                i += 1;
+                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[') {
+                    i += 1;
+                }
+            }
+            _ => {
+                let st = i;
+                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[' | b':') {
+                    i += 1;
+                }
+                s.tag = Some(raw[st..i].to_ascii_lowercase());
+            }
+        }
+    }
+    s
+}
+
+fn simple_matches(doc: &Document, node_idx: usize, s: &SimpleSelector) -> bool {
+    let node = &doc.nodes()[node_idx];
+    if matches!(
+        node.kind,
+        NodeKind::Text | NodeKind::Document | NodeKind::Chapter
+    ) {
+        return false;
+    }
+    if let Some(ref want_tag) = s.tag {
+        let got = node.name.as_deref().map_or("", local_name);
+        if !got.eq_ignore_ascii_case(want_tag) {
+            return false;
+        }
+    }
+    if let Some(ref want_id) = s.id {
+        let got = node
+            .attribute("id")
+            .or_else(|| node.attribute("http://www.w3.org/XML/1998/namespace|id"));
+        if got != Some(want_id.as_str()) {
+            return false;
+        }
+    }
+    if !s.classes.is_empty() {
+        let cls = node.attribute("class").unwrap_or("");
+        for want in &s.classes {
+            if !cls.split_ascii_whitespace().any(|c| c == want) {
+                return false;
+            }
+        }
+    }
+    for (k, v) in &s.attrs {
+        let got = node.attribute(k);
+        match (got, v) {
+            (None, _) => return false,
+            (Some(actual), Some(expected)) if actual != expected => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+fn selector_matches(doc: &Document, node_idx: usize, sel: &Selector) -> bool {
+    let mut part_i = sel.parts.len();
+    if part_i == 0 {
+        return false;
+    }
+    part_i -= 1;
+    if !simple_matches(doc, node_idx, &sel.parts[part_i].1) {
+        return false;
+    }
+    let mut cur = doc.nodes()[node_idx].parent;
+    while part_i > 0 {
+        let is_child = sel.parts[part_i].0;
+        part_i -= 1;
+        let target = &sel.parts[part_i].1;
+        if is_child {
+            let Some(p) = cur else {
+                return false;
+            };
+            if !simple_matches(doc, p, target) {
+                return false;
+            }
+            cur = doc.nodes()[p].parent;
+        } else {
+            let mut found = None;
+            let mut walk = cur;
+            while let Some(p) = walk {
+                if simple_matches(doc, p, target) {
+                    found = Some(p);
+                    break;
+                }
+                walk = doc.nodes()[p].parent;
+            }
+            let Some(p) = found else {
+                return false;
+            };
+            cur = doc.nodes()[p].parent;
+        }
+    }
+    true
+}
+
+fn apply_declaration(st: &mut ComputedStyle, prop: &str, val: &str, parent_fs: f32, root_fs: f32) {
+    let low = val.trim().to_ascii_lowercase();
+    match prop {
+        "font-size" => {
+            if let Some(px) = parse_font_size(&low, parent_fs, root_fs) {
+                st.font_size = px.clamp(4.0, 512.0);
+            }
+        }
+        "font-weight" => st.bold = is_bold_weight(&low),
+        "font-style" => st.italic = low.contains("italic") || low.contains("oblique"),
+        "font-family" => val.trim().clone_into(&mut st.family),
+        "color" => {
+            if let Some(c) = parse_color(&low) {
+                st.color = c;
+            }
+        }
+        "background" | "background-color" => {
+            for tok in low.split_ascii_whitespace() {
+                if let Some(c) = parse_color(tok) {
+                    st.background = c;
+                    break;
+                }
+            }
+        }
+        "line-height" => {
+            if low == "normal" {
+                st.line_height = 1.4;
+            } else if let Some(pct) = low.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()) {
+                st.line_height = (pct / 100.0).clamp(0.5, 5.0);
+            } else if let Ok(unitless) = low.parse::<f32>() {
+                st.line_height = unitless.clamp(0.5, 5.0);
+            } else if let Some(px) = parse_px(&low, st.font_size, root_fs) {
+                st.line_height = (px / st.font_size.max(1.0)).clamp(0.5, 5.0);
+            }
+        }
+        "text-align" => match low.as_str() {
+            "left" => st.text_align = TextAlign::Left,
+            "right" => st.text_align = TextAlign::Right,
+            "center" => st.text_align = TextAlign::Center,
+            "justify" => st.text_align = TextAlign::Justify,
+            "start" => st.text_align = TextAlign::Start,
+            _ => {}
+        },
+        "text-indent" => {
+            if let Some(px) = parse_px(&low, st.font_size, root_fs) {
+                st.text_indent = px;
+            }
+        }
+        "letter-spacing" => {
+            if low == "normal" {
+                st.letter_spacing = 0.0;
+            } else if let Some(px) = parse_px(&low, st.font_size, root_fs) {
+                st.letter_spacing = px.clamp(-16.0, 64.0);
+            }
+        }
+        "text-decoration" | "text-decoration-line" => {
+            if low.contains("none") {
+                st.underline = false;
+                st.strike = false;
+            }
+            if low.contains("underline") {
+                st.underline = true;
+            }
+            if low.contains("line-through") {
+                st.strike = true;
+            }
+        }
+        "display" => match low.as_str() {
+            "none" => st.display = CssDisplay::None,
+            "block" | "flex" | "grid" => st.display = CssDisplay::Block,
+            "inline" => st.display = CssDisplay::Inline,
+            "inline-block" => st.display = CssDisplay::InlineBlock,
+            "list-item" => st.display = CssDisplay::ListItem,
+            "table" => st.display = CssDisplay::Table,
+            "table-row" => st.display = CssDisplay::TableRow,
+            "table-cell" => st.display = CssDisplay::TableCell,
+            "table-header-group" => st.display = CssDisplay::TableHeaderGroup,
+            "table-row-group" | "table-footer-group" => st.display = CssDisplay::TableRowGroup,
+            _ => {}
+        },
+        "width" => st.width = parse_css_length(&low, st.font_size, root_fs),
+        "height" => st.height = parse_css_length(&low, st.font_size, root_fs),
+        "max-width" => st.max_width = parse_css_length(&low, st.font_size, root_fs),
+        "max-height" => st.max_height = parse_css_length(&low, st.font_size, root_fs),
+        "margin" => apply_quad_px(&mut st.margin, &low, st.font_size, root_fs),
+        "margin-top" => set_px(&mut st.margin[0], &low, st.font_size, root_fs),
+        "margin-right" => set_px(&mut st.margin[1], &low, st.font_size, root_fs),
+        "margin-bottom" => set_px(&mut st.margin[2], &low, st.font_size, root_fs),
+        "margin-left" => set_px(&mut st.margin[3], &low, st.font_size, root_fs),
+        "padding" => apply_quad_px(&mut st.padding, &low, st.font_size, root_fs),
+        "padding-top" => set_px(&mut st.padding[0], &low, st.font_size, root_fs),
+        "padding-right" => set_px(&mut st.padding[1], &low, st.font_size, root_fs),
+        "padding-bottom" => set_px(&mut st.padding[2], &low, st.font_size, root_fs),
+        "padding-left" => set_px(&mut st.padding[3], &low, st.font_size, root_fs),
+        "border" => {
+            let side = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            st.borders = [side; 4];
+        }
+        "border-top" => {
+            st.borders[0] = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+        }
+        "border-right" => {
+            st.borders[1] = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+        }
+        "border-bottom" => {
+            st.borders[2] = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+        }
+        "border-left" => {
+            st.borders[3] = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+        }
+        "border-width" => {
+            let mut w = [0.0; 4];
+            apply_quad_px(&mut w, &low, st.font_size, root_fs);
+            for (border, width) in st.borders.iter_mut().zip(w) {
+                border.width = width.max(0.0);
+            }
+        }
+        "border-top-width" => set_border_w(&mut st.borders[0], &low, st.font_size, root_fs),
+        "border-right-width" => set_border_w(&mut st.borders[1], &low, st.font_size, root_fs),
+        "border-bottom-width" => set_border_w(&mut st.borders[2], &low, st.font_size, root_fs),
+        "border-left-width" => set_border_w(&mut st.borders[3], &low, st.font_size, root_fs),
+        "border-color" => {
+            if let Some(c) = parse_color(&low) {
+                for b in &mut st.borders {
+                    b.color = c;
+                }
+            }
+        }
+        "border-top-color" => {
+            if let Some(c) = parse_color(&low) {
+                st.borders[0].color = c;
+            }
+        }
+        "border-right-color" => {
+            if let Some(c) = parse_color(&low) {
+                st.borders[1].color = c;
+            }
+        }
+        "border-bottom-color" => {
+            if let Some(c) = parse_color(&low) {
+                st.borders[2].color = c;
+            }
+        }
+        "border-left-color" => {
+            if let Some(c) = parse_color(&low) {
+                st.borders[3].color = c;
+            }
+        }
+        "border-style" => {
+            let bs = parse_border_style(&low);
+            for b in &mut st.borders {
+                b.style = bs;
+            }
+        }
+        "border-top-style" => st.borders[0].style = parse_border_style(&low),
+        "border-right-style" => st.borders[1].style = parse_border_style(&low),
+        "border-bottom-style" => st.borders[2].style = parse_border_style(&low),
+        "border-left-style" => st.borders[3].style = parse_border_style(&low),
+        "border-collapse" => {
+            st.border_collapse = if low == "collapse" {
+                BorderCollapse::Collapse
+            } else {
+                BorderCollapse::Separate
+            };
+        }
+        "border-spacing" => {
+            if let Some(tok) = low.split_ascii_whitespace().next()
+                && let Some(px) = parse_px(tok, st.font_size, root_fs)
+            {
+                st.border_spacing = px.max(0.0);
+            }
+        }
+        "table-layout" => {
+            st.table_layout = if low == "fixed" {
+                TableLayout::Fixed
+            } else {
+                TableLayout::Auto
+            };
+        }
+        "vertical-align" => match low.as_str() {
+            "top" | "text-top" => st.vertical_align = VerticalAlign::Top,
+            "middle" => st.vertical_align = VerticalAlign::Middle,
+            "bottom" | "text-bottom" => st.vertical_align = VerticalAlign::Bottom,
+            "sub" => st.vertical_align = VerticalAlign::Sub,
+            "super" => st.vertical_align = VerticalAlign::Super,
+            _ => st.vertical_align = VerticalAlign::Baseline,
+        },
+        "float" => match low.as_str() {
+            "left" | "inline-start" => st.float_side = FloatSide::Left,
+            "right" | "inline-end" => st.float_side = FloatSide::Right,
+            _ => st.float_side = FloatSide::None,
+        },
+        "clear" => match low.as_str() {
+            "left" | "inline-start" => st.clear_side = ClearSide::Left,
+            "right" | "inline-end" => st.clear_side = ClearSide::Right,
+            "both" => st.clear_side = ClearSide::Both,
+            _ => st.clear_side = ClearSide::None,
+        },
+        "direction" => match low.as_str() {
+            "rtl" => st.direction = Direction::Rtl,
+            "ltr" => st.direction = Direction::Ltr,
+            _ => {}
+        },
+        "writing-mode" | "-epub-writing-mode" | "-webkit-writing-mode" => match low.as_str() {
+            "vertical-rl" | "tb-rl" => st.writing_mode = WritingMode::VerticalRl,
+            "vertical-lr" | "tb-lr" => st.writing_mode = WritingMode::VerticalLr,
+            "horizontal-tb" | "lr-tb" => st.writing_mode = WritingMode::HorizontalTb,
+            _ => {}
+        },
+        "text-orientation" | "-epub-text-orientation" | "-webkit-text-orientation" => {
+            match low.as_str() {
+                "upright" => st.text_orientation = TextOrientation::Upright,
+                "sideways" | "sideways-right" => st.text_orientation = TextOrientation::Sideways,
+                _ => st.text_orientation = TextOrientation::Mixed,
+            }
+        }
+        "text-combine-upright" | "-webkit-text-combine" | "-epub-text-combine" => {
+            if low.starts_with("all") || low == "horizontal" {
+                st.combine_upright = CombineUpright::All;
+            } else if low.starts_with("digits") {
+                st.combine_upright = CombineUpright::Digits;
+            } else {
+                st.combine_upright = CombineUpright::None;
+            }
+        }
+        "position" => match low.as_str() {
+            "absolute" => st.position = PositionMode::Absolute,
+            "relative" => st.position = PositionMode::Relative,
+            _ => st.position = PositionMode::Static,
+        },
+        "top" => st.inset[0] = parse_css_length(&low, st.font_size, root_fs),
+        "right" => st.inset[1] = parse_css_length(&low, st.font_size, root_fs),
+        "bottom" => st.inset[2] = parse_css_length(&low, st.font_size, root_fs),
+        "left" => st.inset[3] = parse_css_length(&low, st.font_size, root_fs),
+        "hyphens" | "-webkit-hyphens" => match low.as_str() {
+            "auto" => st.hyphens = HyphensMode::Auto,
+            "none" => st.hyphens = HyphensMode::None,
+            _ => st.hyphens = HyphensMode::Manual,
+        },
+        "list-style" | "list-style-type" => {
+            st.list_style_none = low.contains("none");
+        }
+        "page-break-before" | "break-before" => {
+            st.page_break_before = low.contains("always") || low.contains("page");
+        }
+        "page-break-after" | "break-after" => {
+            st.page_break_after = low.contains("always") || low.contains("page");
+        }
+        _ => {}
+    }
+}
+
+fn is_bold_weight(val: &str) -> bool {
+    let low = val.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "bold" | "bolder" => true,
+        "normal" | "lighter" => false,
+        _ => low.parse::<f32>().is_ok_and(|w| w >= 600.0),
+    }
+}
+
+fn parse_font_size(val: &str, parent_fs: f32, root_fs: f32) -> Option<f32> {
+    match val {
+        "xx-small" => Some(root_fs * 0.6),
+        "x-small" => Some(root_fs * 0.75),
+        "small" | "smaller" => Some(parent_fs * 0.85),
+        "medium" => Some(root_fs),
+        "large" | "larger" => Some(parent_fs * 1.2),
+        "x-large" => Some(root_fs * 1.5),
+        "xx-large" => Some(root_fs * 2.0),
+        _ => {
+            if let Some(p) = val.strip_suffix('%') {
+                p.parse::<f32>().ok().map(|v| parent_fs * v / 100.0)
+            } else {
+                parse_px(val, parent_fs, root_fs)
+            }
+        }
+    }
+}
+
+fn parse_px(val: &str, em: f32, rem: f32) -> Option<f32> {
+    let s = val.trim();
+    if s == "0" {
+        return Some(0.0);
+    }
+    if let Some(n) = s.strip_suffix("px") {
+        n.parse::<f32>().ok()
+    } else if let Some(n) = s.strip_suffix("pt") {
+        n.parse::<f32>().ok().map(|v| v * (96.0 / 72.0))
+    } else if let Some(n) = s.strip_suffix("rem") {
+        n.parse::<f32>().ok().map(|v| v * rem)
+    } else if let Some(n) = s.strip_suffix("em") {
+        n.parse::<f32>().ok().map(|v| v * em)
+    } else if let Some(n) = s.strip_suffix("in") {
+        n.parse::<f32>().ok().map(|v| v * 96.0)
+    } else if let Some(n) = s.strip_suffix("cm") {
+        n.parse::<f32>().ok().map(|v| v * (96.0 / 2.54))
+    } else if let Some(n) = s.strip_suffix("mm") {
+        n.parse::<f32>().ok().map(|v| v * (96.0 / 25.4))
+    } else if s == "thin" {
+        Some(1.0)
+    } else if s == "medium" {
+        Some(2.0)
+    } else if s == "thick" {
+        Some(4.0)
+    } else {
+        s.parse::<f32>().ok()
+    }
+}
+
+fn parse_css_length(val: &str, em: f32, rem: f32) -> CssLength {
+    if val == "auto" || val == "none" {
+        CssLength::Auto
+    } else if let Some(pct) = val.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()) {
+        CssLength::Percent(pct)
+    } else if let Some(px) = parse_px(val, em, rem) {
+        CssLength::Px(px)
+    } else {
+        CssLength::Auto
+    }
+}
+
+fn set_px(dst: &mut f32, val: &str, em: f32, rem: f32) {
+    if let Some(px) = parse_px(val, em, rem) {
+        *dst = px;
+    }
+}
+
+fn set_border_w(dst: &mut BorderSide, val: &str, em: f32, rem: f32) {
+    if let Some(px) = parse_px(val, em, rem) {
+        dst.width = px.max(0.0);
+    }
+}
+
+fn apply_quad_px(dst: &mut [f32; 4], val: &str, em: f32, rem: f32) {
+    let vals: Vec<f32> = val
+        .split_ascii_whitespace()
+        .filter_map(|t| parse_px(t, em, rem))
+        .collect();
+    match vals.len() {
+        1 => *dst = [vals[0]; 4],
+        2 => *dst = [vals[0], vals[1], vals[0], vals[1]],
+        3 => *dst = [vals[0], vals[1], vals[2], vals[1]],
+        4.. => *dst = [vals[0], vals[1], vals[2], vals[3]],
+        _ => {}
+    }
+}
+
+fn parse_border_style(val: &str) -> BorderStyle {
+    match val.trim() {
+        "solid" | "groove" | "ridge" | "inset" | "outset" => BorderStyle::Solid,
+        "dashed" => BorderStyle::Dashed,
+        "dotted" => BorderStyle::Dotted,
+        "double" => BorderStyle::Double,
+        "hidden" => BorderStyle::Hidden,
+        _ => BorderStyle::None,
+    }
+}
+
+fn parse_border_shorthand(val: &str, em: f32, rem: f32, default_color: u32) -> BorderSide {
+    let mut out = BorderSide {
+        width: 0.0,
+        color: default_color,
+        style: BorderStyle::None,
+    };
+    for tok in val.split_ascii_whitespace() {
+        let bs = parse_border_style(tok);
+        if bs != BorderStyle::None || tok == "none" {
+            out.style = bs;
+        } else if let Some(c) = parse_color(tok) {
+            out.color = c;
+        } else if let Some(w) = parse_px(tok, em, rem) {
+            out.width = w.max(0.0);
+        }
+    }
+    if out.style != BorderStyle::None && out.width == 0.0 && !val.contains('0') {
+        out.width = 1.0;
+    }
+    out
+}
+
+/// Parse a CSS color (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, named colors).
+pub fn parse_color(val: &str) -> Option<u32> {
+    let low = val.trim().to_ascii_lowercase();
+    if let Some(hex) = low.strip_prefix('#') {
+        return match hex.len() {
+            3 => {
+                let red = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+                let green = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+                let blue = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+                Some(u32::from_be_bytes([red, green, blue, 255]))
+            }
+            4 => {
+                let red = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+                let green = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+                let blue = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+                let alpha = u8::from_str_radix(&hex[3..4], 16).ok()? * 17;
+                Some(u32::from_be_bytes([red, green, blue, alpha]))
+            }
+            6 => {
+                let rgb = u32::from_str_radix(hex, 16).ok()?;
+                Some((rgb << 8) | 0xff)
+            }
+            8 => u32::from_str_radix(hex, 16).ok(),
+            _ => None,
+        };
+    }
+    if let Some(inner) = low.strip_prefix("rgb(").and_then(|x| x.strip_suffix(')')) {
+        let parts: Vec<&str> = inner
+            .split([',', ' ', '/'])
+            .filter(|t| !t.is_empty())
+            .collect();
+        if parts.len() >= 3 {
+            let red = parse_rgb_chan(parts[0])?;
+            let green = parse_rgb_chan(parts[1])?;
+            let blue = parse_rgb_chan(parts[2])?;
+            let alpha = parts.get(3).and_then(|t| parse_alpha(t)).unwrap_or(255);
+            return Some(u32::from_be_bytes([red, green, blue, alpha]));
+        }
+    }
+    if let Some(inner) = low.strip_prefix("rgba(").and_then(|x| x.strip_suffix(')')) {
+        let parts: Vec<&str> = inner
+            .split([',', ' ', '/'])
+            .filter(|t| !t.is_empty())
+            .collect();
+        if parts.len() >= 4 {
+            let red = parse_rgb_chan(parts[0])?;
+            let green = parse_rgb_chan(parts[1])?;
+            let blue = parse_rgb_chan(parts[2])?;
+            let alpha = parse_alpha(parts[3])?;
+            return Some(u32::from_be_bytes([red, green, blue, alpha]));
+        }
+    }
+    match low.as_str() {
+        "transparent" => Some(0x0000_0000),
+        "black" => Some(0x0000_00ff),
+        "white" => Some(0xffff_ffff),
+        "red" => Some(0xff00_00ff),
+        "green" => Some(0x0080_00ff),
+        "lime" => Some(0x00ff_00ff),
+        "blue" => Some(0x0000_ffff),
+        "yellow" => Some(0xffff_00ff),
+        "cyan" | "aqua" => Some(0x00ff_ffff),
+        "magenta" | "fuchsia" => Some(0xff00_ffff),
+        "gray" | "grey" => Some(0x8080_80ff),
+        "silver" => Some(0xc0c0_c0ff),
+        "darkgray" | "darkgrey" => Some(0xa9a9_a9ff),
+        "lightgray" | "lightgrey" => Some(0xd3d3_d3ff),
+        "maroon" => Some(0x8000_00ff),
+        "olive" => Some(0x8080_00ff),
+        "purple" => Some(0x8000_80ff),
+        "teal" => Some(0x0080_80ff),
+        "navy" => Some(0x0000_80ff),
+        "orange" => Some(0xffa5_00ff),
+        "brown" => Some(0xa52a_2aff),
+        "pink" => Some(0xffc0_cbff),
+        "gold" => Some(0xffd7_00ff),
+        "indigo" => Some(0x4b00_82ff),
+        _ => None,
+    }
+}
+
+fn parse_rgb_chan(tok: &str) -> Option<u8> {
+    if let Some(p) = tok.strip_suffix('%') {
+        let v = p.parse::<f32>().ok()?;
+        Some((v.clamp(0.0, 100.0) * 2.55).round() as u8)
+    } else {
+        let v = tok.parse::<f32>().ok()?;
+        Some(v.clamp(0.0, 255.0).round() as u8)
+    }
+}
+
+fn parse_alpha(tok: &str) -> Option<u8> {
+    if let Some(p) = tok.strip_suffix('%') {
+        let v = p.parse::<f32>().ok()?;
+        Some((v.clamp(0.0, 100.0) * 2.55).round() as u8)
+    } else {
+        let v = tok.parse::<f32>().ok()?;
+        Some((v.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
+}

@@ -4,6 +4,7 @@ members = [
     "crates/exreader-core",
     "crates/exreader-pdf",
     "crates/exreader-formats",
+    "crates/exreader-reflow",
     "crates/exreader",
     "crates/exreader-cli",
 ]
@@ -41,23 +42,35 @@ doc_markdown = "allow"
 exreader-core = { path = "crates/exreader-core" }
 exreader-pdf = { path = "crates/exreader-pdf" }
 exreader-formats = { path = "crates/exreader-formats" }
+exreader-reflow = { path = "crates/exreader-reflow" }
 exreader = { path = "crates/exreader" }
 
 clap = { version = "4.6", features = ["derive"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 crc32fast = "1.5"
 encoding_rs = "0.8"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+fontdb = { version = "0.23", default-features = false, features = ["std"] }
+harfrust = { version = "0.5", default-features = false, features = ["std"] }
 hayro = "0.10"
 hayro-interpret = "0.10"
 hayro-syntax = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "tiff", "bmp", "webp"] }
 lopdf = { version = "0.48", default-features = false }
 png = "0.18"
 roxmltree = "0.21"
 scraper = { version = "0.26", default-features = false, features = ["errors"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+skrifa = { version = "0.40", default-features = false, features = ["std"] }
+swash = { version = "0.2", default-features = false, features = ["std", "scale", "render"] }
+tiff = "0.11"
+unicode-bidi = { version = "0.3", default-features = false, features = ["std", "hardcoded-data"] }
 unicode-casefold = "0.2"
+unicode-linebreak = "0.1.5"
 unicode-normalization = "0.1"
+unicode-script = "0.5"
+unicode-segmentation = "1.13"
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
 
 [profile.dev]

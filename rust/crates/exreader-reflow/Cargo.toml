@@ -1,0 +1,30 @@
+[package]
+name = "exreader-reflow"
+description = "Pure-Rust graphics canvas, text shaping/BiDi/hyphenation, font manager, CSS cascade, reflow pagination, bounded sessions, swash rasterization, and incremental edit reflow for EXReader."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cosmic-text.workspace = true
+exreader-core.workspace = true
+exreader-formats.workspace = true
+fontdb.workspace = true
+harfrust.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+skrifa.workspace = true
+swash.workspace = true
+tiff.workspace = true
+unicode-bidi.workspace = true
+unicode-linebreak.workspace = true
+unicode-normalization.workspace = true
+unicode-script.workspace = true
+unicode-segmentation.workspace = true

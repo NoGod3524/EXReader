@@ -14,6 +14,10 @@
 //! - [`exreader_formats`] (feature `formats`, enabled by default): pure-Rust reflow
 //!   decoders (`TXT`, `UTF-16`, `HTML`/`XHTML`, `FB2`/`FBZ`, `EPUB` 2/3, `DOCX`,
 //!   `RTF`, `MOBI`/`KF8`), media/SMIL overlays, strict EPUB validator, and exporters.
+//! - [`exreader_reflow`] (feature `reflow`, enabled by default): graphics canvas,
+//!   image codecs, BiDi/shaping/hyphenation, font manager, CSS cascade, reflow
+//!   pagination, bounded chapter sessions, swash rasterization, themes, and
+//!   incremental editing reflow.
 
 pub use exreader_core as core;
 pub use exreader_core::anchor::{Anchor, TextAnnotation};
@@ -54,4 +58,30 @@ pub use exreader_formats as formats;
 pub use exreader_formats::{
     detect_format, export_document, export_epub, export_html_bundle, open as open_document,
     open_memory as open_document_memory, validate_epub, validate_epub_memory,
+};
+
+#[cfg(feature = "reflow")]
+pub use exreader_reflow as reflow;
+#[cfg(feature = "reflow")]
+pub use exreader_reflow::{
+    BidiAnalysis, BidiScalar, BlendMode, BlockKind, BorderCollapse, BorderSide, BorderStyle,
+    BoxKind, Canvas, CanvasConfig, ChapterOptions, ChapterStats, ClearSide, CombineUpright,
+    ComputedStyle, CssDisplay, CssLength, DrawStyle, EditBlock, EditDirtyRange, EditDoc, EditId,
+    EditPager, EditReflowStats, EditViewAnchor, FaceMetrics, FillRule, FixedViewport, FloatSide,
+    FontAxis, FontCacheStats, FontCacheStatus, FontChainLink, FontColorInfo, FontColorKind,
+    FontColorLayer, FontCoordinate, FontFaceInfo, FontFaceRule, FontInput, FontLocation,
+    FontLocationKind, FontManager, FontManagerOptions, FontManagerSummary, FontPickResult, FontSet,
+    FontSkip, FontSkipReason, FontStep, Footnote, FootnoteReference, Glyph, GlyphImage,
+    HyphenBreak, HyphenCasePolicy, HyphenPatternInput, Hyphenator, HyphensMode, ImageDecodeFn,
+    ImageLayer, Layout, LayoutBlock, LayoutBox, LayoutConfig, LayoutOptions, Line, LineCap,
+    LineJoin, LocateReport, Pager, PagerCacheStats, PagerStats, PaintCmd, PaintKind, Part,
+    PartLoadFn, PartRendition, PathPoint, PathSegment, PathStroke, PathVerb, PositionMode,
+    PositionedInput, PositionedPage, Publication, RangeUnit, ReaderStyle, SearchResult, Session,
+    ShapeFeature, ShapeOptions, ShapedGlyph, Spread, StyleSheet, TableLayout, TextAlign,
+    TextOrientation, TextPosition, Theme, TocPageOptions, VerticalAlign, ViewportSource,
+    WritingMode, bidi_mirror, composite_pixel, decode_image, decode_image_page, glyph_matrix,
+    image_page_count, image_page_dimensions, publication_warmup, reader_style_config, render_page,
+    render_page_background, render_page_color, render_page_ex, render_page_with_selection,
+    render_page_with_theme, text_analyze, toc_pages_create, toc_pages_entries, toc_pages_entry_at,
+    toc_pages_entry_for_offset, toc_pages_label, validate_config,
 };

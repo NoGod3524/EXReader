@@ -370,7 +370,9 @@ fn decode_mobi_title(raw: &[u8], encoding: u32) -> Result<String> {
         return Err(Error::limit("MOBI title exceeds 64 KiB"));
     }
     if !is_valid_xml_text(&title) {
-        return Err(Error::format("MOBI title contains invalid XML characters"));
+        return Err(Error::encoding(
+            "MOBI title contains invalid XML characters",
+        ));
     }
     Ok(title)
 }

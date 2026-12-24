@@ -5,14 +5,19 @@
 //! Supports PDF fixed-page documents and all native reflow formats (`TXT`, `HTML`/`XHTML`,
 //! `FB2`/`FBZ`, `EPUB` 2/3, `DOCX`, `RTF`, `MOBI`/`AZW`/`AZW3`/`PRC`/`KF8`).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
+use exreader::core::source::read_file_limited;
+use exreader::reflow::MAX_FONT_BYTES;
 use exreader::{
-    ABI_VERSION, Document, Error, FixedDocument, Format, PageAnnotation, PdfDocument,
-    PdfOpenOptions, READING_BIDI, REGION_INVISIBLE, REGION_VERTICAL, RenderOptions, Result,
-    SDK_VERSION, SearchOptions, TileRect, detect_format, open_document,
+    ABI_VERSION, Document, Error, FixedDocument, FontInput, FontSet, Format, Layout, LayoutConfig,
+    LayoutOptions, PageAnnotation, PdfDocument, PdfOpenOptions, READING_BIDI, REGION_INVISIBLE,
+    REGION_VERTICAL, RenderOptions, Result, SDK_VERSION, SearchOptions, Status, Theme, TileRect,
+    WritingMode, detect_format, open_document, render_page_background, render_page_with_theme,
 };
 use serde::Serialize;
 
@@ -35,11 +40,13 @@ enum Command {
     Text(TextArgs),
     /// Search text across the document with optional case-folding and Unicode mapping.
     Search(SearchArgs),
-    /// Render a PDF page or viewport tile to PNG (or 24-bit BMP when output ends in .bmp).
+    /// Render a PDF or reflow page (or PDF viewport tile) to PNG or 24-bit BMP.
     Render(RenderArgs),
+    /// Paginate a reflow document (or list PDF pages) with geometry and semantic metadata.
+    Pages(PagesArgs),
     /// List annotations/links for one page/chapter or the entire document.
     Links(LinksArgs),
-    /// Hit-test a native PDF page coordinate `(x, y)` against visible text regions.
+    /// Hit-test a native PDF coordinate or reflow page coordinate `(x, y)`.
     Hit(HitArgs),
 }
 
@@ -107,31 +114,85 @@ struct SearchArgs {
 
 #[derive(Args)]
 struct RenderArgs {
-    /// Input PDF file path.
+    /// Input document file path (PDF or reflow format).
     file: PathBuf,
     /// Output image path (.png or .bmp).
     output: PathBuf,
     /// Zero-based page index.
     #[arg(long, default_value_t = 0)]
     page: usize,
-    /// Render scale factor (default 96/72 = 1.333333..., or derived from --width).
+    /// Render scale factor (PDF only; default 96/72 = 1.333333..., or derived from --width).
     #[arg(long)]
     scale: Option<f64>,
-    /// Target pixel width (computes scale from rotated page width).
+    /// Target pixel width (PDF: computes scale; reflow: page width, default 720).
     #[arg(long)]
     width: Option<u32>,
-    /// Optional viewport tile crop `x,y,width,height` in scaled pixels.
+    /// Reflow page height in pixels (default 1040).
+    #[arg(long)]
+    height: Option<u32>,
+    /// Font file path(s) for reflow layout (repeatable fallback chain; supports TTF/OTF/TTC/OTC; auto-discovers platform fonts when omitted).
+    #[arg(long = "font")]
+    fonts: Vec<PathBuf>,
+    /// Reflow base font size in pixels (default 24).
+    #[arg(long)]
+    font_size: Option<f32>,
+    /// Reflow line-height multiplier (default 1.6).
+    #[arg(long)]
+    line_height: Option<f32>,
+    /// Reflow page margin in pixels (default 48).
+    #[arg(long)]
+    margin: Option<f32>,
+    /// Optional user CSS override string for reflow layout.
+    #[arg(long)]
+    css: Option<String>,
+    /// Reader theme for reflow rendering: `light`, `sepia`, or `dark`.
+    #[arg(long)]
+    theme: Option<String>,
+    /// Optional viewport tile crop `x,y,width,height` in scaled pixels (PDF only).
     #[arg(long)]
     tile: Option<String>,
     /// Render 8-bit grayscale instead of straight RGBA.
     #[arg(long)]
     gray: bool,
     /// Background color as hex `RRGGBBAA` (default `FFFFFFFF`).
-    #[arg(long, default_value = "FFFFFFFF")]
-    background: String,
+    #[arg(long)]
+    background: Option<String>,
     /// Optional password for encrypted PDFs.
     #[arg(long)]
     password: Option<String>,
+}
+
+#[derive(Args)]
+struct PagesArgs {
+    /// Input document file path.
+    file: PathBuf,
+    /// Reflow page width in pixels (default 720).
+    #[arg(long)]
+    width: Option<u32>,
+    /// Reflow page height in pixels (default 1040).
+    #[arg(long)]
+    height: Option<u32>,
+    /// Font file path(s) for reflow pagination (repeatable; supports TTF/OTF/TTC/OTC; auto-discovers platform fonts when omitted).
+    #[arg(long = "font")]
+    fonts: Vec<PathBuf>,
+    /// Reflow base font size in pixels (default 24).
+    #[arg(long)]
+    font_size: Option<f32>,
+    /// Reflow line-height multiplier (default 1.6).
+    #[arg(long)]
+    line_height: Option<f32>,
+    /// Reflow page margin in pixels (default 48).
+    #[arg(long)]
+    margin: Option<f32>,
+    /// Optional user CSS override string.
+    #[arg(long)]
+    css: Option<String>,
+    /// Optional password for encrypted PDFs.
+    #[arg(long)]
+    password: Option<String>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -151,17 +212,41 @@ struct LinksArgs {
 
 #[derive(Args)]
 struct HitArgs {
-    /// Input PDF file path.
+    /// Input document file path (PDF or reflow format).
     file: PathBuf,
     /// Zero-based page index.
     page: usize,
-    /// Native page X coordinate.
+    /// Page X coordinate.
     x: f64,
-    /// Native page Y coordinate.
+    /// Page Y coordinate.
     y: f64,
-    /// Maximum hit distance in native page units (0 = containment).
+    /// Maximum hit distance in native page units (PDF only; 0 = containment).
     #[arg(long, default_value_t = 0.0)]
     max_distance: f64,
+    /// Reflow page width in pixels (default 720).
+    #[arg(long)]
+    width: Option<u32>,
+    /// Reflow page height in pixels (default 1040).
+    #[arg(long)]
+    height: Option<u32>,
+    /// Font file path(s) for reflow layout (repeatable; supports TTF/OTF/TTC/OTC; auto-discovers platform fonts when omitted).
+    #[arg(long = "font")]
+    fonts: Vec<PathBuf>,
+    /// Reflow base font size in pixels (default 24).
+    #[arg(long)]
+    font_size: Option<f32>,
+    /// Reflow line-height multiplier (default 1.6).
+    #[arg(long)]
+    line_height: Option<f32>,
+    /// Reflow page margin in pixels (default 48).
+    #[arg(long)]
+    margin: Option<f32>,
+    /// Optional user CSS override string.
+    #[arg(long)]
+    css: Option<String>,
+    /// Require strict line-box containment on reflow pages (`exr_hit_test`).
+    #[arg(long)]
+    exact: bool,
     /// Optional password for encrypted PDFs.
     #[arg(long)]
     password: Option<String>,
@@ -187,6 +272,7 @@ fn run() -> Result<()> {
         Command::Text(args) => cmd_text(&args),
         Command::Search(args) => cmd_search(&args),
         Command::Render(args) => cmd_render(&args),
+        Command::Pages(args) => cmd_pages(&args),
         Command::Links(args) => cmd_links(&args),
         Command::Hit(args) => cmd_hit(&args),
     }
@@ -799,11 +885,508 @@ fn cmd_search_reflow(args: &SearchArgs) -> Result<()> {
     Ok(())
 }
 
+const MAX_AUTO_FONT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_AUTO_TOTAL_FONT_BYTES: usize = 96 * 1024 * 1024;
+const MAX_AUTO_PROBE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_AUTO_SCAN_DEPTH: usize = 4;
+const MAX_AUTO_SCAN_ENTRIES: usize = 512;
+const MAX_AUTO_PROBE_FILES: usize = 64;
+const NO_FONT_MESSAGE: &str = "No usable font available to render reflow text; pass --font <path> (supports TTF, OTF, TTC, OTC).";
+
+struct AutoFontChoice {
+    key: String,
+    data: Arc<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct FontProbeState {
+    seen: HashSet<String>,
+    probed_files: usize,
+    probed_bytes: u64,
+    latin: Option<AutoFontChoice>,
+    cjk: Option<AutoFontChoice>,
+    fallback: Option<AutoFontChoice>,
+}
+
+impl FontProbeState {
+    fn is_complete(&self) -> bool {
+        self.latin.is_some() && self.cjk.is_some()
+    }
+
+    fn budget_exhausted(&self) -> bool {
+        self.probed_files >= MAX_AUTO_PROBE_FILES || self.probed_bytes >= MAX_AUTO_PROBE_BYTES
+    }
+
+    fn can_add_with(existing: Option<&AutoFontChoice>, bytes: usize) -> bool {
+        let base = existing.map_or(0, |c| c.data.len());
+        base.saturating_add(bytes) <= MAX_AUTO_TOTAL_FONT_BYTES
+    }
+
+    fn probe_file(&mut self, path: &Path) {
+        if self.is_complete() || self.budget_exhausted() || !is_font_extension(path) {
+            return;
+        }
+        let key = font_path_key(path);
+        if !self.seen.insert(key.clone()) {
+            return;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        let remaining_probe = MAX_AUTO_PROBE_BYTES.saturating_sub(self.probed_bytes);
+        if !meta.is_file()
+            || meta.len() == 0
+            || meta.len() > MAX_AUTO_FONT_BYTES
+            || meta.len() > remaining_probe
+        {
+            return;
+        }
+        let Ok(bytes) = read_file_limited(path, MAX_AUTO_FONT_BYTES) else {
+            return;
+        };
+        self.probed_files += 1;
+        self.probed_bytes = self.probed_bytes.saturating_add(bytes.len() as u64);
+        let data = Arc::new(bytes);
+        let probe_input = FontInput {
+            data: Arc::clone(&data),
+            face_index: 0,
+        };
+        let Ok(font_set) = FontSet::create(&[probe_input]) else {
+            return;
+        };
+        let has_latin = font_covers_latin(&font_set);
+        let has_cjk = font_covers_cjk(&font_set);
+        if self.latin.is_none() && has_latin && Self::can_add_with(self.cjk.as_ref(), data.len()) {
+            self.latin = Some(AutoFontChoice {
+                key: key.clone(),
+                data: Arc::clone(&data),
+            });
+        }
+        if self.cjk.is_none() && has_cjk {
+            let same_as_latin = self.latin.as_ref().is_some_and(|l| l.key == key);
+            if same_as_latin || Self::can_add_with(self.latin.as_ref(), data.len()) {
+                self.cjk = Some(AutoFontChoice {
+                    key: key.clone(),
+                    data: Arc::clone(&data),
+                });
+            }
+        }
+        if self.latin.is_none() && self.cjk.is_none() && self.fallback.is_none() {
+            self.fallback = Some(AutoFontChoice { key, data });
+        }
+    }
+
+    fn finish(self) -> Result<Option<Arc<FontSet>>> {
+        let mut inputs = Vec::new();
+        let mut chosen_keys = HashSet::new();
+        for choice in [self.latin, self.cjk].into_iter().flatten() {
+            if chosen_keys.insert(choice.key) {
+                inputs.push(FontInput {
+                    data: choice.data,
+                    face_index: 0,
+                });
+            }
+        }
+        if inputs.is_empty()
+            && let Some(fb) = self.fallback
+        {
+            inputs.push(FontInput {
+                data: fb.data,
+                face_index: 0,
+            });
+        }
+        if inputs.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(FontSet::create(&inputs)?)))
+    }
+}
+
+fn font_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if cfg!(windows) {
+        raw.to_ascii_lowercase()
+    } else {
+        raw.into_owned()
+    }
+}
+
+fn is_font_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "ttf" | "otf" | "ttc" | "otc"
+            )
+        })
+}
+
+fn font_covers_latin(font: &FontSet) -> bool {
+    ['A', 'a', 'z', '0']
+        .into_iter()
+        .all(|ch| font.has_glyph(0, ch as u32))
+}
+
+fn font_covers_cjk(font: &FontSet) -> bool {
+    ['中', '文', '的']
+        .into_iter()
+        .all(|ch| font.has_glyph(0, ch as u32))
+}
+
+fn candidate_priority(path: &Path) -> u8 {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if ["symbol", "icon", "emoji", "wingd", "webd", "marlett"]
+        .iter()
+        .any(|kw| name.contains(kw))
+    {
+        2
+    } else {
+        u8::from(
+            [
+                "bold", "italic", "oblique", "light", "thin", "black", "narrow", "cond", "mono",
+            ]
+            .iter()
+            .any(|kw| name.contains(kw)),
+        )
+    }
+}
+
+fn platform_font_dirs() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA")
+            && !local.is_empty()
+        {
+            out.push(
+                PathBuf::from(local)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Fonts"),
+            );
+        }
+        // Respect an explicit empty WINDIR without falling back to SystemRoot.
+        let win_dir = match std::env::var_os("WINDIR") {
+            Some(v) => (!v.is_empty()).then_some(v),
+            None => std::env::var_os("SystemRoot").filter(|v| !v.is_empty()),
+        };
+        if let Some(dir) = win_dir {
+            out.push(PathBuf::from(dir).join("Fonts"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            out.push(PathBuf::from(home).join("Library").join("Fonts"));
+        }
+        out.push(PathBuf::from("/Library/Fonts"));
+        out.push(PathBuf::from("/System/Library/Fonts"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME")
+            && !xdg.is_empty()
+        {
+            out.push(PathBuf::from(xdg).join("fonts"));
+        } else if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            out.push(PathBuf::from(home).join(".local/share/fonts"));
+        }
+        if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            out.push(PathBuf::from(home).join(".fonts"));
+        }
+        out.push(PathBuf::from("/usr/local/share/fonts"));
+        out.push(PathBuf::from("/usr/share/fonts"));
+    }
+    out
+}
+
+fn platform_latin_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "windows")]
+    {
+        &[
+            "segoeui.ttf",
+            "arial.ttf",
+            "calibri.ttf",
+            "times.ttf",
+            "georgia.ttf",
+        ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        &[
+            "HelveticaNeue.ttc",
+            "Helvetica.ttc",
+            "SFNS.ttf",
+            "Arial.ttf",
+            "Supplemental/Arial.ttf",
+            "Times New Roman.ttf",
+            "Supplemental/Times New Roman.ttf",
+            "Georgia.ttf",
+            "Supplemental/Georgia.ttf",
+        ]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        &[
+            "truetype/dejavu/DejaVuSans.ttf",
+            "dejavu/DejaVuSans.ttf",
+            "TTF/DejaVuSans.ttf",
+            "DejaVuSans.ttf",
+            "truetype/noto/NotoSans-Regular.ttf",
+            "noto/NotoSans-Regular.ttf",
+            "NotoSans-Regular.ttf",
+            "truetype/liberation/LiberationSans-Regular.ttf",
+            "truetype/liberation2/LiberationSans-Regular.ttf",
+            "liberation/LiberationSans-Regular.ttf",
+            "truetype/freefont/FreeSans.ttf",
+            "gnu-free/FreeSans.ttf",
+            "truetype/ubuntu/Ubuntu-R.ttf",
+        ]
+    }
+}
+
+fn platform_cjk_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "windows")]
+    {
+        &[
+            "msyh.ttc",
+            "Deng.ttf",
+            "simsun.ttc",
+            "simhei.ttf",
+            "msyhl.ttc",
+            "NotoSansSC-VF.ttf",
+            "NotoSerifSC-VF.ttf",
+            "mingliub.ttc",
+            "YuGothR.ttc",
+            "YuGothM.ttc",
+        ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        &[
+            "PingFang.ttc",
+            "Hiragino Sans GB.ttc",
+            "STHeiti Light.ttc",
+            "STHeiti Medium.ttc",
+            "Supplemental/Songti.ttc",
+            "Songti.ttc",
+            "Supplemental/Arial Unicode.ttf",
+            "Arial Unicode.ttf",
+            "NotoSansSC-Regular.otf",
+            "NotoSansCJKsc-Regular.otf",
+            "NotoSerifSC-Regular.otf",
+        ]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        &[
+            "opentype/noto/NotoSansCJK-Regular.ttc",
+            "noto-cjk/NotoSansCJK-Regular.ttc",
+            "google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "NotoSansCJK-Regular.ttc",
+            "opentype/noto/NotoSansSC-Regular.otf",
+            "truetype/noto/NotoSansSC-Regular.ttf",
+            "truetype/wqy/wqy-zenhei.ttc",
+            "wqy/wqy-zenhei.ttc",
+            "wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+            "truetype/wqy/wqy-microhei.ttc",
+            "wenquanyi/wqy-microhei/wqy-microhei.ttc",
+            "truetype/droid/DroidSansFallbackFull.ttf",
+            "droid/DroidSansFallbackFull.ttf",
+            "truetype/arphic/uming.ttc",
+            "truetype/arphic/ukai.ttc",
+        ]
+    }
+}
+
+fn scan_font_dirs_bounded(dirs: &[PathBuf], probe: &mut FontProbeState) {
+    let mut visited_entries = 0usize;
+    let mut files = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = dirs.iter().rev().map(|d| (d.clone(), 0)).collect();
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > MAX_AUTO_SCAN_DEPTH || visited_entries >= MAX_AUTO_SCAN_ENTRIES {
+            break;
+        }
+        let Ok(read_dir) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children = Vec::new();
+        for entry in read_dir {
+            if visited_entries >= MAX_AUTO_SCAN_ENTRIES {
+                break;
+            }
+            visited_entries += 1;
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < MAX_AUTO_SCAN_DEPTH {
+                    children.push((true, path));
+                }
+            } else if is_font_extension(&path) {
+                children.push((false, path));
+            }
+        }
+        children.sort_by(|a, b| a.1.cmp(&b.1));
+        for (is_dir, path) in children.into_iter().rev() {
+            if is_dir {
+                stack.push((path, depth + 1));
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort_by(|a, b| {
+        candidate_priority(a)
+            .cmp(&candidate_priority(b))
+            .then_with(|| a.cmp(b))
+    });
+    for path in files {
+        if probe.is_complete() || probe.budget_exhausted() {
+            break;
+        }
+        probe.probe_file(&path);
+    }
+}
+
+fn discover_platform_font_set(dirs: &[PathBuf]) -> Result<Option<Arc<FontSet>>> {
+    let mut probe = FontProbeState::default();
+    for rel in platform_latin_candidates() {
+        if probe.latin.is_some() || probe.budget_exhausted() {
+            break;
+        }
+        for dir in dirs {
+            probe.probe_file(&dir.join(rel));
+            if probe.latin.is_some() || probe.budget_exhausted() {
+                break;
+            }
+        }
+    }
+    for rel in platform_cjk_candidates() {
+        if probe.cjk.is_some() || probe.budget_exhausted() {
+            break;
+        }
+        for dir in dirs {
+            probe.probe_file(&dir.join(rel));
+            if probe.cjk.is_some() || probe.budget_exhausted() {
+                break;
+            }
+        }
+    }
+    if !probe.is_complete() && !probe.budget_exhausted() {
+        scan_font_dirs_bounded(dirs, &mut probe);
+    }
+    probe.finish()
+}
+
+fn load_font_set(paths: &[PathBuf], fallback_dirs: &[PathBuf]) -> Result<Option<Arc<FontSet>>> {
+    if paths.is_empty() {
+        return discover_platform_font_set(fallback_dirs);
+    }
+    let mut inputs = Vec::with_capacity(paths.len());
+    let mut total_bytes = 0usize;
+    for p in paths {
+        let remaining = MAX_FONT_BYTES.saturating_sub(total_bytes);
+        if remaining == 0 {
+            return Err(Error::limit("Font set exceeds byte budget"));
+        }
+        let bytes = read_file_limited(p, remaining as u64).map_err(|e| {
+            Error::new(
+                e.status,
+                format!("Cannot read font {}: {}", p.display(), e.message),
+            )
+        })?;
+        total_bytes = total_bytes.saturating_add(bytes.len());
+        inputs.push(FontInput::from_vec(bytes, 0));
+    }
+    Ok(Some(Arc::new(FontSet::create(&inputs)?)))
+}
+
+fn has_visible_text(doc: &Document) -> bool {
+    !doc.text().chars().all(char::is_whitespace)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_reflow_layout(
+    file: &Path,
+    width: Option<u32>,
+    height: Option<u32>,
+    font_paths: &[PathBuf],
+    font_size: Option<f32>,
+    line_height: Option<f32>,
+    margin: Option<f32>,
+    css: Option<&str>,
+) -> Result<(Document, Layout)> {
+    let dirs = platform_font_dirs();
+    build_reflow_layout_with_dirs(
+        file,
+        width,
+        height,
+        font_paths,
+        &dirs,
+        font_size,
+        line_height,
+        margin,
+        css,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_reflow_layout_with_dirs(
+    file: &Path,
+    width: Option<u32>,
+    height: Option<u32>,
+    font_paths: &[PathBuf],
+    fallback_dirs: &[PathBuf],
+    font_size: Option<f32>,
+    line_height: Option<f32>,
+    margin: Option<f32>,
+    css: Option<&str>,
+) -> Result<(Document, Layout)> {
+    let doc = open_reflow(file)?;
+    let font = load_font_set(font_paths, fallback_dirs)?;
+    let defaults = LayoutOptions::default();
+    let cfg = LayoutConfig {
+        page: LayoutOptions {
+            width: width.map_or(defaults.width, |w| w as f32),
+            height: height.map_or(defaults.height, |h| h as f32),
+            margin: margin.unwrap_or(defaults.margin),
+            font_size: font_size.unwrap_or(defaults.font_size),
+            line_height: line_height.unwrap_or(defaults.line_height),
+            paragraph_spacing: defaults.paragraph_spacing,
+        },
+        user_css: css.map(str::to_owned),
+        ..LayoutConfig::default()
+    };
+    let layout = Layout::create_ex(&doc, font, &cfg, None)?;
+    if layout.font().is_none() && has_visible_text(&doc) {
+        return Err(Error::new(Status::Font, NO_FONT_MESSAGE));
+    }
+    Ok((doc, layout))
+}
+
+fn writing_mode_label(wm: WritingMode) -> &'static str {
+    match wm {
+        WritingMode::HorizontalTb => "horizontal-tb",
+        WritingMode::VerticalRl => "vertical-rl",
+        WritingMode::VerticalLr => "vertical-lr",
+    }
+}
+
 fn cmd_render(args: &RenderArgs) -> Result<()> {
     if !is_pdf_file(&args.file) {
-        return Err(Error::unsupported(
-            "Rendering is currently supported only for PDF documents; reflow layout/rendering is planned for the next batch",
-        ));
+        return cmd_render_reflow(args);
     }
     let doc = open_pdf(&args.file, args.password.as_deref())?;
     let page_info = doc.page_at(args.page)?;
@@ -826,7 +1409,8 @@ fn cmd_render(args: &RenderArgs) -> Result<()> {
             ));
         }
     };
-    let bg = u32::from_str_radix(args.background.trim_start_matches('#'), 16)
+    let bg_str = args.background.as_deref().unwrap_or("FFFFFFFF");
+    let bg = u32::from_str_radix(bg_str.trim_start_matches('#'), 16)
         .map_err(|_| Error::argument("Background color must be 8 hex digits RRGGBBAA"))?;
     let options = RenderOptions {
         channels: if args.gray { 1 } else { 4 },
@@ -858,6 +1442,174 @@ fn cmd_render(args: &RenderArgs) -> Result<()> {
         bitmap.channels,
         args.output.display()
     );
+    Ok(())
+}
+
+fn cmd_render_reflow(args: &RenderArgs) -> Result<()> {
+    if args.tile.is_some() || args.scale.is_some() {
+        return Err(Error::argument(
+            "--tile and --scale apply only to PDF documents; use --width and --height for reflow",
+        ));
+    }
+    let (_doc, layout) = build_reflow_layout(
+        &args.file,
+        args.width,
+        args.height,
+        &args.fonts,
+        args.font_size,
+        args.line_height,
+        args.margin,
+        args.css.as_deref(),
+    )?;
+    let channels = if args.gray { 1 } else { 4 };
+    let bitmap = if let Some(theme_name) = args.theme.as_deref() {
+        let theme = Theme::by_name(theme_name)
+            .ok_or_else(|| Error::argument("Unknown theme; expected light, sepia, or dark"))?;
+        render_page_with_theme(&layout, None, args.page, channels, &theme, None)?
+    } else if let Some(bg_str) = args.background.as_deref() {
+        let bg = u32::from_str_radix(bg_str.trim_start_matches('#'), 16)
+            .map_err(|_| Error::argument("Background color must be 8 hex digits RRGGBBAA"))?;
+        render_page_background(&layout, None, args.page, channels, bg, None)?
+    } else {
+        render_page_background(&layout, None, args.page, channels, 0xffff_ffff, None)?
+    };
+    let is_bmp = args
+        .output
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bmp"));
+    if is_bmp {
+        bitmap.write_bmp(&args.output)?;
+    } else {
+        bitmap.write_png(&args.output)?;
+    }
+    println!(
+        "Rendered reflow page {}/{} ({}x{}, {}ch) -> {}",
+        args.page,
+        layout.pages().len(),
+        bitmap.width,
+        bitmap.height,
+        bitmap.channels,
+        args.output.display()
+    );
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct ReflowPageJson {
+    page: usize,
+    start: usize,
+    end: usize,
+    line_count: usize,
+    box_count: usize,
+    chapter_index: usize,
+    starts_chapter: bool,
+    contains_title: bool,
+}
+
+#[derive(Serialize)]
+struct ReflowPagesOutput {
+    format: &'static str,
+    width: f32,
+    height: f32,
+    writing_mode: &'static str,
+    fixed: bool,
+    page_count: usize,
+    pages: Vec<ReflowPageJson>,
+}
+
+fn cmd_pages(args: &PagesArgs) -> Result<()> {
+    if is_pdf_file(&args.file) {
+        let doc = open_pdf(&args.file, args.password.as_deref())?;
+        let pages = doc.pages()?;
+        if args.json {
+            let rows: Vec<PageInfoJson> = pages
+                .into_iter()
+                .enumerate()
+                .map(|(index, p)| PageInfoJson {
+                    index,
+                    id: p.id,
+                    label: p.label,
+                    bounds: p.geometry.bounds,
+                    unit_scale: p.geometry.unit_scale,
+                    rotation: p.geometry.rotation,
+                    width_pt: p.geometry.rotated_width(),
+                    height_pt: p.geometry.rotated_height(),
+                })
+                .collect();
+            let s = serde_json::to_string_pretty(&rows)
+                .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+            println!("{s}");
+        } else {
+            println!("Pages: {}", pages.len());
+            for (i, p) in pages.iter().enumerate() {
+                println!(
+                    "  page {i} label={} ({:.1} x {:.1} pt)",
+                    p.label,
+                    p.geometry.rotated_width(),
+                    p.geometry.rotated_height()
+                );
+            }
+        }
+        return Ok(());
+    }
+    let (doc, layout) = build_reflow_layout(
+        &args.file,
+        args.width,
+        args.height,
+        &args.fonts,
+        args.font_size,
+        args.line_height,
+        args.margin,
+        args.css.as_deref(),
+    )?;
+    let out = ReflowPagesOutput {
+        format: format_label(doc.format()),
+        width: layout.width(),
+        height: layout.height(),
+        writing_mode: writing_mode_label(layout.writing_mode()),
+        fixed: layout.fixed_viewport().fixed,
+        page_count: layout.pages().len(),
+        pages: layout
+            .pages()
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let st = layout.page_structure(i);
+                ReflowPageJson {
+                    page: i,
+                    start: p.start,
+                    end: p.end,
+                    line_count: p.line_count,
+                    box_count: p.box_count,
+                    chapter_index: st.chapter_index,
+                    starts_chapter: st.starts_chapter,
+                    contains_title: st.contains_title,
+                }
+            })
+            .collect(),
+    };
+    if args.json {
+        let s = serde_json::to_string_pretty(&out)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    } else {
+        println!(
+            "Format: {} | {}x{} | {} | Pages: {}",
+            out.format, out.width, out.height, out.writing_mode, out.page_count
+        );
+        for p in &out.pages {
+            println!(
+                "  page {} [{}..{}) lines={} boxes={} ch={} title={}",
+                p.page,
+                p.start,
+                p.end,
+                p.line_count,
+                p.box_count,
+                p.chapter_index,
+                p.contains_title
+            );
+        }
+    }
     Ok(())
 }
 
@@ -998,11 +1750,19 @@ struct HitJson {
     first_char: Option<String>,
 }
 
+#[derive(Serialize)]
+struct ReflowHitJson {
+    page: usize,
+    x: f64,
+    y: f64,
+    found: bool,
+    offset: Option<usize>,
+    snippet: Option<String>,
+}
+
 fn cmd_hit(args: &HitArgs) -> Result<()> {
     if !is_pdf_file(&args.file) {
-        return Err(Error::unsupported(
-            "Coordinate hit-testing is supported only for fixed-page PDF documents",
-        ));
+        return cmd_hit_reflow(args);
     }
     let doc = open_pdf(&args.file, args.password.as_deref())?;
     let text = doc.page_text(args.page, None)?;
@@ -1049,6 +1809,59 @@ fn cmd_hit(args: &HitArgs) -> Result<()> {
     Ok(())
 }
 
+fn cmd_hit_reflow(args: &HitArgs) -> Result<()> {
+    let (doc, layout) = build_reflow_layout(
+        &args.file,
+        args.width,
+        args.height,
+        &args.fonts,
+        args.font_size,
+        args.line_height,
+        args.margin,
+        args.css.as_deref(),
+    )?;
+    let hit_off = if args.exact {
+        layout
+            .hit_test_exact(0, args.page, args.x as f32, args.y as f32)
+            .map(|p| p.offset)
+    } else {
+        layout.hit_test(args.page, args.x as f32, args.y as f32)
+    };
+    let snippet = hit_off.map(|off| {
+        let text = doc.text();
+        let mut s = off.min(text.len());
+        let mut e = (off + 24).min(text.len());
+        while s > 0 && !text.is_char_boundary(s) {
+            s -= 1;
+        }
+        while e < text.len() && !text.is_char_boundary(e) {
+            e += 1;
+        }
+        text[s..e].to_owned()
+    });
+    if args.json {
+        let out = ReflowHitJson {
+            page: args.page,
+            x: args.x,
+            y: args.y,
+            found: hit_off.is_some(),
+            offset: hit_off,
+            snippet,
+        };
+        let s = serde_json::to_string_pretty(&out)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    } else if let Some(off) = hit_off {
+        println!(
+            "hit offset={off} snippet={:?}",
+            snippet.as_deref().unwrap_or("")
+        );
+    } else {
+        println!("No text at ({}, {}).", args.x, args.y);
+    }
+    Ok(())
+}
+
 fn parse_tile(spec: &str) -> Result<TileRect> {
     let parts: Vec<&str> = spec.split(',').collect();
     if parts.len() != 4 {
@@ -1065,4 +1878,62 @@ fn parse_tile(spec: &str) -> Result<TileRect> {
         width: parse_u32(parts[2])?,
         height: parse_u32(parts[3])?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo_fixtures() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+    }
+
+    #[test]
+    fn discover_empty_dirs_and_fontless_layout_returns_exr_font() {
+        let found = discover_platform_font_set(&[]).expect("discover empty");
+        assert!(found.is_none());
+
+        let sample = repo_fixtures().join("sample.txt");
+        let err = build_reflow_layout_with_dirs(
+            &sample,
+            Some(530),
+            Some(250),
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("fontless visible text must fail");
+        assert_eq!(err.status, Status::Font);
+        assert!(
+            err.message.contains("--font"),
+            "unexpected: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn discover_skips_invalid_and_non_font_files() {
+        let tmp = std::env::temp_dir().join("exreader_cli_font_probe_unit");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        std::fs::write(tmp.join("notes.txt"), b"not a font").expect("write txt");
+        std::fs::write(tmp.join("broken.ttf"), b"not valid sfnt").expect("write bad ttf");
+        let valid_src = repo_fixtures().join("font_manager").join("latin-serif.ttf");
+        std::fs::copy(&valid_src, tmp.join("valid.ttf")).expect("copy valid font");
+
+        let found = discover_platform_font_set(std::slice::from_ref(&tmp))
+            .expect("discover")
+            .expect("should find valid font");
+        assert!(font_covers_latin(&found));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

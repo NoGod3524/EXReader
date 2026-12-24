@@ -613,7 +613,7 @@ fn read_cncx<'a>(records: &[&'a [u8]], first: usize) -> Result<Vec<CncxString<'a
             let text = std::str::from_utf8(&r[at..at + length])
                 .map_err(|_| Error::encoding("KF8 CNCX label is not valid UTF-8"))?;
             if !is_valid_xml_text(text) {
-                return Err(Error::format("KF8 CNCX label contains invalid XML text"));
+                return Err(Error::encoding("KF8 CNCX label contains invalid XML text"));
             }
             out.push(CncxString {
                 key: (i * 65_536 + start) as u32,
@@ -1421,9 +1421,12 @@ fn append_guide(
         let label = find_cncx(&strings, v.title)
             .ok_or_else(|| Error::format("Invalid or oversized KF8 guide metadata"))?;
         let mut kind = std::str::from_utf8(&v.kind)
-            .map_err(|_| Error::format("Invalid or oversized KF8 guide metadata"))?;
-        if kind.is_empty() || !is_valid_xml_text(kind) {
+            .map_err(|_| Error::encoding("KF8 guide type is not valid UTF-8"))?;
+        if kind.is_empty() {
             return Err(Error::format("Invalid or oversized KF8 guide metadata"));
+        }
+        if !is_valid_xml_text(kind) {
+            return Err(Error::encoding("KF8 guide type contains invalid XML text"));
         }
         if kind == "thumbimagestandard" {
             continue;

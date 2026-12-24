@@ -466,6 +466,14 @@ fn epub_fixtures_navigation_rtl_security_and_validation() {
     assert_eq!(repeated.chapters().len(), 3);
     assert_eq!(repeated.chapters()[0].path, repeated.chapters()[1].path);
 
+    assert_eq!(
+        open(fixtures_dir().join("structure-nodes.epub"))
+            .unwrap_err()
+            .status,
+        Status::Limit,
+        "structure-nodes.epub must fail with EXR_LIMIT"
+    );
+
     // Navigation & TOC fixtures
     for name in [
         "navigation-epub2.epub",
@@ -947,6 +955,19 @@ fn mobi_codecs_and_kf8_fixtures() {
     for name in bad {
         let err = open(fixtures_dir().join(name)).unwrap_err();
         assert_eq!(err.status, Status::Format, "{name}: {err}");
+    }
+
+    // All 6 kf8-encoding-* and kf8-limit-* fixtures are deliberately invalid (tests/test_kf8.c).
+    for (name, expected) in [
+        ("kf8-encoding-guide.azw3", Status::Encoding),
+        ("kf8-encoding-title-invalid.azw3", Status::Encoding),
+        ("kf8-encoding-title-nul.azw3", Status::Encoding),
+        ("kf8-limit-font.azw3", Status::Limit),
+        ("kf8-limit-guide.azw3", Status::Limit),
+        ("kf8-limit-title.azw3", Status::Limit),
+    ] {
+        let err = open(fixtures_dir().join(name)).unwrap_err();
+        assert_eq!(err.status, expected, "{name}: {err}");
     }
 
     // KF8 valid fixtures & full kf8-* panic-free scan
