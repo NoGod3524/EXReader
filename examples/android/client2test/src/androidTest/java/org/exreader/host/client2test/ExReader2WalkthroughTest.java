@@ -419,8 +419,8 @@ public final class ExReader2WalkthroughTest {
             step("ppt_and_pptx_import_render_nav_export_and_resume", () -> {
                 titles.put("ppt", importBook("EXReader-Slides.ppt"));
                 titles.put("pptx", importBook("EXReader-Deck.pptx"));
-                assertNotNull("ppt card missing", waitText(titles.get("ppt"), 20000));
-                assertNotNull("pptx card missing", waitText(titles.get("pptx"), 20000));
+                assertNotNull("ppt card missing", shelfCard(titles.get("ppt")));
+                assertNotNull("pptx card missing", shelfCard(titles.get("pptx")));
 
                 openBook(titles.get("ppt"));
                 assertTrue("PPT page 1 missing", waitPageLabel("第 1 / 20 页", 25000));
@@ -457,7 +457,7 @@ public final class ExReader2WalkthroughTest {
                 assertTrue("process did not stop for PPT resume",
                         device.executeShellCommand("pidof " + APP).trim().isEmpty());
                 launch();
-                assertNotNull("persisted ppt card missing", waitText(titles.get("ppt"), 15000));
+                assertNotNull("persisted ppt card missing", shelfCard(titles.get("ppt")));
                 openBook(titles.get("ppt"));
                 assertTrue("saved PPT page 2 was not restored",
                         waitPageLabel("第 2 / 20 页", 25000));
@@ -567,8 +567,29 @@ public final class ExReader2WalkthroughTest {
         device.waitForIdle();
     }
 
+    // Recently opened books sort ahead of new imports. A partially visible
+    // cover can expose its description before its title is actually clickable.
+    private UiObject2 shelfCard(String title) throws Exception {
+        UiObject2 card = waitText(title, 1500);
+        if (card != null) return card;
+        UiObject2 grid = waitId("ex2_book_grid", 10000);
+        assertNotNull("shelf grid missing", grid);
+        Rect bounds = grid.getVisibleBounds();
+        int x = bounds.centerX();
+        int top = bounds.top + bounds.height() / 5;
+        int bottom = bounds.bottom - bounds.height() / 5;
+        for (int i = 0; i < 8; i++) {
+            boolean forward = i < 4;
+            device.swipe(x, forward ? bottom : top, x, forward ? top : bottom, 32);
+            device.waitForIdle(1000);
+            card = waitText(title, 1200);
+            if (card != null) return card;
+        }
+        return null;
+    }
+
     private void openBook(String title) throws Exception {
-        UiObject2 card = waitText(title, 20000);
+        UiObject2 card = shelfCard(title);
         assertNotNull("book card missing: " + title, card);
         card.click();
         assertNotNull("reader panel missing", waitId("ex2_reader_panel", 30000));
@@ -600,7 +621,7 @@ public final class ExReader2WalkthroughTest {
         Matcher matcher = Pattern.compile("《(.+)》").matcher(status);
         assertTrue("import status missing title: " + status, matcher.find());
         String title = matcher.group(1);
-        assertNotNull("imported card missing: " + title, waitText(title, 20000));
+        assertNotNull("imported card missing: " + title, shelfCard(title));
         SystemClock.sleep(300);
         return title;
     }

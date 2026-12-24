@@ -215,6 +215,15 @@ assert_package "${APP_TEST_PACKAGE}"
 assert_instrumentation "${APP_TEST_PACKAGE}/${APP_PACKAGE}.ExReader2ContractTest"
 
 adb shell pm clear "${APP_PACKAGE}" >/dev/null || true
+# Downloads belong to the shell. Give instrumentation its own verified files
+# without storage permissions. The UI walkthrough still selects Downloads via SAF.
+adb shell run-as "${APP_PACKAGE}" mkdir -p files
+for name in EXReader-Slides.ppt EXReader-Deck.pptx; do
+  adb shell -T "run-as ${APP_PACKAGE} sh -c 'cat > files/${name}'" < "${FIXTURES}/${name}"
+  host_sha="$(sha256sum "${FIXTURES}/${name}" | awk '{print $1}')"
+  private_sha="$(adb shell run-as "${APP_PACKAGE}" sha256sum "files/${name}" | awk '{print $1}')"
+  [ "${host_sha}" = "${private_sha}" ] || fail "private fixture checksum mismatch: ${name}"
+done
 contract_exit=0
 timeout 900 adb shell am instrument -w -r \
   -e class "${APP_PACKAGE}.ExReader2ContractTest" \

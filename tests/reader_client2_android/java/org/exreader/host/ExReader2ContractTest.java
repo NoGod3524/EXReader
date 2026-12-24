@@ -293,8 +293,8 @@ public final class ExReader2ContractTest extends Instrumentation {
     private void pptAndPptxNativeRoundTrip() throws Exception {
         File dir = newDirectory("ppt-native");
         File dbFile = new File(dir, "library.db");
-        File pptFile = new File("/sdcard/Download/EXReader-Slides.ppt");
-        File pptxFile = new File("/sdcard/Download/EXReader-Deck.pptx");
+        File pptFile = new File(context.getFilesDir(), "EXReader-Slides.ppt");
+        File pptxFile = new File(context.getFilesDir(), "EXReader-Deck.pptx");
         require(pptFile.isFile() && pptFile.length() > 0,
                 "missing device fixture " + pptFile.getAbsolutePath());
         require(pptxFile.isFile() && pptxFile.length() > 0,
