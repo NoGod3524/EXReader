@@ -18,4 +18,5 @@ exreader-core.workspace = true
 flate2.workspace = true
 roxmltree.workspace = true
 scraper.workspace = true
+sevenz-rust2.workspace = true
 zip.workspace = true

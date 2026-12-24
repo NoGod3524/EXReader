@@ -43,6 +43,14 @@ pub use exreader_core::text::{Direction, MetadataEntry, SearchOptions};
 pub use exreader_core::version::{ABI_VERSION, CORE_VERSION, PDF_VERSION, SDK_VERSION};
 pub use exreader_core::viewport::{PageGeometry, Viewport};
 
+#[cfg(feature = "fixed")]
+pub use exreader_fixed as fixed;
+#[cfg(feature = "fixed")]
+pub use exreader_fixed::{
+    CbzDocument, FixedDocumentKind, FixedFormat, PptDocument, PptxDocument, detect_fixed_format,
+    open_fixed_memory, open_fixed_path,
+};
+
 #[cfg(feature = "pdf")]
 pub use exreader_pdf as pdf;
 #[cfg(feature = "pdf")]
@@ -80,8 +88,9 @@ pub use exreader_reflow::{
     ShapeFeature, ShapeOptions, ShapedGlyph, Spread, StyleSheet, TableLayout, TextAlign,
     TextOrientation, TextPosition, Theme, TocPageOptions, VerticalAlign, ViewportSource,
     WritingMode, bidi_mirror, composite_pixel, decode_image, decode_image_page, glyph_matrix,
-    image_page_count, image_page_dimensions, publication_warmup, reader_style_config, render_page,
-    render_page_background, render_page_color, render_page_ex, render_page_with_selection,
-    render_page_with_theme, text_analyze, toc_pages_create, toc_pages_entries, toc_pages_entry_at,
-    toc_pages_entry_for_offset, toc_pages_label, validate_config,
+    image_page_count, image_page_dimensions, image_page_sizes, publication_warmup,
+    reader_style_config, render_page, render_page_background, render_page_color, render_page_ex,
+    render_page_with_selection, render_page_with_theme, text_analyze, toc_pages_create,
+    toc_pages_entries, toc_pages_entry_at, toc_pages_entry_for_offset, toc_pages_label,
+    validate_config,
 };

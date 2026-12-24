@@ -36,7 +36,7 @@ pub use graphics::{
     GROUP_KNOCKOUT, ImageLayer, LineCap, LineJoin, MASK_ALPHA, MASK_GRAY, MAX_IMAGE_DIM,
     MAX_IMAGE_PAGES, MAX_IMAGE_PIXELS, PathPoint, PathSegment, PathStroke, PathVerb,
     composite_pixel, decode_image, decode_image_page, image_page_count, image_page_dimensions,
-    sample_rgba_bilinear,
+    image_page_sizes, sample_rgba_bilinear,
 };
 pub use layout::{
     BOX_BORDER, BOX_DASHED, BOX_DOTTED, BOX_DOUBLE, BOX_IMAGE_PLACEHOLDER, BlockKind, BoxKind,

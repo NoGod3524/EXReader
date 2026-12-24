@@ -17,7 +17,7 @@ pub const MAX_IMAGE_PAGES: usize = 4_096;
 /// Maximum image width or height accepted by image decoding (`graphics.h`).
 pub const MAX_IMAGE_DIM: u32 = 8_192;
 /// Maximum total pixels accepted by image decoding (`graphics.h`).
-pub const MAX_IMAGE_PIXELS: u64 = 16_000_000;
+pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// 2D floating-point path point (`exr_path_point`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -1547,10 +1547,118 @@ fn detect_image_format(data: &[u8]) -> Result<ImageFormat> {
     if data.is_empty() {
         return Err(Error::argument("Empty image buffer"));
     }
-    if data.len() as u64 > Limits::MAX_INPUT {
-        return Err(Error::limit("Encoded image exceeds 128 MiB limit"));
+    if data.len() > 32 * 1024 * 1024 {
+        return Err(Error::limit("Encoded image exceeds 32 MiB"));
+    }
+    if is_avif(data) {
+        return Ok(ImageFormat::Avif);
     }
     image::guess_format(data).map_err(|_| Error::format("Unrecognized or damaged image data"))
+}
+
+fn is_avif(data: &[u8]) -> bool {
+    if data.len() < 12 || &data[4..8] != b"ftyp" {
+        return false;
+    }
+    let size = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+    let header = if size == 1 {
+        16usize
+    } else if size == 0 {
+        data.len()
+    } else {
+        8usize
+    };
+    let box_end = if size == 0 {
+        data.len()
+    } else {
+        usize::try_from(size).unwrap_or(usize::MAX).min(data.len())
+    };
+    if data.len() < header || size == 1 && data.len() < 16 {
+        return false;
+    }
+    let mut at = header;
+    while at + 4 <= box_end {
+        if matches!(&data[at..at + 4], b"avif" | b"avis") {
+            return true;
+        }
+        at += 4;
+    }
+    false
+}
+
+fn heifer_options() -> heifer::Options {
+    heifer::Options::new()
+        .with_max_threads(1)
+        .with_max_pixels(MAX_IMAGE_PIXELS)
+        .with_max_memory_bytes(256 * 1024 * 1024)
+}
+
+fn map_heifer_error(err: heifer::Error) -> Error {
+    match err {
+        heifer::Error::Unsupported(message) => {
+            Error::unsupported(format!("AVIF feature is unsupported: {message}"))
+        }
+        heifer::Error::Cancelled => Error::cancelled(),
+        other => {
+            let message = other.to_string();
+            if message.contains("limit") || message.contains("too large") {
+                Error::limit(format!("AVIF image exceeds a decoder limit: {message}"))
+            } else {
+                Error::format(format!("AVIF parse or decode failed: {message}"))
+            }
+        }
+    }
+}
+
+fn avif_probe(data: &[u8]) -> Result<(u32, u32, usize)> {
+    if let Some(sequence) = heifer::read_sequence(data).map_err(map_heifer_error)? {
+        validate_image_dims(sequence.width, sequence.height)?;
+        let pages = sequence.frames.len();
+        if pages == 0 {
+            return Err(Error::format("AVIF contains no frames"));
+        }
+        if pages > MAX_IMAGE_PAGES {
+            return Err(Error::limit("AVIF frame count exceeds 4096"));
+        }
+        let frame_bytes = u64::from(sequence.width)
+            .saturating_mul(u64::from(sequence.height))
+            .saturating_mul(4);
+        if frame_bytes.saturating_mul(pages as u64) > 256 * 1024 * 1024 {
+            return Err(Error::limit(
+                "AVIF expanded frames exceed the decode budget",
+            ));
+        }
+        return Ok((sequence.width, sequence.height, pages));
+    }
+    let info = heifer::read_info(data).map_err(map_heifer_error)?;
+    validate_image_dims(info.width, info.height)?;
+    Ok((info.width, info.height, 1))
+}
+
+fn decode_avif_page(data: &[u8], page: usize, control: Option<&Control<'_>>) -> Result<Bitmap> {
+    check_cancelled(control)?;
+    let (_, _, pages) = avif_probe(data)?;
+    if page >= pages {
+        return Err(Error::argument("Image page index out of range"));
+    }
+    check_cancelled(control)?;
+    let options = heifer_options();
+    if pages == 1
+        && heifer::read_sequence(data)
+            .map_err(map_heifer_error)?
+            .is_none()
+    {
+        let image = heifer::decode_rgba8(data, &options).map_err(map_heifer_error)?;
+        validate_image_dims(image.width, image.height)?;
+        return Bitmap::from_raw(image.width, image.height, image.width * 4, 4, image.data);
+    }
+    let image = heifer::decode_sequence_frame_with_options(data, page, &options)
+        .map_err(map_heifer_error)?;
+    let width = image.width;
+    let height = image.height;
+    validate_image_dims(width, height)?;
+    check_cancelled(control)?;
+    Bitmap::from_raw(width, height, width * 4, 4, image.to_rgba8())
 }
 
 /// Count pages/frames in an encoded image (`exr_image_page_count`).
@@ -1617,6 +1725,7 @@ pub fn image_page_count(data: &[u8]) -> Result<usize> {
             validate_image_dims(w, h)?;
             1
         }
+        ImageFormat::Avif => avif_probe(data)?.2,
         _ => {
             return Err(Error::unsupported(
                 "Image codec is not enabled in this build",
@@ -1708,10 +1817,148 @@ pub fn image_page_dimensions(data: &[u8], page: usize) -> Result<(u32, u32)> {
                 }
             }
         }
+        ImageFormat::Avif => {
+            let (w, h, pages) = avif_probe(data)?;
+            if page >= pages {
+                return Err(Error::argument("Image page index out of range"));
+            }
+            Ok((w, h))
+        }
         _ => Err(Error::unsupported(
             "Image codec is not enabled in this build",
         )),
     }
+}
+
+/// Return `(width, height)` for every frame/page in one pass (bounded by
+/// [`MAX_IMAGE_PAGES`]). Used by multi-page fixed-page readers such as CBZ.
+pub fn image_page_sizes(data: &[u8]) -> Result<Vec<(u32, u32)>> {
+    let fmt = detect_image_format(data)?;
+    match fmt {
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Bmp => {
+            let (w, h) = image_page_dimensions(data, 0)?;
+            Ok(vec![(w, h)])
+        }
+        ImageFormat::Gif => gif_structure_sizes(data),
+        ImageFormat::WebP => {
+            let dec = WebPDecoder::new(Cursor::new(data))
+                .map_err(|e| Error::format(format!("Invalid WebP: {e}")))?;
+            let dims = dec.dimensions();
+            validate_image_dims(dims.0, dims.1)?;
+            if !dec.has_animation() {
+                return Ok(vec![dims]);
+            }
+            let mut sizes = Vec::new();
+            for frame in dec.into_frames() {
+                let _ = frame.map_err(|e| Error::format(format!("Damaged WebP frame: {e}")))?;
+                sizes.push(dims);
+                if sizes.len() > MAX_IMAGE_PAGES {
+                    return Err(Error::limit("WebP frame count exceeds 4096"));
+                }
+            }
+            if sizes.is_empty() {
+                return Err(Error::format("Image contains no frames"));
+            }
+            Ok(sizes)
+        }
+        ImageFormat::Tiff => {
+            let mut dec = TiffDecoder::new(Cursor::new(data))
+                .map_err(|e| Error::format(format!("Invalid TIFF: {e}")))?;
+            let mut sizes = Vec::new();
+            loop {
+                let dims = dec
+                    .dimensions()
+                    .map_err(|e| Error::format(format!("Invalid TIFF dimensions: {e}")))?;
+                validate_image_dims(dims.0, dims.1)?;
+                sizes.push(dims);
+                if sizes.len() > MAX_IMAGE_PAGES {
+                    return Err(Error::limit("TIFF page count exceeds 4096"));
+                }
+                if !dec.more_images() {
+                    break;
+                }
+                dec.next_image()
+                    .map_err(|e| Error::format(format!("Damaged TIFF page: {e}")))?;
+            }
+            Ok(sizes)
+        }
+        ImageFormat::Avif => {
+            let (w, h, pages) = avif_probe(data)?;
+            Ok(vec![(w, h); pages])
+        }
+        _ => Err(Error::unsupported(
+            "Image codec is not enabled in this build",
+        )),
+    }
+}
+
+fn gif_structure_sizes(data: &[u8]) -> Result<Vec<(u32, u32)>> {
+    if data.len() < 13 {
+        return Err(Error::format("Truncated GIF frame directory"));
+    }
+    let width = u32::from(u16::from_le_bytes([data[6], data[7]]));
+    let height = u32::from(u16::from_le_bytes([data[8], data[9]]));
+    validate_image_dims(width, height)?;
+    let mut at = 13usize;
+    let packed = data[10];
+    if packed & 0x80 != 0 {
+        at = at
+            .checked_add(3 * (2usize << usize::from(packed & 7)))
+            .ok_or_else(|| Error::format("Truncated GIF frame directory"))?;
+    }
+    let mut frames = 0usize;
+    while at < data.len() {
+        let block = data[at];
+        at += 1;
+        if block == 0x3b {
+            if frames == 0 {
+                return Err(Error::format("GIF contains no frames"));
+            }
+            return Ok(vec![(width, height); frames]);
+        }
+        if block == 0x21 {
+            if at >= data.len() {
+                return Err(Error::format("Truncated GIF frame directory"));
+            }
+            at += 1;
+        } else if block == 0x2c {
+            if data.len() - at < 9 {
+                return Err(Error::format("Truncated GIF frame directory"));
+            }
+            let packed = data[at + 8];
+            at += 9;
+            if packed & 0x80 != 0 {
+                at = at
+                    .checked_add(3 * (2usize << usize::from(packed & 7)))
+                    .ok_or_else(|| Error::format("Truncated GIF frame directory"))?;
+            }
+            if at >= data.len() {
+                return Err(Error::format("Truncated GIF frame directory"));
+            }
+            at += 1;
+            frames += 1;
+            if frames > MAX_IMAGE_PAGES {
+                return Err(Error::limit("GIF exceeds 4096 frames"));
+            }
+        } else {
+            return Err(Error::format("Invalid GIF block"));
+        }
+        loop {
+            if at >= data.len() {
+                return Err(Error::format("Truncated GIF frame directory"));
+            }
+            let n = usize::from(data[at]);
+            at += 1;
+            if n == 0 {
+                break;
+            }
+            if n > data.len() - at {
+                return Err(Error::format("Truncated GIF frame directory"));
+            }
+            at += n;
+        }
+    }
+    Err(Error::format("Truncated GIF frame directory"))
 }
 
 /// Decode zero-based page/frame `page` as straight RGBA8 (`exr_image_decode_page`).
@@ -1721,6 +1968,14 @@ pub fn decode_image_page(data: &[u8], page: usize) -> Result<Bitmap> {
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Bmp => {
             if page != 0 {
                 return Err(Error::argument("Image page index out of range"));
+            }
+            let probe = ImageReader::with_format(Cursor::new(data), fmt);
+            let (width, height) = probe
+                .into_dimensions()
+                .map_err(|e| Error::format(format!("Invalid image header: {e}")))?;
+            validate_image_dims(width, height)?;
+            if u64::from(width) * u64::from(height) * 4 >= 64 * 1024 * 1024 {
+                return Err(Error::limit("Image decoding exceeds the working budget"));
             }
             let mut reader = ImageReader::with_format(Cursor::new(data), fmt);
             let mut limits = image::Limits::default();
@@ -1737,6 +1992,16 @@ pub fn decode_image_page(data: &[u8], page: usize) -> Result<Bitmap> {
             Bitmap::from_raw(w, h, w * 4, 4, rgba)
         }
         ImageFormat::Gif => {
+            let sizes = gif_structure_sizes(data)?;
+            let frames = sizes.len() as u64;
+            if frames > 1
+                && let Some(&(width, height)) = sizes.first()
+                && u64::from(width) * u64::from(height) * 4 > (96 * 1024 * 1024) / frames
+            {
+                return Err(Error::limit(
+                    "GIF expanded frames exceed the 96 MiB decode budget",
+                ));
+            }
             let dec = GifDecoder::new(Cursor::new(data))
                 .map_err(|e| Error::format(format!("Invalid GIF: {e}")))?;
             let (w, h) = dec.dimensions();
@@ -1816,6 +2081,7 @@ pub fn decode_image_page(data: &[u8], page: usize) -> Result<Bitmap> {
                 }
             }
         }
+        ImageFormat::Avif => decode_avif_page(data, page, None),
         _ => Err(Error::unsupported(
             "Image codec is not enabled in this build",
         )),

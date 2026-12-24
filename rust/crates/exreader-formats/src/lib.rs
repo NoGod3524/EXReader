@@ -25,6 +25,7 @@ pub mod media_overlay;
 pub mod mobi;
 pub mod navigation;
 pub mod rtf;
+pub mod sevenz;
 pub mod txt;
 pub mod xml;
 
@@ -45,6 +46,7 @@ pub use media_overlay::{parse_media_overlays, parse_smil_clock_ms};
 pub use mobi::parse_mobi;
 pub use navigation::{parse_epub_navigation, parse_ncx_bytes};
 pub use rtf::parse_rtf;
+pub use sevenz::{SevenZArchive, SevenZEntry, SevenZOptions};
 pub use txt::{TxtCheckpoint, TxtCursor, TxtEncoding, find_txt_source, parse_txt};
 
 /// Infer the EXReader reflow [`Format`] from a file extension (`exr_document_open`).

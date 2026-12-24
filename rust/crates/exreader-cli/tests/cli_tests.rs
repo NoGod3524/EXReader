@@ -344,6 +344,188 @@ fn cli_reflow_info_text_search_links_and_unsupported_pdf_cmds() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[test]
+fn cli_fixed_formats_and_sevenz_commands() {
+    let root = repo_root();
+    let fixtures = root.join("tests").join("fixtures");
+    let tmp = std::env::temp_dir().join("exreader_cli_fixed_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+
+    let cases = [
+        ("comic.cbz", "CBZ", 4usize),
+        ("pptx-shapes/rect.pptx", "PPTX", 1),
+        ("ppt-legacy/slides-5.ppt", "PPT", 5),
+    ];
+    for (rel, format, pages) in cases {
+        let path = fixtures.join(rel);
+        let path = path.to_str().expect("utf8 path");
+        let out = Command::new(exreader_bin())
+            .args(["info", path, "--json"])
+            .output()
+            .expect("fixed info");
+        assert!(
+            out.status.success(),
+            "{rel}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let info: serde_json::Value = serde_json::from_slice(&out.stdout).expect("info json");
+        assert_eq!(info["format"], format, "{rel}");
+        assert_eq!(info["page_count"], pages, "{rel}");
+        assert_eq!(
+            info["pages"].as_array().expect("pages").len(),
+            pages,
+            "{rel}"
+        );
+
+        let out = Command::new(exreader_bin())
+            .args(["pages", path, "--json"])
+            .output()
+            .expect("fixed pages");
+        assert!(out.status.success(), "{rel} pages");
+        let rows: serde_json::Value = serde_json::from_slice(&out.stdout).expect("pages json");
+        assert_eq!(rows.as_array().expect("rows").len(), pages, "{rel}");
+
+        let out = Command::new(exreader_bin())
+            .args(["text", path, "--json"])
+            .output()
+            .expect("fixed text");
+        assert!(out.status.success(), "{rel} text");
+        let text: serde_json::Value = serde_json::from_slice(&out.stdout).expect("text json");
+        assert_eq!(text.as_array().expect("text rows").len(), pages, "{rel}");
+
+        let out = Command::new(exreader_bin())
+            .args(["links", path, "--json"])
+            .output()
+            .expect("fixed links");
+        assert!(out.status.success(), "{rel} links");
+        let links: serde_json::Value = serde_json::from_slice(&out.stdout).expect("links json");
+        assert!(links.as_array().expect("links rows").is_empty(), "{rel}");
+
+        let out = Command::new(exreader_bin())
+            .args(["search", path, "x", "--json"])
+            .output()
+            .expect("fixed search");
+        assert!(out.status.success(), "{rel} search");
+        let hits: serde_json::Value = serde_json::from_slice(&out.stdout).expect("search json");
+        assert!(hits.as_array().expect("hits").is_empty(), "{rel}");
+
+        let out = Command::new(exreader_bin())
+            .args(["hit", path, "0", "10", "10", "--json"])
+            .output()
+            .expect("fixed hit");
+        assert!(out.status.success(), "{rel} hit");
+        let hit: serde_json::Value = serde_json::from_slice(&out.stdout).expect("hit json");
+        assert_eq!(hit["found"], false, "{rel}");
+
+        let png = tmp.join(format!("{}.png", format.to_lowercase()));
+        let out = Command::new(exreader_bin())
+            .args([
+                "render",
+                path,
+                png.to_str().unwrap(),
+                "--page",
+                "0",
+                "--scale",
+                "0.25",
+            ])
+            .output()
+            .expect("fixed render");
+        assert!(
+            out.status.success(),
+            "{rel} render: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bytes = std::fs::read(&png).expect("read png");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{rel}");
+    }
+
+    // Tile + grayscale BMP rendering through the fixed path.
+    let cbz = fixtures.join("comic.cbz");
+    let bmp = tmp.join("tile.bmp");
+    let out = Command::new(exreader_bin())
+        .args([
+            "render",
+            cbz.to_str().unwrap(),
+            bmp.to_str().unwrap(),
+            "--scale",
+            "1",
+            "--tile",
+            "0,0,2,2",
+            "--gray",
+        ])
+        .output()
+        .expect("fixed tile");
+    assert!(
+        out.status.success(),
+        "fixed tile: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(std::fs::read(&bmp).expect("bmp").starts_with(b"BM"));
+
+    // 7z listing and extraction.
+    let archive = fixtures.join("sevenz").join("properties.7z");
+    let out = Command::new(exreader_bin())
+        .args(["sevenz", "list", archive.to_str().unwrap(), "--json"])
+        .output()
+        .expect("sevenz list");
+    assert!(
+        out.status.success(),
+        "sevenz list: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let entries: serde_json::Value = serde_json::from_slice(&out.stdout).expect("7z json");
+    let entries = entries.as_array().expect("7z entries");
+    assert!(!entries.is_empty(), "7z archive should contain entries");
+    let (index, entry) = entries
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| entry["is_directory"] == false)
+        .expect("file entry");
+    let extracted = tmp.join("extracted.bin");
+    let out = Command::new(exreader_bin())
+        .args([
+            "sevenz",
+            "extract",
+            archive.to_str().unwrap(),
+            &index.to_string(),
+            extracted.to_str().unwrap(),
+        ])
+        .output()
+        .expect("sevenz extract");
+    assert!(
+        out.status.success(),
+        "sevenz extract: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::metadata(&extracted).expect("metadata").len(),
+        entry["size"].as_u64().expect("size")
+    );
+
+    let bad = fixtures.join("sevenz").join("traversal.7z");
+    let out = Command::new(exreader_bin())
+        .args(["sevenz", "list", bad.to_str().unwrap()])
+        .output()
+        .expect("sevenz bad");
+    assert!(!out.status.success());
+    let out = Command::new(exreader_bin())
+        .args([
+            "sevenz",
+            "extract",
+            archive.to_str().unwrap(),
+            &index.to_string(),
+            extracted.to_str().unwrap(),
+            "--max-unpack",
+            "1",
+        ])
+        .output()
+        .expect("sevenz limit");
+    assert!(!out.status.success());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 fn decode_png_rgba(path: &Path) -> (u32, u32, Vec<u8>) {
     let file = std::fs::File::open(path).expect("open png");
     let mut decoder = png::Decoder::new(std::io::BufReader::new(file));

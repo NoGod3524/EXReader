@@ -214,7 +214,7 @@ fn graphics_canvas_blends_layers_paths_and_image_codecs() {
     let manifest_text =
         fs::read_to_string(fixtures().join("images/MANIFEST.json")).expect("manifest");
     let manifest: serde_json::Value = serde_json::from_str(&manifest_text).expect("manifest json");
-    for sub in ["png", "bmp", "gif", "tiff", "webp"] {
+    for sub in ["png", "bmp", "gif", "tiff", "webp", "avif"] {
         let cases = manifest["cases"][sub].as_object().expect("format cases");
         let mut valid_ok = 0usize;
         for (name, entry) in cases {
@@ -235,6 +235,19 @@ fn graphics_canvas_blends_layers_paths_and_image_codecs() {
             let (w, h) =
                 image_page_dimensions(&bytes, 0).unwrap_or_else(|e| panic!("dims {rel}: {e}"));
             assert_eq!((w, h), (exp_w, exp_h), "{rel} dims");
+            if sub == "gif" && name == "expansion" {
+                // Like the C reader: 4-frame 2600x2600 GIF probes as valid,
+                // but decoding exceeds the 96 MiB expanded-frame budget.
+                assert_eq!(cnt, 4);
+                let err = decode_image_page(&bytes, 0).expect_err("GIF decode budget");
+                assert_eq!(err.status, Status::Limit, "{rel}: {err}");
+                assert_eq!(
+                    decode_image(&bytes).expect_err("GIF decode budget").status,
+                    Status::Limit
+                );
+                valid_ok += 1;
+                continue;
+            }
             let bm = decode_image_page(&bytes, 0).unwrap_or_else(|e| panic!("decode {rel}: {e}"));
             assert_eq!(
                 (bm.width, bm.height, bm.channels),

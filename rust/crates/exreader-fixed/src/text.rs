@@ -1,0 +1,1209 @@
+// SPDX-License-Identifier: MIT
+
+//! Shared point-based text layout and outline rendering for PPT and PPTX.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
+
+use exreader_core::error::{Error, Result, Status};
+use exreader_core::viewport::multiply_matrix;
+use exreader_reflow::graphics::{Canvas, LineCap, LineJoin, PathPoint};
+use exreader_reflow::{
+    DRAW_FILL, DRAW_STROKE, DrawStyle, FONT_MANAGER_PLATFORM_DIRECTORIES, FillRule, FontChainLink,
+    FontInput, FontManager, FontManagerOptions, FontSet, FontStep, GLYPH_BOLD, GLYPH_ITALIC,
+    GLYPH_UNDERLINE, Glyph, PathSegment, PathStroke, ShapeOptions, glyph_matrix,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScriptMode {
+    Two,
+    Three,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TextStyle {
+    pub size: f64,
+    pub color: u32,
+    pub flags: u32,
+    pub latin: String,
+    pub ea: String,
+    pub cs: String,
+    pub tracking: f64,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            size: 18.0,
+            color: 0x0000_00ff,
+            flags: 0,
+            latin: "sans-serif".to_owned(),
+            ea: "sans-serif".to_owned(),
+            cs: "sans-serif".to_owned(),
+            tracking: 0.0,
+        }
+    }
+}
+
+impl TextStyle {
+    pub(crate) fn family_for(&self, script: ScriptKind) -> &str {
+        match script {
+            ScriptKind::Ea => {
+                if self.ea.is_empty() {
+                    &self.latin
+                } else {
+                    &self.ea
+                }
+            }
+            ScriptKind::Cs => {
+                if self.cs.is_empty() {
+                    &self.latin
+                } else {
+                    &self.cs
+                }
+            }
+            ScriptKind::Latin => &self.latin,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ScriptKind {
+    Latin,
+    Ea,
+    Cs,
+}
+
+pub(crate) fn script_of(cp: u32, mode: ScriptMode) -> ScriptKind {
+    let cjk = (0x2e80..=0x9fff).contains(&cp)
+        || (0xac00..=0xd7af).contains(&cp)
+        || (0xf900..=0xfaff).contains(&cp)
+        || (0xff00..=0xffef).contains(&cp)
+        || cp >= 0x20000;
+    if cjk {
+        return ScriptKind::Ea;
+    }
+    if mode == ScriptMode::Three && (0x590..=0x8ff).contains(&cp) {
+        return ScriptKind::Cs;
+    }
+    ScriptKind::Latin
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TextRunSpec {
+    pub text: String,
+    pub style: TextStyle,
+    pub is_break: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum BulletSize {
+    Points(f64),
+    Ratio(f64),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ParagraphStyle {
+    pub align: u8,
+    pub margin: f64,
+    pub indent: f64,
+    pub line: f64,
+    pub line_pct: bool,
+    pub before: f64,
+    pub before_pct: bool,
+    pub after: f64,
+    pub after_pct: bool,
+    pub bullet: Option<String>,
+    pub bullet_color: Option<u32>,
+    pub bullet_family: Option<String>,
+    pub bullet_size: Option<BulletSize>,
+}
+
+impl Default for ParagraphStyle {
+    fn default() -> Self {
+        Self {
+            align: 0,
+            margin: 0.0,
+            indent: 0.0,
+            line: 1.0,
+            line_pct: true,
+            before: 0.0,
+            before_pct: false,
+            after: 0.0,
+            after_pct: false,
+            bullet: None,
+            bullet_color: None,
+            bullet_family: None,
+            bullet_size: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TextParagraphSpec {
+    pub base: TextStyle,
+    pub style: ParagraphStyle,
+    pub runs: Vec<TextRunSpec>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TextBodySpec {
+    pub paragraphs: Vec<TextParagraphSpec>,
+    pub insets: [f64; 4],
+    pub anchor: u8,
+    pub wrap: bool,
+    pub scale: f64,
+    pub line_reduction: f64,
+}
+
+impl Default for TextBodySpec {
+    fn default() -> Self {
+        Self {
+            paragraphs: Vec::new(),
+            insets: [3.6, 7.2, 3.6, 7.2],
+            anchor: 0,
+            wrap: true,
+            scale: 1.0,
+            line_reduction: 0.0,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Diagnostics {
+    pub font_fallbacks: Vec<String>,
+    font_fallback_set: HashSet<String>,
+    pub glyph_warnings: Vec<String>,
+    glyph_warning_set: HashSet<String>,
+    pub invalid_utf8: usize,
+    pub missing_off_ext: usize,
+    pub zero_extent: usize,
+    pub rotation: usize,
+    pub depth: usize,
+    pub invalid_color: usize,
+    pub theme_warning: usize,
+    pub invalid_alpha: usize,
+    pub image_warning: usize,
+    pub gradient_warning: usize,
+    pub tile_warning: usize,
+    pub unsupported: usize,
+    pub skipped_slides: usize,
+    pub fallback_shapes: Vec<String>,
+    fallback_shape_set: HashSet<String>,
+    pub text_scale_warning: usize,
+    pub text_level_warning: usize,
+    pub table_grid_warning: usize,
+    pub table_span_warning: usize,
+    pub table_row_warning: usize,
+    pub table_height_warning: usize,
+    pub table_style_warning: usize,
+    // Legacy PPT specific counters.
+    pub table_malformed: usize,
+    pub table_missing: usize,
+    pub table_merge: usize,
+    pub text_index: usize,
+    pub text_runs: usize,
+    pub text_font_index: usize,
+    pub text_color_index: usize,
+    pub text_unicode: usize,
+    pub text_bytes_fallback: usize,
+    pub text_malformed: usize,
+    pub malformed: usize,
+    pub missing_anchor: usize,
+    pub zero_extent_ppt: usize,
+    pub bad_pib: usize,
+    pub unknown_blip: usize,
+    pub image_decode: usize,
+    pub gradient_horizontal: usize,
+    pub gradient_missing: usize,
+    pub scheme: usize,
+}
+
+impl Diagnostics {
+    pub(crate) fn add_font_fallback(&mut self, family: &str) {
+        if self.font_fallback_set.insert(family.to_owned()) {
+            self.font_fallbacks.push(family.to_owned());
+        }
+    }
+
+    pub(crate) fn add_glyph_warning(&mut self, warning: String) {
+        if self.glyph_warning_set.insert(warning.clone()) {
+            self.glyph_warnings.push(warning);
+        }
+    }
+
+    pub(crate) fn add_fallback_shape(&mut self, name: &str) {
+        if self.fallback_shape_set.insert(name.to_owned()) {
+            self.fallback_shapes.push(name.to_owned());
+        }
+    }
+}
+
+pub(crate) struct FontUse {
+    family: String,
+    style: u32,
+    text: String,
+}
+
+pub(crate) fn global_font_manager() -> Result<Arc<FontManager>> {
+    static MANAGER: OnceLock<std::result::Result<Arc<FontManager>, String>> = OnceLock::new();
+    let entry = MANAGER.get_or_init(|| {
+        let options = FontManagerOptions {
+            flags: FONT_MANAGER_PLATFORM_DIRECTORIES,
+            ..FontManagerOptions::default()
+        };
+        FontManager::create(&options)
+            .map(Arc::new)
+            .map_err(|err| err.message)
+    });
+    match entry {
+        Ok(manager) => Ok(Arc::clone(manager)),
+        Err(message) => Err(Error::new(
+            Status::Font,
+            format!("Cannot discover platform fonts: {message}"),
+        )),
+    }
+}
+
+fn bullet_style(paragraph: &TextParagraphSpec) -> TextStyle {
+    let mut style = paragraph
+        .runs
+        .iter()
+        .find(|run| !run.is_break)
+        .map_or_else(|| paragraph.base.clone(), |run| run.style.clone());
+    if let Some(family) = &paragraph.style.bullet_family {
+        style.latin.clone_from(family);
+        style.ea.clone_from(family);
+        style.cs.clone_from(family);
+    }
+    if let Some(color) = paragraph.style.bullet_color {
+        style.color = color;
+    }
+    if let Some(size) = &paragraph.style.bullet_size {
+        match size {
+            BulletSize::Points(points) => style.size = *points,
+            BulletSize::Ratio(ratio) => style.size *= *ratio,
+        }
+    }
+    style
+}
+
+fn push_uses_for_text(
+    uses: &mut Vec<FontUse>,
+    style: &TextStyle,
+    text: &str,
+    mode: ScriptMode,
+    scaled_size: Option<f64>,
+) {
+    let mut current_family: Option<String> = None;
+    let mut current_text = String::new();
+    let flush = |uses: &mut Vec<FontUse>,
+                 family: &mut Option<String>,
+                 current: &mut String,
+                 style: &TextStyle| {
+        if let Some(fam) = family.take()
+            && !current.is_empty()
+        {
+            let _ = scaled_size;
+            uses.push(FontUse {
+                family: fam,
+                style: style.flags & 3,
+                text: std::mem::take(current),
+            });
+        }
+        current.clear();
+    };
+    for ch in text.chars() {
+        if matches!(ch, '\n' | '\r' | '\u{000b}') {
+            flush(uses, &mut current_family, &mut current_text, style);
+            continue;
+        }
+        let script = script_of(ch as u32, mode);
+        let family = style.family_for(script).to_owned();
+        if current_family.as_deref() != Some(family.as_str()) {
+            flush(uses, &mut current_family, &mut current_text, style);
+            current_family = Some(family);
+        }
+        current_text.push(ch);
+    }
+    flush(uses, &mut current_family, &mut current_text, style);
+}
+
+pub(crate) fn collect_font_uses(body: &TextBodySpec, mode: ScriptMode, uses: &mut Vec<FontUse>) {
+    for paragraph in &body.paragraphs {
+        if let Some(bullet) = &paragraph.style.bullet {
+            let style = bullet_style(paragraph);
+            push_uses_for_text(uses, &style, bullet, mode, None);
+        }
+        for run in &paragraph.runs {
+            if run.is_break {
+                continue;
+            }
+            push_uses_for_text(uses, &run.style, &run.text, mode, None);
+        }
+    }
+}
+
+pub(crate) struct FontContext {
+    manager: Arc<FontManager>,
+    font_set: Option<Arc<FontSet>>,
+    face_map: HashMap<usize, usize>,
+    fallback_face: Option<usize>,
+    resolved: HashMap<String, String>,
+    chains: HashMap<(String, u32), Vec<FontChainLink>>,
+}
+
+impl FontContext {
+    pub(crate) fn build(
+        uses: &[FontUse],
+        diagnostics: &mut Diagnostics,
+        allow_carlito: bool,
+        mode: ScriptMode,
+    ) -> Result<Self> {
+        let manager = global_font_manager()?;
+        if uses.is_empty() {
+            return Ok(Self {
+                manager,
+                font_set: None,
+                face_map: HashMap::new(),
+                fallback_face: None,
+                resolved: HashMap::new(),
+                chains: HashMap::new(),
+            });
+        }
+        let fallback_id = manager.pick("sans-serif", 0, '?' as u32)?.face;
+        let mut resolved: HashMap<String, String> = HashMap::new();
+        let mut chains: HashMap<(String, u32), Vec<FontChainLink>> = HashMap::new();
+        let mut faces: BTreeSet<usize> = BTreeSet::new();
+        let mut glyph_warnings: Vec<String> = Vec::new();
+        let mut glyph_set: HashSet<String> = HashSet::new();
+        for usage in uses {
+            let resolved_family = if let Some(existing) = resolved.get(&usage.family) {
+                existing.clone()
+            } else {
+                let family = if usage.family.is_empty() {
+                    "sans-serif".to_owned()
+                } else {
+                    usage.family.clone()
+                };
+                let chosen = if family == "sans-serif" || manager.has_family(&family) {
+                    family.clone()
+                } else {
+                    diagnostics.add_font_fallback(&family);
+                    if allow_carlito
+                        && family.eq_ignore_ascii_case("Calibri")
+                        && manager.has_family("Carlito")
+                    {
+                        "Carlito".to_owned()
+                    } else if manager.has_family("Segoe UI") {
+                        "Segoe UI".to_owned()
+                    } else {
+                        "sans-serif".to_owned()
+                    }
+                };
+                resolved.insert(usage.family.clone(), chosen.clone());
+                chosen
+            };
+            let chain = chains
+                .entry((resolved_family.clone(), usage.style))
+                .or_insert_with(|| manager.chain(&resolved_family, usage.style))
+                .clone();
+            for ch in usage.text.chars() {
+                let cp = ch as u32;
+                let mut picked: Option<(usize, FontStep)> = None;
+                for link in &chain {
+                    if manager.face_covers(link.face, cp) {
+                        picked = Some((link.face, link.step));
+                        break;
+                    }
+                }
+                let face = if let Some((face, step)) = picked {
+                    if cp > 32
+                        && matches!(
+                            step,
+                            FontStep::Fallback
+                                | FontStep::Serif
+                                | FontStep::SansSerif
+                                | FontStep::Discovered
+                        )
+                    {
+                        let warning = format!("{resolved_family} U+{cp:04X} fallback");
+                        if glyph_set.insert(warning.clone()) {
+                            glyph_warnings.push(warning);
+                        }
+                    }
+                    Some(face)
+                } else {
+                    if cp > 32 {
+                        let warning = format!("{resolved_family} U+{cp:04X} missing");
+                        if glyph_set.insert(warning.clone()) {
+                            glyph_warnings.push(warning);
+                        }
+                    }
+                    fallback_id
+                };
+                if let Some(face) = face {
+                    faces.insert(face);
+                }
+            }
+            let _ = mode;
+        }
+        for warning in glyph_warnings {
+            diagnostics.add_glyph_warning(warning);
+        }
+        if faces.is_empty() {
+            return Ok(Self {
+                manager,
+                font_set: None,
+                face_map: HashMap::new(),
+                fallback_face: None,
+                resolved,
+                chains,
+            });
+        }
+        let mut file_cache: HashMap<String, Arc<Vec<u8>>> = HashMap::new();
+        let mut inputs = Vec::new();
+        let mut face_map = HashMap::new();
+        let mut total = 0usize;
+        for face_id in faces {
+            let info = manager.face(face_id)?;
+            let bytes = if let Some(cached) = file_cache.get(&info.path) {
+                Arc::clone(cached)
+            } else {
+                let raw = std::fs::read(&info.path)
+                    .map_err(|err| Error::io(format!("Cannot read font {}: {err}", info.path)))?;
+                let arc = Arc::new(raw);
+                file_cache.insert(info.path.clone(), Arc::clone(&arc));
+                arc
+            };
+            if bytes.len() > 128 * 1024 * 1024usize.saturating_sub(total) {
+                continue;
+            }
+            total += bytes.len();
+            let local = inputs.len();
+            inputs.push(FontInput {
+                data: bytes,
+                face_index: info.face_index,
+            });
+            face_map.insert(face_id, local);
+        }
+        if inputs.is_empty() {
+            return Err(Error::new(
+                Status::Font,
+                "No usable font face could be loaded",
+            ));
+        }
+        let font_set = Arc::new(FontSet::create(&inputs)?);
+        let fallback_face = fallback_id.and_then(|id| face_map.get(&id).copied());
+        Ok(Self {
+            manager,
+            font_set: Some(font_set),
+            face_map,
+            fallback_face,
+            resolved,
+            chains,
+        })
+    }
+
+    pub(crate) fn font_set(&self) -> Option<Arc<FontSet>> {
+        self.font_set.clone()
+    }
+
+    fn face_for(&mut self, family: &str, style: u32, cp: u32) -> usize {
+        if self.font_set.is_none() {
+            return 0;
+        }
+        let resolved = self
+            .resolved
+            .get(family)
+            .cloned()
+            .unwrap_or_else(|| family.to_owned());
+        let key = (resolved.clone(), style);
+        let chain = self
+            .chains
+            .entry(key)
+            .or_insert_with(|| self.manager.chain(&resolved, style))
+            .clone();
+        for link in &chain {
+            if self.manager.face_covers(link.face, cp)
+                && let Some(local) = self.face_map.get(&link.face)
+            {
+                return *local;
+            }
+        }
+        if let Some(local) = self.fallback_face {
+            return local;
+        }
+        self.face_map.values().copied().min().unwrap_or(0)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LaidOutGlyph {
+    pub x: f64,
+    pub baseline: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub size: f64,
+    pub advance: f64,
+    pub color: u32,
+    pub flags: u32,
+    pub face: usize,
+    pub glyph: u32,
+    pub codepoint: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TextLayout {
+    pub glyphs: Vec<LaidOutGlyph>,
+    pub content_height: f64,
+}
+
+#[derive(Clone)]
+struct RawGlyph {
+    codepoint: u32,
+    glyph: u32,
+    face: usize,
+    size: f64,
+    color: u32,
+    flags: u32,
+    advance: f64,
+    offset_x: f64,
+    offset_y: f64,
+}
+
+struct LineDraft {
+    glyphs: Vec<RawGlyph>,
+    forced: bool,
+}
+
+fn metrics_height(font_set: Option<&FontSet>, face: usize, size: f64) -> f64 {
+    if let Some(font) = font_set
+        && let Ok(metrics) = font.metrics(face)
+    {
+        let h =
+            (metrics.ascent_em - metrics.descent_em + metrics.line_gap_em).max(0.5) * size as f32;
+        return f64::from(h);
+    }
+    size * 1.2
+}
+
+fn metrics_ascent(font_set: Option<&FontSet>, face: usize, size: f64) -> f64 {
+    if let Some(font) = font_set
+        && let Ok(metrics) = font.metrics(face)
+    {
+        return f64::from(metrics.ascent_em.max(0.5)) * size;
+    }
+    size * 0.9
+}
+
+fn shape_piece(
+    ctx: &mut FontContext,
+    font_set: &Arc<FontSet>,
+    text: &str,
+    style: &TextStyle,
+    scaled_size: f64,
+    mode: ScriptMode,
+    out: &mut Vec<RawGlyph>,
+) -> Result<()> {
+    let iter = text.char_indices();
+    let mut chunk_start = 0usize;
+    let mut chunk_face: Option<usize> = None;
+    let mut chunk_script: Option<ScriptKind> = None;
+    let mut chunks: Vec<(usize, usize, usize)> = Vec::new();
+    for (idx, ch) in iter {
+        let script = script_of(ch as u32, mode);
+        let family = style.family_for(script);
+        let face = ctx.face_for(family, style.flags & 3, ch as u32);
+        match (chunk_face, chunk_script) {
+            (Some(prev_face), Some(prev_script)) if prev_face == face && prev_script == script => {}
+            (Some(_), Some(_)) => {
+                chunks.push((chunk_start, idx, chunk_face.unwrap_or(0)));
+                chunk_start = idx;
+                chunk_face = Some(face);
+                chunk_script = Some(script);
+            }
+            _ => {
+                chunk_start = idx;
+                chunk_face = Some(face);
+                chunk_script = Some(script);
+            }
+        }
+    }
+    if let Some(face) = chunk_face {
+        chunks.push((chunk_start, text.len(), face));
+    }
+    for (start, end, face) in chunks {
+        let piece = &text[start..end];
+        if piece.is_empty() {
+            continue;
+        }
+        let options = ShapeOptions::new(scaled_size as f32);
+        let shaped = font_set.shape(face, piece, &options)?;
+        for glyph in shaped {
+            let cp = piece
+                .get(glyph.start..)
+                .and_then(|s| s.chars().next())
+                .map_or(' ' as u32, |c| c as u32);
+            let mut advance = f64::from(glyph.advance_x);
+            if style.tracking != 0.0 {
+                advance += style.tracking;
+            }
+            out.push(RawGlyph {
+                codepoint: cp,
+                glyph: glyph.glyph,
+                face,
+                size: scaled_size,
+                color: style.color,
+                flags: style.flags,
+                advance,
+                offset_x: f64::from(glyph.offset_x),
+                offset_y: f64::from(glyph.offset_y),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn is_cjk_char(cp: u32) -> bool {
+    matches!(script_of(cp, ScriptMode::Two), ScriptKind::Ea)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_paragraph(
+    ctx: &mut FontContext,
+    font_set: Option<&Arc<FontSet>>,
+    paragraph: &TextParagraphSpec,
+    body: &TextBodySpec,
+    box_width: f64,
+    mode: ScriptMode,
+    y: &mut f64,
+    origin_x: f64,
+    glyphs: &mut Vec<LaidOutGlyph>,
+) -> Result<()> {
+    let base_scaled = paragraph.base.size * body.scale;
+    let before = if paragraph.style.before_pct {
+        paragraph.style.before * base_scaled
+    } else {
+        paragraph.style.before
+    };
+    let after = if paragraph.style.after_pct {
+        paragraph.style.after * base_scaled
+    } else {
+        paragraph.style.after
+    };
+    *y += before;
+
+    let mut paragraph_base = paragraph.base.clone();
+    paragraph_base.size = base_scaled;
+
+    // Build shaped glyph stream with forced-line markers separated out.
+    let mut lines: Vec<LineDraft> = Vec::new();
+    let mut current = LineDraft {
+        glyphs: Vec::new(),
+        forced: false,
+    };
+    let mut had_break = false;
+    let push_forced = |current: &mut LineDraft, lines: &mut Vec<LineDraft>| {
+        let mut line = std::mem::replace(
+            current,
+            LineDraft {
+                glyphs: Vec::new(),
+                forced: false,
+            },
+        );
+        line.forced = true;
+        lines.push(line);
+    };
+    for run in &paragraph.runs {
+        if run.is_break {
+            push_forced(&mut current, &mut lines);
+            had_break = true;
+            continue;
+        }
+        let mut style = run.style.clone();
+        style.size *= body.scale;
+        let mut piece_start = 0usize;
+        for (idx, ch) in run.text.char_indices() {
+            if matches!(ch, '\n' | '\r' | '\u{000b}') {
+                if let Some(font) = font_set
+                    && idx > piece_start
+                {
+                    shape_piece(
+                        ctx,
+                        font,
+                        &run.text[piece_start..idx],
+                        &style,
+                        style.size,
+                        mode,
+                        &mut current.glyphs,
+                    )?;
+                }
+                piece_start = idx + ch.len_utf8();
+                push_forced(&mut current, &mut lines);
+                had_break = true;
+            }
+        }
+        if let Some(font) = font_set
+            && piece_start < run.text.len()
+        {
+            shape_piece(
+                ctx,
+                font,
+                &run.text[piece_start..],
+                &style,
+                style.size,
+                mode,
+                &mut current.glyphs,
+            )?;
+        }
+    }
+    if !current.glyphs.is_empty() || !had_break {
+        lines.push(current);
+    }
+
+    // Word wrapping into visual lines.
+    let bullet_style_scaled = {
+        let mut style = bullet_style(paragraph);
+        style.size *= body.scale;
+        style
+    };
+    let bullet_prefix_width = if paragraph.style.bullet.is_some() {
+        if let (Some(font), Some(bullet)) = (font_set, &paragraph.style.bullet) {
+            let mut tmp = Vec::new();
+            shape_piece(
+                ctx,
+                font,
+                bullet,
+                &bullet_style_scaled,
+                bullet_style_scaled.size,
+                mode,
+                &mut tmp,
+            )?;
+            tmp.iter().map(|g| g.advance).sum::<f64>()
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let text_offset = if paragraph.style.bullet.is_some() {
+        (paragraph.style.indent + bullet_prefix_width + bullet_style_scaled.size * 0.25).max(0.0)
+    } else {
+        0.0
+    };
+    let line_origin = origin_x + paragraph.style.margin + text_offset;
+    let max_width = (box_width - paragraph.style.margin - text_offset).max(1.0);
+    let wrap = body.wrap;
+    let mut visual_lines: Vec<LineDraft> = Vec::new();
+    for line in lines {
+        if line.glyphs.is_empty() {
+            visual_lines.push(LineDraft {
+                glyphs: Vec::new(),
+                forced: line.forced,
+            });
+            continue;
+        }
+        if !wrap {
+            visual_lines.push(line);
+            continue;
+        }
+        let mut cur: Vec<RawGlyph> = Vec::new();
+        let mut cur_width = 0.0f64;
+        let mut last_break: Option<(usize, f64)> = None;
+        for glyph in line.glyphs {
+            let is_space = glyph.codepoint == 32 || glyph.codepoint == 9;
+            let mut new_break: Option<(usize, f64)> = None;
+            if is_space {
+                new_break = Some((cur.len() + 1, cur_width + glyph.advance));
+            }
+            if !cur.is_empty() && cur_width + glyph.advance > max_width + 0.001 {
+                if let Some((break_at, break_width)) = last_break {
+                    let tail: Vec<RawGlyph> = cur.split_off(break_at);
+                    visual_lines.push(LineDraft {
+                        glyphs: cur,
+                        forced: false,
+                    });
+                    cur = tail;
+                    while cur
+                        .first()
+                        .is_some_and(|g| g.codepoint == 32 || g.codepoint == 9)
+                    {
+                        cur.remove(0);
+                    }
+                    cur_width = cur.iter().map(|g| g.advance).sum();
+                    last_break = None;
+                    let _ = break_width;
+                } else if is_cjk_char(glyph.codepoint)
+                    || cur.last().is_some_and(|g| is_cjk_char(g.codepoint))
+                {
+                    visual_lines.push(LineDraft {
+                        glyphs: std::mem::take(&mut cur),
+                        forced: false,
+                    });
+                    cur_width = 0.0;
+                    last_break = None;
+                }
+            }
+            cur_width += glyph.advance;
+            cur.push(glyph);
+            if let Some((pos, width)) = new_break {
+                last_break = Some((pos, width));
+            }
+        }
+        visual_lines.push(LineDraft {
+            glyphs: cur,
+            forced: line.forced,
+        });
+    }
+    if visual_lines.is_empty() {
+        visual_lines.push(LineDraft {
+            glyphs: Vec::new(),
+            forced: false,
+        });
+    }
+
+    let line_count = visual_lines.len();
+    let mut paragraph_glyphs: Vec<LaidOutGlyph> = Vec::new();
+    let mut first_line_baseline = None;
+    let mut last_line_was_forced = false;
+    for (line_index, mut draft) in visual_lines.into_iter().enumerate() {
+        // Trim trailing whitespace for width/alignment calculations while keeping interior spaces.
+        while draft
+            .glyphs
+            .last()
+            .is_some_and(|g| g.codepoint == 32 || g.codepoint == 9)
+        {
+            draft.glyphs.pop();
+        }
+        let line_width: f64 = draft.glyphs.iter().map(|g| g.advance).sum();
+        let (first_face, max_size) = if let Some(glyph) = draft.glyphs.first() {
+            (
+                glyph.face,
+                draft.glyphs.iter().map(|g| g.size).fold(0.0, f64::max),
+            )
+        } else {
+            let face = if font_set.is_some() {
+                ctx.face_for(&paragraph_base.latin, paragraph_base.flags & 3, ' ' as u32)
+            } else {
+                0
+            };
+            (face, base_scaled.max(1.0))
+        };
+        let natural_height = if draft.glyphs.is_empty() {
+            metrics_height(font_set.map(Arc::as_ref), first_face, max_size)
+        } else {
+            draft
+                .glyphs
+                .iter()
+                .map(|g| metrics_height(font_set.map(Arc::as_ref), g.face, g.size))
+                .fold(0.0, f64::max)
+        };
+        let mut advance = if paragraph.style.line_pct {
+            natural_height * paragraph.style.line
+        } else {
+            paragraph.style.line
+        };
+        advance *= 1.0 - body.line_reduction;
+        let baseline = *y + metrics_ascent(font_set.map(Arc::as_ref), first_face, max_size);
+        if first_line_baseline.is_none() {
+            first_line_baseline = Some(baseline);
+        }
+        let mut shift = 0.0;
+        if paragraph.style.align == 1 {
+            shift = (max_width - line_width) / 2.0;
+        } else if paragraph.style.align == 2 {
+            shift = max_width - line_width;
+        }
+        let justify = wrap
+            && paragraph.style.align == 3
+            && line_index + 1 < line_count
+            && !draft.forced
+            && !draft.glyphs.is_empty();
+        let mut x = line_origin + shift;
+        let mut extra_added = 0.0;
+        let mut spaces_left = if justify {
+            draft.glyphs.iter().filter(|g| g.codepoint == 32).count()
+        } else {
+            0
+        };
+        let extra = if justify && spaces_left > 0 {
+            (max_width - line_width).max(0.0) / spaces_left as f64
+        } else {
+            0.0
+        };
+        for glyph in draft.glyphs {
+            let gx = x + extra_added;
+            paragraph_glyphs.push(LaidOutGlyph {
+                x: gx,
+                baseline,
+                offset_x: glyph.offset_x,
+                offset_y: glyph.offset_y,
+                size: glyph.size,
+                advance: glyph.advance,
+                color: glyph.color,
+                flags: glyph.flags,
+                face: glyph.face,
+                glyph: glyph.glyph,
+                codepoint: glyph.codepoint,
+            });
+            x += glyph.advance;
+            if justify && glyph.codepoint == 32 && spaces_left > 0 {
+                extra_added += extra;
+                spaces_left -= 1;
+            }
+        }
+        *y += advance;
+        last_line_was_forced = draft.forced;
+    }
+    let _ = last_line_was_forced;
+
+    if let Some(bullet) = &paragraph.style.bullet
+        && let Some(font) = font_set
+    {
+        let mut tmp = Vec::new();
+        shape_piece(
+            ctx,
+            font,
+            bullet,
+            &bullet_style_scaled,
+            bullet_style_scaled.size,
+            mode,
+            &mut tmp,
+        )?;
+        let bullet_x = origin_x + paragraph.style.margin + paragraph.style.indent;
+        let baseline = first_line_baseline.unwrap_or(*y);
+        let mut x = bullet_x;
+        for glyph in tmp {
+            paragraph_glyphs.push(LaidOutGlyph {
+                x,
+                baseline,
+                offset_x: glyph.offset_x,
+                offset_y: glyph.offset_y,
+                size: glyph.size,
+                advance: glyph.advance,
+                color: glyph.color,
+                flags: glyph.flags,
+                face: glyph.face,
+                glyph: glyph.glyph,
+                codepoint: glyph.codepoint,
+            });
+            x += glyph.advance;
+        }
+    }
+    glyphs.extend(paragraph_glyphs);
+    *y += after;
+    Ok(())
+}
+
+pub(crate) fn layout_body(
+    body: &TextBodySpec,
+    width: f64,
+    height: f64,
+    cell: bool,
+    ctx: &mut FontContext,
+    mode: ScriptMode,
+) -> Result<TextLayout> {
+    let font_set = ctx.font_set();
+    let mut glyphs = Vec::new();
+    let mut y = 0.0f64;
+    let content_width = (width - body.insets[3] - body.insets[1]).max(1.0);
+    let origin_x = body.insets[3];
+    if body.paragraphs.is_empty() {
+        // Empty text bodies render nothing.
+    }
+    for paragraph in &body.paragraphs {
+        layout_paragraph(
+            ctx,
+            font_set.as_ref(),
+            paragraph,
+            body,
+            content_width,
+            mode,
+            &mut y,
+            origin_x,
+            &mut glyphs,
+        )?;
+    }
+    let mut offset = body.insets[0];
+    let content_height = y;
+    let mut remaining = height - body.insets[0] - body.insets[2] - y;
+    if cell {
+        remaining = remaining.max(0.0);
+    }
+    if body.anchor == 1 {
+        offset += remaining / 2.0;
+    } else if body.anchor == 2 {
+        offset += remaining;
+    }
+    for glyph in &mut glyphs {
+        glyph.baseline += offset;
+    }
+    Ok(TextLayout {
+        glyphs,
+        content_height,
+    })
+}
+
+fn push_rect_path(path: &mut Vec<PathSegment>, x0: f64, y0: f64, x1: f64, y1: f64) {
+    path.push(PathSegment::move_to(x0, y0));
+    path.push(PathSegment::line_to(x1, y0));
+    path.push(PathSegment::line_to(x1, y1));
+    path.push(PathSegment::line_to(x0, y1));
+    path.push(PathSegment::close());
+}
+
+fn transform_segment(segment: &PathSegment, m: [f64; 6]) -> PathSegment {
+    let transform = |p: PathPoint| {
+        PathPoint::new(
+            m[0] * p.x + m[2] * p.y + m[4],
+            m[1] * p.x + m[3] * p.y + m[5],
+        )
+    };
+    PathSegment {
+        verb: segment.verb,
+        points: [
+            transform(segment.points[0]),
+            transform(segment.points[1]),
+            transform(segment.points[2]),
+        ],
+    }
+}
+
+#[derive(Hash, PartialEq, Eq, Clone, Copy)]
+struct GroupKey {
+    color: u32,
+    flags: u32,
+    size_bits: u64,
+}
+
+pub(crate) fn draw_text_layout(
+    canvas: &mut Canvas,
+    layout: &TextLayout,
+    font_set: Option<&FontSet>,
+    shape_matrix: [f64; 6],
+    view_matrix: [f64; 6],
+) -> Result<()> {
+    if layout.glyphs.is_empty() {
+        return Ok(());
+    }
+    let combined = multiply_matrix(view_matrix, shape_matrix);
+    let Some(font) = font_set else {
+        return Ok(());
+    };
+    let mut groups: HashMap<GroupKey, (Vec<PathSegment>, Vec<PathSegment>)> = HashMap::new();
+    for glyph in &layout.glyphs {
+        if glyph.codepoint == 32 || glyph.codepoint == 9 {
+            continue;
+        }
+        if glyph.flags & 4 != 0 {
+            continue;
+        }
+        let key = GroupKey {
+            color: glyph.color,
+            flags: glyph.flags & 3,
+            size_bits: glyph.size.to_bits(),
+        };
+        let entry = groups.entry(key).or_default();
+        if glyph.glyph == 0 {
+            push_rect_path(
+                &mut entry.0,
+                glyph.x + glyph.size * 0.1,
+                glyph.baseline - glyph.size * 0.75,
+                glyph.x + glyph.size * 0.75,
+                glyph.baseline,
+            );
+            continue;
+        }
+        let path = font.glyph_outline(glyph.face, glyph.glyph)?;
+        if path.is_empty() {
+            continue;
+        }
+        let mut g = Glyph {
+            start: 0,
+            end: 0,
+            codepoint: glyph.codepoint,
+            glyph: glyph.glyph,
+            x: glyph.x as f32,
+            baseline: glyph.baseline as f32,
+            advance: glyph.advance as f32,
+            size: glyph.size as f32,
+            page: 0,
+            node: 0,
+            color: glyph.color,
+            flags: 0,
+            clip_left: 0.0,
+            clip_right: 0.0,
+            line_height: 0.0,
+            font_index: glyph.face,
+            offset_x: glyph.offset_x as f32,
+            offset_y: glyph.offset_y as f32,
+            bidi_level: 0,
+            cluster_start: 0,
+            cluster_end: 0,
+            boundaries: 0,
+        };
+        // Clear flags not allowed by glyph_matrix validation.
+        g.flags = 0;
+        let mut local = glyph_matrix(&g)?;
+        if glyph.flags & GLYPH_ITALIC != 0 {
+            local[2] = local[0] * 0.2;
+        }
+        for segment in &path {
+            entry.0.push(transform_segment(segment, local));
+        }
+        if glyph.flags & GLYPH_UNDERLINE != 0 {
+            let y = glyph.baseline + glyph.size * 0.1;
+            entry.1.push(PathSegment::move_to(glyph.x, y));
+            entry
+                .1
+                .push(PathSegment::line_to(glyph.x + glyph.advance, y));
+        }
+    }
+    for (key, (fill_path, underline)) in groups {
+        if !fill_path.is_empty() {
+            let bold = key.flags & GLYPH_BOLD != 0;
+            let size = f64::from_bits(key.size_bits);
+            let style = DrawStyle {
+                fill: key.color,
+                stroke: key.color,
+                flags: if bold {
+                    DRAW_FILL | DRAW_STROKE
+                } else {
+                    DRAW_FILL
+                },
+                rule: FillRule::NonZero,
+                line: PathStroke {
+                    width: if bold { 25.0 * size / 1000.0 } else { 0.0 },
+                    miter_limit: 4.0,
+                    cap: LineCap::Butt,
+                    join: LineJoin::Miter,
+                },
+                dashes: Vec::new(),
+                dash_phase: 0.0,
+                stroke_matrix: None,
+            };
+            canvas.draw_path(&fill_path, combined, &style)?;
+        }
+        if !underline.is_empty() {
+            let size = f64::from_bits(key.size_bits);
+            let style = DrawStyle {
+                fill: key.color,
+                stroke: key.color,
+                flags: DRAW_STROKE,
+                rule: FillRule::NonZero,
+                line: PathStroke {
+                    width: (size / 16.0).max(0.5),
+                    miter_limit: 4.0,
+                    cap: LineCap::Butt,
+                    join: LineJoin::Miter,
+                },
+                dashes: Vec::new(),
+                dash_phase: 0.0,
+                stroke_matrix: None,
+            };
+            canvas.draw_path(&underline, combined, &style)?;
+        }
+    }
+    Ok(())
+}

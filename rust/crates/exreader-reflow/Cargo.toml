@@ -17,6 +17,7 @@ exreader-core.workspace = true
 exreader-formats.workspace = true
 fontdb.workspace = true
 harfrust.workspace = true
+heifer.workspace = true
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true

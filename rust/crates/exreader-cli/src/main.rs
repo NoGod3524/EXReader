@@ -6,12 +6,15 @@
 //! `FB2`/`FBZ`, `EPUB` 2/3, `DOCX`, `RTF`, `MOBI`/`AZW`/`AZW3`/`PRC`/`KF8`).
 
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 use exreader::core::source::read_file_limited;
+use exreader::fixed::{FixedDocumentKind, FixedFormat, detect_fixed_format, open_fixed_path};
+use exreader::formats::{SevenZArchive, SevenZOptions};
 use exreader::reflow::MAX_FONT_BYTES;
 use exreader::{
     ABI_VERSION, Document, Error, FixedDocument, FontInput, FontSet, Format, Layout, LayoutConfig,
@@ -48,6 +51,53 @@ enum Command {
     Links(LinksArgs),
     /// Hit-test a native PDF coordinate or reflow page coordinate `(x, y)`.
     Hit(HitArgs),
+    /// List or extract a bounded 7z archive.
+    Sevenz(SevenzArgs),
+}
+
+#[derive(Args)]
+struct SevenzArgs {
+    #[command(subcommand)]
+    command: SevenzCommand,
+}
+
+#[derive(Subcommand)]
+enum SevenzCommand {
+    /// List archive entries.
+    List(SevenzListArgs),
+    /// Extract one file entry to an explicit output path.
+    Extract(SevenzExtractArgs),
+}
+
+#[derive(Args)]
+struct SevenzListArgs {
+    /// Input 7z archive.
+    file: PathBuf,
+    /// Maximum decoded header/unpacked folder bytes.
+    #[arg(long)]
+    max_unpack: Option<usize>,
+    /// Maximum encoded/decoded header bytes.
+    #[arg(long)]
+    max_header: Option<usize>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct SevenzExtractArgs {
+    /// Input 7z archive.
+    file: PathBuf,
+    /// Zero-based file entry index.
+    index: usize,
+    /// Explicit output file path.
+    output: PathBuf,
+    /// Maximum decoded folder/unpacked bytes.
+    #[arg(long)]
+    max_unpack: Option<usize>,
+    /// Maximum encoded/decoded header bytes.
+    #[arg(long)]
+    max_header: Option<usize>,
 }
 
 #[derive(Args)]
@@ -275,11 +325,360 @@ fn run() -> Result<()> {
         Command::Pages(args) => cmd_pages(&args),
         Command::Links(args) => cmd_links(&args),
         Command::Hit(args) => cmd_hit(&args),
+        Command::Sevenz(args) => cmd_sevenz(&args),
     }
 }
 
 fn is_pdf_file(path: &Path) -> bool {
     detect_format(path) == Some(Format::Pdf)
+}
+
+fn is_fixed_file(path: &Path) -> bool {
+    if detect_fixed_format(path).is_some() {
+        return true;
+    }
+    if detect_format(path).is_some() || is_pdf_file(path) {
+        return false;
+    }
+    let mut prefix = [0u8; 8];
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(count) = file.read(&mut prefix) else {
+        return false;
+    };
+    if count >= 8 && prefix == [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] {
+        return true;
+    }
+    count >= 2 && &prefix[..2] == b"PK"
+}
+
+fn fixed_label(format: FixedFormat) -> &'static str {
+    match format {
+        FixedFormat::Cbz => "CBZ",
+        FixedFormat::Ppt => "PPT",
+        FixedFormat::Pptx => "PPTX",
+    }
+}
+
+fn open_fixed(file: &Path) -> Result<FixedDocumentKind> {
+    open_fixed_path(file, None)
+}
+
+fn fixed_page_rows(doc: &FixedDocumentKind) -> Result<Vec<PageInfoJson>> {
+    let mut rows = Vec::with_capacity(doc.page_count());
+    for index in 0..doc.page_count() {
+        let page = doc.page_at(index)?;
+        rows.push(PageInfoJson {
+            index,
+            id: page.id,
+            label: page.label,
+            bounds: page.geometry.bounds,
+            unit_scale: page.geometry.unit_scale,
+            rotation: page.geometry.rotation,
+            width_pt: page.geometry.rotated_width(),
+            height_pt: page.geometry.rotated_height(),
+        });
+    }
+    Ok(rows)
+}
+
+#[derive(Serialize)]
+struct FixedInfoOutput {
+    version: &'static str,
+    abi_version: u32,
+    format: &'static str,
+    title: String,
+    page_count: usize,
+    pages: Vec<PageInfoJson>,
+    metadata: Vec<MetadataJson>,
+    warnings: Option<String>,
+}
+
+fn cmd_info_fixed(args: &InfoArgs) -> Result<()> {
+    let doc = open_fixed(&args.file)?;
+    let pages = fixed_page_rows(&doc)?;
+    let metadata = doc
+        .load_metadata(None)?
+        .into_iter()
+        .map(|entry| MetadataJson {
+            key: entry.key,
+            value: entry.value,
+        })
+        .collect();
+    let output = FixedInfoOutput {
+        version: SDK_VERSION,
+        abi_version: ABI_VERSION,
+        format: fixed_label(doc.format()),
+        title: doc.title().to_owned(),
+        page_count: doc.page_count(),
+        pages,
+        metadata,
+        warnings: doc.warnings().map(str::to_owned),
+    };
+    if args.json {
+        let s = serde_json::to_string_pretty(&output)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    } else {
+        println!("Format: {}", output.format);
+        println!("Title: {}", output.title);
+        println!("Pages: {}", output.page_count);
+        if let Some(warning) = &output.warnings {
+            println!("Warning: {warning}");
+        }
+        for (key, value) in output.metadata.iter().map(|m| (&m.key, &m.value)) {
+            println!("{key}: {value}");
+        }
+        for page in &output.pages {
+            println!(
+                "  page {} id={} label={} ({:.1} x {:.1} pt)",
+                page.index, page.id, page.label, page.width_pt, page.height_pt
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_text_fixed(args: &TextArgs) -> Result<()> {
+    if args.positioned || args.words || args.reading_order {
+        return Err(Error::unsupported(
+            "Positioned glyph/word/reading-order extraction applies only to PDF documents",
+        ));
+    }
+    let doc = open_fixed(&args.file)?;
+    let indices: Vec<usize> = match args.page {
+        Some(page) => vec![page],
+        None => (0..doc.page_count()).collect(),
+    };
+    let mut json_pages = Vec::new();
+    for index in indices {
+        let snapshot = doc.load_text(index, None)?;
+        if args.json {
+            json_pages.push(PageTextJson {
+                page: index,
+                text: snapshot.as_str().to_owned(),
+                regions: Vec::new(),
+            });
+        } else {
+            println!("{}", snapshot.as_str());
+        }
+    }
+    if args.json {
+        let s = serde_json::to_string_pretty(&json_pages)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    }
+    Ok(())
+}
+
+fn cmd_search_fixed(args: &SearchArgs) -> Result<()> {
+    let doc = open_fixed(&args.file)?;
+    // Fixed image/slide formats expose no text layer in this SDK; validate the
+    // page range and report an empty result set.
+    for index in 0..doc.page_count() {
+        let _ = doc.load_text(index, None)?;
+    }
+    if args.json {
+        println!("[]");
+    } else {
+        println!("No matches found.");
+    }
+    Ok(())
+}
+
+fn cmd_render_fixed(args: &RenderArgs) -> Result<()> {
+    let doc = open_fixed(&args.file)?;
+    let page_info = doc.page_at(args.page)?;
+    let resolved_scale = match (args.scale, args.width) {
+        (Some(scale), None) => scale,
+        (None, Some(width)) => {
+            if width == 0 {
+                return Err(Error::argument("Target width must be positive"));
+            }
+            let natural = page_info.geometry.rotated_width();
+            if natural <= 0.0 || !natural.is_finite() {
+                return Err(Error::argument("Invalid page width"));
+            }
+            f64::from(width) / natural
+        }
+        (None, None) => 1.0,
+        (Some(_), Some(_)) => {
+            return Err(Error::argument(
+                "Specify either --scale or --width, not both",
+            ));
+        }
+    };
+    let bg_str = args.background.as_deref().unwrap_or("FFFFFFFF");
+    let bg = u32::from_str_radix(bg_str.trim_start_matches('#'), 16)
+        .map_err(|_| Error::argument("Background color must be 8 hex digits RRGGBBAA"))?;
+    let options = RenderOptions {
+        channels: if args.gray { 1 } else { 4 },
+        background: bg,
+        ..RenderOptions::default()
+    };
+    let bitmap = match args.tile.as_deref() {
+        Some(spec) => {
+            let rect = parse_tile(spec)?;
+            doc.render_tile(args.page, resolved_scale, rect, &options, None)?
+        }
+        None => doc.render(args.page, resolved_scale, &options, None)?,
+    };
+    let is_bmp = args
+        .output
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bmp"));
+    if is_bmp {
+        bitmap.write_bmp(&args.output)?;
+    } else {
+        bitmap.write_png(&args.output)?;
+    }
+    println!(
+        "Rendered fixed page {} ({}x{}, {}ch) -> {}",
+        args.page,
+        bitmap.width,
+        bitmap.height,
+        bitmap.channels,
+        args.output.display()
+    );
+    Ok(())
+}
+
+fn cmd_pages_fixed(args: &PagesArgs) -> Result<()> {
+    let doc = open_fixed(&args.file)?;
+    let rows = fixed_page_rows(&doc)?;
+    if args.json {
+        let s = serde_json::to_string_pretty(&rows)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    } else {
+        println!("Pages: {}", doc.page_count());
+        for row in &rows {
+            println!(
+                "  page {} id={} label={} ({:.1} x {:.1} pt)",
+                row.index, row.id, row.label, row.width_pt, row.height_pt
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_links_fixed(args: &LinksArgs) -> Result<()> {
+    let doc = open_fixed(&args.file)?;
+    if let Some(page) = args.page {
+        let _ = doc.page_at(page)?;
+    }
+    let indices: Vec<usize> = match args.page {
+        Some(page) => vec![page],
+        None => (0..doc.page_count()).collect(),
+    };
+    let mut rows = Vec::new();
+    for index in indices {
+        for annotation in doc.load_annotations(index, None)? {
+            rows.push(annot_to_json(index, annotation));
+        }
+    }
+    if args.json {
+        let s = serde_json::to_string_pretty(&rows)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    } else if rows.is_empty() {
+        println!("No links found.");
+    } else {
+        for row in rows {
+            println!("page {} [{}] bounds={:?}", row.page, row.kind, row.bounds);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_hit_fixed(args: &HitArgs) -> Result<()> {
+    let doc = open_fixed(&args.file)?;
+    let _ = doc.page_at(args.page)?;
+    if !args.x.is_finite() || !args.y.is_finite() {
+        return Err(Error::argument("Invalid hit coordinates"));
+    }
+    let _ = doc.load_text(args.page, None)?;
+    if args.json {
+        let out = HitJson {
+            page: args.page,
+            x: args.x,
+            y: args.y,
+            found: false,
+            region: None,
+            first_char: None,
+        };
+        let s = serde_json::to_string_pretty(&out)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    } else {
+        println!("No visible text at ({}, {}).", args.x, args.y);
+    }
+    Ok(())
+}
+
+fn cmd_sevenz(args: &SevenzArgs) -> Result<()> {
+    match &args.command {
+        SevenzCommand::List(list) => {
+            let options = SevenZOptions {
+                max_unpack_size: list
+                    .max_unpack
+                    .unwrap_or(SevenZOptions::default().max_unpack_size),
+                max_header_size: list
+                    .max_header
+                    .unwrap_or(SevenZOptions::default().max_header_size),
+            };
+            let archive = SevenZArchive::open_with_options(&list.file, options)?;
+            if list.json {
+                #[derive(Serialize)]
+                struct EntryJson<'a> {
+                    path: &'a str,
+                    size: u64,
+                    is_directory: bool,
+                }
+                let rows: Vec<EntryJson<'_>> = archive
+                    .entries()
+                    .iter()
+                    .map(|entry| EntryJson {
+                        path: &entry.path,
+                        size: entry.size,
+                        is_directory: entry.is_directory,
+                    })
+                    .collect();
+                let s = serde_json::to_string_pretty(&rows)
+                    .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+                println!("{s}");
+            } else {
+                println!("Entries: {}", archive.len());
+                for (index, entry) in archive.entries().iter().enumerate() {
+                    let kind = if entry.is_directory { "dir" } else { "file" };
+                    println!("  [{index}] {kind} {} ({} bytes)", entry.path, entry.size);
+                }
+            }
+        }
+        SevenzCommand::Extract(extract) => {
+            let options = SevenZOptions {
+                max_unpack_size: extract
+                    .max_unpack
+                    .unwrap_or(SevenZOptions::default().max_unpack_size),
+                max_header_size: extract
+                    .max_header
+                    .unwrap_or(SevenZOptions::default().max_header_size),
+            };
+            if options.max_unpack_size == 0 || options.max_header_size == 0 {
+                return Err(Error::argument("7Z size limits must be positive"));
+            }
+            let archive = SevenZArchive::open_with_options(&extract.file, options)?;
+            let bytes = archive.extract_to_path(extract.index, &extract.output, None)?;
+            println!(
+                "Extracted entry {} ({} bytes) -> {}",
+                extract.index,
+                bytes,
+                extract.output.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn format_label(format: Format) -> &'static str {
@@ -433,6 +832,9 @@ struct ReflowInfoOutput {
 }
 
 fn cmd_info(args: &InfoArgs) -> Result<()> {
+    if is_fixed_file(&args.file) {
+        return cmd_info_fixed(args);
+    }
     if !is_pdf_file(&args.file) {
         return cmd_info_reflow(args);
     }
@@ -682,6 +1084,9 @@ struct PageTextJson {
 }
 
 fn cmd_text(args: &TextArgs) -> Result<()> {
+    if is_fixed_file(&args.file) {
+        return cmd_text_fixed(args);
+    }
     if !is_pdf_file(&args.file) {
         return cmd_text_reflow(args);
     }
@@ -806,6 +1211,9 @@ struct ReflowSearchMatchJson {
 }
 
 fn cmd_search(args: &SearchArgs) -> Result<()> {
+    if is_fixed_file(&args.file) {
+        return cmd_search_fixed(args);
+    }
     if !is_pdf_file(&args.file) {
         return cmd_search_reflow(args);
     }
@@ -1385,6 +1793,9 @@ fn writing_mode_label(wm: WritingMode) -> &'static str {
 }
 
 fn cmd_render(args: &RenderArgs) -> Result<()> {
+    if is_fixed_file(&args.file) {
+        return cmd_render_fixed(args);
+    }
     if !is_pdf_file(&args.file) {
         return cmd_render_reflow(args);
     }
@@ -1518,6 +1929,9 @@ struct ReflowPagesOutput {
 }
 
 fn cmd_pages(args: &PagesArgs) -> Result<()> {
+    if is_fixed_file(&args.file) {
+        return cmd_pages_fixed(args);
+    }
     if is_pdf_file(&args.file) {
         let doc = open_pdf(&args.file, args.password.as_deref())?;
         let pages = doc.pages()?;
@@ -1638,6 +2052,9 @@ struct ReflowLinkJson {
 }
 
 fn cmd_links(args: &LinksArgs) -> Result<()> {
+    if is_fixed_file(&args.file) {
+        return cmd_links_fixed(args);
+    }
     if !is_pdf_file(&args.file) {
         return cmd_links_reflow(args);
     }
@@ -1761,6 +2178,9 @@ struct ReflowHitJson {
 }
 
 fn cmd_hit(args: &HitArgs) -> Result<()> {
+    if is_fixed_file(&args.file) {
+        return cmd_hit_fixed(args);
+    }
     if !is_pdf_file(&args.file) {
         return cmd_hit_reflow(args);
     }

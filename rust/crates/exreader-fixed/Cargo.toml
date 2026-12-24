@@ -1,0 +1,24 @@
+[package]
+name = "exreader-fixed"
+description = "Pure-Rust fixed-page readers for EXReader (CBZ comic archives, legacy PPT, and PPTX presentations)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+exreader-core.workspace = true
+exreader-formats.workspace = true
+exreader-reflow.workspace = true
+roxmltree.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+serde_json.workspace = true
