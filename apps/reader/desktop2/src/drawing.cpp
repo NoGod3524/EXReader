@@ -490,6 +490,16 @@ void Draw::symbol(Icon icon,float x,float y,float sz,Color c){
     case Icon::External:
         trail({p(14,4),p(20,4),p(20,10)});l(11,13,20,4);
         trail({p(19,13.5f),p(19,19),p(5,19),p(5,5),p(10.5f,5)});break;
+    case Icon::Typography:
+        trail({p(3,19),p(8,5),p(13,19)});l(4.8f,14,11.2f,14);
+        o(18,15.5f,3.3f);l(21.3f,12.2f,21.3f,19);break;
+    case Icon::ScrollMode:
+        b(5,3,14,18,2);l(8.5f,8,15.5f,8);l(8.5f,12,15.5f,12);l(8.5f,16,13.5f,16);break;
+    case Icon::PagedMode:
+        b(3,4,8.5f,16,1.5f);b(12.5f,4,8.5f,16,1.5f);break;
+    case Icon::Reset:
+        trail({p(5,12),p(5.8f,8.2f),p(8.5f,5.6f),p(12,4.8f),p(15.8f,5.8f),p(18.5f,8.5f),p(19.2f,12),p(18.2f,15.8f),p(15.5f,18.4f),p(12,19.2f),p(8.4f,18.2f)});
+        trail({p(5,7),p(5,12),p(10,12)});break;
     default:break;
     }
 }

@@ -7,8 +7,13 @@ namespace desk {
 bool App::settle(unsigned ms){
     auto deadline=GetTickCount64()+ms;
     do{
+        if(relayoutQueued && flowDoc()){
+            relayoutQueued=false;
+            relayoutToken=worker->relayout(currentFlowParams(),currentTextPos(),flowMarks,false);
+        }
         collect();paint();
-        if(!busy && !searching && urgent.empty() && render.empty() && thumbs.empty() && prefetch.empty())return true;
+        if(!busy && !reflowing && !relayoutQueued && !searching &&
+           urgent.empty() && render.empty() && thumbs.empty() && prefetch.empty())return true;
         worker->wait(20);
     }while(GetTickCount64()<deadline);
     return false;
@@ -253,6 +258,12 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
         }
         settings.remember=false;
         checkLibrary(out,fixtures,check);
+        checkFlow(out,fixtures,log,check);
+        {
+            App nativeFlow(out/L"native-flow-state");
+            nativeFlow.quietNative=true;
+            nativeFlow.checkNativeFlow(out,check);
+        }
         if(!fixtures.empty() || !sample.empty())checkTiles(out,fixtures,sample,testPage,log,check);
         unsigned index=0;
         vector<Record> examples;

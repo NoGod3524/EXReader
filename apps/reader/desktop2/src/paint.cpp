@@ -134,6 +134,7 @@ void App::home(){
     d.text(L"EXReader  "+fromUTF8(exr_version()),box(hero.r-175,infoY,175,20),11.5f,c.muted,400,Align::Right);
 }
 void App::toolbar(){
+    if(flowDoc()){toolbarFlow();return;}
     auto &c=colors;
     d.fill(box(0,0,W,56),c.panel);d.fill(box(0,55,W,1),c.border);
     auto button=[&](float x,Icon icon,Action a,const wstring &tip,bool selected=false,bool enabled=true){
@@ -206,7 +207,12 @@ void App::footer(){
     right(shortCounter?counter:numbered);
     if(shortCounter && hasLabel)addHit({x+20,y,W-14,H},Action::None,numbered);
     right(sizeString(doc->bytes));
-    if(W>905)right(to_wstring(int(p.w(record.rotation)+.5f))+L" × "+to_wstring(int(p.h(record.rotation)+.5f))+L" pt");
+    if(W>905 && !flowDoc())right(to_wstring(int(p.w(record.rotation)+.5f))+L" × "+to_wstring(int(p.h(record.rotation)+.5f))+L" pt");
+    if(flowDoc()){
+        auto tc=activeFlow.colors();
+        right(wstring(tc.name)+L" · "+(flowPaged()?L"翻页":L"滚动")+(doc->rtl?L" · RTL":L""));
+        if(reflowing)right(L"排版中…");
+    }
     if(doc->locked)d.symbol(Icon::Lock,x,y+15,14,c.hint);
     if(!jumps.empty()){
         auto r=box(W*.5f-48,y+2,96,26);
@@ -263,7 +269,7 @@ void App::paintThumb(int i,Rect r){
     dest=dest.offset(r.cx()-dest.width()/2,r.t+80-dest.height()/2);
     if(chosen || hover)d.fill(r,chosen?c.focus:c.hover,10);
     d.shadow(dest,1,.8f);
-    d.fill(dest,white,1);
+    d.fill(dest,flowDoc()?activeFlow.colors().bg:white,1);
     if(bm && bm->bitmap)drawImage(bm,dest,record.rotation);
     else d.symbol(bm?Icon::Warning:Icon::File,dest.cx(),dest.cy(),22,bm?c.brand:c.rail);
     d.border(dest.pad(-.6f,-.6f),chosen?c.accent:0xbcc0c6,2,chosen?1.8f:.65f);
@@ -383,7 +389,17 @@ void App::sidebar(){
             if(row.b<sideBody.t)continue;
             if(n==current || highlight(row))d.fill(row,n==current?c.focus:c.hover,7);
             d.symbol(Icon::Marked,row.l+19,row.cy(),18,c.accent);
-            d.text(L"第 "+to_wstring(n+1)+L" 页",row.pad(37,0),13,c.ink,500);
+            wstring bmLabel;
+            if(flowDoc()){
+                auto it=std::find_if(flowMarks.begin(),flowMarks.end(),[&](const FlowBookmark &bm){return bm.page==n;});
+                if(it!=flowMarks.end() && !it->label.empty())bmLabel=it->label;
+            }
+            if(!bmLabel.empty()){
+                d.text(L"第 "+to_wstring(n+1)+L" 页",box(row.l+37,row.t+5,row.width()-74,17),11.5f,n==current?c.accent:c.muted,600);
+                d.text(bmLabel,box(row.l+37,row.t+22,row.width()-74,19),12.f,c.ink,400);
+            }else{
+                d.text(L"第 "+to_wstring(n+1)+L" 页",row.pad(37,0),13,c.ink,500);
+            }
             addHit({row.l,max(row.t,top),row.r,min(row.b,sideBody.b)},Action::PickPage,L"跳转至书签",n);
             if(highlight(row))control(box(row.r-33,row.cy()-14,28,28),Icon::Close,Action::DropMark,L"移除书签",false,true,n,16);
         }
@@ -506,24 +522,35 @@ void App::pageImage(int i,Rect r){
     }
 }
 void App::canvas(){
-    d.fill(viewport,colors.canvas);d.clip(viewport);
+    Color bgPage=flowDoc()?activeFlow.colors().bg:white;
+    Color bgCanvas=flowDoc()?activeFlow.colors().canvas:colors.canvas;
+    d.fill(viewport,bgCanvas);d.clip(viewport);
     int last=current;
-    for(int i=visibleFirst();i<doc->total();++i){
-        Rect r=paperRect(i);
-        if(r.t>viewport.b+8)break;
-        if(!r.intersects(viewport.pad(-8,-8)))continue;
-        last=max(i,last);
-        d.shadow(r,1,settings.dark?2:1);
-        d.fill(r,white);
-        if(!r.intersects(viewport))continue;
+    if(flowPaged()){
+        Rect r=paperRect(current);
+        d.shadow(r,2,activeFlow.colors().isDark?2.f:1.f);
+        d.fill(r,bgPage);
         d.clip(intersected(r,viewport));
-        pageImage(i,r);
+        pageImage(current,r);
         d.releaseClip();
+    }else{
+        for(int i=visibleFirst();i<doc->total();++i){
+            Rect r=paperRect(i);
+            if(r.t>viewport.b+8)break;
+            if(!r.intersects(viewport.pad(-8,-8)))continue;
+            last=max(i,last);
+            d.shadow(r,1,(settings.dark || (flowDoc() && activeFlow.colors().isDark))?2:1);
+            d.fill(r,bgPage);
+            if(!r.intersects(viewport))continue;
+            d.clip(intersected(r,viewport));
+            pageImage(i,r);
+            d.releaseClip();
+        }
     }
     d.releaseClip();
-    if(!busy && !searching){
+    if(!busy && !searching && !reflowing){
         for(auto i:{last+1,visibleFirst()}){
-            if(i<0 || i>=doc->total() || tileEdges.contains(i) || paperRect(i).intersects(viewport))continue;
+            if(i<0 || i>=doc->total() || tileEdges.contains(i) || (!flowPaged() && paperRect(i).intersects(viewport)))continue;
             auto &paper=doc->pages[i];
             int w=int(ceil(min(4097.,paper.width*pages[i].scale*dpi)));
             double h=ceil(paper.height*(w/paper.width));
@@ -531,8 +558,10 @@ void App::canvas(){
                 want(Key{Work::Paint,i,w,0,0,w,int(h)},prefetch);
         }
     }
-    scrollBar(0,{W-14,viewport.t+4,W-1,viewport.b-12},offsetY,totalHeight,viewport.height());
-    scrollBar(3,{viewport.l+5,viewport.b-13,W-15,viewport.b-1},offsetX,widest,viewport.width());
+    if(!flowPaged()){
+        scrollBar(0,{W-14,viewport.t+4,W-1,viewport.b-12},offsetY,totalHeight,viewport.height());
+        scrollBar(3,{viewport.l+5,viewport.b-13,W-15,viewport.b-1},offsetX,widest,viewport.width());
+    }
 }
 void App::hotkeys(Rect r){
     auto &c=colors;
@@ -554,11 +583,13 @@ void App::hotkeys(Rect r){
         if(i%10!=9)d.fill(box(x,y+33,part,.7f),c.border);
     }
     d.fill(box(r.cx(),r.t+78,1,305),c.border);
-    d.text(L"书库：Ctrl + I 导入  ·  Ctrl + F 搜索  ·  方向键 移动  ·  F2 编辑信息  ·  Delete 移除记录",
-           box(r.l+26,r.b-28,r.width()-52,20),11.3f,c.muted,400,Align::Center);
+    d.text(L"流式阅读：Ctrl + T 排版与主题  ·  Ctrl + M 滚动/翻页  ·  Ctrl + 加减号 调整字号  ·  Ctrl + 0 恢复 18 px",
+           box(r.l+26,r.b-28,r.width()-52,20),11.1f,c.muted,400,Align::Center);
 }
 void App::paintPopup(){
     if(popup==Popup::None){popupRect={};return;}
+    if(popup==Popup::Typography){paintTypographyPopup();return;}
+    if(popup==Popup::FontMenu){paintFontMenuPopup();return;}
     if(popup==Popup::Import || popup==Popup::Sort || popup==Popup::SeriesMenu ||
        popup==Popup::TagMenu || popup==Popup::BookMenu || popup==Popup::EditBook ||
        popup==Popup::RemoveBook){
@@ -576,6 +607,11 @@ void App::paintPopup(){
                 choices.push_back({Icon::Info,L"文档信息",L"Ctrl + D",Action::Properties});
                 choices.push_back({Icon::Outline,L"文档目录",L"Ctrl + L",Action::PickTab,1});
                 choices.push_back({Icon::Bookmark,L"我的书签",L"",Action::PickTab,2});
+                if(flowDoc()){
+                    choices.push_back({Icon::Typography,L"排版与主题",L"Ctrl + T",Action::TypoOpen});
+                    choices.push_back({flowPaged()?Icon::ScrollMode:Icon::PagedMode,
+                                       flowPaged()?L"切换滚动阅读":L"切换翻页阅读",L"Ctrl + M",Action::TypoMode});
+                }
             }else{
                 choices.push_back({Icon::Open,L"导入文件到书库",L"Ctrl + I",Action::ImportFiles});
                 choices.push_back({Icon::PlusFolder,L"导入文件夹到书库",L"",Action::ImportFolder});
@@ -597,6 +633,7 @@ void App::paintPopup(){
                      {Icon::Search,L"搜索全文",L"Ctrl + F",Action::Search},
                      {Icon::Bookmark,record.marks.contains(current)?L"移除书签":L"添加书签",L"Ctrl + B",Action::Bookmark},
                      {Icon::Hand,panMode?L"文字选择":L"拖动阅读",L"",Action::Hand}};
+            if(flowDoc())choices.push_back({Icon::Typography,L"排版与主题",L"Ctrl + T",Action::TypoOpen});
         }
         float row=min(37.f,(H-74)/max(1.f,float(choices.size())));
         float height=float(choices.size())*row+12;
@@ -639,6 +676,8 @@ void App::paintPopup(){
         row(L"总页数",to_wstring(doc->total()));
         row(L"当前页面",to_wstring(int(page.width+.5))+L" × "+to_wstring(int(page.height+.5))+L" pt");
         row(L"文档权限",doc->locked?(doc->canCopy?L"已解密，可复制":L"已解密，限制复制"):L"未加密");
+        if(flowDoc())d.text(L"流式排版  ·  "+wstring(doc->rtl?L"RTL":L"LTR")+L"  ·  字号 "+to_wstring(int(activeFlow.fontSize+.5f))+L" px",
+                            box(x,r.b-66,width-52,20),11.5f,c.accent);
         d.text(L"EXReader SDK "+fromUTF8(exr_version())+L"   ·   按需读取",box(x,r.b-47,width-52,27),11.5f,c.muted);
     }else{
         bool password=popup==Popup::Password;

@@ -15,7 +15,8 @@ bool held(int vk){return (GetKeyState(vk)&0x8000)!=0;}
 bool menu(Popup p){
     return p==Popup::Zoom || p==Popup::Text || p==Popup::More ||
            p==Popup::Import || p==Popup::Sort || p==Popup::SeriesMenu ||
-           p==Popup::TagMenu || p==Popup::BookMenu;
+           p==Popup::TagMenu || p==Popup::BookMenu ||
+           p==Popup::Typography || p==Popup::FontMenu;
 }
 bool validItem(int i,size_t count){return i>=0 && size_t(i)<count;}
 }
@@ -48,6 +49,10 @@ void App::init(HWND w){
         SendMessageW(edits[1],EM_SETCUEBANNER,TRUE,LPARAM(L"输入关键词"));
         SendMessageW(edits[int(Edit::LibSearch)],EM_SETCUEBANNER,TRUE,LPARAM(L"搜索书名、作者、系列或标签"));
         SendMessageW(edits[int(Edit::MetaTags)],EM_SETCUEBANNER,TRUE,LPARAM(L"例如：文学, 经典"));
+        SendMessageW(edits[int(Edit::CustomBg)],EM_SETCUEBANNER,TRUE,LPARAM(L"#F5EFE0"));
+        SendMessageW(edits[int(Edit::CustomInk)],EM_SETCUEBANNER,TRUE,LPARAM(L"#24211C"));
+        SendMessageW(edits[int(Edit::CustomBg)],EM_SETLIMITTEXT,12,0);
+        SendMessageW(edits[int(Edit::CustomInk)],EM_SETLIMITTEXT,12,0);
         fontEdits();
         DragAcceptFiles(hwnd,TRUE);
         BOOL dark=settings.dark;
@@ -70,7 +75,13 @@ void App::resize(int width,int height,float scale){
         if(!d.resize(wpx,hpx,scale))recoverTarget();
     }
     recompute();
-    if(doc)reflow(center(),a);
+    if(doc){
+        reflow(center(),a);
+        if(flowDoc()){
+            auto next=currentFlowParams();
+            if(!next.sameLayout(doc->flowParams))scheduleRelayout(false,false);
+        }
+    }
     redraw();
 }
 void App::recoverTarget(){
@@ -174,6 +185,16 @@ void App::toggleTheme(){
         fontEdits();
         for(auto w:edits)InvalidateRect(w,nullptr,TRUE);
     }
+    if(flowDoc()){
+        FlowStyle next=activeFlow;
+        if(settings.dark && next.theme!=ReaderTheme::Dark && next.theme!=ReaderTheme::Custom){
+            next.theme=ReaderTheme::Dark;
+            applyFlowStyle(next,true,true);
+        }else if(!settings.dark && next.theme==ReaderTheme::Dark){
+            next.theme=ReaderTheme::Paper;
+            applyFlowStyle(next,true,true);
+        }
+    }
     queueSave();redraw();
 }
 void App::notice(const wstring &text,unsigned ms){
@@ -189,6 +210,10 @@ void App::setPopup(Popup which){
         setEntry(Edit::Password,L"");
         if(hwnd)SendMessageW(edits[2],EM_SETPASSWORDCHAR,0x25cf,0);
         requestEdit(Edit::Password);
+    }else if(popup==Popup::Typography){
+        customColorError.clear();
+        setEntry(Edit::CustomBg,formatHexColor(activeFlow.customBg));
+        setEntry(Edit::CustomInk,formatHexColor(activeFlow.customInk));
     }else if(editSelection==2)clearFocus();
     redraw();
 }
@@ -247,6 +272,9 @@ void App::syncEdits(){
     arrange(int(Edit::LibSearch),libSearchEdit,!doc && homeView==HomeView::Library && popup==Popup::None && !busy);
     bool showMeta=popup==Popup::EditBook;
     for(int m=0;m<5;++m)arrange(int(Edit::MetaTitle)+m,metaEdits[m],showMeta);
+    bool showCustom=popup==Popup::Typography && activeFlow.theme==ReaderTheme::Custom;
+    arrange(int(Edit::CustomBg),customBgEdit,showCustom);
+    arrange(int(Edit::CustomInk),customInkEdit,showCustom);
     if(focusRequested && editSelection>=0 && IsWindowVisible(edits[editSelection])){
         focusRequested=false;auto w=edits[editSelection];
         SetFocus(w);SendMessageW(w,EM_SETSEL,0,-1);
@@ -279,6 +307,8 @@ void App::commitEdit(int index,bool backwards){
         if(pass.empty()){notice(L"请输入打开密码。");return;}
         open(opening,pass);
         SecureZeroMemory(pass.data(),pass.size()*sizeof(wchar_t));
+    }else if(index==int(Edit::CustomBg) || index==int(Edit::CustomInk)){
+        commitCustomColors();
     }
     redraw();
 }
@@ -335,9 +365,13 @@ void App::sendURI(){
 void App::doAction(Action a,int arg){
     if(busy)return;
     auto prev=popup;
-    if(menu(popup))setPopup(Popup::None);
+    if(menu(popup) && a!=Action::TypoFontMenu &&
+       !(popup==Popup::Typography && int(a)>=int(Action::TypoOpen) && int(a)<=int(Action::TypoScrollRail)) &&
+       !(popup==Popup::FontMenu && a==Action::TypoFontPick))
+        setPopup(Popup::None);
     tipReady=false;
     if(handleLibraryAction(a,arg,prev)){redraw();return;}
+    if(handleFlowAction(a,arg)){redraw();return;}
     switch(a){
     case Action::None:break;
     case Action::Home:case Action::Close:closeBook();break;
@@ -358,8 +392,8 @@ void App::doAction(Action a,int arg){
             notice(L"已开启阅读记录，数据仅保留在本机。");
         }break;
     case Action::Sidebar:toggleSide();break;
-    case Action::Prev:jump(current-1,false);break;
-    case Action::Next:jump(current+1,false);break;
+    case Action::Prev:jump(current+(doc && doc->rtl?1:-1),false);break;
+    case Action::Next:jump(current+(doc && doc->rtl?-1:1),false);break;
     case Action::Page:requestEdit(Edit::Page);break;
     case Action::ZoomIn:zoomBy(1,center());break;
     case Action::ZoomOut:zoomBy(-1,center());break;
@@ -388,10 +422,13 @@ void App::doAction(Action a,int arg){
     case Action::Confirm:
         if(prev==Popup::Password){commitEdit(2);return;}
         if(prev==Popup::Forget || prev==Popup::Clear){
-            if(prev==Popup::Forget && validItem(markedForDeletion,settings.items.size()))
+            if(prev==Popup::Forget && validItem(markedForDeletion,settings.items.size())){
+                settings.eraseFlowHistory(settings.items[markedForDeletion].path);
                 settings.items.erase(settings.items.begin()+markedForDeletion);
+            }
             if(prev==Popup::Clear){
-                settings.items.clear();record.marks.clear();
+                settings.items.clear();record.marks.clear();flowMarks.clear();
+                settings.clearAllFlowHistory();
                 if(markedForDeletion==-2)settings.remember=false;
             }
             homeY=0;
@@ -429,6 +466,24 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
             if(popup==Popup::EditBook)return false;
             return true;
         }
+        if(popup==Popup::Typography){
+            if(edit==int(Edit::CustomBg) || edit==int(Edit::CustomInk)){
+                if(vk==VK_RETURN){commitCustomColors();return true;}
+                if(vk==VK_TAB){
+                    requestEdit(edit==int(Edit::CustomBg)?Edit::CustomInk:Edit::CustomBg);
+                    return true;
+                }
+                return false;
+            }
+            if(ctrl && vk=='T'){setPopup(Popup::None);return true;}
+            if(vk==VK_RETURN){if(activeFlow.theme==ReaderTheme::Custom)commitCustomColors();else setPopup(Popup::None);return true;}
+            if(vk==VK_UP || vk==VK_DOWN){
+                typoScrollY=clamp(typoScrollY+(vk==VK_DOWN?44.:-44.),0.,max(0.,typoContentH-typoBody.height()));
+                redraw();return true;
+            }
+            if(flowDoc() && flowKey(vk,ctrl,shift,alt,edit))return true;
+            return true;
+        }
         if(vk==VK_RETURN){
             if(popup==Popup::Password)commitEdit(2);
             else if(popup==Popup::Keys || popup==Popup::About || popup==Popup::Properties)doAction(Action::Cancel);
@@ -439,14 +494,20 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
         setPopup(Popup::None);
     }
     if(edit==int(Edit::LibSearch))return libraryKey(vk,ctrl,shift,alt,edit);
+    if(edit==int(Edit::CustomBg) || edit==int(Edit::CustomInk)){
+        if(vk==VK_RETURN){commitCustomColors();return true;}
+        if(vk==VK_ESCAPE){setPopup(Popup::None);return true;}
+        return false;
+    }
     if(edit!=-1 && vk==VK_RETURN){commitEdit(edit,shift);return true;}
     if(edit!=-1 && vk==VK_TAB){clearFocus();redraw();return true;}
-    if(edit!=-1 && !(ctrl && (vk=='G'||vk=='F'||vk=='O'||vk=='W')) && vk!=VK_F3 && vk!=VK_F11)return false;
+    if(edit!=-1 && !(ctrl && (vk=='G'||vk=='F'||vk=='O'||vk=='W'||vk=='T')) && vk!=VK_F3 && vk!=VK_F11)return false;
     if(ctrl && vk=='O'){doAction(Action::Open);return true;}
     if(vk==VK_F1){doAction(Action::Keys);return true;}
     if(vk==VK_F11){doAction(Action::Fullscreen);return true;}
     if(!doc)return libraryKey(vk,ctrl,shift,alt,edit);
     if(alt && vk==VK_LEFT){restoreJump();return true;}
+    if(flowDoc() && flowKey(vk,ctrl,shift,alt,edit))return true;
     if(ctrl){
         switch(vk){
         case 'W':closeBook();break;
@@ -487,14 +548,22 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
 }
 void App::wheel(float n,bool horizontal){
     tipReady=false;
+    if(popup==Popup::Typography && popupRect.has(mouse)){
+        typoScrollY=clamp(typoScrollY-n*44.,0.,max(0.,typoContentH-typoBody.height()));
+        redraw();return;
+    }
     if(popup!=Popup::None || busy)return;
     if(doc){
         if(held(VK_CONTROL) && !horizontal){
+            if(flowDoc()){stepFlowFontSize(n>0?1:-1);return;}
             auto at=viewport.has(mouse)?mouse:center();
             float ratio=actualRatio()*powf(1.135f,n);
             zoom(Zoom::Free,ratio,at);return;
         }
         if(visibleSidebar && mouse.x<sidebarW){adjustSide(-n*83);return;}
+        if(flowPaged() && !horizontal){
+            jump(current+(n<0?1:-1),false);return;
+        }
         if(horizontal || held(VK_SHIFT)){setOffsets(offsetY,offsetX+n*(horizontal?75:-75));return;}
         setOffsets(offsetY-n*104,offsetX);
     }else{
@@ -711,6 +780,14 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
                 refreshLibraryView(true);redraw();
             }
             break;
+        case 8:
+            KillTimer(hwnd,8);
+            if(flowDoc() && relayoutQueued){
+                relayoutQueued=false;
+                relayoutToken=worker->relayout(currentFlowParams(),currentTextPos(),flowMarks,false);
+                redraw();
+            }
+            break;
         case 5:
             if(drag==Drag::Text && doc){
                 Point p=mouse;
@@ -749,7 +826,7 @@ HWND App::createMainWindow(HINSTANCE instance){
     wc.hIconSm=HICON(LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,
                               GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED));
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
-    if(!RegisterClassExW(&wc))return nullptr;
+    if(!RegisterClassExW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return nullptr;
     constexpr DWORD style=WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN;
     if(quietNative)
         return CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,className,L"EXReader",style,

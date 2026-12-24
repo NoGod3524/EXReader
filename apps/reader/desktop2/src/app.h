@@ -10,9 +10,11 @@ enum class Zoom : int { Free=0, Page=1, Width=2 };
 enum class Tab : int { Pages, Outline, Marks, Search };
 enum class HomeView : int { Overview, Library };
 enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External, Text, Clear, Forget,
-                   Import, Sort, SeriesMenu, TagMenu, BookMenu, EditBook, RemoveBook };
+                   Import, Sort, SeriesMenu, TagMenu, BookMenu, EditBook, RemoveBook,
+                   Typography, FontMenu };
 enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent };
-enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags };
+enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags,
+                  CustomBg, CustomInk };
 enum class Action {
     None,Home,Open,Guide,Close,SwitchTheme,Keys,More,About,Recent,Remove,Clear,SaveHistory,
     Sidebar,Prev,Next,Page,ZoomIn,ZoomOut,ZoomList,ZoomValue,FitWidth,FitPage,Rotate,
@@ -23,7 +25,11 @@ enum class Action {
     LibSearchInput,LibSearchClear,LibFilterSet,LibSortMenu,LibSortSet,LibSortDir,
     LibSeriesMenu,LibSeriesPick,LibTagMenu,LibTagPick,
     LibBookOpen,LibBookMenu,LibBookFav,LibBookEdit,LibBookRefresh,LibBookReveal,LibBookRemove,
-    LibCoverMode,LibEditFav,LibEditSave,LibClearFilter
+    LibCoverMode,LibEditFav,LibEditSave,LibClearFilter,
+    TypoOpen,TypoScope,TypoTheme,TypoMode,TypoFontMenu,TypoFontPick,
+    TypoFontSize,TypoLineHeight,TypoParaSpace,TypoMarginH,TypoMarginV,
+    TypoIndent,TypoAlign,TypoPublisherCss,TypoEmbeddedFonts,TypoReset,
+    TypoCustomBg,TypoCustomInk,TypoApplyCustom,TypoScrollRail
 };
 struct Hit {
     Rect rect;
@@ -41,16 +47,36 @@ struct Record {
     u64 size=0,stamp=0;
     std::set<int> marks;
 };
+struct FlowBookState {
+    TextPos pos;
+    vector<FlowBookmark> marks;
+    bool hasStyle=false;
+    FlowStyle style;
+};
 class Settings {
     fs::path base;
 public:
     explicit Settings(fs::path folder):base(std::move(folder)){}
     bool dark=false,sidebar=true,remember=true;
+    FlowStyle globalFlow;
+    std::map<wstring,FlowBookState> flowStates; // keyed by lowercase path
     vector<Record> items;
     void load();
     bool save()const;
+    void loadTypography();
+    bool saveTypography()const;
     void update(const Record &r);
     int index(const fs::path &path) const;
+    wstring flowKey(const fs::path &path)const;
+    FlowStyle styleFor(const fs::path &path)const;
+    void setStyleFor(const fs::path &path,const FlowStyle &s,bool perBook);
+    void resetStyleFor(const fs::path &path,bool perBook);
+    FlowBookState *findFlowState(const fs::path &path);
+    const FlowBookState *findFlowState(const fs::path &path)const;
+    void setFlowPos(const fs::path &path,TextPos pos);
+    void setFlowMarks(const fs::path &path,const vector<FlowBookmark> &marks);
+    void eraseFlowHistory(const fs::path &path);
+    void clearAllFlowHistory();
 };
 struct LayoutPage {double top=0;float w=0,h=0,scale=1;};
 struct ViewAnchor {
@@ -94,7 +120,7 @@ struct UndoPosition {
 
 class App {
     HWND hwnd=nullptr;
-    HWND edits[9]{};
+    HWND edits[11]{};
     HFONT editFont=nullptr;
     HBRUSH editBrush=nullptr;
     bool testing=false,quietNative=false,savePending=false,libSavePending=false,suppressEdit=false;
@@ -121,12 +147,37 @@ class App {
     Draw d;
     Palette colors;
     fs::path guide;
-    u64 generation=0,findToken=0,frame=0;
+    u64 generation=0,findToken=0,frame=0,relayoutToken=0;
     int wpx=0,hpx=0;
     float W=0,H=0,dpi=1;
     int current=0,markedForDeletion=-1;
     shared_ptr<Book> doc;
     Record record;
+    FlowStyle activeFlow;
+    vector<FlowBookmark> flowMarks;
+    bool reflowing=false,relayoutQueued=false,typoScopeBook=false;
+    int fontMenuKind=0; // 0=CJK, 1=Latin
+    double typoScrollY=0,typoContentH=0;
+    Rect customBgEdit{},customInkEdit{},typoBody{};
+    wstring customColorError;
+    fs::path assetsFontsDir,sysFontsDir;
+    bool flowDoc()const{return doc && !isFixed(doc->kind);}
+    bool flowPaged()const{return flowDoc() && activeFlow.mode==FlowMode::Paged;}
+    FlowParams currentFlowParams(const FlowStyle &s)const;
+    FlowParams currentFlowParams()const{return currentFlowParams(activeFlow);}
+    TextPos currentTextPos()const;
+    void scheduleRelayout(bool colorOnly=false,bool immediate=false);
+    void applyFlowStyle(const FlowStyle &next,bool savePref=true,bool immediate=false);
+    void resetFlowStyle();
+    void toggleFlowMode();
+    void stepFlowFontSize(int delta);
+    void syncFlowMarksPages();
+    void commitCustomColors();
+    void paintTypographyPopup();
+    void paintFontMenuPopup();
+    bool handleFlowAction(Action act,int arg);
+    bool flowKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
+    void toolbarFlow();
     vector<LayoutPage> pages;
     double totalHeight=0,offsetY=0;
     float widest=0,offsetX=0;
@@ -303,6 +354,8 @@ class App {
     bool settleLibrary(unsigned timeout=25000);
     void shot(const fs::path &out);
     void checkLibrary(const fs::path &out,const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
+    void checkFlow(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
+    void checkNativeFlow(const fs::path &out,const std::function<void(bool,const string&)> &check);
     void checkNative(const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
     void checkTiles(const fs::path &out,const fs::path &fixtures,const fs::path &sample,int page,
                     std::ostream &log,const std::function<void(bool,const string&)> &check);

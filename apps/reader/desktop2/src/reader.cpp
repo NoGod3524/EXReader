@@ -144,69 +144,131 @@ vector<Match> PageText::find(int page,const wstring &needle,size_t limit) const{
     return hits;
 }
 
-class Fonts {
-    exr_font *font=nullptr;
-public:
-    Fonts(){
-        auto folder=applicationRoot()/L"assets"/L"fonts";
+class FontCatalog {
+    struct Entry {
+        std::pair<int,int> key{0,0};
+        exr_font *font=nullptr;
+        u64 stamp=0;
+    };
+    fs::path assetsDir,sysDir;
+    vector<Entry> cache;
+    u64 tick=0;
+    exr_font *build(int cjkId,int latinId){
         vector<vector<uchar>> data;
         vector<exr_font_input> inputs;
+        std::set<std::pair<wstring,unsigned>> seen;
+        size_t totalBytes=0;
+        constexpr size_t maxBytes=114u*1024u*1024u;
+        constexpr size_t maxFaces=32u;
         auto add=[&](const fs::path &file,unsigned index=0){
+            if(inputs.size()>=maxFaces)return false;
+            std::pair<wstring,unsigned> id{folded(file.wstring()),index};
+            if(seen.contains(id))return false;
             std::ifstream in(file,std::ios::binary|std::ios::ate);
             if(!in)return false;
-            auto n=in.tellg();if(n<=0 || n>36*1024*1024)return false;
-            vector<uchar> bytes(static_cast<size_t>(n));
+            auto n=in.tellg();
+            if(n<=0 || n>36*1024*1024)return false;
+            size_t sz=size_t(n);
+            if(totalBytes+sz>maxBytes)return false;
+            vector<uchar> bytes(sz);
             in.seekg(0);
             if(!in.read(reinterpret_cast<char*>(bytes.data()),n))return false;
+            seen.insert(std::move(id));
+            totalBytes+=sz;
             data.push_back(std::move(bytes));
             inputs.push_back({data.back().data(),data.back().size(),index});
             return true;
         };
-        // The SDK matches explicit families (including the standard names)
-        // first, then chooses the first face with the requested style.
-        // Start with a broad face so an unembedded, unknown CJK family
-        // can display ideographs as well as Latin letters.
-        wchar_t windows[MAX_PATH+1]{};
-        fs::path sys;
-        if(GetWindowsDirectoryW(windows,MAX_PATH)){
-            sys=fs::path(windows)/L"Fonts";
-            add(sys/L"msyh.ttc");
-            add(sys/L"msyhbd.ttc");
-            add(sys/L"simhei.ttf");
-            add(sys/L"simsun.ttc");
+        auto addOption=[&](const FontOption &opt){
+            if(opt.id==0)return;
+            const auto &dir=opt.bundled?assetsDir:sysDir;
+            if(dir.empty())return;
+            for(int i=0;i<4;++i)if(opt.files[i])add(dir/opt.files[i],opt.faceIndex);
+        };
+        // Prioritize explicitly selected Latin & CJK fonts first so both
+        // exr_font_order CSS family matching and default fallback pick them.
+        if(latinId!=0)addOption(findLatinFont(latinId));
+        if(cjkId!=0)addOption(findCjkFont(cjkId));
+        if(!sysDir.empty()){
+            add(sysDir/L"msyh.ttc");
+            add(sysDir/L"msyhbd.ttc");
+            add(sysDir/L"simhei.ttf");
+            add(sysDir/L"simsun.ttc");
+            // Arabic / Hebrew RTL coverage.
+            add(sysDir/L"arial.ttf");
+            add(sysDir/L"arialbd.ttf");
         }
         for(auto style:{"Regular","Bold","Italic","BoldItalic"})
-            add(folder/(string("LiberationSans-")+style+".ttf"));
+            add(assetsDir/(string("LiberationSans-")+style+".ttf"));
         for(auto family:{"Serif","Fixed"})for(auto style:{"","Bold","Italic","BoldItalic"})
-            add(folder/(string("Foxit")+family+style+".pfb"));
-        add(folder/"FoxitSymbol.pfb");add(folder/"FoxitDingbats.pfb");
-        // Windows fonts stay in the system font directory. A missing local
-        // font never prevents opening a PDF with its own embedded outlines.
-        if(!sys.empty()){
-            add(sys/L"cambria.ttc",1);
-            add(sys/L"calibri.ttf");
-            add(sys/L"seguiemj.ttf");
+            add(assetsDir/(string("Foxit")+family+style+".pfb"));
+        add(assetsDir/"FoxitSymbol.pfb");
+        add(assetsDir/"FoxitDingbats.pfb");
+        if(!sysDir.empty()){
+            add(sysDir/L"cambria.ttc",1);
+            add(sysDir/L"calibri.ttf");
+            add(sysDir/L"seguiemj.ttf");
         }
-        add(folder/L"Roboto-Regular.ttf");
-        add(folder/L"NotoSans-Regular.ttf");
-        add(folder/L"FontAwesome5Free-Solid.otf");
-        if(!sys.empty()){
-            add(sys/L"calibril.ttf");
-            add(sys/L"mangal.ttf");
-            add(sys/L"malgun.ttf");
-            add(sys/L"YuGothR.ttc");
+        add(assetsDir/L"Roboto-Regular.ttf");
+        add(assetsDir/L"NotoSans-Regular.ttf");
+        add(assetsDir/L"FontAwesome5Free-Solid.otf");
+        if(!sysDir.empty()){
+            add(sysDir/L"calibril.ttf");
+            add(sysDir/L"mangal.ttf");
+            add(sysDir/L"malgun.ttf");
+            add(sysDir/L"YuGothR.ttc");
         }
+        exr_font *font=nullptr;
         exr_error err{};
         while(!inputs.empty() && exr_font_create(inputs.data(),inputs.size(),&font,&err)!=EXR_OK)
             inputs.pop_back();
+        return font;
     }
-    exr_font *get()const{return font;}
-    exr_font *release(){auto f=font;font=nullptr;return f;}
-    ~Fonts(){if(font)exr_font_free(font);}
+public:
+    FontCatalog():assetsDir(applicationRoot()/L"assets"/L"fonts"){
+        wchar_t windows[MAX_PATH+1]{};
+        if(GetWindowsDirectoryW(windows,MAX_PATH))sysDir=fs::path(windows)/L"Fonts";
+    }
+    ~FontCatalog(){
+        for(auto &e:cache)if(e.font)exr_font_free(e.font);
+    }
+    exr_font *get(int cjkId=0,int latinId=0){
+        if(!fontOptionAvailable(findCjkFont(cjkId),assetsDir,sysDir))cjkId=0;
+        if(!fontOptionAvailable(findLatinFont(latinId),assetsDir,sysDir))latinId=0;
+        std::pair<int,int> key{cjkId,latinId};
+        for(auto &e:cache){
+            if(e.key==key){e.stamp=++tick;return e.font;}
+        }
+        exr_font *f=build(cjkId,latinId);
+        if(!f && (cjkId!=0 || latinId!=0))return get(0,0);
+        if(cache.size()>=4){
+            auto victim=std::min_element(cache.begin(),cache.end(),
+                [](const Entry &a,const Entry &b){return a.stamp<b.stamp;});
+            if(victim->font)exr_font_free(victim->font);
+            cache.erase(victim);
+        }
+        cache.push_back({key,f,++tick});
+        return f;
+    }
 };
 exr_font *createFallbackFont(){
-    Fonts loader;
-    return loader.release();
+    FontCatalog catalog;
+    auto f=catalog.get(0,0);
+    // Transfer ownership out by rebuilding standalone (catalog frees cached entries).
+    if(!f)return nullptr;
+    vector<vector<uchar>> blobs;
+    vector<exr_font_input> inputs;
+    size_t n=exr_font_count(f);
+    for(size_t i=0;i<n;++i){
+        exr_font_input src{};exr_error err{};
+        if(exr_font_source(f,i,&src,&err)==EXR_OK && src.data && src.size){
+            blobs.emplace_back(static_cast<const uchar*>(src.data),static_cast<const uchar*>(src.data)+src.size);
+            inputs.push_back({blobs.back().data(),blobs.back().size(),src.face_index});
+        }
+    }
+    exr_font *out=nullptr;exr_error err{};
+    if(!inputs.empty())exr_font_create(inputs.data(),inputs.size(),&out,&err);
+    return out;
 }
 static exr_control cancellable(std::atomic<bool> &stop){
     exr_control ctrl{};
@@ -259,7 +321,7 @@ public:
         if(pdf)exr_fixed_free(pdf);
         if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
     }
-    exr_status load(const fs::path &path,const string &password,exr_font *fonts,exr_control ctrl){
+    exr_status load(const fs::path &path,const string &password,exr_font *fonts,const FlowParams &flowParams,exr_control ctrl){
         const auto *format=formatOf(path);
         if(!format)return EXR_ARGUMENT;
         book->kind=format->kind;
@@ -294,7 +356,7 @@ public:
                 size_t got=0;
                 return readBytes(self,offset,buf,n,&got)==EXR_OK ? got : 0;
             };
-            return flow->open(b,fonts,input,inputBytes);
+            return flow->open(b,fonts,input,inputBytes,flowParams);
         }
         exr_pdf_security_info security{};
         security.struct_size=sizeof(security);
@@ -337,6 +399,22 @@ public:
         if(!valid)return EXR_FORMAT;
         if(b.kind==EXR_PDF)outline(ctrl);
         return EXR_OK;
+    }
+    bool isFlow()const{return bool(flow);}
+    exr_status relayout(const FlowParams &nextFlow,exr_font *font,TextPos anchor,exr_control ctrl,
+                        int &outPage,float &outFrac,vector<FlowBookmark> &bookmarks,shared_ptr<Book> &outBook){
+        if(!flow)return EXR_UNSUPPORTED;
+        auto copy=make_shared<Book>(*book);
+        auto st=flow->relayout(*copy,font,nextFlow,anchor,ctrl,outPage,outFrac,bookmarks);
+        if(st==EXR_OK){book=copy;outBook=copy;}
+        return st;
+    }
+    bool recolor(const FlowParams &nextFlow,shared_ptr<Book> &outBook){
+        if(!flow || !flow->recolor(nextFlow))return false;
+        auto copy=make_shared<Book>(*book);
+        copy->flowParams=nextFlow;
+        book=copy;outBook=copy;
+        return true;
     }
     exr_status render(const Key &key,Pixels &out,exr_control control,int &smallerEdge){
         if(key.page<0 || key.page>=book->total())return EXR_ARGUMENT;
@@ -436,18 +514,28 @@ void Worker::wake(){
     cv.notify_all();
     if(window)PostMessageW(window,ReadyMessage,0,0);
 }
-u64 Worker::open(const fs::path &path,const wstring &pass){
+u64 Worker::open(const fs::path &path,const wstring &pass,const FlowParams &flow){
     std::lock_guard hold(gate);
     if(next && !next->password.empty())SecureZeroMemory(next->password.data(),next->password.size());
-    next=OpenRequest{path,utf8(pass),++generation};
+    next=OpenRequest{path,utf8(pass),++generation,flow};
+    nextRelayout.reset();
     query={};desired.clear();results.clear();
     interrupt=true;
     cv.notify_all();
     return generation;
 }
+u64 Worker::relayout(const FlowParams &flow,TextPos anchor,vector<FlowBookmark> bookmarks,bool colorOnly){
+    std::lock_guard hold(gate);
+    if(stopping)return 0;
+    nextRelayout=RelayoutRequest{flow,anchor,std::move(bookmarks),generation,++relayoutSeq,colorOnly};
+    desired.clear();
+    interrupt=true;
+    cv.notify_all();
+    return relayoutSeq;
+}
 void Worker::request(vector<Key> jobs){
     std::lock_guard hold(gate);
-    if(stopping || next)return;
+    if(stopping || next || nextRelayout)return;
     if(current){
         auto found=std::find(jobs.begin(),jobs.end(),*current);
         if(found==jobs.end())interrupt=true;
@@ -477,21 +565,26 @@ bool Worker::wait(unsigned ms){
     return cv.wait_for(hold,std::chrono::milliseconds(ms),[this]{return stopping || !results.empty();});
 }
 void Worker::run(){
-    std::unique_ptr<Fonts> fonts;
+    std::unique_ptr<FontCatalog> fonts;
     std::unique_ptr<Document> doc;
     std::unique_lock lock(gate);
     while(true){
         cv.wait(lock,[&]{
-            return stopping || next || (results.size()<5 && doc && (!desired.empty() || !query.text.empty()));
+            return stopping || next || (nextRelayout && doc) ||
+                   (results.size()<5 && doc && (!desired.empty() || !query.text.empty()));
         });
         if(stopping)return;
         auto opening=std::move(next);next.reset();
-        bool scanning=!opening && desired.empty();
+        std::optional<RelayoutRequest> relayoutReq;
+        if(!opening && nextRelayout){
+            relayoutReq=std::move(nextRelayout);nextRelayout.reset();
+        }
+        bool scanning=!opening && !relayoutReq && desired.empty();
         Query q=scanning ? query : Query{};
         Result r;
         r.generation=generation;
         interrupt=false;
-        if(!opening && !scanning){
+        if(!opening && !relayoutReq && !scanning){
             current=desired.front();
             desired.erase(desired.begin());
             r.key=*current;
@@ -504,10 +597,25 @@ void Worker::run(){
                 if(opening->path.empty()){
                     r.event=Event::Closed;
                 }else{
-                    if(!fonts)fonts=std::make_unique<Fonts>();
+                    if(!fonts)fonts=std::make_unique<FontCatalog>();
                     candidate=std::make_unique<Document>();
-                    r.code=candidate->load(opening->path,opening->password,fonts->get(),ctrl);
+                    auto f=fonts->get(opening->flow.style.cjkFont,opening->flow.style.latinFont);
+                    r.code=candidate->load(opening->path,opening->password,f,opening->flow,ctrl);
                     if(r.code==EXR_OK){r.event=Event::Opened;r.book=candidate->book;}
+                }
+            }else if(relayoutReq){
+                r.event=Event::Reflowed;
+                r.relayoutId=relayoutReq->id;
+                r.colorOnly=relayoutReq->colorOnly;
+                r.bookmarks=std::move(relayoutReq->bookmarks);
+                if(relayoutReq->colorOnly && doc->recolor(relayoutReq->flow,r.book)){
+                    r.code=EXR_OK;
+                }else{
+                    r.colorOnly=false;
+                    if(!fonts)fonts=std::make_unique<FontCatalog>();
+                    auto f=fonts->get(relayoutReq->flow.style.cjkFont,relayoutReq->flow.style.latinFont);
+                    r.code=doc->relayout(relayoutReq->flow,f,relayoutReq->anchor,ctrl,
+                                         r.targetPage,r.targetFrac,r.bookmarks,r.book);
                 }
             }else if(scanning){
                 r.event=Event::Matches;

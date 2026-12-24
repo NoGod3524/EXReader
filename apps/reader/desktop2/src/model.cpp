@@ -5,7 +5,9 @@
 namespace desk {
 namespace {
 constexpr unsigned stateVersion=0x45585004;
+constexpr unsigned typoVersion=0x45585401;
 constexpr size_t maxRecords=48;
+constexpr size_t maxFlowEntries=256;
 constexpr size_t maxBookmarks=4096;
 template<class T>void put(std::ostream &s,const T &v){s.write(reinterpret_cast<const char*>(&v),sizeof(v));}
 template<class T>T readValue(std::istream &in){
@@ -13,6 +15,195 @@ template<class T>T readValue(std::istream &in){
     if(!in.read(reinterpret_cast<char*>(&value),sizeof(value)))throw std::runtime_error("truncated state");
     return value;
 }
+void writeString(std::ostream &s,const wstring &w){
+    auto u=utf8(w);
+    put(s,unsigned(u.size()));
+    if(!u.empty())s.write(u.data(),u.size());
+}
+wstring readString(std::istream &in,size_t maxLen=131072){
+    auto n=readValue<unsigned>(in);
+    if(n>maxLen)throw std::runtime_error("string too long");
+    if(!n)return {};
+    string buf(n,0);
+    if(!in.read(buf.data(),n) || buf.find('\0')!=string::npos)throw std::runtime_error("bad string");
+    return fromUTF8(buf.data(),n);
+}
+void writeFlowStyle(std::ostream &s,const FlowStyle &fs){
+    put(s,fs.cjkFont);put(s,fs.latinFont);
+    put(s,fs.fontSize);put(s,fs.lineHeight);put(s,fs.paraSpacing);
+    put(s,fs.marginH);put(s,fs.marginV);put(s,fs.indent);
+    put(s,int(fs.theme));put(s,fs.customBg);put(s,fs.customInk);
+    unsigned flags=(fs.publisherCss?1u:0u)|(fs.embeddedFonts?2u:0u);
+    put(s,flags);put(s,int(fs.align));put(s,int(fs.mode));
+}
+FlowStyle readFlowStyle(std::istream &in){
+    FlowStyle fs;
+    fs.cjkFont=readValue<int>(in);fs.latinFont=readValue<int>(in);
+    fs.fontSize=readValue<float>(in);fs.lineHeight=readValue<float>(in);fs.paraSpacing=readValue<float>(in);
+    fs.marginH=readValue<float>(in);fs.marginV=readValue<float>(in);fs.indent=readValue<int>(in);
+    fs.theme=ReaderTheme(readValue<int>(in));fs.customBg=readValue<unsigned>(in);fs.customInk=readValue<unsigned>(in);
+    unsigned flags=readValue<unsigned>(in);
+    fs.publisherCss=(flags&1u)!=0;fs.embeddedFonts=(flags&2u)!=0;
+    fs.align=TextAlignMode(readValue<int>(in));fs.mode=FlowMode(readValue<int>(in));
+    fs.normalize();
+    return fs;
+}
+}
+wstring Settings::flowKey(const fs::path &path)const{
+    return folded(path.wstring());
+}
+FlowStyle Settings::styleFor(const fs::path &path)const{
+    if(!path.empty()){
+        auto it=flowStates.find(flowKey(path));
+        if(it!=flowStates.end() && it->second.hasStyle){
+            FlowStyle s=it->second.style;
+            s.perBook=true;
+            s.normalize();
+            return s;
+        }
+    }
+    FlowStyle g=globalFlow;
+    g.perBook=false;
+    g.normalize();
+    return g;
+}
+void Settings::setStyleFor(const fs::path &path,const FlowStyle &s,bool perBook){
+    FlowStyle clean=s;clean.normalize();clean.perBook=perBook;
+    if(perBook && !path.empty()){
+        auto &st=flowStates[flowKey(path)];
+        st.hasStyle=true;st.style=clean;
+    }else{
+        clean.perBook=false;
+        globalFlow=clean;
+        if(!path.empty()){
+            auto it=flowStates.find(flowKey(path));
+            if(it!=flowStates.end())it->second.hasStyle=false;
+        }
+    }
+}
+void Settings::resetStyleFor(const fs::path &path,bool perBook){
+    if(perBook && !path.empty()){
+        auto it=flowStates.find(flowKey(path));
+        if(it!=flowStates.end())it->second.hasStyle=false;
+    }else{
+        globalFlow=FlowStyle{};
+        globalFlow.perBook=false;
+    }
+}
+FlowBookState *Settings::findFlowState(const fs::path &path){
+    if(path.empty())return nullptr;
+    auto it=flowStates.find(flowKey(path));
+    return it==flowStates.end()?nullptr:&it->second;
+}
+const FlowBookState *Settings::findFlowState(const fs::path &path)const{
+    if(path.empty())return nullptr;
+    auto it=flowStates.find(flowKey(path));
+    return it==flowStates.end()?nullptr:&it->second;
+}
+void Settings::setFlowPos(const fs::path &path,TextPos pos){
+    if(!remember || path.empty() || !pos.valid())return;
+    flowStates[flowKey(path)].pos=pos;
+    if(flowStates.size()>maxFlowEntries){
+        for(auto it=flowStates.begin();it!=flowStates.end() && flowStates.size()>maxFlowEntries;){
+            if(!it->second.hasStyle && it->second.marks.empty() && it->first!=flowKey(path))it=flowStates.erase(it);
+            else ++it;
+        }
+    }
+}
+void Settings::setFlowMarks(const fs::path &path,const vector<FlowBookmark> &marks){
+    if(!remember || path.empty())return;
+    flowStates[flowKey(path)].marks=marks;
+}
+void Settings::eraseFlowHistory(const fs::path &path){
+    if(path.empty())return;
+    auto it=flowStates.find(flowKey(path));
+    if(it==flowStates.end())return;
+    it->second.pos={};it->second.marks.clear();
+    if(!it->second.hasStyle)flowStates.erase(it);
+}
+void Settings::clearAllFlowHistory(){
+    for(auto it=flowStates.begin();it!=flowStates.end();){
+        it->second.pos={};it->second.marks.clear();
+        if(!it->second.hasStyle)it=flowStates.erase(it);
+        else ++it;
+    }
+}
+void Settings::loadTypography(){
+    globalFlow={};flowStates.clear();
+    std::ifstream in(base/L"typography.dat",std::ios::binary);
+    if(!in)return;
+    try{
+        if(readValue<unsigned>(in)!=typoVersion)return;
+        globalFlow=readFlowStyle(in);globalFlow.perBook=false;
+        unsigned count=readValue<unsigned>(in);
+        if(count>maxFlowEntries)return;
+        std::map<wstring,FlowBookState> loaded;
+        for(unsigned i=0;i<count;++i){
+            wstring key=readString(in);
+            FlowBookState st;
+            st.hasStyle=readValue<unsigned>(in)!=0;
+            if(st.hasStyle){st.style=readFlowStyle(in);st.style.perBook=true;}
+            st.pos.part=readValue<int>(in);
+            st.pos.offset=size_t(readValue<u64>(in));
+            if(st.pos.part<-1 || st.pos.part>100000)st.pos={};
+            unsigned mCount=readValue<unsigned>(in);
+            if(mCount>maxBookmarks)return;
+            for(unsigned k=0;k<mCount;++k){
+                FlowBookmark bm;
+                bm.pos.part=readValue<int>(in);
+                bm.pos.offset=size_t(readValue<u64>(in));
+                bm.label=readString(in,512);
+                if(bm.pos.valid() && bm.pos.part<=100000)st.marks.push_back(std::move(bm));
+            }
+            if(!remember){st.pos={};st.marks.clear();}
+            if(!key.empty() && (st.hasStyle || st.pos.valid() || !st.marks.empty()))
+                loaded.emplace(std::move(key),std::move(st));
+        }
+        flowStates=std::move(loaded);
+    }catch(...){flowStates.clear();}
+}
+bool Settings::saveTypography()const{
+    try{
+        fs::create_directories(base);
+        auto temp=base/(L"typography-"+to_wstring(GetCurrentProcessId())+L".tmp");
+        {
+            std::ofstream s(temp,std::ios::binary|std::ios::trunc);
+            if(!s)return false;
+            put(s,typoVersion);
+            writeFlowStyle(s,globalFlow);
+            vector<std::pair<const wstring*,const FlowBookState*>> out;
+            for(const auto &[k,st]:flowStates){
+                bool keepPos=remember && st.pos.valid();
+                bool keepMarks=remember && !st.marks.empty();
+                if(st.hasStyle || keepPos || keepMarks)out.emplace_back(&k,&st);
+                if(out.size()>=maxFlowEntries)break;
+            }
+            put(s,unsigned(out.size()));
+            for(const auto &[k,st]:out){
+                writeString(s,*k);
+                put(s,st->hasStyle?1u:0u);
+                if(st->hasStyle)writeFlowStyle(s,st->style);
+                if(remember && st->pos.valid()){put(s,st->pos.part);put(s,u64(st->pos.offset));}
+                else{put(s,-1);put(s,u64(0));}
+                if(remember){
+                    unsigned mc=unsigned(min<size_t>(st->marks.size(),maxBookmarks));
+                    put(s,mc);
+                    for(unsigned j=0;j<mc;++j){
+                        put(s,st->marks[j].pos.part);
+                        put(s,u64(st->marks[j].pos.offset));
+                        writeString(s,st->marks[j].label);
+                    }
+                }else put(s,0u);
+            }
+            s.close();
+            if(!s){DeleteFileW(temp.c_str());return false;}
+        }
+        auto dest=base/L"typography.dat";
+        if(!MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
+            DeleteFileW(temp.c_str());return false;
+        }
+        return true;
+    }catch(...){return false;}
 }
 int Settings::index(const fs::path &path)const{
     for(size_t i=0;i<items.size();i++)
@@ -60,6 +251,7 @@ void Settings::load(){
         dark=flags&1;sidebar=flags&2;remember=flags&4;
         if(remember)items=std::move(records);
     }catch(...){items.clear();}
+    loadTypography();
 }
 bool Settings::save()const{
     // Replace a complete record set atomically. The PDF itself is never a write target.
@@ -95,7 +287,11 @@ double Scroll::position(float mouse,float grip,bool horiz)const{
     return travel>0 ? limit()*clamp((mouse-start-grip)/travel,0.f,1.f) : 0.;
 }
 App::App(fs::path folder,bool headless):testing(headless),settings(folder),library(folder),
-    guide(applicationRoot()/L"assets"/L"EXReader 阅读指南.pdf"){}
+    guide(applicationRoot()/L"assets"/L"EXReader 阅读指南.pdf"),
+    assetsFontsDir(applicationRoot()/L"assets"/L"fonts"){
+    wchar_t winDir[MAX_PATH+1]{};
+    if(GetWindowsDirectoryW(winDir,MAX_PATH))sysFontsDir=fs::path(winDir)/L"Fonts";
+}
 App::~App(){
     libWorker.reset();
     worker.reset();
@@ -114,23 +310,145 @@ void App::remember(){
     record.fraction=clamp(a.y,0.f,1.f);record.pan=clamp(a.x,0.f,1.f);
     record.pages=doc->total();record.size=doc->bytes;record.stamp=doc->stamp;
     settings.update(record);
+    if(flowDoc() && settings.remember){
+        auto pos=currentTextPos();
+        if(pos.valid())settings.setFlowPos(doc->path,pos);
+        settings.setFlowMarks(doc->path,flowMarks);
+    }
     if(library.recordProgress(doc->path,current,doc->total(),settings.remember))queueLibSave();
 }
 void App::save(){
     if(hwnd)KillTimer(hwnd,3);
     remember();
-    if(savePending && !settings.save())notice(L"阅读记录未保存，请检查本地目录的写入权限。",3600);
+    bool ok=settings.save();
+    bool okTypo=settings.saveTypography();
+    if(savePending && (!ok || !okTypo))notice(L"阅读记录未保存，请检查本地目录的写入权限。",3600);
     savePending=false;
 }
 void App::forgetImages(){images.clear();}
 void App::resetDisplay(){
     forgetImages();tileEdges.clear();texts.clear();matches.clear();inView.clear();jumps.clear();selection={};
     searchEdit={};pageEdit={};passwordEdit={};matches.clear();searching=false;query.clear();
-    ++findToken;
+    customBgEdit={};customInkEdit={};customColorError.clear();
+    ++findToken;++relayoutToken;reflowing=false;relayoutQueued=false;
+    if(hwnd)KillTimer(hwnd,8);
+    flowMarks.clear();
     activeMatch=-1;findPending=false;matchScan=0;matchSkipped=0;
     pages.clear();totalHeight=0;widest=0;offsetX=0;offsetY=0;sidebarY=0;
     thumbnailFocus=-1;current=0;panMode=false;tab=Tab::Pages;drag=Drag::None;
     if(hwnd){setEntry(Edit::Search,L"");setEntry(Edit::Password,L"");}
+}
+FlowParams App::currentFlowParams(const FlowStyle &s)const{
+    float availW=W>0?W:(1336.f);
+    float availH=H>0?H:(838.f);
+    bool showSide=(settings.sidebar || tab==Tab::Search) && availW>=700.f;
+    float sideW=showSide ? (tab==Tab::Search ? clamp(availW*.255f,246.f,342.f) :
+                            clamp(availW*.184f,206.f,270.f)) : 0.f;
+    float vw=max(260.f,availW-sideW);
+    float vh=max(280.f,availH-86.f);
+    float pw=clamp(std::floor((vw-32.f)/8.f)*8.f,240.f,980.f);
+    float ph=clamp(std::floor((vh-24.f)/8.f)*8.f,260.f,1400.f);
+    return {s,pw,ph,max(1.f,dpi)};
+}
+TextPos App::currentTextPos()const{
+    if(!flowDoc() || current<0 || current>=doc->total())return {};
+    const auto &p=doc->pages[current];
+    if(p.part<0)return {};
+    size_t off=p.textStart;
+    if(!flowPaged() && !pages.empty() && current<int(pages.size()) && p.textEnd>p.textStart){
+        float topY=float(pages[current].top-offsetY);
+        if(topY<-12.f){
+            float frac=clamp((-topY)/max(1.f,pages[current].h),0.f,.95f);
+            off=p.textStart+size_t(double(p.textEnd-p.textStart)*frac);
+            if(off>=p.textEnd)off=p.textEnd-1;
+        }
+    }
+    return {p.part,off};
+}
+void App::syncFlowMarksPages(){
+    if(!flowDoc())return;
+    record.marks.clear();
+    for(auto &bm:flowMarks){
+        int best=0,lastInPart=-1;bool matched=false;
+        for(int i=0;i<doc->total();++i){
+            const auto &p=doc->pages[i];
+            if(p.part==bm.pos.part){
+                lastInPart=i;
+                if(bm.pos.offset>=p.textStart && bm.pos.offset<p.textEnd){best=i;matched=true;break;}
+                if(bm.pos.offset==p.textStart && p.textStart==p.textEnd){best=i;matched=true;break;}
+            }else if(p.part>bm.pos.part && lastInPart<0){best=i;matched=true;break;}
+        }
+        if(!matched && lastInPart>=0)best=lastInPart;
+        bm.page=best;
+        record.marks.insert(best);
+    }
+}
+void App::scheduleRelayout(bool colorOnly,bool immediate){
+    if(!flowDoc() || busy || !worker)return;
+    if(immediate || colorOnly){
+        if(hwnd)KillTimer(hwnd,8);
+        relayoutQueued=false;
+        reflowing=true;
+        relayoutToken=worker->relayout(currentFlowParams(),currentTextPos(),flowMarks,colorOnly);
+        redraw();
+    }else{
+        relayoutQueued=true;
+        reflowing=true;
+        if(hwnd)SetTimer(hwnd,8,120,nullptr);
+        redraw();
+    }
+}
+void App::applyFlowStyle(const FlowStyle &next,bool savePref,bool immediate){
+    FlowStyle clean=next;clean.normalize();
+    bool layoutChanged=!clean.sameLayout(activeFlow);
+    bool colorChanged=(clean.theme!=activeFlow.theme || clean.customBg!=activeFlow.customBg ||
+                       clean.customInk!=activeFlow.customInk);
+    bool modeChanged=(clean.mode!=activeFlow.mode);
+    activeFlow=clean;
+    if(savePref && doc){
+        settings.setStyleFor(doc->path,activeFlow,typoScopeBook);
+        activeFlow.perBook=typoScopeBook;
+        queueSave();
+    }
+    if(!flowDoc()){redraw();return;}
+    if(layoutChanged){
+        scheduleRelayout(false,immediate);
+    }else if(colorChanged){
+        scheduleRelayout(true,true);
+    }else if(modeChanged){
+        recompute();
+        jump(current,false);
+        redraw();
+    }else{
+        redraw();
+    }
+}
+void App::resetFlowStyle(){
+    if(!doc){settings.resetStyleFor({},false);queueSave();redraw();return;}
+    if(typoScopeBook){
+        settings.resetStyleFor(doc->path,true);
+        typoScopeBook=false;
+        activeFlow=settings.styleFor(doc->path);
+    }else{
+        settings.resetStyleFor({},false);
+        activeFlow=settings.styleFor(doc->path);
+    }
+    queueSave();
+    scheduleRelayout(false,true);
+    notice(typoScopeBook?L"已恢复本书样式":L"已恢复默认排版样式",1800);
+}
+void App::toggleFlowMode(){
+    if(!flowDoc())return;
+    FlowStyle next=activeFlow;
+    next.mode=next.mode==FlowMode::Scroll?FlowMode::Paged:FlowMode::Scroll;
+    applyFlowStyle(next,true,true);
+    notice(next.mode==FlowMode::Paged?L"已切换到翻页阅读":L"已切换到滚动阅读",1400);
+}
+void App::stepFlowFontSize(int delta){
+    if(!flowDoc())return;
+    FlowStyle next=activeFlow;
+    next.fontSize=clamp(next.fontSize+float(delta),12.f,34.f);
+    if(std::fabs(next.fontSize-activeFlow.fontSize)>.01f)applyFlowStyle(next,true,false);
 }
 void App::open(const fs::path &path,const wstring &password){
     if(busy || path.empty())return;
@@ -144,7 +462,14 @@ void App::open(const fs::path &path,const wstring &password){
     setPopup(Popup::None);
     busy=true;opening=std::move(full);lastError.clear();infoTip.clear();
     wrongPass=!password.empty();failedCode=EXR_OK;
-    generation=worker->open(opening,password);
+    auto fmt=formatOf(opening);
+    FlowParams fp{};
+    if(fmt && !isFixed(fmt->kind)){
+        activeFlow=settings.styleFor(opening);
+        typoScopeBook=activeFlow.perBook;
+        fp=currentFlowParams(activeFlow);
+    }
+    generation=worker->open(opening,password,fp);
     redraw();
 }
 void App::opened(shared_ptr<Book> b){
@@ -156,6 +481,36 @@ void App::opened(shared_ptr<Book> b){
         record=settings.items[found];record.pages=doc->total();
         record.page=clamp(record.page,0,doc->total()-1);
         record.marks.erase(record.marks.lower_bound(doc->total()),record.marks.end());
+    }
+    if(flowDoc()){
+        activeFlow=settings.styleFor(doc->path);
+        typoScopeBook=activeFlow.perBook;
+        if(auto st=settings.findFlowState(doc->path)){
+            flowMarks=st->marks;
+            syncFlowMarksPages();
+            if(st->pos.valid()){
+                int best=0,lastInPart=-1;bool matched=false;
+                for(int i=0;i<doc->total();++i){
+                    const auto &p=doc->pages[i];
+                    if(p.part==st->pos.part){
+                        lastInPart=i;
+                        if(st->pos.offset>=p.textStart && st->pos.offset<p.textEnd){best=i;matched=true;break;}
+                        if(st->pos.offset==p.textStart && p.textStart==p.textEnd){best=i;matched=true;break;}
+                    }else if(p.part>st->pos.part && lastInPart<0){best=i;matched=true;break;}
+                }
+                if(!matched && lastInPart>=0)best=lastInPart;
+                record.page=best;
+                record.fraction=0.f;
+                found=max(found,0);
+            }
+        }else if(!record.marks.empty()){
+            for(int mp:record.marks){
+                if(mp>=0 && mp<doc->total()){
+                    const auto &p=doc->pages[mp];
+                    if(p.part>=0)flowMarks.push_back({{p.part,p.textStart},mp,{}});
+                }
+            }
+        }
     }
     current=record.page;
     recompute();
@@ -184,6 +539,35 @@ void App::collect(){
         if(r.generation!=generation)continue;
         switch(r.event){
         case Event::Opened:opened(std::move(r.book));break;
+        case Event::Reflowed:
+            if(r.relayoutId!=relayoutToken)break;
+            reflowing=false;
+            if(r.code==EXR_OK && r.book){
+                bool wasSearch=(tab==Tab::Search && !query.empty());
+                doc=std::move(r.book);
+                record.pages=doc->total();
+                forgetImages();texts.clear();tileEdges.clear();selection={};
+                if(r.colorOnly){
+                    // Keep exact page index, bookmarks, search matches intact!
+                }else{
+                    flowMarks=std::move(r.bookmarks);
+                    syncFlowMarksPages();
+                    current=clamp(r.targetPage,0,doc->total()-1);
+                    record.page=current;
+                    record.fraction=clamp(r.targetFrac,0.f,1.f);
+                    recompute();
+                    jump(current,false);
+                    sideFocus();
+                    if(wasSearch){
+                        ++findToken;matches.clear();activeMatch=-1;matchScan=0;matchSkipped=0;
+                        searching=true;worker->search(query,findToken);
+                    }
+                }
+                buildWindowTitle();queueSave();
+            }else if(r.code!=EXR_CANCELLED && r.code!=EXR_OK){
+                notice(L"重新排版失败。"+messageFor(r.code),3200);
+            }
+            break;
         case Event::Failed:
             busy=false;failedCode=r.code;
             if(r.code==EXR_PASSWORD){reveal=false;setPopup(Popup::Password);}
@@ -266,6 +650,13 @@ void App::schedule(){
     trim();
 }
 float App::zoomFor(const Paper &p)const{
+    if(flowDoc()){
+        float availW=max(80.f,viewport.width()-28.f);
+        float availH=max(80.f,viewport.height()-20.f);
+        float fx=availW/max(float(p.width),.01f);
+        float fy=availH/max(float(p.height),.01f);
+        return clamp(flowPaged()?min(fx,fy):min(fx,1.f),.2f,4.f);
+    }
     float w=p.w(record.rotation),h=p.h(record.rotation);
     float available=max(80.f,viewport.width()-54.f);
     float factor=record.zoom==Zoom::Free?record.ratio*96.f/72.f:available/max(w,.01f);
@@ -315,6 +706,14 @@ void App::reflow(){
 }
 void App::zoom(Zoom mode,float ratio,Point at){
     if(!doc)return;
+    if(flowDoc()){
+        if(mode==Zoom::Free){
+            FlowStyle next=activeFlow;
+            next.fontSize=clamp(std::round(ratio*18.f),12.f,34.f);
+            applyFlowStyle(next,true,false);
+        }
+        return;
+    }
     auto a=anchor(at);
     if(a.page<0)return;
     record.zoom=mode;
@@ -325,6 +724,7 @@ void App::zoom(Zoom mode,float ratio,Point at){
 }
 void App::zoomBy(int dir,Point at){
     if(!doc)return;
+    if(flowDoc()){stepFlowFontSize(dir>0?1:-1);return;}
     const float stops[]={.10f,.125f,.16f,.20f,.25f,.33f,.4f,.5f,.6f,.67f,.75f,.85f,.9f,1,
                          1.1f,1.25f,1.5f,1.75f,2,2.5f,3,4,5,6,8};
     float old=actualRatio();
@@ -334,7 +734,7 @@ void App::zoomBy(int dir,Point at){
     zoom(Zoom::Free,value,at);
 }
 void App::rotate(){
-    if(!doc)return;
+    if(!doc || flowDoc())return;
     auto a=anchor(center());
     record.rotation=(record.rotation+1)%4;
     reflow(center(),{current,1-a.y,a.x});
@@ -349,13 +749,18 @@ int App::pageAt(double y)const{
 int App::visibleFirst()const{return max(0,pageAt(offsetY)-1);}
 Rect App::paperRect(int page)const{
     auto &p=pages[page];
-    float x=viewport.l+(max(viewport.width(),widest)-p.w)/2-offsetX;
-    // Snap the origin, viewport and raster to the same physical pixel grid.
-    // The SDK rounds the scaled page up, so preserve that last partial row.
     auto &paper=doc->pages[page];
     double px=ceil(min(10000000.,paper.width*p.scale*dpi));
     double py=ceil(min(10000000.,paper.height*(px/paper.width)));
     if(record.rotation&1)std::swap(px,py);
+    if(flowPaged() && page==current){
+        float cx=viewport.l+(viewport.width()-float(px)/dpi)*.5f;
+        float cy=viewport.t+(viewport.height()-float(py)/dpi)*.5f;
+        return box(roundf(cx*dpi)/dpi,roundf(cy*dpi)/dpi,float(px)/dpi,float(py)/dpi);
+    }
+    float x=viewport.l+(max(viewport.width(),widest)-p.w)/2-offsetX;
+    // Snap the origin, viewport and raster to the same physical pixel grid.
+    // The SDK rounds the scaled page up, so preserve that last partial row.
     float y=viewport.t+float(p.top-offsetY);
     return box(roundf(x*dpi)/dpi,roundf(y*dpi)/dpi,float(px)/dpi,float(py)/dpi);
 }
@@ -423,8 +828,10 @@ void App::adjustSide(double amount){
 void App::toggleSide(bool force){
     if(!doc)return;
     if(tab==Tab::Search && !force){endSearch();return;}
+    bool was=visibleSidebar;
     settings.sidebar=force||!settings.sidebar;
     reflow();sideFocus();queueSave();redraw();
+    if(flowDoc() && was!=visibleSidebar)scheduleRelayout(false,false);
 }
 void App::chooseTab(Tab next){
     if(!doc)return;
@@ -433,6 +840,24 @@ void App::chooseTab(Tab next){
 }
 void App::bookmark(int n){
     if(!doc || n<0 || n>=doc->total())return;
+    if(flowDoc()){
+        auto it=std::find_if(flowMarks.begin(),flowMarks.end(),[&](const FlowBookmark &bm){return bm.page==n;});
+        if(it!=flowMarks.end()){
+            flowMarks.erase(it);
+            syncFlowMarksPages();
+            notice(L"已移除第 "+to_wstring(n+1)+L" 页的书签");
+        }else if(flowMarks.size()<maxBookmarks){
+            const auto &p=doc->pages[n];
+            wstring snip;
+            auto tx=texts.find(n);
+            if(tx!=texts.end() && tx->second.text)snip=oneLine(tx->second.text->plain,24);
+            flowMarks.push_back({{p.part,p.textStart},n,std::move(snip)});
+            std::sort(flowMarks.begin(),flowMarks.end(),[](const FlowBookmark &a,const FlowBookmark &b){return a.pos<b.pos;});
+            syncFlowMarksPages();
+            notice((settings.remember?L"已添加书签":L"临时书签 · 已关闭阅读记录")+wstring(L" · 第 ")+to_wstring(n+1)+L" 页");
+        }else notice(L"本书的书签数量已到上限");
+        queueSave();redraw();return;
+    }
     if(record.marks.erase(n))notice(L"已移除第 "+to_wstring(n+1)+L" 页的书签");
     else if(record.marks.size()<maxBookmarks){
         record.marks.insert(n);
@@ -442,10 +867,12 @@ void App::bookmark(int n){
 }
 void App::beginSearch(){
     if(!doc)return;
+    bool was=visibleSidebar;
     if(tab!=Tab::Search){
         sidebarWasOpen=settings.sidebar;
         priorTab=tab;tab=Tab::Search;sidebarY=0;
         reflow();sideFocus();
+        if(flowDoc() && was!=visibleSidebar)scheduleRelayout(false,false);
     }
     requestEdit(Edit::Search);
     redraw();
@@ -460,9 +887,11 @@ void App::find(const wstring &needle){
 }
 void App::endSearch(){
     if(tab!=Tab::Search)return;
+    bool was=visibleSidebar;
     if(hwnd)KillTimer(hwnd,4);
     clearFocus();setEntry(Edit::Search,L"");find({});
     tab=priorTab;sidebarY=0;settings.sidebar=sidebarWasOpen;reflow();sideFocus();redraw();
+    if(flowDoc() && was!=visibleSidebar)scheduleRelayout(false,false);
 }
 void App::goMatch(int index,bool move){
     int n=int(matches.size());if(!n || !doc)return;
@@ -499,7 +928,7 @@ std::optional<Range> App::selected(int page)const{
 }
 Caret App::hitText(Point p,bool precise)const{
     if(!doc || !viewport.has(p))return {};
-    int i=pageAt(offsetY+p.y-viewport.t);
+    int i=flowPaged()?current:pageAt(offsetY+p.y-viewport.t);
     if(precise && !paperRect(i).has(p))return {};
     auto t=texts.find(i);
     if(t==texts.end() || !t->second.text)return {};
@@ -507,7 +936,7 @@ Caret App::hitText(Point p,bool precise)const{
 }
 const Link *App::hitLink(Point point)const{
     if(!doc || !viewport.has(point))return nullptr;
-    int i=pageAt(offsetY+point.y-viewport.t);
+    int i=flowPaged()?current:pageAt(offsetY+point.y-viewport.t);
     auto t=texts.find(i);if(t==texts.end() || !t->second.text)return nullptr;
     auto p=paperPoint(i,point);
     for(auto &link:t->second.text->links)if(link.area.has(p))return &link;

@@ -28,7 +28,8 @@ enum class Icon {
     Prev,Next,Up,Down,Plus,Minus,Rotate,Fit,Width,Clock,Close,Full,ExitFull,
     Pages,Outline,Book,Hand,Arrow,Go,Globe,Check,Copy,Info,Trash,Keyboard,File,
     Select,Corner,Pin,Eye,EyeOff,Folder,Chevron,Lock,Warning,Undo,
-    Star,StarFilled,Tag,Series,PlusFolder,Sort,Edit,Refresh,Library,Filter,External
+    Star,StarFilled,Tag,Series,PlusFolder,Sort,Edit,Refresh,Library,Filter,External,
+    Typography,ScrollMode,PagedMode,Reset
 };
 enum class Align {Left,Center,Right};
 class Draw {

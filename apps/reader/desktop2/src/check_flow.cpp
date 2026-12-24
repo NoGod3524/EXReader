@@ -1,0 +1,582 @@
+// SPDX-License-Identifier: MIT
+#include "app.h"
+#include <cstring>
+
+namespace desk {
+namespace {
+// Minimal deterministic ZIP writer (STORED entries) for genuine synthetic EPUB test fixtures.
+uint32_t crc32(const void *data, size_t len) {
+    const auto *p = static_cast<const uchar *>(data);
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= p[i];
+        for (int b = 0; b < 8; ++b)
+            crc = (crc >> 1) ^ (crc & 1u ? 0xedb88320u : 0u);
+    }
+    return ~crc;
+}
+
+void writeU16(string &out, uint16_t v) {
+    out.push_back(char(v & 0xffu));
+    out.push_back(char((v >> 8) & 0xffu));
+}
+void writeU32(string &out, uint32_t v) {
+    for (int i = 0; i < 4; ++i) out.push_back(char((v >> (i * 8)) & 0xffu));
+}
+
+bool writeEpub(const fs::path &dest, const vector<std::pair<string, string>> &files) {
+    string archive, central;
+    for (const auto &[name, body] : files) {
+        uint32_t offset = uint32_t(archive.size());
+        uint32_t crc = crc32(body.data(), body.size());
+        uint32_t sz = uint32_t(body.size());
+        writeU32(archive, 0x04034b50u);
+        writeU16(archive, 20);
+        writeU16(archive, 0);
+        writeU16(archive, 0); // STORED
+        writeU16(archive, 0);
+        writeU16(archive, 0);
+        writeU32(archive, crc);
+        writeU32(archive, sz);
+        writeU32(archive, sz);
+        writeU16(archive, uint16_t(name.size()));
+        writeU16(archive, 0);
+        archive += name;
+        archive += body;
+
+        writeU32(central, 0x02014b50u);
+        writeU16(central, 20);
+        writeU16(central, 20);
+        writeU16(central, 0);
+        writeU16(central, 0);
+        writeU16(central, 0);
+        writeU16(central, 0);
+        writeU32(central, crc);
+        writeU32(central, sz);
+        writeU32(central, sz);
+        writeU16(central, uint16_t(name.size()));
+        writeU16(central, 0);
+        writeU16(central, 0);
+        writeU16(central, 0);
+        writeU16(central, 0);
+        writeU32(central, 0);
+        writeU32(central, offset);
+        central += name;
+    }
+    uint32_t cdOffset = uint32_t(archive.size());
+    archive += central;
+    writeU32(archive, 0x06054b50u);
+    writeU16(archive, 0);
+    writeU16(archive, 0);
+    writeU16(archive, uint16_t(files.size()));
+    writeU16(archive, uint16_t(files.size()));
+    writeU32(archive, uint32_t(central.size()));
+    writeU32(archive, cdOffset);
+    writeU16(archive, 0);
+
+    fs::create_directories(dest.parent_path());
+    std::ofstream f(dest, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(archive.data(), std::streamsize(archive.size()));
+    return bool(f);
+}
+
+fs::path createLongCjkLatinEpub(const fs::path &dir) {
+    string cjkPara =
+        "<p>阅读是一座随身携带的避难所。在安静的午后打开一本排版舒朗的电子书，"
+        "文字仿佛有了呼吸与节奏。合理的字号、舒展的行距与柔和的纸感背景，"
+        "能让长篇中文阅读变得更加轻松自然。EXReader 通过原生排版引擎实时重排文字，"
+        "而不是简单地缩放位图图片。</p>\n";
+    string latinPara =
+        "<p>Good typography honors content. When readers adjust font size, line height, "
+        "paragraph spacing, margins, or first-line indentation, every line genuinely reflows "
+        "across chapters while preserving the exact reading position and bookmarks.</p>\n";
+
+    string ch1 =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>第一章 排版之美</title>"
+        "<link rel=\"stylesheet\" href=\"style.css\"/></head><body>"
+        "<h1>第一章 排版之美</h1>"
+        "<p class=\"lead\">本章测试中英文混排、出版商样式与跨章节跳转："
+        "<a href=\"ch2.xhtml#sec-target\">前往第二章锚点</a>，"
+        "或访问 <a href=\"https://example.org/reader\">外部网页链接</a>。</p>";
+    for (int i = 0; i < 18; ++i) ch1 += (i % 3 == 1) ? latinPara : cjkPara;
+    ch1 += "</body></html>";
+
+    string ch2 =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>第二章 主题与舒适度</title>"
+        "<link rel=\"stylesheet\" href=\"style.css\"/></head><body>"
+        "<h1>第二章 主题与舒适度</h1>"
+        "<h2 id=\"sec-target\">护眼与夜间主题</h2>"
+        "<p>ANCHOR-MARKER-2026：这是用于验证重排后位置与书签保持稳定的唯一锚点段落。</p>"
+        "<blockquote>在纸感、日间、护眼、夜间以及自定义配色之间切换时，背景与墨色实时更新。</blockquote>";
+    for (int i = 0; i < 20; ++i) ch2 += (i % 2 == 0) ? cjkPara : latinPara;
+    ch2 += "</body></html>";
+
+    string ch3 =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>第三章 长期阅读与检索</title>"
+        "<link rel=\"stylesheet\" href=\"style.css\"/></head><body>"
+        "<h1>第三章 长期阅读与检索</h1>";
+    for (int i = 0; i < 18; ++i) ch3 += (i % 3 == 0) ? latinPara : cjkPara;
+    ch3 += "</body></html>";
+
+    string css =
+        "body { background-color: #ffffff; color: #222222; }\n"
+        ".lead { color: #005588; }\n"
+        "blockquote { margin-left: 1.5em; color: #444444; }\n";
+
+    string opf =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">"
+        "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+        "<dc:identifier id=\"uid\">urn:exreader:test:m3</dc:identifier>"
+        "<dc:title>EXReader 排版测试长书</dc:title>"
+        "<dc:language>zh-CN</dc:language></metadata>"
+        "<manifest>"
+        "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>"
+        "<item id=\"css\" href=\"style.css\" media-type=\"text/css\"/>"
+        "<item id=\"c1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "<item id=\"c2\" href=\"ch2.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "<item id=\"c3\" href=\"ch3.xhtml\" media-type=\"application/xhtml+xml\"/>"
+        "</manifest><spine>"
+        "<itemref idref=\"c1\"/><itemref idref=\"c2\"/><itemref idref=\"c3\"/>"
+        "</spine></package>";
+
+    string nav =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">"
+        "<head><title>目录</title></head><body><nav epub:type=\"toc\"><ol>"
+        "<li><a href=\"ch1.xhtml\">第一章 排版之美</a></li>"
+        "<li><a href=\"ch2.xhtml\">第二章 主题与舒适度</a></li>"
+        "<li><a href=\"ch2.xhtml#sec-target\">护眼与夜间主题</a></li>"
+        "<li><a href=\"ch3.xhtml\">第三章 长期阅读与检索</a></li>"
+        "</ol></nav></body></html>";
+
+    string container =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>"
+        "</rootfiles></container>";
+
+    auto path = dir / L"cjk-latin-long.epub";
+    vector<std::pair<string, string>> files = {
+        {"mimetype", "application/epub+zip"},
+        {"META-INF/container.xml", container},
+        {"OEBPS/content.opf", opf},
+        {"OEBPS/nav.xhtml", nav},
+        {"OEBPS/style.css", css},
+        {"OEBPS/ch1.xhtml", ch1},
+        {"OEBPS/ch2.xhtml", ch2},
+        {"OEBPS/ch3.xhtml", ch3},
+    };
+    return writeEpub(path, files) ? path : fs::path{};
+}
+
+bool posInsidePage(const Paper &p, const TextPos &pos) {
+    if (p.part != pos.part) return false;
+    return pos.offset >= p.textStart && (pos.offset < p.textEnd || (p.textStart == p.textEnd && pos.offset == p.textStart));
+}
+
+} // namespace
+
+void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream &log,
+                    const std::function<void(bool, const string &)> &checkFn) {
+    auto check = [&](bool passed, const string &label) { checkFn(passed, label); return passed; };
+    // 1. Unit checks on FlowStyle CSS generation, normalization, and color math.
+    {
+        FlowStyle s;
+        s.fontSize = 999.f;
+        s.lineHeight = 0.2f;
+        s.paraSpacing = -5.f;
+        s.marginH = 2.f;
+        s.marginV = 500.f;
+        s.normalize();
+        check(s.fontSize == 34.f && s.lineHeight == 1.2f && s.paraSpacing == 0.f &&
+              s.marginH == 12.f && s.marginV == 100.f,
+              "flow style clamps out-of-range parameters");
+
+        s = FlowStyle{};
+        s.theme = ReaderTheme::Sepia;
+        s.indent = 2;
+        s.align = TextAlignMode::Justify;
+        s.cjkFont = 2;
+        s.latinFont = 1;
+        string css = s.buildUserCSS();
+        check(css.find("letter-spacing") == string::npos &&
+              css.find("text-indent:2em!important") != string::npos &&
+              css.find("text-align:justify!important") != string::npos &&
+              css.find("background-color:transparent!important") != string::npos &&
+              css.find("font-family:\"Georgia\",\"SimSun\"!important") != string::npos,
+              "flow CSS emits only supported SDK properties (no fake letter-spacing)");
+
+        unsigned rgb = 0;
+        check(parseHexColor(L"#102a36", rgb) && rgb == 0x102a36u &&
+              formatHexColor(rgb) == L"#102A36" &&
+              parseHexColor(L"fff", rgb) && rgb == 0xffffffu &&
+              !parseHexColor(L"notcolor", rgb),
+              "custom hex color parsing and formatting");
+        check(contrastRatio(0xffffffu, 0x000000u) > 20.9 &&
+              contrastRatio(0x333333u, 0x333333u) < 1.01,
+              "WCAG contrast ratio calculation");
+    }
+
+    auto epubPath = createLongCjkLatinEpub(out / L"flow-test");
+    if (!check(!epubPath.empty(), "generate synthetic long CJK+Latin EPUB")) return;
+
+    bool prevRemember = settings.remember;
+    bool prevDark = settings.dark;
+    bool prevSidebar = settings.sidebar;
+    settings.remember = true;
+    settings.dark = false;
+    settings.sidebar = true;
+    settings.resetStyleFor({}, false);
+    resize(1336, 838, 1.f);
+
+    // 2. Open long CJK + Latin EPUB and verify zero content loss + internal/external links.
+    open(epubPath);
+    if (!check(settle(40000) && doc && !isFixed(doc->kind) && doc->total() >= 3,
+               "open long CJK+Latin EPUB with real reflow")) return;
+    int pages18 = doc->total();
+    log << "flow cjk-latin pages18=" << pages18 << " src=" << doc->sourceTextBytes
+        << " cov=" << doc->coveredTextBytes << std::endl;
+    check(doc->sourceTextBytes > 1000 && doc->coveredTextBytes == doc->sourceTextBytes,
+          "initial EPUB reflow preserves 100% of source text bytes");
+    check(doc->chapters.size() == 4, "EPUB TOC navigation loaded");
+    check(texts.contains(0) && texts.at(0).text->links.size() >= 1,
+          "EPUB first page extracts clickable links");
+    if (texts.contains(0)) {
+        bool hasInternal = false, hasExternal = false;
+        for (const auto &lk : texts.at(0).text->links) {
+            if (lk.page > 0) hasInternal = true;
+            if (lk.uri.starts_with(L"https://example.org")) hasExternal = true;
+        }
+        check(hasInternal && hasExternal, "EPUB extracts both internal chapter and external HTTPS links");
+        // Click internal link to jump to chapter 2 anchor!
+        for (const auto &lk : texts.at(0).text->links) {
+            if (lk.page > 0) {
+                auto pt = screenPoint(0, {lk.area.cx(), lk.area.cy()});
+                press(pt, 1); release(pt, 1);
+                check(settle(15000) && current == lk.page, "clicking internal EPUB link jumps to target chapter");
+                break;
+            }
+        }
+    }
+    jump(0, false);
+    settle(15000);
+    shot(out / L"flow-01-paper-scroll.png");
+
+    // 3. Open typography panel and screenshot.
+    doAction(Action::TypoOpen);
+    check(popup == Popup::Typography, "open typography panel from action");
+    paint();
+    shot(out / L"flow-02-typo-panel.png");
+    doAction(Action::Cancel);
+
+    // 4. Verify toolbar hit-box non-overlap across 10 widths for flow books.
+    {
+        bool spacing = true;
+        for (int width : {770, 809, 810, 861, 862, 899, 900, 1012, 1120, 1336}) {
+            resize(width, 640, 1.f);
+            paint();
+            bool hasTypo = false, hasSearch = false;
+            for (size_t i = 0; i < hits.size(); ++i) {
+                const auto &item = hits[i];
+                if (item.rect.t >= 56) continue;
+                if (item.act == Action::TypoOpen) hasTypo = true;
+                if (item.act == Action::Search) hasSearch = true;
+                if (item.rect.l < 0 || item.rect.r > W) spacing = false;
+                for (size_t j = i + 1; j < hits.size(); ++j)
+                    if (hits[j].rect.t < 56 && item.rect.intersects(hits[j].rect)) spacing = false;
+            }
+            spacing = spacing && hasTypo && hasSearch;
+        }
+        check(spacing, "no flow toolbar hit-box overlap across ten widths");
+        resize(1336, 838, 1.f);
+        settle(20000);
+    }
+
+    // 5. Real reflow test: font size 18 -> 26 increases page count & preserves text + anchor + bookmark!
+    int ch2Start = doc->chapters.size() > 1 ? doc->chapters[1].page : 1;
+    jump(ch2Start, false);
+    settle(15000);
+    TextPos anchorPos = {doc->pages[current].part, doc->pages[current].textStart};
+    key('B', true, false, false);
+    check(flowMarks.size() == 1 && flowMarks[0].pos == anchorPos, "add text-offset bookmark on flow book");
+
+    // Change font size, line height, margin, indent, align, fonts -> REAL reflow!
+    FlowStyle big = activeFlow;
+    big.fontSize = 26.f;
+    big.lineHeight = 2.0f;
+    big.paraSpacing = 1.0f;
+    big.marginH = 72.f;
+    big.indent = 2;
+    big.align = TextAlignMode::Justify;
+    if (fontOptionAvailable(findCjkFont(2), assetsFontsDir, sysFontsDir)) big.cjkFont = 2; // SimSun
+    if (fontOptionAvailable(findLatinFont(1), assetsFontsDir, sysFontsDir)) big.latinFont = 1; // Georgia
+    applyFlowStyle(big, true, true);
+    check(settle(30000) && doc->total() > pages18, "larger font/spacing/margin triggers real SDK reflow");
+    check(doc->sourceTextBytes > 0 && doc->coveredTextBytes == doc->sourceTextBytes,
+          "no silent content loss after typography reflow");
+    check(posInsidePage(doc->pages[current], anchorPos),
+          "reading position preserved by chapter/text offset across reflow");
+    check(flowMarks.size() == 1 && posInsidePage(doc->pages[flowMarks[0].page], anchorPos),
+          "bookmark relocated accurately to new page across reflow");
+
+    // Toggle publisher CSS off & back on.
+    big.publisherCss = false;
+    applyFlowStyle(big, true, true);
+    check(settle(25000) && doc->coveredTextBytes == doc->sourceTextBytes,
+          "disable publisher CSS reflows cleanly without content loss");
+    big.publisherCss = true;
+    applyFlowStyle(big, true, true);
+    settle(25000);
+
+    // 6. Themes: Sepia, Dark (with panel open), Custom! Jump to anchor section (rich text).
+    int secTargetPage = doc->chapters.size() > 2 ? doc->chapters[2].page : ch2Start;
+    jump(secTargetPage, false);
+    settle(15000);
+    big.theme = ReaderTheme::Sepia;
+    big.fontSize = 19.f;
+    big.lineHeight = 1.7f;
+    big.marginH = 48.f;
+    applyFlowStyle(big, true, true);
+    check(settle(25000), "apply Sepia theme");
+    shot(out / L"flow-03-sepia.png");
+
+    big.theme = ReaderTheme::Dark;
+    applyFlowStyle(big, true, true);
+    check(settle(25000), "apply Dark theme");
+    doAction(Action::TypoOpen);
+    paint();
+    shot(out / L"flow-04-dark-panel.png");
+    doAction(Action::Cancel);
+
+    big.theme = ReaderTheme::Custom;
+    big.customBg = 0x102a36u;
+    big.customInk = 0xe9e2d0u;
+    applyFlowStyle(big, true, true);
+    check(settle(25000), "apply Custom theme");
+    doAction(Action::TypoOpen);
+    paint();
+    shot(out / L"flow-05-custom.png");
+    doAction(Action::Cancel);
+
+    // 7. Paged mode toggle via Ctrl+M and page-at-a-time navigation.
+    key('M', true, false, false);
+    check(flowPaged(), "Ctrl+M switches to paged reading mode");
+    int beforePaged = current;
+    key(VK_RIGHT, false, false, false);
+    check(settle(15000) && current == min(doc->total() - 1, beforePaged + 1),
+          "paged mode advances one page on Right arrow");
+    key(VK_LEFT, false, false, false);
+    check(settle(15000) && current == beforePaged,
+          "paged mode steps back one page on Left arrow");
+    shot(out / L"flow-06-paged.png");
+
+    // 8. Search across reflow!
+    beginSearch();
+    find(L"ANCHOR-MARKER-2026");
+    check(settle(30000) && matches.size() == 1 && !matchSkipped,
+          "search finds unique marker across reflowed EPUB");
+    int foundBefore = matches[0].page;
+    FlowStyle smaller = activeFlow;
+    smaller.fontSize = 14.f;
+    smaller.lineHeight = 1.4f;
+    applyFlowStyle(smaller, true, true);
+    check(settle(30000) && !matches.empty() && matches[0].page <= foundBefore,
+          "active search re-indexes cleanly after reflow");
+    endSearch();
+
+    // 9. Rapid repeated style changes under load!
+    for (float sz : {20.f, 24.f, 28.f, 16.f, 22.f, 30.f, 18.f}) {
+        FlowStyle burst = activeFlow;
+        burst.fontSize = sz;
+        applyFlowStyle(burst, true, false);
+    }
+    FlowStyle finalBurst = activeFlow;
+    finalBurst.fontSize = 21.f;
+    finalBurst.theme = ReaderTheme::Paper;
+    finalBurst.mode = FlowMode::Scroll;
+    applyFlowStyle(finalBurst, true, false);
+    check(settle(35000) && !reflowing && int(activeFlow.fontSize + .5f) == 21 &&
+          doc->coveredTextBytes == doc->sourceTextBytes,
+          "rapid repeated typography changes settle cleanly with zero loss");
+
+    // 10. Per-book vs global persistence across close & reload!
+    typoScopeBook = true;
+    FlowStyle bookStyle = activeFlow;
+    bookStyle.theme = ReaderTheme::Sepia;
+    bookStyle.fontSize = 23.f;
+    bookStyle.perBook = true;
+    settings.setStyleFor(epubPath, bookStyle, true);
+    activeFlow = bookStyle;
+    settings.globalFlow = FlowStyle{}; // global remains Paper / 18 px
+    TextPos savedPos = currentTextPos();
+    savePending = true;
+    save();
+    closeBook();
+    settle(10000);
+
+    settings.globalFlow = FlowStyle{};
+    settings.flowStates.clear();
+    settings.loadTypography();
+    auto reloadedBook = settings.styleFor(epubPath);
+    check(reloadedBook.perBook && reloadedBook.theme == ReaderTheme::Sepia &&
+          int(reloadedBook.fontSize + .5f) == 23 &&
+          settings.globalFlow.theme == ReaderTheme::Paper &&
+          int(settings.globalFlow.fontSize + .5f) == 18,
+          "per-book and global typography preferences persist independently");
+
+    open(epubPath);
+    check(settle(30000) && doc && activeFlow.theme == ReaderTheme::Sepia &&
+          int(activeFlow.fontSize + .5f) == 23 &&
+          posInsidePage(doc->pages[current], savedPos) &&
+          flowMarks.size() == 1,
+          "reopening EPUB restores per-book style, text offset position and bookmark");
+
+    // 11. Narrow & High DPI real reflow!
+    int normalPages = doc->total();
+    resize(810, 520, 1.f);
+    check(settle(30000) && doc->total() > normalPages, "narrow window genuinely reflows to more pages");
+    shot(out / L"flow-07-narrow.png");
+
+    resize(1698, 1062, 1.5f);
+    check(settle(30000) && doc->coveredTextBytes == doc->sourceTextBytes,
+          "high DPI 150% reflows cleanly");
+    shot(out / L"flow-08-high-dpi.png");
+
+    // Reset back to default style.
+    doAction(Action::TypoReset);
+    check(settle(25000) && !typoScopeBook && int(activeFlow.fontSize + .5f) == 18,
+          "reset clears per-book override and restores default style");
+    closeBook();
+    settle(5000);
+
+    // 12. Real RTL EPUB test (Arabic/Hebrew) if fixtures available.
+    if (!fixtures.empty()) {
+        auto rtlBook = fixtures / L"rtl" / L"arabic-journey.epub";
+        if (fs::exists(rtlBook)) {
+            resize(1336, 838, 1.f);
+            open(rtlBook);
+            if (check(settle(30000) && doc && doc->rtl, "open Arabic RTL EPUB and detect RTL progression")) {
+                int p0 = current;
+                if (doc->total() > 1) {
+                    key(VK_LEFT, false, false, false);
+                    check(settle(15000) && current == p0 + 1, "RTL EPUB Left arrow advances reading order");
+                }
+                shot(out / L"flow-09-rtl-arabic.png");
+                closeBook();
+                settle(5000);
+            }
+        }
+        auto heBook = fixtures / L"rtl" / L"hebrew-journey.epub";
+        if (fs::exists(heBook)) {
+            open(heBook);
+            check(settle(30000) && doc && doc->rtl, "open Hebrew RTL EPUB and detect RTL progression");
+            closeBook();
+            settle(5000);
+        }
+        // 13. Real long book (pg2701.epub - Moby Dick) performance & stability!
+        std::error_code mobyEc;
+        auto moby = fs::absolute(fixtures / L".." / L"reading_real_e1" / L"inputs" / L"pg2701.epub", mobyEc).lexically_normal();
+        if (!mobyEc && fs::exists(moby)) {
+            auto t0 = GetTickCount64();
+            open(moby);
+            if (check(settle(60000) && doc && doc->total() > 50,
+                      "open real long EPUB (Moby Dick) cleanly")) {
+                jump(doc->total() / 3, false);
+                settle(15000);
+                TextPos mobyAnchor = currentTextPos();
+                int mobyPages18 = doc->total();
+                FlowStyle mStyle = activeFlow;
+                mStyle.fontSize = 24.f;
+                applyFlowStyle(mStyle, false, true);
+                auto t1 = GetTickCount64();
+                bool ok = settle(90000);
+                auto elapsed = GetTickCount64() - t1;
+                (void)t0;
+                log << "moby reflow ok=" << ok << " p18=" << mobyPages18 << " p24=" << doc->total()
+                    << " elapsed=" << elapsed << "ms anchor=" << mobyAnchor.part << ":" << mobyAnchor.offset
+                    << " landed=" << current << "[" << doc->pages[current].part << ":"
+                    << doc->pages[current].textStart << ".." << doc->pages[current].textEnd << "]" << std::endl;
+                check(ok && doc->total() > mobyPages18 && posInsidePage(doc->pages[current], mobyAnchor),
+                      "real long EPUB reflows with preserved reading position");
+                closeBook();
+                settle(5000);
+                // Leave Moby Dick clean so main acceptance opens it at page 0 (cover thumbnail check).
+                settings.eraseFlowHistory(moby);
+                int recIdx = settings.index(moby);
+                if (recIdx >= 0) settings.items.erase(settings.items.begin() + recIdx);
+            }
+        }
+    }
+
+    settings.remember = prevRemember;
+    settings.dark = prevDark;
+    settings.sidebar = prevSidebar;
+    settings.resetStyleFor({}, false);
+    settings.saveTypography();
+    resize(1336, 838, 1.f);
+}
+
+void App::checkNativeFlow(const fs::path &out, const std::function<void(bool, const string &)> &checkFn) {
+    auto check = [&](bool passed, const string &label) { checkFn(passed, label); return passed; };
+    if (!quietNative || testing || hwnd) throw std::logic_error("wrong test mode");
+    HWND w = createMainWindow(GetModuleHandleW(nullptr));
+    if (!w) { check(false, "native flow window creation"); return; }
+    auto close = [](HWND window) { if (IsWindow(window)) DestroyWindow(window); };
+    std::unique_ptr<std::remove_pointer_t<HWND>, decltype(close)> guard(w, close);
+    RECT r{};
+    GetClientRect(w, &r);
+    SendMessageW(w, WM_SIZE, SIZE_RESTORED, MAKELPARAM(r.right, r.bottom));
+
+    // Reuse the synthetic EPUB in the private test output directory.
+    auto epub = createLongCjkLatinEpub(out / L"native-flow-tmp");
+    if (!check(!epub.empty(), "native flow create EPUB")) return;
+    open(epub);
+    if (!check(settle(30000) && doc && !isFixed(doc->kind), "native flow open EPUB")) {
+        std::error_code ec; fs::remove_all(epub.parent_path(), ec);
+        return;
+    }
+    SendMessageW(w, WM_PAINT, 0, 0);
+    // Open typography panel with real Ctrl+T shortcut.
+    key('T', true, false, false);
+    SendMessageW(w, WM_PAINT, 0, 0);
+    check(popup == Popup::Typography, "native Ctrl+T opens typography panel");
+
+    // Select Custom theme and drive real Win32 EDIT controls for hex colors!
+    doAction(Action::TypoTheme, int(ReaderTheme::Custom));
+    SendMessageW(w, WM_PAINT, 0, 0);
+    // In quietNative mode child windows intentionally remain hidden (no focus stealing);
+    // verify real EDIT HWNDs exist and panel laid out valid input bounds.
+    check(IsWindow(edits[int(Edit::CustomBg)]) && IsWindow(edits[int(Edit::CustomInk)]) &&
+          customBgEdit.width() > 30.f && customInkEdit.width() > 30.f &&
+          !IsWindowVisible(edits[int(Edit::CustomBg)]),
+          "native custom hex Win32 EDIT controls created and laid out invisibly");
+
+    SetWindowTextW(edits[int(Edit::CustomBg)], L"#18222B");
+    SetWindowTextW(edits[int(Edit::CustomInk)], L"#E6E1D6");
+    SendMessageW(edits[int(Edit::CustomInk)], WM_KEYDOWN, VK_RETURN, 0);
+    check(settle(20000) && activeFlow.customBg == 0x18222bu && activeFlow.customInk == 0xe6e1d6u,
+          "native Win32 hex EDIT Enter applies custom theme colors");
+
+    // Invalid hex color rejected with visible error message.
+    SetWindowTextW(edits[int(Edit::CustomBg)], L"ZZZZZZ");
+    SendMessageW(edits[int(Edit::CustomBg)], WM_KEYDOWN, VK_RETURN, 0);
+    check(!customColorError.empty() && activeFlow.customBg == 0x18222bu,
+          "native Win32 hex EDIT rejects invalid color without clobbering");
+
+    // Close panel via Escape.
+    SendMessageW(w, WM_KEYDOWN, VK_ESCAPE, 0);
+    SendMessageW(w, WM_PAINT, 0, 0);
+    check(popup == Popup::None && !IsWindowVisible(edits[int(Edit::CustomBg)]),
+          "native Escape closes typography panel and hides EDIT controls");
+
+    closeBook();
+    std::error_code ec;
+    fs::remove_all(epub.parent_path(), ec);
+}
+
+} // namespace desk

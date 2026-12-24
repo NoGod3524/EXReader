@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #include <exr/pdf.h>
+#include "flow_style.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -105,6 +106,9 @@ struct Paper {
     std::array<double,6> matrix{1,0,0,1,0,0};
     wstring label;
     bool usable=true;
+    // Reflowable page source range (normalized UTF-8 bytes in part); unused for fixed docs.
+    int part=-1;
+    size_t textStart=0,textEnd=0;
     float w(int rotation) const { return float(rotation%2 ? height : width); }
     float h(int rotation) const { return float(rotation%2 ? width : height); }
     // Render and hit-test in the same already-cropped, unit-scale viewport.
@@ -121,10 +125,12 @@ struct Book {
     exr_format kind=EXR_PDF;
     wstring title;
     u64 bytes=0,stamp=0;
-    bool locked=false,canCopy=true;
+    bool locked=false,canCopy=true,rtl=false;
     int fontCount=0;
     vector<Paper> pages;
     vector<Chapter> chapters;
+    FlowParams flowParams{};
+    size_t sourceTextBytes=0,coveredTextBytes=0;
     int total() const {return int(pages.size());}
 };
 struct Glyph {
@@ -158,21 +164,24 @@ struct Pixels {
     unsigned width=0,height=0;
     vector<uchar> bytes; // premultiplied BGRA
 };
-enum class Event { Opened, Failed, Rendered, Extracted, Matches, Closed };
+enum class Event { Opened, Failed, Rendered, Extracted, Matches, Closed, Reflowed };
 struct Result {
     Event event=Event::Failed;
-    u64 generation=0,search=0;
+    u64 generation=0,search=0,relayoutId=0;
     exr_status code=EXR_OK;
     Key key;
     shared_ptr<Book> book;
     shared_ptr<PageText> text;
     Pixels image;
     vector<Match> matches;
+    vector<FlowBookmark> bookmarks;
+    int targetPage=0;
+    float targetFrac=0.f;
     int scanned=0,unreadable=0,smallerEdge=0;
-    bool complete=false,capped=false;
+    bool complete=false,capped=false,colorOnly=false;
 };
 class Document;
-class Fonts;
+class FontCatalog;
 exr_font *createFallbackFont();
 
 // One worker owns every EXReader object. Replacing the desired render list
@@ -182,19 +191,28 @@ class Worker {
         fs::path path;
         string password;
         u64 generation;
+        FlowParams flow;
+    };
+    struct RelayoutRequest {
+        FlowParams flow;
+        TextPos anchor;
+        vector<FlowBookmark> bookmarks;
+        u64 generation=0,id=0;
+        bool colorOnly=false;
     };
     struct Query {wstring text;int page=0,hits=0,skipped=0;u64 token=0;};
     std::mutex gate;
     std::condition_variable cv;
     HWND window;
     std::optional<OpenRequest> next;
+    std::optional<RelayoutRequest> nextRelayout;
     vector<Key> desired;
     std::optional<Key> current;
     std::deque<Result> results;
     Query query;
     bool stopping=false;
     std::atomic<bool> interrupt{false};
-    u64 generation=0;
+    u64 generation=0,relayoutSeq=0;
     std::thread thread;
     void run();
     void wake();
@@ -203,7 +221,8 @@ public:
     Worker(const Worker&)=delete;
     Worker &operator=(const Worker&)=delete;
     ~Worker();
-    u64 open(const fs::path &path,const wstring &password=L"");
+    u64 open(const fs::path &path,const wstring &password=L"",const FlowParams &flow={});
+    u64 relayout(const FlowParams &flow,TextPos anchor,vector<FlowBookmark> bookmarks,bool colorOnly=false);
     void request(vector<Key> jobs);
     void search(const wstring &text,u64 token);
     std::deque<Result> take();
