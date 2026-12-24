@@ -164,7 +164,7 @@ final class AppModel: ObservableObject {
                     }
                 }
                 _ = try? bridge.save()
-                let cloudRows = (try? catalog.shelf(query: "", anchor: nil))?.filter { $0.sdkID == 0 } ?? []
+                let cloudRows = Self.loadCloudBooks(from: catalog)
                 DispatchQueue.main.async {
                     self.runtime = runtime
                     self.covers = cachedCovers
@@ -842,10 +842,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private static func loadCloudBooks(from catalog: HostCatalog) -> [HostShelfBook] {
+        do {
+            return try catalog.shelf(query: "", anchor: nil).filter { $0.sdkID == 0 }
+        } catch {
+            return []
+        }
+    }
+
     func refreshCloudBooks() {
         guard let runtime else { return }
         engineQueue.async {
-            let rows = (try? runtime.catalog.shelf(query: "", anchor: nil))?.filter { $0.sdkID == 0 } ?? []
+            let rows = Self.loadCloudBooks(from: runtime.catalog)
             DispatchQueue.main.async {
                 self.cloudBooks = rows
             }

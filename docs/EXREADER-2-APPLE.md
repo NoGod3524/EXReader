@@ -31,7 +31,7 @@ Apple 2.0 客户端是一个真实原生应用工程，位于 `apps/reader/apple
 工作流 `.github/workflows/exreader-2-apple.yml` 触发条件：推送到 `codex/desktop-2.0` 且改动相关路径，或手动 `workflow_dispatch`；权限仅 `contents: read`，checkout `persist-credentials: false`，无 secrets、自托管 runner、发布/部署、定时任务或自动提交，带并发组与超时。所有构建逻辑使用 Bash + CMake + 原生 Xcode 工具（`xcrun swiftc/clang++/actool/iconutil/lipo/codesign/simctl`），没有新增 Python 代码。
 
 1. `portable`（ubuntu-latest）：校验 SDK 3.42.0、脚本 Bash 语法，CMake 构建并 `ctest` 运行共享 C++20 核心测试。
-2. `macos`（macos-15）：CMake 构建 EXReader 3.42.0 SDK + 公开产品模块（universal `arm64;x86_64`），构建 C++ 核心、Objective-C++ 桥和 Swift 双架构切片并 `lipo` 成 universal `.app`，App Sandbox ad-hoc 签名；校验图标/资源/字体/许可/链接；在真实 macOS 应用上执行两阶段验证。
+2. `macos`（macos-15）：CMake 分别构建 EXReader 3.42.0 SDK + 公开产品模块的 `arm64` 与 `x86_64` 独立前缀（`x86_64` 启用 `-DWEBP_ENABLE_SIMD=OFF` 保持 WebP 完整解码并避开 Xcode 16.4 macOS SDK `math.h` 的 `_Float16` 冲突，不改 SDK 源码也不禁用任何格式），使用 `lipo` 合并为 universal 前缀并逐库校验双架构；再构建 C++ 核心、Objective-C++ 桥和 Swift 双架构切片并 `lipo` 成 universal `.app`，App Sandbox ad-hoc 签名；校验图标/资源/字体/许可/链接；在真实 macOS 应用上执行两阶段验证。
 3. `ios-sdk`（macos-15，矩阵 `iphonesimulator` / `iphoneos`）：CMake 交叉编译 arm64 iPhoneOS 或当前 runner 架构的 iOS Simulator SDK 与产品模块，作为内部 handoff artifact（保留 1 天）。
 4. `ios-test`（macos-15，矩阵 `iphone` / `ipad`，依赖 `portable` + `ios-sdk`）：构建 iOS Simulator `.app`，启动对应 iPhone/iPad 模拟器并安装，执行两阶段真实应用验证，采集命名 PNG 截图与报告。
 5. `ios-device`（macos-15，依赖 `ios-sdk`）：构建通用 arm64 `iphoneos` `.app`，生成未签名 `.ipa` 与 `.xcarchive`，校验结构、架构、Info.plist 与无 `_CodeSignature`。
