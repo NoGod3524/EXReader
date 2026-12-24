@@ -657,8 +657,8 @@ public final class ExReader2ContractTest extends Instrumentation {
             }
             require(winAnn != null && "iii".equals(winAnn.pageLabel)
                     && "Intro".equals(winAnn.chapter)
-                    && "before".equals(winAnn.prefix)
-                    && "after".equals(winAnn.suffix)
+                    && "before ".equals(winAnn.prefix)
+                    && " after".equals(winAnn.suffix)
                     && winAnn.spanCount == 1,
                     "windows note spans/context applied into DataStore");
 
@@ -692,8 +692,8 @@ public final class ExReader2ContractTest extends Instrumentation {
                     && "purple".equals(note.getString("color"))
                     && "iii".equals(note.getString("pageLabel"))
                     && "Intro".equals(note.getString("chapter"))
-                    && "before".equals(note.getString("prefix"))
-                    && "after".equals(note.getString("suffix"))
+                    && "before ".equals(note.getString("prefix"))
+                    && " after".equals(note.getString("suffix"))
                     && note.getJSONArray("spans").length() == 1,
                     "windows note spans/context preserved across Android edit");
         }
@@ -790,7 +790,7 @@ public final class ExReader2ContractTest extends Instrumentation {
             while (in.read(one) == 1) {
                 int c = one[0] & 0xFF;
                 headerBuf.write(c);
-                if (c == '\n' && (matched == 1 || matched == 3)) break;
+                if (c == '\n' && matched == 3) break;
                 if (c == '\r' && (matched == 0 || matched == 2)) matched++;
                 else if (c == '\n' && matched == 1) matched = 2;
                 else matched = 0;
