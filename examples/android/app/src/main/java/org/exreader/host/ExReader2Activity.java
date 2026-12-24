@@ -2763,7 +2763,7 @@ public final class ExReader2Activity extends Activity
     }
 
     private File writeExportFile(String content, String name) throws Exception {
-        File directory = new File(getFilesDir(), "client2/exports");
+        File directory = new File(getFilesDir().getCanonicalFile(), "client2/exports");
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("无法创建导出目录");
         File target = new File(directory, name);
         File temp = new File(directory, name + ".tmp");
@@ -2804,6 +2804,7 @@ public final class ExReader2Activity extends Activity
                         safeStem(title) + "-annotations." + extension,
                         "json".equals(extension) ? "application/json" : "text/markdown"));
             } catch (Throwable error) {
+                Log.w(TAG, "annotation export failed", error);
                 postUi(() -> setGlobalStatus("导出标注失败：" + errorText(error)));
             }
         });
@@ -2820,6 +2821,7 @@ public final class ExReader2Activity extends Activity
                 postUi(() -> launchSaveDocument(file, "exreader2-stats." + extension,
                         "json".equals(extension) ? "application/json" : "text/markdown"));
             } catch (Throwable error) {
+                Log.w(TAG, "stats export failed", error);
                 postUi(() -> setGlobalStatus("导出统计失败：" + errorText(error)));
             }
         });
@@ -2835,7 +2837,12 @@ public final class ExReader2Activity extends Activity
             startActivityForResult(intent, REQUEST_CREATE);
         } catch (ActivityNotFoundException error) {
             pendingExport = null;
+            Log.w(TAG, "no document provider for " + mime, error);
             setGlobalStatus("系统没有可用的文件保存位置，私有导出文件保留");
+        } catch (RuntimeException error) {
+            pendingExport = null;
+            Log.w(TAG, "document creation failed for " + mime, error);
+            setGlobalStatus("无法打开系统保存位置：" + errorText(error));
         }
     }
 
@@ -2863,8 +2870,16 @@ public final class ExReader2Activity extends Activity
         setGlobalStatus("正在准备《" + book.title + "》的原件…");
         worker.execute(() -> {
             try {
-                File directory = new File(getFilesDir(), "client2/original-export");
+                // Android's app-files alias contains a symlink component on some images
+                // (e.g. /data/user/0 <-> /data/data). The original-export module walks
+                // every component with O_NOFOLLOW, so hand it the canonical app-owned path.
+                File files = getFilesDir().getCanonicalFile();
+                File directory = new File(files, "client2/original-export");
                 if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("无法创建原件导出目录");
+                directory = directory.getCanonicalFile();
+                if (!directory.getPath().startsWith(files.getPath() + File.separator)) {
+                    throw new IOException("原件导出目录不在应用私有目录");
+                }
                 HostTask task = new HostTask(() -> destroyed);
                 NativeOriginalExport.Result result = NativeOriginalExport.export(
                         store.nativeLibrary().checked(), new long[]{book.sdkId},
@@ -2879,12 +2894,14 @@ public final class ExReader2Activity extends Activity
                     throw new IOException("未形成原件" + (reason.isEmpty() ? "" : "：" + reason));
                 }
                 final File source = saved;
+                Log.i(TAG, "original export ready format=" + book.format + " bytes=" + source.length());
                 postUi(() -> {
                     setGlobalStatus("原件已准备，可选择位置另存");
                     launchSaveDocument(source, safeStem(book.title) + "." + book.format,
                             mimeForFormat(book.format));
                 });
             } catch (Throwable error) {
+                Log.w(TAG, "original export failed", error);
                 postUi(() -> setGlobalStatus("导出原件失败：" + errorText(error)));
             }
         });
@@ -2913,6 +2930,7 @@ public final class ExReader2Activity extends Activity
                         ExReader2Core.Book book = snapshot == null ? null
                                 : snapshot.books.get(activeBookKey);
                         if (book != null) exportOriginal(book);
+                        else setReaderStatus("当前书籍记录不可用");
                     } else showAbout();
                 }).setNegativeButton("关闭", null).show();
     }

@@ -69,6 +69,7 @@ public final class ExReader2WalkthroughTest {
     private final List<String> screenshots = new ArrayList<>();
     private final Map<String, String> titles = new LinkedHashMap<>();
     private String currentCase = "setup";
+    private Throwable lastFailure;
 
     @Test public void walkthrough() throws Throwable {
         device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
@@ -412,6 +413,7 @@ public final class ExReader2WalkthroughTest {
             row.put("elapsed_ms", SystemClock.elapsedRealtime() - start);
             cases.add(row);
         } catch (Throwable error) {
+            lastFailure = error;
             row.put("status", "fail");
             row.put("elapsed_ms", SystemClock.elapsedRealtime() - start);
             row.put("error", String.valueOf(error));
@@ -422,9 +424,28 @@ public final class ExReader2WalkthroughTest {
     }
 
     private void captureFailure() {
+        String base = "failure-" + currentCase;
         try {
-            device.takeScreenshot(new File(evidenceDir, "failure-" + currentCase + ".png"));
-            device.dumpWindowHierarchy(new File(evidenceDir, "failure-" + currentCase + ".xml"));
+            device.takeScreenshot(new File(evidenceDir, base + ".png"));
+        } catch (Throwable ignored) { }
+        try {
+            device.dumpWindowHierarchy(new File(evidenceDir, base + ".xml"));
+        } catch (Throwable ignored) { }
+        try {
+            StringBuilder diagnostics = new StringBuilder();
+            diagnostics.append("case=").append(currentCase).append('\n');
+            diagnostics.append("reader_status=").append(text("ex2_reader_status")).append('\n');
+            diagnostics.append("shelf_status=").append(text("ex2_shelf_status")).append('\n');
+            if (lastFailure != null) {
+                diagnostics.append("exception=\n")
+                        .append(android.util.Log.getStackTraceString(lastFailure)).append('\n');
+            }
+            try {
+                diagnostics.append("resumed_activity=\n").append(device.executeShellCommand(
+                        "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'"));
+            } catch (Throwable ignored) { }
+            Files.write(new File(evidenceDir, base + "-diagnostics.txt").toPath(),
+                    diagnostics.toString().getBytes(StandardCharsets.UTF_8));
         } catch (Throwable ignored) { }
     }
 
@@ -557,14 +578,18 @@ public final class ExReader2WalkthroughTest {
                     || device.hasObject(By.pkg("com.google.android.documentsui"))) return;
             SystemClock.sleep(200);
         }
-        throw new AssertionError("system document picker did not open");
+        throw new AssertionError("system document picker did not open; reader_status="
+                + text("ex2_reader_status") + "; shelf_status=" + text("ex2_shelf_status"));
     }
 
     private void leavePicker() {
-        for (int attempt = 0; attempt < 5; attempt++) {
+        for (int attempt = 0; attempt < 6; attempt++) {
             if (device.hasObject(By.pkg(APP))) return;
             device.pressBack();
-            SystemClock.sleep(600);
+            if (Boolean.TRUE.equals(device.wait(Until.hasObject(By.pkg(APP)), 2500))) {
+                device.waitForIdle();
+                return;
+            }
         }
         assertTrue("system document picker did not close", device.hasObject(By.pkg(APP)));
     }

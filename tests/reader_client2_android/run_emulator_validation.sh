@@ -249,6 +249,30 @@ if adb shell test -d "${REMOTE_UI_EVIDENCE}/shots" >/dev/null 2>&1; then
   adb pull "${REMOTE_UI_EVIDENCE}/shots/." "${EVIDENCE}/ui-shots/" \
     >> "${EVIDENCE}/adb-pull-ui.txt" 2>&1 || true
 fi
+mkdir -p "${EVIDENCE}/ui-failure"
+if adb shell test -d "${REMOTE_UI_EVIDENCE}" >/dev/null 2>&1; then
+  {
+    adb shell ls -1 "${REMOTE_UI_EVIDENCE}" 2>/dev/null | tr -d '\r' || true
+  } > "${EVIDENCE}/ui-evidence-listing.txt"
+  while IFS= read -r entry; do
+    case "${entry}" in
+      ''|validation.json|shots) continue ;;
+      *[!A-Za-z0-9._-]*) continue ;;
+    esac
+    adb pull "${REMOTE_UI_EVIDENCE}/${entry}" "${EVIDENCE}/ui-failure/${entry}" \
+      >> "${EVIDENCE}/adb-pull-ui.txt" 2>&1 || true
+  done < "${EVIDENCE}/ui-evidence-listing.txt"
+fi
+if [ "${ui_exit}" != "0" ]; then
+  adb exec-out screencap -p > "${EVIDENCE}/ui-failure/device-screen.png" 2>/dev/null || true
+  adb shell uiautomator dump /sdcard/exreader-ui-failure.xml \
+    > "${EVIDENCE}/ui-failure/uiautomator-dump.txt" 2>&1 || true
+  adb pull /sdcard/exreader-ui-failure.xml \
+    "${EVIDENCE}/ui-failure/device-window-hierarchy.xml" \
+    >> "${EVIDENCE}/ui-failure/uiautomator-dump.txt" 2>&1 || true
+  adb shell dumpsys activity activities \
+    > "${EVIDENCE}/ui-failure/dumpsys-activities.txt" 2>&1 || true
+fi
 
 adb exec-out run-as "${APP_PACKAGE}" cat "${EXPORT_DIR}/annotations.md" \
   > "${EVIDENCE}/annotations-export.md" 2>/dev/null || true
@@ -257,6 +281,10 @@ adb exec-out run-as "${APP_PACKAGE}" cat "${EXPORT_DIR}/annotations.json" \
 adb shell run-as "${APP_PACKAGE}" ls "${ORIGINAL_DIR}" \
   > "${EVIDENCE}/original-export.txt" 2>&1 || true
 adb logcat -d > "${EVIDENCE}/logcat.txt" 2>&1 || true
+{
+  adb logcat -d -v threadtime 2>/dev/null || true
+} | grep -E ' (EXR2|EXRHost|TestRunner|AndroidRuntime|ActivityTaskManager|ActivityManager) *:|PickActivity|DocumentsUI' \
+  > "${EVIDENCE}/app-focused-log.txt" || true
 {
   echo "api=$(adb shell getprop ro.build.version.sdk | tr -d '\r' || true)"
   echo "abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r' || true)"
