@@ -1,0 +1,21 @@
+[package]
+name = "exreader-formats"
+description = "Pure-Rust reflow document ingestion (TXT, HTML/XHTML, FB2/FBZ, EPUB2/3, DOCX, RTF, PalmDOC/MOBI/KF8), navigation, media overlays, and exports for EXReader."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+encoding_rs.workspace = true
+exreader-core.workspace = true
+flate2.workspace = true
+roxmltree.workspace = true
+scraper.workspace = true
+zip.workspace = true

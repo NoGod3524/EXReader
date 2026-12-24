@@ -173,3 +173,92 @@ fn cli_info_text_search_links_hit_and_render() {
     let _ = std::fs::remove_file(&tile_png);
     let _ = std::fs::remove_dir(&tmp);
 }
+
+#[test]
+fn cli_reflow_info_text_search_links_and_unsupported_pdf_cmds() {
+    let fixtures = repo_root().join("tests").join("fixtures");
+    for (file, expected_format) in [
+        ("sample.epub", "EPUB"),
+        ("rich.docx", "DOCX"),
+        ("rich.fb2", "FB2"),
+        ("sample.html", "HTML"),
+        ("sample.txt", "TXT"),
+        ("utf16.txt", "TXT"),
+        ("sample.rtf", "RTF"),
+        ("sample.mobi", "MOBI"),
+    ] {
+        let path = fixtures.join(file);
+        let out = Command::new(exreader_bin())
+            .args(["info", path.to_str().unwrap(), "--json"])
+            .output()
+            .unwrap_or_else(|e| panic!("run info {file}: {e}"));
+        assert!(
+            out.status.success(),
+            "{file}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let info: serde_json::Value = serde_json::from_slice(&out.stdout).expect("info json");
+        assert_eq!(info["format"], expected_format, "{file}");
+        assert!(info["text_bytes"].as_u64().unwrap() > 0, "{file}");
+    }
+
+    // text --json on utf16.txt
+    let utf16 = fixtures.join("utf16.txt");
+    let out = Command::new(exreader_bin())
+        .args(["text", utf16.to_str().unwrap(), "--json"])
+        .output()
+        .expect("run text utf16");
+    assert!(out.status.success());
+    let text_json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("text json");
+    assert!(
+        text_json["text"]
+            .as_str()
+            .unwrap()
+            .contains("Second paragraph")
+    );
+
+    // search --all --json on rich.docx
+    let docx = fixtures.join("rich.docx");
+    let out = Command::new(exreader_bin())
+        .args([
+            "search",
+            docx.to_str().unwrap(),
+            "list",
+            "-i",
+            "--all",
+            "--json",
+        ])
+        .output()
+        .expect("run search docx");
+    assert!(out.status.success());
+    let hits: serde_json::Value = serde_json::from_slice(&out.stdout).expect("search json");
+    assert!(hits.as_array().unwrap().len() >= 3);
+
+    // links --json on rich.fb2
+    let fb2 = fixtures.join("rich.fb2");
+    let out = Command::new(exreader_bin())
+        .args(["links", fb2.to_str().unwrap(), "--json"])
+        .output()
+        .expect("run links fb2");
+    assert!(out.status.success());
+    let links: serde_json::Value = serde_json::from_slice(&out.stdout).expect("links json");
+    assert_eq!(links.as_array().unwrap().len(), 1);
+    assert_eq!(links[0]["role"], "doc-noteref");
+
+    // render & hit return unsupported error cleanly for reflow inputs
+    let tmp_png = std::env::temp_dir().join("exreader_cli_reflow_unsupported.png");
+    let out = Command::new(exreader_bin())
+        .args(["render", fb2.to_str().unwrap(), tmp_png.to_str().unwrap()])
+        .output()
+        .expect("run render fb2");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("EXR_UNSUPPORTED"));
+    let _ = std::fs::remove_file(&tmp_png);
+
+    let out = Command::new(exreader_bin())
+        .args(["hit", fb2.to_str().unwrap(), "0", "10", "10"])
+        .output()
+        .expect("run hit fb2");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("EXR_UNSUPPORTED"));
+}

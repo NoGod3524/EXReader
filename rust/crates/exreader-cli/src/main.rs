@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MIT
 
 //! EXReader command-line interface (`info`, `text`, `search`, `render`, `links`, `hit`).
+//!
+//! Supports PDF fixed-page documents and all native reflow formats (`TXT`, `HTML`/`XHTML`,
+//! `FB2`/`FBZ`, `EPUB` 2/3, `DOCX`, `RTF`, `MOBI`/`AZW`/`AZW3`/`PRC`/`KF8`).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 use exreader::{
-    ABI_VERSION, Error, FixedDocument, PageAnnotation, PdfDocument, PdfOpenOptions, READING_BIDI,
-    REGION_INVISIBLE, REGION_VERTICAL, RenderOptions, Result, SDK_VERSION, SearchOptions, TileRect,
+    ABI_VERSION, Document, Error, FixedDocument, Format, PageAnnotation, PdfDocument,
+    PdfOpenOptions, READING_BIDI, REGION_INVISIBLE, REGION_VERTICAL, RenderOptions, Result,
+    SDK_VERSION, SearchOptions, TileRect, detect_format, open_document,
 };
 use serde::Serialize;
 
@@ -25,23 +29,23 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print document summary, geometry, metadata, and outline information.
+    /// Print document summary, geometry/structure, metadata, and navigation/outlines.
     Info(InfoArgs),
-    /// Extract page or full-document text (optionally positioned regions, words, or reading order).
+    /// Extract page or full-document text (PDF optionally supports positioned regions/words/reading order).
     Text(TextArgs),
     /// Search text across the document with optional case-folding and Unicode mapping.
     Search(SearchArgs),
-    /// Render a page or viewport tile to PNG (or 24-bit BMP when output ends in .bmp).
+    /// Render a PDF page or viewport tile to PNG (or 24-bit BMP when output ends in .bmp).
     Render(RenderArgs),
-    /// List annotations and resolved links for one page or the entire document.
+    /// List annotations/links for one page/chapter or the entire document.
     Links(LinksArgs),
-    /// Hit-test a native page coordinate `(x, y)` against visible text regions.
+    /// Hit-test a native PDF page coordinate `(x, y)` against visible text regions.
     Hit(HitArgs),
 }
 
 #[derive(Args)]
 struct InfoArgs {
-    /// Input PDF file path.
+    /// Input document file path.
     file: PathBuf,
     /// Optional password for encrypted PDFs.
     #[arg(long)]
@@ -53,21 +57,21 @@ struct InfoArgs {
 
 #[derive(Args)]
 struct TextArgs {
-    /// Input PDF file path.
+    /// Input document file path.
     file: PathBuf,
-    /// Zero-based page index (omit to extract all pages).
+    /// Zero-based page (PDF) or chapter index (reflow); omit for all pages/entire document.
     #[arg(long)]
     page: Option<usize>,
     /// Optional password for encrypted PDFs.
     #[arg(long)]
     password: Option<String>,
-    /// Show positioned glyph/ligature quads.
+    /// Show positioned glyph/ligature quads (PDF only).
     #[arg(long)]
     positioned: bool,
-    /// Show grouped words with quads.
+    /// Show grouped words with quads (PDF only).
     #[arg(long)]
     words: bool,
-    /// Reorder words into geometric reading order (with BiDi).
+    /// Reorder words into geometric reading order with BiDi (PDF only).
     #[arg(long)]
     reading_order: bool,
     /// Emit machine-readable JSON output.
@@ -77,7 +81,7 @@ struct TextArgs {
 
 #[derive(Args)]
 struct SearchArgs {
-    /// Input PDF file path.
+    /// Input document file path.
     file: PathBuf,
     /// UTF-8 query string.
     query: String,
@@ -132,9 +136,9 @@ struct RenderArgs {
 
 #[derive(Args)]
 struct LinksArgs {
-    /// Input PDF file path.
+    /// Input document file path.
     file: PathBuf,
-    /// Zero-based page index (omit for all pages).
+    /// Zero-based page (PDF) or chapter index (reflow); omit for entire document.
     #[arg(long)]
     page: Option<usize>,
     /// Optional password for encrypted PDFs.
@@ -188,12 +192,38 @@ fn run() -> Result<()> {
     }
 }
 
+fn is_pdf_file(path: &Path) -> bool {
+    detect_format(path) == Some(Format::Pdf)
+}
+
+fn format_label(format: Format) -> &'static str {
+    match format {
+        Format::Txt => "TXT",
+        Format::Html => "HTML",
+        Format::Epub => "EPUB",
+        Format::EpubText => "EPUB_TEXT",
+        Format::Fb2 => "FB2",
+        Format::Docx => "DOCX",
+        Format::Rtf => "RTF",
+        Format::Mobi => "MOBI",
+        Format::Pdf => "PDF",
+        Format::Cbz => "CBZ",
+        Format::Ppt => "PPT",
+        Format::Pptx => "PPTX",
+        Format::Custom => "CUSTOM",
+    }
+}
+
 fn open_pdf(file: &Path, password: Option<&str>) -> Result<PdfDocument> {
     let options = PdfOpenOptions {
         password: password.map(str::to_owned),
         interpreter_settings: None,
     };
     PdfDocument::open(file, &options, None)
+}
+
+fn open_reflow(file: &Path) -> Result<Document> {
+    open_document(file)
 }
 
 #[derive(Serialize)]
@@ -245,7 +275,81 @@ struct InfoOutput {
     outlines: Vec<OutlineJson>,
 }
 
+#[derive(Serialize)]
+struct ChapterJson {
+    index: usize,
+    id: String,
+    path: String,
+    in_spine: bool,
+    linear: bool,
+}
+
+#[derive(Serialize)]
+struct ResourceJson {
+    index: usize,
+    id: String,
+    path: String,
+    media_type: String,
+    properties: String,
+}
+
+#[derive(Serialize)]
+struct HeadingJson {
+    level: u8,
+    title: String,
+    chapter: usize,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Serialize)]
+struct TocEntryJson {
+    title: String,
+    level: usize,
+    source: &'static str,
+    part: Option<usize>,
+    fragment: String,
+    offset: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct MediaJson {
+    kind: &'static str,
+    state: &'static str,
+    tag: String,
+    src: String,
+    path: Option<String>,
+    media_type: String,
+    duration_ms: i64,
+    label: String,
+}
+
+#[derive(Serialize)]
+struct ReflowInfoOutput {
+    version: &'static str,
+    abi_version: u32,
+    format: &'static str,
+    title: String,
+    language: Option<String>,
+    page_progression: &'static str,
+    text_bytes: usize,
+    block_count: usize,
+    chapter_count: usize,
+    resource_count: usize,
+    media_count: usize,
+    media_overlay_count: usize,
+    chapters: Vec<ChapterJson>,
+    resources: Vec<ResourceJson>,
+    headings: Vec<HeadingJson>,
+    metadata: Vec<MetadataJson>,
+    toc: Vec<TocEntryJson>,
+    media: Vec<MediaJson>,
+}
+
 fn cmd_info(args: &InfoArgs) -> Result<()> {
+    if !is_pdf_file(&args.file) {
+        return cmd_info_reflow(args);
+    }
     let doc = open_pdf(&args.file, args.password.as_deref())?;
     let pages = doc.pages()?;
     let metadata = doc.load_metadata(None)?;
@@ -330,6 +434,150 @@ fn cmd_info(args: &InfoArgs) -> Result<()> {
     Ok(())
 }
 
+fn cmd_info_reflow(args: &InfoArgs) -> Result<()> {
+    let doc = open_reflow(&args.file)?;
+    let toc = doc.toc();
+    let headings = doc.headings();
+    let progression = match doc.page_progression() {
+        exreader::Direction::Rtl => "rtl",
+        exreader::Direction::Ltr | exreader::Direction::Auto => "ltr",
+    };
+    let output = ReflowInfoOutput {
+        version: SDK_VERSION,
+        abi_version: ABI_VERSION,
+        format: format_label(doc.format()),
+        title: doc.title().to_owned(),
+        language: doc.language().map(str::to_owned),
+        page_progression: progression,
+        text_bytes: doc.text().len(),
+        block_count: doc.blocks().len(),
+        chapter_count: doc.chapters().len(),
+        resource_count: doc.resources().len(),
+        media_count: doc.media().len(),
+        media_overlay_count: doc.media_overlays().len(),
+        chapters: doc
+            .chapters()
+            .iter()
+            .enumerate()
+            .map(|(index, c)| ChapterJson {
+                index,
+                id: c.id.clone(),
+                path: c.path.clone(),
+                in_spine: c.in_spine,
+                linear: c.linear,
+            })
+            .collect(),
+        resources: doc
+            .resources()
+            .iter()
+            .enumerate()
+            .map(|(index, r)| ResourceJson {
+                index,
+                id: r.id.clone(),
+                path: r.path.clone(),
+                media_type: r.media_type.clone(),
+                properties: r.properties.clone(),
+            })
+            .collect(),
+        headings: headings
+            .into_iter()
+            .map(|h| HeadingJson {
+                level: h.level,
+                title: h.title,
+                chapter: h.chapter,
+                start: h.start,
+                end: h.end,
+            })
+            .collect(),
+        metadata: doc
+            .metadata()
+            .iter()
+            .map(|m| MetadataJson {
+                key: m.key.clone(),
+                value: m.value.clone(),
+            })
+            .collect(),
+        toc: toc
+            .into_iter()
+            .map(|t| TocEntryJson {
+                title: t.title,
+                level: t.level,
+                source: match t.source {
+                    exreader::TocSource::Host => "host",
+                    exreader::TocSource::Nav => "nav",
+                    exreader::TocSource::Ncx => "ncx",
+                    exreader::TocSource::Recovered => "recovered",
+                },
+                part: t.target.part,
+                fragment: t.target.fragment,
+                offset: t.target.offset,
+            })
+            .collect(),
+        media: doc
+            .media()
+            .iter()
+            .map(|m| MediaJson {
+                kind: match m.kind {
+                    exreader::MediaKind::Audio => "audio",
+                    exreader::MediaKind::Video => "video",
+                    exreader::MediaKind::Embedded => "embedded",
+                },
+                state: match m.state {
+                    exreader::MediaState::Available => "available",
+                    exreader::MediaState::Missing => "missing",
+                    exreader::MediaState::Unsupported => "unsupported",
+                    exreader::MediaState::Remote => "remote",
+                    exreader::MediaState::NoSource => "no-source",
+                },
+                tag: m.tag.clone(),
+                src: m.src.clone(),
+                path: m.path.clone(),
+                media_type: m.media_type.clone(),
+                duration_ms: m.duration_ms,
+                label: m.label.clone(),
+            })
+            .collect(),
+    };
+    if args.json {
+        let s = serde_json::to_string_pretty(&output)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    } else {
+        println!("Version: {}", output.version);
+        println!("Format: {}", output.format);
+        println!("Title: {}", output.title);
+        if let Some(lang) = &output.language {
+            println!("Language: {lang}");
+        }
+        println!("Progression: {}", output.page_progression);
+        println!(
+            "Chapters: {} | Resources: {} | Blocks: {} | Text bytes: {}",
+            output.chapter_count, output.resource_count, output.block_count, output.text_bytes
+        );
+        println!(
+            "Headings: {} | TOC entries: {} | Media: {} | Overlays: {}",
+            output.headings.len(),
+            output.toc.len(),
+            output.media_count,
+            output.media_overlay_count
+        );
+        if !output.metadata.is_empty() {
+            println!("Metadata:");
+            for m in &output.metadata {
+                println!("  {}: {}", m.key, m.value);
+            }
+        }
+        if !output.toc.is_empty() {
+            println!("TOC:");
+            for item in &output.toc {
+                let indent = "  ".repeat(item.level.saturating_sub(1));
+                println!("  {indent}- {} ({})", item.title, item.source);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct RegionJson {
     start: usize,
@@ -348,6 +596,9 @@ struct PageTextJson {
 }
 
 fn cmd_text(args: &TextArgs) -> Result<()> {
+    if !is_pdf_file(&args.file) {
+        return cmd_text_reflow(args);
+    }
     let doc = open_pdf(&args.file, args.password.as_deref())?;
     let page_indices: Vec<usize> = match args.page {
         Some(p) => vec![p],
@@ -411,6 +662,46 @@ fn cmd_text(args: &TextArgs) -> Result<()> {
     Ok(())
 }
 
+fn cmd_text_reflow(args: &TextArgs) -> Result<()> {
+    if args.positioned || args.words || args.reading_order {
+        return Err(Error::unsupported(
+            "Positioned glyph/word/reading-order extraction applies only to PDF documents",
+        ));
+    }
+    let doc = open_reflow(&args.file)?;
+    let selected_text = if let Some(ch_idx) = args.page {
+        if ch_idx >= doc.chapters().len() {
+            return Err(Error::argument("Chapter index out of range"));
+        }
+        let root = doc.chapters()[ch_idx].root;
+        match (doc.nodes()[root].start, doc.nodes()[root].end) {
+            (Some(s), Some(e)) => &doc.text()[s..e],
+            _ => "",
+        }
+    } else {
+        doc.text()
+    };
+    if args.json {
+        #[derive(Serialize)]
+        struct ReflowTextJson<'a> {
+            format: &'static str,
+            chapter: Option<usize>,
+            text: &'a str,
+        }
+        let out = ReflowTextJson {
+            format: format_label(doc.format()),
+            chapter: args.page,
+            text: selected_text,
+        };
+        let s = serde_json::to_string_pretty(&out)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    } else {
+        println!("{selected_text}");
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 struct SearchMatchJson {
     start: usize,
@@ -421,7 +712,17 @@ struct SearchMatchJson {
     end_offset: usize,
 }
 
+#[derive(Serialize)]
+struct ReflowSearchMatchJson {
+    start: usize,
+    end: usize,
+    snippet: String,
+}
+
 fn cmd_search(args: &SearchArgs) -> Result<()> {
+    if !is_pdf_file(&args.file) {
+        return cmd_search_reflow(args);
+    }
     let doc = open_pdf(&args.file, args.password.as_deref())?;
     let options = SearchOptions {
         case_sensitive: !args.ignore_case,
@@ -463,7 +764,47 @@ fn cmd_search(args: &SearchArgs) -> Result<()> {
     Ok(())
 }
 
+fn cmd_search_reflow(args: &SearchArgs) -> Result<()> {
+    let doc = open_reflow(&args.file)?;
+    let options = SearchOptions {
+        case_sensitive: !args.ignore_case,
+        normalize_unicode: args.normalize,
+    };
+    let matches = if args.all {
+        doc.find_all(&args.query, args.from, options, None)?
+    } else {
+        doc.find_with_options(&args.query, args.from, options, None)?
+            .into_iter()
+            .collect()
+    };
+    if args.json {
+        let out: Vec<ReflowSearchMatchJson> = matches
+            .into_iter()
+            .map(|(start, end)| ReflowSearchMatchJson {
+                start,
+                end,
+                snippet: doc.text()[start..end].to_owned(),
+            })
+            .collect();
+        let s = serde_json::to_string_pretty(&out)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    } else if matches.is_empty() {
+        println!("No matches found.");
+    } else {
+        for (start, end) in matches {
+            println!("match [{start}, {end}) {:?}", &doc.text()[start..end]);
+        }
+    }
+    Ok(())
+}
+
 fn cmd_render(args: &RenderArgs) -> Result<()> {
+    if !is_pdf_file(&args.file) {
+        return Err(Error::unsupported(
+            "Rendering is currently supported only for PDF documents; reflow layout/rendering is planned for the next batch",
+        ));
+    }
     let doc = open_pdf(&args.file, args.password.as_deref())?;
     let page_info = doc.page_at(args.page)?;
     let resolved_scale = match (args.scale, args.width) {
@@ -531,7 +872,23 @@ struct AnnotationJson {
     properties: Vec<MetadataJson>,
 }
 
+#[derive(Serialize)]
+struct ReflowLinkJson {
+    chapter: usize,
+    node: usize,
+    href: String,
+    text: String,
+    role: Option<String>,
+    resource: Option<usize>,
+    target_node: Option<usize>,
+    external: bool,
+    invalid: bool,
+}
+
 fn cmd_links(args: &LinksArgs) -> Result<()> {
+    if !is_pdf_file(&args.file) {
+        return cmd_links_reflow(args);
+    }
     let doc = open_pdf(&args.file, args.password.as_deref())?;
     let page_indices: Vec<usize> = match args.page {
         Some(p) => vec![p],
@@ -556,6 +913,54 @@ fn cmd_links(args: &LinksArgs) -> Result<()> {
                 _ => String::new(),
             };
             println!("page {} [{}] bounds={:?}{target}", r.page, r.kind, r.bounds);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_links_reflow(args: &LinksArgs) -> Result<()> {
+    let doc = open_reflow(&args.file)?;
+    if let Some(ch) = args.page
+        && ch >= doc.chapters().len()
+    {
+        return Err(Error::argument("Chapter index out of range"));
+    }
+    let links: Vec<ReflowLinkJson> = doc
+        .links()
+        .into_iter()
+        .filter(|l| args.page.is_none_or(|p| l.chapter == p))
+        .map(|l| ReflowLinkJson {
+            chapter: l.chapter,
+            node: l.node,
+            href: l.href,
+            text: l.text,
+            role: l.role,
+            resource: l.resource,
+            target_node: l.target_node,
+            external: l.external,
+            invalid: l.invalid,
+        })
+        .collect();
+    if args.json {
+        let s = serde_json::to_string_pretty(&links)
+            .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+        println!("{s}");
+    } else if links.is_empty() {
+        println!("No links found.");
+    } else {
+        for l in links {
+            let state = if l.invalid {
+                "invalid"
+            } else if l.external {
+                "external"
+            } else if l.target_node.is_some() {
+                "resolved-node"
+            } else if l.resource.is_some() {
+                "resolved-resource"
+            } else {
+                "unresolved"
+            };
+            println!("chapter {} [{state}] {:?} -> {}", l.chapter, l.text, l.href);
         }
     }
     Ok(())
@@ -594,6 +999,11 @@ struct HitJson {
 }
 
 fn cmd_hit(args: &HitArgs) -> Result<()> {
+    if !is_pdf_file(&args.file) {
+        return Err(Error::unsupported(
+            "Coordinate hit-testing is supported only for fixed-page PDF documents",
+        ));
+    }
     let doc = open_pdf(&args.file, args.password.as_deref())?;
     let text = doc.page_text(args.page, None)?;
     let hit_idx = text.hit(args.x, args.y, args.max_distance, REGION_INVISIBLE, None)?;

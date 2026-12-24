@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/exreader-core",
     "crates/exreader-pdf",
+    "crates/exreader-formats",
     "crates/exreader",
     "crates/exreader-cli",
 ]
@@ -39,19 +40,25 @@ doc_markdown = "allow"
 [workspace.dependencies]
 exreader-core = { path = "crates/exreader-core" }
 exreader-pdf = { path = "crates/exreader-pdf" }
+exreader-formats = { path = "crates/exreader-formats" }
 exreader = { path = "crates/exreader" }
 
 clap = { version = "4.6", features = ["derive"] }
+crc32fast = "1.5"
+encoding_rs = "0.8"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 hayro = "0.10"
 hayro-interpret = "0.10"
 hayro-syntax = "0.10"
 lopdf = { version = "0.48", default-features = false }
 png = "0.18"
 roxmltree = "0.21"
+scraper = { version = "0.26", default-features = false, features = ["errors"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 unicode-casefold = "0.2"
 unicode-normalization = "0.1"
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
 
 [profile.dev]
 debug = 0

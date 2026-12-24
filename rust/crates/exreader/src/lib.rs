@@ -5,17 +5,28 @@
 //! # Crate layout
 //!
 //! - [`exreader_core`]: core error/status/limit types, byte sources, UTF decoding,
-//!   exact KMP and Unicode-mapped search, anchors, viewport math, bitmap/PNG/BMP,
+//!   exact KMP and Unicode-mapped search, structured reflow document model,
+//!   anchors, W3C Web Annotation JSON, EPUB CFI 1.1, viewport math, bitmap/PNG/BMP,
 //!   and format-independent fixed-page traits.
 //! - [`exreader_pdf`] (feature `pdf`, enabled by default): pure-Rust PDF reader,
 //!   full-page and tile renderer, positioned text extraction, hit testing,
 //!   metadata/XMP, outlines, tagged structure, page labels, and link annotations.
-//!
-//! Planned workspace siblings (`reflow`, `library`, `audio`, `pdf-edit`, `abi`,
-//! and `wasm`) will layer on top of `exreader_core` without inverting dependencies.
+//! - [`exreader_formats`] (feature `formats`, enabled by default): pure-Rust reflow
+//!   decoders (`TXT`, `UTF-16`, `HTML`/`XHTML`, `FB2`/`FBZ`, `EPUB` 2/3, `DOCX`,
+//!   `RTF`, `MOBI`/`KF8`), media/SMIL overlays, strict EPUB validator, and exporters.
 
 pub use exreader_core as core;
+pub use exreader_core::anchor::{Anchor, TextAnnotation};
 pub use exreader_core::bitmap::{Bitmap, PixelFormat};
+pub use exreader_core::cfi::{Cfi, CfiDiagnostic, CfiErrorCode, CfiPoint, CfiRange};
+pub use exreader_core::document::{
+    Attribute, Chapter, ChapterInput, DocNavigation, DocNode, Document, DocumentInput,
+    HeadingEntry, LinkInfo, LinkState, Location, MEDIA_AUTOPLAY, MEDIA_BACKGROUND, MEDIA_CONTROLS,
+    MEDIA_COVER, MEDIA_DURATION_ESTIMATED, MEDIA_HIDDEN, MEDIA_LOOP, MEDIA_MUTED, MediaItem,
+    MediaKind, MediaOverlay, MediaState, NodeInput, NodeKind, OverlayClip, PaginationBlock,
+    PaginationInput, PaginationSpan, Rendition, Resource, ResourceInput, ResourceLoader,
+    SpreadSide, Target, TextBlock, TocEntry, TocSource, parse_viewport,
+};
 pub use exreader_core::error::{Control, Error, Format, Limits, Result, Stage, Status};
 pub use exreader_core::fixed::{
     AnchorMatch, AnchorState, FixedAnchor, FixedDocument, FixedPage, FixedText, LINK_PAGE,
@@ -24,7 +35,7 @@ pub use exreader_core::fixed::{
     RenderOptions, SearchMatch, TextRegion, TileRect,
 };
 pub use exreader_core::source::{ByteSource, CachedByteSource, FileSource, MemorySource};
-pub use exreader_core::text::{MetadataEntry, SearchOptions};
+pub use exreader_core::text::{Direction, MetadataEntry, SearchOptions};
 pub use exreader_core::version::{ABI_VERSION, CORE_VERSION, PDF_VERSION, SDK_VERSION};
 pub use exreader_core::viewport::{PageGeometry, Viewport};
 
@@ -35,4 +46,12 @@ pub use exreader_pdf::{
     PERMIT_ACCESSIBILITY, PERMIT_ANNOTATE, PERMIT_ASSEMBLE, PERMIT_COPY, PERMIT_FILL_FORMS,
     PERMIT_MODIFY, PERMIT_PRINT, PERMIT_PRINT_HIGH_QUALITY, PdfDocument, PdfOpenOptions,
     PdfSecurityInfo, inspect_linearized, parse_xmp,
+};
+
+#[cfg(feature = "formats")]
+pub use exreader_formats as formats;
+#[cfg(feature = "formats")]
+pub use exreader_formats::{
+    detect_format, export_document, export_epub, export_html_bundle, open as open_document,
+    open_memory as open_document_memory, validate_epub, validate_epub_memory,
 };

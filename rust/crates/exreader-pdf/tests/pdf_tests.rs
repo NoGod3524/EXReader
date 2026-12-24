@@ -476,7 +476,52 @@ fn pdf_jpeg_cmyk_renders() {
 }
 
 #[test]
+fn atlas_640px_tile_matches_full_within_antialiasing_tolerance() {
+    let doc = open_sample("atlas.pdf");
+    let page = doc.page_at(0).expect("page 0");
+    let scale = 640.0 / page.geometry.rotated_width();
+    let opts = RenderOptions::default();
+    let tile = TileRect {
+        x: 120,
+        y: 60,
+        width: 96,
+        height: 120,
+    };
+    let full = doc.render(0, scale, &opts, None).expect("full render");
+    let cropped = doc
+        .render_tile(0, scale, tile, &opts, None)
+        .expect("tile render");
+    assert_eq!(cropped.width, tile.width);
+    assert_eq!(cropped.height, tile.height);
+    assert_eq!(cropped.channels, 4);
+
+    // Tolerance of 1 per channel accounts for observed sub-pixel antialiasing
+    // rounding differences between full-page rasterization and the shifted tile clip.
+    let mut max_diff = 0u8;
+    for y in 0..tile.height {
+        for x in 0..tile.width {
+            let fp = full
+                .pixel_rgba(tile.x + x, tile.y + y)
+                .expect("full pixel in range");
+            let tp = cropped.pixel_rgba(x, y).expect("tile pixel in range");
+            for ch in 0..4 {
+                let d = fp[ch].abs_diff(tp[ch]);
+                if d > max_diff {
+                    max_diff = d;
+                }
+                assert!(
+                    d <= 1,
+                    "channel {ch} mismatch at tile ({x},{y}): full={fp:?}, tile={tp:?}"
+                );
+            }
+        }
+    }
+    println!("atlas.pdf 640px tile (120,60,96,120) vs full: max_channel_diff={max_diff}");
+}
+
+#[test]
 fn scan_repository_pdf_fixtures_without_panics() {
+    // Probes only page 0 with a 1x1 tile at scale 0.25 (NOT full pages or full multi-page renders).
     let dir = fixtures_dir();
     let mut pdfs = Vec::new();
     collect_pdfs(&dir, &mut pdfs);
@@ -542,7 +587,7 @@ fn scan_repository_pdf_fixtures_without_panics() {
     }
 
     println!(
-        "PDF fixture scan: total={}, opened={}, failed={}, text_ok={}, rendered={}, panics={}",
+        "PDF fixture scan (page 0, 1x1 tile at scale 0.25): total={}, opened={}, failed={}, text_ok={}, rendered={}, panics={}",
         pdfs.len(),
         opened,
         failed,

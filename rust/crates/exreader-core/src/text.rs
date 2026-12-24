@@ -9,6 +9,19 @@ use unicode_normalization::char::canonical_combining_class;
 
 use crate::error::{Control, Error, Limits, Result, check_cancelled};
 
+/// Physical page progression or paragraph writing direction (`exr_direction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u32)]
+pub enum Direction {
+    /// Unspecified / inferred from language or content.
+    #[default]
+    Auto = 0,
+    /// Left-to-right.
+    Ltr = 1,
+    /// Right-to-left.
+    Rtl = 2,
+}
+
 /// Format-independent UTF-8 metadata key/value entry (`exr_metadata_entry`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetadataEntry {
@@ -553,5 +566,325 @@ fn hex_digit(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+/// Percent-encode bytes outside `[A-Za-z0-9/-._~]` (`exr_uri_path`).
+pub fn uri_path(path: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(path.len());
+    for &b in path.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn decode_uri_inner(input: &str, allow_zip_nl: bool) -> Option<String> {
+    if input.len() >= 2048 {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let mut c = bytes[i];
+        if c == b'%' {
+            if bytes.len() - i < 3 {
+                return None;
+            }
+            let a = hex_digit(bytes[i + 1])?;
+            let b = hex_digit(bytes[i + 2])?;
+            c = a * 16 + b;
+            i += 2;
+            if allow_zip_nl && c == b'\n' {
+                out.push(b'\n');
+                i += 1;
+                continue;
+            }
+        }
+        if c < 32 || c == 127 {
+            return None;
+        }
+        out.push(c);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn resolve_path_inner(base: &str, href: &str, allow_zip_nl: bool) -> Option<String> {
+    let href_part = href.split('#').next().unwrap_or("");
+    if href_part.contains('?') {
+        return None;
+    }
+    let decoded = decode_uri_inner(href_part, allow_zip_nl)?;
+    if decoded.starts_with('/') || decoded.contains(':') || decoded.contains('\\') {
+        return None;
+    }
+    let mut joined = String::new();
+    if decoded.is_empty() {
+        joined.push_str(base);
+    } else if let Some(pos) = base.rfind('/') {
+        joined.push_str(&base[..=pos]);
+    }
+    joined.push_str(&decoded);
+    if joined.len() >= 2048 {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in joined.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            parts.pop()?;
+            continue;
+        }
+        if parts.len() >= 256 {
+            return None;
+        }
+        parts.push(seg);
+    }
+    let resolved = parts.join("/");
+    if resolved.is_empty() || resolved.len() >= 2048 {
+        return None;
+    }
+    Some(resolved)
+}
+
+/// Resolve a relative virtual archive/document path allowing `%0A` -> `\n` (`exr_epub_zip_path`).
+///
+/// Only succeeds when the resolved path contains `\n`; callers must verify an exact
+/// case-sensitive member match in the archive.
+pub fn resolve_path_zip_nl(base: &str, href: &str) -> Option<String> {
+    let resolved = resolve_path_inner(base, href, true)?;
+    resolved.contains('\n').then_some(resolved)
+}
+
+/// Validate a raw canonical relative archive/document path (`exr_canonical_path`).
+pub fn canonical_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > 2046 {
+        return false;
+    }
+    if path
+        .bytes()
+        .any(|b| b < 32 || b == 127 || b == b':' || b == b'\\')
+    {
+        return false;
+    }
+    let mut depth = 0usize;
+    for seg in path.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return false;
+        }
+        depth += 1;
+        if depth > 256 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Return `true` when `list` contains `word` as a whitespace-separated token (`exr_has_token`).
+pub fn has_token(list: Option<&str>, word: &str) -> bool {
+    let Some(list) = list else {
+        return false;
+    };
+    list.split([' ', '\t', '\r', '\n', '\x0c', '\x0b'])
+        .any(|tok| tok == word)
+}
+
+/// Compare two UTF-8 strings using Unicode uppercase mapping (`exr_link_case_equal`).
+pub fn link_case_equal(a: &str, b: &str) -> bool {
+    a.chars()
+        .flat_map(char::to_uppercase)
+        .eq(b.chars().flat_map(char::to_uppercase))
+}
+
+/// Validate that `text` contains only legal XML 1.0 characters (`exr_xml_text`).
+pub fn is_valid_xml_text(text: &str) -> bool {
+    text.chars().all(|ch| {
+        let cp = ch as u32;
+        matches!(cp, 0x09 | 0x0a | 0x0d | 0x20..=0xd7ff | 0xe000..=0xfffd | 0x0001_0000..=0x0010_ffff)
+    })
+}
+
+/// Escape text or attribute content for XML 1.0 serialization (`exr_xml_escape`).
+pub fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\r' => out.push_str("&#13;"),
+            '\n' => out.push_str("&#10;"),
+            '\t' => out.push_str("&#9;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Decode a single Windows-1252 byte to its Unicode scalar (`exr_windows1252`).
+pub fn windows1252(byte: u8) -> char {
+    const MAP: [u16; 32] = [
+        0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160,
+        0x2039, 0x0152, 0x008d, 0x017d, 0x008f, 0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022,
+        0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x009d, 0x017e, 0x0178,
+    ];
+    if (128..160).contains(&byte) {
+        char::from_u32(u32::from(MAP[(byte - 128) as usize])).unwrap_or('\u{fffd}')
+    } else {
+        char::from(byte)
+    }
+}
+
+/// Format an integer list counter using OOXML/RTF numbering format names (`exr_number_text`).
+pub fn format_number_text(value: i32, format: &str) -> Result<String> {
+    match format {
+        "none" => Ok(String::new()),
+        "bullet" => Ok("\u{2022}".to_owned()),
+        "decimal" | "decimalFullWidth" => Ok(value.to_string()),
+        "decimalZero" => Ok(format!("{value:02}")),
+        "ordinal" => {
+            let m = value.rem_euclid(100);
+            let suffix = if (11..=13).contains(&m) {
+                "th"
+            } else {
+                match value.rem_euclid(10) {
+                    1 => "st",
+                    2 => "nd",
+                    3 => "rd",
+                    _ => "th",
+                }
+            };
+            Ok(format!("{value}{suffix}"))
+        }
+        "chineseCounting"
+        | "chineseCountingThousand"
+        | "taiwaneseCounting"
+        | "japaneseCounting"
+        | "chineseLegalSimplified"
+        | "ideographLegalTraditional" => {
+            const STD: [&str; 11] = [
+                "〇", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+            ];
+            const LGL: [&str; 11] = [
+                "零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖", "拾",
+            ];
+            let legal = matches!(
+                format,
+                "chineseLegalSimplified" | "ideographLegalTraditional"
+            );
+            let digits = if legal { &LGL } else { &STD };
+            if (1..=9).contains(&value) {
+                Ok(digits[value as usize].to_owned())
+            } else if (10..=99).contains(&value) {
+                let mut out = String::new();
+                if value >= 20 || legal {
+                    out.push_str(digits[(value / 10) as usize]);
+                }
+                out.push_str(digits[10]);
+                if value % 10 != 0 {
+                    out.push_str(digits[(value % 10) as usize]);
+                }
+                Ok(out)
+            } else {
+                Ok(value.to_string())
+            }
+        }
+        "ideographTraditional" | "ideographZodiac" => {
+            const STEMS: [&str; 10] = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
+            const BRANCH: [&str; 12] = [
+                "子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥",
+            ];
+            let tbl: &[&str] = if format == "ideographZodiac" {
+                &BRANCH
+            } else {
+                &STEMS
+            };
+            if value >= 1 && (value as usize) <= tbl.len() {
+                Ok(tbl[(value - 1) as usize].to_owned())
+            } else {
+                Ok(value.to_string())
+            }
+        }
+        "decimalEnclosedCircle"
+        | "decimalEnclosedCircleChinese"
+        | "ideographEnclosedCircle"
+        | "decimalEnclosedParen"
+        | "decimalEnclosedFullstop" => {
+            let circled = matches!(
+                format,
+                "decimalEnclosedCircle"
+                    | "decimalEnclosedCircleChinese"
+                    | "ideographEnclosedCircle"
+            );
+            if circled && (1..=20).contains(&value) {
+                Ok(char::from_u32(0x2460 + (value as u32 - 1))
+                    .unwrap_or('?')
+                    .to_string())
+            } else {
+                Ok(value.to_string())
+            }
+        }
+        "lowerLetter" | "upperLetter" => {
+            if value <= 0 {
+                return Ok(value.to_string());
+            }
+            let base = if format == "upperLetter" { b'A' } else { b'a' };
+            let mut n = value;
+            let mut buf = Vec::new();
+            while n > 0 {
+                buf.push(base + ((n - 1) % 26) as u8);
+                n = (n - 1) / 26;
+            }
+            buf.reverse();
+            Ok(String::from_utf8(buf).unwrap_or_default())
+        }
+        "lowerRoman" | "upperRoman" => {
+            const TABLE: [(i32, &str); 13] = [
+                (1000, "M"),
+                (900, "CM"),
+                (500, "D"),
+                (400, "CD"),
+                (100, "C"),
+                (90, "XC"),
+                (50, "L"),
+                (40, "XL"),
+                (10, "X"),
+                (9, "IX"),
+                (5, "V"),
+                (4, "IV"),
+                (1, "I"),
+            ];
+            if value <= 0 || value > 3999 {
+                return Ok(value.to_string());
+            }
+            let lower = format == "lowerRoman";
+            let mut n = value;
+            let mut out = String::new();
+            for &(num, sym) in &TABLE {
+                while n >= num {
+                    n -= num;
+                    if lower {
+                        out.push_str(&sym.to_ascii_lowercase());
+                    } else {
+                        out.push_str(sym);
+                    }
+                }
+            }
+            Ok(out)
+        }
+        _ => Err(Error::format(format!(
+            "Unsupported numbering format: {format}"
+        ))),
     }
 }

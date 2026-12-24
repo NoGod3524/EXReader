@@ -3,7 +3,10 @@
 //! Core data types, resource limits, byte sources, UTF decoding, search,
 //! anchors, viewport transforms, bitmaps/PNG/BMP, and fixed-page abstractions.
 
+pub mod anchor;
 pub mod bitmap;
+pub mod cfi;
+pub mod document;
 pub mod error;
 pub mod fixed;
 pub mod source;
