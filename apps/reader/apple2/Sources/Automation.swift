@@ -727,6 +727,7 @@ final class AutomationRunner {
             var offlineOk = false, offlineDetail = ""
             var optOutOk = false, optOutDetail = ""
 
+            var syncStage = "setup"
             func decodeSnapshot(_ bridge: EXR2CoreBridge) -> CoreSnapshot? {
                 guard let data = bridge.snapshotJson().data(using: .utf8) else { return nil }
                 return try? JSONDecoder().decode(CoreSnapshot.self, from: data)
@@ -739,11 +740,14 @@ final class AutomationRunner {
                 guard let data = json.data(using: .utf8) else { return nil }
                 return try? JSONDecoder().decode(PortableSyncReport.self, from: data)
             }
-            func runFolderSyncCycle(_ bridge: EXR2CoreBridge, folder: String, ts: Int64) -> PortableSyncReport? {
-                guard let draft = try? bridge.beginSyncDraft(nowMs: ts) else { return nil }
+            func runFolderSyncCycle(_ bridge: EXR2CoreBridge, folder: String, ts: Int64) throws -> PortableSyncReport {
+                let draft = try bridge.beginSyncDraft(nowMs: ts)
                 let runResult = bridge.runFolderSync(draft: draft, folderPath: folder, nowMs: ts)
-                guard let json = try? bridge.applySyncResult(runResult, nowMs: ts) else { return nil }
-                return decodeReport(json)
+                let json = try bridge.applySyncResult(runResult, nowMs: ts)
+                guard let report = decodeReport(json) else {
+                    throw ioError("无法解析同步报告 JSON")
+                }
+                return report
             }
             func jsonEscape(_ raw: String) -> String {
                 if let data = try? JSONSerialization.data(withJSONObject: [raw]),
@@ -793,11 +797,17 @@ final class AutomationRunner {
                 guard let firstPart = readingParts.first else {
                     throw ioError("EPUB 缺少阅读章节")
                 }
+                syncStage = "inspect_epub"
                 let secondPart = readingParts.count > 1 ? readingParts[1] : firstPart
                 let secondPager = try EXR2Pager(publication: pub, part: secondPart.index,
                                                 font: runtime.font, width: 640, height: 960,
                                                 settings: .defaults, systemDark: false, box: cancel)
-                let targetFlowOffset = max(0, min(secondPager.extent, secondPager.extent > 8 ? 8 : 0))
+                let secondText = try secondPager.text(0..<secondPager.extent, cancel: cancel)
+                let secondUtf8 = Array(secondText.utf8)
+                var targetFlowOffset = min(secondUtf8.count, secondUtf8.count > 8 ? 8 : 0)
+                while targetFlowOffset < secondUtf8.count && (secondUtf8[targetFlowOffset] & 0xC0) == 0x80 {
+                    targetFlowOffset += 1
+                }
 
                 // Capture real quote + prefix + suffix + chapter for "Alpha" inside firstPart.
                 let firstPager = try EXR2Pager(publication: pub, part: firstPart.index,
@@ -852,9 +862,28 @@ final class AutomationRunner {
                     prefix: "", suffix: "", quoteRedacted: false, quote: "",
                     note: "第1章书签", sdkNoteId: 0, nowMs: 2000)
 
+                // Verify disabled-by-default guard rejects sync until explicitly enabled.
+                syncStage = "disabled_guard"
+                let r0 = try runFolderSyncCycle(coreA, folder: syncRoot.path, ts: 2500)
+                guard !r0.ok && !r0.error.isEmpty else {
+                    throw ioError("未启用同步时应拒绝执行文件夹同步")
+                }
+
+                // Explicitly enable folder sync just as AppModel.runPortableFolderSync does in production.
+                syncStage = "configure_folder"
+                _ = try coreA.syncConfigure(
+                    enabled: true,
+                    backend: PortableSyncBackend.folder.rawValue,
+                    folderPath: syncRoot.path,
+                    webdavUrl: "",
+                    username: "",
+                    hasStoredCredential: false)
+
                 // Sync #1: publish Profile A baseline.
-                guard let r1 = runFolderSyncCycle(coreA, folder: syncRoot.path, ts: 3000), r1.ok else {
-                    throw ioError("首次文件夹同步失败")
+                syncStage = "sync1"
+                let r1 = try runFolderSyncCycle(coreA, folder: syncRoot.path, ts: 3000)
+                guard r1.ok else {
+                    throw ioError("首次文件夹同步失败：\(r1.error)")
                 }
 
                 // Concurrent local edit on conflictId after baseline so Sync #2 triggers a real 3-way conflict.
@@ -1039,8 +1068,10 @@ final class AutomationRunner {
                 try Data(profileBJson.utf8).write(to: deviceBDir.appendingPathComponent("snapshot.json"), options: .atomic)
 
                 // Sync #2: merge Profile B into real Profile A store.
-                guard let r2 = runFolderSyncCycle(coreA, folder: syncRoot.path, ts: 6000), r2.ok else {
-                    throw ioError("第二次文件夹同步失败")
+                syncStage = "sync2"
+                let r2 = try runFolderSyncCycle(coreA, folder: syncRoot.path, ts: 6000)
+                guard r2.ok else {
+                    throw ioError("第二次文件夹同步失败：\(r2.error)")
                 }
                 guard let snap2 = decodeSnapshot(coreA), let st2 = decodeStatus(coreA) else {
                     throw ioError("同步后无法读取快照或状态")
@@ -1103,6 +1134,7 @@ final class AutomationRunner {
                 privacyDetail = "exportedBytes=\(exportedJson.utf8.count)"
 
                 // Verify real SDK resume on device (both PDF & bounded EPUB) + exact+prefix+suffix+chapter resolution!
+                syncStage = "sdk_resume"
                 let isoEngine = ReaderEngine(runtime: isoRuntime)
                 let pdfFrame = try isoEngine.open(bookID: pagesBookID, key: pagesKey,
                                                   viewport: CGSize(width: 640, height: 960),
@@ -1132,10 +1164,14 @@ final class AutomationRunner {
                 resumeDetail = "pdf=\(pdfFrame.pageIndex) epub=\(epubFrame.part)/\(epubFrame.readingOffset) resolve=\(resolveOk) fallback=\(fallbackOk)"
 
                 // Sync #3: idempotency (no duplicates, no resurrection).
+                syncStage = "sync3_idempotent"
                 let countBefore = snap2.annotations.count
-                guard let r3 = runFolderSyncCycle(coreA, folder: syncRoot.path, ts: 7000), r3.ok,
-                      let snap3 = decodeSnapshot(coreA) else {
-                    throw ioError("第三次幂等同步失败")
+                let r3 = try runFolderSyncCycle(coreA, folder: syncRoot.path, ts: 7000)
+                guard r3.ok else {
+                    throw ioError("第三次幂等同步失败：\(r3.error)")
+                }
+                guard let snap3 = decodeSnapshot(coreA) else {
+                    throw ioError("第三次幂等同步后无法读取快照")
                 }
                 idempOk = r3.apply.booksUpdated == 0 &&
                     r3.apply.annotationsAdded == 0 &&
@@ -1186,6 +1222,7 @@ final class AutomationRunner {
                   }
                 }
                 """
+                syncStage = "offline_roundtrip"
                 let draftOff = try coreA.beginSyncDraft(nowMs: 8100)
                 let badRes = coreA.prepareOfflineImport(draft: draftOff, snapshotJson: "{bad json", nowMs: 8100)
                 let goodRes = coreA.prepareOfflineImport(draft: draftOff, snapshotJson: offlineSnap, nowMs: 8100)
@@ -1227,6 +1264,7 @@ final class AutomationRunner {
                   }
                 }
                 """
+                syncStage = "history_opt_out"
                 let draftOpt = try coreA.beginSyncDraft(nowMs: 9600)
                 let optRes = coreA.prepareOfflineImport(draft: draftOpt, snapshotJson: optOutIncoming, nowMs: 9600)
                 _ = try coreA.applySyncResult(optRes, nowMs: 9600)
@@ -1243,9 +1281,9 @@ final class AutomationRunner {
                     pdfAfterOpt?.title == "隐私模式下元数据仍可同步"
                 optOutDetail = "pageKept=\(pdfAfterOpt?.page ?? -1) bm4=\(bmPage4) meta=\(pdfAfterOpt?.title ?? "")"
             } catch {
-                let msg = describeError(error)
-                if !mergeOk && mergeDetail.isEmpty { mergeDetail = msg }
-                if !resumeOk && resumeDetail.isEmpty { resumeDetail = msg }
+                let diag = "stage=\(syncStage) err=\(describeError(error))"
+                if !mergeOk && mergeDetail.isEmpty { mergeDetail = diag }
+                if !resumeOk && resumeDetail.isEmpty { resumeDetail = diag }
             }
             try? FileManager.default.removeItem(at: tempDir)
             DispatchQueue.main.async {
