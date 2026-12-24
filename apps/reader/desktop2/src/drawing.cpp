@@ -354,6 +354,16 @@ void Draw::paperTransform(Rect r,int rotate){
     }
     target->SetTransform(m);
 }
+void Draw::paperTransformCropped(Rect r,int rotation,float ox,float oy){
+    D2D1_MATRIX_3X2_F m;
+    switch(rotation&3){
+        case 1:m={0,1,-1,0,r.r,r.t};break;
+        case 2:m={-1,0,0,-1,r.r,r.b};break;
+        case 3:m={0,-1,1,0,r.l,r.b};break;
+        default:m=D2D1::Matrix3x2F::Translation(r.l,r.t);
+    }
+    target->SetTransform(D2D1::Matrix3x2F::Translation(-ox,-oy)*m);
+}
 void Draw::logo(Rect r){
     auto p=[&](float x,float y){return Point{r.l+x*r.width()/100,r.t+y*r.height()/100};};
     fill(r,0xd94c34,r.width()*.245f);
@@ -512,6 +522,19 @@ void Draw::symbol(Icon icon,float x,float y,float sz,Color c){
         trail({p(12,15),p(12,4)});
         trail({p(7.5f,8.5f),p(12,4),p(16.5f,8.5f)});
         trail({p(4,14),p(4,19),p(20,19),p(20,14)});break;
+    case Icon::SinglePage:
+        b(5,3,14,18,2);l(8.5f,9,15.5f,9);l(8.5f,13,15.5f,13);break;
+    case Icon::DualPage:
+        b(2.5f,4,8.5f,16,1.5f);b(13,4,8.5f,16,1.5f);break;
+    case Icon::Webtoon:
+        b(6,2,12,8.5f,1.2f);b(6,13.5f,12,8.5f,1.2f);l(12,10.5f,12,13.5f);break;
+    case Icon::Crop:
+        trail({p(7,3),p(7,17),p(21,17)});
+        trail({p(3,7),p(17,7),p(17,21)});break;
+    case Icon::DirectionRTL:
+        l(19,12,5,12);trail({p(10,7),p(5,12),p(10,17)});break;
+    case Icon::DirectionLTR:
+        l(5,12,19,12);trail({p(14,7),p(19,12),p(14,17)});break;
     default:break;
     }
 }

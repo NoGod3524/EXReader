@@ -270,6 +270,7 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
             nativeNotes.quietNative=true;
             nativeNotes.checkNativeNotes(out,check);
         }
+        checkComic(out,fixtures,log,check);
         if(!fixtures.empty() || !sample.empty())checkTiles(out,fixtures,sample,testPage,log,check);
         unsigned index=0;
         vector<Record> examples;

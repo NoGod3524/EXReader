@@ -13,7 +13,8 @@ enum class HomeView : int { Overview, Library };
 enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External, Text, Clear, Forget,
                    Import, Sort, SeriesMenu, TagMenu, BookMenu, EditBook, RemoveBook,
                    Typography, FontMenu,
-                   EditNote, DeleteNote, ExportNotes };
+                   EditNote, DeleteNote, ExportNotes,
+                   ComicMenu };
 enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent };
 enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags,
                   CustomBg, CustomInk, NoteSearch, NoteText };
@@ -34,7 +35,9 @@ enum class Action {
     TypoCustomBg,TypoCustomInk,TypoApplyCustom,TypoScrollRail,
     NotePanel,NoteHighlight,NoteAddOrEdit,NotePageNote,NoteSearchInput,NoteSearchClear,
     NoteFilterColor,NotePick,NoteEditOpen,NoteRecolor,NoteSave,NoteDeleteAsk,NoteDeleteConfirm,
-    NoteUndo,NoteExportMenu,NoteExportFormat
+    NoteUndo,NoteExportMenu,NoteExportFormat,
+    ComicMenuOpen,ComicModeSet,ComicDirSet,ComicCoverAlone,ComicAutoCrop,
+    ComicOriginalToggle,ComicCropSafety,ComicReset
 };
 struct Hit {
     Rect rect;
@@ -65,11 +68,17 @@ public:
     bool dark=false,sidebar=true,remember=true;
     FlowStyle globalFlow;
     std::map<wstring,FlowBookState> flowStates; // keyed by lowercase path
+    std::map<wstring,FixedPrefs> fixedPrefs;    // keyed by lowercase path
     vector<Record> items;
     void load();
     bool save()const;
     void loadTypography();
     bool saveTypography()const;
+    void loadFixedPrefs();
+    bool saveFixedPrefs()const;
+    FixedPrefs fixedPrefsFor(const fs::path &path,exr_format kind)const;
+    void setFixedPrefsFor(const fs::path &path,const FixedPrefs &p);
+    void resetFixedPrefsFor(const fs::path &path);
     void update(const Record &r);
     int index(const fs::path &path) const;
     wstring flowKey(const fs::path &path)const;
@@ -83,7 +92,12 @@ public:
     void eraseFlowHistory(const fs::path &path);
     void clearAllFlowHistory();
 };
-struct LayoutPage {double top=0;float w=0,h=0,scale=1;};
+struct LayoutPage {
+    double top=0;
+    float left=0; // offset from centered spread origin (used by Dual mode)
+    float w=0,h=0,scale=1;
+    int spread=-1;
+};
 struct ViewAnchor {
     int page=-1;
     float x=.5f,y=.5f;
@@ -178,6 +192,32 @@ class App {
     fs::path assetsFontsDir,sysFontsDir;
     bool flowDoc()const{return doc && !isFixed(doc->kind);}
     bool flowPaged()const{return flowDoc() && activeFlow.mode==FlowMode::Paged;}
+    bool fixedDoc()const{return doc && isFixed(doc->kind);}
+    bool fixedPaged()const{return fixedDoc() && (comic.mode==PageMode::Single || comic.mode==PageMode::Dual);}
+    bool isDual()const{return fixedDoc() && comic.mode==PageMode::Dual;}
+    bool isWebtoon()const{return fixedDoc() && comic.mode==PageMode::Webtoon;}
+    bool isRTL()const{return doc && (flowDoc() ? doc->rtl : comic.dir==ReadDir::RTL);}
+    FixedPrefs comic;
+    vector<Spread> spreads;
+    std::map<int,CropBox> crops;
+    std::map<int,u64> cropStamps;
+    int activeSpread()const;
+    CropBox effectiveCrop(int page)const;
+    void queueCrop(int page,vector<Key> &list);
+    void storeCrop(int page,const CropBox &box);
+    void applyFixedPrefs(const FixedPrefs &next,bool savePref=true);
+    void stepSpread(int dir);
+    void toggleSingleMode();
+    void toggleDualMode();
+    void toggleWebtoonMode();
+    void toggleReadDir();
+    void toggleAutoCrop();
+    void toggleOriginalCrop();
+    void stepCropSafety(float delta);
+    void paintComicMenuPopup();
+    bool handleComicAction(Action act,int arg);
+    bool comicKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
+    int pageAtPoint(Point p)const;
     FlowParams currentFlowParams(const FlowStyle &s)const;
     FlowParams currentFlowParams()const{return currentFlowParams(activeFlow);}
     TextPos currentTextPos()const;
@@ -397,6 +437,7 @@ class App {
     void checkNativeFlow(const fs::path &out,const std::function<void(bool,const string&)> &check);
     void checkNotes(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
     void checkNativeNotes(const fs::path &out,const std::function<void(bool,const string&)> &check);
+    void checkComic(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
     void checkNative(const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
     void checkTiles(const fs::path &out,const fs::path &fixtures,const fs::path &sample,int page,
                     std::ostream &log,const std::function<void(bool,const string&)> &check);

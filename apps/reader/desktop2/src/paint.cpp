@@ -144,8 +144,8 @@ void App::toolbar(){
     Rect brand=box(14,13,30,30);d.logo(brand);addHit(brand.pad(-3,-3),Action::Home,L"返回首页  Ctrl + W");
     button(54,Icon::Sidebar,Action::Sidebar,L"切换侧栏  F4",visibleSidebar);
     button(94,Icon::Open,Action::Open,L"打开文件  Ctrl + O");
-    bool fitButtons=W>=862,themeButton=W>=900,notesButton=W>=940;
-    float right=notesButton?291:themeButton?252:212,centerW=fitButtons?469:395;
+    bool fitButtons=W>=862,themeButton=W>=900,notesButton=W>=940,comicButton=W>=1020,cropButton=W>=1090;
+    float right=cropButton?368:comicButton?330:notesButton?291:themeButton?252:212,centerW=fitButtons?469:395;
     float start=clamp((W-centerW)*.5f,137.f,max(137.f,W-right-centerW-17));
     if(start>267){
         divider(140);
@@ -154,8 +154,11 @@ void App::toolbar(){
         addHit(box(150,7,start-165,42),Action::Properties,doc->path.filename().wstring());
     }
     float x=start;
-    button(x,Icon::Prev,Action::Prev,L"上一页  ←",false,current>0);x+=36;
-    button(x,Icon::Next,Action::Next,L"下一页  →",false,current+1<doc->total());x+=42;
+    bool rtl=isRTL();
+    button(x,Icon::Prev,Action::Prev,rtl?L"下一页  ←":L"上一页  ←",false,
+           rtl?(fixedPaged()?activeSpread()+1<int(spreads.size()):current+1<doc->total()):(fixedPaged()?activeSpread()>0:current>0));x+=36;
+    button(x,Icon::Next,Action::Next,rtl?L"上一页  →":L"下一页  →",false,
+           rtl?(fixedPaged()?activeSpread()>0:current>0):(fixedPaged()?activeSpread()+1<int(spreads.size()):current+1<doc->total()));x+=42;
     pageEdit=box(x,13,48,30);
     d.fill(pageEdit,c.side,6);d.border(pageEdit,editSelection==0?c.accent:c.border,6);
     if(testing || editSelection!=0)d.text(to_wstring(current+1),pageEdit,13,c.ink,600,Align::Center);
@@ -176,6 +179,16 @@ void App::toolbar(){
     }
     button(x,Icon::Rotate,Action::Rotate,L"顺时针旋转  Ctrl + R");
     x=W-right;
+    if(comicButton){
+        Icon modeIcon=comic.mode==PageMode::Dual?Icon::DualPage:comic.mode==PageMode::Single?Icon::SinglePage:
+                      comic.mode==PageMode::Webtoon?Icon::Webtoon:Icon::ScrollMode;
+        button(x,modeIcon,Action::ComicMenuOpen,L"阅读版式与裁边  Ctrl + Shift + M",popup==Popup::ComicMenu || comic.mode!=PageMode::Continuous);
+        x+=39;
+    }
+    if(cropButton){
+        button(x,Icon::Crop,Action::ComicAutoCrop,comic.autoCrop?L"关闭自动裁边  C":L"开启自动裁边  C",comic.effectiveCrop());
+        x+=39;
+    }
     button(x,Icon::Search,Action::Search,L"搜索全文  Ctrl + F",tab==Tab::Search);x+=39;
     bool marked=record.marks.contains(current);
     button(x,marked?Icon::Marked:Icon::Bookmark,Action::Bookmark,marked?L"移除书签  Ctrl + B":L"添加书签  Ctrl + B",marked);x+=39;
@@ -209,6 +222,19 @@ void App::footer(){
     if(shortCounter && hasLabel)addHit({x+20,y,W-14,H},Action::None,numbered);
     right(sizeString(doc->bytes));
     if(W>905 && !flowDoc())right(to_wstring(int(p.w(record.rotation)+.5f))+L" × "+to_wstring(int(p.h(record.rotation)+.5f))+L" pt");
+    if(fixedDoc() && (comic.mode!=PageMode::Continuous || comic.dir==ReadDir::RTL || comic.autoCrop)){
+        wstring badge=pageModeName(comic.mode);
+        if(isDual()){
+            int si=activeSpread();
+            if(si>=0 && si<int(spreads.size()) && spreads[si].pages.size()==2){
+                auto vis=visualSpreadOrder(spreads[si],comic.dir);
+                badge+=L" ("+to_wstring(vis[0]+1)+L"|"+to_wstring(vis[1]+1)+L")";
+            }
+        }
+        if(comic.dir==ReadDir::RTL)badge+=L" · RTL";
+        if(comic.autoCrop)badge+=comic.showOriginal?L" · 原图":L" · 裁边";
+        right(badge);
+    }
     if(flowDoc()){
         auto tc=activeFlow.colors();
         right(wstring(tc.name)+L" · "+(flowPaged()?L"翻页":L"滚动")+(doc->rtl?L" · RTL":L""));
@@ -262,16 +288,34 @@ static Key thumbKey(const Paper &paper,int i,float dpi){
 }
 void App::paintThumb(int i,Rect r){
     auto &p=doc->pages[i];auto &c=colors;
-    bool chosen=current==i,hover=highlight(r);
+    bool inActiveSpread=false;
+    if(isDual()){
+        int si=activeSpread();
+        if(si>=0 && si<int(spreads.size()))inActiveSpread=spreads[si].contains(i);
+    }
+    bool chosen=(current==i) || inActiveSpread,hover=highlight(r);
     auto k=thumbKey(p,i,dpi*1.1f);
     auto bm=want(k,thumbs);
-    float factor=min(min(124.f,r.width()-28)/p.w(record.rotation),139.f/p.h(record.rotation));
-    auto dest=box(0,0,max(1.f,p.w(record.rotation)*factor),max(1.f,p.h(record.rotation)*factor));
+    auto crop=effectiveCrop(i);
+    float cw=float(p.width)*crop.width(),ch=float(p.height)*crop.height();
+    float dw=(record.rotation&1)?ch:cw,dh=(record.rotation&1)?cw:ch;
+    float factor=min(min(124.f,r.width()-28)/max(1.f,dw),139.f/max(1.f,dh));
+    auto dest=box(0,0,max(1.f,dw*factor),max(1.f,dh*factor));
     dest=dest.offset(r.cx()-dest.width()/2,r.t+80-dest.height()/2);
     if(chosen || hover)d.fill(r,chosen?c.focus:c.hover,10);
     d.shadow(dest,1,.8f);
     d.fill(dest,flowDoc()?activeFlow.colors().bg:white,1);
-    if(bm && bm->bitmap)drawImage(bm,dest,record.rotation);
+    if(bm && bm->bitmap){
+        if(crop.trimmed){
+            d.clip(dest);
+            d.paperTransformCropped(dest,record.rotation,crop.l*float(p.width)*factor,crop.t*float(p.height)*factor);
+            d.bitmap(bm->bitmap,box(0,0,float(p.width)*factor,float(p.height)*factor));
+            d.reset();
+            d.releaseClip();
+        }else{
+            drawImage(bm,dest,record.rotation);
+        }
+    }
     else d.symbol(bm?Icon::Warning:Icon::File,dest.cx(),dest.cy(),22,bm?c.brand:c.rail);
     d.border(dest.pad(-.6f,-.6f),chosen?c.accent:0xbcc0c6,2,chosen?1.8f:.65f);
     if(record.marks.contains(i)){
@@ -435,7 +479,9 @@ void App::textOverlay(int i,Rect r,float scale){
     auto begin=std::lower_bound(matches.begin(),matches.end(),i,[](const Match &m,int n){return m.page<n;});
     auto end=std::upper_bound(begin,matches.end(),i,[](int n,const Match &m){return n<m.page;});
     if(!range && begin==end)return;
-    d.paperTransform(r,record.rotation);
+    auto crop=effectiveCrop(i);
+    float ox=crop.l*float(doc->pages[i].width)*scale,oy=crop.t*float(doc->pages[i].height)*scale;
+    d.paperTransformCropped(r,record.rotation,ox,oy);
     for(const auto &g:text.glyphs){
         Color fg=0;float alpha=.4f;
         if(range && range->overlaps(g)){fg=0x3b8cee;alpha=.36f;}
@@ -461,13 +507,15 @@ void App::pageImage(int i,Rect r){
     auto &p=doc->pages[i];auto &layout=pages[i];
     auto visible=intersected(r,viewport);
     if(visible.width()<=0 || visible.height()<=0)return;
-    int width=clamp(int(ceil(min(10000000.,p.width*layout.scale*dpi))),1,10000000);
-    double pixelScale=width/p.width;
+    if(comic.effectiveCrop())queueCrop(i,i==current?urgent:render);
+    auto crop=effectiveCrop(i);
+    int fullWidth=clamp(int(ceil(min(10000000.,p.width*layout.scale*dpi))),1,10000000);
+    double pixelScale=fullWidth/p.width;
     double fullHeight=ceil(p.height*pixelScale);
     if(!p.usable || fullHeight>10000000 || fullHeight<1){
         d.text(L"此页尺寸无法显示",visible,14,0x8c6358,600,Align::Center);return;
     }
-    int height=int(fullHeight);
+    int width=fullWidth,height=int(fullHeight);
     bool tiled=u64(width)*height>3450000 || width>4096 || height>4096;
     int step=tiled?1280:max(width,height);
     auto limit=tileEdges.find(i);
@@ -483,6 +531,7 @@ void App::pageImage(int i,Rect r){
     int firstY=clamp(int(floor(min(a.y,b.y)*pixelScale/step)),0,(height-1)/step)*step;
     int lastX=clamp(int(ceil(max(a.x,b.x)*pixelScale)),1,width);
     int lastY=clamp(int(ceil(max(a.y,b.y)*pixelScale)),1,height);
+    float ox=crop.l*float(p.width)*layout.scale,oy=crop.t*float(p.height)*layout.scale;
     int pending=0,drawn=0;
     vector<std::pair<const CachedImage*,Rect>> readyParts;
     exr_status problem=EXR_OK;
@@ -494,7 +543,7 @@ void App::pageImage(int i,Rect r){
         Rect pixels{x/dpi,y/dpi,(x+key.w)/dpi,(y+key.h)/dpi};
         if(subdivided)readyParts.emplace_back(img,pixels);
         else{
-            d.paperTransform(r,record.rotation);
+            d.paperTransformCropped(r,record.rotation,ox,oy);
             d.bitmap(img->bitmap,pixels);
             d.reset();
         }
@@ -509,13 +558,19 @@ void App::pageImage(int i,Rect r){
                 best=&img;bestW=key.width;
             }
         }
-        if(best)drawImage(best,r,record.rotation);
+        if(best){
+            if(crop.trimmed){
+                d.paperTransformCropped(r,record.rotation,ox,oy);
+                d.bitmap(best->bitmap,box(0,0,float(p.width)*layout.scale,float(p.height)*layout.scale));
+                d.reset();
+            }else drawImage(best,r,record.rotation);
+        }
         else if(!drawn && visible.height()>55)d.text(L"正在绘制第 "+to_wstring(i+1)+L" 页…",visible,13,0x858b91,400,Align::Center);
     }
     if(!readyParts.empty()){
         // Keep the old zoom or thumbnail as a preview underneath arriving
         // tiles. The final image always maps one bitmap pixel to one device pixel.
-        d.paperTransform(r,record.rotation);
+        d.paperTransformCropped(r,record.rotation,ox,oy);
         for(auto &[part,pixels]:readyParts)d.bitmap(part->bitmap,pixels);
         d.reset();
     }
@@ -546,6 +601,32 @@ void App::canvas(){
         d.clip(intersected(r,viewport));
         pageImage(current,r);
         d.releaseClip();
+    }else if(fixedPaged()){
+        int si=activeSpread();
+        if(si>=0 && si<int(spreads.size())){
+            const auto &sp=spreads[si];
+            auto vis=visualSpreadOrder(sp,comic.dir);
+            if(vis.size()==2){
+                Rect rl=paperRect(vis[0]),rr=paperRect(vis[1]);
+                Rect united{min(rl.l,rr.l),min(rl.t,rr.t),max(rl.r,rr.r),max(rl.b,rr.b)};
+                d.shadow(united,2,settings.dark?2.2f:1.1f);
+            }
+            for(int p:vis){
+                last=max(last,p);
+                Rect r=paperRect(p);
+                if(vis.size()==1)d.shadow(r,1,settings.dark?2:1);
+                d.fill(r,bgPage);
+                if(!r.intersects(viewport))continue;
+                d.clip(intersected(r,viewport));
+                pageImage(p,r);
+                d.releaseClip();
+            }
+            if(vis.size()==2){
+                Rect rl=paperRect(vis[0]),rr=paperRect(vis[1]);
+                float gx=(rl.r+rr.l)*.5f;
+                d.line(gx,max(rl.t,rr.t),gx,min(rl.b,rr.b),settings.dark?0x0b0d10:0xb8bcc2,1.2f,.65f);
+            }
+        }
     }else{
         for(int i=visibleFirst();i<doc->total();++i){
             Rect r=paperRect(i);
@@ -562,8 +643,18 @@ void App::canvas(){
     }
     d.releaseClip();
     if(!busy && !searching && !reflowing){
-        for(auto i:{last+1,visibleFirst()}){
-            if(i<0 || i>=doc->total() || tileEdges.contains(i) || (!flowPaged() && paperRect(i).intersects(viewport)))continue;
+        vector<int> nearby;
+        if(fixedPaged()){
+            int si=activeSpread();
+            if(si+1<int(spreads.size()))for(int p:spreads[si+1].pages)nearby.push_back(p);
+            if(si>0)for(int p:spreads[si-1].pages)nearby.push_back(p);
+        }else{
+            nearby.push_back(last+1);
+            nearby.push_back(visibleFirst());
+        }
+        for(auto i:nearby){
+            if(i<0 || i>=doc->total() || tileEdges.contains(i) || (!fixedPaged() && !flowPaged() && paperRect(i).intersects(viewport)))continue;
+            if(comic.effectiveCrop())queueCrop(i,prefetch);
             auto &paper=doc->pages[i];
             int w=int(ceil(min(4097.,paper.width*pages[i].scale*dpi)));
             double h=ceil(paper.height*(w/paper.width));
@@ -572,7 +663,17 @@ void App::canvas(){
         }
     }
     if(!flowPaged()){
-        scrollBar(0,{W-14,viewport.t+4,W-1,viewport.b-12},offsetY,totalHeight,viewport.height());
+        if(!fixedPaged())
+            scrollBar(0,{W-14,viewport.t+4,W-1,viewport.b-12},offsetY,totalHeight,viewport.height());
+        else if(totalHeight>viewport.height()+2){
+            int si=activeSpread();
+            if(si>=0 && si<int(spreads.size())){
+                float spreadH=pages[spreads[si].pages[0]].h;
+                if(spreads[si].pages.size()==2)spreadH=max(spreadH,pages[spreads[si].pages[1]].h);
+                if(spreadH+46.f>viewport.height())
+                    scrollBar(0,{W-14,viewport.t+4,W-1,viewport.b-12},offsetY,totalHeight,viewport.height());
+            }
+        }
         scrollBar(3,{viewport.l+5,viewport.b-13,W-15,viewport.b-1},offsetX,widest,viewport.width());
     }
 }
@@ -596,8 +697,8 @@ void App::hotkeys(Rect r){
         if(i%10!=9)d.fill(box(x,y+33,part,.7f),c.border);
     }
     d.fill(box(r.cx(),r.t+78,1,305),c.border);
-    d.text(L"流式阅读：Ctrl + T 排版与主题  ·  Ctrl + M 滚动/翻页  ·  批注：Ctrl + H 高亮 · Ctrl + N 笔记 · Ctrl + Z 撤销删除",
-           box(r.l+20,r.b-28,r.width()-40,20),10.8f,c.muted,400,Align::Center);
+    d.text(L"漫画/双页：P 单页 · D 双页 · V 条漫 · Shift+D 左右翻向 · C 自动裁边 · O 原图  |  流式：Ctrl+T 排版 · Ctrl+M 翻页",
+           box(r.l+16,r.b-28,r.width()-32,20),10.5f,c.muted,400,Align::Center);
 }
 void App::paintPopup(){
     if(popup==Popup::None){popupRect={};return;}
@@ -606,6 +707,7 @@ void App::paintPopup(){
     if(popup==Popup::EditNote){paintNoteEditorPopup();return;}
     if(popup==Popup::DeleteNote){paintDeleteNotePopup();return;}
     if(popup==Popup::ExportNotes){paintExportNotesPopup();return;}
+    if(popup==Popup::ComicMenu){paintComicMenuPopup();return;}
     if(popup==Popup::Import || popup==Popup::Sort || popup==Popup::SeriesMenu ||
        popup==Popup::TagMenu || popup==Popup::BookMenu || popup==Popup::EditBook ||
        popup==Popup::RemoveBook){
@@ -630,6 +732,13 @@ void App::paintPopup(){
                     choices.push_back({Icon::Typography,L"排版与主题",L"Ctrl + T",Action::TypoOpen});
                     choices.push_back({flowPaged()?Icon::ScrollMode:Icon::PagedMode,
                                        flowPaged()?L"切换滚动阅读":L"切换翻页阅读",L"Ctrl + M",Action::TypoMode});
+                }else{
+                    choices.push_back({Icon::DualPage,L"阅读版式与裁边…",L"Ctrl+Shift+M",Action::ComicMenuOpen});
+                    choices.push_back({comic.dir==ReadDir::RTL?Icon::DirectionRTL:Icon::DirectionLTR,
+                                       comic.dir==ReadDir::RTL?L"切换左→右翻页":L"切换右→左翻页",L"Shift+D",Action::ComicDirSet,comic.dir==ReadDir::RTL?0:1});
+                    choices.push_back({Icon::Crop,comic.autoCrop?L"关闭自动裁边":L"开启自动裁边",L"C",Action::ComicAutoCrop});
+                    if(comic.autoCrop)
+                        choices.push_back({Icon::Eye,comic.showOriginal?L"恢复裁边视图":L"原图对照",L"O",Action::ComicOriginalToggle});
                 }
             }else{
                 choices.push_back({Icon::Open,L"导入文件到书库",L"Ctrl + I",Action::ImportFiles});

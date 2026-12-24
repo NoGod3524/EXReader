@@ -30,7 +30,8 @@ enum class Icon {
     Select,Corner,Pin,Eye,EyeOff,Folder,Chevron,Lock,Warning,Undo,
     Star,StarFilled,Tag,Series,PlusFolder,Sort,Edit,Refresh,Library,Filter,External,
     Typography,ScrollMode,PagedMode,Reset,
-    Note,Highlight,Export
+    Note,Highlight,Export,
+    SinglePage,DualPage,Webtoon,Crop,DirectionRTL,DirectionLTR
 };
 enum class Align {Left,Center,Right};
 class Draw {
@@ -83,5 +84,6 @@ public:
     void releaseClip();
     void reset();
     void paperTransform(Rect r,int rotation);
+    void paperTransformCropped(Rect r,int rotation,float ox,float oy);
 };
 } // namespace desk

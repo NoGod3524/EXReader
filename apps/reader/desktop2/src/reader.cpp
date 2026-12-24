@@ -427,6 +427,34 @@ public:
         return tiles.render(pdf,key,key.width/p.width,opts,out,nullptr,
                             key.type==Work::Paint ? &smallerEdge : nullptr);
     }
+    exr_status analyzeCrop(int page,CropBox &out,exr_control control){
+        out={};
+        if(page<0 || page>=book->total())return EXR_ARGUMENT;
+        if(flow)return EXR_UNSUPPORTED;
+        auto &p=book->pages[page];
+        if(!p.usable || p.width<=0 || p.height<=0)return EXR_FORMAT;
+        const double maxDim=max(p.width,p.height);
+        const double aspect=max(p.width/p.height,p.height/p.width);
+        int w=0,h=0;
+        if(aspect>3.0 && p.height>p.width){
+            // Tall vertical webtoon strip: preserve enough horizontal precision for side margins.
+            w=clamp(int(min(p.width,160.0)),32,200);
+            h=clamp(int(floor(p.height*(double(w)/p.width))),32,2048);
+        }else{
+            double sc=min(2.0,420.0/maxDim);
+            // Floor prevents a 1px white EXReader background sliver from ceil() rounding on dark-bordered PDFs.
+            w=clamp(int(floor(p.width*sc)),16,420);
+            h=clamp(int(floor(p.height*(double(w)/p.width))),16,800);
+        }
+        Pixels px;
+        exr_fixed_render_options opts{};
+        opts.channels=4;opts.background=0xffffffffu;opts.control=control;
+        Key key{Work::Crop,page,w,0,0,w,h};
+        auto st=tiles.render(pdf,key,double(w)/p.width,opts,px,nullptr,nullptr);
+        if(st!=EXR_OK)return st;
+        out=analyzeCropBox(px);
+        return EXR_OK;
+    }
     exr_status extract(int page,PageText &out,exr_control control,bool geometry){
         if(page<0 || page>=book->total())return EXR_ARGUMENT;
         if(flow)return flow->extract(page,out,control,geometry);
@@ -634,6 +662,9 @@ void Worker::run(){
                 r.event=Event::Extracted;
                 r.text=make_shared<PageText>();
                 r.code=doc->extract(r.key.page,*r.text,ctrl,true);
+            }else if(r.key.type==Work::Crop){
+                r.event=Event::Cropped;
+                r.code=doc->analyzeCrop(r.key.page,r.crop,ctrl);
             }else{
                 r.event=Event::Rendered;
                 r.code=doc->render(r.key,r.image,ctrl,r.smallerEdge);

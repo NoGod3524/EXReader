@@ -88,7 +88,7 @@ wstring App::findNoteAt(Point screenPt) const {
         if (it->second.has(screenPt)) return it->first;
     }
     // 2. Check highlight bounds on the page under screenPt.
-    int page = flowPaged() ? current : pageAt(offsetY + screenPt.y - viewport.t);
+    int page = pageAtPoint(screenPt);
     if (page < 0 || page >= doc->total()) return {};
     if (!paperRect(page).has(screenPt)) return {};
     Point native = paperPoint(page, screenPt);
@@ -530,7 +530,13 @@ void App::annotationsOverlay(int i, Rect r, float scale) {
     vector<const Annotation *> pageNotesList;
     bool transformed = false;
     auto ensureTransform = [&]() {
-        if (!transformed) { d.paperTransform(r, record.rotation); transformed = true; }
+        if (!transformed) {
+            auto crop = effectiveCrop(i);
+            float ox = crop.l * float(paper.width) * scale;
+            float oy = crop.t * float(paper.height) * scale;
+            d.paperTransformCropped(r, record.rotation, ox, oy);
+            transformed = true;
+        }
     };
 
     for (const auto &a : notes.all()) {

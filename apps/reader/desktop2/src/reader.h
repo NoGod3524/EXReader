@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <exr/pdf.h>
 #include "flow_style.h"
+#include "comic.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -155,7 +156,7 @@ struct PageText {
     vector<Match> find(int page,const wstring &needle,size_t limit) const;
 };
 
-enum class Work { Paint, Thumb, Text };
+enum class Work { Paint, Thumb, Text, Crop };
 struct Key {
     Work type=Work::Paint;
     int page=0,width=0,x=0,y=0,w=0,h=0;
@@ -165,7 +166,7 @@ struct Pixels {
     unsigned width=0,height=0;
     vector<uchar> bytes; // premultiplied BGRA
 };
-enum class Event { Opened, Failed, Rendered, Extracted, Matches, Closed, Reflowed };
+enum class Event { Opened, Failed, Rendered, Extracted, Matches, Closed, Reflowed, Cropped };
 struct Result {
     Event event=Event::Failed;
     u64 generation=0,search=0,relayoutId=0;
@@ -174,6 +175,7 @@ struct Result {
     shared_ptr<Book> book;
     shared_ptr<PageText> text;
     Pixels image;
+    CropBox crop;
     vector<Match> matches;
     vector<FlowBookmark> bookmarks;
     int targetPage=0;

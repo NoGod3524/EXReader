@@ -16,7 +16,8 @@ bool menu(Popup p){
     return p==Popup::Zoom || p==Popup::Text || p==Popup::More ||
            p==Popup::Import || p==Popup::Sort || p==Popup::SeriesMenu ||
            p==Popup::TagMenu || p==Popup::BookMenu ||
-           p==Popup::Typography || p==Popup::FontMenu;
+           p==Popup::Typography || p==Popup::FontMenu ||
+           p==Popup::ComicMenu;
 }
 bool validItem(int i,size_t count){return i>=0 && size_t(i)<count;}
 }
@@ -399,12 +400,14 @@ void App::doAction(Action a,int arg){
     auto prev=popup;
     if(menu(popup) && a!=Action::TypoFontMenu &&
        !(popup==Popup::Typography && int(a)>=int(Action::TypoOpen) && int(a)<=int(Action::TypoScrollRail)) &&
-       !(popup==Popup::FontMenu && a==Action::TypoFontPick))
+       !(popup==Popup::FontMenu && a==Action::TypoFontPick) &&
+       !(popup==Popup::ComicMenu && int(a)>=int(Action::ComicModeSet) && int(a)<=int(Action::ComicReset)))
         setPopup(Popup::None);
     tipReady=false;
     if(handleLibraryAction(a,arg,prev)){redraw();return;}
     if(handleFlowAction(a,arg)){redraw();return;}
     if(handleNoteAction(a,arg)){redraw();return;}
+    if(handleComicAction(a,arg)){redraw();return;}
     switch(a){
     case Action::None:break;
     case Action::Home:case Action::Close:closeBook();break;
@@ -425,8 +428,14 @@ void App::doAction(Action a,int arg){
             notice(L"已开启阅读记录，数据仅保留在本机。");
         }break;
     case Action::Sidebar:toggleSide();break;
-    case Action::Prev:jump(current+(doc && doc->rtl?1:-1),false);break;
-    case Action::Next:jump(current+(doc && doc->rtl?-1:1),false);break;
+    case Action::Prev:
+        if(fixedDoc())stepSpread(isRTL()?1:-1);
+        else jump(current+(isRTL()?1:-1),false);
+        break;
+    case Action::Next:
+        if(fixedDoc())stepSpread(isRTL()?-1:1);
+        else jump(current+(isRTL()?-1:1),false);
+        break;
     case Action::Page:requestEdit(Edit::Page);break;
     case Action::ZoomIn:zoomBy(1,center());break;
     case Action::ZoomOut:zoomBy(-1,center());break;
@@ -532,6 +541,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
                 redraw();return true;
             }
             if(flowDoc() && flowKey(vk,ctrl,shift,alt,edit))return true;
+    if(fixedDoc() && comicKey(vk,ctrl,shift,alt,edit))return true;
             return true;
         }
         if(vk==VK_RETURN){
@@ -560,6 +570,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     if(alt && vk==VK_LEFT){restoreJump();return true;}
     if(noteKey(vk,ctrl,shift,alt,edit))return true;
     if(flowDoc() && flowKey(vk,ctrl,shift,alt,edit))return true;
+    if(fixedDoc() && comicKey(vk,ctrl,shift,alt,edit))return true;
     if(ctrl){
         switch(vk){
         case 'W':closeBook();break;
@@ -585,8 +596,14 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     switch(vk){
     case VK_F3:if(tab!=Tab::Search)beginSearch();else goMatch(activeMatch+(shift?-1:1));break;
     case VK_F4:toggleSide();break;
-    case VK_LEFT:jump(current-1,false);break;
-    case VK_RIGHT:jump(current+1,false);break;
+    case VK_LEFT:
+        if(fixedDoc())stepSpread(isRTL()?1:-1);
+        else jump(current-1,false);
+        break;
+    case VK_RIGHT:
+        if(fixedDoc())stepSpread(isRTL()?-1:1);
+        else jump(current+1,false);
+        break;
     case VK_HOME:jump(0);break;
     case VK_END:jump(doc->total()-1);break;
     case VK_DOWN:case VK_UP:setOffsets(offsetY+(vk==VK_DOWN?55:-55),offsetX);break;
@@ -615,6 +632,16 @@ void App::wheel(float n,bool horizontal){
         if(visibleSidebar && mouse.x<sidebarW){adjustSide(-n*83);return;}
         if(flowPaged() && !horizontal){
             jump(current+(n<0?1:-1),false);return;
+        }
+        if(fixedPaged() && !horizontal){
+            bool canScrollV=false;
+            int si=activeSpread();
+            if(si>=0 && si<int(spreads.size())){
+                float spreadH=pages[spreads[si].pages[0]].h;
+                if(spreads[si].pages.size()==2)spreadH=max(spreadH,pages[spreads[si].pages[1]].h);
+                canScrollV=(spreadH+46.f>viewport.height());
+            }
+            if(!canScrollV){stepSpread(n<0?1:-1);return;}
         }
         if(horizontal || held(VK_SHIFT)){setOffsets(offsetY,offsetX+n*(horizontal?75:-75));return;}
         setOffsets(offsetY-n*104,offsetX);

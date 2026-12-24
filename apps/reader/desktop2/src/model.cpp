@@ -6,8 +6,11 @@ namespace desk {
 namespace {
 constexpr unsigned stateVersion=0x45585004;
 constexpr unsigned typoVersion=0x45585401;
+constexpr unsigned fixedLayoutVersion=0x45584301;
 constexpr size_t maxRecords=48;
 constexpr size_t maxFlowEntries=256;
+constexpr size_t maxFixedPrefEntries=256;
+constexpr size_t maxCropCache=512;
 constexpr size_t maxBookmarks=4096;
 template<class T>void put(std::ostream &s,const T &v){s.write(reinterpret_cast<const char*>(&v),sizeof(v));}
 template<class T>T readValue(std::istream &in){
@@ -205,6 +208,89 @@ bool Settings::saveTypography()const{
         return true;
     }catch(...){return false;}
 }
+FixedPrefs Settings::fixedPrefsFor(const fs::path &path,exr_format kind)const{
+    if(!path.empty()){
+        auto it=fixedPrefs.find(flowKey(path));
+        if(it!=fixedPrefs.end()){
+            FixedPrefs p=it->second;
+            p.normalize();
+            return p;
+        }
+    }
+    FixedPrefs def;
+    def.mode=(kind==EXR_CBZ)?PageMode::Single:PageMode::Continuous;
+    def.dir=ReadDir::LTR;
+    def.coverAlone=true;
+    def.autoCrop=false;
+    def.showOriginal=false;
+    def.cropSafety=0.015f;
+    return def;
+}
+void Settings::setFixedPrefsFor(const fs::path &path,const FixedPrefs &p){
+    if(path.empty())return;
+    FixedPrefs clean=p;clean.normalize();
+    fixedPrefs[flowKey(path)]=clean;
+    while(fixedPrefs.size()>maxFixedPrefEntries)fixedPrefs.erase(fixedPrefs.begin());
+}
+void Settings::resetFixedPrefsFor(const fs::path &path){
+    if(path.empty())return;
+    fixedPrefs.erase(flowKey(path));
+}
+void Settings::loadFixedPrefs(){
+    fixedPrefs.clear();
+    std::ifstream in(base/L"fixed_layout.dat",std::ios::binary);
+    if(!in)return;
+    try{
+        if(readValue<unsigned>(in)!=fixedLayoutVersion)return;
+        unsigned count=readValue<unsigned>(in);
+        if(count>maxFixedPrefEntries)return;
+        std::map<wstring,FixedPrefs> loaded;
+        for(unsigned i=0;i<count;++i){
+            wstring key=readString(in);
+            FixedPrefs p;
+            p.mode=PageMode(readValue<int>(in));
+            p.dir=ReadDir(readValue<int>(in));
+            unsigned flags=readValue<unsigned>(in);
+            p.coverAlone=(flags&1u)!=0;
+            p.autoCrop=(flags&2u)!=0;
+            p.showOriginal=(flags&4u)!=0;
+            p.cropSafety=readValue<float>(in);
+            p.normalize();
+            if(!key.empty())loaded.emplace(std::move(key),p);
+        }
+        fixedPrefs=std::move(loaded);
+    }catch(...){fixedPrefs.clear();}
+}
+bool Settings::saveFixedPrefs()const{
+    try{
+        fs::create_directories(base);
+        auto temp=base/(L"fixed_layout-"+to_wstring(GetCurrentProcessId())+L".tmp");
+        {
+            std::ofstream s(temp,std::ios::binary|std::ios::trunc);
+            if(!s)return false;
+            put(s,fixedLayoutVersion);
+            unsigned count=unsigned(min<size_t>(fixedPrefs.size(),maxFixedPrefEntries));
+            put(s,count);
+            unsigned written=0;
+            for(const auto &[k,p]:fixedPrefs){
+                if(written++>=count)break;
+                writeString(s,k);
+                put(s,int(p.mode));
+                put(s,int(p.dir));
+                unsigned flags=(p.coverAlone?1u:0u)|(p.autoCrop?2u:0u)|(p.showOriginal?4u:0u);
+                put(s,flags);
+                put(s,p.cropSafety);
+            }
+            s.close();
+            if(!s){DeleteFileW(temp.c_str());return false;}
+        }
+        auto dest=base/L"fixed_layout.dat";
+        if(!MoveFileExW(temp.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
+            DeleteFileW(temp.c_str());return false;
+        }
+        return true;
+    }catch(...){return false;}
+}
 int Settings::index(const fs::path &path)const{
     for(size_t i=0;i<items.size();i++)
         if(!_wcsicmp(items[i].path.c_str(),path.c_str()))return int(i);
@@ -252,6 +338,7 @@ void Settings::load(){
         if(remember)items=std::move(records);
     }catch(...){items.clear();}
     loadTypography();
+    loadFixedPrefs();
 }
 bool Settings::save()const{
     // Replace a complete record set atomically. The PDF itself is never a write target.
@@ -322,7 +409,8 @@ void App::save(){
     remember();
     bool ok=settings.save();
     bool okTypo=settings.saveTypography();
-    if(savePending && (!ok || !okTypo))notice(L"阅读记录未保存，请检查本地目录的写入权限。",3600);
+    bool okFixed=settings.saveFixedPrefs();
+    if(savePending && (!ok || !okTypo || !okFixed))notice(L"阅读记录未保存，请检查本地目录的写入权限。",3600);
     savePending=false;
     saveNotes();
 }
@@ -338,6 +426,7 @@ void App::resetDisplay(){
     noteJumpPending=false;noteResults.clear();noteSearchEdit={};noteTextEdit={};
     activeMatch=-1;findPending=false;matchScan=0;matchSkipped=0;
     pages.clear();totalHeight=0;widest=0;offsetX=0;offsetY=0;sidebarY=0;
+    spreads.clear();crops.clear();cropStamps.clear();comic={};
     thumbnailFocus=-1;current=0;panMode=false;tab=Tab::Pages;drag=Drag::None;
     if(hwnd){setEntry(Edit::Search,L"");setEntry(Edit::Password,L"");}
 }
@@ -515,6 +604,9 @@ void App::opened(shared_ptr<Book> b){
             }
         }
     }
+    if(!flowDoc()){
+        comic=settings.fixedPrefsFor(doc->path,doc->kind);
+    }
     current=record.page;
     syncNotesPages();
     recompute();
@@ -616,6 +708,17 @@ void App::collect(){
             if(activeMatch<0 && !matches.empty())goMatch(0);
             if(r.code!=EXR_OK)notice(L"部分页面的文字无法读取。");
             break;
+        case Event::Cropped:
+            if(r.code==EXR_OK && r.crop.valid){
+                storeCrop(r.key.page,r.crop);
+                if(fixedDoc() && comic.effectiveCrop() && r.crop.trimmed && !r.crop.blank){
+                    reflow();
+                }
+            }else{
+                CropBox fallback;fallback.valid=true;
+                storeCrop(r.key.page,fallback);
+            }
+            break;
         }
     }
     redraw();
@@ -655,6 +758,37 @@ void App::schedule(){
     worker->request(std::move(list));
     trim();
 }
+CropBox App::effectiveCrop(int page)const{
+    if(!fixedDoc() || !comic.effectiveCrop())return {};
+    auto it=crops.find(page);
+    if(it==crops.end())return {};
+    return effectiveCropBox(it->second,comic);
+}
+void App::storeCrop(int page,const CropBox &box){
+    if(crops.size()>=maxCropCache && !crops.contains(page)){
+        int victim=-1;u64 oldest=UINT64_MAX;
+        for(const auto &[p,st]:cropStamps){
+            if(inView.contains(Key{Work::Paint,p}))continue;
+            if(p==current)continue;
+            if(st<oldest){oldest=st;victim=p;}
+        }
+        if(victim<0 && !cropStamps.empty()){
+            victim=cropStamps.begin()->first;
+        }
+        if(victim>=0){crops.erase(victim);cropStamps.erase(victim);}
+    }
+    crops[page]=box;
+    cropStamps[page]=frame;
+}
+void App::queueCrop(int page,vector<Key> &list){
+    if(!fixedDoc() || !comic.effectiveCrop() || page<0 || page>=doc->total())return;
+    if(crops.contains(page)){cropStamps[page]=frame;return;}
+    list.push_back(Key{Work::Crop,page,0,0,0,0,0});
+}
+int App::activeSpread()const{
+    if(spreads.empty())return 0;
+    return spreadIndexForPage(spreads,current);
+}
 float App::zoomFor(const Paper &p)const{
     if(flowDoc()){
         float availW=max(80.f,viewport.width()-28.f);
@@ -664,6 +798,11 @@ float App::zoomFor(const Paper &p)const{
         return clamp(flowPaged()?min(fx,fy):min(fx,1.f),.2f,4.f);
     }
     float w=p.w(record.rotation),h=p.h(record.rotation);
+    if(isWebtoon()){
+        float available=max(80.f,viewport.width()-16.f);
+        float factor=record.zoom==Zoom::Free?record.ratio*96.f/72.f:available/max(w,.01f);
+        return clamp(factor,.00001f,10000.f);
+    }
     float available=max(80.f,viewport.width()-54.f);
     float factor=record.zoom==Zoom::Free?record.ratio*96.f/72.f:available/max(w,.01f);
     if(record.zoom==Zoom::Page)factor=min(factor,(viewport.height()-46)/max(h,.01f));
@@ -676,26 +815,135 @@ void App::recompute(){
                              clamp(W*.184f,206.f,270.f)) : 0;
     viewport={sidebarW,56,W,max(100.f,H-30)};
     if(!doc)return;
-    pages.clear();pages.reserve(doc->pages.size());
+    const int n=doc->total();
+    pages.assign(size_t(n),LayoutPage{});
     totalHeight=0;widest=0;
-    for(auto &p:doc->pages){
-        auto scale=zoomFor(p);
-        float w=p.w(record.rotation)*scale,h=p.h(record.rotation)*scale;
-        if(pages.empty())totalHeight=max(22.f,(viewport.height()-h)/2);
-        pages.push_back({totalHeight,w,h,scale});
-        widest=max(widest,w);
-        totalHeight+=h+25;
+    if(fixedDoc()){
+        spreads=buildSpreads(*doc,comic,record.rotation);
+        const float availW=max(80.f,viewport.width()-(isWebtoon()?16.f:54.f));
+        const float availH=max(80.f,viewport.height()-46.f);
+        auto croppedDims=[&](int i,float &cw,float &ch){
+            const auto &p=doc->pages[i];
+            const auto c=effectiveCrop(i);
+            float rawW=float(p.width)*c.width(),rawH=float(p.height)*c.height();
+            cw=(record.rotation&1)?rawH:rawW;
+            ch=(record.rotation&1)?rawW:rawH;
+            cw=max(1.f,cw);ch=max(1.f,ch);
+        };
+        const float gapY=isWebtoon()?0.f:25.f;
+        const float spreadGap=4.f;
+        totalHeight=isWebtoon()?0.0:22.0;
+        for(size_t si=0;si<spreads.size();++si){
+            const auto &sp=spreads[si];
+            if(sp.pages.size()==1){
+                int i=sp.pages[0];
+                float cw=1,ch=1;croppedDims(i,cw,ch);
+                float scale=1.f;
+                if(isWebtoon()){
+                    scale=record.zoom==Zoom::Free?record.ratio*96.f/72.f:availW/cw;
+                }else{
+                    scale=record.zoom==Zoom::Free?record.ratio*96.f/72.f:availW/cw;
+                    if(record.zoom==Zoom::Page)scale=min(scale,availH/ch);
+                }
+                scale=clamp(scale,.00001f,10000.f);
+                float w=cw*scale,h=ch*scale;
+                if(isWebtoon()){
+                    // Match paperRect()'s exact physical pixel height (floor hides the fractional half-white sliver).
+                    const auto &rawP=doc->pages[i];
+                    const auto crop=effectiveCrop(i);
+                    double fullPx=ceil(min(10000000.,rawP.width*scale*dpi));
+                    double fullPy=max(1.,floor(min(10000000.,rawP.height*(fullPx/rawP.width))));
+                    double px=crop.trimmed?ceil(max(1.,fullPx*crop.width())):fullPx;
+                    double py=crop.trimmed?max(1.,floor(fullPy*crop.height())):fullPy;
+                    if(record.rotation&1)std::swap(px,py);
+                    w=float(px)/dpi;
+                    h=float(py)/dpi;
+                }
+                if(si==0 && !isWebtoon())totalHeight=max(22.f,(viewport.height()-h)*.5f);
+                pages[i]={totalHeight,0.f,w,h,scale,int(si)};
+                widest=max(widest,w);
+                totalHeight+=h+gapY;
+            }else{
+                auto vis=visualSpreadOrder(sp,comic.dir);
+                int L=vis[0],R=vis[1];
+                float lw=1,lh=1,rw=1,rh=1;
+                croppedDims(L,lw,lh);croppedDims(R,rw,rh);
+                // Normalize both pages to a common logical height (using left page height).
+                float normH=max(lh,rh);
+                float lRel=normH/lh,rRel=normH/rh;
+                float combinedW=lw*lRel+rw*rRel;
+                float baseScale=1.f;
+                if(record.zoom==Zoom::Free){
+                    baseScale=record.ratio*96.f/72.f;
+                }else if(record.zoom==Zoom::Width){
+                    baseScale=max(8.f,availW-spreadGap)/combinedW;
+                }else{
+                    baseScale=min(max(8.f,availW-spreadGap)/combinedW,availH/normH);
+                }
+                baseScale=clamp(baseScale,.00001f,10000.f);
+                float ls=baseScale*lRel,rs=baseScale*rRel;
+                float wL=lw*ls,hL=lh*ls,wR=rw*rs,hR=rh*rs;
+                float totalW=wL+spreadGap+wR;
+                float rowH=max(hL,hR);
+                if(si==0)totalHeight=max(22.f,(viewport.height()-rowH)*.5f);
+                pages[L]={totalHeight+(rowH-hL)*.5f,-totalW*.5f,wL,hL,ls,int(si)};
+                pages[R]={totalHeight+(rowH-hR)*.5f,-totalW*.5f+wL+spreadGap,wR,hR,rs,int(si)};
+                widest=max(widest,totalW);
+                totalHeight+=rowH+gapY;
+            }
+        }
+        if(!spreads.empty() && !isWebtoon()){
+            int lastP=spreads.back().pages.front();
+            totalHeight+=max(0.f,(viewport.height()-pages[lastP].h)*.5f-gapY);
+        }
+        widest+=(isWebtoon()?16.f:54.f);
+    }else{
+        spreads.clear();
+        for(int i=0;i<n;++i){
+            auto &p=doc->pages[i];
+            auto scale=zoomFor(p);
+            float w=p.w(record.rotation)*scale,h=p.h(record.rotation)*scale;
+            if(i==0)totalHeight=max(22.f,(viewport.height()-h)/2);
+            pages[i]={totalHeight,0.f,w,h,scale,i};
+            widest=max(widest,w);
+            totalHeight+=h+25;
+        }
+        totalHeight+=max(0.f,(viewport.height()-pages.back().h)/2-25);
+        widest+=54;
     }
-    totalHeight+=max(0.f,(viewport.height()-pages.back().h)/2-25);
-    widest+=54;
     sidebarHeight=tab==Tab::Pages?doc->total()*193.f+12:
         tab==Tab::Outline?doc->chapters.size()*40.f+14:
         tab==Tab::Marks?record.marks.size()*52.f+14:
         tab==Tab::Notes?noteResults.size()*94.f+14:matches.size()*65.f+8;
 }
+int App::pageAtPoint(Point pt)const{
+    if(!doc || pages.empty())return 0;
+    if(flowPaged())return current;
+    if(fixedPaged()){
+        int si=activeSpread();
+        if(si>=0 && si<int(spreads.size())){
+            const auto &sp=spreads[si];
+            for(int p:sp.pages)if(paperRect(p).has(pt))return p;
+            if(sp.pages.size()==2){
+                auto vis=visualSpreadOrder(sp,comic.dir);
+                Rect rl=paperRect(vis[0]),rr=paperRect(vis[1]);
+                return (pt.x<=(rl.r+rr.l)*.5f)?vis[0]:vis[1];
+            }
+            return sp.pages[0];
+        }
+        return current;
+    }
+    int first=visibleFirst();
+    for(int i=first;i<doc->total();++i){
+        Rect r=paperRect(i);
+        if(r.t>viewport.b+30)break;
+        if(r.has(pt))return i;
+    }
+    return pageAt(offsetY+pt.y-viewport.t);
+}
 ViewAnchor App::anchor(Point p)const{
     if(!doc || pages.empty())return {};
-    int index=pageAt(offsetY+p.y-viewport.t);
+    int index=pageAtPoint(p);
     auto r=paperRect(index);
     return {index,clamp((p.x-r.l)/max(.001f,r.width()),0.f,1.f),clamp((p.y-r.t)/max(.001f,r.height()),0.f,1.f)};
 }
@@ -703,6 +951,13 @@ void App::reflow(Point at,ViewAnchor a){
     recompute();
     if(!doc || a.page<0 || a.page>=doc->total())return;
     auto &p=pages[a.page];
+    if(fixedPaged()){
+        float centerX=viewport.l+max(viewport.width(),widest)/2;
+        float pageCenterOffset=(spreads.size()>size_t(p.spread) && p.spread>=0 && spreads[p.spread].pages.size()==2)
+            ? (p.left+p.w*.5f) : 0.f;
+        setOffsets(p.top+a.y*p.h-(at.y-viewport.t),centerX+pageCenterOffset+(a.x-.5f)*p.w-at.x,true);
+        return;
+    }
     float centerX=viewport.l+max(viewport.width(),widest)/2;
     setOffsets(p.top+a.y*p.h-(at.y-viewport.t),centerX+(a.x-.5f)*p.w-at.x,true);
 }
@@ -744,7 +999,7 @@ void App::rotate(){
     if(!doc || flowDoc())return;
     auto a=anchor(center());
     record.rotation=(record.rotation+1)%4;
-    reflow(center(),{current,1-a.y,a.x});
+    reflow(center(),{a.page,1-a.y,a.x});
     if(record.zoom==Zoom::Page)jump(a.page,false);
     else redraw();
 }
@@ -757,36 +1012,88 @@ int App::visibleFirst()const{return max(0,pageAt(offsetY)-1);}
 Rect App::paperRect(int page)const{
     auto &p=pages[page];
     auto &paper=doc->pages[page];
-    double px=ceil(min(10000000.,paper.width*p.scale*dpi));
-    double py=ceil(min(10000000.,paper.height*(px/paper.width)));
+    auto c=effectiveCrop(page);
+    double fullPx=ceil(min(10000000.,paper.width*p.scale*dpi));
+    double fullPy=isWebtoon()?max(1.,floor(min(10000000.,paper.height*(fullPx/paper.width)))):ceil(min(10000000.,paper.height*(fullPx/paper.width)));
+    double px=c.trimmed?ceil(max(1.,fullPx*c.width())):fullPx;
+    double py=c.trimmed?(isWebtoon()?max(1.,floor(fullPy*c.height())):ceil(max(1.,fullPy*c.height()))):fullPy;
     if(record.rotation&1)std::swap(px,py);
+    float dw=float(px)/dpi,dh=float(py)/dpi;
     if(flowPaged() && page==current){
-        float cx=viewport.l+(viewport.width()-float(px)/dpi)*.5f;
-        float cy=viewport.t+(viewport.height()-float(py)/dpi)*.5f;
-        return box(roundf(cx*dpi)/dpi,roundf(cy*dpi)/dpi,float(px)/dpi,float(py)/dpi);
+        float cx=viewport.l+(viewport.width()-dw)*.5f;
+        float cy=viewport.t+(viewport.height()-dh)*.5f;
+        return box(roundf(cx*dpi)/dpi,roundf(cy*dpi)/dpi,dw,dh);
+    }
+    if(fixedPaged() && p.spread>=0 && size_t(p.spread)<spreads.size()){
+        const auto &sp=spreads[p.spread];
+        if(sp.pages.size()==2){
+            auto vis=visualSpreadOrder(sp,comic.dir);
+            float spreadW=pages[vis[0]].w+4.f+pages[vis[1]].w;
+            float spreadH=max(pages[vis[0]].h,pages[vis[1]].h);
+            double rowTop=min(pages[vis[0]].top,pages[vis[1]].top);
+            float baseX=viewport.l+(max(viewport.width(),widest)-spreadW)*.5f-offsetX;
+            float x=(page==vis[0])?baseX:(baseX+pages[vis[0]].w+4.f);
+            float baseY=(spreadH+46.f>viewport.height())?(viewport.t+float(rowTop-offsetY)):(viewport.t+(viewport.height()-spreadH)*.5f);
+            float y=baseY+(spreadH-dh)*.5f;
+            return box(roundf(x*dpi)/dpi,roundf(y*dpi)/dpi,dw,dh);
+        }
+        float x=(p.w+54.f>viewport.width())?(viewport.l+(max(viewport.width(),widest)-p.w)*.5f-offsetX):(viewport.l+(viewport.width()-dw)*.5f);
+        float y=(p.h+46.f>viewport.height())?(viewport.t+float(p.top-offsetY)):(viewport.t+(viewport.height()-dh)*.5f);
+        return box(roundf(x*dpi)/dpi,roundf(y*dpi)/dpi,dw,dh);
     }
     float x=viewport.l+(max(viewport.width(),widest)-p.w)/2-offsetX;
     // Snap the origin, viewport and raster to the same physical pixel grid.
     // The SDK rounds the scaled page up, so preserve that last partial row.
     float y=viewport.t+float(p.top-offsetY);
-    return box(roundf(x*dpi)/dpi,roundf(y*dpi)/dpi,float(px)/dpi,float(py)/dpi);
+    return box(roundf(x*dpi)/dpi,roundf(y*dpi)/dpi,dw,dh);
 }
 Point App::paperPoint(int i,Point point)const{
     auto &p=pages[i];
     auto r=paperRect(i);
-    return doc->pages[i].inverse({(point.x-r.l)/p.scale,(point.y-r.t)/p.scale},record.rotation);
+    auto &paper=doc->pages[i];
+    auto c=effectiveCrop(i);
+    float cw=float(paper.width)*c.width(),ch=float(paper.height)*c.height();
+    float ox=c.l*float(paper.width),oy=c.t*float(paper.height);
+    float rx=(point.x-r.l)/p.scale,ry=(point.y-r.t)/p.scale;
+    Point unrot{};
+    switch(record.rotation&3){
+        case 1:unrot={ry,ch-rx};break;
+        case 2:unrot={cw-rx,ch-ry};break;
+        case 3:unrot={cw-ry,rx};break;
+        default:unrot={rx,ry};break;
+    }
+    return {unrot.x+ox,unrot.y+oy};
 }
 Point App::screenPoint(int i,Point native)const{
     auto &p=pages[i];
     auto r=paperRect(i);
-    auto q=doc->pages[i].rotate(native,record.rotation);
+    auto &paper=doc->pages[i];
+    auto c=effectiveCrop(i);
+    float cw=float(paper.width)*c.width(),ch=float(paper.height)*c.height();
+    float u=native.x-c.l*float(paper.width),v=native.y-c.t*float(paper.height);
+    Point q{};
+    switch(record.rotation&3){
+        case 1:q={ch-v,u};break;
+        case 2:q={cw-u,ch-v};break;
+        case 3:q={v,cw-u};break;
+        default:q={u,v};break;
+    }
     return {r.l+p.scale*q.x,r.t+p.scale*q.y};
 }
 void App::setOffsets(double y,float x,bool focusSide){
     if(!doc || pages.empty())return;
     offsetY=clamp(y,0.,max(0.,totalHeight-viewport.height()));
     offsetX=clamp(x,0.f,max(0.f,widest-viewport.width()));
-    int old=current;current=pageAt(offsetY+viewport.height()*.5);
+    int old=current;
+    if(!fixedPaged()){
+        current=pageAt(offsetY+viewport.height()*.5);
+    }else if(!focusSide && !spreads.empty()){
+        // Keep exact anchor page inside the active spread during pan/zoom.
+        int si=activeSpread();
+        if(si<0 || si>=int(spreads.size()) || !spreads[si].contains(current)){
+            current=pageAt(offsetY+viewport.height()*.5);
+        }
+    }
     if(current!=old || focusSide){sideFocus();buildWindowTitle();}
     queueSave();redraw();
 }
@@ -796,7 +1103,19 @@ void App::jump(int page,bool keep){
         jumps.push_back({offsetY,offsetX,current});
         if(jumps.size()>80)jumps.erase(jumps.begin());
     }
+    current=page;
     auto &p=pages[page];
+    if(fixedPaged()){
+        float spreadH=p.h;
+        double top=p.top;
+        if(p.spread>=0 && size_t(p.spread)<spreads.size() && spreads[p.spread].pages.size()==2){
+            auto vis=visualSpreadOrder(spreads[p.spread],comic.dir);
+            spreadH=max(pages[vis[0]].h,pages[vis[1]].h);
+            top=min(pages[vis[0]].top,pages[vis[1]].top);
+        }
+        setOffsets(top-max(22.f,(viewport.height()-spreadH)*.5f),max(0.f,(widest-viewport.width())*.5f),true);
+        return;
+    }
     setOffsets(p.top-max(22.f,(viewport.height()-p.h)*.5f),max(0.f,(widest-viewport.width())*.5f),true);
 }
 void App::restoreJump(){
@@ -943,7 +1262,7 @@ std::optional<Range> App::selected(int page)const{
 }
 Caret App::hitText(Point p,bool precise)const{
     if(!doc || !viewport.has(p))return {};
-    int i=flowPaged()?current:pageAt(offsetY+p.y-viewport.t);
+    int i=pageAtPoint(p);
     if(precise && !paperRect(i).has(p))return {};
     auto t=texts.find(i);
     if(t==texts.end() || !t->second.text)return {};
@@ -951,7 +1270,7 @@ Caret App::hitText(Point p,bool precise)const{
 }
 const Link *App::hitLink(Point point)const{
     if(!doc || !viewport.has(point))return nullptr;
-    int i=flowPaged()?current:pageAt(offsetY+point.y-viewport.t);
+    int i=pageAtPoint(point);
     auto t=texts.find(i);if(t==texts.end() || !t->second.text)return nullptr;
     auto p=paperPoint(i,point);
     for(auto &link:t->second.text->links)if(link.area.has(p))return &link;
