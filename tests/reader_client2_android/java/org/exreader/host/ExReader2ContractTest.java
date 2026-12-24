@@ -57,10 +57,20 @@ public final class ExReader2ContractTest extends Instrumentation {
             row.put("passed", true);
         } catch (Throwable error) {
             failed++;
-            row.put("name", name);
-            row.put("passed", false);
-            row.put("error", String.valueOf(error));
-            row.put("stack", Log.getStackTraceString(error));
+            try {
+                row.put("name", name);
+                row.put("passed", false);
+                row.put("error", String.valueOf(error));
+                row.put("stack", Log.getStackTraceString(error));
+            } catch (Throwable writeError) {
+                // Serialization must never mask the original failure: keep the
+                // check marked failed and carry both diagnostics into "fatal".
+                fatal += "\ncheck " + name + " failed: " + error
+                        + "\n" + Log.getStackTraceString(error)
+                        + "\nfailure record could not be serialized: " + writeError
+                        + "\n" + Log.getStackTraceString(writeError);
+                return;
+            }
         }
         synchronized (checks) {
             checks.add(row);
