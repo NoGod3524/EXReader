@@ -49,6 +49,7 @@ void App::menuRow(Rect r,Icon icon,const wstring &s,const wstring &hint,Action a
 }
 void App::home(){
     if(homeView==HomeView::Library){libraryView();return;}
+    if(homeView==HomeView::Stats){statsHomeView();return;}
     const auto &c=colors;
     homeHeader();
     float width=min(1032.f,W-88),left=(W-width)/2,top=66+clamp((H-445.f)*.117f,22.f,76.f);
@@ -144,8 +145,8 @@ void App::toolbar(){
     Rect brand=box(14,13,30,30);d.logo(brand);addHit(brand.pad(-3,-3),Action::Home,L"返回首页  Ctrl + W");
     button(54,Icon::Sidebar,Action::Sidebar,L"切换侧栏  F4",visibleSidebar);
     button(94,Icon::Open,Action::Open,L"打开文件  Ctrl + O");
-    bool fitButtons=W>=862,themeButton=W>=900,notesButton=W>=940,comicButton=W>=1020,cropButton=W>=1090;
-    float right=cropButton?368:comicButton?330:notesButton?291:themeButton?252:212,centerW=fitButtons?469:395;
+    bool fitButtons=W>=862,themeButton=W>=900,notesButton=W>=940,comicButton=W>=1020,cropButton=W>=1090,statsButton=W>=1140;
+    float right=statsButton?407:cropButton?368:comicButton?330:notesButton?291:themeButton?252:212,centerW=fitButtons?469:395;
     float start=clamp((W-centerW)*.5f,137.f,max(137.f,W-right-centerW-17));
     if(start>267){
         divider(140);
@@ -193,6 +194,7 @@ void App::toolbar(){
     bool marked=record.marks.contains(current);
     button(x,marked?Icon::Marked:Icon::Bookmark,Action::Bookmark,marked?L"移除书签  Ctrl + B":L"添加书签  Ctrl + B",marked);x+=39;
     if(notesButton){button(x,Icon::Note,Action::NotePanel,L"批注与笔记  Ctrl + Shift + N",tab==Tab::Notes);x+=39;}
+    if(statsButton){button(x,Icon::Stats,Action::StatsOpen,L"阅读统计  Ctrl + Shift + S",popup==Popup::Stats);x+=39;}
     button(x,panMode?Icon::Select:Icon::Hand,Action::Hand,panMode?L"切换文字选择":L"拖动阅读",panMode);x+=39;
     button(x,fullscreen?Icon::ExitFull:Icon::Full,Action::Fullscreen,L"切换全屏  F11",fullscreen);x+=40;
     if(themeButton){button(x,settings.dark?Icon::Sun:Icon::Moon,Action::SwitchTheme,settings.dark?L"浅色外观":L"深色外观");x+=40;}
@@ -697,8 +699,8 @@ void App::hotkeys(Rect r){
         if(i%10!=9)d.fill(box(x,y+33,part,.7f),c.border);
     }
     d.fill(box(r.cx(),r.t+78,1,305),c.border);
-    d.text(L"漫画/双页：P 单页 · D 双页 · V 条漫 · Shift+D 左右翻向 · C 自动裁边 · O 原图  |  流式：Ctrl+T 排版 · Ctrl+M 翻页",
-           box(r.l+16,r.b-28,r.width()-32,20),10.5f,c.muted,400,Align::Center);
+    d.text(L"漫画/双页：P 单页 · D 双页 · V 条漫 · Shift+D 左右翻向 · C 自动裁边 · O 原图  |  流式：Ctrl+T 排版 · Ctrl+M 翻页  |  统计：Ctrl+Shift+S",
+           box(r.l+16,r.b-28,r.width()-32,20),10.2f,c.muted,400,Align::Center);
 }
 void App::paintPopup(){
     if(popup==Popup::None){popupRect={};return;}
@@ -708,6 +710,9 @@ void App::paintPopup(){
     if(popup==Popup::DeleteNote){paintDeleteNotePopup();return;}
     if(popup==Popup::ExportNotes){paintExportNotesPopup();return;}
     if(popup==Popup::ComicMenu){paintComicMenuPopup();return;}
+    if(popup==Popup::Stats){paintStatsPopup();return;}
+    if(popup==Popup::ResetStats){paintStatsResetPopup();return;}
+    if(popup==Popup::ExportStats){paintStatsExportPopup();return;}
     if(popup==Popup::Import || popup==Popup::Sort || popup==Popup::SeriesMenu ||
        popup==Popup::TagMenu || popup==Popup::BookMenu || popup==Popup::EditBook ||
        popup==Popup::RemoveBook){
@@ -744,6 +749,7 @@ void App::paintPopup(){
                 choices.push_back({Icon::Open,L"导入文件到书库",L"Ctrl + I",Action::ImportFiles});
                 choices.push_back({Icon::PlusFolder,L"导入文件夹到书库",L"",Action::ImportFolder});
             }
+            choices.push_back({Icon::Stats,L"阅读统计与热力图",L"Ctrl + Shift + S",Action::StatsOpen});
             choices.push_back({settings.dark?Icon::Sun:Icon::Moon,settings.dark?L"浅色外观":L"深色外观",L"",Action::SwitchTheme});
             choices.push_back({settings.remember?Icon::Check:Icon::None,L"保存阅读记录",settings.remember?L"已开启":L"已关闭",Action::SaveHistory});
             choices.push_back({Icon::Keyboard,L"键盘快捷键",L"F1",Action::Keys});

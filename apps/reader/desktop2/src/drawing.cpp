@@ -535,6 +535,16 @@ void Draw::symbol(Icon icon,float x,float y,float sz,Color c){
         l(19,12,5,12);trail({p(10,7),p(5,12),p(10,17)});break;
     case Icon::DirectionLTR:
         l(5,12,19,12);trail({p(14,7),p(19,12),p(14,17)});break;
+    case Icon::Stats:
+        l(3,20,21,20);
+        b(5,13,3.2f,7,.8f);b(10.4f,8,3.2f,12,.8f);b(15.8f,4,3.2f,16,.8f);break;
+    case Icon::Calendar:
+        b(3,5,18,16,2);l(3,10,21,10);l(8,3,8,6.5f);l(16,3,16,6.5f);
+        k(8,14,1.1f);k(12,14,1.1f);k(16,14,1.1f);k(8,17.5f,1.1f);k(12,17.5f,1.1f);break;
+    case Icon::Flame:
+        trail({p(12,2.5f),p(15.8f,7.5f),p(19,11.5f),p(18.6f,16.5f),p(15.5f,20),p(12,21),
+               p(8.5f,20),p(5.4f,16.5f),p(5,11.5f),p(8.2f,7.5f),p(12,2.5f)});
+        trail({p(12,11.5f),p(14.2f,14.5f),p(13.8f,17.5f),p(12,18.8f),p(10.2f,17.5f),p(9.8f,14.5f),p(12,11.5f)});break;
     default:break;
     }
 }

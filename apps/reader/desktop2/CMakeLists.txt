@@ -26,8 +26,8 @@ add_executable(EXReader WIN32
     src/main.cpp src/check.cpp src/check_flow.cpp src/check_notes.cpp src/check_comic.cpp src/window.cpp src/paint.cpp
     src/model.cpp src/reader.cpp src/drawing.cpp src/library.cpp src/shelf.cpp
     src/flow_style.cpp src/flow.cpp src/typo_ui.cpp src/notes.cpp src/notes_ui.cpp
-    src/comic.cpp src/comic_ui.cpp src/app.rc
-    src/app.h src/reader.h src/epub.h src/drawing.h src/library.h src/flow_style.h src/notes.h src/comic.h)
+    src/comic.cpp src/comic_ui.cpp src/stats.cpp src/stats_ui.cpp src/check_stats.cpp src/app.rc
+    src/app.h src/reader.h src/epub.h src/drawing.h src/library.h src/flow_style.h src/notes.h src/comic.h src/stats.h)
 target_compile_features(EXReader PRIVATE cxx_std_20)
 target_compile_definitions(EXReader PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
     UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00)

@@ -373,7 +373,7 @@ double Scroll::position(float mouse,float grip,bool horiz)const{
     float travel=horiz?rail.width()-thumb.width():rail.height()-thumb.height();
     return travel>0 ? limit()*clamp((mouse-start-grip)/travel,0.f,1.f) : 0.;
 }
-App::App(fs::path folder,bool headless):testing(headless),settings(folder),library(folder),notes(folder),
+App::App(fs::path folder,bool headless):testing(headless),settings(folder),library(folder),notes(folder),stats(folder),tracker(stats),
     guide(applicationRoot()/L"assets"/L"EXReader 阅读指南.pdf"),
     assetsFontsDir(applicationRoot()/L"assets"/L"fonts"){
     wchar_t winDir[MAX_PATH+1]{};
@@ -413,6 +413,7 @@ void App::save(){
     if(savePending && (!ok || !okTypo || !okFixed))notice(L"阅读记录未保存，请检查本地目录的写入权限。",3600);
     savePending=false;
     saveNotes();
+    saveStats();
 }
 void App::forgetImages(){images.clear();}
 void App::resetDisplay(){
@@ -614,11 +615,19 @@ void App::opened(shared_ptr<Book> b){
     else jump(0,false);
     sideFocus();buildWindowTitle();
     remember();queueSave();
+    auto nowStats=ReadingTracker::systemNow();
+    tracker.onHistoryEnabledChanged(settings.remember,nowStats);
+    tracker.onDocumentLoaded(currentBookKey(),doc->path.filename().wstring(),
+                             doc->title.empty()?shortTitle(doc->path):doc->title,
+                             statsFormatLabel(doc->path),doc->total(),current,nowStats);
+    syncStatsTimer();
     if(hwnd)DragAcceptFiles(hwnd,TRUE);
     redraw();
 }
 void App::closeBook(){
     if(!doc && !busy)return;
+    tracker.onDocumentClosed(ReadingTracker::systemNow());
+    syncStatsTimer();
     save();
     saveLibrary();
     generation=worker->open({});
@@ -1095,10 +1104,16 @@ void App::setOffsets(double y,float x,bool focusSide){
         }
     }
     if(current!=old || focusSide){sideFocus();buildWindowTitle();}
+    if(current!=old && tracker.hasDocument()){
+        tracker.onPageChanged(current,ReadingTracker::systemNow());
+        if(stats.isDirty())queueStatsSave();
+        syncStatsTimer();
+    }
     queueSave();redraw();
 }
 void App::jump(int page,bool keep){
     if(!doc || page<0 || page>=doc->total())return;
+    int prevPage=current;
     if(keep && page!=current){
         jumps.push_back({offsetY,offsetX,current});
         if(jumps.size()>80)jumps.erase(jumps.begin());
@@ -1114,9 +1129,14 @@ void App::jump(int page,bool keep){
             top=min(pages[vis[0]].top,pages[vis[1]].top);
         }
         setOffsets(top-max(22.f,(viewport.height()-spreadH)*.5f),max(0.f,(widest-viewport.width())*.5f),true);
-        return;
+    }else{
+        setOffsets(p.top-max(22.f,(viewport.height()-p.h)*.5f),max(0.f,(widest-viewport.width())*.5f),true);
     }
-    setOffsets(p.top-max(22.f,(viewport.height()-p.h)*.5f),max(0.f,(widest-viewport.width())*.5f),true);
+    if(current!=prevPage && tracker.hasDocument()){
+        tracker.onPageChanged(current,ReadingTracker::systemNow());
+        if(stats.isDirty())queueStatsSave();
+        syncStatsTimer();
+    }
 }
 void App::restoreJump(){
     if(!doc || jumps.empty())return;

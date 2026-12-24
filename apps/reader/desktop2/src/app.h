@@ -3,18 +3,20 @@
 #include "drawing.h"
 #include "library.h"
 #include "notes.h"
+#include "stats.h"
 #include <shellapi.h>
 #include <chrono>
 
 namespace desk {
 enum class Zoom : int { Free=0, Page=1, Width=2 };
 enum class Tab : int { Pages, Outline, Marks, Notes, Search };
-enum class HomeView : int { Overview, Library };
+enum class HomeView : int { Overview, Library, Stats };
 enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External, Text, Clear, Forget,
                    Import, Sort, SeriesMenu, TagMenu, BookMenu, EditBook, RemoveBook,
                    Typography, FontMenu,
                    EditNote, DeleteNote, ExportNotes,
-                   ComicMenu };
+                   ComicMenu,
+                   Stats, ResetStats, ExportStats };
 enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent };
 enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags,
                   CustomBg, CustomInk, NoteSearch, NoteText };
@@ -37,7 +39,10 @@ enum class Action {
     NoteFilterColor,NotePick,NoteEditOpen,NoteRecolor,NoteSave,NoteDeleteAsk,NoteDeleteConfirm,
     NoteUndo,NoteExportMenu,NoteExportFormat,
     ComicMenuOpen,ComicModeSet,ComicDirSet,ComicCoverAlone,ComicAutoCrop,
-    ComicOriginalToggle,ComicCropSafety,ComicReset
+    ComicOriginalToggle,ComicCropSafety,ComicReset,
+    StatsOpen,StatsClose,StatsCalPrev,StatsCalNext,StatsCalToday,StatsPickDate,
+    StatsGoalStep,StatsExportMenu,StatsExportFormat,StatsResetAsk,StatsResetConfirm,
+    StatsToggleHistory,StatsBookOpen,StatsDayBookOpen
 };
 struct Hit {
     Rect rect;
@@ -142,7 +147,7 @@ class App {
     HWND edits[13]{};
     HFONT editFont=nullptr;
     HBRUSH editBrush=nullptr;
-    bool testing=false,quietNative=false,savePending=false,libSavePending=false,noteSavePending=false,suppressEdit=false;
+    bool testing=false,quietNative=false,savePending=false,libSavePending=false,noteSavePending=false,statsSavePending=false,suppressEdit=false;
     fs::path testChoice,testSaveChoice;
     vector<fs::path> testImportPaths;
     bool interactive()const{return hwnd && !testing && !quietNative;}
@@ -152,6 +157,12 @@ class App {
     Settings settings;
     Library library;
     AnnotationStore notes;
+    StatsStore stats;
+    ReadingTracker tracker;
+    LocalDate statsMonth{},statsSelected{};
+    double statsScrollY=0,statsContentH=0;
+    Rect statsBody{};
+    bool winActive=true,winMinimized=false;
     NoteFilter noteFilter;
     vector<size_t> noteResults;
     vector<std::pair<wstring,Rect>> pageNoteBadges; // hit rects on screen for page-note badges
@@ -306,6 +317,21 @@ class App {
     void paintExportNotesPopup();
     bool handleNoteAction(Action act,int arg);
     bool noteKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
+    void ensureStatsDates();
+    void queueStatsSave();
+    void saveStats();
+    void syncStatsTimer();
+    void statsHeartbeatTick();
+    void openStatsView();
+    void exportStatsDialog(ExportFormat fmt);
+    void selectStatsDate(const LocalDate &d);
+    bool handleStatsAction(Action act,int arg);
+    bool statsKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
+    void statsHomeView();
+    void paintStatsPopup();
+    void paintStatsResetPopup();
+    void paintStatsExportPopup();
+    void paintStatsDashboard(Rect area,bool modal);
     void resetDisplay();
     void open(const fs::path &path,const wstring &password={});
     void opened(shared_ptr<Book> b);
@@ -438,6 +464,8 @@ class App {
     void checkNotes(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
     void checkNativeNotes(const fs::path &out,const std::function<void(bool,const string&)> &check);
     void checkComic(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
+    void checkStats(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
+    void checkNativeStats(const fs::path &out,const std::function<void(bool,const string&)> &check);
     void checkNative(const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
     void checkTiles(const fs::path &out,const fs::path &fixtures,const fs::path &sample,int page,
                     std::ostream &log,const std::function<void(bool,const string&)> &check);

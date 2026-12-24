@@ -31,7 +31,8 @@ enum class Icon {
     Star,StarFilled,Tag,Series,PlusFolder,Sort,Edit,Refresh,Library,Filter,External,
     Typography,ScrollMode,PagedMode,Reset,
     Note,Highlight,Export,
-    SinglePage,DualPage,Webtoon,Crop,DirectionRTL,DirectionLTR
+    SinglePage,DualPage,Webtoon,Crop,DirectionRTL,DirectionLTR,
+    Stats,Calendar,Flame
 };
 enum class Align {Left,Center,Right};
 class Draw {

@@ -26,6 +26,9 @@ void App::init(HWND w){
     settings.load();colors=Palette::withTheme(settings.dark);
     library.load();
     notes.load();
+    stats.load();
+    tracker.onHistoryEnabledChanged(settings.remember,ReadingTracker::systemNow());
+    ensureStatsDates();
     homeView=library.items.empty()?HomeView::Overview:HomeView::Library;
     refreshLibraryView(true);
     worker=std::make_unique<Worker>(hwnd);
@@ -221,6 +224,8 @@ void App::setPopup(Popup which){
         setEntry(Edit::CustomBg,formatHexColor(activeFlow.customBg));
         setEntry(Edit::CustomInk,formatHexColor(activeFlow.customInk));
     }else if(editSelection==2)clearFocus();
+    tracker.onModalChanged(popup!=Popup::None,ReadingTracker::systemNow());
+    syncStatsTimer();
     redraw();
 }
 void App::clearFocus(){
@@ -408,6 +413,7 @@ void App::doAction(Action a,int arg){
     if(handleFlowAction(a,arg)){redraw();return;}
     if(handleNoteAction(a,arg)){redraw();return;}
     if(handleComicAction(a,arg)){redraw();return;}
+    if(handleStatsAction(a,arg)){redraw();return;}
     switch(a){
     case Action::None:break;
     case Action::Home:case Action::Close:closeBook();break;
@@ -425,6 +431,8 @@ void App::doAction(Action a,int arg){
             markedForDeletion=-2;setPopup(Popup::Clear);
         }else{
             settings.remember=true;remember();queueSave();
+            tracker.onHistoryEnabledChanged(true,ReadingTracker::systemNow());
+            syncStatsTimer();
             notice(L"已开启阅读记录，数据仅保留在本机。");
         }break;
     case Action::Sidebar:toggleSide();break;
@@ -471,7 +479,11 @@ void App::doAction(Action a,int arg){
             if(prev==Popup::Clear){
                 settings.items.clear();record.marks.clear();flowMarks.clear();
                 settings.clearAllFlowHistory();
-                if(markedForDeletion==-2)settings.remember=false;
+                if(markedForDeletion==-2){
+                    settings.remember=false;
+                    tracker.onHistoryEnabledChanged(false,ReadingTracker::systemNow());
+                    syncStatsTimer();
+                }
             }
             homeY=0;
             savePending=true;save();
@@ -515,6 +527,15 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     }
     if(busy)return true;
     if(popup!=Popup::None){
+        if(popup==Popup::ResetStats){
+            if(vk==VK_RETURN){doAction(Action::StatsResetConfirm);return true;}
+            return true;
+        }
+        if(popup==Popup::ExportStats)return true;
+        if(popup==Popup::Stats){
+            if(statsKey(vk,ctrl,shift,alt,edit))return true;
+            return true;
+        }
         if(popup==Popup::EditNote || popup==Popup::DeleteNote || popup==Popup::ExportNotes){
             if(noteKey(vk,ctrl,shift,alt,edit))return true;
             if(popup==Popup::EditNote)return false;
@@ -564,9 +585,11 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     if(edit!=-1 && vk==VK_TAB){clearFocus();redraw();return true;}
     if(edit!=-1 && !(ctrl && (vk=='G'||vk=='F'||vk=='O'||vk=='W'||vk=='T')) && vk!=VK_F3 && vk!=VK_F11)return false;
     if(ctrl && vk=='O'){doAction(Action::Open);return true;}
+    if(statsKey(vk,ctrl,shift,alt,edit))return true;
     if(vk==VK_F1){doAction(Action::Keys);return true;}
     if(vk==VK_F11){doAction(Action::Fullscreen);return true;}
     if(!doc)return libraryKey(vk,ctrl,shift,alt,edit);
+    if(tracker.hasDocument()){tracker.onActivity(ReadingTracker::systemNow());syncStatsTimer();}
     if(alt && vk==VK_LEFT){restoreJump();return true;}
     if(noteKey(vk,ctrl,shift,alt,edit))return true;
     if(flowDoc() && flowKey(vk,ctrl,shift,alt,edit))return true;
@@ -621,8 +644,13 @@ void App::wheel(float n,bool horizontal){
         typoScrollY=clamp(typoScrollY-n*44.,0.,max(0.,typoContentH-typoBody.height()));
         redraw();return;
     }
+    if(popup==Popup::Stats && popupRect.has(mouse)){
+        statsScrollY=clamp(statsScrollY-n*68.,0.,max(0.,statsContentH-double(statsBody.height())));
+        redraw();return;
+    }
     if(popup!=Popup::None || busy)return;
     if(doc){
+        if(tracker.hasDocument()){tracker.onActivity(ReadingTracker::systemNow());syncStatsTimer();}
         if(held(VK_CONTROL) && !horizontal){
             if(flowDoc()){stepFlowFontSize(n>0?1:-1);return;}
             auto at=viewport.has(mouse)?mouse:center();
@@ -645,6 +673,8 @@ void App::wheel(float n,bool horizontal){
         }
         if(horizontal || held(VK_SHIFT)){setOffsets(offsetY,offsetX+n*(horizontal?75:-75));return;}
         setOffsets(offsetY-n*104,offsetX);
+    }else if(homeView==HomeView::Stats){
+        statsScrollY=clamp(statsScrollY-n*68.,0.,max(0.,statsContentH-double(statsBody.height())));redraw();
     }else{
         homeY=clamp(homeY-n*69,0.,max(0.,double(homeHeight-homeBody.height())));redraw();
     }
@@ -676,7 +706,14 @@ void App::pointer(Point p){
     }else if(drag==Drag::Rail && doc)setOffsets(scrolls[0].position(p.y,dragGrip),offsetX);
     else if(drag==Drag::Horizontal && doc)setOffsets(offsetY,float(scrolls[3].position(p.x,dragGrip,true)));
     else if(drag==Drag::Sidebar)sidebarY=scrolls[1].position(p.y,dragGrip);
-    else if(drag==Drag::Recent)homeY=scrolls[2].position(p.y,dragGrip);
+    else if(drag==Drag::Recent){
+        if(popup==Popup::Stats || (!doc && homeView==HomeView::Stats))statsScrollY=scrolls[2].position(p.y,dragGrip);
+        else homeY=scrolls[2].position(p.y,dragGrip);
+    }
+    if(doc && popup==Popup::None && tracker.hasDocument() && viewport.has(p)){
+        tracker.onActivity(ReadingTracker::systemNow());
+        syncStatsTimer();
+    }
     lastPoint=p;
     if(drag!=Drag::None || !doc || !viewport.has(prev) || !viewport.has(p) ||
        hit(prev).act!=Action::None || hit(p).act!=Action::None || hitLink(prev) || hitLink(p) ||
@@ -797,7 +834,21 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
         return 0;
     }
     case WM_SIZE:
-        if(wp!=SIZE_MINIMIZED)resize(LOWORD(lp),HIWORD(lp),GetDpiForWindow(hwnd)/96.f);
+        if(wp==SIZE_MINIMIZED){
+            if(!winMinimized){
+                winMinimized=true;
+                tracker.onMinimizedChanged(true,ReadingTracker::systemNow());
+                syncStatsTimer();
+                if(statsSavePending || stats.isDirty())saveStats();
+            }
+        }else{
+            if(winMinimized){
+                winMinimized=false;
+                tracker.onMinimizedChanged(false,ReadingTracker::systemNow());
+                syncStatsTimer();
+            }
+            resize(LOWORD(lp),HIWORD(lp),GetDpiForWindow(hwnd)/96.f);
+        }
         return 0;
     case WM_GETMINMAXINFO:{
         auto mm=reinterpret_cast<MINMAXINFO*>(lp);
@@ -880,6 +931,12 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
         case 10:
             saveNotes();
             break;
+        case 11:
+            statsHeartbeatTick();
+            break;
+        case 12:
+            saveStats();
+            break;
         case 5:
             if(drag==Drag::Text && doc){
                 Point p=mouse;
@@ -894,15 +951,25 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
         }
         return 0;
     case WM_ACTIVATE:
-        if(LOWORD(wp)==WA_INACTIVE && menu(popup))setPopup(Popup::None);
-        if(LOWORD(wp)==WA_INACTIVE && savePending)save();
-        if(LOWORD(wp)==WA_INACTIVE && libSavePending)saveLibrary();
-        if(LOWORD(wp)==WA_INACTIVE && noteSavePending)saveNotes();
+        if(LOWORD(wp)==WA_INACTIVE){
+            winActive=false;
+            tracker.onFocusChanged(false,ReadingTracker::systemNow());
+            syncStatsTimer();
+            if(menu(popup))setPopup(Popup::None);
+            if(savePending)save();
+            if(libSavePending)saveLibrary();
+            if(noteSavePending)saveNotes();
+            if(statsSavePending || stats.isDirty())saveStats();
+        }else{
+            winActive=true;
+            tracker.onFocusChanged(true,ReadingTracker::systemNow());
+            syncStatsTimer();
+        }
         break;
     case WM_CLOSE:
-        if(ready){save();saveLibrary();saveNotes();}
+        if(ready){tracker.onDocumentClosed(ReadingTracker::systemNow());syncStatsTimer();save();saveLibrary();saveNotes();saveStats();}
         DestroyWindow(hwnd);return 0;
-    case WM_ENDSESSION:if(wp && ready){save();saveLibrary();saveNotes();}return 0;
+    case WM_ENDSESSION:if(wp && ready){tracker.onDocumentClosed(ReadingTracker::systemNow());syncStatsTimer();save();saveLibrary();saveNotes();saveStats();}return 0;
     case WM_DESTROY:
         ready=false;
         if(!quietNative)PostQuitMessage(0);
