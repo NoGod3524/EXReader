@@ -1,0 +1,623 @@
+// SPDX-License-Identifier: MIT
+
+//! Outlines, tagged structure tree, page annotations, and link destination resolution.
+//!
+//! Mirrors `src/pdf_navigation.c` and `src/pdf_annotations.c`.
+
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+
+use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
+use exreader_core::fixed::{LINK_PAGE, LINK_URI, McidRef, NavigationItem, PageAnnotation};
+use exreader_core::text::{MetadataEntry, is_safe_uri};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Stream};
+use hayro_syntax::page::Page;
+use hayro_syntax::xref::XRef;
+
+use crate::encoding::decode_pdf_text_string;
+
+/// Build a mapping from page indirect object identifier to zero-based page index.
+pub fn build_page_index(pages: &[Page<'_>]) -> HashMap<ObjectIdentifier, usize> {
+    let mut map = HashMap::with_capacity(pages.len());
+    for (idx, page) in pages.iter().enumerate() {
+        if let Some(id) = page.raw().obj_id() {
+            map.insert(id, idx);
+        }
+    }
+    map
+}
+
+/// Read flattened document outlines followed by tagged structure tree items (`exr_pdf_navigation_read_ex`).
+pub fn read_navigation<S: BuildHasher>(
+    xref: &XRef,
+    page_index: &HashMap<ObjectIdentifier, usize, S>,
+    control: Option<&Control<'_>>,
+) -> Result<(Vec<NavigationItem>, Vec<McidRef>)> {
+    check_cancelled(control)?;
+    let Some(catalog) = xref.get::<Dict<'_>>(xref.root_id()) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let mut walker = NavWalker {
+        xref,
+        catalog: catalog.clone(),
+        page_index,
+        control,
+        steps: 0,
+        bytes: 0,
+        items: Vec::new(),
+        refs: Vec::new(),
+        path: Vec::new(),
+    };
+
+    if let Some(outlines) = catalog.get::<Dict<'_>>(b"Outlines")
+        && let Some(first) = outlines.get::<Dict<'_>>(b"First")
+    {
+        walker.walk_outlines(&first, None, 0)?;
+    }
+    if let Some(struct_root) = catalog.get::<Dict<'_>>(b"StructTreeRoot")
+        && let Some(k) = struct_root.get::<Object<'_>>(b"K")
+    {
+        walker.walk_struct_object(&k, None, None, 0)?;
+    }
+
+    Ok((walker.items, walker.refs))
+}
+
+/// Read only the document outline items (convenience subset of [`read_navigation`]).
+pub fn read_outlines<S: BuildHasher>(
+    xref: &XRef,
+    page_index: &HashMap<ObjectIdentifier, usize, S>,
+    control: Option<&Control<'_>>,
+) -> Result<Vec<NavigationItem>> {
+    let Some(catalog) = xref.get::<Dict<'_>>(xref.root_id()) else {
+        return Ok(Vec::new());
+    };
+    let mut walker = NavWalker {
+        xref,
+        catalog: catalog.clone(),
+        page_index,
+        control,
+        steps: 0,
+        bytes: 0,
+        items: Vec::new(),
+        refs: Vec::new(),
+        path: Vec::new(),
+    };
+    if let Some(outlines) = catalog.get::<Dict<'_>>(b"Outlines")
+        && let Some(first) = outlines.get::<Dict<'_>>(b"First")
+    {
+        walker.walk_outlines(&first, None, 0)?;
+    }
+    Ok(walker.items)
+}
+
+/// Read annotations and resolved link targets for a single page (`exr_pdf_page_annotations`).
+pub fn read_page_annotations<S: BuildHasher>(
+    page: &Page<'_>,
+    xref: &XRef,
+    page_index: &HashMap<ObjectIdentifier, usize, S>,
+    control: Option<&Control<'_>>,
+) -> Result<Vec<PageAnnotation>> {
+    let Some(annot_arr) = page.raw().get::<Array<'_>>(b"Annots") else {
+        return Ok(Vec::new());
+    };
+    let catalog = xref.get::<Dict<'_>>(xref.root_id());
+    let mut entries = Vec::new();
+    let mut bytes_used = 0usize;
+    let mut steps = 0usize;
+
+    let raw_items: Vec<Object<'_>> = annot_arr.iter::<Object<'_>>().collect();
+    if raw_items.len() > Limits::MAX_ANNOTATIONS {
+        return Err(Error::limit("PDF page exceeds 4096 annotations"));
+    }
+
+    for (idx, obj) in raw_items.into_iter().enumerate() {
+        poll_control(control, Stage::Read, idx as u64, 0)?;
+        if matches!(obj, Object::Null(_)) {
+            continue;
+        }
+        let dict = obj
+            .into_dict()
+            .ok_or_else(|| Error::format("PDF annotation is not a dictionary"))?;
+        let annot = parse_annotation(
+            &dict,
+            catalog.as_ref(),
+            page_index,
+            &mut steps,
+            &mut bytes_used,
+        )?;
+        entries.push(annot);
+    }
+
+    Ok(entries)
+}
+
+const ANNOT_PROPS: [(&[u8], &str); 5] = [
+    (b"Contents", "http://purl.org/dc/terms/description"),
+    (b"T", "http://purl.org/dc/terms/creator"),
+    (b"Subj", "http://purl.org/dc/terms/subject"),
+    (b"CreationDate", "http://ns.adobe.com/xap/1.0/CreateDate"),
+    (b"M", "http://ns.adobe.com/xap/1.0/ModifyDate"),
+];
+
+fn parse_annotation<S: BuildHasher>(
+    dict: &Dict<'_>,
+    catalog: Option<&Dict<'_>>,
+    page_index: &HashMap<ObjectIdentifier, usize, S>,
+    steps: &mut usize,
+    bytes_used: &mut usize,
+) -> Result<PageAnnotation> {
+    let subtype_name = dict
+        .get::<Name<'_>>(b"Subtype")
+        .ok_or_else(|| Error::format("Missing PDF annotation subtype"))?;
+    let kind = std::str::from_utf8(subtype_name.as_ref())
+        .map_err(|_| Error::format("Annotation subtype is not UTF-8"))?
+        .to_owned();
+    if kind.is_empty() || kind.len() > Limits::MAX_PAGE_STRING_BYTES {
+        return Err(Error::limit("Annotation subtype invalid or exceeds 64 KiB"));
+    }
+    charge(bytes_used, kind.len() + 1)?;
+
+    let id = match dict.get::<Object<'_>>(b"NM") {
+        Some(o) if !matches!(o, Object::Null(_)) => {
+            let s = o
+                .into_string()
+                .ok_or_else(|| Error::format("Annotation /NM must be a string"))?;
+            let decoded = decode_pdf_text_string(s.as_bytes())?;
+            charge(bytes_used, decoded.len() + 1)?;
+            decoded
+        }
+        _ => String::new(),
+    };
+
+    let rect_vals = read_number_array(dict, b"Rect", bytes_used)?;
+    if rect_vals.len() != 4 {
+        return Err(Error::format("Annotation Rect must have four coordinates"));
+    }
+    let bounds = [
+        rect_vals[0].min(rect_vals[2]),
+        rect_vals[1].min(rect_vals[3]),
+        rect_vals[0].max(rect_vals[2]),
+        rect_vals[1].max(rect_vals[3]),
+    ];
+
+    let quad_vals = read_number_array(dict, b"QuadPoints", bytes_used)?;
+    if quad_vals.len() % 8 != 0 {
+        return Err(Error::format(
+            "Annotation QuadPoints must contain groups of eight",
+        ));
+    }
+    let quads: Vec<[f64; 8]> = quad_vals.as_chunks::<8>().0.to_vec();
+
+    let mut properties = Vec::new();
+    for &(pdf_key, uri_key) in &ANNOT_PROPS {
+        if let Some(obj) = dict.get::<Object<'_>>(pdf_key)
+            && !matches!(obj, Object::Null(_))
+            && let Some(s) = obj.into_string()
+        {
+            let value = decode_pdf_text_string(s.as_bytes())?;
+            charge(bytes_used, uri_key.len() + value.len() + 2)?;
+            properties.push(MetadataEntry::new(uri_key, value));
+        }
+    }
+
+    if kind == "Link"
+        && let Some((key, value)) = resolve_link_target(dict, catalog, page_index, steps)?
+    {
+        charge(bytes_used, key.len() + value.len() + 2)?;
+        properties.push(MetadataEntry::new(key, value));
+    }
+
+    Ok(PageAnnotation {
+        id,
+        kind,
+        bounds,
+        quads,
+        properties,
+    })
+}
+
+fn read_number_array(dict: &Dict<'_>, key: &[u8], bytes_used: &mut usize) -> Result<Vec<f64>> {
+    let Some(obj) = dict.get::<Object<'_>>(key) else {
+        return Ok(Vec::new());
+    };
+    if matches!(obj, Object::Null(_)) {
+        return Ok(Vec::new());
+    }
+    let arr = obj
+        .into_array()
+        .ok_or_else(|| Error::format("Annotation geometry is not an array"))?;
+    let mut out = Vec::new();
+    for item in arr.iter::<Object<'_>>() {
+        let num = item
+            .into_number()
+            .ok_or_else(|| Error::format("Annotation geometry is not numeric"))?;
+        let val = num.as_f64();
+        if !val.is_finite() || val.abs() > Limits::MAX_COORD {
+            return Err(Error::format("Annotation coordinate exceeds source bounds"));
+        }
+        out.push(val);
+    }
+    charge(bytes_used, out.len() * size_of::<f64>())?;
+    Ok(out)
+}
+
+fn resolve_link_target<S: BuildHasher>(
+    dict: &Dict<'_>,
+    catalog: Option<&Dict<'_>>,
+    page_index: &HashMap<ObjectIdentifier, usize, S>,
+    steps: &mut usize,
+) -> Result<Option<(&'static str, String)>> {
+    let action = dict.get::<Dict<'_>>(b"A");
+    let is_uri = action
+        .as_ref()
+        .and_then(|a| a.get::<Name<'_>>(b"S"))
+        .is_some_and(|s| s.as_ref() == b"URI");
+    if is_uri && !dict.contains_key(b"Dest") {
+        if let Some(uri_obj) = action.as_ref().and_then(|a| a.get::<Object<'_>>(b"URI"))
+            && let Some(s) = uri_obj.into_string()
+        {
+            let decoded = decode_pdf_text_string(s.as_bytes())?;
+            if is_safe_uri(&decoded) {
+                return Ok(Some((LINK_URI, decoded)));
+            }
+        }
+        return Ok(None);
+    }
+    if let Some(cat) = catalog
+        && let Some(page) = resolve_destination(dict, cat, page_index, steps)?
+    {
+        return Ok(Some((LINK_PAGE, page.to_string())));
+    }
+    Ok(None)
+}
+
+fn resolve_destination<S: BuildHasher>(
+    dict: &Dict<'_>,
+    catalog: &Dict<'_>,
+    page_index: &HashMap<ObjectIdentifier, usize, S>,
+    steps: &mut usize,
+) -> Result<Option<usize>> {
+    bump_steps(steps)?;
+    let dest_obj = if let Some(d) = dict.get::<Object<'_>>(b"Dest") {
+        Some(d)
+    } else if let Some(action) = dict.get::<Dict<'_>>(b"A")
+        && action
+            .get::<Name<'_>>(b"S")
+            .is_some_and(|s| s.as_ref() == b"GoTo")
+    {
+        action.get::<Object<'_>>(b"D")
+    } else {
+        None
+    };
+
+    let Some(mut target) = dest_obj else {
+        return Ok(None);
+    };
+
+    if let Some(name_bytes) = target_name_bytes(&target) {
+        if name_bytes.is_empty() || name_bytes.len() > 1024 || name_bytes.contains(&0) {
+            return Ok(None);
+        }
+        let mut found = catalog
+            .get::<Dict<'_>>(b"Dests")
+            .and_then(|d| d.get::<Object<'_>>(&name_bytes));
+        if found.is_none()
+            && let Some(names) = catalog.get::<Dict<'_>>(b"Names")
+            && let Some(dests_tree) = names.get::<Dict<'_>>(b"Dests")
+        {
+            found = lookup_name_tree(&dests_tree, &name_bytes, 0, steps)?;
+        }
+        let Some(resolved) = found else {
+            return Ok(None);
+        };
+        target = resolved;
+    }
+
+    if let Some(d) = target.clone().into_dict() {
+        let Some(inner) = d.get::<Object<'_>>(b"D") else {
+            return Ok(None);
+        };
+        target = inner;
+    }
+
+    let Some(arr) = target.into_array() else {
+        return Ok(None);
+    };
+    let Some(first) = arr.raw_iter().next() else {
+        return Ok(None);
+    };
+    match first {
+        MaybeRef::Ref(obj_ref) => {
+            let id = ObjectIdentifier::from(obj_ref);
+            Ok(page_index.get(&id).copied())
+        }
+        MaybeRef::NotRef(_) => Ok(None),
+    }
+}
+
+fn target_name_bytes(obj: &Object<'_>) -> Option<Vec<u8>> {
+    match obj {
+        Object::String(s) => Some(s.as_bytes().to_vec()),
+        Object::Name(n) => Some(n.as_ref().to_vec()),
+        _ => None,
+    }
+}
+
+fn lookup_name_tree<'a>(
+    tree: &Dict<'a>,
+    name: &[u8],
+    depth: usize,
+    steps: &mut usize,
+) -> Result<Option<Object<'a>>> {
+    if depth >= 32 {
+        return Err(Error::limit("PDF destination tree depth"));
+    }
+    bump_steps(steps)?;
+    if let Some(names) = tree.get::<Array<'a>>(b"Names") {
+        let mut iter = names.iter::<Object<'a>>();
+        while let Some(key_obj) = iter.next() {
+            let val_obj = iter.next();
+            bump_steps(steps)?;
+            if let Some(k) = key_obj.into_string()
+                && k.as_bytes() == name
+            {
+                return Ok(val_obj);
+            }
+        }
+    }
+    if let Some(kids) = tree.get::<Array<'a>>(b"Kids") {
+        for kid in kids.iter::<Dict<'a>>() {
+            if let Some(found) = lookup_name_tree(&kid, name, depth + 1, steps)? {
+                return Ok(Some(found));
+            }
+        }
+    }
+    Ok(None)
+}
+
+struct NavWalker<'a, 'c, S: BuildHasher> {
+    xref: &'a XRef,
+    catalog: Dict<'a>,
+    page_index: &'a HashMap<ObjectIdentifier, usize, S>,
+    control: Option<&'c Control<'c>>,
+    steps: usize,
+    bytes: usize,
+    items: Vec<NavigationItem>,
+    refs: Vec<McidRef>,
+    path: Vec<ObjectIdentifier>,
+}
+
+impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
+    fn walk_outlines(
+        &mut self,
+        first: &Dict<'a>,
+        parent: Option<usize>,
+        depth: usize,
+    ) -> Result<()> {
+        if depth >= Limits::MAX_NAVIGATION_DEPTH {
+            return Err(Error::limit("PDF navigation depth"));
+        }
+        let mut current = Some(first.clone());
+        while let Some(dict) = current {
+            check_cancelled(self.control)?;
+            bump_steps(&mut self.steps)?;
+            let id = dict.obj_id();
+            if let Some(oid) = id {
+                if self.path.contains(&oid) {
+                    return Err(Error::limit("Cyclic PDF navigation tree"));
+                }
+                self.path.push(oid);
+            }
+
+            if self.items.len() >= Limits::MAX_NAVIGATION_ITEMS {
+                return Err(Error::limit("PDF navigation entry limit"));
+            }
+
+            let title = match dict.get::<Object<'_>>(b"Title") {
+                Some(o) if !matches!(o, Object::Null(_)) => {
+                    if let Some(s) = o.into_string() {
+                        let text = decode_pdf_text_string(s.as_bytes())?;
+                        self.charge_text(text.len() + 1)?;
+                        Some(text)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let page = resolve_destination(&dict, &self.catalog, self.page_index, &mut self.steps)?;
+            let index = self.items.len();
+            self.items.push(NavigationItem {
+                parent,
+                page,
+                title,
+                alt: None,
+                role: String::new(),
+                tagged: false,
+            });
+
+            if let Some(child) = dict.get::<Dict<'a>>(b"First") {
+                self.walk_outlines(&child, Some(index), depth + 1)?;
+            }
+
+            if id.is_some() {
+                self.path.pop();
+            }
+            current = dict.get::<Dict<'a>>(b"Next");
+        }
+        Ok(())
+    }
+
+    fn walk_struct_object(
+        &mut self,
+        obj: &Object<'a>,
+        parent: Option<usize>,
+        inherited_page: Option<usize>,
+        depth: usize,
+    ) -> Result<()> {
+        if depth >= Limits::MAX_NAVIGATION_DEPTH {
+            return Err(Error::limit("PDF navigation depth"));
+        }
+        check_cancelled(self.control)?;
+        bump_steps(&mut self.steps)?;
+
+        if let Some(num) = obj.clone().into_number() {
+            let v = num.as_f64();
+            if v.is_finite() && v.fract() == 0.0 && v >= 0.0 && v <= f64::from(u32::MAX) {
+                self.add_mcid_ref(parent, inherited_page, v as u32, 0)?;
+            }
+            return Ok(());
+        }
+        if let Some(arr) = obj.clone().into_array() {
+            for elem in arr.iter::<Object<'a>>() {
+                self.walk_struct_object(&elem, parent, inherited_page, depth + 1)?;
+            }
+            return Ok(());
+        }
+        let Some(dict) = obj.clone().into_dict() else {
+            return Ok(());
+        };
+        let id = dict.obj_id();
+        if let Some(oid) = id {
+            if self.path.contains(&oid) {
+                return Err(Error::limit("Cyclic PDF navigation tree"));
+            }
+            self.path.push(oid);
+        }
+
+        let res = self.walk_struct_dict(&dict, parent, inherited_page, depth);
+        if id.is_some() {
+            self.path.pop();
+        }
+        res
+    }
+
+    fn walk_struct_dict(
+        &mut self,
+        dict: &Dict<'a>,
+        parent: Option<usize>,
+        inherited_page: Option<usize>,
+        depth: usize,
+    ) -> Result<()> {
+        // Handle OBJR and MCR content items without allocating a navigation element.
+        let ty = dict.get::<Name<'_>>(b"Type");
+        if ty.as_ref().is_some_and(|n| n.as_ref() == b"OBJR") {
+            return Ok(());
+        }
+        if ty.as_ref().is_some_and(|n| n.as_ref() == b"MCR") || dict.contains_key(b"MCID") {
+            let page = self.resolve_page_ref(dict, inherited_page);
+            let stream = match dict.get_ref(b"Stm") {
+                Some(r) => {
+                    let oid = ObjectIdentifier::from(r);
+                    if self.xref.get::<Stream<'_>>(oid).is_some() {
+                        oid.obj_number
+                    } else {
+                        0
+                    }
+                }
+                None => 0,
+            };
+            if let Some(mcid_num) = dict.get::<f64>(b"MCID")
+                && mcid_num.is_finite()
+                && mcid_num.fract() == 0.0
+                && mcid_num >= 0.0
+                && mcid_num <= f64::from(u32::MAX)
+            {
+                self.add_mcid_ref(parent, page, mcid_num as u32, stream)?;
+            }
+            return Ok(());
+        }
+
+        if self.items.len() >= Limits::MAX_NAVIGATION_ITEMS {
+            return Err(Error::limit("PDF navigation entry limit"));
+        }
+
+        let role = dict
+            .get::<Name<'_>>(b"S")
+            .and_then(|n| std::str::from_utf8(n.as_ref()).ok().map(str::to_owned))
+            .unwrap_or_default();
+        let alt = match dict.get::<Object<'_>>(b"Alt") {
+            Some(o) if !matches!(o, Object::Null(_)) => {
+                if let Some(s) = o.into_string() {
+                    let text = decode_pdf_text_string(s.as_bytes())?;
+                    self.charge_text(text.len() + 1)?;
+                    Some(text)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let page = self.resolve_page_ref(dict, inherited_page);
+        let index = self.items.len();
+        self.items.push(NavigationItem {
+            parent,
+            page,
+            title: None,
+            alt,
+            role,
+            tagged: true,
+        });
+
+        if let Some(k) = dict.get::<Object<'a>>(b"K") {
+            self.walk_struct_object(&k, Some(index), page, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn resolve_page_ref(&self, dict: &Dict<'_>, inherited: Option<usize>) -> Option<usize> {
+        if let Some(pg_ref) = dict.get_ref(b"Pg") {
+            let oid = ObjectIdentifier::from(pg_ref);
+            self.page_index.get(&oid).copied()
+        } else {
+            inherited
+        }
+    }
+
+    fn add_mcid_ref(
+        &mut self,
+        item: Option<usize>,
+        page: Option<usize>,
+        mcid: u32,
+        stream: u32,
+    ) -> Result<()> {
+        let Some(item_idx) = item else {
+            return Ok(());
+        };
+        if self.refs.len() >= Limits::MAX_MCID_REFS {
+            return Err(Error::limit("PDF structure MCID limit"));
+        }
+        self.refs.push(McidRef {
+            item: item_idx,
+            page,
+            mcid,
+            stream,
+        });
+        Ok(())
+    }
+
+    fn charge_text(&mut self, amount: usize) -> Result<()> {
+        self.bytes = self.bytes.saturating_add(amount);
+        if self.bytes > Limits::MAX_METADATA_BYTES {
+            return Err(Error::limit("PDF navigation text budget"));
+        }
+        Ok(())
+    }
+}
+
+fn charge(bytes_used: &mut usize, amount: usize) -> Result<()> {
+    if amount > Limits::MAX_ANNOTATION_BYTES.saturating_sub(*bytes_used) {
+        return Err(Error::limit("PDF page annotations exceed 8 MiB"));
+    }
+    *bytes_used += amount;
+    Ok(())
+}
+
+fn bump_steps(steps: &mut usize) -> Result<()> {
+    *steps = steps.saturating_add(1);
+    if *steps > Limits::MAX_NAVIGATION_STEPS {
+        return Err(Error::limit("PDF navigation step limit"));
+    }
+    Ok(())
+}

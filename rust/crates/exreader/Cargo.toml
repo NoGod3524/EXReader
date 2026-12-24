@@ -1,0 +1,20 @@
+[package]
+name = "exreader"
+description = "Unified safe Rust SDK for the EXReader document engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["pdf"]
+pdf = ["dep:exreader-pdf"]
+
+[dependencies]
+exreader-core.workspace = true
+exreader-pdf = { workspace = true, optional = true }

@@ -1,0 +1,20 @@
+[package]
+name = "exreader-pdf"
+description = "Pure-Rust PDF reader, renderer, positioned text extractor, metadata, outlines, and link annotations for EXReader."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+exreader-core.workspace = true
+hayro.workspace = true
+hayro-interpret.workspace = true
+hayro-syntax.workspace = true
+lopdf.workspace = true
+roxmltree.workspace = true
