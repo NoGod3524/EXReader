@@ -34,7 +34,8 @@ void App::toolbarFlow() {
     bool themeButton = W >= 900;
     bool notesButton = W >= 940;
     bool statsButton = W >= 1000;
-    float right = statsButton ? 330.f : notesButton ? 291.f : themeButton ? 252.f : 212.f;
+    bool syncButton = W >= 1060;
+    float right = syncButton ? 369.f : statsButton ? 330.f : notesButton ? 291.f : themeButton ? 252.f : 212.f;
     float centerW = showMode ? 430.f : 386.f;
     float start = clamp((W - centerW) * .5f, 137.f, max(137.f, W - right - centerW - 17.f));
     if (start > 267.f) {
@@ -95,6 +96,10 @@ void App::toolbarFlow() {
     }
     if (statsButton) {
         button(x, Icon::Stats, Action::StatsOpen, L"阅读统计  Ctrl + Shift + S", popup == Popup::Stats);
+        x += 39;
+    }
+    if (syncButton) {
+        button(x, Icon::Sync, Action::SyncOpen, L"WebDAV / NAS 同步  Ctrl + Shift + Y", popup == Popup::Sync || popup == Popup::SyncDisconnect);
         x += 39;
     }
     button(x, panMode ? Icon::Select : Icon::Hand, Action::Hand,

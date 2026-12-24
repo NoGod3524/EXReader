@@ -27,12 +27,14 @@ void App::init(HWND w){
     library.load();
     notes.load();
     stats.load();
+    sync.load();
     tracker.onHistoryEnabledChanged(settings.remember,ReadingTracker::systemNow());
     ensureStatsDates();
     homeView=library.items.empty()?HomeView::Overview:HomeView::Library;
     refreshLibraryView(true);
     worker=std::make_unique<Worker>(hwnd);
     libWorker=std::make_unique<LibraryWorker>(hwnd,library.coversDir());
+    syncWorker=std::make_unique<SyncWorker>(hwnd,sync.directory());
     if(hwnd){
         dpi=max(1.f,GetDpiForWindow(w)/96.f);
         RECT r{};GetClientRect(hwnd,&r);
@@ -44,13 +46,14 @@ void App::init(HWND w){
             else style|=ES_AUTOHSCROLL;
             if(i==0 || i==int(Edit::MetaIndex))style|=ES_NUMBER;
             if(i==0)style|=ES_CENTER;
-            if(i==2)style|=ES_PASSWORD;
+            if(i==2 || i==int(Edit::SyncPass))style|=ES_PASSWORD;
             edits[i]=CreateWindowExW(0,L"EDIT",L"",style,0,0,0,0,w,HMENU(INT_PTR(editBase+i)),
                 GetModuleHandleW(nullptr),nullptr);
             if(!edits[i])throw std::runtime_error("edit creation");
             SetWindowSubclass(edits[i],editProcedure,UINT_PTR(i),DWORD_PTR(this));
             int limit=i==0?7:i==1?180:i==2?255:i==int(Edit::MetaIndex)?4:i==int(Edit::MetaTags)?512:
-                      i==int(Edit::NoteText)?int(maxNoteTextChars):256;
+                      i==int(Edit::NoteText)?int(maxNoteTextChars):
+                      (i==int(Edit::SyncPath)||i==int(Edit::SyncUrl))?2048:256;
             SendMessageW(edits[i],EM_SETLIMITTEXT,limit,0);
             SendMessageW(edits[i],EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
         }
@@ -62,6 +65,10 @@ void App::init(HWND w){
         SendMessageW(edits[int(Edit::CustomBg)],EM_SETLIMITTEXT,12,0);
         SendMessageW(edits[int(Edit::CustomInk)],EM_SETLIMITTEXT,12,0);
         SendMessageW(edits[int(Edit::NoteSearch)],EM_SETCUEBANNER,TRUE,LPARAM(L"搜索批注与摘录"));
+        SendMessageW(edits[int(Edit::SyncPath)],EM_SETCUEBANNER,TRUE,LPARAM(L"例如：D:\\Sync 或 \\\\NAS\\EXReader"));
+        SendMessageW(edits[int(Edit::SyncUrl)],EM_SETCUEBANNER,TRUE,LPARAM(L"https://nas.example.com/dav/EXReader/"));
+        SendMessageW(edits[int(Edit::SyncUser)],EM_SETCUEBANNER,TRUE,LPARAM(L"WebDAV 用户名"));
+        SendMessageW(edits[int(Edit::SyncPass)],EM_SETCUEBANNER,TRUE,LPARAM(L"留空则保留已保存的密码"));
         fontEdits();
         DragAcceptFiles(hwnd,TRUE);
         BOOL dark=settings.dark;
@@ -213,6 +220,12 @@ void App::notice(const wstring &text,unsigned ms){
 }
 void App::setPopup(Popup which){
     if(popup==Popup::Password && which!=Popup::Password){setEntry(Edit::Password,L"");reveal=false;}
+    if(popup==Popup::Sync && which!=Popup::Sync && which!=Popup::SyncDisconnect){
+        auto oldPass=getEntry(Edit::SyncPass);
+        syncWipeWString(oldPass);
+        setEntry(Edit::SyncPass,L"");
+        syncRevealPass=false;
+    }
     if(which!=Popup::None){clearFocus();tipReady=false;}
     popup=which;
     if(popup==Popup::Password){
@@ -300,6 +313,12 @@ void App::syncEdits(){
     arrange(int(Edit::CustomInk),customInkEdit,showCustom);
     arrange(int(Edit::NoteSearch),noteSearchEdit,doc && tab==Tab::Notes && visibleSidebar && popup==Popup::None && !busy);
     arrangeBox(int(Edit::NoteText),noteTextEdit,popup==Popup::EditNote);
+    bool showSyncFolder=(popup==Popup::Sync && syncDraftBackend==SyncBackend::Folder);
+    bool showSyncDav=(popup==Popup::Sync && syncDraftBackend==SyncBackend::WebDAV);
+    arrange(int(Edit::SyncPath),syncPathEdit,showSyncFolder);
+    arrange(int(Edit::SyncUrl),syncUrlEdit,showSyncDav);
+    arrange(int(Edit::SyncUser),syncUserEdit,showSyncDav);
+    arrange(int(Edit::SyncPass),syncPassEdit,showSyncDav);
     if(focusRequested && editSelection>=0 && IsWindowVisible(edits[editSelection])){
         focusRequested=false;auto w=edits[editSelection];
         SetFocus(w);
@@ -414,6 +433,7 @@ void App::doAction(Action a,int arg){
     if(handleNoteAction(a,arg)){redraw();return;}
     if(handleComicAction(a,arg)){redraw();return;}
     if(handleStatsAction(a,arg)){redraw();return;}
+    if(handleSyncAction(a,arg)){redraw();return;}
     switch(a){
     case Action::None:break;
     case Action::Home:case Action::Close:closeBook();break;
@@ -536,6 +556,11 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
             if(statsKey(vk,ctrl,shift,alt,edit))return true;
             return true;
         }
+        if(popup==Popup::Sync || popup==Popup::SyncDisconnect){
+            if(syncKey(vk,ctrl,shift,alt,edit))return true;
+            if(popup==Popup::Sync && (edit>=int(Edit::SyncPath) && edit<=int(Edit::SyncPass)))return false;
+            return true;
+        }
         if(popup==Popup::EditNote || popup==Popup::DeleteNote || popup==Popup::ExportNotes){
             if(noteKey(vk,ctrl,shift,alt,edit))return true;
             if(popup==Popup::EditNote)return false;
@@ -586,6 +611,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     if(edit!=-1 && !(ctrl && (vk=='G'||vk=='F'||vk=='O'||vk=='W'||vk=='T')) && vk!=VK_F3 && vk!=VK_F11)return false;
     if(ctrl && vk=='O'){doAction(Action::Open);return true;}
     if(statsKey(vk,ctrl,shift,alt,edit))return true;
+    if(syncKey(vk,ctrl,shift,alt,edit))return true;
     if(vk==VK_F1){doAction(Action::Keys);return true;}
     if(vk==VK_F11){doAction(Action::Fullscreen);return true;}
     if(!doc)return libraryKey(vk,ctrl,shift,alt,edit);
@@ -825,6 +851,7 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
     }
     case ReadyMessage:if(worker)collect();return 0;
     case LibraryMessage:if(libWorker)collectLibrary();return 0;
+    case SyncMessage:if(syncWorker)collectSync();return 0;
     case WM_DPICHANGED:{
         auto rc=reinterpret_cast<RECT*>(lp);
         float scale=HIWORD(wp)/96.f;

@@ -545,6 +545,11 @@ void Draw::symbol(Icon icon,float x,float y,float sz,Color c){
         trail({p(12,2.5f),p(15.8f,7.5f),p(19,11.5f),p(18.6f,16.5f),p(15.5f,20),p(12,21),
                p(8.5f,20),p(5.4f,16.5f),p(5,11.5f),p(8.2f,7.5f),p(12,2.5f)});
         trail({p(12,11.5f),p(14.2f,14.5f),p(13.8f,17.5f),p(12,18.8f),p(10.2f,17.5f),p(9.8f,14.5f),p(12,11.5f)});break;
+    case Icon::Sync:
+        trail({p(4,10),p(6.5f,6.5f),p(10.5f,4.5f),p(15,4.8f),p(18.5f,7.5f),p(19.5f,10)});
+        trail({p(19.5f,5.5f),p(19.5f,10),p(15,10)});
+        trail({p(20,14),p(17.5f,17.5f),p(13.5f,19.5f),p(9,19.2f),p(5.5f,16.5f),p(4.5f,14)});
+        trail({p(4.5f,18.5f),p(4.5f,14),p(9,14)});break;
     default:break;
     }
 }

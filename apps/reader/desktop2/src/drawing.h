@@ -32,7 +32,7 @@ enum class Icon {
     Typography,ScrollMode,PagedMode,Reset,
     Note,Highlight,Export,
     SinglePage,DualPage,Webtoon,Crop,DirectionRTL,DirectionLTR,
-    Stats,Calendar,Flame
+    Stats,Calendar,Flame,Sync
 };
 enum class Align {Left,Center,Right};
 class Draw {

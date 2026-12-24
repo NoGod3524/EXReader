@@ -4,6 +4,7 @@
 #include "library.h"
 #include "notes.h"
 #include "stats.h"
+#include "sync.h"
 #include <shellapi.h>
 #include <chrono>
 
@@ -16,10 +17,12 @@ enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External
                    Typography, FontMenu,
                    EditNote, DeleteNote, ExportNotes,
                    ComicMenu,
-                   Stats, ResetStats, ExportStats };
+                   Stats, ResetStats, ExportStats,
+                   Sync, SyncDisconnect };
 enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent };
 enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags,
-                  CustomBg, CustomInk, NoteSearch, NoteText };
+                  CustomBg, CustomInk, NoteSearch, NoteText,
+                  SyncPath, SyncUrl, SyncUser, SyncPass };
 enum class Action {
     None,Home,Open,Guide,Close,SwitchTheme,Keys,More,About,Recent,Remove,Clear,SaveHistory,
     Sidebar,Prev,Next,Page,ZoomIn,ZoomOut,ZoomList,ZoomValue,FitWidth,FitPage,Rotate,
@@ -42,7 +45,9 @@ enum class Action {
     ComicOriginalToggle,ComicCropSafety,ComicReset,
     StatsOpen,StatsClose,StatsCalPrev,StatsCalNext,StatsCalToday,StatsPickDate,
     StatsGoalStep,StatsExportMenu,StatsExportFormat,StatsResetAsk,StatsResetConfirm,
-    StatsToggleHistory,StatsBookOpen,StatsDayBookOpen
+    StatsToggleHistory,StatsBookOpen,StatsDayBookOpen,
+    SyncOpen,SyncModeSet,SyncBrowseFolder,SyncPathInput,SyncUrlInput,SyncUserInput,SyncPassInput,
+    SyncRevealPass,SyncTest,SyncNow,SyncCancelOp,SyncDisconnectAsk,SyncDisconnectConfirm
 };
 struct Hit {
     Rect rect;
@@ -144,7 +149,7 @@ struct UndoPosition {
 
 class App {
     HWND hwnd=nullptr;
-    HWND edits[13]{};
+    HWND edits[17]{};
     HFONT editFont=nullptr;
     HBRUSH editBrush=nullptr;
     bool testing=false,quietNative=false,savePending=false,libSavePending=false,noteSavePending=false,statsSavePending=false,suppressEdit=false;
@@ -154,10 +159,19 @@ class App {
     bool ready=false;
     std::unique_ptr<Worker> worker;
     std::unique_ptr<LibraryWorker> libWorker;
+    std::unique_ptr<SyncWorker> syncWorker;
     Settings settings;
     Library library;
     AnnotationStore notes;
     StatsStore stats;
+    SyncStore sync;
+    SyncBackend syncDraftBackend=SyncBackend::Folder;
+    bool syncDraftEnabled=false,syncRevealPass=false,syncAllowLoopbackHttp=false;
+    u64 syncActiveGen=0;
+    wstring syncStatusText;
+    string syncSessionEndpoint,syncSessionUser,syncSessionPass; // ephemeral in-memory fallback only
+    Rect syncPathEdit{},syncUrlEdit{},syncUserEdit{},syncPassEdit{};
+    fs::path testSyncFolderChoice;
     ReadingTracker tracker;
     LocalDate statsMonth{},statsSelected{};
     double statsScrollY=0,statsContentH=0;
@@ -332,6 +346,19 @@ class App {
     void paintStatsResetPopup();
     void paintStatsExportPopup();
     void paintStatsDashboard(Rect area,bool modal);
+    void openSyncDialog();
+    void browseSyncFolder();
+    void clearSyncSessionSecret();
+    bool gatherSyncCredentials(const string &normalizedUrl,const string &username,
+                               string &passOut,bool persistOnEnter,bool &usedMemoryOnly,wstring &errOut);
+    std::shared_ptr<SyncLocalDraft> captureSyncLocalDraft()const;
+    void applySyncResult(const SyncResult &res);
+    void collectSync();
+    void startSyncAction(bool isTest);
+    bool handleSyncAction(Action act,int arg);
+    bool syncKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
+    void paintSyncPopup();
+    void paintSyncDisconnectPopup();
     void resetDisplay();
     void open(const fs::path &path,const wstring &password={});
     void opened(shared_ptr<Book> b);
@@ -466,6 +493,8 @@ class App {
     void checkComic(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
     void checkStats(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
     void checkNativeStats(const fs::path &out,const std::function<void(bool,const string&)> &check);
+    void checkSync(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
+    void checkNativeSync(const fs::path &out,const std::function<void(bool,const string&)> &check);
     void checkNative(const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
     void checkTiles(const fs::path &out,const fs::path &fixtures,const fs::path &sample,int page,
                     std::ostream &log,const std::function<void(bool,const string&)> &check);

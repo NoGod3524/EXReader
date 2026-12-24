@@ -65,6 +65,7 @@ void App::homeHeader(){
     navTab(L"首页",Icon::Home,homeView==HomeView::Overview,Action::HomeOverview,L"首页与最近阅读");
     navTab(libLabel,Icon::Library,homeView==HomeView::Library,Action::HomeLibrary,L"封面书库");
     navTab(L"统计",Icon::Stats,homeView==HomeView::Stats,Action::StatsOpen,L"阅读统计、日历与热力图  Ctrl + Shift + S");
+    navTab(L"同步",Icon::Sync,popup==Popup::Sync || popup==Popup::SyncDisconnect,Action::SyncOpen,L"WebDAV / NAS 与跨设备同步  Ctrl + Shift + Y");
 
     bool showKeys=W>=780;
     if(showKeys){

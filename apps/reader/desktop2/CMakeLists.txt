@@ -26,8 +26,9 @@ add_executable(EXReader WIN32
     src/main.cpp src/check.cpp src/check_flow.cpp src/check_notes.cpp src/check_comic.cpp src/window.cpp src/paint.cpp
     src/model.cpp src/reader.cpp src/drawing.cpp src/library.cpp src/shelf.cpp
     src/flow_style.cpp src/flow.cpp src/typo_ui.cpp src/notes.cpp src/notes_ui.cpp
-    src/comic.cpp src/comic_ui.cpp src/stats.cpp src/stats_ui.cpp src/check_stats.cpp src/app.rc
-    src/app.h src/reader.h src/epub.h src/drawing.h src/library.h src/flow_style.h src/notes.h src/comic.h src/stats.h)
+    src/comic.cpp src/comic_ui.cpp src/stats.cpp src/stats_ui.cpp src/check_stats.cpp
+    src/sync.cpp src/sync_dav.cpp src/sync_ui.cpp src/check_sync.cpp src/app.rc
+    src/app.h src/reader.h src/epub.h src/drawing.h src/library.h src/flow_style.h src/notes.h src/comic.h src/stats.h src/sync.h)
 target_compile_features(EXReader PRIVATE cxx_std_20)
 target_compile_definitions(EXReader PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
     UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -43,7 +44,8 @@ target_link_options(EXReader PRIVATE "-specs=${root}/src/windows.specs"
     -static -static-libgcc -static-libstdc++ -municode -Wl,--no-insert-timestamp
     "$<$<CONFIG:Release>:-s>")
 target_link_libraries(EXReader PRIVATE EXReaderSDK d2d1 dwrite windowscodecs dwmapi
-    comctl32 shell32 shlwapi ole32 uuid comdlg32 gdi32 user32 imm32 uxtheme)
+    comctl32 shell32 shlwapi ole32 uuid comdlg32 gdi32 user32 imm32 uxtheme
+    winhttp xmllite bcrypt crypt32 advapi32 ws2_32)
 set_target_properties(EXReader PROPERTIES CXX_EXTENSIONS OFF
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin" LINK_DEPENDS "${root}/src/windows.specs")
 add_custom_target(package_reader ALL

@@ -277,6 +277,12 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
             nativeStats.quietNative=true;
             nativeStats.checkNativeStats(out,check);
         }
+        checkSync(out,fixtures,log,check);
+        {
+            App nativeSync(out/L"native-sync-state");
+            nativeSync.quietNative=true;
+            nativeSync.checkNativeSync(out,check);
+        }
         if(!fixtures.empty() || !sample.empty())checkTiles(out,fixtures,sample,testPage,log,check);
         unsigned index=0;
         vector<Record> examples;

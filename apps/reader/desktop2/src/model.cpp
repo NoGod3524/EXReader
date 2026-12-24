@@ -373,13 +373,15 @@ double Scroll::position(float mouse,float grip,bool horiz)const{
     float travel=horiz?rail.width()-thumb.width():rail.height()-thumb.height();
     return travel>0 ? limit()*clamp((mouse-start-grip)/travel,0.f,1.f) : 0.;
 }
-App::App(fs::path folder,bool headless):testing(headless),settings(folder),library(folder),notes(folder),stats(folder),tracker(stats),
+App::App(fs::path folder,bool headless):testing(headless),settings(folder),library(folder),notes(folder),stats(folder),sync(folder),tracker(stats),
     guide(applicationRoot()/L"assets"/L"EXReader 阅读指南.pdf"),
     assetsFontsDir(applicationRoot()/L"assets"/L"fonts"){
     wchar_t winDir[MAX_PATH+1]{};
     if(GetWindowsDirectoryW(winDir,MAX_PATH))sysFontsDir=fs::path(winDir)/L"Fonts";
 }
 App::~App(){
+    clearSyncSessionSecret();
+    syncWorker.reset();
     libWorker.reset();
     worker.reset();
     if(editFont)DeleteObject(editFont);
