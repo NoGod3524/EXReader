@@ -374,6 +374,7 @@ public:
         if(st!=EXR_OK)return st;
         b.locked=security.encrypted;
         b.canCopy=!b.locked || security.owner_authenticated || (security.permissions&EXR_PDF_PERMIT_COPY);
+        b.canAnnotate=!b.locked || security.owner_authenticated || (security.permissions&EXR_PDF_PERMIT_ANNOTATE);
         const auto count=exr_fixed_page_count(pdf);
         if(!count)return EXR_FORMAT;
         if(count>200000)return EXR_LIMIT;

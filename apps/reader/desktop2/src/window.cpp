@@ -24,6 +24,7 @@ void App::init(HWND w){
     hwnd=w;
     settings.load();colors=Palette::withTheme(settings.dark);
     library.load();
+    notes.load();
     homeView=library.items.empty()?HomeView::Overview:HomeView::Library;
     refreshLibraryView(true);
     worker=std::make_unique<Worker>(hwnd);
@@ -34,7 +35,9 @@ void App::init(HWND w){
         wpx=max(1L,r.right);hpx=max(1L,r.bottom);
         d.attach(w,wpx,hpx,dpi);
         for(int i=0;i<int(std::size(edits));i++){
-            DWORD style=WS_CHILD|WS_TABSTOP|ES_AUTOHSCROLL;
+            DWORD style=WS_CHILD|WS_TABSTOP;
+            if(i==int(Edit::NoteText))style|=ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN|WS_VSCROLL;
+            else style|=ES_AUTOHSCROLL;
             if(i==0 || i==int(Edit::MetaIndex))style|=ES_NUMBER;
             if(i==0)style|=ES_CENTER;
             if(i==2)style|=ES_PASSWORD;
@@ -42,7 +45,8 @@ void App::init(HWND w){
                 GetModuleHandleW(nullptr),nullptr);
             if(!edits[i])throw std::runtime_error("edit creation");
             SetWindowSubclass(edits[i],editProcedure,UINT_PTR(i),DWORD_PTR(this));
-            int limit=i==0?7:i==1?180:i==2?255:i==int(Edit::MetaIndex)?4:i==int(Edit::MetaTags)?512:256;
+            int limit=i==0?7:i==1?180:i==2?255:i==int(Edit::MetaIndex)?4:i==int(Edit::MetaTags)?512:
+                      i==int(Edit::NoteText)?int(maxNoteTextChars):256;
             SendMessageW(edits[i],EM_SETLIMITTEXT,limit,0);
             SendMessageW(edits[i],EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
         }
@@ -53,6 +57,7 @@ void App::init(HWND w){
         SendMessageW(edits[int(Edit::CustomInk)],EM_SETCUEBANNER,TRUE,LPARAM(L"#24211C"));
         SendMessageW(edits[int(Edit::CustomBg)],EM_SETLIMITTEXT,12,0);
         SendMessageW(edits[int(Edit::CustomInk)],EM_SETLIMITTEXT,12,0);
+        SendMessageW(edits[int(Edit::NoteSearch)],EM_SETCUEBANNER,TRUE,LPARAM(L"搜索批注与摘录"));
         fontEdits();
         DragAcceptFiles(hwnd,TRUE);
         BOOL dark=settings.dark;
@@ -272,12 +277,30 @@ void App::syncEdits(){
     arrange(int(Edit::LibSearch),libSearchEdit,!doc && homeView==HomeView::Library && popup==Popup::None && !busy);
     bool showMeta=popup==Popup::EditBook;
     for(int m=0;m<5;++m)arrange(int(Edit::MetaTitle)+m,metaEdits[m],showMeta);
+    auto arrangeBox=[&](int i,Rect r,bool show){
+        auto w=edits[i];
+        if(!show || r.width()<4 || r.height()<12){
+            if(IsWindowVisible(w))ShowWindow(w,SW_HIDE);
+            return;
+        }
+        int x=int(r.l*dpi+.5f),y=int(r.t*dpi+.5f);
+        int width=int(r.width()*dpi+.5f),h=int(r.height()*dpi+.5f);
+        RECT now{};GetWindowRect(w,&now);MapWindowPoints(nullptr,hwnd,reinterpret_cast<POINT*>(&now),2);
+        if(now.left!=x || now.top!=y || now.right!=x+width || now.bottom!=y+h || !IsWindowVisible(w))
+            SetWindowPos(w,HWND_TOP,x,y,width,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    };
     bool showCustom=popup==Popup::Typography && activeFlow.theme==ReaderTheme::Custom;
     arrange(int(Edit::CustomBg),customBgEdit,showCustom);
     arrange(int(Edit::CustomInk),customInkEdit,showCustom);
+    arrange(int(Edit::NoteSearch),noteSearchEdit,doc && tab==Tab::Notes && visibleSidebar && popup==Popup::None && !busy);
+    arrangeBox(int(Edit::NoteText),noteTextEdit,popup==Popup::EditNote);
     if(focusRequested && editSelection>=0 && IsWindowVisible(edits[editSelection])){
         focusRequested=false;auto w=edits[editSelection];
-        SetFocus(w);SendMessageW(w,EM_SETSEL,0,-1);
+        SetFocus(w);
+        if(editSelection==int(Edit::NoteText)){
+            int len=GetWindowTextLengthW(w);
+            SendMessageW(w,EM_SETSEL,len,len);
+        }else SendMessageW(w,EM_SETSEL,0,-1);
     }
 }
 void App::editChanged(int index){
@@ -287,6 +310,12 @@ void App::editChanged(int index){
     }
     if(index==int(Edit::LibSearch) && !doc && homeView==HomeView::Library){
         KillTimer(hwnd,7);SetTimer(hwnd,7,140,nullptr);
+    }
+    if(index==int(Edit::NoteSearch) && doc && tab==Tab::Notes){
+        KillTimer(hwnd,9);SetTimer(hwnd,9,120,nullptr);
+    }
+    if(index==int(Edit::NoteText) && popup==Popup::EditNote){
+        editingNoteDraft=getEntry(Edit::NoteText);
     }
     if(index==2 && wrongPass){wrongPass=false;redraw();}
 }
@@ -328,8 +357,11 @@ LRESULT CALLBACK App::editProcedure(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR
         }
         if(app->key(UINT(wp),held(VK_CONTROL),held(VK_SHIFT),held(VK_MENU),int(id)))return 0;
         break;
-    case WM_CHAR:if(wp==VK_RETURN || wp==VK_ESCAPE || wp==VK_TAB)return 0;break;
-    case WM_MOUSEWHEEL:SendMessageW(app->hwnd,msg,wp,lp);return 0;
+    case WM_CHAR:
+        if(id!=int(Edit::NoteText) && (wp==VK_RETURN || wp==VK_ESCAPE || wp==VK_TAB))return 0;
+        if(id==int(Edit::NoteText) && (wp==VK_ESCAPE || wp==L'\n'))return 0;
+        break;
+    case WM_MOUSEWHEEL:if(id!=int(Edit::NoteText)){SendMessageW(app->hwnd,msg,wp,lp);return 0;}break;
     case WM_NCDESTROY:RemoveWindowSubclass(w,editProcedure,id);break;
     }
     return DefSubclassProc(w,msg,wp,lp);
@@ -372,6 +404,7 @@ void App::doAction(Action a,int arg){
     tipReady=false;
     if(handleLibraryAction(a,arg,prev)){redraw();return;}
     if(handleFlowAction(a,arg)){redraw();return;}
+    if(handleNoteAction(a,arg)){redraw();return;}
     switch(a){
     case Action::None:break;
     case Action::Home:case Action::Close:closeBook();break;
@@ -436,7 +469,19 @@ void App::doAction(Action a,int arg){
             notice(settings.remember?L"记录已移除，原文件已保留。":L"已关闭阅读记录。");
         }
         setPopup(Popup::None);break;
-    case Action::Cancel:wrongPass=false;setPopup(Popup::None);break;
+    case Action::Cancel:
+        if(prev==Popup::EditNote){
+            if(editingNoteIsNew && !editingNoteId.empty()){
+                if(auto *a=notes.find(editingNoteId); a && a->note.empty() && a->kind==NoteKind::PageNote){
+                    notes.remove(editingNoteId,false);
+                    syncNotesPages();
+                    queueNotesSave();
+                }
+            }
+            editingNoteId.clear();editingNoteIsNew=false;
+        }
+        if(prev==Popup::DeleteNote)deleteNoteId.clear();
+        wrongPass=false;setPopup(Popup::None);break;
     case Action::Password:requestEdit(Edit::Password);break;
     case Action::Reveal:
         reveal=!reveal;
@@ -461,6 +506,11 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     }
     if(busy)return true;
     if(popup!=Popup::None){
+        if(popup==Popup::EditNote || popup==Popup::DeleteNote || popup==Popup::ExportNotes){
+            if(noteKey(vk,ctrl,shift,alt,edit))return true;
+            if(popup==Popup::EditNote)return false;
+            return true;
+        }
         if(popup==Popup::EditBook || popup==Popup::RemoveBook){
             if(libraryKey(vk,ctrl,shift,alt,edit))return true;
             if(popup==Popup::EditBook)return false;
@@ -494,6 +544,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
         setPopup(Popup::None);
     }
     if(edit==int(Edit::LibSearch))return libraryKey(vk,ctrl,shift,alt,edit);
+    if(edit==int(Edit::NoteSearch))return noteKey(vk,ctrl,shift,alt,edit);
     if(edit==int(Edit::CustomBg) || edit==int(Edit::CustomInk)){
         if(vk==VK_RETURN){commitCustomColors();return true;}
         if(vk==VK_ESCAPE){setPopup(Popup::None);return true;}
@@ -507,6 +558,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     if(vk==VK_F11){doAction(Action::Fullscreen);return true;}
     if(!doc)return libraryKey(vk,ctrl,shift,alt,edit);
     if(alt && vk==VK_LEFT){restoreJump();return true;}
+    if(noteKey(vk,ctrl,shift,alt,edit))return true;
     if(flowDoc() && flowKey(vk,ctrl,shift,alt,edit))return true;
     if(ctrl){
         switch(vk){
@@ -614,7 +666,10 @@ void App::press(Point p,int button,bool twice){
     Hit h=hit(p);
     if(button==2){
         if(popup!=Popup::None){if(menu(popup))setPopup(Popup::None);return;}
-        if(doc && viewport.has(p)){popupAt=p;setPopup(Popup::Text);}
+        if(doc && viewport.has(p)){
+            contextNoteId=findNoteAt(p);
+            popupAt=p;setPopup(Popup::Text);
+        }
         else if(!doc && homeView==HomeView::Library && h.act==Action::LibBookOpen && validItem(h.arg,library.items.size())){
             menuBookId=library.items[h.arg].id;
             focusedBookId=menuBookId;
@@ -788,6 +843,16 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
                 redraw();
             }
             break;
+        case 9:
+            KillTimer(hwnd,9);
+            if(doc && tab==Tab::Notes){
+                noteFilter.search=getEntry(Edit::NoteSearch);
+                refreshNotesView();redraw();
+            }
+            break;
+        case 10:
+            saveNotes();
+            break;
         case 5:
             if(drag==Drag::Text && doc){
                 Point p=mouse;
@@ -805,11 +870,12 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
         if(LOWORD(wp)==WA_INACTIVE && menu(popup))setPopup(Popup::None);
         if(LOWORD(wp)==WA_INACTIVE && savePending)save();
         if(LOWORD(wp)==WA_INACTIVE && libSavePending)saveLibrary();
+        if(LOWORD(wp)==WA_INACTIVE && noteSavePending)saveNotes();
         break;
     case WM_CLOSE:
-        if(ready){save();saveLibrary();}
+        if(ready){save();saveLibrary();saveNotes();}
         DestroyWindow(hwnd);return 0;
-    case WM_ENDSESSION:if(wp && ready){save();saveLibrary();}return 0;
+    case WM_ENDSESSION:if(wp && ready){save();saveLibrary();saveNotes();}return 0;
     case WM_DESTROY:
         ready=false;
         if(!quietNative)PostQuitMessage(0);

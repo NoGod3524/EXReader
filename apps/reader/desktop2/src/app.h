@@ -2,19 +2,21 @@
 #pragma once
 #include "drawing.h"
 #include "library.h"
+#include "notes.h"
 #include <shellapi.h>
 #include <chrono>
 
 namespace desk {
 enum class Zoom : int { Free=0, Page=1, Width=2 };
-enum class Tab : int { Pages, Outline, Marks, Search };
+enum class Tab : int { Pages, Outline, Marks, Notes, Search };
 enum class HomeView : int { Overview, Library };
 enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External, Text, Clear, Forget,
                    Import, Sort, SeriesMenu, TagMenu, BookMenu, EditBook, RemoveBook,
-                   Typography, FontMenu };
+                   Typography, FontMenu,
+                   EditNote, DeleteNote, ExportNotes };
 enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent };
 enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags,
-                  CustomBg, CustomInk };
+                  CustomBg, CustomInk, NoteSearch, NoteText };
 enum class Action {
     None,Home,Open,Guide,Close,SwitchTheme,Keys,More,About,Recent,Remove,Clear,SaveHistory,
     Sidebar,Prev,Next,Page,ZoomIn,ZoomOut,ZoomList,ZoomValue,FitWidth,FitPage,Rotate,
@@ -29,7 +31,10 @@ enum class Action {
     TypoOpen,TypoScope,TypoTheme,TypoMode,TypoFontMenu,TypoFontPick,
     TypoFontSize,TypoLineHeight,TypoParaSpace,TypoMarginH,TypoMarginV,
     TypoIndent,TypoAlign,TypoPublisherCss,TypoEmbeddedFonts,TypoReset,
-    TypoCustomBg,TypoCustomInk,TypoApplyCustom,TypoScrollRail
+    TypoCustomBg,TypoCustomInk,TypoApplyCustom,TypoScrollRail,
+    NotePanel,NoteHighlight,NoteAddOrEdit,NotePageNote,NoteSearchInput,NoteSearchClear,
+    NoteFilterColor,NotePick,NoteEditOpen,NoteRecolor,NoteSave,NoteDeleteAsk,NoteDeleteConfirm,
+    NoteUndo,NoteExportMenu,NoteExportFormat
 };
 struct Hit {
     Rect rect;
@@ -120,11 +125,11 @@ struct UndoPosition {
 
 class App {
     HWND hwnd=nullptr;
-    HWND edits[11]{};
+    HWND edits[13]{};
     HFONT editFont=nullptr;
     HBRUSH editBrush=nullptr;
-    bool testing=false,quietNative=false,savePending=false,libSavePending=false,suppressEdit=false;
-    fs::path testChoice;
+    bool testing=false,quietNative=false,savePending=false,libSavePending=false,noteSavePending=false,suppressEdit=false;
+    fs::path testChoice,testSaveChoice;
     vector<fs::path> testImportPaths;
     bool interactive()const{return hwnd && !testing && !quietNative;}
     bool ready=false;
@@ -132,6 +137,16 @@ class App {
     std::unique_ptr<LibraryWorker> libWorker;
     Settings settings;
     Library library;
+    AnnotationStore notes;
+    NoteFilter noteFilter;
+    vector<size_t> noteResults;
+    vector<std::pair<wstring,Rect>> pageNoteBadges; // hit rects on screen for page-note badges
+    wstring activeNoteId,editingNoteId,deleteNoteId,contextNoteId;
+    wstring editingNoteDraft;
+    NoteColor editingNoteColor=NoteColor::Yellow;
+    NoteColor lastNoteColor=NoteColor::Yellow;
+    bool editingNoteIsNew=false,noteJumpPending=false;
+    Rect noteSearchEdit{},noteTextEdit{};
     HomeView homeView=HomeView::Overview;
     LibraryQuery libQuery;
     vector<int> libResults;
@@ -225,8 +240,32 @@ class App {
     void resize(int width,int height,float scale);
     void redraw();
     void queueSave();
+    void queueNotesSave();
+    void saveNotes();
     void remember();
     void save();
+    wstring currentBookKey()const;
+    void syncNotesPages();
+    void refreshNotesView();
+    bool hasNotesOnPage(int i)const;
+    wstring findNoteAt(Point screenPt)const;
+    wstring createHighlightFromSelection(NoteColor color,bool openEditor=false);
+    wstring createPageNote(int page,bool openEditor=true);
+    void openNoteEditor(const wstring &id);
+    void commitNoteEditor();
+    void askDeleteNote(const wstring &id);
+    void confirmDeleteNote();
+    void undoDeleteNote();
+    void jumpToAnnotation(const wstring &id);
+    void focusAnnotation();
+    void exportNotesDialog(ExportFormat fmt);
+    void annotationsOverlay(int i,Rect r,float scale);
+    void notesSidebar(float top);
+    void paintNoteEditorPopup();
+    void paintDeleteNotePopup();
+    void paintExportNotesPopup();
+    bool handleNoteAction(Action act,int arg);
+    bool noteKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
     void resetDisplay();
     void open(const fs::path &path,const wstring &password={});
     void opened(shared_ptr<Book> b);
@@ -356,6 +395,8 @@ class App {
     void checkLibrary(const fs::path &out,const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
     void checkFlow(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
     void checkNativeFlow(const fs::path &out,const std::function<void(bool,const string&)> &check);
+    void checkNotes(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
+    void checkNativeNotes(const fs::path &out,const std::function<void(bool,const string&)> &check);
     void checkNative(const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
     void checkTiles(const fs::path &out,const fs::path &fixtures,const fs::path &sample,int page,
                     std::ostream &log,const std::function<void(bool,const string&)> &check);

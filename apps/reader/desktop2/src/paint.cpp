@@ -144,8 +144,8 @@ void App::toolbar(){
     Rect brand=box(14,13,30,30);d.logo(brand);addHit(brand.pad(-3,-3),Action::Home,L"返回首页  Ctrl + W");
     button(54,Icon::Sidebar,Action::Sidebar,L"切换侧栏  F4",visibleSidebar);
     button(94,Icon::Open,Action::Open,L"打开文件  Ctrl + O");
-    bool fitButtons=W>=862,themeButton=W>=900;
-    float right=themeButton?252:212,centerW=fitButtons?469:395;
+    bool fitButtons=W>=862,themeButton=W>=900,notesButton=W>=940;
+    float right=notesButton?291:themeButton?252:212,centerW=fitButtons?469:395;
     float start=clamp((W-centerW)*.5f,137.f,max(137.f,W-right-centerW-17));
     if(start>267){
         divider(140);
@@ -179,6 +179,7 @@ void App::toolbar(){
     button(x,Icon::Search,Action::Search,L"搜索全文  Ctrl + F",tab==Tab::Search);x+=39;
     bool marked=record.marks.contains(current);
     button(x,marked?Icon::Marked:Icon::Bookmark,Action::Bookmark,marked?L"移除书签  Ctrl + B":L"添加书签  Ctrl + B",marked);x+=39;
+    if(notesButton){button(x,Icon::Note,Action::NotePanel,L"批注与笔记  Ctrl + Shift + N",tab==Tab::Notes);x+=39;}
     button(x,panMode?Icon::Select:Icon::Hand,Action::Hand,panMode?L"切换文字选择":L"拖动阅读",panMode);x+=39;
     button(x,fullscreen?Icon::ExitFull:Icon::Full,Action::Fullscreen,L"切换全屏  F11",fullscreen);x+=40;
     if(themeButton){button(x,settings.dark?Icon::Sun:Icon::Moon,Action::SwitchTheme,settings.dark?L"浅色外观":L"深色外观");x+=40;}
@@ -320,19 +321,29 @@ void App::sidebar(){
         if(searching)d.fill(box(0,top-2,sidebarW*matchScan/doc->total(),2),c.accent);
         sidebarHeight=matches.size()*65.f+12;
     }else{
-        const Icon icons[]={Icon::Pages,Icon::Outline,Icon::Bookmark};
-        const wstring titles[]={L"页面",L"目录",L"书签"};
-        float gap=2,item=(sidebarW-20-2*gap)/3;
-        for(int i=0;i<3;++i){
-            auto r=box(9+i*(item+gap),top+11,item,32);
-            bool chosen=i==int(tab);
+        const Icon icons[]={Icon::Pages,Icon::Outline,Icon::Bookmark,Icon::Note};
+        const wstring titles[]={L"页面",L"目录",L"书签",L"批注"};
+        const int tabArgs[]={int(Tab::Pages),int(Tab::Outline),int(Tab::Marks),int(Tab::Notes)};
+        float gap=2,item=(sidebarW-18-3*gap)/4;
+        for(int i=0;i<4;++i){
+            auto r=box(8+i*(item+gap),top+11,item,32);
+            bool chosen=tabArgs[i]==int(tab);
             if(chosen || highlight(r))d.fill(r,chosen?c.focus:c.hover,7);
             auto fg=chosen?c.accent:c.muted;
-            d.symbol(icons[i],r.cx()-15,r.cy(),15.8f,fg);
-            d.text(titles[i],box(r.cx()-3,r.t,31,r.height()),12.3f,fg,chosen?600:400);
-            addHit(r,Action::PickTab,titles[i],i);
+            if(item>=56.f){
+                d.symbol(icons[i],r.cx()-15,r.cy(),14.5f,fg);
+                d.text(titles[i],box(r.cx()-3,r.t,31,r.height()),11.8f,fg,chosen?600:400);
+            }else{
+                d.text(titles[i],r,11.8f,fg,chosen?600:400,Align::Center);
+            }
+            addHit(r,Action::PickTab,titles[i],tabArgs[i]);
         }
         top+=54;
+        if(tab==Tab::Notes){
+            d.fill(box(0,top-1,sidebarW,1),c.border);
+            notesSidebar(top);
+            return;
+        }
         sidebarHeight=tab==Tab::Pages?doc->total()*193.f+12:
             tab==Tab::Outline?doc->chapters.size()*40.f+14:record.marks.size()*52.f+14;
     }
@@ -414,9 +425,11 @@ void App::textOverlay(int i,Rect r,float scale){
     if(t==texts.end()){
         if(i==current)urgent.push_back(k);
         else render.push_back(k);
-        return;
+    }else{
+        t->second.stamp=frame;
     }
-    t->second.stamp=frame;
+    annotationsOverlay(i,r,scale);
+    if(t==texts.end())return;
     const auto &text=*t->second.text;
     const auto range=selected(i);
     auto begin=std::lower_bound(matches.begin(),matches.end(),i,[](const Match &m,int n){return m.page<n;});
@@ -583,13 +596,16 @@ void App::hotkeys(Rect r){
         if(i%10!=9)d.fill(box(x,y+33,part,.7f),c.border);
     }
     d.fill(box(r.cx(),r.t+78,1,305),c.border);
-    d.text(L"流式阅读：Ctrl + T 排版与主题  ·  Ctrl + M 滚动/翻页  ·  Ctrl + 加减号 调整字号  ·  Ctrl + 0 恢复 18 px",
-           box(r.l+26,r.b-28,r.width()-52,20),11.1f,c.muted,400,Align::Center);
+    d.text(L"流式阅读：Ctrl + T 排版与主题  ·  Ctrl + M 滚动/翻页  ·  批注：Ctrl + H 高亮 · Ctrl + N 笔记 · Ctrl + Z 撤销删除",
+           box(r.l+20,r.b-28,r.width()-40,20),10.8f,c.muted,400,Align::Center);
 }
 void App::paintPopup(){
     if(popup==Popup::None){popupRect={};return;}
     if(popup==Popup::Typography){paintTypographyPopup();return;}
     if(popup==Popup::FontMenu){paintFontMenuPopup();return;}
+    if(popup==Popup::EditNote){paintNoteEditorPopup();return;}
+    if(popup==Popup::DeleteNote){paintDeleteNotePopup();return;}
+    if(popup==Popup::ExportNotes){paintExportNotesPopup();return;}
     if(popup==Popup::Import || popup==Popup::Sort || popup==Popup::SeriesMenu ||
        popup==Popup::TagMenu || popup==Popup::BookMenu || popup==Popup::EditBook ||
        popup==Popup::RemoveBook){
@@ -605,8 +621,11 @@ void App::paintPopup(){
             if(doc){
                 choices.push_back({Icon::Home,L"返回首页",L"Ctrl + W",Action::Home});
                 choices.push_back({Icon::Info,L"文档信息",L"Ctrl + D",Action::Properties});
-                choices.push_back({Icon::Outline,L"文档目录",L"Ctrl + L",Action::PickTab,1});
-                choices.push_back({Icon::Bookmark,L"我的书签",L"",Action::PickTab,2});
+                choices.push_back({Icon::Outline,L"文档目录",L"Ctrl + L",Action::PickTab,int(Tab::Outline)});
+                choices.push_back({Icon::Bookmark,L"我的书签",L"",Action::PickTab,int(Tab::Marks)});
+                choices.push_back({Icon::Note,L"批注与笔记",L"Ctrl + Shift + N",Action::NotePanel});
+                if(!notes.indicesForBook(currentBookKey()).empty())
+                    choices.push_back({Icon::Export,L"导出批注…",L"",Action::NoteExportMenu});
                 if(flowDoc()){
                     choices.push_back({Icon::Typography,L"排版与主题",L"Ctrl + T",Action::TypoOpen});
                     choices.push_back({flowPaged()?Icon::ScrollMode:Icon::PagedMode,
@@ -628,20 +647,46 @@ void App::paintPopup(){
                 choices.push_back({record.zoom==Zoom::Free && percentage(record.ratio)==to_wstring(pct)+L"%"?Icon::Check:Icon::None,
                                    to_wstring(pct)+L"%",pct==100?L"Ctrl + 0":L"",Action::ZoomValue,pct});
         }else if(doc){
-            choices={{Icon::Copy,L"复制",L"Ctrl + C",Action::Copy,0,selection.active&&doc->canCopy},
-                     {Icon::Select,L"全选当前页",L"Ctrl + A",Action::SelectAll,0,doc->canCopy},
-                     {Icon::Search,L"搜索全文",L"Ctrl + F",Action::Search},
-                     {Icon::Bookmark,record.marks.contains(current)?L"移除书签":L"添加书签",L"Ctrl + B",Action::Bookmark},
-                     {Icon::Hand,panMode?L"文字选择":L"拖动阅读",L"",Action::Hand}};
+            int ctxIdx=contextNoteId.empty()?-1:notes.indexById(contextNoteId);
+            if(ctxIdx>=0){
+                choices.push_back({Icon::Edit,L"编辑此批注",L"",Action::NoteEditOpen,ctxIdx,doc->canAnnotate});
+                choices.push_back({Icon::Trash,L"删除此批注",L"",Action::NoteDeleteAsk,ctxIdx,doc->canAnnotate});
+            }
+            if(selection.active){
+                choices.push_back({Icon::Note,L"高亮并添加笔记",L"Ctrl + N",Action::NoteAddOrEdit,0,doc->canAnnotate});
+                choices.push_back({Icon::Copy,L"复制",L"Ctrl + C",Action::Copy,0,doc->canCopy});
+            }else{
+                choices.push_back({Icon::Note,L"添加页面笔记",L"Ctrl + N",Action::NotePageNote,0,doc->canAnnotate});
+                choices.push_back({Icon::Note,L"批注与笔记",L"Ctrl + Shift + N",Action::NotePanel});
+            }
+            choices.push_back({Icon::Select,L"全选当前页",L"Ctrl + A",Action::SelectAll,0,doc->canCopy});
+            choices.push_back({Icon::Search,L"搜索全文",L"Ctrl + F",Action::Search});
+            choices.push_back({Icon::Bookmark,record.marks.contains(current)?L"移除书签":L"添加书签",L"Ctrl + B",Action::Bookmark});
+            choices.push_back({Icon::Hand,panMode?L"文字选择":L"拖动阅读",L"",Action::Hand});
             if(flowDoc())choices.push_back({Icon::Typography,L"排版与主题",L"Ctrl + T",Action::TypoOpen});
         }
-        float row=min(37.f,(H-74)/max(1.f,float(choices.size())));
-        float height=float(choices.size())*row+12;
+        bool showColorRow=(popup==Popup::Text && doc && selection.active);
+        float extraTop=showColorRow?40.f:0.f;
+        float row=min(37.f,(H-74-extraTop)/max(1.f,float(choices.size())));
+        float height=float(choices.size())*row+12+extraTop;
         float x=popup==Popup::More?W-width-15:popup==Popup::Zoom?popupAt.x-width/2:popupAt.x;
         float y=popup==Popup::Text?popupAt.y:52;
         auto panel=box(clamp(x,8.f,W-width-8),clamp(y,8.f,H-height-8),width,height);
         popupRect=panel;d.shadow(panel,11,1.7f);d.fill(panel,c.popup,11);d.border(panel,c.border,11);
         y=panel.t+6;
+        if(showColorRow){
+            d.text(L"高亮",box(panel.l+14,y+2,36,30),12,c.muted,500);
+            for(int i=0;i<5;++i){
+                const auto &sw=noteColorInfo(NoteColor(i));
+                Rect sr=box(panel.l+52+i*30.f,y+2,26,28);
+                if(highlight(sr))d.fill(sr,c.hover,13);
+                d.dot(sr.cx(),sr.cy(),8.2f,sw.fillLight);
+                d.circle(sr.cx(),sr.cy(),8.2f,sw.stroke,1.1f);
+                addHit(sr,Action::NoteHighlight,wstring(sw.name)+L"高亮",i,doc->canAnnotate);
+            }
+            d.fill(box(panel.l+12,y+35,panel.width()-24,1),c.border);
+            y+=extraTop;
+        }
         for(auto &entry:choices){
             menuRow(box(panel.l+6,y,panel.width()-12,row),entry.icon,entry.label,entry.key,entry.action,entry.arg,entry.enable);y+=row;
         }
@@ -675,7 +720,7 @@ void App::paintPopup(){
         row(L"位置",doc->path.parent_path().wstring());row(L"文件大小",sizeString(doc->bytes));
         row(L"总页数",to_wstring(doc->total()));
         row(L"当前页面",to_wstring(int(page.width+.5))+L" × "+to_wstring(int(page.height+.5))+L" pt");
-        row(L"文档权限",doc->locked?(doc->canCopy?L"已解密，可复制":L"已解密，限制复制"):L"未加密");
+        row(L"文档权限",doc->locked?((doc->canCopy?wstring(L"可复制"):wstring(L"限制复制"))+L" · "+(doc->canAnnotate?L"可批注":L"限制批注")):L"未加密");
         if(flowDoc())d.text(L"流式排版  ·  "+wstring(doc->rtl?L"RTL":L"LTR")+L"  ·  字号 "+to_wstring(int(activeFlow.fontSize+.5f))+L" px",
                             box(x,r.b-66,width-52,20),11.5f,c.accent);
         d.text(L"EXReader SDK "+fromUTF8(exr_version())+L"   ·   按需读取",box(x,r.b-47,width-52,27),11.5f,c.muted);
@@ -738,6 +783,7 @@ void App::paint(){
     ++frame;
     hits.clear();urgent.clear();render.clear();thumbs.clear();prefetch.clear();inView.clear();
     scrolls={};pageEdit={};searchEdit={};passwordEdit={};libSearchEdit={};
+    noteSearchEdit={};noteTextEdit={};pageNoteBadges.clear();
     for(auto &m:metaEdits)m={};
     colors=Palette::withTheme(settings.dark);
     d.start(colors.background);

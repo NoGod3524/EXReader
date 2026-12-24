@@ -500,6 +500,18 @@ void Draw::symbol(Icon icon,float x,float y,float sz,Color c){
     case Icon::Reset:
         trail({p(5,12),p(5.8f,8.2f),p(8.5f,5.6f),p(12,4.8f),p(15.8f,5.8f),p(18.5f,8.5f),p(19.2f,12),p(18.2f,15.8f),p(15.5f,18.4f),p(12,19.2f),p(8.4f,18.2f)});
         trail({p(5,7),p(5,12),p(10,12)});break;
+    case Icon::Note:
+        trail({p(4,3),p(20,3),p(20,15),p(14,21),p(4,21),p(4,3)});
+        trail({p(14,21),p(14,15),p(20,15)});
+        l(8,8.5f,16,8.5f);l(8,12,13,12);break;
+    case Icon::Highlight:
+        trail({p(4,19),p(20,19)});
+        trail({p(6.5f,15),p(14.5f,4),p(18.5f,6.8f),p(10.5f,17.8f),p(6.5f,15)});
+        l(6.5f,15,5,19);l(10.5f,17.8f,8.5f,19);break;
+    case Icon::Export:
+        trail({p(12,15),p(12,4)});
+        trail({p(7.5f,8.5f),p(12,4),p(16.5f,8.5f)});
+        trail({p(4,14),p(4,19),p(20,19),p(20,14)});break;
     default:break;
     }
 }

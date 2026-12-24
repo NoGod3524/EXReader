@@ -286,7 +286,7 @@ double Scroll::position(float mouse,float grip,bool horiz)const{
     float travel=horiz?rail.width()-thumb.width():rail.height()-thumb.height();
     return travel>0 ? limit()*clamp((mouse-start-grip)/travel,0.f,1.f) : 0.;
 }
-App::App(fs::path folder,bool headless):testing(headless),settings(folder),library(folder),
+App::App(fs::path folder,bool headless):testing(headless),settings(folder),library(folder),notes(folder),
     guide(applicationRoot()/L"assets"/L"EXReader 阅读指南.pdf"),
     assetsFontsDir(applicationRoot()/L"assets"/L"fonts"){
     wchar_t winDir[MAX_PATH+1]{};
@@ -324,6 +324,7 @@ void App::save(){
     bool okTypo=settings.saveTypography();
     if(savePending && (!ok || !okTypo))notice(L"阅读记录未保存，请检查本地目录的写入权限。",3600);
     savePending=false;
+    saveNotes();
 }
 void App::forgetImages(){images.clear();}
 void App::resetDisplay(){
@@ -333,6 +334,8 @@ void App::resetDisplay(){
     ++findToken;++relayoutToken;reflowing=false;relayoutQueued=false;
     if(hwnd)KillTimer(hwnd,8);
     flowMarks.clear();
+    pageNoteBadges.clear();activeNoteId.clear();editingNoteId.clear();deleteNoteId.clear();contextNoteId.clear();
+    noteJumpPending=false;noteResults.clear();noteSearchEdit={};noteTextEdit={};
     activeMatch=-1;findPending=false;matchScan=0;matchSkipped=0;
     pages.clear();totalHeight=0;widest=0;offsetX=0;offsetY=0;sidebarY=0;
     thumbnailFocus=-1;current=0;panMode=false;tab=Tab::Pages;drag=Drag::None;
@@ -513,6 +516,7 @@ void App::opened(shared_ptr<Book> b){
         }
     }
     current=record.page;
+    syncNotesPages();
     recompute();
     if(found>=0)reflow(center(),{current,record.pan,record.fraction});
     else jump(0,false);
@@ -552,6 +556,7 @@ void App::collect(){
                 }else{
                     flowMarks=std::move(r.bookmarks);
                     syncFlowMarksPages();
+                    syncNotesPages();
                     current=clamp(r.targetPage,0,doc->total()-1);
                     record.page=current;
                     record.fraction=clamp(r.targetFrac,0.f,1.f);
@@ -582,6 +587,7 @@ void App::collect(){
             if(!r.text)r.text=make_shared<PageText>();
             texts[r.key.page]={std::move(r.text),frame,r.code};
             if(findPending && activeMatch>=0 && matches[activeMatch].page==r.key.page)focusMatch();
+            if(noteJumpPending && !activeNoteId.empty())focusAnnotation();
             break;
         case Event::Rendered:{
             if(r.code==EXR_LIMIT && r.smallerEdge>0){
@@ -684,7 +690,8 @@ void App::recompute(){
     widest+=54;
     sidebarHeight=tab==Tab::Pages?doc->total()*193.f+12:
         tab==Tab::Outline?doc->chapters.size()*40.f+14:
-        tab==Tab::Marks?record.marks.size()*52.f+14:matches.size()*65.f+8;
+        tab==Tab::Marks?record.marks.size()*52.f+14:
+        tab==Tab::Notes?noteResults.size()*94.f+14:matches.size()*65.f+8;
 }
 ViewAnchor App::anchor(Point p)const{
     if(!doc || pages.empty())return {};
@@ -816,6 +823,14 @@ void App::sideFocus(){
         case Tab::Search:
             if(activeMatch<0)return;
             top=activeMatch*65.f;bottom=top+65;break;
+        case Tab::Notes:{
+            if(activeNoteId.empty())return;
+            int idx=-1;
+            for(size_t i=0;i<noteResults.size();++i)
+                if(notes.all()[noteResults[i]].id==activeNoteId){idx=int(i);break;}
+            if(idx<0)return;
+            top=idx*94.f+6;bottom=top+94;break;
+        }
     }
     float avail=tab==Tab::Search?viewport.height()-111:viewport.height()-55;
     if(top<sidebarY)sidebarY=max(0.f,top-5);

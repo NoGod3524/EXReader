@@ -264,6 +264,12 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
             nativeFlow.quietNative=true;
             nativeFlow.checkNativeFlow(out,check);
         }
+        checkNotes(out,fixtures,log,check);
+        {
+            App nativeNotes(out/L"native-notes-state");
+            nativeNotes.quietNative=true;
+            nativeNotes.checkNativeNotes(out,check);
+        }
         if(!fixtures.empty() || !sample.empty())checkTiles(out,fixtures,sample,testPage,log,check);
         unsigned index=0;
         vector<Record> examples;

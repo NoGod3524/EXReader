@@ -32,7 +32,8 @@ void App::toolbarFlow() {
 
     bool showMode = W >= 862;
     bool themeButton = W >= 900;
-    float right = themeButton ? 252.f : 212.f;
+    bool notesButton = W >= 940;
+    float right = notesButton ? 291.f : themeButton ? 252.f : 212.f;
     float centerW = showMode ? 430.f : 386.f;
     float start = clamp((W - centerW) * .5f, 137.f, max(137.f, W - right - centerW - 17.f));
     if (start > 267.f) {
@@ -87,6 +88,10 @@ void App::toolbarFlow() {
     button(x, marked ? Icon::Marked : Icon::Bookmark, Action::Bookmark,
            marked ? L"移除书签  Ctrl + B" : L"添加书签  Ctrl + B", marked);
     x += 39;
+    if (notesButton) {
+        button(x, Icon::Note, Action::NotePanel, L"批注与笔记  Ctrl + Shift + N", tab == Tab::Notes);
+        x += 39;
+    }
     button(x, panMode ? Icon::Select : Icon::Hand, Action::Hand,
            panMode ? L"切换文字选择" : L"拖动阅读", panMode);
     x += 39;

@@ -125,11 +125,12 @@ struct Book {
     exr_format kind=EXR_PDF;
     wstring title;
     u64 bytes=0,stamp=0;
-    bool locked=false,canCopy=true,rtl=false;
+    bool locked=false,canCopy=true,canAnnotate=true,rtl=false;
     int fontCount=0;
     vector<Paper> pages;
     vector<Chapter> chapters;
     FlowParams flowParams{};
+    std::map<int,size_t> partBytes;
     size_t sourceTextBytes=0,coveredTextBytes=0;
     int total() const {return int(pages.size());}
 };

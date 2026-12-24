@@ -140,6 +140,7 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
         if (tocItems[k].part < tocByPart.size()) tocByPart[tocItems[k].part].push_back(k);
     }
     vector<Chapter> newChapters(tocItems.size());
+    std::map<int, size_t> newPartBytes;
     size_t srcBytes = 0, covBytes = 0;
 
     for (size_t part : readingParts) {
@@ -155,6 +156,7 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
             textCache.emplace(part, string(text, bytes));
             cachedBytes += bytes;
         }
+        newPartBytes[int(part)] = bytes;
         srcBytes += bytes;
         int first = int(newSpans.size());
         size_t prevEnd = 0;
@@ -235,6 +237,7 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
     pages.swap(newSpans);
     book.pages.swap(newPages);
     book.chapters.swap(resolvedChapters);
+    book.partBytes.swap(newPartBytes);
     book.flowParams = params;
     book.sourceTextBytes = srcBytes;
     book.coveredTextBytes = covBytes;
