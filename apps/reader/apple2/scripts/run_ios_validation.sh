@@ -105,6 +105,12 @@ if grep -Eq '"passed"[[:space:]]*:[[:space:]]*false' "$OUTDIR/phase1.json"; then
   dump_diagnostics
   exit 1
 fi
+if ! grep -Eq '"name"[[:space:]]*:[[:space:]]*"sync\.catalog\.mapping"' "$OUTDIR/phase1.json"; then
+  echo "$KIND phase1.json is missing sync.catalog.mapping verification" >&2
+  cat "$OUTDIR/phase1.json" >&2 || true
+  dump_diagnostics
+  exit 1
+fi
 if ! grep -Eq '"name"[[:space:]]*:[[:space:]]*"sync\.sdk\.epub_resume"' "$OUTDIR/phase1.json"; then
   echo "$KIND phase1.json is missing sync.sdk.epub_resume verification" >&2
   cat "$OUTDIR/phase1.json" >&2 || true

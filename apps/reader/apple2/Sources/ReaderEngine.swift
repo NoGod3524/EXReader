@@ -330,7 +330,6 @@ final class ReaderEngine {
     private var page = 0
     private var readingOffset = 0
     private var preserveUnresolvedProgress = false
-    private var usedSyncedPositionFlag = false
     private var restoreNotice: String?
     private var pageRange: Range<Int> = 0..<0
     private var pageText = ""
@@ -396,7 +395,6 @@ final class ReaderEngine {
         publication = nil
         part = -1
         preserveUnresolvedProgress = false
-        usedSyncedPositionFlag = false
         restoreNotice = nil
         pageRange = 0..<0
         pageText = ""
@@ -531,10 +529,12 @@ final class ReaderEngine {
             try rebuildPager(width: Double(self.viewport.width), height: Double(self.viewport.height),
                              cancel: cancel)
         }
-        self.usedSyncedPositionFlag = usedSyncedPosition
+        // Opening a synced position is not a user page turn: keep the exact
+        // restored flow offset (including mid-page bounded EPUB offsets) while
+        // still persisting the restored position when history is enabled.
         return try renderCurrent(cancel: cancel,
                                  persistProgress: settings.saveHistory && usedSyncedPosition,
-                                 userMove: usedSyncedPosition)
+                                 userMove: false, usedSyncedPosition: usedSyncedPosition)
     }
 
     private func rebuildPager(width: Double, height: Double, cancel: HostCancelBox) throws {
@@ -580,7 +580,8 @@ final class ReaderEngine {
         return target >= 0 && target < count ? target : nil
     }
 
-    private func renderCurrent(cancel: HostCancelBox, persistProgress: Bool, userMove: Bool) throws -> ReaderFrame {
+    private func renderCurrent(cancel: HostCancelBox, persistProgress: Bool, userMove: Bool,
+                               usedSyncedPosition: Bool = false) throws -> ReaderFrame {
         try cancel.check()
         guard let book else { throw HostError.invalidInput("没有打开的书") }
         if let fixed {
@@ -661,7 +662,7 @@ final class ReaderEngine {
                                fontSize: settings.fontPoint, selection: context,
                                textNotice: textNotice,
                                isUserMove: userMove,
-                               usedSyncedPosition: usedSyncedPositionFlag)
+                               usedSyncedPosition: usedSyncedPosition)
         }
         guard let pager else { throw HostError.invalidInput("分页尚未就绪") }
         let range = try pager.pageRange(page, cancel: cancel)
@@ -708,8 +709,6 @@ final class ReaderEngine {
         selectionContext = context
         let activeNotice = restoreNotice
         restoreNotice = nil
-        let didUseSynced = usedSyncedPositionFlag
-        usedSyncedPositionFlag = false
         return ReaderFrame(bookKey: bookKey ?? "", book: book, images: [image],
                            location: publication == nil ? "第 \(page + 1) 页" : "第 \(part + 1) 章 · 第 \(page + 1) 页",
                            progress: publication == nil ? "\(percent)%" :
@@ -722,7 +721,7 @@ final class ReaderEngine {
                            fontSize: settings.fontPoint, selection: context,
                            textNotice: activeNotice,
                            isUserMove: userMove,
-                           usedSyncedPosition: didUseSynced)
+                           usedSyncedPosition: usedSyncedPosition)
     }
 
     func turn(_ delta: Int, cancel: HostCancelBox) throws -> ReaderFrame {

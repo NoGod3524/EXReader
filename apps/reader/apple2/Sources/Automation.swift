@@ -845,6 +845,7 @@ final class AutomationRunner {
 
         let tempDir = outputDir.appendingPathComponent("sync-validation-tmp", isDirectory: true)
         model.engineQueue.async {
+            var catalogOk = false, catalogDetail = ""
             var mergeOk = false, mergeDetail = ""
             var conflictOk = false, conflictDetail = ""
             var tombOk = false, tombDetail = ""
@@ -904,20 +905,79 @@ final class AutomationRunner {
                 let coreA = try EXR2CoreBridge(directory: coreADir.path)
                 let cancel = HostCancelBox()
 
-                // Import real PDF and real bounded EPUB into isolated library + coreA.
+                // Import real PDF and real bounded EPUB into isolated library + coreA
+                // through the production import path so both fixtures receive
+                // legitimate SDK rows, product-catalog mappings and core metadata.
                 let pagesData = try Data(contentsOf: pagesURL)
                 let pagesSha = sha256Hex(pagesData)
                 let pagesKey = "pdf:\(pagesSha)"
-                let pagesBookID = try isoLibrary.importUnique(file: pagesURL, title: "PagesSync", cancel: cancel).id
-                try coreA.upsertBook(sha256: pagesSha, title: "PagesSync", author: "AuthorA",
-                                     format: "pdf", bytes: Int64(pagesData.count), sdkId: pagesBookID, nowMs: 1000)
-
+                let pagesByteCount = pagesData.count
                 let storyData = try Data(contentsOf: storyURL)
                 let storySha = sha256Hex(storyData)
                 let storyKey = "epub:\(storySha)"
-                let storyBookID = try isoLibrary.importUnique(file: storyURL, title: "StorySync", cancel: cancel).id
-                try coreA.upsertBook(sha256: storySha, title: "StorySync", author: "AuthorA",
-                                     format: "epub", bytes: Int64(storyData.count), sdkId: storyBookID, nowMs: 1000)
+                let storyByteCount = storyData.count
+
+                func importSyncFixture(url: URL, title: String, expectedFormat: String,
+                                       expectedSha: String, expectedBytes: Int) throws -> Int64 {
+                    let importRoot = tempDir.appendingPathComponent("sync-import-staging", isDirectory: true)
+                    let copy = try HostImportCopy(file: url, root: importRoot,
+                                                  cancel: cancel, allowPresentations: true)
+                    let outcome = try importVerifiedBook(copy: copy, title: title,
+                                                         runtime: isoRuntime, core: coreA, cancel: cancel)
+                    try copy.close()
+                    let expectedKey = "\(expectedFormat):\(expectedSha)"
+                    let expectedFingerprint = HostSourceFingerprint(format: expectedFormat,
+                                                                    sha256: expectedSha,
+                                                                    bytes: Int64(expectedBytes))
+                    guard copy.fingerprint == expectedFingerprint, outcome.key == expectedKey else {
+                        throw ioError("同步样书导入身份不一致")
+                    }
+                    let matching = try isoLibrary.books().filter {
+                        HostLibrary.formatId(for: $0.format) == expectedFormat
+                    }
+                    guard matching.count == 1, let stored = matching.first, stored.title == title else {
+                        throw ioError("同步样书导入后未找到唯一的 SDK 原件")
+                    }
+                    let actual = try isoLibrary.sourceFingerprint(book: stored, cancel: cancel)
+                    guard actual == expectedFingerprint else {
+                        throw ioError("同步样书 SDK 原件与导入副本不一致")
+                    }
+                    let product = try isoCatalog.readingBook(sdkID: stored.id)
+                    let expectedLocation = expectedFormat == "pdf" ? "fixed_page" : "epub_chapter"
+                    guard product.sdkID == stored.id, product.key == expectedKey,
+                          product.format == expectedFormat, product.sha256 == expectedSha,
+                          product.bytes == Int64(expectedBytes), product.title == title,
+                          product.locationKind == expectedLocation else {
+                        throw ioError("同步样书缺少有效的产品目录映射")
+                    }
+                    let actualSource = try isoCatalog.searchSourceKey(sdkID: stored.id)
+                    guard actualSource == expectedFingerprint.searchKey else {
+                        throw ioError("同步样书产品目录搜索身份无效")
+                    }
+                    guard let snapshot = decodeSnapshot(coreA),
+                          let coreBook = snapshot.books.first(where: { $0.key == expectedKey }),
+                          coreBook.sdkId == stored.id,
+                          coreBook.format == expectedFormat,
+                          coreBook.sha256 == expectedSha,
+                          coreBook.bytes == Int64(expectedBytes) else {
+                        throw ioError("同步样书核心元数据与 SDK 导入不一致")
+                    }
+                    return stored.id
+                }
+
+                syncStage = "catalog_import_pdf"
+                let pagesBookID = try importSyncFixture(url: pagesURL, title: "PagesSync",
+                                                        expectedFormat: "pdf", expectedSha: pagesSha,
+                                                        expectedBytes: pagesByteCount)
+                syncStage = "catalog_import_epub"
+                let storyBookID = try importSyncFixture(url: storyURL, title: "StorySync",
+                                                        expectedFormat: "epub", expectedSha: storySha,
+                                                        expectedBytes: storyByteCount)
+                syncStage = "catalog_verify"
+                let mappedIDs = try isoCatalog.localIDs()
+                let mappedCount = decodeSnapshot(coreA)?.books.count ?? -1
+                catalogOk = mappedIDs == Set([pagesBookID, storyBookID]) && mappedCount == 2
+                catalogDetail = "ids=\(mappedIDs.count) core=\(mappedCount)"
 
                 // Inspect real reading parts & text in structure.epub dynamically.
                 let pub = try HostPublication(library: isoLibrary, bookID: storyBookID, cancel: cancel)
@@ -936,6 +996,10 @@ final class AutomationRunner {
                 while targetFlowOffset < secondUtf8.count && (secondUtf8[targetFlowOffset] & 0xC0) == 0x80 {
                     targetFlowOffset += 1
                 }
+                let expectedSecondPage = try secondPager.pageIndex(for: targetFlowOffset, cancel: cancel)
+                let expectedSecondRange = try secondPager.pageRange(expectedSecondPage, cancel: cancel)
+                let targetFlowOffsetMidPage = targetFlowOffset > expectedSecondRange.lowerBound &&
+                    targetFlowOffset < expectedSecondRange.upperBound
 
                 // Capture real quote + prefix + suffix + chapter for "Alpha" inside firstPart.
                 let firstPager = try EXR2Pager(publication: pub, part: firstPart.index,
@@ -1264,32 +1328,74 @@ final class AutomationRunner {
                 // Verify real SDK resume on device (both PDF & bounded EPUB) + exact+prefix+suffix+chapter resolution!
                 syncStage = "sdk_resume"
                 let isoEngine = ReaderEngine(runtime: isoRuntime)
-                let pdfFrame = try isoEngine.open(bookID: pagesBookID, key: pagesKey,
-                                                  viewport: CGSize(width: 640, height: 960),
-                                                  settings: .defaults, systemDark: false,
-                                                  coreBook: syncedPdf, localReadingTimestamp: 1000,
-                                                  cancel: cancel)
-                let epubFrame = try isoEngine.open(bookID: storyBookID, key: storyKey,
-                                                   viewport: CGSize(width: 640, height: 960),
-                                                   settings: .defaults, systemDark: false,
-                                                   coreBook: syncedStory, localReadingTimestamp: 1000,
-                                                   cancel: cancel)
+                var pdfResumeOk = false, epubResumeOk = false
                 var resolveOk = false
-                if let resolveAnn = snap2.annotations.first(where: { $0.id == "note-resolve-1" }) {
-                    let jumped = try isoEngine.jump(to: resolveAnn, cancel: cancel)
-                    resolveOk = jumped.part == firstPart.index && jumped.pageText.contains("Alpha")
-                }
                 var fallbackOk = false
-                if let fallbackAnn = redactedAnn {
-                    let jumpedFb = try isoEngine.jump(to: fallbackAnn, cancel: cancel)
-                    fallbackOk = jumpedFb.part == firstPart.index
+                var persistedEpubExact = false
+                var persistedEpubDetail = "missing"
+                var resumePartial = ""
+                do {
+                    syncStage = "sdk_resume_pdf_open"
+                    let openedPdf = try isoEngine.open(bookID: pagesBookID, key: pagesKey,
+                                                       viewport: CGSize(width: 640, height: 960),
+                                                       settings: .defaults, systemDark: false,
+                                                       coreBook: syncedPdf, localReadingTimestamp: 1000,
+                                                       cancel: cancel)
+                    resumePartial = "pdf=\(openedPdf.pageIndex)/\(openedPdf.totalPages ?? 0) pdfSynced=\(openedPdf.usedSyncedPosition)"
+                    syncStage = "sdk_resume_pdf_turn"
+                    let turned = try isoEngine.turn(1, cancel: cancel)
+                    pdfResumeOk = openedPdf.pageIndex == 3 && openedPdf.totalPages == 5 &&
+                        openedPdf.usedSyncedPosition && !openedPdf.isUserMove &&
+                        turned.pageIndex == 4 && turned.isUserMove && !turned.usedSyncedPosition
+                    resumePartial += " turn=\(turned.pageIndex) pdfOK=\(pdfResumeOk)"
+                    syncStage = "sdk_resume_epub_open"
+                    let openedEpub = try isoEngine.open(bookID: storyBookID, key: storyKey,
+                                                        viewport: CGSize(width: 640, height: 960),
+                                                        settings: .defaults, systemDark: false,
+                                                        coreBook: syncedStory, localReadingTimestamp: 1000,
+                                                        cancel: cancel)
+                    resumePartial += " epub=\(openedEpub.part)/\(openedEpub.readingOffset) epubPage=\(openedEpub.pageIndex) epubSynced=\(openedEpub.usedSyncedPosition)"
+                    syncStage = "sdk_resume_epub_progress"
+                    if let savedLocation = try isoLibrary.epubProgress(bookID: storyBookID) {
+                        let savedMatch = try secondPager.resolveLocation(savedLocation, cancel: cancel)
+                        persistedEpubExact = savedLocation.part == secondPart.index &&
+                            savedLocation.path == secondPart.path &&
+                            savedMatch.isFound &&
+                            savedMatch.range?.lowerBound == targetFlowOffset
+                        persistedEpubDetail = "part=\(savedLocation.part) off=\(savedMatch.range?.lowerBound ?? -1) state=\(savedMatch.label)"
+                    }
+                    syncStage = "sdk_resume_epub_reopen"
+                    let reopened = try isoEngine.open(bookID: storyBookID, key: storyKey,
+                                                      viewport: CGSize(width: 640, height: 960),
+                                                      settings: .defaults, systemDark: false, cancel: cancel)
+                    epubResumeOk = targetFlowOffsetMidPage && persistedEpubExact &&
+                        openedEpub.part == secondPart.index && openedEpub.path == secondPart.path &&
+                        openedEpub.readingOffset == targetFlowOffset && openedEpub.pageIndex == expectedSecondPage &&
+                        openedEpub.usedSyncedPosition && !openedEpub.isUserMove &&
+                        reopened.part == secondPart.index && reopened.path == secondPart.path &&
+                        reopened.readingOffset == targetFlowOffset && reopened.pageIndex == expectedSecondPage &&
+                        !reopened.usedSyncedPosition && !reopened.isUserMove
+                    resumePartial += " saved=\(persistedEpubDetail) reopened=\(reopened.part)/\(reopened.readingOffset) epubOK=\(epubResumeOk)"
+                    if let resolveAnn = snap2.annotations.first(where: { $0.id == "note-resolve-1" }) {
+                        syncStage = "sdk_resume_epub_resolve"
+                        let jumped = try isoEngine.jump(to: resolveAnn, cancel: cancel)
+                        resolveOk = jumped.part == firstPart.index && jumped.pageText.contains("Alpha")
+                    }
+                    if let fallbackAnn = redactedAnn {
+                        syncStage = "sdk_resume_epub_fallback"
+                        let jumpedFb = try isoEngine.jump(to: fallbackAnn, cancel: cancel)
+                        fallbackOk = jumpedFb.part == firstPart.index
+                    }
+                    isoEngine.close()
+                    syncStage = "sdk_resume_verify"
+                } catch {
+                    isoEngine.close()
+                    resumeDetail = "stage=\(syncStage) err=\(describeError(error))" +
+                        (resumePartial.isEmpty ? "" : " \(resumePartial)")
+                    throw error
                 }
-                isoEngine.close()
-                resumeOk = pdfFrame.pageIndex == 3 &&
-                    epubFrame.part == secondPart.index &&
-                    epubFrame.readingOffset == targetFlowOffset &&
-                    resolveOk && fallbackOk
-                resumeDetail = "pdf=\(pdfFrame.pageIndex) epub=\(epubFrame.part)/\(epubFrame.readingOffset) resolve=\(resolveOk) fallback=\(fallbackOk)"
+                resumeOk = pdfResumeOk && epubResumeOk && resolveOk && fallbackOk
+                resumeDetail = "\(resumePartial) midPage=\(targetFlowOffsetMidPage) resolve=\(resolveOk) fallback=\(fallbackOk)"
 
                 // Sync #3: idempotency (no duplicates, no resurrection).
                 syncStage = "sync3_idempotent"
@@ -1410,21 +1516,31 @@ final class AutomationRunner {
                 optOutDetail = "pageKept=\(pdfAfterOpt?.page ?? -1) bm4=\(bmPage4) meta=\(pdfAfterOpt?.title ?? "")"
             } catch {
                 let diag = "stage=\(syncStage) err=\(describeError(error))"
+                if !catalogOk && catalogDetail.isEmpty { catalogDetail = diag }
                 if !mergeOk && mergeDetail.isEmpty { mergeDetail = diag }
+                if !conflictOk && conflictDetail.isEmpty { conflictDetail = diag }
+                if !tombOk && tombDetail.isEmpty { tombDetail = diag }
+                if !redactOk && redactDetail.isEmpty { redactDetail = diag }
+                if !privacyOk && privacyDetail.isEmpty { privacyDetail = diag }
                 if !resumeOk && resumeDetail.isEmpty { resumeDetail = diag }
+                if !idempOk && idempDetail.isEmpty { idempDetail = diag }
+                if !offlineOk && offlineDetail.isEmpty { offlineDetail = diag }
+                if !optOutOk && optOutDetail.isEmpty { optOutDetail = diag }
             }
             try? FileManager.default.removeItem(at: tempDir)
             DispatchQueue.main.async {
-                self.require("sync.two_profile.merge", mergeOk, mergeDetail) {
-                    self.require("sync.conflict.preserved", conflictOk, conflictDetail) {
-                        self.require("sync.tombstone.applied", tombOk, tombDetail) {
-                            self.require("sync.redacted.sticky", redactOk, redactDetail) {
-                                self.require("sync.privacy.no_leaks", privacyOk, privacyDetail) {
-                                    self.require("sync.sdk.epub_resume", resumeOk, resumeDetail) {
-                                        self.require("sync.idempotent", idempOk, idempDetail) {
-                                            self.require("sync.offline_roundtrip", offlineOk, offlineDetail) {
-                                                self.require("sync.history_opt_out", optOutOk, optOutDetail) {
-                                                    self.phase1Epub()
+                self.require("sync.catalog.mapping", catalogOk, catalogDetail) {
+                    self.require("sync.two_profile.merge", mergeOk, mergeDetail) {
+                        self.require("sync.conflict.preserved", conflictOk, conflictDetail) {
+                            self.require("sync.tombstone.applied", tombOk, tombDetail) {
+                                self.require("sync.redacted.sticky", redactOk, redactDetail) {
+                                    self.require("sync.privacy.no_leaks", privacyOk, privacyDetail) {
+                                        self.require("sync.sdk.epub_resume", resumeOk, resumeDetail) {
+                                            self.require("sync.idempotent", idempOk, idempDetail) {
+                                                self.require("sync.offline_roundtrip", offlineOk, offlineDetail) {
+                                                    self.require("sync.history_opt_out", optOutOk, optOutDetail) {
+                                                        self.phase1Epub()
+                                                    }
                                                 }
                                             }
                                         }
