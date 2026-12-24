@@ -59,7 +59,7 @@ final class V2TypographyDialog {
         String[] names = {"纸感", "日间", "护眼", "夜间", "跟随系统"};
         List<TextView> chips = new ArrayList<>();
         Runnable refreshTheme = () -> {
-            ExReader2Core.Palette now = ExReader2Core.palette(draft.theme, activity.systemDark());
+            ExReader2Core.Palette now = ExReader2Core.palette(draft.theme, activity.systemDark() == 1);
             for (int i = 0; i < chips.size(); i++) {
                 boolean active = i == draft.theme;
                 TextView chip = chips.get(i);
@@ -140,7 +140,7 @@ final class V2TypographyDialog {
         String[] directionNames = {"从左向右", "从右向左", "上下翻页"};
         List<TextView> directionChips = new ArrayList<>();
         Runnable refreshDirection = () -> {
-            ExReader2Core.Palette now = ExReader2Core.palette(draft.theme, activity.systemDark());
+            ExReader2Core.Palette now = ExReader2Core.palette(draft.theme, activity.systemDark() == 1);
             for (int i = 0; i < directionChips.size(); i++) {
                 TextView chip = directionChips.get(i);
                 if (i == draft.direction) V2Ui.pill(chip, now.foreground, now.background, 0);

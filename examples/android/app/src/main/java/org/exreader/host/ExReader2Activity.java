@@ -1660,7 +1660,7 @@ public final class ExReader2Activity extends Activity
 
     private void leaveReader() {
         stopSpeech();
-        if (immersive) setImmersive(false);
+        if (immersive) applyImmersive(false);
         flushReadingTime();
         stopTicker();
         if (searchPanel != null) searchPanel.close();
@@ -3624,10 +3624,10 @@ public final class ExReader2Activity extends Activity
 
     private void toggleFullscreen() {
         if (current == null) return;
-        setImmersive(!immersive);
+        applyImmersive(!immersive);
     }
 
-    private void setImmersive(boolean enabled) {
+    private void applyImmersive(boolean enabled) {
         immersive = enabled;
         Window window = getWindow();
         View decor = window.getDecorView();
