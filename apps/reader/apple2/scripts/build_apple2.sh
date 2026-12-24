@@ -149,8 +149,8 @@ if [ ! -s "$RES/Reader.otf" ] || [ ! -s "$RES/reader-catalog-v1.sql" ]; then
   exit 1
 fi
 
-for fixture in EXReader2-Guide.pdf EXReader2-Pages.pdf EXReader2-Story.epub \
-  EXReader2-Comic.cbz EXReader2-Text.txt; do
+for fixture in EXReader2-Guide.pdf EXReader2-Pages.pdf EXReader2-PagesParser.pdf \
+  EXReader2-ImageOnly.pdf EXReader2-Story.epub EXReader2-Comic.cbz EXReader2-Text.txt; do
   if [ ! -f "$FIXTURES_DIR/$fixture" ]; then
     echo "missing automation fixture: $FIXTURES_DIR/$fixture" >&2
     exit 1

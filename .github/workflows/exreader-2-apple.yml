@@ -31,6 +31,8 @@ on:
       - 'src/**'
       - 'CMakeLists.txt'
       - 'tests/fixtures/pdf-reader-text.pdf'
+      - 'tests/fixtures/pdf-hybrid-real/word-5.pdf'
+      - 'tests/fixtures/pdf-hybrid-real/image-only.pdf'
       - 'tests/fixtures/pdf-pages.pdf'
       - 'tests/fixtures/structure.epub'
       - 'tests/fixtures/comic.cbz'
@@ -153,6 +155,9 @@ jobs:
           test -s "$app/Contents/Resources/AppIcon.icns"
           test -s "$app/Contents/Resources/reader-catalog-v1.sql"
           test -s "$app/Contents/Resources/EXReader2-Guide.pdf"
+          test -s "$app/Contents/Resources/EXReader2-Pages.pdf"
+          test -s "$app/Contents/Resources/EXReader2-PagesParser.pdf"
+          test -s "$app/Contents/Resources/EXReader2-ImageOnly.pdf"
           test -s "$app/Contents/Resources/EXReader2-Story.epub"
           test -d "$app/Contents/Resources/licenses"
           test -f "$app/Contents/Resources/EXReader-LICENSE.txt"
@@ -321,6 +326,8 @@ jobs:
           test -s "$app/reader-catalog-v1.sql"
           test -s "$app/EXReader2-Guide.pdf"
           test -s "$app/EXReader2-Pages.pdf"
+          test -s "$app/EXReader2-PagesParser.pdf"
+          test -s "$app/EXReader2-ImageOnly.pdf"
           test -s "$app/EXReader2-Story.epub"
           test -s "$app/EXReader2-Comic.cbz"
           test -s "$app/EXReader2-Text.txt"

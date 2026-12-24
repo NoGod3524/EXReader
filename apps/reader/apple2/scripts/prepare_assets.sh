@@ -14,14 +14,16 @@ FONT="$2"
 mkdir -p "$FIXTURES" "$FONT"
 
 cp "$ROOT/tests/fixtures/pdf-reader-text.pdf" "$FIXTURES/EXReader2-Guide.pdf"
-cp "$ROOT/tests/fixtures/pdf-pages.pdf" "$FIXTURES/EXReader2-Pages.pdf"
+cp "$ROOT/tests/fixtures/pdf-hybrid-real/word-5.pdf" "$FIXTURES/EXReader2-Pages.pdf"
+cp "$ROOT/tests/fixtures/pdf-pages.pdf" "$FIXTURES/EXReader2-PagesParser.pdf"
+cp "$ROOT/tests/fixtures/pdf-hybrid-real/image-only.pdf" "$FIXTURES/EXReader2-ImageOnly.pdf"
 cp "$ROOT/tests/fixtures/structure.epub" "$FIXTURES/EXReader2-Story.epub"
 cp "$ROOT/tests/fixtures/comic.cbz" "$FIXTURES/EXReader2-Comic.cbz"
 cp "$ROOT/tests/fixtures/sample.txt" "$FIXTURES/EXReader2-Text.txt"
 (
   cd "$FIXTURES"
-  shasum -a 256 EXReader2-Guide.pdf EXReader2-Pages.pdf EXReader2-Story.epub \
-    EXReader2-Comic.cbz EXReader2-Text.txt > SHA256SUMS.txt
+  shasum -a 256 EXReader2-Guide.pdf EXReader2-Pages.pdf EXReader2-PagesParser.pdf \
+    EXReader2-ImageOnly.pdf EXReader2-Story.epub EXReader2-Comic.cbz EXReader2-Text.txt > SHA256SUMS.txt
 )
 
 NOTO_REV="f8d157532fbfaeda587e826d4cd5b21a49186f7c"

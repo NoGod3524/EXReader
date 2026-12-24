@@ -31,6 +31,13 @@ struct ReaderFrame {
     let canNext: Bool
     let fontSize: Int
     let selection: ReaderSelectionContext
+    let textNotice: String?
+}
+
+enum OptionalFixedTextPolicy: Equatable {
+    case emptyNoNotice
+    case emptyWithNotice
+    case rethrow
 }
 
 private final class EXR2PagerTextSink {
@@ -334,6 +341,44 @@ final class ReaderEngine {
         self.runtime = runtime
     }
 
+    static func optionalFixedTextPolicy(for statusCode: Int) -> OptionalFixedTextPolicy {
+        switch statusCode {
+        case Int(EXR_NO_TEXT_LAYER.rawValue):
+            return .emptyNoNotice
+        case Int(EXR_FORMAT.rawValue),
+             Int(EXR_UNSUPPORTED.rawValue),
+             Int(EXR_ENCODING.rawValue),
+             Int(EXR_LIMIT.rawValue),
+             Int(EXR_FONT.rawValue):
+            return .emptyWithNotice
+        default:
+            return .rethrow
+        }
+    }
+
+    // Raster rendering has already succeeded before this is called. Only narrow
+    // text-layer failures downgrade to text-unavailable; cancellation, memory,
+    // I/O, argument and other errors propagate strictly.
+    static func loadOptionalFixedText(_ fixed: HostFixed, page: Int,
+                                      cancel: HostCancelBox) throws -> (text: String, notice: String?) {
+        try cancel.check()
+        do {
+            return (try fixed.text(page: page, cancel: cancel).text, nil)
+        } catch let error as HostError where error.isCancelled {
+            throw error
+        } catch HostError.engine(let code, let message) {
+            switch optionalFixedTextPolicy(for: code) {
+            case .emptyNoNotice:
+                return ("", nil)
+            case .emptyWithNotice:
+                let detail = message.isEmpty ? "当前页无法提取文字" : message
+                return ("", "当前页文字不可用（仅显示画面）：\(detail)")
+            case .rethrow:
+                throw HostError.engine(code: code, message: message)
+            }
+        }
+    }
+
     var currentBookID: Int64? { book?.id }
     var searchSourceKey: String { searchSourceKeyValue }
     private var currentPath: String {
@@ -506,7 +551,7 @@ final class ReaderEngine {
                 }
                 images.append(image)
             }
-            let text = try fixed.text(page: page, cancel: cancel).text
+            let (text, textNotice) = try Self.loadOptionalFixedText(fixed, page: page, cancel: cancel)
             if persistProgress && settings.saveHistory {
                 try cancel.commit {
                     try runtime.library.updatePosition(book: book, position: page)
@@ -532,7 +577,8 @@ final class ReaderEngine {
                                pageRange: 0..<0, part: -1, path: "", readingOffset: 0,
                                canPrev: fixedTargetPage(forward: false) != nil,
                                canNext: fixedTargetPage(forward: true) != nil,
-                               fontSize: settings.fontPoint, selection: context)
+                               fontSize: settings.fontPoint, selection: context,
+                               textNotice: textNotice)
         }
         guard let pager else { throw HostError.invalidInput("分页尚未就绪") }
         let range = try pager.pageRange(page, cancel: cancel)
@@ -586,7 +632,8 @@ final class ReaderEngine {
                            readingOffset: readingOffset,
                            canPrev: hasPrevPage || hasPrevPart,
                            canNext: hasNextPage || hasNextPart,
-                           fontSize: settings.fontPoint, selection: context)
+                           fontSize: settings.fontPoint, selection: context,
+                           textNotice: nil)
     }
 
     func turn(_ delta: Int, cancel: HostCancelBox) throws -> ReaderFrame {

@@ -5,6 +5,7 @@ import Foundation
 import CoreGraphics
 import QuartzCore
 import Darwin
+import CEXReader
 #if os(iOS)
 import UIKit
 #else
@@ -425,6 +426,8 @@ final class AutomationRunner {
         fixtureHashes = [
             "EXReader2-Guide.pdf": fixtureHash(guideURL),
             "EXReader2-Pages.pdf": fixtureHash(pagesURL),
+            "EXReader2-PagesParser.pdf": fixtureHash(fixtureURL("EXReader2-PagesParser", "pdf")),
+            "EXReader2-ImageOnly.pdf": fixtureHash(fixtureURL("EXReader2-ImageOnly", "pdf")),
             "EXReader2-Story.epub": fixtureHash(storyURL),
             "EXReader2-Comic.cbz": fixtureHash(comicURL),
             "EXReader2-Text.txt": fixtureHash(textURL)
@@ -541,27 +544,122 @@ final class AutomationRunner {
                 self.fail("打开分页 PDF 失败：\(model.reader.errorText)")
                 return
             }
-            self.require("pdf.pages.open", frame.totalPages == 3 && frame.pageIndex == 0,
-                         "pages=\(frame.totalPages ?? 0) index=\(frame.pageIndex)") {
+            self.require("pdf.pages.open", frame.totalPages == 5 && frame.pageIndex == 0 &&
+                         !frame.images.isEmpty && frame.pageText.contains("page 1"),
+                         "pages=\(frame.totalPages ?? 0) index=\(frame.pageIndex) text=\(frame.pageText.prefix(60))") {
                 model.reader.turn(1) { [weak self] turnResult in
                     guard let self else { return }
                     guard case .success = turnResult, let turned = model.reader.frame else {
                         self.fail("PDF 翻页失败：\(model.reader.errorText)")
                         return
                     }
-                    self.require("pdf.pages.turn", turned.pageIndex == 1,
-                                 "index=\(turned.pageIndex) total=\(turned.totalPages ?? 0)") {
+                    self.require("pdf.pages.turn", turned.pageIndex == 1 && turned.totalPages == 5 &&
+                                 !turned.images.isEmpty && turned.pageText.contains("page 2"),
+                                 "index=\(turned.pageIndex) total=\(turned.totalPages ?? 0) text=\(turned.pageText.prefix(60))") {
                         model.reader.addBookmark { [weak self] bookmarkResult in
                             guard let self else { return }
                             guard case .success = bookmarkResult else {
                                 self.fail("添加分页 PDF 书签失败：\(model.reader.errorText)")
                                 return
                             }
-                            self.captureScreenshot("03-pdf-page2.png") { captured in
-                                self.require("screenshot.03-pdf-page2", captured, "03-pdf-page2.png") {
-                                    self.phase1Epub()
+                            let bookmarks = model.annotations(for: pages.key).filter {
+                                $0.kind == AnnotationKind.bookmark.rawValue
+                            }
+                            self.require("pdf.pages.bookmark", bookmarks.count == 1,
+                                         "bookmarks=\(bookmarks.count)") {
+                                self.captureScreenshot("03-pdf-page2.png") { captured in
+                                    self.require("screenshot.03-pdf-page2", captured, "03-pdf-page2.png") {
+                                        self.phase1PdfEdgeRegressions()
+                                    }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func phase1PdfEdgeRegressions() {
+        guard let model, let runtime = model.runtime, let outputDir else {
+            fail("缺少运行环境以执行 PDF 回归测试")
+            return
+        }
+        let policyOK =
+            ReaderEngine.optionalFixedTextPolicy(for: Int(EXR_NO_TEXT_LAYER.rawValue)) == .emptyNoNotice &&
+            ReaderEngine.optionalFixedTextPolicy(for: Int(EXR_FORMAT.rawValue)) == .emptyWithNotice &&
+            ReaderEngine.optionalFixedTextPolicy(for: Int(EXR_UNSUPPORTED.rawValue)) == .emptyWithNotice &&
+            ReaderEngine.optionalFixedTextPolicy(for: Int(EXR_ENCODING.rawValue)) == .emptyWithNotice &&
+            ReaderEngine.optionalFixedTextPolicy(for: Int(EXR_LIMIT.rawValue)) == .emptyWithNotice &&
+            ReaderEngine.optionalFixedTextPolicy(for: Int(EXR_FONT.rawValue)) == .emptyWithNotice &&
+            ReaderEngine.optionalFixedTextPolicy(for: Int(EXR_CANCELLED.rawValue)) == .rethrow &&
+            ReaderEngine.optionalFixedTextPolicy(for: Int(EXR_MEMORY.rawValue)) == .rethrow &&
+            ReaderEngine.optionalFixedTextPolicy(for: Int(EXR_IO.rawValue)) == .rethrow &&
+            ReaderEngine.optionalFixedTextPolicy(for: Int(EXR_ARGUMENT.rawValue)) == .rethrow
+        require("pdf.text.policy", policyOK, "narrow optional text error policy") { [weak self] in
+            guard let self else { return }
+            guard let parserURL = self.fixtureURL("EXReader2-PagesParser", "pdf"),
+                  let imageOnlyURL = self.fixtureURL("EXReader2-ImageOnly", "pdf") else {
+                self.fail("缺少 PDF 回归测试夹具")
+                return
+            }
+            let tempDir = outputDir.appendingPathComponent("pdf-regression-tmp", isDirectory: true)
+            model.engineQueue.async {
+                var parserDetail = ""
+                var parserPassed = false
+                var imageDetail = ""
+                var imagePassed = false
+                do {
+                    try? FileManager.default.removeItem(at: tempDir)
+                    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                    let library = try HostLibrary(path: tempDir.appendingPathComponent("regression.sqlite"))
+                    let cancel = HostCancelBox()
+
+                    // tests/fixtures/pdf-pages.pdf is a low-level page-tree fixture whose
+                    // page 0 contains '(hello) Tj' outside BT/ET and page 1 contains '(hel'.
+                    // Render errors must NOT be suppressed; empty page 2 must still render.
+                    let parserBook = try library.importUnique(file: parserURL, title: "PagesParser", cancel: cancel)
+                    let parserFixed = try library.fixed(bookID: parserBook.id, font: runtime.font, cancel: cancel)
+                    var page0Error = ""
+                    do {
+                        _ = try parserFixed.render(page: 0, maximumDimension: 600, cancel: cancel)
+                    } catch HostError.engine(let code, let message) where code == Int(EXR_FORMAT.rawValue) {
+                        page0Error = message
+                    }
+                    var page1ErrorCode = 0
+                    do {
+                        _ = try parserFixed.render(page: 1, maximumDimension: 600, cancel: cancel)
+                    } catch HostError.engine(let code, _) {
+                        page1ErrorCode = code
+                    }
+                    let page2Bitmap = try parserFixed.render(page: 2, maximumDimension: 600, cancel: cancel)
+                    let page2Text = try ReaderEngine.loadOptionalFixedText(parserFixed, page: 2, cancel: cancel)
+                    parserPassed = parserFixed.pageCount == 3 &&
+                        page0Error.contains("Tj") &&
+                        page1ErrorCode == Int(EXR_FORMAT.rawValue) &&
+                        page2Bitmap.width > 0 && page2Bitmap.height > 0 &&
+                        page2Text.text.isEmpty && page2Text.notice == nil
+                    parserDetail = "pages=\(parserFixed.pageCount) p0=\(page0Error) p1Code=\(page1ErrorCode) p2=\(page2Bitmap.width)x\(page2Bitmap.height)"
+
+                    // tests/fixtures/pdf-hybrid-real/image-only.pdf must render cleanly with
+                    // empty optional text and no warning.
+                    let imageBook = try library.importUnique(file: imageOnlyURL, title: "ImageOnly", cancel: cancel)
+                    let imageFixed = try library.fixed(bookID: imageBook.id, font: runtime.font, cancel: cancel)
+                    let imageBitmap = try imageFixed.render(page: 0, maximumDimension: 1200, cancel: cancel)
+                    let imageText = try ReaderEngine.loadOptionalFixedText(imageFixed, page: 0, cancel: cancel)
+                    imagePassed = imageFixed.pageCount == 1 &&
+                        imageBitmap.width > 0 && imageBitmap.height > 0 &&
+                        imageText.text.isEmpty && imageText.notice == nil
+                    imageDetail = "pages=\(imageFixed.pageCount) size=\(imageBitmap.width)x\(imageBitmap.height) textBytes=\(imageText.text.utf8.count) notice=\(imageText.notice ?? "none")"
+                } catch {
+                    if !parserPassed && parserDetail.isEmpty { parserDetail = describeError(error) }
+                    if !imagePassed && imageDetail.isEmpty { imageDetail = describeError(error) }
+                }
+                try? FileManager.default.removeItem(at: tempDir)
+                DispatchQueue.main.async {
+                    self.require("pdf.malformed.surface_and_recover", parserPassed, parserDetail) {
+                        self.require("pdf.image_only.render", imagePassed, imageDetail) {
+                            self.phase1Epub()
                         }
                     }
                 }
@@ -819,6 +917,8 @@ final class AutomationRunner {
         let fixturePairs: [(String, String, String)] = [
             ("EXReader2-Guide", "pdf", "EXReader2-Guide.pdf"),
             ("EXReader2-Pages", "pdf", "EXReader2-Pages.pdf"),
+            ("EXReader2-PagesParser", "pdf", "EXReader2-PagesParser.pdf"),
+            ("EXReader2-ImageOnly", "pdf", "EXReader2-ImageOnly.pdf"),
             ("EXReader2-Story", "epub", "EXReader2-Story.epub"),
             ("EXReader2-Comic", "cbz", "EXReader2-Comic.cbz"),
             ("EXReader2-Text", "txt", "EXReader2-Text.txt")
@@ -853,8 +953,9 @@ final class AutomationRunner {
                             self.fail("重启后打开分页 PDF 失败：\(model.reader.errorText)")
                             return
                         }
-                        self.require("restart.pdf.page", frame.pageIndex == 1,
-                                     "restored page=\(frame.pageIndex)") {
+                        self.require("restart.pdf.page", frame.pageIndex == 1 && frame.totalPages == 5 &&
+                                     !frame.images.isEmpty && frame.pageText.contains("page 2"),
+                                     "restored page=\(frame.pageIndex)/\(frame.totalPages ?? 0) text=\(frame.pageText.prefix(60))") {
                             guard let savedStory = self.book(named: "EXReader2-Story") else { return }
                             self.activateBook(savedStory) { [weak self] result in
                                 guard let self else { return }

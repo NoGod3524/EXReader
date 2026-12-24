@@ -64,20 +64,22 @@ bash apps/reader/apple2/scripts/run_macos_validation.sh \
 
 正常 UI 不显示任何测试控件；仅有启动参数 `--exreader2-automation phase1|phase2` 时启用隐藏验证驱动。CI 不使用模拟数据或仅编译检查，而是在实际 `.app` 中：
 
-- 导入仓库真实 fixture：`tests/fixtures/pdf-reader-text.pdf`（重命名 `EXReader2-Guide.pdf`）、`tests/fixtures/pdf-pages.pdf`（3 页 PDF）、`tests/fixtures/structure.epub`（多章节有界 EPUB，含 “Alpha bold 中文”）、`tests/fixtures/comic.cbz`（4 页 CBZ）、`tests/fixtures/sample.txt`（中英文流式 TXT）。
-- Phase 1：校验 C++ 核心（版本、9 格式、主题、漫画跨页/顺序、默认设置）；导入 5 本当真实书；打开 1 页 PDF 读取并搜索 `EXReader`、跳转、加书签并截图；打开 3 页 PDF 翻到第 2 页、加书签并截图；打开结构 EPUB 搜索 `Alpha`、跳转、保存高亮和书签、翻到下一章并记录章节/路径/偏移、页面索引与文字前缀；打开 CBZ 切换双页跨页并确认两张页面图、截图；打开 TXT 应用字号 28/行距 180/护眼主题、翻页并截图；关闭后校验 C++ 导出（Markdown/JSON）与统计翻页/书目数；写 `phase1.json`。
-- Phase 2（新进程、同一持久化数据）：校验重启后 5 本书、设置、4 个高亮/书签；打开 3 页 PDF 验证恢复到第 2 页；打开 EPUB 对比 phase1 记录的章节/路径/字节偏移验证精确恢复（页索引同时记录，允许字号变化导致的换页差异），定位高亮回到 “Alpha” 并截图；调用系统 TTS 路径并停止；确认默认离线/未配置同步；校验统计持久化与导出；回到书架截图；写 `report.json`。
+- 导入仓库真实 fixture：`tests/fixtures/pdf-reader-text.pdf`（重命名 `EXReader2-Guide.pdf`）、`tests/fixtures/pdf-hybrid-real/word-5.pdf`（5 页真实 Word 混合 xref PDF，重命名 `EXReader2-Pages.pdf`）、`tests/fixtures/pdf-pages.pdf`（低层页树/异常内容流夹具，重命名 `EXReader2-PagesParser.pdf`，仅作隔离渲染错误上报与空页恢复回归）、`tests/fixtures/pdf-hybrid-real/image-only.pdf`（纯图 PDF，重命名 `EXReader2-ImageOnly.pdf`，验证无文字页渲染与空文本无告警）、`tests/fixtures/structure.epub`（多章节有界 EPUB，含 “Alpha bold 中文”）、`tests/fixtures/comic.cbz`（4 页 CBZ）、`tests/fixtures/sample.txt`（中英文流式 TXT）。
+- Phase 1：校验 C++ 核心（版本、9 格式、主题、漫画跨页/顺序、默认设置）；导入 5 本真实书（Guide、Pages、Story、Comic、Text）；打开 1 页 PDF 读取并搜索 `EXReader`、跳转、加书签并截图；打开 5 页 PDF 校验第 1 页画面与文字、翻到第 2 页校验画面与文字、加书签并截图；在临时隔离书库执行 PDF 回归（校验 `ReaderEngine.optionalFixedTextPolicy` 窄范围可选文本策略；确认 `pdf-pages.pdf` 第 0 页仍如实报 `EXR_FORMAT` / `Tj` 渲染错误、第 1 页仍报 `EXR_FORMAT` 且不隐藏错误、第 2 页空页仍可恢复渲染且无错误提示；确认 `image-only.pdf` 正常渲染且无文字不报警告）；打开结构 EPUB 搜索 `Alpha`、跳转、保存高亮和书签、翻到下一章并记录章节/路径/偏移、页面索引与文字前缀；打开 CBZ 切换双页跨页并确认两张页面图、截图；打开 TXT 应用字号 28/行距 180/护眼主题、翻页并截图；关闭后校验 C++ 导出（Markdown/JSON）与统计翻页/书目数；写 `phase1.json`。
+- Phase 2（新进程、同一持久化数据）：校验重启后 5 本书、设置、高亮/书签；打开 5 页 PDF 验证恢复到第 2 页（含画面与文字）；打开 EPUB 对比 phase1 记录的章节/路径/字节偏移验证精确恢复（页索引同时记录，允许字号变化导致的换页差异），定位高亮回到 “Alpha” 并截图；调用系统 TTS 路径并停止；确认默认离线/未配置同步；校验统计持久化与导出；回到书架截图；写 `report.json`。
 - 命名截图：`01-library.png`、`02-pdf-reader.png`、`03-pdf-page2.png`、`04-epub-reader.png`、`05-comic-spread.png`、`06-txt-reader.png`、`07-epub-restored.png`、`08-library.png`。应用内通过真实 `UIWindow`（UIKit）或 `NSWindow.contentView`（AppKit）渲染实际界面为 PNG；主机脚本验证每个文件存在、>1000 字节且 PNG 签名正确。
 - 任一步失败、超时、缺失资源/截图、构建或签名校验失败，工作流以非零退出失败，不生成虚假通过报告。
 
 ## 本轮本地实际检查（Windows）
 
-本轮在本机 Windows 上仅执行可行检查，临时文件全部位于独立 QA 根的 `apple-check` 目录：
+本轮在本机 Windows 上执行可行检查，临时文件全部位于独立 QA 根的 `apple-check/09bf3` 目录：
 
-- 使用本机 CMake + MinGW g++ 16.2 按 Release 构建 `apps/reader/clients2`，`ctest` 通过；直接运行 `exreader2-core-tests.exe` 输出 `exreader2 core tests passed (132 checks)`。
-- Git Bash `bash -n` 检查全部 6 个新脚本通过；新 `.github/workflows/exreader-2-apple.yml` 可被 YAML 解析器读取，其中 26 个 `run` 块替换 GitHub 表达式后 `bash -n` 通过；4 个 plist/entitlements/privacy XML 文件解析通过；扫描新文件无个人绝对路径、无待办标记、无占位内容或私钥/凭据字段。
+- 使用本机 Git Bash `bash -n` 检查 `apps/reader/apple2/scripts/*.sh` 全部 6 个脚本语法。
+- 解析 `.github/workflows/exreader-2-apple.yml` YAML 并校验全部 `run` 块 Bash 语法（替换 GitHub 表达式后 `bash -n`），校验 4 个 plist/entitlements/privacy XML 文件。
+- 固定夹具诊断：确认 `tests/fixtures/pdf-pages.pdf` 为低层页树/内容流拼接夹具（第 0 页 `(hello) Tj` 缺少 `BT`/`ET` 与字体，第 1 页为未闭合字符串 `(hel`，第 2 页为 `null`），`src/pdf_content.c:1599-1600` 对渲染与提字路径均会返回 `EXR_FORMAT: Invalid or unsupported PDF content operator 'Tj'`；确认 `tests/fixtures/pdf-hybrid-real/word-5.pdf` 为 5 页可渲染 Word 混合 xref PDF（ToUnicode CMap 映射 `Hybrid Word acceptance page 1..5` 与表格），`tests/fixtures/pdf-hybrid-real/image-only.pdf` 为 1 页无字体纯图 PDF。
+- `ReaderEngine.loadOptionalFixedText` 与 `ReaderModel` 静态检查：渲染错误继续抛出不隐藏，仅在渲染成功后的可选提字阶段对 `EXR_NO_TEXT_LAYER` 静默回退为空文本、对 `EXR_FORMAT`/`EXR_UNSUPPORTED`/`EXR_ENCODING`/`EXR_LIMIT`/`EXR_FONT` 保留画面并显示非阻塞提示，其余错误（如 `EXR_CANCELLED`/`EXR_MEMORY`/`EXR_IO`/`EXR_ARGUMENT`）原样抛出；`cleanupAfterClose()` 清空 `errorText` 防止跨书残留。
 
-**未在本机编译或运行**：本机无 macOS/Xcode/Swift/Apple SDK 与模拟器，因此 macOS、iPhone Simulator、iPad Simulator、iphoneos 的 CMake/Swift/Objective-C++ 编译、签名、打包、真实应用测试与截图尚未在本机验证；必须由协调者推送后运行 GitHub Actions 工作流来证明。未证明前不应声称 Apple 构建或测试已通过。
+**未在本机编译或运行**：本机无 macOS/Xcode/Swift/Apple SDK 与模拟器，且沙盒无外网无法下载 `freetype` 依赖以在 Windows 编出完整 PDF SDK；因此 macOS、iPhone Simulator、iPad Simulator、iphoneos 的编译、签名、打包、真实应用验证与回归断言必须由协调者推送后运行 GitHub Actions 工作流来证明。未证明前不应声称 Apple 构建或测试已通过。
 
 ## 已知限制
 

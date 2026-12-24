@@ -89,7 +89,7 @@ final class ReaderModel: ObservableObject {
                     }
                     self.apply(frame)
                     self.busy = false
-                    self.statusText = "就绪"
+                    self.statusText = frame.textNotice ?? "就绪"
                     self.errorText = ""
                     completion?(.success(()))
                     self.consumePendingSettings()
@@ -698,7 +698,7 @@ final class ReaderModel: ObservableObject {
                     self.navPending = nil
                     self.navRunning = false
                     self.busy = false
-                    self.statusText = "已定位目录目标"
+                    self.statusText = jumped.textNotice ?? "已定位目录目标"
                     self.errorText = ""
                     completion?(.success(()))
                     self.consumePendingSettings()
@@ -788,6 +788,7 @@ final class ReaderModel: ObservableObject {
         currentKey = nil
         busy = false
         statusText = ""
+        errorText = ""
         searchQuery = ""
         searchHits = []
         searchComplete = false
