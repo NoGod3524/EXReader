@@ -131,6 +131,9 @@ public final class ExReader2WalkthroughTest {
                 waitDescTextContains("排序方式", "书名", 8000);
                 UiObject2 sortChip = waitDesc("排序方式", 8000);
                 assertNotNull(sortChip);
+                assertTrue("sort chip clipped past right edge: " + sortChip.getVisibleBounds()
+                                + " screen=" + device.getDisplayWidth(),
+                        sortChip.getVisibleBounds().right <= device.getDisplayWidth());
                 assertTrue("sort chip not updated: " + textByDesc("排序方式"),
                         textByDesc("排序方式").contains("书名"));
                 clickDesc("排序方式");
@@ -144,6 +147,20 @@ public final class ExReader2WalkthroughTest {
                 openBook(titles.get("pdf"));
                 assertTrue(waitPageLabel("第 1 / 5 页", 20000));
                 assertTrue(text("ex2_reader_title").contains(titles.get("pdf")));
+                UiObject2 btnTypo = waitDesc("排版与主题", 5000);
+                UiObject2 btnSearch = waitDesc("书内搜索", 5000);
+                UiObject2 btnMore = waitDesc("阅读更多操作", 5000);
+                assertNotNull(btnTypo);
+                assertNotNull(btnSearch);
+                assertNotNull(btnMore);
+                assertTrue("reader toolbar pills touch/overlap: " + btnTypo.getVisibleBounds()
+                                + " vs " + btnSearch.getVisibleBounds(),
+                        btnSearch.getVisibleBounds().left > btnTypo.getVisibleBounds().right);
+                assertTrue("reader toolbar pills touch/overlap: " + btnSearch.getVisibleBounds()
+                                + " vs " + btnMore.getVisibleBounds(),
+                        btnMore.getVisibleBounds().left > btnSearch.getVisibleBounds().right);
+                assertTrue("reader more pill clipped: " + btnMore.getVisibleBounds(),
+                        btnMore.getVisibleBounds().right <= device.getDisplayWidth());
                 shot("pdf-reader");
                 clickId("ex2_next_page");
                 assertTrue("PDF next page failed", waitPageLabel("第 2 / 5 页", 20000));
@@ -345,7 +362,17 @@ public final class ExReader2WalkthroughTest {
                 clickText("关闭");
                 waitGoneText("阅读统计", 8000);
                 clickId("ex2_sync_button");
-                assertNotNull("sync status missing", waitDesc("同步状态", 10000));
+                UiObject2 syncStatus = waitDesc("同步状态", 10000);
+                assertNotNull("sync status missing", syncStatus);
+                assertTrue("sync should default offline: " + syncStatus.getText(),
+                        syncStatus.getText() != null && syncStatus.getText().contains("默认离线"));
+                UiObject2 consent = waitDesc("同意启用跨设备同步", 5000);
+                assertNotNull("sync consent checkbox missing", consent);
+                assertFalse("sync consent must default unchecked", consent.isChecked());
+                assertNotNull("offline snapshot export button missing", waitText("导出快照", 5000));
+                assertNotNull("offline snapshot import button missing", waitText("导入快照", 5000));
+                assertNotNull("legacy cloud sync entry should stay clearly separated",
+                        waitText("旧版云盘书库（可选）", 5000));
                 shot("sync-dialog");
                 clickText("关闭");
                 waitGoneDesc("同步状态", 8000);

@@ -298,6 +298,107 @@ final class ExReader2Core implements AutoCloseable {
         }
     }
 
+    static final int SYNC_BACKEND_NONE = 0, SYNC_BACKEND_FOLDER = 1, SYNC_BACKEND_WEBDAV = 2;
+
+    interface DavTransport {
+        String propfind(String rootUrl) throws java.io.IOException;
+        String getSnapshot(String rootUrl, String deviceId) throws java.io.IOException;
+        void putSnapshot(String rootUrl, String deviceId, String json) throws java.io.IOException;
+    }
+
+    static final class SyncConflict {
+        final String bookId, itemId, kind, winnerDeviceId, loserDeviceId, loserColor, loserText;
+        final long winnerUpdatedAt, loserUpdatedAt, detectedAt;
+
+        SyncConflict(JSONObject source) {
+            bookId = source.optString("bookId");
+            itemId = source.optString("itemId");
+            kind = source.optString("kind", "note");
+            winnerUpdatedAt = source.optLong("winnerUpdatedAt");
+            winnerDeviceId = source.optString("winnerDeviceId");
+            loserUpdatedAt = source.optLong("loserUpdatedAt");
+            loserDeviceId = source.optString("loserDeviceId");
+            loserColor = source.optString("loserColor", "yellow");
+            loserText = source.optString("loserText");
+            detectedAt = source.optLong("detectedAt");
+        }
+    }
+
+    static final class SyncStatus {
+        final boolean enabled, hasStoredCredential;
+        final int backend, baselineBookCount, redactedCount, editedMetaCount;
+        final String folderPath, webdavUrl, username, accountId, deviceId, lastSummary, lastError;
+        final long seq, lastSyncAt;
+        final List<SyncConflict> conflicts;
+
+        SyncStatus(JSONObject source) {
+            enabled = source.optBoolean("enabled");
+            backend = source.optInt("backend", SYNC_BACKEND_NONE);
+            folderPath = source.optString("folderPath");
+            webdavUrl = source.optString("webdavUrl");
+            username = source.optString("username");
+            accountId = source.optString("accountId");
+            deviceId = source.optString("deviceId");
+            hasStoredCredential = source.optBoolean("hasStoredCredential");
+            seq = source.optLong("seq");
+            lastSyncAt = source.optLong("lastSyncAt");
+            lastSummary = source.optString("lastSummary");
+            lastError = source.optString("lastError");
+            baselineBookCount = source.optInt("baselineBookCount");
+            redactedCount = source.optInt("redactedCount");
+            editedMetaCount = source.optInt("editedMetaCount");
+            conflicts = new ArrayList<>();
+            JSONArray array = source.optJSONArray("conflicts");
+            if (array != null) {
+                for (int i = 0; i < array.length(); i++) {
+                    JSONObject row = array.optJSONObject(i);
+                    if (row != null) conflicts.add(new SyncConflict(row));
+                }
+            }
+        }
+    }
+
+    static final class SyncReport {
+        final boolean ok, cancelled;
+        final long uploadedBytes, completedAt;
+        final int remoteDevices, remoteSkipped, booksPushed, booksPulled, notesMerged,
+                tombstonesApplied, conflictsKept, readingUpdated, metaUpdated;
+        final int booksUpdated, annotationsAdded, annotationsUpdated, annotationsRemoved,
+                bookmarksAdded, bookmarksRemoved, keptConcurrent;
+        final String summary, error;
+
+        SyncReport(JSONObject source) {
+            ok = source.optBoolean("ok");
+            cancelled = source.optBoolean("cancelled");
+            uploadedBytes = source.optLong("uploadedBytes");
+            remoteDevices = source.optInt("remoteDevices");
+            remoteSkipped = source.optInt("remoteSkipped");
+            booksPushed = source.optInt("booksPushed");
+            booksPulled = source.optInt("booksPulled");
+            notesMerged = source.optInt("notesMerged");
+            tombstonesApplied = source.optInt("tombstonesApplied");
+            conflictsKept = source.optInt("conflictsKept");
+            readingUpdated = source.optInt("readingUpdated");
+            metaUpdated = source.optInt("metaUpdated");
+            completedAt = source.optLong("completedAt");
+            summary = source.optString("summary");
+            error = source.optString("error");
+            JSONObject apply = source.optJSONObject("apply");
+            if (apply != null) {
+                booksUpdated = apply.optInt("booksUpdated");
+                annotationsAdded = apply.optInt("annotationsAdded");
+                annotationsUpdated = apply.optInt("annotationsUpdated");
+                annotationsRemoved = apply.optInt("annotationsRemoved");
+                bookmarksAdded = apply.optInt("bookmarksAdded");
+                bookmarksRemoved = apply.optInt("bookmarksRemoved");
+                keptConcurrent = apply.optInt("keptConcurrent");
+            } else {
+                booksUpdated = annotationsAdded = annotationsUpdated = annotationsRemoved = 0;
+                bookmarksAdded = bookmarksRemoved = keptConcurrent = 0;
+            }
+        }
+    }
+
     private long handle;
 
     ExReader2Core(File directory) {
@@ -411,6 +512,101 @@ final class ExReader2Core implements AutoCloseable {
         return nativeStatsExport(checked(), format, nowMs, tzOffset);
     }
 
+    synchronized SyncStatus syncStatus() {
+        try {
+            return new SyncStatus(new JSONObject(nativeSyncStatus(checked())));
+        } catch (JSONException error) {
+            throw new IllegalStateException("同步状态格式无效", error);
+        }
+    }
+
+    synchronized SyncStatus syncConfigure(boolean enabled, int backend, String folderPath,
+                                          String webdavUrl, String username,
+                                          boolean hasStoredCredential, boolean allowLoopbackHttp) {
+        try {
+            String json = nativeSyncConfigure(checked(), enabled, backend,
+                    folderPath == null ? "" : folderPath,
+                    webdavUrl == null ? "" : webdavUrl,
+                    username == null ? "" : username,
+                    hasStoredCredential, allowLoopbackHttp);
+            return new SyncStatus(new JSONObject(json));
+        } catch (JSONException error) {
+            throw new IllegalStateException("同步配置格式无效", error);
+        }
+    }
+
+    void syncCancel() {
+        long current;
+        synchronized (this) {
+            current = handle;
+        }
+        if (current != 0) nativeSyncCancel(current);
+    }
+
+    synchronized SyncStatus syncDisconnect() {
+        try {
+            return new SyncStatus(new JSONObject(nativeSyncDisconnect(checked())));
+        } catch (JSONException error) {
+            throw new IllegalStateException("断开同步状态无效", error);
+        }
+    }
+
+    synchronized boolean setAnnotationRedacted(String annotationId, boolean redacted) {
+        return nativeSetAnnotationRedacted(checked(), annotationId, redacted);
+    }
+
+    synchronized boolean isAnnotationRedacted(String annotationId) {
+        return nativeIsAnnotationRedacted(checked(), annotationId);
+    }
+
+    SyncReport syncRunFolder(String folderPath, long nowMs) {
+        long current;
+        synchronized (this) {
+            current = checked();
+        }
+        try {
+            return new SyncReport(new JSONObject(nativeSyncRunFolder(current, folderPath, nowMs)));
+        } catch (JSONException error) {
+            throw new IllegalStateException("文件夹同步结果无效", error);
+        }
+    }
+
+    SyncReport syncRunDav(String webdavUrl, String username, DavTransport transport,
+                          long nowMs, boolean allowLoopbackHttp) {
+        long current;
+        synchronized (this) {
+            current = checked();
+        }
+        try {
+            return new SyncReport(new JSONObject(nativeSyncRunDav(
+                    current, webdavUrl, username == null ? "" : username,
+                    transport, nowMs, allowLoopbackHttp)));
+        } catch (JSONException error) {
+            throw new IllegalStateException("WebDAV 同步结果无效", error);
+        }
+    }
+
+    synchronized String syncExportSnapshot(long nowMs) {
+        return nativeSyncExportSnapshot(checked(), nowMs);
+    }
+
+    synchronized SyncReport syncImportSnapshot(String snapshotJson, long nowMs) {
+        try {
+            return new SyncReport(new JSONObject(
+                    nativeSyncImportSnapshot(checked(), snapshotJson, nowMs)));
+        } catch (JSONException error) {
+            throw new IllegalStateException("离线快照导入结果无效", error);
+        }
+    }
+
+    static String syncValidateUrl(String rawUrl, boolean allowLoopbackHttp) {
+        return nativeSyncValidateUrl(rawUrl == null ? "" : rawUrl, allowLoopbackHttp);
+    }
+
+    static String syncRedactUrl(String rawUrl) {
+        return nativeSyncRedactUrl(rawUrl == null ? "" : rawUrl);
+    }
+
     @Override public synchronized void close() {
         if (handle != 0) {
             nativeClose(handle);
@@ -501,4 +697,21 @@ final class ExReader2Core implements AutoCloseable {
     private static native float[] nativeComicCrop(int[] argb, int width, int height,
             int safetyPermille, boolean autoCrop, boolean showOriginal);
     private static native int[] nativeThemePalette(int theme, boolean systemDark);
+    private static native String nativeSyncValidateUrl(String rawUrl, boolean allowLoopbackHttp);
+    private static native String nativeSyncRedactUrl(String rawUrl);
+    private static native String nativeSyncStatus(long handle);
+    private static native String nativeSyncConfigure(long handle, boolean enabled, int backend,
+            String folderPath, String webdavUrl, String username, boolean hasStoredCredential,
+            boolean allowLoopbackHttp);
+    private static native void nativeSyncCancel(long handle);
+    private static native String nativeSyncDisconnect(long handle);
+    private static native boolean nativeSetAnnotationRedacted(long handle, String annotationId,
+            boolean redacted);
+    private static native boolean nativeIsAnnotationRedacted(long handle, String annotationId);
+    private static native String nativeSyncRunFolder(long handle, String folderPath, long nowMs);
+    private static native String nativeSyncRunDav(long handle, String webdavUrl, String username,
+            DavTransport transport, long nowMs, boolean allowLoopbackHttp);
+    private static native String nativeSyncExportSnapshot(long handle, long nowMs);
+    private static native String nativeSyncImportSnapshot(long handle, String snapshotJson,
+            long nowMs);
 }

@@ -36,6 +36,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginLeft="8dp"
+                android:layout_marginRight="8dp"
                 android:paddingLeft="8dp"
                 android:paddingTop="2dp"
                 android:paddingRight="8dp"
@@ -66,6 +67,7 @@
                 android:id="@+id/ex2_sync_button"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"
+                android:layout_marginLeft="6dp"
                 android:gravity="center"
                 android:paddingLeft="10dp"
                 android:paddingRight="10dp"
@@ -78,6 +80,7 @@
                 android:id="@+id/ex2_more_button"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"
+                android:layout_marginLeft="6dp"
                 android:gravity="center"
                 android:paddingLeft="10dp"
                 android:paddingRight="10dp"
@@ -105,9 +108,12 @@
             android:contentDescription="搜索书架" />
 
         <HorizontalScrollView
+            android:id="@+id/ex2_filter_scroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:fadingEdgeLength="24dp"
+            android:requiresFadingEdge="horizontal"
             android:scrollbars="none">
 
             <LinearLayout
@@ -119,17 +125,34 @@
                 android:paddingRight="16dp" />
         </HorizontalScrollView>
 
-        <TextView
-            android:id="@+id/ex2_shelf_summary"
+        <LinearLayout
+            android:id="@+id/ex2_summary_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             android:paddingLeft="18dp"
             android:paddingTop="8dp"
-            android:paddingRight="18dp"
-            android:paddingBottom="4dp"
-            android:text="我的书架"
-            android:textColor="#746C61"
-            android:textSize="12sp" />
+            android:paddingRight="16dp"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:id="@+id/ex2_shelf_summary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginRight="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="我的书架"
+                android:textColor="#746C61"
+                android:textSize="12sp" />
+
+            <FrameLayout
+                android:id="@+id/ex2_sort_slot"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
 
         <FrameLayout
             android:layout_width="match_parent"
@@ -222,6 +245,7 @@
                 android:id="@+id/ex2_shelf_status"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginRight="10dp"
                 android:layout_weight="1"
                 android:accessibilityLiveRegion="polite"
                 android:maxLines="2"
@@ -271,6 +295,8 @@
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginLeft="8dp"
+                android:layout_marginRight="6dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -310,6 +336,7 @@
                 android:id="@+id/ex2_search_button"
                 android:layout_width="wrap_content"
                 android:layout_height="44dp"
+                android:layout_marginLeft="6dp"
                 android:gravity="center"
                 android:paddingLeft="8dp"
                 android:paddingRight="8dp"
@@ -322,6 +349,7 @@
                 android:id="@+id/ex2_reader_more"
                 android:layout_width="wrap_content"
                 android:layout_height="44dp"
+                android:layout_marginLeft="6dp"
                 android:gravity="center"
                 android:paddingLeft="8dp"
                 android:paddingRight="8dp"
@@ -416,6 +444,8 @@
             android:id="@+id/ex2_reader_actions_scroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:fadingEdgeLength="24dp"
+            android:requiresFadingEdge="horizontal"
             android:scrollbars="none">
 
             <LinearLayout
@@ -449,8 +479,12 @@
                 android:id="@+id/ex2_page_label"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginLeft="8dp"
+                android:layout_marginRight="8dp"
                 android:layout_weight="1"
+                android:ellipsize="end"
                 android:gravity="center"
+                android:maxLines="1"
                 android:text="第 1 页"
                 android:textColor="#4D463D"
                 android:textSize="13sp" />

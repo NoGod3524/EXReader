@@ -11,11 +11,22 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Real on-device contract checks for the shared C++20 EXReader 2.0 client core
@@ -105,6 +116,13 @@ public final class ExReader2ContractTest extends Instrumentation {
             attempt("statisticsReportPrivacyAndPersistence", this::statisticsReportPrivacyAndPersistence);
             attempt("comicSpreadAndCrop", this::comicSpreadAndCrop);
             attempt("corruptStateBackup", this::corruptStateBackup);
+            attempt("syncUrlValidationAndRedaction", this::syncUrlValidationAndRedaction);
+            attempt("syncTwoProfilesFolderRoundTripAndTombstones", this::syncTwoProfilesFolderRoundTripAndTombstones);
+            attempt("syncConflictsHistoryOptOutAndRedaction", this::syncConflictsHistoryOptOutAndRedaction);
+            attempt("syncWindowsFixturePreservationAndOfflineImport", this::syncWindowsFixturePreservationAndOfflineImport);
+            attempt("syncLoopbackWebDavAndRedirectRefusal", this::syncLoopbackWebDavAndRedirectRefusal);
+            attempt("syncConcurrentEditAndCancel", this::syncConcurrentEditAndCancel);
+            attempt("syncDisconnectForgetAndCredentialBinding", this::syncDisconnectForgetAndCredentialBinding);
         } catch (Throwable error) {
             failed++;
             fatal = String.valueOf(error) + "\n" + Log.getStackTraceString(error);
@@ -401,6 +419,555 @@ public final class ExReader2ContractTest extends Instrumentation {
                     "corrupt state backed up");
             require(core.upsertBook(SHA1, "Recovered", "", "txt", 50, 2, 9),
                     "store usable after corrupt backup");
+        }
+    }
+
+    private static void requireThrows(Check action, String message) {
+        try {
+            action.run();
+        } catch (Throwable expected) {
+            return;
+        }
+        throw new AssertionError(message);
+    }
+
+    private void syncUrlValidationAndRedaction() {
+        require("https://dav.example.com/exr/".equals(
+                ExReader2Core.syncValidateUrl("https://dav.example.com/exr", false)),
+                "valid https normalized with trailing slash");
+        requireThrows(() -> ExReader2Core.syncValidateUrl("http://dav.example.com/exr/", false),
+                "remote http must be rejected");
+        requireThrows(() -> ExReader2Core.syncValidateUrl("http://127.0.0.1:8080/dav/", false),
+                "loopback http must be rejected when flag false");
+        require("http://127.0.0.1:8080/dav/".equals(
+                ExReader2Core.syncValidateUrl("http://127.0.0.1:8080/dav", true)),
+                "loopback http allowed strictly when debug flag true");
+        requireThrows(() -> ExReader2Core.syncValidateUrl("http://dav.example.com/dav/", true),
+                "remote http still rejected even when loopback flag true");
+        requireThrows(() -> ExReader2Core.syncValidateUrl("https://user:pass@dav.example.com/dav/", false),
+                "embedded credentials must be rejected");
+        requireThrows(() -> ExReader2Core.syncValidateUrl("https://dav.example.com/dav/?a=1", false),
+                "query string must be rejected");
+        requireThrows(() -> ExReader2Core.syncValidateUrl("https://dav.example.com/dav/../x/", false),
+                "dot-dot path must be rejected");
+        String redacted = ExReader2Core.syncRedactUrl("https://alice:topsecret@dav.example.com/dav/");
+        require(!redacted.contains("topsecret") && !redacted.contains("alice"),
+                "redacted url must not leak credentials");
+    }
+
+    private void syncTwoProfilesFolderRoundTripAndTombstones() throws Exception {
+        File dirA = newDirectory("sync-prof-a");
+        File dirB = newDirectory("sync-prof-b");
+        File shared = newDirectory("sync-shared");
+        String key = "pdf:" + SHA1;
+        String noteId1, dupId1, dupId2;
+        try (ExReader2Core a = new ExReader2Core(dirA);
+             ExReader2Core b = new ExReader2Core(dirB)) {
+            a.syncConfigure(true, ExReader2Core.SYNC_BACKEND_FOLDER, shared.getAbsolutePath(),
+                    "", "", false, false);
+            b.syncConfigure(true, ExReader2Core.SYNC_BACKEND_FOLDER, shared.getAbsolutePath(),
+                    "", "", false, false);
+            require(a.upsertBook(SHA1, "Initial A", "Auth A", "pdf", 1024, 1, 1000), "upsert A");
+            require(a.updateBookMeta(key, "Edited Title", "Edited Author"), "edit meta A");
+            require(a.setFavorite(key, true), "favorite A");
+            require(a.updateProgress(key, 3, 10, 400, false, 2000), "progress A");
+            a.addAnnotation(key, ExReader2Core.KIND_BOOKMARK, 0, 2, 0, 0, "", "", 0, 2100);
+            noteId1 = a.addAnnotation(key, ExReader2Core.KIND_HIGHLIGHT, 1, 3, 10, 20,
+                    "Unique quote", "Note on A", 0, 2200);
+            // Duplicate quote anchors with distinct IDs must both survive sync.
+            dupId1 = a.addAnnotation(key, ExReader2Core.KIND_HIGHLIGHT, 0, 4, 5, 15,
+                    "Same quote", "First anchor", 0, 2300);
+            dupId2 = a.addAnnotation(key, ExReader2Core.KIND_HIGHLIGHT, 2, 4, 5, 15,
+                    "Same quote", "Second anchor", 0, 2400);
+            a.addAnnotation(key, ExReader2Core.KIND_PAGE_NOTE, 0, 5, 0, 0,
+                    "", "Page note A", 0, 2500);
+
+            String exported = a.syncExportSnapshot(2600);
+            require(!exported.contains(dirA.getAbsolutePath()) && !exported.contains("sync-prof-a"),
+                    "snapshot must never leak private local paths");
+            require(!exported.contains(shared.getAbsolutePath()),
+                    "snapshot must never leak sync folder path");
+
+            // Profile B has a fresh unedited import of the same SHA-256 book.
+            require(b.upsertBook(SHA1, "Raw Filename", "", "pdf", 1024, 9, 2700), "upsert B");
+
+            ExReader2Core.SyncReport repA = a.syncRunFolder(shared.getAbsolutePath(), 3000);
+            require(repA.ok, "sync A push ok: " + repA.error);
+            ExReader2Core.SyncReport repB = b.syncRunFolder(shared.getAbsolutePath(), 3100);
+            require(repB.ok, "sync B pull ok: " + repB.error);
+
+            ExReader2Core.Book bookB = b.snapshot().books.get(key);
+            require(bookB != null && bookB.title.equals("Edited Title")
+                    && bookB.author.equals("Edited Author") && bookB.favorite,
+                    "unedited import on B must not clobber A's edited metadata");
+            require(bookB.page == 3 && bookB.totalPages == 10, "fixed reading progress synced");
+            List<ExReader2Core.Annotation> annsB = b.snapshot().annotationsFor(key);
+            require(annsB.size() == 5, "expected bookmark + 3 highlights + page note, got " + annsB.size());
+
+            // Delete highlight & bookmark on A -> tombstone propagates to B and persists reopen.
+            require(a.removeAnnotation(noteId1), "remove note A");
+            for (ExReader2Core.Annotation ann : a.snapshot().annotationsFor(key)) {
+                if (ann.kind == ExReader2Core.KIND_BOOKMARK) a.removeAnnotation(ann.id);
+            }
+            require(a.syncRunFolder(shared.getAbsolutePath(), 4000).ok, "sync A tombstone");
+            require(b.syncRunFolder(shared.getAbsolutePath(), 4100).ok, "sync B receive tombstone");
+        }
+        try (ExReader2Core reopenedB = new ExReader2Core(dirB)) {
+            List<ExReader2Core.Annotation> after = reopenedB.snapshot().annotationsFor(key);
+            boolean hasDeleted = false, hasBookmark = false, hasDup1 = false, hasDup2 = false;
+            for (ExReader2Core.Annotation ann : after) {
+                if (ann.id.equals(noteId1)) hasDeleted = true;
+                if (ann.kind == ExReader2Core.KIND_BOOKMARK) hasBookmark = true;
+                if (ann.id.equals(dupId1)) hasDup1 = true;
+                if (ann.id.equals(dupId2)) hasDup2 = true;
+            }
+            require(!hasDeleted && !hasBookmark, "tombstones must persist across reopen");
+            require(hasDup1 && hasDup2, "duplicate quote anchors must both survive reopen");
+        }
+    }
+
+    private void syncConflictsHistoryOptOutAndRedaction() throws Exception {
+        File dirA = newDirectory("sync-conf-a");
+        File dirB = newDirectory("sync-conf-b");
+        File shared = newDirectory("sync-conf-shared");
+        String key = "pdf:" + SHA2;
+        String noteId;
+        try (ExReader2Core a = new ExReader2Core(dirA);
+             ExReader2Core b = new ExReader2Core(dirB)) {
+            a.syncConfigure(true, ExReader2Core.SYNC_BACKEND_FOLDER, shared.getAbsolutePath(),
+                    "", "", false, false);
+            b.syncConfigure(true, ExReader2Core.SYNC_BACKEND_FOLDER, shared.getAbsolutePath(),
+                    "", "", false, false);
+            a.upsertBook(SHA2, "Conflict Book", "Auth", "pdf", 512, 1, 1000);
+            b.upsertBook(SHA2, "Conflict Book", "Auth", "pdf", 512, 2, 1000);
+            noteId = a.addAnnotation(key, ExReader2Core.KIND_HIGHLIGHT, 0, 1, 0, 10,
+                    "SENSITIVE_RESTRICTED_QUOTE", "Original note", 0, 1100);
+            require(a.syncRunFolder(shared.getAbsolutePath(), 1200).ok, "seed A");
+            require(b.syncRunFolder(shared.getAbsolutePath(), 1300).ok, "seed B");
+
+            // Divergent edits on A and B -> conflict retains loser text.
+            require(a.updateAnnotation(noteId, 1, "Note from A", 2000), "edit A");
+            require(b.updateAnnotation(noteId, 3, "Note from B", 2500), "edit B");
+            // Redact quote on A -> sticky one-way redaction strips quote from wire.
+            require(a.setAnnotationRedacted(noteId, true), "redact A");
+            require(a.isAnnotationRedacted(noteId), "redacted flag true");
+            require(!a.setAnnotationRedacted(noteId, false), "redaction must be one-way sticky");
+            String snapA = a.syncExportSnapshot(2600);
+            require(!snapA.contains("SENSITIVE_RESTRICTED_QUOTE"),
+                    "redacted quote must never be exported");
+
+            require(a.syncRunFolder(shared.getAbsolutePath(), 3000).ok, "push A");
+            ExReader2Core.SyncReport repB = b.syncRunFolder(shared.getAbsolutePath(), 3100);
+            require(repB.ok && repB.conflictsKept >= 1,
+                    "conflict must be recorded and kept");
+            ExReader2Core.SyncStatus stB = b.syncStatus();
+            require(!stB.conflicts.isEmpty(), "conflict list populated");
+            boolean loserRetained = false;
+            for (ExReader2Core.SyncConflict c : stB.conflicts) {
+                if ("Note from A".equals(c.loserText) || "Note from B".equals(c.loserText)) {
+                    loserRetained = true;
+                }
+            }
+            require(loserRetained, "conflict record must preserve loser note text");
+            String snapB = b.syncExportSnapshot(3200);
+            require(!snapB.contains("SENSITIVE_RESTRICTED_QUOTE"),
+                    "sticky redaction must propagate to B and strip quote");
+
+            // History opt-out: disable saveHistory on B -> progress & bookmarks must not sync.
+            ExReader2Core.Settings noHist = b.snapshot().settings.copy();
+            noHist.saveHistory = false;
+            b.setSettings(noHist);
+            a.updateProgress(key, 7, 10, 800, false, 4000);
+            a.addAnnotation(key, ExReader2Core.KIND_BOOKMARK, 0, 7, 0, 0, "", "", 0, 4000);
+            require(a.syncRunFolder(shared.getAbsolutePath(), 4100).ok, "push A prog");
+            require(b.syncRunFolder(shared.getAbsolutePath(), 4200).ok, "pull B no history");
+            require(b.snapshot().books.get(key).page != 7,
+                    "saveHistory=false must not apply remote reading progress");
+        }
+        try (ExReader2Core reopenedB = new ExReader2Core(dirB)) {
+            require(!reopenedB.syncStatus().conflicts.isEmpty(),
+                    "conflict records must persist across reopen");
+        }
+    }
+
+    private void syncWindowsFixturePreservationAndOfflineImport() throws Exception {
+        File dir = newDirectory("sync-win-fixture");
+        String remoteDevice = "11223344556677889900aabbccddeeff";
+        String key = "pdf:" + SHA1;
+        String winJson = "{"
+                + "\"schema\":2,"
+                + "\"deviceId\":\"" + remoteDevice + "\","
+                + "\"updatedAt\":5000,"
+                + "\"seq\":9,"
+                + "\"books\":{"
+                + "\"sha256:" + SHA1 + "\":{"
+                + "\"reading\":{"
+                + "\"isFlow\":false,\"page\":2,\"pages\":12,\"rotation\":90,"
+                + "\"fraction\":0.375,\"ratio\":1.25,\"pan\":0.625,\"zoom\":2,"
+                + "\"flowPart\":3,\"flowOffset\":420,\"updatedAt\":5000,"
+                + "\"deviceId\":\"" + remoteDevice + "\","
+                + "\"fixedMarks\":{\"2\":{\"deleted\":false,\"updatedAt\":5000,\"deviceId\":\"" + remoteDevice + "\"}},"
+                + "\"flowMarks\":{\"3:420\":{\"part\":3,\"offset\":420,\"label\":\"Ch 3\",\"deleted\":false,\"updatedAt\":5000,\"deviceId\":\"" + remoteDevice + "\"}}"
+                + "},"
+                + "\"meta\":{"
+                + "\"title\":\"Win Title\",\"author\":\"Win Author\",\"series\":\"Classic\",\"seriesIndex\":2,"
+                + "\"tags\":[\"history\",\"favorites\"],\"favorite\":true,\"metaEdited\":true,"
+                + "\"updatedAt\":5000,\"deviceId\":\"" + remoteDevice + "\""
+                + "},"
+                + "\"notes\":{"
+                + "\"win-note-1\":{"
+                + "\"id\":\"win-note-1\",\"revision\":3,\"createdAt\":4000,\"updatedAt\":5000,"
+                + "\"deviceId\":\"" + remoteDevice + "\",\"deleted\":false,\"kind\":\"highlight\","
+                + "\"color\":\"blue\",\"isFlow\":false,\"quoteRedacted\":false,"
+                + "\"page\":2,\"endPage\":2,\"pageLabel\":\"iii\",\"chapter\":\"Intro\","
+                + "\"part\":-1,\"byteStart\":0,\"byteEnd\":0,\"charStart\":10,\"charEnd\":25,"
+                + "\"spans\":[{\"page\":2,\"part\":-1,\"byteStart\":0,\"byteEnd\":0,\"charStart\":10,\"charEnd\":25,"
+                + "\"rects\":[{\"l\":0.1,\"t\":0.2,\"r\":0.5,\"b\":0.25}]}],"
+                + "\"quote\":\"Win quote\",\"note\":\"Win note\",\"prefix\":\"before \",\"suffix\":\" after\""
+                + "}"
+                + "}}}}";
+
+        try (ExReader2Core core = new ExReader2Core(dir)) {
+            core.upsertBook(SHA1, "Local PDF", "", "pdf", 2048, 1, 1000);
+            // Reject invalid JSON / wrong schema cleanly without crashing.
+            ExReader2Core.SyncReport badJson = core.syncImportSnapshot("{not json", 5100);
+            require(!badJson.ok && !badJson.error.isEmpty(), "bad snapshot json rejected");
+            ExReader2Core.SyncReport badSchema = core.syncImportSnapshot(
+                    "{\"schema\":99,\"deviceId\":\"" + remoteDevice + "\",\"books\":{}}", 5100);
+            require(!badSchema.ok, "unsupported schema rejected");
+
+            ExReader2Core.SyncReport ok = core.syncImportSnapshot(winJson, 6000);
+            require(ok.ok, "windows fixture import ok: " + ok.error);
+            ExReader2Core.Book b = core.snapshot().books.get(key);
+            require(b != null && b.title.equals("Win Title") && b.favorite && b.page == 2,
+                    "windows meta and fixed progress applied");
+            require(core.snapshot().annotationsFor(key).size() >= 2,
+                    "windows highlight and fixed bookmark imported");
+
+            // Edit note text on Android and export back -> all Windows-only fields preserved!
+            require(core.updateAnnotation("win-note-1", 4, "Edited on Android", 7000),
+                    "edit imported win note");
+            String outJson = core.syncExportSnapshot(7100);
+            JSONObject out = new JSONObject(outJson);
+            JSONObject bookOut = out.getJSONObject("books").getJSONObject("sha256:" + SHA1);
+            JSONObject reading = bookOut.getJSONObject("reading");
+            require(reading.getInt("rotation") == 90 && reading.getInt("zoom") == 2
+                    && reading.getInt("flowPart") == 3 && reading.getInt("flowOffset") == 420
+                    && Math.abs(reading.getDouble("fraction") - 0.375) < 0.001,
+                    "windows reading view & flow fields preserved");
+            require(reading.getJSONObject("flowMarks").has("3:420"),
+                    "windows flowMarks preserved");
+            JSONObject meta = bookOut.getJSONObject("meta");
+            require("Classic".equals(meta.getString("series"))
+                    && meta.getInt("seriesIndex") == 2
+                    && meta.getJSONArray("tags").length() == 2,
+                    "windows series and tags preserved");
+            JSONObject note = bookOut.getJSONObject("notes").getJSONObject("win-note-1");
+            require("Edited on Android".equals(note.getString("note"))
+                    && "purple".equals(note.getString("color"))
+                    && "iii".equals(note.getString("pageLabel"))
+                    && "Intro".equals(note.getString("chapter"))
+                    && "before ".equals(note.getString("prefix"))
+                    && " after".equals(note.getString("suffix"))
+                    && note.getJSONArray("spans").length() == 1,
+                    "windows note spans/context preserved across Android edit");
+        }
+    }
+
+    private static final class LoopbackDavFixture implements AutoCloseable {
+        final ServerSocket server;
+        final Map<String, String> snapshots = new ConcurrentHashMap<>();
+        final AtomicBoolean forceRedirect = new AtomicBoolean(false);
+        final AtomicBoolean forceXxe = new AtomicBoolean(false);
+        final AtomicInteger authSeen = new AtomicInteger(0);
+        final AtomicBoolean stop = new AtomicBoolean(false);
+        final Thread thread;
+        final String expectedAuth;
+
+        LoopbackDavFixture(String expectedAuth) throws Exception {
+            this.expectedAuth = expectedAuth;
+            this.server = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+            this.thread = new Thread(this::serve, "loopback-dav-fixture");
+            this.thread.setDaemon(true);
+            this.thread.start();
+        }
+
+        String rootUrl() {
+            return "http://127.0.0.1:" + server.getLocalPort() + "/dav/";
+        }
+
+        private void serve() {
+            while (!stop.get()) {
+                try (Socket socket = server.accept()) {
+                    socket.setSoTimeout(5000);
+                    handle(socket);
+                } catch (Throwable ignored) { }
+            }
+        }
+
+        private void handle(Socket socket) throws Exception {
+            InputStream in = socket.getInputStream();
+            ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
+            int matched = 0;
+            byte[] one = new byte[1];
+            while (in.read(one) == 1) {
+                int c = one[0] & 0xFF;
+                headerBuf.write(c);
+                if (c == '\n' && (matched == 1 || matched == 3)) break;
+                if (c == '\r' && (matched == 0 || matched == 2)) matched++;
+                else if (c == '\n' && matched == 1) matched = 2;
+                else matched = 0;
+                if (headerBuf.size() > 32768) return;
+            }
+            String headerText = new String(headerBuf.toByteArray(), StandardCharsets.US_ASCII);
+            String[] lines = headerText.split("\r\n");
+            if (lines.length == 0) return;
+            String[] requestLine = lines[0].split(" ");
+            if (requestLine.length < 2) return;
+            String method = requestLine[0];
+            String path = requestLine[1];
+            int contentLength = 0;
+            String auth = "";
+            for (int i = 1; i < lines.length; i++) {
+                String line = lines[i];
+                int colon = line.indexOf(':');
+                if (colon <= 0) continue;
+                String name = line.substring(0, colon).trim().toLowerCase(java.util.Locale.ROOT);
+                String val = line.substring(colon + 1).trim();
+                if ("content-length".equals(name)) contentLength = Integer.parseInt(val);
+                if ("authorization".equals(name)) auth = val;
+            }
+            byte[] body = new byte[Math.max(0, Math.min(contentLength, 8 * 1024 * 1024))];
+            int off = 0;
+            while (off < body.length) {
+                int n = in.read(body, off, body.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+            OutputStream out = socket.getOutputStream();
+            if (forceRedirect.get()) {
+                byte[] empty = new byte[0];
+                writeResp(out, "302 Found", "text/plain", empty,
+                        "Location: http://evil.invalid/leak\r\n");
+                return;
+            }
+            if (expectedAuth != null && !expectedAuth.equals(auth)) {
+                writeResp(out, "401 Unauthorized", "text/plain",
+                        "Unauthorized".getBytes(StandardCharsets.UTF_8), "");
+                return;
+            }
+            authSeen.incrementAndGet();
+            if ("PROPFIND".equals(method)) {
+                if (forceXxe.get()) {
+                    String xxe = "<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY e \"bad\">]>"
+                            + "<D:multistatus xmlns:D=\"DAV:\"/>";
+                    writeResp(out, "207 Multi-Status", "application/xml; charset=utf-8",
+                            xxe.getBytes(StandardCharsets.UTF_8), "");
+                    return;
+                }
+                StringBuilder xml = new StringBuilder(
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">");
+                for (String dev : snapshots.keySet()) {
+                    xml.append("<D:response><D:href>/dav/exreader-sync-v2/devices/")
+                            .append(dev).append("/</D:href></D:response>");
+                }
+                xml.append("</D:multistatus>");
+                writeResp(out, "207 Multi-Status", "application/xml; charset=utf-8",
+                        xml.toString().getBytes(StandardCharsets.UTF_8), "");
+            } else if ("MKCOL".equals(method)) {
+                writeResp(out, "201 Created", "text/plain", new byte[0], "");
+            } else if ("PUT".equals(method)) {
+                String prefix = "/dav/exreader-sync-v2/devices/";
+                String suffix = "/snapshot.json";
+                if (path.startsWith(prefix) && path.endsWith(suffix)) {
+                    String dev = path.substring(prefix.length(), path.length() - suffix.length());
+                    snapshots.put(dev, new String(body, 0, off, StandardCharsets.UTF_8));
+                    writeResp(out, "201 Created", "text/plain", new byte[0], "");
+                } else {
+                    writeResp(out, "404 Not Found", "text/plain", new byte[0], "");
+                }
+            } else if ("GET".equals(method)) {
+                String prefix = "/dav/exreader-sync-v2/devices/";
+                String suffix = "/snapshot.json";
+                if (path.startsWith(prefix) && path.endsWith(suffix)) {
+                    String dev = path.substring(prefix.length(), path.length() - suffix.length());
+                    String data = snapshots.get(dev);
+                    if (data != null) {
+                        writeResp(out, "200 OK", "application/json; charset=utf-8",
+                                data.getBytes(StandardCharsets.UTF_8), "");
+                        return;
+                    }
+                }
+                writeResp(out, "404 Not Found", "text/plain", new byte[0], "");
+            } else {
+                writeResp(out, "405 Method Not Allowed", "text/plain", new byte[0], "");
+            }
+        }
+
+        private static void writeResp(OutputStream out, String status, String type,
+                                      byte[] body, String extraHeaders) throws Exception {
+            String head = "HTTP/1.1 " + status + "\r\nContent-Type: " + type
+                    + "\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n"
+                    + extraHeaders + "\r\n";
+            out.write(head.getBytes(StandardCharsets.US_ASCII));
+            out.write(body);
+            out.flush();
+        }
+
+        @Override public void close() {
+            stop.set(true);
+            try { server.close(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private void syncLoopbackWebDavAndRedirectRefusal() throws Exception {
+        byte[] auth = V2SyncCredentials.buildBasicAuth("tester", "pw-123".toCharArray());
+        String authStr = new String(auth, StandardCharsets.US_ASCII);
+        File dirA = newDirectory("sync-dav-a");
+        File dirB = newDirectory("sync-dav-b");
+        String key = "epub:" + SHA1;
+        try (LoopbackDavFixture server = new LoopbackDavFixture(authStr);
+             ExReader2Core a = new ExReader2Core(dirA);
+             ExReader2Core b = new ExReader2Core(dirB)) {
+            String root = server.rootUrl();
+            a.syncConfigure(true, ExReader2Core.SYNC_BACKEND_WEBDAV, "", root, "tester", false, true);
+            b.syncConfigure(true, ExReader2Core.SYNC_BACKEND_WEBDAV, "", root, "tester", false, true);
+            a.upsertBook(SHA1, "DAV Book", "DAV Author", "epub", 1000, 1, 1000);
+            b.upsertBook(SHA1, "DAV Book", "DAV Author", "epub", 1000, 2, 1000);
+            a.addAnnotation(key, ExReader2Core.KIND_HIGHLIGHT, 2, 0, 1, 5, "DAV quote", "DAV note", 0, 1100);
+
+            // Production flag (allowLoopbackHttp=false) must refuse HTTP even for loopback.
+            V2DavTransport trA = new V2DavTransport(root, auth, true);
+            try {
+                ExReader2Core.SyncReport denied = a.syncRunDav(root, "tester", trA, 1200, false);
+                require(!denied.ok, "allowLoopbackHttp=false must reject loopback HTTP");
+                ExReader2Core.SyncReport okA = a.syncRunDav(root, "tester", trA, 1300, true);
+                require(okA.ok, "loopback WebDAV A push ok: " + okA.error);
+            } finally {
+                trA.clearCredentials();
+            }
+            V2DavTransport trB = new V2DavTransport(root, auth, true);
+            try {
+                ExReader2Core.SyncReport okB = b.syncRunDav(root, "tester", trB, 1400, true);
+                require(okB.ok, "loopback WebDAV B pull ok: " + okB.error);
+            } finally {
+                trB.clearCredentials();
+            }
+            require(b.snapshot().annotationsFor(key).size() == 1
+                    && "DAV note".equals(b.snapshot().annotationsFor(key).get(0).note),
+                    "WebDAV loopback sync delivered note from A to B");
+            require(server.authSeen.get() > 0, "Authorization header sent to validated root");
+
+            // 302 redirect MUST be refused.
+            server.forceRedirect.set(true);
+            V2DavTransport trRedir = new V2DavTransport(root, auth, true);
+            try {
+                ExReader2Core.SyncReport redir = b.syncRunDav(root, "tester", trRedir, 1500, true);
+                require(!redir.ok && redir.error.contains("重定向"),
+                        "302 redirect must be refused: " + redir.error);
+            } finally {
+                trRedir.clearCredentials();
+                server.forceRedirect.set(false);
+            }
+
+            // XXE / DTD multistatus XML MUST be rejected by C++ parser.
+            server.forceXxe.set(true);
+            V2DavTransport trXxe = new V2DavTransport(root, auth, true);
+            try {
+                ExReader2Core.SyncReport xxe = b.syncRunDav(root, "tester", trXxe, 1600, true);
+                require(!xxe.ok, "DTD/XXE multistatus XML must be rejected");
+            } finally {
+                trXxe.clearCredentials();
+                server.forceXxe.set(false);
+            }
+        } finally {
+            Arrays.fill(auth, (byte) 0);
+        }
+    }
+
+    private void syncConcurrentEditAndCancel() throws Exception {
+        File dir = newDirectory("sync-concurrent");
+        String key = "pdf:" + SHA1;
+        String root = "https://dav.example.invalid/sync/";
+        try (ExReader2Core core = new ExReader2Core(dir)) {
+            core.syncConfigure(true, ExReader2Core.SYNC_BACKEND_WEBDAV, "", root, "u", false, false);
+            core.upsertBook(SHA1, "Base", "Auth", "pdf", 500, 1, 1000);
+            String noteId = core.addAnnotation(key, ExReader2Core.KIND_HIGHLIGHT, 0, 0, 1, 4,
+                    "q", "Before sync", 0, 1000);
+            // Concurrent edit happens while network call is in flight (holder->mutex unlocked).
+            ExReader2Core.DavTransport concurrent = new ExReader2Core.DavTransport() {
+                @Override public String propfind(String rootUrl) {
+                    require(core.updateAnnotation(noteId, 4, "Concurrent local edit", 1500),
+                            "concurrent edit must not deadlock");
+                    return "";
+                }
+                @Override public String getSnapshot(String rootUrl, String deviceId) { return null; }
+                @Override public void putSnapshot(String rootUrl, String deviceId, String json) { }
+            };
+            ExReader2Core.SyncReport ok = core.syncRunDav(root, "u", concurrent, 2000, false);
+            require(ok.ok, "sync with concurrent edit ok: " + ok.error);
+            require("Concurrent local edit".equals(core.snapshot().annotationsFor(key).get(0).note),
+                    "concurrent local edit must be preserved");
+
+            // Cancellation aborts cleanly without changing baseline sequence.
+            long seqBefore = core.syncStatus().seq;
+            ExReader2Core.DavTransport cancelling = new ExReader2Core.DavTransport() {
+                @Override public String propfind(String rootUrl) {
+                    core.syncCancel();
+                    return "";
+                }
+                @Override public String getSnapshot(String rootUrl, String deviceId) { return null; }
+                @Override public void putSnapshot(String rootUrl, String deviceId, String json) { }
+            };
+            ExReader2Core.SyncReport cancelled = core.syncRunDav(root, "u", cancelling, 2500, false);
+            require(!cancelled.ok && cancelled.cancelled, "cancel must report cancelled");
+            require(core.syncStatus().seq == seqBefore, "cancel must not advance sync seq");
+        }
+    }
+
+    private void syncDisconnectForgetAndCredentialBinding() throws Exception {
+        File dir = newDirectory("sync-forget");
+        String key = "txt:" + SHA2;
+        String root = "https://dav.example.com/books/";
+        try (ExReader2Core core = new ExReader2Core(dir)) {
+            core.upsertBook(SHA2, "Keep Me", "Author", "txt", 123, 1, 1000);
+            core.addAnnotation(key, ExReader2Core.KIND_PAGE_NOTE, 0, 0, 0, 0, "", "Keep note", 0, 1100);
+            ExReader2Core.SyncStatus configured = core.syncConfigure(
+                    true, ExReader2Core.SYNC_BACKEND_WEBDAV, "", root, "alice", false, false);
+            String accountA = configured.accountId;
+            // Changing username or endpoint must rotate accountId.
+            ExReader2Core.SyncStatus rotated = core.syncConfigure(
+                    true, ExReader2Core.SYNC_BACKEND_WEBDAV, "", root, "bob", false, false);
+            require(!accountA.equals(rotated.accountId),
+                    "changing username must rotate bound accountId");
+
+            V2SyncCredentials creds = new V2SyncCredentials(context);
+            requireThrows(() -> V2SyncCredentials.buildBasicAuth("bad:user", "x".toCharArray()),
+                    "username with colon rejected");
+            byte[] secret = V2SyncCredentials.buildBasicAuth("bob", "secret".toCharArray());
+            try {
+                require(creds.save(rotated.accountId, root, "bob", secret, false) == 0,
+                        "in-memory save ok");
+                byte[] loaded = creds.load(rotated.accountId, root, "bob");
+                require(Arrays.equals(secret, loaded), "memory secret loaded for matching binding");
+                Arrays.fill(loaded, (byte) 0);
+                requireThrows(() -> creds.load(rotated.accountId, root, "alice"),
+                        "secret must not be returned for different username");
+                requireThrows(() -> creds.load(rotated.accountId, "https://other.example.com/", "bob"),
+                        "secret must not be returned for different endpoint");
+                creds.forget(rotated.accountId);
+            } finally {
+                Arrays.fill(secret, (byte) 0);
+            }
+
+            ExReader2Core.SyncStatus after = core.syncDisconnect();
+            require(!after.enabled && after.backend == ExReader2Core.SYNC_BACKEND_NONE
+                    && after.webdavUrl.isEmpty() && after.username.isEmpty()
+                    && !after.hasStoredCredential && after.seq == 0,
+                    "disconnect must forget sync config and state");
+            require(core.snapshot().books.containsKey(key)
+                    && core.snapshot().annotationsFor(key).size() == 1,
+                    "disconnect must preserve local books and annotations");
         }
     }
 }

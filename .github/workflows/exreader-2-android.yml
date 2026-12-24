@@ -5,6 +5,7 @@ on:
     branches: [codex/desktop-2.0]
     paths:
       - 'apps/reader/clients2/**'
+      - 'apps/reader/portable-sync2/**'
       - 'apps/reader/store/**'
       - 'apps/reader/commands/**'
       - 'apps/reader/revisions/**'
@@ -132,6 +133,18 @@ jobs:
             2>&1 | tee "$ws/logs/core-build.log"
           ctest --test-dir "$ws/core-tests" --output-on-failure \
             2>&1 | tee "$ws/logs/core-tests.log"
+
+      - name: Build and run portable C++20 cross-device sync tests
+        run: |
+          set -euo pipefail
+          ws="$PWD/build/exreader-2"
+          mkdir -p "$ws/logs"
+          cmake -S apps/reader/portable-sync2 -B "$ws/portable-sync2-tests" -DCMAKE_BUILD_TYPE=Release \
+            2>&1 | tee "$ws/logs/portable-sync2-configure.log"
+          cmake --build "$ws/portable-sync2-tests" --parallel 4 \
+            2>&1 | tee "$ws/logs/portable-sync2-build.log"
+          ctest --test-dir "$ws/portable-sync2-tests" --output-on-failure \
+            2>&1 | tee "$ws/logs/portable-sync2-tests.log"
 
       - name: Build SDK, product modules and JNI libraries for x86_64 and arm64-v8a
         run: |

@@ -95,6 +95,7 @@ public final class ExReader2Activity extends Activity
     private static final String PREFS = "exreader2";
     private static final int REQUEST_IMPORT = 1201;
     private static final int REQUEST_CREATE = 1202;
+    private static final int REQUEST_IMPORT_SYNC = 1203;
     private static final String DOWNLOADS_URI =
             "content://com.android.externalstorage.documents/document/primary%3ADownload";
     private static final String[] THEME_NAMES = {"纸感", "日间", "护眼", "夜间", "跟随系统"};
@@ -122,7 +123,7 @@ public final class ExReader2Activity extends Activity
     private V2ImportManager imports;
     private V2ShelfAdapter adapter;
 
-    private FrameLayout root;
+    private FrameLayout root, sortSlot;
     private LinearLayout shelfPanel, readerPanel, filterRow, selectionBar, readerActions;
     private GridView bookGrid;
     private LinearLayout emptyState;
@@ -166,6 +167,10 @@ public final class ExReader2Activity extends Activity
     private SearchPanel searchPanel;
     private NavigationPanel navigationPanel;
     private SyncPanel syncPanel;
+    private V2SyncDialog v2SyncDialog;
+    private V2SyncCredentials syncCredentials;
+    private ExecutorService syncExecutor;
+    private volatile boolean syncBusy;
 
     // Operation state.
     private long generation;
@@ -237,6 +242,35 @@ public final class ExReader2Activity extends Activity
         searchPanel = new SearchPanel(this, this);
         navigationPanel = new NavigationPanel(this, this);
         if (BuildConfig.READER_SYNC) syncPanel = new SyncPanel(this, this);
+        syncCredentials = new V2SyncCredentials(getApplicationContext());
+        syncExecutor = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "exr2-sync-worker");
+            thread.setDaemon(true);
+            return thread;
+        });
+        v2SyncDialog = new V2SyncDialog(this, new V2SyncDialog.Host() {
+            @Override public ExReader2Core core() { return core; }
+            @Override public boolean saveHistoryEnabled() {
+                ExReader2Core.Snapshot s = snapshot;
+                return s == null || s.settings.saveHistory;
+            }
+            @Override public V2SyncCredentials credentials() { return syncCredentials; }
+            @Override public void runSyncWork(String label, Runnable task) {
+                executeSyncWork(label, task);
+            }
+            @Override public void cancelActiveSync() {
+                if (core != null) core.syncCancel();
+                if (v2SyncDialog != null) v2SyncDialog.cancelTransport();
+                setShelfStatus("正在取消同步…");
+            }
+            @Override public void exportOfflineSnapshot() { exportSyncSnapshotViaSaf(); }
+            @Override public void importOfflineSnapshot() { importSyncSnapshotViaSaf(); }
+            @Override public void openLegacyCloudSync() {
+                if (syncPanel != null) syncPanel.show();
+                else setShelfStatus("当前构建未包含旧版云盘书库模块");
+            }
+            @Override public boolean hasLegacyCloudSync() { return syncPanel != null; }
+        });
         worker = Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "exr2-client-worker");
             thread.setDaemon(true);
@@ -278,6 +312,7 @@ public final class ExReader2Activity extends Activity
 
     private void bindViews() {
         root = findViewById(R.id.ex2_root);
+        sortSlot = findViewById(R.id.ex2_sort_slot);
         shelfPanel = findViewById(R.id.ex2_shelf_panel);
         readerPanel = findViewById(R.id.ex2_reader_panel);
         filterRow = findViewById(R.id.ex2_filter_row);
@@ -349,7 +384,7 @@ public final class ExReader2Activity extends Activity
             chip.setContentDescription("筛选：" + names[i]);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, V2Ui.dp(this, 34f));
-            params.setMargins(0, 0, V2Ui.dp(this, 8f), 0);
+            params.setMargins(0, 0, V2Ui.dp(this, 6f), 0);
             filterRow.addView(chip, params);
             chip.setOnClickListener(v -> {
                 if (shelfFilter == value) return;
@@ -360,12 +395,20 @@ public final class ExReader2Activity extends Activity
             filterChips.add(chip);
         }
         sortChip = new TextView(this);
-        sortChip.setTextSize(13f);
+        sortChip.setTextSize(12.5f);
+        sortChip.setMaxLines(1);
+        sortChip.setEllipsize(android.text.TextUtils.TruncateAt.END);
         sortChip.setContentDescription("排序方式");
-        LinearLayout.LayoutParams sortParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, V2Ui.dp(this, 34f));
-        sortParams.setMargins(V2Ui.dp(this, 10f), 0, 0, 0);
-        filterRow.addView(sortChip, sortParams);
+        if (sortSlot != null) {
+            sortSlot.removeAllViews();
+            sortSlot.addView(sortChip, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, V2Ui.dp(this, 32f)));
+        } else {
+            LinearLayout.LayoutParams sortParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, V2Ui.dp(this, 34f));
+            sortParams.setMargins(V2Ui.dp(this, 10f), 0, 0, 0);
+            filterRow.addView(sortChip, sortParams);
+        }
         sortChip.setOnClickListener(v -> showSortDialog());
         updateSortChip();
         styleFilterChips();
@@ -377,9 +420,12 @@ public final class ExReader2Activity extends Activity
             boolean active = i == shelfFilter;
             if (active) V2Ui.pill(chip, colorForeground, colorBackground, 0);
             else V2Ui.pill(chip, V2Ui.alpha(colorForeground, 18), colorForeground, 0);
+            chip.setPadding(V2Ui.dp(this, 12f), 0, V2Ui.dp(this, 12f), 0);
         }
         if (sortChip != null) {
             V2Ui.pill(sortChip, V2Ui.alpha(colorTeal, themeDark ? 54 : 28), colorForeground, 0);
+            sortChip.setPadding(V2Ui.dp(this, 11f), 0, V2Ui.dp(this, 11f), 0);
+            sortChip.setMinHeight(V2Ui.dp(this, 32f));
             updateSortChip();
         }
     }
@@ -418,7 +464,7 @@ public final class ExReader2Activity extends Activity
         chip.setOnClickListener(click);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, V2Ui.dp(this, 38f));
-        params.setMargins(0, 0, V2Ui.dp(this, 5f), 0);
+        params.setMargins(0, 0, V2Ui.dp(this, 6f), 0);
         readerActions.addView(chip, params);
         return chip;
     }
@@ -444,7 +490,7 @@ public final class ExReader2Activity extends Activity
         for (TextView chip : chips) {
             if (chip == null) continue;
             V2Ui.pill(chip, V2Ui.alpha(colorForeground, themeDark ? 26 : 16), colorForeground, 0);
-            chip.setPadding(V2Ui.dp(this, 8f), 0, V2Ui.dp(this, 8f), 0);
+            chip.setPadding(V2Ui.dp(this, 10f), 0, V2Ui.dp(this, 10f), 0);
         }
     }
 
@@ -461,10 +507,7 @@ public final class ExReader2Activity extends Activity
             if (!pageBusy) startImport();
         });
         statsButton.setOnClickListener(v -> openStats());
-        syncButton.setOnClickListener(v -> {
-            if (syncPanel != null) syncPanel.show();
-            else setShelfStatus("当前构建未包含同步模块");
-        });
+        syncButton.setOnClickListener(v -> openCrossDeviceSync());
         moreButton.setOnClickListener(v -> showShelfMoreMenu());
         backButton.setOnClickListener(v -> leaveReader());
         typographyButton.setOnClickListener(v -> {
@@ -545,6 +588,15 @@ public final class ExReader2Activity extends Activity
         if (searchPanel != null) searchPanel.close();
         if (navigationPanel != null) navigationPanel.close();
         if (syncPanel != null) syncPanel.close();
+        if (v2SyncDialog != null) {
+            v2SyncDialog.cancelTransport();
+            v2SyncDialog.dismiss();
+        }
+        if (syncCredentials != null) syncCredentials.clearMemory();
+        if (core != null) core.syncCancel();
+        final ExecutorService syncSvc = syncExecutor;
+        syncExecutor = null;
+        if (syncSvc != null) syncSvc.shutdownNow();
         if (imports != null) imports.detach(this);
         if (activeTask != null) activeTask.cancel();
         ++generation;
@@ -600,11 +652,19 @@ public final class ExReader2Activity extends Activity
     }
 
     private void setShelfStatus(String text) {
-        if (shelfStatus != null) shelfStatus.setText(text == null ? "" : text);
+        String value = text == null ? "" : text;
+        if (shelfStatus != null) {
+            shelfStatus.setText(value);
+            shelfStatus.setTooltipText(value.isEmpty() ? null : value);
+        }
     }
 
     private void setReaderStatus(String text) {
-        if (readerStatus != null) readerStatus.setText(text == null ? "" : text);
+        String value = text == null ? "" : text;
+        if (readerStatus != null) {
+            readerStatus.setText(value);
+            readerStatus.setTooltipText(value.isEmpty() ? null : value);
+        }
     }
 
     int systemDark() {
@@ -1015,8 +1075,12 @@ public final class ExReader2Activity extends Activity
     private void showPrivacy() {
         new AlertDialog.Builder(this).setTitle("隐私与本地数据")
                 .setMessage("默认完全离线：启动、导入、阅读、排版、批注、统计、朗读和导出都不会自动联网。\n\n"
-                        + "唯一可能访问网络的功能是“同步”：只有你自己打开同步并点击“立即同步”时才会连接你填写的 HTTPS WebDAV 地址；"
-                        + "密码只保存在 Android Keystore 保护的凭据存储中，不写入日志或普通配置。\n\n"
+                        + "跨设备阅读记录同步（兼容 Windows 2.0 设备快照 schema v2）为显式授权功能："
+                        + "仅在你明确勾选同意并主动点击同步后才会连接你填写的 HTTPS WebDAV 地址（拒绝重定向）；"
+                        + "也可以完全离线通过系统文件选择器导出/导入快照文件。\n"
+                        + "绝不上传书籍原文件、本地路径、文件名或密码；受限复制批注摘录自动脱敏。"
+                        + "WebDAV 凭据与地址和用户名绑定，仅经 Android Keystore 保护保存或仅本次内存使用。"
+                        + "旧版云盘书库与原件共享保持为独立可选入口。\n\n"
                         + "移除书架中的书籍只会删除书库索引及该书书签/批注记录；应用私有目录中的导入原件可由“导出原件”另存。")
                 .setPositiveButton("知道了", null).show();
     }
@@ -1062,6 +1126,14 @@ public final class ExReader2Activity extends Activity
                 return;
             }
             imports.submit(data);
+            return;
+        }
+        if (requestCode == REQUEST_IMPORT_SYNC) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                setShelfStatus("已取消导入快照");
+                return;
+            }
+            handleSyncSnapshotImportUri(data.getData());
             return;
         }
         if (requestCode == REQUEST_CREATE) {
@@ -1441,6 +1513,7 @@ public final class ExReader2Activity extends Activity
         final long token = generation;
         readerView.setPage(null);
         readerTitle.setText(selected.title);
+        readerTitle.setTooltipText(selected.title);
         readerSubtitle.setText(selected.format.toUpperCase(Locale.ROOT));
         readerEmpty.setText("正在打开《" + selected.title + "》…");
         readerEmpty.setVisibility(View.VISIBLE);
@@ -1607,6 +1680,7 @@ public final class ExReader2Activity extends Activity
     private void updatePageChrome() {
         if (current == null) return;
         readerTitle.setText(activeBookTitle);
+        readerTitle.setTooltipText(activeBookTitle);
         boolean comic = "cbz".equals(activeBookFormat);
         boolean fixed = current.fixed;
         String kind = fixed ? "固定版式" : "流式排版";
@@ -2377,13 +2451,29 @@ public final class ExReader2Activity extends Activity
         list.setOnItemLongClickListener((parent, view, position, id) -> {
             if (position < 0 || position >= items.size()) return true;
             final ExReader2Core.Annotation target = items.get(position);
-            new AlertDialog.Builder(this).setTitle("删除这条记录？")
+            AlertDialog.Builder confirm = new AlertDialog.Builder(this).setTitle("删除这条记录？")
                     .setMessage(annotationRow(target))
                     .setPositiveButton("删除", (d, w) -> {
                         dialog.dismiss();
                         deleteAnnotation(target);
                     })
-                    .setNegativeButton("取消", null).show();
+                    .setNegativeButton("取消", null);
+            if (!target.quote.isEmpty()) {
+                confirm.setNeutralButton("脱敏摘录", (d, w) -> {
+                    if (worker == null || core == null) return;
+                    worker.execute(() -> {
+                        try {
+                            core.setAnnotationRedacted(target.id, true);
+                            ExReader2Core.Snapshot updated = core.snapshot();
+                            snapshot = updated;
+                            postUi(() -> setReaderStatus("已脱敏该条批注摘录（同步不上传原文）"));
+                        } catch (Throwable error) {
+                            postUi(() -> setReaderStatus("脱敏失败：" + errorText(error)));
+                        }
+                    });
+                });
+            }
+            confirm.show();
             return true;
         });
         dialog.show();
@@ -3026,6 +3116,7 @@ public final class ExReader2Activity extends Activity
                                     activeBookTitle = fresh.title;
                                     currentCoreBook = fresh;
                                     readerTitle.setText(fresh.title);
+                                    readerTitle.setTooltipText(fresh.title);
                                 }
                                 if (!readerVisible) loadShelf(shelfQuery);
                                 setGlobalStatus("书籍信息已更新");
@@ -3421,6 +3512,162 @@ public final class ExReader2Activity extends Activity
             try { navigation.close(); } catch (Throwable ignored) { }
             navigation = null;
         }
+    }
+
+    // ---- Opt-in Cross-Device Sync v2 (Windows Desktop 2.0 compatible) -------------------------
+
+    private void openCrossDeviceSync() {
+        if (core == null || syncExecutor == null || v2SyncDialog == null) {
+            setShelfStatus("书库尚未就绪，请稍后再试");
+            return;
+        }
+        syncExecutor.execute(() -> {
+            ExReader2Core.SyncStatus status = null;
+            try {
+                status = core.syncStatus();
+            } catch (Throwable error) {
+                Log.w(TAG, "sync status unavailable", error);
+            }
+            final ExReader2Core.SyncStatus resolved = status;
+            postUi(() -> v2SyncDialog.show(resolved, syncBusy));
+        });
+    }
+
+    private void executeSyncWork(String label, Runnable task) {
+        if (syncExecutor == null || syncBusy) return;
+        syncBusy = true;
+        if (v2SyncDialog != null && v2SyncDialog.isShowing()) {
+            syncExecutor.execute(() -> {
+                ExReader2Core.SyncStatus before = null;
+                try {
+                    if (core != null) before = core.syncStatus();
+                } catch (Throwable ignored) { }
+                final ExReader2Core.SyncStatus shown = before;
+                postUi(() -> {
+                    if (v2SyncDialog != null) v2SyncDialog.render(shown, true);
+                });
+                Throwable failure = null;
+                try {
+                    task.run();
+                } catch (Throwable error) {
+                    failure = error;
+                } finally {
+                    syncBusy = false;
+                }
+                ExReader2Core.SyncStatus after = null;
+                ExReader2Core.Snapshot refreshed = null;
+                try {
+                    if (core != null) {
+                        after = core.syncStatus();
+                        refreshed = core.snapshot();
+                        snapshot = refreshed;
+                    }
+                } catch (Throwable ignored) { }
+                final ExReader2Core.SyncStatus finalStatus = after;
+                final ExReader2Core.Snapshot finalSnap = refreshed;
+                final Throwable finalFailure = failure;
+                postUi(() -> {
+                    if (finalSnap != null) {
+                        onCoreSnapshotOnUi(finalSnap);
+                        if (!readerVisible) loadShelf(shelfQuery);
+                    }
+                    if (v2SyncDialog != null) v2SyncDialog.render(finalStatus, false);
+                    if (finalFailure != null) {
+                        setShelfStatus("同步失败：" + errorText(finalFailure));
+                    } else if (finalStatus != null && !finalStatus.lastError.isEmpty()) {
+                        setShelfStatus(finalStatus.lastError);
+                    } else if (finalStatus != null && !finalStatus.lastSummary.isEmpty()) {
+                        setShelfStatus(finalStatus.lastSummary);
+                    }
+                });
+            });
+            return;
+        }
+        syncExecutor.execute(() -> {
+            Throwable failure = null;
+            try {
+                task.run();
+            } catch (Throwable error) {
+                failure = error;
+            } finally {
+                syncBusy = false;
+            }
+            ExReader2Core.SyncStatus after = null;
+            ExReader2Core.Snapshot refreshed = null;
+            try {
+                if (core != null) {
+                    after = core.syncStatus();
+                    refreshed = core.snapshot();
+                    snapshot = refreshed;
+                }
+            } catch (Throwable ignored) { }
+            final ExReader2Core.SyncStatus finalStatus = after;
+            final ExReader2Core.Snapshot finalSnap = refreshed;
+            final Throwable finalFailure = failure;
+            postUi(() -> {
+                if (finalSnap != null) {
+                    onCoreSnapshotOnUi(finalSnap);
+                    if (!readerVisible) loadShelf(shelfQuery);
+                }
+                if (v2SyncDialog != null) v2SyncDialog.render(finalStatus, false);
+                if (finalFailure != null) {
+                    setShelfStatus("同步操作（" + label + "）失败：" + errorText(finalFailure));
+                }
+            });
+        });
+    }
+
+    private void exportSyncSnapshotViaSaf() {
+        if (core == null || syncExecutor == null) return;
+        syncExecutor.execute(() -> {
+            try {
+                String json = core.syncExportSnapshot(System.currentTimeMillis());
+                File file = writeExportFile(json, "exreader-sync-snapshot.json");
+                postUi(() -> launchSaveDocument(file, "exreader-sync-snapshot.json",
+                        "application/json"));
+            } catch (Throwable error) {
+                postUi(() -> setShelfStatus("导出快照失败：" + errorText(error)));
+            }
+        });
+    }
+
+    private void importSyncSnapshotViaSaf() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain"});
+        try {
+            startActivityForResult(intent, REQUEST_IMPORT_SYNC);
+        } catch (ActivityNotFoundException error) {
+            setShelfStatus("系统没有可用的文件选择器");
+        }
+    }
+
+    private void handleSyncSnapshotImportUri(final Uri uri) {
+        if (core == null || syncExecutor == null) return;
+        executeSyncWork("import-snapshot", () -> {
+            final int maxBytes = 8 * 1024 * 1024;
+            try (InputStream input = getContentResolver().openInputStream(uri);
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                if (input == null) throw new IOException("无法打开所选快照文件");
+                byte[] buffer = new byte[16384];
+                int total = 0;
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    total += read;
+                    if (total > maxBytes) throw new IOException("快照文件超过 8 MiB 上限");
+                    output.write(buffer, 0, read);
+                }
+                String raw = new String(output.toByteArray(), StandardCharsets.UTF_8);
+                ExReader2Core.SyncReport report = core.syncImportSnapshot(
+                        raw, System.currentTimeMillis());
+                if (!report.ok) {
+                    throw new IOException(report.error.isEmpty() ? "快照无效" : report.error);
+                }
+            } catch (IOException error) {
+                throw new IllegalStateException(error.getMessage(), error);
+            }
+        });
     }
 
     // ---- Opt-in WebDAV sync -------------------------------------------------------------------

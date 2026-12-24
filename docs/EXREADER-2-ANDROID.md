@@ -14,7 +14,11 @@
 - 排版：纸感/日间/护眼/夜间/跟随系统，TXT/EPUB 整页主题（SDK 3.41/3.42），字号、行距、段距、页边距、翻页方向、原始配色、保存阅读历史开关；流式设置切换通过 SDK reading capture/resolve 保持精确位置。
 - 选字与批注：ReaderView 真实文本层选择、复制、五色高亮、笔记、书签、页面笔记、批注列表跳转/删除、Markdown 与 JSON 导出（先写私有文件，再通过系统 CREATE_DOCUMENT 另存）。
 - 统计：本地聚合今日/累计/最近 7 天/翻页/连续天数/达标与每日目标、7 日柱状图、Markdown/JSON 导出、清空；统计不含正文、批注、搜索词或路径。
-- 同步与隐私：同步为显式 opt-in WebDAV（HTTPS），凭据经 Android Keystore 保存；默认完全离线。
+- 同步与隐私：默认完全离线。跨设备阅读记录同步（`V2SyncDialog` / `V2DavTransport` / `V2SyncCredentials`）直连可移植 C++20 `apps/reader/portable-sync2` 核心，兼容 Windows Desktop 2.0 设备快照协议（`schema = 2`）：
+  - 需明确勾选同意后才启用；非回环端点强制 HTTPS、禁用重定向/代理/Cookie/自动重试，凭据严格绑定 `(endpoint, username)` 并经 Android Keystore（`CredentialStore`）保存或仅本次内存使用；
+  - 支持固定页进度与书签、元数据、高亮/笔记/页面笔记、删除墓碑、重复引用锚点、受限复制摘录单向粘性脱敏（`quoteRedacted`）、`saveHistory=false` 历史退出、并发编辑保护、取消、冲突保留与断开清除；Windows 独有字段（视图参数、流式位置与书签、系列/标签、多段 `spans`/`rects`/上下文）在基线 `sync_snapshot.json` 中无损保留；
+  - 提供完全离线的 SAF 快照导出/导入与本地文件夹同步；旧版云盘书库/原件共享保持为独立可选入口（“旧版云盘书库（可选）”）。
+  - 绝不上传书籍原文件、本地路径、文件名或密码；debug 构建的 `src/debug/res/xml/network_security_config.xml` 仅对 `127.0.0.1` / `localhost` 允许本地回环测试夹具，release 构建无此例外。
 - 无障碍与系统集成：ReaderView 原有虚拟文本节点；全屏沉浸模式；系统 TTS 朗读当前页；跟随系统深色。
 
 ## 构建与 CI
@@ -32,7 +36,7 @@
    - 用 `adb install -r -t` 安装 production app 与契约测试 APK，并用 `pm path` / `pm list instrumentation` 确认两个包以及 `org.exreader.host.test/org.exreader.host.ExReader2ContractTest` instrumentation 真正注册；随后先跑 `org.exreader.host.ExReader2ContractTest`（真实 JNI、持久化、损坏备份、统计隐私、漫画裁边/跨页），拉取契约报告（外部目录拉取失败时回退 `run-as` 读取应用内部私有报告）。
    - 安装 `client2test` UI 驱动与测试 APK，同样确认包和 `AndroidJUnitRunner` 注册；清空应用数据，将仓库 fixtures（`EXReader-Guide.pdf` / `EXReader-Story.epub` / `EXReader-Comic.cbz` / `EXReader-Text.txt`）推送到 `/sdcard/Download` 并逐文件校验设备端 SHA-256。
    - 再跑 `org.exreader.host.client2test.ExReader2WalkthroughTest`，真实系统文件选择器导入 fixtures，驱动阅读、搜索、目录、主题、选字、高亮、笔记、导出、漫画跨页、统计/同步/说明对话框、强制停止后恢复页面，并保存截图；传入本次运行的 `GITHUB_SHA` / `GITHUB_RUN_ID` / `GITHUB_RUN_ATTEMPT` 绑定报告来源。
-   - 校验全部使用 Bash + jq（不新增 Python 校验代码）：instrumentation 退出码与 `INSTRUMENTATION_CODE: -1`；契约报告 `passed=true`、`failedCount=0`、`checks>=8` 且全部通过；UI 报告 `passed=true`、`failed=0`、`total>=10`、`passed==total`、10 个必需 case 全通过、API 34 模拟器以及 source/run/attempt 与当前 GitHub 运行一致；至少 8 张有效 PNG 截图（大于 1000 字节且 PNG 签名正确，报告列出的截图均存在）；私有 Markdown/JSON 批注导出和原件导出内容。任一门禁失败即非零退出。
+   - 校验全部使用 Bash + jq（不新增 Python 校验代码）：instrumentation 退出码与 `INSTRUMENTATION_CODE: -1`；契约报告 `passed=true`、`failedCount=0`、`checks>=15`（含 8 项核心契约与 7 项跨设备同步/回环 WebDAV/Windows 快照互通/冲突/脱敏/取消/断开测试）且全部通过；UI 报告 `passed=true`、`failed=0`、`total>=10`、`passed==total`、10 个必需 case 全通过、API 34 模拟器以及 source/run/attempt 与当前 GitHub 运行一致；至少 8 张有效 PNG 截图（大于 1000 字节且 PNG 签名正确，报告列出的截图均存在）；私有 Markdown/JSON 批注导出和原件导出内容。任一门禁失败即非零退出。
 
 ### 产物与签名
 
@@ -63,6 +67,7 @@
 
 - 受保护/加密文档、扫描版 PDF 的 OCR、CBZ 文字搜索/选字、PDF/CBZ 整页主题重排：不支持；界面会给出中文说明。
 - 旧 `MainActivity` 的书架/设置不自动迁移到 2.0 书架；2.0 导入的书籍由 2.0 入口管理。
-- 同步为显式手动 WebDAV；CI 不连接真实云盘，只验证控制器绑定与离线对话框。
+- 同步为显式手动授权：支持 Windows 2.0 兼容的 HTTPS WebDAV 设备快照、本地文件夹同步与完全离线 SAF 快照导入/导出；CI 不连接真实云盘，仅验证本地 `127.0.0.1` 回环 WebDAV 夹具（含重定向与 XXE 拒绝）、双隔离档案文件夹互通、Windows 快照字段保留及离线对话框。
+- 受限复制摘录脱敏当前通过 `sync-local-meta.txt` 持久化 `quoteRedacted` ID 并清理本地 `quote`；流式位置/书签与 `spans`/`rects` 在基线中无损保留但当前 Android `clients2::DataStore` 尚无对应 UI 字段。
 - 朗读依赖设备系统 TTS 引擎；无引擎时给出“系统朗读引擎不可用”状态而不崩溃。
 - CI 仅验证 x86_64 模拟器运行；arm64 产物验证 ABI 打包与 native 库存在，真机运行需发布方签名后验证。

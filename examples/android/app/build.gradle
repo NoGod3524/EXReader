@@ -163,4 +163,5 @@ dependencies {
     implementation project(':webdav')
     implementation project(':credentials')
     implementation project(':importentry')
+    implementation('com.squareup.okhttp3:okhttp:4.12.0') { version { strictly '4.12.0' } }
 }

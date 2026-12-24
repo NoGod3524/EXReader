@@ -319,7 +319,7 @@ elif ! jq -e '
   (.passed == true)
   and (.failedCount == 0)
   and ((.checks | type) == "array")
-  and ((.checks | length) >= 8)
+  and ((.checks | length) >= 15)
   and ([.checks[].passed] | all(.[]; . == true))
 ' "${CONTRACT_REPORT}" >/dev/null; then
   record_failure "contract report failed"

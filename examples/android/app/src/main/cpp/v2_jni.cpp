@@ -4,13 +4,19 @@
 // existing reviewed host bridge; this library owns only client feature logic.
 #include <jni.h>
 #include <exreader2/client_core.h>
+#include <exreader2/clients2_sync_adapter.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -22,13 +28,21 @@ using exreader2::Book;
 using exreader2::DataStore;
 using exreader2::ReaderSettings;
 using exreader2::StatsStore;
+namespace psync = exreader2::sync;
 
 struct Holder {
   std::mutex mutex;
-  explicit Holder(const std::string &directory)
-      : store(directory), stats(directory) {}
+  std::mutex syncMutex;
+  std::atomic<uint64_t> syncEpoch{1};
+  std::atomic<bool> syncCancel{false};
+  std::string directory;
+  explicit Holder(const std::string &dir)
+      : directory(dir), store(dir), stats(dir), syncStore(dir) {}
   DataStore store;
   StatsStore stats;
+  psync::PortableSyncStore syncStore;
+  std::set<std::string> redactedAnnotationIds;
+  std::set<std::string> editedMetaBookKeys;
 };
 
 std::mutex registryMutex;
@@ -57,14 +71,14 @@ std::shared_ptr<Holder> holderFor(JNIEnv *env, jlong handle) {
   return found->second;
 }
 
-bool inputString(JNIEnv *env, jstring input, std::string &out) {
+bool inputStringBounded(JNIEnv *env, jstring input, jsize maxUtf16Units, std::string &out) {
   out.clear();
   if (!input) {
     throwArgument(env, "缺少字符串参数");
     return false;
   }
   jsize length = env->GetStringLength(input);
-  if (length > 512 * 1024) {
+  if (length > maxUtf16Units) {
     throwArgument(env, "文本参数过长");
     return false;
   }
@@ -113,6 +127,18 @@ bool inputString(JNIEnv *env, jstring input, std::string &out) {
     return false;
   }
   return true;
+}
+
+bool inputString(JNIEnv *env, jstring input, std::string &out) {
+  return inputStringBounded(env, input, 512 * 1024, out);
+}
+
+bool inputStringOptional(JNIEnv *env, jstring input, jsize maxUtf16Units, std::string &out) {
+  if (!input) {
+    out.clear();
+    return true;
+  }
+  return inputStringBounded(env, input, maxUtf16Units, out);
 }
 
 jstring outputString(JNIEnv *env, const std::string &text) {
@@ -187,6 +213,337 @@ bool saveBoth(Holder &holder) {
   if (!holder.store.save(&error)) return false;
   return holder.stats.save(&error);
 }
+
+void appendJsonString(std::string &out, const std::string &value) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  out.push_back('"');
+  for (unsigned char c : value) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20u) {
+          out += "\\u00";
+          out.push_back(kHex[(c >> 4) & 0x0fu]);
+          out.push_back(kHex[c & 0x0fu]);
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+        break;
+    }
+  }
+  out.push_back('"');
+}
+
+std::filesystem::path localSyncMetaPath(const Holder &holder) {
+  return std::filesystem::path(holder.directory) / "sync-local-meta.txt";
+}
+
+void loadLocalSyncMeta(Holder &holder) {
+  holder.redactedAnnotationIds.clear();
+  holder.editedMetaBookKeys.clear();
+  std::ifstream in(localSyncMetaPath(holder), std::ios::binary);
+  if (!in.is_open()) return;
+  std::string line;
+  size_t count = 0;
+  while (std::getline(in, line) && count < 20000) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.size() <= 2 || line[1] != ':') continue;
+    std::string val = line.substr(2);
+    if (val.size() > 256 || val.find('\0') != std::string::npos) continue;
+    if (line[0] == 'R' && psync::isValidSyncNoteId(val)) {
+      holder.redactedAnnotationIds.insert(std::move(val));
+      ++count;
+    } else if (line[0] == 'M' && DataStore::validBookKey(val)) {
+      holder.editedMetaBookKeys.insert(std::move(val));
+      ++count;
+    }
+  }
+}
+
+bool saveLocalSyncMeta(const Holder &holder) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::path target = localSyncMetaPath(holder);
+  fs::create_directories(target.parent_path(), ec);
+  fs::path temp = target;
+  temp += ".tmp";
+  {
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return false;
+    for (const auto &id : holder.redactedAnnotationIds) {
+      if (id.find_first_of("\r\n\0", 0, 3) != std::string::npos) continue;
+      out << "R:" << id << "\n";
+    }
+    for (const auto &key : holder.editedMetaBookKeys) {
+      if (key.find_first_of("\r\n\0", 0, 3) != std::string::npos) continue;
+      out << "M:" << key << "\n";
+    }
+    out.flush();
+    if (!out.good()) {
+      fs::remove(temp, ec);
+      return false;
+    }
+  }
+  fs::rename(temp, target, ec);
+  if (ec) {
+    fs::remove(temp, ec);
+    return false;
+  }
+  return true;
+}
+
+std::string syncStatusJson(const Holder &holder) {
+  const auto &cfg = holder.syncStore.config;
+  std::string out;
+  out.reserve(512);
+  out += "{\"enabled\":";
+  out += cfg.enabled ? "true" : "false";
+  out += ",\"backend\":" + std::to_string(static_cast<int>(cfg.backend));
+  out += ",\"folderPath\":";
+  appendJsonString(out, cfg.folderPath);
+  out += ",\"webdavUrl\":";
+  appendJsonString(out, psync::redactUrlForDisplay(cfg.webdavUrl));
+  out += ",\"username\":";
+  appendJsonString(out, cfg.username);
+  out += ",\"accountId\":";
+  appendJsonString(out, cfg.accountId);
+  out += ",\"deviceId\":";
+  appendJsonString(out, cfg.deviceId);
+  out += ",\"hasStoredCredential\":";
+  out += cfg.hasStoredCredential ? "true" : "false";
+  out += ",\"seq\":" + std::to_string(holder.syncStore.seq);
+  out += ",\"lastSyncAt\":" + std::to_string(holder.syncStore.lastSyncAt);
+  out += ",\"lastSummary\":";
+  appendJsonString(out, holder.syncStore.lastSummary);
+  out += ",\"lastError\":";
+  appendJsonString(out, holder.syncStore.lastError);
+  out += ",\"baselineBookCount\":" + std::to_string(holder.syncStore.baseline.books.size());
+  out += ",\"redactedCount\":" + std::to_string(holder.redactedAnnotationIds.size());
+  out += ",\"editedMetaCount\":" + std::to_string(holder.editedMetaBookKeys.size());
+  out += ",\"conflicts\":[";
+  for (size_t i = 0; i < holder.syncStore.conflicts.size(); ++i) {
+    if (i > 0) out.push_back(',');
+    const auto &c = holder.syncStore.conflicts[i];
+    out += "{\"bookId\":";
+    appendJsonString(out, c.bookId);
+    out += ",\"itemId\":";
+    appendJsonString(out, c.itemId);
+    out += ",\"kind\":";
+    appendJsonString(out, c.kind);
+    out += ",\"winnerUpdatedAt\":" + std::to_string(c.winnerUpdatedAt);
+    out += ",\"winnerDeviceId\":";
+    appendJsonString(out, c.winnerDeviceId);
+    out += ",\"loserUpdatedAt\":" + std::to_string(c.loserUpdatedAt);
+    out += ",\"loserDeviceId\":";
+    appendJsonString(out, c.loserDeviceId);
+    out += ",\"loserColor\":";
+    appendJsonString(out, psync::noteColorSlug(c.loserColor));
+    out += ",\"loserText\":";
+    appendJsonString(out, c.loserText);
+    out += ",\"detectedAt\":" + std::to_string(c.detectedAt);
+    out.push_back('}');
+  }
+  out += "]}";
+  return out;
+}
+
+std::string syncReportJson(const psync::SyncReport &r,
+                           const psync::DataStoreApplyReport &a) {
+  std::string out;
+  out.reserve(384);
+  out += "{\"ok\":";
+  out += r.ok ? "true" : "false";
+  out += ",\"cancelled\":";
+  out += r.cancelled ? "true" : "false";
+  out += ",\"uploadedBytes\":" + std::to_string(r.uploadedBytes);
+  out += ",\"remoteDevices\":" + std::to_string(r.remoteDevices);
+  out += ",\"remoteSkipped\":" + std::to_string(r.remoteSkipped);
+  out += ",\"booksPushed\":" + std::to_string(r.booksPushed);
+  out += ",\"booksPulled\":" + std::to_string(r.booksPulled);
+  out += ",\"notesMerged\":" + std::to_string(r.notesMerged);
+  out += ",\"tombstonesApplied\":" + std::to_string(r.tombstonesApplied);
+  out += ",\"conflictsKept\":" + std::to_string(r.conflictsKept);
+  out += ",\"readingUpdated\":" + std::to_string(r.readingUpdated);
+  out += ",\"metaUpdated\":" + std::to_string(r.metaUpdated);
+  out += ",\"completedAt\":" + std::to_string(r.completedAt);
+  out += ",\"summary\":";
+  appendJsonString(out, r.summary);
+  out += ",\"error\":";
+  appendJsonString(out, r.error);
+  out += ",\"apply\":{\"booksUpdated\":" + std::to_string(a.booksUpdated);
+  out += ",\"annotationsAdded\":" + std::to_string(a.annotationsAdded);
+  out += ",\"annotationsUpdated\":" + std::to_string(a.annotationsUpdated);
+  out += ",\"annotationsRemoved\":" + std::to_string(a.annotationsRemoved);
+  out += ",\"bookmarksAdded\":" + std::to_string(a.bookmarksAdded);
+  out += ",\"bookmarksRemoved\":" + std::to_string(a.bookmarksRemoved);
+  out += ",\"keptConcurrent\":" + std::to_string(a.keptConcurrent);
+  out += "}}";
+  return out;
+}
+
+bool effectiveLoopbackAllowed(jboolean requested) {
+#ifdef EXR_CLIENT2_TEST_LOOPBACK
+  return requested == JNI_TRUE;
+#else
+  (void)requested;
+  return false;
+#endif
+}
+
+std::string takeJavaExceptionMessage(JNIEnv *env, const char *fallback) {
+  if (!env->ExceptionCheck()) return fallback;
+  jthrowable err = env->ExceptionOccurred();
+  env->ExceptionClear();
+  std::string out = fallback;
+  if (err) {
+    jclass cls = env->GetObjectClass(err);
+    jmethodID mid = cls ? env->GetMethodID(cls, "getMessage", "()Ljava/lang/String;") : nullptr;
+    if (mid) {
+      auto msg = static_cast<jstring>(env->CallObjectMethod(err, mid));
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+      } else if (msg) {
+        std::string extracted;
+        if (inputStringBounded(env, msg, 4096, extracted) && !extracted.empty()) {
+          out = std::move(extracted);
+        } else if (env->ExceptionCheck()) {
+          env->ExceptionClear();
+        }
+        env->DeleteLocalRef(msg);
+      }
+    }
+    if (cls) env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(err);
+  }
+  return out;
+}
+
+class JniDavTransport final : public psync::DavTransport {
+ public:
+  JniDavTransport(JNIEnv *env, jobject transport, const std::string &rootUrl, bool allowLoopback)
+      : env_(env), transport_(transport), rootUrl_(rootUrl), allowLoopback_(allowLoopback) {
+    cls_ = env_->GetObjectClass(transport_);
+    if (cls_) {
+      propfind_ = env_->GetMethodID(cls_, "propfind", "(Ljava/lang/String;)Ljava/lang/String;");
+      getSnapshot_ = env_->GetMethodID(
+          cls_, "getSnapshot", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+      putSnapshot_ = env_->GetMethodID(
+          cls_, "putSnapshot", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    }
+  }
+
+  ~JniDavTransport() override {
+    if (cls_) env_->DeleteLocalRef(cls_);
+  }
+
+  bool ready() const { return cls_ && propfind_ && getSnapshot_ && putSnapshot_; }
+
+  bool listDevices(std::vector<std::string> &deviceIds, int &skippedOut,
+                   std::string &errorOut) override {
+    deviceIds.clear();
+    skippedOut = 0;
+    if (!ready()) {
+      errorOut = "WebDAV 传输回调不可用。";
+      return false;
+    }
+    jstring jRoot = outputString(env_, rootUrl_);
+    auto jXml = static_cast<jstring>(env_->CallObjectMethod(transport_, propfind_, jRoot));
+    env_->DeleteLocalRef(jRoot);
+    if (env_->ExceptionCheck()) {
+      errorOut = takeJavaExceptionMessage(env_, "读取远端设备列表失败。");
+      return false;
+    }
+    if (!jXml) {
+      return true;
+    }
+    std::string xml;
+    bool okStr = inputStringBounded(
+        env_, jXml, static_cast<jsize>(psync::kMaxDavXmlBytes), xml);
+    env_->DeleteLocalRef(jXml);
+    if (!okStr) {
+      errorOut = takeJavaExceptionMessage(env_, "远端设备列表响应无效或过大。");
+      return false;
+    }
+    if (xml.empty()) return true;
+    return psync::parseDavMultiStatusDeviceIds(
+        xml, rootUrl_, allowLoopback_, deviceIds, skippedOut, errorOut);
+  }
+
+  bool readSnapshot(const std::string &deviceId, std::string &jsonOut,
+                    std::string &errorOut) override {
+    jsonOut.clear();
+    if (!ready()) {
+      errorOut = "WebDAV 传输回调不可用。";
+      return false;
+    }
+    if (!psync::isValidDeviceId(deviceId)) {
+      errorOut = "远端设备 ID 无效。";
+      return false;
+    }
+    jstring jRoot = outputString(env_, rootUrl_);
+    jstring jDev = outputString(env_, deviceId);
+    auto jJson = static_cast<jstring>(
+        env_->CallObjectMethod(transport_, getSnapshot_, jRoot, jDev));
+    env_->DeleteLocalRef(jRoot);
+    env_->DeleteLocalRef(jDev);
+    if (env_->ExceptionCheck()) {
+      errorOut = takeJavaExceptionMessage(env_, "下载远端快照失败。");
+      return false;
+    }
+    if (!jJson) {
+      errorOut = "远端快照不存在。";
+      return false;
+    }
+    bool okStr = inputStringBounded(
+        env_, jJson, static_cast<jsize>(psync::kMaxSyncSnapshotBytes), jsonOut);
+    env_->DeleteLocalRef(jJson);
+    if (!okStr) {
+      errorOut = takeJavaExceptionMessage(env_, "远端快照无效或超过上限。");
+      return false;
+    }
+    return true;
+  }
+
+  bool writeSnapshot(const std::string &deviceId, const std::string &json,
+                     std::string &errorOut) override {
+    if (!ready()) {
+      errorOut = "WebDAV 传输回调不可用。";
+      return false;
+    }
+    if (!psync::isValidDeviceId(deviceId)) {
+      errorOut = "本机设备 ID 无效。";
+      return false;
+    }
+    jstring jRoot = outputString(env_, rootUrl_);
+    jstring jDev = outputString(env_, deviceId);
+    jstring jJson = outputString(env_, json);
+    env_->CallVoidMethod(transport_, putSnapshot_, jRoot, jDev, jJson);
+    env_->DeleteLocalRef(jRoot);
+    env_->DeleteLocalRef(jDev);
+    env_->DeleteLocalRef(jJson);
+    if (env_->ExceptionCheck()) {
+      errorOut = takeJavaExceptionMessage(env_, "上传本机快照失败。");
+      return false;
+    }
+    return true;
+  }
+
+ private:
+  JNIEnv *env_;
+  jobject transport_;
+  std::string rootUrl_;
+  bool allowLoopback_;
+  jclass cls_ = nullptr;
+  jmethodID propfind_ = nullptr;
+  jmethodID getSnapshot_ = nullptr;
+  jmethodID putSnapshot_ = nullptr;
+};
 } // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -212,6 +569,9 @@ Java_org_exreader_host_ExReader2Core_nativeOpen(JNIEnv *env, jclass, jstring dir
       holder->store.load(&error);
       holder->stats.load(&error);
       holder->stats.setGoal(holder->store.settings().dailyGoalMinutes);
+      holder->syncStore.load();
+      holder->syncStore.ensureIdentity();
+      loadLocalSyncMeta(*holder);
     }
     std::lock_guard<std::mutex> lock(registryMutex);
     jlong handle = nextHandle++;
@@ -373,6 +733,8 @@ Java_org_exreader_host_ExReader2Core_nativeUpdateBookMeta(
       return JNI_FALSE;
     std::lock_guard<std::mutex> lock(holder->mutex);
     if (!holder->store.updateBookMeta(bookKey, titleText, authorText)) return JNI_FALSE;
+    holder->editedMetaBookKeys.insert(bookKey);
+    saveLocalSyncMeta(*holder);
     return holder->store.save() ? JNI_TRUE : JNI_FALSE;
   });
 }
@@ -736,5 +1098,451 @@ Java_org_exreader_host_ExReader2Core_nativeDetectFormat(
     exreader2::Format format = exreader2::detectFormat(
         name, mimeText, bytes.empty() ? nullptr : bytes.data(), bytes.size());
     return outputString(env, exreader2::formatId(format));
+  });
+}
+
+// ---- Portable Cross-Device Sync v2 (Windows Desktop 2.0 compatible) -------------------------
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSyncValidateUrl(
+    JNIEnv *env, jclass, jstring rawUrl, jboolean allowLoopbackHttp) {
+  return guarded<jstring>(env, nullptr, [&]() -> jstring {
+    std::string raw;
+    if (!inputString(env, rawUrl, raw)) return nullptr;
+    std::string normalized, error;
+    if (!psync::validateWebDavUrl(raw, effectiveLoopbackAllowed(allowLoopbackHttp),
+                                  normalized, error)) {
+      throwArgument(env, error);
+      return nullptr;
+    }
+    return outputString(env, normalized);
+  });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSyncRedactUrl(
+    JNIEnv *env, jclass, jstring rawUrl) {
+  return guarded<jstring>(env, nullptr, [&]() -> jstring {
+    std::string raw;
+    if (!inputStringOptional(env, rawUrl, 4096, raw)) return nullptr;
+    return outputString(env, psync::redactUrlForDisplay(raw));
+  });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSyncStatus(
+    JNIEnv *env, jclass, jlong handle) {
+  return guarded<jstring>(env, nullptr, [&]() -> jstring {
+    auto holder = holderFor(env, handle);
+    if (!holder) return nullptr;
+    std::string result;
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      result = syncStatusJson(*holder);
+    }
+    return outputString(env, result);
+  });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSyncConfigure(
+    JNIEnv *env, jclass, jlong handle, jboolean enabled, jint backend,
+    jstring folderPath, jstring webdavUrl, jstring username,
+    jboolean hasStoredCredential, jboolean allowLoopbackHttp) {
+  return guarded<jstring>(env, nullptr, [&]() -> jstring {
+    auto holder = holderFor(env, handle);
+    if (!holder) return nullptr;
+    if (backend < 0 || backend > 2) {
+      throwArgument(env, "不支持的同步模式");
+      return nullptr;
+    }
+    std::string folder, url, user;
+    if (!inputStringOptional(env, folderPath, 4096, folder) ||
+        !inputStringOptional(env, webdavUrl, 4096, url) ||
+        !inputStringOptional(env, username, 512, user)) {
+      return nullptr;
+    }
+    if (user.find_first_of("\r\n\0:", 0, 4) != std::string::npos) {
+      throwArgument(env, "用户名包含不支持的字符");
+      return nullptr;
+    }
+    std::string normalizedUrl;
+    if (static_cast<psync::SyncBackend>(backend) == psync::SyncBackend::WebDAV && !url.empty()) {
+      std::string urlErr;
+      if (!psync::validateWebDavUrl(url, effectiveLoopbackAllowed(allowLoopbackHttp),
+                                    normalizedUrl, urlErr)) {
+        throwArgument(env, urlErr);
+        return nullptr;
+      }
+    }
+    std::string result;
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      auto &cfg = holder->syncStore.config;
+      bool endpointChanged = (cfg.backend != static_cast<psync::SyncBackend>(backend)) ||
+                             (cfg.webdavUrl != normalizedUrl) ||
+                             (cfg.username != user);
+      cfg.enabled = enabled == JNI_TRUE;
+      cfg.backend = static_cast<psync::SyncBackend>(backend);
+      cfg.folderPath = folder;
+      cfg.webdavUrl = normalizedUrl;
+      cfg.username = user;
+      if (endpointChanged) {
+        // Bind credentials strictly to endpoint + username: rotate accountId on change.
+        cfg.accountId = psync::randomUuidLower();
+        cfg.hasStoredCredential = hasStoredCredential == JNI_TRUE;
+      } else {
+        cfg.hasStoredCredential = hasStoredCredential == JNI_TRUE;
+      }
+      holder->syncStore.ensureIdentity();
+      if (!holder->syncStore.saveConfig()) {
+        throw std::runtime_error("无法保存同步配置");
+      }
+      result = syncStatusJson(*holder);
+    }
+    return outputString(env, result);
+  });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSyncCancel(
+    JNIEnv *env, jclass, jlong handle) {
+  guarded<int>(env, 0, [&]() -> int {
+    auto holder = holderFor(env, handle);
+    if (holder) holder->syncCancel.store(true);
+    return 0;
+  });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSyncDisconnect(
+    JNIEnv *env, jclass, jlong handle) {
+  return guarded<jstring>(env, nullptr, [&]() -> jstring {
+    auto holder = holderFor(env, handle);
+    if (!holder) return nullptr;
+    holder->syncCancel.store(true);
+    holder->syncEpoch.fetch_add(1);
+    std::string result;
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      holder->syncStore.disconnectAndForget();
+      result = syncStatusJson(*holder);
+    }
+    return outputString(env, result);
+  });
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSetAnnotationRedacted(
+    JNIEnv *env, jclass, jlong handle, jstring annotationId, jboolean redacted) {
+  return guarded<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
+    auto holder = holderFor(env, handle);
+    if (!holder) return JNI_FALSE;
+    std::string id;
+    if (!inputString(env, annotationId, id)) return JNI_FALSE;
+    if (!psync::isValidSyncNoteId(id)) {
+      throwArgument(env, "批注 ID 无效");
+      return JNI_FALSE;
+    }
+    if (redacted != JNI_TRUE) {
+      // Sticky one-way redaction for copy-restricted privacy: never un-redact.
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      return holder->redactedAnnotationIds.contains(id) ? JNI_FALSE : JNI_TRUE;
+    }
+    std::lock_guard<std::mutex> lock(holder->mutex);
+    holder->redactedAnnotationIds.insert(id);
+    if (const Annotation *existing = holder->store.findAnnotation(id)) {
+      if (!existing->quote.empty()) {
+        Annotation copy = *existing;
+        copy.quote.clear();
+        holder->store.removeAnnotation(id);
+        holder->store.addAnnotation(copy, copy.updatedAt);
+        holder->store.save();
+      }
+    }
+    return saveLocalSyncMeta(*holder) ? JNI_TRUE : JNI_FALSE;
+  });
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_exreader_host_ExReader2Core_nativeIsAnnotationRedacted(
+    JNIEnv *env, jclass, jlong handle, jstring annotationId) {
+  return guarded<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
+    auto holder = holderFor(env, handle);
+    if (!holder) return JNI_FALSE;
+    std::string id;
+    if (!inputString(env, annotationId, id)) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(holder->mutex);
+    return holder->redactedAnnotationIds.contains(id) ? JNI_TRUE : JNI_FALSE;
+  });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSyncRunFolder(
+    JNIEnv *env, jclass, jlong handle, jstring folderPath, jlong nowMs) {
+  return guarded<jstring>(env, nullptr, [&]() -> jstring {
+    auto holder = holderFor(env, handle);
+    if (!holder) return nullptr;
+    std::string folder;
+    if (!inputString(env, folderPath, folder)) return nullptr;
+    if (nowMs < 0) {
+      throwArgument(env, "同步时间参数无效");
+      return nullptr;
+    }
+    std::lock_guard<std::mutex> syncLock(holder->syncMutex);
+    holder->syncCancel.store(false);
+    uint64_t epoch = holder->syncEpoch.load();
+    psync::DataStoreDraft draft;
+    psync::SyncConfig cfg;
+    psync::SyncSnapshot base;
+    std::vector<psync::SyncConflict> conflicts;
+    uint64_t seq = 0;
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      holder->syncStore.ensureIdentity();
+      draft = psync::captureDataStoreDraft(
+          holder->store, static_cast<uint64_t>(nowMs),
+          holder->redactedAnnotationIds, holder->editedMetaBookKeys);
+      cfg = holder->syncStore.config;
+      cfg.backend = psync::SyncBackend::Folder;
+      cfg.folderPath = folder;
+      base = holder->syncStore.baseline;
+      conflicts = holder->syncStore.conflicts;
+      seq = holder->syncStore.seq;
+    }
+    psync::SyncSnapshot local = psync::buildSnapshotFromDataStoreDraft(
+        draft, base, cfg.deviceId);
+    psync::PortableSyncStore runner(holder->directory);
+    runner.config = cfg;
+    runner.baseline = base;
+    runner.conflicts = conflicts;
+    runner.seq = seq;
+    psync::SyncResult result = runner.runFolderSync(
+        cfg, local, draft.includeHistory, static_cast<uint64_t>(nowMs),
+        &holder->syncCancel);
+    psync::DataStoreApplyReport applyReport;
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      if (holder->syncEpoch.load() != epoch) {
+        result.report.ok = false;
+        result.report.cancelled = true;
+        result.report.error = "同步已断开，已丢弃过期同步结果。";
+      } else if (result.report.ok) {
+        applyReport = psync::applySnapshotToDataStore(
+            holder->store, result.merged, draft, draft.includeHistory,
+            static_cast<uint64_t>(nowMs));
+        holder->store.save();
+        holder->syncStore.config = cfg;
+        holder->syncStore.baseline = std::move(result.merged);
+        holder->syncStore.conflicts = std::move(result.newConflicts);
+        holder->syncStore.seq = result.nextSeq;
+        holder->syncStore.lastSyncAt = result.report.completedAt;
+        holder->syncStore.lastSummary = result.report.summary;
+        holder->syncStore.lastError.clear();
+        holder->syncStore.saveConfig();
+        holder->syncStore.saveState();
+      } else {
+        holder->syncStore.lastError = result.report.error;
+        holder->syncStore.saveState();
+      }
+    }
+    return outputString(env, syncReportJson(result.report, applyReport));
+  });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSyncRunDav(
+    JNIEnv *env, jclass, jlong handle, jstring webdavUrl, jstring username,
+    jobject transport, jlong nowMs, jboolean allowLoopbackHttp) {
+  return guarded<jstring>(env, nullptr, [&]() -> jstring {
+    auto holder = holderFor(env, handle);
+    if (!holder) return nullptr;
+    if (!transport) {
+      throwArgument(env, "缺少 WebDAV 传输对象");
+      return nullptr;
+    }
+    std::string url, user;
+    if (!inputString(env, webdavUrl, url) ||
+        !inputStringOptional(env, username, 512, user)) {
+      return nullptr;
+    }
+    if (nowMs < 0) {
+      throwArgument(env, "同步时间参数无效");
+      return nullptr;
+    }
+    bool allowLoopback = effectiveLoopbackAllowed(allowLoopbackHttp);
+    std::string normalizedUrl, urlErr;
+    if (!psync::validateWebDavUrl(url, allowLoopback, normalizedUrl, urlErr)) {
+      psync::SyncReport bad;
+      bad.error = std::move(urlErr);
+      return outputString(env, syncReportJson(bad, {}));
+    }
+    std::lock_guard<std::mutex> syncLock(holder->syncMutex);
+    holder->syncCancel.store(false);
+    uint64_t epoch = holder->syncEpoch.load();
+    psync::DataStoreDraft draft;
+    psync::SyncConfig cfg;
+    psync::SyncSnapshot base;
+    std::vector<psync::SyncConflict> conflicts;
+    uint64_t seq = 0;
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      holder->syncStore.ensureIdentity();
+      draft = psync::captureDataStoreDraft(
+          holder->store, static_cast<uint64_t>(nowMs),
+          holder->redactedAnnotationIds, holder->editedMetaBookKeys);
+      cfg = holder->syncStore.config;
+      cfg.backend = psync::SyncBackend::WebDAV;
+      cfg.webdavUrl = normalizedUrl;
+      cfg.username = user;
+      base = holder->syncStore.baseline;
+      conflicts = holder->syncStore.conflicts;
+      seq = holder->syncStore.seq;
+    }
+    psync::SyncSnapshot local = psync::buildSnapshotFromDataStoreDraft(
+        draft, base, cfg.deviceId);
+    psync::PortableSyncStore runner(holder->directory);
+    runner.config = cfg;
+    runner.baseline = base;
+    runner.conflicts = conflicts;
+    runner.seq = seq;
+    JniDavTransport dav(env, transport, normalizedUrl, allowLoopback);
+    psync::SyncResult result = runner.runDavSync(
+        cfg, dav, local, draft.includeHistory, static_cast<uint64_t>(nowMs),
+        allowLoopback, &holder->syncCancel);
+    psync::DataStoreApplyReport applyReport;
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      if (holder->syncEpoch.load() != epoch) {
+        result.report.ok = false;
+        result.report.cancelled = true;
+        result.report.error = "同步已断开，已丢弃过期同步结果。";
+      } else if (result.report.ok) {
+        applyReport = psync::applySnapshotToDataStore(
+            holder->store, result.merged, draft, draft.includeHistory,
+            static_cast<uint64_t>(nowMs));
+        holder->store.save();
+        holder->syncStore.config = cfg;
+        holder->syncStore.baseline = std::move(result.merged);
+        holder->syncStore.conflicts = std::move(result.newConflicts);
+        holder->syncStore.seq = result.nextSeq;
+        holder->syncStore.lastSyncAt = result.report.completedAt;
+        holder->syncStore.lastSummary = result.report.summary;
+        holder->syncStore.lastError.clear();
+        holder->syncStore.saveConfig();
+        holder->syncStore.saveState();
+      } else {
+        holder->syncStore.lastError = result.report.error;
+        holder->syncStore.saveState();
+      }
+    }
+    return outputString(env, syncReportJson(result.report, applyReport));
+  });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSyncExportSnapshot(
+    JNIEnv *env, jclass, jlong handle, jlong nowMs) {
+  return guarded<jstring>(env, nullptr, [&]() -> jstring {
+    auto holder = holderFor(env, handle);
+    if (!holder) return nullptr;
+    if (nowMs < 0) {
+      throwArgument(env, "导出时间参数无效");
+      return nullptr;
+    }
+    std::string payload;
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      holder->syncStore.ensureIdentity();
+      psync::DataStoreDraft draft = psync::captureDataStoreDraft(
+          holder->store, static_cast<uint64_t>(nowMs),
+          holder->redactedAnnotationIds, holder->editedMetaBookKeys);
+      psync::SyncSnapshot snap = psync::buildSnapshotFromDataStoreDraft(
+          draft, holder->syncStore.baseline, holder->syncStore.config.deviceId);
+      snap.seq = holder->syncStore.seq;
+      payload = psync::serializeSyncSnapshot(snap, draft.includeHistory);
+    }
+    if (payload.size() > psync::kMaxSyncSnapshotBytes) {
+      throw std::runtime_error("导出的同步快照超过 8 MiB 上限");
+    }
+    return outputString(env, payload);
+  });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_exreader_host_ExReader2Core_nativeSyncImportSnapshot(
+    JNIEnv *env, jclass, jlong handle, jstring snapshotJson, jlong nowMs) {
+  return guarded<jstring>(env, nullptr, [&]() -> jstring {
+    auto holder = holderFor(env, handle);
+    if (!holder) return nullptr;
+    std::string raw;
+    if (!inputStringBounded(env, snapshotJson,
+                            static_cast<jsize>(psync::kMaxSyncSnapshotBytes), raw)) {
+      return nullptr;
+    }
+    if (nowMs < 0) {
+      throwArgument(env, "导入时间参数无效");
+      return nullptr;
+    }
+    psync::SyncSnapshot incoming;
+    std::string parseErr;
+    if (!psync::parseSyncSnapshot(raw, incoming, parseErr)) {
+      psync::SyncReport bad;
+      bad.error = parseErr.empty() ? "同步快照格式无效或不受支持。" : parseErr;
+      return outputString(env, syncReportJson(bad, {}));
+    }
+    psync::SyncReport report;
+    psync::DataStoreApplyReport applyReport;
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      holder->syncStore.ensureIdentity();
+      psync::DataStoreDraft draft = psync::captureDataStoreDraft(
+          holder->store, static_cast<uint64_t>(nowMs),
+          holder->redactedAnnotationIds, holder->editedMetaBookKeys);
+      psync::SyncSnapshot local = psync::buildSnapshotFromDataStoreDraft(
+          draft, holder->syncStore.baseline, holder->syncStore.config.deviceId);
+      psync::SyncSnapshot merged = holder->syncStore.baseline;
+      merged.schema = psync::kSyncSchemaVersion;
+      merged.deviceId = holder->syncStore.config.deviceId;
+      merged.updatedAt = static_cast<uint64_t>(nowMs);
+      merged.seq = holder->syncStore.seq + 1;
+      std::vector<psync::SyncConflict> workingConflicts = holder->syncStore.conflicts;
+
+      psync::mergeSyncSnapshot(merged, local, holder->syncStore.baseline,
+                               workingConflicts, draft.includeHistory,
+                               static_cast<uint64_t>(nowMs));
+      auto ms = psync::mergeSyncSnapshot(merged, incoming, holder->syncStore.baseline,
+                                         workingConflicts, draft.includeHistory,
+                                         static_cast<uint64_t>(nowMs));
+      merged.conflicts = workingConflicts;
+      applyReport = psync::applySnapshotToDataStore(
+          holder->store, merged, draft, draft.includeHistory,
+          static_cast<uint64_t>(nowMs));
+      holder->store.save();
+      holder->syncStore.baseline = std::move(merged);
+      holder->syncStore.conflicts = std::move(workingConflicts);
+      holder->syncStore.seq += 1;
+      holder->syncStore.lastSyncAt = static_cast<uint64_t>(nowMs);
+
+      report.ok = true;
+      report.remoteDevices = 1;
+      report.booksPushed = static_cast<int>(local.books.size());
+      report.booksPulled = static_cast<int>(incoming.books.size());
+      report.readingUpdated = ms.readingUpdated;
+      report.metaUpdated = ms.metaUpdated;
+      report.notesMerged = ms.notesMerged;
+      report.tombstonesApplied = ms.tombstonesApplied;
+      report.conflictsKept = ms.conflictsKept;
+      report.completedAt = static_cast<uint64_t>(nowMs);
+      report.summary = "已导入离线快照：书籍 " + std::to_string(incoming.books.size()) +
+                       " 本，合并批注 " + std::to_string(ms.notesMerged) +
+                       "，应用删除 " + std::to_string(ms.tombstonesApplied) +
+                       "，保留冲突 " + std::to_string(ms.conflictsKept);
+      holder->syncStore.lastSummary = report.summary;
+      holder->syncStore.lastError.clear();
+      holder->syncStore.saveConfig();
+      holder->syncStore.saveState();
+    }
+    return outputString(env, syncReportJson(report, applyReport));
   });
 }
