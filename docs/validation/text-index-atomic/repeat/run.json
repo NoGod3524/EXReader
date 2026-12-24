@@ -1,0 +1,163 @@
+{
+  "started": "2026-12-24T05:06:06.211956+00:00",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python": "3.14.7",
+  "logical_cpus": 8,
+  "processor": "Intel64 Family 6 Model 189 Stepping 1, GenuineIntel",
+  "binary_sha256": "ed91eb977d4ac3ee1503511496fdaffd7d24d8a201b8a857aabe5affeeefd0c5",
+  "sources": {
+    "src/text_index.c": "55a93ba8b52307b1df7a53d4a8be111a1ff5d0f786dce88e200cbb7c9cd0b322",
+    "tests/text_index_atomic/bench.c": "84fe36708c4b6db67f81c9e1c46cf327551533bfc41dc9af9f9e88277929a157",
+    "tests/text_index_atomic/lab.c": "646d0eb4dde22019d0b3e876f1c2285967db3f27c513c5700dcb6614cfbf5cff",
+    "tests/text_index_atomic/lab.h": "16df3a280956f546b13e103ea1c708bf09f99c00a4ab5967ceb07e7e5edd9cc2",
+    "tests/text_index_atomic/test.c": "367e47387a8a94840984bf0def0f2ce7d30a5cf0b242b113c7c9766b1f59716d",
+    "tools/text_index_update_bench.py": "e790e0478bc051f0fa87c6bddb67661bf20d54c87e3c6b12be23714d493eb2ee"
+  },
+  "seed": 29018,
+  "rounds": 15,
+  "warmup": 1,
+  "cases": [
+    [
+      "parts",
+      1000,
+      0
+    ],
+    [
+      "parts",
+      1000,
+      1
+    ],
+    [
+      "parts",
+      1000,
+      3
+    ],
+    [
+      "parts",
+      1000,
+      100
+    ],
+    [
+      "parts",
+      1000,
+      1000
+    ],
+    [
+      "epub",
+      13,
+      0
+    ],
+    [
+      "epub",
+      13,
+      1
+    ],
+    [
+      "epub",
+      13,
+      3
+    ],
+    [
+      "epub",
+      13,
+      13
+    ]
+  ],
+  "book_sha256": "1bc88e79ef7cf9d5325abe0071e6302265b708df56d3af07db124c81e84197f6",
+  "revisions": {
+    "0": {
+      "slots": [],
+      "sha256": "c85b7d12112b9282867e48f2163ff922a2319fa19dcdfa2a67ebcc103f5879fe"
+    },
+    "1": {
+      "slots": [
+        6
+      ],
+      "sha256": "accdf96ec2599b9efeb585b866ebac827425c63bf8f111817c04be741f558896"
+    },
+    "3": {
+      "slots": [
+        2,
+        6,
+        10
+      ],
+      "sha256": "b2497861c698c39d417093737c18ddc9e98860d058e547b565f9e6689596dc7a"
+    },
+    "13": {
+      "slots": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "sha256": "d0a05b5ac469143a6a55409dddd7d5831e2728ec36927b5e88d321e9815b0fee"
+    }
+  },
+  "snapshots": {
+    "epub-13.sqlite": {
+      "n": 13,
+      "k": 0,
+      "bytes": 1248747,
+      "calls": 14,
+      "queued": 0,
+      "new_bytes": 1248747,
+      "touched_bytes": 0,
+      "retain_ms": 27.4505,
+      "index_open_ms": 7.5993,
+      "open_ms": 0.0002,
+      "discover_ms": 0.0,
+      "extract_ms": 0.0,
+      "write_ms": 99.8732,
+      "total_ms": 99.8734,
+      "first_ms": 0.218,
+      "wal_bytes": 4029392,
+      "io_bytes": 5022992,
+      "cache_writes": 1215,
+      "sqlite_peak": 3561976,
+      "peak_rss": 12525568,
+      "sqlite": "3.54.0",
+      "sync": 2,
+      "page_size": 4096,
+      "visible_ms": 100.0914,
+      "reopen_visible_ms": 107.6907,
+      "sha256": "46fb422af61a75bce1fe39e1fe3faf65ef11d617a2d45426ca565135c5672abe"
+    },
+    "parts-1000.sqlite": {
+      "n": 1000,
+      "k": 0,
+      "bytes": 1024000,
+      "calls": 1001,
+      "queued": 0,
+      "new_bytes": 1024000,
+      "touched_bytes": 0,
+      "retain_ms": 0.403,
+      "index_open_ms": 4.5107,
+      "open_ms": 0.0001,
+      "discover_ms": 0.0,
+      "extract_ms": 0.0,
+      "write_ms": 75.9213,
+      "total_ms": 75.9214,
+      "first_ms": 0.2774,
+      "wal_bytes": 2892272,
+      "io_bytes": 2892272,
+      "cache_writes": 702,
+      "sqlite_peak": 2281424,
+      "peak_rss": 9347072,
+      "sqlite": "3.54.0",
+      "sync": 2,
+      "page_size": 4096,
+      "visible_ms": 76.1988,
+      "reopen_visible_ms": 80.7095,
+      "sha256": "3ee9753bcb194eff288f3d13d32649c1243e08acc5b4f3275c5a7b482893f339"
+    }
+  }
+}

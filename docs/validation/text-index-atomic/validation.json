@@ -1,0 +1,341 @@
+{
+  "base_commit": "58a8c59e0b251ee76054b0b3e5bbcad11528d7fa",
+  "target": "Windows 11 x64, Intel Core Ultra 7 256V, MinGW-w64 UCRT GCC 16.2.0, Ninja 1.13.2, CMake 4.4.2, Release",
+  "sqlite_amalgamation_zip_sha256": "68e913b0fe8ec6b4e5f391c594a28872884e80d6cd042a1e50c957be46b5aa4d",
+  "test_name_digest": "SHA-256 of sorted UTF-8 names, each followed by LF. Same convention for symbols.",
+  "ctest": {
+    "base": {
+      "registered": 607,
+      "passed": 607,
+      "failed": 0,
+      "elapsed_seconds": 499.64,
+      "names_sha256": "ed20f1054565de1cb24fd933e298049450c44c1e84c98ceaf60859772bf7d29e"
+    },
+    "post": {
+      "registered": 608,
+      "passed": 608,
+      "failed": 0,
+      "elapsed_seconds": 444.11,
+      "names_sha256": "35fd77853253d8cd997a47f318eb716aef91cb4387f0196dabfb5469820971e5"
+    },
+    "component-base": {
+      "registered": 31,
+      "passed": 31,
+      "failed": 0,
+      "elapsed_seconds": 17.88,
+      "names_sha256": "1acd74949f87076ec28bf751586e59d82f54c7152bde0cccd880b8e315fbf6a0"
+    },
+    "component": {
+      "registered": 32,
+      "passed": 32,
+      "failed": 0,
+      "elapsed_seconds": 13.1,
+      "names_sha256": "396a53ee529bad01c7d941ce5dc1a802a38dfff42674f2cbd24a57ebe297ac39"
+    },
+    "off-base": {
+      "registered": 607,
+      "passed": 607,
+      "failed": 0,
+      "elapsed_seconds": 441.3,
+      "names_sha256": "ed20f1054565de1cb24fd933e298049450c44c1e84c98ceaf60859772bf7d29e"
+    },
+    "off-post": {
+      "registered": 607,
+      "passed": 607,
+      "failed": 0,
+      "elapsed_seconds": 264.49,
+      "names_sha256": "ed20f1054565de1cb24fd933e298049450c44c1e84c98ceaf60859772bf7d29e"
+    },
+    "absent": {
+      "registered": 30,
+      "passed": 30,
+      "failed": 0,
+      "elapsed_seconds": 7.98,
+      "names_sha256": "7d10b5c179c6619fb9fec58fc0f7e0b5cb35e18d185dccd691eaf05aa0e4ac9f"
+    }
+  },
+  "dll": {
+    "base": {
+      "sha256": "517ece5a0e8e7f2c6de4aea1f230a6dc11d1a0706815950bf7f3e9b006d4fd67",
+      "pe_text_sha256": "10b845091942f845654f0dd79dcf9cae612dcb4d40a940e8f1c9f3a01f5b363d",
+      "exports": 532,
+      "symbols_sha256": "1210be355c7d0e5c71f0bd51003952efac5d5b148fd5245a6a93bb6aa0fa2601",
+      "sdk_docs": {
+        "passed": true,
+        "documented": 532,
+        "public": 532
+      },
+      "strict_exports": {
+        "passed": false,
+        "required": 396,
+        "missing": [],
+        "extra_count": 136
+      }
+    },
+    "post": {
+      "sha256": "c0a6c3ebcd607392eaf4dbb3223275eb5f43fb58e4257cb5331680cb1e23f4ca",
+      "pe_text_sha256": "10b845091942f845654f0dd79dcf9cae612dcb4d40a940e8f1c9f3a01f5b363d",
+      "exports": 532,
+      "symbols_sha256": "1210be355c7d0e5c71f0bd51003952efac5d5b148fd5245a6a93bb6aa0fa2601",
+      "sdk_docs": {
+        "passed": true,
+        "documented": 532,
+        "public": 532
+      },
+      "strict_exports": {
+        "passed": false,
+        "required": 396,
+        "missing": [],
+        "extra_count": 136
+      }
+    },
+    "release": {
+      "sha256": "ba3f9e1e6eba7554e85f234727c49e64e488ec164db9a9ffcfa78b4f1da029cc",
+      "pe_text_sha256": "10b845091942f845654f0dd79dcf9cae612dcb4d40a940e8f1c9f3a01f5b363d",
+      "exports": 532,
+      "symbols_sha256": "1210be355c7d0e5c71f0bd51003952efac5d5b148fd5245a6a93bb6aa0fa2601",
+      "sdk_docs": {
+        "passed": true,
+        "documented": 532,
+        "public": 532
+      },
+      "strict_exports": {
+        "passed": false,
+        "required": 396,
+        "missing": [],
+        "extra_count": 136
+      }
+    }
+  },
+  "focused": {
+    "passed": [
+      "native-text-source",
+      "native-text-index",
+      "native-textindex-component",
+      "native-abi",
+      "native-text-index-atomic"
+    ],
+    "atomic_assertions": 41798,
+    "differential_seed": "0x5eed1234",
+    "rounds": 64,
+    "abrupt_exit_after_first_update": 73,
+    "recovered": "old",
+    "disabled_note": "native-text-source reports disabled, not an active provider test. native-text-index and native-textindex-component check disabled behavior."
+  },
+  "unchanged_extra_symbols": [
+    "exr_anchor_from_cfi",
+    "exr_anchor_to_cfi",
+    "exr_cfi_endpoints",
+    "exr_cfi_free",
+    "exr_cfi_is_range",
+    "exr_cfi_parse",
+    "exr_cfi_serialize",
+    "exr_dictionary_free",
+    "exr_dictionary_get_info",
+    "exr_dictionary_get_io",
+    "exr_dictionary_open",
+    "exr_dictionary_query",
+    "exr_dictionary_results_free",
+    "exr_document_cfi_point_at",
+    "exr_document_cfi_point_offset",
+    "exr_document_media",
+    "exr_document_page_progression",
+    "exr_document_ssml",
+    "exr_edit_anchor_capture",
+    "exr_edit_anchor_restore",
+    "exr_edit_begin",
+    "exr_edit_block_at",
+    "exr_edit_block_count",
+    "exr_edit_commit",
+    "exr_edit_defaults",
+    "exr_edit_delete_block",
+    "exr_edit_delete_image",
+    "exr_edit_delete_table",
+    "exr_edit_doc_create",
+    "exr_edit_doc_free",
+    "exr_edit_docx_open",
+    "exr_edit_docx_read",
+    "exr_edit_docx_write",
+    "exr_edit_find_block",
+    "exr_edit_footnote_at",
+    "exr_edit_footnote_count",
+    "exr_edit_footnote_delete",
+    "exr_edit_footnote_insert",
+    "exr_edit_footnote_set_text",
+    "exr_edit_header_footer_flags",
+    "exr_edit_header_footer_text",
+    "exr_edit_image_position",
+    "exr_edit_insert_image",
+    "exr_edit_insert_paragraph",
+    "exr_edit_insert_run",
+    "exr_edit_layout_after",
+    "exr_edit_memory_bytes",
+    "exr_edit_pager_create",
+    "exr_edit_parts",
+    "exr_edit_redo",
+    "exr_edit_reflow_statistics",
+    "exr_edit_rollback",
+    "exr_edit_sections",
+    "exr_edit_set_header_footer_flags",
+    "exr_edit_set_header_footer_text",
+    "exr_edit_set_paragraph_props",
+    "exr_edit_set_run_props",
+    "exr_edit_set_run_text",
+    "exr_edit_split_paragraph",
+    "exr_edit_table_cell_block_at",
+    "exr_edit_table_cell_block_count",
+    "exr_edit_table_cell_paragraph",
+    "exr_edit_table_delete_row",
+    "exr_edit_table_insert_row",
+    "exr_edit_table_set_borders",
+    "exr_edit_table_set_cell_text",
+    "exr_edit_table_set_column_width",
+    "exr_edit_table_set_width",
+    "exr_edit_undo",
+    "exr_fixed_open_source",
+    "exr_fixed_page_at",
+    "exr_fixed_page_count",
+    "exr_fixed_render_tile",
+    "exr_fixed_text_reading_order",
+    "exr_fixed_text_words",
+    "exr_font_cache_stats_get",
+    "exr_layout_fixed_viewport",
+    "exr_media_overlay_free",
+    "exr_opds_feed_free",
+    "exr_opds_parse",
+    "exr_opds_parse_search",
+    "exr_opds_resolve_url",
+    "exr_opds_search_url",
+    "exr_pager_cache_statistics",
+    "exr_pager_cache_stats_get",
+    "exr_pdf_document_forms",
+    "exr_pdf_document_navigation",
+    "exr_pdf_document_ocgs",
+    "exr_pdf_document_signatures",
+    "exr_pdf_document_verify_signature",
+    "exr_pdf_document_verify_signature_ex",
+    "exr_pdf_document_xfa",
+    "exr_pdf_document_xfa_layout",
+    "exr_pdf_document_xfa_preview",
+    "exr_pdf_form_write_calculated",
+    "exr_pdf_form_write_ex",
+    "exr_pdf_get_layer_visibility",
+    "exr_pdf_inspect_linearized",
+    "exr_pdf_navigation_free",
+    "exr_pdf_navigation_read",
+    "exr_pdf_navigation_read_ex",
+    "exr_pdf_ocg_free",
+    "exr_pdf_ocg_read",
+    "exr_pdf_set_layer_visibility",
+    "exr_pdf_signature_verify",
+    "exr_pdf_signature_verify_ex",
+    "exr_pdf_signatures_free",
+    "exr_pdf_signatures_read",
+    "exr_pdf_text_mcids",
+    "exr_pdf_xfa_layout_free",
+    "exr_pdf_xfa_layout_read",
+    "exr_pdf_xfa_read",
+    "exr_pdf_xfa_write",
+    "exr_pdf_xfa_write_calculated",
+    "exr_publication_footnotes",
+    "exr_publication_locate_report",
+    "exr_publication_locate_report_reset",
+    "exr_publication_media_overlay",
+    "exr_publication_open_ex",
+    "exr_publication_open_memory_ex",
+    "exr_publication_open_source_ex",
+    "exr_publication_page_progression",
+    "exr_publication_rendition",
+    "exr_publication_spreads",
+    "exr_publication_warmup",
+    "exr_range_from_cfi",
+    "exr_range_to_cfi",
+    "exr_reader_style_config",
+    "exr_reader_style_defaults",
+    "exr_sevenz_entries",
+    "exr_sevenz_extract",
+    "exr_sevenz_free",
+    "exr_sevenz_open",
+    "exr_sevenz_open_source",
+    "exr_sevenz_options_defaults",
+    "exr_ssml_chunk_free"
+  ],
+  "installed_search_example": {
+    "events": {
+      "slots": [
+        2,
+        6,
+        10
+      ],
+      "sha256": "b2497861c698c39d417093737c18ddc9e98860d058e547b565f9e6689596dc7a"
+    },
+    "base": {
+      "dll_sha256": "517ece5a0e8e7f2c6de4aea1f230a6dc11d1a0706815950bf7f3e9b006d4fd67",
+      "results": [
+        [
+          "hits_shown=0"
+        ],
+        [
+          "part-2:122491..122499",
+          "part-6:117223..117231",
+          "part-10:120038..120046",
+          "hits_shown=3"
+        ],
+        [
+          "hits_shown=0"
+        ]
+      ]
+    },
+    "installed": {
+      "dll_sha256": "c0a6c3ebcd607392eaf4dbb3223275eb5f43fb58e4257cb5331680cb1e23f4ca",
+      "results": [
+        [
+          "hits_shown=0"
+        ],
+        [
+          "part-2:122491..122499",
+          "part-6:117223..117231",
+          "part-10:120038..120046",
+          "hits_shown=3"
+        ],
+        [
+          "hits_shown=0"
+        ]
+      ]
+    },
+    "refused_reorder": {
+      "message": "142: old[i].path && next[i].path && !strcmp(old[i].path,next[i].path) (0 )",
+      "same_db_sha256": "46fb422af61a75bce1fe39e1fe3faf65ef11d617a2d45426ca565135c5672abe",
+      "reopen_writes": 0
+    }
+  },
+  "static_analysis": {
+    "gcc_fanalyzer": "no diagnostics in the three C files",
+    "cppcheck_2.21.0": "same portability warning in src/text_index.c:45 before and after (varFuncNullUB)"
+  },
+  "msvc_asan": {
+    "compiler": "MSVC 19.44.35229.0 x64",
+    "build": "RelWithDebInfo, /fsanitize=address, /INCREMENTAL:NO",
+    "configuration": "same feature set as component, post only",
+    "ctest": {
+      "registered": 32,
+      "passed": 32,
+      "failed": 0,
+      "elapsed_seconds": 19.67,
+      "names_sha256": "396a53ee529bad01c7d941ce5dc1a802a38dfff42674f2cbd24a57ebe297ac39"
+    },
+    "focus_passed": 2,
+    "atomic_assertions": 41798,
+    "native_asan_runtime": "clang_rt.asan_dynamic-x86_64.dll",
+    "smoke_observations_including_warmups": 72,
+    "smoke_driver_sha256": "10c9be91e27f877c6eb7dd60b8645ae1f4a67f7a48d96e8e0fe6e3835eecb8a6",
+    "asan_errors": 0,
+    "included_in_timings": false
+  },
+  "unverified": [
+    "non-Windows platforms",
+    "MSVC full build",
+    "power loss or storage failure",
+    "production mutation notifications"
+  ]
+}

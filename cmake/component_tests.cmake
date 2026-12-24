@@ -19,6 +19,26 @@ if(EXR_BUILD_TESTS)
   add_test(NAME native-anchor-boundary COMMAND exreader-anchor-boundary-test)
 endif()
 
+# Native-only white-box experiment. lab.c owns its copy of text_index.c.
+# Neither executable is linked into a library or installed with the SDK.
+if(EXR_BUILD_TESTS AND TARGET exr_textindex AND EXR_ENABLE_TEXT_INDEX AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(exreader-text-index-atomic-test tests/text_index_atomic/test.c tests/text_index_atomic/lab.c)
+  target_link_libraries(exreader-text-index-atomic-test PRIVATE exr_base exr_sqlite)
+  add_test(NAME native-text-index-atomic COMMAND exreader-text-index-atomic-test)
+  add_executable(exreader-text-index-bench EXCLUDE_FROM_ALL tests/text_index_atomic/bench.c tests/text_index_atomic/lab.c)
+  target_link_libraries(exreader-text-index-bench PRIVATE exr_core exr_sqlite)
+  if(WIN32)
+    target_link_libraries(exreader-text-index-bench PRIVATE psapi)
+  endif()
+  foreach(target exreader-text-index-atomic-test exreader-text-index-bench)
+    if(MSVC)
+      target_compile_options(${target} PRIVATE /W4 /utf-8)
+    else()
+      target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+  endforeach()
+endif()
+
 # Direct-source regression executables define a few public helpers themselves.
 # They must not import those same declarations from the aggregate DLL.
 if(EXR_FULL_TESTS)

@@ -1,0 +1,397 @@
+{
+  "started": "2026-12-24T04:45:55.441864+00:00",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "python": "3.14.7",
+  "logical_cpus": 8,
+  "processor": "Intel64 Family 6 Model 189 Stepping 1, GenuineIntel",
+  "binary_sha256": "ed91eb977d4ac3ee1503511496fdaffd7d24d8a201b8a857aabe5affeeefd0c5",
+  "sources": {
+    "src/text_index.c": "55a93ba8b52307b1df7a53d4a8be111a1ff5d0f786dce88e200cbb7c9cd0b322",
+    "tests/text_index_atomic/bench.c": "84fe36708c4b6db67f81c9e1c46cf327551533bfc41dc9af9f9e88277929a157",
+    "tests/text_index_atomic/lab.c": "646d0eb4dde22019d0b3e876f1c2285967db3f27c513c5700dcb6614cfbf5cff",
+    "tests/text_index_atomic/lab.h": "16df3a280956f546b13e103ea1c708bf09f99c00a4ab5967ceb07e7e5edd9cc2",
+    "tests/text_index_atomic/test.c": "367e47387a8a94840984bf0def0f2ce7d30a5cf0b242b113c7c9766b1f59716d",
+    "tools/text_index_update_bench.py": "e790e0478bc051f0fa87c6bddb67661bf20d54c87e3c6b12be23714d493eb2ee"
+  },
+  "seed": 29017,
+  "rounds": 7,
+  "warmup": 1,
+  "cases": [
+    [
+      "parts",
+      100,
+      0
+    ],
+    [
+      "parts",
+      100,
+      1
+    ],
+    [
+      "parts",
+      100,
+      3
+    ],
+    [
+      "parts",
+      100,
+      10
+    ],
+    [
+      "parts",
+      100,
+      25
+    ],
+    [
+      "parts",
+      100,
+      50
+    ],
+    [
+      "parts",
+      100,
+      75
+    ],
+    [
+      "parts",
+      100,
+      90
+    ],
+    [
+      "parts",
+      100,
+      100
+    ],
+    [
+      "parts",
+      1000,
+      0
+    ],
+    [
+      "parts",
+      1000,
+      1
+    ],
+    [
+      "parts",
+      1000,
+      3
+    ],
+    [
+      "parts",
+      1000,
+      100
+    ],
+    [
+      "parts",
+      1000,
+      250
+    ],
+    [
+      "parts",
+      1000,
+      500
+    ],
+    [
+      "parts",
+      1000,
+      750
+    ],
+    [
+      "parts",
+      1000,
+      900
+    ],
+    [
+      "parts",
+      1000,
+      950
+    ],
+    [
+      "parts",
+      1000,
+      990
+    ],
+    [
+      "parts",
+      1000,
+      1000
+    ],
+    [
+      "parts",
+      10000,
+      0
+    ],
+    [
+      "parts",
+      10000,
+      1
+    ],
+    [
+      "parts",
+      10000,
+      3
+    ],
+    [
+      "parts",
+      10000,
+      1000
+    ],
+    [
+      "parts",
+      10000,
+      2500
+    ],
+    [
+      "parts",
+      10000,
+      5000
+    ],
+    [
+      "parts",
+      10000,
+      7500
+    ],
+    [
+      "parts",
+      10000,
+      9000
+    ],
+    [
+      "parts",
+      10000,
+      10000
+    ],
+    [
+      "epub",
+      13,
+      0
+    ],
+    [
+      "epub",
+      13,
+      1
+    ],
+    [
+      "epub",
+      13,
+      3
+    ],
+    [
+      "epub",
+      13,
+      6
+    ],
+    [
+      "epub",
+      13,
+      10
+    ],
+    [
+      "epub",
+      13,
+      12
+    ],
+    [
+      "epub",
+      13,
+      13
+    ]
+  ],
+  "book_sha256": "1bc88e79ef7cf9d5325abe0071e6302265b708df56d3af07db124c81e84197f6",
+  "revisions": {
+    "0": {
+      "slots": [],
+      "sha256": "c85b7d12112b9282867e48f2163ff922a2319fa19dcdfa2a67ebcc103f5879fe"
+    },
+    "1": {
+      "slots": [
+        6
+      ],
+      "sha256": "accdf96ec2599b9efeb585b866ebac827425c63bf8f111817c04be741f558896"
+    },
+    "3": {
+      "slots": [
+        2,
+        6,
+        10
+      ],
+      "sha256": "b2497861c698c39d417093737c18ddc9e98860d058e547b565f9e6689596dc7a"
+    },
+    "6": {
+      "slots": [
+        1,
+        3,
+        5,
+        7,
+        9,
+        11
+      ],
+      "sha256": "e5492166882d3dd9f2222385965c86777f732a9413fe7bb2cb7f8b497bd7c75f"
+    },
+    "10": {
+      "slots": [
+        0,
+        1,
+        3,
+        4,
+        5,
+        7,
+        8,
+        9,
+        11,
+        12
+      ],
+      "sha256": "b44d6d4f0ddf0159e339cc2e3d8e387da440c0299527a8bccf752fffe0fa1ad7"
+    },
+    "12": {
+      "slots": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "sha256": "77ad8d4dca4664d4e5edebe8e1cb77734f9e75c3f51ce0770586a2a57b522f79"
+    },
+    "13": {
+      "slots": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "sha256": "d0a05b5ac469143a6a55409dddd7d5831e2728ec36927b5e88d321e9815b0fee"
+    }
+  },
+  "snapshots": {
+    "epub-13.sqlite": {
+      "n": 13,
+      "k": 0,
+      "bytes": 1248747,
+      "calls": 14,
+      "queued": 0,
+      "new_bytes": 1248747,
+      "touched_bytes": 0,
+      "retain_ms": 52.4763,
+      "index_open_ms": 14.7453,
+      "open_ms": 0.0003,
+      "discover_ms": 0.0,
+      "extract_ms": 0.0,
+      "write_ms": 227.653,
+      "total_ms": 227.6533,
+      "first_ms": 0.3438,
+      "wal_bytes": 4029392,
+      "io_bytes": 5022992,
+      "cache_writes": 1215,
+      "sqlite_peak": 3561976,
+      "peak_rss": 12419072,
+      "sqlite": "3.54.0",
+      "sync": 2,
+      "page_size": 4096,
+      "visible_ms": 227.9971,
+      "reopen_visible_ms": 242.7424,
+      "sha256": "46fb422af61a75bce1fe39e1fe3faf65ef11d617a2d45426ca565135c5672abe"
+    },
+    "parts-100.sqlite": {
+      "n": 100,
+      "k": 0,
+      "bytes": 102400,
+      "calls": 101,
+      "queued": 0,
+      "new_bytes": 102400,
+      "touched_bytes": 0,
+      "retain_ms": 0.1391,
+      "index_open_ms": 10.8219,
+      "open_ms": 0.0004,
+      "discover_ms": 0.0,
+      "extract_ms": 0.0,
+      "write_ms": 19.2209,
+      "total_ms": 19.2213,
+      "first_ms": 0.3439,
+      "wal_bytes": 337872,
+      "io_bytes": 337872,
+      "cache_writes": 82,
+      "sqlite_peak": 535512,
+      "peak_rss": 6348800,
+      "sqlite": "3.54.0",
+      "sync": 2,
+      "page_size": 4096,
+      "visible_ms": 19.5652,
+      "reopen_visible_ms": 30.3871,
+      "sha256": "fbb7de2276ba632282b9e8aa97dd44067f57710601a2f30113142832b76f5c1c"
+    },
+    "parts-1000.sqlite": {
+      "n": 1000,
+      "k": 0,
+      "bytes": 1024000,
+      "calls": 1001,
+      "queued": 0,
+      "new_bytes": 1024000,
+      "touched_bytes": 0,
+      "retain_ms": 0.6879,
+      "index_open_ms": 10.8045,
+      "open_ms": 0.0002,
+      "discover_ms": 0.0,
+      "extract_ms": 0.0,
+      "write_ms": 154.3082,
+      "total_ms": 154.3084,
+      "first_ms": 0.4984,
+      "wal_bytes": 2892272,
+      "io_bytes": 2892272,
+      "cache_writes": 702,
+      "sqlite_peak": 2281424,
+      "peak_rss": 9347072,
+      "sqlite": "3.54.0",
+      "sync": 2,
+      "page_size": 4096,
+      "visible_ms": 154.8068,
+      "reopen_visible_ms": 165.6113,
+      "sha256": "d56818216b1e2fb230031ccaf3c5bbccb890afa380409901b8abb9b60026313e"
+    },
+    "parts-10000.sqlite": {
+      "n": 10000,
+      "k": 0,
+      "bytes": 10240000,
+      "calls": 10001,
+      "queued": 0,
+      "new_bytes": 10240000,
+      "touched_bytes": 0,
+      "retain_ms": 6.7498,
+      "index_open_ms": 10.976,
+      "open_ms": 0.0006,
+      "discover_ms": 0.0,
+      "extract_ms": 0.0,
+      "write_ms": 2174.6978,
+      "total_ms": 2174.6984,
+      "first_ms": 0.4927,
+      "wal_bytes": 28213792,
+      "io_bytes": 77274152,
+      "cache_writes": 11938,
+      "sqlite_peak": 2284624,
+      "peak_rss": 20070400,
+      "sqlite": "3.54.0",
+      "sync": 2,
+      "page_size": 4096,
+      "visible_ms": 2175.1911,
+      "reopen_visible_ms": 2186.1671,
+      "sha256": "2bf67a63050f455ef8491eb302256f17855c47fd5e60884fea59face3c740ec3"
+    }
+  }
+}
