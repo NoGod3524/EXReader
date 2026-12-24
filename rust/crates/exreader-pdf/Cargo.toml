@@ -13,8 +13,38 @@ workspace = true
 
 [dependencies]
 exreader-core.workspace = true
+der = { workspace = true, optional = true }
+flate2.workspace = true
+harfrust.workspace = true
 hayro.workspace = true
 hayro-interpret.workspace = true
 hayro-syntax.workspace = true
 lopdf.workspace = true
+p256 = { workspace = true, optional = true }
+p384 = { workspace = true, optional = true }
+p521 = { workspace = true, optional = true }
 roxmltree.workspace = true
+rsa = { workspace = true, optional = true }
+sha1 = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+skrifa.workspace = true
+unicode-bidi.workspace = true
+unicode-linebreak.workspace = true
+unicode-segmentation.workspace = true
+x509-cert = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[features]
+default = ["crypto"]
+crypto = [
+    "dep:der",
+    "dep:p256",
+    "dep:p384",
+    "dep:p521",
+    "dep:rsa",
+    "dep:sha1",
+    "dep:sha2",
+    "dep:x509-cert",
+]

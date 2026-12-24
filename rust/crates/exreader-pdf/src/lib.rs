@@ -3,15 +3,24 @@
 //! Pure-Rust PDF reader, renderer, positioned text extractor, metadata, outlines,
 //! and link annotation inspection for EXReader.
 
+pub mod annotations_edit;
+pub(crate) mod edit;
 pub mod encoding;
+pub(crate) mod form_calc;
+pub mod forms;
 pub mod inspect;
 pub mod labels;
 pub mod metadata;
+pub mod metadata_write;
 pub mod navigation;
+pub mod ocg;
 pub mod render;
+pub mod signatures;
 pub mod text;
+pub mod xfa;
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use exreader_core::bitmap::Bitmap;
 use exreader_core::error::{
@@ -28,8 +37,26 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::page::Rotation;
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 
+pub use annotations_edit::{PdfAnnotationWriteOptions, annotation_remove, annotation_write};
+pub use forms::{
+    PDF_FORM_ACTIONS, PDF_FORM_DIRECT, PDF_FORM_UNSUPPORTED, PDF_FORM_XFA, PdfFieldKind,
+    PdfFieldOption, PdfFieldWidget, PdfFormChange, PdfFormField, PdfFormFont, PdfFormOptions,
+    PdfFormWriteOptions, read_forms, write_forms, write_forms_calculated, write_forms_extended,
+};
 pub use inspect::inspect_linearized;
 pub use metadata::parse_xmp;
+pub use metadata_write::{PdfMetadataChange, metadata_write};
+pub use ocg::{OcgItem, read_ocgs};
+pub use signatures::{
+    PdfChainState, PdfRevocationState, PdfSignatureCheck, PdfSignatureInfo, PdfSignatureReport,
+    PdfSignatureState, PdfTrustOptions, read_signatures, verify_signature,
+    verify_signature_with_policy,
+};
+pub use xfa::{
+    PDF_XFA_APPROXIMATE, PDF_XFA_HIDDEN, PDF_XFA_MULTILINE, PDF_XFA_READ_ONLY, PDF_XFA_REQUIRED,
+    PDF_XFA_WIDGET, PdfXfaCalculation, PdfXfaField, PdfXfaKind, read_xfa, write_xfa,
+    write_xfa_calculated, xfa_layout_read,
+};
 
 /// Standard-security PDF permission bits from ISO 32000 (`/P`, 1-based bits).
 pub const PERMIT_PRINT: u32 = 1 << 2;
@@ -78,6 +105,54 @@ impl Default for PdfSecurityInfo {
     }
 }
 
+impl PdfSecurityInfo {
+    /// Whether the current credentials permit printing (`PERMIT_PRINT`).
+    pub fn can_print(&self) -> bool {
+        self.permits(PERMIT_PRINT)
+    }
+
+    /// Whether the current credentials permit modifying document contents.
+    pub fn can_modify(&self) -> bool {
+        self.permits(PERMIT_MODIFY)
+    }
+
+    /// Whether the current credentials permit copying/extracting content.
+    pub fn can_copy(&self) -> bool {
+        self.permits(PERMIT_COPY)
+    }
+
+    /// Whether the current credentials permit adding annotations.
+    pub fn can_annotate(&self) -> bool {
+        self.permits(PERMIT_ANNOTATE)
+    }
+
+    /// Whether the current credentials permit filling form fields.
+    pub fn can_fill_forms(&self) -> bool {
+        self.permits(PERMIT_FILL_FORMS)
+    }
+
+    /// Whether the current credentials permit accessibility extraction.
+    pub fn can_extract_accessibility(&self) -> bool {
+        self.permits(PERMIT_ACCESSIBILITY)
+    }
+
+    /// Whether the current credentials permit document assembly.
+    pub fn can_assemble(&self) -> bool {
+        self.permits(PERMIT_ASSEMBLE)
+    }
+
+    /// Whether the current credentials permit high-quality printing.
+    pub fn can_print_high_quality(&self) -> bool {
+        self.permits(PERMIT_PRINT_HIGH_QUALITY)
+    }
+
+    /// Check a standard permission bit. Unencrypted documents and owner
+    /// authentication grant all operations.
+    pub fn permits(&self, permission: u32) -> bool {
+        !self.encrypted || self.owner_authenticated || (self.permissions & permission) != 0
+    }
+}
+
 /// Options for opening a PDF document (`exr_fixed_open_options`).
 #[derive(Clone, Default)]
 pub struct PdfOpenOptions {
@@ -95,6 +170,17 @@ pub struct PdfDocument {
     security: PdfSecurityInfo,
     raw_info: Vec<(Vec<u8>, Vec<u8>)>,
     interpreter_settings: InterpreterSettings,
+    raw_bytes: Vec<u8>,
+    decrypted_bytes: Option<Vec<u8>>,
+    ocg: Mutex<OcgCache>,
+}
+
+#[derive(Default)]
+struct OcgCache {
+    loaded: bool,
+    error: Option<Error>,
+    snapshot: Option<ocg::OcgSnapshot>,
+    view: ocg::OcgViewState,
 }
 
 impl std::fmt::Debug for PdfDocument {
@@ -183,6 +269,7 @@ impl PdfDocument {
         let raw_info = trailer.map(|t| t.raw_info).unwrap_or_default();
 
         let password = options.password.as_deref().unwrap_or("");
+        let raw_bytes = data.clone();
         let pdf = Pdf::new_with_password(data, password).map_err(|err| match err {
             LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
                 Error::password("Missing or incorrect PDF password")
@@ -220,6 +307,25 @@ impl PdfDocument {
 
         let interpreter_settings = options.interpreter_settings.clone().unwrap_or_default();
 
+        let mut security = security;
+        let mut decrypted_bytes = None;
+        if security.encrypted {
+            if let Ok(probe) = lopdf::Document::load_mem(&raw_bytes)
+                && probe.authenticate_owner_password(password).is_ok()
+            {
+                security.owner_authenticated = true;
+            }
+            let mut load_options = lopdf::LoadOptions::with_password(password);
+            load_options.strict = false;
+            if let Ok(mut loaded) = lopdf::Document::load_mem_with_options(&raw_bytes, load_options)
+            {
+                let mut decrypted = Vec::new();
+                if loaded.save_to(&mut decrypted).is_ok() {
+                    decrypted_bytes = Some(decrypted);
+                }
+            }
+        }
+
         Ok(Self {
             title,
             pdf,
@@ -227,6 +333,9 @@ impl PdfDocument {
             security,
             raw_info,
             interpreter_settings,
+            raw_bytes,
+            decrypted_bytes,
+            ocg: Mutex::new(OcgCache::default()),
         })
     }
 
@@ -270,6 +379,211 @@ impl PdfDocument {
     pub fn has_optional_content_groups(&self) -> bool {
         self.pdf.xref().has_optional_content_groups()
     }
+
+    fn document_bytes(&self) -> Result<&[u8]> {
+        if self.security.encrypted {
+            self.decrypted_bytes
+                .as_deref()
+                .ok_or_else(|| Error::format("Authenticated PDF snapshot is unavailable"))
+        } else {
+            Ok(&self.raw_bytes)
+        }
+    }
+
+    /// Read AcroForm fields from this opened (including authenticated) document.
+    pub fn forms(
+        &self,
+        options: Option<&PdfFormOptions>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Vec<PdfFormField>> {
+        forms::read_forms_document_bytes(self.document_bytes()?, options, control)
+    }
+
+    /// Read XFA dataset leaves from this opened (including authenticated) document.
+    pub fn xfa(&self, control: Option<&Control<'_>>) -> Result<Vec<MetadataEntry>> {
+        xfa::read_xfa_document_bytes(self.document_bytes()?, control)
+    }
+
+    /// Read an XFA template layout view from this opened document.
+    pub fn xfa_layout(&self, control: Option<&Control<'_>>) -> Result<Vec<PdfXfaField>> {
+        xfa::xfa_layout_document_bytes(self.document_bytes()?, control)
+    }
+
+    /// Preview transient XFA template edits and calculations without creating a revision.
+    pub fn xfa_preview(
+        &self,
+        changes: &[PdfFormChange],
+        control: Option<&Control<'_>>,
+    ) -> Result<Vec<PdfXfaField>> {
+        xfa::xfa_preview_document_bytes(self.document_bytes()?, changes, control)
+    }
+
+    /// Read structural signature field information from this opened document.
+    pub fn signatures(&self, control: Option<&Control<'_>>) -> Result<Vec<PdfSignatureInfo>> {
+        signatures::read_signatures_bytes(self.document_bytes()?, control)
+    }
+
+    /// Verify one signature field from this opened document against an optional policy.
+    pub fn verify_signature(
+        &self,
+        index: usize,
+        policy: Option<&PdfTrustOptions>,
+        control: Option<&Control<'_>>,
+    ) -> Result<PdfSignatureReport> {
+        signatures::verify_signature_document_bytes(self.document_bytes()?, index, policy, control)
+    }
+
+    /// Read optional-content groups in default `/Order`, then unlisted `/OCGs`.
+    pub fn ocgs(&self, control: Option<&Control<'_>>) -> Result<Vec<OcgItem>> {
+        check_cancelled(control)?;
+        self.ensure_ocg(true, control)?;
+        let cache = self
+            .ocg
+            .lock()
+            .map_err(|_| Error::format("PDF OCG state lock poisoned"))?;
+        Ok(cache
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.items.clone())
+            .unwrap_or_default())
+    }
+
+    /// Change one indirect optional-content group's view visibility.
+    ///
+    /// `1` shows the group, `0` hides it and `-1` restores its initial state.
+    pub fn set_layer_visibility(
+        &self,
+        object_number: u32,
+        visible: i32,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        check_cancelled(control)?;
+        if !(-1..=1).contains(&visible) {
+            return Err(Error::argument("Invalid PDF layer visibility"));
+        }
+        self.ensure_ocg(true, control)?;
+        let mut cache = self
+            .ocg
+            .lock()
+            .map_err(|_| Error::format("PDF OCG state lock poisoned"))?;
+        cache.view.set_visibility(object_number, visible)
+    }
+
+    /// Return the current view visibility for one indirect optional-content group.
+    pub fn layer_visibility(&self, object_number: u32) -> Result<bool> {
+        self.ensure_ocg(true, None)?;
+        let cache = self
+            .ocg
+            .lock()
+            .map_err(|_| Error::format("PDF OCG state lock poisoned"))?;
+        cache.view.visibility(object_number)
+    }
+
+    fn ocg_source_bytes(&self) -> Option<&[u8]> {
+        if self.security.encrypted {
+            self.decrypted_bytes.as_deref()
+        } else {
+            Some(&self.raw_bytes)
+        }
+    }
+
+    fn ensure_ocg(&self, strict: bool, control: Option<&Control<'_>>) -> Result<()> {
+        check_cancelled(control)?;
+        {
+            let cache = self
+                .ocg
+                .lock()
+                .map_err(|_| Error::format("PDF OCG state lock poisoned"))?;
+            if cache.loaded {
+                if strict && let Some(error) = &cache.error {
+                    return Err(error.clone());
+                }
+                return Ok(());
+            }
+        }
+        let result = match self.ocg_source_bytes() {
+            Some(bytes) => ocg::read_ocg_snapshot(bytes, control),
+            None => Err(Error::format(
+                "Authenticated PDF OCG snapshot is unavailable",
+            )),
+        };
+        if let Err(error) = &result
+            && error.status == Status::Cancelled
+        {
+            return Err(error.clone());
+        }
+        let mut cache = self
+            .ocg
+            .lock()
+            .map_err(|_| Error::format("PDF OCG state lock poisoned"))?;
+        if cache.loaded {
+            return if strict {
+                cache.error.clone().map_or(Ok(()), Err)
+            } else {
+                Ok(())
+            };
+        }
+        cache.loaded = true;
+        match result {
+            Ok(snapshot) => {
+                cache.view = ocg::OcgViewState::from_snapshot(&snapshot);
+                cache.snapshot = Some(snapshot);
+                cache.error = None;
+                Ok(())
+            }
+            Err(error) => {
+                cache.error = Some(error.clone());
+                if strict { Err(error) } else { Ok(()) }
+            }
+        }
+    }
+
+    fn loaded_ocg_view(&self) -> Option<ocg::OcgViewState> {
+        let cache = self.ocg.lock().ok()?;
+        if cache.loaded && cache.error.is_none() && cache.snapshot.is_some() {
+            Some(cache.view.clone())
+        } else {
+            None
+        }
+    }
+
+    fn render_overlay_page(
+        &self,
+        page: usize,
+        scale: f64,
+        tile: Option<TileRect>,
+        options: &RenderOptions,
+        control: Option<&Control<'_>>,
+    ) -> Option<Result<Bitmap>> {
+        let view = self.loaded_ocg_view()?;
+        if view.is_empty() || view.matches_initial() {
+            return None;
+        }
+        let source = self.ocg_source_bytes()?;
+        Some((|| {
+            let copy = ocg::build_view_pdf(source, &view, control)?;
+            let overlay = Pdf::new_with_password(copy, "")
+                .map_err(|_| Error::format("Failed to reopen OCG view revision"))?;
+            let raw_page = overlay
+                .pages()
+                .get(page)
+                .ok_or_else(|| Error::argument("PDF page is out of range"))?;
+            let geometry = self
+                .pages
+                .get(page)
+                .ok_or_else(|| Error::argument("PDF page is out of range"))?
+                .geometry;
+            render::render_page_or_tile(
+                raw_page,
+                &geometry,
+                scale,
+                tile,
+                options,
+                &self.interpreter_settings,
+                control,
+            )
+        })())
+    }
 }
 
 impl FixedDocument for PdfDocument {
@@ -299,6 +613,9 @@ impl FixedDocument for PdfDocument {
         options: &RenderOptions,
         control: Option<&Control<'_>>,
     ) -> Result<Bitmap> {
+        if let Some(result) = self.render_overlay_page(page, scale, None, options, control) {
+            return result;
+        }
         let raw_page = self
             .pdf
             .pages()
@@ -323,6 +640,9 @@ impl FixedDocument for PdfDocument {
         options: &RenderOptions,
         control: Option<&Control<'_>>,
     ) -> Result<Bitmap> {
+        if let Some(result) = self.render_overlay_page(page, scale, Some(tile), options, control) {
+            return result;
+        }
         let raw_page = self
             .pdf
             .pages()
@@ -363,7 +683,16 @@ impl FixedDocument for PdfDocument {
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
         let index = navigation::build_page_index(self.pdf.pages());
-        navigation::read_page_annotations(raw_page, self.pdf.xref(), &index, control)
+        self.ensure_ocg(false, control)?;
+        let view = self.loaded_ocg_view().filter(|view| !view.is_empty());
+        let xref = self.pdf.xref();
+        let filter = |dict: &hayro::hayro_syntax::object::Dict<'_>| -> Result<bool> {
+            match &view {
+                Some(view) => ocg::hayro_annotation_visible(xref, view, dict),
+                None => Ok(true),
+            }
+        };
+        navigation::read_page_annotations_filtered(raw_page, xref, &index, control, Some(&filter))
     }
 }
 

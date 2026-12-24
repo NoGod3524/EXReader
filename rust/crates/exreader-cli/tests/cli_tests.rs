@@ -829,3 +829,526 @@ fn cli_reflow_fontless_env_returns_exr_font() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+fn run_cli(args: &[&str]) -> std::process::Output {
+    Command::new(exreader_bin())
+        .args(args)
+        .output()
+        .expect("run exreader")
+}
+
+fn cli_base64(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in text.bytes() {
+        if byte.is_ascii_whitespace() || byte == b'=' {
+            continue;
+        }
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => panic!("invalid base64"),
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+    }
+    out
+}
+
+fn cli_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn cli_assembled_signature(fixture: &serde_json::Value, key: &str) -> Vec<u8> {
+    let prefix = fixture["prefix"].as_str().expect("prefix").as_bytes();
+    let suffix = fixture["suffix"].as_str().expect("suffix").as_bytes();
+    let capacity = fixture["capacity"].as_u64().expect("capacity") as usize;
+    let signature = cli_base64(
+        fixture["signatures"][key]
+            .as_str()
+            .expect("signature value"),
+    );
+    let mut pdf = prefix.to_vec();
+    pdf.push(b'<');
+    let hex = cli_hex(&signature);
+    pdf.extend_from_slice(hex.as_bytes());
+    pdf.resize(pdf.len() + capacity * 2 - hex.len(), b'0');
+    pdf.push(b'>');
+    pdf.extend_from_slice(suffix);
+    pdf
+}
+
+fn cli_xfa_fixture() -> Vec<u8> {
+    let template = "<template xmlns='http://www.xfa.org/schema/xfa-template/3.3/'>\
+<subform name='form' layout='tb' w='100pt'>\
+<field name='amount' w='50pt' h='20pt'><ui><numericEdit/></ui></field>\
+</subform></template>";
+    let datasets = "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">\
+<xfa:data><form><amount>12</amount></form></xfa:data></xfa:datasets>";
+    let stream = |data: &str| format!("<< /Length {} >>\nstream\n{}\nendstream", data.len(), data);
+    let bodies: Vec<(u32, String)> = vec![
+        (
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_owned(),
+        ),
+        (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned()),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
+        ),
+        (
+            4,
+            "<< /Fields [] /XFA [(template) 5 0 R (datasets) 6 0 R] >>".to_owned(),
+        ),
+        (5, stream(template)),
+        (6, stream(datasets)),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = [0usize; 7];
+    for (id, body) in &bodies {
+        offsets[*id as usize] = pdf.len();
+        pdf.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+    for offset in offsets.iter().skip(1) {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn cli_pdf_edit_forms_annotations_metadata_ocg_signatures_and_xfa() {
+    let root = repo_root();
+    let tmp = std::env::temp_dir().join("exreader_cli_pdf_edit_test");
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    let sample = root
+        .join("showcase")
+        .join("samples")
+        .join("interactive")
+        .join("field-notes.pdf");
+    let sample_text = sample.to_string_lossy().into_owned();
+    let original = std::fs::read(&sample).expect("sample bytes");
+
+    let list = run_cli(&["pdf-forms", "list", &sample_text, "--json"]);
+    assert!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let listed: serde_json::Value = serde_json::from_slice(&list.stdout).expect("form json");
+    assert_eq!(listed.as_array().expect("array").len(), 3);
+    assert_eq!(listed[0]["name"], "Station");
+    assert_eq!(listed[0]["values"][0], "North inlet");
+
+    let form_pdf = tmp.join("cli-form.pdf");
+    let form_out = form_pdf.to_string_lossy().into_owned();
+    let set = run_cli(&[
+        "pdf-forms",
+        "set",
+        &sample_text,
+        &form_out,
+        "--field",
+        "Station=South inlet",
+        "--field",
+        "Tide=Falling",
+        "--field",
+        "Reviewed=Yes",
+    ]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    assert_eq!(std::fs::read(&sample).expect("sample unchanged"), original);
+    let updated = run_cli(&["pdf-forms", "list", &form_out, "--json"]);
+    let updated: serde_json::Value = serde_json::from_slice(&updated.stdout).expect("json");
+    assert_eq!(updated[0]["values"][0], "South inlet");
+    assert_eq!(updated[1]["values"][0], "Falling");
+    assert_eq!(updated[2]["values"][0], "Yes");
+
+    let same = run_cli(&[
+        "pdf-forms",
+        "set",
+        &sample_text,
+        &sample_text,
+        "--field",
+        "Station=Same",
+    ]);
+    assert!(!same.status.success());
+    assert!(String::from_utf8_lossy(&same.stderr).contains("Output path must differ"));
+    assert_eq!(
+        std::fs::read(&sample).expect("sample still unchanged"),
+        original
+    );
+
+    let annot_pdf = tmp.join("cli-annot.pdf");
+    let annot_out = annot_pdf.to_string_lossy().into_owned();
+    let write_annot = run_cli(&[
+        "pdf-annotations",
+        "write",
+        &form_out,
+        &annot_out,
+        "--page",
+        "0",
+        "--id",
+        "cli-note",
+        "--kind",
+        "text",
+        "--rect",
+        "5,5,25,25",
+        "--contents",
+        "CLI note",
+        "--author",
+        "Tester",
+    ]);
+    assert!(
+        write_annot.status.success(),
+        "{}",
+        String::from_utf8_lossy(&write_annot.stderr)
+    );
+    let annotations = run_cli(&[
+        "pdf-annotations",
+        "list",
+        &annot_out,
+        "--page",
+        "0",
+        "--json",
+    ]);
+    assert!(annotations.status.success());
+    let annotations: serde_json::Value =
+        serde_json::from_slice(&annotations.stdout).expect("annotation json");
+    let entries = annotations.as_array().expect("array");
+    assert!(entries.iter().any(|entry| {
+        entry["id"] == "cli-note"
+            && entry["kind"] == "Text"
+            && entry["properties"]
+                .as_array()
+                .is_some_and(|props| props.iter().any(|p| p["value"] == "CLI note"))
+    }));
+    let removed_pdf = tmp.join("cli-annot-removed.pdf");
+    let removed_out = removed_pdf.to_string_lossy().into_owned();
+    let remove = run_cli(&[
+        "pdf-annotations",
+        "remove",
+        &annot_out,
+        &removed_out,
+        "--page",
+        "0",
+        "--id",
+        "cli-note",
+    ]);
+    assert!(
+        remove.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remove.stderr)
+    );
+    let after_remove = run_cli(&[
+        "pdf-annotations",
+        "list",
+        &removed_out,
+        "--page",
+        "0",
+        "--json",
+    ]);
+    let after_remove: serde_json::Value =
+        serde_json::from_slice(&after_remove.stdout).expect("annotation json 2");
+    assert!(
+        !after_remove
+            .as_array()
+            .expect("array")
+            .iter()
+            .any(|entry| entry["id"] == "cli-note")
+    );
+
+    let meta_pdf = tmp.join("cli-meta.pdf");
+    let meta_out = meta_pdf.to_string_lossy().into_owned();
+    let set_meta = run_cli(&[
+        "pdf-metadata",
+        "set",
+        &annot_out,
+        &meta_out,
+        "--set",
+        "http://purl.org/dc/terms/title=CLI Title",
+    ]);
+    assert!(
+        set_meta.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set_meta.stderr)
+    );
+    let shown = run_cli(&["pdf-metadata", "show", &meta_out, "--json"]);
+    assert!(shown.status.success());
+    let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).expect("metadata json");
+    assert!(shown.as_array().expect("array").iter().any(|entry| {
+        entry["key"] == "http://purl.org/dc/terms/title" && entry["value"] == "CLI Title"
+    }));
+
+    let inspect = root
+        .join("tests")
+        .join("fixtures")
+        .join("pdf-crypto")
+        .join("r6-inspect.pdf");
+    let inspect_text = inspect.to_string_lossy().into_owned();
+    let ocg_list = run_cli(&[
+        "pdf-ocg",
+        "list",
+        &inspect_text,
+        "--password",
+        "reader",
+        "--json",
+    ]);
+    assert!(
+        ocg_list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ocg_list.stderr)
+    );
+    let ocg_list: serde_json::Value = serde_json::from_slice(&ocg_list.stdout).expect("ocg json");
+    assert_eq!(ocg_list[0]["name"], "Diagram");
+    assert_eq!(ocg_list[0]["object_number"], 4);
+    assert_eq!(ocg_list[0]["visible"], false);
+    let show_layer = run_cli(&[
+        "pdf-ocg",
+        "set",
+        &inspect_text,
+        "--password",
+        "reader",
+        "--show",
+        "4",
+        "--json",
+    ]);
+    assert!(
+        show_layer.status.success(),
+        "{}",
+        String::from_utf8_lossy(&show_layer.stderr)
+    );
+    let show_layer: serde_json::Value =
+        serde_json::from_slice(&show_layer.stdout).expect("ocg json");
+    assert_eq!(show_layer[0]["visible"], true);
+    let ocg_png = tmp.join("cli-ocg.png");
+    let ocg_png_text = ocg_png.to_string_lossy().into_owned();
+    let render_layer = run_cli(&[
+        "pdf-ocg",
+        "set",
+        &inspect_text,
+        "--password",
+        "reader",
+        "--show",
+        "4",
+        "--output",
+        &ocg_png_text,
+        "--scale",
+        "1",
+    ]);
+    assert!(
+        render_layer.status.success(),
+        "{}",
+        String::from_utf8_lossy(&render_layer.stderr)
+    );
+    let png = std::fs::read(&ocg_png).expect("ocg png");
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+
+    let sig_list = run_cli(&[
+        "pdf-signatures",
+        "list",
+        &inspect_text,
+        "--password",
+        "reader",
+        "--json",
+    ]);
+    assert!(sig_list.status.success());
+    let sig_list: serde_json::Value = serde_json::from_slice(&sig_list.stdout).expect("sig json");
+    assert_eq!(sig_list[0]["field_name"], "Approval");
+    assert_eq!(sig_list[0]["has_value"], false);
+    let sig_verify = run_cli(&[
+        "pdf-signatures",
+        "verify",
+        &inspect_text,
+        "0",
+        "--password",
+        "reader",
+        "--json",
+    ]);
+    assert!(sig_verify.status.success());
+    let sig_verify: serde_json::Value =
+        serde_json::from_slice(&sig_verify.stdout).expect("verify json");
+    assert_eq!(sig_verify["state"], "unsigned");
+
+    let signature_fixture: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            root.join("tests")
+                .join("fixtures")
+                .join("pdf-signature-cases.json"),
+        )
+        .expect("signature fixture"),
+    )
+    .expect("json");
+    let signed_pdf = tmp.join("cli-signed.pdf");
+    let signed_text = signed_pdf.to_string_lossy().into_owned();
+    std::fs::write(
+        &signed_pdf,
+        cli_assembled_signature(&signature_fixture, "sha256"),
+    )
+    .expect("write signed");
+    let verified = run_cli(&["pdf-signatures", "verify", &signed_text, "0", "--json"]);
+    assert!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    let verified: serde_json::Value =
+        serde_json::from_slice(&verified.stdout).expect("verified json");
+    assert_eq!(verified["state"], "valid");
+    assert_eq!(verified["digest_bits"], 256);
+
+    let trust_fixture: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            root.join("tests")
+                .join("fixtures")
+                .join("pdf-trust-cases.json"),
+        )
+        .expect("trust fixture"),
+    )
+    .expect("json");
+    let trust_pdf = tmp.join("cli-trust.pdf");
+    let trust_text = trust_pdf.to_string_lossy().into_owned();
+    std::fs::write(
+        &trust_pdf,
+        cli_assembled_signature(&trust_fixture, "document"),
+    )
+    .expect("write trust pdf");
+    let anchors = tmp.join("anchors.der");
+    let crls = tmp.join("crls.der");
+    std::fs::write(
+        &anchors,
+        cli_base64(trust_fixture["public"]["root"].as_str().expect("root")),
+    )
+    .expect("write anchors");
+    let mut crl_bytes = cli_base64(
+        trust_fixture["public"]["rootList"]
+            .as_str()
+            .expect("rootList"),
+    );
+    crl_bytes.extend_from_slice(&cli_base64(
+        trust_fixture["public"]["issuerList"]
+            .as_str()
+            .expect("issuerList"),
+    ));
+    std::fs::write(&crls, crl_bytes).expect("write crls");
+    let anchors_text = anchors.to_string_lossy().into_owned();
+    let crls_text = crls.to_string_lossy().into_owned();
+    let trusted = run_cli(&[
+        "pdf-signatures",
+        "verify",
+        &trust_text,
+        "0",
+        "--anchors",
+        &anchors_text,
+        "--crls",
+        &crls_text,
+        "--time",
+        "20261213000000Z",
+        "--json",
+    ]);
+    assert!(
+        trusted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&trusted.stderr)
+    );
+    let trusted: serde_json::Value = serde_json::from_slice(&trusted.stdout).expect("trust json");
+    assert_eq!(trusted["state"], "valid");
+    assert_eq!(trusted["chain"], "valid");
+    assert_eq!(trusted["revocation"], "clear");
+
+    let xfa_input = tmp.join("cli-xfa.pdf");
+    let xfa_in_text = xfa_input.to_string_lossy().into_owned();
+    std::fs::write(&xfa_input, cli_xfa_fixture()).expect("write xfa");
+    let xfa_read = run_cli(&["pdf-xfa", "read", &xfa_in_text, "--json"]);
+    assert!(
+        xfa_read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&xfa_read.stderr)
+    );
+    let xfa_read: serde_json::Value = serde_json::from_slice(&xfa_read.stdout).expect("xfa json");
+    assert_eq!(xfa_read[0]["key"], "form[0].amount[0]");
+    assert_eq!(xfa_read[0]["value"], "12");
+    let xfa_layout = run_cli(&["pdf-xfa", "layout", &xfa_in_text, "--json"]);
+    assert!(
+        xfa_layout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&xfa_layout.stderr)
+    );
+    let layout_json: serde_json::Value =
+        serde_json::from_slice(&xfa_layout.stdout).expect("layout json");
+    assert_eq!(layout_json[0]["template_path"], "form[0].amount[0]");
+    assert_eq!(layout_json[0]["value"], "12");
+    let preview = run_cli(&[
+        "pdf-xfa",
+        "layout",
+        &xfa_in_text,
+        "--field",
+        "form[0].amount[0]=20",
+        "--json",
+    ]);
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let preview: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("preview json");
+    assert_eq!(preview[0]["value"], "20");
+    let xfa_out = tmp.join("cli-xfa-out.pdf");
+    let xfa_out_text = xfa_out.to_string_lossy().into_owned();
+    let xfa_write = run_cli(&[
+        "pdf-xfa",
+        "write",
+        &xfa_in_text,
+        &xfa_out_text,
+        "--field",
+        "form[0].amount[0]=20",
+    ]);
+    assert!(
+        xfa_write.status.success(),
+        "{}",
+        String::from_utf8_lossy(&xfa_write.stderr)
+    );
+    let xfa_reread = run_cli(&["pdf-xfa", "read", &xfa_out_text, "--json"]);
+    let xfa_reread: serde_json::Value =
+        serde_json::from_slice(&xfa_reread.stdout).expect("xfa reread json");
+    assert_eq!(xfa_reread[0]["value"], "20");
+    let xfa_calc_out = tmp.join("cli-xfa-calc.pdf");
+    let xfa_calc_text = xfa_calc_out.to_string_lossy().into_owned();
+    let xfa_calc = run_cli(&[
+        "pdf-xfa",
+        "write",
+        &xfa_in_text,
+        &xfa_calc_text,
+        "--field",
+        "form[0].amount[0]=21",
+        "--calculated",
+    ]);
+    assert!(
+        xfa_calc.status.success(),
+        "{}",
+        String::from_utf8_lossy(&xfa_calc.stderr)
+    );
+    let calc_reread = run_cli(&["pdf-xfa", "read", &xfa_calc_text, "--json"]);
+    let calc_reread: serde_json::Value =
+        serde_json::from_slice(&calc_reread.stdout).expect("calc reread json");
+    assert_eq!(calc_reread[0]["value"], "21");
+}

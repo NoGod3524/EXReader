@@ -55,6 +55,18 @@ pub use exreader_fixed::{
 pub use exreader_pdf as pdf;
 #[cfg(feature = "pdf")]
 pub use exreader_pdf::{
+    OcgItem, PDF_FORM_ACTIONS, PDF_FORM_DIRECT, PDF_FORM_UNSUPPORTED, PDF_FORM_XFA,
+    PDF_XFA_APPROXIMATE, PDF_XFA_HIDDEN, PDF_XFA_MULTILINE, PDF_XFA_READ_ONLY, PDF_XFA_REQUIRED,
+    PDF_XFA_WIDGET, PdfAnnotationWriteOptions, PdfChainState, PdfFieldKind, PdfFieldOption,
+    PdfFieldWidget, PdfFormChange, PdfFormField, PdfFormFont, PdfFormOptions, PdfFormWriteOptions,
+    PdfMetadataChange, PdfRevocationState, PdfSignatureCheck, PdfSignatureInfo, PdfSignatureReport,
+    PdfSignatureState, PdfTrustOptions, PdfXfaCalculation, PdfXfaField, PdfXfaKind,
+    annotation_remove, annotation_write, metadata_write, read_forms, read_ocgs, read_signatures,
+    read_xfa, verify_signature, verify_signature_with_policy, write_forms, write_forms_calculated,
+    write_forms_extended, write_xfa, write_xfa_calculated, xfa_layout_read,
+};
+#[cfg(feature = "pdf")]
+pub use exreader_pdf::{
     PERMIT_ACCESSIBILITY, PERMIT_ANNOTATE, PERMIT_ASSEMBLE, PERMIT_COPY, PERMIT_FILL_FORMS,
     PERMIT_MODIFY, PERMIT_PRINT, PERMIT_PRINT_HIGH_QUALITY, PdfDocument, PdfOpenOptions,
     PdfSecurityInfo, inspect_linearized, parse_xmp,

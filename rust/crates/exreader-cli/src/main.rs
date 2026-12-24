@@ -18,9 +18,14 @@ use exreader::formats::{SevenZArchive, SevenZOptions};
 use exreader::reflow::MAX_FONT_BYTES;
 use exreader::{
     ABI_VERSION, Document, Error, FixedDocument, FontInput, FontSet, Format, Layout, LayoutConfig,
-    LayoutOptions, PageAnnotation, PdfDocument, PdfOpenOptions, READING_BIDI, REGION_INVISIBLE,
-    REGION_VERTICAL, RenderOptions, Result, SDK_VERSION, SearchOptions, Status, Theme, TileRect,
-    WritingMode, detect_format, open_document, render_page_background, render_page_with_theme,
+    LayoutOptions, PageAnnotation, PdfAnnotationWriteOptions, PdfChainState, PdfDocument,
+    PdfFieldKind, PdfFormChange, PdfFormFont, PdfFormWriteOptions, PdfMetadataChange,
+    PdfOpenOptions, PdfRevocationState, PdfSignatureState, PdfTrustOptions, PdfXfaCalculation,
+    PdfXfaKind, READING_BIDI, REGION_INVISIBLE, REGION_VERTICAL, RenderOptions, Result,
+    SDK_VERSION, SearchOptions, Status, Theme, TileRect, WritingMode, annotation_remove,
+    annotation_write, detect_format, metadata_write, open_document, render_page_background,
+    render_page_with_theme, write_forms, write_forms_calculated, write_forms_extended, write_xfa,
+    write_xfa_calculated,
 };
 use serde::Serialize;
 
@@ -35,6 +40,7 @@ struct Cli {
     command: Command,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
     /// Print document summary, geometry/structure, metadata, and navigation/outlines.
@@ -53,6 +59,369 @@ enum Command {
     Hit(HitArgs),
     /// List or extract a bounded 7z archive.
     Sevenz(SevenzArgs),
+    /// Inspect and update AcroForm fields with incremental PDF revisions.
+    PdfForms(PdfFormsArgs),
+    /// List, write, or remove PDF annotation objects.
+    PdfAnnotations(PdfAnnotationsArgs),
+    /// Show or update PDF Info/XMP metadata.
+    PdfMetadata(PdfMetadataArgs),
+    /// List optional-content layers or render with visibility overrides.
+    PdfOcg(PdfOcgArgs),
+    /// List PDF signature fields or verify one signature with an optional trust policy.
+    PdfSignatures(PdfSignaturesArgs),
+    /// Read XFA datasets, layout fields, or write calculated dataset updates.
+    PdfXfa(PdfXfaArgs),
+}
+
+#[derive(Args)]
+struct PdfFormsArgs {
+    #[command(subcommand)]
+    command: PdfFormsCommand,
+}
+
+#[derive(Subcommand)]
+enum PdfFormsCommand {
+    /// List AcroForm fields and widgets (authenticated snapshots supported with --password).
+    List(PdfFormsListArgs),
+    /// Apply field updates to an explicit output PDF incrementally.
+    Set(PdfFormsEditArgs),
+    /// Apply field updates and declared calculations to an explicit output PDF.
+    Calculate(PdfFormsCalculateArgs),
+}
+
+#[derive(Args)]
+struct PdfFormsListArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Optional password for encrypted PDFs.
+    #[arg(long)]
+    password: Option<String>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct PdfFormsEditArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Explicit output PDF path (must differ from input; input is never modified).
+    output: PathBuf,
+    /// Field update NAME=VALUE; repeat for multiple fields or multi-select values.
+    #[arg(long = "field", value_name = "NAME=VALUE")]
+    fields: Vec<String>,
+    /// Enable multiline, comb, editable combination, and outline-appearance features.
+    #[arg(long)]
+    extended: bool,
+    /// Optional outline font (TTF/OTF/TTC) for Unicode form appearances.
+    #[arg(long)]
+    font: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct PdfFormsCalculateArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Explicit output PDF path (must differ from input; input is never modified).
+    output: PathBuf,
+    /// Field update NAME=VALUE for an input field.
+    #[arg(long = "field", value_name = "NAME=VALUE", required = true)]
+    fields: Vec<String>,
+    /// Optional outline font (TTF/OTF/TTC) for Unicode form appearances.
+    #[arg(long)]
+    font: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct PdfAnnotationsArgs {
+    #[command(subcommand)]
+    command: PdfAnnotationsCommand,
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Subcommand)]
+enum PdfAnnotationsCommand {
+    /// List annotations on one page.
+    List(PdfAnnotationsListArgs),
+    /// Add or replace an annotation object.
+    Write(PdfAnnotationsWriteArgs),
+    /// Remove an annotation object by page and /NM id.
+    Remove(PdfAnnotationsRemoveArgs),
+}
+
+#[derive(Args)]
+struct PdfAnnotationsListArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Zero-based page index.
+    #[arg(long)]
+    page: usize,
+    /// Optional password for encrypted PDFs.
+    #[arg(long)]
+    password: Option<String>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct PdfAnnotationsWriteArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Explicit output PDF path (must differ from input; input is never modified).
+    output: PathBuf,
+    /// Zero-based page index.
+    #[arg(long)]
+    page: usize,
+    /// Annotation name (/NM).
+    #[arg(long)]
+    id: String,
+    /// Annotation kind: text, highlight, underline, strikeout, or squiggly.
+    #[arg(long)]
+    kind: String,
+    /// Bounds `x0,y0,x1,y1` in PDF page coordinates.
+    #[arg(long)]
+    rect: String,
+    /// Quad corners `x1,y1,x2,y2,x3,y3,x4,y4` (repeatable; markup defaults to its rect).
+    #[arg(long = "quad", value_name = "8NUMBERS")]
+    quads: Vec<String>,
+    /// Annotation color as 6 hex digits RRGGBB (default FFFF00).
+    #[arg(long)]
+    color: Option<String>,
+    /// Appearance opacity in [0, 1].
+    #[arg(long)]
+    opacity: Option<f64>,
+    /// Annotation contents text.
+    #[arg(long)]
+    contents: Option<String>,
+    /// Annotation author (/T).
+    #[arg(long)]
+    author: Option<String>,
+    /// Annotation subject (/Subj).
+    #[arg(long)]
+    subject: Option<String>,
+    /// Creation date (/CreationDate).
+    #[arg(long)]
+    created: Option<String>,
+    /// Modification date (/M).
+    #[arg(long)]
+    modified: Option<String>,
+}
+
+#[derive(Args)]
+struct PdfAnnotationsRemoveArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Explicit output PDF path (must differ from input; input is never modified).
+    output: PathBuf,
+    /// Zero-based page index.
+    #[arg(long)]
+    page: usize,
+    /// Annotation name (/NM) to remove.
+    #[arg(long)]
+    id: String,
+}
+
+#[derive(Args)]
+struct PdfMetadataArgs {
+    #[command(subcommand)]
+    command: PdfMetadataCommand,
+}
+
+#[derive(Subcommand)]
+enum PdfMetadataCommand {
+    /// Show metadata entries (authenticated snapshot supported with --password).
+    Show(PdfMetadataShowArgs),
+    /// Update Info and XMP metadata in an explicit output PDF.
+    Set(PdfMetadataSetArgs),
+}
+
+#[derive(Args)]
+struct PdfMetadataShowArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Optional password for encrypted PDFs.
+    #[arg(long)]
+    password: Option<String>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct PdfMetadataSetArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Explicit output PDF path (must differ from input; input is never modified).
+    output: PathBuf,
+    /// Set metadata KEY=VALUE (repeatable).
+    #[arg(long = "set", value_name = "KEY=VALUE")]
+    set: Vec<String>,
+    /// Remove metadata KEY (repeatable).
+    #[arg(long = "remove", value_name = "KEY")]
+    remove: Vec<String>,
+}
+
+#[derive(Args)]
+struct PdfOcgArgs {
+    #[command(subcommand)]
+    command: PdfOcgCommand,
+}
+
+#[derive(Subcommand)]
+enum PdfOcgCommand {
+    /// List optional-content groups and initial visibility.
+    List(PdfOcgListArgs),
+    /// Apply transient layer visibility overrides and optionally render one page.
+    Set(PdfOcgSetArgs),
+}
+
+#[derive(Args)]
+struct PdfOcgListArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Optional password for encrypted PDFs.
+    #[arg(long)]
+    password: Option<String>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct PdfOcgSetArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Show layer by object number (repeatable).
+    #[arg(long = "show", value_name = "OBJECT")]
+    show: Vec<u32>,
+    /// Hide layer by object number (repeatable).
+    #[arg(long = "hide", value_name = "OBJECT")]
+    hide: Vec<u32>,
+    /// Optional output PNG/BMP path rendered with the resulting view state.
+    #[arg(long)]
+    output: Option<PathBuf>,
+    /// Zero-based page index used with --output.
+    #[arg(long, default_value_t = 0)]
+    page: usize,
+    /// Render scale factor (default 96/72).
+    #[arg(long)]
+    scale: Option<f64>,
+    /// Optional password for encrypted PDFs.
+    #[arg(long)]
+    password: Option<String>,
+    /// Emit machine-readable JSON output when no image is rendered.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct PdfSignaturesArgs {
+    #[command(subcommand)]
+    command: PdfSignaturesCommand,
+}
+
+#[derive(Subcommand)]
+enum PdfSignaturesCommand {
+    /// List signature fields structurally.
+    List(PdfSignaturesListArgs),
+    /// Verify one signature field cryptographically with optional trust anchors/CRLs.
+    Verify(PdfSignaturesVerifyArgs),
+}
+
+#[derive(Args)]
+struct PdfSignaturesListArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Optional password for encrypted PDFs.
+    #[arg(long)]
+    password: Option<String>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct PdfSignaturesVerifyArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Zero-based signature field index.
+    index: usize,
+    /// Optional password for encrypted PDFs.
+    #[arg(long)]
+    password: Option<String>,
+    /// Trust anchor DER certificate bundle file (repeatable).
+    #[arg(long = "anchors")]
+    anchors: Vec<PathBuf>,
+    /// CRL DER bundle file (repeatable).
+    #[arg(long = "crls")]
+    crls: Vec<PathBuf>,
+    /// Verification instant YYYYMMDDHHMMSSZ (required with trust policy inputs).
+    #[arg(long)]
+    time: Option<String>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct PdfXfaArgs {
+    #[command(subcommand)]
+    command: PdfXfaCommand,
+}
+
+#[derive(Subcommand)]
+enum PdfXfaCommand {
+    /// Read XFA dataset leaves from an authenticated snapshot.
+    Read(PdfXfaReadArgs),
+    /// Read or preview XFA template layout fields.
+    Layout(PdfXfaLayoutArgs),
+    /// Write XFA dataset edits (or calculated edits) to an explicit output PDF.
+    Write(PdfXfaWriteArgs),
+}
+
+#[derive(Args)]
+struct PdfXfaReadArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Optional password for encrypted PDFs.
+    #[arg(long)]
+    password: Option<String>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct PdfXfaLayoutArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Optional password for encrypted PDFs.
+    #[arg(long)]
+    password: Option<String>,
+    /// Preview edit by template path NAME=VALUE (repeatable; does not write a PDF).
+    #[arg(long = "field", value_name = "PATH=VALUE")]
+    fields: Vec<String>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct PdfXfaWriteArgs {
+    /// Input PDF file path.
+    file: PathBuf,
+    /// Explicit output PDF path (must differ from input; input is never modified).
+    output: PathBuf,
+    /// Dataset path update PATH=VALUE (repeatable).
+    #[arg(long = "field", value_name = "PATH=VALUE", required = true)]
+    fields: Vec<String>,
+    /// Apply declared XFA calculations and write derived values too.
+    #[arg(long)]
+    calculated: bool,
+    /// Optional outline font (TTF/OTF/TTC) for synchronized hybrid widget appearances.
+    #[arg(long)]
+    font: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -326,6 +695,12 @@ fn run() -> Result<()> {
         Command::Links(args) => cmd_links(&args),
         Command::Hit(args) => cmd_hit(&args),
         Command::Sevenz(args) => cmd_sevenz(&args),
+        Command::PdfForms(args) => cmd_pdf_forms(&args),
+        Command::PdfAnnotations(args) => cmd_pdf_annotations(&args),
+        Command::PdfMetadata(args) => cmd_pdf_metadata(&args),
+        Command::PdfOcg(args) => cmd_pdf_ocg(&args),
+        Command::PdfSignatures(args) => cmd_pdf_signatures(&args),
+        Command::PdfXfa(args) => cmd_pdf_xfa(&args),
     }
 }
 
@@ -2298,6 +2673,750 @@ fn parse_tile(spec: &str) -> Result<TileRect> {
         width: parse_u32(parts[2])?,
         height: parse_u32(parts[3])?,
     })
+}
+
+fn normalize_path_for_compare(path: &Path) -> Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|err| Error::new(Status::Io, format!("Current directory failed: {err}")))?
+            .join(path)
+    };
+    if absolute.exists() {
+        return absolute.canonicalize().map_err(|err| {
+            Error::new(
+                Status::Io,
+                format!("Cannot resolve {}: {err}", absolute.display()),
+            )
+        });
+    }
+    let parent = absolute.parent().unwrap_or_else(|| Path::new("."));
+    let name = absolute
+        .file_name()
+        .ok_or_else(|| Error::argument("Output path must name a file"))?;
+    let parent = parent.canonicalize().map_err(|err| {
+        Error::new(
+            Status::Io,
+            format!("Output directory is unavailable: {err}"),
+        )
+    })?;
+    Ok(parent.join(name))
+}
+
+fn ensure_distinct_output(input: &Path, output: &Path) -> Result<()> {
+    let first = normalize_path_for_compare(input)?;
+    let second = normalize_path_for_compare(output)?;
+    if first == second
+        || first
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&second.to_string_lossy())
+    {
+        return Err(Error::argument("Output path must differ from input path"));
+    }
+    Ok(())
+}
+
+fn write_revision(input: &Path, output: &Path, bytes: &[u8]) -> Result<()> {
+    ensure_distinct_output(input, output)?;
+    std::fs::write(output, bytes).map_err(|err| {
+        Error::new(
+            Status::Io,
+            format!("Cannot write {}: {err}", output.display()),
+        )
+    })?;
+    println!("Wrote {} ({} bytes)", output.display(), bytes.len());
+    Ok(())
+}
+
+fn read_limited_input(path: &Path) -> Result<Vec<u8>> {
+    read_file_limited(path, exreader::Limits::MAX_INPUT)
+}
+
+fn print_json_value(value: &serde_json::Value) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|err| Error::format(format!("JSON encode failed: {err}")))?;
+    println!("{text}");
+    Ok(())
+}
+
+fn parse_key_values(specs: &[String], label: &str) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let Some((key, value)) = spec.split_once('=') else {
+            return Err(Error::argument(format!(
+                "Expected {label}=VALUE, got {spec:?}"
+            )));
+        };
+        if key.is_empty() {
+            return Err(Error::argument(format!("{label} name must not be empty")));
+        }
+        out.push((key.to_owned(), value.to_owned()));
+    }
+    Ok(out)
+}
+
+fn parse_form_changes(specs: &[String]) -> Result<Vec<PdfFormChange>> {
+    let mut changes: Vec<PdfFormChange> = Vec::new();
+    for (name, value) in parse_key_values(specs, "NAME")? {
+        if let Some(existing) = changes.iter_mut().find(|change| change.name == name) {
+            existing.values.push(value);
+        } else {
+            changes.push(PdfFormChange {
+                name,
+                values: vec![value],
+            });
+        }
+    }
+    Ok(changes)
+}
+
+fn parse_xfa_changes(specs: &[String]) -> Result<Vec<PdfFormChange>> {
+    Ok(parse_key_values(specs, "PATH")?
+        .into_iter()
+        .map(|(name, value)| PdfFormChange {
+            name,
+            values: vec![value],
+        })
+        .collect())
+}
+
+fn form_kind_label(kind: PdfFieldKind) -> &'static str {
+    match kind {
+        PdfFieldKind::Unknown => "unknown",
+        PdfFieldKind::Text => "text",
+        PdfFieldKind::Checkbox => "checkbox",
+        PdfFieldKind::Radio => "radio",
+        PdfFieldKind::Choice => "choice",
+        PdfFieldKind::PushButton => "pushbutton",
+        PdfFieldKind::Signature => "signature",
+    }
+}
+
+fn form_font_options(font: Option<&Path>) -> Result<Option<PdfFormWriteOptions>> {
+    match font {
+        Some(path) => Ok(Some(PdfFormWriteOptions {
+            font: Some(PdfFormFont::open(path)?),
+        })),
+        None => Ok(None),
+    }
+}
+
+fn cmd_pdf_forms(args: &PdfFormsArgs) -> Result<()> {
+    match &args.command {
+        PdfFormsCommand::List(args) => {
+            let options = PdfOpenOptions {
+                password: args.password.clone(),
+                ..PdfOpenOptions::default()
+            };
+            let doc = PdfDocument::open(&args.file, &options, None)?;
+            let fields = doc.forms(None, None)?;
+            if args.json {
+                let rows: Vec<serde_json::Value> = fields
+                    .iter()
+                    .map(|field| {
+                        serde_json::json!({
+                            "name": field.name,
+                            "kind": form_kind_label(field.kind),
+                            "flags": field.flags,
+                            "issues": field.issues,
+                            "max_length": field.max_length,
+                            "values": field.values,
+                            "default_values": field.default_values,
+                            "options": field.options.iter().map(|option| serde_json::json!({
+                                "value": option.value,
+                                "label": option.label,
+                            })).collect::<Vec<_>>(),
+                            "widgets": field.widgets.iter().map(|widget| serde_json::json!({
+                                "page": widget.page,
+                                "bounds": widget.bounds,
+                                "on_state": widget.on_state,
+                            })).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                print_json_value(&serde_json::Value::Array(rows))?;
+            } else {
+                println!("{} form field(s)", fields.len());
+                for field in &fields {
+                    println!(
+                        "{}\t{}\tvalues={:?}\tflags=0x{:x}\tissues=0x{:x}\tmax_length={}\twidgets={}",
+                        field.name,
+                        form_kind_label(field.kind),
+                        field.values,
+                        field.flags,
+                        field.issues,
+                        field.max_length,
+                        field.widgets.len()
+                    );
+                }
+            }
+            Ok(())
+        }
+        PdfFormsCommand::Set(args) => {
+            let input = read_limited_input(&args.file)?;
+            let changes = parse_form_changes(&args.fields)?;
+            let options = form_font_options(args.font.as_deref())?;
+            let output = if args.extended {
+                write_forms_extended(&input, &changes, options.as_ref(), None)?
+            } else {
+                write_forms(&input, &changes, options.as_ref(), None)?
+            };
+            write_revision(&args.file, &args.output, &output)
+        }
+        PdfFormsCommand::Calculate(args) => {
+            let input = read_limited_input(&args.file)?;
+            let changes = parse_form_changes(&args.fields)?;
+            let options = form_font_options(args.font.as_deref())?;
+            let output = write_forms_calculated(&input, &changes, options.as_ref(), None)?;
+            write_revision(&args.file, &args.output, &output)
+        }
+    }
+}
+
+fn parse_number_list<const N: usize>(text: &str, label: &str) -> Result<[f64; N]> {
+    let parts: Vec<&str> = text.split(',').collect();
+    if parts.len() != N {
+        return Err(Error::argument(format!(
+            "{label} must contain {N} comma-separated numbers"
+        )));
+    }
+    let mut values = [0.0; N];
+    for (slot, part) in values.iter_mut().zip(parts) {
+        *slot = part
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| Error::argument(format!("Invalid {label} number")))?;
+    }
+    Ok(values)
+}
+
+fn cmd_pdf_annotations(args: &PdfAnnotationsArgs) -> Result<()> {
+    match &args.command {
+        PdfAnnotationsCommand::List(args) => {
+            let options = PdfOpenOptions {
+                password: args.password.clone(),
+                ..PdfOpenOptions::default()
+            };
+            let doc = PdfDocument::open(&args.file, &options, None)?;
+            let annotations = doc.load_annotations(args.page, None)?;
+            if args.json {
+                let rows: Vec<serde_json::Value> = annotations
+                    .iter()
+                    .map(|annotation| {
+                        serde_json::json!({
+                            "id": annotation.id,
+                            "kind": annotation.kind,
+                            "bounds": annotation.bounds,
+                            "quads": annotation.quads,
+                            "properties": annotation.properties.iter().map(|entry| serde_json::json!({
+                                "key": entry.key,
+                                "value": entry.value,
+                            })).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                print_json_value(&serde_json::Value::Array(rows))?;
+            } else {
+                println!("{} annotation(s) on page {}", annotations.len(), args.page);
+                for annotation in &annotations {
+                    println!(
+                        "{}\t{}\tbounds={:?}",
+                        annotation.id, annotation.kind, annotation.bounds
+                    );
+                }
+            }
+            Ok(())
+        }
+        PdfAnnotationsCommand::Write(args) => {
+            let input = read_limited_input(&args.file)?;
+            let kind = match args.kind.to_ascii_lowercase().as_str() {
+                "text" => "Text",
+                "highlight" => "Highlight",
+                "underline" => "Underline",
+                "strikeout" | "strike_out" => "StrikeOut",
+                "squiggly" => "Squiggly",
+                _ => {
+                    return Err(Error::argument(
+                        "Unknown annotation kind; expected text, highlight, underline, strikeout, or squiggly",
+                    ));
+                }
+            };
+            let bounds = parse_number_list::<4>(&args.rect, "rect")?;
+            let mut quads = Vec::with_capacity(args.quads.len());
+            for quad in &args.quads {
+                quads.push(parse_number_list::<8>(quad, "quad")?);
+            }
+            if kind != "Text" && quads.is_empty() {
+                quads.push([
+                    bounds[0], bounds[3], bounds[2], bounds[3], bounds[0], bounds[1], bounds[2],
+                    bounds[1],
+                ]);
+            }
+            let mut properties = Vec::new();
+            if let Some(value) = &args.contents {
+                properties.push(exreader::MetadataEntry {
+                    key: "http://purl.org/dc/terms/description".to_owned(),
+                    value: value.clone(),
+                });
+            }
+            if let Some(value) = &args.author {
+                properties.push(exreader::MetadataEntry {
+                    key: "http://purl.org/dc/terms/creator".to_owned(),
+                    value: value.clone(),
+                });
+            }
+            if let Some(value) = &args.subject {
+                properties.push(exreader::MetadataEntry {
+                    key: "http://purl.org/dc/terms/subject".to_owned(),
+                    value: value.clone(),
+                });
+            }
+            if let Some(value) = &args.created {
+                properties.push(exreader::MetadataEntry {
+                    key: "http://ns.adobe.com/xap/1.0/CreateDate".to_owned(),
+                    value: value.clone(),
+                });
+            }
+            if let Some(value) = &args.modified {
+                properties.push(exreader::MetadataEntry {
+                    key: "http://ns.adobe.com/xap/1.0/ModifyDate".to_owned(),
+                    value: value.clone(),
+                });
+            }
+            let mut options = PdfAnnotationWriteOptions::default();
+            if let Some(color) = &args.color {
+                if color.len() != 6 {
+                    return Err(Error::argument("Annotation color must be RRGGBB"));
+                }
+                options.color = u32::from_str_radix(color, 16)
+                    .map_err(|_| Error::argument("Annotation color must be RRGGBB"))?;
+            }
+            if let Some(opacity) = args.opacity {
+                options.opacity = opacity;
+            }
+            let annotation = PageAnnotation {
+                id: args.id.clone(),
+                kind: kind.to_owned(),
+                bounds,
+                quads,
+                properties,
+            };
+            let output = annotation_write(&input, args.page, &annotation, Some(&options), None)?;
+            write_revision(&args.file, &args.output, &output)
+        }
+        PdfAnnotationsCommand::Remove(args) => {
+            let input = read_limited_input(&args.file)?;
+            let output = annotation_remove(&input, args.page, &args.id, None)?;
+            write_revision(&args.file, &args.output, &output)
+        }
+    }
+}
+
+fn cmd_pdf_metadata(args: &PdfMetadataArgs) -> Result<()> {
+    match &args.command {
+        PdfMetadataCommand::Show(args) => {
+            let options = PdfOpenOptions {
+                password: args.password.clone(),
+                ..PdfOpenOptions::default()
+            };
+            let doc = PdfDocument::open(&args.file, &options, None)?;
+            let entries = doc.load_metadata(None)?;
+            if args.json {
+                let rows: Vec<serde_json::Value> = entries
+                    .iter()
+                    .map(|entry| serde_json::json!({"key": entry.key, "value": entry.value}))
+                    .collect();
+                print_json_value(&serde_json::Value::Array(rows))?;
+            } else {
+                for entry in &entries {
+                    println!("{}\t{}", entry.key, entry.value);
+                }
+            }
+            Ok(())
+        }
+        PdfMetadataCommand::Set(args) => {
+            let input = read_limited_input(&args.file)?;
+            let mut changes = Vec::new();
+            for (key, value) in parse_key_values(&args.set, "KEY")? {
+                changes.push(PdfMetadataChange::set(key, value));
+            }
+            for key in &args.remove {
+                if key.is_empty() {
+                    return Err(Error::argument("Metadata key must not be empty"));
+                }
+                changes.push(PdfMetadataChange::remove(key.clone()));
+            }
+            let output = metadata_write(&input, &changes, None)?;
+            write_revision(&args.file, &args.output, &output)
+        }
+    }
+}
+
+fn ocg_rows(items: &[exreader::OcgItem]) -> Vec<serde_json::Value> {
+    items
+        .iter()
+        .map(|item| {
+            serde_json::json!({
+                "object_number": item.object_number,
+                "parent": item.parent,
+                "name": item.name,
+                "visible": item.visible,
+                "locked": item.locked,
+                "intent": item.intent,
+            })
+        })
+        .collect()
+}
+
+fn print_ocg_items(items: &[exreader::OcgItem], json: bool) -> Result<()> {
+    if json {
+        return print_json_value(&serde_json::Value::Array(ocg_rows(items)));
+    }
+    println!("{} optional-content group(s)", items.len());
+    for item in items {
+        println!(
+            "object={} parent={:?} name={:?} visible={} locked={} intent={:?}",
+            item.object_number, item.parent, item.name, item.visible, item.locked, item.intent
+        );
+    }
+    Ok(())
+}
+
+fn cmd_pdf_ocg(args: &PdfOcgArgs) -> Result<()> {
+    match &args.command {
+        PdfOcgCommand::List(args) => {
+            let options = PdfOpenOptions {
+                password: args.password.clone(),
+                ..PdfOpenOptions::default()
+            };
+            let doc = PdfDocument::open(&args.file, &options, None)?;
+            let items = doc.ocgs(None)?;
+            print_ocg_items(&items, args.json)
+        }
+        PdfOcgCommand::Set(args) => {
+            if args.show.iter().any(|id| args.hide.contains(id)) {
+                return Err(Error::argument(
+                    "A layer object cannot be both shown and hidden",
+                ));
+            }
+            let options = PdfOpenOptions {
+                password: args.password.clone(),
+                ..PdfOpenOptions::default()
+            };
+            let doc = PdfDocument::open(&args.file, &options, None)?;
+            let _ = doc.ocgs(None)?;
+            for id in &args.hide {
+                doc.set_layer_visibility(*id, 0, None)?;
+            }
+            for id in &args.show {
+                doc.set_layer_visibility(*id, 1, None)?;
+            }
+            if let Some(output) = &args.output {
+                ensure_distinct_output(&args.file, output)?;
+                let scale = args.scale.unwrap_or(96.0 / 72.0);
+                let bitmap = doc.render(args.page, scale, &RenderOptions::default(), None)?;
+                let is_bmp = output
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bmp"));
+                if is_bmp {
+                    bitmap.write_bmp(output)?;
+                } else {
+                    bitmap.write_png(output)?;
+                }
+                println!(
+                    "Rendered page {} with layer overrides ({}x{}) -> {}",
+                    args.page,
+                    bitmap.width,
+                    bitmap.height,
+                    output.display()
+                );
+                Ok(())
+            } else {
+                let mut items = doc.ocgs(None)?;
+                for item in &mut items {
+                    if item.object_number != 0
+                        && let Ok(visible) = doc.layer_visibility(item.object_number)
+                    {
+                        item.visible = visible;
+                    }
+                }
+                print_ocg_items(&items, args.json)
+            }
+        }
+    }
+}
+
+fn signature_state_label(state: PdfSignatureState) -> &'static str {
+    match state {
+        PdfSignatureState::Unsigned => "unsigned",
+        PdfSignatureState::BadCoverage => "bad_coverage",
+        PdfSignatureState::Unsupported => "unsupported",
+        PdfSignatureState::Malformed => "malformed",
+        PdfSignatureState::DigestMismatch => "digest_mismatch",
+        PdfSignatureState::Invalid => "invalid",
+        PdfSignatureState::Valid => "valid",
+    }
+}
+
+fn chain_state_label(state: PdfChainState) -> &'static str {
+    match state {
+        PdfChainState::Unchecked => "unchecked",
+        PdfChainState::Valid => "valid",
+        PdfChainState::Untrusted => "untrusted",
+        PdfChainState::Expired => "expired",
+        PdfChainState::Future => "future",
+        PdfChainState::Usage => "usage",
+        PdfChainState::Invalid => "invalid",
+    }
+}
+
+fn revocation_state_label(state: PdfRevocationState) -> &'static str {
+    match state {
+        PdfRevocationState::Unchecked => "unchecked",
+        PdfRevocationState::Unknown => "unknown",
+        PdfRevocationState::Clear => "clear",
+        PdfRevocationState::Revoked => "revoked",
+    }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn cmd_pdf_signatures(args: &PdfSignaturesArgs) -> Result<()> {
+    match &args.command {
+        PdfSignaturesCommand::List(args) => {
+            let options = PdfOpenOptions {
+                password: args.password.clone(),
+                ..PdfOpenOptions::default()
+            };
+            let doc = PdfDocument::open(&args.file, &options, None)?;
+            let signatures = doc.signatures(None)?;
+            if args.json {
+                let rows: Vec<serde_json::Value> = signatures
+                    .iter()
+                    .map(|signature| {
+                        serde_json::json!({
+                            "field_name": signature.field_name,
+                            "filter": signature.filter,
+                            "sub_filter": signature.sub_filter,
+                            "signer_name": signature.signer_name,
+                            "reason": signature.reason,
+                            "location": signature.location,
+                            "signing_time": signature.signing_time,
+                            "page": signature.page,
+                            "bounds": signature.bounds,
+                            "byte_range": signature.byte_range,
+                            "contents_size": signature.contents_size,
+                            "has_value": signature.has_value,
+                            "covers_document": signature.covers_document,
+                        })
+                    })
+                    .collect();
+                print_json_value(&serde_json::Value::Array(rows))?;
+            } else {
+                println!("{} signature field(s)", signatures.len());
+                for signature in &signatures {
+                    println!(
+                        "{}\thas_value={}\tcovers_document={}\tpage={:?}\tsub_filter={:?}\tsigner={:?}",
+                        signature.field_name,
+                        signature.has_value,
+                        signature.covers_document,
+                        signature.page,
+                        signature.sub_filter,
+                        signature.signer_name
+                    );
+                }
+            }
+            Ok(())
+        }
+        PdfSignaturesCommand::Verify(args) => {
+            let options = PdfOpenOptions {
+                password: args.password.clone(),
+                ..PdfOpenOptions::default()
+            };
+            let doc = PdfDocument::open(&args.file, &options, None)?;
+            let has_policy =
+                !args.anchors.is_empty() || !args.crls.is_empty() || args.time.is_some();
+            let report = if has_policy {
+                let time = args.time.clone().ok_or_else(|| {
+                    Error::argument("--time YYYYMMDDHHMMSSZ is required with trust policy inputs")
+                })?;
+                let mut anchors = Vec::new();
+                for path in &args.anchors {
+                    anchors.extend_from_slice(&read_limited_input(path)?);
+                }
+                let mut crls = Vec::new();
+                for path in &args.crls {
+                    crls.extend_from_slice(&read_limited_input(path)?);
+                }
+                let policy = PdfTrustOptions {
+                    anchors,
+                    crls,
+                    time_utc: time,
+                };
+                doc.verify_signature(args.index, Some(&policy), None)?
+            } else {
+                doc.verify_signature(args.index, None, None)?
+            };
+            let fingerprint = hex_bytes(&report.integrity.certificate_sha256);
+            if args.json {
+                let value = serde_json::json!({
+                    "state": signature_state_label(report.integrity.state),
+                    "digest_bits": report.integrity.digest_bits,
+                    "rsa_bits": report.integrity.rsa_bits,
+                    "ec_bits": report.ec_bits,
+                    "imprint_bits": report.imprint_bits,
+                    "has_certificate": report.integrity.has_certificate,
+                    "pss": report.integrity.pss,
+                    "certificate_sha256": fingerprint,
+                    "chain": chain_state_label(report.chain),
+                    "chain_length": report.chain_length,
+                    "revocation": revocation_state_label(report.revocation),
+                    "timestamp_utc": report.timestamp_utc,
+                });
+                print_json_value(&value)?;
+            } else {
+                println!(
+                    "state={} digest_bits={} rsa_bits={} ec_bits={} pss={} certificate_sha256={}",
+                    signature_state_label(report.integrity.state),
+                    report.integrity.digest_bits,
+                    report.integrity.rsa_bits,
+                    report.ec_bits,
+                    report.integrity.pss,
+                    fingerprint
+                );
+                println!(
+                    "chain={} chain_length={} revocation={} timestamp={}",
+                    chain_state_label(report.chain),
+                    report.chain_length,
+                    revocation_state_label(report.revocation),
+                    report.timestamp_utc.as_deref().unwrap_or("-")
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn xfa_kind_label(kind: PdfXfaKind) -> &'static str {
+    match kind {
+        PdfXfaKind::Text => "text",
+        PdfXfaKind::Numeric => "numeric",
+        PdfXfaKind::Date => "date",
+        PdfXfaKind::Check => "check",
+        PdfXfaKind::Choice => "choice",
+        PdfXfaKind::Button => "button",
+        PdfXfaKind::Signature => "signature",
+        PdfXfaKind::Other => "other",
+    }
+}
+
+fn xfa_calculation_label(calculation: PdfXfaCalculation) -> &'static str {
+    match calculation {
+        PdfXfaCalculation::Plain => "plain",
+        PdfXfaCalculation::Computed => "computed",
+        PdfXfaCalculation::Unsupported => "unsupported",
+        PdfXfaCalculation::Unresolved => "unresolved",
+        PdfXfaCalculation::Invalid => "invalid",
+    }
+}
+
+fn print_xfa_fields(fields: &[exreader::PdfXfaField], json: bool) -> Result<()> {
+    if json {
+        let rows: Vec<serde_json::Value> = fields
+            .iter()
+            .map(|field| {
+                serde_json::json!({
+                    "name": field.name,
+                    "path": field.path,
+                    "value": field.value,
+                    "caption": field.caption,
+                    "on_value": field.on_value,
+                    "off_value": field.off_value,
+                    "page": field.page,
+                    "max_length": field.max_length,
+                    "bounds": field.bounds,
+                    "kind": xfa_kind_label(field.kind),
+                    "calculation": xfa_calculation_label(field.calculation),
+                    "flags": field.flags,
+                    "template_path": field.template_path,
+                })
+            })
+            .collect();
+        return print_json_value(&serde_json::Value::Array(rows));
+    }
+    println!("{} XFA layout field(s)", fields.len());
+    for field in fields {
+        println!(
+            "{}\t{}\tpath={:?}\tvalue={:?}\tpage={}\tbounds={:?}\tcalc={}\tflags=0x{:x}",
+            field.template_path.as_deref().unwrap_or(""),
+            xfa_kind_label(field.kind),
+            field.path,
+            field.value,
+            field.page,
+            field.bounds,
+            xfa_calculation_label(field.calculation),
+            field.flags
+        );
+    }
+    Ok(())
+}
+
+fn cmd_pdf_xfa(args: &PdfXfaArgs) -> Result<()> {
+    match &args.command {
+        PdfXfaCommand::Read(args) => {
+            let options = PdfOpenOptions {
+                password: args.password.clone(),
+                ..PdfOpenOptions::default()
+            };
+            let doc = PdfDocument::open(&args.file, &options, None)?;
+            let entries = doc.xfa(None)?;
+            if args.json {
+                let rows: Vec<serde_json::Value> = entries
+                    .iter()
+                    .map(|entry| serde_json::json!({"key": entry.key, "value": entry.value}))
+                    .collect();
+                print_json_value(&serde_json::Value::Array(rows))?;
+            } else {
+                for entry in &entries {
+                    println!("{}\t{}", entry.key, entry.value);
+                }
+            }
+            Ok(())
+        }
+        PdfXfaCommand::Layout(args) => {
+            let options = PdfOpenOptions {
+                password: args.password.clone(),
+                ..PdfOpenOptions::default()
+            };
+            let doc = PdfDocument::open(&args.file, &options, None)?;
+            let fields = if args.fields.is_empty() {
+                doc.xfa_layout(None)?
+            } else {
+                let changes = parse_xfa_changes(&args.fields)?;
+                doc.xfa_preview(&changes, None)?
+            };
+            print_xfa_fields(&fields, args.json)
+        }
+        PdfXfaCommand::Write(args) => {
+            let input = read_limited_input(&args.file)?;
+            let changes = parse_xfa_changes(&args.fields)?;
+            let options = form_font_options(args.font.as_deref())?;
+            let output = if args.calculated {
+                write_xfa_calculated(&input, &changes, options.as_ref(), None)?
+            } else {
+                write_xfa(&input, &changes, options.as_ref(), None)?
+            };
+            write_revision(&args.file, &args.output, &output)
+        }
+    }
 }
 
 #[cfg(test)]

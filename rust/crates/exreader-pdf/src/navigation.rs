@@ -98,6 +98,19 @@ pub fn read_page_annotations<S: BuildHasher>(
     page_index: &HashMap<ObjectIdentifier, usize, S>,
     control: Option<&Control<'_>>,
 ) -> Result<Vec<PageAnnotation>> {
+    read_page_annotations_filtered(page, xref, page_index, control, None)
+}
+
+type AnnotationFilter<'a> = &'a dyn Fn(&Dict<'_>) -> Result<bool>;
+
+/// Read annotations, optionally applying a visibility predicate before parsing.
+pub(crate) fn read_page_annotations_filtered<S: BuildHasher>(
+    page: &Page<'_>,
+    xref: &XRef,
+    page_index: &HashMap<ObjectIdentifier, usize, S>,
+    control: Option<&Control<'_>>,
+    filter: Option<AnnotationFilter<'_>>,
+) -> Result<Vec<PageAnnotation>> {
     let Some(annot_arr) = page.raw().get::<Array<'_>>(b"Annots") else {
         return Ok(Vec::new());
     };
@@ -119,6 +132,11 @@ pub fn read_page_annotations<S: BuildHasher>(
         let dict = obj
             .into_dict()
             .ok_or_else(|| Error::format("PDF annotation is not a dictionary"))?;
+        if let Some(filter) = filter
+            && !filter(&dict)?
+        {
+            continue;
+        }
         let annot = parse_annotation(
             &dict,
             catalog.as_ref(),

@@ -9,11 +9,14 @@ use std::path::{Path, PathBuf};
 
 use exreader_core::error::Status;
 use exreader_core::fixed::{
-    AnchorState, FixedAnchor, FixedDocument, LINK_PAGE, LINK_URI, REGION_INVISIBLE,
+    AnchorState, FixedAnchor, FixedDocument, LINK_PAGE, LINK_URI, PageAnnotation, REGION_INVISIBLE,
     REGION_VERTICAL, RenderOptions, TileRect,
 };
-use exreader_core::text::SearchOptions;
+use exreader_core::text::{MetadataEntry, SearchOptions};
 use exreader_core::viewport::PageGeometry;
+use exreader_pdf::annotations_edit::{
+    PdfAnnotationWriteOptions, annotation_remove, annotation_write,
+};
 use exreader_pdf::encoding::decode_pdf_text_string;
 use exreader_pdf::labels::apply_page_labels;
 use exreader_pdf::{PdfDocument, PdfOpenOptions, inspect_linearized, parse_xmp};
@@ -616,5 +619,233 @@ fn collect_pdfs(dir: &Path, out: &mut Vec<PathBuf>) {
         {
             out.push(path);
         }
+    }
+}
+
+#[test]
+fn pdf_annotation_incremental_roundtrip_classic_and_compressed() {
+    fn build_classic(compressed: bool) -> Vec<u8> {
+        if compressed {
+            let mut pdf = b"%PDF-1.7\n".to_vec();
+            let existing = b"<< /Type /Annot /Subtype /Text /NM (keep) /Rect [30 30 38 38] /Contents (Existing) /Vendor << /Annots (annotation-nested) /Token <00FF23> >> >>";
+            let offset4 = pdf.len();
+            pdf.extend_from_slice(
+                format!("4 0 obj\n{}\nendobj\n", String::from_utf8_lossy(existing)).as_bytes(),
+            );
+            let body = [
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Annots [4 0 R] /Payload << /Annots (compressed-nested) >> >>",
+            ];
+            let mut header = String::new();
+            let mut at = 0usize;
+            for (index, item) in body.iter().enumerate() {
+                let _ = write!(&mut header, "{} {} ", index + 1, at);
+                at += item.len() + 1;
+            }
+            let first = header.len();
+            let stream_size = first + at;
+            let offset5 = pdf.len();
+            pdf.extend_from_slice(format!("5 0 obj\n<< /Type /ObjStm /N 3 /First {first} /Length {stream_size} >>\nstream\n{header}").as_bytes());
+            for item in &body {
+                pdf.extend_from_slice(item.as_bytes());
+                pdf.push(b'\n');
+            }
+            pdf.extend_from_slice(b"\nendstream\nendobj\n");
+            let offset6 = pdf.len();
+            pdf.extend_from_slice(b"6 0 obj\n<< /Type /XRef /Size 7 /Root 1 0 R /Info << /Title (Compressed title) /Vendor /Info#23Name >> /ID [<002380FF> <FEFF0041>] /W [1 4 2] /Length 49 >>\nstream\n");
+            let row = |kind: u8, f2: u32, f3: u16, out: &mut Vec<u8>| {
+                out.push(kind);
+                out.extend_from_slice(&f2.to_be_bytes());
+                out.extend_from_slice(&f3.to_be_bytes());
+            };
+            row(0, 0, 65535, &mut pdf);
+            row(2, 5, 0, &mut pdf);
+            row(2, 5, 1, &mut pdf);
+            row(2, 5, 2, &mut pdf);
+            row(1, offset4 as u32, 0, &mut pdf);
+            row(1, offset5 as u32, 0, &mut pdf);
+            row(1, offset6 as u32, 0, &mut pdf);
+            pdf.extend_from_slice(b"\nendstream\nendobj\n");
+            pdf.extend_from_slice(format!("startxref\n{offset6}\n%%EOF\n").as_bytes());
+            pdf
+        } else {
+            let mut pdf = b"%PDF-1.7\n".to_vec();
+            let mut offsets = [0usize; 7];
+            let objects = [
+                (
+                    1,
+                    0,
+                    "<< /Type /Catalog /Pages 2 0 R /Custom (catalog untouched) >>",
+                ),
+                (2, 0, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+                (
+                    3,
+                    0,
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Annots 4 2 R /Payload << /Annots (nested-value) /Tiny 0.00000000125 /Huge 1000000000000000000000000000000000000000000000000000000000000.0 /Big 999999.25 /Weird /A#00B#23 >> >>",
+                ),
+                (4, 2, "[5 4 R]"),
+                (
+                    5,
+                    4,
+                    "<< /Type /Annot /Subtype /Text /NM (keep) /Rect [30 30 38 38] /Contents (Existing) /Vendor << /Annots (annotation-nested) /Token <00FF23> >> >>",
+                ),
+                (
+                    6,
+                    0,
+                    "<< /Title (Original title) /Author (Original author) >>",
+                ),
+            ];
+            for (id, generation, body) in objects {
+                offsets[id] = pdf.len();
+                pdf.extend_from_slice(
+                    format!("{id} {generation} obj\n{body}\nendobj\n").as_bytes(),
+                );
+            }
+            let xref = pdf.len();
+            pdf.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+            for (id, offset) in offsets.iter().enumerate().skip(1) {
+                let generation = match id {
+                    4 => 2,
+                    5 => 4,
+                    _ => 0,
+                };
+                pdf.extend_from_slice(format!("{offset:010} {generation:05} n \n").as_bytes());
+            }
+            pdf.extend_from_slice(format!("trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R /ID [<002380FF> <FEFF0041>] >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+            pdf
+        }
+    }
+
+    for compressed in [false, true] {
+        let input = build_classic(compressed);
+        let annotation = PageAnnotation {
+            id: "reader-highlight".to_owned(),
+            kind: "Highlight".to_owned(),
+            bounds: [4.0, 4.0, 26.0, 18.0],
+            quads: vec![[4.0, 18.0, 26.0, 18.0, 4.0, 4.0, 26.0, 4.0]],
+            properties: vec![
+                MetadataEntry::new(
+                    "http://purl.org/dc/terms/description",
+                    "Chinese: 中文; emoji 😀 (a) \\ \n",
+                ),
+                MetadataEntry::new("http://purl.org/dc/terms/creator", "Writer"),
+                MetadataEntry::new("http://purl.org/dc/terms/subject", "Review"),
+                MetadataEntry::new(
+                    "http://ns.adobe.com/xap/1.0/CreateDate",
+                    "D:20261017090000Z",
+                ),
+                MetadataEntry::new(
+                    "http://ns.adobe.com/xap/1.0/ModifyDate",
+                    "D:20261017100000Z",
+                ),
+            ],
+        };
+        let options = PdfAnnotationWriteOptions {
+            color: 0x00ff_0000,
+            opacity: 0.5,
+        };
+        let first = annotation_write(&input, 0, &annotation, Some(&options), None)
+            .expect("annotation_write");
+        assert!(first.starts_with(&input));
+        assert!(first.len() > input.len());
+        let doc = PdfDocument::open_memory(&first, &PdfOpenOptions::default(), None)
+            .expect("reopen edited PDF");
+        let loaded = doc.load_annotations(0, None).expect("load annotations");
+        assert_eq!(loaded.len(), 2);
+        let entry = loaded
+            .iter()
+            .find(|item| item.id == "reader-highlight")
+            .expect("new annotation");
+        assert_eq!(entry.kind, "Highlight");
+        assert_eq!(entry.bounds, annotation.bounds);
+        assert_eq!(entry.quads, annotation.quads);
+        assert_eq!(entry.properties.len(), 5);
+        assert_eq!(entry.properties[0].value, annotation.properties[0].value);
+        // Existing annotation and unknown nested values survive verbatim.
+        assert!(loaded.iter().any(|item| item.id == "keep"));
+        let revision = &first[input.len()..];
+        if compressed {
+            assert!(
+                revision
+                    .windows(34)
+                    .any(|w| w == b"636F6D707265737365642D6E6573746564")
+            );
+        } else {
+            let revision_text = String::from_utf8_lossy(revision);
+            assert!(revision_text.contains("0.00000000125"));
+            assert!(
+                revision_text
+                    .contains("1000000000000000000000000000000000000000000000000000000000000.0")
+            );
+            assert!(revision_text.contains("/A#00B#23"));
+            assert!(revision_text.contains("/Payload"));
+        }
+        let rendered = doc
+            .render(0, 1.0, &RenderOptions::default(), None)
+            .expect("render edited");
+        let colored = (0..rendered.width)
+            .flat_map(|x| (0..rendered.height).map(move |y| (x, y)))
+            .filter(|&(x, y)| {
+                rendered
+                    .pixel_rgba(x, y)
+                    .is_some_and(|p| p[0] != 255 || p[1] != 255 || p[2] != 255)
+            })
+            .count();
+        assert!(colored > 0);
+
+        // Upsert preserves one annotation object and still preserves its unknown keys.
+        let mut updated = annotation.clone();
+        updated.kind = "Text".to_owned();
+        updated.quads.clear();
+        updated.properties.truncate(1);
+        let second = annotation_write(&first, 0, &updated, None, None).expect("update annotation");
+        assert!(second.starts_with(&first));
+        let doc2 = PdfDocument::open_memory(&second, &PdfOpenOptions::default(), None)
+            .expect("reopen second revision");
+        let loaded2 = doc2.load_annotations(0, None).expect("annotations second");
+        assert_eq!(loaded2.len(), 2);
+        assert_eq!(
+            loaded2
+                .iter()
+                .find(|item| item.id == "reader-highlight")
+                .expect("updated")
+                .kind,
+            "Text"
+        );
+        // Update the original indirect annotation and verify unknown keys and
+        // values survive the incremental dictionary rewrite.
+        let mut keep = annotation.clone();
+        keep.id = "keep".to_owned();
+        keep.kind = "Text".to_owned();
+        keep.quads.clear();
+        keep.bounds = [10.0, 10.0, 20.0, 24.0];
+        keep.properties.truncate(1);
+        let kept = annotation_write(&second, 0, &keep, None, None).expect("update existing keep");
+        assert!(kept.starts_with(&second));
+        let kept_revision = String::from_utf8_lossy(&kept[second.len()..]);
+        assert!(kept_revision.contains("/Vendor"));
+        assert!(kept_revision.contains("annotation-nested"));
+        let doc_kept =
+            PdfDocument::open_memory(&kept, &PdfOpenOptions::default(), None).expect("reopen kept");
+        let loaded_kept = doc_kept
+            .load_annotations(0, None)
+            .expect("kept annotations");
+        let kept_entry = loaded_kept
+            .iter()
+            .find(|item| item.id == "keep")
+            .expect("kept annotation");
+        assert_eq!(kept_entry.bounds, keep.bounds);
+        assert_eq!(kept_entry.kind, "Text");
+        let removed =
+            annotation_remove(&second, 0, "reader-highlight", None).expect("annotation_remove");
+        assert!(removed.starts_with(&second));
+        let doc3 = PdfDocument::open_memory(&removed, &PdfOpenOptions::default(), None)
+            .expect("reopen third revision");
+        let loaded3 = doc3.load_annotations(0, None).expect("annotations third");
+        assert_eq!(loaded3.len(), 1);
+        assert_eq!(loaded3[0].id, "keep");
+        let absent = annotation_remove(&second, 0, "absent", None).expect("absent remove");
+        assert_eq!(absent, second);
     }
 }
