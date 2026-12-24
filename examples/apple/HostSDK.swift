@@ -734,7 +734,10 @@ struct HostBook {
     let title: String
     let author: String
     let position: Int
-    var isFixed: Bool { format == Int32(EXR_PDF.rawValue) || format == Int32(EXR_CBZ.rawValue) }
+    var isSlideDeck: Bool { format == Int32(EXR_PPT.rawValue) || format == Int32(EXR_PPTX.rawValue) }
+    var isFixed: Bool {
+        format == Int32(EXR_PDF.rawValue) || format == Int32(EXR_CBZ.rawValue) || isSlideDeck
+    }
     var formatLabel: String {
         switch format {
         case Int32(EXR_PDF.rawValue): return "PDF"
@@ -746,6 +749,8 @@ struct HostBook {
         case Int32(EXR_DOCX.rawValue): return "DOCX"
         case Int32(EXR_RTF.rawValue): return "RTF"
         case Int32(EXR_MOBI.rawValue): return "MOBI"
+        case Int32(EXR_PPT.rawValue): return "PPT"
+        case Int32(EXR_PPTX.rawValue): return "PPTX"
         default: return "文档"
         }
     }
@@ -780,9 +785,13 @@ final class HostImportCopy {
         }
     }
 
-    init(file: URL, root: URL, cancel: HostCancelBox) throws {
+    init(file: URL, root: URL, cancel: HostCancelBox, allowPresentations: Bool = false) throws {
         try cancel.check()
-        guard let format = HostLibrary.format(forExtension: file.pathExtension) else {
+        var resolvedFormat = HostLibrary.format(forExtension: file.pathExtension)
+        if resolvedFormat == nil && allowPresentations {
+            resolvedFormat = HostLibrary.presentationFormat(forExtension: file.pathExtension)
+        }
+        guard let format = resolvedFormat else {
             throw HostError.invalidInput("不支持的格式：\(file.pathExtension)")
         }
         let maximum = format == EXR_EPUB ? 128 * 1024 * 1024 : 32 * 1024 * 1024
@@ -825,7 +834,7 @@ final class HostImportCopy {
             guard total > 0, UInt64(total) == advertised else { throw HostError.invalidInput("导入时外部文件长度改变") }
             try output.close()
             try cancel.check()
-            fingerprint = HostSourceFingerprint(format: format == EXR_HTML ? "html" : file.pathExtension.lowercased(),
+            fingerprint = HostSourceFingerprint(format: HostLibrary.formatId(for: Int32(format.rawValue)),
                 sha256: hash.finalize().map { String(format: "%02x", $0) }.joined(), bytes: Int64(total))
 #if EXR_APPLE_HOST_REVIEW
             try HostSDKReview.event?("private-copy-complete")
@@ -901,18 +910,48 @@ final class HostLibrary {
         case "pdf": return EXR_PDF
         case "cbz": return EXR_CBZ
         case "txt": return EXR_TXT
-        case "html", "xhtml": return EXR_HTML
-        case "fb2": return EXR_FB2
+        case "html", "htm", "xhtml": return EXR_HTML
+        case "fb2", "fbz": return EXR_FB2
         case "docx": return EXR_DOCX
         case "rtf": return EXR_RTF
-        case "mobi": return EXR_MOBI
+        case "mobi", "prc", "azw", "azw3", "kf8": return EXR_MOBI
         default: return nil
         }
     }
 
-    func importUnique(file: URL, title: String, cancel: HostCancelBox? = nil) throws -> (id: Int64, created: Bool) {
+    static func presentationFormat(forExtension ext: String) -> exr_format? {
+        switch ext.lowercased() {
+        case "ppt": return EXR_PPT
+        case "pptx": return EXR_PPTX
+        default: return nil
+        }
+    }
+
+    static func formatId(for format: Int32) -> String {
+        switch format {
+        case Int32(EXR_PDF.rawValue): return "pdf"
+        case Int32(EXR_EPUB.rawValue): return "epub"
+        case Int32(EXR_CBZ.rawValue): return "cbz"
+        case Int32(EXR_TXT.rawValue): return "txt"
+        case Int32(EXR_HTML.rawValue): return "html"
+        case Int32(EXR_FB2.rawValue): return "fb2"
+        case Int32(EXR_DOCX.rawValue): return "docx"
+        case Int32(EXR_RTF.rawValue): return "rtf"
+        case Int32(EXR_MOBI.rawValue): return "mobi"
+        case Int32(EXR_PPT.rawValue): return "ppt"
+        case Int32(EXR_PPTX.rawValue): return "pptx"
+        default: return "unknown"
+        }
+    }
+
+    func importUnique(file: URL, title: String, cancel: HostCancelBox? = nil,
+                      allowPresentations: Bool = false) throws -> (id: Int64, created: Bool) {
         try cancel?.check()
-        guard let format = HostLibrary.format(forExtension: file.pathExtension) else {
+        var resolvedFormat = HostLibrary.format(forExtension: file.pathExtension)
+        if resolvedFormat == nil && allowPresentations {
+            resolvedFormat = HostLibrary.presentationFormat(forExtension: file.pathExtension)
+        }
+        guard let format = resolvedFormat else {
             throw HostError.invalidInput("不支持的格式：\(file.pathExtension)")
         }
         guard !title.utf8.contains(0) else { throw HostError.invalidInput("标题包含空字符") }
@@ -1017,8 +1056,8 @@ final class HostLibrary {
 
     func sourceFingerprint(book: HostBook, cancel: HostCancelBox? = nil) throws -> HostSourceFingerprint {
         try cancel?.check()
-        let format = book.formatLabel.lowercased()
-        guard ["epub", "pdf", "cbz", "txt", "html", "fb2", "docx", "rtf", "mobi"].contains(format) else {
+        let format = HostLibrary.formatId(for: book.format)
+        guard ["epub", "pdf", "cbz", "txt", "html", "fb2", "docx", "rtf", "mobi", "ppt", "pptx"].contains(format) else {
             throw HostError.invalidInput("产品书库不支持该原件格式")
         }
         var source = exr_source(), error = exr_error()
@@ -1031,6 +1070,9 @@ final class HostLibrary {
         }
         guard source.size > 0, source.size <= UInt64(Int64.max), let read = source.read_at else {
             throw HostError.invalidResult("存储原件来源无效")
+        }
+        if (format == "ppt" || format == "pptx") && source.size > UInt64(32 * 1024 * 1024) {
+            throw HostError.invalidInput("PPT/PPTX 原件超过 32 MiB 限制")
         }
         var buffer = [UInt8](repeating: 0, count: 64 * 1024), offset: UInt64 = 0
         var hash = SHA256()
@@ -1052,10 +1094,28 @@ final class HostLibrary {
 
     // One bounded public source lease; no source or SDK handle enters the network worker.
     func exportSyncOriginal(bookID: Int64, expected: HostSourceFingerprint, directory: URL, cancel: HostCancelBox) throws {
-        guard expected.bytes > 0, expected.bytes <= 128 * 1024 * 1024,
+        try exportVerifiedOriginal(bookID: bookID, expected: expected, directory: directory,
+                                   maxBytes: 128 * 1024 * 1024,
+                                   allowedFormats: ["epub", "pdf", "cbz", "txt", "html", "fb2", "docx", "rtf", "mobi"],
+                                   label: "同步原件", cancel: cancel)
+    }
+
+    // PPT/PPTX originals stay outside the legacy 9-format catalog/original-sharing pool;
+    // local export uses the same bounded, SHA-256-verified SDK source with a 32 MiB cap.
+    func exportDeckOriginal(bookID: Int64, expected: HostSourceFingerprint, directory: URL, cancel: HostCancelBox) throws {
+        try exportVerifiedOriginal(bookID: bookID, expected: expected, directory: directory,
+                                   maxBytes: 32 * 1024 * 1024,
+                                   allowedFormats: ["ppt", "pptx"],
+                                   label: "演示文稿原件", cancel: cancel)
+    }
+
+    private func exportVerifiedOriginal(bookID: Int64, expected: HostSourceFingerprint, directory: URL,
+                                        maxBytes: Int, allowedFormats: [String], label: String,
+                                        cancel: HostCancelBox) throws {
+        guard expected.bytes > 0, expected.bytes <= Int64(maxBytes),
               expected.sha256.utf8.count == 64, expected.sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-              ["epub", "pdf", "cbz", "txt", "html", "fb2", "docx", "rtf", "mobi"].contains(expected.format) else {
-            throw HostError.invalidInput("同步原件身份无效")
+              allowedFormats.contains(expected.format) else {
+            throw HostError.invalidInput("\(label)身份无效")
         }
         try cancel.check()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,

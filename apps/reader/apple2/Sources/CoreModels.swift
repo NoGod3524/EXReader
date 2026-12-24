@@ -342,10 +342,12 @@ func formatDisplayName(_ id: String) -> String {
     case "cbz": return "CBZ"
     case "txt": return "TXT"
     case "html", "htm", "xhtml": return "HTML"
-    case "fb2": return "FB2"
+    case "fb2", "fbz": return "FB2"
     case "docx": return "DOCX"
     case "rtf": return "RTF"
-    case "mobi": return "MOBI"
+    case "mobi", "prc", "azw", "azw3", "kf8": return "MOBI"
+    case "ppt": return "PPT"
+    case "pptx": return "PPTX"
     default: return id.uppercased()
     }
 }
@@ -357,7 +359,8 @@ func formatSymbol(_ id: String) -> String {
     case "cbz": return "photo.on.rectangle.angled"
     case "txt": return "doc.plaintext"
     case "html", "htm", "xhtml": return "globe"
-    case "fb2", "docx", "rtf", "mobi": return "doc.text"
+    case "fb2", "fbz", "docx", "rtf", "mobi", "prc", "azw", "azw3", "kf8": return "doc.text"
+    case "ppt", "pptx": return "play.rectangle"
     default: return "book"
     }
 }

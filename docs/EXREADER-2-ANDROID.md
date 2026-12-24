@@ -8,9 +8,9 @@
 
 ## 功能
 
-- 9 种格式：PDF / EPUB / CBZ / TXT / HTML / FB2 / DOCX / RTF / MOBI；单文件 32 MiB 上限（`kMaxImportBytes`），SAF 选择与 VIEW/SEND/SEND_MULTIPLE 入口均复用 `ImportEntry` 有界复制与校验。
+- 11 种格式：PDF / EPUB / CBZ / TXT / HTML（`.htm`/`.xhtml`） / FB2（`.fbz`） / DOCX / RTF / MOBI（`.prc`/`.azw`/`.azw3`/`.kf8`） / PPT / PPTX；单文件 32 MiB 上限（`kMaxImportBytes`），SAF 选择与 VIEW/SEND/SEND_MULTIPLE 入口均复用 `ImportEntry` 有界复制与严格格式校验（不关联未识别的原始 `.zip` 或泛用 OLE2 容器，不绕过 DRM）。
 - 书架：两列封面卡片、封面缓存、搜索、全部/在读/收藏/已读完筛选、最近阅读/最近添加/书名/进度及升降序、收藏、编辑元数据、导出原件、移除。
-- 阅读：PDF/CBZ 固定版式缩放与平移，EPUB/TXT 流式重排；目录、书内搜索；CBZ 单页/双页跨页、左右翻向、首页单独、保守自动裁边与原图对照（几何决策来自 C++ 核心）。
+- 阅读：PDF/CBZ/PPT/PPTX 固定版式缩放与平移（PPT/PPTX 通过应用内 `NativeFixed` / `ppt_renderer_jni.inc` 调用 SDK 3.42 `exr_fixed_open_memory` 与 `exr_fixed_render`，支持翻页、进度持久化与书签/页面笔记），EPUB/TXT 流式重排；目录、书内搜索；CBZ 单页/双页跨页、左右翻向、首页单独、保守自动裁边与原图对照（几何决策来自 C++ 核心）。
 - 排版：纸感/日间/护眼/夜间/跟随系统，TXT/EPUB 整页主题（SDK 3.41/3.42），字号、行距、段距、页边距、翻页方向、原始配色、保存阅读历史开关；流式设置切换通过 SDK reading capture/resolve 保持精确位置。
 - 选字与批注：ReaderView 真实文本层选择、复制、五色高亮、笔记、书签、页面笔记、批注列表跳转/删除、Markdown 与 JSON 导出（先写私有文件，再通过系统 CREATE_DOCUMENT 另存）。
 - 统计：本地聚合今日/累计/最近 7 天/翻页/连续天数/达标与每日目标、7 日柱状图、Markdown/JSON 导出、清空；统计不含正文、批注、搜索词或路径。
@@ -33,11 +33,11 @@
 3. 新增 `-PexrClient2Only=true` 只跳过旧 host 测试 source set（默认 false，旧工作流/旧测试不变）；`-PexrClient2Tests=true` 注入新的核心 JNI 合约测试。
 4. 验证 APK 内仅含目标 ABI 的 5 个 native 库；工作流同时确认 `examples/android/app/src/main/assets` 下的 catalog 资源、固定字体与许可证在构建前已生成且非空。
 5. API 34 x86_64 模拟器上由版本化脚本 `tests/reader_client2_android/run_emulator_validation.sh` 执行；工作流仅传单行 `script: bash tests/reader_client2_android/run_emulator_validation.sh`，因为 `reactivecircus/android-emulator-runner@v2` 会把内联 `script` 的每一行分别交给 `sh -c` 执行，变量、循环、函数与 heredoc 不能写在内联脚本文本里。
-   - 先检查 `x86_64` debug APK 内确实打包了运行期资源 `assets/reader-catalog-v1.json`、`assets/Reader.otf`、`assets/OFL.txt`；等待模拟器启动与 `/sdcard/Download` 共享存储就绪（含诊断及挂载/重启恢复重试）。
-   - 用 `adb install -r -t` 安装 production app 与契约测试 APK，并用 `pm path` / `pm list instrumentation` 确认两个包以及 `org.exreader.host.test/org.exreader.host.ExReader2ContractTest` instrumentation 真正注册；随后先跑 `org.exreader.host.ExReader2ContractTest`（真实 JNI、持久化、损坏备份、统计隐私、漫画裁边/跨页），拉取契约报告（外部目录拉取失败时回退 `run-as` 读取应用内部私有报告）。
-   - 安装 `client2test` UI 驱动与测试 APK，同样确认包和 `AndroidJUnitRunner` 注册；清空应用数据，将仓库 fixtures（`EXReader-Guide.pdf` / `EXReader-Story.epub` / `EXReader-Comic.cbz` / `EXReader-Text.txt`）推送到 `/sdcard/Download` 并逐文件校验设备端 SHA-256。
-   - 再跑 `org.exreader.host.client2test.ExReader2WalkthroughTest`，真实系统文件选择器导入 fixtures，驱动阅读、搜索、目录、主题、选字、高亮、笔记、导出、漫画跨页、统计/同步/说明对话框、强制停止后恢复页面，并保存截图；传入本次运行的 `GITHUB_SHA` / `GITHUB_RUN_ID` / `GITHUB_RUN_ATTEMPT` 绑定报告来源。
-   - 校验全部使用 Bash + jq（不新增 Python 校验代码）：instrumentation 退出码与 `INSTRUMENTATION_CODE: -1`；契约报告 `passed=true`、`failedCount=0`、`checks>=15`（含 8 项核心契约与 7 项跨设备同步/回环 WebDAV/Windows 快照互通/冲突/脱敏/取消/断开测试）且全部通过；UI 报告 `passed=true`、`failed=0`、`total>=10`、`passed==total`、10 个必需 case 全通过、API 34 模拟器以及 source/run/attempt 与当前 GitHub 运行一致；至少 8 张有效 PNG 截图（大于 1000 字节且 PNG 签名正确，报告列出的截图均存在）；私有 Markdown/JSON 批注导出和原件导出内容。任一门禁失败即非零退出。
+   - 先检查 `x86_64` debug APK 内确实打包了运行期资源 `assets/reader-catalog-v1.json`、`assets/Reader.otf`、`assets/OFL.txt`；等待模拟器启动与 `/sdcard/Download` 共享存储就绪（含诊断及挂载/重启恢复重试）；先将仓库 fixtures（`EXReader-Guide.pdf` / `EXReader-Story.epub` / `EXReader-Comic.cbz` / `EXReader-Text.txt` / `EXReader-Slides.ppt` / `EXReader-Deck.pptx`）推送到 `/sdcard/Download` 并逐文件校验设备端 SHA-256。
+   - 用 `adb install -r -t` 安装 production app 与契约测试 APK，并用 `pm path` / `pm list instrumentation` 确认两个包以及 `org.exreader.host.test/org.exreader.host.ExReader2ContractTest` instrumentation 真正注册；随后先跑 `org.exreader.host.ExReader2ContractTest`（真实 JNI、11 格式与别名校验、PPT/PPTX 原生渲染与持久化、损坏备份、统计隐私、漫画裁边/跨页与跨设备同步），拉取契约报告（外部目录拉取失败时回退 `run-as` 读取应用内部私有报告）。
+   - 安装 `client2test` UI 驱动与测试 APK，同样确认包和 `AndroidJUnitRunner` 注册；清空应用数据。
+   - 再跑 `org.exreader.host.client2test.ExReader2WalkthroughTest`，真实系统文件选择器导入 4 类既有夹具与 PPT/PPTX 20 页演示文稿，驱动阅读、搜索、目录、主题、选字、高亮、笔记、导出（含 `.pdf`/`.ppt`/`.pptx` 原件导出）、漫画跨页、统计/同步/说明对话框、强制停止后恢复页面（含 PPT 第 2 页），并保存截图；传入本次运行的 `GITHUB_SHA` / `GITHUB_RUN_ID` / `GITHUB_RUN_ATTEMPT` 绑定报告来源。
+   - 校验全部使用 Bash + jq（不新增 Python 校验代码）：instrumentation 退出码与 `INSTRUMENTATION_CODE: -1`；契约报告 `passed=true`、`failedCount=0`、`checks>=18`（含 11 格式契约、PPT/PPTX 原生渲染/持久化与 8 项跨设备同步/回环 WebDAV/Windows 快照互通/冲突/脱敏/取消/断开测试）且全部通过；UI 报告 `passed=true`、`failed=0`、`total>=11`、`passed==total`、11 个必需 case 全通过、API 34 模拟器以及 source/run/attempt 与当前 GitHub 运行一致；至少 11 张有效 PNG 截图（大于 1000 字节且 PNG 签名正确，报告列出的截图均存在）；私有 Markdown/JSON 批注导出和原件导出（含 `.pdf`/`.ppt`/`.pptx`）内容。任一门禁失败即非零退出。
 
 ### 产物与签名
 
@@ -66,7 +66,8 @@
 
 ## 已知限制
 
-- 受保护/加密文档、扫描版 PDF 的 OCR、CBZ 文字搜索/选字、PDF/CBZ 整页主题重排：不支持；界面会给出中文说明。
+- 受保护/加密文档、扫描版 PDF 的 OCR、CBZ/PPT/PPTX 文字搜索与选字、PDF/CBZ/PPT/PPTX 整页主题重排：不支持；界面会给出中文说明。
+- 既有 `apps/reader/store`、`apps/reader/commands`、`apps/reader/original-export` 与 `extras/sideload` 模块仍保持 9 格式白名单（不在本轮修改范围）：因此 PPT/PPTX 在 Android 2.0 中通过 `clients2::DataStore`、`NativeLibrary`（SDK 3.42.0）、`NativeFixed` 与 `ExReader2Activity.exportVerifiedSdkOriginal` 完成导入、渲染、翻页、进度持久化与原件导出，暂不进入旧版 `CatalogStore` 与旧版云盘书库（可选）；EXReader 2.0 的 `portable-sync2` 跨设备同步完全支持全部 11 种格式。
 - 旧 `MainActivity` 的书架/设置不自动迁移到 2.0 书架；2.0 导入的书籍由 2.0 入口管理。
 - 同步为显式手动授权：支持 Windows 2.0 兼容的 HTTPS WebDAV 设备快照、本地文件夹同步与完全离线 SAF 快照导入/导出；CI 不连接真实云盘，仅验证本地 `127.0.0.1` 回环 WebDAV 夹具（含重定向与 XXE 拒绝）、双隔离档案文件夹互通、Windows 快照字段保留及离线对话框。
 - 受限复制摘录脱敏已直接持久化在 `clients2::DataStore`（`Annotation::quoteRedacted`）并兼容迁移旧版 `sync-local-meta.txt`；固定页视图参数（`rotation`/`fraction`/`pan`）与 `spans`/`rects` 已写入 `DataStore` 并在回写时无损保留，但 Android UI 暂不提供 PDF 旋转/自定义页眉标签编辑入口。

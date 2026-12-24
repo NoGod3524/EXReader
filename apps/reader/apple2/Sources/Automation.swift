@@ -6,6 +6,7 @@ import CoreGraphics
 import QuartzCore
 import Darwin
 import CEXReader
+import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
 #else
@@ -51,6 +52,44 @@ struct AutomationReport: Codable {
     let summary: [String: Int]
 }
 
+struct DeckPhaseState: Codable {
+    let phase: String
+    let passed: Bool
+    let checks: [AutomationCheck]
+    let error: String
+    let sourceSha: String
+    let platform: String
+    let screenshots: [String]
+    let fixtureHashes: [String: String]
+    let bookCount: Int
+    let pptKey: String
+    let pptxKey: String
+    let pptPage: Int
+    let pptPageDigest: String
+    let pptxPage: Int
+    let pptxPageDigest: String
+    let pptxBookmarkId: String
+    let fixedZoomPercent: Int
+    let exports: [String: String]
+}
+
+struct DeckReport: Codable {
+    let schema: String
+    let phase: String
+    let passed: Bool
+    let platform: String
+    let deviceModel: String
+    let systemVersion: String
+    let clientVersion: String
+    let sdkVersion: String
+    let sourceSha: String
+    let checks: [AutomationCheck]
+    let screenshots: [String]
+    let fixtureHashes: [String: String]
+    let summary: [String: Int]
+    let error: String
+}
+
 final class AutomationRunner {
     static let shared = AutomationRunner()
 
@@ -68,6 +107,14 @@ final class AutomationRunner {
     private var storyFinalOffset: Int?
     private var storyFinalPageIndex: Int?
     private var storyFinalTextPrefix: String?
+    private var deckPptKey = ""
+    private var deckPptxKey = ""
+    private var deckPptPage = 0
+    private var deckPptPageDigest = ""
+    private var deckPptxPage = 0
+    private var deckPptxPageDigest = ""
+    private var deckPptxBookmarkId = ""
+    private var deckExports: [String: String] = [:]
 
     private var sourceSha: String {
         (Bundle.main.object(forInfoDictionaryKey: "EXRSourceSHA") as? String) ?? "unknown"
@@ -135,6 +182,10 @@ final class AutomationRunner {
                 self.runPhase1()
             } else if requested == "phase2" {
                 self.runPhase2()
+            } else if requested == "decks1" {
+                self.runDecks1()
+            } else if requested == "decks2" {
+                self.runDecks2()
             } else {
                 self.fail("未知自动化阶段：\(requested)")
             }
@@ -214,9 +265,13 @@ final class AutomationRunner {
         guard !finished else { return }
         finished = true
         checks.append(AutomationCheck(name: "automation", passed: false, detail: message))
-        let state = phaseState(passed: false, error: message)
         if phase == "phase1" {
+            let state = phaseState(passed: false, error: message)
             try? writeJSON(state, to: "phase1.json")
+        } else if phase == "decks1" {
+            try? writeJSON(deckState(passed: false, error: message), to: "decks1.json")
+        } else if phase == "decks2" {
+            try? writeJSON(deckReport(passed: false, error: message, summary: [:]), to: "decks2.json")
         } else {
             let report = AutomationReport(schema: "exreader2-apple-app-validation-v1", passed: false,
                                           phase: phase, platform: platformName, deviceModel: deviceModel,
@@ -267,6 +322,62 @@ final class AutomationRunner {
                                       error: "", fixtureHashes: fixtureHashes, summary: summary)
         do {
             try writeJSON(report, to: "report.json")
+        } catch {
+            Darwin.exit(2)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            Darwin.exit(0)
+        }
+    }
+
+    private func deckState(passed: Bool, error: String) -> DeckPhaseState {
+        DeckPhaseState(phase: phase, passed: passed, checks: checks, error: error,
+                       sourceSha: sourceSha, platform: platformName, screenshots: screenshots,
+                       fixtureHashes: fixtureHashes, bookCount: model?.books.count ?? 0,
+                       pptKey: deckPptKey, pptxKey: deckPptxKey,
+                       pptPage: deckPptPage, pptPageDigest: deckPptPageDigest,
+                       pptxPage: deckPptxPage, pptxPageDigest: deckPptxPageDigest,
+                       pptxBookmarkId: deckPptxBookmarkId,
+                       fixedZoomPercent: model?.settings.fixedZoomPercent ?? 0,
+                       exports: deckExports)
+    }
+
+    private func deckReport(passed: Bool, error: String, summary: [String: Int]) -> DeckReport {
+        DeckReport(schema: "exreader2-apple-deck-validation-v1", phase: phase, passed: passed,
+                   platform: platformName, deviceModel: deviceModel, systemVersion: systemVersion,
+                   clientVersion: EXR2CoreBridge.clientVersion(), sdkVersion: sdkVersion,
+                   sourceSha: sourceSha, checks: checks, screenshots: screenshots,
+                   fixtureHashes: fixtureHashes, summary: summary, error: error)
+    }
+
+    private func finishDecks1() {
+        guard !finished else { return }
+        if let failed = checks.first(where: { !$0.passed }) {
+            fail("检查未全部通过：\(failed.name)")
+            return
+        }
+        finished = true
+        do {
+            try writeJSON(deckState(passed: true, error: ""), to: "decks1.json")
+        } catch {
+            Darwin.exit(2)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            Darwin.exit(0)
+        }
+    }
+
+    private func finishDecks2(summary: [String: Int]) {
+        guard !finished else { return }
+        if let failed = checks.first(where: { !$0.passed }) {
+            fail("检查未全部通过：\(failed.name)")
+            return
+        }
+        finished = true
+        do {
+            try writeJSON(deckReport(passed: true, error: "", summary: summary), to: "decks2.json")
         } catch {
             Darwin.exit(2)
             return
@@ -434,6 +545,11 @@ final class AutomationRunner {
         ]
         let formatsData = EXR2CoreBridge.formatsJson().data(using: .utf8)
         let formats = formatsData.flatMap { try? JSONDecoder().decode([CoreFormat].self, from: $0) } ?? []
+        let htmlSpec = formats.first(where: { $0.id == "html" })
+        let fb2Spec = formats.first(where: { $0.id == "fb2" })
+        let mobiSpec = formats.first(where: { $0.id == "mobi" })
+        let pptSpec = formats.first(where: { $0.id == "ppt" })
+        let pptxSpec = formats.first(where: { $0.id == "pptx" })
         let night = EXR2CoreBridge.themeColors(preset: ReaderTheme.night.rawValue, systemDark: false)
         let spreads = EXR2CoreBridge.comicSpreads(pageCount: 4, coverAlone: true,
                                                   wide: [NSNumber(value: 0), NSNumber(value: 0),
@@ -443,9 +559,21 @@ final class AutomationRunner {
         check("core.version", EXR2CoreBridge.clientVersion() == "2.0.0", EXR2CoreBridge.clientVersion())
         check("sdk.version", sdkVersion == "3.42.0" && HOST_SDK_VERSION == "3.42.0",
               "\(sdkVersion)/\(HOST_SDK_VERSION)")
-        check("core.formats", formats.count == 9 && formats.contains(where: { $0.id == "pdf" }) &&
-              formats.contains(where: { $0.id == "epub" }) && formats.contains(where: { $0.id == "cbz" }),
-              "formats=\(formats.map { $0.id }.joined(separator: ","))")
+        let formatsOK = formats.count == 11 &&
+            formats.contains(where: { $0.id == "pdf" }) &&
+            formats.contains(where: { $0.id == "epub" }) &&
+            formats.contains(where: { $0.id == "cbz" }) &&
+            htmlSpec?.extensions == ["html", "htm", "xhtml"] &&
+            fb2Spec?.extensions == ["fb2", "fbz"] &&
+            mobiSpec?.extensions == ["mobi", "prc", "azw", "azw3", "kf8"] &&
+            pptSpec?.sdkCode == 10 && pptSpec?.fixed == true && pptSpec?.searchable == false &&
+            pptSpec?.pageTheme == false && pptSpec?.maxBytes == Int64(32 * 1024 * 1024) &&
+            pptSpec?.extensions == ["ppt"] &&
+            pptxSpec?.sdkCode == 11 && pptxSpec?.fixed == true && pptxSpec?.searchable == false &&
+            pptxSpec?.pageTheme == false && pptxSpec?.maxBytes == Int64(32 * 1024 * 1024) &&
+            pptxSpec?.extensions == ["pptx"]
+        check("core.formats", formatsOK,
+              "count=\(formats.count) formats=\(formats.map { $0.id }.joined(separator: ",")) ppt=\(pptSpec?.sdkCode ?? -1) pptx=\(pptxSpec?.sdkCode ?? -1)")
         check("core.theme", night.count == 4 && night[0].uint32Value == 0xE5E1D8FF &&
               night[1].uint32Value == 0x171716FF && night[2].boolValue && night[3].intValue == 2,
               "night=\(night)")
@@ -1675,6 +1803,687 @@ final class AutomationRunner {
                                 "activeDays": report?.summary.activeDays ?? 0
                             ]
                             self.finishPhase2(summary: summary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Deck (PPT / PPTX) validation
+
+    private func imageStats(_ image: CGImage) -> (digest: String, ink: Int, width: Int, height: Int)? {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0, width <= 4096, height <= 4096 else { return nil }
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        return pixels.withUnsafeMutableBytes { raw -> (digest: String, ink: Int, width: Int, height: Int)? in
+            guard let base = raw.baseAddress,
+                  let context = CGContext(data: base, width: width, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                return nil
+            }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let bytes = base.assumingMemoryBound(to: UInt8.self)
+            var ink = 0
+            var index = 0
+            let count = raw.count
+            while index + 3 < count {
+                let red = Int(bytes[index])
+                let green = Int(bytes[index + 1])
+                let blue = Int(bytes[index + 2])
+                let alpha = Int(bytes[index + 3])
+                if alpha > 0 && (red < 245 || green < 245 || blue < 245) { ink += 1 }
+                index += 4
+            }
+            let digest = sha256Hex(Data(bytes: UnsafeRawPointer(base), count: count))
+            return (digest, ink, width, height)
+        }
+    }
+
+    private func deckFrameInfo(_ frame: ReaderFrame) -> (digest: String, detail: String)? {
+        guard frame.book.isSlideDeck, frame.book.isFixed, frame.images.count == 1,
+              let image = frame.images.first,
+              let stats = imageStats(image), stats.width >= 300, stats.height >= 150,
+              stats.ink >= 100, stats.ink < stats.width * stats.height else {
+            return nil
+        }
+        return (stats.digest, "size=\(stats.width)x\(stats.height) ink=\(stats.ink) digest=\(stats.digest.prefix(16))")
+    }
+
+    private func deckBook(for key: String) -> CoreBook? {
+        model?.books.first(where: { $0.key == key })
+    }
+
+    private func deckFixtures() -> (ppt: URL?, pptx: URL?, hashes: [String: String]) {
+        let slidesURL = fixtureURL("EXReader2-Slides", "ppt")
+        let deckURL = fixtureURL("EXReader2-Deck", "pptx")
+        let hashes = [
+            "EXReader2-Slides.ppt": fixtureHash(slidesURL),
+            "EXReader2-Deck.pptx": fixtureHash(deckURL)
+        ]
+        return (slidesURL, deckURL, hashes)
+    }
+
+    private func writeExportBytes(_ data: Data, name: String) {
+        guard let outputDir else { return }
+        try? data.write(to: outputDir.appendingPathComponent("exports").appendingPathComponent(name),
+                        options: .atomic)
+    }
+
+    private func deckNegativeChecks(runtime: AppRuntime, outputDir: URL,
+                                    completion: @escaping (_ zipRejected: Bool, _ oleRejected: Bool,
+                                                           _ capRejected: Bool, _ detail: String) -> Void) {
+        guard let queue = model?.engineQueue else {
+            completion(false, false, false, "missing engine queue")
+            return
+        }
+        let tempDir = outputDir.appendingPathComponent("deck-negative-tmp", isDirectory: true)
+        queue.async {
+            var zipRejected = false
+            var oleRejected = false
+            var capRejected = false
+            var detail = ""
+            do {
+                try? FileManager.default.removeItem(at: tempDir)
+                try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                let library = try HostLibrary(path: tempDir.appendingPathComponent("negative.sqlite"))
+                let cancel = HostCancelBox()
+                let staging = tempDir.appendingPathComponent("staging", isDirectory: true)
+                let rawZip = tempDir.appendingPathComponent("raw-archive.pptx")
+                let rawOle = tempDir.appendingPathComponent("raw-ole.ppt")
+                try Data([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x66, 0x6f, 0x6f]).write(to: rawZip)
+                try Data([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]).write(to: rawOle)
+                do {
+                    let copy = try HostImportCopy(file: rawZip, root: staging, cancel: cancel,
+                                                  allowPresentations: true)
+                    defer { try? copy.close() }
+                    _ = try library.importUnique(file: copy.url, title: "rawZip", cancel: cancel,
+                                                 allowPresentations: true)
+                } catch {
+                    zipRejected = true
+                }
+                do {
+                    let copy = try HostImportCopy(file: rawOle, root: staging, cancel: cancel,
+                                                  allowPresentations: true)
+                    defer { try? copy.close() }
+                    _ = try library.importUnique(file: copy.url, title: "rawOle", cancel: cancel,
+                                                 allowPresentations: true)
+                } catch {
+                    oleRejected = true
+                }
+                let oversized = tempDir.appendingPathComponent("oversized.pptx")
+                _ = FileManager.default.createFile(atPath: oversized.path, contents: Data())
+                let handle = try FileHandle(forWritingTo: oversized)
+                try handle.truncate(atOffset: UInt64(32 * 1024 * 1024 + 1))
+                try handle.close()
+                do {
+                    _ = try HostImportCopy(file: oversized, root: staging, cancel: cancel,
+                                           allowPresentations: true)
+                } catch {
+                    capRejected = true
+                }
+                let remaining = try library.books().count
+                if remaining != 0 {
+                    zipRejected = false
+                    oleRejected = false
+                }
+                detail = "rawZipRejected=\(zipRejected) rawOleRejected=\(oleRejected) over32MiBRejected=\(capRejected) books=\(remaining)"
+            } catch {
+                detail = "negative check setup error: \(describeError(error))"
+            }
+            try? FileManager.default.removeItem(at: tempDir)
+            DispatchQueue.main.async {
+                completion(zipRejected, oleRejected, capRejected, detail)
+            }
+        }
+    }
+
+    private func runDecks1() {
+        guard let model else { return }
+        let fixtures = deckFixtures()
+        fixtureHashes = fixtures.hashes
+        let formatsData = EXR2CoreBridge.formatsJson().data(using: .utf8)
+        let formats = formatsData.flatMap { try? JSONDecoder().decode([CoreFormat].self, from: $0) } ?? []
+        let htmlSpec = formats.first(where: { $0.id == "html" })
+        let fb2Spec = formats.first(where: { $0.id == "fb2" })
+        let mobiSpec = formats.first(where: { $0.id == "mobi" })
+        let pptSpec = formats.first(where: { $0.id == "ppt" })
+        let pptxSpec = formats.first(where: { $0.id == "pptx" })
+        check("core.version", EXR2CoreBridge.clientVersion() == "2.0.0", EXR2CoreBridge.clientVersion())
+        check("sdk.version", sdkVersion == "3.42.0" && HOST_SDK_VERSION == "3.42.0",
+              "\(sdkVersion)/\(HOST_SDK_VERSION)")
+        let formatsOK = formats.count == 11 &&
+            formats.contains(where: { $0.id == "pdf" }) &&
+            formats.contains(where: { $0.id == "epub" }) &&
+            formats.contains(where: { $0.id == "cbz" }) &&
+            htmlSpec?.extensions == ["html", "htm", "xhtml"] &&
+            fb2Spec?.extensions == ["fb2", "fbz"] &&
+            mobiSpec?.extensions == ["mobi", "prc", "azw", "azw3", "kf8"] &&
+            pptSpec?.sdkCode == 10 && pptSpec?.fixed == true && pptSpec?.searchable == false &&
+            pptSpec?.pageTheme == false && pptSpec?.maxBytes == Int64(32 * 1024 * 1024) &&
+            pptSpec?.extensions == ["ppt"] &&
+            pptxSpec?.sdkCode == 11 && pptxSpec?.fixed == true && pptxSpec?.searchable == false &&
+            pptxSpec?.pageTheme == false && pptxSpec?.maxBytes == Int64(32 * 1024 * 1024) &&
+            pptxSpec?.extensions == ["pptx"]
+        check("core.formats", formatsOK,
+              "count=\(formats.count) ppt=\(pptSpec?.sdkCode ?? -1) pptx=\(pptxSpec?.sdkCode ?? -1)")
+        let rawZip = Data([0x50, 0x4b, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0x66, 0x6f, 0x6f])
+        let rawOle = Data([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0])
+        let detectOK = EXR2CoreBridge.detectFormat(fileName: "page.htm", mime: "", head: nil) == "html" &&
+            EXR2CoreBridge.detectFormat(fileName: "page.xhtml", mime: "", head: nil) == "html" &&
+            EXR2CoreBridge.detectFormat(fileName: "novel.fbz", mime: "", head: nil) == "fb2" &&
+            EXR2CoreBridge.detectFormat(fileName: "book.azw3", mime: "", head: nil) == "mobi" &&
+            EXR2CoreBridge.detectFormat(fileName: "deck.ppt", mime: "", head: nil) == "ppt" &&
+            EXR2CoreBridge.detectFormat(fileName: "Deck.PPTX", mime: "", head: nil) == "pptx" &&
+            EXR2CoreBridge.detectFormat(fileName: "deck.bin", mime: "application/vnd.ms-powerpoint", head: nil) == "ppt" &&
+            EXR2CoreBridge.detectFormat(fileName: "deck.bin",
+                                        mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                        head: nil) == "pptx" &&
+            EXR2CoreBridge.detectFormat(fileName: "archive.bin", mime: "application/octet-stream",
+                                        head: rawZip) == "unknown" &&
+            EXR2CoreBridge.detectFormat(fileName: "raw.bin", mime: "application/octet-stream",
+                                        head: rawOle) == "unknown"
+        check("core.detect", detectOK, "aliases + ppt/pptx + raw zip/ole rejection")
+        let pptType = UTType(filenameExtension: "ppt")
+        let pptxType = UTType(filenameExtension: "pptx")
+        let deckTypesOK = pptType != nil && pptxType != nil &&
+            model.importContentTypes.contains(pptType!) && model.importContentTypes.contains(pptxType!)
+        let hostFormatsOK = HostLibrary.format(forExtension: "htm") == .some(EXR_HTML) &&
+            HostLibrary.format(forExtension: "fbz") == .some(EXR_FB2) &&
+            HostLibrary.format(forExtension: "prc") == .some(EXR_MOBI) &&
+            HostLibrary.format(forExtension: "azw") == .some(EXR_MOBI) &&
+            HostLibrary.format(forExtension: "azw3") == .some(EXR_MOBI) &&
+            HostLibrary.format(forExtension: "kf8") == .some(EXR_MOBI) &&
+            HostLibrary.presentationFormat(forExtension: "ppt") == .some(EXR_PPT) &&
+            HostLibrary.presentationFormat(forExtension: "PPTX") == .some(EXR_PPTX) &&
+            HostLibrary.format(forExtension: "zip") == nil &&
+            HostLibrary.presentationFormat(forExtension: "zip") == nil &&
+            deckTypesOK &&
+            HostLibrary.formatId(for: Int32(EXR_PPT.rawValue)) == "ppt" &&
+            HostLibrary.formatId(for: Int32(EXR_PPTX.rawValue)) == "pptx"
+        check("host.formats", hostFormatsOK, "11-format aliases and deck host mapping")
+        require("fixtures.bundled", fixtures.ppt != nil && fixtures.pptx != nil &&
+                fixtureHashes.values.allSatisfy { $0.count == 64 }, "deck fixture hashes complete") {
+            model.importFiles([fixtures.ppt!, fixtures.pptx!]) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .failure(let error):
+                    self.fail("导入 PPT/PPTX 夹具失败：\(describeError(error))")
+                case .success(let imported):
+                    self.require("deck.import", imported.count == 2 && model.books.count == 2,
+                                 "imported=\(imported.count) books=\(model.books.count)") {
+                        let pptKey = "ppt:" + (self.fixtureHashes["EXReader2-Slides.ppt"] ?? "")
+                        let pptxKey = "pptx:" + (self.fixtureHashes["EXReader2-Deck.pptx"] ?? "")
+                        guard let ppt = self.deckBook(for: pptKey), let pptx = self.deckBook(for: pptxKey) else {
+                            self.fail("导入后未找到 PPT/PPTX 书籍记录")
+                            return
+                        }
+                        self.deckPptKey = ppt.key
+                        self.deckPptxKey = pptx.key
+                        let formatFlagsOK = ppt.format == "ppt" && pptx.format == "pptx" &&
+                            ppt.bytes > 0 && pptx.bytes > 0 && ppt.sdkId > 0 && pptx.sdkId > 0
+                        self.require("deck.formats", formatFlagsOK,
+                                     "ppt=\(ppt.format)/\(ppt.bytes) pptx=\(pptx.format)/\(pptx.bytes)") {
+                            self.decks1VerifyStored(ppt: ppt, pptx: pptx,
+                                                    slidesURL: fixtures.ppt!, deckURL: fixtures.pptx!)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func decks1VerifyStored(ppt: CoreBook, pptx: CoreBook, slidesURL: URL, deckURL: URL) {
+        guard let model, let runtime = model.runtime, let outputDir else {
+            fail("缺少运行环境以验证演示文稿存储")
+            return
+        }
+        let expectedPptSha = fixtureHashes["EXReader2-Slides.ppt"] ?? ""
+        let expectedPptxSha = fixtureHashes["EXReader2-Deck.pptx"] ?? ""
+        let pptBytes = ((try? Data(contentsOf: slidesURL)) ?? Data()).count
+        let pptxBytes = ((try? Data(contentsOf: deckURL)) ?? Data()).count
+        model.engineQueue.async {
+            var storedOK = false
+            var storedDetail = ""
+            var catalogAvoided = false
+            var coverStored = false
+            do {
+                let books = try runtime.library.books()
+                var sdkPpt: HostBook?
+                var sdkPptx: HostBook?
+                for book in books {
+                    if book.id == ppt.sdkId { sdkPpt = book }
+                    if book.id == pptx.sdkId { sdkPptx = book }
+                }
+                var pptFingerprint: HostSourceFingerprint?
+                var pptxFingerprint: HostSourceFingerprint?
+                if let sdkPpt { pptFingerprint = try runtime.library.sourceFingerprint(book: sdkPpt) }
+                if let sdkPptx { pptxFingerprint = try runtime.library.sourceFingerprint(book: sdkPptx) }
+                let expectedPpt = HostSourceFingerprint(format: "ppt", sha256: expectedPptSha, bytes: Int64(pptBytes))
+                let expectedPptx = HostSourceFingerprint(format: "pptx", sha256: expectedPptxSha, bytes: Int64(pptxBytes))
+                storedOK = books.count == 2 && pptFingerprint == expectedPpt && pptxFingerprint == expectedPptx
+                storedDetail = "books=\(books.count) ppt=\(pptFingerprint?.sha256.prefix(12) ?? "")/\(pptFingerprint?.bytes ?? 0) pptx=\(pptxFingerprint?.sha256.prefix(12) ?? "")/\(pptxFingerprint?.bytes ?? 0)"
+                let pptKeyAttempt = (try? runtime.catalog.searchSourceKey(sdkID: ppt.sdkId)) == nil
+                let pptxKeyAttempt = (try? runtime.catalog.searchSourceKey(sdkID: pptx.sdkId)) == nil
+                catalogAvoided = pptKeyAttempt && pptxKeyAttempt
+                let pptCover = runtime.library.coverData(bookID: ppt.sdkId)
+                let pptxCover = runtime.library.coverData(bookID: pptx.sdkId)
+                coverStored = (pptCover?.count ?? 0) > 0 && (pptxCover?.count ?? 0) > 0
+            } catch {
+                storedDetail = describeError(error)
+            }
+            DispatchQueue.main.async {
+                self.require("deck.sdk.stored", storedOK, storedDetail) {
+                    self.require("deck.thumbnails",
+                                 coverStored && model.coverImage(for: ppt) != nil &&
+                                 model.coverImage(for: pptx) != nil,
+                                 "stored thumbnails decode for both decks") {
+                        self.require("deck.catalog.avoided",
+                                     catalogAvoided && model.cloudBooks.isEmpty,
+                                     "decks bypass legacy 9-format catalog and legacy cloud sharing") {
+                            self.deckNegativeChecks(runtime: runtime, outputDir: outputDir) { zipRejected, oleRejected, capRejected, detail in
+                                self.require("deck.reject.raw_zip", zipRejected, detail) {
+                                    self.require("deck.reject.raw_ole", oleRejected, detail) {
+                                        self.require("deck.limit32", capRejected, detail) {
+                                            self.decks1ConfigureAndOpen(ppt: ppt, pptx: pptx,
+                                                                        slidesURL: slidesURL, deckURL: deckURL)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func decks1ConfigureAndOpen(ppt: CoreBook, pptx: CoreBook, slidesURL: URL, deckURL: URL) {
+        guard let model else { return }
+        var next = model.settings
+        next.fixedZoomPercent = 125
+        model.updateSettings(next) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                self.fail("更新固定版式缩放失败：\(describeError(error))")
+            case .success:
+                self.require("deck.zoom.setting", model.settings.fixedZoomPercent == 125,
+                             "fixedZoom=\(model.settings.fixedZoomPercent)") {
+                    self.captureScreenshot("09-decks-library.png") { captured in
+                        self.require("screenshot.09-decks-library", captured, "09-decks-library.png") {
+                            self.decks1OpenPpt(ppt: ppt, pptx: pptx,
+                                               slidesURL: slidesURL, deckURL: deckURL)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func decks1OpenPpt(ppt: CoreBook, pptx: CoreBook, slidesURL: URL, deckURL: URL) {
+        guard let model else { return }
+        activateBook(ppt) { [weak self] result in
+            guard let self else { return }
+            guard case .success = result, let frame = model.reader.frame else {
+                self.fail("打开 PPT 失败：\(model.reader.errorText)")
+                return
+            }
+            let info = self.deckFrameInfo(frame)
+            let renderOK = frame.book.isSlideDeck && frame.book.isFixed && frame.totalPages == 20 &&
+                frame.pageIndex == 0 && frame.pageText.isEmpty && frame.canNext && !frame.canPrev &&
+                info != nil
+            self.require("deck.ppt.render", renderOK,
+                         "pages=\(frame.totalPages ?? 0) index=\(frame.pageIndex) text=\(frame.pageText.utf8.count) \(info?.detail ?? "no-image")") {
+                model.reader.prepareSearch()
+                model.reader.searchQuery = "roadmap"
+                model.reader.findInBook { [weak self] searchResult in
+                    guard let self else { return }
+                    var rejected = false
+                    if case .failure = searchResult { rejected = true }
+                    let searchOK = rejected && model.reader.searchHits.isEmpty &&
+                        model.reader.searchStatus.contains("不支持文字搜索")
+                    self.require("deck.no_text_search", searchOK,
+                                 "status=\(model.reader.searchStatus)") {
+                        model.reader.prepareNavigation { [weak self] navResult in
+                            guard let self else { return }
+                            var navRejected = false
+                            if case .failure = navResult { navRejected = true }
+                            let navOK = navRejected && model.reader.navRows.isEmpty &&
+                                model.reader.navStatus.contains("不支持目录导航")
+                            self.require("deck.no_navigation", navOK,
+                                         "status=\(model.reader.navStatus)") {
+                                model.reader.saveAnnotation(kind: .note, color: 0, note: "deck fake selection",
+                                                            quote: "roadmap", start: 0, end: 7,
+                                                            context: frame.selection) { [weak self] saveResult in
+                                    guard let self else { return }
+                                    var selectionRejected = false
+                                    if case .failure = saveResult { selectionRejected = true }
+                                    let noFake = selectionRejected && frame.pageText.isEmpty &&
+                                        frame.selection.text.isEmpty &&
+                                        model.annotations(for: ppt.key).isEmpty &&
+                                        model.reader.errorText.contains("选文")
+                                    self.require("deck.no_text_selection", noFake,
+                                                 "error=\(model.reader.errorText)") {
+                                        self.decks1PptNavigate(ppt: ppt, pptx: pptx,
+                                                               slidesURL: slidesURL, deckURL: deckURL)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func decks1PptNavigate(ppt: CoreBook, pptx: CoreBook, slidesURL: URL, deckURL: URL) {
+        guard let model else { return }
+        model.reader.turn(1) { [weak self] result in
+            guard let self else { return }
+            guard case .success = result, let turned = model.reader.frame,
+                  let info = self.deckFrameInfo(turned) else {
+                self.fail("PPT 翻页失败：\(model.reader.errorText)")
+                return
+            }
+            self.require("deck.ppt.navigation",
+                         turned.pageIndex == 1 && turned.totalPages == 20 &&
+                         turned.canPrev && turned.canNext,
+                         "index=\(turned.pageIndex) \(info.detail)") {
+                model.reader.addBookmark { [weak self] bookmarkResult in
+                    guard let self else { return }
+                    guard case .success = bookmarkResult else {
+                        self.fail("PPT 书签保存失败：\(model.reader.errorText)")
+                        return
+                    }
+                    let bookmarks = model.annotations(for: ppt.key).filter {
+                        $0.kind == AnnotationKind.bookmark.rawValue && $0.page == 1
+                    }
+                    self.require("deck.ppt.bookmark", bookmarks.count == 1,
+                                 "bookmarks=\(bookmarks.count)") {
+                        self.captureScreenshot("10-ppt-slide2.png") { captured in
+                            self.require("screenshot.10-ppt-slide2", captured, "10-ppt-slide2.png") {
+                                self.deckPptPage = 1
+                                self.deckPptPageDigest = info.digest
+                                self.decks1PptExport(ppt: ppt, pptx: pptx,
+                                                     slidesURL: slidesURL, deckURL: deckURL)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func decks1PptExport(ppt: CoreBook, pptx: CoreBook, slidesURL: URL, deckURL: URL) {
+        guard let model else { return }
+        model.exportOriginal(ppt) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                self.fail("导出 PPT 原件失败：\(describeError(error))")
+            case .success:
+                let data = model.exportData
+                let sha = sha256Hex(data)
+                let expected = self.fixtureHashes["EXReader2-Slides.ppt"] ?? ""
+                self.writeExportBytes(data, name: "EXReader2-Slides-export.ppt")
+                self.deckExports["EXReader2-Slides-export.ppt"] = sha
+                model.exporting = false
+                self.require("deck.export.ppt",
+                             data.count > 0 && sha == expected && model.exportFilename.hasSuffix(".ppt"),
+                             "bytes=\(data.count) sha=\(sha.prefix(16)) file=\(model.exportFilename)") {
+                    self.decks1OpenPptx(ppt: ppt, pptx: pptx, slidesURL: slidesURL, deckURL: deckURL)
+                }
+            }
+        }
+    }
+
+    private func decks1OpenPptx(ppt: CoreBook, pptx: CoreBook, slidesURL: URL, deckURL: URL) {
+        guard let model else { return }
+        activateBook(pptx) { [weak self] result in
+            guard let self else { return }
+            guard case .success = result, let frame = model.reader.frame,
+                  let info0 = self.deckFrameInfo(frame) else {
+                self.fail("打开 PPTX 失败：\(model.reader.errorText)")
+                return
+            }
+            let openOK = frame.book.isSlideDeck && frame.book.isFixed && frame.totalPages == 20 &&
+                frame.pageIndex == 0 && frame.pageText.isEmpty
+            self.require("deck.pptx.render", openOK,
+                         "pages=\(frame.totalPages ?? 0) index=\(frame.pageIndex) \(info0.detail)") {
+                model.reader.turn(1) { [weak self] r1 in
+                    guard let self else { return }
+                    guard case .success = r1, let frame1 = model.reader.frame,
+                          let info1 = self.deckFrameInfo(frame1), frame1.pageIndex == 1 else {
+                        self.fail("PPTX 翻页 1 失败：\(model.reader.errorText)")
+                        return
+                    }
+                    model.reader.turn(1) { [weak self] r2 in
+                        guard let self else { return }
+                        guard case .success = r2, let frame2 = model.reader.frame,
+                              let info2 = self.deckFrameInfo(frame2), frame2.pageIndex == 2 else {
+                            self.fail("PPTX 翻页 2 失败：\(model.reader.errorText)")
+                            return
+                        }
+                        let navOK = info1.digest != info0.digest && info2.digest != info1.digest &&
+                            frame2.canPrev && frame2.canNext
+                        self.require("deck.pptx.navigation", navOK,
+                                     "p0=\(info0.digest.prefix(12)) p1=\(info1.digest.prefix(12)) p2=\(info2.digest.prefix(12))") {
+                            model.reader.addBookmark { [weak self] bookmarkResult in
+                                guard let self else { return }
+                                guard case .success = bookmarkResult else {
+                                    self.fail("PPTX 书签保存失败：\(model.reader.errorText)")
+                                    return
+                                }
+                                let bookmarks = model.annotations(for: pptx.key).filter {
+                                    $0.kind == AnnotationKind.bookmark.rawValue && $0.page == 2
+                                }
+                                guard let bookmark = bookmarks.first else {
+                                    self.fail("PPTX 书签未持久化")
+                                    return
+                                }
+                                self.deckPptxBookmarkId = bookmark.id
+                                self.require("deck.pptx.bookmark", bookmarks.count == 1,
+                                             "bookmarks=\(bookmarks.count) id=\(bookmark.id)") {
+                                    self.captureScreenshot("11-pptx-slide3.png") { captured in
+                                        self.require("screenshot.11-pptx-slide3", captured, "11-pptx-slide3.png") {
+                                            self.deckPptxPage = 2
+                                            self.deckPptxPageDigest = info2.digest
+                                            self.decks1PptxExport(ppt: ppt, pptx: pptx,
+                                                                  slidesURL: slidesURL, deckURL: deckURL,
+                                                                  bookmarkId: bookmark.id)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func decks1PptxExport(ppt: CoreBook, pptx: CoreBook, slidesURL: URL, deckURL: URL,
+                                  bookmarkId: String) {
+        guard let model else { return }
+        model.exportOriginal(pptx) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                self.fail("导出 PPTX 原件失败：\(describeError(error))")
+            case .success:
+                let data = model.exportData
+                let sha = sha256Hex(data)
+                let expected = self.fixtureHashes["EXReader2-Deck.pptx"] ?? ""
+                self.writeExportBytes(data, name: "EXReader2-Deck-export.pptx")
+                self.deckExports["EXReader2-Deck-export.pptx"] = sha
+                model.exporting = false
+                self.require("deck.export.pptx",
+                             data.count > 0 && sha == expected && model.exportFilename.hasSuffix(".pptx"),
+                             "bytes=\(data.count) sha=\(sha.prefix(16)) file=\(model.exportFilename)") {
+                    let markdown = model.annotationsExportText(bookKey: pptx.key,
+                                                               title: pptx.displayTitle, format: "md") ?? ""
+                    let json = model.annotationsExportText(bookKey: pptx.key,
+                                                           title: pptx.displayTitle, format: "json") ?? ""
+                    self.writeExport(markdown, name: "decks-annotations.md")
+                    self.writeExport(json, name: "decks-annotations.json")
+                    let annotationsOK = markdown.contains("EXReader 2.0 批注与书签") &&
+                        json.contains("exreader2-annotations-v1") && json.contains(bookmarkId)
+                    self.require("deck.annotations_export", annotationsOK,
+                                 "md=\(markdown.utf8.count) json=\(json.utf8.count)") {
+                        let snapshot = model.core?.snapshotJson() ?? ""
+                        var syncSnapshot = ""
+                        if let core = model.core {
+                            syncSnapshot = (try? core.exportSyncSnapshot(nowMs: nowMs())) ?? ""
+                        }
+                        let snapshotOK = snapshot.contains(pptx.key) && snapshot.contains(ppt.key) &&
+                            snapshot.contains(bookmarkId) &&
+                            syncSnapshot.contains(pptx.sha256) && syncSnapshot.contains(ppt.sha256) &&
+                            !syncSnapshot.contains("/Users/") && !syncSnapshot.contains("/private/") &&
+                            !syncSnapshot.contains("file://") &&
+                            !syncSnapshot.contains("Authorization")
+                        self.require("deck.snapshot", snapshotOK,
+                                     "local=\(snapshot.utf8.count) sync=\(syncSnapshot.utf8.count)") {
+                            self.decks1PersistAndFinish(ppt: ppt, pptx: pptx)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func decks1PersistAndFinish(ppt: CoreBook, pptx: CoreBook) {
+        guard let model else { return }
+        model.closeCurrentBook { [weak self] in
+            guard let self else { return }
+            let pptPage = self.deckBook(for: ppt.key)?.page ?? -1
+            let pptxPage = self.deckBook(for: pptx.key)?.page ?? -1
+            let savedBookmarks = model.annotations(for: pptx.key).filter {
+                $0.kind == AnnotationKind.bookmark.rawValue && $0.page == 2
+            }
+            self.require("deck.persist",
+                         pptPage == 1 && pptxPage == 2 && savedBookmarks.count == 1 &&
+                         model.settings.fixedZoomPercent == 125,
+                         "pptPage=\(pptPage) pptxPage=\(pptxPage) bookmarks=\(savedBookmarks.count) zoom=\(model.settings.fixedZoomPercent)") {
+                self.finishDecks1()
+            }
+        }
+    }
+
+    private func runDecks2() {
+        guard let model, let outputDir else { return }
+        let fixtures = deckFixtures()
+        fixtureHashes = fixtures.hashes
+        guard let savedData = try? Data(contentsOf: outputDir.appendingPathComponent("decks1.json")),
+              let saved = try? JSONDecoder().decode(DeckPhaseState.self, from: savedData),
+              saved.phase == "decks1", saved.passed, saved.sourceSha == sourceSha,
+              saved.platform == platformName else {
+            fail("缺少已通过的 decks1.json，无法验证演示文稿重启恢复")
+            return
+        }
+        deckPptKey = saved.pptKey
+        deckPptxKey = saved.pptxKey
+        deckPptPage = saved.pptPage
+        deckPptPageDigest = saved.pptPageDigest
+        deckPptxPage = saved.pptxPage
+        deckPptxPageDigest = saved.pptxPageDigest
+        deckPptxBookmarkId = saved.pptxBookmarkId
+        deckExports = saved.exports
+        require("decks2.restart.books", model.books.count == 2, "books=\(model.books.count)") {
+            self.require("decks2.restart.settings", model.settings.fixedZoomPercent == 125,
+                         "fixedZoom=\(model.settings.fixedZoomPercent)") {
+                guard let ppt = self.deckBook(for: saved.pptKey),
+                      let pptx = self.deckBook(for: saved.pptxKey) else {
+                    self.fail("重启后缺少演示文稿书籍")
+                    return
+                }
+                let pptxBookmarks = model.annotations(for: pptx.key)
+                let bookmark = pptxBookmarks.first(where: {
+                    $0.id == saved.pptxBookmarkId && $0.kind == AnnotationKind.bookmark.rawValue &&
+                    $0.page == saved.pptxPage
+                })
+                let pptBookmark = model.annotations(for: ppt.key).contains(where: {
+                    $0.kind == AnnotationKind.bookmark.rawValue && $0.page == saved.pptPage
+                })
+                self.require("decks2.restart.annotations", bookmark != nil && pptBookmark,
+                             "pptx=\(pptxBookmarks.count) pptBookmark=\(pptBookmark)") {
+                    self.decks2OpenPptx(ppt: ppt, pptx: pptx, saved: saved)
+                }
+            }
+        }
+    }
+
+    private func decks2OpenPptx(ppt: CoreBook, pptx: CoreBook, saved: DeckPhaseState) {
+        guard let model else { return }
+        activateBook(pptx) { [weak self] result in
+            guard let self else { return }
+            guard case .success = result, let frame = model.reader.frame,
+                  let info = self.deckFrameInfo(frame) else {
+                self.fail("重启后打开 PPTX 失败：\(model.reader.errorText)")
+                return
+            }
+            let resumeOK = frame.pageIndex == saved.pptxPage && frame.totalPages == 20 &&
+                info.digest == saved.pptxPageDigest && frame.pageText.isEmpty
+            self.require("deck.pptx.resume", resumeOK,
+                         "expected=\(saved.pptxPage)/\(saved.pptxPageDigest.prefix(12)) got=\(frame.pageIndex)/\(info.digest.prefix(12))") {
+                self.captureScreenshot("12-pptx-restored.png") { captured in
+                    self.require("screenshot.12-pptx-restored", captured, "12-pptx-restored.png") {
+                        guard let bookmark = model.annotations(for: pptx.key).first(where: {
+                            $0.id == saved.pptxBookmarkId
+                        }) else {
+                            self.fail("缺少 PPTX 书签标注")
+                            return
+                        }
+                        model.reader.jumpToAnnotation(bookmark) { [weak self] jumpResult in
+                            guard let self else { return }
+                            guard case .success = jumpResult, let jumped = model.reader.frame,
+                                  let jumpedInfo = self.deckFrameInfo(jumped) else {
+                                self.fail("重启后 PPTX 标注跳转失败：\(model.reader.errorText)")
+                                return
+                            }
+                            let jumpOK = jumped.pageIndex == saved.pptxPage &&
+                                jumpedInfo.digest == saved.pptxPageDigest
+                            self.require("deck.pptx.bookmark_jump", jumpOK,
+                                         "page=\(jumped.pageIndex) \(jumpedInfo.detail)") {
+                                self.decks2OpenPpt(ppt: ppt, pptx: pptx, saved: saved)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func decks2OpenPpt(ppt: CoreBook, pptx: CoreBook, saved: DeckPhaseState) {
+        guard let model else { return }
+        activateBook(ppt) { [weak self] result in
+            guard let self else { return }
+            guard case .success = result, let frame = model.reader.frame,
+                  let info = self.deckFrameInfo(frame) else {
+                self.fail("重启后打开 PPT 失败：\(model.reader.errorText)")
+                return
+            }
+            let resumeOK = frame.pageIndex == saved.pptPage && frame.totalPages == 20 &&
+                info.digest == saved.pptPageDigest && frame.pageText.isEmpty
+            self.require("deck.ppt.resume", resumeOK,
+                         "expected=\(saved.pptPage)/\(saved.pptPageDigest.prefix(12)) got=\(frame.pageIndex)/\(info.digest.prefix(12))") {
+                self.captureScreenshot("13-ppt-restored.png") { captured in
+                    self.require("screenshot.13-ppt-restored", captured, "13-ppt-restored.png") {
+                        model.closeCurrentBook { [weak self] in
+                            guard let self else { return }
+                            let summary: [String: Int] = [
+                                "books": model.books.count,
+                                "annotations": model.annotations.count,
+                                "pptPage": saved.pptPage,
+                                "pptxPage": saved.pptxPage,
+                                "pptPages": 20,
+                                "pptxPages": 20,
+                                "fixedZoomPercent": model.settings.fixedZoomPercent
+                            ]
+                            self.finishDecks2(summary: summary)
                         }
                     }
                 }

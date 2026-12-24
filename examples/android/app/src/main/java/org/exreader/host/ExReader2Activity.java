@@ -520,6 +520,8 @@ public final class ExReader2Activity extends Activity
                 setReaderStatus("当前构建未包含书内搜索模块");
             } else if (activeBookFormat.equals("cbz")) {
                 setReaderStatus("CBZ 漫画为图像阅读，不支持文字搜索");
+            } else if (activeBookFormat.equals("ppt") || activeBookFormat.equals("pptx")) {
+                setReaderStatus("PPT/PPTX 演示文稿为固定版式渲染，不支持文字搜索");
             } else {
                 searchPanel.show(activeSdkId);
             }
@@ -1053,7 +1055,7 @@ public final class ExReader2Activity extends Activity
 
     private void showSupportedFormats() {
         StringBuilder text = new StringBuilder();
-        text.append("当前版本支持以下 9 类本地格式（单文件上限 32 MiB）：\n\n");
+        text.append("当前版本支持以下 11 类本地格式（单文件上限 32 MiB）：\n\n");
         for (ExReader2Core.Spec spec : ExReader2Core.supportedFormats()) {
             text.append("· ").append(spec.label).append("（").append(spec.extensionText()).append("）");
             if (spec.fixed) text.append(" · 固定版式");
@@ -1063,10 +1065,12 @@ public final class ExReader2Activity extends Activity
             text.append("\n");
         }
         text.append("\n说明：\n")
-                .append("· PDF、CBZ、PPT 类固定页面保留原页配色；主题与排版重排应用于 TXT、EPUB 流式书页。\n")
+                .append("· PDF、CBZ、PPT/PPTX 固定页面保留原页配色；主题与排版重排应用于 TXT、EPUB 流式书页。\n")
+                .append("· PPT/PPTX 演示文稿通过 SDK 3.42 固定版式引擎逐页渲染，支持翻页、缩放、书签、页面笔记与原件导出，暂不支持文字搜索与选字。\n")
                 .append("· CBZ 漫画支持单页 / 双页跨页、左右翻向、首页单独显示与保守自动裁边；漫画为图像阅读，不支持文字搜索。\n")
+                .append("· 支持常见别名：.htm/.xhtml（HTML）、.fbz（压缩 FB2）、.prc/.azw/.azw3/.kf8（MOBI/KF8）；不关联未识别的原始 .zip。\n")
                 .append("· 扫描版 PDF 无文字层时不能选字、搜索或朗读。\n")
-                .append("· 受保护 EPUB、DOC/XLS/ODT 等未列出格式不支持。\n")
+                .append("· 受保护/DRM 文档、DOC/XLS/ODT 等未列出格式不支持，不绕过任何保护。\n")
                 .append("· 所有书籍、封面、进度、书签、批注和统计仅保存在应用私有目录。");
         new AlertDialog.Builder(this).setTitle("支持的格式与限制")
                 .setMessage(text.toString()).setPositiveButton("知道了", null).show();
@@ -1091,7 +1095,7 @@ public final class ExReader2Activity extends Activity
         new AlertDialog.Builder(this).setTitle("关于 EXReader 2.0")
                 .setMessage("EXReader Android 2.0.0\n排版与文档引擎：EXReader SDK " + sdk
                         + "\n客户端产品核心：C++20（版本 " + ExReader2Core.version() + "）"
-                        + "\n\n本地优先的阅读器：PDF、EPUB、CBZ、TXT、HTML、FB2、DOCX、RTF、MOBI。")
+                        + "\n\n本地优先的阅读器：PDF、EPUB、CBZ、TXT、HTML、FB2、DOCX、RTF、MOBI、PPT、PPTX（含 .htm/.xhtml/.fbz/.prc/.azw/.azw3/.kf8）。")
                 .setPositiveButton("关闭", null).show();
     }
 
@@ -1207,6 +1211,12 @@ public final class ExReader2Activity extends Activity
                     EXReader.FixedDocument document =
                             new EXReader.FixedDocument(EXReader.FixedFormat.CBZ, bytes);
                     document.close();
+                } else if (formatCode == NativeLibrary.FORMAT_PPT
+                        || formatCode == NativeLibrary.FORMAT_PPTX) {
+                    byte[] bytes = readPrivateFile(target, spec.maxBytes);
+                    try (NativeFixed slides = new NativeFixed(formatCode, bytes, fontBytes(), task)) {
+                        if (slides.count() <= 0) throw new IOException("演示文稿没有可渲染的幻灯片");
+                    }
                 } else if (formatCode != NativeLibrary.FORMAT_EPUB) {
                     EXReader.Document document = new EXReader.Document(path);
                     document.close();
@@ -2133,6 +2143,10 @@ public final class ExReader2Activity extends Activity
         if (current == null || pageBusy) return;
         if ("cbz".equals(activeBookFormat)) {
             setReaderStatus("CBZ 漫画为图像阅读，不支持选字");
+            return;
+        }
+        if ("ppt".equals(activeBookFormat) || "pptx".equals(activeBookFormat)) {
+            setReaderStatus("PPT/PPTX 演示文稿为固定版式渲染，不支持选字");
             return;
         }
         if (current.fixed && current.regionCount() == 0) {
@@ -3094,6 +3108,8 @@ public final class ExReader2Activity extends Activity
             case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
             case "rtf": return "application/rtf";
             case "mobi": return "application/x-mobipocket-ebook";
+            case "ppt": return "application/vnd.ms-powerpoint";
+            case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
             default: return "application/octet-stream";
         }
     }
@@ -3118,14 +3134,20 @@ public final class ExReader2Activity extends Activity
                     throw new IOException("原件导出目录不在应用私有目录");
                 }
                 HostTask task = new HostTask(() -> destroyed);
-                NativeOriginalExport.Result result = NativeOriginalExport.export(
-                        store.nativeLibrary().checked(), new long[]{book.sdkId},
-                        directory.getAbsolutePath(), task);
                 File saved = null;
                 String reason = "";
-                for (NativeOriginalExport.Item item : result.items) {
-                    if (item.saved()) saved = new File(item.path);
-                    else if (!item.reason().isEmpty()) reason = item.reason();
+                if ("ppt".equals(book.format) || "pptx".equals(book.format)) {
+                    // apps/reader/original-export currently allowlists SDK formats 1..9;
+                    // export verified PPT/PPTX originals directly from the SDK source.
+                    saved = exportVerifiedSdkOriginal(book, directory, task);
+                } else {
+                    NativeOriginalExport.Result result = NativeOriginalExport.export(
+                            store.nativeLibrary().checked(), new long[]{book.sdkId},
+                            directory.getAbsolutePath(), task);
+                    for (NativeOriginalExport.Item item : result.items) {
+                        if (item.saved()) saved = new File(item.path);
+                        else if (!item.reason().isEmpty()) reason = item.reason();
+                    }
                 }
                 if (saved == null || !saved.isFile()) {
                     throw new IOException("未形成原件" + (reason.isEmpty() ? "" : "：" + reason));
@@ -3142,6 +3164,53 @@ public final class ExReader2Activity extends Activity
                 postUi(() -> setGlobalStatus("导出原件失败：" + errorText(error)));
             }
         });
+    }
+
+    private File exportVerifiedSdkOriginal(ExReader2Core.Book book, File directory, HostTask task)
+            throws Exception {
+        if (book.sha256 == null || !book.sha256.matches("[0-9a-f]{64}")) {
+            throw new IOException("原件校验值无效");
+        }
+        File target = new File(directory, book.sha256 + "." + book.format);
+        if (target.isFile() && target.length() == book.bytes
+                && BookStore.syncFileHash(target, task).equals(book.sha256)) {
+            return target;
+        }
+        File temp = new File(directory, book.sha256 + "." + book.format + ".tmp");
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            long copied = 0;
+            try (NativeLibrary.Source source = store.nativeLibrary().source(book.sdkId);
+                 FileOutputStream out = new FileOutputStream(temp)) {
+                if (source.size <= 0 || source.size > (32L << 20)) {
+                    throw new IOException("原件大小超出 32 MiB 上限");
+                }
+                if (book.bytes > 0 && source.size != book.bytes) {
+                    throw new IOException("原件长度与记录不一致");
+                }
+                byte[] buffer = new byte[65536];
+                while (copied < source.size) {
+                    task.check();
+                    int want = (int) Math.min(buffer.length, source.size - copied);
+                    int got = source.read(copied, buffer, want);
+                    if (got <= 0 || got > want) throw new IOException("读取 SDK 原件失败");
+                    digest.update(buffer, 0, got);
+                    out.write(buffer, 0, got);
+                    copied += got;
+                }
+                out.getFD().sync();
+            }
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", value & 255));
+            if (!book.sha256.equals(hex.toString())) {
+                throw new IOException("导出原件哈希校验失败");
+            }
+            if (target.exists() && !target.delete()) throw new IOException("无法替换已有原件缓存");
+            if (!temp.renameTo(target)) throw new IOException("无法发布导出原件");
+            return target;
+        } finally {
+            if (temp.exists() && !temp.delete()) temp.deleteOnExit();
+        }
     }
 
     // ---- Reader and shelf menus ---------------------------------------------------------------

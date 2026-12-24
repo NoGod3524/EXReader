@@ -278,7 +278,7 @@ struct LibraryView: View {
                 .foregroundColor(EXRDesign.accent)
             Text("书架还是空的")
                 .font(.title2.bold())
-            Text("导入 PDF、EPUB、CBZ、TXT 等 9 种格式。\n书籍原件、阅读进度、批注和统计只保存在本机。")
+            Text("导入 PDF、EPUB、CBZ、TXT、PPT、PPTX 等 11 种格式。\n书籍原件、阅读进度、批注和统计只保存在本机。")
                 .font(.body)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -355,7 +355,7 @@ struct LibraryView: View {
                     VStack(spacing: 12) {
                         Image(systemName: "tray.and.arrow.down.fill").font(.system(size: 42))
                         Text("松开以导入书籍").font(.title3.bold())
-                        Text("PDF · EPUB · CBZ · TXT · HTML · FB2 · DOCX · RTF · MOBI")
+                        Text("PDF · EPUB · CBZ · TXT · HTML · FB2 · DOCX · RTF · MOBI · PPT · PPTX")
                             .font(.caption)
                     }
                     .foregroundColor(.white)

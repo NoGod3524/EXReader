@@ -20,10 +20,13 @@ cp "$ROOT/tests/fixtures/pdf-hybrid-real/image-only.pdf" "$FIXTURES/EXReader2-Im
 cp "$ROOT/tests/fixtures/structure.epub" "$FIXTURES/EXReader2-Story.epub"
 cp "$ROOT/tests/fixtures/comic.cbz" "$FIXTURES/EXReader2-Comic.cbz"
 cp "$ROOT/tests/fixtures/sample.txt" "$FIXTURES/EXReader2-Text.txt"
+cp "$ROOT/tests/fixtures/ppt-real/wide-16x9/wide-16x9.ppt" "$FIXTURES/EXReader2-Slides.ppt"
+cp "$ROOT/tests/fixtures/pptx-real/twenty/twenty.pptx" "$FIXTURES/EXReader2-Deck.pptx"
 (
   cd "$FIXTURES"
   shasum -a 256 EXReader2-Guide.pdf EXReader2-Pages.pdf EXReader2-PagesParser.pdf \
-    EXReader2-ImageOnly.pdf EXReader2-Story.epub EXReader2-Comic.cbz EXReader2-Text.txt > SHA256SUMS.txt
+    EXReader2-ImageOnly.pdf EXReader2-Story.epub EXReader2-Comic.cbz EXReader2-Text.txt \
+    EXReader2-Slides.ppt EXReader2-Deck.pptx > SHA256SUMS.txt
 )
 
 NOTO_REV="f8d157532fbfaeda587e826d4cd5b21a49186f7c"

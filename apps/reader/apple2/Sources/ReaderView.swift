@@ -111,7 +111,7 @@ struct ReaderView: View {
             }
             .buttonStyle(.plain)
             .foregroundColor(EXRDesign.accent)
-            .disabled(reader.frame == nil || reader.busy)
+            .disabled(reader.frame == nil || reader.busy || reader.frame?.book.isSlideDeck == true)
             .accessibilityLabel(Text(speech.speaking ? "停止朗读" : "朗读当前页"))
             Button {
                 reader.addBookmark()
@@ -236,6 +236,13 @@ struct ReaderView: View {
                     .foregroundColor(!reader.errorText.isEmpty ? .orange : .secondary)
                     .lineLimit(1)
             }
+            if let frame = reader.frame, frame.book.isSlideDeck {
+                Text("PPT/PPTX 固定版式：支持翻页、缩放、书签与原件导出；不支持文字搜索、目录或选字")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ReaderToolButton(title: "上一页", symbol: "chevron.left") {
@@ -253,16 +260,17 @@ struct ReaderView: View {
                         reader.prepareNavigation()
                         showNavigation = true
                     }
-                    .disabled(reader.frame == nil || reader.busy)
+                    .disabled(reader.frame == nil || reader.busy || reader.frame?.book.isSlideDeck == true)
                     ReaderToolButton(title: "查找", symbol: "magnifyingglass") {
                         reader.prepareSearch()
                         showSearch = true
                     }
-                    .disabled(reader.frame == nil || reader.busy)
+                    .disabled(reader.frame == nil || reader.busy || reader.frame?.book.isSlideDeck == true)
                     ReaderToolButton(title: "选文", symbol: "text.cursor") {
                         showSelection = true
                     }
-                    .disabled(reader.busy || (reader.frame?.pageText.isEmpty ?? true))
+                    .disabled(reader.busy || reader.frame?.book.isSlideDeck == true ||
+                              (reader.frame?.pageText.isEmpty ?? true))
                     ReaderToolButton(title: "书签", symbol: "bookmark.fill") {
                         reader.addBookmark()
                     }

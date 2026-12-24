@@ -104,6 +104,8 @@ jobs:
           cp tests/fixtures/structure.epub "$ws/fixtures/EXReader-Story.epub"
           cp tests/fixtures/comic.cbz "$ws/fixtures/EXReader-Comic.cbz"
           cp tests/fixtures/sample.txt "$ws/fixtures/EXReader-Text.txt"
+          cp tests/fixtures/ppt-real/wide-16x9/wide-16x9.ppt "$ws/fixtures/EXReader-Slides.ppt"
+          cp tests/fixtures/pptx-real/twenty/twenty.pptx "$ws/fixtures/EXReader-Deck.pptx"
           sha256sum "$ws"/fixtures/EXReader-* | tee "$ws/fixtures/SHA256SUMS.txt"
           python3 tools/reader_catalog_assets.py \
             --output examples/android/app/src/main/assets/reader-catalog-v1.json

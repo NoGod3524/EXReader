@@ -515,10 +515,14 @@ const std::vector<FormatSpec> &supportedFormats() {
       {Format::Txt, "txt", "TXT 纯文本", 1, false, true, true, kMaxImportBytes, {"txt"}},
       {Format::Html, "html", "HTML 网页书", 2, false, true, false, kMaxImportBytes,
        {"html", "htm", "xhtml"}},
-      {Format::Fb2, "fb2", "FB2 电子书", 3, false, true, false, kMaxImportBytes, {"fb2"}},
+      {Format::Fb2, "fb2", "FB2 电子书", 3, false, true, false, kMaxImportBytes,
+       {"fb2", "fbz"}},
       {Format::Docx, "docx", "DOCX 文档", 5, false, true, false, kMaxImportBytes, {"docx"}},
       {Format::Rtf, "rtf", "RTF 文档", 6, false, true, false, kMaxImportBytes, {"rtf"}},
-      {Format::Mobi, "mobi", "MOBI 电子书", 7, false, true, false, kMaxImportBytes, {"mobi"}},
+      {Format::Mobi, "mobi", "MOBI 电子书", 7, false, true, false, kMaxImportBytes,
+       {"mobi", "prc", "azw", "azw3", "kf8"}},
+      {Format::Ppt, "ppt", "PPT 演示文稿", 10, true, false, false, kMaxImportBytes, {"ppt"}},
+      {Format::Pptx, "pptx", "PPTX 演示文稿", 11, true, false, false, kMaxImportBytes, {"pptx"}},
   };
   return specs;
 }
@@ -573,10 +577,14 @@ Format detectFormat(const std::string &fileName, const std::string &mimeHint,
   else if (mime == "application/x-cbz" || mime == "application/vnd.comicbook+zip") byMime = Format::Cbz;
   else if (mime == "text/plain") byMime = Format::Txt;
   else if (mime == "text/html" || mime == "application/xhtml+xml") byMime = Format::Html;
-  else if (mime == "application/x-fictionbook+xml" || mime == "application/x-fb2") byMime = Format::Fb2;
+  else if (mime == "application/x-fictionbook+xml" || mime == "application/x-fb2" ||
+           mime == "application/x-fictionbook+zip" || mime == "application/x-fbz") byMime = Format::Fb2;
   else if (mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document") byMime = Format::Docx;
   else if (mime == "application/rtf" || mime == "text/rtf") byMime = Format::Rtf;
-  else if (mime == "application/x-mobipocket-ebook") byMime = Format::Mobi;
+  else if (mime == "application/x-mobipocket-ebook" || mime == "application/vnd.amazon.ebook" ||
+           mime == "application/x-mobi8-ebook" || mime == "application/vnd.amazon.mobi8-ebook") byMime = Format::Mobi;
+  else if (mime == "application/vnd.ms-powerpoint") byMime = Format::Ppt;
+  else if (mime == "application/vnd.openxmlformats-officedocument.presentationml.presentation") byMime = Format::Pptx;
 
   if (byName != Format::Unknown) return byName;
   if (byMime != Format::Unknown) return byMime;
@@ -592,10 +600,32 @@ Format detectFormat(const std::string &fileName, const std::string &mimeHint,
     }
     return false;
   };
+  auto containsBytes = [&](const uint8_t *needle, size_t n, size_t limit = 0) {
+    if (n == 0) return false;
+    size_t end = limit ? std::min(limit, headSize) : headSize;
+    if (end < n) return false;
+    for (size_t i = 0; i + n <= end; ++i) {
+      if (std::memcmp(head + i, needle, n) == 0) return true;
+    }
+    return false;
+  };
   if (contains("%PDF-", 0, sniff)) return Format::Pdf;
   if (sniff >= 4 && head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4) {
     if (headSize >= 58 && std::memcmp(head + 30, "mimetypeapplication/epub+zip", 28) == 0)
       return Format::Epub;
+    // Only recognize unambiguous PresentationML ZIP entry signatures; raw ZIP stays Unknown.
+    if (contains("ppt/presentation.xml", 0, std::min<size_t>(headSize, 65536)))
+      return Format::Pptx;
+    return Format::Unknown;
+  }
+  static const uint8_t kOle2Magic[8] = {0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1};
+  if (headSize >= sizeof(kOle2Magic) && std::memcmp(head, kOle2Magic, sizeof(kOle2Magic)) == 0) {
+    // Only classify OLE2 as PPT when the UTF-16LE "PowerPoint Document" stream marker is present.
+    static const uint8_t kPptStreamUtf16[] = {
+        'P', 0, 'o', 0, 'w', 0, 'e', 0, 'r', 0, 'P', 0, 'o', 0, 'i', 0, 'n', 0, 't', 0,
+        ' ', 0, 'D', 0, 'o', 0, 'c', 0, 'u', 0, 'm', 0, 'e', 0, 'n', 0, 't', 0};
+    if (containsBytes(kPptStreamUtf16, sizeof(kPptStreamUtf16), std::min<size_t>(headSize, 65536)))
+      return Format::Ppt;
     return Format::Unknown;
   }
   if (headSize >= 5 && std::memcmp(head, "{\\rtf", 5) == 0) return Format::Rtf;

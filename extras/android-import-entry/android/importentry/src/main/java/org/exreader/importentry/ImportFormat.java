@@ -4,7 +4,8 @@ package org.exreader.importentry;
 public enum ImportFormat {
     TXT(1, "txt", 32L << 20), HTML(2, "html", 32L << 20), FB2(3, "fb2", 32L << 20),
     EPUB(4, "epub", 128L << 20), DOCX(5, "docx", 32L << 20), RTF(6, "rtf", 32L << 20),
-    MOBI(7, "mobi", 32L << 20), PDF(8, "pdf", 128L << 20), CBZ(9, "cbz", 128L << 20);
+    MOBI(7, "mobi", 32L << 20), PDF(8, "pdf", 128L << 20), CBZ(9, "cbz", 128L << 20),
+    PPT(10, "ppt", 32L << 20), PPTX(11, "pptx", 32L << 20);
 
     /** Largest limit of any format; the ceiling used until the format is known. */
     public static final long MAX_BYTES = 128L << 20;

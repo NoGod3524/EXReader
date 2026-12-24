@@ -1461,6 +1461,8 @@ public final class MainActivity extends Activity implements ReaderView.Listener,
             case NativeLibrary.FORMAT_MOBI: return "MOBI";
             case NativeLibrary.FORMAT_PDF: return "PDF";
             case NativeLibrary.FORMAT_CBZ: return "CBZ";
+            case NativeLibrary.FORMAT_PPT: return "PPT";
+            case NativeLibrary.FORMAT_PPTX: return "PPTX";
             default: return "FORMAT " + format;
         }
     }

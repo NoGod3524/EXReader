@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+import CoreFoundation
 import CoreGraphics
 import CryptoKit
 import ImageIO
@@ -38,6 +39,41 @@ extension HostLibrary {
         guard status == EXR_OK, let blob, size > 0, size <= 8 * 1024 * 1024 else { return nil }
         defer { exr_free(blob) }
         return Data(bytes: blob, count: size)
+    }
+
+    func storeCoverData(bookID: Int64, data: Data) -> Bool {
+        guard !data.isEmpty, data.count <= 8 * 1024 * 1024 else { return false }
+        var error = exr_error()
+        let status: exr_status = data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return EXR_ARGUMENT }
+            return exr_library_cover(handle, bookID, base, data.count, &error)
+        }
+        return status == EXR_OK
+    }
+
+    // Deck originals carry no embedded cover; render the first slide through the
+    // real SDK fixed renderer and store a bounded PNG thumbnail in the private library.
+    func generateAndStoreFirstPageCover(bookID: Int64, font: HostFont) -> Data? {
+        guard let fixed = try? HostFixed(library: self, bookID: bookID, font: font),
+              fixed.pageCount > 0,
+              let bitmap = try? fixed.render(page: 0, maximumDimension: 640, cancel: nil),
+              let image = makeCGImage(bitmap) else {
+            return nil
+        }
+        guard let output = CFDataCreateMutable(nil, 0) else { return nil }
+        guard let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        let length = Int(CFDataGetLength(output))
+        guard length > 0, length <= 8 * 1024 * 1024,
+              let pointer = CFDataGetBytePtr(output) else {
+            return nil
+        }
+        let data = Data(bytes: pointer, count: length)
+        guard storeCoverData(bookID: bookID, data: data) else { return nil }
+        return data
     }
 
     func epubNoteRows(bookID: Int64) throws -> [HostNoteRow] {
@@ -86,7 +122,9 @@ extension HostCatalog {
         try HostImportPublication.perform {
             let mapped = try localIDs()
             var failures: [String] = []
-            for book in books.sorted(by: { $0.id < $1.id }) where !mapped.contains(book.id) {
+            // PPT/PPTX decks are intentionally outside the legacy 9-format catalog
+            // and are persisted in the SDK library plus clients2 DataStore instead.
+            for book in books.sorted(by: { $0.id < $1.id }) where !mapped.contains(book.id) && !book.isSlideDeck {
                 try cancel?.check()
                 do {
                     let fingerprint = try library.sourceFingerprint(book: book, cancel: cancel)
@@ -118,6 +156,15 @@ func decodeCGImage(_ data: Data) -> CGImage? {
     return CGImageSourceCreateImageAtIndex(source, 0, nil)
 }
 
+func isDeckFormat(_ id: String) -> Bool {
+    id == "ppt" || id == "pptx"
+}
+
+func supportedImportFormat(forExtension ext: String) -> exr_format? {
+    if let legacy = HostLibrary.format(forExtension: ext) { return legacy }
+    return HostLibrary.presentationFormat(forExtension: ext)
+}
+
 func importVerifiedBook(copy: HostImportCopy, title: String, runtime: AppRuntime,
                         core: EXR2CoreBridge?, cancel: HostCancelBox) throws -> (key: String, cover: Data?) {
     try cancel.check()
@@ -132,7 +179,8 @@ func importVerifiedBook(copy: HostImportCopy, title: String, runtime: AppRuntime
     var created = false
     var importedID: Int64?
     do {
-        let result = try runtime.library.importUnique(file: copy.url, title: cleanTitle, cancel: cancel)
+        let result = try runtime.library.importUnique(file: copy.url, title: cleanTitle, cancel: cancel,
+                                                      allowPresentations: true)
         importedID = result.id
         created = result.created
         guard let stored = try runtime.library.books().first(where: { $0.id == result.id }) else {
@@ -143,15 +191,27 @@ func importVerifiedBook(copy: HostImportCopy, title: String, runtime: AppRuntime
             throw HostError.invalidResult("SDK 存储原件与私有导入副本不一致")
         }
         try cancel.commit {}
-        let canonicalID = try runtime.catalog.attach(book: stored, fingerprint: actual, library: runtime.library)
-        published = true
+        let deck = isDeckFormat(actual.format)
+        let canonicalID: Int64
+        if deck {
+            // Legacy catalog/commands/original-sharing cannot represent PowerPoint;
+            // keep the deck in the SDK library and clients2 store only.
+            canonicalID = stored.id
+            published = true
+        } else {
+            canonicalID = try runtime.catalog.attach(book: stored, fingerprint: actual, library: runtime.library)
+            published = true
+        }
         if let core {
             try core.upsertBook(sha256: actual.sha256, title: stored.title, author: stored.author,
                                 format: actual.format, bytes: actual.bytes, sdkId: canonicalID,
                                 nowMs: nowMs())
             try core.save()
         }
-        let cover = runtime.library.coverData(bookID: canonicalID)
+        var cover = runtime.library.coverData(bookID: canonicalID)
+        if deck && cover == nil {
+            cover = runtime.library.generateAndStoreFirstPageCover(bookID: canonicalID, font: runtime.font)
+        }
         return (actual.format + ":" + actual.sha256, cover)
     } catch {
         if !published, created, let importedID {
@@ -167,7 +227,7 @@ func importBookFile(url: URL, root: URL, runtime: AppRuntime, core: EXR2CoreBrid
     guard url.isFileURL else { throw HostError.invalidInput("仅支持本地书籍文件") }
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    guard HostLibrary.format(forExtension: url.pathExtension) != nil else {
+    guard supportedImportFormat(forExtension: url.pathExtension) != nil else {
         throw HostError.invalidInput("不支持的格式：\(url.pathExtension.isEmpty ? "无扩展名" : url.pathExtension)")
     }
     let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
@@ -181,7 +241,7 @@ func importBookFile(url: URL, root: URL, runtime: AppRuntime, core: EXR2CoreBrid
         throw HostError.invalidInput("\(formatDisplayName(url.pathExtension)) 文件超过 32 MiB 导入上限")
     }
     let copy = try HostImportCopy(file: url, root: root.appendingPathComponent("import-staging", isDirectory: true),
-                                  cancel: cancel)
+                                  cancel: cancel, allowPresentations: true)
     do {
         let title = url.deletingPathExtension().lastPathComponent
         let outcome = try importVerifiedBook(copy: copy, title: title.isEmpty ? "未命名书籍" : title,

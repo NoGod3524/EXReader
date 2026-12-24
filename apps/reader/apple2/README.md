@@ -14,5 +14,6 @@ shared C++20 client core in `apps/reader/clients2` and portable sync engine in
 - Full documentation, coverage and limitations: [`docs/EXREADER-2-APPLE.md`](../../../docs/EXREADER-2-APPLE.md)
 
 The normal UI contains no debug, account-gate or test controls. The hidden
-`--exreader2-automation phase1|phase2` launch argument is used only by CI to
-exercise the actual app with real repository PDF/EPUB/CBZ/TXT fixtures.
+`--exreader2-automation phase1|phase2|decks1|decks2` launch arguments are used
+only by CI to exercise the actual app with real repository PDF/EPUB/CBZ/TXT and
+PPT/PPTX fixtures; deck phases run in an isolated reset workspace.

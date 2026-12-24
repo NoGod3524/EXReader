@@ -38,6 +38,8 @@ on:
       - 'tests/fixtures/structure.epub'
       - 'tests/fixtures/comic.cbz'
       - 'tests/fixtures/sample.txt'
+      - 'tests/fixtures/ppt-real/wide-16x9/wide-16x9.ppt'
+      - 'tests/fixtures/pptx-real/twenty/twenty.pptx'
       - '.github/workflows/exreader-2-apple.yml'
   workflow_dispatch:
 
@@ -166,6 +168,8 @@ jobs:
           test -s "$app/Contents/Resources/EXReader2-PagesParser.pdf"
           test -s "$app/Contents/Resources/EXReader2-ImageOnly.pdf"
           test -s "$app/Contents/Resources/EXReader2-Story.epub"
+          test -s "$app/Contents/Resources/EXReader2-Slides.ppt"
+          test -s "$app/Contents/Resources/EXReader2-Deck.pptx"
           test -d "$app/Contents/Resources/licenses"
           test -f "$app/Contents/Resources/EXReader-LICENSE.txt"
           test -f "$app/Contents/Resources/NotoSansCJK-OFL.txt"
@@ -338,6 +342,8 @@ jobs:
           test -s "$app/EXReader2-Story.epub"
           test -s "$app/EXReader2-Comic.cbz"
           test -s "$app/EXReader2-Text.txt"
+          test -s "$app/EXReader2-Slides.ppt"
+          test -s "$app/EXReader2-Deck.pptx"
           test -d "$app/licenses"
           test -f "$app/EXReader-LICENSE.txt"
           test -f "$app/NotoSansCJK-OFL.txt"
@@ -464,6 +470,8 @@ jobs:
           test -s "$app/Assets.car"
           test -s "$app/Reader.otf"
           test -s "$app/reader-catalog-v1.sql"
+          test -s "$app/EXReader2-Slides.ppt"
+          test -s "$app/EXReader2-Deck.pptx"
           sums="$PWD/build/apple2/fixtures/SHA256SUMS.txt"
           (cd "$app" && shasum -a 256 -c "$sums")
       - name: Collect unsigned device archive, checksums and licenses
@@ -548,6 +556,11 @@ jobs:
               cp "build/bundle/$category/fixtures/SHA256SUMS.txt" "build/final/artifacts/$category/FIXTURES-SHA256SUMS.txt"
             fi
           done
+          for category in iphone ipad macos; do
+            test -s "build/final/artifacts/$category/validation/decks-evidence.txt"
+            grep -q 'exportedPptSha256:' "build/final/artifacts/$category/validation/decks-evidence.txt"
+            grep -q 'exportedPptxSha256:' "build/final/artifacts/$category/validation/decks-evidence.txt"
+          done
           mkdir -p build/final/artifacts/core
           cp -R build/bundle/core/. build/final/artifacts/core/
           bash apps/reader/apple2/scripts/check_artifact_safety.sh build/final/artifacts
@@ -575,6 +588,10 @@ jobs:
           Validation:
             - Actual app validation ran on macOS and booted iPhone/iPad simulators; see
               artifacts/{iphone,ipad,macos}/validation and their screenshots directories.
+            - Each platform also validated real PPT (EXReader2-Slides.ppt) and PPTX (EXReader2-Deck.pptx)
+              import, SDK fixed rendering, thumbnails, zoom, navigation, original export SHA-256,
+              bookmark/annotation persistence and two-process precise page resume in isolated deck phases;
+              evidence is recorded in validation/decks-evidence.txt, validation/decks1 and validation/decks2.
             - Physical-device installation and App Store signing were not run in CI.
           TXT
           cat > build/final/BUILD-INDEX.txt <<'TXT'

@@ -449,7 +449,7 @@ JNIEXPORT jlongArray JNICALL Java_org_exreader_host_NativeLibrary_nativeImportFi
   (void)type;
   memset(&error, 0, sizeof(error));
   if (!store) return NULL;
-  if (format < EXR_TXT || format > EXR_CBZ) {
+  if (format < EXR_TXT || format > EXR_PPTX) {
     throw_argument(env, "Unsupported import format");
     return NULL;
   }
@@ -483,6 +483,13 @@ JNIEXPORT jlongArray JNICALL Java_org_exreader_host_NativeLibrary_nativeImportFi
       free(file);
       free(name);
       throw_status(env, EXR_IO, NULL, "Cannot read the selected book");
+      return NULL;
+    }
+    if ((format == EXR_PPT || format == EXR_PPTX) && size > 32u * 1024u * 1024u) {
+      free(data);
+      free(file);
+      free(name);
+      throw_status(env, EXR_LIMIT, NULL, "PowerPoint import exceeds 32 MiB limit");
       return NULL;
     }
     if (historical) status = exr_library_import(store, (exr_format)format, data, size, name, &id, &error);
@@ -888,6 +895,7 @@ JNIEXPORT void JNICALL Java_org_exreader_host_NativeLibrary_nativeDeleteBook(
   if (status != EXR_OK) throw_status(env, status, &error, "Cannot remove the book");
 }
 
+#include "ppt_renderer_jni.inc"
 #ifdef READER_HOST_SEARCH
 #include "search_jni.inc"
 #endif

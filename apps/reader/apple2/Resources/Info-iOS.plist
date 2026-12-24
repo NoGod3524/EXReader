@@ -161,10 +161,12 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>org.exreader.fb2</string>
+				<string>org.exreader.fbz</string>
 			</array>
 			<key>CFBundleTypeExtensions</key>
 			<array>
 				<string>fb2</string>
+				<string>fbz</string>
 			</array>
 		</dict>
 		<dict>
@@ -213,6 +215,42 @@
 			<key>CFBundleTypeExtensions</key>
 			<array>
 				<string>mobi</string>
+				<string>prc</string>
+				<string>azw</string>
+				<string>azw3</string>
+				<string>kf8</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PowerPoint Presentation</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.microsoft.powerpoint.ppt</string>
+			</array>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>ppt</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PowerPoint Open XML Presentation</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.openxmlformats.presentationml.presentation</string>
+			</array>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>pptx</string>
 			</array>
 		</dict>
 	</array>
@@ -252,6 +290,34 @@
 				<array>
 					<string>fb2</string>
 				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-fictionbook+xml</string>
+					<string>application/x-fb2</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.exreader.fbz</string>
+			<key>UTTypeDescription</key>
+			<string>Compressed FictionBook</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.archive</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>fbz</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-fbz</string>
+					<string>application/x-fictionbook+zip</string>
+				</array>
 			</dict>
 		</dict>
 		<dict>
@@ -268,6 +334,17 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>mobi</string>
+					<string>prc</string>
+					<string>azw</string>
+					<string>azw3</string>
+					<string>kf8</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/x-mobipocket-ebook</string>
+					<string>application/vnd.amazon.ebook</string>
+					<string>application/x-mobi8-ebook</string>
+					<string>application/vnd.amazon.mobi8-ebook</string>
 				</array>
 			</dict>
 		</dict>

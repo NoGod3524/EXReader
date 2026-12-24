@@ -20,6 +20,8 @@ public final class NativeLibrary implements AutoCloseable {
     public static final int FORMAT_MOBI = 7;
     public static final int FORMAT_PDF = 8;
     public static final int FORMAT_CBZ = 9;
+    public static final int FORMAT_PPT = 10;
+    public static final int FORMAT_PPTX = 11;
 
     public static final class Book {
         public final long id;
@@ -44,7 +46,8 @@ public final class NativeLibrary implements AutoCloseable {
         }
 
         public boolean fixed() {
-            return format == FORMAT_PDF || format == FORMAT_CBZ;
+            return format == FORMAT_PDF || format == FORMAT_CBZ
+                    || format == FORMAT_PPT || format == FORMAT_PPTX;
         }
     }
 

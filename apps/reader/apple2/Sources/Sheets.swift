@@ -649,7 +649,7 @@ struct SettingsSheet: View {
                             Toggle("显示原图对照（不裁边）", isOn: $draft.comicShowOriginal)
                             settingSlider("裁边安全边距", value: intBinding(\.comicSafetyPermille), range: 0...80, suffix: "‰")
                         }
-                        Text("跨页与裁边决策由共享 C++20 产品核心计算；PDF/漫画保留原书色彩。")
+                        Text("跨页与裁边决策由共享 C++20 产品核心计算；PDF/CBZ/PPT/PPTX 固定版式保留原书色彩，PPT/PPTX 同样应用固定版式缩放。")
                             .font(.caption2).foregroundColor(.secondary)
                     }
                     SheetSection("阅读与统计") {
@@ -1135,7 +1135,7 @@ struct SyncSheet: View {
     private var legacyCloudSection: some View {
         DisclosureGroup("旧版云盘书库与原件共享（独立可选）", isExpanded: $showLegacySection) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("此选项与上方跨设备阅读记录同步相互独立，仅用于通过产品同步模块共享书库书目与原件副本（默认关闭，不自动联网）。")
+                    Text("此选项与上方跨设备阅读记录同步相互独立，仅用于通过产品同步模块共享旧版 9 类格式书库书目与原件副本（默认关闭，不自动联网）；PPT/PPTX 演示文稿仅保存在本机，不进入旧版目录或云盘原件共享。")
                     .font(.caption2).foregroundColor(.secondary)
                 if model.syncConfigured {
                     Text(model.syncStatus).font(.caption.weight(.semibold))
@@ -1269,7 +1269,7 @@ struct AboutSheet: View {
                         Text(formats.map { "\($0.label.isEmpty ? formatDisplayName($0.id) : $0.label)（\($0.extensions.joined(separator: " / "))）" }
                             .joined(separator: "、"))
                             .font(.caption)
-                        Text("单文件导入上限 32 MiB；PDF/CBZ 固定版式，EPUB/TXT/HTML/FB2/DOCX/RTF/MOBI 支持流式重排。加密或受保护 PDF 需要对应的权限/密码，本应用不会绕过保护。")
+                        Text("单文件导入上限 32 MiB；PDF/CBZ/PPT/PPTX 固定版式（PPT/PPTX 通过 SDK 3.42 固定版式渲染，支持翻页、缩放、书签、精确页码恢复与原件导出，不支持文字搜索、目录或选字），EPUB/TXT/HTML/FB2/DOCX/RTF/MOBI 支持流式重排；支持 .htm/.xhtml、.fbz、.prc/.azw/.azw3/.kf8 别名。不接受原始 ZIP 或受保护/DRM 文档，不绕过任何保护。")
                             .font(.caption).foregroundColor(.secondary)
                     }
                     SheetSection("字体与许可") {
@@ -1287,7 +1287,7 @@ struct AboutSheet: View {
                             .font(.caption).foregroundColor(.secondary)
                     }
                     SheetSection("已知限制") {
-                        Text("· iOS 设备构建产物未签名，需要你使用自己的 Apple Developer 身份签名后才能安装到真机；macOS 为本机测试用 ad-hoc 开发者构建（未公证）；模拟器构建仅用于模拟器。\n· 跨设备阅读同步为手动触发（支持 HTTPS WebDAV 无重定向、离线 JSON 快照与用户选择的本地文件夹）；无后台定时同步；旧版云盘原件共享为独立可选项。\n· 扫描版 PDF OCR、CBZ 文字搜索与竖排书写不在本版本范围内。\n· 朗读使用系统 AVSpeechSynthesizer 语音，实际音色取决于设备安装的系统语音。")
+                        Text("· iOS 设备构建产物未签名，需要你使用自己的 Apple Developer 身份签名后才能安装到真机；macOS 为本机测试用 ad-hoc 开发者构建（未公证）；模拟器构建仅用于模拟器。\n· 跨设备阅读同步为手动触发（支持 HTTPS WebDAV 无重定向、离线 JSON 快照与用户选择的本地文件夹）；无后台定时同步；旧版云盘原件共享为独立可选项，且不包含 PPT/PPTX。\n· 扫描版 PDF OCR、CBZ/PPT/PPTX 文字搜索与竖排书写不在本版本范围内；PPT/PPTX 不提供虚假选字。\n· 朗读使用系统 AVSpeechSynthesizer 语音，实际音色取决于设备安装的系统语音。")
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }

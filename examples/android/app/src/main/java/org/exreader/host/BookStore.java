@@ -111,7 +111,12 @@ final class BookStore implements AutoCloseable {
         return new VerifiedSource(book, hash.toString(), bytes, location);
     }
 
+    static boolean supportsLegacyCatalog(int format) {
+        return format >= NativeLibrary.FORMAT_TXT && format <= NativeLibrary.FORMAT_CBZ;
+    }
+
     void finalizeImport(VerifiedSource source) {
+        if (!supportsLegacyCatalog(source.book.format)) return;
         try { catalog.attach(source); ensureOriginalRevision(source); }
         catch (RuntimeException error) { metadataRepairPending = true; throw error; }
     }
@@ -161,6 +166,7 @@ final class BookStore implements AutoCloseable {
             return;
         }
         for (NativeLibrary.Book book : books) {
+            if (!supportsLegacyCatalog(book.format)) continue;
             try {
                 boolean missing=!catalog.hasLocalBook(book.id);
                 CatalogStore.ShelfBook local=missing?null:catalog.localShelfBook(book.id);

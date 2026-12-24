@@ -108,8 +108,10 @@ public final class ExReader2ContractTest extends Instrumentation {
         context = getTargetContext();
         long started = SystemClock.elapsedRealtime();
         try {
-            attempt("versionAndNineFormats", this::versionAndNineFormats);
+            attempt("versionAndElevenFormats", this::versionAndElevenFormats);
             attempt("formatDetection", this::formatDetection);
+            attempt("importFormatContracts", this::importFormatContracts);
+            attempt("pptAndPptxNativeRoundTrip", this::pptAndPptxNativeRoundTrip);
             attempt("settingsClampAndPalette", this::settingsClampAndPalette);
             attempt("shelfLifecycleAndPersistence", this::shelfLifecycleAndPersistence);
             attempt("annotationExportAndPersistence", this::annotationExportAndPersistence);
@@ -168,14 +170,15 @@ public final class ExReader2ContractTest extends Instrumentation {
         if (!temp.renameTo(target)) throw new IllegalStateException("cannot publish report");
     }
 
-    private void versionAndNineFormats() {
+    private void versionAndElevenFormats() {
         require("2.0.0".equals(ExReader2Core.version()), "client core version must be 2.0.0");
         List<ExReader2Core.Spec> formats = ExReader2Core.supportedFormats();
-        require(formats.size() == 9, "expected nine formats, got " + formats.size());
-        boolean pdf = false, epub = false, cbz = false, txt = false;
+        require(formats.size() == 11, "expected eleven formats, got " + formats.size());
+        boolean pdf = false, epub = false, cbz = false, txt = false, ppt = false, pptx = false;
+        boolean htmlAliases = false, fb2Aliases = false, mobiAliases = false;
         for (ExReader2Core.Spec spec : formats) {
             require(spec.id != null && !spec.id.isEmpty(), "format id");
-            require(spec.sdkCode >= 1 && spec.sdkCode <= 9, "format sdkCode");
+            require(spec.sdkCode >= 1 && spec.sdkCode <= 11, "format sdkCode");
             require(spec.maxBytes == 32L << 20, "32 MiB format limit");
             if (spec.id.equals("pdf")) {
                 pdf = spec.fixed && spec.searchable && !spec.pageTheme;
@@ -185,24 +188,194 @@ public final class ExReader2ContractTest extends Instrumentation {
                 cbz = spec.fixed && !spec.searchable && !spec.pageTheme;
             } else if (spec.id.equals("txt")) {
                 txt = !spec.fixed && spec.searchable && spec.pageTheme;
+            } else if (spec.id.equals("ppt")) {
+                ppt = spec.sdkCode == 10 && spec.fixed && !spec.searchable && !spec.pageTheme;
+            } else if (spec.id.equals("pptx")) {
+                pptx = spec.sdkCode == 11 && spec.fixed && !spec.searchable && !spec.pageTheme;
+            } else if (spec.id.equals("html")) {
+                htmlAliases = spec.extensions.contains("htm") && spec.extensions.contains("xhtml");
+            } else if (spec.id.equals("fb2")) {
+                fb2Aliases = spec.extensions.contains("fbz") && !spec.extensions.contains("zip");
+            } else if (spec.id.equals("mobi")) {
+                mobiAliases = spec.extensions.contains("prc") && spec.extensions.contains("azw")
+                        && spec.extensions.contains("azw3") && spec.extensions.contains("kf8");
             }
         }
-        require(pdf && epub && cbz && txt, "format capability flags");
+        require(pdf && epub && cbz && txt && ppt && pptx, "format capability flags");
+        require(htmlAliases && fb2Aliases && mobiAliases, "format alias coverage");
     }
 
     private void formatDetection() {
         require("pdf".equals(ExReader2Core.detectFormat("Guide.PDF", "", new byte[0])),
                 "extension detection");
+        require("ppt".equals(ExReader2Core.detectFormat("Deck.PPT", "", new byte[0])),
+                "ppt extension detection");
+        require("pptx".equals(ExReader2Core.detectFormat("Deck.PPTX", "", new byte[0])),
+                "pptx extension detection");
+        require("html".equals(ExReader2Core.detectFormat("page.htm", "", new byte[0])),
+                "htm alias detection");
+        require("html".equals(ExReader2Core.detectFormat("page.xhtml", "", new byte[0])),
+                "xhtml alias detection");
+        require("fb2".equals(ExReader2Core.detectFormat("novel.fbz", "", new byte[0])),
+                "fbz alias detection");
+        require("mobi".equals(ExReader2Core.detectFormat("book.prc", "", new byte[0])),
+                "prc alias detection");
+        require("mobi".equals(ExReader2Core.detectFormat("book.azw", "", new byte[0])),
+                "azw alias detection");
+        require("mobi".equals(ExReader2Core.detectFormat("book.azw3", "", new byte[0])),
+                "azw3 alias detection");
+        require("mobi".equals(ExReader2Core.detectFormat("book.kf8", "", new byte[0])),
+                "kf8 alias detection");
+        require("".equals(ExReader2Core.detectFormat("archive.zip", "application/zip", new byte[0])),
+                "raw zip rejected");
         require("epub".equals(ExReader2Core.detectFormat("book.bin",
                 "application/epub+zip", new byte[0])), "mime detection");
+        require("ppt".equals(ExReader2Core.detectFormat("deck.bin",
+                "application/vnd.ms-powerpoint", new byte[0])), "ppt mime detection");
+        require("pptx".equals(ExReader2Core.detectFormat("deck.bin",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                new byte[0])), "pptx mime detection");
         byte[] pdf = {'%', 'P', 'D', 'F', '-', '1', '.', '7'};
         require("pdf".equals(ExReader2Core.detectFormat("unknown.bin",
                 "application/octet-stream", pdf)), "pdf magic detection");
+        byte[] rawOle2 = {(byte) 0xd0, (byte) 0xcf, 0x11, (byte) 0xe0,
+                (byte) 0xa1, (byte) 0xb1, 0x1a, (byte) 0xe1, 0, 0, 0, 0};
+        require("".equals(ExReader2Core.detectFormat("unknown.bin",
+                "application/octet-stream", rawOle2)), "ambiguous ole2 rejected");
+        byte[] rawZip = {'P', 'K', 3, 4, 0, 0, 0, 0, 'a', '.', 't', 'x', 't'};
+        require("".equals(ExReader2Core.detectFormat("unknown.bin",
+                "application/octet-stream", rawZip)), "raw zip magic rejected");
         byte[] html = "<!DOCTYPE html><html></html>".getBytes(StandardCharsets.UTF_8);
         require("html".equals(ExReader2Core.detectFormat("unknown.bin", "", html)),
                 "html magic detection");
         require("".equals(ExReader2Core.detectFormat("mystery.xyz",
                 "application/octet-stream", new byte[0])), "unknown stays unknown");
+    }
+
+    private void importFormatContracts() {
+        org.exreader.importentry.ImportFormat[] values =
+                org.exreader.importentry.ImportFormat.values();
+        require(values.length == 11, "expected 11 ImportFormat entries, got " + values.length);
+        require(org.exreader.importentry.ImportFormat.PPT.exrCode() == NativeLibrary.FORMAT_PPT,
+                "PPT exrCode must equal 10");
+        require(org.exreader.importentry.ImportFormat.PPTX.exrCode() == NativeLibrary.FORMAT_PPTX,
+                "PPTX exrCode must equal 11");
+        require(org.exreader.importentry.ImportFormat.PPT.limitBytes() == 32L << 20,
+                "PPT 32 MiB ceiling");
+        require(org.exreader.importentry.ImportFormat.PPTX.limitBytes() == 32L << 20,
+                "PPTX 32 MiB ceiling");
+    }
+
+    private static byte[] readAllBytes(File file) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream((int) Math.max(1024, file.length()));
+        try (InputStream in = new java.io.FileInputStream(file)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private static boolean hasNonBlankPixels(android.graphics.Bitmap bitmap) {
+        int w = bitmap.getWidth(), h = bitmap.getHeight();
+        if (w <= 0 || h <= 0) return false;
+        int first = bitmap.getPixel(0, 0);
+        int nonWhite = 0, stepX = Math.max(1, w / 40), stepY = Math.max(1, h / 40);
+        for (int y = 0; y < h; y += stepY) {
+            for (int x = 0; x < w; x += stepX) {
+                int p = bitmap.getPixel(x, y);
+                if (p != first && ((p & 0x00ffffff) != 0x00ffffff)) nonWhite++;
+            }
+        }
+        return nonWhite >= 3;
+    }
+
+    private void pptAndPptxNativeRoundTrip() throws Exception {
+        File dir = newDirectory("ppt-native");
+        File dbFile = new File(dir, "library.db");
+        File pptFile = new File("/sdcard/Download/EXReader-Slides.ppt");
+        File pptxFile = new File("/sdcard/Download/EXReader-Deck.pptx");
+        require(pptFile.isFile() && pptFile.length() > 0,
+                "missing device fixture " + pptFile.getAbsolutePath());
+        require(pptxFile.isFile() && pptxFile.length() > 0,
+                "missing device fixture " + pptxFile.getAbsolutePath());
+        HostTask task = new HostTask(() -> false);
+        byte[] pptBytes = readAllBytes(pptFile);
+        byte[] pptxBytes = readAllBytes(pptxFile);
+        byte[] fontBytes;
+        try (InputStream fin = context.getAssets().open("Reader.otf")) {
+            ByteArrayOutputStream fout = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = fin.read(buf)) > 0) fout.write(buf, 0, n);
+            fontBytes = fout.toByteArray();
+        }
+        require(fontBytes.length > 0, "Reader.otf asset missing for PPT rendering");
+
+        // Verify NativeFixed rejects corrupt/truncated/invalid format inputs.
+        requireThrows(() -> {
+            try (NativeFixed bad = new NativeFixed(NativeLibrary.FORMAT_PPT,
+                    "not a ppt".getBytes(StandardCharsets.UTF_8), fontBytes, task)) { }
+        }, "invalid PPT must be rejected");
+        requireThrows(() -> {
+            try (NativeFixed bad = new NativeFixed(NativeLibrary.FORMAT_PPTX,
+                    "PK\u0003\u0004invalid".getBytes(StandardCharsets.UTF_8), fontBytes, task)) { }
+        }, "invalid PPTX must be rejected");
+        requireThrows(() -> {
+            try (NativeFixed bad = new NativeFixed(NativeLibrary.FORMAT_PDF,
+                    pptBytes, fontBytes, task)) { }
+        }, "non-PowerPoint format code must be rejected");
+
+        // Verify NativeFixed renders real non-blank slides for both PPT and PPTX.
+        try (NativeFixed ppt = new NativeFixed(NativeLibrary.FORMAT_PPT, pptBytes, fontBytes, task)) {
+            require(ppt.count() >= 2, "PPT fixture must have >= 2 slides, got " + ppt.count());
+            android.graphics.Bitmap b0 = ppt.render(0, 1.0, task).bitmap();
+            android.graphics.Bitmap b1 = ppt.render(1, 1.0, task).bitmap();
+            try {
+                require(hasNonBlankPixels(b0), "PPT slide 1 render must be non-blank");
+                require(hasNonBlankPixels(b1), "PPT slide 2 render must be non-blank");
+            } finally {
+                b0.recycle();
+                b1.recycle();
+            }
+        }
+        try (NativeFixed pptx = new NativeFixed(NativeLibrary.FORMAT_PPTX, pptxBytes, fontBytes, task)) {
+            require(pptx.count() >= 2, "PPTX fixture must have >= 2 slides, got " + pptx.count());
+            android.graphics.Bitmap b0 = pptx.render(0, 1.0, task).bitmap();
+            android.graphics.Bitmap b1 = pptx.render(1, 1.0, task).bitmap();
+            try {
+                require(hasNonBlankPixels(b0), "PPTX slide 1 render must be non-blank");
+                require(hasNonBlankPixels(b1), "PPTX slide 2 render must be non-blank");
+            } finally {
+                b0.recycle();
+                b1.recycle();
+            }
+        }
+
+        // Verify NativeLibrary import, fixed flag, progress persistence and reopen.
+        long pptId, pptxId;
+        try (NativeLibrary lib = new NativeLibrary(dbFile.getAbsolutePath())) {
+            NativeLibrary.ImportResult r1 = lib.importFile(
+                    pptFile.getAbsolutePath(), NativeLibrary.FORMAT_PPT, "Slides");
+            NativeLibrary.ImportResult r2 = lib.importFile(
+                    pptxFile.getAbsolutePath(), NativeLibrary.FORMAT_PPTX, "Deck");
+            pptId = r1.id;
+            pptxId = r2.id;
+            require(r1.created && r2.created && pptId > 0 && pptxId > 0, "PPT/PPTX imported");
+            lib.setPosition(pptId, 1);
+            lib.setPosition(pptxId, 1);
+        }
+        try (NativeLibrary reopened = new NativeLibrary(dbFile.getAbsolutePath())) {
+            boolean foundPpt = false, foundPptx = false;
+            for (NativeLibrary.Book b : reopened.books()) {
+                if (b.id == pptId) {
+                    foundPpt = b.format == NativeLibrary.FORMAT_PPT && b.fixed() && b.position == 1;
+                } else if (b.id == pptxId) {
+                    foundPptx = b.format == NativeLibrary.FORMAT_PPTX && b.fixed() && b.position == 1;
+                }
+            }
+            require(foundPpt && foundPptx, "PPT/PPTX fixed flag and page 2 persisted");
+        }
     }
 
     private void settingsClampAndPalette() {

@@ -175,6 +175,38 @@ if ! wait_boot; then
 fi
 ensure_storage
 
+# Push and verify all fixtures before contract tests so native PPT/PPTX checks reuse them.
+FIXTURE_NAMES=(
+  EXReader-Guide.pdf
+  EXReader-Story.epub
+  EXReader-Comic.cbz
+  EXReader-Text.txt
+  EXReader-Slides.ppt
+  EXReader-Deck.pptx
+)
+for name in "${FIXTURE_NAMES[@]}"; do
+  require_file "${FIXTURES}/${name}"
+done
+adb push \
+  "${FIXTURES}/EXReader-Guide.pdf" \
+  "${FIXTURES}/EXReader-Story.epub" \
+  "${FIXTURES}/EXReader-Comic.cbz" \
+  "${FIXTURES}/EXReader-Text.txt" \
+  "${FIXTURES}/EXReader-Slides.ppt" \
+  "${FIXTURES}/EXReader-Deck.pptx" \
+  "${REMOTE_DOWNLOAD}/" > "${EVIDENCE}/adb-push-fixtures.txt" 2>&1
+for name in "${FIXTURE_NAMES[@]}"; do
+  adb shell test -f "${REMOTE_DOWNLOAD}/${name}" >/dev/null 2>&1 \
+    || fail "fixture missing on device: ${name}"
+  host_sha="$(sha256sum "${FIXTURES}/${name}" | awk '{print $1}')"
+  device_sha="$(adb shell sha256sum "${REMOTE_DOWNLOAD}/${name}" 2>/dev/null \
+    | tr -d '\r' | awk '{print $1}' || true)"
+  if [ "${host_sha}" != "${device_sha}" ]; then
+    fail "device fixture checksum mismatch: ${name}"
+  fi
+done
+adb shell ls -l "${REMOTE_DOWNLOAD}" > "${EVIDENCE}/device-downloads.txt" 2>&1 || true
+
 # 1. Contract suite in the production package.
 install_apk "${APP_APK}" "production x86_64 debug APK"
 install_apk "${APP_TEST_APK}" "client core contract test APK"
@@ -205,33 +237,6 @@ assert_instrumentation "${UI_TEST_PACKAGE}/androidx.test.runner.AndroidJUnitRunn
 
 adb shell pm clear "${APP_PACKAGE}" >/dev/null || true
 adb shell rm -rf "${REMOTE_UI_EVIDENCE}" >/dev/null 2>&1 || true
-
-FIXTURE_NAMES=(
-  EXReader-Guide.pdf
-  EXReader-Story.epub
-  EXReader-Comic.cbz
-  EXReader-Text.txt
-)
-for name in "${FIXTURE_NAMES[@]}"; do
-  require_file "${FIXTURES}/${name}"
-done
-adb push \
-  "${FIXTURES}/EXReader-Guide.pdf" \
-  "${FIXTURES}/EXReader-Story.epub" \
-  "${FIXTURES}/EXReader-Comic.cbz" \
-  "${FIXTURES}/EXReader-Text.txt" \
-  "${REMOTE_DOWNLOAD}/" > "${EVIDENCE}/adb-push-fixtures.txt" 2>&1
-for name in "${FIXTURE_NAMES[@]}"; do
-  adb shell test -f "${REMOTE_DOWNLOAD}/${name}" >/dev/null 2>&1 \
-    || fail "fixture missing on device: ${name}"
-  host_sha="$(sha256sum "${FIXTURES}/${name}" | awk '{print $1}')"
-  device_sha="$(adb shell sha256sum "${REMOTE_DOWNLOAD}/${name}" 2>/dev/null \
-    | tr -d '\r' | awk '{print $1}' || true)"
-  if [ "${host_sha}" != "${device_sha}" ]; then
-    fail "device fixture checksum mismatch: ${name}"
-  fi
-done
-adb shell ls -l "${REMOTE_DOWNLOAD}" > "${EVIDENCE}/device-downloads.txt" 2>&1 || true
 
 ui_exit=0
 timeout 1800 adb shell am instrument -w -r \
@@ -319,13 +324,13 @@ elif ! jq -e '
   (.passed == true)
   and (.failedCount == 0)
   and ((.checks | type) == "array")
-  and ((.checks | length) >= 15)
+  and ((.checks | length) >= 18)
   and ([.checks[].passed] | all(.[]; . == true))
 ' "${CONTRACT_REPORT}" >/dev/null; then
   record_failure "contract report failed"
 fi
 
-UI_REQUIRED='["cold_start_and_empty_shelf","import_pdf_epub_cbz_txt","shelf_search_filter_and_sort","pdf_reader_page_turn_and_original_export","epub_search_toc_typography_and_bookmark","txt_selection_highlight_note_export","comic_spread_and_crop","stats_and_sync_dialogs","supported_formats_privacy_about","force_stop_and_resume_saved_page"]'
+UI_REQUIRED='["cold_start_and_empty_shelf","import_pdf_epub_cbz_txt","shelf_search_filter_and_sort","pdf_reader_page_turn_and_original_export","epub_search_toc_typography_and_bookmark","txt_selection_highlight_note_export","comic_spread_and_crop","stats_and_sync_dialogs","supported_formats_privacy_about","force_stop_and_resume_saved_page","ppt_and_pptx_import_render_nav_export_and_resume"]'
 if [ ! -s "${UI_REPORT}" ]; then
   record_failure "ui report missing"
 else
@@ -333,9 +338,9 @@ else
     ([.cases[]? | select(.status == "pass") | .name] | unique) as $passed_names
     | (.passed == true)
       and (.summary.failed == 0)
-      and (.summary.total >= 10)
+      and (.summary.total >= 11)
       and (.summary.passed == .summary.total)
-      and (([.cases[]? | .status] | length) >= 10)
+      and (([.cases[]? | .status] | length) >= 11)
       and (.package == "org.exreader.host")
       and (.api == 34)
       and (.device_is_emulator == true)
@@ -371,12 +376,12 @@ for shot in "${EVIDENCE}"/ui-shots/*.png; do
     record_failure "invalid PNG screenshot: $(basename "${shot}")"
   fi
 done
-if [ "${shot_count}" -lt 8 ]; then
+if [ "${shot_count}" -lt 11 ]; then
   record_failure "screenshots missing (found ${shot_count})"
 fi
 
 if [ -s "${UI_REPORT}" ] \
-    && jq -e '((.screenshots | type) == "array") and ((.screenshots | length) >= 8)' \
+    && jq -e '((.screenshots | type) == "array") and ((.screenshots | length) >= 11)' \
       "${UI_REPORT}" >/dev/null 2>&1; then
   while IFS= read -r name; do
     case "${name}" in
@@ -404,8 +409,10 @@ if [ ! -s "${EVIDENCE}/annotations-export.json" ] \
   record_failure "json annotation export missing expected content"
 fi
 if [ ! -s "${EVIDENCE}/original-export.txt" ] \
-    || ! grep -Fq '.pdf' "${EVIDENCE}/original-export.txt"; then
-  record_failure "original export missing"
+    || ! grep -Fq '.pdf' "${EVIDENCE}/original-export.txt" \
+    || ! grep -Fq '.ppt' "${EVIDENCE}/original-export.txt" \
+    || ! grep -Fq '.pptx' "${EVIDENCE}/original-export.txt"; then
+  record_failure "original export missing pdf/ppt/pptx"
 fi
 
 if [ "${failures}" -ne 0 ]; then

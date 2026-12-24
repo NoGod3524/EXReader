@@ -46,18 +46,40 @@ const std::string kSha3 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcb
 
 void testFormats() {
   expect(std::string(kClientVersion) == "2.0.0", "client version");
-  expect(supportedFormats().size() == 9, "nine supported formats");
+  expect(supportedFormats().size() == 11, "eleven supported formats");
   expect(formatFromExtension("Book.PDF") == Format::Pdf, "uppercase extension");
   expect(formatFromExtension("a.b.epub") == Format::Epub, "epub extension");
+  expect(formatFromExtension("page.htm") == Format::Html, "htm extension");
   expect(formatFromExtension("page.xhtml") == Format::Html, "xhtml extension");
+  expect(formatFromExtension("novel.fbz") == Format::Fb2, "fbz extension");
+  expect(formatFromExtension("book.prc") == Format::Mobi, "prc extension");
+  expect(formatFromExtension("book.azw") == Format::Mobi, "azw extension");
+  expect(formatFromExtension("book.azw3") == Format::Mobi, "azw3 extension");
+  expect(formatFromExtension("book.kf8") == Format::Mobi, "kf8 extension");
+  expect(formatFromExtension("deck.ppt") == Format::Ppt, "ppt extension");
+  expect(formatFromExtension("Deck.PPTX") == Format::Pptx, "pptx extension");
   expect(formatFromExtension("comic.cbz") == Format::Cbz, "cbz extension");
+  expect(formatFromExtension("archive.zip") == Format::Unknown, "raw zip not associated");
+  expect(formatFromExtension("legacy.doc") == Format::Unknown, "doc remains unknown");
+  expect(formatFromExtension("sheet.xls") == Format::Unknown, "xls remains unknown");
   expect(formatFromExtension("unknown.rtf2") == Format::Unknown, "unknown extension");
   expect(formatFromExtension("noext") == Format::Unknown, "missing extension");
   expect(formatFromSdkCode(8) == Format::Pdf, "sdk pdf code");
+  expect(formatFromSdkCode(10) == Format::Ppt, "sdk ppt code");
+  expect(formatFromSdkCode(11) == Format::Pptx, "sdk pptx code");
   expect(formatId(Format::Mobi) == "mobi", "format id");
+  expect(formatId(Format::Ppt) == "ppt", "ppt format id");
+  expect(formatId(Format::Pptx) == "pptx", "pptx format id");
   expect(formatFromId("EPUB") == Format::Epub, "format id case folded");
+  expect(formatFromId("PPTX") == Format::Pptx, "pptx format id case folded");
   expect(formatSpec(Format::Cbz) && formatSpec(Format::Cbz)->fixed &&
              !formatSpec(Format::Cbz)->searchable, "cbz spec flags");
+  expect(formatSpec(Format::Ppt) && formatSpec(Format::Ppt)->fixed &&
+             !formatSpec(Format::Ppt)->searchable && !formatSpec(Format::Ppt)->pageTheme &&
+             formatSpec(Format::Ppt)->maxBytes == kMaxImportBytes, "ppt spec flags");
+  expect(formatSpec(Format::Pptx) && formatSpec(Format::Pptx)->fixed &&
+             !formatSpec(Format::Pptx)->searchable && !formatSpec(Format::Pptx)->pageTheme &&
+             formatSpec(Format::Pptx)->maxBytes == kMaxImportBytes, "pptx spec flags");
   expect(formatSpec(Format::Epub) && formatSpec(Format::Epub)->pageTheme,
          "epub supports page theme");
   const uint8_t pdfHead[] = {'%', 'P', 'D', 'F', '-', '1', '.', '7'};
@@ -66,11 +88,50 @@ void testFormats() {
          "pdf magic detection");
   expect(detectFormat("sample.txt", "") == Format::Txt, "txt name detection");
   expect(detectFormat("book.dat", "application/epub+zip") == Format::Epub, "mime detection");
+  expect(detectFormat("deck.dat", "application/vnd.ms-powerpoint") == Format::Ppt,
+         "ppt mime detection");
+  expect(detectFormat("deck.dat",
+                      "application/vnd.openxmlformats-officedocument.presentationml.presentation") ==
+             Format::Pptx,
+         "pptx mime detection");
+  expect(detectFormat("book.dat", "application/x-fbz") == Format::Fb2, "fbz mime detection");
+  expect(detectFormat("book.dat", "application/vnd.amazon.ebook") == Format::Mobi,
+         "amazon ebook mime detection");
+  expect(detectFormat("book.dat", "application/x-mobi8-ebook") == Format::Mobi,
+         "mobi8 mime detection");
+  expect(detectFormat("archive.dat", "application/zip") == Format::Unknown,
+         "raw zip mime rejected");
+  const uint8_t rawZip[] = {'P', 'K', 3, 4, 0, 0, 0, 0, 'f', 'o', 'o', '.', 't', 'x', 't'};
+  expect(detectFormat("archive.bin", "application/octet-stream", rawZip, sizeof(rawZip)) ==
+             Format::Unknown,
+         "raw zip magic rejected");
+  const uint8_t pptxHead[] = {'P', 'K', 3, 4, 0, 0, 'p', 'p', 't', '/', 'p', 'r', 'e', 's',
+                              'e', 'n', 't', 'a', 't', 'i', 'o', 'n', '.', 'x', 'm', 'l'};
+  expect(detectFormat("deck.bin", "application/octet-stream", pptxHead, sizeof(pptxHead)) ==
+             Format::Pptx,
+         "pptx magic detection");
+  const uint8_t rawOle2[] = {0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0};
+  expect(detectFormat("doc.bin", "application/octet-stream", rawOle2, sizeof(rawOle2)) ==
+             Format::Unknown,
+         "ambiguous raw ole2 rejected");
+  const uint8_t pptOle2[] = {
+      0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1,
+      'P', 0, 'o', 0, 'w', 0, 'e', 0, 'r', 0, 'P', 0, 'o', 0, 'i', 0, 'n', 0, 't', 0,
+      ' ', 0, 'D', 0, 'o', 0, 'c', 0, 'u', 0, 'm', 0, 'e', 0, 'n', 0, 't', 0};
+  expect(detectFormat("deck.bin", "application/octet-stream", pptOle2, sizeof(pptOle2)) ==
+             Format::Ppt,
+         "ppt ole2 stream marker detection");
   const uint8_t htmlHead[] = "<!DOCTYPE html><html></html>";
   expect(detectFormat("book.dat", "", htmlHead, sizeof(htmlHead) - 1) == Format::Html,
          "html magic detection");
   expect(detectFormat("mystery.bin", "application/octet-stream") == Format::Unknown,
          "unknown remains unknown");
+  expect(DataStore::validBookKey("ppt:" + kSha1) && DataStore::validBookKey("pptx:" + kSha2),
+         "ppt and pptx book keys valid");
+  expect(!DataStore::validBookKey("zip:" + kSha1), "zip book key invalid");
+  expect(supportedFormatsJson().find("\"id\":\"pptx\"") != std::string::npos &&
+             supportedFormatsJson().find("\"id\":\"ppt\"") != std::string::npos,
+         "supportedFormatsJson lists ppt and pptx");
 }
 
 void testTextAndTheme() {

@@ -21,38 +21,56 @@ final class FixedSession implements AutoCloseable {
     private static native double[] nativeViewports(byte[] bytes,HostTask task);
     private final EXReader.FixedDocument document;
     private final NativeCbz cbz;
+    private final NativeFixed slide;
     private final int pageCount;
     private final float baseScale;
     private int index;
     private boolean closed;
     private final long bookId;
     private final boolean imageOnly;
+    private final boolean slideDeck;
     private final double[] viewports;
 
     FixedSession(long bookId, String path, byte[] font, int format,HostTask task) throws Exception {
         this.bookId = bookId;
         imageOnly = format == NativeLibrary.FORMAT_CBZ;
+        slideDeck = format == NativeLibrary.FORMAT_PPT || format == NativeLibrary.FORMAT_PPTX;
         byte[] bytes = read(path);
-        if(imageOnly&&BuildConfig.READER_READING){
-            cbz=new NativeCbz(bytes,task);document=null;
+        if (slideDeck) {
+            cbz = null;
+            document = null;
+            slide = new NativeFixed(format, bytes, font, task);
+        } else if (imageOnly && BuildConfig.READER_READING) {
+            cbz = new NativeCbz(bytes, task);
+            document = null;
+            slide = null;
         } else if (format == NativeLibrary.FORMAT_CBZ) {
-            cbz=null;
+            cbz = null;
+            slide = null;
             document = new EXReader.FixedDocument(EXReader.FixedFormat.CBZ, bytes);
         } else {
-            cbz=null;
+            cbz = null;
+            slide = null;
             document = new EXReader.Pdf(bytes, font, 0);
         }
         try {
-            pageCount = cbz==null?document.pageCount():cbz.count();
+            pageCount = slide != null ? slide.count() : cbz == null ? document.pageCount() : cbz.count();
             if (pageCount <= 0) throw new IllegalStateException("The document has no pages");
             task.check();
-            viewports = imageOnly ? null : nativeViewports(bytes,task);
+            viewports = (imageOnly || slideDeck) ? null : nativeViewports(bytes, task);
             task.check();
-            if(!imageOnly&&(viewports==null||viewports.length!=pageCount*6))throw new IllegalStateException("Incomplete public PDF page viewport directory");
-            int width=cbz==null?document.render(0,1.0).width:cbz.render(0,1.0,task).meta[0];
-            if(width<=0)throw new IllegalStateException("The first page cannot be rendered");
+            if (!imageOnly && !slideDeck && (viewports == null || viewports.length != pageCount * 6))
+                throw new IllegalStateException("Incomplete public PDF page viewport directory");
+            int width = slide != null ? slide.render(0, 1.0, task).meta[0]
+                    : cbz == null ? document.render(0, 1.0).width : cbz.render(0, 1.0, task).meta[0];
+            if (width <= 0) throw new IllegalStateException("The first page cannot be rendered");
             baseScale = Math.max(0.25f, Math.min(20f, 600f / width));
-        } catch (Exception | Error error) {if(cbz!=null)cbz.close();else document.close();throw error;}
+        } catch (Exception | Error error) {
+            if (slide != null) slide.close();
+            else if (cbz != null) cbz.close();
+            else document.close();
+            throw error;
+        }
     }
     boolean cbz(){return cbz!=null;}
     String sourceKey(){return cbz==null?null:cbz.sourceKey;}
@@ -75,18 +93,24 @@ final class FixedSession implements AutoCloseable {
         final int candidateIndex = page;
         long started = System.nanoTime();
         float scale = baseScale * zoom;
-        NativeCbz.Frame cbzFrame=cbz==null?null:cbz.render(page,scale,task);
-        EXReader.Bitmap nativeBitmap = cbz==null?document.render(page,scale):null;
+        NativeCbz.Frame cbzFrame = cbz == null ? null : cbz.render(page, scale, task);
+        NativeFixed.Frame slideFrame = slide == null ? null : slide.render(page, scale, task);
+        EXReader.Bitmap nativeBitmap = (cbz == null && slide == null) ? document.render(page, scale) : null;
         task.check();
-        if(nativeBitmap==null&&cbzFrame==null)throw new IllegalStateException("No page bitmap");
-        Bitmap bitmap=cbzFrame==null?ReflowSession.toBitmap(nativeBitmap):cbzFrame.bitmap();
+        if (nativeBitmap == null && cbzFrame == null && slideFrame == null)
+            throw new IllegalStateException("No page bitmap");
+        Bitmap bitmap = slideFrame != null ? slideFrame.bitmap()
+                : cbzFrame != null ? cbzFrame.bitmap() : ReflowSession.toBitmap(nativeBitmap);
         boolean transferred = false;
         try {
         EXReader.TextPage textPage = null;
-        if(cbzFrame==null&&!imageOnly)textPage=document.text(page);
+        if (cbzFrame == null && slideFrame == null && !imageOnly) textPage = document.text(page);
         task.check();
-        byte[] text=cbzFrame!=null?cbzFrame.text:textPage==null||textPage.utf8==null?new byte[0]:textPage.utf8;
-        int regions=cbzFrame!=null?cbzFrame.meta[6]:textPage==null?0:textPage.flags.length;
+        byte[] text = slideFrame != null ? new byte[0]
+                : cbzFrame != null ? cbzFrame.text
+                : textPage == null || textPage.utf8 == null ? new byte[0] : textPage.utf8;
+        int regions = slideFrame != null ? 0
+                : cbzFrame != null ? cbzFrame.meta[6] : textPage == null ? 0 : textPage.flags.length;
         long[] starts = new long[regions];
         long[] ends = new long[regions];
         float[][] quads = new float[regions][8];
@@ -112,11 +136,12 @@ final class FixedSession implements AutoCloseable {
         PageSnapshot snapshot = new PageSnapshot(bitmap, true, page, pageCount, 0, text.length,
                 text, scale, contentWidth, contentHeight, starts, ends, quads,
                 null, null, null, null, lineText, lineBounds, 0, bookId);
-        snapshot.layoutZoom=zoom;
-        snapshot.fixedTextProvided=cbzFrame!=null||textPage!=null;
-        snapshot.fixedPageId=cbzFrame==null?null:cbzFrame.pageId;
-        snapshot.fixedRendererSourceKey=cbz==null?null:cbz.sourceKey;
-        snapshot.fixedRendererIdentity=cbz==null?0:cbz.identity();
+        snapshot.layoutZoom = zoom;
+        snapshot.fixedTextProvided = slideFrame != null || cbzFrame != null || textPage != null;
+        snapshot.fixedPageId = slideFrame != null ? slideFrame.pageId
+                : cbzFrame == null ? null : cbzFrame.pageId;
+        snapshot.fixedRendererSourceKey = cbz == null ? null : cbz.sourceKey;
+        snapshot.fixedRendererIdentity = cbz == null ? 0 : cbz.identity();
         PageLoad result = new PageLoad(snapshot, (System.nanoTime() - started) / 1000000L,
                 () -> index = candidateIndex, () -> {});
         transferred = true;
@@ -211,6 +236,8 @@ final class FixedSession implements AutoCloseable {
     public void close() {
         if (closed) return;
         closed = true;
-        if(cbz!=null)cbz.close();else document.close();
+        if (slide != null) slide.close();
+        else if (cbz != null) cbz.close();
+        else document.close();
     }
 }

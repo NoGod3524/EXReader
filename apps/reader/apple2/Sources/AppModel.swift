@@ -6,6 +6,11 @@ import UniformTypeIdentifiers
 import CReaderProduct
 
 final class AppModel: ObservableObject {
+    static var automationResetRequested: Bool {
+        ProcessInfo.processInfo.environment["EXR2_AUTOMATION_RESET"] == "1" ||
+            CommandLine.arguments.contains("--exreader2-reset")
+    }
+
     let rootURL: URL
     let engineQueue = DispatchQueue(label: "org.exreader.reader2.engine")
     let core: EXR2CoreBridge?
@@ -65,7 +70,7 @@ final class AppModel: ObservableObject {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let root = base.appendingPathComponent("EXReader2", isDirectory: true)
-        if ProcessInfo.processInfo.environment["EXR2_AUTOMATION_RESET"] == "1" {
+        if Self.automationResetRequested {
             try? FileManager.default.removeItem(at: root)
         }
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
@@ -97,7 +102,8 @@ final class AppModel: ObservableObject {
 
     var importContentTypes: [UTType] {
         var types: [UTType] = [.data]
-        for ext in ["pdf", "epub", "cbz", "txt", "html", "htm", "xhtml", "fb2", "docx", "rtf", "mobi"] {
+        for ext in ["pdf", "epub", "cbz", "txt", "html", "htm", "xhtml", "fb2", "fbz",
+                    "docx", "rtf", "mobi", "prc", "azw", "azw3", "kf8", "ppt", "pptx"] {
             if let type = UTType(filenameExtension: ext), !types.contains(type) {
                 types.append(type)
             }
@@ -164,7 +170,8 @@ final class AppModel: ObservableObject {
                                          fontData: fontData, fontSHA: fontSHA)
                 let sdkBooks = try library.books()
                 let repairProblems = try HostImportPublication.perform {
-                    try catalog.repairMissing(library: library, books: sdkBooks, cancel: nil)
+                    try catalog.repairMissing(library: library,
+                                              books: sdkBooks.filter { !$0.isSlideDeck }, cancel: nil)
                 }
                 var cachedCovers: [String: Data] = [:]
                 for book in sdkBooks {
@@ -173,7 +180,11 @@ final class AppModel: ObservableObject {
                     _ = try? bridge.upsertBook(sha256: fingerprint.sha256, title: book.title,
                                                author: book.author, format: fingerprint.format,
                                                bytes: fingerprint.bytes, sdkId: book.id, nowMs: nowMs())
-                    if let cover = library.coverData(bookID: book.id) {
+                    var cover = library.coverData(bookID: book.id)
+                    if cover == nil && book.isSlideDeck {
+                        cover = library.generateAndStoreFirstPageCover(bookID: book.id, font: font)
+                    }
+                    if let cover {
                         cachedCovers[key] = cover
                     }
                 }
@@ -368,12 +379,14 @@ final class AppModel: ObservableObject {
         do {
             try core.setFavorite(favorite, forBookKey: book.key, nowMs: nowMs())
             refreshCoreState()
-            do {
-                try updateProductBookMetadata(
-                    databaseURL: rootURL.appendingPathComponent("reader-catalog.db"),
-                    bookKey: book.key, favorite: favorite)
-            } catch {
-                transientMessage = "收藏已保存；产品目录索引待更新：\(describeError(error))"
+            if !isDeckFormat(book.format) {
+                do {
+                    try updateProductBookMetadata(
+                        databaseURL: rootURL.appendingPathComponent("reader-catalog.db"),
+                        bookKey: book.key, favorite: favorite)
+                } catch {
+                    transientMessage = "收藏已保存；产品目录索引待更新：\(describeError(error))"
+                }
             }
             completion?(.success(()))
         } catch {
@@ -388,7 +401,7 @@ final class AppModel: ObservableObject {
         do {
             try core.updateBookMeta(key: key, title: title, author: author)
             refreshCoreState()
-            if let updated = books.first(where: { $0.key == key }) {
+            if let updated = books.first(where: { $0.key == key }), !isDeckFormat(updated.format) {
                 do {
                     try updateProductBookMetadata(
                         databaseURL: rootURL.appendingPathComponent("reader-catalog.db"),
@@ -416,7 +429,7 @@ final class AppModel: ObservableObject {
                                        nowMs: nowMs())
             refreshCoreState()
             refreshPortableSyncStatus()
-            if let updated = books.first(where: { $0.key == key }) {
+            if let updated = books.first(where: { $0.key == key }), !isDeckFormat(updated.format) {
                 do {
                     try updateProductBookMetadata(
                         databaseURL: rootURL.appendingPathComponent("reader-catalog.db"),
@@ -446,8 +459,10 @@ final class AppModel: ObservableObject {
             do {
                 try box.check()
                 if book.sdkId > 0 {
-                    try removeProductBookRecord(databaseURL: self.rootURL.appendingPathComponent("reader-catalog.db"),
-                                                sdkID: book.sdkId, bookKey: book.key)
+                    if !isDeckFormat(book.format) {
+                        try removeProductBookRecord(databaseURL: self.rootURL.appendingPathComponent("reader-catalog.db"),
+                                                    sdkID: book.sdkId, bookKey: book.key)
+                    }
                     try runtime.library.delete(bookID: book.sdkId)
                 }
                 try core.removeBook(key: book.key)
@@ -508,7 +523,7 @@ final class AppModel: ObservableObject {
     }
 
     private func loadLocalReadingTimestamps() {
-        guard ProcessInfo.processInfo.environment["EXR2_AUTOMATION_RESET"] != "1" else {
+        guard !Self.automationResetRequested else {
             UserDefaults.standard.removeObject(forKey: localReadingTimestampsKey)
             localReadingTimestamps = [:]
             return
@@ -723,8 +738,13 @@ final class AppModel: ObservableObject {
             do {
                 let expected = HostSourceFingerprint(format: book.format, sha256: book.sha256,
                                                      bytes: book.bytes)
-                try runtime.library.exportSyncOriginal(bookID: book.sdkId, expected: expected,
-                                                       directory: destinationFolder, cancel: box)
+                if isDeckFormat(book.format) {
+                    try runtime.library.exportDeckOriginal(bookID: book.sdkId, expected: expected,
+                                                           directory: destinationFolder, cancel: box)
+                } else {
+                    try runtime.library.exportSyncOriginal(bookID: book.sdkId, expected: expected,
+                                                           directory: destinationFolder, cancel: box)
+                }
                 let url = destinationFolder.appendingPathComponent(book.sha256 + "." + book.format)
                 let data = try Data(contentsOf: url)
                 DispatchQueue.main.async {

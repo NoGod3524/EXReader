@@ -23,7 +23,7 @@ inline constexpr size_t kMaxPageLabelBytes = 256;
 inline constexpr size_t kMaxChapterBytes = 1024;
 inline constexpr size_t kMaxContextBytes = 384;
 
-enum class Format : int { Unknown = 0, Pdf, Epub, Cbz, Txt, Html, Fb2, Docx, Rtf, Mobi };
+enum class Format : int { Unknown = 0, Pdf, Epub, Cbz, Txt, Html, Fb2, Docx, Rtf, Mobi, Ppt, Pptx };
 
 struct FormatSpec {
   Format format = Format::Unknown;

@@ -381,7 +381,7 @@ public final class ExReader2WalkthroughTest {
                 clickDesc("更多选项");
                 assertNotNull(waitText("更多", 8000));
                 clickText("支持的格式与限制");
-                assertNotNull("format list missing", waitTextContains("9 类本地格式", 8000));
+                assertNotNull("format list missing", waitTextContains("11 类本地格式", 8000));
                 assertNotNull("limit text missing", waitTextContains("32 MiB", 5000));
                 shot("supported-formats");
                 clickText("知道了");
@@ -414,6 +414,54 @@ public final class ExReader2WalkthroughTest {
                 assertTrue("saved PDF page was not restored",
                         waitPageLabel("第 2 / 5 页", 25000));
                 shot("persistence-resume");
+                backToShelf();
+            });
+            step("ppt_and_pptx_import_render_nav_export_and_resume", () -> {
+                titles.put("ppt", importBook("EXReader-Slides.ppt"));
+                titles.put("pptx", importBook("EXReader-Deck.pptx"));
+                assertNotNull("ppt card missing", waitText(titles.get("ppt"), 20000));
+                assertNotNull("pptx card missing", waitText(titles.get("pptx"), 20000));
+
+                openBook(titles.get("ppt"));
+                assertTrue("PPT page 1 missing", waitPageLabel("第 1 / 20 页", 25000));
+                shot("ppt-reader");
+                clickId("ex2_next_page");
+                assertTrue("PPT next page failed", waitPageLabel("第 2 / 20 页", 25000));
+                clickAction("阅读更多操作");
+                assertNotNull(waitText("阅读更多操作", 8000));
+                clickText("导出原件");
+                waitPicker();
+                leavePicker();
+                waitApp();
+                String pptExport = runAs("ls", ORIGINAL_DIR);
+                assertTrue("PPT original export missing: " + pptExport, pptExport.contains(".ppt"));
+                backToShelf();
+
+                openBook(titles.get("pptx"));
+                assertTrue("PPTX page 1 missing", waitPageLabel("第 1 / 20 页", 25000));
+                shot("pptx-reader");
+                clickId("ex2_next_page");
+                assertTrue("PPTX next page failed", waitPageLabel("第 2 / 20 页", 25000));
+                clickAction("阅读更多操作");
+                assertNotNull(waitText("阅读更多操作", 8000));
+                clickText("导出原件");
+                waitPicker();
+                leavePicker();
+                waitApp();
+                String pptxExport = runAs("ls", ORIGINAL_DIR);
+                assertTrue("PPTX original export missing: " + pptxExport,
+                        pptxExport.contains(".pptx"));
+                backToShelf();
+
+                device.executeShellCommand("am force-stop " + APP);
+                assertTrue("process did not stop for PPT resume",
+                        device.executeShellCommand("pidof " + APP).trim().isEmpty());
+                launch();
+                assertNotNull("persisted ppt card missing", waitText(titles.get("ppt"), 15000));
+                openBook(titles.get("ppt"));
+                assertTrue("saved PPT page 2 was not restored",
+                        waitPageLabel("第 2 / 20 页", 25000));
+                shot("ppt-resume");
                 backToShelf();
             });
         } finally {

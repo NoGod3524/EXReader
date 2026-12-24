@@ -416,7 +416,13 @@ final class ReaderEngine {
         guard let target = try runtime.library.books().first(where: { $0.id == bookID }) else {
             throw HostError.invalidInput("书籍不存在")
         }
-        let sourceKey = try runtime.catalog.searchSourceKey(sdkID: bookID)
+        // PPT/PPTX decks live in clients2 + SDK library, not the legacy 9-format catalog.
+        let sourceKey: String
+        if target.isSlideDeck {
+            sourceKey = ""
+        } else {
+            sourceKey = try runtime.catalog.searchSourceKey(sdkID: bookID)
+        }
         closeHandles()
         self.book = target
         self.bookKey = key
@@ -432,6 +438,9 @@ final class ReaderEngine {
         var usedSyncedPosition = false
         if target.isFixed {
             let handle = try runtime.library.fixed(bookID: target.id, font: runtime.font, cancel: cancel)
+            if target.isSlideDeck && handle.pageCount <= 0 {
+                throw HostError.invalidResult("演示文稿没有可渲染的幻灯片")
+            }
             self.fixed = handle
             var requestedPage = max(0, target.position)
             if let synced = coreBook,
@@ -612,7 +621,18 @@ final class ReaderEngine {
                 }
                 images.append(image)
             }
-            let (text, textNotice) = try Self.loadOptionalFixedText(fixed, page: page, cancel: cancel)
+            let text: String
+            let textNotice: String?
+            if book.isSlideDeck {
+                // The public SDK provides no text provider for PPT/PPTX; never
+                // invent fake selectable text for slide decks.
+                text = ""
+                textNotice = nil
+            } else {
+                let loaded = try Self.loadOptionalFixedText(fixed, page: page, cancel: cancel)
+                text = loaded.text
+                textNotice = loaded.notice
+            }
             if persistProgress && settings.saveHistory {
                 try cancel.commit {
                     try runtime.library.updatePosition(book: book, position: page)
@@ -817,6 +837,9 @@ final class ReaderEngine {
         try cancel.check()
         guard let book, let current = selectionContext, context == current else {
             throw HostError.invalidInput("选文页面已变化，请重新选择")
+        }
+        if book.isSlideDeck {
+            throw HostError.invalidInput("PPT/PPTX 演示文稿为固定版式渲染，不支持选字")
         }
         guard start >= context.baseOffset, end > start,
               end - context.baseOffset <= context.text.utf8.count else {
@@ -1039,6 +1062,9 @@ final class ReaderEngine {
     func jump(to hit: HostSearchHit, cancel: HostCancelBox) throws -> ReaderFrame {
         try cancel.check()
         guard let book, hit.bookID == book.id else { throw HostError.invalidInput("搜索目标不属于当前书籍") }
+        if book.isSlideDeck {
+            throw HostError.invalidInput("PPT/PPTX 演示文稿为固定版式渲染，不支持文字搜索")
+        }
         if let fixed {
             guard hit.mode == READER_SEARCH_FIXED else { throw HostError.invalidInput("搜索目标模式不匹配") }
             let candidates = fixed.pageIDs.enumerated().filter { $0.element.utf8.elementsEqual(hit.pageID.utf8) }
@@ -1084,6 +1110,9 @@ final class ReaderEngine {
                 cancel: HostCancelBox) throws -> (HostSearchBatch, String) {
         try cancel.check()
         guard let book else { throw HostError.invalidInput("没有打开的书") }
+        if book.isSlideDeck {
+            throw HostError.invalidInput("PPT/PPTX 演示文稿为固定版式渲染，不支持文字搜索")
+        }
         let batch = try HostSearchWorker.batch(library: runtime.library, font: runtime.font,
                                                bookID: book.id, sourceKey: searchSourceKeyValue,
                                                query: query, resume: resume, cancel: cancel)
@@ -1094,6 +1123,9 @@ final class ReaderEngine {
                         cancel: HostCancelBox) throws -> HostNavigationPage {
         try cancel.check()
         guard let book else { throw HostError.invalidInput("没有打开的书") }
+        if book.isSlideDeck {
+            throw HostError.invalidInput("PPT/PPTX 演示文稿为固定版式渲染，不支持目录导航")
+        }
         return try HostNavigationWorker.page(library: runtime.library, font: runtime.font,
                                              bookID: book.id, key: searchSourceKeyValue,
                                              parent: parent, first: first, cancel: cancel)
@@ -1103,6 +1135,9 @@ final class ReaderEngine {
                            cancel: HostCancelBox) throws -> HostNavigationSelection {
         try cancel.check()
         guard let book else { throw HostError.invalidInput("没有打开的书") }
+        if book.isSlideDeck {
+            throw HostError.invalidInput("PPT/PPTX 演示文稿为固定版式渲染，不支持目录导航")
+        }
         return try HostNavigationWorker.resolve(library: runtime.library, font: runtime.font,
                                                 bookID: book.id, key: searchSourceKeyValue,
                                                 row: row, explicitPart: explicitPart, cfi: cfi,
@@ -1150,6 +1185,9 @@ final class ReaderEngine {
     func jump(to selection: HostNavigationSelection, cancel: HostCancelBox) throws -> ReaderFrame? {
         try cancel.check()
         guard let book, selection.bookID == book.id else { throw HostError.invalidInput("目录目标不属于当前书籍") }
+        if book.isSlideDeck {
+            throw HostError.invalidInput("PPT/PPTX 演示文稿为固定版式渲染，不支持目录导航")
+        }
         let status = selection.resolution.status
         guard status == READER_NAVIGATION_OK || status == READER_NAVIGATION_PART_ONLY else { return nil }
         let target = selection.resolution.target
