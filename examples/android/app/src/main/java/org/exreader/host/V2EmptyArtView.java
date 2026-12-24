@@ -11,7 +11,7 @@ import android.util.AttributeSet;
 import android.view.View;
 
 /** Quiet hand-drawn book illustration used by the empty shelf state. */
-final class V2EmptyArtView extends View {
+public final class V2EmptyArtView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -19,7 +19,7 @@ final class V2EmptyArtView extends View {
     private int ink = 0xFF2B2722;
     private int accent = 0xFFB6873B;
 
-    V2EmptyArtView(Context context, AttributeSet attrs) {
+    public V2EmptyArtView(Context context, AttributeSet attrs) {
         super(context, attrs);
         line.setStyle(Paint.Style.STROKE);
         line.setStrokeCap(Paint.Cap.ROUND);
