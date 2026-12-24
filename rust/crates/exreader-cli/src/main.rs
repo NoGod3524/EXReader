@@ -5,6 +5,8 @@
 //! Supports PDF fixed-page documents and all native reflow formats (`TXT`, `HTML`/`XHTML`,
 //! `FB2`/`FBZ`, `EPUB` 2/3, `DOCX`, `RTF`, `MOBI`/`AZW`/`AZW3`/`PRC`/`KF8`).
 
+mod audio_cmd;
+
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -75,6 +77,8 @@ enum Command {
     Library(LibraryArgs),
     /// Manage a standalone FTS5 full-text index.
     TextIndex(TextIndexArgs),
+    /// Inspect, decode, time-stretch audio media or generate SSML chunks.
+    Audio(audio_cmd::AudioArgs),
 }
 
 #[derive(Args)]
@@ -707,6 +711,7 @@ fn run() -> Result<()> {
         Command::PdfXfa(args) => cmd_pdf_xfa(&args),
         Command::Library(args) => cmd_library(&args),
         Command::TextIndex(args) => cmd_text_index(&args),
+        Command::Audio(args) => audio_cmd::cmd_audio(&args),
     }
 }
 

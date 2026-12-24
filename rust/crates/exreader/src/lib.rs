@@ -106,6 +106,11 @@ pub use exreader_reflow::{
     toc_pages_entries, toc_pages_entry_at, toc_pages_entry_for_offset, toc_pages_label,
     validate_config,
 };
+#[cfg(feature = "reflow")]
+pub use exreader_reflow::{
+    SSML_HINT_IMAGES, SSML_HINT_NOTES, SSML_HINT_TABLES, SsmlChunk, SsmlPosition, SsmlSentence,
+    document_ssml,
+};
 
 #[cfg(feature = "library")]
 pub use exreader_library as library;
@@ -114,4 +119,18 @@ pub use exreader_library::{
     AudioBookmark, AudioCheckpoint, Book, EpubInfo, EpubLocation, EpubNote, FixedNote, Library,
     LibraryRelocation, Note, NoteRelocation, StoredFixed, StoredSource, TextHit, TextIndex,
     TextQuery,
+};
+
+#[cfg(feature = "audio")]
+pub use exreader_audio as audio;
+#[cfg(feature = "audio")]
+pub use exreader_audio::{
+    AUDIO_VERSION, AacInfo, AacReader, Audio, AudioBackend, AudioChapter, AudioCommand,
+    AudioCommandKind, AudioInput, AudioOutput, AudioOutputBackend, AudioPlayback, AudioPlayer,
+    AudioPosition, AudioSync, AudioTrack, FlacInfo, FlacReader, M4bCover, M4bInfo, M4bInspection,
+    M4bReader, MAX_AUDIO_CHAPTERS, MAX_AUDIO_READ_FRAMES, MAX_AUDIO_STRING_BUDGET,
+    MAX_AUDIO_STRING_BYTES, MAX_AUDIO_SYNCS, MAX_AUDIO_TABLE_BYTES, MAX_AUDIO_TRACKS, MemoryOutput,
+    MemoryOutputState, Mp3Info, Mp3Reader, OutputWriteError, PcmInfo, PcmProvider, PcmReader,
+    SilentOutput, Stretch, StretchState, UNKNOWN_FRAMES, WaveInfo, WaveReader, aac_available,
+    audio_output_backend, f32_to_pcm16, m4b_available, mp3_available,
 };

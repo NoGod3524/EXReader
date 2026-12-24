@@ -29,3 +29,6 @@ unicode-linebreak.workspace = true
 unicode-normalization.workspace = true
 unicode-script.workspace = true
 unicode-segmentation.workspace = true
+
+[dev-dependencies]
+zip.workspace = true

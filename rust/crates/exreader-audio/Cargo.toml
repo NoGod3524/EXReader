@@ -1,0 +1,27 @@
+[package]
+name = "exreader-audio"
+description = "Pure-Rust audio timeline, playback controller, PCM/WAVE/FLAC/MP3/AAC/M4B decoding, ISO-BMFF inspection, WSOLA time stretch, and audio output abstraction for EXReader."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["mp3", "aac"]
+mp3 = ["dep:symphonia"]
+aac = ["dep:rusty_aac"]
+native-output = ["dep:cpal"]
+
+[dependencies]
+cpal = { workspace = true, optional = true }
+exreader-core.workspace = true
+rusty_aac = { workspace = true, optional = true }
+symphonia = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

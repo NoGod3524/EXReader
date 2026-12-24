@@ -9,6 +9,7 @@
 //! - [`pager`] (publications, spreads, bounded pagers, LRU sessions, synthetic TOC pages)
 //! - [`render`] (`include/exr/render.h` + reader themes)
 //! - [`reflow`] (`include/exr/reflow.h`)
+//! - [`ssml`] (W3C SSML 1.0 chunk generation from `include/exr/layout.h`)
 
 pub mod css;
 pub mod font_manager;
@@ -17,6 +18,7 @@ pub mod layout;
 pub mod pager;
 pub mod reflow;
 pub mod render;
+pub mod ssml;
 pub mod text;
 
 pub use css::{
@@ -57,6 +59,10 @@ pub use reflow::{
 pub use render::{
     Theme, publication_warmup, render_page, render_page_background, render_page_color,
     render_page_ex, render_page_with_selection, render_page_with_theme,
+};
+pub use ssml::{
+    SSML_HINT_IMAGES, SSML_HINT_NOTES, SSML_HINT_TABLES, SsmlChunk, SsmlPosition, SsmlSentence,
+    document_ssml,
 };
 pub use text::{
     BOUNDARY_GLUE, BOUNDARY_GRAPHEME, BOUNDARY_LINE, BOUNDARY_MANDATORY, BidiAnalysis, BidiScalar,
