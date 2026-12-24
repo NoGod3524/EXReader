@@ -1,0 +1,720 @@
+// SPDX-License-Identifier: MIT
+#include "app.h"
+#include <windowsx.h>
+#include <commctrl.h>
+#include <shobjidl.h>
+#include <dwmapi.h>
+#include <imm.h>
+#include <cstring>
+
+namespace desk {
+namespace {
+constexpr int editBase=230;
+constexpr wchar_t className[]=L"EXReader.Desktop.Native.1";
+bool held(int vk){return (GetKeyState(vk)&0x8000)!=0;}
+bool menu(Popup p){return p==Popup::Zoom || p==Popup::Text || p==Popup::More;}
+bool validItem(int i,size_t count){return i>=0 && size_t(i)<count;}
+}
+void App::init(HWND w){
+    hwnd=w;
+    settings.load();colors=Palette::withTheme(settings.dark);
+    worker=std::make_unique<Worker>(hwnd);
+    if(hwnd){
+        dpi=max(1.f,GetDpiForWindow(w)/96.f);
+        RECT r{};GetClientRect(hwnd,&r);
+        wpx=max(1L,r.right);hpx=max(1L,r.bottom);
+        d.attach(w,wpx,hpx,dpi);
+        for(int i=0;i<3;i++){
+            DWORD style=WS_CHILD|WS_TABSTOP|ES_AUTOHSCROLL;
+            if(i==0)style|=ES_NUMBER|ES_CENTER;
+            if(i==2)style|=ES_PASSWORD;
+            edits[i]=CreateWindowExW(0,L"EDIT",L"",style,0,0,0,0,w,HMENU(INT_PTR(editBase+i)),
+                GetModuleHandleW(nullptr),nullptr);
+            if(!edits[i])throw std::runtime_error("edit creation");
+            SetWindowSubclass(edits[i],editProcedure,UINT_PTR(i),DWORD_PTR(this));
+            SendMessageW(edits[i],EM_SETLIMITTEXT,i==0?7:i==1?180:255,0);
+            SendMessageW(edits[i],EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
+        }
+        SendMessageW(edits[1],EM_SETCUEBANNER,TRUE,LPARAM(L"输入关键词"));
+        fontEdits();
+        DragAcceptFiles(hwnd,TRUE);
+        BOOL dark=settings.dark;
+        DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));
+    }
+    ready=true;
+    W=wpx/dpi;H=hpx/dpi;
+    recompute();
+}
+void App::resize(int width,int height,float scale){
+    if(!ready || width<=0 || height<=0)return;
+    auto a=anchor(center());
+    bool changed=dpi!=scale;
+    wpx=width;hpx=height;dpi=scale;W=wpx/dpi;H=hpx/dpi;
+    if(testing){
+        forgetImages();
+        d.offscreen(width,height,scale);
+    }else{
+        if(changed)fontEdits();
+        if(!d.resize(wpx,hpx,scale))recoverTarget();
+    }
+    recompute();
+    if(doc)reflow(center(),a);
+    redraw();
+}
+void App::recoverTarget(){
+    forgetImages();d.detach();
+    if(testing)throw std::runtime_error("render target lost");
+    if(hwnd){d.attach(hwnd,wpx,hpx,dpi);redraw();}
+}
+void App::buildWindowTitle(){
+    if(!hwnd)return;
+    wstring title=doc ? doc->path.filename().wstring()+L"   —   EXReader" : L"EXReader Desktop 2.0";
+    SetWindowTextW(hwnd,title.c_str());
+}
+void App::selectFile(){
+    if(testing || !hwnd || busy)return;
+    if(quietNative){
+        fs::path chosen;chosen.swap(testChoice);
+        if(!chosen.empty())open(chosen);
+        return;
+    }
+    ComPtr<IFileOpenDialog> dialog;
+    if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(dialog.GetAddressOf())))){
+        notice(L"无法打开文件选择器，请将文件拖到窗口。");return;
+    }
+    wstring all;
+    for(const auto &type:formats){if(!all.empty())all+=L";";all+=L"*";all+=type.ext;}
+    COMDLG_FILTERSPEC types[]={{L"所有支持的文档",all.c_str()},{L"PDF 文档",L"*.pdf"},
+        {L"电子书",L"*.epub;*.fb2;*.fbz;*.mobi;*.azw;*.azw3;*.prc;*.kf8;*.zip"},
+        {L"Office 文档",L"*.docx;*.ppt;*.pptx"},{L"文字与网页",L"*.txt;*.rtf;*.html;*.htm;*.xhtml"},
+        {L"漫画",L"*.cbz"}};
+    dialog->SetTitle(L"打开文档");
+    dialog->SetFileTypes(UINT(std::size(types)),types);
+    FILEOPENDIALOGOPTIONS opts{};
+    dialog->GetOptions(&opts);
+    dialog->SetOptions(opts|FOS_DONTADDTORECENT|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_PATHMUSTEXIST);
+    if(FAILED(dialog->Show(hwnd)))return;
+    ComPtr<IShellItem> item;
+    if(FAILED(dialog->GetResult(item.GetAddressOf())))return;
+    PWSTR path=nullptr;
+    if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))){
+        auto p=fs::path(path);CoTaskMemFree(path);open(p);
+    }
+}
+void App::drop(HDROP files){
+    UINT count=DragQueryFileW(files,0xffffffff,nullptr,0);
+    fs::path chosen;
+    for(UINT i=0;i<min(count,256u);++i){
+        auto n=DragQueryFileW(files,i,nullptr,0);
+        if(!n || n>32767)continue;
+        vector<wchar_t> name(n+1);
+        if(DragQueryFileW(files,i,name.data(),n+1)){
+            auto path=fs::path(name.data());
+        if(supported(path)){chosen=path;break;}
+        }
+    }
+    DragFinish(files);
+    if(busy)return;
+    if(chosen.empty())notice(L"请拖入支持的文档、电子书或漫画。");
+    else open(chosen);
+}
+void App::enterFull(){
+    if(!interactive()){fullscreen=!fullscreen;return;}
+    if(!fullscreen){
+        savedPlacement.length=sizeof(savedPlacement);
+        savedStyle=DWORD(GetWindowLongPtrW(hwnd,GWL_STYLE));
+        MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);
+        if(!GetWindowPlacement(hwnd,&savedPlacement) ||
+           !GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor))return;
+        fullscreen=true;
+        SetWindowLongPtrW(hwnd,GWL_STYLE,savedStyle & ~DWORD(WS_OVERLAPPEDWINDOW));
+        auto area=monitor.rcMonitor;
+        SetWindowPos(hwnd,HWND_TOP,area.left,area.top,area.right-area.left,area.bottom-area.top,
+                     SWP_FRAMECHANGED|SWP_NOOWNERZORDER);
+    }else{
+        fullscreen=false;
+        SetWindowLongPtrW(hwnd,GWL_STYLE,savedStyle);
+        SetWindowPlacement(hwnd,&savedPlacement);
+        SetWindowPos(hwnd,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED|SWP_NOOWNERZORDER);
+    }
+    redraw();
+}
+void App::toggleTheme(){
+    settings.dark=!settings.dark;colors=Palette::withTheme(settings.dark);
+    if(hwnd){
+        BOOL dark=settings.dark;
+        DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));
+        fontEdits();
+        for(auto w:edits)InvalidateRect(w,nullptr,TRUE);
+    }
+    queueSave();redraw();
+}
+void App::notice(const wstring &text,unsigned ms){
+    infoTip=text;noticeUntil=GetTickCount64()+ms;
+    if(hwnd)SetTimer(hwnd,2,ms+30,nullptr);
+    redraw();
+}
+void App::setPopup(Popup which){
+    if(popup==Popup::Password && which!=Popup::Password){setEntry(Edit::Password,L"");reveal=false;}
+    if(which!=Popup::None){clearFocus();tipReady=false;}
+    popup=which;
+    if(popup==Popup::Password){
+        setEntry(Edit::Password,L"");
+        if(hwnd)SendMessageW(edits[2],EM_SETPASSWORDCHAR,0x25cf,0);
+        requestEdit(Edit::Password);
+    }else if(editSelection==2)clearFocus();
+    redraw();
+}
+void App::clearFocus(){
+    if(interactive() && editSelection>=0)SetFocus(hwnd);
+    editSelection=-1;focusRequested=false;
+}
+void App::requestEdit(Edit edit){
+    int i=int(edit);
+    if(edit==Edit::Page)setEntry(edit,to_wstring(current+1));
+    editSelection=i;focusRequested=true;
+    redraw();
+}
+void App::setEntry(Edit e,const wstring &value){
+    if(!hwnd)return;
+    suppressEdit=true;
+    SetWindowTextW(edits[int(e)],value.c_str());
+    suppressEdit=false;
+}
+wstring App::getEntry(Edit e)const{
+    if(!hwnd)return e==Edit::Search?query:wstring();
+    auto h=edits[int(e)];
+    int n=GetWindowTextLengthW(h);
+    wstring s(n+1,L'\0');
+    int read=GetWindowTextW(h,s.data(),n+1);
+    s.resize(max(0,read));return s;
+}
+void App::fontEdits(){
+    auto old=editFont;
+    if(editBrush)DeleteObject(editBrush);
+    auto c=colors.panel;
+    editBrush=CreateSolidBrush(RGB(c>>16,(c>>8)&255,c&255));
+    editFont=CreateFontW(-int(13.5f*dpi+.5f),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+                         OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
+    for(auto w:edits)SendMessageW(w,WM_SETFONT,WPARAM(editFont),TRUE);
+    if(old)DeleteObject(old);
+}
+void App::syncEdits(){
+    if(!interactive())return;
+    auto arrange=[&](int i,Rect r,bool show){
+        auto w=edits[i];
+        if(!show || r.width()<2){
+            if(IsWindowVisible(w))ShowWindow(w,SW_HIDE);
+            return;
+        }
+        int h=int(20*dpi+.5f);
+        int x=int(r.l*dpi+.5f),y=int(r.cy()*dpi-h*.5f+.5f);
+        int width=int(r.width()*dpi+.5f);
+        RECT now{};GetWindowRect(w,&now);MapWindowPoints(nullptr,hwnd,reinterpret_cast<POINT*>(&now),2);
+        if(now.left!=x || now.top!=y || now.right!=x+width || now.bottom!=y+h || !IsWindowVisible(w))
+            SetWindowPos(w,HWND_TOP,x,y,width,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    };
+    arrange(0,pageEdit.pad(3,2),doc && editSelection==0 && popup==Popup::None && !busy);
+    arrange(1,searchEdit,doc && tab==Tab::Search && visibleSidebar && popup==Popup::None && !busy);
+    arrange(2,passwordEdit,popup==Popup::Password);
+    if(focusRequested && editSelection>=0 && IsWindowVisible(edits[editSelection])){
+        focusRequested=false;auto w=edits[editSelection];
+        SetFocus(w);SendMessageW(w,EM_SETSEL,0,-1);
+    }
+}
+void App::editChanged(int index){
+    if(suppressEdit)return;
+    if(index==1 && tab==Tab::Search){
+        KillTimer(hwnd,4);SetTimer(hwnd,4,165,nullptr);
+    }
+    if(index==2 && wrongPass){wrongPass=false;redraw();}
+}
+void App::commitEdit(int index,bool backwards){
+    if(index==0 && doc){
+        auto value=getEntry(Edit::Page);
+        long n=wcstol(value.c_str(),nullptr,10);
+        clearFocus();
+        if(n>0 && n<=doc->total())jump(int(n)-1);
+        else notice(L"请输入 1 到 "+to_wstring(doc->total())+L" 之间的页码。");
+    }else if(index==1){
+        if(hwnd)KillTimer(hwnd,4);
+        auto value=getEntry(Edit::Search);
+        if(oneLine(value,180)!=query)find(value);
+        else if(!matches.empty())goMatch(activeMatch+(backwards?-1:1));
+    }else if(index==2){
+        auto pass=getEntry(Edit::Password);
+        if(pass.empty()){notice(L"请输入打开密码。");return;}
+        open(opening,pass);
+        SecureZeroMemory(pass.data(),pass.size()*sizeof(wchar_t));
+    }
+    redraw();
+}
+LRESULT CALLBACK App::editProcedure(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR context){
+    auto app=reinterpret_cast<App*>(context);
+    switch(msg){
+    case WM_SETFOCUS:app->editSelection=int(id);app->redraw();break;
+    case WM_KILLFOCUS:
+        if(app->editSelection==int(id))app->editSelection=-1;
+        app->redraw();break;
+    case WM_KEYDOWN:
+        if(app->interactive() && (wp==VK_RETURN || wp==VK_ESCAPE)){
+            HIMC ime=ImmGetContext(w);
+            bool composing=ime && ImmGetCompositionStringW(ime,GCS_COMPSTR,nullptr,0)>0;
+            if(ime)ImmReleaseContext(w,ime);
+            if(composing)break;
+        }
+        if(app->key(UINT(wp),held(VK_CONTROL),held(VK_SHIFT),held(VK_MENU),int(id)))return 0;
+        break;
+    case WM_CHAR:if(wp==VK_RETURN || wp==VK_ESCAPE || wp==VK_TAB)return 0;break;
+    case WM_MOUSEWHEEL:SendMessageW(app->hwnd,msg,wp,lp);return 0;
+    case WM_NCDESTROY:RemoveWindowSubclass(w,editProcedure,id);break;
+    }
+    return DefSubclassProc(w,msg,wp,lp);
+}
+void App::copy(){
+    if(!doc)return;
+    if(!doc->canCopy){notice(L"这份文档限制复制文字。");return;}
+    auto s=copiedText();
+    if(s.empty()){notice(selection.active ? L"选择范围过大或页面尚未加载，请分段复制。" : L"请先选择文字。");return;}
+    if(!interactive())return;
+    size_t size=(s.size()+1)*sizeof(wchar_t);
+    HGLOBAL block=GlobalAlloc(GMEM_MOVEABLE,size);
+    void *bytes=block?GlobalLock(block):nullptr;
+    if(!bytes){if(block)GlobalFree(block);notice(L"无法分配剪贴板空间。");return;}
+    memcpy(bytes,s.c_str(),size);GlobalUnlock(block);
+    if(!OpenClipboard(hwnd)){GlobalFree(block);notice(L"剪贴板正忙，请重试。");return;}
+    bool sent=EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,block);
+    CloseClipboard();
+    if(!sent)GlobalFree(block);
+    notice(sent?L"已复制选中文字":L"无法复制，请重试。",1500);
+}
+void App::sendURI(){
+    auto link=uri;setPopup(Popup::None);
+    auto lower=folded(link);
+    if(!interactive())return;
+    if(!(lower.starts_with(L"http://") || lower.starts_with(L"https://")) ||
+       link.find_first_of(L"\"\n\r\t")!=wstring::npos){
+        notice(L"仅可打开网页链接。");return;
+    }
+    if(INT_PTR(ShellExecuteW(hwnd,L"open",link.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)
+        notice(L"无法打开此链接。");
+}
+void App::doAction(Action a,int arg){
+    if(busy)return;
+    auto prev=popup;
+    if(menu(popup))setPopup(Popup::None);
+    tipReady=false;
+    switch(a){
+    case Action::None:break;
+    case Action::Home:case Action::Close:closeBook();break;
+    case Action::Open:selectFile();break;
+    case Action::Guide:open(guide);break;
+    case Action::SwitchTheme:toggleTheme();break;
+    case Action::Keys:setPopup(Popup::Keys);break;
+    case Action::More:setPopup(Popup::More);break;
+    case Action::About:setPopup(Popup::About);break;
+    case Action::Recent:if(validItem(arg,settings.items.size()))open(settings.items[arg].path);break;
+    case Action::Remove:markedForDeletion=arg;setPopup(Popup::Forget);break;
+    case Action::Clear:markedForDeletion=-1;setPopup(Popup::Clear);break;
+    case Action::SaveHistory:
+        if(settings.remember){
+            markedForDeletion=-2;setPopup(Popup::Clear);
+        }else{
+            settings.remember=true;remember();queueSave();
+            notice(L"已开启阅读记录，数据仅保留在本机。");
+        }break;
+    case Action::Sidebar:toggleSide();break;
+    case Action::Prev:jump(current-1,false);break;
+    case Action::Next:jump(current+1,false);break;
+    case Action::Page:requestEdit(Edit::Page);break;
+    case Action::ZoomIn:zoomBy(1,center());break;
+    case Action::ZoomOut:zoomBy(-1,center());break;
+    case Action::ZoomList:popupAt={pageEdit.l+190,53};setPopup(Popup::Zoom);break;
+    case Action::ZoomValue:zoom(Zoom::Free,arg/100.f,center());break;
+    case Action::FitWidth:zoom(Zoom::Width,1,center());break;
+    case Action::FitPage:zoom(Zoom::Page,1,center());break;
+    case Action::Rotate:rotate();break;
+    case Action::Bookmark:bookmark(current);break;
+    case Action::Hand:panMode=!panMode;clearSelection();break;
+    case Action::Fullscreen:enterFull();break;
+    case Action::Properties:if(doc)setPopup(Popup::Properties);break;
+    case Action::Search:beginSearch();break;
+    case Action::SearchInput:requestEdit(Edit::Search);break;
+    case Action::SearchClear:setEntry(Edit::Search,L"");find({});requestEdit(Edit::Search);break;
+    case Action::SearchExit:endSearch();break;
+    case Action::PrevMatch:goMatch(activeMatch-1);break;
+    case Action::NextMatch:goMatch(activeMatch+1);break;
+    case Action::PickMatch:goMatch(arg);break;
+    case Action::PickTab:chooseTab(Tab(arg));break;
+    case Action::PickPage:jump(arg);break;
+    case Action::DropMark:bookmark(arg);break;
+    case Action::Restore:restoreJump();break;
+    case Action::Copy:copy();break;
+    case Action::SelectAll:selectAll();break;
+    case Action::Confirm:
+        if(prev==Popup::Password){commitEdit(2);return;}
+        if(prev==Popup::Forget || prev==Popup::Clear){
+            if(prev==Popup::Forget && validItem(markedForDeletion,settings.items.size()))
+                settings.items.erase(settings.items.begin()+markedForDeletion);
+            if(prev==Popup::Clear){
+                settings.items.clear();record.marks.clear();
+                if(markedForDeletion==-2)settings.remember=false;
+            }
+            homeY=0;
+            savePending=true;save();
+            notice(settings.remember?L"记录已移除，原文件已保留。":L"已关闭阅读记录。");
+        }
+        setPopup(Popup::None);break;
+    case Action::Cancel:wrongPass=false;setPopup(Popup::None);break;
+    case Action::Password:requestEdit(Edit::Password);break;
+    case Action::Reveal:
+        reveal=!reveal;
+        if(interactive()){SendMessageW(edits[2],EM_SETPASSWORDCHAR,reveal?0:0x25cf,0);InvalidateRect(edits[2],nullptr,TRUE);SetFocus(edits[2]);}
+        break;
+    case Action::ConfirmURI:sendURI();break;
+    case Action::Retry:forgetImages();break;
+    default:break;
+    }
+    redraw();
+}
+bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
+    if(vk==VK_ESCAPE){
+        if(popup!=Popup::None){doAction(Action::Cancel);return true;}
+        if(busy){closeBook();notice(L"已取消打开文档。",1400);return true;}
+        if(edit==0){clearFocus();redraw();return true;}
+        if(tab==Tab::Search){endSearch();return true;}
+        if(selection.active){clearSelection();return true;}
+        if(fullscreen){enterFull();return true;}
+        return false;
+    }
+    if(busy)return true;
+    if(popup!=Popup::None){
+        if(vk==VK_RETURN){
+            if(popup==Popup::Password)commitEdit(2);
+            else if(popup==Popup::Keys || popup==Popup::About || popup==Popup::Properties)doAction(Action::Cancel);
+            return true;
+        }
+        if(edit==2)return false;
+        if(!menu(popup))return true;
+        setPopup(Popup::None);
+    }
+    if(edit!=-1 && vk==VK_RETURN){commitEdit(edit,shift);return true;}
+    if(edit!=-1 && vk==VK_TAB){clearFocus();redraw();return true;}
+    if(edit!=-1 && !(ctrl && (vk=='G'||vk=='F'||vk=='O'||vk=='W')) && vk!=VK_F3 && vk!=VK_F11)return false;
+    if(ctrl && vk=='O'){doAction(Action::Open);return true;}
+    if(vk==VK_F1){doAction(Action::Keys);return true;}
+    if(vk==VK_F11){doAction(Action::Fullscreen);return true;}
+    if(!doc)return false;
+    if(alt && vk==VK_LEFT){restoreJump();return true;}
+    if(ctrl){
+        switch(vk){
+        case 'W':closeBook();break;
+        case 'F':beginSearch();break;
+        case 'G':requestEdit(Edit::Page);break;
+        case 'B':bookmark(current);break;
+        case 'L':chooseTab(Tab::Outline);break;
+        case 'D':doAction(Action::Properties);break;
+        case 'A':selectAll();break;
+        case 'C':copy();break;
+        case 'R':rotate();break;
+        case VK_OEM_PLUS:case VK_ADD:zoomBy(1,center());break;
+        case VK_OEM_MINUS:case VK_SUBTRACT:zoomBy(-1,center());break;
+        case '0':case VK_NUMPAD0:zoom(Zoom::Free,1,center());break;
+        case '1':case VK_NUMPAD1:zoom(Zoom::Page,1,center());break;
+        case '2':case VK_NUMPAD2:zoom(Zoom::Width,1,center());break;
+        case VK_HOME:jump(0);break;
+        case VK_END:jump(doc->total()-1);break;
+        default:return false;
+        }
+        return true;
+    }
+    switch(vk){
+    case VK_F3:if(tab!=Tab::Search)beginSearch();else goMatch(activeMatch+(shift?-1:1));break;
+    case VK_F4:toggleSide();break;
+    case VK_LEFT:jump(current-1,false);break;
+    case VK_RIGHT:jump(current+1,false);break;
+    case VK_HOME:jump(0);break;
+    case VK_END:jump(doc->total()-1);break;
+    case VK_DOWN:case VK_UP:setOffsets(offsetY+(vk==VK_DOWN?55:-55),offsetX);break;
+    case VK_SPACE:case VK_NEXT:case VK_PRIOR:
+        setOffsets(offsetY+(vk==VK_PRIOR || (vk==VK_SPACE && shift)?-1:1)*(viewport.height()-45),offsetX);break;
+    case VK_BACK:restoreJump();break;
+    case VK_RETURN:if(tab==Tab::Search)goMatch(activeMatch+(shift?-1:1));break;
+    default:return false;
+    }
+    return true;
+}
+void App::wheel(float n,bool horizontal){
+    tipReady=false;
+    if(popup!=Popup::None || busy)return;
+    if(doc){
+        if(held(VK_CONTROL) && !horizontal){
+            auto at=viewport.has(mouse)?mouse:center();
+            float ratio=actualRatio()*powf(1.135f,n);
+            zoom(Zoom::Free,ratio,at);return;
+        }
+        if(visibleSidebar && mouse.x<sidebarW){adjustSide(-n*83);return;}
+        if(horizontal || held(VK_SHIFT)){setOffsets(offsetY,offsetX+n*(horizontal?75:-75));return;}
+        setOffsets(offsetY-n*104,offsetX);
+    }else{
+        homeY=clamp(homeY-n*69,0.,max(0.,double(homeHeight-homeBody.height())));redraw();
+    }
+}
+void App::track(){
+    if(!hwnd)return;
+    if(!tracking){
+        TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};
+        TrackMouseEvent(&track);tracking=true;
+    }
+    KillTimer(hwnd,1);tipReady=false;
+    if(drag==Drag::None)SetTimer(hwnd,1,570,nullptr);
+}
+void App::pointer(Point p){
+    auto prev=mouse;mouse=p;
+    if(p.x==prev.x && p.y==prev.y)return;
+    track();
+    if(drag==Drag::Pan && doc)setOffsets(offsetY-(p.y-lastPoint.y),offsetX-(p.x-lastPoint.x));
+    else if(drag==Drag::Text && doc){
+        Point inside{clamp(p.x,viewport.l+1,viewport.r-1),clamp(p.y,viewport.t+1,viewport.b-1)};
+        auto c=hitText(inside,false);
+        if(c.valid() && (selection.active || fabsf(p.x-pressedAt.x)+fabsf(p.y-pressedAt.y)>3)){
+            selection.end=c;selection.active=true;
+        }
+        if(hwnd){
+            if(!viewport.has(p))SetTimer(hwnd,5,25,nullptr);
+            else KillTimer(hwnd,5);
+        }
+    }else if(drag==Drag::Rail && doc)setOffsets(scrolls[0].position(p.y,dragGrip),offsetX);
+    else if(drag==Drag::Horizontal && doc)setOffsets(offsetY,float(scrolls[3].position(p.x,dragGrip,true)));
+    else if(drag==Drag::Sidebar)sidebarY=scrolls[1].position(p.y,dragGrip);
+    else if(drag==Drag::Recent)homeY=scrolls[2].position(p.y,dragGrip);
+    lastPoint=p;
+    if(drag!=Drag::None || !doc || !viewport.has(prev) || !viewport.has(p) ||
+       hit(prev).act!=Action::None || hit(p).act!=Action::None || hitLink(prev) || hitLink(p) ||
+       popup!=Popup::None || down.act!=Action::None)redraw();
+}
+void App::press(Point p,int button,bool twice){
+    tipReady=false;mouse=p;pressedAt=p;lastPoint=p;
+    if(busy)return;
+    if(popup!=Popup::None && !popupRect.has(p)){
+        if(menu(popup))setPopup(Popup::None);
+        return;
+    }
+    if(popup==Popup::None)clearFocus();
+    Hit h=hit(p);
+    if(button==2){
+        if(popup!=Popup::None){if(menu(popup))setPopup(Popup::None);return;}
+        if(doc && viewport.has(p)){popupAt=p;setPopup(Popup::Text);}
+        return;
+    }
+    if(button==1 && !h.enabled)return;
+    if(interactive())SetCapture(hwnd);
+    down=h;
+    if(h.act!=Action::None && button==1){
+        int rail=-1;
+        if(h.act==Action::VerticalRail)rail=0;
+        if(h.act==Action::SideRail)rail=1;
+        if(h.act==Action::HistoryRail)rail=2;
+        if(h.act==Action::HorizontalRail)rail=3;
+        if(rail>=0){
+            const auto &s=scrolls[rail];
+            bool horizontal=rail==3;
+            float pos=horizontal?p.x:p.y;
+            float a=horizontal?s.thumb.l:s.thumb.t,b=horizontal?s.thumb.r:s.thumb.b;
+            if(pos>=a && pos<=b)dragGrip=pos-a;
+            else{
+                dragGrip=(b-a)/2;
+                auto offset=s.position(pos,dragGrip,horizontal);
+                if(rail==0)setOffsets(offset,offsetX);
+                if(rail==1)sidebarY=offset;
+                if(rail==2)homeY=offset;
+                if(rail==3)setOffsets(offsetY,float(offset));
+            }
+            drag=rail==0?Drag::Rail:rail==1?Drag::Sidebar:rail==2?Drag::Recent:Drag::Horizontal;
+        }
+    }else if(doc && viewport.has(p) && popup==Popup::None){
+        if(panMode || button==3)drag=Drag::Pan;
+        else if(twice && chooseWord(p))drag=Drag::None;
+        else{
+            selection={};
+            auto c=hitText(p,true);
+            if(c.valid()){selection.start=selection.end=c;drag=Drag::Text;}
+        }
+    }
+    redraw();
+}
+void App::release(Point p,int button){
+    if(button==2 || busy)return;
+    auto mode=drag;
+    auto pressed=down;
+    drag=Drag::None;down={};mouse=p;
+    if(hwnd){
+        KillTimer(hwnd,5);
+        if(interactive() && GetCapture()==hwnd)ReleaseCapture();
+    }
+    if(button==1 && mode==Drag::None && pressed.act!=Action::None && pressed.hot(p)){
+        doAction(pressed.act,pressed.arg);
+    }else if(button==1 && doc && mode!=Drag::Pan && pressed.act==Action::None &&
+             popup==Popup::None && !selection.active && fabsf(p.x-pressedAt.x)+fabsf(p.y-pressedAt.y)<4){
+        if(auto link=hitLink(p)){
+            if(link->page>=0)jump(link->page);
+            else{uri=link->uri;setPopup(Popup::External);}
+        }
+    }
+    redraw();
+}
+LRESULT CALLBACK App::windowProcedure(HWND w,UINT msg,WPARAM wp,LPARAM lp){
+    auto app=reinterpret_cast<App*>(GetWindowLongPtrW(w,GWLP_USERDATA));
+    if(msg==WM_NCCREATE){
+        app=reinterpret_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        app->hwnd=w;
+        SetWindowLongPtrW(w,GWLP_USERDATA,LONG_PTR(app));
+    }
+    if(!app)return DefWindowProcW(w,msg,wp,lp);
+    try{return app->handle(msg,wp,lp);}
+    catch(...){
+        if(msg==WM_CREATE)return -1;
+        if(msg==WM_PAINT)ValidateRect(w,nullptr);
+        PostMessageW(w,WM_CLOSE,0,0);return 0;
+    }
+}
+LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
+    auto p=[&](){return Point{GET_X_LPARAM(lp)/dpi,GET_Y_LPARAM(lp)/dpi};};
+    switch(msg){
+    case WM_CREATE:init(hwnd);buildWindowTitle();return 0;
+    case WM_ERASEBKGND:return 1;
+    case WM_PAINT:{
+        PAINTSTRUCT ps{};BeginPaint(hwnd,&ps);
+        try{paint();}catch(...){EndPaint(hwnd,&ps);throw;}
+        EndPaint(hwnd,&ps);return 0;
+    }
+    case ReadyMessage:if(worker)collect();return 0;
+    case WM_DPICHANGED:{
+        auto rc=reinterpret_cast<RECT*>(lp);
+        float scale=HIWORD(wp)/96.f;
+        resize(wpx,hpx,scale);
+        SetWindowPos(hwnd,nullptr,rc->left,rc->top,rc->right-rc->left,rc->bottom-rc->top,
+                     SWP_NOACTIVATE|SWP_NOZORDER);
+        return 0;
+    }
+    case WM_SIZE:
+        if(wp!=SIZE_MINIMIZED)resize(LOWORD(lp),HIWORD(lp),GetDpiForWindow(hwnd)/96.f);
+        return 0;
+    case WM_GETMINMAXINFO:{
+        auto mm=reinterpret_cast<MINMAXINFO*>(lp);
+        float s=GetDpiForWindow(hwnd)/96.f;
+        mm->ptMinTrackSize={LONG(795*s),LONG(541*s)};return 0;
+    }
+    case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:{
+        HDC dc=reinterpret_cast<HDC>(wp);
+        auto win=[](Color c){return RGB(c>>16,(c>>8)&255,c&255);};
+        SetTextColor(dc,win(colors.ink));SetBkColor(dc,win(colors.panel));return LRESULT(editBrush);
+    }
+    case WM_COMMAND:
+        if(LOWORD(wp)>=editBase && LOWORD(wp)<editBase+3 && HIWORD(wp)==EN_CHANGE)
+            editChanged(LOWORD(wp)-editBase);
+        return 0;
+    case WM_KEYDOWN:case WM_SYSKEYDOWN:
+        if(key(UINT(wp),held(VK_CONTROL),held(VK_SHIFT),held(VK_MENU)))return 0;
+        break;
+    case WM_DROPFILES:drop(HDROP(wp));return 0;
+    case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:press(p(),1,msg==WM_LBUTTONDBLCLK);return 0;
+    case WM_RBUTTONDOWN:press(p(),2);return 0;
+    case WM_MBUTTONDOWN:press(p(),3);return 0;
+    case WM_LBUTTONUP:release(p(),1);return 0;
+    case WM_RBUTTONUP:release(p(),2);return 0;
+    case WM_MBUTTONUP:release(p(),3);return 0;
+    case WM_XBUTTONUP:if(GET_XBUTTON_WPARAM(wp)==XBUTTON1)restoreJump();return TRUE;
+    case WM_MOUSEMOVE:pointer(p());return 0;
+    case WM_MOUSELEAVE:
+        mouse={-1,-1};tracking=false;tipReady=false;KillTimer(hwnd,1);redraw();return 0;
+    case WM_CAPTURECHANGED:drag=Drag::None;down={};KillTimer(hwnd,5);redraw();return 0;
+    case WM_MOUSEHWHEEL:case WM_MOUSEWHEEL:{
+        POINT screen{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd,&screen);mouse={screen.x/dpi,screen.y/dpi};
+        wheel(float(GET_WHEEL_DELTA_WPARAM(wp))/WHEEL_DELTA,msg==WM_MOUSEHWHEEL);return 0;
+    }
+    case WM_SETCURSOR:
+        if(quietNative)return TRUE;
+        if(LOWORD(lp)==HTCLIENT){
+            auto h=hit(mouse);
+            auto cursor=IDC_ARROW;
+            if(busy)cursor=IDC_APPSTARTING;
+            else if(h.enabled && h.act!=Action::None)cursor=IDC_HAND;
+            else if(doc && viewport.has(mouse) && popup==Popup::None){
+                if(drag==Drag::Pan)cursor=IDC_SIZEALL;
+                else if(panMode || hitLink(mouse))cursor=IDC_HAND;
+                else if(hitText(mouse,true).valid())cursor=IDC_IBEAM;
+            }
+            SetCursor(LoadCursorW(nullptr,cursor));return TRUE;
+        }
+        break;
+    case WM_TIMER:
+        switch(wp){
+        case 1:KillTimer(hwnd,1);tipReady=true;redraw();break;
+        case 2:KillTimer(hwnd,2);infoTip.clear();redraw();break;
+        case 3:save();break;
+        case 4:KillTimer(hwnd,4);if(tab==Tab::Search)find(getEntry(Edit::Search));break;
+        case 5:
+            if(drag==Drag::Text && doc){
+                Point p=mouse;
+                float delta=p.y<viewport.t?p.y-viewport.t:p.y>viewport.b?p.y-viewport.b:0;
+                if(delta){
+                    setOffsets(offsetY+clamp(delta,-38.f,38.f),offsetX);
+                    auto c=hitText({clamp(p.x,viewport.l+1,viewport.r-1),clamp(p.y,viewport.t+1,viewport.b-1)},false);
+                    if(c.valid()){selection.end=c;selection.active=true;}
+                }
+            }else KillTimer(hwnd,5);
+            break;
+        }
+        return 0;
+    case WM_ACTIVATE:
+        if(LOWORD(wp)==WA_INACTIVE && menu(popup))setPopup(Popup::None);
+        if(LOWORD(wp)==WA_INACTIVE && savePending)save();
+        break;
+    case WM_CLOSE:
+        if(ready)save();
+        DestroyWindow(hwnd);return 0;
+    case WM_ENDSESSION:if(wp && ready)save();return 0;
+    case WM_DESTROY:
+        ready=false;
+        if(!quietNative)PostQuitMessage(0);
+        return 0;
+    case WM_NCDESTROY:SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);break;
+    }
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
+HWND App::createMainWindow(HINSTANCE instance){
+    WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);
+    wc.hInstance=instance;wc.lpszClassName=className;wc.style=CS_DBLCLKS|CS_HREDRAW|CS_VREDRAW;
+    wc.lpfnWndProc=windowProcedure;
+    wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(101));
+    wc.hIconSm=HICON(LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,
+                              GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED));
+    wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    if(!RegisterClassExW(&wc))return nullptr;
+    constexpr DWORD style=WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN;
+    if(quietNative)
+        return CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,className,L"EXReader",style,
+            0,0,1180,770,nullptr,nullptr,instance,this);
+    RECT area{};SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0);
+    float s=GetDpiForSystem()/96.f;
+    int w=min(int(area.right-area.left),max(int(795*s),min(int(1380*s),int((area.right-area.left)*.91f))));
+    int h=min(int(area.bottom-area.top),max(int(541*s),min(int(924*s),int((area.bottom-area.top)*.913f))));
+    return CreateWindowExW(WS_EX_APPWINDOW,className,L"EXReader",style,
+        area.left+(area.right-area.left-w)/2,area.top+(area.bottom-area.top-h)/2,w,h,
+        nullptr,nullptr,instance,this);
+}
+int App::run(HINSTANCE instance,const fs::path &openPath){
+    if(testing || quietNative)return 71;
+    HWND created=createMainWindow(instance);
+    if(!created)return 72;
+    ShowWindow(created,SW_SHOWNORMAL);UpdateWindow(created);
+    if(!openPath.empty())open(openPath);
+    MSG msg{};
+    while(GetMessageW(&msg,nullptr,0,0)>0){
+        TranslateMessage(&msg);DispatchMessageW(&msg);
+    }
+    return int(msg.wParam);
+}
+} // namespace desk

@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include "drawing.h"
+#include <shellapi.h>
+#include <chrono>
+
+namespace desk {
+enum class Zoom : int { Free=0, Page=1, Width=2 };
+enum class Tab : int { Pages, Outline, Marks, Search };
+enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External, Text, Clear, Forget };
+enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent };
+enum class Edit { Page, Search, Password };
+enum class Action {
+    None,Home,Open,Guide,Close,SwitchTheme,Keys,More,About,Recent,Remove,Clear,SaveHistory,
+    Sidebar,Prev,Next,Page,ZoomIn,ZoomOut,ZoomList,ZoomValue,FitWidth,FitPage,Rotate,
+    Bookmark,Hand,Fullscreen,Properties,Search,SearchInput,SearchClear,SearchExit,PrevMatch,NextMatch,
+    PickMatch,PickTab,PickPage,DropMark,Restore,Copy,SelectAll,Confirm,Cancel,Password,Reveal,Retry,
+    VerticalRail,SideRail,HistoryRail,HorizontalRail,ConfirmURI
+};
+struct Hit {
+    Rect rect;
+    Action act=Action::None;
+    wstring tip;
+    int arg=0;
+    bool enabled=true;
+    bool hot(Point p)const{return enabled && rect.has(p);}
+};
+struct Record {
+    fs::path path;
+    int page=0,pages=0,rotation=0;
+    float fraction=.5f,ratio=1,pan=.5f;
+    Zoom zoom=Zoom::Page;
+    u64 size=0,stamp=0;
+    std::set<int> marks;
+};
+class Settings {
+    fs::path base;
+public:
+    explicit Settings(fs::path folder):base(std::move(folder)){}
+    bool dark=false,sidebar=true,remember=true;
+    vector<Record> items;
+    void load();
+    bool save()const;
+    void update(const Record &r);
+    int index(const fs::path &path) const;
+};
+struct LayoutPage {double top=0;float w=0,h=0,scale=1;};
+struct ViewAnchor {
+    int page=-1;
+    float x=.5f,y=.5f;
+};
+struct CachedImage {
+    Bitmap bitmap;
+    u64 stamp=0,cost=0;
+    exr_status error=EXR_OK;
+    bool nonwhite=false;
+};
+struct CachedText {
+    shared_ptr<PageText> text;
+    u64 stamp=0;
+    exr_status error=EXR_OK;
+};
+struct Caret {
+    int page=-1,idx=-1;
+    bool valid() const {return page>=0 && idx>=0;}
+    auto operator<=>(const Caret &) const=default;
+};
+struct Selection {
+    Caret start,end;
+    bool active=false;
+};
+struct Scroll {
+    Rect rail{},thumb{};
+    double offset=0,total=0,available=0;
+    double limit() const {return max(0.,total-available);}
+    double position(float mouse,float grip,bool horizontal=false) const;
+};
+struct UndoPosition {
+    double y;float x;int page;
+};
+
+class App {
+    HWND hwnd=nullptr;
+    HWND edits[3]{};
+    HFONT editFont=nullptr;
+    HBRUSH editBrush=nullptr;
+    bool testing=false,quietNative=false,savePending=false,suppressEdit=false;
+    fs::path testChoice;
+    bool interactive()const{return hwnd && !testing && !quietNative;}
+    bool ready=false;
+    std::unique_ptr<Worker> worker;
+    Settings settings;
+    Draw d;
+    Palette colors;
+    fs::path guide;
+    u64 generation=0,findToken=0,frame=0;
+    int wpx=0,hpx=0;
+    float W=0,H=0,dpi=1;
+    int current=0,markedForDeletion=-1;
+    shared_ptr<Book> doc;
+    Record record;
+    vector<LayoutPage> pages;
+    double totalHeight=0,offsetY=0;
+    float widest=0,offsetX=0;
+    float sidebarW=0;
+    bool visibleSidebar=false;
+    Rect viewport{},sideBody{},homeBody{},popupRect{};
+    Rect pageEdit{},searchEdit{},passwordEdit{};
+    Point popupAt{},mouse{-1,-1},pressedAt{},lastPoint{};
+    bool tracking=false,tipReady=false;
+    Hit down{};
+    Drag drag=Drag::None;
+    float dragGrip=0;
+    double sidebarY=0,homeY=0,sidebarHeight=0,homeHeight=0;
+    std::array<Scroll,4> scrolls{};
+    bool busy=false,fullscreen=false,panMode=false,needMark=false;
+    fs::path opening;
+    wstring lastError,infoTip,uri,query;
+    u64 noticeUntil=0;
+    Tab tab=Tab::Pages;
+    Tab priorTab=Tab::Pages;
+    Popup popup=Popup::None;
+    bool wrongPass=false,reveal=false;
+    int failedCode=0;
+    int activeMatch=-1,matchScan=0,matchSkipped=0;
+    bool searching=false,matchCapped=false,findPending=false;
+    vector<Match> matches;
+    vector<UndoPosition> jumps;
+    Selection selection;
+    vector<Hit> hits;
+    std::map<Key,CachedImage> images;
+    std::map<int,int> tileEdges;
+    std::map<int,CachedText> texts;
+    std::set<Key> inView;
+    vector<Key> urgent,render,thumbs,prefetch;
+    vector<Rect> marksOnScreen;
+    DWORD savedStyle=0;
+    WINDOWPLACEMENT savedPlacement{};
+    int editSelection=-1;
+    bool focusRequested=false;
+    bool sidebarWasOpen=true;
+    int thumbnailFocus=-1;
+    // Core reader state and viewport transformations.
+    HWND createMainWindow(HINSTANCE instance);
+    void init(HWND w);
+    void resize(int width,int height,float scale);
+    void redraw();
+    void queueSave();
+    void remember();
+    void save();
+    void resetDisplay();
+    void open(const fs::path &path,const wstring &password={});
+    void opened(shared_ptr<Book> b);
+    void closeBook();
+    void collect();
+    void schedule();
+    void forgetImages();
+    void trim();
+    void recompute();
+    ViewAnchor anchor(Point p) const;
+    void reflow(Point at,ViewAnchor preserve);
+    void reflow();
+    float zoomFor(const Paper &p) const;
+    float actualRatio() const;
+    void zoom(Zoom mode,float ratio,Point at);
+    void zoomBy(int dir,Point at);
+    void rotate();
+    void setOffsets(double y,float x,bool forceSide=false);
+    void jump(int page,bool keep=true);
+    void restoreJump();
+    int pageAt(double y) const;
+    int visibleFirst() const;
+    Rect paperRect(int page)const;
+    Point paperPoint(int page,Point screen)const;
+    Point screenPoint(int page,Point native)const;
+    Point center()const{return {viewport.cx(),viewport.cy()};}
+    void sideFocus();
+    void adjustSide(double amount);
+    void toggleSide(bool force=false);
+    void chooseTab(Tab next);
+    void bookmark(int page);
+    void beginSearch();
+    void find(const wstring &needle);
+    void endSearch();
+    void goMatch(int index,bool move=true);
+    void focusMatch();
+    void clearSelection();
+    std::optional<Range> selected(int page)const;
+    Caret hitText(Point point,bool precise)const;
+    const Link* hitLink(Point point)const;
+    wstring copiedText()const;
+    void copy();
+    void selectAll();
+    bool chooseWord(Point at);
+    void setPopup(Popup p);
+    void notice(const wstring &text,unsigned ms=2500);
+    void selectFile();
+    void enterFull();
+    void toggleTheme();
+    void clearFocus();
+    void requestEdit(Edit edit);
+    void editChanged(int index);
+    void commitEdit(int index,bool backwards=false);
+    void setEntry(Edit which,const wstring &value);
+    wstring getEntry(Edit which)const;
+    void syncEdits();
+    void fontEdits();
+    void wheel(float steps,bool horizontal);
+    void pointer(Point p);
+    void press(Point p,int button,bool twice=false);
+    void release(Point p,int button);
+    void doAction(Action act,int arg=0);
+    bool key(UINT vk,bool ctrl,bool shift,bool alt,int edit=-1);
+    void drop(HDROP files);
+    void sendURI();
+    Hit hit(Point p)const;
+    void track();
+    // Rendering. All coordinates in the interface are device-independent.
+    void paint();
+    void home();
+    void toolbar();
+    void sidebar();
+    void canvas();
+    void footer();
+    void thumbnails();
+    void textOverlay(int i,Rect r,float scale);
+    void pageImage(int i,Rect r);
+    void paintPopup();
+    void notification();
+    void guideArt(Rect r,bool night);
+    void addHit(Rect r,Action a,const wstring &tip={},int arg=0,bool enable=true);
+    void control(Rect r,Icon icon,Action a,const wstring &tip={},bool selected=false,bool enable=true,
+                 int arg=0,float iconSize=20);
+    void action(Rect r,const wstring &s,Icon icon,Action a,bool primary=false,int arg=0);
+    void menuRow(Rect r,Icon icon,const wstring &s,const wstring &hint,Action a,int arg=0,bool enable=true);
+    void scrollBar(int which,Rect track,double offset,double total,double available);
+    void paintThumb(int i,Rect r);
+    void hotkeys(Rect r);
+    void hint();
+    void buildWindowTitle();
+    bool highlight(Rect r)const;
+    bool primaryDown(Rect r)const{return r.has(pressedAt) && down.act!=Action::None && r.has(mouse);}
+    CachedImage* want(const Key &key,vector<Key> &list);
+    void arrangeOverlay();
+    void drawImage(const CachedImage *img,Rect bounds,int angle,float alpha=1);
+    void recoverTarget();
+    static LRESULT CALLBACK editProcedure(HWND,UINT,WPARAM,LPARAM,UINT_PTR,DWORD_PTR);
+    LRESULT handle(UINT,WPARAM,LPARAM);
+    static LRESULT CALLBACK windowProcedure(HWND,UINT,WPARAM,LPARAM);
+    // Headless acceptance uses the production renderer and input handlers.
+    bool settle(unsigned timeout=20000);
+    void shot(const fs::path &out);
+    void checkNative(const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
+    void checkTiles(const fs::path &out,const fs::path &fixtures,const fs::path &sample,int page,
+                    std::ostream &log,const std::function<void(bool,const string&)> &check);
+public:
+    App(fs::path stateDirectory,bool headless=false);
+    ~App();
+    int run(HINSTANCE instance,const fs::path &openPath);
+    int selfTest(const fs::path &folder,const vector<fs::path> &inputs,bool createIcon,const fs::path &fixtures,
+                 const fs::path &sample,int page);
+};
+} // namespace desk

@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <exr/pdf.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <tuple>
+#include <vector>
+
+namespace desk {
+namespace fs = std::filesystem;
+using std::vector;
+using std::wstring;
+using std::string;
+using std::size_t;
+using std::min;
+using std::max;
+using std::clamp;
+using std::to_wstring;
+using std::make_shared;
+using std::shared_ptr;
+using u64 = std::uint64_t;
+using uchar = unsigned char;
+constexpr UINT ReadyMessage = WM_APP+4;
+
+fs::path applicationRoot();
+wstring fromUTF8(const char *s);
+wstring fromUTF8(const char *s,size_t count);
+string utf8(const wstring &s);
+wstring oneLine(wstring s, size_t limit=180);
+wstring folded(wstring s);
+struct Format { const wchar_t *ext; exr_format kind; int icon; };
+inline constexpr Format formats[]={
+    {L".pdf",EXR_PDF,102},
+    {L".epub",EXR_EPUB,103},
+    {L".docx",EXR_DOCX,104},
+    {L".ppt",EXR_PPT,105},
+    {L".pptx",EXR_PPTX,106},
+    {L".cbz",EXR_CBZ,107},
+    {L".txt",EXR_TXT,108},
+    {L".rtf",EXR_RTF,109},
+    {L".htm",EXR_HTML,110},
+    {L".html",EXR_HTML,111},
+    {L".xhtml",EXR_HTML,112},
+    {L".fb2",EXR_FB2,113},
+    {L".fbz",EXR_FB2,114},
+    {L".zip",EXR_FB2,115},
+    {L".mobi",EXR_MOBI,116},
+    {L".prc",EXR_MOBI,117},
+    {L".azw",EXR_MOBI,118},
+    {L".azw3",EXR_MOBI,119},
+    {L".kf8",EXR_MOBI,120},
+};
+inline const Format* formatOf(const fs::path &path){
+    const auto ext=folded(path.extension().wstring());
+    for(const auto &item:formats)if(ext==item.ext)return &item;
+    return nullptr;
+}
+inline bool supported(const fs::path &path){return formatOf(path)!=nullptr;}
+inline bool isFixed(exr_format f){
+    return f==EXR_PDF || f==EXR_CBZ || f==EXR_PPT || f==EXR_PPTX;
+}
+wstring sizeString(u64 n);
+wstring messageFor(exr_status error);
+wstring shortTitle(const fs::path &path);
+
+struct Point { float x=0,y=0; };
+struct Rect {
+    float l=0,t=0,r=0,b=0;
+    float width() const {return r-l;}
+    float height() const {return b-t;}
+    float cx() const {return (l+r)/2;}
+    float cy() const {return (t+b)/2;}
+    bool has(Point p) const {return p.x>=l && p.x<r && p.y>=t && p.y<b;}
+    bool intersects(Rect a) const {return a.r>l && a.l<r && a.b>t && a.t<b;}
+    Rect pad(float x,float y) const {return {l+x,t+y,r-x,b-y};}
+    Rect offset(float x,float y) const {return {l+x,t+y,r+x,b+y};}
+};
+inline Rect box(float x,float y,float w,float h){return {x,y,x+w,y+h};}
+struct Paper {
+    double width=595,height=842;
+    std::array<double,6> matrix{1,0,0,1,0,0};
+    wstring label;
+    bool usable=true;
+    float w(int rotation) const { return float(rotation%2 ? height : width); }
+    float h(int rotation) const { return float(rotation%2 ? width : height); }
+    // Render and hit-test in the same already-cropped, unit-scale viewport.
+    Point toPage(double x,double y) const {
+        auto &m=matrix;
+        return {float(m[0]*x+m[2]*y+m[4]),float(m[1]*x+m[3]*y+m[5])};
+    }
+    Point rotate(Point p,int angle) const;
+    Point inverse(Point p,int angle) const;
+};
+struct Chapter { wstring title; int page=-1,depth=0; };
+struct Book {
+    fs::path path;
+    exr_format kind=EXR_PDF;
+    wstring title;
+    u64 bytes=0,stamp=0;
+    bool locked=false,canCopy=true;
+    int fontCount=0;
+    vector<Paper> pages;
+    vector<Chapter> chapters;
+    int total() const {return int(pages.size());}
+};
+struct Glyph {
+    Rect area;
+    int start=0,end=0;
+    std::array<Point,4> points;
+};
+struct Link {Rect area; int page=-1; wstring uri;};
+struct Range {
+    int start=0,end=0;
+    bool overlaps(const Glyph &g) const {return g.end>start && g.start<end;}
+};
+struct Match : Range {int page=0; wstring snippet;};
+struct PageText {
+    wstring plain;
+    vector<Glyph> glyphs;
+    vector<Link> links;
+    size_t memory() const;
+    int nearest(Point p,bool exact) const;
+    Range word(int glyph) const;
+    vector<Match> find(int page,const wstring &needle,size_t limit) const;
+};
+
+enum class Work { Paint, Thumb, Text };
+struct Key {
+    Work type=Work::Paint;
+    int page=0,width=0,x=0,y=0,w=0,h=0;
+    auto operator<=>(const Key &) const=default;
+};
+struct Pixels {
+    unsigned width=0,height=0;
+    vector<uchar> bytes; // premultiplied BGRA
+};
+enum class Event { Opened, Failed, Rendered, Extracted, Matches, Closed };
+struct Result {
+    Event event=Event::Failed;
+    u64 generation=0,search=0;
+    exr_status code=EXR_OK;
+    Key key;
+    shared_ptr<Book> book;
+    shared_ptr<PageText> text;
+    Pixels image;
+    vector<Match> matches;
+    int scanned=0,unreadable=0,smallerEdge=0;
+    bool complete=false,capped=false;
+};
+class Document;
+class Fonts;
+
+// One worker owns every EXReader object. Replacing the desired render list
+// cancels work for offscreen pages. Only bounded results can await the UI.
+class Worker {
+    struct OpenRequest {
+        fs::path path;
+        string password;
+        u64 generation;
+    };
+    struct Query {wstring text;int page=0,hits=0,skipped=0;u64 token=0;};
+    std::mutex gate;
+    std::condition_variable cv;
+    HWND window;
+    std::optional<OpenRequest> next;
+    vector<Key> desired;
+    std::optional<Key> current;
+    std::deque<Result> results;
+    Query query;
+    bool stopping=false;
+    std::atomic<bool> interrupt{false};
+    u64 generation=0;
+    std::thread thread;
+    void run();
+    void wake();
+public:
+    explicit Worker(HWND notify);
+    Worker(const Worker&)=delete;
+    Worker &operator=(const Worker&)=delete;
+    ~Worker();
+    u64 open(const fs::path &path,const wstring &password=L"");
+    void request(vector<Key> jobs);
+    void search(const wstring &text,u64 token);
+    std::deque<Result> take();
+    bool wait(unsigned ms);
+};
+} // namespace desk
