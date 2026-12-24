@@ -315,15 +315,167 @@ if [ "$FOUND_LIB" -ne 1 ]; then
   echo "no libexreader dylib found in $PREFIX/lib" >&2
   exit 1
 fi
-otool -L "$EXE" > "$OUTPUT/otool.txt"
-if grep -F "$ROOT" "$OUTPUT/otool.txt" >/dev/null 2>&1; then
-  echo "binary contains an absolute build path" >&2
-  exit 1
-fi
-if ! grep -q "libexreader" "$OUTPUT/otool.txt"; then
-  echo "binary does not link the EXReader runtime" >&2
-  exit 1
-fi
+check_macho_paths() {
+  local bin="$1"
+  local require_runtime="$2"
+  local label="$3"
+  local otool_l="$OUTPUT/otool-${label}.txt"
+  local otool_load="$OUTPUT/otool-load-${label}.txt"
+  local deps_file="$OUTPUT/otool-deps-${label}.txt"
+  local rpaths_file="$OUTPUT/otool-rpaths-${label}.txt"
+
+  otool -arch all -L "$bin" > "$otool_l"
+  # Only inspect indented load-command entries; otool -L prints unindented
+  # absolute filename headers (including per-architecture headers).
+  awk '
+    /^[[:space:]]+/ {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/ \(compatibility version.*/, "", line)
+      print line
+    }
+  ' "$otool_l" > "$deps_file"
+  if [ ! -s "$deps_file" ]; then
+    echo "no dynamic library load commands found in $bin" >&2
+    exit 1
+  fi
+
+  local forbidden="" dep="" base=""
+  for forbidden in "$ROOT" "$PREFIX" "$OUTPUT"; do
+    if [ -n "$forbidden" ] && grep -F -- "$forbidden" "$deps_file" >/dev/null 2>&1; then
+      echo "binary dependency contains an absolute build path ($forbidden): $bin" >&2
+      grep -F -- "$forbidden" "$deps_file" >&2 || true
+      exit 1
+    fi
+  done
+
+  while IFS= read -r dep; do
+    [ -n "$dep" ] || continue
+    case "$dep" in
+      @rpath/*|@executable_path/*|@loader_path/*|/System/Library/*|/usr/lib/*) ;;
+      *)
+        echo "binary contains a disallowed dynamic library path in $bin: $dep" >&2
+        exit 1
+        ;;
+    esac
+  done < "$deps_file"
+
+  otool -arch all -l "$bin" > "$otool_load"
+  awk '
+    /^[^[:space:]].*:$/ { in_rpath = 0; next }
+    $1 == "cmd" { in_rpath = ($2 == "LC_RPATH"); next }
+    in_rpath && $1 == "path" {
+      line = $0
+      sub(/^[[:space:]]*path[[:space:]]+/, "", line)
+      sub(/ \(offset [0-9]+\)[[:space:]]*$/, "", line)
+      print line
+      in_rpath = 0
+    }
+  ' "$otool_load" > "$rpaths_file"
+  local rpath=""
+  while IFS= read -r rpath; do
+    [ -n "$rpath" ] || continue
+    for forbidden in "$ROOT" "$PREFIX" "$OUTPUT"; do
+      if [ -n "$forbidden" ] && printf '%s\n' "$rpath" | grep -F -- "$forbidden" >/dev/null 2>&1; then
+        echo "binary LC_RPATH contains an absolute build path ($forbidden): $bin ($rpath)" >&2
+        exit 1
+      fi
+    done
+    case "$rpath" in
+      @rpath/*|@executable_path/*|@loader_path/*|/System/Library/*|/usr/lib/*) ;;
+      *)
+        echo "binary contains a disallowed LC_RPATH in $bin: $rpath" >&2
+        exit 1
+        ;;
+    esac
+  done < "$rpaths_file"
+
+  local slice_count=0
+  slice_count="$(grep -c '^[^[:space:]].*:$' "$otool_l" || true)"
+  if [ "$slice_count" -eq 0 ]; then
+    echo "unable to detect architecture slice headers in otool output for $bin" >&2
+    exit 1
+  fi
+
+  if [ "$require_runtime" = "1" ]; then
+    if [ "$slice_count" -lt "${#ARCH_LIST[@]}" ]; then
+      echo "expected ${#ARCH_LIST[@]} architecture slice(s) in $bin, found $slice_count" >&2
+      exit 1
+    fi
+    local exr_slices=0 rpath_slices=0
+    exr_slices="$(awk '
+      /^[^[:space:]].*:$/ { seen = 0; next }
+      /^[[:space:]]+.*libexreader/ { if (!seen) { count++; seen = 1 } }
+      END { print count + 0 }
+    ' "$otool_l")"
+    if [ "$exr_slices" -ne "$slice_count" ]; then
+      echo "expected libexreader dependency in all $slice_count slice(s) of $bin, found $exr_slices" >&2
+      exit 1
+    fi
+    rpath_slices="$(awk -v expected="$RPATH" '
+      /^[^[:space:]].*:$/ { seen = 0; in_rpath = 0; next }
+      $1 == "cmd" { in_rpath = ($2 == "LC_RPATH"); next }
+      in_rpath && $1 == "path" {
+        line = $0
+        sub(/^[[:space:]]*path[[:space:]]+/, "", line)
+        sub(/ \(offset [0-9]+\)[[:space:]]*$/, "", line)
+        if (line == expected && !seen) { count++; seen = 1 }
+        in_rpath = 0
+      }
+      END { print count + 0 }
+    ' "$otool_load")"
+    if [ "$rpath_slices" -ne "$slice_count" ]; then
+      echo "expected LC_RPATH $RPATH in all $slice_count slice(s) of $bin, found $rpath_slices" >&2
+      exit 1
+    fi
+    local exr_dep=""
+    while IFS= read -r exr_dep; do
+      [ -n "$exr_dep" ] || continue
+      base="$(basename "$exr_dep")"
+      if [ ! -f "$FW/$base" ]; then
+        echo "linked runtime library missing from bundle Frameworks: $exr_dep ($FW/$base)" >&2
+        exit 1
+      fi
+    done <<EOF
+$(grep 'libexreader' "$deps_file" | sort -u || true)
+EOF
+  else
+    local id_out="$OUTPUT/otool-id-${label}.txt"
+    local id_path=""
+    local id_count=0
+    otool -arch all -D "$bin" > "$id_out"
+    while IFS= read -r id_path; do
+      [ -n "$id_path" ] || continue
+      id_count=$((id_count + 1))
+      case "$id_path" in
+        @rpath/*|@executable_path/*|@loader_path/*) ;;
+        *)
+          echo "embedded dylib install name must be relative (@rpath/@loader_path/@executable_path): $bin ($id_path)" >&2
+          exit 1
+          ;;
+      esac
+      for forbidden in "$ROOT" "$PREFIX" "$OUTPUT"; do
+        if [ -n "$forbidden" ] && printf '%s\n' "$id_path" | grep -F -- "$forbidden" >/dev/null 2>&1; then
+          echo "embedded dylib install name contains build path ($forbidden): $bin ($id_path)" >&2
+          exit 1
+        fi
+      done
+    done <<EOF
+$(grep -v '^[^[:space:]].*:$' "$id_out" || true)
+EOF
+    if [ "$id_count" -ne "$slice_count" ]; then
+      echo "expected $slice_count LC_ID_DYLIB install name(s) in $bin, found $id_count" >&2
+      exit 1
+    fi
+  fi
+}
+
+check_macho_paths "$EXE" 1 "app"
+cp "$OUTPUT/otool-app.txt" "$OUTPUT/otool.txt"
+for library in "$FW"/libexreader*.dylib*; do
+  [ -f "$library" ] || continue
+  check_macho_paths "$library" 0 "$(basename "$library")"
+done
 
 echo "==> signing and verifying"
 SIGN_NOTE=""

@@ -66,10 +66,19 @@ build_sdk_and_modules() {
   local platform_flags=("$@")
   local sdk_extra=()
   if [ "$label" = "macos-x86_64" ]; then
-    # Xcode 16.4 macOS SDK math.h declares _Float16 prototypes that fail on x86_64
-    # when libwebp SIMD probes/flags alter SSE settings. Keep WebP enabled using
-    # portable C decoding on x86_64 without changing SDK sources or formats.
-    sdk_extra+=("-DWEBP_ENABLE_SIMD=OFF")
+    # Keep WebP SIMD detection native on x86_64. Passing WEBP_ENABLE_SIMD=OFF
+    # makes libwebp v1.5.0 cmake/cpu.cmake add -mno-sse2, which breaks Xcode 16.4
+    # macOS SDK math.h (_Float16 requires baseline SSE2 on x86_64).
+    local x86_cflags="${CFLAGS:-}"
+    if [ -n "$x86_cflags" ]; then
+      x86_cflags="$x86_cflags -msse2"
+    else
+      x86_cflags="-msse2"
+    fi
+    sdk_extra+=(
+      "-DWEBP_ENABLE_SIMD=ON"
+      "-DCMAKE_C_FLAGS=$x86_cflags"
+    )
   fi
 
   mkdir -p "$arch_prefix" "$arch_build"
@@ -92,6 +101,21 @@ build_sdk_and_modules() {
     sdk_cmd+=("${sdk_extra[@]}")
   fi
   "${sdk_cmd[@]}"
+  if [ "$label" = "macos-x86_64" ]; then
+    local bad_sse2="" webp_cfg=""
+    bad_sse2="$(find "$arch_build/sdk" -type f \( -name 'flags.make' -o -name 'build.make' -o -name 'build.ninja' \) \
+      -exec grep -l -E '(^|[^[:alnum:]_-])-mno-sse2([^[:alnum:]_-]|$)' {} + 2>/dev/null | head -n 5 || true)"
+    if [ -n "$bad_sse2" ]; then
+      echo "macos-x86_64 build flags contain -mno-sse2 (breaks Xcode 16.4 math.h _Float16):" >&2
+      echo "$bad_sse2" >&2
+      exit 1
+    fi
+    webp_cfg="$(find "$arch_build/sdk" -path '*libwebp*' -name 'config.h' -print -quit 2>/dev/null || true)"
+    if [ -n "$webp_cfg" ] && [ -f "$webp_cfg" ]; then
+      echo "==> libwebp SIMD config ($webp_cfg):"
+      grep -E 'WEBP_HAVE_(SSE2|SSE41|AVX2|NEON)|HAVE_SSE2' "$webp_cfg" || true
+    fi
+  fi
   cmake --build "$arch_build/sdk" --parallel 4
   cmake --install "$arch_build/sdk"
 
