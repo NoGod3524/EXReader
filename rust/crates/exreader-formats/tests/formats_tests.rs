@@ -535,6 +535,90 @@ fn epub_fixtures_navigation_rtl_security_and_validation() {
 }
 
 #[test]
+fn xml_metadata_text_counts_each_text_node_once_and_keeps_creator_entries() {
+    let sample = open(fixtures_dir().join("sample.epub")).expect("open sample.epub");
+    assert_eq!(sample.title(), "Native EPUB");
+    let sample_titles: Vec<&str> = sample
+        .metadata()
+        .iter()
+        .filter(|entry| entry.key == "http://purl.org/dc/terms/title")
+        .map(|entry| entry.value.as_str())
+        .collect();
+    assert_eq!(sample_titles, ["Native EPUB"]);
+
+    // EPUB 3 nav mixed inline markup must remain a single label.
+    let nav = open(fixtures_dir().join("navigation-epub3.epub")).expect("open navigation fixture");
+    assert_eq!(nav.title(), "Navigation fixture");
+    let toc = nav.toc();
+    assert_eq!(toc[0].title, "First & chapter");
+    assert!(toc.iter().any(|entry| entry.title == "Group"));
+    assert!(
+        nav.metadata()
+            .iter()
+            .all(|entry| entry.value != "Navigation fixtureNavigation fixture")
+    );
+
+    // Mixed inline markup, comments, and intentional word repetition in OPF metadata.
+    let opf = br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Native <em>EPUB</em> EPUB<!--not text--></dc:title><dc:creator>Alice <span>Writer</span></dc:creator><dc:creator>Bob</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>"#;
+    let chapter = br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Body</p></body></html>"#;
+    let epub = make_epub(&[("OPS/book.opf", opf), ("OPS/c.xhtml", chapter)]);
+    let doc = parse_epub(&epub).expect("parse mixed metadata epub");
+    assert_eq!(doc.title(), "Native EPUB EPUB");
+    let titles: Vec<&str> = doc
+        .metadata()
+        .iter()
+        .filter(|entry| entry.key == "http://purl.org/dc/terms/title")
+        .map(|entry| entry.value.as_str())
+        .collect();
+    assert_eq!(titles, ["Native EPUB EPUB"]);
+    let creators: Vec<&str> = doc
+        .metadata()
+        .iter()
+        .filter(|entry| entry.key == "http://purl.org/dc/terms/creator")
+        .map(|entry| entry.value.as_str())
+        .collect();
+    assert_eq!(creators, ["Alice Writer", "Bob"]);
+    assert_eq!(doc.language(), Some("en"));
+
+    // FB2 book-title uses the DOM raw-text walk; repeated words stay intact once.
+    let fb2 = br#"<?xml version="1.0" encoding="UTF-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><book-title>Native <emphasis>FB2</emphasis> FB2</book-title><lang>en</lang></title-info></description><body><section><p>Body text.</p></section></body></FictionBook>"#;
+    let fb = parse_fb2(fb2).expect("parse mixed metadata fb2");
+    assert_eq!(fb.title(), "Native FB2 FB2");
+    let fb_titles: Vec<&str> = fb
+        .metadata()
+        .iter()
+        .filter(|entry| entry.key == "http://purl.org/dc/terms/title")
+        .map(|entry| entry.value.as_str())
+        .collect();
+    assert_eq!(fb_titles, ["Native FB2 FB2"]);
+    assert_eq!(fb.language(), Some("en"));
+
+    // DOCX core.xml title/creator extraction uses the same DOM text walk once per entry.
+    let document_xml = br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p></w:body></w:document>"#;
+    let core_xml = br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Native <span>DOCX</span> DOCX</dc:title><dc:creator>Alice</dc:creator><dc:creator>Bob</dc:creator><dc:language>en</dc:language></cp:coreProperties>"#;
+    let docx = build_zip(&[
+        ("word/document.xml", document_xml, CompressionMethod::Stored),
+        ("docProps/core.xml", core_xml, CompressionMethod::Stored),
+    ]);
+    let docx_doc = parse_docx(&docx).expect("parse mixed metadata docx");
+    assert_eq!(docx_doc.title(), "Native DOCX DOCX");
+    let docx_titles: Vec<&str> = docx_doc
+        .metadata()
+        .iter()
+        .filter(|entry| entry.key == "http://purl.org/dc/terms/title")
+        .map(|entry| entry.value.as_str())
+        .collect();
+    assert_eq!(docx_titles, ["Native DOCX DOCX"]);
+    let docx_creators: Vec<&str> = docx_doc
+        .metadata()
+        .iter()
+        .filter(|entry| entry.key == "http://purl.org/dc/terms/creator")
+        .map(|entry| entry.value.as_str())
+        .collect();
+    assert_eq!(docx_creators, ["Alice", "Bob"]);
+}
+
+#[test]
 fn epub_media_elements_duration_probes_and_smil_overlays() {
     let wav = make_wav_1s();
     let mp4 = make_mp4_12500ms();

@@ -279,7 +279,7 @@ fn normalize_xmp_key(ns: &str, local: &str) -> Result<String> {
 
 fn collect_text(node: Node<'_, '_>) -> Result<String> {
     let mut out = String::new();
-    for child in node.children() {
+    for child in node.descendants().filter(Node::is_text) {
         if let Some(t) = child.text() {
             if out.len() + t.len() > Limits::MAX_METADATA_VALUE_BYTES {
                 return Err(Error::limit("XMP literal exceeds 64 KiB"));

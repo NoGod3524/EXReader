@@ -6,6 +6,7 @@ members = [
     "crates/exreader-formats",
     "crates/exreader-reflow",
     "crates/exreader-fixed",
+    "crates/exreader-library",
     "crates/exreader",
     "crates/exreader-cli",
 ]
@@ -45,6 +46,7 @@ exreader-pdf = { path = "crates/exreader-pdf" }
 exreader-formats = { path = "crates/exreader-formats" }
 exreader-reflow = { path = "crates/exreader-reflow" }
 exreader-fixed = { path = "crates/exreader-fixed" }
+exreader-library = { path = "crates/exreader-library" }
 exreader = { path = "crates/exreader" }
 
 der = { version = "0.7", default-features = false, features = ["std", "oid"] }
@@ -67,6 +69,7 @@ p521 = { version = "0.13", default-features = false, features = ["ecdsa", "std"]
 png = "0.18"
 roxmltree = "0.21"
 rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 scraper = { version = "0.26", default-features = false, features = ["errors"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

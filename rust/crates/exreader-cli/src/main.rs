@@ -71,6 +71,10 @@ enum Command {
     PdfSignatures(PdfSignaturesArgs),
     /// Read XFA datasets, layout fields, or write calculated dataset updates.
     PdfXfa(PdfXfaArgs),
+    /// Manage a native SQLite bookshelf (import, metadata, progress, notes, backup).
+    Library(LibraryArgs),
+    /// Manage a standalone FTS5 full-text index.
+    TextIndex(TextIndexArgs),
 }
 
 #[derive(Args)]
@@ -701,6 +705,8 @@ fn run() -> Result<()> {
         Command::PdfOcg(args) => cmd_pdf_ocg(&args),
         Command::PdfSignatures(args) => cmd_pdf_signatures(&args),
         Command::PdfXfa(args) => cmd_pdf_xfa(&args),
+        Command::Library(args) => cmd_library(&args),
+        Command::TextIndex(args) => cmd_text_index(&args),
     }
 }
 
@@ -3415,6 +3421,810 @@ fn cmd_pdf_xfa(args: &PdfXfaArgs) -> Result<()> {
                 write_xfa(&input, &changes, options.as_ref(), None)?
             };
             write_revision(&args.file, &args.output, &output)
+        }
+    }
+}
+
+#[derive(Args)]
+struct LibraryArgs {
+    #[command(subcommand)]
+    command: LibraryCommand,
+}
+
+#[derive(Subcommand)]
+enum LibraryCommand {
+    /// Import a book file into a library database.
+    Import {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Book file to import.
+        file: PathBuf,
+        /// Override format detection (`txt`, `html`, `fb2`, `epub`, `docx`, `rtf`, `mobi`, `pdf`, `cbz`, `ppt`, `pptx`).
+        #[arg(long)]
+        format: Option<String>,
+        /// Explicit title override.
+        #[arg(long)]
+        title: Option<String>,
+        /// Reuse the oldest exact duplicate instead of inserting a new row.
+        #[arg(long)]
+        unique: bool,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List library books, optionally filtered by title/author/tags.
+    Books {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Substring filter (SQL wildcard characters are escaped).
+        #[arg(long)]
+        query: Option<String>,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update book metadata or reading position.
+    Update {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Book row ID.
+        id: i64,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        author: Option<String>,
+        #[arg(long)]
+        tags: Option<String>,
+        #[arg(long)]
+        favorite: Option<i32>,
+        #[arg(long)]
+        status: Option<i32>,
+        #[arg(long)]
+        position: Option<usize>,
+    },
+    /// Delete a book from the library.
+    Delete {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Book row ID.
+        id: i64,
+    },
+    /// Extract stored original bytes or quick-access cover.
+    Blob {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Book row ID.
+        id: i64,
+        /// Read the cover column instead of the original source.
+        #[arg(long)]
+        cover: bool,
+        /// Write bytes to this file instead of reporting the byte length.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Replace the quick-access cover from a file (at most 8 MiB).
+    Cover {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Book row ID.
+        id: i64,
+        /// Cover image file.
+        file: PathBuf,
+    },
+    /// Show or update reflow reading progress.
+    Progress {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Book row ID.
+        book_id: i64,
+        /// Save a point selector at this UTF-8 byte offset.
+        #[arg(long)]
+        set: Option<usize>,
+        #[arg(long)]
+        prefix: Option<String>,
+        #[arg(long)]
+        suffix: Option<String>,
+        #[arg(long)]
+        chapter: Option<String>,
+        /// Remove the stored selector while retaining numeric position.
+        #[arg(long)]
+        clear: bool,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List, add, update, or remove reflow notes.
+    Notes {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Book row ID.
+        book_id: i64,
+        /// Add/re-range a note with START:END byte range.
+        #[arg(long)]
+        add: Option<String>,
+        /// Update an existing note ID (with --add for re-range or alone for comment edit).
+        #[arg(long)]
+        update_id: Option<i64>,
+        /// Note comment text.
+        #[arg(long)]
+        text: Option<String>,
+        /// Remove a note by ID.
+        #[arg(long)]
+        remove: Option<i64>,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save fixed-page reading progress.
+    FixedProgress {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Book row ID.
+        book_id: i64,
+        /// Zero-based page index.
+        page: usize,
+    },
+    /// Show EPUB storage mode information.
+    EpubInfo {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Book row ID.
+        id: i64,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a SQLite backup using VACUUM INTO.
+    Backup {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Destination backup path (must not already exist).
+        path: PathBuf,
+    },
+    /// Save an audio resume checkpoint.
+    AudioResume {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Host-chosen audio key.
+        key: String,
+        #[arg(long)]
+        track: String,
+        #[arg(long)]
+        offset_ms: u64,
+        #[arg(long, default_value_t = 1.0)]
+        rate: f64,
+    },
+    /// Read an audio resume checkpoint.
+    AudioResumeGet {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Host-chosen audio key.
+        key: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add or update an audio bookmark.
+    AudioBookmark {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Host-chosen audio key.
+        key: String,
+        #[arg(long)]
+        id: Option<i64>,
+        #[arg(long, default_value = "")]
+        label: String,
+        #[arg(long)]
+        track: String,
+        #[arg(long)]
+        offset_ms: u64,
+        #[arg(long, default_value_t = 1.0)]
+        rate: f64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List audio bookmarks for one audio key.
+    AudioBookmarks {
+        /// SQLite library database path.
+        db: PathBuf,
+        /// Host-chosen audio key.
+        key: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Args)]
+struct TextIndexArgs {
+    #[command(subcommand)]
+    command: TextIndexCommand,
+}
+
+#[derive(Subcommand)]
+enum TextIndexCommand {
+    /// Report FTS5 availability.
+    Info {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Atomically replace one indexed part from a file.
+    Put {
+        /// SQLite text index database path.
+        db: PathBuf,
+        /// Host source identifier.
+        source: String,
+        /// Host part identifier (empty string allowed).
+        part: String,
+        /// UTF-8 text file to index.
+        file: PathBuf,
+    },
+    /// Remove one part, or all parts when --part is omitted.
+    Remove {
+        /// SQLite text index database path.
+        db: PathBuf,
+        /// Host source identifier.
+        source: String,
+        #[arg(long)]
+        part: Option<String>,
+    },
+    /// Atomically replace all parts of a source from PART=FILE arguments.
+    Replace {
+        /// SQLite text index database path.
+        db: PathBuf,
+        /// Host source identifier.
+        source: String,
+        /// One or more PART=FILE items (pass an empty list to clear the source).
+        parts: Vec<String>,
+    },
+    /// Run a literal substring query.
+    Query {
+        /// SQLite text index database path.
+        db: PathBuf,
+        /// Literal UTF-8 query string.
+        query: String,
+        /// Restrict results to one source identifier.
+        #[arg(long)]
+        source: Option<String>,
+        /// Emit JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn library_path(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| Error::argument("Library path is not valid UTF-8"))
+}
+
+fn library_format_from_str(value: &str) -> Result<Format> {
+    match value.to_ascii_lowercase().as_str() {
+        "txt" | "text" => Ok(Format::Txt),
+        "html" | "htm" | "xhtml" => Ok(Format::Html),
+        "fb2" | "fbz" => Ok(Format::Fb2),
+        "epub" => Ok(Format::Epub),
+        "docx" => Ok(Format::Docx),
+        "rtf" => Ok(Format::Rtf),
+        "mobi" | "azw" | "azw3" | "prc" | "kf8" => Ok(Format::Mobi),
+        "pdf" => Ok(Format::Pdf),
+        "cbz" => Ok(Format::Cbz),
+        "ppt" => Ok(Format::Ppt),
+        "pptx" => Ok(Format::Pptx),
+        _ => Err(Error::argument(format!(
+            "Unsupported library format: {value}"
+        ))),
+    }
+}
+
+fn library_format_from_path(path: &Path) -> Result<Format> {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| Error::argument("Cannot detect library format; pass --format"))?;
+    library_format_from_str(ext)
+}
+
+fn print_cli_json(value: &serde_json::Value) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|error| Error::argument(format!("JSON encoding failed: {error}")))?;
+    println!("{text}");
+    Ok(())
+}
+
+fn book_to_json(book: &exreader::Book) -> serde_json::Value {
+    serde_json::json!({
+        "id": book.id,
+        "format": book.format.as_str(),
+        "title": book.title,
+        "author": book.author,
+        "tags": book.tags,
+        "favorite": book.favorite,
+        "status": book.status,
+        "position": book.position,
+    })
+}
+
+fn audio_checkpoint_to_json(checkpoint: &exreader::AudioCheckpoint) -> serde_json::Value {
+    serde_json::json!({
+        "track_id": checkpoint.track_id,
+        "offset_ms": checkpoint.offset_ms,
+        "rate": checkpoint.rate,
+    })
+}
+
+fn cmd_library(args: &LibraryArgs) -> Result<()> {
+    match &args.command {
+        LibraryCommand::Import {
+            db,
+            file,
+            format,
+            title,
+            unique,
+            json,
+        } => {
+            let format = match format {
+                Some(value) => library_format_from_str(value)?,
+                None => library_format_from_path(file)?,
+            };
+            let library = exreader::Library::open(library_path(db)?)?;
+            let (id, created) = if matches!(format, Format::Pdf | Format::Epub | Format::Cbz) {
+                if *unique {
+                    library.import_file_unique(format, file, title.as_deref(), None)?
+                } else {
+                    (
+                        library.import_file(format, file, title.as_deref(), None)?,
+                        true,
+                    )
+                }
+            } else {
+                let bytes = read_limited_input(file)?;
+                if *unique {
+                    library.import_unique(format, &bytes, title.as_deref())?
+                } else {
+                    (library.import(format, &bytes, title.as_deref())?, true)
+                }
+            };
+            if *json {
+                print_cli_json(&serde_json::json!({
+                    "id": id,
+                    "created": created,
+                    "format": format.as_str(),
+                }))?;
+            } else {
+                println!(
+                    "id={id} created={} format={}",
+                    i32::from(created),
+                    format.as_str()
+                );
+            }
+            Ok(())
+        }
+        LibraryCommand::Books { db, query, json } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            let books = library.books(query.as_deref())?;
+            if *json {
+                let rows: Vec<_> = books.iter().map(book_to_json).collect();
+                print_cli_json(&serde_json::Value::Array(rows))
+            } else {
+                for book in &books {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        book.id,
+                        book.format.as_str(),
+                        book.position,
+                        book.title,
+                        book.author
+                    );
+                }
+                Ok(())
+            }
+        }
+        LibraryCommand::Update {
+            db,
+            id,
+            title,
+            author,
+            tags,
+            favorite,
+            status,
+            position,
+        } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            let mut book = library
+                .books(None)?
+                .into_iter()
+                .find(|book| book.id == *id)
+                .ok_or_else(|| Error::argument("Book missing"))?;
+            if let Some(title) = title {
+                book.title.clone_from(title);
+            }
+            if let Some(author) = author {
+                book.author.clone_from(author);
+            }
+            if let Some(tags) = tags {
+                book.tags.clone_from(tags);
+            }
+            if let Some(favorite) = favorite {
+                book.favorite = *favorite;
+            }
+            if let Some(status) = status {
+                book.status = *status;
+            }
+            if let Some(position) = position {
+                book.position = *position;
+            }
+            library.update(&book)?;
+            println!("updated id={id}");
+            Ok(())
+        }
+        LibraryCommand::Delete { db, id } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            library.delete(*id)?;
+            println!("deleted id={id}");
+            Ok(())
+        }
+        LibraryCommand::Blob {
+            db,
+            id,
+            cover,
+            output,
+        } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            let bytes = library.blob(*id, *cover)?;
+            if let Some(output) = output {
+                std::fs::write(output, &bytes)
+                    .map_err(|error| Error::io(format!("Cannot write output: {error}")))?;
+                println!("wrote {} bytes", bytes.len());
+            } else {
+                println!("{}", bytes.len());
+            }
+            Ok(())
+        }
+        LibraryCommand::Cover { db, id, file } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            let bytes = read_limited_input(file)?;
+            library.cover(*id, Some(&bytes))?;
+            println!("cover updated id={id} bytes={}", bytes.len());
+            Ok(())
+        }
+        LibraryCommand::Progress {
+            db,
+            book_id,
+            set,
+            prefix,
+            suffix,
+            chapter,
+            clear,
+            json,
+        } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            if *clear {
+                library.clear_progress(*book_id)?;
+                println!("cleared book_id={book_id}");
+                return Ok(());
+            }
+            if let Some(offset) = set {
+                let anchor = exreader::core::anchor::Anchor {
+                    start: Some(*offset),
+                    end: Some(*offset),
+                    exact: Some(String::new()),
+                    prefix: prefix.clone(),
+                    suffix: suffix.clone(),
+                    chapter: chapter.clone(),
+                };
+                library.progress(*book_id, &anchor)?;
+                println!("saved book_id={book_id} position={offset}");
+                return Ok(());
+            }
+            let (anchor, state) = library.progress_get(*book_id)?;
+            let state_name = format!("{state:?}");
+            if *json {
+                print_cli_json(&serde_json::json!({
+                    "position": anchor.start,
+                    "state": state_name,
+                    "prefix": anchor.prefix,
+                    "suffix": anchor.suffix,
+                    "chapter": anchor.chapter,
+                }))
+            } else {
+                println!(
+                    "position={} state={}",
+                    anchor.start.unwrap_or(usize::MAX),
+                    state_name
+                );
+                Ok(())
+            }
+        }
+        LibraryCommand::Notes {
+            db,
+            book_id,
+            add,
+            update_id,
+            text,
+            remove,
+            json,
+        } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            if let Some(remove) = remove {
+                library.remove_note(*remove)?;
+                println!("removed id={remove}");
+                return Ok(());
+            }
+            if let Some(update_id) = update_id
+                && add.is_none()
+            {
+                let text = text
+                    .as_deref()
+                    .ok_or_else(|| Error::argument("--text is required with --update-id"))?;
+                library.note_text(*update_id, text)?;
+                println!("updated id={update_id}");
+                return Ok(());
+            }
+            if let Some(range) = add {
+                let (start, end) = parse_byte_range(range)?;
+                let text = text.clone().unwrap_or_default();
+                let note = exreader::Note {
+                    id: update_id.unwrap_or(0),
+                    book_id: *book_id,
+                    start,
+                    end,
+                    text,
+                    anchor: exreader::Anchor::default(),
+                };
+                let id = library.note(&note)?;
+                if *json {
+                    print_cli_json(&serde_json::json!({"id": id}))
+                } else {
+                    println!("note id={id}");
+                    Ok(())
+                }
+            } else {
+                let notes = library.notes(*book_id)?;
+                let rows: Vec<_> = notes
+                    .iter()
+                    .map(|note| {
+                        serde_json::json!({
+                            "id": note.id,
+                            "book_id": note.book_id,
+                            "start": note.start,
+                            "end": note.end,
+                            "text": note.text,
+                            "exact": note.anchor.exact,
+                            "prefix": note.anchor.prefix,
+                            "suffix": note.anchor.suffix,
+                            "chapter": note.anchor.chapter,
+                        })
+                    })
+                    .collect();
+                if *json {
+                    print_cli_json(&serde_json::Value::Array(rows))
+                } else {
+                    for note in &notes {
+                        println!("{}\t{}:{}\t{}", note.id, note.start, note.end, note.text);
+                    }
+                    Ok(())
+                }
+            }
+        }
+        LibraryCommand::FixedProgress { db, book_id, page } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            library.fixed_progress(*book_id, *page)?;
+            println!("saved book_id={book_id} page={page}");
+            Ok(())
+        }
+        LibraryCommand::EpubInfo { db, id, json } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            let info = library.epub_info_get(*id)?;
+            if *json {
+                print_cli_json(&serde_json::json!({
+                    "bounded_storage": info.bounded_storage,
+                    "global_extent_known": info.global_extent_known,
+                }))
+            } else {
+                println!(
+                    "bounded_storage={} global_extent_known={}",
+                    i32::from(info.bounded_storage),
+                    i32::from(info.global_extent_known)
+                );
+                Ok(())
+            }
+        }
+        LibraryCommand::Backup { db, path } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            library.backup(library_path(path)?)?;
+            println!("backup written");
+            Ok(())
+        }
+        LibraryCommand::AudioResume {
+            db,
+            key,
+            track,
+            offset_ms,
+            rate,
+        } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            library.audio_resume(
+                key,
+                &exreader::AudioCheckpoint {
+                    track_id: track.clone(),
+                    offset_ms: *offset_ms,
+                    rate: *rate,
+                },
+            )?;
+            println!("saved audio key={key}");
+            Ok(())
+        }
+        LibraryCommand::AudioResumeGet { db, key, json } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            let checkpoint = library.audio_resume_get(key)?;
+            if *json {
+                print_cli_json(&serde_json::json!({
+                    "found": checkpoint.is_some(),
+                    "position": checkpoint.as_ref().map(audio_checkpoint_to_json),
+                }))
+            } else {
+                if let Some(position) = checkpoint {
+                    println!(
+                        "{}\t{}\t{}",
+                        position.track_id, position.offset_ms, position.rate
+                    );
+                } else {
+                    println!("missing");
+                }
+                Ok(())
+            }
+        }
+        LibraryCommand::AudioBookmark {
+            db,
+            key,
+            id,
+            label,
+            track,
+            offset_ms,
+            rate,
+            json,
+        } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            let saved = library.audio_bookmark(
+                key,
+                &exreader::AudioBookmark {
+                    id: id.unwrap_or(0),
+                    label: label.clone(),
+                    position: exreader::AudioCheckpoint {
+                        track_id: track.clone(),
+                        offset_ms: *offset_ms,
+                        rate: *rate,
+                    },
+                },
+            )?;
+            if *json {
+                print_cli_json(&serde_json::json!({"id": saved}))
+            } else {
+                println!("bookmark id={saved}");
+                Ok(())
+            }
+        }
+        LibraryCommand::AudioBookmarks { db, key, json } => {
+            let library = exreader::Library::open(library_path(db)?)?;
+            let marks = library.audio_bookmarks(key)?;
+            if *json {
+                let rows: Vec<_> = marks
+                    .iter()
+                    .map(|mark| {
+                        serde_json::json!({
+                            "id": mark.id,
+                            "label": mark.label,
+                            "position": audio_checkpoint_to_json(&mark.position),
+                        })
+                    })
+                    .collect();
+                print_cli_json(&serde_json::Value::Array(rows))
+            } else {
+                for mark in &marks {
+                    println!(
+                        "{}\t{}\t{}\t{}",
+                        mark.id, mark.label, mark.position.track_id, mark.position.offset_ms
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn parse_byte_range(value: &str) -> Result<(usize, usize)> {
+    let (start, end) = value
+        .split_once(':')
+        .ok_or_else(|| Error::argument("Expected START:END byte range"))?;
+    let start = start
+        .parse::<usize>()
+        .map_err(|_| Error::argument("Invalid byte range start"))?;
+    let end = end
+        .parse::<usize>()
+        .map_err(|_| Error::argument("Invalid byte range end"))?;
+    Ok((start, end))
+}
+
+fn cmd_text_index(args: &TextIndexArgs) -> Result<()> {
+    use exreader::TextIndex as FtsIndex;
+    match &args.command {
+        TextIndexCommand::Info { json } => {
+            let available = FtsIndex::available();
+            if *json {
+                print_cli_json(&serde_json::json!({"available": available}))
+            } else {
+                println!("available={available}");
+                Ok(())
+            }
+        }
+        TextIndexCommand::Put {
+            db,
+            source,
+            part,
+            file,
+        } => {
+            let index = FtsIndex::open(library_path(db)?)?;
+            let bytes = std::fs::read(file)
+                .map_err(|error| Error::io(format!("Cannot read indexed file: {error}")))?;
+            index.put(source, part, &bytes, None)?;
+            println!("indexed source={source} part={part} bytes={}", bytes.len());
+            Ok(())
+        }
+        TextIndexCommand::Remove { db, source, part } => {
+            let index = FtsIndex::open(library_path(db)?)?;
+            index.remove(source, part.as_deref(), None)?;
+            println!("removed source={source}");
+            Ok(())
+        }
+        TextIndexCommand::Replace { db, source, parts } => {
+            let index = FtsIndex::open(library_path(db)?)?;
+            let mut items = Vec::new();
+            for item in parts {
+                let (part, file) = item
+                    .split_once('=')
+                    .ok_or_else(|| Error::argument("Expected PART=FILE"))?;
+                let bytes = std::fs::read(file)
+                    .map_err(|error| Error::io(format!("Cannot read indexed file: {error}")))?;
+                items.push((part.to_owned(), bytes));
+            }
+            index.replace(source, items.into_iter().map(Ok), None)?;
+            println!("replaced source={source} parts={}", parts.len());
+            Ok(())
+        }
+        TextIndexCommand::Query {
+            db,
+            query,
+            source,
+            json,
+        } => {
+            let index = FtsIndex::open(library_path(db)?)?;
+            let mut query = index.query(source.as_deref(), query.as_bytes(), None)?;
+            let mut hits = Vec::new();
+            while let Some(hit) = query.next_hit(None)? {
+                hits.push(hit);
+            }
+            drop(query);
+            if *json {
+                let rows: Vec<_> = hits
+                    .iter()
+                    .map(|hit| {
+                        serde_json::json!({
+                            "source": hit.source,
+                            "part": hit.part,
+                            "text": hit.text,
+                            "start": hit.start,
+                            "end": hit.end,
+                        })
+                    })
+                    .collect();
+                print_cli_json(&serde_json::Value::Array(rows))
+            } else {
+                for hit in &hits {
+                    println!(
+                        "{}\t{}\t{}:{}\t{}",
+                        hit.source, hit.part, hit.start, hit.end, hit.text
+                    );
+                }
+                Ok(())
+            }
         }
     }
 }

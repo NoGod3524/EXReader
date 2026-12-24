@@ -376,10 +376,14 @@ fn find_bytes_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|w| w.eq_ignore_ascii_case(needle))
 }
 
-/// Helper to read a child text content string from an XML element.
+/// Concatenate all descendant text nodes of an XML element in document order.
+///
+/// Only text nodes contribute content: unlike `Node::text()`, element and
+/// comment nodes are not treated as text, so each character is counted once
+/// while mixed inline content and intentional repetition are preserved.
 pub fn xml_child_text(node: XmlNode<'_, '_>) -> String {
     let mut out = String::new();
-    for ch in node.descendants() {
+    for ch in node.descendants().filter(XmlNode::is_text) {
         if let Some(t) = ch.text() {
             out.push_str(t);
         }

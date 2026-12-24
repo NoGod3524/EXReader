@@ -200,6 +200,10 @@ fn cli_reflow_info_text_search_links_and_unsupported_pdf_cmds() {
         let info: serde_json::Value = serde_json::from_slice(&out.stdout).expect("info json");
         assert_eq!(info["format"], expected_format, "{file}");
         assert!(info["text_bytes"].as_u64().unwrap() > 0, "{file}");
+        if file == "sample.epub" {
+            assert_eq!(info["title"], "Native EPUB");
+            assert_eq!(info["metadata"][0]["value"], "Native EPUB");
+        }
     }
 
     // text --json on utf16.txt

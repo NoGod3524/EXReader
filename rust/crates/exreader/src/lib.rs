@@ -106,3 +106,12 @@ pub use exreader_reflow::{
     toc_pages_entries, toc_pages_entry_at, toc_pages_entry_for_offset, toc_pages_label,
     validate_config,
 };
+
+#[cfg(feature = "library")]
+pub use exreader_library as library;
+#[cfg(feature = "library")]
+pub use exreader_library::{
+    AudioBookmark, AudioCheckpoint, Book, EpubInfo, EpubLocation, EpubNote, FixedNote, Library,
+    LibraryRelocation, Note, NoteRelocation, StoredFixed, StoredSource, TextHit, TextIndex,
+    TextQuery,
+};

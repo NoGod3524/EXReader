@@ -18,8 +18,14 @@ workspace = true
 [dependencies]
 clap.workspace = true
 exreader.workspace = true
+exreader-library = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 
+[features]
+default = ["library"]
+library = ["dep:exreader-library"]
+
 [dev-dependencies]
 png.workspace = true
+rusqlite.workspace = true

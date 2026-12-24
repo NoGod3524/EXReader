@@ -322,6 +322,27 @@ fn pdf_encoding_and_xmp_and_linearized() {
         b"<!DOCTYPE foo []><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"/>";
     assert_eq!(parse_xmp(bad_xmp, None).unwrap_err().status, Status::Format);
 
+    let mixed_xmp = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:v="urn:vendor:">
+  <rdf:Description rdf:about="">
+    <dc:title>Native XMP XMP</dc:title>
+    <dc:creator><rdf:Seq><rdf:li>Alice</rdf:li><rdf:li>Bob</rdf:li></rdf:Seq></dc:creator>
+    <dc:subject><rdf:Bag><rdf:li>One</rdf:li><rdf:li>One</rdf:li></rdf:Bag></dc:subject>
+    <v:note>Mixed <!--ignored-->text text</v:note>
+  </rdf:Description>
+</rdf:RDF>"#;
+    let mixed = parse_xmp(mixed_xmp, None).expect("mixed xmp parse");
+    let values = |key: &str| -> Vec<&str> {
+        mixed
+            .iter()
+            .filter(|entry| entry.key == key)
+            .map(|entry| entry.value.as_str())
+            .collect()
+    };
+    assert_eq!(values("http://purl.org/dc/terms/title"), ["Native XMP XMP"]);
+    assert_eq!(values("http://purl.org/dc/terms/creator"), ["Alice", "Bob"]);
+    assert_eq!(values("http://purl.org/dc/terms/subject"), ["One", "One"]);
+    assert_eq!(values("urn:vendor:note"), ["Mixed text text"]);
+
     let lin_bytes = b"%PDF-1.7\n1 0 obj\n<< /Linearized 1 /L 1234 /H [ 200 50 ] /O 5 /E 900 /N 3 /T 1100 /P 0 >>\nendobj\n";
     let lin = inspect_linearized(lin_bytes).expect("inspect linearized");
     assert!(lin.linearized);
