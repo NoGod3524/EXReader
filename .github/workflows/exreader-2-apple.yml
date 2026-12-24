@@ -1,0 +1,579 @@
+name: EXReader 2.0 Apple
+
+on:
+  push:
+    branches: [codex/desktop-2.0]
+    paths:
+      - 'apps/reader/apple2/**'
+      - 'apps/reader/clients2/**'
+      - 'apps/reader/store/**'
+      - 'apps/reader/revisions/**'
+      - 'apps/reader/commands/**'
+      - 'apps/reader/sync/**'
+      - 'apps/reader/session/**'
+      - 'apps/reader/reading-state/**'
+      - 'apps/reader/reading-commands/**'
+      - 'apps/reader/annotation-view/**'
+      - 'apps/reader/search/**'
+      - 'apps/reader/navigation/**'
+      - 'extras/webdav/**'
+      - 'extras/credentials/**'
+      - 'examples/apple/HostSDK.swift'
+      - 'examples/apple/HostCatalog.swift'
+      - 'examples/apple/HostSearch.swift'
+      - 'examples/apple/HostNavigation.swift'
+      - 'examples/apple/HostAccount.swift'
+      - 'examples/apple/SelectableText.swift'
+      - 'examples/apple/product/**'
+      - 'bindings/**'
+      - 'cmake/**'
+      - 'include/**'
+      - 'src/**'
+      - 'CMakeLists.txt'
+      - 'tests/fixtures/pdf-reader-text.pdf'
+      - 'tests/fixtures/pdf-pages.pdf'
+      - 'tests/fixtures/structure.epub'
+      - 'tests/fixtures/comic.cbz'
+      - 'tests/fixtures/sample.txt'
+      - '.github/workflows/exreader-2-apple.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exreader-2-apple-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  EXR_SDK_VERSION: '3.42.0'
+  EXR2_VERSION: '2.0.0'
+
+jobs:
+  portable:
+    name: Portable C++20 core tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Validate versions and Bash 3 syntax
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^#define EXR_SDK_VERSION "\([^"]*\)"/\1/p' include/exr/version.h | head -n 1)"
+          test "$version" = "$EXR_SDK_VERSION"
+          for script in apps/reader/apple2/scripts/*.sh; do
+            bash -n "$script"
+          done
+          echo "SDK $version and shell syntax checks passed"
+      - name: Build and run EXReader 2.0 portable C++20 tests
+        run: |
+          set -euo pipefail
+          mkdir -p build/apple2-portable
+          cmake -S apps/reader/clients2 -B build/apple2-portable/core -DCMAKE_BUILD_TYPE=Release \
+            2>&1 | tee build/apple2-portable/core-configure.log
+          cmake --build build/apple2-portable/core --parallel 4 \
+            2>&1 | tee build/apple2-portable/core-build.log
+          ctest --test-dir build/apple2-portable/core --output-on-failure \
+            2>&1 | tee build/apple2-portable/core-tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exreader-2-apple-core-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/apple2-portable/
+          if-no-files-found: warn
+          retention-days: 14
+
+  macos:
+    name: macOS native app, validation and package
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Record toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p build/apple2/logs
+          xcodebuild -version | tee build/apple2/logs/xcodebuild.txt
+          uname -a | tee build/apple2/logs/uname.txt
+          xcrun --sdk macosx --show-sdk-path | tee build/apple2/logs/macos-sdk-path.txt
+      - name: Prepare pinned fixtures and Noto CJK font
+        run: |
+          set -euo pipefail
+          bash apps/reader/apple2/scripts/prepare_assets.sh "$PWD/build/apple2/fixtures" "$PWD/build/apple2/font" \
+            2>&1 | tee build/apple2/logs/prepare-assets.log
+      - name: Build EXReader 3.42.0 SDK and product modules for macOS (universal)
+        run: |
+          set -euo pipefail
+          bash apps/reader/apple2/scripts/build_sdk_apple2.sh macos \
+            "$PWD/build/apple2/prefix-macos" "$PWD/build/apple2/sdk-build-macos" \
+            2>&1 | tee build/apple2/logs/sdk-macos.log
+      - name: Build native macOS EXReader 2.0 app
+        run: |
+          set -euo pipefail
+          bash apps/reader/apple2/scripts/build_apple2.sh \
+            --platform macos \
+            --prefix "$PWD/build/apple2/prefix-macos" \
+            --output "$PWD/build/apple2/macos" \
+            --archs "arm64 x86_64" \
+            --fixtures "$PWD/build/apple2/fixtures" \
+            --font "$PWD/build/apple2/font" \
+            --source-sha "$GITHUB_SHA" \
+            --version "$EXR2_VERSION" \
+            --build-number "$GITHUB_RUN_NUMBER" \
+            --entitlements "$PWD/apps/reader/apple2/Resources/EXReader2.entitlements" \
+            2>&1 | tee build/apple2/logs/build-macos.log
+      - name: Verify macOS bundle, signing, icons, resources and runtime
+        run: |
+          set -euo pipefail
+          app="$PWD/build/apple2/macos/EXReader2.app"
+          plutil -lint "$app/Contents/Info.plist"
+          lipo -info "$app/Contents/MacOS/EXReader2" | tee build/apple2/logs/macos-arch.txt
+          grep -q arm64 build/apple2/logs/macos-arch.txt
+          grep -q x86_64 build/apple2/logs/macos-arch.txt
+          codesign --verify --deep --strict "$app"
+          codesign -dv --verbose=2 "$app" > build/apple2/logs/macos-codesign.txt 2>&1 || true
+          codesign -d --entitlements :- "$app" > build/apple2/logs/macos-entitlements.plist 2>/dev/null
+          grep -q 'com.apple.security.app-sandbox' build/apple2/logs/macos-entitlements.plist
+          grep -q 'com.apple.security.files.user-selected.read-write' build/apple2/logs/macos-entitlements.plist
+          grep -q 'com.apple.security.network.client' build/apple2/logs/macos-entitlements.plist
+          otool -L "$app/Contents/MacOS/EXReader2" | tee build/apple2/logs/macos-otool.txt
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = "org.exreader.reader2"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :EXRSDKVersion' "$app/Contents/Info.plist")" = "3.42.0"
+          test -s "$app/Contents/Resources/Reader.otf"
+          test -s "$app/Contents/Resources/AppIcon.icns"
+          test -s "$app/Contents/Resources/reader-catalog-v1.sql"
+          test -s "$app/Contents/Resources/EXReader2-Guide.pdf"
+          test -s "$app/Contents/Resources/EXReader2-Story.epub"
+          test -d "$app/Contents/Resources/licenses"
+          test -f "$app/Contents/Resources/EXReader-LICENSE.txt"
+          test -f "$app/Contents/Resources/NotoSansCJK-OFL.txt"
+          test -f "$app/Contents/Frameworks/libexreader.dylib"
+          sums="$PWD/build/apple2/fixtures/SHA256SUMS.txt"
+          (cd "$app/Contents/Resources" && shasum -a 256 -c "$sums")
+          mkdir -p "$PWD/build/apple2/macos-zip-check"
+          ditto -x -k build/apple2/macos/dist/EXReader2-macOS-universal-adhoc.zip "$PWD/build/apple2/macos-zip-check"
+          test -x "$PWD/build/apple2/macos-zip-check/EXReader2.app/Contents/MacOS/EXReader2"
+      - name: Run real app validation on macOS
+        run: |
+          set -euo pipefail
+          bash apps/reader/apple2/scripts/run_macos_validation.sh \
+            "$PWD/build/apple2/macos/EXReader2.app" \
+            "$PWD/build/apple2/validation/macos" \
+            "$GITHUB_SHA" \
+            2>&1 | tee build/apple2/logs/macos-validation.log
+      - name: Collect macOS packages, reports and screenshots
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p build/apple2/artifacts/macos
+          if [ -d build/apple2/macos/dist ]; then
+            cp -R build/apple2/macos/dist/. build/apple2/artifacts/macos/
+          fi
+          if [ -d build/apple2/validation/macos ]; then
+            mkdir -p build/apple2/artifacts/macos/validation
+            cp -R build/apple2/validation/macos/. build/apple2/artifacts/macos/validation/
+          fi
+          if [ -d build/apple2/macos/EXReader2.app/Contents/Resources/licenses ]; then
+            cp -R build/apple2/macos/EXReader2.app/Contents/Resources/licenses build/apple2/artifacts/macos/licenses
+          fi
+          if [ -f build/apple2/macos/build.json ]; then
+            cp build/apple2/macos/build.json build/apple2/artifacts/macos/build.json
+          fi
+          if [ -f build/apple2/fixtures/SHA256SUMS.txt ]; then
+            cp build/apple2/fixtures/SHA256SUMS.txt build/apple2/artifacts/macos/FIXTURES-SHA256SUMS.txt
+          fi
+      - name: Reject private credentials in macOS artifacts
+        id: safety
+        if: always()
+        run: |
+          set -euo pipefail
+          bash apps/reader/apple2/scripts/check_artifact_safety.sh \
+            build/apple2/artifacts build/apple2/validation build/apple2/logs
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.safety.outcome == 'success'
+        with:
+          name: exreader-2-apple-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/apple2/artifacts/macos/
+            build/apple2/validation/macos/
+            build/apple2/logs/
+            build/apple2/fixtures/SHA256SUMS.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  ios-sdk:
+    name: EXReader SDK and products for iOS (${{ matrix.target }})
+    runs-on: macos-15
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [iphonesimulator, iphoneos]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build EXReader 3.42.0 SDK and product modules
+        run: |
+          set -euo pipefail
+          mkdir -p build/apple2/logs
+          bash apps/reader/apple2/scripts/build_sdk_apple2.sh '${{ matrix.target }}' \
+            "$PWD/build/apple2/prefix-${{ matrix.target }}" \
+            "$PWD/build/apple2/sdk-build-${{ matrix.target }}" \
+            2>&1 | tee "build/apple2/logs/sdk-${{ matrix.target }}.log"
+      - name: Verify installed SDK and product libraries
+        run: |
+          set -euo pipefail
+          prefix="$PWD/build/apple2/prefix-${{ matrix.target }}"
+          test -f "$prefix/include/exreader.h"
+          test -f "$prefix/include/exr/version.h"
+          test -f "$prefix/lib/libexreader.dylib"
+          test -f "$prefix/lib/libreader_catalog_sqlite.a"
+          test -f "$prefix/lib/libreader_search.a"
+          test -f "$prefix/lib/libreader_navigation.a"
+          test -d "$prefix/share/exreader/licenses"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exreader-2-apple-sdk-${{ matrix.target }}
+          path: build/apple2/prefix-${{ matrix.target }}/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  ios-test:
+    name: iOS Simulator app validation (${{ matrix.platform }})
+    needs: [portable, ios-sdk]
+    runs-on: macos-15
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [iphone, ipad]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: exreader-2-apple-sdk-iphonesimulator
+          path: build/apple2/sdk-sim
+      - name: Resolve installed simulator SDK prefix
+        run: |
+          set -euo pipefail
+          if [ -f build/apple2/sdk-sim/include/exreader.h ]; then
+            sdk_prefix="$PWD/build/apple2/sdk-sim"
+          else
+            header="$(find build/apple2/sdk-sim -path '*/include/exreader.h' -print -quit)"
+            test -n "$header"
+            sdk_prefix="$(cd "$(dirname "$header")/.." && pwd)"
+          fi
+          echo "SDK_SIM=$sdk_prefix" >> "$GITHUB_ENV"
+          echo "Using simulator SDK prefix: $sdk_prefix"
+      - name: Prepare pinned fixtures and Noto CJK font
+        run: |
+          set -euo pipefail
+          mkdir -p build/apple2/logs
+          bash apps/reader/apple2/scripts/prepare_assets.sh "$PWD/build/apple2/fixtures" "$PWD/build/apple2/font" \
+            2>&1 | tee build/apple2/logs/prepare-assets.log
+      - name: Build iOS Simulator EXReader 2.0 app
+        run: |
+          set -euo pipefail
+          sim_arch="$(uname -m)"
+          echo "SIM_ARCH=$sim_arch" >> "$GITHUB_ENV"
+          bash apps/reader/apple2/scripts/build_apple2.sh \
+            --platform simulator \
+            --prefix "$SDK_SIM" \
+            --output "$PWD/build/apple2/sim" \
+            --archs "$sim_arch" \
+            --fixtures "$PWD/build/apple2/fixtures" \
+            --font "$PWD/build/apple2/font" \
+            --source-sha "$GITHUB_SHA" \
+            --version "$EXR2_VERSION" \
+            --build-number "$GITHUB_RUN_NUMBER" \
+            2>&1 | tee "build/apple2/logs/build-simulator-${{ matrix.platform }}.log"
+      - name: Verify simulator bundle, icon catalog, resources and runtime
+        run: |
+          set -euo pipefail
+          app="$PWD/build/apple2/sim/EXReader2.app"
+          plutil -lint "$app/Info.plist"
+          lipo -info "$app/EXReader2" | tee "build/apple2/logs/simulator-arch-${{ matrix.platform }}.txt"
+          grep -q "$SIM_ARCH" "build/apple2/logs/simulator-arch-${{ matrix.platform }}.txt"
+          codesign --verify --deep --strict "$app"
+          otool -L "$app/EXReader2" | tee "build/apple2/logs/simulator-otool-${{ matrix.platform }}.txt"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "org.exreader.reader2"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$app/Info.plist")" = "AppIcon"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = "iPhoneSimulator"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :EXRSDKVersion' "$app/Info.plist")" = "3.42.0"
+          test -s "$app/Assets.car"
+          test -s "$app/Reader.otf"
+          test -s "$app/reader-catalog-v1.sql"
+          test -s "$app/EXReader2-Guide.pdf"
+          test -s "$app/EXReader2-Pages.pdf"
+          test -s "$app/EXReader2-Story.epub"
+          test -s "$app/EXReader2-Comic.cbz"
+          test -s "$app/EXReader2-Text.txt"
+          test -d "$app/licenses"
+          test -f "$app/EXReader-LICENSE.txt"
+          test -f "$app/NotoSansCJK-OFL.txt"
+          test -f "$app/PrivacyInfo.xcprivacy"
+          test -f "$app/Frameworks/libexreader.dylib"
+          sums="$PWD/build/apple2/fixtures/SHA256SUMS.txt"
+          (cd "$app" && shasum -a 256 -c "$sums")
+      - name: Run real app validation on booted ${{ matrix.platform }} simulator
+        run: |
+          set -euo pipefail
+          bash apps/reader/apple2/scripts/run_ios_validation.sh '${{ matrix.platform }}' \
+            "$PWD/build/apple2/sim/EXReader2.app" \
+            "$PWD/build/apple2/validation/${{ matrix.platform }}" \
+            "$GITHUB_SHA" \
+            2>&1 | tee "build/apple2/logs/ios-${{ matrix.platform }}-validation.log"
+      - name: Collect simulator app, reports and screenshots
+        if: always()
+        run: |
+          set -euo pipefail
+          platform='${{ matrix.platform }}'
+          mkdir -p "build/apple2/artifacts/$platform"
+          if [ -d build/apple2/validation/"$platform" ]; then
+            mkdir -p "build/apple2/artifacts/$platform/validation"
+            cp -R build/apple2/validation/"$platform"/. "build/apple2/artifacts/$platform/validation/"
+          fi
+          if [ -f build/apple2/fixtures/SHA256SUMS.txt ]; then
+            cp build/apple2/fixtures/SHA256SUMS.txt "build/apple2/artifacts/$platform/FIXTURES-SHA256SUMS.txt"
+          fi
+          if [ "$platform" = "iphone" ] && [ -d build/apple2/sim/EXReader2.app ]; then
+            mkdir -p "build/apple2/artifacts/$platform/simulator"
+            cp -R build/apple2/sim/EXReader2.app "build/apple2/artifacts/$platform/simulator/EXReader2.app"
+            if [ -d build/apple2/sim/dist ]; then
+              cp -R build/apple2/sim/dist/. "build/apple2/artifacts/$platform/"
+            fi
+            if [ -d build/apple2/sim/EXReader2.app/licenses ]; then
+              cp -R build/apple2/sim/EXReader2.app/licenses "build/apple2/artifacts/$platform/licenses"
+            fi
+          fi
+      - name: Reject private credentials in simulator artifacts
+        id: safety
+        if: always()
+        run: |
+          set -euo pipefail
+          bash apps/reader/apple2/scripts/check_artifact_safety.sh \
+            build/apple2/artifacts build/apple2/validation build/apple2/logs
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.safety.outcome == 'success'
+        with:
+          name: exreader-2-apple-ios-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/apple2/artifacts/${{ matrix.platform }}/
+            build/apple2/validation/${{ matrix.platform }}/
+            build/apple2/logs/
+            build/apple2/fixtures/SHA256SUMS.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  ios-device:
+    name: Unsigned iPhoneOS device archive
+    needs: [portable, ios-sdk]
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: exreader-2-apple-sdk-iphoneos
+          path: build/apple2/sdk-device
+      - name: Resolve installed device SDK prefix
+        run: |
+          set -euo pipefail
+          if [ -f build/apple2/sdk-device/include/exreader.h ]; then
+            sdk_prefix="$PWD/build/apple2/sdk-device"
+          else
+            header="$(find build/apple2/sdk-device -path '*/include/exreader.h' -print -quit)"
+            test -n "$header"
+            sdk_prefix="$(cd "$(dirname "$header")/.." && pwd)"
+          fi
+          echo "SDK_DEVICE=$sdk_prefix" >> "$GITHUB_ENV"
+          echo "Using device SDK prefix: $sdk_prefix"
+      - name: Prepare pinned fixtures and Noto CJK font
+        run: |
+          set -euo pipefail
+          mkdir -p build/apple2/logs
+          bash apps/reader/apple2/scripts/prepare_assets.sh "$PWD/build/apple2/fixtures" "$PWD/build/apple2/font" \
+            2>&1 | tee build/apple2/logs/prepare-assets.log
+      - name: Build generic arm64 iPhoneOS archive
+        run: |
+          set -euo pipefail
+          bash apps/reader/apple2/scripts/build_apple2.sh \
+            --platform iphoneos \
+            --prefix "$SDK_DEVICE" \
+            --output "$PWD/build/apple2/device" \
+            --archs arm64 \
+            --fixtures "$PWD/build/apple2/fixtures" \
+            --font "$PWD/build/apple2/font" \
+            --source-sha "$GITHUB_SHA" \
+            --version "$EXR2_VERSION" \
+            --build-number "$GITHUB_RUN_NUMBER" \
+            2>&1 | tee build/apple2/logs/build-iphoneos.log
+      - name: Verify unsigned device archive structure and metadata
+        run: |
+          set -euo pipefail
+          app="$PWD/build/apple2/device/EXReader2.app"
+          dist="$PWD/build/apple2/device/dist"
+          plutil -lint "$app/Info.plist"
+          lipo -info "$app/EXReader2" | tee build/apple2/logs/device-arch.txt
+          grep -q arm64 build/apple2/logs/device-arch.txt
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "org.exreader.reader2"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$app/Info.plist")" = "AppIcon"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleSupportedPlatforms:0' "$app/Info.plist")" = "iPhoneOS"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist")" = "15.0"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :EXRSDKVersion' "$app/Info.plist")" = "3.42.0"
+          test ! -d "$app/_CodeSignature"
+          otool -L "$app/EXReader2" | tee build/apple2/logs/device-otool.txt
+          grep -q libexreader build/apple2/logs/device-otool.txt
+          test -s "$dist/EXReader2-iOS-Device-unsigned.ipa"
+          test -s "$dist/EXReader2-iOS-Device-unsigned.xcarchive.zip"
+          unzip -l "$dist/EXReader2-iOS-Device-unsigned.ipa" | grep -q 'Payload/EXReader2.app/EXReader2'
+          unzip -l "$dist/EXReader2-iOS-Device-unsigned.xcarchive.zip" | grep -q 'Products/Applications/EXReader2.app/EXReader2'
+          test -s "$app/Assets.car"
+          test -s "$app/Reader.otf"
+          test -s "$app/reader-catalog-v1.sql"
+          sums="$PWD/build/apple2/fixtures/SHA256SUMS.txt"
+          (cd "$app" && shasum -a 256 -c "$sums")
+      - name: Collect unsigned device archive, checksums and licenses
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p build/apple2/artifacts/ios-device
+          if [ -d build/apple2/device/dist ]; then
+            cp -R build/apple2/device/dist/. build/apple2/artifacts/ios-device/
+          fi
+          if [ -f build/apple2/device/build.json ]; then
+            cp build/apple2/device/build.json build/apple2/artifacts/ios-device/build.json
+          fi
+          if [ -d build/apple2/device/EXReader2.app/licenses ]; then
+            cp -R build/apple2/device/EXReader2.app/licenses build/apple2/artifacts/ios-device/licenses
+          fi
+          if [ -f build/apple2/fixtures/SHA256SUMS.txt ]; then
+            cp build/apple2/fixtures/SHA256SUMS.txt build/apple2/artifacts/ios-device/FIXTURES-SHA256SUMS.txt
+          fi
+      - name: Reject private credentials in device artifacts
+        id: safety
+        if: always()
+        run: |
+          set -euo pipefail
+          bash apps/reader/apple2/scripts/check_artifact_safety.sh \
+            build/apple2/artifacts build/apple2/logs
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.safety.outcome == 'success'
+        with:
+          name: exreader-2-apple-ios-device-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/apple2/artifacts/ios-device/
+            build/apple2/logs/
+            build/apple2/fixtures/SHA256SUMS.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  finalize:
+    name: Bundle validated packages, checksums and reports
+    needs: [portable, macos, ios-test, ios-device]
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: exreader-2-apple-ios-iphone-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/bundle/iphone
+      - uses: actions/download-artifact@v4
+        with:
+          name: exreader-2-apple-ios-ipad-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/bundle/ipad
+      - uses: actions/download-artifact@v4
+        with:
+          name: exreader-2-apple-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/bundle/macos
+      - uses: actions/download-artifact@v4
+        with:
+          name: exreader-2-apple-ios-device-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/bundle/ios-device
+      - uses: actions/download-artifact@v4
+        with:
+          name: exreader-2-apple-core-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/bundle/core
+      - name: Assemble reports, packages, checksums and classification
+        run: |
+          set -euo pipefail
+          mkdir -p build/final/artifacts
+          for category in iphone ipad macos ios-device; do
+            mkdir -p "build/final/artifacts/$category"
+            if [ -d "build/bundle/$category/artifacts/$category" ]; then
+              cp -R "build/bundle/$category/artifacts/$category/." "build/final/artifacts/$category/"
+            fi
+            if [ -d "build/bundle/$category/logs" ]; then
+              mkdir -p "build/final/artifacts/$category/logs"
+              cp -R "build/bundle/$category/logs/." "build/final/artifacts/$category/logs/"
+            fi
+            if [ -f "build/bundle/$category/fixtures/SHA256SUMS.txt" ]; then
+              cp "build/bundle/$category/fixtures/SHA256SUMS.txt" "build/final/artifacts/$category/FIXTURES-SHA256SUMS.txt"
+            fi
+          done
+          mkdir -p build/final/artifacts/core
+          cp -R build/bundle/core/. build/final/artifacts/core/
+          bash apps/reader/apple2/scripts/check_artifact_safety.sh build/final/artifacts
+          (
+            cd build/final/artifacts
+            find . -type f \( -name '*.zip' -o -name '*.ipa' \) -exec shasum -a 256 {} + | sort > ../SHA256SUMS
+          )
+          test -s build/final/SHA256SUMS
+          cat > build/final/BUILD-CLASSIFICATION.txt <<'TXT'
+          EXReader 2.0 Apple CI build bundle
+          =================================
+          macOS:
+            - EXReader2-macOS-universal-adhoc.zip contains an arm64+x86_64 .app.
+            - Ad-hoc signed with App Sandbox/file-picker/network entitlements.
+            - Developer build for local testing; NOT Developer ID signed and NOT notarized.
+          iOS/iPadOS Simulator:
+            - EXReader2-iOS-Simulator-adhoc.zip and simulator/EXReader2.app contain the simulator build.
+            - Developer/test build for the matching Simulator architecture; NOT for physical devices or the App Store.
+          iOS/iPadOS Device:
+            - EXReader2-iOS-Device-unsigned.ipa and EXReader2-iOS-Device-unsigned.xcarchive.zip are unsigned,
+              generic arm64 archive outputs. The owner must sign with their own Apple Developer team,
+              certificate and provisioning profile before device installation or distribution.
+            - This bundle does NOT contain a signed App Store/enterprise build, credentials, key stores,
+              provisioning profiles or private keys.
+          Validation:
+            - Actual app validation ran on macOS and booted iPhone/iPad simulators; see
+              artifacts/{iphone,ipad,macos}/validation and their screenshots directories.
+            - Physical-device installation and App Store signing were not run in CI.
+          TXT
+          cat > build/final/BUILD-INDEX.txt <<'TXT'
+          EXReader 2.0 Apple build bundle index
+          ------------------------------------
+          Packages are under artifacts/<category>/ with SHA256SUMS entries relative to artifacts/.
+          Test reports, named PNG screenshots, fixture hashes, validation logs, build manifests,
+          bundled font OFL and third-party licenses are included in the category directories.
+          TXT
+          find build/final/artifacts -type f | sort >> build/final/BUILD-INDEX.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exreader-2-apple-complete-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/final/
+          if-no-files-found: error
+          retention-days: 30
