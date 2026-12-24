@@ -773,8 +773,10 @@ dependencies = [
  "encoding_rs",
  "exreader-core",
  "flate2",
+ "image",
  "roxmltree",
  "scraper",
+ "serde_json",
  "sevenz-rust2",
  "zip",
 ]

@@ -6,6 +6,7 @@
 //! `FB2`/`FBZ`, `EPUB` 2/3, `DOCX`, `RTF`, `MOBI`/`AZW`/`AZW3`/`PRC`/`KF8`).
 
 mod audio_cmd;
+mod edit_cmd;
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -79,6 +80,12 @@ enum Command {
     TextIndex(TextIndexArgs),
     /// Inspect, decode, time-stretch audio media or generate SSML chunks.
     Audio(audio_cmd::AudioArgs),
+    /// Export a reflow document to TXT, HTML, FB2, RTF, EPUB, DOCX, or HTML bundle.
+    Export(edit_cmd::ExportArgs),
+    /// Patch EPUB Dublin Core metadata and/or cover image into a separate file.
+    EpubMetadata(edit_cmd::EpubMetadataArgs),
+    /// Inspect, round-trip, or edit DOCX documents preserving unmodified parts.
+    DocxEdit(edit_cmd::DocxEditArgs),
 }
 
 #[derive(Args)]
@@ -712,6 +719,9 @@ fn run() -> Result<()> {
         Command::Library(args) => cmd_library(&args),
         Command::TextIndex(args) => cmd_text_index(&args),
         Command::Audio(args) => audio_cmd::cmd_audio(&args),
+        Command::Export(args) => edit_cmd::cmd_export(&args),
+        Command::EpubMetadata(args) => edit_cmd::cmd_epub_metadata(&args),
+        Command::DocxEdit(args) => edit_cmd::cmd_docx_edit(&args),
     }
 }
 

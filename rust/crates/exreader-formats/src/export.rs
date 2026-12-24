@@ -47,13 +47,13 @@ pub fn export_document(
         Format::Html | Format::Fb2 | Format::Epub | Format::Docx
     ) {
         if format != Format::Docx && !is_valid_xml_text(title) {
-            return Err(Error::format(
-                "Export title contains invalid XML characters",
+            return Err(Error::encoding(
+                "Export title contains characters forbidden in XML 1.0",
             ));
         }
         if !is_valid_xml_text(&doc.text) {
-            return Err(Error::format(
-                "Export document text contains invalid XML characters",
+            return Err(Error::encoding(
+                "Export document text contains characters forbidden in XML 1.0",
             ));
         }
     }

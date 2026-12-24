@@ -115,6 +115,91 @@ pub fn has_zip_member(archive: &ZipArchive<Cursor<&[u8]>>, name: &str) -> bool {
     archive.index_for_name(name).is_some()
 }
 
+/// Reject duplicate member paths directly from the raw ZIP central directory.
+///
+/// Guards against parser differentials where a ZIP reader overwrites earlier
+/// duplicate entries inside its lookup table.
+pub fn reject_duplicate_zip_entries(data: &[u8]) -> Result<()> {
+    const EOCD_SIG: &[u8; 4] = b"PK\x05\x06";
+    const CD_SIG: &[u8; 4] = b"PK\x01\x02";
+    if data.len() < 22 {
+        return Err(Error::format("Invalid ZIP container"));
+    }
+    let search_start = data.len().saturating_sub(22 + 65_535);
+    let mut eocd = None;
+    let mut i = data.len() - 22;
+    loop {
+        if &data[i..i + 4] == EOCD_SIG {
+            let comment_len = u16::from_le_bytes([data[i + 20], data[i + 21]]) as usize;
+            if i + 22 + comment_len == data.len() {
+                eocd = Some(i);
+                break;
+            }
+        }
+        if i == search_start {
+            break;
+        }
+        i -= 1;
+    }
+    let Some(pos) = eocd else {
+        return Ok(());
+    };
+    let entries = u16::from_le_bytes([data[pos + 10], data[pos + 11]]) as usize;
+    let cd_size = u32::from_le_bytes([
+        data[pos + 12],
+        data[pos + 13],
+        data[pos + 14],
+        data[pos + 15],
+    ]) as usize;
+    let cd_off = u32::from_le_bytes([
+        data[pos + 16],
+        data[pos + 17],
+        data[pos + 18],
+        data[pos + 19],
+    ]) as usize;
+    // Skip ZIP64 sentinel records; ZipArchive handles their count/offset validation.
+    if entries == usize::from(u16::MAX)
+        || cd_off == u32::MAX as usize
+        || cd_size == u32::MAX as usize
+    {
+        return Ok(());
+    }
+    if cd_off
+        .checked_add(cd_size)
+        .is_none_or(|end| end > data.len())
+    {
+        return Err(Error::format("Invalid ZIP central directory bounds"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cur = cd_off;
+    let cd_end = cd_off + cd_size;
+    for _ in 0..entries {
+        if cur + 46 > cd_end || &data[cur..cur + 4] != CD_SIG {
+            return Err(Error::format("Corrupt ZIP central directory entry"));
+        }
+        let name_len = u16::from_le_bytes([data[cur + 28], data[cur + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([data[cur + 30], data[cur + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([data[cur + 32], data[cur + 33]]) as usize;
+        let name_start = cur + 46;
+        let Some(next) = name_start
+            .checked_add(name_len)
+            .and_then(|v| v.checked_add(extra_len))
+            .and_then(|v| v.checked_add(comment_len))
+        else {
+            return Err(Error::format("Corrupt ZIP central directory length"));
+        };
+        if next > cd_end {
+            return Err(Error::format("Truncated ZIP central directory entry"));
+        }
+        let name = &data[name_start..name_start + name_len];
+        if !seen.insert(name) {
+            return Err(Error::format("Duplicate ZIP member path"));
+        }
+        cur = next;
+    }
+    Ok(())
+}
+
 /// Lazy resource loader backed by retained EPUB ZIP archive bytes.
 pub struct ZipResourceLoader {
     archive: std::sync::Arc<Vec<u8>>,

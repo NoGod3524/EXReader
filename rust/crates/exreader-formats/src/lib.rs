@@ -3,18 +3,23 @@
 //! Native pure-Rust reflow document ingestion, validation, and export decoders.
 //!
 //! Supported formats:
-//! - Plain text (`TXT`, UTF-8 and BOM UTF-16LE/BE, bounded streaming cursor)
+//! - Plain text (`TXT`, UTF-8 and BOM UTF-16LE/BE, bounded streaming cursor & anchors)
 //! - HTML5 & XHTML (`HTML`, `HTM`, `XHTML`)
 //! - FictionBook 2 (`FB2`, ZIP-wrapped `.fbz`/`.zip`, gzip `.fbz`)
 //! - EPUB 2 & EPUB 3 (OPF/manifest/spine, `nav`/NCX, images, cover, rendition,
-//!   media elements & duration probes, SMIL media overlays, strict OCF validation)
-//! - OOXML Word (`DOCX`)
+//!   media elements & duration probes, SMIL media overlays, strict OCF validation,
+//!   lossless Dublin Core metadata and cover patching)
+//! - OOXML Word (`DOCX` read & lossless OPC-backed editable model bridging all 46
+//!   `include/exr/edit.h` APIs: undo/redo, tables, footnotes, headers/footers, images)
 //! - Rich Text Format (`RTF`)
 //! - PalmDOC / Mobipocket / KF8 (`MOBI`, `AZW`, `AZW3`, `PRC`, `KF8`)
+//! - Bounded XMP packet metadata (`read_xmp`) and read-only 7z archives (`SevenZArchive`)
 
 pub mod archive;
 pub mod docx;
+pub mod docx_edit;
 pub mod epub;
+pub mod epub_write;
 pub mod export;
 pub mod fb2;
 pub mod html;
@@ -28,6 +33,7 @@ pub mod rtf;
 pub mod sevenz;
 pub mod txt;
 pub mod xml;
+pub mod xmp;
 
 use std::path::Path;
 
@@ -36,7 +42,17 @@ use exreader_core::error::{Error, Format, Limits, Result};
 use exreader_core::source::read_file_limited;
 
 pub use docx::parse_docx;
+pub use docx_edit::{
+    CELL_PATCHED, CELL_REPLACED, CELL_VMERGE_CONTINUE, CELL_VMERGE_START, EDIT_ALIGN, EDIT_BOLD,
+    EDIT_CELL_MERGED, EDIT_CELL_NESTED, EDIT_CELL_OPAQUE, EDIT_CELL_SHADING, EDIT_COLOR, EDIT_FONT,
+    EDIT_INDENT, EDIT_ITALIC, EDIT_KEEP_LINES, EDIT_KEEP_NEXT, EDIT_NUMBERING, EDIT_PAGE_BEFORE,
+    EDIT_SIZE, EDIT_SPACING, EditAlignment, EditBlock as DocxEditBlock, EditBlockKind, EditBorders,
+    EditCell, EditDocument, EditFootnote, EditId as DocxEditId, EditImage, EditImageFormat,
+    EditLineRule, EditOptions, EditParaProps, EditPart, EditRow, EditRun, EditRunKind,
+    EditRunProps, EditSection, EditTable, EditTx, write_durable_file,
+};
 pub use epub::{parse_epub, parse_epub_text_preview, validate_epub, validate_epub_memory};
+pub use epub_write::{EpubCover, epub_metadata_write};
 pub use export::{export_document, export_epub, export_html_bundle};
 pub use fb2::parse_fb2;
 pub use html::parse_html;
@@ -47,7 +63,11 @@ pub use mobi::parse_mobi;
 pub use navigation::{parse_epub_navigation, parse_ncx_bytes};
 pub use rtf::parse_rtf;
 pub use sevenz::{SevenZArchive, SevenZEntry, SevenZOptions};
-pub use txt::{TxtCheckpoint, TxtCursor, TxtEncoding, find_txt_source, parse_txt};
+pub use txt::{
+    TxtCheckpoint, TxtCursor, TxtEncoding, find_txt_source, parse_txt, scan_txt_source,
+    txt_anchor_create_source, txt_anchor_resolve_source,
+};
+pub use xmp::read_xmp;
 
 /// Infer the EXReader reflow [`Format`] from a file extension (`exr_document_open`).
 pub fn detect_format(path: impl AsRef<Path>) -> Option<Format> {

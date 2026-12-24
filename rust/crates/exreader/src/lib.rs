@@ -76,8 +76,10 @@ pub use exreader_pdf::{
 pub use exreader_formats as formats;
 #[cfg(feature = "formats")]
 pub use exreader_formats::{
-    detect_format, export_document, export_epub, export_html_bundle, open as open_document,
-    open_memory as open_document_memory, validate_epub, validate_epub_memory,
+    EpubCover, detect_format, docx_edit, epub_metadata_write, export_document, export_epub,
+    export_html_bundle, open as open_document, open_memory as open_document_memory, read_xmp,
+    scan_txt_source, txt_anchor_create_source, txt_anchor_resolve_source, validate_epub,
+    validate_epub_memory, write_durable_file,
 };
 
 #[cfg(feature = "reflow")]

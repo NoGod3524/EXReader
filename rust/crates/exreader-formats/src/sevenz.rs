@@ -15,7 +15,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled, poll_control};
-use exreader_core::source::read_file_limited;
+use exreader_core::source::{ByteSource, read_all_limited, read_file_limited};
 use sevenz_rust2::{Archive, ArchiveEntry, ArchiveReader, EntryDecision, Password};
 
 /// Maximum number of entries accepted by [`SevenZArchive`] (`SEVENZ_ITEMS`).
@@ -190,6 +190,24 @@ impl SevenZArchive {
     /// Open a 7z archive from a file path with explicit limits.
     pub fn open_with_options(path: impl AsRef<Path>, options: SevenZOptions) -> Result<Self> {
         let bytes = read_file_limited(path, u64::MAX)?;
+        Self::open_memory_with_options(&bytes, options)
+    }
+
+    /// Open a 7z archive from a seekable [`ByteSource`] with default limits (`exr_sevenz_open_source`).
+    pub fn open_source(source: &dyn ByteSource, control: Option<&Control<'_>>) -> Result<Self> {
+        Self::open_source_with_options(source, SevenZOptions::default(), control)
+    }
+
+    /// Open a 7z archive from a seekable [`ByteSource`] with explicit limits (`exr_sevenz_open_source`).
+    pub fn open_source_with_options(
+        source: &dyn ByteSource,
+        options: SevenZOptions,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        if options.max_unpack_size == 0 || options.max_header_size == 0 {
+            return Err(Error::argument("Invalid 7Z open request"));
+        }
+        let bytes = read_all_limited(source, Limits::MAX_INPUT, control)?;
         Self::open_memory_with_options(&bytes, options)
     }
 

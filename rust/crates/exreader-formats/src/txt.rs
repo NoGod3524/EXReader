@@ -3,10 +3,12 @@
 //! Plain-text (UTF-8 and BOM-marked UTF-16LE/BE) decoder and bounded scanner
 //! mirroring `src/formats.c`.
 
+use exreader_core::anchor::Anchor;
 use exreader_core::document::Document;
 use exreader_core::error::{Control, Error, Format, Limits, Result, check_cancelled};
+use exreader_core::fixed::{AnchorMatch, AnchorState};
 use exreader_core::source::ByteSource;
-use exreader_core::text::{KmpMatcher, decode_text};
+use exreader_core::text::{KmpMatcher, decode_text, is_utf8_boundary};
 
 /// Maximum decoded paragraph budget for streaming TXT scans (64 KiB).
 pub const MAX_TXT_PARAGRAPH_BYTES: usize = 65_536;
@@ -313,4 +315,345 @@ pub fn find_txt_source(
         return Err(Error::argument("TXT search offset beyond extent"));
     }
     Ok(found)
+}
+
+/// Stream every non-empty, trimmed paragraph from a seekable TXT [`ByteSource`]
+/// without retaining the document (`exr_txt_scan_source`).
+///
+/// Returns the total normalized projected UTF-8 byte extent (with one `\n`
+/// separator between consecutive paragraphs). If `paragraph` returns an error,
+/// scanning stops immediately and propagates that error.
+pub fn scan_txt_source<F>(
+    source: &dyn ByteSource,
+    mut paragraph: F,
+    control: Option<&Control<'_>>,
+) -> Result<u64>
+where
+    F: FnMut(u64, &str) -> Result<()>,
+{
+    let mut cursor = TxtCursor::new(source)?;
+    while let Some((offset, text)) = cursor.next_paragraph(control)? {
+        paragraph(offset, &text)?;
+    }
+    Ok(cursor.extent())
+}
+
+/// Create a quote-and-context [`Anchor`] for normalized TXT byte offsets `[start, end)`
+/// without buffering the entire source (`exr_txt_anchor_create_source`).
+pub fn txt_anchor_create_source(
+    source: &dyn ByteSource,
+    start: usize,
+    end: usize,
+    control: Option<&Control<'_>>,
+) -> Result<Anchor> {
+    if start > end {
+        return Err(Error::argument("Invalid TXT anchor range"));
+    }
+    if end - start > Limits::ANCHOR_QUOTE_LIMIT {
+        return Err(Error::limit("Anchor quote exceeds 64 KiB"));
+    }
+    let first = start.saturating_sub(Limits::ANCHOR_CONTEXT_BYTES) as u64;
+    let last = (end as u64).saturating_add(Limits::ANCHOR_CONTEXT_BYTES as u64);
+    let mut window = Vec::with_capacity((end - start) + Limits::ANCHOR_CONTEXT_BYTES * 2 + 1);
+    let copy_slice = |buf: &mut Vec<u8>, offset: u64, bytes: &[u8]| {
+        let seg_end = offset.saturating_add(bytes.len() as u64);
+        let lo = offset.max(first);
+        let hi = seg_end.min(last);
+        if lo < hi {
+            let s = (lo - offset) as usize;
+            let e = (hi - offset) as usize;
+            buf.extend_from_slice(&bytes[s..e]);
+        }
+    };
+    let extent = scan_txt_source(
+        source,
+        |offset, text| {
+            if offset > 0 {
+                copy_slice(&mut window, offset - 1, b"\n");
+            }
+            copy_slice(&mut window, offset, text.as_bytes());
+            Ok(())
+        },
+        control,
+    )?;
+    if (end as u64) > extent {
+        return Err(Error::argument("TXT anchor range beyond extent"));
+    }
+    let mut skip = 0usize;
+    while skip < window.len() && (window[skip] & 0xc0) == 0x80 {
+        skip += 1;
+    }
+    let base = (first as usize) + skip;
+    let mut finish = window.len();
+    if last < extent {
+        // Trim any incomplete trailing UTF-8 sequence split by the right window edge.
+        if let Err(err) = std::str::from_utf8(&window[skip..finish]) {
+            finish = skip + err.valid_up_to();
+        }
+    }
+    let slice = std::str::from_utf8(&window[skip..finish])
+        .map_err(|_| Error::argument("TXT anchor range is not on UTF-8 boundaries"))?;
+    if start < base || end < base || end - base > slice.len() {
+        return Err(Error::argument(
+            "TXT anchor range is not on UTF-8 boundaries",
+        ));
+    }
+    let rel_start = start - base;
+    let rel_end = end - base;
+    if !is_utf8_boundary(slice.as_bytes(), rel_start)
+        || !is_utf8_boundary(slice.as_bytes(), rel_end)
+    {
+        return Err(Error::argument(
+            "TXT anchor range is not on UTF-8 boundaries",
+        ));
+    }
+    let exact = slice[rel_start..rel_end].to_owned();
+    let prefix = take_last_scalars(&slice[..rel_start], Limits::ANCHOR_CONTEXT_SCALARS);
+    let suffix = take_first_scalars(&slice[rel_end..], Limits::ANCHOR_CONTEXT_SCALARS);
+    let anchor = Anchor {
+        start: Some(start),
+        end: Some(end),
+        exact: Some(exact),
+        prefix: Some(prefix),
+        suffix: Some(suffix),
+        chapter: None,
+    };
+    anchor.validate()?;
+    Ok(anchor)
+}
+
+/// Resolve a quote-and-context [`Anchor`] against streamed normalized TXT
+/// using bounded KMP scratch without constructing a whole-document buffer
+/// (`exr_txt_anchor_resolve_source`).
+pub fn txt_anchor_resolve_source(
+    source: &dyn ByteSource,
+    anchor: &Anchor,
+    control: Option<&Control<'_>>,
+) -> Result<AnchorMatch> {
+    anchor.validate()?;
+    check_cancelled(control)?;
+    let Some(exact) = anchor.exact.as_deref() else {
+        return Ok(AnchorMatch {
+            state: AnchorState::Legacy,
+            range: None,
+        });
+    };
+    if anchor.chapter.as_deref().is_some_and(|c| !c.is_empty()) {
+        return Ok(AnchorMatch {
+            state: AnchorState::Missing,
+            range: None,
+        });
+    }
+    let prefix = anchor.prefix.as_deref().unwrap_or("");
+    let suffix = anchor.suffix.as_deref().unwrap_or("");
+    let mut state = StreamAnchorState::new(prefix, exact, suffix, control)?;
+    if exact.is_empty() && prefix.is_empty() && !suffix.is_empty() {
+        state.candidate(0, 1);
+    }
+    let extent = scan_txt_source(
+        source,
+        |offset, text| {
+            if offset > 0 {
+                state.feed_byte(b'\n', offset - 1);
+            }
+            for (i, &b) in text.as_bytes().iter().enumerate() {
+                state.feed_byte(b, offset + i as u64);
+            }
+            Ok(())
+        },
+        control,
+    )?;
+    if exact.is_empty() && prefix.is_empty() && suffix.is_empty() {
+        if extent == 0 {
+            state.candidate(0, 2);
+        }
+    } else if suffix.is_empty() {
+        let start = if exact.is_empty() {
+            Some(extent)
+        } else if let Some(last) = state.right_last
+            && last <= extent
+            && exact.len() as u64 == extent - last
+        {
+            Some(last)
+        } else {
+            None
+        };
+        if let Some(s) = start {
+            let score = if !prefix.is_empty() {
+                if state.left_last == Some(s) { 2 } else { 1 }
+            } else if s == 0 {
+                2
+            } else {
+                1
+            };
+            state.candidate(s, score);
+        }
+    }
+    if state.best_score == 0 {
+        return Ok(AnchorMatch {
+            state: AnchorState::Missing,
+            range: None,
+        });
+    }
+    if state.tied {
+        return Ok(AnchorMatch {
+            state: AnchorState::Ambiguous,
+            range: None,
+        });
+    }
+    let start = usize::try_from(state.best_start)
+        .map_err(|_| Error::limit("Anchor offset exceeds addressable memory"))?;
+    let end = start
+        .checked_add(exact.len())
+        .ok_or_else(|| Error::limit("Anchor offset overflow"))?;
+    Ok(AnchorMatch {
+        state: AnchorState::Found,
+        range: Some((start, end)),
+    })
+}
+
+struct StreamPattern {
+    bytes: Vec<u8>,
+    matcher: Option<KmpMatcher>,
+    matched: usize,
+}
+
+impl StreamPattern {
+    fn new(a: &str, b: &str, c: &str, control: Option<&Control<'_>>) -> Result<Self> {
+        let mut bytes = Vec::with_capacity(a.len() + b.len() + c.len());
+        bytes.extend_from_slice(a.as_bytes());
+        bytes.extend_from_slice(b.as_bytes());
+        bytes.extend_from_slice(c.as_bytes());
+        let matcher = if bytes.is_empty() {
+            None
+        } else {
+            Some(KmpMatcher::new(&bytes, control)?)
+        };
+        Ok(Self {
+            bytes,
+            matcher,
+            matched: 0,
+        })
+    }
+
+    fn feed(&mut self, byte: u8) -> bool {
+        let Some(matcher) = &self.matcher else {
+            return false;
+        };
+        while self.matched > 0 && byte != self.bytes[self.matched] {
+            self.matched = matcher.prefix[self.matched - 1] as usize;
+        }
+        if byte == self.bytes[self.matched] {
+            self.matched += 1;
+        }
+        if self.matched == self.bytes.len() {
+            self.matched = matcher.prefix[self.matched - 1] as usize;
+            return true;
+        }
+        false
+    }
+}
+
+struct StreamAnchorState {
+    left: StreamPattern,
+    right: StreamPattern,
+    full: StreamPattern,
+    quote_len: u64,
+    suffix_len: u64,
+    prefix_empty: bool,
+    suffix_empty: bool,
+    best_start: u64,
+    left_last: Option<u64>,
+    right_last: Option<u64>,
+    best_score: u32,
+    tied: bool,
+}
+
+impl StreamAnchorState {
+    fn new(prefix: &str, exact: &str, suffix: &str, control: Option<&Control<'_>>) -> Result<Self> {
+        let left = StreamPattern::new(prefix, exact, "", control)?;
+        let right = StreamPattern::new(exact, suffix, "", control)?;
+        let full = if !prefix.is_empty() && !suffix.is_empty() {
+            StreamPattern::new(prefix, exact, suffix, control)?
+        } else {
+            StreamPattern::new("", "", "", control)?
+        };
+        Ok(Self {
+            left,
+            right,
+            full,
+            quote_len: exact.len() as u64,
+            suffix_len: suffix.len() as u64,
+            prefix_empty: prefix.is_empty(),
+            suffix_empty: suffix.is_empty(),
+            best_start: 0,
+            left_last: None,
+            right_last: None,
+            best_score: 0,
+            tied: false,
+        })
+    }
+
+    fn candidate(&mut self, start: u64, score: u32) {
+        if score > self.best_score {
+            self.best_score = score;
+            self.best_start = start;
+            self.tied = false;
+        } else if score == self.best_score && start != self.best_start {
+            self.tied = true;
+        }
+    }
+
+    fn feed_byte(&mut self, byte: u8, at: u64) {
+        let end = at + 1;
+        if self.left.feed(byte) {
+            let start = end - self.quote_len;
+            self.left_last = Some(start);
+            if !self.prefix_empty || start == 0 {
+                self.candidate(start, 1);
+            }
+        }
+        if self.right.feed(byte) {
+            let start = end - self.quote_len - self.suffix_len;
+            if self.suffix_empty {
+                self.right_last = Some(start);
+            } else {
+                self.candidate(
+                    start,
+                    if self.prefix_empty && start == 0 {
+                        2
+                    } else {
+                        1
+                    },
+                );
+            }
+        }
+        if self.full.feed(byte) {
+            let start = end - self.quote_len - self.suffix_len;
+            self.candidate(start, 2);
+        }
+    }
+}
+
+fn take_last_scalars(s: &str, max_scalars: usize) -> String {
+    let mut pos = s.len();
+    for _ in 0..max_scalars {
+        if let Some((idx, _)) = s[..pos].char_indices().next_back() {
+            pos = idx;
+        } else {
+            break;
+        }
+    }
+    s[pos..].to_owned()
+}
+
+fn take_first_scalars(s: &str, max_scalars: usize) -> String {
+    let mut end = 0usize;
+    for (i, (idx, ch)) in s.char_indices().enumerate() {
+        if i >= max_scalars {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    s[..end].to_owned()
 }
