@@ -48,21 +48,9 @@ void App::menuRow(Rect r,Icon icon,const wstring &s,const wstring &hint,Action a
     addHit(r,a,{},arg,enable);
 }
 void App::home(){
+    if(homeView==HomeView::Library){libraryView();return;}
     const auto &c=colors;
-    d.fill(box(0,0,W,66),c.panel);
-    d.fill(box(0,65,W,1),c.border);
-    d.logo(box(27,16,34,34));
-    d.text(L"EXReader",box(72,10,117,46),21,c.ink,700);
-    d.fill(box(182,22,83,22),c.hover,5);
-    d.text(L"Desktop 2.0",box(182,22,83,22),11,c.muted,600,Align::Center);
-    Rect keys=box(W-218,15,102,36);
-    if(highlight(keys))d.fill(keys,c.hover,7);
-    d.symbol(Icon::Keyboard,keys.l+18,keys.cy(),19,c.muted);
-    d.text(L"快捷键",box(keys.l+36,keys.t,66,36),13,c.ink,500);
-    addHit(keys,Action::Keys,L"键盘快捷键  F1");
-    d.fill(box(W-115,23,1,20),c.border);
-    control(box(W-103,15,36,36),settings.dark?Icon::Sun:Icon::Moon,Action::SwitchTheme,settings.dark?L"浅色外观":L"深色外观");
-    control(box(W-61,15,36,36),Icon::More,Action::More,L"更多选项",popup==Popup::More);
+    homeHeader();
     float width=min(1032.f,W-88),left=(W-width)/2,top=66+clamp((H-445.f)*.117f,22.f,76.f);
     float heroHeight=clamp((H-160)*.45f,192.f,310.f);
     Rect hero=box(left,top,width,heroHeight);
@@ -566,9 +554,16 @@ void App::hotkeys(Rect r){
         if(i%10!=9)d.fill(box(x,y+33,part,.7f),c.border);
     }
     d.fill(box(r.cx(),r.t+78,1,305),c.border);
+    d.text(L"书库：Ctrl + I 导入  ·  Ctrl + F 搜索  ·  方向键 移动  ·  F2 编辑信息  ·  Delete 移除记录",
+           box(r.l+26,r.b-28,r.width()-52,20),11.3f,c.muted,400,Align::Center);
 }
 void App::paintPopup(){
     if(popup==Popup::None){popupRect={};return;}
+    if(popup==Popup::Import || popup==Popup::Sort || popup==Popup::SeriesMenu ||
+       popup==Popup::TagMenu || popup==Popup::BookMenu || popup==Popup::EditBook ||
+       popup==Popup::RemoveBook){
+        paintLibraryPopup();return;
+    }
     auto &c=colors;
     hits.clear();
     if(popup==Popup::More || popup==Popup::Zoom || popup==Popup::Text){
@@ -581,6 +576,9 @@ void App::paintPopup(){
                 choices.push_back({Icon::Info,L"文档信息",L"Ctrl + D",Action::Properties});
                 choices.push_back({Icon::Outline,L"文档目录",L"Ctrl + L",Action::PickTab,1});
                 choices.push_back({Icon::Bookmark,L"我的书签",L"",Action::PickTab,2});
+            }else{
+                choices.push_back({Icon::Open,L"导入文件到书库",L"Ctrl + I",Action::ImportFiles});
+                choices.push_back({Icon::PlusFolder,L"导入文件夹到书库",L"",Action::ImportFolder});
             }
             choices.push_back({settings.dark?Icon::Sun:Icon::Moon,settings.dark?L"浅色外观":L"深色外观",L"",Action::SwitchTheme});
             choices.push_back({settings.remember?Icon::Check:Icon::None,L"保存阅读记录",settings.remember?L"已开启":L"已关闭",Action::SaveHistory});
@@ -700,7 +698,8 @@ void App::paint(){
     if(!ready || W<1 || H<1 || !d.ready())return;
     ++frame;
     hits.clear();urgent.clear();render.clear();thumbs.clear();prefetch.clear();inView.clear();
-    scrolls={};pageEdit={};searchEdit={};passwordEdit={};
+    scrolls={};pageEdit={};searchEdit={};passwordEdit={};libSearchEdit={};
+    for(auto &m:metaEdits)m={};
     colors=Palette::withTheme(settings.dark);
     d.start(colors.background);
     if(doc){

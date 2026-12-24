@@ -1,21 +1,29 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "drawing.h"
+#include "library.h"
 #include <shellapi.h>
 #include <chrono>
 
 namespace desk {
 enum class Zoom : int { Free=0, Page=1, Width=2 };
 enum class Tab : int { Pages, Outline, Marks, Search };
-enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External, Text, Clear, Forget };
+enum class HomeView : int { Overview, Library };
+enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External, Text, Clear, Forget,
+                   Import, Sort, SeriesMenu, TagMenu, BookMenu, EditBook, RemoveBook };
 enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent };
-enum class Edit { Page, Search, Password };
+enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags };
 enum class Action {
     None,Home,Open,Guide,Close,SwitchTheme,Keys,More,About,Recent,Remove,Clear,SaveHistory,
     Sidebar,Prev,Next,Page,ZoomIn,ZoomOut,ZoomList,ZoomValue,FitWidth,FitPage,Rotate,
     Bookmark,Hand,Fullscreen,Properties,Search,SearchInput,SearchClear,SearchExit,PrevMatch,NextMatch,
     PickMatch,PickTab,PickPage,DropMark,Restore,Copy,SelectAll,Confirm,Cancel,Password,Reveal,Retry,
-    VerticalRail,SideRail,HistoryRail,HorizontalRail,ConfirmURI
+    VerticalRail,SideRail,HistoryRail,HorizontalRail,ConfirmURI,
+    HomeOverview,HomeLibrary,ImportMenu,ImportFiles,ImportFolder,
+    LibSearchInput,LibSearchClear,LibFilterSet,LibSortMenu,LibSortSet,LibSortDir,
+    LibSeriesMenu,LibSeriesPick,LibTagMenu,LibTagPick,
+    LibBookOpen,LibBookMenu,LibBookFav,LibBookEdit,LibBookRefresh,LibBookReveal,LibBookRemove,
+    LibCoverMode,LibEditFav,LibEditSave,LibClearFilter
 };
 struct Hit {
     Rect rect;
@@ -75,21 +83,41 @@ struct Scroll {
     double limit() const {return max(0.,total-available);}
     double position(float mouse,float grip,bool horizontal=false) const;
 };
+struct CachedCover {
+    Bitmap bitmap;
+    u64 stamp=0,cost=0;
+    wstring hash;
+};
 struct UndoPosition {
     double y;float x;int page;
 };
 
 class App {
     HWND hwnd=nullptr;
-    HWND edits[3]{};
+    HWND edits[9]{};
     HFONT editFont=nullptr;
     HBRUSH editBrush=nullptr;
-    bool testing=false,quietNative=false,savePending=false,suppressEdit=false;
+    bool testing=false,quietNative=false,savePending=false,libSavePending=false,suppressEdit=false;
     fs::path testChoice;
+    vector<fs::path> testImportPaths;
     bool interactive()const{return hwnd && !testing && !quietNative;}
     bool ready=false;
     std::unique_ptr<Worker> worker;
+    std::unique_ptr<LibraryWorker> libWorker;
     Settings settings;
+    Library library;
+    HomeView homeView=HomeView::Overview;
+    LibraryQuery libQuery;
+    vector<int> libResults;
+    std::map<u64,CachedCover> coverCache;
+    std::set<u64> coversInView;
+    vector<CoverRequest> coverQueue;
+    u64 focusedBookId=0,menuBookId=0,editBookId=0;
+    bool editBookFav=false;
+    int libCols=5;
+    float libCardW=156,libCoverH=222,libCardH=286,libGapX=20,libGapY=22,libLeft=44;
+    double libContentH=0;
+    Rect libBody{},libSearchEdit{},metaEdits[5]{};
     Draw d;
     Palette colors;
     fs::path guide;
@@ -227,6 +255,29 @@ class App {
     void pageImage(int i,Rect r);
     void paintPopup();
     void notification();
+    // Cover library views, organization, import, and background cache management.
+    void homeHeader();
+    void libraryView();
+    void paintBookCard(int idx,const LibraryItem &item,Rect card,bool focused);
+    void paintLibraryPopup();
+    void refreshLibraryView(bool resetScroll=false);
+    void queueLibSave();
+    void saveLibrary();
+    void collectLibrary();
+    void scheduleCovers();
+    void trimCovers();
+    void openBookItem(u64 id);
+    void importFilesDialog();
+    void importFolderDialog();
+    void importDropPaths(const vector<fs::path> &paths);
+    void applyImport(const vector<fs::path> &files,int skipped,bool capped);
+    void startEditBook(u64 id);
+    void commitEditBook();
+    void revealBookInExplorer(u64 id);
+    void focusLibraryCard(int delta);
+    void ensureFocusedVisible();
+    bool libraryKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
+    bool handleLibraryAction(Action act,int arg,Popup prev);
     void guideArt(Rect r,bool night);
     void addHit(Rect r,Action a,const wstring &tip={},int arg=0,bool enable=true);
     void control(Rect r,Icon icon,Action a,const wstring &tip={},bool selected=false,bool enable=true,
@@ -249,7 +300,9 @@ class App {
     static LRESULT CALLBACK windowProcedure(HWND,UINT,WPARAM,LPARAM);
     // Headless acceptance uses the production renderer and input handlers.
     bool settle(unsigned timeout=20000);
+    bool settleLibrary(unsigned timeout=25000);
     void shot(const fs::path &out);
+    void checkLibrary(const fs::path &out,const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
     void checkNative(const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
     void checkTiles(const fs::path &out,const fs::path &fixtures,const fs::path &sample,int page,
                     std::ostream &log,const std::function<void(bool,const string&)> &check);

@@ -94,9 +94,10 @@ double Scroll::position(float mouse,float grip,bool horiz)const{
     float travel=horiz?rail.width()-thumb.width():rail.height()-thumb.height();
     return travel>0 ? limit()*clamp((mouse-start-grip)/travel,0.f,1.f) : 0.;
 }
-App::App(fs::path folder,bool headless):testing(headless),settings(std::move(folder)),
+App::App(fs::path folder,bool headless):testing(headless),settings(folder),library(folder),
     guide(applicationRoot()/L"assets"/L"EXReader 阅读指南.pdf"){}
 App::~App(){
+    libWorker.reset();
     worker.reset();
     if(editFont)DeleteObject(editFont);
     if(editBrush)DeleteObject(editBrush);
@@ -113,6 +114,7 @@ void App::remember(){
     record.fraction=clamp(a.y,0.f,1.f);record.pan=clamp(a.x,0.f,1.f);
     record.pages=doc->total();record.size=doc->bytes;record.stamp=doc->stamp;
     settings.update(record);
+    if(library.recordProgress(doc->path,current,doc->total(),settings.remember))queueLibSave();
 }
 void App::save(){
     if(hwnd)KillTimer(hwnd,3);
@@ -167,10 +169,12 @@ void App::opened(shared_ptr<Book> b){
 void App::closeBook(){
     if(!doc && !busy)return;
     save();
+    saveLibrary();
     generation=worker->open({});
     resetDisplay();
     doc.reset();busy=false;wrongPass=false;record={};opening.clear();popup=Popup::None;homeY=0;
     clearFocus();
+    refreshLibraryView(false);
     recompute();buildWindowTitle();redraw();
 }
 void App::collect(){

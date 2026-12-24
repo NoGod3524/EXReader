@@ -12,7 +12,9 @@ $Fixtures=(Resolve-Path -LiteralPath $Fixtures).Path
 if(Test-Path -LiteralPath $Output){throw 'Please specify a fresh verification path.'}
 $reportDir=(New-Item -ItemType Directory -Path $Output).FullName
 $aliases=(New-Item -ItemType Directory -Path "$reportDir/copies").FullName
-$docs=@("$Bin/assets/EXReader 阅读指南.pdf","$Fixtures/sample.epub","$Fixtures/rich.docx",
+$guideDoc=Get-ChildItem -LiteralPath (Join-Path $Bin 'assets') -Filter 'EXReader*.pdf' -File | Select-Object -First 1
+if(-not $guideDoc){throw "Missing EXReader guide PDF in $Bin/assets"}
+$docs=@($guideDoc.FullName,"$Fixtures/sample.epub","$Fixtures/rich.docx",
     "$Fixtures/ppt-text/cjk.ppt","$Fixtures/ppt-shapes/standard.ppt",
     "$Fixtures/pptx-text/hello.pptx","$Fixtures/comic.cbz",
     "$Fixtures/sample.txt","$Fixtures/sample.rtf","$Fixtures/sample.html","$Fixtures/rich.fb2",

@@ -24,8 +24,8 @@ set_target_properties(EXReaderSDK PROPERTIES IMPORTED_LOCATION "${sdk}" IMPORTED
 
 add_executable(EXReader WIN32
     src/main.cpp src/check.cpp src/window.cpp src/paint.cpp
-    src/model.cpp src/reader.cpp src/drawing.cpp src/app.rc
-    src/app.h src/reader.h src/epub.h src/drawing.h)
+    src/model.cpp src/reader.cpp src/drawing.cpp src/library.cpp src/shelf.cpp src/app.rc
+    src/app.h src/reader.h src/epub.h src/drawing.h src/library.h)
 target_compile_features(EXReader PRIVATE cxx_std_20)
 target_compile_definitions(EXReader PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
     UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00)

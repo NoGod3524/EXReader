@@ -201,8 +201,13 @@ public:
             inputs.pop_back();
     }
     exr_font *get()const{return font;}
+    exr_font *release(){auto f=font;font=nullptr;return f;}
     ~Fonts(){if(font)exr_font_free(font);}
 };
+exr_font *createFallbackFont(){
+    Fonts loader;
+    return loader.release();
+}
 static exr_control cancellable(std::atomic<bool> &stop){
     exr_control ctrl{};
     ctrl.context=&stop;

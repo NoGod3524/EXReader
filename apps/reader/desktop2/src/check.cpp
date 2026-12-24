@@ -20,7 +20,7 @@ void App::checkNative(const fs::path &fixtures,const std::function<void(bool,con
         for(auto edit:edits)if(!IsWindow(edit) || (GetWindowLongPtrW(edit,GWL_STYLE)&WS_VISIBLE))return false;
         return !GetFocus() && !GetActiveWindow() && !GetCapture();
     };
-    check(ready && invisible() && d.ready(),"hidden native HWND and three edit controls");
+    check(ready && invisible() && d.ready(),"hidden native HWND and edit controls");
     settings.items.clear();settings.sidebar=true;settings.remember=false;
     RECT r{};GetClientRect(w,&r);
     SendMessageW(w,WM_SIZE,SIZE_RESTORED,MAKELPARAM(r.right,r.bottom));
@@ -119,9 +119,319 @@ void App::checkNative(const fs::path &fixtures,const std::function<void(bool,con
         }
     }
     SendMessageW(w,WM_TIMER,3,0);
+    // Native library UI, edits[3..8], multi-file/folder WM_DROPFILES and keyboard controls.
+    {
+        auto dropDir=library.directory()/L"drop-test";
+        fs::create_directories(dropDir/L"sub");
+        auto copyA=dropDir/L"中文 书籍.pdf";
+        auto copyB=dropDir/L"sub"/L"note.txt";
+        fs::copy_file(guide,copyA,fs::copy_options::overwrite_existing);
+        {std::ofstream f(copyB,std::ios::binary);f<<"Hello EXReader Library";}
+        // Drop folder via real WM_DROPFILES
+        auto folderStr=dropDir.wstring();
+        HGLOBAL hMem=GlobalAlloc(GHND,sizeof(DROPFILES)+(folderStr.size()+2)*sizeof(wchar_t));
+        auto df=hMem?static_cast<DROPFILES*>(GlobalLock(hMem)):nullptr;
+        if(df){
+            df->pFiles=sizeof(DROPFILES);df->fWide=TRUE;
+            std::memcpy(df+1,folderStr.c_str(),(folderStr.size()+1)*sizeof(wchar_t));
+            GlobalUnlock(hMem);
+            SendMessageW(w,WM_DROPFILES,WPARAM(hMem),0);
+        }
+        check(homeView==HomeView::Library && library.items.size()>=2 && paintWindow(),
+              "native folder WM_DROPFILES imports supported files and shows library");
+        // Search EDIT control (edits[3])
+        key('F',true,false,false);
+        SetWindowTextW(edits[int(Edit::LibSearch)],L"中文");
+        SendMessageW(w,WM_TIMER,7,0);
+        check(libResults.size()==1 && paintWindow(),"native library search EDIT and debounce timer");
+        SendMessageW(edits[int(Edit::LibSearch)],WM_KEYDOWN,VK_ESCAPE,0);
+        check(libQuery.search.empty() && libResults.size()>=2,"native library search Escape clears filter");
+        // Edit metadata modal (edits[4..8]) with Tab & Enter
+        key(VK_F2,false,false,false);
+        check(popup==Popup::EditBook && paintWindow(),"native F2 opens metadata editor modal");
+        SetWindowTextW(edits[int(Edit::MetaTitle)],L"测试标题 αβ");
+        SetWindowTextW(edits[int(Edit::MetaAuthor)],L"Yinuo Xu");
+        SetWindowTextW(edits[int(Edit::MetaSeries)],L"精选集");
+        SetWindowTextW(edits[int(Edit::MetaIndex)],L"2");
+        SetWindowTextW(edits[int(Edit::MetaTags)],L"技术，参考");
+        SendMessageW(edits[int(Edit::MetaTitle)],WM_KEYDOWN,VK_RETURN,0);
+        auto *edited=library.find(focusedBookId);
+        check(popup==Popup::None && edited && edited->title==L"测试标题 αβ" &&
+              edited->author==L"Yinuo Xu" && edited->series==L"精选集" &&
+              edited->seriesIndex==2 && edited->tags.size()==2,
+              "native metadata EDIT controls save Unicode fields on Enter");
+        // Safe remove confirmation via Delete key does NOT delete original file
+        auto origPath=edited?edited->path:fs::path{};
+        size_t beforeCount=library.items.size();
+        key(VK_DELETE,false,false,false);
+        check(popup==Popup::RemoveBook && paintWindow(),"native Delete opens safe removal dialog");
+        SendMessageW(w,WM_KEYDOWN,VK_RETURN,0);
+        check(popup==Popup::None && library.items.size()==beforeCount-1 && fs::exists(origPath),
+              "native library remove keeps original file on disk");
+        std::error_code ec;fs::remove_all(dropDir,ec);
+    }
     check(invisible(),"native test remained invisible without focus or mouse capture");
     SendMessageW(w,WM_CLOSE,0,0);
     check(!IsWindow(w) && !ready,"native WM_CLOSE and WM_DESTROY");
+}
+
+void App::checkLibrary(const fs::path &out,const fs::path &fixtures,const std::function<void(bool,const string&)> &check){
+    if(!testing)throw std::logic_error("library checks require headless mode");
+    auto libState=out/L"lib-state";
+    std::error_code ec;fs::remove_all(libState,ec);
+    fs::create_directories(libState/L"samples"/L"nested");
+    // Copy test documents into isolated QA folder so destructive-safety checks are real.
+    auto makeCopy=[&](const fs::path &src,const wchar_t *rel)->fs::path{
+        if(!fs::exists(src))return {};
+        auto dst=libState/L"samples"/rel;
+        fs::create_directories(dst.parent_path(),ec);
+        fs::copy_file(src,dst,fs::copy_options::overwrite_existing,ec);
+        return ec?fs::path{}:dst;
+    };
+    auto pGuide=makeCopy(guide,L"EXReader 阅读指南.pdf");
+    auto pJp=makeCopy(guide,L"日本語 テスト.pdf");
+    auto pKo=makeCopy(guide,L"한국어 문서.pdf");
+    auto pEpub=!fixtures.empty()?makeCopy(fixtures/"sample.epub",L"nested/sample.epub"):fs::path{};
+    auto pCbz=!fixtures.empty()?makeCopy(fixtures/"comic.cbz",L"nested/comic.cbz"):fs::path{};
+    auto pDocx=!fixtures.empty()?makeCopy(fixtures/"rich.docx",L"rich.docx"):fs::path{};
+    auto pPptx=!fixtures.empty()?makeCopy(fixtures/"pptx-text"/"hello.pptx",L"hello.pptx"):fs::path{};
+    auto pTxt=!fixtures.empty()?makeCopy(fixtures/"sample.txt",L"sample.txt"):fs::path{};
+    auto pFb2=!fixtures.empty()?makeCopy(fixtures/"rich.fb2",L"rich.fb2"):fs::path{};
+    auto pMobi=!fixtures.empty()?makeCopy(fixtures/"sample.mobi",L"sample.mobi"):fs::path{};
+    auto pAzw3=!fixtures.empty()?makeCopy(fixtures/"kf8-basic.azw3",L"kf8-basic.azw3"):fs::path{};
+    // Unsupported & malformed test files
+    {std::ofstream f(libState/L"samples"/L"ignore.xyz");f<<"unsupported";}
+    auto pBad=libState/L"samples"/L"broken.pdf";
+    {std::ofstream f(pBad,std::ios::binary);f<<"not a valid pdf";}
+
+    // Unit checks on Library service (persistence, history independence, Unicode, sorting, safety)
+    {
+        Library lib(libState);
+        auto sum=lib.importPaths({libState/L"samples"});
+        check(sum.added>=4 && sum.skipped>=1,"folder import adds supported docs and skips unsupported");
+        auto sumDup=lib.importPaths({pGuide});
+        check(sumDup.added==0 && sumDup.existing==1,"re-import deduplicates without duplicating entries");
+
+        // Tag parsing & deduplication with Chinese and ASCII separators
+        auto tags=parseTags(L"文学，经典; Science, 文学; science ");
+        check(tags.size()==3 && tags[0]==L"文学" && tags[1]==L"经典" && tags[2]==L"Science",
+              "Unicode tag parsing and case-insensitive deduplication");
+
+        // Metadata editing & series sorting (natural number order: Vol 2 before Vol 10)
+        u64 idGuide=lib.addOrFind(pGuide);
+        u64 idJp=lib.addOrFind(pJp);
+        u64 idKo=lib.addOrFind(pKo);
+        check(lib.updateMetadata(idGuide,L"阅读指南 Vol 2",L"Yinuo Xu",L"EXReader 系列",2,L"指南，中文",true),"update Unicode metadata + favorite");
+        check(lib.updateMetadata(idJp,L"阅读指南 Vol 10",L"佐藤 花子",L"EXReader 系列",10,L"日本語, 指南",false),"update Japanese metadata");
+        check(lib.updateMetadata(idKo,L"한국어 핸드북",L"김철수",L"기타 시리즈",1,L"한국어",true),"update Korean metadata");
+
+        // Respect disabled history: allowHistory=false must NOT change page/lastOpened
+        lib.recordProgress(pGuide,4,6,false);
+        check(lib.find(idGuide)->page==0 && lib.find(idGuide)->lastOpened==0 && lib.find(idGuide)->pages==6,
+              "disabled history updates page count without recording position or timestamp");
+        lib.recordProgress(pGuide,2,6,true);
+        check(lib.find(idGuide)->page==2 && lib.find(idGuide)->lastOpened>0,
+              "enabled history records progress and lastOpened");
+
+        // Search, filter & sort
+        LibraryQuery q;
+        q.filter=LibraryFilter::Favorites;
+        check(lib.query(q).size()==2,"filter favorites");
+        q.filter=LibraryFilter::Reading;
+        check(lib.query(q).size()==1 && lib.items[lib.query(q)[0]].id==idGuide,"filter reading");
+        q.filter=LibraryFilter::Series;q.activeSeries=L"exreader 系列";
+        q.sort=LibrarySort::Series;q.ascending=true;
+        auto sr=lib.query(q);
+        check(sr.size()==2 && lib.items[sr[0]].id==idGuide && lib.items[sr[1]].id==idJp,
+              "series filter and volume-number sort");
+        q.filter=LibraryFilter::All;q.activeSeries.clear();q.search=L"ＳＣＩＥＮＣＥ"; // no match
+        check(lib.query(q).empty(),"fullwidth search returns empty when absent");
+        q.search=L"指南";q.sort=LibrarySort::Title;q.ascending=true;
+        auto tr=lib.query(q);
+        check(tr.size()==2 && lib.items[tr[0]].id==idGuide && lib.items[tr[1]].id==idJp,
+              "natural Unicode title sort places Vol 2 before Vol 10");
+        q.search=L"김철수";
+        check(lib.query(q).size()==1 && lib.items[lib.query(q)[0]].id==idKo,"search Korean author");
+
+        // Persistence independent of reading.dat history
+        lib.setCoverMode(idGuide,CoverMode::Original);
+        lib.setCoverMode(idJp,CoverMode::Designed);
+        lib.find(idJp)->coverSparse=true;
+        Settings hist(libState);
+        hist.remember=false;hist.items.clear();
+        check(hist.save() && lib.save(),"save empty history and populated library separately");
+        Settings hist2(libState);hist2.load();
+        Library lib2(libState);lib2.load();
+        check(!hist2.remember && hist2.items.empty() && lib2.items.size()==lib.items.size(),
+              "library persists across restart independent of disabled history");
+        auto *reloaded=lib2.find(idGuide);
+        auto *reloadedJp=lib2.find(idJp);
+        check(reloaded && reloaded->title==L"阅读指南 Vol 2" && reloaded->author==L"Yinuo Xu" &&
+              reloaded->series==L"EXReader 系列" && reloaded->seriesIndex==2 &&
+              reloaded->favorite && reloaded->tags.size()==2 && reloaded->page==2 &&
+              reloaded->coverMode==CoverMode::Original && reloadedJp &&
+              reloadedJp->coverMode==CoverMode::Designed && reloadedJp->coverSparse,
+              "reloaded library preserves metadata, series, tags, favorites, progress and cover mode");
+
+        // Objective cover richness classifier checks
+        auto makeTestPixels=[&](Color bg,Color fg,int stride){
+            Pixels p{120,160,vector<uchar>(120*160*4,255)};
+            for(unsigned y=0;y<p.height;++y)for(unsigned x=0;x<p.width;++x){
+                Color c=(stride>0 && (y%unsigned(stride)==0) && x>12 && x<108)?fg:bg;
+                auto *px=p.bytes.data()+(size_t(y)*p.width+x)*4;
+                px[0]=uchar(c&255);px[1]=uchar((c>>8)&255);px[2]=uchar((c>>16)&255);px[3]=255;
+            }
+            return p;
+        };
+        Pixels sparseText=makeTestPixels(0xffffff,0x202020,16);
+        Pixels richColor=makeTestPixels(0xffffff,0xd65239,2);
+        Pixels denseMono=makeTestPixels(0xffffff,0x303030,3);
+        check(isSparseCover(sparseText) && !isSparseCover(richColor) && !isSparseCover(denseMono),
+              "cover classifier flags sparse white text pages and keeps rich/dense covers");
+
+        // Destructive-action safety: remove deletes record + cover cache, preserves original file
+        auto origSize=fs::file_size(pKo,ec);
+        auto dummyHash=wstring(L"deadbeef01234567");
+        fs::create_directories(lib2.coversDir(),ec);
+        auto dummyCover=lib2.coversDir()/(dummyHash+L".png");
+        {std::ofstream f(dummyCover,std::ios::binary);f<<"png";}
+        lib2.find(idKo)->coverHash=dummyHash;
+        check(lib2.remove(idKo) && !lib2.find(idKo) && !fs::exists(dummyCover) &&
+              fs::exists(pKo) && fs::file_size(pKo,ec)==origSize,
+              "remove clears record and cached cover without touching original file");
+    }
+
+    // Visual & background cover-rendering tests using App's real shelf renderer
+    App shelf(libState,true);
+    shelf.init(nullptr);
+    shelf.library.items.clear();
+    shelf.settings.dark=false;
+    shelf.homeView=HomeView::Library;
+    shelf.resize(1336,838,1);
+    shelf.shot(out/"02-shelf-empty.png");
+
+    // Populate shelf with real documents + organized metadata
+    auto addItem=[&](const fs::path &p,const wstring &title,const wstring &author,
+                     const wstring &series,int vol,const wstring &tags,bool fav,int page,int pages){
+        if(p.empty())return u64(0);
+        u64 id=shelf.library.addOrFind(p);
+        shelf.library.updateMetadata(id,title,author,series,vol,tags,fav);
+        if(pages>0)shelf.library.recordProgress(p,page,pages,true);
+        return id;
+    };
+    addItem(pGuide,L"EXReader 阅读指南",L"Yinuo Xu",L"EXReader",1,L"指南, 推荐",true,3,6);
+    addItem(pEpub,L"Sample EPUB",L"EXReader Team",L"电子书精选",1,L"EPUB, 文学",true,0,0);
+    addItem(pCbz,L"Comic Anthology",L"Visual Press",L"漫画集",1,L"漫画, CBZ",false,0,0);
+    addItem(pDocx,L"Rich Document",L"Design Studio",L"EXReader",2,L"Office, 排版",false,0,0);
+    addItem(pPptx,L"Hello Slides",L"Presentation",L"",0,L"演示",false,0,0);
+    addItem(pTxt,L"Plain Text Notes",L"Oscar",L"",0,L"笔记, 纯文本",false,0,0);
+    addItem(pFb2,L"Fiction Book 2",L"Classic Author",L"电子书精选",2,L"小说, FB2",false,0,0);
+    addItem(pMobi,L"Kindle Legacy",L"Old Reader",L"电子书精选",3,L"MOBI",false,0,0);
+    addItem(pAzw3,L"KF8 Modern",L"Modern Press",L"",0,L"AZW3",true,0,0);
+    addItem(pJp,L"日本語 テスト",L"佐藤 花子",L"国際",1,L"日本語, PDF",false,5,6);
+    addItem(pKo,L"한국어 문서",L"김철수",L"국제",2,L"한국어",false,0,0);
+    addItem(pBad,L"破损文件示例（排版封面）",L"Fallback Cover",L"",0,L"测试",false,0,0);
+    // Add a missing-file entry to test graceful typographic fallback + missing badge
+    {
+        LibraryItem miss;
+        miss.id=9001;miss.path=libState/L"missing-classic.epub";
+        miss.title=L"消失的经典 · 排版封面";miss.author=L"离线作者";
+        miss.series=L"典藏";miss.seriesIndex=3;miss.tags={L"典藏"};
+        miss.missing=true;miss.coverAttempted=true;miss.coverFailed=true;
+        miss.addedAt=nowStamp();
+        shelf.library.items.push_back(std::move(miss));
+    }
+    shelf.refreshLibraryView(true);
+    shelf.paint();
+    check(shelf.settleLibrary(30000),"background cover worker completed visible shelf");
+    int realCovers=0,diskPngs=0,sparseDetected=0,richDetected=0;
+    for(const auto &it:shelf.library.items){
+        if(shelf.coverCache.contains(it.id) && shelf.coverCache[it.id].bitmap)++realCovers;
+        if(!it.coverHash.empty() && fs::exists(shelf.library.coversDir()/(it.coverHash+L".png")))++diskPngs;
+        if(!it.coverFailed && !it.missing){
+            if(it.coverSparse)++sparseDetected;
+            else ++richDetected;
+        }
+    }
+    check(realCovers>=3 && diskPngs>=3,"genuine covers rendered from documents and cached as PNG ("+
+          std::to_string(realCovers)+" bitmaps, "+std::to_string(diskPngs)+" disk PNGs)");
+    int gIdx=shelf.library.indexByPath(pGuide),cIdx=pCbz.empty()?-1:shelf.library.indexByPath(pCbz);
+    int tIdx=pTxt.empty()?-1:shelf.library.indexByPath(pTxt),pIdx=pPptx.empty()?-1:shelf.library.indexByPath(pPptx);
+    check(gIdx>=0 && !shelf.library.items[gIdx].coverSparse && !shelf.library.items[gIdx].preferDesigned() &&
+          (cIdx<0 || (!shelf.library.items[cIdx].coverSparse && !shelf.library.items[cIdx].preferDesigned())),
+          "rich illustrated covers stay real in Auto mode ("+std::to_string(richDetected)+" rich)");
+    check((tIdx<0 || (shelf.library.items[tIdx].coverSparse && shelf.library.items[tIdx].preferDesigned() &&
+                      !shelf.library.items[tIdx].coverHash.empty())) &&
+          (pIdx<0 || (shelf.library.items[pIdx].coverSparse && shelf.library.items[pIdx].preferDesigned())),
+          "sparse text/slide previews use designed covers while keeping cached PNGs ("+
+          std::to_string(sparseDetected)+" sparse)");
+    if(tIdx>=0){
+        auto tid=shelf.library.items[tIdx].id;
+        shelf.library.setCoverMode(tid,CoverMode::Original);
+        check(!shelf.library.items[tIdx].preferDesigned(),"per-book Original mode overrides Auto sparse cover");
+        shelf.library.setCoverMode(tid,CoverMode::Designed);
+        check(shelf.library.items[tIdx].preferDesigned(),"per-book Designed mode forces typographic cover");
+        shelf.library.setCoverMode(tid,CoverMode::Auto);
+    }
+
+    // Reload from disk PNG cache after clearing in-memory bitmap cache
+    shelf.coverCache.clear();
+    shelf.paint();
+    check(shelf.settleLibrary(15000) && shelf.coverCache.size()==size_t(realCovers),
+          "cover bitmaps reload from disk PNG cache");
+
+    // Populated shelf screenshots: bright, dark, narrow, high-DPI, filtered, menu, edit, remove, original, typo covers
+    shelf.resize(1336,838,1);shelf.settleLibrary(8000);
+    shelf.shot(out/"02-shelf-light.png");
+    shelf.toggleTheme();shelf.shot(out/"02-shelf-dark.png");
+    shelf.resize(1698,1062,1.5f);shelf.shot(out/"02-shelf-high-dpi.png");
+    shelf.toggleTheme();shelf.resize(810,520,1);shelf.shot(out/"02-shelf-narrow.png");
+    check(shelf.libBody.t+4.f+shelf.libCardH<=shelf.libBody.b+0.5f,
+          "810x520 short narrow shelf fits complete first row metadata above footer");
+
+    // Filtered & searched view
+    shelf.resize(1336,838,1);
+    shelf.libQuery.filter=LibraryFilter::Favorites;
+    shelf.refreshLibraryView(true);shelf.shot(out/"02-shelf-filtered.png");
+    shelf.libQuery.filter=LibraryFilter::All;shelf.refreshLibraryView(true);
+
+    // Per-item menu, edit modal, and safe remove dialog
+    shelf.menuBookId=shelf.library.items[0].id;
+    shelf.popupAt={260,290};
+    shelf.setPopup(Popup::BookMenu);shelf.shot(out/"02-shelf-menu.png");
+    shelf.startEditBook(shelf.library.items[0].id);shelf.shot(out/"02-shelf-edit.png");
+    shelf.setPopup(Popup::RemoveBook);shelf.shot(out/"02-shelf-remove.png");
+    shelf.setPopup(Popup::None);
+
+    // Original-cover override showcase vs default Auto mixed shelf
+    for(auto &it:shelf.library.items)if(!it.missing && !it.coverFailed)it.coverMode=CoverMode::Original;
+    shelf.shot(out/"02-shelf-original.png");
+    for(auto &it:shelf.library.items)it.coverMode=CoverMode::Auto;
+
+    // Dedicated typographic covers showcase (clear bitmaps temporarily)
+    shelf.coverCache.clear();
+    for(auto &it:shelf.library.items){it.coverAttempted=true;it.coverFailed=true;}
+    shelf.shot(out/"02-shelf-typo.png");
+
+    // Verify no toolbar/header hit-box overlap across widths in Library view
+    bool noOverlap=true;
+    for(int width:{770,810,900,1020,1220,1336}){
+        shelf.resize(width,640,1);shelf.paint();
+        for(size_t i=0;i<shelf.hits.size();++i){
+            auto &a=shelf.hits[i];
+            if(a.rect.t>=122)continue;
+            if(a.rect.l<0 || a.rect.r>shelf.W+0.5f)noOverlap=false;
+            for(size_t j=i+1;j<shelf.hits.size();++j){
+                auto &b=shelf.hits[j];
+                if(b.rect.t>=122)continue;
+                if(a.rect.intersects(b.rect))noOverlap=false;
+            }
+        }
+    }
+    check(noOverlap,"no library header or toolbar hit-box overlap across six widths");
+
+    // Clean up temporary sample copies while keeping report & screenshots.
+    std::error_code rmEc;fs::remove_all(libState/L"samples",rmEc);
 }
 
 // Independent reference renders use a different grid. Compare RGBA from the

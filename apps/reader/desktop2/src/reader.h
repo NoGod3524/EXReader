@@ -173,6 +173,7 @@ struct Result {
 };
 class Document;
 class Fonts;
+exr_font *createFallbackFont();
 
 // One worker owns every EXReader object. Replacing the desired render list
 // cancels work for offscreen pages. Only bounded results can await the UI.

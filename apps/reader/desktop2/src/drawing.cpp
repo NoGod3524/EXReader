@@ -198,6 +198,120 @@ void Draw::text(const wstring &s,Rect r,float size,Color c,int weight,Align alig
     auto fmt=format(size,weight,align,serif);
     target->DrawText(s.data(),UINT(s.length()),fmt,rect(r),color(c),D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
+void Draw::textWrap(const wstring &s,Rect r,float size,Color c,int weight,Align align,bool serif,bool topAlign){
+    if(s.empty() || r.width()<=0 || r.height()<=0)return;
+    ComPtr<IDWriteTextFormat> fmt;
+    if(FAILED(write->CreateTextFormat(serif?L"Georgia":L"Microsoft YaHei UI",nullptr,
+        DWRITE_FONT_WEIGHT(weight),DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,
+        size,L"zh-CN",fmt.GetAddressOf())))return;
+    fmt->SetTextAlignment(align==Align::Left ? DWRITE_TEXT_ALIGNMENT_LEADING :
+                          align==Align::Center ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_TRAILING);
+    fmt->SetParagraphAlignment(topAlign?DWRITE_PARAGRAPH_ALIGNMENT_NEAR:DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
+    ComPtr<IDWriteInlineObject> ellipsis;
+    if(SUCCEEDED(write->CreateEllipsisTrimmingSign(fmt.Get(),ellipsis.GetAddressOf())))
+        fmt->SetTrimming(&trim,ellipsis.Get());
+    target->DrawText(s.data(),UINT(s.length()),fmt.Get(),rect(r),color(c),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+void Draw::bitmapCover(const Bitmap &img,Rect r,float radius,Color mat){
+    if(!img || r.width()<=0 || r.height()<=0)return;
+    fill(r,mat,radius);
+    auto sz=img->GetPixelSize();
+    if(!sz.width || !sz.height)return;
+    float imgAspect=float(sz.width)/float(sz.height);
+    float boxAspect=r.width()/r.height();
+    // Center-crop only when aspect ratios are reasonably close; keep full
+    // landscape slides/sheets cleanly framed on a paper mat otherwise.
+    bool crop=imgAspect>=0.52f && imgAspect<=1.08f && boxAspect>=0.52f && boxAspect<=1.08f;
+    Rect dest=r;
+    if(crop){
+        float scale=max(r.width()/float(sz.width),r.height()/float(sz.height));
+        float dw=sz.width*scale,dh=sz.height*scale;
+        dest=box(r.cx()-dw*.5f,r.cy()-dh*.5f,dw,dh);
+    }else{
+        float pad=min(r.width(),r.height())*.05f;
+        float aw=max(1.f,r.width()-pad*2),ah=max(1.f,r.height()-pad*2);
+        float scale=min(aw/float(sz.width),ah/float(sz.height));
+        float dw=sz.width*scale,dh=sz.height*scale;
+        dest=box(r.cx()-dw*.5f,r.cy()-dh*.5f,dw,dh);
+    }
+    ComPtr<ID2D1RoundedRectangleGeometry> geo;
+    if(radius>0 && SUCCEEDED(factory->CreateRoundedRectangleGeometry(
+            D2D1::RoundedRect(rect(r),radius,radius),geo.GetAddressOf()))){
+        ComPtr<ID2D1Layer> layer;
+        if(SUCCEEDED(target->CreateLayer(layer.GetAddressOf()))){
+            target->PushLayer(D2D1::LayerParameters(rect(r),geo.Get()),layer.Get());
+            target->DrawBitmap(img.Get(),rect(dest),1.f,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            target->PopLayer();
+        }else{
+            clip(r);
+            target->DrawBitmap(img.Get(),rect(dest),1.f,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            releaseClip();
+        }
+    }else{
+        clip(r);
+        target->DrawBitmap(img.Get(),rect(dest),1.f,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        releaseClip();
+    }
+    // Subtle physical book spine highlight along the left edge.
+    fill(box(r.l+1,r.t+radius*.6f,2.f,max(1.f,r.height()-radius*1.2f)),0xffffff,0,.20f);
+    fill(box(r.l+3,r.t+radius*.6f,1.f,max(1.f,r.height()-radius*1.2f)),0x000000,0,.07f);
+}
+void Draw::typoCover(Rect r,const wstring &title,const wstring &author,const wstring &badge,bool dark){
+    struct Tone { Color bg,fg,accent,band; };
+    static constexpr Tone tones[]={
+        {0x8c3a2d,0xfff6f0,0xf6c9b2,0x742d22},
+        {0x2b4b45,0xf2f7f5,0xa7cbbd,0x223c37},
+        {0x2c3b57,0xf3f5fa,0xb3c4e2,0x233048},
+        {0x4c3a32,0xfaf3ee,0xdfbeab,0x3d2e27},
+        {0x4f3448,0xf8f2f7,0xdcb5d1,0x3f2839},
+        {0x6b502a,0xfbf6ed,0xe9cf9f,0x574020},
+        {0x2f5363,0xf2f8fa,0xa9cfd9,0x254350},
+        {0x363b42,0xf4f5f7,0xf0937a,0x2a2e34},
+    };
+    u64 h=14695981039346656037ull;
+    for(wchar_t ch:title){h^=u64(ch);h*=1099511628211ull;}
+    const auto &t=tones[h%std::size(tones)];
+    float rad=6.f;
+    fill(r,t.bg,rad);
+    // Subtle decorative lower fold matching EXReader's folded-paper mark.
+    ComPtr<ID2D1RoundedRectangleGeometry> geo;
+    if(SUCCEEDED(factory->CreateRoundedRectangleGeometry(
+            D2D1::RoundedRect(rect(r),rad,rad),geo.GetAddressOf()))){
+        ComPtr<ID2D1Layer> layer;
+        if(SUCCEEDED(target->CreateLayer(layer.GetAddressOf()))){
+            target->PushLayer(D2D1::LayerParameters(rect(r),geo.Get()),layer.Get());
+            poly({{r.l,r.b-r.height()*.20f},{r.cx()+r.width()*.10f,r.b-r.height()*.28f},
+                  {r.r,r.b-r.height()*.15f},{r.r,r.b},{r.l,r.b}},t.band,.92f);
+            target->PopLayer();
+        }
+    }
+    // Book spine groove on left edge.
+    fill(box(r.l+4,r.t+6,1.2f,max(1.f,r.height()-12)),0xffffff,0,.14f);
+    fill(box(r.l+6,r.t+6,1.f,max(1.f,r.height()-12)),0x000000,0,.16f);
+    // Inner editorial hairline frame.
+    border(r.pad(11,10),t.accent,3,0.9f,.32f);
+    // Format badge pill placed clear of top-left series and top-right favorite badges.
+    if(!badge.empty()){
+        float bw=clamp(measure(badge,9.5f,650)+14.f,32.f,r.width()-32.f);
+        Rect pill=box(r.l+16,r.t+36,bw,18);
+        fill(pill,0xffffff,4,.18f);
+        text(badge,pill,9.5f,t.fg,650,Align::Center);
+    }
+    // Accent rule + Title.
+    fill(box(r.l+16,r.t+63,22,2.2f),t.accent,1,.88f);
+    float titleH=max(24.f,r.height()-124.f);
+    float fontSz=title.size()>18?13.2f:title.size()>10?14.5f:16.5f;
+    textWrap(title,box(r.l+16,r.t+72,r.width()-30,titleH),fontSz,t.fg,700,Align::Left,true,true);
+    // Author footer.
+    if(!author.empty()){
+        text(author,box(r.l+16,r.b-32,r.width()-30,18),10.5f,t.accent,500);
+    }else{
+        text(L"EXReader",box(r.l+16,r.b-30,r.width()-30,16),9.5f,t.accent,500,Align::Left,false);
+    }
+    if(dark)border(r,0xffffff,rad,.8f,.12f);
+}
 float Draw::measure(const wstring &s,float size,int weight){
     if(s.empty())return 0;
     ComPtr<IDWriteTextLayout> lay;
@@ -345,6 +459,37 @@ void Draw::symbol(Icon icon,float x,float y,float sz,Color c){
     case Icon::Lock:b(4,10,16,11,2);trail({p(7,10),p(7,6),p(9,3),p(15,3),p(17,6),p(17,10)});l(12,14,12,17);break;
     case Icon::Warning:trail({p(12,3),p(22,21),p(2,21),p(12,3)});l(12,10,12,14);k(12,17,1);break;
     case Icon::Undo:trail({p(8,5),p(3,10),p(8,15)});trail({p(3,10),p(16,10),p(20,14),p(20,19)});break;
+    case Icon::Star:case Icon::StarFilled:
+        if(icon==Icon::StarFilled)
+            poly({p(12,2.5f),p(14.9f,8.5f),p(21.5f,9.4f),p(16.7f,14.1f),p(17.9f,20.6f),
+                  p(12,17.5f),p(6.1f,20.6f),p(7.3f,14.1f),p(2.5f,9.4f),p(9.1f,8.5f)},c);
+        trail({p(12,2.5f),p(14.9f,8.5f),p(21.5f,9.4f),p(16.7f,14.1f),p(17.9f,20.6f),
+               p(12,17.5f),p(6.1f,20.6f),p(7.3f,14.1f),p(2.5f,9.4f),p(9.1f,8.5f),p(12,2.5f)});
+        break;
+    case Icon::Tag:
+        trail({p(3,12),p(3,4),p(11,4),p(21,14),p(13,22),p(3,12)});k(7.5f,8.5f,1.4f);break;
+    case Icon::Series:
+        b(3,4,6,16,1.2f);b(10,3,6,17,1.2f);trail({p(17,6),p(21,5),p(22,19),p(18,20),p(17,6)});break;
+    case Icon::PlusFolder:
+        trail({p(3,19),p(2,5),p(9,5),p(11,7),p(20,7),p(20,11)});
+        trail({p(3,19),p(6,11),p(22,11),p(19,19),p(3,19)});
+        l(14,13,14,18);l(11.5f,15.5f,16.5f,15.5f);break;
+    case Icon::Sort:
+        l(4,7,14,7);l(4,12,11,12);l(4,17,8,17);
+        l(17.5f,5,17.5f,19);trail({p(14.5f,16),p(17.5f,19),p(20.5f,16)});break;
+    case Icon::Edit:
+        trail({p(4,20),p(5.2f,15.2f),p(16.8f,3.6f),p(20.4f,7.2f),p(8.8f,18.8f),p(4,20)});
+        l(14.5f,6,18,9.5f);break;
+    case Icon::Refresh:
+        trail({p(19.5f,12),p(18.5f,16.5f),p(15,19.5f),p(10,19.5f),p(6,16.5f),p(4.5f,12),p(6,7.5f),p(10,4.5f),p(15.5f,5),p(19,8.5f)});
+        trail({p(19.5f,4),p(19.2f,8.8f),p(14.5f,8.8f)});break;
+    case Icon::Library:
+        b(3,4,4.5f,16,1);b(9.5f,4,4.5f,16,1);trail({p(16,5),p(20.5f,4),p(22,19),p(17.5f,20),p(16,5)});break;
+    case Icon::Filter:
+        trail({p(3,5),p(21,5),p(14,13),p(14,19),p(10,20.5f),p(10,13),p(3,5)});break;
+    case Icon::External:
+        trail({p(14,4),p(20,4),p(20,10)});l(11,13,20,4);
+        trail({p(19,13.5f),p(19,19),p(5,19),p(5,5),p(10.5f,5)});break;
     default:break;
     }
 }

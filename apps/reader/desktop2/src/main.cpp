@@ -13,6 +13,17 @@ bool App::settle(unsigned ms){
     }while(GetTickCount64()<deadline);
     return false;
 }
+bool App::settleLibrary(unsigned ms){
+    auto deadline=GetTickCount64()+ms;
+    do{
+        collectLibrary();paint();
+        if(coverQueue.empty())return true;
+        if(libWorker)libWorker->wait(25);
+        else break;
+    }while(GetTickCount64()<deadline);
+    collectLibrary();paint();
+    return coverQueue.empty();
+}
 void App::shot(const fs::path &name){
     tipReady=false;mouse={-1,-1};infoTip.clear();
     paint();d.savePNG(name);
@@ -241,6 +252,7 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
             native.checkNative(fixtures,check);
         }
         settings.remember=false;
+        checkLibrary(out,fixtures,check);
         if(!fixtures.empty() || !sample.empty())checkTiles(out,fixtures,sample,testPage,log,check);
         unsigned index=0;
         vector<Record> examples;

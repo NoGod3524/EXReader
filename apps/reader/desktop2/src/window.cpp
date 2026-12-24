@@ -12,30 +12,42 @@ namespace {
 constexpr int editBase=230;
 constexpr wchar_t className[]=L"EXReader.Desktop.Native.1";
 bool held(int vk){return (GetKeyState(vk)&0x8000)!=0;}
-bool menu(Popup p){return p==Popup::Zoom || p==Popup::Text || p==Popup::More;}
+bool menu(Popup p){
+    return p==Popup::Zoom || p==Popup::Text || p==Popup::More ||
+           p==Popup::Import || p==Popup::Sort || p==Popup::SeriesMenu ||
+           p==Popup::TagMenu || p==Popup::BookMenu;
+}
 bool validItem(int i,size_t count){return i>=0 && size_t(i)<count;}
 }
 void App::init(HWND w){
     hwnd=w;
     settings.load();colors=Palette::withTheme(settings.dark);
+    library.load();
+    homeView=library.items.empty()?HomeView::Overview:HomeView::Library;
+    refreshLibraryView(true);
     worker=std::make_unique<Worker>(hwnd);
+    libWorker=std::make_unique<LibraryWorker>(hwnd,library.coversDir());
     if(hwnd){
         dpi=max(1.f,GetDpiForWindow(w)/96.f);
         RECT r{};GetClientRect(hwnd,&r);
         wpx=max(1L,r.right);hpx=max(1L,r.bottom);
         d.attach(w,wpx,hpx,dpi);
-        for(int i=0;i<3;i++){
+        for(int i=0;i<int(std::size(edits));i++){
             DWORD style=WS_CHILD|WS_TABSTOP|ES_AUTOHSCROLL;
-            if(i==0)style|=ES_NUMBER|ES_CENTER;
+            if(i==0 || i==int(Edit::MetaIndex))style|=ES_NUMBER;
+            if(i==0)style|=ES_CENTER;
             if(i==2)style|=ES_PASSWORD;
             edits[i]=CreateWindowExW(0,L"EDIT",L"",style,0,0,0,0,w,HMENU(INT_PTR(editBase+i)),
                 GetModuleHandleW(nullptr),nullptr);
             if(!edits[i])throw std::runtime_error("edit creation");
             SetWindowSubclass(edits[i],editProcedure,UINT_PTR(i),DWORD_PTR(this));
-            SendMessageW(edits[i],EM_SETLIMITTEXT,i==0?7:i==1?180:255,0);
+            int limit=i==0?7:i==1?180:i==2?255:i==int(Edit::MetaIndex)?4:i==int(Edit::MetaTags)?512:256;
+            SendMessageW(edits[i],EM_SETLIMITTEXT,limit,0);
             SendMessageW(edits[i],EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
         }
         SendMessageW(edits[1],EM_SETCUEBANNER,TRUE,LPARAM(L"输入关键词"));
+        SendMessageW(edits[int(Edit::LibSearch)],EM_SETCUEBANNER,TRUE,LPARAM(L"搜索书名、作者、系列或标签"));
+        SendMessageW(edits[int(Edit::MetaTags)],EM_SETCUEBANNER,TRUE,LPARAM(L"例如：文学, 经典"));
         fontEdits();
         DragAcceptFiles(hwnd,TRUE);
         BOOL dark=settings.dark;
@@ -103,20 +115,35 @@ void App::selectFile(){
 }
 void App::drop(HDROP files){
     UINT count=DragQueryFileW(files,0xffffffff,nullptr,0);
-    fs::path chosen;
-    for(UINT i=0;i<min(count,256u);++i){
+    vector<fs::path> all;
+    for(UINT i=0;i<min(count,512u);++i){
         auto n=DragQueryFileW(files,i,nullptr,0);
         if(!n || n>32767)continue;
         vector<wchar_t> name(n+1);
         if(DragQueryFileW(files,i,name.data(),n+1)){
-            auto path=fs::path(name.data());
-        if(supported(path)){chosen=path;break;}
+            all.emplace_back(name.data());
         }
     }
     DragFinish(files);
-    if(busy)return;
-    if(chosen.empty())notice(L"请拖入支持的文档、电子书或漫画。");
-    else open(chosen);
+    if(busy || all.empty())return;
+    bool singleFile=all.size()==1;
+    if(singleFile){
+        auto attrs=GetFileAttributesW(all[0].c_str());
+        if(attrs!=INVALID_FILE_ATTRIBUTES && (attrs&FILE_ATTRIBUTE_DIRECTORY))singleFile=false;
+    }
+    // Preserve Step 1: dropping a single supported file while reading opens it directly.
+    if(singleFile && doc){
+        if(supported(all[0]))open(all[0]);
+        else notice(L"请拖入支持的文档、电子书或漫画。");
+        return;
+    }
+    if(singleFile && homeView==HomeView::Overview){
+        if(supported(all[0]))open(all[0]);
+        else notice(L"请拖入支持的文档、电子书或漫画。");
+        return;
+    }
+    // Dropping multiple files, a folder, or anything onto Library imports into the shelf.
+    importDropPaths(all);
 }
 void App::enterFull(){
     if(!interactive()){fullscreen=!fullscreen;return;}
@@ -217,6 +244,9 @@ void App::syncEdits(){
     arrange(0,pageEdit.pad(3,2),doc && editSelection==0 && popup==Popup::None && !busy);
     arrange(1,searchEdit,doc && tab==Tab::Search && visibleSidebar && popup==Popup::None && !busy);
     arrange(2,passwordEdit,popup==Popup::Password);
+    arrange(int(Edit::LibSearch),libSearchEdit,!doc && homeView==HomeView::Library && popup==Popup::None && !busy);
+    bool showMeta=popup==Popup::EditBook;
+    for(int m=0;m<5;++m)arrange(int(Edit::MetaTitle)+m,metaEdits[m],showMeta);
     if(focusRequested && editSelection>=0 && IsWindowVisible(edits[editSelection])){
         focusRequested=false;auto w=edits[editSelection];
         SetFocus(w);SendMessageW(w,EM_SETSEL,0,-1);
@@ -226,6 +256,9 @@ void App::editChanged(int index){
     if(suppressEdit)return;
     if(index==1 && tab==Tab::Search){
         KillTimer(hwnd,4);SetTimer(hwnd,4,165,nullptr);
+    }
+    if(index==int(Edit::LibSearch) && !doc && homeView==HomeView::Library){
+        KillTimer(hwnd,7);SetTimer(hwnd,7,140,nullptr);
     }
     if(index==2 && wrongPass){wrongPass=false;redraw();}
 }
@@ -304,6 +337,7 @@ void App::doAction(Action a,int arg){
     auto prev=popup;
     if(menu(popup))setPopup(Popup::None);
     tipReady=false;
+    if(handleLibraryAction(a,arg,prev)){redraw();return;}
     switch(a){
     case Action::None:break;
     case Action::Home:case Action::Close:closeBook();break;
@@ -382,6 +416,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
         if(popup!=Popup::None){doAction(Action::Cancel);return true;}
         if(busy){closeBook();notice(L"已取消打开文档。",1400);return true;}
         if(edit==0){clearFocus();redraw();return true;}
+        if(edit==int(Edit::LibSearch))return libraryKey(vk,ctrl,shift,alt,edit);
         if(tab==Tab::Search){endSearch();return true;}
         if(selection.active){clearSelection();return true;}
         if(fullscreen){enterFull();return true;}
@@ -389,6 +424,11 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     }
     if(busy)return true;
     if(popup!=Popup::None){
+        if(popup==Popup::EditBook || popup==Popup::RemoveBook){
+            if(libraryKey(vk,ctrl,shift,alt,edit))return true;
+            if(popup==Popup::EditBook)return false;
+            return true;
+        }
         if(vk==VK_RETURN){
             if(popup==Popup::Password)commitEdit(2);
             else if(popup==Popup::Keys || popup==Popup::About || popup==Popup::Properties)doAction(Action::Cancel);
@@ -398,13 +438,14 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
         if(!menu(popup))return true;
         setPopup(Popup::None);
     }
+    if(edit==int(Edit::LibSearch))return libraryKey(vk,ctrl,shift,alt,edit);
     if(edit!=-1 && vk==VK_RETURN){commitEdit(edit,shift);return true;}
     if(edit!=-1 && vk==VK_TAB){clearFocus();redraw();return true;}
     if(edit!=-1 && !(ctrl && (vk=='G'||vk=='F'||vk=='O'||vk=='W')) && vk!=VK_F3 && vk!=VK_F11)return false;
     if(ctrl && vk=='O'){doAction(Action::Open);return true;}
     if(vk==VK_F1){doAction(Action::Keys);return true;}
     if(vk==VK_F11){doAction(Action::Fullscreen);return true;}
-    if(!doc)return false;
+    if(!doc)return libraryKey(vk,ctrl,shift,alt,edit);
     if(alt && vk==VK_LEFT){restoreJump();return true;}
     if(ctrl){
         switch(vk){
@@ -505,6 +546,12 @@ void App::press(Point p,int button,bool twice){
     if(button==2){
         if(popup!=Popup::None){if(menu(popup))setPopup(Popup::None);return;}
         if(doc && viewport.has(p)){popupAt=p;setPopup(Popup::Text);}
+        else if(!doc && homeView==HomeView::Library && h.act==Action::LibBookOpen && validItem(h.arg,library.items.size())){
+            menuBookId=library.items[h.arg].id;
+            focusedBookId=menuBookId;
+            popupAt={clamp(p.x,12.f,W-250),clamp(p.y,12.f,H-240)};
+            setPopup(Popup::BookMenu);
+        }
         return;
     }
     if(button==1 && !h.enabled)return;
@@ -589,6 +636,7 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
         EndPaint(hwnd,&ps);return 0;
     }
     case ReadyMessage:if(worker)collect();return 0;
+    case LibraryMessage:if(libWorker)collectLibrary();return 0;
     case WM_DPICHANGED:{
         auto rc=reinterpret_cast<RECT*>(lp);
         float scale=HIWORD(wp)/96.f;
@@ -611,7 +659,7 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
         SetTextColor(dc,win(colors.ink));SetBkColor(dc,win(colors.panel));return LRESULT(editBrush);
     }
     case WM_COMMAND:
-        if(LOWORD(wp)>=editBase && LOWORD(wp)<editBase+3 && HIWORD(wp)==EN_CHANGE)
+        if(LOWORD(wp)>=editBase && LOWORD(wp)<editBase+int(std::size(edits)) && HIWORD(wp)==EN_CHANGE)
             editChanged(LOWORD(wp)-editBase);
         return 0;
     case WM_KEYDOWN:case WM_SYSKEYDOWN:
@@ -655,6 +703,14 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
         case 2:KillTimer(hwnd,2);infoTip.clear();redraw();break;
         case 3:save();break;
         case 4:KillTimer(hwnd,4);if(tab==Tab::Search)find(getEntry(Edit::Search));break;
+        case 6:saveLibrary();break;
+        case 7:
+            KillTimer(hwnd,7);
+            if(!doc && homeView==HomeView::Library){
+                libQuery.search=getEntry(Edit::LibSearch);
+                refreshLibraryView(true);redraw();
+            }
+            break;
         case 5:
             if(drag==Drag::Text && doc){
                 Point p=mouse;
@@ -671,11 +727,12 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
     case WM_ACTIVATE:
         if(LOWORD(wp)==WA_INACTIVE && menu(popup))setPopup(Popup::None);
         if(LOWORD(wp)==WA_INACTIVE && savePending)save();
+        if(LOWORD(wp)==WA_INACTIVE && libSavePending)saveLibrary();
         break;
     case WM_CLOSE:
-        if(ready)save();
+        if(ready){save();saveLibrary();}
         DestroyWindow(hwnd);return 0;
-    case WM_ENDSESSION:if(wp && ready)save();return 0;
+    case WM_ENDSESSION:if(wp && ready){save();saveLibrary();}return 0;
     case WM_DESTROY:
         ready=false;
         if(!quietNative)PostQuitMessage(0);
