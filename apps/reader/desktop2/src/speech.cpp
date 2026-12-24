@@ -28,6 +28,61 @@ WAVEFORMATEX pcmFormat() {
     return w;
 }
 
+struct MemorySpStream {
+    IStream *base = nullptr;
+    ISpStream *stream = nullptr;
+    ~MemorySpStream() { discard(); }
+    HRESULT open(const WAVEFORMATEX &wfx) {
+        HRESULT hr = CreateStreamOnHGlobal(nullptr, TRUE, &base);
+        if (FAILED(hr) || !base) return FAILED(hr) ? hr : E_OUTOFMEMORY;
+        hr = CoCreateInstance(kClsidSpStream, nullptr, CLSCTX_INPROC_SERVER, IID_ISpStream,
+                              reinterpret_cast<void **>(&stream));
+        if (FAILED(hr) || !stream) return FAILED(hr) ? hr : E_NOINTERFACE;
+        return stream->SetBaseStream(base, kSpdfidWaveFormatEx, &wfx);
+    }
+    IStream *finish() {
+        if (stream) {
+            stream->Close();
+            stream->Release();
+            stream = nullptr;
+        }
+        IStream *result = base;
+        base = nullptr;
+        return result;
+    }
+    void discard() {
+        if (stream) {
+            stream->Close();
+            stream->Release();
+            stream = nullptr;
+        }
+        if (base) {
+            base->Release();
+            base = nullptr;
+        }
+    }
+};
+
+bool readMemoryStream(IStream *source, string &bytes) {
+    if (!source) return false;
+    LARGE_INTEGER zero{};
+    if (FAILED(source->Seek(zero, STREAM_SEEK_SET, nullptr))) return false;
+    STATSTG stat{};
+    if (FAILED(source->Stat(&stat, STATFLAG_NONAME))) return false;
+    if (stat.cbSize.QuadPart < 44 || stat.cbSize.QuadPart > 64ull * 1024 * 1024) return false;
+    bytes.assign(size_t(stat.cbSize.QuadPart), '\0');
+    size_t offset = 0;
+    while (offset < bytes.size()) {
+        ULONG got = 0;
+        ULONG want = ULONG(std::min<size_t>(bytes.size() - offset, 1u << 20));
+        HRESULT hr = source->Read(bytes.data() + offset, want, &got);
+        if (FAILED(hr) || got == 0) break;
+        offset += got;
+    }
+    bytes.resize(offset);
+    return offset >= 44;
+}
+
 struct VoiceEnum {
     vector<SpeechVoiceInfo> info;
     vector<ISpObjectToken *> tokens;
@@ -83,8 +138,8 @@ struct SynthJob {
     wstring text;
     int voiceIndex = 0;
     int rate = 0;
-    fs::path wavPath;
     bool ok = false;
+    bool nonSilent = false;
     int bytes = 0;
     wstring error;
 };
@@ -113,17 +168,13 @@ void synthOnSta(SynthJob *job) {
     int idx = std::clamp(job->voiceIndex, 0, int(voices.tokens.size()) - 1);
     voice->SetVoice(voices.tokens[size_t(idx)]);
     voice->SetRate(std::clamp(job->rate, -10, 10));
-    ISpStream *stream = nullptr;
-    hr = CoCreateInstance(kClsidSpStream, nullptr, CLSCTX_INPROC_SERVER, IID_ISpStream,
-                          reinterpret_cast<void **>(&stream));
+    MemorySpStream memory;
     WAVEFORMATEX wfx = pcmFormat();
-    if (SUCCEEDED(hr) && stream) {
-        hr = stream->BindToFile(job->wavPath.c_str(), SPFM_CREATE_ALWAYS, &kSpdfidWaveFormatEx, &wfx, 0);
-        if (SUCCEEDED(hr)) hr = voice->SetOutput(stream, TRUE);
-    }
-    if (FAILED(hr) || !stream) {
-        fail(L"无法打开语音输出文件。");
-        if (stream) stream->Release();
+    hr = memory.open(wfx);
+    if (SUCCEEDED(hr)) hr = voice->SetOutput(memory.stream, TRUE);
+    if (FAILED(hr) || !memory.stream) {
+        fail(L"无法创建内存语音输出流。");
+        memory.discard();
         voice->Release();
         for (auto *t : voices.tokens) if (t) t->Release();
         if (uninit) CoUninitialize();
@@ -132,25 +183,50 @@ void synthOnSta(SynthJob *job) {
     ULONG streamNo = 0;
     hr = voice->Speak(job->text.c_str(), SPF_IS_NOT_XML, &streamNo);
     if (FAILED(hr)) fail(L"Windows 语音合成失败。");
-    stream->Close();
-    stream->Release();
+    IStream *captured = memory.finish();
     voice->Release();
     for (auto *t : voices.tokens) if (t) t->Release();
-    if (uninit) CoUninitialize();
-    if (!job->error.empty()) return;
-
-    std::ifstream in(job->wavPath, std::ios::binary);
-    if (!in) { fail(L"无法读取语音输出文件。"); return; }
-    char header[44]{};
-    in.read(header, sizeof(header));
-    std::streamsize got = in.gcount();
-    in.seekg(0, std::ios::end);
-    auto size = in.tellg();
-    if (got < 44 || std::memcmp(header, "RIFF", 4) != 0 || std::memcmp(header + 8, "WAVE", 4) != 0 || size <= 44) {
-        fail(L"Windows 语音合成未生成有效的 WAV 数据。");
+    if (!job->error.empty()) {
+        if (captured) captured->Release();
+        if (uninit) CoUninitialize();
         return;
     }
-    job->bytes = int(size);
+    string pcm;
+    bool valid = readMemoryStream(captured, pcm);
+    if (captured) captured->Release();
+    if (uninit) CoUninitialize();
+    if (!valid || pcm.size() < 256) {
+        fail(L"Windows 语音合成未在内存中生成有效的 PCM 数据。");
+        return;
+    }
+    string wav;
+    if (pcm.size() > 12 && std::memcmp(pcm.data(), "RIFF", 4) == 0 &&
+        std::memcmp(pcm.data() + 8, "WAVE", 4) == 0) {
+        wav = std::move(pcm);
+    } else {
+        // ISpStream::SetBaseStream writes raw PCM into the memory stream.
+        // Wrap it in a canonical 44-byte RIFF/WAVE header in memory.
+        auto u16=[&](string &out,uint16_t v){
+            out.push_back(char(v&0xffu));out.push_back(char((v>>8)&0xffu));
+        };
+        auto u32=[&](string &out,uint32_t v){
+            for(int i=0;i<4;++i)out.push_back(char((v>>(i*8))&0xffu));
+        };
+        WAVEFORMATEX wfx=pcmFormat();
+        uint32_t dataBytes=uint32_t(std::min<size_t>(pcm.size(),0xfffffff0u));
+        pcm.resize(dataBytes);
+        wav.reserve(44+dataBytes);
+        wav.append("RIFF",4);u32(wav,36u+dataBytes);wav.append("WAVE",4);
+        wav.append("fmt ",4);u32(wav,16);u16(wav,wfx.wFormatTag);u16(wav,wfx.nChannels);
+        u32(wav,wfx.nSamplesPerSec);u32(wav,wfx.nAvgBytesPerSec);
+        u16(wav,wfx.nBlockAlign);u16(wav,wfx.wBitsPerSample);
+        wav.append("data",4);u32(wav,dataBytes);wav+=pcm;
+    }
+    job->nonSilent = false;
+    for (size_t i = 44; i < wav.size(); ++i) {
+        if (wav[i] != 0) { job->nonSilent = true; break; }
+    }
+    job->bytes = int(wav.size());
     job->ok = true;
 }
 
@@ -168,22 +244,21 @@ constexpr UINT WM_SPEECH_STOP = WM_APP + 106;
 constexpr UINT WM_SPEECH_SHUTDOWN = WM_APP + 107;
 } // namespace
 
-bool speechSynthToWav(const wstring &text, int voiceIndex, int rate, const fs::path &wavPath,
-                      wstring &errorOut, int *bytesOut) {
+bool speechSynthToMemory(const wstring &text, int voiceIndex, int rate, wstring &errorOut,
+                         int *bytesOut, bool *nonSilentOut) {
     errorOut.clear();
     if (bytesOut) *bytesOut = 0;
+    if (nonSilentOut) *nonSilentOut = false;
     if (text.empty()) { errorOut = L"没有可合成的文字。"; return false; }
-    std::error_code ec;
-    fs::create_directories(wavPath.parent_path(), ec);
     SynthJob job;
     job.text = text;
     job.voiceIndex = voiceIndex;
     job.rate = rate;
-    job.wavPath = wavPath;
     std::thread th([&] { synthOnSta(&job); });
     th.join();
     if (!job.ok) { errorOut = job.error.empty() ? L"语音合成失败。" : job.error; return false; }
     if (bytesOut) *bytesOut = job.bytes;
+    if (nonSilentOut) *nonSilentOut = job.nonSilent;
     return true;
 }
 
@@ -209,7 +284,6 @@ vector<SpeechVoiceInfo> speechEnumerateVoices(wstring &errorOut) {
 
 struct SpeechEngine::Impl {
     bool silent = false;
-    fs::path silentWav;
     std::thread thread;
     HANDLE readyEvent = nullptr;
     std::atomic<bool> readyFlag{false};
@@ -227,6 +301,7 @@ struct SpeechEngine::Impl {
     vector<ISpObjectToken *> tokens;
     ISpVoice *voice = nullptr;
     ISpStream *stream = nullptr;
+    IStream *baseStream = nullptr;
     u64 active = 0;
     bool paused = false;
 
@@ -331,12 +406,12 @@ struct SpeechEngine::Impl {
             stream->Release();
             stream = nullptr;
         }
+        if (baseStream) {
+            baseStream->Release();
+            baseStream = nullptr;
+        }
         for (auto *t : tokens) if (t) t->Release();
         tokens.clear();
-        if (!silentWav.empty()) {
-            std::error_code ec;
-            fs::remove(silentWav, ec);
-        }
     }
 
     static LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
@@ -425,20 +500,18 @@ struct SpeechEngine::Impl {
         voice->SetVoice(tokens[0]);
         voice->SetRate(0);
         if (silent) {
-            hr = CoCreateInstance(kClsidSpStream, nullptr, CLSCTX_INPROC_SERVER, IID_ISpStream,
-                                  reinterpret_cast<void **>(&stream));
+            hr = CreateStreamOnHGlobal(nullptr, TRUE, &baseStream);
             WAVEFORMATEX wfx = pcmFormat();
-            if (SUCCEEDED(hr) && stream) {
-                std::error_code ec;
-                if (!silentWav.empty()) fs::create_directories(silentWav.parent_path(), ec);
-                hr = silentWav.empty()
-                    ? E_INVALIDARG
-                    : stream->BindToFile(silentWav.c_str(), SPFM_CREATE_ALWAYS, &kSpdfidWaveFormatEx, &wfx, 0);
-                if (SUCCEEDED(hr)) hr = voice->SetOutput(stream, TRUE);
+            if (SUCCEEDED(hr) && baseStream) {
+                hr = CoCreateInstance(kClsidSpStream, nullptr, CLSCTX_INPROC_SERVER, IID_ISpStream,
+                                      reinterpret_cast<void **>(&stream));
             }
+            if (SUCCEEDED(hr) && stream) hr = stream->SetBaseStream(baseStream, kSpdfidWaveFormatEx, &wfx);
+            if (SUCCEEDED(hr)) hr = voice->SetOutput(stream, TRUE);
             if (FAILED(hr) || !stream) {
-                fail(L"无法打开静默语音测试输出，已取消以免播放声音。");
+                fail(L"无法创建静默语音内存输出，已取消以免播放声音。");
                 if (stream) { stream->Release(); stream = nullptr; }
+                if (baseStream) { baseStream->Release(); baseStream = nullptr; }
                 DestroyWindow(w);
                 MSG msg{};
                 while (GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
@@ -459,9 +532,8 @@ struct SpeechEngine::Impl {
     }
 };
 
-SpeechEngine::SpeechEngine(bool silent, fs::path silentWav) : impl(std::make_unique<Impl>()) {
+SpeechEngine::SpeechEngine(bool silent) : impl(std::make_unique<Impl>()) {
     impl->silent = silent;
-    impl->silentWav = std::move(silentWav);
 }
 
 SpeechEngine::~SpeechEngine() {

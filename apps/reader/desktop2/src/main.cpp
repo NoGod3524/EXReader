@@ -50,7 +50,11 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
         init(nullptr);
         settings.items.clear();settings.dark=false;settings.sidebar=true;settings.remember=true;
         resize(1336,838,1);
-        log<<"EXReader "<<exr_version()<<", ABI "<<exr_abi_version()<<std::endl;
+        log<<"EXReader Desktop "<<utf8(desktopVersion)<<", SDK "<<exr_version()
+           <<", ABI "<<exr_abi_version()<<std::endl;
+        check(std::wstring(desktopVersion)==L"2.0.0" && fromUTF8(exr_version())==L"3.42.0" &&
+              std::wstring(desktopVersion)!=fromUTF8(exr_version()),
+              "desktop reader 2.0.0 version is distinct from SDK 3.42.0");
         {
             Draw probe;
             for(float scale:{1.f,1.25f,1.5f,2.f}){
@@ -79,6 +83,38 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
             }
             check(allIcons && std::size(formats)==19 && seenKinds.size()==11 && !supported(L"item.unknown"),
                 "all 19 extensions map to 11 SDK formats with embedded icons");
+        }
+        {
+            const wchar_t *iconNames[]={
+                L"7z",L"aac",L"avif",L"azw",L"azw3",L"bmp",L"cbz",L"docx",L"epub",L"fb2",
+                L"fbz",L"flac",L"gif",L"htm",L"html",L"jpeg",L"jpg",L"kf8",L"m4a",L"m4b",
+                L"mobi",L"mp3",L"otc",L"otf",L"pdf",L"png",L"ppt",L"pptx",L"prc",L"rtf",
+                L"svg",L"tif",L"tiff",L"ttc",L"ttf",L"txt",L"wav",L"webp",L"xhtml",L"zip"};
+            auto assets=applicationRoot()/L"assets";
+            auto iconDir=assets/L"file-icons";
+            std::error_code ec;
+            bool namesOk=true;
+            size_t matched=0;
+            for(const auto *name:iconNames){
+                auto file=iconDir/(wstring(name)+L".ico");
+                if(!fs::is_regular_file(file,ec) || fs::file_size(file,ec)<=256)namesOk=false;
+                else ++matched;
+            }
+            size_t icoCount=0;
+            if(fs::is_directory(iconDir,ec)){
+                for(const auto &entry:fs::directory_iterator(iconDir,ec)){
+                    if(entry.is_regular_file(ec) && folded(entry.path().extension().wstring())==L".ico")
+                        ++icoCount;
+                }
+            }
+            check(namesOk && icoCount==40 && matched==40 && std::size(iconNames)==40 &&
+                  fs::is_regular_file(assets/L"EXReader 阅读指南.pdf",ec) &&
+                  fs::is_regular_file(assets/L"EXReader.ico",ec) &&
+                  fs::is_regular_file(assets/L"translate-offline.tsv",ec) &&
+                  fs::is_regular_file(assets/L"translate-offline-LICENSE.txt",ec) &&
+                  fs::is_regular_file(iconDir/L"pdf.ico",ec) &&
+                  fs::is_regular_file(iconDir/L"epub.ico",ec),
+                  "all 40 packaged file icons and primary PDF/EPUB assets present");
         }
         if(!check(exr_abi_version()==EXR_ABI_VERSION,"compatible SDK"))return 4;
         auto click=[&](Action a,int arg=0){
@@ -197,7 +233,28 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
         shot(out/"12-high-dpi.png");
         resize(810,520,1);settle();
         shot(out/"13-narrow.png");
-        doAction(Action::Keys);shot(out/"14-keys.png");doAction(Action::Cancel);
+        doAction(Action::More);paint();
+        bool moreTools=true;
+        for(Action wanted:{Action::NotePanel,Action::SpeechOpen,Action::TranslateOpen,
+                           Action::EnhanceOpen,Action::StatsOpen,Action::SyncOpen}){
+            if(std::none_of(hits.begin(),hits.end(),[&](const Hit &h){
+                   return h.act==wanted && h.enabled;
+               }))moreTools=false;
+        }
+        check(popup==Popup::More && moreTools,
+              "narrow toolbar overflow exposes new reader tools in More menu");
+        shot(out/"14-more-narrow.png");
+        doAction(Action::Cancel);
+        doAction(Action::Keys);paint();
+        check(popup==Popup::Keys && popupRect.l>=0 && popupRect.t>=0 &&
+              popupRect.r<=W+.5f && popupRect.b<=H+.5f,
+              "shortcut reference fits narrow window and stays discoverable");
+        shot(out/"14-keys.png");doAction(Action::Cancel);
+        doAction(Action::About);paint();
+        check(popup==Popup::About && popupRect.l>=0 && popupRect.t>=0 &&
+              popupRect.r<=W+.5f && popupRect.b<=H+.5f,
+              "about panel fits narrow window with reader and SDK versions");
+        shot(out/"15-about.png");doAction(Action::Cancel);
         bool spacing=true;
         for(int width:{770,809,810,861,862,899,900,990,1012,1070,1120,1190,1200,1250,1336}){
             resize(width,640,1);paint();

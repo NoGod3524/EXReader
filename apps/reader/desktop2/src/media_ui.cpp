@@ -150,8 +150,7 @@ void App::ensureSpeechEngine() {
     if (speechEngine && speechEngine->ready()) return;
     if (speechEngine) { speechEngine.reset(); }
     speechSilent = testing || quietNative;
-    fs::path wav = speechSilent ? (stateDir / L"speech-selftest.wav") : fs::path{};
-    speechEngine = std::make_unique<SpeechEngine>(speechSilent, wav);
+    speechEngine = std::make_unique<SpeechEngine>(speechSilent);
     wstring err;
     if (!speechEngine->start(hwnd, err)) {
         speechError = err.empty() ? L"无法启动 Windows SAPI 语音引擎。" : err;

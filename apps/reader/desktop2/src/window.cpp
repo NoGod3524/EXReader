@@ -118,7 +118,8 @@ void App::recoverTarget(){
 }
 void App::buildWindowTitle(){
     if(!hwnd)return;
-    wstring title=doc ? doc->path.filename().wstring()+L"   —   EXReader" : L"EXReader Desktop 2.0";
+    wstring title=doc ? doc->path.filename().wstring()+L"   —   EXReader "+desktopVersion
+                      : L"EXReader 桌面阅读器 "+wstring(desktopVersion);
     SetWindowTextW(hwnd,title.c_str());
 }
 void App::selectFile(){

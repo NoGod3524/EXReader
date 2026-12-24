@@ -38,22 +38,22 @@ public:
     fs::path configPath() const { return base / "speech.cfg"; }
 };
 
-// Real SAPI synthesis to a WAV file (used by self-tests and silent capture;
-// never touches audio output devices). Returns true when a valid RIFF/WAVE
-// file with non-empty audio data was produced.
-bool speechSynthToWav(const wstring &text, int voiceIndex, int rate, const fs::path &wavPath,
-                      wstring &errorOut, int *bytesOut = nullptr);
+// Real SAPI synthesis into an in-memory WAV buffer (used by self-tests and
+// silent checks; never touches audio output devices or the filesystem).
+// Returns true when a valid non-empty RIFF/WAVE buffer was produced.
+bool speechSynthToMemory(const wstring &text, int voiceIndex, int rate, wstring &errorOut,
+                         int *bytesOut = nullptr, bool *nonSilentOut = nullptr);
 vector<SpeechVoiceInfo> speechEnumerateVoices(wstring &errorOut);
 
 // Background STA SAPI speech engine. The voice object is created, owned and
 // driven exclusively on a dedicated COM apartment thread. In silent mode the
-// output is bound to a WAV stream instead of audio speakers (used by headless
-// tests and quiet native checks; no audible playback).
+// output is bound to an in-memory stream instead of audio speakers (used by
+// headless tests and quiet native checks; no audible playback or files).
 class SpeechEngine {
     struct Impl;
     std::unique_ptr<Impl> impl;
 public:
-    SpeechEngine(bool silent = false, fs::path silentWav = {});
+    explicit SpeechEngine(bool silent = false);
     SpeechEngine(const SpeechEngine &) = delete;
     SpeechEngine &operator=(const SpeechEngine &) = delete;
     ~SpeechEngine();

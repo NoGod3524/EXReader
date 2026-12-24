@@ -146,32 +146,6 @@ bool writeScannedPdfMedia(const fs::path &dest, const vector<Pixels> &imgs) {
     return bool(f);
 }
 
-bool validWavFile(const fs::path &p, int *bytesOut = nullptr, bool *nonSilent = nullptr) {
-    std::ifstream in(p, std::ios::binary);
-    if (!in) return false;
-    char hdr[44]{};
-    in.read(hdr, sizeof(hdr));
-    if (in.gcount() < 44 || std::memcmp(hdr, "RIFF", 4) != 0 || std::memcmp(hdr + 8, "WAVE", 4) != 0 ||
-        std::memcmp(hdr + 12, "fmt ", 4) != 0)
-        return false;
-    in.seekg(0, std::ios::end);
-    auto size = in.tellg();
-    if (size <= 44) return false;
-    if (bytesOut) *bytesOut = int(size);
-    if (nonSilent) {
-        in.seekg(44, std::ios::beg);
-        char buf[8192];
-        bool nz = false;
-        while (in.read(buf, sizeof(buf)) || in.gcount() > 0) {
-            for (std::streamsize i = 0; i < in.gcount(); ++i)
-                if (buf[i] != 0) { nz = true; break; }
-            if (nz) break;
-        }
-        *nonSilent = nz;
-    }
-    return true;
-}
-
 // Ephemeral loopback-only LibreTranslate-compatible HTTP fixture (127.0.0.1:0).
 class LoopbackTranslate {
 public:
@@ -597,27 +571,32 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
     }
 
     {
-        // Real SAPI synthesis into WAV files (no audio device playback).
-        fs::path wav0 = workDir / L"speech-normal.wav";
-        fs::path wavFast = workDir / L"speech-fast.wav";
-        fs::path wavSlow = workDir / L"speech-slow.wav";
+        // Real SAPI synthesis strictly into memory (no audio device or files).
         wstring err;
         int bytes0 = 0, bytesFast = 0, bytesSlow = 0;
         bool nz = false;
         const wstring phrase = L"EXReader reads this real sentence aloud without using speakers.";
-        bool ok0 = speechSynthToWav(phrase, 0, 0, wav0, err, &bytes0) && validWavFile(wav0, nullptr, &nz);
-        check(ok0 && bytes0 > 2000 && nz, "SAPI synthesizes real non-silent WAV via file stream (no speakers)");
+        bool ok0 = speechSynthToMemory(phrase, 0, 0, err, &bytes0, &nz);
+        check(ok0 && bytes0 > 2000 && nz,
+              "SAPI synthesizes real non-silent WAV in memory only (no speakers or files)");
         if (!ok0) log << "speech synth error: " << utf8(err) << std::endl;
-        bool okFast = speechSynthToWav(phrase, 0, 5, wavFast, err, &bytesFast) && validWavFile(wavFast);
-        bool okSlow = speechSynthToWav(phrase, 0, -5, wavSlow, err, &bytesSlow) && validWavFile(wavSlow);
+        bool okFast = speechSynthToMemory(phrase, 0, 5, err, &bytesFast);
+        bool okSlow = speechSynthToMemory(phrase, 0, -5, err, &bytesSlow);
         check(okFast && okSlow && bytesFast < bytesSlow,
               "SAPI rate parameter changes synthesized WAV duration");
         wstring verr;
         auto voices = speechEnumerateVoices(verr);
         check(!voices.empty() && !voices[0].name.empty(),
               "installed SAPI voices are enumerated with readable names");
-        bool badText = speechSynthToWav(L"", 0, 0, workDir / L"empty.wav", verr);
+        bool badText = speechSynthToMemory(L"", 0, 0, verr);
         check(!badText && !verr.empty(), "SAPI empty text rejected with readable error");
+        bool wavOnDisk = false;
+        for (const auto &entry : fs::recursive_directory_iterator(workDir)) {
+            if (entry.is_regular_file() &&
+                folded(entry.path().extension().wstring()) == L".wav")
+                wavOnDisk = true;
+        }
+        check(!wavOnDisk, "speech synthesis creates no WAV files on disk");
     }
 
     // ------------------------------------------------------------------
@@ -812,7 +791,7 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
         settle(15000);
         doAction(Action::SpeechOpen);
         check(popup == Popup::Speech && speechEngine && speechEngine->ready() && speechEngine->silent(),
-              "speech panel opens with silent background STA SAPI engine");
+              "speech panel opens with memory-only silent background STA SAPI engine");
         check(!speechVoices.empty(), "SAPI voice list available to speech panel");
         auto waitEngine = [&](const std::function<bool()> &pred, unsigned ms) {
             auto dl = GetTickCount64() + ms;
@@ -1311,7 +1290,9 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
         auto checkToolbar = [&](int width, bool fixedDocToolbar) -> bool {
             resize(width, 838, 1.f);
             paint();
-            bool hasSpeech = false, hasTranslate = false, hasEnhance = false, overlap = false, outside = false;
+            bool hasSpeech = false, hasTranslate = false, hasEnhance = false;
+            bool hasNotes = false, hasStats = false, hasSync = false;
+            bool overlap = false, outside = false;
             for (size_t i = 0; i < hits.size(); ++i) {
                 const auto &h = hits[i];
                 if (h.rect.t >= 56.f) continue;
@@ -1319,20 +1300,29 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
                 if (h.act == Action::SpeechOpen) hasSpeech = true;
                 if (h.act == Action::TranslateOpen) hasTranslate = true;
                 if (h.act == Action::EnhanceOpen) hasEnhance = true;
+                if (h.act == Action::NotePanel) hasNotes = true;
+                if (h.act == Action::StatsOpen) hasStats = true;
+                if (h.act == Action::SyncOpen) hasSync = true;
                 for (size_t j = i + 1; j < hits.size(); ++j)
                     if (hits[j].rect.t < 56.f && h.rect.intersects(hits[j].rect)) overlap = true;
             }
+            bool expectNotes = width >= 940;
+            bool expectStats = width >= 1140;
+            bool expectSync = width >= 1200;
             bool expectSpeech = width >= 980;
             bool expectTranslate = width >= 1060;
             bool expectEnhance = fixedDocToolbar && width >= 1190;
-            return !outside && !overlap && (!expectSpeech || hasSpeech) &&
-                   (!expectTranslate || hasTranslate) && (!expectEnhance || hasEnhance);
+            return !outside && !overlap && hasNotes == expectNotes && hasStats == expectStats &&
+                   hasSync == expectSync && hasSpeech == expectSpeech &&
+                   hasTranslate == expectTranslate && hasEnhance == expectEnhance;
         };
         if (doc) {
             bool fixedToolbarOk = true;
-            for (int w : {990, 1070, 1120, 1190, 1200, 1250, 1336})
+            for (int w : {862, 900, 939, 940, 979, 980, 1019, 1020, 1059, 1060,
+                          1089, 1090, 1139, 1140, 1189, 1190, 1199, 1200, 1250, 1336})
                 fixedToolbarOk = checkToolbar(w, true) && fixedToolbarOk;
-            check(fixedToolbarOk, "fixed-layout toolbar includes speech/translate/enhance without overlap across widths");
+            check(fixedToolbarOk,
+                  "fixed-layout toolbar exposes new tools at responsive thresholds without overlap");
             resize(1336, 838, 1.f);
             settle(15000);
         }
@@ -1365,24 +1355,30 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
         open(fixtures / L"sample.txt");
         if (settle(30000) && doc) {
             bool flowToolbarOk = true;
-            for (int w : {862, 940, 1000, 1060, 1120, 1190, 1336}) {
+            for (int w : {862, 899, 900, 939, 940, 999, 1000, 1059, 1060,
+                          1119, 1120, 1189, 1190, 1250, 1336}) {
                 resize(w, 838, 1.f);
                 paint();
-                bool hasSpeech = false, hasTranslate = false, overlap = false, outside = false;
+                bool hasSpeech = false, hasTranslate = false, hasNotes = false;
+                bool hasStats = false, hasSync = false, overlap = false, outside = false;
                 for (size_t i = 0; i < hits.size(); ++i) {
                     const auto &h = hits[i];
                     if (h.rect.t >= 56.f) continue;
                     if (h.rect.l < -0.5f || h.rect.r > W + 0.5f) outside = true;
                     if (h.act == Action::SpeechOpen) hasSpeech = true;
                     if (h.act == Action::TranslateOpen) hasTranslate = true;
+                    if (h.act == Action::NotePanel) hasNotes = true;
+                    if (h.act == Action::StatsOpen) hasStats = true;
+                    if (h.act == Action::SyncOpen) hasSync = true;
                     for (size_t j = i + 1; j < hits.size(); ++j)
                         if (hits[j].rect.t < 56.f && h.rect.intersects(hits[j].rect)) overlap = true;
                 }
-                if (outside || overlap || (w < 1120 && (hasSpeech || hasTranslate)) ||
-                    (w >= 1120 && !hasSpeech) || (w >= 1190 && !hasTranslate))
+                if (outside || overlap || hasNotes != (w >= 940) || hasStats != (w >= 1000) ||
+                    hasSync != (w >= 1060) || hasSpeech != (w >= 1120) ||
+                    hasTranslate != (w >= 1190))
                     flowToolbarOk = false;
             }
-            check(flowToolbarOk, "flow toolbar includes speech/translate adaptively without overlap across widths");
+            check(flowToolbarOk, "flow toolbar exposes new tools at responsive thresholds without overlap");
             resize(1336, 838, 1.f);
         }
     }

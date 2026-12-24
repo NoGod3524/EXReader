@@ -304,39 +304,48 @@ void Settings::update(const Record &r){
     if(items.size()>maxRecords)items.resize(maxRecords);
 }
 void Settings::load(){
-    std::ifstream stream(base/L"reading.dat",std::ios::binary);
-    if(!stream)return;
-    try{
-        if(readValue<unsigned>(stream)!=stateVersion)return;
-        auto flags=readValue<unsigned>(stream);
-        unsigned count=readValue<unsigned>(stream);
-        if(count>maxRecords)return;
-        vector<Record> records;
-        for(unsigned i=0;i<count;i++){
-            Record r;
-            auto n=readValue<unsigned>(stream);
-            if(!n || n>131072)return;
-            string path(n,0);
-            if(!stream.read(path.data(),n) || path.find('\0')!=string::npos)return;
-            r.path=fromUTF8(path.data(),n);
-            r.pages=readValue<int>(stream);r.page=readValue<int>(stream);
-            r.rotation=readValue<int>(stream);r.fraction=readValue<float>(stream);
-            r.ratio=readValue<float>(stream);r.pan=readValue<float>(stream);
-            r.zoom=Zoom(readValue<int>(stream));
-            r.size=readValue<u64>(stream);r.stamp=readValue<u64>(stream);
-            unsigned markCount=readValue<unsigned>(stream);
-            if(markCount>maxBookmarks || r.pages<1 || r.pages>200000 ||
-               r.rotation<0 || r.rotation>3 || r.page<0 || r.page>=r.pages ||
-               !std::isfinite(r.fraction) || !std::isfinite(r.ratio) || !std::isfinite(r.pan) ||
-               r.zoom<Zoom::Free || r.zoom>Zoom::Width)return;
-            r.fraction=clamp(r.fraction,0.f,1.f);r.pan=clamp(r.pan,0.f,1.f);r.ratio=clamp(r.ratio,.1f,8.f);
-            for(unsigned k=0;k<markCount;++k){int p=readValue<int>(stream);if(p>=0&&p<r.pages)r.marks.insert(p);}
-            if(r.path.is_absolute() && supported(r.path))
-                records.push_back(std::move(r));
-        }
-        dark=flags&1;sidebar=flags&2;remember=flags&4;
-        if(remember)items=std::move(records);
-    }catch(...){items.clear();}
+    auto loadHistory=[&](){
+        std::ifstream stream(base/L"reading.dat",std::ios::binary);
+        if(!stream)return;
+        try{
+            if(readValue<unsigned>(stream)!=stateVersion)return;
+            auto flags=readValue<unsigned>(stream);
+            unsigned count=readValue<unsigned>(stream);
+            if(count>maxRecords)return;
+            vector<Record> records;
+            for(unsigned i=0;i<count;i++){
+                Record r;
+                auto n=readValue<unsigned>(stream);
+                if(!n || n>131072)return;
+                string path(n,0);
+                if(!stream.read(path.data(),n) || path.find('\0')!=string::npos)return;
+                r.path=fromUTF8(path.data(),n);
+                r.pages=readValue<int>(stream);r.page=readValue<int>(stream);
+                r.rotation=readValue<int>(stream);r.fraction=readValue<float>(stream);
+                r.ratio=readValue<float>(stream);r.pan=readValue<float>(stream);
+                r.zoom=Zoom(readValue<int>(stream));
+                r.size=readValue<u64>(stream);r.stamp=readValue<u64>(stream);
+                unsigned markCount=readValue<unsigned>(stream);
+                if(markCount>maxBookmarks || r.pages<1 || r.pages>200000 ||
+                   r.rotation<0 || r.rotation>3 || r.page<0 || r.page>=r.pages ||
+                   !std::isfinite(r.fraction) || !std::isfinite(r.ratio) || !std::isfinite(r.pan) ||
+                   r.zoom<Zoom::Free || r.zoom>Zoom::Width)return;
+                r.fraction=clamp(r.fraction,0.f,1.f);r.pan=clamp(r.pan,0.f,1.f);r.ratio=clamp(r.ratio,.1f,8.f);
+                for(unsigned k=0;k<markCount;++k){int p=readValue<int>(stream);if(p>=0&&p<r.pages)r.marks.insert(p);}
+                if(r.path.is_absolute() && supported(r.path))
+                    records.push_back(std::move(r));
+            }
+            dark=(flags&1u)!=0;sidebar=(flags&2u)!=0;
+            const bool savedRemember=(flags&4u)!=0;
+            // EXReader 1.1.1 used this same stateVersion but only stored the
+            // appearance bits. 2.0 always writes zero records when history is
+            // disabled, so a legacy file with records must remain readable.
+            const bool legacyHistory=!savedRemember && count>0;
+            remember=savedRemember || legacyHistory;
+            if(remember)items=std::move(records);
+        }catch(...){items.clear();}
+    };
+    loadHistory();
     loadTypography();
     loadFixedPrefs();
 }

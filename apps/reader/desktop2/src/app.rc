@@ -32,12 +32,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "EXReader"
-            VALUE "FileVersion", "2.0.0"
-            VALUE "InternalName", "EXReader"
+            VALUE "FileDescription", "EXReader Desktop 2.0"
+            VALUE "FileVersion", "2.0.0.0"
+            VALUE "InternalName", "EXReader.Desktop"
             VALUE "OriginalFilename", "EXReader.exe"
-            VALUE "ProductName", "EXReader"
+            VALUE "ProductName", "EXReader Desktop"
             VALUE "ProductVersion", "2.0.0"
+            VALUE "Comments", "EXReader Desktop 2.0.0 (EXReader SDK 3.42.0)"
         END
     END
     BLOCK "VarFileInfo"

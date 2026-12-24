@@ -5,6 +5,41 @@
 #include <cstring>
 
 namespace desk {
+namespace {
+template<class T>void writeLegacyState(std::ofstream &out,const T &value){
+    out.write(reinterpret_cast<const char*>(&value),sizeof(value));
+}
+bool writeSyntheticLegacyReadingDat(const fs::path &file,const fs::path &recordPath,unsigned flags,
+                                    unsigned count){
+    std::error_code ec;
+    fs::create_directories(file.parent_path(),ec);
+    if(ec)return false;
+    std::ofstream out(file,std::ios::binary|std::ios::trunc);
+    if(!out)return false;
+    writeLegacyState(out,unsigned(0x45585004));
+    writeLegacyState(out,flags);
+    writeLegacyState(out,count);
+    if(count>0){
+        auto path=utf8(recordPath.wstring());
+        writeLegacyState(out,unsigned(path.size()));
+        out.write(path.data(),std::streamsize(path.size()));
+        writeLegacyState(out,int(6));   // pages
+        writeLegacyState(out,int(4));   // current page (zero-based)
+        writeLegacyState(out,int(2));   // rotation
+        writeLegacyState(out,float(0.5f));
+        writeLegacyState(out,float(1.25f));
+        writeLegacyState(out,float(0.4f));
+        writeLegacyState(out,int(2));   // Zoom::Width
+        writeLegacyState(out,u64(4096));
+        writeLegacyState(out,u64(123456789));
+        writeLegacyState(out,unsigned(2)); // bookmarks
+        writeLegacyState(out,int(1));
+        writeLegacyState(out,int(4));
+    }
+    out.close();
+    return bool(out);
+}
+}
 // The quiet native smoke test uses the real Win32 window, input controls, worker
 // and HWND render target. It neither pumps unrelated messages nor activates any
 // window. Only the shell picker result is substituted with a controlled path.
@@ -264,6 +299,41 @@ void App::checkLibrary(const fs::path &out,const fs::path &fixtures,const std::f
         Library lib2(libState);lib2.load();
         check(!hist2.remember && hist2.items.empty() && lib2.items.size()==lib.items.size(),
               "library persists across restart independent of disabled history");
+        // EXReader 1.1.1-compatible legacy history (synthetic only): same stateVersion
+        // 0x45585004, but written before the remember bit existed.
+        {
+            auto legacyDir=fs::absolute(libState/L"legacy-1.1.1").lexically_normal();
+            auto legacyRecord=legacyDir/L"合成旧版阅读记录.pdf";
+            check(writeSyntheticLegacyReadingDat(legacyDir/L"reading.dat",legacyRecord,3u,1u),
+                  "write synthetic EXReader 1.1.1 reading.dat");
+            Settings legacy(legacyDir);
+            legacy.load();
+            const auto *item=legacy.items.empty()?nullptr:&legacy.items.front();
+            check(legacy.dark && legacy.sidebar && legacy.remember && item &&
+                  item->path==legacyRecord && item->pages==6 && item->page==4 &&
+                  item->rotation==2 && item->zoom==Zoom::Width &&
+                  std::fabs(item->fraction-0.5f)<0.001f &&
+                  std::fabs(item->ratio-1.25f)<0.001f &&
+                  std::fabs(item->pan-0.4f)<0.001f &&
+                  item->size==4096 && item->stamp==123456789 &&
+                  item->marks==std::set<int>{1,4},
+                  "EXReader 1.1.1-compatible legacy reading.dat (stateVersion 0x45585004) restores");
+            if(legacy.save()){
+                std::ifstream saved(legacyDir/L"reading.dat",std::ios::binary);
+                unsigned version=0,flags=0;
+                saved.read(reinterpret_cast<char*>(&version),sizeof(version));
+                saved.read(reinterpret_cast<char*>(&flags),sizeof(flags));
+                check(version==0x45585004 && (flags&4u)!=0u,
+                      "legacy reading.dat is rewritten in current 0x45585004 format");
+            }
+            auto disabledDir=fs::absolute(libState/L"disabled-history").lexically_normal();
+            check(writeSyntheticLegacyReadingDat(disabledDir/L"reading.dat",{},0u,0u),
+                  "write synthetic disabled history state");
+            Settings disabled(disabledDir);
+            disabled.load();
+            check(!disabled.remember && disabled.items.empty(),
+                  "current zero-record disabled history remains disabled");
+        }
         auto *reloaded=lib2.find(idGuide);
         auto *reloadedJp=lib2.find(idJp);
         check(reloaded && reloaded->title==L"阅读指南 Vol 2" && reloaded->author==L"Yinuo Xu" &&

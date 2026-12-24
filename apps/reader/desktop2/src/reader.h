@@ -47,6 +47,7 @@ using std::make_shared;
 using std::shared_ptr;
 using u64 = std::uint64_t;
 using uchar = unsigned char;
+inline constexpr wchar_t desktopVersion[] = L"2.0.0";
 constexpr UINT ReadyMessage = WM_APP+4;
 
 fs::path applicationRoot();

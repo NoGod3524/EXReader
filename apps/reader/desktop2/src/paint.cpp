@@ -132,7 +132,8 @@ void App::home(){
     float infoY=H-31;
     d.dot(left+4,infoY+10,3.5f,0x53977e);
     d.text(L"本地阅读",box(left+15,infoY,79,20),11.5f,c.muted);
-    d.text(L"EXReader  "+fromUTF8(exr_version()),box(hero.r-175,infoY,175,20),11.5f,c.muted,400,Align::Right);
+    d.text(L"桌面阅读器 "+wstring(desktopVersion)+L"  ·  SDK "+fromUTF8(exr_version()),
+           box(hero.r-310,infoY,310,20),11.5f,c.muted,400,Align::Right);
 }
 void App::toolbar(){
     if(flowDoc()){toolbarFlow();return;}
@@ -715,26 +716,41 @@ void App::canvas(){
 }
 void App::hotkeys(Rect r){
     auto &c=colors;
-    d.text(L"键盘快捷键",box(r.l+25,r.t+14,240,44),19,c.ink,650);
+    d.text(L"键盘快捷键",box(r.l+25,r.t+12,220,36),19,c.ink,650);
+    d.text(L"新增工具也可从工具栏图标或“更多”菜单打开",
+           box(r.l+25,r.t+35,r.width()-90,20),11,c.muted,400,Align::Right);
     struct Entry {const wchar_t *name,*key;};
-    const Entry items[]={
-        {L"打开文件",L"Ctrl + O"},{L"搜索全文",L"Ctrl + F"},{L"跳转页码",L"Ctrl + G"},
-        {L"关闭文档",L"Ctrl + W"},{L"上一页 / 下一页",L"← / →"},{L"上滚 / 下滚",L"PgUp / PgDn"},
-        {L"首页 / 末页",L"Home / End"},{L"上一位置",L"Alt + ←"},{L"添加或移除书签",L"Ctrl + B"},
-        {L"目录面板",L"Ctrl + L"},{L"放大 / 缩小",L"Ctrl + 加减号"},{L"实际大小",L"Ctrl + 0"},
-        {L"适合页面",L"Ctrl + 1"},{L"适合宽度",L"Ctrl + 2"},{L"顺时针旋转",L"Ctrl + R"},
-        {L"复制选中文字",L"Ctrl + C"},{L"全选当前页",L"Ctrl + A"},{L"切换侧栏",L"F4"},
-        {L"切换全屏",L"F11"},{L"取消 / 返回",L"Esc"}};
-    float gap=32,part=(r.width()-52-gap)*.5f;
-    for(int i=0;i<20;++i){
-        float x=r.l+26+(i/10)*(part+gap),y=r.t+64+(i%10)*34;
-        d.text(items[i].name,box(x,y,part-90,32),12.8f,c.ink);
-        d.text(items[i].key,box(x+part-114,y,114,32),12.3f,c.muted,500,Align::Right);
-        if(i%10!=9)d.fill(box(x,y+33,part,.7f),c.border);
-    }
-    d.fill(box(r.cx(),r.t+78,1,305),c.border);
-    d.text(L"漫画 P/D/V · 裁边 C/O  |  排版 Ctrl+T · 翻页 Ctrl+M  |  朗读 Ctrl+Shift+R · 翻译 Ctrl+Shift+T · 增强 Ctrl+Shift+E",
-           box(r.l+16,r.b-28,r.width()-32,20),10.2f,c.muted,400,Align::Center);
+    const Entry left[]={
+        {L"打开文件",L"Ctrl + O"},{L"关闭文档 / 返回首页",L"Ctrl + W"},{L"搜索全文",L"Ctrl + F"},
+        {L"跳转页码",L"Ctrl + G"},{L"返回上一位置",L"Alt + ←"},{L"添加 / 移除书签",L"Ctrl + B"},
+        {L"目录面板",L"Ctrl + L"},{L"切换侧栏",L"F4"},{L"导入文件到书库",L"Ctrl + I"},
+        {L"文档信息",L"Ctrl + D"},{L"切换全屏",L"F11"},{L"滚动 / 翻页模式",L"Ctrl + M"},
+        {L"排版与主题",L"Ctrl + T"},{L"快捷键一览",L"F1"}};
+    const Entry right[]={
+        {L"上一页 / 下一页",L"← / →"},{L"上滚 / 下滚",L"PgUp / PgDn"},{L"首页 / 末页",L"Home / End"},
+        {L"放大 / 缩小",L"Ctrl + 加减号"},{L"实际大小 / 适合宽度",L"Ctrl + 0 / Ctrl + 2"},
+        {L"适合页面 / 旋转",L"Ctrl + 1 / Ctrl + R"},{L"复制 / 全选当前页",L"Ctrl + C / Ctrl + A"},
+        {L"高亮 / 添加笔记",L"Ctrl + H / Ctrl + N"},{L"批注与笔记面板",L"Ctrl + Shift + N"},
+        {L"单页 / 双页 / 条漫",L"P / D / V"},{L"阅读版式与裁边",L"Ctrl + Shift + M"},
+        {L"换向 / 裁边 / 原图",L"Shift + D / C / O"},{L"统计 / 同步",L"Ctrl + Shift + S / Y"},
+        {L"朗读 / 翻译 / 增强",L"Ctrl + Shift + R / T / E"}};
+    constexpr int rows=14;
+    const float gap=28.f,rowH=27.f;
+    float colW=(r.width()-52.f-gap)*.5f,keyW=min(146.f,colW*.5f),nameW=colW-keyW-10.f;
+    float rowsY=r.t+64.f;
+    auto column=[&](const Entry *entries,float x){
+        for(int i=0;i<rows;++i){
+            float y=rowsY+i*rowH;
+            d.text(entries[i].name,box(x,y,nameW,24),12.3f,c.ink,500);
+            d.text(entries[i].key,box(x+colW-keyW,y,keyW,24),11.4f,c.muted,500,Align::Right);
+            if(i+1<rows)d.fill(box(x,y+rowH-2.f,colW,.7f),c.border);
+        }
+    };
+    column(left,r.l+26.f);
+    column(right,r.l+26.f+colW+gap);
+    d.fill(box(r.cx(),rowsY,1,rows*rowH-4.f),c.border);
+    d.text(L"F1 打开本表 · Esc 关闭 · 窄窗口工具栏会自动收起多余按钮",
+           box(r.l+16,r.b-24,r.width()-32,18),10.8f,c.muted,400,Align::Center);
 }
 void App::paintPopup(){
     if(popup==Popup::None){popupRect={};return;}
@@ -858,8 +874,8 @@ void App::paintPopup(){
         return;
     }
     d.fill(box(0,0,W,H),0x172329,0,settings.dark?.6f:.32f);
-    float width=popup==Popup::Keys?616:popup==Popup::Properties?512:422;
-    float height=popup==Popup::Keys?426:popup==Popup::Properties?384:popup==Popup::About?302:
+    float width=popup==Popup::Keys?690:popup==Popup::Properties?512:422;
+    float height=popup==Popup::Keys?476:popup==Popup::Properties?384:popup==Popup::About?302:
                  popup==Popup::Password?243:popup==Popup::External?244:205;
     auto r=popupRect=box((W-width)/2,(H-height)/2,width,height);
     d.shadow(r,16,2);d.fill(r,c.panel,16);d.border(r,c.border,16);
@@ -867,10 +883,10 @@ void App::paintPopup(){
     if(popup==Popup::Keys)hotkeys(r);
     else if(popup==Popup::About){
         d.logo(box(r.cx()-28,r.t+32,56,56));
-        d.text(L"EXReader",box(x,y+80,width-52,42),25,c.ink,700,Align::Center);
-        d.text(L"Windows  ·  Desktop 2.0",box(x,y+122,width-52,30),13,c.muted,500,Align::Center);
-        d.text(L"EXReader SDK  "+fromUTF8(exr_version())+L"   /   x64",box(x,y+153,width-52,26),12,c.hint,400,Align::Center);
-        d.text(L"文档仅在本机读取，无需登录或联网。",box(x,y+184,width-52,28),13,c.ink,400,Align::Center);
+        d.text(L"EXReader 桌面阅读器",box(x,y+80,width-52,42),25,c.ink,700,Align::Center);
+        d.text(L"版本 "+wstring(desktopVersion)+L"  ·  Windows x64",box(x,y+122,width-52,30),13,c.muted,500,Align::Center);
+        d.text(L"排版引擎：EXReader SDK "+fromUTF8(exr_version()),box(x,y+153,width-52,26),12,c.hint,400,Align::Center);
+        d.text(L"核心阅读在本机离线完成，无需登录。",box(x,y+184,width-52,28),13,c.ink,400,Align::Center);
         action(box(r.cx()-53,r.b-58,106,36),L"知道了",Icon::None,Action::Cancel,true);
     }else if(popup==Popup::Properties && doc){
         d.text(L"文档信息",box(x,y-5,270,33),19,c.ink,650);
