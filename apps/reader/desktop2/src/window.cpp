@@ -96,6 +96,7 @@ void App::resize(int width,int height,float scale){
     wpx=width;hpx=height;dpi=scale;W=wpx/dpi;H=hpx/dpi;
     if(testing){
         forgetImages();
+        coverDraft.bitmap.Reset();
         d.offscreen(width,height,scale);
     }else{
         if(changed)fontEdits();
@@ -112,7 +113,7 @@ void App::resize(int width,int height,float scale){
     redraw();
 }
 void App::recoverTarget(){
-    forgetImages();d.detach();
+    coverDraft.bitmap.Reset();coverCache.clear();forgetImages();d.detach();
     if(testing)throw std::runtime_error("render target lost");
     if(hwnd){d.attach(hwnd,wpx,hpx,dpi);redraw();}
 }
@@ -231,6 +232,7 @@ void App::notice(const wstring &text,unsigned ms){
     redraw();
 }
 void App::setPopup(Popup which){
+    if(popup==Popup::CoverEditor && which!=Popup::CoverEditor)coverDraft={};
     if(popup==Popup::Password && which!=Popup::Password){setEntry(Edit::Password,L"");reveal=false;}
     if(popup==Popup::Sync && which!=Popup::Sync && which!=Popup::SyncDisconnect){
         auto oldPass=getEntry(Edit::SyncPass);
@@ -596,6 +598,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
             if(popup==Popup::EditNote)return false;
             return true;
         }
+        if(popup==Popup::CoverEditor)return coverKey(vk,shift);
         if(popup==Popup::EditBook || popup==Popup::RemoveBook){
             if(libraryKey(vk,ctrl,shift,alt,edit))return true;
             if(popup==Popup::EditBook)return false;
@@ -697,6 +700,9 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
 }
 void App::wheel(float n,bool horizontal){
     tipReady=false;
+    if(popup==Popup::CoverEditor && coverDraft.preview.has(mouse)){
+        doAction(Action::CoverZoom,n>0?5:-5);return;
+    }
     if(popup==Popup::Typography && popupRect.has(mouse)){
         typoScrollY=clamp(typoScrollY-n*44.,0.,max(0.,typoContentH-typoBody.height()));
         redraw();return;
@@ -749,7 +755,8 @@ void App::pointer(Point p){
     auto prev=mouse;mouse=p;
     if(p.x==prev.x && p.y==prev.y)return;
     track();
-    if(drag==Drag::Pan && doc)setOffsets(offsetY-(p.y-lastPoint.y),offsetX-(p.x-lastPoint.x));
+    if(drag==Drag::Artwork && popup==Popup::CoverEditor)coverDraft.pan(p.x-lastPoint.x,p.y-lastPoint.y);
+    else if(drag==Drag::Pan && doc)setOffsets(offsetY-(p.y-lastPoint.y),offsetX-(p.x-lastPoint.x));
     else if(drag==Drag::Text && doc){
         Point inside{clamp(p.x,viewport.l+1,viewport.r-1),clamp(p.y,viewport.t+1,viewport.b-1)};
         auto c=hitText(inside,false);
@@ -802,6 +809,7 @@ void App::press(Point p,int button,bool twice){
     if(button==1 && !h.enabled)return;
     if(interactive())SetCapture(hwnd);
     down=h;
+    if(button==1 && h.act==Action::CoverPan){drag=Drag::Artwork;return;}
     if(h.act!=Action::None && button==1){
         int rail=-1;
         if(h.act==Action::VerticalRail)rail=0;

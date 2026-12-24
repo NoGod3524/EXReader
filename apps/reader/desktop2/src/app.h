@@ -15,14 +15,14 @@ enum class Zoom : int { Free=0, Page=1, Width=2 };
 enum class Tab : int { Pages, Outline, Marks, Notes, Search };
 enum class HomeView : int { Overview, Library, Stats };
 enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External, Text, Clear, Forget,
-                   Import, Sort, SeriesMenu, TagMenu, BookMenu, EditBook, RemoveBook,
+                   Import, Sort, SeriesMenu, TagMenu, BookMenu, CoverEditor, EditBook, RemoveBook,
                    Typography, FontMenu,
                    EditNote, DeleteNote, ExportNotes,
                    ComicMenu,
                    Stats, ResetStats, ExportStats,
                    Sync, SyncDisconnect,
                    Speech, Enhance, Translate, TranslateConfirm };
-enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent };
+enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent, Artwork };
 enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags,
                   CustomBg, CustomInk, NoteSearch, NoteText,
                   SyncPath, SyncUrl, SyncUser, SyncPass,
@@ -37,7 +37,8 @@ enum class Action {
     LibSearchInput,LibSearchClear,LibFilterSet,LibSortMenu,LibSortSet,LibSortDir,
     LibSeriesMenu,LibSeriesPick,LibTagMenu,LibTagPick,
     LibBookOpen,LibBookMenu,LibBookFav,LibBookEdit,LibBookRefresh,LibBookReveal,LibBookRemove,
-    LibCoverMode,LibEditFav,LibEditSave,LibClearFilter,
+    LibCoverMode,CoverOpen,CoverPick,CoverPan,CoverZoom,CoverReset,CoverScope,CoverApply,CoverClear,
+    LibEditFav,LibEditSave,LibClearFilter,
     TypoOpen,TypoScope,TypoTheme,TypoMode,TypoFontMenu,TypoFontPick,
     TypoFontSize,TypoLineHeight,TypoParaSpace,TypoMarginH,TypoMarginV,
     TypoIndent,TypoAlign,TypoPublisherCss,TypoEmbeddedFonts,TypoReset,
@@ -207,6 +208,21 @@ class App {
     std::map<u64,CachedCover> coverCache;
     std::set<u64> coversInView;
     vector<CoverRequest> coverQueue;
+    struct CoverDraft {
+        Pixels image;
+        Bitmap bitmap;
+        Rect preview;
+        float x=.5f,y=.5f,zoom=1;
+        bool series=false;
+        wstring error;
+        Rect crop()const;
+        void pan(float dx,float dy);
+        Pixels render()const;
+    } coverDraft;
+    void paintCoverEditor();
+    void chooseCover(const fs::path &preset={});
+    bool coverKey(UINT vk,bool shift);
+    void applyCover(bool clear);
     u64 focusedBookId=0,menuBookId=0,editBookId=0;
     bool editBookFav=false;
     int libCols=5;

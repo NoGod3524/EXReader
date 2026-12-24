@@ -771,7 +771,7 @@ void App::paintPopup(){
     if(popup==Popup::TranslateConfirm){paintTranslateConfirmPopup();return;}
     if(popup==Popup::Import || popup==Popup::Sort || popup==Popup::SeriesMenu ||
        popup==Popup::TagMenu || popup==Popup::BookMenu || popup==Popup::EditBook ||
-       popup==Popup::RemoveBook){
+       popup==Popup::RemoveBook || popup==Popup::CoverEditor){
         paintLibraryPopup();return;
     }
     auto &c=colors;

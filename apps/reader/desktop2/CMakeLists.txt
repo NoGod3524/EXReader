@@ -24,7 +24,7 @@ set_target_properties(EXReaderSDK PROPERTIES IMPORTED_LOCATION "${sdk}" IMPORTED
 
 add_executable(EXReader WIN32
     src/main.cpp src/check.cpp src/check_flow.cpp src/check_notes.cpp src/check_comic.cpp src/window.cpp src/paint.cpp
-    src/model.cpp src/reader.cpp src/drawing.cpp src/library.cpp src/shelf.cpp
+    src/model.cpp src/reader.cpp src/drawing.cpp src/library.cpp src/shelf.cpp src/cover_editor.cpp
     src/flow_style.cpp src/flow.cpp src/typo_ui.cpp src/notes.cpp src/notes_ui.cpp
     src/comic.cpp src/comic_ui.cpp src/stats.cpp src/stats_ui.cpp src/check_stats.cpp
     src/sync.cpp src/sync_dav.cpp src/sync_ui.cpp src/check_sync.cpp src/app.rc

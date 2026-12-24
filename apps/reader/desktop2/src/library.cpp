@@ -460,6 +460,81 @@ CoverResult extractCover(const CoverRequest &req,const fs::path &coversDir,
 }
 } // namespace
 
+bool readCoverImage(const fs::path &path,Pixels &image){
+    // Decode a bounded in-memory snapshot. Never carry metadata or the source path into storage.
+    try{
+        vector<uchar> bytes;
+        std::atomic<bool> stop{false};
+        u64 size=0,stamp=0;
+        if(!readFileChunked(path,size,stamp,bytes,16u*1024*1024,stop) || size<8)return false;
+        const bool png=memcmp(bytes.data(),"\x89PNG\r\n\x1a\n",8)==0;
+        if(!png && (bytes[0]!=0xff || bytes[1]!=0xd8))return false;
+        ComPtr<IWICImagingFactory> wic;
+        ComPtr<IWICStream> stream;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        UINT w=0,h=0;
+        if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic))) ||
+           FAILED(wic->CreateStream(&stream)) ||
+           FAILED(stream->InitializeFromMemory(bytes.data(),DWORD(size))) ||
+           FAILED(CoCreateInstance(png?CLSID_WICPngDecoder:CLSID_WICJpegDecoder,nullptr,
+                                   CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&decoder))) ||
+           FAILED(decoder->Initialize(stream.Get(),WICDecodeMetadataCacheOnDemand)) ||
+           FAILED(decoder->GetFrame(0,&frame)) || FAILED(frame->GetSize(&w,&h)) ||
+           w<32 || h<32 || w>8192 || h>8192 || u64(w)*h>24000000 || max(w,h)>min(w,h)*16)
+            return false;
+        Pixels loaded;
+        if(!decodeScaledWIC(wic.Get(),frame.Get(),loaded,1024,1024))return false;
+        image=std::move(loaded);
+        return true;
+    }catch(...){return false;}
+}
+
+wstring Library::artKey(const LibraryItem &it,bool series){
+    return series?L"s:"+folded(it.series):L"b:"+to_wstring(it.id);
+}
+wstring Library::artworkFor(const LibraryItem &it,bool series)const{
+    if(series && it.series.empty())return {};
+    auto entry=artwork.find(artKey(it,series));
+    return entry==artwork.end()?wstring{}:entry->second;
+}
+wstring Library::activeArtwork(const LibraryItem &it)const{
+    auto own=artworkFor(it,false);
+    if(!own.empty() || it.coverMode!=CoverMode::Auto)return own;
+    return artworkFor(it,true);
+}
+bool Library::changeArtwork(u64 id,bool series,const Pixels *replacement){
+    auto *it=find(id);
+    if(!it || (series && it->series.empty()))return false;
+    auto key=artKey(*it,series),old=artworkFor(*it,series);
+    auto dir=coversDir()/L"art";
+    std::error_code ec;
+    fs::create_directories(dir,ec);
+    if(ec || (GetFileAttributesW(coversDir().c_str())&FILE_ATTRIBUTE_REPARSE_POINT) ||
+             (GetFileAttributesW(dir.c_str())&FILE_ATTRIBUTE_REPARSE_POINT))return false;
+    wstring name;
+    if(replacement){
+        if(replacement->width!=300 || replacement->height!=426 || replacement->bytes.size()!=300*426*4 ||
+           (old.empty() && artwork.size()>=maxLibraryItems*2))return false;
+        GUID guid{};
+        wchar_t buffer[40]{};
+        ComPtr<IWICImagingFactory> wic;
+        if(FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid,buffer,40) ||
+           FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic))))return false;
+        name=wstring(buffer+1,36);
+        if(!savePngFile(wic.Get(),dir,name,*replacement))return false;
+        artwork[key]=name;
+    }else artwork.erase(key);
+    // Commit the index before retiring an earlier image, so failed saves keep the old cover.
+    if(!save()){
+        if(old.empty())artwork.erase(key);else artwork[key]=old;
+        if(!name.empty())fs::remove(dir/(name+L".png"),ec);
+        return false;
+    }
+    if(!old.empty())fs::remove(dir/(old+L".png"),ec);
+    return true;
+}
+
 bool isSparseCover(const Pixels &p){
     if(p.bytes.empty() || !p.width || !p.height)return true;
     const unsigned stepX=max(1u,p.width/96u);
@@ -662,6 +737,7 @@ bool Library::remove(u64 id){
     int idx=indexById(id);
     if(idx<0)return false;
     auto hash=items[idx].coverHash;
+    if(!artworkFor(items[idx],false).empty() && !changeArtwork(id,false,nullptr))return false;
     items.erase(items.begin()+idx);
     // Delete only our cached thumbnail inside data/covers, NEVER the original document.
     if(!hash.empty()){
@@ -697,6 +773,7 @@ bool Library::toggleFavorite(u64 id){
 bool Library::setCoverMode(u64 id,CoverMode mode){
     auto *it=find(id);
     if(!it)return false;
+    if(!artworkFor(*it,false).empty() && !changeArtwork(id,false,nullptr))return false;
     it->coverMode=mode;
     return true;
 }
@@ -852,7 +929,7 @@ vector<int> Library::query(const LibraryQuery &q)const{
 }
 
 void Library::load(){
-    items.clear();nextId=1;
+    artwork.clear();items.clear();nextId=1;
     std::ifstream s(base/L"library.dat",std::ios::binary);
     if(!s)return;
     try{
@@ -903,6 +980,21 @@ void Library::load(){
                 loaded.push_back(std::move(it));
             }
         }
+        // Optional trailer keeps pre-artwork library.dat records byte-compatible.
+        // A damaged trailer must never hide the book list.
+        if(s.peek()!=std::char_traits<char>::eof()){
+            try{
+                if(readValue<unsigned>(s)==0x41525401){
+                    unsigned n=readValue<unsigned>(s);
+                    if(n<=maxLibraryItems*2)for(unsigned i=0;i<n;++i){
+                        auto key=readStr(s,4096),name=readStr(s,64);
+                        if((key.starts_with(L"b:") || key.starts_with(L"s:")) &&
+                           name.size()==36 && name.find_first_not_of(L"0123456789abcdefABCDEF-")==wstring::npos)
+                            artwork.emplace(key,name);
+                    }
+                }
+            }catch(...){artwork.clear();}
+        }
         items=std::move(loaded);
         refreshMissing();
     }catch(...){items.clear();nextId=1;}
@@ -935,6 +1027,10 @@ bool Library::save()const{
                 put(s,it.size);put(s,it.stamp);
                 put(s,it.addedAt);put(s,it.lastOpened);
                 putStr(s,it.coverHash);
+            }
+            if(!artwork.empty()){
+                put(s,0x41525401u);put(s,unsigned(artwork.size()));
+                for(const auto &[key,name]:artwork){putStr(s,key);putStr(s,name);}
             }
             s.close();
             if(!s){DeleteFileW(temp.c_str());return false;}
@@ -1033,7 +1129,10 @@ void LibraryWorker::run(){
         lock.unlock();
         CoverResult r;
         try{
-            r=extractCover(req,dir,wic.Get(),fonts,interrupt);
+            if(!req.artwork.empty()){
+                r.id=req.id;r.artwork=req.artwork;
+                r.ok=readCoverImage(dir/L"art"/(req.artwork+L".png"),r.pixels);
+            }else r=extractCover(req,dir,wic.Get(),fonts,interrupt);
             r.generation=gen;
         }catch(...){
             r={};r.kind=CoverResult::Kind::Cover;r.id=req.id;r.generation=gen;r.attempted=true;

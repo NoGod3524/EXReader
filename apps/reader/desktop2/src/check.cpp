@@ -473,6 +473,95 @@ void App::checkLibrary(const fs::path &out,const fs::path &fixtures,const std::f
     shelf.setPopup(Popup::RemoveBook);shelf.shot(out/"02-shelf-remove.png");
     shelf.setPopup(Popup::None);
 
+    // Local artwork lifecycle on a real shelf. Generate a landscape image with asymmetric detail.
+    if(!pEpub.empty() && !pFb2.empty() && !pMobi.empty()){
+        auto &lib=shelf.library;
+        auto &book=lib.items.at(lib.indexByPath(pEpub.lexically_normal()));
+        auto &other=lib.items.at(lib.indexByPath(pFb2.lexically_normal()));
+        auto &manual=lib.items.at(lib.indexByPath(pMobi.lexically_normal()));
+        auto source=libState/L"samples"/L"private-fixture-封面.png";
+        auto bytes=[](const fs::path &p){
+            std::ifstream f(p,std::ios::binary);
+            return string(std::istreambuf_iterator<char>(f),{});
+        };
+        Draw art;
+        art.offscreen(960,720);art.start(0xf4c390);
+        art.dot(535,275,126,0xfdf2c3);
+        art.poly({{0,490},{220,263},{402,422},{660,309},{960,451},{960,720},{0,720}},0xca654e);
+        art.poly({{0,550},{397,390},{600,502},{910,270},{960,290},{960,720},{0,720}},0x32616a);
+        art.poly({{0,634},{620,482},{960,562},{960,720},{0,720}},0x133945);
+        art.text(L"暮色山行",box(290,98,400,92),62,0x192f40,650,Align::Center,true);
+        art.text(L"M O U N T A I N S",box(290,572,400,45),21,0xffe6bf,500,Align::Center);
+        art.finish();art.savePNG(source);
+        auto original=bytes(source),document=bytes(pEpub);
+        lib.setCoverMode(manual.id,CoverMode::Designed);
+        lib.save();
+        Library legacy(libState);legacy.load();
+        check(legacy.items.size()==lib.items.size() && legacy.find(manual.id) &&
+              legacy.find(manual.id)->coverMode==CoverMode::Designed && legacy.activeArtwork(book).empty(),
+              "library without artwork trailer keeps IDs and manual modes");
+        shelf.focusedBookId=book.id;
+        shelf.key(VK_F3,false,false,false);
+        shelf.chooseCover(source);shelf.paint();
+        auto &a=shelf.coverDraft;
+        check(shelf.popup==Popup::CoverEditor && a.image.width==960 && a.bitmap,
+              "F3 opens custom cover editor and WIC decodes synthetic PNG");
+        auto initial=a.render().bytes;
+        Point center{a.preview.cx(),a.preview.cy()};
+        shelf.press(center,1,false);shelf.pointer({center.x-43,center.y});shelf.release({center.x-43,center.y},1);
+        check(a.render().bytes!=initial,"dragging focal point changes cropped pixels");
+        shelf.key(VK_HOME,false,false,false);
+        check(a.render().bytes==initial,"Home restores exact centered crop");
+        shelf.key(VK_ESCAPE,false,false,false);
+        check(shelf.popup==Popup::None && a.image.bytes.empty() && lib.activeArtwork(book).empty(),
+              "cancel discards the crop without writing artwork");
+        shelf.doAction(Action::CoverOpen);
+        auto huge=libState/L"samples"/L"oversize.png";
+        {std::ofstream f(huge,std::ios::binary);f.seekp(16*1024*1024);f.put('x');}
+        shelf.chooseCover(huge);
+        check(!a.error.empty() && a.image.bytes.empty(),"reject custom image over 16 MiB");
+        shelf.chooseCover(source);shelf.chooseCover(pBad);
+        check(!a.error.empty() && a.render().bytes==initial,"corrupt image cannot replace valid draft");
+        shelf.key(VK_TAB,false,false,false);
+        shelf.key(VK_ADD,false,true,false);
+        shelf.key(VK_RIGHT,false,false,false);
+        auto crop=a.render();
+        check(a.series && a.zoom>1 && crop.bytes!=initial,"keyboard scope, zoom and fine crop controls");
+        shelf.shot(out/"10-cover-preview.png");
+        shelf.toggleTheme();shelf.resize(1215,780,1.5f);
+        shelf.shot(out/"10-cover-narrow-dark.png");
+        check(shelf.popupRect.b<shelf.H && a.preview.height()>160 && a.bitmap,
+              "dark narrow 150 percent DPI cover preview preserves draft and fits");
+        shelf.toggleTheme();shelf.resize(1336,838,1);
+        shelf.key(VK_RETURN,false,false,false);
+        auto series=lib.activeArtwork(book);
+        check(!series.empty() && series==lib.activeArtwork(other) && lib.activeArtwork(manual).empty(),
+              "series applies only to automatic books, preserving manual overrides");
+        shelf.libQuery.filter=LibraryFilter::Series;shelf.libQuery.activeSeries=book.series;
+        shelf.refreshLibraryView(true);
+        check(shelf.settleLibrary(12000) && shelf.coverCache[book.id].bitmap && shelf.coverCache[book.id].hash==series,
+              "shelf worker loads applied series thumbnail");
+        shelf.shot(out/"10-cover-series.png");
+        shelf.doAction(Action::CoverOpen);shelf.chooseCover(source);shelf.doAction(Action::CoverApply);
+        auto own=lib.activeArtwork(book);
+        Library reload(libState);reload.load();
+        auto png=lib.coversDir()/L"art"/(series+L".png");
+        Pixels restored;
+        check(!own.empty() && own!=series && reload.find(book.id) && reload.activeArtwork(*reload.find(book.id))==own &&
+              reload.activeArtwork(other)==series && readCoverImage(png,restored) && restored.bytes==crop.bytes,
+              "reopened library retains local book override and pixel-identical series PNG");
+        check(bytes(libState/L"library.dat").find("private-fixture")==string::npos &&
+              bytes(png).find("private-fixture")==string::npos && bytes(source)==original && bytes(pEpub)==document,
+              "no picker path in library or artwork, original image and document unchanged");
+        shelf.doAction(Action::CoverOpen);shelf.doAction(Action::CoverClear);
+        check(lib.activeArtwork(book)==series,"clearing book artwork falls back to series");
+        shelf.doAction(Action::CoverOpen);shelf.doAction(Action::CoverScope,1);shelf.doAction(Action::CoverClear);
+        check(lib.activeArtwork(book).empty() && lib.activeArtwork(other).empty() &&
+              manual.coverMode==CoverMode::Designed && !fs::exists(png) && bytes(source)==original,
+              "clearing series preserves per-book choices and source image");
+        shelf.libQuery={};shelf.refreshLibraryView(true);shelf.settleLibrary(12000);
+    }
+
     // Original-cover override showcase vs default Auto mixed shelf
     for(auto &it:shelf.library.items)if(!it.missing && !it.coverFailed)it.coverMode=CoverMode::Original;
     shelf.shot(out/"02-shelf-original.png");

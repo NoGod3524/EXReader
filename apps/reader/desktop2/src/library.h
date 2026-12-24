@@ -83,7 +83,11 @@ vector<fs::path> collectImportFiles(const vector<fs::path> &inputs,int &skipped,
 
 // Independent of reading history (reading.dat). Persists explicit library
 // entries, organization metadata, and disk cover cache references atomically.
+bool readCoverImage(const fs::path &path,Pixels &image);
 class Library {
+    // Local-only artwork references. Keys are stable library IDs or folded series names.
+    std::map<wstring,wstring> artwork;
+    static wstring artKey(const LibraryItem &it,bool series);
     fs::path base;
     u64 nextId=1;
 public:
@@ -105,6 +109,9 @@ public:
                         const wstring &series,int seriesIndex,const wstring &tagsText,bool favorite);
     bool toggleFavorite(u64 id);
     bool setCoverMode(u64 id,CoverMode mode);
+    wstring artworkFor(const LibraryItem &it,bool series)const;
+    wstring activeArtwork(const LibraryItem &it)const;
+    bool changeArtwork(u64 id,bool series,const Pixels *replacement);
     bool invalidateCover(u64 id);
     // Updates total page count when known. Reading position and lastOpened are
     // updated only when allowHistory is true, respecting disabled history.
@@ -123,6 +130,7 @@ struct CoverRequest {
     u64 size=0,stamp=0;
     bool extract=true; // false means only decode existing disk PNG
     bool force=false;
+    wstring artwork{};
     auto operator<=>(const CoverRequest &)const=default;
 };
 
@@ -137,6 +145,7 @@ struct CoverResult {
     bool missing=false;
     bool locked=false;
     bool hasMeta=false;
+    wstring artwork;
     wstring title,author,coverHash;
     int pages=0;
     u64 size=0,stamp=0;

@@ -213,6 +213,8 @@ jobs:
             throw "objdump not found at reported path: $objdump"
           }
           $zip = "build/exreader-2-windows/release/EXReader-Desktop-$env:EXR2_VERSION-Windows-x64.zip"
+          # The verifier switches to a separate working directory before streaming output.
+          $verifyLog = Join-Path $PWD.Path 'build/exreader-2-windows/verify-console.log'
           & ./apps/reader/desktop2/ci/verify-package.ps1 `
             -Zip $zip `
             -Sha256File "$zip.sha256" `
@@ -224,7 +226,7 @@ jobs:
             -AssetVerification './build/exreader-2-windows/stage/asset-verification.txt' `
             -Objdump $objdump `
             -Version $env:EXR2_VERSION *>&1 |
-            Tee-Object -FilePath './build/exreader-2-windows/verify-console.log'
+            Tee-Object -FilePath $verifyLog
 
       - name: Assemble release artifact, checksums and build notes
         run: |

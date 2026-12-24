@@ -114,6 +114,14 @@ void App::collectLibrary(){
         }
         auto *it=library.find(r.id);
         if(!it)continue;
+        if(!r.artwork.empty()){
+            if(library.activeArtwork(*it)!=r.artwork || !d.ready())continue;
+            auto bitmap=r.ok?d.create(r.pixels):Bitmap{};
+            // Cache even a failed decode, so a damaged PNG cannot spin the worker.
+            coverCache[r.id]={std::move(bitmap),frame,u64(r.pixels.bytes.size()),r.artwork};
+            continue;
+        }
+        if(!library.activeArtwork(*it).empty() && it->coverAttempted)continue;
         it->missing=r.missing;
         it->locked=it->locked || r.locked;
         if(r.size)it->size=r.size;
@@ -378,13 +386,17 @@ void App::paintBookCard(int idx,const LibraryItem &item,Rect card,bool focused){
     // Track visible card for background cover worker.
     coversInView.insert(item.id);
     Bitmap bm;
+    auto art=library.activeArtwork(item);
     auto found=coverCache.find(item.id);
     if(found!=coverCache.end()){
         found->second.stamp=frame;
-        if(found->second.hash==item.coverHash || item.coverHash.empty())
+        if(found->second.hash==(art.empty()?item.coverHash:art))
             bm=found->second.bitmap;
     }
-    if(!bm && !item.missing){
+    if(!art.empty() && (item.coverAttempted || item.missing)){
+        if(found==coverCache.end() || found->second.hash!=art)
+            coverQueue.push_back({item.id,{}, {},0,0,false,false,art});
+    }else if(!bm && !item.missing){
         if(!item.coverAttempted){
             coverQueue.push_back({item.id,item.path,item.coverHash,item.size,item.stamp,true,false});
         }else if(!item.coverFailed && !item.coverHash.empty()){
@@ -394,7 +406,7 @@ void App::paintBookCard(int idx,const LibraryItem &item,Rect card,bool focused){
 
     // Subtle lift shadow on hover/focus.
     d.shadow(cover,6,over||focused?(settings.dark?2.4f:1.6f):(settings.dark?1.6f:0.9f));
-    if(bm && !item.preferDesigned())d.bitmapCover(bm,cover,6,settings.dark?0x2b2f36:white);
+    if(bm && (!art.empty() || !item.preferDesigned()))d.bitmapCover(bm,cover,6,settings.dark?0x2b2f36:white);
     else d.typoCover(cover,item.title,item.author,formatBadgeText(item.path),settings.dark);
 
     // Subtle border & clear keyboard focus ring.
@@ -703,17 +715,21 @@ void App::paintLibraryPopup(){
         drawMenu(rows,236,popupAt.x,popupAt.y);
         return;
     }
+    if(popup==Popup::CoverEditor){paintCoverEditor();return;}
     if(popup==Popup::BookMenu){
         int idx=library.indexById(menuBookId);
         if(idx<0){popup=Popup::None;return;}
         const auto &it=library.items[idx];
+        bool own=!library.artworkFor(it,false).empty();
+        bool inherits=!own && !library.activeArtwork(it).empty();
         vector<MRow> rows={
             {Icon::Book,L"打开阅读",L"Enter",Action::LibBookOpen,idx,!it.missing},
             {it.favorite?Icon::StarFilled:Icon::Star,it.favorite?L"取消收藏":L"加入收藏",L"",Action::LibBookFav,idx},
             {Icon::Edit,L"编辑信息…",L"F2",Action::LibBookEdit,idx},
-            {it.coverMode==CoverMode::Auto?Icon::Check:Icon::None,L"封面：自动",it.coverSparse?L"排版":L"原图",Action::LibCoverMode,int(CoverMode::Auto)},
-            {it.coverMode==CoverMode::Original?Icon::Check:Icon::None,L"封面：原图",L"",Action::LibCoverMode,int(CoverMode::Original),!it.missing && !it.coverFailed},
-            {it.coverMode==CoverMode::Designed?Icon::Check:Icon::None,L"封面：排版",L"",Action::LibCoverMode,int(CoverMode::Designed)},
+            {own?Icon::Check:Icon::Crop,L"自定义封面…",L"F3",Action::CoverOpen},
+            {!own && it.coverMode==CoverMode::Auto?Icon::Check:Icon::None,L"封面：自动",inherits?L"系列":it.coverSparse?L"排版":L"原图",Action::LibCoverMode,int(CoverMode::Auto)},
+            {!own && it.coverMode==CoverMode::Original?Icon::Check:Icon::None,L"封面：原图",L"",Action::LibCoverMode,int(CoverMode::Original),!it.missing && !it.coverFailed},
+            {!own && it.coverMode==CoverMode::Designed?Icon::Check:Icon::None,L"封面：排版",L"",Action::LibCoverMode,int(CoverMode::Designed)},
             {Icon::Refresh,L"刷新封面",L"",Action::LibBookRefresh,idx,!it.missing},
             {Icon::External,L"在资源管理器中显示",L"",Action::LibBookReveal,idx,!it.missing},
             {Icon::Trash,L"从书库移除…",L"Delete",Action::LibBookRemove,idx},
@@ -855,9 +871,20 @@ bool App::handleLibraryAction(Action a,int arg,Popup prev){
     case Action::LibBookEdit:
         if(validIdx(arg))startEditBook(library.items[arg].id);
         return true;
+    case Action::CoverOpen:
+        if(library.find(menuBookId)){coverDraft={};setPopup(Popup::CoverEditor);}
+        return true;
+    case Action::CoverPick:chooseCover();return true;
+    case Action::CoverReset:coverDraft.x=coverDraft.y=.5f;coverDraft.zoom=1;return true;
+    case Action::CoverScope:coverDraft.series=arg!=0;coverDraft.error.clear();return true;
+    case Action::CoverApply:applyCover(false);return true;
+    case Action::CoverClear:applyCover(true);return true;
+    case Action::CoverZoom:
+        coverDraft.zoom=clamp(coverDraft.zoom+arg*.01f,1.f,4.f);
+        coverDraft.pan(0,0);return true;
     case Action::LibCoverMode:{
         if(arg>=0 && arg<=2 && library.setCoverMode(menuBookId,CoverMode(arg))){
-            queueLibSave();
+            coverCache.erase(menuBookId);queueLibSave();
             auto mode=CoverMode(arg);
             notice(mode==CoverMode::Auto?L"封面已设为自动":mode==CoverMode::Original?L"封面已设为原图":L"封面已设为排版",1500);
             redraw();
@@ -930,6 +957,9 @@ bool App::libraryKey(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     if(ctrl && vk=='I'){importFilesDialog();return true;}
     if(homeView!=HomeView::Library)return false;
     switch(vk){
+    case VK_F3:
+        if(focusedBookId){menuBookId=focusedBookId;doAction(Action::CoverOpen);}
+        return true;
     case VK_LEFT:focusLibraryCard(-1);return true;
     case VK_RIGHT:focusLibraryCard(1);return true;
     case VK_UP:focusLibraryCard(-max(1,libCols));return true;
