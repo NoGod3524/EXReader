@@ -50,6 +50,7 @@ struct SelectionSheet: View {
     @State private var note = ""
     @State private var kind = AnnotationKind.highlight
     @State private var color = 0
+    @State private var quoteRedacted = false
     @State private var hint = "长按或用方向键选择文字"
     @State private var saving = false
 
@@ -99,6 +100,8 @@ struct SelectionSheet: View {
                 }
                 TextField("添加笔记（可选）", text: $note)
                     .textFieldStyle(.roundedBorder)
+                Toggle("受限摘录脱敏（不保存/同步原文）", isOn: $quoteRedacted)
+                    .font(.caption)
                 Text(hint).font(.caption2).foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 10) {
@@ -177,8 +180,10 @@ struct SelectionSheet: View {
         let absoluteEnd = context.baseOffset + bytes.upperBound
         saving = true
         hint = "正在保存…"
-        reader.saveAnnotation(kind: kind, color: color, note: note, quote: chosen,
-                              start: absoluteStart, end: absoluteEnd, context: context) { result in
+        reader.saveAnnotation(kind: kind, color: color, note: note,
+                              quote: quoteRedacted ? "" : chosen,
+                              start: absoluteStart, end: absoluteEnd, context: context,
+                              quoteRedacted: quoteRedacted) { result in
             saving = false
             switch result {
             case .success:
@@ -214,7 +219,10 @@ struct EditAnnotationSheet: View {
                     Spacer()
                     Button("关闭") { presentation.wrappedValue.dismiss() }
                 }
-                if !annotation.quote.isEmpty {
+                if annotation.isQuoteRedacted {
+                    Text("已脱敏摘录（受限复制保护，原文不保存也不同步）")
+                        .font(.caption).foregroundColor(.secondary)
+                } else if !annotation.quote.isEmpty {
                     Text("“\(annotation.quote)”").font(.callout).foregroundColor(.secondary).lineLimit(3)
                 }
                 HStack(spacing: 12) {
@@ -263,6 +271,7 @@ struct NotesSheet: View {
     let bookKey: String
     @Environment(\.presentationMode) private var presentation
     @State private var editing: CoreAnnotation?
+    @State private var redacting: CoreAnnotation?
 
     private var notes: [CoreAnnotation] { model.annotations(for: bookKey) }
     private var bookTitle: String { model.book(for: bookKey)?.displayTitle ?? "未命名书籍" }
@@ -317,6 +326,14 @@ struct NotesSheet: View {
         .sheet(item: $editing) { item in
             EditAnnotationSheet(reader: reader, annotation: item)
         }
+        .alert(item: $redacting) { item in
+            Alert(title: Text("脱敏此摘录？"),
+                  message: Text("脱敏为单向操作：将清空原文摘录与上下文并阻止同步传播，仅保留位置与笔记内容。"),
+                  primaryButton: .destructive(Text("脱敏")) {
+                      reader.redactAnnotation(item)
+                  },
+                  secondaryButton: .cancel(Text("取消")))
+        }
     }
 
     private func annotationRow(_ item: CoreAnnotation) -> some View {
@@ -324,10 +341,19 @@ struct NotesSheet: View {
             HStack(spacing: 6) {
                 Circle().fill(CoreAnnotationColor.color(item.color)).frame(width: 10, height: 10)
                 Text(item.kindTitle).font(.caption.weight(.semibold)).foregroundColor(EXRDesign.accent)
-                Text(item.pageLabel).font(.caption).foregroundColor(.secondary)
+                Text(item.pageLabelText).font(.caption).foregroundColor(.secondary)
+                if item.isQuoteRedacted {
+                    Text("已脱敏").font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill(Color.orange.opacity(0.18)))
+                        .foregroundColor(.orange)
+                }
                 Spacer()
             }
-            if !item.quote.isEmpty {
+            if item.isQuoteRedacted {
+                Text("（已脱敏摘录，受限复制保护）")
+                    .font(.caption).foregroundColor(.secondary)
+            } else if !item.quote.isEmpty {
                 Text(item.quote).font(.callout).lineLimit(3)
             }
             if !item.note.isEmpty {
@@ -342,6 +368,9 @@ struct NotesSheet: View {
                 .buttonStyle(.bordered)
                 if item.kind != AnnotationKind.bookmark.rawValue {
                     Button("编辑") { editing = item }.buttonStyle(.bordered)
+                    if !item.isQuoteRedacted {
+                        Button("脱敏") { redacting = item }.buttonStyle(.bordered)
+                    }
                 }
                 Button("删除") { reader.deleteAnnotation(item) }.buttonStyle(.bordered)
                 Spacer()
@@ -850,111 +879,361 @@ struct StatsSheet: View {
     }
 }
 
-// MARK: - Explicit WebDAV sync
+// MARK: - Cross-Device Reading Sync (portable-sync2) & Separate Legacy Cloud Sharing
 
 struct SyncSheet: View {
     @ObservedObject var model: AppModel
     @Environment(\.presentationMode) private var presentation
-    @State private var root = ""
-    @State private var username = ""
-    @State private var password = ""
-    @State private var remember = true
-    @State private var consent = false
-    @State private var failure = ""
-    @State private var showConnectForm = false
+    @State private var davUrl = ""
+    @State private var davUsername = ""
+    @State private var davPassword = ""
+    @State private var davRemember = true
+    @State private var syncConsent = false
+    @State private var showDavForm = false
+    @State private var confirmDisconnect = false
+    @State private var davFormError = ""
+
+    @State private var showLegacySection = false
+    @State private var legacyRoot = ""
+    @State private var legacyUsername = ""
+    @State private var legacyPassword = ""
+    @State private var legacyRemember = true
+    @State private var legacyConsent = false
+    @State private var legacyFailure = ""
+    @State private var showLegacyForm = false
+
+    private var st: PortableSyncStatus { model.portableSyncStatus }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("云盘同步").font(.title3.bold())
+                Text("跨设备同步").font(.title3.bold())
                 Spacer()
                 Button("关闭") { presentation.wrappedValue.dismiss() }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel(Text("关闭同步设置"))
             }
-            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 8)
+            .padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 6)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    SheetSection("默认离线，显式授权") {
-                        Text("EXReader 2.0 默认完全不联网。只有在你填写 HTTPS WebDAV 地址、勾选同意并点击“连接”后，才会通过产品同步模块把书库书目资料（书名、作者、格式与原件校验信息）和原件副本上传到你指定的云盘，并接收远端书目。")
-                            .font(.callout).foregroundColor(.secondary)
-                        Text("密码可只保留在本次运行，或显式保存到系统钥匙串；写入书库的授权由 Apple Security 框架保护。")
-                            .font(.caption).foregroundColor(.secondary)
+                    readingSyncStatusSection
+                    if showDavForm {
+                        readingSyncDavForm
                     }
-                    if model.syncConfigured {
-                        SheetSection("已配置的云盘") {
-                            Label("已配置云盘账号", systemImage: "checkmark.shield.fill")
-                                .foregroundColor(EXRDesign.accent)
-                            Text(model.syncStatus).font(.headline)
-                            if !model.syncMessage.isEmpty {
-                                Text(model.syncMessage).font(.caption).foregroundColor(.secondary)
-                            }
-                            HStack(spacing: 10) {
-                                if model.syncRunning || model.syncPreparing {
-                                    Button("取消同步") { model.cancelSync() }
-                                        .buttonStyle(.bordered)
-                                } else {
-                                    Button("立即同步") { model.syncNow() }
-                                        .buttonStyle(.borderedProminent)
-                                        .tint(EXRDesign.accent)
-                                        .disabled(model.busy)
-                                }
-                                Button("刷新云端书目") {
-                                    model.refreshCloudBooks()
-                                }
-                                .buttonStyle(.bordered)
-                                Button("更改连接") {
-                                    failure = ""
-                                    root = model.accounts.current?.root ?? root
-                                    showConnectForm = true
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                            Text("每次同步都需要你手动点击。阅读进度、书签与批注保存在本机 C++20 核心，本版本不会上传或合并它们；同步不会自动启动定时任务或后台联网。")
-                                .font(.caption2).foregroundColor(.secondary)
-                        }
+                    offlineSnapshotSection
+                    if !st.conflicts.isEmpty {
+                        conflictsSection
                     }
-                    if !model.syncConfigured || showConnectForm {
-                        SheetSection(model.syncConfigured ? "更改 HTTPS WebDAV" : "连接 HTTPS WebDAV") {
-                            TextField("https://dav.example.com/books/", text: $root)
-                                .textFieldStyle(.roundedBorder)
-                            TextField("用户名（可选）", text: $username)
-                                .textFieldStyle(.roundedBorder)
-                            SecureField("密码或应用专用密码", text: $password)
-                                .textFieldStyle(.roundedBorder)
-                            Toggle("将授权信息保存到系统钥匙串", isOn: $remember)
-                            Toggle(isOn: $consent) {
-                                Text("我了解同步会将书库书目资料与原件副本上传到上述云盘")
-                                    .font(.footnote)
-                            }
-                            Button("连接并启用同步") {
-                                failure = ""
-                                model.connectSync(root: root, username: username, password: password,
-                                                  remember: remember) { result in
-                                    switch result {
-                                    case .success:
-                                        password = ""
-                                        showConnectForm = false
-                                    case .failure(let error):
-                                        failure = describeError(error)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(EXRDesign.accent)
-                            .disabled(!consent || root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                                      model.busy || model.syncRunning || model.syncPreparing)
-                            if !failure.isEmpty {
-                                Text(failure).font(.caption).foregroundColor(.red)
-                            }
-                            if !model.syncMessage.isEmpty {
-                                Text(model.syncMessage).font(.caption).foregroundColor(.secondary)
-                            }
+                    legacyCloudSection
+                }
+                .padding(.horizontal, 18).padding(.bottom, 18)
+            }
+        }
+        .frame(minWidth: 320, idealWidth: 540, minHeight: 360, idealHeight: 700)
+        .onAppear {
+            model.refreshPortableSyncStatus()
+            syncConsent = model.portableSyncStatus.enabled
+            davUrl = model.portableSyncStatus.webdavUrl
+            davUsername = model.portableSyncStatus.username
+        }
+        .alert(isPresented: $confirmDisconnect) {
+            Alert(title: Text("断开并清除同步凭据？"),
+                  message: Text("将清除同步地址、基线快照、冲突记录及钥匙串凭据。本机书籍、进度、书签与批注全部保留。"),
+                  primaryButton: .destructive(Text("断开并清除")) {
+                      model.disconnectPortableSync()
+                      syncConsent = false
+                      showDavForm = false
+                      davPassword = ""
+                  },
+                  secondaryButton: .cancel(Text("取消")))
+        }
+    }
+
+    private var readingSyncStatusSection: some View {
+        SheetSection("跨设备阅读记录同步（Windows 2.0 兼容）") {
+            Text("默认完全离线。仅在你明确勾选同意并手动操作后，才同步阅读位置、书签、书籍元数据、高亮/笔记与删除墓碑（schema v2）。绝不上传书籍原文件、本地路径、文件名或密码；受限复制批注自动单向脱敏。")
+                .font(.caption).foregroundColor(.secondary)
+            Toggle(isOn: $syncConsent) {
+                Text("我已了解并同意启用跨设备阅读记录同步")
+                    .font(.footnote)
+            }
+            .accessibilityLabel(Text("同意启用跨设备阅读记录同步"))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(syncHeadline)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(model.portableSyncRunning ? EXRDesign.accent : .primary)
+                if !st.deviceId.isEmpty {
+                    Text("设备 ID：\(String(st.deviceId.prefix(8))) · 序号 \(st.seq)")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+                if !st.username.isEmpty && st.backendKind == .webdav {
+                    Text("账号：\(st.username)（\(st.hasStoredCredential ? "凭据已存钥匙串" : "仅内存或未保存")）")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+                if st.lastSyncAt > 0 {
+                    Text("上次同步：\(formatSyncDate(st.lastSyncAt))")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+                if !st.lastSummary.isEmpty {
+                    Text(st.lastSummary).font(.caption).foregroundColor(.secondary)
+                }
+                if st.redactedCount > 0 {
+                    Text("已脱敏受限摘录：\(st.redactedCount) 条")
+                        .font(.caption2).foregroundColor(.orange)
+                }
+                if !model.settings.saveHistory {
+                    Text("已关闭“保存阅读进度与阅读统计”：本次不会同步阅读位置与书签，仅同步元数据与批注。")
+                        .font(.caption2).foregroundColor(.orange)
+                }
+                if !model.portableSyncError.isEmpty {
+                    Text(model.portableSyncError).font(.caption).foregroundColor(.red)
+                } else if !model.portableSyncMessage.isEmpty {
+                    Text(model.portableSyncMessage).font(.caption).foregroundColor(EXRDesign.accent)
+                }
+            }
+            HStack(spacing: 8) {
+                if model.portableSyncRunning {
+                    Button("取消同步") { model.cancelPortableSync() }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                        .accessibilityLabel(Text("取消当前同步"))
+                } else {
+                    Button("立即同步") { triggerPrimarySync() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(EXRDesign.accent)
+                        .frame(minHeight: 44)
+                        .disabled(!syncConsent || model.busy)
+                        .accessibilityLabel(Text("立即同步阅读记录"))
+                }
+                Button(st.backendKind == .webdav ? "更改 WebDAV" : "配置 WebDAV") {
+                    davFormError = ""
+                    if !st.webdavUrl.isEmpty { davUrl = st.webdavUrl }
+                    if !st.username.isEmpty { davUsername = st.username }
+                    showDavForm.toggle()
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                .disabled(!syncConsent || model.portableSyncRunning)
+                .accessibilityLabel(Text("配置 HTTPS WebDAV"))
+            }
+            HStack(spacing: 8) {
+                Button("选择同步文件夹") {
+                    dismissAndRun { model.selectingSyncFolder = true }
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                .disabled(!syncConsent || model.portableSyncRunning || model.busy)
+                .accessibilityLabel(Text("选择本地或共享同步文件夹"))
+                if st.enabled || st.backendKind != .none || st.hasStoredCredential || st.baselineBookCount > 0 {
+                    Button("断开并清除凭据") {
+                        confirmDisconnect = true
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    .disabled(model.portableSyncRunning)
+                    .accessibilityLabel(Text("断开同步并清除凭据"))
+                }
+            }
+        }
+    }
+
+    private var readingSyncDavForm: some View {
+        SheetSection("HTTPS WebDAV 配置（拒绝重定向）") {
+            TextField("https://dav.example.com/sync/", text: $davUrl)
+                .textFieldStyle(.roundedBorder)
+                .disableAutocorrection(true)
+                .accessibilityLabel(Text("HTTPS WebDAV 目录地址"))
+            TextField("用户名", text: $davUsername)
+                .textFieldStyle(.roundedBorder)
+                .disableAutocorrection(true)
+                .accessibilityLabel(Text("WebDAV 用户名"))
+            SecureField("密码或应用专用密码", text: $davPassword)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel(Text("WebDAV 密码"))
+            Toggle("将凭据保存到系统钥匙串（绑定地址与用户名）", isOn: $davRemember)
+                .font(.caption)
+            Text("强制 HTTPS，校验证书，拒绝 30x 重定向；密码不会写入 sync.json 或日志。钥匙串不可用时将自动回退为仅本次运行内存使用。")
+                .font(.caption2).foregroundColor(.secondary)
+            if !davFormError.isEmpty {
+                Text(davFormError).font(.caption).foregroundColor(.red)
+            }
+            HStack(spacing: 8) {
+                Button("取消") {
+                    davPassword = ""
+                    showDavForm = false
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                Spacer()
+                Button("保存配置") {
+                    davFormError = ""
+                    model.configurePortableWebDAV(
+                        url: davUrl,
+                        username: davUsername,
+                        password: davPassword,
+                        rememberKeychain: davRemember) { result in
+                        switch result {
+                        case .success:
+                            davPassword = ""
+                            showDavForm = false
+                        case .failure(let error):
+                            davFormError = describeError(error)
                         }
                     }
                 }
-                .padding(.horizontal, 18).padding(.bottom, 16)
+                .buttonStyle(.borderedProminent)
+                .tint(EXRDesign.accent)
+                .frame(minHeight: 44)
+                .disabled(!syncConsent || davUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.portableSyncRunning)
             }
         }
-        .frame(minWidth: 320, idealWidth: 520, minHeight: 320, idealHeight: 640)
+    }
+
+    private var offlineSnapshotSection: some View {
+        SheetSection("离线快照互通（无需服务器）") {
+            Text("通过系统文件选择器导出或导入 Windows 2.0 兼容的设备快照 JSON（最大 8 MiB），在沙盒作用域内读写，不会接触其他目录。")
+                .font(.caption).foregroundColor(.secondary)
+            HStack(spacing: 10) {
+                Button("导出快照") {
+                    dismissAndRun { model.exportPortableSyncSnapshot() }
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                .disabled(model.portableSyncRunning || model.busy)
+                .accessibilityLabel(Text("导出 Windows 兼容设备快照"))
+                Button("导入快照") {
+                    dismissAndRun { model.importingSyncSnapshot = true }
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                .disabled(model.portableSyncRunning || model.busy)
+                .accessibilityLabel(Text("导入 Windows 兼容设备快照"))
+            }
+        }
+    }
+
+    private var conflictsSection: some View {
+        SheetSection("同步冲突记录（\(st.conflicts.count) 条 · 已保留未丢弃）") {
+            ForEach(Array(st.conflicts.prefix(8))) { conflict in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("另一设备（\(String(conflict.loserDeviceId.prefix(8)))）· \(conflict.loserColor)")
+                        .font(.caption.weight(.semibold)).foregroundColor(.orange)
+                    Text(conflict.loserText.isEmpty ? "（无文本）" : conflict.loserText)
+                        .font(.caption).lineLimit(3)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.10)))
+            }
+            if st.conflicts.count > 8 {
+                Text("以及另外 \(st.conflicts.count - 8) 条冲突记录。")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+        }
+    }
+
+    private var legacyCloudSection: some View {
+        DisclosureGroup("旧版云盘书库与原件共享（独立可选）", isExpanded: $showLegacySection) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("此选项与上方跨设备阅读记录同步相互独立，仅用于通过产品同步模块共享书库书目与原件副本（默认关闭，不自动联网）。")
+                    .font(.caption2).foregroundColor(.secondary)
+                if model.syncConfigured {
+                    Text(model.syncStatus).font(.caption.weight(.semibold))
+                    if !model.syncMessage.isEmpty {
+                        Text(model.syncMessage).font(.caption2).foregroundColor(.secondary)
+                    }
+                    HStack(spacing: 8) {
+                        if model.syncRunning || model.syncPreparing {
+                            Button("取消云盘同步") { model.cancelSync() }.buttonStyle(.bordered)
+                        } else {
+                            Button("同步书库原件") { model.syncNow() }
+                                .buttonStyle(.borderedProminent).tint(EXRDesign.accent)
+                                .disabled(model.busy)
+                        }
+                        Button("刷新云端书目") { model.refreshCloudBooks() }.buttonStyle(.bordered)
+                        Button("更改连接") {
+                            legacyFailure = ""
+                            legacyRoot = model.accounts.current?.root ?? legacyRoot
+                            showLegacyForm = true
+                        }.buttonStyle(.bordered)
+                    }
+                }
+                if !model.syncConfigured || showLegacyForm {
+                    TextField("https://dav.example.com/books/", text: $legacyRoot)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("用户名（可选）", text: $legacyUsername)
+                        .textFieldStyle(.roundedBorder)
+                    SecureField("密码或应用专用密码", text: $legacyPassword)
+                        .textFieldStyle(.roundedBorder)
+                    Toggle("将原件共享授权保存到系统钥匙串", isOn: $legacyRemember).font(.caption)
+                    Toggle(isOn: $legacyConsent) {
+                        Text("我同意将书库书目资料与原件副本上传到上述云盘").font(.caption)
+                    }
+                    Button("连接旧版云盘") {
+                        legacyFailure = ""
+                        model.connectSync(root: legacyRoot, username: legacyUsername,
+                                          password: legacyPassword, remember: legacyRemember) { result in
+                            switch result {
+                            case .success:
+                                legacyPassword = ""
+                                showLegacyForm = false
+                            case .failure(let error):
+                                legacyFailure = describeError(error)
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!legacyConsent || legacyRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              model.busy || model.syncRunning || model.syncPreparing)
+                    if !legacyFailure.isEmpty {
+                        Text(legacyFailure).font(.caption).foregroundColor(.red)
+                    }
+                }
+            }
+            .padding(.top, 8)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.primary.opacity(0.04)))
+    }
+
+    private var syncHeadline: String {
+        if model.portableSyncRunning {
+            return "正在同步…（可随时取消）"
+        }
+        if !st.enabled || st.backendKind == .none {
+            return "当前为离线状态（未启用跨设备同步）"
+        }
+        if st.backendKind == .webdav {
+            return "已配置 HTTPS WebDAV：\(st.webdavUrl)"
+        }
+        return "已配置本地文件夹同步"
+    }
+
+    private func triggerPrimarySync() {
+        guard syncConsent else { return }
+        switch st.backendKind {
+        case .webdav:
+            model.runPortableWebDAVSync()
+        case .folder:
+            if st.folderPath.isEmpty {
+                dismissAndRun { model.selectingSyncFolder = true }
+            } else {
+                model.runPortableFolderSync(folderURL: nil, folderPath: st.folderPath)
+            }
+        case .none:
+            showDavForm = true
+        }
+    }
+
+    private func formatSyncDate(_ epochMs: Int64) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: Double(epochMs) / 1000.0))
+    }
+
+    private func dismissAndRun(_ action: @escaping () -> Void) {
+        presentation.wrappedValue.dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { action() }
     }
 }
 
@@ -1000,13 +1279,15 @@ struct AboutSheet: View {
                             .font(.caption).foregroundColor(.secondary)
                     }
                     SheetSection("隐私") {
-                        Text("书架、进度、批注、统计和搜索均在设备本地完成。默认不登录、不联网；只有手动配置 HTTPS WebDAV 并点击同步时才会使用网络。")
+                        Text("书架、进度、批注、统计和搜索均在设备本地完成。默认不登录、不联网；只有在你明确同意并手动触发时才会通过 HTTPS WebDAV 或用户选择的快照/文件夹执行同步。")
+                            .font(.caption).foregroundColor(.secondary)
+                        Text("跨设备阅读记录同步兼容 Windows 2.0（schema v2），不包含书籍原文件、本地路径、文件名或密码；受限复制摘录支持单向粘性脱敏。")
                             .font(.caption).foregroundColor(.secondary)
                         Text("统计不包含正文、批注、搜索词或本机路径；标注导出和统计导出由共享 C++20 核心生成。")
                             .font(.caption).foregroundColor(.secondary)
                     }
                     SheetSection("已知限制") {
-                        Text("· iOS 设备构建产物未签名，需要你使用自己的 Apple Developer 身份签名后才能安装到真机；macOS 为本机测试用 ad-hoc 开发者构建（未公证）；模拟器构建仅用于模拟器。\n· 后台定时同步、云盘冲突自动合并、阅读进度与批注的云同步/合并、扫描版 PDF OCR、CBZ 文字搜索与竖排书写不在本版本范围内。\n· 朗读使用系统 AVSpeechSynthesizer 语音，实际音色取决于设备安装的系统语音。")
+                        Text("· iOS 设备构建产物未签名，需要你使用自己的 Apple Developer 身份签名后才能安装到真机；macOS 为本机测试用 ad-hoc 开发者构建（未公证）；模拟器构建仅用于模拟器。\n· 跨设备阅读同步为手动触发（支持 HTTPS WebDAV 无重定向、离线 JSON 快照与用户选择的本地文件夹）；无后台定时同步；旧版云盘原件共享为独立可选项。\n· 扫描版 PDF OCR、CBZ 文字搜索与竖排书写不在本版本范围内。\n· 朗读使用系统 AVSpeechSynthesizer 语音，实际音色取决于设备安装的系统语音。")
                             .font(.caption).foregroundColor(.secondary)
                     }
                 }

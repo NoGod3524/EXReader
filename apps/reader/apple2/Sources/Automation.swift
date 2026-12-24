@@ -659,7 +659,612 @@ final class AutomationRunner {
                 DispatchQueue.main.async {
                     self.require("pdf.malformed.surface_and_recover", parserPassed, parserDetail) {
                         self.require("pdf.image_only.render", imagePassed, imageDetail) {
-                            self.phase1Epub()
+                            self.phase1PortableSyncValidation()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func phase1PortableSyncValidation() {
+        guard let model, let runtime = model.runtime, let outputDir else {
+            fail("缺少运行环境以执行跨设备同步验证")
+            return
+        }
+        guard let pagesURL = fixtureURL("EXReader2-Pages", "pdf"),
+              let storyURL = fixtureURL("EXReader2-Story", "epub") else {
+            fail("缺少同步验证夹具")
+            return
+        }
+
+        // 1. Production HTTPS-only URL policy validation.
+        let validUrl = (try? EXR2CoreBridge.syncValidateUrl("https://dav.example.com/sync/")) ?? ""
+        let rejectHttp = (try? EXR2CoreBridge.syncValidateUrl("http://dav.example.com/sync/")) == nil
+        let rejectUserInfo = (try? EXR2CoreBridge.syncValidateUrl("https://user:pass@dav.example.com/sync/")) == nil
+        let rejectTraversal = (try? EXR2CoreBridge.syncValidateUrl("https://dav.example.com/../evil/")) == nil
+        let rejectQuery = (try? EXR2CoreBridge.syncValidateUrl("https://dav.example.com/sync/?token=1")) == nil
+        let urlPolicyOk = validUrl == "https://dav.example.com/sync/" &&
+            rejectHttp && rejectUserInfo && rejectTraversal && rejectQuery
+        check("sync.url.policy", urlPolicyOk, "https=\(validUrl) rejects=\(rejectHttp && rejectUserInfo && rejectTraversal && rejectQuery)")
+
+        // 2. Endpoint- and username-bound credential store check (no real account/server).
+        let creds = SyncCredentialStore()
+        var credOk = false
+        let testAccountId = UUID().uuidString.lowercased()
+        let testEndpoint = "https://dav.example.com/sync/"
+        let testUser = "reader-a"
+        if var auth = try? SyncCredentialStore.buildBasicAuthorization(username: testUser, password: "synthetic-test-only") {
+            let outcome = creds.save(accountId: testAccountId, endpoint: testEndpoint,
+                                     username: testUser, authorization: auth,
+                                     persistKeychain: false)
+            SyncCredentialStore.wipe(&auth)
+            let okMatch = (try? creds.load(accountId: testAccountId, endpoint: testEndpoint,
+                                           username: testUser)) != nil
+            let rejectEndpoint = (try? creds.load(accountId: testAccountId,
+                                                  endpoint: "https://other.example.com/sync/",
+                                                  username: testUser)) == nil
+            let rejectUser = (try? creds.load(accountId: testAccountId, endpoint: testEndpoint,
+                                              username: "other-user")) == nil
+            creds.forget(accountId: testAccountId)
+            let rejectAfterForget = (try? creds.load(accountId: testAccountId, endpoint: testEndpoint,
+                                                     username: testUser)) == nil
+            if case .memoryOnly = outcome {
+                credOk = okMatch && rejectEndpoint && rejectUser && rejectAfterForget
+            }
+        }
+        check("sync.credential.binding", credOk, "bound memory credential & forget verified")
+
+        let tempDir = outputDir.appendingPathComponent("sync-validation-tmp", isDirectory: true)
+        model.engineQueue.async {
+            var mergeOk = false, mergeDetail = ""
+            var conflictOk = false, conflictDetail = ""
+            var tombOk = false, tombDetail = ""
+            var redactOk = false, redactDetail = ""
+            var privacyOk = false, privacyDetail = ""
+            var resumeOk = false, resumeDetail = ""
+            var idempOk = false, idempDetail = ""
+            var offlineOk = false, offlineDetail = ""
+            var optOutOk = false, optOutDetail = ""
+
+            func decodeSnapshot(_ bridge: EXR2CoreBridge) -> CoreSnapshot? {
+                guard let data = bridge.snapshotJson().data(using: .utf8) else { return nil }
+                return try? JSONDecoder().decode(CoreSnapshot.self, from: data)
+            }
+            func decodeStatus(_ bridge: EXR2CoreBridge) -> PortableSyncStatus? {
+                guard let data = bridge.syncStatusJson().data(using: .utf8) else { return nil }
+                return try? JSONDecoder().decode(PortableSyncStatus.self, from: data)
+            }
+            func decodeReport(_ json: String) -> PortableSyncReport? {
+                guard let data = json.data(using: .utf8) else { return nil }
+                return try? JSONDecoder().decode(PortableSyncReport.self, from: data)
+            }
+            func runFolderSyncCycle(_ bridge: EXR2CoreBridge, folder: String, ts: Int64) -> PortableSyncReport? {
+                guard let draft = try? bridge.beginSyncDraft(nowMs: ts) else { return nil }
+                let runResult = bridge.runFolderSync(draft: draft, folderPath: folder, nowMs: ts)
+                guard let json = try? bridge.applySyncResult(runResult, nowMs: ts) else { return nil }
+                return decodeReport(json)
+            }
+            func jsonEscape(_ raw: String) -> String {
+                if let data = try? JSONSerialization.data(withJSONObject: [raw]),
+                   let str = String(data: data, encoding: .utf8),
+                   str.count >= 2 {
+                    return String(str.dropFirst().dropLast())
+                }
+                return "\"\""
+            }
+
+            do {
+                try? FileManager.default.removeItem(at: tempDir)
+                let coreADir = tempDir.appendingPathComponent("coreA", isDirectory: true)
+                let syncRoot = tempDir.appendingPathComponent("syncRoot", isDirectory: true)
+                try FileManager.default.createDirectory(at: coreADir, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: syncRoot, withIntermediateDirectories: true)
+
+                guard let migration = Bundle.main.url(forResource: "reader-catalog-v1", withExtension: "sql") else {
+                    throw ioError("缺少迁移 SQL")
+                }
+                let isoCatalog = try HostCatalog(path: tempDir.appendingPathComponent("catalog.db"),
+                                                 migrationURL: migration, ownerQueue: model.engineQueue)
+                let isoLibrary = try HostLibrary(path: tempDir.appendingPathComponent("library.sqlite"))
+                let isoRuntime = AppRuntime(root: tempDir, library: isoLibrary, catalog: isoCatalog,
+                                            font: runtime.font, fontData: runtime.fontData, fontSHA: runtime.fontSHA)
+                let coreA = try EXR2CoreBridge(directory: coreADir.path)
+                let cancel = HostCancelBox()
+
+                // Import real PDF and real bounded EPUB into isolated library + coreA.
+                let pagesData = try Data(contentsOf: pagesURL)
+                let pagesSha = sha256Hex(pagesData)
+                let pagesKey = "pdf:\(pagesSha)"
+                let pagesBookID = try isoLibrary.importUnique(file: pagesURL, title: "PagesSync", cancel: cancel).id
+                try coreA.upsertBook(sha256: pagesSha, title: "PagesSync", author: "AuthorA",
+                                     format: "pdf", bytes: Int64(pagesData.count), sdkId: pagesBookID, nowMs: 1000)
+
+                let storyData = try Data(contentsOf: storyURL)
+                let storySha = sha256Hex(storyData)
+                let storyKey = "epub:\(storySha)"
+                let storyBookID = try isoLibrary.importUnique(file: storyURL, title: "StorySync", cancel: cancel).id
+                try coreA.upsertBook(sha256: storySha, title: "StorySync", author: "AuthorA",
+                                     format: "epub", bytes: Int64(storyData.count), sdkId: storyBookID, nowMs: 1000)
+
+                // Inspect real reading parts & text in structure.epub dynamically.
+                let pub = try HostPublication(library: isoLibrary, bookID: storyBookID, cancel: cancel)
+                let readingParts = pub.parts.filter { $0.reading }
+                guard let firstPart = readingParts.first else {
+                    throw ioError("EPUB 缺少阅读章节")
+                }
+                let secondPart = readingParts.count > 1 ? readingParts[1] : firstPart
+                let secondPager = try EXR2Pager(publication: pub, part: secondPart.index,
+                                                font: runtime.font, width: 640, height: 960,
+                                                settings: .defaults, systemDark: false, box: cancel)
+                let targetFlowOffset = max(0, min(secondPager.extent, secondPager.extent > 8 ? 8 : 0))
+
+                // Capture real quote + prefix + suffix + chapter for "Alpha" inside firstPart.
+                let firstPager = try EXR2Pager(publication: pub, part: firstPart.index,
+                                               font: runtime.font, width: 640, height: 960,
+                                               settings: .defaults, systemDark: false, box: cancel)
+                let chText = try firstPager.text(0..<firstPager.extent, cancel: cancel)
+                let alphaNS = chText as NSString
+                let alphaRange = alphaNS.range(of: "Alpha")
+                guard alphaRange.location != NSNotFound else {
+                    throw ioError("structure.epub 首章不包含 Alpha")
+                }
+                let alphaByteStart = alphaNS.substring(to: alphaRange.location).utf8.count
+                let alphaByteEnd = alphaByteStart + alphaNS.substring(with: alphaRange).utf8.count
+                let alphaPrefixFull = alphaNS.substring(to: alphaRange.location)
+                let alphaPrefix = String(alphaPrefixFull.suffix(24))
+                let alphaSuffixStart = alphaRange.location + alphaRange.length
+                let alphaSuffix = String(alphaNS.substring(from: alphaSuffixStart).prefix(24))
+
+                // Profile A local edits before initial sync.
+                try coreA.updateProgress(bookKey: pagesKey, page: 1, totalPages: 5,
+                                         progressPermille: 400, finished: false, nowMs: 2000)
+                try coreA.updateFlowProgress(bookKey: storyKey, part: firstPart.index, offset: 0,
+                                             displayPage: 0, progressPermille: 100, finished: false, nowMs: 2000)
+                let conflictId = try coreA.addAnnotationExtended(
+                    bookKey: storyKey, kind: AnnotationKind.highlight.rawValue, color: 0,
+                    page: 0, endPage: 0, start: Int64(alphaByteStart), end: Int64(alphaByteEnd),
+                    isFlow: true, part: firstPart.index,
+                    byteStart: Int64(alphaByteStart), byteEnd: Int64(alphaByteEnd),
+                    charStart: 0, charEnd: 0, pageLabel: "第1章", chapter: firstPart.path,
+                    prefix: alphaPrefix, suffix: alphaSuffix, quoteRedacted: false,
+                    quote: "Alpha", note: "A版本笔记", sdkNoteId: 0, nowMs: 2000)
+                let deleteId = try coreA.addAnnotationExtended(
+                    bookKey: pagesKey, kind: AnnotationKind.highlight.rawValue, color: 1,
+                    page: 1, endPage: 1, start: 0, end: 5,
+                    isFlow: false, part: -1, byteStart: 0, byteEnd: 0, charStart: 0, charEnd: 5,
+                    pageLabel: "第2页", chapter: "", prefix: "", suffix: "",
+                    quoteRedacted: false, quote: "page 2", note: "待删除笔记", sdkNoteId: 0, nowMs: 2000)
+                let redactId = try coreA.addAnnotationExtended(
+                    bookKey: storyKey, kind: AnnotationKind.highlight.rawValue, color: 3,
+                    page: 0, endPage: 0, start: Int64(alphaByteStart), end: Int64(alphaByteEnd),
+                    isFlow: true, part: firstPart.index,
+                    byteStart: Int64(alphaByteStart), byteEnd: Int64(alphaByteEnd),
+                    charStart: 0, charEnd: 0, pageLabel: "第1章", chapter: firstPart.path,
+                    prefix: "", suffix: "", quoteRedacted: false,
+                    quote: "绝密原文不应同步", note: "位置笔记", sdkNoteId: 0, nowMs: 2000)
+                try coreA.setAnnotationRedacted(id: redactId, redacted: true, nowMs: 2100)
+                _ = try coreA.addAnnotationExtended(
+                    bookKey: storyKey, kind: AnnotationKind.bookmark.rawValue, color: 0,
+                    page: 0, endPage: 0, start: 5, end: 5,
+                    isFlow: true, part: firstPart.index, byteStart: 5, byteEnd: 5,
+                    charStart: 0, charEnd: 0, pageLabel: "第1章", chapter: firstPart.path,
+                    prefix: "", suffix: "", quoteRedacted: false, quote: "",
+                    note: "第1章书签", sdkNoteId: 0, nowMs: 2000)
+
+                // Sync #1: publish Profile A baseline.
+                guard let r1 = runFolderSyncCycle(coreA, folder: syncRoot.path, ts: 3000), r1.ok else {
+                    throw ioError("首次文件夹同步失败")
+                }
+
+                // Concurrent local edit on conflictId after baseline so Sync #2 triggers a real 3-way conflict.
+                try coreA.updateAnnotation(id: conflictId, color: 0, note: "A并发冲突笔记", nowMs: 4000)
+
+                // Write synthetic Windows Desktop 2.0 Profile B snapshot (includes float fraction/ratio/pan/rects).
+                let deviceB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                let deviceBDir = syncRoot
+                    .appendingPathComponent("exreader-sync-v2", isDirectory: true)
+                    .appendingPathComponent("devices", isDirectory: true)
+                    .appendingPathComponent(deviceB, isDirectory: true)
+                try FileManager.default.createDirectory(at: deviceBDir, withIntermediateDirectories: true)
+                let pdfBid = "sha256:\(pagesSha)"
+                let epubBid = "sha256:\(storySha)"
+                let profileBJson = """
+                {
+                  "schema": 2,
+                  "deviceId": "\(deviceB)",
+                  "updatedAt": 5000,
+                  "seq": 2,
+                  "books": {
+                    "\(pdfBid)": {
+                      "reading": {
+                        "isFlow": false,
+                        "page": 3,
+                        "pages": 5,
+                        "rotation": 1,
+                        "fraction": 0.375,
+                        "ratio": 1.25,
+                        "pan": 0.42,
+                        "zoom": 0,
+                        "flowPart": -1,
+                        "flowOffset": 0,
+                        "updatedAt": 5000,
+                        "deviceId": "\(deviceB)",
+                        "fixedMarks": [{"page": 3, "deleted": false, "updatedAt": 5000, "deviceId": "\(deviceB)"}],
+                        "flowMarks": []
+                      },
+                      "notes": [
+                        {
+                          "id": "\(deleteId)",
+                          "revision": 2,
+                          "createdAt": 2000,
+                          "updatedAt": 5000,
+                          "deviceId": "\(deviceB)",
+                          "deleted": true,
+                          "kind": "highlight",
+                          "color": "green",
+                          "isFlow": false,
+                          "quoteRedacted": false,
+                          "page": 1,
+                          "endPage": 1,
+                          "pageLabel": "",
+                          "chapter": "",
+                          "part": -1,
+                          "byteStart": 0,
+                          "byteEnd": 0,
+                          "charStart": 0,
+                          "charEnd": 5,
+                          "quote": "",
+                          "prefix": "",
+                          "suffix": "",
+                          "note": "",
+                          "spans": []
+                        }
+                      ]
+                    },
+                    "\(epubBid)": {
+                      "reading": {
+                        "isFlow": true,
+                        "page": 0,
+                        "pages": 0,
+                        "rotation": 0,
+                        "fraction": 0.5,
+                        "ratio": 1.0,
+                        "pan": 0.5,
+                        "zoom": 1,
+                        "flowPart": \(secondPart.index),
+                        "flowOffset": \(targetFlowOffset),
+                        "updatedAt": 5000,
+                        "deviceId": "\(deviceB)",
+                        "fixedMarks": [],
+                        "flowMarks": [
+                          {"part": \(secondPart.index), "offset": \(targetFlowOffset), "label": "远端书签", "deleted": false, "updatedAt": 5000, "deviceId": "\(deviceB)"}
+                        ]
+                      },
+                      "meta": {
+                        "title": "故事同步标题",
+                        "author": "同步作者",
+                        "series": "同步系列",
+                        "seriesIndex": 2,
+                        "favorite": true,
+                        "metaEdited": true,
+                        "updatedAt": 5000,
+                        "deviceId": "\(deviceB)",
+                        "tags": ["同步", "EPUB"]
+                      },
+                      "notes": [
+                        {
+                          "id": "\(conflictId)",
+                          "revision": 2,
+                          "createdAt": 2000,
+                          "updatedAt": 5000,
+                          "deviceId": "\(deviceB)",
+                          "deleted": false,
+                          "kind": "highlight",
+                          "color": "blue",
+                          "isFlow": true,
+                          "quoteRedacted": false,
+                          "page": 0,
+                          "endPage": 0,
+                          "pageLabel": "第1章",
+                          "chapter": \(jsonEscape(firstPart.path)),
+                          "part": \(firstPart.index),
+                          "byteStart": \(alphaByteStart),
+                          "byteEnd": \(alphaByteEnd),
+                          "charStart": 0,
+                          "charEnd": 0,
+                          "quote": "Alpha",
+                          "prefix": \(jsonEscape(alphaPrefix)),
+                          "suffix": \(jsonEscape(alphaSuffix)),
+                          "note": "B版本胜出笔记",
+                          "spans": [{"page": 0, "part": \(firstPart.index), "byteStart": \(alphaByteStart), "byteEnd": \(alphaByteEnd), "charStart": 0, "charEnd": 0, "rects": [[0.1, 0.2, 0.5, 0.25]]}]
+                        },
+                        {
+                          "id": "\(redactId)",
+                          "revision": 2,
+                          "createdAt": 2000,
+                          "updatedAt": 5100,
+                          "deviceId": "\(deviceB)",
+                          "deleted": false,
+                          "kind": "highlight",
+                          "color": "pink",
+                          "isFlow": true,
+                          "quoteRedacted": false,
+                          "page": 0,
+                          "endPage": 0,
+                          "pageLabel": "第1章",
+                          "chapter": \(jsonEscape(firstPart.path)),
+                          "part": \(firstPart.index),
+                          "byteStart": \(alphaByteStart),
+                          "byteEnd": \(alphaByteEnd),
+                          "charStart": 0,
+                          "charEnd": 0,
+                          "quote": "攻击尝试原文",
+                          "prefix": "",
+                          "suffix": "",
+                          "note": "位置笔记",
+                          "spans": []
+                        },
+                        {
+                          "id": "note-resolve-1",
+                          "revision": 1,
+                          "createdAt": 4900,
+                          "updatedAt": 4900,
+                          "deviceId": "\(deviceB)",
+                          "deleted": false,
+                          "kind": "highlight",
+                          "color": "purple",
+                          "isFlow": true,
+                          "quoteRedacted": false,
+                          "page": 0,
+                          "endPage": 0,
+                          "pageLabel": "第1章",
+                          "chapter": \(jsonEscape(firstPart.path)),
+                          "part": \(firstPart.index),
+                          "byteStart": 0,
+                          "byteEnd": 0,
+                          "charStart": 0,
+                          "charEnd": 0,
+                          "quote": "Alpha",
+                          "prefix": \(jsonEscape(alphaPrefix)),
+                          "suffix": \(jsonEscape(alphaSuffix)),
+                          "note": "上下文定位测试",
+                          "spans": []
+                        }
+                      ]
+                    }
+                  }
+                }
+                """
+                try Data(profileBJson.utf8).write(to: deviceBDir.appendingPathComponent("snapshot.json"), options: .atomic)
+
+                // Sync #2: merge Profile B into real Profile A store.
+                guard let r2 = runFolderSyncCycle(coreA, folder: syncRoot.path, ts: 6000), r2.ok else {
+                    throw ioError("第二次文件夹同步失败")
+                }
+                guard let snap2 = decodeSnapshot(coreA), let st2 = decodeStatus(coreA) else {
+                    throw ioError("同步后无法读取快照或状态")
+                }
+                guard let syncedPdf = snap2.books.first(where: { $0.key == pagesKey }),
+                      let syncedStory = snap2.books.first(where: { $0.key == storyKey }) else {
+                    throw ioError("同步后缺少书籍记录")
+                }
+
+                // Verify merge: metadata, micro-units, flow reading state, flow bookmark label.
+                let remoteBm = snap2.annotations.first(where: {
+                    $0.bookKey == storyKey && $0.kind == AnnotationKind.bookmark.rawValue && $0.note == "远端书签"
+                })
+                mergeOk = syncedStory.title == "故事同步标题" &&
+                    syncedStory.author == "同步作者" &&
+                    syncedStory.seriesText == "同步系列" &&
+                    syncedStory.seriesOrder == 2 &&
+                    syncedStory.tagList.contains("同步") &&
+                    syncedStory.favorite &&
+                    (syncedStory.metaEdited ?? false) &&
+                    syncedPdf.page == 3 &&
+                    syncedPdf.fractionMicros == 375000 &&
+                    syncedPdf.ratioMicros == 1250000 &&
+                    syncedPdf.panMicros == 420000 &&
+                    syncedPdf.rotation == 1 &&
+                    syncedPdf.zoomMode == 0 &&
+                    syncedStory.isFlowBook &&
+                    syncedStory.flowPartIndex == secondPart.index &&
+                    syncedStory.flowByteOffset == Int64(targetFlowOffset) &&
+                    remoteBm != nil
+                mergeDetail = "pdfPage=\(syncedPdf.page) frac=\(syncedPdf.fractionMicros ?? -1) storyPart=\(syncedStory.flowPartIndex)/\(syncedStory.flowByteOffset) remoteBm=\(remoteBm != nil)"
+
+                // Verify conflict preservation.
+                conflictOk = st2.conflicts.contains(where: {
+                    $0.itemId == conflictId && $0.loserText == "A并发冲突笔记"
+                })
+                conflictDetail = "conflicts=\(st2.conflicts.count)"
+
+                // Verify tombstone deletion.
+                tombOk = !snap2.annotations.contains(where: { $0.id == deleteId })
+                tombDetail = "deletedPresent=\(!tombOk)"
+
+                // Verify sticky quoteRedacted + privacy exclusions in exported snapshot.
+                let exportedJson = try coreA.exportSyncSnapshot(nowMs: 6100)
+                let redactedAnn = snap2.annotations.first(where: { $0.id == redactId })
+                redactOk = redactedAnn?.isQuoteRedacted == true &&
+                    (redactedAnn?.quote.isEmpty ?? false) &&
+                    exportedJson.contains("\"quoteRedacted\":true") &&
+                    !exportedJson.contains("绝密原文不应同步") &&
+                    !exportedJson.contains("攻击尝试原文")
+                redactDetail = "redactedFlag=\(redactedAnn?.isQuoteRedacted ?? false)"
+
+                privacyOk = !exportedJson.contains("/Users/") &&
+                    !exportedJson.contains("/private/") &&
+                    !exportedJson.contains("/var/") &&
+                    !exportedJson.contains("file://") &&
+                    !exportedJson.contains("Basic ") &&
+                    !exportedJson.contains("Authorization") &&
+                    !exportedJson.contains("synthetic-test-only")
+                privacyDetail = "exportedBytes=\(exportedJson.utf8.count)"
+
+                // Verify real SDK resume on device (both PDF & bounded EPUB) + exact+prefix+suffix+chapter resolution!
+                let isoEngine = ReaderEngine(runtime: isoRuntime)
+                let pdfFrame = try isoEngine.open(bookID: pagesBookID, key: pagesKey,
+                                                  viewport: CGSize(width: 640, height: 960),
+                                                  settings: .defaults, systemDark: false,
+                                                  coreBook: syncedPdf, localReadingTimestamp: 1000,
+                                                  cancel: cancel)
+                let epubFrame = try isoEngine.open(bookID: storyBookID, key: storyKey,
+                                                   viewport: CGSize(width: 640, height: 960),
+                                                   settings: .defaults, systemDark: false,
+                                                   coreBook: syncedStory, localReadingTimestamp: 1000,
+                                                   cancel: cancel)
+                var resolveOk = false
+                if let resolveAnn = snap2.annotations.first(where: { $0.id == "note-resolve-1" }) {
+                    let jumped = try isoEngine.jump(to: resolveAnn, cancel: cancel)
+                    resolveOk = jumped.part == firstPart.index && jumped.pageText.contains("Alpha")
+                }
+                var fallbackOk = false
+                if let fallbackAnn = redactedAnn {
+                    let jumpedFb = try isoEngine.jump(to: fallbackAnn, cancel: cancel)
+                    fallbackOk = jumpedFb.part == firstPart.index
+                }
+                isoEngine.close()
+                resumeOk = pdfFrame.pageIndex == 3 &&
+                    epubFrame.part == secondPart.index &&
+                    epubFrame.readingOffset == targetFlowOffset &&
+                    resolveOk && fallbackOk
+                resumeDetail = "pdf=\(pdfFrame.pageIndex) epub=\(epubFrame.part)/\(epubFrame.readingOffset) resolve=\(resolveOk) fallback=\(fallbackOk)"
+
+                // Sync #3: idempotency (no duplicates, no resurrection).
+                let countBefore = snap2.annotations.count
+                guard let r3 = runFolderSyncCycle(coreA, folder: syncRoot.path, ts: 7000), r3.ok,
+                      let snap3 = decodeSnapshot(coreA) else {
+                    throw ioError("第三次幂等同步失败")
+                }
+                idempOk = r3.apply.booksUpdated == 0 &&
+                    r3.apply.annotationsAdded == 0 &&
+                    r3.apply.annotationsUpdated == 0 &&
+                    r3.apply.annotationsRemoved == 0 &&
+                    r3.apply.bookmarksAdded == 0 &&
+                    r3.apply.bookmarksRemoved == 0 &&
+                    snap3.annotations.count == countBefore &&
+                    !snap3.annotations.contains(where: { $0.id == deleteId })
+                idempDetail = "added=\(r3.apply.annotationsAdded) updated=\(r3.apply.annotationsUpdated) removed=\(r3.apply.annotationsRemoved) total=\(snap3.annotations.count)"
+
+                // Offline import round-trip + malformed snapshot rejection.
+                let offlineSnap = """
+                {
+                  "schema": 2,
+                  "deviceId": "\(deviceB)",
+                  "updatedAt": 8000,
+                  "seq": 3,
+                  "books": {
+                    "\(epubBid)": {
+                      "notes": [{
+                        "id": "note-offline-1",
+                        "revision": 1,
+                        "createdAt": 8000,
+                        "updatedAt": 8000,
+                        "deviceId": "\(deviceB)",
+                        "deleted": false,
+                        "kind": "page",
+                        "color": "yellow",
+                        "isFlow": true,
+                        "quoteRedacted": false,
+                        "page": 0,
+                        "endPage": 0,
+                        "pageLabel": "第1章",
+                        "chapter": \(jsonEscape(firstPart.path)),
+                        "part": \(firstPart.index),
+                        "byteStart": 0,
+                        "byteEnd": 0,
+                        "charStart": 0,
+                        "charEnd": 0,
+                        "quote": "",
+                        "prefix": "",
+                        "suffix": "",
+                        "note": "离线快照导入测试",
+                        "spans": []
+                      }]
+                    }
+                  }
+                }
+                """
+                let draftOff = try coreA.beginSyncDraft(nowMs: 8100)
+                let badRes = coreA.prepareOfflineImport(draft: draftOff, snapshotJson: "{bad json", nowMs: 8100)
+                let goodRes = coreA.prepareOfflineImport(draft: draftOff, snapshotJson: offlineSnap, nowMs: 8100)
+                let goodJson = try coreA.applySyncResult(goodRes, nowMs: 8100)
+                let goodReport = decodeReport(goodJson)
+                let snapOff = decodeSnapshot(coreA)
+                offlineOk = !badRes.ok &&
+                    goodReport?.ok == true &&
+                    (snapOff?.annotations.contains(where: { $0.id == "note-offline-1" }) ?? false)
+                offlineDetail = "badRejected=\(!badRes.ok) goodOk=\(goodReport?.ok ?? false)"
+
+                // History opt-out: saveHistory = false must exclude reading & bookmarks.
+                let optOutSettings = EXR2Settings()
+                optOutSettings.saveHistory = false
+                _ = try coreA.setSettings(optOutSettings)
+                let optOutExport = try coreA.exportSyncSnapshot(nowMs: 9000)
+                let optOutIncoming = """
+                {
+                  "schema": 2,
+                  "deviceId": "\(deviceB)",
+                  "updatedAt": 9500,
+                  "seq": 4,
+                  "books": {
+                    "\(pdfBid)": {
+                      "reading": {
+                        "isFlow": false, "page": 4, "pages": 5, "rotation": 0,
+                        "fraction": 0.5, "ratio": 1.0, "pan": 0.5, "zoom": 1,
+                        "flowPart": -1, "flowOffset": 0, "updatedAt": 9500,
+                        "deviceId": "\(deviceB)",
+                        "fixedMarks": [{"page": 4, "deleted": false, "updatedAt": 9500, "deviceId": "\(deviceB)"}],
+                        "flowMarks": []
+                      },
+                      "meta": {
+                        "title": "隐私模式下元数据仍可同步", "author": "AuthorB",
+                        "series": "", "seriesIndex": 0, "favorite": false,
+                        "metaEdited": true, "updatedAt": 9500, "deviceId": "\(deviceB)", "tags": []
+                      }
+                    }
+                  }
+                }
+                """
+                let draftOpt = try coreA.beginSyncDraft(nowMs: 9600)
+                let optRes = coreA.prepareOfflineImport(draft: draftOpt, snapshotJson: optOutIncoming, nowMs: 9600)
+                _ = try coreA.applySyncResult(optRes, nowMs: 9600)
+                let snapOpt = decodeSnapshot(coreA)
+                let pdfAfterOpt = snapOpt?.books.first(where: { $0.key == pagesKey })
+                let bmPage4 = snapOpt?.annotations.contains(where: {
+                    $0.bookKey == pagesKey && $0.kind == AnnotationKind.bookmark.rawValue && $0.page == 4
+                }) ?? false
+                optOutOk = !optOutExport.contains("\"reading\":") &&
+                    !optOutExport.contains("\"fixedMarks\":") &&
+                    !optOutExport.contains("\"flowMarks\":") &&
+                    pdfAfterOpt?.page == 3 &&
+                    !bmPage4 &&
+                    pdfAfterOpt?.title == "隐私模式下元数据仍可同步"
+                optOutDetail = "pageKept=\(pdfAfterOpt?.page ?? -1) bm4=\(bmPage4) meta=\(pdfAfterOpt?.title ?? "")"
+            } catch {
+                let msg = describeError(error)
+                if !mergeOk && mergeDetail.isEmpty { mergeDetail = msg }
+                if !resumeOk && resumeDetail.isEmpty { resumeDetail = msg }
+            }
+            try? FileManager.default.removeItem(at: tempDir)
+            DispatchQueue.main.async {
+                self.require("sync.two_profile.merge", mergeOk, mergeDetail) {
+                    self.require("sync.conflict.preserved", conflictOk, conflictDetail) {
+                        self.require("sync.tombstone.applied", tombOk, tombDetail) {
+                            self.require("sync.redacted.sticky", redactOk, redactDetail) {
+                                self.require("sync.privacy.no_leaks", privacyOk, privacyDetail) {
+                                    self.require("sync.sdk.epub_resume", resumeOk, resumeDetail) {
+                                        self.require("sync.idempotent", idempOk, idempDetail) {
+                                            self.require("sync.offline_roundtrip", offlineOk, offlineDetail) {
+                                                self.require("sync.history_opt_out", optOutOk, optOutDetail) {
+                                                    self.phase1Epub()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -573,6 +573,9 @@ struct EditBookSheet: View {
     @Environment(\.presentationMode) private var presentation
     @State private var title: String
     @State private var author: String
+    @State private var series: String
+    @State private var seriesIndexText: String
+    @State private var tagsText: String
     @State private var failure = ""
 
     init(model: AppModel, book: CoreBook) {
@@ -580,6 +583,9 @@ struct EditBookSheet: View {
         self.book = book
         _title = State(initialValue: book.title)
         _author = State(initialValue: book.author)
+        _series = State(initialValue: book.seriesText)
+        _seriesIndexText = State(initialValue: book.seriesOrder > 0 ? String(book.seriesOrder) : "")
+        _tagsText = State(initialValue: book.tagList.joined(separator: ", "))
     }
 
     var body: some View {
@@ -593,16 +599,33 @@ struct EditBookSheet: View {
                 .textFieldStyle(.roundedBorder)
             TextField("作者", text: $author)
                 .textFieldStyle(.roundedBorder)
+            HStack(spacing: 10) {
+                TextField("系列（可选）", text: $series)
+                    .textFieldStyle(.roundedBorder)
+                TextField("卷号", text: $seriesIndexText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 96)
+            }
+            TextField("标签（用逗号分隔，可选）", text: $tagsText)
+                .textFieldStyle(.roundedBorder)
             if !failure.isEmpty {
                 Text(failure).font(.caption).foregroundColor(.red)
             }
-            Text("标题与作者保存在 EXReader 2.0 的本地书库元数据中，用于书架展示、搜索与排序。")
+            Text("标题、作者、系列与标签保存在 EXReader 2.0 书库元数据中，支持书架搜索与跨设备同步。")
                 .font(.caption).foregroundColor(.secondary)
             HStack {
                 Spacer()
                 Button("取消") { presentation.wrappedValue.dismiss() }
                 Button("保存") {
-                    model.updateBookMeta(key: book.key, title: title, author: author) { result in
+                    let parsedIndex = max(0, min(9999, Int(seriesIndexText.trimmingCharacters(in: .whitespaces)) ?? 0))
+                    let separators = CharacterSet(charactersIn: ",，;；")
+                    let parsedTags = tagsText
+                        .components(separatedBy: separators)
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    model.updateBookDetails(key: book.key, title: title, author: author,
+                                            series: series, seriesIndex: parsedIndex,
+                                            tags: parsedTags, metaEdited: true) { result in
                         switch result {
                         case .success:
                             presentation.wrappedValue.dismiss()
@@ -617,6 +640,6 @@ struct EditBookSheet: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 320, idealWidth: 420)
+        .frame(minWidth: 320, idealWidth: 440)
     }
 }

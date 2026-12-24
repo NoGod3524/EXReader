@@ -2,7 +2,8 @@
 
 This directory contains the native SwiftUI/Objective-C++ EXReader 2.0 Apple client.
 It links the EXReader 3.42.0 public SDK, the published product modules, and the
-shared C++20 client core in `apps/reader/clients2`.
+shared C++20 client core in `apps/reader/clients2` and portable sync engine in
+`apps/reader/portable-sync2`.
 
 - Build scripts: `scripts/`
 - Native icon generator: `tools/MakeIcons.swift`

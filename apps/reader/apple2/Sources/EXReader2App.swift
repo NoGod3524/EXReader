@@ -47,6 +47,20 @@ struct ContentView: View {
                         .onTapGesture { model.transientMessage = "" }
                 }
             }
+            Color.clear
+                .frame(width: 0, height: 0)
+                .fileImporter(isPresented: $model.importingSyncSnapshot,
+                              allowedContentTypes: [.json],
+                              allowsMultipleSelection: false) { result in
+                    model.handleImportSyncSnapshotSelection(result)
+                }
+            Color.clear
+                .frame(width: 0, height: 0)
+                .fileImporter(isPresented: $model.selectingSyncFolder,
+                              allowedContentTypes: [.folder],
+                              allowsMultipleSelection: false) { result in
+                    model.handleSelectSyncFolder(result)
+                }
         }
 #if os(macOS)
         .frame(minWidth: 780, minHeight: 560)
@@ -60,7 +74,11 @@ struct ContentView: View {
             model.setSystemDark(value == .dark)
         }
         .onChange(of: scenePhase) { value in
-            if value != .active { model.persistNow() }
+            if value == .background {
+                model.handleAppBackground()
+            } else if value != .active {
+                model.persistNow()
+            }
         }
         .onChange(of: model.transientMessage) { value in
             guard !value.isEmpty else { return }

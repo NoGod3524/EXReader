@@ -92,6 +92,11 @@ if grep -Eq '"passed"[[:space:]]*:[[:space:]]*false' "$OUT_ROOT/automation/phase
   cat "$OUT_ROOT/automation/phase1.json" >&2 || true
   exit 1
 fi
+if ! grep -Eq '"name"[[:space:]]*:[[:space:]]*"sync\.sdk\.epub_resume"' "$OUT_ROOT/automation/phase1.json"; then
+  echo "macOS phase1.json is missing sync.sdk.epub_resume verification" >&2
+  cat "$OUT_ROOT/automation/phase1.json" >&2 || true
+  exit 1
+fi
 if [ -n "$EXPECTED_SHA" ] && ! grep -Eq "\"sourceSha\"[[:space:]]*:[[:space:]]*\"$EXPECTED_SHA\"" "$OUT_ROOT/automation/phase1.json"; then
   echo "macOS phase1 sourceSha does not match $EXPECTED_SHA" >&2
   exit 1

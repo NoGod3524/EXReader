@@ -55,19 +55,40 @@ struct CoreBook: Codable, Identifiable, Equatable {
     let sha256: String
     let title: String
     let author: String
+    let series: String?
+    let seriesIndex: Int?
+    let tags: [String]?
     let format: String
     let bytes: Int64
     let sdkId: Int64
     let favorite: Bool
+    let metaEdited: Bool?
+    let metaUpdatedAt: Int64?
     let addedAt: Int64
     let lastOpenedAt: Int64
     let page: Int
     let totalPages: Int
     let progressPermille: Int
     let finished: Bool
+    let isFlow: Bool?
+    let flowPart: Int?
+    let flowOffset: Int64?
+    let rotation: Int?
+    let fractionMicros: Int64?
+    let ratioMicros: Int64?
+    let panMicros: Int64?
+    let zoomMode: Int?
+    let readingUpdatedAt: Int64?
     var id: String { key }
     var displayTitle: String { title.isEmpty ? "未命名书籍" : title }
     var authorText: String { author.isEmpty ? "未知作者" : author }
+    var seriesText: String { series ?? "" }
+    var seriesOrder: Int { seriesIndex ?? 0 }
+    var tagList: [String] { tags ?? [] }
+    var isFlowBook: Bool { isFlow ?? false }
+    var flowPartIndex: Int { flowPart ?? -1 }
+    var flowByteOffset: Int64 { flowOffset ?? 0 }
+    var readingTimestamp: Int64 { readingUpdatedAt ?? 0 }
     var progressFraction: Double { Double(max(0, min(1000, progressPermille))) / 1000.0 }
     var progressPercent: Int { Int((progressFraction * 100).rounded()) }
 }
@@ -88,14 +109,38 @@ enum AnnotationKind: Int, Hashable {
     }
 }
 
+struct CoreTextSpan: Codable, Equatable {
+    let page: Int?
+    let part: Int?
+    let byteStart: Int64?
+    let byteEnd: Int64?
+    let charStart: Int64?
+    let charEnd: Int64?
+    // clients2 stores rect coordinates as integer micro-units: [[l, t, r, b], ...].
+    let rects: [[Int64]]?
+}
+
 struct CoreAnnotation: Codable, Identifiable, Equatable {
     let id: String
     let bookKey: String
     let kind: Int
     let color: Int
     let page: Int
+    let endPage: Int?
     let start: Int64
     let end: Int64
+    let isFlow: Bool?
+    let quoteRedacted: Bool?
+    let part: Int?
+    let byteStart: Int64?
+    let byteEnd: Int64?
+    let charStart: Int64?
+    let charEnd: Int64?
+    let pageLabel: String?
+    let chapter: String?
+    let prefix: String?
+    let suffix: String?
+    let spans: [CoreTextSpan]?
     let quote: String
     let note: String
     let sdkNoteId: Int64
@@ -104,12 +149,30 @@ struct CoreAnnotation: Codable, Identifiable, Equatable {
 
     var kindValue: AnnotationKind { AnnotationKind(rawValue: kind) ?? .highlight }
     var kindTitle: String { kindValue.title }
+    var isQuoteRedacted: Bool { quoteRedacted ?? false }
+    var isFlowAnnotation: Bool { isFlow ?? false }
+    var partIndex: Int { part ?? -1 }
+    var effectiveByteStart: Int64 {
+        if let bs = byteStart, bs > 0 { return bs }
+        return max(0, start)
+    }
+    var effectiveByteEnd: Int64 {
+        if let be = byteEnd, be > 0 { return max(effectiveByteStart, be) }
+        return max(effectiveByteStart, end)
+    }
     var displayText: String {
         if !note.isEmpty { return note }
-        if !quote.isEmpty { return quote }
+        if !isQuoteRedacted && !quote.isEmpty { return quote }
+        if isQuoteRedacted { return "（已脱敏摘录）" }
+        return pageLabelText
+    }
+    var pageLabelText: String {
+        if let label = pageLabel, !label.isEmpty { return label }
+        if isFlowAnnotation && partIndex >= 0 {
+            return "第 \(partIndex + 1) 章"
+        }
         return "第 \(page + 1) 页"
     }
-    var pageLabel: String { "第 \(page + 1) 页" }
 }
 
 struct CoreAnnotationColor {

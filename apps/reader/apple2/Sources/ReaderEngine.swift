@@ -32,6 +32,8 @@ struct ReaderFrame {
     let fontSize: Int
     let selection: ReaderSelectionContext
     let textNotice: String?
+    let isUserMove: Bool
+    let usedSyncedPosition: Bool
 }
 
 enum OptionalFixedTextPolicy: Equatable {
@@ -328,6 +330,8 @@ final class ReaderEngine {
     private var page = 0
     private var readingOffset = 0
     private var preserveUnresolvedProgress = false
+    private var usedSyncedPositionFlag = false
+    private var restoreNotice: String?
     private var pageRange: Range<Int> = 0..<0
     private var pageText = ""
     private var settings = CoreSettings.defaults
@@ -392,6 +396,8 @@ final class ReaderEngine {
         publication = nil
         part = -1
         preserveUnresolvedProgress = false
+        usedSyncedPositionFlag = false
+        restoreNotice = nil
         pageRange = 0..<0
         pageText = ""
         selectionContext = nil
@@ -404,7 +410,8 @@ final class ReaderEngine {
     }
 
     func open(bookID: Int64, key: String, viewport: CGSize, settings: CoreSettings,
-              systemDark: Bool, cancel: HostCancelBox) throws -> ReaderFrame {
+              systemDark: Bool, coreBook: CoreBook? = nil, localReadingTimestamp: Int64 = 0,
+              cancel: HostCancelBox) throws -> ReaderFrame {
         try cancel.check()
         guard let target = try runtime.library.books().first(where: { $0.id == bookID }) else {
             throw HostError.invalidInput("书籍不存在")
@@ -422,10 +429,18 @@ final class ReaderEngine {
         self.pageRange = 0..<0
         self.pageText = ""
         self.revisionCounter += 1
+        var usedSyncedPosition = false
         if target.isFixed {
             let handle = try runtime.library.fixed(bookID: target.id, font: runtime.font, cancel: cancel)
             self.fixed = handle
-            self.page = min(max(0, target.position), max(0, handle.pageCount - 1))
+            var requestedPage = max(0, target.position)
+            if let synced = coreBook,
+               synced.totalPages > 0,
+               synced.readingTimestamp > localReadingTimestamp {
+                requestedPage = max(0, synced.page)
+                usedSyncedPosition = true
+            }
+            self.page = min(max(0, requestedPage), max(0, handle.pageCount - 1))
         } else if try runtime.library.isBoundedEPUB(book: target) {
             let source = try HostPublication(library: runtime.library, bookID: target.id, cancel: cancel)
             self.publication = source
@@ -433,23 +448,56 @@ final class ReaderEngine {
                 throw HostError.invalidResult("EPUB 没有阅读章节")
             }
             let saved = try runtime.library.epubProgress(bookID: target.id)
-            if let saved {
-                self.part = saved.part
-                _ = try source.route(part, path: saved.path)
-            } else {
-                self.part = first.index
-            }
-            self.readingOffset = 0
-            self.page = 0
-            try rebuildPager(width: Double(self.viewport.width), height: Double(self.viewport.height),
-                             cancel: cancel)
-            if let saved, let pager = self.pager {
-                let match = try pager.resolveLocation(saved, cancel: cancel)
-                if let range = match.range {
-                    self.readingOffset = range.lowerBound
-                    self.page = try pager.pageIndex(for: self.readingOffset, cancel: cancel)
+            let synced = coreBook
+            let preferSyncedFlow = synced != nil &&
+                synced!.isFlowBook &&
+                synced!.flowPartIndex >= 0 &&
+                synced!.readingTimestamp > 0 &&
+                synced!.readingTimestamp > localReadingTimestamp
+            if preferSyncedFlow, let synced {
+                let targetPart = synced.flowPartIndex
+                if source.parts.indices.contains(targetPart) && source.parts[targetPart].reading {
+                    do {
+                        self.part = targetPart
+                        _ = try source.route(self.part)
+                        self.readingOffset = 0
+                        self.page = 0
+                        try rebuildPager(width: Double(self.viewport.width), height: Double(self.viewport.height),
+                                         cancel: cancel)
+                        if let active = self.pager {
+                            let targetOffset = Int(max(0, min(Int64(active.extent), synced.flowByteOffset)))
+                            self.readingOffset = targetOffset
+                            self.page = try active.pageIndex(for: targetOffset, cancel: cancel)
+                            usedSyncedPosition = true
+                        }
+                    } catch {
+                        // Fall back cleanly to local SDK progress if synced chapter/offset fails.
+                        self.restoreNotice = "同步的章节位置不可用，已使用本机记录打开"
+                        usedSyncedPosition = false
+                    }
                 } else {
-                    self.preserveUnresolvedProgress = true
+                    self.restoreNotice = "同步的章节索引越界，已使用本机记录打开"
+                }
+            }
+            if !usedSyncedPosition {
+                if let saved {
+                    self.part = saved.part
+                    _ = try source.route(part, path: saved.path)
+                } else {
+                    self.part = first.index
+                }
+                self.readingOffset = 0
+                self.page = 0
+                try rebuildPager(width: Double(self.viewport.width), height: Double(self.viewport.height),
+                                 cancel: cancel)
+                if let saved, let pager = self.pager {
+                    let match = try pager.resolveLocation(saved, cancel: cancel)
+                    if let range = match.range {
+                        self.readingOffset = range.lowerBound
+                        self.page = try pager.pageIndex(for: self.readingOffset, cancel: cancel)
+                    } else {
+                        self.preserveUnresolvedProgress = true
+                    }
                 }
             }
         } else {
@@ -461,10 +509,23 @@ final class ReaderEngine {
             if saved.state == EXR_ANCHOR_FOUND || saved.state == EXR_ANCHOR_LEGACY {
                 self.readingOffset = saved.anchor.start
             }
+            if let synced = coreBook,
+               synced.isFlowBook,
+               synced.flowPartIndex == 0,
+               synced.readingTimestamp > 0,
+               synced.readingTimestamp > localReadingTimestamp,
+               synced.flowByteOffset >= 0,
+               synced.flowByteOffset <= Int64(loaded.text.count) {
+                self.readingOffset = Int(synced.flowByteOffset)
+                usedSyncedPosition = true
+            }
             try rebuildPager(width: Double(self.viewport.width), height: Double(self.viewport.height),
                              cancel: cancel)
         }
-        return try renderCurrent(cancel: cancel, persistProgress: settings.saveHistory, userMove: false)
+        self.usedSyncedPositionFlag = usedSyncedPosition
+        return try renderCurrent(cancel: cancel,
+                                 persistProgress: settings.saveHistory && usedSyncedPosition,
+                                 userMove: usedSyncedPosition)
     }
 
     private func rebuildPager(width: Double, height: Double, cancel: HostCancelBox) throws {
@@ -578,7 +639,9 @@ final class ReaderEngine {
                                canPrev: fixedTargetPage(forward: false) != nil,
                                canNext: fixedTargetPage(forward: true) != nil,
                                fontSize: settings.fontPoint, selection: context,
-                               textNotice: textNotice)
+                               textNotice: textNotice,
+                               isUserMove: userMove,
+                               usedSyncedPosition: usedSyncedPositionFlag)
         }
         guard let pager else { throw HostError.invalidInput("分页尚未就绪") }
         let range = try pager.pageRange(page, cancel: cancel)
@@ -623,6 +686,10 @@ final class ReaderEngine {
                                              baseOffset: range.lowerBound, text: pageText,
                                              part: part, path: currentPath)
         selectionContext = context
+        let activeNotice = restoreNotice
+        restoreNotice = nil
+        let didUseSynced = usedSyncedPositionFlag
+        usedSyncedPositionFlag = false
         return ReaderFrame(bookKey: bookKey ?? "", book: book, images: [image],
                            location: publication == nil ? "第 \(page + 1) 页" : "第 \(part + 1) 章 · 第 \(page + 1) 页",
                            progress: publication == nil ? "\(percent)%" :
@@ -633,7 +700,9 @@ final class ReaderEngine {
                            canPrev: hasPrevPage || hasPrevPart,
                            canNext: hasNextPage || hasNextPart,
                            fontSize: settings.fontPoint, selection: context,
-                           textNotice: nil)
+                           textNotice: activeNotice,
+                           isUserMove: userMove,
+                           usedSyncedPosition: didUseSynced)
     }
 
     func turn(_ delta: Int, cancel: HostCancelBox) throws -> ReaderFrame {
@@ -830,6 +899,91 @@ final class ReaderEngine {
         throw HostError.invalidInput("该标注无法精确恢复")
     }
 
+    private static func clampAnchorContext(_ text: String, keepTail: Bool,
+                                           maxScalars: Int = 32,
+                                           maxBytes: Int = 128) -> String {
+        guard !text.isEmpty, !text.utf8.contains(0) else { return "" }
+        let scalars = Array(text.unicodeScalars)
+        var selected: [UnicodeScalar] = []
+        var bytes = 0
+        if keepTail {
+            for scalar in scalars.reversed() {
+                if selected.count >= maxScalars { break }
+                let len = String(scalar).utf8.count
+                if bytes + len > maxBytes { break }
+                selected.append(scalar)
+                bytes += len
+            }
+            selected.reverse()
+        } else {
+            for scalar in scalars {
+                if selected.count >= maxScalars { break }
+                let len = String(scalar).utf8.count
+                if bytes + len > maxBytes { break }
+                selected.append(scalar)
+                bytes += len
+            }
+        }
+        return String(String.UnicodeScalarView(selected))
+    }
+
+    private func resolveTextAnchor(exact: String, prefix: String, suffix: String, chapter: String,
+                                   byteStart: Int, byteEnd: Int, cancel: HostCancelBox) -> Range<Int>? {
+        guard !exact.isEmpty, !exact.utf8.contains(0), exact.utf8.count <= 65536 else { return nil }
+        let safePrefix = Self.clampAnchorContext(prefix, keepTail: true)
+        let safeSuffix = Self.clampAnchorContext(suffix, keepTail: false)
+        let safeChapter = (!chapter.utf8.contains(0) && chapter.utf8.count <= 2046) ? chapter : ""
+        let exactByteLen = exact.utf8.count
+        let rangeMatchesQuote = byteStart >= 0 && byteEnd >= byteStart && (byteEnd - byteStart) == exactByteLen
+        // exr_anchor_validate requires start==end==SIZE_MAX when offset range disagrees with exact quote length.
+        let unsetOffset = Int(bitPattern: UInt.max)
+        let anchorStart = rangeMatchesQuote ? byteStart : unsetOffset
+        let anchorEnd = rangeMatchesQuote ? byteEnd : unsetOffset
+        func withOptionalCString<T>(_ value: String,
+                                    _ body: (UnsafeMutablePointer<CChar>?) -> T) -> T {
+            if value.isEmpty { return body(nil) }
+            return value.withCString { pointer in
+                body(UnsafeMutablePointer(mutating: pointer))
+            }
+        }
+        func attempt(p: String, s: String, c: String) -> HostAnchorMatch? {
+            exact.withCString { exactPtr in
+                withOptionalCString(p) { prefixPtr in
+                    withOptionalCString(s) { suffixPtr in
+                        withOptionalCString(c) { chapterPtr in
+                            var raw = exr_anchor()
+                            raw.start = anchorStart
+                            raw.end = anchorEnd
+                            raw.exact = UnsafeMutablePointer(mutating: exactPtr)
+                            raw.prefix = prefixPtr
+                            raw.suffix = suffixPtr
+                            raw.chapter = chapterPtr
+                            if let pager {
+                                return try? pager.resolveInput(raw, cancel: cancel)
+                            }
+                            if let document {
+                                return try? document.resolveInput(raw, cancel: cancel)
+                            }
+                            return nil
+                        }
+                    }
+                }
+            }
+        }
+        // Prefer full exact + prefix + suffix + chapter match first.
+        if let match = attempt(p: safePrefix, s: safeSuffix, c: safeChapter),
+           match.isFound, let range = match.range {
+            return range
+        }
+        // If chapter path differed across platforms, retry exact + prefix + suffix.
+        if !safeChapter.isEmpty,
+           let match = attempt(p: safePrefix, s: safeSuffix, c: ""),
+           match.isFound, let range = match.range {
+            return range
+        }
+        return nil
+    }
+
     func jump(to annotation: CoreAnnotation, cancel: HostCancelBox) throws -> ReaderFrame {
         try cancel.check()
         guard let book, annotation.bookKey == bookKey else {
@@ -843,10 +997,42 @@ final class ReaderEngine {
             page = target
             return try renderCurrent(cancel: cancel, persistProgress: true, userMove: true)
         }
+        if let publication {
+            var targetPart = part
+            if annotation.partIndex >= 0 && annotation.partIndex < publication.parts.count &&
+                publication.parts[annotation.partIndex].reading {
+                targetPart = annotation.partIndex
+            } else if let ch = annotation.chapter, !ch.isEmpty,
+                      let found = publication.parts.first(where: { $0.reading && $0.path == ch }) {
+                targetPart = found.index
+            }
+            if targetPart != part {
+                _ = try publication.route(targetPart)
+                part = targetPart
+                readingOffset = 0
+                try rebuildPager(width: Double(viewport.width), height: Double(viewport.height), cancel: cancel)
+            }
+        }
         guard let pager else { throw HostError.invalidInput("分页尚未就绪") }
-        let offset = max(0, min(pager.extent, Int(annotation.start)))
-        readingOffset = offset
-        page = try pager.pageIndex(for: offset, cancel: cancel)
+        let rawStart = Int(max(0, min(Int64(pager.extent), annotation.effectiveByteStart)))
+        let rawEnd = Int(max(Int64(rawStart), min(Int64(pager.extent), annotation.effectiveByteEnd)))
+        // Resolve non-redacted highlights/notes via SDK exact + prefix + suffix + chapter before fallback.
+        if !annotation.isQuoteRedacted && !annotation.quote.isEmpty &&
+            annotation.kind != AnnotationKind.bookmark.rawValue,
+           let matched = resolveTextAnchor(exact: annotation.quote,
+                                           prefix: annotation.prefix ?? "",
+                                           suffix: annotation.suffix ?? "",
+                                           chapter: annotation.chapter ?? "",
+                                           byteStart: rawStart,
+                                           byteEnd: rawEnd,
+                                           cancel: cancel) {
+            readingOffset = max(0, min(pager.extent, matched.lowerBound))
+            page = try pager.pageIndex(for: readingOffset, cancel: cancel)
+            return try renderCurrent(cancel: cancel, persistProgress: true, userMove: true)
+        }
+        let validatedOffset = max(0, min(pager.extent, rawStart))
+        readingOffset = validatedOffset
+        page = try pager.pageIndex(for: validatedOffset, cancel: cancel)
         return try renderCurrent(cancel: cancel, persistProgress: true, userMove: true)
     }
 

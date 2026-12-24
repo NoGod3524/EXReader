@@ -123,12 +123,50 @@ final class ReaderModel: ObservableObject {
         } else {
             finished = !frame.canNext && frame.progressPermille >= 995
         }
-        if model?.settings.saveHistory ?? false {
-            model?.recordProgressSilently(bookKey: frame.bookKey, page: frame.pageIndex,
-                                          totalPages: frame.totalPages ?? 0,
-                                          progressPermille: frame.progressPermille,
-                                          finished: finished)
+        guard let model, model.settings.saveHistory else { return }
+        if frame.usedSyncedPosition {
+            let syncedTs = model.book(for: frame.bookKey)?.readingTimestamp ?? 0
+            let effectiveTs = max(nowMs(), syncedTs)
+            model.recordLocalReadingTimestamp(bookKey: frame.bookKey, timestamp: effectiveTs)
+            return
         }
+        guard frame.isUserMove else {
+            // Ensure uninitialized DataStore rows still capture initial flow/fixed position once
+            // without overwriting a newer synced readingUpdatedAt on passive reopen.
+            if let existing = model.book(for: frame.bookKey), existing.readingTimestamp == 0 {
+                let ts = nowMs()
+                if frame.book.isFixed {
+                    model.recordProgressSilently(bookKey: frame.bookKey, page: frame.pageIndex,
+                                                 totalPages: frame.totalPages ?? 0,
+                                                 progressPermille: frame.progressPermille,
+                                                 finished: finished, nowMs: ts)
+                } else {
+                    model.recordFlowProgressSilently(bookKey: frame.bookKey,
+                                                     part: max(0, frame.part),
+                                                     offset: Int64(max(0, frame.readingOffset)),
+                                                     displayPage: frame.pageIndex,
+                                                     progressPermille: frame.progressPermille,
+                                                     finished: finished, nowMs: ts)
+                }
+                model.recordLocalReadingTimestamp(bookKey: frame.bookKey, timestamp: ts)
+            }
+            return
+        }
+        let ts = nowMs()
+        if frame.book.isFixed {
+            model.recordProgressSilently(bookKey: frame.bookKey, page: frame.pageIndex,
+                                         totalPages: frame.totalPages ?? 0,
+                                         progressPermille: frame.progressPermille,
+                                         finished: finished, nowMs: ts)
+        } else {
+            model.recordFlowProgressSilently(bookKey: frame.bookKey,
+                                             part: max(0, frame.part),
+                                             offset: Int64(max(0, frame.readingOffset)),
+                                             displayPage: frame.pageIndex,
+                                             progressPermille: frame.progressPermille,
+                                             finished: finished, nowMs: ts)
+        }
+        model.recordLocalReadingTimestamp(bookKey: frame.bookKey, timestamp: ts)
     }
 
     private func consumePendingSettings() {
@@ -174,6 +212,7 @@ final class ReaderModel: ObservableObject {
         sessionStart = nil
         sessionTurns = 0
         pendingSettings = nil
+        let localTs = model.localReadingTimestamp(for: book.key)
         runFrameOperation(status: "正在打开…", completion: { [weak self] result in
             if case .success = result {
                 self?.sessionStart = Date()
@@ -182,7 +221,8 @@ final class ReaderModel: ObservableObject {
             completion?(result)
         }) { engine, box in
             try engine.open(bookID: book.sdkId, key: book.key, viewport: safeViewport,
-                            settings: settings, systemDark: systemDark, cancel: box)
+                            settings: settings, systemDark: systemDark,
+                            coreBook: book, localReadingTimestamp: localTs, cancel: box)
         }
     }
 
@@ -226,8 +266,31 @@ final class ReaderModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
+    private static func contextWindow(in text: String, localStart: Int, localEnd: Int,
+                                      maxScalars: Int = 32,
+                                      maxBytes: Int = 128) -> (prefix: String, suffix: String) {
+        let utf8 = Array(text.utf8)
+        guard localStart >= 0, localEnd >= localStart, localEnd <= utf8.count else {
+            return ("", "")
+        }
+        var pStart = max(0, localStart - maxBytes)
+        while pStart < localStart && (utf8[pStart] & 0xC0) == 0x80 { pStart += 1 }
+        var sEnd = min(utf8.count, localEnd + maxBytes)
+        while sEnd > localEnd && sEnd < utf8.count && (utf8[sEnd] & 0xC0) == 0x80 { sEnd -= 1 }
+        let rawPrefix = pStart < localStart
+            ? String(decoding: utf8[pStart..<localStart], as: UTF8.self) : ""
+        let rawSuffix = localEnd < sEnd
+            ? String(decoding: utf8[localEnd..<sEnd], as: UTF8.self) : ""
+        // SDK exr_anchor_validate enforces <= 32 Unicode scalars and <= 128 UTF-8 bytes.
+        let prefixScalars = Array(rawPrefix.unicodeScalars.suffix(maxScalars))
+        let suffixScalars = Array(rawSuffix.unicodeScalars.prefix(maxScalars))
+        return (String(String.UnicodeScalarView(prefixScalars)),
+                String(String.UnicodeScalarView(suffixScalars)))
+    }
+
     func saveAnnotation(kind: AnnotationKind, color: Int, note: String, quote: String,
                         start: Int, end: Int, context: ReaderSelectionContext,
+                        quoteRedacted: Bool = false,
                         completion: ((Result<Void, Error>) -> Void)? = nil) {
         guard let model, !busy, let activeFrame = frame, context == activeFrame.selection,
               start >= context.baseOffset, end > start,
@@ -245,18 +308,39 @@ final class ReaderModel: ObservableObject {
         let box = operation.1
         let key = activeFrame.bookKey
         let page = activeFrame.pageIndex
+        let isFlow = !activeFrame.book.isFixed
+        let partIndex = isFlow ? max(0, context.part) : -1
+        let localStart = start - context.baseOffset
+        let localEnd = end - context.baseOffset
+        let ctx = quoteRedacted ? (prefix: "", suffix: "") :
+            Self.contextWindow(in: context.text, localStart: localStart, localEnd: localEnd)
+        let chapter = context.path
+        let pageLabel = activeFrame.location
         statusText = "正在保存\(kind.title)…"
         let queue = model.engineQueue
         queue.async { [weak self] in
             guard let self else { return }
             do {
                 guard let engine = self.engine else { throw HostError.invalidInput("阅读器不可用") }
-                let comment = note.isEmpty ? (kind == .highlight ? "摘录：\(quote)" : "笔记：\(quote)") : note
+                let comment = note.isEmpty
+                    ? (quoteRedacted ? kind.title : (kind == .highlight ? "摘录：\(quote)" : "笔记：\(quote)"))
+                    : note
                 let sdkNoteID = try engine.addSDKNote(start: start, end: end, comment: comment,
                                                       context: context, cancel: box)
-                _ = try model.addAnnotationCore(bookKey: key, kind: kind.rawValue, color: color,
-                                                page: page, start: Int64(start), end: Int64(end),
-                                                quote: quote, note: note, sdkNoteId: sdkNoteID)
+                _ = try model.addAnnotationExtendedCore(
+                    bookKey: key, kind: kind.rawValue, color: color,
+                    page: page, endPage: page,
+                    start: Int64(start), end: Int64(end),
+                    isFlow: isFlow, part: partIndex,
+                    byteStart: isFlow ? Int64(start) : 0,
+                    byteEnd: isFlow ? Int64(end) : 0,
+                    charStart: isFlow ? 0 : Int64(start),
+                    charEnd: isFlow ? 0 : Int64(end),
+                    pageLabel: pageLabel, chapter: chapter,
+                    prefix: ctx.prefix, suffix: ctx.suffix,
+                    quoteRedacted: quoteRedacted,
+                    quote: quoteRedacted ? "" : quote,
+                    note: note, sdkNoteId: sdkNoteID)
                 DispatchQueue.main.async {
                     guard token == self.operationToken else {
                         completion?(.failure(HostError.cancelled))
@@ -285,7 +369,7 @@ final class ReaderModel: ObservableObject {
         }
     }
 
-    func addBookmark(completion: ((Result<Void, Error>) -> Void)? = nil) {
+    func addBookmark(label: String = "", completion: ((Result<Void, Error>) -> Void)? = nil) {
         guard let model, !busy, let activeFrame = frame, currentKey != nil else {
             completion?(.failure(ioError("请先打开书籍")))
             return
@@ -297,17 +381,28 @@ final class ReaderModel: ObservableObject {
         let token = operation.0
         let box = operation.1
         let key = activeFrame.bookKey
+        let isFlow = !activeFrame.book.isFixed
+        let partIndex = isFlow ? max(0, activeFrame.part) : -1
+        let offset = isFlow ? Int64(max(0, activeFrame.readingOffset)) : 0
+        let noteLabel = label.isEmpty ? (isFlow ? activeFrame.location : "") : label
         let queue = model.engineQueue
         queue.async { [weak self] in
             guard let self else { return }
             do {
                 guard let engine = self.engine else { throw HostError.invalidInput("阅读器不可用") }
                 let sdkNoteID = try engine.addBookmarkNote(cancel: box)
-                _ = try model.addAnnotationCore(bookKey: key, kind: AnnotationKind.bookmark.rawValue,
-                                                color: 0, page: activeFrame.pageIndex,
-                                                start: Int64(activeFrame.readingOffset),
-                                                end: Int64(activeFrame.readingOffset),
-                                                quote: "", note: "", sdkNoteId: sdkNoteID)
+                _ = try model.addAnnotationExtendedCore(
+                    bookKey: key, kind: AnnotationKind.bookmark.rawValue,
+                    color: 0, page: activeFrame.pageIndex, endPage: activeFrame.pageIndex,
+                    start: offset, end: offset,
+                    isFlow: isFlow, part: partIndex,
+                    byteStart: offset, byteEnd: offset,
+                    charStart: 0, charEnd: 0,
+                    pageLabel: activeFrame.location,
+                    chapter: activeFrame.path,
+                    prefix: "", suffix: "",
+                    quoteRedacted: false, quote: "", note: noteLabel,
+                    sdkNoteId: sdkNoteID)
                 DispatchQueue.main.async {
                     guard token == self.operationToken else {
                         completion?(.failure(HostError.cancelled))
@@ -335,6 +430,22 @@ final class ReaderModel: ObservableObject {
         }
     }
 
+    func redactAnnotation(_ annotation: CoreAnnotation,
+                          completion: ((Result<Void, Error>) -> Void)? = nil) {
+        guard let model else {
+            completion?(.failure(ioError("模型不可用")))
+            return
+        }
+        do {
+            try model.setAnnotationRedactedCore(id: annotation.id)
+            model.refreshCoreState()
+            completion?(.success(()))
+        } catch {
+            errorText = describeError(error)
+            completion?(.failure(error))
+        }
+    }
+
     func updateAnnotation(_ annotation: CoreAnnotation, color: Int, note: String,
                           completion: ((Result<Void, Error>) -> Void)? = nil) {
         guard let model, !busy else {
@@ -352,7 +463,14 @@ final class ReaderModel: ObservableObject {
             guard let self else { return }
             do {
                 if annotation.sdkNoteId > 0, let engine = self.engine {
-                    let text = note.isEmpty ? (annotation.quote.isEmpty ? "书签" : "摘录：\(annotation.quote)") : note
+                    let text: String
+                    if !note.isEmpty {
+                        text = note
+                    } else if annotation.isQuoteRedacted || annotation.quote.isEmpty {
+                        text = annotation.kind == AnnotationKind.bookmark.rawValue ? "书签" : annotation.kindTitle
+                    } else {
+                        text = "摘录：\(annotation.quote)"
+                    }
                     try engine.updateSDKNote(noteID: annotation.sdkNoteId, text: text, cancel: box)
                 }
                 try model.updateAnnotationCore(id: annotation.id, color: color, note: note)

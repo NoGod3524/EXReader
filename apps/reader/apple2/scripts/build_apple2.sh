@@ -109,12 +109,13 @@ else
 fi
 mkdir -p "$EXE_DIR" "$RES" "$FW" "$OUTPUT/slices"
 
-echo "==> building C++20 product core for $PLATFORM ($CMAKE_ARCHS)"
+echo "==> building C++20 product core and portable-sync2 for $PLATFORM ($CMAKE_ARCHS)"
 CORE_CMAKE=(
-  -S "$ROOT/apps/reader/clients2"
-  -B "$OUTPUT/core"
+  -S "$ROOT/apps/reader/portable-sync2"
+  -B "$OUTPUT/portable-sync2"
   -DCMAKE_BUILD_TYPE=Release
   -DEXR_CLIENTS2_BUILD_TESTS=OFF
+  -DEXR_PORTABLE_SYNC2_BUILD_TESTS=OFF
   "-DCMAKE_OSX_ARCHITECTURES=$CMAKE_ARCHS"
   "-DCMAKE_OSX_DEPLOYMENT_TARGET=$DEPLOY"
 )
@@ -126,10 +127,14 @@ if [ "$PLATFORM" != "macos" ]; then
   )
 fi
 cmake "${CORE_CMAKE[@]}"
-cmake --build "$OUTPUT/core" --parallel 4
-CORE_LIB="$(find "$OUTPUT/core" -name libexreader2_core.a -print -quit)"
-if [ -z "$CORE_LIB" ] || [ ! -f "$CORE_LIB" ]; then
-  echo "C++20 client core static library was not built" >&2
+cmake --build "$OUTPUT/portable-sync2" --parallel 4
+SYNC_ADAPTER_LIB="$(find "$OUTPUT/portable-sync2" -name libexreader2_portable_sync_clients2.a -print -quit)"
+SYNC_LIB="$(find "$OUTPUT/portable-sync2" -name libexreader2_portable_sync.a -print -quit)"
+CORE_LIB="$(find "$OUTPUT/portable-sync2" -name libexreader2_core.a -print -quit)"
+if [ -z "$SYNC_ADAPTER_LIB" ] || [ ! -f "$SYNC_ADAPTER_LIB" ] || \
+   [ -z "$SYNC_LIB" ] || [ ! -f "$SYNC_LIB" ] || \
+   [ -z "$CORE_LIB" ] || [ ! -f "$CORE_LIB" ]; then
+  echo "C++20 client core or portable-sync2 static libraries were not built" >&2
   exit 1
 fi
 
@@ -259,7 +264,9 @@ for arch in "${ARCH_LIST[@]}"; do
   echo "==> compiling Objective-C++ bridge ($arch)"
   xcrun --sdk "$SDK_NAME" clang++ -target "$TRIPLE" -std=c++20 -fobjc-arc -O2 -fPIC \
     -Wall -Wextra -isysroot "$SDKROOT" \
-    -I "$ROOT/apps/reader/clients2/include" -I "$ROOT/apps/reader/apple2/bridge" \
+    -I "$ROOT/apps/reader/clients2/include" \
+    -I "$ROOT/apps/reader/portable-sync2/include" \
+    -I "$ROOT/apps/reader/apple2/bridge" \
     -c "$BRIDGE_SOURCE" -o "$BRIDGE_OBJECT"
 
   SLICE="$OUTPUT/slices/EXReader2-$arch"
@@ -287,7 +294,8 @@ for arch in "${ARCH_LIST[@]}"; do
     SWIFT_FRAMEWORKS+=(-framework UIKit)
   fi
   "${SWIFT_CMD[@]}" \
-    "${OWN_SWIFT[@]}" "${SHARED_SWIFT[@]}" "$BRIDGE_OBJECT" "$CORE_LIB" \
+    "${OWN_SWIFT[@]}" "${SHARED_SWIFT[@]}" "$BRIDGE_OBJECT" \
+    "$SYNC_ADAPTER_LIB" "$SYNC_LIB" "$CORE_LIB" \
     -L "$PREFIX/lib" -lexreader \
     "${ARCHIVES[@]}" -lc++ -lxml2 \
     "${SWIFT_FRAMEWORKS[@]}" \
