@@ -12,6 +12,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+aes.workspace = true
+cbc.workspace = true
+cipher.workspace = true
 crc32fast.workspace = true
 encoding_rs.workspace = true
 exreader-core.workspace = true
@@ -20,6 +23,8 @@ image.workspace = true
 roxmltree.workspace = true
 scraper.workspace = true
 sevenz-rust2.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

@@ -3,18 +3,27 @@
 //! Bounded ZIP container reading and writing helpers protecting against
 //! zip bombs, oversized headers, encryption, and central/local header mismatch.
 
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::sync::Arc;
 
 use exreader_core::document::{MAX_RESOURCE_BYTES, ResourceLoader};
 use exreader_core::error::{Error, Limits, Result};
+use exreader_core::source::{ByteSource, read_exact_at};
 use zip::ZipArchive;
+
+use crate::lcp::LcpContext;
 
 /// Maximum ZIP member count accepted across EPUB/DOCX/FBZ containers.
 pub const MAX_ZIP_MEMBERS: usize = 10_000;
 
 /// Open a bounded read-only ZIP archive from memory bytes.
 pub fn open_zip(data: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
-    let archive = ZipArchive::new(Cursor::new(data))
+    open_zip_reader(Cursor::new(data))
+}
+
+/// Open a bounded read-only ZIP archive from any seekable reader.
+pub fn open_zip_reader<R: Read + Seek>(reader: R) -> Result<ZipArchive<R>> {
+    let archive = ZipArchive::new(reader)
         .map_err(|err| Error::format(format!("Invalid ZIP container: {err}")))?;
     if archive.len() > MAX_ZIP_MEMBERS {
         return Err(Error::limit("Too many ZIP members"));
@@ -28,6 +37,17 @@ pub fn open_zip(data: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
 /// cannot cause unbounded memory allocation or decompression bombs.
 pub fn read_zip_member(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+    member_limit: usize,
+    expanded_total: &mut usize,
+    total_limit: usize,
+) -> Result<Vec<u8>> {
+    read_zip_member_reader(archive, name, member_limit, expanded_total, total_limit)
+}
+
+/// Read one named ZIP member from any seekable reader with strict bounds.
+pub fn read_zip_member_reader<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     name: &str,
     member_limit: usize,
     expanded_total: &mut usize,
@@ -111,7 +131,7 @@ pub fn read_zip_index(
 }
 
 /// Return `true` when `archive` contains a case-sensitive member named `name`.
-pub fn has_zip_member(archive: &ZipArchive<Cursor<&[u8]>>, name: &str) -> bool {
+pub fn has_zip_member<R: Read + Seek>(archive: &ZipArchive<R>, name: &str) -> bool {
     archive.index_for_name(name).is_some()
 }
 
@@ -200,29 +220,129 @@ pub fn reject_duplicate_zip_entries(data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Lazy resource loader backed by retained EPUB ZIP archive bytes.
+/// Seekable `Read + Seek` adapter over an immutable [`ByteSource`] retrying short reads.
+pub struct ByteSourceReader {
+    source: Arc<dyn ByteSource>,
+    pos: u64,
+}
+
+impl ByteSourceReader {
+    /// Wrap a shared [`ByteSource`] positioned at offset `0`.
+    pub fn new(source: Arc<dyn ByteSource>) -> Self {
+        Self { source, pos: 0 }
+    }
+}
+
+impl Read for ByteSourceReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let size = self.source.size();
+        if self.pos >= size || buf.is_empty() {
+            return Ok(0);
+        }
+        let avail = (size - self.pos).min(buf.len() as u64) as usize;
+        read_exact_at(self.source.as_ref(), self.pos, &mut buf[..avail], None)
+            .map_err(|err| std::io::Error::other(err.message))?;
+        self.pos += avail as u64;
+        Ok(avail)
+    }
+}
+
+impl Seek for ByteSourceReader {
+    fn seek(&mut self, style: SeekFrom) -> std::io::Result<u64> {
+        let size = self.source.size();
+        let next = match style {
+            SeekFrom::Start(off) => Some(off),
+            SeekFrom::End(delta) => size.checked_add_signed(delta),
+            SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
+        }
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Seek out of bounds")
+        })?;
+        self.pos = next;
+        Ok(next)
+    }
+}
+
+enum ArchiveBacking {
+    Memory(Arc<Vec<u8>>),
+    Source(Arc<dyn ByteSource>),
+}
+
+/// Lazy resource loader backed by retained EPUB ZIP archive bytes or a
+/// [`ByteSource`], with optional in-memory LCP resource decryption.
 pub struct ZipResourceLoader {
-    archive: std::sync::Arc<Vec<u8>>,
+    backing: ArchiveBacking,
+    lcp: Option<Arc<LcpContext>>,
 }
 
 impl ZipResourceLoader {
     /// Wrap shared archive bytes for bounded on-demand member reads.
-    pub fn new(archive: std::sync::Arc<Vec<u8>>) -> Self {
-        Self { archive }
+    pub fn new(archive: Arc<Vec<u8>>) -> Self {
+        Self {
+            backing: ArchiveBacking::Memory(archive),
+            lcp: None,
+        }
+    }
+
+    /// Wrap shared archive bytes with an active LCP decryption context.
+    pub fn new_with_lcp(archive: Arc<Vec<u8>>, lcp: Option<Arc<LcpContext>>) -> Self {
+        Self {
+            backing: ArchiveBacking::Memory(archive),
+            lcp,
+        }
+    }
+
+    /// Wrap a seekable [`ByteSource`] with an optional LCP decryption context.
+    pub fn from_source(source: Arc<dyn ByteSource>, lcp: Option<Arc<LcpContext>>) -> Self {
+        Self {
+            backing: ArchiveBacking::Source(source),
+            lcp,
+        }
     }
 }
 
 impl ResourceLoader for ZipResourceLoader {
     fn load_resource(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>> {
-        let mut zip = open_zip(self.archive.as_slice())?;
+        let cap = max_bytes.min(MAX_RESOURCE_BYTES);
+        let read_limit = if self.lcp.as_ref().is_some_and(|c| c.has_resource(path)) {
+            cap.saturating_add(32).min(Limits::MAX_INPUT as usize)
+        } else {
+            cap
+        };
         let mut total = 0usize;
-        read_zip_member(
-            &mut zip,
-            path,
-            max_bytes.min(MAX_RESOURCE_BYTES),
-            &mut total,
-            Limits::MAX_INPUT as usize,
-        )
+        let mut bytes = match &self.backing {
+            ArchiveBacking::Memory(archive) => {
+                let mut zip = open_zip(archive.as_slice())?;
+                read_zip_member_reader(
+                    &mut zip,
+                    path,
+                    read_limit,
+                    &mut total,
+                    Limits::MAX_INPUT as usize,
+                )?
+            }
+            ArchiveBacking::Source(source) => {
+                let mut zip = open_zip_reader(ByteSourceReader::new(Arc::clone(source)))?;
+                read_zip_member_reader(
+                    &mut zip,
+                    path,
+                    read_limit,
+                    &mut total,
+                    Limits::MAX_INPUT as usize,
+                )?
+            }
+        };
+        if let Some(lcp) = &self.lcp {
+            lcp.decode_resource(path, &mut bytes)?;
+        }
+        if bytes.len() > cap {
+            use zeroize::Zeroize as _;
+            bytes.zeroize();
+            return Err(Error::limit(format!(
+                "ZIP member exceeds extraction limit: {path}"
+            )));
+        }
+        Ok(bytes)
     }
 }
 

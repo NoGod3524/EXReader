@@ -1,0 +1,16 @@
+[package]
+name = "exreader-opds"
+description = "Pure-Rust OPDS 1.x (Atom) catalog parsing, OpenSearch description handling, search template expansion, and RFC 3986 URL resolution for EXReader."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+exreader-core.workspace = true
+roxmltree.workspace = true

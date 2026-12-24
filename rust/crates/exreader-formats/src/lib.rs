@@ -25,6 +25,7 @@ pub mod fb2;
 pub mod html;
 pub mod huff;
 pub mod kf8;
+pub mod lcp;
 pub mod media;
 pub mod media_overlay;
 pub mod mobi;
@@ -51,12 +52,16 @@ pub use docx_edit::{
     EditLineRule, EditOptions, EditParaProps, EditPart, EditRow, EditRun, EditRunKind,
     EditRunProps, EditSection, EditTable, EditTx, write_durable_file,
 };
-pub use epub::{parse_epub, parse_epub_text_preview, validate_epub, validate_epub_memory};
+pub use epub::{
+    parse_epub, parse_epub_source, parse_epub_source_with_passphrase, parse_epub_text_preview,
+    parse_epub_with_passphrase, validate_epub, validate_epub_memory,
+};
 pub use epub_write::{EpubCover, epub_metadata_write};
 pub use export::{export_document, export_epub, export_html_bundle};
 pub use fb2::parse_fb2;
 pub use html::parse_html;
 pub use huff::{HuffDecoder, decode_palmdoc};
+pub use lcp::{LcpContext, open_lcp};
 pub use media::scan_media;
 pub use media_overlay::{parse_media_overlays, parse_smil_clock_ms};
 pub use mobi::parse_mobi;
@@ -87,6 +92,15 @@ pub fn detect_format(path: impl AsRef<Path>) -> Option<Format> {
 
 /// Open and decode a reflow document from memory bytes (`exr_document_open_memory`).
 pub fn open_memory(format: Format, data: &[u8]) -> Result<Document> {
+    open_memory_with_passphrase(format, data, None)
+}
+
+/// Open and decode a reflow document from memory bytes with an optional LCP passphrase.
+pub fn open_memory_with_passphrase(
+    format: Format,
+    data: &[u8],
+    passphrase: Option<&str>,
+) -> Result<Document> {
     if data.is_empty() || data.len() as u64 > Limits::MAX_INPUT {
         return Err(if data.len() as u64 > Limits::MAX_INPUT {
             Error::limit("Input exceeds 128 MiB limit")
@@ -98,7 +112,7 @@ pub fn open_memory(format: Format, data: &[u8]) -> Result<Document> {
         Format::Txt => parse_txt(data),
         Format::Html => parse_html(data),
         Format::Fb2 => parse_fb2(data),
-        Format::Epub => parse_epub(data),
+        Format::Epub => parse_epub_with_passphrase(data, passphrase),
         Format::EpubText => parse_epub_text_preview(data),
         Format::Docx => parse_docx(data),
         Format::Rtf => parse_rtf(data),
@@ -114,6 +128,11 @@ pub fn open_memory(format: Format, data: &[u8]) -> Result<Document> {
 
 /// Open and decode a reflow document from a file path (`exr_document_open`).
 pub fn open(path: impl AsRef<Path>) -> Result<Document> {
+    open_with_passphrase(path, None)
+}
+
+/// Open and decode a reflow document from a file path with an optional LCP passphrase.
+pub fn open_with_passphrase(path: impl AsRef<Path>, passphrase: Option<&str>) -> Result<Document> {
     let p = path.as_ref();
     let format = detect_format(p).ok_or_else(|| Error::format("Unsupported format"))?;
     if format == Format::Pdf {
@@ -122,5 +141,5 @@ pub fn open(path: impl AsRef<Path>) -> Result<Document> {
         ));
     }
     let bytes = read_file_limited(p, Limits::MAX_INPUT)?;
-    open_memory(format, &bytes)
+    open_memory_with_passphrase(format, &bytes, passphrase)
 }

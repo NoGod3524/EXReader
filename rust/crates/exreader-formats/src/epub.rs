@@ -5,7 +5,7 @@
 //! mirroring `src/formats.c`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek};
 use std::sync::Arc;
 
 use exreader_core::document::{
@@ -13,10 +13,15 @@ use exreader_core::document::{
     parse_viewport,
 };
 use exreader_core::error::{Error, Format, Limits, Result};
+use exreader_core::source::ByteSource;
 use exreader_core::text::{Direction, MetadataEntry, has_token, resolve_path, resolve_path_zip_nl};
 use roxmltree::Document as XmlDoc;
 
-use crate::archive::{ZipResourceLoader, has_zip_member, open_zip, read_zip_member};
+use crate::archive::{
+    ByteSourceReader, ZipResourceLoader, has_zip_member, open_zip, open_zip_reader,
+    read_zip_member, read_zip_member_reader,
+};
+use crate::lcp::{LcpContext, open_lcp};
 use crate::media::scan_media;
 use crate::media_overlay::parse_media_overlays;
 use crate::navigation::parse_epub_navigation;
@@ -29,15 +34,11 @@ const DCTERMS_PREFIX: &str = "http://purl.org/dc/terms/";
 
 /// Parse an EPUB 2 or EPUB 3 archive into a complete structured [`Document`].
 pub fn parse_epub(data: &[u8]) -> Result<Document> {
-    parse_epub_inner(data, false)
+    parse_epub_with_passphrase(data, None)
 }
 
-/// Parse an EPUB 2 or EPUB 3 archive in linear text-preview mode (`Format::EpubText`).
-pub fn parse_epub_text_preview(data: &[u8]) -> Result<Document> {
-    parse_epub_inner(data, true)
-}
-
-fn parse_epub_inner(data: &[u8], preview: bool) -> Result<Document> {
+/// Parse an EPUB 2 or EPUB 3 archive with an optional LCP Basic Profile 1.0 passphrase.
+pub fn parse_epub_with_passphrase(data: &[u8], passphrase: Option<&str>) -> Result<Document> {
     if data.is_empty() || data.len() as u64 > Limits::MAX_INPUT {
         return Err(if data.len() as u64 > Limits::MAX_INPUT {
             Error::limit("EPUB exceeds 128 MiB limit")
@@ -45,26 +46,75 @@ fn parse_epub_inner(data: &[u8], preview: bool) -> Result<Document> {
             Error::argument("Invalid EPUB bytes")
         });
     }
-    let mut zip = open_zip(data)?;
+    let zip = open_zip(data)?;
+    let shared = Arc::new(data.to_vec());
+    parse_epub_inner(zip, Some(shared), None, passphrase, false)
+}
+
+/// Parse an EPUB 2 or EPUB 3 archive from a seekable [`ByteSource`].
+pub fn parse_epub_source(source: Arc<dyn ByteSource>) -> Result<Document> {
+    parse_epub_source_with_passphrase(source, None)
+}
+
+/// Parse an EPUB 2 or EPUB 3 archive from a seekable [`ByteSource`] with an
+/// optional LCP Basic Profile 1.0 passphrase.
+pub fn parse_epub_source_with_passphrase(
+    source: Arc<dyn ByteSource>,
+    passphrase: Option<&str>,
+) -> Result<Document> {
+    let size = source.size();
+    if size == 0 || size > Limits::MAX_INPUT {
+        return Err(if size > Limits::MAX_INPUT {
+            Error::limit("EPUB exceeds 128 MiB limit")
+        } else {
+            Error::argument("Invalid EPUB source")
+        });
+    }
+    let zip = open_zip_reader(ByteSourceReader::new(Arc::clone(&source)))?;
+    parse_epub_inner(zip, None, Some(source), passphrase, false)
+}
+
+/// Parse an EPUB 2 or EPUB 3 archive in linear text-preview mode (`Format::EpubText`).
+pub fn parse_epub_text_preview(data: &[u8]) -> Result<Document> {
+    if data.is_empty() || data.len() as u64 > Limits::MAX_INPUT {
+        return Err(if data.len() as u64 > Limits::MAX_INPUT {
+            Error::limit("EPUB exceeds 128 MiB limit")
+        } else {
+            Error::argument("Invalid EPUB bytes")
+        });
+    }
+    let zip = open_zip(data)?;
+    let shared = Arc::new(data.to_vec());
+    parse_epub_inner(zip, Some(shared), None, None, true)
+}
+
+fn parse_epub_inner<R: Read + Seek>(
+    mut zip: zip::ZipArchive<R>,
+    archive_bytes: Option<Arc<Vec<u8>>>,
+    source: Option<Arc<dyn ByteSource>>,
+    passphrase: Option<&str>,
+    preview: bool,
+) -> Result<Document> {
     let mut expanded = 0usize;
     let total_limit = Limits::MAX_INPUT as usize;
 
-    // Detect DRM / LCP encryption cleanly rather than emitting garbled ciphertext.
-    if has_zip_member(&zip, "META-INF/license.lcpl") {
-        return Err(Error::new(
-            exreader_core::error::Status::DrmPassphraseRequired,
-            "LCP-protected EPUB requires passphrase decryption",
-        ));
-    }
+    let lcp = open_lcp(&mut zip, passphrase)?;
     let mut doc = Document::new_empty(if preview {
         Format::EpubText
     } else {
         Format::Epub
     });
-    let pending_chapters = parse_epub_metadata(&mut doc, &mut zip, false, &mut expanded)?;
-    let shared = Arc::new(data.to_vec());
-    doc.set_archive_bytes(Arc::clone(&shared));
-    doc.set_resource_loader(Arc::new(ZipResourceLoader::new(shared)));
+    let pending_chapters =
+        parse_epub_metadata(&mut doc, &mut zip, false, &mut expanded, lcp.as_deref())?;
+    if let Some(shared) = archive_bytes {
+        doc.set_archive_bytes(Arc::clone(&shared));
+        doc.set_resource_loader(Arc::new(ZipResourceLoader::new_with_lcp(
+            shared,
+            lcp.clone(),
+        )));
+    } else if let Some(src) = source {
+        doc.set_resource_loader(Arc::new(ZipResourceLoader::from_source(src, lcp.clone())));
+    }
 
     // Keep raw OPF package DOM for full spine CFIs and media-overlay lookup.
     if let Some(pkg_bytes) = pending_chapters.package_xml
@@ -75,12 +125,13 @@ fn parse_epub_inner(data: &[u8], preview: bool) -> Result<Document> {
 
     for ch in pending_chapters.chapters {
         let path = &doc.resources[ch.resource].path;
-        let ch_bytes = read_zip_member(
+        let ch_bytes = read_epub_member(
             &mut zip,
             path,
             MAX_RESOURCE_BYTES,
             &mut expanded,
             total_limit,
+            lcp.as_deref(),
         )?;
         parse_xml_chapter(
             &mut doc,
@@ -113,6 +164,34 @@ fn parse_epub_inner(data: &[u8], preview: bool) -> Result<Document> {
     Ok(doc)
 }
 
+fn read_epub_member<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    path: &str,
+    member_limit: usize,
+    expanded: &mut usize,
+    total_limit: usize,
+    lcp: Option<&LcpContext>,
+) -> Result<Vec<u8>> {
+    let is_enc = lcp.is_some_and(|c| c.has_resource(path));
+    let read_limit = if is_enc {
+        member_limit
+            .saturating_add(32)
+            .min(Limits::MAX_INPUT as usize)
+    } else {
+        member_limit
+    };
+    let mut bytes = read_zip_member_reader(zip, path, read_limit, expanded, total_limit)?;
+    if let Some(ctx) = lcp {
+        ctx.decode_resource(path, &mut bytes)?;
+    }
+    if bytes.len() > member_limit {
+        return Err(Error::limit(format!(
+            "ZIP member exceeds extraction limit: {path}"
+        )));
+    }
+    Ok(bytes)
+}
+
 /// Strict OCF/EPUB structure checker mirroring `exr_epub_validate_memory`.
 pub fn validate_epub_memory(data: &[u8]) -> Result<()> {
     if data.is_empty() || data.len() as u64 > Limits::MAX_INPUT {
@@ -127,7 +206,7 @@ pub fn validate_epub_memory(data: &[u8]) -> Result<()> {
     validate_strict_members(data, &mut zip)?;
     let mut doc = Document::new_empty(Format::Epub);
     let mut expanded = 0usize;
-    let _ = parse_epub_metadata(&mut doc, &mut zip, true, &mut expanded)?;
+    let _ = parse_epub_metadata(&mut doc, &mut zip, true, &mut expanded, None)?;
     for res in &doc.resources {
         if !has_zip_member(&zip, &res.path) {
             return Err(Error::format(format!(
@@ -334,19 +413,21 @@ struct SpineRef {
     side: SpreadSide,
 }
 
-fn parse_epub_metadata(
+fn parse_epub_metadata<R: Read + Seek>(
     doc: &mut Document,
-    zip: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    zip: &mut zip::ZipArchive<R>,
     strict: bool,
     expanded: &mut usize,
+    lcp: Option<&LcpContext>,
 ) -> Result<PendingEpub> {
     let total_limit = Limits::MAX_INPUT as usize;
-    let container_bytes = read_zip_member(
+    let container_bytes = read_epub_member(
         zip,
         "META-INF/container.xml",
         MAX_RESOURCE_BYTES,
         expanded,
         total_limit,
+        lcp,
     )?;
     let container_str = decode_xml_bytes(&container_bytes)?;
     let container_xml = parse_xml(&container_str)?;
@@ -357,7 +438,14 @@ fn parse_epub_metadata(
         .ok_or_else(|| Error::format("Invalid EPUB container"))?;
     let opf_path =
         resolve_path("", opf_raw).ok_or_else(|| Error::format("Unsafe EPUB root path"))?;
-    let opf_bytes = read_zip_member(zip, &opf_path, MAX_RESOURCE_BYTES, expanded, total_limit)?;
+    let opf_bytes = read_epub_member(
+        zip,
+        &opf_path,
+        MAX_RESOURCE_BYTES,
+        expanded,
+        total_limit,
+        lcp,
+    )?;
     let opf_str = decode_xml_bytes(&opf_bytes)?;
     let opf_xml = parse_xml(&opf_str)?;
 

@@ -76,10 +76,14 @@ pub use exreader_pdf::{
 pub use exreader_formats as formats;
 #[cfg(feature = "formats")]
 pub use exreader_formats::{
-    EpubCover, detect_format, docx_edit, epub_metadata_write, export_document, export_epub,
-    export_html_bundle, open as open_document, open_memory as open_document_memory, read_xmp,
-    scan_txt_source, txt_anchor_create_source, txt_anchor_resolve_source, validate_epub,
-    validate_epub_memory, write_durable_file,
+    EpubCover, LcpContext, detect_format, docx_edit, epub_metadata_write, export_document,
+    export_epub, export_html_bundle, open as open_document, open_lcp,
+    open_memory as open_document_memory,
+    open_memory_with_passphrase as open_document_memory_with_passphrase,
+    open_with_passphrase as open_document_with_passphrase, parse_epub_source,
+    parse_epub_source_with_passphrase, parse_epub_with_passphrase, read_xmp, scan_txt_source,
+    txt_anchor_create_source, txt_anchor_resolve_source, validate_epub, validate_epub_memory,
+    write_durable_file,
 };
 
 #[cfg(feature = "reflow")]
@@ -135,4 +139,18 @@ pub use exreader_audio::{
     MemoryOutputState, Mp3Info, Mp3Reader, OutputWriteError, PcmInfo, PcmProvider, PcmReader,
     SilentOutput, Stretch, StretchState, UNKNOWN_FRAMES, WaveInfo, WaveReader, aac_available,
     audio_output_backend, f32_to_pcm16, m4b_available, mp3_available,
+};
+
+#[cfg(feature = "dictionary")]
+pub use exreader_dictionary as dictionary;
+#[cfg(feature = "dictionary")]
+pub use exreader_dictionary::{
+    Dictionary, DictionaryInfo, DictionaryIo, DictionaryMatch, DictionaryResult,
+};
+
+#[cfg(feature = "opds")]
+pub use exreader_opds as opds;
+#[cfg(feature = "opds")]
+pub use exreader_opds::{
+    OpdsEntry, OpdsFeed, expand_search_url, parse_opds, parse_opensearch, resolve_url,
 };

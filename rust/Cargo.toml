@@ -8,6 +8,8 @@ members = [
     "crates/exreader-fixed",
     "crates/exreader-library",
     "crates/exreader-audio",
+    "crates/exreader-dictionary",
+    "crates/exreader-opds",
     "crates/exreader",
     "crates/exreader-cli",
 ]
@@ -49,8 +51,13 @@ exreader-reflow = { path = "crates/exreader-reflow" }
 exreader-fixed = { path = "crates/exreader-fixed" }
 exreader-library = { path = "crates/exreader-library" }
 exreader-audio = { path = "crates/exreader-audio" }
+exreader-dictionary = { path = "crates/exreader-dictionary" }
+exreader-opds = { path = "crates/exreader-opds" }
 exreader = { path = "crates/exreader" }
 
+aes = { version = "0.9", default-features = false }
+cbc = { version = "0.2", default-features = false }
+cipher = { version = "0.5", default-features = false }
 cpal = "0.18"
 der = { version = "0.7", default-features = false, features = ["std", "oid"] }
 clap = { version = "4.6", features = ["derive"] }
@@ -91,6 +98,7 @@ unicode-normalization = "0.1"
 unicode-script = "0.5"
 unicode-segmentation = "1.13"
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
 
 [profile.dev]

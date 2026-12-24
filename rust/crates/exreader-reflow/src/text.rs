@@ -2139,6 +2139,21 @@ impl Hyphenator {
         })
     }
 
+    /// Create a pattern hyphenator loaded with the bundled English (`en-US`)
+    /// TeX patterns (`exr_hyphenator_create_builtin`).
+    ///
+    /// Zero values for `left_min`/`right_min` default to `3` graphemes per side.
+    /// Non-English language tags produce no breaks.
+    pub fn builtin(left_min: u32, right_min: u32) -> Result<Self> {
+        let input = HyphenPatternInput {
+            language: "en".to_owned(),
+            patterns: include_str!("../data/hyph-en-us.pat.txt").to_owned(),
+            left_min: if left_min == 0 { 3 } else { left_min },
+            right_min: if right_min == 0 { 3 } else { right_min },
+        };
+        Self::from_patterns(&[input], 0, HyphenCasePolicy::Literal)
+    }
+
     /// Resident pattern memory size (`exr_hyphenator_memory_size`).
     pub fn memory_size(&self) -> usize {
         self.memory_bytes

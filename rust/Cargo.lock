@@ -711,9 +711,11 @@ version = "3.42.0"
 dependencies = [
  "exreader-audio",
  "exreader-core",
+ "exreader-dictionary",
  "exreader-fixed",
  "exreader-formats",
  "exreader-library",
+ "exreader-opds",
  "exreader-pdf",
  "exreader-reflow",
 ]
@@ -734,8 +736,10 @@ name = "exreader-cli"
 version = "3.42.0"
 dependencies = [
  "clap",
+ "crc32fast",
  "exreader",
  "exreader-library",
+ "flate2",
  "png",
  "rusqlite",
  "serde",
@@ -749,6 +753,16 @@ dependencies = [
  "png",
  "unicode-casefold",
  "unicode-normalization",
+]
+
+[[package]]
+name = "exreader-dictionary"
+version = "3.42.0"
+dependencies = [
+ "crc32fast",
+ "exreader-core",
+ "flate2",
+ "unicode-casefold",
 ]
 
 [[package]]
@@ -769,6 +783,9 @@ dependencies = [
 name = "exreader-formats"
 version = "3.42.0"
 dependencies = [
+ "aes",
+ "cbc",
+ "cipher",
  "crc32fast",
  "encoding_rs",
  "exreader-core",
@@ -778,6 +795,8 @@ dependencies = [
  "scraper",
  "serde_json",
  "sevenz-rust2",
+ "sha2 0.10.9",
+ "zeroize",
  "zip",
 ]
 
@@ -792,6 +811,14 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "exreader-opds"
+version = "3.42.0"
+dependencies = [
+ "exreader-core",
+ "roxmltree",
 ]
 
 [[package]]

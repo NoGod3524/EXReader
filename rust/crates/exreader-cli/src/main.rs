@@ -6,6 +6,7 @@
 //! `FB2`/`FBZ`, `EPUB` 2/3, `DOCX`, `RTF`, `MOBI`/`AZW`/`AZW3`/`PRC`/`KF8`).
 
 mod audio_cmd;
+mod catalog_cmd;
 mod edit_cmd;
 
 use std::collections::HashSet;
@@ -26,9 +27,9 @@ use exreader::{
     PdfOpenOptions, PdfRevocationState, PdfSignatureState, PdfTrustOptions, PdfXfaCalculation,
     PdfXfaKind, READING_BIDI, REGION_INVISIBLE, REGION_VERTICAL, RenderOptions, Result,
     SDK_VERSION, SearchOptions, Status, Theme, TileRect, WritingMode, annotation_remove,
-    annotation_write, detect_format, metadata_write, open_document, render_page_background,
-    render_page_with_theme, write_forms, write_forms_calculated, write_forms_extended, write_xfa,
-    write_xfa_calculated,
+    annotation_write, detect_format, metadata_write, open_document_with_passphrase,
+    render_page_background, render_page_with_theme, write_forms, write_forms_calculated,
+    write_forms_extended, write_xfa, write_xfa_calculated,
 };
 use serde::Serialize;
 
@@ -86,6 +87,10 @@ enum Command {
     EpubMetadata(edit_cmd::EpubMetadataArgs),
     /// Inspect, round-trip, or edit DOCX documents preserving unmodified parts.
     DocxEdit(edit_cmd::DocxEditArgs),
+    /// Parse local OPDS 1.x Atom catalogs, OpenSearch descriptions, and RFC 3986 URLs.
+    Opds(catalog_cmd::OpdsArgs),
+    /// Inspect or query StarDict and dictd dictionaries with random-access dictzip.
+    Dictionary(catalog_cmd::DictionaryArgs),
 }
 
 #[derive(Args)]
@@ -488,9 +493,15 @@ struct SevenzExtractArgs {
 struct InfoArgs {
     /// Input document file path.
     file: PathBuf,
-    /// Optional password for encrypted PDFs.
-    #[arg(long)]
+    /// Optional password/passphrase for encrypted PDFs or LCP EPUBs.
+    #[arg(long, conflicts_with_all = ["password_stdin", "password_env"])]
     password: Option<String>,
+    /// Read one password/passphrase line from stdin (avoids argv/history exposure).
+    #[arg(long, conflicts_with_all = ["password", "password_env"])]
+    password_stdin: bool,
+    /// Read password/passphrase from the named environment variable.
+    #[arg(long, value_name = "VAR", conflicts_with_all = ["password", "password_stdin"])]
+    password_env: Option<String>,
     /// Emit machine-readable JSON output.
     #[arg(long)]
     json: bool,
@@ -503,9 +514,15 @@ struct TextArgs {
     /// Zero-based page (PDF) or chapter index (reflow); omit for all pages/entire document.
     #[arg(long)]
     page: Option<usize>,
-    /// Optional password for encrypted PDFs.
-    #[arg(long)]
+    /// Optional password/passphrase for encrypted PDFs or LCP EPUBs.
+    #[arg(long, conflicts_with_all = ["password_stdin", "password_env"])]
     password: Option<String>,
+    /// Read one password/passphrase line from stdin (avoids argv/history exposure).
+    #[arg(long, conflicts_with_all = ["password", "password_env"])]
+    password_stdin: bool,
+    /// Read password/passphrase from the named environment variable.
+    #[arg(long, value_name = "VAR", conflicts_with_all = ["password", "password_stdin"])]
+    password_env: Option<String>,
     /// Show positioned glyph/ligature quads (PDF only).
     #[arg(long)]
     positioned: bool,
@@ -538,9 +555,15 @@ struct SearchArgs {
     /// Return all non-overlapping matches instead of only the first match.
     #[arg(long)]
     all: bool,
-    /// Optional password for encrypted PDFs.
-    #[arg(long)]
+    /// Optional password/passphrase for encrypted PDFs or LCP EPUBs.
+    #[arg(long, conflicts_with_all = ["password_stdin", "password_env"])]
     password: Option<String>,
+    /// Read one password/passphrase line from stdin (avoids argv/history exposure).
+    #[arg(long, conflicts_with_all = ["password", "password_env"])]
+    password_stdin: bool,
+    /// Read password/passphrase from the named environment variable.
+    #[arg(long, value_name = "VAR", conflicts_with_all = ["password", "password_stdin"])]
+    password_env: Option<String>,
     /// Emit machine-readable JSON output.
     #[arg(long)]
     json: bool,
@@ -591,9 +614,15 @@ struct RenderArgs {
     /// Background color as hex `RRGGBBAA` (default `FFFFFFFF`).
     #[arg(long)]
     background: Option<String>,
-    /// Optional password for encrypted PDFs.
-    #[arg(long)]
+    /// Optional password/passphrase for encrypted PDFs or LCP EPUBs.
+    #[arg(long, conflicts_with_all = ["password_stdin", "password_env"])]
     password: Option<String>,
+    /// Read one password/passphrase line from stdin (avoids argv/history exposure).
+    #[arg(long, conflicts_with_all = ["password", "password_env"])]
+    password_stdin: bool,
+    /// Read password/passphrase from the named environment variable.
+    #[arg(long, value_name = "VAR", conflicts_with_all = ["password", "password_stdin"])]
+    password_env: Option<String>,
 }
 
 #[derive(Args)]
@@ -621,9 +650,15 @@ struct PagesArgs {
     /// Optional user CSS override string.
     #[arg(long)]
     css: Option<String>,
-    /// Optional password for encrypted PDFs.
-    #[arg(long)]
+    /// Optional password/passphrase for encrypted PDFs or LCP EPUBs.
+    #[arg(long, conflicts_with_all = ["password_stdin", "password_env"])]
     password: Option<String>,
+    /// Read one password/passphrase line from stdin (avoids argv/history exposure).
+    #[arg(long, conflicts_with_all = ["password", "password_env"])]
+    password_stdin: bool,
+    /// Read password/passphrase from the named environment variable.
+    #[arg(long, value_name = "VAR", conflicts_with_all = ["password", "password_stdin"])]
+    password_env: Option<String>,
     /// Emit machine-readable JSON output.
     #[arg(long)]
     json: bool,
@@ -636,9 +671,15 @@ struct LinksArgs {
     /// Zero-based page (PDF) or chapter index (reflow); omit for entire document.
     #[arg(long)]
     page: Option<usize>,
-    /// Optional password for encrypted PDFs.
-    #[arg(long)]
+    /// Optional password/passphrase for encrypted PDFs or LCP EPUBs.
+    #[arg(long, conflicts_with_all = ["password_stdin", "password_env"])]
     password: Option<String>,
+    /// Read one password/passphrase line from stdin (avoids argv/history exposure).
+    #[arg(long, conflicts_with_all = ["password", "password_env"])]
+    password_stdin: bool,
+    /// Read password/passphrase from the named environment variable.
+    #[arg(long, value_name = "VAR", conflicts_with_all = ["password", "password_stdin"])]
+    password_env: Option<String>,
     /// Emit machine-readable JSON output.
     #[arg(long)]
     json: bool,
@@ -681,9 +722,15 @@ struct HitArgs {
     /// Require strict line-box containment on reflow pages (`exr_hit_test`).
     #[arg(long)]
     exact: bool,
-    /// Optional password for encrypted PDFs.
-    #[arg(long)]
+    /// Optional password/passphrase for encrypted PDFs or LCP EPUBs.
+    #[arg(long, conflicts_with_all = ["password_stdin", "password_env"])]
     password: Option<String>,
+    /// Read one password/passphrase line from stdin (avoids argv/history exposure).
+    #[arg(long, conflicts_with_all = ["password", "password_env"])]
+    password_stdin: bool,
+    /// Read password/passphrase from the named environment variable.
+    #[arg(long, value_name = "VAR", conflicts_with_all = ["password", "password_stdin"])]
+    password_env: Option<String>,
     /// Emit machine-readable JSON output.
     #[arg(long)]
     json: bool,
@@ -722,6 +769,8 @@ fn run() -> Result<()> {
         Command::Export(args) => edit_cmd::cmd_export(&args),
         Command::EpubMetadata(args) => edit_cmd::cmd_epub_metadata(&args),
         Command::DocxEdit(args) => edit_cmd::cmd_docx_edit(&args),
+        Command::Opds(args) => catalog_cmd::run_opds(&args),
+        Command::Dictionary(args) => catalog_cmd::run_dictionary(&args),
     }
 }
 
@@ -1103,8 +1152,8 @@ fn open_pdf(file: &Path, password: Option<&str>) -> Result<PdfDocument> {
     PdfDocument::open(file, &options, None)
 }
 
-fn open_reflow(file: &Path) -> Result<Document> {
-    open_document(file)
+fn open_reflow(file: &Path, password: Option<&str>) -> Result<Document> {
+    open_document_with_passphrase(file, password)
 }
 
 #[derive(Serialize)]
@@ -1234,7 +1283,12 @@ fn cmd_info(args: &InfoArgs) -> Result<()> {
     if !is_pdf_file(&args.file) {
         return cmd_info_reflow(args);
     }
-    let doc = open_pdf(&args.file, args.password.as_deref())?;
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
+    let doc = open_pdf(&args.file, pw.as_deref())?;
     let pages = doc.pages()?;
     let metadata = doc.load_metadata(None)?;
     let outlines = doc.outlines(None)?;
@@ -1319,7 +1373,12 @@ fn cmd_info(args: &InfoArgs) -> Result<()> {
 }
 
 fn cmd_info_reflow(args: &InfoArgs) -> Result<()> {
-    let doc = open_reflow(&args.file)?;
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
+    let doc = open_reflow(&args.file, pw.as_deref())?;
     let toc = doc.toc();
     let headings = doc.headings();
     let progression = match doc.page_progression() {
@@ -1486,7 +1545,12 @@ fn cmd_text(args: &TextArgs) -> Result<()> {
     if !is_pdf_file(&args.file) {
         return cmd_text_reflow(args);
     }
-    let doc = open_pdf(&args.file, args.password.as_deref())?;
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
+    let doc = open_pdf(&args.file, pw.as_deref())?;
     let page_indices: Vec<usize> = match args.page {
         Some(p) => vec![p],
         None => (0..doc.page_count()).collect(),
@@ -1555,7 +1619,12 @@ fn cmd_text_reflow(args: &TextArgs) -> Result<()> {
             "Positioned glyph/word/reading-order extraction applies only to PDF documents",
         ));
     }
-    let doc = open_reflow(&args.file)?;
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
+    let doc = open_reflow(&args.file, pw.as_deref())?;
     let selected_text = if let Some(ch_idx) = args.page {
         if ch_idx >= doc.chapters().len() {
             return Err(Error::argument("Chapter index out of range"));
@@ -1613,7 +1682,12 @@ fn cmd_search(args: &SearchArgs) -> Result<()> {
     if !is_pdf_file(&args.file) {
         return cmd_search_reflow(args);
     }
-    let doc = open_pdf(&args.file, args.password.as_deref())?;
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
+    let doc = open_pdf(&args.file, pw.as_deref())?;
     let options = SearchOptions {
         case_sensitive: !args.ignore_case,
         normalize_unicode: args.normalize,
@@ -1655,7 +1729,12 @@ fn cmd_search(args: &SearchArgs) -> Result<()> {
 }
 
 fn cmd_search_reflow(args: &SearchArgs) -> Result<()> {
-    let doc = open_reflow(&args.file)?;
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
+    let doc = open_reflow(&args.file, pw.as_deref())?;
     let options = SearchOptions {
         case_sensitive: !args.ignore_case,
         normalize_unicode: args.normalize,
@@ -2131,6 +2210,7 @@ fn build_reflow_layout(
     line_height: Option<f32>,
     margin: Option<f32>,
     css: Option<&str>,
+    password: Option<&str>,
 ) -> Result<(Document, Layout)> {
     let dirs = platform_font_dirs();
     build_reflow_layout_with_dirs(
@@ -2143,6 +2223,7 @@ fn build_reflow_layout(
         line_height,
         margin,
         css,
+        password,
     )
 }
 
@@ -2157,8 +2238,9 @@ fn build_reflow_layout_with_dirs(
     line_height: Option<f32>,
     margin: Option<f32>,
     css: Option<&str>,
+    password: Option<&str>,
 ) -> Result<(Document, Layout)> {
-    let doc = open_reflow(file)?;
+    let doc = open_reflow(file, password)?;
     let font = load_font_set(font_paths, fallback_dirs)?;
     let defaults = LayoutOptions::default();
     let cfg = LayoutConfig {
@@ -2195,7 +2277,12 @@ fn cmd_render(args: &RenderArgs) -> Result<()> {
     if !is_pdf_file(&args.file) {
         return cmd_render_reflow(args);
     }
-    let doc = open_pdf(&args.file, args.password.as_deref())?;
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
+    let doc = open_pdf(&args.file, pw.as_deref())?;
     let page_info = doc.page_at(args.page)?;
     let resolved_scale = match (args.scale, args.width) {
         (Some(s), None) => s,
@@ -2258,6 +2345,11 @@ fn cmd_render_reflow(args: &RenderArgs) -> Result<()> {
             "--tile and --scale apply only to PDF documents; use --width and --height for reflow",
         ));
     }
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
     let (_doc, layout) = build_reflow_layout(
         &args.file,
         args.width,
@@ -2267,6 +2359,7 @@ fn cmd_render_reflow(args: &RenderArgs) -> Result<()> {
         args.line_height,
         args.margin,
         args.css.as_deref(),
+        pw.as_deref(),
     )?;
     let channels = if args.gray { 1 } else { 4 };
     let bitmap = if let Some(theme_name) = args.theme.as_deref() {
@@ -2329,7 +2422,12 @@ fn cmd_pages(args: &PagesArgs) -> Result<()> {
         return cmd_pages_fixed(args);
     }
     if is_pdf_file(&args.file) {
-        let doc = open_pdf(&args.file, args.password.as_deref())?;
+        let pw = catalog_cmd::resolve_password(
+            args.password.as_deref(),
+            args.password_stdin,
+            args.password_env.as_deref(),
+        )?;
+        let doc = open_pdf(&args.file, pw.as_deref())?;
         let pages = doc.pages()?;
         if args.json {
             let rows: Vec<PageInfoJson> = pages
@@ -2362,6 +2460,11 @@ fn cmd_pages(args: &PagesArgs) -> Result<()> {
         }
         return Ok(());
     }
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
     let (doc, layout) = build_reflow_layout(
         &args.file,
         args.width,
@@ -2371,6 +2474,7 @@ fn cmd_pages(args: &PagesArgs) -> Result<()> {
         args.line_height,
         args.margin,
         args.css.as_deref(),
+        pw.as_deref(),
     )?;
     let out = ReflowPagesOutput {
         format: format_label(doc.format()),
@@ -2454,7 +2558,12 @@ fn cmd_links(args: &LinksArgs) -> Result<()> {
     if !is_pdf_file(&args.file) {
         return cmd_links_reflow(args);
     }
-    let doc = open_pdf(&args.file, args.password.as_deref())?;
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
+    let doc = open_pdf(&args.file, pw.as_deref())?;
     let page_indices: Vec<usize> = match args.page {
         Some(p) => vec![p],
         None => (0..doc.page_count()).collect(),
@@ -2484,7 +2593,12 @@ fn cmd_links(args: &LinksArgs) -> Result<()> {
 }
 
 fn cmd_links_reflow(args: &LinksArgs) -> Result<()> {
-    let doc = open_reflow(&args.file)?;
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
+    let doc = open_reflow(&args.file, pw.as_deref())?;
     if let Some(ch) = args.page
         && ch >= doc.chapters().len()
     {
@@ -2580,7 +2694,12 @@ fn cmd_hit(args: &HitArgs) -> Result<()> {
     if !is_pdf_file(&args.file) {
         return cmd_hit_reflow(args);
     }
-    let doc = open_pdf(&args.file, args.password.as_deref())?;
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
+    let doc = open_pdf(&args.file, pw.as_deref())?;
     let text = doc.page_text(args.page, None)?;
     let hit_idx = text.hit(args.x, args.y, args.max_distance, REGION_INVISIBLE, None)?;
     let (region, first_char) = match hit_idx {
@@ -2626,6 +2745,11 @@ fn cmd_hit(args: &HitArgs) -> Result<()> {
 }
 
 fn cmd_hit_reflow(args: &HitArgs) -> Result<()> {
+    let pw = catalog_cmd::resolve_password(
+        args.password.as_deref(),
+        args.password_stdin,
+        args.password_env.as_deref(),
+    )?;
     let (doc, layout) = build_reflow_layout(
         &args.file,
         args.width,
@@ -2635,6 +2759,7 @@ fn cmd_hit_reflow(args: &HitArgs) -> Result<()> {
         args.line_height,
         args.margin,
         args.css.as_deref(),
+        pw.as_deref(),
     )?;
     let hit_off = if args.exact {
         layout
@@ -4269,6 +4394,7 @@ mod tests {
             Some(250),
             &[],
             &[],
+            None,
             None,
             None,
             None,

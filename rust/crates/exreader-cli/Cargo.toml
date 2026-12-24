@@ -27,5 +27,7 @@ default = ["library"]
 library = ["dep:exreader-library"]
 
 [dev-dependencies]
+crc32fast.workspace = true
+flate2.workspace = true
 png.workspace = true
 rusqlite.workspace = true

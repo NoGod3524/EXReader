@@ -16,8 +16,8 @@ use exreader_core::error::{Control, Error, Format, Limits, Result, check_cancell
 use exreader_core::fixed::AnchorMatch;
 use exreader_core::source::{ByteSource, read_file_limited};
 use exreader_core::text::{Direction, SearchOptions, resolve_path};
+use exreader_formats::detect_format;
 use exreader_formats::txt::TxtCursor;
-use exreader_formats::{detect_format, open_memory};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::layout::{
@@ -234,16 +234,47 @@ impl Publication {
 
     /// Open a publication from disk (`exr_publication_open`).
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_passphrase(path, None)
+    }
+
+    /// Open a publication from disk with an optional LCP Basic Profile 1.0 passphrase
+    /// (`exr_publication_open_ex`).
+    pub fn open_with_passphrase(path: impl AsRef<Path>, passphrase: Option<&str>) -> Result<Self> {
         let p = path.as_ref();
         let format =
             detect_format(p).ok_or_else(|| Error::format("Unsupported publication format"))?;
         let bytes = read_file_limited(p, Limits::MAX_INPUT)?;
-        Self::open_memory(format, &bytes)
+        Self::open_memory_with_passphrase(format, &bytes, passphrase)
     }
 
     /// Open a publication from memory bytes (`exr_publication_open_memory`).
     pub fn open_memory(format: Format, data: &[u8]) -> Result<Self> {
-        let doc = open_memory(format, data)?;
+        Self::open_memory_with_passphrase(format, data, None)
+    }
+
+    /// Open a publication from memory bytes with an optional LCP Basic Profile 1.0
+    /// passphrase (`exr_publication_open_memory_ex`).
+    pub fn open_memory_with_passphrase(
+        format: Format,
+        data: &[u8],
+        passphrase: Option<&str>,
+    ) -> Result<Self> {
+        let doc = exreader_formats::open_memory_with_passphrase(format, data, passphrase)?;
+        Ok(Self::from_document(Arc::new(doc)))
+    }
+
+    /// Open an EPUB publication from a seekable [`ByteSource`] (`exr_publication_open_source`).
+    pub fn open_source(source: Arc<dyn ByteSource>) -> Result<Self> {
+        Self::open_source_with_passphrase(source, None)
+    }
+
+    /// Open an EPUB publication from a seekable [`ByteSource`] with an optional LCP
+    /// Basic Profile 1.0 passphrase (`exr_publication_open_source_ex`).
+    pub fn open_source_with_passphrase(
+        source: Arc<dyn ByteSource>,
+        passphrase: Option<&str>,
+    ) -> Result<Self> {
+        let doc = exreader_formats::parse_epub_source_with_passphrase(source, passphrase)?;
         Ok(Self::from_document(Arc::new(doc)))
     }
 
