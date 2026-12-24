@@ -65,6 +65,12 @@ final class ReflowSession implements AutoCloseable {
     }
     boolean bounded() { return bounded!=null; }
     PageLoad restore(int displayIndex,HostTask task) throws Exception { return bounded.restore(displayIndex,task); }
+    PageLoad seekFlowOffset(int part,long offset,int displayIndex,HostTask task) throws Exception {
+        return bounded!=null?bounded.seekFlowOffset(part,offset,displayIndex,task):seek(offset,task);
+    }
+    PageLoad seekFlowLocation(int part,long byteStart,long byteEnd,String quote,String prefix,String suffix,String chapter,boolean highlight,int displayIndex,HostTask task) throws Exception {
+        return bounded!=null?bounded.seekFlowLocation(part,byteStart,byteEnd,quote,prefix,suffix,chapter,highlight,displayIndex,task):seek(byteStart,task);
+    }
     PageLoad seek(NativeLibrary.Note note,HostTask task) throws Exception {
         return bounded!=null?bounded.seek(note,task):seek(note.start,task);
     }

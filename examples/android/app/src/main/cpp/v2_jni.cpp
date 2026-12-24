@@ -7,6 +7,7 @@
 #include <exreader2/clients2_sync_adapter.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -240,8 +241,33 @@ void appendJsonString(std::string &out, const std::string &value) {
   out.push_back('"');
 }
 
+uint64_t currentEpochMs() {
+  using namespace std::chrono;
+  auto now = system_clock::now().time_since_epoch();
+  auto ms = duration_cast<milliseconds>(now).count();
+  return ms > 0 ? static_cast<uint64_t>(ms) : 0;
+}
+
 std::filesystem::path localSyncMetaPath(const Holder &holder) {
   return std::filesystem::path(holder.directory) / "sync-local-meta.txt";
+}
+
+void reconcileLocalSyncMeta(Holder &holder) {
+  bool storeDirty = false;
+  for (const auto &ann : holder.store.annotations()) {
+    if (ann.quoteRedacted) {
+      holder.redactedAnnotationIds.insert(ann.id);
+    } else if (holder.redactedAnnotationIds.contains(ann.id)) {
+      // Migrate legacy sync-local-meta.txt sticky redactions into DataStore.
+      if (holder.store.setAnnotationRedacted(ann.id, 0)) storeDirty = true;
+    }
+  }
+  for (const auto &book : holder.store.books()) {
+    if (book.metaEdited) {
+      holder.editedMetaBookKeys.insert(book.key);
+    }
+  }
+  if (storeDirty) holder.store.save();
 }
 
 void loadLocalSyncMeta(Holder &holder) {
@@ -572,6 +598,7 @@ Java_org_exreader_host_ExReader2Core_nativeOpen(JNIEnv *env, jclass, jstring dir
       holder->syncStore.load();
       holder->syncStore.ensureIdentity();
       loadLocalSyncMeta(*holder);
+      reconcileLocalSyncMeta(*holder);
     }
     std::lock_guard<std::mutex> lock(registryMutex);
     jlong handle = nextHandle++;
@@ -716,7 +743,8 @@ Java_org_exreader_host_ExReader2Core_nativeSetFavorite(
     std::string bookKey;
     if (!inputString(env, key, bookKey)) return JNI_FALSE;
     std::lock_guard<std::mutex> lock(holder->mutex);
-    if (!holder->store.setFavorite(bookKey, favorite == JNI_TRUE)) return JNI_FALSE;
+    if (!holder->store.setFavorite(bookKey, favorite == JNI_TRUE, currentEpochMs()))
+      return JNI_FALSE;
     return holder->store.save() ? JNI_TRUE : JNI_FALSE;
   });
 }
@@ -732,9 +760,105 @@ Java_org_exreader_host_ExReader2Core_nativeUpdateBookMeta(
         !inputString(env, author, authorText))
       return JNI_FALSE;
     std::lock_guard<std::mutex> lock(holder->mutex);
-    if (!holder->store.updateBookMeta(bookKey, titleText, authorText)) return JNI_FALSE;
+    if (!holder->store.updateBookMeta(bookKey, titleText, authorText, currentEpochMs()))
+      return JNI_FALSE;
     holder->editedMetaBookKeys.insert(bookKey);
     saveLocalSyncMeta(*holder);
+    return holder->store.save() ? JNI_TRUE : JNI_FALSE;
+  });
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_exreader_host_ExReader2Core_nativeUpdateBookDetails(
+    JNIEnv *env, jclass, jlong handle, jstring key, jstring title, jstring author,
+    jstring series, jint seriesIndex, jobjectArray tagsArray, jboolean metaEdited,
+    jlong nowMs) {
+  return guarded<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
+    auto holder = holderFor(env, handle);
+    if (!holder) return JNI_FALSE;
+    std::string bookKey, titleText, authorText, seriesText;
+    if (!inputString(env, key, bookKey) || !inputString(env, title, titleText) ||
+        !inputStringOptional(env, author, 1024, authorText) ||
+        !inputStringOptional(env, series, 1024, seriesText))
+      return JNI_FALSE;
+    if (seriesIndex < 0 || seriesIndex > 9999 || nowMs < 0) {
+      throwArgument(env, "书籍详情参数无效");
+      return JNI_FALSE;
+    }
+    std::vector<std::string> tags;
+    if (tagsArray) {
+      jsize count = env->GetArrayLength(tagsArray);
+      if (count < 0 || count > static_cast<jsize>(exreader2::kMaxBookTags * 2)) {
+        throwArgument(env, "标签数量超过上限");
+        return JNI_FALSE;
+      }
+      tags.reserve(static_cast<size_t>(std::min<jsize>(count, static_cast<jsize>(exreader2::kMaxBookTags))));
+      for (jsize i = 0; i < count; ++i) {
+        auto item = static_cast<jstring>(env->GetObjectArrayElement(tagsArray, i));
+        if (env->ExceptionCheck()) return JNI_FALSE;
+        if (!item) continue;
+        std::string tag;
+        bool ok = inputStringBounded(env, item, 512, tag);
+        env->DeleteLocalRef(item);
+        if (!ok) return JNI_FALSE;
+        if (!tag.empty()) tags.push_back(std::move(tag));
+      }
+    }
+    uint64_t ts = nowMs > 0 ? static_cast<uint64_t>(nowMs) : currentEpochMs();
+    std::lock_guard<std::mutex> lock(holder->mutex);
+    if (!holder->store.updateBookDetails(bookKey, titleText, authorText, seriesText,
+                                         seriesIndex, tags, metaEdited == JNI_TRUE, ts))
+      return JNI_FALSE;
+    if (metaEdited == JNI_TRUE) {
+      holder->editedMetaBookKeys.insert(bookKey);
+      saveLocalSyncMeta(*holder);
+    }
+    return holder->store.save() ? JNI_TRUE : JNI_FALSE;
+  });
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_exreader_host_ExReader2Core_nativeUpdateFlowProgress(
+    JNIEnv *env, jclass, jlong handle, jstring key, jint part, jlong offset,
+    jint displayPage, jint progressPermille, jboolean finished, jlong nowMs) {
+  return guarded<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
+    auto holder = holderFor(env, handle);
+    if (!holder) return JNI_FALSE;
+    std::string bookKey;
+    if (!inputString(env, key, bookKey)) return JNI_FALSE;
+    if (part < 0 || part > 100000 || offset < 0 ||
+        static_cast<uint64_t>(offset) > exreader2::kMaxFlowOffsetBytes ||
+        displayPage < 0 || progressPermille < 0 || progressPermille > 1000 || nowMs < 0) {
+      throwArgument(env, "流式阅读进度参数无效");
+      return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> lock(holder->mutex);
+    if (!holder->store.updateFlowProgress(bookKey, part, static_cast<uint64_t>(offset),
+                                          displayPage, progressPermille,
+                                          finished == JNI_TRUE,
+                                          static_cast<uint64_t>(nowMs)))
+      return JNI_FALSE;
+    return holder->store.save() ? JNI_TRUE : JNI_FALSE;
+  });
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_exreader_host_ExReader2Core_nativeUpdateFixedViewState(
+    JNIEnv *env, jclass, jlong handle, jstring key, jint rotation, jfloat fraction,
+    jfloat ratio, jfloat pan, jint zoomMode, jlong nowMs) {
+  return guarded<jboolean>(env, JNI_FALSE, [&]() -> jboolean {
+    auto holder = holderFor(env, handle);
+    if (!holder) return JNI_FALSE;
+    std::string bookKey;
+    if (!inputString(env, key, bookKey)) return JNI_FALSE;
+    if (rotation < 0 || rotation > 3 || zoomMode < 0 || zoomMode > 2 || nowMs < 0) {
+      throwArgument(env, "固定页视图参数无效");
+      return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> lock(holder->mutex);
+    if (!holder->store.updateFixedViewState(bookKey, rotation, fraction, ratio, pan,
+                                            zoomMode, static_cast<uint64_t>(nowMs)))
+      return JNI_FALSE;
     return holder->store.save() ? JNI_TRUE : JNI_FALSE;
   });
 }
@@ -794,6 +918,71 @@ Java_org_exreader_host_ExReader2Core_nativeAddAnnotation(
     {
       std::lock_guard<std::mutex> lock(holder->mutex);
       id = holder->store.addAnnotation(annotation, static_cast<uint64_t>(nowMs));
+      if (!holder->store.save()) throw std::runtime_error("无法保存批注");
+    }
+    return outputString(env, id);
+  });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_exreader_host_ExReader2Core_nativeAddAnnotationEx(
+    JNIEnv *env, jclass, jlong handle, jstring bookKey, jint kind, jint color,
+    jint page, jint endPage, jlong start, jlong end, jboolean isFlow,
+    jboolean quoteRedacted, jint part, jlong byteStart, jlong byteEnd,
+    jlong charStart, jlong charEnd, jstring pageLabel, jstring chapter,
+    jstring prefix, jstring suffix, jstring quote, jstring note,
+    jlong sdkNoteId, jlong nowMs) {
+  return guarded<jstring>(env, nullptr, [&]() -> jstring {
+    auto holder = holderFor(env, handle);
+    if (!holder) return nullptr;
+    std::string key, pageLabelText, chapterText, prefixText, suffixText, quoteText, noteText;
+    if (!inputString(env, bookKey, key) ||
+        !inputStringOptional(env, pageLabel, 256, pageLabelText) ||
+        !inputStringOptional(env, chapter, 1024, chapterText) ||
+        !inputStringOptional(env, prefix, 512, prefixText) ||
+        !inputStringOptional(env, suffix, 512, suffixText) ||
+        !inputStringOptional(env, quote, 8192, quoteText) ||
+        !inputStringOptional(env, note, 16384, noteText))
+      return nullptr;
+    if (kind < 0 || kind > 3 || color < 0 || color > 4 || page < 0 || endPage < page ||
+        start < 0 || end < start || part < -1 || part > 100000 ||
+        byteStart < 0 || byteEnd < byteStart || charStart < 0 || charEnd < charStart ||
+        nowMs < 0) {
+      throwArgument(env, "扩展标注参数无效");
+      return nullptr;
+    }
+    Annotation annotation;
+    annotation.bookKey = key;
+    annotation.kind = static_cast<AnnotationKind>(kind);
+    annotation.color = color;
+    annotation.page = page;
+    annotation.endPage = endPage;
+    annotation.start = start;
+    annotation.end = end;
+    annotation.isFlow = isFlow == JNI_TRUE;
+    annotation.quoteRedacted = quoteRedacted == JNI_TRUE;
+    annotation.part = part;
+    annotation.byteStart = static_cast<uint64_t>(byteStart);
+    annotation.byteEnd = static_cast<uint64_t>(byteEnd);
+    annotation.charStart = static_cast<uint64_t>(charStart);
+    annotation.charEnd = static_cast<uint64_t>(charEnd);
+    annotation.pageLabel = std::move(pageLabelText);
+    annotation.chapter = std::move(chapterText);
+    annotation.prefix = std::move(prefixText);
+    annotation.suffix = std::move(suffixText);
+    annotation.quote = std::move(quoteText);
+    annotation.note = std::move(noteText);
+    annotation.sdkNoteId = sdkNoteId;
+    annotation.createdAt = static_cast<uint64_t>(nowMs);
+    annotation.updatedAt = static_cast<uint64_t>(nowMs);
+    std::string id;
+    {
+      std::lock_guard<std::mutex> lock(holder->mutex);
+      id = holder->store.addAnnotation(annotation, static_cast<uint64_t>(nowMs));
+      if (annotation.quoteRedacted) {
+        holder->redactedAnnotationIds.insert(id);
+        saveLocalSyncMeta(*holder);
+      }
       if (!holder->store.save()) throw std::runtime_error("无法保存批注");
     }
     return outputString(env, id);
@@ -1251,14 +1440,10 @@ Java_org_exreader_host_ExReader2Core_nativeSetAnnotationRedacted(
     }
     std::lock_guard<std::mutex> lock(holder->mutex);
     holder->redactedAnnotationIds.insert(id);
-    if (const Annotation *existing = holder->store.findAnnotation(id)) {
-      if (!existing->quote.empty()) {
-        Annotation copy = *existing;
-        copy.quote.clear();
-        holder->store.removeAnnotation(id);
-        holder->store.addAnnotation(copy, copy.updatedAt);
-        holder->store.save();
-      }
+    if (!holder->store.setAnnotationRedacted(id, currentEpochMs())) {
+      // Even if the annotation isn't currently present, persist the sticky ID.
+    } else {
+      holder->store.save();
     }
     return saveLocalSyncMeta(*holder) ? JNI_TRUE : JNI_FALSE;
   });
@@ -1273,7 +1458,10 @@ Java_org_exreader_host_ExReader2Core_nativeIsAnnotationRedacted(
     std::string id;
     if (!inputString(env, annotationId, id)) return JNI_FALSE;
     std::lock_guard<std::mutex> lock(holder->mutex);
-    return holder->redactedAnnotationIds.contains(id) ? JNI_TRUE : JNI_FALSE;
+    const Annotation *ann = holder->store.findAnnotation(id);
+    return (holder->redactedAnnotationIds.contains(id) || (ann && ann->quoteRedacted))
+               ? JNI_TRUE
+               : JNI_FALSE;
   });
 }
 
@@ -1331,6 +1519,8 @@ Java_org_exreader_host_ExReader2Core_nativeSyncRunFolder(
         applyReport = psync::applySnapshotToDataStore(
             holder->store, result.merged, draft, draft.includeHistory,
             static_cast<uint64_t>(nowMs));
+        reconcileLocalSyncMeta(*holder);
+        saveLocalSyncMeta(*holder);
         holder->store.save();
         holder->syncStore.config = cfg;
         holder->syncStore.baseline = std::move(result.merged);
@@ -1421,6 +1611,8 @@ Java_org_exreader_host_ExReader2Core_nativeSyncRunDav(
         applyReport = psync::applySnapshotToDataStore(
             holder->store, result.merged, draft, draft.includeHistory,
             static_cast<uint64_t>(nowMs));
+        reconcileLocalSyncMeta(*holder);
+        saveLocalSyncMeta(*holder);
         holder->store.save();
         holder->syncStore.config = cfg;
         holder->syncStore.baseline = std::move(result.merged);
@@ -1518,6 +1710,8 @@ Java_org_exreader_host_ExReader2Core_nativeSyncImportSnapshot(
       applyReport = psync::applySnapshotToDataStore(
           holder->store, merged, draft, draft.includeHistory,
           static_cast<uint64_t>(nowMs));
+      reconcileLocalSyncMeta(*holder);
+      saveLocalSyncMeta(*holder);
       holder->store.save();
       holder->syncStore.baseline = std::move(merged);
       holder->syncStore.conflicts = std::move(workingConflicts);

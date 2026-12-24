@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "exreader2/clients2_sync_adapter.h"
 #include "exreader2/portable_sync.h"
+#include "../src/sync_json.hpp"
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <locale>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -691,6 +693,377 @@ void testClients2DataStoreAdapter() {
   expect(store.findBook(pdfKey)->page == 5, "saveHistory=false ignores incoming reading progress");
 }
 
+void testTwoProfileDataStoreRoundTrip() {
+  TempDir temp("two-prof-ds");
+  fs::path share = temp.path / "shared";
+  fs::path dataA = temp.path / "data-a";
+  fs::path syncA = temp.path / "sync-a";
+  fs::path dataB = temp.path / "data-b";
+  fs::path syncB = temp.path / "sync-b";
+  fs::create_directories(share);
+  fs::create_directories(dataA);
+  fs::create_directories(syncA);
+  fs::create_directories(dataB);
+  fs::create_directories(syncB);
+
+  const std::string pdfKey = "pdf:" + kShaPdf;
+  const std::string epubKey = "epub:" + kShaEpub;
+
+  // Profile A creates rich fixed PDF + flow EPUB state, persists to disk, reloads, and syncs.
+  {
+    DataStore dsA(dataA);
+    dsA.load();
+    dsA.upsertBook(kShaPdf, "Original PDF", "Auth A", "pdf", 4096, 1, 1000);
+    dsA.updateBookDetails(pdfKey, "Edited PDF", "Author A", "Series X", 2,
+                          {"sci-fi", "sync"}, true, 2000);
+    dsA.setFavorite(pdfKey, true, 2000);
+    dsA.updateProgress(pdfKey, 7, 40, 200, false, 2100);
+    dsA.updateFixedViewState(pdfKey, 3, 0.25f, 1.875f, 0.75f, 2, 2200);
+
+    dsA.upsertBook(kShaEpub, "Flow EPUB", "Author E", "epub", 8192, 2, 1000);
+    dsA.updateFlowProgress(epubKey, 3, 1536, 9, 420, false, 2300);
+
+    Annotation fbm;
+    fbm.id = "bm-flow-3-1536";
+    fbm.bookKey = epubKey;
+    fbm.kind = AnnotationKind::Bookmark;
+    fbm.isFlow = true;
+    fbm.part = 3;
+    fbm.byteStart = 1536;
+    fbm.byteEnd = 1536;
+    fbm.start = 1536;
+    fbm.end = 1536;
+    fbm.note = "第三章关键处";
+    dsA.addAnnotation(fbm, 2400);
+
+    // Duplicate chapter quotes distinguished by prefix/suffix/byte offsets.
+    Annotation dup1;
+    dup1.id = "epub-dup-1";
+    dup1.bookKey = epubKey;
+    dup1.kind = AnnotationKind::Highlight;
+    dup1.color = 0;
+    dup1.isFlow = true;
+    dup1.part = 3;
+    dup1.byteStart = 100;
+    dup1.byteEnd = 120;
+    dup1.start = 100;
+    dup1.end = 120;
+    dup1.chapter = "第三章";
+    dup1.prefix = "第一次出现的";
+    dup1.suffix = "在这里结束";
+    dup1.quote = "相同引用句";
+    dup1.note = "第一处笔记";
+    dup1.spans = {{9, 3, 100, 120, 0, 0, {{0.12f, 0.24f, 0.56f, 0.36f}}}};
+    dsA.addAnnotation(dup1, 2500);
+
+    Annotation dup2 = dup1;
+    dup2.id = "epub-dup-2";
+    dup2.color = 2;
+    dup2.byteStart = 420;
+    dup2.byteEnd = 440;
+    dup2.start = 420;
+    dup2.end = 440;
+    dup2.prefix = "第二次出现的";
+    dup2.suffix = "紧接后文";
+    dup2.note = "第二处笔记";
+    dup2.spans = {{10, 3, 420, 440, 0, 0, {{0.15f, 0.45f, 0.85f, 0.55f}}}};
+    dsA.addAnnotation(dup2, 2600);
+
+    Annotation redacted;
+    redacted.id = "pdf-redacted";
+    redacted.bookKey = pdfKey;
+    redacted.kind = AnnotationKind::PageNote;
+    redacted.page = 7;
+    redacted.endPage = 7;
+    redacted.pageLabel = "viii";
+    redacted.chapter = "Preface";
+    redacted.quote = "PRIVATE_QUOTE_MUST_DROP";
+    redacted.prefix = "PRIVATE_PRE";
+    redacted.suffix = "PRIVATE_SUF";
+    redacted.quoteRedacted = true;
+    redacted.note = "User commentary";
+    dsA.addAnnotation(redacted, 2700);
+    expect(dsA.save(), "dsA saved");
+
+    PortableSyncStore psA(syncA);
+    psA.load();
+    psA.config.enabled = true;
+    psA.config.backend = SyncBackend::Folder;
+    psA.config.folderPath = reinterpret_cast<const char *>(share.u8string().c_str());
+    DataStoreDraft dA = captureDataStoreDraft(dsA, 3000);
+    SyncSnapshot snapA = buildSnapshotFromDataStoreDraft(dA, psA.baseline, psA.config.deviceId);
+    auto rA = psA.runFolderSync(psA.config, snapA, true, 3001);
+    expect(rA.report.ok, "A push ok: " + rA.report.error);
+    psA.baseline = rA.merged;
+    psA.seq = rA.nextSeq;
+    expect(psA.saveConfig() && psA.saveState(), "psA persisted");
+  }
+
+  // Profile B imports both books fresh, syncs, persists/reloads, verifies ALL fields applied!
+  {
+    DataStore dsB(dataB);
+    dsB.load();
+    dsB.upsertBook(kShaPdf, "Fresh PDF", "", "pdf", 4096, 11, 3100);
+    dsB.upsertBook(kShaEpub, "Fresh EPUB", "", "epub", 8192, 12, 3100);
+    dsB.save();
+
+    PortableSyncStore psB(syncB);
+    psB.load();
+    psB.config.enabled = true;
+    psB.config.backend = SyncBackend::Folder;
+    psB.config.folderPath = reinterpret_cast<const char *>(share.u8string().c_str());
+    DataStoreDraft dB = captureDataStoreDraft(dsB, 3200);
+    SyncSnapshot snapB = buildSnapshotFromDataStoreDraft(dB, psB.baseline, psB.config.deviceId);
+    auto rB = psB.runFolderSync(psB.config, snapB, true, 3201);
+    expect(rB.report.ok, "B pull ok: " + rB.report.error);
+    applySnapshotToDataStore(dsB, rB.merged, dB, true, 3202);
+    expect(dsB.save(), "dsB saved");
+    psB.baseline = rB.merged;
+    psB.seq = rB.nextSeq;
+    expect(psB.saveConfig() && psB.saveState(), "psB persisted");
+  }
+
+  // Reload Profile B from disk, verify applied fields, modify both directions, and push back.
+  {
+    DataStore dsB(dataB);
+    expect(dsB.load(), "dsB reloaded");
+    const Book *bPdf = dsB.findBook(pdfKey);
+    expect(bPdf->title == "Edited PDF" && bPdf->series == "Series X" && bPdf->seriesIndex == 2 &&
+               bPdf->tags.size() == 2 && bPdf->metaEdited && bPdf->favorite &&
+               bPdf->page == 7 && bPdf->totalPages == 40 && bPdf->rotation == 3 &&
+               std::fabs(bPdf->fraction - 0.25f) < 1e-5f &&
+               std::fabs(bPdf->ratio - 1.875f) < 1e-5f &&
+               std::fabs(bPdf->pan - 0.75f) < 1e-5f && bPdf->zoomMode == 2,
+           "Profile B DataStore actually applied & persisted PDF meta + fixed view fields");
+
+    const Book *bEpub = dsB.findBook(epubKey);
+    expect(bEpub->isFlow && bEpub->flowPart == 3 && bEpub->flowOffset == 1536,
+           "Profile B DataStore actually applied & persisted EPUB flowPart/flowOffset");
+
+    const Annotation *bDup1 = dsB.findAnnotation("epub-dup-1");
+    const Annotation *bDup2 = dsB.findAnnotation("epub-dup-2");
+    expect(bDup1 != nullptr && bDup2 != nullptr &&
+               bDup1->prefix == "第一次出现的" && bDup2->prefix == "第二次出现的" &&
+               bDup1->byteStart == 100 && bDup2->byteStart == 420 &&
+               bDup1->spans.size() == 1 && bDup2->spans.size() == 1,
+           "Profile B preserved duplicate chapter quote anchors and spans");
+
+    const Annotation *bRed = dsB.findAnnotation("pdf-redacted");
+    expect(bRed != nullptr && bRed->quoteRedacted && bRed->quote.empty() &&
+               bRed->prefix.empty() && bRed->suffix.empty() &&
+               bRed->pageLabel == "viii" && bRed->chapter == "Preface",
+           "Profile B applied sticky quoteRedacted plus pageLabel/chapter");
+
+    bool sawFlowBm = false;
+    for (const auto &a : dsB.annotationsFor(epubKey)) {
+      if (a.kind == AnnotationKind::Bookmark && a.isFlow && a.part == 3 &&
+          a.byteStart == 1536 && a.note == "第三章关键处") {
+        sawFlowBm = true;
+        dsB.removeAnnotation(a.id); // delete flow bookmark on B to test tombstone roundtrip
+      }
+    }
+    expect(sawFlowBm, "Profile B applied flow bookmark with label");
+
+    // B updates flow progress, adds a new flow bookmark, edits series/tags, and pushes back.
+    dsB.updateFlowProgress(epubKey, 5, 2048, 15, 500, false, 4000);
+    Annotation bBm2;
+    bBm2.id = "bm-flow-5-2048";
+    bBm2.bookKey = epubKey;
+    bBm2.kind = AnnotationKind::Bookmark;
+    bBm2.isFlow = true;
+    bBm2.part = 5;
+    bBm2.byteStart = 2048;
+    bBm2.byteEnd = 2048;
+    bBm2.start = 2048;
+    bBm2.end = 2048;
+    bBm2.note = "第五章书签";
+    dsB.addAnnotation(bBm2, 4100);
+    dsB.updateBookDetails(pdfKey, "Edited PDF", "Author A", "Series X Revised", 4,
+                          {"sci-fi", "mobile"}, true, 4200);
+    dsB.save();
+
+    PortableSyncStore psB(syncB);
+    psB.load();
+    DataStoreDraft dB2 = captureDataStoreDraft(dsB, 4300);
+    SyncSnapshot snapB2 = buildSnapshotFromDataStoreDraft(dB2, psB.baseline, psB.config.deviceId);
+    auto rB2 = psB.runFolderSync(psB.config, snapB2, true, 4301);
+    expect(rB2.report.ok, "B push updates back ok");
+    psB.baseline = rB2.merged;
+    psB.seq = rB2.nextSeq;
+    psB.saveState();
+  }
+
+  // Reload Profile A, pull B's updates, verify both directions applied!
+  {
+    DataStore dsA(dataA);
+    expect(dsA.load(), "dsA reloaded");
+    PortableSyncStore psA(syncA);
+    expect(psA.load(), "psA reloaded");
+    DataStoreDraft dA2 = captureDataStoreDraft(dsA, 5000);
+    SyncSnapshot snapA2 = buildSnapshotFromDataStoreDraft(dA2, psA.baseline, psA.config.deviceId);
+    auto rA2 = psA.runFolderSync(psA.config, snapA2, true, 5001);
+    expect(rA2.report.ok, "A pull B updates ok");
+    applySnapshotToDataStore(dsA, rA2.merged, dA2, true, 5002);
+    dsA.save();
+
+    const Book *aPdf = dsA.findBook(pdfKey);
+    expect(aPdf->series == "Series X Revised" && aPdf->seriesIndex == 4 &&
+               aPdf->tags.size() == 2 && aPdf->tags[1] == "mobile" &&
+               aPdf->rotation == 3 && std::fabs(aPdf->ratio - 1.875f) < 1e-5f,
+           "Profile A applied B's updated series/tags while preserving fixed view state");
+    const Book *aEpub = dsA.findBook(epubKey);
+    expect(aEpub->isFlow && aEpub->flowPart == 5 && aEpub->flowOffset == 2048,
+           "Profile A applied B's updated flowPart/flowOffset");
+
+    bool hasOldBm = false, hasNewBm = false;
+    for (const auto &a : dsA.annotationsFor(epubKey)) {
+      if (a.kind == AnnotationKind::Bookmark && a.isFlow) {
+        if (a.part == 3 && a.byteStart == 1536) hasOldBm = true;
+        if (a.part == 5 && a.byteStart == 2048 && a.note == "第五章书签") hasNewBm = true;
+      }
+    }
+    expect(!hasOldBm && hasNewBm,
+           "Profile A applied flow bookmark deletion tombstone and added new bookmark");
+
+    // History disabled must ignore incoming flow progress and bookmarks.
+    ReaderSettings st = dsA.settings();
+    st.saveHistory = false;
+    dsA.setSettings(st);
+    DataStoreDraft noHistDraft = captureDataStoreDraft(dsA, 6000);
+    SyncSnapshot remoteNewer = rA2.merged;
+    const std::string epubId = formatBookId(kShaEpub);
+    remoteNewer.books[epubId].reading.flowPart = 9;
+    remoteNewer.books[epubId].reading.flowOffset = 9999;
+    remoteNewer.books[epubId].reading.flowMarks["9:9999"] = {9, 9999, "ignored", false, 6000, kDevB};
+    applySnapshotToDataStore(dsA, remoteNewer, noHistDraft, false, 6010);
+    expect(dsA.findBook(epubKey)->flowPart == 5 && dsA.findBook(epubKey)->flowOffset == 2048,
+           "saveHistory=false prevents applying incoming flow progress");
+  }
+
+  // True local edit timestamps: earlier edit synced later must NOT beat newer remote edit.
+  {
+    DataStore dsEarly(temp.path / "early");
+    dsEarly.upsertBook(kShaPdf, "Early Edit", "", "pdf", 1024, 1, 1000);
+    dsEarly.updateBookDetails(pdfKey, "Early Title", "A", "S", 1, {"t"}, true, 1500);
+    DataStoreDraft dEarly = captureDataStoreDraft(dsEarly, 9000); // synced MUCH later at 9000
+    SyncSnapshot sEarly = buildSnapshotFromDataStoreDraft(dEarly, {}, kDevA);
+    expect(sEarly.books.at(formatBookId(kShaPdf)).meta.updatedAt == 1500,
+           "true local metaUpdatedAt (1500) emitted instead of sync capture time (9000)");
+  }
+}
+
+void testPortableJsonNumbersAndLocale() {
+  struct CommaNumpunct : std::numpunct<char> {
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+  };
+  struct GlobalLocaleGuard {
+    std::locale prev;
+    explicit GlobalLocaleGuard(const std::locale &next) : prev(std::locale::global(next)) {}
+    ~GlobalLocaleGuard() { std::locale::global(prev); }
+  };
+
+  // Switch global C++ locale to comma decimal + dot thousands grouping.
+  GlobalLocaleGuard guard(std::locale(std::locale::classic(), new CommaNumpunct()));
+
+  json::Value v;
+  std::string err;
+
+  // Exact uint64 integers (including UINT64_MAX) and large integer overflow fallback.
+  expect(json::parse("18446744073709551615", 64, v, &err), "parse UINT64_MAX");
+  uint64_t u = 0;
+  expect(v.isInteger && v.toUInt64(u) && u == 18446744073709551615ULL, "exact UINT64_MAX value");
+  expect(json::parse("0", 64, v, &err) && v.isInteger && v.u64 == 0, "parse 0");
+  expect(json::parse("-0", 64, v, &err) && v.isInteger && v.u64 == 0, "parse -0");
+  expect(json::parse("0e999999", 64, v, &err) && v.toFiniteDouble(v.number) && v.number == 0.0,
+         "parse 0e999999 as 0");
+  expect(json::parse("1e-500", 64, v, &err) && v.number == 0.0, "parse extreme underflow as 0");
+  expect(json::parse("18446744073709551616", 64, v, &err) && !v.isInteger && std::isfinite(v.number),
+         "uint64 overflow falls back to finite double");
+
+  // Fractional, negative, exponent, and extreme IEEE-754 boundary cases under comma locale.
+  struct Case { const char *text; double expected; double relTol; };
+  const Case cases[] = {
+      {"0.375", 0.375, 0.0},
+      {"-0.625", -0.625, 0.0},
+      {"1.25", 1.25, 0.0},
+      {"12345.6789", 12345.6789, 1e-12},
+      {"-42.5e-2", -0.425, 1e-12},
+      {"1.5E+3", 1500.0, 0.0},
+      {"0.00012345", 0.00012345, 1e-12},
+      {"1.2345678901234567890123", 1.2345678901234567, 1e-15},
+      {"123000000000000000000000", 1.23e23, 1e-15},
+      {"1.7976931348623157e308", 1.7976931348623157e308, 1e-14},
+      {"2.2250738585072014e-308", 2.2250738585072014e-308, 1e-14},
+      {"5e-324", 5e-324, 0.5},
+  };
+  for (const auto &c : cases) {
+    expect(json::parse(c.text, 128, v, &err), std::string("parse valid number ") + c.text + ": " + err);
+    double got = 0.0;
+    expect(v.toFiniteDouble(got), std::string("finite double ") + c.text);
+    double tol = c.relTol == 0.0 ? 0.0 : std::fabs(c.expected) * c.relTol;
+    expect(std::fabs(got - c.expected) <= tol, std::string("accurate value for ") + c.text);
+  }
+
+  // Malformed and overflowing tokens MUST be rejected strictly.
+  const char *bad[] = {
+      "+1", ".5", "1.", "01", "-01", "1e", "1e+", "1e-", "1.2.3",
+      "0,5", "1,25", "NaN", "Infinity", "-Infinity", "1e309", "-1e309", "1e999999999999",
+  };
+  for (const char *b : bad) {
+    expect(!json::parse(b, 64, v, &err), std::string("reject malformed/overflow number ") + b);
+  }
+
+  // Formatting MUST ignore comma locale and round-trip cleanly.
+  expect(json::formatDouble(0.0) == "0", "format 0");
+  expect(json::formatDouble(-0.0) == "0", "format -0");
+  expect(json::formatDouble(std::numeric_limits<double>::quiet_NaN()) == "0", "format NaN");
+  expect(json::formatDouble(std::numeric_limits<double>::infinity()) == "0", "format Inf");
+  expect(json::formatDouble(0.375) == "0.375", "format 0.375");
+  expect(json::formatDouble(-1.25) == "-1.25", "format -1.25");
+  expect(json::formatDouble(10.25) == "10.25", "format 10.25");
+  expect(json::formatDouble(1.0) == "1", "format 1");
+  expect(json::formatDouble(123456789.0) == "123456789", "format 123456789");
+  expect(json::formatDouble(0.0001) == "0.0001", "format 0.0001");
+  expect(json::formatDouble(0.00001) == "1e-05", "format 1e-05");
+  expect(json::formatDouble(1.5e20) == "1.5e+20", "format 1.5e+20");
+
+  const double roundTripVals[] = {
+      0.0, -0.5, 0.375, 1.0, 1.25, 1.75, 10.25, 12345.5,
+      -0.000125, 1.5e-8, 2.5e12, 5e-324, 1.7976931e308,
+  };
+  for (double d : roundTripVals) {
+    std::string s = json::formatDouble(d);
+    expect(s.find(',') == std::string::npos, "formatDouble contains no locale comma: " + s);
+    expect(json::parse(s, 64, v, &err), "re-parse formatted double: " + s);
+    double got = 0.0;
+    expect(v.toFiniteDouble(got), "finite after round-trip: " + s);
+    double tol = std::fabs(d) * 1e-7;
+    if (d == 5e-324) tol = 5e-324;
+    expect(std::fabs(got - d) <= tol, "round-trip matches: " + s);
+  }
+
+  // Full snapshot serialization under comma locale must contain no grouped integers or commas in floats.
+  SyncSnapshot snap;
+  snap.schema = kSyncSchemaVersion;
+  snap.deviceId = kDevA;
+  snap.updatedAt = 123456789ULL;
+  snap.seq = 12345ULL;
+  auto &b = snap.books[formatBookId(kShaPdf)];
+  b.bookId = formatBookId(kShaPdf);
+  b.reading = {true, false, 1234, 5678, 2, 0.375f, 1.75f, 0.625f, 2, -1, 0, 123456789ULL, kDevA, {}, {}};
+  std::string wire = serializeSyncSnapshot(snap, true);
+  expect(wire.find("\"seq\":12345,") != std::string::npos, "snapshot seq has no locale grouping");
+  expect(wire.find("\"fraction\":0.375,") != std::string::npos, "snapshot fraction uses dot decimal");
+  SyncSnapshot parsed;
+  expect(parseSyncSnapshot(wire, parsed, err), "snapshot parses under comma locale: " + err);
+  expect(parsed.seq == 12345ULL &&
+             parsed.books.at(formatBookId(kShaPdf)).reading.page == 1234 &&
+             std::fabs(parsed.books.at(formatBookId(kShaPdf)).reading.fraction - 0.375f) < 1e-6f,
+         "snapshot round-trips exactly under comma locale");
+}
+
 void testExternalWindowsFixture(const fs::path &fixturePath) {
   std::string raw = readFileBytes(fixturePath);
   SyncSnapshot snap;
@@ -714,6 +1087,8 @@ int main(int argc, char **argv) {
     testFolderSyncAndConflictsAndAdversarial();
     testDavXmlAndMockTransport();
     testClients2DataStoreAdapter();
+    testTwoProfileDataStoreRoundTrip();
+    testPortableJsonNumbersAndLocale();
     for (int i = 1; i + 1 < argc; ++i) {
       if (std::string(argv[i]) == "--win-fixture") {
         testExternalWindowsFixture(argv[i + 1]);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "../include/exreader2/client_core.h"
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -408,6 +409,173 @@ void testComic() {
   CropBox dark = analyzeComicCrop(nullptr, 0, 0);
   expect(!dark.valid, "invalid pixels rejected");
 }
+
+void testInteropFieldsAndLegacyMigration() {
+  TempDir temp;
+  const std::string epubKey = "epub:" + kSha1;
+  const std::string pdfKey = "pdf:" + kSha2;
+
+  // 1. Legacy v1 client-state.json without any new optional fields migrates cleanly.
+  auto legacyDir = temp.path / "legacy";
+  fs::create_directories(legacyDir);
+  {
+    std::ofstream out(legacyDir / "client-state.json", std::ios::binary);
+    out << "{\n"
+           "  \"version\": 1,\n"
+           "  \"app\": \"EXReader 2.0\",\n"
+           "  \"settings\": { \"fontPoint\": 22, \"saveHistory\": true },\n"
+           "  \"books\": [{\n"
+           "    \"key\": \"" << epubKey << "\",\n"
+           "    \"sha256\": \"" << kSha1 << "\",\n"
+           "    \"title\": \"Legacy EPUB\",\n"
+           "    \"author\": \"Old Author\",\n"
+           "    \"format\": \"epub\",\n"
+           "    \"bytes\": 2048,\n"
+           "    \"sdkId\": 3,\n"
+           "    \"favorite\": false,\n"
+           "    \"addedAt\": 1000,\n"
+           "    \"lastOpenedAt\": 1200,\n"
+           "    \"page\": 5,\n"
+           "    \"totalPages\": 0,\n"
+           "    \"progressPermille\": 0,\n"
+           "    \"finished\": false\n"
+           "  }],\n"
+           "  \"annotations\": [{\n"
+           "    \"id\": \"legacy-ann-1\",\n"
+           "    \"bookKey\": \"" << epubKey << "\",\n"
+           "    \"kind\": 0,\n"
+           "    \"color\": 1,\n"
+           "    \"page\": 5,\n"
+           "    \"start\": 10,\n"
+           "    \"end\": 25,\n"
+           "    \"quote\": \"Legacy quote\",\n"
+           "    \"note\": \"Legacy note\",\n"
+           "    \"sdkNoteId\": 7,\n"
+           "    \"createdAt\": 1300,\n"
+           "    \"updatedAt\": 1400\n"
+           "  }]\n"
+           "}\n";
+  }
+
+  DataStore legacy(legacyDir);
+  expect(legacy.load(), "legacy v1 state loads cleanly");
+  const Book *lb = legacy.findBook(epubKey);
+  expect(lb != nullptr && !lb->isFlow && lb->flowPart == -1 && lb->flowOffset == 0 &&
+             lb->rotation == 0 && std::fabs(lb->fraction - 0.5f) < 1e-5f &&
+             std::fabs(lb->ratio - 1.0f) < 1e-5f && std::fabs(lb->pan - 0.5f) < 1e-5f &&
+             lb->zoomMode == 1 && !lb->metaEdited && lb->metaUpdatedAt == 0 &&
+             lb->readingUpdatedAt == 0 && lb->series.empty() && lb->tags.empty(),
+         "legacy book gets safe interoperable defaults");
+  const Annotation *la = legacy.findAnnotation("legacy-ann-1");
+  expect(la != nullptr && !la->isFlow && !la->quoteRedacted && la->endPage == 5 &&
+             la->part == -1 && la->spans.empty() && la->charStart == 10 && la->charEnd == 25,
+         "legacy annotation migrates safely");
+
+  // 2. Full interoperable fields persist and reload accurately (integer micros, no float drift).
+  DataStore store(temp.path / "interop");
+  store.load();
+  store.upsertBook(kSha1, "EPUB Book", "Auth", "epub", 4096, 1, 1000);
+  store.upsertBook(kSha2, "PDF Book", "Auth 2", "pdf", 8192, 2, 1000);
+
+  expect(store.updateBookDetails(pdfKey, "PDF Edited", "Auth 2", "Classic Series", 3,
+                                 {" 历史 ", "同步", "历史", ""}, true, 2500),
+         "updateBookDetails succeeds");
+  const Book *pb = store.findBook(pdfKey);
+  expect(pb->metaEdited && pb->metaUpdatedAt == 2500 && pb->series == "Classic Series" &&
+             pb->seriesIndex == 3 && pb->tags.size() == 2 && pb->tags[0] == "历史" &&
+             pb->tags[1] == "同步",
+         "tags trimmed/deduped and meta timestamp recorded");
+  expect(store.shelf(0, 0, false, "classic").size() == 1 &&
+             store.shelf(0, 0, false, "历史").size() == 1,
+         "shelf search matches series and tags");
+
+  expect(store.updateFixedViewState(pdfKey, 2, 0.375f, 1.75f, 0.625f, 2, 2600),
+         "updateFixedViewState succeeds");
+  expect(store.updateFixedViewState(pdfKey, 2, 0.375f, 1.75f, 0.625f, 2, 9999),
+         "no-op fixed view update accepted");
+  expect(store.findBook(pdfKey)->readingUpdatedAt == 2600,
+         "no-op fixed view update does not bump readingUpdatedAt");
+
+  expect(store.updateFlowProgress(epubKey, 4, 2048, 12, 350, false, 3000),
+         "updateFlowProgress succeeds");
+  expect(store.updateFlowProgress(epubKey, 4, 2048, 13, 360, false, 9999),
+         "display-only page update accepted");
+  expect(store.findBook(epubKey)->readingUpdatedAt == 3000,
+         "unchanged flowOffset does not falsely bump readingUpdatedAt");
+  expect(store.updateFlowProgress(epubKey, 4, 2100, 13, 360, false, 3500) &&
+             store.findBook(epubKey)->readingUpdatedAt == 3500,
+         "real flowOffset change updates readingUpdatedAt");
+
+  Annotation rich;
+  rich.id = "rich-flow-note";
+  rich.bookKey = epubKey;
+  rich.kind = AnnotationKind::Highlight;
+  rich.color = 3;
+  rich.page = 12;
+  rich.endPage = 13;
+  rich.start = 100;
+  rich.end = 160;
+  rich.isFlow = true;
+  rich.part = 4;
+  rich.byteStart = 100;
+  rich.byteEnd = 160;
+  rich.pageLabel = "xii";
+  rich.chapter = "第四章";
+  rich.prefix = "上文";
+  rich.suffix = "下文";
+  rich.quote = "重复的引用";
+  rich.note = "批注内容";
+  rich.spans = {{12, 4, 100, 130, 0, 0, {{0.125f, 0.25f, 0.75f, 0.375f}}},
+                {13, 4, 130, 160, 0, 0, {{0.1f, 0.2f, 0.6f, 0.3f}}}};
+  store.addAnnotation(rich, 4000);
+  expect(store.save(), "interop store saves");
+
+  DataStore reloaded(temp.path / "interop");
+  expect(reloaded.load(), "interop store reloads");
+  const Book *rpdf = reloaded.findBook(pdfKey);
+  expect(rpdf->series == "Classic Series" && rpdf->seriesIndex == 3 &&
+             rpdf->tags.size() == 2 && rpdf->metaEdited && rpdf->metaUpdatedAt == 2500 &&
+             rpdf->rotation == 2 && std::fabs(rpdf->fraction - 0.375f) < 1e-5f &&
+             std::fabs(rpdf->ratio - 1.75f) < 1e-5f && std::fabs(rpdf->pan - 0.625f) < 1e-5f &&
+             rpdf->zoomMode == 2 && rpdf->readingUpdatedAt == 2600,
+         "PDF metadata, view state, and timestamps persist exactly");
+  const Book *repub = reloaded.findBook(epubKey);
+  expect(repub->isFlow && repub->flowPart == 4 && repub->flowOffset == 2100 &&
+             repub->readingUpdatedAt == 3500,
+         "EPUB flow progress and timestamp persist exactly");
+  const Annotation *rrich = reloaded.findAnnotation("rich-flow-note");
+  expect(rrich != nullptr && rrich->isFlow && rrich->part == 4 && rrich->endPage == 13 &&
+             rrich->byteStart == 100 && rrich->byteEnd == 160 &&
+             rrich->pageLabel == "xii" && rrich->chapter == "第四章" &&
+             rrich->prefix == "上文" && rrich->suffix == "下文" &&
+             rrich->spans.size() == 2 &&
+             std::fabs(rrich->spans[0].rects[0].l - 0.125f) < 1e-5f,
+         "rich annotation spans/rects/context persist exactly");
+
+  // Sticky one-way redaction clears quote/prefix/suffix and survives upsert/update/reload.
+  expect(reloaded.setAnnotationRedacted("rich-flow-note", 4500), "setAnnotationRedacted");
+  Annotation unredactAttempt = *reloaded.findAnnotation("rich-flow-note");
+  unredactAttempt.quoteRedacted = false;
+  unredactAttempt.quote = "SHOULD_NOT_RETURN";
+  unredactAttempt.prefix = "PRE";
+  unredactAttempt.suffix = "SUF";
+  expect(reloaded.upsertAnnotation(unredactAttempt, 4600), "upsertAnnotation runs");
+  expect(reloaded.updateAnnotation("rich-flow-note", 4, "edited after redact", 4700),
+         "updateAnnotation after redact");
+  const Annotation *afterRedact = reloaded.findAnnotation("rich-flow-note");
+  expect(afterRedact->quoteRedacted && afterRedact->quote.empty() &&
+             afterRedact->prefix.empty() && afterRedact->suffix.empty() &&
+             afterRedact->note == "edited after redact",
+         "quoteRedacted is strictly one-way sticky");
+  expect(reloaded.exportAnnotationsJson(epubKey, "EPUB Book").find("SHOULD_NOT_RETURN") ==
+             std::string::npos,
+         "redacted quote never appears in annotation JSON export");
+  expect(reloaded.save(), "save after redact");
+  DataStore finalReload(temp.path / "interop");
+  expect(finalReload.load() && finalReload.findAnnotation("rich-flow-note")->quoteRedacted &&
+             finalReload.findAnnotation("rich-flow-note")->quote.empty(),
+         "sticky redaction persists across reload");
+}
 } // namespace
 
 int main() {
@@ -420,6 +588,7 @@ int main() {
     testStats();
     testCorruptStats();
     testComic();
+    testInteropFieldsAndLegacyMigration();
   } catch (const std::exception &error) {
     std::cerr << "FAILED: " << error.what() << "\n";
     return 1;

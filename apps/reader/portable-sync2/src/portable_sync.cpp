@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <locale>
 #include <random>
 #include <set>
 #include <sstream>
@@ -1308,6 +1309,7 @@ bool parseDavMultiStatusDeviceIds(const std::string &xml,
 
 std::string serializeSyncSnapshot(const SyncSnapshot &snap, bool includeHistory) {
   std::ostringstream out;
+  out.imbue(std::locale::classic());
   out << "{\"schema\":" << kSyncSchemaVersion
       << ",\"deviceId\":" << json::escape(snap.deviceId)
       << ",\"updatedAt\":" << snap.updatedAt
@@ -1959,6 +1961,7 @@ bool PortableSyncStore::saveConfig() const {
   const char *bk = config.backend == SyncBackend::Folder ? "folder" :
                    config.backend == SyncBackend::WebDAV ? "webdav" : "none";
   std::ostringstream out;
+  out.imbue(std::locale::classic());
   out << "{\"enabled\":" << (config.enabled ? "true" : "false")
       << ",\"backend\":" << json::escape(bk)
       << ",\"folderPath\":" << json::escape(config.folderPath)
@@ -1976,6 +1979,7 @@ bool PortableSyncStore::saveConfig() const {
 
 bool PortableSyncStore::saveState() const {
   std::ostringstream cout;
+  cout.imbue(std::locale::classic());
   cout << "{\"conflicts\":[";
   size_t lim = std::min(conflicts.size(), kMaxSyncConflicts);
   for (size_t i = 0; i < lim; ++i) {

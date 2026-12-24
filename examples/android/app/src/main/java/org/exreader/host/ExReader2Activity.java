@@ -1550,6 +1550,10 @@ public final class ExReader2Activity extends Activity
                 if (target.fixed()) {
                     candidateFixed = new FixedSession(target.id, path, fontBytes(), target.format, task);
                     int requested = Math.max(0, (int) Math.min(Integer.MAX_VALUE, target.position));
+                    long localFixedTs = prefs.getLong("v2_fixed_ts_" + target.id, 0L);
+                    if (selected.totalPages > 0 && selected.readingUpdatedAt > localFixedTs) {
+                        requested = Math.max(0, selected.page);
+                    }
                     if (requested >= candidateFixed.pageCount()) requested = candidateFixed.pageCount() - 1;
                     if (target.format == NativeLibrary.FORMAT_CBZ) {
                         comicWideCache.clear();
@@ -1565,13 +1569,42 @@ public final class ExReader2Activity extends Activity
                             requestedPrefs, pageTheme.forFormat(target.format));
                     int display = Math.max(selected.page, target.position > 0
                             ? (int) Math.min(Integer.MAX_VALUE, target.position) : 0);
-                    load = candidateReflow.restore(display, task);
+                    long localFlowTs = prefs.getLong("v2_flow_ts_" + target.id, 0L);
+                    if (selected.isFlow && selected.flowPart >= 0
+                            && selected.readingUpdatedAt > 0
+                            && selected.readingUpdatedAt >= localFlowTs) {
+                        try {
+                            load = candidateReflow.seekFlowOffset(selected.flowPart,
+                                    selected.flowOffset, display, task);
+                        } catch (Exception syncedErr) {
+                            Log.w(TAG, "synced flow restore failed; falling back to local progress",
+                                    syncedErr);
+                            load = candidateReflow.restore(display, task);
+                            if (load != null && (load.snapshot.restoreNotice == null
+                                    || load.snapshot.restoreNotice.isEmpty())) {
+                                load.snapshot.restoreNotice = "同步的章节位置不可用，已使用本机记录打开";
+                            }
+                        }
+                    } else {
+                        load = candidateReflow.restore(display, task);
+                    }
                 } else {
                     candidateReflow = new ReflowSession(target.id, path, fontBytes(),
                             requestedPrefs, pageTheme.forFormat(target.format));
                     long seek = Math.max(0, target.position);
                     long[] progress = store.progress(target.id);
                     if (progress != null && progress.length >= 2 && progress[1] >= 0) seek = progress[1];
+                    long localFlowTs = prefs.getLong("v2_flow_ts_" + target.id, 0L);
+                    if (selected.isFlow && selected.flowPart == 0
+                            && selected.flowOffset >= 0
+                            && selected.readingUpdatedAt > 0
+                            && selected.readingUpdatedAt >= localFlowTs) {
+                        byte[] docText = candidateReflow.text();
+                        long docLen = docText == null ? 0L : docText.length;
+                        if (selected.flowOffset <= docLen) {
+                            seek = selected.flowOffset;
+                        }
+                    }
                     if (seek > Integer.MAX_VALUE) throw new IOException("阅读位置超出范围");
                     load = candidateReflow.seek(seek, task);
                 }
@@ -1720,12 +1753,20 @@ public final class ExReader2Activity extends Activity
         }
         List<ReaderView.RangeMark> marks = new ArrayList<>();
         for (ExReader2Core.Annotation annotation : snapshot.annotationsFor(activeBookKey)) {
-            if ((annotation.kind == ExReader2Core.KIND_HIGHLIGHT
-                    || annotation.kind == ExReader2Core.KIND_NOTE)
-                    && annotation.end > annotation.start) {
+            if (annotation.kind != ExReader2Core.KIND_HIGHLIGHT
+                    && annotation.kind != ExReader2Core.KIND_NOTE) {
+                continue;
+            }
+            if (current.bounded && annotation.isFlow && annotation.part >= 0
+                    && annotation.part != current.part) {
+                continue;
+            }
+            long start = annotation.isFlow ? annotation.effectiveFlowStart() : annotation.start;
+            long end = annotation.isFlow ? annotation.effectiveFlowEnd() : annotation.end;
+            if (end > start) {
                 int color = ExReader2Core.COLOR_RGB[Math.max(0,
                         Math.min(ExReader2Core.COLOR_RGB.length - 1, annotation.color))];
-                marks.add(new ReaderView.RangeMark(annotation.start, annotation.end, color,
+                marks.add(new ReaderView.RangeMark(start, end, color,
                         current.fixed ? annotation.page : -1));
             }
         }
@@ -1807,6 +1848,7 @@ public final class ExReader2Activity extends Activity
         long now = System.currentTimeMillis();
         if (page.fixed) {
             store.setPosition(page.bookId, page.index);
+            prefs.edit().putLong("v2_fixed_ts_" + page.bookId, now).apply();
             int total = Math.max(0, page.pageCount);
             int permille = total > 0 ? (int) Math.min(1000L, (long) (page.index + 1) * 1000L / total) : 0;
             boolean finished = total > 1 && page.index + 1 >= total;
@@ -1816,15 +1858,22 @@ public final class ExReader2Activity extends Activity
         } else if (page.bounded) {
             if (!page.preserveProgress) {
                 BoundedEpub.storeProgress(store.nativeLibrary(), page);
-                prefs.edit().putInt("v2_display_" + page.bookId, page.index).apply();
-            }
-            if (!core.updateProgress(sessionBookKey, page.index, 0, 0, false, now)) {
-                throw new IOException("无法保存阅读进度");
+                prefs.edit().putInt("v2_display_" + page.bookId, page.index)
+                        .putLong("v2_flow_ts_" + page.bookId, now).apply();
+                if (!core.updateFlowProgress(sessionBookKey, Math.max(0, page.part),
+                        Math.max(0L, page.start), page.index, 0, false, now)) {
+                    throw new IOException("无法保存流式阅读进度");
+                }
             }
         } else {
             store.saveProgress(page.bookId, page.start);
-            if (!core.updateProgress(sessionBookKey, page.index, 0, 0, false, now)) {
-                throw new IOException("无法保存阅读进度");
+            prefs.edit().putLong("v2_flow_ts_" + page.bookId, now).apply();
+            int permille = (page.text != null && page.text.length > 0)
+                    ? (int) Math.min(1000L, Math.max(0L, page.end * 1000L / page.text.length))
+                    : 0;
+            if (!core.updateFlowProgress(sessionBookKey, 0, Math.max(0L, page.start),
+                    page.index, permille, false, now)) {
+                throw new IOException("无法保存流式阅读进度");
             }
         }
     }
@@ -2255,6 +2304,31 @@ public final class ExReader2Activity extends Activity
                 }
                 final long[] sdkId = {0};
                 final String sdkComment = comment.isEmpty() ? safeClip(selection.text, 80) : comment;
+                String anchorPrefix = "", anchorSuffix = "", anchorChapter = "";
+                if (frame.bounded && frame.sourceKey != null && !frame.sourceKey.isEmpty()) {
+                    try {
+                        ReadingControl control = new ReadingControl(task, null,
+                                "annotation-anchor", false);
+                        ReadingCapture cap = NativeReadingSdk.capture(store, frame,
+                                selection.start, selection.end, fontBytes(), fontSize(),
+                                null, task, control);
+                        if (cap != null) {
+                            String p = cap.text(1), s = cap.text(2);
+                            if (p != null) anchorPrefix = p;
+                            if (s != null) anchorSuffix = s;
+                            if (cap.chapter != null) anchorChapter = cap.chapter;
+                        }
+                    } catch (Throwable ignored) {
+                        // Fall back to exact SDK byteStart/byteEnd when context capture is unavailable.
+                    }
+                }
+                final String fPrefix = anchorPrefix, fSuffix = anchorSuffix, fChapter = anchorChapter;
+                final boolean isFlow = !frame.fixed;
+                final int part = frame.fixed ? -1 : (frame.bounded ? Math.max(0, frame.part) : 0);
+                final long byteStart = isFlow ? selection.start : 0L;
+                final long byteEnd = isFlow ? selection.end : 0L;
+                final long charStart = isFlow ? 0L : selection.start;
+                final long charEnd = isFlow ? 0L : selection.end;
                 task.commit(() -> {
                     if (frame.fixed) {
                         sdkId[0] = store.saveFixedNote(frame.bookId, 0, frame.index,
@@ -2262,8 +2336,13 @@ public final class ExReader2Activity extends Activity
                     } else if (frame.bounded) {
                         reflow.saveBoundedNote(0, selection.start, selection.end, sdkComment);
                         long best = 0;
+                        String partStr = Integer.toString(frame.part);
                         for (NativeLibrary.Note candidate : store.notes(frame.bookId)) {
-                            if (candidate.start == selection.start && candidate.end == selection.end) {
+                            boolean samePart = candidate.location == null
+                                    || candidate.location.length == 0
+                                    || partStr.equals(candidate.location[0]);
+                            if (samePart && candidate.start == selection.start
+                                    && candidate.end == selection.end) {
                                 best = Math.max(best, candidate.id);
                             }
                         }
@@ -2272,8 +2351,10 @@ public final class ExReader2Activity extends Activity
                         sdkId[0] = store.saveNote(frame.bookId, 0, selection.start, selection.end,
                                 sdkComment);
                     }
-                    core.addAnnotation(bookKey, kind, color, frame.index,
-                            selection.start, selection.end, quote, comment, sdkId[0],
+                    core.addAnnotationEx(bookKey, kind, color, frame.index, frame.index,
+                            selection.start, selection.end, isFlow, false, part,
+                            byteStart, byteEnd, charStart, charEnd, "", fChapter,
+                            fPrefix, fSuffix, quote, comment, sdkId[0],
                             System.currentTimeMillis());
                 });
                 ExReader2Core.Snapshot updated = core.snapshot();
@@ -2313,19 +2394,33 @@ public final class ExReader2Activity extends Activity
                 }
                 task.commit(() -> {
                     long sdkId = 0;
+                    boolean isFlow = !frame.fixed;
+                    int part = frame.fixed ? -1 : (frame.bounded ? Math.max(0, frame.part) : 0);
+                    String chapterLabel = "";
+                    if (!frame.fixed && frame.bounded && frame.boundedLocation != null
+                            && frame.boundedLocation.length >= 8
+                            && frame.boundedLocation[7] != null) {
+                        chapterLabel = frame.boundedLocation[7];
+                    }
                     if (!frame.fixed && frame.bounded && reflow != null) {
                         long start = frame.start;
                         long end = Math.max(frame.start + 1, frame.end);
                         reflow.saveBoundedNote(0, start, end, "书签");
+                        String partStr = Integer.toString(frame.part);
                         for (NativeLibrary.Note note : store.notes(frame.bookId)) {
-                            if (note.start == start && note.end == end) {
+                            boolean samePart = note.location == null || note.location.length == 0
+                                    || partStr.equals(note.location[0]);
+                            if (samePart && note.start == start && note.end == end) {
                                 sdkId = Math.max(sdkId, note.id);
                             }
                         }
                     }
-                    core.addAnnotation(bookKey, ExReader2Core.KIND_BOOKMARK, 0, frame.index,
-                            frame.fixed ? 0 : frame.start, frame.fixed ? 0 : frame.start,
-                            "", "", sdkId, System.currentTimeMillis());
+                    long off = frame.fixed ? 0L : Math.max(0L, frame.start);
+                    core.addAnnotationEx(bookKey, ExReader2Core.KIND_BOOKMARK, 0, frame.index,
+                            frame.index, off, off, isFlow, false, part,
+                            isFlow ? off : 0L, isFlow ? off : 0L, 0L, 0L,
+                            "", chapterLabel, "", "", "", chapterLabel, sdkId,
+                            System.currentTimeMillis());
                 });
                 ExReader2Core.Snapshot updated = core.snapshot();
                 snapshot = updated;
@@ -2370,10 +2465,21 @@ public final class ExReader2Activity extends Activity
                     worker.execute(() -> {
                         try {
                             task.check();
-                            task.commit(() -> core.addAnnotation(bookKey,
-                                    ExReader2Core.KIND_PAGE_NOTE, 0, frame.index,
-                                    frame.fixed ? 0 : frame.start, frame.fixed ? 0 : frame.start,
-                                    "", note, 0, System.currentTimeMillis()));
+                            task.commit(() -> {
+                                boolean isFlow = !frame.fixed;
+                                int part = frame.fixed ? -1 : (frame.bounded ? Math.max(0, frame.part) : 0);
+                                long off = frame.fixed ? 0L : Math.max(0L, frame.start);
+                                String chapterLabel = (frame.bounded && frame.boundedLocation != null
+                                        && frame.boundedLocation.length >= 8
+                                        && frame.boundedLocation[7] != null)
+                                        ? frame.boundedLocation[7] : "";
+                                core.addAnnotationEx(bookKey,
+                                        ExReader2Core.KIND_PAGE_NOTE, 0, frame.index, frame.index,
+                                        off, off, isFlow, false, part,
+                                        isFlow ? off : 0L, isFlow ? off : 0L, 0L, 0L,
+                                        "", chapterLabel, "", "", "", note, 0,
+                                        System.currentTimeMillis());
+                            });
                             ExReader2Core.Snapshot updated = core.snapshot();
                             snapshot = updated;
                             postUi(() -> {
@@ -2481,13 +2587,30 @@ public final class ExReader2Activity extends Activity
 
     private String annotationRow(ExReader2Core.Annotation item) {
         StringBuilder row = new StringBuilder();
-        row.append("[").append(item.kindLabel()).append("] 第 ").append(item.page + 1).append(" 页");
+        row.append("[").append(item.kindLabel()).append("] ");
+        if (item.isFlow && item.part >= 0) {
+            if (!item.chapter.isEmpty()) {
+                row.append(ReaderView.clip(item.chapter, 24));
+            } else {
+                row.append("第 ").append(item.part + 1).append(" 章");
+            }
+            if (item.page > 0) row.append(" · 第 ").append(item.page + 1).append(" 页");
+        } else {
+            row.append("第 ").append(item.page + 1).append(" 页");
+        }
         if (item.kind == ExReader2Core.KIND_HIGHLIGHT || item.kind == ExReader2Core.KIND_NOTE) {
             row.append(" · ").append(ExReader2Core.COLOR_NAMES[Math.max(0,
                     Math.min(ExReader2Core.COLOR_NAMES.length - 1, item.color))]);
         }
-        if (!item.quote.isEmpty()) row.append("\n“").append(ReaderView.clip(item.quote.replace('\n', ' '), 72)).append("”");
-        if (!item.note.isEmpty()) row.append("\n").append(ReaderView.clip(item.note.replace('\n', ' '), 96));
+        if (item.quoteRedacted) {
+            row.append(" · （摘录已脱敏）");
+        } else if (!item.quote.isEmpty()) {
+            row.append("\n“").append(ReaderView.clip(item.quote.replace('\n', ' '), 72)).append("”");
+        }
+        if (!item.note.isEmpty() && !(item.kind == ExReader2Core.KIND_BOOKMARK
+                && item.note.equals(item.chapter))) {
+            row.append("\n").append(ReaderView.clip(item.note.replace('\n', ' '), 96));
+        }
         return row.toString();
     }
 
@@ -2543,23 +2666,47 @@ public final class ExReader2Activity extends Activity
                 }
             } else if (currentBounded) {
                 NativeLibrary.Note found = null;
-                for (NativeLibrary.Note note : store.notes(sdk.id)) {
-                    if (item.sdkNoteId > 0 && note.id == item.sdkNoteId) found = note;
-                    else if (item.sdkNoteId == 0 && note.start <= item.start && note.end >= item.end)
-                        found = note;
+                if (item.sdkNoteId > 0) {
+                    for (NativeLibrary.Note note : store.notes(sdk.id)) {
+                        if (note.id == item.sdkNoteId) { found = note; break; }
+                    }
                 }
-                if (found == null) throw new IOException("该位置在当前 EPUB 章节中不可用");
-                load = reflow.seek(found, task);
-                if (load != null) {
-                    load.snapshot.highlightStart = found.start;
-                    load.snapshot.highlightEnd = found.end;
+                if (found != null) {
+                    load = reflow.seek(found, task);
+                    if (load != null && (item.kind == ExReader2Core.KIND_HIGHLIGHT
+                            || item.kind == ExReader2Core.KIND_NOTE)) {
+                        load.snapshot.highlightStart = found.start;
+                        load.snapshot.highlightEnd = found.end;
+                    }
+                } else if (item.isFlow && item.part >= 0) {
+                    boolean wantHighlight = item.kind == ExReader2Core.KIND_HIGHLIGHT
+                            || item.kind == ExReader2Core.KIND_NOTE;
+                    load = reflow.seekFlowLocation(item.part, item.effectiveFlowStart(),
+                            item.effectiveFlowEnd(), item.quoteRedacted ? null : item.quote,
+                            item.prefix, item.suffix, item.chapter, wantHighlight, 0, task);
+                } else {
+                    for (NativeLibrary.Note note : store.notes(sdk.id)) {
+                        if (note.start == item.start && note.end == item.end) {
+                            found = note;
+                            break;
+                        }
+                    }
+                    if (found == null) throw new IOException("该位置在当前 EPUB 章节中不可用");
+                    load = reflow.seek(found, task);
+                    if (load != null && (item.kind == ExReader2Core.KIND_HIGHLIGHT
+                            || item.kind == ExReader2Core.KIND_NOTE)) {
+                        load.snapshot.highlightStart = found.start;
+                        load.snapshot.highlightEnd = found.end;
+                    }
                 }
             } else {
-                load = reflow.seek(item.start, task);
+                long targetStart = item.isFlow ? item.effectiveFlowStart() : item.start;
+                long targetEnd = item.isFlow ? item.effectiveFlowEnd() : item.end;
+                load = reflow.seek(targetStart, task);
                 if (load != null && (item.kind == ExReader2Core.KIND_HIGHLIGHT
                         || item.kind == ExReader2Core.KIND_NOTE)) {
-                    load.snapshot.highlightStart = item.start;
-                    load.snapshot.highlightEnd = item.end;
+                    load.snapshot.highlightStart = targetStart;
+                    load.snapshot.highlightEnd = targetEnd;
                 }
             }
             if (load == null) throw new IOException("记录位置不可用");
@@ -3058,10 +3205,12 @@ public final class ExReader2Activity extends Activity
     }
 
     private void showBookInfoDialog(final ExReader2Core.Book book) {
+        ScrollView scroll = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = V2Ui.dp(this, 20f);
         box.setPadding(pad, V2Ui.dp(this, 8f), pad, 0);
+        scroll.addView(box);
         TextView labels = new TextView(this);
         labels.setText("书名");
         labels.setTextSize(12f);
@@ -3083,6 +3232,42 @@ public final class ExReader2Activity extends Activity
         author.setSingleLine(true);
         author.setFilters(new InputFilter[]{new InputFilter.LengthFilter(128)});
         box.addView(author);
+        TextView seriesLabel = new TextView(this);
+        seriesLabel.setText("系列 / 卷号（可选）");
+        seriesLabel.setTextSize(12f);
+        seriesLabel.setTextColor(DIALOG_MUTED);
+        seriesLabel.setPadding(0, V2Ui.dp(this, 8f), 0, 0);
+        box.addView(seriesLabel);
+        LinearLayout seriesRow = new LinearLayout(this);
+        seriesRow.setOrientation(LinearLayout.HORIZONTAL);
+        final EditText series = new EditText(this);
+        series.setHint("系列名称");
+        series.setText(book.series == null ? "" : book.series);
+        series.setSingleLine(true);
+        series.setFilters(new InputFilter[]{new InputFilter.LengthFilter(128)});
+        final EditText seriesIndex = new EditText(this);
+        seriesIndex.setHint("卷号");
+        seriesIndex.setInputType(InputType.TYPE_CLASS_NUMBER);
+        seriesIndex.setSingleLine(true);
+        seriesIndex.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
+        if (book.seriesIndex > 0) seriesIndex.setText(Integer.toString(book.seriesIndex));
+        seriesRow.addView(series, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 3f));
+        seriesRow.addView(seriesIndex, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(seriesRow);
+        TextView tagsLabel = new TextView(this);
+        tagsLabel.setText("标签（用逗号或顿号分隔，可选）");
+        tagsLabel.setTextSize(12f);
+        tagsLabel.setTextColor(DIALOG_MUTED);
+        tagsLabel.setPadding(0, V2Ui.dp(this, 8f), 0, 0);
+        box.addView(tagsLabel);
+        final EditText tagsInput = new EditText(this);
+        tagsInput.setHint("例如：科幻、收藏");
+        tagsInput.setText(book.tagsCsv());
+        tagsInput.setSingleLine(true);
+        tagsInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(256)});
+        box.addView(tagsInput);
         TextView info = new TextView(this);
         String bytes = book.bytes >= 1048576
                 ? String.format(Locale.ROOT, "%.1f MiB", book.bytes / 1048576.0)
@@ -3094,10 +3279,27 @@ public final class ExReader2Activity extends Activity
         info.setPadding(0, V2Ui.dp(this, 12f), 0, 0);
         box.addView(info);
         new AlertDialog.Builder(this).setTitle("书籍信息")
-                .setView(box)
+                .setView(scroll)
                 .setPositiveButton("保存", (dialog, which) -> {
                     final String newTitle = title.getText().toString().trim();
                     final String newAuthor = author.getText().toString().trim();
+                    final String newSeries = series.getText().toString().trim();
+                    int parsedIndex = 0;
+                    String idxText = seriesIndex.getText().toString().trim();
+                    if (!idxText.isEmpty()) {
+                        try { parsedIndex = Math.max(0, Math.min(9999, Integer.parseInt(idxText))); }
+                        catch (NumberFormatException ignored) { parsedIndex = 0; }
+                    }
+                    final int newSeriesIndex = parsedIndex;
+                    String rawTags = tagsInput.getText().toString().trim();
+                    List<String> tagList = new ArrayList<>();
+                    if (!rawTags.isEmpty()) {
+                        for (String part : rawTags.split("[,，、;；]")) {
+                            String trimmed = part.trim();
+                            if (!trimmed.isEmpty()) tagList.add(trimmed);
+                        }
+                    }
+                    final String[] newTags = tagList.toArray(new String[0]);
                     if (newTitle.isEmpty()) {
                         setGlobalStatus("书名不能为空");
                         return;
@@ -3105,7 +3307,8 @@ public final class ExReader2Activity extends Activity
                     if (worker == null || core == null) return;
                     worker.execute(() -> {
                         try {
-                            if (!core.updateBookMeta(book.key, newTitle, newAuthor))
+                            if (!core.updateBookDetails(book.key, newTitle, newAuthor, newSeries,
+                                    newSeriesIndex, newTags, true, System.currentTimeMillis()))
                                 throw new IOException("书籍已不在书架");
                             ExReader2Core.Snapshot updated = core.snapshot();
                             snapshot = updated;

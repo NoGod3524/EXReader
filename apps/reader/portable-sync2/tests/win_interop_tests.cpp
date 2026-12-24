@@ -224,15 +224,38 @@ int main() {
 
     expect(mobData.findBook(pdfKey)->title == "Windows 原生书名", "Mobile got Windows title");
     expect(mobData.findBook(pdfKey)->favorite, "Mobile got Windows favorite");
-    expect(mobData.findBook(pdfKey)->page == 4 && mobData.findBook(pdfKey)->totalPages == 20,
-           "Mobile got Windows progress");
+    expect(mobData.findBook(pdfKey)->series == "EXReader 系列" &&
+               mobData.findBook(pdfKey)->seriesIndex == 3 &&
+               mobData.findBook(pdfKey)->tags.size() == 3,
+           "Mobile DataStore applied Windows series/seriesIndex/tags");
+    expect(mobData.findBook(pdfKey)->page == 4 && mobData.findBook(pdfKey)->totalPages == 20 &&
+               mobData.findBook(pdfKey)->rotation == 1 &&
+               std::fabs(mobData.findBook(pdfKey)->fraction - 0.375f) < 1e-4f &&
+               std::fabs(mobData.findBook(pdfKey)->ratio - 1.5f) < 1e-4f &&
+               std::fabs(mobData.findBook(pdfKey)->pan - 0.25f) < 1e-4f &&
+               mobData.findBook(pdfKey)->zoomMode == 2,
+           "Mobile DataStore applied Windows progress and fixed view fields");
     expect(mobData.findAnnotation("win-cross-note") != nullptr &&
-               mobData.findAnnotation("win-cross-note")->note == "Windows 批注 😀",
-           "Mobile got Windows emoji note");
+               mobData.findAnnotation("win-cross-note")->note == "Windows 批注 😀" &&
+               mobData.findAnnotation("win-cross-note")->spans.size() == 2 &&
+               mobData.findAnnotation("win-cross-note")->pageLabel == "5" &&
+               mobData.findAnnotation("win-cross-note")->chapter == "第一章" &&
+               mobData.findAnnotation("win-cross-note")->prefix == "前文" &&
+               mobData.findAnnotation("win-cross-note")->suffix == "后文",
+           "Mobile DataStore applied Windows emoji note, spans, pageLabel, chapter, context");
     expect(mobData.findAnnotation("win-redacted-note") != nullptr &&
+               mobData.findAnnotation("win-redacted-note")->quoteRedacted &&
                mobData.findAnnotation("win-redacted-note")->quote.empty(),
-           "Mobile respected Windows redaction");
+           "Mobile respected and persisted Windows quoteRedacted flag");
     expect(mobData.books().size() == 1, "Mobile did not create phantom EPUB book");
+    expect(mobData.save(), "Mobile DataStore saved");
+    exreader2::DataStore mobReload(mobDataDir);
+    expect(mobReload.load() &&
+               mobReload.findBook(pdfKey)->series == "EXReader 系列" &&
+               mobReload.findBook(pdfKey)->rotation == 1 &&
+               mobReload.findAnnotation("win-cross-note")->spans.size() == 2 &&
+               mobReload.findAnnotation("win-redacted-note")->quoteRedacted,
+           "Windows fields persist across Mobile DataStore reload");
 
     // 3. Mobile edits progress, adds note + bookmark, makes conflicting edit, pushes back.
     mobData.updateProgress(pdfKey, 8, 20, 450, false, 20000);

@@ -37,16 +37,19 @@ DataStoreDraft captureDataStoreDraft(const DataStore &store,
                                      const std::set<std::string> &redactedAnnotationIds = {},
                                      const std::set<std::string> &editedMetaBookKeys = {});
 
-// Builds an outgoing Windows-v2 SyncSnapshot from a DataStoreDraft while preserving all
-// Windows-only fields present in baseline (rotation, fraction, ratio, pan, zoom, flow offsets,
-// flow bookmarks, series, tags, metaEdited, spans, rects, prefix, suffix, pageLabel, chapter,
-// and sticky quoteRedacted). Never creates tombstones for remote-only books absent from draft.
+// Builds an outgoing Windows-v2 SyncSnapshot from a DataStoreDraft, mapping all shared
+// fields directly from DataStore (fixed view params, flow chapter offsets, flow/fixed
+// bookmarks, series/seriesIndex/tags/metaEdited, spans/rects/context/pageLabel/chapter,
+// sticky quoteRedacted, and true local edit timestamps) while preserving baseline fields
+// for unmigrated or remote-only books. Never creates tombstones for remote-only books.
 SyncSnapshot buildSnapshotFromDataStoreDraft(const DataStoreDraft &draft,
                                              const SyncSnapshot &baseline,
                                              const std::string &deviceId);
 
-// Applies a merged Windows-v2 SyncSnapshot back onto DataStore while guarding any concurrent
-// local edits made between captureDataStoreDraft() and applySnapshotToDataStore().
+// Applies a merged Windows-v2 SyncSnapshot back onto DataStore (including fixed view params,
+// flow chapter offsets, flow/fixed bookmarks, series/seriesIndex/tags/metaEdited, spans/rects,
+// context, pageLabel, chapter, and sticky quoteRedacted) while guarding any concurrent local
+// edits made between captureDataStoreDraft() and applySnapshotToDataStore().
 // Never creates phantom books for remote-only entries not present locally.
 DataStoreApplyReport applySnapshotToDataStore(DataStore &store,
                                               const SyncSnapshot &merged,

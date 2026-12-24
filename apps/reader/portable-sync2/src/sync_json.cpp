@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "sync_json.hpp"
 #include "../include/exreader2/portable_sync.h"
-#include <charconv>
 #include <cmath>
-#include <cstdlib>
 #include <limits>
 #include <unordered_set>
 
@@ -30,6 +28,170 @@ void appendCodePoint(std::string &out, uint32_t cp) {
     out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3fu)));
     out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
   }
+}
+
+// Strict, locale-independent exact decimal uint64_t parser (no <charconv>).
+bool parseUInt64Strict(const char *begin, const char *end, uint64_t &out) {
+  if (begin >= end) return false;
+  uint64_t v = 0;
+  constexpr uint64_t kMax = std::numeric_limits<uint64_t>::max();
+  for (const char *p = begin; p < end; ++p) {
+    if (*p < '0' || *p > '9') return false;
+    uint64_t d = static_cast<uint64_t>(*p - '0');
+    if (v > (kMax - d) / 10u) return false;
+    v = v * 10u + d;
+  }
+  out = v;
+  return true;
+}
+
+// Scales value by 10^exp10 using binary exponentiation (no locale, no <charconv>).
+long double scaleByPow10LD(long double value, int exp10) {
+  if (value == 0.0L || exp10 == 0) return value;
+  static constexpr long double kPow10Pos[] = {
+      1e1L, 1e2L, 1e4L, 1e8L, 1e16L, 1e32L, 1e64L, 1e128L, 1e256L};
+  auto applyStep = [](long double v, int step) -> long double {
+    if (step > 0) {
+      unsigned e = static_cast<unsigned>(step);
+      for (int i = 0; e != 0 && i < 9; ++i, e >>= 1) {
+        if (e & 1u) v *= kPow10Pos[i];
+      }
+      return v;
+    }
+    unsigned e = static_cast<unsigned>(-step);
+    for (int i = 0; e != 0 && i < 9; ++i, e >>= 1) {
+      if (e & 1u) v /= kPow10Pos[i];
+    }
+    return v;
+  };
+  while (exp10 > 256) {
+    value *= 1e256L;
+    if (!std::isfinite(value)) return value;
+    exp10 -= 256;
+  }
+  while (exp10 < -256) {
+    value /= 1e256L;
+    if (value == 0.0L) return value;
+    exp10 += 256;
+  }
+  return applyStep(value, exp10);
+}
+
+// Locale-independent RFC 8259 decimal-to-double parser (works on Android NDK & Apple libc++
+// where floating-point std::from_chars may be unavailable or deleted).
+// Precondition: [begin, end) already passed strict RFC 8259 number syntax validation.
+bool parseDoublePortable(const char *begin, const char *end, double &out) {
+  if (begin >= end) return false;
+  const char *p = begin;
+  bool neg = false;
+  if (*p == '-') {
+    neg = true;
+    ++p;
+  }
+  bool inFrac = false;
+  bool hasNonZero = false;
+  uint64_t mant = 0;
+  int sigDigits = 0;
+  int64_t adjustedBase = 0;
+  int64_t decimalShift = 0;
+  bool roundDigitSeen = false;
+  int roundDigit = 0;
+  bool stickyNonZero = false;
+
+  while (p < end && *p != 'e' && *p != 'E') {
+    char c = *p++;
+    if (c == '.') {
+      inFrac = true;
+      continue;
+    }
+    int d = c - '0';
+    if (!hasNonZero) {
+      if (d == 0) {
+        if (inFrac) {
+          --adjustedBase;
+          --decimalShift;
+        }
+        continue;
+      }
+      hasNonZero = true;
+      if (inFrac) {
+        --adjustedBase;
+        --decimalShift;
+      }
+      mant = static_cast<uint64_t>(d);
+      sigDigits = 1;
+      continue;
+    }
+    if (!inFrac) ++adjustedBase;
+    if (sigDigits < 18) {
+      mant = mant * 10u + static_cast<uint64_t>(d);
+      ++sigDigits;
+      if (inFrac) --decimalShift;
+    } else {
+      if (!inFrac) ++decimalShift;
+      if (!roundDigitSeen) {
+        roundDigitSeen = true;
+        roundDigit = d;
+      } else if (d != 0) {
+        stickyNonZero = true;
+      }
+    }
+  }
+
+  int64_t expVal = 0;
+  if (p < end && (*p == 'e' || *p == 'E')) {
+    ++p;
+    bool expNeg = false;
+    if (p < end && (*p == '+' || *p == '-')) {
+      expNeg = (*p == '-');
+      ++p;
+    }
+    while (p < end) {
+      int d = *p++ - '0';
+      if (expVal < 100000000LL) {
+        expVal = expVal * 10 + d;
+      }
+    }
+    if (expNeg) expVal = -expVal;
+  }
+
+  if (!hasNonZero) {
+    out = neg ? -0.0 : 0.0;
+    return true;
+  }
+
+  int64_t adjustedExp = adjustedBase + expVal;
+  if (adjustedExp > 308) return false;
+  if (adjustedExp < -325) {
+    out = neg ? -0.0 : 0.0;
+    return true;
+  }
+
+  if (roundDigitSeen && (roundDigit > 5 || (roundDigit == 5 && (stickyNonZero || (mant & 1u))))) {
+    ++mant;
+    if (mant == 1000000000000000000ULL) {
+      mant = 100000000000000000ULL;
+      ++decimalShift;
+      ++adjustedExp;
+      if (adjustedExp > 308) return false;
+    }
+  }
+
+  int64_t mantExp10 = decimalShift + expVal;
+  static constexpr double kPow10Exact[23] = {
+      1.0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+      1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+  double d = 0.0;
+  if (!roundDigitSeen && mant <= 9007199254740991ULL && mantExp10 >= -22 && mantExp10 <= 22) {
+    d = (mantExp10 >= 0) ? (static_cast<double>(mant) * kPow10Exact[mantExp10])
+                         : (static_cast<double>(mant) / kPow10Exact[-mantExp10]);
+  } else {
+    long double ld = scaleByPow10LD(static_cast<long double>(mant), static_cast<int>(mantExp10));
+    d = static_cast<double>(ld);
+  }
+  if (!std::isfinite(d)) return false;
+  out = neg ? -d : d;
+  return true;
 }
 
 class Parser {
@@ -180,30 +342,20 @@ class Parser {
     val.u64 = 0;
     if (!hasFracOrExp && !neg) {
       uint64_t parsed = 0;
-      auto res = std::from_chars(begin, end, parsed, 10);
-      if (res.ec == std::errc() && res.ptr == end) {
+      if (parseUInt64Strict(begin, end, parsed)) {
         val.isInteger = true;
         val.u64 = parsed;
         val.number = static_cast<double>(parsed);
         return true;
       }
     }
-    // Try locale-independent std::from_chars first; verify finiteness.
+    // Strictly locale-independent portable floating-point parse (no std::from_chars/strtod).
     double d = 0.0;
-    auto dres = std::from_chars(begin, end, d);
-    if (dres.ec == std::errc::result_out_of_range || !std::isfinite(d)) {
+    if (!parseDoublePortable(begin, end, d) || !std::isfinite(d)) {
       return fail("number out of range");
     }
-    if (dres.ec != std::errc() || dres.ptr != end) {
-      std::string token(begin, static_cast<size_t>(end - begin));
-      char *ep = nullptr;
-      d = std::strtod(token.c_str(), &ep);
-      if (ep != token.c_str() + token.size() || !std::isfinite(d)) {
-        return fail("number out of range");
-      }
-    }
     val.number = d;
-    if (!hasFracOrExp && neg && d == -0.0) {
+    if (!hasFracOrExp && neg && d == 0.0) {
       val.isNegative = false;
       val.isInteger = true;
       val.u64 = 0;
@@ -398,14 +550,67 @@ std::string escape(const std::string &utf8) {
 }
 
 std::string formatDouble(double value) {
-  if (!std::isfinite(value)) return "0";
-  if (value == 0.0) return "0";
-  char buf[64]{};
-  auto res = std::to_chars(buf, buf + sizeof(buf), value, std::chars_format::general, 9);
-  if (res.ec == std::errc()) {
-    return std::string(buf, static_cast<size_t>(res.ptr - buf));
+  if (!std::isfinite(value) || value == 0.0) return "0";
+  bool neg = value < 0.0;
+  long double absVal = neg ? -static_cast<long double>(value) : static_cast<long double>(value);
+  int exp10 = static_cast<int>(std::floor(std::log10(absVal)));
+  long double scaled = scaleByPow10LD(absVal, -exp10);
+  while (scaled >= 10.0L) {
+    scaled /= 10.0L;
+    ++exp10;
   }
-  return "0";
+  while (scaled < 1.0L) {
+    scaled *= 10.0L;
+    --exp10;
+  }
+  // 9 significant decimal digits matching std::chars_format::general, precision 9.
+  uint64_t rounded = static_cast<uint64_t>(std::llround(scaled * 100000000.0L));
+  if (rounded >= 1000000000ULL) {
+    rounded = 100000000ULL;
+    ++exp10;
+  }
+  char digits[9];
+  uint64_t tmp = rounded;
+  for (int i = 8; i >= 0; --i) {
+    digits[i] = static_cast<char>('0' + (tmp % 10u));
+    tmp /= 10u;
+  }
+  int len = 9;
+  while (len > 1 && digits[len - 1] == '0') --len;
+
+  std::string out;
+  out.reserve(24);
+  if (neg) out.push_back('-');
+  if (exp10 >= -4 && exp10 < 9) {
+    if (exp10 < 0) {
+      out += "0.";
+      out.append(static_cast<size_t>(-exp10 - 1), '0');
+      out.append(digits, static_cast<size_t>(len));
+    } else if (exp10 + 1 >= len) {
+      out.append(digits, static_cast<size_t>(len));
+      out.append(static_cast<size_t>(exp10 + 1 - len), '0');
+    } else {
+      out.append(digits, static_cast<size_t>(exp10 + 1));
+      out.push_back('.');
+      out.append(digits + exp10 + 1, static_cast<size_t>(len - (exp10 + 1)));
+    }
+  } else {
+    out.push_back(digits[0]);
+    if (len > 1) {
+      out.push_back('.');
+      out.append(digits + 1, static_cast<size_t>(len - 1));
+    }
+    out.push_back('e');
+    if (exp10 >= 0) {
+      out.push_back('+');
+    } else {
+      out.push_back('-');
+      exp10 = -exp10;
+    }
+    if (exp10 < 10) out.push_back('0');
+    out += std::to_string(exp10);
+  }
+  return out;
 }
 
 } // namespace exreader2::sync::json

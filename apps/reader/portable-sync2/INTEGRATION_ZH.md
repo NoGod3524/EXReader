@@ -41,22 +41,26 @@
 - `buildSnapshotFromDataStoreDraft(draft, baseline, deviceId)`：生成出站 Windows v2 快照，保留 `baseline` 中的全部 Windows 独有字段，且**不会**为本机不存在的远端书籍生成误删墓碑
 - `applySnapshotToDataStore(store, merged, preSyncDraft, includeHistory, nowMs)`：写回合并结果，自动保护同步期间的并发本地修改，且**不会**为远端独有书籍创建幽灵条目
 
-## 3. 可同步内容与当前限制
+## 3. 可同步内容与互通矩阵
 
-| 数据项 | Windows ↔ `portable-sync2` 协议层 | 与当前 `clients2::DataStore` 互通 | 说明 |
+| 数据项 | Windows ↔ `portable-sync2` 协议层 | 与 `clients2::DataStore` 双向互通 | 说明 |
 | --- | --- | --- | --- |
 | 书籍内容 ID（SHA-256） | ✅ 完全一致 | ✅ 映射 `<format>:<sha>` ↔ `sha256:<sha>` | 需宿主按文件内容计算 SHA-256 |
-| 固定页阅读进度（`page` / `pages`） | ✅ | ✅ | 受 `saveHistory` / `includeHistory` 控制 |
-| 固定页视图参数（`rotation`/`fraction`/`ratio`/`pan`/`zoom`） | ✅ | ⚠️ 仅保留在 `sync_snapshot.json` | `DataStore` 暂无对应字段，回写时不会覆盖 Windows 值 |
-| 流式阅读进度与书签（`flowPart`/`flowOffset`/`flowMarks`） | ✅ | ⚠️ 仅保留在 `sync_snapshot.json` | `DataStore` 暂无对应字段，需后续扩展 |
-| 固定页书签（`fixedMarks` + 墓碑） | ✅ | ✅ 映射为 `AnnotationKind::Bookmark` | 支持增删同步，受 `saveHistory` 控制 |
-| 标题、作者、收藏（`favorite`） | ✅ | ✅ | 与 `saveHistory` 无关 |
-| 系列、卷号、标签、`metaEdited` | ✅ | ⚠️ 仅保留在 `sync_snapshot.json` | `DataStore` 暂无对应字段 |
+| 固定页阅读进度（`page` / `pages`） | ✅ | ✅ | 受 `saveHistory` / `includeHistory` 控制，使用真实 `readingUpdatedAt` |
+| 固定页视图参数（`rotation`/`fraction`/`ratio`/`pan`/`zoom`） | ✅ | ✅ | `client-state.json` 以整数微单位（`fractionMicros`/`ratioMicros`/`panMicros`）无损持久化，`DataStore` 提供 `updateFixedViewState` |
+| 流式阅读进度（`isFlow`/`flowPart`/`flowOffset`） | ✅ | ✅ | 精确章节索引 + UTF-8 字节偏移；Android 通过 `BoundedEpub.seekFlowOffset` 恢复位置；无有效 `readingUpdatedAt` 的旧书籍保留回退逻辑 |
+| 流式书签（`flowMarks` + 删除墓碑） | ✅ | ✅ 映射为 `AnnotationKind::Bookmark`（`isFlow=true, part>=0`） | 按 `<part>:<offset>` 匹配，保留书签标签与删除墓碑，受 `saveHistory` 控制 |
+| 固定页书签（`fixedMarks` + 墓碑） | ✅ | ✅ 映射为 `AnnotationKind::Bookmark`（`isFlow=false`） | 支持增删同步，受 `saveHistory` 控制 |
+| 标题、作者、收藏（`favorite`） | ✅ | ✅ | 与 `saveHistory` 无关，使用真实 `metaUpdatedAt` |
+| 系列、卷号、标签、`metaEdited` | ✅ | ✅ | `DataStore` 提供 `updateBookDetails`，并支持书架搜索匹配系列与标签；未编辑的新导入书籍不会覆盖远端已编辑元数据 |
 | 高亮 / 笔记 / 页面笔记（ID、颜色、正文、引用） | ✅ | ✅ | 颜色 `0..4` 一一对应；`Note` 导出为 `highlight` 保留正文 |
-| 跨章节多段 `spans` / `rects` / `prefix` / `suffix` / `chapter` / `pageLabel` | ✅ | ⚠️ 仅保留在 `sync_snapshot.json` | 移动端编辑正文不会破坏 Windows 原有定位信息 |
-| `quoteRedacted`（受限复制摘录脱敏） | ✅ | ⚠️ 需宿主传入 `redactedAnnotationIds` | `DataStore` 暂无持久化布尔字段；任一端标记后单向粘性脱敏 |
-| 冲突记录（`conflicts`）与删除墓碑 | ✅ | ✅ 持久化在 `sync_state.json` / `sync_snapshot.json` | 需后续 UI 展示冲突列表 |
-| `saveHistory == false` 退出历史同步 | ✅ | ✅ | 不上传/不合并 `reading` 与书签 |
+| 跨章节多段 `spans` / `rects` / `prefix` / `suffix` / `chapter` / `pageLabel` / `endPage` | ✅ | ✅ | 完整写入 `DataStore` 并在 `client-state.json` 以整数微单位持久化；Android 跳转优先按 SDK `nativeResolve` 匹配引用及上下文（区分章节内重复引用） |
+| `quoteRedacted`（受限复制摘录脱敏） | ✅ | ✅ | 已持久化到 `DataStore::Annotation::quoteRedacted`，单向粘性脱敏并清空 `quote`/`prefix`/`suffix`；兼容迁移旧版 `sync-local-meta.txt` |
+| 冲突记录（`conflicts`）与删除墓碑 | ✅ | ✅ 持久化在 `sync_state.json` / `sync_snapshot.json` | 保留败者文本与墓碑防复活 |
+| `saveHistory == false` 退出历史同步 | ✅ | ✅ | 不上传/不合并固定与流式 `reading`、固定书签与流式书签 |
+| 旧版 `client-state.json`（缺失新字段） | ✅ | ✅ | 自动按安全默认值加载迁移，不丢失既有书籍与批注 |
+
+> 注：对于 Android 尚未开放编辑 UI 的固定页旋转/缩放锚点（`rotation`/`fraction`/`pan`）或跨段几何 `spans`/`rects`，`DataStore` 会完整接收、持久化并在回写快照时原样保留，供 Windows 与后续 Apple 端无损互通。
 
 ## 4. Android (JNI) / Apple (ObjC++) 接入要点与常见问题
 

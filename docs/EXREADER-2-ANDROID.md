@@ -16,7 +16,8 @@
 - 统计：本地聚合今日/累计/最近 7 天/翻页/连续天数/达标与每日目标、7 日柱状图、Markdown/JSON 导出、清空；统计不含正文、批注、搜索词或路径。
 - 同步与隐私：默认完全离线。跨设备阅读记录同步（`V2SyncDialog` / `V2DavTransport` / `V2SyncCredentials`）直连可移植 C++20 `apps/reader/portable-sync2` 核心，兼容 Windows Desktop 2.0 设备快照协议（`schema = 2`）：
   - 需明确勾选同意后才启用；非回环端点强制 HTTPS、禁用重定向/代理/Cookie/自动重试，凭据严格绑定 `(endpoint, username)` 并经 Android Keystore（`CredentialStore`）保存或仅本次内存使用；
-  - 支持固定页进度与书签、元数据、高亮/笔记/页面笔记、删除墓碑、重复引用锚点、受限复制摘录单向粘性脱敏（`quoteRedacted`）、`saveHistory=false` 历史退出、并发编辑保护、取消、冲突保留与断开清除；Windows 独有字段（视图参数、流式位置与书签、系列/标签、多段 `spans`/`rects`/上下文）在基线 `sync_snapshot.json` 中无损保留；
+  - 支持固定页进度与视图参数（`rotation`/`fraction`/`ratio`/`pan`/`zoom`）、流式阅读位置与书签（`flowPart`/`flowOffset`/`flowMarks`）、元数据（`title`/`author`/`series`/`seriesIndex`/`tags`/`favorite`/`metaEdited`）、高亮/笔记/页面笔记、跨章节 `spans`/`rects`/上下文（`prefix`/`suffix`/`chapter`/`pageLabel`）、删除墓碑、重复引用锚点、受限复制摘录单向粘性脱敏（`quoteRedacted`）、`saveHistory=false` 历史退出、真实本地编辑时间戳、并发编辑保护、取消、冲突保留与断开清除；
+  - Android 端打开同步 EPUB 时通过 `BoundedEpub.seekFlowOffset` 恢复精确章节与 UTF-8 字节偏移，跳转批注/书签时通过 `BoundedEpub.seekFlowLocation` 优先调用 SDK `nativeResolve` 匹配引用及上下文（区分章节内重复引用），旧版无 `readingUpdatedAt` 的书籍自动回退原本地进度；书籍信息对话框支持编辑系列/卷号/标签；
   - 提供完全离线的 SAF 快照导出/导入与本地文件夹同步；旧版云盘书库/原件共享保持为独立可选入口（“旧版云盘书库（可选）”）。
   - 绝不上传书籍原文件、本地路径、文件名或密码；debug 构建的 `src/debug/res/xml/network_security_config.xml` 仅对 `127.0.0.1` / `localhost` 允许本地回环测试夹具，release 构建无此例外。
 - 无障碍与系统集成：ReaderView 原有虚拟文本节点；全屏沉浸模式；系统 TTS 朗读当前页；跟随系统深色。
@@ -68,6 +69,6 @@
 - 受保护/加密文档、扫描版 PDF 的 OCR、CBZ 文字搜索/选字、PDF/CBZ 整页主题重排：不支持；界面会给出中文说明。
 - 旧 `MainActivity` 的书架/设置不自动迁移到 2.0 书架；2.0 导入的书籍由 2.0 入口管理。
 - 同步为显式手动授权：支持 Windows 2.0 兼容的 HTTPS WebDAV 设备快照、本地文件夹同步与完全离线 SAF 快照导入/导出；CI 不连接真实云盘，仅验证本地 `127.0.0.1` 回环 WebDAV 夹具（含重定向与 XXE 拒绝）、双隔离档案文件夹互通、Windows 快照字段保留及离线对话框。
-- 受限复制摘录脱敏当前通过 `sync-local-meta.txt` 持久化 `quoteRedacted` ID 并清理本地 `quote`；流式位置/书签与 `spans`/`rects` 在基线中无损保留但当前 Android `clients2::DataStore` 尚无对应 UI 字段。
+- 受限复制摘录脱敏已直接持久化在 `clients2::DataStore`（`Annotation::quoteRedacted`）并兼容迁移旧版 `sync-local-meta.txt`；固定页视图参数（`rotation`/`fraction`/`pan`）与 `spans`/`rects` 已写入 `DataStore` 并在回写时无损保留，但 Android UI 暂不提供 PDF 旋转/自定义页眉标签编辑入口。
 - 朗读依赖设备系统 TTS 引擎；无引擎时给出“系统朗读引擎不可用”状态而不崩溃。
 - CI 仅验证 x86_64 模拟器运行；arm64 产物验证 ABI 打包与 native 库存在，真机运行需发布方签名后验证。

@@ -150,41 +150,81 @@ final class ExReader2Core implements AutoCloseable {
     }
 
     static final class Book {
-        final String key, sha256, title, author, format;
-        final long bytes, sdkId, addedAt, lastOpenedAt;
-        final boolean favorite, finished;
-        final int page, totalPages, progressPermille;
+        final String key, sha256, title, author, series, format;
+        final int seriesIndex;
+        final List<String> tags;
+        final long bytes, sdkId, addedAt, lastOpenedAt, metaUpdatedAt, readingUpdatedAt;
+        final boolean favorite, metaEdited, finished, isFlow;
+        final int page, totalPages, progressPermille, flowPart, rotation, zoomMode;
+        final long flowOffset;
+        final float fraction, ratio, pan;
 
         Book(JSONObject source) {
             key = source.optString("key");
             sha256 = source.optString("sha256");
             title = source.optString("title");
             author = source.optString("author");
+            series = source.optString("series");
+            seriesIndex = source.optInt("seriesIndex", 0);
+            List<String> loadedTags = new ArrayList<>();
+            JSONArray tagArr = source.optJSONArray("tags");
+            if (tagArr != null) {
+                for (int i = 0; i < tagArr.length(); i++) {
+                    String tag = tagArr.optString(i, "");
+                    if (!tag.isEmpty()) loadedTags.add(tag);
+                }
+            }
+            tags = loadedTags;
             format = source.optString("format");
             bytes = source.optLong("bytes");
             sdkId = source.optLong("sdkId");
             favorite = source.optBoolean("favorite");
+            metaEdited = source.optBoolean("metaEdited");
+            metaUpdatedAt = source.optLong("metaUpdatedAt");
             addedAt = source.optLong("addedAt");
             lastOpenedAt = source.optLong("lastOpenedAt");
             page = source.optInt("page");
             totalPages = source.optInt("totalPages");
             progressPermille = source.optInt("progressPermille");
             finished = source.optBoolean("finished");
+            isFlow = source.optBoolean("isFlow");
+            flowPart = source.optInt("flowPart", -1);
+            flowOffset = source.optLong("flowOffset", 0L);
+            rotation = source.optInt("rotation", 0);
+            fraction = (float) (source.optLong("fractionMicros", 500000L) / 1_000_000.0);
+            ratio = (float) (source.optLong("ratioMicros", 1_000_000L) / 1_000_000.0);
+            pan = (float) (source.optLong("panMicros", 500000L) / 1_000_000.0);
+            zoomMode = source.optInt("zoomMode", 1);
+            readingUpdatedAt = source.optLong("readingUpdatedAt");
+        }
+
+        String tagsCsv() {
+            StringBuilder out = new StringBuilder();
+            for (String tag : tags) {
+                if (out.length() > 0) out.append("、");
+                out.append(tag);
+            }
+            return out.toString();
         }
 
         String progressLabel() {
             if (finished) return "已读完";
-            if (lastOpenedAt == 0 && page == 0 && progressPermille == 0) return "未开始";
-            if (!finished && progressPermille == 0 && lastOpenedAt > 0) return "阅读中";
+            if (lastOpenedAt == 0 && page == 0 && progressPermille == 0
+                    && !(isFlow && flowPart >= 0)) return "未开始";
+            if (!finished && progressPermille == 0 && (lastOpenedAt > 0 || (isFlow && flowPart >= 0)))
+                return "阅读中";
             int percent = Math.max(0, Math.min(100, Math.round(progressPermille / 10f)));
             return "已读 " + percent + "%";
         }
     }
 
     static final class Annotation {
-        final String id, bookKey, quote, note;
-        final int kind, color, page;
-        final long start, end, sdkNoteId, createdAt, updatedAt;
+        final String id, bookKey, pageLabel, chapter, prefix, suffix, quote, note;
+        final int kind, color, page, endPage, part;
+        final boolean isFlow, quoteRedacted;
+        final long start, end, byteStart, byteEnd, charStart, charEnd;
+        final long sdkNoteId, createdAt, updatedAt;
+        final int spanCount;
 
         Annotation(JSONObject source) {
             id = source.optString("id");
@@ -192,13 +232,41 @@ final class ExReader2Core implements AutoCloseable {
             kind = source.optInt("kind");
             color = source.optInt("color");
             page = source.optInt("page");
+            endPage = source.optInt("endPage", page);
             start = source.optLong("start");
             end = source.optLong("end");
-            quote = source.optString("quote");
+            isFlow = source.optBoolean("isFlow");
+            quoteRedacted = source.optBoolean("quoteRedacted");
+            part = source.optInt("part", -1);
+            byteStart = source.optLong("byteStart");
+            byteEnd = source.optLong("byteEnd");
+            charStart = source.optLong("charStart");
+            charEnd = source.optLong("charEnd");
+            pageLabel = source.optString("pageLabel");
+            chapter = source.optString("chapter");
+            prefix = quoteRedacted ? "" : source.optString("prefix");
+            suffix = quoteRedacted ? "" : source.optString("suffix");
+            quote = quoteRedacted ? "" : source.optString("quote");
             note = source.optString("note");
             sdkNoteId = source.optLong("sdkNoteId");
             createdAt = source.optLong("createdAt");
             updatedAt = source.optLong("updatedAt");
+            JSONArray spansArr = source.optJSONArray("spans");
+            spanCount = spansArr == null ? 0 : spansArr.length();
+        }
+
+        boolean isFlowBookmark() {
+            return kind == KIND_BOOKMARK && isFlow && part >= 0;
+        }
+
+        long effectiveFlowStart() {
+            return byteStart > 0 ? byteStart : Math.max(0L, start);
+        }
+
+        long effectiveFlowEnd() {
+            long s = effectiveFlowStart();
+            long e = byteEnd > 0 ? byteEnd : Math.max(s, end);
+            return Math.max(s, e);
         }
 
         String kindLabel() {
@@ -462,15 +530,48 @@ final class ExReader2Core implements AutoCloseable {
         return nativeUpdateBookMeta(checked(), key, title, author);
     }
 
+    synchronized boolean updateBookDetails(String key, String title, String author, String series,
+                                           int seriesIndex, String[] tags, boolean metaEdited,
+                                           long nowMs) {
+        return nativeUpdateBookDetails(checked(), key, title, author == null ? "" : author,
+                series == null ? "" : series, seriesIndex,
+                tags == null ? new String[0] : tags, metaEdited, nowMs);
+    }
+
     synchronized boolean updateProgress(String key, int page, int totalPages, int permille,
                                         boolean finished, long nowMs) {
         return nativeUpdateProgress(checked(), key, page, totalPages, permille, finished, nowMs);
+    }
+
+    synchronized boolean updateFlowProgress(String key, int part, long offset, int displayPage,
+                                            int permille, boolean finished, long nowMs) {
+        return nativeUpdateFlowProgress(checked(), key, part, offset, displayPage, permille,
+                finished, nowMs);
+    }
+
+    synchronized boolean updateFixedViewState(String key, int rotation, float fraction,
+                                              float ratio, float pan, int zoomMode, long nowMs) {
+        return nativeUpdateFixedViewState(checked(), key, rotation, fraction, ratio, pan,
+                zoomMode, nowMs);
     }
 
     synchronized String addAnnotation(String bookKey, int kind, int color, int page, long start,
                                       long end, String quote, String note, long sdkNoteId,
                                       long nowMs) {
         return nativeAddAnnotation(checked(), bookKey, kind, color, page, start, end,
+                quote == null ? "" : quote, note == null ? "" : note, sdkNoteId, nowMs);
+    }
+
+    synchronized String addAnnotationEx(String bookKey, int kind, int color, int page, int endPage,
+                                        long start, long end, boolean isFlow, boolean quoteRedacted,
+                                        int part, long byteStart, long byteEnd, long charStart,
+                                        long charEnd, String pageLabel, String chapter,
+                                        String prefix, String suffix, String quote, String note,
+                                        long sdkNoteId, long nowMs) {
+        return nativeAddAnnotationEx(checked(), bookKey, kind, color, page, endPage, start, end,
+                isFlow, quoteRedacted, part, byteStart, byteEnd, charStart, charEnd,
+                pageLabel == null ? "" : pageLabel, chapter == null ? "" : chapter,
+                prefix == null ? "" : prefix, suffix == null ? "" : suffix,
                 quote == null ? "" : quote, note == null ? "" : note, sdkNoteId, nowMs);
     }
 
@@ -673,11 +774,23 @@ final class ExReader2Core implements AutoCloseable {
     private static native boolean nativeSetFavorite(long handle, String key, boolean favorite);
     private static native boolean nativeUpdateBookMeta(long handle, String key, String title,
             String author);
+    private static native boolean nativeUpdateBookDetails(long handle, String key, String title,
+            String author, String series, int seriesIndex, String[] tags, boolean metaEdited,
+            long nowMs);
     private static native boolean nativeUpdateProgress(long handle, String key, int page,
             int totalPages, int progressPermille, boolean finished, long nowMs);
+    private static native boolean nativeUpdateFlowProgress(long handle, String key, int part,
+            long offset, int displayPage, int progressPermille, boolean finished, long nowMs);
+    private static native boolean nativeUpdateFixedViewState(long handle, String key, int rotation,
+            float fraction, float ratio, float pan, int zoomMode, long nowMs);
     private static native String nativeAddAnnotation(long handle, String bookKey, int kind,
             int color, int page, long start, long end, String quote, String note,
             long sdkNoteId, long nowMs);
+    private static native String nativeAddAnnotationEx(long handle, String bookKey, int kind,
+            int color, int page, int endPage, long start, long end, boolean isFlow,
+            boolean quoteRedacted, int part, long byteStart, long byteEnd, long charStart,
+            long charEnd, String pageLabel, String chapter, String prefix, String suffix,
+            String quote, String note, long sdkNoteId, long nowMs);
     private static native boolean nativeUpdateAnnotation(long handle, String id, int color,
             String note, long nowMs);
     private static native boolean nativeRemoveAnnotation(long handle, String id);

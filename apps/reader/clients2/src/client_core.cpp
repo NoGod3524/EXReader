@@ -215,35 +215,123 @@ std::string dateKeyFromIndex(int64_t index) {
   return formatDateKey(civil[0], civil[1], civil[2]);
 }
 
+int64_t floatToMicros(float value, float minV, float maxV) {
+  if (!std::isfinite(value)) value = minV;
+  float clamped = std::clamp(value, minV, maxV);
+  return static_cast<int64_t>(std::llround(static_cast<double>(clamped) * 1000000.0));
+}
+
+float microsToFloat(int64_t micros, float minV, float maxV) {
+  double value = static_cast<double>(micros) / 1000000.0;
+  if (!std::isfinite(value)) return minV;
+  return std::clamp(static_cast<float>(value), minV, maxV);
+}
+
+std::vector<std::string> cleanTags(const std::vector<std::string> &raw) {
+  std::vector<std::string> out;
+  std::unordered_set<std::string> seen;
+  for (const auto &item : raw) {
+    if (out.size() >= kMaxBookTags) break;
+    std::string cleaned = cleanSingleLine(item, kMaxBookTagBytes);
+    if (cleaned.empty() || seen.count(cleaned)) continue;
+    seen.insert(cleaned);
+    out.push_back(std::move(cleaned));
+  }
+  return out;
+}
+
+Value spansToJson(const std::vector<TextSpan> &spans) {
+  Value out = Value::makeArray();
+  size_t limit = std::min(spans.size(), kMaxAnnotationSpans);
+  out.array.reserve(limit);
+  for (size_t i = 0; i < limit; ++i) {
+    const auto &sp = spans[i];
+    Value rects = Value::makeArray();
+    size_t rlim = std::min(sp.rects.size(), kMaxAnnotationRectsPerSpan);
+    rects.array.reserve(rlim);
+    for (size_t j = 0; j < rlim; ++j) {
+      const auto &r = sp.rects[j];
+      rects.array.push_back(Value::makeArray({
+          Value::makeInt(floatToMicros(r.l, -1000.0f, 1000.0f)),
+          Value::makeInt(floatToMicros(r.t, -1000.0f, 1000.0f)),
+          Value::makeInt(floatToMicros(r.r, -1000.0f, 1000.0f)),
+          Value::makeInt(floatToMicros(r.b, -1000.0f, 1000.0f)),
+      }));
+    }
+    out.array.push_back(Value::makeObject({
+        {"page", Value::makeInt(std::clamp(sp.page, 0, 500000))},
+        {"part", Value::makeInt(std::clamp(sp.part, -1, 100000))},
+        {"byteStart", Value::makeInt(static_cast<int64_t>(std::min<uint64_t>(sp.byteStart, kMaxFlowOffsetBytes)))},
+        {"byteEnd", Value::makeInt(static_cast<int64_t>(std::min<uint64_t>(sp.byteEnd, kMaxFlowOffsetBytes)))},
+        {"charStart", Value::makeInt(std::clamp(sp.charStart, 0, 100000000))},
+        {"charEnd", Value::makeInt(std::clamp(sp.charEnd, 0, 100000000))},
+        {"rects", std::move(rects)},
+    }));
+  }
+  return out;
+}
+
 Value bookJson(const Book &book) {
+  Value tags = Value::makeArray();
+  for (const auto &tag : book.tags) tags.array.push_back(Value::makeString(tag));
   return Value::makeObject({
       {"key", Value::makeString(book.key)},
       {"sha256", Value::makeString(book.sha256)},
       {"title", Value::makeString(book.title)},
       {"author", Value::makeString(book.author)},
+      {"series", Value::makeString(book.series)},
+      {"seriesIndex", Value::makeInt(std::clamp(book.seriesIndex, 0, 9999))},
+      {"tags", std::move(tags)},
       {"format", Value::makeString(book.format)},
       {"bytes", Value::makeInt(static_cast<int64_t>(book.bytes))},
       {"sdkId", Value::makeInt(book.sdkId)},
       {"favorite", Value::makeBool(book.favorite)},
+      {"metaEdited", Value::makeBool(book.metaEdited)},
+      {"metaUpdatedAt", Value::makeInt(static_cast<int64_t>(book.metaUpdatedAt))},
       {"addedAt", Value::makeInt(static_cast<int64_t>(book.addedAt))},
       {"lastOpenedAt", Value::makeInt(static_cast<int64_t>(book.lastOpenedAt))},
       {"page", Value::makeInt(book.page)},
       {"totalPages", Value::makeInt(book.totalPages)},
       {"progressPermille", Value::makeInt(book.progressPermille)},
       {"finished", Value::makeBool(book.finished)},
+      {"isFlow", Value::makeBool(book.isFlow)},
+      {"flowPart", Value::makeInt(std::clamp(book.flowPart, -1, 100000))},
+      {"flowOffset", Value::makeInt(static_cast<int64_t>(std::min<uint64_t>(book.flowOffset, kMaxFlowOffsetBytes)))},
+      {"rotation", Value::makeInt(std::clamp(book.rotation, 0, 3))},
+      {"fractionMicros", Value::makeInt(floatToMicros(book.fraction, 0.0f, 1.0f))},
+      {"ratioMicros", Value::makeInt(floatToMicros(book.ratio, 0.1f, 8.0f))},
+      {"panMicros", Value::makeInt(floatToMicros(book.pan, 0.0f, 1.0f))},
+      {"zoomMode", Value::makeInt(std::clamp(book.zoomMode, 0, 2))},
+      {"readingUpdatedAt", Value::makeInt(static_cast<int64_t>(book.readingUpdatedAt))},
   });
 }
 
 Value annotationJson(const Annotation &annotation) {
+  std::string outQuote = annotation.quoteRedacted ? std::string{} : annotation.quote;
+  std::string outPrefix = annotation.quoteRedacted ? std::string{} : annotation.prefix;
+  std::string outSuffix = annotation.quoteRedacted ? std::string{} : annotation.suffix;
   return Value::makeObject({
       {"id", Value::makeString(annotation.id)},
       {"bookKey", Value::makeString(annotation.bookKey)},
       {"kind", Value::makeInt(static_cast<int>(annotation.kind))},
       {"color", Value::makeInt(annotation.color)},
       {"page", Value::makeInt(annotation.page)},
+      {"endPage", Value::makeInt(std::max(annotation.page, annotation.endPage))},
       {"start", Value::makeInt(annotation.start)},
       {"end", Value::makeInt(annotation.end)},
-      {"quote", Value::makeString(annotation.quote)},
+      {"isFlow", Value::makeBool(annotation.isFlow)},
+      {"quoteRedacted", Value::makeBool(annotation.quoteRedacted)},
+      {"part", Value::makeInt(std::clamp(annotation.part, -1, 100000))},
+      {"byteStart", Value::makeInt(static_cast<int64_t>(std::min<uint64_t>(annotation.byteStart, kMaxFlowOffsetBytes)))},
+      {"byteEnd", Value::makeInt(static_cast<int64_t>(std::min<uint64_t>(annotation.byteEnd, kMaxFlowOffsetBytes)))},
+      {"charStart", Value::makeInt(static_cast<int64_t>(std::min<uint64_t>(annotation.charStart, kMaxFlowOffsetBytes)))},
+      {"charEnd", Value::makeInt(static_cast<int64_t>(std::min<uint64_t>(annotation.charEnd, kMaxFlowOffsetBytes)))},
+      {"pageLabel", Value::makeString(annotation.pageLabel)},
+      {"chapter", Value::makeString(annotation.chapter)},
+      {"prefix", Value::makeString(outPrefix)},
+      {"suffix", Value::makeString(outSuffix)},
+      {"spans", spansToJson(annotation.spans)},
+      {"quote", Value::makeString(outQuote)},
       {"note", Value::makeString(annotation.note)},
       {"sdkNoteId", Value::makeInt(annotation.sdkNoteId)},
       {"createdAt", Value::makeInt(static_cast<int64_t>(annotation.createdAt))},
@@ -277,6 +365,89 @@ bool boolOf(const Value &object, const char *key, bool fallback = false) {
 std::string stringOf(const Value &object, const char *key, const std::string &fallback = {}) {
   const Value *value = object.find(key);
   return value ? value->stringOr(fallback) : fallback;
+}
+
+std::vector<TextSpan> parseSpansJson(const Value *list) {
+  std::vector<TextSpan> out;
+  if (!list || list->type != Value::Type::Array) return out;
+  size_t limit = std::min(list->array.size(), kMaxAnnotationSpans);
+  for (size_t i = 0; i < limit; ++i) {
+    const Value &item = list->array[i];
+    if (item.type != Value::Type::Object) continue;
+    TextSpan sp;
+    sp.page = static_cast<int>(std::clamp<int64_t>(numberOf(item, "page", 0), 0, 500000));
+    sp.part = static_cast<int>(std::clamp<int64_t>(numberOf(item, "part", -1), -1, 100000));
+    sp.byteStart = static_cast<uint64_t>(std::clamp<int64_t>(numberOf(item, "byteStart", 0), 0, static_cast<int64_t>(kMaxFlowOffsetBytes)));
+    sp.byteEnd = static_cast<uint64_t>(std::clamp<int64_t>(numberOf(item, "byteEnd", static_cast<int64_t>(sp.byteStart)), static_cast<int64_t>(sp.byteStart), static_cast<int64_t>(kMaxFlowOffsetBytes)));
+    sp.charStart = static_cast<int>(std::clamp<int64_t>(numberOf(item, "charStart", 0), 0, 100000000));
+    sp.charEnd = static_cast<int>(std::clamp<int64_t>(numberOf(item, "charEnd", sp.charStart), sp.charStart, 100000000));
+    if (const Value *rects = item.find("rects"); rects && rects->type == Value::Type::Array) {
+      size_t rlim = std::min(rects->array.size(), kMaxAnnotationRectsPerSpan);
+      for (size_t j = 0; j < rlim; ++j) {
+        const Value &rv = rects->array[j];
+        if (rv.type == Value::Type::Array && rv.array.size() == 4 &&
+            rv.array[0].type == Value::Type::Int && rv.array[1].type == Value::Type::Int &&
+            rv.array[2].type == Value::Type::Int && rv.array[3].type == Value::Type::Int) {
+          sp.rects.push_back({
+              microsToFloat(rv.array[0].integer, -1000.0f, 1000.0f),
+              microsToFloat(rv.array[1].integer, -1000.0f, 1000.0f),
+              microsToFloat(rv.array[2].integer, -1000.0f, 1000.0f),
+              microsToFloat(rv.array[3].integer, -1000.0f, 1000.0f),
+          });
+        }
+      }
+    }
+    out.push_back(std::move(sp));
+  }
+  return out;
+}
+
+void sanitizeAnnotationFields(Annotation &annotation) {
+  annotation.color = std::clamp(annotation.color, 0, 4);
+  annotation.page = std::max(0, annotation.page);
+  annotation.endPage = std::max(annotation.page, annotation.endPage);
+  annotation.part = std::clamp(annotation.part, -1, 100000);
+  annotation.byteStart = std::min<uint64_t>(annotation.byteStart, kMaxFlowOffsetBytes);
+  annotation.byteEnd = std::clamp<uint64_t>(annotation.byteEnd, annotation.byteStart, kMaxFlowOffsetBytes);
+  annotation.charStart = std::min<uint64_t>(annotation.charStart, kMaxFlowOffsetBytes);
+  annotation.charEnd = std::clamp<uint64_t>(annotation.charEnd, annotation.charStart, kMaxFlowOffsetBytes);
+  if (annotation.isFlow) {
+    if (annotation.byteStart == 0 && annotation.byteEnd == 0 && annotation.end >= annotation.start && annotation.start >= 0) {
+      annotation.byteStart = std::min<uint64_t>(static_cast<uint64_t>(annotation.start), kMaxFlowOffsetBytes);
+      annotation.byteEnd = std::clamp<uint64_t>(static_cast<uint64_t>(annotation.end), annotation.byteStart, kMaxFlowOffsetBytes);
+    }
+  } else {
+    if (annotation.charStart == 0 && annotation.charEnd == 0 && annotation.end >= annotation.start && annotation.start >= 0) {
+      annotation.charStart = std::min<uint64_t>(static_cast<uint64_t>(annotation.start), kMaxFlowOffsetBytes);
+      annotation.charEnd = std::clamp<uint64_t>(static_cast<uint64_t>(annotation.end), annotation.charStart, kMaxFlowOffsetBytes);
+    }
+  }
+  annotation.pageLabel = cleanSingleLine(annotation.pageLabel, kMaxPageLabelBytes);
+  annotation.chapter = cleanSingleLine(annotation.chapter, kMaxChapterBytes);
+  annotation.note = cleanMultiline(annotation.note, kMaxAnnotationNoteBytes);
+  if (annotation.quoteRedacted || annotation.kind == AnnotationKind::Bookmark) {
+    annotation.quote.clear();
+    annotation.prefix.clear();
+    annotation.suffix.clear();
+  } else {
+    annotation.quote = cleanMultiline(annotation.quote, kMaxAnnotationQuoteBytes);
+    annotation.prefix = cleanMultiline(annotation.prefix, kMaxContextBytes);
+    annotation.suffix = cleanMultiline(annotation.suffix, kMaxContextBytes);
+  }
+  if (annotation.spans.size() > kMaxAnnotationSpans) {
+    annotation.spans.resize(kMaxAnnotationSpans);
+  }
+  for (auto &sp : annotation.spans) {
+    sp.page = std::clamp(sp.page, 0, 500000);
+    sp.part = std::clamp(sp.part, -1, 100000);
+    sp.byteStart = std::min<uint64_t>(sp.byteStart, kMaxFlowOffsetBytes);
+    sp.byteEnd = std::clamp<uint64_t>(sp.byteEnd, sp.byteStart, kMaxFlowOffsetBytes);
+    sp.charStart = std::clamp(sp.charStart, 0, 100000000);
+    sp.charEnd = std::clamp(sp.charEnd, sp.charStart, 100000000);
+    if (sp.rects.size() > kMaxAnnotationRectsPerSpan) {
+      sp.rects.resize(kMaxAnnotationRectsPerSpan);
+    }
+  }
 }
 
 } // namespace
@@ -607,6 +778,16 @@ bool DataStore::load(std::string *error) {
       book.title = cleanSingleLine(stringOf(item, "title"), 1024);
       if (book.title.empty()) book.title = "未命名";
       book.author = cleanSingleLine(stringOf(item, "author"), 512);
+      book.series = cleanSingleLine(stringOf(item, "series"), 512);
+      book.seriesIndex = static_cast<int>(std::clamp<int64_t>(numberOf(item, "seriesIndex", 0), 0, 9999));
+      if (const Value *tagList = item.find("tags"); tagList && tagList->type == Value::Type::Array) {
+        std::vector<std::string> rawTags;
+        rawTags.reserve(std::min(tagList->array.size(), kMaxBookTags));
+        for (const Value &tv : tagList->array) {
+          if (tv.type == Value::Type::String) rawTags.push_back(tv.string);
+        }
+        book.tags = cleanTags(rawTags);
+      }
       book.format = stringOf(item, "format");
       if (formatFromId(book.format) == Format::Unknown) continue;
       int64_t bytes = numberOf(item, "bytes", 0);
@@ -614,6 +795,9 @@ bool DataStore::load(std::string *error) {
       book.bytes = static_cast<uint64_t>(bytes);
       book.sdkId = numberOf(item, "sdkId", 0);
       book.favorite = boolOf(item, "favorite", false);
+      book.metaEdited = boolOf(item, "metaEdited", false);
+      int64_t metaTs = numberOf(item, "metaUpdatedAt", 0);
+      book.metaUpdatedAt = metaTs > 0 ? static_cast<uint64_t>(metaTs) : 0;
       int64_t added = numberOf(item, "addedAt", 0);
       int64_t opened = numberOf(item, "lastOpenedAt", 0);
       book.addedAt = added > 0 ? static_cast<uint64_t>(added) : 0;
@@ -623,6 +807,17 @@ bool DataStore::load(std::string *error) {
       book.progressPermille = static_cast<int>(std::clamp<int64_t>(numberOf(item, "progressPermille", 0), 0, 1000));
       book.finished = boolOf(item, "finished", false);
       if (book.totalPages > 0 && book.page >= book.totalPages) book.page = book.totalPages - 1;
+      book.isFlow = boolOf(item, "isFlow", false);
+      book.flowPart = static_cast<int>(std::clamp<int64_t>(numberOf(item, "flowPart", -1), -1, 100000));
+      int64_t flowOff = numberOf(item, "flowOffset", 0);
+      book.flowOffset = flowOff > 0 ? std::min<uint64_t>(static_cast<uint64_t>(flowOff), kMaxFlowOffsetBytes) : 0;
+      book.rotation = static_cast<int>(std::clamp<int64_t>(numberOf(item, "rotation", 0), 0, 3));
+      book.fraction = microsToFloat(numberOf(item, "fractionMicros", 500000), 0.0f, 1.0f);
+      book.ratio = microsToFloat(numberOf(item, "ratioMicros", 1000000), 0.1f, 8.0f);
+      book.pan = microsToFloat(numberOf(item, "panMicros", 500000), 0.0f, 1.0f);
+      book.zoomMode = static_cast<int>(std::clamp<int64_t>(numberOf(item, "zoomMode", 1), 0, 2));
+      int64_t readingTs = numberOf(item, "readingUpdatedAt", 0);
+      book.readingUpdatedAt = readingTs > 0 ? static_cast<uint64_t>(readingTs) : 0;
       seen.insert(book.key);
       books_.push_back(std::move(book));
     }
@@ -642,10 +837,28 @@ bool DataStore::load(std::string *error) {
       annotation.kind = static_cast<AnnotationKind>(kind);
       annotation.color = static_cast<int>(std::clamp<int64_t>(numberOf(item, "color", 0), 0, 4));
       annotation.page = static_cast<int>(std::clamp<int64_t>(numberOf(item, "page", 0), 0, 200000));
+      annotation.endPage = static_cast<int>(std::clamp<int64_t>(numberOf(item, "endPage", annotation.page), annotation.page, 200000));
       annotation.start = std::max<int64_t>(0, numberOf(item, "start", 0));
       annotation.end = std::max<int64_t>(annotation.start, numberOf(item, "end", annotation.start));
-      annotation.quote = cleanMultiline(stringOf(item, "quote"), kMaxAnnotationQuoteBytes);
-      annotation.note = cleanMultiline(stringOf(item, "note"), kMaxAnnotationNoteBytes);
+      annotation.isFlow = boolOf(item, "isFlow", false);
+      annotation.quoteRedacted = boolOf(item, "quoteRedacted", false);
+      annotation.part = static_cast<int>(std::clamp<int64_t>(numberOf(item, "part", -1), -1, 100000));
+      int64_t bs = numberOf(item, "byteStart", 0);
+      int64_t be = numberOf(item, "byteEnd", bs);
+      annotation.byteStart = bs > 0 ? std::min<uint64_t>(static_cast<uint64_t>(bs), kMaxFlowOffsetBytes) : 0;
+      annotation.byteEnd = be > 0 ? std::clamp<uint64_t>(static_cast<uint64_t>(be), annotation.byteStart, kMaxFlowOffsetBytes) : annotation.byteStart;
+      int64_t cs = numberOf(item, "charStart", 0);
+      int64_t ce = numberOf(item, "charEnd", cs);
+      annotation.charStart = cs > 0 ? std::min<uint64_t>(static_cast<uint64_t>(cs), kMaxFlowOffsetBytes) : 0;
+      annotation.charEnd = ce > 0 ? std::clamp<uint64_t>(static_cast<uint64_t>(ce), annotation.charStart, kMaxFlowOffsetBytes) : annotation.charStart;
+      annotation.pageLabel = stringOf(item, "pageLabel");
+      annotation.chapter = stringOf(item, "chapter");
+      annotation.prefix = stringOf(item, "prefix");
+      annotation.suffix = stringOf(item, "suffix");
+      annotation.spans = parseSpansJson(item.find("spans"));
+      annotation.quote = stringOf(item, "quote");
+      annotation.note = stringOf(item, "note");
+      sanitizeAnnotationFields(annotation);
       annotation.sdkNoteId = numberOf(item, "sdkNoteId", 0);
       int64_t created = numberOf(item, "createdAt", 0);
       int64_t updated = numberOf(item, "updatedAt", created);
@@ -770,22 +983,55 @@ bool DataStore::removeBook(const std::string &key) {
   return true;
 }
 
-bool DataStore::setFavorite(const std::string &key, bool favorite) {
+bool DataStore::setFavorite(const std::string &key, bool favorite, uint64_t nowMs) {
   Book *book = findBook(key);
   if (!book) return false;
-  book->favorite = favorite;
-  dirty_ = true;
+  if (book->favorite != favorite) {
+    book->favorite = favorite;
+    if (nowMs > 0) book->metaUpdatedAt = nowMs;
+    dirty_ = true;
+  }
   return true;
 }
 
 bool DataStore::updateBookMeta(const std::string &key, const std::string &title,
-                               const std::string &author) {
+                               const std::string &author, uint64_t nowMs) {
   Book *book = findBook(key);
   if (!book) return false;
   std::string cleanTitle = cleanSingleLine(title, 1024);
   if (cleanTitle.empty()) throw std::invalid_argument("书名不能为空");
+  std::string cleanAuthor = cleanSingleLine(author, 512);
+  bool changed = (book->title != cleanTitle || book->author != cleanAuthor || !book->metaEdited);
   book->title = cleanTitle;
-  book->author = cleanSingleLine(author, 512);
+  book->author = cleanAuthor;
+  book->metaEdited = true;
+  if (changed && nowMs > 0) book->metaUpdatedAt = nowMs;
+  dirty_ = true;
+  return true;
+}
+
+bool DataStore::updateBookDetails(const std::string &key, const std::string &title,
+                                  const std::string &author, const std::string &series,
+                                  int seriesIndex, const std::vector<std::string> &tags,
+                                  bool metaEdited, uint64_t nowMs) {
+  Book *book = findBook(key);
+  if (!book) return false;
+  std::string cleanTitle = cleanSingleLine(title, 1024);
+  if (cleanTitle.empty()) throw std::invalid_argument("书名不能为空");
+  std::string cleanAuthor = cleanSingleLine(author, 512);
+  std::string cleanSeries = cleanSingleLine(series, 512);
+  int cleanIdx = std::clamp(seriesIndex, 0, 9999);
+  std::vector<std::string> sanitizedTags = cleanTags(tags);
+  bool changed = (book->title != cleanTitle || book->author != cleanAuthor ||
+                  book->series != cleanSeries || book->seriesIndex != cleanIdx ||
+                  book->tags != sanitizedTags || book->metaEdited != metaEdited);
+  book->title = std::move(cleanTitle);
+  book->author = std::move(cleanAuthor);
+  book->series = std::move(cleanSeries);
+  book->seriesIndex = cleanIdx;
+  book->tags = std::move(sanitizedTags);
+  book->metaEdited = metaEdited;
+  if (changed && nowMs > 0) book->metaUpdatedAt = nowMs;
   dirty_ = true;
   return true;
 }
@@ -799,11 +1045,73 @@ bool DataStore::updateProgress(const std::string &key, int page, int totalPages,
   if (totalPages > 0) page = std::min(page, totalPages - 1);
   if (totalPages > 0 && progressPermille <= 0)
     progressPermille = static_cast<int>((static_cast<int64_t>(page) + 1) * 1000 / totalPages);
+  int clampedPermille = std::clamp(progressPermille, 0, 1000);
+  bool changed = (book->page != page || book->totalPages != totalPages ||
+                  book->finished != finished);
   book->page = page;
   book->totalPages = totalPages;
-  book->progressPermille = std::clamp(progressPermille, 0, 1000);
+  book->progressPermille = clampedPermille;
   book->finished = finished;
-  book->lastOpenedAt = nowMs > 0 ? nowMs : book->lastOpenedAt;
+  if (nowMs > 0) {
+    book->lastOpenedAt = nowMs;
+    if (!book->isFlow && (changed || book->readingUpdatedAt == 0)) {
+      book->readingUpdatedAt = nowMs;
+    }
+  }
+  dirty_ = true;
+  return true;
+}
+
+bool DataStore::updateFlowProgress(const std::string &key, int part, uint64_t offset,
+                                   int displayPage, int progressPermille, bool finished,
+                                   uint64_t nowMs) {
+  Book *book = findBook(key);
+  if (!book) return false;
+  if (part < 0 || part > 100000) throw std::invalid_argument("章节编号无效");
+  uint64_t clampedOffset = std::min<uint64_t>(offset, kMaxFlowOffsetBytes);
+  int nextPage = std::max(0, displayPage);
+  int nextPermille = std::clamp(progressPermille, 0, 1000);
+  bool flowChanged = (!book->isFlow || book->flowPart != part || book->flowOffset != clampedOffset ||
+                      book->finished != finished);
+  book->isFlow = true;
+  book->flowPart = part;
+  book->flowOffset = clampedOffset;
+  book->page = nextPage;
+  book->progressPermille = nextPermille;
+  book->finished = finished;
+  if (nowMs > 0) {
+    book->lastOpenedAt = nowMs;
+    if (flowChanged || book->readingUpdatedAt == 0) {
+      book->readingUpdatedAt = nowMs;
+    }
+  }
+  dirty_ = true;
+  return true;
+}
+
+bool DataStore::updateFixedViewState(const std::string &key, int rotation, float fraction,
+                                     float ratio, float pan, int zoomMode,
+                                     uint64_t nowMs) {
+  Book *book = findBook(key);
+  if (!book) return false;
+  int nextRot = std::clamp(rotation, 0, 3);
+  float nextFrac = std::isfinite(fraction) ? std::clamp(fraction, 0.0f, 1.0f) : 0.5f;
+  float nextRatio = std::isfinite(ratio) ? std::clamp(ratio, 0.1f, 8.0f) : 1.0f;
+  float nextPan = std::isfinite(pan) ? std::clamp(pan, 0.0f, 1.0f) : 0.5f;
+  int nextZoom = std::clamp(zoomMode, 0, 2);
+  bool changed = (book->rotation != nextRot ||
+                  floatToMicros(book->fraction, 0.0f, 1.0f) != floatToMicros(nextFrac, 0.0f, 1.0f) ||
+                  floatToMicros(book->ratio, 0.1f, 8.0f) != floatToMicros(nextRatio, 0.1f, 8.0f) ||
+                  floatToMicros(book->pan, 0.0f, 1.0f) != floatToMicros(nextPan, 0.0f, 1.0f) ||
+                  book->zoomMode != nextZoom);
+  book->rotation = nextRot;
+  book->fraction = nextFrac;
+  book->ratio = nextRatio;
+  book->pan = nextPan;
+  book->zoomMode = nextZoom;
+  if (changed && nowMs > 0 && !book->isFlow) {
+    book->readingUpdatedAt = nowMs;
+  }
   dirty_ = true;
   return true;
 }
@@ -815,9 +1123,16 @@ std::vector<Book> DataStore::shelf(int filter, int sort, bool ascending,
     if (needle.empty()) return true;
     std::string title = lowerAscii(book.title);
     std::string author = lowerAscii(book.author);
-    return title.find(needle) != std::string::npos ||
-           author.find(needle) != std::string::npos ||
-           book.format.find(needle) != std::string::npos;
+    if (title.find(needle) != std::string::npos ||
+        author.find(needle) != std::string::npos ||
+        book.format.find(needle) != std::string::npos ||
+        lowerAscii(book.series).find(needle) != std::string::npos) {
+      return true;
+    }
+    for (const auto &tag : book.tags) {
+      if (lowerAscii(tag).find(needle) != std::string::npos) return true;
+    }
+    return false;
   };
   auto reading = [](const Book &book) {
     bool started = book.lastOpenedAt > 0 || book.page > 0 || book.progressPermille > 0;
@@ -893,10 +1208,7 @@ std::string DataStore::addAnnotation(const Annotation &input, uint64_t nowMs) {
   for (const auto &existing : annotations_) if (existing.bookKey == input.bookKey) ++perBook;
   if (perBook >= 4096) throw std::invalid_argument("本书批注数量已达到上限");
   Annotation annotation = input;
-  annotation.color = std::clamp(annotation.color, 0, 4);
-  annotation.quote = cleanMultiline(annotation.quote, kMaxAnnotationQuoteBytes);
-  annotation.note = cleanMultiline(annotation.note, kMaxAnnotationNoteBytes);
-  if (annotation.kind == AnnotationKind::Bookmark) annotation.quote.clear();
+  sanitizeAnnotationFields(annotation);
   if (annotation.id.empty()) {
     char buffer[64];
     std::snprintf(buffer, sizeof(buffer), "n-%llx-%llx",
@@ -915,6 +1227,42 @@ std::string DataStore::addAnnotation(const Annotation &input, uint64_t nowMs) {
   return annotations_.back().id;
 }
 
+bool DataStore::upsertAnnotation(const Annotation &input, uint64_t nowMs) {
+  if (input.id.empty()) {
+    addAnnotation(input, nowMs);
+    return true;
+  }
+  std::string cleanId = cleanSingleLine(input.id, 64);
+  if (cleanId.empty()) throw std::invalid_argument("批注标识无效");
+  for (auto &existing : annotations_) {
+    if (existing.id != cleanId) continue;
+    if (!validBookKey(input.bookKey)) throw std::invalid_argument("批注所属书籍无效");
+    int kind = static_cast<int>(input.kind);
+    if (kind < 0 || kind > 3) throw std::invalid_argument("批注类型无效");
+    if (input.page < 0 || input.start < 0 || input.end < input.start)
+      throw std::invalid_argument("批注位置无效");
+    if (hasNul(input.quote) || hasNul(input.note) || hasNul(input.prefix) || hasNul(input.suffix))
+      throw std::invalid_argument("批注包含不支持的字符");
+    if (!isValidUtf8(input.quote) || !isValidUtf8(input.note) ||
+        !isValidUtf8(input.prefix) || !isValidUtf8(input.suffix))
+      throw std::invalid_argument("批注文字编码无效");
+    bool stickyRedacted = existing.quoteRedacted || input.quoteRedacted;
+    uint64_t createdAt = existing.createdAt ? existing.createdAt : (input.createdAt ? input.createdAt : nowMs);
+    Annotation next = input;
+    next.id = cleanId;
+    next.quoteRedacted = stickyRedacted;
+    next.createdAt = createdAt;
+    next.updatedAt = nowMs ? nowMs : (input.updatedAt ? input.updatedAt : existing.updatedAt);
+    if (next.sdkNoteId == 0 && existing.sdkNoteId > 0) next.sdkNoteId = existing.sdkNoteId;
+    sanitizeAnnotationFields(next);
+    existing = std::move(next);
+    dirty_ = true;
+    return true;
+  }
+  addAnnotation(input, nowMs);
+  return true;
+}
+
 bool DataStore::updateAnnotation(const std::string &id, int color, const std::string &note,
                                  uint64_t nowMs, bool replaceNote) {
   for (auto &annotation : annotations_) {
@@ -924,7 +1272,28 @@ bool DataStore::updateAnnotation(const std::string &id, int color, const std::st
       if (hasNul(note) || !isValidUtf8(note)) throw std::invalid_argument("笔记文字编码无效");
       annotation.note = cleanMultiline(note, kMaxAnnotationNoteBytes);
     }
+    if (annotation.quoteRedacted) {
+      annotation.quote.clear();
+      annotation.prefix.clear();
+      annotation.suffix.clear();
+    }
     annotation.updatedAt = nowMs ? nowMs : annotation.updatedAt;
+    dirty_ = true;
+    return true;
+  }
+  return false;
+}
+
+bool DataStore::setAnnotationRedacted(const std::string &id, uint64_t nowMs) {
+  for (auto &annotation : annotations_) {
+    if (annotation.id != id) continue;
+    bool changed = !annotation.quoteRedacted || !annotation.quote.empty() ||
+                   !annotation.prefix.empty() || !annotation.suffix.empty();
+    annotation.quoteRedacted = true;
+    annotation.quote.clear();
+    annotation.prefix.clear();
+    annotation.suffix.clear();
+    if (changed && nowMs > 0) annotation.updatedAt = nowMs;
     dirty_ = true;
     return true;
   }
@@ -1003,9 +1372,19 @@ std::string DataStore::exportAnnotationsJson(const std::string &bookKey,
         {"kindCode", Value::makeInt(static_cast<int>(item.kind))},
         {"color", Value::makeString(annotationColorLabel(item.color))},
         {"page", Value::makeInt(item.page + 1)},
+        {"endPage", Value::makeInt(std::max(item.page, item.endPage) + 1)},
         {"start", Value::makeInt(item.start)},
         {"end", Value::makeInt(item.end)},
-        {"quote", Value::makeString(item.quote)},
+        {"isFlow", Value::makeBool(item.isFlow)},
+        {"quoteRedacted", Value::makeBool(item.quoteRedacted)},
+        {"part", Value::makeInt(item.part)},
+        {"byteStart", Value::makeInt(static_cast<int64_t>(item.byteStart))},
+        {"byteEnd", Value::makeInt(static_cast<int64_t>(item.byteEnd))},
+        {"charStart", Value::makeInt(static_cast<int64_t>(item.charStart))},
+        {"charEnd", Value::makeInt(static_cast<int64_t>(item.charEnd))},
+        {"pageLabel", Value::makeString(item.pageLabel)},
+        {"chapter", Value::makeString(item.chapter)},
+        {"quote", Value::makeString(item.quoteRedacted ? std::string{} : item.quote)},
         {"note", Value::makeString(item.note)},
         {"createdAt", Value::makeInt(static_cast<int64_t>(item.createdAt))},
         {"updatedAt", Value::makeInt(static_cast<int64_t>(item.updatedAt))},

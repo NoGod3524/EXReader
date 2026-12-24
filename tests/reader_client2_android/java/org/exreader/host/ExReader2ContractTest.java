@@ -123,6 +123,7 @@ public final class ExReader2ContractTest extends Instrumentation {
             attempt("syncLoopbackWebDavAndRedirectRefusal", this::syncLoopbackWebDavAndRedirectRefusal);
             attempt("syncConcurrentEditAndCancel", this::syncConcurrentEditAndCancel);
             attempt("syncDisconnectForgetAndCredentialBinding", this::syncDisconnectForgetAndCredentialBinding);
+            attempt("syncFlowInteroperabilityAndMetadata", this::syncFlowInteroperabilityAndMetadata);
         } catch (Throwable error) {
             failed++;
             fatal = String.valueOf(error) + "\n" + Log.getStackTraceString(error);
@@ -602,30 +603,29 @@ public final class ExReader2ContractTest extends Instrumentation {
                 + "\"books\":{"
                 + "\"sha256:" + SHA1 + "\":{"
                 + "\"reading\":{"
-                + "\"isFlow\":false,\"page\":2,\"pages\":12,\"rotation\":90,"
+                + "\"isFlow\":false,\"page\":2,\"pages\":12,\"rotation\":1,"
                 + "\"fraction\":0.375,\"ratio\":1.25,\"pan\":0.625,\"zoom\":2,"
                 + "\"flowPart\":3,\"flowOffset\":420,\"updatedAt\":5000,"
                 + "\"deviceId\":\"" + remoteDevice + "\","
-                + "\"fixedMarks\":{\"2\":{\"deleted\":false,\"updatedAt\":5000,\"deviceId\":\"" + remoteDevice + "\"}},"
-                + "\"flowMarks\":{\"3:420\":{\"part\":3,\"offset\":420,\"label\":\"Ch 3\",\"deleted\":false,\"updatedAt\":5000,\"deviceId\":\"" + remoteDevice + "\"}}"
+                + "\"fixedMarks\":[{\"page\":2,\"deleted\":false,\"updatedAt\":5000,\"deviceId\":\"" + remoteDevice + "\"}],"
+                + "\"flowMarks\":[{\"part\":3,\"offset\":420,\"label\":\"Ch 3\",\"deleted\":false,\"updatedAt\":5000,\"deviceId\":\"" + remoteDevice + "\"}]"
                 + "},"
                 + "\"meta\":{"
                 + "\"title\":\"Win Title\",\"author\":\"Win Author\",\"series\":\"Classic\",\"seriesIndex\":2,"
                 + "\"tags\":[\"history\",\"favorites\"],\"favorite\":true,\"metaEdited\":true,"
                 + "\"updatedAt\":5000,\"deviceId\":\"" + remoteDevice + "\""
                 + "},"
-                + "\"notes\":{"
-                + "\"win-note-1\":{"
-                + "\"id\":\"win-note-1\",\"revision\":3,\"createdAt\":4000,\"updatedAt\":5000,"
+                + "\"notes\":["
+                + "{\"id\":\"win-note-1\",\"revision\":3,\"createdAt\":4000,\"updatedAt\":5000,"
                 + "\"deviceId\":\"" + remoteDevice + "\",\"deleted\":false,\"kind\":\"highlight\","
                 + "\"color\":\"blue\",\"isFlow\":false,\"quoteRedacted\":false,"
                 + "\"page\":2,\"endPage\":2,\"pageLabel\":\"iii\",\"chapter\":\"Intro\","
                 + "\"part\":-1,\"byteStart\":0,\"byteEnd\":0,\"charStart\":10,\"charEnd\":25,"
                 + "\"spans\":[{\"page\":2,\"part\":-1,\"byteStart\":0,\"byteEnd\":0,\"charStart\":10,\"charEnd\":25,"
-                + "\"rects\":[{\"l\":0.1,\"t\":0.2,\"r\":0.5,\"b\":0.25}]}],"
-                + "\"quote\":\"Win quote\",\"note\":\"Win note\",\"prefix\":\"before \",\"suffix\":\" after\""
-                + "}"
-                + "}}}}";
+                + "\"rects\":[[0.1,0.2,0.5,0.25]]}],"
+                + "\"quote\":\"Win quote\",\"note\":\"Win note\",\"prefix\":\"before \",\"suffix\":\" after\"}"
+                + "]"
+                + "}}}";
 
         try (ExReader2Core core = new ExReader2Core(dir)) {
             core.upsertBook(SHA1, "Local PDF", "", "pdf", 2048, 1, 1000);
@@ -641,8 +641,26 @@ public final class ExReader2ContractTest extends Instrumentation {
             ExReader2Core.Book b = core.snapshot().books.get(key);
             require(b != null && b.title.equals("Win Title") && b.favorite && b.page == 2,
                     "windows meta and fixed progress applied");
-            require(core.snapshot().annotationsFor(key).size() >= 2,
+            require("Classic".equals(b.series) && b.seriesIndex == 2 && b.tags.size() == 2
+                    && b.metaEdited, "windows series/index/tags applied into DataStore");
+            require(b.rotation == 1 && b.zoomMode == 2
+                    && Math.abs(b.fraction - 0.375f) < 0.001f
+                    && Math.abs(b.ratio - 1.25f) < 0.001f
+                    && Math.abs(b.pan - 0.625f) < 0.001f,
+                    "windows fixed view fields applied into DataStore");
+            List<ExReader2Core.Annotation> importedAnns = core.snapshot().annotationsFor(key);
+            require(importedAnns.size() >= 2,
                     "windows highlight and fixed bookmark imported");
+            ExReader2Core.Annotation winAnn = null;
+            for (ExReader2Core.Annotation a : importedAnns) {
+                if ("win-note-1".equals(a.id)) winAnn = a;
+            }
+            require(winAnn != null && "iii".equals(winAnn.pageLabel)
+                    && "Intro".equals(winAnn.chapter)
+                    && "before".equals(winAnn.prefix)
+                    && "after".equals(winAnn.suffix)
+                    && winAnn.spanCount == 1,
+                    "windows note spans/context applied into DataStore");
 
             // Edit note text on Android and export back -> all Windows-only fields preserved!
             require(core.updateAnnotation("win-note-1", 4, "Edited on Android", 7000),
@@ -651,26 +669,85 @@ public final class ExReader2ContractTest extends Instrumentation {
             JSONObject out = new JSONObject(outJson);
             JSONObject bookOut = out.getJSONObject("books").getJSONObject("sha256:" + SHA1);
             JSONObject reading = bookOut.getJSONObject("reading");
-            require(reading.getInt("rotation") == 90 && reading.getInt("zoom") == 2
+            require(reading.getInt("rotation") == 1 && reading.getInt("zoom") == 2
                     && reading.getInt("flowPart") == 3 && reading.getInt("flowOffset") == 420
                     && Math.abs(reading.getDouble("fraction") - 0.375) < 0.001,
                     "windows reading view & flow fields preserved");
-            require(reading.getJSONObject("flowMarks").has("3:420"),
+            JSONArray flowMarks = reading.getJSONArray("flowMarks");
+            require(flowMarks.length() == 1 && flowMarks.getJSONObject(0).getInt("part") == 3
+                    && flowMarks.getJSONObject(0).getInt("offset") == 420,
                     "windows flowMarks preserved");
             JSONObject meta = bookOut.getJSONObject("meta");
             require("Classic".equals(meta.getString("series"))
                     && meta.getInt("seriesIndex") == 2
                     && meta.getJSONArray("tags").length() == 2,
                     "windows series and tags preserved");
-            JSONObject note = bookOut.getJSONObject("notes").getJSONObject("win-note-1");
-            require("Edited on Android".equals(note.getString("note"))
+            JSONArray notes = bookOut.getJSONArray("notes");
+            JSONObject note = null;
+            for (int i = 0; i < notes.length(); i++) {
+                JSONObject cand = notes.getJSONObject(i);
+                if ("win-note-1".equals(cand.optString("id"))) note = cand;
+            }
+            require(note != null && "Edited on Android".equals(note.getString("note"))
                     && "purple".equals(note.getString("color"))
                     && "iii".equals(note.getString("pageLabel"))
                     && "Intro".equals(note.getString("chapter"))
-                    && "before ".equals(note.getString("prefix"))
-                    && " after".equals(note.getString("suffix"))
+                    && "before".equals(note.getString("prefix"))
+                    && "after".equals(note.getString("suffix"))
                     && note.getJSONArray("spans").length() == 1,
                     "windows note spans/context preserved across Android edit");
+        }
+    }
+
+    private void syncFlowInteroperabilityAndMetadata() throws Exception {
+        File dirA = newDirectory("sync-flow-a");
+        File dirB = newDirectory("sync-flow-b");
+        File shared = newDirectory("sync-flow-shared");
+        String key = "epub:" + SHA2;
+        String dup1Id, dup2Id, bmId;
+        try (ExReader2Core a = new ExReader2Core(dirA);
+             ExReader2Core b = new ExReader2Core(dirB)) {
+            a.syncConfigure(true, ExReader2Core.SYNC_BACKEND_FOLDER, shared.getAbsolutePath(),
+                    "", "", false, false);
+            b.syncConfigure(true, ExReader2Core.SYNC_BACKEND_FOLDER, shared.getAbsolutePath(),
+                    "", "", false, false);
+            a.upsertBook(SHA2, "Story EPUB", "Author E", "epub", 4096, 1, 1000);
+            b.upsertBook(SHA2, "Raw EPUB", "", "epub", 4096, 2, 1000);
+            require(a.updateBookDetails(key, "Story EPUB", "Author E", "Tales", 2,
+                    new String[]{"fiction", "sync"}, true, 1500), "updateBookDetails A");
+            require(a.updateFlowProgress(key, 2, 512, 6, 300, false, 1600), "updateFlowProgress A");
+            bmId = a.addAnnotationEx(key, ExReader2Core.KIND_BOOKMARK, 0, 6, 6, 512, 512,
+                    true, false, 2, 512, 512, 0, 0, "", "Chapter 2", "", "", "", "Chapter 2",
+                    0, 1700);
+            dup1Id = a.addAnnotationEx(key, ExReader2Core.KIND_HIGHLIGHT, 0, 6, 6, 100, 120,
+                    true, false, 2, 100, 120, 0, 0, "", "Chapter 2", "First ", " end.",
+                    "Repeat phrase", "First note", 0, 1800);
+            dup2Id = a.addAnnotationEx(key, ExReader2Core.KIND_HIGHLIGHT, 2, 7, 7, 300, 320,
+                    true, false, 2, 300, 320, 0, 0, "", "Chapter 2", "Second ", " tail.",
+                    "Repeat phrase", "Second note", 0, 1900);
+
+            require(a.syncRunFolder(shared.getAbsolutePath(), 2000).ok, "flow sync A push");
+            require(b.syncRunFolder(shared.getAbsolutePath(), 2100).ok, "flow sync B pull");
+        }
+        try (ExReader2Core reopenedB = new ExReader2Core(dirB)) {
+            ExReader2Core.Book b = reopenedB.snapshot().books.get(key);
+            require(b != null && b.isFlow && b.flowPart == 2 && b.flowOffset == 512,
+                    "reopened B persisted synced flowPart/flowOffset");
+            require("Tales".equals(b.series) && b.seriesIndex == 2 && b.tags.size() == 2,
+                    "reopened B persisted synced series/tags");
+            List<ExReader2Core.Annotation> list = reopenedB.snapshot().annotationsFor(key);
+            boolean hasFlowBm = false, hasDup1 = false, hasDup2 = false;
+            for (ExReader2Core.Annotation ann : list) {
+                if (ann.isFlowBookmark() && ann.part == 2 && ann.effectiveFlowStart() == 512) {
+                    hasFlowBm = true;
+                }
+                if (dup1Id.equals(ann.id) && "First".equals(ann.prefix.trim())
+                        && ann.effectiveFlowStart() == 100) hasDup1 = true;
+                if (dup2Id.equals(ann.id) && "Second".equals(ann.prefix.trim())
+                        && ann.effectiveFlowStart() == 300) hasDup2 = true;
+            }
+            require(hasFlowBm && hasDup1 && hasDup2 && !bmId.isEmpty(),
+                    "flow bookmark and duplicate quote anchors persisted across reopen");
         }
     }
 

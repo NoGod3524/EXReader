@@ -68,6 +68,60 @@ final class BoundedEpub implements AutoCloseable {
         if(location==null) return prepare(part,0,0,-1,size,task);
         return resolvedPage(location,Math.max(0,displayIndex),size,task,true,false);
     }
+    PageLoad seekFlowOffset(int targetPart,long offset,int displayIndex,HostTask task) throws Exception {
+        return seekFlowLocation(targetPart,offset,offset,null,null,null,null,false,Math.max(0,displayIndex),task);
+    }
+    PageLoad seekFlowLocation(int targetPart,long byteStart,long byteEnd,String quote,String prefix,String suffix,String chapter,boolean highlight,int displayIndex,HostTask task) throws Exception {
+        if(targetPart<0||targetPart>=parts.length) throw new IllegalArgumentException("章节索引超出当前 EPUB 范围");
+        long candidate=open(targetPart,size,task);
+        try {
+            long extent=nativeExtent(candidate);
+            long safeStart=Math.max(0L,byteStart);
+            long safeEnd=Math.max(safeStart,byteEnd);
+            String notice=null;
+            boolean exactMatch=false;
+            long hlStart=-1,hlEnd=-1;
+            long resolvedOffset=safeStart;
+            if(quote!=null&&!quote.isEmpty()) {
+                String[] location={Integer.toString(targetPart),parts[targetPart][0],
+                        Long.toString(safeStart),Long.toString(safeEnd),
+                        quote,prefix==null?"":prefix,suffix==null?"":suffix,chapter==null?"":chapter};
+                long[] match=nativeResolve(candidate,location,5000,task);
+                task.check();
+                if(match[0]==-2) {
+                    nativeClose(candidate); candidate=0;
+                    candidate=open(targetPart,size,task);
+                    extent=nativeExtent(candidate);
+                }
+                if(match[0]==1) {
+                    exactMatch=true;
+                    resolvedOffset=match[1];
+                    hlStart=match[1];
+                    hlEnd=match[2];
+                } else {
+                    if(resolvedOffset>=extent) { resolvedOffset=0; notice="同步位置超出章节范围，已回到本章开头"; }
+                    else if(match[0]==2) notice="该引用在本章存在多处匹配，已按同步字节偏移定位";
+                    else notice="同步引用未能精确匹配，已按同步字节偏移定位";
+                    if(safeEnd>safeStart&&safeEnd<=extent) { hlStart=safeStart; hlEnd=safeEnd; }
+                }
+            } else {
+                if(resolvedOffset>=extent) { resolvedOffset=0; notice="同步的章节偏移超出当前范围，已回到本章开头"; }
+                if(highlight&&safeEnd>safeStart&&safeEnd<=extent) { hlStart=safeStart; hlEnd=safeEnd; }
+            }
+            nativeCapture(candidate,targetPart,resolvedOffset);
+            long ready=candidate; candidate=0;
+            PageLoad load=prepareOn(ready,targetPart,Math.max(0,displayIndex),-1,resolvedOffset,size,task,false);
+            if(notice!=null) {
+                load.snapshot.preserveProgress=!exactMatch;
+                load.snapshot.restoreNotice=notice;
+            }
+            if(highlight&&hlStart>=0&&hlEnd>=hlStart) {
+                load.snapshot.highlightStart=hlStart;
+                load.snapshot.highlightEnd=hlEnd;
+            }
+            return load;
+        } finally { if(candidate!=0) nativeClose(candidate); }
+    }
     PageLoad seek(NativeLibrary.Note note,HostTask task) throws Exception {
         if(note.location==null) throw new IllegalArgumentException("Missing chapter annotation route");
         return resolvedPage(note.location,0,size,task,false,false);
