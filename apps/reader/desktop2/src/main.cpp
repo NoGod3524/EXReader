@@ -11,6 +11,7 @@ bool App::settle(unsigned ms){
             relayoutQueued=false;
             relayoutToken=worker->relayout(currentFlowParams(),currentTextPos(),flowMarks,false);
         }
+        collectSpeech();collectTranslate();
         collect();paint();
         if(!busy && !reflowing && !relayoutQueued && !searching &&
            urgent.empty() && render.empty() && thumbs.empty() && prefetch.empty())return true;
@@ -198,7 +199,7 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
         shot(out/"13-narrow.png");
         doAction(Action::Keys);shot(out/"14-keys.png");doAction(Action::Cancel);
         bool spacing=true;
-        for(int width:{770,809,810,861,862,899,900,1012,1120,1336}){
+        for(int width:{770,809,810,861,862,899,900,990,1012,1070,1120,1190,1200,1250,1336}){
             resize(width,640,1);paint();
             bool rotate=false,search=false,widthFit=false,pageFit=false;
             for(size_t i=0;i<hits.size();++i){
@@ -282,6 +283,12 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
             App nativeSync(out/L"native-sync-state");
             nativeSync.quietNative=true;
             nativeSync.checkNativeSync(out,check);
+        }
+        checkMedia(out,fixtures,log,check);
+        {
+            App nativeMedia(out/L"native-media-state");
+            nativeMedia.quietNative=true;
+            nativeMedia.checkNativeMedia(out,check);
         }
         if(!fixtures.empty() || !sample.empty())checkTiles(out,fixtures,sample,testPage,log,check);
         unsigned index=0;

@@ -10,6 +10,7 @@
 #include <exr/pdf.h>
 #include "flow_style.h"
 #include "comic.h"
+#include "enhance.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -126,7 +127,7 @@ struct Book {
     exr_format kind=EXR_PDF;
     wstring title;
     u64 bytes=0,stamp=0;
-    bool locked=false,canCopy=true,canAnnotate=true,rtl=false;
+    bool locked=false,canCopy=true,canAnnotate=true,canSpeak=true,rtl=false;
     int fontCount=0;
     vector<Paper> pages;
     vector<Chapter> chapters;
@@ -160,6 +161,7 @@ enum class Work { Paint, Thumb, Text, Crop };
 struct Key {
     Work type=Work::Paint;
     int page=0,width=0,x=0,y=0,w=0,h=0;
+    u64 fx=0; // enhancement fingerprint (0 = original / unenhanced)
     auto operator<=>(const Key &) const=default;
 };
 struct Pixels {
@@ -215,7 +217,10 @@ class Worker {
     Query query;
     bool stopping=false;
     std::atomic<bool> interrupt{false};
+    std::atomic<u64> renderedJobs{0};
     u64 generation=0,relayoutSeq=0;
+    EnhanceSettings enhance{};
+    u64 enhanceFx=0;
     std::thread thread;
     void run();
     void wake();
@@ -228,7 +233,9 @@ public:
     u64 relayout(const FlowParams &flow,TextPos anchor,vector<FlowBookmark> bookmarks,bool colorOnly=false);
     void request(vector<Key> jobs);
     void search(const wstring &text,u64 token);
+    void setEnhance(const EnhanceSettings &settings);
     std::deque<Result> take();
     bool wait(unsigned ms);
+    u64 renderCount()const{return renderedJobs.load();}
 };
 } // namespace desk

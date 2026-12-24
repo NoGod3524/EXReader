@@ -33,6 +33,7 @@ enum class Icon {
     Note,Highlight,Export,
     SinglePage,DualPage,Webtoon,Crop,DirectionRTL,DirectionLTR,
     Stats,Calendar,Flame,Sync
+    ,Speaker,Play,Pause,Stop,Translate,Enhance
 };
 enum class Align {Left,Center,Right};
 class Draw {

@@ -35,7 +35,15 @@ void App::toolbarFlow() {
     bool notesButton = W >= 940;
     bool statsButton = W >= 1000;
     bool syncButton = W >= 1060;
-    float right = syncButton ? 369.f : statsButton ? 330.f : notesButton ? 291.f : themeButton ? 252.f : 212.f;
+    bool speechButton = W >= 1120;
+    bool translateButton = W >= 1190;
+    float right = 54.f + 78.f + 39.f + 40.f; // search, bookmark, hand, fullscreen
+    if (notesButton) right += 39.f;
+    if (statsButton) right += 39.f;
+    if (syncButton) right += 39.f;
+    if (speechButton) right += 39.f;
+    if (translateButton) right += 39.f;
+    if (themeButton) right += 40.f;
     float centerW = showMode ? 430.f : 386.f;
     float start = clamp((W - centerW) * .5f, 137.f, max(137.f, W - right - centerW - 17.f));
     if (start > 267.f) {
@@ -100,6 +108,15 @@ void App::toolbarFlow() {
     }
     if (syncButton) {
         button(x, Icon::Sync, Action::SyncOpen, L"WebDAV / NAS 同步  Ctrl + Shift + Y", popup == Popup::Sync || popup == Popup::SyncDisconnect);
+        x += 39;
+    }
+    if (speechButton) {
+        bool active = speechPhase == SpeechPhase::Speaking || speechPhase == SpeechPhase::Paused;
+        button(x, Icon::Speaker, Action::SpeechOpen, L"朗读  Ctrl+Shift+R", popup == Popup::Speech || active);
+        x += 39;
+    }
+    if (translateButton) {
+        button(x, Icon::Translate, Action::TranslateOpen, L"划词翻译  Ctrl+Shift+T", popup == Popup::Translate || popup == Popup::TranslateConfirm);
         x += 39;
     }
     button(x, panMode ? Icon::Select : Icon::Hand, Action::Hand,

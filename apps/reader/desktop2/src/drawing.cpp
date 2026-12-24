@@ -550,6 +550,25 @@ void Draw::symbol(Icon icon,float x,float y,float sz,Color c){
         trail({p(19.5f,5.5f),p(19.5f,10),p(15,10)});
         trail({p(20,14),p(17.5f,17.5f),p(13.5f,19.5f),p(9,19.2f),p(5.5f,16.5f),p(4.5f,14)});
         trail({p(4.5f,18.5f),p(4.5f,14),p(9,14)});break;
+    case Icon::Speaker:
+        poly({p(3,9.5f),p(7,9.5f),p(12,5.5f),p(12,18.5f),p(7,14.5f),p(3,14.5f)},c);
+        trail({p(15,9),p(16.5f,10.5f),p(17,12),p(16.5f,13.5f),p(15,15)});
+        trail({p(18,6.5f),p(20.2f,9.2f),p(21,12),p(20.2f,14.8f),p(18,17.5f)});break;
+    case Icon::Play:
+        poly({p(7,4.5f),p(19.5f,12),p(7,19.5f)},c);break;
+    case Icon::Pause:
+        fill(q(6.5f,5,4,14),c,1.2f*s);fill(q(13.5f,5,4,14),c,1.2f*s);break;
+    case Icon::Stop:
+        fill(q(5.5f,5.5f,13,13),c,1.8f*s);break;
+    case Icon::Translate:
+        trail({p(3.5f,5),p(13,5),p(13,13),p(9.5f,13),p(7,15.5f),p(7,13),p(3.5f,13),p(3.5f,5)});
+        trail({p(11,11),p(20.5f,11),p(20.5f,18.5f),p(17.5f,18.5f),p(15.5f,20.5f),p(15.5f,18.5f),p(11,18.5f),p(11,11)});
+        l(6,8,10.5f,8);l(8.2f,6,8.2f,10.5f);l(13.5f,14.5f,18,14.5f);break;
+    case Icon::Enhance:
+        l(3.5f,20.5f,14,10);
+        trail({p(17,2.5f),p(17,9.5f)});trail({p(13.5f,6),p(20.5f,6)});
+        trail({p(7.5f,4.5f),p(7.5f,8.5f)});trail({p(5.5f,6.5f),p(9.5f,6.5f)});
+        trail({p(19.5f,15),p(19.5f,18)});trail({p(18,16.5f),p(21,16.5f)});break;
     default:break;
     }
 }

@@ -373,13 +373,20 @@ double Scroll::position(float mouse,float grip,bool horiz)const{
     float travel=horiz?rail.width()-thumb.width():rail.height()-thumb.height();
     return travel>0 ? limit()*clamp((mouse-start-grip)/travel,0.f,1.f) : 0.;
 }
-App::App(fs::path folder,bool headless):testing(headless),settings(folder),library(folder),notes(folder),stats(folder),sync(folder),tracker(stats),
+App::App(fs::path folder,bool headless):testing(headless),settings(folder),library(folder),notes(folder),stats(folder),sync(folder),
+    enhanceStore(folder),translateStore(folder),speechStore(folder),stateDir(folder),tracker(stats),
     guide(applicationRoot()/L"assets"/L"EXReader 阅读指南.pdf"),
     assetsFontsDir(applicationRoot()/L"assets"/L"fonts"){
     wchar_t winDir[MAX_PATH+1]{};
     if(GetWindowsDirectoryW(winDir,MAX_PATH))sysFontsDir=fs::path(winDir)/L"Fonts";
 }
 App::~App(){
+    stopSpeech(true);
+    cancelTranslation(true);
+    speechEngine.reset();
+    translateWorker.reset();
+    if(!translateSessionKey.empty()){SecureZeroMemory(translateSessionKey.data(),translateSessionKey.size());translateSessionKey.clear();}
+    translateSessionEndpoint.clear();
     clearSyncSessionSecret();
     syncWorker.reset();
     libWorker.reset();
@@ -419,6 +426,8 @@ void App::save(){
 }
 void App::forgetImages(){images.clear();}
 void App::resetDisplay(){
+    stopSpeech();
+    cancelTranslation(true);
     forgetImages();tileEdges.clear();texts.clear();matches.clear();inView.clear();jumps.clear();selection={};
     searchEdit={};pageEdit={};passwordEdit={};matches.clear();searching=false;query.clear();
     customBgEdit={};customInkEdit={};customColorError.clear();
@@ -428,6 +437,7 @@ void App::resetDisplay(){
     pageNoteBadges.clear();activeNoteId.clear();editingNoteId.clear();deleteNoteId.clear();contextNoteId.clear();
     noteJumpPending=false;noteResults.clear();noteSearchEdit={};noteTextEdit={};
     activeMatch=-1;findPending=false;matchScan=0;matchSkipped=0;
+    transUrlEdit={};transKeyEdit={};translateResult.clear();translateError.clear();translateStatus.clear();
     pages.clear();totalHeight=0;widest=0;offsetX=0;offsetY=0;sidebarY=0;
     spreads.clear();crops.clear();cropStamps.clear();comic={};
     thumbnailFocus=-1;current=0;panMode=false;tab=Tab::Pages;drag=Drag::None;
@@ -553,6 +563,8 @@ void App::open(const fs::path &path,const wstring &password){
         notice(L"请选择支持的文档、电子书或漫画。");return;
     }
     if(doc)save();
+    stopSpeech();
+    cancelTranslation(true);
     if(tab==Tab::Search)endSearch();
     setPopup(Popup::None);
     busy=true;opening=std::move(full);lastError.clear();infoTip.clear();
@@ -570,6 +582,8 @@ void App::open(const fs::path &path,const wstring &password){
 void App::opened(shared_ptr<Book> b){
     resetDisplay();
     doc=std::move(b);busy=false;wrongPass=false;opening.clear();lastError.clear();
+    enhanceShowOriginal=false;
+    syncEnhanceToWorker();
     record={};record.path=doc->path;record.pages=doc->total();record.size=doc->bytes;record.stamp=doc->stamp;
     int found=settings.index(doc->path);
     if(found>=0){
@@ -628,6 +642,8 @@ void App::opened(shared_ptr<Book> b){
 }
 void App::closeBook(){
     if(!doc && !busy)return;
+    stopSpeech();
+    cancelTranslation(true);
     tracker.onDocumentClosed(ReadingTracker::systemNow());
     syncStatsTimer();
     save();
@@ -650,6 +666,7 @@ void App::collect(){
             if(r.relayoutId!=relayoutToken)break;
             reflowing=false;
             if(r.code==EXR_OK && r.book){
+                stopSpeech();
                 bool wasSearch=(tab==Tab::Search && !query.empty());
                 doc=std::move(r.book);
                 record.pages=doc->total();
@@ -689,6 +706,7 @@ void App::collect(){
         case Event::Extracted:
             if(!r.text)r.text=make_shared<PageText>();
             texts[r.key.page]={std::move(r.text),frame,r.code};
+            handleSpeechPageText(r.key.page);
             if(findPending && activeMatch>=0 && matches[activeMatch].page==r.key.page)focusMatch();
             if(noteJumpPending && !activeNoteId.empty())focusAnnotation();
             break;

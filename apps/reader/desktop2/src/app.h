@@ -5,6 +5,8 @@
 #include "notes.h"
 #include "stats.h"
 #include "sync.h"
+#include "speech.h"
+#include "translate.h"
 #include <shellapi.h>
 #include <chrono>
 
@@ -18,11 +20,13 @@ enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External
                    EditNote, DeleteNote, ExportNotes,
                    ComicMenu,
                    Stats, ResetStats, ExportStats,
-                   Sync, SyncDisconnect };
+                   Sync, SyncDisconnect,
+                   Speech, Enhance, Translate, TranslateConfirm };
 enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent };
 enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags,
                   CustomBg, CustomInk, NoteSearch, NoteText,
-                  SyncPath, SyncUrl, SyncUser, SyncPass };
+                  SyncPath, SyncUrl, SyncUser, SyncPass,
+                  TransUrl, TransKey };
 enum class Action {
     None,Home,Open,Guide,Close,SwitchTheme,Keys,More,About,Recent,Remove,Clear,SaveHistory,
     Sidebar,Prev,Next,Page,ZoomIn,ZoomOut,ZoomList,ZoomValue,FitWidth,FitPage,Rotate,
@@ -47,7 +51,14 @@ enum class Action {
     StatsGoalStep,StatsExportMenu,StatsExportFormat,StatsResetAsk,StatsResetConfirm,
     StatsToggleHistory,StatsBookOpen,StatsDayBookOpen,
     SyncOpen,SyncModeSet,SyncBrowseFolder,SyncPathInput,SyncUrlInput,SyncUserInput,SyncPassInput,
-    SyncRevealPass,SyncTest,SyncNow,SyncCancelOp,SyncDisconnectAsk,SyncDisconnectConfirm
+    SyncRevealPass,SyncTest,SyncNow,SyncCancelOp,SyncDisconnectAsk,SyncDisconnectConfirm,
+    SpeechOpen,SpeechStartSelection,SpeechStartPage,SpeechStartBook,SpeechPauseToggle,SpeechStop,
+    SpeechPrev,SpeechNext,SpeechContinueToggle,SpeechVoicePrev,SpeechVoiceNext,SpeechRate,
+    EnhanceOpen,EnhanceEnable,EnhanceOriginal,EnhancePreset,EnhanceSharp,EnhanceContrast,
+    EnhanceAdaptive,EnhanceGray,EnhanceCleanup,
+    TranslateOpen,TranslateModeSet,TranslateCapture,TranslateSourceSet,TranslateTargetSet,
+    TranslateUrlInput,TranslateKeyInput,TranslateRevealKey,TranslateSave,TranslateOffline,
+    TranslateOnline,TranslateConfirmSend,TranslateCancel,TranslateCopy
 };
 struct Hit {
     Rect rect;
@@ -149,7 +160,7 @@ struct UndoPosition {
 
 class App {
     HWND hwnd=nullptr;
-    HWND edits[17]{};
+    HWND edits[19]{};
     HFONT editFont=nullptr;
     HBRUSH editBrush=nullptr;
     bool testing=false,quietNative=false,savePending=false,libSavePending=false,noteSavePending=false,statsSavePending=false,suppressEdit=false;
@@ -165,6 +176,10 @@ class App {
     AnnotationStore notes;
     StatsStore stats;
     SyncStore sync;
+    EnhanceStore enhanceStore;
+    TranslateStore translateStore;
+    SpeechStore speechStore;
+    fs::path stateDir;
     SyncBackend syncDraftBackend=SyncBackend::Folder;
     bool syncDraftEnabled=false,syncRevealPass=false,syncAllowLoopbackHttp=false;
     u64 syncActiveGen=0;
@@ -226,6 +241,38 @@ class App {
     vector<Spread> spreads;
     std::map<int,CropBox> crops;
     std::map<int,u64> cropStamps;
+    // Milestone 8: speech, translation and scan/comic enhancement state.
+    struct SpeechSentence { int page=-1,start=0,end=0; wstring text; };
+    enum class SpeechPhase { Idle, Loading, Speaking, Paused, Finished };
+    std::unique_ptr<SpeechEngine> speechEngine;
+    vector<SpeechVoiceInfo> speechVoices;
+    int speechVoiceSel=0,speechRate=0;
+    bool speechContinue=true,speechSilent=false;
+    SpeechPhase speechPhase=SpeechPhase::Idle;
+    vector<SpeechSentence> speechSentences;
+    int speechIndex=-1;
+    u64 speechSession=0,speechUtt=0,speechActiveUtt=0;
+    int speechWantPage=-1,speechAwaitPage=-1,speechNextPage=-1;
+    u64 speechAwaitSession=0;
+    bool speechAwaitInitial=false,speechAllowContinue=false;
+    bool speechWholeBook=false;
+    bool speechRestartOnResume=false;
+    wstring speechError,speechNote;
+    bool enhanceShowOriginal=false;
+    u64 enhanceFx=0;
+    std::unique_ptr<TranslationWorker> translateWorker;
+    OfflineDictionary offlineDict;
+    bool offlineLoaded=false;
+    int translateMode=0;
+    wstring translateSource,translateResult,translateError,translateStatus;
+    int translateSourcePage=-1,translateSourceLang=0,translateTargetLang=1;
+    bool translateBusy=false,translateRevealKey=false;
+    u64 translateGen=0,translateActiveGen=0;
+    string translateSessionKey,translateSessionEndpoint;
+    wstring translatePendingEndpoint,translatePendingOrigin;
+    string translatePendingNorm;
+    int translatePendingSource=0,translatePendingTarget=1;
+    Rect transUrlEdit{},transKeyEdit{};
     int activeSpread()const;
     CropBox effectiveCrop(int page)const;
     void queueCrop(int page,vector<Key> &list);
@@ -359,6 +406,42 @@ class App {
     bool syncKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
     void paintSyncPopup();
     void paintSyncDisconnectPopup();
+    // Milestone 8: read-aloud, selection translation and image enhancement.
+    void ensureSpeechEngine();
+    void openSpeechDialog();
+    void openTranslateDialog();
+    void openEnhanceDialog();
+    void captureTranslateSelection();
+    void stopSpeech(bool clearNote=false);
+    void startSpeechSelection();
+    void startSpeechPage(bool wholeBook);
+    void requestSpeechPage(int page);
+    void handleSpeechPageText(int page);
+    void speakSpeechIndex(int index);
+    void speechNextSentence();
+    void speechPrevSentence();
+    void toggleSpeechPause();
+    void appendSpeechSentences(const wstring &text,int page,int baseOffset,vector<SpeechSentence> &out);
+    void syncSpeechEngineSettings();
+    void collectSpeech();
+    void cancelTranslation(bool clearSource=false);
+    bool resolveTranslateEndpoint(wstring &normOut,wstring &originOut,wstring &errOut);
+    bool resolveTranslateKey(const string &normEndpoint,string &keyOut,bool &usedMemory,wstring &errOut);
+    void startOnlineTranslationConfirmed();
+    void runOfflineTranslation();
+    void collectTranslate();
+    EnhanceSettings effectiveEnhance() const;
+    void syncEnhanceToWorker();
+    void updateEnhance(const EnhanceSettings &next);
+    bool copyToClipboard(const wstring &s);
+    bool handleMediaAction(Action act,int arg);
+    bool mediaKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
+    void paintSpeechPopup();
+    void paintEnhancePopup();
+    void paintTranslatePopup();
+    void paintTranslateConfirmPopup();
+    void checkMedia(const fs::path &out,const fs::path &fixtures,std::ostream &log,const std::function<void(bool,const string&)> &check);
+    void checkNativeMedia(const fs::path &out,const std::function<void(bool,const string&)> &check);
     void resetDisplay();
     void open(const fs::path &path,const wstring &password={});
     void opened(shared_ptr<Book> b);

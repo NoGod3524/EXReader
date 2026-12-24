@@ -145,8 +145,22 @@ void App::toolbar(){
     Rect brand=box(14,13,30,30);d.logo(brand);addHit(brand.pad(-3,-3),Action::Home,L"返回首页  Ctrl + W");
     button(54,Icon::Sidebar,Action::Sidebar,L"切换侧栏  F4",visibleSidebar);
     button(94,Icon::Open,Action::Open,L"打开文件  Ctrl + O");
-    bool fitButtons=W>=862,themeButton=W>=900,notesButton=W>=940,comicButton=W>=1020,cropButton=W>=1090,statsButton=W>=1140,syncButton=W>=1200;
-    float right=syncButton?446:statsButton?407:cropButton?368:comicButton?330:notesButton?291:themeButton?252:212,centerW=fitButtons?469:395;
+    bool fitButtons=W>=862,themeButton=W>=900,notesButton=W>=940,speechButton=W>=980,comicButton=W>=1020,
+         translateButton=W>=1060,cropButton=W>=1090,statsButton=W>=1140,syncButton=W>=1200;
+    bool enhanceButton=fixedDoc() && W>=1190;
+    float right=54.f;
+    if(comicButton)right+=39;
+    if(cropButton)right+=39;
+    right+=78; // search + bookmark
+    if(notesButton)right+=39;
+    if(statsButton)right+=39;
+    if(syncButton)right+=39;
+    if(speechButton)right+=39;
+    if(translateButton)right+=39;
+    if(enhanceButton)right+=39;
+    right+=39+40; // hand + fullscreen
+    if(themeButton)right+=40;
+    float centerW=fitButtons?469:395;
     float start=clamp((W-centerW)*.5f,137.f,max(137.f,W-right-centerW-17));
     if(start>267){
         divider(140);
@@ -196,6 +210,17 @@ void App::toolbar(){
     if(notesButton){button(x,Icon::Note,Action::NotePanel,L"批注与笔记  Ctrl + Shift + N",tab==Tab::Notes);x+=39;}
     if(statsButton){button(x,Icon::Stats,Action::StatsOpen,L"阅读统计  Ctrl + Shift + S",popup==Popup::Stats);x+=39;}
     if(syncButton){button(x,Icon::Sync,Action::SyncOpen,L"WebDAV / NAS 同步  Ctrl + Shift + Y",popup==Popup::Sync || popup==Popup::SyncDisconnect);x+=39;}
+    if(speechButton){
+        bool active=speechPhase==SpeechPhase::Speaking || speechPhase==SpeechPhase::Paused;
+        button(x,Icon::Speaker,Action::SpeechOpen,L"朗读  Ctrl+Shift+R",popup==Popup::Speech || active);x+=39;
+    }
+    if(translateButton){
+        button(x,Icon::Translate,Action::TranslateOpen,L"划词翻译  Ctrl+Shift+T",popup==Popup::Translate || popup==Popup::TranslateConfirm);x+=39;
+    }
+    if(enhanceButton){
+        button(x,Icon::Enhance,Action::EnhanceOpen,L"扫描与漫画增强  Ctrl+Shift+E",
+               popup==Popup::Enhance || (enhanceStore.settings.enabled && !enhanceShowOriginal));x+=39;
+    }
     button(x,panMode?Icon::Select:Icon::Hand,Action::Hand,panMode?L"切换文字选择":L"拖动阅读",panMode);x+=39;
     button(x,fullscreen?Icon::ExitFull:Icon::Full,Action::Fullscreen,L"切换全屏  F11",fullscreen);x+=40;
     if(themeButton){button(x,settings.dark?Icon::Sun:Icon::Moon,Action::SwitchTheme,settings.dark?L"浅色外观":L"深色外观");x+=40;}
@@ -283,11 +308,11 @@ void App::drawImage(const CachedImage *img,Rect bounds,int angle,float alpha){
     d.bitmap(img->bitmap,box(0,0,w,h),alpha);
     d.reset();
 }
-static Key thumbKey(const Paper &paper,int i,float dpi){
+static Key thumbKey(const Paper &paper,int i,float dpi,u64 fx){
     float factor=min(135.f*dpi/max(.001f,float(paper.width)),161.f*dpi/max(.001f,float(paper.height)));
     int width=clamp(int(ceil(paper.width*factor)),1,960);
     int height=int(min(8192.,ceil(paper.height*(width/paper.width))));
-    return {Work::Thumb,i,width,0,0,width,max(1,height)};
+    return {Work::Thumb,i,width,0,0,width,max(1,height),fx};
 }
 void App::paintThumb(int i,Rect r){
     auto &p=doc->pages[i];auto &c=colors;
@@ -297,7 +322,7 @@ void App::paintThumb(int i,Rect r){
         if(si>=0 && si<int(spreads.size()))inActiveSpread=spreads[si].contains(i);
     }
     bool chosen=(current==i) || inActiveSpread,hover=highlight(r);
-    auto k=thumbKey(p,i,dpi*1.1f);
+    auto k=thumbKey(p,i,dpi*1.1f,enhanceFx);
     auto bm=want(k,thumbs);
     auto crop=effectiveCrop(i);
     float cw=float(p.width)*crop.width(),ch=float(p.height)*crop.height();
@@ -479,9 +504,16 @@ void App::textOverlay(int i,Rect r,float scale){
     if(t==texts.end())return;
     const auto &text=*t->second.text;
     const auto range=selected(i);
+    bool speechHere=false;
+    int speechStart=0,speechEnd=0;
+    if((speechPhase==SpeechPhase::Speaking || speechPhase==SpeechPhase::Paused) &&
+       speechIndex>=0 && speechIndex<int(speechSentences.size())){
+        const auto &ss=speechSentences[speechIndex];
+        if(ss.page==i){speechHere=true;speechStart=ss.start;speechEnd=ss.end;}
+    }
     auto begin=std::lower_bound(matches.begin(),matches.end(),i,[](const Match &m,int n){return m.page<n;});
     auto end=std::upper_bound(begin,matches.end(),i,[](int n,const Match &m){return n<m.page;});
-    if(!range && begin==end)return;
+    if(!range && begin==end && !speechHere)return;
     auto crop=effectiveCrop(i);
     float ox=crop.l*float(doc->pages[i].width)*scale,oy=crop.t*float(doc->pages[i].height)*scale;
     d.paperTransformCropped(r,record.rotation,ox,oy);
@@ -495,6 +527,7 @@ void App::textOverlay(int i,Rect r,float scale){
                 fg=chosen?0xf88434:0xf5d565;alpha=chosen?.58f:.44f;
             }
         }
+        if(speechHere && g.end>speechStart && g.start<speechEnd){fg=0xf59e0b;alpha=.46f;}
         if(!fg)continue;
         auto &q=g.points;
         auto p=[&](int n){return Point{q[n].x*scale,q[n].y*scale};};
@@ -525,7 +558,7 @@ void App::pageImage(int i,Rect r){
     bool subdivided=limit!=tileEdges.end();
     if(subdivided){
         // Going back to a cached low zoom can reuse that exact full bitmap.
-        auto cached=images.find(Key{Work::Paint,i,width,0,0,width,height});
+        auto cached=images.find(Key{Work::Paint,i,width,0,0,width,height,enhanceFx});
         if(!tiled && cached!=images.end() && cached->second.bitmap)subdivided=false;
         else step=min(step,limit->second);
     }
@@ -539,7 +572,7 @@ void App::pageImage(int i,Rect r){
     vector<std::pair<const CachedImage*,Rect>> readyParts;
     exr_status problem=EXR_OK;
     for(int y=firstY;y<lastY;y+=step)for(int x=firstX;x<lastX;x+=step){
-        Key key{Work::Paint,i,width,x,y,min(width-x,step),min(height-y,step)};
+        Key key{Work::Paint,i,width,x,y,min(width-x,step),min(height-y,step),enhanceFx};
         auto img=want(key,i==current?urgent:render);
         if(!img){++pending;continue;}
         if(!img->bitmap){problem=img->error;continue;}
@@ -556,7 +589,7 @@ void App::pageImage(int i,Rect r){
         const CachedImage *best=nullptr;
         int bestW=0;
         for(const auto &[key,img]:images){
-            if(key.page==i && !key.x && !key.y && img.bitmap && key.width==key.w && key.width>bestW &&
+            if(key.page==i && !key.x && !key.y && img.bitmap && key.fx==enhanceFx && key.width==key.w && key.width>bestW &&
                key.h==int(ceil(p.height*(key.width/p.width)))){
                 best=&img;bestW=key.width;
             }
@@ -662,7 +695,7 @@ void App::canvas(){
             int w=int(ceil(min(4097.,paper.width*pages[i].scale*dpi)));
             double h=ceil(paper.height*(w/paper.width));
             if(w>0 && w<=4096 && h>=1 && h<=4096 && w*h<=2800000.)
-                want(Key{Work::Paint,i,w,0,0,w,int(h)},prefetch);
+                want(Key{Work::Paint,i,w,0,0,w,int(h),enhanceFx},prefetch);
         }
     }
     if(!flowPaged()){
@@ -700,7 +733,7 @@ void App::hotkeys(Rect r){
         if(i%10!=9)d.fill(box(x,y+33,part,.7f),c.border);
     }
     d.fill(box(r.cx(),r.t+78,1,305),c.border);
-    d.text(L"漫画/双页：P 单页 · D 双页 · V 条漫 · Shift+D 左右翻向 · C 自动裁边 · O 原图  |  流式：Ctrl+T 排版 · Ctrl+M 翻页  |  统计：Ctrl+Shift+S",
+    d.text(L"漫画 P/D/V · 裁边 C/O  |  排版 Ctrl+T · 翻页 Ctrl+M  |  朗读 Ctrl+Shift+R · 翻译 Ctrl+Shift+T · 增强 Ctrl+Shift+E",
            box(r.l+16,r.b-28,r.width()-32,20),10.2f,c.muted,400,Align::Center);
 }
 void App::paintPopup(){
@@ -716,6 +749,10 @@ void App::paintPopup(){
     if(popup==Popup::ExportStats){paintStatsExportPopup();return;}
     if(popup==Popup::Sync){paintSyncPopup();return;}
     if(popup==Popup::SyncDisconnect){paintSyncDisconnectPopup();return;}
+    if(popup==Popup::Speech){paintSpeechPopup();return;}
+    if(popup==Popup::Enhance){paintEnhancePopup();return;}
+    if(popup==Popup::Translate){paintTranslatePopup();return;}
+    if(popup==Popup::TranslateConfirm){paintTranslateConfirmPopup();return;}
     if(popup==Popup::Import || popup==Popup::Sort || popup==Popup::SeriesMenu ||
        popup==Popup::TagMenu || popup==Popup::BookMenu || popup==Popup::EditBook ||
        popup==Popup::RemoveBook){
@@ -748,6 +785,10 @@ void App::paintPopup(){
                     if(comic.autoCrop)
                         choices.push_back({Icon::Eye,comic.showOriginal?L"恢复裁边视图":L"原图对照",L"O",Action::ComicOriginalToggle});
                 }
+                choices.push_back({Icon::Speaker,L"朗读",L"Ctrl+Shift+R",Action::SpeechOpen});
+                choices.push_back({Icon::Translate,L"划词翻译",L"Ctrl+Shift+T",Action::TranslateOpen});
+                if(fixedDoc())
+                    choices.push_back({Icon::Enhance,enhanceStore.settings.enabled?L"扫描与漫画增强":L"开启图像增强…",L"Ctrl+Shift+E",Action::EnhanceOpen});
             }else{
                 choices.push_back({Icon::Open,L"导入文件到书库",L"Ctrl + I",Action::ImportFiles});
                 choices.push_back({Icon::PlusFolder,L"导入文件夹到书库",L"",Action::ImportFolder});
@@ -774,9 +815,14 @@ void App::paintPopup(){
             if(selection.active){
                 choices.push_back({Icon::Note,L"高亮并添加笔记",L"Ctrl + N",Action::NoteAddOrEdit,0,doc->canAnnotate});
                 choices.push_back({Icon::Copy,L"复制",L"Ctrl + C",Action::Copy,0,doc->canCopy});
+                choices.push_back({Icon::Speaker,L"朗读选中文字",L"Ctrl+Shift+R",Action::SpeechStartSelection,0,doc->canSpeak});
+                choices.push_back({Icon::Translate,L"翻译选中文字",L"Ctrl+Shift+T",Action::TranslateOpen,0,doc->canCopy});
             }else{
                 choices.push_back({Icon::Note,L"添加页面笔记",L"Ctrl + N",Action::NotePageNote,0,doc->canAnnotate});
                 choices.push_back({Icon::Note,L"批注与笔记",L"Ctrl + Shift + N",Action::NotePanel});
+                choices.push_back({Icon::Speaker,L"朗读本页",L"Ctrl+Shift+R",Action::SpeechStartPage,0,doc->canSpeak});
+                if(fixedDoc())
+                    choices.push_back({Icon::Enhance,L"扫描与漫画增强…",L"Ctrl+Shift+E",Action::EnhanceOpen});
             }
             choices.push_back({Icon::Select,L"全选当前页",L"Ctrl + A",Action::SelectAll,0,doc->canCopy});
             choices.push_back({Icon::Search,L"搜索全文",L"Ctrl + F",Action::Search});
@@ -904,6 +950,7 @@ void App::paint(){
     scrolls={};pageEdit={};searchEdit={};passwordEdit={};libSearchEdit={};
     noteSearchEdit={};noteTextEdit={};pageNoteBadges.clear();
     syncPathEdit={};syncUrlEdit={};syncUserEdit={};syncPassEdit={};
+    transUrlEdit={};transKeyEdit={};
     for(auto &m:metaEdits)m={};
     colors=Palette::withTheme(settings.dark);
     d.start(colors.background);
@@ -913,6 +960,8 @@ void App::paint(){
             int page=matches[activeMatch].page;
             if(!texts.contains(page))urgent.insert(urgent.begin(),Key{Work::Text,page});
         }
+        if(speechWantPage>=0 && speechWantPage<doc->total() && !texts.contains(speechWantPage))
+            urgent.insert(urgent.begin(),Key{Work::Text,speechWantPage});
     }else home();
     paintPopup();notification();hint();
     if(!d.finish()){

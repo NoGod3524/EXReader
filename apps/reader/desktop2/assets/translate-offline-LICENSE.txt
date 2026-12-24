@@ -1,0 +1,17 @@
+EXReader Desktop 2.0 — Offline Reading Glossary
+File: translate-offline.tsv
+
+The English–Simplified Chinese reading glossary in translate-offline.tsv was
+authored for EXReader Desktop 2.0 and is dedicated to the public domain under
+CC0 1.0 Universal (Public Domain Dedication):
+
+https://creativecommons.org/publicdomain/zero/1.0/
+
+To the extent possible under law, the authors have waived all copyright and
+related or neighboring rights to this glossary. You may copy, modify,
+distribute and use it, including for commercial purposes, without asking
+permission.
+
+The glossary is a small deterministic term substitution dictionary, not a
+neural machine translation model, and ships entirely inside the application
+for optional offline use (no network access).

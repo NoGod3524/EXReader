@@ -375,6 +375,8 @@ public:
         b.locked=security.encrypted;
         b.canCopy=!b.locked || security.owner_authenticated || (security.permissions&EXR_PDF_PERMIT_COPY);
         b.canAnnotate=!b.locked || security.owner_authenticated || (security.permissions&EXR_PDF_PERMIT_ANNOTATE);
+        b.canSpeak=!b.locked || security.owner_authenticated ||
+                   (security.permissions&(EXR_PDF_PERMIT_COPY|EXR_PDF_PERMIT_ACCESSIBILITY))!=0;
         const auto count=exr_fixed_page_count(pdf);
         if(!count)return EXR_FORMAT;
         if(count>200000)return EXR_LIMIT;
@@ -402,6 +404,7 @@ public:
         return EXR_OK;
     }
     bool isFlow()const{return bool(flow);}
+    bool supportsEnhance()const{return !flow;}
     exr_status relayout(const FlowParams &nextFlow,exr_font *font,TextPos anchor,exr_control ctrl,
                         int &outPage,float &outFrac,vector<FlowBookmark> &bookmarks,shared_ptr<Book> &outBook){
         if(!flow)return EXR_UNSUPPORTED;
@@ -582,6 +585,16 @@ void Worker::search(const wstring &text,u64 token){
     query=Query{text,0,0,0,token};
     cv.notify_all();
 }
+void Worker::setEnhance(const EnhanceSettings &settings){
+    auto clean=enhanceSanitize(settings);
+    u64 fx=enhanceFingerprint(clean);
+    std::lock_guard hold(gate);
+    if(fx!=enhanceFx || !(clean==enhance)){
+        enhance=clean;enhanceFx=fx;
+        interrupt=true;
+        cv.notify_all();
+    }
+}
 std::deque<Result> Worker::take(){
     std::lock_guard hold(gate);
     std::deque<Result> out;
@@ -613,10 +626,13 @@ void Worker::run(){
         Result r;
         r.generation=generation;
         interrupt=false;
+        EnhanceSettings jobEnh{};
+        u64 jobFx=enhanceFx;
         if(!opening && !relayoutReq && !scanning){
             current=desired.front();
             desired.erase(desired.begin());
             r.key=*current;
+            jobEnh=enhance;
         }
         lock.unlock();
         auto ctrl=cancellable(interrupt);
@@ -668,6 +684,11 @@ void Worker::run(){
             }else{
                 r.event=Event::Rendered;
                 r.code=doc->render(r.key,r.image,ctrl,r.smallerEdge);
+                if(r.code==EXR_OK && jobEnh.enabled && jobFx!=0 && r.key.fx==jobFx &&
+                   doc->supportsEnhance() &&
+                   (r.key.type==Work::Paint || r.key.type==Work::Thumb)){
+                    applyEnhancement(r.image,jobEnh,&interrupt);
+                }
             }
         }catch(...){
             r.code=EXR_MEMORY;
@@ -678,12 +699,16 @@ void Worker::run(){
         current.reset();
         if(stopping)return;
         if(interrupt || generation!=r.generation)continue;
+        if(r.event==Event::Rendered &&
+           (r.key.type==Work::Paint || r.key.type==Work::Thumb) &&
+           r.key.fx!=enhanceFx)continue;
         if(scanning){
             if(query.token!=r.search)continue;
             query=r.complete ? Query{} : std::move(q);
         }
         if(r.event==Event::Opened)doc.swap(candidate);
         if(r.event==Event::Closed)doc.reset();
+        if(r.event==Event::Rendered)renderedJobs.fetch_add(1,std::memory_order_relaxed);
         results.push_back(std::move(r));
         wake();
     }

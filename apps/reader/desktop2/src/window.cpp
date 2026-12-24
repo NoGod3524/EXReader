@@ -28,11 +28,20 @@ void App::init(HWND w){
     notes.load();
     stats.load();
     sync.load();
+    enhanceStore.load();
+    translateStore.load();
+    speechStore.load();
+    speechVoiceSel=speechStore.prefs.voiceIndex;
+    speechRate=speechStore.prefs.rate;
+    speechContinue=speechStore.prefs.continuePages;
+    translateSourceLang=translateStore.config.sourceLang;
+    translateTargetLang=translateStore.config.targetLang;
     tracker.onHistoryEnabledChanged(settings.remember,ReadingTracker::systemNow());
     ensureStatsDates();
     homeView=library.items.empty()?HomeView::Overview:HomeView::Library;
     refreshLibraryView(true);
     worker=std::make_unique<Worker>(hwnd);
+    syncEnhanceToWorker();
     libWorker=std::make_unique<LibraryWorker>(hwnd,library.coversDir());
     syncWorker=std::make_unique<SyncWorker>(hwnd,sync.directory());
     if(hwnd){
@@ -46,14 +55,14 @@ void App::init(HWND w){
             else style|=ES_AUTOHSCROLL;
             if(i==0 || i==int(Edit::MetaIndex))style|=ES_NUMBER;
             if(i==0)style|=ES_CENTER;
-            if(i==2 || i==int(Edit::SyncPass))style|=ES_PASSWORD;
+            if(i==2 || i==int(Edit::SyncPass) || i==int(Edit::TransKey))style|=ES_PASSWORD;
             edits[i]=CreateWindowExW(0,L"EDIT",L"",style,0,0,0,0,w,HMENU(INT_PTR(editBase+i)),
                 GetModuleHandleW(nullptr),nullptr);
             if(!edits[i])throw std::runtime_error("edit creation");
             SetWindowSubclass(edits[i],editProcedure,UINT_PTR(i),DWORD_PTR(this));
             int limit=i==0?7:i==1?180:i==2?255:i==int(Edit::MetaIndex)?4:i==int(Edit::MetaTags)?512:
                       i==int(Edit::NoteText)?int(maxNoteTextChars):
-                      (i==int(Edit::SyncPath)||i==int(Edit::SyncUrl))?2048:256;
+                      (i==int(Edit::SyncPath)||i==int(Edit::SyncUrl)||i==int(Edit::TransUrl))?2048:256;
             SendMessageW(edits[i],EM_SETLIMITTEXT,limit,0);
             SendMessageW(edits[i],EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
         }
@@ -69,6 +78,8 @@ void App::init(HWND w){
         SendMessageW(edits[int(Edit::SyncUrl)],EM_SETCUEBANNER,TRUE,LPARAM(L"https://nas.example.com/dav/EXReader/"));
         SendMessageW(edits[int(Edit::SyncUser)],EM_SETCUEBANNER,TRUE,LPARAM(L"WebDAV 用户名"));
         SendMessageW(edits[int(Edit::SyncPass)],EM_SETCUEBANNER,TRUE,LPARAM(L"留空则保留已保存的密码"));
+        SendMessageW(edits[int(Edit::TransUrl)],EM_SETCUEBANNER,TRUE,LPARAM(L"https://libretranslate.example.com 或 http://127.0.0.1:5000"));
+        SendMessageW(edits[int(Edit::TransKey)],EM_SETCUEBANNER,TRUE,LPARAM(L"可选 API 密钥（保存于 Windows 凭据管理器）"));
         fontEdits();
         DragAcceptFiles(hwnd,TRUE);
         BOOL dark=settings.dark;
@@ -226,6 +237,14 @@ void App::setPopup(Popup which){
         setEntry(Edit::SyncPass,L"");
         syncRevealPass=false;
     }
+    if(popup==Popup::Translate && which!=Popup::Translate && which!=Popup::TranslateConfirm){
+        if(translateBusy)cancelTranslation(false);
+        auto oldKey=getEntry(Edit::TransKey);
+        if(!oldKey.empty())SecureZeroMemory(oldKey.data(),oldKey.size()*sizeof(wchar_t));
+        setEntry(Edit::TransKey,L"");
+        translateRevealKey=false;
+        if(hwnd)SendMessageW(edits[int(Edit::TransKey)],EM_SETPASSWORDCHAR,0x25cf,0);
+    }
     if(which!=Popup::None){clearFocus();tipReady=false;}
     popup=which;
     if(popup==Popup::Password){
@@ -319,6 +338,9 @@ void App::syncEdits(){
     arrange(int(Edit::SyncUrl),syncUrlEdit,showSyncDav);
     arrange(int(Edit::SyncUser),syncUserEdit,showSyncDav);
     arrange(int(Edit::SyncPass),syncPassEdit,showSyncDav);
+    bool showTrans=(popup==Popup::Translate && translateMode==1 && !translateBusy);
+    arrange(int(Edit::TransUrl),transUrlEdit,showTrans);
+    arrange(int(Edit::TransKey),transKeyEdit,showTrans);
     if(focusRequested && editSelection>=0 && IsWindowVisible(edits[editSelection])){
         focusRequested=false;auto w=edits[editSelection];
         SetFocus(w);
@@ -434,6 +456,7 @@ void App::doAction(Action a,int arg){
     if(handleComicAction(a,arg)){redraw();return;}
     if(handleStatsAction(a,arg)){redraw();return;}
     if(handleSyncAction(a,arg)){redraw();return;}
+    if(handleMediaAction(a,arg)){redraw();return;}
     switch(a){
     case Action::None:break;
     case Action::Home:case Action::Close:closeBook();break;
@@ -561,6 +584,12 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
             if(popup==Popup::Sync && (edit>=int(Edit::SyncPath) && edit<=int(Edit::SyncPass)))return false;
             return true;
         }
+        if(popup==Popup::Speech || popup==Popup::Enhance ||
+           popup==Popup::Translate || popup==Popup::TranslateConfirm){
+            if(mediaKey(vk,ctrl,shift,alt,edit))return true;
+            if(popup==Popup::Translate && (edit==int(Edit::TransUrl) || edit==int(Edit::TransKey)))return false;
+            return true;
+        }
         if(popup==Popup::EditNote || popup==Popup::DeleteNote || popup==Popup::ExportNotes){
             if(noteKey(vk,ctrl,shift,alt,edit))return true;
             if(popup==Popup::EditNote)return false;
@@ -612,6 +641,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
     if(ctrl && vk=='O'){doAction(Action::Open);return true;}
     if(statsKey(vk,ctrl,shift,alt,edit))return true;
     if(syncKey(vk,ctrl,shift,alt,edit))return true;
+    if(mediaKey(vk,ctrl,shift,alt,edit))return true;
     if(vk==VK_F1){doAction(Action::Keys);return true;}
     if(vk==VK_F11){doAction(Action::Fullscreen);return true;}
     if(!doc)return libraryKey(vk,ctrl,shift,alt,edit);
@@ -852,6 +882,8 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
     case ReadyMessage:if(worker)collect();return 0;
     case LibraryMessage:if(libWorker)collectLibrary();return 0;
     case SyncMessage:if(syncWorker)collectSync();return 0;
+    case SpeechMessage:collectSpeech();return 0;
+    case TranslateNotifyMessage:collectTranslate();return 0;
     case WM_DPICHANGED:{
         auto rc=reinterpret_cast<RECT*>(lp);
         float scale=HIWORD(wp)/96.f;
@@ -994,10 +1026,12 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
         }
         break;
     case WM_CLOSE:
+        stopSpeech(true);cancelTranslation(true);
         if(ready){tracker.onDocumentClosed(ReadingTracker::systemNow());syncStatsTimer();save();saveLibrary();saveNotes();saveStats();}
         DestroyWindow(hwnd);return 0;
-    case WM_ENDSESSION:if(wp && ready){tracker.onDocumentClosed(ReadingTracker::systemNow());syncStatsTimer();save();saveLibrary();saveNotes();saveStats();}return 0;
+    case WM_ENDSESSION:if(wp){stopSpeech(true);cancelTranslation(true);if(ready){tracker.onDocumentClosed(ReadingTracker::systemNow());syncStatsTimer();save();saveLibrary();saveNotes();saveStats();}}return 0;
     case WM_DESTROY:
+        stopSpeech(true);cancelTranslation(true);
         ready=false;
         if(!quietNative)PostQuitMessage(0);
         return 0;

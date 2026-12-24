@@ -28,7 +28,9 @@ add_executable(EXReader WIN32
     src/flow_style.cpp src/flow.cpp src/typo_ui.cpp src/notes.cpp src/notes_ui.cpp
     src/comic.cpp src/comic_ui.cpp src/stats.cpp src/stats_ui.cpp src/check_stats.cpp
     src/sync.cpp src/sync_dav.cpp src/sync_ui.cpp src/check_sync.cpp src/app.rc
-    src/app.h src/reader.h src/epub.h src/drawing.h src/library.h src/flow_style.h src/notes.h src/comic.h src/stats.h src/sync.h)
+    src/enhance.cpp src/speech.cpp src/translate.cpp src/media_ui.cpp src/check_media.cpp
+    src/app.h src/reader.h src/epub.h src/drawing.h src/library.h src/flow_style.h src/notes.h src/comic.h src/stats.h src/sync.h
+    src/enhance.h src/speech.h src/translate.h)
 target_compile_features(EXReader PRIVATE cxx_std_20)
 target_compile_definitions(EXReader PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
     UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -45,7 +47,7 @@ target_link_options(EXReader PRIVATE "-specs=${root}/src/windows.specs"
     "$<$<CONFIG:Release>:-s>")
 target_link_libraries(EXReader PRIVATE EXReaderSDK d2d1 dwrite windowscodecs dwmapi
     comctl32 shell32 shlwapi ole32 uuid comdlg32 gdi32 user32 imm32 uxtheme
-    winhttp xmllite bcrypt crypt32 advapi32 ws2_32)
+    winhttp xmllite bcrypt crypt32 advapi32 ws2_32 oleaut32 sapi)
 set_target_properties(EXReader PROPERTIES CXX_EXTENSIONS OFF
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin" LINK_DEPENDS "${root}/src/windows.specs")
 add_custom_target(package_reader ALL
