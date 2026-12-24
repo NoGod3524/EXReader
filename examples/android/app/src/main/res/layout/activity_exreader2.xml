@@ -1,0 +1,480 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/ex2_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#F5F0E4">
+
+    <LinearLayout
+        android:id="@+id/ex2_shelf_panel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:id="@+id/ex2_shelf_top"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="18dp"
+            android:paddingTop="14dp"
+            android:paddingRight="12dp"
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:id="@+id/ex2_brand"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="EXReader"
+                android:textColor="#2B2722"
+                android:textSize="26sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/ex2_version_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="8dp"
+                android:paddingLeft="8dp"
+                android:paddingTop="2dp"
+                android:paddingRight="8dp"
+                android:paddingBottom="2dp"
+                android:text="2.0"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/ex2_stats_button"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:gravity="center"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:text="统计"
+                android:textColor="#2B2722"
+                android:textSize="14sp"
+                android:contentDescription="阅读统计" />
+
+            <TextView
+                android:id="@+id/ex2_sync_button"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:gravity="center"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:text="同步"
+                android:textColor="#2B2722"
+                android:textSize="14sp"
+                android:contentDescription="跨设备同步" />
+
+            <TextView
+                android:id="@+id/ex2_more_button"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:gravity="center"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:text="更多"
+                android:textColor="#2B2722"
+                android:textSize="14sp"
+                android:contentDescription="更多选项" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/ex2_shelf_search"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginLeft="16dp"
+            android:layout_marginRight="16dp"
+            android:background="@android:drawable/edit_text"
+            android:hint="搜索书名、作者或格式"
+            android:imeOptions="actionSearch"
+            android:inputType="text"
+            android:maxLength="256"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:singleLine="true"
+            android:textSize="14sp"
+            android:contentDescription="搜索书架" />
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/ex2_filter_row"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingLeft="16dp"
+                android:paddingRight="16dp" />
+        </HorizontalScrollView>
+
+        <TextView
+            android:id="@+id/ex2_shelf_summary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingLeft="18dp"
+            android:paddingTop="8dp"
+            android:paddingRight="18dp"
+            android:paddingBottom="4dp"
+            android:text="我的书架"
+            android:textColor="#746C61"
+            android:textSize="12sp" />
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <GridView
+                android:id="@+id/ex2_book_grid"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:columnWidth="140dp"
+                android:horizontalSpacing="8dp"
+                android:numColumns="2"
+                android:paddingLeft="12dp"
+                android:paddingTop="4dp"
+                android:paddingRight="12dp"
+                android:paddingBottom="8dp"
+                android:scrollbars="none"
+                android:stretchMode="columnWidth"
+                android:verticalSpacing="10dp"
+                android:contentDescription="书架" />
+
+            <LinearLayout
+                android:id="@+id/ex2_empty_state"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="28dp"
+                android:visibility="gone">
+
+                <org.exreader.host.V2EmptyArtView
+                    android:id="@+id/ex2_empty_art"
+                    android:layout_width="128dp"
+                    android:layout_height="108dp"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:id="@+id/ex2_empty_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="开始你的阅读"
+                    android:textColor="#2B2722"
+                    android:textSize="22sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/ex2_empty_body"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center"
+                    android:text="导入本地 PDF、EPUB、CBZ、TXT 等书籍，封面、进度、书签和笔记都只保存在这台设备上。"
+                    android:textColor="#6E655A"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/ex2_empty_import"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:contentDescription="选择文件"
+                    android:text="选择文件" />
+
+                <TextView
+                    android:id="@+id/ex2_empty_support"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:gravity="center"
+                    android:text="支持 9 种格式 · 单文件不超过 32 MiB"
+                    android:textColor="#8A8175"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="18dp"
+            android:paddingTop="4dp"
+            android:paddingRight="14dp"
+            android:paddingBottom="12dp">
+
+            <TextView
+                android:id="@+id/ex2_shelf_status"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:accessibilityLiveRegion="polite"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:textColor="#6E655A"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/ex2_import_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="导入书籍"
+                android:text="导入书籍" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/ex2_reader_panel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/ex2_reader_top"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="8dp"
+            android:paddingTop="6dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="4dp">
+
+            <TextView
+                android:id="@+id/ex2_back_button"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:gravity="center"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:text="‹ 书架"
+                android:textColor="#2B2722"
+                android:textSize="14sp"
+                android:contentDescription="返回书架" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/ex2_reader_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#2B2722"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/ex2_reader_subtitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#7A7165"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/ex2_typography_button"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:gravity="center"
+                android:paddingLeft="8dp"
+                android:paddingRight="8dp"
+                android:text="排版"
+                android:textColor="#2B2722"
+                android:textSize="14sp"
+                android:contentDescription="排版与主题" />
+
+            <TextView
+                android:id="@+id/ex2_search_button"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:gravity="center"
+                android:paddingLeft="8dp"
+                android:paddingRight="8dp"
+                android:text="搜索"
+                android:textColor="#2B2722"
+                android:textSize="14sp"
+                android:contentDescription="书内搜索" />
+
+            <TextView
+                android:id="@+id/ex2_reader_more"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:gravity="center"
+                android:paddingLeft="8dp"
+                android:paddingRight="8dp"
+                android:text="更多"
+                android:textColor="#2B2722"
+                android:textSize="14sp"
+                android:contentDescription="阅读更多操作" />
+        </LinearLayout>
+
+        <FrameLayout
+            android:id="@+id/ex2_page_container"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <org.exreader.host.ReaderView
+                android:id="@+id/ex2_reader_view"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="阅读页面" />
+
+            <ProgressBar
+                android:id="@+id/ex2_loading"
+                style="?android:attr/progressBarStyleLarge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/ex2_reader_empty"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:padding="24dp"
+                android:text="正在准备页面…"
+                android:textColor="#6E655A"
+                android:textSize="14sp" />
+
+            <LinearLayout
+                android:id="@+id/ex2_selection_bar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="6dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/ex2_selection_preview"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:textColor="#2B2722"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/ex2_selection_copy"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="复制选中文字"
+                    android:text="复制" />
+
+                <Button
+                    android:id="@+id/ex2_selection_highlight"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="高亮选中文字"
+                    android:text="高亮" />
+
+                <Button
+                    android:id="@+id/ex2_selection_note"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="为选中文字添加笔记"
+                    android:text="笔记" />
+
+                <Button
+                    android:id="@+id/ex2_selection_cancel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="取消选择"
+                    android:text="取消" />
+            </LinearLayout>
+        </FrameLayout>
+
+        <HorizontalScrollView
+            android:id="@+id/ex2_reader_actions_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/ex2_reader_actions"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp" />
+        </HorizontalScrollView>
+
+        <LinearLayout
+            android:id="@+id/ex2_reader_footer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="4dp">
+
+            <Button
+                android:id="@+id/ex2_prev_page"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="上一页"
+                android:text="上一页" />
+
+            <TextView
+                android:id="@+id/ex2_page_label"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="第 1 页"
+                android:textColor="#4D463D"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/ex2_next_page"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="下一页"
+                android:text="下一页" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/ex2_reader_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:paddingBottom="6dp"
+            android:text=""
+            android:textColor="#7A7165"
+            android:textSize="11sp" />
+    </LinearLayout>
+</FrameLayout>

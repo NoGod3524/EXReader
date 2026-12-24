@@ -1,0 +1,68 @@
+# EXReader 2.0 Android 客户端
+
+## 目标与边界
+
+`ExReader2Activity` 是正式 Android 入口（中文界面、本地书库、阅读、排版、批注、统计、同步、TTS、导出）。旧 `MainActivity` 与既有 host/uitest/contract 测试保持原样，仍可通过显式组件启动；只有 `ExReader2Activity` 声明 LAUNCHER / VIEW / SEND / SEND_MULTIPLE。
+
+所有产品状态（设置、书架元数据、书签/批注、阅读统计、漫画跨页/裁边决策、标注与统计导出格式）由 `apps/reader/clients2` 下的可移植 C++20 核心 `exreader2_core` 拥有；Android 通过 `v2_jni.cpp`（`libexreader2_client.so`）调用。SDK 3.42.0 和既有 `exreader_host` / `exreader_product` 仍负责文档打开、渲染、存储、搜索、目录、阅读定位、批注模块与同步。
+
+## 功能
+
+- 9 种格式：PDF / EPUB / CBZ / TXT / HTML / FB2 / DOCX / RTF / MOBI；单文件 32 MiB 上限（`kMaxImportBytes`），SAF 选择与 VIEW/SEND/SEND_MULTIPLE 入口均复用 `ImportEntry` 有界复制与校验。
+- 书架：两列封面卡片、封面缓存、搜索、全部/在读/收藏/已读完筛选、最近阅读/最近添加/书名/进度及升降序、收藏、编辑元数据、导出原件、移除。
+- 阅读：PDF/CBZ 固定版式缩放与平移，EPUB/TXT 流式重排；目录、书内搜索；CBZ 单页/双页跨页、左右翻向、首页单独、保守自动裁边与原图对照（几何决策来自 C++ 核心）。
+- 排版：纸感/日间/护眼/夜间/跟随系统，TXT/EPUB 整页主题（SDK 3.41/3.42），字号、行距、段距、页边距、翻页方向、原始配色、保存阅读历史开关；流式设置切换通过 SDK reading capture/resolve 保持精确位置。
+- 选字与批注：ReaderView 真实文本层选择、复制、五色高亮、笔记、书签、页面笔记、批注列表跳转/删除、Markdown 与 JSON 导出（先写私有文件，再通过系统 CREATE_DOCUMENT 另存）。
+- 统计：本地聚合今日/累计/最近 7 天/翻页/连续天数/达标与每日目标、7 日柱状图、Markdown/JSON 导出、清空；统计不含正文、批注、搜索词或路径。
+- 同步与隐私：同步为显式 opt-in WebDAV（HTTPS），凭据经 Android Keystore 保存；默认完全离线。
+- 无障碍与系统集成：ReaderView 原有虚拟文本节点；全屏沉浸模式；系统 TTS 朗读当前页；跟随系统深色。
+
+## 构建与 CI
+
+新工作流：`.github/workflows/exreader-2-android.yml`，触发分支 `codex/desktop-2.0` 或手动 `workflow_dispatch`，无 secrets、权限仅 `contents: read`。
+
+1. 使用 SDK 源码 `3.42.0`（`tools/sdk_version.py` 校验），分别交叉编译并安装 `x86_64` 与 `arm64-v8a` 的 SDK 与产品模块；规范化 `libexreader.so` SONAME/NEEDED 后打包进 `jniLibs`。
+2. Gradle 8.9 / JDK 17 / AGP 8.6.1 / compileSdk 35 / minSdk 26：
+   - `x86_64` debug app + `app-debug-androidTest.apk`（含 `ExReader2ContractTest`）+ `client2test` UI 测试模块；
+   - `arm64-v8a` debug APK 与 unsigned release APK。
+3. 新增 `-PexrClient2Only=true` 只跳过旧 host 测试 source set（默认 false，旧工作流/旧测试不变）；`-PexrClient2Tests=true` 注入新的核心 JNI 合约测试。
+4. 验证 APK 内仅含目标 ABI 的 5 个 native 库；工作流同时确认 `examples/android/app/src/main/assets` 下的 catalog 资源、固定字体与许可证在构建前已生成且非空。
+5. API 34 x86_64 模拟器上由版本化脚本 `tests/reader_client2_android/run_emulator_validation.sh` 执行；工作流仅传单行 `script: bash tests/reader_client2_android/run_emulator_validation.sh`，因为 `reactivecircus/android-emulator-runner@v2` 会把内联 `script` 的每一行分别交给 `sh -c` 执行，变量、循环、函数与 heredoc 不能写在内联脚本文本里。
+   - 先检查 `x86_64` debug APK 内确实打包了运行期资源 `assets/reader-catalog-v1.json`、`assets/Reader.otf`、`assets/OFL.txt`；等待模拟器启动与 `/sdcard/Download` 共享存储就绪（含诊断及挂载/重启恢复重试）。
+   - 用 `adb install -r -t` 安装 production app 与契约测试 APK，并用 `pm path` / `pm list instrumentation` 确认两个包以及 `org.exreader.host.test/org.exreader.host.ExReader2ContractTest` instrumentation 真正注册；随后先跑 `org.exreader.host.ExReader2ContractTest`（真实 JNI、持久化、损坏备份、统计隐私、漫画裁边/跨页），拉取契约报告（外部目录拉取失败时回退 `run-as` 读取应用内部私有报告）。
+   - 安装 `client2test` UI 驱动与测试 APK，同样确认包和 `AndroidJUnitRunner` 注册；清空应用数据，将仓库 fixtures（`EXReader-Guide.pdf` / `EXReader-Story.epub` / `EXReader-Comic.cbz` / `EXReader-Text.txt`）推送到 `/sdcard/Download` 并逐文件校验设备端 SHA-256。
+   - 再跑 `org.exreader.host.client2test.ExReader2WalkthroughTest`，真实系统文件选择器导入 fixtures，驱动阅读、搜索、目录、主题、选字、高亮、笔记、导出、漫画跨页、统计/同步/说明对话框、强制停止后恢复页面，并保存截图；传入本次运行的 `GITHUB_SHA` / `GITHUB_RUN_ID` / `GITHUB_RUN_ATTEMPT` 绑定报告来源。
+   - 校验全部使用 Bash + jq（不新增 Python 校验代码）：instrumentation 退出码与 `INSTRUMENTATION_CODE: -1`；契约报告 `passed=true`、`failedCount=0`、`checks>=8` 且全部通过；UI 报告 `passed=true`、`failed=0`、`total>=10`、`passed==total`、10 个必需 case 全通过、API 34 模拟器以及 source/run/attempt 与当前 GitHub 运行一致；至少 8 张有效 PNG 截图（大于 1000 字节且 PNG 签名正确，报告列出的截图均存在）；私有 Markdown/JSON 批注导出和原件导出内容。任一门禁失败即非零退出。
+
+### 产物与签名
+
+- `exreader2-x86_64-debug.apk`、`exreader2-client2test-debug*.apk` 为 Gradle 临时 debug keystore 签名，仅用于测试/旁载。
+- `exreader2-arm64-v8a-debug.apk` 为 Gradle debug 签名。
+- `exreader2-arm64-v8a-release-unsigned.apk` 故意保持 unsigned，由发布方自行持有 release keystore 签名；CI 不含/不上传任何 release 密钥或凭据。
+- 工作流不产生已签名的发布版/商店版 APK；上述 debug APK 是开发者/测试构建，`exreader2-arm64-v8a-release-unsigned.apk` 在发布方签名前不是可交付的商店包。
+- 上传前安全步骤会检查待上传目录并拒绝 `.jks` / `.keystore` / `.p12` / `.pfx` / `.pem` / `.key` / SSH 私钥 / `.env` 等凭据或私钥类文件；上传路径同时以 `!` 模式排除这些文件。上传内容仅包含 APK、`SIGNING.txt`、`SHA256SUMS`、契约与 UI 报告、截图、fixtures 校验和及构建日志，保留 14 天。
+
+## 本地验证
+
+本地 Windows 无 Android SDK/NDK/模拟器，因此未在本机执行 Android 编译、打包或模拟器测试。本次 pre-push 审查实际执行的本地检查：
+
+- 使用 Git Bash 对 `tests/reader_client2_android/run_emulator_validation.sh` 及从工作流提取的全部 Bash 片段执行 `bash -n` 语法检查，全部通过；
+- 解析 `.github/workflows/exreader-2-android.yml` YAML，确认结构有效且模拟器步骤为单行 `script` 调用；
+- 扫描工作流、新脚本与本文档，无硬编码个人路径、密钥或凭据；新校验逻辑均为 Bash + jq，未新增 Python 代码。
+
+本轮之前已有的本地验证结果保留如下（本轮未重新执行 Android 构建）：
+
+- C++20 核心 CMake/CTest：`exreader2-core-tests` 通过（132 checks）。
+- `v2_jni.cpp` 使用本机 JDK 21 JNI 头与 MinGW g++ 在 `-std=c++20 -Wall -Wextra -Wpedantic -Werror` 下语法/类型检查通过。
+- 新 Java 源通过 JDK 编译器 parser 语法检查；Android XML 解析通过。
+- 旧 `tools/check_android_host.py` 在本分支基线上原先存在两处与本任务无关的静态问题（`MainActivity lacks takePersistableUriPermission` 与 `abiFilters exrAbi` 非字面量），未改动旧 MainActivity/构建契约；旧 host 测试布局保持原样。
+
+尚未在本机验证：Android NDK/CMake 交叉编译、Gradle 打包、APK native 库与资产校验，以及 API 34 x86_64 模拟器上的契约与 UI 走查。这些需要在协调者推送后由 GitHub-hosted `ubuntu-latest` 运行 `.github/workflows/exreader-2-android.yml` 验证；CI 通过前不能声称 Android 构建或测试已通过。
+
+## 已知限制
+
+- 受保护/加密文档、扫描版 PDF 的 OCR、CBZ 文字搜索/选字、PDF/CBZ 整页主题重排：不支持；界面会给出中文说明。
+- 旧 `MainActivity` 的书架/设置不自动迁移到 2.0 书架；2.0 导入的书籍由 2.0 入口管理。
+- 同步为显式手动 WebDAV；CI 不连接真实云盘，只验证控制器绑定与离线对话框。
+- 朗读依赖设备系统 TTS 引擎；无引擎时给出“系统朗读引擎不可用”状态而不崩溃。
+- CI 仅验证 x86_64 模拟器运行；arm64 产物验证 ABI 打包与 native 库存在，真机运行需发布方签名后验证。

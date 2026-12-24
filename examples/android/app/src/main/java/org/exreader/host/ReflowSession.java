@@ -253,7 +253,7 @@ final class ReflowSession implements AutoCloseable {
             PageSnapshot result=new PageSnapshot(bitmap,false,at,-1,frame.meta[0],frame.meta[1],text,1f,width,height,starts,ends,null,x,baseline,advance,sizes,lines,bounds,0,bookId);
             byte[] expected=java.util.Arrays.copyOfRange(text,(int)frame.meta[0],(int)frame.meta[1]);
             if(!java.util.Arrays.equals(expected,frame.text))throw new IllegalStateException("Rendered document text projection mismatch");
-            if(!"3.41.0".equals(frame.sdk))throw new IllegalStateException("Page theme requires SDK3.41");
+            if(!"3.41.0".equals(frame.sdk)&&!"3.42.0".equals(frame.sdk))throw new IllegalStateException("Page theme requires SDK3.41 or newer");
             result.pageTheme=theme;result.themeSdk=frame.sdk;result.themeBoxes=frame.boxes;result.layoutFont=size;result.layoutLine=appearance.line;result.layoutParagraph=appearance.paragraph;result.layoutMargin=appearance.margin;return result;
         }catch(RuntimeException|Error error){bitmap.recycle();throw error;}
     }

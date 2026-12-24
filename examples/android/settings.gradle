@@ -15,6 +15,7 @@ dependencyResolutionManagement {
 rootProject.name = 'EXReaderAndroidHost'
 include ':app'
 include ':uitest'
+include ':client2test'
 include ':webdav'
 project(':webdav').projectDir=file('../../extras/webdav/android/webdav')
 include ':credentials'
