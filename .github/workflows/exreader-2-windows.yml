@@ -78,6 +78,8 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+            git
             perl
 
       - name: Record toolchain versions
@@ -93,6 +95,8 @@ jobs:
             echo "g++=$(g++ --version | head -n 1)"
             echo "cmake=$(cmake --version | head -n 1)"
             echo "ninja=$(ninja --version)"
+            "$MINGW_PREFIX/bin/python.exe" --version
+            git --version
             echo "perl=$(perl -e 'print $^V')"
             echo "objdump=$(objdump --version | head -n 1)"
           } > "$log"
@@ -122,6 +126,7 @@ jobs:
           cmake -S "$ws" -B "$out/engine" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc \
+            -DPython3_EXECUTABLE:FILEPATH="$(cygpath -m "$MINGW_PREFIX/bin/python.exe")" \
             -DEXR_BUILD_SHARED_COMPAT=ON \
             -DEXR_BUILD_TESTS=OFF \
             -DEXR_BUILD_TOOLS=OFF \

@@ -394,7 +394,7 @@ void App::checkLibrary(const fs::path &out,const fs::path &fixtures,const std::f
     addItem(pCbz,L"Comic Anthology",L"Visual Press",L"漫画集",1,L"漫画, CBZ",false,0,0);
     addItem(pDocx,L"Rich Document",L"Design Studio",L"EXReader",2,L"Office, 排版",false,0,0);
     addItem(pPptx,L"Hello Slides",L"Presentation",L"",0,L"演示",false,0,0);
-    addItem(pTxt,L"Plain Text Notes",L"Oscar",L"",0,L"笔记, 纯文本",false,0,0);
+    addItem(pTxt,L"Plain Text Notes",L"EXReader Team",L"",0,L"笔记, 纯文本",false,0,0);
     addItem(pFb2,L"Fiction Book 2",L"Classic Author",L"电子书精选",2,L"小说, FB2",false,0,0);
     addItem(pMobi,L"Kindle Legacy",L"Old Reader",L"电子书精选",3,L"MOBI",false,0,0);
     addItem(pAzw3,L"KF8 Modern",L"Modern Press",L"",0,L"AZW3",true,0,0);
