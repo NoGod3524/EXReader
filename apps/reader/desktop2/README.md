@@ -198,6 +198,26 @@ objdump -p dev/build/bin/EXReader.exe | Select-String "DLL Name:"
 
 脚本在输出目录生成 `EXReader-Desktop-2.0.0-Windows-x64.zip`（ZIP 内顶层目录同名）和 `EXReader-Desktop-2.0.0-Windows-x64.zip.sha256`（标准 `SHA256  filename` 文本），拒绝覆盖非目标文件、重解析点与越界路径，并验证版本资源、文件数量与压缩包内容。打包不会签名或部署，也不会创建 GitHub Release；需要签名的分发请另行处理。解压后保持 `EXReader.exe`、`libexreader.dll`、`assets` 与 `licenses` 位于同一目录即可运行。
 
+## GitHub Actions 持续构建（Windows）
+
+仓库提供标准 GitHub-hosted `windows-2022` 工作流 [`.github/workflows/exreader-2-windows.yml`](../../../.github/workflows/exreader-2-windows.yml)，在 `codex/desktop-2.0` 分支相关路径推送或手动 `workflow_dispatch` 时，从整个检出源码构建当前 3.42.0 引擎（默认功能集，含 PDF/EPUB、PPT/PPTX、漫画与流式字体排版）及桌面阅读器 2.0.0，并完成验证与便携打包。工作流仅请求 `contents: read`、检出时不保留凭据、不接收密钥、不发布 Release/商店包，也不自动提交或推送代码。
+
+公共字体与许可资产由 `ci/prepare-assets.ps1` 按 `ci/asset-pins.ps1` 中固定的版本、提交、npm 完整性与 SHA-256 下载并逐文件校验，不执行下载包中的脚本：
+
+- `pdfjs-dist` 6.5.438 的 14 个标准字体（Foxit 与 Liberation）及官方许可，来自 npm 官方 registry；
+- FontAwesome Free 5.15.4 与 Roboto v2.001047 的原始字体及许可，来自固定提交，FontAwesome 的 OFL 文本取自 SPDX OFL-1.1 并校验摘要；
+- Noto Sans 与其 OFL、应用 `LICENSE`/`THIRD_PARTY_NOTICES.md` 以及 `notices.zip` 直接取自本仓库已跟踪文件；`notices.zip` 与 `showcase/runtime/notices.zip` 逐字节一致。
+
+`package-portable.ps1` 本身保持只做离线白名单校验与打包；上述已校验的字体和许可通过 CMake 的 `EXR_DESKTOP_FONTS` / `EXR_DESKTOP_LICENSES` 暂存到构建输出后再进入白名单包。
+
+构建和打包后的 `ci/verify-package.ps1` 会重新校验 ZIP 白名单、字体/许可/图标/阅读指南哈希、`EXReader.exe` 与 `libexreader.dll` 的导入表（确认仅依赖 Windows 系统 DLL 与相邻的 `libexreader.dll`，无 MinGW 运行库缺口），并在独立工作目录解压后的便携包上运行完整的原始 `acceptance.ps1`（22 个输入与全部格式矩阵）。成功后上传的 Actions 制品包含：
+
+- `artifacts/EXReader-Desktop-2.0.0-Windows-x64.zip`、同名 `.sha256` 与覆盖制品的 `SHA256SUMS`；
+- `evidence/acceptance-report.txt`、`acceptance.log`、`verification.txt`、`asset-verification.txt`、构建日志，以及仅来自合成测试输入的选定截图；
+- `BUILD-NOTES.txt`，记录源码提交、运行信息、验证摘要与签名状态。
+
+该制品是 **GitHub Actions 未签名开发者构建**，不是签名的 Microsoft Store/MSIX 商店包，也没有 Authenticode 签名、证书、私钥或用户数据；Windows SmartScreen 可能提示，使用前请核对 `SHA256SUMS`。工作流不会签名或发布商店包，制品保留 30 天，可在对应 Actions 运行页面的 Artifacts 区域下载。只有工作流实际运行成功后才会生成该下载；本地无法代替此次 CI 运行。
+
 ## 无界面验收
 
 以下命令在本机执行。输出目录包含结果 `report.txt`、界面截图和隔离的测试记录。退出码 0 表示全部通过。测试使用不可见的窗口和预设文件选择结果，不显示系统文件对话框，不接触系统剪贴板，不播放音频，也不要求联网；语音检查仅使用内存输出，在线翻译与 WebDAV 仅使用本机回环测试夹具。
