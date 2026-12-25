@@ -25,6 +25,7 @@ serde_json.workspace = true
 [features]
 default = ["library"]
 library = ["dep:exreader-library"]
+icc = ["exreader/icc"]
 
 [dev-dependencies]
 crc32fast.workspace = true

@@ -61,6 +61,33 @@ All 532 declared SDK functions are exported in `exreader_abi.dll`. The export ch
 
 The C++ consumer exercises cross-page search with empty and failing pages, character geometry, provider metadata ownership, extended drawing, full versus tile pixels, rendering limits, TXT short reads, EPUB edits, CFI vectors, and CFI location round trips. Rust boundary tests exercise uninitialized outputs, wrong handle types, callbacks, sized text containing NUL, and the original provider prefix.
 
+### Selecting a build
+
+`--bin` names the directory containing `exreader_abi.dll` and `exreader_abi.dll.lib`, for example a release build. The `static` mode also needs `exreader_abi.lib` there. The `signatures` and `layout` modes need no built library. Clients and temporary files go to `rust/target/abi-consumers`. Give concurrent runs separate `--out` directories, because the files in an output directory are overwritten.
+
+```powershell
+python -B crates/exreader-abi/tools/verify.py signatures layout exports consumers --bin target/release --out target/abi-release
+```
+
+A DLL built with the `icc` feature needs `--icc` for the `consumers` and `corpus` modes, together with a static LittleCMS and miniz.
+
+```powershell
+$deps = 'path/to/dependencies'
+$icc = @(
+    '--icc',
+    '--lcms-include', "$deps/lcms/include",
+    '--lcms-lib', "$deps/lcms-build/exr_lcms.lib",
+    '--miniz-include', "$deps/miniz",
+    '--miniz-include', "$deps/miniz-build",
+    '--miniz-lib', "$deps/miniz-mt/miniz.lib"
+)
+python -B crates/exreader-abi/tools/verify.py consumers corpus --bin path/to/icc-build --out target/abi-icc @icc
+```
+
+These options have the same meaning as in the [native client runner](native-tests.md#icc-builds--icc-构建). The affected clients are `canvas_cmyk` in `consumers` and `fixed_pdf`, `native_inks`, `pdf_color`, `pdf_groupcs`, `pdf_intent`, `pdf_matte` and `pdf_shading_mesh7` in `corpus`. They are compiled with `EXR_ENABLE_ICC=1` and the runtime of the supplied libraries. Every other client, fixture and argument is identical in both modes. Before compiling, the tool paints DeviceCMYK through the DLL and stops if the measured colors do not match the selected mode.
+
+`python -B crates/exreader-abi/tools/test_verify.py` checks option handling and compile commands without a compiler or a built library.
+
 ### Results on Windows x64 with MSVC
 
 - An earlier 280-export build was used for the following import coverage measurement. The combined import tables of the default consumers contained 250, covering all 234 non-editor exports and 16 editor exports. The separate [editor checks](edit-abi.md) exercise the other editing operations. The static archive linked and ran the original viewport consumer, passing 43 assertions.

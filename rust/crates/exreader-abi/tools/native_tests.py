@@ -19,6 +19,17 @@ RUST = HERE.parents[2]
 ROOT = RUST.parent
 TESTS = ROOT / "tests"
 MATRIX = HERE / "native_scenarios.json"
+PROFILE = ROOT / "src/profiles/default_cmyk.icc.zlib"
+PROFILE_SHA256 = "8f37c1dc8cb6f112eb3909e1d630c37cb2262482b3b0ced8bc035b357e892642"
+PROFILE_SIZE = 227488
+PROFILE_HEADER = "default_cmyk_profile.h"
+# Clients in this manifest that the root CMakeLists.txt builds with EXR_ENABLE_ICC=1.
+ICC_CLIENTS = {
+    "test_canvas_cmyk", "test_fixed_pdf", "test_native_inks", "test_pdf_color",
+    "test_pdf_groupcs", "test_pdf_inline", "test_pdf_intent", "test_pdf_matte",
+    "test_pdf_shading_mesh7",
+}
+ICC_DEFINES = ["EXR_ENABLE_ICC=1", "MINIZ_STATIC_DEFINE", "MINIZ_NO_ZLIB_COMPATIBLE_NAMES"]
 DEFINES = {
     "test_library_source": ["EXR_SOURCE_SQLITE_FIXTURES=1", "EXR_SOURCE_FIXED_READER=1"],
     "test_media_epub": ["EXR_TEST_DOCUMENT_EXPORT"],
@@ -34,6 +45,8 @@ def select(groups):
     matrix = json.loads(MATRIX.read_text(encoding="utf-8"))
     if len(matrix) != 164:
         raise ValueError("Expected 164 C clients")
+    if ICC_CLIENTS - matrix.keys():
+        raise ValueError("ICC client missing from the manifest")
     names = set()
     selected = {}
     for name, entry in matrix.items():
@@ -57,6 +70,135 @@ def select(groups):
     return matrix, selected
 
 
+def profile_header():
+    """The header CMake generates from the bundled public-domain CMYK profile."""
+    data = PROFILE.read_bytes()
+    if hashlib.sha256(data).hexdigest() != PROFILE_SHA256:
+        raise ValueError("Default CMYK profile checksum mismatch")
+    return ("/* Public-domain Argyll CMYK profile, zlib compressed. */\n"
+            f"#define EXR_DEFAULT_CMYK_PROFILE_SIZE {PROFILE_SIZE}u\n"
+            "static const unsigned char default_cmyk_data[] = {"
+            + "".join(f"0x{byte:02x}," for byte in data) + "};\n")
+
+
+def check_profile_header(text):
+    size = re.search(r"#define\s+EXR_DEFAULT_CMYK_PROFILE_SIZE\s+(\d+)u", text)
+    array = re.search(r"default_cmyk_data\[\]\s*=\s*\{([^}]*)\}", text)
+    data = bytes(int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]{2})\b", array[1])) \
+        if array else b""
+    if (not size or int(size[1]) != PROFILE_SIZE
+            or hashlib.sha256(data).hexdigest() != PROFILE_SHA256):
+        raise ValueError(f"{PROFILE_HEADER} does not contain the repository's CMYK profile")
+
+
+def static_runtime(directives):
+    """Map dumpbin /directives output of a static library to its cl.exe CRT option."""
+    names = {name.upper() for name in
+             re.findall(rb'/DEFAULTLIB:"?(LIBCMTD?|MSVCRTD?)(?:\.lib)?\b', directives, re.I)}
+    options = {b"LIBCMT": "/MT", b"MSVCRT": "/MD"}
+    if len(names) != 1 or not names <= options.keys():
+        raise ValueError("expected a static release library using one MSVC runtime")
+    return options[names.pop()]
+
+
+def check_icc(args):
+    """Validate the independent LittleCMS reference used by the nine color clients."""
+    libs = [("lcms", args.lcms_lib), ("icc-miniz", args.icc_miniz_lib or args.miniz_lib)]
+    for name, lib in libs:
+        if not lib or not lib.is_file():
+            raise ValueError(f"--icc needs --{name}-lib")
+    for header, name, paths in [("lcms2.h", "lcms", args.lcms_include),
+                                ("miniz.h", "miniz", args.miniz_include)]:
+        if not any((path / header).is_file() for path in paths):
+            raise ValueError(f"{header} needs --{name}-include")
+    if args.icc_include:
+        found = next((path / PROFILE_HEADER for path in args.icc_include
+                      if (path / PROFILE_HEADER).is_file()), None)
+        if not found:
+            raise ValueError(f"{PROFILE_HEADER} is missing from --icc-include")
+        check_profile_header(found.read_text(encoding="ascii"))
+    runtimes = set()
+    for name, lib in libs:
+        info = subprocess.check_output(["dumpbin.exe", "/nologo", "/directives", lib], timeout=60)
+        try:
+            runtimes.add(static_runtime(info))
+        except ValueError as error:
+            raise ValueError(f"--{name}-lib: {error}") from None
+    if len(runtimes) != 1:
+        raise ValueError("LittleCMS and miniz use different MSVC runtimes. "
+                         "Supply a matching --icc-miniz-lib")
+    args.icc_miniz_lib = libs[1][1]
+    args.icc_runtime = runtimes.pop()
+
+
+def add_dependency_options(parser, dep):
+    parser.add_argument(f"--{dep}-include", type=Path, action="append", default=[],
+                        help="Header directory, repeat for generated headers")
+    parser.add_argument(f"--{dep}-lib", type=Path, help="Static dependency .lib")
+
+
+def add_icc_options(parser):
+    """Options for the color reference. The caller also needs the miniz options."""
+    parser.add_argument("--icc", action="store_true",
+                        help="Test an ICC build. Compiles color clients with EXR_ENABLE_ICC=1.")
+    parser.add_argument("--lcms-include", type=Path, action="append", default=[],
+                        help="LittleCMS header directory for --icc")
+    parser.add_argument("--lcms-lib", type=Path, help="Static LittleCMS .lib for --icc")
+    parser.add_argument("--icc-include", type=Path, action="append", default=[],
+                        help=f"Directory with {PROFILE_HEADER}. Default: generate it.")
+    parser.add_argument("--icc-miniz-lib", type=Path,
+                        help="miniz .lib using the LittleCMS runtime. Default: --miniz-lib")
+
+
+def write_profile(args, folder):
+    """Generate the profile header unless --icc-include supplied a checked copy."""
+    if not args.icc_include:
+        generated = folder / "generated"
+        generated.mkdir(exist_ok=True)
+        (generated / PROFILE_HEADER).write_text(profile_header(), encoding="ascii")
+        args.icc_include = [generated]
+
+
+def icc_build(args):
+    """Compiler flags and libraries that a color client needs besides its runtime option."""
+    includes = [*args.icc_include, *args.lcms_include, *args.miniz_include]
+    flags = [*("/D" + flag for flag in ICC_DEFINES),
+             *(f"/I{path.resolve()}" for path in includes)]
+    return flags, [args.lcms_lib.resolve(), args.icc_miniz_lib.resolve()]
+
+
+def check_binaries(dll, implib):
+    """Require an x64 DLL and an import library that cannot bypass it."""
+    # A static .lib can also satisfy SDK names but would bypass the DLL under test.
+    members = subprocess.check_output(["lib.exe", "/nologo", "/list", implib],
+                                      timeout=30).lower().splitlines()
+    if set(members) != {dll.name.lower().encode()}:
+        raise ValueError("The import library must contain only import records for the selected DLL")
+    info = subprocess.check_output(["dumpbin.exe", "/nologo", "/headers", dll], timeout=30)
+    if not re.search(rb"\b8664\s+machine", info, re.I):
+        raise ValueError("Expected an x64 DLL")
+
+
+def check_dll_icc(args, clients):
+    """Compare measured colors with the requested mode before compiling clients."""
+    if not args.icc and ICC_CLIENTS.isdisjoint(clients):
+        return
+    sys.path.insert(0, str(RUST / "packaging"))
+    from icc_probe import detect
+    (RUST / "target").mkdir(exist_ok=True)
+    try:
+        enabled = detect(args.dll, scratch=RUST / "target")
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        if args.icc:
+            raise ValueError(f"Cannot confirm ICC support: {error}") from None
+        return  # Report the original clients' own diagnostics.
+    if enabled and not args.icc:
+        raise ValueError("This DLL converts colors with ICC. Use --icc for the color clients")
+    if args.icc and not enabled:
+        raise ValueError("This DLL paints DeviceCMYK without ICC. "
+                         "Build it with the icc feature or omit --icc")
+
+
 def parse():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--group", action="append", default=[], metavar="NAME",
@@ -68,10 +210,12 @@ def parse():
     p.add_argument("--out", type=Path, help="Fresh directory, default below rust/target")
     p.add_argument("--timeout", type=float, default=300, help="Seconds per command")
     for dep, _ in DEPS.values():
-        p.add_argument(f"--{dep}-include", type=Path, action="append", default=[],
-                       help="Header directory, repeat for generated headers")
-        p.add_argument(f"--{dep}-lib", type=Path, help="Static dependency .lib")
+        add_dependency_options(p, dep)
+    add_icc_options(p)
     args = p.parse_args()
+    if not args.icc and (args.lcms_include or args.lcms_lib or args.icc_include
+                         or args.icc_miniz_lib):
+        p.error("LittleCMS options need --icc")
     try:
         matrix, selected = select(args.group)
     except (ValueError, KeyError, OSError) as error:
@@ -96,21 +240,24 @@ def parse():
     args.implib = args.implib.resolve()
     if not args.dll.is_file() or not args.implib.is_file() or not args.fixtures.is_dir():
         p.error("Check --dll, --implib and --fixtures")
-    # A static .lib can also satisfy SDK names but would bypass the DLL under test.
-    members = subprocess.check_output(["lib.exe", "/nologo", "/list", args.implib],
-                                      timeout=30).lower().splitlines()
-    if set(members) != {args.dll.name.lower().encode()}:
-        p.error("--implib must contain only import records for the selected DLL")
-    info = subprocess.check_output(["dumpbin.exe", "/nologo", "/headers", args.dll],
-                                   timeout=30)
-    if not re.search(rb"\b8664\s+machine", info, re.I):
-        p.error("Expected an x64 DLL")
-    for header in {h for n in selected for h in matrix[n].get("headers", [])}:
+    try:
+        check_binaries(args.dll, args.implib)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        p.error(str(error))
+    icc_clients = ICC_CLIENTS & selected.keys() if args.icc else set()
+    for header in {h for n in selected if n not in icc_clients
+                   for h in matrix[n].get("headers", [])}:
         dep, _ = DEPS[header]
         inc = getattr(args, dep + "_include")
         lib = getattr(args, dep + "_lib")
         if not any((path / header).is_file() for path in inc) or not lib or not lib.is_file():
             p.error(f"{header} needs --{dep}-include and --{dep}-lib")
+    try:
+        if icc_clients:
+            check_icc(args)
+        check_dll_icc(args, selected)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        p.error(str(error))
     if args.out:
         args.out = args.out.resolve()
         try:
@@ -120,17 +267,31 @@ def parse():
     else:
         (RUST / "target").mkdir(exist_ok=True)
         args.out = Path(tempfile.mkdtemp(prefix="native-", dir=RUST / "target"))
+    if icc_clients:
+        try:
+            write_profile(args, args.out)
+        except (OSError, ValueError) as error:
+            p.error(str(error))
     return args, matrix, selected
 
 
 def compile_command(name, entry, args, exe):
-    flags = ["/nologo", "/utf-8", "/std:c11", "/MD", "/D_CRT_SECURE_NO_WARNINGS",
+    icc = args.icc and name in ICC_CLIENTS
+    flags = ["/nologo", "/utf-8", "/std:c11", args.icc_runtime if icc else "/MD",
+             "/D_CRT_SECURE_NO_WARNINGS",
              f"/I{ROOT / 'include'}", f"/Fe:{exe}", f"/Fo{exe.with_suffix('.obj')}"]
     libs = [args.implib]
     if entry.get("private_headers"):
         flags.append(f"/I{ROOT / 'src'}")
     flags.extend("/D" + flag for flag in DEFINES.get(name, []))
-    for header in entry.get("headers", []):
+    headers = entry.get("headers", [])
+    if icc:
+        # The reference replaces the client's ordinary miniz dependency.
+        headers = [header for header in headers if header != "miniz.h"]
+        reference = icc_build(args)
+        flags.extend(reference[0])
+        libs.extend(reference[1])
+    for header in headers:
         dep, define = DEPS[header]
         if define:
             flags.append("/D" + define)
@@ -247,7 +408,7 @@ def main():
             for name, tests in selected.items() for key in tests}
     report = dict(dll=dll.name, dll_sha256=hashlib.sha256(dll.read_bytes()).hexdigest(),
                   manifest_sha256=hashlib.sha256(MATRIX.read_bytes()).hexdigest(),
-                  expected=len(rows), builds={}, scenarios=rows)
+                  icc=args.icc, expected=len(rows), builds={}, scenarios=rows)
     write_report(args, report)
     try:
         for name, cases in selected.items():

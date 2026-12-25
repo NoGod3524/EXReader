@@ -639,9 +639,54 @@ fn mask_scope_scenes_and_budgets() {
     assert_eq!((l.begins, l.ends), (17, 17));
 }
 
-/// Ink conversion without a color management module.
+/// Inks composited by the fixtures and their display bytes from the C library
+/// LittleCMS 2.19, not from the Rust transforms. To reproduce, compile
+/// `tests/cmyk_reference.h` with `EXR_ENABLE_ICC` and print
+/// `cmyk_reference(inks)`: bundled profile to sRGB in doubles, relative
+/// colorimetric with black point compensation, no optimization.
+const PROFILE_INKS: [([f64; 4], [u8; 3]); 10] = [
+    // Sources 0, 1 and 2 of `native_inks_reach_cmyk_groups`, each blended as
+    // normal, multiply and screen.
+    (
+        [0.452941176, 0.435294118, 0.456862745, 0.226470588],
+        [117, 107, 104],
+    ),
+    (
+        [0.482352941, 0.541176471, 0.662745098, 0.258823529],
+        [111, 89, 73],
+    ),
+    (
+        [0.170588235, 0.294117647, 0.394117647, 0.067647059],
+        [192, 157, 134],
+    ),
+    ([0.1, 0.2, 0.3, 0.442156863], [138, 122, 109]),
+    ([0.2, 0.4, 0.6, 0.452941176], [125, 95, 71]),
+    ([0.1, 0.2, 0.3, 0.089215686], [206, 177, 155]),
+    (
+        [0.350980392, 0.450980392, 0.550980392, 0.05],
+        [157, 123, 105],
+    ),
+    ([0.400784314, 0.550588235, 0.700392157, 0.1], [142, 102, 77]),
+    (
+        [0.150196078, 0.300392157, 0.450588235, 0.05],
+        [200, 159, 128],
+    ),
+    // The fill in `groupcmyk.pdf`.
+    ([0., 1., 1., 0.], [231, 0, 17]),
+];
+
+/// Expected display color of inks: reference bytes with the default profile,
+/// the device formula without it.
 fn cmyk(v: [f64; 4]) -> [u8; 4] {
-    let rgb = [v[0], v[1], v[2]].map(|c| ((1. - (c + v[3]).min(1.)) * 255. + 0.5) as u8);
+    let rgb = if cfg!(feature = "icc") {
+        PROFILE_INKS
+            .iter()
+            .find(|(inks, _)| inks.iter().zip(v).all(|(a, b)| (a - b).abs() < 1e-8))
+            .unwrap_or_else(|| panic!("no reference for {v:?}"))
+            .1
+    } else {
+        [v[0], v[1], v[2]].map(|c| ((1. - (c + v[3]).min(1.)) * 255. + 0.5) as u8)
+    };
     [rgb[0], rgb[1], rgb[2], 255]
 }
 

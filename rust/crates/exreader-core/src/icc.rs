@@ -8,10 +8,12 @@
 //! repository. Distribute `licenses/default-cmyk-profile.txt` with enabled builds.
 //!
 //! Only the decompressed fallback profile bytes are cached globally. Cloning
-//! an `IccProfile` shares its private context and at most five transforms.
+//! an `IccProfile` shares its private context and at most seven transforms.
 //! Cancellation is checked outside the context lock, between bounded batches.
 //! Profile payload, tag and scratch limits do not meter native allocations
 //! inside LittleCMS. Hosts should also bound worker memory for untrusted input.
+
+mod black;
 
 use crate::error::{Control, Error, Result, check_cancelled};
 use flate2::read::ZlibDecoder;
@@ -171,6 +173,7 @@ enum Forward {
     Gray(Pipeline<f64, Rgb>),
     Three(Pipeline<Rgb, Rgb>),
     Cmyk(Pipeline<Cmyk, Rgb>),
+    Compensated(black::Compensated),
 }
 
 // Rust drops fields in declaration order. The context must outlive its
@@ -207,7 +210,10 @@ impl Engine {
             self.forward[index] = Some(match space {
                 ColorSpace::Gray => Forward::Gray(self.pipeline(PixelFormat::GRAY_DBL, intent)?),
                 ColorSpace::Rgb => Forward::Three(self.pipeline(PixelFormat::RGB_DBL, intent)?),
-                ColorSpace::Cmyk => Forward::Cmyk(self.pipeline(PixelFormat::CMYK_DBL, intent)?),
+                ColorSpace::Cmyk => match black::Compensated::new(self, intent)? {
+                    Some(compensated) => Forward::Compensated(compensated),
+                    None => Forward::Cmyk(self.pipeline(PixelFormat::CMYK_DBL, intent)?),
+                },
                 ColorSpace::Lab => Forward::Three(self.pipeline(PixelFormat::Lab_DBL, intent)?),
             });
         }
@@ -371,23 +377,44 @@ impl IccProfile {
             check_finite(chunk)?;
             {
                 let mut engine = self.lock()?;
+                let percent = |s: &[f64]| -> Cmyk { std::array::from_fn(|i| unit(s[i]) * 100.0) };
                 match engine.forward(self.space, intent)? {
-                    Forward::Gray(t) => apply(t, chunk, output, |s| unit(s[0])),
+                    Forward::Gray(t) => {
+                        apply(
+                            |i, o| t.transform_pixels(i, o),
+                            chunk,
+                            output,
+                            |s| unit(s[0]),
+                        );
+                    }
                     Forward::Three(t) if self.space == ColorSpace::Lab => {
-                        apply(t, chunk, output, |s| {
-                            [
-                                s[0].clamp(0., 100.),
-                                s[1].clamp(-128., 127.),
-                                s[2].clamp(-128., 127.),
-                            ]
-                        });
+                        apply(
+                            |i, o| t.transform_pixels(i, o),
+                            chunk,
+                            output,
+                            |s| {
+                                [
+                                    s[0].clamp(0., 100.),
+                                    s[1].clamp(-128., 127.),
+                                    s[2].clamp(-128., 127.),
+                                ]
+                            },
+                        );
                     }
                     Forward::Three(t) => {
-                        apply(t, chunk, output, |s| [unit(s[0]), unit(s[1]), unit(s[2])]);
+                        apply(
+                            |i, o| t.transform_pixels(i, o),
+                            chunk,
+                            output,
+                            |s| [unit(s[0]), unit(s[1]), unit(s[2])],
+                        );
                     }
-                    Forward::Cmyk(t) => apply(t, chunk, output, |s| {
-                        std::array::from_fn(|i| unit(s[i]) * 100.0)
-                    }),
+                    Forward::Cmyk(t) => {
+                        apply(|i, o| t.transform_pixels(i, o), chunk, output, percent);
+                    }
+                    Forward::Compensated(t) => {
+                        apply(|i, o| t.transform_pixels(i, o), chunk, output, percent);
+                    }
                 }
             }
             check_finite(output.as_flattened())?;
@@ -463,14 +490,14 @@ impl IccProfile {
 }
 
 fn apply<T: lcms2::Pod>(
-    transform: &Pipeline<T, Rgb>,
+    transform: impl Fn(&[T], &mut [Rgb]),
     samples: &[f64],
     output: &mut [Rgb],
     normalize: impl Fn(&[f64]) -> T,
 ) {
     let n = output.len();
     if n == 1 {
-        transform.transform_pixels(&[normalize(samples)], output);
+        transform(&[normalize(samples)], output);
         return;
     }
     let mut packed = [T::zeroed(); CHUNK];
@@ -480,7 +507,7 @@ fn apply<T: lcms2::Pod>(
     {
         *dest = normalize(source);
     }
-    transform.transform_pixels(&packed[..n], output);
+    transform(&packed[..n], output);
 }
 
 fn unit(value: f64) -> f64 {

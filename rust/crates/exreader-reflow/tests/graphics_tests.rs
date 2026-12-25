@@ -81,6 +81,24 @@ fn paint_coordinates_masks_and_failures() {
     assert_eq!(c.end_layer(true).unwrap_err().status, Status::Cancelled);
     assert_eq!(c.take().unwrap_err().status, Status::Cancelled);
 }
+/// Display bytes for the ink group in `knockout_and_soft_mask_edges`, indexed
+/// by alpha-is-shape, corner and opacity. They come from the C library
+/// LittleCMS 2.19, not from the Rust transforms: red and blue are converted
+/// from sRGB to the bundled profile, mixed by painted coverage and converted
+/// back, both ways in doubles, relative colorimetric with black point
+/// compensation and no optimization. `tests/cmyk_reference.h` and
+/// `inverse_reference` in `tests/test_pdf_groupcs.c` are the two transforms.
+/// The C engine built with ICC produces the same bytes.
+const PROFILE_KNOCKOUT: [[[[u8; 3]; 3]; 2]; 2] = [
+    [
+        [[232, 10, 18], [194, 41, 56], [172, 53, 76]],
+        [[232, 10, 18], [216, 27, 37], [204, 37, 48]],
+    ],
+    [
+        [[232, 10, 18], [207, 35, 45], [186, 46, 63]],
+        [[232, 10, 18], [219, 24, 34], [207, 35, 45]],
+    ],
+];
 #[test]
 fn knockout_and_soft_mask_edges() {
     for space in [GROUP_RGB, GROUP_CMYK] {
@@ -88,7 +106,7 @@ fn knockout_and_soft_mask_edges() {
             for nested in [None, Some(0), Some(GROUP_ISOLATED)] {
                 for ais in [false, true] {
                     for corner in [false, true] {
-                        for opacity in [0., 128. / 255., 1.] {
+                        for (level, opacity) in [0., 128. / 255., 1.].into_iter().enumerate() {
                             let mut c = canvas(8, 0);
                             let sink = c.get_sink_ex().unwrap();
                             sink.begin_group(
@@ -138,14 +156,19 @@ fn knockout_and_soft_mask_edges() {
                             let a = f * opacity * 128. / 255.;
                             let remain = 1. - if ais { a } else { f };
                             let total = remain + a;
-                            near(
-                                c.bitmap().pixel_rgba(4, 4).unwrap(),
+                            let [red, green, blue] = if cfg!(feature = "icc") && space == GROUP_CMYK
+                            {
+                                PROFILE_KNOCKOUT[usize::from(ais)][usize::from(corner)][level]
+                            } else {
                                 [
                                     (255. * remain / total).round() as u8,
                                     0,
                                     (255. * a / total).round() as u8,
-                                    (255. * total).round() as u8,
-                                ],
+                                ]
+                            };
+                            near(
+                                c.bitmap().pixel_rgba(4, 4).unwrap(),
+                                [red, green, blue, (255. * total).round() as u8],
                             );
                         }
                     }
@@ -156,8 +179,20 @@ fn knockout_and_soft_mask_edges() {
 }
 #[test]
 fn native_inks_and_bilinear_alpha() {
+    // With ICC the group colors are LittleCMS bytes for the interpolated inks,
+    // composited over white: [v, v, v, 0], [5v/8, 5v/8, 5v/8, 3v/8] and
+    // [v, v, v, 0] at 5/8 alpha, where v = 128/255. Without a group the RGB
+    // fallback is used. The C engine built with ICC gives the same bytes.
+    let (images, blend) = if cfg!(feature = "icc") {
+        (
+            [[131, 112, 112], [145, 133, 131], [177, 166, 166], [128; 3]],
+            [156, 151, 172],
+        )
+    } else {
+        ([[127; 3], [127; 3], [175; 3], [128; 3]], [128, 128, 191])
+    };
     let inks = Bitmap::from_raw(2, 1, 8, 4, vec![0, 0, 0, 128, 128, 128, 128, 0]).unwrap();
-    for scenario in 0..4 {
+    for (scenario, [r, g, b]) in images.into_iter().enumerate() {
         let mut c = canvas(8, u32::MAX);
         let mut layer = image(Bitmap::filled(2, 1, PixelFormat::Rgba8, 0x8080_80ff).unwrap());
         layer.interpolate = matches!(scenario, 1 | 2);
@@ -173,8 +208,7 @@ fn native_inks_and_bilinear_alpha() {
         if scenario != 3 {
             c.end_layer(true).unwrap();
         }
-        let v = [127, 127, 175, 128][scenario];
-        near(c.bitmap().pixel_rgba(4, 4).unwrap(), [v, v, v, 255]);
+        near(c.bitmap().pixel_rgba(4, 4).unwrap(), [r, g, b, 255]);
     }
     let mut c = canvas(8, u32::MAX);
     c.begin_group(1., BlendMode::Normal, GROUP_CMYK | GROUP_ISOLATED)
@@ -193,7 +227,8 @@ fn native_inks_and_bilinear_alpha() {
         .unwrap();
     }
     c.end_layer(true).unwrap();
-    near(c.bitmap().pixel_rgba(4, 4).unwrap(), [128, 128, 191, 255]);
+    let [r, g, b] = blend;
+    near(c.bitmap().pixel_rgba(4, 4).unwrap(), [r, g, b, 255]);
 }
 #[test]
 fn group_precision_and_clip_union() {

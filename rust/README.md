@@ -49,6 +49,18 @@ python -B crates/exreader-abi/tools/native_tests.py --list
 python -B crates/exreader-abi/tools/native_tests.py --group test_abi --group native-font-manager-discovery
 ```
 
+The `icc` feature is off by default. Enable it on `exreader`, `exreader-abi` or
+`exreader-cli` to convert colors with ICC profiles. It compiles and statically
+links LittleCMS through the `lcms2` crate, which needs a C compiler. Without it,
+CMYK uses an arithmetic approximation.
+
+`icc` 功能默认关闭，可在 `exreader`、`exreader-abi` 或 `exreader-cli` 上启用。
+启用后通过 `lcms2` 静态链接 LittleCMS，构建时需要 C 编译器。未启用时 CMYK 使用算术近似。
+
+```powershell
+cargo build --locked -p exreader-abi --features icc
+```
+
 See [native C client checks](docs/native-tests.md) for the full 245-scenario
 manifest, extra test dependencies and per-scenario logs.
 完整的 245 项场景清单、额外依赖及逐项日志见[原版 C 客户端验证](docs/native-tests.md)。
@@ -64,12 +76,11 @@ Windows MSVC 验证核对了 532 个公开导出。接口核对只覆盖符号�
 ## Windows package · Windows 打包
 
 Use Python 3.11+, CMake 3.24+, Ninja and MSVC x64. Run these commands in a
-fresh developer shell. The manual packager uses an existing default-feature
-release build, Cargo's local registry cache and the matching lockfile. With
+fresh developer shell. The manual packager uses an existing release build, Cargo's local registry cache and the matching lockfile. With
 a custom Cargo target directory, supply its release directory via `--input`.
 
 使用 Python 3.11+、CMake 3.24+、Ninja 和 MSVC x64。在新的开发者终端执行。
-打包工具读取当前源码对应的默认功能 release 产物、本地 Cargo 缓存及锁文件。
+打包工具读取当前源码对应的 release 产物、本地 Cargo 缓存及锁文件。
 若自定义 Cargo 输出目录，请用 `--input` 指向 release 目录。
 
 ```powershell
@@ -84,6 +95,19 @@ and standalone font. Packaging checks the DLL against the headers, builds a
 new import library for `exreader.dll`, runs a minimal C host and both modes of
 the original C++ consumer, and collects notices and source archives.
 See [Windows SDK](docs/windows-sdk.md) for deployment.
+
+For an ICC package, enable the feature in both binaries and pass `--icc`. The
+default name then ends in `-icc`. The packager paints DeviceCMYK with the DLL and
+CLI, and stops if either result disagrees with the option. It also adds the
+LittleCMS and default profile notices.
+
+```powershell
+cargo build --release --locked -p exreader-abi -p exreader-cli -p exreader-outline --features exreader-abi/icc,exreader-cli/icc
+python -B packaging/windows.py --with-python --icc
+```
+
+ICC 包需要在 DLL 与命令行工具中同时启用该功能，并传入 `--icc`，默认名称以 `-icc` 结尾。
+脚本会实测两者的 DeviceCMYK 颜色，与选项不符时停止，并加入 LittleCMS 和默认配置的许可说明。
 
 输出位于 `dist/`，包含独立目录、ZIP 与 SHA-256 校验文件。工具不覆盖既有产物，
 重复打包需指定新的 `--name`。省略 `--with-python` 可跳过辅助库和独立字体。

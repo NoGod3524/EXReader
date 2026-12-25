@@ -11,6 +11,9 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+icc = ["exreader-core/icc"]
+
 [dependencies]
 crc32fast.workspace = true
 cosmic-text.workspace = true

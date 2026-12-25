@@ -37,6 +37,34 @@ find_package(EXReader CONFIG REQUIRED)
 target_link_libraries(my_reader PRIVATE EXReader::exreader)
 ```
 
+## Color management · 颜色管理
+
+`icc` in `sdk.json` and `EXReader_ICC` in the CMake package state whether the DLL
+and CLI convert colors through ICC profiles. The packager sets both from colors
+measured in the binaries. When true, embedded PDF profiles are applied and
+DeviceCMYK uses the bundled default profile. When false, CMYK uses an arithmetic
+approximation, so colors differ between the two packages. The headers, exports
+and ABI epoch are the same.
+
+`sdk.json` 的 `icc` 与 CMake 变量 `EXReader_ICC` 表示 DLL 和命令行工具是否通过 ICC
+配置文件转换颜色，其值来自打包时的实测结果。启用时使用 PDF 内嵌配置，DeviceCMYK
+使用内置默认配置。未启用时 CMYK 采用算术近似，两种包的颜色会有差异。
+头文件、导出函数与 ABI 代次相同。
+
+ICC packages statically link LittleCMS. Keep `licenses/LittleCMS.txt`, the
+`lcms2` and `lcms2-sys` notices and `licenses/default-cmyk-profile.txt` with them.
+The license in `licenses/lcms2-sys-<version>/vendor/` covers the bundled C code.
+The published `lcms2-sys` crate has no license file for its Rust wrapper, so
+`licenses/lcms2-sys-<version>.txt` records the license and authors from its metadata.
+The `bundled` entry in `dependencies.json` gives the LittleCMS version, and the
+`lcms2-sys` archive in `sources/` contains the source used.
+
+启用 ICC 的包静态链接 LittleCMS。分发时须保留上述许可与默认配置说明。
+`licenses/lcms2-sys-<version>/vendor/` 中的许可证适用于内置 C 源码。`lcms2-sys`
+未附带 Rust 封装层的许可证文件，`licenses/lcms2-sys-<version>.txt` 据包元数据
+记录其许可证与作者。`dependencies.json` 的 `bundled` 项给出 LittleCMS 版本，
+`sources/` 中的 `lcms2-sys` 归档包含所用源码。
+
 ## Python
 
 If `sdk.json` lists `python_helper` as true, copy `exreader.dll`,
@@ -65,9 +93,9 @@ Get-Content SHA256SUMS | ForEach-Object {
 
 See `sdk.json` for the SDK version, ABI epoch and export count. Keep `LICENSE`,
 `THIRD_PARTY_NOTICES.txt`, `dependencies.json`, `licenses/` and `sources/` with
-the package. The manifest describes the locked default dependency graph,
-including build-only crates. Check the actual build inputs before redistribution.
+the package. The manifest describes the locked dependency graph for the packaged
+ICC setting, including build-only crates. Check the actual build inputs before redistribution.
 
 `sdk.json` 记录版本、ABI 代次和导出数。分发时保留主许可证、第三方说明、
-依赖清单、许可证目录及源码目录。依赖清单基于默认构建，包含仅构建时使用的包。
+依赖清单、许可证目录及源码目录。依赖清单对应本包的 ICC 设置，包含仅构建时使用的包。
 分发前应核对实际构建输入。

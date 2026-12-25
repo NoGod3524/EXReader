@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use exreader_core::error::{Control, Error, Result, check_cancelled};
 use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, Stream};
 
+use super::profile::Profiles;
+
 const MAX_FUNC_DEPTH: usize = 16;
 const MAX_FUNC_NODES: usize = 512;
 const MAX_SAMPLE_CORNERS: usize = 65_536;
@@ -16,10 +18,11 @@ const MAX_CALC_STACK: usize = 100;
 const MAX_CALC_OPS_PER_CALL: usize = 100_000;
 const DEFAULT_COLOR_BUDGET: usize = 1_000_000;
 
-/// Shared computation budget across function evaluations on a page.
+/// Shared computation budget and ICC profiles for the colors of a page.
 pub(crate) struct EvalBudget<'a> {
     remaining: usize,
     control: Option<&'a Control<'a>>,
+    pub(crate) profiles: Profiles,
 }
 
 impl<'a> EvalBudget<'a> {
@@ -27,6 +30,7 @@ impl<'a> EvalBudget<'a> {
         Self {
             remaining: DEFAULT_COLOR_BUDGET,
             control,
+            profiles: Profiles::default(),
         }
     }
 

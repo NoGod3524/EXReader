@@ -12,6 +12,7 @@ use hayro_syntax::reader::{Readable, Reader, ReaderContext, ReaderExt};
 
 use super::ccitt::{self, CcittParams};
 use super::color::ColorSpace;
+use super::profile::Profiles;
 
 /// Parsed inline image serialized as a synthetic PDF stream ready for `image::decode`.
 pub(crate) struct ParsedInline {
@@ -209,6 +210,7 @@ fn scan_direct_object(data: &[u8], pos: &mut usize, depth: usize) -> Result<usiz
 pub(crate) fn parse_inline_image(
     after_bi: &[u8],
     resources: &Dict<'_>,
+    profiles: &mut Profiles,
     control: Option<&Control<'_>>,
 ) -> Result<ParsedInline> {
     check_cancelled(control)?;
@@ -351,7 +353,7 @@ pub(crate) fn parse_inline_image(
                 .get::<Object<'_>>(b"ColorSpace")
                 .or_else(|| dict.get::<Object<'_>>(b"CS"))
                 .ok_or_else(|| bad("missing ColorSpace"))?;
-            let cs = ColorSpace::from_inline(&cs_obj, resources, control)?;
+            let cs = ColorSpace::from_inline(&cs_obj, resources, profiles, control)?;
             if matches!(cs, ColorSpace::Pattern { .. }) {
                 return Err(bad("Pattern color space not allowed"));
             }
@@ -942,6 +944,7 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
 pub(crate) struct InlineWork {
     decoded: u64,
     operators: usize,
+    profiles: Profiles,
 }
 
 /// Strictly validate all inline images (`BI ... ID ... EI`) in a content stream
@@ -1010,7 +1013,7 @@ pub(crate) fn validate_content_inline_images(
                 let tail = reader
                     .tail()
                     .ok_or_else(|| Error::format("Truncated inline image"))?;
-                let parsed = parse_inline_image(tail, resources, control)?;
+                let parsed = parse_inline_image(tail, resources, &mut work.profiles, control)?;
                 work.decoded = work
                     .decoded
                     .saturating_add(parsed.stream_bytes.len() as u64);

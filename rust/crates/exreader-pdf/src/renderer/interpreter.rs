@@ -789,7 +789,12 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 let tail = reader
                     .tail()
                     .ok_or_else(|| Error::format("Truncated inline image"))?;
-                let parsed = inline::parse_inline_image(tail, resources, self.env.control)?;
+                let parsed = inline::parse_inline_image(
+                    tail,
+                    resources,
+                    &mut self.env.budget.profiles,
+                    self.env.control,
+                )?;
                 let consumed = parsed.consumed;
                 let _ = reader.read_bytes(consumed);
                 self.paint_inline_image(&parsed, resources)?;
@@ -937,7 +942,12 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             b"CS" => {
                 let name = name1(args)?;
                 if !self.uncolored_glyph {
-                    let cs = ColorSpace::from_name(name, resources, self.env.control)?;
+                    let cs = ColorSpace::from_name(
+                        name,
+                        resources,
+                        &mut self.env.budget.profiles,
+                        self.env.control,
+                    )?;
                     self.state.stroke_color = cs.default_components();
                     self.state.stroke_pattern = None;
                     self.state.stroke_cs = cs;
@@ -947,7 +957,12 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             b"cs" => {
                 let name = name1(args)?;
                 if !self.uncolored_glyph {
-                    let cs = ColorSpace::from_name(name, resources, self.env.control)?;
+                    let cs = ColorSpace::from_name(
+                        name,
+                        resources,
+                        &mut self.env.budget.profiles,
+                        self.env.control,
+                    )?;
                     self.state.fill_color = cs.default_components();
                     self.state.fill_pattern = None;
                     self.state.fill_cs = cs;
@@ -957,7 +972,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             b"G" => {
                 let g = num1(args)?;
                 if !self.uncolored_glyph {
-                    self.state.stroke_cs = ColorSpace::device_gray(resources, self.env.control)?;
+                    self.state.stroke_cs = ColorSpace::device_gray(
+                        resources,
+                        &mut self.env.budget.profiles,
+                        self.env.control,
+                    )?;
                     self.state.stroke_color = vec![g];
                     self.state.stroke_pattern = None;
                 }
@@ -966,7 +985,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             b"g" => {
                 let g = num1(args)?;
                 if !self.uncolored_glyph {
-                    self.state.fill_cs = ColorSpace::device_gray(resources, self.env.control)?;
+                    self.state.fill_cs = ColorSpace::device_gray(
+                        resources,
+                        &mut self.env.budget.profiles,
+                        self.env.control,
+                    )?;
                     self.state.fill_color = vec![g];
                     self.state.fill_pattern = None;
                 }
@@ -975,7 +998,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             b"RG" => {
                 let [r, g, b] = nums3(args)?;
                 if !self.uncolored_glyph {
-                    self.state.stroke_cs = ColorSpace::device_rgb(resources, self.env.control)?;
+                    self.state.stroke_cs = ColorSpace::device_rgb(
+                        resources,
+                        &mut self.env.budget.profiles,
+                        self.env.control,
+                    )?;
                     self.state.stroke_color = vec![r, g, b];
                     self.state.stroke_pattern = None;
                 }
@@ -984,7 +1011,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             b"rg" => {
                 let [r, g, b] = nums3(args)?;
                 if !self.uncolored_glyph {
-                    self.state.fill_cs = ColorSpace::device_rgb(resources, self.env.control)?;
+                    self.state.fill_cs = ColorSpace::device_rgb(
+                        resources,
+                        &mut self.env.budget.profiles,
+                        self.env.control,
+                    )?;
                     self.state.fill_color = vec![r, g, b];
                     self.state.fill_pattern = None;
                 }
@@ -993,7 +1024,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             b"K" => {
                 let [c, m, y, k] = nums4(args)?;
                 if !self.uncolored_glyph {
-                    self.state.stroke_cs = ColorSpace::device_cmyk(resources, self.env.control)?;
+                    self.state.stroke_cs = ColorSpace::device_cmyk(
+                        resources,
+                        &mut self.env.budget.profiles,
+                        self.env.control,
+                    )?;
                     self.state.stroke_color = vec![c, m, y, k];
                     self.state.stroke_pattern = None;
                 }
@@ -1002,7 +1037,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             b"k" => {
                 let [c, m, y, k] = nums4(args)?;
                 if !self.uncolored_glyph {
-                    self.state.fill_cs = ColorSpace::device_cmyk(resources, self.env.control)?;
+                    self.state.fill_cs = ColorSpace::device_cmyk(
+                        resources,
+                        &mut self.env.budget.profiles,
+                        self.env.control,
+                    )?;
                     self.state.fill_color = vec![c, m, y, k];
                     self.state.fill_pattern = None;
                 }
@@ -1393,7 +1432,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             if pattern_name.is_none() {
                 // Evaluate eagerly so invalid tint transforms fail at sc/scn and
                 // repeated vector color changes charge the shared EvalBudget.
-                let _ = cs.eval(&vals, self.env.budget)?;
+                let _ = cs.eval(&vals, self.state.rendering_intent, self.env.budget)?;
             }
             if is_stroke {
                 self.state.stroke_color = vals;
@@ -1582,10 +1621,10 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
 
                 // Validate /BC backdrop color only for /Luminosity masks (ISO 32000-1 Table 144:
                 // /BC is ignored when /S is /Alpha).
-                let bc_rgb = if is_luminosity {
+                let (bc_rgb, bc_inks) = if is_luminosity {
                     parse_backdrop(sm, effective_cs)?
                 } else {
-                    [0.0; 3]
+                    ([0.0; 3], None)
                 };
 
                 let Some((w, h)) = self.device.extent()? else {
@@ -1624,6 +1663,9 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                     },
                     self.env.control,
                 )?;
+                if let Some(inks) = bc_inks {
+                    begin_ink_backdrop(&mut canvas, form_dict, self.state.ctm, (w, h), inks)?;
+                }
                 let prior_bytes = std::mem::replace(self.env.active_mask_bytes, projected);
                 self.env.mask_depth += 1;
                 let render_res = {
@@ -1641,6 +1683,9 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 self.env.mask_depth -= 1;
                 *self.env.active_mask_bytes = prior_bytes;
                 render_res?;
+                if bc_inks.is_some() {
+                    canvas.end_layer(true)?;
+                }
                 let work_spent = canvas.work_used();
                 let bmp = canvas.take()?;
                 self.device.charge_work(work_spent)?;
@@ -1685,7 +1730,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         if matches!(cs, ColorSpace::Pattern { .. }) {
             return Err(Error::format("Missing PDF pattern selection"));
         }
-        let mut c = cs.eval(comps, self.env.budget)?;
+        let mut c = cs.eval(comps, self.state.rendering_intent, self.env.budget)?;
         if self.group_cs == GroupSpace::Gray && !c.is_none {
             c = EvaluatedColor::from_rgb([rgb_to_gray_srgb(c.rgb); 3]);
         }
@@ -1845,8 +1890,13 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             .get::<Dict<'doc>>(b"Shading")
             .and_then(|d| d.get::<Object<'doc>>(name))
             .ok_or_else(|| Error::format("Unknown Shading resource"))?;
-        let shading =
-            PdfShading::from_object(&sh_obj, resources, self.env.budget, self.env.control)?;
+        let shading = PdfShading::from_object(
+            &sh_obj,
+            resources,
+            self.state.rendering_intent,
+            self.env.budget,
+            self.env.control,
+        )?;
         let gray = self.group_cs == GroupSpace::Gray;
         let mut sampler = shading.sampler(self.state.ctm, gray, false, self.env.budget)?;
         self.device
@@ -1950,6 +2000,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                     let shading = PdfShading::from_object(
                         &sh_obj,
                         resources,
+                        self.state.rendering_intent,
                         self.env.budget,
                         self.env.control,
                     )?;
@@ -2038,6 +2089,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                         base_state.stroke_color = base_comps;
                         base_state.fill_alpha = alpha;
                         base_state.stroke_alpha = alpha;
+                        base_state.rendering_intent = self.state.rendering_intent;
                     }
                     let mut tile_rect = BezPath::new();
                     tile_rect.move_to((bbox[0], bbox[1]));
@@ -2224,6 +2276,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             inks: self.device.image_space() == GROUP_CMYK,
             gray: self.group_cs == GroupSpace::Gray,
             stencil,
+            intent: self.state.rendering_intent,
             uncolored: self.uncolored_glyph,
             size: [a.hypot(b), c.hypot(d)],
             tile: self.env.partial_tile,
@@ -3283,10 +3336,12 @@ fn parse_blend_mode(obj: &Object<'_>) -> Result<PdfBlendMode> {
     }
 }
 
-/// Luminosity mask `/BC` in the group color space, black when absent.
-fn parse_backdrop(mask: &Dict<'_>, space: GroupSpace) -> Result<[f64; 3]> {
+/// Luminosity mask `/BC` in the group color space, black when absent. The
+/// inks accompany a DeviceCMYK backdrop.
+fn parse_backdrop(mask: &Dict<'_>, space: GroupSpace) -> Result<([f64; 3], Option<[f64; 4]>)> {
     let components = match mask.get::<Object<'_>>(b"BC") {
-        None | Some(Object::Null(_)) => return Ok([0.0; 3]),
+        None | Some(Object::Null(_)) if space == GroupSpace::Cmyk => vec![0.0, 0.0, 0.0, 1.0],
+        None | Some(Object::Null(_)) => return Ok(([0.0; 3], None)),
         Some(Object::Array(a)) => a
             .iter::<Object<'_>>()
             .map(|item| as_finite(&item).map(|v| v.clamp(0.0, 1.0)))
@@ -3294,11 +3349,43 @@ fn parse_backdrop(mask: &Dict<'_>, space: GroupSpace) -> Result<[f64; 3]> {
         Some(_) => return Err(Error::format("Invalid SMask /BC entry")),
     };
     match (space, components.as_slice()) {
-        (GroupSpace::Gray, &[g]) => Ok([g; 3]),
-        (GroupSpace::Rgb | GroupSpace::Inherit, &[r, g, b]) => Ok([r, g, b]),
-        (GroupSpace::Cmyk, &[c, m, y, k]) => Ok(cmyk_to_rgb([c, m, y, k])),
+        (GroupSpace::Gray, &[g]) => Ok(([g; 3], None)),
+        (GroupSpace::Rgb | GroupSpace::Inherit, &[r, g, b]) => Ok(([r, g, b], None)),
+        (GroupSpace::Cmyk, &[c, m, y, k]) => {
+            let inks = [c, m, y, k];
+            Ok((cmyk_to_rgb(inks), Some(inks)))
+        }
         _ => Err(Error::format("SMask /BC component count mismatch")),
     }
+}
+
+/// Start a DeviceCMYK group filled with the backdrop inks of a luminosity
+/// mask. The mask group then composites with them before the nonlinear display
+/// conversion. The layer only covers whole pixels around the group's box, as
+/// the canvas background already has the converted color everywhere else.
+fn begin_ink_backdrop(
+    canvas: &mut PdfCanvas<'_>,
+    form: &Dict<'_>,
+    ctm: [f64; 6],
+    size: (u32, u32),
+    inks: [f64; 4],
+) -> Result<()> {
+    let [x0, y0, x1, y1] = parse_required_rect(form, b"BBox")?;
+    let matrix = mul_matrix(ctm, parse_optional_matrix(form, b"Matrix")?);
+    let area = Affine::new(matrix)
+        .transform_rect_bbox(Rect::new(x0, y0, x1, y1))
+        .inflate(1.0, 1.0)
+        .expand()
+        .intersect(Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1)));
+    let path = area.to_path(0.1);
+    canvas.clip(&path, IDENTITY, PdfFillRule::NonZero, false)?;
+    canvas.begin_group(1.0, PdfBlendMode::Normal, GROUP_ISOLATED | GROUP_CMYK)?;
+    canvas.path(
+        &path,
+        IDENTITY,
+        &PdfPathStyle::default(),
+        Some((inks, inks)),
+    )
 }
 
 fn parse_optional_matrix(dict: &Dict<'_>, key: &[u8]) -> Result<[f64; 6]> {

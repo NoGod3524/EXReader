@@ -12,6 +12,7 @@ import tempfile
 import tomllib
 import zipfile
 
+from icc_probe import detect
 from notices import collect
 
 HERE = Path(__file__).resolve().parent
@@ -74,15 +75,28 @@ def verify_clients(sdk, scratch):
                       cwd=build).strip())
 
 
+def check_icc(requested, binary, cli, scratch):
+    """Measured colors decide the capability. A flag cannot override them."""
+    enabled = detect(binary, cli, scratch)
+    if requested and not enabled:
+        raise ValueError("--icc was given, but the binaries paint without ICC. "
+                         "Rebuild the DLL and CLI with the icc feature.")
+    if enabled and not requested:
+        raise ValueError("These binaries use ICC. Pass --icc to include the required notices.")
+    return enabled
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=RUST / "target/release")
     parser.add_argument("--with-python", action="store_true", help="Include the wheel helper and font")
+    parser.add_argument("--icc", action="store_true",
+                        help="Package a DLL and CLI built with the icc feature")
     parser.add_argument("--name", help="New folder name below rust/dist")
     args = parser.parse_args()
     release = args.input.resolve(strict=True)
     version = tomllib.loads((RUST / "Cargo.toml").read_text("utf-8"))["workspace"]["package"]["version"]
-    name = args.name or f"exreader-{version}-windows-x64"
+    name = args.name or f"exreader-{version}-windows-x64" + ("-icc" if args.icc else "")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*", name):
         parser.error("expected one portable output name")
     out = RUST / "dist" / name
@@ -114,6 +128,7 @@ def main():
     abi = int(re.search(r"#define EXR_ABI_VERSION (\d+)u", text).group(1))
     (RUST / "target").mkdir(exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="sdk-test-", dir=RUST / "target"))
+    icc = check_icc(args.icc, binary, cli, scratch)
     sdk = scratch / "SDK stage"
     cmake = sdk / "lib/cmake/EXReader"
     cmake.mkdir(parents=True)
@@ -142,14 +157,15 @@ def main():
     shutil.copyfile(scratch / "exreader.lib", sdk / "lib/exreader.lib")
     config = (HERE / "EXReaderConfig.cmake").read_text("utf-8")
     (cmake / "EXReaderConfig.cmake").write_text(
-        f'set(EXReader_VERSION "{version}")\nset(EXReader_ABI_VERSION {abi})\n' + config, "utf-8")
+        f'set(EXReader_VERSION "{version}")\nset(EXReader_ABI_VERSION {abi})\n'
+        f'set(EXReader_ICC {"ON" if icc else "OFF"})\n' + config, "utf-8")
     run("cmake", f"-DOUTPUT={cmake.as_posix()}/EXReaderConfigVersion.cmake",
         f"-DSDK_VERSION={version}", "-P", HERE / "version.cmake")
     verify_clients(sdk, scratch)
-    collect(RUST, sdk, args.with_python)
+    collect(RUST, sdk, args.with_python, icc)
     metadata = dict(sdk=version, abi=abi, implementation="Rust", target="x86_64-pc-windows-msvc",
                     exports=len(actual), runtime="bin/exreader.dll", import_library="lib/exreader.lib",
-                    python_helper=args.with_python, cargo_lock_sha256=sha(RUST / "Cargo.lock"))
+                    icc=icc, python_helper=args.with_python, cargo_lock_sha256=sha(RUST / "Cargo.lock"))
     (sdk / "sdk.json").write_text(json.dumps(metadata, indent=2) + "\n", "utf-8")
     files = sorted(f for f in sdk.rglob("*") if f.is_file())
     for file in files:

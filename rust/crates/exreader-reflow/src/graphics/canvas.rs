@@ -1,6 +1,7 @@
 // Affine coefficients and color channels use their conventional symbols.
 #![allow(clippy::many_single_char_names)]
 // SPDX-License-Identifier: MIT
+use super::display;
 use super::raster::{
     Bounds, ClipRect, coverage, drawing_region, geometry, inverse, sample_layer, validate_layer,
 };
@@ -34,15 +35,18 @@ fn convert(c: Color, from: u32, to: u32) -> Color {
         return c;
     }
     if to == GROUP_RGB {
-        return [
-            (1. - c[0] - c[3]).max(0.),
-            (1. - c[1] - c[3]).max(0.),
-            (1. - c[2] - c[3]).max(0.),
-            0.,
-        ];
+        let [r, g, b] = display::cmyk_to_rgb(c);
+        return [r, g, b, 0.];
     }
-    let max = c[0].max(c[1]).max(c[2]);
-    [max - c[0], max - c[1], max - c[2], 1. - max]
+    display::cmyk_from_rgb([c[0], c[1], c[2]])
+}
+/// Convert the finished color of an image or group before blending it.
+fn convert_source(c: Color, from: u32, to: u32) -> Color {
+    if from == GROUP_RGB && to == GROUP_CMYK {
+        display::cmyk_from_rgb(display::paint_rgb([c[0], c[1], c[2]]))
+    } else {
+        convert(c, from, to)
+    }
 }
 fn blend(d: Color, s: Color, mode: BlendMode, space: u32) -> Color {
     if mode == BlendMode::Normal {
@@ -284,8 +288,7 @@ impl<'a> Canvas<'a> {
         if let Some(e) = &self.poisoned {
             return Err(e.clone());
         }
-        self.check()
-            .and_then(|()| op(self))
+        display::settle(self.check().and_then(|()| op(self)))
             .inspect_err(|e| self.poisoned = Some(e.clone()))
     }
     /// Set the per-page raster work limit. Zero selects the default. Work
@@ -519,6 +522,9 @@ impl<'a> Canvas<'a> {
                 return Err(Error::limit("Canvas group depth exceeds 32"));
             }
             let space = if spaces == 0 { c.image_space() } else { spaces };
+            if space == GROUP_CMYK {
+                display::prepare(c.control)?;
+            }
             let region = c.clipped();
             let n = region.area().max(1);
             let track = !isolated || knockout || c.layers.iter().any(|l| l.knockout);
@@ -604,6 +610,7 @@ impl<'a> Canvas<'a> {
             }
             let r = layer.region;
             let dest = c.image_space();
+            let cost = 2 + display::commit_work(layer.space, dest);
             let opacity = if matches!(layer.data, Buffer::Isolated) {
                 unit(byte(layer.opacity))
             } else {
@@ -612,10 +619,11 @@ impl<'a> Canvas<'a> {
             for y in r.rows() {
                 c.check()?;
                 for x in r.columns() {
-                    let p = layer.get(r.index(x, y));
+                    let mut p = layer.get(r.index(x, y));
                     if p.shape > 0. {
-                        c.charge(2)?;
-                        c.put(x, y, p.in_space(layer.space, dest), opacity, layer.mode);
+                        c.charge(cost)?;
+                        p.color = convert_source(p.color, layer.space, dest);
+                        c.put(x, y, p, opacity, layer.mode);
                     }
                 }
             }
@@ -899,6 +907,9 @@ impl<'a> Canvas<'a> {
                     .any(|v| !(0.0..=1.0).contains(v))
             {
                 return Err(Error::argument("Invalid path style or inks"));
+            }
+            if inks.is_some() {
+                display::prepare(c.control)?;
             }
             let fill_path = if style.flags & DRAW_FILL != 0 {
                 geometry(segments, matrix, None)?
@@ -1291,7 +1302,7 @@ impl<'a> Canvas<'a> {
                             1.
                         };
                     let p = Element {
-                        color: convert(
+                        color: convert_source(
                             color,
                             if inks.is_some() {
                                 GROUP_CMYK

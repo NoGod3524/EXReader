@@ -48,6 +48,7 @@ crypto = [
     "dep:sha2",
     "dep:x509-cert",
 ]
+icc = ["exreader-core/icc"]
 
 # Enable the browser's cryptographically secure random source on bare wasm.
 # Both major dependency lines are used transitively by PDF dependencies.

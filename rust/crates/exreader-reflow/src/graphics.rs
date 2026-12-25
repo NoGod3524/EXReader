@@ -310,6 +310,7 @@ impl CanvasConfig {
 }
 
 mod canvas;
+mod display;
 mod raster;
 mod sink;
 pub use canvas::{ALPHA_CONSTANT_SHAPE, ALPHA_IMAGE_SHAPE, Canvas, GROUP_CMYK, GROUP_RGB};

@@ -39,6 +39,19 @@ Page labels, metadata, navigation, annotations and layer views use separate proj
 
 Layer changes affect drawn content and annotation visibility. Extracted text uses a separate semantic view independent of layer toggles. A change invalidates the cached drawing view. Render work preflight counts output pixels, image pixels referenced directly by page operations and page operators. Mask and layer checks use the target dimensions. Nested form and backend-internal work are not tracked operation by operation. Cancellation is polled between source reads, while validating content streams and around the synchronous renderer.
 
+## Color management
+
+The optional `icc` feature converts embedded ICCBased profiles and DeviceCMYK to sRGB with the shared `exreader_core::icc` service. Without it, ICCBased spaces use their Alternate, DeviceCMYK uses the additive device formula, and rendering intents are validated but have no effect.
+
+- **Embedded profiles.** Gray, RGB, CMYK and Lab profiles with a matching `/N` are used, and their Alternate is then not examined. Content that is not a usable profile selects the Alternate, or the device space of `/N` when there is none. A stream that cannot be decompressed is a format error. A profile over 4 MiB is a limit error. Components are clipped to `/Range` in both cases. `/Range` also supplies the default image Decode and the scale of palette bytes.
+- **Device defaults.** `DefaultGray`, `DefaultRGB` and `DefaultCMYK` replace the device space of operators, images, alternates and palettes. Samples keep the 0 to 1 range and initial color of the device space, so a default CMYK space starts at black while a selected ICCBased CMYK space starts at zero ink.
+- **Rendering intent.** `ri` and ExtGState `/RI` apply when a mark is painted, including to a color selected earlier. An unknown `ri` name means RelativeColorimetric. An unknown name in `/RI` or image `/Intent` is a format error. An image `/Intent` overrides the graphics state for that image. Relative colorimetric uses black point compensation. Soft masks and colored tiling patterns start with the default intent.
+- **Native inks.** Only DeviceCMYK carries inks into a DeviceCMYK group. ICCBased CMYK, palettes and tint transforms with a CMYK alternate are display colors there and pass through the inverse of the default profile. A DeviceCMYK luminosity mask composites its group with `/BC` in ink space before conversion.
+
+A render opens each profile stream once and shares its transforms between operators, tiles, shadings and images. Up to 64 profiles and 16 MiB of profile data are retained per render. Further profiles still work but are opened again when selected. Images convert repeated samples once. An image with mostly distinct colors costs one profile evaluation per pixel, which is several times slower than DeviceRGB.
+
+LittleCMS releases do not agree on the chroma of the source black point. For version 2 CMYK profiles, perceptual and saturation conversion keeps that chroma as LittleCMS 2.19 does, independently of the bundled release. Other version 2 profiles with a tinted black still follow the bundled release.
+
 ## Validation
 
-`cargo test -p exreader-pdf` includes measured source reads, pixel comparisons, host fonts, layer toggles, malformed PDF fixtures, password handling and local signature-policy vectors. `cargo test -p exreader-core --test fixed_search` covers cross-page Unicode search and failure propagation. `cargo check -p exreader-pdf --target wasm32-unknown-unknown` checks the browser target with secure JavaScript randomness enabled.
+`cargo test -p exreader-pdf` includes measured source reads, pixel comparisons, host fonts, layer toggles, malformed PDF fixtures, password handling and local signature-policy vectors. Add `--features icc` for embedded profiles, intents and DeviceCMYK conversion. `cargo test -p exreader-core --test fixed_search` covers cross-page Unicode search and failure propagation. `cargo check -p exreader-pdf --target wasm32-unknown-unknown` checks the browser target with secure JavaScript randomness enabled.

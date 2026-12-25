@@ -9,6 +9,7 @@ pub(crate) mod function;
 pub(crate) mod image;
 pub(crate) mod inline;
 pub(crate) mod interpreter;
+pub(crate) mod profile;
 pub(crate) mod raster;
 pub(crate) mod shading;
 pub mod surface;

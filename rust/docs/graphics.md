@@ -13,11 +13,23 @@ The `exreader-reflow` crate exposes the canvas, image codecs, font manager, shap
 
 Text analysis uses ICU4X 2.2 properties and the [Unicode 17 line-breaking rules](https://www.unicode.org/reports/tr14/tr14-55.html#Algorithm). A unit test checks the raw line break opportunities. The public API intersects these with grapheme boundaries.
 
+## CMYK display
+
+The opt-in `icc` feature selects the bundled CMYK profile for the reflow canvas and the PDF page surface. Both use the same rules:
+
+- A DeviceCMYK group stores and blends the four inks as floating-point values. The profile is applied when the group is committed to an RGB parent. The public canvas also converts each painted pixel for its live `bitmap` preview. The PDF surface has no preview and skips that step.
+- RGB paint, a finished RGB child group and the RGB backdrop of a non-isolated ink group pass through the inverse transform. Images and child groups are rounded to 8-bit RGB first. Nested ink groups exchange inks without conversion.
+- Both directions use the relative colorimetric intent with black point compensation.
+- Each drawing thread opens the profile once and keeps its transforms, plus the last results for 256 forward and 256 inverse color slots, until the thread ends. This storage is not part of `memory_size` or the canvas budgets.
+- A group commit that converts color charges 64 additional work units per painted pixel towards RGB and 96 towards CMYK.
+- A failed profile or conversion fails the canvas operation. It does not fall back to device formulas.
+
 ## Regression coverage
 
 | Test target | Cases |
 | --- | --- |
 | `graphics_tests` | RGB and CMYK groups, knockout and opacity, procedural paint, clip unions, fractional viewport edges, transformed dashed strokes, PNG, BMP, GIF, WebP, TIFF and AVIF |
+| `icc_canvas` (`--features icc`) | Ink blending before display, knockout edges, image ink interpolation, RGB child groups and backdrops, thread agreement, commit limits and cancellation |
 | `color_font_tests` | TTF and CFF paths, named variable instances, grapheme fallback, variation selectors, zero-width controls, invalid layout tables, COLR v0 and v1, sbix, CBDT, SVG and gzip SVG, cancellation and cache reuse |
 | `font_manager_tests` | Localized names, collections, style order, supplementary coverage, embedded fonts, index reuse, corruption, changed and removed files |
 | `unicode_text_tests` | Unicode 17 grapheme and line breaks, vertical orientation, 91,707 BiDi character cases and 770,241 BiDi class and direction combinations |
@@ -27,7 +39,7 @@ Run `cargo test -p exreader-reflow` from the Rust workspace. The fixed-page text
 
 ## Compatibility limits
 
-The canvas uses the device CMYK conversion in the non-ICC reference tests. ICC profile transforms are outside this canvas API. The font manager uses a Rust-specific checksummed index and rebuilds an incompatible cache. Changes are detected through file size and modification time.
+Without the `icc` feature, the canvas converts CMYK with device formulas. The canvas API accepts no other CMYK profile and always displays inks with the relative colorimetric intent. The font manager uses a Rust-specific checksummed index and rebuilds an incompatible cache. Changes are detected through file size and modification time.
 
 The renderer uses Swash and Zeno for hinted masks, Skrifa for outlines and color data, and tiny-skia for vector coverage. Edge coverage, hinting and blend rounding can differ from a FreeType-based render. Pixel probes cover selected fixture locations. Different raster algorithms can also reach their work limits at different thresholds.
 

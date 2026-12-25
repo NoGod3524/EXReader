@@ -19,7 +19,7 @@ use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use exreader_core::viewport::apply_matrix;
 use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, Stream};
 
-use super::color::{ColorSpace, EvaluatedColor, rgb_to_gray_srgb};
+use super::color::{ColorSpace, EvaluatedColor, RenderingIntent, rgb_to_gray_srgb};
 use super::function::{EvalBudget, PdfFunction};
 use super::surface::{
     GROUP_CMYK, GROUP_RGB, IDENTITY, PdfPaintSample, PdfPaintSource, convert_space, inverse_matrix,
@@ -115,6 +115,7 @@ impl ShadingFunction {
 #[derive(Clone, Debug)]
 pub(crate) struct PdfShading {
     pub color_space: ColorSpace,
+    pub intent: RenderingIntent,
     pub background: Option<EvaluatedColor>,
     pub bbox: Option<[f64; 4]>,
     pub kind: ShadingKind,
@@ -184,6 +185,7 @@ impl PdfShading {
     pub(crate) fn from_object(
         obj: &Object<'_>,
         resources: &Dict<'_>,
+        intent: RenderingIntent,
         budget: &mut EvalBudget<'_>,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
@@ -200,7 +202,8 @@ impl PdfShading {
         let cs_obj = dict
             .get::<Object<'_>>(b"ColorSpace")
             .ok_or_else(|| Error::format("Missing shading ColorSpace"))?;
-        let color_space = ColorSpace::from_object(&cs_obj, resources, control)?;
+        let color_space =
+            ColorSpace::from_object(&cs_obj, resources, &mut budget.profiles, control)?;
         if matches!(
             color_space,
             ColorSpace::Pattern { .. } | ColorSpace::Indexed { .. }
@@ -217,7 +220,7 @@ impl PdfShading {
                 if nums.len() != n_comp {
                     return Err(Error::format("Shading Background component count mismatch"));
                 }
-                Some(color_space.eval(&nums, budget)?)
+                Some(color_space.eval(&nums, intent, budget)?)
             }
             Some(_) => return Err(Error::format("Invalid shading Background")),
         };
@@ -253,6 +256,7 @@ impl PdfShading {
 
         Ok(Self {
             color_space,
+            intent,
             background,
             bbox,
             kind,
@@ -443,7 +447,10 @@ impl ShadingSampler<'_, '_, '_> {
     }
 
     fn eval_color_components(&mut self, comp: &[f64], space: u32) -> Result<PdfPaintSample> {
-        let c = self.shading.color_space.eval(comp, self.budget)?;
+        let shading = self.shading;
+        let c = shading
+            .color_space
+            .eval(comp, shading.intent, self.budget)?;
         Ok(self.pack_color(c, space))
     }
 

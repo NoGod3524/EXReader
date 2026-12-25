@@ -73,6 +73,47 @@ output paths short where possible for the original clients' path buffers.
 SQLite 也可使用配套的 `libsqlite3-sys` 内置源码头文件与构建生成的
 `sqlite3.lib`。建议使用较短路径，以适应原客户端的路径缓冲区。
 
+## ICC builds · ICC 构建
+
+The C reference enables ICC by default, while the Rust `icc` feature is opt-in.
+`--icc` keeps the same 164 clients and 245 scenarios. It compiles nine color
+clients with `EXR_ENABLE_ICC=1`, matching the root `CMakeLists.txt`. They compute
+expected colors with a separate LittleCMS build, linked only into the test client.
+
+原版 C 引擎默认启用 ICC，Rust 的 `icc` 功能需显式开启。`--icc` 不改变场景清单，
+其中九个颜色客户端会按根目录 `CMakeLists.txt` 的设置定义 `EXR_ENABLE_ICC=1`，
+并用仅供测试的 LittleCMS 静态库计算参考颜色。
+
+```powershell
+cargo build --release --locked --manifest-path rust/Cargo.toml -p exreader-abi --features icc
+$icc = @(
+    '--icc',
+    '--lcms-include', "$deps/lcms/include",
+    '--lcms-lib', "$deps/lcms-build/exr_lcms.lib",
+    '--icc-miniz-lib', "$deps/miniz-mt/miniz.lib"
+)
+python -B $run @opts @icc --dll rust/target/release/exreader_abi.dll --timeout 600
+```
+
+- `--icc-miniz-lib` defaults to `--miniz-lib`. LittleCMS and this miniz must use
+  the same release runtime. The nine clients are compiled with `/MT` or `/MD` to
+  match. Other clients keep `/MD` and `--miniz-lib`.
+  两个库必须使用相同的发布版运行库，九个客户端据此选择 `/MT` 或 `/MD`，其余仍用 `/MD`。
+- `default_cmyk_profile.h` is generated from `src/profiles/`. To use an existing
+  copy, pass its directory with `--icc-include`. Its contents must match.
+  配置文件头默认自动生成。用 `--icc-include` 指定已有副本时会核对内容。
+- Before compiling any color client, the runner paints DeviceCMYK through the
+  canvas and PDF functions of the DLL. It stops if the measured colors do not
+  match the selected mode, or if only one renderer uses ICC.
+  编译颜色客户端前会实测 DLL 的画布与 PDF 颜色，与所选模式不符或两者不一致时停止。
+
+`report.json` records the mode as `icc`. The color probe alone is available as
+`python -B rust/packaging/icc_probe.py path/to/exreader_abi.dll`.
+Run the tool checks with `python -B rust/packaging/test_tools.py`.
+`verify.py` accepts the same ICC options for its [ABI consumers](abi.md#selecting-a-build).
+
+`verify.py` 的 [ABI 客户端检查](abi.md#selecting-a-build)使用相同的 ICC 选项。
+
 ## Results · 结果
 
 The default output is a new directory under `rust/target/`. An explicit

@@ -22,6 +22,7 @@ audio = ["dep:exreader-audio"]
 audio-native-output = ["audio", "exreader-audio/native-output"]
 dictionary = ["dep:exreader-dictionary"]
 opds = ["dep:exreader-opds"]
+icc = ["exreader-core/icc", "exreader-pdf?/icc", "exreader-reflow?/icc"]
 
 [dependencies]
 exreader-core.workspace = true

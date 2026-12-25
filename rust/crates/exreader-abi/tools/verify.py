@@ -4,19 +4,24 @@
 Run in an MSVC x64 developer shell after cargo build --locked -p exreader-abi.
 Only consumer programs are compiled. No C SDK implementation is required.
 """
+import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import native_tests
 from generate import CRATE, ROOT, headers
 
 TESTS = ROOT / "tests"
 FIX = TESTS / "fixtures"
 TARGET = ROOT / "rust/target"
+# Defaults. main() replaces them with the command-line selection.
 BIN = TARGET / "debug"
 OUT = TARGET / "abi-consumers"
+ICC = None  # parsed options of an --icc run
 PREAMBLE = """#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -39,13 +44,19 @@ def compile_consumer(path, link=True):
     standard = ["/std:c++17", "/EHsc"] if cpp else ["/std:c11"]
     name = path.parent.name if path.stem == "check" else path.stem
     exe = OUT / (name + ".exe")
-    args = ["cl", "/nologo", "/utf-8", "/MD", *standard, f"/I{ROOT / 'include'}",
-            path, f"/Fo{exe.with_suffix('.obj')}", f"/Fe{exe}"]
+    color = ICC and path.stem in native_tests.ICC_CLIENTS
+    args = ["cl", "/nologo", "/utf-8", ICC.icc_runtime if color else "/MD", *standard,
+            f"/I{ROOT / 'include'}", path, f"/Fo{exe.with_suffix('.obj')}", f"/Fe{exe}"]
+    libs = [BIN / "exreader_abi.dll.lib"]
     if not cpp:
         # Match the enabled Rust document backends in feature-sensitive hosts.
         args.extend(["/DEXR_ENABLE_PDF_CRYPTO=1", "/DEXR_ENABLE_PDF_JPX=1"])
+    if color:
+        flags, reference = native_tests.icc_build(ICC)
+        args.extend(flags)
+        libs.extend(reference)
     if link:
-        args += ["/link", BIN / "exreader_abi.dll.lib"]
+        args += ["/link", *libs]
     run(*args)
     return exe
 
@@ -191,35 +202,39 @@ ONE = ("alpha_source fixed_pdf mask_functions mask_scope native_inks pdf_ccitt p
        "pdf_groupcs pdf_hybrid pdf_intent pdf_matte pdf_shading pdf_shading_mesh "
        "pdf_shading_mesh7 pdf_streaming zero_opacity").split()
 REVISIONS = "pdf_markup pdf_metadata_write pdf_type3 pdf_write".split()
-PDF_CALLS = {
-    **{k: [()] for k in NOARG},
-    **{k: [(FIX,)] for k in ONE},
-    **{k: [(OUT,)] for k in REVISIONS},
-    "blend": [(FIX / "pdf-blend",)], "pdf_color": [(OUT, FIX)],
-    "reader_layer": [(FIX / "pdf-page-view.pdf",)],
-    "pdf_navigation": [(FIX / "pdf-reader-links.pdf",)],
-    "pdf_parity": [(FIX / "fonts/primary.ttf", FIX / "fonts/fallback.ttf")],
-    "pdf_crypto": [(FIX / "pdf-crypto",)],
-    "ot_variation": [(FIX / "fonts",)], "shaping": [(FIX / "shaping",)],
-}
+
+
+def pdf_calls():
+    return {
+        **{k: [()] for k in NOARG},
+        **{k: [(FIX,)] for k in ONE},
+        **{k: [(OUT,)] for k in REVISIONS},
+        "blend": [(FIX / "pdf-blend",)], "pdf_color": [(OUT, FIX)],
+        "reader_layer": [(FIX / "pdf-page-view.pdf",)],
+        "pdf_navigation": [(FIX / "pdf-reader-links.pdf",)],
+        "pdf_parity": [(FIX / "fonts/primary.ttf", FIX / "fonts/fallback.ttf")],
+        "pdf_crypto": [(FIX / "pdf-crypto",)],
+        "ot_variation": [(FIX / "fonts",)], "shaping": [(FIX / "shaping",)],
+    }
 
 
 def corpus():
     """Run all supported original public PDF and shaping hosts, including known discrepancies."""
     failed = []
-    for name, commands in PDF_CALLS.items():
+    calls = pdf_calls()
+    for name, commands in calls.items():
         exe = compile_consumer(TESTS / f"test_{name}.c")
         for args in commands:
             result = subprocess.run([exe, *args], cwd=OUT)
             print(f"{name}: {result.returncode}", flush=True)
             if result.returncode:
                 failed.append(name)
-    print(f"Passed {len(PDF_CALLS)-len(failed)}/{len(PDF_CALLS)} native consumers")
+    print(f"Passed {len(calls)-len(failed)}/{len(calls)} native consumers")
     if failed:
         raise SystemExit(f"Consumer failures: {failed}")
 
 
-def consumers():
+def consumer_calls():
     calls = {
         "canvas_cmyk": [()], "image_formats": [(FIX / "images",)],
         "hyphen": [()], "hyphen_replacements": [()], "font_path": [(FIX,)],
@@ -228,11 +243,16 @@ def consumers():
         "export_xml": [()], "mobi": [(FIX,)], "convert_component": [(FIX, OUT)],
         "sevenz": [(FIX, group) for group in ("codecs", "safety", "source")],
     }
+    pdf = pdf_calls()
     for name in ("abi", "page_annotations", "pdf_ocg_sigs", "pdf_hybrid",
                  "pdf_shading_mesh", "pdf_streaming", "pdf_crypto", "reader_layer",
                  "pdf_metadata_write", "pdf_write", "pdf_form_dynamic", "pdf_navigation"):
-        calls[name] = PDF_CALLS[name]
-    checks = [(TESTS / f"test_{k}.c", args) for k, args in calls.items()]
+        calls[name] = pdf[name]
+    return calls
+
+
+def consumers():
+    checks = [(TESTS / f"test_{k}.c", args) for k, args in consumer_calls().items()]
     checks += [(TESTS / "bounded_txt_scan/check.c", [()]),
                (TESTS / "txt_anchor_resolve/check.c", [()]),
                (CRATE / "tests/engine.cpp", [(FIX,)]),
@@ -268,10 +288,77 @@ def consumers():
         raise SystemExit(f"Consumer failures: {failures}")
 
 
-if __name__ == "__main__":
-    OUT.mkdir(parents=True, exist_ok=True)
+TASKS = {"signatures": signatures, "layout": layout, "exports": exports,
+         "static": static_consumer, "consumers": consumers, "corpus": corpus}
+DEFAULT_TASKS = ["signatures", "layout", "static", "consumers"]
+NEEDS = {"exports": ["exreader_abi.dll"], "static": ["exreader_abi.lib"],
+         "consumers": ["exreader_abi.dll", "exreader_abi.dll.lib"],
+         "corpus": ["exreader_abi.dll", "exreader_abi.dll.lib"]}
+
+
+def color_clients(tasks):
+    """Clients in the selected tasks whose expected colors depend on the ICC mode."""
+    names = [*(consumer_calls() if "consumers" in tasks else ()),
+             *(pdf_calls() if "corpus" in tasks else ())]
+    return native_tests.ICC_CLIENTS & {f"test_{name}" for name in names}
+
+
+def parse(argv=None):
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("tasks", nargs="*", metavar="TASK",
+                   help=f"Any of {', '.join(TASKS)}. Default: {' '.join(DEFAULT_TASKS)}")
+    p.add_argument("--bin", type=Path, default=BIN,
+                   help="Directory with exreader_abi.dll, its .dll.lib and, for static, "
+                        "exreader_abi.lib. Default: rust/target/debug")
+    p.add_argument("--out", type=Path, default=OUT,
+                   help="Directory for clients and temporary files, reused between runs. "
+                        "Default: rust/target/abi-consumers")
+    native_tests.add_dependency_options(p, "miniz")
+    native_tests.add_icc_options(p)
+    args = p.parse_intermixed_args(argv)
+    args.tasks = args.tasks or DEFAULT_TASKS
+    args.bin, args.out = args.bin.resolve(), args.out.resolve()
+    args.dll = args.bin / "exreader_abi.dll"
+    unknown = [task for task in args.tasks if task not in TASKS]
+    if unknown:
+        p.error(f"Unknown task: {', '.join(unknown)}")
+    if not args.icc and (args.lcms_include or args.lcms_lib or args.icc_include
+                         or args.icc_miniz_lib or args.miniz_include or args.miniz_lib):
+        p.error("LittleCMS and miniz options need --icc")
+    if not shutil.which("cl.exe"):
+        p.error("Use an x64 MSVC developer shell")
+    needed = {name for task in args.tasks for name in NEEDS.get(task, [])}
+    missing = sorted(name for name in needed if not (args.bin / name).is_file())
+    if missing:
+        p.error(f"Missing in {args.bin}: {', '.join(missing)}")
+    # Windows searches the client's own directory before PATH.
+    if args.out != args.bin and (args.out / args.dll.name).exists():
+        p.error(f"{args.out} contains another {args.dll.name} that clients would load")
+    colors = color_clients(args.tasks)
+    try:
+        if "exreader_abi.dll.lib" in needed:
+            native_tests.check_binaries(args.dll, args.bin / "exreader_abi.dll.lib")
+        if args.icc and colors:
+            native_tests.check_icc(args)
+        native_tests.check_dll_icc(args, colors)
+        args.out.mkdir(parents=True, exist_ok=True)
+        if args.icc and colors:
+            native_tests.write_profile(args, args.out)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        p.error(str(error))
+    return args
+
+
+def main():
+    global BIN, OUT, ICC
+    args = parse()
+    BIN, OUT, ICC = args.bin, args.out, args if args.icc else None
     os.environ.update(TEMP=str(OUT), TMP=str(OUT), TMPDIR=str(OUT),
                       PATH=str(BIN) + os.pathsep + os.environ["PATH"])
-    for task in sys.argv[1:] or ["signatures", "layout", "static", "consumers"]:
-        {"layout": layout, "signatures": signatures, "exports": exports,
-         "static": static_consumer, "corpus": corpus, "consumers": consumers}[task]()
+    for task in args.tasks:
+        TASKS[task]()
+
+
+if __name__ == "__main__":
+    main()

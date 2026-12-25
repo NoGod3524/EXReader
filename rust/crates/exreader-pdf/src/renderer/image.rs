@@ -37,6 +37,8 @@ pub(crate) struct Target {
     pub gray: bool,
     /// Fill color for a stencil mask.
     pub stencil: EvaluatedColor,
+    /// Graphics state intent, used unless the image declares its own.
+    pub intent: RenderingIntent,
     /// Inside a `d1` glyph, where only stencil masks are allowed.
     pub uncolored: bool,
     /// Approximate device size used to filter strongly minified images.
@@ -560,9 +562,10 @@ pub(crate) fn decode(
         control,
     };
     let header = src.header(true)?;
-    if let Some(intent) = src.get(b"Intent", b"") {
-        RenderingIntent::parse_strict(&intent)?;
-    }
+    let intent = match src.get(b"Intent", b"") {
+        Some(own) => RenderingIntent::parse_strict(&own)?,
+        None => target.intent,
+    };
     if header.mask {
         return stencil_image(&src, &header, target);
     }
@@ -571,8 +574,18 @@ pub(crate) fn decode(
     }
     let jpx = stream.filters().last() == Some(&Filter::JpxDecode);
     let space = match src.get(b"ColorSpace", b"CS") {
-        Some(obj) if inline => Some(ColorSpace::from_inline(&obj, resources, control)?),
-        Some(obj) => Some(ColorSpace::from_object(&obj, resources, control)?),
+        Some(obj) if inline => Some(ColorSpace::from_inline(
+            &obj,
+            resources,
+            &mut budget.profiles,
+            control,
+        )?),
+        Some(obj) => Some(ColorSpace::from_object(
+            &obj,
+            resources,
+            &mut budget.profiles,
+            control,
+        )?),
         None if jpx => None,
         None => return Err(bad("color space")),
     };
@@ -704,6 +717,7 @@ pub(crate) fn decode(
         ranges: &ranges,
         top: f64::from((1u32 << samples.bpc) - 1),
         gray: target.gray,
+        intent,
     };
     let want_inks = target.inks && space.is_native_cmyk();
     let Some((rgba, inks)) = convert.run(
@@ -790,13 +804,14 @@ struct Convert<'c> {
     ranges: &'c [(f64, f64)],
     top: f64,
     gray: bool,
+    intent: RenderingIntent,
 }
 
 type Planes = (Vec<u8>, Option<Vec<u8>>);
 
 impl Convert<'_> {
     fn color(&self, v: &[f64], budget: &mut EvalBudget<'_>) -> Result<EvaluatedColor> {
-        let mut c = self.space.eval(v, budget)?;
+        let mut c = self.space.eval(v, self.intent, budget)?;
         if self.gray {
             c = EvaluatedColor::from_rgb([rgb_to_gray_srgb(c.rgb); 3]);
         }

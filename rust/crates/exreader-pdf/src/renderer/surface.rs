@@ -368,18 +368,169 @@ pub(crate) fn byte(v: f64) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+/// Default ICC conversion between DeviceCMYK and display RGB. Each drawing
+/// thread opens the bundled profile once and reuses its transforms.
+#[cfg(feature = "icc")]
+mod display {
+    use super::{GROUP_CMYK, GROUP_GRAY, GROUP_RGB};
+    use exreader_core::error::{Control, Error, Result, check_cancelled};
+    use exreader_core::icc::{IccProfile, Intent};
+    use std::cell::{Cell, RefCell};
+
+    const SLOTS: usize = 256;
+
+    /// Direct-mapped cache of exact inputs. Flat paint repeats few colors.
+    struct Memo<const I: usize, const O: usize>(Vec<([u64; I], [f64; O])>);
+
+    impl<const I: usize, const O: usize> Memo<I, O> {
+        fn new() -> Self {
+            // The initial key is a NaN, which no converted input contains.
+            Self(vec![([u64::MAX; I], [0.0; O]); SLOTS])
+        }
+        fn get(
+            &mut self,
+            input: [f64; I],
+            convert: impl FnOnce() -> Result<[f64; O]>,
+        ) -> Result<[f64; O]> {
+            let key = input.map(f64::to_bits);
+            let hash = key.iter().fold(0_u64, |hash, &bits| {
+                (hash.rotate_left(5) ^ bits).wrapping_mul(0x517c_c1b7_2722_0a95)
+            });
+            let slot = &mut self.0[(hash >> 56) as usize];
+            if slot.0 != key {
+                *slot = (key, convert()?);
+            }
+            Ok(slot.1)
+        }
+    }
+
+    struct Display {
+        profile: IccProfile,
+        forward: Memo<4, 3>,
+        inverse: Memo<3, 4>,
+    }
+
+    thread_local! {
+        static DISPLAY: RefCell<Option<Display>> = const { RefCell::new(None) };
+        // Pixel conversions have no result channel. The enclosing canvas
+        // operation reports the first failure through `settle`.
+        static FAULT: Cell<Option<Error>> = const { Cell::new(None) };
+    }
+
+    fn with<T>(
+        control: Option<&Control<'_>>,
+        op: impl FnOnce(&mut Display) -> Result<T>,
+    ) -> Result<T> {
+        DISPLAY.with_borrow_mut(|slot| {
+            if slot.is_none() {
+                *slot = Some(Display {
+                    profile: IccProfile::default_cmyk(control)?,
+                    forward: Memo::new(),
+                    inverse: Memo::new(),
+                });
+            }
+            op(slot.as_mut().expect("opened display profile"))
+        })
+    }
+
+    fn defer<const N: usize>(result: Result<[f64; N]>) -> [f64; N] {
+        result.unwrap_or_else(|error| {
+            FAULT.set(Some(FAULT.take().unwrap_or(error)));
+            [0.0; N]
+        })
+    }
+
+    /// Open the display profile before entering a pixel loop.
+    pub(super) fn prepare(control: Option<&Control<'_>>) -> Result<()> {
+        check_cancelled(control)?;
+        with(control, |_| Ok(()))
+    }
+
+    /// Fail an operation if one of its pixel conversions failed.
+    pub(super) fn settle<T>(result: Result<T>) -> Result<T> {
+        let fault = FAULT.take();
+        result.and_then(|value| fault.map_or(Ok(value), Err))
+    }
+
+    pub(super) fn cmyk_to_rgb(cmyk: [f64; 4]) -> [f64; 3] {
+        defer(with(None, |display| {
+            let Display {
+                profile, forward, ..
+            } = display;
+            forward.get(cmyk, || profile.to_rgb(&cmyk, Intent::RelativeColorimetric))
+        }))
+    }
+
+    pub(super) fn cmyk_from_rgb(rgb: [f64; 3]) -> [f64; 4] {
+        defer(with(None, |display| {
+            let Display {
+                profile, inverse, ..
+            } = display;
+            inverse.get(rgb, || profile.from_rgb(rgb))
+        }))
+    }
+
+    /// Finished RGB sources reach an ink group as display bytes.
+    pub(super) fn paint_rgb(rgb: [f64; 3]) -> [f64; 3] {
+        rgb.map(|v| super::unit(super::byte(v)))
+    }
+
+    /// Extra work per pixel when a group commit changes color space.
+    pub(super) fn commit_work(from: u32, to: u32) -> usize {
+        match (from, to) {
+            (GROUP_CMYK, GROUP_RGB | GROUP_GRAY) => 64,
+            (GROUP_RGB | GROUP_GRAY, GROUP_CMYK) => 96,
+            _ => 0,
+        }
+    }
+}
+
+/// Device formulas have no profile state, deferred failures or extra cost.
+#[cfg(not(feature = "icc"))]
+mod display {
+    use exreader_core::error::{Control, Result};
+
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn prepare(_control: Option<&Control<'_>>) -> Result<()> {
+        Ok(())
+    }
+    pub(super) fn settle<T>(result: Result<T>) -> Result<T> {
+        result
+    }
+    pub(super) fn cmyk_to_rgb(cmyk: [f64; 4]) -> [f64; 3] {
+        [
+            (1.0 - (cmyk[0] + cmyk[3]).min(1.0)).clamp(0.0, 1.0),
+            (1.0 - (cmyk[1] + cmyk[3]).min(1.0)).clamp(0.0, 1.0),
+            (1.0 - (cmyk[2] + cmyk[3]).min(1.0)).clamp(0.0, 1.0),
+        ]
+    }
+    pub(super) fn cmyk_from_rgb(rgb: [f64; 3]) -> [f64; 4] {
+        let max = rgb[0].max(rgb[1]).max(rgb[2]);
+        [max - rgb[0], max - rgb[1], max - rgb[2], 1.0 - max]
+    }
+    pub(super) fn paint_rgb(rgb: [f64; 3]) -> [f64; 3] {
+        rgb
+    }
+    pub(super) fn commit_work(_from: u32, _to: u32) -> usize {
+        0
+    }
+}
+
 #[inline]
 fn rgb([r, g, b, _]: [u8; 4]) -> Color {
     [unit(r), unit(g), unit(b), 0.0]
 }
 
-/// Convert color between `GROUP_RGB`, `GROUP_GRAY`, and `GROUP_CMYK` using ISO 32000 device formulas.
+/// Convert color between `GROUP_RGB`, `GROUP_GRAY`, and `GROUP_CMYK`. Inks use
+/// the default profile when ICC is enabled, otherwise ISO 32000 device formulas.
 #[inline]
 pub(crate) fn convert_space(c: Color, from: u32, to: u32) -> Color {
     if from == to {
         return c;
     }
-    let rgb = if from == GROUP_CMYK {
+    let rgb = if from == GROUP_CMYK && cfg!(feature = "icc") {
+        cmyk_to_rgb(c)
+    } else if from == GROUP_CMYK {
         [
             (1.0 - c[0] - c[3]).max(0.0),
             (1.0 - c[1] - c[3]).max(0.0),
@@ -395,18 +546,22 @@ pub(crate) fn convert_space(c: Color, from: u32, to: u32) -> Color {
         let g = rgb_to_gray_srgb(rgb);
         return [g, g, g, 0.0];
     }
-    let max = rgb[0].max(rgb[1]).max(rgb[2]);
-    [max - rgb[0], max - rgb[1], max - rgb[2], 1.0 - max]
+    display::cmyk_from_rgb(rgb)
+}
+
+/// Convert the finished color of an image or group before blending it.
+fn convert_source(c: Color, from: u32, to: u32) -> Color {
+    if from != GROUP_CMYK && to == GROUP_CMYK {
+        display::cmyk_from_rgb(display::paint_rgb([c[0], c[1], c[2]]))
+    } else {
+        convert_space(c, from, to)
+    }
 }
 
 /// Convert DeviceCMYK `[c, m, y, k]` to RGB `[r, g, b]` in `[0, 1]`.
 #[inline]
 pub(crate) fn cmyk_to_rgb(cmyk: [f64; 4]) -> [f64; 3] {
-    [
-        (1.0 - (cmyk[0] + cmyk[3]).min(1.0)).clamp(0.0, 1.0),
-        (1.0 - (cmyk[1] + cmyk[3]).min(1.0)).clamp(0.0, 1.0),
-        (1.0 - (cmyk[2] + cmyk[3]).min(1.0)).clamp(0.0, 1.0),
-    ]
+    display::cmyk_to_rgb(cmyk)
 }
 
 fn blend_rgb(d: [f64; 3], s: [f64; 3], mode: PdfBlendMode) -> [f64; 3] {
@@ -869,14 +1024,13 @@ struct State {
 }
 
 enum Buffer {
-    Isolated,
+    Isolated(Bitmap),
     Rgb(Vec<[f32; 5]>),
     Inks(Vec<[f32; 6]>),
 }
 
 struct Layer {
     region: Bounds,
-    preview: Bitmap,
     data: Buffer,
     isolated: bool,
     knockout: bool,
@@ -892,8 +1046,8 @@ struct Layer {
 impl Layer {
     fn get(&self, i: usize) -> Element {
         match &self.data {
-            Buffer::Isolated => {
-                let mut p = Element::pixel(self.preview.pixels.as_chunks::<4>().0[i]);
+            Buffer::Isolated(bitmap) => {
+                let mut p = Element::pixel(bitmap.pixels.as_chunks::<4>().0[i]);
                 p.shape = p.alpha;
                 p
             }
@@ -915,14 +1069,16 @@ impl Layer {
             }
         }
     }
-    fn set(&mut self, i: usize, p: Element, visible: Element) {
+    fn set(&mut self, i: usize, p: Element) {
         let [r, g, b, k] = p.color.map(|x| x as f32);
         match &mut self.data {
-            Buffer::Isolated => {}
+            Buffer::Isolated(bitmap) => {
+                let visible = p.over(Element::default(), false);
+                bitmap.pixels.as_chunks_mut::<4>().0[i] = visible.rgba(self.space);
+            }
             Buffer::Rgb(buf) => buf[i] = [r, g, b, p.alpha as f32, p.shape as f32],
             Buffer::Inks(buf) => buf[i] = [r, g, b, k, p.alpha as f32, p.shape as f32],
         }
-        self.preview.pixels.as_chunks_mut::<4>().0[i] = visible.rgba(self.space);
     }
 }
 
@@ -1126,8 +1282,7 @@ impl<'a> PdfCanvas<'a> {
         if let Some(e) = &self.poisoned {
             return Err(e.clone());
         }
-        self.check()
-            .and_then(|()| op(self))
+        display::settle(self.check().and_then(|()| op(self)))
             .inspect_err(|e| self.poisoned = Some(e.clone()))
     }
 
@@ -1366,7 +1521,7 @@ impl<'a> PdfCanvas<'a> {
                 && d.alpha >= 1.0
                 && p.alpha >= 1.0
                 && self.layers.last().map_or(self.bitmap.channels == 4, |l| {
-                    matches!(l.data, Buffer::Isolated)
+                    matches!(l.data, Buffer::Isolated(_))
                 }) {
                 std::array::from_fn(|k| {
                     let a = u32::from(byte(d.color[k]));
@@ -1382,7 +1537,7 @@ impl<'a> PdfCanvas<'a> {
         }
         let out = p.over(old, knockout);
         if let Some(layer) = self.layers.last_mut() {
-            layer.set(i, out, out.over(base, false));
+            layer.set(i, out);
         } else if p.alpha > 0.0 {
             let rgba = out.rgba(space);
             if self.bitmap.channels == 1 {
@@ -1469,7 +1624,7 @@ impl<'a> PdfCanvas<'a> {
                         color = color.map(|v| v / opacity);
                     }
                     let p = Element {
-                        color: convert_space(
+                        color: convert_source(
                             color,
                             if inks.is_some() {
                                 GROUP_CMYK
@@ -1651,6 +1806,9 @@ impl PdfDevice for PdfCanvas<'_> {
             } else {
                 spaces
             };
+            if space == GROUP_CMYK {
+                display::prepare(c.control)?;
+            }
             let region = c.clipped();
             let n = region.area().max(1);
             let track = !isolated || knockout || c.layers.iter().any(|l| l.knockout);
@@ -1669,27 +1827,18 @@ impl PdfDevice for PdfCanvas<'_> {
             } else if track {
                 Buffer::Rgb(vec![[0.0; 5]; n])
             } else {
-                Buffer::Isolated
+                Buffer::Isolated(Bitmap::new(
+                    region.width().max(1),
+                    region.height().max(1),
+                    PixelFormat::Rgba8,
+                )?)
             };
-            let mut preview = Bitmap::new(
-                region.width().max(1),
-                region.height().max(1),
-                PixelFormat::Rgba8,
-            )?;
             if !isolated {
                 c.charge(region.area())?;
-                for y in region.rows() {
-                    c.check()?;
-                    for x in region.columns() {
-                        preview.pixels.as_chunks_mut::<4>().0[region.index(x, y)] =
-                            c.backdrop(c.layers.len(), x, y).rgba(c.current_space());
-                    }
-                }
             }
             c.layer_bytes += bytes;
             c.layers.push(Layer {
                 region,
-                preview,
                 data,
                 space,
                 isolated,
@@ -1731,7 +1880,8 @@ impl PdfDevice for PdfCanvas<'_> {
             }
             let r = layer.region;
             let dest = c.current_space();
-            let opacity = if matches!(layer.data, Buffer::Isolated) {
+            let cost = 2 + display::commit_work(layer.space, dest);
+            let opacity = if matches!(layer.data, Buffer::Isolated(_)) {
                 unit(byte(layer.opacity))
             } else {
                 layer.opacity
@@ -1739,10 +1889,11 @@ impl PdfDevice for PdfCanvas<'_> {
             for y in r.rows() {
                 c.check()?;
                 for x in r.columns() {
-                    let p = layer.get(r.index(x, y));
+                    let mut p = layer.get(r.index(x, y));
                     if p.shape > 0.0 {
-                        c.charge(2)?;
-                        c.put(x, y, p.in_space(layer.space, dest), opacity, layer.mode);
+                        c.charge(cost)?;
+                        p.color = convert_source(p.color, layer.space, dest);
+                        c.put(x, y, p, opacity, layer.mode);
                     }
                 }
             }
@@ -1827,6 +1978,9 @@ impl PdfDevice for PdfCanvas<'_> {
                     .any(|v| !(0.0..=1.0).contains(v))
             {
                 return Err(Error::argument("Invalid path style or inks"));
+            }
+            if inks.is_some() {
+                display::prepare(c.control)?;
             }
             if path.elements().is_empty() || style.flags == 0 {
                 return Ok(());
@@ -2045,5 +2199,113 @@ impl PdfDevice for PdfCanvas<'_> {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(all(test, feature = "icc"))]
+mod icc_tests {
+    use super::*;
+    use exreader_core::error::Status;
+    use exreader_core::icc::{IccProfile, Intent};
+    use hayro_interpret::kurbo::{Rect, Shape};
+
+    const BASE: Color = [0.2, 0.4, 0.6, 0.1];
+
+    fn profile() -> IccProfile {
+        IccProfile::default_cmyk(None).unwrap()
+    }
+    fn canvas(background: u32, work_budget: usize) -> PdfCanvas<'static> {
+        let config = PdfCanvasConfig {
+            width: 8,
+            height: 8,
+            channels: 4,
+            background,
+            mask_budget: 0,
+            layer_budget: 0,
+            work_budget,
+        };
+        PdfCanvas::create(&config, None).unwrap()
+    }
+    fn fill(c: &mut PdfCanvas<'_>, color: u32, inks: Option<Color>) {
+        let path = Rect::new(0.0, 0.0, 8.0, 8.0).to_path(0.1);
+        let style = PdfPathStyle {
+            fill: color,
+            ..PdfPathStyle::default()
+        };
+        c.path(&path, IDENTITY, &style, inks.map(|v| (v, v)))
+            .unwrap();
+    }
+    fn check(c: PdfCanvas<'_>, inks: Color) {
+        let rgb = profile().to_rgb(&inks, Intent::RelativeColorimetric);
+        let want = rgb.unwrap().map(byte);
+        let px = c.take().unwrap().pixel_rgba(4, 4).unwrap();
+        assert!(
+            px.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1) && px[3] == 255,
+            "{px:?} != {want:?}"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn conversions_use_the_default_profile() {
+        let rgb = profile()
+            .to_rgb(&BASE, Intent::RelativeColorimetric)
+            .unwrap();
+        let [r, g, b] = rgb;
+        assert_eq!(cmyk_to_rgb(BASE), rgb);
+        assert_eq!(convert_space(BASE, GROUP_CMYK, GROUP_RGB), [r, g, b, 0.0]);
+        let gray = rgb_to_gray_srgb(rgb);
+        assert_eq!(
+            convert_space(BASE, GROUP_CMYK, GROUP_GRAY),
+            [gray, gray, gray, 0.0]
+        );
+        let inks = profile().from_rgb(rgb).unwrap();
+        for from in [GROUP_RGB, GROUP_GRAY] {
+            assert_eq!(convert_space([r, g, b, 0.0], from, GROUP_CMYK), inks);
+        }
+    }
+
+    #[test]
+    fn groups_exchange_inks_with_rgb_surfaces() {
+        // A non-isolated ink group reads its RGB backdrop as inks.
+        let mut c = canvas(0x3366_99ff, 0);
+        c.begin_group(1.0, PdfBlendMode::Normal, GROUP_CMYK)
+            .unwrap();
+        c.blend(PdfBlendMode::Multiply).unwrap();
+        fill(&mut c, 0xff, Some(BASE));
+        c.end_layer(true).unwrap();
+        let back = profile().from_rgb([0.2, 0.4, 0.6]).unwrap();
+        check(
+            c,
+            std::array::from_fn(|i| back[i] + BASE[i] - back[i] * BASE[i]),
+        );
+
+        // Byte-backed and tracked RGB children commit their finished color.
+        for knockout in [0, GROUP_KNOCKOUT] {
+            let mut c = canvas(u32::MAX, 0);
+            c.begin_group(1.0, PdfBlendMode::Normal, GROUP_ISOLATED | GROUP_CMYK)
+                .unwrap();
+            fill(&mut c, 0xff, Some(BASE));
+            c.begin_group(
+                0.2,
+                PdfBlendMode::Normal,
+                GROUP_ISOLATED | GROUP_RGB | knockout,
+            )
+            .unwrap();
+            fill(&mut c, 0x3366_99ff, None);
+            c.end_layer(true).unwrap();
+            c.end_layer(true).unwrap();
+            check(c, std::array::from_fn(|i| BASE[i] * 0.8 + back[i] * 0.2));
+        }
+    }
+
+    #[test]
+    fn converted_commit_is_charged() {
+        let mut c = canvas(u32::MAX, 64 * 66);
+        c.begin_group(1.0, PdfBlendMode::Normal, GROUP_ISOLATED | GROUP_CMYK)
+            .unwrap();
+        fill(&mut c, 0xff, Some(BASE));
+        assert_eq!(c.end_layer(true).unwrap_err().status, Status::Limit);
+        assert_eq!(c.take().unwrap_err().status, Status::Limit);
     }
 }

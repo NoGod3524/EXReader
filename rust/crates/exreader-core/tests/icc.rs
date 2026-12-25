@@ -26,16 +26,14 @@ fn cmyk_reference_and_rounding_boundaries() {
     assert_eq!(profile.color_space(), ColorSpace::Cmyk);
     let input = Profile::new_icc(bytes).unwrap();
     let output = Profile::new_srgb();
-    for (index, native) in [
-        lcms2::Intent::Perceptual,
-        lcms2::Intent::RelativeColorimetric,
-        lcms2::Intent::Saturation,
-        lcms2::Intent::AbsoluteColorimetric,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let intent = INTENTS[index];
+    // The other intents use the source black covered by `icc_intents.rs`.
+    for (intent, native) in [
+        (REL, lcms2::Intent::RelativeColorimetric),
+        (
+            Intent::AbsoluteColorimetric,
+            lcms2::Intent::AbsoluteColorimetric,
+        ),
+    ] {
         let mut flags = Flags::NO_OPTIMIZE;
         if intent == REL {
             flags = flags | Flags::BLACKPOINT_COMPENSATION;

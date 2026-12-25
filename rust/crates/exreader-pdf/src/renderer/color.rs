@@ -3,9 +3,9 @@
 //! Complete ISO 32000-1 PDF color space resolution and evaluation:
 //! DeviceGray/RGB/CMYK (with Default* resource substitution), CalGray, CalRGB
 //! (Bradford D50->D65 + diffuse black compensation + sRGB encoding), Lab,
-//! Indexed, ICCBased (strict validation + Alternate/Range fallback),
+//! Indexed, ICCBased (embedded profile, or the Alternate when it is unusable),
 //! Separation (`/None` and `/All` registration), DeviceN (up to 32 colorants),
-//! Pattern, and rendering intent validation.
+//! Pattern, and rendering intents.
 
 #![allow(clippy::many_single_char_names)]
 
@@ -15,7 +15,8 @@ use exreader_core::error::{Control, Error, Result, check_cancelled};
 use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, Stream};
 
 use super::function::{EvalBudget, PdfFunction};
-use super::surface::{byte, cmyk_to_rgb};
+use super::profile::{Profile, Profiles};
+use super::surface::byte;
 
 /// Maximum DeviceN colorants supported (ISO 32000 + test contract).
 pub(crate) const MAX_DEVICEN_COLORANTS: usize = 32;
@@ -80,13 +81,10 @@ impl EvaluatedColor {
         }
     }
 
-    pub(crate) fn from_cmyk(cmyk: [f64; 4]) -> Self {
-        let clamped = cmyk.map(|v| v.clamp(0.0, 1.0));
-        Self {
-            rgb: cmyk_to_rgb(clamped),
-            cmyk: Some(clamped),
-            is_none: false,
-        }
+    /// Only direct DeviceCMYK paint carries inks into a CMYK group. A tint
+    /// transform, palette or profile describes a display color.
+    fn converted(self) -> Self {
+        Self { cmyk: None, ..self }
     }
 
     pub(crate) fn none() -> Self {
@@ -146,8 +144,11 @@ pub(crate) enum ColorSpace {
     IccBased {
         n: usize,
         range: Vec<(f64, f64)>,
-        alternate: Box<ColorSpace>,
+        source: IccSource,
     },
+    /// A `Default*` replacement. Samples keep the unit ranges and the initial
+    /// color of the device space, and are clamped by the replacement.
+    Default(Box<ColorSpace>),
     Separation {
         kind: SeparationKind,
         alternate: Box<ColorSpace>,
@@ -164,6 +165,13 @@ pub(crate) enum ColorSpace {
     },
 }
 
+/// What converts the clipped components of an ICCBased space.
+#[derive(Clone, Debug)]
+pub(crate) enum IccSource {
+    Profile(Profile),
+    Alternate(Box<ColorSpace>),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SeparationKind {
     Spot,
@@ -171,35 +179,54 @@ pub(crate) enum SeparationKind {
     None,
 }
 
+/// State shared by the nested lookups of one color space.
+struct Scope<'p> {
+    /// Resource names and `Default*` selections being expanded.
+    active: HashSet<Vec<u8>>,
+    profiles: &'p mut Profiles,
+}
+
+impl<'p> Scope<'p> {
+    fn new(profiles: &'p mut Profiles) -> Self {
+        Self {
+            active: HashSet::new(),
+            profiles,
+        }
+    }
+}
+
 impl ColorSpace {
     /// Resolve a color space name (from `cs`/`CS`, inline `/CS`, or `/ColorSpace` resource).
     pub(crate) fn from_name(
         name: &[u8],
         resources: &Dict<'_>,
+        profiles: &mut Profiles,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
-        let mut seen = HashSet::new();
-        Self::resolve_name(name, resources, &mut seen, 0, false, control)
+        let scope = &mut Scope::new(profiles);
+        Self::resolve_name(name, resources, scope, 0, false, control)
     }
 
     /// Resolve a color space object (Name or Array) in the given resource dictionary.
     pub(crate) fn from_object(
         obj: &Object<'_>,
         resources: &Dict<'_>,
+        profiles: &mut Profiles,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
-        let mut seen = HashSet::new();
-        Self::resolve_obj(obj, resources, &mut seen, 0, false, control)
+        let scope = &mut Scope::new(profiles);
+        Self::resolve_obj(obj, resources, scope, 0, false, control)
     }
 
     /// Resolve an inline image `/CS` entry (supports abbreviations `/G`, `/RGB`, `/CMYK`, `/I`).
     pub(crate) fn from_inline(
         obj: &Object<'_>,
         resources: &Dict<'_>,
+        profiles: &mut Profiles,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
-        let mut seen = HashSet::new();
-        Self::resolve_obj(obj, resources, &mut seen, 0, true, control)
+        let scope = &mut Scope::new(profiles);
+        Self::resolve_obj(obj, resources, scope, 0, true, control)
     }
 
     // Suppress only the default currently being expanded. Other device
@@ -208,23 +235,24 @@ impl ColorSpace {
         self,
         key: &[u8],
         resources: &Dict<'_>,
-        seen: &mut HashSet<Vec<u8>>,
+        scope: &mut Scope<'_>,
         depth: usize,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
         let Some(obj) = resources
             .get::<Dict<'_>>(b"ColorSpace")
             .and_then(|d| d.get::<Object<'_>>(key))
+            .filter(|obj| !matches!(obj, Object::Null(_)))
         else {
             return Ok(self);
         };
         let mut marker = vec![0];
         marker.extend_from_slice(key);
-        if !seen.insert(marker.clone()) {
+        if !scope.active.insert(marker.clone()) {
             return Ok(self);
         }
-        let resolved = Self::resolve_obj(&obj, resources, seen, depth + 1, false, control);
-        seen.remove(&marker);
+        let resolved = Self::resolve_obj(&obj, resources, scope, depth + 1, false, control);
+        scope.active.remove(&marker);
         let result = resolved?;
         if result.num_components() != self.num_components()
             || matches!(
@@ -234,22 +262,45 @@ impl ColorSpace {
         {
             return Err(Error::format("Invalid PDF default color space"));
         }
-        Ok(result)
+        Ok(match result {
+            Self::DeviceGray | Self::DeviceRGB | Self::DeviceCMYK => result,
+            _ => Self::Default(Box::new(result)),
+        })
     }
 
-    pub(crate) fn device_gray(resources: &Dict<'_>, control: Option<&Control<'_>>) -> Result<Self> {
-        Self::from_name(b"DeviceGray", resources, control)
+    /// The space that converts samples, without its `Default*` selection.
+    fn effective(&self) -> &Self {
+        match self {
+            Self::Default(space) => space,
+            space => space,
+        }
     }
-    pub(crate) fn device_rgb(resources: &Dict<'_>, control: Option<&Control<'_>>) -> Result<Self> {
-        Self::from_name(b"DeviceRGB", resources, control)
+
+    pub(crate) fn device_gray(
+        resources: &Dict<'_>,
+        profiles: &mut Profiles,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        Self::from_name(b"DeviceGray", resources, profiles, control)
     }
-    pub(crate) fn device_cmyk(resources: &Dict<'_>, control: Option<&Control<'_>>) -> Result<Self> {
-        Self::from_name(b"DeviceCMYK", resources, control)
+    pub(crate) fn device_rgb(
+        resources: &Dict<'_>,
+        profiles: &mut Profiles,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        Self::from_name(b"DeviceRGB", resources, profiles, control)
+    }
+    pub(crate) fn device_cmyk(
+        resources: &Dict<'_>,
+        profiles: &mut Profiles,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        Self::from_name(b"DeviceCMYK", resources, profiles, control)
     }
     fn resolve_name(
         name: &[u8],
         resources: &Dict<'_>,
-        seen: &mut HashSet<Vec<u8>>,
+        scope: &mut Scope<'_>,
         depth: usize,
         inline: bool,
         control: Option<&Control<'_>>,
@@ -270,19 +321,19 @@ impl ColorSpace {
         };
         match mapped {
             b"DeviceGray" => {
-                return Self::DeviceGray.device(b"DefaultGray", resources, seen, depth, control);
+                return Self::DeviceGray.device(b"DefaultGray", resources, scope, depth, control);
             }
             b"DeviceRGB" => {
-                return Self::DeviceRGB.device(b"DefaultRGB", resources, seen, depth, control);
+                return Self::DeviceRGB.device(b"DefaultRGB", resources, scope, depth, control);
             }
             b"DeviceCMYK" => {
-                return Self::DeviceCMYK.device(b"DefaultCMYK", resources, seen, depth, control);
+                return Self::DeviceCMYK.device(b"DefaultCMYK", resources, scope, depth, control);
             }
             b"Pattern" => return Ok(Self::Pattern { base: None }),
             _ => {}
         }
         let key = name.to_vec();
-        if !seen.insert(key.clone()) {
+        if !scope.active.insert(key.clone()) {
             return Err(Error::format("Cyclic PDF ColorSpace resource alias"));
         }
         let res = (|| {
@@ -292,16 +343,16 @@ impl ColorSpace {
             let obj = cs_dict
                 .get::<Object<'_>>(name)
                 .ok_or_else(|| Error::format("Unknown PDF ColorSpace name"))?;
-            Self::resolve_obj(&obj, resources, seen, depth + 1, inline, control)
+            Self::resolve_obj(&obj, resources, scope, depth + 1, inline, control)
         })();
-        seen.remove(&key);
+        scope.active.remove(&key);
         res
     }
 
     fn resolve_obj(
         obj: &Object<'_>,
         resources: &Dict<'_>,
-        seen: &mut HashSet<Vec<u8>>,
+        scope: &mut Scope<'_>,
         depth: usize,
         inline: bool,
         control: Option<&Control<'_>>,
@@ -312,9 +363,11 @@ impl ColorSpace {
         }
         match obj {
             Object::Name(n) => {
-                Self::resolve_name(n.as_ref(), resources, seen, depth, inline, control)
+                Self::resolve_name(n.as_ref(), resources, scope, depth, inline, control)
             }
-            Object::Array(arr) => Self::resolve_array(arr, resources, seen, depth, inline, control),
+            Object::Array(arr) => {
+                Self::resolve_array(arr, resources, scope, depth, inline, control)
+            }
             _ => Err(Error::format("Invalid PDF ColorSpace object")),
         }
     }
@@ -322,15 +375,16 @@ impl ColorSpace {
     fn resolve_array(
         arr: &Array<'_>,
         resources: &Dict<'_>,
-        seen: &mut HashSet<Vec<u8>>,
+        scope: &mut Scope<'_>,
         depth: usize,
         inline: bool,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
         let items: Vec<Object<'_>> = arr.iter::<Object<'_>>().collect();
         // Indirect tint transforms take part in function cycle detection.
-        let transform_id = || {
-            arr.raw_iter().nth(3).and_then(|raw| match raw {
+        // Profile streams are opened once per object.
+        let item_id = |index| {
+            arr.raw_iter().nth(index).and_then(|raw| match raw {
                 MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
                 MaybeRef::NotRef(_) => None,
             })
@@ -345,13 +399,13 @@ impl ColorSpace {
         };
         match family {
             b"DeviceGray" if items.len() == 1 => {
-                Self::DeviceGray.device(b"DefaultGray", resources, seen, depth, control)
+                Self::DeviceGray.device(b"DefaultGray", resources, scope, depth, control)
             }
             b"DeviceRGB" if items.len() == 1 => {
-                Self::DeviceRGB.device(b"DefaultRGB", resources, seen, depth, control)
+                Self::DeviceRGB.device(b"DefaultRGB", resources, scope, depth, control)
             }
             b"DeviceCMYK" if items.len() == 1 => {
-                Self::DeviceCMYK.device(b"DefaultCMYK", resources, seen, depth, control)
+                Self::DeviceCMYK.device(b"DefaultCMYK", resources, scope, depth, control)
             }
             b"Pattern" => {
                 if items.len() == 1 {
@@ -361,7 +415,7 @@ impl ColorSpace {
                     return Err(Error::format("Invalid Pattern color space array"));
                 }
                 let base =
-                    Self::resolve_obj(&items[1], resources, seen, depth + 1, inline, control)?;
+                    Self::resolve_obj(&items[1], resources, scope, depth + 1, inline, control)?;
                 if matches!(base, Self::Pattern { .. }) {
                     return Err(Error::format("Pattern base space cannot be Pattern"));
                 }
@@ -458,8 +512,11 @@ impl ColorSpace {
                     return Err(Error::format("Invalid Indexed color space array"));
                 }
                 let base =
-                    Self::resolve_obj(&items[1], resources, seen, depth + 1, inline, control)?;
-                if matches!(base, Self::Indexed { .. } | Self::Pattern { .. }) {
+                    Self::resolve_obj(&items[1], resources, scope, depth + 1, inline, control)?;
+                if matches!(
+                    base.effective(),
+                    Self::Indexed { .. } | Self::Pattern { .. }
+                ) {
                     return Err(Error::format("Invalid Indexed base color space"));
                 }
                 let hival = match &items[2] {
@@ -497,7 +554,7 @@ impl ColorSpace {
                 let Object::Stream(stream) = &items[1] else {
                     return Err(Error::format("ICCBased parameter must be a stream"));
                 };
-                Self::parse_icc(stream, resources, seen, depth, control)
+                Self::parse_icc(stream, item_id(1), resources, scope, depth, control)
             }
             b"Separation" => {
                 if items.len() != 4 {
@@ -512,9 +569,9 @@ impl ColorSpace {
                     _ => SeparationKind::Spot,
                 };
                 let alternate =
-                    Self::resolve_obj(&items[2], resources, seen, depth + 1, inline, control)?;
+                    Self::resolve_obj(&items[2], resources, scope, depth + 1, inline, control)?;
                 if matches!(
-                    alternate,
+                    alternate.effective(),
                     Self::Pattern { .. }
                         | Self::Indexed { .. }
                         | Self::Separation { .. }
@@ -522,7 +579,7 @@ impl ColorSpace {
                 ) {
                     return Err(Error::format("Invalid Separation alternate color space"));
                 }
-                let transform = PdfFunction::from_object(&items[3], transform_id(), control)?;
+                let transform = PdfFunction::from_object(&items[3], item_id(3), control)?;
                 if transform.num_inputs() != 1
                     || transform.num_outputs() != alternate.num_components()
                 {
@@ -570,9 +627,9 @@ impl ColorSpace {
                     return Err(Error::format("DeviceN attributes must be a dictionary"));
                 }
                 let alternate =
-                    Self::resolve_obj(&items[2], resources, seen, depth + 1, inline, control)?;
+                    Self::resolve_obj(&items[2], resources, scope, depth + 1, inline, control)?;
                 if matches!(
-                    alternate,
+                    alternate.effective(),
                     Self::Pattern { .. }
                         | Self::Indexed { .. }
                         | Self::Separation { .. }
@@ -583,7 +640,7 @@ impl ColorSpace {
                 let transform = if all_none {
                     None
                 } else {
-                    let f = PdfFunction::from_object(&items[3], transform_id(), control)?;
+                    let f = PdfFunction::from_object(&items[3], item_id(3), control)?;
                     if f.num_inputs() != count || f.num_outputs() != alternate.num_components() {
                         return Err(Error::format("DeviceN tint transform arity mismatch"));
                     }
@@ -602,8 +659,9 @@ impl ColorSpace {
 
     fn parse_icc(
         stream: &Stream<'_>,
+        id: Option<ObjectIdentifier>,
         resources: &Dict<'_>,
-        seen: &mut HashSet<Vec<u8>>,
+        scope: &mut Scope<'_>,
         depth: usize,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
@@ -644,16 +702,24 @@ impl ColorSpace {
             }
             Some(_) => return Err(Error::format("Invalid ICCBased Range")),
         };
+        // A usable profile takes precedence over any Alternate, even a bad one.
+        if let Some(profile) = scope.profiles.open(stream, id, n, control)? {
+            return Ok(Self::IccBased {
+                n,
+                range,
+                source: IccSource::Profile(profile),
+            });
+        }
         let alternate = match dict.get::<Object<'_>>(b"Alternate") {
-            None => match n {
+            None | Some(Object::Null(_)) => match n {
                 1 => Self::DeviceGray,
                 3 => Self::DeviceRGB,
                 4 => Self::DeviceCMYK,
                 _ => unreachable!(),
             },
             Some(alt_obj) => {
-                let alt = Self::resolve_obj(&alt_obj, resources, seen, depth + 1, false, control)?;
-                if matches!(alt, Self::Pattern { .. } | Self::IccBased { .. }) {
+                let alt = Self::resolve_obj(&alt_obj, resources, scope, depth + 1, false, control)?;
+                if matches!(alt, Self::Pattern { .. }) {
                     return Err(Error::format("Invalid ICCBased Alternate color space"));
                 }
                 if alt.num_components() != n {
@@ -665,7 +731,7 @@ impl ColorSpace {
         Ok(Self::IccBased {
             n,
             range,
-            alternate: Box::new(alternate),
+            source: IccSource::Alternate(Box::new(alternate)),
         })
     }
 
@@ -679,18 +745,16 @@ impl ColorSpace {
             Self::DeviceRGB | Self::CalRGB { .. } | Self::Lab { .. } => 3,
             Self::DeviceCMYK => 4,
             Self::IccBased { n, .. } => *n,
+            Self::Default(space) => space.num_components(),
             Self::DeviceN { num_components, .. } => *num_components,
             Self::Pattern { base } => base.as_ref().map_or(0, |b| b.num_components()),
         }
     }
 
-    /// Whether this color space produces native DeviceCMYK ink values.
+    /// Whether samples are native DeviceCMYK inks. ICCBased CMYK is not, with
+    /// or without a usable profile.
     pub(crate) fn is_native_cmyk(&self) -> bool {
-        match self {
-            Self::DeviceCMYK => true,
-            Self::IccBased { alternate, .. } => alternate.is_native_cmyk(),
-            _ => false,
-        }
+        matches!(self, Self::DeviceCMYK)
     }
 
     /// Default initial color components upon selecting this color space (`cs`/`CS`).
@@ -706,6 +770,13 @@ impl ColorSpace {
             ],
             Self::IccBased { range, .. } => {
                 range.iter().map(|&(lo, hi)| 0.0f64.clamp(lo, hi)).collect()
+            }
+            Self::Default(space) => {
+                let mut initial = vec![0.0; space.num_components()];
+                if let [_, _, _, black] = initial.as_mut_slice() {
+                    *black = 1.0;
+                }
+                initial
             }
             Self::Separation { .. } => vec![1.0],
             Self::DeviceN { num_components, .. } => vec![1.0; *num_components],
@@ -729,6 +800,7 @@ impl ColorSpace {
                 vec![(0.0, max)]
             }
             Self::IccBased { range, .. } => range.clone(),
+            Self::Default(space) => vec![(0.0, 1.0); space.num_components()],
             Self::DeviceN { num_components, .. } => vec![(0.0, 1.0); *num_components],
             Self::Pattern { .. } => Vec::new(),
         }
@@ -746,9 +818,11 @@ impl ColorSpace {
     }
 
     /// Evaluate color components to RGB (and optional native DeviceCMYK inks).
+    /// Only profile conversions depend on the rendering intent.
     pub(crate) fn eval(
         &self,
         components: &[f64],
+        intent: RenderingIntent,
         budget: &mut EvalBudget<'_>,
     ) -> Result<EvaluatedColor> {
         match self {
@@ -767,7 +841,12 @@ impl ColorSpace {
                 let m = components.get(1).copied().unwrap_or(0.0);
                 let y = components.get(2).copied().unwrap_or(0.0);
                 let k = components.get(3).copied().unwrap_or(0.0);
-                Ok(EvaluatedColor::from_cmyk([c, m, y, k]))
+                let inks = [c, m, y, k].map(|v| v.clamp(0.0, 1.0));
+                Ok(EvaluatedColor {
+                    rgb: budget.profiles.device_cmyk(inks, intent)?,
+                    cmyk: Some(inks),
+                    is_none: false,
+                })
             }
             Self::CalGray {
                 white_point,
@@ -874,20 +953,32 @@ impl ColorSpace {
                     let (r0, r1) = ranges[i];
                     base_comp[i] = r0 + byte_val * (r1 - r0);
                 }
-                base.eval(&base_comp[..base_n], budget)
+                Ok(base.eval(&base_comp[..base_n], intent, budget)?.converted())
             }
-            Self::IccBased {
-                n,
-                range,
-                alternate,
-            } => {
+            Self::Default(space) => {
+                let mut unit = [0.0f64; 4];
+                for (slot, v) in unit.iter_mut().zip(components) {
+                    *slot = v.clamp(0.0, 1.0);
+                }
+                let n = space.num_components();
+                Ok(space.eval(&unit[..n], intent, budget)?.converted())
+            }
+            Self::IccBased { n, range, source } => {
                 let mut clipped = [0.0f64; 4];
                 for i in 0..*n {
                     let v = components.get(i).copied().unwrap_or(0.0);
                     let (lo, hi) = range[i];
                     clipped[i] = v.clamp(lo, hi);
                 }
-                alternate.eval(&clipped[..*n], budget)
+                match source {
+                    IccSource::Profile(profile) => budget
+                        .profiles
+                        .convert(profile, &clipped[..*n], intent)
+                        .map(EvaluatedColor::from_rgb),
+                    IccSource::Alternate(space) => {
+                        Ok(space.eval(&clipped[..*n], intent, budget)?.converted())
+                    }
+                }
             }
             Self::Separation {
                 kind,
@@ -905,7 +996,9 @@ impl ColorSpace {
                     let alt_n = alternate.num_components();
                     let mut alt_out = [0.0f64; 32];
                     transform.eval(&[tint], &mut alt_out[..alt_n], budget)?;
-                    alternate.eval(&alt_out[..alt_n], budget)
+                    Ok(alternate
+                        .eval(&alt_out[..alt_n], intent, budget)?
+                        .converted())
                 }
             },
             Self::DeviceN {
@@ -927,11 +1020,13 @@ impl ColorSpace {
                     *slot = components.get(i).copied().unwrap_or(1.0);
                 }
                 transform.eval(&inp[..*num_components], &mut alt_out[..alt_n], budget)?;
-                alternate.eval(&alt_out[..alt_n], budget)
+                Ok(alternate
+                    .eval(&alt_out[..alt_n], intent, budget)?
+                    .converted())
             }
             Self::Pattern { base } => {
                 if let Some(b) = base {
-                    b.eval(components, budget)
+                    b.eval(components, intent, budget)
                 } else {
                     Ok(EvaluatedColor::from_rgb([0.0, 0.0, 0.0]))
                 }
