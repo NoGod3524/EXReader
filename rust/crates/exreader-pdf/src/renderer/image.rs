@@ -473,39 +473,6 @@ fn numbers(a: &Array<'_>, what: &str) -> Result<Vec<f64>> {
         .collect()
 }
 
-/// Box filter for images that are drawn at less than half their size. The
-/// canvas takes one texel per pixel, which would alias scans and photographs.
-// Integrate fractional source coverage in integer coordinates. A source
-// pixel covers w*h units and every output cell covers exactly sw*sh units.
-fn scan_preview(src: Bitmap, size: [f64; 2], control: Option<&Control<'_>>) -> Result<Bitmap> {
-    let [w, h] = size.map(|v| v.round() as u32);
-    let (sw, sh) = (src.width, src.height);
-    if w == 0 || h == 0 || w > 1024 || h > 1024 || 2 * sw < 3 * w || 2 * sh < 3 * h {
-        return Ok(src);
-    }
-    let area = u64::from(sw) * u64::from(sh);
-    let spans = |i: u32, s: u32, d: u32| {
-        let from = i * s;
-        let to = from + s;
-        (from / d..to.div_ceil(d))
-            .map(move |j| (j, u64::from(to.min((j + 1) * d) - from.max(j * d))))
-    };
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        check_cancelled(control)?;
-        for x in 0..w {
-            let mut sum = 0;
-            for (sy, wy) in spans(y, sh, h) {
-                for (sx, wx) in spans(x, sw, w) {
-                    sum += u64::from(src.pixels[(sy * src.stride + sx * 4) as usize]) * wx * wy;
-                }
-            }
-            let value = ((sum + area / 2) / area) as u8;
-            out.extend_from_slice(&[value, value, value, 255]);
-        }
-    }
-    Bitmap::from_raw(w, h, w * 4, 4, out)
-}
 fn reduce(src: Bitmap, size: [f64; 2]) -> Result<Bitmap> {
     let edge = src.width.max(src.height);
     // Ordinary images retain their original sample grid. Affine drawing
@@ -642,11 +609,29 @@ pub(crate) fn decode(
     // Only direct, unmodified RGB and gray samples can be averaged before
     // color conversion. Other formats keep the ordinary allocation limit.
     let oversized = header.width.max(header.height) > 8192 || pixels > 16 * 1024 * 1024;
-    if oversized
-        && matches!(
-            stream.filters().as_slice(),
-            [Filter::CcittFaxDecode | Filter::Jbig2Decode]
-        )
+    // A minified, axis-aligned bilevel page needs an area integral even
+    // when it fits the normal RGBA budget. Four point samples can otherwise
+    // erase or double thin strokes. Other decode ranges and oblique images
+    // keep the ordinary affine sampler.
+    let filters = stream.filters();
+    let ordinary_scan = !oversized
+        && !target.inks
+        && header.bpc == Some(1)
+        && matches!(space, Some(ColorSpace::DeviceGray))
+        && !matches!(filters.last(), Some(Filter::DctDecode | Filter::JpxDecode))
+        && target.size.iter().all(|&v| v <= 1024.)
+        && explicit
+            .as_deref()
+            .is_none_or(|v| matches!(v, [(0., 1.) | (1., 0.)]))
+        && scan::placement(&src, &header, &target).is_ok_and(|(_, m)| m.is_some())
+        && (filters.last() != Some(&Filter::CcittFaxDecode)
+            || CcittParams::from_dict(src.last_params().as_ref())?.columns == header.width);
+    if ordinary_scan
+        || (oversized
+            && matches!(
+                filters.as_slice(),
+                [Filter::CcittFaxDecode | Filter::Jbig2Decode]
+            ))
     {
         if !matches!(
             space,
@@ -655,7 +640,17 @@ pub(crate) fn decode(
             return Err(Error::limit("Unsupported color space for packed preview"));
         }
         let ([w, h], scan_matrix) = scan::placement(&src, &header, &target)?;
-        let samples = scan::samples(&src, &header)?;
+        let samples = if ordinary_scan {
+            src.samples(
+                &header,
+                Some(1),
+                Some(1),
+                filters.last() == Some(&Filter::Jbig2Decode),
+            )?
+            .0
+        } else {
+            scan::samples(&src, &header)?
+        };
         let space = space.as_ref().ok_or_else(|| bad("scan color space"))?;
         let ranges = explicit.unwrap_or_else(|| space.default_image_decode(1));
         let convert = Convert {
@@ -853,16 +848,7 @@ pub(crate) fn decode(
         .map(|data| Bitmap::from_raw(w, h, w * 4, 4, data))
         .transpose()?;
     if inks.is_none() {
-        bitmap = if samples.bpc == 1
-            && !header.interpolate
-            && matches!(space, ColorSpace::DeviceGray)
-            && mask.is_none()
-            && key.is_none()
-        {
-            scan_preview(bitmap, target.size, control)?
-        } else {
-            reduce(bitmap, target.size)?
-        };
+        bitmap = reduce(bitmap, target.size)?;
     }
     Ok(Some(Decoded {
         layer: PdfImageLayer {

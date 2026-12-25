@@ -683,7 +683,7 @@ pub unsafe extern "C" fn exr_shape(
             let (p, n) = pair(out, out_count)?;
             let f = get(font)?;
             let text = text(utf8, size, Limits::MAX_TEXT)?;
-            let run = shape_with(options, |o| f.shape(font_index, text, o))?;
+            let run = shape_with(options, |o| f.shape_sdk(font_index, text, o, false))?;
             *n = run.len();
             *p = owned_slice(
                 run.into_iter()
@@ -724,7 +724,7 @@ pub unsafe extern "C" fn exr_shape_vertical(
             let (p, n) = pair(out, out_count)?;
             let f = get(font)?;
             let text = text(utf8, size, Limits::MAX_TEXT)?;
-            let run = shape_with(options, |o| f.shape_vertical(font_index, text, o))?;
+            let run = shape_with(options, |o| f.shape_sdk(font_index, text, o, true))?;
             *n = run.len();
             *p = owned_slice(
                 run.into_iter()

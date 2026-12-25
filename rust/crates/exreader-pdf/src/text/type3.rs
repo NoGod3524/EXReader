@@ -70,7 +70,10 @@ pub(super) fn supplement(
         };
     let math = !dict.contains_key(b"ToUnicode")
         && (0.002..=0.025).contains(&sx)
-        && (sx - sy).abs() < 1e-8
+        && sx.to_bits() == sy.to_bits()
+        && names
+            .values()
+            .all(|name| name == ".notdef" || procs.contains_key(name.as_bytes()))
         && (600.0..=760.).contains(&(bbox[3] * sy * 1000.))
         && (-260.0..=10.).contains(&(bbox[1] * sy * 1000.))
         && dict.get::<Name<'_>>(b"Name").is_some_and(|v| {
@@ -149,10 +152,20 @@ fn math_widths(names: &Names, widths: &[f64], first: u32, scale: f64) -> bool {
         8528, 8111, 8250, 8667, 7833, 7556, 8875, 8528, 4639, 6167, 8806, 7278, 10194, 8528, 8806,
         7833, 8806, 8389, 6583, 8250, 8528, 8528, 11306, 8528, 8528, 7139,
     ];
+    // pdfTeX resets a sparse encoding to .notdef immediately after
+    // a named slot. Such entries describe holes only at zero advance.
+    if names.iter().any(|(&code, name)| {
+        name != ".notdef"
+            && code
+                .checked_sub(first)
+                .is_none_or(|i| i as usize >= widths.len())
+    }) {
+        return false;
+    }
     let mut design = None;
     for (i, &width) in widths.iter().enumerate() {
         let code = first.saturating_add(i as u32);
-        let Some(name) = names.get(&code) else {
+        let Some(name) = names.get(&code).filter(|name| name.as_str() != ".notdef") else {
             if width != 0. {
                 return false;
             }
@@ -369,4 +382,28 @@ fn vector_scalar(data: &[u8]) -> Option<char> {
         result = Some(ch);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Names, math_widths};
+
+    #[test]
+    fn sparse_blackboard_slots_require_zero_advance_and_complete_widths() {
+        let mut names = Names::from([
+            (78, "a78".into()),
+            (79, ".notdef".into()),
+            (82, "a82".into()),
+        ]);
+        let mut widths = [852.8, 0., 0., 0., 838.9];
+        assert!(math_widths(&names, &widths, 78, 0.012));
+        widths[1] = 1.;
+        assert!(!math_widths(&names, &widths, 78, 0.012));
+        widths[1] = 0.;
+        widths[4] = 844.;
+        assert!(!math_widths(&names, &widths, 78, 0.012));
+        widths[4] = 838.9;
+        names.insert(90, "a90".into());
+        assert!(!math_widths(&names, &widths, 78, 0.012));
+    }
 }

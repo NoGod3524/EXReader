@@ -114,10 +114,11 @@ pub(crate) fn extract_with_policy(
         steps: 0,
         control,
     };
-    let operations = joined
+    let content = joined
         .as_deref()
-        .map_or_else(|| page.operations(), UntypedIter::new);
-    trace.visit(operations, &resources, 0, 0, None)?;
+        .or_else(|| page.page_stream())
+        .unwrap_or_default();
+    trace.visit(content, &resources, 0, 0, None)?;
     for sample in trace.samples {
         output.glyph(sample, None, true)?;
     }
@@ -267,7 +268,7 @@ struct Trace<'o, 'c> {
 impl Trace<'_, '_> {
     fn visit(
         &mut self,
-        mut instructions: UntypedIter<'_>,
+        content: &[u8],
         resources: &Dict<'_>,
         stream: u32,
         depth: usize,
@@ -277,11 +278,11 @@ impl Trace<'_, '_> {
             return Err(Error::limit("PDF Form nesting exceeds limit"));
         }
         let mut stack = Vec::new();
-        let mut marks = Vec::new();
         let mut faces = std::collections::HashMap::new();
         let fonts = resources.get::<Dict<'_>>(b"Font");
         let objects = resources.get::<Dict<'_>>(b"XObject");
         let properties = resources.get::<Dict<'_>>(b"Properties");
+        let mut instructions = UntypedIter::new(content);
         while let Some(op) = instructions.next() {
             self.steps += 1;
             if self.steps > Limits::MAX_ITEMS {
@@ -298,8 +299,10 @@ impl Trace<'_, '_> {
                         (face, self.output.spacing) = saved;
                     }
                 }
+                b"ET" if self.output.pending_space.is_some() => self.output.flush()?,
                 b"BT" => {
                     self.output.spacing.axes = Affine::IDENTITY;
+                    self.output.spacing.cursor = Affine::IDENTITY;
                     self.output.positioned = true;
                 }
                 b"Tm" | b"cm" => {
@@ -312,16 +315,55 @@ impl Trace<'_, '_> {
                             false
                         }
                     }) {
-                        let transform = Affine::new(matrix);
+                        let transform = Affine::new(native_operands(
+                            content,
+                            op.operator,
+                            op.operands().count(),
+                            matrix,
+                        ));
                         if &**op.operator == b"Tm" {
                             self.output.spacing.axes = transform;
+                            self.output.spacing.cursor = transform;
                             self.output.positioned = true;
                         } else {
                             self.output.spacing.ctm *= transform;
                         }
                     }
                 }
-                b"Td" | b"TD" | b"T*" => self.output.positioned = true,
+                b"Td" | b"TD" => {
+                    if let (Some(Object::Number(x)), Some(Object::Number(y))) =
+                        (args.next(), args.next())
+                    {
+                        let [left, up] = native_operands(
+                            content,
+                            op.operator,
+                            op.operands().count(),
+                            [x.as_f64(), y.as_f64()],
+                        );
+                        if &**op.operator == b"TD" {
+                            self.output.spacing.leading = -up;
+                        }
+                        self.output.spacing.move_line(left, up);
+                    }
+                    self.output.positioned = true;
+                }
+                b"TL" => {
+                    if let Some(Object::Number(value)) = args.next() {
+                        self.output.spacing.leading = native_operands(
+                            content,
+                            op.operator,
+                            op.operands().count(),
+                            [value.as_f64()],
+                        )[0];
+                    }
+                }
+                b"T*" => {
+                    self.output
+                        .spacing
+                        .move_line(0., -self.output.spacing.leading);
+                    self.output.positioned = true;
+                }
+
                 b"Tr" => {
                     if let Some(Object::Number(mode)) = args.next() {
                         self.output.spacing.render_mode = mode.as_i64() as u8;
@@ -341,7 +383,12 @@ impl Trace<'_, '_> {
                 b"Tf" => {
                     if let Some(Object::Name(name)) = args.next() {
                         if let Some(Object::Number(size)) = args.next() {
-                            self.output.spacing.size = size.as_f64();
+                            self.output.spacing.size = native_operands(
+                                content,
+                                op.operator,
+                                op.operands().count().saturating_sub(1),
+                                [size.as_f64()],
+                            )[0];
                         }
                         let key: &[u8] = name.as_ref();
                         if let Some(cached) = faces.get(key) {
@@ -363,6 +410,9 @@ impl Trace<'_, '_> {
                 }
                 b"Tj" | b"'" | b"\"" => {
                     if &**op.operator != b"Tj" {
+                        self.output
+                            .spacing
+                            .move_line(0., -self.output.spacing.leading);
                         self.output.positioned = true;
                     }
                     if &**op.operator == b"\""
@@ -381,6 +431,7 @@ impl Trace<'_, '_> {
                         for part in parts.iter::<Object<'_>>() {
                             match part {
                                 Object::Number(n) => {
+                                    self.output.spacing.move_tracking(n.as_f64());
                                     self.output.adjustment += n.as_f64();
                                     self.output.positioned |= n.as_f64() != 0.;
                                 }
@@ -408,28 +459,32 @@ impl Trace<'_, '_> {
                         let data = form
                             .decoded_data()
                             .map_err(|_| Error::format("Invalid PDF Form data"))?;
+                        let marks = std::mem::take(&mut self.output.marks);
                         let previous = self.output.pen.take();
+                        let logical_pen = self.output.logical_pen.take();
                         let spacing = self.output.spacing;
                         let positioned = std::mem::take(&mut self.output.positioned);
                         if let Some(matrix) = form.dict().get::<[f64; 6]>(b"Matrix") {
                             self.output.spacing.ctm *= Affine::new(matrix);
                         }
                         self.visit(
-                            UntypedIter::new(&data),
+                            &data,
                             inner.as_ref().unwrap_or(resources),
                             form.obj_id().obj_number,
                             depth + 1,
                             face.clone(),
                         )?;
                         self.output.flush()?;
+                        self.output.marks = marks;
                         self.output.pen = previous;
+                        self.output.logical_pen = logical_pen;
                         self.output.spacing = spacing;
                         self.output.positioned = positioned;
                     }
                 }
                 b"BDC" | b"BMC" => {
-                    self.output.flush()?;
-                    if marks.len() >= 64 {
+                    self.output.flush_fragments()?;
+                    if self.output.marks.len() >= 64 {
                         return Err(Error::limit("PDF marked content too deep"));
                     }
                     let property = match (args.next(), args.next()) {
@@ -442,24 +497,11 @@ impl Trace<'_, '_> {
                     let mcid = property
                         .and_then(|d| d.get::<f64>(b"MCID"))
                         .filter(|v| v.fract() == 0. && (0.0..=f64::from(u32::MAX)).contains(v));
-                    marks.push(mcid.map(|v| (v as u32, self.output.regions.len())));
+                    let first = self.output.regions.len()
+                        + usize::from(self.output.pending_space.is_some());
+                    self.output.marks.push(mcid.map(|v| (v as u32, first)));
                 }
-                b"EMC" => {
-                    self.output.flush()?;
-                    if let Some(Some((mcid, first))) = marks.pop()
-                        && let Some(region) = self.output.regions.get(first)
-                    {
-                        if self.output.mcids.len() >= Limits::MAX_MCID_REFS {
-                            return Err(Error::limit("PDF marked content limit"));
-                        }
-                        self.output.mcids.push(McidRange {
-                            mcid,
-                            stream,
-                            start: region.start,
-                            end: self.output.text.len(),
-                        });
-                    }
-                }
+                b"EMC" => self.output.close_mark(stream)?,
                 _ => {}
             }
         }
@@ -545,7 +587,7 @@ impl Trace<'_, '_> {
             bytes = &bytes[n..];
             if let Some(mut sample) = self.samples.next() {
                 if let Some(face) = font {
-                    face.fill_equation(sample.code, &mut sample.unicode);
+                    face.fill_reviewed_cid(sample.code, &mut sample.unicode);
                 }
                 if sample.unicode.is_none()
                     && let (Some(face), Some(outline)) = (font, &sample.outline)
@@ -567,12 +609,111 @@ impl Trace<'_, '_> {
 struct Spacing {
     ctm: Affine,
     axes: Affine,
+    // Unrounded PDF text matrix, distinct from the line matrix in axes.
+    cursor: Affine,
+    leading: f64,
     render_mode: u8,
     size: f64,
     rise: f64,
     character: f64,
     word: f64,
     scale: Option<f64>,
+}
+
+// A one-ulp change in the text origin can turn an exact tracking step
+// into a word break. Re-evaluate only plain decimals already accepted
+// by the content parser. If the operator does not borrow from this
+// stream, the window cuts a token, or the operands disagree, retain
+// the parser's values for the entire instruction.
+fn native_operands<const N: usize>(
+    content: &[u8],
+    operator: &[u8],
+    count: usize,
+    values: [f64; N],
+) -> [f64; N] {
+    if count != N || values.iter().all(|value| value.fract() == 0.) {
+        return values;
+    }
+    let Some(end) = operator
+        .as_ptr()
+        .addr()
+        .checked_sub(content.as_ptr().addr())
+        .filter(|&i| i < content.len() && content[i..].starts_with(operator))
+    else {
+        return values;
+    };
+    let data = &content[end.saturating_sub(256)..end];
+    if data.contains(&b'%') {
+        return values;
+    }
+    let mut tokens = data
+        .rsplit(u8::is_ascii_whitespace)
+        .filter(|v| !v.is_empty());
+    let mut exact = values;
+    for value in exact.iter_mut().rev() {
+        let Some(raw) = tokens.next() else {
+            return values;
+        };
+        let Some(number) = crate::decimal(raw) else {
+            return values;
+        };
+        if (raw.as_ptr() == data.as_ptr() && end > data.len())
+            || std::str::from_utf8(raw)
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+                .is_none_or(|v| v.to_bits() != value.to_bits())
+        {
+            return values;
+        }
+        *value = number;
+    }
+    exact
+}
+
+// Keep text movement in PDF operator order. Rounding each font size to
+// the paint engine's f32 scale can change the side of an exact tracking
+// or line-height boundary even when glyph boxes coincide visually.
+impl Spacing {
+    fn move_line(&mut self, x: f64, y: f64) {
+        self.axes *= Affine::translate((x, y));
+        self.cursor = self.axes;
+    }
+
+    fn move_tracking(&mut self, shift: f64) {
+        self.cursor *= Affine::translate((
+            -shift * self.size / 1000. * (self.scale.unwrap_or(100.) / 100.),
+            0.,
+        ));
+    }
+
+    fn advance_origin(&mut self, width: f64, word: f64) -> (Affine, Affine) {
+        let scale = self.scale.unwrap_or(100.) / 100.;
+        let base = self.ctm * self.cursor;
+        let origin = self.ctm
+            * (self.cursor
+                * Affine::scale_non_uniform(self.size * scale / 1000., self.size / 1000.));
+        let advance = width * self.size / 1000. + (self.character + word);
+        self.cursor *= Affine::translate((advance * scale, 0.));
+        let [across, up, _, _, x, y] = base.as_coeffs();
+        let pen = origin
+            .with_translation((x + across * advance * scale, y + up * advance * scale).into());
+        (origin, pen)
+    }
+}
+
+fn separation(previous: Affine, current: Affine) -> Option<(f64, f64)> {
+    let [a, b, c, d, px, py] = previous.as_coeffs();
+    let [across, up, _, _, current_x, current_y] = current.as_coeffs();
+    let alignment = a * across + b * up;
+    let divisor = 1000. * (a * d - b * c);
+    if divisor == 0. || alignment <= 0. || (a * up - b * across).abs() > 0.01 * alignment {
+        return None;
+    }
+    let dx = current_x - px;
+    let dy = current_y - py;
+    let along = (dx * d - dy * c) / divisor;
+    let offset = ((dy * a - dx * b) / divisor).abs();
+    (along.is_finite() && offset.is_finite()).then_some((along, offset))
 }
 
 #[derive(Default)]
@@ -582,9 +723,12 @@ struct Projection {
     regions: Vec<TextRegion>,
     mcids: Vec<McidRange>,
     pen: Option<(Affine, u32)>,
+    logical_pen: Option<Affine>,
     adjustment: f64,
     positioned: bool,
     pending_space: Option<(TextRegion, Affine, u8)>,
+    marks: Vec<Option<(u32, usize)>>,
+    pending_ranges: usize,
     ink: std::collections::HashMap<u128, [f64; 2]>,
     fragments: Vec<(u8, TextRegion)>,
     plots: Vec<usize>,
@@ -610,12 +754,60 @@ fn same_tab_origin(space: Affine, next: Affine) -> bool {
 }
 
 impl Projection {
+    // A deferred space belongs to the marks in force when it was drawn.
+    // An EMC may close those marks before the tab stop becomes known.
+    fn close_mark(&mut self, stream: u32) -> Result<()> {
+        self.flush_fragments()?;
+        let Some(Some((mcid, first))) = self.marks.pop() else {
+            return Ok(());
+        };
+        let deferred = self.pending_space.is_some();
+        let start = if let Some(region) = self.regions.get(first) {
+            region.start
+        } else if deferred && first == self.regions.len() {
+            self.text.len()
+        } else {
+            return Ok(());
+        };
+        if self.mcids.len() >= Limits::MAX_MCID_REFS {
+            return Err(Error::limit("PDF marked content limit"));
+        }
+        self.mcids.push(McidRange {
+            mcid,
+            stream,
+            start,
+            end: self.text.len() + usize::from(deferred),
+        });
+        self.pending_ranges += usize::from(deferred);
+        Ok(())
+    }
+
+    fn discard_space(&mut self) {
+        self.pending_space = None;
+        for (_, first) in self.marks.iter_mut().flatten() {
+            *first = (*first).min(self.regions.len());
+        }
+        let first_pending = self.mcids.len() - self.pending_ranges;
+        for index in (first_pending..self.mcids.len()).rev() {
+            let range = &mut self.mcids[index];
+            range.end -= 1;
+            if range.start == range.end {
+                self.mcids.swap_remove(index);
+            }
+        }
+        self.pending_ranges = 0;
+    }
+
     fn flush(&mut self) -> Result<()> {
         if let Some((space, _, _)) = self.pending_space.take() {
             cells::trim(&mut self.regions, &self.text, " ", &space);
             self.append(" ", space)?;
+            self.pending_ranges = 0;
         }
+        self.flush_fragments()
+    }
 
+    fn flush_fragments(&mut self) -> Result<()> {
         if !self.fragments.is_empty() {
             if let Some(letters) = fonts::arabic(&self.fragments) {
                 for (s, r) in letters {
@@ -725,6 +917,11 @@ impl Projection {
         } else {
             0.
         };
+        let (logical, logical_next) = self.spacing.advance_origin(advance, word);
+        let last = self.logical_pen.take();
+        if !vertical && flags == 0 && advance > 0. {
+            self.logical_pen = Some(logical_next);
+        }
         let extra = (spacing.character + word) * units;
         let step = if vertical {
             (0., vertical_step + extra)
@@ -760,9 +957,18 @@ impl Projection {
                     && (outline_recovery || !text.starts_with(separates_runs))
                     && !self.text.ends_with(separates_runs)
                 {
-                    if dy.abs() > 1000. || (dy.abs() > 500. && dx < -200.) {
+                    // Use only a pen consistent with the interpreted glyphs.
+                    // A missing width or skipped glyph can invalidate the
+                    // declared cursor, in which case retain measured spacing.
+                    let (tracking, cross) = last
+                        .and_then(|pen| separation(pen, logical))
+                        .filter(|(x, y)| {
+                            (x * 1000. - dx).abs() < 0.01 && (y * 1000. - dy.abs()).abs() < 0.01
+                        })
+                        .unwrap_or((dx / 1000., dy.abs() / 1000.));
+                    if cross > 1. || (cross > 0.5 && tracking < -0.2) {
                         gap = Some('\n');
-                    } else if dx > 102. {
+                    } else if tracking > 0.102 {
                         gap = Some(' ');
                     }
                 }
@@ -823,7 +1029,7 @@ impl Projection {
         };
         // Some writers show an ordinary space as a tab stop, then reset
         // the pen to its origin. A move within 0.03 em on both axes can
-        // supersede that space, but only within the same marked span.
+        // supersede that space until the end of the text object.
         if flags == 0
             && positioned
             && !text.starts_with(' ')
@@ -832,9 +1038,12 @@ impl Projection {
                 mode == spacing.render_mode && same_tab_origin(origin, transform)
             })
         {
-            self.pending_space = None;
+            self.discard_space();
         }
         if let Some(part) = fragment {
+            if self.pending_space.is_some() {
+                self.flush()?;
+            }
             if self.fragments.len() >= Limits::MAX_ITEMS {
                 return Err(Error::limit("PDF text fragments exceed limit"));
             }
@@ -888,6 +1097,47 @@ mod separation_tests {
         }
         for ch in ['\u{85}', '\u{200d}', 'X'] {
             assert!(!separates_runs(ch));
+        }
+    }
+}
+
+#[cfg(test)]
+mod numeric_tests {
+    use super::native_operands;
+
+    #[test]
+    fn decimal_positions_require_intact_matching_operands() {
+        let parsed = [-10.825_f64, 2.5];
+        let good = b"-10.825 +2.5 Td";
+        let operator = &good[good.len() - 2..];
+        let position = native_operands(good, operator, 2, parsed);
+        assert_eq!(
+            position[0].to_bits(),
+            (-10.825_000_000_000_001_f64).to_bits()
+        );
+        assert_ne!(position[0].to_bits(), parsed[0].to_bits());
+        let unchanged = parsed.map(f64::to_bits);
+        assert_eq!(
+            native_operands(good, b"TD", 2, parsed).map(f64::to_bits),
+            unchanged
+        );
+        assert_eq!(
+            native_operands(good, operator, 3, parsed).map(f64::to_bits),
+            unchanged
+        );
+        let cut = format!("1-10.825{}2.5 Td", " ".repeat(245));
+        for raw in [
+            b"-10.825 % comment\n 2.5 Td".as_slice(),
+            b"-10.825 2.6 Td",
+            b"-10.825 2.5e0 Td",
+            b"-10.825 2..5 Td",
+            cut.as_bytes(),
+        ] {
+            let op = &raw[raw.len() - 2..];
+            assert_eq!(
+                native_operands(raw, op, 2, parsed).map(f64::to_bits),
+                unchanged
+            );
         }
     }
 }

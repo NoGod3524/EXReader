@@ -8,9 +8,104 @@ use exreader_core::error::{Error, Limits};
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
     instance::{LocationRef, Size},
-    outline::{DrawSettings, OutlinePen},
+    outline::{
+        DrawSettings, Engine, GlyphStyles, HintingInstance, HintingOptions, OutlinePen, SmoothMode,
+    },
     raw::TableProvider as _,
 };
+
+/// Light hinting uses the host program, never the PDF text mapping. Cache
+/// a single face and a bounded set of sizes for related runs on this page.
+pub(super) struct HostHints {
+    program: hayro_interpret::font::FontData,
+    index: u32,
+    styles: GlyphStyles,
+    sizes: Vec<(u16, HintingInstance)>,
+}
+
+impl HostHints {
+    pub(super) fn is_sans(name: &str) -> bool {
+        let family = name
+            .get(6..)
+            .and_then(|n| n.strip_prefix('+'))
+            .unwrap_or(name);
+        matches!(
+            family,
+            "Helvetica"
+                | "Helvetica-Bold"
+                | "Helvetica-Oblique"
+                | "Helvetica-BoldOblique"
+                | "Arial"
+                | "ArialMT"
+                | "Arial-BoldMT"
+                | "Arial-ItalicMT"
+                | "Arial-BoldItalicMT"
+        )
+    }
+    pub(super) fn select<'a>(
+        cache: &'a mut Option<Self>,
+        face: &FontRef<'_>,
+        program: &hayro_interpret::font::FontData,
+        index: u32,
+        name: &str,
+    ) -> Option<&'a mut Self> {
+        if !Self::is_sans(name) {
+            return None;
+        }
+        if cache.as_ref().is_none_or(|item| {
+            item.index != index || !std::sync::Arc::ptr_eq(program, &item.program)
+        }) {
+            let os = face.os2().ok()?;
+            if !(2..u16::MAX).contains(&os.version())
+                || face.post().is_ok_and(|post| post.is_fixed_pitch() != 0)
+                || (os.s_family_class() >> 8 != 8 && !matches!(os.panose_10(), [2, 11..=255, ..]))
+                || !(0.55..=0.85).contains(
+                    &(f64::from(os.s_cap_height()?) / f64::from(face.head().ok()?.units_per_em())),
+                )
+            {
+                return None;
+            }
+            *cache = Some(Self {
+                program: program.clone(),
+                index,
+                styles: GlyphStyles::new(&face.outline_glyphs()),
+                sizes: Vec::new(),
+            });
+        }
+        cache.as_mut()
+    }
+
+    pub(super) fn draw(&mut self, face: &FontRef<'_>, id: u32, em_y: f64) -> Option<BezPath> {
+        let quarters = (em_y * 4.).round() as u16;
+        let ppem = f64::from(quarters) * 0.25;
+        let outlines = face.outline_glyphs();
+        let slot = if let Some(i) = self.sizes.iter().position(|(q, _)| *q == quarters) {
+            i
+        } else {
+            let instance = HintingInstance::new(
+                &outlines,
+                Size::new(ppem as f32),
+                LocationRef::default(),
+                HintingOptions {
+                    engine: Engine::Auto(Some(self.styles.clone())),
+                    target: SmoothMode::Light.into(),
+                },
+            )
+            .ok()?;
+            if self.sizes.len() == 8 {
+                self.sizes.remove(0);
+            }
+            self.sizes.push((quarters, instance));
+            self.sizes.len() - 1
+        };
+        let mut ink = Ink(BezPath::new());
+        outlines
+            .get(GlyphId::new(id))?
+            .draw(DrawSettings::hinted(&self.sizes[slot].1, false), &mut ink)
+            .ok()?;
+        Some(Affine::scale_non_uniform(1000. / ppem, 1000. / em_y) * ink.0)
+    }
+}
 
 pub(super) fn fit_vertical(
     dict: &Dict<'_>,

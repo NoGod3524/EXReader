@@ -2739,6 +2739,22 @@ impl<'a> FlowBuilder<'a> {
     // Resolve on a copy of the cascaded style. Replays and resized
     // layouts must use the current parent box, not the original viewport.
     fn resolve_block_spacing(&self, style: &mut ComputedStyle, available: f32) {
+        // The grid consumes row groups itself. In ordinary flow they only
+        // group children and transmit inherited styles, with no outer box.
+        if matches!(
+            style.display,
+            CssDisplay::TableRowGroup | CssDisplay::TableHeaderGroup
+        ) {
+            style.margin = [0.; 4];
+            style.padding = [0.; 4];
+            style.borders = [BorderSide::default(); 4];
+            style.background = 0;
+            style.width = CssLength::Auto;
+            style.height = CssLength::Auto;
+            style.page_break_before = false;
+            style.page_break_after = false;
+            return;
+        }
         let basis = if self.writing_mode.is_vertical() {
             self.content_h
         } else {
@@ -2826,7 +2842,9 @@ impl<'a> FlowBuilder<'a> {
             return Ok(());
         }
         let kind = self.source.kind(node_idx);
-        if st.display == CssDisplay::Table || kind == NodeKind::Table {
+        // Table markup may be restyled as an ordinary block. Its rows and
+        // cells then participate in normal flow, without column allocation.
+        if st.display == CssDisplay::Table {
             self.layout_table(node_idx, avail_x, avail_w, &st, control)?;
             self.frames.pop();
             return Ok(());
@@ -2930,12 +2948,10 @@ impl<'a> FlowBuilder<'a> {
         if mt > 0.0 {
             self.cursor_block += mt;
         }
-        let has_box = st.background != 0 || st.borders.iter().any(|b| border_width(*b) > 0.0);
-        if min_block_size > 0.0
-            && self.cursor_block + min_block_size > self.block_capacity() + 0.01
-            && self.has_page_content()
-            && self.allow_breaks
-        {
+        let has_box = st.display == CssDisplay::TableCell
+            || st.background != 0
+            || st.borders.iter().any(|b| border_width(*b) > 0.0);
+        if self.block_needs_break(st.display, min_block_size, pad_blk_start + pad_blk_end) {
             self.advance_floats(control)?;
         }
         let start_page = self.page;
@@ -3020,6 +3036,7 @@ impl<'a> FlowBuilder<'a> {
                     | CssDisplay::TableRow
                     | CssDisplay::TableHeaderGroup
                     | CssDisplay::TableRowGroup
+                    | CssDisplay::TableCell
             ) || (self.source.kind(c) == NodeKind::Image
                 && cst.margin_auto[1]
                 && cst.margin_auto[3])
@@ -3143,6 +3160,31 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
+    fn inside_flow_cell(&self) -> bool {
+        self.open_blocks
+            .last()
+            .is_some_and(|ob| ob.st.display == CssDisplay::TableCell)
+    }
+
+    fn block_needs_break(&self, display: CssDisplay, min_size: f32, insets: f32) -> bool {
+        if !self.allow_breaks {
+            return false;
+        }
+        // A cell outside a grid is independently fragmented. Check for
+        // space after advancing each child's top margin, even when the
+        // child has no lines. The new page keeps its bottom margin.
+        let in_cell = self.inside_flow_cell();
+        let cell_flow = display == CssDisplay::TableCell || in_cell;
+        let required = if cell_flow {
+            min_size.max(insets) + self.open_bottom_inset()
+        } else {
+            min_size
+        };
+        (required > 0. || cell_flow)
+            && self.cursor_block + required > self.block_capacity() + 0.01
+            && (self.has_page_content() || (in_cell && self.cursor_block > self.fragment_top))
+    }
+
     fn open_bottom_inset(&self) -> f32 {
         if self.writing_mode.is_vertical() {
             return 0.;
@@ -3223,7 +3265,11 @@ impl<'a> FlowBuilder<'a> {
         self.insert_box(
             insert_at,
             LayoutBox {
-                kind: BoxKind::Block,
+                kind: if ob.st.display == CssDisplay::TableCell {
+                    BoxKind::Cell
+                } else {
+                    BoxKind::Block
+                },
                 node: ob.node,
                 page: self.page,
                 resource: usize::MAX,
@@ -3526,7 +3572,7 @@ impl<'a> FlowBuilder<'a> {
         if self.local_mode(node_idx, st) {
             return self.local_block(node_idx, avail_x, avail_w, control);
         }
-        if st.display == CssDisplay::Table || kind == NodeKind::Table {
+        if st.display == CssDisplay::Table {
             return self
                 .layout_table(node_idx, avail_x, avail_w, st, control)
                 .map(|_| ());
@@ -3625,12 +3671,10 @@ impl<'a> FlowBuilder<'a> {
         if mt > 0.0 {
             self.cursor_block += mt;
         }
-        let has_box = st.background != 0 || st.borders.iter().any(|b| border_width(*b) > 0.0);
-        if min_block_size > 0.0
-            && self.cursor_block + min_block_size > self.block_capacity() + 0.01
-            && self.has_page_content()
-            && self.allow_breaks
-        {
+        let has_box = st.display == CssDisplay::TableCell
+            || st.background != 0
+            || st.borders.iter().any(|b| border_width(*b) > 0.0);
+        if self.block_needs_break(st.display, min_block_size, pad_blk_start + pad_blk_end) {
             self.advance_floats(control)?;
         }
         let start_page = self.page;
@@ -3666,6 +3710,7 @@ impl<'a> FlowBuilder<'a> {
                             | CssDisplay::TableRow
                             | CssDisplay::TableHeaderGroup
                             | CssDisplay::TableRowGroup
+                            | CssDisplay::TableCell
                     ) || (self.source.kind(c) == NodeKind::Image
                         && cst.margin_auto[1]
                         && cst.margin_auto[3])
@@ -4075,6 +4120,7 @@ impl<'a> FlowBuilder<'a> {
                         | CssDisplay::TableRow
                         | CssDisplay::TableHeaderGroup
                         | CssDisplay::TableRowGroup
+                        | CssDisplay::TableCell
                 ) || (self.source.kind(c) == NodeKind::Image
                     && st.margin_auto[1]
                     && st.margin_auto[3])
@@ -4570,6 +4616,14 @@ impl<'a> FlowBuilder<'a> {
         let mut continuation = tail.map(|(_, finish)| finish);
         while cursor < items.len() {
             check_cancelled(control)?;
+            // A markup break flushes pending inline content. At the start
+            // of a line it has nothing to flush. Preserve source newlines,
+            // which have non-empty byte ranges, including in preformatted text.
+            let first = &items[cursor];
+            if first.mandatory_break && first.glyph.start == first.glyph.end {
+                cursor += 1;
+                continue;
+            }
             if let Some(&part) = breaks.get(next_break)
                 && items[cursor].glyph.cluster_start >= part.start
             {
@@ -4744,7 +4798,8 @@ impl<'a> FlowBuilder<'a> {
             max_lh = max_lh.max(max_ascent + max_descent);
             // Pagination check.
             if self.cursor_block + max_lh + self.open_bottom_inset() > self.block_capacity() + 0.01
-                && self.has_page_content()
+                && (self.has_page_content()
+                    || (self.inside_flow_cell() && self.cursor_block > self.fragment_top))
                 && self.allow_breaks
             {
                 if self.lines.len() > recorded_start {
@@ -5050,13 +5105,19 @@ impl<'a> FlowBuilder<'a> {
             let glyph_count = self.glyphs.len() - line_start_glyph;
             let page_idx = self.current_page_index();
             let p_rec = &mut self.pages[page_idx];
-            // An empty fragment takes its first logical line's source
-            // offset. A continuing decorated ancestor retains the break
-            // position, including any intervening paragraph separator.
+            // An EPUB page started by a line uses its logical offset, even
+            // inside a continuing decoration. A prior empty block or table
+            // cell may already have established a different start.
+            // Continuous document projections keep paragraph separators.
             p_rec.start = if p_rec.line_count == 0
                 && p_rec.box_count == 0
                 && self.page > 0
                 && (self.open_blocks.iter().all(|ob| ob.first_page)
+                    || (self.cursor_block <= self.fragment_top
+                        && self
+                            .source
+                            .image_document()
+                            .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub))
                     || block_st.page_break_before
                     || self.open_blocks.last().is_some_and(|ob| {
                         ob.node == owner_node

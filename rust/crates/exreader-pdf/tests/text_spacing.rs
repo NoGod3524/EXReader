@@ -111,3 +111,99 @@ fn explicit_range_wins_over_type1_names_and_leaves_gaps() {
     let text = extract_with_map(font, "BT /F 10 Tf 10 20 Td (ABC) Tj ET", Some(cmap));
     assert_eq!(text.as_str(), "XY\u{20d7}");
 }
+
+#[test]
+fn winansi_line_endings_need_an_explicit_placeholder_and_exact_face() {
+    let font = "<< /Type /Font /Subtype /TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding /ToUnicode 5 0 R /FirstChar 10 /LastChar 13 /Widths [500 500 500 500] >>";
+    let map = "begincmap 1 begincodespacerange <00> <ff> endcodespacerange 2 beginbfrange <0a> <0a> <fffd> <0d> <0d> <fffd> endbfrange endcmap";
+    let show = "BT /F 10 Tf 10 20 Td <0d0a> Tj ET";
+    assert_eq!(extract_with_map(font, show, Some(map)).as_str(), "\r\n");
+    assert_eq!(
+        extract_with_map(&font.replace("Arial", "ArialMT"), show, Some(map)).as_str(),
+        "\u{fffd}\u{fffd}"
+    );
+    assert_eq!(
+        extract_with_map(font, show, Some(&map.replace("<fffd>", "<0041>"))).as_str(),
+        "AA"
+    );
+}
+
+#[test]
+fn tracking_and_line_steps_keep_the_declared_text_basis() {
+    let font = "<< /Type /Font /Subtype /TrueType /BaseFont /BookmanOldStyle-Bold /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 66 /Widths [500 500] >>";
+    // Compare projected gap after subtracting the pen position. At the
+    // tracking boundary, rounding the two absolute positions first loses
+    // the small positive difference in the declared transform.
+    let tracked = extract(font, "BT /F 10 Tf 40 25 Td [(A) -102 (B)] TJ ET");
+    assert_eq!(tracked.as_str(), "A B");
+    let row = extract(
+        font,
+        "BT /F 9.978 Tf 20 130 Td (A) Tj 30 9.978 Td (B) Tj ET",
+    );
+    assert_eq!(row.as_str(), "A\nB");
+    let same = extract(font, "BT /F 10 Tf 20 130 Td (A) Tj 30 10 Td (B) Tj ET");
+    assert_eq!(same.as_str(), "A B");
+}
+
+#[test]
+fn winansi_uses_pdf_glyph_names_before_byte_decoder_defaults() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
+    let show = "BT /F 10 Tf 40 25 Td <41a042ad43> Tj ET";
+    assert_eq!(extract(font, show).as_str(), "A B-C");
+    let explicit = font.replace(">>", "/ToUnicode 5 0 R >>");
+    let cmap = "begincmap 1 begincodespacerange <00> <ff> endcodespacerange 5 beginbfchar <41> <0041> <42> <0042> <43> <0043> <a0> <00a0> <ad> <00ad> endbfchar endcmap";
+    assert_eq!(
+        extract_with_map(&explicit, show, Some(cmap)).as_str(),
+        "A\u{a0}B\u{ad}C"
+    );
+}
+
+#[test]
+fn a_tab_can_cross_mark_boundaries_but_not_text_objects() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
+    for (transition, expected) in [("", "A"), ("ET BT /F 10 Tf", " A")] {
+        let text = extract(
+            font,
+            &format!(
+                "BT /F 10 Tf /Span << /MCID 7 >> BDC 1 0 0 1 20 30 Tm ( ) Tj EMC {transition} /Span << /MCID 8 >> BDC 1 0 0 1 20 30 Tm (A) Tj EMC ET"
+            ),
+        );
+        assert_eq!(text.as_str(), expected);
+        assert_eq!(text.mcids().len(), expected.len());
+        for range in text.mcids() {
+            assert_eq!(
+                &text.as_str()[range.start..range.end],
+                if range.mcid == 7 { " " } else { "A" }
+            );
+        }
+    }
+}
+
+#[test]
+fn a_suppressed_space_does_not_extend_a_closed_mark() {
+    let text = extract(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "BT /F 10 Tf /Span << /MCID 7 >> BDC 1 0 0 1 20 30 Tm (A ) Tj EMC /Span << /MCID 8 >> BDC 1 0 0 1 26.67 30 Tm (B) Tj EMC ET",
+    );
+    assert_eq!(text.as_str(), "AB");
+    let ranges: Vec<_> = text
+        .mcids()
+        .iter()
+        .map(|r| (r.mcid, r.start, r.end))
+        .collect();
+    assert_eq!(ranges, [(7, 0, 1), (8, 1, 2)]);
+}
+
+#[test]
+fn decimal_origins_resolve_tracking_in_both_directions() {
+    let font = "<< /Type /Font /Subtype /TrueType /BaseFont /BookmanOldStyle-Bold /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 66 /Widths [500 500] >>";
+    // 1 + 0.1 + 0.04 and 114 / 100 land on opposite sides of a
+    // tracking boundary after the first advance. A tolerance cannot
+    // distinguish both cases.
+    for position in ["1.14 25 Td", "1 0 0 1 1.14 25 Tm"] {
+        for (size, expected) in [(7, "A B"), (10, "AB")] {
+            let ops = format!("BT /F {size} Tf {position} [(A) -102 (B)] TJ ET");
+            assert_eq!(extract(font, &ops).as_str(), expected, "{ops}");
+        }
+    }
+}

@@ -63,3 +63,47 @@ fn cubic_subdivision_is_invariant_under_integer_translation() {
         }
     }
 }
+
+#[test]
+fn type1_masks_preserve_geometric_coverage_and_respect_compositing_space() {
+    use exreader_pdf::renderer::{GROUP_GRAY, GROUP_ISOLATED, GROUP_RGB, PdfBlendMode};
+    let draw = |space, x| {
+        let config = PdfCanvasConfig {
+            width: 5,
+            height: 5,
+            channels: 4,
+            background: 0,
+            mask_budget: 0,
+            layer_budget: 0,
+            work_budget: 0,
+        };
+        let mut canvas = PdfCanvas::create(&config, None).unwrap();
+        canvas
+            .begin_group(1., PdfBlendMode::Normal, GROUP_ISOLATED | space)
+            .unwrap();
+        let mut path = BezPath::new();
+        path.move_to((0., 0.));
+        path.curve_to((25., 18.75), (75., 18.75), (100., 0.));
+        path.line_to((100., -100.));
+        path.line_to((0., -100.));
+        path.close_path();
+        let style = PdfPathStyle {
+            flags: DRAW_FILL,
+            fill: 0x0000_00ff,
+            ..PdfPathStyle::default()
+        };
+        canvas
+            .type1_glyph(&path, [0.01, 0., 0., -0.01, x, 2.], &style, None, true)
+            .unwrap();
+        canvas.end_layer(true).unwrap();
+        canvas.take().unwrap()
+    };
+    let rgb = draw(GROUP_RGB, 1.1);
+    assert_eq!(rgb.pixel_rgba(1, 1).unwrap()[3], 18);
+    assert_eq!(rgb.pixel_rgba(1, 2).unwrap()[3], 255);
+    // A gray group composites the original outline. No quarter-pixel
+    // phase rounding: the next column receives one tenth of the ink.
+    let gray = draw(GROUP_GRAY, 1.1);
+    assert!(gray.pixel_rgba(2, 2).unwrap()[3].abs_diff(26) <= 1);
+    assert!(gray.pixel_rgba(1, 2).unwrap()[3].abs_diff(230) <= 1);
+}

@@ -405,6 +405,7 @@ impl PdfShading {
         Ok(ShadingSampler {
             shading: self,
             axial_cache: std::collections::HashMap::new(),
+            radial_table: None,
             fn_cache: std::collections::HashMap::new(),
             shading_to_device,
             inv_shading_to_device,
@@ -601,6 +602,7 @@ fn is_quarter_tap(dev_x: f64, dev_y: f64) -> Option<(f64, f64)> {
 pub(crate) struct ShadingSampler<'s, 'b, 'c> {
     shading: &'s PdfShading,
     axial_cache: std::collections::HashMap<(u64, u32), PdfPaintSample>,
+    radial_table: Option<(u32, Vec<PdfPaintSample>)>,
     fn_cache: std::collections::HashMap<(u32, u32, u32), [f64; 4]>,
     shading_to_device: [f64; 6],
     inv_shading_to_device: Option<[f64; 6]>,
@@ -673,6 +675,50 @@ impl ShadingSampler<'_, '_, '_> {
         let mut out = [0.0f64; 32];
         function.eval(&[t], &mut out[..n], self.budget)?;
         self.eval_color_components(&out[..n], space)
+    }
+
+    /// A direct radial paint uses 512 endpoint-inclusive samples in
+    /// compositing space. Evaluate the full domain before drawing so an
+    /// invalid tint cannot disappear just because the page is clipped.
+    pub(super) fn prepare_radial(&mut self, space: u32) -> Result<()> {
+        let ShadingKind::Radial {
+            domain, function, ..
+        } = &self.shading.kind
+        else {
+            return Ok(());
+        };
+        let mut colors = Vec::with_capacity(512);
+        let n = self.shading.color_space.num_components();
+        let mut previous = [0.0f64; 32];
+        let mut components = [0.0f64; 32];
+        for i in 0..512 {
+            self.budget.check()?;
+            let t = f64::from(i) / 511.;
+            let input = domain[0] * (1. - t) + domain[1] * t;
+            function.eval(&[input], &mut components[..n], self.budget)?;
+            // A stitching interval may describe a constant tint. Only reuse
+            // the conversion for bit-identical inputs after evaluating the
+            // shading function: tint programs may be discontinuous.
+            if i > 0
+                && previous[..n]
+                    .iter()
+                    .zip(&components[..n])
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            {
+                colors.push(colors[colors.len() - 1]);
+                continue;
+            }
+            previous[..n].copy_from_slice(&components[..n]);
+            let mut sample = self.eval_color_components(&components[..n], space)?;
+            if space == GROUP_CMYK {
+                sample.components = sample
+                    .components
+                    .map(|v| (v.clamp(0., 1.) * 255.).round() / 255.);
+            }
+            colors.push(sample);
+        }
+        self.radial_table = Some((space, colors));
+        Ok(())
     }
 
     fn eval_function_texel(
@@ -850,6 +896,23 @@ impl ShadingSampler<'_, '_, '_> {
                     });
                 };
                 let s_clamped = s.clamp(0.0, 1.0);
+                if let Some((group, table)) = &self.radial_table
+                    && *group == space
+                {
+                    let position = s_clamped * 511.;
+                    let index = (position as usize).min(510);
+                    let fraction = position - index as f64;
+                    let a = table[index];
+                    let b = table[index + 1];
+                    let mix = |lo: f64, hi: f64| lo * (1. - fraction) + hi * fraction;
+                    return Ok(PdfPaintSample {
+                        components: std::array::from_fn(|k| {
+                            mix(a.components[k], b.components[k]).clamp(0., 1.) * 255.
+                        }),
+                        shape: mix(a.shape, b.shape),
+                        opacity: mix(a.opacity, b.opacity),
+                    });
+                }
                 let t = if domain[0] == domain[1] {
                     domain[0]
                 } else {

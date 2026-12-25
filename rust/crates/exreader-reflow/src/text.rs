@@ -830,6 +830,7 @@ struct ShapeCacheKey {
     script: u32,
     language: u32,
     vertical: bool,
+    source_marks: bool,
     context_before: u32,
     context_after: u32,
 }
@@ -1854,7 +1855,7 @@ impl FontSet {
         font_size: f32,
         glyphs: &mut [ShapedGlyph],
     ) -> Result<()> {
-        self.fit_advances(index, font_size, glyphs, f32::round)
+        self.fit_advances(index, font_size, glyphs, false, f32::round)
     }
 
     /// Fit outline widths for targets using 26.6 fixed-point metrics before
@@ -1865,7 +1866,7 @@ impl FontSet {
         font_size: f32,
         glyphs: &mut [ShapedGlyph],
     ) -> Result<()> {
-        self.fit_advances(index, font_size, glyphs, |advance| {
+        self.fit_advances(index, font_size, glyphs, false, |advance| {
             ((advance * 64.).round() / 64.).round()
         })
     }
@@ -1875,6 +1876,7 @@ impl FontSet {
         index: usize,
         font_size: f32,
         glyphs: &mut [ShapedGlyph],
+        fit_attachments: bool,
         snap: fn(f32) -> f32,
     ) -> Result<()> {
         let face = self
@@ -1893,14 +1895,34 @@ impl FontSet {
             && let Some(last) = read_be_u16(hhea.as_bytes(), 34).and_then(|n| n.checked_sub(1))
         {
             let scale = font_size / face.metrics.units_per_em.max(1.);
+            let mut pen = 0.;
+            let mut base = None;
             for g in glyphs {
-                if g.advance_x <= 0. || g.flags & GLYPH_HIDDEN != 0 {
+                if g.flags & GLYPH_HIDDEN != 0 {
                     continue;
+                }
+                if g.advance_x <= 0. {
+                    // GPOS positions marks relative to the design-unit pen.
+                    // The SDK uses the fitted pen but leaves anchors unrounded.
+                    if fit_attachments
+                        && g.offset_x != 0.
+                        && let Some((start, origin, advance)) = base
+                        && start == g.start
+                    {
+                        g.offset_x = (g.offset_x + advance) + origin - pen;
+                    }
+                    continue;
+                }
+                if fit_attachments {
+                    base = Some((g.start, pen, g.advance_x));
                 }
                 let record = g.glyph.min(u32::from(last)) as usize;
                 if let Some(units) = read_be_u16(hmtx.as_bytes(), record * 4) {
                     let nominal = f32::from(units) * scale;
                     g.advance_x = snap(nominal) + (g.advance_x - nominal);
+                }
+                if fit_attachments {
+                    pen += g.advance_x;
                 }
             }
         }
@@ -1922,6 +1944,29 @@ impl FontSet {
         self.shape_for_layout(index, utf8, options, true)
     }
 
+    /// Shape source scalars for the public C SDK. Layout retains its own
+    /// normalization and marks shaped runs separately for downstream paint.
+    #[doc(hidden)]
+    pub fn shape_sdk(
+        &self,
+        index: usize,
+        utf8: &str,
+        options: &ShapeOptions<'_>,
+        vertical: bool,
+    ) -> Result<Vec<ShapedGlyph>> {
+        if !(4.0..=256.0).contains(&options.font_size) {
+            return Err(Error::argument("Invalid shaping font size"));
+        }
+        let mut glyphs = self.shape_internal(index, utf8, options, vertical, true)?;
+        if !vertical {
+            self.fit_advances(index, options.font_size, &mut glyphs, true, f32::round)?;
+        }
+        for glyph in &mut glyphs {
+            glyph.flags = (glyph.flags & !GLYPH_SHAPED) | options.style_flags;
+        }
+        Ok(glyphs)
+    }
+
     /// Shape a run after the layout engine has applied its viewport scale.
     /// The public unscaled shaping entry points have a narrower size range.
     pub fn shape_for_layout(
@@ -1930,6 +1975,17 @@ impl FontSet {
         utf8: &str,
         options: &ShapeOptions<'_>,
         vertical: bool,
+    ) -> Result<Vec<ShapedGlyph>> {
+        self.shape_internal(index, utf8, options, vertical, false)
+    }
+
+    fn shape_internal(
+        &self,
+        index: usize,
+        utf8: &str,
+        options: &ShapeOptions<'_>,
+        vertical: bool,
+        sdk: bool,
     ) -> Result<Vec<ShapedGlyph>> {
         let face = self
             .faces
@@ -1956,6 +2012,10 @@ impl FontSet {
             return Ok(Vec::new());
         }
 
+        // The C shaper processes supplied combining marks as distinct
+        // scalars. Preserve them through the shaper's normalization without
+        // changing the source byte offsets or the document text.
+        let source_marks = sdk && !utf8.is_ascii() && utf8.chars().any(sdk_mark);
         let cacheable = options.features.is_empty()
             && options.control.is_none_or(|ctrl| ctrl.progress.is_none())
             && utf8.len() <= MAX_SHAPE_CACHE_RUN_BYTES;
@@ -1972,6 +2032,7 @@ impl FontSet {
             script: options.script,
             language: options.language,
             vertical,
+            source_marks,
             context_before: options.context_before,
             context_after: options.context_after,
         });
@@ -2020,7 +2081,33 @@ impl FontSet {
                 let mut s = [0u8; 4];
                 buffer.set_pre_context(ch.encode_utf8(&mut s));
             }
-            buffer.push_str(utf8);
+            if source_marks || (sdk && options.control.is_some()) {
+                let cmap = source_marks.then(|| sk_font.charmap());
+                let mut starter = None;
+                for (ordinal, (at, ch)) in utf8.char_indices().enumerate() {
+                    if ordinal.is_multiple_of(64) {
+                        check_cancelled(options.control)?;
+                    }
+                    if source_marks && sdk_mark(ch) {
+                        if starter
+                            .and_then(|c| unicode_normalization::char::compose(c, ch))
+                            .and_then(|composed| cmap.as_ref()?.map(composed))
+                            .is_some_and(|gid| gid.to_u32() != 0)
+                        {
+                            buffer.set_cluster_level(harfrust::BufferClusterLevel::Characters);
+                            // CGJ blocks canonical recomposition but is transparent
+                            // to mark-to-base positioning. Only our synthetic CGJs
+                            // have an offset outside the bounded input range.
+                            buffer.add('\u{034f}', u32::MAX);
+                        }
+                    } else {
+                        starter = Some(ch);
+                    }
+                    buffer.add(ch, at as u32);
+                }
+            } else {
+                buffer.push_str(utf8);
+            }
             if options.context_after != 0
                 && let Some(ch) = char::from_u32(options.context_after)
             {
@@ -2075,7 +2162,7 @@ impl FontSet {
                 }
             }
 
-            buffer
+            Ok::<_, Error>(buffer)
         };
         let mut features: Vec<harfrust::Feature> = options
             .features
@@ -2142,7 +2229,7 @@ impl FontSet {
             }
         }
 
-        let buffer = make_buffer();
+        let buffer = make_buffer()?;
         let rtl = buffer.direction() == harfrust::Direction::RightToLeft;
         let resolved_script_tag = if options.script != 0 {
             options.script
@@ -2163,7 +2250,7 @@ impl FontSet {
                     f.value = 0;
                 }
             }
-            Some(shaper.shape(make_buffer(), &neutral))
+            Some(shaper.shape(make_buffer()?, &neutral))
         } else {
             None
         };
@@ -2180,6 +2267,9 @@ impl FontSet {
         for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
             if i.is_multiple_of(64) {
                 check_cancelled(options.control)?;
+            }
+            if source_marks && info.cluster == u32::MAX {
+                continue;
             }
             let start = (info.cluster as usize).min(utf8.len());
             let mut flags = GLYPH_SHAPED;
@@ -2229,6 +2319,26 @@ impl FontSet {
             }
         }
         snap_clusters_to_graphemes(utf8, &mut glyphs);
+        if source_marks {
+            // A ligature can span multiple graphemes. Include its attached
+            // marks in the union even when shaping retained scalar offsets.
+            let mut remaining = glyphs.as_mut_slice();
+            while let Some(first) = remaining.first() {
+                let mut end = first.end;
+                let start = first.start;
+                let mut count = 1;
+                while count < remaining.len() && remaining[count].start < end {
+                    end = end.max(remaining[count].end);
+                    count += 1;
+                }
+                let (cluster, tail) = remaining.split_at_mut(count);
+                for g in cluster {
+                    g.start = start;
+                    g.end = end;
+                }
+                remaining = tail;
+            }
+        }
 
         if matches!(&resolved_script_tag.to_be_bytes(), b"mymr" | b"Mymr") {
             reorder_myanmar_prebase(utf8, &sk_font, &mut glyphs);
@@ -2314,6 +2424,13 @@ fn is_selector(ch: char) -> bool {
 /// Align shaped glyph `[start, end)` ranges to enclosing UAX #29 extended
 /// grapheme cluster boundaries so combining marks and joiners (e.g. ZWNJ/ZWJ)
 /// share their owning grapheme span even when HarfRust keeps them separate.
+fn sdk_mark(ch: char) -> bool {
+    // Canonically ordered non-spacing marks in the combining diacritic
+    // blocks. Script-specific vowel processing remains with the shaper.
+    matches!(ch as u32,0x0300..=0x036f | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff | 0xfe20..=0xfe2f)
+        && unicode_normalization::char::canonical_combining_class(ch) != 0
+}
+
 fn snap_clusters_to_graphemes(utf8: &str, glyphs: &mut [ShapedGlyph]) {
     if glyphs.is_empty() || utf8.is_empty() {
         return;

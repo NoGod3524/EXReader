@@ -240,6 +240,11 @@ impl<F: FnMut(f64, f64, u32) -> Result<PdfPaintSample>> PdfPaintSource for F {
 pub trait PdfDevice {
     /// Query device extent `(width, height)` in pixels, if bounded.
     fn extent(&self) -> Result<Option<(u32, u32)>>;
+    /// Conservative device rectangle [left, top, right, bottom] for soft
+    /// masks applied under the current clip. Unknown means the full extent.
+    fn mask_viewport(&self) -> Option<[u32; 4]> {
+        None
+    }
     /// Query the active compositing space (`GROUP_RGB` or `GROUP_CMYK`).
     fn image_space(&self) -> u32 {
         GROUP_RGB
@@ -282,6 +287,17 @@ pub trait PdfDevice {
     ) -> Result<()> {
         self.path(path, matrix, style, inks)
     }
+    /// Paint a Type 1 outline using geometric coverage of its cubic curves.
+    fn type1_glyph(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+        simple: bool,
+    ) -> Result<()> {
+        self.embedded_glyph(path, matrix, style, inks, simple)
+    }
     /// Paint an embedded Type1C outline. Only display devices need a
     /// different tone response. Vector devices retain the original transform.
     fn type1c_glyph(
@@ -293,6 +309,17 @@ pub trait PdfDevice {
         simple: bool,
     ) -> Result<()> {
         self.embedded_glyph(path, matrix, style, inks, simple)
+    }
+    /// Paint a glyph using its original vector coverage. The color may
+    /// already have been converted from a space that disallows a mask.
+    fn glyph_outline(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+    ) -> Result<()> {
+        self.path(path, matrix, style, inks)
     }
     /// Paint a substituted text outline. Display devices may adjust coverage
     /// for opaque text while vector devices retain geometric outlines.
@@ -1237,6 +1264,7 @@ fn display_coverage(color: u32, coverage: u8) -> u8 {
 /// Pure-Rust ISO 32000 compositing canvas implementing [`PdfDevice`].
 pub struct PdfCanvas<'a> {
     pub(crate) tile_origin: Option<(u32, u32)>,
+    pub(super) mask_viewport: Option<[u32; 4]>,
     display_text: bool,
     geometric_glyph: bool,
     type1c_glyph: bool,
@@ -1285,6 +1313,7 @@ impl<'a> PdfCanvas<'a> {
         };
         Ok(Self {
             tile_origin: None,
+            mask_viewport: None,
             display_text: false,
             geometric_glyph: false,
             type1c_glyph: false,
@@ -1430,6 +1459,23 @@ impl<'a> PdfCanvas<'a> {
             },
             |m| r.tight(m, self.width()),
         )
+    }
+
+    // A geometric mask may bypass compositing only in isolated RGB
+    // layers. In particular, even black DeviceGray text in a CMYK page
+    // group must retain its original outline and unsnapped position.
+    fn allows_text_mask(&self) -> bool {
+        self.state.soft.is_none()
+            && self
+                .layers
+                .iter()
+                .all(|layer| layer.isolated && !layer.knockout && layer.space == GROUP_RGB)
+    }
+
+    fn paint_bounds(&self) -> Bounds {
+        let bounds = self.clipped();
+        self.mask_viewport
+            .map_or(bounds, |[l, t, r, b]| bounds.crop(l, t, r, b))
     }
 
     fn root_pixel(&self, x: u32, y: u32) -> Element {
@@ -1760,6 +1806,31 @@ impl<'a> PdfCanvas<'a> {
 }
 
 impl PdfDevice for PdfCanvas<'_> {
+    fn type1_glyph(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+        simple: bool,
+    ) -> Result<()> {
+        // Small Type 1 and Type1C masks share cubic subdivision, but
+        // Type 1 coverage stays geometric without a display tone curve.
+        let [a, b, c, d, ..] = matrix;
+        self.type1c_glyph = self.allows_text_mask()
+            && b == 0.
+            && c == 0.
+            && (0.001..=0.016).contains(&a)
+            && (0.001..=0.016).contains(&-d)
+            && style.flags == DRAW_FILL
+            && style.fill & 255 == 255
+            && inks.is_none()
+            && self.state.blend == PdfBlendMode::Normal;
+        let result = self.embedded_glyph(path, matrix, style, inks, simple);
+        self.type1c_glyph = false;
+        result
+    }
+
     fn embedded_glyph(
         &mut self,
         path: &BezPath,
@@ -1774,6 +1845,9 @@ impl PdfDevice for PdfCanvas<'_> {
             || self.state.blend != PdfBlendMode::Normal
         {
             return self.path(path, matrix, style, inks);
+        }
+        if !self.allows_text_mask() {
+            return self.glyph_outline(path, matrix, style, inks);
         }
         let [a, b, c, d, ..] = matrix;
         if b != 0. || c != 0. || !(0.001..=0.016).contains(&a) || !(0.001..=0.016).contains(&-d) {
@@ -1810,12 +1884,7 @@ impl PdfDevice for PdfCanvas<'_> {
             || style.fill & 255 != 255
             || inks.is_some()
             || self.state.blend != PdfBlendMode::Normal
-            || self.state.soft.is_some()
-            // The page itself starts an isolated group. It still takes
-            // ordinary glyph masks unless it needs a shape or native inks.
-            || self.layers.iter().any(|layer| {
-                !layer.isolated || layer.knockout || layer.space != GROUP_RGB
-            })
+            || !self.allows_text_mask()
         {
             return self.path(path, matrix, style, inks);
         }
@@ -1849,8 +1918,26 @@ impl PdfDevice for PdfCanvas<'_> {
         self.display_text = false;
         result
     }
+    fn glyph_outline(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+    ) -> Result<()> {
+        // Use the scanline rasterizer even for a rectangular contour.
+        self.glyph_outline = true;
+        let result = self.path(path, matrix, style, inks);
+        self.glyph_outline = false;
+        result
+    }
     fn extent(&self) -> Result<Option<(u32, u32)>> {
         Ok(Some((self.width(), self.height())))
+    }
+
+    fn mask_viewport(&self) -> Option<[u32; 4]> {
+        let b = self.paint_bounds();
+        Some([b.l, b.t, b.r, b.b])
     }
 
     fn image_space(&self) -> u32 {
@@ -2303,7 +2390,7 @@ impl PdfDevice for PdfCanvas<'_> {
             let Some(inv) = inverse_matrix(matrix)? else {
                 return Ok(());
             };
-            let r = c.clipped();
+            let r = c.paint_bounds();
             let space = c.current_space();
             let count = if space == GROUP_CMYK { 4 } else { 3 };
             let phase = c

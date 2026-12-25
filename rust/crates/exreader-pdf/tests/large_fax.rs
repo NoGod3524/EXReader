@@ -134,3 +134,59 @@ fn packed_jbig2_scan_and_explicit_mask_honor_decode() {
         .unwrap_err();
     assert_eq!(error.status, Status::Format);
 }
+
+#[test]
+fn ordinary_gray_preview_integrates_thin_rules_and_ignores_row_padding() {
+    use exreader_core::fixed::TileRect;
+    for (decode, level) in [("", 51), ("/Decode [1 0]", 204)] {
+        // The four white columns are at x=2,7,12,17. Both nearest
+        // subsamples miss them when reducing five source columns to one.
+        let mut image=format!("<</Type/XObject/Subtype/Image/Width 20/Height 20/BitsPerComponent 1/ColorSpace/DeviceGray {decode} /Length 60>>\nstream\n").into_bytes();
+        image.extend_from_slice(&[0x21, 0x08, 0x4f].repeat(20));
+        image.extend_from_slice(b"\nendstream");
+        let doc = pdf("q 4 0 0 4 2 2 cm /I Do Q", image, None);
+        let options = RenderOptions::default();
+        let full = doc.render(0, 1., &options, None).unwrap();
+        let rect = TileRect {
+            x: 2,
+            y: 2,
+            width: 4,
+            height: 4,
+        };
+        let tile = doc.render_tile(0, 1., rect, &options, None).unwrap();
+        for y in 0..4 {
+            for x in 0..4 {
+                assert_eq!(tile.pixel_rgba(x, y), Some([level, level, level, 255]));
+                assert_eq!(full.pixel_rgba(x + 2, y + 2), tile.pixel_rgba(x, y));
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_gray_reduction_boundary_uses_both_rounded_edges() {
+    let first_row = |width, height: usize, matrix: &str| {
+        let mut image=format!("<</Type/XObject/Subtype/Image/Width {width}/Height {height}/BitsPerComponent 1/ColorSpace/DeviceGray/Length {height}>>\nstream\n").into_bytes();
+        image.extend_from_slice(&vec![0x80; height]);
+        image.extend_from_slice(b"\nendstream");
+        let doc = pdf(&format!("q {matrix} cm /I Do Q"), image, None);
+        let bitmap = doc.render(0, 1., &RenderOptions::default(), None).unwrap();
+        std::array::from_fn::<_, 6, _>(|i| bitmap.pixel_rgba(i as u32 + 1, 3).unwrap()[0])
+    };
+    let aligned = "4 0 0 4 2 2";
+    for (w, h, first, second) in [
+        (2, 2, 255, 255),
+        (4, 4, 255, 0),
+        (5, 6, 255, 0),
+        (6, 5, 128, 0),
+        (6, 6, 170, 0),
+        (7, 6, 146, 0),
+    ] {
+        assert_eq!(first_row(w, h, aligned), [255, first, second, 0, 0, 255]);
+    }
+    // Endpoints 1.4 and 5.8 span five device pixels. The
+    // reduction threshold is therefore eight source samples per axis.
+    let offset = "4.4 0 0 4.4 1.4 1.4";
+    assert_eq!(first_row(7, 7, offset), [255, 0, 0, 0, 0, 255]);
+    assert_eq!(first_row(8, 8, offset), [159, 0, 0, 0, 0, 255]);
+}

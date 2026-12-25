@@ -509,3 +509,106 @@ fn shading_respects_cancellation_work_budget_and_invalid_bbox() {
     let singular_bmp = render_pdf(&singular);
     assert!(singular_bmp.pixels.iter().all(|&b| b == 255));
 }
+
+#[test]
+fn native_radial_table_bounds_function_work_and_preserves_tile_phase() {
+    // A six-level function evaluated independently at every covered pixel
+    // would consume over one million steps even before antialiasing.
+    let mut ramp = dictionary! {
+        "FunctionType" => 2i64, "Domain" => vec![0.into(), 1.into()],
+        "C0" => vec![0.into()], "C1" => vec![1.into()], "N" => 2i64,
+    };
+    for _ in 0..5 {
+        ramp = dictionary! {
+            "FunctionType" => 3i64, "Domain" => vec![0.into(),1.into()],
+            "Functions" => vec![Object::Dictionary(ramp)],
+            "Bounds" => Object::Array(Vec::new()), "Encode" => vec![0.into(),1.into()],
+        };
+    }
+    let sh = dictionary! {
+        "ShadingType" => 3i64, "ColorSpace" => "DeviceGray",
+        "Coords" => vec![0.into(),0.into(),0.into(),0.into(),0.into(),420.into()],
+        "Extend" => vec![true.into(),true.into()], "Function" => ramp,
+    };
+    let pdf = build_pdf(420., 420., sh.into(), b"/Sh sh", None);
+    let doc = PdfDocument::open_reader_memory(&pdf, &PdfOpenOptions::default(), None).unwrap();
+    let options = RenderOptions::default();
+    let full = doc.render(0, 1., &options, None).unwrap();
+    assert!(full.pixel_rgba(0, 419).unwrap()[0] <= 1);
+    assert!(full.pixel_rgba(209, 419).unwrap()[0].abs_diff(64) <= 1);
+    assert_eq!(full.pixel_rgba(419, 0).unwrap()[0], 255);
+    let rect = TileRect {
+        x: 240,
+        y: 98,
+        width: 45,
+        height: 32,
+    };
+    let tile = doc.render_tile(0, 1., rect, &options, None).unwrap();
+    for y in 0..rect.height {
+        for x in 0..rect.width {
+            assert_eq!(
+                tile.pixel_rgba(x, y),
+                full.pixel_rgba(x + rect.x, y + rect.y)
+            );
+        }
+    }
+}
+
+#[test]
+fn mask_shading_respects_parent_bounds_without_squaring_clip_coverage() {
+    use exreader_pdf::renderer::{PdfCanvas, PdfCanvasConfig};
+    let mut pdf = Document::with_version("1.7");
+    let tree = pdf.new_object_id();
+    let shading = pdf.add_object(axial_dict([0., 0., 1., 0.], None, None));
+    pdf.get_object_mut(shading)
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .set("Extend", vec![true.into(), true.into()]);
+    let form = pdf.add_object(Stream::new(
+        dictionary! {
+            "Type"=>"XObject", "Subtype"=>"Form",
+            "BBox"=>vec![0.into(),0.into(),64.into(),64.into()],
+            "Group"=>dictionary!{"S"=>"Transparency","CS"=>"DeviceGray","I"=>true},
+            "Resources"=>dictionary!{"Shading"=>dictionary!{"S"=>shading}},
+        },
+        b"/S sh".to_vec(),
+    ));
+    let contents = pdf.add_object(Stream::new(
+        dictionary! {},
+        b"q 10.5 10 8 9 re W n /GS gs 0 g 10 10 9 9 re f Q 1 0 0 rg 34 16 4 4 re f".to_vec(),
+    ));
+    let mask = dictionary! {"S"=>"Luminosity","G"=>form};
+    let page = pdf.add_object(dictionary! {
+        "Type"=>"Page","Parent"=>tree,"MediaBox"=>vec![0.into(),0.into(),64.into(),64.into()],
+        "Resources"=>dictionary!{"ExtGState"=>dictionary!{"GS"=>dictionary!{"SMask"=>mask}}},
+        "Contents"=>contents,
+    });
+    pdf.objects.insert(
+        tree,
+        dictionary! {"Type"=>"Pages","Count"=>1i64,"Kids"=>vec![page.into()]}.into(),
+    );
+    let root = pdf.add_object(dictionary! {"Type"=>"Catalog","Pages"=>tree});
+    pdf.trailer.set("Root", root);
+    let mut data = Vec::new();
+    pdf.save_to(&mut data).unwrap();
+    let doc = PdfDocument::open_reader_memory(&data, &PdfOpenOptions::default(), None).unwrap();
+    // A whole-page shader would require at least 64*64*48 work units.
+    let config = PdfCanvasConfig {
+        width: 64,
+        height: 64,
+        channels: 4,
+        background: 0xffff_ffff,
+        mask_budget: 0,
+        layer_budget: 0,
+        work_budget: 30_000,
+    };
+    let mut canvas = PdfCanvas::create(&config, None).unwrap();
+    doc.draw(0, [1., 0., 0., -1., 0., 64.], &mut canvas, None)
+        .unwrap();
+    let image = canvas.take().unwrap();
+    assert!(image.pixel_rgba(10, 50).unwrap()[0].abs_diff(128) <= 1);
+    assert_eq!(image.pixel_rgba(12, 50).unwrap(), [0, 0, 0, 255]);
+    assert_eq!(image.pixel_rgba(19, 50).unwrap(), [255; 4]);
+    assert_eq!(image.pixel_rgba(35, 46).unwrap(), [255, 0, 0, 255]);
+}

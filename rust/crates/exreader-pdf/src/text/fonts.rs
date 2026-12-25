@@ -34,7 +34,7 @@ pub(crate) struct Metrics {
     symbolic_latin: Option<bool>,
     differences: HashMap<u32, String>,
     explicit: HashMap<u32, String>,
-    equations: HashMap<u32, char>,
+    reviewed_cids: HashMap<u32, char>,
     vertical_default: [f64; 2],
     vertical_ranges: Vec<(u32, u32, [f64; 3])>,
     latin_bounds: Option<Box<[[f64; 2]; 94]>>,
@@ -183,21 +183,18 @@ impl Metrics {
                 encoding.starts_with("Uni")
                     && (encoding.contains("-UTF16-") || encoding.contains("-UCS2-"))
             });
-        // Some Type 3 export tools use zero-padded glyph indices rather
-        // than Unicode values. Require a continuous ASCII run with the
-        // standard 3-glyph TrueType prefix, never infer from a lone name.
-        if dict
-            .get::<Name<'_>>(b"Subtype")
-            .is_some_and(|n| n.as_ref() == b"Type3")
-            && differences.len() >= 3
-            && differences.iter().all(|(&code, name)| {
-                (32..=126).contains(&code) && name == &format!("uni{:08X}", code - 29)
-            })
+        // Type 3 glyph programs may label printable characters by the
+        // original font's glyph index. Preserve every explicit CMap entry.
+        if kind == FontKind::Type3
+            && indexed_latin(&family, &differences)
+            && let Some(occupied) = program_coverage(dict)
         {
-            for &code in differences.keys() {
-                explicit
-                    .entry(code)
-                    .or_insert_with(|| char::from(code as u8).to_string());
+            for (&code, name) in &differences {
+                if (32..=126).contains(&code) && name != ".notdef" && !occupied[code as usize] {
+                    explicit
+                        .entry(code)
+                        .or_insert_with(|| char::from(code as u8).to_string());
+                }
             }
         }
 
@@ -351,6 +348,15 @@ impl Metrics {
             None
         };
         let mapped = dict.contains_key(b"ToUnicode");
+        // PDF WinAnsi uses the Adobe glyph names /space and /hyphen
+        // at these two slots, unlike a Windows-1252 byte decoder.
+        if !mapped
+            && matches!(kind, FontKind::Type1 | FontKind::TrueType)
+            && encoding.as_deref() == Some(b"WinAnsiEncoding")
+        {
+            explicit.insert(0xa0, " ".to_owned());
+            explicit.insert(0xad, "-".to_owned());
+        }
         // Names are a fallback for incomplete Type 1 encodings. Retain
         // the interpreter's mapped value for ranges as well as bfchar.
         if mapped
@@ -367,6 +373,22 @@ impl Metrics {
                 .iter()
                 .any(|k| d.contains_key(k))
         });
+        // An unembedded WinAnsi Arial run can carry literal line endings
+        // at two unnamed control slots. Require an explicit replacement
+        // in ToUnicode, not a missing entry or an intentional empty string.
+        if kind == FontKind::TrueType
+            && !embedded
+            && mapped
+            && encoding.as_deref() == Some(b"WinAnsiEncoding")
+            && dict.get::<Name<'_>>(b"BaseFont").as_deref() == Some(b"Arial")
+            && let Some((_, placeholders)) = program_slots(dict)
+        {
+            for code in *b"\n\r" {
+                if placeholders[usize::from(code)] && !differences.contains_key(&u32::from(code)) {
+                    explicit.insert(u32::from(code), char::from(code).to_string());
+                }
+            }
+        }
         // A Type 1 program can supply its own encoding when the PDF
         // omits /Encoding. Use names only for verified gaps. A placeholder
         // requires independent confirmation by the embedded outline.
@@ -401,33 +423,47 @@ impl Metrics {
                 }
             }
         }
+        // A Type1C program has its own code -> glyph -> SID mapping.
+        // Use it only when the PDF has no overriding encoding.
+        if kind == FontKind::Type1
+            && !dict.contains_key(b"Encoding")
+            && math_family(&family)
+            && let Some(stream) = descriptor
+                .as_ref()
+                .filter(|d| !d.contains_key(b"FontFile"))
+                .and_then(|d| d.get::<Stream<'_>>(b"FontFile3"))
+            && stream.dict().get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type1C")
+            && let Some(coverage) = program_coverage(dict)
+            && let Ok(data) = stream.decoded_data()
+            && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
+        {
+            cff_symbols(&family, &data, &coverage, &mut explicit);
+        }
         let font_file2 = || {
             descriptor
                 .as_ref()
                 .and_then(|d| d.get::<Stream<'_>>(b"FontFile2"))
                 .and_then(|s| s.decoded_data().ok())
         };
-        let mut equations = HashMap::new();
-        let check_equations = review.is_some()
-            && kind == FontKind::CidType2
+        let mut reviewed_cids = HashMap::new();
+        let check_shapes = kind == FontKind::CidType2
             && encoding.as_deref() == Some(b"Identity-H")
-            && (matches!(
-                family.as_str(),
-                "Cambria" | "CambriaMath" | "Cambria Math" | "SymbolMT"
-            ) || family.starts_with("CIDFont+"));
+            && review
+                .as_ref()
+                .is_some_and(|page| page.needs_outlines(dict));
         if composite
-            && (mapped || check_equations)
+            && (mapped || check_shapes)
             && let Some(data) = font_file2().as_deref()
             && let Some(face) = super::alternates::face(data, &family)
         {
             if mapped {
                 explicit.extend(super::alternates::repair(dict, font, &face)?);
             }
-            if check_equations
+            if check_shapes
                 && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
                 && let Some(page) = review.as_deref_mut()
             {
-                equations = page.equations(dict, font, &face, control)?;
+                reviewed_cids = page.recover_cids(dict, font, &face, control)?;
             }
         }
         let latin_bounds = if kind == FontKind::TrueType && embedded {
@@ -528,7 +564,7 @@ impl Metrics {
             extents,
             differences,
             explicit,
-            equations,
+            reviewed_cids,
             vertical_default: font.get::<[f64; 2]>(b"DW2").unwrap_or([880., -1000.]),
             vertical_ranges,
             latin_bounds,
@@ -602,9 +638,9 @@ impl Metrics {
             .map_or([step, advance / 2., vy], |(_, _, record)| *record)
     }
 
-    pub(super) fn fill_equation(&self, code: u32, text: &mut Option<super::BfString>) {
+    pub(super) fn fill_reviewed_cid(&self, code: u32, text: &mut Option<super::BfString>) {
         if text.is_none()
-            && let Some(&scalar) = self.equations.get(&code)
+            && let Some(&scalar) = self.reviewed_cids.get(&code)
         {
             *text = Some(super::BfString::Char(scalar));
         }
@@ -782,6 +818,87 @@ fn program_slots(dict: &Dict<'_>) -> Option<Slots> {
         return None;
     }
     parse_slots(&stream.decoded_data().ok()?)
+}
+
+fn indexed_latin(family: &str, names: &HashMap<u32, String>) -> bool {
+    let mut verified = 0;
+    for (&code, name) in names {
+        if !(32..=126).contains(&code) || name == ".notdef" {
+            continue;
+        }
+        let Some(hex) = name.strip_prefix("uni0000") else {
+            return false;
+        };
+        if hex.len() != 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let expected = match family {
+            "PalatinoLinotype-Roman" => match code {
+                65..=90 => code - 62,
+                97..=122 => code + 41,
+                48..=57 => code + 294,
+                32 => 561,
+                40 | 41 => code + 467,
+                45 => 556,
+                _ => return false,
+            },
+            "MicrosoftYaHei" if code != 32 => code - 26,
+            _ => code - 29,
+        };
+        if u32::from_str_radix(hex, 16) != Ok(expected) {
+            return false;
+        }
+        verified += 1;
+    }
+    verified >= 3
+}
+
+// Type1C math subsets may leave extension pieces out of ToUnicode.
+// Ordinary Type 1 named glyphs retain their Adobe glyph-list values.
+fn cff_math_symbol(family: &str, name: &str, code: u32) -> Option<char> {
+    if matches!(
+        family.trim_end_matches(|c: char| c.is_ascii_digit()),
+        "CMEX" | "LMMathExtension10-Regular" | "txexs" | "txexas"
+    ) {
+        let stem = name.split('.').next()?;
+        return Some(match stem {
+            "bracelefttp" => '⎧',
+            "braceleftmid" => '⎨',
+            "braceleftbt" => '⎩',
+            "braceex" => '⎪',
+            "bracerighttp" => '⎫',
+            "bracerightmid" => '⎬',
+            "bracerightbt" => '⎭',
+
+            _ => return math_symbol(family, name, code),
+        });
+    }
+    math_symbol(family, name, code)
+}
+
+fn cff_symbols(family: &str, data: &[u8], covered: &[bool; 256], out: &mut HashMap<u32, String>) {
+    use skrifa::raw::ps::cff::CffFontRef;
+    let Ok(face) = CffFontRef::new_cff(data, 0, None) else {
+        return;
+    };
+    if face.is_cid() {
+        return;
+    }
+    let Some(encoding) = face.encoding() else {
+        return;
+    };
+    for code in 0..=u8::MAX {
+        if !covered[usize::from(code)]
+            && let Some(gid) = encoding.map(code)
+            && gid.to_u32() != 0
+            && let Some(sid) = encoding.charset().string_id(gid)
+            && let Some(name) = face.string(sid).and_then(|s| std::str::from_utf8(s).ok())
+            && let Some(symbol) = cff_math_symbol(family, name, u32::from(code))
+        {
+            out.entry(u32::from(code))
+                .or_insert_with(|| symbol.to_string());
+        }
+    }
 }
 
 fn math_family(family: &str) -> bool {
@@ -1217,6 +1334,29 @@ fn compute_latin_bounds(
 mod coverage_tests {
     use super::simple_coverage;
     #[test]
+    fn indexed_latin_requires_three_independent_printable_slots() {
+        let mut names = std::collections::HashMap::from([
+            (40, "uni0000000b".into()),
+            (41, "uni0000000C".into()),
+            (0, "uni00000000".into()),
+            (65, ".notdef".into()),
+        ]);
+        assert!(!super::indexed_latin("TimesNewRomanPSMT", &names));
+        names.insert(48, "uni00000013".into());
+        assert!(super::indexed_latin("TimesNewRomanPSMT", &names));
+        assert!(!super::indexed_latin("MicrosoftYaHei", &names));
+        names.insert(66, "uni00000024".into());
+        assert!(!super::indexed_latin("TimesNewRomanPSMT", &names));
+        let palatino = std::collections::HashMap::from([
+            (65, "uni00000003".into()),
+            (97, "uni0000008a".into()),
+            (45, "uni0000022c".into()),
+        ]);
+        assert!(super::indexed_latin("PalatinoLinotype-Roman", &palatino));
+        assert!(!super::indexed_latin("TimesNewRomanPSMT", &palatino));
+    }
+
+    #[test]
     fn postscript_declarations_do_not_hide_the_following_map() {
         let data=b"begincmap\r/CIDSystemInfo <<\r/Registry (Test) def\r/Ordering (Subset) def\r/Supplement 0 def\r>> def\r2 beginbfrange <02> <02> <fffd> <03> <03> <0041> endbfrange\rendcmap";
         let (occupied, placeholders) = super::parse_slots(data).unwrap();
@@ -1245,6 +1385,13 @@ mod coverage_tests {
             super::math_symbol("CMEX10", "angbracketleftoversize", 68),
             None
         );
+        assert_eq!(super::math_symbol("CMEX10", "bracelefttp", 56), None);
+        assert_eq!(
+            super::cff_math_symbol("CMEX10", "bracelefttp", 56),
+            Some('⎧')
+        );
+        assert_eq!(super::cff_math_symbol("CMEX10", "braceex", 62), Some('⎪'));
+        assert_eq!(super::cff_math_symbol("Helvetica", "bracelefttp", 56), None);
         assert_eq!(super::math_symbol("LINE10", "a24", 24), Some('╱'));
         assert_eq!(super::math_symbol("LINE10", "a24", 25), None);
         assert_eq!(super::math_symbol("LINE10", "a9", 9), None);
@@ -1281,19 +1428,19 @@ mod recovered_spacing {
     use super::{Dict, Metrics};
 
     #[test]
-    fn equation_fills_only_an_absent_character() {
+    fn outline_recovery_fills_only_an_absent_character() {
         let mut face = Metrics::read(&Dict::empty()).unwrap();
-        face.equations.insert(9, '′');
+        face.reviewed_cids.insert(9, '′');
         let mut absent = None;
-        face.fill_equation(9, &mut absent);
+        face.fill_reviewed_cid(9, &mut absent);
         assert!(matches!(absent, Some(BfString::Char('′'))));
         for ch in ['A', ' ', '\u{fffd}'] {
             let mut mapped = Some(BfString::Char(ch));
-            face.fill_equation(9, &mut mapped);
+            face.fill_reviewed_cid(9, &mut mapped);
             assert!(matches!(mapped,Some(BfString::Char(value)) if value==ch));
         }
         let mut empty = Some(BfString::String(String::new()));
-        face.fill_equation(9, &mut empty);
+        face.fill_reviewed_cid(9, &mut empty);
         assert!(matches!(empty,Some(BfString::String(s)) if s.is_empty()));
     }
 

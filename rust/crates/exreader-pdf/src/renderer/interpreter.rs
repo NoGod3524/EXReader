@@ -151,6 +151,7 @@ pub(crate) fn interpret_page(
         control: options.control,
         font_checks: &mut font_checks,
         vertical_metrics: HashMap::new(),
+        host_hints: None,
         visiting_forms: HashSet::new(),
         visiting_type3: HashSet::new(),
         visiting_patterns: HashSet::new(),
@@ -469,6 +470,7 @@ struct SharedEnv<'a, 'doc> {
     control: Option<&'a Control<'a>>,
     font_checks: &'a mut HashMap<ObjectIdentifier, Result<()>>,
     vertical_metrics: HashMap<ObjectIdentifier, Arc<Metrics>>,
+    host_hints: Option<glyph_metrics::HostHints>,
     visiting_forms: HashSet<ObjectIdentifier>,
     visiting_type3: HashSet<(ObjectIdentifier, Vec<u8>)>,
     visiting_patterns: HashSet<ObjectIdentifier>,
@@ -1666,6 +1668,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                     },
                     self.env.control,
                 )?;
+                // A soft mask is consumed inside its defining clip. Later
+                // clips can only narrow it until the saved state is restored.
+                // Restrict procedural sampling, not allocation or coverage:
+                // applying the parent alpha here would clip the edges twice.
+                canvas.mask_viewport = self.device.mask_viewport();
                 if let Some(inks) = bc_inks {
                     begin_ink_backdrop(&mut canvas, form_dict, self.state.ctm, (w, h), inks)?;
                 }
@@ -1902,6 +1909,9 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         )?;
         let gray = self.group_cs == GroupSpace::Gray;
         let mut sampler = shading.sampler(self.state.ctm, gray, false, self.env.budget)?;
+        if self.env.native_reader {
+            sampler.prepare_radial(self.device.image_space())?;
+        }
         self.device
             .paint(&mut sampler, self.state.ctm, self.state.fill_alpha)
     }
@@ -2769,6 +2779,27 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             && skew_y == 0.
             && (1.0..=96.).contains(&em_x)
             && (1.0..=96.).contains(&em_y);
+        // The direct glyph mask accepts only opaque DeviceGray/DeviceRGB.
+        // In particular, CMYK text uses its original outline and PDF pen.
+        let mask = matches!(
+            self.state.fill_cs,
+            ColorSpace::DeviceGray | ColorSpace::DeviceRGB
+        ) && self.state.fill_alpha.to_bits() == 1.0_f64.to_bits()
+            && self.state.blend_mode == PdfBlendMode::Normal
+            && self.state.fill_pattern.is_none()
+            && !self.state.has_soft_mask;
+        let mut hints = if raster && mask {
+            glyph_metrics::HostHints::select(&mut self.env.host_hints, &face, &bytes, index, &name)
+        } else {
+            None
+        };
+        let outline_only = raster && !mask && glyph_metrics::HostHints::is_sans(&name);
+        run.outline_only = outline_only;
+        let design_em = if outline_only && bold {
+            f64::from(face.metrics(Size::unscaled(), location).units_per_em)
+        } else {
+            0.
+        };
         let mut scratch = Vec::new();
         for (i, glyph) in run.glyphs.iter_mut().enumerate() {
             if i.is_multiple_of(256) {
@@ -2778,9 +2809,23 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 .advance_width(skrifa::GlyphId::new(glyph.glyph_id))
                 .map_or(0., f64::from);
             let fractional = times.as_ref().filter(|_| glyph.glyph_id != 0);
-            let fit = if (explicit || fractional.is_some()) && natural > 0. && glyph.advance > 0. {
+            let hinted =
+                hints.is_some() && glyph.glyph_id != 0 && !glyph.outline.elements().is_empty();
+            let fit = if (explicit || fractional.is_some() || hinted)
+                && natural > 0.
+                && glyph.advance > 0.
+            {
                 let ratio = glyph.advance / natural;
-                if fractional.is_some() && (!explicit || (0.5..=2.).contains(&ratio)) {
+                if outline_only {
+                    ratio
+                } else if hinted {
+                    if explicit && (ratio < 0.5 || (natural - glyph.advance) * em_x / 1000. < 0.25)
+                    {
+                        1.
+                    } else {
+                        ratio
+                    }
+                } else if fractional.is_some() && (!explicit || (0.5..=2.).contains(&ratio)) {
                     ratio
                 } else if fractional.is_some() {
                     1.
@@ -2791,6 +2836,28 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 1.
             };
             let fit_mask = raster && fractional.is_some() && (1.0..=256.).contains(&(em_x * fit));
+            let mut gridded = false;
+            if hinted
+                && (1.0..=256.).contains(&(em_x * fit))
+                && let Some(hints) = hints.as_mut()
+            {
+                self.device
+                    .charge_work(glyph.outline.elements().len().saturating_mul(4))?;
+                if let Some(outline) = hints.draw(&face, glyph.glyph_id, em_y) {
+                    glyph.outline = outline;
+                    if bold {
+                        strengthen_stems(
+                            &mut glyph.outline,
+                            &mut scratch,
+                            em_x,
+                            em_y,
+                            true,
+                            self.env.control,
+                        )?;
+                    }
+                    gridded = true;
+                }
+            }
             if let Some(adjust) = fractional {
                 if fit_mask && attrs.weight.value() < 600. {
                     self.device
@@ -2811,11 +2878,29 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             let mut m = glyph.transform.as_coeffs();
             m[0] = factor * ts.tm[0] * fit;
             m[1] = factor * ts.tm[1] * fit;
-            if italic {
+            if italic && gridded {
+                // Oblique the ink before snapping the upright pen.
+                glyph.outline =
+                    Affine::new([1., 0., 0.21256 * em_y / em_x, 1., 0., 0.]) * &glyph.outline;
+            } else if italic {
                 m[2] += m[0] * 0.21256;
                 m[3] += m[1] * 0.21256;
             }
-            if bold && !fit_mask {
+            if design_em > 0. {
+                // A vector substitute is emboldened in design units before
+                // applying the PDF advance fit and any synthetic shear.
+                self.device
+                    .charge_work(glyph.outline.elements().len().saturating_mul(3))?;
+                let strength = (design_em / 24.).floor();
+                offset_stems(
+                    &mut glyph.outline,
+                    &mut scratch,
+                    [design_em / 1000.; 2],
+                    [strength; 2],
+                    true,
+                    self.env.control,
+                )?;
+            } else if bold && !fit_mask && !gridded {
                 // A small horizontal expansion approximates synthetic emboldening
                 // without changing the text advance or stroking through counters.
                 let extra = Affine::translate((1000. / 24., 0.)) * &glyph.outline;
@@ -2971,6 +3056,14 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         // Embedded Type1C programs use display coverage even though the
         // outlines come from the document. Preserve their actual pen for
         // vector consumers and apply raster-only phase fitting in the device.
+        let type1 = self.env.native_reader
+            && !substitute
+            && !clip_flag
+            && !collector.vertical
+            && font_dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type1")
+            && font_dict
+                .get::<Dict<'_>>(b"FontDescriptor")
+                .is_some_and(|d| d.contains_key(b"FontFile"));
         let type1c = self.env.native_reader
             && !substitute
             && !clip_flag
@@ -2989,6 +3082,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             // Outlines stay in glyph space, the pen in the style is user space.
             let mut m = mul_matrix(self.state.ctm, glyph.transform.as_coeffs());
             if substitute
+                && !collector.outline_only
                 && (!collector.fractional || glyph.glyph_id == 0)
                 && m[1] == 0.0
                 && m[2] == 0.0
@@ -2999,12 +3093,23 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 m[5] = m[5].round();
             }
             if let Some((ref style, inks)) = style_and_inks {
-                if substitute {
+                if collector.outline_only
+                    || ((type1c || type1)
+                        && self.device.raster_text()
+                        && !matches!(
+                            self.state.fill_cs,
+                            ColorSpace::DeviceGray | ColorSpace::DeviceRGB
+                        ))
+                {
+                    self.device.glyph_outline(outline, m, style, inks)?;
+                } else if substitute {
                     self.device.substitute_glyph(outline, m, style, inks)?;
                 } else if self.env.native_reader && !clip_flag {
                     let simple = !font_dict.contains_key(b"DescendantFonts") && glyph.code < 256;
                     if type1c && !collector.vertical {
                         self.device.type1c_glyph(outline, m, style, inks, simple)?;
+                    } else if type1 {
+                        self.device.type1_glyph(outline, m, style, inks, simple)?;
                     } else {
                         self.device
                             .embedded_glyph(outline, m, style, inks, simple)?;
@@ -3131,7 +3236,6 @@ fn strengthen_stems(
     bold: bool,
     control: Option<&Control<'_>>,
 ) -> Result<()> {
-    use hayro_interpret::kurbo::PathEl;
     let sx = (em_x * 64.).round() / 1000.;
     let sy = (em_y * 64.).round() / 1000.;
     let strong = em_y.round().min(12.);
@@ -3140,6 +3244,18 @@ fn strengthen_stems(
     } else {
         (strong, (strong / 2.).floor())
     };
+    offset_stems(path, points, [sx, sy], [dx, dy], bold, control)
+}
+
+fn offset_stems(
+    path: &mut BezPath,
+    points: &mut Vec<Point>,
+    [sx, sy]: [f64; 2],
+    [dx, dy]: [f64; 2],
+    bold: bool,
+    control: Option<&Control<'_>>,
+) -> Result<()> {
+    use hayro_interpret::kurbo::PathEl;
     let rx = (dx / 2.).floor();
     let ry = (dy / 2.).floor();
     let sign = path.area().signum();
@@ -3241,6 +3357,7 @@ struct GlyphOutlineCollector {
     glyphs: Vec<ShownGlyph>,
     vertical: bool,
     fractional: bool,
+    outline_only: bool,
 }
 
 impl<'a> HayroDevice<'a> for GlyphOutlineCollector {

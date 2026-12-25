@@ -147,3 +147,79 @@ fn small_text_keeps_fractional_ink_in_vector_and_tiled_outputs() {
     assert_eq!(rotated.pixel_rgba(38, 40).unwrap()[0], 0);
     assert_eq!(rotated.pixel_rgba(40, 40).unwrap()[0], 255);
 }
+
+#[test]
+fn upright_sans_masks_use_quarter_size_and_snap_the_pen_before_shear() {
+    // 23.4px rounds to a 23.5px vertical size. The C reference places
+    // the top edge in row 98 with red=174, or row 97 with red=180 for bold.
+    let options = RenderOptions::default();
+    for (name, top, edge) in [
+        ("ArialMT", 98, 174u8),
+        ("Helvetica", 98, 174),
+        ("Arial-ItalicMT", 98, 174),
+        ("Arial-BoldMT", 97, 180),
+    ] {
+        let doc = document(name, 'a', host(8, false), "0.234 0 0 0.234 0 0 cm ");
+        let image = doc.render(0, 1., &options, None).unwrap();
+        let red = |y| image.pixel_rgba(7, y).unwrap()[0];
+        assert_eq!(red(top - 1), 255, "{name}");
+        assert!(red(top).abs_diff(edge) <= 2, "{name}: {}", red(top));
+        assert_eq!(red(top + 1), 0, "{name}");
+        let text = doc.load_text(0, None).unwrap();
+        let quad = text.regions()[0].quad;
+        assert!((quad[2] - quad[0] - 14.625).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn cmyk_sans_follows_the_pdf_outline_and_declared_width() {
+    use exreader_core::fixed::TileRect;
+    let doc = document(
+        "Helvetica",
+        'a',
+        host(8, false),
+        "0.234 0 0 0.234 0 0 cm 0 0 0 1 k ",
+    );
+    let options = RenderOptions::default();
+    let full = doc.render(0, 1., &options, None).unwrap();
+    // The raw unhinted outline spans x=2.36..14.06 and y=98.88..117.6.
+    // The mask would keep its natural width and end near column 11.
+    assert_eq!(full.pixel_rgba(7, 98).unwrap()[0], 255);
+    assert!(full.pixel_rgba(13, 100).unwrap()[0] < 32);
+    assert_eq!(full.pixel_rgba(15, 100).unwrap()[0], 255);
+    let rect = TileRect {
+        x: 4,
+        y: 94,
+        width: 13,
+        height: 25,
+    };
+    let tile = doc.render_tile(0, 1., rect, &options, None).unwrap();
+    for y in 0..rect.height {
+        for x in 0..rect.width {
+            assert_eq!(
+                tile.pixel_rgba(x, y),
+                full.pixel_rgba(x + rect.x, y + rect.y)
+            );
+        }
+    }
+}
+
+#[test]
+fn cmyk_sans_bold_full_em_expands_both_axes_before_fitting() {
+    let doc = document(
+        "Helvetica-Bold",
+        'a',
+        host(8, false),
+        "0.234 0 0 0.234 0 0 cm 0 0 0 1 k ",
+    );
+    let image = doc.render(0, 1., &RenderOptions::default(), None).unwrap();
+    // The 1000-unit face adds 40 units upward and to the right. With
+    // a 625/500 width fit, the right edge reaches x=15.2334.
+    assert!(image.pixel_rgba(7, 98).unwrap()[0] < 32);
+    assert_eq!(image.pixel_rgba(7, 97).unwrap()[0], 255);
+    let interior = image.pixel_rgba(7, 100).unwrap()[0];
+    let edge = image.pixel_rgba(15, 100).unwrap()[0];
+    let expected = 255. - f64::from(255 - interior) * 0.2334;
+    assert!((f64::from(edge) - expected).abs() <= 1.);
+    assert_eq!(image.pixel_rgba(16, 100).unwrap()[0], 255);
+}

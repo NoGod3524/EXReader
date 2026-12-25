@@ -484,7 +484,7 @@ pub(crate) struct CssWorkspace {
     limit: usize,
     used: usize,
     pub(crate) peak: usize,
-    apply_media: bool,
+    standalone_css: bool,
 }
 impl CssWorkspace {
     pub(crate) fn new(limit: usize) -> Self {
@@ -492,7 +492,7 @@ impl CssWorkspace {
             limit,
             used: 0,
             peak: 0,
-            apply_media: false,
+            standalone_css: false,
         }
     }
     fn scratch(&mut self, n: usize) -> Result<()> {
@@ -551,7 +551,7 @@ impl StyleSheet {
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
         let mut work = CssWorkspace::new(usize::MAX);
-        work.apply_media = true;
+        work.standalone_css = true;
         Self::compute_limited(
             doc,
             font_size,
@@ -699,6 +699,12 @@ impl StyleSheet {
             }
             let parent_style = doc.nodes()[i].parent.map_or(&root_style, |p| &styles[p]);
             let mut st = ComputedStyle::inherit_from(parent_style);
+            if !work.standalone_css {
+                // The SDK starts with a 3px width and no border style.
+                for border in &mut st.borders {
+                    border.width = 3.;
+                }
+            }
             apply_ua_defaults(doc, i, paragraph_spacing, &mut st);
 
             // Apply HTML dir/lang attributes before CSS cascade.
@@ -762,6 +768,7 @@ impl StyleSheet {
                         &decl.value,
                         parent_fs,
                         root_fs,
+                        work.standalone_css,
                     );
                 }
             }
@@ -774,6 +781,7 @@ impl StyleSheet {
                         &decl.value,
                         parent_fs,
                         root_fs,
+                        work.standalone_css,
                     );
                 }
             }
@@ -785,6 +793,9 @@ impl StyleSheet {
             st.underline |= parent_style.underline;
             st.strike |= parent_style.strike;
             for side in 0..4 {
+                if !work.standalone_css && st.borders[side].style == BorderStyle::None {
+                    st.borders[side].width = 0.;
+                }
                 if !st.border_color_set[side] {
                     st.borders[side].color = st.color;
                 }
@@ -1129,7 +1140,7 @@ fn parse_stylesheet(
                     work,
                     depth + 1,
                 )?;
-                if !work.apply_media {
+                if !work.standalone_css {
                     rules.truncate(prior.0);
                     font_rules.truncate(prior.1);
                     *order = prior.2;
@@ -1601,8 +1612,19 @@ fn apply_declaration(
     val: &str,
     parent_fs: f32,
     root_fs: f32,
+    standalone_css: bool,
 ) {
     let low = val.trim().to_ascii_lowercase();
+    // The SDK accepts lengths for border widths. An unsupported keyword
+    // invalidates the entire declaration, leaving earlier winners in place.
+    if !standalone_css
+        && prop.starts_with("border")
+        && low
+            .split_ascii_whitespace()
+            .any(|t| matches!(t, "thin" | "medium" | "thick"))
+    {
+        return;
+    }
     match prop {
         "font-size" => {
             if let Some(px) = parse_font_size(&low, parent_fs, root_fs) {
@@ -1752,7 +1774,7 @@ fn apply_declaration(
         ),
         "border" => {
             let Some((side, has_color)) =
-                parse_border_shorthand(&low, st.font_size, root_fs, st.color)
+                parse_border_shorthand(&low, st.font_size, root_fs, st.color, standalone_css)
             else {
                 return;
             };
@@ -1761,7 +1783,7 @@ fn apply_declaration(
         }
         "border-top" => {
             let Some((side, has_color)) =
-                parse_border_shorthand(&low, st.font_size, root_fs, st.color)
+                parse_border_shorthand(&low, st.font_size, root_fs, st.color, standalone_css)
             else {
                 return;
             };
@@ -1770,7 +1792,7 @@ fn apply_declaration(
         }
         "border-right" => {
             let Some((side, has_color)) =
-                parse_border_shorthand(&low, st.font_size, root_fs, st.color)
+                parse_border_shorthand(&low, st.font_size, root_fs, st.color, standalone_css)
             else {
                 return;
             };
@@ -1779,7 +1801,7 @@ fn apply_declaration(
         }
         "border-bottom" => {
             let Some((side, has_color)) =
-                parse_border_shorthand(&low, st.font_size, root_fs, st.color)
+                parse_border_shorthand(&low, st.font_size, root_fs, st.color, standalone_css)
             else {
                 return;
             };
@@ -1788,7 +1810,7 @@ fn apply_declaration(
         }
         "border-left" => {
             let Some((side, has_color)) =
-                parse_border_shorthand(&low, st.font_size, root_fs, st.color)
+                parse_border_shorthand(&low, st.font_size, root_fs, st.color, standalone_css)
             else {
                 return;
             };
@@ -2360,6 +2382,7 @@ fn parse_border_shorthand(
     em: f32,
     rem: f32,
     default_color: u32,
+    standalone_css: bool,
 ) -> Option<(BorderSide, bool)> {
     let mut out = BorderSide {
         width: 0.0,
@@ -2381,7 +2404,9 @@ fn parse_border_shorthand(
             return None;
         }
     }
-    if !matches!(out.style, BorderStyle::None | BorderStyle::Hidden) && !has_width {
+    if !has_width && !standalone_css {
+        out.width = 3.;
+    } else if !matches!(out.style, BorderStyle::None | BorderStyle::Hidden) && !has_width {
         out.width = 2.0;
     }
     Some((out, has_color))

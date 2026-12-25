@@ -930,40 +930,39 @@ fn has_pdf_header(data: &[u8]) -> bool {
     window.windows(5).any(|w| w == b"%PDF-")
 }
 
+// Accumulate PDF decimals left to right as in the native reader.
+// A single division by 10^n can differ by one ulp at a pixel or word boundary.
+fn decimal(raw: &[u8]) -> Option<f64> {
+    let (negative, digits) = match raw {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        _ => (false, raw),
+    };
+    let mut value = 0.;
+    let mut fraction = None;
+    let mut count = 0;
+    for &byte in digits {
+        if byte == b'.' && fraction.is_none() {
+            fraction = Some(0.1);
+            continue;
+        }
+        if !byte.is_ascii_digit() || count >= 32 {
+            return None;
+        }
+        count += 1;
+        let digit = f64::from(byte - b'0');
+        if let Some(place) = fraction {
+            value += digit * place;
+            fraction = Some(place * 0.1);
+        } else {
+            value = value * 10. + digit;
+        }
+    }
+    (count > 0).then_some(if negative { -value } else { value })
+}
+
 fn extract_page_geometry(page: &hayro_syntax::page::Page<'_>) -> Result<PageGeometry> {
     use hayro_syntax::object::{Array, Dict};
-
-    // The native page-size calculation accumulates decimal places from
-    // left to right. A single division by 10^n can differ by an ulp and
-    // change the final pixel count at an exact integral scale boundary.
-    fn decimal(raw: &[u8]) -> Option<f64> {
-        let (negative, digits) = match raw {
-            [b'-', rest @ ..] => (true, rest),
-            [b'+', rest @ ..] => (false, rest),
-            _ => (false, raw),
-        };
-        let mut value = 0.;
-        let mut fraction = None;
-        let mut count = 0;
-        for &byte in digits {
-            if byte == b'.' && fraction.is_none() {
-                fraction = Some(0.1);
-                continue;
-            }
-            if !byte.is_ascii_digit() || count >= 32 {
-                return None;
-            }
-            count += 1;
-            let digit = f64::from(byte - b'0');
-            if let Some(place) = fraction {
-                value += digit * place;
-                fraction = Some(place * 0.1);
-            } else {
-                value = value * 10. + digit;
-            }
-        }
-        (count > 0).then_some(if negative { -value } else { value })
-    }
 
     fn read_box(dict: &Dict<'_>, key: &[u8]) -> Option<[f64; 4]> {
         // Resolve the actual PDF objects first, including indirect arrays.

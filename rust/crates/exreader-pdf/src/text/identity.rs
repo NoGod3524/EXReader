@@ -248,7 +248,10 @@ fn cff_outline(face: &CffFontRef<'_>, cid: u16) -> Option<Outline> {
 // Both independent anchors must exist in the embedded subset.
 use super::{Dict, Name, Object, Stream};
 use hayro_interpret::hayro_cmap::{BfString, CMap, CMapName, load_embedded};
-use skrifa::raw::{TableProvider, tables::glyf::Glyph};
+use skrifa::raw::{
+    TableProvider,
+    tables::glyf::{Anchor, Component, CompositeGlyphFlags, Glyph, Transform},
+};
 
 #[path = "identity_data.rs"]
 mod data;
@@ -461,15 +464,45 @@ fn has_order(parent: &Dict<'_>, child: &Dict<'_>, ordering: &[u8]) -> bool {
         && matches!(info.get::<Object<'_>>(b"Ordering"),Some(Object::String(v)) if v.as_bytes()==ordering)
 }
 
+// A single untransformed component can reuse another outline with a
+// different advance. Require an explicit zero displacement and keep the
+// enclosing glyph's own metrics. Never follow nested component graphs.
+fn simple_alias(component: &Component) -> Option<GlyphId> {
+    let allowed = CompositeGlyphFlags::ARGS_ARE_XY_VALUES
+        | CompositeGlyphFlags::ARG_1_AND_2_ARE_WORDS
+        | CompositeGlyphFlags::ROUND_XY_TO_GRID;
+    (matches!(component.anchor, Anchor::Offset { x: 0, y: 0 })
+        && component.transform == Transform::default()
+        && component.glyph.to_u32() != 0
+        && allowed.contains(component.flags)
+        && component
+            .flags
+            .contains(CompositeGlyphFlags::ARGS_ARE_XY_VALUES))
+    .then_some(component.glyph)
+}
+
 fn truetype_outlines<'a>(
     face: &skrifa::FontRef<'a>,
+    allow_alias: bool,
 ) -> Option<impl Fn(u16) -> Option<Outline> + use<'a>> {
     let loca = face.loca(None).ok()?;
     let glyf = face.glyf().ok()?;
     let metrics = face.hmtx().ok();
     Some(move |cid: u16| {
-        let Glyph::Simple(glyph) = loca.get_glyf(GlyphId::new(u32::from(cid)), &glyf).ok()?? else {
-            return None;
+        let id = GlyphId::new(u32::from(cid));
+        let glyph = match loca.get_glyf(id, &glyf).ok()?? {
+            Glyph::Simple(glyph) => glyph,
+            Glyph::Composite(composite) if allow_alias => {
+                let other = simple_alias(&composite.components().next()?)?;
+                if other == id {
+                    return None;
+                }
+                let Glyph::Simple(simple) = loca.get_glyf(other, &glyf).ok()?? else {
+                    return None;
+                };
+                simple
+            }
+            Glyph::Composite(_) => return None,
         };
         let mut shape = Outline {
             endpoints: glyph
@@ -502,6 +535,52 @@ fn truetype_outlines<'a>(
     })
 }
 
+// These faces have an established space slot. An empty loca range is
+// positive evidence; a corrupt, absent or out-of-range record is not.
+fn checked_space(face: &skrifa::FontRef<'_>, family: &str, cid: u16, gid: u16) -> Option<char> {
+    if cid != gid || !matches!(cid, 1 | 3 | 4 | 16_076) || gid >= face.maxp().ok()?.num_glyphs() {
+        return None;
+    }
+    let em = face.head().ok()?.units_per_em();
+    let id = GlyphId::new(u32::from(gid));
+    let width = face.hmtx().ok()?.advance(id)?;
+    if !space_metrics(family, cid, em, width) {
+        return None;
+    }
+    let outline = face
+        .loca(None)
+        .ok()?
+        .get_glyf(id, &face.glyf().ok()?)
+        .ok()?;
+    outline.is_none().then_some(' ')
+}
+fn space_metrics(family: &str, cid: u16, em: u16, width: u16) -> bool {
+    matches!(
+        (family, cid, em, width),
+        ("Meiryo", 1, 2048, 696)
+            | (
+                "TimesNewRomanPSMT" | "TimesNewRomanPS-BoldMT" | "SymbolMT",
+                3,
+                2048,
+                512
+            )
+            | (
+                "ArialMT" | "Arial-BoldMT" | "AlbanyAMT" | "AlbanyAMT,Bold",
+                3,
+                2048,
+                569
+            )
+            | ("Calibri", 3, 2048, 463)
+            | ("Tahoma", 3, 2048, 640)
+            | ("MT-Extra", 3, 1000, 310)
+    ) || (cid == 4
+        && em == 1000
+        && width == 277
+        && family.starts_with("Z@R")
+        && family.contains(".tmp"))
+        || (cid == 16_076 && em == 256 && width == 78 && family.starts_with("lroSVbN"))
+}
+
 fn equation(records: &[equation_data::Record], gid: u16, outline: &Outline) -> Option<char> {
     let index = records.binary_search_by_key(&gid, |record| record.0).ok()?;
     let (_, width, scalar, key) = records[index];
@@ -512,10 +591,24 @@ fn equation(records: &[equation_data::Record], gid: u16, outline: &Outline) -> O
 }
 
 impl Review {
-    /// Verify only horizontal Identity codes for a known embedded equation face.
+    pub(super) fn needs_outlines(&self, parent: &Dict<'_>) -> bool {
+        // A Japanese profile checks its own two anchors and reviews only
+        // the unassigned slots; do not decode or charge the same font twice.
+        !self.codes.is_empty()
+            && parent
+                .get::<Name<'_>>(b"BaseFont")
+                .as_deref()
+                .and_then(family_name)
+                .is_some_and(|name| {
+                    !name.is_empty() && !SIGNATURES.iter().any(|s| s.matches(name, false))
+                })
+    }
+
+    /// Verify unscaled horizontal Identity shapes before using CID-specific
+    /// equation data. Only the latter is tied to a 2048-unit equation font.
     /// A partial ToUnicode map may have holes. At emission, a mapped character
     /// (even an explicit replacement character) always wins over this table.
-    pub(super) fn equations(
+    pub(super) fn recover_cids(
         &mut self,
         parent: &Dict<'_>,
         child: &Dict<'_>,
@@ -527,7 +620,6 @@ impl Review {
         if self.codes.is_empty()
             || parent.get::<Name<'_>>(b"Encoding").as_deref() != Some(b"Identity-H")
             || child.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"CIDFontType2")
-            || !face.head().is_ok_and(|head| head.units_per_em() == 2048)
         {
             return Ok(results);
         }
@@ -542,11 +634,14 @@ impl Review {
                 .map(|n| n.to_string());
             family = program_name.as_deref();
         }
-        let records = match family {
-            Some("Cambria" | "CambriaMath" | "Cambria Math") => equation_data::CAMBRIA,
-            Some("SymbolMT") => equation_data::SYMBOL,
-            _ => return Ok(results),
-        };
+        let records: &[equation_data::Record] =
+            match (family, face.head().ok().map(|head| head.units_per_em())) {
+                (Some("Cambria" | "CambriaMath" | "Cambria Math"), Some(2048)) => {
+                    equation_data::CAMBRIA
+                }
+                (Some("SymbolMT"), Some(2048)) => equation_data::SYMBOL,
+                _ => &[],
+            };
         let map = match child.get::<Object<'_>>(b"CIDToGIDMap") {
             None if !child.contains_key(b"CIDToGIDMap") => None,
             Some(Object::Name(name)) if name.as_ref() == b"Identity" => None,
@@ -558,7 +653,7 @@ impl Review {
             },
             _ => return Ok(results),
         };
-        let Some(load) = truetype_outlines(face) else {
+        let Some(load) = truetype_outlines(face, true) else {
             return Ok(results);
         };
         for &cid in &self.codes {
@@ -579,6 +674,10 @@ impl Review {
                 cid
             };
             if gid == 0 {
+                continue;
+            }
+            if let Some(space) = checked_space(face, declared.unwrap_or_default(), cid, gid) {
+                results.insert(u32::from(cid), space);
                 continue;
             }
             let Some(shape) = load(gid) else { continue };
@@ -631,7 +730,7 @@ pub(super) fn identify(
         Some(review.inspect(profile, results, control, load))
     } else {
         let face = super::alternates::face(&bytes, family)?;
-        let load = truetype_outlines(&face)?;
+        let load = truetype_outlines(&face, false)?;
         let profile = recognize(family, false, |cid| load(cid)?.hash())?;
         Some(review.inspect(profile, results, control, load))
     }
@@ -640,6 +739,34 @@ pub(super) fn identify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_aliases_require_a_single_stationary_component() {
+        let mut component = Component {
+            glyph: GlyphId::new(42),
+            flags: CompositeGlyphFlags::ARGS_ARE_XY_VALUES,
+            anchor: Anchor::Offset { x: 0, y: 0 },
+            transform: Transform::default(),
+        };
+        assert_eq!(simple_alias(&component), Some(component.glyph));
+        component.flags |= CompositeGlyphFlags::MORE_COMPONENTS;
+        assert!(simple_alias(&component).is_none());
+        component.flags =
+            CompositeGlyphFlags::ARGS_ARE_XY_VALUES | CompositeGlyphFlags::USE_MY_METRICS;
+        assert!(simple_alias(&component).is_none());
+        component.flags = CompositeGlyphFlags::ARGS_ARE_XY_VALUES;
+        component.anchor = Anchor::Offset { x: 0, y: 1 };
+        assert!(simple_alias(&component).is_none());
+    }
+
+    #[test]
+    fn a_space_slot_needs_the_declared_family_units_and_advance() {
+        assert!(space_metrics("SymbolMT", 3, 2048, 512));
+        assert!(!space_metrics("SymbolMT", 4, 2048, 512));
+        assert!(!space_metrics("SymbolMT", 3, 2048, 513));
+        assert!(!space_metrics("SymbolMT", 3, 1000, 512));
+        assert!(!space_metrics("Symbol", 3, 2048, 512));
+    }
 
     #[test]
     fn a_reviewed_equation_requires_family_width_and_fingerprint() {
