@@ -60,12 +60,6 @@ impl OcgViewState {
         self.groups.is_empty()
     }
 
-    pub(crate) fn matches_initial(&self) -> bool {
-        self.groups
-            .iter()
-            .all(|group| group.visible == group.initial)
-    }
-
     pub(crate) fn group_visible_by_object(&self, object_number: u32) -> Option<bool> {
         if object_number == 0 {
             return None;
@@ -617,7 +611,14 @@ pub(crate) fn evaluate_oc_dict(
     }
     check_cancelled(control)?;
     if let Some(ve_raw) = dict.get(b"VE").cloned() {
-        return Ok(Some(evaluate_ve(doc, view, &ve_raw, depth + 1, control)?));
+        let ve_resolved = doc.resolve(&ve_raw)?;
+        if !ve_resolved.is_null() {
+            let mut steps = 0usize;
+            let mut path = Vec::new();
+            return Ok(Some(evaluate_ve(
+                doc, view, &ve_raw, depth, &mut steps, &mut path, control,
+            )?));
+        }
     }
     if let Some(object_number) = EditDocument::reference_id(raw).map(|(id, _)| id)
         && let Some(visible) = view.group_visible_by_object(object_number)
@@ -703,7 +704,9 @@ fn hayro_eval_oc_object(
     {
         return Ok(visible);
     }
-    if let Some(ve) = dict.get::<Object<'_>>(b"VE") {
+    if let Some(ve) = dict.get::<Object<'_>>(b"VE")
+        && !matches!(ve, Object::Null(_))
+    {
         return hayro_eval_ve_object(xref, view, &ve, depth + 1);
     }
     if let Some(ocgs) = dict.get::<Object<'_>>(b"OCGs") {
@@ -820,159 +823,157 @@ fn evaluate_ve(
     view: &OcgViewState,
     raw: &PdfValue,
     depth: usize,
+    steps: &mut usize,
+    path: &mut Vec<u32>,
     control: Option<&Control<'_>>,
 ) -> Result<bool> {
-    if depth >= 64 {
+    if depth >= MAX_DEPTH {
         return Err(Error::limit("PDF optional content expression depth"));
     }
     check_cancelled(control)?;
-    let resolved = doc.resolve(raw)?;
-    if let Some(id) = EditDocument::reference_id(raw).map(|(id, _)| id)
-        && let Some(visible) = view.group_visible_by_object(id)
+    let obj_id = EditDocument::reference_id(raw).map(|(id, _)| id);
+    if let Some(id) = obj_id
+        && path.contains(&id)
     {
-        return Ok(visible);
+        return Err(Error::format("Cyclic PDF visibility expression"));
     }
-    let Some(items) = resolved.as_array() else {
-        return Ok(true);
-    };
-    let Some(operator) = items.first().and_then(PdfValue::as_name) else {
-        return Ok(false);
-    };
+    let resolved = doc.resolve(raw)?;
+    let items = resolved
+        .as_array()
+        .ok_or_else(|| Error::format("PDF visibility expression must be an array"))?;
+    if items.len() < 2 {
+        return Err(Error::format("Empty PDF visibility expression"));
+    }
+    let operator = items[0]
+        .as_name()
+        .ok_or_else(|| Error::format("PDF visibility expression lacks operator"))?;
     let members = &items[1..];
+    if members.len() > MAX_ENTRIES {
+        return Err(Error::limit("PDF visibility expression operand limit"));
+    }
     match operator {
-        b"And" => {
-            for member in members {
-                if !evaluate_ve(doc, view, member, depth + 1, control)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        b"Or" => {
-            for member in members {
-                if evaluate_ve(doc, view, member, depth + 1, control)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
+        b"And" | b"Or" => {}
         b"Not" => {
-            let Some(member) = members.first() else {
-                return Ok(false);
-            };
-            Ok(!evaluate_ve(doc, view, member, depth + 1, control)?)
+            if members.len() != 1 {
+                return Err(Error::format("PDF visibility Not requires one operand"));
+            }
         }
-        _ => Ok(true),
+        _ => return Err(Error::format("Unknown PDF visibility expression operator")),
+    }
+    if let Some(id) = obj_id {
+        path.push(id);
+    }
+    let mut values = Vec::with_capacity(members.len());
+    let result = (|| -> Result<()> {
+        for member in members {
+            *steps += 1;
+            if *steps > MAX_ENTRIES {
+                return Err(Error::limit("PDF visibility expression operand limit"));
+            }
+            if (*steps).is_multiple_of(256) {
+                check_cancelled(control)?;
+            }
+            if let Some((mid, _)) = EditDocument::reference_id(member) {
+                if path.contains(&mid) {
+                    return Err(Error::format("Cyclic PDF visibility expression"));
+                }
+                if let Some(visible) = view.group_visible_by_object(mid) {
+                    values.push(visible);
+                    continue;
+                }
+                let target = doc.resolve(member)?;
+                match &target.kind {
+                    PdfKind::Array(_) => {
+                        values.push(evaluate_ve(
+                            doc,
+                            view,
+                            member,
+                            depth + 1,
+                            steps,
+                            path,
+                            control,
+                        )?);
+                    }
+                    PdfKind::Dict(d)
+                        if d.get(b"Type").and_then(PdfValue::as_name) == Some(b"OCG") =>
+                    {
+                        values.push(true);
+                    }
+                    _ => {
+                        return Err(Error::format("Invalid PDF visibility expression operand"));
+                    }
+                }
+            } else if member.as_array().is_some() {
+                values.push(evaluate_ve(
+                    doc,
+                    view,
+                    member,
+                    depth + 1,
+                    steps,
+                    path,
+                    control,
+                )?);
+            } else {
+                return Err(Error::format("Invalid PDF visibility expression operand"));
+            }
+        }
+        Ok(())
+    })();
+    if obj_id.is_some() {
+        path.pop();
+    }
+    result?;
+    match operator {
+        b"And" => Ok(values.iter().all(|&v| v)),
+        b"Or" => Ok(values.iter().any(|&v| v)),
+        b"Not" => Ok(!values[0]),
+        _ => unreachable!(),
     }
 }
 
-/// Build an incremental copy of `data` whose `/OCProperties /D` reflects
-/// `view` and whose page annotation lists hide invisible `/OC` entries.
+/// Compose one transient view. The source bytes and exported revisions remain unchanged.
 pub(crate) fn build_view_pdf(
     data: &[u8],
     view: &OcgViewState,
+    params: crate::appearance::View<'_>,
     control: Option<&Control<'_>>,
 ) -> Result<Vec<u8>> {
     let mut doc = EditDocument::open_unencrypted(data)?;
-    let catalog = doc.catalog()?;
-    let catalog_dict = catalog
-        .as_dict()
-        .ok_or_else(|| Error::format("PDF catalog is not a dictionary"))?
-        .clone();
-    let Some((root_id, root_generation)) = doc.catalog_raw().and_then(EditDocument::reference_id)
-    else {
-        return Err(Error::format(
-            "Direct PDF catalog cannot carry OCG view state",
-        ));
-    };
-    let Some(properties_raw) = catalog_dict.get(b"OCProperties").cloned() else {
-        return Ok(data.to_vec());
-    };
-    let properties = doc.resolve(&properties_raw)?;
-    let Some(properties_dict) = properties.as_dict().cloned() else {
-        return Ok(data.to_vec());
-    };
-    let mut config = match properties_dict.get(b"D").cloned() {
-        Some(raw) => doc.resolve(&raw)?.as_dict().cloned().unwrap_or_default(),
-        None => PdfDict::new(),
-    };
-    let (on, off) = view.visible_group_numbers();
-    config.insert(b"BaseState".to_vec(), PdfValue::name(b"ON".to_vec()));
-    config.insert(
-        b"ON".to_vec(),
-        PdfValue::array(
-            on.into_iter()
-                .map(|id| PdfValue::reference(id, 0))
-                .collect(),
-        ),
-    );
-    config.insert(
-        b"OFF".to_vec(),
-        PdfValue::array(
-            off.into_iter()
-                .map(|id| PdfValue::reference(id, 0))
-                .collect(),
-        ),
-    );
-    let mut new_properties = properties_dict;
-    new_properties.insert(b"D".to_vec(), PdfValue::dict(config));
-    let mut new_catalog = catalog_dict;
-    new_catalog.insert(b"OCProperties".to_vec(), PdfValue::dict(new_properties));
     let mut writer = RevisionWriter::new(&doc);
-    let mut root_body = Vec::new();
-    write_dict(
-        &mut root_body,
-        &new_catalog,
-        doc.input(),
-        &[b"OCProperties"],
-    );
-    root_body.truncate(root_body.len().saturating_sub(2));
-    let mut ocp = Vec::new();
-    let ocp_value = new_catalog.get(b"OCProperties").cloned();
-    if let Some(value) = ocp_value {
-        crate::edit::write_value(&mut ocp, &value, doc.input());
+    if !view.is_empty() {
+        let (id, gen_id) = doc
+            .catalog_raw()
+            .and_then(EditDocument::reference_id)
+            .ok_or_else(|| Error::format("Direct PDF catalog cannot carry OCG view state"))?;
+        let mut catalog = doc
+            .catalog()?
+            .into_dict()
+            .ok_or_else(|| Error::format("Invalid PDF catalog"))?;
+        let mut props = doc
+            .dict_get(&catalog, b"OCProperties")?
+            .and_then(PdfValue::into_dict)
+            .unwrap_or_default();
+        let mut config = doc
+            .dict_get(&props, b"D")?
+            .and_then(PdfValue::into_dict)
+            .unwrap_or_default();
+        let (on, off) = view.visible_group_numbers();
+        config.insert(b"BaseState", PdfValue::name(b"ON"));
+        for (key, ids) in [(b"ON".as_slice(), on), (b"OFF", off)] {
+            config.insert(
+                key,
+                PdfValue::array(
+                    ids.into_iter()
+                        .map(|id| PdfValue::reference(id, 0))
+                        .collect(),
+                ),
+            );
+        }
+        props.insert(b"D", PdfValue::dict(config));
+        catalog.insert(b"OCProperties", PdfValue::dict(props));
+        writer.append_value(id, gen_id, &PdfValue::dict(catalog))?;
     }
-    root_body.extend_from_slice(b" /OCProperties ");
-    root_body.extend_from_slice(&ocp);
-    root_body.extend_from_slice(b" >>");
-    writer.append_object(root_id, root_generation, &root_body)?;
-
-    let pages = doc.pages()?;
-    for page in pages {
-        let raw_annots = doc.page_annotations_raw(&page)?;
-        if raw_annots.is_empty() {
-            continue;
-        }
-        let mut kept = Vec::new();
-        let mut changed = false;
-        for raw in raw_annots {
-            let resolved = doc.resolve(&raw)?;
-            if let Some(dict) = resolved.as_dict()
-                && !annotation_visible(&mut doc, view, dict, control)?
-            {
-                changed = true;
-                continue;
-            }
-            kept.push(raw);
-        }
-        if !changed {
-            continue;
-        }
-        let mut new_page = page.dict.clone();
-        new_page.remove(b"Annots");
-        let mut body = Vec::new();
-        write_dict(&mut body, &new_page, doc.input(), &[b"Annots"]);
-        body.truncate(body.len().saturating_sub(2));
-        body.extend_from_slice(b" /Annots [");
-        for (index, item) in kept.iter().enumerate() {
-            if index > 0 {
-                body.push(b' ');
-            }
-            crate::edit::write_value(&mut body, item, doc.input());
-        }
-        body.extend_from_slice(b"] >>");
-        writer.append_object(page.id, page.generation, &body)?;
-    }
+    crate::appearance::prepare(&mut doc, &mut writer, view, params, control)?;
     writer.finish(&doc, None, None, control)
 }
 

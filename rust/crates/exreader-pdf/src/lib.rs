@@ -7,6 +7,7 @@
 #![cfg_attr(doctest, doc = include_str!("../../../docs/pdf.md"))]
 
 pub mod annotations_edit;
+mod appearance;
 pub(crate) mod edit;
 pub mod encoding;
 mod font;
@@ -178,6 +179,7 @@ pub struct PdfDocument {
     security: PdfSecurityInfo,
     raw_info: Vec<(Vec<u8>, Vec<u8>)>,
     interpreter_settings: InterpreterSettings,
+    annotation_font: bool,
     raw_bytes: Arc<Vec<u8>>,
     decrypted_bytes: Option<Vec<u8>>,
     ocg: Mutex<OcgCache>,
@@ -191,7 +193,7 @@ struct OcgCache {
     error: Option<Error>,
     snapshot: Option<ocg::OcgSnapshot>,
     view: ocg::OcgViewState,
-    overlay: Option<Arc<Pdf>>,
+    overlay: Option<(usize, u64, Arc<Pdf>)>,
     revision: u64,
 }
 
@@ -375,6 +377,8 @@ impl PdfDocument {
             security,
             raw_info,
             interpreter_settings,
+            annotation_font: !cfg!(target_arch = "wasm32")
+                || options.interpreter_settings.is_some(),
             raw_bytes,
             decrypted_bytes,
             ocg: Mutex::new(OcgCache::default()),
@@ -623,7 +627,7 @@ impl PdfDocument {
         check_cancelled(control)?;
         self.check_annotation_objects(page, control)?;
         let [x0, y0, x1, y1] = self.page_at(page)?.geometry.bounds;
-        let overlay = self.overlay(control).transpose()?;
+        let overlay = self.overlay(page, matrix[0].hypot(matrix[1]), control)?;
         let doc = overlay.as_deref().unwrap_or(&self.pdf);
         let raw = doc
             .pages()
@@ -642,36 +646,57 @@ impl PdfDocument {
         interpret_page(raw, &mut ctx, device);
         check_cancelled(control)
     }
-    fn overlay(&self, control: Option<&Control<'_>>) -> Option<Result<Arc<Pdf>>> {
-        let (view, revision, existing) = {
-            let cache = self.ocg.lock().ok()?;
-            if cache.view.is_empty() || cache.view.matches_initial() {
-                return None;
-            }
-            (cache.view.clone(), cache.revision, cache.overlay.clone())
+    fn overlay(
+        &self,
+        page: usize,
+        zoom: f64,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<Arc<Pdf>>> {
+        let raw = self
+            .pdf
+            .pages()
+            .get(page)
+            .ok_or_else(|| Error::argument("Invalid PDF page"))?;
+        if !self.has_optional_content_groups()
+            && raw
+                .raw()
+                .get::<hayro_syntax::object::Array<'_>>(b"Annots")
+                .is_none()
+        {
+            return Ok(None);
+        }
+        self.ensure_ocg(false, control)?;
+        let lock = || {
+            self.ocg
+                .lock()
+                .map_err(|_| Error::format("PDF view lock poisoned"))
         };
-        let source = self.ocg_source_bytes()?;
-        Some((|| {
-            check_cancelled(control)?;
-            let overlay = if let Some(pdf) = existing {
-                pdf
-            } else {
-                let copy = ocg::build_view_pdf(source, &view, control)?;
-                let pdf = Arc::new(
-                    Pdf::new(copy)
-                        .map_err(|_| Error::format("Failed to reopen OCG view revision"))?,
-                );
-                let mut cache = self
-                    .ocg
-                    .lock()
-                    .map_err(|_| Error::format("PDF view lock poisoned"))?;
-                if cache.revision == revision {
-                    cache.overlay = Some(pdf.clone());
-                }
-                pdf
-            };
-            Ok(overlay)
-        })())
+        let (view, revision) = {
+            let cache = lock()?;
+            if let Some((index, scale, pdf)) = &cache.overlay
+                && *index == page
+                && *scale == zoom.to_bits()
+            {
+                return Ok(Some(pdf.clone()));
+            }
+            (cache.view.clone(), cache.revision)
+        };
+        let params = appearance::View {
+            page,
+            zoom,
+            rotation: self.page_at(page)?.geometry.rotation,
+            font: self.annotation_font,
+            settings: &self.interpreter_settings,
+        };
+        let copy = ocg::build_view_pdf(self.document_bytes()?, &view, params, control)?;
+        let pdf = Arc::new(
+            Pdf::new(copy).map_err(|_| Error::format("Failed to reopen PDF render view"))?,
+        );
+        let mut cache = lock()?;
+        if cache.revision == revision {
+            cache.overlay = Some((page, zoom.to_bits(), pdf.clone()));
+        }
+        Ok(Some(pdf))
     }
     fn render_overlay_page(
         &self,
@@ -681,7 +706,15 @@ impl PdfDocument {
         options: &RenderOptions,
         control: Option<&Control<'_>>,
     ) -> Option<Result<Bitmap>> {
-        let overlay = self.overlay(control)?;
+        let overlay = match self.overlay(
+            page,
+            scale * self.page_at(page).ok()?.geometry.unit_scale,
+            control,
+        ) {
+            Ok(None) => return None,
+            Ok(Some(pdf)) => Ok(pdf),
+            Err(err) => Err(err),
+        };
         Some((|| {
             let overlay = overlay?;
             let raw_page = overlay

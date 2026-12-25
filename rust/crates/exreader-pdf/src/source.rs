@@ -560,6 +560,26 @@ impl Directory {
                 catalog.insert(key, value.clone());
             }
         }
+        if projection == Projection::Content
+            && dict.contains(b"Annots")
+            && let Some(form) = self.catalog.get(b"AcroForm")
+        {
+            let resolved = match &form.kind {
+                PdfKind::Ref(n, g) => self.index.object(input, (*n, *g), 0, control)?,
+                _ => form.clone(),
+            };
+            if let Some(form_dict) = resolved.as_dict() {
+                let mut subset = PdfDict::new();
+                for key in [b"NeedAppearances".as_slice(), b"DA", b"Q", b"DR"] {
+                    if let Some(v) = form_dict.get(key) {
+                        subset.insert(key, v.clone());
+                    }
+                }
+                if !subset.entries.is_empty() {
+                    catalog.insert(b"AcroForm", PdfValue::dict(subset));
+                }
+            }
+        }
         if matches!(projection, Projection::Navigation | Projection::Annotations)
             && let Some(names) = self.catalog.get(b"Names")
         {

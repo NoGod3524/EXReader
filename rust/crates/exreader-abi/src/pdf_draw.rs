@@ -115,11 +115,9 @@ impl<'a> Commands<'a> {
         }
     }
     fn state(&self, op: exr_draw_state) -> Result<()> {
-        let f = self
-            .sink
-            .base
-            .state
-            .ok_or_else(|| Error::format("Sink cannot save clipping state"))?;
+        let Some(f) = self.sink.base.state else {
+            return Ok(());
+        };
         // SAFETY: a live sink retains its context through all synchronous commands.
         invoke(|e| unsafe { f(self.sink.base.context, op, e) })
     }
@@ -259,8 +257,13 @@ impl<'a> Commands<'a> {
             style.dash_count = dashes.len();
             style.dash_phase = s.dash_offset.into();
         }
-        let items = segments(path)?;
         let m = props.transform.as_coeffs();
+        if style.flags & EXR_DRAW_STROKE as u32 != 0 {
+            style.stroke_matrix = m.as_ptr();
+        }
+        let transformed = props.transform * path;
+        let items = segments(&transformed)?;
+        let identity = Affine::IDENTITY.as_coeffs();
         self.painted(props.soft_mask.as_ref(), || {
             self.blend(props.blend_mode)?;
             if let (Some(f), [c, m_ink, y, k]) = (self.sink.path_cmyk, color.components()) {
@@ -271,7 +274,7 @@ impl<'a> Commands<'a> {
                         base.context,
                         items.as_ptr(),
                         items.len(),
-                        m.as_ptr(),
+                        identity.as_ptr(),
                         &style,
                         inks.as_ptr(),
                         inks.as_ptr(),
@@ -286,7 +289,7 @@ impl<'a> Commands<'a> {
                         base.context,
                         items.as_ptr(),
                         items.len(),
-                        m.as_ptr(),
+                        identity.as_ptr(),
                         &style,
                         e,
                     )
@@ -427,12 +430,14 @@ impl<'pdf> Device<'pdf> for Commands<'_> {
         self.clips.push(false);
         self.run(|s| {
             let base = s.sink.base;
+            if base.state.is_some() {
+                s.state(EXR_DRAW_SAVE)?;
+                if let Some(saved) = s.clips.last_mut() {
+                    *saved = true;
+                }
+            }
             let Some(f) = base.clip else { return Ok(()) };
             let items = segments(&path.path)?;
-            s.state(EXR_DRAW_SAVE)?;
-            if let Some(saved) = s.clips.last_mut() {
-                *saved = true;
-            }
             // SAFETY: the device-space path and identity matrix are borrowed for this call.
             invoke(|e| unsafe {
                 f(

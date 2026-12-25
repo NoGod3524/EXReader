@@ -542,12 +542,16 @@ fn build_appearance_stream(
     content.extend_from_slice(b"rg\n");
     match annotation.kind.as_str() {
         "Highlight" => {
+            let mut seen = std::collections::HashSet::new();
             for (index, quad) in annotation.quads.iter().enumerate() {
                 if index % 256 == 0 {
                     check_cancelled(control)?;
                 }
                 let hull =
                     quad_hull(quad).ok_or_else(|| Error::argument("Invalid PDF highlight quad"))?;
+                if !seen.insert(hull.map(|p| p.map(f64::to_bits))) {
+                    continue;
+                }
                 for (corner, point) in hull.iter().enumerate() {
                     content.extend_from_slice(
                         format_pdf_real(point[0] - annotation.bounds[0]).as_bytes(),
@@ -563,7 +567,13 @@ fn build_appearance_stream(
             content.extend_from_slice(b"f\n");
         }
         "Underline" | "StrikeOut" | "Squiggly" => {
-            write_line_appearance(&mut content, annotation, control)?;
+            write_line_appearance(
+                &mut content,
+                &annotation.kind,
+                &annotation.quads,
+                annotation.bounds,
+                control,
+            )?;
         }
         _ => {
             let border = width.min(height) / 32.0;
@@ -609,17 +619,20 @@ fn build_appearance_stream(
     writer.append_object(appearance_id, 0, &body)
 }
 
-fn write_line_appearance(
+pub(crate) fn write_line_appearance(
     content: &mut Vec<u8>,
-    annotation: &PageAnnotation,
+    kind: &str,
+    quads: &[[f64; 8]],
+    bounds: [f64; 4],
     control: Option<&Control<'_>>,
 ) -> Result<()> {
-    let squiggly = annotation.kind == "Squiggly";
-    let strike = annotation.kind == "StrikeOut";
+    let squiggly = kind == "Squiggly";
+    let strike = kind == "StrikeOut";
     let top = if strike { 0.46 } else { 0.90 };
     let bottom = if strike { 0.54 } else { 0.98 };
+    let mut seen = std::collections::HashSet::new();
     let mut segments = 0usize;
-    for (index, quad) in annotation.quads.iter().enumerate() {
+    for (index, quad) in quads.iter().enumerate() {
         if index % 256 == 0 {
             check_cancelled(control)?;
         }
@@ -627,6 +640,9 @@ fn write_line_appearance(
             quad_hull(quad).ok_or_else(|| Error::argument("Invalid PDF line markup quad"))?;
         let edges = quad_edges(quad, &hull)
             .ok_or_else(|| Error::argument("Invalid PDF line markup quad"))?;
+        if !seen.insert(hull.map(|p| p.map(f64::to_bits))) {
+            continue;
+        }
         let forward = cross(edges[0], edges[1], edges[3]) > 0.0;
         let mut steps = 1usize;
         if squiggly {
@@ -664,7 +680,7 @@ fn write_line_appearance(
                 top
             };
             let point = quad_position(&edges, at as f64 / steps as f64, down);
-            write_path_point(content, point, annotation.bounds, j == 0);
+            write_path_point(content, point, bounds, j == 0);
         }
         for j in 0..=steps {
             if j % 256 == 0 {
@@ -677,7 +693,7 @@ fn write_line_appearance(
                 bottom
             };
             let point = quad_position(&edges, at as f64 / steps as f64, down);
-            write_path_point(content, point, annotation.bounds, false);
+            write_path_point(content, point, bounds, false);
         }
         content.extend_from_slice(b"h\n");
     }

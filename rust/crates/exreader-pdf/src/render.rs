@@ -100,15 +100,31 @@ pub(crate) fn render_cached(
         return Err(Error::limit("Group depth/byte budget exceeded"));
     }
 
-    let w_u16 =
-        u16::try_from(pixel_w).map_err(|_| Error::limit("Render width exceeds backend ceiling"))?;
-    let h_u16 = u16::try_from(pixel_h)
+    let (render_w, render_h, crop_origin, transform) = if let Some(rect) = tile
+        && options.work_budget == 0
+        && options.mask_budget == 0
+        && options.layer_budget == 0
+        && let Ok((fw, fh)) = base_view.pixel_size()
+        && let Some(full_pixels) = (fw as usize).checked_mul(fh as usize)
+        && full_pixels <= 512 * 512
+        && full_pixels
+            .saturating_add(work.image_pixels)
+            .saturating_add(work.operators)
+            <= budget
+    {
+        (fw, fh, Some(rect), Affine::new(base_view.matrix))
+    } else {
+        (pixel_w, pixel_h, None, Affine::new(view.matrix))
+    };
+
+    let w_u16 = u16::try_from(render_w)
+        .map_err(|_| Error::limit("Render width exceeds backend ceiling"))?;
+    let h_u16 = u16::try_from(render_h)
         .map_err(|_| Error::limit("Render height exceeds backend ceiling"))?;
 
     let mut ctx = RenderContext::new(w_u16, h_u16);
     let cache = RenderCache::new();
     let render_settings = RenderSettings::default();
-    let transform = Affine::new(view.matrix);
 
     check_cancelled(control)?;
     render_into(
@@ -136,7 +152,20 @@ pub(crate) fn render_cached(
     );
 
     check_cancelled(control)?;
-    let mut rgba = pixmap.data_as_u8_slice().to_vec();
+    let mut rgba = if let Some(rect) = crop_origin {
+        let src = pixmap.data_as_u8_slice();
+        let full_stride = (render_w as usize) * 4;
+        let row_bytes = (rect.width as usize) * 4;
+        let x_off = (rect.x as usize) * 4;
+        let mut cropped = Vec::with_capacity(rgba_bytes);
+        for row in 0..(rect.height as usize) {
+            let start = (rect.y as usize + row) * full_stride + x_off;
+            cropped.extend_from_slice(&src[start..start + row_bytes]);
+        }
+        cropped
+    } else {
+        pixmap.data_as_u8_slice().to_vec()
+    };
     for chunk in rgba.chunks_mut(256 * 1024) {
         check_cancelled(control)?;
         unpremultiply_rgba_in_place(chunk);
