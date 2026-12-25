@@ -6,6 +6,8 @@
 //! entities, excessive nesting depth (`> 256`), and oversized attribute lists
 //! (`> 256`) while preserving raw text and expanded `URI|local` names.
 
+mod external_subset;
+
 use exreader_core::document::{
     Attribute, Chapter, DocNode, Document, EPUB_NS, MAX_NODE_ATTRIBUTES, MAX_TREE_DEPTH, NodeKind,
     Resource, is_projection_boundary, local_name,
@@ -240,7 +242,18 @@ pub fn parse_xml_chapter(
     if doc.chapters.len() >= exreader_core::document::MAX_CHAPTERS {
         return Err(Error::limit("Chapter limit exceeded"));
     }
-    let text = decode_xml_bytes(data)?;
+    let mut text = decode_xml_bytes(data)?;
+    if matches!(doc.format, Format::Epub | Format::EpubText)
+        && matches!(root_name, "html" | "ncx")
+        && position.is_none()
+        && text.contains("<!DOCTYPE")
+        && text.contains('&')
+    {
+        reject_xml_entities(&text)?;
+        if let Some(filtered) = external_subset::skip_unread_references(&text) {
+            text = filtered;
+        }
+    }
     let xml = parse_xml(&text)?;
     let xml_root = xml.root_element();
     if xml_root.tag_name().name() != root_name {

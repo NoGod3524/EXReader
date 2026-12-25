@@ -19,6 +19,7 @@ mod floats;
 mod hyphen;
 mod ligatures;
 mod line_shape;
+pub use line_shape::shape_run;
 mod orthogonal;
 mod replay;
 mod ruby;

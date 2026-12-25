@@ -26,6 +26,7 @@ pub(crate) struct Metrics {
     pub index_candidate: Option<u32>,
     pub extents: [f64; 2],
     pub(super) type3_quad: Option<[f64; 8]>,
+    identity: Option<super::identity::Profile>,
     family: String,
     simple_widths: Option<Box<[f64; 256]>>,
     widths: Vec<(u32, u32, f64)>,
@@ -347,6 +348,32 @@ impl Metrics {
                 .iter()
                 .any(|k| d.contains_key(k))
         });
+        // A Type 1 program can supply its own encoding when the PDF
+        // omits /Encoding. Only fill verified gaps in a partial CMEX
+        // ToUnicode map, never an explicit destination. Override ambiguous
+        // Adobe names for math fonts whose conventions we understand.
+        if kind == FontKind::Type1
+            && !dict.contains_key(b"Encoding")
+            && math_family(&family)
+            && (!mapped || family.trim_end_matches(|c: char| c.is_ascii_digit()) == "CMEX")
+            && let Some(coverage) = program_coverage(dict)
+            && let Some(stream) = descriptor
+                .as_ref()
+                .and_then(|d| d.get::<Stream<'_>>(b"FontFile"))
+            && let Ok(data) = stream.decoded_data()
+            && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
+            && let Ok(face) = skrifa::raw::ps::type1::Type1Font::new(&data)
+            && let Some(encoding) = face.encoding()
+        {
+            for code in 0..=u8::MAX {
+                if !coverage[usize::from(code)]
+                    && let Some(name) = encoding.glyph_name(code)
+                    && let Some(ch) = math_symbol(&family, name)
+                {
+                    explicit.insert(u32::from(code), ch.to_string());
+                }
+            }
+        }
         let font_file2 = || {
             descriptor
                 .as_ref()
@@ -397,6 +424,15 @@ impl Metrics {
             None
         };
         Ok(Self {
+            identity: if identity_cid && !embedded && super::identity::declared_japan(dict, font) {
+                Some(super::identity::Profile::Adobe)
+            } else if identity_cid && !mapped && embedded {
+                descriptor
+                    .as_ref()
+                    .and_then(|d| super::identity::identify(dict, font, d))
+            } else {
+                None
+            },
             kind,
             composite,
             identity_cid,
@@ -518,7 +554,17 @@ impl Metrics {
             .map_or([step, advance / 2., vy], |(_, _, record)| *record)
     }
 
+    pub(super) fn split_japan_cid(&self) -> bool {
+        !self.embedded && self.identity == Some(super::identity::Profile::Adobe)
+    }
+
     pub(super) fn decode(&self, code: u32, text: &mut String) -> Option<u8> {
+        if text == "\u{fffd}"
+            && let Some(scalar) = self.identity.and_then(|profile| profile.lookup(code))
+        {
+            *text = scalar.to_string();
+            return None;
+        }
         if let Some(trusted) = self.symbolic_latin {
             *text = if trusted && (32..=126).contains(&code) {
                 (code as u8 as char).to_string()
@@ -549,7 +595,142 @@ impl Metrics {
     }
 }
 
+// A partial ToUnicode stream leaves gaps. Explicit destinations, including
+// empty strings and ranges, always take priority over the program's names.
+// Reject ambiguous or inherited coverage instead of inferring missing codes.
+fn simple_coverage(bytes: &[u8]) -> Option<[bool; 256]> {
+    // Page operators have a small operand-stack limit. A legal bfchar
+    // block can have 100 pairs, so parse the complete operand vectors.
+    if bytes.len() > Limits::MAX_PAGE_STRING_BYTES {
+        return None;
+    }
+    let mut coverage = [false; 256];
+    let mut pending = None;
+    for op in lopdf::content::Content::decode(bytes).ok()?.operations {
+        match op.operator.as_str() {
+            "usecmap" => return None,
+            "beginbfrange" | "beginbfchar" => {
+                let [lopdf::Object::Integer(count)] = op.operands.as_slice() else {
+                    return None;
+                };
+                if pending.is_some() || !(0..=100).contains(count) {
+                    return None;
+                }
+                pending = Some((op.operator == "beginbfrange", *count as usize));
+            }
+            "endbfrange" | "endbfchar" => {
+                let (range, count) = pending.take()?;
+                let width = if range { 3 } else { 2 };
+                if range != (op.operator == "endbfrange") || op.operands.len() != count * width {
+                    return None;
+                }
+                for entry in op.operands.chunks_exact(width) {
+                    let &[lo] = entry[0].as_str().ok()? else {
+                        return None;
+                    };
+                    let hi = if range {
+                        let &[hi] = entry[1].as_str().ok()? else {
+                            return None;
+                        };
+                        hi
+                    } else {
+                        lo
+                    };
+                    if hi < lo
+                        || !matches!(
+                            entry.last()?,
+                            lopdf::Object::String(..) | lopdf::Object::Array(_)
+                        )
+                    {
+                        return None;
+                    }
+                    coverage[usize::from(lo)..=usize::from(hi)].fill(true);
+                }
+            }
+            _ if pending.is_some() => return None,
+            _ => {}
+        }
+    }
+    (pending.is_none() && coverage.iter().any(|v| *v)).then_some(coverage)
+}
+fn program_coverage(dict: &Dict<'_>) -> Option<[bool; 256]> {
+    if !dict.contains_key(b"ToUnicode") {
+        return Some([false; 256]);
+    }
+    let stream = dict.get::<Stream<'_>>(b"ToUnicode")?;
+    if stream.dict().contains_key(b"UseCMap") {
+        return None;
+    }
+    simple_coverage(&stream.decoded_data().ok()?)
+}
+
+fn math_family(family: &str) -> bool {
+    matches!(
+        family.trim_end_matches(|c: char| c.is_ascii_digit()),
+        "MSAM"
+            | "MSBM"
+            | "CMSY"
+            | "CMBSY"
+            | "Cmsy"
+            | "CMMI"
+            | "CMMIB"
+            | "wasy"
+            | "CMEX"
+            | "LMMathExtension10-Regular"
+            | "txexs"
+            | "txexas"
+    )
+}
+
+fn math_symbol(family: &str, name: &str) -> Option<char> {
+    if !math_family(family) {
+        return None;
+    }
+    let family = family.trim_end_matches(|c: char| c.is_ascii_digit());
+    if matches!(
+        family,
+        "CMEX" | "LMMathExtension10-Regular" | "txexs" | "txexas"
+    ) {
+        return Some(match name.split('.').next()? {
+            "bracehtipdownleft" | "bracehtipdownright" => '⏞',
+            "bracehtipupleft" | "bracehtipupright" => '⏟',
+            "bracehext" => '⎯',
+            "hatwide" | "hatwider" | "hatwidest" => '\u{0302}',
+            "tildewide" | "tildewider" | "tildewidest" => '\u{0303}',
+            _ => return None,
+        });
+    }
+    Some(match name {
+        "epsilon1" => 'ϵ',
+        "vector" => '\u{20d7}',
+        "negationslash" => '\u{0338}',
+        "tildewide" => '\u{0303}',
+        "prime" => '′',
+        "star" => '⋆',
+        "lscript" => 'ℓ',
+        "lessmuch" => '≪',
+        "greatermuch" => '≫',
+        "circledivide" => '⊘',
+        "circledot" => '⊙',
+        "circlering" => '⊚',
+        "bardbl" => '∥',
+        "diamondmath" => '⋄',
+        "square" => '□',
+        "squaresolid" => '■',
+        "check" => '✓',
+        "triangleright" => '▹',
+        "triangleleft" => '◃',
+        "triangle" => '△',
+        "trianglesolid" => '▲',
+        "triangleinv" => '▽',
+        _ => return None,
+    })
+}
+
 fn symbol(family: &str, name: &str, code: u32) -> Option<char> {
+    if let Some(ch) = math_symbol(family, name) {
+        return Some(ch);
+    }
     let bad = '\u{fffd}';
     let family = family.trim_end_matches(|c: char| c.is_ascii_digit());
     let ch = match (family, name) {
@@ -849,4 +1030,32 @@ fn compute_latin_bounds(
         }
     }
     changed.then_some(table)
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::simple_coverage;
+    #[test]
+    fn full_bfchar_block_does_not_hit_page_operand_limit() {
+        let mut data = String::from("100 beginbfchar ");
+        for code in 0..100 {
+            use std::fmt::Write as _;
+            write!(data, "<{code:02x}> <0041> ").unwrap();
+        }
+        data.push_str("endbfchar");
+        let result = simple_coverage(data.as_bytes()).unwrap();
+        assert!(result[..100].iter().all(|x| *x));
+        assert!(!result[100]);
+    }
+
+    #[test]
+    fn partial_maps_reserve_empty_values_and_ranges() {
+        let coverage=simple_coverage(b"1 beginbfchar <41> <> endbfchar 2 beginbfrange <43> <45> <0061> <48> <49> [<0079> <007a>] endbfrange").unwrap();
+        assert_eq!(
+            coverage[65..74],
+            [true, false, true, true, true, false, false, true, true]
+        );
+        assert!(simple_coverage(b"/Other usecmap 1 beginbfchar <41> <0061> endbfchar").is_none());
+        assert!(simple_coverage(b"2 beginbfchar <41> <0061> endbfchar").is_none());
+    }
 }

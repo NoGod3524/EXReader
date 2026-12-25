@@ -15,7 +15,10 @@ pub(super) fn measured_advance(raw: f32, size: f32, flags: u32) -> f32 {
     }
 }
 
-pub(super) fn shape_run(
+/// Shape a single layout run. The second vector is empty or contains a
+/// horizontal pixel adjustment to apply before each glyph for legacy kerning.
+/// Ignore this adjustment on the first glyph of a new line.
+pub fn shape_run(
     font: &crate::text::FontSet,
     face: usize,
     text: &str,

@@ -12,6 +12,7 @@ use exreader_reflow::graphics::{
 };
 
 use crate::text::{TextLayout, draw_text_layout};
+mod glyph;
 
 /// Synchronous PowerPoint drawing target. Paths use slide space and images
 /// map the unit square through the supplied affine matrix.
@@ -45,13 +46,31 @@ pub trait PresentationSink {
         matrix: [f64; 6],
         style: &DrawStyle,
     ) -> Result<()>;
+    /// Paint glyph contours, defaulting to the ordinary vector callback.
+    fn draw_glyph_path(
+        &mut self,
+        path: &[PathSegment],
+        matrix: [f64; 6],
+        style: &DrawStyle,
+    ) -> Result<()> {
+        self.draw_path(path, matrix, style)
+    }
     /// Paint a texture or gradient ramp.
     fn image(&mut self, layer: &ImageLayer, matrix: [f64; 6], alpha: f64) -> Result<()>;
 }
 
 impl PresentationSink for Canvas<'_> {
-    fn batch_glyphs(&self) -> bool {
-        true
+    fn draw_glyph_path(
+        &mut self,
+        path: &[PathSegment],
+        matrix: [f64; 6],
+        style: &DrawStyle,
+    ) -> Result<()> {
+        if style.flags == DRAW_FILL && style.rule == FillRule::NonZero {
+            glyph::draw(self, path, matrix, style.fill)
+        } else {
+            self.draw_path(path, matrix, style)
+        }
     }
     fn save(&mut self) -> Result<()> {
         self.save()

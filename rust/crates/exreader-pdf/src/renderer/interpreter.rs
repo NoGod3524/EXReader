@@ -2283,6 +2283,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             uncolored: self.uncolored_glyph,
             size: [a.hypot(b), c.hypot(d)],
             tile: self.env.partial_tile,
+            reduce_masks: !inline && self.device.accepts_reduced_masks(),
         };
         let Some(decoded) = image::decode(
             stream,
@@ -2907,6 +2908,19 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             None
         };
 
+        // Embedded Type1C programs use display coverage even though the
+        // outlines come from the document. Preserve their actual pen for
+        // vector consumers and apply raster-only phase fitting in the device.
+        let type1c = self.env.native_reader
+            && !substitute
+            && !clip_flag
+            && font_dict
+                .get::<Dict<'_>>(b"FontDescriptor")
+                .and_then(|desc| desc.get::<Stream<'_>>(b"FontFile3"))
+                .is_some_and(|program| {
+                    program.dict().get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type1C")
+                });
+
         for glyph in &collector.glyphs {
             let outline = &glyph.outline;
             if outline.elements().is_empty() {
@@ -2923,8 +2937,12 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                     self.device.substitute_glyph(outline, m, style, inks)?;
                 } else if self.env.native_reader && !clip_flag {
                     let simple = !font_dict.contains_key(b"DescendantFonts") && glyph.code < 256;
-                    self.device
-                        .embedded_glyph(outline, m, style, inks, simple)?;
+                    if type1c && !collector.vertical {
+                        self.device.type1c_glyph(outline, m, style, inks, simple)?;
+                    } else {
+                        self.device
+                            .embedded_glyph(outline, m, style, inks, simple)?;
+                    }
                 } else {
                     self.device.path(outline, m, style, inks)?;
                 }

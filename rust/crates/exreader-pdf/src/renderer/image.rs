@@ -44,6 +44,7 @@ pub(crate) struct Target {
     /// Approximate device size used to filter strongly minified images.
     pub size: [f64; 2],
     pub tile: bool,
+    pub reduce_masks: bool,
 }
 
 struct Source<'s, 'a> {
@@ -390,8 +391,11 @@ impl<'s, 'a> Source<'s, 'a> {
     }
 
     /// An 8-bit soft mask with its optional matte.
-    fn soft(&self, target: &Target) -> Result<(Bitmap, bool, Option<Vec<f64>>)> {
-        let header = self.header(false)?;
+    fn soft(&self, target: &Target, source: &Header) -> Result<(Bitmap, bool, Option<Vec<f64>>)> {
+        let header = self.header(target.reduce_masks)?;
+        let pixels = header.width as usize * header.height as usize;
+        let oversized =
+            pixels > Limits::MAX_BITMAP_BYTES / 4 || header.width.max(header.height) > 8192;
         if header.mask
             || !matches!(self.get(b"ColorSpace", b"CS"), Some(Object::Name(n)) if n.as_ref() == b"DeviceGray")
             || self.get(b"SMask", b"").is_some()
@@ -399,8 +403,30 @@ impl<'s, 'a> Source<'s, 'a> {
         {
             return Err(bad("soft mask"));
         }
+        let matte = match self.get(b"Matte", b"") {
+            None => None,
+            Some(Object::Array(a))
+                if header.width == source.width && header.height == source.height =>
+            {
+                Some(numbers(&a, "Matte")?)
+            }
+            Some(_) => return Err(bad("Matte")),
+        };
         let decode = self.decode(1)?.map_or((0.0, 1.0), |d| d[0]);
-        let (samples, ..) = self.samples(&header, header.bpc, Some(1), false)?;
+        // A soft mask is a separate image. Apply the same bounded row
+        // reducer as the RGB source, without allocating its full sample
+        // plane. Matte removal needs original, corresponding texels.
+        let samples = if oversized && target.reduce_masks {
+            if header.bpc != Some(8)
+                || self.stream.filters().as_slice() != [Filter::FlateDecode]
+                || matte.is_some()
+            {
+                return Err(Error::limit("PDF mask exceeds display or source limits"));
+            }
+            flate::read(self, &header, 1, target)?
+        } else {
+            self.samples(&header, header.bpc, Some(1), false)?.0
+        };
         let top = f64::from((1u32 << samples.bpc) - 1);
         let map = |v: u16| byte(decode.0 + f64::from(v) / top * (decode.1 - decode.0));
         let lut: Vec<u8> = (0..=255).map(map).collect();
@@ -416,11 +442,6 @@ impl<'s, 'a> Source<'s, 'a> {
                 }
             }));
         }
-        let matte = match self.get(b"Matte", b"") {
-            None => None,
-            Some(Object::Array(a)) => Some(numbers(&a, "Matte")?),
-            Some(_) => return Err(bad("Matte")),
-        };
         let bitmap = Bitmap::from_raw(samples.width, samples.height, samples.width, 1, pixels)?;
         let bitmap = if matte.is_some() {
             bitmap
@@ -616,7 +637,7 @@ pub(crate) fn decode(
                 inline: false,
                 control,
             }
-            .soft(&target)?,
+            .soft(&target, &header)?,
         ),
         Some(_) => return Err(bad("soft mask")),
     };

@@ -154,7 +154,7 @@ impl Index {
         let encrypted = data.windows(8).any(|w| w == b"/Encrypt");
         let mut p = Parser::new(data, 0, Some(0));
         loop {
-            p.skip_ws();
+            skip_boundary_space(&mut p, data);
             if p.pos == data.len() {
                 break;
             }
@@ -196,7 +196,13 @@ impl Index {
                 continue;
             }
             if p.consume_keyword(b"startxref") {
-                if p.parse_unsigned()? < 8 {
+                // Linearized PDFs use zero as a placeholder after the
+                // first-page cross-reference section. Recovery builds its
+                // own index, so the placeholder is not an offset to follow.
+                // Nonzero pointers into the signature are invalid even in
+                // an update following an otherwise complete revision.
+                if matches!(p.parse_unsigned()?, 1..=7) {
+                    self.checkpoint = 0;
                     return Err(invalid());
                 }
                 let tail = data[p.pos..].trim_ascii_start();
@@ -253,7 +259,9 @@ impl Index {
                     }
                 }
             }
-            p.expect_keyword(b"endobj")?;
+            if !boundary_keyword(&mut p, data, b"endobj") {
+                return Err(invalid());
+            }
             self.add(id, generation, offset, &value)?;
             if (data.len() + self.extra.len()) as u64 > Limits::MAX_INPUT {
                 return Err(Error::limit("Recovered PDF exceeds input limit"));
@@ -437,6 +445,32 @@ fn partial_table(data: &[u8]) -> bool {
     }
     true
 }
+// NUL is PDF white space, but not ASCII white space. Recognize it
+// only at structural boundaries. In particular, never trim a binary
+// stream or normalize bytes in strings during recovery.
+fn skip_boundary_space(p: &mut Parser<'_>, data: &[u8]) {
+    p.skip_ws();
+    while data.get(p.pos) == Some(&0) {
+        p.pos += 1;
+        p.skip_ws();
+    }
+}
+
+fn boundary_keyword(p: &mut Parser<'_>, data: &[u8], word: &[u8]) -> bool {
+    skip_boundary_space(p, data);
+    if p.consume_keyword(word) {
+        return true;
+    }
+    if data[p.pos..]
+        .strip_prefix(word)
+        .is_some_and(|tail| tail.first() == Some(&0))
+    {
+        p.pos += word.len();
+        return true;
+    }
+    false
+}
+
 fn stream_end(
     p: &mut Parser<'_>,
     data: &[u8],
@@ -449,7 +483,7 @@ fn stream_end(
         .filter(|&n| n < data.len())
     {
         p.pos = end;
-        if p.consume_keyword(b"endstream") {
+        if boundary_keyword(p, data, b"endstream") {
             return Ok(end);
         }
     }
@@ -460,9 +494,9 @@ fn stream_end(
         let pos = start + i;
         if window == b"endstream" && matches!(data[pos - 1], b'\r' | b'\n') {
             p.pos = pos;
-            if p.consume_keyword(b"endstream") {
+            if boundary_keyword(p, data, b"endstream") {
                 let after = p.pos;
-                if p.consume_keyword(b"endobj") {
+                if boundary_keyword(p, data, b"endobj") {
                     p.pos = after;
                     let mut end = pos;
                     if end > start && data[end - 1] == b'\n' {

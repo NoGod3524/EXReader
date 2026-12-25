@@ -17,6 +17,7 @@ use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 pub(crate) mod alternates;
 mod cells;
 pub(crate) mod fonts;
+mod identity;
 mod recovery;
 mod shape;
 mod type3;
@@ -294,6 +295,30 @@ impl Trace<'_, '_> {
                         (face, self.output.spacing) = saved;
                     }
                 }
+                b"BT" => {
+                    self.output.spacing.axes = Affine::IDENTITY;
+                    self.output.positioned = true;
+                }
+                b"Tm" | b"cm" => {
+                    let mut matrix = [0.; 6];
+                    if matrix.iter_mut().all(|v| {
+                        if let Some(Object::Number(value)) = args.next() {
+                            *v = value.as_f64();
+                            true
+                        } else {
+                            false
+                        }
+                    }) {
+                        let transform = Affine::new(matrix);
+                        if &**op.operator == b"Tm" {
+                            self.output.spacing.axes = transform;
+                            self.output.positioned = true;
+                        } else {
+                            self.output.spacing.ctm *= transform;
+                        }
+                    }
+                }
+                b"Td" | b"TD" | b"T*" => self.output.positioned = true,
                 b"Tc" | b"Tw" | b"Ts" | b"Tz" => {
                     if let Some(Object::Number(n)) = args.next() {
                         let value = n.as_f64();
@@ -325,6 +350,16 @@ impl Trace<'_, '_> {
                     }
                 }
                 b"Tj" | b"'" | b"\"" => {
+                    if &**op.operator != b"Tj" {
+                        self.output.positioned = true;
+                    }
+                    if &**op.operator == b"\""
+                        && let (Some(Object::Number(word)), Some(Object::Number(character))) =
+                            (args.next(), args.next())
+                    {
+                        self.output.spacing.word = word.as_f64();
+                        self.output.spacing.character = character.as_f64();
+                    }
                     if let Some(Object::String(text)) = args.last() {
                         self.show(text.as_bytes(), face.as_deref())?;
                     }
@@ -333,7 +368,10 @@ impl Trace<'_, '_> {
                     if let Some(Object::Array(parts)) = args.next() {
                         for part in parts.iter::<Object<'_>>() {
                             match part {
-                                Object::Number(n) => self.output.adjustment += n.as_f64(),
+                                Object::Number(n) => {
+                                    self.output.adjustment += n.as_f64();
+                                    self.output.positioned |= n.as_f64() != 0.;
+                                }
                                 Object::String(text) => {
                                     self.show(text.as_bytes(), face.as_deref())?;
                                 }
@@ -360,6 +398,10 @@ impl Trace<'_, '_> {
                             .map_err(|_| Error::format("Invalid PDF Form data"))?;
                         let previous = self.output.pen.take();
                         let spacing = self.output.spacing;
+                        let positioned = std::mem::take(&mut self.output.positioned);
+                        if let Some(matrix) = form.dict().get::<[f64; 6]>(b"Matrix") {
+                            self.output.spacing.ctm *= Affine::new(matrix);
+                        }
                         self.visit(
                             UntypedIter::new(&data),
                             inner.as_ref().unwrap_or(resources),
@@ -370,6 +412,7 @@ impl Trace<'_, '_> {
                         self.output.flush()?;
                         self.output.pen = previous;
                         self.output.spacing = spacing;
+                        self.output.positioned = positioned;
                     }
                 }
                 b"BDC" | b"BMC" => {
@@ -443,8 +486,10 @@ impl Trace<'_, '_> {
             }
             // The Adobe Uni* encodings reserve UTF-16 codes even for
             // characters absent from the corresponding CJK collection.
-            // Missing CIDs may arrive as two individual notdef glyphs.
-            if font.is_some_and(|f| f.unicode_codes)
+            // An absent Japan1 font can likewise yield two byte glyphs.
+            // Its Identity code must be resolved as a CID, not a scalar.
+            let split_japan = font.is_some_and(Metrics::split_japan_cid);
+            if (split_japan || font.is_some_and(|f| f.unicode_codes))
                 && bytes.len() >= 2
                 && next_code == u32::from(bytes[0])
             {
@@ -457,7 +502,11 @@ impl Trace<'_, '_> {
                     {
                         self.samples.next();
                         lead.code = u32::from(unit);
-                        lead.unicode = char::from_u32(lead.code).map(BfString::Char);
+                        lead.unicode = if split_japan {
+                            None
+                        } else {
+                            char::from_u32(lead.code).map(BfString::Char)
+                        };
                         bytes = &bytes[2..];
                     } else {
                         bytes = &bytes[1..];
@@ -501,6 +550,8 @@ impl Trace<'_, '_> {
 
 #[derive(Clone, Copy, Default)]
 struct Spacing {
+    ctm: Affine,
+    axes: Affine,
     size: f64,
     rise: f64,
     character: f64,
@@ -516,6 +567,7 @@ struct Projection {
     mcids: Vec<McidRange>,
     pen: Option<(Affine, u32)>,
     adjustment: f64,
+    positioned: bool,
     ink: std::collections::HashMap<u128, [f64; 2]>,
     fragments: Vec<(u8, TextRegion)>,
     plot: Option<usize>,
@@ -560,6 +612,7 @@ impl Projection {
             flags,
         } = sample;
         let adjustment = std::mem::take(&mut self.adjustment);
+        let positioned = std::mem::take(&mut self.positioned);
         let mut text = match unicode {
             Some(BfString::String(s)) => s,
             Some(BfString::Char(c)) => c.to_string(),
@@ -604,6 +657,21 @@ impl Projection {
                     Affine::scale_non_uniform(factor * (scale / 100.) / rounded_scale, factor);
             }
         }
+        // A substitute face can stretch the ink of each glyph by a
+        // different factor. Logical widths and gaps use the declared
+        // text axes, independent of the substitute's design advances.
+        if !vertical
+            && spacing.size != 0.
+            && font.is_some_and(|f| !f.embedded && f.type3_quad.is_none())
+        {
+            let axes = spacing.ctm
+                * spacing.axes
+                * Affine::scale_non_uniform(
+                    spacing.size * spacing.scale.unwrap_or(100.) / 100_000.,
+                    spacing.size / 1000.,
+                );
+            transform = axes.with_translation(transform.translation());
+        }
         let rise = units * spacing.rise;
         let word = if code == 32 && !font.is_some_and(|f| f.composite) {
             spacing.word
@@ -639,6 +707,7 @@ impl Projection {
                     transform = baseline * Affine::translate((0., rise));
                 }
                 if flags == 0
+                    && positioned
                     && first
                     && !text.starts_with(char::is_whitespace)
                     && !self.text.ends_with(char::is_whitespace)

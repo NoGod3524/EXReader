@@ -244,6 +244,11 @@ pub trait PdfDevice {
     fn image_space(&self) -> u32 {
         GROUP_RGB
     }
+    /// Raster targets may reduce a large image mask before compositing.
+    /// Vector consumers require the original sample grid.
+    fn accepts_reduced_masks(&self) -> bool {
+        false
+    }
     /// Whether paths should carry native DeviceCMYK inks.
     fn wants_path_inks(&self) -> bool {
         self.image_space() == GROUP_CMYK
@@ -271,6 +276,18 @@ pub trait PdfDevice {
         _simple: bool,
     ) -> Result<()> {
         self.path(path, matrix, style, inks)
+    }
+    /// Paint an embedded Type1C outline. Only display devices need a
+    /// different tone response. Vector devices retain the original transform.
+    fn type1c_glyph(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+        simple: bool,
+    ) -> Result<()> {
+        self.embedded_glyph(path, matrix, style, inks, simple)
     }
     /// Paint a substituted text outline. Display devices may adjust coverage
     /// for opaque text while vector devices retain geometric outlines.
@@ -1769,6 +1786,45 @@ impl PdfDevice for PdfCanvas<'_> {
         result
     }
 
+    fn type1c_glyph(
+        &mut self,
+        path: &BezPath,
+        mut matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+        simple: bool,
+    ) -> Result<()> {
+        let [a, b, c, d, ..] = matrix;
+        if b != 0.0
+            || c != 0.0
+            || !(0.001..=0.096).contains(&a)
+            || !(0.001..=0.096).contains(&-d)
+            || style.flags != DRAW_FILL
+            || style.fill & 255 != 255
+            || inks.is_some()
+            || self.state.blend != PdfBlendMode::Normal
+            || self.state.soft.is_some()
+            // The page itself starts an isolated group. It still takes
+            // ordinary glyph masks unless it needs a shape or native inks.
+            || self.layers.iter().any(|layer| {
+                !layer.isolated || layer.knockout || layer.space != GROUP_RGB
+            })
+        {
+            return self.path(path, matrix, style, inks);
+        }
+        if simple && a <= 0.016 && -d <= 0.016 {
+            for pos in &mut matrix[4..] {
+                *pos = (*pos * 4.0 + 0.5).floor() * 0.25;
+            }
+        }
+        self.geometric_glyph = true;
+        self.display_text = self.opaque_background;
+        let result = self.path(path, matrix, style, inks);
+        self.geometric_glyph = false;
+        self.display_text = false;
+        result
+    }
+
     fn substitute_glyph(
         &mut self,
         path: &BezPath,
@@ -1792,6 +1848,10 @@ impl PdfDevice for PdfCanvas<'_> {
 
     fn image_space(&self) -> u32 {
         self.current_space()
+    }
+
+    fn accepts_reduced_masks(&self) -> bool {
+        true
     }
 
     fn charge_work(&mut self, units: usize) -> Result<()> {

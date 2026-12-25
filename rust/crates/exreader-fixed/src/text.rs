@@ -579,15 +579,21 @@ struct RawGlyph {
     color: u32,
     flags: u32,
     advance: f64,
+    fitted: f32,
+    kern: f64,
     tracking: f64,
     offset_x: f64,
     offset_y: f64,
 }
 
 impl RawGlyph {
+    fn step(&self) -> f64 {
+        self.advance + self.kern
+    }
+
     /// Fit the design advance before adding synthetic weight and tracking.
     fn fit(&mut self) {
-        let base = self.advance.round().max(0.);
+        let base = f64::from(self.fitted).max(0.);
         let strength = if base > 0. && self.flags & GLYPH_BOLD != 0 {
             ((self.size.round() * 64. - 1.).max(0.) / 24.).floor() / 64.
         } else {
@@ -667,10 +673,13 @@ fn shape_piece(
             flags &= !GLYPH_ITALIC;
         }
         options.style_flags = flags & (GLYPH_BOLD | GLYPH_ITALIC);
-        let shaped = font_set.shape_for_layout(face, piece, &options, false)?;
+        let (mut shaped, kern) =
+            exreader_reflow::layout::shape_run(font_set, face, piece, &options, false)?;
         let mut last_cluster = None;
-        let mut shaped = shaped.into_iter().peekable();
-        while let Some(glyph) = shaped.next() {
+        let first = out.len();
+        let mut run = shaped.iter().peekable();
+        let mut adjustments = kern.into_iter();
+        while let Some(glyph) = run.next() {
             let cp = piece
                 .get(glyph.start..)
                 .and_then(|s| s.chars().next())
@@ -684,7 +693,9 @@ fn shape_piece(
                 color: style.color,
                 flags,
                 advance: f64::from(glyph.advance_x),
-                tracking: if shaped.peek().is_some_and(|next| next.start == glyph.start) {
+                fitted: glyph.advance_x,
+                kern: f64::from(adjustments.next().unwrap_or_default()),
+                tracking: if run.peek().is_some_and(|next| next.start == glyph.start) {
                     0.
                 } else {
                     style.tracking
@@ -692,6 +703,10 @@ fn shape_piece(
                 offset_x: f64::from(glyph.offset_x),
                 offset_y: f64::from(glyph.offset_y),
             });
+        }
+        font_set.fit_horizontal_advances_26_6(face, options.font_size, &mut shaped)?;
+        for (raw, fitted) in out[first..].iter_mut().zip(shaped) {
+            raw.fitted = fitted.advance_x;
         }
     }
     Ok(())
@@ -855,7 +870,7 @@ fn layout_paragraph(
             0.
         };
         let mut last_break = None;
-        for glyph in line.glyphs {
+        for mut glyph in line.glyphs {
             let is_space = matches!(glyph.codepoint, 32 | 9);
             if glyph.cluster_start
                 && (is_cjk_char(glyph.codepoint)
@@ -865,7 +880,7 @@ fn layout_paragraph(
             }
             if glyph.cluster_start
                 && !cur.is_empty()
-                && cur_width + glyph.advance > max_width + 0.001
+                && cur_width + glyph.step() > max_width + 0.001
             {
                 let at = last_break.take().filter(|&n| n > 0).unwrap_or(cur.len());
                 let tail = cur.split_off(at);
@@ -874,9 +889,12 @@ fn layout_paragraph(
                     forced: false,
                 });
                 cur = tail;
-                cur_width = cur.iter().map(|g| g.advance).sum();
+                if let Some(first) = cur.first_mut() {
+                    first.kern = 0.;
+                }
+                cur_width = cur.iter().map(RawGlyph::step).sum();
                 // A carried word can itself be wider than the entire line.
-                if !cur.is_empty() && cur_width + glyph.advance > max_width + 0.001 {
+                if !cur.is_empty() && cur_width + glyph.step() > max_width + 0.001 {
                     visual_lines.push(LineDraft {
                         glyphs: std::mem::take(&mut cur),
                         forced: false,
@@ -884,7 +902,10 @@ fn layout_paragraph(
                     cur_width = 0.;
                 }
             }
-            cur_width += glyph.advance;
+            if cur.is_empty() {
+                glyph.kern = 0.;
+            }
+            cur_width += glyph.step();
             cur.push(glyph);
             if is_space {
                 last_break = Some(cur.len());
@@ -915,7 +936,7 @@ fn layout_paragraph(
         {
             draft.glyphs.pop();
         }
-        let line_width: f64 = draft.glyphs.iter().map(|g| g.advance).sum();
+        let line_width: f64 = draft.glyphs.iter().map(RawGlyph::step).sum();
         let (first_face, max_size) = if let Some(glyph) = draft.glyphs.first() {
             (
                 glyph.face,
@@ -977,6 +998,7 @@ fn layout_paragraph(
             0.0
         };
         for glyph in draft.glyphs {
+            x += glyph.kern;
             let gx = x + extra_added;
             paragraph_glyphs.push(LaidOutGlyph {
                 x: gx,
@@ -1002,7 +1024,8 @@ fn layout_paragraph(
     }
     let _ = last_line_was_forced;
 
-    if let Some(bullet) = &paragraph.style.bullet
+    if !paragraph_glyphs.is_empty()
+        && let Some(bullet) = &paragraph.style.bullet
         && let Some(font) = font_set
     {
         let mut tmp = Vec::new();
@@ -1216,7 +1239,7 @@ pub(crate) fn draw_text_layout(
                     dash_phase: 0.0,
                     stroke_matrix: None,
                 };
-                canvas.draw_path(&fill_path, combined, &style)?;
+                canvas.draw_glyph_path(&fill_path, combined, &style)?;
             }
             if !underline.is_empty() {
                 let size = f64::from_bits(key.size_bits);
@@ -1290,5 +1313,128 @@ mod tests {
         }
         assert!(samples[0] > 0.);
         assert!(samples.iter().all(|v| (v - samples[0]).abs() < 1e-6));
+    }
+
+    fn primary_font() -> (FontContext, Arc<FontSet>) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/fonts/primary.ttf");
+        let manager = FontManager::create(&FontManagerOptions {
+            locations: vec![FontLocation::file(path)],
+            ..FontManagerOptions::default()
+        })
+        .unwrap();
+        let family = "EXR Test Primary";
+        let (font, _) = manager.create_font(family, 0).unwrap();
+        let font = Arc::new(font);
+        let ctx = FontContext {
+            manager: Arc::new(manager),
+            font_set: Some(Arc::clone(&font)),
+            face_map: HashMap::from([(0, 0)]),
+            fallback_face: None,
+            resolved: HashMap::new(),
+            chains: HashMap::new(),
+        };
+        (ctx, font)
+    }
+
+    #[test]
+    fn empty_list_paragraph_has_no_visible_marker() {
+        let (mut ctx, font) = primary_font();
+        let paragraph = TextParagraphSpec {
+            base: TextStyle {
+                latin: "EXR Test Primary".into(),
+                ..TextStyle::default()
+            },
+            style: ParagraphStyle {
+                bullet: Some("A".into()),
+                ..ParagraphStyle::default()
+            },
+            runs: vec![],
+        };
+        let mut glyphs = Vec::new();
+        let mut y = 0.;
+        layout_paragraph(
+            &mut ctx,
+            Some(&font),
+            &paragraph,
+            &TextBodySpec::default(),
+            120.,
+            ScriptMode::Two,
+            &mut y,
+            0.,
+            &mut glyphs,
+        )
+        .unwrap();
+        assert!(glyphs.is_empty());
+        assert!(y > 0.);
+    }
+
+    #[test]
+    fn fixed_point_boundary_is_specific_to_slide_metrics() {
+        let (_, font) = primary_font();
+        // The half-em width is one and then half a 26.6 unit below 15.5.
+        for (size, expected) in [(31. - 1. / 32., 15.), (31. - 1. / 64., 16.)] {
+            let options = ShapeOptions::new(size);
+            let direct = font.shape(0, "A", &options).unwrap();
+            assert!((direct[0].advance_x - 15.).abs() < 1e-6);
+            let mut run = font.shape_for_layout(0, "A", &options, false).unwrap();
+            font.fit_horizontal_advances_26_6(0, size, &mut run)
+                .unwrap();
+            assert!((run[0].advance_x - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn fractional_positioning_is_applied_after_grid_fitting() {
+        let (_, font) = primary_font();
+        let mut run = font
+            .shape_for_layout(0, "A", &ShapeOptions::new(31.), false)
+            .unwrap();
+        // A nominal 15.5-pixel advance snaps to 16. Keep the adjustment fractional.
+        run[0].advance_x += 0.375;
+        font.fit_horizontal_advances_26_6(0, 31., &mut run).unwrap();
+        assert!((run[0].advance_x - 16.375).abs() < 1e-6);
+    }
+
+    #[test]
+    fn legacy_kerning_moves_the_pen_only_within_a_line() {
+        let (mut ctx, font) = primary_font();
+        let family = "EXR Test Primary";
+        // Both advances are 500/1000 em. The -100/1000 em pair correction
+        // changes where the second glyph starts, not either glyph's advance.
+        let style = TextStyle {
+            latin: family.into(),
+            size: 30.,
+            ..TextStyle::default()
+        };
+        let paragraph = TextParagraphSpec {
+            base: style.clone(),
+            style: ParagraphStyle::default(),
+            runs: vec![TextRunSpec {
+                text: "AV".into(),
+                style,
+                is_break: false,
+            }],
+        };
+        for (width, second_x) in [(27., 12.), (26., 0.)] {
+            let mut glyphs = Vec::new();
+            let mut y = 0.;
+            layout_paragraph(
+                &mut ctx,
+                Some(&font),
+                &paragraph,
+                &TextBodySpec::default(),
+                width,
+                ScriptMode::Two,
+                &mut y,
+                0.,
+                &mut glyphs,
+            )
+            .unwrap();
+            assert_eq!(glyphs.len(), 2);
+            assert!(glyphs.iter().all(|g| (g.advance - 15.).abs() < 1e-6));
+            assert!((glyphs[1].x - second_x).abs() < 1e-6);
+            assert_eq!(glyphs[1].baseline > glyphs[0].baseline, width < 27.);
+        }
     }
 }

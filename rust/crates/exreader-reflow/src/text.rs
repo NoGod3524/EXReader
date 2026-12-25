@@ -1841,10 +1841,49 @@ impl FontSet {
             return Err(Error::argument("Invalid shaping font size"));
         }
         let mut glyphs = self.shape_for_layout(index, utf8, options, false)?;
-        // Match grid-fitted outline advances while retaining fractional
-        // positioning deltas. Bitmap strikes and variable metrics are
-        // supplied by their own scalers.
-        let face = &self.faces[index];
+        self.fit_horizontal_advances(index, options.font_size, &mut glyphs)?;
+        Ok(glyphs)
+    }
+
+    /// Fit nominal horizontal advances to pixels while preserving positioning
+    /// deltas. Pass one shaped run in design advances from the specified face.
+    /// Bitmap strikes and variable font metrics retain their own scaling.
+    pub fn fit_horizontal_advances(
+        &self,
+        index: usize,
+        font_size: f32,
+        glyphs: &mut [ShapedGlyph],
+    ) -> Result<()> {
+        self.fit_advances(index, font_size, glyphs, f32::round)
+    }
+
+    /// Fit outline widths for targets using 26.6 fixed-point metrics before
+    /// pixel snapping. Fractional positioning adjustments remain unquantized.
+    pub fn fit_horizontal_advances_26_6(
+        &self,
+        index: usize,
+        font_size: f32,
+        glyphs: &mut [ShapedGlyph],
+    ) -> Result<()> {
+        self.fit_advances(index, font_size, glyphs, |advance| {
+            ((advance * 64.).round() / 64.).round()
+        })
+    }
+
+    fn fit_advances(
+        &self,
+        index: usize,
+        font_size: f32,
+        glyphs: &mut [ShapedGlyph],
+        snap: fn(f32) -> f32,
+    ) -> Result<()> {
+        let face = self
+            .faces
+            .get(index)
+            .ok_or_else(|| Error::argument("Font face index out of range"))?;
+        if !font_size.is_finite() || font_size <= 0. || font_size > 4096. {
+            return Err(Error::argument("Invalid shaping font size"));
+        }
         if !self.is_color_face(index)
             && face.norm_coords.is_empty()
             && let Ok(font) =
@@ -1853,19 +1892,19 @@ impl FontSet {
             && let Some(hmtx) = font.table_data(Tag::new(b"hmtx"))
             && let Some(last) = read_be_u16(hhea.as_bytes(), 34).and_then(|n| n.checked_sub(1))
         {
-            let scale = options.font_size / face.metrics.units_per_em.max(1.);
-            for g in &mut glyphs {
+            let scale = font_size / face.metrics.units_per_em.max(1.);
+            for g in glyphs {
                 if g.advance_x <= 0. || g.flags & GLYPH_HIDDEN != 0 {
                     continue;
                 }
                 let record = g.glyph.min(u32::from(last)) as usize;
                 if let Some(units) = read_be_u16(hmtx.as_bytes(), record * 4) {
                     let nominal = f32::from(units) * scale;
-                    g.advance_x = nominal.round() + (g.advance_x - nominal);
+                    g.advance_x = snap(nominal) + (g.advance_x - nominal);
                 }
             }
         }
-        Ok(glyphs)
+        Ok(())
     }
 
     /// Shape a vertical UTF-8 run using `vert`/`vrt2` and vertical metrics (`exr_shape_vertical`).

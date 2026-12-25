@@ -367,8 +367,13 @@ pub(crate) fn validate_flate(
             return Err(Error::limit("PDF page expansion limit"));
         }
         if status == Status::StreamEnd {
-            if decoder.total_in() != data.len() as u64 {
-                return Err(Error::format("Trailing bytes in compressed PDF content"));
+            // Some producers include PDF padding in /Length. Only the six
+            // PDF whitespace bytes can follow a complete, checked stream.
+            for tail in data[decoder.total_in() as usize..].chunks(buffer.len()) {
+                check_cancelled(control)?;
+                if !tail.iter().all(|b| matches!(b, 0 | 9 | 10 | 12 | 13 | 32)) {
+                    return Err(Error::format("Trailing bytes in compressed PDF content"));
+                }
             }
             return Ok(false);
         }
@@ -378,5 +383,52 @@ pub(crate) fn validate_flate(
             }
             return Err(Error::format("Truncated compressed PDF content"));
         }
+    }
+}
+
+#[cfg(test)]
+mod flate_padding {
+    use super::validate_flate;
+    use exreader_core::error::Status;
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write as _;
+
+    fn compressed() -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(b"BT /F1 12 Tf (A) Tj ET").unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn accepts_pdf_padding_only_after_checked_end() {
+        let mut data = compressed();
+        data.extend_from_slice(b"\x00\t\n\x0c\r ");
+        assert!(!validate_flate(&data, false, None).unwrap());
+        for suffix in [b"\x0b".as_slice(), b"%", b"\x80", compressed().as_slice()] {
+            let invalid = [data.as_slice(), suffix].concat();
+            for partial in [true, false] {
+                assert_eq!(
+                    validate_flate(&invalid, partial, None).unwrap_err().status,
+                    Status::Format
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn padding_cannot_repair_corrupt_checksum_or_truncation() {
+        let mut data = compressed();
+        assert_eq!(
+            validate_flate(&data[..data.len() - 2], false, None)
+                .unwrap_err()
+                .status,
+            Status::Format
+        );
+        *data.last_mut().unwrap() ^= 1;
+        data.push(b' ');
+        assert_eq!(
+            validate_flate(&data, false, None).unwrap_err().status,
+            Status::Format
+        );
     }
 }

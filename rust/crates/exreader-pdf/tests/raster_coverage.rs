@@ -270,3 +270,49 @@ fn large_transformed_curves_keep_global_dash_phase_inside_a_tile() {
         assert!(ink > 0);
     }
 }
+
+#[test]
+fn type1c_display_coverage_is_local_to_the_opaque_glyph() {
+    use exreader_pdf::renderer::{GROUP_ISOLATED, PdfBlendMode};
+    let stem = Rect::new(0., 0., 50., 100.).to_path(0.1);
+    let paint = |background| {
+        let mut canvas = PdfCanvas::create(
+            &PdfCanvasConfig {
+                width: 2,
+                height: 1,
+                channels: 4,
+                background,
+                mask_budget: 0,
+                layer_budget: 0,
+                work_budget: 0,
+            },
+            None,
+        )
+        .unwrap();
+        let style = PdfPathStyle::default();
+        // Every page begins with an isolated group, including a normal RGB page.
+        canvas
+            .begin_group(1., PdfBlendMode::Normal, GROUP_ISOLATED)
+            .unwrap();
+        let mut matrix = [0.01, 0., 0., -0.01, 0., 1.];
+        canvas
+            .type1c_glyph(&stem, matrix, &style, None, true)
+            .unwrap();
+        matrix[4] = 1.;
+        canvas
+            .embedded_glyph(&stem, matrix, &style, None, true)
+            .unwrap();
+        canvas.end_layer(true).unwrap();
+        canvas.take().unwrap()
+    };
+    // For black at half coverage the sRGB transfer curve yields gray 164.
+    // Geometric coverage remains 128 for an ordinary embedded glyph and
+    // for either glyph on a transparent canvas.
+    let opaque = paint(0xffff_ffff);
+    assert_eq!(opaque.pixel_rgba(0, 0), Some([164, 164, 164, 255]));
+    assert_eq!(opaque.pixel_rgba(1, 0), Some([127, 127, 127, 255]));
+    let clear = paint(0);
+    for x in 0..2 {
+        assert_eq!(clear.pixel_rgba(x, 0), Some([0, 0, 0, 128]));
+    }
+}
