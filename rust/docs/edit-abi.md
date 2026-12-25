@@ -35,7 +35,7 @@ A transaction belongs to one document. A failed command latches its first error,
 
 Every rejected edit is compared with a snapshot of the whole model, including IDs and original XML. Protected publications are outside the scope of this client.
 
-`disk_bytes` depends on the engine. The C index stores the text and inverted posting blocks. The Rust index stores the text with a character filter for each part, and scans the text for each query. The client requires the spilled text to be covered by `disk_bytes` and does not compare the byte count between engines.
+Both engines store the text and inverted posting blocks in the [same file format](publication-index.md). `disk_bytes` still depends on the engine, because the number of blocks follows from the workspace that the memory limit leaves. The client requires the spilled text to be covered by `disk_bytes` and does not compare the byte count between engines.
 
 `tools/verify.py consumers` compiles and runs this client with the other SDK consumers.
 

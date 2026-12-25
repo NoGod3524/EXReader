@@ -1023,8 +1023,20 @@ struct State {
     alpha_source: u32,
 }
 
+/// How a composited element reaches the pixels below it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// A path, image or shading.
+    Paint,
+    /// A finished group whose alpha keeps full precision.
+    Group,
+    /// An isolated RGB group painted as a byte image on a byte-backed surface.
+    Image,
+}
+
 enum Buffer {
-    Isolated(Bitmap),
+    /// RGBA bytes, plus shape where an enclosing knockout group needs it.
+    Isolated(Bitmap, Vec<f32>),
     Rgb(Vec<[f32; 5]>),
     Inks(Vec<[f32; 6]>),
 }
@@ -1046,9 +1058,9 @@ struct Layer {
 impl Layer {
     fn get(&self, i: usize) -> Element {
         match &self.data {
-            Buffer::Isolated(bitmap) => {
+            Buffer::Isolated(bitmap, shape) => {
                 let mut p = Element::pixel(bitmap.pixels.as_chunks::<4>().0[i]);
-                p.shape = p.alpha;
+                p.shape = shape.get(i).map_or(p.alpha, |&f| f64::from(f));
                 p
             }
             Buffer::Rgb(buf) => {
@@ -1072,7 +1084,10 @@ impl Layer {
     fn set(&mut self, i: usize, p: Element) {
         let [r, g, b, k] = p.color.map(|x| x as f32);
         match &mut self.data {
-            Buffer::Isolated(bitmap) => {
+            Buffer::Isolated(bitmap, shape) => {
+                if let Some(f) = shape.get_mut(i) {
+                    *f = p.shape as f32;
+                }
                 let visible = p.over(Element::default(), false);
                 bitmap.pixels.as_chunks_mut::<4>().0[i] = visible.rgba(self.space);
             }
@@ -1467,7 +1482,26 @@ impl<'a> PdfCanvas<'a> {
         self.state.clip = Some(Arc::new(mask));
     }
 
-    fn put(&mut self, x: u32, y: u32, mut p: Element, opacity: f64, mode: PdfBlendMode) {
+    /// Whether the current target stores straight RGBA bytes.
+    fn byte_backed(&self) -> bool {
+        self.layers
+            .last()
+            .is_none_or(|l| matches!(l.data, Buffer::Isolated(..)))
+    }
+
+    fn put(&mut self, x: u32, y: u32, p: Element, opacity: f64, mode: PdfBlendMode) {
+        self.composite(x, y, p, opacity, mode, Source::Paint);
+    }
+
+    fn composite(
+        &mut self,
+        x: u32,
+        y: u32,
+        mut p: Element,
+        opacity: f64,
+        mode: PdfBlendMode,
+        source: Source,
+    ) {
         let r = self.region();
         if !r.contains(x, y) {
             return;
@@ -1475,12 +1509,18 @@ impl<'a> PdfCanvas<'a> {
         let pi = y as usize * self.width() as usize + x as usize;
         let clip = unit(self.clip_value(x, y, pi));
         let factor = opacity * self.state.soft.as_ref().map_or(1.0, |m| unit(m[pi]));
-        if clip < 1.0 && self.layers.is_empty() {
-            p.alpha = (p.alpha * clip * 255.0).floor() / 255.0;
+        if source == Source::Image {
+            // Opacity and the soft mask scale the image alpha before the clip.
+            let alpha = f64::from(byte(p.alpha * factor));
+            p.alpha = (alpha * clip).floor() / 255.0;
         } else {
-            p.alpha *= clip;
+            if source == Source::Paint && clip < 1.0 && self.layers.is_empty() {
+                p.alpha = (p.alpha * clip * 255.0).floor() / 255.0;
+            } else {
+                p.alpha *= clip;
+            }
+            p.alpha *= factor;
         }
-        p.alpha *= factor;
         p.shape *= clip;
         if self.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0 {
             p.shape *= factor;
@@ -1521,7 +1561,7 @@ impl<'a> PdfCanvas<'a> {
                 && d.alpha >= 1.0
                 && p.alpha >= 1.0
                 && self.layers.last().map_or(self.bitmap.channels == 4, |l| {
-                    matches!(l.data, Buffer::Isolated(_))
+                    matches!(l.data, Buffer::Isolated(..))
                 }) {
                 std::array::from_fn(|k| {
                     let a = u32::from(byte(d.color[k]));
@@ -1811,7 +1851,8 @@ impl PdfDevice for PdfCanvas<'_> {
             }
             let region = c.clipped();
             let n = region.area().max(1);
-            let track = !isolated || knockout || c.layers.iter().any(|l| l.knockout);
+            let nested = c.layers.iter().any(|l| l.knockout);
+            let track = !isolated || knockout || nested;
             let bytes = n * if space == GROUP_CMYK {
                 48
             } else if track {
@@ -1824,14 +1865,15 @@ impl PdfDevice for PdfCanvas<'_> {
             }
             let data = if space == GROUP_CMYK {
                 Buffer::Inks(vec![[0.0; 6]; n])
-            } else if track {
+            } else if !isolated || knockout {
                 Buffer::Rgb(vec![[0.0; 5]; n])
             } else {
-                Buffer::Isolated(Bitmap::new(
+                let bitmap = Bitmap::new(
                     region.width().max(1),
                     region.height().max(1),
                     PixelFormat::Rgba8,
-                )?)
+                )?;
+                Buffer::Isolated(bitmap, vec![0.0; if nested { n } else { 0 }])
             };
             if !isolated {
                 c.charge(region.area())?;
@@ -1881,11 +1923,8 @@ impl PdfDevice for PdfCanvas<'_> {
             let r = layer.region;
             let dest = c.current_space();
             let cost = 2 + display::commit_work(layer.space, dest);
-            let opacity = if matches!(layer.data, Buffer::Isolated(_)) {
-                unit(byte(layer.opacity))
-            } else {
-                layer.opacity
-            };
+            let image = layer.isolated && layer.space != GROUP_CMYK && c.byte_backed();
+            let source = if image { Source::Image } else { Source::Group };
             for y in r.rows() {
                 c.check()?;
                 for x in r.columns() {
@@ -1893,7 +1932,7 @@ impl PdfDevice for PdfCanvas<'_> {
                     if p.shape > 0.0 {
                         c.charge(cost)?;
                         p.color = convert_source(p.color, layer.space, dest);
-                        c.put(x, y, p, opacity, layer.mode);
+                        c.composite(x, y, p, layer.opacity, layer.mode, source);
                     }
                 }
             }

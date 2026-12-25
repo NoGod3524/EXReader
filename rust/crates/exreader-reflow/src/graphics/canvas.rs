@@ -143,8 +143,17 @@ struct State {
     alpha_source: u32,
 }
 
+/// A normal mark, a group composited in floating point, or a group
+/// composited as an 8-bit image on a byte-backed destination.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Paint,
+    Group,
+    Image,
+}
+
 enum Buffer {
-    Isolated,
+    Isolated(Vec<f32>),
     Rgb(Vec<[f32; 5]>),
     Inks(Vec<[f32; 6]>),
 }
@@ -168,9 +177,9 @@ impl Layer {
     // avoids subtraction of almost equal premultiplied colors for faint marks.
     fn get(&self, i: usize) -> Element {
         match &self.data {
-            Buffer::Isolated => {
+            Buffer::Isolated(shape) => {
                 let mut p = Element::pixel(self.preview.pixels.as_chunks::<4>().0[i]);
-                p.shape = p.alpha;
+                p.shape = shape.get(i).map_or(p.alpha, |&f| f64::from(f));
                 p
             }
             Buffer::Rgb(buf) => {
@@ -194,7 +203,11 @@ impl Layer {
     fn set(&mut self, i: usize, p: Element, visible: Element) {
         let [r, g, b, k] = p.color.map(|x| x as f32);
         match &mut self.data {
-            Buffer::Isolated => {}
+            Buffer::Isolated(shape) => {
+                if let Some(f) = shape.get_mut(i) {
+                    *f = p.shape as f32;
+                }
+            }
             Buffer::Rgb(buf) => buf[i] = [r, g, b, p.alpha as f32, p.shape as f32],
             Buffer::Inks(buf) => buf[i] = [r, g, b, k, p.alpha as f32, p.shape as f32],
         }
@@ -527,7 +540,8 @@ impl<'a> Canvas<'a> {
             }
             let region = c.clipped();
             let n = region.area().max(1);
-            let track = !isolated || knockout || c.layers.iter().any(|l| l.knockout);
+            let nested = c.layers.iter().any(|l| l.knockout);
+            let track = !isolated || knockout || nested;
             let bytes = n * if space == GROUP_CMYK {
                 48
             } else if track {
@@ -540,10 +554,11 @@ impl<'a> Canvas<'a> {
             }
             let data = if space == GROUP_CMYK {
                 Buffer::Inks(vec![[0.; 6]; n])
-            } else if track {
+            } else if !isolated || knockout {
                 Buffer::Rgb(vec![[0.; 5]; n])
             } else {
-                Buffer::Isolated
+                // An enclosing knockout needs the shape even of transparent marks.
+                Buffer::Isolated(vec![0.; if nested { n } else { 0 }])
             };
             let mut preview = Bitmap::new(
                 region.width().max(1),
@@ -611,11 +626,12 @@ impl<'a> Canvas<'a> {
             let r = layer.region;
             let dest = c.image_space();
             let cost = 2 + display::commit_work(layer.space, dest);
-            let opacity = if matches!(layer.data, Buffer::Isolated) {
-                unit(byte(layer.opacity))
-            } else {
-                layer.opacity
-            };
+            let byte_backed = c
+                .layers
+                .last()
+                .is_none_or(|l| matches!(l.data, Buffer::Isolated(_)));
+            let image = layer.isolated && layer.space != GROUP_CMYK && byte_backed;
+            let source = if image { Source::Image } else { Source::Group };
             for y in r.rows() {
                 c.check()?;
                 for x in r.columns() {
@@ -623,14 +639,25 @@ impl<'a> Canvas<'a> {
                     if p.shape > 0. {
                         c.charge(cost)?;
                         p.color = convert_source(p.color, layer.space, dest);
-                        c.put(x, y, p, opacity, layer.mode);
+                        c.composite(x, y, p, layer.opacity, layer.mode, source);
                     }
                 }
             }
             Ok(())
         })
     }
-    fn put(&mut self, x: u32, y: u32, mut p: Element, opacity: f64, mode: BlendMode) {
+    fn put(&mut self, x: u32, y: u32, p: Element, opacity: f64, mode: BlendMode) {
+        self.composite(x, y, p, opacity, mode, Source::Paint);
+    }
+    fn composite(
+        &mut self,
+        x: u32,
+        y: u32,
+        mut p: Element,
+        opacity: f64,
+        mode: BlendMode,
+        source: Source,
+    ) {
         let r = self.region();
         if !r.contains(x, y) {
             return;
@@ -655,13 +682,19 @@ impl<'a> Canvas<'a> {
         }
         let clip = unit(self.clip_value(x, y, pi));
         let factor = opacity * self.state.soft.as_ref().map_or(1., |m| unit(m[pi]));
-        // The device clip multiplies the source byte before opacity is applied.
-        if clip < 1. && self.layers.is_empty() {
-            p.alpha = (p.alpha * clip * 255.).floor() / 255.;
+        if source == Source::Image {
+            // An isolated byte image folds opacity and the soft mask into
+            // alpha before the destination clip is applied.
+            let alpha = f64::from(byte(p.alpha * factor));
+            p.alpha = (alpha * clip).floor() / 255.;
         } else {
-            p.alpha *= clip;
+            if source == Source::Paint && clip < 1. && self.layers.is_empty() {
+                p.alpha = (p.alpha * clip * 255.).floor() / 255.;
+            } else {
+                p.alpha *= clip;
+            }
+            p.alpha *= factor;
         }
-        p.alpha *= factor;
         p.shape *= clip;
         if self.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0 {
             p.shape *= factor;
@@ -702,7 +735,7 @@ impl<'a> Canvas<'a> {
                 && d.alpha >= 1.0
                 && p.alpha >= 1.0
                 && self.layers.last().map_or(self.bitmap.channels == 4, |l| {
-                    matches!(l.data, Buffer::Isolated)
+                    matches!(l.data, Buffer::Isolated(_))
                 }) {
                 std::array::from_fn(|k| {
                     let a = u32::from(byte(d.color[k]));

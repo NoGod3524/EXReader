@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use exreader_core::anchor::Anchor;
 use exreader_core::cfi::{Cfi, CfiPoint};
-use exreader_core::document::{Document, local_name};
+use exreader_core::document::{Document, is_projection_cjk, is_projection_space, local_name};
 use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled};
 use exreader_core::fixed::{AnchorMatch, AnchorState};
 use unicode_segmentation::UnicodeSegmentation;
@@ -115,21 +115,15 @@ pub(crate) fn is_non_cjk_word_char(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric() || is_combining_diacritic(ch)
 }
 
-/// Whole-word boundary check using space/punctuation boundaries with CJK scalars as units.
-#[must_use]
-pub(crate) fn check_whole_word_chars(
-    prev: Option<char>,
-    first: char,
-    last: char,
-    next: Option<char>,
-) -> bool {
-    let left_ok = is_cjk_unit(first)
-        || !is_non_cjk_word_char(first)
-        || prev.is_none_or(|c| !is_non_cjk_word_char(c));
-    let right_ok = is_cjk_unit(last)
-        || !is_non_cjk_word_char(last)
-        || next.is_none_or(|c| !is_non_cjk_word_char(c));
-    left_ok && right_ok
+/// Match the publication index's word tokens and the C search predicate.
+/// Selection treats kana as individual units, but search joins them to
+/// adjacent word characters. Projection CJK includes fullwidth forms.
+fn search_word(ch: char) -> bool {
+    ch == '_'
+        || (!is_projection_space(ch)
+            && !is_projection_cjk(ch)
+            && !ch.is_ascii_punctuation()
+            && !matches!(ch, '\0' | '\u{a0}'..='\u{bf}' | '×' | '÷' | '\u{2000}'..='\u{206f}'))
 }
 
 /// Whole-word check for a byte span `[start, end)` inside `text`.
@@ -143,7 +137,8 @@ pub(crate) fn is_whole_word_span(text: &str, start: usize, end: usize) -> bool {
     };
     let prev = text[..start].chars().next_back();
     let next = text[end..].chars().next();
-    check_whole_word_chars(prev, first, last, next)
+    !(search_word(first) && prev.is_some_and(search_word)
+        || search_word(last) && next.is_some_and(search_word))
 }
 
 /// Round a byte offset forward to the next UTF-8 codepoint boundary (clamped to `bytes.len()`).
