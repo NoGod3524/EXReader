@@ -12,6 +12,7 @@ pub mod fixed;
 #[cfg(feature = "icc")]
 pub mod icc;
 pub mod source;
+pub mod stroke;
 pub mod text;
 pub mod version;
 pub mod viewport;

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 mod actuarial;
 mod bitmap;
+mod plots;
 
 type Names = HashMap<u32, String>;
 type Mapping = HashMap<u32, String>;
@@ -41,6 +42,35 @@ pub(super) fn supplement(
             .copied()
             .unwrap_or(0.)
     };
+    let last = dict.get::<f64>(b"LastChar").unwrap_or(0.) as u32;
+    let count = last.saturating_sub(first).saturating_add(1).min(256);
+    let coverage = super::fonts::program_coverage(dict);
+    let explicit = dict.contains_key(b"ToUnicode");
+    let mut programs = Programs {
+        procs: &procs,
+        names,
+        frame: Frame::new(sx, sy),
+        single: count == 1,
+        remaining: 1024 * 1024,
+        known: HashMap::new(),
+    };
+    let mut codes: Vec<_> = names.keys().copied().filter(|code| *code < 256).collect();
+    codes.sort_unstable();
+    for code in codes {
+        // Only an unresolved slot is open to review. A map with ranges or
+        // several values has its complete coverage, not just the entries here.
+        let placeholder = mapping.get(&code).map(|text| text == "\u{fffd}");
+        let covered = coverage.map_or(explicit, |slots| slots[code as usize]);
+        if placeholder == Some(false)
+            || (covered && placeholder.is_none())
+            || !generated_name(&names[&code], code, covered)
+        {
+            continue;
+        }
+        if let Some(ch) = programs.character(code, first..first + count.min(32)) {
+            mapping.insert(code, ch.to_string());
+        }
+    }
     let roman = (0.005..=0.020).contains(&sx)
         && (sx - sy).abs() < 1e-8
         && !dict
@@ -83,7 +113,6 @@ pub(super) fn supplement(
             })
         })
         && math_widths(names, &widths, first, sx);
-    let vector = (sx - 1.).abs() < 1e-8 && (sy + 1.).abs() < 1e-8;
     let bitmap = if sx.to_bits() == 1_f64.to_bits()
         && sy.to_bits() == (-1_f64).to_bits()
         && dict
@@ -92,29 +121,15 @@ pub(super) fn supplement(
             .as_deref()
             == Some(b"WinAnsiEncoding")
         && let Some(design) = bitmap::classify(names, advance)
-        && let Some(coverage) = super::fonts::program_coverage(dict)
+        && let Some(coverage) = coverage
     {
         Some((design, coverage))
     } else {
         None
     };
-    if !roman && !math && !vector {
+    if !roman && !math && bitmap.is_none() {
         return;
     }
-    if vector
-        && widths.len() == 1
-        && names.get(&115).is_some_and(|name| name == "D7")
-        && let Some(coverage) = super::fonts::program_coverage(dict)
-        && !coverage[115]
-        && let Some(stream) = procs.get::<Stream<'_>>(b"D7")
-        && let Ok(data) = stream.decoded_data()
-        && actuarial::matches(&data)
-    {
-        mapping.insert(115, "\u{2309}".into());
-        return;
-    }
-    let mut letters = Vec::new();
-    let mut spaces = Vec::new();
     let mut remaining = 1024 * 1024;
     for (&code, name) in names {
         if mapping.get(&code).is_some_and(|s| s != "\u{fffd}") || advance(code) <= 0. {
@@ -135,26 +150,103 @@ pub(super) fn supplement(
                 continue;
             }
             design.decode(code as u8, &data)
-        } else if vector && name == &code.to_string() {
-            vector_scalar(&data)
-        } else if roman || math {
-            stencil_scalar(code as u8, &data, math)
         } else {
-            None
+            stencil_scalar(code as u8, &data, math)
         };
         if let Some(ch) = result {
-            if ch == ' ' {
-                spaces.push(code);
-            } else {
-                letters.push(ch);
-                mapping.insert(code, ch.to_string());
-            }
+            mapping.insert(code, ch.to_string());
         }
     }
-    if letters.iter().any(|&v| v != letters[0]) {
-        for code in spaces {
-            mapping.insert(code, " ".into());
+}
+
+/// A slot name that a producer generated instead of naming a character.
+/// An explicit replacement destination requires the plain decimal code.
+fn generated_name(name: &str, code: u32, mapped: bool) -> bool {
+    let decimal = code.to_string();
+    name == decimal
+        || (!mapped
+            && (name.strip_prefix('a') == Some(&decimal)
+                || (code == 49 && name == "x31")
+                || name.starts_with("uni000000")
+                || matches!(name, "i255" | "D7")
+                || name.starts_with(|c: char| c.is_ascii_digit())))
+}
+
+/// Orientation of a glyph space with one em or 1/1000 em units.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    Upright,
+    Reflected,
+    Other,
+}
+impl Frame {
+    fn new(sx: f64, sy: f64) -> Self {
+        if (sx - 1.).abs() < 1e-8 && (sy + 1.).abs() < 1e-8 {
+            Self::Reflected
+        } else if sx.to_bits() == sy.to_bits()
+            && ((sx - 1.).abs() < 1e-8 || (sx * 1000. - 1.).abs() < 1e-6)
+        {
+            Self::Upright
+        } else {
+            Self::Other
         }
+    }
+}
+
+/// Measured glyph programs of one subset, within one work budget.
+struct Programs<'a, 'b> {
+    procs: &'a Dict<'b>,
+    names: &'a Names,
+    frame: Frame,
+    single: bool,
+    remaining: usize,
+    known: HashMap<u32, Option<char>>,
+}
+impl Programs<'_, '_> {
+    /// A blank program alone does not establish a word separator. Require
+    /// two different printable ASCII matches among the first slots.
+    fn character(&mut self, code: u32, slots: std::ops::Range<u32>) -> Option<char> {
+        let ch = self.measure(code)?;
+        if ch != ' ' {
+            return Some(ch);
+        }
+        let mut anchor = None;
+        for other in slots.filter(|&other| other != code) {
+            if let Some(letter) = self.measure(other).filter(char::is_ascii_graphic) {
+                if anchor.is_some_and(|previous| previous != letter) {
+                    return Some(' ');
+                }
+                anchor = Some(letter);
+            }
+        }
+        None
+    }
+
+    fn measure(&mut self, code: u32) -> Option<char> {
+        if let Some(&known) = self.known.get(&code) {
+            return known;
+        }
+        let result = self.inspect(code);
+        self.known.insert(code, result);
+        result
+    }
+
+    fn inspect(&mut self, code: u32) -> Option<char> {
+        let name = self.names.get(&code)?;
+        let stream = self.procs.get::<Stream<'_>>(name.as_bytes())?;
+        let data = stream.decoded_data().ok()?;
+        if data.is_empty() || data.len() > 8192 {
+            return None;
+        }
+        self.remaining = self.remaining.checked_sub(data.len())?;
+        plots::stencil(&data).or_else(|| match self.frame {
+            Frame::Upright => plots::upright(&data),
+            Frame::Reflected if code == 115 && self.single => {
+                actuarial::matches(&data).then_some('\u{2309}')
+            }
+            Frame::Reflected => vector_scalar(&data),
+            Frame::Other => None,
+        })
     }
 }
 
@@ -399,7 +491,28 @@ fn vector_scalar(data: &[u8]) -> Option<char> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Names, math_widths};
+    use super::{Names, generated_name, math_widths};
+
+    #[test]
+    fn only_generated_names_open_a_slot_to_review() {
+        for (name, code, mapped, expected) in [
+            ("7", 7, true, true),
+            ("7", 7, false, true),
+            ("8", 7, true, false),
+            ("8", 7, false, true),
+            ("a7", 7, true, false),
+            ("a7", 7, false, true),
+            ("a8", 7, false, false),
+            ("x31", 49, false, true),
+            ("x31", 50, false, false),
+            ("i255", 6, false, true),
+            ("i255", 6, true, false),
+            ("uni000000ef", 185, false, true),
+            ("seven", 55, false, false),
+        ] {
+            assert_eq!(generated_name(name, code, mapped), expected, "{name}");
+        }
+    }
 
     #[test]
     fn sparse_blackboard_slots_require_zero_advance_and_complete_widths() {

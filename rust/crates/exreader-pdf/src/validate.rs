@@ -266,9 +266,12 @@ fn contents(page: &Page<'_>, allow_truncated: bool, control: Option<&Control<'_>
         return Ok(());
     }
     let invalid = || Error::format("Invalid PDF page content stream");
+    let mut truncated = false;
     match page.raw().get::<Object<'_>>(b"Contents") {
         Some(Object::Null(_)) => return Ok(()),
-        Some(Object::Stream(stream)) => validate_stream(&stream, allow_truncated, control)?,
+        Some(Object::Stream(stream)) => {
+            truncated = validate_stream(&stream, allow_truncated, control)?;
+        }
         Some(Object::Array(array)) => {
             let mut total = 0;
             for value in array.iter::<Object<'_>>() {
@@ -289,13 +292,14 @@ fn contents(page: &Page<'_>, allow_truncated: bool, control: Option<&Control<'_>
     if bytes.len() > Limits::MAX_TEXT {
         return Err(Error::limit("PDF page content exceeds limit"));
     }
-    // Strictly validate inline images and cumulative decode budgets in content
-    // streams (and referenced Form XObjects) so text extraction enforces the
-    // same inline-image contract as rendering.
-    crate::renderer::inline::validate_content_inline_images(
+    // Validate operators in the same walk that skips inline image bytes.
+    // The permissive text interpreter can otherwise silently drop a broken
+    // stream or return a partial text layer.
+    crate::renderer::inline::validate_text_content(
         bytes,
         &crate::renderer::interpreter::effective_page_resources(page.raw()),
-        &mut crate::renderer::inline::InlineWork::default(),
+        page.xref(),
+        &mut crate::renderer::inline::InlineWork::new(allow_truncated, truncated),
         0,
         control,
     )?;
@@ -341,11 +345,11 @@ pub(crate) fn validate_stream(
     stream: &hayro_syntax::object::Stream<'_>,
     allow_truncated: bool,
     control: Option<&Control<'_>>,
-) -> Result<()> {
+) -> Result<bool> {
     if stream.filters().first() != Some(&hayro_syntax::Filter::FlateDecode) {
-        return Ok(());
+        return Ok(false);
     }
-    validate_flate(&stream.raw_data(), allow_truncated, control).map(|_| ())
+    validate_flate(&stream.raw_data(), allow_truncated, control)
 }
 
 /// Returns true only if the input ended before the zlib end marker.

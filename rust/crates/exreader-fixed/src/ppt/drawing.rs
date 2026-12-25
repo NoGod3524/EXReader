@@ -1542,10 +1542,7 @@ impl Parser<'_> {
                         None
                     };
                     if let Some(second) = second {
-                        fill = FillSpec::Gradient {
-                            stops: vec![(0.0, first_color), (1.0, second)],
-                            angle: 0.0,
-                        };
+                        fill = FillSpec::PptGradient([first_color, second]);
                         self.diagnostics.gradient_horizontal += 1;
                     } else {
                         fill = FillSpec::Solid(first_color);
@@ -1599,20 +1596,13 @@ impl Parser<'_> {
                 return Ok(());
             }
         }
-        if (line
+        let can_flip = line
             || shape.kind == 5
-            || matches!(fill, FillSpec::Image { .. })
-            || matches!(fill, FillSpec::Gradient { .. }))
-            && shape.flags & 0x40 != 0
-        {
+            || matches!(fill, FillSpec::Image { .. } | FillSpec::PptGradient(_));
+        if can_flip && shape.flags & 0x40 != 0 {
             bounds.swap(0, 2);
         }
-        if (line
-            || shape.kind == 5
-            || matches!(fill, FillSpec::Image { .. })
-            || matches!(fill, FillSpec::Gradient { .. }))
-            && shape.flags & 0x80 != 0
-        {
+        if can_flip && shape.flags & 0x80 != 0 {
             bounds.swap(1, 3);
         }
         let geometry = match shape.kind {

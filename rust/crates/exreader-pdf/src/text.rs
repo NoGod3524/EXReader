@@ -23,6 +23,7 @@ mod identity;
 mod plot;
 mod recovery;
 mod shape;
+mod tex_names;
 mod tips;
 mod type3;
 mod type3_metrics;
@@ -120,6 +121,17 @@ pub(crate) fn extract_with_policy(
                     })
                 })
                 .map(|s| s.code),
+        )
+        .with_inferred(
+            device
+                .samples
+                .iter()
+                .filter(|s| {
+                    s.unicode
+                        .as_ref()
+                        .is_some_and(|u| tex_names::possible(s.code, u))
+                })
+                .map(|s| s.code),
         ),
         samples: device.samples.into_iter().peekable(),
         output: &mut output,
@@ -173,6 +185,17 @@ struct Sample {
     transform: Affine,
     advance: f64,
     flags: u32,
+    declared: Declared,
+}
+
+/// Whether the PDF itself assigns a separator to a glyph. Text recovered
+/// from an outline does not change the word break at its position.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Declared {
+    #[default]
+    Text,
+    Missing,
+    Separator,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -255,6 +278,7 @@ impl TextExtractDevice {
                 transform: props.transform * glyph.transform(),
                 advance,
                 flags,
+                declared: Declared::Text,
             });
         }
     }
@@ -629,6 +653,11 @@ impl Trace<'_, '_> {
             };
             bytes = &bytes[n..];
             if let Some(mut sample) = self.samples.next() {
+                sample.declared = match &sample.unicode {
+                    None | Some(BfString::Char(char::REPLACEMENT_CHARACTER)) => Declared::Missing,
+                    Some(BfString::Char(' ')) => Declared::Separator,
+                    Some(_) => Declared::Text,
+                };
                 if let Some(face) = font {
                     face.fill_reviewed_cid(sample.code, &mut sample.unicode);
                 }
@@ -761,6 +790,7 @@ fn separation(previous: Affine, current: Affine) -> Option<(f64, f64)> {
 
 #[derive(Default)]
 struct Projection {
+    glyph_buffer: String,
     spacing: Spacing,
     text: String,
     regions: Vec<TextRegion>,
@@ -885,36 +915,63 @@ impl Projection {
         self.regions.push(region);
         Ok(())
     }
-    fn glyph(&mut self, sample: Sample, font: Option<&Metrics>, first: bool) -> Result<()> {
+    fn glyph(&mut self, mut sample: Sample, font: Option<&Metrics>, first: bool) -> Result<()> {
+        let marker = sample.code == 65535
+            && matches!(
+                sample.unicode,
+                Some(BfString::Char(char::REPLACEMENT_CHARACTER))
+            )
+            && self.spacing.render_mode == 3;
+        // Keep the common scalar case allocation-free after the first glyph.
+        // A CMap sequence can be arbitrarily long; consume its owned String
+        // directly and retain only a small scratch area across calls.
+        let ch = match sample.unicode.take() {
+            Some(BfString::String(mut text)) => {
+                return self.project(sample, font, first, &mut text, marker);
+            }
+            Some(BfString::Char(ch)) => ch,
+            None => char::REPLACEMENT_CHARACTER,
+        };
+        let mut text = std::mem::take(&mut self.glyph_buffer);
+        text.push(ch);
+        let result = self.project(sample, font, first, &mut text, marker);
+        if text.capacity() <= 64 {
+            text.clear();
+            self.glyph_buffer = text;
+        }
+        result
+    }
+
+    fn project(
+        &mut self,
+        sample: Sample,
+        font: Option<&Metrics>,
+        first: bool,
+        text: &mut String,
+        plot_marker: bool,
+    ) -> Result<()> {
         let Sample {
             outline,
             code,
-            unicode,
+            unicode: _,
             mut transform,
             advance,
             flags,
+            declared,
         } = sample;
         let adjustment = std::mem::take(&mut self.adjustment);
         let positioned = std::mem::take(&mut self.positioned);
-        let plot_marker = code == 65535
-            && matches!(unicode, Some(BfString::Char('\u{fffd}')))
-            && self.spacing.render_mode == 3;
-        let mut text = match unicode {
-            Some(BfString::String(s)) => s,
-            Some(BfString::Char(c)) => c.to_string(),
-            None => String::from("\u{fffd}"),
-        };
         // A glyph discovered to be a space only by outline recovery still
         // carries its original positioning break. Explicitly mapped spaces
         // already delimit words and need no additional separator.
-        let outline_recovery = font.is_some_and(|f| f.recovered_separator(code, &text));
+        let outline_recovery = font.is_some_and(|f| f.recovered_separator(code, text));
         let mut fragment = None;
         if let Some(metrics) = font {
-            fragment = metrics.decode(code, &mut text);
+            fragment = metrics.decode(code, text);
         }
         let brace = font
             .filter(|_| fragment.is_none())
-            .and_then(|f| f.recover_named(code, &mut text));
+            .and_then(|f| f.recover_named(code, text));
         if brace.is_none() {
             self.brace.reset();
         }
@@ -924,6 +981,11 @@ impl Projection {
         if text.is_empty() {
             return Ok(());
         }
+        let separator = match declared {
+            Declared::Separator => !outline_recovery,
+            Declared::Missing if text == " " => false,
+            _ => !outline_recovery && text.starts_with(separates_runs),
+        };
         let advance = font.map_or(advance, |f| f.advance_width(code, advance));
         let vertical = flags & REGION_VERTICAL != 0;
         let [vertical_step, vx, vy] = if vertical {
@@ -959,10 +1021,7 @@ impl Projection {
         // A substitute face can stretch the ink of each glyph by a
         // different factor. Logical widths and gaps use the declared
         // text axes, independent of the substitute's design advances.
-        if !vertical
-            && spacing.size != 0.
-            && font.is_some_and(|f| !f.embedded && f.type3_quad.is_none())
-        {
+        if !vertical && spacing.size != 0. && font.is_some_and(|f| f.uses_declared_axes(code)) {
             let axes = spacing.ctm
                 * spacing.axes
                 * Affine::scale_non_uniform(
@@ -1014,7 +1073,7 @@ impl Projection {
                     && positioned
                     && first
                     && self.pending_space.is_none()
-                    && (outline_recovery || !text.starts_with(separates_runs))
+                    && !separator
                     && !self.text.ends_with(separates_runs)
                 {
                     // Use only a pen consistent with the interpreted glyphs.
@@ -1066,7 +1125,7 @@ impl Projection {
                         }
                     }
                 }
-                f.latin_extents(code, &text).unwrap_or(f.extents)
+                f.latin_extents(code, text).unwrap_or(f.extents)
             });
             [(0., low), (advance, low), (advance, high), (0., high)]
         };
@@ -1138,9 +1197,9 @@ impl Projection {
                 return Ok(());
             }
             if flags == 0 && tip.is_none() && font.is_none_or(|f| f.type3_quad.is_none()) {
-                cells::trim(&mut self.regions, &self.text, &text, &region);
+                cells::trim(&mut self.regions, &self.text, text, &region);
             }
-            self.append(&text, region)?;
+            self.append(text, region)?;
             if let Some(piece) = brace {
                 self.brace.push(piece, &mut self.text, &mut self.regions);
             }
@@ -1158,6 +1217,52 @@ impl Projection {
 #[cfg(test)]
 mod separation_tests {
     use super::separates_runs;
+
+    #[test]
+    fn scalar_reuse_preserves_sequences_holes_and_byte_offsets() {
+        use super::{Affine, BfString, Projection, Sample};
+        let mut out = Projection::default();
+        let mut ptr = None;
+        for (i, unicode) in [
+            Some(BfString::Char('字')),
+            Some(BfString::String(String::new())),
+            Some(BfString::String("ff".into())),
+            None,
+            Some(BfString::Char('X')),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            out.glyph(
+                Sample {
+                    outline: None,
+                    code: 1,
+                    unicode,
+                    transform: Affine::translate((i as f64, 0.)),
+                    advance: 1.,
+                    flags: 0,
+                    declared: super::Declared::Text,
+                },
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(out.glyph_buffer, "");
+            assert!(out.glyph_buffer.capacity() >= 3);
+            assert_eq!(
+                *ptr.get_or_insert(out.glyph_buffer.as_ptr()),
+                out.glyph_buffer.as_ptr()
+            );
+        }
+        assert_eq!(out.text, "字ff�X");
+        assert_eq!(
+            out.regions
+                .iter()
+                .map(|r| (r.start, r.end))
+                .collect::<Vec<_>>(),
+            [(0, 3), (3, 5), (5, 8), (8, 9)]
+        );
+    }
 
     #[test]
     fn controls_and_zero_width_spaces_already_separate_runs() {

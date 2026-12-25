@@ -1,13 +1,140 @@
 // SPDX-License-Identifier: MIT
-//! Slide line metrics must be independent of which sub-rectangle is painted.
+//! Slide outline, coverage and positioning regressions.
+use exreader_core::error::{Control, Status};
 use exreader_core::fixed::{FixedDocument, RenderOptions, TileRect};
 use exreader_fixed::{PptDocument, PptxDocument};
+use exreader_reflow::{FontInput, FontSet, PathSegment};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../tests/fixtures")
         .join(name)
+}
+
+#[test]
+fn slide_quadratics_use_signed_design_unit_midpoints() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../bindings/assets/NotoSans-Regular.ttf");
+    let input = FontInput::from_vec(std::fs::read(path).unwrap(), 0);
+    let font = FontSet::create(&[input]).unwrap();
+    // Adjacent off-curve controls give +483.5 for the x of 'o' and
+    // -186.5 for the y of 'J'. Both truncate toward zero in design units.
+    for (ch, control, midpoint) in [
+        ('o', [551., 136.], [483., 63.]),
+        ('J', [-28., -190.], [-46., -186.]),
+    ] {
+        let (index, id) = font.map_fallback(u32::from(ch)).unwrap();
+        let outline = font.glyph_design_outline(index, id).unwrap();
+        assert_eq!(
+            outline[1],
+            PathSegment::quad_to(control[0], control[1], midpoint[0], midpoint[1])
+        );
+    }
+}
+
+#[test]
+fn slide_shape_edges_use_fractional_spans_at_four_heights() {
+    // Native RGBA output at the triangle's tip and the two curved edges.
+    for (shape, x, y, expected) in [
+        ("triangle", 143, 72, [255, 221, 170, 255]),
+        ("triangle", 142, 73, [255, 247, 234, 255]),
+        ("circle", 133, 72, [213, 247, 224, 255]),
+        ("roundrect", 82, 72, [209, 220, 243, 255]),
+    ] {
+        let doc = PptxDocument::open_path(fixture(&format!("pptx-shapes/{shape}.pptx"))).unwrap();
+        let tile = TileRect {
+            x,
+            y,
+            width: 1,
+            height: 1,
+        };
+        let image = doc
+            .render_tile(0, 1., tile, &RenderOptions::default(), None)
+            .unwrap();
+        assert_eq!(image.pixels, expected, "{shape} at ({x}, {y})");
+    }
+}
+
+#[test]
+fn slide_canvas_honors_work_limits_and_cancellation_inside_a_shape() {
+    fn check(doc: &impl FixedDocument) {
+        let limited = RenderOptions {
+            work_budget: 1,
+            ..RenderOptions::default()
+        };
+        let tile = TileRect {
+            x: 32,
+            y: 32,
+            width: 96,
+            height: 96,
+        };
+        assert_eq!(
+            doc.render(0, 1., &limited, None).unwrap_err().status,
+            Status::Limit
+        );
+        assert_eq!(
+            doc.render_tile(0, 1., tile, &limited, None)
+                .unwrap_err()
+                .status,
+            Status::Limit
+        );
+        // A single stretched gradient spans many rows. Keep rendering past
+        // the per-slide and per-shape checks, then cancel during rasterization.
+        let polls = Cell::new(0);
+        let cancel = || {
+            polls.set(polls.get() + 1);
+            polls.get() > 16
+        };
+        let control = Control::with_cancel(&cancel);
+        let opts = RenderOptions::default();
+        assert_eq!(
+            doc.render(0, 1., &opts, Some(&control)).unwrap_err().status,
+            Status::Cancelled
+        );
+        assert!(doc.render(0, 1., &opts, None).is_ok());
+    }
+    check(&PptDocument::open_path(fixture("ppt-fills/gradient.ppt")).unwrap());
+    check(&PptxDocument::open_path(fixture("pptx-fills/gradient.pptx")).unwrap());
+}
+
+#[test]
+fn texture_clip_consumes_mask_budget_independently_of_layers() {
+    let doc = PptxDocument::open_path(fixture("pptx-fills/gradient.pptx")).unwrap();
+    let limited = RenderOptions {
+        mask_budget: 1,
+        ..RenderOptions::default()
+    };
+    assert_eq!(
+        doc.render(0, 1., &limited, None).unwrap_err().status,
+        Status::Limit
+    );
+    let independent = RenderOptions {
+        layer_budget: 1,
+        ..RenderOptions::default()
+    };
+    assert!(doc.render(0, 1., &independent, None).is_ok());
+}
+
+#[test]
+fn fractional_page_edge_intersects_the_texture_clip_on_full_and_tiled_renders() {
+    let doc =
+        PptxDocument::open_path(fixture("pptx-real/gradient-alpha/gradient-alpha.pptx")).unwrap();
+    let opts = RenderOptions::default();
+    // The scaled height is 742.5. The viewport and gradient each cover
+    // half the last pixel, giving one quarter coverage over white paper.
+    let full = doc.render(0, 1.375, &opts, None).unwrap();
+    let tile = TileRect {
+        x: 1255,
+        y: 742,
+        width: 1,
+        height: 1,
+    };
+    let last = doc.render_tile(0, 1.375, tile, &opts, None).unwrap();
+    let start = (tile.y * full.stride + tile.x * 4) as usize;
+    assert_eq!(last.pixels, [235, 242, 246, 255]);
+    assert_eq!(last.pixels, full.pixels[start..start + 4]);
 }
 
 fn check_repeated_lines(slide: &impl FixedDocument) {

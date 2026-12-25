@@ -17,6 +17,56 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 #[test]
+fn damaged_embedded_font_keeps_the_declared_text_cell() {
+    let doc = PdfDocument::open_reader_memory(
+        &fixture("pdf-public.pdf"),
+        &PdfOpenOptions::default(),
+        None,
+    )
+    .unwrap();
+    let layer = doc.load_text(3, None).unwrap();
+    assert_eq!(layer.as_str(), "A");
+    assert_eq!(layer.regions().len(), 1);
+    let expected = [0., -2., 5., -2., 5., 8., 0., 8.];
+    for (actual, want) in layer.regions()[0].quad.into_iter().zip(expected) {
+        assert!((actual - want).abs() < 1e-6, "{actual} vs {want}");
+    }
+}
+
+#[test]
+fn text_validation_resolves_later_xobject_dictionaries() {
+    let doc = PdfDocument::open_reader_memory(
+        &fixture("pdf-blend/softmask-nested.pdf"),
+        &PdfOpenOptions::default(),
+        None,
+    )
+    .unwrap();
+    let layer = doc.load_text(0, None).unwrap();
+    assert_eq!(layer.as_str(), "");
+    assert_eq!(layer.regions(), []);
+}
+
+#[test]
+fn malformed_text_content_is_not_an_empty_or_partial_layer() {
+    let options = PdfOpenOptions::default();
+    for (name, page) in [
+        ("pdf-pages.pdf", 0),
+        ("pdf-pages.pdf", 1),
+        ("pdf-pages-bad-content-stream.pdf", 1),
+        ("pdf-pages-bad-content-type.pdf", 1),
+        ("pdf-blend/group-malformed.pdf", 0),
+        ("pdf-blend/mask-scope-bad-content.pdf", 0),
+    ] {
+        let doc = PdfDocument::open_reader_memory(&fixture(name), &options, None).unwrap();
+        // A failed validation must not fill the successful-page cache.
+        for _ in 0..2 {
+            let error = doc.load_text(page, None).err().unwrap();
+            assert_eq!(error.status, Status::Format, "{name} page {page}");
+        }
+    }
+}
+
+#[test]
 fn repair_only_framing_and_preserve_strict_writers() {
     let bytes = fixture("pdf-object-stream.pdf");
     let options = PdfOpenOptions::default();

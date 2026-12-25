@@ -169,6 +169,18 @@ fn legacy_fills_and_blocks() {
     let bitmap = render(&doc, 0, 1.0);
     let gradient = PptDocument::open_memory(&fixture("ppt-fills/gradient.ppt")).expect("gradient");
     let gbitmap = render(&gradient, 0, 1.0);
+    // A 400-point stretch of the legacy 256-texel red-to-blue ramp
+    // repeats the endpoint colors and samples the same steps in reverse.
+    for (offset, blue) in [0, 0, 1, 2, 2, 3].into_iter().enumerate() {
+        assert_eq!(
+            rgb(&gbitmap, 80 + offset as u32, 130),
+            (255 - blue, 0, blue)
+        );
+        assert_eq!(
+            rgb(&gbitmap, 479 - offset as u32, 130),
+            (blue, 0, 255 - blue)
+        );
+    }
     let left = rgb(&gbitmap, 81, 130);
     assert!(left.0 >= 253 && left.2 <= 2, "{left:?}");
     let right = rgb(&gbitmap, 478, 130);

@@ -945,13 +945,26 @@ pub(crate) struct InlineWork {
     decoded: u64,
     operators: usize,
     profiles: Profiles,
+    native: bool,
+    truncated: bool,
 }
 
-/// Strictly validate all inline images (`BI ... ID ... EI`) in a content stream
-/// and any referenced Form XObjects. Forms count each time they are painted.
-pub(crate) fn validate_content_inline_images(
+impl InlineWork {
+    pub(crate) fn new(native: bool, truncated: bool) -> Self {
+        Self {
+            native,
+            truncated,
+            ..Self::default()
+        }
+    }
+}
+
+/// Check text and graphics scopes while walking inline images and Form
+/// XObjects. Each Form starts a fresh scope and shares the page's work limit.
+pub(crate) fn validate_text_content<'doc>(
     content: &[u8],
-    resources: &Dict<'_>,
+    resources: &Dict<'doc>,
+    xref: &'doc hayro_syntax::xref::XRef,
     work: &mut InlineWork,
     depth: usize,
     control: Option<&Control<'_>>,
@@ -964,6 +977,9 @@ pub(crate) fn validate_content_inline_images(
     let mut operand_count = 0usize;
     let mut last_name: Option<Vec<u8>> = None;
     let mut in_text = false;
+    let mut graphics = 0usize;
+    let mut compatibility = 0usize;
+    let partial = work.truncated && depth == 0;
 
     loop {
         reader.skip_white_spaces_and_comments();
@@ -975,6 +991,15 @@ pub(crate) fn validate_content_inline_images(
             b'.' | b'+' | b'-' | b'0'..=b'9' | b'/' | b'[' | b'<' | b'('
         ) {
             let start = reader.offset();
+            if work.native
+                && first == b'('
+                && !super::interpreter::literal_complete(&content[start..])
+            {
+                if partial && in_text {
+                    break;
+                }
+                return Err(Error::format("Unterminated PDF literal string"));
+            }
             if let Some(obj) = reader.read_without_context::<Object<'_>>() {
                 if let Object::Name(n) = obj {
                     last_name = Some(n.as_ref().to_vec());
@@ -1003,6 +1028,34 @@ pub(crate) fn validate_content_inline_images(
         if work.operators.is_multiple_of(256) {
             check_cancelled(control)?;
         }
+        if work.native {
+            match op_bytes {
+                b"q" | b"Q" | b"BX" | b"EX" | b"BT" | b"ET" if operand_count != 0 => {
+                    return Err(Error::format("Unexpected PDF scope operands"));
+                }
+                b"q" => graphics += 1,
+                b"Q" => {
+                    graphics = graphics
+                        .checked_sub(1)
+                        .ok_or_else(|| Error::format("Unmatched PDF graphics restore"))?;
+                }
+                b"BX" => compatibility += 1,
+                b"EX" => {
+                    compatibility = compatibility
+                        .checked_sub(1)
+                        .ok_or_else(|| Error::format("Unmatched PDF compatibility end"))?;
+                }
+                b"BT" if in_text => return Err(Error::format("Nested PDF text object")),
+                b"ET" if !in_text => return Err(Error::format("Unmatched PDF text end")),
+                b"Tj" | b"TJ" | b"'" | b"\"" if !in_text => {
+                    return Err(Error::format("PDF text outside a text object"));
+                }
+                _ => {}
+            }
+            if graphics > 128 || compatibility > 128 {
+                return Err(Error::limit("PDF content nesting limit exceeded"));
+            }
+        }
         match op_bytes {
             b"BT" => in_text = true,
             b"ET" => in_text = false,
@@ -1023,9 +1076,14 @@ pub(crate) fn validate_content_inline_images(
                 let _ = reader.read_bytes(parsed.consumed);
             }
             b"Do" => {
-                if let Some(name) = last_name.as_deref()
-                    && let Some(xobjs) = resources.get::<Dict<'_>>(b"XObject")
-                    && let Some(Object::Stream(form)) = xobjs.get::<Object<'_>>(name)
+                let object = last_name
+                    .as_deref()
+                    .and_then(|name| super::interpreter::xobject_reference(xref, resources, name))
+                    .and_then(|id| xref.get::<Stream<'doc>>(id));
+                if work.native && (in_text || operand_count != 1 || object.is_none()) {
+                    return Err(Error::format("Invalid or missing PDF XObject"));
+                }
+                if let Some(form) = object
                     && form
                         .dict()
                         .get::<hayro_syntax::object::Name<'_>>(b"Subtype")
@@ -1037,7 +1095,7 @@ pub(crate) fn validate_content_inline_images(
                         .get::<Dict<'_>>(b"Resources")
                         .unwrap_or_else(|| resources.clone());
                     if let Ok(data) = form.decoded() {
-                        validate_content_inline_images(&data, &form_res, work, depth + 1, control)?;
+                        validate_text_content(&data, &form_res, xref, work, depth + 1, control)?;
                     }
                 }
             }
@@ -1045,6 +1103,11 @@ pub(crate) fn validate_content_inline_images(
         }
         operand_count = 0;
         last_name = None;
+    }
+    if work.native && !partial && (in_text || graphics != 0 || compatibility != 0) {
+        return Err(Error::format(
+            "Unbalanced PDF text, graphics or compatibility state",
+        ));
     }
     Ok(())
 }

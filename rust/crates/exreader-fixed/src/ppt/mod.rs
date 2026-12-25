@@ -15,9 +15,8 @@ use exreader_core::fixed::{
 };
 use exreader_core::source::read_file_limited;
 use exreader_core::text::MetadataEntry;
-use exreader_core::viewport::{PageGeometry, Viewport};
+use exreader_core::viewport::PageGeometry;
 use exreader_reflow::FontSet;
-use exreader_reflow::graphics::{Canvas, CanvasConfig};
 
 use crate::paint::{ShapePaint, draw_paint_shape};
 use crate::text::{
@@ -465,42 +464,14 @@ impl PptDocument {
         self.pages
             .get(page)
             .ok_or_else(|| Error::argument("Invalid PPT slide index"))?;
-        let geometry = PageGeometry {
-            bounds: [0.0, 0.0, self.width, self.height],
-            unit_scale: 1.0,
-            rotation: 0,
-            y_down: true,
-        };
-        let base_view = Viewport::new(&geometry, scale)?;
-        let view = match tile {
-            Some(rect) => base_view.crop_tile(rect.x, rect.y, rect.width, rect.height)?,
-            None => base_view,
-        };
-        let (pixel_w, pixel_h) = match tile {
-            Some(rect) => {
-                if rect.width == 0
-                    || rect.height == 0
-                    || rect.width > Limits::MAX_BITMAP_DIM
-                    || rect.height > Limits::MAX_BITMAP_DIM
-                {
-                    return Err(Error::limit(format!(
-                        "Fixed page bitmap dimensions exceed {}",
-                        Limits::MAX_BITMAP_DIM
-                    )));
-                }
-                (rect.width, rect.height)
-            }
-            None => view.pixel_size()?,
-        };
-        let mut canvas = Canvas::create(&CanvasConfig {
-            width: pixel_w,
-            height: pixel_h,
-            channels: options.channels,
-            background: options.background,
-            mask_budget: options.layer_budget,
-        })?;
-        self.draw(page, view.matrix, &mut canvas, control)?;
-        canvas.take()
+        crate::paint::render_slide(
+            [self.width, self.height],
+            scale,
+            tile,
+            options,
+            control,
+            |matrix, canvas| self.draw(page, matrix, canvas, control),
+        )
     }
 
     /// Paint a prepared slide to a synchronous path and image sink.

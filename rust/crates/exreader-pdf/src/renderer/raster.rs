@@ -6,15 +6,17 @@
 //! device space and integrate continuous horizontal spans across four vertical
 //! subpixel rows (`+0.125`, `+0.375`, `+0.625`, `+0.875`). Axis-aligned single
 //! (or repeated identical) rectangles compute exact pixel overlap areas. Small
-//! upright Type 1 masks use signed cell areas. Other small glyphs use denser
-//! span sampling. Both methods keep the same phase across tile boundaries.
+//! upright embedded masks use signed cell areas. Other small glyphs use
+//! denser span sampling. Both methods keep the same phase across tile boundaries.
+
+use std::collections::VecDeque;
 
 use exreader_core::error::{Error, Limits, Result};
 use hayro_interpret::kurbo::{
     self, Affine, BezPath, Cap, Join, PathEl, Point, Shape, Stroke, StrokeOpts,
 };
 
-use super::surface::{Bounds, PdfFillRule, PdfLineCap, PdfLineJoin, PdfPathStyle};
+use super::surface::{Bounds, PdfFillRule, PdfLineCap, PdfLineJoin, PdfPathStroke, PdfPathStyle};
 
 /// Maximum control-point distance to the chord for ordinary device paths.
 const FLATTEN_TOLERANCE: f64 = 0.125;
@@ -68,7 +70,9 @@ fn midpoint(a: Point, b: Point) -> Point {
 #[derive(Clone, Copy)]
 enum Flatness {
     Chord(f64),
+    Stroke,
     Glyph,
+    TrueType,
     Type1C,
 }
 
@@ -89,7 +93,8 @@ fn flatten(
     }
     let tolerance = match flatness {
         Flatness::Chord(tolerance) => tolerance,
-        Flatness::Glyph | Flatness::Type1C => 1.0 / 64.0,
+        Flatness::Stroke => STROKE_FLATTEN_TOLERANCE,
+        Flatness::Glyph | Flatness::TrueType | Flatness::Type1C => 1.0 / 64.0,
     };
     let limit = tolerance * tolerance;
     // The outline and its pen are quantized separately. Rounding their
@@ -102,8 +107,8 @@ fn flatten(
     let pen_y = baseline * 64.0 - ((baseline - ty) * 64.0).round();
     let pen_x = (tx * 64.0 + 0.5).floor();
     let project = |point: Point| match flatness {
-        Flatness::Chord(_) => affine * point,
-        Flatness::Glyph | Flatness::Type1C => {
+        Flatness::Chord(_) | Flatness::Stroke => affine * point,
+        Flatness::Glyph | Flatness::TrueType | Flatness::Type1C => {
             let x = xx * point.x + yx * point.y;
             let y = xy * point.x + yy * point.y;
             Point::new(
@@ -155,7 +160,17 @@ fn flatten(
                     let dy = end.y - cur.y;
                     let denom = dx * dx + dy * dy;
                     let flat = match flatness {
-                        Flatness::Chord(_) => distance_squared(b, cur, dx, dy, denom) <= limit,
+                        Flatness::Chord(_) | Flatness::Stroke => {
+                            distance_squared(b, cur, dx, dy, denom) <= limit
+                        }
+                        Flatness::TrueType => {
+                            // Each subdivision shifts the 24.8 second
+                            // difference right by two. Discard the fractional
+                            // part for the stop test, but retain it in the
+                            // controls when evaluating the chord endpoints.
+                            let delta = b - midpoint(cur, end);
+                            (delta.x.abs().max(delta.y.abs()) * 512.).floor() <= 64.
+                        }
                         Flatness::Glyph | Flatness::Type1C => {
                             // A quadratic deviates from its chord midpoint by
                             // half the control point's displacement at t=1/2.
@@ -211,6 +226,11 @@ fn flatten(
                             e.x.abs().max(e.y.abs()) <= 0.5
                         };
                         near_chord(b - cur) && near_chord(end - c)
+                    } else if depth == 0 && matches!(flatness, Flatness::Stroke) {
+                        // The centreline has already been flattened. Cubics
+                        // here are round joins and caps, whose native fan
+                        // always includes the bisector, even for shallow turns.
+                        false
                     } else {
                         distance_squared(b, cur, dx, dy, denom) <= limit
                             && distance_squared(c, cur, dx, dy, denom) <= limit
@@ -429,7 +449,14 @@ pub(super) fn fill(
     matrix: [f64; 6],
     rule: PdfFillRule,
 ) -> Result<Vec<u8>> {
-    fill_with(region, path, matrix, rule, FLATTEN_TOLERANCE, true)
+    fill_with(
+        region,
+        path,
+        matrix,
+        rule,
+        Flatness::Chord(FLATTEN_TOLERANCE),
+        true,
+    )
 }
 
 /// Coverage for a stroked outline: preserves exact rectangle areas for single
@@ -440,9 +467,111 @@ pub(super) fn fill_stroke(region: Bounds, path: &BezPath, rule: PdfFillRule) -> 
         path,
         [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         rule,
-        STROKE_FLATTEN_TOLERANCE,
+        Flatness::Stroke,
         true,
     )
+}
+
+/// A translated copy of a stroke must retain the same coverage even when
+/// subtracting an integer pixel boundary would change a half-byte tie.
+/// Keep the original control points for comparison, never snapped points.
+struct StrokeKey {
+    line: PdfPathStroke,
+    pen: [f64; 4],
+    size: [u32; 2],
+    path: BezPath,
+}
+
+impl StrokeKey {
+    fn matches(&self, other: &Self) -> bool {
+        let close = |a: Point, b: Point| (a.x - b.x).abs().max((a.y - b.y).abs()) <= 1e-9;
+        self.line == other.line
+            && self.pen.map(f64::to_bits) == other.pen.map(f64::to_bits)
+            && self.size == other.size
+            && self.path.elements().len() == other.path.elements().len()
+            && self
+                .path
+                .elements()
+                .iter()
+                .zip(other.path.elements())
+                .all(|(&a, &b)| {
+                    use PathEl::{ClosePath, CurveTo, LineTo, MoveTo, QuadTo};
+                    match (a, b) {
+                        (MoveTo(p), MoveTo(q)) | (LineTo(p), LineTo(q)) => close(p, q),
+                        (QuadTo(c1, p), QuadTo(c2, q)) => close(c1, c2) && close(p, q),
+                        (CurveTo(a1, a2, p), CurveTo(b1, b2, q)) => {
+                            close(a1, b1) && close(a2, b2) && close(p, q)
+                        }
+                        (ClosePath, ClosePath) => true,
+                        _ => false,
+                    }
+                })
+    }
+}
+
+/// The native canvas starts retaining masks on the second occurrence.
+/// Both lists are page-local and independent of color and clipping.
+#[derive(Default)]
+pub(super) struct StrokeMasks {
+    seen: VecDeque<StrokeKey>,
+    cached: VecDeque<(StrokeKey, Vec<u8>)>,
+}
+
+impl StrokeMasks {
+    pub(super) fn coverage(
+        &mut self,
+        region: Bounds,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        outline: &BezPath,
+    ) -> Result<Vec<u8>> {
+        let render = || fill_stroke(region, outline, PdfFillRule::NonZero);
+        if !(2..=64).contains(&path.elements().len())
+            || region.area() > 128 * 1024
+            || !style.dashes.is_empty()
+            || style.dash_phase != 0.
+            || style.line.width == 0.
+        {
+            return render();
+        }
+        let x = f64::from(region.left());
+        let y = f64::from(region.top());
+        let bounds = outline.control_box();
+        if bounds.x0 < x
+            || bounds.y0 < y
+            || bounds.x1 > x + f64::from(region.width())
+            || bounds.y1 > y + f64::from(region.height())
+        {
+            return render();
+        }
+        let [xx, xy, yx, yy, ..] = style.stroke_matrix.unwrap_or(matrix);
+        let key = StrokeKey {
+            line: style.line,
+            pen: [xx, xy, yx, yy],
+            size: [region.width(), region.height()],
+            path: Affine::translate((-x, -y)) * (Affine::new(matrix) * path),
+        };
+        if let Some(i) = self.cached.iter().position(|(k, _)| k.matches(&key)) {
+            self.cached.make_contiguous()[..=i].rotate_right(1);
+            return Ok(self.cached[0].1.clone());
+        }
+        let mask = render()?;
+        if self.seen.iter().any(|k| k.matches(&key)) {
+            while self.cached.len() >= 8
+                || self.cached.iter().map(|(_, v)| v.len()).sum::<usize>() + mask.len() > 512 * 1024
+            {
+                self.cached.pop_back();
+            }
+            self.cached.push_front((key, mask.clone()));
+        } else {
+            if self.seen.len() == 32 {
+                self.seen.pop_back();
+            }
+            self.seen.push_front(key);
+        }
+        Ok(mask)
+    }
 }
 
 /// Four-subrow scanline coverage for large or rotated embedded glyph outlines.
@@ -452,7 +581,14 @@ pub(super) fn fill_glyph_outline(
     matrix: [f64; 6],
     rule: PdfFillRule,
 ) -> Result<Vec<u8>> {
-    fill_with(region, path, matrix, rule, FLATTEN_TOLERANCE, false)
+    fill_with(
+        region,
+        path,
+        matrix,
+        rule,
+        Flatness::Chord(FLATTEN_TOLERANCE),
+        false,
+    )
 }
 
 fn fill_with(
@@ -460,7 +596,7 @@ fn fill_with(
     path: &BezPath,
     matrix: [f64; 6],
     rule: PdfFillRule,
-    tolerance: f64,
+    flatness: Flatness,
     allow_rect_shortcut: bool,
 ) -> Result<Vec<u8>> {
     if region.area() == 0 {
@@ -479,7 +615,7 @@ fn fill_with(
     if allow_rect_shortcut && let Some(rect) = super::surface::ClipRect::from_path(path, matrix) {
         return Ok(rect.area_mask(region));
     }
-    let raw_edges = flatten_edges(path, affine, Flatness::Chord(tolerance))?;
+    let raw_edges = flatten_edges(path, affine, flatness)?;
     if raw_edges.is_empty() {
         return Ok(vec![0; region.area()]);
     }
@@ -489,11 +625,11 @@ fn fill_with(
     Ok(scanlines(region, &raw_edges, rule, 4))
 }
 
-// Small upright Type 1 masks use signed double areas on a 24.8 grid.
+// Small upright embedded masks use signed double areas on a 24.8 grid.
 // An edge contributes a trapezoid to the current pixel and its full signed
 // height to every pixel to the right. Store the two deltas, then integrate
 // each row once. This avoids sorting intersections for every subpixel row.
-fn type1_area(region: Bounds, edges: &[RawEdge], rule: PdfFillRule) -> Vec<u8> {
+fn glyph_area(region: Bounds, edges: &[RawEdge], rule: PdfFillRule) -> Vec<u8> {
     // Select by the original edges, never by the clipped tile size. A
     // small mask extends at most 256 px either side of its origin. The
     // span converter handles longer edges and parity fills.
@@ -539,58 +675,71 @@ fn type1_area(region: Bounds, edges: &[RawEdge], rule: PdfFillRule) -> Vec<u8> {
 fn accumulate_edge(cells: &mut [i64], width: u32, x_origin: i64, y_origin: i64, edge: &RawEdge) {
     const UNIT: i64 = 256;
     let ix = |x: f64| (x * 256.).floor() as i64 - x_origin * UNIT;
-    let iy = |y: f64| (y * 256.).ceil() as i64 - y_origin * UNIT;
-    let (mut ax, mut bx, mut ay, mut by) = (ix(edge.x0), ix(edge.x1), iy(edge.y0), iy(edge.y1));
-    if ay == by {
+    // Work upward in font coordinates, converting back to rows on write.
+    let iy = |y: f64| y_origin * UNIT - (y * 256.).ceil() as i64;
+    let (x0, x1, y0, y1) = (ix(edge.x0), ix(edge.x1), iy(edge.y0), iy(edge.y1));
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let height = i64::from((cells.len() / width as usize) as u32);
+    let width = i64::from(width);
+    if dy == 0 || y0.min(y1) >= 0 || y0.max(y1) <= -height * UNIT || x0.min(x1) >= width * UNIT {
         return;
     }
-    // Area uses the font's upward y axis, while rows increase downward.
-    let mut sign = -1i64;
-    if ay > by {
-        std::mem::swap(&mut ay, &mut by);
-        std::mem::swap(&mut ax, &mut bx);
-        sign = 1;
-    }
-    let start = ay.max(0) / UNIT;
-    let end = ((by + UNIT - 1) / UNIT).min(i64::from((cells.len() / width as usize) as u32));
-    let x_at = |y: i64| ax + ((bx - ax) * (y - ay)).div_euclid(by - ay);
-    for row in start..end {
-        let top = ay.max(row * UNIT);
-        let bottom = by.min((row + 1) * UNIT);
-        let offset = row as usize * width as usize;
-        let output = &mut cells[offset..offset + width as usize];
-        let (x0, x1) = (x_at(top), x_at(bottom));
-        let (left, right, from, to) = if x0 <= x1 {
-            (x0, x1, top, bottom)
+    let mut add = |u: i64, v: i64, rise: i64, sum: i64| {
+        let row = -1 - v;
+        if !(0..height).contains(&row) || u >= width {
+            return;
+        }
+        let base = (row * width) as usize;
+        if u < 0 {
+            // A fragment left of the tile still changes the entering winding.
+            cells[base] += rise * 2 * UNIT;
         } else {
-            (x1, x0, bottom, top)
-        };
-        if right <= 0 {
-            output[0] += sign * (bottom - top) * 2 * UNIT;
-            continue;
-        }
-        // Intersections on vertical boundaries round toward positive
-        // device y. Preserve the winding that enters from left of the tile.
-        let y_at = |x: i64| from - ((from - to) * (x - left)).div_euclid(right - left);
-        if left < 0 {
-            output[0] += sign * (y_at(0) - from).abs() * 2 * UNIT;
-        }
-        let begin = left.max(0) / UNIT;
-        let stop = ((right - 1).max(left) / UNIT + 1).min(i64::from(width));
-        for col in begin..stop {
-            let base = col * UNIT;
-            let first = left.max(base);
-            let last = right.min(base + UNIT);
-            let lo = if first == left { from } else { y_at(first) };
-            let hi = if last == right { to } else { y_at(last) };
-            let delta = sign * (hi - lo).abs();
-            let distance = first + last - 2 * base;
-            output[col as usize] += delta * (2 * UNIT - distance);
-            if col as usize + 1 < output.len() {
-                output[col as usize + 1] += delta * distance;
+            let i = base + u as usize;
+            cells[i] += rise * (2 * UNIT - sum);
+            if u + 1 < width {
+                cells[i + 1] += rise * sum;
             }
         }
+    };
+
+    // Walk through grid boundaries in order along the original chord.
+    // Reinterpolating after clipping to a row would round twice. The
+    // reciprocal below puts an exact nonzero grid hit on the lower side
+    // of the boundary, as in the native smooth rasterizer.
+    let (mut u, mut v) = (x0 >> 8, y0 >> 8);
+    let (end_u, end_v) = (x1 >> 8, y1 >> 8);
+    let (mut x, mut y) = (x0 & 255, y0 & 255);
+    let exit_x = if dx > 0 { UNIT } else { 0 };
+    let exit_y = if dy > 0 { UNIT } else { 0 };
+    let (ax, ay) = (dx.abs(), dy.abs());
+    let mut delta = ay * (exit_x - x).abs() - ax * (exit_y - y).abs();
+    let inv_x = i64::from(u32::MAX) / ax.max(1);
+    let inv_y = i64::from(u32::MAX) / ay;
+    while u != end_u || v != end_v {
+        let cross_x = delta < 0 || (delta == 0 && (dx > 0 || dy < 0));
+        if v == end_v || (u != end_u && cross_x) {
+            let numerator = if dy > 0 { ax * UNIT + delta } else { -delta };
+            let next = (numerator * inv_x) >> 32;
+            add(u, v, next - y, x + exit_x);
+            u += dx.signum();
+            x = UNIT - exit_x;
+            y = next;
+            delta += ay * UNIT;
+        } else {
+            let numerator = if dx > 0 { ay * UNIT - delta } else { delta };
+            let next = if dx == 0 {
+                x
+            } else {
+                (numerator * inv_y) >> 32
+            };
+            add(u, v, exit_y - y, x + next);
+            v += dy.signum();
+            x = next;
+            y = UNIT - exit_y;
+            delta -= ax * UNIT;
+        }
     }
+    add(u, v, (y1 & 255) - y, x + (x1 & 255));
 }
 
 /// Integrate horizontal spans at vertical sample centres. Edges include
@@ -762,7 +911,95 @@ pub(super) fn type1c_fill(
     if let Some(mask) = repeated_rectangle(region, &edges, rule) {
         return Ok(mask);
     }
-    Ok(type1_area(region, &edges, rule))
+    Ok(glyph_area(region, &edges, rule))
+}
+
+/// TrueType masks use quadratic subdivision and the same cell integral
+/// as a Type 1 mask. A stem on an exact coverage tie retains its winding.
+pub(super) fn truetype_fill(
+    region: Bounds,
+    path: &BezPath,
+    matrix: [f64; 6],
+    rule: PdfFillRule,
+) -> Result<Vec<u8>> {
+    if region.area() == 0 {
+        return Ok(Vec::new());
+    }
+    let edges = flatten_edges(path, Affine::new(matrix), Flatness::TrueType)?;
+    Ok(glyph_area(region, &edges, rule))
+}
+
+/// Overlapping contours must saturate locally before their areas are
+/// combined. Sample the mask at 4x in each direction, rounding each
+/// contribution to a sixteenth and clamping the sum to a byte.
+pub(super) fn overlapping_fill(
+    region: Bounds,
+    path: &BezPath,
+    mut matrix: [f64; 6],
+    rule: PdfFillRule,
+) -> Result<Vec<u8>> {
+    // Keep allocation independent of the viewport for arbitrary device
+    // callers. Native embedded mask coordinates are bounded to ±256 px.
+    if region.area() == 0 {
+        return Ok(Vec::new());
+    }
+    if region.width() > 514 || region.height() > 514 {
+        return smooth_fill(region, path, matrix, rule);
+    }
+    let baseline = (matrix[5] + 0.5).floor();
+    matrix[4] = (matrix[4] * 64. + 0.5).floor() / 64. - f64::from(region.left());
+    matrix[5] = baseline - ((baseline - matrix[5]) * 64.).round() / 64. - f64::from(region.top());
+    let high = Bounds::full(region.width() * 4, region.height() * 4);
+    let samples = truetype_fill(high, path, matrix.map(|v| v * 4.), rule)?;
+    let mut output = vec![0u8; region.area()];
+    let width = region.width() as usize;
+    for (y, row) in samples.chunks_exact(width * 4).enumerate() {
+        for (x, group) in row.as_chunks::<4>().0.iter().enumerate() {
+            let pixel = &mut output[y / 4 * width + x];
+            for &value in group {
+                *pixel = pixel.saturating_add(((u16::from(value) + 8) >> 4) as u8);
+            }
+        }
+    }
+    Ok(output)
+}
+
+/// Keep the segment and join boundaries when summing scanline coverage.
+/// A merged outline can round an exact half-covered pixel the other way.
+fn miter_outline(local: &BezPath, pen: Affine, line: PdfPathStroke) -> Result<BezPath> {
+    let mut stroke =
+        exreader_core::stroke::MiterStroke::new(pen.as_coeffs(), line.width, line.miter_limit)?;
+    let mut result = BezPath::new();
+    let mut polygon = |points: &[[f64; 2]]| {
+        result.move_to((points[0][0], points[0][1]));
+        for &[x, y] in &points[1..] {
+            result.line_to((x, y));
+        }
+        result.close_path();
+    };
+    let mut start = [0.; 2];
+    let mut last = start;
+    for &el in local.elements() {
+        match el {
+            PathEl::MoveTo(p) => {
+                stroke.end_open();
+                start = [p.x, p.y];
+                last = start;
+            }
+            PathEl::LineTo(p) => {
+                let next = [p.x, p.y];
+                stroke.edge(last, next, &mut polygon)?;
+                last = next;
+            }
+            PathEl::ClosePath => {
+                stroke.edge(last, start, &mut polygon)?;
+                stroke.close(start, &mut polygon)?;
+                last = start;
+            }
+            _ => unreachable!("stroke centrelines are flattened before expansion"),
+        }
+    }
+    Ok(result)
 }
 
 /// Outline of a stroked and dashed path in device space.
@@ -796,6 +1033,13 @@ pub(crate) fn stroke_outline(
         Flatness::Chord(FLATTEN_TOLERANCE / (sx + sy).max(1.0)),
         |el| local.push(el),
     )?;
+    if style.dashes.is_empty()
+        && line.width > 0.0
+        && line.cap == PdfLineCap::Butt
+        && line.join == PdfLineJoin::Miter
+    {
+        return miter_outline(&local, pen, line);
+    }
     let mut stroke = Stroke::new(if is_hairline(style) {
         1.0 / scale
     } else {
@@ -846,34 +1090,81 @@ fn is_hairline(style: &PdfPathStyle) -> bool {
     style.line.width == 0.0
 }
 
-/// Wu coverage for a single device hairline. Keep the endpoint phase
-/// before clipping so tile and full-page samples use the same origin.
-#[allow(clippy::many_single_char_names)]
+/// Charge work before visiting each clipped span. Emit both pixels in
+/// segment order so intersections blend against the preceding segment.
+pub(super) enum HairlineStep {
+    Span(usize),
+    Pixel(u32, u32, u8),
+}
+
+/// Validate the entire open polyline before writing any pixels. Curves,
+/// multiple subpaths and non-default joins use the outline stroker.
 pub(super) fn hairline(
     region: Bounds,
     path: &BezPath,
     matrix: [f64; 6],
     style: &PdfPathStyle,
-) -> Option<Vec<u8>> {
-    if !is_hairline(style) || !style.dashes.is_empty() {
-        return None;
+    mut draw: impl FnMut(HairlineStep) -> Result<()>,
+) -> Result<bool> {
+    let elements = path.elements();
+    if !(2..=1_048_576).contains(&elements.len())
+        || style.line.miter_limit > 1e7
+        || (elements.len() > 2
+            && (style.line.cap != PdfLineCap::Butt || style.line.join != PdfLineJoin::Miter))
+    {
+        return Ok(false);
     }
-    let [PathEl::MoveTo(a), PathEl::LineTo(b)] = path.elements() else {
-        return None;
+    let affine = Affine::new(matrix);
+    let valid = |point: Point| {
+        let p = affine * point;
+        p.x.abs() <= 1e7 && p.y.abs() <= 1e7
     };
-    let (mut p, mut q) = (Affine::new(matrix) * *a, Affine::new(matrix) * *b);
-    let direction = q - p;
-    if direction.hypot() == 0. || [p.x, p.y, q.x, q.y].iter().any(|v| v.abs() > 1e7) {
-        return None;
+    let [PathEl::MoveTo(start), lines @ ..] = elements else {
+        return Ok(false);
+    };
+    if !valid(*start)
+        || !lines
+            .iter()
+            .all(|el| matches!(el, PathEl::LineTo(p) if valid(*p)))
+    {
+        return Ok(false);
     }
-    let extend = match style.line.cap {
-        PdfLineCap::Butt => 0.,
-        PdfLineCap::Round => std::f64::consts::FRAC_PI_8,
-        PdfLineCap::Square => 0.5,
-    };
-    let delta = direction * (extend / direction.hypot());
-    p -= delta;
-    q += delta;
+    let mut p = affine * *start;
+    for line in lines {
+        let PathEl::LineTo(end) = line else {
+            unreachable!()
+        };
+        let mut q = affine * *end;
+        if style.line.cap != PdfLineCap::Butt {
+            let direction = q - p;
+            let length = direction.hypot();
+            if length == 0. {
+                return Ok(false);
+            }
+            let extent = if style.line.cap == PdfLineCap::Round {
+                std::f64::consts::FRAC_PI_8
+            } else {
+                0.5
+            };
+            let delta = direction / length * extent;
+            p -= delta;
+            q += delta;
+        }
+        hairline_segment(region, p, q, &mut draw)?;
+        p = q;
+    }
+    Ok(true)
+}
+
+/// Keep the endpoint phase before clipping so tile and full-page samples
+/// of the same Wu line agree, even at partial end spans.
+#[allow(clippy::many_single_char_names)]
+fn hairline_segment(
+    region: Bounds,
+    p: Point,
+    q: Point,
+    draw: &mut impl FnMut(HairlineStep) -> Result<()>,
+) -> Result<()> {
     let [mut x0, mut y0, mut x1, mut y1] = [p.x, p.y, q.x, q.y].map(|x| (64. * x).floor() as i64);
     let vertical = (y1 - y0).abs() > (x1 - x0).abs();
     if vertical {
@@ -885,7 +1176,7 @@ pub(super) fn hairline(
         std::mem::swap(&mut y0, &mut y1);
     }
     if x0 == x1 {
-        return None;
+        return Ok(());
     }
     let (left, top, width, height) = (
         i64::from(region.left()),
@@ -898,12 +1189,16 @@ pub(super) fn hairline(
     } else {
         (left, left + width)
     };
-    let mut mask = vec![0; region.area()];
     let mut slope = (y1 - y0) as f64 / (x1 - x0) as f64;
     if x1 - x0 <= 256 * 64 {
         slope = (slope * 65_536.).trunc() / 65_536.;
     }
-    for x in start.max(x0.div_euclid(64))..end.min((x1 + 63).div_euclid(64)) {
+    let first = start.max(x0.div_euclid(64));
+    let last = end.min((x1 + 63).div_euclid(64));
+    for x in first..last {
+        if (x - first) % 512 == 0 {
+            draw(HairlineStep::Span((last - x).min(512) as usize))?;
+        }
         let span = (x * 64 + 64).min(x1) - (x * 64).max(x0);
         let center = (y0 as f64 + (x * 64 + 32 - x0) as f64 * slope) / 64. + 0.5;
         let row = center.floor() as i64;
@@ -915,11 +1210,18 @@ pub(super) fn hairline(
                 (x - left, y - top)
             };
             if (0..width).contains(&i) && (0..height).contains(&j) {
-                mask[(j * width + i) as usize] = (weight * span / 64) as u8;
+                let coverage = (weight * span / 64) as u8;
+                if coverage > 0 {
+                    draw(HairlineStep::Pixel(
+                        (i + left) as u32,
+                        (j + top) as u32,
+                        coverage,
+                    ))?;
+                }
             }
         }
     }
-    Some(mask)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -947,6 +1249,33 @@ mod tests {
     fn paths_beyond_the_region_are_clipped() {
         let path = kurbo::Rect::new(-1e6, -1e6, 1e6, 1e6).to_path(0.1);
         assert!(cover(&path, PdfFillRule::NonZero).iter().all(|&v| v == 255));
+    }
+
+    #[test]
+    fn segment_intersections_on_half_covered_pixels_keep_their_rounding() {
+        let transform = [1., 0., 0., -1., 0., 540.];
+        let sample = |path: &BezPath, width: f64, x: usize, y: usize| {
+            let style = PdfPathStyle {
+                line: PdfPathStroke {
+                    width,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let outline = stroke_outline(path, transform, &style).unwrap();
+            let mask = fill_stroke(Bounds::full(720, 540), &outline, PdfFillRule::NonZero).unwrap();
+            mask[720 * y + x]
+        };
+        let mut curve = BezPath::new();
+        curve.move_to((40., 495.2));
+        curve.curve_to((240., 513.2), (480., 477.2), (680., 495.2));
+        assert_eq!(sample(&curve, 1.2, 318, 42), 127);
+
+        let mut corner = BezPath::new();
+        corner.move_to((80.93, 94.71));
+        corner.line_to((58.31, 97.08));
+        corner.line_to((72.73, 79.5));
+        assert_eq!(sample(&corner, 0.8, 58, 442), 128);
     }
 
     #[test]

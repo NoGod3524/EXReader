@@ -33,7 +33,17 @@ pub(crate) fn face<'a>(data: &'a [u8], name: &str) -> Option<FontRef<'a>> {
 
 type Map = HashMap<u32, String>;
 pub(crate) fn repair(parent: &Dict<'_>, child: &Dict<'_>, face: &FontRef<'_>) -> Result<Map> {
-    let mut result = Map::new();
+    repair_lazy(parent, child, || Some(face))
+}
+
+// Most CID fonts have no isolated surrogate. Resolve the program only
+// when a mapping needs it, or when reporting a malformed CMap depends
+// on the presence of a usable program.
+pub(super) fn repair_lazy<'a>(
+    parent: &Dict<'_>,
+    child: &Dict<'_>,
+    face: impl FnOnce() -> Option<&'a FontRef<'a>>,
+) -> Result<Map> {
     if !parent
         .get::<Name<'_>>(b"Encoding")
         .is_some_and(|n| matches!(n.as_ref(), b"Identity-H" | b"Identity-V"))
@@ -41,15 +51,25 @@ pub(crate) fn repair(parent: &Dict<'_>, child: &Dict<'_>, face: &FontRef<'_>) ->
             .get::<Object<'_>>(b"CIDToGIDMap")
             .is_some_and(|o| !matches!(o,Object::Name(n) if n.as_ref()==b"Identity"))
     {
-        return Ok(result);
+        return Ok(Map::new());
     }
     let Some(cmap) = parent.get::<Stream<'_>>(b"ToUnicode") else {
-        return Ok(result);
+        return Ok(Map::new());
     };
-    let data = cmap
-        .decoded_data()
-        .map_err(|_| Error::format("Corrupt PDF ToUnicode"))?;
-    let mut entries = UntypedIter::new(&data);
+    let Ok(data) = cmap.decoded_data() else {
+        return if face().is_some() {
+            Err(Error::format("Corrupt PDF ToUnicode"))
+        } else {
+            Ok(Map::new())
+        };
+    };
+    repair_entries(&data, face)
+}
+
+fn repair_entries<'a>(data: &[u8], face: impl FnOnce() -> Option<&'a FontRef<'a>>) -> Result<Map> {
+    let mut result = Map::new();
+    let mut entries = UntypedIter::new(data);
+    let face = std::cell::LazyCell::new(face);
     let mut inferred = None;
     let malformed = || Error::format("Invalid surrogate in PDF ToUnicode mapping");
     while let Some(op) = entries.next() {
@@ -66,7 +86,8 @@ pub(crate) fn repair(parent: &Dict<'_>, child: &Dict<'_>, face: &FontRef<'_>) ->
                 continue;
             }
             let gid = u32::from(u16::from_be_bytes([*a, *b]));
-            let map = inferred.get_or_insert_with(|| mappings(face, false));
+            let Some(font) = *face else { return Ok(result) };
+            let map = inferred.get_or_insert_with(|| mappings(font, false));
             let value = map
                 .as_ref()
                 .and_then(|m| m.get(&gid))
@@ -297,4 +318,29 @@ pub(super) fn mappings(face: &FontRef<'_>, host: bool) -> Option<Map> {
         values.extend(extra);
     }
     Some(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repair_entries;
+    use std::cell::Cell;
+    #[test]
+    fn only_an_isolated_surrogate_needs_the_program() {
+        for (input, expected) in [
+            ("1 beginbfchar <0001> <3042> endbfchar", false),
+            ("1 beginbfchar <0001> <D835DC00> endbfchar", false),
+            ("1 beginbfchar <0001> <d835> endbfchar", true),
+            ("1 beginbfchar <0001> <DC00> endbfchar", true),
+            ("1 beginbfchar <01> <D835> endbfchar", false),
+        ] {
+            let requested = Cell::new(false);
+            let result = repair_entries(input.as_bytes(), || {
+                requested.set(true);
+                None
+            })
+            .unwrap();
+            assert_eq!(requested.get(), expected);
+            assert!(result.is_empty());
+        }
+    }
 }

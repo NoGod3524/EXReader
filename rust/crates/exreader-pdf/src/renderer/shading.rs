@@ -25,6 +25,8 @@ use super::surface::{
     GROUP_CMYK, GROUP_RGB, IDENTITY, PdfPaintSample, PdfPaintSource, convert_space, inverse_matrix,
 };
 
+mod cmyk;
+
 const MAX_MESH_PRIMITIVES: usize = 262_144;
 const MAX_PATCH_SUBDIV_DEPTH: u32 = 12;
 const MAX_MESH_TRIANGLES: usize = 524_288;
@@ -387,9 +389,27 @@ impl PdfShading {
         shading_to_device: [f64; 6],
         gray_group: bool,
         use_background: bool,
+        destination: u32,
         budget: &'b mut EvalBudget<'c>,
     ) -> Result<ShadingSampler<'s, 'b, 'c>> {
+        // Native ink groups must preserve the individual separations. The
+        // display grid applies only to the built-in DeviceCMYK profile.
+        let regular = if cfg!(feature = "icc") && destination == GROUP_RGB && !gray_group {
+            cmyk::Patch::regular(self)
+        } else {
+            None
+        };
+        let mesh = self
+            .mesh_bounds()
+            .map(|bounds| MeshGrid::new(bounds, shading_to_device, regular.is_some()))
+            .transpose()?
+            .flatten();
+        let texture = match (regular, mesh) {
+            (Some(patch), Some(grid)) => Some(patch.render(grid.size, self.intent, budget)?),
+            _ => None,
+        };
         let accel = match &self.kind {
+            _ if mesh.is_none() || texture.is_some() => None,
             ShadingKind::GouraudMesh { triangles, .. } => Some(MeshAccel::from_triangles(
                 triangles,
                 shading_to_device,
@@ -413,20 +433,8 @@ impl PdfShading {
             pixel_cache: None,
             gray_group,
             use_background,
-            mesh: accel
-                .as_ref()
-                .and_then(|_| self.mesh_bounds())
-                .and_then(|[x, y, r, b]| {
-                    let [a, ab, c, d, ..] = shading_to_device;
-                    let (w, h) = (r - x, b - y);
-                    if w <= 0.0 || h <= 0.0 {
-                        return None;
-                    }
-                    let min_density = 1024.0 / w.max(h);
-                    let nx = (a.hypot(ab).max(min_density) * w).ceil().clamp(1., 1024.);
-                    let ny = (c.hypot(d).max(min_density) * h).ceil().clamp(1., 1024.);
-                    Some(([x, y], [w, h], [nx, ny]))
-                }),
+            mesh,
+            texture,
             accel,
             budget,
         })
@@ -598,6 +606,64 @@ fn is_quarter_tap(dev_x: f64, dev_y: f64) -> Option<(f64, f64)> {
     (ok_x && ok_y).then_some((px, py))
 }
 
+/// The texels span the decoded mesh, independently of /BBox and tile origin.
+/// Keeping the normalized inverse avoids two extra round trips through
+/// shading space at a half-byte interpolation boundary.
+#[derive(Clone, Copy)]
+struct MeshGrid {
+    origin: [f64; 2],
+    span: [f64; 2],
+    size: [f64; 2],
+    inverse: [f64; 6],
+}
+
+impl MeshGrid {
+    fn new([x, y, r, b]: [f64; 4], m: [f64; 6], regular: bool) -> Result<Option<Self>> {
+        let (w, h) = (r - x, b - y);
+        if w <= 0. || h <= 0. {
+            return Ok(None);
+        }
+        let (tx, ty) = apply_matrix(m, x, y);
+        let matrix = [m[0] * w, m[1] * w, m[2] * h, m[3] * h, tx, ty];
+        if matrix.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+            return Err(Error::limit("PDF mesh device transform exceeds budget"));
+        }
+        let Some(inverse) = super::surface::texture_inverse(matrix)? else {
+            return Ok(None);
+        };
+        let extent = |n: f64, ax: f64, ay: f64| {
+            let minimum = if regular { 256. } else { n / w.max(h) * 1024. };
+            minimum.max(ax.hypot(ay)).ceil().clamp(1., 1024.)
+        };
+        Ok(Some(Self {
+            origin: [x, y],
+            span: [w, h],
+            size: [
+                extent(w, matrix[0], matrix[1]),
+                extent(h, matrix[2], matrix[3]),
+            ],
+            inverse,
+        }))
+    }
+}
+
+/// Unnormalized premultiplied channel and alpha sums in byte units.
+#[derive(Default)]
+struct MeshTap {
+    color: [f64; 4],
+    alpha: f64,
+}
+
+impl MeshTap {
+    fn add(&mut self, sample: PdfPaintSample, weight: f64) {
+        let alpha = weight * sample.shape * 255.;
+        self.alpha += alpha;
+        for (dst, c) in self.color.iter_mut().zip(sample.components) {
+            *dst += alpha * (c.clamp(0., 1.) * 255. + 0.5).floor();
+        }
+    }
+}
+
 /// Active paint sampler for one shading invocation.
 pub(crate) struct ShadingSampler<'s, 'b, 'c> {
     shading: &'s PdfShading,
@@ -610,7 +676,8 @@ pub(crate) struct ShadingSampler<'s, 'b, 'c> {
     pixel_cache: Option<(i64, i64, u32, PdfPaintSample)>,
     gray_group: bool,
     use_background: bool,
-    mesh: Option<([f64; 2], [f64; 2], [f64; 2])>,
+    mesh: Option<MeshGrid>,
+    texture: Option<cmyk::Texture>,
     accel: Option<MeshAccel>,
     budget: &'b mut EvalBudget<'c>,
 }
@@ -924,69 +991,87 @@ impl ShadingSampler<'_, '_, '_> {
                     ..sample
                 })
             }
-            ShadingKind::GouraudMesh { function, .. } | ShadingKind::PatchMesh { function, .. } => {
-                // Evaluate only the four texels touched by each bilinear tap.
-                // Meshing in shading coordinates preserves the same edge coverage
-                // for a whole page and a tile even under a rotated CTM.
-                let Some(([x0, y0], [w, h], [nx, ny])) = self.mesh else {
-                    let u = self.uncovered(space);
+            ShadingKind::GouraudMesh { .. } | ShadingKind::PatchMesh { .. } => {
+                let Some(grid) = self.mesh else {
+                    let bg = self.uncovered(space);
                     return Ok(PdfPaintSample {
-                        components: u.components.map(|c| c * 255.0),
-                        ..u
+                        components: bg.components.map(|c| c * 255.),
+                        ..bg
                     });
                 };
-                let (u, v) = ((x - x0) / w, (y - y0) / h);
-                if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
-                    let u = self.uncovered(space);
-                    return Ok(PdfPaintSample {
-                        components: u.components.map(|c| c * 255.0),
-                        ..u
-                    });
-                }
-                let axis = |p: f64, n: f64| {
-                    let a = (p * n - 0.5).clamp(0., n - 1.);
-                    let t = a.fract();
-                    [((a.floor() + 0.5) / n, 1. - t), ((a.ceil() + 0.5) / n, t)]
-                };
-                let mut components = [0.; 4];
-                let mut shape = 0.;
-                for (sx, wx) in axis(u, nx) {
-                    for (sy, wy) in axis(v, ny) {
-                        let weight = wx * wy;
-                        if weight == 0. {
-                            continue;
-                        }
-                        let (dx, dy) =
-                            apply_matrix(self.shading_to_device, x0 + sx * w, y0 + sy * h);
-                        let mut interp = [0.; 32];
-                        let sample = match self
-                            .accel
-                            .as_ref()
-                            .and_then(|a| a.sample_device(dx, dy, &mut interp))
-                        {
-                            None => self.uncovered(space),
-                            Some(n) => match function {
-                                Some(f) => self.eval_param_1d(f, interp[0], space)?,
-                                None => self.eval_color_components(&interp[..n], space)?,
-                            },
-                        };
-                        let coverage = weight * sample.shape;
-                        shape += coverage;
-                        for (dst, c) in components.iter_mut().zip(sample.components) {
-                            *dst += coverage * (c.clamp(0.0, 1.0) * 255.0 + 0.5).floor();
-                        }
-                    }
-                }
-                if shape > 0.0 {
-                    components = components.map(|c| (c / shape).clamp(0.0, 255.0));
-                }
+                let u = (x - grid.origin[0]) / grid.span[0];
+                let v = (y - grid.origin[1]) / grid.span[1];
+                let tap = self.mesh_tap(grid, u, v, space)?;
                 Ok(PdfPaintSample {
-                    shape: shape.min(1.0),
-                    opacity: 1.0,
-                    components,
+                    shape: (tap.alpha / 255.).min(1.),
+                    opacity: 1.,
+                    components: if tap.alpha > 0. {
+                        tap.color.map(|c| (c / tap.alpha).clamp(0., 255.))
+                    } else {
+                        [0.; 4]
+                    },
                 })
             }
         }
+    }
+
+    fn mesh_tap(&mut self, grid: MeshGrid, u: f64, v: f64, space: u32) -> Result<MeshTap> {
+        let mut tap = MeshTap::default();
+        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+            tap.add(self.uncovered(space), 1.);
+            return Ok(tap);
+        }
+        let (ShadingKind::GouraudMesh { function, .. } | ShadingKind::PatchMesh { function, .. }) =
+            &self.shading.kind
+        else {
+            unreachable!()
+        };
+        let axis = |p: f64, n: f64| {
+            let a = (p * n - 0.5).clamp(0., n - 1.);
+            let t = a.fract();
+            [(a.floor(), 1. - t), (a.ceil(), t)]
+        };
+        // Native bilinear filters visit the top two texels before the bottom
+        // two. Keep premultiplied values until all four subpixels are added.
+        for (sy, wy) in axis(v, grid.size[1]) {
+            for (sx, wx) in axis(u, grid.size[0]) {
+                let weight = wx * wy;
+                if weight == 0. {
+                    continue;
+                }
+                if let Some(texture) = &self.texture {
+                    let alpha = weight * 255.;
+                    tap.alpha += alpha;
+                    for (dst, byte) in tap
+                        .color
+                        .iter_mut()
+                        .zip(texture.rgb(sx as usize, sy as usize))
+                    {
+                        *dst += alpha * f64::from(byte);
+                    }
+                    continue;
+                }
+                let (dx, dy) = apply_matrix(
+                    self.shading_to_device,
+                    grid.origin[0] + ((sx + 0.5) / grid.size[0]) * grid.span[0],
+                    grid.origin[1] + ((sy + 0.5) / grid.size[1]) * grid.span[1],
+                );
+                let mut interp = [0.; 32];
+                let sample = match self
+                    .accel
+                    .as_ref()
+                    .and_then(|a| a.sample_device(dx, dy, &mut interp))
+                {
+                    None => self.uncovered(space),
+                    Some(n) => match function {
+                        Some(f) => self.eval_param_1d(f, interp[0], space)?,
+                        None => self.eval_color_components(&interp[..n], space)?,
+                    },
+                };
+                tap.add(sample, weight);
+            }
+        }
+        Ok(tap)
     }
 
     /// Evaluate all four quarter-pixel subsamples of device pixel `(px, py)` in
@@ -1011,7 +1096,18 @@ impl ShadingSampler<'_, '_, '_> {
         let mut sum_color = [0.0f64; 4];
         let mut sum_alpha = 0.0f64;
         let mut sum_shape = 0.0f64;
+        let alpha_scale = if self.mesh.is_some() { 255. } else { 1. };
         for (dx, dy) in QUARTER_TAPS {
+            if let Some(grid) = self.mesh {
+                let (u, v) = apply_matrix(grid.inverse, px + dx, py + dy);
+                let tap = self.mesh_tap(grid, u, v, space)?;
+                sum_alpha += tap.alpha;
+                sum_shape += tap.alpha;
+                for (dst, src) in sum_color.iter_mut().zip(tap.color) {
+                    *dst += src;
+                }
+                continue;
+            }
             let (u, v) = apply_matrix(inv, px + dx, py + dy);
             let s = self.sample_unclipped_scaled(u, v, space)?;
             let a = s.shape * s.opacity;
@@ -1021,8 +1117,8 @@ impl ShadingSampler<'_, '_, '_> {
                 *dst += a * src;
             }
         }
-        let avg_shape = (sum_shape * 0.25).clamp(0.0, 1.0);
-        let avg_alpha = (sum_alpha * 0.25).clamp(0.0, 1.0);
+        let avg_shape = (sum_shape * 0.25 / alpha_scale).clamp(0.0, 1.0);
+        let avg_alpha = (sum_alpha * 0.25 / alpha_scale).clamp(0.0, 1.0);
         let mut components = [0.0f64; 4];
         if sum_alpha > 0.0 {
             let quantize_rgb = space == GROUP_RGB && !self.dither(inv);
@@ -2049,7 +2145,7 @@ struct MeshAccel {
     cell_h: f64,
     cols: usize,
     rows: usize,
-    cells: Vec<Vec<usize>>,
+    cells: Vec<Vec<u32>>,
 }
 
 impl MeshAccel {
@@ -2075,7 +2171,7 @@ impl MeshAccel {
                 tris.push(dt);
             }
         }
-        Ok(Self::build(tris))
+        Self::build(tris, budget)
     }
 
     fn from_patches(
@@ -2091,12 +2187,12 @@ impl MeshAccel {
                 .map(|row| row.map(|[x, y]| <[f64; 2]>::from(apply_matrix(m, x, y))));
             subdivide_patch(&dev, &patch.c, 0, &mut tris, budget)?;
         }
-        Ok(Self::build(tris))
+        Self::build(tris, budget)
     }
 
-    fn build(tris: Vec<DevTri>) -> Self {
+    fn build(tris: Vec<DevTri>, budget: &EvalBudget<'_>) -> Result<Self> {
         if tris.is_empty() {
-            return Self {
+            return Ok(Self {
                 tris,
                 min_x: 0.0,
                 min_y: 0.0,
@@ -2105,7 +2201,7 @@ impl MeshAccel {
                 cols: 0,
                 rows: 0,
                 cells: Vec::new(),
-            };
+            });
         }
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
@@ -2119,34 +2215,58 @@ impl MeshAccel {
         }
         let span_x = (max_x - min_x).max(1.0);
         let span_y = (max_y - min_y).max(1.0);
-        let side = (tris.len() as f64).sqrt().ceil().clamp(1.0, 64.0) as usize;
-        let cols = side;
-        let rows = side;
-        let cell_w = span_x / cols as f64;
-        let cell_h = span_y / rows as f64;
-        let mut cells = vec![Vec::new(); cols * rows];
-        // Offsets are never negative, and float casts saturate.
-        let cell = |offset: f64, size: f64, count: usize| ((offset / size) as usize).min(count - 1);
-        for (idx, t) in tris.iter().enumerate() {
-            let x0 = cell(t.min_x - min_x, cell_w, cols);
-            let x1 = cell(t.max_x - min_x, cell_w, cols);
-            let y0 = cell(t.min_y - min_y, cell_h, rows);
-            let y1 = cell(t.max_y - min_y, cell_h, rows);
-            for cy in y0..=y1 {
-                for cx in x0..=x1 {
-                    cells[cy * cols + cx].push(idx);
+        // A triangle can span the entire grid. Without a bound, 524,288
+        // overlapping triangles could allocate over two billion cell entries.
+        // Measure before allocating. A coarser index keeps the same geometry
+        // and reverse painter order, including where the triangles overlap.
+        let limit = (tris.len() * 8).max(65_536);
+        let mut side = (tris.len() as f64).sqrt().ceil().clamp(1.0, 64.0) as usize;
+        'grid: loop {
+            let cell_w = span_x / side as f64;
+            let cell_h = span_y / side as f64;
+            let cell = |offset: f64, size: f64| ((offset / size) as usize).min(side - 1);
+            let bounds = |t: &DevTri| {
+                (
+                    cell(t.min_x - min_x, cell_w),
+                    cell(t.max_x - min_x, cell_w),
+                    cell(t.min_y - min_y, cell_h),
+                    cell(t.max_y - min_y, cell_h),
+                )
+            };
+            let mut references = 0;
+            for (idx, t) in tris.iter().enumerate() {
+                if idx.is_multiple_of(1024) {
+                    budget.check()?;
+                }
+                let (x0, x1, y0, y1) = bounds(t);
+                references += (x1 + 1 - x0) * (y1 + 1 - y0);
+                if references > limit {
+                    side /= 2;
+                    continue 'grid;
                 }
             }
-        }
-        Self {
-            tris,
-            min_x,
-            min_y,
-            cell_w,
-            cell_h,
-            cols,
-            rows,
-            cells,
+            let mut cells = vec![Vec::new(); side * side];
+            for (idx, t) in tris.iter().enumerate() {
+                if idx.is_multiple_of(256) {
+                    budget.check()?;
+                }
+                let (x0, x1, y0, y1) = bounds(t);
+                for cy in y0..=y1 {
+                    for cx in x0..=x1 {
+                        cells[cy * side + cx].push(idx as u32);
+                    }
+                }
+            }
+            return Ok(Self {
+                tris,
+                min_x,
+                min_y,
+                cell_w,
+                cell_h,
+                cols: side,
+                rows: side,
+                cells,
+            });
         }
     }
 
@@ -2162,7 +2282,7 @@ impl MeshAccel {
         let list = &self.cells[cy as usize * self.cols + cx as usize];
         // Reverse order implements ISO 32000 painter's order (later patches/triangles on top).
         for &idx in list.iter().rev() {
-            if let Some(n) = self.tris[idx].eval(x, y, out) {
+            if let Some(n) = self.tris[idx as usize].eval(x, y, out) {
                 return Some(n);
             }
         }
@@ -2321,6 +2441,31 @@ fn subdivide_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_triangles_bound_grid_memory_and_preserve_paint_order() {
+        let triangle = |value| {
+            DevTri::new(
+                [0., 0.],
+                [64., 0.],
+                [0., 64.],
+                vec![value],
+                vec![value],
+                vec![value],
+            )
+            .unwrap()
+        };
+        let mut tris = vec![triangle(0.25); 4095];
+        tris.push(triangle(0.75));
+        let grid = MeshAccel::build(tris, &EvalBudget::new(None)).unwrap();
+        assert!(grid.cells.iter().map(Vec::len).sum::<usize>() <= 65_536);
+        let mut color = [0.];
+        for (x, y) in [(1., 1.), (16., 32.), (48., 16.)] {
+            assert_eq!(grid.sample_device(x, y, &mut color), Some(1));
+            assert_eq!(color, [0.75]);
+        }
+        assert_eq!(grid.sample_device(48., 48., &mut color), None);
+    }
 
     #[test]
     fn radial_common_tangent_selects_last_circle() {

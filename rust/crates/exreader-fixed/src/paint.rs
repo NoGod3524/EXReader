@@ -3,12 +3,13 @@
 //! Geometry, fill textures, and drawing helpers shared by PPT and PPTX.
 
 use exreader_core::bitmap::Bitmap;
-use exreader_core::error::{Error, Result};
-use exreader_core::viewport::multiply_matrix;
+use exreader_core::error::{Control, Error, Result};
+use exreader_core::fixed::{RenderOptions, TileRect};
+use exreader_core::viewport::{PageGeometry, Viewport, multiply_matrix};
 use exreader_reflow::FontSet;
 use exreader_reflow::graphics::{
-    Canvas, DRAW_FILL, DRAW_STROKE, DrawStyle, FillRule, ImageLayer, LineCap, LineJoin, MASK_ALPHA,
-    PathPoint, PathSegment, PathStroke,
+    Canvas, CanvasConfig, DRAW_FILL, DRAW_STROKE, DrawStyle, FillRule, ImageLayer, LineCap,
+    LineJoin, MASK_ALPHA, PathPoint, PathSegment, PathStroke, PathVerb,
 };
 
 use crate::text::{TextLayout, draw_text_layout};
@@ -68,6 +69,12 @@ impl PresentationSink for Canvas<'_> {
     ) -> Result<()> {
         if style.flags == DRAW_FILL && style.rule == FillRule::NonZero {
             glyph::draw(self, path, matrix, style.fill)
+        } else if style.flags == DRAW_FILL | DRAW_STROKE
+            && style.fill == style.stroke
+            && style.rule == FillRule::NonZero
+            && miter_stroke(style)
+        {
+            glyph::draw_bold(self, path, matrix, style)
         } else {
             self.draw_path(path, matrix, style)
         }
@@ -79,7 +86,11 @@ impl PresentationSink for Canvas<'_> {
         self.restore()
     }
     fn clip(&mut self, path: &[PathSegment], matrix: [f64; 6]) -> Result<()> {
-        self.clip_path(path, matrix, FillRule::NonZero)
+        if rectangular_path(path) {
+            self.clip_path(path, matrix, FillRule::NonZero)
+        } else {
+            glyph::clip(self, path, matrix)
+        }
     }
     fn draw_path(
         &mut self,
@@ -87,11 +98,97 @@ impl PresentationSink for Canvas<'_> {
         matrix: [f64; 6],
         style: &DrawStyle,
     ) -> Result<()> {
+        // The native rasterizer integrates axis-aligned rectangles by area.
+        // A butt-capped horizontal or vertical rule has the same four edges.
+        let axis = (matrix[1] == 0. && matrix[2] == 0.) || (matrix[0] == 0. && matrix[3] == 0.);
+        if axis && let Some(rect) = rule_rectangle(path, style) {
+            return self.draw_path(
+                &rect,
+                matrix,
+                &DrawStyle {
+                    fill: style.stroke,
+                    ..DrawStyle::default()
+                },
+            );
+        }
+        if !(axis && rectangular_path(path))
+            && style.flags == DRAW_FILL
+            && style.rule == FillRule::NonZero
+        {
+            return glyph::draw(self, path, matrix, style.fill);
+        }
+        // A closed outline is the union of segment bodies and joins. Scan
+        // their winding together so overlaps at corners get just one coat.
+        if style.flags == DRAW_STROKE
+            && miter_stroke(style)
+            && path.last().is_some_and(|s| s.verb == PathVerb::Close)
+            && path[1..].iter().all(|s| s.verb != PathVerb::Move)
+        {
+            return glyph::draw_stroke(self, path, matrix, style);
+        }
         self.draw_path(path, matrix, style)
     }
     fn image(&mut self, layer: &ImageLayer, matrix: [f64; 6], alpha: f64) -> Result<()> {
         self.image(layer, matrix, alpha)
     }
+}
+
+fn miter_stroke(style: &DrawStyle) -> bool {
+    style.line.join == LineJoin::Miter
+        && style.line.cap == LineCap::Butt
+        && style.line.width > 0.
+        && style.stroke_matrix.is_none()
+        && style.dashes.is_empty()
+}
+
+// Only exactly axis-aligned sides qualify for area integration.
+#[allow(clippy::float_cmp)]
+fn rectangular_path(path: &[PathSegment]) -> bool {
+    let [a, b, c, d, end] = path else {
+        return false;
+    };
+    if a.verb != PathVerb::Move
+        || end.verb != PathVerb::Close
+        || [b, c, d].iter().any(|s| s.verb != PathVerb::Line)
+    {
+        return false;
+    }
+    let [a, b, c, d] = [a, b, c, d].map(|s| s.points[0]);
+    (a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y)
+        || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x)
+}
+
+// Exact comparisons keep even slightly sloped segments on the stroke path.
+#[allow(clippy::float_cmp)]
+fn rule_rectangle(path: &[PathSegment], style: &DrawStyle) -> Option<[PathSegment; 5]> {
+    let [start, end] = path else { return None };
+    if start.verb != PathVerb::Move
+        || end.verb != PathVerb::Line
+        || style.flags != DRAW_STROKE
+        || style.line.cap != LineCap::Butt
+        || style.line.width <= 0.
+        || !style.line.width.is_finite()
+        || style.stroke_matrix.is_some()
+        || !style.dashes.is_empty()
+    {
+        return None;
+    }
+    let (a, b) = (start.points[0], end.points[0]);
+    let r = style.line.width * 0.5;
+    let (dx, dy) = if a.y == b.y && a.x != b.x {
+        (0., r)
+    } else if a.x == b.x && a.y != b.y {
+        (r, 0.)
+    } else {
+        return None;
+    };
+    Some([
+        PathSegment::move_to(a.x - dx, a.y - dy),
+        PathSegment::line_to(b.x + dx, a.y - dy),
+        PathSegment::line_to(b.x + dx, b.y + dy),
+        PathSegment::line_to(a.x - dx, b.y + dy),
+        PathSegment::close(),
+    ])
 }
 
 pub(crate) fn clipped(
@@ -123,6 +220,7 @@ pub(crate) enum FillSpec {
     #[default]
     None,
     Solid(u32),
+    PptGradient([u32; 2]),
     Gradient {
         stops: Vec<(f64, u32)>,
         angle: f64,
@@ -147,6 +245,52 @@ pub(crate) struct ShapePaint {
 }
 
 pub(crate) const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// Paint one slide or tile, returning its bitmap only after a successful draw.
+pub(crate) fn render_slide(
+    [width, height]: [f64; 2],
+    scale: f64,
+    tile: Option<TileRect>,
+    options: &RenderOptions,
+    control: Option<&Control<'_>>,
+    draw: impl FnOnce([f64; 6], &mut dyn PresentationSink) -> Result<()>,
+) -> Result<Bitmap> {
+    let geometry = PageGeometry {
+        bounds: [0., 0., width, height],
+        unit_scale: 1.,
+        rotation: 0,
+        y_down: true,
+    };
+    let mut view = Viewport::new(&geometry, scale)?;
+    if let Some(rect) = tile {
+        view = view.crop_tile(rect.x, rect.y, rect.width, rect.height)?;
+    }
+    let (width, height) = view.pixel_size()?;
+    let mut canvas = Canvas::create_with_control(
+        &CanvasConfig {
+            width,
+            height,
+            channels: options.channels,
+            background: options.background,
+            mask_budget: options.mask_budget,
+        },
+        control,
+    )?;
+    if options.layer_budget != 0 {
+        canvas.set_layer_budget(options.layer_budget)?;
+    }
+    if options.work_budget != 0 {
+        canvas.set_work_budget(options.work_budget)?;
+    }
+    // The bitmap rounds its extent up. Keep the fractional page edge as an
+    // independent clip, including on the last tile and under a texture clip.
+    if view.width.fract() != 0. || view.height.fract() != 0. {
+        let rect = geometry_path(Geometry::Rect, view.width, view.height);
+        canvas.clip_path(&rect, IDENTITY, FillRule::NonZero)?;
+    }
+    draw(view.matrix, &mut canvas)?;
+    canvas.take()
+}
 
 pub(crate) fn geometry_path(geometry: Geometry, w: f64, h: f64) -> Vec<PathSegment> {
     let k = 0.552_284_749_830_793_6;
@@ -202,6 +346,20 @@ pub(crate) fn texture_layer(bitmap: Bitmap) -> ImageLayer {
         mask_mode: MASK_ALPHA,
         matte: None,
     }
+}
+
+// Binary PPT maps both endpoints to texel centers. DrawingML instead
+// samples the centers of 4096 equal subintervals along the gradient.
+fn ppt_gradient_ramp([start, end]: [u32; 2]) -> Bitmap {
+    let a = start.to_be_bytes().map(u32::from);
+    let b = end.to_be_bytes().map(u32::from);
+    let mut pixels = Vec::with_capacity(256 * 4);
+    for x in 0..256 {
+        for channel in 0..4 {
+            pixels.push(((a[channel] * (255 - x) + b[channel] * x + 127) / 255) as u8);
+        }
+    }
+    Bitmap::from_raw(256, 1, 256 * 4, 4, pixels).expect("PPT ramp bitmap")
 }
 
 fn gradient_ramp(stops: &[(f64, u32)]) -> Bitmap {
@@ -265,6 +423,18 @@ fn draw_texture(
     if !canvas.wants_images() {
         return Ok(());
     }
+    if let FillSpec::PptGradient(colors) = shape.fill {
+        let layer = texture_layer(ppt_gradient_ramp(colors));
+        let local = [shape.width, 0.0, 0.0, shape.height, 0.0, 0.0];
+        let matrix = multiply_matrix(combined, local);
+        if shape.geometry == Geometry::Rect {
+            return canvas.image(&layer, matrix, 1.0);
+        }
+        let path = geometry_path(shape.geometry, shape.width, shape.height);
+        return clipped(canvas, &path, combined, |canvas| {
+            canvas.image(&layer, matrix, 1.0)
+        });
+    }
     let path = geometry_path(shape.geometry, shape.width, shape.height);
     clipped(canvas, &path, combined, |canvas| {
         match &shape.fill {
@@ -314,7 +484,7 @@ fn draw_texture(
                     canvas.image(&layer, matrix, 1.0)?;
                 }
             }
-            FillSpec::None | FillSpec::Solid(_) => {}
+            FillSpec::None | FillSpec::Solid(_) | FillSpec::PptGradient(_) => {}
         }
         Ok(())
     })
@@ -344,7 +514,7 @@ pub(crate) fn draw_paint_shape(
             };
             canvas.draw_path(&path, combined, &style)?;
         }
-        FillSpec::Gradient { .. } | FillSpec::Image { .. } => {
+        FillSpec::PptGradient(_) | FillSpec::Gradient { .. } | FillSpec::Image { .. } => {
             draw_texture(canvas, shape, combined, images)?;
         }
         FillSpec::None | FillSpec::Solid(_) => {}

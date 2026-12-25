@@ -14,6 +14,74 @@ use skrifa::{
     raw::TableProvider as _,
 };
 
+/// Read the integer design points before deriving on-curve midpoints. In a
+/// small upright mask the controls are first fitted to the pixel grid. In
+/// larger outlines the implied points belong to the font's original grid.
+pub(super) fn embedded_path(
+    glyph: &hayro_interpret::font::OutlineGlyph,
+    width: Option<f64>,
+    mask: Option<[f64; 2]>,
+) -> Option<(BezPath, bool)> {
+    use skrifa::raw::{
+        tables::glyf::outline::{
+            Outline, OutlinePlan, OutlineTables, PathContourStart, Unscaled, outline_to_path,
+        },
+        types::Point,
+    };
+
+    let data = glyph.font_data()?;
+    let face = FontRef::new(data.data.as_ref().as_ref()).ok()?;
+    let tables = OutlineTables::new(&face).ok()?;
+    let units = f64::from(tables.units_per_em);
+    if units == 0. {
+        return None;
+    }
+    let mut outline = Outline::<Unscaled>::new();
+    let id = GlyphId::new(glyph.glyph_id().to_u32());
+    let raw = outline.load(&tables, id).ok()?;
+    let advance = f64::from(raw.adjusted_advance_width());
+    // The PDF already positions the pen. Fit the ink only, and leave a
+    // missing or implicit advance alone.
+    let fit = match width {
+        Some(w) if w > 0. && w <= Limits::MAX_COORD && advance > 0. => {
+            w * units / (1000. * advance)
+        }
+        _ => 1.,
+    };
+    let mut ink = Ink(BezPath::new());
+    let start = PathContourStart::ScanBackward;
+    if let Some([xx, yy]) = mask {
+        const BIAS: f64 = 256. * 64.;
+        let overlap = OutlinePlan::new(&tables, id).ok()?.has_overlaps;
+        let samples = if overlap { 4. } else { 1. };
+        let sx = 64. * (xx * 1000.) * fit / units;
+        let sy = 64. * (yy * 1000.) / units;
+        // The native mask origin lies below and to the left of every
+        // point. Use a common positive offset so integer midpoint ties
+        // round down even for descenders and negative side bearings.
+        let mut points = Vec::with_capacity(raw.points().len());
+        for p in raw.points() {
+            let x = f64::from(p.x) * sx;
+            let y = f64::from(p.y) * sy;
+            if x.abs() > BIAS || y.abs() > BIAS {
+                return None;
+            }
+            points.push(Point::new(
+                ((x.round() + BIAS) * samples) as i32,
+                ((y.round() + BIAS) * samples) as i32,
+            ));
+        }
+        outline_to_path(&points, raw.flags(), raw.contours(), start, &mut ink).then_some(())?;
+        let grid = Affine::scale_non_uniform(1. / (samples * 64. * xx), 1. / (samples * 64. * yy));
+        let origin = Affine::translate((-BIAS * samples, -BIAS * samples));
+        Some((grid * origin * ink.0, overlap))
+    } else {
+        raw.to_path(start, &mut ink).then_some(())?;
+        let unit = 1000. / units;
+        Some((Affine::scale_non_uniform(unit * fit, unit) * ink.0, false))
+    }
+}
+
 /// Light hinting uses the host program, never the PDF text mapping. Cache
 /// a single face and a bounded set of sizes for related runs on this page.
 pub(super) struct HostHints {
@@ -105,6 +173,60 @@ impl HostHints {
             .ok()?;
         Some(Affine::scale_non_uniform(1000. / ppem, 1000. / em_y) * ink.0)
     }
+}
+
+/// Snap a narrow standard-width substitute only when the hinted ink
+/// fits inside its advance and both side bearings total less than a pixel.
+pub(super) fn fit_cell(
+    path: &mut BezPath,
+    em_x: f64,
+    natural: f64,
+    fit: f64,
+    control: Option<&Control<'_>>,
+) -> Result<bool> {
+    use hayro_interpret::kurbo::{PathEl, Point};
+    let bounds = path.control_box();
+    // FreeType uses 26.6 point coordinates and a 16.16 scale. Measure
+    // bearings after hinting, before transforming the outline, and leave
+    // the PDF advance and the already fitted vertical positions untouched.
+    let units = em_x * 64. / 1000.;
+    let left = (bounds.x0 * units).round();
+    let right = (bounds.x1 * units).round();
+    let advance = em_x * natural / 1000.;
+    let cell = (advance * fit + 0.5).floor();
+    if cell < 1.
+        || right <= left
+        || left < 0.
+        || right > advance * 64.
+        || (left / 64. + advance - right / 64.) * fit >= 1.
+    {
+        return Ok(false);
+    }
+    let scale = cell * 64. / (right - left);
+    let shift = -(left * scale + 0.5).floor();
+    let factor = (scale * 65536. + 0.5).floor() / 65536.;
+    let adjust = |p: &mut Point| {
+        p.x = (((p.x * units).round() * factor).round() + shift) / units;
+    };
+    for (i, el) in path.elements_mut().iter_mut().enumerate() {
+        if i.is_multiple_of(256) {
+            check_cancelled(control)?;
+        }
+        match el {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => adjust(p),
+            PathEl::QuadTo(a, b) => {
+                adjust(a);
+                adjust(b);
+            }
+            PathEl::CurveTo(a, b, c) => {
+                adjust(a);
+                adjust(b);
+                adjust(c);
+            }
+            PathEl::ClosePath => {}
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn fit_vertical(

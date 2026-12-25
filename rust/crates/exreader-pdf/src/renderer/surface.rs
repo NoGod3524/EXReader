@@ -287,6 +287,18 @@ pub trait PdfDevice {
     ) -> Result<()> {
         self.path(path, matrix, style, inks)
     }
+    /// Paint an embedded glyph flagged as having overlapping contours.
+    /// Vector targets keep the ordinary outline and fill rule.
+    fn overlapping_glyph(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+        simple: bool,
+    ) -> Result<()> {
+        self.embedded_glyph(path, matrix, style, inks, simple)
+    }
     /// Paint a Type 1 outline using geometric coverage of its cubic curves.
     fn type1_glyph(
         &mut self,
@@ -961,6 +973,26 @@ pub(crate) fn inverse_matrix(m: [f64; 6]) -> Result<Option<[f64; 6]>> {
     Ok(Some(inv))
 }
 
+/// Keep the native order of operations at texel edges and half-byte ties.
+/// The scaled inverse remains necessary when direct products under/overflow.
+pub(super) fn texture_inverse(matrix: [f64; 6]) -> Result<Option<[f64; 6]>> {
+    let Some(robust) = inverse_matrix(matrix)? else {
+        return Ok(None);
+    };
+    let [a, b, skew, d, tx, ty] = matrix;
+    let det = a * d - b * skew;
+    if !det.is_normal() {
+        return Ok(Some(robust));
+    }
+    let [xx, xy, yx, yy] = [d, -b, -skew, a].map(|v| v / det);
+    let direct = [xx, xy, yx, yy, -(xx * tx + yx * ty), -(xy * tx + yy * ty)];
+    Ok(Some(if direct.iter().all(|v| v.is_finite()) {
+        direct
+    } else {
+        robust
+    }))
+}
+
 #[derive(Copy, Clone)]
 pub(super) struct ClipRect {
     // Explicitly returning to the initial point creates a fifth vertex.
@@ -1075,8 +1107,12 @@ struct State {
 /// How a composited element reaches the pixels below it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
-    /// A path, image or shading.
+    /// A single packed fill or stroke on a byte-backed surface.
+    Path { alpha: u8, coverage: u8 },
+    /// A floating-point path, combined fill and stroke, or image.
     Paint,
+    /// A sampled paint server packs channels before source-over.
+    SampledPaint,
     /// A finished group whose alpha keeps full precision.
     Group,
     /// An isolated RGB group painted as a byte image on a byte-backed surface.
@@ -1193,10 +1229,40 @@ fn sample_layer(
         let f = if interpolate { s.fract() } else { 0.0 };
         [(i, 1.0 - f), ((i + 1).min(n - 1), f)]
     };
+    // The common RGBA plane needs no recursive mask or ink lookup. Keep
+    // the generic sampler's tap order and multiply alpha before each color:
+    // interpolating straight RGB first would bleed transparent edge colors.
+    let horizontal = axis(u, src.width);
+    let vertical = axis(v, src.height);
+    if src.channels == 4 && inks.is_none() && layer.is_none_or(|l| l.mask.is_none()) {
+        let mut red = 0.0;
+        let mut green = 0.0;
+        let mut blue = 0.0;
+        let mut alpha = 0.0;
+        for (y, wy) in vertical {
+            if wy == 0.0 {
+                continue;
+            }
+            let offset = y as usize * src.stride as usize;
+            let row = src.pixels[offset..].as_chunks::<4>().0;
+            for (x, wx) in horizontal {
+                if wx == 0.0 {
+                    continue;
+                }
+                let pixel = row[x as usize];
+                let weight = f64::from(pixel[3]) * (wx * wy);
+                red += weight * f64::from(pixel[0]);
+                green += weight * f64::from(pixel[1]);
+                blue += weight * f64::from(pixel[2]);
+                alpha += weight;
+            }
+        }
+        return ([red, green, blue, 0.0], alpha, 1.0);
+    }
     let mut color = [0.0; 4];
     let mut alpha = 0.0;
-    for (y, wy) in axis(v, src.height) {
-        for (x, wx) in axis(u, src.width) {
+    for (y, wy) in vertical {
+        for (x, wx) in horizontal {
             if wx * wy == 0.0 {
                 continue;
             }
@@ -1267,6 +1333,7 @@ pub struct PdfCanvas<'a> {
     pub(super) mask_viewport: Option<[u32; 4]>,
     display_text: bool,
     geometric_glyph: bool,
+    overlap_glyph: bool,
     type1c_glyph: bool,
     glyph_outline: bool,
     opaque_background: bool,
@@ -1279,6 +1346,7 @@ pub struct PdfCanvas<'a> {
     masks: usize,
     span_bytes: usize,
     spare: Vec<Vec<u8>>,
+    stroke_masks: raster::StrokeMasks,
     layer_budget: usize,
     layer_bytes: usize,
     work: usize,
@@ -1316,6 +1384,7 @@ impl<'a> PdfCanvas<'a> {
             mask_viewport: None,
             display_text: false,
             geometric_glyph: false,
+            overlap_glyph: false,
             type1c_glyph: false,
             glyph_outline: false,
             opaque_background: config.background & 255 == 255,
@@ -1328,6 +1397,7 @@ impl<'a> PdfCanvas<'a> {
             masks: 0,
             span_bytes: 0,
             spare: Vec::new(),
+            stroke_masks: raster::StrokeMasks::default(),
             layer_budget,
             layer_bytes: 0,
             work: 0,
@@ -1546,18 +1616,28 @@ impl<'a> PdfCanvas<'a> {
         self.state.span = Some(Arc::new(Span { rows, data }));
     }
 
-    fn intersect(&mut self, mut mask: Vec<u8>) {
+    // The incoming mask is zero outside active. Intersect only its live
+    // pixels, preserving both the full-size mask budget and byte rounding.
+    fn intersect(&mut self, mut mask: Vec<u8>, active: Bounds) {
+        let width = self.width();
         if let Some(span) = self.state.span.take() {
-            let width = self.width();
-            for (i, a) in mask.iter_mut().enumerate() {
-                let b = span.at(i as u32 % width, i as u32 / width, width);
-                *a = ((u16::from(*a) * u16::from(b) + 127) / 255) as u8;
+            for y in active.rows() {
+                let row = y as usize * width as usize;
+                for x in active.columns() {
+                    let a = &mut mask[row + x as usize];
+                    let b = span.at(x, y, width);
+                    *a = ((u16::from(*a) * u16::from(b) + 127) / 255) as u8;
+                }
             }
             self.release_span(Some(span));
         }
         if let Some(prev) = self.state.clip.take() {
-            for (a, b) in mask.iter_mut().zip(prev.iter()) {
-                *a = ((u16::from(*a) * u16::from(*b) + 127) / 255) as u8;
+            for y in active.rows() {
+                let row = y as usize * width as usize;
+                let range = row + active.l as usize..row + active.r as usize;
+                for (a, b) in mask[range.clone()].iter_mut().zip(&prev[range]) {
+                    *a = ((u16::from(*a) * u16::from(*b) + 127) / 255) as u8;
+                }
             }
             self.release(Some(prev));
         }
@@ -1579,19 +1659,45 @@ impl<'a> PdfCanvas<'a> {
         &mut self,
         x: u32,
         y: u32,
+        p: Element,
+        opacity: f64,
+        mode: PdfBlendMode,
+        source: Source,
+    ) {
+        let display_mask = self.geometric_glyph || self.type1c_glyph || self.display_text;
+        self.composite_pixel((x, y), p, opacity, mode, source, display_mask);
+    }
+
+    fn composite_pixel(
+        &mut self,
+        (x, y): (u32, u32),
         mut p: Element,
         opacity: f64,
         mode: PdfBlendMode,
         source: Source,
+        display_mask: bool,
     ) {
         let r = self.region();
         if !r.contains(x, y) {
             return;
         }
         let pi = y as usize * self.width() as usize + x as usize;
-        let clip = unit(self.clip_value(x, y, pi));
+        let clip_byte = self.clip_value(x, y, pi);
+        let clip = unit(clip_byte);
         let factor = opacity * self.state.soft.as_ref().map_or(1.0, |m| unit(m[pi]));
-        if source == Source::Texture && self.byte_backed() {
+        if let Source::Path { alpha, coverage } = source {
+            // The clip and soft mask each round the coverage to a byte.
+            // Only the final multiplication by packed color alpha truncates.
+            let mut mask = (u16::from(coverage) * u16::from(clip_byte) + 127) / 255;
+            if let Some(soft) = &self.state.soft {
+                mask = (mask * u16::from(soft[pi]) + 127) / 255;
+            }
+            p.alpha = unit((u16::from(alpha) * mask / 255) as u8);
+        } else if source == Source::SampledPaint && self.byte_backed() {
+            // Keep the product in full precision until the destination
+            // packs object alpha, including both mask and clip coverage.
+            p.alpha = unit(byte(p.alpha * factor * clip));
+        } else if source == Source::Texture && self.byte_backed() {
             // A byte-backed canvas combines mask and clip first, then applies
             // that coverage to the already packed source alpha.
             let coverage = u16::from(byte(clip * factor));
@@ -1615,28 +1721,48 @@ impl<'a> PdfCanvas<'a> {
         if p.shape <= 0.0 {
             return;
         }
-        let depth = self.layers.len();
         let space = self.current_space();
-        let base = if let Some(layer) = self.layers.last() {
-            if layer.isolated {
-                Element::default()
-            } else {
-                self.backdrop(depth - 1, x, y).in_space(
-                    if depth == 1 {
-                        GROUP_RGB
-                    } else {
-                        self.layers[depth - 2].space
-                    },
-                    space,
-                )
-            }
-        } else {
-            self.root_pixel(x, y)
-        };
         let knockout = self.layers.last().is_some_and(|l| l.knockout);
         let i = r.index(x, y);
-        let old = self.layers.last().map_or(base, |l| l.get(i));
+        // Once masks and opacity have been applied, a fully opaque shape
+        // replaces both the accumulated color and shape, even in knockout
+        // groups. Partial opacity and non-Normal blend modes still need old.
+        if mode == PdfBlendMode::Normal
+            && p.alpha.to_bits() == 1f64.to_bits()
+            && p.shape.to_bits() == 1f64.to_bits()
+        {
+            if let Some(layer) = self.layers.last_mut() {
+                layer.set(i, p);
+            } else {
+                self.write_pixel(pi, p.rgba(space));
+            }
+            return;
+        }
+        let old = self
+            .layers
+            .last()
+            .map_or_else(|| self.root_pixel(x, y), |l| l.get(i));
+        // Normal source-over only needs the accumulated group pixel. The
+        // backdrop below a non-isolated group affects the blend function,
+        // not the group's source-over alpha or knockout shape.
         if mode != PdfBlendMode::Normal {
+            let depth = self.layers.len();
+            let base = if let Some(layer) = self.layers.last() {
+                if layer.isolated {
+                    Element::default()
+                } else {
+                    self.backdrop(depth - 1, x, y).in_space(
+                        if depth == 1 {
+                            GROUP_RGB
+                        } else {
+                            self.layers[depth - 2].space
+                        },
+                        space,
+                    )
+                }
+            } else {
+                old
+            };
             let d = if knockout || depth == 0 {
                 base
             } else {
@@ -1662,17 +1788,37 @@ impl<'a> PdfCanvas<'a> {
                 *v += d.alpha * (mixed - *v);
             }
         }
-        let out = p.over(old, knockout);
+        let mut out = p.over(old, knockout);
+        if self.tile_origin.is_some()
+            && display_mask
+            && matches!(source, Source::Path { alpha: 255, .. })
+            && mode == PdfBlendMode::Normal
+            && old.alpha.to_bits() == 1f64.to_bits()
+        {
+            // On an opaque byte backdrop glyphs and hairlines truncate
+            // the two color contributions separately. Keep the lower
+            // endpoint so equal colors cannot darken along an edge.
+            let a = u32::from(byte(p.alpha));
+            for (v, (src, dst)) in out.color.iter_mut().zip(p.color.into_iter().zip(old.color)) {
+                let src = u32::from(byte(src));
+                let dst = u32::from(byte(dst));
+                let sum = ((src * (a + 1)) >> 8) + ((dst * (256 - a)) >> 8);
+                *v = unit(sum.max(src.min(dst)) as u8);
+            }
+        }
         if let Some(layer) = self.layers.last_mut() {
             layer.set(i, out);
         } else if p.alpha > 0.0 {
-            let rgba = out.rgba(space);
-            if self.bitmap.channels == 1 {
-                let [red, green, blue, _] = rgba.map(u32::from);
-                self.bitmap.pixels[pi] = ((77 * red + 150 * green + 29 * blue + 128) >> 8) as u8;
-            } else {
-                self.bitmap.pixels.as_chunks_mut::<4>().0[pi] = rgba;
-            }
+            self.write_pixel(pi, out.rgba(space));
+        }
+    }
+
+    fn write_pixel(&mut self, pi: usize, rgba: [u8; 4]) {
+        if self.bitmap.channels == 1 {
+            let [red, green, blue, _] = rgba.map(u32::from);
+            self.bitmap.pixels[pi] = ((77 * red + 150 * green + 29 * blue + 128) >> 8) as u8;
+        } else {
+            self.bitmap.pixels.as_chunks_mut::<4>().0[pi] = rgba;
         }
     }
 
@@ -1691,20 +1837,8 @@ impl<'a> PdfCanvas<'a> {
             if !(0.0..=1.0).contains(&alpha) {
                 return Err(Error::argument("Invalid image alpha"));
             }
-            let Some(inv) = inverse_matrix(matrix)? else {
+            let Some(inv) = texture_inverse(matrix)? else {
                 return Ok(());
-            };
-            // Use the SDK's order of operations at image edges. Scaling before
-            // the determinant can turn a negative coordinate into a positive
-            // one at a tap on the boundary. Keep the robust inverse for
-            // extreme scales where direct products underflow or overflow.
-            let [a, b, skew, d, tx, ty] = matrix;
-            let det = a * d - b * skew;
-            let inv = if det.is_normal() {
-                let [xx, xy, yx, yy] = [d, -b, -skew, a].map(|v| v / det);
-                [xx, xy, yx, yy, -(xx * tx + yx * ty), -(xy * tx + yy * ty)]
-            } else {
-                inv
             };
             let space = c.current_space();
             let inks = inks.filter(|_| space == GROUP_CMYK);
@@ -1828,6 +1962,20 @@ impl PdfDevice for PdfCanvas<'_> {
             && self.state.blend == PdfBlendMode::Normal;
         let result = self.embedded_glyph(path, matrix, style, inks, simple);
         self.type1c_glyph = false;
+        result
+    }
+
+    fn overlapping_glyph(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+        simple: bool,
+    ) -> Result<()> {
+        self.overlap_glyph = true;
+        let result = self.embedded_glyph(path, matrix, style, inks, simple);
+        self.overlap_glyph = false;
         result
     }
 
@@ -1994,7 +2142,7 @@ impl PdfDevice for PdfCanvas<'_> {
                 }
                 let m = c.unions.pop().unwrap();
                 if !m.is_empty() {
-                    c.intersect(m);
+                    c.intersect(m, Bounds::full(c.width(), c.height()));
                 }
                 Ok(())
             }),
@@ -2141,6 +2289,16 @@ impl PdfDevice for PdfCanvas<'_> {
                     let mut p = layer.get(r.index(x, y));
                     if p.shape > 0.0 {
                         c.charge(cost)?;
+                        // Isolated RGB groups are passed to the parent as a
+                        // straight RGBA bitmap. A knockout keeps a float
+                        // buffer while painting, so pack its colour and alpha
+                        // here, before applying the parent's opacity. Keep
+                        // shape independent for a nested knockout.
+                        if layer.isolated && layer.knockout && layer.space == GROUP_RGB {
+                            let rgba = p.rgba(GROUP_RGB);
+                            p.color = rgb(rgba);
+                            p.alpha = unit(rgba[3]);
+                        }
                         p.color = convert_source(p.color, layer.space, dest);
                         c.composite(x, y, p, layer.opacity, layer.mode, source);
                     }
@@ -2160,18 +2318,24 @@ impl PdfDevice for PdfCanvas<'_> {
         self.run(|c| {
             let bounds = Bounds::full(c.width(), c.height());
             c.charge(path.elements().len().saturating_mul(8))?;
-            let cov = if let Some(rect) = ClipRect::from_path(path, matrix) {
+            let (cov, active) = if let Some(rect) = ClipRect::from_path(path, matrix) {
                 if !accumulate && rect.spans(c.width()) && c.state.clip.is_none() {
                     c.apply_viewport(rect);
                     return Ok(());
                 }
+                let active = bounds.crop(
+                    rect.left.floor() as u32,
+                    rect.top.floor() as u32,
+                    rect.right.ceil() as u32,
+                    rect.bottom.ceil() as u32,
+                );
                 let mut data = vec![0; bounds.area()];
-                for y in rect.rows(c.height()) {
-                    for x in bounds.columns() {
+                for y in active.rows() {
+                    for x in active.columns() {
                         data[bounds.index(x, y)] = rect.at(x, y);
                     }
                 }
-                data
+                (data, active)
             } else {
                 // Coverage is only rasterized where the path can reach.
                 let near = bounds.around(path, matrix);
@@ -2183,7 +2347,7 @@ impl PdfDevice for PdfCanvas<'_> {
                         data[at..at + row.len()].copy_from_slice(row);
                     }
                 }
-                data
+                (data, near)
             };
             if accumulate {
                 if c.unions.len() <= c.layers.last().map_or(0, |l| l.clip_depth) {
@@ -2200,7 +2364,7 @@ impl PdfDevice for PdfCanvas<'_> {
             } else if !cov.iter().all(|&x| x == 255) {
                 let mut m = c.new_mask()?;
                 m.copy_from_slice(&cov);
-                c.intersect(m);
+                c.intersect(m, active);
             }
             Ok(())
         })
@@ -2228,21 +2392,64 @@ impl PdfDevice for PdfCanvas<'_> {
             if path.elements().is_empty() || style.flags == 0 {
                 return Ok(());
             }
+            c.charge(path.elements().len().saturating_mul(8))?;
             let outline = (style.flags & DRAW_STROKE != 0)
                 .then(|| raster::stroke_outline(path, matrix, style))
                 .transpose()?;
             let clip = c.region();
+            // Wu samples use the centre of the first and last major-axis
+            // pixels, including partial spans. Their adjacent minor-axis
+            // pixel can lie outside the geometric stroke's control box.
+            let use_hairline = c.tile_origin.is_some()
+                && style.stroke_matrix.is_some()
+                && style.flags == DRAW_STROKE
+                && style.line.width == 0.0
+                && style.dashes.is_empty()
+                && inks.is_none()
+                && style.stroke & 255 == 255
+                && c.bitmap.channels == 4
+                && c.state.blend == PdfBlendMode::Normal
+                && c.allows_text_mask()
+                && c.state.alpha_source & ALPHA_CONSTANT_SHAPE == 0;
+            if use_hairline && outline.as_ref().is_some_and(|p| !p.elements().is_empty()) {
+                let color = rgb(style.stroke.to_be_bytes());
+                if raster::hairline(clip, path, matrix, style, |step| {
+                    match step {
+                        raster::HairlineStep::Span(count) => {
+                            c.check()?;
+                            c.charge(count * 8)?;
+                        }
+                        raster::HairlineStep::Pixel(x, y, coverage) => {
+                            let alpha = unit(coverage);
+                            c.composite_pixel(
+                                (x, y),
+                                Element {
+                                    color,
+                                    alpha,
+                                    shape: alpha,
+                                },
+                                1.,
+                                PdfBlendMode::Normal,
+                                Source::Path {
+                                    alpha: 255,
+                                    coverage,
+                                },
+                                true,
+                            );
+                        }
+                    }
+                    Ok(())
+                })? {
+                    return Ok(());
+                }
+            }
             let inner = (style.flags & DRAW_FILL != 0).then(|| clip.around(path, matrix));
             let outer = outline.as_ref().map(|p| clip.around(p, IDENTITY));
             let r = match (inner, outer) {
                 (Some(a), Some(b)) => a.union(b),
                 (a, b) => a.or(b).unwrap_or_default(),
             };
-            c.charge(
-                r.area()
-                    .saturating_mul(4 + c.blend_cost())
-                    .saturating_add(path.elements().len().saturating_mul(8)),
-            )?;
+            c.charge(r.area().saturating_mul(4 + c.blend_cost()))?;
             if r.area() == 0 {
                 return Ok(());
             }
@@ -2253,6 +2460,11 @@ impl PdfDevice for PdfCanvas<'_> {
                 .then(|| {
                     if c.type1c_glyph {
                         raster::type1c_fill(r, path, matrix, style.rule)
+                    } else if c.geometric_glyph && c.overlap_glyph {
+                        c.charge(r.area().saturating_mul(16))?;
+                        raster::overlapping_fill(r, path, matrix, style.rule)
+                    } else if c.geometric_glyph && c.raster_text() {
+                        raster::truetype_fill(r, path, matrix, style.rule)
                     } else if c.geometric_glyph || c.display_text {
                         raster::smooth_fill(r, path, matrix, style.rule)
                     } else if c.glyph_outline {
@@ -2269,23 +2481,19 @@ impl PdfDevice for PdfCanvas<'_> {
                     *value = display_coverage(style.fill, *value);
                 }
             }
-            let use_hairline = c.tile_origin.is_some()
-                && style.stroke_matrix.is_some()
-                && style.flags == DRAW_STROKE
-                && style.line.width == 0.0
-                && style.dashes.is_empty()
-                && inks.is_none()
-                && style.stroke & 255 == 255
-                && c.bitmap.channels == 4
-                && c.state.blend == PdfBlendMode::Normal
-                && c.allows_text_mask()
-                && c.state.alpha_source & ALPHA_CONSTANT_SHAPE == 0;
             let stroke = outline
                 .map(|p| {
-                    use_hairline
-                        .then(|| raster::hairline(r, path, matrix, style))
-                        .flatten()
-                        .map_or_else(|| raster::fill_stroke(r, &p, PdfFillRule::NonZero), Ok)
+                    if style.flags == DRAW_STROKE
+                        && style.stroke & 255 != 0
+                        && inks.is_none()
+                        && c.state.blend == PdfBlendMode::Normal
+                        && c.allows_text_mask()
+                        && !use_hairline
+                        && c.control.is_none_or(|ctx| ctx.cancelled.is_none())
+                    {
+                        return c.stroke_masks.coverage(r, path, matrix, style, &p);
+                    }
+                    raster::fill_stroke(r, &p, PdfFillRule::NonZero)
                 })
                 .transpose()?;
             let colors = [style.fill, style.stroke].map(u32::to_be_bytes);
@@ -2343,6 +2551,11 @@ impl PdfDevice for PdfCanvas<'_> {
                 return Ok(());
             }
             let ais = c.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0;
+            let packed = match (&fill, &stroke) {
+                (Some(mask), None) if c.byte_backed() => Some((mask, colors[0][3])),
+                (None, Some(mask)) if c.byte_backed() => Some((mask, colors[1][3])),
+                _ => None,
+            };
             for y in r.rows() {
                 c.check()?;
                 for x in r.columns() {
@@ -2362,7 +2575,11 @@ impl PdfDevice for PdfCanvas<'_> {
                         alpha: s * sa,
                         shape: if ais { s * sa } else { s },
                     };
-                    c.put(x, y, b.over(a, true), 1.0, c.state.blend);
+                    let source = packed.map_or(Source::Paint, |(mask, alpha)| Source::Path {
+                        alpha,
+                        coverage: mask[i],
+                    });
+                    c.composite(x, y, b.over(a, true), 1.0, c.state.blend, source);
                 }
             }
             Ok(())
@@ -2455,9 +2672,13 @@ impl PdfDevice for PdfCanvas<'_> {
                                 | ((i & 4) >> 2);
                             let threshold = (f64::from(rank) + 0.5) / 64.;
                             p.color = p.color.map(|v| (v * 255. + threshold).floor() / 255.);
+                        } else if space != GROUP_CMYK {
+                            // Native paint_rgb packs the unassociated color
+                            // before combining it with a fractional clip.
+                            p.color = p.color.map(|v| unit(byte(v)));
                         }
                     }
-                    c.put(x, y, p, alpha, c.state.blend);
+                    c.composite(x, y, p, alpha, c.state.blend, Source::SampledPaint);
                 }
             }
             Ok(())

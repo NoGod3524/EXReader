@@ -94,6 +94,37 @@ fn unfilter(kind: u8, row: &mut [u8], above: &[u8], components: usize) -> Result
     Ok(())
 }
 
+/// Read exactly the packed row bytes. Never inflate an untrusted stream
+/// into an unbounded buffer or expand each bit to a full byte here.
+pub(super) fn packed(src: &Source<'_, '_>, header: &Header) -> Result<Samples<'static>> {
+    if parameter(src.last_params().as_ref(), b"Predictor", 1)? != 1 {
+        return Err(super::Error::limit("Unsupported packed Flate predictor"));
+    }
+    let stride = (header.width as usize).div_ceil(8);
+    let mut data = vec![0; stride * header.height as usize];
+    let raw = src.stream.raw_data();
+    let mut input = Input {
+        bytes: &raw,
+        decoder: Decompress::new(true),
+        complete: false,
+    };
+    for row in data.chunks_exact_mut(stride) {
+        check_cancelled(src.control)?;
+        if input.fill(row)? != stride {
+            return Err(bad("packed Flate row length"));
+        }
+    }
+    input.finish()?;
+    Ok(Samples {
+        data: super::Cow::Owned(data),
+        width: header.width,
+        height: header.height,
+        bpc: 1,
+        components: 1,
+        stride,
+    })
+}
+
 pub(super) fn read(
     src: &Source<'_, '_>,
     header: &Header,

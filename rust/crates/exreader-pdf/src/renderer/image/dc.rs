@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! A compressed-domain preview for baseline 4:2:0 and gray JPEG scans.
-//! Decode the entire entropy stream, including AC syntax and restart
-//! intervals, but retain just the average of each 8x8 component block.
+//! Baseline 4:2:0 and gray JPEG scans. Previews discard AC amplitudes,
+//! while full-resolution decoding retains one block at a time.
 use super::{Cow, Error, Header, Result, Samples, Source, bad, check_cancelled};
 
 fn invalid() -> Error {
@@ -59,6 +58,17 @@ impl Bits<'_> {
         self.available -= count;
         Ok((self.pending >> self.available) & ((1 << count) - 1))
     }
+    fn amplitude(&mut self, width: u8) -> Result<i32> {
+        if width == 0 {
+            return Ok(0);
+        }
+        let value = self.take(width)?.cast_signed();
+        Ok(if value < (1 << (width - 1)) {
+            value + 1 - (1 << width)
+        } else {
+            value
+        })
+    }
     fn marker(&mut self, expected: u8) -> Result<()> {
         if self.pop()? != 255 {
             return Err(invalid());
@@ -77,7 +87,7 @@ impl Bits<'_> {
 #[derive(Default)]
 struct Frame<'a> {
     tables: [[Huffman<'a>; 4]; 2],
-    quant: [u8; 4],
+    quant: [&'a [u8]; 4],
     slots: [u8; 3],
     ids: [u8; 3],
     order: [usize; 3],
@@ -181,7 +191,7 @@ impl<'a> Frame<'a> {
                         if table[0] > 3 || table[1..].contains(&0) {
                             return Err(invalid());
                         }
-                        frame.quant[usize::from(table[0])] = table[1];
+                        frame.quant[usize::from(table[0])] = &table[1..];
                     }
                 }
                 0xdd if len == 2 => {
@@ -212,7 +222,7 @@ impl<'a> Frame<'a> {
                         let sel = data[2 + 2 * i];
                         if frame.order[..i].contains(&k)
                             || sel & !0x33 != 0
-                            || frame.quant[usize::from(frame.slots[k])] == 0
+                            || frame.quant[usize::from(frame.slots[k])].is_empty()
                         {
                             return Err(invalid());
                         }
@@ -234,26 +244,47 @@ impl<'a> Frame<'a> {
         Err(invalid())
     }
 
-    fn block(&self, bits: &mut Bits<'_>, component: usize, pred: &mut i32) -> Result<u8> {
+    fn restart_if_due(
+        &self,
+        bits: &mut Bits<'_>,
+        unit: usize,
+        prediction: &mut [i32; 3],
+    ) -> Result<()> {
+        if self.restart != 0 && unit != 0 && unit.is_multiple_of(self.restart) {
+            bits.marker(0xd0 + ((unit / self.restart - 1) % 8) as u8)?;
+            prediction.fill(0);
+        }
+        Ok(())
+    }
+
+    fn block(
+        &self,
+        bits: &mut Bits<'_>,
+        component: usize,
+        pred: &mut i32,
+        mut coefficients: Option<&mut [i16; 64]>,
+    ) -> Result<u8> {
+        const ZIGZAG: [usize; 64] = [
+            0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34,
+            27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37,
+            44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+        ];
         let tables = self.selectors[component];
         let width = self.tables[0][usize::from(tables >> 4)].symbol(bits)?;
         if width > 11 {
             return Err(invalid());
         }
-        if width != 0 {
-            let value = bits.take(width)?.cast_signed();
-            let diff = if value < (1 << (width - 1)) {
-                value + 1 - (1 << width)
-            } else {
-                value
-            };
-            *pred = pred.checked_add(diff).ok_or_else(invalid)?;
-        }
-        let q = i32::from(self.quant[usize::from(self.slots[component])]);
+        *pred = pred
+            .checked_add(bits.amplitude(width)?)
+            .ok_or_else(invalid)?;
+        let q = self.quant[usize::from(self.slots[component])];
         let dc = pred
-            .checked_mul(q)
+            .checked_mul(i32::from(q[0]))
             .filter(|v| i16::try_from(*v).is_ok())
             .ok_or_else(invalid)?;
+        if let Some(out) = &mut coefficients {
+            out[0] = dc as i16;
+        }
         let ac = &self.tables[1][usize::from(tables & 15)];
         let mut next = 1;
         while next < 64 {
@@ -266,10 +297,109 @@ impl<'a> Frame<'a> {
             if next > 64 || mag > 10 || (mag == 0 && symbol != 0xf0) {
                 return Err(invalid());
             }
-            bits.take(mag)?;
+            if let Some(out) = &mut coefficients {
+                let value = bits.amplitude(mag)? * i32::from(q[next - 1]);
+                out[ZIGZAG[next - 1]] = i16::try_from(value).map_err(|_| invalid())?;
+            } else {
+                bits.take(mag)?;
+            }
         }
         Ok(((dc + 4).div_euclid(8) + 128).clamp(0, 255) as u8)
     }
+}
+
+// The native two-pass IDCT uses a 12-bit fixed-point butterfly. These
+// rows are the weights of its eight unit impulses, including the rounding
+// of negative multipliers toward zero. Mirrored rows flip the odd terms.
+fn inverse_line(input: [i16; 8]) -> [i32; 8] {
+    const BASIS: [[i32; 8]; 4] = [
+        [4096, 5683, 5352, 4816, 4096, 3219, 2217, 1131],
+        [4096, 4816, 2217, -1129, -4096, -5681, -5350, -3218],
+        [4096, 3219, -2217, -5681, -4096, 1132, 5350, 4816],
+        [4096, 1131, -5352, -3218, 4096, 4816, -2217, -5680],
+    ];
+    // 8 * 5683 * 32768 and the final rounding bias fit in i32.
+    let v = input.map(i32::from);
+    let mut out = [0; 8];
+    for (i, b) in BASIS.iter().enumerate() {
+        let even = b[0] * v[0] + b[2] * v[2] + b[4] * v[4] + b[6] * v[6];
+        let odd = b[1] * v[1] + b[3] * v[3] + b[5] * v[5] + b[7] * v[7];
+        out[i] = even + odd;
+        out[7 - i] = even - odd;
+    }
+    out
+}
+
+fn inverse_block(coefficients: &[i16; 64], average: u8) -> Result<[[u8; 8]; 8]> {
+    if coefficients[1..].iter().all(|&v| v == 0) {
+        return Ok([[average; 8]; 8]);
+    }
+    let mut rows = [[0i16; 8]; 8];
+    for x in 0..8 {
+        let column = inverse_line(std::array::from_fn(|y| coefficients[y * 8 + x]));
+        for (row, v) in rows.iter_mut().zip(column) {
+            // Retain two fractional bits for the horizontal pass.
+            row[x] = i16::try_from((v + 512) >> 10).map_err(|_| invalid())?;
+        }
+    }
+    Ok(rows.map(|row| inverse_line(row).map(|v| (((v + 65536) >> 17) + 128).clamp(0, 255) as u8)))
+}
+
+pub(super) fn planes_420(
+    src: &Source<'_, '_>,
+    header: &Header,
+    bytes: &[u8],
+    planes: &mut [&mut [u8]; 3],
+) -> Result<()> {
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err(unsupported());
+    }
+    let (frame, mut bits) = Frame::parse(bytes, header, 3, super::jpeg::transform(src)?)?;
+    if frame.direct || frame.ids != [1, 2, 3] {
+        return Err(unsupported());
+    }
+    let w = header.width as usize;
+    let h = header.height as usize;
+    let widths = [w, w.div_ceil(2), w.div_ceil(2)];
+    let heights = [h, h.div_ceil(2), h.div_ceil(2)];
+    for (i, plane) in planes.iter().enumerate() {
+        if widths[i].checked_mul(heights[i]) != Some(plane.len()) {
+            return Err(invalid());
+        }
+    }
+    let mx = w.div_ceil(16);
+    let mut prediction = [0; 3];
+    for unit in 0..mx * h.div_ceil(16) {
+        if unit.is_multiple_of(64) {
+            check_cancelled(src.control)?;
+        }
+        frame.restart_if_due(&mut bits, unit, &mut prediction)?;
+        for k in frame.order {
+            let side = if k == 0 { 2 } else { 1 };
+            let width = widths[k];
+            for index in 0..side * side {
+                let mut coefficients = [0; 64];
+                let average =
+                    frame.block(&mut bits, k, &mut prediction[k], Some(&mut coefficients))?;
+                let x = ((unit % mx) * side + index % side) * 8;
+                let y = ((unit / mx) * side + index / side) * 8;
+                if x >= width || y >= heights[k] {
+                    continue;
+                }
+                let count = (width - x).min(8);
+                let rows = inverse_block(&coefficients, average)?;
+                for (dy, row) in rows.iter().take(heights[k] - y).enumerate() {
+                    let at = (y + dy) * width + x;
+                    planes[k][at..at + count].copy_from_slice(&row[..count]);
+                }
+            }
+        }
+    }
+    bits.marker(0xd9)?;
+    if !bits.input.is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
@@ -302,15 +432,12 @@ pub(super) fn read(
         if unit.is_multiple_of(64) {
             check_cancelled(src.control)?;
         }
-        if frame.restart != 0 && unit != 0 && unit.is_multiple_of(frame.restart) {
-            bits.marker(0xd0 + ((unit / frame.restart - 1) % 8) as u8)?;
-            prediction.fill(0);
-        }
+        frame.restart_if_due(&mut bits, unit, &mut prediction)?;
         let mut values = [[0; 4]; 3];
         for &k in &frame.order[..components] {
             let blocks = if k == 0 { side * side } else { 1 };
             for dst in &mut values[k][..blocks] {
-                *dst = frame.block(&mut bits, k, &mut prediction[k])?;
+                *dst = frame.block(&mut bits, k, &mut prediction[k], None)?;
             }
         }
         if components == 1 {

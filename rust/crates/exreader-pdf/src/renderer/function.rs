@@ -21,6 +21,7 @@ const DEFAULT_COLOR_BUDGET: usize = 1_000_000;
 /// Shared computation budget and ICC profiles for the colors of a page.
 pub(crate) struct EvalBudget<'a> {
     remaining: usize,
+    run_work: usize,
     control: Option<&'a Control<'a>>,
     pub(crate) profiles: Profiles,
 }
@@ -29,9 +30,25 @@ impl<'a> EvalBudget<'a> {
     pub(crate) fn new(control: Option<&'a Control<'a>>) -> Self {
         Self {
             remaining: DEFAULT_COLOR_BUDGET,
+            run_work: 0,
             control,
             profiles: Profiles::default(),
         }
+    }
+
+    /// Compressed image preview work is shared by the page and its masks,
+    /// independently of executed color-function instructions.
+    pub(super) fn charge_runs(&mut self, amount: usize) -> Result<()> {
+        const MAX_WORK: usize = 256 * 1024 * 1024;
+        if amount > MAX_WORK - self.run_work {
+            return Err(Error::limit("PDF decompression work budget exceeded"));
+        }
+        let next = self.run_work + amount;
+        if next >> 16 != self.run_work >> 16 {
+            self.check()?;
+        }
+        self.run_work = next;
+        Ok(())
     }
 
     pub(crate) fn charge(&mut self, steps: usize) -> Result<()> {
@@ -199,6 +216,50 @@ impl PdfFunction {
     ) -> Result<Self> {
         let mut state = ParseState::new(control);
         Self::parse_obj(obj, obj_id, 0, &mut state)
+    }
+
+    /// Vector work charged per sample even if a transfer result was cached.
+    /// This is independent of the interpreter's executed-operation limit.
+    pub(super) fn sample_cost(&self) -> usize {
+        fn calculator(ops: &[CalcOp]) -> usize {
+            ops.iter()
+                .map(|op| match op {
+                    CalcOp::Copy | CalcOp::Roll => 100,
+                    CalcOp::Atan
+                    | CalcOp::Cos
+                    | CalcOp::Exp
+                    | CalcOp::Ln
+                    | CalcOp::Log
+                    | CalcOp::Sin
+                    | CalcOp::Sqrt => 32,
+                    // One conditional jump per braced block, including the
+                    // jump past an alternate branch. The terminator is syntax.
+                    CalcOp::Proc(inner) => 1 + calculator(inner),
+                    CalcOp::If | CalcOp::IfElse => 0,
+                    _ => 1,
+                })
+                .sum()
+        }
+
+        let inputs = self.num_inputs();
+        let outputs = self.num_outputs();
+        match &self.kind {
+            FunctionKind::Calculator(ops) => calculator(ops) + 2 * (inputs + outputs),
+            FunctionKind::Exponential(_) => 32 + outputs,
+            FunctionKind::Stitching(s) => {
+                let max = s.functions.iter().map(Self::sample_cost).max().unwrap_or(0);
+                max + if s.functions.len() > 64 { 12 } else { 10 }
+            }
+            FunctionKind::Sampled(s) => {
+                let width = if s.order == 3 { 4 } else { 2 };
+                let corners = s
+                    .size
+                    .iter()
+                    .fold(1usize, |n, &dim| n.saturating_mul(width.min(dim as usize)));
+                (32 * inputs + 4 * outputs)
+                    .saturating_add(corners.saturating_mul(4 * inputs + 8 * outputs))
+            }
+        }
     }
 
     pub(crate) fn num_inputs(&self) -> usize {

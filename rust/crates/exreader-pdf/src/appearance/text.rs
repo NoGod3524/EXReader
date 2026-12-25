@@ -14,7 +14,7 @@ use hayro_interpret::kurbo::Rect;
 use hayro_syntax::content::UntypedIter;
 use hayro_syntax::object::Object;
 use skrifa::instance::{LocationRef, Size};
-use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::outline::{DrawSettings, OutlineGlyphFormat, OutlinePen};
 use skrifa::{FontRef, MetadataProvider};
 
 use crate::edit::{
@@ -633,6 +633,20 @@ fn paint_shaped_run(
     control: Option<&Control<'_>>,
 ) -> Result<()> {
     let outlines = fref.outline_glyphs();
+    // Decompose TrueType in its own design units. In particular the
+    // implied endpoint between consecutive off-curve points is integral
+    // before conversion to the 1000-unit annotation coordinate system.
+    let (outline_size, design_scale) = if outlines.format() == Some(OutlineGlyphFormat::Glyf) {
+        let units = fref
+            .metrics(Size::unscaled(), LocationRef::default())
+            .units_per_em;
+        if units == 0 {
+            return Err(Error::format("Invalid annotation font units"));
+        }
+        (Size::unscaled(), Some(1000. / f64::from(units)))
+    } else {
+        (Size::new(1000.), None)
+    };
     let scale = size / 1000.0;
     for (i, g) in glyphs.iter().enumerate() {
         if i % 64 == 0 {
@@ -642,10 +656,10 @@ fn paint_shaped_run(
             continue;
         }
         if let Some(outline) = outlines.get(g.glyph_id) {
-            let mut pen = PdfPen::new();
+            let mut pen = PdfPen::new(design_scale);
             if outline
                 .draw(
-                    DrawSettings::unhinted(Size::new(1000.0), LocationRef::default()),
+                    DrawSettings::unhinted(outline_size, LocationRef::default()),
                     &mut pen,
                 )
                 .is_ok()
@@ -771,37 +785,46 @@ fn pdf_name_text(name: &[u8]) -> String {
 struct PdfPen {
     ops: String,
     current: [f64; 2],
+    design_scale: Option<f64>,
     count: usize,
 }
 
 impl PdfPen {
-    fn new() -> Self {
+    fn new(design_scale: Option<f64>) -> Self {
         Self {
             ops: String::new(),
             current: [0.0, 0.0],
+            design_scale,
             count: 0,
         }
+    }
+
+    fn point(&self, x: f32, y: f32) -> [f64; 2] {
+        [x, y].map(|v| match self.design_scale {
+            Some(scale) => f64::from(v.trunc()) * scale,
+            None => f64::from(v),
+        })
     }
 }
 
 impl OutlinePen for PdfPen {
     fn move_to(&mut self, x: f32, y: f32) {
-        let p = [f64::from(x), f64::from(y)];
+        let p = self.point(x, y);
         let _ = writeln!(self.ops, "{} {} m", real(p[0]), real(p[1]));
         self.current = p;
         self.count += 1;
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        let p = [f64::from(x), f64::from(y)];
+        let p = self.point(x, y);
         let _ = writeln!(self.ops, "{} {} l", real(p[0]), real(p[1]));
         self.current = p;
         self.count += 1;
     }
 
     fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
-        let c = [f64::from(cx), f64::from(cy)];
-        let end = [f64::from(x), f64::from(y)];
+        let c = self.point(cx, cy);
+        let end = self.point(x, y);
         let c1 = [
             self.current[0] + (c[0] - self.current[0]) * (2.0 / 3.0),
             self.current[1] + (c[1] - self.current[1]) * (2.0 / 3.0),
@@ -825,14 +848,16 @@ impl OutlinePen for PdfPen {
     }
 
     fn curve_to(&mut self, cx1: f32, cy1: f32, cx2: f32, cy2: f32, x: f32, y: f32) {
-        let end = [f64::from(x), f64::from(y)];
+        let c1 = self.point(cx1, cy1);
+        let c2 = self.point(cx2, cy2);
+        let end = self.point(x, y);
         let _ = writeln!(
             self.ops,
             "{} {} {} {} {} {} c",
-            real(f64::from(cx1)),
-            real(f64::from(cy1)),
-            real(f64::from(cx2)),
-            real(f64::from(cy2)),
+            real(c1[0]),
+            real(c1[1]),
+            real(c2[0]),
+            real(c2[1]),
             real(end[0]),
             real(end[1])
         );

@@ -817,32 +817,31 @@ fn layout_paragraph(
         style.tracking = 0.;
         style
     };
-    let bullet_prefix_width = if paragraph.style.bullet.is_some() {
-        if let (Some(font), Some(bullet)) = (font_set, &paragraph.style.bullet) {
-            let mut tmp = Vec::new();
-            shape_piece(
-                ctx,
-                font,
-                bullet,
-                &bullet_style_scaled,
-                bullet_style_scaled.size,
-                mode,
-                &mut tmp,
-            )?;
-            tmp.iter().map(|g| g.advance).sum::<f64>()
-        } else {
-            0.0
-        }
-    } else {
-        0.0
-    };
+    // The same fitted marker sets both the paragraph inset and the positions
+    // of subsequent marker glyphs, including the period after a list number.
+    let mut marker = Vec::new();
+    if let (Some(font), Some(bullet)) = (font_set, &paragraph.style.bullet) {
+        shape_piece(
+            ctx,
+            font,
+            bullet,
+            &bullet_style_scaled,
+            bullet_style_scaled.size,
+            mode,
+            &mut marker,
+        )?;
+        marker.iter_mut().for_each(RawGlyph::fit);
+    }
+    let bullet_prefix_width = marker.iter().map(RawGlyph::step).sum::<f64>();
     let text_offset = if paragraph.style.bullet.is_some() {
         (paragraph.style.indent + bullet_prefix_width + bullet_style_scaled.size * 0.25).max(0.0)
     } else {
         0.0
     };
     let line_origin = origin_x + paragraph.style.margin + text_offset;
-    let max_width = (box_width - paragraph.style.margin - text_offset).max(1.0);
+    // Flow receives a single-precision line width before alignment. Keep
+    // this boundary even when the enclosing slide transform uses doubles.
+    let max_width = f64::from((box_width - paragraph.style.margin - text_offset).max(1.0) as f32);
     let wrap = body.wrap;
     let first_indent = if paragraph.style.bullet.is_none() {
         paragraph.style.indent
@@ -1024,24 +1023,12 @@ fn layout_paragraph(
     }
     let _ = last_line_was_forced;
 
-    if !paragraph_glyphs.is_empty()
-        && let Some(bullet) = &paragraph.style.bullet
-        && let Some(font) = font_set
-    {
-        let mut tmp = Vec::new();
-        shape_piece(
-            ctx,
-            font,
-            bullet,
-            &bullet_style_scaled,
-            bullet_style_scaled.size,
-            mode,
-            &mut tmp,
-        )?;
+    if !paragraph_glyphs.is_empty() && !marker.is_empty() {
         let bullet_x = origin_x + paragraph.style.margin + paragraph.style.indent;
         let baseline = first_line_baseline.unwrap_or(*y);
         let mut x = bullet_x;
-        for glyph in tmp {
+        for glyph in marker {
+            x += glyph.kern;
             paragraph_glyphs.push(LaidOutGlyph {
                 x,
                 baseline,
@@ -1156,6 +1143,7 @@ pub(crate) fn draw_text_layout(
         1
     };
     for batch in layout.glyphs.chunks(batch_size) {
+        let mut fill_matrix = combined;
         let mut groups: HashMap<GroupKey, (Vec<PathSegment>, Vec<PathSegment>)> = HashMap::new();
         for glyph in batch {
             if matches!(glyph.codepoint, 32 | 9) && glyph.flags & GLYPH_UNDERLINE == 0 {
@@ -1171,7 +1159,7 @@ pub(crate) fn draw_text_layout(
             };
             let entry = groups.entry(key).or_default();
             // Glyph zero is the selected face's .notdef outline.
-            let path = font.glyph_outline(glyph.face, glyph.glyph)?;
+            let path = font.glyph_design_outline(glyph.face, glyph.glyph)?;
             if path.is_empty() && glyph.flags & GLYPH_UNDERLINE == 0 {
                 continue;
             }
@@ -1205,8 +1193,15 @@ pub(crate) fn draw_text_layout(
             if glyph.flags & GLYPH_ITALIC != 0 {
                 local[2] = local[0] * 0.2;
             }
-            for segment in &path {
-                entry.0.push(transform_segment(segment, local));
+            if batch_size == 1 {
+                // Keep outlines in 1000-em coordinates until rasterization.
+                // A synthetic stroke is constructed in this same space.
+                fill_matrix = multiply_matrix(combined, local);
+                entry.0 = path;
+            } else {
+                entry
+                    .0
+                    .extend(path.iter().map(|s| transform_segment(s, local)));
             }
             if glyph.flags & GLYPH_UNDERLINE != 0 {
                 let y = glyph.baseline + glyph.size * 0.1;
@@ -1219,10 +1214,14 @@ pub(crate) fn draw_text_layout(
         for (key, (fill_path, underline)) in groups {
             if !fill_path.is_empty() {
                 let bold = key.flags & GLYPH_BOLD != 0;
-                let size = f64::from_bits(key.size_bits);
+                let scale = if batch_size == 1 {
+                    1.0
+                } else {
+                    f64::from_bits(key.size_bits) / 1000.0
+                };
                 let style = DrawStyle {
                     fill: key.color,
-                    stroke: key.color,
+                    stroke: if bold { key.color } else { 0x0000_00ff },
                     flags: if bold {
                         DRAW_FILL | DRAW_STROKE
                     } else {
@@ -1230,8 +1229,8 @@ pub(crate) fn draw_text_layout(
                     },
                     rule: FillRule::NonZero,
                     line: PathStroke {
-                        width: if bold { 25.0 * size / 1000.0 } else { 0.0 },
-                        miter_limit: 4.0,
+                        width: if bold { 25.0 * scale } else { 1.0 },
+                        miter_limit: 10.0,
                         cap: LineCap::Butt,
                         join: LineJoin::Miter,
                     },
@@ -1239,7 +1238,7 @@ pub(crate) fn draw_text_layout(
                     dash_phase: 0.0,
                     stroke_matrix: None,
                 };
-                canvas.draw_glyph_path(&fill_path, combined, &style)?;
+                canvas.draw_glyph_path(&fill_path, fill_matrix, &style)?;
             }
             if !underline.is_empty() {
                 let size = f64::from_bits(key.size_bits);
@@ -1370,6 +1369,47 @@ mod tests {
     }
 
     #[test]
+    fn marker_spacing_and_prefix_use_the_same_fitted_advances() {
+        let (mut ctx, font) = primary_font();
+        let style = TextStyle {
+            latin: "EXR Test Primary".into(),
+            size: 31.,
+            ..TextStyle::default()
+        };
+        let paragraph = TextParagraphSpec {
+            base: style.clone(),
+            style: ParagraphStyle {
+                bullet: Some("AA".into()),
+                ..ParagraphStyle::default()
+            },
+            runs: vec![TextRunSpec {
+                text: "V".into(),
+                style,
+                is_break: false,
+            }],
+        };
+        let mut glyphs = Vec::new();
+        let mut y = 0.;
+        layout_paragraph(
+            &mut ctx,
+            Some(&font),
+            &paragraph,
+            &TextBodySpec::default(),
+            120.,
+            ScriptMode::Two,
+            &mut y,
+            0.,
+            &mut glyphs,
+        )
+        .unwrap();
+        // The 15.5-unit marker advances snap to 16. Its gap remains 31/4.
+        assert_eq!(glyphs.len(), 3);
+        for (glyph, x) in glyphs.iter().zip([39.75, 0., 16.]) {
+            assert!((glyph.x - x).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn fixed_point_boundary_is_specific_to_slide_metrics() {
         let (_, font) = primary_font();
         // The half-em width is one and then half a 26.6 unit below 15.5.
@@ -1394,6 +1434,36 @@ mod tests {
         run[0].advance_x += 0.375;
         font.fit_horizontal_advances_26_6(0, 31., &mut run).unwrap();
         assert!((run[0].advance_x - 16.375).abs() < 1e-6);
+    }
+
+    #[test]
+    fn odd_legacy_pair_spacing_leaves_both_nominal_advances_intact() {
+        // Change only the signed value in the generated A/V kern pair.
+        let mut bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../tests/fixtures/fonts/primary.ttf"),
+        )
+        .unwrap();
+        let directory = bytes[12..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .find(|r| &r[..4] == b"kern")
+            .unwrap();
+        let offset = u32::from_be_bytes(directory[8..12].try_into().unwrap()) as usize;
+        let value = offset + 22;
+        assert_eq!(&bytes[value..value + 2], &(-100_i16).to_be_bytes());
+        for (units, spacing) in [(-101_i16, -3.), (99, 3.), (-1, 0.)] {
+            bytes[value..value + 2].copy_from_slice(&units.to_be_bytes());
+            let font = FontSet::create(&[FontInput::from_vec(bytes.clone(), 0)]).unwrap();
+            let (mut shaped, kern) =
+                exreader_reflow::layout::shape_run(&font, 0, "AVA", &ShapeOptions::new(30.), false)
+                    .unwrap();
+            font.fit_horizontal_advances_26_6(0, 30., &mut shaped)
+                .unwrap();
+            assert!(shaped.iter().all(|g| (g.advance_x - 15.).abs() < 1e-5));
+            assert_eq!(kern, [0., spacing, 0.]);
+        }
     }
 
     #[test]

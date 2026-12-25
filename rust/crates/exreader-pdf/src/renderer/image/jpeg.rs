@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Bounded scanline reduction for oversized interleaved RGB JPEG images.
+//! RGB reconstruction and bounded scanline reduction for JPEG images.
 //! Progressive and component-by-component input would cause the decoder
 //! to retain every DCT block, so inspect the scan layout before decoding.
 use super::{
@@ -75,6 +75,127 @@ pub(super) fn transform(src: &Source<'_, '_>) -> Result<Option<u32>> {
                 .ok_or_else(|| bad("JPEG ColorTransform"))
         })
         .transpose()
+}
+
+/// A 4:2:0 chroma sample lies at the centre of four luma pixels. Combine
+/// both axes before rounding, using the same half-up rule for either
+/// column. At the sides extend the last logical sample, never DCT padding.
+fn chroma(plane: &[u8], width: usize, height: usize, x: usize, y: usize) -> i32 {
+    let neighbour = |v: usize, n: usize| {
+        if v.is_multiple_of(2) {
+            (v / 2).saturating_sub(1)
+        } else {
+            (v / 2 + 1).min(n - 1)
+        }
+    };
+    let other_x = neighbour(x, width);
+    let row = |v: usize| {
+        let start = v * width;
+        3 * i32::from(plane[start + x / 2]) + i32::from(plane[start + other_x])
+    };
+    ((3 * row(y / 2) + row(neighbour(y, height)) + 8) >> 4) - 128
+}
+
+/// The native decoder uses 12 fractional bits and truncates the Cb
+/// contribution to green to four fractional bits before the final sum.
+fn rgb(y: u8, cb: i32, cr: i32) -> [u8; 3] {
+    let y = (i32::from(y) << 12) + 2048;
+    [
+        y + 5743 * cr,
+        y - 2925 * cr + ((-1410 * cb) & !255),
+        y + 7258 * cb,
+    ]
+    .map(|v| (v >> 12).clamp(0, 255) as u8)
+}
+
+/// Use the decoder's unexpanded component planes only for interleaved
+/// YCbCr. Progressive, direct RGB and explicitly untransformed streams
+/// retain their normal decoder and error handling.
+pub(super) fn rgb_420(src: &Source<'_, '_>, header: &Header) -> Result<Option<Samples<'static>>> {
+    let width = header.width as usize;
+    let height = header.height as usize;
+    let Some(pixels) = width.checked_mul(height) else {
+        return Ok(None);
+    };
+    if pixels == 0
+        || pixels > super::Limits::MAX_BITMAP_BYTES / 4
+        || !matches!(transform(src), Ok(None | Some(1)))
+    {
+        return Ok(None);
+    }
+    check_cancelled(src.control)?;
+    let encoded = src.stream.raw_data();
+    let opts = DecoderOptions::default()
+        .set_max_width(width)
+        .set_max_height(height)
+        .set_strict_mode(true);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(encoded.as_ref()), opts);
+    if decoder.decode_headers().is_err()
+        || decoder.input_colorspace() != Some(ColorSpace::YCbCr)
+        || decoder.buffers_all_coefficients() != Some(false)
+    {
+        return Ok(None);
+    }
+    let mut raw = decoder.raw_output();
+    let Some(layout) = raw.layout() else {
+        return Ok(None);
+    };
+    let cw = width.div_ceil(2);
+    let ch = height.div_ceil(2);
+    if raw.component_ids().as_deref() != Some(&[1, 2, 3])
+        || layout[..3]
+            .iter()
+            .zip([(width, height, 2), (cw, ch, 1), (cw, ch, 1)])
+            .any(|(plane, (w, h, factor))| {
+                plane.width != w
+                    || plane.height != h
+                    || plane.horizontal_sampling_factor != factor
+                    || plane.vertical_sampling_factor != factor
+            })
+    {
+        return Ok(None);
+    }
+    // Decode Y into the start of the eventual RGB buffer. Expanding it
+    // backwards leaves only two quarter-resolution planes as scratch.
+    let mut bytes = vec![0; pixels * 3];
+    let mut cb = vec![0; cw * ch];
+    let mut cr = vec![0; cw * ch];
+    let mut planes = [&mut bytes[..pixels], &mut cb[..], &mut cr[..]];
+    if let Err(error) = super::dc::planes_420(src, header, &encoded, &mut planes) {
+        if error.status == super::Status::Cancelled {
+            return Err(error);
+        }
+        // Unsupported scan syntax and out-of-range coefficients retain
+        // the strict decoder's validation and its original fallback.
+        if raw
+            .decode_into_planes_strided(&mut planes, &[width, cw, cw])
+            .is_err()
+        {
+            return Ok(None);
+        }
+    }
+    for y in (0..height).rev() {
+        if y.is_multiple_of(16) {
+            check_cancelled(src.control)?;
+        }
+        for x in (0..width).rev() {
+            let i = y * width + x;
+            let pixel = rgb(
+                bytes[i],
+                chroma(&cb, cw, ch, x, y),
+                chroma(&cr, cw, ch, x, y),
+            );
+            bytes[3 * i..3 * i + 3].copy_from_slice(&pixel);
+        }
+    }
+    Ok(Some(Samples {
+        data: std::borrow::Cow::Owned(bytes),
+        width: header.width,
+        height: header.height,
+        bpc: 8,
+        components: 3,
+        stride: width * 3,
+    }))
 }
 
 pub(super) fn read(

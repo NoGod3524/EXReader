@@ -38,6 +38,8 @@ pub(crate) struct Metrics {
     conflict_cids: HashMap<u32, char>,
     tips: HashMap<u32, super::tips::Stroke>,
     named_symbols: HashMap<u32, super::identity::RecoveredText>,
+    // Codes named outside the Adobe list, with their verified text if any.
+    inferred: HashMap<u32, Option<super::identity::RecoveredText>>,
     vertical_default: [f64; 2],
     vertical_ranges: Vec<(u32, u32, [f64; 3])>,
     latin_bounds: Option<Box<[[f64; 2]; 94]>>,
@@ -387,14 +389,18 @@ impl Metrics {
                 }
             }
         }
+        let math = math_family(&family);
+        let reviewed_program =
+            !mapped && kind == FontKind::Type1 && super::identity::known_family(&family);
         // A Type 1 program can supply its own encoding when the PDF
         // omits /Encoding. Use names only for verified gaps. A placeholder
         // requires independent confirmation by the embedded outline.
         if kind == FontKind::Type1
             && !dict.contains_key(b"Encoding")
-            && (math_family(&family) || mapped)
+            && (math || reviewed_program || mapped)
             && let Some((coverage, placeholders)) = program_slots(dict)
-            && (math_family(&family)
+            && (math
+                || reviewed_program
                 || !coverage.iter().any(|covered| *covered)
                 || placeholders.iter().any(|placeholder| *placeholder))
             && let Some(stream) = descriptor
@@ -416,8 +422,11 @@ impl Metrics {
                     .map(super::identity::RecoveredText::Scalar);
                 let recovered = if named.is_some() {
                     named
-                } else if (placeholders[slot] || (!coverage[slot] && mapped))
-                    && let Some(page) = review.as_deref_mut()
+                } else if let Some(page) = review.as_deref_mut()
+                    && (placeholders[slot]
+                        || (!coverage[slot] && mapped)
+                        || (reviewed_program
+                            && unassigned_type1(name, page.needs_byte(u32::from(code)))))
                 {
                     page.type1_symbol(&face, code, &family, control)?
                 } else {
@@ -594,39 +603,105 @@ impl Metrics {
                 control,
             )?;
         }
+        // Without a character map, an absent symbolic program leaves only
+        // its private codes. The slots are not ASCII in any such face.
+        if kind == FontKind::TrueType
+            && !mapped
+            && !embedded
+            && !dict.contains_key(b"Encoding")
+            && !dict
+                .get::<Name<'_>>(b"BaseFont")
+                .is_some_and(|name| standard_font(name.as_str()))
+            && descriptor
+                .as_ref()
+                .and_then(|desc| desc.get::<u32>(b"Flags"))
+                .is_some_and(|flags| flags & 4 != 0)
+        {
+            symbolic_latin = Some(0);
+            if family == "Symbol,Italic" {
+                explicit.insert(115, "σ".to_owned());
+            }
+        }
+        let mut inferred = HashMap::new();
+        if matches!(kind, FontKind::Type1 | FontKind::Type3)
+            && let Some(page) = review.as_deref_mut()
+            && let Some(coverage) = program_coverage(dict)
+        {
+            let builtin = kind == FontKind::Type1
+                && encoding.is_none()
+                && !dict
+                    .get::<Dict<'_>>(b"Encoding")
+                    .is_some_and(|enc| enc.contains_key(b"BaseEncoding"));
+            let mut names = HashMap::new();
+            let mut unnamed = Vec::new();
+            for code in page.inferred_codes() {
+                let slot = u32::from(code);
+                if coverage[usize::from(code)] || explicit.contains_key(&slot) {
+                    continue;
+                }
+                if let Some(name) = differences.get(&slot) {
+                    if super::tex_names::listed(name) && symbol(&family, name, slot).is_none() {
+                        names.insert(slot, name.clone());
+                    }
+                } else if builtin {
+                    unnamed.push(code);
+                }
+            }
+            if !names.is_empty() || !unnamed.is_empty() {
+                inferred =
+                    review_names(page, descriptor.as_ref(), &family, names, &unnamed, control)?;
+            }
+        }
         let mut reviewed_cids = HashMap::new();
         let mut conflict_cids = HashMap::new();
         let check_shapes = kind == FontKind::CidType2
-            && encoding.as_deref() == Some(b"Identity-H")
+            && identity_cid
             && review
                 .as_ref()
-                .is_some_and(|page| page.needs_outlines(dict));
+                .is_some_and(|page| page.needs_outlines(dict, font));
         let check_conflicts = kind == FontKind::CidType2
             && mapped
             && !vertical_encoding
             && encoding.as_deref() == Some(b"Identity-H")
             && super::identity::known_family(&family)
             && review.as_ref().is_some_and(|page| page.has_ascii());
+        // Keep the decoded bytes local to this font. Alternate repair
+        // and contour checks may both need the same program.
+        let program = std::cell::LazyCell::new(font_file2);
+        let parsed = std::cell::LazyCell::new(|| {
+            program
+                .as_deref()
+                .and_then(|data| super::alternates::face(data, &family))
+        });
+        if composite && mapped && embedded {
+            explicit.extend(super::alternates::repair_lazy(dict, font, || {
+                parsed.as_ref()
+            })?);
+        }
         if composite
-            && (mapped || check_shapes || check_conflicts)
-            && let Some(data) = font_file2().as_deref()
-            && let Some(face) = super::alternates::face(data, &family)
+            && (check_shapes || check_conflicts)
+            && let Some(face) = parsed.as_ref()
+            && let Some(data) = program.as_deref()
         {
-            if mapped {
-                explicit.extend(super::alternates::repair(dict, font, &face)?);
-            }
             if check_shapes
                 && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
                 && let Some(page) = review.as_deref_mut()
             {
-                reviewed_cids = page.recover_cids(dict, font, &face, control)?;
+                reviewed_cids = page.recover_cids(dict, font, face, control)?;
             }
             if check_conflicts
                 && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
                 && let Some(page) = review.as_deref_mut()
             {
-                conflict_cids = page.recover_conflicts(dict, font, &face, &family, control)?;
+                conflict_cids = page.recover_conflicts(dict, font, face, &family, control)?;
             }
+        }
+        if kind == FontKind::CidType0
+            && identity_cid
+            && mapped
+            && let Some((desc, page)) = descriptor.as_ref().zip(review.as_deref_mut())
+        {
+            reviewed_cids = page.recover_cff(dict, desc, control)?;
         }
         let latin_bounds = if kind == FontKind::TrueType && embedded {
             let [lo, hi] = extents;
@@ -728,6 +803,7 @@ impl Metrics {
             conflict_cids,
             tips,
             named_symbols,
+            inferred,
             vertical_default: font.get::<[f64; 2]>(b"DW2").unwrap_or([880., -1000.]),
             vertical_ranges,
             latin_bounds,
@@ -752,6 +828,14 @@ impl Metrics {
             .last()
             .filter(|row| row.1 >= code)
             .map_or(self.default_width, |row| row.2)
+    }
+
+    pub(super) fn uses_declared_axes(&self, code: u32) -> bool {
+        // A FontFile reference does not guarantee that the embedded font
+        // could be loaded. A substitute may stretch an outline even when
+        // the PDF has already provided the logical advance in Widths.
+        self.type3_quad.is_none()
+            && (!self.embedded || (self.simple_widths.is_some() && code <= 255))
     }
 
     pub(super) fn advance_width(&self, code: u32, fallback: f64) -> f64 {
@@ -869,17 +953,19 @@ impl Metrics {
         if text == "\u{fffd}"
             && let Some(scalar) = self.identity.and_then(|profile| profile.lookup(code))
         {
-            *text = scalar.to_string();
+            text.clear();
+            text.push(scalar);
             return None;
         }
         if let Some(trusted) = self.symbolic_latin {
-            *text = if let Some(value) = self.explicit.get(&code) {
-                value.clone()
+            text.clear();
+            if let Some(value) = self.explicit.get(&code) {
+                text.push_str(value);
             } else if (32..=126).contains(&code) && trusted & (1u128 << code) != 0 {
-                (code as u8 as char).to_string()
+                text.push(code as u8 as char);
             } else {
-                "\u{fffd}".to_owned()
-            };
+                text.push(char::REPLACEMENT_CHARACTER);
+            }
             return None;
         }
         let Some(mapped) = self.explicit.get(&code) else {
@@ -895,9 +981,12 @@ impl Metrics {
         // an absent entry or an undecodable destination.
         let name = self.differences.get(&code).map(String::as_str);
         if let Some(ch) = name.and_then(adobe_symbol) {
-            *text = ch.to_string();
+            text.clear();
+            text.push(ch);
         } else if text == "\u{fffd}"
-            || name.is_some_and(|n| n.starts_with("char") || tex_size(n).is_some())
+            || name.is_some_and(|n| {
+                n.starts_with("char") || tex_size(n).is_some() || super::tex_names::listed(n)
+            })
         {
             "\0".clone_into(text);
         }
@@ -905,6 +994,14 @@ impl Metrics {
     }
 
     fn decode_name(&self, code: u32, text: &mut String) -> Option<u8> {
+        if let Some(found) = self.inferred.get(&code) {
+            text.clear();
+            match found {
+                Some(verified) => verified.push_to(text),
+                None => text.push(char::REPLACEMENT_CHARACTER),
+            }
+            return None;
+        }
         let name = self.differences.get(&code)?;
         if name.starts_with("char") {
             if matches!(self.family.as_str(), "xnsh14" | "xnsh14bf")
@@ -913,9 +1010,11 @@ impl Metrics {
             {
                 return Some(code as u8);
             }
-            *text = String::from("\u{fffd}");
+            text.clear();
+            text.push(char::REPLACEMENT_CHARACTER);
         } else if let Some(mapped) = symbol(&self.family, name, code) {
-            *text = mapped.to_string();
+            text.clear();
+            text.push(mapped);
         }
         None
     }
@@ -1193,6 +1292,115 @@ fn cff_symbols(family: &str, data: &[u8], covered: &[bool; 256], out: &mut HashM
     }
 }
 
+/// Whether the PDF processor supplies the metrics and encoding of a face.
+fn standard_font(name: &str) -> bool {
+    matches!(
+        name,
+        "Courier"
+            | "Courier-Bold"
+            | "Courier-Oblique"
+            | "Courier-BoldOblique"
+            | "Helvetica"
+            | "Helvetica-Bold"
+            | "Helvetica-Oblique"
+            | "Helvetica-BoldOblique"
+            | "Times-Roman"
+            | "Times-Bold"
+            | "Times-Italic"
+            | "Times-BoldItalic"
+            | "Symbol"
+            | "ZapfDingbats"
+    )
+}
+
+/// Review glyphs that only the TeX list names. `names` holds the PDF's own
+/// names, `unnamed` the codes that the program's encoding may name. A
+/// result without text means that the character stays unresolved.
+fn review_names(
+    page: &mut super::identity::Review,
+    descriptor: Option<&Dict<'_>>,
+    family: &str,
+    mut names: HashMap<u32, String>,
+    unnamed: &[u8],
+    control: Option<&super::Control<'_>>,
+) -> Result<HashMap<u32, Option<super::identity::RecoveredText>>> {
+    use super::identity::RecoveredText;
+    use skrifa::raw::ps::{cff::CffFontRef, type1::Type1Font};
+    let mut results: HashMap<_, _> = names.keys().map(|&code| (code, None)).collect();
+    let decode = |key: &[u8]| {
+        descriptor
+            .and_then(|d| d.get::<Stream<'_>>(key))
+            .and_then(|s| s.decoded_data().ok())
+            .filter(|data| data.len() <= exreader_core::document::MAX_RESOURCE_BYTES)
+    };
+    let mut add = |code: u8, name: &str, results: &mut HashMap<_, _>| {
+        let slot = u32::from(code);
+        if !super::tex_names::listed(name) {
+            return false;
+        }
+        let known = cff_math_symbol(family, name, slot).map(RecoveredText::Scalar);
+        results.insert(slot, known);
+        if known.is_none() {
+            names.insert(slot, name.to_owned());
+        }
+        known.is_none()
+    };
+    if let Some(data) = decode(b"FontFile") {
+        let Ok(face) = Type1Font::new(&data) else {
+            return Ok(results);
+        };
+        let mut glyphs = HashMap::new();
+        if let Some(encoding) = face.encoding() {
+            for &code in unnamed {
+                if let Some(name) = encoding.glyph_name(code)
+                    && add(code, name, &mut results)
+                    && let Some(gid) = encoding.map(code)
+                {
+                    glyphs.insert(u32::from(code), gid);
+                }
+            }
+        }
+        if glyphs.len() < names.len() {
+            for (gid, name) in face.glyph_names() {
+                for (&code, _) in names.iter().filter(|(_, wanted)| wanted.as_str() == name) {
+                    glyphs.entry(code).or_insert(gid);
+                }
+            }
+        }
+        for (code, gid) in glyphs {
+            if gid.to_u32() != 0 {
+                results.insert(
+                    code,
+                    page.type1_outline(&face, gid, code as u8, family, control)?,
+                );
+            }
+        }
+    } else if let Some(data) = decode(b"FontFile3") {
+        let Ok(face) = CffFontRef::new_cff(&data, 0, None) else {
+            return Ok(results);
+        };
+        if !face.is_cid()
+            && let Some(encoding) = face.encoding()
+        {
+            for &code in unnamed {
+                if let Some(gid) = encoding.map(code).filter(|gid| gid.to_u32() != 0)
+                    && let Some(sid) = encoding.charset().string_id(gid)
+                    && let Some(name) = face.string(sid).and_then(|s| std::str::from_utf8(s).ok())
+                {
+                    add(code, name, &mut results);
+                }
+            }
+        }
+        if !names.is_empty() {
+            let wanted = names.iter().map(|(&c, n)| (c, n.as_str())).collect();
+            let mut found = HashMap::new();
+            page.type1c_symbols(&data, family, &wanted, |_| None, &mut found, control)?;
+            results.extend(found.into_iter().map(|(code, text)| (code, Some(text))));
+        }
+    }
+    Ok(results)
+}
+
 fn single_printable_ascii(text: &super::BfString) -> Option<char> {
     match text {
         super::BfString::Char(c) if (' '..='~').contains(c) => Some(*c),
@@ -1202,6 +1410,14 @@ fn single_printable_ascii(text: &super::BfString) -> Option<char> {
         }
         _ => None,
     }
+}
+
+// Some built-in encodings omit an Adobe name for a math symbol.
+// In particular, circlecopyrt gets an inferred copyright sign from
+// the interpreter even for a plain ring. It still requires an exact
+// match on the embedded contour and its advance.
+fn unassigned_type1(name: &str, missing: bool) -> bool {
+    (missing || name == "circlecopyrt") && name != ".notdef" && !name.is_empty()
 }
 
 fn math_family(family: &str) -> bool {
@@ -1259,6 +1475,14 @@ fn adobe_symbol(name: &str) -> Option<char> {
         "minus" => '−',
         "square" => '□',
         "radical" => '√',
+        "union" => '∪',
+        "intersection" => '∩',
+        "logicaland" => '∧',
+        "logicalor" => '∨',
+        "angleleft" => '\u{2329}',
+        "angleright" => '\u{232a}',
+        "arrowright" => '→',
+        "arrowleft" => '←',
         "summation" => '∑',
         "product" => '∏',
         "integral" => '∫',
@@ -1271,6 +1495,12 @@ fn math_symbol(family: &str, name: &str, code: u32) -> Option<char> {
         return None;
     }
     if family.starts_with("MathDesign-CH-Regular-") || family.starts_with("MathDesign-CH-Bold-") {
+        // Adobe glyph names take precedence over the TeX extension
+        // fallback. Preserve the original name here: union.display is
+        // a variant of union, while uniondisplay is a large operator.
+        if let Some(scalar) = adobe_symbol(name) {
+            return Some(scalar);
+        }
         if name.len() >= 64 {
             return None;
         }
@@ -1900,6 +2130,41 @@ mod coverage_tests {
     }
 
     #[test]
+    fn review_unknown_slots_without_reinterpreting_named_characters() {
+        assert!(super::unassigned_type1("shortrightarrow", true));
+        assert!(super::unassigned_type1("circlecopyrt", false));
+        assert!(!super::unassigned_type1("copyright", false));
+        assert!(!super::unassigned_type1("shortrightarrow", false));
+        assert!(!super::unassigned_type1(".notdef", true));
+    }
+
+    #[test]
+    fn adobe_operators_precede_tex_size_fallback() {
+        let face = "MathDesign-CH-Regular-Extension-10";
+        for (name, ordinary, large) in [
+            ("union", '∪', '⋃'),
+            ("intersection", '∩', '⋂'),
+            ("logicaland", '∧', '⋀'),
+            ("logicalor", '∨', '⋁'),
+        ] {
+            assert_eq!(super::math_symbol(face, name, 50), Some(ordinary));
+            assert_eq!(
+                super::math_symbol(face, &format!("{name}.disp"), 50),
+                Some(ordinary)
+            );
+            assert_eq!(
+                super::math_symbol(face, &format!("{name}display"), 50),
+                Some(large)
+            );
+        }
+        assert_eq!(super::math_symbol(face, "angleleft", 1), Some('\u{2329}'));
+        assert_eq!(super::math_symbol(face, "angleright", 2), Some('\u{232a}'));
+        assert_eq!(super::math_symbol(face, "angleleftbig1", 3), Some('⟨'));
+        assert_eq!(super::math_symbol(face, "unionbig8", 4), None);
+        assert_eq!(super::math_symbol("Other", "union", 50), None);
+    }
+
+    #[test]
     fn tex_size_suffixes_and_line_slots_are_checked() {
         assert_eq!(
             super::math_symbol("CMEX10", "angbracketleftBigg", 68),
@@ -2159,6 +2424,7 @@ mod recovered_spacing {
             transform: Affine::translate((10., y)) * Affine::scale(0.012),
             advance: 500.,
             flags: 0,
+            declared: super::super::Declared::Text,
         };
         for (mapped, expected) in [(None, "A\n "), (Some(' '), "A "), (Some('B'), "A\nB")] {
             let mut out = Projection::default();

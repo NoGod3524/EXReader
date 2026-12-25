@@ -30,6 +30,7 @@ pub(super) fn placement(
 
 pub(super) fn samples<'s>(src: &Source<'s, '_>, header: &Header) -> Result<Samples<'s>> {
     match src.stream.filters().as_slice() {
+        [Filter::FlateDecode] => super::flate::packed(src, header),
         [Filter::CcittFaxDecode] => {
             let params = CcittParams::from_dict(src.last_params().as_ref())?;
             if params.columns != header.width || params.rows != 0 && params.rows != header.height {

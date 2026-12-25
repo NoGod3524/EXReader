@@ -8,6 +8,7 @@ mod dc;
 mod flate;
 mod jpeg;
 mod reduction;
+mod runs;
 mod scan;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -81,6 +82,29 @@ struct Samples<'d> {
 }
 
 impl Samples<'_> {
+    /// Expand identity-decoded DeviceRGB without constructing a color hash
+    /// table. Keep the generic conversion's cancellation cadence and stride.
+    fn opaque_rgb(&self, control: Option<&Control<'_>>) -> Result<Vec<u8>> {
+        let width = self.width as usize;
+        let mut rgba = vec![0; width * self.height as usize * 4];
+        for (y, out) in rgba.chunks_exact_mut(width * 4).enumerate() {
+            if y % 16 == 0 {
+                check_cancelled(control)?;
+            }
+            let start = y * self.stride;
+            let row = &self.data[start..start + width * 3];
+            for (src, dst) in row
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(out.as_chunks_mut::<4>().0)
+            {
+                *dst = [src[0], src[1], src[2], 255];
+            }
+        }
+        Ok(rgba)
+    }
+
     fn row(&self, y: usize, out: &mut Vec<u16>) {
         let row = &self.data[y * self.stride..(y + 1) * self.stride];
         let n = self.width as usize * self.components;
@@ -140,7 +164,7 @@ impl<'s, 'a> Source<'s, 'a> {
         }
     }
 
-    fn header(&self, allow_preview: bool, dc_scan: bool) -> Result<Header> {
+    fn header(&self, allow_preview: bool, packed_preview: bool) -> Result<Header> {
         let width = self.integer(b"Width", b"W")?.ok_or_else(|| bad("width"))?;
         let height = self
             .integer(b"Height", b"H")?
@@ -160,7 +184,7 @@ impl<'s, 'a> Source<'s, 'a> {
         } else {
             Limits::MAX_BITMAP_BYTES / 4
         };
-        if u64::from(width) * u64::from(height) > max_pixels as u64 && !dc_scan {
+        if u64::from(width) * u64::from(height) > max_pixels as u64 && !packed_preview {
             return Err(Error::limit("PDF image exceeds pixel budget"));
         }
         Ok(Header {
@@ -281,6 +305,13 @@ impl<'s, 'a> Source<'s, 'a> {
                 &self.stream.raw_data(),
                 Some((header.width, header.height, components)),
             )?;
+            if !indexed
+                && components == Some(3)
+                && bpc == Some(8)
+                && let Some(samples) = jpeg::rgb_420(self, header)?
+            {
+                return Ok((samples, None, false));
+            }
         }
         if last == Some(&Filter::Jbig2Decode) && filters.len() == 1 {
             validate_jbig2(&self.stream.raw_data(), header, self.control, false)?;
@@ -433,8 +464,15 @@ impl<'s, 'a> Source<'s, 'a> {
     }
 
     /// An 8-bit soft mask with its optional matte.
-    fn soft(&self, target: &Target, source: &Header) -> Result<(Bitmap, bool, Option<Vec<f64>>)> {
-        let header = self.header(target.reduce_masks, false)?;
+    fn soft(
+        &self,
+        target: &Target,
+        source: &Header,
+        grid: &mut Option<[f64; 6]>,
+        budget: &mut EvalBudget<'_>,
+    ) -> Result<(Bitmap, bool, Option<Vec<f64>>)> {
+        let allow_runs = runs::eligible(self, target)? && self.get(b"Matte", b"").is_none();
+        let header = self.header(target.reduce_masks, allow_runs)?;
         let pixels = header.width as usize * header.height as usize;
         let oversized =
             pixels > Limits::MAX_BITMAP_BYTES / 4 || header.width.max(header.height) > 8192;
@@ -455,6 +493,29 @@ impl<'s, 'a> Source<'s, 'a> {
             Some(_) => return Err(bad("Matte")),
         };
         let decode = self.decode(1)?.map_or((0.0, 1.0), |d| d[0]);
+        if oversized && header.bpc == Some(1) && target.reduce_masks && matte.is_none() {
+            let (size, matrix) = scan::placement(self, &header, target)?;
+            let palette = match decode {
+                (0., 1.) => [[0; 3], [255; 3]],
+                (1., 0.) => [[255; 3], [0; 3]],
+                _ => return Err(bad("packed mask Decode")),
+            };
+            let samples = scan::samples(self, &header)?;
+            let reduced = scan::render(&samples, size, palette, self.control)?;
+            let gray = reduced
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[0])
+                .collect();
+            *grid = matrix;
+            return Ok((
+                Bitmap::from_raw(size[0], size[1], size[0], 1, gray)?,
+                false,
+                None,
+            ));
+        }
         // A soft mask is a separate image. Apply the same bounded row
         // reducer as the RGB source, without allocating its full sample
         // plane. Matte removal needs original, corresponding texels.
@@ -465,7 +526,11 @@ impl<'s, 'a> Source<'s, 'a> {
             {
                 return Err(Error::limit("PDF mask exceeds display or source limits"));
             }
-            flate::read(self, &header, 1, target, None)?
+            if pixels > 64 * 1024 * 1024 {
+                runs::read(self, &header, 1, budget)?
+            } else {
+                flate::read(self, &header, 1, target, None)?
+            }
         } else {
             let preview = if matte.is_none() {
                 self.preview(&header, 1, target)?
@@ -599,18 +664,26 @@ pub(crate) fn decode(
         inline,
         control,
     };
-    // Only a compressed-domain preview may cross the full-sample
-    // ceiling. Never pass such a source to a pixel decoder.
-    let allow_dc = !inline
+    // Above the full-sample ceiling only compressed JPEG coefficients
+    // and packed 1-bit fax rows may reach their respective reducers.
+    let preview = !inline
         && target.reduce_masks
         && !target.tile
         && target.size.iter().all(|&s| s <= 1024.)
-        && stream.filters().as_slice() == [Filter::DctDecode]
-        && !src.boolean(b"ImageMask", b"IM")?
-        && src.integer(b"BitsPerComponent", b"BPC")? == Some(8)
         && src.get(b"Mask", b"").is_none()
         && src.get(b"SMask", b"").is_none();
-    let header = src.header(true, allow_dc)?;
+    let allow_dc = preview
+        && stream.filters().as_slice() == [Filter::DctDecode]
+        && !src.boolean(b"ImageMask", b"IM")?
+        && src.integer(b"BitsPerComponent", b"BPC")? == Some(8);
+    let allow_fax = preview
+        && stream.filters().as_slice() == [Filter::CcittFaxDecode]
+        && !src.boolean(b"ImageMask", b"IM")?
+        && !src.boolean(b"Interpolate", b"I")?
+        && src.integer(b"BitsPerComponent", b"BPC")? == Some(1);
+    let allow_runs = runs::eligible(&src, &target)?
+        && !matches!(src.get(b"SMask", b""), Some(Object::Stream(ref mask)) if mask.dict().contains_key(b"Matte"));
+    let header = src.header(true, allow_dc || allow_fax || allow_runs)?;
     let intent = match src.get(b"Intent", b"") {
         Some(own) => RenderingIntent::parse_strict(&own)?,
         None => target.intent,
@@ -643,6 +716,9 @@ pub(crate) fn decode(
     }
     let cmyk = space.as_ref().is_some_and(ColorSpace::is_native_cmyk);
     let pixels = header.width as usize * header.height as usize;
+    if allow_fax && pixels > 64 * 1024 * 1024 && !matches!(space, Some(ColorSpace::DeviceGray)) {
+        return Err(Error::limit("Oversized fax requires packed gray preview"));
+    }
     let count = space.as_ref().map(ColorSpace::num_components);
     let explicit = count.map(|n| src.decode(n)).transpose()?.flatten();
     // Only direct, unmodified RGB and gray samples can be averaged before
@@ -677,6 +753,13 @@ pub(crate) fn decode(
             Some(ColorSpace::DeviceGray | ColorSpace::Indexed { .. })
         ) {
             return Err(Error::limit("Unsupported color space for packed preview"));
+        }
+        if oversized
+            && explicit
+                .as_deref()
+                .is_some_and(|ranges| !matches!(ranges, [(0., 1.) | (1., 0.)]))
+        {
+            return Err(bad("packed scan Decode"));
         }
         let ([w, h], scan_matrix) = scan::placement(&src, &header, &target)?;
         let samples = if ordinary_scan {
@@ -722,7 +805,16 @@ pub(crate) fn decode(
             scan_matrix,
         }));
     }
-    let dc_only = pixels > 64 * 1024 * 1024;
+    let compressed = pixels > 64 * 1024 * 1024;
+    let dc_only = compressed && !allow_runs;
+    if compressed
+        && allow_runs
+        && !matches!(space, Some(ColorSpace::DeviceRGB | ColorSpace::DeviceGray))
+    {
+        return Err(Error::limit(
+            "Oversized Flate preview requires direct RGB or gray",
+        ));
+    }
     if dc_only
         && (!allow_dc || !matches!(space, Some(ColorSpace::DeviceRGB | ColorSpace::DeviceGray)))
     {
@@ -761,6 +853,7 @@ pub(crate) fn decode(
     {
         return Err(Error::limit("PDF image exceeds pixel budget"));
     }
+    let mut mask_grid = None;
     let soft = match src.get(b"SMask", b"") {
         None => None,
         Some(Object::Stream(mask)) => Some(
@@ -769,7 +862,7 @@ pub(crate) fn decode(
                 inline: false,
                 control,
             }
-            .soft(&target, &header)?,
+            .soft(&target, &header, &mut mask_grid, budget)?,
         ),
         Some(_) => return Err(bad("soft mask")),
     };
@@ -781,7 +874,11 @@ pub(crate) fn decode(
             gray: target.gray,
             intent,
         };
-        return palette_image(&src, &header, &target, &convert, soft, budget);
+        let mut result = palette_image(&src, &header, &target, &convert, soft, budget)?;
+        if let Some(image) = &mut result {
+            image.scan_matrix = mask_grid;
+        }
+        return Ok(result);
     }
     let indexed = matches!(space, Some(ColorSpace::Indexed { .. }));
     // Matte removal needs the original, corresponding texels of both layers.
@@ -803,6 +900,17 @@ pub(crate) fn decode(
         )
     } else if reduced_jpeg {
         (jpeg::read(&src, &header, &target)?, None, false)
+    } else if compressed && allow_runs {
+        (
+            runs::read(
+                &src,
+                &header,
+                count.ok_or_else(|| bad("components"))?,
+                budget,
+            )?,
+            None,
+            false,
+        )
     } else if streamed {
         (
             flate::read(
@@ -834,7 +942,6 @@ pub(crate) fn decode(
     // Explicit and color-key masks are ignored below a soft mask.
     let mut key = None;
     let mut mask = None;
-    let mut mask_grid = None;
     match src.get(b"Mask", b"") {
         _ if soft.is_some() => {}
         None => {}
@@ -899,17 +1006,28 @@ pub(crate) fn decode(
         intent,
     };
     let want_inks = target.inks && space.is_native_cmyk();
-    let Some((rgba, inks)) = convert.run(
-        &samples,
-        matte.as_ref(),
-        key.as_deref(),
-        alpha.as_deref(),
-        want_inks,
-        budget,
-        control,
-    )?
-    else {
-        return Ok(None);
+    let (rgba, inks) = if mask.is_none()
+        && matte.is_none()
+        && key.is_none()
+        && alpha.is_none()
+        && !want_inks
+        && convert.direct_rgb(&samples)
+    {
+        (samples.opaque_rgb(control)?, None)
+    } else {
+        let Some(planes) = convert.run(
+            &samples,
+            matte.as_ref(),
+            key.as_deref(),
+            alpha.as_deref(),
+            want_inks,
+            budget,
+            control,
+        )?
+        else {
+            return Ok(None);
+        };
+        planes
     };
     let (w, h) = (samples.width, samples.height);
     let mut bitmap = Bitmap::from_raw(w, h, w * 4, 4, rgba)?;
@@ -1084,6 +1202,14 @@ struct Convert<'c> {
 type Planes = (Vec<u8>, Option<Vec<u8>>);
 
 impl Convert<'_> {
+    fn direct_rgb(&self, samples: &Samples<'_>) -> bool {
+        matches!(self.space, ColorSpace::DeviceRGB)
+            && !self.gray
+            && samples.bpc == 8
+            && samples.components == 3
+            && matches!(self.ranges, [(0., 1.), (0., 1.), (0., 1.)])
+    }
+
     fn color(&self, v: &[f64], budget: &mut EvalBudget<'_>) -> Result<EvaluatedColor> {
         let mut c = self.space.eval(v, self.intent, budget)?;
         if self.gray {
@@ -1254,4 +1380,80 @@ fn validate_jbig2(
         return Err(bad("JBIG2 page lacks an image region"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod rgb_tests {
+    use super::{ColorSpace, Control, Convert, Cow, EvalBudget, RenderingIntent, Samples};
+    use std::cell::Cell;
+
+    #[test]
+    fn identity_rgb_matches_general_conversion_and_checks_cancellation() {
+        let mut data = Vec::new();
+        for y in 0..17u8 {
+            for v in 0..=255u8 {
+                data.extend([v, v.reverse_bits(), v.wrapping_add(y)]);
+            }
+            data.extend([1, 2, 3, 4]);
+        }
+        let mut samples = Samples {
+            data: Cow::Owned(data),
+            width: 256,
+            height: 17,
+            bpc: 8,
+            components: 3,
+            stride: 772,
+        };
+        let mut convert = Convert {
+            space: &ColorSpace::DeviceRGB,
+            ranges: &[(0., 1.); 3],
+            top: 255.,
+            gray: false,
+            intent: RenderingIntent::Perceptual,
+        };
+        assert!(convert.direct_rgb(&samples));
+        let (rgba, _) = convert
+            .run(
+                &samples,
+                None,
+                None,
+                None,
+                false,
+                &mut EvalBudget::new(None),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(samples.opaque_rgb(None).unwrap(), rgba);
+        let calls = Cell::new(0);
+        let cancel = || {
+            calls.set(calls.get() + 1);
+            calls.get() == 2
+        };
+        assert!(
+            samples
+                .opaque_rgb(Some(&Control::with_cancel(&cancel)))
+                .is_err()
+        );
+        assert_eq!(calls.get(), 2);
+        samples.bpc = 16;
+        assert!(!convert.direct_rgb(&samples));
+        samples.bpc = 8;
+        samples.components = 4;
+        assert!(!convert.direct_rgb(&samples));
+        samples.components = 3;
+        convert.gray = true;
+        assert!(!convert.direct_rgb(&samples));
+        convert.gray = false;
+        let replaced = ColorSpace::Default(Box::new(ColorSpace::DeviceRGB));
+        let icc = ColorSpace::IccBased {
+            n: 3,
+            range: vec![(0., 1.); 3],
+            source: super::super::color::IccSource::Alternate(Box::new(ColorSpace::DeviceRGB)),
+        };
+        convert.space = &icc;
+        assert!(!convert.direct_rgb(&samples));
+        convert.space = &replaced;
+        assert!(!convert.direct_rgb(&samples));
+    }
 }

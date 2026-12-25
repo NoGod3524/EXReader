@@ -27,6 +27,7 @@ pub(super) struct Review {
     codes: Vec<u16>,
     ascii_codes: Vec<u16>,
     missing_bytes: [u64; 4],
+    inferred_bytes: [u64; 4],
     glyphs: usize,
     points: usize,
 }
@@ -36,6 +37,8 @@ pub(super) struct Review {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RecoveredText {
     Scalar(char),
+    /// A vowel sign and the mark that follows it.
+    Pair(char, char),
     Run(&'static str),
 }
 
@@ -43,20 +46,20 @@ impl RecoveredText {
     pub(super) fn to_bf_string(self) -> BfString {
         match self {
             Self::Scalar(ch) => BfString::Char(ch),
-            Self::Run(text) => BfString::String(text.to_owned()),
+            _ => BfString::String(self.into_string()),
         }
     }
 
     pub(super) fn into_string(self) -> String {
-        match self {
-            Self::Scalar(ch) => ch.to_string(),
-            Self::Run(text) => text.to_owned(),
-        }
+        let mut text = String::new();
+        self.push_to(&mut text);
+        text
     }
 
     pub(super) fn push_to(self, out: &mut String) {
         match self {
             Self::Scalar(ch) => out.push(ch),
+            Self::Pair(base, mark) => out.extend([base, mark]),
             Self::Run(text) => out.push_str(text),
         }
     }
@@ -64,7 +67,7 @@ impl RecoveredText {
     pub(super) fn scalar(self) -> Option<char> {
         match self {
             Self::Scalar(ch) => Some(ch),
-            Self::Run(_) => None,
+            Self::Pair(..) | Self::Run(_) => None,
         }
     }
 }
@@ -125,12 +128,25 @@ impl Review {
         }
     }
 
+    /// Add the simple codes whose text may be inferred from a TeX name.
+    pub(super) fn with_inferred(mut self, codes: impl Iterator<Item = u32>) -> Self {
+        for code in codes.filter(|code| *code < 256) {
+            self.inferred_bytes[(code / 64) as usize] |= 1u64 << (code % 64);
+        }
+        self
+    }
+
     pub(super) fn has_ascii(&self) -> bool {
         !self.ascii_codes.is_empty()
     }
 
     pub(super) fn needs_byte(&self, code: u32) -> bool {
         code < 256 && self.missing_bytes[(code / 64) as usize] & (1u64 << (code % 64)) != 0
+    }
+
+    pub(super) fn inferred_codes(&self) -> impl Iterator<Item = u8> + use<> {
+        let bytes = self.inferred_bytes;
+        (0..=u8::MAX).filter(move |&code| bytes[usize::from(code / 64)] & (1 << (code % 64)) != 0)
     }
 
     /// Verify an explicit replacement character against the embedded
@@ -264,8 +280,10 @@ impl Review {
             };
             let recovered = shape.reviewed_text(slot, family).or_else(|| {
                 let width = width(code)?;
-                if *name == "g3" && family == "Cambria" && face.upem() == 1000 {
-                    return (shape.points.is_empty() && shape.advance == Some(220))
+                if *name == "g3"
+                    && let Some(advance) = named_space(family, slot, gid.to_u32(), face.upem())
+                {
+                    return (shape.points.is_empty() && shape.advance == Some(advance))
                         .then_some(RecoveredText::Scalar(' '));
                 }
                 equations
@@ -321,7 +339,9 @@ impl Review {
             let Some(outline) = load(cid) else { continue };
             self.points += outline.points.len();
             if self.points <= 8_000_000
-                && let Some(found) = outline.reviewed_text(cid, family)
+                && let Some(found) = outline
+                    .reviewed_text(cid, family)
+                    .or_else(|| outline.keyed_space(cid, family))
             {
                 results
                     .entry(u32::from(cid))
@@ -405,6 +425,16 @@ impl Outline {
             .or_else(|| family_scalar(key, width, family))
             .map(RecoveredText::Scalar)
             .or_else(|| family_run(key, width, family).map(RecoveredText::Run))
+    }
+    /// The blank slot of a CID-keyed face, with its own design advance.
+    fn keyed_space(&self, cid: u16, family: &str) -> Option<RecoveredText> {
+        let advance = match family {
+            "MicrosoftYaHei-GBK-EUC-H" => 296,
+            "MicrosoftYaHei-Bold-GBK-EUC-H" => 298,
+            _ => return None,
+        };
+        (cid == 3 && self.points.is_empty() && !self.overflow && self.advance == Some(advance))
+            .then_some(RecoveredText::Scalar(' '))
     }
     fn verified_family_scalar(&self, family: &str) -> Option<char> {
         let key = self.relative_hash()?;
@@ -503,6 +533,18 @@ fn program_family(data: &[u8]) -> Option<&str> {
     };
     let base = 2 + (count + 1) * size;
     family_name(index.get(base + offset(0)?..base + offset(1)?)?)
+}
+
+// The advance of the blank glyph that a converted TrueType subset calls
+// `g3`. Printers that rename the family also renumber the subset, so there
+// the slot and the glyph must both agree.
+fn named_space(family: &str, slot: u16, gid: u32, em: i32) -> Option<u16> {
+    match (family, slot, gid) {
+        ("TT262oI00", 18, 4) => Some(451),
+        ("TT362oI00", 9, 9) => Some(448),
+        ("Cambria", ..) if em == 1000 => Some(220),
+        _ => None,
+    }
 }
 
 // A CFF conversion can preserve the original glyph index in its names, but
@@ -675,14 +717,20 @@ const SIGNATURES: &[Signature] = &[
     },
 ];
 
-fn family_name(raw: &[u8]) -> Option<&str> {
-    let name = if raw.get(6) == Some(&b'+') && raw[..6].iter().all(u8::is_ascii_uppercase) {
+const CP932_GOTHIC: &[u8] = b"\x82\x6c\x82\x72\x83\x53\x83\x56\x83\x62\x83\x4e";
+
+fn untagged(raw: &[u8]) -> &[u8] {
+    if raw.get(6) == Some(&b'+') && raw[..6].iter().all(u8::is_ascii_uppercase) {
         &raw[7..]
     } else {
         raw
-    };
+    }
+}
+
+fn family_name(raw: &[u8]) -> Option<&str> {
+    let name = untagged(raw);
     match name {
-        b"\x82\x6c\x82\x72\x83\x53\x83\x56\x83\x62\x83\x4e" => Some("MS-Gothic"),
+        CP932_GOTHIC => Some("MS-Gothic"),
         b"\x82\x6c\x82\x72\x96\xbe\x92\xa9" => Some("MS-Mincho"),
         _ => std::str::from_utf8(name).ok(),
     }
@@ -822,14 +870,21 @@ fn truetype_outlines<'a>(
 
 // These faces have an established space slot. An empty loca range is
 // positive evidence; a corrupt, absent or out-of-range record is not.
-fn checked_space(face: &skrifa::FontRef<'_>, family: &str, cid: u16, gid: u16) -> Option<char> {
+fn checked_space(
+    face: &skrifa::FontRef<'_>,
+    name: Option<&[u8]>,
+    cid: u16,
+    gid: u16,
+) -> Option<char> {
     if cid != gid || !matches!(cid, 1 | 3 | 4 | 16_076) || gid >= face.maxp().ok()?.num_glyphs() {
         return None;
     }
     let em = face.head().ok()?.units_per_em();
     let id = GlyphId::new(u32::from(gid));
     let width = face.hmtx().ok()?.advance(id)?;
-    if !space_metrics(family, cid, em, width) {
+    let family = name.and_then(family_name).unwrap_or_default();
+    let printed = (cid, em, width) == (3, 256, 128) && name.map(untagged) == Some(CP932_GOTHIC);
+    if !printed && !space_metrics(family, cid, em, width) {
         return None;
     }
     let outline = face
@@ -839,6 +894,16 @@ fn checked_space(face: &skrifa::FontRef<'_>, family: &str, cid: u16, gid: u16) -
         .ok()?;
     outline.is_none().then_some(' ')
 }
+// The advance of an established blank slot in a simple TrueType subset.
+fn simple_space(family: &str, code: u8, gid: u16, em: u16) -> Option<u16> {
+    match (family, code, gid) {
+        ("MS-Gothic+1" | "MS-Mincho+2", 32, _) if em == 256 => Some(128),
+        ("LinLibertine", 32, 3) => Some(512),
+        ("Calibri", 33, 1) => Some(463),
+        _ => None,
+    }
+}
+
 fn space_metrics(family: &str, cid: u16, em: u16, width: u16) -> bool {
     matches!(
         (family, cid, em, width),
@@ -964,6 +1029,52 @@ fn translated_symbol(
     None
 }
 
+/// The two unscaled parts of a composite, the first at the origin and the
+/// second within one em. Neither part is followed any further.
+fn component_pair(face: &skrifa::FontRef<'_>, gid: u16) -> Option<[u32; 2]> {
+    let loca = face.loca(None).ok()?;
+    let glyf = face.glyf().ok()?;
+    let em = i32::from(face.head().ok()?.units_per_em());
+    let Glyph::Composite(composite) = loca.get_glyf(GlyphId::new(u32::from(gid)), &glyf).ok()??
+    else {
+        return None;
+    };
+    let mut components = composite.components();
+    let parts = [components.next()?, components.next()?];
+    if components.next().is_some() {
+        return None;
+    }
+    for (index, part) in parts.iter().enumerate() {
+        let Anchor::Offset { x, y } = part.anchor else {
+            return None;
+        };
+        if part.transform != Transform::default()
+            || part.glyph.to_u32() == 0
+            || (index == 0 && (x, y) != (0, 0))
+            || i32::from(x).abs() > em
+            || i32::from(y).abs() > em
+        {
+            return None;
+        }
+    }
+    Some(parts.map(|part| part.glyph.to_u32()))
+}
+
+/// A Devanagari vowel sign followed by a nasal mark. A map can keep both
+/// signs but omit the glyph composed of them.
+fn vowel_and_mark(parts: [Option<BfString>; 2]) -> Option<RecoveredText> {
+    let [base, mark] = parts.map(|part| match part? {
+        BfString::Char(ch) => Some(ch),
+        BfString::String(text) => {
+            let mut chars = text.chars();
+            chars.next().filter(|_| chars.next().is_none())
+        }
+    });
+    let (base, mark) = (base?, mark?);
+    (('\u{93e}'..='\u{94c}').contains(&base) && matches!(mark, '\u{901}' | '\u{902}'))
+        .then_some(RecoveredText::Pair(base, mark))
+}
+
 pub(super) enum SymbolCodes<'a> {
     Windows(u128),
     Roman(&'a [bool; 256]),
@@ -1040,13 +1151,12 @@ impl Review {
                 {
                     results.insert(code, found.into_string());
                 }
-            } else if code == 32
-                && matches!(family, "MS-Gothic+1" | "MS-Mincho+2")
-                && face.head().is_ok_and(|head| head.units_per_em() == 256)
+            } else if let Ok(head) = face.head()
+                && let Some(advance) = simple_space(family, byte, gid, head.units_per_em())
                 && let Ok(loca) = face.loca(None)
                 && let Ok(glyf) = face.glyf()
                 && let Ok(hmtx) = face.hmtx()
-                && hmtx.advance(GlyphId::new(u32::from(gid))) == Some(128)
+                && hmtx.advance(GlyphId::new(u32::from(gid))) == Some(advance)
                 && matches!(loca.get_glyf(GlyphId::new(u32::from(gid)), &glyf), Ok(None))
             {
                 results.insert(code, " ".into());
@@ -1055,10 +1165,10 @@ impl Review {
         Ok(())
     }
 
-    pub(super) fn needs_outlines(&self, parent: &Dict<'_>) -> bool {
+    pub(super) fn needs_outlines(&self, parent: &Dict<'_>, child: &Dict<'_>) -> bool {
         // A Japanese profile checks its own two anchors and reviews only
         // the unassigned slots; do not decode or charge the same font twice.
-        // A mapped font has no such profile, only explicit replacements.
+        // A mapped or vertical font has no such profile.
         !self.codes.is_empty()
             && parent
                 .get::<Name<'_>>(b"BaseFont")
@@ -1066,12 +1176,58 @@ impl Review {
                 .and_then(family_name)
                 .is_some_and(|name| {
                     !name.is_empty()
-                        && (parent.contains_key(b"ToUnicode")
+                        && (!has_identity_order(parent, child)
                             || !SIGNATURES.iter().any(|s| s.matches(name, false)))
                 })
     }
 
-    /// Verify unscaled horizontal Identity shapes before using CID-specific
+    /// Verify the reviewed outlines of a CID-keyed CFF program that also has
+    /// a map. The map can omit a slot or declare only a replacement for it.
+    pub(super) fn recover_cff(
+        &mut self,
+        parent: &Dict<'_>,
+        descriptor: &Dict<'_>,
+        control: Option<&Control<'_>>,
+    ) -> Result<HashMap<u32, Recovered>> {
+        let mut results = HashMap::new();
+        let name = parent.get::<Name<'_>>(b"BaseFont");
+        let Some(family) = name.as_deref().and_then(family_name) else {
+            return Ok(results);
+        };
+        let Some(stream) = descriptor.get::<Stream<'_>>(b"FontFile3") else {
+            return Ok(results);
+        };
+        if self.codes.is_empty()
+            || stream.dict().get::<Name<'_>>(b"Subtype").as_deref() != Some(b"CIDFontType0C")
+        {
+            return Ok(results);
+        }
+        let Ok(bytes) = stream.decoded_data() else {
+            return Ok(results);
+        };
+        if bytes.len() > exreader_core::document::MAX_RESOURCE_BYTES {
+            return Ok(results);
+        }
+        let Ok(face) = CffFontRef::new_cff(&bytes, 0, None) else {
+            return Ok(results);
+        };
+        if !face.is_cid() {
+            return Ok(results);
+        }
+        for cid in self.codes.clone() {
+            let Some(shape) = self.measure(control, || cff_outline(&face, cid))? else {
+                continue;
+            };
+            let known = shape.reviewed_text(cid, family);
+            let reviewed = known.is_some();
+            if let Some(text) = known.or_else(|| shape.keyed_space(cid, family)) {
+                results.insert(u32::from(cid), Recovered { text, reviewed });
+            }
+        }
+        Ok(results)
+    }
+
+    /// Verify unscaled Identity shapes before using CID-specific
     /// equation data. Only the latter is tied to a 2048-unit equation font.
     /// A partial ToUnicode map may have holes. At emission, a mapped character
     /// always wins over this table. Only a reviewed outline can resolve an
@@ -1085,8 +1241,12 @@ impl Review {
     ) -> Result<HashMap<u32, Recovered>> {
         use skrifa::{MetadataProvider, string::StringId};
         let mut results = HashMap::new();
+        let horizontal = match parent.get::<Name<'_>>(b"Encoding").as_deref() {
+            Some(b"Identity-H") => true,
+            Some(b"Identity-V") => false,
+            _ => return Ok(results),
+        };
         if self.codes.is_empty()
-            || parent.get::<Name<'_>>(b"Encoding").as_deref() != Some(b"Identity-H")
             || child.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"CIDFontType2")
         {
             return Ok(results);
@@ -1104,10 +1264,10 @@ impl Review {
         }
         let records: &[equation_data::Record] =
             match (family, face.head().ok().map(|head| head.units_per_em())) {
-                (Some("Cambria" | "CambriaMath" | "Cambria Math"), Some(2048)) => {
+                (Some("Cambria" | "CambriaMath" | "Cambria Math"), Some(2048)) if horizontal => {
                     equation_data::CAMBRIA
                 }
-                (Some("SymbolMT"), Some(2048)) => equation_data::SYMBOL,
+                (Some("SymbolMT"), Some(2048)) if horizontal => equation_data::SYMBOL,
                 _ => &[],
             };
         let map = match child.get::<Object<'_>>(b"CIDToGIDMap") {
@@ -1124,6 +1284,15 @@ impl Review {
         let Some(load) = truetype_outlines(face, true) else {
             return Ok(results);
         };
+        // Component glyph indices are character codes only while neither
+        // the encoding nor the glyph map renumbers them.
+        let unicode = std::cell::LazyCell::new(|| {
+            if !horizontal || map.is_some() {
+                return None;
+            }
+            let stream = parent.get::<Stream<'_>>(b"ToUnicode")?;
+            CMap::parse(&stream.decoded_data().ok()?, load_embedded)
+        });
         for &cid in &self.codes {
             if self.glyphs >= 131_072 || self.points >= 8_000_000 {
                 break;
@@ -1144,7 +1313,7 @@ impl Review {
             if gid == 0 {
                 continue;
             }
-            if let Some(space) = checked_space(face, declared.unwrap_or_default(), cid, gid) {
+            if let Some(space) = checked_space(face, name.as_deref(), cid, gid) {
                 let space = Recovered {
                     text: RecoveredText::Scalar(space),
                     reviewed: false,
@@ -1152,17 +1321,21 @@ impl Review {
                 results.insert(u32::from(cid), space);
                 continue;
             }
-            let Some(shape) = load(gid).or_else(|| translated_symbol(face, gid, &load)) else {
-                continue;
-            };
-            self.points += shape.points.len();
-            if self.points > 8_000_000 {
-                continue;
+            let shape = load(gid).or_else(|| translated_symbol(face, gid, &load));
+            let mut known = None;
+            let mut found = None;
+            if let Some(shape) = shape {
+                self.points += shape.points.len();
+                if self.points > 8_000_000 {
+                    continue;
+                }
+                known = shape.reviewed_text(cid, declared.unwrap_or_default());
+                found = known.or_else(|| equation(records, gid, &shape).map(RecoveredText::Scalar));
             }
-            let known = shape.reviewed_text(cid, declared.unwrap_or_default());
-            if let Some(text) =
-                known.or_else(|| equation(records, gid, &shape).map(RecoveredText::Scalar))
-            {
+            if let Some(text) = found.or_else(|| {
+                let parts = component_pair(face, gid)?;
+                vowel_and_mark(parts.map(|part| unicode.as_ref()?.lookup_bf_string(part)))
+            }) {
                 let reviewed = known.is_some();
                 results.insert(u32::from(cid), Recovered { text, reviewed });
             }
@@ -1297,8 +1470,20 @@ pub(super) fn identify(
         let Some(load) = truetype_outlines(&face, false) else {
             return Ok(None);
         };
+        if review.codes.contains(&3)
+            && let Some(space) = checked_space(&face, name.as_deref(), 3, 3)
+        {
+            results.entry(3).or_insert_with(|| space.to_string());
+        }
         let Some(profile) = recognize(family, false, |cid| load(cid)?.hash()) else {
-            return Ok(None);
+            // Another revision of the family has its own glyph order. Only
+            // the individually reviewed outlines apply to it.
+            let Some(load) = truetype_outlines(&face, true) else {
+                return Ok(None);
+            };
+            return review.inspect(None, family, results, control, |cid| {
+                load(cid).or_else(|| translated_symbol(&face, cid, &load))
+            });
         };
         review.inspect(Some(profile), family, results, control, load)
     }
@@ -1373,6 +1558,52 @@ mod tests {
         assert!(!space_metrics("SymbolMT", 3, 2048, 513));
         assert!(!space_metrics("SymbolMT", 3, 1000, 512));
         assert!(!space_metrics("Symbol", 3, 2048, 512));
+        assert_eq!(simple_space("LinLibertine", 32, 3, 1000), Some(512));
+        assert_eq!(simple_space("LinLibertine", 32, 4, 1000), None);
+        assert_eq!(simple_space("Calibri", 32, 1, 2048), None);
+        assert_eq!(simple_space("MS-Gothic+1", 32, 9, 1000), None);
+        assert_eq!(named_space("TT262oI00", 18, 4, 2048), Some(451));
+        assert_eq!(named_space("TT262oI00", 9, 9, 2048), None);
+        assert_eq!(named_space("Cambria", 5, 6, 2048), None);
+    }
+
+    #[test]
+    fn a_keyed_blank_requires_its_slot_family_and_advance() {
+        let mut shape = Outline {
+            advance: Some(296),
+            ..Outline::default()
+        };
+        let family = "MicrosoftYaHei-GBK-EUC-H";
+        assert_eq!(
+            shape.keyed_space(3, family),
+            Some(RecoveredText::Scalar(' '))
+        );
+        assert_eq!(shape.keyed_space(4, family), None);
+        assert_eq!(shape.keyed_space(3, "MicrosoftYaHei"), None);
+        shape.point(0., 0., 1);
+        assert_eq!(shape.keyed_space(3, family), None);
+    }
+
+    #[test]
+    fn only_a_vowel_sign_and_a_nasal_mark_compose() {
+        let ch = |c| Some(BfString::Char(c));
+        assert_eq!(
+            vowel_and_mark([ch('\u{947}'), Some(BfString::String("\u{902}".to_owned()))]),
+            Some(RecoveredText::Pair('\u{947}', '\u{902}'))
+        );
+        assert_eq!(
+            RecoveredText::Pair('\u{947}', '\u{902}').into_string(),
+            "\u{947}\u{902}"
+        );
+        for parts in [
+            [ch('\u{902}'), ch('\u{947}')],
+            [ch('\u{915}'), ch('\u{902}')],
+            [ch('\u{947}'), ch('\u{903}')],
+            [ch('\u{947}'), None],
+            [ch('\u{947}'), Some(BfString::String("\u{902}x".to_owned()))],
+        ] {
+            assert_eq!(vowel_and_mark(parts), None);
+        }
     }
 
     #[test]
