@@ -87,7 +87,7 @@ static void covers(void) {
   cover.data=NULL; cover.size=0; cover.media_type=NULL;
   OK(exr_epub_metadata_write(input,size,NULL,0,&cover,NULL,&output,&n,&error)); xml=member(output,n,"OPS/book.opf",&k,0);
   CHECK(!strstr(xml,"cover-image") && !strstr(xml,"name=\"cover\"") && strstr(xml,"properties=\"remote-resources svg\"")); mz_free(xml);
-  preserved(input,size,output,n,"OPS/images/cover.png"); mz_free(input); exr_free(output);
+  preserved(input,size,output,n,"OPS/images/cover.png"); exr_free(input); exr_free(output);
   input=book(plain,sizeof(plain)-1,NULL,0,&size); cover.data=cover_bytes; cover.size=cover_size; cover.media_type="image/png";
   OK(exr_epub_metadata_write(input,size,NULL,0,&cover,NULL,&output,&n,&error)); xml=member(output,n,"OPS/book.opf",&k,0);
   CHECK(strstr(xml,"exreader-cover-0.png") && strstr(xml,"name=\"cover\" content=\"exreader-cover-0\"") && !strstr(xml,"cover-image")); mz_free(xml);
