@@ -217,6 +217,10 @@ pub struct PdfPaintSample {
 
 /// Procedural paint source sampled in shading coordinates.
 pub trait PdfPaintSource {
+    /// Whether the axial gradient has more than 255 device samples per ramp.
+    fn dither(&self, _inverse: [f64; 6]) -> bool {
+        false
+    }
     /// Sample at `(x, y)` in source space for `GROUP_RGB` or `GROUP_CMYK`.
     fn sample(&mut self, x: f64, y: f64, space: u32) -> Result<PdfPaintSample>;
     /// Finite source-space box `[x0, y0, x1, y1]` of the paint geometry,
@@ -257,6 +261,17 @@ pub trait PdfDevice {
         style: &PdfPathStyle,
         inks: Option<([f64; 4], [f64; 4])>,
     ) -> Result<()>;
+    /// Paint a substituted text outline. Display devices may adjust coverage
+    /// for opaque text while vector devices retain geometric outlines.
+    fn substitute_glyph(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+    ) -> Result<()> {
+        self.path(path, matrix, style, inks)
+    }
     /// Paint an image layer, optionally with native CMYK inks.
     fn image(
         &mut self,
@@ -967,8 +982,36 @@ fn sample_layer(
     (color, alpha, mask)
 }
 
+// Match display coverage in linear light. Transparent exports retain
+// geometric alpha for subsequent compositing by their caller.
+fn display_coverage(color: u32, coverage: u8) -> u8 {
+    let expand = |level: u32| (level * 255 + 3) / 7;
+    let [r, g, b, _] = color.to_be_bytes().map(|v| expand(u32::from(v >> 5)));
+    let fg = f64::from(expand((54 * r + 183 * g + 19 * b) >> 13)) / 255.;
+    let bg = 1. - fg;
+    let linear = |x: f64| {
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (src, dst) = (linear(fg), linear(bg));
+    let a = unit(coverage);
+    let v = dst + (src - dst) * (a + (128. / 255.) * dst * a * (1. - a));
+    let gray = if v <= 0.003_130_8 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1. / 2.4) - 0.055
+    };
+    byte((gray - bg) / (fg - bg))
+}
+
 /// Pure-Rust ISO 32000 compositing canvas implementing [`PdfDevice`].
 pub struct PdfCanvas<'a> {
+    pub(crate) tile_origin: Option<(u32, u32)>,
+    display_text: bool,
+    opaque_background: bool,
     bitmap: Bitmap,
     state: State,
     stack: Vec<State>,
@@ -1011,6 +1054,9 @@ impl<'a> PdfCanvas<'a> {
             config.work_budget
         };
         Ok(Self {
+            tile_origin: None,
+            display_text: false,
+            opaque_background: config.background & 255 == 255,
             bitmap: Bitmap::filled(config.width, config.height, format, config.background)?,
             state: State::default(),
             stack: Vec::new(),
@@ -1288,7 +1334,22 @@ impl<'a> PdfCanvas<'a> {
             } else {
                 old.over(base, false)
             };
-            let b = blend(d.color, p.color, mode, space);
+            // Only an opaque byte-backed canvas uses the symmetric 8-bit
+            // Exclusion product. Group buffers keep the floating-point result.
+            let b = if mode == PdfBlendMode::Exclusion
+                && d.alpha >= 1.0
+                && p.alpha >= 1.0
+                && self.layers.last().map_or(self.bitmap.channels == 4, |l| {
+                    matches!(l.data, Buffer::Isolated)
+                }) {
+                std::array::from_fn(|k| {
+                    let a = u32::from(byte(d.color[k]));
+                    let b = u32::from(byte(p.color[k]));
+                    unit((a + b - 2 * (a * b).div_ceil(256)) as u8)
+                })
+            } else {
+                blend(d.color, p.color, mode, space)
+            };
             for (v, mixed) in p.color.iter_mut().zip(b) {
                 *v += d.alpha * (mixed - *v);
             }
@@ -1395,6 +1456,23 @@ impl<'a> PdfCanvas<'a> {
 }
 
 impl PdfDevice for PdfCanvas<'_> {
+    fn substitute_glyph(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+    ) -> Result<()> {
+        self.display_text = self.opaque_background
+            && self.tile_origin.is_some()
+            && style.flags == DRAW_FILL
+            && style.fill & 255 == 255
+            && inks.is_none()
+            && self.state.blend == PdfBlendMode::Normal;
+        let result = self.path(path, matrix, style, inks);
+        self.display_text = false;
+        result
+    }
     fn extent(&self) -> Result<Option<(u32, u32)>> {
         Ok(Some((self.width(), self.height())))
     }
@@ -1702,11 +1780,21 @@ impl PdfDevice for PdfCanvas<'_> {
             if style.flags == DRAW_FILL | DRAW_STROKE && 2 * r.area() > c.mask_budget {
                 return Err(Error::limit("Compound path exceeds mask budget"));
             }
-            let fill = (style.flags & DRAW_FILL != 0)
+            let mut fill = (style.flags & DRAW_FILL != 0)
                 .then(|| raster::fill(r, path, matrix, style.rule))
                 .transpose()?;
+            if c.display_text
+                && let Some(mask) = &mut fill
+            {
+                for value in mask.iter_mut().filter(|v| **v != 0 && **v != 255) {
+                    *value = display_coverage(style.fill, *value);
+                }
+            }
             let stroke = outline
-                .map(|p| raster::fill(r, &p, IDENTITY, PdfFillRule::NonZero))
+                .map(|p| {
+                    raster::hairline(r, path, matrix, style)
+                        .map_or_else(|| raster::fill(r, &p, IDENTITY, PdfFillRule::NonZero), Ok)
+                })
                 .transpose()?;
             let colors = [style.fill, style.stroke].map(u32::to_be_bytes);
             let [fc, sc] = inks
@@ -1826,6 +1914,9 @@ impl PdfDevice for PdfCanvas<'_> {
             let r = c.clipped();
             let space = c.current_space();
             let count = if space == GROUP_CMYK { 4 } else { 3 };
+            let phase = c
+                .tile_origin
+                .filter(|_| space == GROUP_RGB && source.dither(inv));
             for y in r.rows() {
                 c.check()?;
                 if c.state.clip.is_some() || c.state.span.is_some() {
@@ -1857,6 +1948,19 @@ impl PdfDevice for PdfCanvas<'_> {
                     }
                     if p.alpha > 0.0 {
                         p.color = p.color.map(|v| v / p.alpha);
+                        if let Some((ox, oy)) = phase {
+                            // Bayer thresholds belong to page pixels, including when tiled.
+                            let (i, j) = (x.wrapping_add(ox), y.wrapping_add(oy));
+                            let a = i ^ j;
+                            let rank = ((a & 1) << 5)
+                                | ((i & 1) << 4)
+                                | ((a & 2) << 2)
+                                | ((i & 2) << 1)
+                                | ((a & 4) >> 1)
+                                | ((i & 4) >> 2);
+                            let threshold = (f64::from(rank) + 0.5) / 64.;
+                            p.color = p.color.map(|v| (v * 255. + threshold).floor() / 255.);
+                        }
                     }
                     c.put(x, y, p, alpha, c.state.blend);
                 }

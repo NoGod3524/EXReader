@@ -661,7 +661,22 @@ impl<'a> Canvas<'a> {
             } else {
                 old.over(base, false)
             };
-            let b = blend(d.color, p.color, mode, space);
+            // Only an opaque byte-backed canvas uses the symmetric 8-bit
+            // Exclusion product. Group buffers keep the floating-point result.
+            let b = if mode == BlendMode::Exclusion
+                && d.alpha >= 1.0
+                && p.alpha >= 1.0
+                && self.layers.last().map_or(self.bitmap.channels == 4, |l| {
+                    matches!(l.data, Buffer::Isolated)
+                }) {
+                std::array::from_fn(|k| {
+                    let a = u32::from(byte(d.color[k]));
+                    let b = u32::from(byte(p.color[k]));
+                    unit((a + b - 2 * (a * b).div_ceil(256)) as u8)
+                })
+            } else {
+                blend(d.color, p.color, mode, space)
+            };
             for (v, mixed) in p.color.iter_mut().zip(b) {
                 *v += d.alpha * (mixed - *v);
             }

@@ -269,7 +269,7 @@ pub(crate) fn stroke_outline(
     let local = pen.inverse() * Affine::new(matrix) * path;
     let [a, b, c, d, ..] = pen.as_coeffs();
     let scale = a.hypot(b).max(c.hypot(d));
-    let mut stroke = Stroke::new(if line.width == 0.0 {
+    let mut stroke = Stroke::new(if is_hairline(matrix, style) {
         1.0 / scale
     } else {
         line.width
@@ -308,6 +308,88 @@ pub(crate) fn stroke_outline(
     }
     let outline = kurbo::stroke(local, &stroke, &StrokeOpts::default(), TOLERANCE / scale);
     Ok(pen * outline)
+}
+
+fn is_hairline(matrix: [f64; 6], style: &PdfPathStyle) -> bool {
+    let [a, b, c, d, ..] = style.stroke_matrix.unwrap_or(matrix);
+    let max_scale = f64::midpoint((a + d).hypot(b - c), (a - d).hypot(b + c));
+    style.line.width == 0. || (style.stroke_matrix.is_some() && style.line.width * max_scale < 1.0)
+}
+
+/// Wu coverage for a single device hairline. Keep the endpoint phase
+/// before clipping so tile and full-page samples use the same origin.
+#[allow(clippy::many_single_char_names)]
+pub(super) fn hairline(
+    region: Bounds,
+    path: &BezPath,
+    matrix: [f64; 6],
+    style: &PdfPathStyle,
+) -> Option<Vec<u8>> {
+    if !is_hairline(matrix, style) || !style.dashes.is_empty() {
+        return None;
+    }
+    let [PathEl::MoveTo(a), PathEl::LineTo(b)] = path.elements() else {
+        return None;
+    };
+    let (mut p, mut q) = (Affine::new(matrix) * *a, Affine::new(matrix) * *b);
+    let direction = q - p;
+    if direction.hypot() == 0. || [p.x, p.y, q.x, q.y].iter().any(|v| v.abs() > 1e7) {
+        return None;
+    }
+    let extend = match style.line.cap {
+        PdfLineCap::Butt => 0.,
+        PdfLineCap::Round => std::f64::consts::FRAC_PI_8,
+        PdfLineCap::Square => 0.5,
+    };
+    let delta = direction * (extend / direction.hypot());
+    p -= delta;
+    q += delta;
+    let [mut x0, mut y0, mut x1, mut y1] = [p.x, p.y, q.x, q.y].map(|x| (64. * x).floor() as i64);
+    let vertical = (y1 - y0).abs() > (x1 - x0).abs();
+    if vertical {
+        std::mem::swap(&mut x0, &mut y0);
+        std::mem::swap(&mut x1, &mut y1);
+    }
+    if x0 > x1 {
+        std::mem::swap(&mut x0, &mut x1);
+        std::mem::swap(&mut y0, &mut y1);
+    }
+    if x0 == x1 {
+        return None;
+    }
+    let (left, top, width, height) = (
+        i64::from(region.left()),
+        i64::from(region.top()),
+        i64::from(region.width()),
+        i64::from(region.height()),
+    );
+    let (start, end) = if vertical {
+        (top, top + height)
+    } else {
+        (left, left + width)
+    };
+    let mut mask = vec![0; region.area()];
+    let mut slope = (y1 - y0) as f64 / (x1 - x0) as f64;
+    if x1 - x0 <= 256 * 64 {
+        slope = (slope * 65_536.).trunc() / 65_536.;
+    }
+    for x in start.max(x0.div_euclid(64))..end.min((x1 + 63).div_euclid(64)) {
+        let span = (x * 64 + 64).min(x1) - (x * 64).max(x0);
+        let center = (y0 as f64 + (x * 64 + 32 - x0) as f64 * slope) / 64. + 0.5;
+        let row = center.floor() as i64;
+        let fraction = ((center - center.floor()) * 256.) as i64;
+        for (y, weight) in [(row - 1, 255 - fraction), (row, fraction)] {
+            let (i, j) = if vertical {
+                (y - left, x - top)
+            } else {
+                (x - left, y - top)
+            };
+            if (0..width).contains(&i) && (0..height).contains(&j) {
+                mask[(j * width + i) as usize] = (weight * span / 64) as u8;
+            }
+        }
+    }
+    Some(mask)
 }
 
 #[cfg(test)]

@@ -132,29 +132,33 @@ impl History {
 
     // LB4–LB31, in precedence order. The numeric and regional-indicator
     // suffixes above avoid rescanning long runs of punctuation and flags.
-    fn allows(
+    fn boundary(
         &self,
         prior: Option<Unit>,
         left: Unit,
         right: Unit,
         next: Option<Unit>,
         following: Option<Unit>,
-    ) -> bool {
+    ) -> u8 {
         let (a, b) = (left.class, right.class);
         let after = next.map(|u| u.class);
         let before = prior.map(|u| u.class);
         let last = self.non_space.map(|u| u.class);
         if hard(a) {
-            return !(a == Class::CarriageReturn && b == Class::LineFeed);
+            return if a == Class::CarriageReturn && b == Class::LineFeed {
+                BOUNDARY_GLUE
+            } else {
+                BOUNDARY_LINE | BOUNDARY_MANDATORY
+            };
         }
         if hard(b) || matches!(b, Class::Space | Class::ZWSpace) {
-            return false;
+            return BOUNDARY_GLUE;
         }
         if last == Some(Class::ZWSpace) {
-            return true;
+            return BOUNDARY_LINE;
         }
         if left.join || a == Class::WordJoiner || b == Class::WordJoiner || a == Class::Glue {
-            return false;
+            return BOUNDARY_GLUE;
         }
         if b == Class::Glue
             && !matches!(
@@ -162,7 +166,7 @@ impl History {
                 Class::Space | Class::BreakAfter | Class::Hyphen | Class::UnambiguousHyphen
             )
         {
-            return false;
+            return BOUNDARY_GLUE;
         }
         if matches!(
             b,
@@ -173,7 +177,7 @@ impl History {
         ) || last == Some(Class::OpenPunctuation)
             || self.opening_quote
         {
-            return false;
+            return BOUNDARY_GLUE;
         }
         if b == Class::Quotation
             && category(right.ch) == Category::FinalPunctuation
@@ -194,10 +198,14 @@ impl History {
                     )
             })
         {
-            return false;
+            return BOUNDARY_GLUE;
         }
         if b == Class::InfixNumeric {
-            return a == Class::Space && after == Some(Class::Numeric);
+            return if a == Class::Space && after == Some(Class::Numeric) {
+                BOUNDARY_LINE
+            } else {
+                BOUNDARY_GLUE
+            };
         }
         if b == Class::Nonstarter
             && matches!(
@@ -206,10 +214,10 @@ impl History {
             )
             || b == Class::BreakBoth && last == Some(Class::BreakBoth)
         {
-            return false;
+            return BOUNDARY_GLUE;
         }
         if a == Class::Space {
-            return true;
+            return BOUNDARY_LINE;
         }
 
         // LB19 and LB19a allow initial and final quotes in an East Asian context.
@@ -222,10 +230,10 @@ impl History {
                     || !east(right)
                     || !prior.is_some_and(east))
         {
-            return false;
+            return BOUNDARY_GLUE;
         }
         if a == Class::ContingentBreak || b == Class::ContingentBreak {
-            return true;
+            return BOUNDARY_LINE;
         }
         if matches!(a, Class::Hyphen | Class::UnambiguousHyphen)
             && (alphabetic(b)
@@ -238,7 +246,7 @@ impl History {
                 })
                 || before == Some(Class::HebrewLetter) && b != Class::HebrewLetter)
         {
-            return false;
+            return 0;
         }
         if matches!(
             b,
@@ -248,9 +256,11 @@ impl History {
                 | Class::Nonstarter
                 | Class::Inseparable
         ) || a == Class::BreakBefore
-            || a == Class::BreakSymbols && b == Class::HebrewLetter
         {
-            return false;
+            return BOUNDARY_GLUE;
+        }
+        if a == Class::BreakSymbols && b == Class::HebrewLetter {
+            return 0;
         }
 
         // Letters, affixes and numeric expressions, including parenthesized numbers.
@@ -261,7 +271,7 @@ impl History {
             || b == Class::PostfixNumeric
                 && matches!(a, Class::Ideographic | Class::EBase | Class::EModifier)
         {
-            return false;
+            return 0;
         }
         if (self.number || self.closed_number) && affix(b)
             || affix(a)
@@ -272,15 +282,16 @@ impl History {
             || b == Class::Numeric
                 && (self.number || affix(a) || matches!(a, Class::Hyphen | Class::InfixNumeric))
         {
-            return false;
+            return 0;
         }
         if a == Class::JL && matches!(b, Class::JL | Class::JV | Class::H2 | Class::H3)
             || matches!(a, Class::JV | Class::H2) && matches!(b, Class::JV | Class::JT)
             || matches!(a, Class::JT | Class::H3) && b == Class::JT
-            || hangul(a) && b == Class::PostfixNumeric
-            || a == Class::PrefixNumeric && hangul(b)
         {
-            return false;
+            return BOUNDARY_GLUE;
+        }
+        if hangul(a) && b == Class::PostfixNumeric || a == Class::PrefixNumeric && hangul(b) {
+            return 0;
         }
         if a == Class::AksaraPrebase && syllable(right)
             || syllable(left)
@@ -290,24 +301,24 @@ impl History {
                 && prior.is_some_and(syllable)
                 && (b == Class::Aksara || right.ch == '◌')
         {
-            return false;
+            return BOUNDARY_GLUE;
         }
         if b == Class::OpenPunctuation && !east(right) && (alphabetic(a) || a == Class::Numeric)
             || a == Class::CloseParenthesis && !east(left) && (alphabetic(b) || b == Class::Numeric)
         {
-            return false;
+            return 0;
         }
         if self.odd_regional && b == Class::RegionalIndicator {
-            return false;
+            return BOUNDARY_GLUE;
         }
         if b == Class::EModifier
             && (a == Class::EBase
                 || category(left.ch) == Category::Unassigned
                     && CodePointSetData::new::<ExtendedPictographic>().contains(left.ch))
         {
-            return false;
+            return BOUNDARY_GLUE;
         }
-        true
+        BOUNDARY_LINE
     }
 }
 
@@ -325,25 +336,9 @@ pub(super) fn mark(text: &str, map: &mut [u8]) {
         history.push(left);
         let slot = &mut map[current.index];
         if *slot & BOUNDARY_GRAPHEME != 0 {
-            if history.allows(prior, left, current, next, following) {
-                *slot |= BOUNDARY_LINE;
-                if hard(left.class) {
-                    *slot |= BOUNDARY_MANDATORY;
-                }
-            } else if left.join
-                || matches!(
-                    left.class,
-                    Class::WordJoiner | Class::Glue | Class::Quotation
-                )
-                || matches!(
-                    current.class,
-                    Class::WordJoiner | Class::Glue | Class::Quotation
-                )
-            {
-                // Keep structural glue intact even when layout must break a
-                // word. Inherited combining marks belong to the same unit.
-                *slot |= BOUNDARY_GLUE;
-            }
+            // A zero result forbids an ordinary break but permits
+            // emergency wrapping. Structural glue forbids both.
+            *slot |= history.boundary(prior, left, current, next, following);
         }
         left = current;
         right = next;

@@ -137,11 +137,24 @@ pub(crate) unsafe fn image_input(p: *const exr_image_layer) -> Result<ImageLayer
     let mut stack = Vec::new();
     let mut bytes = 0usize;
     while !ptr.is_null() {
-        if stack.len() >= 32 || stack.contains(&ptr) {
+        if stack.len() >= 16 {
             return Err(Error::limit("Image mask nesting exceeds limit"));
+        }
+        if stack.contains(&ptr) {
+            return Err(Error::argument("Cyclic affine image mask"));
         }
         // SAFETY: mask nodes are live for the draw call.
         let l = unsafe { input(ptr)? };
+        if l.bitmap.channels != 4
+            || l.bitmap.width == 0
+            || l.bitmap.height == 0
+            || l.bitmap.pixels.is_null()
+            || u64::from(l.bitmap.stride) < u64::from(l.bitmap.width) * 4
+            || (!l.mask.is_null() && !matches!(l.mask_mode, 1 | 2))
+            || (l.has_matte != 0 && l.matte.iter().any(|c| !(0.0..=1.0).contains(c)))
+        {
+            return Err(Error::argument("Invalid affine image layer"));
+        }
         stack.push(ptr);
         bytes = bytes
             .saturating_add((l.bitmap.stride as usize).saturating_mul(l.bitmap.height as usize));
@@ -498,12 +511,18 @@ unsafe extern "C" fn image_cmyk(
     // SAFETY: the synchronous provider supplies the context and borrowed draw arguments.
     unsafe {
         invoke(context, error, |target| {
-            target.image_cmyk(
-                &image_input(image)?,
-                &read_bitmap(inks)?,
-                matrix_input(matrix)?,
-                alpha,
-            )
+            let source = input(image)?;
+            let native = input(inks)?;
+            if native.channels != 4
+                || native.width != source.bitmap.width
+                || native.height != source.bitmap.height
+                || source.has_matte != 0
+                || u64::from(native.stride) < u64::from(native.width) * 4
+            {
+                return Err(Error::argument("Invalid native CMYK image samples"));
+            }
+            let samples = read_bitmap(inks)?;
+            target.image_cmyk(&image_input(image)?, &samples, matrix_input(matrix)?, alpha)
         })
     }
 }

@@ -98,12 +98,21 @@ impl EvaluatedColor {
     }
 
     pub(crate) fn to_rgba_u32(self, alpha: f64) -> u32 {
-        u32::from_be_bytes([
-            byte(self.rgb[0]),
-            byte(self.rgb[1]),
-            byte(self.rgb[2]),
-            byte(alpha),
-        ])
+        // Device colors use ties-to-even at half-byte boundaries.
+        // Opacity and converted native inks retain the normal alpha quantizer.
+        let [r, g, b] = self.rgb.map(|v| {
+            if self.cmyk.is_some() {
+                return byte(v);
+            }
+            let scaled = v.clamp(0.0, 1.0) * 255.0;
+            let midpoint = scaled.floor() + 0.5;
+            if (scaled - midpoint).abs() <= f64::EPSILON * scaled {
+                midpoint.round_ties_even() as u8
+            } else {
+                scaled.round() as u8
+            }
+        });
+        u32::from_be_bytes([r, g, b, byte(alpha)])
     }
 }
 

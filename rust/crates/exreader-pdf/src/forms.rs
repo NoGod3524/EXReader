@@ -1028,12 +1028,12 @@ pub(crate) fn write_forms_internal(
         control,
         mode == FormWriteMode::Xfa,
     )?;
+    validate_page_streams(&mut doc, control)?;
     if changes.is_empty() {
         poll_control(control, Stage::Export, data.len() as u64, data.len() as u64)?;
         return Ok(data.to_vec());
     }
     require_no_permission_constraints(&mut doc)?;
-    validate_page_streams(&mut doc, control)?;
     if mode != FormWriteMode::Xfa && model.issues & PDF_FORM_XFA != 0 {
         return Err(Error::unsupported("XFA PDF form editing is unsupported"));
     }
@@ -1214,7 +1214,13 @@ fn field_justification(
 // Incremental revisions retain the original content streams. Refuse to carry
 // corrupt page data forward, while read-only form queries stay independent
 // of the (potentially large) page contents.
-fn validate_page_streams(doc: &mut EditDocument<'_>, control: Option<&Control<'_>>) -> Result<()> {
+pub(crate) fn validate_page_streams(
+    doc: &mut EditDocument<'_>,
+    control: Option<&Control<'_>>,
+) -> Result<()> {
+    if !doc.input().trim_ascii_end().ends_with(b"%%EOF") {
+        return Err(Error::format("Trailing data after PDF revision"));
+    }
     let mut seen = std::collections::HashSet::new();
     let mut remaining = Limits::MAX_INPUT;
     for page in doc.pages()? {
@@ -1241,6 +1247,12 @@ fn validate_page_streams(doc: &mut EditDocument<'_>, control: Option<&Control<'_
             };
             if !stream.dict.contains(b"Filter") {
                 continue;
+            }
+            if matches!(
+                stream.dict.get(b"Filter").and_then(PdfValue::as_name),
+                Some(b"FlateDecode" | b"Fl")
+            ) {
+                crate::validate::validate_flate(&stream.data, false, control)?;
             }
             match doc.stream_bytes(&value) {
                 Ok(bytes) => {

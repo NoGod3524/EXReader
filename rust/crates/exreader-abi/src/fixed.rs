@@ -694,6 +694,12 @@ pub unsafe extern "C" fn exr_fixed_pages(
     unsafe {
         value(null(), || {
             set(count, 0);
+            // A published directory is immutable and safe to inspect from
+            // a draw callback without re-entering the backend.
+            if let Some(pages) = get(document)?.directory.get() {
+                set(count, pages.len());
+                return Ok(array_ptr(pages));
+            }
             operation(document, null(), |d, _| {
                 let pages = d.directory()?;
                 set(count, pages.len());

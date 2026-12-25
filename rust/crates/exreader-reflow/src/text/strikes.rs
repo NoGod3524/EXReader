@@ -297,9 +297,13 @@ fn subtable<'a>(
             } else {
                 range(bytes, 0, len)?
             };
+            // Validate every candidate's record framing, even if a later
+            // strike is a closer match for the requested pixel size.
+            let payload = &bytes[len..];
+            range(payload, 4, long(payload, 0)?)?;
             found = Some(Record {
                 metrics,
-                data: &bytes[len..],
+                data: payload,
                 ppem,
             });
         }

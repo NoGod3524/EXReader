@@ -352,6 +352,14 @@ impl<'a> EditDocument<'a> {
         self.trailer.get(b"Root")
     }
 
+    pub(crate) fn compressed_root(&self) -> bool {
+        self.catalog_raw()
+            .and_then(Self::reference_id)
+            .is_some_and(|(id, _)| {
+                matches!(self.entries.get(&id), Some(XrefEntry::Compressed { .. }))
+            })
+    }
+
     pub(crate) fn validate_root(&self) -> Result<()> {
         let (id, generation) = self
             .catalog_raw()
@@ -498,7 +506,7 @@ impl<'a> EditDocument<'a> {
         if let Some((id, _generation)) = identity
             && !seen.insert(id)
         {
-            return Err(Error::limit("Cyclic PDF page tree"));
+            return Err(Error::format("Repeated or cyclic PDF page tree node"));
         }
         let resolved = self.resolve(raw)?;
         let dict = resolved

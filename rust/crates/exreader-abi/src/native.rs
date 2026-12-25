@@ -152,7 +152,7 @@ pub(crate) unsafe fn options(p: *const exr_fixed_open_options) -> Result<exr_fix
 pub(crate) unsafe fn pdf_options(o: &exr_fixed_open_options) -> Result<PdfOpenOptions> {
     // SAFETY: passwords and host font handles are borrowed during open only.
     unsafe {
-        let mut opts = PdfOpenOptions::default();
+        let mut opts = PdfOpenOptions::default().host_fonts_only();
         if !o.pdf_password.is_null() || o.pdf_password_size != 0 {
             opts.password = Some(text(o.pdf_password.cast(), o.pdf_password_size, 1024)?.into());
         }
@@ -182,7 +182,7 @@ unsafe fn open(
             let mut security = None;
             let backend: Box<dyn Backend> = match reader {
                 Input::Memory(EXR_PDF, data) => {
-                    let d = PdfDocument::open_memory(data, &pdf_options(&o)?, c)?;
+                    let d = PdfDocument::open_reader_memory(data, &pdf_options(&o)?, c)?;
                     security = Some(d.security_info());
                     Box::new(d)
                 }
@@ -205,7 +205,7 @@ unsafe fn open(
                         .extension()
                         .is_some_and(|e| e.eq_ignore_ascii_case("pdf")) =>
                 {
-                    let d = PdfDocument::open(path, &pdf_options(&o)?, c)?;
+                    let d = PdfDocument::open_reader(path, &pdf_options(&o)?, c)?;
                     security = Some(d.security_info());
                     Box::new(d)
                 }

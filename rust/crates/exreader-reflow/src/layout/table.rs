@@ -641,6 +641,34 @@ pub(super) fn step_table_streaming(
     Ok(())
 }
 
+/// Measure only the row bands which can intersect a float on this page.
+pub(super) fn occupied_height(
+    parent: &FlowBuilder<'_>,
+    node: usize,
+    width: f32,
+    style: &ComputedStyle,
+    control: Option<&Control<'_>>,
+) -> Result<(f32, f32)> {
+    let mut probe = parent.sub_builder(parent.config.clone(), parent.writing_mode);
+    let Some(cont) = prepare_table(&mut probe, node, 0.0, width, style, control)? else {
+        return Ok((0.0, 0.0));
+    };
+    let cap = parent.block_capacity();
+    let mut height = probe.cursor_block + cont.opening_lead() + cont.closing_trail();
+    let mut row = 0;
+    let mut first = 0.0;
+    while row < cont.grid.rows.len() && height < cap {
+        let end = find_band_end(&cont.grid, row);
+        let band = build_row_band(&probe, &cont, row, end, control)?;
+        height += band.total_h + cont.row_spacing;
+        if row == 0 {
+            first = height;
+        }
+        row = end;
+    }
+    Ok((height.min(cap), first))
+}
+
 fn prepare_table(
     builder: &mut FlowBuilder<'_>,
     table_node: usize,
@@ -662,7 +690,11 @@ fn prepare_table(
         ))
     });
 
-    let avail_inline = if vertical { builder.content_h } else { avail_w };
+    let avail_inline = if vertical {
+        avail_w.min(builder.content_h)
+    } else {
+        avail_w
+    };
     let (m_i0, m_i1, auto_i0, auto_i1, m_b0) = if vertical {
         (
             table_st.margin[0].max(0.0),
@@ -710,7 +742,7 @@ fn prepare_table(
         table_st.border_spacing_v.max(0.0)
     };
 
-    let base_inline = if vertical { 0.0 } else { avail_x };
+    let base_inline = avail_x;
     let table_inline_start = if auto_i0 && auto_i1 && avail_inline > table_outer_inline {
         base_inline + (avail_inline - table_outer_inline) * 0.5
     } else {
@@ -970,7 +1002,7 @@ fn step_table_loop(
         TablePage::begin(builder)
     } else {
         cont.started = true;
-        open_table(builder, cont, cap)
+        open_table(builder, cont, cap, control)?
     };
 
     loop {
@@ -988,7 +1020,7 @@ fn step_table_loop(
                 builder.cursor_block += cont.row_spacing;
             } else {
                 cont.fast_row = Some(fast);
-                if break_table_page(builder, cont, &mut page)? {
+                if break_table_page(builder, cont, &mut page, control)? {
                     return Ok(false);
                 }
             }
@@ -1007,7 +1039,7 @@ fn step_table_loop(
             cont.fast_row = Some(fast);
             if page.has_body
                 && builder.cursor_block + first_line > cap
-                && break_table_page(builder, cont, &mut page)?
+                && break_table_page(builder, cont, &mut page, control)?
             {
                 return Ok(false);
             }
@@ -1051,7 +1083,7 @@ fn step_table_loop(
         let cut = find_safe_band_cut(&band, start, start + avail, cont.vertical, page.has_body);
         if page.has_body && (fits_fresh_page || cut <= start + 0.01) {
             cont.active_band = Some(band);
-            if break_table_page(builder, cont, &mut page)? {
+            if break_table_page(builder, cont, &mut page, control)? {
                 return Ok(false);
             }
             continue;
@@ -1080,7 +1112,7 @@ fn step_table_loop(
         } else {
             cont.band_cursor = end;
             cont.active_band = Some(band);
-            if break_table_page(builder, cont, &mut page)? {
+            if break_table_page(builder, cont, &mut page, control)? {
                 return Ok(false);
             }
         }
@@ -1094,20 +1126,25 @@ fn step_table_loop(
 }
 
 /// Place the table's leading edge, moving to a new page when only blank space would fit.
-fn open_table(builder: &mut FlowBuilder<'_>, cont: &TableContinuation, cap: f32) -> TablePage {
+fn open_table(
+    builder: &mut FlowBuilder<'_>,
+    cont: &TableContinuation,
+    cap: f32,
+    control: Option<&Control<'_>>,
+) -> Result<TablePage> {
     let lead = cont.opening_lead();
     if builder.allow_breaks && builder.cursor_block + lead >= cap {
         if builder.has_page_content() {
-            builder.new_page();
+            builder.advance_floats(control)?;
         }
         builder.cursor_block = builder.cursor_block.min(cap * 0.5);
         let page = TablePage::begin(builder);
         builder.cursor_block = (builder.cursor_block + lead).min(cap * 0.5);
-        return page;
+        return Ok(page);
     }
     let page = TablePage::begin(builder);
     builder.cursor_block += lead;
-    page
+    Ok(page)
 }
 
 /// Emit the repeated `<thead>` (or the plain leading gap) at the top of a continuation page.
@@ -1146,13 +1183,14 @@ fn break_table_page(
     builder: &mut FlowBuilder<'_>,
     cont: &mut TableContinuation,
     page: &mut TablePage,
+    control: Option<&Control<'_>>,
 ) -> Result<bool> {
     finish_table_page(builder, cont, page, false);
     cont.finished_pages += 1;
     if cont.finished_pages >= MAX_TABLE_PAGES {
         return Err(Error::limit("Table exceeds 65536 pages"));
     }
-    builder.new_page();
+    builder.advance_floats(control)?;
     cont.needs_page_start = true;
     *page = TablePage::begin(builder);
     Ok(builder.streaming && !builder.ready_pages.is_empty())
@@ -1742,6 +1780,9 @@ fn build_row_band(
 
     // 2. Apply explicit row heights (`<tr style="height:...">` or `<tr style="width:...">` in vertical).
     for (height, row) in row_h.iter_mut().zip(&cont.grid.rows[row_start..row_end]) {
+        if let Some(extent) = cont.explicit_table_block {
+            *height = height.max(extent / cont.grid.rows.len() as f32);
+        }
         let rst = builder.source.style(row.node);
         let rlen = if cont.vertical { rst.width } else { rst.height };
         match rlen {
@@ -1805,6 +1846,9 @@ fn build_row_band(
     // Ensure non-zero row height if a row has any cells or borders.
     for (height, row) in row_h.iter_mut().zip(&cont.grid.rows[row_start..row_end]) {
         if *height <= 0.0 {
+            if let Some(extent) = cont.explicit_table_block {
+                *height = height.max(extent / cont.grid.rows.len() as f32);
+            }
             let rst = builder.source.style(row.node);
             *height = (rst.font_size * rst.line_height).max(1.0);
         }
@@ -1937,7 +1981,7 @@ fn layout_cell_content(
                 blk_count += 1;
                 if cst.display == CssDisplay::Table || ckind == NodeKind::Table {
                     let tb_start = sub.cursor_block;
-                    let bl = enter_table(&mut sub, c, 0.0, inner_inline, &cst, control)?;
+                    let bl = sub.layout_table(c, 0.0, inner_inline, &cst, control)?;
                     if blk_count == 1 {
                         saw_nested_table = true;
                         nested_table_baseline = bl.map(|b| tb_start + b);

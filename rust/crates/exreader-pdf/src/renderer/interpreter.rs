@@ -58,6 +58,7 @@ type Inks = ([f64; 4], [f64; 4]);
 
 /// Options controlling PDF page interpretation.
 pub(crate) struct InterpretOptions<'a> {
+    pub native_reader: bool,
     pub settings: &'a InterpreterSettings,
     pub control: Option<&'a Control<'a>>,
 }
@@ -72,7 +73,7 @@ pub(crate) fn interpret_page(
     check_cancelled(options.control)?;
     let page_dict = page.raw();
     let resources = effective_page_resources(page_dict);
-    let content = collect_page_content(page_dict, options.control)?;
+    let content = collect_page_content(page_dict, options.native_reader, options.control)?;
     let xref = page.xref();
     let hayro_cache = InterpreterCache::new();
     let mut budget = EvalBudget::new(options.control);
@@ -114,6 +115,7 @@ pub(crate) fn interpret_page(
     let mut env = SharedEnv {
         xref,
         settings: options.settings,
+        native_reader: options.native_reader,
         hayro_cache: &hayro_cache,
         oc_state: &oc_state,
         budget: &mut budget,
@@ -258,14 +260,18 @@ pub(crate) fn effective_page_resources<'a>(page_dict: &Dict<'a>) -> Dict<'a> {
 }
 
 /// Strictly decode and concatenate a page's `/Contents` stream(s).
-fn collect_page_content(page_dict: &Dict<'_>, control: Option<&Control<'_>>) -> Result<Vec<u8>> {
+fn collect_page_content(
+    page_dict: &Dict<'_>,
+    allow_truncated: bool,
+    control: Option<&Control<'_>>,
+) -> Result<Vec<u8>> {
     check_cancelled(control)?;
     let Some(contents) = page_dict.get::<Object<'_>>(b"Contents") else {
         return Ok(Vec::new());
     };
     match contents {
         Object::Null(_) => Ok(Vec::new()),
-        Object::Stream(s) => decode_content_stream(&s, control),
+        Object::Stream(s) => decode_content_stream(&s, allow_truncated, control),
         Object::Array(a) => {
             let mut out = Vec::new();
             for item in a.iter::<Object<'_>>() {
@@ -273,11 +279,11 @@ fn collect_page_content(page_dict: &Dict<'_>, control: Option<&Control<'_>>) -> 
                 let Object::Stream(s) = item else {
                     return Err(Error::format("Non-stream entry in page Contents array"));
                 };
-                let part = decode_content_stream(&s, control)?;
+                let part = decode_content_stream(&s, allow_truncated, control)?;
                 if !out.is_empty() {
                     out.push(b'\n');
                 }
-                if (out.len() + part.len()) as u64 > Limits::MAX_INPUT {
+                if part.len() > Limits::MAX_TEXT.saturating_sub(out.len()) {
                     return Err(Error::limit("PDF page content stream exceeds limit"));
                 }
                 out.extend_from_slice(&part);
@@ -289,36 +295,17 @@ fn collect_page_content(page_dict: &Dict<'_>, control: Option<&Control<'_>>) -> 
 }
 
 /// Strictly decode a content stream (verifying zlib `StreamEnd` for Flate streams).
-fn decode_content_stream(stream: &Stream<'_>, control: Option<&Control<'_>>) -> Result<Vec<u8>> {
+fn decode_content_stream(
+    stream: &Stream<'_>,
+    allow_truncated: bool,
+    control: Option<&Control<'_>>,
+) -> Result<Vec<u8>> {
     check_cancelled(control)?;
-    if stream.filters().first() == Some(&hayro_syntax::Filter::FlateDecode)
-        && stream.filters().len() == 1
-    {
-        use flate2::{Decompress, FlushDecompress, Status};
-        let raw = stream.raw_data();
-        let mut dec = Decompress::new(true);
-        let mut buf = [0u8; 8192];
-        loop {
-            check_cancelled(control)?;
-            let before = (dec.total_in(), dec.total_out());
-            let st = dec
-                .decompress(&raw[before.0 as usize..], &mut buf, FlushDecompress::None)
-                .map_err(|_| Error::format("Corrupt FlateDecode content stream"))?;
-            if dec.total_out() > Limits::MAX_INPUT {
-                return Err(Error::limit("PDF content stream expansion limit"));
-            }
-            if st == Status::StreamEnd {
-                break;
-            }
-            if before == (dec.total_in(), dec.total_out()) {
-                return Err(Error::format("Truncated FlateDecode content stream"));
-            }
-        }
-    }
+    crate::validate::validate_stream(stream, allow_truncated, control)?;
     let decoded = stream
         .decoded()
         .map_err(|_| Error::format("Failed to decode PDF content stream"))?;
-    if decoded.len() as u64 > Limits::MAX_INPUT {
+    if decoded.len() > Limits::MAX_TEXT {
         return Err(Error::limit("PDF content stream expansion limit"));
     }
     Ok(decoded.into_owned())
@@ -417,6 +404,7 @@ impl GState {
 }
 
 struct SharedEnv<'a, 'doc> {
+    native_reader: bool,
     xref: &'doc XRef,
     settings: &'a InterpreterSettings,
     hayro_cache: &'a InterpreterCache<'doc>,
@@ -1859,7 +1847,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                     let pat_res = dict
                         .get::<Dict<'doc>>(b"Resources")
                         .unwrap_or_else(|| resources.clone());
-                    let data = decode_content_stream(s, self.env.control)?;
+                    let data = decode_content_stream(s, false, self.env.control)?;
                     let Some(inv) = super::surface::inverse_matrix(pat_ctm)? else {
                         return Ok(());
                     };
@@ -2177,7 +2165,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         let form_res = dict
             .get::<Dict<'doc>>(b"Resources")
             .unwrap_or_else(|| parent_resources.clone());
-        let data = decode_content_stream(stream, self.env.control)?;
+        let data = decode_content_stream(stream, false, self.env.control)?;
 
         // Check if Form XObject defines a Transparency Group.
         let group_info = match dict.get::<Object<'doc>>(b"Group") {
@@ -2431,7 +2419,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                                 [tfs * th, 0.0, 0.0, tfs, 0.0, rise],
                             );
                             let glyph_ctm = mul_matrix(trm, font_matrix);
-                            let data = decode_content_stream(&stream, self.env.control)?;
+                            let data = decode_content_stream(&stream, false, self.env.control)?;
 
                             self.device.state(PdfDrawState::Save)?;
                             self.env.type3_depth += 1;
@@ -2530,6 +2518,78 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         Ok(metrics)
     }
 
+    /// Retain the natural width of a replacement face. Only a narrower
+    /// explicit PDF advance may compress its outline. PDF positioning and
+    /// the advances used by semantic extraction remain independent.
+    fn fit_substitute(&self, dict: &Dict<'doc>, run: &mut GlyphOutlineCollector) -> Result<bool> {
+        use hayro_interpret::font::{FallbackFontQuery, FontQuery};
+        use skrifa::{
+            MetadataProvider,
+            instance::{LocationRef, Size},
+        };
+        let Some(name) = dict.get::<Name<'_>>(b"BaseFont") else {
+            return Ok(false);
+        };
+        if run.vertical
+            || dict.contains_key(b"DescendantFonts")
+            || matches!(name.as_ref(), b"Symbol" | b"ZapfDingbats")
+            || dict.get::<Dict<'_>>(b"FontDescriptor").is_some_and(|d| {
+                [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+                    .iter()
+                    .any(|key| d.contains_key(key))
+            })
+        {
+            return Ok(false);
+        }
+        let name = String::from_utf8_lossy(&name);
+        let query = FontQuery::Fallback(FallbackFontQuery {
+            post_script_name: Some(name.to_string()),
+            ..Default::default()
+        });
+        let Some((bytes, index)) = (self.env.settings.font_resolver)(&query) else {
+            return Ok(false);
+        };
+        let face = skrifa::FontRef::from_index(bytes.as_ref().as_ref(), index)
+            .map_err(|_| Error::format("Invalid fallback font program"))?;
+        let location = LocationRef::default();
+        let metrics = face.glyph_metrics(Size::new(1000.), location);
+        let style = name.to_ascii_lowercase();
+        let attrs = face.attributes();
+        let bold = style.contains("bold") && attrs.weight.value() < 600.;
+        let italic = (style.contains("oblique") || style.contains("italic"))
+            && matches!(attrs.style, skrifa::attribute::Style::Normal);
+        let ts = &self.state.text;
+        let factor = ts.font_size * ts.th / 1000.;
+        let explicit = dict.contains_key(b"Widths");
+        for (i, glyph) in run.glyphs.iter_mut().enumerate() {
+            if i.is_multiple_of(256) {
+                check_cancelled(self.env.control)?;
+            }
+            let natural = metrics
+                .advance_width(skrifa::GlyphId::new(glyph.glyph_id))
+                .map_or(0., f64::from);
+            let fit = if explicit && natural > 0. && glyph.advance > 0. {
+                (glyph.advance / natural).min(1.)
+            } else {
+                1.
+            };
+            let mut m = glyph.transform.as_coeffs();
+            m[0] = factor * ts.tm[0] * fit;
+            m[1] = factor * ts.tm[1] * fit;
+            if italic {
+                m[2] += m[0] * 0.21256;
+                m[3] += m[1] * 0.21256;
+            }
+            if bold {
+                // A small horizontal expansion approximates synthetic emboldening
+                // without changing the text advance or stroking through counters.
+                let extra = Affine::translate((1000. / 24., 0.)) * &glyph.outline;
+                glyph.outline.extend(extra);
+            }
+            glyph.transform = Affine::new(m);
+        }
+        Ok(true)
+    }
     fn show_outline_text(
         &mut self,
         font_name: &[u8],
@@ -2581,12 +2641,32 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         snippet.extend_from_slice(b"] TJ ET");
 
         let hayro_res = Resources::new(resources.clone());
+        // Type 1 fallback resolution can reduce a named family to Helvetica.
+        // Bind the resolved document-local face before handing off to the
+        // layout engine, with a separate program cache per substitution.
+        let mut settings = self.env.settings.clone();
+        let mut local_cache = None;
+        if self.env.native_reader
+            && let Some(name) = font_dict.get::<Name<'_>>(b"BaseFont")
+            && !matches!(name.as_ref(), b"Symbol" | b"ZapfDingbats")
+            && !font_dict.contains_key(b"DescendantFonts")
+        {
+            use hayro_interpret::font::{FallbackFontQuery, FontQuery};
+            let query = FontQuery::Fallback(FallbackFontQuery {
+                post_script_name: Some(String::from_utf8_lossy(&name).into_owned()),
+                ..Default::default()
+            });
+            if let Some(face) = (settings.font_resolver)(&query) {
+                settings.font_resolver = Arc::new(move |_| Some(face.clone()));
+                local_cache = Some(InterpreterCache::new());
+            }
+        }
         let mut ctx = HayroContext::new(
             Affine::IDENTITY,
             Rect::new(-1e6, -1e6, 1e6, 1e6),
-            self.env.hayro_cache,
+            local_cache.as_ref().unwrap_or(self.env.hayro_cache),
             self.env.xref,
-            self.env.settings.clone(),
+            settings,
         );
         let mut collector = GlyphOutlineCollector::default();
         hayro_interpret::interpret(
@@ -2595,6 +2675,11 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             &mut ctx,
             &mut collector,
         );
+        let substitute = if self.env.native_reader {
+            self.fit_substitute(font_dict, &mut collector)?
+        } else {
+            false
+        };
         self.advance_text(font_dict, font_id, items, &collector)?;
 
         if clip_flag && !self.state.text.clip_union_open {
@@ -2609,6 +2694,16 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             return Ok(());
         }
 
+        if collector.glyphs.is_empty()
+            && items
+                .iter()
+                .any(|item| matches!(item, TextItem::Bytes(bytes) if !bytes.is_empty()))
+            && self.env.native_reader
+        {
+            return Err(Error::format(
+                "PDF font requires an embedded or host-provided program",
+            ));
+        }
         let style_and_inks = if draw_flags != 0 {
             self.current_path_style(draw_flags, PdfFillRule::NonZero)?
         } else {
@@ -2621,9 +2716,17 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 continue;
             }
             // Outlines stay in glyph space, the pen in the style is user space.
-            let m = mul_matrix(self.state.ctm, glyph.transform.as_coeffs());
+            let mut m = mul_matrix(self.state.ctm, glyph.transform.as_coeffs());
+            if substitute && m[1] == 0.0 && m[2] == 0.0 && m[0] > 0.0 && m[3] < 0.0 {
+                m[4] = (m[4] * 4.0).round() / 4.0;
+                m[5] = m[5].round();
+            }
             if let Some((ref style, inks)) = style_and_inks {
-                self.device.path(outline, m, style, inks)?;
+                if substitute {
+                    self.device.substitute_glyph(outline, m, style, inks)?;
+                } else {
+                    self.device.path(outline, m, style, inks)?;
+                }
             }
             if clip_flag {
                 self.device.clip(outline, m, PdfFillRule::NonZero, true)?;
@@ -2640,6 +2743,7 @@ enum TextItem<'a> {
 
 struct ShownGlyph {
     outline: BezPath,
+    glyph_id: u32,
     transform: Affine,
     code: u32,
     /// Horizontal advance in thousandths of the font size.
@@ -2666,6 +2770,7 @@ impl<'a> HayroDevice<'a> for GlyphOutlineCollector {
             if let Glyph::Outline(ref og) = **g {
                 self.glyphs.push(ShownGlyph {
                     outline: og.outline(),
+                    glyph_id: og.glyph_id().to_u32(),
                     transform: props.transform * g.transform(),
                     code: g.char_code(),
                     advance: og.advance_width().map_or(500.0, f64::from),

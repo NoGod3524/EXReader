@@ -114,6 +114,7 @@ pub fn metadata_write(
 
     let mut doc = EditDocument::open_unencrypted(data)?;
     poll_control(control, Stage::Read, 0, data.len() as u64)?;
+    crate::forms::validate_page_streams(&mut doc, control)?;
     if changes.is_empty() {
         poll_control(control, Stage::Export, data.len() as u64, data.len() as u64)?;
         return Ok(data.to_vec());

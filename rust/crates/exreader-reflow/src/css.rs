@@ -47,6 +47,8 @@ pub enum TextAlign {
     /// Logical start (left in LTR, right in RTL).
     #[default]
     Start,
+    /// Logical end (right in LTR, left in RTL).
+    End,
     /// Physical left.
     Left,
     /// Physical right.
@@ -288,6 +290,14 @@ pub struct ComputedStyle {
     pub text_orientation: TextOrientation,
     /// Tate-chu-yoko combining mode.
     pub combine_upright: CombineUpright,
+    /// Maximum length of a combined digit run.
+    pub combine_digits: u8,
+    /// Enclosing ruby container, if any.
+    pub ruby_root: Option<usize>,
+    /// The current element belongs to a ruby annotation.
+    pub ruby_note: bool,
+    /// Ruby annotations are placed below or to the left of their base.
+    pub ruby_under: bool,
     /// Positioning scheme.
     pub position: PositionMode,
     /// Inset `[top, right, bottom, left]` for positioned elements.
@@ -347,6 +357,10 @@ impl ComputedStyle {
             writing_mode: WritingMode::HorizontalTb,
             text_orientation: TextOrientation::Mixed,
             combine_upright: CombineUpright::None,
+            combine_digits: 2,
+            ruby_root: None,
+            ruby_note: false,
+            ruby_under: false,
             position: PositionMode::Static,
             inset: [CssLength::Auto; 4],
             hyphens: HyphensMode::Manual,
@@ -395,7 +409,11 @@ impl ComputedStyle {
             direction: parent.direction,
             writing_mode: parent.writing_mode,
             text_orientation: parent.text_orientation,
-            combine_upright: CombineUpright::None,
+            combine_upright: parent.combine_upright,
+            combine_digits: parent.combine_digits,
+            ruby_root: parent.ruby_root,
+            ruby_note: parent.ruby_note,
+            ruby_under: parent.ruby_under,
             position: PositionMode::Static,
             inset: [CssLength::Auto; 4],
             hyphens: parent.hyphens,
@@ -553,7 +571,7 @@ impl StyleSheet {
                 if idx.trailing_zeros() >= 8 {
                     check_cancelled(control)?;
                 }
-                let tag = node.name.as_deref().map_or("", local_name);
+                let tag = node.html_tag(doc.format());
                 if tag.eq_ignore_ascii_case("style") {
                     let mut css = String::new();
                     let mut child = node.first_child;
@@ -771,6 +789,11 @@ impl StyleSheet {
         &self,
         doc: &Document,
     ) -> (Vec<FontInput>, Vec<EmbeddedFaceStyle>) {
+        let (fonts, styles) = self.scoped_fonts(doc);
+        (fonts, styles.into_iter().map(|(style, _)| style).collect())
+    }
+
+    pub(crate) fn scoped_fonts(&self, doc: &Document) -> (Vec<FontInput>, Vec<ScopedFaceStyle>) {
         let mut out = Vec::new();
         let mut styles = Vec::new();
         for rule in &self.font_rules {
@@ -803,7 +826,7 @@ impl StyleSheet {
                         || bytes.starts_with(b"true")
                         || bytes.starts_with(b"ttcf"))
                 {
-                    styles.push((rule.family.clone(), rule.bold, rule.italic));
+                    styles.push(((rule.family.clone(), rule.bold, rule.italic), rule.chapter));
                     out.push(FontInput {
                         data: Arc::new(bytes),
                         face_index: 0,
@@ -818,12 +841,13 @@ impl StyleSheet {
 
 /// CSS family, bold and italic attributes of an embedded font.
 pub type EmbeddedFaceStyle = (String, bool, bool);
+pub(crate) type ScopedFaceStyle = (EmbeddedFaceStyle, Option<usize>);
 
 fn cascade_rank(user: bool, important: bool, inline: bool, specificity: u32, order: usize) -> u64 {
     let origin_band: u64 = match (user, important) {
         (false, false) => 0,
-        (true, false) => 1,
-        (false, true) => 2,
+        (false, true) => 1,
+        (true, false) => 2,
         (true, true) => 3,
     };
     let inline_bit = u64::from(inline) << 59;
@@ -835,7 +859,7 @@ fn cascade_rank(user: bool, important: bool, inline: bool, specificity: u32, ord
 
 fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mut ComputedStyle) {
     let node = &doc.nodes()[idx];
-    let tag = node.name.as_deref().map_or("", local_name);
+    let tag = node.html_tag(doc.format());
     if node.attribute("hidden").is_some()
         || matches!(
             tag,
@@ -930,8 +954,16 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
                 st.font_size *= 0.72;
                 st.vertical_align = VerticalAlign::Sub;
             }
-            "rt" => {
-                st.font_size *= 0.5;
+            "rp" => st.display = CssDisplay::None,
+            "ruby" => {
+                st.ruby_root = Some(idx);
+                st.ruby_note = false;
+            }
+            "rtc" | "rt" => {
+                if !st.ruby_note {
+                    st.font_size *= 0.5;
+                }
+                st.ruby_note = true;
             }
             "center" => {
                 st.display = CssDisplay::Block;
@@ -1202,6 +1234,60 @@ fn parse_declarations(body: &str) -> Vec<Decl> {
     out
 }
 
+// Decode escaped scalars before matching against SFNT family names.
+// An invalid declaration must not displace a preceding valid family.
+fn font_families(value: &str) -> Option<String> {
+    let mut names = Vec::new();
+    for item in split_top_level(value, b',') {
+        let item = item.trim();
+        let mut name = String::new();
+        let mut chars = item.chars().peekable();
+        let quote = chars.next_if(|c| matches!(c, '\'' | '"'));
+        let mut closed = false;
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                let mut hex = String::new();
+                for _ in 0..6 {
+                    if let Some(digit) = chars.next_if(char::is_ascii_hexdigit) {
+                        hex.push(digit);
+                    } else {
+                        break;
+                    }
+                }
+                if hex.is_empty() {
+                    name.push(chars.next()?);
+                } else {
+                    chars.next_if(char::is_ascii_whitespace);
+                    name.push(
+                        char::from_u32(u32::from_str_radix(&hex, 16).ok()?)
+                            .filter(|c| *c != '\0')
+                            .unwrap_or(char::REPLACEMENT_CHARACTER),
+                    );
+                }
+            } else if Some(c) == quote {
+                if chars.next().is_some() {
+                    return None;
+                }
+                closed = true;
+                break;
+            } else if quote.is_some() || c.is_alphanumeric() || matches!(c, '-' | '_') {
+                name.push(c);
+            } else if c.is_ascii_whitespace() {
+                if !name.ends_with(' ') {
+                    name.push(' ');
+                }
+            } else {
+                return None;
+            }
+        }
+        if name.is_empty() || quote.is_some() && !closed {
+            return None;
+        }
+        names.push(name);
+    }
+    (!names.is_empty()).then(|| names.join(","))
+}
+
 fn parse_font_face(block: &str, chapter: Option<usize>) -> Option<FontFaceRule> {
     let mut family = String::new();
     let mut sources = Vec::new();
@@ -1209,7 +1295,11 @@ fn parse_font_face(block: &str, chapter: Option<usize>) -> Option<FontFaceRule> 
     let mut italic = false;
     for d in parse_declarations(block) {
         match d.prop.as_str() {
-            "font-family" => d.value.trim_matches(['\'', '"']).clone_into(&mut family),
+            "font-family" => {
+                if let Some(name) = font_families(&d.value) {
+                    family = name;
+                }
+            }
             "font-weight" => bold = is_bold_weight(&d.value),
             "font-style" => italic = d.value.to_ascii_lowercase().contains("italic"),
             "src" => {
@@ -1376,6 +1466,8 @@ fn simple_matches(doc: &Document, node_idx: usize, s: &SimpleSelector) -> bool {
         return false;
     }
     if let Some(ref want_tag) = s.tag {
+        // Type selectors also address unqualified host node names.
+        // XHTML-only defaults and stylesheet discovery use html_tag separately.
         let got = node.name.as_deref().map_or("", local_name);
         if !got.eq_ignore_ascii_case(want_tag) {
             return false;
@@ -1466,7 +1558,11 @@ fn apply_declaration(
         }
         "font-weight" => st.bold = is_bold_weight(&low),
         "font-style" => st.italic = low.contains("italic") || low.contains("oblique"),
-        "font-family" => val.trim().clone_into(&mut st.family),
+        "font-family" => {
+            if let Some(names) = font_families(val) {
+                st.family = names;
+            }
+        }
         "color" => {
             if let Some(c) = parse_color(&low) {
                 st.color = c;
@@ -1502,6 +1598,7 @@ fn apply_declaration(
             "center" => st.text_align = TextAlign::Center,
             "justify" => st.text_align = TextAlign::Justify,
             "start" => st.text_align = TextAlign::Start,
+            "end" => st.text_align = TextAlign::End,
             _ => {}
         },
         "text-indent" => {
@@ -1619,27 +1716,47 @@ fn apply_declaration(
             root_fs,
         ),
         "border" => {
-            let (side, has_color) = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            let Some((side, has_color)) =
+                parse_border_shorthand(&low, st.font_size, root_fs, st.color)
+            else {
+                return;
+            };
             st.borders = [side; 4];
             st.border_color_set = [has_color; 4];
         }
         "border-top" => {
-            let (side, has_color) = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            let Some((side, has_color)) =
+                parse_border_shorthand(&low, st.font_size, root_fs, st.color)
+            else {
+                return;
+            };
             st.borders[0] = side;
             st.border_color_set[0] = has_color;
         }
         "border-right" => {
-            let (side, has_color) = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            let Some((side, has_color)) =
+                parse_border_shorthand(&low, st.font_size, root_fs, st.color)
+            else {
+                return;
+            };
             st.borders[1] = side;
             st.border_color_set[1] = has_color;
         }
         "border-bottom" => {
-            let (side, has_color) = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            let Some((side, has_color)) =
+                parse_border_shorthand(&low, st.font_size, root_fs, st.color)
+            else {
+                return;
+            };
             st.borders[2] = side;
             st.border_color_set[2] = has_color;
         }
         "border-left" => {
-            let (side, has_color) = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            let Some((side, has_color)) =
+                parse_border_shorthand(&low, st.font_size, root_fs, st.color)
+            else {
+                return;
+            };
             st.borders[3] = side;
             st.border_color_set[3] = has_color;
         }
@@ -1843,13 +1960,27 @@ fn apply_declaration(
                 _ => st.text_orientation = TextOrientation::Mixed,
             }
         }
+        "ruby-position" => match low.as_str() {
+            "over" => st.ruby_under = false,
+            "under" => st.ruby_under = true,
+            _ => {}
+        },
         "text-combine-upright" | "-webkit-text-combine" | "-epub-text-combine" => {
-            if low.starts_with("all") || low == "horizontal" {
-                st.combine_upright = CombineUpright::All;
-            } else if low.starts_with("digits") {
-                st.combine_upright = CombineUpright::Digits;
-            } else {
-                st.combine_upright = CombineUpright::None;
+            let mut parts = low.split_ascii_whitespace();
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some("all" | "horizontal"), None, None) => {
+                    st.combine_upright = CombineUpright::All;
+                }
+                (Some("digits"), None | Some("2" | "3" | "4"), None) => {
+                    st.combine_upright = CombineUpright::Digits;
+                    st.combine_digits = low
+                        .split_ascii_whitespace()
+                        .nth(1)
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(2);
+                }
+                (Some("none"), None, None) => st.combine_upright = CombineUpright::None,
+                _ => {}
             }
         }
         "position" => match low.as_str() {
@@ -2173,7 +2304,12 @@ fn try_parse_border_style(val: &str) -> Option<BorderStyle> {
     }
 }
 
-fn parse_border_shorthand(val: &str, em: f32, rem: f32, default_color: u32) -> (BorderSide, bool) {
+fn parse_border_shorthand(
+    val: &str,
+    em: f32,
+    rem: f32,
+    default_color: u32,
+) -> Option<(BorderSide, bool)> {
     let mut out = BorderSide {
         width: 0.0,
         color: default_color,
@@ -2190,18 +2326,23 @@ fn parse_border_shorthand(val: &str, em: f32, rem: f32, default_color: u32) -> (
         } else if let Some(w) = parse_border_width_token(tok, em, rem) {
             out.width = w;
             has_width = true;
+        } else if tok != "currentcolor" {
+            return None;
         }
     }
     if !matches!(out.style, BorderStyle::None | BorderStyle::Hidden) && !has_width {
         out.width = 2.0;
     }
-    (out, has_color)
+    Some((out, has_color))
 }
 
 /// Parse a CSS color (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, named colors).
 pub fn parse_color(val: &str) -> Option<u32> {
     let low = val.trim().to_ascii_lowercase();
     if let Some(hex) = low.strip_prefix('#') {
+        if !hex.is_ascii() {
+            return None;
+        }
         return match hex.len() {
             3 => {
                 let red = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;

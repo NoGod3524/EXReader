@@ -115,8 +115,9 @@ unsafe fn construct(p: &exr_document_input) -> Result<Document> {
             let mut attributes = Vec::new();
             for v in slice(n.attributes, n.attribute_count, MAX_NODE_ATTRIBUTES)? {
                 attributes.push(Attribute {
-                    name: copy(v.name)?.unwrap_or_default(),
-                    value: copy(v.value)?.unwrap_or_default(),
+                    name: copy(v.name)?.ok_or_else(|| Error::argument("Missing attribute name"))?,
+                    value: copy(v.value)?
+                        .ok_or_else(|| Error::argument("Missing attribute value"))?,
                 });
             }
             nodes.push(NodeInput {

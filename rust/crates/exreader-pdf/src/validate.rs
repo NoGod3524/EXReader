@@ -245,13 +245,14 @@ fn validate_attributes(doc: &mut EditDocument<'_>, node: &PdfDict) -> Result<boo
 pub(crate) fn page_content(
     page: &Page<'_>,
     slot: Option<&std::sync::OnceLock<()>>,
+    allow_truncated: bool,
     control: Option<&Control<'_>>,
 ) -> Result<()> {
     check_cancelled(control)?;
     if slot.is_some_and(|cell| cell.get().is_some()) {
         return Ok(());
     }
-    contents(page, control)?;
+    contents(page, allow_truncated, control)?;
     if let Some(cell) = slot {
         let _ = cell.set(());
     }
@@ -259,7 +260,7 @@ pub(crate) fn page_content(
 }
 
 /// Validate every member separately. The text interpreter skips broken array members.
-fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<()> {
+fn contents(page: &Page<'_>, allow_truncated: bool, control: Option<&Control<'_>>) -> Result<()> {
     check_cancelled(control)?;
     if !page.raw().contains_key(b"Contents") {
         return Ok(());
@@ -267,7 +268,7 @@ fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<()> {
     let invalid = || Error::format("Invalid PDF page content stream");
     match page.raw().get::<Object<'_>>(b"Contents") {
         Some(Object::Null(_)) => return Ok(()),
-        Some(Object::Stream(stream)) => validate_stream(&stream, control)?,
+        Some(Object::Stream(stream)) => validate_stream(&stream, allow_truncated, control)?,
         Some(Object::Array(array)) => {
             let mut total = 0;
             for value in array.iter::<Object<'_>>() {
@@ -275,9 +276,9 @@ fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<()> {
                 let Object::Stream(s) = value else {
                     return Err(invalid());
                 };
-                validate_stream(&s, control)?;
+                validate_stream(&s, allow_truncated, control)?;
                 total += s.decoded_data().map_err(|_| invalid())?.len() + 1;
-                if total as u64 > Limits::MAX_INPUT {
+                if total > Limits::MAX_TEXT {
                     return Err(Error::limit("PDF page content exceeds limit"));
                 }
             }
@@ -285,7 +286,7 @@ fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<()> {
         _ => return Err(invalid()),
     }
     let bytes = page.page_stream().ok_or_else(invalid)?;
-    if bytes.len() as u64 > Limits::MAX_INPUT {
+    if bytes.len() > Limits::MAX_TEXT {
         return Err(Error::limit("PDF page content exceeds limit"));
     }
     // Strictly validate inline images and cumulative decode budgets in content
@@ -336,15 +337,23 @@ fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<()> {
 
 // The text backend can recover a prefix of a corrupt compressed stream.
 // Require a complete zlib stream for content before accepting a partial page.
-fn validate_stream(
+pub(crate) fn validate_stream(
     stream: &hayro_syntax::object::Stream<'_>,
+    allow_truncated: bool,
     control: Option<&Control<'_>>,
 ) -> Result<()> {
-    use flate2::{Decompress, FlushDecompress, Status};
     if stream.filters().first() != Some(&hayro_syntax::Filter::FlateDecode) {
         return Ok(());
     }
-    let data = stream.raw_data();
+    validate_flate(&stream.raw_data(), allow_truncated, control)
+}
+
+pub(crate) fn validate_flate(
+    data: &[u8],
+    allow_truncated: bool,
+    control: Option<&Control<'_>>,
+) -> Result<()> {
+    use flate2::{Decompress, FlushDecompress, Status};
     let mut decoder = Decompress::new(true);
     let mut buffer = [0; 16384];
     loop {
@@ -353,13 +362,19 @@ fn validate_stream(
         let status = decoder
             .decompress(&data[prev.0 as usize..], &mut buffer, FlushDecompress::None)
             .map_err(|_| Error::format("Invalid compressed PDF content"))?;
-        if decoder.total_out() > Limits::MAX_INPUT {
+        if decoder.total_out() > Limits::MAX_TEXT as u64 {
             return Err(Error::limit("PDF page expansion limit"));
         }
         if status == Status::StreamEnd {
+            if decoder.total_in() != data.len() as u64 {
+                return Err(Error::format("Trailing bytes in compressed PDF content"));
+            }
             return Ok(());
         }
         if prev == (decoder.total_in(), decoder.total_out()) {
+            if allow_truncated && prev.0 == data.len() as u64 && prev.1 > 0 {
+                return Ok(());
+            }
             return Err(Error::format("Truncated compressed PDF content"));
         }
     }

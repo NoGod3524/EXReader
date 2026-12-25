@@ -118,11 +118,18 @@ struct Trie {
     nodes: Vec<Node>,
 }
 impl Trie {
-    fn add(&mut self, token: &str, turkic: bool, mem: &mut usize) -> Result<()> {
+    fn add(&mut self, token: &str, turkic: bool, mem: &mut usize, sdk_errors: bool) -> Result<()> {
         let (token, repl) = token
             .split_once('/')
             .map_or((token, None), |(a, b)| (a, Some(b)));
-        if token.is_empty() || token.contains(['\\', '{', '}']) {
+        if token.contains(['\\', '{', '}', '=']) {
+            return Err(if sdk_errors {
+                Error::unsupported("Raw TeX commands are unsupported")
+            } else {
+                malformed()
+            });
+        }
+        if token.is_empty() {
             return Err(malformed());
         }
         let mut letters = String::new();
@@ -387,6 +394,7 @@ impl Segment {
 }
 
 pub(super) struct PatternDict {
+    pub(super) directional_rewrite: bool,
     minima: [usize; 4],
     rules: [Trie; 2],
     compound: bool,
@@ -400,9 +408,11 @@ impl PatternDict {
         control: Option<&Control<'_>>,
         mem: &mut usize,
         budget: usize,
+        sdk_errors: bool,
     ) -> Result<Self> {
         let turkic = matches!(key.split('-').next(), Some("tr" | "az"));
         let mut d = Self {
+            directional_rewrite: false,
             minima: [2, 2, 0, 0],
             rules: Default::default(),
             compound: false,
@@ -422,13 +432,6 @@ impl PatternDict {
             }
             let keyword = line.split_whitespace().next().unwrap();
             let value = line[keyword.len()..].trim();
-            if keyword == "NEXTLEVEL" {
-                if d.compound || !value.is_empty() {
-                    return Err(malformed());
-                }
-                d.compound = true;
-                continue;
-            }
             if let Some(i) = [
                 "LEFTHYPHENMIN",
                 "RIGHTHYPHENMIN",
@@ -469,13 +472,26 @@ impl PatternDict {
                 continue;
             }
             for token in line.split_whitespace() {
+                if token == "NEXTLEVEL" {
+                    if d.compound {
+                        return Err(malformed());
+                    }
+                    d.compound = true;
+                    continue;
+                }
+                if token.starts_with("COMPOUND") || token == "NEXTWORD" {
+                    return Err(Error::unsupported("Unknown compound dictionary directive"));
+                }
                 poll_control(
                     control,
                     Stage::Read,
                     offset.min(input.patterns.len()) as u64,
                     input.patterns.len() as u64,
                 )?;
-                d.rules[usize::from(d.compound)].add(token, turkic, mem)?;
+                if let Some((_, rewrite)) = token.split_once('/') {
+                    d.directional_rewrite |= !rewrite.is_ascii();
+                }
+                d.rules[usize::from(d.compound)].add(token, turkic, mem, sdk_errors)?;
                 if *mem > budget {
                     return Err(limit());
                 }

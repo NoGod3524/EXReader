@@ -1,0 +1,518 @@
+// SPDX-License-Identifier: MIT
+//! Font selection and geometry across inline CSS, graphemes and bidi boundaries.
+use exreader_core::error::Format;
+use exreader_reflow::{FontInput, FontSet, Layout, LayoutConfig, LayoutOptions};
+use std::{path::PathBuf, sync::Arc};
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../tests/fixtures")
+        .join(name)
+}
+
+fn fonts(names: &[&str]) -> Arc<FontSet> {
+    let inputs = names
+        .iter()
+        .map(|name| FontInput::from_vec(std::fs::read(fixture(name)).unwrap(), 0))
+        .collect::<Vec<_>>();
+    Arc::new(FontSet::create(&inputs).unwrap())
+}
+
+fn config() -> LayoutConfig {
+    LayoutConfig {
+        page: LayoutOptions {
+            width: 240.,
+            height: 240.,
+            margin: 8.,
+            font_size: 20.,
+            line_height: 1.2,
+            paragraph_spacing: 0.,
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn embedded_styles_are_local_to_their_chapter() {
+    let doc = exreader_formats::open(fixture("font-book.epub")).unwrap();
+    let result =
+        Layout::create_ex(&doc, Some(fonts(&["fonts/primary.ttf"])), &config(), None).unwrap();
+    let g = result.glyphs();
+    assert_eq!(
+        g.iter().map(|v| v.font_index).collect::<Vec<_>>(),
+        [1, 2, 3, 1, 4]
+    );
+    assert_eq!(g[1].flags & exreader_reflow::text::GLYPH_BOLD, 0);
+    assert_eq!(g[2].flags & exreader_reflow::text::GLYPH_ITALIC, 0);
+}
+
+#[test]
+fn common_font_and_source_range_cross_inline_styles() {
+    let doc = exreader_formats::open_memory(
+        Format::Html,
+        "<html><body><p>a<span style='font-size:24px'>\u{301}</span></p></body></html>".as_bytes(),
+    )
+    .unwrap();
+    let result = Layout::create_ex(
+        &doc,
+        Some(fonts(&["fonts/primary.ttf", "fonts/fallback.ttf"])),
+        &config(),
+        None,
+    )
+    .unwrap();
+    let g = result.glyphs();
+    assert_eq!(g.len(), 2);
+    assert!(
+        g.iter()
+            .all(|g| (g.font_index, g.cluster_start, g.cluster_end) == (1, 0, 3))
+    );
+    assert_eq!((g[0].size, g[1].size, g[1].advance), (20., 24., 0.));
+}
+
+#[test]
+fn rtl_indentation_is_on_the_leading_edge() {
+    let doc=exreader_formats::open_memory(Format::Html,"<html><body><p dir='rtl' style='text-indent:20px;text-align:justify'>אב אב אב אב אב אב אב אב אב אב אב אב אב אב</p></body></html>".as_bytes()).unwrap();
+    let result = Layout::create_ex(&doc, None, &config(), None).unwrap();
+    let lines = result.lines();
+    assert!(lines.len() > 1);
+    assert_eq!(lines[0].x, 8.);
+    assert_eq!(lines[0].width, 204.);
+    let last = lines.last().unwrap();
+    assert!((last.x + last.width - 232.).abs() < 0.01);
+}
+
+#[test]
+fn legacy_pairs_keep_nominal_advance_and_move_pen() {
+    let doc = exreader_formats::open_memory(
+        Format::Html,
+        "<html><body><p style='text-indent:0'>A甲</p></body></html>".as_bytes(),
+    )
+    .unwrap();
+    let result = Layout::create_ex(
+        &doc,
+        Some(fonts(&["fonts/fallback.ttf", "fonts/primary.ttf"])),
+        &config(),
+        None,
+    )
+    .unwrap();
+    let g = result.glyphs();
+    assert_eq!((g[0].advance, g[1].advance), (18., 18.));
+    assert_eq!(g[1].x - g[0].x, 12.);
+}
+
+#[test]
+fn narrow_lines_shape_independently() {
+    let doc = exreader_formats::open_memory(
+        Format::Html,
+        b"<html><body><p style='width:12px;text-align:right'>AV</p></body></html>",
+    )
+    .unwrap();
+    let result = Layout::create_ex(
+        &doc,
+        Some(fonts(&["shaping/line-boundary.ttf"])),
+        &config(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.lines().len(), 2);
+    for g in result.glyphs() {
+        assert_eq!((g.advance, g.offset_x, g.x), (12., 0., 8.));
+    }
+}
+
+#[test]
+fn arabic_joiner_retains_logical_bytes_in_ligature() {
+    let doc = exreader_formats::open_memory(
+        Format::Html,
+        "<html><body><p>ل\u{200d}ا</p></body></html>".as_bytes(),
+    )
+    .unwrap();
+    let result =
+        Layout::create_ex(&doc, Some(fonts(&["shaping/shaping.ttf"])), &config(), None).unwrap();
+    let g = result.glyphs();
+    assert_eq!(g.len(), 1);
+    assert_eq!(
+        (g[0].glyph, g[0].cluster_start, g[0].cluster_end),
+        (31, 0, 7)
+    );
+}
+
+#[test]
+fn vertical_em_and_variation_selector_across_runs() {
+    let font = fonts(&["fonts/uvs.ttf"]);
+    let shaped = font
+        .shape_vertical(
+            0,
+            "甲\u{e0100}",
+            &exreader_reflow::text::ShapeOptions::new(100.),
+        )
+        .unwrap();
+    assert_eq!((shaped[0].glyph, shaped[0].advance_y), (6, -100.));
+    let doc = exreader_formats::open_memory(
+        Format::Html,
+        "<html><body><p>A<span style='font-size:24px'>\u{fe0f}</span></p></body></html>".as_bytes(),
+    )
+    .unwrap();
+    let result = Layout::create_ex(&doc, Some(font), &config(), None).unwrap();
+    assert_eq!(result.glyphs().len(), 1);
+    assert_eq!(
+        (result.glyphs()[0].glyph, result.glyphs()[0].cluster_end),
+        (3, 4)
+    );
+}
+
+#[test]
+fn stem_break_keeps_later_conditional_spelling_change() {
+    use exreader_reflow::text::{HyphenCasePolicy, HyphenPatternInput, Hyphenator};
+    let input = HyphenPatternInput {
+        language: "zk".to_owned(),
+        patterns: ".abcdefg1hijk./gg=h,7,2\n.abcd1efgg.\nNEXTLEVEL\n.ab1cd.\n.hi1jk.".to_owned(),
+        left_min: 1,
+        right_min: 1,
+    };
+    let dictionary = Hyphenator::from_patterns(&[input], 0, HyphenCasePolicy::Literal).unwrap();
+    let mut cfg = config();
+    cfg.page.width = 51.;
+    cfg.page.font_size = 14.;
+    cfg.hyphenator = Some(Arc::new(dictionary));
+    let doc = exreader_formats::open_memory(
+        Format::Html,
+        b"<html><body><p lang='zk' style='hyphens:auto'>abcdefghijk</p></body></html>",
+    )
+    .unwrap();
+    let result = Layout::create_ex(&doc, Some(fonts(&["fonts/primary.ttf"])), &cfg, None).unwrap();
+    let visible: String = result
+        .glyphs()
+        .iter()
+        .filter_map(|g| char::from_u32(g.codepoint))
+        .filter(char::is_ascii_alphabetic)
+        .collect();
+    assert_eq!(visible, "abcdefgghijk");
+}
+
+#[test]
+fn insertion_hit_includes_original_grapheme_end() {
+    use exreader_reflow::text::{HyphenCasePolicy, HyphenPatternInput, Hyphenator};
+    let input = HyphenPatternInput {
+        language: "zz".to_owned(),
+        patterns: ".aaaa1aaaa./aa=a,5,0".to_owned(),
+        left_min: 1,
+        right_min: 1,
+    };
+    let dictionary = Hyphenator::from_patterns(&[input], 0, HyphenCasePolicy::Literal).unwrap();
+    let mut cfg = config();
+    cfg.page.width = 65.;
+    cfg.page.font_size = 14.;
+    cfg.hyphenator = Some(Arc::new(dictionary));
+    let doc = exreader_formats::open_memory(
+        Format::Html,
+        b"<html><body><p lang='zz' style='hyphens:auto'>aaaaaaaa</p></body></html>",
+    )
+    .unwrap();
+    let result = Layout::create_ex(&doc, Some(fonts(&["fonts/primary.ttf"])), &cfg, None).unwrap();
+    let at = result.lines()[1].glyph_start;
+    let generated = result.glyphs()[at];
+    let original = result.glyphs()[at + 1];
+    assert_eq!(
+        (generated.start, generated.end, generated.cluster_end),
+        (4, 4, 5)
+    );
+    assert_eq!(
+        result.hit_test(
+            0,
+            original.x + original.advance - 0.1,
+            original.baseline - 2.
+        ),
+        Some(5)
+    );
+}
+
+#[test]
+fn dictionary_errors_leave_pager_unchanged() {
+    use exreader_core::error::Status;
+    use exreader_reflow::{
+        pager::Pager,
+        text::{GLYPH_GENERATED, HyphenCasePolicy, HyphenPatternInput, Hyphenator},
+    };
+    let doc = exreader_formats::open_memory(
+        Format::Html,
+        b"<html><body><p lang='en' style='hyphens:auto'>aaaaaaaa</p></body></html>",
+    )
+    .unwrap();
+    let mut cfg = config();
+    cfg.page.width = 51.;
+    cfg.page.font_size = 14.;
+    let mut pager =
+        Pager::create(Arc::new(doc), Some(fonts(&["fonts/primary.ttf"])), &cfg).unwrap();
+    let mut install = |patterns: &str| {
+        let input = HyphenPatternInput {
+            language: "en".to_owned(),
+            patterns: patterns.to_owned(),
+            left_min: 1,
+            right_min: 1,
+        };
+        let dictionary =
+            Hyphenator::from_sdk_patterns(&[input], 0, HyphenCasePolicy::Literal, None)?;
+        pager.set_hyphenator(Some(Arc::new(dictionary)))
+    };
+    install("aa1aaaa aaaa1aa").unwrap();
+    for unsupported in [r"\patterns{a1b}", "a=b", "COMPOUNDUNKNOWN", "NEXTWORD"] {
+        assert_eq!(
+            install(unsupported).unwrap_err().status,
+            Status::Unsupported
+        );
+    }
+    assert_eq!(install("a11b").unwrap_err().status, Status::Format);
+    let page = pager.next(None).unwrap().unwrap();
+    assert!(page.glyphs().iter().any(|g| g.flags & GLYPH_GENERATED != 0));
+    assert_eq!(
+        pager.set_hyphenator(None).unwrap_err().status,
+        Status::Argument
+    );
+}
+
+#[test]
+fn logical_end_tracks_the_paragraph_direction() {
+    let doc=exreader_formats::open_memory(Format::Html,"<html><body><p dir='rtl' style='text-align:end'>אב</p><p dir='ltr' style='text-align:end'>ab</p></body></html>".as_bytes()).unwrap();
+    let result = Layout::create_ex(&doc, None, &config(), None).unwrap();
+    let lines = result.lines();
+    assert_eq!(lines[0].x, 8.);
+    assert_eq!(lines[1].x + lines[1].width, 232.);
+}
+
+#[test]
+fn nested_float_cancel_restores_complete_page() {
+    use exreader_core::error::{Control, Stage, Status};
+    use exreader_reflow::Pager;
+    let doc = exreader_formats::open(fixture("float-long-nested.epub")).unwrap();
+    let mut cfg = config();
+    cfg.page.margin = 20.;
+    cfg.page.font_size = 14.;
+    cfg.page.line_height = 20. / 14.;
+    let mut pager =
+        Pager::create(Arc::new(doc), Some(fonts(&["fonts/primary.ttf"])), &cfg).unwrap();
+    pager.set_cache(1, 262_144).unwrap();
+    pager.set_checkpoints(32, 1024 * 1024, 1).unwrap();
+    let before = pager.get(2, None).unwrap().glyphs().to_vec();
+    assert!(pager.stats().checkpoint_bytes > 0);
+    let calls = std::cell::Cell::new(0);
+    let control = Control {
+        cancelled: Some(&|| calls.get() >= 8),
+        progress: Some(&|stage, _, _| {
+            if stage == Stage::Layout {
+                calls.set(calls.get() + 1);
+            }
+        }),
+    };
+    assert!(matches!(pager.get(15,Some(&control)),Err(e) if e.status==Status::Cancelled));
+    pager.get(1, None).unwrap();
+    assert_eq!(pager.get(2, None).unwrap().glyphs(), before);
+    assert!(pager.stats().restored_checkpoints > 0);
+}
+
+#[test]
+fn joined_graphemes_cannot_escape_the_line_buffer_limit() {
+    use exreader_core::error::Status;
+    use exreader_reflow::Pager;
+    let text = format!(
+        "<html><body><p>{}</p></body></html>",
+        "A\u{2060}".repeat(100_000)
+    );
+    let doc = exreader_formats::open_memory(Format::Html, text.as_bytes()).unwrap();
+    let mut pager = Pager::create(
+        Arc::new(doc),
+        Some(fonts(&["fonts/primary.ttf"])),
+        &config(),
+    )
+    .unwrap();
+    assert!(
+        matches!(pager.next(None),Err(e) if e.status==Status::Limit && e.message.contains("Line buffer"))
+    );
+}
+
+#[test]
+fn dictionary_normalization_preserves_combining_mark_offsets() {
+    use exreader_reflow::text::{
+        GLYPH_GENERATED, HyphenCasePolicy, HyphenPatternInput, Hyphenator,
+    };
+    let input = HyphenPatternInput {
+        language: "fr".to_owned(),
+        patterns: "é1té".to_owned(),
+        left_min: 1,
+        right_min: 1,
+    };
+    let dictionary = Hyphenator::from_patterns(&[input], 0, HyphenCasePolicy::Literal).unwrap();
+    let mut cfg = config();
+    cfg.page.width = 51.;
+    cfg.page.font_size = 14.;
+    cfg.hyphenator = Some(Arc::new(dictionary));
+    let doc = exreader_formats::open(fixture("hyphen-canonical.epub")).unwrap();
+    let mut pager =
+        exreader_reflow::Pager::create(Arc::new(doc), Some(fonts(&["fonts/primary.ttf"])), &cfg)
+            .unwrap();
+    let page = pager.next(None).unwrap().unwrap();
+    let cuts = page
+        .glyphs()
+        .iter()
+        .filter(|g| g.flags & GLYPH_GENERATED != 0)
+        .map(|g| g.start)
+        .collect::<Vec<_>>();
+    assert_eq!(cuts.first(), Some(&3));
+    assert!(cuts.iter().all(|&offset| offset % 8 == 3));
+}
+
+#[test]
+fn punctuation_tailoring_does_not_change_unicode_analysis() {
+    use exreader_reflow::text::{BOUNDARY_GLUE, BOUNDARY_LINE, text_analyze};
+    let original = text_analyze("甲A ：乙").unwrap();
+    assert_ne!(original[5] & BOUNDARY_LINE, 0);
+    let doc = exreader_formats::open_memory(
+        Format::Html,
+        "<html><body><p style='text-indent:0;width:25px'>甲A <span>：乙</span></p></body></html>"
+            .as_bytes(),
+    )
+    .unwrap();
+    let result = Layout::create_ex(
+        &doc,
+        Some(fonts(&["fonts/cjk-punctuation.ttf"])),
+        &config(),
+        None,
+    )
+    .unwrap();
+    let colon = result
+        .glyphs()
+        .iter()
+        .find(|g| g.codepoint == 0xff1a)
+        .unwrap();
+    assert_eq!(
+        colon.boundaries & u32::from(BOUNDARY_GLUE | BOUNDARY_LINE),
+        u32::from(BOUNDARY_GLUE)
+    );
+}
+
+#[test]
+fn directional_replacements_resolve_earlier_neutrals_and_numbers() {
+    use exreader_reflow::text::{
+        GLYPH_GENERATED, HyphenCasePolicy, HyphenPatternInput, Hyphenator,
+    };
+    for (name, rule) in [
+        ("bidi-leading", ".aaaa1aaaaaaaa./=אב1,1,5"),
+        ("bidi-future-neutral", ".aaaa1aaaaaaaa./א1中=12א,1,5"),
+        ("bidi-long", ".aaaa1aaaaaaaa./ا1中=12ا,4,2"),
+    ] {
+        let language = match name {
+            "bidi-leading" => "ze",
+            "bidi-long" => "zb",
+            _ => "zf",
+        };
+        let input = HyphenPatternInput {
+            language: language.to_owned(),
+            patterns: rule.to_owned(),
+            left_min: 1,
+            right_min: 1,
+        };
+        let dictionary = Hyphenator::from_patterns(&[input], 0, HyphenCasePolicy::Literal).unwrap();
+        let mut cfg = config();
+        cfg.page = LayoutOptions {
+            width: 80.,
+            height: 100.,
+            margin: 10.,
+            font_size: 14.,
+            line_height: 20. / 14.,
+            paragraph_spacing: 0.,
+        };
+        cfg.hyphenator = Some(Arc::new(dictionary));
+        let doc = exreader_formats::open(fixture(&format!("hyphen-{name}.epub"))).unwrap();
+        let mut pager = exreader_reflow::Pager::create(
+            Arc::new(doc),
+            Some(fonts(&["fonts/primary.ttf"])),
+            &cfg,
+        )
+        .unwrap();
+        let page = pager.next(None).unwrap().unwrap();
+        let g = page.glyphs();
+        match name {
+            "bidi-leading" => assert!(g.iter().all(|g| g.codepoint == 49 && g.bidi_level == 2)),
+            "bidi-long" => assert_eq!(
+                g.iter()
+                    .filter(|g| g.flags & GLYPH_GENERATED != 0 && g.start == 3)
+                    .map(|g| (g.codepoint, g.bidi_level))
+                    .collect::<Vec<_>>(),
+                [(49, 2), (0x627, 1), (0x4e2d, 0)]
+            ),
+            _ => {
+                assert!(g.iter().any(|g| g.codepoint == 43));
+                assert!(
+                    g.iter()
+                        .filter(|g| g.codepoint == 43)
+                        .all(|g| g.bidi_level == 1)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn case_expansion_keeps_its_anchor_and_wraps_before_trailing_space() {
+    use exreader_reflow::text::{
+        GLYPH_GENERATED, HyphenCasePolicy, HyphenPatternInput, Hyphenator,
+    };
+    let input=HyphenPatternInput{language:"de".to_owned(),patterns:".bbbb1bbbb./=abcdefghijklmnop,5,0 .abcd1efghijklmnopbbbb./d=ß,4,2 .ssfg1hijklmnopbbbb./g=ß,4,2 .ssij1klmnopbbbb.".to_owned(),left_min:1,right_min:1};
+    let dictionary = Hyphenator::from_patterns(&[input], 0, HyphenCasePolicy::Word).unwrap();
+    let mut cfg = config();
+    cfg.page = LayoutOptions {
+        width: 80.,
+        height: 100.,
+        margin: 10.,
+        font_size: 14.,
+        line_height: 20. / 14.,
+        paragraph_spacing: 0.,
+    };
+    cfg.hyphenator = Some(Arc::new(dictionary));
+    let doc = exreader_formats::open(fixture("hyphen-case-insertion.epub")).unwrap();
+    let mut pager =
+        exreader_reflow::Pager::create(Arc::new(doc), Some(fonts(&["fonts/primary.ttf"])), &cfg)
+            .unwrap();
+    for expected in [
+        ["BBBB-", "ABCD-", "SSFG-", "SSIJ-"],
+        ["KLMNO", "PBBB", "B ", "BBBB-"],
+    ] {
+        let page = pager.next(None).unwrap().unwrap();
+        let all = page.glyphs();
+        let rows = page
+            .lines()
+            .iter()
+            .map(|l| {
+                all[l.glyph_start..l.glyph_start + l.glyph_count]
+                    .iter()
+                    .filter_map(|g| char::from_u32(g.codepoint))
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows, expected);
+        for g in all
+            .iter()
+            .filter(|g| g.flags & GLYPH_GENERATED != 0 && g.codepoint != 45)
+        {
+            assert_eq!(
+                (g.start, g.end, g.cluster_start, g.cluster_end),
+                (4, 4, 4, 5)
+            );
+            assert!(matches!(
+                page.hit_test(0, g.x + 0.1, g.baseline - 2.),
+                Some(4 | 5)
+            ));
+        }
+    }
+}
+
+#[test]
+fn unicode_glue_distinguishes_emergency_from_soft_breaks() {
+    use exreader_reflow::text::{BOUNDARY_GLUE, BOUNDARY_GRAPHEME, BOUNDARY_LINE, text_analyze};
+    let map = text_analyze("ab c").unwrap();
+    assert_eq!(map[1], BOUNDARY_GRAPHEME);
+    assert_eq!(map[2], BOUNDARY_GRAPHEME | BOUNDARY_GLUE);
+    assert_eq!(map[3], BOUNDARY_GRAPHEME | BOUNDARY_LINE);
+    let chinese = text_analyze("甲：乙").unwrap();
+    assert_eq!(chinese[3], BOUNDARY_GRAPHEME | BOUNDARY_GLUE);
+}

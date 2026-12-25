@@ -24,6 +24,29 @@ pub fn render_page_or_tile(
     interpreter_settings: &InterpreterSettings,
     control: Option<&Control<'_>>,
 ) -> Result<Bitmap> {
+    render_with_policy(
+        false,
+        page,
+        geometry,
+        scale,
+        tile,
+        options,
+        interpreter_settings,
+        control,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_with_policy(
+    native_reader: bool,
+    page: &Page<'_>,
+    geometry: &PageGeometry,
+    scale: f64,
+    tile: Option<TileRect>,
+    options: &RenderOptions,
+    interpreter_settings: &InterpreterSettings,
+    control: Option<&Control<'_>>,
+) -> Result<Bitmap> {
     poll_control(control, Stage::Render, 0, 1)?;
     let format = PixelFormat::from_channels(options.channels)?;
     let base_view = Viewport::new(geometry, scale)?;
@@ -69,6 +92,7 @@ pub fn render_page_or_tile(
     )?;
 
     check_cancelled(control)?;
+    canvas.tile_origin = Some(tile.map_or((0, 0), |t| (t.x, t.y)));
     // Clip to the intersected page CropBox/MediaBox so fractional page bounds
     // match exact edge coverage (e.g. CropBox [2 1 5.5 2.5]).
     let [bx0, by0, bx1, by1] = geometry.bounds;
@@ -85,6 +109,7 @@ pub fn render_page_or_tile(
         view.matrix,
         &mut canvas,
         &InterpretOptions {
+            native_reader,
             settings: interpreter_settings,
             control,
         },

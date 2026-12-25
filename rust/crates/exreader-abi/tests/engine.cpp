@@ -223,12 +223,41 @@ static void pages(const std::string &dir) {
         exr_bitmap_free(&image);
         exr_fixed_free(d);
     }
-    exr_fixed_document *d=nullptr;
-    OK(exr_fixed_open((dir+"/pdf-page-view.pdf").c_str(),nullptr,&d,&err));
-    CHECK(exr_fixed_page_count(d)==7);
+    const auto file=dir+"/pdf-page-view.pdf";
+    const auto original=bytes(file);
+    auto *sentinel=reinterpret_cast<exr_fixed_document*>(&err);
+    exr_fixed_document *d=sentinel;
+    CHECK(exr_fixed_open(file.c_str(),nullptr,&d,&err)==EXR_FORMAT);
+    CHECK(!d && err.code==EXR_FORMAT);
+    d=sentinel;
+    CHECK(exr_fixed_open_memory(EXR_PDF,original.data(),original.size(),nullptr,&d,&err)==EXR_FORMAT);
+    CHECK(!d && err.code==EXR_FORMAT);
+
+    // Invalid embedded font data is a render-time failure on a valid page tree.
+    const auto bad_font=bytes(dir+"/pdf-public.pdf");
+    OK(exr_fixed_open_memory(EXR_PDF,bad_font.data(),bad_font.size(),nullptr,&d,&err));
+    unsigned char marker=1;
     exr_bitmap image{};
-    CHECK(exr_fixed_render(d,6,1,nullptr,&image,&err)==EXR_FORMAT && !image.pixels && !image.width);
+    image.width=image.height=image.stride=image.channels=1;
+    image.pixels=&marker;
+    CHECK(exr_fixed_render(d,3,1,nullptr,&image,&err)==EXR_FORMAT && err.code==EXR_FORMAT);
+    CHECK(!image.pixels && !image.width && !image.height && !image.stride && !image.channels);
+    exr_fixed_free(d);
+
+    // Repair only the last crop, preserving stream lengths and all xref offsets.
+    auto valid=original;
+    const std::string bad_crop="/CropBox [10 10 12 12]";
+    const auto crop=valid.find(bad_crop);
+    CHECK(crop!=std::string::npos);
+    valid.replace(crop,bad_crop.size(),"/CropBox [00 00 06 06]");
+    CHECK(valid.size()==original.size());
+    OK(exr_fixed_open_memory(EXR_PDF,valid.data(),valid.size(),nullptr,&d,&err));
+    CHECK(exr_fixed_page_count(d)==7);
+    OK(exr_fixed_render(d,6,1,nullptr,&image,&err));
+    CHECK(image.pixels && image.width==6 && image.height==6);
+    exr_bitmap_free(&image);
     OK(exr_fixed_render(d,0,1,nullptr,&image,&err));
+    CHECK(image.pixels && image.width==8 && image.height==4);
     exr_bitmap_free(&image);
     Paths paths{};
     exr_draw_sink_ex sink{};

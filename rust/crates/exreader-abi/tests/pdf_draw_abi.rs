@@ -1212,6 +1212,120 @@ fn group_color_spaces() {
 }
 
 #[test]
+fn native_font_policy_preserves_embedded_and_host_face_ownership() {
+    let pdf = oracle("pdf-public.pdf");
+    let options = exr_fixed_render_options {
+        channels: 4,
+        background: WHITE,
+        ..Default::default()
+    };
+    let bare = Doc::memory(&pdf);
+    assert_eq!(
+        bare.render_with(1, 1., options).err().unwrap().code,
+        EXR_FORMAT
+    );
+    let embedded = bare.render(WHITE).unwrap();
+    let collection = oracle("fonts/collection.ttc");
+    let source = exr_font_input {
+        data: collection.as_ptr().cast(),
+        size: collection.len(),
+        face_index: 1,
+    };
+    let mut e = exr_error::default();
+    let mut font = null_mut();
+    let mut handle = null_mut();
+    // SAFETY: all inputs are live for the synchronous calls. The opened document
+    // owns its fallback data independently of the caller's font handle.
+    unsafe {
+        result(exr_font_create_glyphs(&source, 1, &mut font, &mut e), &e).unwrap();
+        let open = exr_fixed_open_options {
+            struct_size: size_of::<exr_fixed_open_options>(),
+            fallback_font: font,
+            ..Default::default()
+        };
+        let status = exr_fixed_open_memory(
+            EXR_PDF,
+            pdf.as_ptr().cast(),
+            pdf.len(),
+            &open,
+            &mut handle,
+            &mut e,
+        );
+        exr_font_free(font);
+        result(status, &e).unwrap();
+    }
+    drop(collection);
+    let doc = Doc(handle);
+    assert_eq!(embedded.bytes(), doc.render(WHITE).unwrap().bytes());
+    assert_eq!(
+        doc.render_with(1, 1., options).unwrap().at(7, 5),
+        [0, 0, 0, 255]
+    );
+    assert_eq!(
+        doc.render_with(3, 1., options).err().unwrap().code,
+        EXR_FORMAT
+    );
+}
+
+#[test]
+fn canvas_mask_depth_and_cycle_have_distinct_errors() {
+    let mut data = [255_u8; 4];
+    let bytes = exr_bitmap {
+        width: 1,
+        height: 1,
+        channels: 4,
+        stride: 4,
+        pixels: data.as_mut_ptr(),
+    };
+    let matrix = [1., 0., 0., 1., 0., 0.];
+    let mut chain = [exr_image_layer {
+        bitmap: bytes,
+        mask_mode: EXR_MASK_ALPHA as u32,
+        ..Default::default()
+    }; 17];
+    for i in 0..16 {
+        chain[i].mask = &raw mut chain[i + 1];
+    }
+    let draw = |input: *const exr_image_layer| {
+        let c = Canvas::new(1, 1, WHITE);
+        let mut e = exr_error::default();
+        // SAFETY: each node and its pixel data stay live until the call returns.
+        unsafe { exr_canvas_image(c.0, input, matrix.as_ptr(), 1., &mut e) }
+    };
+    assert_eq!(draw(&chain[1]), EXR_OK);
+    assert_eq!(draw(&chain[0]), EXR_LIMIT);
+    chain[0].mask = &raw mut chain[0];
+    assert_eq!(draw(&chain[0]), EXR_ARGUMENT);
+    chain[16].mask = &raw mut chain[16];
+    assert_eq!(draw(&chain[1]), EXR_LIMIT);
+}
+
+#[test]
+fn malformed_coded_image_headers_fail_lazily() {
+    for file in [
+        "pdf-jpeg-cmyk-bad-dimensions.pdf",
+        "pdf-jpeg-cmyk-bad-channels.pdf",
+    ] {
+        assert_eq!(
+            Doc::open(file).render(WHITE).err().unwrap().code,
+            EXR_FORMAT
+        );
+    }
+    let data = oracle("pdf-jbig2-mmr.pdf");
+    let filter = find(&data, b"/JBIG2Decode");
+    let start = filter + find(&data[filter..], b"stream\n") + 7;
+    assert!(Doc::memory(&data).render(WHITE).is_ok());
+    for (pos, value) in [(7, 255), (34, 0), (41, 255)] {
+        let mut copy = data.clone();
+        copy[start + pos] = value;
+        assert_eq!(
+            Doc::memory(&copy).render(WHITE).err().unwrap().code,
+            EXR_FORMAT
+        );
+    }
+}
+
+#[test]
 fn device_color_defaults_do_not_reenter_the_same_resource() {
     for (name, paint) in [
         ("Gray", ".5 g"),

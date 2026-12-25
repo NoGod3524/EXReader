@@ -52,7 +52,10 @@ impl Face {
                 prefix.len() == 6 && prefix.bytes().all(|b| b.is_ascii_uppercase())
             })
             .map_or(name, |(_, name)| name);
-        self.names.iter().any(|n| n.eq_ignore_ascii_case(name))
+        let family = name.split(['-', ',']).next().unwrap_or(name);
+        self.names
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name) || n.eq_ignore_ascii_case(family))
     }
     fn score(&self, query: &FontQuery) -> u8 {
         match query {
@@ -96,6 +99,21 @@ impl Face {
 }
 
 impl PdfOpenOptions {
+    /// Use only embedded and explicitly supplied fonts for page painting.
+    /// Symbol and ZapfDingbats have dedicated built-in glyph mappings.
+    #[must_use]
+    pub fn host_fonts_only(mut self) -> Self {
+        let settings = self.interpreter_settings.get_or_insert_default();
+        let builtin = settings.font_resolver.clone();
+        settings.font_resolver = Arc::new(move |query| match query {
+            FontQuery::Standard(StandardFont::Symbol | StandardFont::ZapfDingBats) => {
+                builtin(query)
+            }
+            _ => None,
+        });
+        self
+    }
+
     /// Install an ordered set of at most 32 faces. A matching PDF family or
     /// PostScript name takes priority, then script coverage and list order.
     /// Embedded fonts retain priority. Symbol and Dingbats retain their

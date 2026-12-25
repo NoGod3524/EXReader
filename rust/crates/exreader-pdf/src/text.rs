@@ -233,14 +233,27 @@ impl Trace<'_, '_> {
             }
             let mut args = op.operands();
             match &**op.operator {
-                b"q" => stack.push(face.clone()),
+                b"q" => stack.push((face.clone(), self.output.spacing)),
                 b"Q" => {
                     if let Some(saved) = stack.pop() {
-                        face = saved;
+                        (face, self.output.spacing) = saved;
+                    }
+                }
+                b"Tc" | b"Tw" | b"Ts" => {
+                    if let Some(Object::Number(n)) = args.next() {
+                        let value = n.as_f64();
+                        match &**op.operator {
+                            b"Tc" => self.output.spacing.character = value,
+                            b"Tw" => self.output.spacing.word = value,
+                            _ => self.output.spacing.rise = value,
+                        }
                     }
                 }
                 b"Tf" => {
                     if let Some(Object::Name(name)) = args.next() {
+                        if let Some(Object::Number(size)) = args.next() {
+                            self.output.spacing.size = size.as_f64();
+                        }
                         let key: &[u8] = name.as_ref();
                         if let Some(cached) = faces.get(key) {
                             face = Some(std::sync::Arc::clone(cached));
@@ -285,6 +298,7 @@ impl Trace<'_, '_> {
                             .decoded_data()
                             .map_err(|_| Error::format("Invalid PDF Form data"))?;
                         let previous = self.output.pen.take();
+                        let spacing = self.output.spacing;
                         self.visit(
                             UntypedIter::new(&data),
                             inner.as_ref().unwrap_or(resources),
@@ -294,6 +308,7 @@ impl Trace<'_, '_> {
                         )?;
                         self.output.flush()?;
                         self.output.pen = previous;
+                        self.output.spacing = spacing;
                     }
                 }
                 b"BDC" | b"BMC" => {
@@ -391,8 +406,17 @@ impl Trace<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Spacing {
+    size: f64,
+    rise: f64,
+    character: f64,
+    word: f64,
+}
+
 #[derive(Default)]
 struct Projection {
+    spacing: Spacing,
     text: String,
     regions: Vec<TextRegion>,
     mcids: Vec<McidRange>,
@@ -450,14 +474,29 @@ impl Projection {
         }
         let horizontal = flags == 0 && advance > 0.;
         let mut gap = None;
+        let spacing = self.spacing;
+        let units = if spacing.size.abs() > 1e-9 {
+            1000. / spacing.size
+        } else {
+            0.
+        };
+        let rise = units * spacing.rise;
+        let word = if code == 32 && !font.is_some_and(|f| f.composite) {
+            spacing.word
+        } else {
+            0.
+        };
+        let step = advance + (spacing.character + word) * units;
+        let mut baseline = transform * Affine::translate((0., -rise));
         if horizontal && let Some(pen) = self.pen {
             // Measure in the previous baseline's coordinate system. Correct
             // accumulated f32 advance jitter before exposing f64 coordinates.
-            let relative = (pen.inverse() * transform).as_coeffs();
+            let relative = (pen.inverse() * baseline).as_coeffs();
             let [a, b, _, _, dx, dy] = relative;
             if a > 0. && b.abs() <= a * 0.01 && dx.is_finite() && dy.is_finite() {
                 if dx.abs() < 0.01 && dy.abs() < 0.01 {
-                    transform = transform.with_translation(pen.translation());
+                    baseline = baseline.with_translation(pen.translation());
+                    transform = baseline * Affine::translate((0., rise));
                 } else if first
                     && !text.starts_with(char::is_whitespace)
                     && !self.text.ends_with(char::is_whitespace)
@@ -470,7 +509,7 @@ impl Projection {
                 }
             }
         }
-        self.pen = horizontal.then(|| transform * Affine::translate((advance, 0.)));
+        self.pen = horizontal.then(|| baseline * Affine::translate((step, 0.)));
         let corners = if let Some((matrix, [x0, y0, x1, y1])) = font.and_then(|f| f.type3)
             && x1 > x0
             && y1 > y0

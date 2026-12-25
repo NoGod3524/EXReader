@@ -66,8 +66,26 @@ fn with_layer(
     layer: &PdfImageLayer,
     use_layer: &mut dyn FnMut(&exr_image_layer) -> Result<()>,
 ) -> Result<()> {
+    // Public image callbacks require RGBA even for a one-channel soft mask.
+    let mut rgba;
+    let pixels = if layer.bitmap.channels == 1 {
+        rgba = Bitmap::new(layer.bitmap.width, layer.bitmap.height, PixelFormat::Rgba8)?;
+        for (dst, row) in rgba.pixels.chunks_exact_mut(rgba.stride as usize).zip(
+            layer
+                .bitmap
+                .pixels
+                .chunks_exact(layer.bitmap.stride as usize),
+        ) {
+            for (p, &v) in dst.as_chunks_mut::<4>().0.iter_mut().zip(row) {
+                p.copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        &rgba
+    } else {
+        &layer.bitmap
+    };
     let mut wire = exr_image_layer {
-        bitmap: bitmap(&layer.bitmap),
+        bitmap: bitmap(pixels),
         interpolate: layer.interpolate.into(),
         mask_mode: layer.mask_mode,
         has_matte: layer.matte.is_some().into(),

@@ -441,12 +441,7 @@ pub unsafe extern "C" fn exr_hyphenator_create_patterns(
             let p = output(out)?;
             let policy = HyphenCasePolicy::Literal;
             let h = with_control(control, |c| {
-                Hyphenator::from_patterns_with_control(
-                    &patterns(inputs, count)?,
-                    byte_budget,
-                    policy,
-                    c,
-                )
+                Hyphenator::from_sdk_patterns(&patterns(inputs, count)?, byte_budget, policy, c)
             })?;
             *p = native(h);
             Ok(())
@@ -477,12 +472,7 @@ pub unsafe extern "C" fn exr_hyphenator_create_patterns_ex(
                 _ => return Err(Error::argument("Invalid hyphenation case policy")),
             };
             let h = with_control(control, |c| {
-                Hyphenator::from_patterns_with_control(
-                    &patterns(inputs, count)?,
-                    byte_budget,
-                    policy,
-                    c,
-                )
+                Hyphenator::from_sdk_patterns(&patterns(inputs, count)?, byte_budget, policy, c)
             })?;
             *p = native(h);
             Ok(())

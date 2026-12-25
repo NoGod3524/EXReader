@@ -4,7 +4,7 @@
 //! quoted text assertions, spine routing, and range APIs mirroring `src/cfi*.c`.
 
 use crate::document::{Document, NodeKind, XML_NS, is_projection_space, local_name};
-use crate::error::{Control, Error, Limits, Result, check_cancelled};
+use crate::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
 use crate::text::{find_bytes_kmp, is_utf8_boundary};
 
 const CFI_MAX: usize = 65_536;
@@ -684,15 +684,20 @@ impl XmlTextWalk<'_> {
         if depth > 256 {
             return Err(Error::limit("CFI assertion XML depth exceeds 256"));
         }
-        if self.visited.trailing_zeros() >= 8 {
-            check_cancelled(self.control)?;
-        }
         self.visited += 1;
+        if (self.visited - 1).is_multiple_of(256) {
+            poll_control(self.control, Stage::Read, self.visited as u64, 0)?;
+        }
         let node = &self.doc.nodes[node_idx];
         if node.kind == NodeKind::Text {
             let s = node.text.as_deref().unwrap_or("");
             let mut units = 0usize;
-            for ch in s.chars() {
+            let mut next_check = 4096;
+            for (at, ch) in s.char_indices() {
+                if at >= next_check {
+                    check_cancelled(self.control)?;
+                    next_check = at + 4096;
+                }
                 self.visit_boundary(node_idx, Some(units));
                 if self.desired.is_some() && self.result.is_some() {
                     return Ok(());

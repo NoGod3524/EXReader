@@ -249,6 +249,15 @@ impl<'s, 'a> Source<'s, 'a> {
             };
             return Ok((samples, None, false));
         }
+        if last == Some(&Filter::DctDecode) && filters.len() == 1 {
+            super::inline::frame_jpeg(
+                &self.stream.raw_data(),
+                Some((header.width, header.height, components)),
+            )?;
+        }
+        if last == Some(&Filter::Jbig2Decode) && filters.len() == 1 {
+            validate_jbig2(&self.stream.raw_data(), header, self.control)?;
+        }
         if coded {
             let result = self
                 .stream
@@ -261,10 +270,9 @@ impl<'s, 'a> Source<'s, 'a> {
                     height: header.height,
                 })
                 .map_err(|_| {
-                    // The codec does not tell damage from an unsupported
-                    // code stream profile.
+                    // A built-in codec that rejects the codestream reports a format error.
                     if is_jpx {
-                        Error::unsupported("JPEG 2000 image cannot be decoded")
+                        Error::format("JPEG 2000 image cannot be decoded")
                     } else {
                         bad("compressed data")
                     }
@@ -278,6 +286,14 @@ impl<'s, 'a> Source<'s, 'a> {
                 ),
                 None => (header.width, header.height, bpc.unwrap_or(1), None),
             };
+            if last == Some(&Filter::DctDecode)
+                && (width != header.width
+                    || height != header.height
+                    || components
+                        .is_some_and(|n| result.data.len() != width as usize * height as usize * n))
+            {
+                return Err(bad("JPEG dimensions or component count"));
+            }
             let pixels = width as usize * height as usize;
             if pixels == 0 || pixels > Limits::MAX_BITMAP_BYTES / 4 {
                 return Err(Error::limit("PDF image exceeds pixel budget"));
@@ -764,4 +780,71 @@ impl Convert<'_> {
         }
         Ok(Some((rgba, inks)))
     }
+}
+
+// Some permissive decoders yield an empty canvas after a malformed segment.
+// Check the framing of embedded, sequential JBIG2 streams before decoding.
+fn validate_jbig2(mut data: &[u8], header: &Header, control: Option<&Control<'_>>) -> Result<()> {
+    let number = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
+    if data.starts_with(b"\x97JB2") {
+        return Ok(());
+    }
+    let mut region = false;
+    while !data.is_empty() {
+        check_cancelled(control)?;
+        if data.len() < 11 {
+            return Err(bad("JBIG2 segment header"));
+        }
+        let id = number(data);
+        let flags = data[4];
+        let kind = flags & 63;
+        let mut count = (data[5] >> 5) as usize;
+        let mut pos = 6;
+        if count == 7 {
+            count = (number(&data[5..]) & 0x1fff_ffff) as usize;
+            pos = 9 + (count + 1).div_ceil(8);
+        } else if count > 4 {
+            return Err(bad("JBIG2 references"));
+        }
+        let unit = if id <= 256 {
+            1
+        } else if id <= 65536 {
+            2
+        } else {
+            4
+        };
+        pos += count * unit + if flags & 64 == 0 { 1 } else { 4 };
+        if pos + 4 > data.len() {
+            return Err(bad("JBIG2 segment bounds"));
+        }
+        let length = number(&data[pos..]) as usize;
+        data = &data[pos + 4..];
+        if length == u32::MAX as usize && kind == 38 {
+            return Ok(());
+        }
+        let body = data
+            .get(..length)
+            .ok_or_else(|| bad("JBIG2 segment length"))?;
+        if matches!(kind, 6 | 7 | 22 | 23 | 38 | 39 | 42 | 43 | 48) {
+            if length < if kind == 48 { 19 } else { 17 } {
+                return Err(bad("JBIG2 region length"));
+            }
+            let (w, h) = (number(body), number(&body[4..]));
+            if kind == 48 {
+                if w != header.width || (h != u32::MAX && h != header.height) {
+                    return Err(bad("JBIG2 page geometry"));
+                }
+            } else {
+                if w == 0 || h == 0 || w > header.width || h > header.height {
+                    return Err(bad("JBIG2 region geometry"));
+                }
+                region = true;
+            }
+        }
+        data = &data[length..];
+    }
+    if !region {
+        return Err(bad("JBIG2 page lacks an image region"));
+    }
+    Ok(())
 }

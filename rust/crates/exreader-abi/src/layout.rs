@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Stable projections of immutable layouts. An engine cache and its C view
 //! share the same payload. C arrays are materialized only on first access.
-use crate::{base::read_bitmap, raw::*, support::*};
+use crate::{raw::*, support::*};
 use exreader_core::{
     error::{Error, Limits, Result},
     text::Direction,
@@ -208,11 +208,37 @@ pub(crate) unsafe fn configuration(
                     &mut error,
                 );
                 let result = callback(rc, &error).and_then(|()| {
-                    if b.channels == 4 {
-                        read_bitmap(&b)
-                    } else {
-                        Err(Error::format("Image decoder must return RGBA"))
+                    use exreader_core::bitmap::{Bitmap, PixelFormat};
+                    use exreader_reflow::{MAX_IMAGE_DIM, MAX_IMAGE_PIXELS};
+                    if b.pixels.is_null()
+                        || b.channels != 4
+                        || !(1..=MAX_IMAGE_DIM).contains(&b.width)
+                        || !(1..=MAX_IMAGE_DIM).contains(&b.height)
+                        || b.stride < b.width * 4
+                        || u64::from(b.width) * u64::from(b.height) > MAX_IMAGE_PIXELS
+                        || u64::from(b.height - 1) * u64::from(b.stride) + u64::from(b.width) * 4
+                            > isize::MAX as u64
+                    {
+                        return Err(Error::argument(
+                            "Image decoder returned invalid RGBA bitmap",
+                        ));
                     }
+                    let mut bitmap = Bitmap::new(b.width, b.height, PixelFormat::Rgba8)?;
+                    // The host only promises active pixels, not initialized row padding.
+                    for (row, dst) in bitmap
+                        .pixels
+                        .chunks_exact_mut(bitmap.stride as usize)
+                        .enumerate()
+                    {
+                        // SAFETY: the checked last row bounds every offset. Input
+                        // remains live until the release callback below.
+                        let src = std::slice::from_raw_parts(
+                            b.pixels.add(row * b.stride as usize),
+                            dst.len(),
+                        );
+                        dst.copy_from_slice(src);
+                    }
+                    Ok(bitmap)
                 });
                 free(ptr, &mut b);
                 result

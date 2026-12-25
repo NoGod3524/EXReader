@@ -364,9 +364,24 @@ impl PdfShading {
         };
         Ok(ShadingSampler {
             shading: self,
+            axial_cache: std::collections::HashMap::new(),
             shading_to_device,
             gray_group,
             use_background,
+            mesh: accel
+                .as_ref()
+                .and_then(|_| self.geometry_bounds())
+                .and_then(|[x, y, r, b]| {
+                    let [a, ab, c, d, ..] = shading_to_device;
+                    let (w, h) = (r - x, b - y);
+                    if w <= 0.0 || h <= 0.0 {
+                        return None;
+                    }
+                    let min_density = 1024.0 / w.max(h);
+                    let nx = (a.hypot(ab).max(min_density) * w).ceil().clamp(1., 1024.);
+                    let ny = (c.hypot(d).max(min_density) * h).ceil().clamp(1., 1024.);
+                    Some(([x, y], [w, h], [nx, ny]))
+                }),
             accel,
             budget,
         })
@@ -376,9 +391,11 @@ impl PdfShading {
 /// Active paint sampler for one shading invocation.
 pub(crate) struct ShadingSampler<'s, 'b, 'c> {
     shading: &'s PdfShading,
+    axial_cache: std::collections::HashMap<(u64, u32), PdfPaintSample>,
     shading_to_device: [f64; 6],
     gray_group: bool,
     use_background: bool,
+    mesh: Option<([f64; 2], [f64; 2], [f64; 2])>,
     accel: Option<MeshAccel>,
     budget: &'b mut EvalBudget<'c>,
 }
@@ -444,6 +461,21 @@ impl ShadingSampler<'_, '_, '_> {
 }
 
 impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
+    fn dither(&self, inv: [f64; 6]) -> bool {
+        if let ShadingKind::Axial {
+            dx,
+            dy,
+            scale,
+            len2,
+            ..
+        } = self.shading.kind
+        {
+            let gx = inv[0] * dx + inv[1] * dy;
+            let gy = inv[2] * dx + inv[3] * dy;
+            return 255. * gx.hypot(gy) < scale * len2;
+        }
+        false
+    }
     fn bounds(&self) -> Option<[f64; 4]> {
         // A pattern background also covers everything outside the geometry.
         if self.use_background && self.shading.background.is_some() {
@@ -515,7 +547,17 @@ impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
                 } else {
                     domain[0] + (domain[1] - domain[0]) * s
                 };
-                self.eval_param_1d(function, t, space)
+                // Reuse exact repeated parameter values across scanlines.
+                // The cache is local to this shading and bounded even on skewed ramps.
+                let key = (t.to_bits(), space);
+                if let Some(&sample) = self.axial_cache.get(&key) {
+                    return Ok(sample);
+                }
+                let sample = self.eval_param_1d(function, t, space)?;
+                if self.axial_cache.len() < 4096 {
+                    self.axial_cache.insert(key, sample);
+                }
+                Ok(sample)
             }
             ShadingKind::Radial {
                 x0,
@@ -540,20 +582,58 @@ impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
                 self.eval_param_1d(function, t, space)
             }
             ShadingKind::GouraudMesh { function, .. } | ShadingKind::PatchMesh { function, .. } => {
-                let (dx, dy) = apply_matrix(self.shading_to_device, x, y);
-                let mut interp = [0.0f64; 32];
-                let hit = self
-                    .accel
-                    .as_ref()
-                    .and_then(|a| a.sample_device(dx, dy, &mut interp));
-                let Some(n_vals) = hit else {
+                // Evaluate only the four texels touched by each bilinear tap.
+                // Meshing in shading coordinates preserves the same edge coverage
+                // for a whole page and a tile even under a rotated CTM.
+                let Some(([x0, y0], [w, h], [nx, ny])) = self.mesh else {
                     return Ok(self.uncovered(space));
                 };
-                if let Some(func) = function {
-                    self.eval_param_1d(func, interp[0], space)
-                } else {
-                    self.eval_color_components(&interp[..n_vals], space)
+                let (u, v) = ((x - x0) / w, (y - y0) / h);
+                if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                    return Ok(self.uncovered(space));
                 }
+                let axis = |p: f64, n: f64| {
+                    let a = (p * n - 0.5).clamp(0., n - 1.);
+                    let t = a.fract();
+                    [((a.floor() + 0.5) / n, 1. - t), ((a.ceil() + 0.5) / n, t)]
+                };
+                let mut components = [0.; 4];
+                let mut shape = 0.;
+                for (sx, wx) in axis(u, nx) {
+                    for (sy, wy) in axis(v, ny) {
+                        let weight = wx * wy;
+                        if weight == 0. {
+                            continue;
+                        }
+                        let (dx, dy) =
+                            apply_matrix(self.shading_to_device, x0 + sx * w, y0 + sy * h);
+                        let mut interp = [0.; 32];
+                        let sample = match self
+                            .accel
+                            .as_ref()
+                            .and_then(|a| a.sample_device(dx, dy, &mut interp))
+                        {
+                            None => self.uncovered(space),
+                            Some(n) => match function {
+                                Some(f) => self.eval_param_1d(f, interp[0], space)?,
+                                None => self.eval_color_components(&interp[..n], space)?,
+                            },
+                        };
+                        let coverage = weight * sample.shape;
+                        shape += coverage;
+                        for (dst, c) in components.iter_mut().zip(sample.components) {
+                            *dst += coverage * (c * 255.).round() / 255.;
+                        }
+                    }
+                }
+                if shape > 0.0 {
+                    components = components.map(|c| (c / shape).clamp(0., 1.));
+                }
+                Ok(PdfPaintSample {
+                    shape: shape.min(1.),
+                    opacity: 1.,
+                    components,
+                })
             }
         }
     }
@@ -1655,11 +1735,11 @@ fn subdivide_patch(
     let du = patch_deviation_u(p);
     let dv = patch_deviation_v(p);
     let diag = patch_diag_size(p);
-    // Subdivide when curved beyond 0.02 device pixels, or when the bilinear quad
+    // Subdivide when curved beyond 0.0001 device pixels, or when the bilinear quad
     // is still large enough that diagonal color interpolation differs from bilinear
     // interpolation (critical for smooth planar patches & stitching functions).
     let color_split = diag > 2.0 && depth < 10;
-    let curve_split = (du > 0.02 || dv > 0.02) && depth < MAX_PATCH_SUBDIV_DEPTH;
+    let curve_split = (du > 0.0001 || dv > 0.0001) && depth < MAX_PATCH_SUBDIV_DEPTH;
     if !curve_split && !color_split {
         // Emit two triangles from the 4 corners:
         // c[0] = (u=0,v=0) = p[0][0]
@@ -1669,18 +1749,18 @@ fn subdivide_patch(
         if let Some(t1) = DevTri::new(
             p[0][0],
             p[3][0],
-            p[3][3],
+            p[0][3],
             c[0].clone(),
             c[1].clone(),
-            c[2].clone(),
+            c[3].clone(),
         ) {
             tris.push(t1);
         }
         if let Some(t2) = DevTri::new(
-            p[0][0],
+            p[3][0],
             p[3][3],
             p[0][3],
-            c[0].clone(),
+            c[1].clone(),
             c[2].clone(),
             c[3].clone(),
         ) {
@@ -1688,12 +1768,8 @@ fn subdivide_patch(
         }
         return Ok(());
     }
-    // Split along u or v (whichever has larger deviation, or alternate on flat color splits).
-    let split_u = if (du - dv).abs() > 1e-6 {
-        du >= dv
-    } else {
-        depth.is_multiple_of(2)
-    };
+    // Alternate u and v to retain a regular parameter grid for stitching functions.
+    let split_u = depth.is_multiple_of(2);
     if split_u {
         let mut left = [[[0.0; 2]; 4]; 4];
         let mut right = [[[0.0; 2]; 4]; 4];

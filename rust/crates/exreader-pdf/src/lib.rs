@@ -20,6 +20,7 @@ pub mod metadata;
 pub mod metadata_write;
 pub mod navigation;
 pub mod ocg;
+mod recovery;
 pub mod render;
 pub mod renderer;
 pub mod signatures;
@@ -186,6 +187,7 @@ pub struct PdfDocument {
     ocg: Mutex<OcgCache>,
     /// Pages whose content passed strict validation for text extraction.
     checked: Vec<OnceLock<()>>,
+    native_reader: bool,
     semantic: OnceLock<Pdf>,
 }
 
@@ -373,6 +375,7 @@ impl PdfDocument {
         Ok(Self {
             title,
             pdf,
+            native_reader: false,
             checked: (0..pages.len()).map(|_| OnceLock::new()).collect(),
             semantic: OnceLock::new(),
             pages,
@@ -638,6 +641,7 @@ impl PdfDocument {
             matrix,
             device,
             &renderer::interpreter::InterpretOptions {
+                native_reader: self.native_reader,
                 settings: &self.interpreter_settings,
                 control,
             },
@@ -719,7 +723,8 @@ impl PdfDocument {
                 .get(page)
                 .ok_or_else(|| Error::argument("PDF page is out of range"))?;
             let geometry = self.page_at(page)?.geometry;
-            render::render_page_or_tile(
+            render::render_with_policy(
+                self.native_reader,
                 raw_page,
                 &geometry,
                 scale,
@@ -768,7 +773,8 @@ impl FixedDocument for PdfDocument {
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        render::render_page_or_tile(
+        render::render_with_policy(
+            self.native_reader,
             raw_page,
             &self.pages[page].as_ref().map_err(Clone::clone)?.geometry,
             scale,
@@ -796,7 +802,8 @@ impl FixedDocument for PdfDocument {
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        render::render_page_or_tile(
+        render::render_with_policy(
+            self.native_reader,
             raw_page,
             &self.pages[page].as_ref().map_err(Clone::clone)?.geometry,
             scale,
@@ -813,7 +820,12 @@ impl FixedDocument for PdfDocument {
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        validate::page_content(raw_page, self.checked.get(page), control)?;
+        validate::page_content(
+            raw_page,
+            self.checked.get(page),
+            self.native_reader,
+            control,
+        )?;
         let raw_page = if self.has_optional_content_groups() {
             if self.semantic.get().is_none() {
                 let data = ocg::semantic_pdf(self.document_bytes()?, control)?;

@@ -844,7 +844,7 @@ pub struct FontSet {
     faces: Vec<FontFace>,
     ordered_base: usize,
     automatic_tail: usize,
-    embedded_styles: Vec<(String, bool, bool)>,
+    embedded_styles: Vec<crate::css::ScopedFaceStyle>,
     caches: Mutex<FontCaches>,
 }
 
@@ -923,9 +923,12 @@ impl FontSet {
             .embedded_styles
             .extend(additional.faces.iter().map(|face| {
                 (
-                    face.family.clone(),
-                    face.metrics.weight >= 600,
-                    face.metrics.is_italic,
+                    (
+                        face.family.clone(),
+                        face.metrics.weight >= 600,
+                        face.metrics.is_italic,
+                    ),
+                    None,
                 )
             }));
         result.faces.extend(additional.faces);
@@ -937,7 +940,7 @@ impl FontSet {
         self.automatic_tail = automatic_tail.min(self.ordered_base);
     }
 
-    pub(crate) fn set_embedded_styles(&mut self, styles: &[(String, bool, bool)]) {
+    pub(crate) fn set_embedded_styles(&mut self, styles: &[crate::css::ScopedFaceStyle]) {
         if styles.len() <= self.faces.len().saturating_sub(self.ordered_base) {
             self.embedded_styles = styles.to_vec();
         }
@@ -1272,6 +1275,60 @@ impl FontSet {
         want_bold: bool,
         want_italic: bool,
     ) -> Option<usize> {
+        self.pick_scoped_face(cluster, preferred_families, want_bold, want_italic, None)
+    }
+
+    pub(crate) fn has_embedded_styles(&self) -> bool {
+        !self.embedded_styles.is_empty()
+    }
+
+    pub(crate) fn unshaped_missing_advance(&self, index: usize, size: f32) -> Option<f32> {
+        let face = self.faces.get(index)?;
+        let font =
+            SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.collection_index())
+                .ok()?;
+        if font.table_data(Tag::new(b"GSUB")).is_some()
+            || font.table_data(Tag::new(b"GPOS")).is_some()
+        {
+            return None;
+        }
+        let hmtx = font.table_data(Tag::new(b"hmtx"))?;
+        Some(f32::from(read_be_u16(hmtx.as_bytes(), 0)?) * size / face.metrics.units_per_em.max(1.))
+    }
+
+    pub(crate) fn legacy_kerning(&self, index: usize) -> bool {
+        self.faces.get(index).is_some_and(|face| {
+            SkrifaFontRef::from_index(&face.input.data, face.input.collection_index()).is_ok_and(
+                |font| {
+                    font.table_data(Tag::new(b"kern")).is_some()
+                        && font.table_data(Tag::new(b"GPOS")).is_none()
+                },
+            )
+        })
+    }
+
+    pub(crate) fn synthetic_style(&self, index: usize, mut flags: u32) -> u32 {
+        let first = self.faces.len() - self.embedded_styles.len();
+        if index >= first {
+            let ((_, bold, italic), _) = &self.embedded_styles[index - first];
+            if *bold {
+                flags &= !GLYPH_BOLD;
+            }
+            if *italic {
+                flags &= !GLYPH_ITALIC;
+            }
+        }
+        flags
+    }
+
+    pub(crate) fn pick_scoped_face(
+        &self,
+        cluster: &str,
+        preferred_families: &[&str],
+        want_bold: bool,
+        want_italic: bool,
+        chapter: Option<usize>,
+    ) -> Option<usize> {
         if cluster.is_empty() {
             return None;
         }
@@ -1317,7 +1374,10 @@ impl FontSet {
                     .position(|p| p.eq_ignore_ascii_case(name))
             };
             let score = if i >= embedded {
-                let (alias, bold, italic) = &self.embedded_styles[i - embedded];
+                let ((alias, bold, italic), scope) = &self.embedded_styles[i - embedded];
+                if chapter.is_some() && scope.is_some() && chapter != *scope {
+                    continue;
+                }
                 let Some(rank) = requested(alias) else {
                     continue;
                 };
@@ -2016,6 +2076,7 @@ impl FontSet {
         let scale = options.font_size / face.metrics.units_per_em.max(1.0);
         let is_rtl_out = !vertical && rtl;
 
+        let synthetic_vertical = vertical && sk_font.table_data(Tag::new(b"vmtx")).is_none();
         let mut glyphs = Vec::with_capacity(infos.len());
         for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
             if i.is_multiple_of(64) {
@@ -2029,7 +2090,9 @@ impl FontSet {
             if info.glyph_id == 0 {
                 flags |= GLYPH_MISSING;
             }
-            let (advance_x, advance_y) = if vertical {
+            let (advance_x, advance_y) = if synthetic_vertical && pos.y_advance != 0 {
+                (0., -options.font_size)
+            } else if vertical {
                 let actual = pos.y_advance as f32;
                 let nominal = plain
                     .as_ref()
@@ -2462,6 +2525,28 @@ impl Hyphenator {
         case_policy: HyphenCasePolicy,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
+        Self::compile_patterns(inputs, byte_budget, case_policy, control, false)
+    }
+
+    /// Compile for the C SDK. It distinguishes unsupported raw TeX
+    /// directives from malformed pattern syntax, whereas the native Rust
+    /// constructor reports format errors for both.
+    pub fn from_sdk_patterns(
+        inputs: &[HyphenPatternInput],
+        byte_budget: usize,
+        case_policy: HyphenCasePolicy,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        Self::compile_patterns(inputs, byte_budget, case_policy, control, true)
+    }
+
+    fn compile_patterns(
+        inputs: &[HyphenPatternInput],
+        byte_budget: usize,
+        case_policy: HyphenCasePolicy,
+        control: Option<&Control<'_>>,
+        sdk_errors: bool,
+    ) -> Result<Self> {
         check_cancelled(control)?;
         if inputs.is_empty() || inputs.len() > 64 {
             return Err(Error::argument(
@@ -2494,7 +2579,7 @@ impl Hyphenator {
             if dicts.contains_key(&key) {
                 return Err(Error::argument("Duplicate hyphenation language"));
             }
-            let dict = PatternDict::parse(input, &key, control, &mut mem, budget)?;
+            let dict = PatternDict::parse(input, &key, control, &mut mem, budget, sdk_errors)?;
             dicts.insert(key, dict);
         }
         Ok(Self {
@@ -2546,6 +2631,10 @@ impl Hyphenator {
     /// Whether this dictionary opts into automatic breaking for undeclared styles.
     pub fn auto_default(&self) -> bool {
         self.auto_default
+    }
+
+    pub(crate) fn directional_rewrites(&self, lang: &str) -> bool {
+        matches!(&self.backend, HyphenBackend::Patterns{dicts,..} if find_pattern_dict(dicts,lang).is_some_and(|d|d.directional_rewrite))
     }
 
     /// Check whether a language or one of its parents has rules.

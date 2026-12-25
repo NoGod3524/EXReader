@@ -254,7 +254,11 @@ fn render_page_internal(
         control,
     )?;
 
-    let eff_font = layout.font().map(Arc::as_ref).or(caller_font);
+    let retained = layout.font().map(Arc::as_ref);
+    let eff_font = match retained {
+        Some(font) if font.has_embedded_styles() => Some(font),
+        _ => caller_font.or(retained),
+    };
     let mut scale_ctx = ScaleContext::new();
     let mut glyph_work = 0usize;
 
@@ -725,7 +729,9 @@ fn draw_glyph(
         }
         return Ok(());
     };
-    let metrics = font.metrics(g.font_index)?;
+    let metrics = font
+        .metrics(g.font_index)
+        .map_err(|_| Error::new(Status::Font, "The rendering font lacks a required face"))?;
     draw_ink(
         canvas, font, scale_ctx, g, color, false, control, glyph_work,
     )?;

@@ -661,7 +661,7 @@ fn decode_single_framed(
             Ok((consumed, unpredicted, false))
         }
         InlineFilter::Dct => {
-            let consumed = frame_jpeg(data)?;
+            let consumed = frame_jpeg(data, None)?;
             Ok((consumed, data[..consumed].to_vec(), true))
         }
         InlineFilter::Ccitt => {
@@ -696,7 +696,10 @@ fn find_ccitt_ei(data: &[u8]) -> Option<usize> {
 /// Frame a JPEG codestream strictly from SOI (`FF D8`) through real EOI (`FF D9`),
 /// properly skipping length-prefixed APP/COM/DQT/DHT/SOF segments and byte-stuffed
 /// `FF 00` / `FF D0..D7` markers inside entropy-coded scans (including progressive).
-fn frame_jpeg(data: &[u8]) -> Result<usize> {
+pub(super) fn frame_jpeg(
+    data: &[u8],
+    expected: Option<(u32, u32, Option<usize>)>,
+) -> Result<usize> {
     if data.len() < 4 || data[0] != 0xff || data[1] != 0xd8 {
         return Err(bad("DCTDecode stream does not start with JPEG SOI"));
     }
@@ -751,6 +754,24 @@ fn frame_jpeg(data: &[u8]) -> Result<usize> {
                 let seg_len = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
                 if seg_len < 2 || pos + seg_len > data.len() {
                     return Err(bad("invalid JPEG segment length"));
+                }
+                if let Some((width, height, components)) = expected
+                    && matches!(marker,0xc0..=0xc3|0xc5..=0xc7|0xc9..=0xcb|0xcd..=0xcf)
+                {
+                    if seg_len < 8 {
+                        return Err(bad("truncated JPEG frame header"));
+                    }
+                    let dimension = |at: usize| {
+                        u32::from(u16::from_be_bytes([data[pos + at], data[pos + at + 1]]))
+                    };
+                    if dimension(3) != height
+                        || dimension(5) != width
+                        || components.is_some_and(|n| n != usize::from(data[pos + 7]))
+                    {
+                        return Err(bad("JPEG frame dimensions or components disagree with PDF"));
+                    }
+                    // Geometry validation does not require scanning compressed pixels.
+                    return Ok(pos + seg_len);
                 }
                 pos += seg_len;
                 // Start of Scan (SOS) enters entropy-coded data.

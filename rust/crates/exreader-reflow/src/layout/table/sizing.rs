@@ -16,7 +16,7 @@ use super::borders::CollapsedGrid;
 
 /// Compute `(min_content, max_content)` inline widths for an arbitrary subtree
 /// inside a table cell using actual font shaping and line-break opportunities.
-pub(super) fn measure_node_intrinsic(
+pub(in crate::layout) fn measure_node_intrinsic(
     builder: &FlowBuilder<'_>,
     node: usize,
     vertical: bool,
@@ -204,7 +204,7 @@ fn measure_nested_table_intrinsic(
     Ok((sum_min, sum_max))
 }
 
-fn measure_inline_atoms_intrinsic(
+pub(in crate::layout) fn measure_inline_atoms_intrinsic(
     builder: &FlowBuilder<'_>,
     atoms: &[InlineAtom],
     block_st: &ComputedStyle,
@@ -240,6 +240,8 @@ fn measure_inline_atoms_intrinsic(
         match atom {
             InlineAtom::Break { node, offset } => {
                 items.push(crate::layout::PlacedGlyphItem {
+                    changed_spelling: false,
+                    kern: 0.0,
                     glyph: crate::text::Glyph {
                         start: *offset,
                         end: *offset,
@@ -278,6 +280,8 @@ fn measure_inline_atoms_intrinsic(
             InlineAtom::Image { node, style, .. } => {
                 let adv = measure_image_intrinsic(builder, *node, style, vertical);
                 items.push(crate::layout::PlacedGlyphItem {
+                    changed_spelling: false,
+                    kern: 0.0,
                     glyph: crate::text::Glyph {
                         start: 0,
                         end: 0,
@@ -316,6 +320,8 @@ fn measure_inline_atoms_intrinsic(
             InlineAtom::Combined { text, style, .. } => {
                 let em = style.font_size;
                 items.push(crate::layout::PlacedGlyphItem {
+                    changed_spelling: false,
+                    kern: 0.0,
                     glyph: crate::text::Glyph {
                         start: 0,
                         end: 0,
@@ -357,6 +363,7 @@ fn measure_inline_atoms_intrinsic(
                 builder.shape_inline_run(
                     run,
                     p_start,
+                    &para_text,
                     &boundaries,
                     &bidi,
                     scalar_idx,
@@ -394,7 +401,7 @@ fn measure_inline_atoms_intrinsic(
             cur_word = 0.0;
             continue;
         }
-        let adv = it.glyph.advance;
+        let adv = it.glyph.advance + it.kern;
         if it.is_space {
             min_w = min_w.max(cur_word);
             cur_word = 0.0;

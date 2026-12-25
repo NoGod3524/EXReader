@@ -9,7 +9,7 @@ use crate::{
 use exreader_core::{
     bitmap::Bitmap,
     document::Document,
-    error::{Error, Result},
+    error::{Error, Result, Status},
 };
 use std::{
     cell::RefCell,
@@ -44,6 +44,7 @@ type Images = Arc<Vec<(usize, Bitmap)>>;
 
 #[derive(Default)]
 pub(crate) struct PageImages {
+    error: RefCell<Option<Error>>,
     pending: RefCell<Pending>,
     // Keep small reusable assets across seeks. A cache miss trims large,
     // stale buffers before invoking the decoder again.
@@ -58,7 +59,17 @@ fn decode(doc: &Document, id: usize, custom: Option<&ImageDecodeFn>) -> Result<B
     }
 }
 
+pub(crate) fn is_fatal(error: &Error) -> bool {
+    matches!(
+        error.status,
+        Status::Argument | Status::Memory | Status::Limit | Status::Cancelled
+    )
+}
+
 impl PageImages {
+    pub(crate) fn take_error(&self) -> Option<Error> {
+        self.error.borrow_mut().take()
+    }
     fn cached(&self, id: usize) -> Option<Images> {
         let mut recent = self.recent.borrow_mut();
         let pos = recent
@@ -98,7 +109,15 @@ impl PageImages {
                 .map(|(_, b)| b.into());
         }
         self.trim();
-        let image = decode(doc, id, custom).ok()?;
+        let image = match decode(doc, id, custom) {
+            Ok(image) => image,
+            Err(error) => {
+                if is_fatal(&error) {
+                    self.error.borrow_mut().get_or_insert(error);
+                }
+                return None;
+            }
+        };
         let size = Dimensions::from(&image);
         let mut pending = self.pending.borrow_mut();
         // Inline lookahead can span multiple pages. A discarded measurement
@@ -116,6 +135,9 @@ impl PageImages {
         boxes: &[LayoutBox],
         custom: Option<&ImageDecodeFn>,
     ) -> Result<Images> {
+        if let Some(error) = self.take_error() {
+            return Err(error);
+        }
         let mut seen = HashSet::new();
         let ids: Vec<_> = boxes
             .iter()

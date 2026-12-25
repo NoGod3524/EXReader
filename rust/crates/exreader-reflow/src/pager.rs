@@ -2111,7 +2111,19 @@ impl Pager {
             let Some(candidate) = (match self.advance_flow(control) {
                 Ok(v) => v,
                 Err(err) => {
-                    self.flow.restore_checkpoint(self.initial.clone());
+                    // The failed page may have partially moved nested float
+                    // cursors. Resume at the last complete saved page.
+                    if let Some((_, cp, _)) = self
+                        .checkpoints
+                        .iter()
+                        .filter(|(index, _, _)| *index <= page)
+                        .max_by_key(|(index, _, _)| *index)
+                    {
+                        self.flow.restore_checkpoint(cp.clone());
+                        self.stats.restored_checkpoints += 1;
+                    } else {
+                        self.flow.restore_checkpoint(self.initial.clone());
+                    }
                     self.flow_eof = false;
                     return Err(err);
                 }
