@@ -15,6 +15,14 @@ Use the C ABI in `large_docs2.h` from JNI, Swift or Objective-C++. This module r
 4. Call `exr2_large_text` for selection and search. Free returned text with `exr_fixed_text_free`. Check `exr2_large_permits` before other SDK features, including COPY for extraction and ANNOTATE for annotations. An inaccessible or absent text layer must leave rendering available. Keep existing stricter host checks. Avoid SDK helpers that reopen PDFs with whole-file mappings.
 5. Never free the borrowed handle. Close the owner once after all synchronous operations and borrowed uses finish. Sources retain their library beyond close. Deletion or another connection's commit can invalidate a source, so reopen after external writes. Serialize mutations and prefer one shared connection. Keep large-book progress in 2.0 client state. In particular, avoid SDK updates to the `books` row such as `exr_library_fixed_progress`. A separate Windows SDK 3.42 probe on a 128 MiB CBZ reached 270532 KiB peak working set from 5428 KiB during that update alone. This probe is excluded from CTest.
 
+## Verified private read cache
+
+Use a dedicated canonical directory inside app-private cache storage. Only the host may write it. Serialize SDK operations and keep cache files immutable during use. The SDK remains authoritative. Verify the SDK book ID, format, length and SHA-256 against the catalog before using the cache. A host can retain the exact verified SDK source for a session and check validity by reading it before reuse. Invalidate that association when a book is deleted or replaced. A fresh process must verify the SDK identity again.
+
+After a successful import commit, call `exr2_large_cache_store` before releasing staging. It verifies the staged bytes during a bounded copy and atomically publishes a digest-named entry. The budget is 256 MiB across PDF and CBZ, with oldest entries evicted first. `exr2_large_open_cached` checks the SDK length and format, then hashes the entire cache file on every open. PDF uses its existing bounded range provider. CBZ uses the SDK file reader with a verified .cbz extension. Disabled, missing, corrupt or inaccessible entries fall back to the original SDK source. Call `exr2_large_cache_restore` with a verified identity to regenerate an entry, and `exr2_large_cache_remove` on removal.
+
+Hashing cached bytes adds a linear cost to opening, especially for PDFs with small directories. It avoids repeated SQLite blob traversal when accessing late pages. Cache tests report component timings separately for opening, first and last rendering, reopening, and rebuilding. These measurements exclude UI work and host verification of SDK bytes.
+
 ## Verification
 
 From the repository root, set `SDK_LIB` to an absolute path to the real shared library (Linux .so or MinGW .dll), with its runtime dependencies on the loader path. An installed exact CMake package also works without this override.

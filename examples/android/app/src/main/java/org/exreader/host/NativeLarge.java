@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 package org.exreader.host;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -22,16 +23,40 @@ final class NativeLarge implements AutoCloseable {
         return new NativeLibrary.ImportResult(result[0], result[1] != 0);
     }
 
-    NativeLarge(NativeLibrary db, long book, int format, byte[] font, HostTask task)
+    static String cacheRoot(android.content.Context context) {
+        try {
+            File parent = context.getCacheDir().getCanonicalFile();
+            File dir = new File(parent, "large-docs2");
+            if (!dir.isDirectory() && !dir.mkdir()) return null;
+            return dir.equals(dir.getCanonicalFile()) ? dir.getAbsolutePath() : null;
+        } catch (IOException | SecurityException ignored) {
+            return null;
+        }
+    }
+
+    static void cache(android.content.Context context, int format, String path,
+                      long bytes, String sha, HostTask task) throws IOException {
+        String root = cacheRoot(context);
+        if (root != null) nativeCache(root, format, path, bytes, sha, task);
+        if (task != null) task.check();
+    }
+
+    NativeLarge(NativeLibrary db, long book, int format, byte[] font, HostTask task,
+                String root, BookStore.VerifiedSource identity)
             throws IOException {
         task.check();
         bookId = book;
-        int[] info = new int[3];
-        handle = nativeOpen(db.checked(), book, format, font, task, info);
+        if (identity == null || identity.book.id != book || identity.book.format != format)
+            throw new IOException("原件身份不一致");
+        int[] info = new int[4];
+        handle = nativeOpen(db.checked(), book, format, font, task, info,
+                root, identity.bytes, identity.sha256);
         if (handle == 0) throw new IOException("无法打开分段读取的文件");
         count = info[0];
         canCopy = info[1] != 0;
         canAnnotate = info[2] != 0;
+        if (BuildConfig.DEBUG) android.util.Log.i("EXR2Large",
+                "format=" + format + " cache_hit=" + info[3]);
     }
 
     double[] viewport(int page, HostTask task) {
@@ -103,8 +128,10 @@ final class NativeLarge implements AutoCloseable {
     }
 
     private static native long[] nativeImport(long db, String path, int format, String title, HostTask task);
+    private static native void nativeCache(String root, int format, String path, long bytes,
+                                           String sha, HostTask task);
     private static native long nativeOpen(long db, long book, int format, byte[] font, HostTask task,
-                                          int[] info);
+                                          int[] info, String root, long bytes, String sha);
     private static native double[] nativeViewport(long handle, int page, HostTask task);
     private static native byte[] nativeRender(long handle, int page, double scale, HostTask task, int[] meta);
     private static native EXReader.TextPage nativeText(long handle, int page, HostTask task);

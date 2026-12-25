@@ -37,13 +37,15 @@
    - 用 `adb install -r -t` 安装 production app 与契约测试 APK，并用 `pm path` / `pm list instrumentation` 确认两个包以及 `org.exreader.host.test/org.exreader.host.ExReader2ContractTest` instrumentation 真正注册；随后先跑 `org.exreader.host.ExReader2ContractTest`（真实 JNI、11 格式与别名校验、PPT/PPTX 原生渲染与持久化、损坏备份、统计隐私、漫画裁边/跨页与跨设备同步），拉取契约报告（外部目录拉取失败时回退 `run-as` 读取应用内部私有报告）。
    - 安装 `client2test` UI 驱动与测试 APK，同样确认包和 `AndroidJUnitRunner` 注册；清空应用数据。
    - 再跑 `org.exreader.host.client2test.ExReader2WalkthroughTest`，真实系统文件选择器导入 4 类既有夹具与 PPT/PPTX 20 页演示文稿，驱动阅读、搜索、目录、主题、选字、高亮、笔记、导出（含 `.pdf`/`.ppt`/`.pptx` 原件导出）、漫画跨页、统计/同步/说明对话框、强制停止后恢复页面（含 PPT 第 2 页），并保存截图；传入本次运行的 `GITHUB_SHA` / `GITHUB_RUN_ID` / `GITHUB_RUN_ATTEMPT` 绑定报告来源。
-   - 校验全部使用 Bash + jq（不新增 Python 校验代码）：instrumentation 退出码与 `INSTRUMENTATION_CODE: -1`；契约报告 `passed=true`、`failedCount=0`、`checks>=18`（含 11 格式契约、PPT/PPTX 原生渲染/持久化与 8 项跨设备同步/回环 WebDAV/Windows 快照互通/冲突/脱敏/取消/断开测试）且全部通过；UI 报告 `passed=true`、`failed=0`、`total>=13`、`passed==total`、13 个必需 case 全通过、API 34 模拟器以及 source/run/attempt 与当前 GitHub 运行一致；至少 11 张有效 PNG 截图（大于 1000 字节且 PNG 签名正确，报告列出的截图均存在）；私有 Markdown/JSON 批注导出和原件导出（含 `.pdf`/`.ppt`/`.pptx`）内容。任一门禁失败即非零退出。
+   - 校验全部使用 Bash + jq（不新增 Python 校验代码）：instrumentation 退出码与 `INSTRUMENTATION_CODE: -1`；契约报告 `passed=true`、`failedCount=0`、`checks>=19`（含 11 格式契约、PPT/PPTX 原生渲染/持久化与 8 项跨设备同步/回环 WebDAV/Windows 快照互通/冲突/脱敏/取消/断开测试）且全部通过；UI 报告 `passed=true`、`failed=0`、`total>=13`、`passed==total`、13 个必需 case 全通过、API 34 模拟器以及 source/run/attempt 与当前 GitHub 运行一致；至少 11 张有效 PNG 截图（大于 1000 字节且 PNG 签名正确，报告列出的截图均存在）；私有 Markdown/JSON 批注导出和原件导出（含 `.pdf`/`.ppt`/`.pptx`）内容。任一门禁失败即非零退出。
 
 ### 大文件读取与验证
 
-Android 2.0 使用 SDK 3.42.0。超过 32 MiB 的 PDF 和 CBZ 从应用私有暂存文件进入 `large-docs2`。SDK 持有原件，导入完成后释放暂存文件。PDF 导入期间使用磁盘快照，CBZ 分块写入。打开时分块核对原件 SHA-256，读取封面和正文时按页获取尺寸并渲染。大文件目录按钮支持按页码跳转。获得复制权限且存在文字层时，PDF 支持按页搜索、选字和朗读。单次返回最多 32 个搜索结果，选字和朗读仅处理 4 MiB、65,536 个文字区域以内的页面。PDF 原件导出和页面笔记分别检查复制及批注权限。书名、作者、标签和进度保存在客户端记录中，翻页时不重写 SDK 原件所在的数据库行。
+Android 2.0 使用 SDK 3.42.0。超过 32 MiB 的 PDF 和 CBZ 从应用私有暂存文件进入 `large-docs2`。SDK 持有原件，导入完成后释放暂存文件。PDF 导入期间使用磁盘快照，CBZ 分块写入。首次读取时以 4 MiB 为上限分块核对 SDK 原件 SHA-256。会话内只在同一 SDK 原件句柄依然有效且书籍 ID、格式、长度和哈希全部一致时复用校验结果。封面和正文均按页获取尺寸并渲染。大文件目录按钮支持按页码跳转。获得复制权限且存在文字层时，PDF 支持按页搜索、选字和朗读。单次返回最多 32 个搜索结果，选字和朗读仅处理 4 MiB、65,536 个文字区域以内的页面。PDF 原件导出和页面笔记分别检查复制及批注权限。书名、作者、标签和进度保存在客户端记录中，翻页时不重写 SDK 原件所在的数据库行。
 
-CI 在临时工作区生成两份各约 36 MiB、12 页的有效文档。模拟器通过系统文件选择器导入，验证第二页、PDF 选字和跨页搜索、末页跳转、强制停止后恢复、封面缓存及原件导出哈希。报告附带耗时、截图和内存采样。生成的文档不进入 APK 或上传的证据包。PPT 和 PPTX 的原生测试使用经哈希核对的私有测试副本，界面测试仍使用系统文件选择器。
+导入或同步提交后，应用可在私有缓存目录保存一份经过校验的只读副本。PDF 和 CBZ 合计最多 256 MiB，按写入时间淘汰旧文件。每次打开都重新核对缓存长度及 SHA-256。缺失或损坏时回退到 SDK 原件并尝试重建。移除书籍时同步清理读缓存。完整扫描缓存会增加 PDF 初次打开耗时，但可减少翻到后半部分页面时的书库读取。
+
+CI 在临时工作区生成两份各约 36 MiB、12 页的有效文档。模拟器通过系统文件选择器导入，验证第二页、PDF 选字和跨页搜索、末页跳转、强制停止后恢复、封面缓存及原件导出哈希。报告分别记录选择文件到入架、打开首页、下一页、跳到末页和冷启动恢复的界面耗时，并附截图和内存采样。生成的文档不进入 APK 或上传的证据包。PPT 和 PPTX 的原生测试使用经哈希核对的私有测试副本，界面测试仍使用系统文件选择器。
 
 ### 产物与签名
 

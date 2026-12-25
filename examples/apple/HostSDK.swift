@@ -639,7 +639,8 @@ final class HostFixed {
         if let format = try library.largeFixedFormat(bookID: bookID) {
             defer { withExtendedLifetime((library, active)) {} }
             var owner: OpaquePointer?
-            try hostCheck(exr2_large_open(library.handle, bookID, format, &options, &owner, &error), error)
+            try library.largeCache.open(library: library, book: bookID, format: format,
+                                        options: &options, owner: &owner, error: &error)
             guard let owner, let borrowed = exr2_large_handle(owner) else {
                 exr2_large_close(owner)
                 throw HostError.invalidResult("大文件无法打开")
@@ -953,10 +954,16 @@ struct HostNoteRow: Identifiable {
 }
 
 final class HostLibrary {
+#if EXR_APPLE2_LARGE
+    let largeCache: LargeCache
+#endif
     let handle: OpaquePointer
     let path: URL
 
     init(path: URL) throws {
+#if EXR_APPLE2_LARGE
+        largeCache = LargeCache(library: path)
+#endif
         self.path = path
         var library: OpaquePointer?
         var error = exr_error()
@@ -1119,6 +1126,15 @@ final class HostLibrary {
         }
     }
 
+    private func sourceBufferSize(_ size: UInt64, format: String) -> Int {
+#if EXR_APPLE2_LARGE
+        // Each SDK read_at can reopen its SQLite blob. Amortize this cost
+        // while keeping memory independent of the original document length.
+        if size > UInt64(smallSourceLimit), format == "pdf" || format == "cbz" { return 4 * 1024 * 1024 }
+#endif
+        return 64 * 1024
+    }
+
     func sourceFingerprint(book: HostBook, cancel: HostCancelBox? = nil) throws -> HostSourceFingerprint {
         try cancel?.check()
         let format = HostLibrary.formatId(for: book.format)
@@ -1139,22 +1155,28 @@ final class HostLibrary {
         if (format == "ppt" || format == "pptx") && source.size > UInt64(32 * 1024 * 1024) {
             throw HostError.invalidInput("PPT/PPTX 原件超过 32 MiB 限制")
         }
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024), offset: UInt64 = 0
+        var buffer = Data(count: sourceBufferSize(source.size, format: format)), offset: UInt64 = 0
         var hash = SHA256()
         while offset < source.size {
             try cancel?.check()
             let request = Int(min(UInt64(buffer.count), source.size - offset))
-            let received = buffer.withUnsafeMutableBytes { read(source.context, offset, $0.baseAddress, request) }
+            let received = buffer.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+                read(source.context, offset, raw.baseAddress, request)
+            }
             guard received > 0, received <= request else { throw HostError.invalidResult("存储原件读取不完整") }
-            hash.update(data: Data(buffer.prefix(received)))
+            hash.update(data: buffer.prefix(received))
             offset += UInt64(received)
 #if EXR_APPLE_HOST_REVIEW
             try HostSDKReview.event?("mapping-source-read")
 #endif
         }
         try cancel?.check()
-        return HostSourceFingerprint(format: format,
+        let fingerprint = HostSourceFingerprint(format: format,
             sha256: hash.finalize().map { String(format: "%02x", $0) }.joined(), bytes: Int64(offset))
+#if EXR_APPLE2_LARGE
+        largeCache.remember(book.id, fingerprint: fingerprint)
+#endif
+        return fingerprint
     }
 
     // One bounded public source lease; no source or SDK handle enters the network worker.
@@ -1196,13 +1218,15 @@ final class HostLibrary {
         try hostCheck(exr_library_source(handle, bookID, &source, &error), error)
         defer { source.release?(source.context) }
         guard source.size == UInt64(expected.bytes), let read = source.read_at else { throw HostError.invalidResult("SDK 原件长度与产品身份不一致") }
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024), offset: UInt64 = 0, hash = SHA256()
+        var buffer = Data(count: sourceBufferSize(source.size, format: expected.format)), offset: UInt64 = 0, hash = SHA256()
         while offset < source.size {
             try cancel.check()
             let request = Int(min(UInt64(buffer.count), source.size - offset))
-            let received = buffer.withUnsafeMutableBytes { read(source.context, offset, $0.baseAddress, request) }
+            let received = buffer.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+                read(source.context, offset, raw.baseAddress, request)
+            }
             guard received > 0, received <= request else { throw HostError.invalidResult("SDK 原件读取不完整") }
-            let chunk = Data(buffer.prefix(received)); hash.update(data: chunk); try output.write(contentsOf: chunk)
+            let chunk = buffer.prefix(received); hash.update(data: chunk); try output.write(contentsOf: chunk)
             offset += UInt64(received)
         }
         guard hash.finalize().map({ String(format: "%02x", $0) }).joined() == expected.sha256 else { throw HostError.invalidResult("SDK 原件摘要与产品身份不一致") }
@@ -1235,6 +1259,9 @@ final class HostLibrary {
     func delete(bookID: Int64) throws {
         var error = exr_error()
         try hostCheck(exr_library_delete(handle, bookID, &error), error)
+#if EXR_APPLE2_LARGE
+        largeCache.remove(bookID)
+#endif
     }
 
     func document(bookID: Int64, cancel: HostCancelBox? = nil) throws -> HostDocument {

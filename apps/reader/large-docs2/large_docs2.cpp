@@ -4,8 +4,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <memory>
+#include <mutex>
 #include <new>
+#include <string>
+#include <string_view>
+#include <sys/stat.h>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -15,7 +20,6 @@
 #include <io.h>
 #else
 #include <fcntl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -130,6 +134,7 @@ struct exr2_large_document {
     exr_source source{};
     uint64_t bytes_read{};
     uint32_t permissions{UINT32_MAX};
+    bool cached{};
     ~exr2_large_document() {
         exr_fixed_free(fixed);
         if (source.release) source.release(source.context);
@@ -146,9 +151,12 @@ static exr_status pdf_read(void *ctx, uint64_t offset, void *buffer, size_t leng
     return *read == length ? EXR_OK : EXR_IO;
 }
 
-exr_status exr2_large_open(exr_library *library, int64_t book, exr_format format,
-                           const exr_fixed_open_options *options,
-                           exr2_large_document **out, exr_error *error) {
+#include "read_cache.inc"
+
+exr_status exr2_large_open_cached(exr_library *library, int64_t book, exr_format format,
+                                  const exr_fixed_open_options *options, const char *root,
+                                  uint64_t bytes, const char *sha256,
+                                  exr2_large_document **out, exr_error *error) {
     if (out) *out = nullptr;
     if (!out || !library || book <= 0 || (format != EXR_PDF && format != EXR_CBZ) ||
         (options && options->struct_size != sizeof(*options)))
@@ -163,6 +171,24 @@ exr_status exr2_large_open(exr_library *library, int64_t book, exr_format format
     if (status != EXR_OK) return status;
     if (doc->source.size > EXR2_LARGE_MAX_BYTES)
         return fail(error, EXR_LIMIT, "Stored document exceeds 128 MiB");
+    const bool check_cache = root && bytes == doc->source.size && cache_size(bytes);
+    // Check the stored format before the SDK streaming call. Passing a PDF
+    // to its CBZ branch would otherwise allocate a full anonymous mapping.
+    if (check_cache || format == EXR_CBZ) {
+        exr_book *books = nullptr;
+        size_t count = 0;
+        status = exr_library_books(library, nullptr, &books, &count, error);
+        if (status != EXR_OK) return status;
+        bool matches = false;
+        for (size_t i = 0; i < count; ++i)
+            if (books[i].id == book) matches = books[i].format == format;
+        exr_books_free(books, count);
+        if (!matches) return fail(error, EXR_FORMAT, "Stored format mismatch");
+    }
+    if (check_cache) {
+        attach_cache(*doc, root, format, bytes, sha256, opts);
+        if (cancelled(&opts.control)) return fail(error, EXR_CANCELLED, "Open cancelled");
+    }
     if (format == EXR_PDF) {
         exr_pdf_security_info security{};
         security.struct_size = sizeof(security);
@@ -171,17 +197,7 @@ exr_status exr2_large_open(exr_library *library, int64_t book, exr_format format
         status = exr_fixed_open_source(format, &bytes, &opts, &doc->fixed, error);
         if (status == EXR_OK && !opts.pdf_security->owner_authenticated)
             doc->permissions = opts.pdf_security->permissions;
-    } else {
-        // A wrong format here would silently select the SDK's anonymous PDF mapping.
-        exr_book *books = nullptr;
-        size_t count = 0;
-        status = exr_library_books(library, nullptr, &books, &count, error);
-        if (status != EXR_OK) return status;
-        bool comic = false;
-        for (size_t i = 0; i < count; ++i)
-            if (books[i].id == book) comic = books[i].format == EXR_CBZ;
-        exr_books_free(books, count);
-        if (!comic) return fail(error, EXR_FORMAT, "Expected a stored CBZ");
+    } else if (!doc->cached) {
         doc->source.release(doc->source.context);
         doc->source = {};
         status = exr_library_fixed_source(library, book, &opts, &doc->fixed, error);
@@ -192,6 +208,13 @@ exr_status exr2_large_open(exr_library *library, int64_t book, exr_format format
     return EXR_OK;
 }
 
+exr_status exr2_large_open(exr_library *library, int64_t book, exr_format format,
+                           const exr_fixed_open_options *options,
+                           exr2_large_document **out, exr_error *error) {
+    return exr2_large_open_cached(library, book, format, options, nullptr, 0, nullptr, out, error);
+}
+
+int exr2_large_cache_hit(const exr2_large_document *doc) { return doc && doc->cached; }
 void exr2_large_close(exr2_large_document *doc) { delete doc; }
 exr_fixed_document *exr2_large_handle(exr2_large_document *doc) { return doc ? doc->fixed : nullptr; }
 int exr2_large_permits(const exr2_large_document *doc, uint32_t flags) {

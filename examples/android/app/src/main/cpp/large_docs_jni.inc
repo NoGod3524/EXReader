@@ -41,9 +41,30 @@ JNIEXPORT jlongArray JNICALL Java_org_exreader_host_NativeLarge_nativeImport(
   return out;
 }
 
+JNIEXPORT void JNICALL Java_org_exreader_host_NativeLarge_nativeCache(
+    JNIEnv *env, jclass cls, jstring root, jint format, jstring path, jlong size,
+    jstring sha, jobject task) {
+  (void)cls;
+  host_fixed_cancel cancel;
+  exr_control control;
+  if (!root || !sha || !host_fixed_bind_cancel(env, task, &cancel, &control)) return;
+  char *dir = input_string(env, root);
+  char *digest = dir ? input_string(env, sha) : NULL;
+  char *file = digest && path ? input_string(env, path) : NULL;
+  if (digest && file) {
+    exr_error ignored = {0};
+    exr2_large_cache_store(dir, (exr_format)format, file, size, digest, &control, &ignored);
+  } else if (digest && !path) {
+    exr2_large_cache_remove(dir, (exr_format)format, digest);
+  }
+  free(file);
+  free(digest);
+  free(dir);
+}
+
 JNIEXPORT jlong JNICALL Java_org_exreader_host_NativeLarge_nativeOpen(
     JNIEnv *env, jclass cls, jlong db, jlong book, jint format, jbyteArray font, jobject task,
-    jintArray info) {
+    jintArray info, jstring root, jlong size, jstring sha) {
   (void)cls;
   exr_library *lib = library(env, db);
   host_fixed_cancel cancel;
@@ -65,15 +86,28 @@ JNIEXPORT jlong JNICALL Java_org_exreader_host_NativeLarge_nativeOpen(
   }
   options.struct_size = sizeof(options);
   options.fallback_font = reader->font;
-  if (status == EXR_OK)
-    status = exr2_large_open(lib, book, (exr_format)format, &options, &reader->doc, &error);
+  char *dir = root ? input_string(env, root) : NULL;
+  char *digest = dir && sha ? input_string(env, sha) : NULL;
+  if (status == EXR_OK && !(*env)->ExceptionCheck(env)) {
+    status = exr2_large_open_cached(lib, book, (exr_format)format, &options,
+                                   dir, size, digest, &reader->doc, &error);
+    if (status == EXR_OK && dir && digest && !exr2_large_cache_hit(reader->doc)
+        && !(*env)->ExceptionCheck(env)) {
+      exr_error ignored = {0};
+      exr2_large_cache_restore(dir, (exr_format)format, lib, book, size,
+                               digest, &options.control, &ignored);
+    }
+  }
+  free(digest);
+  free(dir);
   if (status == EXR_OK && !(*env)->ExceptionCheck(env)) {
     size_t count = exr_fixed_page_count(exr2_large_handle(reader->doc));
     if (!count || count > INT_MAX) status = EXR_LIMIT;
     else {
       jint values[] = {(jint)count, exr2_large_permits(reader->doc, EXR_PDF_PERMIT_COPY),
-                       exr2_large_permits(reader->doc, EXR_PDF_PERMIT_ANNOTATE)};
-      (*env)->SetIntArrayRegion(env, info, 0, 3, values);
+                       exr2_large_permits(reader->doc, EXR_PDF_PERMIT_ANNOTATE),
+                       exr2_large_cache_hit(reader->doc)};
+      (*env)->SetIntArrayRegion(env, info, 0, 4, values);
     }
   }
   if (status != EXR_OK || (*env)->ExceptionCheck(env)) {

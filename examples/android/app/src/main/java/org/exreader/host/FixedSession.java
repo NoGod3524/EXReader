@@ -32,11 +32,11 @@ final class FixedSession implements AutoCloseable {
     private final double[] viewports;
 
     FixedSession(long bookId, String path, byte[] font, int format,HostTask task) throws Exception {
-        this(null, bookId, path, font, format, task);
+        this(null, bookId, path, font, format, task, null, null);
     }
 
     FixedSession(NativeLibrary source, long bookId, String path, byte[] font,
-                 int format, HostTask task) throws Exception {
+                 int format, HostTask task, String root, BookStore.VerifiedSource identity) throws Exception {
         this.bookId = bookId;
         imageOnly = format == NativeLibrary.FORMAT_CBZ;
         slideDeck = format == NativeLibrary.FORMAT_PPT || format == NativeLibrary.FORMAT_PPTX;
@@ -46,7 +46,7 @@ final class FixedSession implements AutoCloseable {
             slide = null;
             viewports = null;
             baseScale = 1;
-            large = new NativeLarge(source, bookId, format, font, task);
+            large = new NativeLarge(source, bookId, format, font, task, root, identity);
             pageCount = large.count;
             return;
         }

@@ -382,6 +382,12 @@ final class ReaderEngine {
         }
     }
 
+    private(set) var fixedOpenNanoseconds: UInt64 = 0
+    var largeCacheHit: Bool {
+        guard let owner = fixed?.largeOwner else { return false }
+        return exr2_large_cache_hit(owner) != 0
+    }
+
     var hasLargeSource: Bool { fixed?.largeOwner != nil }
     var largePDFBytesRead: UInt64 {
         guard let owner = fixed?.largeOwner else { return 0 }
@@ -441,7 +447,9 @@ final class ReaderEngine {
         self.revisionCounter += 1
         var usedSyncedPosition = false
         if target.isFixed {
+            let started = DispatchTime.now().uptimeNanoseconds
             let handle = try runtime.library.fixed(bookID: target.id, font: runtime.font, cancel: cancel)
+            fixedOpenNanoseconds = DispatchTime.now().uptimeNanoseconds - started
             if target.isSlideDeck && handle.pageCount <= 0 {
                 throw HostError.invalidResult("演示文稿没有可渲染的幻灯片")
             }

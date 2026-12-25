@@ -480,9 +480,14 @@ public final class ExReader2WalkthroughTest {
     }
 
     private void largeBook(String name, String format) throws Exception {
+        JSONObject timing = new JSONObject();
+        long start = SystemClock.elapsedRealtime();
         String title = importBook(name);
+        timing.put("picker_to_shelf_ms", SystemClock.elapsedRealtime() - start);
+        start = SystemClock.elapsedRealtime();
         openBook(title);
         assertTrue("first large page missing", waitPageLabel("第 1 / 12 页", 30000));
+        timing.put("open_first_ms", SystemClock.elapsedRealtime() - start);
         if ("cbz".equals(format)) {
             clickAction("漫画版式与裁边");
             clickDesc("漫画单页");
@@ -490,8 +495,10 @@ public final class ExReader2WalkthroughTest {
             waitIdTextContains("ex2_reader_status", "排版与主题已应用", 40000);
         }
         shot("large-" + format + "-first");
+        start = SystemClock.elapsedRealtime();
         clickId("ex2_next_page");
         assertTrue("large page turn failed", waitPageLabel("第 2 / 12 页", 30000));
+        timing.put("next_ms", SystemClock.elapsedRealtime() - start);
         if ("pdf".equals(format)) {
             clickAction("选择文字");
             waitIdTextContains("ex2_reader_status", "拖选文字", 8000);
@@ -517,8 +524,10 @@ public final class ExReader2WalkthroughTest {
         UiObject2 input = waitDesc("大文件页码", 8000);
         assertNotNull("large page picker missing", input);
         input.setText("12");
+        start = SystemClock.elapsedRealtime();
         clickText("跳转");
         assertTrue("large last page missing", waitPageLabel("第 12 / 12 页", 30000));
+        timing.put("jump_last_ms", SystemClock.elapsedRealtime() - start);
         shot("large-" + format + "-last");
         String pid = device.executeShellCommand("pidof " + APP).trim();
         assertTrue("no live reader process", pid.matches("[0-9]+"));
@@ -535,9 +544,13 @@ public final class ExReader2WalkthroughTest {
         backToShelf();
         device.executeShellCommand("am force-stop " + APP);
         assertTrue("process did not stop", device.executeShellCommand("pidof " + APP).trim().isEmpty());
+        start = SystemClock.elapsedRealtime();
         launch();
         openBook(title);
         assertTrue("large progress missing", waitPageLabel("第 12 / 12 页", 30000));
+        timing.put("cold_launch_resume_ms", SystemClock.elapsedRealtime() - start);
+        Files.write(new File(evidenceDir, "large-" + format + "-timing.json").toPath(),
+                timing.toString(2).getBytes(StandardCharsets.UTF_8));
         shot("large-" + format + "-resume");
         backToShelf();
     }

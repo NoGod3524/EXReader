@@ -1219,6 +1219,7 @@ public final class ExReader2Activity extends Activity
                     imported = store.importFile(path, formatCode, displayName);
                 }
                 BookStore.VerifiedSource verified = store.verifySource(imported.id, sha, ready.size(), task);
+                if (verified.book.format != formatCode) throw new IOException("原件格式不一致");
                 task.check();
                 task.commit(() -> {
                     if (!prefs.edit().putString("v2_path_" + imported.id, large ? null : path)
@@ -1244,6 +1245,7 @@ public final class ExReader2Activity extends Activity
                     outcome.title = title;
                     outcome.created = imported.created;
                 });
+                if (large) NativeLarge.cache(this, formatCode, path, verified.bytes, verified.sha256, null);
                 final CopyOutcome done = outcome;
                 postUi(() -> {
                     if (gen == generation) finishTask(gen);
@@ -1450,7 +1452,8 @@ public final class ExReader2Activity extends Activity
         boolean bounded = sdkBook.format == NativeLibrary.FORMAT_EPUB && store.bounded(sdkBook.id);
         if (sdkBook.fixed()) {
             FixedSession session = new FixedSession(large ? store.nativeLibrary() : null,
-                    sdkBook.id, path, fontBytes(), sdkBook.format, task);
+                    sdkBook.id, path, fontBytes(), sdkBook.format, task,
+                    large ? NativeLarge.cacheRoot(this) : null, large ? store.verifyLarge(book, task) : null);
             try {
                 PageLoad load = session.load(0, large ? 0.45f : 1.0f, task);
                 if (load == null) return null;
@@ -1558,8 +1561,8 @@ public final class ExReader2Activity extends Activity
                 if (!bounded && !large && (path == null || !new File(path).isFile())) {
                     throw new IOException("应用私有原件缺失，请重新导入");
                 }
-                BookStore.VerifiedSource verified = store.verifySource(target.id, selected.sha256,
-                        selected.bytes, task);
+                BookStore.VerifiedSource verified = large ? store.verifyLarge(selected, task)
+                        : store.verifySource(target.id, selected.sha256, selected.bytes, task);
                 if (!verified.key.equals(selected.key)) throw new IOException("书籍原件身份不一致");
                 if (!bounded && !large && (new File(path).length() != verified.bytes
                         || !BookStore.syncFileHash(new File(path), task).equals(verified.sha256))) {
@@ -1574,7 +1577,8 @@ public final class ExReader2Activity extends Activity
                 String format = formatSpec == null ? selected.format : formatSpec.id;
                 if (target.fixed()) {
                     candidateFixed = new FixedSession(large ? store.nativeLibrary() : null,
-                            target.id, path, fontBytes(), target.format, task);
+                            target.id, path, fontBytes(), target.format, task,
+                            large ? NativeLarge.cacheRoot(this) : null, verified);
                     int requested = Math.max(0, (int) Math.min(Integer.MAX_VALUE, target.position));
                     long localFixedTs = prefs.getLong("v2_fixed_ts_" + target.id, 0L);
                     if (selected.totalPages > 0 && (large || selected.readingUpdatedAt > localFixedTs)) {
@@ -3178,7 +3182,8 @@ public final class ExReader2Activity extends Activity
                     NativeLibrary.Book row = store.find(book.sdkId);
                     if (row == null) throw new IOException("原件不存在");
                     try (NativeLarge original = new NativeLarge(store.nativeLibrary(), book.sdkId,
-                            row.format, fontBytes(), task)) {
+                            row.format, fontBytes(), task, NativeLarge.cacheRoot(this),
+                            store.verifyLarge(book, task))) {
                         if (!original.canCopy) throw new IOException("此 PDF 未授权复制原件");
                     }
                     saved = exportVerifiedSdkOriginal(book, directory, task);
@@ -3236,7 +3241,7 @@ public final class ExReader2Activity extends Activity
                 if (book.bytes > 0 && source.size != book.bytes) {
                     throw new IOException("原件长度与记录不一致");
                 }
-                byte[] buffer = new byte[65536];
+                byte[] buffer = new byte[source.size > NativeLarge.SMALL_LIMIT ? 4 << 20 : 65536];
                 while (copied < source.size) {
                     task.check();
                     int want = (int) Math.min(buffer.length, source.size - copied);
@@ -3457,6 +3462,13 @@ public final class ExReader2Activity extends Activity
                     worker.execute(() -> {
                         try {
                             if (!core.removeBook(book.key)) throw new IOException("书籍已不在书架");
+                            if (book.bytes > NativeLarge.SMALL_LIMIT) {
+                                store.forgetSource(book.sdkId);
+                                int format = "pdf".equals(book.format)
+                                        ? NativeLibrary.FORMAT_PDF : NativeLibrary.FORMAT_CBZ;
+                                NativeLarge.cache(ExReader2Activity.this, format, null,
+                                        book.bytes, book.sha256, null);
+                            }
                             ExReader2Core.Snapshot updated = core.snapshot();
                             snapshot = updated;
                             postUi(() -> {
@@ -4140,6 +4152,7 @@ public final class ExReader2Activity extends Activity
                             : store.importFile(cached.getAbsolutePath(), format, book.title);
                     BookStore.VerifiedSource verified = store.verifySource(imported.id, book.sha,
                             book.bytes, task);
+                    if (verified.book.format != format) throw new IOException("原件格式不一致");
                     final int finalFormat = format;
                     task.commit(() -> {
                         NativeSync.project(product, book.key, book.revision, sort);
@@ -4149,14 +4162,15 @@ public final class ExReader2Activity extends Activity
                         }
                         store.finalizeImport(verified);
                         ExReader2Core.Spec spec = ExReader2Core.specForSdkCode(finalFormat);
-                        if (spec != null) {
-                            core.upsertBook(verified.sha256, book.title, verified.book.author,
-                                    spec.id, verified.bytes, imported.id, System.currentTimeMillis());
-                        }
+                        if (spec == null || !core.upsertBook(verified.sha256, book.title,
+                                verified.book.author, spec.id, verified.bytes, imported.id,
+                                System.currentTimeMillis())) throw new IOException("无法保存接收记录");
                         ExReader2Core.Snapshot updated = core.snapshot();
                         snapshot = updated;
                         latestSettings = updated.settings.copy();
                     });
+                    if (large) NativeLarge.cache(this, format, cached.getAbsolutePath(),
+                            verified.bytes, verified.sha256, null);
                     final ExReader2Core.Snapshot refreshed = snapshot;
                     postUi(() -> {
                         onCoreSnapshotOnUi(refreshed);

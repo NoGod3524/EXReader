@@ -133,8 +133,12 @@ if [ -n "$EXPECTED_SHA" ] && ! grep -Eq "\"sourceSha\"[[:space:]]*:[[:space:]]*\
   echo "macOS report sourceSha does not match $EXPECTED_SHA" >&2
   exit 1
 fi
-for check in large.pdf large.cbz peakRSSBytes; do
+for check in large.pdf large.cbz peakRSSBytes peakRSSDeltaBytes openMs firstMs lastMs reopenMs fallbackMs rebuildMs cache=hit,reopen,fallback,rebuild,removed; do
   grep -Fq "$check" "$REPORT" || { echo "Missing large file evidence $check" >&2; exit 1; }
+done
+grep -F 'cache=hit,reopen,fallback,rebuild,removed' "$REPORT" | tee "$DEST/large-performance.txt"
+for format in pdf cbz; do
+  grep -Fq "format=$format cache=hit,reopen,fallback,rebuild,removed" "$DEST/large-performance.txt" || exit 1
 done
 cp -R "$OUT_ROOT/automation/." "$DEST/phase2/"
 

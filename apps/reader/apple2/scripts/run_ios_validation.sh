@@ -154,8 +154,12 @@ if [ -n "$EXPECTED_SHA" ] && ! grep -Eq "\"sourceSha\"[[:space:]]*:[[:space:]]*\
   exit 1
 fi
 xcrun simctl terminate "$UDID" org.exreader.reader2 >/dev/null 2>&1 || true
-for check in large.pdf large.cbz peakRSSBytes; do
+for check in large.pdf large.cbz peakRSSBytes peakRSSDeltaBytes openMs firstMs lastMs reopenMs fallbackMs rebuildMs cache=hit,reopen,fallback,rebuild,removed; do
   grep -Fq "$check" "$OUTDIR/report.json" || { echo "Missing large file evidence $check" >&2; exit 1; }
+done
+grep -F 'cache=hit,reopen,fallback,rebuild,removed' "$OUTDIR/report.json" | tee "$DEST/large-performance.txt"
+for format in pdf cbz; do
+  grep -Fq "format=$format cache=hit,reopen,fallback,rebuild,removed" "$DEST/large-performance.txt" || exit 1
 done
 cp -R "$OUTDIR/." "$DEST/phase2/"
 

@@ -112,6 +112,7 @@ public final class ExReader2ContractTest extends Instrumentation {
             attempt("formatDetection", this::formatDetection);
             attempt("importFormatContracts", this::importFormatContracts);
             attempt("pptAndPptxNativeRoundTrip", this::pptAndPptxNativeRoundTrip);
+            attempt("verifiedLargeIdentity", this::verifiedLargeIdentity);
             attempt("settingsClampAndPalette", this::settingsClampAndPalette);
             attempt("shelfLifecycleAndPersistence", this::shelfLifecycleAndPersistence);
             attempt("annotationExportAndPersistence", this::annotationExportAndPersistence);
@@ -376,6 +377,33 @@ public final class ExReader2ContractTest extends Instrumentation {
                 }
             }
             require(foundPpt && foundPptx, "PPT/PPTX fixed flag and page 2 persisted");
+        }
+    }
+
+    private void verifiedLargeIdentity() throws Exception {
+        File staged = new File(context.getFilesDir(), "EXReader-Panels.cbz");
+        File dir = newDirectory("cache-identity");
+        HostTask task = new HostTask(() -> false);
+        String digest = BookStore.syncFileHash(staged, task);
+        int format = NativeLibrary.FORMAT_CBZ;
+        try (BookStore store = new BookStore(context, new File(dir, "books.db"))) {
+            NativeLibrary db = store.nativeLibrary();
+            long id = NativeLarge.importFile(db, staged.getAbsolutePath(), format, "Panels", task).id;
+            JSONObject data = new JSONObject().put("key", "cbz:" + digest).put("sha256", digest)
+                    .put("bytes", staged.length()).put("format", "cbz").put("sdkId", id);
+            ExReader2Core.Book good = new ExReader2Core.Book(data);
+            require(store.verifyLarge(good, task).book.id == id, "SDK identity");
+            require(store.verifyLarge(good, task).sha256.equals(digest), "warm identity");
+            String wrong = (digest.startsWith("0") ? "1" : "0") + digest.substring(1);
+            ExReader2Core.Book stale = new ExReader2Core.Book(data.put("sha256", wrong)
+                    .put("key", "cbz:" + wrong));
+            requireThrows(() -> store.verifyLarge(stale, task), "same-length digest mismatch");
+            ExReader2Core.Book badFormat = new ExReader2Core.Book(data.put("sha256", digest)
+                    .put("key", "pdf:" + digest).put("format", "pdf"));
+            requireThrows(() -> store.verifyLarge(badFormat, task), "wrong format");
+            require(store.verifyLarge(good, task).book.id == id, "identity after rejected mapping");
+            db.deleteBook(id);
+            requireThrows(() -> store.verifyLarge(good, task), "deleted SDK source");
         }
     }
 

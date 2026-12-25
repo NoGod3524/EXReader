@@ -26,6 +26,24 @@ exr_status exr2_large_import(exr_library *library, exr_format format, const char
 exr_status exr2_large_open(exr_library *library, int64_t book, exr_format format,
                            const exr_fixed_open_options *options,
                            exr2_large_document **out, exr_error *error);
+/* Optional read cache. root is a dedicated, existing canonical private directory
+   owned exclusively by the serialized host. Pass NULL to disable. The host
+   verifies SDK bytes and SHA-256 for this immutable book before using its
+   identity here. No untrusted writers or concurrent cache operations.
+   Store leaves staging intact. A cache miss falls back to the SDK book.
+   Only >32 MiB documents are eligible. Total cache budget is 256 MiB. */
+exr_status exr2_large_cache_store(const char *root, exr_format format, const char *staged_path,
+                                  uint64_t bytes, const char *sha256, const exr_control *control,
+                                  exr_error *error);
+void exr2_large_cache_remove(const char *root, exr_format format, const char *sha256);
+exr_status exr2_large_cache_restore(const char *root, exr_format format, exr_library *library,
+                                    int64_t book, uint64_t bytes, const char *sha256,
+                                    const exr_control *control, exr_error *error);
+exr_status exr2_large_open_cached(exr_library *library, int64_t book, exr_format format,
+                                  const exr_fixed_open_options *options, const char *root,
+                                  uint64_t bytes, const char *sha256,
+                                  exr2_large_document **out, exr_error *error);
+int exr2_large_cache_hit(const exr2_large_document *doc);
 void exr2_large_close(exr2_large_document *doc);
 /* Borrowed until close. Never fixed_free. Check permits before text/search,
    annotations, export etc. Use exr_fixed_page_count/page_at for sparse access. */

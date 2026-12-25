@@ -211,6 +211,9 @@ func importVerifiedBook(copy: HostImportCopy, title: String, runtime: AppRuntime
                                 nowMs: nowMs())
             try core.save()
         }
+        if actual.bytes > smallSourceLimit, canonicalID == stored.id {
+            runtime.library.largeCache.store(canonicalID, copy: copy, cancel: reconcile)
+        }
         var cover = runtime.library.coverData(bookID: canonicalID)
         if deck && cover == nil {
             cover = runtime.library.generateAndStoreFirstPageCover(bookID: canonicalID, font: runtime.font)

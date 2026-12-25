@@ -233,7 +233,7 @@ adb shell pm clear "${APP_PACKAGE}" >/dev/null || true
 stage=private-fixtures
 echo "Preparing app-private contract fixtures"
 adb shell run-as "${APP_PACKAGE}" mkdir -p files || fail "cannot prepare app files"
-for name in EXReader-Slides.ppt EXReader-Deck.pptx; do
+for name in EXReader-Slides.ppt EXReader-Deck.pptx EXReader-Panels.cbz; do
   adb shell -T "run-as ${APP_PACKAGE} sh -c 'cat > files/${name}'" < "${FIXTURES}/${name}" \
     || fail "cannot stage private fixture: ${name}"
   host_sha="$(sha256sum "${FIXTURES}/${name}" | awk '{print $1}')"
@@ -291,7 +291,7 @@ if adb shell test -d "${REMOTE_UI_EVIDENCE}" >/dev/null 2>&1; then
   while IFS= read -r entry; do
     case "${entry}" in
       ''|validation.json|shots) continue ;;
-      large-pdf-memory.txt|large-cbz-memory.txt)
+      large-pdf-memory.txt|large-cbz-memory.txt|large-pdf-timing.json|large-cbz-timing.json)
         adb pull "${REMOTE_UI_EVIDENCE}/${entry}" "${EVIDENCE}/${entry}" \
           >> "${EVIDENCE}/adb-pull-ui.txt" 2>&1 || true
         continue ;;
@@ -357,7 +357,7 @@ elif ! jq -e '
   (.passed == true)
   and (.failedCount == 0)
   and ((.checks | type) == "array")
-  and ((.checks | length) >= 18)
+  and ((.checks | length) >= 19)
   and ([.checks[].passed] | all(.[]; . == true))
 ' "${CONTRACT_REPORT}" >/dev/null; then
   record_failure "contract report failed"
@@ -371,6 +371,12 @@ for name in EXReader-Atlas.pdf EXReader-Panels.cbz; do
   exported="${ORIGINAL_DIR}/${sha}.${name##*.}"
   actual="$(adb shell run-as "${APP_PACKAGE}" sha256sum "${exported}" | awk '{print $1}' || true)"
   [ "${sha}" = "${actual}" ] || record_failure "large export SHA-256: ${name}"
+  cached="$(adb shell run-as "${APP_PACKAGE}" sha256sum "cache/large-docs2/exr2-${sha}.${name##*.}" \
+    | awk '{print $1}' || true)"
+  [ "${sha}" = "${cached}" ] || record_failure "large read cache SHA-256: ${name}"
+  jq -e '[.picker_to_shelf_ms,.open_first_ms,.next_ms,.jump_last_ms,.cold_launch_resume_ms]
+    | all(.[]; type == "number" and . > 0)' "${EVIDENCE}/large-${name##*.}-timing.json" >/dev/null \
+    || record_failure "missing large timings: ${name}"
   adb shell run-as "${APP_PACKAGE}" sh -c "'test -s files/v2-covers/${sha}.png'" \
     || record_failure "missing large cover: ${name}"
   for stage in first last resume; do
