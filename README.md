@@ -4,9 +4,9 @@
 
 **EXReader 是一款轻量、跨平台的 C11 文档引擎，采用 MIT 许可，可用于原生和 WebAssembly 应用。** 它可以把 PDF 渲染成 RGBA 图像，在图上叠加可选文字，或根据窗口大小为 EPUB 分页。
 
-[Candidate review](PRODUCTION_READINESS_REPORT.md) · [Offline install checks](docs/RELEASE_READINESS.md) · [New PDF corpus](docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md) · [Integration feedback](CONTRIBUTING.md)
+[EXReader 2.0 apps (中文)](docs/EXREADER-2.md) · [Candidate review](PRODUCTION_READINESS_REPORT.md) · [Offline install checks](docs/RELEASE_READINESS.md) · [New PDF corpus](docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md) · [Integration feedback](CONTRIBUTING.md)
 
-[候选版本评审](PRODUCTION_READINESS_REPORT.md) · [离线安装验证](docs/RELEASE_READINESS.md) · [新增 PDF 测试集](docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md) · [接入反馈](CONTRIBUTING.md)
+[EXReader 2.0 客户端上手指南](docs/EXREADER-2.md) · [候选版本评审](PRODUCTION_READINESS_REPORT.md) · [离线安装验证](docs/RELEASE_READINESS.md) · [新增 PDF 测试集](docs/validation/INDEPENDENT_ENGINE_BENCHMARK.md) · [接入反馈](CONTRIBUTING.md)
 
 On the Windows candidate, 1,649 of 2,000 new PDFs rendered every page. Test your own documents and keep a fallback, especially for engineering drawings and textbooks. Earlier performance tables below describe their original builds and samples.
 
