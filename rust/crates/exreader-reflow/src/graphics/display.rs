@@ -9,7 +9,7 @@ pub(super) use profile::{cmyk_from_rgb, cmyk_to_rgb, commit_work, paint_rgb, pre
 
 #[cfg(feature = "icc")]
 mod profile {
-    use super::super::canvas::{GROUP_CMYK, GROUP_RGB};
+    use super::super::canvas::{GROUP_CMYK, GROUP_GRAY, GROUP_RGB};
     use exreader_core::error::{Control, Error, Result, check_cancelled};
     use exreader_core::icc::{IccProfile, Intent};
     use std::cell::{Cell, RefCell};
@@ -115,8 +115,8 @@ mod profile {
     /// Extra work per pixel when a group commit changes color space.
     pub(in super::super) fn commit_work(from: u32, to: u32) -> usize {
         match (from, to) {
-            (GROUP_CMYK, GROUP_RGB) => 64,
-            (GROUP_RGB, GROUP_CMYK) => 96,
+            (GROUP_CMYK, GROUP_RGB | GROUP_GRAY) => 64,
+            (GROUP_RGB | GROUP_GRAY, GROUP_CMYK) => 96,
             _ => 0,
         }
     }

@@ -57,7 +57,7 @@ pub trait DrawSinkEx: DrawSink {
     fn blend(&mut self, mode: BlendMode) -> Result<()>;
     /// Begin an isolated layer.
     fn begin_layer(&mut self, opacity: f64, mode: BlendMode) -> Result<()> {
-        self.begin_group(opacity, mode, GROUP_ISOLATED)
+        self.begin_group(opacity, mode, GROUP_ISOLATED | GROUP_RGB)
     }
     /// Begin a general transparency group.
     fn begin_group(&mut self, opacity: f64, mode: BlendMode, flags: u32) -> Result<()>;

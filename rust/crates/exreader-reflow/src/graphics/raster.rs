@@ -4,7 +4,7 @@
 use super::*;
 use resvg::tiny_skia as sk;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Bounds {
     l: u32,
     t: u32,
@@ -12,25 +12,58 @@ pub(super) struct Bounds {
     b: u32,
 }
 impl Bounds {
-    pub(super) fn full(w: u32, h: u32) -> Self {
-        Self {
-            l: 0,
-            t: 0,
-            r: w,
-            b: h,
-        }
-    }
-    pub(super) fn crop(self, l: u32, t: u32, r: u32, b: u32) -> Self {
-        let region = Self {
-            l: l.max(self.l),
-            t: t.max(self.t),
-            r: r.min(self.r),
-            b: b.min(self.b),
-        };
-        if region.l >= region.r || region.t >= region.b {
+    pub(super) fn new(l: u32, t: u32, r: u32, b: u32) -> Self {
+        if l >= r || t >= b {
             Self::default()
         } else {
-            region
+            Self { l, t, r, b }
+        }
+    }
+    pub(super) fn full(w: u32, h: u32) -> Self {
+        Self::new(0, 0, w, h)
+    }
+    pub(super) fn is_empty(self) -> bool {
+        self.l >= self.r || self.t >= self.b
+    }
+    pub(super) fn left(self) -> u32 {
+        self.l
+    }
+    pub(super) fn top(self) -> u32 {
+        self.t
+    }
+    pub(super) fn right(self) -> u32 {
+        self.r
+    }
+    pub(super) fn bottom(self) -> u32 {
+        self.b
+    }
+    pub(super) fn crop(self, l: u32, t: u32, r: u32, b: u32) -> Self {
+        Self::new(l.max(self.l), t.max(self.t), r.min(self.r), b.min(self.b))
+    }
+    pub(super) fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            other
+        } else if other.is_empty() {
+            self
+        } else {
+            Self {
+                l: self.l.min(other.l),
+                t: self.t.min(other.t),
+                r: self.r.max(other.r),
+                b: self.b.max(other.b),
+            }
+        }
+    }
+    pub(super) fn expand(self, margin: u32, limit: Self) -> Self {
+        if self.is_empty() {
+            Self::default()
+        } else {
+            limit.crop(
+                self.l.saturating_sub(margin),
+                self.t.saturating_sub(margin),
+                self.r.saturating_add(margin),
+                self.b.saturating_add(margin),
+            )
         }
     }
     pub(super) fn width(self) -> u32 {
@@ -53,19 +86,6 @@ impl Bounds {
     }
     pub(super) fn index(self, x: u32, y: u32) -> usize {
         ((y - self.t) * self.width() + x - self.l) as usize
-    }
-    pub(super) fn tight(self, m: &[u8], width: u32) -> Self {
-        let (mut l, mut t, mut r, mut b) = (self.r, self.b, 0, 0);
-        for y in self.rows() {
-            let row = &m[(y * width + self.l) as usize..(y * width + self.r) as usize];
-            if let Some(i) = row.iter().position(|&v| v != 0) {
-                l = l.min(self.l + i as u32);
-                r = r.max(self.l + row.iter().rposition(|&v| v != 0).unwrap() as u32 + 1);
-                t = t.min(y);
-                b = y + 1;
-            }
-        }
-        self.crop(l, t, r, b)
     }
     pub(super) fn transformed_unit(self, m: [f64; 6]) -> Self {
         let p = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)].map(|(x, y)| apply_matrix(m, x, y));
@@ -342,12 +362,22 @@ impl ClipRect {
         }
         mask
     }
-    pub(super) fn spans(self, width: u32) -> bool {
-        self.left <= 0.5 / 255. && self.right >= f64::from(width) - 0.5 / 255.
+    pub(super) fn spans_region(self, region: Bounds) -> bool {
+        !region.is_empty()
+            && self.left <= f64::from(region.l) + 0.5 / 255.
+            && self.right >= f64::from(region.r) - 0.5 / 255.
     }
-    pub(super) fn rows(self, height: u32) -> std::ops::Range<u32> {
-        let start = (self.top.floor() as u32).min(height);
-        let end = (self.bottom.ceil() as u32).min(height);
+    pub(super) fn bounds(self, region: Bounds) -> Bounds {
+        region.crop(
+            self.left.floor().max(0.0) as u32,
+            self.top.floor().max(0.0) as u32,
+            self.right.ceil().max(0.0) as u32,
+            self.bottom.ceil().max(0.0) as u32,
+        )
+    }
+    pub(super) fn rows_in(self, region: Bounds) -> std::ops::Range<u32> {
+        let start = (self.top.floor().max(0.0) as u32).clamp(region.t, region.b);
+        let end = (self.bottom.ceil().max(0.0) as u32).clamp(region.t, region.b);
         start..end
     }
     pub(super) fn at(self, x: u32, y: u32) -> u8 {

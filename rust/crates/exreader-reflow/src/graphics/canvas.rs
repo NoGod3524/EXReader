@@ -8,6 +8,10 @@ use super::raster::{
 use super::*;
 use std::sync::Arc;
 
+/// Internal hint: keep the parent's full buffer instead of cropping to the clip.
+pub const GROUP_WHOLE_BUFFER: u32 = 0x80;
+/// Internal flag: composite painted colors in DeviceGray luminance.
+pub const GROUP_GRAY: u32 = 0x100;
 /// Select DeviceCMYK for group compositing.
 pub const GROUP_CMYK: u32 = 0x200;
 /// Select DeviceRGB for group compositing.
@@ -17,7 +21,6 @@ pub const ALPHA_CONSTANT_SHAPE: u32 = 1;
 /// Treat image alpha as shape.
 pub const ALPHA_IMAGE_SHAPE: u32 = 2;
 
-type Mask = Arc<Vec<u8>>;
 type Color = [f64; 4];
 const SAMPLES: [(f64, f64); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
 
@@ -30,22 +33,74 @@ fn byte(v: f64) -> u8 {
 fn rgb([r, g, b, _]: [u8; 4]) -> Color {
     [unit(r), unit(g), unit(b), 0.]
 }
-fn convert(c: Color, from: u32, to: u32) -> Color {
-    if from == to {
+fn gray_srgb([r, g, b]: [u8; 3]) -> u8 {
+    if r == g && g == b {
+        return r;
+    }
+    let linear = |v: u8| {
+        let c = f64::from(v) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let y = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    let s = if y <= 0.003_130_8 {
+        12.92 * y
+    } else {
+        1.055 * y.powf(1.0 / 2.4) - 0.055
+    };
+    byte(s)
+}
+fn gray_color(c: Color) -> Color {
+    let g = unit(gray_srgb([byte(c[0]), byte(c[1]), byte(c[2])]));
+    [g, g, g, 0.]
+}
+/// Convert between RGB-like (RGB/Gray) and CMYK spaces without reducing a
+/// non-isolated DeviceGray group's RGB parent backdrop.
+fn convert_backdrop(c: Color, from: u32, to: u32) -> Color {
+    let from_cmyk = from == GROUP_CMYK;
+    let to_cmyk = to == GROUP_CMYK;
+    if from_cmyk == to_cmyk {
         return c;
     }
-    if to == GROUP_RGB {
+    if !to_cmyk {
         let [r, g, b] = display::cmyk_to_rgb(c);
         return [r, g, b, 0.];
     }
     display::cmyk_from_rgb([c[0], c[1], c[2]])
 }
+fn convert(c: Color, from: u32, to: u32) -> Color {
+    if from == to {
+        return c;
+    }
+    if to == GROUP_GRAY {
+        let rgb = if from == GROUP_CMYK {
+            let [r, g, b] = display::cmyk_to_rgb(c);
+            [r, g, b, 0.]
+        } else {
+            c
+        };
+        return gray_color(rgb);
+    }
+    convert_backdrop(c, from, to)
+}
 /// Convert the finished color of an image or group before blending it.
 fn convert_source(c: Color, from: u32, to: u32) -> Color {
-    if from == GROUP_RGB && to == GROUP_CMYK {
+    if to == GROUP_GRAY {
+        let rgb = if from == GROUP_CMYK {
+            let [r, g, b] = display::cmyk_to_rgb(c);
+            [r, g, b, 0.]
+        } else {
+            c
+        };
+        return gray_color(rgb);
+    }
+    if from != GROUP_CMYK && to == GROUP_CMYK {
         display::cmyk_from_rgb(display::paint_rgb([c[0], c[1], c[2]]))
     } else {
-        convert(c, from, to)
+        convert_backdrop(c, from, to)
     }
 }
 fn blend(d: Color, s: Color, mode: BlendMode, space: u32) -> Color {
@@ -92,6 +147,10 @@ impl Element {
         self.color = convert(self.color, from, to);
         self
     }
+    fn in_backdrop_space(mut self, from: u32, to: u32) -> Self {
+        self.color = convert_backdrop(self.color, from, to);
+        self
+    }
     fn over(self, old: Self, knockout: bool) -> Self {
         let retained = old.alpha * (1. - if knockout { self.shape } else { self.alpha });
         let alpha = self.alpha + retained;
@@ -107,20 +166,50 @@ impl Element {
         }
     }
     fn rgba(self, space: u32) -> [u8; 4] {
-        let [r, g, b, _] = convert(self.color, space, GROUP_RGB).map(byte);
+        let [r, g, b, _] = convert_backdrop(self.color, space, GROUP_RGB).map(byte);
         [r, g, b, byte(self.alpha)]
+    }
+}
+
+struct RegionMask {
+    region: Bounds,
+    dirty: Bounds,
+    data: Vec<u8>,
+}
+impl RegionMask {
+    fn at(&self, x: u32, y: u32) -> u8 {
+        if self.dirty.contains(x, y) {
+            self.data[self.region.index(x, y)]
+        } else {
+            0
+        }
+    }
+}
+
+struct SoftMask {
+    region: Bounds,
+    data: Vec<u8>,
+}
+impl SoftMask {
+    fn at(&self, x: u32, y: u32) -> u8 {
+        if self.region.contains(x, y) {
+            self.data[self.region.index(x, y)]
+        } else {
+            0
+        }
     }
 }
 
 // A full-width rectangular viewport has at most three non-empty row
 // templates. Save/restore shares them independently of the dense mask pool.
 struct Span {
+    region: Bounds,
     rows: std::ops::Range<u32>,
     data: Vec<u8>,
 }
 impl Span {
-    fn at(&self, x: u32, y: u32, width: u32) -> u8 {
-        if !self.rows.contains(&y) {
+    fn at(&self, x: u32, y: u32) -> u8 {
+        if !self.region.columns().contains(&x) || !self.rows.contains(&y) {
             return 0;
         }
         let row = if self.rows.start == y {
@@ -130,16 +219,17 @@ impl Span {
         } else {
             1
         };
-        self.data[(row * width + x) as usize]
+        let width = self.region.width();
+        self.data[(row * width + (x - self.region.left())) as usize]
     }
 }
 
 #[derive(Clone, Default)]
 struct State {
     blend: BlendMode,
-    clip: Option<Mask>,
+    clip: Option<Arc<RegionMask>>,
     span: Option<Arc<Span>>,
-    soft: Option<Mask>,
+    soft: Option<Arc<SoftMask>>,
     alpha_source: u32,
 }
 
@@ -221,10 +311,11 @@ pub struct Canvas<'a> {
     bitmap: Bitmap,
     state: State,
     stack: Vec<State>,
-    unions: Vec<Vec<u8>>,
+    unions: Vec<Option<RegionMask>>,
     layers: Vec<Layer>,
     mask_budget: usize,
-    masks: usize,
+    mask_bytes: usize,
+    spare_bytes: usize,
     span_bytes: usize,
     spare: Vec<Vec<u8>>,
     layer_budget: usize,
@@ -273,7 +364,8 @@ impl<'a> Canvas<'a> {
             unions: Vec::new(),
             layers: Vec::new(),
             mask_budget: budget,
-            masks: 0,
+            mask_bytes: 0,
+            spare_bytes: 0,
             span_bytes: 0,
             spare: Vec::new(),
             layer_budget: Limits::DEFAULT_LAYER_BUDGET,
@@ -335,11 +427,10 @@ impl<'a> Canvas<'a> {
             _ => 24,
         };
         let state = if self.state.soft.is_some()
-            || self
-                .layers
-                .last()
-                .is_some_and(|l| !l.isolated || l.knockout || l.space == GROUP_CMYK)
-        {
+            || self.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0
+            || self.layers.last().is_some_and(|l| {
+                !l.isolated || l.knockout || l.space == GROUP_CMYK || l.space == GROUP_GRAY
+            }) {
             20 + 4 * self.layers.len()
         } else {
             0
@@ -359,7 +450,11 @@ impl<'a> Canvas<'a> {
     }
     /// Pixel memory including shared clip masks, retained scratch and current layers.
     pub fn memory_size(&self) -> usize {
-        self.bitmap.pixels.len() + self.layer_bytes + self.masks * self.area() + self.span_bytes
+        self.bitmap.pixels.len()
+            + self.layer_bytes
+            + self.mask_bytes
+            + self.spare_bytes
+            + self.span_bytes
     }
     /// Borrow the current working surface. Use try_bitmap after fallible drawing.
     pub fn bitmap(&self) -> &Bitmap {
@@ -397,9 +492,16 @@ impl<'a> Canvas<'a> {
             Ok(())
         })
     }
+    fn group_space(&self) -> u32 {
+        self.layers.last().map_or(GROUP_RGB, |l| l.space)
+    }
     /// Native component space requested by this consumer.
     pub fn image_space(&self) -> u32 {
-        self.layers.last().map_or(GROUP_RGB, |l| l.space)
+        if self.group_space() == GROUP_CMYK {
+            GROUP_CMYK
+        } else {
+            GROUP_RGB
+        }
     }
     /// Set the aggregate group budget before entering any layers.
     pub fn set_layer_budget(&mut self, bytes: usize) -> Result<()> {
@@ -415,27 +517,43 @@ impl<'a> Canvas<'a> {
             Ok(())
         })
     }
-    fn new_mask(&mut self) -> Result<Vec<u8>> {
-        if let Some(mut m) = self.spare.pop() {
+    fn acquire_clip_mask(&mut self, len: usize) -> Result<Vec<u8>> {
+        if len > self.mask_budget.saturating_sub(self.mask_bytes) {
+            return Err(Error::limit("Canvas clip masks exceed byte budget"));
+        }
+        if let Some(pos) = self.spare.iter().position(|b| b.len() == len) {
+            let mut m = self.spare.swap_remove(pos);
+            self.spare_bytes -= len;
             m.fill(0);
+            self.mask_bytes += len;
             return Ok(m);
         }
-        if self.masks >= self.mask_budget / self.area() {
-            return Err(Error::limit("Canvas mask budget exceeded"));
-        }
-        self.masks += 1;
-        Ok(vec![0; self.area()])
+        self.mask_bytes += len;
+        Ok(vec![0; len])
     }
-    fn release(&mut self, mask: Option<Mask>) {
-        if let Some(buf) = mask.and_then(Arc::into_inner) {
+    fn recycle_clip_buf(&mut self, buf: Vec<u8>) {
+        let len = buf.len();
+        self.mask_bytes -= len;
+        if self.spare.len() < 4 {
+            self.spare_bytes += len;
             self.spare.push(buf);
+        }
+    }
+    fn release_clip(&mut self, mask: Option<Arc<RegionMask>>) {
+        if let Some(rm) = mask.and_then(Arc::into_inner) {
+            self.recycle_clip_buf(rm.data);
+        }
+    }
+    fn release_soft(&mut self, mask: Option<Arc<SoftMask>>) {
+        if let Some(sm) = mask.and_then(Arc::into_inner) {
+            self.mask_bytes -= sm.data.len();
         }
     }
     fn replace_state(&mut self, state: State) {
         let old = std::mem::replace(&mut self.state, state);
         self.release_span(old.span);
-        self.release(old.clip);
-        self.release(old.soft);
+        self.release_clip(old.clip);
+        self.release_soft(old.soft);
     }
     /// Set one byte of opacity per device pixel, or clear the current mask.
     pub fn set_soft_mask(&mut self, mask: Option<Vec<u8>>) -> Result<()> {
@@ -444,11 +562,30 @@ impl<'a> Canvas<'a> {
                 return Err(Error::argument("Invalid soft mask extent"));
             }
             let old = c.state.soft.take();
-            c.release(old);
+            c.release_soft(old);
             if let Some(mask) = mask {
-                let mut m = c.new_mask()?;
-                m.copy_from_slice(&mask);
-                c.state.soft = Some(Arc::new(m));
+                let region = c.region();
+                let need = region.area().max(1);
+                if need > c.mask_budget.saturating_sub(c.mask_bytes) {
+                    return Err(Error::limit("Canvas soft mask exceeds byte budget"));
+                }
+                let data = if region.is_empty() {
+                    vec![0; 1]
+                } else if region == Bounds::full(c.width(), c.height()) {
+                    mask
+                } else {
+                    let cw = c.width() as usize;
+                    let rw = region.width() as usize;
+                    let mut cropped = vec![0; need];
+                    for y in region.rows() {
+                        let src = y as usize * cw + region.left() as usize;
+                        let dst = region.index(region.left(), y);
+                        cropped[dst..dst + rw].copy_from_slice(&mask[src..src + rw]);
+                    }
+                    cropped
+                };
+                c.mask_bytes += data.len();
+                c.state.soft = Some(Arc::new(SoftMask { region, data }));
             }
             Ok(())
         })
@@ -479,16 +616,81 @@ impl<'a> Canvas<'a> {
             .last()
             .map_or_else(|| Bounds::full(self.width(), self.height()), |l| l.region)
     }
-    fn clipped(&self) -> Bounds {
+    fn clip_dirty(&self) -> Bounds {
         let r = self.region();
-        self.state.clip.as_ref().map_or_else(
-            || {
-                self.state.span.as_ref().map_or(r, |span| {
-                    r.crop(0, span.rows.start, self.width(), span.rows.end)
-                })
-            },
-            |m| r.tight(m, self.width()),
-        )
+        if let Some(clip) = &self.state.clip {
+            clip.dirty
+        } else if let Some(span) = &self.state.span {
+            r.crop(
+                span.region.left(),
+                span.rows.start,
+                span.region.right(),
+                span.rows.end,
+            )
+        } else {
+            r
+        }
+    }
+    fn scan_clip_region(&mut self, parent: Bounds) -> Result<Bounds> {
+        let has_cancel = self.control.is_some() || self.poll.is_some();
+        let (dirty, compact) = if let Some(clip) = &self.state.clip {
+            (clip.dirty, false)
+        } else if let Some(span) = &self.state.span {
+            (
+                parent.crop(
+                    span.region.left(),
+                    span.rows.start,
+                    span.region.right(),
+                    span.rows.end,
+                ),
+                true,
+            )
+        } else {
+            return Ok(parent);
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (parent.right(), parent.bottom(), 0u32, 0u32);
+        let mut y = parent.top();
+        while y < parent.bottom() {
+            self.check()?;
+            let mut end = y + 1;
+            if !has_cancel {
+                if y < dirty.top() {
+                    end = dirty.top().min(parent.bottom());
+                } else if y >= dirty.bottom() {
+                    end = parent.bottom();
+                } else if compact && y > dirty.top() && end < dirty.bottom() {
+                    end = dirty.bottom() - 1;
+                }
+            }
+            self.charge((parent.width() as usize).saturating_mul((end - y) as usize))?;
+            if y >= dirty.top() && y < dirty.bottom() && dirty.left() < dirty.right() {
+                let mut first = dirty.left();
+                let mut last = dirty.right();
+                while first < last && self.clip_value(first, y) == 0 {
+                    first += 1;
+                }
+                if first < last {
+                    while self.clip_value(last - 1, y) == 0 {
+                        last -= 1;
+                    }
+                    x0 = x0.min(first);
+                    x1 = x1.max(last);
+                    y0 = y0.min(y);
+                    y1 = end;
+                }
+            }
+            y = end;
+        }
+        if x1 > x0 && y1 > y0 {
+            let area = (x1 - x0) as usize * (y1 - y0) as usize;
+            if area <= parent.area() / 2 {
+                Ok(Bounds::new(x0, y0, x1, y1))
+            } else {
+                Ok(parent)
+            }
+        } else {
+            Ok(Bounds::default())
+        }
     }
     fn root_pixel(&self, x: u32, y: u32) -> Element {
         Element::pixel(self.bitmap.pixel_rgba(x, y).unwrap_or_default())
@@ -501,7 +703,7 @@ impl<'a> Canvas<'a> {
         let base = if l.isolated {
             Element::default()
         } else {
-            self.backdrop(depth - 1, x, y).in_space(
+            self.backdrop(depth - 1, x, y).in_backdrop_space(
                 if depth == 1 {
                     GROUP_RGB
                 } else {
@@ -519,26 +721,48 @@ impl<'a> Canvas<'a> {
     /// Begin a cropped isolated or non-isolated transparency group.
     pub fn begin_group(&mut self, opacity: f64, mode: BlendMode, flags: u32) -> Result<()> {
         self.run(|c| {
-            let spaces = flags & (GROUP_RGB | GROUP_CMYK);
+            let allowed = GROUP_ISOLATED
+                | GROUP_KNOCKOUT
+                | GROUP_WHOLE_BUFFER
+                | GROUP_GRAY
+                | GROUP_CMYK
+                | GROUP_RGB;
+            let spaces = flags & (GROUP_RGB | GROUP_GRAY | GROUP_CMYK);
             let isolated = flags & GROUP_ISOLATED != 0;
             let knockout = flags & GROUP_KNOCKOUT != 0;
-            if !(0.0..=1.0).contains(&opacity)
-                || flags & !(GROUP_ISOLATED | GROUP_KNOCKOUT | GROUP_RGB | GROUP_CMYK) != 0
-                || spaces == GROUP_RGB | GROUP_CMYK
-            {
+            if !(0.0..=1.0).contains(&opacity) || flags & !allowed != 0 || spaces.count_ones() > 1 {
                 return Err(Error::argument("Invalid group opacity or flags"));
             }
-            if !isolated && spaces == GROUP_RGB && c.image_space() == GROUP_CMYK {
-                return Err(Error::unsupported("RGB over DeviceCMYK requires isolation"));
+            let parent_space = c.group_space();
+            if !isolated && spaces == GROUP_RGB && parent_space != GROUP_RGB {
+                return Err(Error::unsupported(
+                    "Changing to RGB requires an isolated group",
+                ));
+            }
+            let space = if spaces == 0 { parent_space } else { spaces };
+            if !isolated
+                && ((parent_space == GROUP_CMYK && space == GROUP_GRAY)
+                    || (parent_space == GROUP_GRAY && space == GROUP_CMYK))
+            {
+                return Err(Error::unsupported(
+                    "Changing between Gray and CMYK requires isolation",
+                ));
             }
             if c.layers.len() >= 32 {
                 return Err(Error::limit("Canvas group depth exceeds 32"));
             }
-            let space = if spaces == 0 { c.image_space() } else { spaces };
             if space == GROUP_CMYK {
                 display::prepare(c.control)?;
             }
-            let region = c.clipped();
+            let parent = c.region();
+            let region = if flags & GROUP_WHOLE_BUFFER != 0
+                || (c.state.clip.is_none() && c.state.span.is_none())
+                || parent.is_empty()
+            {
+                parent
+            } else {
+                c.scan_clip_region(parent)?
+            };
             let n = region.area().max(1);
             let nested = c.layers.iter().any(|l| l.knockout);
             let track = !isolated || knockout || nested;
@@ -571,7 +795,7 @@ impl<'a> Canvas<'a> {
                     c.check()?;
                     for x in region.columns() {
                         preview.pixels.as_chunks_mut::<4>().0[region.index(x, y)] =
-                            c.backdrop(c.layers.len(), x, y).rgba(c.image_space());
+                            c.backdrop(c.layers.len(), x, y).rgba(parent_space);
                     }
                 }
             }
@@ -593,13 +817,13 @@ impl<'a> Canvas<'a> {
             Ok(())
         })
     }
-    /// Begin an isolated layer.
+    /// Begin an isolated RGB layer.
     pub fn begin_layer(&mut self, opacity: f64, mode: BlendMode) -> Result<()> {
-        self.begin_group(opacity, mode, GROUP_ISOLATED)
+        self.begin_group(opacity, mode, GROUP_ISOLATED | GROUP_RGB)
     }
     /// End a group. Discard also unwinds any unfinished inner graphics scopes.
     pub fn end_layer(&mut self, commit: bool) -> Result<()> {
-        let Some(layer) = self.layers.pop() else {
+        let Some(mut layer) = self.layers.pop() else {
             return self.run(|_| Err(Error::argument("No active layer")));
         };
         self.layer_bytes -= layer.bytes;
@@ -607,15 +831,15 @@ impl<'a> Canvas<'a> {
         while self.stack.len() > layer.depth {
             let s = self.stack.pop().unwrap();
             self.release_span(s.span);
-            self.release(s.clip);
-            self.release(s.soft);
+            self.release_clip(s.clip);
+            self.release_soft(s.soft);
         }
-        self.spare.extend(
-            self.unions
-                .drain(layer.clip_depth..)
-                .filter(|m| !m.is_empty()),
-        );
-        self.replace_state(layer.saved.clone());
+        let drained: Vec<_> = self.unions.drain(layer.clip_depth..).flatten().collect();
+        for rm in drained {
+            self.recycle_clip_buf(rm.data);
+        }
+        let saved = std::mem::take(&mut layer.saved);
+        self.replace_state(saved);
         self.run(|c| {
             if !commit {
                 return Ok(());
@@ -624,7 +848,7 @@ impl<'a> Canvas<'a> {
                 return Err(Error::argument("Unbalanced state at group commit"));
             }
             let r = layer.region;
-            let dest = c.image_space();
+            let dest = c.group_space();
             let cost = 2 + display::commit_work(layer.space, dest);
             let byte_backed = c
                 .layers
@@ -674,14 +898,14 @@ impl<'a> Canvas<'a> {
             let [red, green, blue, _] = p.rgba(GROUP_RGB).map(u32::from);
             let gray = (77 * red + 150 * green + 29 * blue + 128) >> 8;
             let alpha = u32::from(byte(p.alpha)) * u32::from(byte(opacity)) / 255
-                * u32::from(self.clip_value(x, y, pi))
+                * u32::from(self.clip_value(x, y))
                 / 255;
             let old = u32::from(self.bitmap.pixels[pi]);
             self.bitmap.pixels[pi] = ((old * (255 - alpha) + gray * alpha + 127) / 255) as u8;
             return;
         }
-        let clip = unit(self.clip_value(x, y, pi));
-        let factor = opacity * self.state.soft.as_ref().map_or(1., |m| unit(m[pi]));
+        let clip = unit(self.clip_value(x, y));
+        let factor = opacity * self.state.soft.as_ref().map_or(1., |m| unit(m.at(x, y)));
         if source == Source::Image {
             // An isolated byte image folds opacity and the soft mask into
             // alpha before the destination clip is applied.
@@ -703,12 +927,12 @@ impl<'a> Canvas<'a> {
             return;
         }
         let depth = self.layers.len();
-        let space = self.image_space();
+        let space = self.group_space();
         let base = if let Some(layer) = self.layers.last() {
             if layer.isolated {
                 Element::default()
             } else {
-                self.backdrop(depth - 1, x, y).in_space(
+                self.backdrop(depth - 1, x, y).in_backdrop_space(
                     if depth == 1 {
                         GROUP_RGB
                     } else {
@@ -763,11 +987,11 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn clip_value(&self, x: u32, y: u32, index: usize) -> u8 {
+    fn clip_value(&self, x: u32, y: u32) -> u8 {
         if let Some(span) = &self.state.span {
-            return span.at(x, y, self.width());
+            return span.at(x, y);
         }
-        self.state.clip.as_ref().map_or(255, |m| m[index])
+        self.state.clip.as_ref().map_or(255, |m| m.at(x, y))
     }
     fn release_span(&mut self, span: Option<Arc<Span>>) {
         if let Some(span) = span.and_then(Arc::into_inner) {
@@ -775,12 +999,21 @@ impl<'a> Canvas<'a> {
         }
     }
     fn apply_viewport(&mut self, rect: ClipRect) {
-        let (w, h) = (self.width(), self.height());
-        let mut rows = rect.rows(h);
-        if rows == (0..h)
-            && [(0, 0), (0, h - 1), (w - 1, 0), (w - 1, h - 1)]
-                .iter()
-                .all(|&(x, y)| rect.at(x, y) == 255)
+        let region = self.region();
+        if region.is_empty() {
+            return;
+        }
+        let (w, l, r) = (region.width(), region.left(), region.right());
+        let mut rows = rect.rows_in(region);
+        if rows == region.rows()
+            && [
+                (l, region.top()),
+                (l, region.bottom() - 1),
+                (r - 1, region.top()),
+                (r - 1, region.bottom() - 1),
+            ]
+            .iter()
+            .all(|&(x, y)| rect.at(x, y) == 255)
         {
             return;
         }
@@ -795,31 +1028,61 @@ impl<'a> Canvas<'a> {
                 .into_iter()
                 .enumerate()
             {
-                for x in 0..w {
-                    let before = old.as_ref().map_or(255, |p| p.at(x, y, w));
-                    data[i * w as usize + x as usize] =
+                for x in region.columns() {
+                    let before = old.as_ref().map_or(255, |p| p.at(x, y));
+                    data[i * w as usize + (x - l) as usize] =
                         ((u16::from(before) * u16::from(rect.at(x, y)) + 127) / 255) as u8;
                 }
             }
         }
         self.release_span(old);
         self.span_bytes += data.len();
-        self.state.span = Some(Arc::new(Span { rows, data }));
+        self.state.span = Some(Arc::new(Span { region, rows, data }));
     }
-    fn intersect(&mut self, mut mask: Vec<u8>) {
+    fn intersect(&mut self, mut mask: RegionMask) {
         if let Some(span) = self.state.span.take() {
-            let width = self.width();
-            for (i, a) in mask.iter_mut().enumerate() {
-                let b = span.at(i as u32 % width, i as u32 / width, width);
-                *a = ((u16::from(*a) * u16::from(b) + 127) / 255) as u8;
+            let keep = mask.dirty.crop(
+                span.region.left(),
+                span.rows.start,
+                span.region.right(),
+                span.rows.end,
+            );
+            for y in mask.dirty.rows() {
+                let row_start = mask.region.index(mask.dirty.left(), y);
+                let row = &mut mask.data[row_start..row_start + mask.dirty.width() as usize];
+                if keep.rows().contains(&y) {
+                    for (a, x) in row.iter_mut().zip(mask.dirty.columns()) {
+                        let b = span.at(x, y);
+                        *a = ((u16::from(*a) * u16::from(b) + 127) / 255) as u8;
+                    }
+                } else {
+                    row.fill(0);
+                }
             }
+            mask.dirty = keep;
             self.release_span(Some(span));
         }
         if let Some(prev) = self.state.clip.take() {
-            for (a, b) in mask.iter_mut().zip(prev.iter()) {
-                *a = ((u16::from(*a) * u16::from(*b) + 127) / 255) as u8;
+            let keep = mask.dirty.crop(
+                prev.dirty.left(),
+                prev.dirty.top(),
+                prev.dirty.right(),
+                prev.dirty.bottom(),
+            );
+            for y in mask.dirty.rows() {
+                let row_start = mask.region.index(mask.dirty.left(), y);
+                let row = &mut mask.data[row_start..row_start + mask.dirty.width() as usize];
+                if keep.rows().contains(&y) {
+                    for (a, x) in row.iter_mut().zip(mask.dirty.columns()) {
+                        let b = prev.at(x, y);
+                        *a = ((u16::from(*a) * u16::from(b) + 127) / 255) as u8;
+                    }
+                } else {
+                    row.fill(0);
+                }
             }
-            self.release(Some(prev));
+            mask.dirty = keep;
+            self.release_clip(Some(prev));
         }
         self.state.clip = Some(Arc::new(mask));
     }
@@ -828,7 +1091,7 @@ impl<'a> Canvas<'a> {
             if c.unions.len() >= 160 {
                 return Err(Error::limit("Clip nesting limit exceeded"));
             }
-            c.unions.push(Vec::new());
+            c.unions.push(None);
             Ok(())
         })
     }
@@ -837,8 +1100,7 @@ impl<'a> Canvas<'a> {
             if c.unions.len() <= c.layers.last().map_or(0, |l| l.clip_depth) {
                 return Err(Error::argument("Clip stack underflow"));
             }
-            let m = c.unions.pop().unwrap();
-            if !m.is_empty() {
+            if let Some(m) = c.unions.pop().unwrap() {
                 c.intersect(m);
             }
             Ok(())
@@ -862,44 +1124,78 @@ impl<'a> Canvas<'a> {
         accumulate: bool,
     ) -> Result<()> {
         self.run(|c| {
-            let bounds = Bounds::full(c.width(), c.height());
+            let region = c.region();
             c.charge(segments.len().saturating_mul(8))?;
-            let cov = if let Some(rect) = ClipRect::from_path(segments, matrix) {
-                if !accumulate && rect.spans(c.width()) && c.state.clip.is_none() {
+            if region.is_empty() {
+                let _ = geometry(segments, matrix, None)?;
+                if accumulate && c.unions.len() <= c.layers.last().map_or(0, |l| l.clip_depth) {
+                    return Err(Error::argument("Missing clip union"));
+                }
+                return Ok(());
+            }
+            let (dirty, cov) = if let Some(rect) = ClipRect::from_path(segments, matrix) {
+                if !accumulate && rect.spans_region(region) && c.state.clip.is_none() {
                     c.apply_viewport(rect);
                     return Ok(());
                 }
-                let mut data = vec![0; bounds.area()];
-                for y in rect.rows(c.height()) {
-                    for x in bounds.columns() {
-                        data[bounds.index(x, y)] = rect.at(x, y);
+                let dirty = rect.bounds(region);
+                let mut data = vec![0; dirty.area()];
+                for y in dirty.rows() {
+                    for x in dirty.columns() {
+                        data[dirty.index(x, y)] = rect.at(x, y);
                     }
                 }
-                data
+                (dirty, data)
             } else {
                 let path = geometry(segments, matrix, None)?;
-                if let Some(rect) = ClipRect::from_path(segments, [1., 0., 0., 1., 0., 0.]) {
-                    rect.transformed_mask(bounds, matrix)
-                } else {
-                    coverage(bounds, path.as_ref(), rule)?
-                }
+                let dirty = drawing_region(region, [path.as_ref(), None]).expand(1, region);
+                let data =
+                    if let Some(rect) = ClipRect::from_path(segments, [1., 0., 0., 1., 0., 0.]) {
+                        rect.transformed_mask(dirty, matrix)
+                    } else {
+                        coverage(dirty, path.as_ref(), rule)?
+                    };
+                (dirty, data)
             };
             if accumulate {
                 if c.unions.len() <= c.layers.last().map_or(0, |l| l.clip_depth) {
                     return Err(Error::argument("Missing clip union"));
                 }
-                if c.unions.last().is_some_and(Vec::is_empty) {
-                    let m = c.new_mask()?;
-                    *c.unions.last_mut().unwrap() = m;
+                if c.unions.last().is_some_and(Option::is_none) {
+                    let data = c.acquire_clip_mask(region.area())?;
+                    *c.unions.last_mut().unwrap() = Some(RegionMask {
+                        region,
+                        dirty: Bounds::default(),
+                        data,
+                    });
                 }
-                c.charge(bounds.area())?;
-                for (a, b) in c.unions.last_mut().unwrap().iter_mut().zip(cov) {
-                    *a = 255 - (((255 - u16::from(*a)) * (255 - u16::from(b)) + 127) / 255) as u8;
+                c.charge(dirty.area())?;
+                let target = c.unions.last_mut().unwrap().as_mut().unwrap();
+                for y in dirty.rows() {
+                    let src_row = (y - dirty.top()) as usize * dirty.width() as usize;
+                    let dst_row = region.index(dirty.left(), y);
+                    for (a, &b) in target.data[dst_row..dst_row + dirty.width() as usize]
+                        .iter_mut()
+                        .zip(&cov[src_row..src_row + dirty.width() as usize])
+                    {
+                        *a = 255
+                            - (((255 - u16::from(*a)) * (255 - u16::from(b)) + 127) / 255) as u8;
+                    }
                 }
-            } else if !cov.iter().all(|&x| x == 255) {
-                let mut m = c.new_mask()?;
-                m.copy_from_slice(&cov);
-                c.intersect(m);
+                target.dirty = target.dirty.union(dirty);
+            } else if !(dirty == region && cov.iter().all(|&x| x == 255)) {
+                let mut data = c.acquire_clip_mask(region.area())?;
+                for y in dirty.rows() {
+                    let src_row = (y - dirty.top()) as usize * dirty.width() as usize;
+                    let dst_row = region.index(dirty.left(), y);
+                    data[dst_row..dst_row + dirty.width() as usize]
+                        .copy_from_slice(&cov[src_row..src_row + dirty.width() as usize]);
+                }
+                c.intersect(RegionMask {
+                    region,
+                    dirty,
+                    data,
+                });
             }
             Ok(())
         })
@@ -960,7 +1256,9 @@ impl<'a> Canvas<'a> {
                     .saturating_mul(4 + c.blend_cost())
                     .saturating_add(segments.len().saturating_mul(8)),
             )?;
-            if style.flags == DRAW_FILL | DRAW_STROKE && 2 * r.area() > c.mask_budget {
+            if style.flags == DRAW_FILL | DRAW_STROKE
+                && 2 * r.area() > c.mask_budget.saturating_sub(c.mask_bytes)
+            {
                 return Err(Error::limit("Compound path exceeds mask budget"));
             }
             let fill = (style.flags & DRAW_FILL != 0)
@@ -983,7 +1281,7 @@ impl<'a> Canvas<'a> {
                     } else {
                         GROUP_RGB
                     },
-                    c.image_space(),
+                    c.group_space(),
                 )
             });
             let [fa, sa] = colors.map(|v| unit(v[3]));
@@ -1029,7 +1327,7 @@ impl<'a> Canvas<'a> {
                 (y + h).ceil() as u32,
             );
             c.charge(r.area().saturating_mul(4 + c.blend_cost()))?;
-            let p = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.image_space());
+            let p = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.group_space());
             for yy in r.rows() {
                 c.check()?;
                 for xx in r.columns() {
@@ -1066,7 +1364,7 @@ impl<'a> Canvas<'a> {
                 r = r.crop(l, t, right, b);
             }
             c.charge(r.area().saturating_mul(4 + c.blend_cost()))?;
-            let p = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.image_space());
+            let p = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.group_space());
             for y in r.rows() {
                 c.check()?;
                 let row = (i64::from(y) - i64::from(dy)) as usize * mw as usize;
@@ -1106,14 +1404,14 @@ impl<'a> Canvas<'a> {
             if width <= 0. || height <= 0. {
                 return Ok(());
             }
-            let region = c.clipped().crop(
+            let region = c.clip_dirty().crop(
                 left.ceil() as u32,
                 top.ceil() as u32,
                 (left + width).ceil() as u32,
                 (top + height).ceil() as u32,
             );
             c.charge(region.area().saturating_mul(24 + c.blend_cost()))?;
-            let space = c.image_space();
+            let space = c.group_space();
             for y in region.rows() {
                 c.check()?;
                 check_cancelled(control)?;
@@ -1235,14 +1533,14 @@ impl<'a> Canvas<'a> {
             } else {
                 (width, height)
             };
-            let region = canvas.clipped().crop(left, top, right, bottom).crop(
+            let region = canvas.clip_dirty().crop(left, top, right, bottom).crop(
                 x0.ceil() as u32,
                 ty.ceil() as u32,
                 (x0 + extent_x).ceil() as u32,
                 (ty + extent_y).ceil() as u32,
             );
             canvas.charge(region.area().saturating_mul(24 + canvas.blend_cost()))?;
-            let space = canvas.image_space();
+            let space = canvas.group_space();
             for y in region.rows() {
                 canvas.check()?;
                 let fy = (f64::from(y) + 0.5 - ty) / extent_y;
@@ -1284,9 +1582,9 @@ impl<'a> Canvas<'a> {
             let Some(inv) = inverse(matrix)? else {
                 return Ok(());
             };
-            let space = c.image_space();
+            let space = c.group_space();
             let inks = inks.filter(|_| space == GROUP_CMYK);
-            let mut r = c.clipped().transformed_unit(matrix);
+            let mut r = c.clip_dirty().transformed_unit(matrix);
             if let Some(clip) = clip {
                 let [l, t, right, b] = clip.map(|x| x.ceil() as u32);
                 r = r.crop(l, t, right, b);
@@ -1361,34 +1659,92 @@ impl<'a> Canvas<'a> {
         alpha: f64,
     ) -> Result<()> {
         self.run(|c| {
-            if !(0.0..=1.0).contains(&alpha) {
+            if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
                 return Err(Error::argument("Invalid paint alpha"));
             }
-            let Some(inv) = inverse(matrix)? else {
+            if matrix
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > Limits::MAX_COORD)
+            {
+                return Err(Error::argument("Invalid paint transform"));
+            }
+            let scale = matrix[0]
+                .abs()
+                .max(matrix[1].abs())
+                .max(matrix[2].abs())
+                .max(matrix[3].abs());
+            if scale == 0.0 {
                 return Ok(());
-            };
-            let r = c.clipped();
-            let space = c.image_space();
-            let count = if space == GROUP_CMYK { 4 } else { 3 };
+            }
+            let det = (matrix[0] / scale) * (matrix[3] / scale)
+                - (matrix[1] / scale) * (matrix[2] / scale);
+            let tracks_shape = c.layers.iter().any(|l| l.knockout);
+            if det == 0.0
+                || (alpha == 0.0
+                    && (!tracks_shape || c.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0))
+            {
+                return Ok(());
+            }
+            let m0 = (matrix[3] / scale) / det / scale;
+            let m1 = -(matrix[1] / scale) / det / scale;
+            let m2 = -(matrix[2] / scale) / det / scale;
+            let m3 = (matrix[0] / scale) / det / scale;
+            let inv = [
+                m0,
+                m1,
+                m2,
+                m3,
+                -(m0 * matrix[4] + m2 * matrix[5]),
+                -(m1 * matrix[4] + m3 * matrix[5]),
+            ];
+            if !inv.iter().all(|v| v.is_finite()) {
+                return Err(Error::limit("Paint source inverse exceeds precision"));
+            }
+            let group_space = c.group_space();
+            let sample_space = c.image_space();
+            let count = if sample_space == GROUP_CMYK { 4 } else { 3 };
+            let cost = 48 + c.blend_cost();
+            let has_clip = c.state.clip.is_some() || c.state.span.is_some();
+            let r = c.clip_dirty();
             for y in r.rows() {
                 c.check()?;
-                if c.state.clip.is_some() || c.state.span.is_some() {
-                    c.charge(r.width() as usize)?;
-                }
-                for x in r.columns() {
-                    let idx = y as usize * c.width() as usize + x as usize;
-                    if c.clip_value(x, y, idx) == 0 {
+                let mut first = r.left();
+                let mut last = r.right();
+                let mut active = (last - first) as usize;
+                if has_clip {
+                    c.charge((last - first) as usize)?;
+                    while first < last && c.clip_value(first, y) == 0 {
+                        first += 1;
+                    }
+                    if first >= last {
                         continue;
                     }
-                    c.charge(48 + c.blend_cost())?;
+                    while c.clip_value(last - 1, y) == 0 {
+                        last -= 1;
+                    }
+                    active = (first..last).filter(|&x| c.clip_value(x, y) != 0).count();
+                }
+                let row_cost = active.saturating_mul(cost).saturating_add(if has_clip {
+                    (last - first) as usize
+                } else {
+                    0
+                });
+                c.charge(row_cost)?;
+                for x in first..last {
+                    if has_clip && c.clip_value(x, y) == 0 {
+                        continue;
+                    }
                     let mut p = Element::default();
                     for (dx, dy) in SAMPLES {
                         let (u, v) = apply_matrix(inv, f64::from(x) + dx, f64::from(y) + dy);
-                        let s = source.sample(u, v, space)?;
+                        if !u.is_finite() || !v.is_finite() {
+                            return Err(Error::limit("Paint source sample exceeds precision"));
+                        }
+                        let s = source.sample(u, v, sample_space)?;
                         if ![s.shape, s.opacity]
                             .iter()
                             .chain(&s.components[..count])
-                            .all(|v| (0.0..=1.0).contains(v))
+                            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
                         {
                             return Err(Error::argument("Invalid paint sample"));
                         }
@@ -1402,10 +1758,400 @@ impl<'a> Canvas<'a> {
                     if p.alpha > 0. {
                         p.color = p.color.map(|v| v / p.alpha);
                     }
+                    if group_space == GROUP_GRAY {
+                        p.color = gray_color(p.color);
+                    }
                     c.put(x, y, p, alpha, c.state.blend);
                 }
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exreader_core::error::Status;
+    use std::cell::Cell;
+
+    const ID: [f64; 6] = [1., 0., 0., 1., 0., 0.];
+
+    fn rect(l: f64, t: f64, r: f64, b: f64) -> [PathSegment; 5] {
+        [
+            PathSegment::move_to(l, t),
+            PathSegment::line_to(r, t),
+            PathSegment::line_to(r, b),
+            PathSegment::line_to(l, b),
+            PathSegment::close(),
+        ]
+    }
+
+    fn rgba_canvas(size: u32) -> Canvas<'static> {
+        Canvas::create(&CanvasConfig::rgba(size, size, 0)).unwrap()
+    }
+
+    #[test]
+    fn paint_rejects_exhausted_256mib_budget_before_sampling() {
+        // Equivalent to test_paint_source.c:91 against Canvas's internal work counter.
+        let mut c = rgba_canvas(1);
+        c.work = Limits::DEFAULT_WORK_BUDGET;
+        let mut calls = 0u32;
+        let err = c
+            .paint(
+                &mut |_, _, _| {
+                    calls += 1;
+                    Ok(PaintSample {
+                        components: [0., 0., 1., 0.],
+                        shape: 1.,
+                        opacity: 1.,
+                    })
+                },
+                ID,
+                1.,
+            )
+            .unwrap_err();
+        assert_eq!(err.status, Status::Limit);
+        assert_eq!(calls, 0);
+        assert!(c.try_bitmap().is_none());
+        assert_eq!(c.take().unwrap_err().status, Status::Limit);
+    }
+
+    #[test]
+    fn paint_clipped_and_full_3072_work_budgets() {
+        // Clipped 4x4 square with 2x2 EvenOdd hole on a 3072x3072 canvas:
+        // scans only the 6x6 dirty box, four 4-pixel spans, and 12 covered pixels.
+        let mut c = rgba_canvas(3072);
+        let mut path = Vec::with_capacity(10);
+        path.extend_from_slice(&rect(100., 100., 104., 104.));
+        path.extend_from_slice(&rect(101., 101., 103., 103.));
+        c.clip_path(&path, ID, FillRule::EvenOdd).unwrap();
+        c.work = 0;
+        let mut calls = 0u32;
+        c.paint(
+            &mut |_, _, _| {
+                calls += 1;
+                Ok(PaintSample {
+                    components: [0., 0., 1., 0.],
+                    shape: 1.,
+                    opacity: 1.,
+                })
+            },
+            ID,
+            1.,
+        )
+        .unwrap();
+        assert_eq!(calls, 12 * 4);
+        assert_eq!(c.work, 6 * 6 + 16 + 12 * 48);
+        assert_eq!(c.bitmap().pixel_rgba(100, 100), Some([0, 0, 255, 255]));
+        assert_eq!(c.bitmap().pixel_rgba(101, 101), Some([0, 0, 0, 0]));
+        assert_eq!(c.bitmap().pixel_rgba(0, 0), Some([0, 0, 0, 0]));
+
+        // Unclipped 3072x3072 exceeds the default 256 MiB work budget mid-paint.
+        let mut c = rgba_canvas(3072);
+        c.work = 0;
+        let mut calls = 0u32;
+        let err = c
+            .paint(
+                &mut |_, _, _| {
+                    calls += 1;
+                    Ok(PaintSample {
+                        components: [0., 0., 1., 0.],
+                        shape: 1.,
+                        opacity: 1.,
+                    })
+                },
+                ID,
+                1.,
+            )
+            .unwrap_err();
+        assert_eq!(err.status, Status::Limit);
+        assert!(calls > 0);
+        assert!(c.work <= Limits::DEFAULT_WORK_BUDGET);
+        assert!(c.try_bitmap().is_none());
+        assert_eq!(c.take().unwrap_err().status, Status::Limit);
+    }
+
+    #[test]
+    fn paint_cancellation_errors_and_validation() {
+        // Cancellation triggers row-by-row on an 8x8 canvas.
+        let polls = Cell::new(0u32);
+        let cancel = || {
+            let next = polls.get() + 1;
+            polls.set(next);
+            next >= 4
+        };
+        let control = Control::with_cancel(&cancel);
+        let mut c =
+            Canvas::create_with_control(&CanvasConfig::rgba(8, 8, 0), Some(&control)).unwrap();
+        let mut calls = 0u32;
+        let err = c
+            .paint(
+                &mut |_, _, _| {
+                    calls += 1;
+                    Ok(PaintSample {
+                        components: [0., 0., 1., 0.],
+                        shape: 1.,
+                        opacity: 1.,
+                    })
+                },
+                ID,
+                1.,
+            )
+            .unwrap_err();
+        assert_eq!(err.status, Status::Cancelled);
+        assert!(calls <= 64);
+        assert_eq!(c.take().unwrap_err().status, Status::Cancelled);
+
+        // Sampler errors and invalid output fields poison the canvas on first sample.
+        for (mode, expected) in [
+            (2u32, Status::Cancelled),
+            (3, Status::Io),
+            (4, Status::Argument),
+            (5, Status::Argument),
+            (6, Status::Argument),
+        ] {
+            let mut c = rgba_canvas(1);
+            let mut calls = 0u32;
+            let err = c
+                .paint(
+                    &mut |_, _, _| {
+                        calls += 1;
+                        match mode {
+                            2 => Err(Error::cancelled()),
+                            3 => Err(Error::io("simulated io error")),
+                            4 => Ok(PaintSample {
+                                components: [f64::NAN, 0., 1., 0.],
+                                shape: 1.,
+                                opacity: 1.,
+                            }),
+                            5 => Ok(PaintSample {
+                                components: [0., 0., 1., 0.],
+                                shape: 2.,
+                                opacity: 1.,
+                            }),
+                            _ => Ok(PaintSample {
+                                components: [0., 0., 1., 0.],
+                                shape: 1.,
+                                opacity: f64::INFINITY,
+                            }),
+                        }
+                    },
+                    ID,
+                    1.,
+                )
+                .unwrap_err();
+            assert_eq!(err.status, expected);
+            assert_eq!(calls, 1);
+            assert!(c.try_bitmap().is_none());
+            assert_eq!(c.take().unwrap_err().status, expected);
+        }
+
+        // Invalid alpha / transform reject without sampling; singular matrix is a no-op.
+        for (matrix, alpha, expect_ok) in [
+            (ID, f64::NAN, false),
+            (ID, -1., false),
+            (ID, 1.5, false),
+            ([f64::INFINITY, 0., 0., 1., 0., 0.], 1., false),
+            ([1e8, 0., 0., 1., 0., 0.], 1., false),
+            ([1., 0., 0., 0., 0., 0.], 1., true),
+        ] {
+            let mut c = rgba_canvas(1);
+            let mut calls = 0u32;
+            let res = c.paint(
+                &mut |_, _, _| {
+                    calls += 1;
+                    Ok(PaintSample {
+                        components: [0., 0., 1., 0.],
+                        shape: 1.,
+                        opacity: 1.,
+                    })
+                },
+                matrix,
+                alpha,
+            );
+            assert_eq!(calls, 0);
+            if expect_ok {
+                res.unwrap();
+                assert!(c.try_bitmap().is_some());
+            } else {
+                assert_eq!(res.unwrap_err().status, Status::Argument);
+                assert!(c.try_bitmap().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn paint_compositing_knockout_ais_gray_and_group_recovery() {
+        // Knockout x CMYK/RGB x AIS x zero/half alpha x soft mask (test_paint_source.c).
+        for cmyk in [false, true] {
+            for ais in [false, true] {
+                for zero in [false, true] {
+                    for mask in [false, true] {
+                        let mut c = rgba_canvas(1);
+                        let space_flag = if cmyk { GROUP_CMYK } else { GROUP_RGB };
+                        c.begin_group(
+                            1.,
+                            BlendMode::Normal,
+                            GROUP_ISOLATED | GROUP_KNOCKOUT | space_flag,
+                        )
+                        .unwrap();
+                        c.draw_path(
+                            &rect(0., 0., 1., 1.),
+                            ID,
+                            &DrawStyle {
+                                fill: 0xff00_00ff,
+                                ..DrawStyle::default()
+                            },
+                        )
+                        .unwrap();
+                        c.set_alpha_source(if ais { ALPHA_CONSTANT_SHAPE } else { 0 })
+                            .unwrap();
+                        if mask {
+                            c.set_soft_mask(Some(vec![128])).unwrap();
+                        }
+                        let mut seen_space = 0u32;
+                        let mut calls = 0u32;
+                        c.paint(
+                            &mut |_, _, space| {
+                                calls += 1;
+                                seen_space = space;
+                                Ok(PaintSample {
+                                    components: [0., 0., 1., 0.],
+                                    shape: 1.,
+                                    opacity: 1.,
+                                })
+                            },
+                            ID,
+                            if zero { 0. } else { 0.5 },
+                        )
+                        .unwrap();
+                        if zero && ais {
+                            assert_eq!(calls, 0);
+                        } else {
+                            assert_eq!(seen_space, space_flag);
+                        }
+                        c.end_layer(true).unwrap();
+                        let px = c.bitmap().pixel_rgba(0, 0).unwrap();
+                        if ais {
+                            assert_eq!(px[3], 255);
+                        } else {
+                            let want = if zero {
+                                0u8
+                            } else if mask {
+                                64
+                            } else {
+                                128
+                            };
+                            assert!(px[3].abs_diff(want) <= 1, "{px:?} != alpha {want}");
+                        }
+                    }
+                }
+            }
+        }
+
+        // Grayscale 1-channel root canvas receives blue -> luminance byte 29.
+        let mut c = Canvas::create(&CanvasConfig {
+            width: 1,
+            height: 1,
+            channels: 1,
+            background: 0,
+            mask_budget: 0,
+        })
+        .unwrap();
+        c.paint(
+            &mut |_, _, _| {
+                Ok(PaintSample {
+                    components: [0., 0., 1., 0.],
+                    shape: 1.,
+                    opacity: 1.,
+                })
+            },
+            ID,
+            1.,
+        )
+        .unwrap();
+        assert_eq!(c.bitmap().pixels[0], 29);
+
+        // Zero-shape sample leaves transparent pixel untouched.
+        let mut c = rgba_canvas(1);
+        c.paint(
+            &mut |_, _, _| {
+                Ok(PaintSample {
+                    components: [0., 0., 1., 0.],
+                    shape: 0.,
+                    opacity: 1.,
+                })
+            },
+            ID,
+            1.,
+        )
+        .unwrap();
+        assert_eq!(c.bitmap().pixel_rgba(0, 0).unwrap()[3], 0);
+
+        // Unwind after a paint failure inside a group releases layer and soft-mask storage
+        // while keeping the sticky failure on take().
+        let mut c = rgba_canvas(8);
+        let base_mem = c.memory_size();
+        c.begin_group(1., BlendMode::Normal, GROUP_ISOLATED)
+            .unwrap();
+        c.set_soft_mask(Some(vec![128; 64])).unwrap();
+        assert!(c.layer_bytes > 0 && c.mask_bytes == 64);
+        c.work = Limits::DEFAULT_WORK_BUDGET;
+        assert_eq!(
+            c.paint(
+                &mut |_, _, _| Ok(PaintSample {
+                    components: [1., 0., 0., 0.],
+                    shape: 1.,
+                    opacity: 1.,
+                }),
+                ID,
+                1.,
+            )
+            .unwrap_err()
+            .status,
+            Status::Limit
+        );
+        assert_eq!(c.end_layer(false).unwrap_err().status, Status::Limit);
+        assert_eq!(c.layer_bytes, 0);
+        assert_eq!(c.mask_bytes, 0);
+        assert_eq!(c.memory_size(), base_mem);
+        assert_eq!(c.take().unwrap_err().status, Status::Limit);
+
+        // Healthy discard recovers full pre-group state and allows subsequent draws.
+        let mut c = rgba_canvas(4);
+        c.fill_rect(0., 0., 4., 4., 0x1020_30ff).unwrap();
+        let before_mem = c.memory_size();
+        c.begin_group(1., BlendMode::Normal, GROUP_ISOLATED)
+            .unwrap();
+        c.set_soft_mask(Some(vec![200; 16])).unwrap();
+        c.paint(
+            &mut |_, _, _| {
+                Ok(PaintSample {
+                    components: [1., 1., 1., 0.],
+                    shape: 1.,
+                    opacity: 1.,
+                })
+            },
+            ID,
+            1.,
+        )
+        .unwrap();
+        c.end_layer(false).unwrap();
+        assert_eq!(c.memory_size(), before_mem);
+        assert_eq!(c.bitmap().pixel_rgba(0, 0), Some([0x10, 0x20, 0x30, 0xff]));
+        c.paint(
+            &mut |_, _, _| {
+                Ok(PaintSample {
+                    components: [0., 1., 0., 0.],
+                    shape: 1.,
+                    opacity: 1.,
+                })
+            },
+            ID,
+            1.,
+        )
+        .unwrap();
+        assert_eq!(c.take().unwrap().pixel_rgba(0, 0), Some([0, 255, 0, 255]));
     }
 }

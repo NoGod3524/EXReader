@@ -313,7 +313,10 @@ mod canvas;
 mod display;
 mod raster;
 mod sink;
-pub use canvas::{ALPHA_CONSTANT_SHAPE, ALPHA_IMAGE_SHAPE, Canvas, GROUP_CMYK, GROUP_RGB};
+pub use canvas::{
+    ALPHA_CONSTANT_SHAPE, ALPHA_IMAGE_SHAPE, Canvas, GROUP_CMYK, GROUP_GRAY, GROUP_RGB,
+    GROUP_WHOLE_BUFFER,
+};
 pub use sink::{DrawSink, DrawSinkEx, DrawState, PaintSample, PaintSource};
 
 /// Composite straight RGB source over straight RGBA destination with ISO 32000 blend mode.
