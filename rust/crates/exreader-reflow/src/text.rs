@@ -29,7 +29,6 @@ use icu_properties::{CodePointMapData, CodePointMapDataBorrowed};
 use icu_segmenter::GraphemeClusterSegmenter;
 use unicode_bidi::data_source::BidiMatchedOpeningBracket;
 use unicode_bidi::{BidiClass, BidiDataSource, BidiInfo, Level};
-use unicode_normalization::UnicodeNormalization;
 fn grapheme_indices(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut start = 0;
     GraphemeClusterSegmenter::new()
@@ -2851,7 +2850,11 @@ impl Hyphenator {
                 return Err(Error::limit("Total hyphen dictionaries exceed 32 MiB"));
             }
             if input.left_min > 64 || input.right_min > 64 {
-                return Err(Error::argument("HYPHENMIN exceeds 64"));
+                return Err(if sdk_errors {
+                    Error::limit("HYPHENMIN exceeds 64")
+                } else {
+                    Error::argument("HYPHENMIN exceeds 64")
+                });
             }
             let key = patterns::language(&input.language)?;
             if dicts.contains_key(&key) {
@@ -2987,10 +2990,11 @@ impl Hyphenator {
             ));
         }
         check_cancelled(control)?;
+        let language = patterns::language(language)?;
         if word.is_empty() {
             return Ok(Vec::new());
         }
-        let language = patterns::language(language)?;
+        let boundaries = text_analyze(word)?;
         let guard = || {
             self.provider_guard
                 .try_lock()
@@ -3002,20 +3006,23 @@ impl Hyphenator {
                 let mut bitmap = vec![0; word.len() + 1];
                 cb(&language, word, &mut bitmap, control)?;
                 if bitmap.iter().enumerate().any(|(pos, &v)| {
-                    v > 1
-                        || v == 1 && (pos == 0 || pos == word.len() || !word.is_char_boundary(pos))
+                    v > 1 || v == 1 && pos < word.len() && !word.is_char_boundary(pos)
                 }) {
                     return Err(Error::format("Invalid provider hyphenation bitmap"));
                 }
                 grapheme_indices(word)
                     .filter_map(|(point, _)| {
-                        (bitmap[point] == 1).then_some(HyphenBreak {
-                            point,
-                            start: point,
-                            end: point,
-                            before: String::new(),
-                            after: String::new(),
-                        })
+                        (point > 0
+                            && point < word.len()
+                            && bitmap[point] == 1
+                            && (boundaries[point] & BOUNDARY_GLUE) == 0)
+                            .then_some(HyphenBreak {
+                                point,
+                                start: point,
+                                end: point,
+                                before: String::new(),
+                                after: String::new(),
+                            })
                     })
                     .collect()
             }
@@ -3027,11 +3034,11 @@ impl Hyphenator {
                 let Some(d) = find_pattern_dict(dicts, &language) else {
                     return Ok(Vec::new());
                 };
-                d.query(&language, word, *case_policy, control)?
+                d.query(&language, word, &boundaries, *case_policy, control)?
             }
         };
         check_cancelled(control)?;
-        patterns::validate(word, &mut items)?;
+        patterns::validate(word, &boundaries, &mut items)?;
         Ok(items)
     }
 
@@ -3067,10 +3074,17 @@ fn find_pattern_dict<'a>(
         if let Some(d) = dicts.get(&tag) {
             return Some(d);
         }
-        if let Some((parent, _)) = tag.rsplit_once('-') {
-            tag = parent.to_owned();
-        } else {
+        let Some((parent, _)) = tag.rsplit_once('-') else {
             break;
+        };
+        // RFC 4647 lookup removes a trailing extension singleton with its subtag.
+        if parent.len() == 1 {
+            break;
+        }
+        if parent.len() >= 2 && parent.as_bytes()[parent.len() - 2] == b'-' {
+            tag = parent[..parent.len() - 2].to_owned();
+        } else {
+            tag = parent.to_owned();
         }
     }
     None

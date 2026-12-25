@@ -23,6 +23,7 @@ mod identity;
 mod plot;
 mod recovery;
 mod shape;
+mod tips;
 mod type3;
 mod type3_metrics;
 use fonts::Metrics;
@@ -101,11 +102,23 @@ pub(crate) fn extract_with_policy(
     // in a reused Form belongs to that Form, even when its bytes are the
     // same as a tag on the enclosing page.
     let mut trace = Trace {
-        review: identity::Review::new(
+        review: identity::Review::with_ascii(
             device
                 .samples
                 .iter()
                 .filter(|s| matches!(s.unicode, None | Some(BfString::Char('\u{fffd}'))))
+                .map(|s| s.code),
+            device
+                .samples
+                .iter()
+                .filter(|s| {
+                    s.unicode.as_ref().is_some_and(|u| match u {
+                        BfString::Char(c) => (' '..='~').contains(c),
+                        BfString::String(text) => {
+                            text.len() == 1 && (0x20..=0x7e).contains(&text.as_bytes()[0])
+                        }
+                    })
+                })
                 .map(|s| s.code),
         ),
         samples: device.samples.into_iter().peekable(),
@@ -124,12 +137,29 @@ pub(crate) fn extract_with_policy(
         output.glyph(sample, None, true)?;
     }
     output.flush()?;
-    if !output.plots.is_empty()
+    if (!output.plots.is_empty() || output.legacy > 0 || output.fractions > 0)
         && let Some(content) = joined.as_deref().or_else(|| page.page_stream())
     {
-        plot::recover(content, &output.plots, &mut output.text, control)?;
+        let mut ctx = plot::PlotContext {
+            plots: &output.plots,
+            hidden: &mut output.hidden,
+            legacy: output.legacy,
+            fractions: output.fractions,
+            text: &mut output.text,
+            regions: &mut output.regions,
+            mcids: &mut output.mcids,
+        };
+        plot::recover(content, &mut ctx, control)?;
     }
     output.repair_indices();
+    if !output.hidden.is_empty() {
+        plot::compose_hidden(
+            &output.hidden,
+            &mut output.text,
+            &mut output.regions,
+            &mut output.mcids,
+        )?;
+    }
     output
         .mcids
         .sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
@@ -499,6 +529,9 @@ impl Trace<'_, '_> {
                     let mcid = property
                         .and_then(|d| d.get::<f64>(b"MCID"))
                         .filter(|v| v.fract() == 0. && (0.0..=f64::from(u32::MAX)).contains(v));
+                    if mcid.is_some() {
+                        self.output.tip.reset();
+                    }
                     let first = self.output.regions.len()
                         + usize::from(self.output.pending_space.is_some());
                     self.output.marks.push(mcid.map(|v| (v as u32, first)));
@@ -519,26 +552,34 @@ impl Trace<'_, '_> {
             if next.flags == REGION_INVISIBLE
                 && font.is_some_and(|f| f.hidden_bytes)
                 && next_code == u32::from(bytes[0])
+                && let Some(mut lead) = self.samples.next()
             {
-                let mapped = match bytes {
-                    [0xef, 0xbb, 0xbf, ..] => Some(('\u{feff}', 3)),
-                    [0xe2, 0x88, 0x85, ..] => Some(('\u{2205}', 3)),
-                    [0, ..] => Some(('\u{fffd}', 1)),
-                    [176 | 215, ..] => Some((bytes[0].into(), 1)),
-                    _ => None,
-                };
-                if let Some((ch, len)) = mapped
-                    && let Some(mut lead) = self.samples.next()
-                {
-                    for _ in 1..len {
-                        self.samples.next();
-                    }
-                    lead.unicode = Some(BfString::Char(ch));
-                    self.output.glyph(lead, font, first)?;
-                    bytes = &bytes[len..];
-                    first = false;
-                    continue;
+                let byte = bytes[0];
+                lead.advance = font.map_or(lead.advance, |f| f.unnamed_advance(&lead));
+                let missing = matches!(lead.unicode, None | Some(BfString::Char('\u{fffd}')));
+                if (129..=152).contains(&byte) && lead.advance == 0. && missing {
+                    self.output.fractions += 1;
                 }
+                if (byte == 176 || byte == 215) && missing {
+                    lead.unicode = Some(BfString::Char(byte.into()));
+                } else if byte == 0 {
+                    lead.unicode = Some(BfString::Char('\u{fffd}'));
+                }
+                if byte == 0 || byte == 239 {
+                    self.output.legacy += 1;
+                }
+                let hidden_tag = (byte == 0 || byte >= 128 || byte.is_ascii_digit())
+                    .then_some(plot::HiddenTag::Byte(byte));
+                let before = self.output.regions.len();
+                self.output.glyph(lead, font, first)?;
+                if let Some(tag) = hidden_tag
+                    && self.output.regions.len() == before + 1
+                {
+                    self.output.hidden.insert(before, tag);
+                }
+                bytes = &bytes[1..];
+                first = false;
+                continue;
             }
             // The Adobe Uni* encodings reserve UTF-16 codes even for
             // characters absent from the corresponding CJK collection.
@@ -734,7 +775,11 @@ struct Projection {
     ink: std::collections::HashMap<u128, [f64; 2]>,
     fragments: Vec<(u8, TextRegion)>,
     brace: braces::Assembly,
+    tip: tips::Overlay,
     plots: Vec<usize>,
+    hidden: std::collections::HashMap<usize, plot::HiddenTag>,
+    legacy: usize,
+    fractions: usize,
     indices: Vec<usize>,
 }
 
@@ -765,6 +810,7 @@ impl Projection {
         let Some(Some((mcid, first))) = self.marks.pop() else {
             return Ok(());
         };
+        self.tip.reset();
         let deferred = self.pending_space.is_some();
         let start = if let Some(region) = self.regions.get(first) {
             region.start
@@ -826,6 +872,7 @@ impl Projection {
         }
         Ok(())
     }
+
     fn append(&mut self, s: &str, mut region: TextRegion) -> Result<()> {
         if s.len() > Limits::MAX_TEXT.saturating_sub(self.text.len())
             || self.regions.len() >= Limits::MAX_ITEMS
@@ -860,7 +907,7 @@ impl Projection {
         // A glyph discovered to be a space only by outline recovery still
         // carries its original positioning break. Explicitly mapped spaces
         // already delimit words and need no additional separator.
-        let outline_recovery = font.is_some_and(|f| f.recovered_separator(&text));
+        let outline_recovery = font.is_some_and(|f| f.recovered_separator(code, &text));
         let mut fragment = None;
         if let Some(metrics) = font {
             fragment = metrics.decode(code, &mut text);
@@ -871,6 +918,9 @@ impl Projection {
         if brace.is_none() {
             self.brace.reset();
         }
+        let tip = font
+            .filter(|_| fragment.is_none() && text == "\u{fffd}")
+            .and_then(|f| f.tip(code));
         if text.is_empty() {
             return Ok(());
         }
@@ -997,7 +1047,7 @@ impl Projection {
             ]
         } else {
             let [low, high] = font.map_or([-200., 800.], |f| {
-                if fragment.is_some() {
+                if fragment.is_some() || tip.is_some() {
                     return f.extents;
                 }
                 if f.needs_type1_bounds()
@@ -1071,7 +1121,7 @@ impl Projection {
                     && font.plot_labels
                     && self.plots.len() <= plot::MAX_MARKS
                 {
-                    self.plots.push(self.text.len());
+                    self.plots.push(self.regions.len());
                 }
                 if flags == 0 && font.index_candidate == Some(code) {
                     self.indices.push(self.regions.len());
@@ -1087,12 +1137,18 @@ impl Projection {
                 self.pending_space = Some((region, transform, spacing.render_mode));
                 return Ok(());
             }
-            if flags == 0 && font.is_none_or(|f| f.type3_quad.is_none()) {
+            if flags == 0 && tip.is_none() && font.is_none_or(|f| f.type3_quad.is_none()) {
                 cells::trim(&mut self.regions, &self.text, &text, &region);
             }
             self.append(&text, region)?;
             if let Some(piece) = brace {
                 self.brace.push(piece, &mut self.text, &mut self.regions);
+            }
+            if let Some(stroke) = tip
+                && let Some(angle) = stroke.angle(transform)
+            {
+                self.tip
+                    .push(stroke.side, angle, &mut self.text, &mut self.regions);
             }
         }
         Ok(())

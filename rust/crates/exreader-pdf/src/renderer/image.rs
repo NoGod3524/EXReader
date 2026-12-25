@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use exreader_core::bitmap::{Bitmap, PixelFormat};
-use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
+use exreader_core::error::{Control, Error, Limits, Result, Status, check_cancelled};
 use hayro_syntax::Filter;
 use hayro_syntax::object::stream::ImageDecodeParams;
 use hayro_syntax::object::{Array, Dict, Object, Stream};
@@ -22,6 +22,9 @@ use super::ccitt::{self, CcittParams};
 use super::color::{ColorSpace, EvaluatedColor, RenderingIntent, rgb_to_gray_srgb};
 use super::function::EvalBudget;
 use super::surface::{MASK_ALPHA, MASK_GRAY, PdfImageLayer, byte};
+
+/// Smallest source that a page-size preview averages before sampling.
+const PREVIEW_PIXELS: usize = 8 * 1024 * 1024;
 
 /// A decoded image ready for a drawing device.
 pub(crate) struct Decoded {
@@ -379,6 +382,34 @@ impl<'s, 'a> Source<'s, 'a> {
         Ok((samples, None, false))
     }
 
+    /// Average an image within the ordinary limits while inflating it, so a
+    /// small view neither expands nor undersamples the full grid. The choice
+    /// depends on the placement and not on the visible part of the page.
+    /// `None` keeps every source sample.
+    fn preview(
+        &self,
+        header: &Header,
+        components: usize,
+        target: &Target,
+    ) -> Result<Option<Samples<'static>>> {
+        if !target.reduce_masks
+            || target.inks
+            || !target.size.iter().all(|&v| v <= 1024.)
+            || (header.width as usize * header.height as usize) < PREVIEW_PIXELS
+            || header.bpc != Some(8)
+            || self.stream.filters().as_slice() != [Filter::FlateDecode]
+            || self.get(b"DecodeParms", b"DP").is_some()
+        {
+            return Ok(None);
+        }
+        match flate::read(self, header, components, target, None) {
+            // The row reader is stricter about padding and trailing data.
+            // Leave the verdict to the decoder used for every other view.
+            Err(error) if error.status == Status::Format => Ok(None),
+            samples => samples.map(Some),
+        }
+    }
+
     /// One bit per pixel, where `true` marks painted (unmasked) samples.
     fn stencil(&self, header: &Header) -> Result<(u32, u32, Vec<bool>)> {
         if header.bpc.is_some_and(|v| v != 1) || self.get(b"ColorSpace", b"CS").is_some() {
@@ -434,9 +465,17 @@ impl<'s, 'a> Source<'s, 'a> {
             {
                 return Err(Error::limit("PDF mask exceeds display or source limits"));
             }
-            flate::read(self, &header, 1, target)?
+            flate::read(self, &header, 1, target, None)?
         } else {
-            self.samples(&header, header.bpc, Some(1), false)?.0
+            let preview = if matte.is_none() {
+                self.preview(&header, 1, target)?
+            } else {
+                None
+            };
+            match preview {
+                Some(samples) => samples,
+                None => self.samples(&header, header.bpc, Some(1), false)?.0,
+            }
         };
         let top = f64::from((1u32 << samples.bpc) - 1);
         let map = |v: u16| byte(decode.0 + f64::from(v) / top * (decode.1 - decode.0));
@@ -697,14 +736,24 @@ pub(crate) fn decode(
         && matches!(space, Some(ColorSpace::DeviceRGB))
         && src.get(b"Mask", b"").is_none()
         && !matches!(src.get(b"SMask", b""), Some(Object::Stream(ref mask)) if mask.dict().contains_key(b"Matte"));
-    let streamed = oversized
+    let banded = oversized
         && !inline
         && header.bpc == Some(8)
-        && stream.filters().as_slice() == [Filter::FlateDecode]
+        && stream.filters().as_slice() == [Filter::FlateDecode];
+    // A soft mask replaces an explicit or color-key mask.
+    let unkeyed = src.get(b"Mask", b"").is_none() || src.get(b"SMask", b"").is_some();
+    // Direct samples are averaged first. Decode then applies to the averages.
+    let streamed =
+        banded && matches!(space, Some(ColorSpace::DeviceGray | ColorSpace::DeviceRGB)) && unkeyed;
+    // Palette colors and a color key resolve per index, before averaging. An
+    // explicit stencil keeps the full sample grid and the ordinary limit.
+    let palette = banded
         && explicit.is_none()
-        && matches!(space, Some(ColorSpace::DeviceGray | ColorSpace::DeviceRGB))
-        && src.get(b"Mask", b"").is_none();
+        && matches!(space, Some(ColorSpace::Indexed { .. }))
+        && (src.get(b"SMask", b"").is_some()
+            || !matches!(src.get(b"Mask", b""), Some(Object::Stream(_))));
     if !streamed
+        && !palette
         && !dc_only
         && !reduced_jpeg
         && (pixels * if cmyk { 8 } else { 4 } > Limits::MAX_BITMAP_BYTES
@@ -724,7 +773,28 @@ pub(crate) fn decode(
         ),
         Some(_) => return Err(bad("soft mask")),
     };
+    if palette {
+        let convert = Convert {
+            space: space.as_ref().ok_or_else(|| bad("color space"))?,
+            ranges: &[(0., 255.)],
+            top: 255.,
+            gray: target.gray,
+            intent,
+        };
+        return palette_image(&src, &header, &target, &convert, soft, budget);
+    }
     let indexed = matches!(space, Some(ColorSpace::Indexed { .. }));
+    // Matte removal needs the original, corresponding texels of both layers.
+    let preview = if !oversized
+        && !inline
+        && unkeyed
+        && matches!(space, Some(ColorSpace::DeviceRGB))
+        && !matches!(soft, Some((_, _, Some(_))))
+    {
+        src.preview(&header, 3, &target)?
+    } else {
+        None
+    };
     let (samples, own_alpha, _) = if dc_only {
         (
             dc::read(&src, &header, count.ok_or_else(|| bad("components"))?)?,
@@ -740,10 +810,13 @@ pub(crate) fn decode(
                 &header,
                 count.ok_or_else(|| bad("components"))?,
                 &target,
+                None,
             )?,
             None,
             false,
         )
+    } else if let Some(samples) = preview {
+        (samples, None, false)
     } else {
         src.samples(&header, header.bpc, count, indexed)?
     };
@@ -766,11 +839,7 @@ pub(crate) fn decode(
         _ if soft.is_some() => {}
         None => {}
         Some(Object::Array(a)) => {
-            let v = numbers(&a, "color key")?;
-            if v.len() != ranges.len() * 2 || v.iter().any(|v| v.fract() != 0.0 || *v < 0.0) {
-                return Err(bad("color key"));
-            }
-            key = Some(v);
+            key = Some(color_key(&a, ranges.len(), samples.bpc)?);
         }
         Some(Object::Stream(m)) => {
             let m = Source {
@@ -865,6 +934,79 @@ pub(crate) fn decode(
         inks,
         shaped: key.is_some(),
         scan_matrix: mask_grid,
+    }))
+}
+
+/// Inclusive sample ranges, one pair per component.
+fn color_key(a: &Array<'_>, components: usize, bpc: u32) -> Result<Vec<f64>> {
+    let v = numbers(a, "color key")?;
+    let top = f64::from((1u32 << bpc) - 1);
+    if v.len() != components * 2
+        || v.iter()
+            .any(|v| v.fract() != 0.0 || !(0.0..=top).contains(v))
+        || v.as_chunks::<2>().0.iter().any(|r| r[0] > r[1])
+    {
+        return Err(bad("color key"));
+    }
+    Ok(v)
+}
+
+/// An 8-bit Indexed image too large for a full RGBA plane. Rows are looked up
+/// and averaged in bands, so only the reduced bitmap is retained.
+fn palette_image(
+    src: &Source<'_, '_>,
+    header: &Header,
+    target: &Target,
+    convert: &Convert<'_>,
+    soft: Option<(Bitmap, bool, Option<Vec<f64>>)>,
+    budget: &mut EvalBudget<'_>,
+) -> Result<Option<Decoded>> {
+    // Matte removal needs the original, corresponding texels of both layers.
+    if matches!(soft, Some((_, _, Some(_)))) {
+        return Err(Error::limit("PDF image exceeds display or source limits"));
+    }
+    // A color key is ignored below a soft mask.
+    let key = match src.get(b"Mask", b"") {
+        _ if soft.is_some() => None,
+        None => None,
+        Some(Object::Array(a)) => Some(color_key(&a, 1, 8)?),
+        Some(_) => return Err(bad("mask")),
+    };
+    let mut palette = [[0; 4]; 256];
+    for (index, entry) in palette.iter_mut().enumerate() {
+        let color = convert.color(&[convert.value(index as u16, 0)], budget)?;
+        if color.is_none {
+            return Ok(None);
+        }
+        let [r, g, b] = color.rgb.map(byte);
+        let hidden = key
+            .as_deref()
+            .is_some_and(|k| (k[0]..=k[1]).contains(&(index as f64)));
+        *entry = [r, g, b, if hidden { 0 } else { 255 }];
+    }
+    let samples = flate::read(src, header, 1, target, Some(&palette))?;
+    let (w, h) = (samples.width, samples.height);
+    let bitmap = Bitmap::from_raw(w, h, w * 4, 4, samples.data.into_owned())?;
+    let mask = soft.map(|(bitmap, interpolate, _)| {
+        Box::new(PdfImageLayer {
+            bitmap,
+            mask: None,
+            interpolate,
+            mask_mode: 0,
+            matte: None,
+        })
+    });
+    Ok(Some(Decoded {
+        layer: PdfImageLayer {
+            bitmap,
+            mask_mode: if mask.is_some() { MASK_GRAY } else { 0 },
+            mask,
+            interpolate: header.interpolate,
+            matte: None,
+        },
+        inks: None,
+        shaped: key.is_some(),
+        scan_matrix: None,
     }))
 }
 

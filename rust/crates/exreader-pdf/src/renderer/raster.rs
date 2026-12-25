@@ -796,7 +796,7 @@ pub(crate) fn stroke_outline(
         Flatness::Chord(FLATTEN_TOLERANCE / (sx + sy).max(1.0)),
         |el| local.push(el),
     )?;
-    let mut stroke = Stroke::new(if is_hairline(matrix, style) {
+    let mut stroke = Stroke::new(if is_hairline(style) {
         1.0 / scale
     } else {
         line.width
@@ -842,10 +842,8 @@ pub(crate) fn stroke_outline(
     Ok(pen * outline)
 }
 
-fn is_hairline(matrix: [f64; 6], style: &PdfPathStyle) -> bool {
-    let [a, b, c, d, ..] = style.stroke_matrix.unwrap_or(matrix);
-    let max_scale = f64::midpoint((a + d).hypot(b - c), (a - d).hypot(b + c));
-    style.line.width == 0. || (style.stroke_matrix.is_some() && style.line.width * max_scale < 1.0)
+fn is_hairline(style: &PdfPathStyle) -> bool {
+    style.line.width == 0.0
 }
 
 /// Wu coverage for a single device hairline. Keep the endpoint phase
@@ -857,7 +855,7 @@ pub(super) fn hairline(
     matrix: [f64; 6],
     style: &PdfPathStyle,
 ) -> Option<Vec<u8>> {
-    if !is_hairline(matrix, style) || !style.dashes.is_empty() {
+    if !is_hairline(style) || !style.dashes.is_empty() {
         return None;
     }
     let [PathEl::MoveTo(a), PathEl::LineTo(b)] = path.elements() else {

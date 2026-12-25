@@ -10,7 +10,7 @@ pub(super) mod sizing;
 
 use std::sync::Arc;
 
-use exreader_core::document::{NodeKind, local_name};
+use exreader_core::document::{MAX_TREE_DEPTH, NodeKind, local_name};
 use exreader_core::error::{Control, Error, Result, check_cancelled};
 
 use crate::css::{
@@ -80,11 +80,38 @@ pub(super) struct TableGrid {
     pub(super) header_count: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowSection {
+    Header,
+    Body,
+    Footer,
+}
+
+struct RowWalkFrame {
+    next: Option<usize>,
+    section: RowSection,
+    group_node: Option<usize>,
+}
+
 impl TableGrid {
     pub(super) fn extract(builder: &FlowBuilder<'_>, table_node: usize) -> Result<Self> {
+        Self::extract_with_control(builder, table_node, None)
+    }
+
+    pub(super) fn extract_with_control(
+        builder: &FlowBuilder<'_>,
+        table_node: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        let max_nodes = builder.source.node_count();
         let mut nesting = 1usize;
         let mut ancestor = builder.source.parent(table_node);
+        let mut ancestor_steps = 0usize;
         while let Some(node) = ancestor {
+            ancestor_steps += 1;
+            if ancestor_steps > max_nodes {
+                return Err(Error::limit("Table ancestor chain exceeds document size"));
+            }
             nesting += usize::from(
                 builder.source.kind(node) == NodeKind::Table
                     || builder.source.style(node).display == CssDisplay::Table,
@@ -99,28 +126,53 @@ impl TableGrid {
         let mut body_rows: Vec<(usize, Option<usize>)> = Vec::new();
         let mut footer_rows: Vec<(usize, Option<usize>)> = Vec::new();
 
-        let mut child = builder.source.first_child(table_node);
-        while let Some(c) = child {
+        // Walk descendants iteratively in document order to locate computed
+        // `display: table-row` nodes even when wrapped inside ordinary containers,
+        // while preserving row-group (`thead` / `tbody` / `tfoot`) membership and
+        // skipping hidden/unprojected subtrees and nested tables.
+        let mut stack = vec![RowWalkFrame {
+            next: builder.source.first_child(table_node),
+            section: RowSection::Body,
+            group_node: None,
+        }];
+        let mut visited = 0usize;
+        while let Some(frame) = stack.last_mut() {
+            let Some(c) = frame.next else {
+                stack.pop();
+                continue;
+            };
+            frame.next = builder.source.next_sibling(c);
+            visited += 1;
+            if visited.trailing_zeros() >= 8 {
+                check_cancelled(control)?;
+            }
+            if visited > max_nodes {
+                return Err(Error::limit("Table structure exceeds document size"));
+            }
+            let section = frame.section;
+            let group_node = frame.group_node;
+            let is_direct_child = stack.len() == 1;
+
             let st = builder.source.style(c);
             let kind = builder.source.kind(c);
-            let tag = builder
-                .source
-                .name(c)
-                .as_deref()
-                .map_or("", local_name)
-                .to_ascii_lowercase();
-            if st.display == CssDisplay::None || tag == "object" {
-                child = builder.source.next_sibling(c);
+            let name = builder.source.name(c);
+            let local = name.as_deref().map_or("", local_name);
+            if st.display == CssDisplay::None
+                || builder.source.start(c).is_none()
+                || local.eq_ignore_ascii_case("object")
+            {
                 continue;
             }
             match st.display {
-                CssDisplay::TableColumnGroup => {
+                CssDisplay::TableColumnGroup if is_direct_child => {
                     let group_start = cols.len();
                     let mut had_col = false;
                     let mut gc = builder.source.first_child(c);
                     while let Some(col_n) = gc {
                         let cst = builder.source.style(col_n);
-                        if cst.display == CssDisplay::TableColumn {
+                        if cst.display == CssDisplay::TableColumn
+                            && builder.source.start(col_n).is_some()
+                        {
                             had_col = true;
                             let span = parse_span(builder.source.attr(col_n, "span").as_deref(), 1);
                             if cols.len().saturating_add(span) > MAX_TABLE_COLUMNS {
@@ -170,7 +222,7 @@ impl TableGrid {
                         spec.group_end = group_end;
                     }
                 }
-                CssDisplay::TableColumn => {
+                CssDisplay::TableColumn if is_direct_child => {
                     let span = parse_span(builder.source.attr(c, "span").as_deref(), 1);
                     if cols.len().saturating_add(span) > MAX_TABLE_COLUMNS {
                         return Err(Error::limit("Table exceeds 64 columns"));
@@ -186,25 +238,63 @@ impl TableGrid {
                         });
                     }
                 }
-                CssDisplay::TableHeaderGroup => {
-                    collect_section_rows(builder, c, Some(c), &mut header_rows);
+                CssDisplay::TableColumnGroup | CssDisplay::TableColumn | CssDisplay::Table => {}
+                CssDisplay::TableRow => {
+                    if header_rows.len() + body_rows.len() + footer_rows.len() >= MAX_TABLE_ROWS {
+                        return Err(Error::limit("Table exceeds 4096 rows"));
+                    }
+                    match section {
+                        RowSection::Header => header_rows.push((c, group_node)),
+                        RowSection::Body => body_rows.push((c, group_node)),
+                        RowSection::Footer => footer_rows.push((c, group_node)),
+                    }
+                    // Stop descending once a row is collected so nested tables inside
+                    // cells are never visited as part of the outer table.
                 }
-                CssDisplay::TableRowGroup => {
-                    if tag == "tfoot" {
-                        collect_section_rows(builder, c, Some(c), &mut footer_rows);
-                    } else {
-                        collect_section_rows(builder, c, Some(c), &mut body_rows);
+                CssDisplay::TableHeaderGroup => {
+                    if let Some(first) = builder.source.first_child(c) {
+                        if stack.len() >= MAX_TREE_DEPTH {
+                            return Err(Error::limit("Table nesting depth exceeded"));
+                        }
+                        stack.push(RowWalkFrame {
+                            next: Some(first),
+                            section: RowSection::Header,
+                            group_node: Some(c),
+                        });
                     }
                 }
-                CssDisplay::TableRow => {
-                    body_rows.push((c, None));
+                CssDisplay::TableRowGroup => {
+                    if let Some(first) = builder.source.first_child(c) {
+                        if stack.len() >= MAX_TREE_DEPTH {
+                            return Err(Error::limit("Table nesting depth exceeded"));
+                        }
+                        let next_section = if local.eq_ignore_ascii_case("tfoot") {
+                            RowSection::Footer
+                        } else {
+                            RowSection::Body
+                        };
+                        stack.push(RowWalkFrame {
+                            next: Some(first),
+                            section: next_section,
+                            group_node: Some(c),
+                        });
+                    }
                 }
-                _ if kind == NodeKind::Row => {
-                    body_rows.push((c, None));
+                _ => {
+                    if kind != NodeKind::Table
+                        && let Some(first) = builder.source.first_child(c)
+                    {
+                        if stack.len() >= MAX_TREE_DEPTH {
+                            return Err(Error::limit("Table nesting depth exceeded"));
+                        }
+                        stack.push(RowWalkFrame {
+                            next: Some(first),
+                            section,
+                            group_node,
+                        });
+                    }
                 }
-                _ => {}
             }
-            child = builder.source.next_sibling(c);
         }
 
         let header_count = header_rows.len();
@@ -258,6 +348,9 @@ impl TableGrid {
         let mut max_cols = cols.len();
 
         for ri in 0..nrows {
+            if ri.trailing_zeros() >= 6 {
+                check_cancelled(control)?;
+            }
             let row_node = rows[ri].node;
             let section_end = if rows[ri].group_node.is_some() {
                 rows[ri].group_end
@@ -267,17 +360,12 @@ impl TableGrid {
             let mut ci = 0usize;
             let mut cell_child = builder.source.first_child(row_node);
             while let Some(cn) = cell_child {
-                let ckind = builder.source.kind(cn);
                 let cst = builder.source.style(cn);
-                let ctag = builder
-                    .source
-                    .name(cn)
-                    .as_deref()
-                    .map_or("", local_name)
-                    .to_ascii_lowercase();
-                if cst.display != CssDisplay::None
-                    && ctag != "object"
-                    && (ckind == NodeKind::Cell || cst.display == CssDisplay::TableCell)
+                let cname = builder.source.name(cn);
+                let clocal = cname.as_deref().map_or("", local_name);
+                if cst.display == CssDisplay::TableCell
+                    && builder.source.start(cn).is_some()
+                    && !clocal.eq_ignore_ascii_case("object")
                 {
                     while slots[ri].get(ci).is_some_and(Option::is_some) {
                         ci += 1;
@@ -350,32 +438,6 @@ fn parse_span(attr: Option<&str>, default: usize) -> usize {
     attr.and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|&n| n > 0)
         .unwrap_or(default)
-}
-
-fn collect_section_rows(
-    builder: &FlowBuilder<'_>,
-    section: usize,
-    group_node: Option<usize>,
-    out: &mut Vec<(usize, Option<usize>)>,
-) {
-    let mut c = builder.source.first_child(section);
-    while let Some(n) = c {
-        let st = builder.source.style(n);
-        let kind = builder.source.kind(n);
-        let tag = builder
-            .source
-            .name(n)
-            .as_deref()
-            .map_or("", local_name)
-            .to_ascii_lowercase();
-        if st.display != CssDisplay::None
-            && tag != "object"
-            && (st.display == CssDisplay::TableRow || kind == NodeKind::Row)
-        {
-            out.push((n, group_node));
-        }
-        c = builder.source.next_sibling(n);
-    }
 }
 
 /// Laid-out content of a single cell in cell-local coordinates (origin at the cell's
@@ -678,7 +740,7 @@ fn prepare_table(
     table_st: &ComputedStyle,
     control: Option<&Control<'_>>,
 ) -> Result<Option<TableContinuation>> {
-    let grid = TableGrid::extract(builder, table_node)?;
+    let grid = TableGrid::extract_with_control(builder, table_node, control)?;
     if grid.ncols == 0 || grid.rows.is_empty() {
         return Ok(None);
     }
@@ -2005,6 +2067,10 @@ fn layout_cell_content(
         let mut blk_count = 0usize;
         let mut saw_nested_table = false;
         while let Some(c) = child {
+            if sub.contains_flow_blocks(c) {
+                child = sub.source.first_child(c);
+                continue;
+            }
             let cst = sub.source.style(c).clone();
             let ckind = sub.source.kind(c);
             let is_blk = cst.display != CssDisplay::None
@@ -2016,7 +2082,8 @@ fn layout_cell_content(
                         | CssDisplay::TableRow
                         | CssDisplay::TableHeaderGroup
                         | CssDisplay::TableRowGroup
-                ) || cst.float_side != FloatSide::None);
+                ) || ckind == NodeKind::Image
+                    || cst.float_side != FloatSide::None);
             if is_blk {
                 if !inline_batch.is_empty() {
                     let atoms = std::mem::take(&mut inline_batch);
@@ -2044,7 +2111,7 @@ fn layout_cell_content(
             } else if cst.display != CssDisplay::None {
                 sub.collect_inline_atoms(c, &mut inline_batch, control);
             }
-            child = sub.source.next_sibling(c);
+            child = sub.next_in_flow(cell.node, c);
         }
         if !inline_batch.is_empty() {
             sub.layout_inline_atoms(

@@ -178,3 +178,123 @@ fn builtin_cancellation_and_owned_result_accounting() {
     assert_eq!(result.len(), 255);
     assert!((1..256 * 1024).contains(&hyphenation_memory_size(&result)));
 }
+
+#[test]
+fn compound_minima_conflict_semantics_and_conditional_right_child() {
+    let sdk = |rules: &str, left_min: u32, right_min: u32| {
+        Hyphenator::from_sdk_patterns(
+            &[HyphenPatternInput {
+                language: "und".into(),
+                patterns: rules.into(),
+                left_min,
+                right_min,
+            }],
+            0,
+            HyphenCasePolicy::Literal,
+            None,
+        )
+        .unwrap()
+    };
+
+    // Level-0 compound cuts ignore compound minima; explicit zero stays zero.
+    let compound = sdk(
+        "LEFTHYPHENMIN 1\nRIGHTHYPHENMIN 1\nCOMPOUNDLEFTHYPHENMIN 0\nCOMPOUNDRIGHTHYPHENMIN 3\nabcd1efgh\n.ab1cd.\nNEXTLEVEL\na1 b1 c1 d1 e1 f1 g1 h1",
+        0,
+        0,
+    );
+    let pts: Vec<usize> = compound
+        .query("und", "abcdefgh", None)
+        .unwrap()
+        .into_iter()
+        .map(|b| b.point)
+        .collect();
+    assert_eq!(pts, vec![2, 4, 5, 6, 7]);
+
+    // A zero-width no-op rewrite still conflicts with a different equal-weight rewrite.
+    let conflict = sdk("a3b/=,2,0\ncaa3b/xyx=xxy,3,2", 1, 1);
+    assert_eq!(conflict.query("und", "caab", None).unwrap(), Vec::new());
+    let uncontested = sdk("a3b/=,2,0", 1, 1);
+    assert_eq!(
+        uncontested.breaks("und", "ab", None).unwrap(),
+        vec![0, 1, 0]
+    );
+
+    // Conditional compound recursion applies `before` only to the left stem,
+    // keeping the right part intact without prepending `after`.
+    let cond = sdk(
+        "LEFTHYPHENMIN 1\nRIGHTHYPHENMIN 1\nCOMPOUNDLEFTHYPHENMIN 0\nCOMPOUNDRIGHTHYPHENMIN 0\n.fmbdoaqt1ehcingp./y=yz,7,2\n.fmbdo1ay.\nNEXTLEVEL\n.eh1cingp.",
+        0,
+        0,
+    );
+    let cond_breaks = cond.query("und", "fmbdoaqtehcingp", None).unwrap();
+    assert_eq!(
+        cond_breaks,
+        vec![
+            HyphenBreak {
+                point: 5,
+                start: 5,
+                end: 5,
+                before: String::new(),
+                after: String::new(),
+            },
+            HyphenBreak {
+                point: 8,
+                start: 6,
+                end: 8,
+                before: "y".into(),
+                after: "yz".into(),
+            },
+            HyphenBreak {
+                point: 10,
+                start: 10,
+                end: 10,
+                before: String::new(),
+                after: String::new(),
+            },
+        ]
+    );
+
+    // Non-anchor literal dots do not match edge anchors, glue suppresses breaks,
+    // and multiple odd weights outside the rewrite range remain valid ordinary weights.
+    let anchored = sdk(".ab1cd.", 1, 1);
+    assert_eq!(anchored.query("und", "x.abcd.y", None).unwrap(), Vec::new());
+    let multi = sdk("a1b2c3d/x=y,3,1", 1, 1);
+    assert_eq!(
+        multi.query("und", "abcd", None).unwrap(),
+        vec![
+            HyphenBreak {
+                point: 1,
+                start: 1,
+                end: 1,
+                before: String::new(),
+                after: String::new(),
+            },
+            HyphenBreak {
+                point: 3,
+                start: 2,
+                end: 3,
+                before: "x".into(),
+                after: "y".into(),
+            },
+        ]
+    );
+    let glued = sdk("a1\u{2060}b", 1, 1);
+    assert_eq!(glued.query("und", "a\u{2060}b", None).unwrap(), Vec::new());
+
+    // Exact diagnostic offset and error message for malformed extra range fields.
+    let err = Hyphenator::from_sdk_patterns(
+        &[HyphenPatternInput {
+            language: "hu".into(),
+            patterns: "UTF-8\n.mas5száz8s3zok1ni/sz=3,1,1,14".into(),
+            left_min: 0,
+            right_min: 0,
+        }],
+        0,
+        HyphenCasePolicy::Literal,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.status, Status::Format);
+    assert!(err.message.starts_with("Pattern at byte 6:"));
+    assert!(err.message.contains("Invalid discretionary range number"));
+}

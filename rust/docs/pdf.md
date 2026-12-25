@@ -39,6 +39,19 @@ Page labels, metadata, navigation, annotations and layer views use separate proj
 
 Layer changes affect drawn content and annotation visibility. Extracted text uses a separate semantic view independent of layer toggles. A change invalidates the cached drawing view. Render work preflight counts output pixels, image pixels referenced directly by page operations and page operators. Mask and layer checks use the target dimensions. Nested form and backend-internal work are not tracked operation by operation. Cancellation is polled between source reads, while validating content streams and around the synchronous renderer.
 
+### Tiling patterns and strokes
+
+Tiling patterns (`PatternType 1`) rasterize a single clipped cell into an isolated offscreen RGBA buffer whose dimensions depend only on the pattern BBox and the linear scale of the pattern matrix (clamped to 1..=2,048 px per axis, with a 32 MiB active cell budget), then repeat and composite overlapping copies (up to 256 after trimming trailing transparent edges) through the procedural paint path. Because the cell grid depends only on the linear transform and not on translation or viewport bounds, tiled renders match full-page renders byte for byte. Subpixel strokes promote to device hairlines only on direct page bitmap draws; pattern cells, soft masks and vector targets retain exact stroke widths, and Wu hairline rasterization is restricted to opaque normal-blend strokes outside transparency groups and soft masks.
+
+### Large images
+
+An image with an edge over 8,192 samples or more than 16 Mi samples is not expanded to a full RGBA plane. Eight-bit DeviceGray and DeviceRGB images, and Indexed images with the default Decode, are inflated row by row and averaged in square blocks when FlateDecode is their only filter. A Decode array of direct samples applies to the averages. The retained grid is at most 2,048 samples on each edge, or 2,048 by 2,048 samples in area for a zoomed tile of a source above 32 Mi samples.
+
+- **Previews.** The same reduction starts at 8 Mi samples when an image is placed at up to 1,024 pixels on each axis. It covers DeviceRGB images and, independently, soft masks. The placed size decides, so a tile matches the page. Images with DecodeParms, a color key without a soft mask, an explicit stencil or `/Matte` keep every source sample, as do DeviceGray images and CMYK groups. Data that the row reader rejects is passed to the full decoder, which accepts zero padding.
+- **Palettes.** Indices are converted to RGB before averaging. A color key removes its indices from the color average and stores the visible share of each block as alpha. A soft mask replaces the color key and is reduced on its own grid.
+- **Limits.** Edges over 16,384 or more than 64 Mi samples are limit errors before inflation, except for the baseline JPEG preview. Above 32 Mi samples, only a preview of up to 1,024 pixels on each axis or a tile is available. An oversized Indexed image with an explicit stencil, `/Matte` or its own Decode is also a limit error.
+- **Validation.** In an oversized image, missing or extra rows, a wrong checksum and an invalid color key are format errors. Cancellation is polled for each source row.
+
 ## Color management
 
 The optional `icc` feature converts embedded ICCBased profiles and DeviceCMYK to sRGB with the shared `exreader_core::icc` service. Without it, ICCBased spaces use their Alternate, DeviceCMYK uses the additive device formula, and rendering intents are validated but have no effect.

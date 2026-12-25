@@ -1949,7 +1949,7 @@ impl PdfDevice for PdfCanvas<'_> {
     }
 
     fn accepts_reduced_masks(&self) -> bool {
-        true
+        self.tile_origin.is_some()
     }
 
     fn charge_work(&mut self, units: usize) -> Result<()> {
@@ -2269,9 +2269,22 @@ impl PdfDevice for PdfCanvas<'_> {
                     *value = display_coverage(style.fill, *value);
                 }
             }
+            let use_hairline = c.tile_origin.is_some()
+                && style.stroke_matrix.is_some()
+                && style.flags == DRAW_STROKE
+                && style.line.width == 0.0
+                && style.dashes.is_empty()
+                && inks.is_none()
+                && style.stroke & 255 == 255
+                && c.bitmap.channels == 4
+                && c.state.blend == PdfBlendMode::Normal
+                && c.allows_text_mask()
+                && c.state.alpha_source & ALPHA_CONSTANT_SHAPE == 0;
             let stroke = outline
                 .map(|p| {
-                    raster::hairline(r, path, matrix, style)
+                    use_hairline
+                        .then(|| raster::hairline(r, path, matrix, style))
+                        .flatten()
                         .map_or_else(|| raster::fill_stroke(r, &p, PdfFillRule::NonZero), Ok)
                 })
                 .transpose()?;
@@ -2410,6 +2423,9 @@ impl PdfDevice for PdfCanvas<'_> {
                     let mut p = Element::default();
                     for (dx, dy) in SAMPLES {
                         let (u, v) = apply_matrix(inv, f64::from(x) + dx, f64::from(y) + dy);
+                        if !(u.is_finite() && v.is_finite()) {
+                            return Err(Error::limit("Paint source sample exceeds precision"));
+                        }
                         let s = source.sample(u, v, space)?;
                         if ![s.shape, s.opacity]
                             .iter()

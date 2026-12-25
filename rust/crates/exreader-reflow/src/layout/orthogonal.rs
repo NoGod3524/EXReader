@@ -124,6 +124,7 @@ impl FlowBuilder<'_> {
                     ml: 0.,
                     mr: 0.,
                     has_open_box: false,
+                    title_seen: true,
                     inline_batch: Vec::new(),
                 });
             }

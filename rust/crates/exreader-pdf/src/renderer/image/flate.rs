@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Read a Flate image in bands. Keep two predictor rows and one output row
 //! of sums, including for a partial last row or column.
-use super::{Header, Result, Samples, Source, Target, bad, check_cancelled, reduction::Bands};
+use super::reduction::{Bands, Palette};
+use super::{Header, Result, Samples, Source, Target, bad, check_cancelled};
 use flate2::{Decompress, FlushDecompress, Status};
 use hayro_syntax::object::Dict;
 
@@ -35,8 +36,12 @@ impl Input<'_> {
     fn finish(&mut self) -> Result<()> {
         let mut tail = [0u8; 2];
         let count = self.fill(&mut tail)?;
+        // Writers may count the end-of-line before `endstream` in /Length.
+        let rest = &self.bytes[self.decoder.total_in() as usize..];
         if !self.complete
-            || self.decoder.total_in() != self.bytes.len() as u64
+            || !rest
+                .iter()
+                .all(|v| matches!(v, 0 | b'\t' | b'\n' | 12 | b'\r' | b' '))
             || !(count == 0 || count == 1 && tail[0] == b'\n')
         {
             return Err(bad("Flate sample length"));
@@ -94,10 +99,11 @@ pub(super) fn read(
     header: &Header,
     components: usize,
     target: &Target,
+    palette: Option<&Palette>,
 ) -> Result<Samples<'static>> {
     let width = header.width as usize;
     let height = header.height as usize;
-    let mut bands = Bands::new(header, components, target)?;
+    let mut bands = Bands::new(header, components, target, palette)?;
     let params = src.last_params();
     let get = |name: &[u8], default: u32| parameter(params.as_ref(), name, default);
     let predictor = get(b"Predictor", 1)?;
@@ -162,6 +168,8 @@ mod tests {
             input.finish().is_ok()
         };
         assert!(valid(&data));
+        assert!(valid(&[data.as_slice(), b"\r\n"].concat()));
+        assert!(!valid(&[data.as_slice(), b"\nx"].concat()));
         assert!(!valid(&data[..data.len() - 1]));
         *data.last_mut().unwrap() ^= 1;
         assert!(!valid(&data));

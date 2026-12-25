@@ -86,7 +86,7 @@ pub(super) fn read(
     let transform = transform(src)?;
     check_cancelled(src.control)?;
     validate(&bytes, header, transform)?;
-    let mut bands = Bands::new(header, 3, target)?;
+    let mut bands = Bands::new(header, 3, target, None)?;
     let stride = header.width as usize * 3;
     let opts = DecoderOptions::default()
         .set_max_width(header.width as usize)

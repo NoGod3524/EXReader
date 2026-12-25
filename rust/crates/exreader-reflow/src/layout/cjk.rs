@@ -56,65 +56,207 @@ fn vertical_trim(items: &[PlacedGlyphItem], i: usize, font: Option<&FontSet>) ->
     (leading + trailing, leading)
 }
 
+fn cjk(cp: u32) -> bool {
+    matches!(cp, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2ee5f |
+      0x2f800..=0x2fa1f | 0x30000..=0x3347f | 0x3001..=0x303f | 0xfe10..=0xfe1f |
+      0xfe30..=0xfe4f | 0xff00..=0xffef | 0x2018..=0x201d | 0x2026 | 0x2014 | 0x2015 | 0xb7)
+}
+
+/// Han text selects East Asian spacing for its whole paragraph.
+pub(super) fn paragraph(items: &[PlacedGlyphItem]) -> bool {
+    items.iter().any(|it| {
+        matches!(it.glyph.codepoint,
+            0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3347f)
+    })
+}
+
 pub(super) fn gap(left: &PlacedGlyphItem, right: &PlacedGlyphItem) -> bool {
-    let cjk = |g: &Glyph| {
-        g.flags & (GLYPH_COMBINED | GLYPH_HIDDEN) == 0
-            && (matches!(g.codepoint,0x3040..=0x30ff | 0x3400..=0x9fff|0xac00..=0xd7af|0xf900..=0xfaff|0x20000..=0x323af)
-                || punctuation(g.codepoint))
-    };
     let (a, b) = (&left.glyph, &right.glyph);
-    cjk(a)
-        && cjk(b)
+    (a.flags | b.flags) & (GLYPH_COMBINED | GLYPH_HIDDEN) == 0
+        && cjk(a.codepoint)
+        && cjk(b.codepoint)
         && a.bidi_level == b.bidi_level
         && hyphen::separate(left, right)
         && !(punctuation(a.codepoint) && punctuation(b.codepoint))
 }
 
-/// Accumulate the least possible width of the candidate line. A final
-/// punctuation run shares one em, but an internal run keeps half an em
-/// per mark. This also bounds the work for very long punctuation runs.
+/// Accumulates the edge and adjacency trims of a vertical candidate line.
 #[derive(Default)]
 pub(super) struct Measure {
     room: f32,
-    tail: usize,
 }
 impl Measure {
     pub(super) fn push(&mut self, items: &[PlacedGlyphItem], font: Option<&FontSet>) -> f32 {
         let i = items.len() - 1;
-        let item = &items[i];
-        let g = &item.glyph;
-        if g.flags & GLYPH_VERTICAL != 0 {
+        if items[i].glyph.flags & GLYPH_VERTICAL != 0 {
             if i <= 1 {
                 self.room = vertical_trim(items, 0, font).0;
             } else {
                 self.room += vertical_trim(items, i - 1, font).0;
             }
-            return self.room;
         }
-        if !eligible(g, font) {
-            self.tail = 0;
-            return self.room;
+        self.room
+    }
+}
+
+fn opening(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x2018
+            | 0x201c
+            | 0x3008
+            | 0x300a
+            | 0x300c
+            | 0x300e
+            | 0x3010
+            | 0x3014
+            | 0x3016
+            | 0x3018
+            | 0x301a
+            | 0xff08
+            | 0xff3b
+            | 0xff5b
+            | 0xff5f
+    )
+}
+
+// Space above half an em which a mark can still give up. Curly quotes and
+// dashes also occur in Latin text and require a face with CJK punctuation.
+fn room(g: &Glyph, advance: f32, font: Option<&FontSet>) -> f32 {
+    if g.flags & (GLYPH_COMBINED | GLYPH_HIDDEN) != 0
+        || !punctuation(g.codepoint)
+        || g.size <= 0.
+        || advance > g.size + 0.01
+        || advance < g.size * 0.5 - 0.01
+        || (g.codepoint < 0x3000 && !font.is_some_and(|f| f.has_glyph(g.font_index, 0x3002)))
+    {
+        return 0.;
+    }
+    (advance - g.size * 0.5).max(0.)
+}
+
+fn adjacent(left: &PlacedGlyphItem, right: &PlacedGlyphItem, font: Option<&FontSet>) -> bool {
+    eligible(&left.glyph, font)
+        && eligible(&right.glyph, font)
+        && !right.mandatory_break
+        && left.glyph.bidi_level == right.glyph.bidi_level
+        && hyphen::separate(left, right)
+}
+
+// The final run of marks shares a single em.
+fn terminal_run(items: &[PlacedGlyphItem], end: usize, font: Option<&FontSet>) -> usize {
+    let mut tail = end;
+    while tail > 0
+        && eligible(&items[tail - 1].glyph, font)
+        && (tail == end
+            || (adjacent(&items[tail - 1], &items[tail], font)
+                && items[tail].glyph.size.to_bits() == items[tail - 1].glyph.size.to_bits()))
+    {
+        tail -= 1;
+    }
+    tail
+}
+
+// Trim adjacent and edge marks, then take any remaining excess over `limit`
+// from the marks in reading order. Returns the width of the line.
+fn arrange(
+    items: &[PlacedGlyphItem],
+    font: Option<&FontSet>,
+    limit: Option<f32>,
+    mut output: Option<&mut [PlacedGlyphItem]>,
+) -> f32 {
+    let visible = |it: &PlacedGlyphItem| it.glyph.flags & GLYPH_HIDDEN == 0;
+    let first = items.iter().position(visible).unwrap_or(items.len());
+    let end = items.iter().rposition(visible).map_or(first, |i| i + 1);
+    let tail = terminal_run(items, end, font).max(first);
+    let mut width = 0.;
+    let mut spare = 0.;
+    for (i, it) in items.iter().enumerate() {
+        let g = &it.glyph;
+        let mut advance = g.advance;
+        if items
+            .get(i + 1)
+            .is_some_and(|next| adjacent(it, next, font))
+        {
+            advance -= room(g, advance, font);
         }
-        let join = i > 0
-            && self.tail > 0
-            && items[i - 1].glyph.bidi_level == g.bidi_level
-            && hyphen::separate(&items[i - 1], item);
-        if join {
-            if i == 1 && !items[0].no_end {
-                self.room += items[0].glyph.size * 0.5;
+        if i == first && opening(g.codepoint) {
+            let take = room(g, advance, font);
+            advance -= take;
+            if let Some(out) = output.as_deref_mut() {
+                out[i].glyph.offset_x -= take;
             }
-            self.tail += 1;
-        } else {
-            self.tail = 1;
         }
-        if i > 0 || item.no_end {
-            self.room += g.size * 0.5;
+        if i >= tail && i < end && end - tail > 1 {
+            advance = g.size / (end - tail) as f32;
         }
-        if self.tail < 2 && i > 0 {
-            self.room - g.size * 0.5
-        } else {
-            self.room + self.tail.saturating_sub(2) as f32 * g.size * 0.5
+        width += advance + it.kern;
+        if i > first && i < tail {
+            spare += room(g, advance, font);
         }
+        if let Some(out) = output.as_deref_mut() {
+            out[i].glyph.advance = advance;
+        }
+    }
+    if let Some(limit) = limit
+        && width > limit
+    {
+        let mut shrink = spare.min(width - limit);
+        width -= shrink;
+        if let Some(out) = output
+            && first < tail
+        {
+            for it in &mut out[first + 1..tail] {
+                let take = shrink.min(room(&it.glyph, it.glyph.advance, font));
+                it.glyph.advance -= take;
+                shrink -= take;
+            }
+        }
+    }
+    width
+}
+
+/// Decides whether a horizontal candidate line may hold its last item.
+#[derive(Default)]
+pub(super) struct Fit {
+    /// The candidate ends in a pooled run, so another mark adds no width.
+    pooled: bool,
+}
+impl Fit {
+    pub(super) fn accepts(
+        &mut self,
+        items: &[PlacedGlyphItem],
+        font: Option<&FontSet>,
+        available: f32,
+        east_asian: bool,
+    ) -> bool {
+        let n = items.len();
+        let run = items.len() - terminal_run(items, n, font);
+        if self.pooled && run > 2 {
+            return true;
+        }
+        self.pooled = false;
+        if arrange(items, font, None, None) <= available + 0.001 {
+            self.pooled = run > 1;
+            return true;
+        }
+        if n < 2 || !east_asian {
+            return false;
+        }
+        // Keep the existing line if its gaps can absorb the remaining space
+        // without exceeding 8% of an em each. Otherwise compress the marks.
+        let previous = &items[..n - 1];
+        let mut gaps = 0;
+        let mut cap = f32::INFINITY;
+        for pair in previous.windows(2).filter(|w| gap(&w[0], &w[1])) {
+            cap = cap.min(0.08 * pair[0].glyph.size.min(pair[1].glyph.size));
+            gaps += 1;
+        }
+        if gaps > 0 && available - arrange(previous, font, None, None) <= cap * gaps as f32 + 0.001
+        {
+            return false;
+        }
+        arrange(items, font, Some(available), None) <= available + 0.001
     }
 }
 
@@ -122,8 +264,12 @@ pub(super) fn finish(
     items: &[PlacedGlyphItem],
     font: Option<&FontSet>,
     limit: f32,
+    east_asian: bool,
 ) -> Option<Vec<PlacedGlyphItem>> {
-    if !items.iter().any(|it| eligible(&it.glyph, font)) {
+    if !items
+        .iter()
+        .any(|it| room(&it.glyph, it.glyph.advance, font) > 0.)
+    {
         return None;
     }
     let mut result = items.to_vec();
@@ -133,55 +279,8 @@ pub(super) fn finish(
             it.glyph.advance -= trim;
             it.glyph.offset_y += leading;
         }
-        return Some(result);
-    }
-    let end = items
-        .iter()
-        .rposition(|it| it.glyph.flags & GLYPH_HIDDEN == 0)?
-        + 1;
-    let mut tail = end;
-    while tail > 0 {
-        let g = &items[tail - 1].glyph;
-        if !eligible(g, font)
-            || (tail < end
-                && (items[tail].glyph.bidi_level != g.bidi_level
-                    || !hyphen::separate(&items[tail - 1], &items[tail])
-                    || items[tail].glyph.size.to_bits() != g.size.to_bits()))
-        {
-            break;
-        }
-        tail -= 1;
-    }
-    let mut room = 0.;
-    let mut width = 0.;
-    for (i, it) in result.iter_mut().enumerate() {
-        let g = &mut it.glyph;
-        if eligible(g, font) {
-            let adjacent = items.get(i + 1).is_some_and(|next| {
-                eligible(&next.glyph, font)
-                    && g.bidi_level == next.glyph.bidi_level
-                    && hyphen::separate(&items[i], next)
-            });
-            if i >= tail && end - tail > 1 {
-                g.advance = g.size / (end - tail) as f32;
-            } else if adjacent || (i == 0 && it.no_end) {
-                g.advance = g.size * 0.5;
-                if !adjacent {
-                    g.offset_x -= g.advance;
-                }
-            } else if i > 0 && i < tail {
-                room += g.advance * 0.5;
-            }
-        }
-        width += g.advance + it.kern;
-    }
-    if room > 0. && width > limit {
-        let fraction = ((width - limit) / room).min(1.);
-        for it in result.iter_mut().take(tail).skip(1) {
-            if eligible(&it.glyph, font) {
-                it.glyph.advance *= 1. - fraction * 0.5;
-            }
-        }
+    } else {
+        arrange(items, font, east_asian.then_some(limit), Some(&mut result));
     }
     Some(result)
 }

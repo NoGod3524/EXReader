@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::sync::Arc;
 
+use exreader_core::bitmap::Bitmap;
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use exreader_core::viewport::apply_matrix;
 use hayro_interpret::font::Glyph;
@@ -42,8 +43,8 @@ use super::shading::PdfShading;
 use super::surface::{
     ALPHA_CONSTANT_SHAPE, ALPHA_IMAGE_SHAPE, DRAW_FILL, DRAW_STROKE, GROUP_CMYK, GROUP_GRAY,
     GROUP_ISOLATED, GROUP_KNOCKOUT, GROUP_RGB, IDENTITY, PdfBlendMode, PdfCanvas, PdfCanvasConfig,
-    PdfDevice, PdfDrawState, PdfFillRule, PdfLineCap, PdfLineJoin, PdfPathStroke, PdfPathStyle,
-    byte, cmyk_to_rgb, convert_space,
+    PdfDevice, PdfDrawState, PdfFillRule, PdfLineCap, PdfLineJoin, PdfPaintSample, PdfPaintSource,
+    PdfPathStroke, PdfPathStyle, byte, cmyk_to_rgb, convert_space,
 };
 use crate::text::fonts::Metrics;
 
@@ -147,6 +148,7 @@ pub(crate) fn interpret_page(
         form_depth: 0,
         type3_depth: 0,
         pattern_depth: 0,
+        active_tile_bytes: 0,
         op_count: 0,
         control: options.control,
         font_checks: &mut font_checks,
@@ -504,6 +506,7 @@ struct SharedEnv<'a, 'doc> {
     form_depth: usize,
     type3_depth: usize,
     pattern_depth: usize,
+    active_tile_bytes: usize,
     op_count: usize,
     control: Option<&'a Control<'a>>,
     font_checks: &'a mut HashMap<ObjectIdentifier, Result<()>>,
@@ -1854,16 +1857,28 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
     /// Paint a user-space path. Devices receive device coordinates, so the
     /// element does not depend on later changes of the CTM.
     fn paint_path(&mut self, path: &BezPath, flags: u32, rule: PdfFillRule) -> Result<()> {
-        if let Some((style, inks)) = self.current_path_style(flags, rule)? {
+        if let Some((mut style, inks)) = self.current_path_style(flags, rule)? {
             let [a, b, c, d, ..] = self.state.ctm;
             if flags & DRAW_STROKE != 0 && a * d - b * c == 0. {
                 return Err(Error::argument("Singular PDF stroke transform"));
             }
             if self.annotation_pen {
-                let mut style = style;
                 style.stroke_matrix = None;
                 self.device.path(path, self.state.ctm, &style, inks)?;
             } else {
+                // Keep thin rules legible on the display bitmap. Only use a device
+                // hairline when even the widest direction of the transformed pen is
+                // subpixel. Leave text outlines, dash lengths, pattern cells and
+                // vector sinks alone.
+                if self.device.raster_text()
+                    && style.flags & DRAW_STROKE != 0
+                    && style.line.width > 0.0
+                {
+                    let max_scale = f64::midpoint((a + d).hypot(b - c), (a - d).hypot(b + c));
+                    if style.line.width * max_scale < 1.0 {
+                        style.line.width = 0.0;
+                    }
+                }
                 let path = Affine::new(self.state.ctm) * path;
                 self.device.path(&path, IDENTITY, &style, inks)?;
             }
@@ -2060,11 +2075,50 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                     self.device.paint(&mut sampler, pat_ctm, alpha)
                 }
                 1 => {
-                    // Tiling pattern.
+                    // Tiling pattern: rasterize one clipped cell in pattern space and
+                    // sample repetitions through the device's procedural paint path.
                     let s =
                         stream.ok_or_else(|| Error::format("Tiling pattern must be a stream"))?;
-                    let paint_type = dict.get::<i32>(b"PaintType").unwrap_or(1);
+                    if pat_ctm.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+                        return Err(Error::limit("PDF pattern transform exceeds budget"));
+                    }
+                    if pat_ctm[0] * pat_ctm[3] - pat_ctm[1] * pat_ctm[2] == 0.0 {
+                        return Ok(());
+                    }
+                    let base_cs = if is_stroke {
+                        match &self.state.stroke_cs {
+                            ColorSpace::Pattern { base } => base.as_deref(),
+                            _ => None,
+                        }
+                    } else {
+                        match &self.state.fill_cs {
+                            ColorSpace::Pattern { base } => base.as_deref(),
+                            _ => None,
+                        }
+                    };
+                    let paint_type = dict
+                        .get::<i32>(b"PaintType")
+                        .ok_or_else(|| Error::format("Missing tiling pattern PaintType"))?;
+                    let expected_paint_type = if base_cs.is_some() { 2 } else { 1 };
+                    if paint_type != expected_paint_type {
+                        return Err(Error::format("Invalid tiling pattern PaintType"));
+                    }
+                    if let Some(tiling_obj) = dict.get::<Object<'_>>(b"TilingType")
+                        && !matches!(tiling_obj, Object::Null(_))
+                    {
+                        let Object::Number(n) = tiling_obj else {
+                            return Err(Error::format("Invalid tiling pattern TilingType"));
+                        };
+                        let v = n.as_f64();
+                        if !v.is_finite() || v.fract() != 0.0 || !matches!(v as i64, 1..=3) {
+                            return Err(Error::format("Invalid tiling pattern TilingType"));
+                        }
+                    }
                     let bbox = parse_required_rect(dict, b"BBox")?;
+                    let tile_x = bbox[0];
+                    let tile_y = bbox[1];
+                    let tile_w = bbox[2] - bbox[0];
+                    let tile_h = bbox[3] - bbox[1];
                     let xstep = dict
                         .get::<f64>(b"XStep")
                         .filter(|v| v.is_finite() && *v != 0.0)
@@ -2075,112 +2129,155 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                         .filter(|v| v.is_finite() && *v != 0.0)
                         .ok_or_else(|| Error::format("Invalid tiling pattern YStep"))?
                         .abs();
+                    if tile_w == 0.0 || tile_h == 0.0 {
+                        return Ok(());
+                    }
                     let pat_res = dict
                         .get::<Dict<'doc>>(b"Resources")
                         .unwrap_or_else(|| resources.clone());
-                    let data = decode_content_stream(s, false, self.env.control)?;
-                    let Some(inv) = super::surface::inverse_matrix(pat_ctm)? else {
-                        return Ok(());
-                    };
-                    let mut dev_bbox = (Affine::new(clip_mat) * &clip_path).bounding_box();
-                    if let Some((w, h)) = self.device.extent()? {
-                        dev_bbox =
-                            dev_bbox.intersect(Rect::new(0.0, 0.0, f64::from(w), f64::from(h)));
-                        if dev_bbox.width() <= 0.0 || dev_bbox.height() <= 0.0 {
+                    let tint = if let Some(cs) = base_cs {
+                        let comps = if is_stroke {
+                            &self.state.stroke_color
+                        } else {
+                            &self.state.fill_color
+                        };
+                        let eval = cs.eval(comps, self.state.rendering_intent, self.env.budget)?;
+                        if eval.is_none {
                             return Ok(());
                         }
+                        Some(eval.rgb)
+                    } else {
+                        None
+                    };
+                    let nx_f = (tile_w / xstep).ceil();
+                    let ny_f = (tile_h / ystep).ceil();
+                    if !nx_f.is_finite() || !ny_f.is_finite() {
+                        return Err(Error::limit("PDF tiling pattern overlap exceeds 256 cells"));
                     }
-                    let corners = [
-                        (dev_bbox.x0, dev_bbox.y0),
-                        (dev_bbox.x1, dev_bbox.y0),
-                        (dev_bbox.x0, dev_bbox.y1),
-                        (dev_bbox.x1, dev_bbox.y1),
-                    ]
-                    .map(|(x, y)| apply_matrix(inv, x, y));
-                    let min_x = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-                    let max_x = corners
-                        .iter()
-                        .map(|p| p.0)
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    let min_y = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-                    let max_y = corners
-                        .iter()
-                        .map(|p| p.1)
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    let ix0 = ((min_x - bbox[2]) / xstep).floor() as i64;
-                    let ix1 = ((max_x - bbox[0]) / xstep).ceil() as i64;
-                    let iy0 = ((min_y - bbox[3]) / ystep).floor() as i64;
-                    let iy1 = ((max_y - bbox[1]) / ystep).ceil() as i64;
-                    let cell_count = (ix1 - ix0 + 1).max(0) as u64 * (iy1 - iy0 + 1).max(0) as u64;
-                    if cell_count > 65_536 {
-                        return Err(Error::limit("Tiling pattern cell count exceeds limit"));
+                    let cell_w = (tile_w * pat_ctm[0].hypot(pat_ctm[1]))
+                        .ceil()
+                        .clamp(1.0, 2048.0) as u32;
+                    let cell_h = (tile_h * pat_ctm[2].hypot(pat_ctm[3]))
+                        .ceil()
+                        .clamp(1.0, 2048.0) as u32;
+                    let cell_bytes = (cell_w as usize)
+                        .saturating_mul(cell_h as usize)
+                        .saturating_mul(4);
+                    if cell_bytes.saturating_add(self.env.active_tile_bytes) > 32 * 1024 * 1024 {
+                        return Err(Error::limit("PDF tiling pattern cell budget exceeded"));
                     }
-                    let uncolored = paint_type == 2;
-                    let mut base_state = GState::initial(pat_ctm);
-                    if uncolored {
-                        let base_cs = if is_stroke {
-                            match &self.state.stroke_cs {
-                                ColorSpace::Pattern { base: Some(b) } => (**b).clone(),
-                                _ => ColorSpace::DeviceGray,
+                    self.device.charge_work(cell_bytes)?;
+                    let data = decode_content_stream(s, false, self.env.control)?;
+                    self.device.charge_work(data.len())?;
+                    let sx = f64::from(cell_w) / tile_w;
+                    let sy = f64::from(cell_h) / tile_h;
+                    let local = [sx, 0.0, 0.0, sy, -tile_x * sx, -tile_y * sy];
+                    if local.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+                        return Err(Error::limit("PDF tiling cell transform exceeds budget"));
+                    }
+                    let mut cell_canvas = PdfCanvas::create(
+                        &PdfCanvasConfig {
+                            width: cell_w,
+                            height: cell_h,
+                            channels: 4,
+                            background: 0,
+                            mask_budget: self.device.mask_budget(),
+                            layer_budget: self.device.layer_budget(),
+                            work_budget: 0,
+                        },
+                        self.env.control,
+                    )?;
+                    cell_canvas.begin_group(1.0, PdfBlendMode::Normal, GROUP_ISOLATED)?;
+                    self.env.active_tile_bytes += cell_bytes;
+                    let cell_res = {
+                        let mut sub = StreamRunner::new(
+                            &mut cell_canvas,
+                            self.env,
+                            local,
+                            local,
+                            GroupSpace::Rgb,
+                            paint_type == 2,
+                            None,
+                        );
+                        let r = sub.execute(&data, &pat_res, false);
+                        let u = sub.unwind_all(r.is_ok());
+                        r.and(u)
+                    };
+                    self.env.active_tile_bytes -= cell_bytes;
+                    let end_res = cell_canvas.end_layer(cell_res.is_ok());
+                    cell_res?;
+                    end_res?;
+                    let work_spent = cell_canvas.work_used();
+                    let cell = cell_canvas.take()?;
+                    self.device.charge_work(work_spent)?;
+
+                    let sparse = nx_f * ny_f >= 8.0 && nx_f * ny_f <= 256.0 && cell_bytes <= 65_536;
+                    let (nx, ny, live_nx, live_ny) = if nx_f * ny_f > 256.0 || sparse {
+                        let mut vis_w = 0u32;
+                        let mut vis_h = 0u32;
+                        for y in 0..cell.height {
+                            let row = &cell.pixels[y as usize * cell.stride as usize..];
+                            for x in 0..cell.width {
+                                if row[x as usize * 4 + 3] != 0 {
+                                    vis_w = vis_w.max(x + 1);
+                                    vis_h = y + 1;
+                                }
                             }
-                        } else {
-                            match &self.state.fill_cs {
-                                ColorSpace::Pattern { base: Some(b) } => (**b).clone(),
-                                _ => ColorSpace::DeviceGray,
-                            }
-                        };
-                        let base_comps = if is_stroke {
-                            self.state.stroke_color.clone()
-                        } else {
-                            self.state.fill_color.clone()
-                        };
-                        base_state.fill_cs = base_cs.clone();
-                        base_state.stroke_cs = base_cs;
-                        base_state.fill_color.clone_from(&base_comps);
-                        base_state.stroke_color = base_comps;
-                        base_state.fill_alpha = alpha;
-                        base_state.stroke_alpha = alpha;
-                        base_state.rendering_intent = self.state.rendering_intent;
-                    }
-                    let mut tile_rect = BezPath::new();
-                    tile_rect.move_to((bbox[0], bbox[1]));
-                    tile_rect.line_to((bbox[2], bbox[1]));
-                    tile_rect.line_to((bbox[2], bbox[3]));
-                    tile_rect.line_to((bbox[0], bbox[3]));
-                    tile_rect.close_path();
-                    for iy in iy0..=iy1 {
-                        for ix in ix0..=ix1 {
-                            check_cancelled(self.env.control)?;
-                            let tx = ix as f64 * xstep;
-                            let ty = iy as f64 * ystep;
-                            let tile_ctm = mul_matrix(pat_ctm, [1.0, 0.0, 0.0, 1.0, tx, ty]);
-                            self.device.state(PdfDrawState::Save)?;
-                            let cell_res = (|| -> Result<()> {
-                                self.device.clip(
-                                    &tile_rect,
-                                    tile_ctm,
-                                    PdfFillRule::NonZero,
-                                    false,
-                                )?;
-                                let mut sub = StreamRunner::new(
-                                    self.device,
-                                    self.env,
-                                    tile_ctm,
-                                    self.initial_ctm,
-                                    self.group_cs,
-                                    uncolored,
-                                    Some(base_state.clone()),
-                                );
-                                let r = sub.execute(&data, &pat_res, false);
-                                let u = sub.unwind_all(r.is_ok());
-                                r.and(u)
-                            })();
-                            let restore_res = self.device.state(PdfDrawState::Restore);
-                            cell_res?;
-                            restore_res?;
                         }
-                    }
-                    Ok(())
+                        if sparse {
+                            let nx = nx_f as u32;
+                            let ny = ny_f as u32;
+                            let lnx = contributing_copies(nx, xstep, tile_w, cell.width, vis_w);
+                            let lny = contributing_copies(ny, ystep, tile_h, cell.height, vis_h);
+                            (nx, ny, lnx, lny)
+                        } else {
+                            let mut trimmed_nx = nx_f;
+                            let mut trimmed_ny = ny_f;
+                            if vis_w > 0 && vis_h > 0 {
+                                trimmed_nx = trimmed_nx.min(
+                                    1.0 + (tile_w * f64::from(vis_w)
+                                        / f64::from(cell.width)
+                                        / xstep)
+                                        .floor(),
+                                );
+                                trimmed_ny = trimmed_ny.min(
+                                    1.0 + (tile_h * f64::from(vis_h)
+                                        / f64::from(cell.height)
+                                        / ystep)
+                                        .floor(),
+                                );
+                            }
+                            if trimmed_nx * trimmed_ny > 256.0 {
+                                return Err(Error::limit(
+                                    "PDF tiling pattern overlap exceeds 256 cells",
+                                ));
+                            }
+                            let nx = trimmed_nx as u32;
+                            let ny = trimmed_ny as u32;
+                            (nx, ny, nx, ny)
+                        }
+                    } else {
+                        let nx = nx_f as u32;
+                        let ny = ny_f as u32;
+                        (nx, ny, nx, ny)
+                    };
+                    let mut sampler = TilePaintSource {
+                        cell,
+                        x: tile_x,
+                        y: tile_y,
+                        width: tile_w,
+                        height: tile_h,
+                        dx: xstep,
+                        dy: ystep,
+                        live_nx,
+                        live_ny,
+                        tint,
+                        gray: self.group_cs == GroupSpace::Gray,
+                        cell_cost: (nx as usize).saturating_mul(ny as usize),
+                        work_units: 0,
+                    };
+                    self.device.paint(&mut sampler, pat_ctm, alpha)?;
+                    self.device.charge_work(sampler.work_units)
                 }
                 _ => Err(Error::unsupported("Unsupported PDF PatternType")),
             }
@@ -3854,6 +3951,101 @@ fn parse_optional_matrix(dict: &Dict<'_>, key: &[u8]) -> Result<[f64; 6]> {
             Ok([vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]])
         }
         Some(_) => Err(Error::format("Invalid PDF Matrix")),
+    }
+}
+
+fn contributing_copies(count: u32, step: f64, extent: f64, pixels: u32, visible: u32) -> u32 {
+    for i in 1..count {
+        let p = f64::from(i) * step;
+        if p >= extent
+            || ((p / extent * f64::from(pixels)).min(f64::from(pixels - 1)) as u32) >= visible
+        {
+            return i;
+        }
+    }
+    count
+}
+
+struct TilePaintSource {
+    cell: Bitmap,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    dx: f64,
+    dy: f64,
+    live_nx: u32,
+    live_ny: u32,
+    tint: Option<[f64; 3]>,
+    gray: bool,
+    cell_cost: usize,
+    work_units: usize,
+}
+
+impl PdfPaintSource for TilePaintSource {
+    fn sample(&mut self, x: f64, y: f64, space: u32) -> Result<PdfPaintSample> {
+        self.work_units = self.work_units.saturating_add(self.cell_cost);
+        let mut u = (x - self.x) % self.dx;
+        if u < 0.0 {
+            u += self.dx;
+        }
+        let mut v = (y - self.y) % self.dy;
+        if v < 0.0 {
+            v += self.dy;
+        }
+        let mut a = 0.0;
+        let mut rgb = [0.0; 3];
+        let cw = f64::from(self.cell.width);
+        let ch = f64::from(self.cell.height);
+        let max_ix = self.cell.width - 1;
+        let max_iy = self.cell.height - 1;
+        let stride = self.cell.stride as usize;
+        for j in 0..self.live_ny {
+            let sy = v + f64::from(j) * self.dy;
+            if sy >= self.height {
+                break;
+            }
+            let iy = ((sy / self.height * ch) as u32).min(max_iy);
+            let row = &self.cell.pixels[iy as usize * stride..];
+            for i in 0..self.live_nx {
+                let sx = u + f64::from(i) * self.dx;
+                if sx >= self.width {
+                    break;
+                }
+                let ix = ((sx / self.width * cw) as u32).min(max_ix);
+                let off = ix as usize * 4;
+                let alpha = f64::from(row[off + 3]) / 255.0;
+                for (dst, &src) in rgb.iter_mut().zip(&row[off..off + 3]) {
+                    *dst = *dst * (1.0 - alpha) + (f64::from(src) / 255.0) * alpha;
+                }
+                a = a * (1.0 - alpha) + alpha;
+            }
+        }
+        if a == 0.0 {
+            return Ok(PdfPaintSample {
+                components: [0.0; 4],
+                shape: 0.0,
+                opacity: 1.0,
+            });
+        }
+        let rgb = if let Some(tint) = self.tint {
+            tint
+        } else {
+            rgb.map(|c| (c / a).min(1.0))
+        };
+        let components = if space == GROUP_CMYK {
+            convert_space([rgb[0], rgb[1], rgb[2], 0.0], GROUP_RGB, GROUP_CMYK)
+        } else if self.gray || space == GROUP_GRAY {
+            let g = rgb_to_gray_srgb(rgb);
+            [g, g, g, 0.0]
+        } else {
+            [rgb[0], rgb[1], rgb[2], 0.0]
+        };
+        Ok(PdfPaintSample {
+            components,
+            shape: a.min(1.0),
+            opacity: 1.0,
+        })
     }
 }
 

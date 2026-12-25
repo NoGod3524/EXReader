@@ -66,7 +66,9 @@ impl FlowBuilder<'_> {
     ) -> Result<()> {
         let cap = self.block_capacity();
         let inline = available.min(self.content_h);
-        let (w, h, res, placeholder) = self.measure_image_box(node, cap, inline, st);
+        let size = self.image_size(node, st, true, inline, cap, cap);
+        let (w, h) = size.physical(true);
+        let (res, placeholder) = (size.resource, size.placeholder);
         let rl = self.writing_mode == WritingMode::VerticalRl;
         let [mt, mr, mb, ml] = st.margin.map(|v| v.max(0.0));
         let extent = w + ml + mr;
@@ -171,15 +173,11 @@ impl FlowBuilder<'_> {
                 st.width = CssLength::Px(w);
             }
             st.max_width = CssLength::Auto;
-            let (w, h, res, placeholder) = self.measure_image_box(
-                node,
-                max_w,
-                (self.block_capacity() - mt - pt - pb - mb).max(1.0),
-                &st,
-            );
-            width = Some(w);
-            height = h;
-            image_data = Some((res, placeholder));
+            let room = (self.block_capacity() - mt - pt - pb - mb).max(1.0);
+            let size = self.image_size(node, &st, false, max_w, room, room);
+            width = Some(size.inline);
+            height = size.block;
+            image_data = Some((size.resource, size.placeholder));
         }
         let (min_width, max_width) = if let Some(w) = width {
             (w, w)
@@ -540,6 +538,7 @@ impl FlowBuilder<'_> {
                     ml: 0.0,
                     mr: 0.0,
                     has_open_box: false,
+                    title_seen: true,
                     inline_batch: Vec::new(),
                 });
             }

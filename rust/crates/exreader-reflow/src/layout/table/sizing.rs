@@ -37,7 +37,15 @@ pub(in crate::layout) fn measure_node_intrinsic(
 
     // Image element: fixed px width wins; percentage width falls back to intrinsic size.
     if kind == NodeKind::Image {
-        let size = measure_image_intrinsic(builder, node, st, vertical);
+        let (start, end) = if vertical { (0, 2) } else { (3, 1) };
+        let size = [start, end].into_iter().fold(
+            measure_image_intrinsic(builder, node, st, vertical),
+            |size, side| {
+                size + st.margin[side].max(0.)
+                    + st.padding[side].max(0.)
+                    + border_width(st.borders[side])
+            },
+        );
         return Ok((size, size));
     }
 
@@ -76,9 +84,13 @@ pub(in crate::layout) fn measure_node_intrinsic(
         let mut inline_batch = Vec::new();
         let mut c = builder.source.first_child(node);
         while let Some(ci) = c {
+            if builder.contains_flow_blocks(ci) {
+                c = builder.source.first_child(ci);
+                continue;
+            }
             let cst = builder.source.style(ci);
             let is_blk = cst.display != CssDisplay::None
-                && matches!(
+                && (matches!(
                     cst.display,
                     CssDisplay::Block
                         | CssDisplay::ListItem
@@ -86,7 +98,7 @@ pub(in crate::layout) fn measure_node_intrinsic(
                         | CssDisplay::TableRow
                         | CssDisplay::TableHeaderGroup
                         | CssDisplay::TableRowGroup
-                );
+                ) || builder.source.kind(ci) == NodeKind::Image);
             if is_blk {
                 if !inline_batch.is_empty() {
                     let (imin, imax) = measure_inline_atoms_intrinsic(
@@ -106,7 +118,7 @@ pub(in crate::layout) fn measure_node_intrinsic(
             } else if cst.display != CssDisplay::None {
                 builder.collect_inline_atoms(ci, &mut inline_batch, control);
             }
-            c = builder.source.next_sibling(ci);
+            c = builder.next_in_flow(node, ci);
         }
         if !inline_batch.is_empty() {
             let (imin, imax) =
@@ -138,27 +150,28 @@ pub(in crate::layout) fn measure_node_intrinsic(
     }
 }
 
+// Percentages have no basis until the columns are allocated.
 fn measure_image_intrinsic(
     builder: &FlowBuilder<'_>,
     node: usize,
     st: &ComputedStyle,
     vertical: bool,
 ) -> f32 {
-    let decl = if vertical { st.height } else { st.width };
-    if let CssLength::Px(px) = decl {
-        return px.max(0.0);
-    }
-    if let Some((_, bm)) = builder.resolve_image_for_node(node) {
-        if vertical {
-            bm.height as f32
-        } else {
-            bm.width as f32
+    let mut fixed = st.clone();
+    for length in [
+        &mut fixed.width,
+        &mut fixed.height,
+        &mut fixed.max_width,
+        &mut fixed.max_height,
+    ] {
+        if matches!(length, CssLength::Percent(_)) {
+            *length = CssLength::Auto;
         }
-    } else {
-        let (w, h, _, _) =
-            builder.measure_image_box(node, builder.content_w, builder.content_h, st);
-        if vertical { h } else { w }
     }
+    let unbounded = f32::INFINITY;
+    builder
+        .image_size(node, &fixed, vertical, unbounded, unbounded, unbounded)
+        .inline
 }
 
 fn measure_nested_table_intrinsic(

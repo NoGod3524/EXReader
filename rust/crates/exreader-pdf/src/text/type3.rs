@@ -4,6 +4,7 @@
 use super::{Array, Dict, Name, Object, Point, Stream, UntypedIter};
 use std::collections::HashMap;
 
+mod actuarial;
 mod bitmap;
 
 type Names = HashMap<u32, String>;
@@ -98,6 +99,18 @@ pub(super) fn supplement(
         None
     };
     if !roman && !math && !vector {
+        return;
+    }
+    if vector
+        && widths.len() == 1
+        && names.get(&115).is_some_and(|name| name == "D7")
+        && let Some(coverage) = super::fonts::program_coverage(dict)
+        && !coverage[115]
+        && let Some(stream) = procs.get::<Stream<'_>>(b"D7")
+        && let Ok(data) = stream.decoded_data()
+        && actuarial::matches(&data)
+    {
+        mapping.insert(115, "\u{2309}".into());
         return;
     }
     let mut letters = Vec::new();

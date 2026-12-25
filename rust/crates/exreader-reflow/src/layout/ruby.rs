@@ -4,6 +4,7 @@
 //! selectable lines, each retaining the source text and its font metrics.
 
 use super::*;
+use crate::text::{BOUNDARY_GLUE, GLYPH_GENERATED};
 
 #[derive(Default)]
 pub(super) struct Groups(HashMap<usize, Group>);
@@ -56,9 +57,22 @@ impl Groups {
                 .sum::<usize>()
     }
 
-    pub(super) fn has(&self, items: &[PlacedGlyphItem]) -> bool {
-        !self.0.is_empty() && items.iter().any(|it| self.0.contains_key(&it.glyph.start))
+    fn get(&self, it: &PlacedGlyphItem) -> Option<&Group> {
+        (it.glyph.codepoint == 0xfffc && it.image_box.is_none() && !it.mandatory_break)
+            .then(|| self.0.get(&it.glyph.start))
+            .flatten()
     }
+
+    pub(super) fn has(&self, items: &[PlacedGlyphItem]) -> bool {
+        !self.0.is_empty() && items.iter().any(|it| self.get(it).is_some())
+    }
+}
+
+fn omitted(it: &PlacedGlyphItem) -> bool {
+    it.image_box.is_some()
+        || (it.mandatory_break
+            && it.glyph.start == it.glyph.end
+            && it.glyph.flags & GLYPH_HIDDEN != 0)
 }
 
 impl FlowBuilder<'_> {
@@ -98,12 +112,12 @@ impl FlowBuilder<'_> {
         }
         let mut metrics = Metrics::default();
         let ordinary = self.row_metrics(items.iter().filter_map(|it| {
-            if let Some(group) = groups.0.get(&it.glyph.start) {
+            if let Some(group) = groups.get(it) {
                 metrics.above = metrics.above.max(group.above);
                 metrics.below = metrics.below.max(group.below);
                 None
             } else {
-                (!it.mandatory_break).then_some(it.glyph)
+                (!omitted(it)).then_some(it.glyph)
             }
         }));
         metrics.above = metrics.above.max(ordinary.baseline());
@@ -191,11 +205,23 @@ impl FlowBuilder<'_> {
             let end = items[i - 1].glyph.cluster_end;
             items.swap(start, write);
             let it = &mut items[write];
+            it.glyph.codepoint = 0xfffc;
             it.glyph.end = end;
             it.glyph.cluster_end = end;
             it.glyph.advance = group.width;
             it.glyph.line_height = group.height;
-            it.break_ok = true;
+            it.glyph.flags &= !(GLYPH_COMBINED | GLYPH_HIDDEN | GLYPH_GENERATED);
+            it.glyph.boundaries = (it.glyph.boundaries & u32::from(BOUNDARY_GLUE))
+                | u32::from(BOUNDARY_GRAPHEME | BOUNDARY_LINE);
+            it.break_ok = it.glyph.boundaries & u32::from(BOUNDARY_GLUE) == 0;
+            it.mandatory_break = false;
+            it.is_space = false;
+            it.no_start = false;
+            it.no_end = false;
+            it.provider_break = None;
+            it.changed_spelling = false;
+            it.style_hyphens = HyphensMode::None;
+            it.image_box = None;
             it.kern = 0.;
             groups.0.insert(it.glyph.start, group);
             write += 1;
@@ -233,7 +259,7 @@ impl FlowBuilder<'_> {
         while let Some((&index, tail)) = rest.split_first() {
             let it = &items[index];
             rest = tail;
-            if let Some(group) = groups.0.get(&it.glyph.start) {
+            if let Some(group) = groups.get(it) {
                 let base = self.row_metrics(group.base.iter().copied());
                 let base_pos = baseline
                     - if vertical {
@@ -253,12 +279,12 @@ impl FlowBuilder<'_> {
                     }
                 }
                 pen += group.width + gap;
-            } else if !it.mandatory_break {
+            } else if !omitted(it) {
                 let count = tail
                     .iter()
                     .take_while(|&&i| {
                         let next = &items[i];
-                        !next.mandatory_break && !groups.0.contains_key(&next.glyph.start)
+                        !omitted(next) && groups.get(next).is_none()
                     })
                     .count();
                 let run =

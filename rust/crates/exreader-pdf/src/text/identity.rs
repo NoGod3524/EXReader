@@ -18,43 +18,115 @@ mod reviewed_data;
 use exreader_core::error::{Control, Result, check_cancelled};
 use std::collections::HashMap;
 
-/// Restrict review to page CIDs with no decoded text. Keep a single page
-/// budget across fonts and nested forms, without retaining font programs.
+/// Restrict review to page CIDs with no decoded text (and printable ASCII CIDs
+/// that may need conflict verification against verified embedded outlines).
+/// Keep a single page budget across fonts and nested forms, without retaining
+/// font programs.
 #[derive(Default)]
 pub(super) struct Review {
     codes: Vec<u16>,
+    ascii_codes: Vec<u16>,
     missing_bytes: [u64; 4],
     glyphs: usize,
     points: usize,
 }
 
+/// Recovered text for an unresolved glyph: either a single scalar or a
+/// verified multi-character run (e.g., ligature or Indic conjunct).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RecoveredText {
+    Scalar(char),
+    Run(&'static str),
+}
+
+impl RecoveredText {
+    pub(super) fn to_bf_string(self) -> BfString {
+        match self {
+            Self::Scalar(ch) => BfString::Char(ch),
+            Self::Run(text) => BfString::String(text.to_owned()),
+        }
+    }
+
+    pub(super) fn into_string(self) -> String {
+        match self {
+            Self::Scalar(ch) => ch.to_string(),
+            Self::Run(text) => text.to_owned(),
+        }
+    }
+
+    pub(super) fn push_to(self, out: &mut String) {
+        match self {
+            Self::Scalar(ch) => out.push(ch),
+            Self::Run(text) => out.push_str(text),
+        }
+    }
+
+    pub(super) fn scalar(self) -> Option<char> {
+        match self {
+            Self::Scalar(ch) => Some(ch),
+            Self::Run(_) => None,
+        }
+    }
+}
+
+/// Text for an unresolved CID. `reviewed` means that its outline is in
+/// the reviewed table, independent of the glyph order of an equation font.
+#[derive(Clone, Copy)]
+pub(super) struct Recovered {
+    pub(super) text: RecoveredText,
+    pub(super) reviewed: bool,
+}
+
+pub(super) fn known_family(family: &str) -> bool {
+    equation_families::FAMILIES.binary_search(&family).is_ok()
+}
+
+fn collect_cids(values: impl Iterator<Item = u32>) -> (Vec<u16>, [u64; 4]) {
+    let mut seen = Vec::new();
+    let mut codes = Vec::new();
+    for cid in values
+        .filter_map(|n| u16::try_from(n).ok())
+        .filter(|n| *n != 0)
+    {
+        if seen.is_empty() {
+            seen.resize(1024, 0_u64);
+        }
+        let word = &mut seen[usize::from(cid) / 64];
+        let mask = 1u64 << (cid % 64);
+        if *word & mask == 0 {
+            *word |= mask;
+            codes.push(cid);
+        }
+    }
+    let mut bytes = [0; 4];
+    if !seen.is_empty() {
+        bytes.copy_from_slice(&seen[..4]);
+    }
+    (codes, bytes)
+}
+
 impl Review {
+    #[cfg(test)]
     pub(super) fn new(values: impl Iterator<Item = u32>) -> Self {
-        let mut seen = Vec::new();
-        let mut codes = Vec::new();
-        for cid in values
-            .filter_map(|n| u16::try_from(n).ok())
-            .filter(|n| *n != 0)
-        {
-            if seen.is_empty() {
-                seen.resize(1024, 0_u64);
-            }
-            let word = &mut seen[usize::from(cid) / 64];
-            let mask = 1u64 << (cid % 64);
-            if *word & mask == 0 {
-                *word |= mask;
-                codes.push(cid);
-            }
-        }
-        let mut missing_bytes = [0; 4];
-        if !seen.is_empty() {
-            missing_bytes.copy_from_slice(&seen[..4]);
-        }
+        Self::with_ascii(values, std::iter::empty())
+    }
+
+    pub(super) fn with_ascii(
+        missing: impl Iterator<Item = u32>,
+        ascii: impl Iterator<Item = u32>,
+    ) -> Self {
+        let (codes, missing_bytes) = collect_cids(missing);
+        let (ascii_codes, _) = collect_cids(ascii);
         Self {
             codes,
+            ascii_codes,
             missing_bytes,
             ..Self::default()
         }
+    }
+
+    pub(super) fn has_ascii(&self) -> bool {
+        !self.ascii_codes.is_empty()
     }
 
     pub(super) fn needs_byte(&self, code: u32) -> bool {
@@ -69,7 +141,7 @@ impl Review {
         code: u8,
         family: &str,
         control: Option<&Control<'_>>,
-    ) -> Result<Option<char>> {
+    ) -> Result<Option<RecoveredText>> {
         let Some(gid) = font
             .encoding()
             .and_then(|enc| enc.map(code))
@@ -87,7 +159,132 @@ impl Review {
         code: u8,
         family: &str,
         control: Option<&Control<'_>>,
-    ) -> Result<Option<char>> {
+    ) -> Result<Option<RecoveredText>> {
+        let shape = self.type1_shape(font, gid, control)?;
+        Ok(shape.and_then(|shape| shape.reviewed_text(u16::from(code), family)))
+    }
+
+    /// Measure the half strokes of an arrow tip font with its own encoding.
+    /// Slot zero is a valid direction, although it never denotes a CID.
+    pub(super) fn tip_strokes(
+        &mut self,
+        font: &skrifa::raw::ps::type1::Type1Font,
+        side: super::tips::Side,
+        control: Option<&Control<'_>>,
+    ) -> Result<HashMap<u32, super::tips::Stroke>> {
+        let mut strokes = HashMap::new();
+        let Some(encoding) = font.encoding() else {
+            return Ok(strokes);
+        };
+        for code in 0..=u8::MAX {
+            let slot = u32::from(code);
+            if (code != 0 && !self.needs_byte(slot)) || encoding.glyph_name(code).is_none() {
+                continue;
+            }
+            let Some(gid) = encoding.map(code).filter(|g| g.to_u32() != 0) else {
+                continue;
+            };
+            if let Some(shape) = self.type1_shape(font, gid, control)?
+                && !shape.overflow
+                && shape.advance == Some(0)
+                && shape.endpoints.len() == 1
+                && let Some(stroke) = super::tips::Stroke::measure(side, &shape.points)
+            {
+                strokes.insert(slot, stroke);
+            }
+        }
+        Ok(strokes)
+    }
+
+    fn type1_shape(
+        &mut self,
+        font: &skrifa::raw::ps::type1::Type1Font,
+        gid: GlyphId,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<Outline>> {
+        self.measure(control, || {
+            let mut shape = Outline::default();
+            shape.advance = font
+                .draw(gid, None, &mut shape)
+                .ok()
+                .flatten()
+                .and_then(integral_advance);
+            Some(shape)
+        })
+    }
+
+    /// Look up `names` in a name-keyed CFF program and keep only glyphs with
+    /// a reviewed outline and advance, or a verified source glyph index.
+    /// `width` is the declared advance of a code that no map covers.
+    /// Repeated names are ambiguous.
+    pub(super) fn type1c_symbols(
+        &mut self,
+        data: &[u8],
+        family: &str,
+        names: &HashMap<u32, &str>,
+        width: impl Fn(u32) -> Option<f64>,
+        results: &mut HashMap<u32, RecoveredText>,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let Ok(face) = CffFontRef::new_cff(data, 0, None) else {
+            return Ok(());
+        };
+        let Some(charset) = face.charset().filter(|_| !face.is_cid()) else {
+            return Ok(());
+        };
+        let wanted: std::collections::HashSet<_> = names.values().copied().collect();
+        let mut glyphs = HashMap::new();
+        for id in 1..=u32::from(u16::MAX) {
+            if id.is_multiple_of(256) {
+                check_cancelled(control)?;
+            }
+            let gid = GlyphId::new(id);
+            let Some(sid) = charset.string_id(gid) else {
+                break;
+            };
+            if let Some(name) = face.string(sid).and_then(|s| std::str::from_utf8(s).ok())
+                && wanted.contains(name)
+            {
+                glyphs
+                    .entry(name)
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(gid));
+            }
+        }
+        let equations = face.upem() == 1000 && program_family(data) == Some("Cambria");
+        for (&code, name) in names {
+            let Ok(slot) = u16::try_from(code) else {
+                continue;
+            };
+            let Some(&Some(gid)) = glyphs.get(name) else {
+                continue;
+            };
+            let Some(shape) = self.measure(control, || cff_shape(&face, gid))? else {
+                continue;
+            };
+            let recovered = shape.reviewed_text(slot, family).or_else(|| {
+                let width = width(code)?;
+                if *name == "g3" && family == "Cambria" && face.upem() == 1000 {
+                    return (shape.points.is_empty() && shape.advance == Some(220))
+                        .then_some(RecoveredText::Scalar(' '));
+                }
+                equations
+                    .then(|| indexed_equation(name, width, shape.advance?))
+                    .flatten()
+                    .map(RecoveredText::Scalar)
+            });
+            if let Some(recovered) = recovered {
+                results.insert(code, recovered);
+            }
+        }
+        Ok(())
+    }
+
+    fn measure(
+        &mut self,
+        control: Option<&Control<'_>>,
+        load: impl FnOnce() -> Option<Outline>,
+    ) -> Result<Option<Outline>> {
         if self.glyphs >= 131_072 || self.points >= 8_000_000 {
             return Ok(None);
         }
@@ -95,24 +292,17 @@ impl Review {
             check_cancelled(control)?;
         }
         self.glyphs += 1;
-        let mut shape = Outline::default();
-        shape.advance = font
-            .draw(gid, None, &mut shape)
-            .ok()
-            .flatten()
-            .filter(|width| width.fract() == 0. && (0.0..=65535.).contains(width))
-            .map(|width| width as u16);
+        let Some(shape) = load() else {
+            return Ok(None);
+        };
         self.points += shape.points.len();
-        Ok(if self.points <= 8_000_000 {
-            shape.reviewed_for(u16::from(code), family)
-        } else {
-            None
-        })
+        Ok((self.points <= 8_000_000).then_some(shape))
     }
 
     fn inspect(
         &mut self,
         profile: Option<Profile>,
+        family: &str,
         results: &mut HashMap<u32, String>,
         control: Option<&Control<'_>>,
         mut load: impl FnMut(u16) -> Option<Outline>,
@@ -131,11 +321,11 @@ impl Review {
             let Some(outline) = load(cid) else { continue };
             self.points += outline.points.len();
             if self.points <= 8_000_000
-                && let Some(scalar) = outline.reviewed(cid)
+                && let Some(found) = outline.reviewed_text(cid, family)
             {
                 results
                     .entry(u32::from(cid))
-                    .or_insert_with(|| scalar.to_string());
+                    .or_insert_with(|| found.into_string());
             }
         }
         Ok(profile)
@@ -164,11 +354,31 @@ fn lookup_reviewed(key: u64, width: u16, cid: u16) -> Option<char> {
 fn family_scalar(key: u64, width: u16, family: &str) -> Option<char> {
     let records = equation_families::SHAPES;
     let start = records.partition_point(|row| row.0 < key);
+    let mut answer = None;
+    for &(fingerprint, advance, index, scalar) in &records[start..] {
+        if fingerprint != key {
+            break;
+        }
+        if advance == width && equation_families::FAMILIES.get(usize::from(index)) == Some(&family)
+        {
+            let value = char::from_u32(scalar)?;
+            if answer.is_some_and(|previous| previous != value) {
+                return None;
+            }
+            answer = Some(value);
+        }
+    }
+    answer
+}
+
+fn family_run(key: u64, width: u16, family: &str) -> Option<&'static str> {
+    let records = equation_families::RUNS;
+    let start = records.partition_point(|row| row.0 < key);
     records[start..]
         .iter()
         .take_while(|row| row.0 == key)
         .find(|row| row.1 == width && row.2 == family)
-        .and_then(|row| char::from_u32(row.3))
+        .map(|row| row.3)
 }
 
 #[derive(Default)]
@@ -188,13 +398,18 @@ impl Outline {
         }
         self.points.push((x.floor() as i32, y.floor() as i32, tag));
     }
-    fn reviewed(&self, cid: u16) -> Option<char> {
-        lookup_reviewed(self.relative_hash()?, self.advance?, cid)
-    }
-    fn reviewed_for(&self, cid: u16, family: &str) -> Option<char> {
+    fn reviewed_text(&self, cid: u16, family: &str) -> Option<RecoveredText> {
         let key = self.relative_hash()?;
         let width = self.advance?;
-        lookup_reviewed(key, width, cid).or_else(|| family_scalar(key, width, family))
+        lookup_reviewed(key, width, cid)
+            .or_else(|| family_scalar(key, width, family))
+            .map(RecoveredText::Scalar)
+            .or_else(|| family_run(key, width, family).map(RecoveredText::Run))
+    }
+    fn verified_family_scalar(&self, family: &str) -> Option<char> {
+        let key = self.relative_hash()?;
+        let width = self.advance?;
+        family_scalar(key, width, family)
     }
     fn relative_hash(&self) -> Option<u64> {
         let &(x, y, _) = self.points.first()?;
@@ -254,15 +469,64 @@ impl PathSink for Outline {
     }
 }
 fn cff_outline(face: &CffFontRef<'_>, cid: u16) -> Option<Outline> {
-    let gid = face.charset()?.glyph_id(Sid::new(cid))?;
-    let subfont = face.subfont(face.subfont_index(gid)?, &[]).ok()?;
+    cff_shape(face, face.charset()?.glyph_id(Sid::new(cid))?)
+}
+fn cff_shape(face: &CffFontRef<'_>, gid: GlyphId) -> Option<Outline> {
+    let index = if face.is_cid() {
+        face.subfont_index(gid)?
+    } else {
+        0
+    };
+    let subfont = face.subfont(index, &[]).ok()?;
     let mut shape = Outline::default();
     shape.advance = face
         .draw(&subfont, gid, &[], None, &mut shape)
         .ok()?
-        .filter(|w| w.fract() == 0. && (0.0..=65535.).contains(w))
-        .map(|w| w as u16);
+        .and_then(integral_advance);
     Some(shape)
+}
+
+// The first Name INDEX entry of a bare CFF program, without a subset tag.
+fn program_family(data: &[u8]) -> Option<&str> {
+    let index = data.get(usize::from(*data.get(2)?)..)?;
+    let &[count_high, count_low, size, ..] = index else {
+        return None;
+    };
+    let count = usize::from(u16::from_be_bytes([count_high, count_low]));
+    let size = usize::from(size);
+    if count == 0 || !(1..=4).contains(&size) {
+        return None;
+    }
+    let offset = |i: usize| {
+        let raw = index.get(3 + i * size..3 + (i + 1) * size)?;
+        Some(raw.iter().fold(0_usize, |n, &b| n << 8 | usize::from(b)))
+    };
+    let base = 2 + (count + 1) * size;
+    family_name(index.get(base + offset(0)?..base + offset(1)?)?)
+}
+
+// A CFF conversion can preserve the original glyph index in its names, but
+// redraws the outline with cubics on a different grid. The declared and the
+// embedded advance must both agree with the source glyph of that index.
+fn indexed_equation(name: &str, width: f64, advance: u16) -> Option<char> {
+    let digits = name.strip_prefix('g')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let gid = digits.parse::<u16>().ok()?;
+    let records = equation_data::CAMBRIA;
+    let index = records.binary_search_by_key(&gid, |record| record.0).ok()?;
+    let (_, source, scalar, _) = records[index];
+    if (width - f64::from(source) * 1000. / 2048.).abs() > 0.51
+        || (f64::from(advance) - width).abs() > 1.
+    {
+        return None;
+    }
+    char::from_u32(scalar)
+}
+
+fn integral_advance(width: f32) -> Option<u16> {
+    (width.fract() == 0. && (0.0..=65535.).contains(&width)).then_some(width as u16)
 }
 
 // Profiles identify the glyph order, not merely the font family.
@@ -772,9 +1036,9 @@ impl Review {
             if let Some(shape) = load(gid).or_else(|| translated_symbol(face, gid, &load)) {
                 self.points += shape.points.len();
                 if self.points <= 8_000_000
-                    && let Some(scalar) = shape.reviewed_for(code as u16, family)
+                    && let Some(found) = shape.reviewed_text(code as u16, family)
                 {
-                    results.insert(code, scalar.to_string());
+                    results.insert(code, found.into_string());
                 }
             } else if code == 32
                 && matches!(family, "MS-Gothic+1" | "MS-Mincho+2")
@@ -794,27 +1058,31 @@ impl Review {
     pub(super) fn needs_outlines(&self, parent: &Dict<'_>) -> bool {
         // A Japanese profile checks its own two anchors and reviews only
         // the unassigned slots; do not decode or charge the same font twice.
+        // A mapped font has no such profile, only explicit replacements.
         !self.codes.is_empty()
             && parent
                 .get::<Name<'_>>(b"BaseFont")
                 .as_deref()
                 .and_then(family_name)
                 .is_some_and(|name| {
-                    !name.is_empty() && !SIGNATURES.iter().any(|s| s.matches(name, false))
+                    !name.is_empty()
+                        && (parent.contains_key(b"ToUnicode")
+                            || !SIGNATURES.iter().any(|s| s.matches(name, false)))
                 })
     }
 
     /// Verify unscaled horizontal Identity shapes before using CID-specific
     /// equation data. Only the latter is tied to a 2048-unit equation font.
     /// A partial ToUnicode map may have holes. At emission, a mapped character
-    /// (even an explicit replacement character) always wins over this table.
+    /// always wins over this table. Only a reviewed outline can resolve an
+    /// explicit replacement character. Equation indices and blank slots cannot.
     pub(super) fn recover_cids(
         &mut self,
         parent: &Dict<'_>,
         child: &Dict<'_>,
         face: &skrifa::FontRef<'_>,
         control: Option<&Control<'_>>,
-    ) -> Result<HashMap<u32, char>> {
+    ) -> Result<HashMap<u32, Recovered>> {
         use skrifa::{MetadataProvider, string::StringId};
         let mut results = HashMap::new();
         if self.codes.is_empty()
@@ -877,16 +1145,93 @@ impl Review {
                 continue;
             }
             if let Some(space) = checked_space(face, declared.unwrap_or_default(), cid, gid) {
+                let space = Recovered {
+                    text: RecoveredText::Scalar(space),
+                    reviewed: false,
+                };
                 results.insert(u32::from(cid), space);
                 continue;
             }
-            let Some(shape) = load(gid) else { continue };
+            let Some(shape) = load(gid).or_else(|| translated_symbol(face, gid, &load)) else {
+                continue;
+            };
             self.points += shape.points.len();
-            if self.points <= 8_000_000
-                && let Some(scalar) = shape
-                    .reviewed_for(cid, declared.unwrap_or_default())
-                    .or_else(|| equation(records, gid, &shape))
+            if self.points > 8_000_000 {
+                continue;
+            }
+            let known = shape.reviewed_text(cid, declared.unwrap_or_default());
+            if let Some(text) =
+                known.or_else(|| equation(records, gid, &shape).map(RecoveredText::Scalar))
             {
+                let reviewed = known.is_some();
+                results.insert(u32::from(cid), Recovered { text, reviewed });
+            }
+        }
+        Ok(results)
+    }
+
+    /// Resolve a conflicting single printable ASCII ToUnicode entry on a
+    /// horizontal Identity-H embedded TrueType CID font when the verified
+    /// family outline unambiguously names a different scalar.
+    pub(super) fn recover_conflicts(
+        &mut self,
+        parent: &Dict<'_>,
+        child: &Dict<'_>,
+        face: &skrifa::FontRef<'_>,
+        family: &str,
+        control: Option<&Control<'_>>,
+    ) -> Result<HashMap<u32, char>> {
+        let mut results = HashMap::new();
+        if self.ascii_codes.is_empty()
+            || !parent.contains_key(b"ToUnicode")
+            || parent.get::<Name<'_>>(b"Encoding").as_deref() != Some(b"Identity-H")
+            || child.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"CIDFontType2")
+            || !known_family(family)
+        {
+            return Ok(results);
+        }
+        let map = match child.get::<Object<'_>>(b"CIDToGIDMap") {
+            None if !child.contains_key(b"CIDToGIDMap") => None,
+            Some(Object::Name(name)) if name.as_ref() == b"Identity" => None,
+            Some(Object::Stream(stream)) => match stream.decoded_data() {
+                Ok(data) if data.len() <= 131_072 && data.len().is_multiple_of(2) => {
+                    Some(data.into_owned())
+                }
+                _ => return Ok(results),
+            },
+            _ => return Ok(results),
+        };
+        let Some(load) = truetype_outlines(face, true) else {
+            return Ok(results);
+        };
+        for &cid in &self.ascii_codes {
+            if self.glyphs >= 131_072 || self.points >= 8_000_000 {
+                break;
+            }
+            if self.glyphs.is_multiple_of(64) {
+                check_cancelled(control)?;
+            }
+            self.glyphs += 1;
+            let gid = if let Some(map) = &map {
+                let offset = usize::from(cid) * 2;
+                let Some(&[a, b]) = map.get(offset..offset + 2) else {
+                    continue;
+                };
+                u16::from_be_bytes([a, b])
+            } else {
+                cid
+            };
+            if gid == 0 {
+                continue;
+            }
+            let Some(shape) = load(gid).or_else(|| translated_symbol(face, gid, &load)) else {
+                continue;
+            };
+            self.points += shape.points.len();
+            if self.points > 8_000_000 {
+                continue;
+            }
+            if let Some(scalar) = shape.verified_family_scalar(family) {
                 results.insert(u32::from(cid), scalar);
             }
         }
@@ -944,7 +1289,7 @@ pub(super) fn identify(
         // outlines even without the two anchors for a Japanese ordering.
         // In that case never infer a profile or use its remaining codes.
         let profile = recognize(family, true, |cid| load(cid)?.hash());
-        review.inspect(profile, results, control, load)
+        review.inspect(profile, family, results, control, load)
     } else {
         let Some(face) = super::alternates::face(&bytes, family) else {
             return Ok(None);
@@ -955,7 +1300,7 @@ pub(super) fn identify(
         let Some(profile) = recognize(family, false, |cid| load(cid)?.hash()) else {
             return Ok(None);
         };
-        review.inspect(Some(profile), results, control, load)
+        review.inspect(Some(profile), family, results, control, load)
     }
 }
 
@@ -1040,6 +1385,103 @@ mod tests {
     }
 
     #[test]
+    fn every_family_record_resolves_only_under_its_own_guards() {
+        let records = equation_families::SHAPES;
+        for &(key, width, family, scalar) in records {
+            let family = equation_families::FAMILIES[usize::from(family)];
+            let expected = char::from_u32(scalar);
+            assert!(expected.is_some(), "{key:016x}");
+            assert_eq!(family_scalar(key, width, family), expected, "{key:016x}");
+            for other in ["", "Unlisted", &family[1..], &format!("{family}-Other")] {
+                assert_eq!(family_scalar(key, width, other), None, "{key:016x}");
+            }
+            for near in [width.wrapping_sub(1), width + 1] {
+                let listed = records.iter().any(|row| {
+                    (row.0, row.1) == (key, near)
+                        && equation_families::FAMILIES[usize::from(row.2)] == family
+                });
+                assert_eq!(family_scalar(key, near, family).is_some(), listed);
+            }
+        }
+        // One outline can denote different characters in different families.
+        let bar = 0xbfe3_8dfe_8c35_e8f8;
+        assert_eq!(family_scalar(bar, 1500, "Cambria"), Some('\u{af}'));
+        assert_eq!(family_scalar(bar, 1500, "CambriaMath"), Some('\u{23af}'));
+        assert_eq!(family_scalar(bar, 1500, "Meiryo"), None);
+    }
+
+    #[test]
+    fn every_verified_run_resolves_only_under_its_own_guards() {
+        let records = equation_families::RUNS;
+        for &(key, width, family, expected) in records {
+            assert_eq!(family_run(key, width, family), Some(expected), "{key:016x}");
+            assert_eq!(family_run(key ^ 1, width, family), None, "{key:016x}");
+            for other in ["", "Unlisted", &family[1..], &format!("{family}-Other")] {
+                assert_eq!(family_run(key, width, other), None, "{key:016x}");
+            }
+            for near in [width.wrapping_sub(1), width.wrapping_add(1)] {
+                let listed = records
+                    .iter()
+                    .any(|row| (row.0, row.1, row.2) == (key, near, family));
+                assert_eq!(family_run(key, near, family).is_some(), listed);
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_conflict_review_guards_family_deduplication_and_cancellation() {
+        assert!(known_family("Meiryo"));
+        assert!(known_family("CambriaMath"));
+        assert!(!known_family(""));
+        assert!(!known_family("Meiryo-Bold"));
+        assert!(!known_family("Unlisted"));
+
+        let review = Review::with_ascii([0, 5, 5].into_iter(), [0, 12, 12, 65536].into_iter());
+        assert_eq!(review.codes, [5]);
+        assert_eq!(review.ascii_codes, [12]);
+        assert!(review.has_ascii());
+        assert!(!Review::new([5].into_iter()).has_ascii());
+    }
+
+    #[test]
+    fn a_cid_program_uses_the_family_guard_without_a_profile() {
+        const STEP: u64 = 65599;
+        // Solve the relative fingerprint for the second of two points and
+        // the contour end, so that the outline has a listed Meiryo key.
+        let first = STEP * STEP * 5 + 1;
+        let mut rest = 0x0072_50c6_5c65_8693_u64
+            .wrapping_sub(first.wrapping_mul(STEP * STEP * 5).wrapping_mul(STEP));
+        let mut take = |unit: u64| {
+            let value = rest / unit;
+            rest %= unit;
+            value
+        };
+        let x = i32::try_from(take(STEP * STEP * 5)).unwrap();
+        let y = i32::try_from(take(STEP * 5)).unwrap();
+        let tag = u8::try_from(take(STEP)).unwrap();
+        let end = u16::try_from(take(1)).unwrap();
+        let recover = |family: &str, advance: u16| {
+            let mut review = Review::new([7].into_iter());
+            let mut recovered = HashMap::new();
+            review
+                .inspect(None, family, &mut recovered, None, |_| {
+                    Some(Outline {
+                        points: vec![(0, 0, 1), (x, y, tag)],
+                        endpoints: vec![end],
+                        advance: Some(advance),
+                        ..Outline::default()
+                    })
+                })
+                .unwrap();
+            recovered.remove(&7)
+        };
+        assert_eq!(recover("Meiryo", 2048).as_deref(), Some("\u{77e5}"));
+        assert_eq!(recover("Meiryo", 2047), None);
+        assert_eq!(recover("YuGothic-Regular", 2048), None);
+        assert_eq!(recover("Meiryo-Bold", 2048), None);
+    }
+
+    #[test]
     fn equation_requires_the_slot_advance_and_relative_contour() {
         let mut shape = Outline {
             points: vec![(0, 0, 1), (120, 40, 0), (90, -80, 1)],
@@ -1062,12 +1504,53 @@ mod tests {
     }
 
     #[test]
+    fn an_index_name_requires_the_source_glyph_and_both_advances() {
+        let &(gid, source, scalar, _) = equation_data::CAMBRIA
+            .iter()
+            .find(|row| row.0 > 9 && row.1 > 100)
+            .unwrap();
+        let width = f64::from(source) * 1000. / 2048.;
+        let advance = width.round() as u16;
+        let expected = char::from_u32(scalar);
+        assert!(expected.is_some());
+        let name = format!("g{gid}");
+        assert_eq!(indexed_equation(&name, width, advance), expected);
+        assert_eq!(indexed_equation(&name, width + 0.6, advance), None);
+        assert_eq!(indexed_equation(&name, width, advance + 2), None);
+        for other in [
+            "g",
+            "g65536",
+            "g0",
+            &format!("{gid}"),
+            &format!("{name}.alt"),
+        ] {
+            assert_eq!(indexed_equation(other, width, advance), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_program_name_must_lie_within_the_first_index() {
+        let program = b"\x01\0\x04\x01\0\x01\x01\x01\x0fABCDEF+Cambria";
+        assert_eq!(program_family(program), Some("Cambria"));
+        for size in 0..program.len() {
+            assert_eq!(program_family(&program[..size]), None);
+        }
+        assert_eq!(program_family(b"\x01\0\x04\x01\0\0"), None);
+        assert_eq!(
+            program_family(b"\x01\0\x04\x01\0\x01\x01\x05\x01Name"),
+            None
+        );
+    }
+
+    #[test]
     fn individual_review_does_not_infer_a_japanese_profile() {
         let mut review = Review::new([2146].into_iter());
         let mut recovered = HashMap::new();
         assert!(Profile::Modern.lookup(2146).is_some());
         let profile = review
-            .inspect(None, &mut recovered, None, |_| Some(Outline::default()))
+            .inspect(None, "Meiryo", &mut recovered, None, |_| {
+                Some(Outline::default())
+            })
             .unwrap();
         assert!(profile.is_none());
         assert_eq!(review.glyphs, 1);
@@ -1082,6 +1565,7 @@ mod tests {
         let control = Control::with_cancel(&|| true);
         let cancelled = review.inspect(
             Some(Profile::Legacy),
+            "MS-Gothic",
             &mut recovered,
             Some(&control),
             |_| panic!("cancelled before load"),
@@ -1090,9 +1574,13 @@ mod tests {
         assert_eq!(review.glyphs, 0);
         review.points = 8_000_000;
         review
-            .inspect(Some(Profile::Legacy), &mut recovered, None, |_| {
-                panic!("point budget exhausted")
-            })
+            .inspect(
+                Some(Profile::Legacy),
+                "MS-Gothic",
+                &mut recovered,
+                None,
+                |_| panic!("point budget exhausted"),
+            )
             .unwrap();
         assert_eq!(review.glyphs, 0);
         assert!(recovered.is_empty());

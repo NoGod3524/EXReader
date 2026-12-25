@@ -539,6 +539,17 @@ impl CssWorkspace {
 
 impl StyleSheet {
     /// Resolve styles across all nodes in `doc`.
+    ///
+    /// When `document_css` is enabled, linked `<link>` stylesheets are loaded only
+    /// when the `rel` attribute contains the exact ASCII-whitespace-separated
+    /// lowercase token `"stylesheet"` (matching the native C reader's `word_in`
+    /// check). Mixed-case or uppercase tokens (such as `"styleSheet"` or
+    /// `"STYLESHEET"`) and substring/punctuated values (such as `"notstylesheet"`
+    /// or `"alternate,stylesheet"`) are ignored, whereas whitespace-delimited token
+    /// lists such as `"alternate stylesheet"` match. This preserves native engine
+    /// parity on publications whose mixed-case stylesheet links are intentionally
+    /// not applied, while leaving `user_css`, inline `<style>`, and `@font-face`
+    /// processing unchanged.
     #[allow(clippy::too_many_arguments)]
     pub fn compute(
         doc: &Document,
@@ -632,9 +643,7 @@ impl StyleSheet {
                         0,
                     )?;
                 } else if tag.eq_ignore_ascii_case("link")
-                    && node
-                        .attribute("rel")
-                        .is_some_and(|r| r.to_ascii_lowercase().contains("stylesheet"))
+                    && node.attribute("rel").is_some_and(rel_has_stylesheet)
                     && let Some(href) = node.attribute("href")
                 {
                     let base_ch = node.chapter.unwrap_or(0);
@@ -705,7 +714,7 @@ impl StyleSheet {
                     border.width = 3.;
                 }
             }
-            apply_ua_defaults(doc, i, paragraph_spacing, &mut st);
+            apply_ua_defaults(doc, i, paragraph_spacing, work.standalone_css, &mut st);
 
             // Apply HTML dir/lang attributes before CSS cascade.
             if let Some(dir_attr) = doc.nodes()[i].attribute("dir") {
@@ -759,8 +768,15 @@ impl StyleSheet {
             matched.sort_by_key(|&(rank, _)| rank);
             let root_fs = font_size;
             let parent_fs = parent_style.font_size;
+            if !work.standalone_css {
+                // Tracking is a host preference. The SDK cascade does not
+                // take it from publications.
+                matched.retain(|(rank, decl)| rank >> 61 != 0 || decl.prop != "letter-spacing");
+            }
             for (_, decl) in &matched {
-                if decl.prop == "font-size" {
+                if decl.prop == "font-size"
+                    && (work.standalone_css || sdk_value(decl, parent_fs, parent_fs, root_fs))
+                {
                     apply_declaration(
                         &mut st,
                         parent_style,
@@ -773,7 +789,9 @@ impl StyleSheet {
                 }
             }
             for (_, decl) in &matched {
-                if decl.prop != "font-size" {
+                if decl.prop != "font-size"
+                    && (work.standalone_css || sdk_value(decl, st.font_size, parent_fs, root_fs))
+                {
                     apply_declaration(
                         &mut st,
                         parent_style,
@@ -785,32 +803,27 @@ impl StyleSheet {
                     );
                 }
             }
-            // Default paragraph spacing follows the direction of block
-            // progression. Author margins stay on their physical sides.
-            if !work.standalone_css
-                && st.writing_mode.is_vertical()
-                && matches!(doc.nodes()[i].kind, NodeKind::Paragraph | NodeKind::Heading)
-            {
+            // Default paragraph spacing and list insets follow the direction
+            // of block progression. Author values stay on physical sides.
+            if !work.standalone_css && st.writing_mode.is_vertical() {
+                let kind = doc.nodes()[i].kind;
+                let em = st.font_size;
                 let declared = |property: &str| {
+                    let shorthand = property.split('-').next();
                     matched.iter().any(|(_, decl)| {
-                        if decl.prop != property && decl.prop != "margin" {
-                            return false;
-                        }
-                        let mut count = 0;
-                        let valid = decl.value.split_ascii_whitespace().all(|token| {
-                            count += 1;
-                            margin_value(&token.to_ascii_lowercase(), st.font_size, root_fs)
-                                .is_some()
-                        });
-                        valid
-                            && if decl.prop == "margin" {
-                                (1..=4).contains(&count)
-                            } else {
-                                count == 1
-                            }
+                        (decl.prop == property || shorthand == Some(decl.prop.as_str()))
+                            && sdk_value(decl, em, parent_fs, root_fs)
                     })
                 };
-                if !declared("margin-bottom") {
+                if kind == NodeKind::List && !declared("padding-left") {
+                    st.padding[3] = 0.;
+                    if !declared("padding-top") {
+                        st.padding[0] = em;
+                    }
+                }
+                if matches!(kind, NodeKind::Paragraph | NodeKind::Heading)
+                    && !declared("margin-bottom")
+                {
                     let (side, prop) = if st.writing_mode == WritingMode::VerticalRl {
                         (3, "margin-left")
                     } else {
@@ -821,6 +834,19 @@ impl StyleSheet {
                         st.margin[side] = paragraph_spacing;
                     }
                 }
+            }
+            // A title is a block whatever its element or author display.
+            // Table parts keep their place in the grid.
+            if !work.standalone_css
+                && st.display != CssDisplay::None
+                && !matches!(doc.nodes()[i].kind, NodeKind::Row | NodeKind::Cell)
+                && title_element(
+                    doc.nodes()[i].kind,
+                    doc.nodes()[i].attribute("role"),
+                    doc.nodes()[i].attribute("class"),
+                )
+            {
+                st.display = CssDisplay::Block;
             }
             if let Some(length) = st.absolute_leading {
                 st.line_height = length / st.font_size.max(1.);
@@ -932,6 +958,14 @@ impl StyleSheet {
 pub type EmbeddedFaceStyle = (String, bool, bool);
 pub(crate) type ScopedFaceStyle = (EmbeddedFaceStyle, Option<usize>);
 
+/// Returns true when a `<link rel="...">` attribute contains the exact
+/// ASCII-whitespace-separated lowercase token `"stylesheet"`, mirroring
+/// `word_in(..., "stylesheet", 10)` in `src/style.c`.
+fn rel_has_stylesheet(rel: &str) -> bool {
+    rel.split_ascii_whitespace()
+        .any(|token| token == "stylesheet")
+}
+
 fn cascade_rank(user: bool, important: bool, inline: bool, specificity: u32, order: usize) -> u64 {
     let origin_band: u64 = match (user, important) {
         (false, false) => 0,
@@ -946,7 +980,28 @@ fn cascade_rank(user: bool, important: bool, inline: bool, specificity: u32, ord
         | (order as u64 & 0xffff_ffff)
 }
 
-fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mut ComputedStyle) {
+/// Headings, `role="heading"` and conventional title classes open a chapter.
+pub(crate) fn title_element(kind: NodeKind, role: Option<&str>, class: Option<&str>) -> bool {
+    let has = |value: Option<&str>, names: &[&str]| {
+        value.is_some_and(|v| v.split_ascii_whitespace().any(|t| names.contains(&t)))
+    };
+    kind == NodeKind::Heading
+        || has(role, &["heading"])
+        || has(
+            class,
+            &["title", "chapter-title", "chapter_title", "chaptertitle"],
+        )
+}
+
+// The SDK layout path has a deliberately small set of element defaults. The
+// standalone cascade adds conventional browser presentation for its callers.
+fn apply_ua_defaults(
+    doc: &Document,
+    idx: usize,
+    paragraph_spacing: f32,
+    standalone: bool,
+    st: &mut ComputedStyle,
+) {
     let node = &doc.nodes()[idx];
     let tag = node.html_tag(doc.format());
     if node.attribute("hidden").is_some()
@@ -980,16 +1035,24 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
         }
         NodeKind::List => {
             st.display = CssDisplay::Block;
-            st.padding[3] = st.font_size * 1.5;
-            st.margin[2] = paragraph_spacing * 0.5;
+            if standalone {
+                st.padding[3] = st.font_size * 1.5;
+                st.margin[2] = paragraph_spacing * 0.5;
+            } else {
+                st.padding[3] = st.font_size;
+            }
         }
         NodeKind::ListItem => {
             st.display = CssDisplay::ListItem;
-            st.margin[2] = paragraph_spacing * 0.25;
+            if standalone {
+                st.margin[2] = paragraph_spacing * 0.25;
+            }
         }
         NodeKind::Table => {
             st.display = CssDisplay::Table;
-            st.margin[2] = paragraph_spacing * 0.5;
+            if standalone {
+                st.margin[2] = paragraph_spacing * 0.5;
+            }
             st.valign_inherited = None;
         }
         NodeKind::Row => st.display = CssDisplay::TableRow,
@@ -1008,7 +1071,9 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
             }
             if tag == "th" {
                 st.bold = true;
-                st.text_align = TextAlign::Center;
+                if standalone {
+                    st.text_align = TextAlign::Center;
+                }
             }
             if let Some(va) = st.valign_inherited {
                 st.vertical_align = va;
@@ -1021,27 +1086,30 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
         NodeKind::Image => st.display = CssDisplay::InlineBlock,
         NodeKind::Break | NodeKind::Text => st.display = CssDisplay::Inline,
         NodeKind::Element => match tag {
-            "div" | "body" | "html" | "blockquote" | "pre" | "header" | "footer" | "main"
-            | "figure" | "figcaption" | "hr" | "nav" => {
+            "div" | "body" | "html" | "blockquote" | "pre" | "figure" | "figcaption" => {
                 st.display = CssDisplay::Block;
-                if tag == "blockquote" {
+                if standalone && tag == "blockquote" {
                     st.margin[3] = st.font_size * 1.25;
                     st.margin[2] = paragraph_spacing;
                 }
+            }
+            "header" | "footer" | "main" | "hr" | "nav" if standalone => {
+                st.display = CssDisplay::Block;
             }
             "thead" => st.display = CssDisplay::TableHeaderGroup,
             "tbody" | "tfoot" => st.display = CssDisplay::TableRowGroup,
             "col" => st.display = CssDisplay::TableColumn,
             "colgroup" => st.display = CssDisplay::TableColumnGroup,
             "b" | "strong" => st.bold = true,
-            "i" | "em" | "cite" | "dfn" => st.italic = true,
+            "i" | "em" => st.italic = true,
+            "cite" | "dfn" if standalone => st.italic = true,
             "u" | "ins" => st.underline = true,
             "s" | "del" | "strike" => st.strike = true,
-            "sup" => {
+            "sup" if standalone => {
                 st.font_size *= 0.72;
                 st.vertical_align = VerticalAlign::Super;
             }
-            "sub" => {
+            "sub" if standalone => {
                 st.font_size *= 0.72;
                 st.vertical_align = VerticalAlign::Sub;
             }
@@ -1056,7 +1124,7 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
                 }
                 st.ruby_note = true;
             }
-            "center" => {
+            "center" if standalone => {
                 st.display = CssDisplay::Block;
                 st.text_align = TextAlign::Center;
             }
@@ -1093,6 +1161,9 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
         } else if st.display == CssDisplay::TableCell || node.kind == NodeKind::Cell {
             st.vertical_align = va;
         }
+    }
+    if !standalone {
+        return;
     }
     if node
         .attribute("align")
@@ -1637,6 +1708,84 @@ fn selector_matches(doc: &Document, node_idx: usize, sel: &Selector) -> bool {
     true
 }
 
+// Length grammar of the SDK cascade: finite, non-negative, at most 10000,
+// and unitless only for zero. Percentages are returned as fractions.
+fn sdk_length(value: &str, em: f32, rem: f32) -> Option<(f32, bool)> {
+    let (number, scale, percent) = if let Some(n) = value.strip_suffix("rem") {
+        (n, rem, false)
+    } else if let Some(n) = value.strip_suffix("em") {
+        (n, em, false)
+    } else if let Some(n) = value.strip_suffix("pt") {
+        (n, 96. / 72., false)
+    } else if let Some(n) = value.strip_suffix("px") {
+        (n, 1., false)
+    } else if let Some(n) = value.strip_suffix('%') {
+        (n, 0.01, true)
+    } else {
+        (value, 0., false)
+    };
+    let raw = number.parse::<f32>().ok()?;
+    let used = raw * scale;
+    ((0. ..=10000.).contains(&raw) && used <= 10000. && (scale != 0. || raw == 0.))
+        .then_some((used, percent))
+}
+
+// An unsupported value invalidates its declaration and leaves the preceding
+// winner, or the element default, in place.
+fn sdk_value(decl: &Decl, em: f32, parent_em: f32, root: f32) -> bool {
+    let value = decl.value.trim().to_ascii_lowercase();
+    let length = |v: &str| sdk_length(v, em, root);
+    let quad = |auto: bool| {
+        let mut count = 0;
+        value.split_ascii_whitespace().all(|token| {
+            count += 1;
+            count <= 4 && ((auto && token == "auto") || length(token).is_some())
+        })
+    };
+    match decl.prop.as_str() {
+        "margin" => quad(true),
+        "padding" => quad(false),
+        // Leave excessive heights to the row limit, which reports them.
+        "height" if parse_px(&value, em, root).is_some_and(|v| v > 10000.) => true,
+        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "width" | "height"
+        | "max-width" | "max-height" => value == "auto" || length(&value).is_some(),
+        "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+            length(&value).is_some()
+        }
+        "text-indent" => {
+            value == "inherit" || length(&value).is_some_and(|(v, pct)| !pct && v <= 1024.)
+        }
+        "font-size" => {
+            value == "inherit"
+                || sdk_length(&value, parent_em, root).is_some_and(|(v, pct)| {
+                    (4. ..=256.).contains(&if pct { v * parent_em } else { v })
+                })
+        }
+        "line-height" => {
+            matches!(value.as_str(), "inherit" | "normal")
+                || value.parse::<f32>().is_ok_and(|v| (0.8..=10.).contains(&v))
+                || length(&value).is_some()
+        }
+        "font-weight" => {
+            matches!(
+                value.as_str(),
+                "inherit" | "normal" | "lighter" | "bold" | "bolder"
+            ) || value
+                .parse::<f32>()
+                .is_ok_and(|v| (100. ..=900.).contains(&v))
+        }
+        "font-style" => matches!(value.as_str(), "inherit" | "normal" | "italic" | "oblique"),
+        "display" => matches!(
+            value.as_str(),
+            "none" | "block" | "inline" | "table" | "table-row" | "table-cell"
+        ),
+        "page-break-before" | "break-before" | "page-break-after" | "break-after" => {
+            matches!(value.as_str(), "auto" | "always" | "page")
+        }
+        _ => true,
+    }
+}
+
 fn apply_declaration(
     st: &mut ComputedStyle,
     parent: &ComputedStyle,
@@ -1664,6 +1813,11 @@ fn apply_declaration(
         "font-weight" if low == "inherit" => st.bold = parent.bold,
         "font-style" if low == "inherit" => st.italic = parent.italic,
         "font-size" if low == "inherit" => st.font_size = parent.font_size,
+        "text-align" if low == "inherit" => st.text_align = parent.text_align,
+        "text-indent" if low == "inherit" => {
+            st.text_indent = parent.text_indent;
+            st.text_indent_declared = parent.text_indent_declared;
+        }
         "line-height" if low == "inherit" => {
             st.line_height = parent.line_height;
             st.absolute_leading = parent.absolute_leading;
@@ -1701,7 +1855,7 @@ fn apply_declaration(
             } else if let Some(pct) = low.strip_suffix('%') {
                 pct.parse::<f32>().ok().map(|v| v / 100.0)
             } else if let Ok(unitless) = low.parse::<f32>() {
-                (0.8..=10.0).contains(&unitless).then_some(unitless)
+                (unitless == 0. || (0.8..=10.0).contains(&unitless)).then_some(unitless)
             } else {
                 parse_px(&low, st.font_size, root_fs).map(|px| px / st.font_size.max(1.0))
             };
