@@ -20,6 +20,8 @@ improper_ctypes_definitions = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [features]
+# Matches EXR_ENABLE_ICC=ON in the root CMakeLists.txt.
+default = ["icc"]
 icc = ["exreader-core/icc", "exreader-pdf/icc", "exreader-reflow/icc"]
 native-output = ["exreader-audio/native-output"]
 

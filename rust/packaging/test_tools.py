@@ -8,6 +8,7 @@ import re
 import struct
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -87,6 +88,56 @@ class Probe(unittest.TestCase):
                 self.assertIs(windows.check_icc(enabled, "dll", "cli", None), enabled)
                 with self.assertRaises(ValueError):
                     windows.check_icc(not enabled, "dll", "cli", None)
+
+    def test_package_options(self):
+        parse = windows.options().parse_args
+        for argv, icc, name in [([], True, "exreader-1.2.3-windows-x64"),
+                                (["--icc"], True, "exreader-1.2.3-windows-x64"),
+                                (["--no-icc"], False, "exreader-1.2.3-windows-x64-noicc")]:
+            args = parse(argv)
+            self.assertIs(args.icc, icc)
+            self.assertEqual(windows.default_name("1.2.3", args.icc), name)
+            for enabled in (True, False):
+                with mock.patch.object(windows, "detect", return_value=enabled):
+                    if enabled == icc:
+                        self.assertIs(windows.check_icc(args.icc, "dll", "cli", None), icc)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Rebuild"):
+                            windows.check_icc(args.icc, "dll", "cli", None)
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            parse(["--icc", "--no-icc"])
+
+
+class Features(unittest.TestCase):
+    """Native packages default to ICC. Engine crates and the browser build do not."""
+
+    @staticmethod
+    def manifest(name):
+        return tomllib.loads((RUST / "crates" / name / "Cargo.toml").read_text("utf-8"))
+
+    def test_native_defaults(self):
+        for name in ("exreader", "exreader-abi", "exreader-cli"):
+            self.assertIn("icc", self.manifest(name)["features"]["default"])
+        cmake = (RUST.parent / "CMakeLists.txt").read_text("utf-8")
+        self.assertRegex(cmake, r"option\(EXR_ENABLE_ICC [^)]* ON\)")
+
+    def test_engine_opt_in(self):
+        for name in ("exreader-core", "exreader-pdf", "exreader-reflow"):
+            features = self.manifest(name)["features"]
+            self.assertIn("icc", features)
+            self.assertNotIn("icc", features.get("default", []))
+        wasm = self.manifest("exreader-wasm")
+        self.assertNotIn("icc", json.dumps([wasm["dependencies"], wasm.get("features", {})]))
+        self.assertNotIn("exreader", wasm["dependencies"])
+
+    def test_cli_opt_out(self):
+        """The CLI keeps every facade service and lets its own default select ICC."""
+        workspace = tomllib.loads((RUST / "Cargo.toml").read_text("utf-8"))["workspace"]
+        self.assertIs(workspace["dependencies"]["exreader"]["default-features"], False)
+        facade = self.manifest("exreader-cli")["dependencies"]["exreader"]
+        services = set(self.manifest("exreader")["features"]["default"]) - {"icc"}
+        self.assertEqual(set(facade["features"]), services)
+        self.assertNotIn("default-features", facade)
 
 
 class NativeClients(unittest.TestCase):
@@ -192,7 +243,7 @@ class Notices(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             out, calls = self.collect(temp, True, True)
             for command in calls:
-                self.assertIn("exreader-abi/icc,exreader-cli/icc", command)
+                self.assertNotIn("--no-default-features", command)
             licenses = out / "licenses"
             self.assertTrue((licenses / "default-cmyk-profile.txt").is_file())
             notice = (licenses / "LittleCMS.txt").read_text()
@@ -218,16 +269,22 @@ class Notices(unittest.TestCase):
             for file in row["notices"]:
                 self.assertIn("licenses/" + file, index)
                 self.assertTrue((licenses / file).is_file())
+            self.assertIn("Windows default build", index)
+            self.assertIn("statically links LittleCMS", index)
 
     def test_littlecms_version(self):
         for number, version in [(2200, "2.20"), (2190, "2.19"), (2131, "2.13.1"),
                                 (2080, "2.8"), (3000, "3.0")]:
             self.assertEqual(notices.littlecms_version(number), version)
 
-    def test_default_notices(self):
+    def test_notices_without_icc(self):
         with tempfile.TemporaryDirectory() as temp:
             out, calls = self.collect(temp, False, False)
-            self.assertFalse(any("--features" in command for command in calls))
+            for command in calls:
+                self.assertIn("--no-default-features", command)
+            index = (out / "THIRD_PARTY_NOTICES.txt").read_text("utf-8")
+            self.assertIn("Windows build without ICC", index)
+            self.assertNotIn("LittleCMS", index)
             self.assertFalse((out / "licenses/default-cmyk-profile.txt").exists())
             self.assertFalse((out / "sources").exists())
 

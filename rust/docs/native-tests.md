@@ -60,9 +60,19 @@ $opts = @(
     '--sqlite-include', "$deps/sqlite",
     '--sqlite-lib', "$deps/sqlite-build/sqlite3.lib"
 )
-python -B $run @opts --dll rust/target/release/exreader_abi.dll --timeout 600
+$icc = @(
+    '--icc',
+    '--lcms-include', "$deps/lcms/include",
+    '--lcms-lib', "$deps/lcms-build/exr_lcms.lib",
+    '--icc-miniz-lib', "$deps/miniz-mt/miniz.lib"
+)
+cargo build --release --locked --manifest-path rust/Cargo.toml -p exreader-abi
+python -B $run @opts @icc --dll rust/target/release/exreader_abi.dll --timeout 600
 if ($LASTEXITCODE) { throw "Native client verification failed ($LASTEXITCODE)" }
 ```
+
+The default build uses ICC, so a full run needs `@icc`. See [ICC builds](#icc-builds--icc-构建).
+默认构建启用 ICC，完整运行时须加上 `@icc`，详见 [ICC 构建](#icc-builds--icc-构建)。
 
 Omit all `--group` options for a full run. Header directories can be
 repeated. SQLite headers and the corresponding `sqlite3.lib` can also come
@@ -75,24 +85,24 @@ SQLite 也可使用配套的 `libsqlite3-sys` 内置源码头文件与构建生�
 
 ## ICC builds · ICC 构建
 
-The C reference enables ICC by default, while the Rust `icc` feature is opt-in.
-`--icc` keeps the same 164 clients and 245 scenarios. It compiles nine color
+The C reference and the Rust ABI both enable ICC by default. The runner still
+needs an explicit `--icc`, because its color clients require extra libraries.
+The option keeps the same 164 clients and 245 scenarios. It compiles nine color
 clients with `EXR_ENABLE_ICC=1`, matching the root `CMakeLists.txt`. They compute
 expected colors with a separate LittleCMS build, linked only into the test client.
+Selections without a color client run on either build without these options.
 
-原版 C 引擎默认启用 ICC，Rust 的 `icc` 功能需显式开启。`--icc` 不改变场景清单，
-其中九个颜色客户端会按根目录 `CMakeLists.txt` 的设置定义 `EXR_ENABLE_ICC=1`，
-并用仅供测试的 LittleCMS 静态库计算参考颜色。
+原版 C 引擎与 Rust ABI 均默认启用 ICC。颜色客户端需要额外的库，因此运行工具时仍须
+显式传入 `--icc`。该选项不改变场景清单，其中九个颜色客户端会按根目录
+`CMakeLists.txt` 的设置定义 `EXR_ENABLE_ICC=1`，并用仅供测试的 LittleCMS 静态库
+计算参考颜色。所选场景不含颜色客户端时，两种构建都无需这些选项。
+
+To test a build without ICC, disable the default features and omit `@icc`.
+测试不含 ICC 的构建时，关闭默认功能并省略 `@icc`。
 
 ```powershell
-cargo build --release --locked --manifest-path rust/Cargo.toml -p exreader-abi --features icc
-$icc = @(
-    '--icc',
-    '--lcms-include', "$deps/lcms/include",
-    '--lcms-lib', "$deps/lcms-build/exr_lcms.lib",
-    '--icc-miniz-lib', "$deps/miniz-mt/miniz.lib"
-)
-python -B $run @opts @icc --dll rust/target/release/exreader_abi.dll --timeout 600
+cargo build --release --locked --manifest-path rust/Cargo.toml -p exreader-abi --no-default-features --target-dir rust/target/noicc
+python -B $run @opts --dll rust/target/noicc/release/exreader_abi.dll --timeout 600
 ```
 
 - `--icc-miniz-lib` defaults to `--miniz-lib`. LittleCMS and this miniz must use

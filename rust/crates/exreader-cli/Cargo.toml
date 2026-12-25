@@ -17,13 +17,14 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
-exreader.workspace = true
+# Every command needs its service. Only color conversion is optional.
+exreader = { workspace = true, features = ["pdf", "formats", "reflow", "fixed", "library", "audio", "dictionary", "opds"] }
 exreader-library = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 
 [features]
-default = ["library"]
+default = ["library", "icc"]
 library = ["dep:exreader-library"]
 icc = ["exreader/icc"]
 

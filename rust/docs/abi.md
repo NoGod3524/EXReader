@@ -12,8 +12,10 @@ From `rust/`, run the following in an x64 MSVC developer shell.
 cargo build --locked -p exreader-abi
 cargo test --locked -p exreader-abi
 cargo clippy --locked -p exreader-abi --all-targets -- -D warnings
-python -B crates/exreader-abi/tools/verify.py
+python -B crates/exreader-abi/tools/verify.py signatures layout exports static
 ```
+
+The default `icc` feature converts colors with ICC profiles, like `EXR_ENABLE_ICC=ON` in the root `CMakeLists.txt`. It statically links LittleCMS. Add `--no-default-features` to the Cargo commands for a library without it. Both builds export the same functions. Without ICC, CMYK uses an arithmetic approximation. Running original clients needs the options in [Selecting a build](#selecting-a-build).
 
 Include the original headers from the repository's `include/` directory. The shared build produces `target/debug/exreader_abi.dll` and its import library `exreader_abi.dll.lib`. Link that import library and load the matching DLL at runtime. For a static build, define `EXR_STATIC` and link `exreader_abi.lib` with the Rust target's native system dependencies. The tested MSVC link adds `userenv.lib ws2_32.lib bcrypt.lib ntdll.lib advapi32.lib shell32.lib winmm.lib`. Each host must use one implementation for the lifetime of its objects.
 
@@ -65,13 +67,10 @@ The C++ consumer exercises cross-page search with empty and failing pages, chara
 
 `--bin` names the directory containing `exreader_abi.dll` and `exreader_abi.dll.lib`, for example a release build. The `static` mode also needs `exreader_abi.lib` there. The `signatures` and `layout` modes need no built library. Clients and temporary files go to `rust/target/abi-consumers`. Give concurrent runs separate `--out` directories, because the files in an output directory are overwritten.
 
-```powershell
-python -B crates/exreader-abi/tools/verify.py signatures layout exports consumers --bin target/release --out target/abi-release
-```
-
-A DLL built with the `icc` feature needs `--icc` for the `consumers` and `corpus` modes, together with a static LittleCMS and miniz.
+A default build uses ICC and needs `--icc` for the `consumers` and `corpus` modes, together with a static LittleCMS and miniz. These libraries serve only the test clients. Running `verify.py` without a mode includes `consumers`.
 
 ```powershell
+cargo build --release --locked -p exreader-abi
 $deps = 'path/to/dependencies'
 $icc = @(
     '--icc',
@@ -81,10 +80,17 @@ $icc = @(
     '--miniz-include', "$deps/miniz-build",
     '--miniz-lib', "$deps/miniz-mt/miniz.lib"
 )
-python -B crates/exreader-abi/tools/verify.py consumers corpus --bin path/to/icc-build --out target/abi-icc @icc
+python -B crates/exreader-abi/tools/verify.py signatures layout exports static consumers corpus --bin target/release --out target/abi-release @icc
 ```
 
-These options have the same meaning as in the [native client runner](native-tests.md#icc-builds--icc-构建). The affected clients are `canvas_cmyk` in `consumers` and `fixed_pdf`, `native_inks`, `pdf_color`, `pdf_groupcs`, `pdf_intent`, `pdf_matte` and `pdf_shading_mesh7` in `corpus`. They are compiled with `EXR_ENABLE_ICC=1` and the runtime of the supplied libraries. Every other client, fixture and argument is identical in both modes. Before compiling, the tool paints DeviceCMYK through the DLL and stops if the measured colors do not match the selected mode.
+A build without ICC omits these options.
+
+```powershell
+cargo build --release --locked -p exreader-abi --no-default-features --target-dir target/noicc
+python -B crates/exreader-abi/tools/verify.py signatures layout exports static consumers corpus --bin target/noicc/release --out target/abi-noicc
+```
+
+The ICC options have the same meaning as in the [native client runner](native-tests.md#icc-builds--icc-构建). The affected clients are `canvas_cmyk` in `consumers` and `fixed_pdf`, `native_inks`, `pdf_color`, `pdf_groupcs`, `pdf_intent`, `pdf_matte` and `pdf_shading_mesh7` in `corpus`. They are compiled with `EXR_ENABLE_ICC=1` and the runtime of the supplied libraries. Every other client, fixture and argument is identical in both modes. Before compiling, the tool paints DeviceCMYK through the DLL and stops if the measured colors do not match the selected mode.
 
 `python -B crates/exreader-abi/tools/test_verify.py` checks option handling and compile commands without a compiler or a built library.
 
@@ -118,7 +124,7 @@ Ordinary builds use the checked-in declarations. To regenerate them, install bin
 python -B crates/exreader-abi/tools/generate.py
 cargo fmt -p exreader-abi
 cargo build --locked -p exreader-abi
-python -B crates/exreader-abi/tools/verify.py
+python -B crates/exreader-abi/tools/verify.py signatures layout exports static
 ```
 
 Any additional generator arguments are passed to clang, for example repeated `-isystem` arguments for the compiler, UCRT and shared SDK include directories. Generation reads `exreader.h`, `exr/dictionary.h`, `exr/opds.h` and `exr/reflow.h`. It verifies the public symbol set and the opaque-handle list, then writes layout definitions to `raw.rs` and function pointer aliases to `contracts.rs`. Each export has a compile-time assignment to its corresponding alias. The generator groups repeated libclang diagnostics about builtin types and unresolved references. Run the independent host checks after regeneration, especially when changing target or compiler. Pointer counts and offsets use target-sized Rust types.

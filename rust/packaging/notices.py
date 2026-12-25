@@ -29,11 +29,12 @@ def littlecms_version(number):
     return f"{major}.{minor}" + (f".{patch}" if patch else "")
 
 
-def collect(rust, out, python, icc=False):
+def collect(rust, out, python, icc=True):
     target = "x86_64-pc-windows-msvc"
     args = ["--offline", "--locked", "--manifest-path", str(rust / "Cargo.toml")]
-    if icc:
-        args += ["--features", "exreader-abi/icc,exreader-cli/icc"]
+    # The same feature selection as the documented release builds.
+    if not icc:
+        args.append("--no-default-features")
     meta = json.loads(subprocess.check_output(
         ["cargo", "metadata", *args, "--format-version", "1", "--filter-platform", target]))
     roots = ["-p", "exreader-abi", "-p", "exreader-cli"]
@@ -64,8 +65,9 @@ def collect(rust, out, python, icc=False):
         "Source links identify the crates.io release archives. Unmodified MPL-2.0 sources are also in sources/.",
         "The Rust standard library is available at https://github.com/rust-lang/rust (MIT OR Apache-2.0).",
     ]
-    if icc:
-        notices[2] = notices[2].replace("default build", "ICC build")
+    if not icc:
+        notices[2] = notices[2].replace("default build", "build without ICC")
+    else:
         notices += [
             "ICC conversion statically links LittleCMS from the lcms2-sys crate. That archive is also in sources/.",
             "The embedded default CMYK profile is public domain. See licenses/default-cmyk-profile.txt.",

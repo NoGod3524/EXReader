@@ -56,7 +56,7 @@ exreader-library = { path = "crates/exreader-library" }
 exreader-audio = { path = "crates/exreader-audio" }
 exreader-dictionary = { path = "crates/exreader-dictionary" }
 exreader-opds = { path = "crates/exreader-opds" }
-exreader = { path = "crates/exreader" }
+exreader = { path = "crates/exreader", default-features = false }
 
 aes = { version = "0.9", default-features = false }
 cbc = { version = "0.2", default-features = false }

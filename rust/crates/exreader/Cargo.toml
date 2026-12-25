@@ -12,7 +12,7 @@ repository.workspace = true
 workspace = true
 
 [features]
-default = ["pdf", "formats", "reflow", "fixed", "library", "audio", "dictionary", "opds"]
+default = ["pdf", "formats", "reflow", "fixed", "library", "audio", "dictionary", "opds", "icc"]
 pdf = ["dep:exreader-pdf"]
 formats = ["dep:exreader-formats"]
 reflow = ["dep:exreader-reflow", "formats"]
@@ -22,6 +22,7 @@ audio = ["dep:exreader-audio"]
 audio-native-output = ["audio", "exreader-audio/native-output"]
 dictionary = ["dep:exreader-dictionary"]
 opds = ["dep:exreader-opds"]
+# Statically links LittleCMS. The engine crates keep this feature opt-in.
 icc = ["exreader-core/icc", "exreader-pdf?/icc", "exreader-reflow?/icc"]
 
 [dependencies]

@@ -44,12 +44,14 @@ and CLI convert colors through ICC profiles. The packager sets both from colors
 measured in the binaries. When true, embedded PDF profiles are applied and
 DeviceCMYK uses the bundled default profile. When false, CMYK uses an arithmetic
 approximation, so colors differ between the two packages. The headers, exports
-and ABI epoch are the same.
+and ABI epoch are the same. Packages use ICC by default. The default name of a
+package built without it ends in `-noicc`.
 
 `sdk.json` 的 `icc` 与 CMake 变量 `EXReader_ICC` 表示 DLL 和命令行工具是否通过 ICC
 配置文件转换颜色，其值来自打包时的实测结果。启用时使用 PDF 内嵌配置，DeviceCMYK
 使用内置默认配置。未启用时 CMYK 采用算术近似，两种包的颜色会有差异。
-头文件、导出函数与 ABI 代次相同。
+头文件、导出函数与 ABI 代次相同。默认提供启用 ICC 的包，不含 ICC 的包默认名称以
+`-noicc` 结尾。
 
 ICC packages statically link LittleCMS. Keep `licenses/LittleCMS.txt`, the
 `lcms2` and `lcms2-sys` notices and `licenses/default-cmyk-profile.txt` with them.

@@ -79,24 +79,37 @@ def check_icc(requested, binary, cli, scratch):
     """Measured colors decide the capability. A flag cannot override them."""
     enabled = detect(binary, cli, scratch)
     if requested and not enabled:
-        raise ValueError("--icc was given, but the binaries paint without ICC. "
-                         "Rebuild the DLL and CLI with the icc feature.")
+        raise ValueError("The binaries paint without ICC. Rebuild the DLL and CLI with "
+                         "default features, or pass --no-icc for a package without it.")
     if enabled and not requested:
-        raise ValueError("These binaries use ICC. Pass --icc to include the required notices.")
+        raise ValueError("--no-icc was given, but the binaries use ICC. "
+                         "Rebuild the DLL and CLI with --no-default-features.")
     return enabled
 
 
-def main():
+def options():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=RUST / "target/release")
     parser.add_argument("--with-python", action="store_true", help="Include the wheel helper and font")
-    parser.add_argument("--icc", action="store_true",
-                        help="Package a DLL and CLI built with the icc feature")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--icc", action="store_true", default=True,
+                      help="Require a DLL and CLI with ICC conversion (default)")
+    mode.add_argument("--no-icc", dest="icc", action="store_false",
+                      help="Require a DLL and CLI built with --no-default-features")
     parser.add_argument("--name", help="New folder name below rust/dist")
+    return parser
+
+
+def default_name(version, icc):
+    return f"exreader-{version}-windows-x64" + ("" if icc else "-noicc")
+
+
+def main():
+    parser = options()
     args = parser.parse_args()
     release = args.input.resolve(strict=True)
     version = tomllib.loads((RUST / "Cargo.toml").read_text("utf-8"))["workspace"]["package"]["version"]
-    name = args.name or f"exreader-{version}-windows-x64" + ("-icc" if args.icc else "")
+    name = args.name or default_name(version, args.icc)
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*", name):
         parser.error("expected one portable output name")
     out = RUST / "dist" / name
