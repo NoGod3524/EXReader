@@ -35,6 +35,10 @@ pub enum CssDisplay {
     TableHeaderGroup,
     /// Table body/footer group (`tbody`/`tfoot`).
     TableRowGroup,
+    /// Table column (`col`).
+    TableColumn,
+    /// Table column group (`colgroup`).
+    TableColumnGroup,
 }
 
 /// CSS `text-align` values.
@@ -248,18 +252,28 @@ pub struct ComputedStyle {
     pub max_height: CssLength,
     /// Margins `[top, right, bottom, left]` in pixels.
     pub margin: [f32; 4],
+    /// True when the corresponding margin side is `auto`.
+    pub margin_auto: [bool; 4],
     /// Padding `[top, right, bottom, left]` in pixels.
     pub padding: [f32; 4],
+    /// Optional percentage padding `[top, right, bottom, left]`.
+    pub padding_pct: [Option<f32>; 4],
     /// Borders `[top, right, bottom, left]`.
     pub borders: [BorderSide; 4],
+    /// True when the corresponding border color was explicitly specified.
+    pub border_color_set: [bool; 4],
     /// Table border collapse mode.
     pub border_collapse: BorderCollapse,
-    /// Table border spacing in pixels.
+    /// Table horizontal border spacing in pixels.
     pub border_spacing: f32,
+    /// Table vertical border spacing in pixels.
+    pub border_spacing_v: f32,
     /// Table layout algorithm.
     pub table_layout: TableLayout,
     /// Vertical alignment.
     pub vertical_align: VerticalAlign,
+    /// Inherited HTML `valign` hint from table section/row ancestors.
+    pub valign_inherited: Option<VerticalAlign>,
     /// Float side.
     pub float_side: FloatSide,
     /// Clear side.
@@ -313,12 +327,17 @@ impl ComputedStyle {
             max_width: CssLength::Auto,
             max_height: CssLength::Auto,
             margin: [0.0; 4],
+            margin_auto: [false; 4],
             padding: [0.0; 4],
+            padding_pct: [None; 4],
             borders: [BorderSide::default(); 4],
+            border_color_set: [false; 4],
             border_collapse: BorderCollapse::Separate,
             border_spacing: 0.0,
+            border_spacing_v: 0.0,
             table_layout: TableLayout::Auto,
             vertical_align: VerticalAlign::Baseline,
+            valign_inherited: None,
             float_side: FloatSide::None,
             clear_side: ClearSide::None,
             direction,
@@ -356,12 +375,17 @@ impl ComputedStyle {
             max_width: CssLength::Auto,
             max_height: CssLength::Auto,
             margin: [0.0; 4],
+            margin_auto: [false; 4],
             padding: [0.0; 4],
+            padding_pct: [None; 4],
             borders: [BorderSide::default(); 4],
+            border_color_set: [false; 4],
             border_collapse: parent.border_collapse,
             border_spacing: parent.border_spacing,
+            border_spacing_v: parent.border_spacing_v,
             table_layout: TableLayout::Auto,
             vertical_align: VerticalAlign::Baseline,
+            valign_inherited: parent.valign_inherited,
             float_side: FloatSide::None,
             clear_side: ClearSide::None,
             direction: parent.direction,
@@ -668,8 +692,34 @@ impl StyleSheet {
             matched.sort_by_key(|&(rank, _)| rank);
             let root_fs = font_size;
             let parent_fs = parent_style.font_size;
+            for (_, decl) in &matched {
+                if decl.prop == "font-size" {
+                    apply_declaration(
+                        &mut st,
+                        parent_style,
+                        &decl.prop,
+                        &decl.value,
+                        parent_fs,
+                        root_fs,
+                    );
+                }
+            }
             for (_, decl) in matched {
-                apply_declaration(&mut st, &decl.prop, &decl.value, parent_fs, root_fs);
+                if decl.prop != "font-size" {
+                    apply_declaration(
+                        &mut st,
+                        parent_style,
+                        &decl.prop,
+                        &decl.value,
+                        parent_fs,
+                        root_fs,
+                    );
+                }
+            }
+            for side in 0..4 {
+                if !st.border_color_set[side] {
+                    st.borders[side].color = st.color;
+                }
             }
             let n = st.family.capacity() + st.lang.capacity();
             work.charge(n)?;
@@ -793,7 +843,13 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
     }
     match node.kind {
         NodeKind::Document | NodeKind::Chapter | NodeKind::Section | NodeKind::Note => {
-            st.display = CssDisplay::Block;
+            if tag.eq_ignore_ascii_case("thead") {
+                st.display = CssDisplay::TableHeaderGroup;
+            } else if tag.eq_ignore_ascii_case("tbody") || tag.eq_ignore_ascii_case("tfoot") {
+                st.display = CssDisplay::TableRowGroup;
+            } else {
+                st.display = CssDisplay::Block;
+            }
         }
         NodeKind::Paragraph => {
             st.display = CssDisplay::Block;
@@ -825,6 +881,7 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
         NodeKind::Table => {
             st.display = CssDisplay::Table;
             st.margin[2] = paragraph_spacing * 0.5;
+            st.valign_inherited = None;
         }
         NodeKind::Row => st.display = CssDisplay::TableRow,
         NodeKind::Cell => {
@@ -833,7 +890,10 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
                 st.bold = true;
                 st.text_align = TextAlign::Center;
             }
-            st.padding = [4.0, 6.0, 4.0, 6.0];
+            st.padding = [3.0, 4.0, 3.0, 4.0];
+            if let Some(va) = st.valign_inherited {
+                st.vertical_align = va;
+            }
         }
         NodeKind::Link => {
             st.display = CssDisplay::Inline;
@@ -853,6 +913,8 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
             }
             "thead" => st.display = CssDisplay::TableHeaderGroup,
             "tbody" | "tfoot" => st.display = CssDisplay::TableRowGroup,
+            "col" => st.display = CssDisplay::TableColumn,
+            "colgroup" => st.display = CssDisplay::TableColumnGroup,
             "b" | "strong" => st.bold = true,
             "i" | "em" | "cite" | "dfn" => st.italic = true,
             "u" | "ins" => st.underline = true,
@@ -874,6 +936,37 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
             }
             _ => {}
         },
+    }
+    if matches!(
+        st.display,
+        CssDisplay::Table
+            | CssDisplay::TableCell
+            | CssDisplay::TableColumn
+            | CssDisplay::TableColumnGroup
+    ) || node.kind == NodeKind::Image
+    {
+        if let Some(w) = node.attribute("width") {
+            let parsed = parse_html_length(w, st.font_size);
+            if parsed != CssLength::Auto {
+                st.width = parsed;
+            }
+        }
+        if let Some(h) = node.attribute("height") {
+            let parsed = parse_html_length(h, st.font_size);
+            if parsed != CssLength::Auto {
+                st.height = parsed;
+            }
+        }
+    }
+    if let Some(va) = node.attribute("valign").and_then(parse_html_valign) {
+        if matches!(
+            st.display,
+            CssDisplay::TableHeaderGroup | CssDisplay::TableRowGroup | CssDisplay::TableRow
+        ) {
+            st.valign_inherited = Some(va);
+        } else if st.display == CssDisplay::TableCell || node.kind == NodeKind::Cell {
+            st.vertical_align = va;
+        }
     }
     if node
         .attribute("align")
@@ -1353,7 +1446,14 @@ fn selector_matches(doc: &Document, node_idx: usize, sel: &Selector) -> bool {
     true
 }
 
-fn apply_declaration(st: &mut ComputedStyle, prop: &str, val: &str, parent_fs: f32, root_fs: f32) {
+fn apply_declaration(
+    st: &mut ComputedStyle,
+    parent: &ComputedStyle,
+    prop: &str,
+    val: &str,
+    parent_fs: f32,
+    root_fs: f32,
+) {
     let low = val.trim().to_ascii_lowercase();
     match prop {
         "font-size" => {
@@ -1431,43 +1531,128 @@ fn apply_declaration(st: &mut ComputedStyle, prop: &str, val: &str, parent_fs: f
             "table-cell" => st.display = CssDisplay::TableCell,
             "table-header-group" => st.display = CssDisplay::TableHeaderGroup,
             "table-row-group" | "table-footer-group" => st.display = CssDisplay::TableRowGroup,
+            "table-column" => st.display = CssDisplay::TableColumn,
+            "table-column-group" => st.display = CssDisplay::TableColumnGroup,
             _ => {}
         },
         "width" => st.width = parse_css_length(&low, st.font_size, root_fs),
         "height" => st.height = parse_css_length(&low, st.font_size, root_fs),
         "max-width" => st.max_width = parse_css_length(&low, st.font_size, root_fs),
         "max-height" => st.max_height = parse_css_length(&low, st.font_size, root_fs),
-        "margin" => apply_quad_px(&mut st.margin, &low, st.font_size, root_fs),
-        "margin-top" => set_px(&mut st.margin[0], &low, st.font_size, root_fs),
-        "margin-right" => set_px(&mut st.margin[1], &low, st.font_size, root_fs),
-        "margin-bottom" => set_px(&mut st.margin[2], &low, st.font_size, root_fs),
-        "margin-left" => set_px(&mut st.margin[3], &low, st.font_size, root_fs),
-        "padding" => apply_quad_px(&mut st.padding, &low, st.font_size, root_fs),
-        "padding-top" => set_px(&mut st.padding[0], &low, st.font_size, root_fs),
-        "padding-right" => set_px(&mut st.padding[1], &low, st.font_size, root_fs),
-        "padding-bottom" => set_px(&mut st.padding[2], &low, st.font_size, root_fs),
-        "padding-left" => set_px(&mut st.padding[3], &low, st.font_size, root_fs),
+        "margin" => apply_quad_margin(
+            &mut st.margin,
+            &mut st.margin_auto,
+            &low,
+            st.font_size,
+            root_fs,
+        ),
+        "margin-top" => set_margin_side(
+            &mut st.margin[0],
+            &mut st.margin_auto[0],
+            &low,
+            st.font_size,
+            root_fs,
+        ),
+        "margin-right" => set_margin_side(
+            &mut st.margin[1],
+            &mut st.margin_auto[1],
+            &low,
+            st.font_size,
+            root_fs,
+        ),
+        "margin-bottom" => set_margin_side(
+            &mut st.margin[2],
+            &mut st.margin_auto[2],
+            &low,
+            st.font_size,
+            root_fs,
+        ),
+        "margin-left" => set_margin_side(
+            &mut st.margin[3],
+            &mut st.margin_auto[3],
+            &low,
+            st.font_size,
+            root_fs,
+        ),
+        "padding" => apply_quad_padding(
+            &mut st.padding,
+            &mut st.padding_pct,
+            &low,
+            st.font_size,
+            root_fs,
+        ),
+        "padding-top" => set_padding_side(
+            &mut st.padding[0],
+            &mut st.padding_pct[0],
+            &low,
+            st.font_size,
+            root_fs,
+        ),
+        "padding-right" => set_padding_side(
+            &mut st.padding[1],
+            &mut st.padding_pct[1],
+            &low,
+            st.font_size,
+            root_fs,
+        ),
+        "padding-bottom" => set_padding_side(
+            &mut st.padding[2],
+            &mut st.padding_pct[2],
+            &low,
+            st.font_size,
+            root_fs,
+        ),
+        "padding-left" => set_padding_side(
+            &mut st.padding[3],
+            &mut st.padding_pct[3],
+            &low,
+            st.font_size,
+            root_fs,
+        ),
         "border" => {
-            let side = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            let (side, has_color) = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
             st.borders = [side; 4];
+            st.border_color_set = [has_color; 4];
         }
         "border-top" => {
-            st.borders[0] = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            let (side, has_color) = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            st.borders[0] = side;
+            st.border_color_set[0] = has_color;
         }
         "border-right" => {
-            st.borders[1] = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            let (side, has_color) = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            st.borders[1] = side;
+            st.border_color_set[1] = has_color;
         }
         "border-bottom" => {
-            st.borders[2] = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            let (side, has_color) = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            st.borders[2] = side;
+            st.border_color_set[2] = has_color;
         }
         "border-left" => {
-            st.borders[3] = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            let (side, has_color) = parse_border_shorthand(&low, st.font_size, root_fs, st.color);
+            st.borders[3] = side;
+            st.border_color_set[3] = has_color;
         }
         "border-width" => {
-            let mut w = [0.0; 4];
-            apply_quad_px(&mut w, &low, st.font_size, root_fs);
-            for (border, width) in st.borders.iter_mut().zip(w) {
-                border.width = width.max(0.0);
+            let toks: Vec<&str> = low.split_ascii_whitespace().collect();
+            if !toks.is_empty() && toks.len() <= 4 {
+                let mut parsed = Vec::with_capacity(toks.len());
+                let mut ok = true;
+                for t in toks {
+                    if let Some(w) = parse_border_width_token(t, st.font_size, root_fs) {
+                        parsed.push(w);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    let vals = expand_quad(&parsed);
+                    for (border, width) in st.borders.iter_mut().zip(vals) {
+                        border.width = width;
+                    }
+                }
             }
         }
         "border-top-width" => set_border_w(&mut st.borders[0], &low, st.font_size, root_fs),
@@ -1475,70 +1660,150 @@ fn apply_declaration(st: &mut ComputedStyle, prop: &str, val: &str, parent_fs: f
         "border-bottom-width" => set_border_w(&mut st.borders[2], &low, st.font_size, root_fs),
         "border-left-width" => set_border_w(&mut st.borders[3], &low, st.font_size, root_fs),
         "border-color" => {
-            if let Some(c) = parse_color(&low) {
-                for b in &mut st.borders {
-                    b.color = c;
+            let toks = split_css_tokens(&low);
+            if !toks.is_empty() && toks.len() <= 4 {
+                let mut parsed = Vec::with_capacity(toks.len());
+                let mut ok = true;
+                for t in toks {
+                    if let Some(c) = parse_color(t) {
+                        parsed.push(c);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    let vals = expand_quad(&parsed);
+                    for (i, c) in vals.into_iter().enumerate() {
+                        st.borders[i].color = c;
+                        st.border_color_set[i] = true;
+                    }
                 }
             }
         }
         "border-top-color" => {
             if let Some(c) = parse_color(&low) {
                 st.borders[0].color = c;
+                st.border_color_set[0] = true;
             }
         }
         "border-right-color" => {
             if let Some(c) = parse_color(&low) {
                 st.borders[1].color = c;
+                st.border_color_set[1] = true;
             }
         }
         "border-bottom-color" => {
             if let Some(c) = parse_color(&low) {
                 st.borders[2].color = c;
+                st.border_color_set[2] = true;
             }
         }
         "border-left-color" => {
             if let Some(c) = parse_color(&low) {
                 st.borders[3].color = c;
+                st.border_color_set[3] = true;
             }
         }
         "border-style" => {
-            let bs = parse_border_style(&low);
-            for b in &mut st.borders {
-                b.style = bs;
+            let toks: Vec<&str> = low.split_ascii_whitespace().collect();
+            if !toks.is_empty() && toks.len() <= 4 {
+                let mut parsed = Vec::with_capacity(toks.len());
+                let mut ok = true;
+                for t in toks {
+                    if let Some(bs) = try_parse_border_style(t) {
+                        parsed.push(bs);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    let vals = expand_quad(&parsed);
+                    for (b, bs) in st.borders.iter_mut().zip(vals) {
+                        b.style = bs;
+                    }
+                }
             }
         }
-        "border-top-style" => st.borders[0].style = parse_border_style(&low),
-        "border-right-style" => st.borders[1].style = parse_border_style(&low),
-        "border-bottom-style" => st.borders[2].style = parse_border_style(&low),
-        "border-left-style" => st.borders[3].style = parse_border_style(&low),
-        "border-collapse" => {
-            st.border_collapse = if low == "collapse" {
-                BorderCollapse::Collapse
-            } else {
-                BorderCollapse::Separate
-            };
-        }
-        "border-spacing" => {
-            if let Some(tok) = low.split_ascii_whitespace().next()
-                && let Some(px) = parse_px(tok, st.font_size, root_fs)
-            {
-                st.border_spacing = px.max(0.0);
+        "border-top-style" => {
+            if let Some(bs) = try_parse_border_style(&low) {
+                st.borders[0].style = bs;
             }
         }
-        "table-layout" => {
-            st.table_layout = if low == "fixed" {
-                TableLayout::Fixed
-            } else {
-                TableLayout::Auto
-            };
+        "border-right-style" => {
+            if let Some(bs) = try_parse_border_style(&low) {
+                st.borders[1].style = bs;
+            }
         }
+        "border-bottom-style" => {
+            if let Some(bs) = try_parse_border_style(&low) {
+                st.borders[2].style = bs;
+            }
+        }
+        "border-left-style" => {
+            if let Some(bs) = try_parse_border_style(&low) {
+                st.borders[3].style = bs;
+            }
+        }
+        "border-collapse" => match low.as_str() {
+            "collapse" => st.border_collapse = BorderCollapse::Collapse,
+            "separate" | "initial" => st.border_collapse = BorderCollapse::Separate,
+            "inherit" | "unset" => st.border_collapse = parent.border_collapse,
+            _ => {}
+        },
+        "border-spacing" => match low.as_str() {
+            "inherit" | "unset" => {
+                st.border_spacing = parent.border_spacing;
+                st.border_spacing_v = parent.border_spacing_v;
+            }
+            "initial" => {
+                st.border_spacing = 0.0;
+                st.border_spacing_v = 0.0;
+            }
+            _ => {
+                let toks: Vec<&str> = low.split_ascii_whitespace().collect();
+                if toks.len() == 1 {
+                    if let Some(h) = parse_nonneg_css_length_px(toks[0], st.font_size, root_fs) {
+                        st.border_spacing = h;
+                        st.border_spacing_v = h;
+                    }
+                } else if toks.len() == 2
+                    && let (Some(h), Some(v)) = (
+                        parse_nonneg_css_length_px(toks[0], st.font_size, root_fs),
+                        parse_nonneg_css_length_px(toks[1], st.font_size, root_fs),
+                    )
+                {
+                    st.border_spacing = h;
+                    st.border_spacing_v = v;
+                }
+            }
+        },
+        "table-layout" => match low.as_str() {
+            "fixed" => st.table_layout = TableLayout::Fixed,
+            "auto" | "initial" => st.table_layout = TableLayout::Auto,
+            "inherit" => st.table_layout = parent.table_layout,
+            _ => {}
+        },
         "vertical-align" => match low.as_str() {
-            "top" | "text-top" => st.vertical_align = VerticalAlign::Top,
+            "top" => st.vertical_align = VerticalAlign::Top,
             "middle" => st.vertical_align = VerticalAlign::Middle,
-            "bottom" | "text-bottom" => st.vertical_align = VerticalAlign::Bottom,
+            "bottom" => st.vertical_align = VerticalAlign::Bottom,
+            "baseline" | "initial" | "text-top" | "text-bottom" => {
+                st.vertical_align = VerticalAlign::Baseline;
+            }
             "sub" => st.vertical_align = VerticalAlign::Sub,
             "super" => st.vertical_align = VerticalAlign::Super,
-            _ => st.vertical_align = VerticalAlign::Baseline,
+            "inherit" => st.vertical_align = parent.vertical_align,
+            _ => {
+                if low
+                    .strip_suffix('%')
+                    .is_some_and(|s| s.parse::<f32>().is_ok())
+                    || parse_strict_length_px(&low, st.font_size, root_fs).is_some()
+                {
+                    st.vertical_align = VerticalAlign::Baseline;
+                }
+            }
         },
         "float" => match low.as_str() {
             "left" | "inline-start" => st.float_side = FloatSide::Left,
@@ -1681,63 +1946,247 @@ fn parse_css_length(val: &str, em: f32, rem: f32) -> CssLength {
     }
 }
 
-fn set_px(dst: &mut f32, val: &str, em: f32, rem: f32) {
-    if let Some(px) = parse_px(val, em, rem) {
+fn parse_strict_length_px(val: &str, em: f32, rem: f32) -> Option<f32> {
+    let s = val.trim();
+    if s == "0" || s == "+0" || s == "-0" || s == "0.0" {
+        return Some(0.0);
+    }
+    if let Some(n) = s.strip_suffix("px") {
+        n.parse::<f32>().ok().filter(|v| v.is_finite())
+    } else if let Some(n) = s.strip_suffix("pt") {
+        n.parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v * (96.0 / 72.0))
+    } else if let Some(n) = s.strip_suffix("rem") {
+        n.parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v * rem)
+    } else if let Some(n) = s.strip_suffix("em") {
+        n.parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v * em)
+    } else if let Some(n) = s.strip_suffix("in") {
+        n.parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v * 96.0)
+    } else if let Some(n) = s.strip_suffix("cm") {
+        n.parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v * (96.0 / 2.54))
+    } else if let Some(n) = s.strip_suffix("mm") {
+        n.parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v * (96.0 / 25.4))
+    } else {
+        None
+    }
+}
+
+fn parse_nonneg_css_length_px(val: &str, em: f32, rem: f32) -> Option<f32> {
+    parse_strict_length_px(val, em, rem).filter(|&v| v >= 0.0)
+}
+
+fn parse_border_width_token(val: &str, em: f32, rem: f32) -> Option<f32> {
+    match val.trim() {
+        "thin" => Some(1.0),
+        "medium" => Some(2.0),
+        "thick" => Some(4.0),
+        other => parse_nonneg_css_length_px(other, em, rem),
+    }
+}
+
+fn parse_html_length(val: &str, em: f32) -> CssLength {
+    let s = val.trim().to_ascii_lowercase();
+    if let Some(pct) = s
+        .strip_suffix('%')
+        .and_then(|v| v.trim().parse::<f32>().ok())
+    {
+        if pct.is_finite() && pct >= 0.0 {
+            return CssLength::Percent(pct);
+        }
+    } else if let Some(px) = parse_px(&s, em, em)
+        && px.is_finite()
+        && px >= 0.0
+    {
+        return CssLength::Px(px);
+    }
+    CssLength::Auto
+}
+
+fn parse_html_valign(val: &str) -> Option<VerticalAlign> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "top" => Some(VerticalAlign::Top),
+        "middle" => Some(VerticalAlign::Middle),
+        "bottom" => Some(VerticalAlign::Bottom),
+        "baseline" => Some(VerticalAlign::Baseline),
+        _ => None,
+    }
+}
+
+fn expand_quad<T: Copy>(vals: &[T]) -> [T; 4] {
+    match vals.len() {
+        1 => [vals[0]; 4],
+        2 => [vals[0], vals[1], vals[0], vals[1]],
+        3 => [vals[0], vals[1], vals[2], vals[1]],
+        _ => [vals[0], vals[1], vals[2], vals[3]],
+    }
+}
+
+fn split_css_tokens(val: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = val.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut depth = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                b if b.is_ascii_whitespace() && depth == 0 => break,
+                _ => {}
+            }
+            i += 1;
+        }
+        out.push(&val[start..i]);
+    }
+    out
+}
+
+fn set_margin_side(dst: &mut f32, auto: &mut bool, val: &str, em: f32, rem: f32) {
+    if val == "auto" {
+        *dst = 0.0;
+        *auto = true;
+    } else if let Some(px) = parse_px(val, em, rem) {
         *dst = px;
+        *auto = false;
+    }
+}
+
+fn apply_quad_margin(dst: &mut [f32; 4], auto: &mut [bool; 4], val: &str, em: f32, rem: f32) {
+    let toks: Vec<&str> = val.split_ascii_whitespace().collect();
+    if toks.is_empty() || toks.len() > 4 {
+        return;
+    }
+    let mut parsed = Vec::with_capacity(toks.len());
+    for t in toks {
+        if t == "auto" {
+            parsed.push((0.0, true));
+        } else if let Some(px) = parse_px(t, em, rem) {
+            parsed.push((px, false));
+        } else {
+            return;
+        }
+    }
+    for (i, (px, is_auto)) in expand_quad(&parsed).into_iter().enumerate() {
+        dst[i] = px;
+        auto[i] = is_auto;
+    }
+}
+
+fn set_padding_side(dst: &mut f32, pct: &mut Option<f32>, val: &str, em: f32, rem: f32) {
+    if let Some(p) = val.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()) {
+        if p.is_finite() && p >= 0.0 {
+            *dst = 0.0;
+            *pct = Some(p);
+        }
+    } else if let Some(px) = parse_px(val, em, rem)
+        && px.is_finite()
+        && px >= 0.0
+    {
+        *dst = px;
+        *pct = None;
+    }
+}
+
+fn apply_quad_padding(
+    dst: &mut [f32; 4],
+    pct: &mut [Option<f32>; 4],
+    val: &str,
+    em: f32,
+    rem: f32,
+) {
+    let toks: Vec<&str> = val.split_ascii_whitespace().collect();
+    if toks.is_empty() || toks.len() > 4 {
+        return;
+    }
+    let mut parsed = Vec::with_capacity(toks.len());
+    for t in toks {
+        if let Some(p) = t.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()) {
+            if p.is_finite() && p >= 0.0 {
+                parsed.push((0.0, Some(p)));
+            } else {
+                return;
+            }
+        } else if let Some(px) = parse_px(t, em, rem) {
+            if px.is_finite() && px >= 0.0 {
+                parsed.push((px, None));
+            } else {
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+    for (i, (px, p)) in expand_quad(&parsed).into_iter().enumerate() {
+        dst[i] = px;
+        pct[i] = p;
     }
 }
 
 fn set_border_w(dst: &mut BorderSide, val: &str, em: f32, rem: f32) {
-    if let Some(px) = parse_px(val, em, rem) {
-        dst.width = px.max(0.0);
+    if let Some(px) = parse_border_width_token(val, em, rem) {
+        dst.width = px;
     }
 }
 
-fn apply_quad_px(dst: &mut [f32; 4], val: &str, em: f32, rem: f32) {
-    let vals: Vec<f32> = val
-        .split_ascii_whitespace()
-        .filter_map(|t| parse_px(t, em, rem))
-        .collect();
-    match vals.len() {
-        1 => *dst = [vals[0]; 4],
-        2 => *dst = [vals[0], vals[1], vals[0], vals[1]],
-        3 => *dst = [vals[0], vals[1], vals[2], vals[1]],
-        4.. => *dst = [vals[0], vals[1], vals[2], vals[3]],
-        _ => {}
-    }
-}
-
-fn parse_border_style(val: &str) -> BorderStyle {
+fn try_parse_border_style(val: &str) -> Option<BorderStyle> {
     match val.trim() {
-        "solid" | "groove" | "ridge" | "inset" | "outset" => BorderStyle::Solid,
-        "dashed" => BorderStyle::Dashed,
-        "dotted" => BorderStyle::Dotted,
-        "double" => BorderStyle::Double,
-        "hidden" => BorderStyle::Hidden,
-        _ => BorderStyle::None,
+        "none" => Some(BorderStyle::None),
+        "hidden" => Some(BorderStyle::Hidden),
+        "solid" | "groove" | "ridge" | "inset" | "outset" => Some(BorderStyle::Solid),
+        "dashed" => Some(BorderStyle::Dashed),
+        "dotted" => Some(BorderStyle::Dotted),
+        "double" => Some(BorderStyle::Double),
+        _ => None,
     }
 }
 
-fn parse_border_shorthand(val: &str, em: f32, rem: f32, default_color: u32) -> BorderSide {
+fn parse_border_shorthand(val: &str, em: f32, rem: f32, default_color: u32) -> (BorderSide, bool) {
     let mut out = BorderSide {
         width: 0.0,
         color: default_color,
         style: BorderStyle::None,
     };
-    for tok in val.split_ascii_whitespace() {
-        let bs = parse_border_style(tok);
-        if bs != BorderStyle::None || tok == "none" {
+    let mut has_color = false;
+    let mut has_width = false;
+    for tok in split_css_tokens(val) {
+        if let Some(bs) = try_parse_border_style(tok) {
             out.style = bs;
         } else if let Some(c) = parse_color(tok) {
             out.color = c;
-        } else if let Some(w) = parse_px(tok, em, rem) {
-            out.width = w.max(0.0);
+            has_color = true;
+        } else if let Some(w) = parse_border_width_token(tok, em, rem) {
+            out.width = w;
+            has_width = true;
         }
     }
-    if out.style != BorderStyle::None && out.width == 0.0 && !val.contains('0') {
-        out.width = 1.0;
+    if !matches!(out.style, BorderStyle::None | BorderStyle::Hidden) && !has_width {
+        out.width = 2.0;
     }
-    out
+    (out, has_color)
 }
 
 /// Parse a CSS color (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, named colors).

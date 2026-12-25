@@ -463,6 +463,12 @@ fn draw_border_layer(
     }
     let lw = (rx - lx) as u32;
     let lh = (by - ly) as u32;
+    let layer_bytes = u64::from(lw)
+        .saturating_mul(u64::from(lh))
+        .saturating_mul(4);
+    if layer_bytes > exreader_core::error::Limits::DEFAULT_LAYER_BUDGET as u64 {
+        return Err(Error::limit("Border layer exceeds memory limit"));
+    }
     let mut layer = Bitmap::new(lw, lh, PixelFormat::Rgba8)?;
     for b in run {
         let color = if b.border_color != 0 {
@@ -487,6 +493,47 @@ fn draw_border_layer(
                 color,
                 b.flags,
             );
+        } else if (b.flags & BOX_DOUBLE) != 0 {
+            if b.width >= b.height {
+                let third = (b.height / 3.0).floor().max(1.0);
+                if b.height >= 3.0 {
+                    replace_rect(&mut layer, bx, by0, b.width, third, color);
+                    replace_rect(
+                        &mut layer,
+                        bx,
+                        by0 + b.height - third,
+                        b.width,
+                        third,
+                        color,
+                    );
+                } else {
+                    replace_rect(&mut layer, bx, by0, b.width, b.height, color);
+                }
+            } else {
+                let third = (b.width / 3.0).floor().max(1.0);
+                if b.width >= 3.0 {
+                    replace_rect(&mut layer, bx, by0, third, b.height, color);
+                    replace_rect(
+                        &mut layer,
+                        bx + b.width - third,
+                        by0,
+                        third,
+                        b.height,
+                        color,
+                    );
+                } else {
+                    replace_rect(&mut layer, bx, by0, b.width, b.height, color);
+                }
+            }
+        } else if (b.flags & (BOX_DASHED | BOX_DOTTED)) != 0 {
+            let thickness = b.width.min(b.height).max(1.0);
+            let dash = if (b.flags & BOX_DOTTED) != 0 {
+                thickness
+            } else {
+                3.0 * thickness
+            };
+            let gap = 2.0 * thickness;
+            dashed_side_layer(&mut layer, bx, by0, b.width, b.height, color, dash, gap);
         } else {
             replace_rect(&mut layer, bx, by0, b.width, b.height, color);
         }
@@ -615,16 +662,37 @@ fn dashed_side_layer(
 
 fn paint_border_box(canvas: &mut Canvas, b: &LayoutBox, color: u32) -> Result<()> {
     let bw = b.border_width.min(b.width.min(b.height) * 0.5);
-    canvas.fill_rect(b.x, b.y, b.width, bw, color)?;
-    canvas.fill_rect(b.x, b.y + b.height - bw, b.width, bw, color)?;
-    canvas.fill_rect(b.x, b.y + bw, bw, (b.height - 2.0 * bw).max(0.0), color)?;
-    canvas.fill_rect(
-        b.x + b.width - bw,
-        b.y + bw,
-        bw,
-        (b.height - 2.0 * bw).max(0.0),
-        color,
-    )
+    if bw <= 0.0 || color.trailing_zeros() >= 8 {
+        return Ok(());
+    }
+    // Paint the exact union of the four device-pixel edge strips once so
+    // translucent borders never double-blend at corners or fractional seams.
+    let tx0 = b.x.floor();
+    let tx1 = (b.x + b.width).ceil();
+    let ty0 = b.y.floor();
+    let ty1 = (b.y + bw).ceil();
+    let by0 = (b.y + b.height - bw).floor().max(ty1);
+    let by1 = (b.y + b.height).ceil();
+    let lx0 = tx0;
+    let lx1 = (b.x + bw).ceil();
+    let rx0 = (b.x + b.width - bw).floor().max(lx1);
+    let rx1 = tx1;
+
+    if tx1 > tx0 && ty1 > ty0 {
+        canvas.fill_rect(tx0, ty0, tx1 - tx0, ty1 - ty0, color)?;
+    }
+    if tx1 > tx0 && by1 > by0 {
+        canvas.fill_rect(tx0, by0, tx1 - tx0, by1 - by0, color)?;
+    }
+    if by0 > ty1 {
+        if lx1 > lx0 {
+            canvas.fill_rect(lx0, ty1, lx1 - lx0, by0 - ty1, color)?;
+        }
+        if rx1 > rx0 {
+            canvas.fill_rect(rx0, ty1, rx1 - rx0, by0 - ty1, color)?;
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
