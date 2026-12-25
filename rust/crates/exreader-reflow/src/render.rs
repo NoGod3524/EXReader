@@ -903,7 +903,9 @@ fn rasterize_glyph_swash(
         )),
         (false, false) => None,
     };
-    let offset = Vector::new(f32::from(sub_x) * 0.25, f32::from(sub_y) * 0.25);
+    // Page Y increases downwards, but the outline mask has a bottom-left
+    // origin. A positive fractional baseline moves ink down the page.
+    let offset = Vector::new(f32::from(sub_x) * 0.25, -f32::from(sub_y) * 0.25);
     let Some(mut outline) = scaler.scale_outline(gid) else {
         return Ok(None);
     };

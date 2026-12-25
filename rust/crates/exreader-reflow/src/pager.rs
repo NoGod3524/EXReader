@@ -7,6 +7,7 @@
 
 mod chapter;
 mod content;
+pub(crate) mod images;
 mod index;
 
 use chapter::ChapterReader;
@@ -530,73 +531,61 @@ impl Publication {
     /// Two-page physical spreads in reading order (`exr_publication_spreads`).
     pub fn spreads(&self) -> Vec<Spread> {
         let rtl = self.page_progression == Direction::Rtl;
+        let no_spreads = self
+            .epub_index
+            .as_ref()
+            .map(|index| index.document())
+            .or(self.source_doc.as_deref())
+            .is_some_and(Document::spread_none);
+        let (first, second) = if rtl {
+            (SpreadSide::Right, SpreadSide::Left)
+        } else {
+            (SpreadSide::Left, SpreadSide::Right)
+        };
         let mut out = Vec::new();
-        let mut pending: Option<(usize, SpreadSide)> = None;
+        let mut pending = None;
+        // Start on the recto side. Automatic sides alternate even when
+        // the previous spread has already been emitted.
+        let mut next = second;
         for (i, part) in self.parts.iter().enumerate() {
             if !part.linear {
                 continue;
             }
             let r = self.renditions[i];
-            if !r.fixed || r.spread == SpreadSide::Center {
-                if let Some((prev, side)) = pending.take() {
-                    out.push(single_spread_pair(prev, side, rtl));
+            if no_spreads || !r.fixed || r.spread == SpreadSide::Center {
+                if let Some(prev) = pending.take() {
+                    out.push(single_spread_pair(prev, first, rtl));
                 }
                 out.push(Spread {
                     left: Some(i),
                     right: None,
                     flags: SPREAD_SINGLE,
                 });
+                next = second;
                 continue;
             }
-            let side = match r.spread {
-                SpreadSide::Auto => {
-                    if pending.is_none() {
-                        if rtl {
-                            SpreadSide::Left
-                        } else {
-                            SpreadSide::Right
-                        }
-                    } else if rtl {
-                        SpreadSide::Right
-                    } else {
-                        SpreadSide::Left
-                    }
-                }
-                other => other,
-            };
-            if let Some((prev, prev_side)) = pending.take() {
-                if (prev_side == SpreadSide::Left && side == SpreadSide::Right)
-                    || (prev_side == SpreadSide::Right && side == SpreadSide::Left)
-                {
-                    let (l, r_slot) = if prev_side == SpreadSide::Left {
-                        (prev, i)
-                    } else {
-                        (i, prev)
-                    };
-                    out.push(Spread {
-                        left: Some(l),
-                        right: Some(r_slot),
-                        flags: 0,
-                    });
-                } else {
-                    out.push(single_spread_pair(prev, prev_side, rtl));
-                    pending = Some((i, side));
-                }
+            let side = if r.spread == SpreadSide::Auto {
+                next
             } else {
-                let first_recto = if rtl {
-                    SpreadSide::Left
-                } else {
-                    SpreadSide::Right
-                };
-                if side == first_recto {
-                    out.push(single_spread_pair(i, side, rtl));
-                } else {
-                    pending = Some((i, side));
+                r.spread
+            };
+            if side == first {
+                if let Some(prev) = pending.replace(i) {
+                    out.push(single_spread_pair(prev, first, rtl));
                 }
+                next = second;
+            } else {
+                let prev = pending.take();
+                out.push(Spread {
+                    left: if rtl { Some(i) } else { prev },
+                    right: if rtl { prev } else { Some(i) },
+                    flags: 0,
+                });
+                next = first;
             }
         }
-        if let Some((prev, side)) = pending {
-            out.push(single_spread_pair(prev, side, rtl));
+        if let Some(prev) = pending {
+            out.push(single_spread_pair(prev, first, rtl));
         }
         out
     }
@@ -2448,6 +2437,7 @@ pub struct Session {
     config: LayoutConfig,
     capacity: usize,
     budget_bytes: usize,
+    document_size: fn(&Document) -> usize,
     entries: VecDeque<SessionEntry>,
 }
 
@@ -2468,6 +2458,18 @@ impl Session {
         config: &LayoutConfig,
         capacity: usize,
     ) -> Result<Self> {
+        Self::create_with_document_size(publication, font, config, capacity, Document::memory_size)
+    }
+
+    /// Select the document representation charged by this session. Foreign
+    /// bindings can use the same metric as their public size query.
+    pub fn create_with_document_size(
+        publication: Publication,
+        font: Option<Arc<FontSet>>,
+        config: &LayoutConfig,
+        capacity: usize,
+        document_size: fn(&Document) -> usize,
+    ) -> Result<Self> {
         validate_config(config)?;
         if !(1..=64).contains(&capacity) {
             return Err(Error::argument("Session capacity must be 1..=64"));
@@ -2478,6 +2480,7 @@ impl Session {
             config: config.clone(),
             capacity,
             budget_bytes: 0,
+            document_size,
             entries: VecDeque::new(),
         })
     }
@@ -2497,7 +2500,9 @@ impl Session {
         }
         let doc = self.publication.load_with_control(part, control)?;
         let layout = Layout::create_ex(&doc, self.font.clone(), &self.config, control)?;
-        let bytes = layout.memory_size().saturating_add(doc.memory_size());
+        let bytes = layout
+            .memory_size()
+            .saturating_add((self.document_size)(&doc));
         if self.budget_bytes > 0 && bytes > self.budget_bytes {
             return Err(Error::limit(
                 "Part document and layout exceed session budget",
@@ -2505,7 +2510,7 @@ impl Session {
         }
         while self.entries.len() >= self.capacity
             || (self.budget_bytes > 0
-                && self.cached_bytes() + bytes > self.budget_bytes
+                && self.cached_bytes() > self.budget_bytes - bytes
                 && !self.entries.is_empty())
         {
             self.entries.pop_front();
@@ -2543,7 +2548,10 @@ impl Session {
 
     /// Total resident cached layout bytes (`exr_session_cached_bytes`).
     pub fn cached_bytes(&self) -> usize {
-        self.entries.iter().map(|e| e.bytes).sum()
+        self.entries
+            .iter()
+            .map(|e| e.bytes)
+            .fold(0, usize::saturating_add)
     }
 
     /// Set resident payload byte budget (`0` unlimited), evicting LRU entries (`exr_session_set_budget`).

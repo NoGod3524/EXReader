@@ -133,11 +133,12 @@ pub unsafe extern "C" fn exr_session_create(
                 return Err(Error::argument("Missing font"));
             }
             let (cfg, ctl) = configuration(config)?;
-            let engine = Session::create(
+            let engine = Session::create_with_document_size(
                 borrow_book(publication)?.book.clone(),
                 font_arc(font)?,
                 &cfg,
                 capacity,
+                crate::document::document_payload,
             )?;
             *p = give(RefCell::new(Parts {
                 engine,

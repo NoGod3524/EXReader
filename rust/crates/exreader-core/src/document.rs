@@ -289,6 +289,33 @@ impl DocumentNodes {
         true
     }
 
+    /// Bytes for the NUL-terminated strings and attribute arrays of a flat
+    /// node view. Counting must not expand a packed publication snapshot.
+    pub fn node_payload_size(&self, attribute_size: usize) -> usize {
+        let payload = |name: Option<&str>, text: Option<&str>, attrs: &[Attribute]| {
+            let mut bytes = name.map_or(0, |s| s.len() + 1) + text.map_or(0, |s| s.len() + 1);
+            bytes = bytes.saturating_add(attrs.len().saturating_mul(attribute_size));
+            for attr in attrs {
+                bytes = bytes.saturating_add(attr.name.len() + attr.value.len() + 2);
+            }
+            bytes
+        };
+        self.inspect(
+            |nodes| {
+                nodes
+                    .iter()
+                    .map(|n| payload(n.name.as_deref(), n.text.as_deref(), &n.attributes))
+                    .fold(0, usize::saturating_add)
+            },
+            |nodes| {
+                nodes
+                    .iter()
+                    .map(|n| payload(n.name.as_deref(), n.text.as_deref(), &n.attributes))
+                    .fold(0, usize::saturating_add)
+            },
+        )
+    }
+
     fn allocated_bytes(&self) -> usize {
         self.inspect(
             |nodes| {

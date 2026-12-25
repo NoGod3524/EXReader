@@ -11,9 +11,7 @@ use std::sync::Arc;
 
 use super::{ChapterOptions, ChapterStats};
 use crate::css::{ComputedStyle, CssDisplay, StyleSheet};
-use crate::layout::{
-    FlowBuilder, FlowSource, LayoutConfig, decode_document_images, resolve_effective_font,
-};
+use crate::layout::{FlowBuilder, FlowSource, LayoutConfig, resolve_effective_font};
 use crate::text::{FontSet, WritingMode};
 use exreader_core::anchor::Anchor;
 use exreader_core::cfi::CfiPoint;
@@ -83,7 +81,6 @@ impl ChapterReader {
             font_rules: Vec::new(),
         };
         let mut mode = WritingMode::HorizontalTb;
-        let mut images = Vec::new();
         // The current selector engine uses descendant and child combinators.
         // A batch only needs ancestors, plus all declarations (even late CSS).
         for first in (0..count).step_by(2048) {
@@ -141,15 +138,6 @@ impl ChapterReader {
             if peak > options.workspace_budget {
                 return Err(Error::limit("Chapter CSS exceeds workspace"));
             }
-            let batch =
-                decode_document_images(&view.document, config.decode_image.as_ref(), control)?;
-            if let Some(batch) = Arc::into_inner(batch) {
-                for image in batch {
-                    if !images.iter().any(|(id, _)| *id == image.0) {
-                        images.push(image);
-                    }
-                }
-            }
         }
         if map.len() != count {
             return Err(Error::format("Incomplete style index"));
@@ -193,7 +181,7 @@ impl ChapterReader {
             Box::new(source),
             font,
             config.clone(),
-            Arc::new(images),
+            Arc::new(Vec::new()),
             mode,
         );
         Ok((chapter, flow))
@@ -574,6 +562,9 @@ impl FlowSource for ChapterFlow {
             .chapters
             .get(chapter)
             .map(|c| c.path.clone())
+    }
+    fn image_document(&self) -> Option<&Document> {
+        Some(&self.chapter.metadata)
     }
     fn resource_by_path(&self, path: &str) -> Option<usize> {
         self.chapter

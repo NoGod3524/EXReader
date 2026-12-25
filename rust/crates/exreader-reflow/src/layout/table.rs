@@ -1969,7 +1969,23 @@ fn layout_cell_content(
     // Adjust ruby `<rt>` annotation glyphs above base glyphs inside `<ruby>` elements.
     adjust_ruby_annotations(builder, &mut sub.glyphs);
 
-    let content_block_size = sub.cursor_block.max(0.0);
+    let content_block_size = sub
+        .floats
+        .iter()
+        .fold(sub.cursor_block.max(0.0), |h, f| h.max(f.end_pos));
+    // Out-of-flow lines contribute to the cell extent, not its first baseline.
+    let in_flow = |mut node: usize| {
+        while node != cell.node {
+            if builder.source.style(node).float_side != FloatSide::None {
+                return false;
+            }
+            let Some(parent) = builder.source.parent(node) else {
+                break;
+            };
+            node = parent;
+        }
+        true
+    };
 
     // Determine cell baseline for `vertical-align: baseline`.
     let first_baseline = if only_nested_table {
@@ -1978,21 +1994,21 @@ fn layout_cell_content(
         // In vertical writing mode, baseline is the central axis of the first column!
         sub.lines.first().map(|l| l.x + l.width * 0.5)
     } else {
-        sub.lines.first().and_then(|first_line| {
-            let slice = &sub.glyphs
-                [first_line.glyph_start..first_line.glyph_start + first_line.glyph_count];
-            // Pick first non-annotation visible glyph baseline, else inline image bottom.
-            if let Some(g) = slice.iter().find(|g| {
-                (g.flags & crate::text::GLYPH_HIDDEN) == 0 && !is_inside_rt(builder, g.node)
-            }) {
-                Some(g.baseline)
-            } else {
+        sub.glyphs
+            .iter()
+            .find(|g| {
+                (g.flags & crate::text::GLYPH_HIDDEN) == 0
+                    && !is_inside_rt(builder, g.node)
+                    && in_flow(g.node)
+            })
+            .map(|g| g.baseline)
+            .or_else(|| {
                 sub.boxes
                     .iter()
-                    .find(|b| b.kind == BoxKind::Image)
+                    .find(|b| b.kind == BoxKind::Image && in_flow(b.node))
                     .map(|img| img.y + img.height)
-            }
-        })
+            })
+            .or_else(|| (!sub.floats.is_empty()).then_some(content_block_size))
     };
 
     let fallback_baseline =

@@ -234,6 +234,8 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     /// First-line indent in pixels.
     pub text_indent: f32,
+    /// A declared or inherited indent, including an explicit zero.
+    pub text_indent_declared: bool,
     /// Letter spacing in pixels.
     pub letter_spacing: f32,
     /// Underline decoration.
@@ -318,6 +320,7 @@ impl ComputedStyle {
             line_height,
             text_align: TextAlign::Start,
             text_indent: 0.0,
+            text_indent_declared: false,
             letter_spacing: 0.0,
             underline: false,
             strike: false,
@@ -366,6 +369,7 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             text_indent: parent.text_indent,
+            text_indent_declared: parent.text_indent_declared,
             letter_spacing: parent.letter_spacing,
             underline: parent.underline,
             strike: parent.strike,
@@ -897,7 +901,6 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
         }
         NodeKind::Link => {
             st.display = CssDisplay::Inline;
-            st.color = 0x1a56_dbff;
             st.underline = true;
         }
         NodeKind::Image => st.display = CssDisplay::InlineBlock,
@@ -1366,10 +1369,10 @@ fn parse_simple_selector(raw: &str) -> SimpleSelector {
 
 fn simple_matches(doc: &Document, node_idx: usize, s: &SimpleSelector) -> bool {
     let node = &doc.nodes()[node_idx];
-    if matches!(
-        node.kind,
-        NodeKind::Text | NodeKind::Document | NodeKind::Chapter
-    ) {
+    // Host-defined chapters may themselves be named XHTML elements.
+    if matches!(node.kind, NodeKind::Text | NodeKind::Document)
+        || (node.kind == NodeKind::Chapter && node.name.is_none())
+    {
         return false;
     }
     if let Some(ref want_tag) = s.tag {
@@ -1478,14 +1481,19 @@ fn apply_declaration(
             }
         }
         "line-height" => {
-            if low == "normal" {
-                st.line_height = 1.4;
-            } else if let Some(pct) = low.strip_suffix('%').and_then(|s| s.parse::<f32>().ok()) {
-                st.line_height = (pct / 100.0).clamp(0.5, 5.0);
+            // Keep absolute lengths intact so pagination can reject a line
+            // that cannot fit even on an empty page.
+            let leading = if low == "normal" {
+                Some(1.2)
+            } else if let Some(pct) = low.strip_suffix('%') {
+                pct.parse::<f32>().ok().map(|v| v / 100.0)
             } else if let Ok(unitless) = low.parse::<f32>() {
-                st.line_height = unitless.clamp(0.5, 5.0);
-            } else if let Some(px) = parse_px(&low, st.font_size, root_fs) {
-                st.line_height = (px / st.font_size.max(1.0)).clamp(0.5, 5.0);
+                (0.8..=10.0).contains(&unitless).then_some(unitless)
+            } else {
+                parse_px(&low, st.font_size, root_fs).map(|px| px / st.font_size.max(1.0))
+            };
+            if let Some(value) = leading.filter(|v| v.is_finite() && *v >= 0.0) {
+                st.line_height = value;
             }
         }
         "text-align" => match low.as_str() {
@@ -1499,6 +1507,7 @@ fn apply_declaration(
         "text-indent" => {
             if let Some(px) = parse_px(&low, st.font_size, root_fs) {
                 st.text_indent = px;
+                st.text_indent_declared = true;
             }
         }
         "letter-spacing" => {

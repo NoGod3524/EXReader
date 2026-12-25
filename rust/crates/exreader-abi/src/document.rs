@@ -8,16 +8,16 @@ use std::{cell::OnceCell, ffi::c_char, ptr::null, sync::Arc};
 
 struct View<T> {
     items: Vec<T>,
-    arena: Arena,
+    _arena: Arena,
 }
 impl<T> View<T> {
     fn new(build: impl FnOnce(&mut Arena) -> Vec<T>) -> Self {
         let mut arena = Arena::default();
         let items = build(&mut arena);
-        Self { items, arena }
-    }
-    fn size(&self) -> usize {
-        self.arena.size() + self.items.capacity() * size_of::<T>()
+        Self {
+            items,
+            _arena: arena,
+        }
     }
 }
 
@@ -253,26 +253,54 @@ pub unsafe extern "C" fn exr_document_text(
     }
 }
 
+// Count the flat SDK payload exactly once, independent of which views
+// were requested. Rust-only workspaces use Document::memory_size.
+pub(crate) fn document_payload(doc: &Document) -> usize {
+    let string = |s: &str| s.len() + 1;
+    let mut total = size_of::<Doc>();
+    let mut charge = |n: usize| total = total.saturating_add(n);
+    charge(string(doc.title()));
+    charge(string(doc.text()));
+    charge(doc.language().map_or(0, string));
+    charge(doc.nodes.len().saturating_mul(size_of::<exr_node>()));
+    charge(doc.nodes.node_payload_size(size_of::<exr_attribute>()));
+    charge(doc.blocks.len().saturating_mul(size_of::<exr_block>()));
+    for ch in doc.chapters() {
+        charge(size_of::<exr_chapter>() + string(&ch.id) + string(&ch.path));
+    }
+    for r in doc.resources() {
+        charge(
+            size_of::<exr_resource>()
+                + string(&r.id)
+                + string(&r.path)
+                + string(&r.media_type)
+                + string(&r.properties),
+        );
+        if let Some(data) = &r.data {
+            charge(size_of::<(*const u8, usize)>() + data.len().max(1));
+        }
+    }
+    for m in doc.media() {
+        charge(
+            size_of::<exr_media_item>()
+                + string(&m.tag)
+                + string(&m.src)
+                + m.path.as_deref().map_or(0, string)
+                + string(&m.media_type)
+                + m.poster.as_deref().map_or(0, string)
+                + string(&m.label),
+        );
+    }
+    total
+}
+
 const _: crate::contracts::exr_document_memory_size = exr_document_memory_size;
 /// # Safety
 /// Follow the pointer, ownership and callback requirements in the SDK header.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn exr_document_memory_size(doc: *const exr_document) -> usize {
     // SAFETY: the host supplies live inputs and disjoint writable result slots.
-    unsafe {
-        value(0, || {
-            let d = get(doc)?;
-            Ok(d.doc.memory_size()
-                + size_of::<Doc>()
-                + d._strings.size()
-                + d.text.get().map_or(0, Vec::capacity)
-                + d.nodes.get().map_or(0, View::size)
-                + d.chapters.get().map_or(0, View::size)
-                + d.blocks.get().map_or(0, View::size)
-                + d.resources.get().map_or(0, View::size)
-                + d.media.get().map_or(0, View::size))
-        })
-    }
+    unsafe { value(0, || Ok(document_payload(&get(doc)?.doc))) }
 }
 
 const _: crate::contracts::exr_document_find = exr_document_find;
