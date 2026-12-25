@@ -343,6 +343,40 @@ impl PdfShading {
         region.iter().all(|v| v.is_finite()).then_some(region)
     }
 
+    /// Finite box around the raw mesh geometry in shading space, without
+    /// intersecting `/BBox`, so bilinear mesh texel grids match the mesh's own
+    /// vertex/control-point extent even when `/BBox` clips it at an angle.
+    fn mesh_bounds(&self) -> Option<[f64; 4]> {
+        let mut region = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let mut add = |x: f64, y: f64| {
+            region = [
+                region[0].min(x),
+                region[1].min(y),
+                region[2].max(x),
+                region[3].max(y),
+            ];
+        };
+        match &self.kind {
+            ShadingKind::GouraudMesh { triangles, .. } => {
+                for v in triangles.iter().flat_map(|t| &t.v) {
+                    add(v.x, v.y);
+                }
+            }
+            ShadingKind::PatchMesh { patches, .. } => {
+                for [x, y] in patches.iter().flat_map(|patch| patch.p.iter().flatten()) {
+                    add(*x, *y);
+                }
+            }
+            _ => return None,
+        }
+        region.iter().all(|v| v.is_finite()).then_some(region)
+    }
+
     /// Build a [`PdfPaintSource`] bound to the given shading-to-device transform.
     ///
     /// When `use_background` is true (Shading Pattern `/PatternType 2`), points
@@ -366,15 +400,21 @@ impl PdfShading {
             }
             _ => None,
         };
+        let inv_shading_to_device = inverse_matrix(shading_to_device).ok().flatten();
+        let bbox_clip = self.bbox.map(|bbox| BBoxClip::new(bbox, shading_to_device));
         Ok(ShadingSampler {
             shading: self,
             axial_cache: std::collections::HashMap::new(),
+            fn_cache: std::collections::HashMap::new(),
             shading_to_device,
+            inv_shading_to_device,
+            bbox_clip,
+            pixel_cache: None,
             gray_group,
             use_background,
             mesh: accel
                 .as_ref()
-                .and_then(|_| self.geometry_bounds())
+                .and_then(|_| self.mesh_bounds())
                 .and_then(|[x, y, r, b]| {
                     let [a, ab, c, d, ..] = shading_to_device;
                     let (w, h) = (r - x, b - y);
@@ -392,11 +432,180 @@ impl PdfShading {
     }
 }
 
+const FUNCTION_GRID: f64 = 512.0;
+const FUNCTION_CACHE_LIMIT: usize = 4096;
+const QUARTER_TAPS: [(f64, f64); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
+
+/// Precomputed device-space geometric clip for a shading `/BBox`.
+///
+/// Axis-aligned device rectangles compute exact pixel overlap; rotated or
+/// sheared boxes integrate exact horizontal spans on four sub-scanlines per
+/// pixel (`y + 0.125, 0.375, 0.625, 0.875`).
+#[derive(Clone, Copy, Debug)]
+enum BBoxClip {
+    Empty,
+    AxisAligned {
+        left: f64,
+        top: f64,
+        right: f64,
+        bottom: f64,
+    },
+    Quad {
+        corners: [(f64, f64); 4],
+        min_x: f64,
+        min_y: f64,
+        max_x: f64,
+        max_y: f64,
+    },
+    FallbackShadingSpace,
+}
+
+impl BBoxClip {
+    #[allow(clippy::float_cmp)]
+    fn new(bbox: [f64; 4], m: [f64; 6]) -> Self {
+        if bbox[0] >= bbox[2] || bbox[1] >= bbox[3] {
+            return Self::Empty;
+        }
+        let corners = [
+            apply_matrix(m, bbox[0], bbox[1]),
+            apply_matrix(m, bbox[2], bbox[1]),
+            apply_matrix(m, bbox[2], bbox[3]),
+            apply_matrix(m, bbox[0], bbox[3]),
+        ];
+        if !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+            return Self::FallbackShadingSpace;
+        }
+        let [(x0, y0), (x1, y1), (x2, y2), (x3, y3)] = corners;
+        let area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+        if !area2.is_finite() {
+            return Self::FallbackShadingSpace;
+        }
+        if area2 == 0.0 {
+            return Self::Empty;
+        }
+        if x0 == x1 && y1 == y2 && x2 == x3 && y3 == y0
+            || y0 == y1 && x1 == x2 && y2 == y3 && x3 == x0
+        {
+            return Self::AxisAligned {
+                left: x0.min(x2),
+                top: y0.min(y2),
+                right: x0.max(x2),
+                bottom: y0.max(y2),
+            };
+        }
+        let min_x = x0.min(x1).min(x2).min(x3);
+        let max_x = x0.max(x1).max(x2).max(x3);
+        let min_y = y0.min(y1).min(y2).min(y3);
+        let max_y = y0.max(y1).max(y2).max(y3);
+        Self::Quad {
+            corners,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        }
+    }
+
+    fn pixel_coverage(&self, px: f64, py: f64) -> Option<u8> {
+        match *self {
+            Self::Empty => Some(0),
+            Self::FallbackShadingSpace => None,
+            Self::AxisAligned {
+                left,
+                top,
+                right,
+                bottom,
+            } => {
+                let w = (right.min(px + 1.0) - left.max(px)).max(0.0);
+                let h = (bottom.min(py + 1.0) - top.max(py)).max(0.0);
+                if w == 0.0 || h == 0.0 {
+                    return Some(0);
+                }
+                if w >= 1.0 && h >= 1.0 {
+                    return Some(255);
+                }
+                Some((w * h * 255.0 + 0.5).floor().clamp(0.0, 255.0) as u8)
+            }
+            Self::Quad {
+                corners,
+                min_x,
+                min_y,
+                max_x,
+                max_y,
+            } => {
+                if px + 1.0 <= min_x || px >= max_x || py + 1.0 <= min_y || py >= max_y {
+                    return Some(0);
+                }
+                let mut cov = 0.0f32;
+                for sub in 0..4u32 {
+                    let sy = py + 0.125 + 0.25 * f64::from(sub);
+                    let mut crossings = [(0.0f64, 0i32); 4];
+                    let mut n = 0usize;
+                    for i in 0..4 {
+                        let p = corners[i];
+                        let q = corners[(i + 1) & 3];
+                        let (a, b, winding) = if p.1 <= q.1 { (p, q, 1) } else { (q, p, -1) };
+                        if a.1 <= sy && sy < b.1 {
+                            let cx = a.0 + (sy - a.1) / (b.1 - a.1) * (b.0 - a.0);
+                            crossings[n] = (cx, winding);
+                            n += 1;
+                        }
+                    }
+                    if n <= 1 {
+                        continue;
+                    }
+                    crossings[..n].sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                    let mut winding = 0i32;
+                    for pair in crossings[..n].windows(2) {
+                        winding += pair[0].1;
+                        if winding != 0 {
+                            let l = pair[0].0.clamp(px, px + 1.0);
+                            let r = pair[1].0.clamp(px, px + 1.0);
+                            if r > l {
+                                cov += (r - l) as f32;
+                            }
+                        }
+                    }
+                }
+                if cov >= 4.0 {
+                    Some(255)
+                } else {
+                    Some(
+                        (f64::from(cov) * 255.0 / 4.0 + 0.5)
+                            .floor()
+                            .clamp(0.0, 255.0) as u8,
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn is_quarter_tap(dev_x: f64, dev_y: f64) -> Option<(f64, f64)> {
+    if !dev_x.is_finite() || !dev_y.is_finite() {
+        return None;
+    }
+    let px = dev_x.floor();
+    let py = dev_y.floor();
+    if px.abs() > 1e15 || py.abs() > 1e15 {
+        return None;
+    }
+    let fx = dev_x - px;
+    let fy = dev_y - py;
+    let ok_x = (fx - 0.25).abs() < 1e-6 || (fx - 0.75).abs() < 1e-6;
+    let ok_y = (fy - 0.25).abs() < 1e-6 || (fy - 0.75).abs() < 1e-6;
+    (ok_x && ok_y).then_some((px, py))
+}
+
 /// Active paint sampler for one shading invocation.
 pub(crate) struct ShadingSampler<'s, 'b, 'c> {
     shading: &'s PdfShading,
     axial_cache: std::collections::HashMap<(u64, u32), PdfPaintSample>,
+    fn_cache: std::collections::HashMap<(u32, u32, u32), [f64; 4]>,
     shading_to_device: [f64; 6],
+    inv_shading_to_device: Option<[f64; 6]>,
+    bbox_clip: Option<BBoxClip>,
+    pixel_cache: Option<(i64, i64, u32, PdfPaintSample)>,
     gray_group: bool,
     use_background: bool,
     mesh: Option<([f64; 2], [f64; 2], [f64; 2])>,
@@ -465,43 +674,42 @@ impl ShadingSampler<'_, '_, '_> {
         function.eval(&[t], &mut out[..n], self.budget)?;
         self.eval_color_components(&out[..n], space)
     }
-}
 
-impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
-    fn dither(&self, inv: [f64; 6]) -> bool {
-        if let ShadingKind::Axial {
-            dx,
-            dy,
-            scale,
-            len2,
-            ..
-        } = self.shading.kind
-        {
-            let gx = inv[0] * dx + inv[1] * dy;
-            let gy = inv[2] * dx + inv[3] * dy;
-            return 255. * gx.hypot(gy) < scale * len2;
+    fn eval_function_texel(
+        &mut self,
+        domain: [f64; 4],
+        function: &ShadingFunction,
+        ix: u32,
+        iy: u32,
+        space: u32,
+    ) -> Result<[f64; 4]> {
+        let key = (ix, iy, space);
+        if let Some(&bytes) = self.fn_cache.get(&key) {
+            return Ok(bytes);
         }
-        false
-    }
-    fn bounds(&self) -> Option<[f64; 4]> {
-        // A pattern background also covers everything outside the geometry.
-        if self.use_background && self.shading.background.is_some() {
-            return None;
+        let u_frac = (f64::from(ix) + 0.5) / FUNCTION_GRID;
+        let v_frac = (f64::from(iy) + 0.5) / FUNCTION_GRID;
+        let su = domain[0] * (1.0 - u_frac) + domain[1] * u_frac;
+        let sv = domain[2] * (1.0 - v_frac) + domain[3] * v_frac;
+        let n = self.shading.color_space.num_components();
+        let mut out = [0.0f64; 32];
+        function.eval(&[su, sv], &mut out[..n], self.budget)?;
+        let sample = self.eval_color_components(&out[..n], space)?;
+        let bytes = sample
+            .components
+            .map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5).floor());
+        if self.fn_cache.len() >= FUNCTION_CACHE_LIMIT {
+            self.fn_cache.clear();
         }
-        self.shading.geometry_bounds()
+        self.fn_cache.insert(key, bytes);
+        Ok(bytes)
     }
 
+    /// Evaluate a single unclipped sample with components scaled in `[0.0, 255.0]`
+    /// so four quarter-pixel taps can be averaged without intermediate `1/255`
+    /// rounding loss on half-integer ties.
     #[allow(clippy::float_cmp)] // Zero-width domains are exact in the file.
-    fn sample(&mut self, x: f64, y: f64, space: u32) -> Result<PdfPaintSample> {
-        if let Some(bbox) = self.shading.bbox
-            && (x < bbox[0] || x > bbox[2] || y < bbox[1] || y > bbox[3])
-        {
-            return Ok(PdfPaintSample {
-                components: [0.0; 4],
-                shape: 0.0,
-                opacity: 0.0,
-            });
-        }
+    fn sample_unclipped_scaled(&mut self, x: f64, y: f64, space: u32) -> Result<PdfPaintSample> {
         match &self.shading.kind {
             ShadingKind::FunctionBased {
                 domain,
@@ -509,19 +717,62 @@ impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
                 function,
             } => {
                 if domain[0] == domain[1] || domain[2] == domain[3] {
-                    return Ok(self.uncovered(space));
+                    let s = self.uncovered(space);
+                    return Ok(PdfPaintSample {
+                        components: s.components.map(|c| c * 255.0),
+                        ..s
+                    });
                 }
                 let Some(inv) = *inv_matrix else {
-                    return Ok(self.uncovered(space));
+                    let s = self.uncovered(space);
+                    return Ok(PdfPaintSample {
+                        components: s.components.map(|c| c * 255.0),
+                        ..s
+                    });
                 };
                 let (u, v) = apply_matrix(inv, x, y);
-                if u < domain[0] || u > domain[1] || v < domain[2] || v > domain[3] {
-                    return Ok(self.uncovered(space));
+                let nu = (u - domain[0]) / (domain[1] - domain[0]);
+                let nv = (v - domain[2]) / (domain[3] - domain[2]);
+                if !(0.0..1.0).contains(&nu) || !(0.0..1.0).contains(&nv) {
+                    let s = self.uncovered(space);
+                    return Ok(PdfPaintSample {
+                        components: s.components.map(|c| c * 255.0),
+                        ..s
+                    });
                 }
-                let n = self.shading.color_space.num_components();
-                let mut out = [0.0f64; 32];
-                function.eval(&[u, v], &mut out[..n], self.budget)?;
-                self.eval_color_components(&out[..n], space)
+                let ax = (nu * FUNCTION_GRID - 0.5).clamp(0.0, FUNCTION_GRID - 1.0);
+                let ay = (nv * FUNCTION_GRID - 0.5).clamp(0.0, FUNCTION_GRID - 1.0);
+                let (ix0, ix1, tx) = (ax.floor() as u32, ax.ceil() as u32, ax.fract());
+                let (iy0, iy1, ty) = (ay.floor() as u32, ay.ceil() as u32, ay.fract());
+                let c00 = self.eval_function_texel(*domain, function, ix0, iy0, space)?;
+                let c01 = if iy1 == iy0 {
+                    c00
+                } else {
+                    self.eval_function_texel(*domain, function, ix0, iy1, space)?
+                };
+                let c10 = if ix1 == ix0 {
+                    c00
+                } else {
+                    self.eval_function_texel(*domain, function, ix1, iy0, space)?
+                };
+                let c11 = if ix1 == ix0 {
+                    c01
+                } else if iy1 == iy0 {
+                    c10
+                } else {
+                    self.eval_function_texel(*domain, function, ix1, iy1, space)?
+                };
+                let mut components = [0.0f64; 4];
+                for i in 0..4 {
+                    let col0 = (1.0 - ty) * c00[i] + ty * c01[i];
+                    let col1 = (1.0 - ty) * c10[i] + ty * c11[i];
+                    components[i] = (1.0 - tx) * col0 + tx * col1;
+                }
+                Ok(PdfPaintSample {
+                    components,
+                    shape: 1.0,
+                    opacity: 1.0,
+                })
             }
             ShadingKind::Axial {
                 x0,
@@ -541,13 +792,21 @@ impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
                     if extend[0] {
                         domain[0]
                     } else {
-                        return Ok(self.uncovered(space));
+                        let u = self.uncovered(space);
+                        return Ok(PdfPaintSample {
+                            components: u.components.map(|c| c * 255.0),
+                            ..u
+                        });
                     }
                 } else if s > 1.0 {
                     if extend[1] {
                         domain[1]
                     } else {
-                        return Ok(self.uncovered(space));
+                        let u = self.uncovered(space);
+                        return Ok(PdfPaintSample {
+                            components: u.components.map(|c| c * 255.0),
+                            ..u
+                        });
                     }
                 } else if domain[0] == domain[1] {
                     domain[0]
@@ -558,13 +817,19 @@ impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
                 // The cache is local to this shading and bounded even on skewed ramps.
                 let key = (t.to_bits(), space);
                 if let Some(&sample) = self.axial_cache.get(&key) {
-                    return Ok(sample);
+                    return Ok(PdfPaintSample {
+                        components: sample.components.map(|c| c * 255.0),
+                        ..sample
+                    });
                 }
                 let sample = self.eval_param_1d(function, t, space)?;
                 if self.axial_cache.len() < 4096 {
                     self.axial_cache.insert(key, sample);
                 }
-                Ok(sample)
+                Ok(PdfPaintSample {
+                    components: sample.components.map(|c| c * 255.0),
+                    ..sample
+                })
             }
             ShadingKind::Radial {
                 x0,
@@ -578,7 +843,11 @@ impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
                 function,
             } => {
                 let Some(s) = solve_radial(*x0, *y0, *r0, *dx, *dy, *dr, *extend, x, y) else {
-                    return Ok(self.uncovered(space));
+                    let u = self.uncovered(space);
+                    return Ok(PdfPaintSample {
+                        components: u.components.map(|c| c * 255.0),
+                        ..u
+                    });
                 };
                 let s_clamped = s.clamp(0.0, 1.0);
                 let t = if domain[0] == domain[1] {
@@ -586,18 +855,30 @@ impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
                 } else {
                     domain[0] + (domain[1] - domain[0]) * s_clamped
                 };
-                self.eval_param_1d(function, t, space)
+                let sample = self.eval_param_1d(function, t, space)?;
+                Ok(PdfPaintSample {
+                    components: sample.components.map(|c| c * 255.0),
+                    ..sample
+                })
             }
             ShadingKind::GouraudMesh { function, .. } | ShadingKind::PatchMesh { function, .. } => {
                 // Evaluate only the four texels touched by each bilinear tap.
                 // Meshing in shading coordinates preserves the same edge coverage
                 // for a whole page and a tile even under a rotated CTM.
                 let Some(([x0, y0], [w, h], [nx, ny])) = self.mesh else {
-                    return Ok(self.uncovered(space));
+                    let u = self.uncovered(space);
+                    return Ok(PdfPaintSample {
+                        components: u.components.map(|c| c * 255.0),
+                        ..u
+                    });
                 };
                 let (u, v) = ((x - x0) / w, (y - y0) / h);
                 if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
-                    return Ok(self.uncovered(space));
+                    let u = self.uncovered(space);
+                    return Ok(PdfPaintSample {
+                        components: u.components.map(|c| c * 255.0),
+                        ..u
+                    });
                 }
                 let axis = |p: f64, n: f64| {
                     let a = (p * n - 0.5).clamp(0., n - 1.);
@@ -629,20 +910,181 @@ impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
                         let coverage = weight * sample.shape;
                         shape += coverage;
                         for (dst, c) in components.iter_mut().zip(sample.components) {
-                            *dst += coverage * (c * 255.).round() / 255.;
+                            *dst += coverage * (c.clamp(0.0, 1.0) * 255.0 + 0.5).floor();
                         }
                     }
                 }
                 if shape > 0.0 {
-                    components = components.map(|c| (c / shape).clamp(0., 1.));
+                    components = components.map(|c| (c / shape).clamp(0.0, 255.0));
                 }
                 Ok(PdfPaintSample {
-                    shape: shape.min(1.),
-                    opacity: 1.,
+                    shape: shape.min(1.0),
+                    opacity: 1.0,
                     components,
                 })
             }
         }
+    }
+
+    /// Evaluate all four quarter-pixel subsamples of device pixel `(px, py)` in
+    /// byte-scaled space, apply optional geometric `/BBox` coverage `cov`, and
+    /// cache the resulting pixel sample for the remaining three taps.
+    fn sample_pixel_coherent(
+        &mut self,
+        px: f64,
+        py: f64,
+        inv: [f64; 6],
+        space: u32,
+        cov: u8,
+    ) -> Result<PdfPaintSample> {
+        let key = (px as i64, py as i64, space);
+        if let Some((cx, cy, cs, cached)) = self.pixel_cache
+            && (cx, cy, cs) == key
+        {
+            return Ok(cached);
+        }
+        self.budget.check()?;
+        let count = if space == GROUP_CMYK { 4 } else { 3 };
+        let mut sum_color = [0.0f64; 4];
+        let mut sum_alpha = 0.0f64;
+        let mut sum_shape = 0.0f64;
+        for (dx, dy) in QUARTER_TAPS {
+            let (u, v) = apply_matrix(inv, px + dx, py + dy);
+            let s = self.sample_unclipped_scaled(u, v, space)?;
+            let a = s.shape * s.opacity;
+            sum_shape += s.shape;
+            sum_alpha += a;
+            for (dst, &src) in sum_color[..count].iter_mut().zip(&s.components[..count]) {
+                *dst += a * src;
+            }
+        }
+        let avg_shape = (sum_shape * 0.25).clamp(0.0, 1.0);
+        let avg_alpha = (sum_alpha * 0.25).clamp(0.0, 1.0);
+        let mut components = [0.0f64; 4];
+        if sum_alpha > 0.0 {
+            let quantize_rgb = space == GROUP_RGB && !self.dither(inv);
+            for (dst, &sum) in components[..count].iter_mut().zip(&sum_color[..count]) {
+                let v = (sum / sum_alpha).clamp(0.0, 255.0);
+                *dst = if quantize_rgb {
+                    ((v + 0.5).floor() / 255.0).clamp(0.0, 1.0)
+                } else {
+                    (v / 255.0).clamp(0.0, 1.0)
+                };
+            }
+        }
+        let clip_f = f64::from(cov) / 255.0;
+        let shape = (avg_shape * clip_f).clamp(0.0, 1.0);
+        let opacity = if avg_shape > 0.0 {
+            (avg_alpha / avg_shape).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let out = PdfPaintSample {
+            components,
+            shape,
+            opacity: if shape > 0.0 { opacity } else { 0.0 },
+        };
+        self.pixel_cache = Some((key.0, key.1, key.2, out));
+        Ok(out)
+    }
+
+    fn is_grid_shading(&self) -> bool {
+        matches!(
+            self.shading.kind,
+            ShadingKind::FunctionBased { .. }
+                | ShadingKind::GouraudMesh { .. }
+                | ShadingKind::PatchMesh { .. }
+        )
+    }
+}
+
+impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
+    fn dither(&self, inv: [f64; 6]) -> bool {
+        if let ShadingKind::Axial {
+            dx,
+            dy,
+            scale,
+            len2,
+            ..
+        } = self.shading.kind
+        {
+            let gx = inv[0] * dx + inv[1] * dy;
+            let gy = inv[2] * dx + inv[3] * dy;
+            return 255. * gx.hypot(gy) < scale * len2;
+        }
+        false
+    }
+    fn bounds(&self) -> Option<[f64; 4]> {
+        // A pattern background also covers everything outside the geometry.
+        if self.use_background && self.shading.background.is_some() {
+            return None;
+        }
+        self.shading.geometry_bounds()
+    }
+
+    fn sample(&mut self, x: f64, y: f64, space: u32) -> Result<PdfPaintSample> {
+        let mut cov = 255u8;
+        let mut quarter_pixel = None;
+        if self.bbox_clip.is_some() || self.is_grid_shading() {
+            let (dev_x, dev_y) = apply_matrix(self.shading_to_device, x, y);
+            quarter_pixel = is_quarter_tap(dev_x, dev_y);
+        }
+
+        if let Some(clip) = self.bbox_clip {
+            match (quarter_pixel, clip.pixel_coverage(0.0, 0.0)) {
+                (_, Some(0)) if matches!(clip, BBoxClip::Empty) => {
+                    return Ok(PdfPaintSample {
+                        components: [0.0; 4],
+                        shape: 0.0,
+                        opacity: 0.0,
+                    });
+                }
+                (Some((px, py)), _) => {
+                    if let Some(c) = clip.pixel_coverage(px, py) {
+                        if c == 0 {
+                            return Ok(PdfPaintSample {
+                                components: [0.0; 4],
+                                shape: 0.0,
+                                opacity: 0.0,
+                            });
+                        }
+                        cov = c;
+                    } else if let Some(bbox) = self.shading.bbox
+                        && (x < bbox[0] || x > bbox[2] || y < bbox[1] || y > bbox[3])
+                    {
+                        return Ok(PdfPaintSample {
+                            components: [0.0; 4],
+                            shape: 0.0,
+                            opacity: 0.0,
+                        });
+                    }
+                }
+                (None, _) => {
+                    if let Some(bbox) = self.shading.bbox
+                        && (x < bbox[0] || x > bbox[2] || y < bbox[1] || y > bbox[3])
+                    {
+                        return Ok(PdfPaintSample {
+                            components: [0.0; 4],
+                            shape: 0.0,
+                            opacity: 0.0,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let (Some((px, py)), Some(inv)) = (quarter_pixel, self.inv_shading_to_device)
+            && (cov < 255 || self.is_grid_shading())
+        {
+            return self.sample_pixel_coherent(px, py, inv, space, cov);
+        }
+
+        let s = self.sample_unclipped_scaled(x, y, space)?;
+        Ok(PdfPaintSample {
+            components: s.components.map(|c| (c / 255.0).clamp(0.0, 1.0)),
+            shape: s.shape,
+            opacity: s.opacity,
+        })
     }
 }
 
@@ -1745,7 +2187,8 @@ fn subdivide_patch(
     // Subdivide when curved beyond 0.0001 device pixels, or when the bilinear quad
     // is still large enough that diagonal color interpolation differs from bilinear
     // interpolation (critical for smooth planar patches & stitching functions).
-    let color_split = diag > 2.0 && depth < 10;
+    let color_varies = c[0] != c[1] || c[1] != c[2] || c[2] != c[3];
+    let color_split = color_varies && diag > 1.5 && depth < MAX_PATCH_SUBDIV_DEPTH;
     let curve_split = (du > 0.0001 || dv > 0.0001) && depth < MAX_PATCH_SUBDIV_DEPTH;
     if !curve_split && !color_split {
         // Emit two triangles from the 4 corners:
