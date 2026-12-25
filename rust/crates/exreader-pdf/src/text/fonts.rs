@@ -4,10 +4,11 @@ use super::{Array, Dict, Name, Object, Stream, TextRegion, UntypedIter};
 use exreader_core::error::{Error, Limits, Result};
 use std::collections::HashMap;
 
-pub(super) struct Metrics {
+pub(crate) struct Metrics {
     pub composite: bool,
     pub unicode_codes: bool,
     pub extents: [f64; 2],
+    pub type3: Option<([f64; 6], [f64; 4])>,
     family: String,
     widths: Vec<(u32, u32, f64)>,
     default_width: f64,
@@ -18,7 +19,7 @@ pub(super) struct Metrics {
     vertical_ranges: Vec<(u32, u32, [f64; 3])>,
 }
 impl Metrics {
-    pub(super) fn read(dict: &Dict<'_>) -> Result<Self> {
+    pub(crate) fn read(dict: &Dict<'_>) -> Result<Self> {
         let family = dict
             .get::<Name<'_>>(b"BaseFont")
             .map(|n| n.as_str().to_owned())
@@ -188,7 +189,14 @@ impl Metrics {
                 }
             }
         }
+        let type3 = if dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type3") {
+            dict.get::<[f64; 6]>(b"FontMatrix")
+                .zip(dict.get::<[f64; 4]>(b"FontBBox"))
+        } else {
+            None
+        };
         Ok(Self {
+            type3,
             family,
             symbolic_latin,
             widths,
@@ -211,7 +219,7 @@ impl Metrics {
             .map_or(self.default_width, |row| row.2)
     }
 
-    pub(super) fn vertical(&self, code: u32, advance: f64) -> [f64; 3] {
+    pub(crate) fn vertical(&self, code: u32, advance: f64) -> [f64; 3] {
         let [vy, step] = self.vertical_default;
         self.vertical_ranges
             .iter()

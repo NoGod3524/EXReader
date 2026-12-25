@@ -902,6 +902,7 @@ dependencies = [
  "sha2 0.10.9",
  "skrifa 0.40.0",
  "stringprep",
+ "tiny-skia",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-segmentation",

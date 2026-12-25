@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-//! Full-page and tile/viewport PDF rendering via pure-Rust `hayro` 0.10.
+//! Full-page and tile/viewport PDF rendering via the pure-Rust ISO 32000
+//! PDF interpreter and compositing engine in [`crate::renderer`].
 
 use exreader_core::bitmap::{Bitmap, PixelFormat};
 use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
@@ -8,10 +9,10 @@ use exreader_core::fixed::{RenderOptions, TileRect};
 use exreader_core::viewport::{PageGeometry, Viewport};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::page::Page;
-use hayro::kurbo::Affine;
-use hayro::vello_cpu::color::{AlphaColor, Srgb};
-use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
-use hayro::{RenderCache, RenderSettings, render_into};
+use hayro::kurbo::BezPath;
+
+use crate::renderer::interpreter::{InterpretOptions, interpret_page};
+use crate::renderer::surface::{PdfCanvas, PdfCanvasConfig, PdfDevice, PdfFillRule};
 
 /// Render a page or viewport tile to a straight-RGBA or grayscale [`Bitmap`].
 pub fn render_page_or_tile(
@@ -22,29 +23,6 @@ pub fn render_page_or_tile(
     options: &RenderOptions,
     interpreter_settings: &InterpreterSettings,
     control: Option<&Control<'_>>,
-) -> Result<Bitmap> {
-    render_cached(
-        page,
-        geometry,
-        scale,
-        tile,
-        options,
-        interpreter_settings,
-        control,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_cached(
-    page: &Page<'_>,
-    geometry: &PageGeometry,
-    scale: f64,
-    tile: Option<TileRect>,
-    options: &RenderOptions,
-    interpreter_settings: &InterpreterSettings,
-    control: Option<&Control<'_>>,
-    slot: Option<&std::sync::OnceLock<crate::validate::ContentWork>>,
 ) -> Result<Bitmap> {
     poll_control(control, Stage::Render, 0, 1)?;
     let format = PixelFormat::from_channels(options.channels)?;
@@ -76,121 +54,65 @@ pub(crate) fn render_cached(
     if rgba_bytes > Limits::MAX_BITMAP_BYTES {
         return Err(Error::limit("Rendered bitmap exceeds 64 MiB pixel budget"));
     }
-    let work = crate::validate::checked_work(page, slot, control)?;
-    let pixels = rgba_bytes / 4;
-    let budget = if options.work_budget == 0 {
-        Limits::DEFAULT_WORK_BUDGET
-    } else {
-        options.work_budget
-    };
-    // Preflight counts output pixels, decoded source image pixels and operators.
-    let charge = pixels
-        .saturating_add(work.image_pixels)
-        .saturating_add(work.operators);
-    if charge > budget {
-        return Err(Error::limit("PDF page render work budget exceeded"));
-    }
-    if work.soft_mask && options.mask_budget != 0 && pixels > options.mask_budget {
-        return Err(Error::limit("PDF soft mask budget exceeded"));
-    }
-    if (work.group || work.soft_mask)
-        && options.layer_budget > 0
-        && rgba_bytes > options.layer_budget
-    {
-        return Err(Error::limit("Group depth/byte budget exceeded"));
-    }
 
-    let (render_w, render_h, crop_origin, transform) = if let Some(rect) = tile
-        && options.work_budget == 0
-        && options.mask_budget == 0
-        && options.layer_budget == 0
-        && let Ok((fw, fh)) = base_view.pixel_size()
-        && let Some(full_pixels) = (fw as usize).checked_mul(fh as usize)
-        && full_pixels <= 512 * 512
-        && full_pixels
-            .saturating_add(work.image_pixels)
-            .saturating_add(work.operators)
-            <= budget
-    {
-        (fw, fh, Some(rect), Affine::new(base_view.matrix))
-    } else {
-        (pixel_w, pixel_h, None, Affine::new(view.matrix))
-    };
-
-    let w_u16 = u16::try_from(render_w)
-        .map_err(|_| Error::limit("Render width exceeds backend ceiling"))?;
-    let h_u16 = u16::try_from(render_h)
-        .map_err(|_| Error::limit("Render height exceeds backend ceiling"))?;
-
-    let mut ctx = RenderContext::new(w_u16, h_u16);
-    let cache = RenderCache::new();
-    let render_settings = RenderSettings::default();
-
-    check_cancelled(control)?;
-    render_into(
-        page,
-        &cache,
-        interpreter_settings,
-        &render_settings,
-        &mut ctx,
-        transform,
-    );
-    check_cancelled(control)?;
-    ctx.flush();
-    check_cancelled(control)?;
-
-    let [br, bg, bb, ba] = options.background.to_be_bytes();
-    let bg_color = AlphaColor::<Srgb>::from_rgba8(br, bg, bb, ba);
-    let mut pixmap = Pixmap::new(w_u16, h_u16);
-    ctx.render_with(
-        &mut pixmap,
-        &mut Resources::default(),
-        RasterizerSettings {
-            target_init: TargetInit::Clear(bg_color),
-            ..Default::default()
+    let mut canvas = PdfCanvas::create(
+        &PdfCanvasConfig {
+            width: pixel_w,
+            height: pixel_h,
+            channels: 4,
+            background: options.background,
+            mask_budget: options.mask_budget,
+            layer_budget: options.layer_budget,
+            work_budget: options.work_budget,
         },
-    );
+        control,
+    )?;
 
     check_cancelled(control)?;
-    let mut rgba = if let Some(rect) = crop_origin {
-        let src = pixmap.data_as_u8_slice();
-        let full_stride = (render_w as usize) * 4;
-        let row_bytes = (rect.width as usize) * 4;
-        let x_off = (rect.x as usize) * 4;
-        let mut cropped = Vec::with_capacity(rgba_bytes);
-        for row in 0..(rect.height as usize) {
-            let start = (rect.y as usize + row) * full_stride + x_off;
-            cropped.extend_from_slice(&src[start..start + row_bytes]);
-        }
-        cropped
-    } else {
-        pixmap.data_as_u8_slice().to_vec()
-    };
-    for chunk in rgba.chunks_mut(256 * 1024) {
-        check_cancelled(control)?;
-        unpremultiply_rgba_in_place(chunk);
-    }
-    let bitmap = Bitmap::from_raw(pixel_w, pixel_h, stride, 4, rgba)?;
+    // Clip to the intersected page CropBox/MediaBox so fractional page bounds
+    // match exact edge coverage (e.g. CropBox [2 1 5.5 2.5]).
+    let [bx0, by0, bx1, by1] = geometry.bounds;
+    let mut crop_path = BezPath::new();
+    crop_path.move_to((bx0, by0));
+    crop_path.line_to((bx1, by0));
+    crop_path.line_to((bx1, by1));
+    crop_path.line_to((bx0, by1));
+    crop_path.close_path();
+    canvas.clip(&crop_path, view.matrix, PdfFillRule::NonZero, false)?;
+
+    interpret_page(
+        page,
+        view.matrix,
+        &mut canvas,
+        &InterpretOptions {
+            settings: interpreter_settings,
+            control,
+        },
+    )?;
+    check_cancelled(control)?;
+
+    let bitmap = canvas.take()?;
     let output = match format {
         PixelFormat::Rgba8 => bitmap,
-        PixelFormat::Gray8 => bitmap.to_gray()?,
+        PixelFormat::Gray8 => rgba_to_gray8(&bitmap, control)?,
     };
     poll_control(control, Stage::Render, 1, 1)?;
     Ok(output)
 }
 
-fn unpremultiply_rgba_in_place(pixels: &mut [u8]) {
-    for px in pixels.as_chunks_mut::<4>().0 {
-        let a = px[3];
-        if a == 0 {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-        } else if a < 255 {
-            let af = f32::from(a);
-            px[0] = ((f32::from(px[0]) * 255.0) / af).round().clamp(0.0, 255.0) as u8;
-            px[1] = ((f32::from(px[1]) * 255.0) / af).round().clamp(0.0, 255.0) as u8;
-            px[2] = ((f32::from(px[2]) * 255.0) / af).round().clamp(0.0, 255.0) as u8;
+fn rgba_to_gray8(rgba: &Bitmap, control: Option<&Control<'_>>) -> Result<Bitmap> {
+    let w = rgba.width;
+    let h = rgba.height;
+    let mut gray = Vec::with_capacity((w as usize).saturating_mul(h as usize));
+    for (y, row) in rgba.pixels.chunks_exact(rgba.stride as usize).enumerate() {
+        if y.is_multiple_of(64) {
+            check_cancelled(control)?;
+        }
+        for px in row[..(w as usize * 4)].as_chunks::<4>().0 {
+            let lum =
+                (77 * u32::from(px[0]) + 150 * u32::from(px[1]) + 29 * u32::from(px[2]) + 128) >> 8;
+            gray.push(lum as u8);
         }
     }
+    Bitmap::from_raw(w, h, w, 1, gray)
 }

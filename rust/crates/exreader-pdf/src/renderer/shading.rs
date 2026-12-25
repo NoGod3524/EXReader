@@ -1,0 +1,1779 @@
+// SPDX-License-Identifier: MIT
+
+//! ISO 32000-1 PDF shading evaluation for Types 1 through 7:
+//! - Type 1: Function-based shading
+//! - Type 2: Axial shading
+//! - Type 3: Radial shading
+//! - Type 4: Free-form Gouraud-shaded triangle mesh
+//! - Type 5: Lattice-form Gouraud-shaded triangle mesh
+//! - Type 6: Coons patch mesh (converted to bicubic tensor-product patches)
+//! - Type 7: Tensor-product patch mesh
+//!
+//! All shadings evaluate through [`PdfPaintSource`] in the active compositing
+//! space (`GROUP_RGB` or native `GROUP_CMYK`), with strict validation of
+//! dictionaries, streams, domains, coordinates, and functions.
+
+#![allow(clippy::many_single_char_names)]
+
+use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
+use exreader_core::viewport::apply_matrix;
+use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, Stream};
+
+use super::color::{ColorSpace, EvaluatedColor, rgb_to_gray_srgb};
+use super::function::{EvalBudget, PdfFunction};
+use super::surface::{
+    GROUP_CMYK, GROUP_RGB, IDENTITY, PdfPaintSample, PdfPaintSource, convert_space, inverse_matrix,
+};
+
+const MAX_MESH_PRIMITIVES: usize = 262_144;
+const MAX_PATCH_SUBDIV_DEPTH: u32 = 12;
+const MAX_MESH_TRIANGLES: usize = 524_288;
+
+/// One or an array of PDF functions mapping domain inputs to color space components.
+#[derive(Clone, Debug)]
+pub(crate) enum ShadingFunction {
+    Single(PdfFunction),
+    Array(Vec<PdfFunction>),
+}
+
+impl ShadingFunction {
+    pub(crate) fn parse(
+        dict: &Dict<'_>,
+        expected_in: usize,
+        expected_out: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        let obj = dict
+            .get::<Object<'_>>(b"Function")
+            .ok_or_else(|| Error::format("Missing shading Function"))?;
+        match obj {
+            Object::Array(arr) => {
+                let mut funcs = Vec::new();
+                for (idx, item) in arr.iter::<Object<'_>>().enumerate() {
+                    if idx >= 4 {
+                        return Err(Error::limit("Shading function array exceeds 4 entries"));
+                    }
+                    let id = arr.raw_iter().nth(idx).and_then(|raw| match raw {
+                        MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
+                        MaybeRef::NotRef(_) => None,
+                    });
+                    let f = PdfFunction::from_object(&item, id, control)?;
+                    if f.num_inputs() != expected_in || f.num_outputs() != 1 {
+                        return Err(Error::format("Shading function array entry arity mismatch"));
+                    }
+                    funcs.push(f);
+                }
+                if funcs.len() != expected_out {
+                    return Err(Error::format("Shading function array length mismatch"));
+                }
+                Ok(Self::Array(funcs))
+            }
+            Object::Dict(_) | Object::Stream(_) => {
+                let f = PdfFunction::from_dict_entry(dict, b"Function", control)?;
+                if f.num_inputs() != expected_in || f.num_outputs() != expected_out {
+                    return Err(Error::format("Shading function arity mismatch"));
+                }
+                Ok(Self::Single(f))
+            }
+            _ => Err(Error::format("Invalid shading Function object")),
+        }
+    }
+
+    pub(crate) fn parse_optional(
+        dict: &Dict<'_>,
+        expected_in: usize,
+        expected_out: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<Self>> {
+        match dict.get::<Object<'_>>(b"Function") {
+            None | Some(Object::Null(_)) => Ok(None),
+            Some(_) => Ok(Some(Self::parse(dict, expected_in, expected_out, control)?)),
+        }
+    }
+
+    pub(crate) fn eval(
+        &self,
+        inputs: &[f64],
+        out: &mut [f64],
+        budget: &mut EvalBudget<'_>,
+    ) -> Result<()> {
+        match self {
+            Self::Single(f) => f.eval(inputs, out, budget),
+            Self::Array(funcs) => {
+                for (f, dst) in funcs.iter().zip(out.iter_mut()) {
+                    let mut single = [0.0f64; 1];
+                    f.eval(inputs, &mut single, budget)?;
+                    *dst = single[0];
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Parsed and validated PDF shading object (Types 1..=7).
+#[derive(Clone, Debug)]
+pub(crate) struct PdfShading {
+    pub color_space: ColorSpace,
+    pub background: Option<EvaluatedColor>,
+    pub bbox: Option<[f64; 4]>,
+    pub kind: ShadingKind,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ShadingKind {
+    FunctionBased {
+        domain: [f64; 4],
+        inv_matrix: Option<[f64; 6]>,
+        function: ShadingFunction,
+    },
+    Axial {
+        x0: f64,
+        y0: f64,
+        dx: f64,
+        dy: f64,
+        scale: f64,
+        len2: f64,
+        domain: [f64; 2],
+        extend: [bool; 2],
+        function: ShadingFunction,
+    },
+    Radial {
+        x0: f64,
+        y0: f64,
+        r0: f64,
+        dx: f64,
+        dy: f64,
+        dr: f64,
+        domain: [f64; 2],
+        extend: [bool; 2],
+        function: ShadingFunction,
+    },
+    GouraudMesh {
+        triangles: Vec<MeshTriangle>,
+        function: Option<ShadingFunction>,
+    },
+    PatchMesh {
+        patches: Vec<TensorPatch>,
+        function: Option<ShadingFunction>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MeshVertex {
+    pub x: f64,
+    pub y: f64,
+    pub components: Vec<f64>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MeshTriangle {
+    pub v: [MeshVertex; 3],
+}
+
+/// 4x4 bicubic Bézier tensor-product patch `p[row][col]` where `row` is along `v`
+/// and `col` is along `u`, plus four corner color arrays `(c00, c01, c11, c10)`
+/// corresponding to `(u=0,v=0), (u=0,v=1), (u=1,v=1), (u=1,v=0)`.
+#[derive(Clone, Debug)]
+pub(crate) struct TensorPatch {
+    pub p: [[[f64; 2]; 4]; 4],
+    pub c: [Vec<f64>; 4],
+}
+
+impl PdfShading {
+    pub(crate) fn from_object(
+        obj: &Object<'_>,
+        resources: &Dict<'_>,
+        budget: &mut EvalBudget<'_>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        check_cancelled(control)?;
+        let (dict, stream) = match obj {
+            Object::Dict(d) => (d, None),
+            Object::Stream(s) => (s.dict(), Some(s)),
+            _ => return Err(Error::format("PDF shading must be a dictionary or stream")),
+        };
+        let shading_type = parse_shading_type(dict)?;
+        if !(1..=7).contains(&shading_type) {
+            return Err(Error::unsupported("Unsupported PDF ShadingType"));
+        }
+        let cs_obj = dict
+            .get::<Object<'_>>(b"ColorSpace")
+            .ok_or_else(|| Error::format("Missing shading ColorSpace"))?;
+        let color_space = ColorSpace::from_object(&cs_obj, resources, control)?;
+        if matches!(
+            color_space,
+            ColorSpace::Pattern { .. } | ColorSpace::Indexed { .. }
+        ) {
+            return Err(Error::format(
+                "Shading ColorSpace cannot be Pattern or Indexed",
+            ));
+        }
+        let n_comp = color_space.num_components();
+        let background = match dict.get::<Object<'_>>(b"Background") {
+            None | Some(Object::Null(_)) => None,
+            Some(Object::Array(a)) => {
+                let nums = parse_finite_numbers(&a)?;
+                if nums.len() != n_comp {
+                    return Err(Error::format("Shading Background component count mismatch"));
+                }
+                Some(color_space.eval(&nums, budget)?)
+            }
+            Some(_) => return Err(Error::format("Invalid shading Background")),
+        };
+        let bbox = parse_optional_bbox(dict)?;
+        if let Some(aa) = dict.get::<Object<'_>>(b"AntiAlias")
+            && !matches!(aa, Object::Boolean(_) | Object::Null(_))
+        {
+            return Err(Error::format("Invalid shading AntiAlias"));
+        }
+
+        let kind = match shading_type {
+            1 => parse_type1(dict, n_comp, control)?,
+            2 => parse_type2(dict, n_comp, control)?,
+            3 => parse_type3(dict, n_comp, control)?,
+            4 => {
+                let s = stream.ok_or_else(|| Error::format("Type 4 shading must be a stream"))?;
+                parse_type4(dict, s, n_comp, control)?
+            }
+            5 => {
+                let s = stream.ok_or_else(|| Error::format("Type 5 shading must be a stream"))?;
+                parse_type5(dict, s, n_comp, control)?
+            }
+            6 => {
+                let s = stream.ok_or_else(|| Error::format("Type 6 shading must be a stream"))?;
+                parse_type6_or_7(dict, s, n_comp, false, control)?
+            }
+            7 => {
+                let s = stream.ok_or_else(|| Error::format("Type 7 shading must be a stream"))?;
+                parse_type6_or_7(dict, s, n_comp, true, control)?
+            }
+            _ => unreachable!(),
+        };
+
+        Ok(Self {
+            color_space,
+            background,
+            bbox,
+            kind,
+        })
+    }
+
+    /// Finite box around the shading geometry in shading space. Axial and
+    /// radial extensions are infinite and therefore not part of it.
+    fn geometry_bounds(&self) -> Option<[f64; 4]> {
+        let mut region = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let mut add = |x: f64, y: f64| {
+            region = [
+                region[0].min(x),
+                region[1].min(y),
+                region[2].max(x),
+                region[3].max(y),
+            ];
+        };
+        match &self.kind {
+            ShadingKind::FunctionBased {
+                domain, inv_matrix, ..
+            } => {
+                let matrix = inverse_matrix((*inv_matrix)?).ok().flatten()?;
+                for x in &domain[..2] {
+                    for y in &domain[2..] {
+                        let (px, py) = apply_matrix(matrix, *x, *y);
+                        add(px, py);
+                    }
+                }
+            }
+            ShadingKind::Axial {
+                x0,
+                y0,
+                dx,
+                dy,
+                scale,
+                ..
+            } => {
+                // A strip as wide as the axis is long on either side.
+                let (dx, dy) = (dx * scale, dy * scale);
+                for (x, y) in [(*x0, *y0), (x0 + dx, y0 + dy)] {
+                    add(x - dy, y + dx);
+                    add(x + dy, y - dx);
+                }
+            }
+            ShadingKind::Radial {
+                x0,
+                y0,
+                r0,
+                dx,
+                dy,
+                dr,
+                ..
+            } => {
+                for (x, y, r) in [(*x0, *y0, *r0), (x0 + dx, y0 + dy, r0 + dr)] {
+                    add(x - r, y - r);
+                    add(x + r, y + r);
+                }
+            }
+            ShadingKind::GouraudMesh { triangles, .. } => {
+                for v in triangles.iter().flat_map(|t| &t.v) {
+                    add(v.x, v.y);
+                }
+            }
+            ShadingKind::PatchMesh { patches, .. } => {
+                for [x, y] in patches.iter().flat_map(|patch| patch.p.iter().flatten()) {
+                    add(*x, *y);
+                }
+            }
+        }
+        if let Some(b) = self.bbox {
+            region = [
+                region[0].max(b[0]),
+                region[1].max(b[1]),
+                region[2].min(b[2]),
+                region[3].min(b[3]),
+            ];
+        }
+        region.iter().all(|v| v.is_finite()).then_some(region)
+    }
+
+    /// Build a [`PdfPaintSource`] bound to the given shading-to-device transform.
+    ///
+    /// When `use_background` is true (Shading Pattern `/PatternType 2`), points
+    /// outside the shading geometry/bbox fall back to `/Background` if present.
+    /// For direct `sh` painting, `use_background` is false per ISO 32000-1.
+    pub(crate) fn sampler<'s, 'b, 'c>(
+        &'s self,
+        shading_to_device: [f64; 6],
+        gray_group: bool,
+        use_background: bool,
+        budget: &'b mut EvalBudget<'c>,
+    ) -> Result<ShadingSampler<'s, 'b, 'c>> {
+        let accel = match &self.kind {
+            ShadingKind::GouraudMesh { triangles, .. } => Some(MeshAccel::from_triangles(
+                triangles,
+                shading_to_device,
+                budget,
+            )?),
+            ShadingKind::PatchMesh { patches, .. } => {
+                Some(MeshAccel::from_patches(patches, shading_to_device, budget)?)
+            }
+            _ => None,
+        };
+        Ok(ShadingSampler {
+            shading: self,
+            shading_to_device,
+            gray_group,
+            use_background,
+            accel,
+            budget,
+        })
+    }
+}
+
+/// Active paint sampler for one shading invocation.
+pub(crate) struct ShadingSampler<'s, 'b, 'c> {
+    shading: &'s PdfShading,
+    shading_to_device: [f64; 6],
+    gray_group: bool,
+    use_background: bool,
+    accel: Option<MeshAccel>,
+    budget: &'b mut EvalBudget<'c>,
+}
+
+impl ShadingSampler<'_, '_, '_> {
+    fn pack_color(&self, eval: EvaluatedColor, space: u32) -> PdfPaintSample {
+        if eval.is_none {
+            return PdfPaintSample {
+                components: [0.0; 4],
+                shape: 0.0,
+                opacity: 0.0,
+            };
+        }
+        let mut c = eval;
+        if self.gray_group {
+            c = EvaluatedColor::from_rgb([rgb_to_gray_srgb(c.rgb); 3]);
+        }
+        let components = if space == GROUP_CMYK {
+            if let Some(cmyk) = c.cmyk {
+                cmyk
+            } else {
+                convert_space([c.rgb[0], c.rgb[1], c.rgb[2], 0.0], GROUP_RGB, GROUP_CMYK)
+            }
+        } else {
+            [c.rgb[0], c.rgb[1], c.rgb[2], 0.0]
+        };
+        PdfPaintSample {
+            components,
+            shape: 1.0,
+            opacity: 1.0,
+        }
+    }
+
+    fn uncovered(&self, space: u32) -> PdfPaintSample {
+        if self.use_background
+            && let Some(bg) = self.shading.background
+        {
+            return self.pack_color(bg, space);
+        }
+        PdfPaintSample {
+            components: [0.0; 4],
+            shape: 0.0,
+            opacity: 0.0,
+        }
+    }
+
+    fn eval_color_components(&mut self, comp: &[f64], space: u32) -> Result<PdfPaintSample> {
+        let c = self.shading.color_space.eval(comp, self.budget)?;
+        Ok(self.pack_color(c, space))
+    }
+
+    fn eval_param_1d(
+        &mut self,
+        function: &ShadingFunction,
+        t: f64,
+        space: u32,
+    ) -> Result<PdfPaintSample> {
+        let n = self.shading.color_space.num_components();
+        let mut out = [0.0f64; 32];
+        function.eval(&[t], &mut out[..n], self.budget)?;
+        self.eval_color_components(&out[..n], space)
+    }
+}
+
+impl PdfPaintSource for ShadingSampler<'_, '_, '_> {
+    fn bounds(&self) -> Option<[f64; 4]> {
+        // A pattern background also covers everything outside the geometry.
+        if self.use_background && self.shading.background.is_some() {
+            return None;
+        }
+        self.shading.geometry_bounds()
+    }
+
+    #[allow(clippy::float_cmp)] // Zero-width domains are exact in the file.
+    fn sample(&mut self, x: f64, y: f64, space: u32) -> Result<PdfPaintSample> {
+        if let Some(bbox) = self.shading.bbox
+            && (x < bbox[0] || x > bbox[2] || y < bbox[1] || y > bbox[3])
+        {
+            return Ok(PdfPaintSample {
+                components: [0.0; 4],
+                shape: 0.0,
+                opacity: 0.0,
+            });
+        }
+        match &self.shading.kind {
+            ShadingKind::FunctionBased {
+                domain,
+                inv_matrix,
+                function,
+            } => {
+                if domain[0] == domain[1] || domain[2] == domain[3] {
+                    return Ok(self.uncovered(space));
+                }
+                let Some(inv) = *inv_matrix else {
+                    return Ok(self.uncovered(space));
+                };
+                let (u, v) = apply_matrix(inv, x, y);
+                if u < domain[0] || u > domain[1] || v < domain[2] || v > domain[3] {
+                    return Ok(self.uncovered(space));
+                }
+                let n = self.shading.color_space.num_components();
+                let mut out = [0.0f64; 32];
+                function.eval(&[u, v], &mut out[..n], self.budget)?;
+                self.eval_color_components(&out[..n], space)
+            }
+            ShadingKind::Axial {
+                x0,
+                y0,
+                dx,
+                dy,
+                scale,
+                len2,
+                domain,
+                extend,
+                function,
+            } => {
+                let px = (x - *x0) / *scale;
+                let py = (y - *y0) / *scale;
+                let s = (px * *dx + py * *dy) / *len2;
+                let t = if s < 0.0 {
+                    if extend[0] {
+                        domain[0]
+                    } else {
+                        return Ok(self.uncovered(space));
+                    }
+                } else if s > 1.0 {
+                    if extend[1] {
+                        domain[1]
+                    } else {
+                        return Ok(self.uncovered(space));
+                    }
+                } else if domain[0] == domain[1] {
+                    domain[0]
+                } else {
+                    domain[0] + (domain[1] - domain[0]) * s
+                };
+                self.eval_param_1d(function, t, space)
+            }
+            ShadingKind::Radial {
+                x0,
+                y0,
+                r0,
+                dx,
+                dy,
+                dr,
+                domain,
+                extend,
+                function,
+            } => {
+                let Some(s) = solve_radial(*x0, *y0, *r0, *dx, *dy, *dr, *extend, x, y) else {
+                    return Ok(self.uncovered(space));
+                };
+                let s_clamped = s.clamp(0.0, 1.0);
+                let t = if domain[0] == domain[1] {
+                    domain[0]
+                } else {
+                    domain[0] + (domain[1] - domain[0]) * s_clamped
+                };
+                self.eval_param_1d(function, t, space)
+            }
+            ShadingKind::GouraudMesh { function, .. } | ShadingKind::PatchMesh { function, .. } => {
+                let (dx, dy) = apply_matrix(self.shading_to_device, x, y);
+                let mut interp = [0.0f64; 32];
+                let hit = self
+                    .accel
+                    .as_ref()
+                    .and_then(|a| a.sample_device(dx, dy, &mut interp));
+                let Some(n_vals) = hit else {
+                    return Ok(self.uncovered(space));
+                };
+                if let Some(func) = function {
+                    self.eval_param_1d(func, interp[0], space)
+                } else {
+                    self.eval_color_components(&interp[..n_vals], space)
+                }
+            }
+        }
+    }
+}
+
+/// Exact ISO 32000-1 Section 8.7.4.5.4 radial shading root solver.
+#[allow(clippy::too_many_arguments)]
+fn solve_radial(
+    x0: f64,
+    y0: f64,
+    r0: f64,
+    dx: f64,
+    dy: f64,
+    dr: f64,
+    extend: [bool; 2],
+    x: f64,
+    y: f64,
+) -> Option<f64> {
+    // Identical start and end circles paint nothing.
+    if dx == 0.0 && dy == 0.0 && dr == 0.0 {
+        return None;
+    }
+    let px_raw = x - x0;
+    let py_raw = y - y0;
+    // Normalize by max magnitude so extreme scales (e.g. 1e200) never overflow on squaring.
+    let scale = dx
+        .abs()
+        .max(dy.abs())
+        .max(dr.abs())
+        .max(r0.abs())
+        .max(px_raw.abs())
+        .max(py_raw.abs());
+    if !scale.is_finite() || scale == 0.0 {
+        return None;
+    }
+    let (px, py, r0, dx, dy, dr) = (
+        px_raw / scale,
+        py_raw / scale,
+        r0 / scale,
+        dx / scale,
+        dy / scale,
+        dr / scale,
+    );
+    let a = dx * dx + dy * dy - dr * dr;
+    let b = -2.0 * (px * dx + py * dy + r0 * dr);
+    let c = px * px + py * py - r0 * r0;
+
+    let valid = |s: f64| -> bool {
+        if !s.is_finite() {
+            return false;
+        }
+        if r0 + s * dr < -1e-9 {
+            return false;
+        }
+        if s < 0.0 && !extend[0] {
+            return false;
+        }
+        if s > 1.0 && !extend[1] {
+            return false;
+        }
+        true
+    };
+
+    if a.abs() <= 1e-12 * (dx * dx + dy * dy + dr * dr).max(1.0) {
+        // Linear or degenerate (tangent circles) case.
+        if b.abs() <= 1e-12 * (px.abs() + py.abs() + r0 + 1.0) * (dx.abs() + dy.abs() + dr.abs()) {
+            // Common tangent point where every circle passes through (x, y).
+            if c.abs() <= 1e-9 {
+                // Largest valid s wins: 1.0 is always valid if r0 + dr >= 0.
+                return if extend[1] || r0 + dr >= -1e-9 {
+                    Some(1.0)
+                } else if r0 >= -1e-9 {
+                    Some(0.0)
+                } else {
+                    None
+                };
+            }
+            return None;
+        }
+        let s = -c / b;
+        return valid(s).then_some(s);
+    }
+
+    let disc = b * b - 4.0 * a * c;
+    if disc < -1e-9 * (b * b + (4.0 * a * c).abs()).max(1.0) {
+        return None;
+    }
+    let root = disc.max(0.0).sqrt();
+    let s1 = (-b + root) / (2.0 * a);
+    let s2 = (-b - root) / (2.0 * a);
+    let (hi, lo) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
+    if valid(hi) {
+        Some(hi)
+    } else if valid(lo) {
+        Some(lo)
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parsing helpers
+// ---------------------------------------------------------------------------
+
+fn parse_shading_type(dict: &Dict<'_>) -> Result<i32> {
+    let Some(Object::Number(n)) = dict.get::<Object<'_>>(b"ShadingType") else {
+        return Err(Error::format("Invalid or missing ShadingType"));
+    };
+    let v = n.as_f64();
+    if !v.is_finite() || v.fract() != 0.0 || v < f64::from(i32::MIN) || v > f64::from(i32::MAX) {
+        return Err(Error::format("Non-integer ShadingType"));
+    }
+    Ok(v as i32)
+}
+
+fn parse_finite_numbers(arr: &Array<'_>) -> Result<Vec<f64>> {
+    let mut out = Vec::new();
+    for obj in arr.iter::<Object<'_>>() {
+        let Object::Number(n) = obj else {
+            return Err(Error::format("Non-numeric entry in shading array"));
+        };
+        let v = n.as_f64();
+        if !v.is_finite() {
+            return Err(Error::format("Non-finite number in shading array"));
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
+fn parse_optional_bbox(dict: &Dict<'_>) -> Result<Option<[f64; 4]>> {
+    match dict.get::<Object<'_>>(b"BBox") {
+        None | Some(Object::Null(_)) => Ok(None),
+        Some(Object::Array(a)) => {
+            let nums = parse_finite_numbers(&a)?;
+            if nums.len() != 4 {
+                return Err(Error::format("Shading BBox must have 4 numbers"));
+            }
+            Ok(Some([
+                nums[0].min(nums[2]),
+                nums[1].min(nums[3]),
+                nums[0].max(nums[2]),
+                nums[1].max(nums[3]),
+            ]))
+        }
+        Some(_) => Err(Error::format("Invalid shading BBox")),
+    }
+}
+
+fn parse_domain_1d(dict: &Dict<'_>) -> Result<[f64; 2]> {
+    match dict.get::<Object<'_>>(b"Domain") {
+        None | Some(Object::Null(_)) => Ok([0.0, 1.0]),
+        Some(Object::Array(a)) => {
+            let nums = parse_finite_numbers(&a)?;
+            if nums.len() != 2 || nums[0] > nums[1] {
+                return Err(Error::format("Invalid 1D shading Domain"));
+            }
+            Ok([nums[0], nums[1]])
+        }
+        Some(_) => Err(Error::format("Invalid shading Domain")),
+    }
+}
+
+fn parse_extend(dict: &Dict<'_>) -> Result<[bool; 2]> {
+    match dict.get::<Object<'_>>(b"Extend") {
+        None | Some(Object::Null(_)) => Ok([false, false]),
+        Some(Object::Array(a)) => {
+            let mut flags = Vec::new();
+            for obj in a.iter::<Object<'_>>() {
+                let Object::Boolean(b) = obj else {
+                    return Err(Error::format("Non-boolean shading Extend entry"));
+                };
+                flags.push(b);
+            }
+            if flags.len() != 2 {
+                return Err(Error::format("Shading Extend must have 2 booleans"));
+            }
+            Ok([flags[0], flags[1]])
+        }
+        Some(_) => Err(Error::format("Invalid shading Extend")),
+    }
+}
+
+fn parse_type1(
+    dict: &Dict<'_>,
+    n_comp: usize,
+    control: Option<&Control<'_>>,
+) -> Result<ShadingKind> {
+    let domain = match dict.get::<Object<'_>>(b"Domain") {
+        None | Some(Object::Null(_)) => [0.0, 1.0, 0.0, 1.0],
+        Some(Object::Array(a)) => {
+            let nums = parse_finite_numbers(&a)?;
+            if nums.len() != 4 || nums[0] > nums[1] || nums[2] > nums[3] {
+                return Err(Error::format("Invalid Type 1 shading Domain"));
+            }
+            [nums[0], nums[1], nums[2], nums[3]]
+        }
+        Some(_) => return Err(Error::format("Invalid Type 1 shading Domain")),
+    };
+    let matrix = match dict.get::<Object<'_>>(b"Matrix") {
+        None | Some(Object::Null(_)) => IDENTITY,
+        Some(Object::Array(a)) => {
+            let nums = parse_finite_numbers(&a)?;
+            if nums.len() != 6 {
+                return Err(Error::format("Invalid Type 1 shading Matrix"));
+            }
+            [nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]
+        }
+        Some(_) => return Err(Error::format("Invalid Type 1 shading Matrix")),
+    };
+    let inv_matrix = inverse_matrix(matrix)?;
+    let function = ShadingFunction::parse(dict, 2, n_comp, control)?;
+    Ok(ShadingKind::FunctionBased {
+        domain,
+        inv_matrix,
+        function,
+    })
+}
+
+fn parse_type2(
+    dict: &Dict<'_>,
+    n_comp: usize,
+    control: Option<&Control<'_>>,
+) -> Result<ShadingKind> {
+    let Some(Object::Array(a)) = dict.get::<Object<'_>>(b"Coords") else {
+        return Err(Error::format("Missing axial shading Coords"));
+    };
+    let nums = parse_finite_numbers(&a)?;
+    if nums.len() != 4 {
+        return Err(Error::format("Axial shading Coords must have 4 numbers"));
+    }
+    let raw_dx = nums[2] - nums[0];
+    let raw_dy = nums[3] - nums[1];
+    let scale = raw_dx.abs().max(raw_dy.abs());
+    if !scale.is_finite() || scale == 0.0 {
+        return Err(Error::format("Degenerate axial shading Coords"));
+    }
+    let dx = raw_dx / scale;
+    let dy = raw_dy / scale;
+    let len2 = dx * dx + dy * dy;
+    let domain = parse_domain_1d(dict)?;
+    let extend = parse_extend(dict)?;
+    let function = ShadingFunction::parse(dict, 1, n_comp, control)?;
+    Ok(ShadingKind::Axial {
+        x0: nums[0],
+        y0: nums[1],
+        dx,
+        dy,
+        scale,
+        len2,
+        domain,
+        extend,
+        function,
+    })
+}
+
+fn parse_type3(
+    dict: &Dict<'_>,
+    n_comp: usize,
+    control: Option<&Control<'_>>,
+) -> Result<ShadingKind> {
+    let Some(Object::Array(a)) = dict.get::<Object<'_>>(b"Coords") else {
+        return Err(Error::format("Missing radial shading Coords"));
+    };
+    let nums = parse_finite_numbers(&a)?;
+    if nums.len() != 6 {
+        return Err(Error::format("Radial shading Coords must have 6 numbers"));
+    }
+    if nums[2] < 0.0 || nums[5] < 0.0 {
+        return Err(Error::format("Negative radial shading radius"));
+    }
+    let domain = parse_domain_1d(dict)?;
+    let extend = parse_extend(dict)?;
+    let function = ShadingFunction::parse(dict, 1, n_comp, control)?;
+    Ok(ShadingKind::Radial {
+        x0: nums[0],
+        y0: nums[1],
+        r0: nums[2],
+        dx: nums[3] - nums[0],
+        dy: nums[4] - nums[1],
+        dr: nums[5] - nums[2],
+        domain,
+        extend,
+        function,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Mesh bitstream decoding (Types 4, 5, 6, 7)
+// ---------------------------------------------------------------------------
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    bit_pos: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit_pos: 0 }
+    }
+
+    fn remaining_bits(&self) -> usize {
+        self.data
+            .len()
+            .saturating_mul(8)
+            .saturating_sub(self.bit_pos)
+    }
+
+    // Each triangle mesh vertex (Types 4/5), unlike a Type 6/7 patch,
+    // starts on a byte boundary, regardless of the component widths.
+    fn align_byte(&mut self) {
+        self.bit_pos = self.bit_pos.next_multiple_of(8);
+    }
+
+    fn read_bits(&mut self, count: u32) -> Option<u32> {
+        if count as usize > self.remaining_bits() {
+            return None;
+        }
+        let mut val = 0u32;
+        for _ in 0..count {
+            let byte = self.data[self.bit_pos / 8];
+            let shift = 7 - (self.bit_pos % 8);
+            val = (val << 1) | u32::from((byte >> shift) & 1);
+            self.bit_pos += 1;
+        }
+        Some(val)
+    }
+}
+
+struct MeshFormat {
+    bpc_coord: u32,
+    bpc_comp: u32,
+    bpf: u32,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    c_ranges: Vec<(f64, f64)>,
+}
+
+impl MeshFormat {
+    fn parse(dict: &Dict<'_>, need_flag: bool, n_c: usize) -> Result<Self> {
+        let int_field = |key: &[u8]| -> Result<u32> {
+            let Some(Object::Number(n)) = dict.get::<Object<'_>>(key) else {
+                return Err(Error::format("Missing mesh bit depth"));
+            };
+            let v = n.as_f64();
+            if !v.is_finite() || v.fract() != 0.0 || v < 0.0 || v > 64.0 {
+                return Err(Error::format("Invalid mesh bit depth"));
+            }
+            Ok(v as u32)
+        };
+        let bpc_coord = int_field(b"BitsPerCoordinate")?;
+        if !matches!(bpc_coord, 1 | 2 | 4 | 8 | 12 | 16 | 24 | 32) {
+            return Err(Error::format("Invalid BitsPerCoordinate"));
+        }
+        let bpc_comp = int_field(b"BitsPerComponent")?;
+        if !matches!(bpc_comp, 1 | 2 | 4 | 8 | 12 | 16) {
+            return Err(Error::format("Invalid BitsPerComponent"));
+        }
+        let bpf = if need_flag {
+            let f = int_field(b"BitsPerFlag")?;
+            if !matches!(f, 2 | 4 | 8) {
+                return Err(Error::format("Invalid BitsPerFlag"));
+            }
+            f
+        } else {
+            0
+        };
+        let Some(Object::Array(decode_arr)) = dict.get::<Object<'_>>(b"Decode") else {
+            return Err(Error::format("Missing mesh Decode"));
+        };
+        let nums = parse_finite_numbers(&decode_arr)?;
+        if nums.len() != 4 + 2 * n_c {
+            return Err(Error::format("Mesh Decode length mismatch"));
+        }
+        let mut c_ranges = Vec::with_capacity(n_c);
+        for &[lo, hi] in nums[4..].as_chunks::<2>().0 {
+            c_ranges.push((lo, hi));
+        }
+        Ok(Self {
+            bpc_coord,
+            bpc_comp,
+            bpf,
+            x_range: (nums[0], nums[1]),
+            y_range: (nums[2], nums[3]),
+            c_ranges,
+        })
+    }
+
+    fn decode_unit(raw: u32, bits: u32) -> f64 {
+        let denom = if bits == 32 {
+            f64::from(u32::MAX)
+        } else {
+            ((1u64 << bits) - 1) as f64
+        };
+        f64::from(raw) / denom
+    }
+
+    fn read_point(&self, bits: &mut BitReader<'_>) -> Result<[f64; 2]> {
+        let rx = bits
+            .read_bits(self.bpc_coord)
+            .ok_or_else(|| Error::format("Truncated mesh coordinate"))?;
+        let ry = bits
+            .read_bits(self.bpc_coord)
+            .ok_or_else(|| Error::format("Truncated mesh coordinate"))?;
+        let x = self.x_range.0
+            + Self::decode_unit(rx, self.bpc_coord) * (self.x_range.1 - self.x_range.0);
+        let y = self.y_range.0
+            + Self::decode_unit(ry, self.bpc_coord) * (self.y_range.1 - self.y_range.0);
+        Ok([x, y])
+    }
+
+    fn read_color(&self, bits: &mut BitReader<'_>) -> Result<Vec<f64>> {
+        let mut out = Vec::with_capacity(self.c_ranges.len());
+        for &(lo, hi) in &self.c_ranges {
+            let rc = bits
+                .read_bits(self.bpc_comp)
+                .ok_or_else(|| Error::format("Truncated mesh color component"))?;
+            out.push(lo + Self::decode_unit(rc, self.bpc_comp) * (hi - lo));
+        }
+        Ok(out)
+    }
+
+    fn read_vertex(&self, bits: &mut BitReader<'_>) -> Result<MeshVertex> {
+        let [x, y] = self.read_point(bits)?;
+        let components = self.read_color(bits)?;
+        bits.align_byte();
+        Ok(MeshVertex { x, y, components })
+    }
+}
+
+fn decode_mesh_stream(stream: &Stream<'_>) -> Result<Vec<u8>> {
+    let data = stream
+        .decoded()
+        .map_err(|_| Error::format("Failed to decode mesh shading stream"))?;
+    if data.len() as u64 > Limits::MAX_INPUT {
+        return Err(Error::limit("Mesh shading stream exceeds limit"));
+    }
+    Ok(data.into_owned())
+}
+
+fn parse_type4(
+    dict: &Dict<'_>,
+    stream: &Stream<'_>,
+    n_comp: usize,
+    control: Option<&Control<'_>>,
+) -> Result<ShadingKind> {
+    let function = ShadingFunction::parse_optional(dict, 1, n_comp, control)?;
+    let n_c = if function.is_some() { 1 } else { n_comp };
+    let fmt = MeshFormat::parse(dict, true, n_c)?;
+    let data = decode_mesh_stream(stream)?;
+    let mut bits = BitReader::new(&data);
+    let mut triangles = Vec::new();
+    let mut prev: Option<[MeshVertex; 3]> = None;
+    while bits.remaining_bits() != 0 {
+        if triangles.len().is_multiple_of(256) {
+            check_cancelled(control)?;
+        }
+        if triangles.len() >= MAX_MESH_PRIMITIVES {
+            return Err(Error::limit("Mesh triangle budget exceeded"));
+        }
+        let flag = bits
+            .read_bits(fmt.bpf)
+            .ok_or_else(|| Error::format("Truncated Type 4 flag"))?
+            & 3;
+        match flag {
+            0 => {
+                let v0 = fmt.read_vertex(&mut bits)?;
+                let _f1 = bits
+                    .read_bits(fmt.bpf)
+                    .ok_or_else(|| Error::format("Truncated Type 4 flag"))?;
+                let v1 = fmt.read_vertex(&mut bits)?;
+                let _f2 = bits
+                    .read_bits(fmt.bpf)
+                    .ok_or_else(|| Error::format("Truncated Type 4 flag"))?;
+                let v2 = fmt.read_vertex(&mut bits)?;
+                let tri = [v0, v1, v2];
+                triangles.push(MeshTriangle { v: tri.clone() });
+                prev = Some(tri);
+            }
+            1 => {
+                let Some(p) = &prev else {
+                    return Err(Error::format("Type 4 flag 1 without prior triangle"));
+                };
+                let v2 = fmt.read_vertex(&mut bits)?;
+                let tri = [p[1].clone(), p[2].clone(), v2];
+                triangles.push(MeshTriangle { v: tri.clone() });
+                prev = Some(tri);
+            }
+            2 => {
+                let Some(p) = &prev else {
+                    return Err(Error::format("Type 4 flag 2 without prior triangle"));
+                };
+                let v2 = fmt.read_vertex(&mut bits)?;
+                let tri = [p[0].clone(), p[2].clone(), v2];
+                triangles.push(MeshTriangle { v: tri.clone() });
+                prev = Some(tri);
+            }
+            _ => return Err(Error::format("Invalid Type 4 edge flag")),
+        }
+    }
+    if triangles.is_empty() {
+        return Err(Error::format("Empty mesh shading stream"));
+    }
+    Ok(ShadingKind::GouraudMesh {
+        triangles,
+        function,
+    })
+}
+
+fn parse_type5(
+    dict: &Dict<'_>,
+    stream: &Stream<'_>,
+    n_comp: usize,
+    control: Option<&Control<'_>>,
+) -> Result<ShadingKind> {
+    let function = ShadingFunction::parse_optional(dict, 1, n_comp, control)?;
+    let n_c = if function.is_some() { 1 } else { n_comp };
+    let fmt = MeshFormat::parse(dict, false, n_c)?;
+    let vpr = match dict.get::<Object<'_>>(b"VerticesPerRow") {
+        Some(Object::Number(n)) => {
+            let v = n.as_f64();
+            if !v.is_finite() || v.fract() != 0.0 || v < 2.0 || v > 65_536.0 {
+                return Err(Error::format("Invalid Type 5 VerticesPerRow"));
+            }
+            v as usize
+        }
+        _ => return Err(Error::format("Missing Type 5 VerticesPerRow")),
+    };
+    let data = decode_mesh_stream(stream)?;
+    let mut bits = BitReader::new(&data);
+    let vertex_bits = (fmt.bpc_coord as usize) * 2 + (fmt.bpc_comp as usize) * n_c;
+    let mut rows: Vec<Vec<MeshVertex>> = Vec::new();
+    while bits.remaining_bits() >= vertex_bits.next_multiple_of(8) * vpr {
+        check_cancelled(control)?;
+        let mut row = Vec::with_capacity(vpr);
+        for _ in 0..vpr {
+            row.push(fmt.read_vertex(&mut bits)?);
+        }
+        rows.push(row);
+        if rows.len().saturating_mul(vpr) > MAX_MESH_PRIMITIVES * 2 {
+            return Err(Error::limit("Lattice mesh vertex budget exceeded"));
+        }
+    }
+    if bits.remaining_bits() != 0 || rows.len() < 2 {
+        return Err(Error::format("Invalid mesh shading lattice"));
+    }
+    let mut triangles = Vec::new();
+    for pair in rows.windows(2) {
+        let r0 = &pair[0];
+        let r1 = &pair[1];
+        for i in 0..(vpr - 1) {
+            if triangles.len() + 2 > MAX_MESH_PRIMITIVES {
+                return Err(Error::limit("Lattice mesh triangle budget exceeded"));
+            }
+            triangles.push(MeshTriangle {
+                v: [r0[i].clone(), r0[i + 1].clone(), r1[i].clone()],
+            });
+            triangles.push(MeshTriangle {
+                v: [r0[i + 1].clone(), r1[i].clone(), r1[i + 1].clone()],
+            });
+        }
+    }
+    Ok(ShadingKind::GouraudMesh {
+        triangles,
+        function,
+    })
+}
+
+fn parse_type6_or_7(
+    dict: &Dict<'_>,
+    stream: &Stream<'_>,
+    n_comp: usize,
+    is_tensor: bool,
+    control: Option<&Control<'_>>,
+) -> Result<ShadingKind> {
+    let function = ShadingFunction::parse_optional(dict, 1, n_comp, control)?;
+    let n_c = if function.is_some() { 1 } else { n_comp };
+    let fmt = MeshFormat::parse(dict, true, n_c)?;
+    let data = decode_mesh_stream(stream)?;
+    let mut bits = BitReader::new(&data);
+    let mut patches: Vec<TensorPatch> = Vec::new();
+    while bits.remaining_bits() >= 8 {
+        if patches.len().is_multiple_of(64) {
+            check_cancelled(control)?;
+        }
+        if patches.len() >= MAX_MESH_PRIMITIVES {
+            return Err(Error::limit("Patch mesh budget exceeded"));
+        }
+        let flag = bits
+            .read_bits(fmt.bpf)
+            .ok_or_else(|| Error::format("Truncated patch flag"))?
+            & 3;
+        if flag != 0 && patches.is_empty() {
+            return Err(Error::format("Non-zero patch flag without prior patch"));
+        }
+        let patch = if is_tensor {
+            read_tensor_patch(&fmt, &mut bits, flag, patches.last())?
+        } else {
+            read_coons_patch(&fmt, &mut bits, flag, patches.last())?
+        };
+        patches.push(patch);
+    }
+    Ok(ShadingKind::PatchMesh { patches, function })
+}
+
+/// Convert 12 Coons boundary points (in ISO 32000-1 Table 82 order p0..p11)
+/// into a 4x4 tensor-product patch `p[v][u]`.
+fn coons_to_tensor(pts: &[[f64; 2]; 12], c: [Vec<f64>; 4]) -> TensorPatch {
+    // Boundary mapping:
+    // p00 = pts[0], p01 = pts[1], p02 = pts[2], p03 = pts[3]  (u=0, v=0..1)
+    // p13 = pts[4], p23 = pts[5], p33 = pts[6]                (v=1, u=0..1)
+    // p32 = pts[7], p31 = pts[8], p30 = pts[9]                (u=1, v=1..0)
+    // p20 = pts[10], p10 = pts[11]                            (v=0, u=1..0)
+    let mut p = [[[0.0; 2]; 4]; 4];
+    // Column u=0 (v=0..3)
+    p[0][0] = pts[0];
+    p[1][0] = pts[1];
+    p[2][0] = pts[2];
+    p[3][0] = pts[3];
+    // Row v=3 (u=1..3)
+    p[3][1] = pts[4];
+    p[3][2] = pts[5];
+    p[3][3] = pts[6];
+    // Column u=3 (v=2..0)
+    p[2][3] = pts[7];
+    p[1][3] = pts[8];
+    p[0][3] = pts[9];
+    // Row v=0 (u=2..1)
+    p[0][2] = pts[10];
+    p[0][1] = pts[11];
+
+    // ISO 32000-1 Section 8.7.4.5.7 interior control point formulas:
+    let interior = |a: [f64; 2],
+                    b: [f64; 2],
+                    c1: [f64; 2],
+                    c2: [f64; 2],
+                    d1: [f64; 2],
+                    d2: [f64; 2],
+                    e: [f64; 2],
+                    f: [f64; 2]|
+     -> [f64; 2] {
+        [
+            (-4.0 * a[0] + 6.0 * (b[0] + c1[0]) - 2.0 * (c2[0] + d1[0]) + 3.0 * (d2[0] + e[0])
+                - f[0])
+                / 9.0,
+            (-4.0 * a[1] + 6.0 * (b[1] + c1[1]) - 2.0 * (c2[1] + d1[1]) + 3.0 * (d2[1] + e[1])
+                - f[1])
+                / 9.0,
+        ]
+    };
+    // p11 (u=1, v=1)
+    p[1][1] = interior(
+        p[0][0], p[0][1], p[1][0], p[0][3], p[3][0], p[3][1], p[1][3], p[3][3],
+    );
+    // p12 (u=1, v=2)
+    p[2][1] = interior(
+        p[3][0], p[2][0], p[3][1], p[0][0], p[3][3], p[2][3], p[0][1], p[0][3],
+    );
+    // p22 (u=2, v=2)
+    p[2][2] = interior(
+        p[3][3], p[3][2], p[2][3], p[3][0], p[0][3], p[0][2], p[2][0], p[0][0],
+    );
+    // p21 (u=2, v=1)
+    p[1][2] = interior(
+        p[0][3], p[1][3], p[0][2], p[3][3], p[0][0], p[1][0], p[3][2], p[3][0],
+    );
+    TensorPatch { p, c }
+}
+
+fn read_coons_patch(
+    fmt: &MeshFormat,
+    bits: &mut BitReader<'_>,
+    flag: u32,
+    prev: Option<&TensorPatch>,
+) -> Result<TensorPatch> {
+    let mut pts = [[0.0; 2]; 12];
+    let c = if flag == 0 {
+        for slot in &mut pts {
+            *slot = fmt.read_point(bits)?;
+        }
+        let c0 = fmt.read_color(bits)?;
+        let c1 = fmt.read_color(bits)?;
+        let c2 = fmt.read_color(bits)?;
+        let c3 = fmt.read_color(bits)?;
+        [c0, c1, c2, c3]
+    } else {
+        let prev = prev.unwrap();
+        let (e0, e1, e2, e3, pc0, pc1) = match flag {
+            1 => (
+                prev.p[3][0],
+                prev.p[3][1],
+                prev.p[3][2],
+                prev.p[3][3],
+                prev.c[1].clone(),
+                prev.c[2].clone(),
+            ),
+            2 => (
+                prev.p[3][3],
+                prev.p[2][3],
+                prev.p[1][3],
+                prev.p[0][3],
+                prev.c[2].clone(),
+                prev.c[3].clone(),
+            ),
+            3 => (
+                prev.p[0][3],
+                prev.p[0][2],
+                prev.p[0][1],
+                prev.p[0][0],
+                prev.c[3].clone(),
+                prev.c[0].clone(),
+            ),
+            _ => unreachable!(),
+        };
+        pts[0] = e0;
+        pts[1] = e1;
+        pts[2] = e2;
+        pts[3] = e3;
+        for slot in &mut pts[4..12] {
+            *slot = fmt.read_point(bits)?;
+        }
+        let c2 = fmt.read_color(bits)?;
+        let c3 = fmt.read_color(bits)?;
+        [pc0, pc1, c2, c3]
+    };
+    Ok(coons_to_tensor(&pts, c))
+}
+
+fn read_tensor_patch(
+    fmt: &MeshFormat,
+    bits: &mut BitReader<'_>,
+    flag: u32,
+    prev: Option<&TensorPatch>,
+) -> Result<TensorPatch> {
+    let mut pts = [[0.0; 2]; 16];
+    let c = if flag == 0 {
+        for slot in &mut pts {
+            *slot = fmt.read_point(bits)?;
+        }
+        let c0 = fmt.read_color(bits)?;
+        let c1 = fmt.read_color(bits)?;
+        let c2 = fmt.read_color(bits)?;
+        let c3 = fmt.read_color(bits)?;
+        [c0, c1, c2, c3]
+    } else {
+        let prev = prev.unwrap();
+        let (e0, e1, e2, e3, pc0, pc1) = match flag {
+            1 => (
+                prev.p[3][0],
+                prev.p[3][1],
+                prev.p[3][2],
+                prev.p[3][3],
+                prev.c[1].clone(),
+                prev.c[2].clone(),
+            ),
+            2 => (
+                prev.p[3][3],
+                prev.p[2][3],
+                prev.p[1][3],
+                prev.p[0][3],
+                prev.c[2].clone(),
+                prev.c[3].clone(),
+            ),
+            3 => (
+                prev.p[0][3],
+                prev.p[0][2],
+                prev.p[0][1],
+                prev.p[0][0],
+                prev.c[3].clone(),
+                prev.c[0].clone(),
+            ),
+            _ => unreachable!(),
+        };
+        pts[0] = e0;
+        pts[1] = e1;
+        pts[2] = e2;
+        pts[3] = e3;
+        for slot in &mut pts[4..16] {
+            *slot = fmt.read_point(bits)?;
+        }
+        let c2 = fmt.read_color(bits)?;
+        let c3 = fmt.read_color(bits)?;
+        [pc0, pc1, c2, c3]
+    };
+    // ISO 32000-1 Table 83 order:
+    // 0..11 = boundary (same as Coons), 12 = p11, 13 = p12, 14 = p22, 15 = p21
+    // (where index 1st is u, 2nd is v -> our storage is p[v][u]).
+    let mut p = [[[0.0; 2]; 4]; 4];
+    p[0][0] = pts[0];
+    p[1][0] = pts[1];
+    p[2][0] = pts[2];
+    p[3][0] = pts[3];
+    p[3][1] = pts[4];
+    p[3][2] = pts[5];
+    p[3][3] = pts[6];
+    p[2][3] = pts[7];
+    p[1][3] = pts[8];
+    p[0][3] = pts[9];
+    p[0][2] = pts[10];
+    p[0][1] = pts[11];
+    // Interior points in ISO 32000-1 Table 83:
+    // pts[12] = p11 (u=1/3, v=1/3), pts[13] = p12 (u=1/3, v=2/3),
+    // pts[14] = p22 (u=2/3, v=2/3), pts[15] = p21 (u=2/3, v=1/3).
+    p[1][1] = pts[12];
+    p[2][1] = pts[13];
+    p[2][2] = pts[14];
+    p[1][2] = pts[15];
+    Ok(TensorPatch { p, c })
+}
+
+// ---------------------------------------------------------------------------
+// Device-space tessellation & spatial grid acceleration for Mesh Shadings
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct DevTri {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    inv_area: f64,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+    c0: Vec<f64>,
+    c1: Vec<f64>,
+    c2: Vec<f64>,
+}
+
+impl DevTri {
+    fn new(
+        p0: [f64; 2],
+        p1: [f64; 2],
+        p2: [f64; 2],
+        c0: Vec<f64>,
+        c1: Vec<f64>,
+        c2: Vec<f64>,
+    ) -> Option<Self> {
+        let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+        if !area.is_finite() || area.abs() < 1e-12 {
+            return None;
+        }
+        Some(Self {
+            x0: p0[0],
+            y0: p0[1],
+            x1: p1[0],
+            y1: p1[1],
+            x2: p2[0],
+            y2: p2[1],
+            inv_area: 1.0 / area,
+            min_x: p0[0].min(p1[0]).min(p2[0]),
+            max_x: p0[0].max(p1[0]).max(p2[0]),
+            min_y: p0[1].min(p1[1]).min(p2[1]),
+            max_y: p0[1].max(p1[1]).max(p2[1]),
+            c0,
+            c1,
+            c2,
+        })
+    }
+
+    #[inline]
+    fn eval(&self, x: f64, y: f64, out: &mut [f64]) -> Option<usize> {
+        // Include boundary slightly so shared edges between adjacent triangles have no seams.
+        const EPS: f64 = -1e-7;
+        if x < self.min_x - 1e-9
+            || x > self.max_x + 1e-9
+            || y < self.min_y - 1e-9
+            || y > self.max_y + 1e-9
+        {
+            return None;
+        }
+        let w0 = ((self.x1 - x) * (self.y2 - y) - (self.x2 - x) * (self.y1 - y)) * self.inv_area;
+        let w1 = ((self.x2 - x) * (self.y0 - y) - (self.x0 - x) * (self.y2 - y)) * self.inv_area;
+        let w2 = 1.0 - w0 - w1;
+        if w0 >= EPS && w1 >= EPS && w2 >= EPS {
+            let n = self.c0.len();
+            let a = w0.max(0.0);
+            let b = w1.max(0.0);
+            let c = w2.max(0.0);
+            let sum = (a + b + c).max(1e-12);
+            let (wa, wb, wc) = (a / sum, b / sum, c / sum);
+            let corners = self.c0.iter().zip(&self.c1).zip(&self.c2);
+            for (value, ((c0, c1), c2)) in out.iter_mut().zip(corners) {
+                *value = wa * c0 + wb * c1 + wc * c2;
+            }
+            Some(n)
+        } else {
+            None
+        }
+    }
+}
+
+struct MeshAccel {
+    tris: Vec<DevTri>,
+    min_x: f64,
+    min_y: f64,
+    cell_w: f64,
+    cell_h: f64,
+    cols: usize,
+    rows: usize,
+    cells: Vec<Vec<usize>>,
+}
+
+impl MeshAccel {
+    fn from_triangles(
+        triangles: &[MeshTriangle],
+        m: [f64; 6],
+        budget: &mut EvalBudget<'_>,
+    ) -> Result<Self> {
+        let mut tris = Vec::with_capacity(triangles.len());
+        for t in triangles {
+            budget.check()?;
+            let p0 = apply_matrix(m, t.v[0].x, t.v[0].y);
+            let p1 = apply_matrix(m, t.v[1].x, t.v[1].y);
+            let p2 = apply_matrix(m, t.v[2].x, t.v[2].y);
+            if let Some(dt) = DevTri::new(
+                [p0.0, p0.1],
+                [p1.0, p1.1],
+                [p2.0, p2.1],
+                t.v[0].components.clone(),
+                t.v[1].components.clone(),
+                t.v[2].components.clone(),
+            ) {
+                tris.push(dt);
+            }
+        }
+        Ok(Self::build(tris))
+    }
+
+    fn from_patches(
+        patches: &[TensorPatch],
+        m: [f64; 6],
+        budget: &mut EvalBudget<'_>,
+    ) -> Result<Self> {
+        let mut tris = Vec::new();
+        for patch in patches {
+            budget.check()?;
+            let dev = patch
+                .p
+                .map(|row| row.map(|[x, y]| <[f64; 2]>::from(apply_matrix(m, x, y))));
+            subdivide_patch(&dev, &patch.c, 0, &mut tris, budget)?;
+        }
+        Ok(Self::build(tris))
+    }
+
+    fn build(tris: Vec<DevTri>) -> Self {
+        if tris.is_empty() {
+            return Self {
+                tris,
+                min_x: 0.0,
+                min_y: 0.0,
+                cell_w: 1.0,
+                cell_h: 1.0,
+                cols: 0,
+                rows: 0,
+                cells: Vec::new(),
+            };
+        }
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for t in &tris {
+            min_x = min_x.min(t.min_x);
+            min_y = min_y.min(t.min_y);
+            max_x = max_x.max(t.max_x);
+            max_y = max_y.max(t.max_y);
+        }
+        let span_x = (max_x - min_x).max(1.0);
+        let span_y = (max_y - min_y).max(1.0);
+        let side = (tris.len() as f64).sqrt().ceil().clamp(1.0, 64.0) as usize;
+        let cols = side;
+        let rows = side;
+        let cell_w = span_x / cols as f64;
+        let cell_h = span_y / rows as f64;
+        let mut cells = vec![Vec::new(); cols * rows];
+        // Offsets are never negative, and float casts saturate.
+        let cell = |offset: f64, size: f64, count: usize| ((offset / size) as usize).min(count - 1);
+        for (idx, t) in tris.iter().enumerate() {
+            let x0 = cell(t.min_x - min_x, cell_w, cols);
+            let x1 = cell(t.max_x - min_x, cell_w, cols);
+            let y0 = cell(t.min_y - min_y, cell_h, rows);
+            let y1 = cell(t.max_y - min_y, cell_h, rows);
+            for cy in y0..=y1 {
+                for cx in x0..=x1 {
+                    cells[cy * cols + cx].push(idx);
+                }
+            }
+        }
+        Self {
+            tris,
+            min_x,
+            min_y,
+            cell_w,
+            cell_h,
+            cols,
+            rows,
+            cells,
+        }
+    }
+
+    fn sample_device(&self, x: f64, y: f64, out: &mut [f64]) -> Option<usize> {
+        if self.cols == 0 || self.rows == 0 {
+            return None;
+        }
+        let cx = (x - self.min_x) / self.cell_w;
+        let cy = (y - self.min_y) / self.cell_h;
+        if !(0.0..self.cols as f64).contains(&cx) || !(0.0..self.rows as f64).contains(&cy) {
+            return None;
+        }
+        let list = &self.cells[cy as usize * self.cols + cx as usize];
+        // Reverse order implements ISO 32000 painter's order (later patches/triangles on top).
+        for &idx in list.iter().rev() {
+            if let Some(n) = self.tris[idx].eval(x, y, out) {
+                return Some(n);
+            }
+        }
+        None
+    }
+}
+
+fn lerp2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1])]
+}
+
+fn lerp_vec(a: &[f64], b: &[f64]) -> Vec<f64> {
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| f64::midpoint(x, y))
+        .collect()
+}
+
+fn split_cubic(c: [[f64; 2]; 4]) -> ([[f64; 2]; 4], [[f64; 2]; 4]) {
+    let m01 = lerp2(c[0], c[1]);
+    let m12 = lerp2(c[1], c[2]);
+    let m23 = lerp2(c[2], c[3]);
+    let m012 = lerp2(m01, m12);
+    let m123 = lerp2(m12, m23);
+    let mid = lerp2(m012, m123);
+    ([c[0], m01, m012, mid], [mid, m123, m23, c[3]])
+}
+
+fn patch_deviation_u(p: &[[[f64; 2]; 4]; 4]) -> f64 {
+    let mut max_d = 0.0f64;
+    for row in p {
+        let p0 = row[0];
+        let p3 = row[3];
+        for (k, &pk) in row.iter().enumerate().take(3).skip(1) {
+            let t = k as f64 / 3.0;
+            let ex = p0[0] + t * (p3[0] - p0[0]);
+            let ey = p0[1] + t * (p3[1] - p0[1]);
+            let d = (pk[0] - ex).hypot(pk[1] - ey);
+            if d > max_d {
+                max_d = d;
+            }
+        }
+    }
+    max_d
+}
+
+fn patch_deviation_v(p: &[[[f64; 2]; 4]; 4]) -> f64 {
+    let mut max_d = 0.0f64;
+    for col in 0..4 {
+        let p0 = p[0][col];
+        let p3 = p[3][col];
+        for (k, row) in p.iter().enumerate().take(3).skip(1) {
+            let t = k as f64 / 3.0;
+            let ex = p0[0] + t * (p3[0] - p0[0]);
+            let ey = p0[1] + t * (p3[1] - p0[1]);
+            let d = (row[col][0] - ex).hypot(row[col][1] - ey);
+            if d > max_d {
+                max_d = d;
+            }
+        }
+    }
+    max_d
+}
+
+fn patch_diag_size(p: &[[[f64; 2]; 4]; 4]) -> f64 {
+    let d1 = (p[3][3][0] - p[0][0][0]).hypot(p[3][3][1] - p[0][0][1]);
+    let d2 = (p[3][0][0] - p[0][3][0]).hypot(p[3][0][1] - p[0][3][1]);
+    d1.max(d2)
+}
+
+fn subdivide_patch(
+    p: &[[[f64; 2]; 4]; 4],
+    c: &[Vec<f64>; 4],
+    depth: u32,
+    tris: &mut Vec<DevTri>,
+    budget: &mut EvalBudget<'_>,
+) -> Result<()> {
+    budget.check()?;
+    if tris.len() >= MAX_MESH_TRIANGLES {
+        return Err(Error::limit("Patch tessellation triangle budget exceeded"));
+    }
+    let du = patch_deviation_u(p);
+    let dv = patch_deviation_v(p);
+    let diag = patch_diag_size(p);
+    // Subdivide when curved beyond 0.02 device pixels, or when the bilinear quad
+    // is still large enough that diagonal color interpolation differs from bilinear
+    // interpolation (critical for smooth planar patches & stitching functions).
+    let color_split = diag > 2.0 && depth < 10;
+    let curve_split = (du > 0.02 || dv > 0.02) && depth < MAX_PATCH_SUBDIV_DEPTH;
+    if !curve_split && !color_split {
+        // Emit two triangles from the 4 corners:
+        // c[0] = (u=0,v=0) = p[0][0]
+        // c[1] = (u=0,v=1) = p[3][0]
+        // c[2] = (u=1,v=1) = p[3][3]
+        // c[3] = (u=1,v=0) = p[0][3]
+        if let Some(t1) = DevTri::new(
+            p[0][0],
+            p[3][0],
+            p[3][3],
+            c[0].clone(),
+            c[1].clone(),
+            c[2].clone(),
+        ) {
+            tris.push(t1);
+        }
+        if let Some(t2) = DevTri::new(
+            p[0][0],
+            p[3][3],
+            p[0][3],
+            c[0].clone(),
+            c[2].clone(),
+            c[3].clone(),
+        ) {
+            tris.push(t2);
+        }
+        return Ok(());
+    }
+    // Split along u or v (whichever has larger deviation, or alternate on flat color splits).
+    let split_u = if (du - dv).abs() > 1e-6 {
+        du >= dv
+    } else {
+        depth.is_multiple_of(2)
+    };
+    if split_u {
+        let mut left = [[[0.0; 2]; 4]; 4];
+        let mut right = [[[0.0; 2]; 4]; 4];
+        for r in 0..4 {
+            let (l, ri) = split_cubic(p[r]);
+            left[r] = l;
+            right[r] = ri;
+        }
+        let c_bot = lerp_vec(&c[0], &c[3]);
+        let c_top = lerp_vec(&c[1], &c[2]);
+        let c_left = [c[0].clone(), c[1].clone(), c_top.clone(), c_bot.clone()];
+        let c_right = [c_bot, c_top, c[2].clone(), c[3].clone()];
+        subdivide_patch(&left, &c_left, depth + 1, tris, budget)?;
+        subdivide_patch(&right, &c_right, depth + 1, tris, budget)?;
+    } else {
+        let mut bot = [[[0.0; 2]; 4]; 4];
+        let mut top = [[[0.0; 2]; 4]; 4];
+        for col in 0..4 {
+            let curve = [p[0][col], p[1][col], p[2][col], p[3][col]];
+            let (b, t) = split_cubic(curve);
+            for r in 0..4 {
+                bot[r][col] = b[r];
+                top[r][col] = t[r];
+            }
+        }
+        let c_left = lerp_vec(&c[0], &c[1]);
+        let c_right = lerp_vec(&c[3], &c[2]);
+        let c_bot = [c[0].clone(), c_left.clone(), c_right.clone(), c[3].clone()];
+        let c_top = [c_left, c[1].clone(), c[2].clone(), c_right];
+        subdivide_patch(&bot, &c_bot, depth + 1, tris, budget)?;
+        subdivide_patch(&top, &c_top, depth + 1, tris, budget)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn radial_common_tangent_selects_last_circle() {
+        // Circles (0,0,r=0) and (4,0,r=4) share tangent point (0,0).
+        let s = solve_radial(0.0, 0.0, 0.0, 4.0, 0.0, 4.0, [false, false], 0.0, 0.0);
+        assert_eq!(s, Some(1.0));
+        // (0.5, 0.0) has s = 0.0625.
+        let s2 = solve_radial(0.0, 0.0, 0.0, 4.0, 0.0, 4.0, [false, false], 0.5, 0.0).unwrap();
+        assert!((s2 - 0.0625).abs() < 1e-9);
+        // (0.0, 0.5) is outside all circles.
+        assert_eq!(
+            solve_radial(0.0, 0.0, 0.0, 4.0, 0.0, 4.0, [false, false], 0.0, 0.5),
+            None
+        );
+        // Identical circles leave no marks.
+        assert_eq!(
+            solve_radial(20.0, 20.0, 4.0, 0.0, 0.0, 0.0, [true, true], 20.0, 20.0),
+            None
+        );
+    }
+
+    #[test]
+    fn coons_planar_matches_regular_tensor_interior() {
+        let pts = [
+            [0.0, 0.0],
+            [0.0, 1.0 / 3.0],
+            [0.0, 2.0 / 3.0],
+            [0.0, 1.0],
+            [1.0 / 3.0, 1.0],
+            [2.0 / 3.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 2.0 / 3.0],
+            [1.0, 1.0 / 3.0],
+            [1.0, 0.0],
+            [2.0 / 3.0, 0.0],
+            [1.0 / 3.0, 0.0],
+        ];
+        let c = [vec![1.0], vec![0.0], vec![1.0], vec![0.0]];
+        let patch = coons_to_tensor(&pts, c);
+        assert!((patch.p[1][1][0] - 1.0 / 3.0).abs() < 1e-9);
+        assert!((patch.p[1][1][1] - 1.0 / 3.0).abs() < 1e-9);
+        assert!((patch.p[2][2][0] - 2.0 / 3.0).abs() < 1e-9);
+        assert!((patch.p[2][2][1] - 2.0 / 3.0).abs() < 1e-9);
+    }
+}

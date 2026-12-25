@@ -29,6 +29,7 @@ sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 skrifa.workspace = true
 stringprep = "0.1.5"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true

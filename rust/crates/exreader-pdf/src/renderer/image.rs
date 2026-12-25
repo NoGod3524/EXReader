@@ -1,0 +1,767 @@
+// SPDX-License-Identifier: MIT
+
+//! Image XObjects and inline images: sample decoding, `/Decode`, source color
+//! conversion, native DeviceCMYK inks, stencil, explicit, color-key and soft
+//! masks, and `/Matte` removal in the source components.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use exreader_core::bitmap::{Bitmap, PixelFormat};
+use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
+use hayro_syntax::Filter;
+use hayro_syntax::object::stream::ImageDecodeParams;
+use hayro_syntax::object::{Array, Dict, Object, Stream};
+
+use super::ccitt::{self, CcittParams};
+use super::color::{ColorSpace, EvaluatedColor, RenderingIntent, rgb_to_gray_srgb};
+use super::function::EvalBudget;
+use super::surface::{MASK_ALPHA, MASK_GRAY, PdfImageLayer, byte};
+
+/// A decoded image ready for a drawing device.
+pub(crate) struct Decoded {
+    pub layer: PdfImageLayer,
+    /// DeviceCMYK samples with the dimensions of `layer.bitmap`.
+    pub inks: Option<Bitmap>,
+    /// Bitmap alpha describes intrinsic image shape (stencil or color key).
+    pub shaped: bool,
+}
+
+/// How an image is going to be painted.
+#[derive(Clone, Copy)]
+pub(crate) struct Target {
+    /// Keep native inks for a DeviceCMYK compositing space.
+    pub inks: bool,
+    /// Convert colors for a DeviceGray group.
+    pub gray: bool,
+    /// Fill color for a stencil mask.
+    pub stencil: EvaluatedColor,
+    /// Inside a `d1` glyph, where only stencil masks are allowed.
+    pub uncolored: bool,
+    /// Approximate device size used to filter strongly minified images.
+    pub size: [f64; 2],
+}
+
+struct Source<'s, 'a> {
+    stream: &'s Stream<'a>,
+    inline: bool,
+    control: Option<&'s Control<'s>>,
+}
+
+struct Header {
+    width: u32,
+    height: u32,
+    mask: bool,
+    bpc: Option<u32>,
+    interpolate: bool,
+}
+
+struct Samples<'d> {
+    data: Cow<'d, [u8]>,
+    width: u32,
+    height: u32,
+    bpc: u32,
+    components: usize,
+    stride: usize,
+}
+
+impl Samples<'_> {
+    fn row(&self, y: usize, out: &mut Vec<u16>) {
+        let row = &self.data[y * self.stride..(y + 1) * self.stride];
+        let n = self.width as usize * self.components;
+        out.clear();
+        match self.bpc {
+            8 => out.extend(row[..n].iter().map(|&v| u16::from(v))),
+            16 => out.extend(
+                row.as_chunks::<2>().0[..n]
+                    .iter()
+                    .map(|v| u16::from_be_bytes(*v)),
+            ),
+            bits => {
+                let max = (1u16 << bits) - 1;
+                out.extend((0..n).map(|i| {
+                    let at = i * bits as usize;
+                    u16::from(row[at / 8]) >> (8 - bits as usize - at % 8) & max
+                }));
+            }
+        }
+    }
+}
+
+fn bad(what: &str) -> Error {
+    Error::format(format!("Invalid PDF image {what}"))
+}
+
+impl<'s, 'a> Source<'s, 'a> {
+    fn get(&self, key: &[u8], short: &[u8]) -> Option<Object<'a>> {
+        let dict = self.stream.dict();
+        let value = dict.get::<Object<'a>>(key).or_else(|| {
+            (self.inline && !short.is_empty())
+                .then(|| dict.get::<Object<'a>>(short))
+                .flatten()
+        });
+        value.filter(|v| !matches!(v, Object::Null(_)))
+    }
+
+    fn integer(&self, key: &[u8], short: &[u8]) -> Result<Option<u32>> {
+        match self.get(key, short) {
+            None => Ok(None),
+            Some(Object::Number(n)) => {
+                let v = n.as_f64();
+                if v.fract() != 0.0 || !(0.0..=f64::from(i32::MAX)).contains(&v) {
+                    return Err(bad("integer"));
+                }
+                Ok(Some(v as u32))
+            }
+            Some(_) => Err(bad("integer")),
+        }
+    }
+
+    fn boolean(&self, key: &[u8], short: &[u8]) -> Result<bool> {
+        match self.get(key, short) {
+            None => Ok(false),
+            Some(Object::Boolean(v)) => Ok(v),
+            Some(_) => Err(bad("flag")),
+        }
+    }
+
+    fn header(&self) -> Result<Header> {
+        let width = self.integer(b"Width", b"W")?.ok_or_else(|| bad("width"))?;
+        let height = self
+            .integer(b"Height", b"H")?
+            .ok_or_else(|| bad("height"))?;
+        if width == 0 || height == 0 {
+            return Err(bad("dimensions"));
+        }
+        if u64::from(width) * u64::from(height) > (Limits::MAX_BITMAP_BYTES / 4) as u64 {
+            return Err(Error::limit("PDF image exceeds pixel budget"));
+        }
+        Ok(Header {
+            width,
+            height,
+            mask: self.boolean(b"ImageMask", b"IM")?,
+            bpc: self.integer(b"BitsPerComponent", b"BPC")?,
+            interpolate: self.boolean(b"Interpolate", b"I")?,
+        })
+    }
+
+    /// `/Decode` pairs, or `None` for the default mapping.
+    fn decode(&self, components: usize) -> Result<Option<Vec<(f64, f64)>>> {
+        match self.get(b"Decode", b"D") {
+            None => Ok(None),
+            Some(Object::Array(a)) => {
+                let v = numbers(&a, "Decode")?;
+                if v.len() != components * 2 {
+                    return Err(bad("Decode length"));
+                }
+                Ok(Some(
+                    v.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect(),
+                ))
+            }
+            Some(_) => Err(bad("Decode")),
+        }
+    }
+
+    /// The last filter's `/DecodeParms` dictionary.
+    fn last_params(&self) -> Option<Dict<'a>> {
+        match self.get(b"DecodeParms", b"DP")? {
+            Object::Dict(d) => Some(d),
+            Object::Array(a) => match a.iter::<Object<'a>>().last() {
+                Some(Object::Dict(d)) => Some(d),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Decode all filters preceding a final image filter.
+    fn before_last(&self, filters: &[Filter]) -> Result<Cow<'s, [u8]>> {
+        let mut data = self.stream.raw_data();
+        for filter in &filters[..filters.len() - 1] {
+            data = match filter {
+                Filter::FlateDecode => {
+                    use std::io::Read as _;
+                    let mut out = Vec::new();
+                    flate2::read::ZlibDecoder::new(&*data)
+                        .take(Limits::MAX_INPUT + 1)
+                        .read_to_end(&mut out)
+                        .map_err(|_| bad("compression"))?;
+                    if out.len() as u64 > Limits::MAX_INPUT {
+                        return Err(Error::limit("PDF image expansion limit"));
+                    }
+                    Cow::Owned(out)
+                }
+                Filter::AsciiHexDecode => {
+                    let mut digits = Vec::new();
+                    for &b in data.iter().take_while(|&&b| b != b'>') {
+                        if b.is_ascii_whitespace() || b == 0 {
+                            continue;
+                        }
+                        let v = char::from(b).to_digit(16).ok_or_else(|| bad("hex data"))?;
+                        digits.push(v as u8);
+                    }
+                    Cow::Owned(
+                        digits
+                            .chunks(2)
+                            .map(|c| c[0] << 4 | c.get(1).copied().unwrap_or(0))
+                            .collect(),
+                    )
+                }
+                _ => return Err(Error::unsupported("Unsupported PDF image filter chain")),
+            };
+        }
+        Ok(data)
+    }
+
+    fn samples(
+        &self,
+        header: &Header,
+        bpc: Option<u32>,
+        components: Option<usize>,
+        indexed: bool,
+    ) -> Result<(Samples<'s>, Option<Vec<u8>>, bool)> {
+        check_cancelled(self.control)?;
+        let filters = self.stream.filters();
+        let last = filters.last();
+        let coded = matches!(
+            last,
+            Some(Filter::DctDecode | Filter::JpxDecode | Filter::Jbig2Decode)
+        );
+        let is_jpx = last == Some(&Filter::JpxDecode);
+        if last == Some(&Filter::CcittFaxDecode) {
+            let params = CcittParams::from_dict(self.last_params().as_ref())?;
+            if params.columns < header.width {
+                return Err(bad("CCITT width"));
+            }
+            let coded = self.before_last(&filters)?;
+            let data = ccitt::decode(&coded, &params, header.height, self.inline, self.control)?;
+            let stride = (params.columns as usize).div_ceil(8);
+            if data.len() < stride * header.height as usize || components.is_some_and(|n| n != 1) {
+                return Err(bad("CCITT rows"));
+            }
+            let samples = Samples {
+                data: Cow::Owned(data),
+                width: header.width,
+                height: header.height,
+                bpc: 1,
+                components: 1,
+                stride,
+            };
+            return Ok((samples, None, false));
+        }
+        if coded {
+            let result = self
+                .stream
+                .decoded_image(&ImageDecodeParams {
+                    is_indexed: indexed,
+                    bpc: bpc.map(|v| v as u8),
+                    num_components: components.map(|n| n as u8),
+                    target_dimension: None,
+                    width: header.width,
+                    height: header.height,
+                })
+                .map_err(|_| {
+                    // The codec does not tell damage from an unsupported
+                    // code stream profile.
+                    if is_jpx {
+                        Error::unsupported("JPEG 2000 image cannot be decoded")
+                    } else {
+                        bad("compressed data")
+                    }
+                })?;
+            let (width, height, depth, alpha) = match result.image_data {
+                Some(info) => (
+                    info.width,
+                    info.height,
+                    u32::from(info.bits_per_component),
+                    info.alpha,
+                ),
+                None => (header.width, header.height, bpc.unwrap_or(1), None),
+            };
+            let pixels = width as usize * height as usize;
+            if pixels == 0 || pixels > Limits::MAX_BITMAP_BYTES / 4 {
+                return Err(Error::limit("PDF image exceeds pixel budget"));
+            }
+            // The codec output is packed by rows. Infer channels from its size.
+            let n = match components {
+                Some(n) => n,
+                None => (result.data.len() * 8 / (pixels * depth as usize)).clamp(1, 4),
+            };
+            let stride = (width as usize * n * depth as usize).div_ceil(8);
+            if !matches!(depth, 1 | 2 | 4 | 8 | 16) || result.data.len() < stride * height as usize
+            {
+                return Err(bad("compressed sample layout"));
+            }
+            let samples = Samples {
+                data: Cow::Owned(result.data.into_owned()),
+                width,
+                height,
+                bpc: depth,
+                components: n,
+                stride,
+            };
+            return Ok((samples, alpha, is_jpx));
+        }
+        let bpc = bpc.ok_or_else(|| bad("bit depth"))?;
+        let n = components.ok_or_else(|| bad("color space"))?;
+        if !matches!(bpc, 1 | 2 | 4 | 8 | 16) {
+            return Err(bad("bit depth"));
+        }
+        let stride = (header.width as usize * n * bpc as usize).div_ceil(8);
+        let size = stride.saturating_mul(header.height as usize);
+        if size as u64 > Limits::MAX_INPUT {
+            return Err(Error::limit("PDF image exceeds pixel budget"));
+        }
+        let data = self.stream.decoded_data().map_err(|_| bad("data"))?;
+        if data.len() < size {
+            return Err(bad("data length"));
+        }
+        let samples = Samples {
+            data: Cow::Owned(data.into_owned()),
+            width: header.width,
+            height: header.height,
+            bpc,
+            components: n,
+            stride,
+        };
+        Ok((samples, None, false))
+    }
+
+    /// One bit per pixel, where `true` marks painted (unmasked) samples.
+    fn stencil(&self, header: &Header) -> Result<(u32, u32, Vec<bool>)> {
+        if header.bpc.is_some_and(|v| v != 1) || self.get(b"ColorSpace", b"CS").is_some() {
+            return Err(bad("mask"));
+        }
+        let inverted = match self.decode(1)? {
+            None => false,
+            Some(d) if d[0] == (1.0, 0.0) => true,
+            Some(d) if d[0] == (0.0, 1.0) => false,
+            Some(_) => return Err(bad("mask Decode")),
+        };
+        let (samples, ..) = self.samples(header, Some(1), Some(1), false)?;
+        let top = (1u32 << samples.bpc) - 1;
+        let mut out = Vec::with_capacity(samples.width as usize * samples.height as usize);
+        let mut row = Vec::new();
+        for y in 0..samples.height as usize {
+            samples.row(y, &mut row);
+            out.extend(row.iter().map(|&v| (u32::from(v) * 2 > top) == inverted));
+        }
+        Ok((samples.width, samples.height, out))
+    }
+
+    /// An 8-bit soft mask with its optional matte.
+    fn soft(&self, target: &Target) -> Result<(Bitmap, bool, Option<Vec<f64>>)> {
+        let header = self.header()?;
+        if header.mask
+            || !matches!(self.get(b"ColorSpace", b"CS"), Some(Object::Name(n)) if n.as_ref() == b"DeviceGray")
+            || self.get(b"SMask", b"").is_some()
+            || self.get(b"Mask", b"").is_some()
+        {
+            return Err(bad("soft mask"));
+        }
+        let decode = self.decode(1)?.map_or((0.0, 1.0), |d| d[0]);
+        let (samples, ..) = self.samples(&header, header.bpc, Some(1), false)?;
+        let top = f64::from((1u32 << samples.bpc) - 1);
+        let map = |v: u16| byte(decode.0 + f64::from(v) / top * (decode.1 - decode.0));
+        let lut: Vec<u8> = (0..=255).map(map).collect();
+        let mut pixels = Vec::with_capacity(samples.width as usize * samples.height as usize);
+        let mut row = Vec::new();
+        for y in 0..samples.height as usize {
+            samples.row(y, &mut row);
+            pixels.extend(row.iter().map(|&v| {
+                if samples.bpc == 16 {
+                    map(v)
+                } else {
+                    lut[usize::from(v)]
+                }
+            }));
+        }
+        let matte = match self.get(b"Matte", b"") {
+            None => None,
+            Some(Object::Array(a)) => Some(numbers(&a, "Matte")?),
+            Some(_) => return Err(bad("Matte")),
+        };
+        let bitmap = Bitmap::from_raw(samples.width, samples.height, samples.width, 1, pixels)?;
+        let bitmap = if matte.is_some() {
+            bitmap
+        } else {
+            reduce(bitmap, target.size)?
+        };
+        Ok((bitmap, header.interpolate, matte))
+    }
+}
+
+fn numbers(a: &Array<'_>, what: &str) -> Result<Vec<f64>> {
+    a.iter::<Object<'_>>()
+        .take(Limits::MAX_ITEMS)
+        .map(|v| match v {
+            Object::Number(n) if n.as_f64().is_finite() => Ok(n.as_f64()),
+            _ => Err(bad(what)),
+        })
+        .collect()
+}
+
+/// Box filter for images that are drawn at less than half their size. The
+/// canvas takes one texel per pixel, which would alias scans and photographs.
+fn reduce(src: Bitmap, size: [f64; 2]) -> Result<Bitmap> {
+    let factor = |n: u32, target: f64| {
+        if target.is_finite() && target >= 1.0 {
+            ((f64::from(n) / target).floor() as u32).clamp(1, n)
+        } else {
+            1
+        }
+    };
+    let (fx, fy) = (factor(src.width, size[0]), factor(src.height, size[1]));
+    if fx < 2 && fy < 2 {
+        return Ok(src);
+    }
+    let (w, h) = (src.width.div_ceil(fx), src.height.div_ceil(fy));
+    // Uneven tails would shift the image, so cells follow exact boundaries.
+    let cell = |i: u32, n: u32, total: u32| {
+        let at = |i: u32| (u64::from(i) * u64::from(total) / u64::from(n)) as usize;
+        at(i)..at(i + 1).max(at(i) + 1)
+    };
+    let channels = src.channels as usize;
+    let stride = src.stride as usize;
+    let mut out = Vec::with_capacity(w as usize * h as usize * channels);
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u64; 4];
+            let mut count = 0u64;
+            for sy in cell(y, h, src.height) {
+                for sx in cell(x, w, src.width) {
+                    let p = &src.pixels[sy * stride + sx * channels..][..channels];
+                    count += 1;
+                    if channels == 1 {
+                        sum[0] += u64::from(p[0]);
+                    } else {
+                        let a = u64::from(p[3]);
+                        for k in 0..3 {
+                            sum[k] += u64::from(p[k]) * a;
+                        }
+                        sum[3] += a;
+                    }
+                }
+            }
+            if channels == 1 {
+                out.push(((sum[0] + count / 2) / count) as u8);
+            } else {
+                let a = sum[3].max(1);
+                out.extend((0..3).map(|k| ((sum[k] + a / 2) / a) as u8));
+                out.push(((sum[3] + count / 2) / count) as u8);
+            }
+        }
+    }
+    Bitmap::from_raw(w, h, w * src.channels, src.channels, out)
+}
+
+/// Validate and decode one image. `None` means it leaves no marks.
+pub(crate) fn decode(
+    stream: &Stream<'_>,
+    inline: bool,
+    resources: &Dict<'_>,
+    target: Target,
+    budget: &mut EvalBudget<'_>,
+    control: Option<&Control<'_>>,
+) -> Result<Option<Decoded>> {
+    let src = Source {
+        stream,
+        inline,
+        control,
+    };
+    let header = src.header()?;
+    if let Some(intent) = src.get(b"Intent", b"") {
+        RenderingIntent::parse_strict(&intent)?;
+    }
+    if header.mask {
+        return stencil_image(&src, &header, target);
+    }
+    if target.uncolored {
+        return Err(Error::format("Colored image in an uncolored glyph"));
+    }
+    let jpx = stream.filters().last() == Some(&Filter::JpxDecode);
+    let space = match src.get(b"ColorSpace", b"CS") {
+        Some(obj) if inline => Some(ColorSpace::from_inline(&obj, resources, control)?),
+        Some(obj) => Some(ColorSpace::from_object(&obj, resources, control)?),
+        None if jpx => None,
+        None => return Err(bad("color space")),
+    };
+    if matches!(space, Some(ColorSpace::Pattern { .. })) {
+        return Err(bad("color space"));
+    }
+    let cmyk = space.as_ref().is_some_and(ColorSpace::is_native_cmyk);
+    let pixels = header.width as usize * header.height as usize;
+    if pixels * if cmyk { 8 } else { 4 } > Limits::MAX_BITMAP_BYTES {
+        return Err(Error::limit("PDF image exceeds pixel budget"));
+    }
+    let count = space.as_ref().map(ColorSpace::num_components);
+    let explicit = count.map(|n| src.decode(n)).transpose()?.flatten();
+    let soft = match src.get(b"SMask", b"") {
+        None => None,
+        Some(Object::Stream(mask)) => Some(
+            Source {
+                stream: &mask,
+                inline: false,
+                control,
+            }
+            .soft(&target)?,
+        ),
+        Some(_) => return Err(bad("soft mask")),
+    };
+    let indexed = matches!(space, Some(ColorSpace::Indexed { .. }));
+    let (samples, own_alpha, _) = src.samples(&header, header.bpc, count, indexed)?;
+    let n = samples.components;
+    let space = space.unwrap_or(match n {
+        1 => ColorSpace::DeviceGray,
+        4 => ColorSpace::DeviceCMYK,
+        _ => ColorSpace::DeviceRGB,
+    });
+    let ranges = explicit.unwrap_or_else(|| space.default_image_decode(samples.bpc));
+    if ranges.len() != space.num_components() || n < ranges.len() {
+        return Err(bad("components"));
+    }
+
+    // Explicit and color-key masks are ignored below a soft mask.
+    let mut key = None;
+    let mut mask = None;
+    match src.get(b"Mask", b"") {
+        _ if soft.is_some() => {}
+        None => {}
+        Some(Object::Array(a)) => {
+            let v = numbers(&a, "color key")?;
+            if v.len() != ranges.len() * 2 || v.iter().any(|v| v.fract() != 0.0 || *v < 0.0) {
+                return Err(bad("color key"));
+            }
+            key = Some(v);
+        }
+        Some(Object::Stream(m)) => {
+            let m = Source {
+                stream: &m,
+                inline: false,
+                control,
+            };
+            let h = m.header()?;
+            if !h.mask {
+                return Err(bad("explicit mask"));
+            }
+            let (w, hh, bits) = m.stencil(&h)?;
+            let data = bits
+                .into_iter()
+                .flat_map(|on| [0, 0, 0, if on { 255 } else { 0 }])
+                .collect();
+            mask = Some(PdfImageLayer {
+                bitmap: reduce(Bitmap::from_raw(w, hh, w * 4, 4, data)?, target.size)?,
+                mask: None,
+                interpolate: h.interpolate,
+                mask_mode: 0,
+                matte: None,
+            });
+        }
+        Some(_) => return Err(bad("mask")),
+    }
+    let mut matte = None;
+    if let Some((bitmap, interpolate, colors)) = soft {
+        if let Some(m) = colors {
+            if m.len() != ranges.len()
+                || (bitmap.width, bitmap.height) != (samples.width, samples.height)
+                || m.iter()
+                    .zip(space.default_image_decode(samples.bpc))
+                    .any(|(v, (lo, hi))| !(lo..=hi).contains(v))
+            {
+                return Err(bad("Matte"));
+            }
+            matte = Some((m, bitmap.pixels.clone()));
+        }
+        mask = Some(PdfImageLayer {
+            bitmap,
+            mask: None,
+            interpolate,
+            mask_mode: 0,
+            matte: None,
+        });
+    }
+    let soft_mask = mask.is_some() && src.get(b"SMask", b"").is_some();
+    let alpha = own_alpha.filter(|a| {
+        !soft_mask
+            && matches!(src.integer(b"SMaskInData", b""), Ok(Some(1 | 2)))
+            && a.len() == samples.width as usize * samples.height as usize
+    });
+
+    let convert = Convert {
+        space: &space,
+        ranges: &ranges,
+        top: f64::from((1u32 << samples.bpc) - 1),
+        gray: target.gray,
+    };
+    let want_inks = target.inks && space.is_native_cmyk();
+    let Some((rgba, inks)) = convert.run(
+        &samples,
+        matte.as_ref(),
+        key.as_deref(),
+        alpha.as_deref(),
+        want_inks,
+        budget,
+        control,
+    )?
+    else {
+        return Ok(None);
+    };
+    let (w, h) = (samples.width, samples.height);
+    let mut bitmap = Bitmap::from_raw(w, h, w * 4, 4, rgba)?;
+    let inks = inks
+        .map(|data| Bitmap::from_raw(w, h, w * 4, 4, data))
+        .transpose()?;
+    if inks.is_none() {
+        bitmap = reduce(bitmap, target.size)?;
+    }
+    Ok(Some(Decoded {
+        layer: PdfImageLayer {
+            bitmap,
+            mask_mode: match &mask {
+                None => 0,
+                Some(_) if soft_mask => MASK_GRAY,
+                Some(_) => MASK_ALPHA,
+            },
+            mask: mask.map(Box::new),
+            interpolate: header.interpolate,
+            matte: None,
+        },
+        inks,
+        shaped: key.is_some(),
+    }))
+}
+
+fn stencil_image(src: &Source<'_, '_>, header: &Header, target: Target) -> Result<Option<Decoded>> {
+    let color = target.stencil;
+    let (w, h, bits) = src.stencil(header)?;
+    if color.is_none {
+        return Ok(None);
+    }
+    let rgb = color.rgb.map(byte);
+    let data = bits
+        .iter()
+        .flat_map(|&on| [rgb[0], rgb[1], rgb[2], if on { 255 } else { 0 }])
+        .collect();
+    let bitmap = reduce(Bitmap::from_raw(w, h, w * 4, 4, data)?, target.size)?;
+    let inks = match color.cmyk {
+        Some(inks) if target.inks => {
+            let mut plane = Bitmap::new(bitmap.width, bitmap.height, PixelFormat::Rgba8)?;
+            plane.pixels.as_chunks_mut::<4>().0.fill(inks.map(byte));
+            Some(plane)
+        }
+        _ => None,
+    };
+    Ok(Some(Decoded {
+        layer: PdfImageLayer {
+            bitmap,
+            mask: None,
+            interpolate: header.interpolate,
+            mask_mode: 0,
+            matte: None,
+        },
+        inks,
+        shaped: true,
+    }))
+}
+
+struct Convert<'c> {
+    space: &'c ColorSpace,
+    ranges: &'c [(f64, f64)],
+    top: f64,
+    gray: bool,
+}
+
+type Planes = (Vec<u8>, Option<Vec<u8>>);
+
+impl Convert<'_> {
+    fn color(&self, v: &[f64], budget: &mut EvalBudget<'_>) -> Result<EvaluatedColor> {
+        let mut c = self.space.eval(v, budget)?;
+        if self.gray {
+            c = EvaluatedColor::from_rgb([rgb_to_gray_srgb(c.rgb); 3]);
+        }
+        Ok(c)
+    }
+
+    fn value(&self, raw: u16, i: usize) -> f64 {
+        let (lo, hi) = self.ranges[i];
+        lo + f64::from(raw) / self.top * (hi - lo)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &self,
+        samples: &Samples<'_>,
+        matte: Option<&(Vec<f64>, Vec<u8>)>,
+        key: Option<&[f64]>,
+        alpha: Option<&[u8]>,
+        want_inks: bool,
+        budget: &mut EvalBudget<'_>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<Planes>> {
+        let n = self.ranges.len();
+        let count = samples.width as usize * samples.height as usize;
+        let mut rgba = Vec::with_capacity(count * 4);
+        let mut inks = want_inks.then(|| Vec::with_capacity(count * 4));
+        // Tint transforms can be costly, so equal source colors convert once.
+        let mut cache: HashMap<[u16; 4], ([u8; 3], [u8; 4])> = HashMap::new();
+        let device_rgb = matches!(self.space, ColorSpace::DeviceRGB) && !self.gray;
+        let mut row = Vec::new();
+        let mut values = vec![0.0; n];
+        let mut index = 0;
+        for y in 0..samples.height as usize {
+            if y % 16 == 0 {
+                check_cancelled(control)?;
+            }
+            samples.row(y, &mut row);
+            for px in row.chunks_exact(samples.components) {
+                let opaque = alpha.map_or(255, |a| a[index]);
+                let masked = key.is_some_and(|k| {
+                    px[..n]
+                        .iter()
+                        .zip(k.as_chunks::<2>().0)
+                        .all(|(&v, r)| (r[0]..=r[1]).contains(&f64::from(v)))
+                });
+                let mut id = [0; 4];
+                let keyed = n <= 4 && matte.is_none();
+                if keyed {
+                    id[..n].copy_from_slice(&px[..n]);
+                }
+                let (rgb, ink) = if let Some(hit) = keyed.then(|| cache.get(&id)).flatten() {
+                    *hit
+                } else {
+                    for (i, v) in values.iter_mut().enumerate() {
+                        *v = self.value(px[i], i);
+                    }
+                    if let Some((m, mask)) = matte {
+                        let a = f64::from(mask[index]) / 255.0;
+                        for (v, &m) in values.iter_mut().zip(m) {
+                            if a > 0.0 {
+                                *v = m + (*v - m) / a;
+                            }
+                        }
+                    }
+                    let c = if device_rgb {
+                        EvaluatedColor::from_rgb([values[0], values[1], values[2]])
+                    } else {
+                        self.color(&values, budget)?
+                    };
+                    if c.is_none {
+                        return Ok(None);
+                    }
+                    let out = (c.rgb.map(byte), c.cmyk.unwrap_or_default().map(byte));
+                    if keyed && cache.len() < 65_536 {
+                        cache.insert(id, out);
+                    }
+                    out
+                };
+                rgba.extend(rgb);
+                rgba.push(if masked { 0 } else { opaque });
+                if let Some(inks) = &mut inks {
+                    inks.extend(ink);
+                }
+                index += 1;
+            }
+        }
+        Ok(Some((rgba, inks)))
+    }
+}

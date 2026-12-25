@@ -1,0 +1,1867 @@
+// SPDX-License-Identifier: MIT
+
+//! Drawing device trait and ISO 32000 software compositing surface for PDF
+//! rendering, supporting isolated, non-isolated, knockout, RGB and DeviceCMYK
+//! transparency groups, soft masks, alpha-is-shape, and procedural shading.
+
+#![allow(clippy::many_single_char_names)]
+
+use std::sync::Arc;
+
+use exreader_core::bitmap::{Bitmap, PixelFormat};
+use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
+use exreader_core::viewport::apply_matrix;
+use hayro::kurbo::{Affine, BezPath, PathEl};
+
+use super::color::rgb_to_gray_srgb;
+use super::raster;
+
+/// Fill path flag (`EXR_DRAW_FILL`).
+pub const DRAW_FILL: u32 = 1;
+/// Stroke path flag (`EXR_DRAW_STROKE`).
+pub const DRAW_STROKE: u32 = 2;
+
+/// Grayscale luminance image mask mode (`EXR_MASK_GRAY`).
+pub const MASK_GRAY: u32 = 1;
+/// Alpha image mask mode (`EXR_MASK_ALPHA`).
+pub const MASK_ALPHA: u32 = 2;
+
+/// Isolated transparency group flag (`EXR_GROUP_ISOLATED`).
+pub const GROUP_ISOLATED: u32 = 1;
+/// Knockout transparency group flag (`EXR_GROUP_KNOCKOUT`).
+pub const GROUP_KNOCKOUT: u32 = 2;
+/// Select DeviceCMYK for group compositing (`EXR_GROUP_CMYK`).
+pub const GROUP_CMYK: u32 = 0x200;
+/// Select DeviceRGB for group compositing (`EXR_GROUP_RGB`).
+pub const GROUP_RGB: u32 = 0x400;
+/// Select DeviceGray for group compositing. Paint sources already deliver equal
+/// RGB components, so targets without gray groups may composite in RGB.
+pub const GROUP_GRAY: u32 = 0x800;
+
+/// Apply constant alpha and the soft mask to shape (`EXR_ALPHA_CONSTANT_SHAPE`).
+pub const ALPHA_CONSTANT_SHAPE: u32 = 1;
+/// Treat image alpha as shape (`EXR_ALPHA_IMAGE_SHAPE`).
+pub const ALPHA_IMAGE_SHAPE: u32 = 2;
+
+/// Path fill rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PdfFillRule {
+    /// Non-zero winding rule.
+    #[default]
+    NonZero,
+    /// Even-odd parity rule.
+    EvenOdd,
+}
+
+/// Stroke line cap style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PdfLineCap {
+    /// Flat butt cap.
+    #[default]
+    Butt,
+    /// Semicircular round cap.
+    Round,
+    /// Projecting square cap.
+    Square,
+}
+
+/// Stroke line join style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PdfLineJoin {
+    /// Sharp miter join.
+    #[default]
+    Miter,
+    /// Circular round join.
+    Round,
+    /// Flat bevel join.
+    Bevel,
+}
+
+/// Stroke parameters for path painting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PdfPathStroke {
+    /// Stroke width in stroke space.
+    pub width: f64,
+    /// Miter limit ratio.
+    pub miter_limit: f64,
+    /// Line cap style.
+    pub cap: PdfLineCap,
+    /// Line join style.
+    pub join: PdfLineJoin,
+}
+
+impl Default for PdfPathStroke {
+    fn default() -> Self {
+        Self {
+            width: 1.0,
+            miter_limit: 10.0,
+            cap: PdfLineCap::Butt,
+            join: PdfLineJoin::Miter,
+        }
+    }
+}
+
+/// Path paint style in straight RGBA plus stroke options.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfPathStyle {
+    /// Fill color as straight `0xRRGGBBAA`.
+    pub fill: u32,
+    /// Stroke color as straight `0xRRGGBBAA`.
+    pub stroke: u32,
+    /// Bitmask of `DRAW_FILL` and `DRAW_STROKE`.
+    pub flags: u32,
+    /// Path fill rule.
+    pub rule: PdfFillRule,
+    /// Stroke geometry parameters.
+    pub line: PdfPathStroke,
+    /// Dash pattern lengths.
+    pub dashes: Vec<f64>,
+    /// Starting offset into `dashes`.
+    pub dash_phase: f64,
+    /// Optional stroke-space matrix.
+    pub stroke_matrix: Option<[f64; 6]>,
+}
+
+impl Default for PdfPathStyle {
+    fn default() -> Self {
+        Self {
+            fill: 0x0000_00ff,
+            stroke: 0x0000_00ff,
+            flags: DRAW_FILL,
+            rule: PdfFillRule::NonZero,
+            line: PdfPathStroke::default(),
+            dashes: Vec::new(),
+            dash_phase: 0.0,
+            stroke_matrix: None,
+        }
+    }
+}
+
+/// Ordered graphics-state events for drawing devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PdfDrawState {
+    /// Push graphics state.
+    Save,
+    /// Pop graphics state.
+    Restore,
+    /// Start a clip union.
+    BeginClip,
+    /// Intersect the completed clip union.
+    EndClip,
+}
+
+/// ISO 32000 blend modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u32)]
+pub enum PdfBlendMode {
+    /// Normal source-over blending.
+    #[default]
+    Normal = 0,
+    /// Multiply.
+    Multiply = 1,
+    /// Screen.
+    Screen = 2,
+    /// Overlay.
+    Overlay = 3,
+    /// Darken.
+    Darken = 4,
+    /// Lighten.
+    Lighten = 5,
+    /// Color dodge.
+    ColorDodge = 6,
+    /// Color burn.
+    ColorBurn = 7,
+    /// Hard light.
+    HardLight = 8,
+    /// Soft light.
+    SoftLight = 9,
+    /// Difference.
+    Difference = 10,
+    /// Exclusion.
+    Exclusion = 11,
+    /// Non-separable Hue.
+    Hue = 12,
+    /// Non-separable Saturation.
+    Saturation = 13,
+    /// Non-separable Color.
+    Color = 14,
+    /// Non-separable Luminosity.
+    Luminosity = 15,
+}
+
+/// Image layer with optional mask and preblend RGB matte.
+#[derive(Debug, Clone)]
+pub struct PdfImageLayer {
+    /// Source RGBA or grayscale pixels.
+    pub bitmap: Bitmap,
+    /// Optional soft/luminance mask.
+    pub mask: Option<Box<PdfImageLayer>>,
+    /// Bilinear interpolation when `true`, nearest-neighbor when `false`.
+    pub interpolate: bool,
+    /// `MASK_GRAY` or `MASK_ALPHA` (0 defaults to `MASK_ALPHA`).
+    pub mask_mode: u32,
+    /// Optional preblend RGB matte color in `[0.0, 1.0]`.
+    pub matte: Option<[f64; 3]>,
+}
+
+/// One straight-color sample with intrinsic shape and opacity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PdfPaintSample {
+    /// RGB in the first three entries, or four DeviceCMYK inks.
+    pub components: [f64; 4],
+    /// Fraction of the element occupying this sample.
+    pub shape: f64,
+    /// Opacity independent of shape.
+    pub opacity: f64,
+}
+
+/// Procedural paint source sampled in shading coordinates.
+pub trait PdfPaintSource {
+    /// Sample at `(x, y)` in source space for `GROUP_RGB` or `GROUP_CMYK`.
+    fn sample(&mut self, x: f64, y: f64, space: u32) -> Result<PdfPaintSample>;
+    /// Finite source-space box `[x0, y0, x1, y1]` of the paint geometry,
+    /// without extensions. Targets that only accept bitmaps sample this box.
+    fn bounds(&self) -> Option<[f64; 4]> {
+        None
+    }
+}
+
+impl<F: FnMut(f64, f64, u32) -> Result<PdfPaintSample>> PdfPaintSource for F {
+    fn sample(&mut self, x: f64, y: f64, space: u32) -> Result<PdfPaintSample> {
+        self(x, y, space)
+    }
+}
+
+/// Synchronous drawing target for PDF interpretation.
+pub trait PdfDevice {
+    /// Query device extent `(width, height)` in pixels, if bounded.
+    fn extent(&self) -> Result<Option<(u32, u32)>>;
+    /// Query the active compositing space (`GROUP_RGB` or `GROUP_CMYK`).
+    fn image_space(&self) -> u32 {
+        GROUP_RGB
+    }
+    /// Whether paths should carry native DeviceCMYK inks.
+    fn wants_path_inks(&self) -> bool {
+        self.image_space() == GROUP_CMYK
+    }
+    /// Whether images are painted at all. A target that declines them never
+    /// causes image data to be decoded.
+    fn wants_images(&self) -> bool {
+        true
+    }
+    /// Paint a path, optionally with native CMYK fill and stroke inks.
+    fn path(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+    ) -> Result<()>;
+    /// Paint an image layer, optionally with native CMYK inks.
+    fn image(
+        &mut self,
+        layer: &PdfImageLayer,
+        inks: Option<&Bitmap>,
+        matrix: [f64; 6],
+        alpha: f64,
+    ) -> Result<()>;
+    /// Apply a clip or add to an open clip union.
+    fn clip(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        rule: PdfFillRule,
+        accumulate: bool,
+    ) -> Result<()>;
+    /// Handle an ordered graphics-state event.
+    fn state(&mut self, event: PdfDrawState) -> Result<()>;
+    /// Set the current blend mode.
+    fn blend(&mut self, mode: PdfBlendMode) -> Result<()>;
+    /// Begin a transparency group.
+    fn begin_group(&mut self, opacity: f64, mode: PdfBlendMode, flags: u32) -> Result<()>;
+    /// End the innermost transparency group.
+    fn end_layer(&mut self, commit: bool) -> Result<()>;
+    /// Set or clear the device-space soft mask.
+    fn soft_mask(&mut self, mask: Option<&[u8]>, width: u32, height: u32) -> Result<()>;
+    /// Paint a pre-rasterized shading bitmap.
+    fn shading(&mut self, bitmap: &Bitmap, matrix: [f64; 6]) -> Result<()>;
+    /// Set shape/opacity source flags (`ALPHA_CONSTANT_SHAPE`, `ALPHA_IMAGE_SHAPE`).
+    fn alpha_source(&mut self, flags: u32) -> Result<()>;
+    /// Sample a procedural paint source through the current clip and state.
+    fn paint(
+        &mut self,
+        source: &mut dyn PdfPaintSource,
+        matrix: [f64; 6],
+        alpha: f64,
+    ) -> Result<()>;
+    /// Charge work against the page raster budget, if tracked.
+    fn charge_work(&mut self, _units: usize) -> Result<()> {
+        Ok(())
+    }
+    /// Query remaining layer byte budget if applicable (0 = default/unbounded).
+    fn layer_budget(&self) -> usize {
+        0
+    }
+    /// Query remaining mask byte budget if applicable (0 = default/unbounded).
+    fn mask_budget(&self) -> usize {
+        0
+    }
+}
+
+/// Configuration for [`PdfCanvas`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PdfCanvasConfig {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Output channels (`0` or `4` -> RGBA8, `1` -> Gray8).
+    pub channels: u32,
+    /// Initial background color as straight `0xRRGGBBAA`.
+    pub background: u32,
+    /// Maximum aggregate clip/mask buffer budget in bytes (`0` -> 64 MiB).
+    pub mask_budget: usize,
+    /// Maximum aggregate group layer buffer budget in bytes (`0` -> 64 MiB).
+    pub layer_budget: usize,
+    /// Maximum raster work units (`0` -> 268,435,456).
+    pub work_budget: usize,
+}
+
+pub(crate) const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+type Mask = Arc<Vec<u8>>;
+type Color = [f64; 4];
+const SAMPLES: [(f64, f64); 4] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)];
+
+#[inline]
+fn unit(v: u8) -> f64 {
+    f64::from(v) / 255.0
+}
+
+#[inline]
+pub(crate) fn byte(v: f64) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+#[inline]
+fn rgb([r, g, b, _]: [u8; 4]) -> Color {
+    [unit(r), unit(g), unit(b), 0.0]
+}
+
+/// Convert color between `GROUP_RGB`, `GROUP_GRAY`, and `GROUP_CMYK` using ISO 32000 device formulas.
+#[inline]
+pub(crate) fn convert_space(c: Color, from: u32, to: u32) -> Color {
+    if from == to {
+        return c;
+    }
+    let rgb = if from == GROUP_CMYK {
+        [
+            (1.0 - c[0] - c[3]).max(0.0),
+            (1.0 - c[1] - c[3]).max(0.0),
+            (1.0 - c[2] - c[3]).max(0.0),
+        ]
+    } else {
+        [c[0], c[1], c[2]]
+    };
+    if to == GROUP_RGB {
+        return [rgb[0], rgb[1], rgb[2], 0.0];
+    }
+    if to == GROUP_GRAY {
+        let g = rgb_to_gray_srgb(rgb);
+        return [g, g, g, 0.0];
+    }
+    let max = rgb[0].max(rgb[1]).max(rgb[2]);
+    [max - rgb[0], max - rgb[1], max - rgb[2], 1.0 - max]
+}
+
+/// Convert DeviceCMYK `[c, m, y, k]` to RGB `[r, g, b]` in `[0, 1]`.
+#[inline]
+pub(crate) fn cmyk_to_rgb(cmyk: [f64; 4]) -> [f64; 3] {
+    [
+        (1.0 - (cmyk[0] + cmyk[3]).min(1.0)).clamp(0.0, 1.0),
+        (1.0 - (cmyk[1] + cmyk[3]).min(1.0)).clamp(0.0, 1.0),
+        (1.0 - (cmyk[2] + cmyk[3]).min(1.0)).clamp(0.0, 1.0),
+    ]
+}
+
+fn blend_rgb(d: [f64; 3], s: [f64; 3], mode: PdfBlendMode) -> [f64; 3] {
+    match mode {
+        PdfBlendMode::Normal => s,
+        PdfBlendMode::Multiply => [d[0] * s[0], d[1] * s[1], d[2] * s[2]],
+        PdfBlendMode::Screen => [
+            d[0] + s[0] - d[0] * s[0],
+            d[1] + s[1] - d[1] * s[1],
+            d[2] + s[2] - d[2] * s[2],
+        ],
+        PdfBlendMode::Overlay => [
+            hard_light(s[0], d[0]),
+            hard_light(s[1], d[1]),
+            hard_light(s[2], d[2]),
+        ],
+        PdfBlendMode::Darken => [d[0].min(s[0]), d[1].min(s[1]), d[2].min(s[2])],
+        PdfBlendMode::Lighten => [d[0].max(s[0]), d[1].max(s[1]), d[2].max(s[2])],
+        PdfBlendMode::ColorDodge => [dodge(d[0], s[0]), dodge(d[1], s[1]), dodge(d[2], s[2])],
+        PdfBlendMode::ColorBurn => [burn(d[0], s[0]), burn(d[1], s[1]), burn(d[2], s[2])],
+        PdfBlendMode::HardLight => [
+            hard_light(d[0], s[0]),
+            hard_light(d[1], s[1]),
+            hard_light(d[2], s[2]),
+        ],
+        PdfBlendMode::SoftLight => [
+            soft_light(d[0], s[0]),
+            soft_light(d[1], s[1]),
+            soft_light(d[2], s[2]),
+        ],
+        PdfBlendMode::Difference => [
+            (d[0] - s[0]).abs(),
+            (d[1] - s[1]).abs(),
+            (d[2] - s[2]).abs(),
+        ],
+        PdfBlendMode::Exclusion => [
+            d[0] + s[0] - 2.0 * d[0] * s[0],
+            d[1] + s[1] - 2.0 * d[1] * s[1],
+            d[2] + s[2] - 2.0 * d[2] * s[2],
+        ],
+        PdfBlendMode::Hue => set_lum(set_sat(s, sat(d)), lum(d)),
+        PdfBlendMode::Saturation => set_lum(set_sat(d, sat(s)), lum(d)),
+        PdfBlendMode::Color => set_lum(s, lum(d)),
+        PdfBlendMode::Luminosity => set_lum(d, lum(s)),
+    }
+}
+
+fn hard_light(b: f64, s: f64) -> f64 {
+    if s <= 0.5 {
+        b * (2.0 * s)
+    } else {
+        let s2 = 2.0 * s - 1.0;
+        b + s2 - b * s2
+    }
+}
+
+fn dodge(b: f64, s: f64) -> f64 {
+    if s >= 1.0 {
+        1.0
+    } else if b <= 0.0 {
+        0.0
+    } else {
+        (b / (1.0 - s)).min(1.0)
+    }
+}
+
+fn burn(b: f64, s: f64) -> f64 {
+    if s <= 0.0 {
+        0.0
+    } else if b >= 1.0 {
+        1.0
+    } else {
+        1.0 - ((1.0 - b) / s).min(1.0)
+    }
+}
+
+fn soft_light(b: f64, s: f64) -> f64 {
+    if s <= 0.5 {
+        b - (1.0 - 2.0 * s) * b * (1.0 - b)
+    } else {
+        let d = if b <= 0.25 {
+            ((16.0 * b - 12.0) * b + 4.0) * b
+        } else {
+            b.sqrt()
+        };
+        b + (2.0 * s - 1.0) * (d - b)
+    }
+}
+
+fn lum(c: [f64; 3]) -> f64 {
+    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
+fn clip_color(mut c: [f64; 3]) -> [f64; 3] {
+    let l = lum(c);
+    let n = c[0].min(c[1]).min(c[2]);
+    let x = c[0].max(c[1]).max(c[2]);
+    if n < 0.0 {
+        let denom = l - n;
+        if denom > 0.0 {
+            for ch in &mut c {
+                *ch = l + ((*ch - l) * l) / denom;
+            }
+        }
+    }
+    if x > 1.0 {
+        let denom = x - l;
+        if denom > 0.0 {
+            for ch in &mut c {
+                *ch = l + ((*ch - l) * (1.0 - l)) / denom;
+            }
+        }
+    }
+    c
+}
+
+fn set_lum(c: [f64; 3], l: f64) -> [f64; 3] {
+    let d = l - lum(c);
+    clip_color([c[0] + d, c[1] + d, c[2] + d])
+}
+
+fn sat(c: [f64; 3]) -> f64 {
+    c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2])
+}
+
+fn set_sat(c: [f64; 3], s: f64) -> [f64; 3] {
+    let mut idx = [0usize, 1, 2];
+    if c[idx[0]] > c[idx[1]] {
+        idx.swap(0, 1);
+    }
+    if c[idx[1]] > c[idx[2]] {
+        idx.swap(1, 2);
+    }
+    if c[idx[0]] > c[idx[1]] {
+        idx.swap(0, 1);
+    }
+    let mut out = [0.0; 3];
+    let diff = c[idx[2]] - c[idx[0]];
+    if diff > 0.0 {
+        out[idx[1]] = ((c[idx[1]] - c[idx[0]]) * s) / diff;
+        out[idx[2]] = s;
+    }
+    out
+}
+
+fn blend(d: Color, s: Color, mode: PdfBlendMode, space: u32) -> Color {
+    if mode == PdfBlendMode::Normal {
+        return s;
+    }
+    let additive = |c: Color| {
+        if space == GROUP_CMYK {
+            c.map(|v| 1.0 - v)
+        } else {
+            c
+        }
+    };
+    let d = additive(d);
+    let s = additive(s);
+    let [r, g, b] = blend_rgb([d[0], d[1], d[2]], [s[0], s[1], s[2]], mode);
+    let k = if space == GROUP_CMYK {
+        match mode {
+            PdfBlendMode::Hue | PdfBlendMode::Saturation | PdfBlendMode::Color => d[3],
+            PdfBlendMode::Luminosity => s[3],
+            _ => blend_rgb([d[3]; 3], [s[3]; 3], mode)[0],
+        }
+    } else {
+        0.0
+    };
+    additive([r, g, b, k])
+}
+
+#[derive(Clone, Copy, Default)]
+struct Element {
+    color: Color,
+    alpha: f64,
+    shape: f64,
+}
+
+impl Element {
+    fn pixel(p: [u8; 4]) -> Self {
+        Self {
+            color: rgb(p),
+            alpha: unit(p[3]),
+            shape: 1.0,
+        }
+    }
+    fn in_space(mut self, from: u32, to: u32) -> Self {
+        self.color = convert_space(self.color, from, to);
+        self
+    }
+    fn over(self, old: Self, knockout: bool) -> Self {
+        let retained = old.alpha * (1.0 - if knockout { self.shape } else { self.alpha });
+        let alpha = self.alpha + retained;
+        let color = if alpha > 0.0 {
+            std::array::from_fn(|i| (self.color[i] * self.alpha + old.color[i] * retained) / alpha)
+        } else {
+            [0.0; 4]
+        };
+        Self {
+            color,
+            alpha,
+            shape: self.shape + old.shape * (1.0 - self.shape),
+        }
+    }
+    fn rgba(self, space: u32) -> [u8; 4] {
+        let [r, g, b, _] = convert_space(self.color, space, GROUP_RGB).map(byte);
+        [r, g, b, byte(self.alpha)]
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Bounds {
+    l: u32,
+    t: u32,
+    r: u32,
+    b: u32,
+}
+
+impl Bounds {
+    pub(super) fn left(self) -> u32 {
+        self.l
+    }
+    pub(super) fn top(self) -> u32 {
+        self.t
+    }
+    /// Pixels touched by the control box of `path`.
+    fn around(self, path: &BezPath, matrix: [f64; 6]) -> Self {
+        let b = (Affine::new(matrix) * path).control_box();
+        // Saturating float casts keep far away geometry outside the region.
+        self.crop(
+            b.x0.floor() as u32,
+            b.y0.floor() as u32,
+            b.x1.ceil() as u32,
+            b.y1.ceil() as u32,
+        )
+    }
+    pub(super) fn full(w: u32, h: u32) -> Self {
+        Self {
+            l: 0,
+            t: 0,
+            r: w,
+            b: h,
+        }
+    }
+    fn crop(self, l: u32, t: u32, r: u32, b: u32) -> Self {
+        let region = Self {
+            l: l.max(self.l),
+            t: t.max(self.t),
+            r: r.min(self.r),
+            b: b.min(self.b),
+        };
+        if region.l >= region.r || region.t >= region.b {
+            Self::default()
+        } else {
+            region
+        }
+    }
+    pub(super) fn width(self) -> u32 {
+        self.r - self.l
+    }
+    pub(super) fn height(self) -> u32 {
+        self.b - self.t
+    }
+    pub(super) fn area(self) -> usize {
+        self.width() as usize * self.height() as usize
+    }
+    fn union(self, other: Self) -> Self {
+        if self.area() == 0 {
+            other
+        } else if other.area() == 0 {
+            self
+        } else {
+            Self {
+                l: self.l.min(other.l),
+                t: self.t.min(other.t),
+                r: self.r.max(other.r),
+                b: self.b.max(other.b),
+            }
+        }
+    }
+    fn rows(self) -> std::ops::Range<u32> {
+        self.t..self.b
+    }
+    fn columns(self) -> std::ops::Range<u32> {
+        self.l..self.r
+    }
+    fn contains(self, x: u32, y: u32) -> bool {
+        self.columns().contains(&x) && self.rows().contains(&y)
+    }
+    fn index(self, x: u32, y: u32) -> usize {
+        ((y - self.t) * self.width() + x - self.l) as usize
+    }
+    fn tight(self, m: &[u8], width: u32) -> Self {
+        let (mut l, mut t, mut r, mut b) = (self.r, self.b, 0, 0);
+        for y in self.rows() {
+            let row = &m[(y * width + self.l) as usize..(y * width + self.r) as usize];
+            if let Some(i) = row.iter().position(|&v| v != 0) {
+                l = l.min(self.l + i as u32);
+                r = r.max(self.l + row.iter().rposition(|&v| v != 0).unwrap() as u32 + 1);
+                t = t.min(y);
+                b = y + 1;
+            }
+        }
+        self.crop(l, t, r, b)
+    }
+    fn transformed_unit(self, m: [f64; 6]) -> Self {
+        let p =
+            [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(x, y)| apply_matrix(m, x, y));
+        let xs = p.map(|(x, _)| x);
+        let ys = p.map(|(_, y)| y);
+        let min = |a: [f64; 4]| a.into_iter().fold(f64::INFINITY, f64::min).floor().max(0.0) as u32;
+        let max = |a: [f64; 4]| {
+            a.into_iter()
+                .fold(f64::NEG_INFINITY, f64::max)
+                .ceil()
+                .max(0.0) as u32
+        };
+        self.crop(min(xs), min(ys), max(xs), max(ys))
+    }
+}
+
+pub(crate) fn inverse_matrix(m: [f64; 6]) -> Result<Option<[f64; 6]>> {
+    let [a, b, c, d, e, f] = m;
+    if !m.iter().all(|v| v.is_finite()) {
+        return Err(Error::argument("Non-finite matrix"));
+    }
+    // Scale linear terms before taking the determinant so valid extreme scales
+    // (e.g. 1e-200) do not underflow det to 0.
+    let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+    if scale == 0.0 {
+        return Ok(None);
+    }
+    let (sa, sb, sc, sd) = (a / scale, b / scale, c / scale, d / scale);
+    let sdet = sa * sd - sb * sc;
+    if !sdet.is_finite() || sdet.abs() < 1e-12 {
+        return Ok(None);
+    }
+    let ia = (sd / sdet) / scale;
+    let ib = (-sb / sdet) / scale;
+    let ic = (-sc / sdet) / scale;
+    let id = (sa / sdet) / scale;
+    let ie = -(ia * e + ic * f);
+    let if_ = -(ib * e + id * f);
+    let inv = [ia, ib, ic, id, ie, if_];
+    if !inv.iter().all(|v| v.is_finite()) {
+        return Err(Error::argument("Matrix overflow"));
+    }
+    Ok(Some(inv))
+}
+
+#[derive(Copy, Clone)]
+pub(super) struct ClipRect {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+impl ClipRect {
+    #[allow(clippy::float_cmp)]
+    pub(super) fn from_path(path: &BezPath, matrix: [f64; 6]) -> Option<Self> {
+        let els = path.elements();
+        let [
+            PathEl::MoveTo(p0),
+            PathEl::LineTo(p1),
+            PathEl::LineTo(p2),
+            PathEl::LineTo(p3),
+            last,
+        ] = *els
+        else {
+            return None;
+        };
+        match last {
+            PathEl::ClosePath => {}
+            PathEl::LineTo(p) if p == p0 => {}
+            _ => return None,
+        }
+        let pts = [p0, p1, p2, p3].map(|p| apply_matrix(matrix, p.x, p.y));
+        if !pts.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let [(x0, y0), (x1, y1), (x2, y2), (x3, y3)] = pts;
+        if !(x0 == x1 && y1 == y2 && x2 == x3 && y3 == y0
+            || y0 == y1 && x1 == x2 && y2 == y3 && x3 == x0)
+        {
+            return None;
+        }
+        Some(Self {
+            left: x0.min(x2),
+            top: y0.min(y2),
+            right: x0.max(x2),
+            bottom: y0.max(y2),
+        })
+    }
+    fn spans(self, width: u32) -> bool {
+        self.left <= 0.5 / 255.0 && self.right >= f64::from(width) - 0.5 / 255.0
+    }
+    fn rows(self, height: u32) -> std::ops::Range<u32> {
+        let start = (self.top.floor().max(0.0) as u32).min(height);
+        let end = (self.bottom.ceil().max(0.0) as u32).min(height);
+        start..end
+    }
+    fn at(self, x: u32, y: u32) -> u8 {
+        let x = f64::from(x);
+        let width = (self.right.min(x + 1.0) - self.left.max(x)).max(0.0);
+        let y = f64::from(y);
+        let lo = ((self.top - y) * 4.0 - 0.5).ceil().clamp(0.0, 4.0);
+        let hi = ((self.bottom - y) * 4.0 - 0.5).ceil().clamp(0.0, 4.0);
+        (width * (hi - lo) * 63.75).round() as u8
+    }
+}
+
+struct Span {
+    rows: std::ops::Range<u32>,
+    data: Vec<u8>,
+}
+
+impl Span {
+    fn at(&self, x: u32, y: u32, width: u32) -> u8 {
+        if !self.rows.contains(&y) {
+            return 0;
+        }
+        let row = if self.rows.start == y {
+            0
+        } else if self.rows.end == y + 1 {
+            2
+        } else {
+            1
+        };
+        self.data[(row * width + x) as usize]
+    }
+}
+
+#[derive(Clone, Default)]
+struct State {
+    blend: PdfBlendMode,
+    clip: Option<Mask>,
+    span: Option<Arc<Span>>,
+    soft: Option<Mask>,
+    alpha_source: u32,
+}
+
+enum Buffer {
+    Isolated,
+    Rgb(Vec<[f32; 5]>),
+    Inks(Vec<[f32; 6]>),
+}
+
+struct Layer {
+    region: Bounds,
+    preview: Bitmap,
+    data: Buffer,
+    isolated: bool,
+    knockout: bool,
+    space: u32,
+    opacity: f64,
+    mode: PdfBlendMode,
+    saved: State,
+    depth: usize,
+    clip_depth: usize,
+    bytes: usize,
+}
+
+impl Layer {
+    fn get(&self, i: usize) -> Element {
+        match &self.data {
+            Buffer::Isolated => {
+                let mut p = Element::pixel(self.preview.pixels.as_chunks::<4>().0[i]);
+                p.shape = p.alpha;
+                p
+            }
+            Buffer::Rgb(buf) => {
+                let [r, g, b, a, f] = buf[i].map(f64::from);
+                Element {
+                    color: [r, g, b, 0.0],
+                    alpha: a,
+                    shape: f,
+                }
+            }
+            Buffer::Inks(buf) => {
+                let [c, m, y, k, a, f] = buf[i].map(f64::from);
+                Element {
+                    color: [c, m, y, k],
+                    alpha: a,
+                    shape: f,
+                }
+            }
+        }
+    }
+    fn set(&mut self, i: usize, p: Element, visible: Element) {
+        let [r, g, b, k] = p.color.map(|x| x as f32);
+        match &mut self.data {
+            Buffer::Isolated => {}
+            Buffer::Rgb(buf) => buf[i] = [r, g, b, p.alpha as f32, p.shape as f32],
+            Buffer::Inks(buf) => buf[i] = [r, g, b, k, p.alpha as f32, p.shape as f32],
+        }
+        self.preview.pixels.as_chunks_mut::<4>().0[i] = visible.rgba(self.space);
+    }
+}
+
+fn validate_layer(mut layer: Option<&PdfImageLayer>, inks: Option<&Bitmap>) -> Result<()> {
+    if let (Some(src), Some(inks)) = (layer, inks)
+        && (inks.validate()? != PixelFormat::Rgba8
+            || inks.width != src.bitmap.width
+            || inks.height != src.bitmap.height
+            || src.matte.is_some())
+    {
+        return Err(Error::argument("Invalid native ink image"));
+    }
+    let mut depth = 0;
+    while let Some(l) = layer {
+        l.bitmap.validate()?;
+        if l.mask_mode > MASK_ALPHA
+            || l.matte
+                .is_some_and(|m| m.iter().any(|v| !(0.0..=1.0).contains(v)))
+        {
+            return Err(Error::argument("Invalid image mask"));
+        }
+        depth += 1;
+        if depth > 16 {
+            return Err(Error::limit("Image mask nesting limit exceeded"));
+        }
+        layer = l.mask.as_deref();
+    }
+    Ok(())
+}
+
+fn sample_layer(
+    src: &Bitmap,
+    layer: Option<&PdfImageLayer>,
+    inks: Option<&Bitmap>,
+    interpolate: bool,
+    u: f64,
+    v: f64,
+) -> ([f64; 4], f64, f64) {
+    let axis = |v: f64, n: u32| {
+        let s =
+            (v * f64::from(n) - if interpolate { 0.5 } else { 0.0 }).clamp(0.0, f64::from(n - 1));
+        let i = s as u32;
+        let f = if interpolate { s.fract() } else { 0.0 };
+        [(i, 1.0 - f), ((i + 1).min(n - 1), f)]
+    };
+    let mut color = [0.0; 4];
+    let mut alpha = 0.0;
+    for (y, wy) in axis(v, src.height) {
+        for (x, wx) in axis(u, src.width) {
+            if wx * wy == 0.0 {
+                continue;
+            }
+            let rgba = src.pixel_rgba(x, y).unwrap_or_default();
+            let a = f64::from(rgba[3]) / 255.0 * wx * wy;
+            let pixel = inks
+                .and_then(|img| img.pixel_rgba(x, y))
+                .unwrap_or([rgba[0], rgba[1], rgba[2], 0]);
+            for (component, value) in color.iter_mut().zip(pixel) {
+                *component += a * f64::from(value) / 255.0;
+            }
+            alpha += a;
+        }
+    }
+    if alpha > 0.0 {
+        color = color.map(|v| v / alpha);
+    }
+    let mut mask = 1.0;
+    if let Some(l) = layer
+        && let Some(m) = l.mask.as_deref()
+    {
+        let ([r, g, b, _], a, nested) = sample_layer(&m.bitmap, Some(m), None, m.interpolate, u, v);
+        mask = a
+            * nested
+            * if l.mask_mode == MASK_GRAY {
+                (r * 77.0 + g * 150.0 + b * 29.0) / 256.0
+            } else {
+                1.0
+            };
+        if let Some(matte) = l.matte
+            && mask > 0.0
+        {
+            for (c, bg) in color.iter_mut().zip(matte) {
+                *c = ((*c - bg * (1.0 - mask)) / mask).clamp(0.0, 1.0);
+            }
+        }
+    }
+    (color, alpha, mask)
+}
+
+/// Pure-Rust ISO 32000 compositing canvas implementing [`PdfDevice`].
+pub struct PdfCanvas<'a> {
+    bitmap: Bitmap,
+    state: State,
+    stack: Vec<State>,
+    unions: Vec<Vec<u8>>,
+    layers: Vec<Layer>,
+    mask_budget: usize,
+    masks: usize,
+    span_bytes: usize,
+    spare: Vec<Vec<u8>>,
+    layer_budget: usize,
+    layer_bytes: usize,
+    work: usize,
+    work_budget: usize,
+    control: Option<&'a Control<'a>>,
+    poisoned: Option<Error>,
+}
+
+impl<'a> PdfCanvas<'a> {
+    /// Create a new compositing surface with optional cancellation control.
+    pub fn create(config: &PdfCanvasConfig, control: Option<&'a Control<'a>>) -> Result<Self> {
+        check_cancelled(control)?;
+        let format = match config.channels {
+            0 | 4 => PixelFormat::Rgba8,
+            1 => PixelFormat::Gray8,
+            _ => return Err(Error::argument("Canvas channels must be 0, 1 or 4")),
+        };
+        let mask_budget = if config.mask_budget == 0 {
+            Limits::DEFAULT_LAYER_BUDGET
+        } else {
+            config.mask_budget
+        };
+        let layer_budget = if config.layer_budget == 0 {
+            Limits::DEFAULT_LAYER_BUDGET
+        } else {
+            config.layer_budget
+        };
+        let work_budget = if config.work_budget == 0 {
+            Limits::DEFAULT_WORK_BUDGET
+        } else {
+            config.work_budget
+        };
+        Ok(Self {
+            bitmap: Bitmap::filled(config.width, config.height, format, config.background)?,
+            state: State::default(),
+            stack: Vec::new(),
+            unions: Vec::new(),
+            layers: Vec::new(),
+            mask_budget,
+            masks: 0,
+            span_bytes: 0,
+            spare: Vec::new(),
+            layer_budget,
+            layer_bytes: 0,
+            work: 0,
+            work_budget,
+            control,
+            poisoned: None,
+        })
+    }
+
+    /// Consume a healthy, completed canvas into its output [`Bitmap`].
+    pub fn take(mut self) -> Result<Bitmap> {
+        self.run(|c| {
+            if c.layers.is_empty() && c.unions.is_empty() {
+                Ok(())
+            } else {
+                Err(Error::argument("Unfinished canvas scope"))
+            }
+        })?;
+        Ok(self.bitmap)
+    }
+
+    /// Raster work spent so far, so a mask can be charged to its page.
+    pub(crate) fn work_used(&self) -> usize {
+        self.work
+    }
+
+    fn check(&self) -> Result<()> {
+        check_cancelled(self.control)
+    }
+
+    fn run<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if let Some(e) = &self.poisoned {
+            return Err(e.clone());
+        }
+        self.check()
+            .and_then(|()| op(self))
+            .inspect_err(|e| self.poisoned = Some(e.clone()))
+    }
+
+    fn charge(&mut self, cost: usize) -> Result<()> {
+        if cost > self.work_budget.saturating_sub(self.work) || self.work > self.work_budget {
+            return Err(Error::limit("PDF page render work budget exceeded"));
+        }
+        self.work += cost;
+        Ok(())
+    }
+
+    fn blend_cost(&self) -> usize {
+        let blend = match self.state.blend {
+            PdfBlendMode::Normal => 0,
+            PdfBlendMode::Hue
+            | PdfBlendMode::Saturation
+            | PdfBlendMode::Color
+            | PdfBlendMode::Luminosity => 64,
+            _ => 24,
+        };
+        let state = if self.state.soft.is_some()
+            || self
+                .layers
+                .last()
+                .is_some_and(|l| !l.isolated || l.knockout || l.space == GROUP_CMYK)
+        {
+            20 + 4 * self.layers.len()
+        } else {
+            0
+        };
+        blend + state
+    }
+
+    fn width(&self) -> u32 {
+        self.bitmap.width
+    }
+
+    fn height(&self) -> u32 {
+        self.bitmap.height
+    }
+
+    fn area(&self) -> usize {
+        self.width() as usize * self.height() as usize
+    }
+
+    fn current_space(&self) -> u32 {
+        self.layers.last().map_or(GROUP_RGB, |l| l.space)
+    }
+
+    fn new_mask(&mut self) -> Result<Vec<u8>> {
+        if let Some(mut m) = self.spare.pop() {
+            m.fill(0);
+            return Ok(m);
+        }
+        let area = self.area().max(1);
+        if self.masks >= self.mask_budget / area {
+            return Err(Error::limit("PDF soft mask budget exceeded"));
+        }
+        self.masks += 1;
+        Ok(vec![0; self.area()])
+    }
+
+    fn release(&mut self, mask: Option<Mask>) {
+        if let Some(buf) = mask.and_then(Arc::into_inner) {
+            self.spare.push(buf);
+        }
+    }
+
+    fn release_span(&mut self, span: Option<Arc<Span>>) {
+        if let Some(span) = span.and_then(Arc::into_inner) {
+            self.span_bytes -= span.data.len();
+        }
+    }
+
+    fn replace_state(&mut self, state: State) {
+        let old = std::mem::replace(&mut self.state, state);
+        self.release_span(old.span);
+        self.release(old.clip);
+    }
+
+    fn region(&self) -> Bounds {
+        self.layers
+            .last()
+            .map_or_else(|| Bounds::full(self.width(), self.height()), |l| l.region)
+    }
+
+    fn clipped(&self) -> Bounds {
+        let r = self.region();
+        self.state.clip.as_ref().map_or_else(
+            || {
+                self.state.span.as_ref().map_or(r, |span| {
+                    r.crop(0, span.rows.start, self.width(), span.rows.end)
+                })
+            },
+            |m| r.tight(m, self.width()),
+        )
+    }
+
+    fn root_pixel(&self, x: u32, y: u32) -> Element {
+        Element::pixel(self.bitmap.pixel_rgba(x, y).unwrap_or_default())
+    }
+
+    fn backdrop(&self, depth: usize, x: u32, y: u32) -> Element {
+        if depth == 0 {
+            return self.root_pixel(x, y);
+        }
+        let l = &self.layers[depth - 1];
+        let base = if l.isolated {
+            Element::default()
+        } else {
+            self.backdrop(depth - 1, x, y).in_space(
+                if depth == 1 {
+                    GROUP_RGB
+                } else {
+                    self.layers[depth - 2].space
+                },
+                l.space,
+            )
+        };
+        if l.knockout {
+            base
+        } else {
+            l.get(l.region.index(x, y)).over(base, false)
+        }
+    }
+
+    fn clip_value(&self, x: u32, y: u32, index: usize) -> u8 {
+        if let Some(span) = &self.state.span {
+            return span.at(x, y, self.width());
+        }
+        self.state.clip.as_ref().map_or(255, |m| m[index])
+    }
+
+    fn apply_viewport(&mut self, rect: ClipRect) {
+        let (w, h) = (self.width(), self.height());
+        let mut rows = rect.rows(h);
+        if rows == (0..h)
+            && [(0, 0), (0, h - 1), (w - 1, 0), (w - 1, h - 1)]
+                .iter()
+                .all(|&(x, y)| rect.at(x, y) == 255)
+        {
+            return;
+        }
+        let old = self.state.span.take();
+        if let Some(prev) = &old {
+            rows.start = rows.start.max(prev.rows.start);
+            rows.end = rows.end.min(prev.rows.end);
+        }
+        let mut data = vec![0; w as usize * 4];
+        if !rows.is_empty() {
+            for (i, y) in [rows.start, (rows.start + 1).min(rows.end - 1), rows.end - 1]
+                .into_iter()
+                .enumerate()
+            {
+                for x in 0..w {
+                    let before = old.as_ref().map_or(255, |p| p.at(x, y, w));
+                    data[i * w as usize + x as usize] =
+                        ((u16::from(before) * u16::from(rect.at(x, y)) + 127) / 255) as u8;
+                }
+            }
+        }
+        self.release_span(old);
+        self.span_bytes += data.len();
+        self.state.span = Some(Arc::new(Span { rows, data }));
+    }
+
+    fn intersect(&mut self, mut mask: Vec<u8>) {
+        if let Some(span) = self.state.span.take() {
+            let width = self.width();
+            for (i, a) in mask.iter_mut().enumerate() {
+                let b = span.at(i as u32 % width, i as u32 / width, width);
+                *a = ((u16::from(*a) * u16::from(b) + 127) / 255) as u8;
+            }
+            self.release_span(Some(span));
+        }
+        if let Some(prev) = self.state.clip.take() {
+            for (a, b) in mask.iter_mut().zip(prev.iter()) {
+                *a = ((u16::from(*a) * u16::from(*b) + 127) / 255) as u8;
+            }
+            self.release(Some(prev));
+        }
+        self.state.clip = Some(Arc::new(mask));
+    }
+
+    fn put(&mut self, x: u32, y: u32, mut p: Element, opacity: f64, mode: PdfBlendMode) {
+        let r = self.region();
+        if !r.contains(x, y) {
+            return;
+        }
+        let pi = y as usize * self.width() as usize + x as usize;
+        let clip = unit(self.clip_value(x, y, pi));
+        let factor = opacity * self.state.soft.as_ref().map_or(1.0, |m| unit(m[pi]));
+        if clip < 1.0 && self.layers.is_empty() {
+            p.alpha = (p.alpha * clip * 255.0).floor() / 255.0;
+        } else {
+            p.alpha *= clip;
+        }
+        p.alpha *= factor;
+        p.shape *= clip;
+        if self.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0 {
+            p.shape *= factor;
+        }
+        if p.shape <= 0.0 {
+            return;
+        }
+        let depth = self.layers.len();
+        let space = self.current_space();
+        let base = if let Some(layer) = self.layers.last() {
+            if layer.isolated {
+                Element::default()
+            } else {
+                self.backdrop(depth - 1, x, y).in_space(
+                    if depth == 1 {
+                        GROUP_RGB
+                    } else {
+                        self.layers[depth - 2].space
+                    },
+                    space,
+                )
+            }
+        } else {
+            self.root_pixel(x, y)
+        };
+        let knockout = self.layers.last().is_some_and(|l| l.knockout);
+        let i = r.index(x, y);
+        let old = self.layers.last().map_or(base, |l| l.get(i));
+        if mode != PdfBlendMode::Normal {
+            let d = if knockout || depth == 0 {
+                base
+            } else {
+                old.over(base, false)
+            };
+            let b = blend(d.color, p.color, mode, space);
+            for (v, mixed) in p.color.iter_mut().zip(b) {
+                *v += d.alpha * (mixed - *v);
+            }
+        }
+        let out = p.over(old, knockout);
+        if let Some(layer) = self.layers.last_mut() {
+            layer.set(i, out, out.over(base, false));
+        } else if p.alpha > 0.0 {
+            let rgba = out.rgba(space);
+            if self.bitmap.channels == 1 {
+                let [red, green, blue, _] = rgba.map(u32::from);
+                self.bitmap.pixels[pi] = ((77 * red + 150 * green + 29 * blue + 128) >> 8) as u8;
+            } else {
+                self.bitmap.pixels.as_chunks_mut::<4>().0[pi] = rgba;
+            }
+        }
+    }
+
+    fn raster_image(
+        &mut self,
+        src: &Bitmap,
+        layer: Option<&PdfImageLayer>,
+        inks: Option<&Bitmap>,
+        interpolate: bool,
+        matrix: [f64; 6],
+        alpha: f64,
+    ) -> Result<()> {
+        self.run(|c| {
+            src.validate()?;
+            validate_layer(layer, inks)?;
+            if !(0.0..=1.0).contains(&alpha) {
+                return Err(Error::argument("Invalid image alpha"));
+            }
+            let Some(inv) = inverse_matrix(matrix)? else {
+                return Ok(());
+            };
+            let space = c.current_space();
+            let inks = inks.filter(|_| space == GROUP_CMYK);
+            let r = c.clipped().transformed_unit(matrix);
+            if r.area() == 0 {
+                return Ok(());
+            }
+            let mut cost = c.blend_cost() + if inks.is_some() { 40 } else { 0 };
+            cost += if interpolate { 24 } else { 12 };
+            let mut nested = layer.and_then(|l| l.mask.as_deref());
+            while let Some(mask) = nested {
+                cost += if mask.interpolate { 24 } else { 12 };
+                nested = mask.mask.as_deref();
+            }
+            c.charge(r.area().saturating_mul(cost))?;
+            let flags = c.state.alpha_source;
+            for y in r.rows() {
+                c.check()?;
+                for x in r.columns() {
+                    let mut count = 0;
+                    let mut u = 0.0;
+                    let mut v = 0.0;
+                    for (dx, dy) in SAMPLES {
+                        let (a, b) = apply_matrix(inv, f64::from(x) + dx, f64::from(y) + dy);
+                        if (0.0..1.0).contains(&a) && (0.0..1.0).contains(&b) {
+                            count += 1;
+                            u += a;
+                            v += b;
+                        }
+                    }
+                    if count == 0 {
+                        continue;
+                    }
+                    let n = f64::from(count);
+                    let (color, intrinsic, mask) =
+                        sample_layer(src, layer, inks, interpolate, u / n, v / n);
+                    let f = n * 0.25;
+                    let shape =
+                        f * if flags & ALPHA_IMAGE_SHAPE != 0 {
+                            intrinsic
+                        } else {
+                            1.0
+                        } * if layer.is_some_and(|l| l.mask_mode == MASK_ALPHA)
+                            || flags & ALPHA_CONSTANT_SHAPE != 0
+                        {
+                            mask
+                        } else {
+                            1.0
+                        };
+                    let p = Element {
+                        color: convert_space(
+                            color,
+                            if inks.is_some() {
+                                GROUP_CMYK
+                            } else {
+                                GROUP_RGB
+                            },
+                            space,
+                        ),
+                        alpha: f * intrinsic * mask,
+                        shape,
+                    };
+                    c.put(x, y, p, alpha, c.state.blend);
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+impl PdfDevice for PdfCanvas<'_> {
+    fn extent(&self) -> Result<Option<(u32, u32)>> {
+        Ok(Some((self.width(), self.height())))
+    }
+
+    fn image_space(&self) -> u32 {
+        self.current_space()
+    }
+
+    fn charge_work(&mut self, units: usize) -> Result<()> {
+        self.run(|c| c.charge(units))
+    }
+
+    fn layer_budget(&self) -> usize {
+        self.layer_budget
+    }
+
+    fn mask_budget(&self) -> usize {
+        self.mask_budget
+    }
+
+    fn state(&mut self, event: PdfDrawState) -> Result<()> {
+        match event {
+            PdfDrawState::Save => self.run(|c| {
+                if c.stack.len() >= 160 {
+                    return Err(Error::limit("Canvas state stack limit exceeded"));
+                }
+                c.stack.push(c.state.clone());
+                Ok(())
+            }),
+            PdfDrawState::Restore => self.run(|c| {
+                if c.stack.len() <= c.layers.last().map_or(0, |l| l.depth) {
+                    return Err(Error::argument("Canvas state underflow"));
+                }
+                let s = c.stack.pop().unwrap();
+                c.replace_state(s);
+                Ok(())
+            }),
+            PdfDrawState::BeginClip => self.run(|c| {
+                if c.unions.len() >= 160 {
+                    return Err(Error::limit("Clip nesting limit exceeded"));
+                }
+                c.unions.push(Vec::new());
+                Ok(())
+            }),
+            PdfDrawState::EndClip => self.run(|c| {
+                if c.unions.len() <= c.layers.last().map_or(0, |l| l.clip_depth) {
+                    return Err(Error::argument("Clip stack underflow"));
+                }
+                let m = c.unions.pop().unwrap();
+                if !m.is_empty() {
+                    c.intersect(m);
+                }
+                Ok(())
+            }),
+        }
+    }
+
+    fn blend(&mut self, mode: PdfBlendMode) -> Result<()> {
+        self.run(|c| {
+            c.state.blend = mode;
+            Ok(())
+        })
+    }
+
+    fn alpha_source(&mut self, flags: u32) -> Result<()> {
+        self.run(|c| {
+            if flags & !(ALPHA_CONSTANT_SHAPE | ALPHA_IMAGE_SHAPE) != 0 {
+                return Err(Error::argument("Invalid alpha source flags"));
+            }
+            c.state.alpha_source = flags;
+            Ok(())
+        })
+    }
+
+    fn soft_mask(&mut self, mask: Option<&[u8]>, width: u32, height: u32) -> Result<()> {
+        self.run(|c| {
+            if mask.is_some() && (width, height) != (c.width(), c.height()) {
+                return Err(Error::argument("Invalid soft mask extent"));
+            }
+            // The interpreter accounts for active soft masks. The mask budget
+            // of the canvas covers clipping only.
+            if mask.is_some_and(|m| m.len() != c.area()) {
+                return Err(Error::argument("Invalid soft mask extent"));
+            }
+            c.state.soft = mask.map(|m| Arc::new(m.to_vec()));
+            Ok(())
+        })
+    }
+
+    fn begin_group(&mut self, opacity: f64, mode: PdfBlendMode, flags: u32) -> Result<()> {
+        self.run(|c| {
+            let spaces = flags & (GROUP_RGB | GROUP_CMYK | GROUP_GRAY);
+            let isolated = flags & GROUP_ISOLATED != 0;
+            let knockout = flags & GROUP_KNOCKOUT != 0;
+            if !(0.0..=1.0).contains(&opacity)
+                || flags & !(GROUP_ISOLATED | GROUP_KNOCKOUT | GROUP_RGB | GROUP_CMYK | GROUP_GRAY)
+                    != 0
+                || spaces.count_ones() > 1
+            {
+                return Err(Error::argument("Invalid group opacity or flags"));
+            }
+            if !isolated && spaces == GROUP_RGB && c.current_space() == GROUP_CMYK {
+                return Err(Error::unsupported("RGB over DeviceCMYK requires isolation"));
+            }
+            if c.layers.len() >= 32 {
+                return Err(Error::limit("Canvas group depth exceeds 32"));
+            }
+            let space = if spaces == 0 {
+                c.current_space()
+            } else {
+                spaces
+            };
+            let region = c.clipped();
+            let n = region.area().max(1);
+            let track = !isolated || knockout || c.layers.iter().any(|l| l.knockout);
+            let bytes = n * if space == GROUP_CMYK {
+                48
+            } else if track {
+                24
+            } else {
+                4
+            };
+            if bytes > c.layer_budget.saturating_sub(c.layer_bytes) {
+                return Err(Error::limit("Group depth/byte budget exceeded"));
+            }
+            let data = if space == GROUP_CMYK {
+                Buffer::Inks(vec![[0.0; 6]; n])
+            } else if track {
+                Buffer::Rgb(vec![[0.0; 5]; n])
+            } else {
+                Buffer::Isolated
+            };
+            let mut preview = Bitmap::new(
+                region.width().max(1),
+                region.height().max(1),
+                PixelFormat::Rgba8,
+            )?;
+            if !isolated {
+                c.charge(region.area())?;
+                for y in region.rows() {
+                    c.check()?;
+                    for x in region.columns() {
+                        preview.pixels.as_chunks_mut::<4>().0[region.index(x, y)] =
+                            c.backdrop(c.layers.len(), x, y).rgba(c.current_space());
+                    }
+                }
+            }
+            c.layer_bytes += bytes;
+            c.layers.push(Layer {
+                region,
+                preview,
+                data,
+                space,
+                isolated,
+                knockout,
+                opacity,
+                mode,
+                saved: std::mem::take(&mut c.state),
+                depth: c.stack.len(),
+                clip_depth: c.unions.len(),
+                bytes,
+            });
+            Ok(())
+        })
+    }
+
+    fn end_layer(&mut self, commit: bool) -> Result<()> {
+        let Some(layer) = self.layers.pop() else {
+            return self.run(|_| Err(Error::argument("No active layer")));
+        };
+        self.layer_bytes -= layer.bytes;
+        let balanced = self.stack.len() == layer.depth && self.unions.len() == layer.clip_depth;
+        while self.stack.len() > layer.depth {
+            let s = self.stack.pop().unwrap();
+            self.release_span(s.span);
+            self.release(s.clip);
+        }
+        self.spare.extend(
+            self.unions
+                .drain(layer.clip_depth..)
+                .filter(|m| !m.is_empty()),
+        );
+        self.replace_state(layer.saved.clone());
+        self.run(|c| {
+            if !commit {
+                return Ok(());
+            }
+            if !balanced {
+                return Err(Error::argument("Unbalanced state at group commit"));
+            }
+            let r = layer.region;
+            let dest = c.current_space();
+            let opacity = if matches!(layer.data, Buffer::Isolated) {
+                unit(byte(layer.opacity))
+            } else {
+                layer.opacity
+            };
+            for y in r.rows() {
+                c.check()?;
+                for x in r.columns() {
+                    let p = layer.get(r.index(x, y));
+                    if p.shape > 0.0 {
+                        c.charge(2)?;
+                        c.put(x, y, p.in_space(layer.space, dest), opacity, layer.mode);
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn clip(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        rule: PdfFillRule,
+        accumulate: bool,
+    ) -> Result<()> {
+        self.run(|c| {
+            let bounds = Bounds::full(c.width(), c.height());
+            c.charge(path.elements().len().saturating_mul(8))?;
+            let cov = if let Some(rect) = ClipRect::from_path(path, matrix) {
+                if !accumulate && rect.spans(c.width()) && c.state.clip.is_none() {
+                    c.apply_viewport(rect);
+                    return Ok(());
+                }
+                let mut data = vec![0; bounds.area()];
+                for y in rect.rows(c.height()) {
+                    for x in bounds.columns() {
+                        data[bounds.index(x, y)] = rect.at(x, y);
+                    }
+                }
+                data
+            } else {
+                // Coverage is only rasterized where the path can reach.
+                let near = bounds.around(path, matrix);
+                let cov = raster::fill(near, path, matrix, rule)?;
+                let mut data = vec![0; bounds.area()];
+                if near.area() > 0 {
+                    for (y, row) in near.rows().zip(cov.chunks(near.width() as usize)) {
+                        let at = bounds.index(near.l, y);
+                        data[at..at + row.len()].copy_from_slice(row);
+                    }
+                }
+                data
+            };
+            if accumulate {
+                if c.unions.len() <= c.layers.last().map_or(0, |l| l.clip_depth) {
+                    return Err(Error::argument("Missing clip union"));
+                }
+                if c.unions.last().is_some_and(Vec::is_empty) {
+                    let m = c.new_mask()?;
+                    *c.unions.last_mut().unwrap() = m;
+                }
+                c.charge(bounds.area())?;
+                for (a, b) in c.unions.last_mut().unwrap().iter_mut().zip(cov) {
+                    *a = 255 - (((255 - u16::from(*a)) * (255 - u16::from(b)) + 127) / 255) as u8;
+                }
+            } else if !cov.iter().all(|&x| x == 255) {
+                let mut m = c.new_mask()?;
+                m.copy_from_slice(&cov);
+                c.intersect(m);
+            }
+            Ok(())
+        })
+    }
+
+    fn path(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+    ) -> Result<()> {
+        self.run(|c| {
+            if style.flags & !(DRAW_FILL | DRAW_STROKE) != 0
+                || inks
+                    .iter()
+                    .flat_map(|(a, b)| a.iter().chain(b.iter()))
+                    .any(|v| !(0.0..=1.0).contains(v))
+            {
+                return Err(Error::argument("Invalid path style or inks"));
+            }
+            if path.elements().is_empty() || style.flags == 0 {
+                return Ok(());
+            }
+            let outline = (style.flags & DRAW_STROKE != 0)
+                .then(|| raster::stroke_outline(path, matrix, style))
+                .transpose()?;
+            let clip = c.region();
+            let inner = (style.flags & DRAW_FILL != 0).then(|| clip.around(path, matrix));
+            let outer = outline.as_ref().map(|p| clip.around(p, IDENTITY));
+            let r = match (inner, outer) {
+                (Some(a), Some(b)) => a.union(b),
+                (a, b) => a.or(b).unwrap_or_default(),
+            };
+            c.charge(
+                r.area()
+                    .saturating_mul(4 + c.blend_cost())
+                    .saturating_add(path.elements().len().saturating_mul(8)),
+            )?;
+            if r.area() == 0 {
+                return Ok(());
+            }
+            if style.flags == DRAW_FILL | DRAW_STROKE && 2 * r.area() > c.mask_budget {
+                return Err(Error::limit("Compound path exceeds mask budget"));
+            }
+            let fill = (style.flags & DRAW_FILL != 0)
+                .then(|| raster::fill(r, path, matrix, style.rule))
+                .transpose()?;
+            let stroke = outline
+                .map(|p| raster::fill(r, &p, IDENTITY, PdfFillRule::NonZero))
+                .transpose()?;
+            let colors = [style.fill, style.stroke].map(u32::to_be_bytes);
+            let [fc, sc] = inks
+                .map_or_else(|| colors.map(rgb), |(f, s)| [f, s])
+                .map(|v| {
+                    convert_space(
+                        v,
+                        if inks.is_some() {
+                            GROUP_CMYK
+                        } else {
+                            GROUP_RGB
+                        },
+                        c.current_space(),
+                    )
+                });
+            let [fa, sa] = colors.map(|v| unit(v[3]));
+            // Opaque fills on the page itself need no compositing where they
+            // cover whole pixels.
+            if let (Some(cov), None) = (&fill, &stroke)
+                && c.layers.is_empty()
+                && c.bitmap.channels == 4
+                && colors[0][3] == 255
+                && c.state.blend == PdfBlendMode::Normal
+                && c.state.soft.is_none()
+                && c.state.clip.is_none()
+                && c.state.span.is_none()
+            {
+                let solid = Element {
+                    color: fc,
+                    alpha: 1.0,
+                    shape: 1.0,
+                };
+                let rgba = solid.rgba(GROUP_RGB);
+                for y in r.rows() {
+                    c.check()?;
+                    for x in r.columns() {
+                        match cov[r.index(x, y)] {
+                            0 => {}
+                            255 => {
+                                let at = (y as usize * c.width() as usize + x as usize) * 4;
+                                c.bitmap.pixels[at..at + 4].copy_from_slice(&rgba);
+                            }
+                            v => {
+                                let p = Element {
+                                    alpha: unit(v),
+                                    shape: unit(v),
+                                    ..solid
+                                };
+                                c.put(x, y, p, 1.0, PdfBlendMode::Normal);
+                            }
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            let ais = c.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0;
+            for y in r.rows() {
+                c.check()?;
+                for x in r.columns() {
+                    let i = r.index(x, y);
+                    let f = fill.as_ref().map_or(0.0, |v| unit(v[i]));
+                    let s = stroke.as_ref().map_or(0.0, |v| unit(v[i]));
+                    if f + s == 0.0 {
+                        continue;
+                    }
+                    let a = Element {
+                        color: fc,
+                        alpha: f * fa,
+                        shape: if ais { f * fa } else { f },
+                    };
+                    let b = Element {
+                        color: sc,
+                        alpha: s * sa,
+                        shape: if ais { s * sa } else { s },
+                    };
+                    c.put(x, y, b.over(a, true), 1.0, c.state.blend);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn image(
+        &mut self,
+        layer: &PdfImageLayer,
+        inks: Option<&Bitmap>,
+        matrix: [f64; 6],
+        alpha: f64,
+    ) -> Result<()> {
+        self.raster_image(
+            &layer.bitmap,
+            Some(layer),
+            inks,
+            layer.interpolate,
+            matrix,
+            alpha,
+        )
+    }
+
+    fn shading(&mut self, bitmap: &Bitmap, matrix: [f64; 6]) -> Result<()> {
+        self.raster_image(bitmap, None, None, false, matrix, 1.0)
+    }
+
+    fn paint(
+        &mut self,
+        source: &mut dyn PdfPaintSource,
+        matrix: [f64; 6],
+        alpha: f64,
+    ) -> Result<()> {
+        self.run(|c| {
+            if !(0.0..=1.0).contains(&alpha) {
+                return Err(Error::argument("Invalid paint alpha"));
+            }
+            let Some(inv) = inverse_matrix(matrix)? else {
+                return Ok(());
+            };
+            let r = c.clipped();
+            let space = c.current_space();
+            let count = if space == GROUP_CMYK { 4 } else { 3 };
+            for y in r.rows() {
+                c.check()?;
+                if c.state.clip.is_some() || c.state.span.is_some() {
+                    c.charge(r.width() as usize)?;
+                }
+                for x in r.columns() {
+                    let idx = y as usize * c.width() as usize + x as usize;
+                    if c.clip_value(x, y, idx) == 0 {
+                        continue;
+                    }
+                    c.charge(48 + c.blend_cost())?;
+                    let mut p = Element::default();
+                    for (dx, dy) in SAMPLES {
+                        let (u, v) = apply_matrix(inv, f64::from(x) + dx, f64::from(y) + dy);
+                        let s = source.sample(u, v, space)?;
+                        if ![s.shape, s.opacity]
+                            .iter()
+                            .chain(&s.components[..count])
+                            .all(|v| (0.0..=1.0).contains(v))
+                        {
+                            return Err(Error::argument("Invalid paint sample"));
+                        }
+                        let a = s.shape * s.opacity * 0.25;
+                        p.shape += s.shape * 0.25;
+                        p.alpha += a;
+                        for i in 0..count {
+                            p.color[i] += a * s.components[i];
+                        }
+                    }
+                    if p.alpha > 0.0 {
+                        p.color = p.color.map(|v| v / p.alpha);
+                    }
+                    c.put(x, y, p, alpha, c.state.blend);
+                }
+            }
+            Ok(())
+        })
+    }
+}

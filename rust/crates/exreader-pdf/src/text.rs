@@ -14,7 +14,7 @@ use hayro_interpret::{
 };
 use hayro_syntax::content::UntypedIter;
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
-mod fonts;
+pub(crate) mod fonts;
 use fonts::Metrics;
 
 /// Extract semantic positioned text and marked-content byte ranges from `page`.
@@ -471,7 +471,15 @@ impl Projection {
             }
         }
         self.pen = horizontal.then(|| transform * Affine::translate((advance, 0.)));
-        let corners = if flags & REGION_VERTICAL != 0 {
+        let corners = if let Some((matrix, [x0, y0, x1, y1])) = font.and_then(|f| f.type3)
+            && x1 > x0
+            && y1 > y0
+        {
+            // Type 3 geometry is in glyph space. Hayro already positions
+            // the horizontal pen in thousandths of an em.
+            transform = transform * Affine::scale(1000.) * Affine::new(matrix);
+            [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        } else if flags & REGION_VERTICAL != 0 {
             let advance = font.map_or(advance, |f| f.width(code));
             let [step, vx, vy] =
                 font.map_or([-1000., advance / 2., 880.], |f| f.vertical(code, advance));

@@ -240,61 +240,33 @@ fn validate_attributes(doc: &mut EditDocument<'_>, node: &PdfDict) -> Result<boo
     Ok(media)
 }
 
-/// Page-local charges. Parsing and checking streams is done once even if a
-/// viewer redraws many tiles. A failed or cancelled check never fills a slot.
-#[derive(Default, Clone, Copy)]
-pub(crate) struct ContentWork {
-    pub(crate) operators: usize,
-    pub(crate) image_pixels: usize,
-    pub(crate) soft_mask: bool,
-    pub(crate) group: bool,
-}
-
-impl ContentWork {
-    fn image(&mut self, stream: &hayro_syntax::object::Stream<'_>) {
-        let dict = stream.dict();
-        self.soft_mask |= dict.contains_key(b"SMask") || dict.contains_key(b"Mask");
-        self.group |= dict.contains_key(b"Group");
-        let dimension = |key: &[u8], short: &[u8]| {
-            dict.get::<u32>(key)
-                .or_else(|| dict.get::<u32>(short))
-                .unwrap_or_default() as usize
-        };
-        self.image_pixels = self
-            .image_pixels
-            .saturating_add(dimension(b"Width", b"W").saturating_mul(dimension(b"Height", b"H")));
-    }
-}
-
-pub(crate) fn checked_work(
+/// Check page content before permissive text extraction. The work is done once
+/// per page, and a failed or cancelled check never fills the slot.
+pub(crate) fn page_content(
     page: &Page<'_>,
-    slot: Option<&std::sync::OnceLock<ContentWork>>,
+    slot: Option<&std::sync::OnceLock<()>>,
     control: Option<&Control<'_>>,
-) -> Result<ContentWork> {
+) -> Result<()> {
     check_cancelled(control)?;
-    if let Some(work) = slot.and_then(std::sync::OnceLock::get) {
-        return Ok(*work);
+    if slot.is_some_and(|cell| cell.get().is_some()) {
+        return Ok(());
     }
-    let work = contents(page, control)?;
+    contents(page, control)?;
     if let Some(cell) = slot {
-        let _ = cell.set(work);
+        let _ = cell.set(());
     }
-    Ok(work)
+    Ok(())
 }
 
-/// Validate every member separately. The renderer skips broken array members.
-fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<ContentWork> {
-    let mut work = ContentWork {
-        group: page.raw().contains_key(b"Group"),
-        ..Default::default()
-    };
+/// Validate every member separately. The text interpreter skips broken array members.
+fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<()> {
     check_cancelled(control)?;
     if !page.raw().contains_key(b"Contents") {
-        return Ok(work);
+        return Ok(());
     }
     let invalid = || Error::format("Invalid PDF page content stream");
     match page.raw().get::<Object<'_>>(b"Contents") {
-        Some(Object::Null(_)) => return Ok(work),
+        Some(Object::Null(_)) => return Ok(()),
         Some(Object::Stream(stream)) => validate_stream(&stream, control)?,
         Some(Object::Array(array)) => {
             let mut total = 0;
@@ -316,6 +288,16 @@ fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<ContentWor
     if bytes.len() as u64 > Limits::MAX_INPUT {
         return Err(Error::limit("PDF page content exceeds limit"));
     }
+    // Strictly validate inline images and cumulative decode budgets in content
+    // streams (and referenced Form XObjects) so text extraction enforces the
+    // same inline-image contract as rendering.
+    crate::renderer::inline::validate_content_inline_images(
+        bytes,
+        &crate::renderer::interpreter::effective_page_resources(page.raw()),
+        &mut crate::renderer::inline::InlineWork::default(),
+        0,
+        control,
+    )?;
     let mut iter = page.typed_operations();
     let mut compat = 0usize;
     let mut steps = 0usize;
@@ -338,19 +320,6 @@ fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<ContentWor
                     return Err(Error::format("Inverted PDF font bounding box"));
                 }
             }
-            TypedInstruction::SetGraphicsState(gs) => {
-                if let Some(dict) = page.resources().get_ext_g_state(gs.0) {
-                    work.soft_mask |= dict
-                        .get::<hayro_syntax::object::Dict<'_>>(b"SMask")
-                        .is_some();
-                }
-            }
-            TypedInstruction::XObject(x) => {
-                if let Some(stream) = page.resources().get_x_object(x.0) {
-                    work.image(&stream);
-                }
-            }
-            TypedInstruction::InlineImage(image) => work.image(image.0),
             TypedInstruction::BeginCompatibility(_) => compat += 1,
             TypedInstruction::EndCompatibility(_) => compat = compat.saturating_sub(1),
             // Even an invalid marked-content tag opens a scope. The text
@@ -362,12 +331,10 @@ fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<ContentWor
             _ => {}
         }
     }
-    check_cancelled(control)?;
-    work.operators = steps;
-    Ok(work)
+    check_cancelled(control)
 }
 
-// The display backend can recover a prefix of a corrupt compressed stream.
+// The text backend can recover a prefix of a corrupt compressed stream.
 // Require a complete zlib stream for content before accepting a partial page.
 fn validate_stream(
     stream: &hayro_syntax::object::Stream<'_>,

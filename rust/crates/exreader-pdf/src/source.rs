@@ -1098,7 +1098,7 @@ impl<'a> PdfSourceDocument<'a> {
         &self,
         page: usize,
         matrix: [f64; 6],
-        device: &mut impl for<'b> hayro_interpret::Device<'b>,
+        device: &mut dyn crate::renderer::PdfDevice,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
         self.with_page(page, control, |doc, i| doc.draw(i, matrix, device, control))

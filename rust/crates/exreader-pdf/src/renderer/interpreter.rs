@@ -1,0 +1,2979 @@
+// SPDX-License-Identifier: MIT
+
+//! Pure-Rust ISO 32000-1 PDF content stream interpreter driving [`PdfDevice`].
+//!
+//! Handles graphics state (`q`/`Q`, `cm`, stroke options, `ri`, `gs`), full
+//! ISO 32000 transparency groups (`/I`, `/K`, `/CS`), soft masks (`/Alpha`,
+//! `/Luminosity`, `/BC`, `/TR`, `/SMask /None`, `/SMask null`), alpha-is-shape
+//! (`/AIS`), all color spaces and native DeviceCMYK ink propagation, paths and
+//! clipping, Image XObjects, strict inline images, Form XObjects, Shading Types
+//! 1-7 (`sh` and Shading Patterns), Tiling Patterns, Type 3 fonts (`d0`/`d1`),
+//! and outline fonts (embedded, standard, and host fallback).
+
+#![allow(clippy::many_single_char_names)]
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
+use std::sync::Arc;
+
+use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
+use exreader_core::viewport::apply_matrix;
+use hayro::kurbo::{Affine, BezPath, Point, Rect, Shape};
+use hayro_interpret::font::Glyph;
+use hayro_interpret::hayro_cmap::WritingMode;
+use hayro_interpret::{
+    BlendMode as HayroBlendMode, ClipPath as HayroClipPath, Context as HayroContext,
+    Device as HayroDevice, DrawMode as HayroDrawMode, DrawProps as HayroDrawProps,
+    Image as HayroImage, ImageDrawProps as HayroImageDrawProps, InterpreterCache,
+    InterpreterSettings, SoftMask as HayroSoftMask,
+};
+use hayro_syntax::content::{Operator, TypedIter};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Stream};
+use hayro_syntax::page::{Page, Resources};
+use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
+use hayro_syntax::xref::XRef;
+
+use super::color::{ColorSpace, EvaluatedColor, GroupSpace, RenderingIntent, rgb_to_gray_srgb};
+use super::function::{EvalBudget, parse_optional_tr};
+use super::image::{self, Target as ImageTarget};
+use super::inline;
+use super::raster;
+use super::shading::PdfShading;
+use super::surface::{
+    ALPHA_CONSTANT_SHAPE, ALPHA_IMAGE_SHAPE, DRAW_FILL, DRAW_STROKE, GROUP_CMYK, GROUP_GRAY,
+    GROUP_ISOLATED, GROUP_KNOCKOUT, GROUP_RGB, IDENTITY, PdfBlendMode, PdfCanvas, PdfCanvasConfig,
+    PdfDevice, PdfDrawState, PdfFillRule, PdfLineCap, PdfLineJoin, PdfPathStroke, PdfPathStyle,
+    byte, cmyk_to_rgb, convert_space,
+};
+use crate::text::fonts::Metrics;
+
+const MAX_FORM_DEPTH: usize = 32;
+const MAX_MASK_DEPTH: usize = 16;
+const MAX_TYPE3_DEPTH: usize = 16;
+const MAX_PATTERN_DEPTH: usize = 8;
+const MAX_OPERATORS: usize = Limits::MAX_ITEMS;
+
+/// DeviceCMYK fill and stroke components.
+type Inks = ([f64; 4], [f64; 4]);
+
+/// Options controlling PDF page interpretation.
+pub(crate) struct InterpretOptions<'a> {
+    pub settings: &'a InterpreterSettings,
+    pub control: Option<&'a Control<'a>>,
+}
+
+/// Interpret `page` under `matrix` (PDF page coordinates -> device pixels) into `device`.
+pub(crate) fn interpret_page(
+    page: &Page<'_>,
+    matrix: [f64; 6],
+    device: &mut dyn PdfDevice,
+    options: &InterpretOptions<'_>,
+) -> Result<()> {
+    check_cancelled(options.control)?;
+    let page_dict = page.raw();
+    let resources = effective_page_resources(page_dict);
+    let content = collect_page_content(page_dict, options.control)?;
+    let xref = page.xref();
+    let hayro_cache = InterpreterCache::new();
+    let mut budget = EvalBudget::new(options.control);
+    let mut active_mask_bytes = 0usize;
+    let mut font_checks = HashMap::new();
+
+    // Check optional page-level transparency group.
+    let page_group = match page_dict.get::<Object<'_>>(b"Group") {
+        None | Some(Object::Null(_)) => None,
+        Some(Object::Dict(g)) => {
+            if g.get::<Name<'_>>(b"S").as_deref() == Some(b"Transparency") {
+                let cs = GroupSpace::from_dict(&g, &resources)?;
+                Some(cs)
+            } else {
+                return Err(Error::format("Invalid page transparency group subtype"));
+            }
+        }
+        Some(_) => return Err(Error::format("Invalid page Group dictionary")),
+    };
+
+    // Isolate page content even without an explicit /Group. Annotation
+    // appearances then blend with the composited page and its background.
+    let initial_group_cs = page_group.unwrap_or(GroupSpace::Inherit);
+    let flags = match initial_group_cs {
+        GroupSpace::Cmyk => GROUP_CMYK,
+        GroupSpace::Gray => GROUP_GRAY,
+        GroupSpace::Rgb => GROUP_RGB,
+        GroupSpace::Inherit => 0,
+    };
+    device.begin_group(1.0, PdfBlendMode::Normal, GROUP_ISOLATED | flags)?;
+    let initial_group_cs = if initial_group_cs == GroupSpace::Inherit {
+        GroupSpace::Rgb
+    } else {
+        initial_group_cs
+    };
+
+    let oc_state = OcState::from_page(page);
+
+    let mut env = SharedEnv {
+        xref,
+        settings: options.settings,
+        hayro_cache: &hayro_cache,
+        oc_state: &oc_state,
+        budget: &mut budget,
+        active_mask_bytes: &mut active_mask_bytes,
+        mask_depth: 0,
+        form_depth: 0,
+        type3_depth: 0,
+        pattern_depth: 0,
+        op_count: 0,
+        control: options.control,
+        font_checks: &mut font_checks,
+        vertical_metrics: HashMap::new(),
+        visiting_forms: HashSet::new(),
+        visiting_type3: HashSet::new(),
+        visiting_patterns: HashSet::new(),
+    };
+
+    // Isolate page-level graphics state (such as page clips) from annotations.
+    let mut final_res = device.state(PdfDrawState::Save);
+    if final_res.is_ok() {
+        let mut runner = StreamRunner::new(
+            device,
+            &mut env,
+            matrix,
+            matrix,
+            initial_group_cs,
+            false,
+            None,
+        );
+        let res = runner.execute(&content, &resources, false);
+        let unwind_res = runner.unwind_all(res.is_ok());
+        let restore_res = device.state(PdfDrawState::Restore);
+        final_res = res.and(unwind_res).and(restore_res);
+    }
+
+    let end_res = device.end_layer(final_res.is_ok());
+    final_res.and(end_res)?;
+    if let Some(annot_arr) = page_dict.get::<Array<'_>>(b"Annots") {
+        for annot_obj in annot_arr.iter::<Object<'_>>() {
+            if let Object::Dict(annot) = annot_obj {
+                render_annotation(
+                    &annot,
+                    &resources,
+                    matrix,
+                    GroupSpace::Rgb,
+                    device,
+                    &mut env,
+                )?;
+            }
+        }
+    }
+    check_cancelled(options.control)
+}
+
+fn render_annotation<'doc>(
+    annot: &Dict<'doc>,
+    page_resources: &Dict<'doc>,
+    page_matrix: [f64; 6],
+    group_cs: GroupSpace,
+    device: &mut dyn PdfDevice,
+    env: &mut SharedEnv<'_, 'doc>,
+) -> Result<()> {
+    const ANNOTATION_HIDDEN: u32 = 1 << 1;
+    const ANNOTATION_NO_VIEW: u32 = 1 << 5;
+    let flags = annot.get::<u32>(b"F").unwrap_or(0);
+    if flags & (ANNOTATION_HIDDEN | ANNOTATION_NO_VIEW) != 0 {
+        return Ok(());
+    }
+    let Some(ap_dict) = annot.get::<Dict<'doc>>(b"AP") else {
+        return Ok(());
+    };
+    let ap_stream = match ap_dict.get::<Object<'doc>>(b"N") {
+        Some(Object::Stream(s)) => s,
+        Some(Object::Dict(states)) => {
+            let chosen = annot
+                .get::<Name<'_>>(b"AS")
+                .and_then(|as_name| states.get::<Stream<'doc>>(as_name.as_ref()))
+                .or_else(|| states.get::<Stream<'doc>>(b"Off"));
+            let Some(s) = chosen else {
+                return Ok(());
+            };
+            s
+        }
+        _ => return Ok(()),
+    };
+    let Ok(rect) = parse_required_rect(annot, b"Rect") else {
+        return Ok(());
+    };
+    let rw = rect[2] - rect[0];
+    let rh = rect[3] - rect[1];
+    if rw <= 0.0 || rh <= 0.0 {
+        return Ok(());
+    }
+    let ap_dict_inner = ap_stream.dict();
+    let bbox = parse_required_rect(ap_dict_inner, b"BBox")?;
+    let form_matrix = parse_optional_matrix(ap_dict_inner, b"Matrix")?;
+    let corners = [
+        (bbox[0], bbox[1]),
+        (bbox[2], bbox[1]),
+        (bbox[0], bbox[3]),
+        (bbox[2], bbox[3]),
+    ]
+    .map(|(x, y)| apply_matrix(form_matrix, x, y));
+    let tx0 = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let tx1 = corners
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let ty0 = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let ty1 = corners
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let tw = tx1 - tx0;
+    let th = ty1 - ty0;
+    if tw <= 0.0 || th <= 0.0 {
+        return Ok(());
+    }
+    let sx = rw / tw;
+    let sy = rh / th;
+    let fit = [sx, 0.0, 0.0, sy, rect[0] - sx * tx0, rect[1] - sy * ty0];
+    let annot_ctm = mul_matrix(page_matrix, fit);
+    let mut runner = StreamRunner::new(device, env, annot_ctm, page_matrix, group_cs, false, None);
+    let res = runner.render_form_xobject(&ap_stream, page_resources, false);
+    let unwind = runner.unwind_all(res.is_ok());
+    res.and(unwind)
+}
+
+/// Resolve inherited `/Resources` dictionary walking up the page tree.
+pub(crate) fn effective_page_resources<'a>(page_dict: &Dict<'a>) -> Dict<'a> {
+    let mut cur = page_dict.clone();
+    for _ in 0..Limits::MAX_NAVIGATION_DEPTH {
+        if let Some(r) = cur.get::<Dict<'a>>(b"Resources") {
+            return r;
+        }
+        let Some(parent) = cur.get::<Dict<'a>>(b"Parent") else {
+            break;
+        };
+        cur = parent;
+    }
+    Dict::empty()
+}
+
+/// Strictly decode and concatenate a page's `/Contents` stream(s).
+fn collect_page_content(page_dict: &Dict<'_>, control: Option<&Control<'_>>) -> Result<Vec<u8>> {
+    check_cancelled(control)?;
+    let Some(contents) = page_dict.get::<Object<'_>>(b"Contents") else {
+        return Ok(Vec::new());
+    };
+    match contents {
+        Object::Null(_) => Ok(Vec::new()),
+        Object::Stream(s) => decode_content_stream(&s, control),
+        Object::Array(a) => {
+            let mut out = Vec::new();
+            for item in a.iter::<Object<'_>>() {
+                check_cancelled(control)?;
+                let Object::Stream(s) = item else {
+                    return Err(Error::format("Non-stream entry in page Contents array"));
+                };
+                let part = decode_content_stream(&s, control)?;
+                if !out.is_empty() {
+                    out.push(b'\n');
+                }
+                if (out.len() + part.len()) as u64 > Limits::MAX_INPUT {
+                    return Err(Error::limit("PDF page content stream exceeds limit"));
+                }
+                out.extend_from_slice(&part);
+            }
+            Ok(out)
+        }
+        _ => Err(Error::format("Invalid PDF page Contents")),
+    }
+}
+
+/// Strictly decode a content stream (verifying zlib `StreamEnd` for Flate streams).
+fn decode_content_stream(stream: &Stream<'_>, control: Option<&Control<'_>>) -> Result<Vec<u8>> {
+    check_cancelled(control)?;
+    if stream.filters().first() == Some(&hayro_syntax::Filter::FlateDecode)
+        && stream.filters().len() == 1
+    {
+        use flate2::{Decompress, FlushDecompress, Status};
+        let raw = stream.raw_data();
+        let mut dec = Decompress::new(true);
+        let mut buf = [0u8; 8192];
+        loop {
+            check_cancelled(control)?;
+            let before = (dec.total_in(), dec.total_out());
+            let st = dec
+                .decompress(&raw[before.0 as usize..], &mut buf, FlushDecompress::None)
+                .map_err(|_| Error::format("Corrupt FlateDecode content stream"))?;
+            if dec.total_out() > Limits::MAX_INPUT {
+                return Err(Error::limit("PDF content stream expansion limit"));
+            }
+            if st == Status::StreamEnd {
+                break;
+            }
+            if before == (dec.total_in(), dec.total_out()) {
+                return Err(Error::format("Truncated FlateDecode content stream"));
+            }
+        }
+    }
+    let decoded = stream
+        .decoded()
+        .map_err(|_| Error::format("Failed to decode PDF content stream"))?;
+    if decoded.len() as u64 > Limits::MAX_INPUT {
+        return Err(Error::limit("PDF content stream expansion limit"));
+    }
+    Ok(decoded.into_owned())
+}
+
+// ---------------------------------------------------------------------------
+// Graphics & text state
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct TextState {
+    tc: f64,
+    tw: f64,
+    th: f64, // stored as ratio (Tz / 100.0)
+    tl: f64,
+    font_name: Option<Vec<u8>>,
+    font_size: f64,
+    render_mode: u32,
+    rise: f64,
+    tm: [f64; 6],
+    tlm: [f64; 6],
+    in_text: bool,
+    clip_union_open: bool,
+}
+
+impl Default for TextState {
+    fn default() -> Self {
+        Self {
+            tc: 0.0,
+            tw: 0.0,
+            th: 1.0,
+            tl: 0.0,
+            font_name: None,
+            font_size: 0.0,
+            render_mode: 0,
+            rise: 0.0,
+            tm: IDENTITY,
+            tlm: IDENTITY,
+            in_text: false,
+            clip_union_open: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct GState {
+    ctm: [f64; 6],
+    fill_cs: ColorSpace,
+    stroke_cs: ColorSpace,
+    fill_color: Vec<f64>,
+    stroke_color: Vec<f64>,
+    fill_pattern: Option<Vec<u8>>,
+    stroke_pattern: Option<Vec<u8>>,
+    fill_alpha: f64,
+    stroke_alpha: f64,
+    blend_mode: PdfBlendMode,
+    alpha_is_shape: bool,
+    has_soft_mask: bool,
+    soft_mask_bytes: usize,
+    rendering_intent: RenderingIntent,
+    line_width: f64,
+    line_cap: PdfLineCap,
+    line_join: PdfLineJoin,
+    miter_limit: f64,
+    dashes: Vec<f64>,
+    dash_phase: f64,
+    text: TextState,
+}
+
+impl GState {
+    fn initial(ctm: [f64; 6]) -> Self {
+        Self {
+            ctm,
+            fill_cs: ColorSpace::DeviceGray,
+            stroke_cs: ColorSpace::DeviceGray,
+            fill_color: vec![0.0],
+            stroke_color: vec![0.0],
+            fill_pattern: None,
+            stroke_pattern: None,
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            blend_mode: PdfBlendMode::Normal,
+            alpha_is_shape: false,
+            has_soft_mask: false,
+            soft_mask_bytes: 0,
+            rendering_intent: RenderingIntent::RelativeColorimetric,
+            line_width: 1.0,
+            line_cap: PdfLineCap::Butt,
+            line_join: PdfLineJoin::Miter,
+            miter_limit: 10.0,
+            dashes: Vec::new(),
+            dash_phase: 0.0,
+            text: TextState::default(),
+        }
+    }
+}
+
+struct SharedEnv<'a, 'doc> {
+    xref: &'doc XRef,
+    settings: &'a InterpreterSettings,
+    hayro_cache: &'a InterpreterCache<'doc>,
+    oc_state: &'a OcState,
+    budget: &'a mut EvalBudget<'a>,
+    active_mask_bytes: &'a mut usize,
+    mask_depth: usize,
+    form_depth: usize,
+    type3_depth: usize,
+    pattern_depth: usize,
+    op_count: usize,
+    control: Option<&'a Control<'a>>,
+    font_checks: &'a mut HashMap<ObjectIdentifier, Result<()>>,
+    vertical_metrics: HashMap<ObjectIdentifier, Arc<Metrics>>,
+    visiting_forms: HashSet<ObjectIdentifier>,
+    visiting_type3: HashSet<(ObjectIdentifier, Vec<u8>)>,
+    visiting_patterns: HashSet<ObjectIdentifier>,
+}
+
+/// Optional-content default view state parsed from Catalog `/OCProperties /D`.
+struct OcState {
+    default_on: bool,
+    on: HashSet<ObjectIdentifier>,
+    off: HashSet<ObjectIdentifier>,
+}
+
+impl OcState {
+    fn from_page(page: &Page<'_>) -> Self {
+        let mut state = Self {
+            default_on: true,
+            on: HashSet::new(),
+            off: HashSet::new(),
+        };
+        let Some(root) = page.xref().get::<Dict<'_>>(page.xref().root_id()) else {
+            return state;
+        };
+        let Some(ocp) = root.get::<Dict<'_>>(b"OCProperties") else {
+            return state;
+        };
+        let Some(d) = ocp.get::<Dict<'_>>(b"D") else {
+            return state;
+        };
+        if let Some(base) = d.get::<Name<'_>>(b"BaseState")
+            && base.as_ref() == b"OFF"
+        {
+            state.default_on = false;
+        }
+        if let Some(arr) = d.get::<Array<'_>>(b"ON") {
+            for item in arr.raw_iter() {
+                if let MaybeRef::Ref(r) = item {
+                    state.on.insert(ObjectIdentifier::from(r));
+                }
+            }
+        }
+        if let Some(arr) = d.get::<Array<'_>>(b"OFF") {
+            for item in arr.raw_iter() {
+                if let MaybeRef::Ref(r) = item {
+                    state.off.insert(ObjectIdentifier::from(r));
+                }
+            }
+        }
+        state
+    }
+
+    fn ocg_visible(&self, id: ObjectIdentifier) -> bool {
+        if self.off.contains(&id) {
+            false
+        } else if self.on.contains(&id) {
+            true
+        } else {
+            self.default_on
+        }
+    }
+
+    fn entry_visible(&self, obj: &Object<'_>, id: Option<ObjectIdentifier>) -> bool {
+        let Object::Dict(d) = obj else {
+            return true;
+        };
+        if d.get::<Name<'_>>(b"Type").as_deref() == Some(b"OCG")
+            && let Some(oid) = id
+        {
+            return self.ocg_visible(oid);
+        }
+        // OCMD (rewritten by visibility.rs to /OCGs + /P).
+        if let Some(ocgs_raw) = d.get_raw::<Object<'_>>(b"OCGs") {
+            let mut states = Vec::new();
+            match ocgs_raw {
+                MaybeRef::Ref(r) => {
+                    if let Some(Object::Array(a)) = d.get::<Object<'_>>(b"OCGs") {
+                        for item in a.raw_iter() {
+                            if let MaybeRef::Ref(ir) = item {
+                                states.push(self.ocg_visible(ObjectIdentifier::from(ir)));
+                            }
+                        }
+                    } else {
+                        states.push(self.ocg_visible(ObjectIdentifier::from(r)));
+                    }
+                }
+                MaybeRef::NotRef(Object::Array(a)) => {
+                    for item in a.raw_iter() {
+                        if let MaybeRef::Ref(ir) = item {
+                            states.push(self.ocg_visible(ObjectIdentifier::from(ir)));
+                        }
+                    }
+                }
+                MaybeRef::NotRef(_) => {}
+            }
+            if !states.is_empty() {
+                let policy = d.get::<Name<'_>>(b"P");
+                return match policy.as_deref() {
+                    Some(b"AllOn") => states.iter().all(|&v| v),
+                    Some(b"AnyOff") => states.iter().any(|&v| !v),
+                    Some(b"AllOff") => states.iter().all(|&v| !v),
+                    _ => states.iter().any(|&v| v), // AnyOn (default)
+                };
+            }
+        }
+        if let Some(oid) = id {
+            return self.ocg_visible(oid);
+        }
+        true
+    }
+}
+
+struct StreamRunner<'r, 'a, 'doc> {
+    device: &'r mut dyn PdfDevice,
+    env: &'r mut SharedEnv<'a, 'doc>,
+    state: GState,
+    stack: Vec<GState>,
+    initial_ctm: [f64; 6],
+    group_cs: GroupSpace,
+    uncolored_glyph: bool,
+    /// This stream is a Type 3 CharProc, which has to start with `d0` or `d1`.
+    glyph_program: bool,
+    /// This CharProc declared itself a shape with `d1`.
+    shape_only: bool,
+    /// Horizontal width reported by `d0`/`d1`.
+    type3_width: Option<f64>,
+    path: BezPath,
+    path_has_point: bool,
+    pending_clip: Option<PdfFillRule>,
+    oc_stack: Vec<bool>,
+    oc_hidden: usize,
+}
+
+impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
+    fn new(
+        device: &'r mut dyn PdfDevice,
+        env: &'r mut SharedEnv<'a, 'doc>,
+        ctm: [f64; 6],
+        initial_ctm: [f64; 6],
+        group_cs: GroupSpace,
+        uncolored_glyph: bool,
+        inherited: Option<GState>,
+    ) -> Self {
+        let mut state = inherited.unwrap_or_else(|| GState::initial(ctm));
+        state.ctm = ctm;
+        Self {
+            device,
+            env,
+            state,
+            stack: Vec::new(),
+            initial_ctm,
+            group_cs,
+            uncolored_glyph,
+            glyph_program: false,
+            shape_only: false,
+            type3_width: None,
+            path: BezPath::new(),
+            path_has_point: false,
+            pending_clip: None,
+            oc_stack: Vec::new(),
+            oc_hidden: 0,
+        }
+    }
+
+    fn unwind_all(&mut self, ok: bool) -> Result<()> {
+        if self.state.text.clip_union_open {
+            self.state.text.clip_union_open = false;
+            let _ = self.device.state(PdfDrawState::EndClip);
+        }
+        if self.state.soft_mask_bytes > 0 {
+            *self.env.active_mask_bytes = self
+                .env
+                .active_mask_bytes
+                .saturating_sub(self.state.soft_mask_bytes);
+            self.state.soft_mask_bytes = 0;
+        }
+        while let Some(prev) = self.stack.pop() {
+            if prev.soft_mask_bytes > 0 {
+                *self.env.active_mask_bytes = self
+                    .env
+                    .active_mask_bytes
+                    .saturating_sub(prev.soft_mask_bytes);
+            }
+            let r = self.device.state(PdfDrawState::Restore);
+            if ok {
+                r?;
+            }
+        }
+        Ok(())
+    }
+
+    fn execute(
+        &mut self,
+        content: &[u8],
+        resources: &Dict<'doc>,
+        strict_balance: bool,
+    ) -> Result<()> {
+        let mut reader = Reader::new(content);
+        let mut operands: Vec<Object<'_>> = Vec::new();
+        let mut compat_depth = 0usize;
+        let base_stack_len = self.stack.len();
+
+        loop {
+            reader.skip_white_spaces_and_comments();
+            let Some(first) = reader.peek_byte() else {
+                break;
+            };
+            // Check whether next token is an operand or an operator.
+            if matches!(
+                first,
+                b'.' | b'+' | b'-' | b'0'..=b'9' | b'/' | b'[' | b'<' | b'('
+            ) {
+                let start = reader.offset();
+                if let Some(obj) = reader.read_without_context::<Object<'_>>() {
+                    if operands.len() >= 64 {
+                        return Err(Error::limit("PDF operand stack limit exceeded"));
+                    }
+                    operands.push(obj);
+                    continue;
+                }
+                reader.jump(start);
+                // Fall through to operator/error handling.
+            }
+
+            let Some(op) = reader.read_without_context::<Operator<'_>>() else {
+                if compat_depth > 0 {
+                    let _ = reader.read_byte();
+                    continue;
+                }
+                return Err(Error::format("Malformed token in PDF content stream"));
+            };
+
+            let op_bytes: &[u8] = &op;
+            // Boolean and null keywords are operands, not operators.
+            match op_bytes {
+                b"true" => {
+                    operands.push(Object::Boolean(true));
+                    continue;
+                }
+                b"false" => {
+                    operands.push(Object::Boolean(false));
+                    continue;
+                }
+                b"null" => {
+                    operands.push(Object::Null(hayro_syntax::object::Null));
+                    continue;
+                }
+                _ => {}
+            }
+
+            self.env.op_count += 1;
+            if self.env.op_count.is_multiple_of(128) {
+                check_cancelled(self.env.control)?;
+            }
+            if self.env.op_count > MAX_OPERATORS {
+                return Err(Error::limit("PDF page operator limit"));
+            }
+
+            if op_bytes == b"BI" {
+                if !operands.is_empty() || self.state.text.in_text {
+                    return Err(Error::format("Invalid inline image placement"));
+                }
+                let tail = reader
+                    .tail()
+                    .ok_or_else(|| Error::format("Truncated inline image"))?;
+                let parsed = inline::parse_inline_image(tail, resources, self.env.control)?;
+                let consumed = parsed.consumed;
+                let _ = reader.read_bytes(consumed);
+                self.paint_inline_image(&parsed, resources)?;
+                continue;
+            }
+
+            if op_bytes == b"BX" {
+                compat_depth += 1;
+                operands.clear();
+                continue;
+            }
+            if op_bytes == b"EX" {
+                compat_depth = compat_depth.saturating_sub(1);
+                operands.clear();
+                continue;
+            }
+
+            let res = self.dispatch(op_bytes, &operands, resources, compat_depth > 0);
+            operands.clear();
+            res?;
+        }
+
+        if strict_balance && (self.stack.len() != base_stack_len || self.state.text.in_text) {
+            return Err(Error::format("Unbalanced PDF graphics or text state"));
+        }
+        if self.glyph_program && !self.path.elements().is_empty() {
+            return Err(Error::format("Incomplete Type 3 glyph program"));
+        }
+        Ok(())
+    }
+
+    fn dispatch(
+        &mut self,
+        op: &[u8],
+        args: &[Object<'_>],
+        resources: &Dict<'doc>,
+        in_compat: bool,
+    ) -> Result<()> {
+        if self.glyph_program {
+            if self.type3_width.is_none() && !matches!(op, b"d0" | b"d1") {
+                return Err(Error::format("Type 3 glyph must start with d0 or d1"));
+            }
+            if self.shape_only
+                && matches!(
+                    op,
+                    b"CS"
+                        | b"cs"
+                        | b"SC"
+                        | b"SCN"
+                        | b"sc"
+                        | b"scn"
+                        | b"G"
+                        | b"g"
+                        | b"RG"
+                        | b"rg"
+                        | b"K"
+                        | b"k"
+                        | b"sh"
+                )
+            {
+                return Err(Error::format("Color operator in an uncolored Type 3 glyph"));
+            }
+        }
+        match op {
+            // --- Graphics state stack & transforms ---
+            b"q" => self.op_save(),
+            b"Q" => self.op_restore(),
+            b"cm" => {
+                let m = nums6(args)?;
+                self.state.ctm = mul_matrix(self.state.ctm, m);
+                Ok(())
+            }
+            b"w" => {
+                let w = num1(args)?;
+                if w < 0.0 {
+                    return Err(Error::format("Negative line width"));
+                }
+                self.state.line_width = w;
+                Ok(())
+            }
+            b"J" => {
+                self.state.line_cap = parse_line_cap(num1(args)?)?;
+                Ok(())
+            }
+            b"j" => {
+                self.state.line_join = parse_line_join(num1(args)?)?;
+                Ok(())
+            }
+            b"M" => {
+                let m = num1(args)?;
+                if m < 1.0 {
+                    return Err(Error::format("Invalid miter limit"));
+                }
+                self.state.miter_limit = m;
+                Ok(())
+            }
+            b"d" => {
+                if args.len() != 2 {
+                    return Err(Error::format("Invalid dash operator arguments"));
+                }
+                let Object::Array(a) = &args[0] else {
+                    return Err(Error::format("Dash pattern must be an array"));
+                };
+                let phase = as_finite(&args[1])?;
+                let mut dashes = Vec::new();
+                for item in a.iter::<Object<'_>>() {
+                    let v = as_finite(&item)?;
+                    if v < 0.0 {
+                        return Err(Error::format("Negative dash length"));
+                    }
+                    dashes.push(v);
+                }
+                self.state.dashes = dashes;
+                self.state.dash_phase = phase;
+                Ok(())
+            }
+            b"ri" => {
+                if args.len() != 1 {
+                    return Err(Error::format("Invalid ri arguments"));
+                }
+                let intent = RenderingIntent::parse_operator(&args[0])?;
+                if !self.uncolored_glyph {
+                    self.state.rendering_intent = intent;
+                }
+                Ok(())
+            }
+            b"i" => {
+                let _ = num1(args)?;
+                Ok(())
+            }
+            b"gs" => {
+                let name = name1(args)?;
+                self.op_gs(name, resources)
+            }
+
+            // --- Color spaces & colors ---
+            b"CS" => {
+                let name = name1(args)?;
+                if !self.uncolored_glyph {
+                    let cs = ColorSpace::from_name(name, resources, self.env.control)?;
+                    self.state.stroke_color = cs.default_components();
+                    self.state.stroke_pattern = None;
+                    self.state.stroke_cs = cs;
+                }
+                Ok(())
+            }
+            b"cs" => {
+                let name = name1(args)?;
+                if !self.uncolored_glyph {
+                    let cs = ColorSpace::from_name(name, resources, self.env.control)?;
+                    self.state.fill_color = cs.default_components();
+                    self.state.fill_pattern = None;
+                    self.state.fill_cs = cs;
+                }
+                Ok(())
+            }
+            b"G" => {
+                let g = num1(args)?;
+                if !self.uncolored_glyph {
+                    self.state.stroke_cs = ColorSpace::device_gray(resources, self.env.control)?;
+                    self.state.stroke_color = vec![g];
+                    self.state.stroke_pattern = None;
+                }
+                Ok(())
+            }
+            b"g" => {
+                let g = num1(args)?;
+                if !self.uncolored_glyph {
+                    self.state.fill_cs = ColorSpace::device_gray(resources, self.env.control)?;
+                    self.state.fill_color = vec![g];
+                    self.state.fill_pattern = None;
+                }
+                Ok(())
+            }
+            b"RG" => {
+                let [r, g, b] = nums3(args)?;
+                if !self.uncolored_glyph {
+                    self.state.stroke_cs = ColorSpace::device_rgb(resources, self.env.control)?;
+                    self.state.stroke_color = vec![r, g, b];
+                    self.state.stroke_pattern = None;
+                }
+                Ok(())
+            }
+            b"rg" => {
+                let [r, g, b] = nums3(args)?;
+                if !self.uncolored_glyph {
+                    self.state.fill_cs = ColorSpace::device_rgb(resources, self.env.control)?;
+                    self.state.fill_color = vec![r, g, b];
+                    self.state.fill_pattern = None;
+                }
+                Ok(())
+            }
+            b"K" => {
+                let [c, m, y, k] = nums4(args)?;
+                if !self.uncolored_glyph {
+                    self.state.stroke_cs = ColorSpace::device_cmyk(resources, self.env.control)?;
+                    self.state.stroke_color = vec![c, m, y, k];
+                    self.state.stroke_pattern = None;
+                }
+                Ok(())
+            }
+            b"k" => {
+                let [c, m, y, k] = nums4(args)?;
+                if !self.uncolored_glyph {
+                    self.state.fill_cs = ColorSpace::device_cmyk(resources, self.env.control)?;
+                    self.state.fill_color = vec![c, m, y, k];
+                    self.state.fill_pattern = None;
+                }
+                Ok(())
+            }
+            b"SC" | b"SCN" => self.op_set_color(args, true, op == b"SCN"),
+            b"sc" | b"scn" => self.op_set_color(args, false, op == b"scn"),
+
+            // --- Path construction ---
+            b"m" => {
+                let [x, y] = nums2(args)?;
+                self.path.move_to(Point::new(x, y));
+                self.path_has_point = true;
+                Ok(())
+            }
+            b"l" => {
+                let [x, y] = nums2(args)?;
+                self.start_path(x, y);
+                self.path.line_to(Point::new(x, y));
+                Ok(())
+            }
+            b"c" => {
+                let [x1, y1, x2, y2, x3, y3] = nums6(args)?;
+                self.start_path(x1, y1);
+                self.path.curve_to((x1, y1), (x2, y2), (x3, y3));
+                Ok(())
+            }
+            b"v" => {
+                let [x2, y2, x3, y3] = nums4(args)?;
+                self.start_path(x2, y2);
+                let from = self.path.current_position().unwrap_or(Point::new(x2, y2));
+                self.path
+                    .curve_to(from, Point::new(x2, y2), Point::new(x3, y3));
+                Ok(())
+            }
+            b"y" => {
+                let [x1, y1, x3, y3] = nums4(args)?;
+                self.start_path(x1, y1);
+                self.path.curve_to((x1, y1), (x3, y3), (x3, y3));
+                Ok(())
+            }
+            b"h" => {
+                if self.path_has_point {
+                    self.path.close_path();
+                }
+                Ok(())
+            }
+            b"re" => {
+                let [x, y, w, h] = nums4(args)?;
+                self.path.move_to(Point::new(x, y));
+                self.path.line_to(Point::new(x + w, y));
+                self.path.line_to(Point::new(x + w, y + h));
+                self.path.line_to(Point::new(x, y + h));
+                self.path.close_path();
+                self.path_has_point = true;
+                Ok(())
+            }
+
+            // --- Clipping ---
+            b"W" => {
+                self.pending_clip = Some(PdfFillRule::NonZero);
+                Ok(())
+            }
+            b"W*" => {
+                self.pending_clip = Some(PdfFillRule::EvenOdd);
+                Ok(())
+            }
+
+            // --- Path painting ---
+            b"S" => self.op_paint_path(DRAW_STROKE, PdfFillRule::NonZero, false, resources),
+            b"s" => self.op_paint_path(DRAW_STROKE, PdfFillRule::NonZero, true, resources),
+            b"f" | b"F" => self.op_paint_path(DRAW_FILL, PdfFillRule::NonZero, false, resources),
+            b"f*" => self.op_paint_path(DRAW_FILL, PdfFillRule::EvenOdd, false, resources),
+            b"B" => self.op_paint_path(
+                DRAW_FILL | DRAW_STROKE,
+                PdfFillRule::NonZero,
+                false,
+                resources,
+            ),
+            b"B*" => self.op_paint_path(
+                DRAW_FILL | DRAW_STROKE,
+                PdfFillRule::EvenOdd,
+                false,
+                resources,
+            ),
+            b"b" => self.op_paint_path(
+                DRAW_FILL | DRAW_STROKE,
+                PdfFillRule::NonZero,
+                true,
+                resources,
+            ),
+            b"b*" => self.op_paint_path(
+                DRAW_FILL | DRAW_STROKE,
+                PdfFillRule::EvenOdd,
+                true,
+                resources,
+            ),
+            b"n" => self.op_paint_path(0, PdfFillRule::NonZero, false, resources),
+
+            // --- Shading & XObjects ---
+            b"sh" => {
+                let name = name1(args)?;
+                self.op_shading(name, resources)
+            }
+            b"Do" => {
+                let name = name1(args)?;
+                self.op_do(name, resources)
+            }
+
+            // --- Type 3 glyph metrics ---
+            b"d0" => {
+                let [wx, wy] = nums2(args)?;
+                self.set_glyph_width(wx, wy)
+            }
+            b"d1" => {
+                let [wx, wy, llx, lly, urx, ury] = nums6(args)?;
+                if llx > urx || lly > ury {
+                    return Err(Error::format("Inverted Type 3 glyph box"));
+                }
+                self.set_glyph_width(wx, wy)?;
+                self.uncolored_glyph = true;
+                self.shape_only = true;
+                Ok(())
+            }
+
+            // --- Text object & state ---
+            b"BT" => {
+                self.state.text.in_text = true;
+                self.state.text.tm = IDENTITY;
+                self.state.text.tlm = IDENTITY;
+                Ok(())
+            }
+            b"ET" => {
+                self.state.text.in_text = false;
+                if self.state.text.clip_union_open {
+                    self.state.text.clip_union_open = false;
+                    self.device.state(PdfDrawState::EndClip)?;
+                }
+                Ok(())
+            }
+            b"Tc" => {
+                self.state.text.tc = num1(args)?;
+                Ok(())
+            }
+            b"Tw" => {
+                self.state.text.tw = num1(args)?;
+                Ok(())
+            }
+            b"Tz" => {
+                self.state.text.th = num1(args)? / 100.0;
+                Ok(())
+            }
+            b"TL" => {
+                self.state.text.tl = num1(args)?;
+                Ok(())
+            }
+            b"Tf" => {
+                if args.len() != 2 {
+                    return Err(Error::format("Invalid Tf arguments"));
+                }
+                let Object::Name(n) = &args[0] else {
+                    return Err(Error::format("Tf font must be a name"));
+                };
+                let size = as_finite(&args[1])?;
+                self.state.text.font_name = Some(n.as_ref().to_vec());
+                self.state.text.font_size = size;
+                Ok(())
+            }
+            b"Tr" => {
+                let mode = num1(args)?;
+                if mode.fract() != 0.0 || !(0.0..=7.0).contains(&mode) {
+                    return Err(Error::format("Invalid text rendering mode"));
+                }
+                self.state.text.render_mode = mode as u32;
+                Ok(())
+            }
+            b"Ts" => {
+                self.state.text.rise = num1(args)?;
+                Ok(())
+            }
+            b"Td" => {
+                let [tx, ty] = nums2(args)?;
+                let m = mul_matrix(self.state.text.tlm, [1.0, 0.0, 0.0, 1.0, tx, ty]);
+                self.state.text.tlm = m;
+                self.state.text.tm = m;
+                Ok(())
+            }
+            b"TD" => {
+                let [tx, ty] = nums2(args)?;
+                self.state.text.tl = -ty;
+                let m = mul_matrix(self.state.text.tlm, [1.0, 0.0, 0.0, 1.0, tx, ty]);
+                self.state.text.tlm = m;
+                self.state.text.tm = m;
+                Ok(())
+            }
+            b"Tm" => {
+                let m = nums6(args)?;
+                self.state.text.tlm = m;
+                self.state.text.tm = m;
+                Ok(())
+            }
+            b"T*" => {
+                let tl = self.state.text.tl;
+                let m = mul_matrix(self.state.text.tlm, [1.0, 0.0, 0.0, 1.0, 0.0, -tl]);
+                self.state.text.tlm = m;
+                self.state.text.tm = m;
+                Ok(())
+            }
+            b"Tj" => {
+                if args.len() != 1 {
+                    return Err(Error::format("Invalid Tj arguments"));
+                }
+                let Object::String(s) = &args[0] else {
+                    return Err(Error::format("Tj operand must be a string"));
+                };
+                self.op_show_text(&[TextItem::Bytes(s.as_bytes())], resources)
+            }
+            b"TJ" => {
+                if args.len() != 1 {
+                    return Err(Error::format("Invalid TJ arguments"));
+                }
+                let Object::Array(a) = &args[0] else {
+                    return Err(Error::format("TJ operand must be an array"));
+                };
+                let parts: Vec<Object<'_>> = a.iter().collect();
+                let items = parts
+                    .iter()
+                    .map(|part| match part {
+                        Object::String(s) => Ok(TextItem::Bytes(s.as_bytes())),
+                        Object::Number(_) => as_finite(part).map(TextItem::Adjust),
+                        _ => Err(Error::format("Invalid TJ array entry")),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                self.op_show_text(&items, resources)
+            }
+            b"'" => {
+                let tl = self.state.text.tl;
+                let m = mul_matrix(self.state.text.tlm, [1.0, 0.0, 0.0, 1.0, 0.0, -tl]);
+                self.state.text.tlm = m;
+                self.state.text.tm = m;
+                if args.len() != 1 {
+                    return Err(Error::format("Invalid ' arguments"));
+                }
+                let Object::String(s) = &args[0] else {
+                    return Err(Error::format("' operand must be a string"));
+                };
+                self.op_show_text(&[TextItem::Bytes(s.as_bytes())], resources)
+            }
+            b"\"" => {
+                if args.len() != 3 {
+                    return Err(Error::format("Invalid \" arguments"));
+                }
+                self.state.text.tw = as_finite(&args[0])?;
+                self.state.text.tc = as_finite(&args[1])?;
+                let tl = self.state.text.tl;
+                let m = mul_matrix(self.state.text.tlm, [1.0, 0.0, 0.0, 1.0, 0.0, -tl]);
+                self.state.text.tlm = m;
+                self.state.text.tm = m;
+                let Object::String(s) = &args[2] else {
+                    return Err(Error::format("\" operand must be a string"));
+                };
+                self.op_show_text(&[TextItem::Bytes(s.as_bytes())], resources)
+            }
+
+            // --- Marked content & Optional Content (/OC) ---
+            b"BMC" => {
+                self.oc_stack.push(false);
+                Ok(())
+            }
+            b"BDC" => {
+                let mut hides = false;
+                if args.len() >= 2
+                    && let Object::Name(tag) = &args[0]
+                    && tag.as_ref() == b"OC"
+                    && let Object::Name(prop_name) = &args[1]
+                    && let Some(props) = resources.get::<Dict<'doc>>(b"Properties")
+                    && let Some(obj) = props.get::<Object<'doc>>(prop_name.as_ref())
+                {
+                    let id =
+                        props
+                            .get_raw::<Object<'doc>>(prop_name.as_ref())
+                            .and_then(|m| match m {
+                                MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
+                                MaybeRef::NotRef(_) => None,
+                            });
+                    if !self.env.oc_state.entry_visible(&obj, id) {
+                        hides = true;
+                        self.oc_hidden += 1;
+                    }
+                }
+                self.oc_stack.push(hides);
+                Ok(())
+            }
+            b"EMC" => {
+                if let Some(was_hidden) = self.oc_stack.pop()
+                    && was_hidden
+                {
+                    self.oc_hidden = self.oc_hidden.saturating_sub(1);
+                }
+                Ok(())
+            }
+            // Marked points and the obsolete PostScript operator paint nothing.
+            b"MP" | b"DP" | b"PS" => Ok(()),
+
+            _ if in_compat => Ok(()),
+            _ => Err(Error::format("Invalid PDF content operator")),
+        }
+    }
+
+    /// Segments without a current point start at their own first coordinate.
+    fn start_path(&mut self, x: f64, y: f64) {
+        if !self.path_has_point {
+            self.path.move_to(Point::new(x, y));
+            self.path_has_point = true;
+        }
+    }
+
+    fn set_glyph_width(&mut self, wx: f64, wy: f64) -> Result<()> {
+        if !self.glyph_program || self.type3_width.is_some() || wy != 0.0 {
+            return Err(Error::format("Invalid Type 3 glyph metrics"));
+        }
+        self.type3_width = Some(wx);
+        Ok(())
+    }
+
+    fn op_save(&mut self) -> Result<()> {
+        if self.stack.len() >= 150 {
+            return Err(Error::limit("Graphics state stack limit exceeded"));
+        }
+        self.device.state(PdfDrawState::Save)?;
+        // The outer state keeps its mask alive. The new one only accounts for
+        // masks it sets itself.
+        let saved = self.state.clone();
+        self.state.soft_mask_bytes = 0;
+        self.stack.push(saved);
+        Ok(())
+    }
+
+    fn op_restore(&mut self) -> Result<()> {
+        let Some(prev) = self.stack.pop() else {
+            return Err(Error::format("Unbalanced Q operator"));
+        };
+        if self.state.soft_mask_bytes > 0 {
+            *self.env.active_mask_bytes = self
+                .env
+                .active_mask_bytes
+                .saturating_sub(self.state.soft_mask_bytes);
+        }
+        self.state = prev;
+        self.device.state(PdfDrawState::Restore)
+    }
+
+    fn op_set_color(
+        &mut self,
+        args: &[Object<'_>],
+        is_stroke: bool,
+        allow_name: bool,
+    ) -> Result<()> {
+        let cs = if is_stroke {
+            &self.state.stroke_cs
+        } else {
+            &self.state.fill_cs
+        };
+        let (pattern_name, num_args) = if allow_name && let Some(Object::Name(n)) = args.last() {
+            if !matches!(cs, ColorSpace::Pattern { .. }) {
+                return Err(Error::format(
+                    "Pattern name used outside Pattern color space",
+                ));
+            }
+            (Some(n.as_ref().to_vec()), &args[..args.len() - 1])
+        } else {
+            (None, args)
+        };
+        let expected = cs.num_components();
+        let mut vals = Vec::with_capacity(num_args.len());
+        for obj in num_args {
+            vals.push(as_finite(obj)?);
+        }
+        if pattern_name.is_some() {
+            if vals.len() != expected {
+                return Err(Error::format("Pattern color component count mismatch"));
+            }
+        } else if vals.len() != expected {
+            return Err(Error::format("Color component count mismatch"));
+        }
+        if !self.uncolored_glyph {
+            if pattern_name.is_none() {
+                // Evaluate eagerly so invalid tint transforms fail at sc/scn and
+                // repeated vector color changes charge the shared EvalBudget.
+                let _ = cs.eval(&vals, self.env.budget)?;
+            }
+            if is_stroke {
+                self.state.stroke_color = vals;
+                self.state.stroke_pattern = pattern_name;
+            } else {
+                self.state.fill_color = vals;
+                self.state.fill_pattern = pattern_name;
+            }
+        }
+        Ok(())
+    }
+
+    fn op_gs(&mut self, name: &[u8], resources: &Dict<'doc>) -> Result<()> {
+        let gs_dict = resources
+            .get::<Dict<'doc>>(b"ExtGState")
+            .and_then(|d| d.get::<Dict<'doc>>(name))
+            .ok_or_else(|| Error::format("Unknown ExtGState resource"))?;
+
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"LW")
+            && !matches!(obj, Object::Null(_))
+        {
+            let w = as_finite(&obj)?;
+            if w < 0.0 {
+                return Err(Error::format("Negative ExtGState /LW"));
+            }
+            self.state.line_width = w;
+        }
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"LC")
+            && !matches!(obj, Object::Null(_))
+        {
+            self.state.line_cap = parse_line_cap(as_finite(&obj)?)?;
+        }
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"LJ")
+            && !matches!(obj, Object::Null(_))
+        {
+            self.state.line_join = parse_line_join(as_finite(&obj)?)?;
+        }
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"ML")
+            && !matches!(obj, Object::Null(_))
+        {
+            let m = as_finite(&obj)?;
+            if m < 1.0 {
+                return Err(Error::format("Invalid ExtGState /ML"));
+            }
+            self.state.miter_limit = m;
+        }
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"D")
+            && !matches!(obj, Object::Null(_))
+        {
+            let Object::Array(pair) = obj else {
+                return Err(Error::format("Invalid ExtGState /D"));
+            };
+            let items: Vec<Object<'_>> = pair.iter::<Object<'_>>().collect();
+            if items.len() != 2 {
+                return Err(Error::format("Invalid ExtGState /D length"));
+            }
+            let Object::Array(da) = &items[0] else {
+                return Err(Error::format("Invalid ExtGState /D array"));
+            };
+            let phase = as_finite(&items[1])?;
+            let mut dashes = Vec::new();
+            for item in da.iter::<Object<'_>>() {
+                let v = as_finite(&item)?;
+                if v < 0.0 {
+                    return Err(Error::format("Negative ExtGState dash"));
+                }
+                dashes.push(v);
+            }
+            self.state.dashes = dashes;
+            self.state.dash_phase = phase;
+        }
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"RI")
+            && !matches!(obj, Object::Null(_))
+        {
+            let ri = RenderingIntent::parse_strict(&obj)?;
+            if !self.uncolored_glyph {
+                self.state.rendering_intent = ri;
+            }
+        }
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"ca")
+            && !matches!(obj, Object::Null(_))
+        {
+            let a = as_finite(&obj)?;
+            if !self.uncolored_glyph {
+                self.state.fill_alpha = a.clamp(0.0, 1.0);
+            }
+        }
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"CA")
+            && !matches!(obj, Object::Null(_))
+        {
+            let a = as_finite(&obj)?;
+            if !self.uncolored_glyph {
+                self.state.stroke_alpha = a.clamp(0.0, 1.0);
+            }
+        }
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"BM")
+            && !matches!(obj, Object::Null(_))
+        {
+            let mode = parse_blend_mode(&obj)?;
+            if !self.uncolored_glyph {
+                self.state.blend_mode = mode;
+                self.device.blend(mode)?;
+            }
+        }
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"AIS")
+            && !matches!(obj, Object::Null(_))
+        {
+            let Object::Boolean(ais) = obj else {
+                return Err(Error::format("Invalid ExtGState /AIS value"));
+            };
+            if !self.uncolored_glyph {
+                self.state.alpha_is_shape = ais;
+                let flags = if ais { ALPHA_CONSTANT_SHAPE } else { 0 };
+                self.device.alpha_source(flags)?;
+            }
+        }
+        if let Some(obj) = gs_dict.get::<Object<'doc>>(b"SMask")
+            && !matches!(obj, Object::Null(_))
+            && !self.uncolored_glyph
+        {
+            self.apply_soft_mask(&obj, resources)?;
+        }
+        if let Some(obj) = gs_dict.get::<Object<'_>>(b"Font")
+            && !matches!(obj, Object::Null(_))
+            && let Object::Array(a) = obj
+        {
+            let items: Vec<Object<'_>> = a.iter::<Object<'_>>().collect();
+            if items.len() == 2
+                && let Object::Number(sz) = &items[1]
+                && sz.as_f64().is_finite()
+            {
+                self.state.text.font_size = sz.as_f64();
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_soft_mask(&mut self, obj: &Object<'doc>, resources: &Dict<'doc>) -> Result<()> {
+        match obj {
+            Object::Name(n) if n.as_ref() == b"None" => {
+                if self.state.soft_mask_bytes > 0 {
+                    *self.env.active_mask_bytes = self
+                        .env
+                        .active_mask_bytes
+                        .saturating_sub(self.state.soft_mask_bytes);
+                    self.state.soft_mask_bytes = 0;
+                }
+                self.state.has_soft_mask = false;
+                self.device.soft_mask(None, 0, 0)
+            }
+            Object::Dict(sm) => {
+                let Some(Object::Name(subtype)) = sm.get::<Object<'_>>(b"S") else {
+                    return Err(Error::format("Missing or invalid SMask /S"));
+                };
+                let is_luminosity = match subtype.as_ref() {
+                    b"Alpha" => false,
+                    b"Luminosity" => true,
+                    _ => return Err(Error::format("Unknown SMask /S subtype")),
+                };
+                // Resolve /G from the page xref with a fresh reference chain.
+                // Reusing a mask is valid. Recursive groups are bounded by
+                // the explicit nesting and aggregate pixel budgets below.
+                let form = sm
+                    .get_ref(b"G")
+                    .and_then(|id| self.env.xref.get::<Stream<'doc>>(id.into()))
+                    .ok_or_else(|| Error::format("SMask /G must be a Form XObject stream"))?;
+                let form_dict = form.dict();
+                let Some(group_dict) = form_dict.get::<Dict<'doc>>(b"Group") else {
+                    return Err(Error::format("SMask /G Form missing /Group"));
+                };
+                if group_dict.get::<Name<'_>>(b"S").as_deref() != Some(b"Transparency") {
+                    return Err(Error::format("SMask /G Group /S must be /Transparency"));
+                }
+                let form_res = form_dict
+                    .get::<Dict<'doc>>(b"Resources")
+                    .unwrap_or_else(|| resources.clone());
+                let group_cs = GroupSpace::from_dict(&group_dict, &form_res)?;
+                let effective_cs = if group_cs == GroupSpace::Inherit {
+                    GroupSpace::Rgb
+                } else {
+                    group_cs
+                };
+
+                // Validate /TR transfer function (optional: /Identity, null, or 1->1 PdfFunction).
+                let transfer = parse_optional_tr(sm, b"TR", self.env.control)?;
+
+                // Validate /BC backdrop color only for /Luminosity masks (ISO 32000-1 Table 144:
+                // /BC is ignored when /S is /Alpha).
+                let bc_rgb = if is_luminosity {
+                    parse_backdrop(sm, effective_cs)?
+                } else {
+                    [0.0; 3]
+                };
+
+                let Some((w, h)) = self.device.extent()? else {
+                    return Err(Error::unsupported(
+                        "Soft mask requires a bounded device extent",
+                    ));
+                };
+                if self.env.mask_depth >= MAX_MASK_DEPTH {
+                    return Err(Error::limit("Nested PDF mask exceeds budget"));
+                }
+                let mask_bytes = (w as usize).saturating_mul(h as usize);
+                let projected = self
+                    .env
+                    .active_mask_bytes
+                    .saturating_sub(self.state.soft_mask_bytes)
+                    .saturating_add(mask_bytes);
+                if projected > Limits::DEFAULT_LAYER_BUDGET {
+                    return Err(Error::limit("PDF active soft masks exceed 64 MiB"));
+                }
+
+                // Render `/G` onto an offscreen PdfCanvas at the current CTM.
+                let bg = if is_luminosity {
+                    u32::from_be_bytes([byte(bc_rgb[0]), byte(bc_rgb[1]), byte(bc_rgb[2]), 255])
+                } else {
+                    0
+                };
+                let mut canvas = PdfCanvas::create(
+                    &PdfCanvasConfig {
+                        width: w,
+                        height: h,
+                        channels: 4,
+                        background: bg,
+                        mask_budget: self.device.mask_budget(),
+                        layer_budget: self.device.layer_budget(),
+                        work_budget: 0,
+                    },
+                    self.env.control,
+                )?;
+                let prior_bytes = std::mem::replace(self.env.active_mask_bytes, projected);
+                self.env.mask_depth += 1;
+                let render_res = {
+                    let mut child = StreamRunner::new(
+                        &mut canvas,
+                        self.env,
+                        self.state.ctm,
+                        self.state.ctm,
+                        GroupSpace::Rgb,
+                        false,
+                        None,
+                    );
+                    child.render_form_xobject(&form, resources, true)
+                };
+                self.env.mask_depth -= 1;
+                *self.env.active_mask_bytes = prior_bytes;
+                render_res?;
+                let work_spent = canvas.work_used();
+                let bmp = canvas.take()?;
+                self.device.charge_work(work_spent)?;
+
+                let mut mask = Vec::with_capacity(mask_bytes);
+                for px in bmp.pixels.as_chunks::<4>().0 {
+                    let val = if is_luminosity {
+                        // ISO 32000-1 luminance over opaque /BC background.
+                        let lum = 0.30 * f64::from(px[0])
+                            + 0.59 * f64::from(px[1])
+                            + 0.11 * f64::from(px[2]);
+                        (lum / 255.0).clamp(0.0, 1.0)
+                    } else {
+                        f64::from(px[3]) / 255.0
+                    };
+                    let mapped = if let Some(tr) = &transfer {
+                        let mut out = [0.0f64; 1];
+                        tr.eval(&[val], &mut out, self.env.budget)?;
+                        out[0].clamp(0.0, 1.0)
+                    } else {
+                        val
+                    };
+                    mask.push(byte(mapped));
+                }
+
+                // Update aggregate active mask byte tracking.
+                *self.env.active_mask_bytes = projected;
+                self.state.soft_mask_bytes = mask_bytes;
+                self.state.has_soft_mask = true;
+                self.device.soft_mask(Some(&mask), w, h)
+            }
+            _ => Err(Error::format("Invalid ExtGState /SMask value")),
+        }
+    }
+
+    fn eval_paint_color(&mut self, is_stroke: bool) -> Result<EvaluatedColor> {
+        let (cs, comps) = if is_stroke {
+            (&self.state.stroke_cs, &self.state.stroke_color)
+        } else {
+            (&self.state.fill_cs, &self.state.fill_color)
+        };
+        let mut c = cs.eval(comps, self.env.budget)?;
+        if self.group_cs == GroupSpace::Gray && !c.is_none {
+            c = EvaluatedColor::from_rgb([rgb_to_gray_srgb(c.rgb); 3]);
+        }
+        Ok(c)
+    }
+
+    fn current_path_style(
+        &mut self,
+        flags: u32,
+        rule: PdfFillRule,
+    ) -> Result<Option<(PdfPathStyle, Option<Inks>)>> {
+        let mut eff_flags = flags;
+        let fill_eval = if eff_flags & DRAW_FILL != 0 {
+            let c = self.eval_paint_color(false)?;
+            if c.is_none {
+                eff_flags &= !DRAW_FILL;
+            }
+            c
+        } else {
+            EvaluatedColor::from_rgb([0.0; 3])
+        };
+        let stroke_eval = if eff_flags & DRAW_STROKE != 0 {
+            let c = self.eval_paint_color(true)?;
+            if c.is_none {
+                eff_flags &= !DRAW_STROKE;
+            }
+            c
+        } else {
+            EvaluatedColor::from_rgb([0.0; 3])
+        };
+        // A compound mark omits a zero-opacity component if the other
+        // paints. Keep both shapes when both are transparent for knockout.
+        if eff_flags == DRAW_FILL | DRAW_STROKE {
+            match (byte(self.state.fill_alpha), byte(self.state.stroke_alpha)) {
+                (0, 0) => {}
+                (0, _) => eff_flags = DRAW_STROKE,
+                (_, 0) => eff_flags = DRAW_FILL,
+                _ => {}
+            }
+        }
+        if eff_flags == 0 {
+            return Ok(None);
+        }
+        let style = PdfPathStyle {
+            fill: fill_eval.to_rgba_u32(self.state.fill_alpha),
+            stroke: stroke_eval.to_rgba_u32(self.state.stroke_alpha),
+            flags: eff_flags,
+            rule,
+            line: PdfPathStroke {
+                width: self.state.line_width,
+                miter_limit: self.state.miter_limit,
+                cap: self.state.line_cap,
+                join: self.state.line_join,
+            },
+            dashes: self.state.dashes.clone(),
+            dash_phase: self.state.dash_phase,
+            // Paths reach the device already transformed, the pen does not.
+            stroke_matrix: (eff_flags & DRAW_STROKE != 0).then_some(self.state.ctm),
+        };
+        let native = fill_eval.cmyk.is_some() || stroke_eval.cmyk.is_some();
+        let inks = (native && self.device.wants_path_inks()).then(|| {
+            let ink = |color: &EvaluatedColor| {
+                let [r, g, b] = color.rgb;
+                color
+                    .cmyk
+                    .unwrap_or_else(|| convert_space([r, g, b, 0.0], GROUP_RGB, GROUP_CMYK))
+            };
+            (ink(&fill_eval), ink(&stroke_eval))
+        });
+        Ok(Some((style, inks)))
+    }
+
+    /// Paint a user-space path. Devices receive device coordinates, so the
+    /// element does not depend on later changes of the CTM.
+    fn paint_path(&mut self, path: &BezPath, flags: u32, rule: PdfFillRule) -> Result<()> {
+        if let Some((style, inks)) = self.current_path_style(flags, rule)? {
+            let path = Affine::new(self.state.ctm) * path;
+            self.device.path(&path, IDENTITY, &style, inks)?;
+        }
+        Ok(())
+    }
+
+    fn op_paint_path(
+        &mut self,
+        flags: u32,
+        rule: PdfFillRule,
+        close: bool,
+        resources: &Dict<'doc>,
+    ) -> Result<()> {
+        let mut path = std::mem::take(&mut self.path);
+        self.path_has_point = false;
+        let clip_rule = self.pending_clip.take();
+
+        if close && !path.elements().is_empty() {
+            path.close_path();
+        }
+        let has_fill_pat = flags & DRAW_FILL != 0 && self.state.fill_pattern.is_some();
+        let has_stroke_pat = flags & DRAW_STROKE != 0 && self.state.stroke_pattern.is_some();
+
+        if flags != 0 && !path.elements().is_empty() && self.oc_hidden == 0 {
+            if has_fill_pat || has_stroke_pat {
+                // Paint fill and stroke separately when patterns are active.
+                if flags & DRAW_FILL != 0 {
+                    if let Some(pat_name) = self.state.fill_pattern.clone() {
+                        self.paint_pattern_path(
+                            &pat_name,
+                            &path,
+                            rule,
+                            false,
+                            self.state.fill_alpha,
+                            resources,
+                        )?;
+                    } else {
+                        self.paint_path(&path, DRAW_FILL, rule)?;
+                    }
+                }
+                if flags & DRAW_STROKE != 0 {
+                    if let Some(pat_name) = self.state.stroke_pattern.clone() {
+                        self.paint_pattern_path(
+                            &pat_name,
+                            &path,
+                            PdfFillRule::NonZero,
+                            true,
+                            self.state.stroke_alpha,
+                            resources,
+                        )?;
+                    } else {
+                        self.paint_path(&path, DRAW_STROKE, PdfFillRule::NonZero)?;
+                    }
+                }
+            } else {
+                self.paint_path(&path, flags, rule)?;
+            }
+        }
+
+        if let Some(crule) = clip_rule {
+            self.device.clip(&path, self.state.ctm, crule, false)?;
+        }
+        Ok(())
+    }
+
+    fn op_shading(&mut self, name: &[u8], resources: &Dict<'doc>) -> Result<()> {
+        if self.oc_hidden > 0 {
+            return Ok(());
+        }
+        let sh_obj = resources
+            .get::<Dict<'doc>>(b"Shading")
+            .and_then(|d| d.get::<Object<'doc>>(name))
+            .ok_or_else(|| Error::format("Unknown Shading resource"))?;
+        let shading =
+            PdfShading::from_object(&sh_obj, resources, self.env.budget, self.env.control)?;
+        let gray = self.group_cs == GroupSpace::Gray;
+        let mut sampler = shading.sampler(self.state.ctm, gray, false, self.env.budget)?;
+        self.device
+            .paint(&mut sampler, self.state.ctm, self.state.fill_alpha)
+    }
+
+    fn paint_pattern_path(
+        &mut self,
+        pat_name: &[u8],
+        path: &BezPath,
+        rule: PdfFillRule,
+        is_stroke: bool,
+        alpha: f64,
+        resources: &Dict<'doc>,
+    ) -> Result<()> {
+        let Some(pat_dict) = resources.get::<Dict<'doc>>(b"Pattern") else {
+            return Err(Error::format("Unknown Pattern resource"));
+        };
+        let pat_id = pat_dict
+            .get_raw::<Object<'doc>>(pat_name)
+            .and_then(|m| match m {
+                MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
+                MaybeRef::NotRef(_) => None,
+            });
+        let Some(pat_obj) = pat_dict.get::<Object<'doc>>(pat_name) else {
+            return Err(Error::format("Unknown Pattern resource"));
+        };
+        if let Some(id) = pat_id
+            && !self.env.visiting_patterns.insert(id)
+        {
+            return Err(Error::format("Cyclic PDF Pattern reference"));
+        }
+        if self.env.pattern_depth >= MAX_PATTERN_DEPTH {
+            if let Some(id) = pat_id {
+                self.env.visiting_patterns.remove(&id);
+            }
+            return Err(Error::limit("PDF Pattern nesting limit exceeded"));
+        }
+        self.env.pattern_depth += 1;
+        let run_res = self.paint_pattern_inner(&pat_obj, path, rule, is_stroke, alpha, resources);
+        self.env.pattern_depth -= 1;
+        if let Some(id) = pat_id {
+            self.env.visiting_patterns.remove(&id);
+        }
+        run_res
+    }
+
+    fn paint_pattern_inner(
+        &mut self,
+        pat_obj: &Object<'doc>,
+        path: &BezPath,
+        rule: PdfFillRule,
+        is_stroke: bool,
+        alpha: f64,
+        resources: &Dict<'doc>,
+    ) -> Result<()> {
+        let (dict, stream) = match pat_obj {
+            Object::Dict(d) => (d, None),
+            Object::Stream(s) => (s.dict(), Some(s)),
+            _ => return Err(Error::format("Invalid Pattern object")),
+        };
+        let ptype = dict
+            .get::<i32>(b"PatternType")
+            .ok_or_else(|| Error::format("Missing PatternType"))?;
+        let pat_matrix = parse_optional_matrix(dict, b"Matrix")?;
+        let pat_ctm = mul_matrix(self.initial_ctm, pat_matrix);
+
+        // Clip to the fill path or stroked outline before painting the pattern.
+        let clip_path = if is_stroke {
+            let style = PdfPathStyle {
+                line: PdfPathStroke {
+                    width: self.state.line_width,
+                    miter_limit: self.state.miter_limit,
+                    cap: self.state.line_cap,
+                    join: self.state.line_join,
+                },
+                dashes: self.state.dashes.clone(),
+                dash_phase: self.state.dash_phase,
+                ..Default::default()
+            };
+            raster::stroke_outline(path, self.state.ctm, &style)?
+        } else {
+            path.clone()
+        };
+        let clip_mat = if is_stroke { IDENTITY } else { self.state.ctm };
+        let clip_rule = if is_stroke {
+            PdfFillRule::NonZero
+        } else {
+            rule
+        };
+
+        self.device.state(PdfDrawState::Save)?;
+        let res = (|| -> Result<()> {
+            self.device.clip(&clip_path, clip_mat, clip_rule, false)?;
+            match ptype {
+                2 => {
+                    // Shading pattern.
+                    let sh_obj = dict
+                        .get::<Object<'doc>>(b"Shading")
+                        .ok_or_else(|| Error::format("Shading pattern missing /Shading"))?;
+                    let shading = PdfShading::from_object(
+                        &sh_obj,
+                        resources,
+                        self.env.budget,
+                        self.env.control,
+                    )?;
+                    let gray = self.group_cs == GroupSpace::Gray;
+                    let mut sampler = shading.sampler(pat_ctm, gray, true, self.env.budget)?;
+                    self.device.paint(&mut sampler, pat_ctm, alpha)
+                }
+                1 => {
+                    // Tiling pattern.
+                    let s =
+                        stream.ok_or_else(|| Error::format("Tiling pattern must be a stream"))?;
+                    let paint_type = dict.get::<i32>(b"PaintType").unwrap_or(1);
+                    let bbox = parse_required_rect(dict, b"BBox")?;
+                    let xstep = dict
+                        .get::<f64>(b"XStep")
+                        .filter(|v| v.is_finite() && *v != 0.0)
+                        .ok_or_else(|| Error::format("Invalid tiling pattern XStep"))?
+                        .abs();
+                    let ystep = dict
+                        .get::<f64>(b"YStep")
+                        .filter(|v| v.is_finite() && *v != 0.0)
+                        .ok_or_else(|| Error::format("Invalid tiling pattern YStep"))?
+                        .abs();
+                    let pat_res = dict
+                        .get::<Dict<'doc>>(b"Resources")
+                        .unwrap_or_else(|| resources.clone());
+                    let data = decode_content_stream(s, self.env.control)?;
+                    let Some(inv) = super::surface::inverse_matrix(pat_ctm)? else {
+                        return Ok(());
+                    };
+                    let mut dev_bbox = (Affine::new(clip_mat) * &clip_path).bounding_box();
+                    if let Some((w, h)) = self.device.extent()? {
+                        dev_bbox =
+                            dev_bbox.intersect(Rect::new(0.0, 0.0, f64::from(w), f64::from(h)));
+                        if dev_bbox.width() <= 0.0 || dev_bbox.height() <= 0.0 {
+                            return Ok(());
+                        }
+                    }
+                    let corners = [
+                        (dev_bbox.x0, dev_bbox.y0),
+                        (dev_bbox.x1, dev_bbox.y0),
+                        (dev_bbox.x0, dev_bbox.y1),
+                        (dev_bbox.x1, dev_bbox.y1),
+                    ]
+                    .map(|(x, y)| apply_matrix(inv, x, y));
+                    let min_x = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+                    let max_x = corners
+                        .iter()
+                        .map(|p| p.0)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let min_y = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+                    let max_y = corners
+                        .iter()
+                        .map(|p| p.1)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let ix0 = ((min_x - bbox[2]) / xstep).floor() as i64;
+                    let ix1 = ((max_x - bbox[0]) / xstep).ceil() as i64;
+                    let iy0 = ((min_y - bbox[3]) / ystep).floor() as i64;
+                    let iy1 = ((max_y - bbox[1]) / ystep).ceil() as i64;
+                    let cell_count = (ix1 - ix0 + 1).max(0) as u64 * (iy1 - iy0 + 1).max(0) as u64;
+                    if cell_count > 65_536 {
+                        return Err(Error::limit("Tiling pattern cell count exceeds limit"));
+                    }
+                    let uncolored = paint_type == 2;
+                    let mut base_state = GState::initial(pat_ctm);
+                    if uncolored {
+                        let base_cs = if is_stroke {
+                            match &self.state.stroke_cs {
+                                ColorSpace::Pattern { base: Some(b) } => (**b).clone(),
+                                _ => ColorSpace::DeviceGray,
+                            }
+                        } else {
+                            match &self.state.fill_cs {
+                                ColorSpace::Pattern { base: Some(b) } => (**b).clone(),
+                                _ => ColorSpace::DeviceGray,
+                            }
+                        };
+                        let base_comps = if is_stroke {
+                            self.state.stroke_color.clone()
+                        } else {
+                            self.state.fill_color.clone()
+                        };
+                        base_state.fill_cs = base_cs.clone();
+                        base_state.stroke_cs = base_cs;
+                        base_state.fill_color.clone_from(&base_comps);
+                        base_state.stroke_color = base_comps;
+                        base_state.fill_alpha = alpha;
+                        base_state.stroke_alpha = alpha;
+                    }
+                    let mut tile_rect = BezPath::new();
+                    tile_rect.move_to((bbox[0], bbox[1]));
+                    tile_rect.line_to((bbox[2], bbox[1]));
+                    tile_rect.line_to((bbox[2], bbox[3]));
+                    tile_rect.line_to((bbox[0], bbox[3]));
+                    tile_rect.close_path();
+                    for iy in iy0..=iy1 {
+                        for ix in ix0..=ix1 {
+                            check_cancelled(self.env.control)?;
+                            let tx = ix as f64 * xstep;
+                            let ty = iy as f64 * ystep;
+                            let tile_ctm = mul_matrix(pat_ctm, [1.0, 0.0, 0.0, 1.0, tx, ty]);
+                            self.device.state(PdfDrawState::Save)?;
+                            let cell_res = (|| -> Result<()> {
+                                self.device.clip(
+                                    &tile_rect,
+                                    tile_ctm,
+                                    PdfFillRule::NonZero,
+                                    false,
+                                )?;
+                                let mut sub = StreamRunner::new(
+                                    self.device,
+                                    self.env,
+                                    tile_ctm,
+                                    self.initial_ctm,
+                                    self.group_cs,
+                                    uncolored,
+                                    Some(base_state.clone()),
+                                );
+                                let r = sub.execute(&data, &pat_res, false);
+                                let u = sub.unwind_all(r.is_ok());
+                                r.and(u)
+                            })();
+                            let restore_res = self.device.state(PdfDrawState::Restore);
+                            cell_res?;
+                            restore_res?;
+                        }
+                    }
+                    Ok(())
+                }
+                _ => Err(Error::unsupported("Unsupported PDF PatternType")),
+            }
+        })();
+        let restore = self.device.state(PdfDrawState::Restore);
+        res?;
+        restore
+    }
+
+    // Some producers append a second /XObject dictionary to /Resources.
+    // If the first one omitted the name, walk only top-level entries, retaining
+    // the original xref for the stream (including its decryption context).
+    fn repeated_xobject_reference(
+        &self,
+        resources: &Dict<'doc>,
+        name: &[u8],
+    ) -> Option<ObjectIdentifier> {
+        resources
+            .keys()
+            .filter(|key| key.as_ref() == b"XObject")
+            .nth(1)?;
+        let mut reader = Reader::new(resources.data().strip_prefix(b"<<")?);
+        let ctx = ReaderContext::dummy();
+        loop {
+            reader.skip_white_spaces_and_comments();
+            let key = reader.read_without_context::<Name<'_>>()?;
+            reader.skip_white_spaces_and_comments();
+            let value = reader.read_with_context::<MaybeRef<Object<'_>>>(&ctx)?;
+            if key.as_ref() != b"XObject" {
+                continue;
+            }
+            let dict = match value {
+                MaybeRef::NotRef(Object::Dict(d)) => d,
+                MaybeRef::Ref(r) => self.env.xref.get::<Dict<'doc>>(r.into())?,
+                MaybeRef::NotRef(_) => continue,
+            };
+            if let Some(r) = dict.get_ref(name) {
+                return Some(r.into());
+            }
+        }
+    }
+
+    fn op_do(&mut self, name: &[u8], resources: &Dict<'doc>) -> Result<()> {
+        let Some(xobj_dict) = resources.get::<Dict<'doc>>(b"XObject") else {
+            return Err(Error::format("Missing XObject resources"));
+        };
+        let obj_id = xobj_dict
+            .get_ref(name)
+            .map(ObjectIdentifier::from)
+            .or_else(|| self.repeated_xobject_reference(resources, name));
+        let Some(stream) = obj_id.and_then(|id| self.env.xref.get::<Stream<'doc>>(id)) else {
+            return Err(Error::format("Unknown or invalid XObject"));
+        };
+        if let Some(oc_obj) = stream.dict().get::<Object<'doc>>(b"OC") {
+            let oc_id = stream
+                .dict()
+                .get_raw::<Object<'doc>>(b"OC")
+                .and_then(|m| match m {
+                    MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
+                    MaybeRef::NotRef(_) => None,
+                });
+            if !self.env.oc_state.entry_visible(&oc_obj, oc_id) {
+                return Ok(());
+            }
+        }
+        if self.oc_hidden > 0 {
+            return Ok(());
+        }
+        let subtype = stream
+            .dict()
+            .get::<Name<'_>>(b"Subtype")
+            .ok_or_else(|| Error::format("XObject missing /Subtype"))?;
+        match subtype.as_ref() {
+            b"Image" => self.paint_image_stream(&stream, false, resources),
+            b"Form" => {
+                if let Some(id) = obj_id
+                    && !self.env.visiting_forms.insert(id)
+                {
+                    return Err(Error::format("Cyclic Form XObject reference"));
+                }
+                let res = self.render_form_xobject(&stream, resources, false);
+                if let Some(id) = obj_id {
+                    self.env.visiting_forms.remove(&id);
+                }
+                res
+            }
+            b"PS" => Ok(()),
+            _ => Err(Error::format("Unknown XObject /Subtype")),
+        }
+    }
+
+    fn image_intersects_viewport(&self) -> Result<bool> {
+        let Some((w, h)) = self.device.extent()? else {
+            return Ok(true);
+        };
+        let pts = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+            .map(|(x, y)| apply_matrix(self.state.ctm, x, y));
+        let min_x = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+        let max_x = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+        let min_y = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let max_y = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+        Ok(max_x > 0.0 && min_x < f64::from(w) && max_y > 0.0 && min_y < f64::from(h))
+    }
+
+    fn paint_inline_image(
+        &mut self,
+        parsed: &inline::ParsedInline,
+        resources: &Dict<'doc>,
+    ) -> Result<()> {
+        let stream = parsed
+            .as_stream()
+            .ok_or_else(|| Error::format("Malformed parsed inline image stream"))?;
+        if self.oc_hidden > 0 {
+            return Ok(());
+        }
+        self.paint_image_stream(&stream, true, resources)
+    }
+
+    fn paint_image_stream(
+        &mut self,
+        stream: &Stream<'_>,
+        inline: bool,
+        resources: &Dict<'_>,
+    ) -> Result<()> {
+        if !self.device.wants_images() || (!inline && !self.image_intersects_viewport()?) {
+            return Ok(());
+        }
+        // Charge source image decode work against the device work budget.
+        let dict = stream.dict();
+        let w = dict
+            .get::<u32>(b"Width")
+            .or_else(|| inline.then(|| dict.get::<u32>(b"W")).flatten())
+            .unwrap_or(0) as usize;
+        let h = dict
+            .get::<u32>(b"Height")
+            .or_else(|| inline.then(|| dict.get::<u32>(b"H")).flatten())
+            .unwrap_or(0) as usize;
+        if w > 0 && h > 0 {
+            self.device.charge_work(w.saturating_mul(h))?;
+        }
+        let stencil = self.eval_paint_color(false)?;
+        let [a, b, c, d, ..] = self.state.ctm;
+        let target = ImageTarget {
+            inks: self.device.image_space() == GROUP_CMYK,
+            gray: self.group_cs == GroupSpace::Gray,
+            stencil,
+            uncolored: self.uncolored_glyph,
+            size: [a.hypot(b), c.hypot(d)],
+        };
+        let Some(decoded) = image::decode(
+            stream,
+            inline,
+            resources,
+            target,
+            self.env.budget,
+            self.env.control,
+        )?
+        else {
+            return Ok(());
+        };
+        // PDF image space has y=0 at bottom and y=1 at top, whereas Bitmap row 0 is top.
+        // Flip vertically in image unit space: (u, v_bitmap) -> (u, 1 - v_bitmap).
+        let img_matrix = mul_matrix(self.state.ctm, [1.0, 0.0, 0.0, -1.0, 0.0, 1.0]);
+        let base_flags = if self.state.alpha_is_shape {
+            ALPHA_CONSTANT_SHAPE
+        } else {
+            0
+        };
+        // ISO 32000-1 Section 11.6.5.3: an image XObject's own /SMask or /Mask
+        // replaces any soft mask currently in the graphics state for this image.
+        let is_stencil = dict
+            .get::<bool>(b"ImageMask")
+            .or_else(|| inline.then(|| dict.get::<bool>(b"IM")).flatten())
+            .unwrap_or(false);
+        let has_own_mask =
+            !is_stencil && (dict.contains_key(b"SMask") || dict.contains_key(b"Mask"));
+        let overrides_smask = self.state.has_soft_mask && has_own_mask;
+        if overrides_smask {
+            self.device.state(PdfDrawState::Save)?;
+            self.device.soft_mask(None, 0, 0)?;
+        }
+        if decoded.shaped {
+            self.device.alpha_source(base_flags | ALPHA_IMAGE_SHAPE)?;
+        }
+        let res = self.device.image(
+            &decoded.layer,
+            decoded.inks.as_ref(),
+            img_matrix,
+            self.state.fill_alpha,
+        );
+        if decoded.shaped {
+            let _ = self.device.alpha_source(base_flags);
+        }
+        if overrides_smask {
+            let restore = self.device.state(PdfDrawState::Restore);
+            res?;
+            return restore;
+        }
+        res
+    }
+
+    fn render_form_xobject(
+        &mut self,
+        stream: &Stream<'doc>,
+        parent_resources: &Dict<'doc>,
+        is_smask_root: bool,
+    ) -> Result<()> {
+        if self.env.form_depth >= MAX_FORM_DEPTH {
+            return Err(Error::limit("Form XObject nesting limit exceeded"));
+        }
+        let dict = stream.dict();
+        let bbox = parse_required_rect(dict, b"BBox")?;
+        let form_matrix = parse_optional_matrix(dict, b"Matrix")?;
+        let form_res = dict
+            .get::<Dict<'doc>>(b"Resources")
+            .unwrap_or_else(|| parent_resources.clone());
+        let data = decode_content_stream(stream, self.env.control)?;
+
+        // Check if Form XObject defines a Transparency Group.
+        let group_info = match dict.get::<Object<'doc>>(b"Group") {
+            None | Some(Object::Null(_)) => None,
+            Some(Object::Dict(g)) => {
+                if g.get::<Name<'_>>(b"S").as_deref() == Some(b"Transparency") {
+                    let isolated = match g.get::<Object<'_>>(b"I") {
+                        None | Some(Object::Null(_)) => false,
+                        Some(Object::Boolean(v)) => v,
+                        Some(_) => return Err(Error::format("Invalid transparency group /I")),
+                    };
+                    let knockout = match g.get::<Object<'_>>(b"K") {
+                        None | Some(Object::Null(_)) => false,
+                        Some(Object::Boolean(v)) => v,
+                        Some(_) => return Err(Error::format("Invalid transparency group /K")),
+                    };
+                    let cs = GroupSpace::from_dict(&g, &form_res)?;
+                    Some((isolated, knockout, cs))
+                } else {
+                    return Err(Error::format("Invalid Form transparency group subtype"));
+                }
+            }
+            Some(_) => return Err(Error::format("Invalid Form XObject /Group")),
+        };
+
+        let new_ctm = mul_matrix(self.state.ctm, form_matrix);
+        let mut bbox_path = BezPath::new();
+        bbox_path.move_to((bbox[0], bbox[1]));
+        bbox_path.line_to((bbox[2], bbox[1]));
+        bbox_path.line_to((bbox[2], bbox[3]));
+        bbox_path.line_to((bbox[0], bbox[3]));
+        bbox_path.close_path();
+
+        self.env.form_depth += 1;
+        let result = if let Some((isolated, knockout, cs)) = group_info {
+            let parent_cs = self.group_cs;
+            let child_cs = if cs == GroupSpace::Inherit {
+                parent_cs
+            } else {
+                cs
+            };
+            // Non-isolated RGB over CMYK parent is malformed per ISO 32000-1 & test_pdf_groupcs.
+            if !isolated && cs == GroupSpace::Rgb && parent_cs == GroupSpace::Cmyk {
+                self.env.form_depth -= 1;
+                return Err(Error::format(
+                    "Non-isolated RGB group inside DeviceCMYK parent",
+                ));
+            }
+            let mut flags = 0u32;
+            if isolated {
+                flags |= GROUP_ISOLATED;
+            }
+            if knockout {
+                flags |= GROUP_KNOCKOUT;
+            }
+            match cs {
+                GroupSpace::Cmyk => flags |= GROUP_CMYK,
+                GroupSpace::Gray => flags |= GROUP_GRAY,
+                GroupSpace::Rgb => flags |= GROUP_RGB,
+                GroupSpace::Inherit => {}
+            }
+            let opacity = if is_smask_root {
+                1.0
+            } else {
+                self.state.fill_alpha
+            };
+            let mode = if is_smask_root {
+                PdfBlendMode::Normal
+            } else {
+                self.state.blend_mode
+            };
+
+            // Save, clip to Form BBox BEFORE begin_group so the group's offscreen
+            // buffer region is tightly bounded by BBox (and outer clip)!
+            self.device.state(PdfDrawState::Save)?;
+            let outer_res = (|| -> Result<()> {
+                self.device
+                    .clip(&bbox_path, new_ctm, PdfFillRule::NonZero, false)?;
+                self.device.begin_group(opacity, mode, flags)?;
+                let mut child_state = self.state.clone();
+                child_state.ctm = new_ctm;
+                child_state.fill_alpha = 1.0;
+                child_state.stroke_alpha = 1.0;
+                child_state.blend_mode = PdfBlendMode::Normal;
+                child_state.alpha_is_shape = false;
+                child_state.has_soft_mask = false;
+                child_state.soft_mask_bytes = 0;
+                child_state.text = TextState::default();
+                let mut sub = StreamRunner::new(
+                    self.device,
+                    self.env,
+                    new_ctm,
+                    new_ctm,
+                    child_cs,
+                    self.uncolored_glyph,
+                    Some(child_state),
+                );
+                let exec_res = sub.execute(&data, &form_res, true);
+                let unwind_res = sub.unwind_all(exec_res.is_ok());
+                let combined = exec_res.and(unwind_res);
+                let end_res = self.device.end_layer(combined.is_ok());
+                combined?;
+                end_res
+            })();
+            let restore_res = self.device.state(PdfDrawState::Restore);
+            outer_res?;
+            restore_res
+        } else {
+            // Ordinary non-group Form XObject inherits graphics state and soft mask.
+            self.device.state(PdfDrawState::Save)?;
+            let outer_res = (|| -> Result<()> {
+                self.device
+                    .clip(&bbox_path, new_ctm, PdfFillRule::NonZero, false)?;
+                let mut child_state = self.state.clone();
+                child_state.ctm = new_ctm;
+                child_state.soft_mask_bytes = 0;
+                child_state.text = TextState::default();
+                let mut sub = StreamRunner::new(
+                    self.device,
+                    self.env,
+                    new_ctm,
+                    new_ctm,
+                    self.group_cs,
+                    self.uncolored_glyph,
+                    Some(child_state),
+                );
+                let exec_res = sub.execute(&data, &form_res, false);
+                let unwind_res = sub.unwind_all(exec_res.is_ok());
+                exec_res.and(unwind_res)
+            })();
+            let restore_res = self.device.state(PdfDrawState::Restore);
+            outer_res?;
+            restore_res
+        };
+        self.env.form_depth -= 1;
+        result
+    }
+
+    // -----------------------------------------------------------------------
+    // Text rendering (Type 3 native + Outline fonts via hayro-interpret)
+    // -----------------------------------------------------------------------
+
+    fn op_show_text(&mut self, items: &[TextItem<'_>], resources: &Dict<'doc>) -> Result<()> {
+        let Some(font_name) = self.state.text.font_name.clone() else {
+            return Err(Error::format("Text shown without an active font"));
+        };
+        let fonts_dict = resources
+            .get::<Dict<'doc>>(b"Font")
+            .ok_or_else(|| Error::format("Missing Font resources"))?;
+        let font_id = fonts_dict
+            .get_raw::<Object<'doc>>(font_name.as_slice())
+            .and_then(|m| match m {
+                MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
+                MaybeRef::NotRef(_) => None,
+            });
+        let font_dict = fonts_dict
+            .get::<Dict<'doc>>(font_name.as_slice())
+            .ok_or_else(|| Error::format("Unknown PDF font resource"))?;
+
+        let subtype = font_dict.get::<Name<'_>>(b"Subtype");
+        if subtype.as_deref() == Some(b"Type3") {
+            return self.show_type3_text(&font_dict, font_id, items, resources);
+        }
+
+        // A damaged embedded program is an error, never replaced by a fallback.
+        self.validate_outline_font(&font_dict, font_id)?;
+        self.show_outline_text(&font_name, &font_dict, font_id, items, resources)
+    }
+
+    fn validate_outline_font(
+        &mut self,
+        font_dict: &Dict<'doc>,
+        font_id: Option<ObjectIdentifier>,
+    ) -> Result<()> {
+        if let Some(id) = font_id
+            && let Some(cached) = self.env.font_checks.get(&id)
+        {
+            return cached.clone();
+        }
+        let check = validate_font_dict(font_dict);
+        if let Some(id) = font_id {
+            self.env.font_checks.insert(id, check.clone());
+        }
+        check
+    }
+
+    fn show_type3_text(
+        &mut self,
+        font_dict: &Dict<'doc>,
+        font_id: Option<ObjectIdentifier>,
+        items: &[TextItem<'_>],
+        parent_resources: &Dict<'doc>,
+    ) -> Result<()> {
+        if self.env.type3_depth >= MAX_TYPE3_DEPTH {
+            return Err(Error::limit("Type 3 font recursion limit exceeded"));
+        }
+        let font_matrix = parse_optional_matrix(font_dict, b"FontMatrix")
+            .unwrap_or([0.001, 0.0, 0.0, 0.001, 0.0, 0.0]);
+        let font_res = font_dict
+            .get::<Dict<'doc>>(b"Resources")
+            .unwrap_or_else(|| parent_resources.clone());
+        let char_procs = font_dict
+            .get::<Dict<'doc>>(b"CharProcs")
+            .ok_or_else(|| Error::format("Type 3 font missing /CharProcs"))?;
+        let encoding = parse_type3_encoding(font_dict);
+        let first_char = font_dict.get::<i32>(b"FirstChar").unwrap_or(0);
+        let widths: Vec<f64> = font_dict
+            .get::<Array<'_>>(b"Widths")
+            .map(|a| a.iter::<f64>().collect())
+            .unwrap_or_default();
+
+        let tfs = self.state.text.font_size;
+        let th = self.state.text.th;
+        let tc = self.state.text.tc;
+        let tw = self.state.text.tw;
+        let rise = self.state.text.rise;
+        let invisible = self.state.text.render_mode == 3 || self.state.text.render_mode == 7;
+
+        for item in items {
+            match *item {
+                TextItem::Adjust(adj) => {
+                    let tx = (-adj / 1000.0) * tfs * th;
+                    self.state.text.tm =
+                        mul_matrix(self.state.text.tm, [1.0, 0.0, 0.0, 1.0, tx, 0.0]);
+                }
+                TextItem::Bytes(bytes) => {
+                    for &code in bytes {
+                        check_cancelled(self.env.control)?;
+                        let glyph_name = encoding.get(&code).map_or(&b".notdef"[..], Vec::as_slice);
+                        let proc_stream = char_procs
+                            .get::<Stream<'doc>>(glyph_name)
+                            .or_else(|| char_procs.get::<Stream<'doc>>(b".notdef"));
+                        let mut glyph_w = {
+                            let idx = i32::from(code) - first_char;
+                            if idx >= 0 && (idx as usize) < widths.len() {
+                                Some(widths[idx as usize])
+                            } else {
+                                None
+                            }
+                        };
+
+                        if !invisible && let Some(stream) = proc_stream {
+                            let cycle_key = font_id.map(|id| (id, glyph_name.to_vec()));
+                            if let Some(k) = &cycle_key
+                                && !self.env.visiting_type3.insert(k.clone())
+                            {
+                                return Err(Error::format("Cyclic Type 3 glyph reference"));
+                            }
+                            let trm = mul_matrix(
+                                mul_matrix(self.state.ctm, self.state.text.tm),
+                                [tfs * th, 0.0, 0.0, tfs, 0.0, rise],
+                            );
+                            let glyph_ctm = mul_matrix(trm, font_matrix);
+                            let data = decode_content_stream(&stream, self.env.control)?;
+
+                            self.device.state(PdfDrawState::Save)?;
+                            self.env.type3_depth += 1;
+                            let mut child_state = self.state.clone();
+                            child_state.ctm = glyph_ctm;
+                            child_state.soft_mask_bytes = 0;
+                            child_state.text = TextState::default();
+                            let mut sub = StreamRunner::new(
+                                self.device,
+                                self.env,
+                                glyph_ctm,
+                                self.initial_ctm,
+                                self.group_cs,
+                                self.uncolored_glyph,
+                                Some(child_state),
+                            );
+                            sub.glyph_program = true;
+                            let exec_res = sub.execute(&data, &font_res, true);
+                            let reported_w = sub.type3_width;
+                            let unwind_res = sub.unwind_all(exec_res.is_ok());
+                            self.env.type3_depth -= 1;
+                            let restore_res = self.device.state(PdfDrawState::Restore);
+                            if let Some(k) = &cycle_key {
+                                self.env.visiting_type3.remove(k);
+                            }
+                            exec_res?;
+                            unwind_res?;
+                            restore_res?;
+                            glyph_w = glyph_w.or(reported_w);
+                        }
+                        let w0 = glyph_w.unwrap_or(0.0) * font_matrix[0];
+                        let extra = if code == 32 { tw } else { 0.0 };
+                        let tx = (w0 * tfs + tc + extra) * th;
+                        self.state.text.tm =
+                            mul_matrix(self.state.text.tm, [1.0, 0.0, 0.0, 1.0, tx, 0.0]);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Move the text matrix past the shown glyphs, so that the next string in
+    /// the same text object continues at the right place.
+    fn advance_text(
+        &mut self,
+        font_dict: &Dict<'doc>,
+        font_id: Option<ObjectIdentifier>,
+        items: &[TextItem<'_>],
+        shown: &GlyphOutlineCollector,
+    ) -> Result<()> {
+        // Word spacing applies to the single-byte code 32 only.
+        let composite = font_dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Type0");
+        let metrics = if shown.vertical {
+            Some(self.vertical_metrics(font_dict, font_id)?)
+        } else {
+            None
+        };
+        let ts = &mut self.state.text;
+        let mut distance = 0.0;
+        for item in items {
+            if let TextItem::Adjust(adjustment) = *item {
+                distance -= adjustment / 1000.0 * ts.font_size;
+            }
+        }
+        for glyph in &shown.glyphs {
+            let step = metrics
+                .as_ref()
+                .map_or(glyph.advance, |m| m.vertical(glyph.code, glyph.advance)[0]);
+            distance += step / 1000.0 * ts.font_size + ts.tc;
+            if !composite && glyph.code == 32 {
+                distance += ts.tw;
+            }
+        }
+        let [x, y] = if shown.vertical {
+            [0.0, distance]
+        } else {
+            [distance * ts.th, 0.0]
+        };
+        ts.tm = mul_matrix(ts.tm, [1.0, 0.0, 0.0, 1.0, x, y]);
+        Ok(())
+    }
+
+    fn vertical_metrics(
+        &mut self,
+        font_dict: &Dict<'doc>,
+        font_id: Option<ObjectIdentifier>,
+    ) -> Result<Arc<Metrics>> {
+        if let Some(known) = font_id.and_then(|id| self.env.vertical_metrics.get(&id)) {
+            return Ok(known.clone());
+        }
+        let metrics = Arc::new(Metrics::read(font_dict)?);
+        if let Some(id) = font_id {
+            self.env.vertical_metrics.insert(id, metrics.clone());
+        }
+        Ok(metrics)
+    }
+
+    fn show_outline_text(
+        &mut self,
+        font_name: &[u8],
+        font_dict: &Dict<'doc>,
+        font_id: Option<ObjectIdentifier>,
+        items: &[TextItem<'_>],
+        resources: &Dict<'doc>,
+    ) -> Result<()> {
+        let tr = self.state.text.render_mode;
+        let fill_flag = matches!(tr, 0 | 2 | 4 | 6);
+        let stroke_flag = matches!(tr, 1 | 2 | 5 | 7);
+        let clip_flag = matches!(tr, 4..=7);
+        let draw_flags =
+            (if fill_flag { DRAW_FILL } else { 0 }) | (if stroke_flag { DRAW_STROKE } else { 0 });
+
+        // Build a synthetic mini content stream for hayro-interpret to lay out and
+        // extract glyph outlines with full TrueType/OpenType/Type1/CFF/CID/CMap/fallback support.
+        let mut snippet = Vec::with_capacity(128);
+        let _ = write!(
+            snippet,
+            "BT /{} {} Tf {} Tc {} Tw {} Tz {} Ts {} {} {} {} {} {} Tm [",
+            escape_pdf_name(font_name),
+            self.state.text.font_size,
+            self.state.text.tc,
+            self.state.text.tw,
+            self.state.text.th * 100.0,
+            self.state.text.rise,
+            self.state.text.tm[0],
+            self.state.text.tm[1],
+            self.state.text.tm[2],
+            self.state.text.tm[3],
+            self.state.text.tm[4],
+            self.state.text.tm[5],
+        );
+        for item in items {
+            match *item {
+                TextItem::Bytes(bytes) => {
+                    snippet.push(b'<');
+                    for &b in bytes {
+                        let _ = write!(snippet, "{b:02X}");
+                    }
+                    snippet.push(b'>');
+                }
+                TextItem::Adjust(adj) => {
+                    let _ = write!(snippet, " {adj} ");
+                }
+            }
+        }
+        snippet.extend_from_slice(b"] TJ ET");
+
+        let hayro_res = Resources::new(resources.clone());
+        let mut ctx = HayroContext::new(
+            Affine::IDENTITY,
+            Rect::new(-1e6, -1e6, 1e6, 1e6),
+            self.env.hayro_cache,
+            self.env.xref,
+            self.env.settings.clone(),
+        );
+        let mut collector = GlyphOutlineCollector::default();
+        hayro_interpret::interpret(
+            TypedIter::new(&snippet),
+            &hayro_res,
+            &mut ctx,
+            &mut collector,
+        );
+        self.advance_text(font_dict, font_id, items, &collector)?;
+
+        if clip_flag && !self.state.text.clip_union_open {
+            self.device.state(PdfDrawState::BeginClip)?;
+            self.state.text.clip_union_open = true;
+        }
+
+        if draw_flags == 0 && !clip_flag {
+            return Ok(());
+        }
+        if self.oc_hidden > 0 && !clip_flag {
+            return Ok(());
+        }
+
+        let style_and_inks = if draw_flags != 0 {
+            self.current_path_style(draw_flags, PdfFillRule::NonZero)?
+        } else {
+            None
+        };
+
+        for glyph in &collector.glyphs {
+            let outline = &glyph.outline;
+            if outline.elements().is_empty() {
+                continue;
+            }
+            // Outlines stay in glyph space, the pen in the style is user space.
+            let m = mul_matrix(self.state.ctm, glyph.transform.as_coeffs());
+            if let Some((ref style, inks)) = style_and_inks {
+                self.device.path(outline, m, style, inks)?;
+            }
+            if clip_flag {
+                self.device.clip(outline, m, PdfFillRule::NonZero, true)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+enum TextItem<'a> {
+    Bytes(&'a [u8]),
+    Adjust(f64),
+}
+
+struct ShownGlyph {
+    outline: BezPath,
+    transform: Affine,
+    code: u32,
+    /// Horizontal advance in thousandths of the font size.
+    advance: f64,
+}
+
+/// Captures laid out glyphs instead of painting them.
+#[derive(Default)]
+struct GlyphOutlineCollector {
+    glyphs: Vec<ShownGlyph>,
+    vertical: bool,
+}
+
+impl<'a> HayroDevice<'a> for GlyphOutlineCollector {
+    fn draw_path(&mut self, _path: &BezPath, _props: HayroDrawProps<'a>, _mode: &HayroDrawMode) {}
+    fn draw_glyph_run(
+        &mut self,
+        glyph_run: &hayro_interpret::font::GlyphRun<'_, 'a>,
+        props: HayroDrawProps<'a>,
+        _mode: &HayroDrawMode,
+    ) {
+        self.vertical = matches!(glyph_run.writing_mode(), WritingMode::Vertical);
+        for g in glyph_run.glyphs() {
+            if let Glyph::Outline(ref og) = **g {
+                self.glyphs.push(ShownGlyph {
+                    outline: og.outline(),
+                    transform: props.transform * g.transform(),
+                    code: g.char_code(),
+                    advance: og.advance_width().map_or(500.0, f64::from),
+                });
+            }
+        }
+    }
+    fn push_clip_path(&mut self, _clip_path: &HayroClipPath) {}
+    fn pop_clip(&mut self) {}
+    fn push_transparency_group(
+        &mut self,
+        _opacity: f32,
+        _mask: Option<HayroSoftMask<'a>>,
+        _blend_mode: HayroBlendMode,
+        _isolated: bool,
+        _knockout: bool,
+    ) {
+    }
+    fn pop_transparency_group(&mut self) {}
+    fn draw_image(&mut self, _image: HayroImage<'a, '_>, _props: HayroImageDrawProps<'a>) {}
+}
+
+// ---------------------------------------------------------------------------
+// Font validation & metrics helpers
+// ---------------------------------------------------------------------------
+
+fn validate_font_dict(font_dict: &Dict<'_>) -> Result<()> {
+    let descendant = font_dict
+        .get::<Array<'_>>(b"DescendantFonts")
+        .and_then(|a| a.iter::<Dict<'_>>().next());
+    let target = descendant.as_ref().unwrap_or(font_dict);
+    let desc = target.get::<Dict<'_>>(b"FontDescriptor");
+
+    if let Some(d) = &desc {
+        if let Some([x0, y0, x1, y1]) = d.get::<[f64; 4]>(b"FontBBox")
+            && (x1 < x0 || y1 < y0)
+        {
+            return Err(Error::format("Inverted PDF font bounding box"));
+        }
+        // Validate embedded font stream if present.
+        if let Some(s) = d.get::<Stream<'_>>(b"FontFile2") {
+            let data = s
+                .decoded()
+                .map_err(|_| Error::format("Corrupt embedded TrueType font stream"))?;
+            if skrifa::FontRef::new(&data).is_err() {
+                return Err(Error::format("Invalid embedded TrueType font program"));
+            }
+            return Ok(());
+        }
+        if let Some(s) = d.get::<Stream<'_>>(b"FontFile3") {
+            let data = s
+                .decoded()
+                .map_err(|_| Error::format("Corrupt embedded FontFile3 stream"))?;
+            if data.is_empty() {
+                return Err(Error::format("Empty embedded FontFile3 stream"));
+            }
+            return Ok(());
+        }
+        if let Some(s) = d.get::<Stream<'_>>(b"FontFile") {
+            let data = s
+                .decoded()
+                .map_err(|_| Error::format("Corrupt embedded Type 1 font stream"))?;
+            if data.is_empty() {
+                return Err(Error::format("Empty embedded Type 1 font stream"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_type3_encoding(font_dict: &Dict<'_>) -> HashMap<u8, Vec<u8>> {
+    let mut map = HashMap::new();
+    // Standard ASCII fallback if no encoding differences cover a code.
+    if let Some(enc_dict) = font_dict.get::<Dict<'_>>(b"Encoding")
+        && let Some(diffs) = enc_dict.get::<Array<'_>>(b"Differences")
+    {
+        let mut code = 0i32;
+        for item in diffs.iter::<Object<'_>>() {
+            match item {
+                Object::Number(n) => code = n.as_f64() as i32,
+                Object::Name(n) => {
+                    if (0..=255).contains(&code) {
+                        map.insert(code as u8, n.as_ref().to_vec());
+                    }
+                    code += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    map
+}
+
+fn escape_pdf_name(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+') {
+            out.push(char::from(b));
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "#{b:02X}");
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Operand & matrix helpers
+// ---------------------------------------------------------------------------
+
+#[inline]
+pub(crate) fn mul_matrix(outer: [f64; 6], inner: [f64; 6]) -> [f64; 6] {
+    [
+        outer[0] * inner[0] + outer[2] * inner[1],
+        outer[1] * inner[0] + outer[3] * inner[1],
+        outer[0] * inner[2] + outer[2] * inner[3],
+        outer[1] * inner[2] + outer[3] * inner[3],
+        outer[0] * inner[4] + outer[2] * inner[5] + outer[4],
+        outer[1] * inner[4] + outer[3] * inner[5] + outer[5],
+    ]
+}
+
+fn as_finite(obj: &Object<'_>) -> Result<f64> {
+    let Object::Number(n) = obj else {
+        return Err(Error::format("Expected numeric PDF operand"));
+    };
+    let v = n.as_f64();
+    if !v.is_finite() {
+        return Err(Error::format("Non-finite PDF numeric operand"));
+    }
+    Ok(v)
+}
+
+fn num1(args: &[Object<'_>]) -> Result<f64> {
+    if args.len() != 1 {
+        return Err(Error::format("Expected 1 numeric operand"));
+    }
+    as_finite(&args[0])
+}
+
+fn nums2(args: &[Object<'_>]) -> Result<[f64; 2]> {
+    if args.len() != 2 {
+        return Err(Error::format("Expected 2 numeric operands"));
+    }
+    Ok([as_finite(&args[0])?, as_finite(&args[1])?])
+}
+
+fn nums3(args: &[Object<'_>]) -> Result<[f64; 3]> {
+    if args.len() != 3 {
+        return Err(Error::format("Expected 3 numeric operands"));
+    }
+    Ok([
+        as_finite(&args[0])?,
+        as_finite(&args[1])?,
+        as_finite(&args[2])?,
+    ])
+}
+
+fn nums4(args: &[Object<'_>]) -> Result<[f64; 4]> {
+    if args.len() != 4 {
+        return Err(Error::format("Expected 4 numeric operands"));
+    }
+    Ok([
+        as_finite(&args[0])?,
+        as_finite(&args[1])?,
+        as_finite(&args[2])?,
+        as_finite(&args[3])?,
+    ])
+}
+
+fn nums6(args: &[Object<'_>]) -> Result<[f64; 6]> {
+    if args.len() != 6 {
+        return Err(Error::format("Expected 6 numeric operands"));
+    }
+    Ok([
+        as_finite(&args[0])?,
+        as_finite(&args[1])?,
+        as_finite(&args[2])?,
+        as_finite(&args[3])?,
+        as_finite(&args[4])?,
+        as_finite(&args[5])?,
+    ])
+}
+
+fn name1<'a>(args: &'a [Object<'a>]) -> Result<&'a [u8]> {
+    if args.len() != 1 {
+        return Err(Error::format("Expected 1 name operand"));
+    }
+    let Object::Name(n) = &args[0] else {
+        return Err(Error::format("Expected PDF name operand"));
+    };
+    Ok(n.as_ref())
+}
+
+/// Pick the entry of an enumerated numeric operand. Fractions are invalid.
+fn choice<T: Copy>(v: f64, values: [T; 3], what: &str) -> Result<T> {
+    if v.fract() != 0.0 || !(0.0..=2.0).contains(&v) {
+        return Err(Error::format(format!("Invalid {what} style")));
+    }
+    Ok(values[v as usize])
+}
+
+fn parse_line_cap(v: f64) -> Result<PdfLineCap> {
+    choice(
+        v,
+        [PdfLineCap::Butt, PdfLineCap::Round, PdfLineCap::Square],
+        "line cap",
+    )
+}
+
+fn parse_line_join(v: f64) -> Result<PdfLineJoin> {
+    choice(
+        v,
+        [PdfLineJoin::Miter, PdfLineJoin::Round, PdfLineJoin::Bevel],
+        "line join",
+    )
+}
+
+fn parse_blend_mode(obj: &Object<'_>) -> Result<PdfBlendMode> {
+    let map_name = |name: &[u8]| -> Option<PdfBlendMode> {
+        match name {
+            b"Normal" | b"Compatible" => Some(PdfBlendMode::Normal),
+            b"Multiply" => Some(PdfBlendMode::Multiply),
+            b"Screen" => Some(PdfBlendMode::Screen),
+            b"Overlay" => Some(PdfBlendMode::Overlay),
+            b"Darken" => Some(PdfBlendMode::Darken),
+            b"Lighten" => Some(PdfBlendMode::Lighten),
+            b"ColorDodge" => Some(PdfBlendMode::ColorDodge),
+            b"ColorBurn" => Some(PdfBlendMode::ColorBurn),
+            b"HardLight" => Some(PdfBlendMode::HardLight),
+            b"SoftLight" => Some(PdfBlendMode::SoftLight),
+            b"Difference" => Some(PdfBlendMode::Difference),
+            b"Exclusion" => Some(PdfBlendMode::Exclusion),
+            b"Hue" => Some(PdfBlendMode::Hue),
+            b"Saturation" => Some(PdfBlendMode::Saturation),
+            b"Color" => Some(PdfBlendMode::Color),
+            b"Luminosity" => Some(PdfBlendMode::Luminosity),
+            _ => None,
+        }
+    };
+    match obj {
+        Object::Name(n) => Ok(map_name(n.as_ref()).unwrap_or(PdfBlendMode::Normal)),
+        Object::Array(a) => {
+            let mut found = None;
+            for item in a.iter::<Object<'_>>() {
+                let Object::Name(n) = item else {
+                    return Err(Error::format("Non-name in ExtGState /BM array"));
+                };
+                if found.is_none() {
+                    found = map_name(n.as_ref());
+                }
+            }
+            Ok(found.unwrap_or(PdfBlendMode::Normal))
+        }
+        _ => Err(Error::format("Invalid ExtGState /BM value")),
+    }
+}
+
+/// Luminosity mask `/BC` in the group color space, black when absent.
+fn parse_backdrop(mask: &Dict<'_>, space: GroupSpace) -> Result<[f64; 3]> {
+    let components = match mask.get::<Object<'_>>(b"BC") {
+        None | Some(Object::Null(_)) => return Ok([0.0; 3]),
+        Some(Object::Array(a)) => a
+            .iter::<Object<'_>>()
+            .map(|item| as_finite(&item).map(|v| v.clamp(0.0, 1.0)))
+            .collect::<Result<Vec<_>>>()?,
+        Some(_) => return Err(Error::format("Invalid SMask /BC entry")),
+    };
+    match (space, components.as_slice()) {
+        (GroupSpace::Gray, &[g]) => Ok([g; 3]),
+        (GroupSpace::Rgb | GroupSpace::Inherit, &[r, g, b]) => Ok([r, g, b]),
+        (GroupSpace::Cmyk, &[c, m, y, k]) => Ok(cmyk_to_rgb([c, m, y, k])),
+        _ => Err(Error::format("SMask /BC component count mismatch")),
+    }
+}
+
+fn parse_optional_matrix(dict: &Dict<'_>, key: &[u8]) -> Result<[f64; 6]> {
+    match dict.get::<Object<'_>>(key) {
+        None | Some(Object::Null(_)) => Ok(IDENTITY),
+        Some(Object::Array(a)) => {
+            let mut vals = Vec::new();
+            for item in a.iter::<Object<'_>>() {
+                vals.push(as_finite(&item)?);
+            }
+            if vals.len() != 6 {
+                return Err(Error::format("Matrix must have 6 numbers"));
+            }
+            Ok([vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]])
+        }
+        Some(_) => Err(Error::format("Invalid PDF Matrix")),
+    }
+}
+
+fn parse_required_rect(dict: &Dict<'_>, key: &[u8]) -> Result<[f64; 4]> {
+    let Some(Object::Array(a)) = dict.get::<Object<'_>>(key) else {
+        return Err(Error::format("Missing required PDF rectangle"));
+    };
+    let mut vals = Vec::new();
+    for item in a.iter::<Object<'_>>() {
+        vals.push(as_finite(&item)?);
+    }
+    if vals.len() != 4 {
+        return Err(Error::format("PDF rectangle must have 4 numbers"));
+    }
+    Ok([
+        vals[0].min(vals[2]),
+        vals[1].min(vals[3]),
+        vals[0].max(vals[2]),
+        vals[1].max(vals[3]),
+    ])
+}

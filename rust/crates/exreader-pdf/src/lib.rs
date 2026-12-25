@@ -21,6 +21,7 @@ pub mod metadata_write;
 pub mod navigation;
 pub mod ocg;
 pub mod render;
+pub mod renderer;
 pub mod signatures;
 pub mod source;
 pub use source::{PdfSourceDocument, PdfSourceOptions};
@@ -183,7 +184,8 @@ pub struct PdfDocument {
     raw_bytes: Arc<Vec<u8>>,
     decrypted_bytes: Option<Vec<u8>>,
     ocg: Mutex<OcgCache>,
-    work: Vec<OnceLock<validate::ContentWork>>,
+    /// Pages whose content passed strict validation for text extraction.
+    checked: Vec<OnceLock<()>>,
     semantic: OnceLock<Pdf>,
 }
 
@@ -371,7 +373,7 @@ impl PdfDocument {
         Ok(Self {
             title,
             pdf,
-            work: (0..pages.len()).map(|_| OnceLock::new()).collect(),
+            checked: (0..pages.len()).map(|_| OnceLock::new()).collect(),
             semantic: OnceLock::new(),
             pages,
             security,
@@ -612,39 +614,34 @@ impl PdfDocument {
     }
 
     /// Draw page primitives in PDF space under the supplied affine transform.
-    /// Optional-content overrides are applied to the same view as rasterization.
+    /// This runs the same interpreter as [`FixedDocument::render`], including
+    /// optional-content overrides and annotation appearances, without an
+    /// implicit page clip.
     pub fn draw(
         &self,
         page: usize,
         matrix: [f64; 6],
-        device: &mut impl for<'a> hayro_interpret::Device<'a>,
+        device: &mut dyn renderer::PdfDevice,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
-        use hayro_interpret::{
-            Context, InterpreterCache, interpret_page,
-            kurbo::{Affine, Rect},
-        };
         check_cancelled(control)?;
         self.check_annotation_objects(page, control)?;
-        let [x0, y0, x1, y1] = self.page_at(page)?.geometry.bounds;
+        self.page_at(page)?;
         let overlay = self.overlay(page, matrix[0].hypot(matrix[1]), control)?;
         let doc = overlay.as_deref().unwrap_or(&self.pdf);
         let raw = doc
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("Invalid PDF page"))?;
-        validate::checked_work(raw, self.work.get(page), control)?;
-        let transform = Affine::new(matrix);
-        let cache = InterpreterCache::new();
-        let mut ctx = Context::new(
-            transform,
-            transform.transform_rect_bbox(Rect::new(x0, y0, x1, y1)),
-            &cache,
-            raw.xref(),
-            self.interpreter_settings.clone(),
-        );
-        interpret_page(raw, &mut ctx, device);
-        check_cancelled(control)
+        renderer::interpreter::interpret_page(
+            raw,
+            matrix,
+            device,
+            &renderer::interpreter::InterpretOptions {
+                settings: &self.interpreter_settings,
+                control,
+            },
+        )
     }
     fn overlay(
         &self,
@@ -722,7 +719,7 @@ impl PdfDocument {
                 .get(page)
                 .ok_or_else(|| Error::argument("PDF page is out of range"))?;
             let geometry = self.page_at(page)?.geometry;
-            render::render_cached(
+            render::render_page_or_tile(
                 raw_page,
                 &geometry,
                 scale,
@@ -730,7 +727,6 @@ impl PdfDocument {
                 options,
                 &self.interpreter_settings,
                 control,
-                self.work.get(page),
             )
         })())
     }
@@ -772,7 +768,7 @@ impl FixedDocument for PdfDocument {
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        render::render_cached(
+        render::render_page_or_tile(
             raw_page,
             &self.pages[page].as_ref().map_err(Clone::clone)?.geometry,
             scale,
@@ -780,7 +776,6 @@ impl FixedDocument for PdfDocument {
             options,
             &self.interpreter_settings,
             control,
-            self.work.get(page),
         )
     }
 
@@ -801,7 +796,7 @@ impl FixedDocument for PdfDocument {
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        render::render_cached(
+        render::render_page_or_tile(
             raw_page,
             &self.pages[page].as_ref().map_err(Clone::clone)?.geometry,
             scale,
@@ -809,7 +804,6 @@ impl FixedDocument for PdfDocument {
             options,
             &self.interpreter_settings,
             control,
-            self.work.get(page),
         )
     }
 
@@ -819,7 +813,7 @@ impl FixedDocument for PdfDocument {
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        validate::checked_work(raw_page, self.work.get(page), control)?;
+        validate::page_content(raw_page, self.checked.get(page), control)?;
         let raw_page = if self.has_optional_content_groups() {
             if self.semantic.get().is_none() {
                 let data = ocg::semantic_pdf(self.document_bytes()?, control)?;

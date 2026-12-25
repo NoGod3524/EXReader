@@ -401,20 +401,20 @@ fn hard_light(b: f64, s: f64) -> f64 {
 }
 
 fn dodge(b: f64, s: f64) -> f64 {
-    if b == 0.0 {
-        0.0
-    } else if s >= 1.0 {
+    if s >= 1.0 {
         1.0
+    } else if b <= 0.0 {
+        0.0
     } else {
         (b / (1.0 - s)).min(1.0)
     }
 }
 
 fn burn(b: f64, s: f64) -> f64 {
-    if b >= 1.0 {
-        1.0
-    } else if s == 0.0 {
+    if s <= 0.0 {
         0.0
+    } else if b >= 1.0 {
+        1.0
     } else {
         1.0 - ((1.0 - b) / s).min(1.0)
     }
@@ -980,4 +980,19 @@ fn tiff_to_rgba(w: u32, h: u32, colortype: tiff::ColorType, data: TiffResult) ->
         _ => return Err(Error::format("Unsupported or truncated TIFF pixel layout")),
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod blend_endpoints {
+    use super::{burn, dodge};
+
+    #[test]
+    fn source_extremes_take_precedence() {
+        assert!(dodge(0.0, 1.0) > 1.0 - f64::EPSILON);
+        assert!(burn(1.0, 0.0).abs() < f64::EPSILON);
+        assert!(dodge(0.0, 1.0 - f64::EPSILON).abs() < f64::EPSILON);
+        assert!(burn(1.0, f64::EPSILON) > 1.0 - f64::EPSILON);
+        assert!((dodge(0.25, 0.5) - 0.5).abs() < f64::EPSILON);
+        assert!((burn(0.75, 0.5) - 0.5).abs() < f64::EPSILON);
+    }
 }
