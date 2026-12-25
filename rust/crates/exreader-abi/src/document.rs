@@ -4,7 +4,7 @@ use exreader_core::{
     document::*,
     error::{Error, Limits, Result},
 };
-use std::{cell::OnceCell, ffi::c_char, ptr::null};
+use std::{cell::OnceCell, ffi::c_char, ptr::null, sync::Arc};
 
 struct View<T> {
     items: Vec<T>,
@@ -23,7 +23,8 @@ impl<T> View<T> {
 
 /// Immutable after publication. Construct each C view only when first queried.
 pub(crate) struct Doc {
-    pub(crate) doc: Document,
+    pub(crate) doc: Arc<Document>,
+    pub(crate) source_pub: Option<(u64, usize)>,
     title: *const c_char,
     _strings: Arena,
     text: OnceCell<Vec<u8>>,
@@ -37,10 +38,20 @@ impl Handle for exr_document {
     type Data = Doc;
 }
 pub(crate) fn give_document(doc: Document) -> *mut exr_document {
+    give_shared(Arc::new(doc))
+}
+pub(crate) fn give_shared(doc: Arc<Document>) -> *mut exr_document {
+    give_doc_with_origin(doc, None)
+}
+pub(crate) fn give_pub_part(doc: Arc<Document>, pub_id: u64, part: usize) -> *mut exr_document {
+    give_doc_with_origin(doc, Some((pub_id, part)))
+}
+fn give_doc_with_origin(doc: Arc<Document>, source_pub: Option<(u64, usize)>) -> *mut exr_document {
     let mut a = Arena::default();
     let title = a.string(doc.title());
     give::<exr_document>(Doc {
         doc,
+        source_pub,
         title,
         _strings: a,
         text: OnceCell::new(),
@@ -251,16 +262,15 @@ pub unsafe extern "C" fn exr_document_memory_size(doc: *const exr_document) -> u
     unsafe {
         value(0, || {
             let d = get(doc)?;
-            Ok(
-                d.doc.memory_size() + size_of::<Doc>() - size_of::<Document>()
-                    + d._strings.size()
-                    + d.text.get().map_or(0, Vec::capacity)
-                    + d.nodes.get().map_or(0, View::size)
-                    + d.chapters.get().map_or(0, View::size)
-                    + d.blocks.get().map_or(0, View::size)
-                    + d.resources.get().map_or(0, View::size)
-                    + d.media.get().map_or(0, View::size),
-            )
+            Ok(d.doc.memory_size()
+                + size_of::<Doc>()
+                + d._strings.size()
+                + d.text.get().map_or(0, Vec::capacity)
+                + d.nodes.get().map_or(0, View::size)
+                + d.chapters.get().map_or(0, View::size)
+                + d.blocks.get().map_or(0, View::size)
+                + d.resources.get().map_or(0, View::size)
+                + d.media.get().map_or(0, View::size))
         })
     }
 }

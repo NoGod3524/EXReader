@@ -1866,6 +1866,9 @@ impl FontSet {
 
         let mut glyphs = Vec::with_capacity(infos.len());
         for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
+            if i.is_multiple_of(64) {
+                check_cancelled(options.control)?;
+            }
             let start = (info.cluster as usize).min(utf8.len());
             let mut flags = GLYPH_SHAPED;
             if vertical {

@@ -4,7 +4,7 @@ use super::*;
 
 struct Entry {
     page: usize,
-    layout: Box<Layout>,
+    layout: Arc<Layout>,
     bytes: usize,
 }
 
@@ -41,8 +41,7 @@ impl Cache {
                 return false;
             }
             let index = next.len() - (old.len() - entry.page);
-            entry
-                .layout
+            Arc::make_mut(&mut entry.layout)
                 .rebase_edit_page(old[entry.page].source_start, next[index].source_start);
             entry.page = index;
             true
@@ -77,7 +76,7 @@ impl Cache {
             self.stats.misses += 1;
             check_cancelled(control)?;
             let layout =
-                Box::new(snapshot.compose(std::slice::from_ref(plan), config, font.cloned()));
+                Arc::new(snapshot.compose(std::slice::from_ref(plan), config, font.cloned()));
             let bytes = layout.memory_size();
             if self.budget != 0 && bytes > self.budget {
                 return Err(Error::limit(
@@ -127,6 +126,16 @@ impl EditPager {
     /// Request count, hits and misses across revisions.
     pub fn cache_stats(&self) -> PagerCacheStats {
         self.locked_cache().stats
+    }
+
+    /// Share resident pages without modifying LRU order or hit counters.
+    /// Edits rebase retained suffixes through copy-on-write.
+    pub fn resident_pages(&self) -> Vec<(usize, Arc<Layout>)> {
+        self.locked_cache()
+            .lru
+            .iter()
+            .map(|e| (e.page, e.layout.clone()))
+            .collect()
     }
 
     /// Number of retained single-page layouts.

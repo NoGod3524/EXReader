@@ -19,8 +19,13 @@ improper_ctypes_definitions = "deny"
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
 
+[features]
+native-output = ["exreader-audio/native-output"]
+
 [dependencies]
 exreader-core.workspace = true
+exreader-audio.workspace = true
+exreader-library.workspace = true
 exreader-formats.workspace = true
 exreader-dictionary.workspace = true
 exreader-opds.workspace = true
@@ -28,3 +33,6 @@ exreader-reflow.workspace = true
 exreader-pdf.workspace = true
 exreader-fixed.workspace = true
 hayro-interpret.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Media_Audio"] }

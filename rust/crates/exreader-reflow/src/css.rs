@@ -600,10 +600,16 @@ impl StyleSheet {
         }
         let mut styles = vec![root_style.clone(); doc.nodes().len()];
 
+        let total_nodes = doc.nodes().len() as u64;
+        if let Some(ctrl) = control {
+            ctrl.poll(exreader_core::error::Stage::Style, 0, total_nodes)?;
+        }
         let mut dynamic = 0;
         for i in 0..doc.nodes().len() {
-            if i.trailing_zeros() >= 8 {
-                check_cancelled(control)?;
+            if i.trailing_zeros() >= 8
+                && let Some(ctrl) = control
+            {
+                ctrl.poll(exreader_core::error::Stage::Style, i as u64, total_nodes)?;
             }
             let parent_style = doc.nodes()[i].parent.map_or(&root_style, |p| &styles[p]);
             let mut st = ComputedStyle::inherit_from(parent_style);

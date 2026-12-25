@@ -2,12 +2,13 @@
 
 //! Native SQLite bookshelf implementation mirroring `src/library.c`.
 
-use std::fs;
+mod stream;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
+use stream::{import_file_impl, stream_import, stream_seekable};
 
 use exreader_core::anchor::Anchor;
 use exreader_core::bitmap::Bitmap;
@@ -23,7 +24,7 @@ use exreader_core::source::ByteSource;
 use exreader_core::text::is_utf8_boundary;
 use exreader_fixed::{FixedDocumentKind, FixedFormat, open_fixed_memory};
 use exreader_formats::open_memory as open_document_memory;
-use exreader_pdf::{PdfDocument, PdfOpenOptions};
+use exreader_pdf::{PdfDocument, PdfOpenOptions, PdfSourceDocument, PdfSourceOptions};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 
@@ -48,6 +49,8 @@ const MAX_AUDIO_ITEMS: usize = 100_000;
 pub enum StoredFixed {
     /// Pure-Rust PDF reader.
     Pdf(Box<PdfDocument>),
+    /// Random-access PDF over the stored original.
+    PdfSource(Box<PdfSourceDocument<'static>>),
     /// CBZ, legacy PPT, or PPTX reader.
     Other(Box<FixedDocumentKind>),
 }
@@ -56,6 +59,7 @@ impl FixedDocument for StoredFixed {
     fn title(&self) -> &str {
         match self {
             Self::Pdf(doc) => doc.title(),
+            Self::PdfSource(doc) => doc.title(),
             Self::Other(doc) => doc.title(),
         }
     }
@@ -63,6 +67,7 @@ impl FixedDocument for StoredFixed {
     fn page_count(&self) -> usize {
         match self {
             Self::Pdf(doc) => doc.page_count(),
+            Self::PdfSource(doc) => doc.page_count(),
             Self::Other(doc) => doc.page_count(),
         }
     }
@@ -70,6 +75,7 @@ impl FixedDocument for StoredFixed {
     fn page_at(&self, page: usize) -> Result<FixedPage> {
         match self {
             Self::Pdf(doc) => doc.page_at(page),
+            Self::PdfSource(doc) => doc.page_at(page),
             Self::Other(doc) => doc.page_at(page),
         }
     }
@@ -83,6 +89,7 @@ impl FixedDocument for StoredFixed {
     ) -> Result<Bitmap> {
         match self {
             Self::Pdf(doc) => doc.render(page, scale, options, control),
+            Self::PdfSource(doc) => doc.render(page, scale, options, control),
             Self::Other(doc) => doc.render(page, scale, options, control),
         }
     }
@@ -97,6 +104,7 @@ impl FixedDocument for StoredFixed {
     ) -> Result<Bitmap> {
         match self {
             Self::Pdf(doc) => doc.render_tile(page, scale, tile, options, control),
+            Self::PdfSource(doc) => doc.render_tile(page, scale, tile, options, control),
             Self::Other(doc) => doc.render_tile(page, scale, tile, options, control),
         }
     }
@@ -104,6 +112,7 @@ impl FixedDocument for StoredFixed {
     fn load_text(&self, page: usize, control: Option<&Control<'_>>) -> Result<FixedText> {
         match self {
             Self::Pdf(doc) => doc.load_text(page, control),
+            Self::PdfSource(doc) => doc.load_text(page, control),
             Self::Other(doc) => doc.load_text(page, control),
         }
     }
@@ -114,6 +123,7 @@ impl FixedDocument for StoredFixed {
     ) -> Result<Vec<exreader_core::text::MetadataEntry>> {
         match self {
             Self::Pdf(doc) => doc.load_metadata(control),
+            Self::PdfSource(doc) => doc.load_metadata(control),
             Self::Other(doc) => doc.load_metadata(control),
         }
     }
@@ -125,6 +135,7 @@ impl FixedDocument for StoredFixed {
     ) -> Result<Vec<PageAnnotation>> {
         match self {
             Self::Pdf(doc) => doc.load_annotations(page, control),
+            Self::PdfSource(doc) => doc.load_annotations(page, control),
             Self::Other(doc) => doc.load_annotations(page, control),
         }
     }
@@ -218,25 +229,15 @@ impl ByteSource for StoredSource {
             self.valid.store(false, Ordering::Release);
             return Ok(0);
         }
-        let length = i64::try_from(buffer.len()).unwrap_or(i64::MAX);
-        let start = i64::try_from(offset + 1).unwrap_or(i64::MAX);
-        let bytes = conn.query_row(
-            "SELECT substr(source,?1,?2) FROM books WHERE id=?3",
-            params![start, length, self.id],
-            |row| {
-                Ok(match row.get_ref(0)? {
-                    ValueRef::Blob(bytes) => Some(bytes.to_vec()),
-                    _ => None,
-                })
-            },
-        );
-        let bytes = match bytes {
-            Ok(Some(bytes)) if bytes.len() == buffer.len() => bytes,
-            _ => {
-                self.valid.store(false, Ordering::Release);
-                return Ok(0);
-            }
-        };
+        // Blob handles are scoped to a single read. Keeping one open would
+        // pin a SQLite transaction and mask commits by other connections.
+        let read = conn
+            .blob_open("main", "books", "source", self.id, true)
+            .and_then(|blob| blob.read_at_exact(buffer, offset as usize));
+        if read.is_err() {
+            self.valid.store(false, Ordering::Release);
+            return Ok(0);
+        }
         let Ok(version) = data_version(&conn) else {
             self.valid.store(false, Ordering::Release);
             return Ok(0);
@@ -245,7 +246,6 @@ impl ByteSource for StoredSource {
             self.valid.store(false, Ordering::Release);
             return Ok(0);
         }
-        buffer.copy_from_slice(&bytes);
         Ok(buffer.len())
     }
 }
@@ -394,6 +394,21 @@ impl Library {
     ) -> Result<(i64, bool)> {
         let conn = self.lock();
         stream_import(&conn, format, source, title, true, control)
+    }
+
+    /// Import a borrowed immutable random-access source. No source or host
+    /// callbacks survive the call. The comparison and insert share a write
+    /// transaction, including the last cancellation check before commit.
+    pub fn import_seekable(
+        &self,
+        format: Format,
+        source: &Arc<dyn ByteSource>,
+        title: Option<&str>,
+        unique: bool,
+        control: Option<&Control<'_>>,
+    ) -> Result<(i64, bool)> {
+        let conn = self.lock();
+        stream_seekable(&conn, format, source, title, unique, control, false)
     }
 
     /// Import from a file; supports PDF in addition to EPUB and CBZ.
@@ -624,16 +639,24 @@ impl Library {
         if id <= 0 {
             return Err(argument("Invalid fixed document lookup"));
         }
-        let conn = self.lock();
-        let (format, _) = book_storage(&conn, id, false)?;
+        check_cancelled(control)?;
+        let format = book_storage(&self.lock(), id, false)?.0;
         match format {
             Format::Cbz => {
-                let source = stored_source(&conn, id)?;
-                open_fixed_bytes(format, source, options, control)
+                let source = Arc::new(self.source(id)?);
+                let doc = exreader_fixed::CbzDocument::open_source(source, "", control)?;
+                Ok(StoredFixed::Other(Box::new(FixedDocumentKind::Cbz(doc))))
             }
             Format::Pdf => {
-                let (_, source) = stored_format_source(&conn, id)?;
-                open_fixed_bytes(format, source, options, control)
+                let source = Arc::new(self.source(id)?);
+                let doc = PdfSourceDocument::open(
+                    source,
+                    "",
+                    options.unwrap_or(&PdfOpenOptions::default()),
+                    PdfSourceOptions::default(),
+                    control,
+                )?;
+                Ok(StoredFixed::PdfSource(Box::new(doc)))
             }
             _ => Err(unsupported(
                 "Streaming fixed reading is available for CBZ and PDF originals",
@@ -1213,22 +1236,25 @@ impl Library {
         if input.text.as_bytes().contains(&0) {
             return Err(encoding("Fixed note is not UTF-8"));
         }
-        let (format, source, version) = {
+        let (format, version) = {
             let conn = self.lock();
-            let source = stored_source(&conn, input.book_id)?;
-            let (format, _) = book_storage(&conn, input.book_id, false)?;
-            let version = data_version(&conn)?;
-            (format, source, version)
+            (
+                book_storage(&conn, input.book_id, false)?.0,
+                data_version(&conn)?,
+            )
         };
         check_cancelled(control)?;
-        let document = open_fixed_bytes(format, source, None, control)?;
-        let pages = document.pages()?;
-        let count = pages.len();
-        if input.page >= count {
+        let document = if matches!(format, Format::Pdf | Format::Cbz) {
+            self.fixed_source(input.book_id, None, control)?
+        } else {
+            self.fixed(input.book_id, None, control)?
+        };
+        if input.page >= document.page_count() {
             return Err(argument("Fixed note page is out of range"));
         }
+        let page = document.page_at(input.page)?;
         let text = document.load_text(input.page, control)?;
-        let mut anchor = FixedAnchor::create(&pages[input.page].id, &text, input.start, input.end)?;
+        let mut anchor = FixedAnchor::create(&page.id, &text, input.start, input.end)?;
         anchor.start = input.start;
         anchor.end = input.end;
         check_cancelled(control)?;
@@ -2463,176 +2489,6 @@ fn find_duplicate_bytes(conn: &Connection, format: Format, data: &[u8]) -> Resul
         }
     }
     Ok(None)
-}
-
-fn stream_import(
-    conn: &Connection,
-    format: Format,
-    source: &[u8],
-    title: Option<&str>,
-    unique: bool,
-    control: Option<&Control<'_>>,
-) -> Result<(i64, bool)> {
-    if !valid_book_format(format) {
-        return Err(argument("Invalid streaming import arguments"));
-    }
-    if source.is_empty() {
-        return Err(argument("Invalid streaming import arguments"));
-    }
-    if source.len() as u64 > STREAM_MAX {
-        return Err(limit("Streaming import exceeds the 2 GiB blob-I/O limit"));
-    }
-    if !matches!(format, Format::Epub | Format::Cbz) {
-        return Err(unsupported(
-            "Source import supports EPUB/CBZ; use file import for PDF",
-        ));
-    }
-    check_cancelled(control)?;
-    let info = stream_analyze(format, source, control)?;
-    check_cancelled(control)?;
-    in_transaction(conn, |conn| {
-        if unique && let Some(id) = find_duplicate_bytes(conn, format, source)? {
-            check_cancelled(control)?;
-            return Ok((id, false));
-        }
-        let chosen = title
-            .filter(|t| !t.is_empty())
-            .or_else(|| (!info.title.is_empty()).then_some(info.title.as_str()))
-            .unwrap_or("Untitled");
-        for _chunk in source.chunks(64 * 1024) {
-            check_cancelled(control)?;
-        }
-        conn.execute(
-            "INSERT INTO books(format,title,text_size,source,cover,author) VALUES(?1,?2,?3,?4,NULL,?5)",
-            params![
-                format_to_i64(format),
-                chosen,
-                i64::try_from(info.extent)
-                    .map_err(|_| limit("Input extent exceeds supported size"))?,
-                source,
-                info.author
-            ],
-        )
-        .map_err(database)?;
-        let id = conn.last_insert_rowid();
-        if format == Format::Epub {
-            conn.execute(
-                "INSERT INTO epub_bounded_books(book_id) VALUES(?1)",
-                params![id],
-            )
-            .map_err(database)?;
-        }
-        check_cancelled(control)?;
-        Ok((id, true))
-    })
-}
-
-fn stream_analyze(
-    format: Format,
-    source: &[u8],
-    control: Option<&Control<'_>>,
-) -> Result<ImportSourceInfo> {
-    if format == Format::Epub {
-        let document = open_document_memory(Format::Epub, source)?;
-        let title = document.title();
-        if title.len() > 65536 {
-            return Err(limit("EPUB title exceeds 64 KiB"));
-        }
-        check_cancelled(control)?;
-        return Ok(ImportSourceInfo {
-            title: if title.is_empty() {
-                "Untitled".to_owned()
-            } else {
-                title.to_owned()
-            },
-            author: String::new(),
-            extent: 0,
-            cover: None,
-        });
-    }
-    let document = open_fixed_bytes(Format::Cbz, source.to_vec(), None, control)?;
-    let extent = document.page_count();
-    let entries = document.load_metadata(control)?;
-    let (title, author) = metadata_title_author(&entries, String::new());
-    Ok(ImportSourceInfo {
-        title,
-        author,
-        extent,
-        cover: None,
-    })
-}
-
-fn import_file_impl(
-    conn: &Connection,
-    format: Format,
-    path: &Path,
-    title: Option<&str>,
-    unique: bool,
-    control: Option<&Control<'_>>,
-) -> Result<(i64, bool)> {
-    if !valid_book_format(format) {
-        return Err(argument("Invalid streaming file import arguments"));
-    }
-    if format == Format::Pdf {
-        let metadata = fs::metadata(path)
-            .map_err(|error| Error::new(Status::Io, format!("Cannot read source file: {error}")))?;
-        if metadata.len() > STREAM_MAX {
-            return Err(limit("Streaming import exceeds the 2 GiB blob-I/O limit"));
-        }
-        let bytes = fs::read(path)
-            .map_err(|error| Error::new(Status::Io, format!("Cannot read source file: {error}")))?;
-        return stream_pdf_import(conn, &bytes, title, unique, control);
-    }
-    let maximum = if format == Format::Epub {
-        Limits::MAX_INPUT
-    } else {
-        STREAM_MAX
-    };
-    let metadata = fs::metadata(path)
-        .map_err(|error| Error::new(Status::Io, format!("Cannot read source file: {error}")))?;
-    if metadata.len() > maximum {
-        return Err(limit("Input exceeds source byte limit"));
-    }
-    let bytes = fs::read(path)
-        .map_err(|error| Error::new(Status::Io, format!("Cannot read source file: {error}")))?;
-    if bytes.is_empty() {
-        return Err(Error::new(Status::Io, "Streaming source ended early"));
-    }
-    stream_import(conn, format, &bytes, title, unique, control)
-}
-
-fn stream_pdf_import(
-    conn: &Connection,
-    bytes: &[u8],
-    title: Option<&str>,
-    unique: bool,
-    control: Option<&Control<'_>>,
-) -> Result<(i64, bool)> {
-    if bytes.len() as u64 > STREAM_MAX {
-        return Err(limit("Streaming import exceeds the 2 GiB blob-I/O limit"));
-    }
-    let default_options = PdfOpenOptions::default();
-    let document = PdfDocument::open_memory(bytes, &default_options, control)?;
-    let extent = document.page_count();
-    let entries = document.load_metadata(control)?;
-    let (parsed_title, author) = metadata_title_author(&entries, String::new());
-    let chosen = title
-        .filter(|t| !t.is_empty())
-        .or_else(|| (!parsed_title.is_empty()).then_some(parsed_title.as_str()))
-        .unwrap_or("Untitled");
-    in_transaction(conn, |conn| {
-        if unique && let Some(id) = find_duplicate_bytes(conn, Format::Pdf, bytes)? {
-            return Ok((id, false));
-        }
-        let extent =
-            i64::try_from(extent).map_err(|_| limit("Input extent exceeds supported size"))?;
-        conn.execute(
-            "INSERT INTO books(format,title,text_size,source,cover,author) VALUES(?1,?2,?3,?4,NULL,?5)",
-            params![8, chosen, extent, bytes, author],
-        )
-        .map_err(database)?;
-        Ok((conn.last_insert_rowid(), true))
-    })
 }
 
 fn books_conn(conn: &Connection, query: Option<&str>) -> Result<Vec<Book>> {

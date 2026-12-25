@@ -49,7 +49,7 @@ pub(crate) fn anchor_match(m: AnchorMatch) -> exr_anchor_match {
 impl Handle for exr_cfi {
     type Data = Cfi;
 }
-fn point_input(p: &exr_cfi_point) -> Result<CfiPoint> {
+pub(crate) fn point_input(p: &exr_cfi_point) -> Result<CfiPoint> {
     if p.side > 2 {
         return Err(Error::argument("Invalid CFI side bias"));
     }
@@ -59,7 +59,7 @@ fn point_input(p: &exr_cfi_point) -> Result<CfiPoint> {
         side: p.side as u8,
     })
 }
-fn point_view(p: CfiPoint) -> exr_cfi_point {
+pub(crate) fn point_view(p: CfiPoint) -> exr_cfi_point {
     exr_cfi_point {
         node: p.node,
         offset: p.offset.unwrap_or(usize::MAX),

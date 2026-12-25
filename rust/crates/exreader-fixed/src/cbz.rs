@@ -11,17 +11,19 @@
 //! - traversal/leading-slash normalization, duplicate member detection, and
 //!   lazy CRC validation when pages are painted.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::io::{Cursor, Read};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::Arc;
 
 use exreader_core::bitmap::Bitmap;
 use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
 use exreader_core::fixed::{
     FixedDocument, FixedPage, FixedText, PageAnnotation, RenderOptions, TileRect,
 };
-use exreader_core::source::read_file_limited;
+use exreader_core::source::{ByteSource, FileSource, MemorySource, read_exact_at};
 use exreader_core::text::{MetadataEntry, canonical_path};
 use exreader_core::viewport::{PageGeometry, Viewport};
 use exreader_formats::xml::{decode_xml_bytes, parse_xml};
@@ -67,7 +69,80 @@ pub struct CbzDocument {
     title: String,
     pages: Vec<CbzPage>,
     metadata: Vec<MetadataEntry>,
-    bytes: Vec<u8>,
+    backing: Backing,
+}
+
+#[derive(Clone)]
+struct Backing(Arc<dyn ByteSource>);
+impl std::fmt::Debug for Backing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Backing").field(&self.0.size()).finish()
+    }
+}
+
+// zip can wrap or discard a lower-level I/O error while looking for a footer.
+// Retain the first source error separately so cancellation and I/O survive.
+struct RangeReader<'a> {
+    source: &'a dyn ByteSource,
+    position: u64,
+    control: Option<&'a Control<'a>>,
+    failure: &'a RefCell<Option<Error>>,
+}
+impl Read for RangeReader<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = self
+            .source
+            .size()
+            .saturating_sub(self.position)
+            .min(65536)
+            .min(out.len() as u64) as usize;
+        if n == 0 {
+            return Ok(0);
+        }
+        if self.failure.borrow().is_some() {
+            return Err(std::io::Error::other("Source unavailable"));
+        }
+        if let Err(e) = read_exact_at(self.source, self.position, &mut out[..n], self.control) {
+            *self.failure.borrow_mut() = Some(e);
+            return Err(std::io::Error::other("CBZ source read failed"));
+        }
+        self.position += n as u64;
+        Ok(n)
+    }
+}
+impl Seek for RangeReader<'_> {
+    fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+        self.position = match from {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.position.checked_add_signed(n),
+            SeekFrom::End(n) => self.source.size().checked_add_signed(n),
+        }
+        .ok_or_else(|| std::io::Error::other("CBZ seek overflow"))?;
+        Ok(self.position)
+    }
+}
+impl Backing {
+    fn with_archive<T>(
+        &self,
+        control: Option<&Control<'_>>,
+        f: impl FnOnce(ZipArchive<RangeReader<'_>>) -> Result<T>,
+    ) -> Result<T> {
+        let failure = RefCell::new(None);
+        let reader = RangeReader {
+            source: self.0.as_ref(),
+            position: 0,
+            control,
+            failure: &failure,
+        };
+        let result = ZipArchive::new(reader)
+            .map_err(|err| Error::format(format!("Invalid CBZ ZIP archive: {err}")))
+            .and_then(f);
+        if let Some(err) = failure.into_inner() {
+            return Err(err);
+        }
+        check_cancelled(control)?;
+        result
+    }
 }
 
 fn lower_ascii(c: u8) -> u8 {
@@ -409,7 +484,7 @@ fn probe_member(
 }
 
 fn read_member_full(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut ZipArchive<RangeReader<'_>>,
     index: usize,
     max_bytes: u64,
     control: Option<&Control<'_>>,
@@ -502,7 +577,13 @@ fn le32(data: &[u8], at: usize) -> Option<u32> {
 
 /// Reject duplicate image/ComicInfo central-directory names before `zip`'s
 /// name-indexed directory can collapse them.
-fn check_duplicate_members(data: &[u8]) -> Result<()> {
+fn check_duplicate_members(source: &dyn ByteSource, control: Option<&Control<'_>>) -> Result<()> {
+    let mut tail = vec![0; source.size().min(65536 + 22) as usize];
+    let tail_offset = source.size() - tail.len() as u64;
+    for (i, chunk) in tail.chunks_mut(65536).enumerate() {
+        read_exact_at(source, tail_offset + (i * 65536) as u64, chunk, control)?;
+    }
+    let data = &tail[..];
     let search_start = data.len().saturating_sub(65_536 + 22);
     let Some(eocd) = (search_start..data.len().saturating_sub(21))
         .rev()
@@ -519,25 +600,35 @@ fn check_duplicate_members(data: &[u8]) -> Result<()> {
     let Some(cd_end) = cd_offset.checked_add(cd_size) else {
         return Ok(());
     };
-    if cd_end > data.len() {
+    if cd_end as u64 > source.size() {
         return Ok(());
+    }
+    if count > MAX_CBZ_MEMBERS || cd_size > 32 * 1024 * 1024 {
+        return Err(Error::limit("CBZ central directory exceeds budget"));
     }
     let mut at = cd_offset;
     let mut names = HashSet::new();
     for _ in 0..count {
-        if at + 46 > cd_end || data[at..at + 4] != [b'P', b'K', 1, 2] {
+        if at.saturating_add(46) > cd_end {
             return Ok(());
         }
-        let name_len = usize::from(le16(data, at + 28).unwrap_or(0));
-        let extra_len = usize::from(le16(data, at + 30).unwrap_or(0));
-        let comment_len = usize::from(le16(data, at + 32).unwrap_or(0));
+        let mut record = [0u8; 46];
+        read_exact_at(source, at as u64, &mut record, control)?;
+        if record[..4] != [b'P', b'K', 1, 2] {
+            return Ok(());
+        }
+        let name_len = usize::from(le16(&record, 28).unwrap_or(0));
+        let extra_len = usize::from(le16(&record, 30).unwrap_or(0));
+        let comment_len = usize::from(le16(&record, 32).unwrap_or(0));
         let Some(name_end) = at.checked_add(46 + name_len) else {
             return Ok(());
         };
         if name_end > cd_end {
             return Ok(());
         }
-        let raw = &data[at + 46..name_end];
+        let mut raw = vec![0; name_len];
+        read_exact_at(source, (at + 46) as u64, &mut raw, control)?;
+        let raw = raw.as_slice();
         if !raw.ends_with(b"/")
             && !raw.contains(&0)
             && let Ok(name) = std::str::from_utf8(raw)
@@ -570,18 +661,18 @@ impl CbzDocument {
     ) -> Result<Self> {
         let path = path.as_ref();
         check_cancelled(control)?;
-        let bytes = read_file_limited(path, 2 * 1024 * 1024 * 1024)?;
+        let source = Arc::new(FileSource::open_with_limit(path, 2 * 1024 * 1024 * 1024)?);
         let title = path
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("")
             .to_owned();
-        Self::open_bytes(bytes, &title, control)
+        Self::open_source(source, &title, control)
     }
 
     /// Open a CBZ archive from memory with an empty default title.
     pub fn open_memory(data: &[u8]) -> Result<Self> {
-        Self::open_bytes(data.to_vec(), "", None)
+        Self::open_memory_with_title(data, "", None)
     }
 
     /// Open a CBZ archive from memory with optional title and cancellation.
@@ -593,22 +684,49 @@ impl CbzDocument {
         if data.len() as u64 > Limits::MAX_INPUT {
             return Err(Error::limit("CBZ input exceeds 128 MiB"));
         }
-        Self::open_bytes(data.to_vec(), title, control)
+        Self::open_source(
+            Arc::new(MemorySource::copy_from_slice(data)),
+            title,
+            control,
+        )
     }
 
-    fn open_bytes(
-        bytes: Vec<u8>,
+    /// Open a seekable archive. Only the page directory, probed image headers
+    /// and ComicInfo metadata are needed before rendering. The immutable
+    /// backing is retained for independent per-page reads.
+    pub fn open_source(
+        source: Arc<dyn ByteSource>,
         default_title: &str,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
         check_cancelled(control)?;
-        if bytes.is_empty() {
+        let archive_len = source.size();
+        if archive_len == 0 {
             return Err(Error::format("Invalid CBZ ZIP archive"));
         }
-        let archive_len = bytes.len() as u64;
-        check_duplicate_members(&bytes)?;
-        let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice()))
-            .map_err(|err| Error::format(format!("Invalid CBZ ZIP archive: {err}")))?;
+        if archive_len > 2 * 1024 * 1024 * 1024 {
+            return Err(Error::limit("CBZ input exceeds 2 GiB"));
+        }
+        check_duplicate_members(source.as_ref(), control)?;
+        let backing = Backing(source);
+        backing.with_archive(control, |archive| {
+            Self::directory(
+                archive,
+                archive_len,
+                backing.clone(),
+                default_title,
+                control,
+            )
+        })
+    }
+
+    fn directory(
+        mut archive: ZipArchive<RangeReader<'_>>,
+        archive_len: u64,
+        backing: Backing,
+        default_title: &str,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
         let total = archive.len();
         if total > MAX_CBZ_MEMBERS {
             return Err(Error::limit("CBZ exceeds 10000 archive members"));
@@ -752,7 +870,7 @@ impl CbzDocument {
             title,
             pages,
             metadata,
-            bytes,
+            backing,
         })
     }
 
@@ -769,14 +887,14 @@ impl CbzDocument {
 
     fn decode_page(&self, page: &CbzPage, control: Option<&Control<'_>>) -> Result<Bitmap> {
         check_cancelled(control)?;
-        let mut archive = ZipArchive::new(Cursor::new(self.bytes.as_slice()))
-            .map_err(|err| Error::format(format!("Invalid CBZ ZIP archive: {err}")))?;
-        let data = read_member_full(
-            &mut archive,
-            page.member_index,
-            MAX_CBZ_ENCODED_PAGE,
-            control,
-        )?;
+        let data = self.backing.with_archive(control, |mut archive| {
+            read_member_full(
+                &mut archive,
+                page.member_index,
+                MAX_CBZ_ENCODED_PAGE,
+                control,
+            )
+        })?;
         let bitmap = decode_image_page(&data, page.frame)?;
         if bitmap.width != page.width || bitmap.height != page.height {
             return Err(Error::format("CBZ page dimensions changed"));

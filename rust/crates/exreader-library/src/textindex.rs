@@ -187,8 +187,12 @@ impl TextIndex {
         let result = in_transaction(&conn, |conn| {
             clear_parts(conn, source, None, true)?;
             let mut count = 0usize;
-            for item in parts {
+            let mut provider = parts.into_iter();
+            loop {
+                // Poll before invoking a potentially expensive host provider,
+                // including the final call that reports EOF.
                 poll_control(control, Stage::Read, count as u64, 0)?;
+                let Some(item) = provider.next() else { break };
                 let (part, text) = item?;
                 if count == 100_000 || text.len() >= Limits::MAX_TEXT {
                     return Err(limit("Index source exceeds part/count limits"));

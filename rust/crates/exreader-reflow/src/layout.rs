@@ -177,10 +177,15 @@ pub fn reader_style_config(
     {
         return Err(Error::argument("Reader style outside supported range"));
     }
+    let content_w = width - (style.left + style.right) * scale;
+    let content_h = height - (style.top + style.bottom) * scale;
+    if content_w < 64.0 * scale || content_h < 64.0 * scale {
+        return Err(Error::argument("Reader style content area too small"));
+    }
     let mut next = base.clone();
     next.page = LayoutOptions {
-        width: width - (style.left + style.right) * scale,
-        height: height - (style.top + style.bottom) * scale,
+        width: content_w,
+        height: content_h,
         margin: 0.0,
         font_size: style.font_size * scale,
         line_height: style.line_height,
@@ -644,7 +649,40 @@ impl Layout {
         input: PositionedInput,
         config: &LayoutConfig,
     ) -> Result<Self> {
-        validate_config(config)?;
+        Self::create_positioned_inner(None, font, input, config, None)
+    }
+
+    /// Create a positioned layout validated against `doc` and decoding referenced images.
+    pub fn create_positioned_for_document(
+        doc: &Document,
+        font: Option<Arc<FontSet>>,
+        input: PositionedInput,
+        config: &LayoutConfig,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        Self::create_positioned_inner(Some(doc), font, input, config, control)
+    }
+
+    fn create_positioned_inner(
+        doc: Option<&Document>,
+        font: Option<Arc<FontSet>>,
+        input: PositionedInput,
+        config: &LayoutConfig,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        check_cancelled(control)?;
+        let o = &config.page;
+        if !o.width.is_finite()
+            || !o.height.is_finite()
+            || !o.margin.is_finite()
+            || o.margin < 0.0
+            || o.width - 2.0 * o.margin < 1.0
+            || o.height - 2.0 * o.margin < 1.0
+            || o.width > 16_384.0
+            || o.height > 16_384.0
+        {
+            return Err(Error::argument("Invalid layout configuration"));
+        }
         if input.pages.is_empty() {
             return Err(Error::argument(
                 "Positioned input requires at least one page",
@@ -653,11 +691,60 @@ impl Layout {
         if font.is_none() && !input.glyphs.is_empty() {
             return Err(Error::argument("Positioned glyphs require a font set"));
         }
+        if let Some(ref f) = font {
+            let fc = f.count();
+            if input.glyphs.iter().any(|g| g.font_index >= fc) {
+                return Err(Error::argument("Positioned glyph font index out of range"));
+            }
+        }
+        if let Some(d) = doc {
+            let text = d.text();
+            for pp in &input.pages {
+                if pp.content.end > text.len()
+                    || !text.is_char_boundary(pp.content.start)
+                    || !text.is_char_boundary(pp.content.end)
+                {
+                    return Err(Error::argument(
+                        "Positioned page range is not on UTF-8 document boundaries",
+                    ));
+                }
+            }
+        }
         validate_positioned(&input)?;
+        let mut images = Vec::new();
+        if let Some(d) = doc {
+            let mut seen = Vec::new();
+            let mut decoded_bytes = 0usize;
+            for b in &input.boxes {
+                if b.kind != BoxKind::Image || b.resource >= d.resources().len() {
+                    continue;
+                }
+                if seen.contains(&b.resource) {
+                    continue;
+                }
+                seen.push(b.resource);
+                check_cancelled(control)?;
+                let res = &d.resources()[b.resource];
+                let Ok(raw) = d.resource_bytes(b.resource) else {
+                    continue;
+                };
+                let bm = if let Some(ref decoder) = config.decode_image {
+                    decoder(&raw, &res.media_type)?
+                } else {
+                    crate::graphics::decode_image(&raw)?
+                };
+                decoded_bytes = decoded_bytes.saturating_add(bm.pixels.len());
+                if decoded_bytes > 64 * 1024 * 1024 {
+                    return Err(Error::limit("Decoded positioned images exceed 64 MiB"));
+                }
+                images.push((b.resource, bm));
+            }
+        }
         let mut pages = Vec::with_capacity(input.pages.len());
         let mut lines = input.lines;
         let mut glyphs = input.glyphs;
         let mut boxes = input.boxes;
+        let mut paints = input.paints;
         let mut positioned = Vec::with_capacity(input.pages.len());
         let out_w = config.page.width;
         let out_h = config.page.height;
@@ -721,6 +808,12 @@ impl Layout {
             pages.push(pp.content);
             positioned.push(*pp);
         }
+        pages.shrink_to_fit();
+        lines.shrink_to_fit();
+        glyphs.shrink_to_fit();
+        boxes.shrink_to_fit();
+        paints.shrink_to_fit();
+        positioned.shrink_to_fit();
         let writing_mode = if glyphs.iter().any(|g| (g.flags & GLYPH_VERTICAL) != 0) {
             WritingMode::VerticalRl
         } else {
@@ -738,8 +831,8 @@ impl Layout {
             blocks: Vec::new(),
             fixed_viewport: FixedViewport::default(),
             positioned: Some(positioned),
-            paints: input.paints,
-            images: Arc::new(Vec::new()),
+            paints,
+            images: Arc::new(images),
             font,
             source_overlaps: false,
             toc_entries: Vec::new(),
@@ -991,6 +1084,11 @@ impl Layout {
         Some(&self.paints[pos.paint_start..pos.paint_start + pos.paint_count])
     }
 
+    /// All decoded image resources retained by this immutable layout.
+    pub fn images(&self) -> &[(usize, Bitmap)] {
+        &self.images
+    }
+
     /// Borrow decoded RGBA bitmap for `resource` (`exr_layout_image`).
     pub fn image(&self, resource: usize) -> Option<&Bitmap> {
         self.images
@@ -1072,6 +1170,16 @@ impl Layout {
         let p = self.pages.get(page)?;
         if !x.is_finite() || !y.is_finite() {
             return None;
+        }
+        for b in &self.boxes[p.box_start..p.box_start + p.box_count] {
+            if b.kind == BoxKind::Image
+                && x >= b.x
+                && x <= b.x + b.width
+                && y >= b.y
+                && y <= b.y + b.height
+            {
+                return None;
+            }
         }
         for line in &self.lines[p.line_start..p.line_start + p.line_count] {
             if x >= line.x - 0.01
@@ -1869,6 +1977,10 @@ impl<'a> FlowBuilder<'a> {
     }
 
     fn run(&mut self, control: Option<&Control<'_>>) -> Result<()> {
+        let total_text = self.source.text_len() as u64;
+        if let Some(ctrl) = control {
+            ctrl.poll(exreader_core::error::Stage::Layout, 0, total_text)?;
+        }
         let spine = self.source.spine_chapters();
         if spine.is_empty() && self.source.node_count() > 0 {
             self.cur_chapter = 1;
@@ -1876,7 +1988,13 @@ impl<'a> FlowBuilder<'a> {
             self.layout_block_node(0, 0.0, self.content_w, control)?;
         } else {
             for (pos, (ch_idx, root)) in spine.into_iter().enumerate() {
-                check_cancelled(control)?;
+                if let Some(ctrl) = control {
+                    ctrl.poll(
+                        exreader_core::error::Stage::Layout,
+                        self.last_offset.min(self.source.text_len()) as u64,
+                        total_text,
+                    )?;
+                }
                 if pos > 0 && self.has_page_content() && self.allow_breaks {
                     self.new_page();
                 }
@@ -1884,6 +2002,9 @@ impl<'a> FlowBuilder<'a> {
                 self.chapter_started = true;
                 self.layout_block_node(root, 0.0, self.content_w, control)?;
             }
+        }
+        if let Some(ctrl) = control {
+            ctrl.poll(exreader_core::error::Stage::Layout, total_text, total_text)?;
         }
         // Close trailing page spans.
         let total_text = self.source.text_len();
@@ -1946,6 +2067,15 @@ impl<'a> FlowBuilder<'a> {
         loop {
             if let Some(page) = self.ready_pages.pop_front() {
                 self.stream_page_count += 1;
+                if let Some(ctrl) = control {
+                    let total = self.source.text_len() as u64;
+                    let done = page
+                        .pages()
+                        .last()
+                        .map_or(0, |p| p.end)
+                        .min(self.source.text_len()) as u64;
+                    ctrl.poll(exreader_core::error::Stage::Layout, done, total)?;
+                }
                 return Ok(Some(page));
             }
             if !self.stream_started {
@@ -2004,6 +2134,15 @@ impl<'a> FlowBuilder<'a> {
             self.take_source_error()?;
             if let Some(page) = self.ready_pages.pop_front() {
                 self.stream_page_count += 1;
+                if let Some(ctrl) = control {
+                    let total = self.source.text_len() as u64;
+                    let done = page
+                        .pages()
+                        .last()
+                        .map_or(0, |p| p.end)
+                        .min(self.source.text_len()) as u64;
+                    ctrl.poll(exreader_core::error::Stage::Layout, done, total)?;
+                }
                 return Ok(Some(page));
             }
         }
@@ -2287,7 +2426,7 @@ impl<'a> FlowBuilder<'a> {
         let mr = st.margin[1].max(0.0);
         let inner_x = avail_x + ml + pad_l;
         let inner_w = (avail_w - ml - mr - pad_l - pad_r).max(16.0);
-        if self.cursor_block > 0.0 && !self.writing_mode.is_vertical() {
+        if mt > 0.0 && !self.writing_mode.is_vertical() {
             self.cursor_block += mt;
         }
         let start_page = self.page;
@@ -2700,7 +2839,7 @@ impl<'a> FlowBuilder<'a> {
         let inner_x = avail_x + ml + pad_l;
         let inner_w = (avail_w - ml - mr - pad_l - pad_r).max(16.0);
 
-        if self.cursor_block > 0.0 && !self.writing_mode.is_vertical() {
+        if mt > 0.0 && !self.writing_mode.is_vertical() {
             self.cursor_block += mt;
         }
         let start_page = self.page;
@@ -3005,13 +3144,19 @@ impl<'a> FlowBuilder<'a> {
         avail_w: f32,
         st: &ComputedStyle,
     ) {
-        let (w, h, res, placeholder) =
-            self.measure_image_box(node_idx, avail_w, self.content_h, st);
-        if self.cursor_block + h > self.block_capacity()
-            && self.has_page_content()
-            && self.allow_breaks
-        {
+        let cap = self.block_capacity();
+        let avail_h = if !self.has_page_content() && self.cursor_block > 0.0 {
+            (cap - self.cursor_block).max(1.0)
+        } else {
+            cap
+        };
+        let (mut w, mut h, res, placeholder) =
+            self.measure_image_box(node_idx, avail_w, avail_h, st);
+        if self.cursor_block + h > cap + 0.01 && self.has_page_content() && self.allow_breaks {
             self.new_page();
+            let (nw, nh, _, _) = self.measure_image_box(node_idx, avail_w, cap, st);
+            w = nw;
+            h = nh;
         }
         let s_off = self.source.start(node_idx).unwrap_or(self.last_offset);
         let e_off = self.source.end(node_idx).unwrap_or(s_off);
@@ -3499,8 +3644,14 @@ impl<'a> FlowBuilder<'a> {
             return;
         }
         if kind == NodeKind::Image {
+            let cap = self.block_capacity();
+            let avail_h = if !self.has_page_content() && self.cursor_block > 0.0 && out.is_empty() {
+                (cap - self.cursor_block).max(1.0)
+            } else {
+                cap
+            };
             let (w, h, res, placeholder) =
-                self.measure_image_box(node_idx, self.content_w * 0.9, self.content_h * 0.6, st);
+                self.measure_image_box(node_idx, self.content_w, avail_h, st);
             out.push(InlineAtom::Image {
                 node: node_idx,
                 resource: res,
@@ -3931,6 +4082,7 @@ impl<'a> FlowBuilder<'a> {
             let mut max_font = block_st.font_size;
             let mut max_lh = block_st.font_size * block_st.line_height;
             let mut max_ascent = max_font * 0.8;
+            let mut max_descent = max_font * 0.2;
             for it in &items[cursor..end] {
                 max_font = max_font.max(it.glyph.size);
                 max_lh = max_lh.max(it.glyph.line_height);
@@ -3938,8 +4090,10 @@ impl<'a> FlowBuilder<'a> {
                     && let Ok(m) = f.metrics(it.glyph.font_index)
                 {
                     max_ascent = max_ascent.max(m.ascent_em * it.glyph.size);
+                    max_descent = max_descent.max(m.descent_em.abs() * it.glyph.size);
                 }
             }
+            max_lh = max_lh.max(max_ascent + max_descent);
             // Pagination check.
             if self.cursor_block + max_lh > self.block_capacity() + 0.01
                 && self.has_page_content()

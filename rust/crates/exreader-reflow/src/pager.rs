@@ -6,8 +6,12 @@
 //! `exr_session_*`, `exr_toc_pages_*`).
 
 mod chapter;
+mod content;
+mod index;
 
 use chapter::ChapterReader;
+pub use content::{ContentAnchor, ContentEndpoint, TextRange, TextRangeMatch};
+pub use index::{INDEX_IGNORE_DIACRITICS, IndexCursor, IndexStats};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -23,10 +27,9 @@ use exreader_core::document::{
 use exreader_core::error::{Control, Error, Format, Limits, Result, check_cancelled};
 use exreader_core::fixed::AnchorMatch;
 use exreader_core::source::{ByteSource, FileSource, read_file_limited};
-use exreader_core::text::{Direction, SearchOptions, link_case_equal, resolve_path, uri_decode};
+use exreader_core::text::{Direction, link_case_equal, resolve_path, uri_decode};
 use exreader_formats::txt::{TxtCheckpoint, TxtCursor};
 use exreader_formats::{EpubIndex, detect_format, kf8::Kf8Index};
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::css::StyleSheet;
 use crate::layout::{
@@ -163,11 +166,14 @@ pub struct Publication {
     txt_source: Option<Arc<dyn ByteSource>>,
     loader: Option<PartLoadFn>,
     toc_cache: Option<Vec<TocEntry>>,
+    toc_locations_cache: Option<Vec<Option<(usize, usize)>>>,
     navigation_cache: Arc<Mutex<Option<Arc<Vec<DocNavigation>>>>>,
     overlays: Arc<[OnceLock<Option<MediaOverlay>>]>,
     busy: Arc<AtomicBool>,
     locate_report: LocateReport,
     missing_targets: Vec<Target>,
+    search_cache: Arc<Mutex<content::SearchSnapshotCache>>,
+    pub_index: Arc<Mutex<Option<index::PublicationIndex>>>,
 }
 
 impl std::fmt::Debug for Publication {
@@ -253,11 +259,14 @@ impl Publication {
             epub_index: None,
             loader: Some(loader),
             toc_cache: navigation,
+            toc_locations_cache: None,
             navigation_cache: Arc::new(Mutex::new(None)),
             overlays: Arc::default(),
             busy: Arc::new(AtomicBool::new(false)),
             locate_report: LocateReport::default(),
             missing_targets: Vec::new(),
+            search_cache: Arc::new(Mutex::new(content::SearchSnapshotCache::default())),
+            pub_index: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -330,11 +339,14 @@ impl Publication {
             epub_index: None,
             loader: None,
             toc_cache: None,
+            toc_locations_cache: None,
             navigation_cache: Arc::new(Mutex::new(None)),
             overlays: Arc::default(),
             busy: Arc::new(AtomicBool::new(false)),
             locate_report: LocateReport::default(),
             missing_targets: Vec::new(),
+            search_cache: Arc::new(Mutex::new(content::SearchSnapshotCache::default())),
+            pub_index: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -369,11 +381,14 @@ impl Publication {
             epub_index: Some(index),
             loader: None,
             toc_cache: None,
+            toc_locations_cache: None,
             navigation_cache: Arc::new(Mutex::new(None)),
             overlays,
             busy: Arc::new(AtomicBool::new(false)),
             locate_report: LocateReport::default(),
             missing_targets: Vec::new(),
+            search_cache: Arc::new(Mutex::new(content::SearchSnapshotCache::default())),
+            pub_index: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -821,8 +836,6 @@ impl Publication {
             return Err(Error::format("Target part missing"));
         };
         if part >= self.parts.len() {
-            self.locate_report.missing_part += 1;
-            self.record_missing(target.clone());
             return Err(Error::argument("Target part out of range"));
         }
         let doc = self.load(part)?;
@@ -887,6 +900,11 @@ impl Publication {
         self.locate_report = LocateReport::default();
     }
 
+    /// Record an invalid-argument locate call in `total_entries`.
+    pub fn record_locate_error(&mut self) {
+        self.locate_report.total_entries += 1;
+    }
+
     /// Borrow deduplicated missing targets (`exr_publication_missing_targets`).
     pub fn missing_targets(&self) -> &[Target] {
         &self.missing_targets
@@ -895,15 +913,29 @@ impl Publication {
     /// Find the last TOC entry at or before `(part, offset)` (`exr_publication_target_at`).
     pub fn target_at(&mut self, part: usize, offset: usize) -> Option<usize> {
         let count = self.toc().len();
-        let mut best: Option<(usize, usize, usize, usize)> = None; // (part, offset, level, idx)
-        for i in 0..count {
-            let t = self.toc()[i].target.clone();
-            let level = self.toc()[i].level;
-            let Some(tp) = t.part else { continue };
-            if tp > part {
-                continue;
+        if self.toc_locations_cache.is_none() {
+            let mut resolved = Vec::with_capacity(count);
+            for i in 0..count {
+                let t = self.toc()[i].target.clone();
+                if t.part.is_none() && t.fragment.is_empty() {
+                    resolved.push(None);
+                    continue;
+                }
+                match self.locate(&t) {
+                    Ok(to) => resolved.push(t.part.map(|tp| (tp, to))),
+                    Err(_) => resolved.push(None),
+                }
             }
-            let Ok(to) = self.locate(&t) else { continue };
+            self.toc_locations_cache = Some(resolved);
+        }
+        let levels: Vec<usize> = self.toc().iter().map(|e| e.level).collect();
+        let resolved = self.toc_locations_cache.as_deref().unwrap_or_default();
+        let mut best: Option<(usize, usize, usize, usize)> = None; // (part, offset, level, idx)
+        for (i, pos) in resolved.iter().enumerate() {
+            let Some(&(tp, to)) = pos.as_ref() else {
+                continue;
+            };
+            let level = levels[i];
             if (tp, to) <= (part, offset)
                 && best.is_none_or(|(bp, bo, bl, _)| (tp, to, level) >= (bp, bo, bl))
             {
@@ -922,37 +954,7 @@ impl Publication {
         flags: u32,
         control: Option<&Control<'_>>,
     ) -> Result<Option<SearchResult>> {
-        if needle.is_empty() || needle.len() > Limits::MAX_QUERY {
-            return Err(Error::argument("Invalid search needle"));
-        }
-        if (flags & !(SEARCH_CASE_SENSITIVE | SEARCH_WHOLE_WORD)) != 0 {
-            return Err(Error::argument("Unknown search flags"));
-        }
-        let case_sensitive = (flags & SEARCH_CASE_SENSITIVE) != 0;
-        let whole_word = (flags & SEARCH_WHOLE_WORD) != 0;
-        let opts = SearchOptions {
-            case_sensitive,
-            normalize_unicode: false,
-        };
-        for p in from_part..self.parts.len() {
-            check_cancelled(control)?;
-            if !self.parts[p].linear {
-                continue;
-            }
-            let doc = self.load_with_control(p, control)?;
-            let mut start = if p == from_part { from_offset } else { 0 };
-            while let Some((s, e)) = doc.find_with_options(needle, start, opts, control)? {
-                if !whole_word || is_whole_word_match(doc.text(), s, e) {
-                    return Ok(Some(SearchResult {
-                        part: p,
-                        offset: s,
-                        length: e - s,
-                    }));
-                }
-                start = s + doc.text()[s..].chars().next().map_or(1, char::len_utf8);
-            }
-        }
-        Ok(None)
+        self.search_from(from_part, from_offset, needle, flags, control)
     }
 
     /// Enumerate all matches across linear parts (`exr_publication_search_all`).
@@ -963,13 +965,10 @@ impl Publication {
         control: Option<&Control<'_>>,
     ) -> Result<Vec<SearchResult>> {
         let mut out = Vec::new();
-        let mut part = 0usize;
-        let mut offset = 0usize;
-        while let Some(hit) = self.search(part, offset, needle, flags, control)? {
-            part = hit.part;
-            offset = hit.offset + 1;
+        self.search_all_visit(needle, flags, control, |hit| {
             out.push(hit);
-        }
+            Ok(true)
+        })?;
         Ok(out)
     }
 
@@ -981,82 +980,18 @@ impl Publication {
         end: usize,
         unit: RangeUnit,
     ) -> Result<(usize, usize)> {
-        let doc = self.load(part)?;
-        let text = doc.text();
-        if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-            return Err(Error::argument("Range must use UTF-8 boundaries"));
-        }
-        let (s, e) = (start, end);
-        match unit {
-            RangeUnit::Char => {
-                let mut rs = s;
-                let mut re = e;
-                for (gi, g) in text.grapheme_indices(true) {
-                    let ge = gi + g.len();
-                    if gi <= s && s < ge {
-                        rs = gi;
-                        if s == e {
-                            re = ge;
-                        }
-                    }
-                    if e > s && gi < e && e <= ge {
-                        re = ge;
-                    }
-                }
-                Ok((rs, re))
-            }
-            RangeUnit::Word => {
-                let mut rs = s;
-                while rs > 0 {
-                    let prev = text[..rs].chars().next_back().unwrap();
-                    if is_word_break_char(prev) {
-                        break;
-                    }
-                    rs -= prev.len_utf8();
-                }
-                let mut re = e;
-                while re < text.len() {
-                    let ch = text[re..].chars().next().unwrap();
-                    if is_word_break_char(ch) {
-                        break;
-                    }
-                    re += ch.len_utf8();
-                }
-                Ok((rs, re))
-            }
-            RangeUnit::Sentence => {
-                let mut rs = s;
-                while rs > 0 {
-                    let prev = text[..rs].chars().next_back().unwrap();
-                    if matches!(prev, '\n' | '.' | '!' | '?' | '。' | '！' | '？') {
-                        break;
-                    }
-                    rs -= prev.len_utf8();
-                }
-                let mut re = e;
-                while re < text.len() {
-                    let ch = text[re..].chars().next().unwrap();
-                    re += ch.len_utf8();
-                    if matches!(ch, '\n' | '.' | '!' | '?' | '。' | '！' | '？') {
-                        break;
-                    }
-                }
-                Ok((rs, re))
-            }
-            RangeUnit::Paragraph => {
-                let mut rs = s;
-                let mut re = e;
-                for b in doc.blocks() {
-                    if b.start <= s && s <= b.end {
-                        rs = b.start;
-                    }
-                    if b.start <= e && e <= b.end {
-                        re = b.end;
-                    }
-                }
-                Ok((rs, re))
-            }
-        }
+        let out = self.range_expand_cross(
+            TextRange {
+                start: crate::layout::TextPosition {
+                    part,
+                    offset: start,
+                },
+                end: crate::layout::TextPosition { part, offset: end },
+            },
+            unit,
+            None,
+        )?;
+        Ok((out.start.offset, out.end.offset))
     }
 
     /// Borrow EPUB 3 SMIL media overlay for `part` (`exr_publication_media_overlay`).
@@ -1126,8 +1061,7 @@ impl Publication {
         &self,
         control: Option<&Control<'_>>,
     ) -> Result<(Vec<Footnote>, Vec<FootnoteReference>)> {
-        let mut notes = Vec::new();
-        let mut by_id = HashMap::new();
+        let mut note_nodes: HashMap<(usize, String), (usize, String, bool)> = HashMap::new();
         let mut links = Vec::new();
         for (part, info) in self.parts.iter().enumerate() {
             let doc = self.load_with_control(part, control)?;
@@ -1136,39 +1070,87 @@ impl Publication {
                     check_cancelled(control)?;
                 }
                 let (start, end) = (node.start.unwrap_or(0), node.end.unwrap_or(0));
-                if node.kind == NodeKind::Note
-                    && let Some(id) = node.attribute("id")
+                let epub_type = node
+                    .attribute("http://www.idpf.org/2007/ops|type")
+                    .or_else(|| node.attribute("epub:type"))
+                    .unwrap_or("");
+                let role = node.attribute("role").unwrap_or("");
+                let tag = node
+                    .name
+                    .as_deref()
+                    .map_or("", exreader_core::document::local_name);
+                let is_note_el = node.kind == NodeKind::Note
+                    || tag.eq_ignore_ascii_case("aside")
+                    || epub_type
+                        .split_whitespace()
+                        .any(|t| matches!(t, "footnote" | "endnote" | "rearnote" | "note"))
+                    || role
+                        .split_whitespace()
+                        .any(|r| matches!(r, "doc-footnote" | "doc-endnote"));
+                if let Some(id) = node
+                    .attribute("id")
+                    .or_else(|| node.attribute("http://www.w3.org/XML/1998/namespace|id"))
+                    && !id.is_empty()
                 {
-                    by_id.entry((part, id.to_string())).or_insert(notes.len());
-                    notes.push(Footnote {
-                        id: id.to_string(),
-                        label: idx.to_string(),
-                        target_part: part,
-                        target_offset: start,
-                        text: doc.text().get(start..end).unwrap_or_default().to_string(),
-                    });
+                    let text = doc.text().get(start..end).unwrap_or_default().to_string();
+                    note_nodes
+                        .entry((part, id.to_string()))
+                        .and_modify(|e| {
+                            if is_note_el {
+                                *e = (start, text.clone(), true);
+                            }
+                        })
+                        .or_insert((start, text, is_note_el));
                 }
                 if node.kind == NodeKind::Link
                     && let Some(href) = node.attribute("href")
                     && href.contains('#')
                     && let Ok(target) = self.resolve_href(&info.path, href)
                     && let Some(dest) = target.part
+                    && !target.fragment.is_empty()
                 {
-                    links.push((part, start, end, (dest, target.fragment)));
+                    let is_noteref = epub_type.split_whitespace().any(|t| t == "noteref")
+                        || role.split_whitespace().any(|r| r == "doc-noteref");
+                    let raw_slice = doc.text().get(start..end).unwrap_or_default();
+                    let lead = raw_slice.len() - raw_slice.trim_start().len();
+                    let trimmed = raw_slice.trim();
+                    let ref_start = start + lead;
+                    let ref_end = ref_start + trimmed.len();
+                    let label = trimmed.to_string();
+                    if info.linear || is_noteref {
+                        links.push((part, ref_start, ref_end, label, (dest, target.fragment)));
+                    }
                 }
             }
         }
-        let refs = links
-            .into_iter()
-            .filter_map(|(part, start, end, dest)| {
-                Some(FootnoteReference {
-                    part,
-                    start,
-                    end,
-                    footnote: *by_id.get(&dest)?,
-                })
-            })
-            .collect();
+        let mut notes = Vec::new();
+        let mut by_id: HashMap<(usize, String), usize> = HashMap::new();
+        let mut refs = Vec::new();
+        for (part, start, end, label, dest) in links {
+            let Some((target_offset, text, is_note_el)) = note_nodes.get(&dest) else {
+                continue;
+            };
+            if !*is_note_el {
+                continue;
+            }
+            let fn_idx = *by_id.entry(dest.clone()).or_insert_with(|| {
+                let idx = notes.len();
+                notes.push(Footnote {
+                    id: dest.1.clone(),
+                    label: label.clone(),
+                    target_part: dest.0,
+                    target_offset: *target_offset,
+                    text: text.clone(),
+                });
+                idx
+            });
+            refs.push(FootnoteReference {
+                part,
+                start,
+                end,
+                footnote: fn_idx,
+            });
+        }
         Ok((notes, refs))
     }
 }
@@ -1266,22 +1248,6 @@ fn copy_subtree_input(
         copy_subtree_input(doc, ci, my_idx, out);
         c = doc.nodes()[ci].next_sibling;
     }
-}
-
-fn is_word_break_char(ch: char) -> bool {
-    ch.is_whitespace()
-        || ch.is_ascii_punctuation()
-        || matches!(ch, '。' | '，' | '、' | '！' | '？' | '；' | '：')
-}
-
-fn is_whole_word_match(text: &str, start: usize, end: usize) -> bool {
-    let before_ok = start == 0
-        || text[..start]
-            .chars()
-            .next_back()
-            .is_some_and(is_word_break_char);
-    let after_ok = end >= text.len() || text[end..].chars().next().is_some_and(is_word_break_char);
-    before_ok && after_ok
 }
 
 // ---------- Bounded chapter options/stats & Pager ----------
@@ -1776,7 +1742,7 @@ pub struct Pager {
     mode: PagingMode,
     cache_cap: usize,
     cache_budget: usize,
-    cache: Vec<(usize, Layout)>,
+    cache: Vec<(usize, Arc<Layout>)>,
     cache_stats: PagerCacheStats,
     stats: PagerStats,
     checkpoint_cap: usize,
@@ -2153,7 +2119,14 @@ impl Pager {
             if self.flow_eof {
                 return Err(Error::argument("Page index out of range"));
             }
-            let Some(candidate) = self.advance_flow(control)? else {
+            let Some(candidate) = (match self.advance_flow(control) {
+                Ok(v) => v,
+                Err(err) => {
+                    self.flow.restore_checkpoint(self.initial.clone());
+                    self.flow_eof = false;
+                    return Err(err);
+                }
+            }) else {
                 return Err(Error::argument("Page index out of range"));
             };
             let next_index = self.flow.stream_position();
@@ -2176,9 +2149,15 @@ impl Pager {
             self.cache.remove(0);
         }
         self.position_offset = sliced.pages().last().map_or(0, |p| p.end);
-        self.cache.push((page, sliced));
+        self.cache.push((page, Arc::new(sliced)));
         self.chapter_stats.page_cache_bytes = self.cached_bytes();
         Ok(&self.cache.last().unwrap().1)
+    }
+
+    /// Borrow cached page identities in LRU order, without a cache request.
+    /// An external strong reference may outlive an eviction.
+    pub fn resident_pages(&self) -> &[(usize, Arc<Layout>)] {
+        &self.cache
     }
 
     /// Number of currently cached pages (`exr_pager_cached_count`).
@@ -2458,7 +2437,7 @@ fn read_txt_projected(
 struct SessionEntry {
     part: usize,
     doc: Arc<Document>,
-    layout: Layout,
+    layout: Arc<Layout>,
     bytes: usize,
 }
 
@@ -2534,11 +2513,19 @@ impl Session {
         self.entries.push_back(SessionEntry {
             part,
             doc,
-            layout,
+            layout: Arc::new(layout),
             bytes,
         });
         let last = self.entries.back().unwrap();
         Ok((&last.doc, &last.layout))
+    }
+
+    /// Return shared views of the last successful session request, without
+    /// changing its LRU order or counting a second cache request.
+    pub fn current(&self) -> Option<(Arc<Document>, Arc<Layout>)> {
+        self.entries
+            .back()
+            .map(|e| (e.doc.clone(), e.layout.clone()))
     }
 
     /// Number of resident cached parts (`exr_session_cached`).
@@ -2626,8 +2613,15 @@ pub fn toc_pages_create(
     let content_w = (config.page.width - 2.0 * margin).max(16.0);
     let content_h = (config.page.height - 2.0 * margin).max(16.0);
     let fs = config.page.font_size;
-    let row_h = (fs * 1.45).max(fs + 4.0);
-    let title_h = fs * 1.9;
+    let (ascent_em, natural_h) =
+        font.as_deref()
+            .and_then(|f| f.metrics(0).ok())
+            .map_or((0.8_f32, fs * 1.2), |m| {
+                let nh = ((m.ascent_em + m.descent_em.abs()) * fs).max(fs * 1.05);
+                (m.ascent_em, nh)
+            });
+    let row_h = natural_h.min((fs * config.page.line_height * 0.92).max(fs * 1.05));
+    let title_h = (row_h * 1.35).max(fs * 1.5);
     let mut pages = Vec::new();
     let mut lines = Vec::new();
     let mut glyphs = Vec::new();
@@ -2650,8 +2644,9 @@ pub fn toc_pages_create(
             margin,
             y,
             content_w,
-            fs * 1.25,
+            fs * 1.1,
             title_h,
+            ascent_em,
             page_idx,
             0,
             offset_cursor,
@@ -2660,44 +2655,66 @@ pub fn toc_pages_create(
             &mut glyphs,
         );
         offset_cursor += heading.len() + 1;
-        y += title_h + 6.0;
+        y += title_h + 4.0;
         let first_e = ei;
         let p_start = offset_cursor;
-        while ei < entries.len() && y + row_h <= margin + content_h {
+        while ei < entries.len() {
             let entry = &entries[ei];
             let indent = (entry.level.saturating_sub(1) as f32 * fs).min(content_w * 0.4);
             let lbl = labels.and_then(|l| l.get(ei)).map_or("", String::as_str);
-            let row_text = if lbl.is_empty() {
-                entry.title.clone()
-            } else {
-                let dots_count = ((content_w - indent) / (fs * 0.45)).floor().max(4.0) as usize;
-                let used = entry.title.chars().count() + lbl.chars().count() + 2;
-                let dots = ".".repeat(dots_count.saturating_sub(used).max(2));
-                format!("{} {dots} {lbl}", entry.title)
-            };
-            let s0 = offset_cursor;
-            emit_simple_line(
-                &row_text,
+            let row_w = (content_w - indent).max(8.0);
+            let planned = plan_toc_entry(
+                &entry.title,
+                lbl,
                 font.as_deref(),
                 margin + indent,
-                y,
-                (content_w - indent).max(8.0),
+                margin + content_w,
+                row_w,
                 fs,
-                row_h,
-                page_idx,
-                ei + 1,
-                s0,
-                false,
-                &mut lines,
-                &mut glyphs,
             );
-            offset_cursor += row_text.len() + 1;
-            toc_row_boxes.push((page_idx, y, y + row_h, ei, s0, offset_cursor));
-            y += row_h;
+            let needed_h = planned.len() as f32 * row_h;
+            if y + needed_h > margin + content_h + 0.01 && ei > first_e {
+                break;
+            }
+            let entry_start_off = offset_cursor;
+            let entry_y0 = y;
+            for row in planned {
+                let s0 = offset_cursor;
+                let gs = glyphs.len();
+                let base_y = y + (row_h - fs) * 0.5 + ascent_em * fs;
+                let base_y = base_y.clamp(y + 1.0, y + row_h - 0.5);
+                for mut g in row.glyphs {
+                    g.start += s0;
+                    g.end += s0;
+                    g.cluster_start += s0;
+                    g.cluster_end += s0;
+                    g.baseline = base_y;
+                    g.line_height = row_h;
+                    g.page = page_idx;
+                    g.node = ei + 1;
+                    g.clip_left = margin + indent;
+                    g.clip_right = margin + content_w;
+                    glyphs.push(g);
+                }
+                let line_end = s0 + row.byte_len;
+                lines.push(Line {
+                    start: s0,
+                    end: line_end,
+                    glyph_start: gs,
+                    glyph_count: glyphs.len() - gs,
+                    y,
+                    page: page_idx,
+                    x: margin + indent,
+                    width: row_w,
+                    height: row_h,
+                });
+                offset_cursor = line_end + 1;
+                y += row_h;
+            }
+            toc_row_boxes.push((page_idx, entry_y0, y, ei, entry_start_off, offset_cursor));
             ei += 1;
         }
         if ei == first_e {
-            // Ensure progress on tiny pages.
             ei += 1;
         }
         toc_entries_meta.push((page_idx, first_e, ei - first_e));
@@ -2744,6 +2761,236 @@ pub fn toc_pages_create(
     Ok(Some(lay))
 }
 
+struct PlannedTocLine {
+    glyphs: Vec<Glyph>,
+    byte_len: usize,
+}
+
+fn shape_toc_run(text: &str, font: Option<&FontSet>, fs: f32) -> (Vec<Glyph>, f32) {
+    let mut out = Vec::new();
+    let mut width = 0.0f32;
+    if let Some(f) = font {
+        let mut opts = ShapeOptions::new(fs);
+        opts.direction = Direction::Ltr;
+        if let Ok(shaped) = f.shape_for_layout(0, text, &opts, false) {
+            for sg in shaped {
+                let ch = text[sg.start..].chars().next().unwrap_or(' ');
+                let adv = sg.advance_x.max(0.0);
+                out.push(Glyph {
+                    start: sg.start,
+                    end: sg.end,
+                    codepoint: ch as u32,
+                    glyph: sg.glyph,
+                    x: width,
+                    baseline: 0.0,
+                    advance: adv,
+                    size: fs,
+                    page: 0,
+                    node: 0,
+                    color: 0x1111_11ff,
+                    flags: GLYPH_SHAPED,
+                    clip_left: 0.0,
+                    clip_right: 0.0,
+                    line_height: fs,
+                    cluster_start: sg.start,
+                    cluster_end: sg.end,
+                    boundaries: u32::from(BOUNDARY_GRAPHEME | BOUNDARY_LINE),
+                    font_index: 0,
+                    offset_x: sg.offset_x,
+                    offset_y: sg.offset_y,
+                    bidi_level: 0,
+                });
+                width += adv;
+            }
+            return (out, width);
+        }
+    }
+    for (bi, ch) in text.char_indices() {
+        let adv = if ch.is_ascii() { fs * 0.55 } else { fs };
+        out.push(Glyph {
+            start: bi,
+            end: bi + ch.len_utf8(),
+            codepoint: ch as u32,
+            glyph: 0,
+            x: width,
+            baseline: 0.0,
+            advance: adv,
+            size: fs,
+            page: 0,
+            node: 0,
+            color: 0x1111_11ff,
+            flags: crate::text::GLYPH_MISSING,
+            clip_left: 0.0,
+            clip_right: 0.0,
+            line_height: fs,
+            cluster_start: bi,
+            cluster_end: bi + ch.len_utf8(),
+            boundaries: u32::from(BOUNDARY_GRAPHEME | BOUNDARY_LINE),
+            font_index: 0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            bidi_level: 0,
+        });
+        width += adv;
+    }
+    (out, width)
+}
+
+fn plan_toc_entry(
+    title: &str,
+    label: &str,
+    font: Option<&FontSet>,
+    left_x: f32,
+    right_x: f32,
+    row_w: f32,
+    fs: f32,
+) -> Vec<PlannedTocLine> {
+    let (title_glyphs, _) = shape_toc_run(title, font, fs);
+    // Wrap title glyphs into lines fitting `row_w`.
+    let mut lines: Vec<PlannedTocLine> = Vec::new();
+    let mut i = 0usize;
+    while i < title_glyphs.len() {
+        let line_byte_base = title_glyphs[i].start;
+        let mut pen = 0.0f32;
+        let mut end = i;
+        let mut last_break = None;
+        while end < title_glyphs.len() {
+            let adv = title_glyphs[end].advance;
+            if pen + adv > row_w && end > i {
+                break;
+            }
+            pen += adv;
+            if title_glyphs[end].codepoint == ' ' as u32 {
+                last_break = Some(end + 1);
+            }
+            end += 1;
+        }
+        if end < title_glyphs.len()
+            && let Some(brk) = last_break
+            && brk > i
+        {
+            end = brk;
+        }
+        if end == i {
+            end = i + 1;
+        }
+        let mut run = Vec::with_capacity(end - i);
+        let mut x = left_x;
+        let mut max_end = 0usize;
+        for g in &title_glyphs[i..end] {
+            let mut copy = *g;
+            copy.x = x;
+            copy.start = copy.start.saturating_sub(line_byte_base);
+            copy.end = copy.end.saturating_sub(line_byte_base);
+            copy.cluster_start = copy.cluster_start.saturating_sub(line_byte_base);
+            copy.cluster_end = copy.cluster_end.saturating_sub(line_byte_base);
+            max_end = max_end.max(copy.end);
+            x += copy.advance;
+            run.push(copy);
+        }
+        lines.push(PlannedTocLine {
+            glyphs: run,
+            byte_len: max_end.max(1),
+        });
+        i = end;
+    }
+    if lines.is_empty() {
+        lines.push(PlannedTocLine {
+            glyphs: Vec::new(),
+            byte_len: 1,
+        });
+    }
+    if label.is_empty() {
+        return lines;
+    }
+
+    let (lbl_glyphs, lbl_w) = shape_toc_run(label, font, fs);
+    let (dot_sample, dot_w) = shape_toc_run(".", font, fs);
+    let dot_template = dot_sample.first().copied().unwrap_or(Glyph {
+        start: 0,
+        end: 1,
+        codepoint: '.' as u32,
+        glyph: 0,
+        x: 0.0,
+        baseline: 0.0,
+        advance: fs * 0.3,
+        size: fs,
+        page: 0,
+        node: 0,
+        color: 0x1111_11ff,
+        flags: 0,
+        clip_left: 0.0,
+        clip_right: 0.0,
+        line_height: fs,
+        cluster_start: 0,
+        cluster_end: 1,
+        boundaries: u32::from(BOUNDARY_GRAPHEME | BOUNDARY_LINE),
+        font_index: 0,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        bidi_level: 0,
+    });
+    let dot_step = dot_w.max(fs * 0.25);
+    let pad = (fs * 0.25).max(2.0);
+    let label_x = (right_x - lbl_w).max(left_x);
+
+    let last_end_x = lines
+        .last()
+        .and_then(|l| l.glyphs.last())
+        .map_or(left_x, |g| g.x + g.advance);
+    let avail = label_x - last_end_x - 2.0 * pad;
+    let dots_fit = (avail / dot_step).floor();
+    let target_line = if dots_fit >= 3.0 {
+        lines.last_mut().unwrap()
+    } else {
+        lines.push(PlannedTocLine {
+            glyphs: Vec::new(),
+            byte_len: 1,
+        });
+        lines.last_mut().unwrap()
+    };
+
+    let line_left = target_line
+        .glyphs
+        .last()
+        .map_or(left_x, |g| g.x + g.advance + pad);
+    let dot_space = (label_x - pad - line_left).max(0.0);
+    let dot_count = (dot_space / dot_step).floor().max(0.0) as usize;
+    let dot_count = if dot_count >= 3 {
+        dot_count
+    } else if label_x - left_x >= 3.0 * dot_step {
+        3
+    } else {
+        0
+    };
+    let dot_start_x = (label_x - pad - (dot_count as f32) * dot_step).max(line_left);
+    let base_off = target_line.byte_len;
+    for k in 0..dot_count {
+        let mut dg = dot_template;
+        dg.x = dot_start_x + (k as f32) * dot_step;
+        dg.advance = dot_step;
+        dg.flags |= crate::text::GLYPH_GENERATED;
+        dg.start = base_off;
+        dg.end = base_off;
+        dg.cluster_start = base_off;
+        dg.cluster_end = base_off;
+        target_line.glyphs.push(dg);
+    }
+    let mut lx = label_x;
+    for g in lbl_glyphs {
+        let mut copy = g;
+        copy.x = lx;
+        copy.start += base_off;
+        copy.end += base_off;
+        copy.cluster_start += base_off;
+        copy.cluster_end += base_off;
+        lx += copy.advance;
+        target_line.glyphs.push(copy);
+    }
+    target_line.byte_len = base_off + label.len().max(1);
+    lines
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_simple_line(
     text: &str,
@@ -2753,6 +3000,7 @@ fn emit_simple_line(
     width: f32,
     font_size: f32,
     line_h: f32,
+    ascent_em: f32,
     page: usize,
     node: usize,
     base_offset: usize,
@@ -2761,7 +3009,8 @@ fn emit_simple_line(
     glyphs: &mut Vec<Glyph>,
 ) {
     let gs = glyphs.len();
-    let base_y = y + (line_h - font_size) * 0.5 + font_size * 0.8;
+    let base_y =
+        (y + (line_h - font_size) * 0.5 + ascent_em * font_size).clamp(y + 1.0, y + line_h - 0.5);
     let mut pen = x;
     let mut flags = if bold { crate::text::GLYPH_BOLD } else { 0 };
     if let Some(f) = font {

@@ -480,6 +480,9 @@ mod enabled {
 
             let result = self.read_inner(first_frame, frames, output, control);
             if result.is_err() {
+                // A cancelled or failed read must not satisfy the next request
+                // from PCM left over by the interrupted operation.
+                self.cache_frame = None;
                 output[..required].fill(0.0);
             }
             result

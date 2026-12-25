@@ -18,7 +18,7 @@ impl Handle for exr_hyphenation {
     type Data = Snapshot;
 }
 pub(crate) struct Dictionary {
-    pub(crate) dictionary: Hyphenator,
+    pub(crate) dictionary: Arc<Hyphenator>,
     active: Arc<AtomicPtr<exr_control>>,
 }
 impl Handle for exr_hyphenator {
@@ -40,7 +40,7 @@ impl Dictionary {
 }
 fn native(dictionary: Hyphenator) -> *mut exr_hyphenator {
     give(Dictionary {
-        dictionary,
+        dictionary: Arc::new(dictionary),
         active: Default::default(),
     })
 }
@@ -282,7 +282,10 @@ pub unsafe extern "C" fn exr_hyphenator_create(
                 );
                 provider_status(code, &e)
             }));
-            *p = give(Dictionary { dictionary, active });
+            *p = give(Dictionary {
+                dictionary: Arc::new(dictionary),
+                active,
+            });
             Ok(())
         })
     }
@@ -328,7 +331,10 @@ pub unsafe extern "C" fn exr_hyphenator_create_discretionary(
                 provider_status(code, &e)?;
                 Ok(state.items)
             }));
-            *p = give(Dictionary { dictionary, active });
+            *p = give(Dictionary {
+                dictionary: Arc::new(dictionary),
+                active,
+            });
             Ok(())
         })
     }

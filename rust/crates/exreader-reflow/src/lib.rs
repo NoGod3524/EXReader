@@ -48,9 +48,10 @@ pub use layout::{
     ReaderStyle, TextPosition, ViewportSource, reader_style_config, validate_config,
 };
 pub use pager::{
-    ChapterOptions, ChapterStats, Footnote, FootnoteReference, LocateReport, Pager,
-    PagerCacheStats, PagerStats, Part, PartLoadFn, PartRendition, Publication, RangeUnit,
-    SEARCH_CASE_SENSITIVE, SEARCH_WHOLE_WORD, SPREAD_SINGLE, SearchResult, Session, Spread,
+    ChapterOptions, ChapterStats, ContentAnchor, ContentEndpoint, Footnote, FootnoteReference,
+    INDEX_IGNORE_DIACRITICS, IndexCursor, IndexStats, LocateReport, Pager, PagerCacheStats,
+    PagerStats, Part, PartLoadFn, PartRendition, Publication, RangeUnit, SEARCH_CASE_SENSITIVE,
+    SEARCH_WHOLE_WORD, SPREAD_SINGLE, SearchResult, Session, Spread, TextRange, TextRangeMatch,
     TocPageOptions, toc_pages_create, toc_pages_entries, toc_pages_entry_at,
     toc_pages_entry_for_offset, toc_pages_label,
 };

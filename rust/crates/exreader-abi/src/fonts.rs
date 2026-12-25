@@ -8,8 +8,9 @@ use exreader_core::{
 };
 use exreader_reflow::{graphics::PathSegment, text::*};
 use std::ffi::{c_char, c_int, c_uchar, c_uint};
+use std::sync::Arc;
 impl Handle for exr_font {
-    type Data = FontSet;
+    type Data = Arc<FontSet>;
 }
 impl Handle for exr_bidi {
     type Data = (BidiAnalysis, Vec<exr_bidi_scalar>);
@@ -96,7 +97,7 @@ pub unsafe extern "C" fn exr_font_create(
     unsafe {
         status(error, || {
             let out = output(out)?;
-            *out = give(FontSet::create(&font_inputs(inputs, count)?)?);
+            *out = give(Arc::new(FontSet::create(&font_inputs(inputs, count)?)?));
             Ok(())
         })
     }
@@ -116,7 +117,9 @@ pub unsafe extern "C" fn exr_font_create_glyphs(
     unsafe {
         status(error, || {
             let out = output(out)?;
-            *out = give(FontSet::create_glyphs(&font_inputs(inputs, count)?)?);
+            *out = give(Arc::new(FontSet::create_glyphs(&font_inputs(
+                inputs, count,
+            )?)?));
             Ok(())
         })
     }
@@ -146,10 +149,10 @@ pub unsafe extern "C" fn exr_font_create_variable(
                     value: x.value,
                 })
                 .collect::<Vec<_>>();
-            *out = give(FontSet::create_variable(
+            *out = give(Arc::new(FontSet::create_variable(
                 &font_inputs(inputs, count)?,
                 &coords,
-            )?);
+            )?));
             Ok(())
         })
     }
@@ -168,7 +171,7 @@ pub unsafe extern "C" fn exr_font_open(
     unsafe {
         status(error, || {
             let out = output(out)?;
-            *out = give(FontSet::open(string(path)?)?);
+            *out = give(Arc::new(FontSet::open(string(path)?)?));
             Ok(())
         })
     }
@@ -315,12 +318,31 @@ pub unsafe extern "C" fn exr_font_color_info_get(
     // SAFETY: the host supplies live inputs and disjoint writable result slots.
     unsafe {
         status(error, || {
-            let out = sized_output(out)?;
+            if out.is_null() || !out.is_aligned() {
+                return Err(Error::argument("Invalid output pointer"));
+            }
+            let declared = *input(out.cast::<usize>())?;
+            let min_size = size_of::<exr_font_color_info>();
+            if declared < min_size || declared > 4096 {
+                return Err(Error::argument("Unexpected output struct_size"));
+            }
+            if declared > min_size
+                && slice(out.cast::<u8>().add(min_size), declared - min_size, 4096)?
+                    .iter()
+                    .any(|&b| b != 0)
+            {
+                return Err(Error::argument("Unsupported nonzero structure extension"));
+            }
+            out.write(exr_font_color_info {
+                struct_size: min_size,
+                ..Default::default()
+            });
+            let out_ref = &mut *out;
             let x = controlled(control, |c| {
                 get(font)?.color_info_with_control(font_index, glyph, c)
             })?;
-            *out = exr_font_color_info {
-                struct_size: size_of::<exr_font_color_info>(),
+            *out_ref = exr_font_color_info {
+                struct_size: min_size,
                 kind: x.kind as u32,
                 variable: x.variable.into(),
                 has_clip_box: x.clip_box.is_some().into(),
@@ -1063,7 +1085,7 @@ pub unsafe extern "C" fn exr_font_manager_create_font(
             if !faces.is_null() {
                 set(faces, owned_slice(map));
             }
-            *p = give(font);
+            *p = give(Arc::new(font));
             Ok(())
         })
     }

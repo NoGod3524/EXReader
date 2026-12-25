@@ -1,6 +1,6 @@
 # Native C ABI
 
-The native Rust library exports **280 of 532** public SDK functions. It supports structured documents, conversion, TXT streams, 7Z, OPDS, dictionaries, fixed-page providers, PDF, canvas drawing, fonts, shaping, hyphenation and [editable DOCX](edit-abi.md). Use the original C headers with the Rust static or shared library.
+The native Rust library exports **532 of 532** public SDK functions across all public headers, including structured documents, conversion, TXT streams, 7Z, OPDS, dictionaries, fixed-page providers, PDF, canvas drawing, fonts, shaping, hyphenation, layout, rendering, [editable DOCX](edit-abi.md), [editable reflow](reflow.md), and [audio, SQLite library and text index](library-audio-abi.md). Use the original C headers with the Rust static or shared library.
 
 `exr_fixed_open` opens a PDF, CBZ, PPT or PPTX by path. For owned input, call `exr_fixed_open_memory` with the appropriate format. A PDF range reader can use `exr_fixed_open_source` with a cache budget and chunk size. Keep the callback and context alive until `exr_fixed_free`. The reader requests the page directory and content as needed. Authentication and some document-wide operations can require the complete file. The [Rust PDF API](pdf.md) describes the corresponding reader.
 
@@ -15,13 +15,13 @@ cargo clippy --locked -p exreader-abi --all-targets -- -D warnings
 python -B crates/exreader-abi/tools/verify.py
 ```
 
-Include the original headers from the repository's `include/` directory. The shared build produces `target/debug/exreader_abi.dll` and its import library `exreader_abi.dll.lib`. Link that import library and load the matching DLL at runtime. For a static build, define `EXR_STATIC` and link `exreader_abi.lib` with the Rust target's native system dependencies. The tested MSVC link adds `userenv.lib ws2_32.lib bcrypt.lib ntdll.lib advapi32.lib shell32.lib`. Each host must use one implementation for the lifetime of its objects.
+Include the original headers from the repository's `include/` directory. The shared build produces `target/debug/exreader_abi.dll` and its import library `exreader_abi.dll.lib`. Link that import library and load the matching DLL at runtime. For a static build, define `EXR_STATIC` and link `exreader_abi.lib` with the Rust target's native system dependencies. The tested MSVC link adds `userenv.lib ws2_32.lib bcrypt.lib ntdll.lib advapi32.lib shell32.lib winmm.lib`. Each host must use one implementation for the lifetime of its objects.
 
 ## Export inventory
 
 | Header in `include/exr/` | Rust exports | SDK declarations |
 | --- | ---: | ---: |
-| `audio.h` | 0 | 76 |
+| `audio.h` | 76 | 76 |
 | `base.h` | 8 | 8 |
 | `core.h` | 0 | 0 |
 | `dictionary.h` | 6 | 6 |
@@ -30,19 +30,19 @@ Include the original headers from the repository's `include/` directory. The sha
 | `font_manager.h` | 12 | 12 |
 | `formats.h` | 29 | 29 |
 | `graphics.h` | 25 | 25 |
-| `layout.h` | 0 | 107 |
-| `library.h` | 0 | 50 |
+| `layout.h` | 107 | 107 |
+| `library.h` | 50 | 50 |
 | `opds.h` | 5 | 5 |
 | `pdf.h` | 22 | 22 |
 | `pdf_edit.h` | 20 | 20 |
-| `reflow.h` | 0 | 5 |
-| `render.h` | 0 | 5 |
+| `reflow.h` | 5 | 5 |
+| `render.h` | 5 | 5 |
 | `text.h` | 38 | 38 |
-| `textindex.h` | 0 | 9 |
+| `textindex.h` | 9 | 9 |
 | `version.h` | 0 | 0 |
-| **Total** | **280** | **532** |
+| **Total** | **532** | **532** |
 
-The other 252 functions have declaration-only contracts. The export check compares the DLL symbol table with the functions in registered Rust modules. It fails for a missing, unexpected or undeclared SDK export.
+All 532 declared SDK functions are exported in `exreader_abi.dll`. The export check compares the DLL symbol table with the functions in registered Rust modules and fails for any missing, unexpected, or undeclared SDK export. See [library-audio-abi.md](library-audio-abi.md) for verification details on the 135 audio, SQLite library, and text index exports.
 
 ## Lifetime and callback rules
 

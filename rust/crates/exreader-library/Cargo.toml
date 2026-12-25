@@ -16,7 +16,7 @@ exreader-core.workspace = true
 exreader-pdf.workspace = true
 exreader-formats.workspace = true
 exreader-fixed.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["blob"] }
 serde.workspace = true
 
 [dev-dependencies]

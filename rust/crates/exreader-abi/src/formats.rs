@@ -51,7 +51,7 @@ pub(crate) fn owned_metadata(items: &[MetadataEntry]) -> *mut exr_metadata_entry
 
 /// A source is confined to a synchronous scan or a serialized SDK handle.
 /// Neither TXT nor 7Z starts workers or exposes the underlying Arc to callers.
-struct Source(exr_source);
+pub(crate) struct Source(exr_source);
 // SAFETY: read_at and control targets remain valid on each host calling thread
 // under the serialized source contract. This type never releases the context.
 unsafe impl Send for Source {}
@@ -84,7 +84,7 @@ impl ByteSource for Source {
         Ok(n)
     }
 }
-unsafe fn source_input(p: *const exr_source) -> Result<Source> {
+pub(crate) unsafe fn source_input(p: *const exr_source) -> Result<Source> {
     // SAFETY: host keeps context live throughout the operation or cursor lifetime.
     let s = unsafe { *input(p)? };
     if s.read_at.is_none() {

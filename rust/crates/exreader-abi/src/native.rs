@@ -124,7 +124,7 @@ enum Input<'a> {
     Memory(exr_format, &'a [u8]),
     Source(exr_byte_source),
 }
-unsafe fn options(p: *const exr_fixed_open_options) -> Result<exr_fixed_open_options> {
+pub(crate) unsafe fn options(p: *const exr_fixed_open_options) -> Result<exr_fixed_open_options> {
     if p.is_null() {
         return Ok(Default::default());
     }
@@ -149,7 +149,7 @@ unsafe fn options(p: *const exr_fixed_open_options) -> Result<exr_fixed_open_opt
         Ok(opts)
     }
 }
-unsafe fn pdf_options(o: &exr_fixed_open_options) -> Result<PdfOpenOptions> {
+pub(crate) unsafe fn pdf_options(o: &exr_fixed_open_options) -> Result<PdfOpenOptions> {
     // SAFETY: passwords and host font handles are borrowed during open only.
     unsafe {
         let mut opts = PdfOpenOptions::default();
@@ -238,7 +238,7 @@ unsafe fn open(
         })
     }
 }
-fn security_info(s: PdfSecurityInfo) -> exr_pdf_security_info {
+pub(crate) fn security_info(s: PdfSecurityInfo) -> exr_pdf_security_info {
     exr_pdf_security_info {
         struct_size: size_of::<exr_pdf_security_info>(),
         encrypted: s.encrypted.into(),

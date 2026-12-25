@@ -78,7 +78,8 @@ impl<'a> BmffReader<'a> {
             }
             done += got;
         }
-        Ok(())
+        // A short-read callback can request cancellation on the last chunk.
+        check_cancelled(self.control)
     }
 
     pub(crate) fn box_at(&mut self, at: u64, end: u64) -> Result<BmffBox> {
