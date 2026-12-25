@@ -155,6 +155,29 @@ foreach ($entry in $files) {
     }
 }
 
+# Inspect the same bytes being packaged. ASCII preserves the drive prefix in
+# UTF-8 and all NULs in UTF-16LE, even at odd offsets in a PE section. Match
+# only drive-rooted profile paths, not URLs, compiler include dirs or test paths.
+$profileMarker = [regex]::new(
+    '(?:(?<=[A-Za-z]):[\\/]+Users[\\/]|(?<=[A-Za-z]\x00):\x00(?:[\\/]\x00)+U\x00s\x00e\x00r\x00s\x00[\\/]\x00)',
+    [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'
+)
+$wideUsers = [Text.Encoding]::ASCII.GetString([Text.Encoding]::Unicode.GetBytes('Users'))
+function Copy-CheckedReaderBinary([IO.Stream]$SourceStream, [IO.Stream]$Destination, [string]$RelativeName) {
+    $buffer = [byte[]]::new(512KB)
+    $tail = ''
+    while (($read = $SourceStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        $block = $tail + [Text.Encoding]::ASCII.GetString($buffer, 0, $read)
+        if (($block.IndexOf('Users', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+             $block.IndexOf($wideUsers, [StringComparison]::OrdinalIgnoreCase) -ge 0) -and
+            $profileMarker.IsMatch($block)) {
+            throw "Shipped binary contains a Windows user profile path: $RelativeName"
+        }
+        $tail = $block.Substring([Math]::Max(0, $block.Length - 128))
+        $Destination.Write($buffer, 0, $read)
+    }
+}
+
 $extraFiles = [System.Collections.Generic.List[string]]::new()
 foreach ($item in Get-ChildItem -LiteralPath $binFull -Recurse -File -Force) {
     $relative = $item.FullName.Substring($rootPrefix.Length) -replace '\\', '/'
@@ -189,7 +212,11 @@ try {
             $input = [IO.File]::OpenRead($entry.Source)
             $output = $zipEntry.Open()
             try {
-                $input.CopyTo($output)
+                if ($entry.Relative -in @('EXReader.exe', 'libexreader.dll')) {
+                    Copy-CheckedReaderBinary $input $output $entry.Relative
+                } else {
+                    $input.CopyTo($output)
+                }
             } finally {
                 $output.Dispose()
                 $input.Dispose()
