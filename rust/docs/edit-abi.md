@@ -19,6 +19,26 @@ Serialize access to each document. A seed is deep-copied. Block IDs survive unre
 
 A transaction belongs to one document. A failed command latches its first error, including invalid wire arguments. A failed commit rolls the group back. Commit and rollback consume their handles. Freeing the document also releases an open transaction. Release successful DOCX and header/footer output buffers with `exr_free`. The model can open an empty document for editing. The reading API still requires displayable content.
 
+## Extended SDK client
+
+[sdk_extended.cpp](../crates/exreader-abi/tests/sdk_extended.cpp) uses only the public headers and links with either the C SDK or the Rust ABI. It takes the `tests/fixtures` directory and an existing writable directory. The same source and assertions run against both engines.
+
+| Area | Behavior checked |
+| --- | --- |
+| `docx_read` | Input destroyed after the call, agreement with the path reader, unchanged OPC parts after an unedited save, cleared outputs for missing, truncated and foreign input, undo depth zero |
+| `insert_run` | Required and foreign transactions, properties, table cells, aliased text, one undo entry, latched failure and rollback |
+| Footnotes | Count, order, renumbering, run splits, aliased input, cell references, UTF-8 and offset errors, saved references, relationship and content type |
+| Tables | Cell text, width, all border styles, deletion, protected cells, exact undo and redo, saved XML |
+| Images | PNG and JPEG payloads, EMU sizes, position after edits, stale and foreign views, deletion by view, run and paragraph, pruned media |
+| Publication `_ex` openers | EPUB, FB2 and MOBI without protection, with a missing, empty or unused passphrase. UTF-8 paths, short reads, source release after the last document, no release on failure |
+| `publication_index_info` | Fresh, partial, complete, reloaded and stale-revision states, memory limits and cleared errors |
+
+Every rejected edit is compared with a snapshot of the whole model, including IDs and original XML. Protected publications are outside the scope of this client.
+
+`disk_bytes` depends on the engine. The C index stores the text and inverted posting blocks. The Rust index stores the text with a character filter for each part, and scans the text for each query. The client requires the spilled text to be covered by `disk_bytes` and does not compare the byte count between engines.
+
+`tools/verify.py consumers` compiles and runs this client with the other SDK consumers.
+
 ## Reproduce
 
 From the repository root in an x64 MSVC developer PowerShell session, use the Rust SDK and run the original consumer suites.
@@ -38,12 +58,15 @@ Push-Location rust/target/debug
 cl /nologo /std:c11 /utf-8 /MD /I"$root/include" "$root/tests/test_docx_edit.c" $lib psapi.lib
 cl /nologo /std:c11 /utf-8 /MD /I"$root/include" "$root/tests/test_table_history_l03.c" $lib
 cl /nologo /std:c++17 /utf-8 /EHsc /MD /I"$root/include" "$root/rust/crates/exreader-abi/tests/edit_consumer.cpp" $lib
+cl /nologo /std:c++17 /utf-8 /EHsc /MD /I"$root/include" "$root/rust/crates/exreader-abi/tests/sdk_extended.cpp" $lib
 foreach ($case in 'insert','split','para-props','run-props','delete','transaction','rollback','history','preservation','boundaries','mixed','benchmark') {
     ./test_docx_edit.exe $case
     if ($LASTEXITCODE) { throw $case }
 }
 ./test_table_history_l03.exe
 ./edit_consumer.exe edit-roundtrip.docx
+./sdk_extended.exe "$root/tests/fixtures" .
+if ($LASTEXITCODE) { throw 'sdk_extended' }
 Pop-Location
 
 foreach ($case in 'roundtrip','parts','unknown','sections','properties','edits','split','namespaces','section-scope','section-edits','section-boundaries','new','errors') {

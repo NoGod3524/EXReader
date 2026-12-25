@@ -237,6 +237,7 @@ def consumers():
                (TESTS / "txt_anchor_resolve/check.c", [()]),
                (CRATE / "tests/engine.cpp", [(FIX,)]),
                (CRATE / "tests/edit_consumer.cpp", [(OUT / "edit.docx",)]),
+               (CRATE / "tests/sdk_extended.cpp", [(FIX, OUT)]),
                (CRATE / "tests/consumer.cpp", [(FIX, TESTS / "cfi-vectors.tsv")])]
     failures = []
     imports = set()
