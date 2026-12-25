@@ -232,6 +232,8 @@ pub struct ComputedStyle {
     pub background: u32,
     /// Unitless line-height multiplier.
     pub line_height: f32,
+    /// Inherited computed absolute CSS length, before dividing by the local font size.
+    pub absolute_leading: Option<f32>,
     /// Horizontal text alignment.
     pub text_align: TextAlign,
     /// First-line indent in pixels.
@@ -330,6 +332,7 @@ impl ComputedStyle {
             color: 0x0000_00ff,
             background: 0,
             line_height,
+            absolute_leading: None,
             text_align: TextAlign::Start,
             text_indent: 0.0,
             text_indent_declared: false,
@@ -384,6 +387,7 @@ impl ComputedStyle {
             color: parent.color,
             background: 0,
             line_height: parent.line_height,
+            absolute_leading: parent.absolute_leading,
             text_align: parent.text_align,
             text_indent: parent.text_indent,
             text_indent_declared: parent.text_indent_declared,
@@ -740,6 +744,9 @@ impl StyleSheet {
                         root_fs,
                     );
                 }
+            }
+            if let Some(length) = st.absolute_leading {
+                st.line_height = length / st.font_size.max(1.);
             }
             // Decorations are painted by the ancestor that establishes
             // them. Descendant "none" removes only local decorations.
@@ -1607,6 +1614,11 @@ fn apply_declaration(
             };
             if let Some(value) = leading.filter(|v| v.is_finite() && *v >= 0.0) {
                 st.line_height = value;
+                st.absolute_leading = if low == "normal" || low.parse::<f32>().is_ok() {
+                    None
+                } else {
+                    Some(value * st.font_size)
+                };
             }
         }
         "text-align" => match low.as_str() {

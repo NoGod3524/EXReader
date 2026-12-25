@@ -2018,7 +2018,9 @@ impl Document {
                         Err(err)
                             if matches!(
                                 err.status,
-                                crate::error::Status::Cancelled | crate::error::Status::Io
+                                crate::error::Status::Cancelled
+                                    | crate::error::Status::Io
+                                    | crate::error::Status::Limit
                             ) =>
                         {
                             return Err(err);
@@ -2036,7 +2038,9 @@ impl Document {
                 Err(err)
                     if matches!(
                         err.status,
-                        crate::error::Status::Cancelled | crate::error::Status::Io
+                        crate::error::Status::Cancelled
+                            | crate::error::Status::Io
+                            | crate::error::Status::Limit
                     ) =>
                 {
                     return Err(err);

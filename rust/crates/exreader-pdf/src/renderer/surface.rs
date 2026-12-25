@@ -261,6 +261,17 @@ pub trait PdfDevice {
         style: &PdfPathStyle,
         inks: Option<([f64; 4], [f64; 4])>,
     ) -> Result<()>;
+    /// Paint an embedded glyph. Vector consumers retain the unsnapped pen.
+    fn embedded_glyph(
+        &mut self,
+        path: &BezPath,
+        matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+        _simple: bool,
+    ) -> Result<()> {
+        self.path(path, matrix, style, inks)
+    }
     /// Paint a substituted text outline. Display devices may adjust coverage
     /// for opaque text while vector devices retain geometric outlines.
     fn substitute_glyph(
@@ -963,14 +974,8 @@ fn sample_layer(
     if let Some(l) = layer
         && let Some(m) = l.mask.as_deref()
     {
-        let ([r, g, b, _], a, nested) = sample_layer(&m.bitmap, Some(m), None, m.interpolate, u, v);
-        mask = a
-            * nested
-            * if l.mask_mode == MASK_GRAY {
-                (r * 77.0 + g * 150.0 + b * 29.0) / 256.0
-            } else {
-                1.0
-            };
+        let ([gray, ..], a, nested) = sample_layer(&m.bitmap, Some(m), None, m.interpolate, u, v);
+        mask = a * nested * if l.mask_mode == MASK_GRAY { gray } else { 1.0 };
         if let Some(matte) = l.matte
             && mask > 0.0
         {
@@ -1011,6 +1016,7 @@ fn display_coverage(color: u32, coverage: u8) -> u8 {
 pub struct PdfCanvas<'a> {
     pub(crate) tile_origin: Option<(u32, u32)>,
     display_text: bool,
+    geometric_glyph: bool,
     opaque_background: bool,
     bitmap: Bitmap,
     state: State,
@@ -1056,6 +1062,7 @@ impl<'a> PdfCanvas<'a> {
         Ok(Self {
             tile_origin: None,
             display_text: false,
+            geometric_glyph: false,
             opaque_background: config.background & 255 == 255,
             bitmap: Bitmap::filled(config.width, config.height, format, config.background)?,
             state: State::default(),
@@ -1404,36 +1411,44 @@ impl<'a> PdfCanvas<'a> {
             for y in r.rows() {
                 c.check()?;
                 for x in r.columns() {
-                    let mut count = 0;
-                    let mut u = 0.0;
-                    let mut v = 0.0;
+                    // Accumulate premultiplied samples, including masks, before
+                    // converting the resulting source color to the group space.
+                    let mut color = [0.0; 4];
+                    let mut opacity = 0.0;
+                    let mut shape = 0.0;
                     for (dx, dy) in SAMPLES {
-                        let (a, b) = apply_matrix(inv, f64::from(x) + dx, f64::from(y) + dy);
-                        if (0.0..1.0).contains(&a) && (0.0..1.0).contains(&b) {
-                            count += 1;
-                            u += a;
-                            v += b;
+                        let (u, v) = apply_matrix(inv, f64::from(x) + dx, f64::from(y) + dy);
+                        if !(u.is_finite() && v.is_finite()) {
+                            return Err(Error::limit("Affine image sample exceeds precision"));
                         }
-                    }
-                    if count == 0 {
-                        continue;
-                    }
-                    let n = f64::from(count);
-                    let (color, intrinsic, mask) =
-                        sample_layer(src, layer, inks, interpolate, u / n, v / n);
-                    let f = n * 0.25;
-                    let shape =
-                        f * if flags & ALPHA_IMAGE_SHAPE != 0 {
+                        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                            continue;
+                        }
+                        let (sample, intrinsic, mask) =
+                            sample_layer(src, layer, inks, interpolate, u, v);
+                        let weight = intrinsic * mask;
+                        for (sum, component) in color.iter_mut().zip(sample) {
+                            *sum += component * weight;
+                        }
+                        opacity += weight;
+                        let mut area = if flags & ALPHA_IMAGE_SHAPE != 0 {
                             intrinsic
                         } else {
                             1.0
-                        } * if layer.is_some_and(|l| l.mask_mode == MASK_ALPHA)
+                        };
+                        if layer.is_some_and(|l| l.mask_mode == MASK_ALPHA)
                             || flags & ALPHA_CONSTANT_SHAPE != 0
                         {
-                            mask
-                        } else {
-                            1.0
-                        };
+                            area *= mask;
+                        }
+                        shape += area;
+                    }
+                    if shape == 0.0 {
+                        continue;
+                    }
+                    if opacity > 0.0 {
+                        color = color.map(|v| v / opacity);
+                    }
                     let p = Element {
                         color: convert_space(
                             color,
@@ -1444,8 +1459,8 @@ impl<'a> PdfCanvas<'a> {
                             },
                             space,
                         ),
-                        alpha: f * intrinsic * mask,
-                        shape,
+                        alpha: opacity * 0.25,
+                        shape: shape * 0.25,
                     };
                     c.put(x, y, p, alpha, c.state.blend);
                 }
@@ -1456,6 +1471,38 @@ impl<'a> PdfCanvas<'a> {
 }
 
 impl PdfDevice for PdfCanvas<'_> {
+    fn embedded_glyph(
+        &mut self,
+        path: &BezPath,
+        mut matrix: [f64; 6],
+        style: &PdfPathStyle,
+        inks: Option<([f64; 4], [f64; 4])>,
+        simple: bool,
+    ) -> Result<()> {
+        let [a, b, c, d, ..] = matrix;
+        if self.tile_origin.is_none()
+            || b != 0.
+            || c != 0.
+            || !(0.001..=0.016).contains(&a)
+            || !(0.001..=0.016).contains(&-d)
+            || style.flags != DRAW_FILL
+            || style.fill & 255 != 255
+            || inks.is_some()
+            || self.state.blend != PdfBlendMode::Normal
+        {
+            return self.path(path, matrix, style, inks);
+        }
+        if simple {
+            for pos in &mut matrix[4..] {
+                *pos = (*pos * 4. + 0.5).floor() * 0.25;
+            }
+        }
+        self.geometric_glyph = true;
+        let result = self.path(path, matrix, style, inks);
+        self.geometric_glyph = false;
+        result
+    }
+
     fn substitute_glyph(
         &mut self,
         path: &BezPath,
@@ -1781,7 +1828,13 @@ impl PdfDevice for PdfCanvas<'_> {
                 return Err(Error::limit("Compound path exceeds mask budget"));
             }
             let mut fill = (style.flags & DRAW_FILL != 0)
-                .then(|| raster::fill(r, path, matrix, style.rule))
+                .then(|| {
+                    if c.geometric_glyph {
+                        raster::scanlines(r, path, matrix, style.rule)
+                    } else {
+                        raster::fill(r, path, matrix, style.rule)
+                    }
+                })
                 .transpose()?;
             if c.display_text
                 && let Some(mask) = &mut fill

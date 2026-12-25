@@ -114,11 +114,11 @@ The test driver redirects imports and fixture URLs in temporary copies under `ta
 
 With Node.js 24.19.0, both production builds passed the direct, Worker and pool smoke tests, the original streaming suite, all 16 semantic checks and all 29 independent reader cases. These include calibrated gray and default ICC spaces, invalid scan padding, reduced one-bit previews, partial Flate rows and columns, and large-image tile limits.
 
-| Build | Wasm bytes | gzip level 9 | Brotli |
-| --- | ---: | ---: | ---: |
-| wasm-bindgen 0.2.130 | 5,689,163 | 2,341,426 | 1,853,193 |
-| With Binaryen 123.0.0 `-Oz` | 5,227,364 | 2,404,375 | 1,908,821 |
+| Build | Wasm bytes | gzip level 9 | Brotli | npm archive |
+| --- | ---: | ---: | ---: | ---: |
+| wasm-bindgen 0.2.130 | 5,690,207 | 2,341,898 | 1,852,887 | 2,362,979 |
+| With Binaryen 123.0.0 `-Oz` | 5,228,307 | 2,404,873 | 1,909,454 | 2,424,311 |
 
-The extra pass reduces the raw module but increases both compressed sizes. It remains optional. The local npm archive with that pass contained 13 files and measured 2,423,725 bytes. Its unpacked SDK passed the Node smoke test.
+The extra pass reduces the raw module but increases both compressed sizes. It remains optional. Each local npm archive contained 13 files. Both unpacked SDKs passed the Node smoke test.
 
 The original `reader` script stops at its 2.35 MiB raw limit. Both builds also exceed the 1 MiB Brotli limit. The module retains the synchronous in-memory API, including rendering, text extraction and font resolution, without sidecar downloads.

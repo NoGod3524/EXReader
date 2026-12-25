@@ -382,7 +382,9 @@ pub(crate) fn decode_mobi_title(raw: &[u8], encoding: u32) -> Result<String> {
     Ok(title)
 }
 
-pub(crate) fn strip_trailer(mut record: &[u8], flags: u32) -> Result<&[u8]> {
+/// Remove the optional MOBI extra-data entries and multibyte overlap
+/// before passing an individual record to a text decoder.
+pub fn strip_trailer(mut record: &[u8], flags: u32) -> Result<&[u8]> {
     let mut entries = flags >> 1;
     while entries != 0 {
         if (entries & 1) != 0 {

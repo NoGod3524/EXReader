@@ -173,7 +173,7 @@ pub struct PdfOpenOptions {
     pub interpreter_settings: Option<InterpreterSettings>,
 }
 
-/// Opened PDF document backed by pure-Rust `hayro` 0.10 and `lopdf` 0.48.
+/// Opened PDF document using `hayro-syntax`, `hayro-interpret` and `lopdf`.
 pub struct PdfDocument {
     title: String,
     pdf: Pdf,

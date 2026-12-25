@@ -57,9 +57,10 @@ def verify_clients(sdk, scratch):
     for source, program in [(sdk / "examples/client", "reader"),
                             (ROOT / "tests/sdk_cpp", "exreader-cpp-test")]:
         build = scratch / program
+        location = (f"-DEXR_SDK={sdk.as_posix()}" if program == "exreader-cpp-test"
+                    else f"-DEXReader_DIR={sdk.as_posix()}/lib/cmake/EXReader")
         subprocess.run(["cmake", "-S", source, "-B", build, "-G", "Ninja",
-                        "-DCMAKE_BUILD_TYPE=Release", f"-DEXR_SDK={sdk.as_posix()}",
-                        f"-DEXReader_DIR={sdk.as_posix()}/lib/cmake/EXReader"], check=True)
+                        "-DCMAKE_BUILD_TYPE=Release", location], check=True)
         subprocess.run(["cmake", "--build", build], check=True)
         exe = build / (program + ".exe")
         imports = run("dumpbin.exe", "/nologo", "/imports", exe).lower()
@@ -129,7 +130,10 @@ def main():
             dest = sdk / "include" / file.relative_to(headers)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(file, dest)
-    shutil.copytree(HERE / "client", sdk / "examples/client")
+    client = sdk / "examples/client"
+    client.mkdir(parents=True)
+    for name in ("CMakeLists.txt", "main.c"):
+        shutil.copyfile(HERE / "client" / name, client / name)
     # A renamed Cargo .dll.lib still records exreader_abi.dll. Generate the
     # MSVC import records from named exports under the installed filename.
     def_file = scratch / "exreader.def"

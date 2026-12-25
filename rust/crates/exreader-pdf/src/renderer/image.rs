@@ -474,6 +474,11 @@ fn scan_preview(src: Bitmap, size: [f64; 2], control: Option<&Control<'_>>) -> R
 }
 fn reduce(src: Bitmap, size: [f64; 2]) -> Result<Bitmap> {
     let edge = src.width.max(src.height);
+    // Ordinary images retain their original sample grid. Affine drawing
+    // already integrates four taps per pixel, including at fractional edges.
+    if edge <= 8192 && u64::from(src.width) * u64::from(src.height) <= 16 * 1024 * 1024 {
+        return Ok(src);
+    }
     let blocks = if edge > 8192 && size.into_iter().any(|n| n > 1024.) {
         edge.div_ceil(2048).next_power_of_two()
     } else {

@@ -42,7 +42,7 @@ cargo clippy --locked -p exreader-core --no-deps --all-targets -- -D warnings
 cargo build --locked -p exreader-abi
 ```
 
-### Measured outcomes (Windows x64 MSVC)
+### Earlier Windows x64 MSVC measurements
 
 - **Rust `exreader-formats` suite**: 56/56 tests pass (`client_contracts` 15/15, `formats_tests` 10/10, `chapter_tests` 10/10, `docx_edit_tests` 5/5, `formats_extra_tests` 3/3, `lcp_tests` 6/6, `sevenz_tests` 6/6, plus 1 unit test); `exreader-core` passes 12/12 tests.
 - **Unmodified C acceptance clients passing against `exreader_abi.dll`**:
@@ -61,7 +61,28 @@ cargo build --locked -p exreader-abi
   - `test_metadata` passes in full (865 checks): XMP parsing, PDF Info and XMP metadata, and cancellation of `exr_fixed_load_metadata` from its final progress callback.
   - `test_lazy` `ownership_on_failure`, `metadata_boundaries`, `session_boundaries`, `callback_boundaries`, and `many_parts` (38,307 checks) pass.
 
-### Remaining discrepancies outside the formats layer
+### Book publication and codec checks
 
-- `test_kf8` fails at `svg_case` line 249 (`n==1 && glyphs[0].font_index==1`) because `exreader-reflow/src/layout.rs` emits an extra zero-length glyph (`start == end`) for the `<img>` node alongside the expected text glyph (`glyph[0]` itself has `font_index == 1` and `color == 0x123456ff`).
-- `test_lazy` fails at `host_cache` line 149 (`line-height:1000px` not returning `EXR_LIMIT` from reflow layout) and at `indexed_epub` line 88 (`glyphs[i].start < glyphs[i].end`) due to the same zero-length image glyph in `exreader-reflow/src/layout.rs`.
+Run from `rust/` in an x64 MSVC developer shell with the default Cargo target directory.
+The test-only Rust example decodes PalmDOC and HUFF/CDIC directly, without converting
+the decoded records to HTML. The other four groups use the public DLL.
+
+```powershell
+cargo build --locked -p exreader-abi
+cargo build --locked -p exreader-formats --example book_codec_probe
+cargo test --locked -p exreader-reflow --test book_publication
+$lib = "target/debug/exreader_abi.dll"
+$probe = "target/debug/examples/book_codec_probe.exe"
+python -B ../tests/book_formats.py --library $lib --probe $probe --group codec
+python -B ../tests/book_formats.py --library $lib --probe $probe --group mobi
+python -B ../tests/book_formats.py --library $lib --probe $probe --group kf8
+python -B ../tests/book_formats.py --library $lib --probe $probe --group fb2
+python -B ../tests/book_formats.py --library $lib --probe $probe --group errors
+```
+
+All five groups passed on Windows x64 MSVC. The native Rust tests also cover the
+two KF8 use cases separately. A publication opened for asset export can retain
+an SVG resource. The C reader requests renderable images when loading a part.
+It unwraps a supported full-viewport bitmap and reports unsupported SVG content
+at part load. Encrypted MOBI text records return an unsupported-format error.
+The FB2 checks cover nested sections, resumed parent text and note targets.

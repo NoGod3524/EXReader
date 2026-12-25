@@ -120,7 +120,7 @@ pub(super) fn fill(
     Ok(out)
 }
 
-fn scanlines(
+pub(super) fn scanlines(
     region: Bounds,
     path: &BezPath,
     matrix: [f64; 6],

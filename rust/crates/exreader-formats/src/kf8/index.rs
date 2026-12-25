@@ -11,7 +11,8 @@ use crate::mobi::{decode_mobi_title, mobi_header_size, parse_mobi_metadata, stri
 use crate::navigation::parse_epub_navigation;
 use crate::xml::parse_xml_chapter;
 use exreader_core::document::{
-    Chapter, Document, MAX_CHAPTERS, MAX_RESOURCE_BYTES, MAX_RESOURCES, NodeKind, local_name,
+    Chapter, DocNavigation, Document, MAX_CHAPTERS, MAX_RESOURCE_BYTES, MAX_RESOURCES, NodeKind,
+    local_name,
 };
 use exreader_core::error::{Control, Error, Format, Limits, Result, check_cancelled};
 use exreader_core::source::{ByteSource, read_exact_at};
@@ -363,6 +364,24 @@ impl Kf8Index {
     /// Package information and chapter order, without any chapter text.
     pub fn document(&self) -> Arc<Document> {
         Arc::clone(&self.directory)
+    }
+
+    /// Authored KF8 navigation for a publication. The export NCX adds a
+    /// synthetic chapter list to guide-only books and assigns play orders.
+    /// Neither is present in the source navigation records.
+    pub fn publication_navigation(&self) -> Vec<DocNavigation> {
+        let has_toc = be32(&self.header, 244) != u32::MAX;
+        self.directory
+            .navigation()
+            .iter()
+            .filter(|entry| has_toc || entry.role != "toc")
+            .cloned()
+            .map(|mut entry| {
+                entry.base.clear();
+                entry.play_order = None;
+                entry
+            })
+            .collect()
     }
 
     fn read_range(&self, range: Range<usize>, control: Option<&Control<'_>>) -> Result<Vec<u8>> {

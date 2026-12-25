@@ -623,10 +623,27 @@ impl Publication {
     }
 
     fn toc_entries(&self, control: Option<&Control<'_>>) -> Result<Vec<TocEntry>> {
+        if let Some(index) = &self.epub_index {
+            // The effective EPUB TOC can select an NCX fallback even when
+            // publication_navigation exposes the authored page list.
+            if self.busy.swap(true, Ordering::AcqRel) {
+                return Err(Error::argument("Reentrant TOC request"));
+            }
+            let _guard = BusyGuard(&self.busy);
+            return index.toc(control);
+        }
         let nav = self.navigation(control)?;
-        let mut toc = if let Some(index) = &self.epub_index {
-            index.document().toc_with_navigation(&nav)
-        } else if let Some(doc) = &self.source_doc {
+        let mut toc = if let Some(doc) = &self.source_doc {
+            if matches!(doc.format(), Format::Fb2 | Format::Mobi) {
+                // The book provider already supplied its directory. Loading
+                // chapters to reconstruct it would eagerly decode KF8 assets.
+                let (mut entries, _) = doc.authored_toc(&nav);
+                for entry in &mut entries {
+                    entry.source = exreader_core::document::TocSource::Host;
+                    entry.play_order = None;
+                }
+                return Ok(entries);
+            }
             doc.toc_with_navigation(&nav)
         } else {
             let mut directory = Document::new_empty(Format::Custom);
@@ -644,9 +661,7 @@ impl Publication {
                 .collect();
             directory.toc_with_navigation(&nav)
         };
-        if toc.is_empty()
-            && (self.epub_index.is_some() || self.txt_source.is_some() || self.kf8_index.is_some())
-        {
+        if toc.is_empty() && self.txt_source.is_some() {
             for (part, _) in self
                 .parts
                 .iter()
@@ -683,7 +698,9 @@ impl Publication {
         }
         let _guard = BusyGuard(&self.busy);
         let entries = if let Some(index) = &self.epub_index {
-            index.navigation(control)?
+            exreader_formats::document_navigation(index.document(), control)?
+        } else if let Some(index) = &self.kf8_index {
+            index.publication_navigation()
         } else if let Some(doc) = &self.source_doc {
             if let Some(message) = &doc.navigation_error {
                 return Err(Error::format(message.clone()));

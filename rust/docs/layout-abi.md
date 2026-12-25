@@ -48,8 +48,8 @@ Run unmodified MSVC C/C++ host suites against a copied `exreader_abi.dll` and `e
 
 See [table layout and pagination](tables.md) for grid limits and the C++ checkpoint test with both a font and a multi-page EPUB.
 
-### Known limitations outside the layout ABI layer
+### Cross-layer regression checks
 
-- `test_cfi_text` line 50 expects cancellation progress polling inside `exreader-core`'s text-assertion resolver (`exreader-core` is owned separately).
-- `test_lazy` passes session LRU identity preservation and fails later at `line-height:1000px` oversized line limit enforcement in reflow layout.
-- `test_toc` (`ncx`, `recovery`), `test_budget`, `test_page_cache`, and `test_pager` remain tracked against parser/reflow parity rather than ABI boundary contracts.
+Run `test_cfi_text` for cancellation during assertion resolution and `test_lazy`
+for oversized lines and image boundaries. Check navigation and cache behavior
+with `test_toc`, `test_budget`, `test_page_cache` and `test_pager`.

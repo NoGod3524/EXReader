@@ -497,6 +497,7 @@ pub(crate) struct TableContinuation {
     next_row: usize,
     active_band: Option<RowBand>,
     band_cursor: f32,
+    grid_position: f32,
     fast_row: Option<FastLargeRow>,
     started: bool,
     needs_page_start: bool,
@@ -819,6 +820,7 @@ fn prepare_table(
         next_row: 0,
         active_band: None,
         band_cursor: 0.0,
+        grid_position: 0.,
         fast_row: None,
         started: false,
         needs_page_start: false,
@@ -995,7 +997,7 @@ fn step_table_loop(
     first_row_baseline: &mut Option<f32>,
     control: Option<&Control<'_>>,
 ) -> Result<bool> {
-    let cap = builder.block_capacity();
+    let cap = (builder.block_capacity() - builder.open_bottom_inset()).max(1.);
     let min_step = (cap * MIN_BODY_FRACTION).max(1.0);
 
     let mut page = if cont.started {
@@ -1078,7 +1080,12 @@ fn step_table_loop(
                 page_b0,
                 &mut page.collapsed_rows,
             );
-            builder.cursor_block += remaining + cont.row_spacing;
+            // Measure intact bands as differences in the table's common
+            // grid, preserving fractional coordinates across page breaks.
+            let next = cont.grid_position + band.total_h + cont.row_spacing;
+            let delta = next - cont.grid_position - start;
+            builder.cursor_block = (builder.margin + builder.cursor_block + delta) - builder.margin;
+            cont.grid_position = next;
             page.has_rows = true;
             page.has_body |= !cont.is_header(&band);
             cont.band_cursor = 0.0;
@@ -1211,7 +1218,7 @@ fn finish_table_page(
     page: &mut TablePage,
     is_last: bool,
 ) {
-    if !std::mem::take(&mut page.has_rows) {
+    if !std::mem::take(&mut page.has_rows) && (is_last || page.block_start <= 0.) {
         return;
     }
     let mut borders = if cont.collapse {
@@ -1220,14 +1227,18 @@ fn finish_table_page(
         cont.table_st.borders
     };
     let (side_start, side_end, _, _) = CollapsedGrid::physical_sides(cont.vertical, cont.rl);
-    if cont.finished_pages > 0 {
+    if cont.vertical && cont.finished_pages > 0 {
         borders[side_start] = BorderSide::default();
     }
-    if !is_last {
+    if cont.vertical && !is_last {
         borders[side_end] = BorderSide::default();
     }
     if cont.table_st.background != 0 || borders.iter().any(|b| border_width(*b) > 0.0) {
-        let block_end = builder.cursor_block.min(builder.block_capacity());
+        let block_end = if !is_last && !cont.vertical {
+            builder.block_capacity() - builder.open_bottom_inset()
+        } else {
+            builder.cursor_block.min(builder.block_capacity())
+        };
         let rect = make_phys_rect(
             builder,
             cont,
@@ -1237,15 +1248,18 @@ fn finish_table_page(
         if rect.width > 0.0 && rect.height > 0.0 {
             let compact = can_use_compact_border(borders);
             let (border_width, border_color) = compact.unwrap_or((0.0, 0));
+            let meta = builder.pages[builder.current_page_index()];
+            let page_end = meta.end.max(builder.last_offset).max(meta.start);
+            let source_start = cont.table_start_off.clamp(meta.start, page_end);
             builder.insert_box(
                 page.insert_at.min(builder.boxes.len()),
                 LayoutBox {
                     kind: BoxKind::Block,
                     node: cont.grid.table_node,
                     page: builder.page,
-                    resource: 0,
-                    start: cont.table_start_off,
-                    end: cont.table_end_off,
+                    resource: usize::MAX,
+                    start: source_start,
+                    end: cont.table_end_off.clamp(source_start, page_end),
                     x: rect.x,
                     y: rect.y,
                     width: rect.width,
@@ -1546,12 +1560,26 @@ fn emit_band_slice(
             continue;
         }
         let cell = &cont.grid.cells[bc.cell_idx];
-        let rect = make_phys_rect(
+        let mut rect = make_phys_rect(
             builder,
             cont,
             (bc.inline_start, bc.inline_size),
             (to_page(frag_b0), to_page(frag_b1)),
         );
+        if !vertical
+            && slice_b0 == 0.
+            && slice_b1 >= band.total_h
+            && page_b0 + frag_b1 <= cap
+            && !cont.is_header(band)
+        {
+            let row = cont.grid_position + frag_b0;
+            rect.y = builder.margin + page_b0 + row - cont.grid_position;
+            rect.height = cont.grid_position + frag_b1 - row;
+        }
+        // Translate cell-local ink from exactly the origin used by its
+        // border. Re-associating the grid offsets can move a half-pixel
+        // baseline to the other side of a rounding boundary.
+        let cell_top = rect.y;
         emit_cell_box(
             builder,
             cont,
@@ -1584,12 +1612,16 @@ fn emit_band_slice(
                 continue;
             }
             let block = page_b0 + (line_b0 - slice_b0);
-            let rect = make_phys_rect(
+            let mut rect = make_phys_rect(
                 builder,
                 cont,
                 (inline_origin + inline_offset, inline_extent),
                 (block, block + extent),
             );
+            if !vertical {
+                rect.y = cell_top + (origin - frag_b0) + offset;
+                rect.height = extent;
+            }
             let vertical_line = bc
                 .content
                 .glyphs

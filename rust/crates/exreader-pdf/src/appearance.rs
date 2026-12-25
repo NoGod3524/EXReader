@@ -180,6 +180,7 @@ pub(crate) fn prepare(
             * Affine::translate((-area.x0, -area.y1));
         let fitted = correction.transform_rect_bbox(area);
 
+        let generated = matches!(normal, NormalAp::Absent);
         let appearance = match normal {
             NormalAp::Stream(reference, mut stream) => {
                 let Some(bbox) = validate(doc, &stream, control)? else {
@@ -246,6 +247,9 @@ pub(crate) fn prepare(
         };
         kept.push(Value::dict(dictionary([
             (b"Rect", bounds(fitted)),
+            // Only the temporary render view carries this marker. A generated
+            // border uses the annotation pen, not a PDF content hairline.
+            (b"EXReaderGenerated", Value::bool(generated)),
             (b"AP", Value::dict(dictionary([(b"N", appearance)]))),
         ])));
     }

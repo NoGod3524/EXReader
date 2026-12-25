@@ -104,7 +104,13 @@ pub(super) fn shape_run(
             let shift = shaped[i].offset_x;
             if shift != 0. && shaped[i].advance_x > 0. && shaped[i].offset_y == 0. {
                 kern.resize(shaped.len(), 0.);
-                kern[i] = 2. * shift;
+                // Legacy kerning uses 26.6 pixel values. The default
+                // grid-fitted mode attenuates small sizes below 25 ppem,
+                // then rounds ties toward the positive pixel boundary.
+                let ppem = options.font_size.round().clamp(1., 25.);
+                let pair = (shift * 128.).round();
+                let scaled = (pair * ppem / 25.).round();
+                kern[i] = ((scaled + 32.) / 64.).floor();
                 shaped[i - 1].advance_x -= shift;
                 shaped[i].advance_x -= shift;
                 shaped[i].offset_x = 0.;

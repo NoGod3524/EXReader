@@ -88,16 +88,17 @@ fn legacy_pairs_keep_nominal_advance_and_move_pen() {
         "<html><body><p style='text-indent:0'>A甲</p></body></html>".as_bytes(),
     )
     .unwrap();
-    let result = Layout::create_ex(
-        &doc,
-        Some(fonts(&["fonts/fallback.ttf", "fonts/primary.ttf"])),
-        &config(),
-        None,
-    )
-    .unwrap();
-    let g = result.glyphs();
-    assert_eq!((g[0].advance, g[1].advance), (18., 18.));
-    assert_eq!(g[1].x - g[0].x, 12.);
+    // Original SDK exr_layout_glyphs, fallback.ttf followed by primary.ttf:
+    // ppem, nominal advance, distance between the two pen positions.
+    let font = fonts(&["fonts/fallback.ttf", "fonts/primary.ttf"]);
+    for (size, advance, distance) in [(16., 14., 11.), (20., 18., 13.), (30., 27., 18.)] {
+        let mut cfg = config();
+        cfg.page.font_size = size;
+        let result = Layout::create_ex(&doc, Some(Arc::clone(&font)), &cfg, None).unwrap();
+        let g = result.glyphs();
+        assert_eq!((g[0].advance, g[1].advance), (advance, advance));
+        assert_eq!(g[1].x - g[0].x, distance);
+    }
 }
 
 #[test]

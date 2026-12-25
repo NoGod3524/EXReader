@@ -1,6 +1,6 @@
 # Text Shaping, BiDi, Font Formats, and Hyphenation Compatibility
 
-This note documents the current behavior, measured verification outcomes, and known remaining gaps for the text segmentation, Unicode 17 BiDi, OpenType shaping, variable/color/SVG/WOFF font loading, and hyphenation layers in `exreader-reflow` (`src/text.rs`, `src/text/`, `src/render/{colr,svg}.rs`) and `exreader-abi` (`src/{fonts,hyphen}.rs`).
+This note documents the behavior and historical verification results for the text segmentation, Unicode 17 BiDi, OpenType shaping, variable/color/SVG/WOFF font loading, and hyphenation layers in `exreader-reflow` (`src/text.rs`, `src/text/`, `src/render/{colr,svg}.rs`) and `exreader-abi` (`src/{fonts,hyphen}.rs`).
 
 ## Implemented behaviors and contracts
 
@@ -56,18 +56,17 @@ cargo build --locked -p exreader-abi
 
 ### Unmodified C acceptance clients (Windows x64 MSVC)
 
-These results predate the contextual lookup rewrite and the COLR validator module. The clients have to be run again on a build that contains them.
+These results predate the contextual lookup rewrite and the COLR validator module. Rerun the clients against the DLL being evaluated.
 
 - Passed: `test_bidi` (24,401,500 checks), `test_ot_variation` (196), `test_variable` (112), `test_indic` (1,456), `test_font_svg` (908), `test_font_path` (161), `test_hyphen` (333,040), `test_hyphen_replacements` (1,851) and `test_hyphen_builtin` (`rules`: 46, `switches`: 100, `joiners`: 9).
 - Passed only after a later fix, in a separate client run: `test_shaping` (297,033; the cache statistics `struct_size` contract at line 391) and `test_font_color_v1` (259; the gradient stop check at line 596).
-- `test_wp7_scripts` stopped at line 49 on the two Bengali Ra-phala cases that `script_reference` now covers. Its later groups (long Myanmar syllables, cancellation, hyphenation, pagination) have not been reached.
+- `test_wp7_scripts` stopped at line 49 on the two Bengali Ra-phala cases that `script_reference` now covers. Its later groups (long Myanmar syllables, cancellation, hyphenation, pagination) were not reached in that run.
 
-## Known remaining gaps
+## Layout regression coverage
 
-- **Layout-layer gaps outside the text/font modules (`exreader-reflow/src/layout.rs`, owned by the layout/pager track)**:
-  - `test_book_fonts`: `woff()` passes; `embedded()` fails at line 41 because `layout.rs` retains synthetic `EXR_GLYPH_BOLD` on glyphs matched to an embedded bold `@font-face`.
-  - `test_font`: validation passes; `selection()` fails at line 163 because `layout.rs` selects fallback fonts per inline span run rather than across a split-span grapheme cluster (`<span>a</span><span>\u{0301}</span>`).
-  - `test_text`: all 766 Unicode 17 grapheme and 19,338 Unicode 17 line conformance cases pass in `exr_text_analyze`; line 335 fails inside `exr_layout_create_ex` (`layout.rs` `cluster_start`/`cluster_end` alignment).
-  - `test_font_color`: all COLR v0, `sbix` (`bitmap_queries`, `bitmap_bad`), embedded color, and CBDT font/shaping/render checks pass; line 246 fails because `layout.rs` seeds `max_ascent = 0.8 * em` and `max_descent = 0.2 * em`, yielding vertical column width `110` instead of `100` for `cbdt.ttf` (`ascent = 0.9`, `descent = -0.1`).
-  - `test_hyphen_layout`: fails at line 97 (`conditional_stems` multi-level stem replacement reconstruction in layout).
-  - `test_line_boundary`: fails at line 116 (`layout.rs` line-boundary pair-positioning re-shaping).
+Early builds also exposed layout differences. When changing font selection,
+check embedded bold faces (`test_book_fonts`) and split-span graphemes
+(`test_font`). For glyph placement, check cluster boundaries (`test_text`)
+and vertical bitmap metrics (`test_font_color`). For line breaks, check
+conditional stems (`test_hyphen_layout`) and pair positioning at line
+boundaries (`test_line_boundary`).

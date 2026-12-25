@@ -1389,3 +1389,126 @@ fn anonymous_type3_requires_matching_geometry_and_preserves_mapped_text() {
     assert_eq!(read(contour, "0054"), "T");
     assert_eq!(read(".094 -.710 .09 .71 re f", "FFFD"), "\u{fffd}");
 }
+
+#[test]
+fn transformed_rectangles_retain_each_vertex_and_close_after_retry() {
+    type Vertex = (exr_path_verb, [f64; 2]);
+    #[derive(Default)]
+    struct Paths {
+        stop: bool,
+        seen: Vec<(u32, Vec<Vertex>)>,
+    }
+    unsafe extern "C" fn trace(
+        context: *mut c_void,
+        segments: *const exr_path_segment,
+        count: usize,
+        matrix: *const f64,
+        style: *const exr_draw_style,
+        _: *mut exr_error,
+    ) -> exr_status {
+        if segments.is_null() || style.is_null() {
+            return EXR_ARGUMENT;
+        }
+        // SAFETY: this synchronous callback borrows a live Paths instance,
+        // count segments, a style and optionally the six affine coefficients.
+        unsafe {
+            let paths = &mut *context.cast::<Paths>();
+            let m = if matrix.is_null() {
+                [1., 0., 0., 1., 0., 0.]
+            } else {
+                *matrix.cast::<[f64; 6]>()
+            };
+            let vertices = std::slice::from_raw_parts(segments, count)
+                .iter()
+                .map(|item| {
+                    let p = item.points[0];
+                    (
+                        item.verb,
+                        if item.verb == EXR_PATH_CLOSE {
+                            [0., 0.]
+                        } else {
+                            [
+                                p.x * m[0] + p.y * m[2] + m[4],
+                                p.x * m[1] + p.y * m[3] + m[5],
+                            ]
+                        },
+                    )
+                })
+                .collect();
+            paths.seen.push(((*style).fill, vertices));
+            if paths.stop { EXR_IO } else { EXR_OK }
+        }
+    }
+    let mut bytes = oracle("pdf-page-view.pdf");
+    let crop = bytes.windows(11).position(|v| v == b"10 10 12 12").unwrap();
+    bytes[crop..crop + 11].copy_from_slice(b"00 00 06 06");
+    let doc = Doc::memory(&bytes);
+    let mut paths = Paths {
+        stop: true,
+        ..Default::default()
+    };
+    let sink = exr_draw_sink_ex {
+        struct_size: size_of::<exr_draw_sink_ex>(),
+        base: exr_draw_sink {
+            context: (&raw mut paths).cast(),
+            path: Some(trace),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let m = [2., 1., -1., 3., 11., 17.];
+    assert_eq!(doc.draw(m.as_ptr(), &sink).unwrap_err().code, EXR_IO);
+    assert_eq!(paths.seen.len(), 1);
+    paths.stop = false;
+    paths.seen.clear();
+    doc.draw(m.as_ptr(), &sink).unwrap();
+    let expected = [
+        (0x0000_00ff, [0., 0., 8., 6.]),
+        (0xff00_00ff, [2., 1., 4., 2.]),
+        (0x00ff_00ff, [4., 1., 6., 2.]),
+        (0x0000_ffff, [2., 2., 4., 3.]),
+        (0xffff_00ff, [4., 2., 6., 3.]),
+    ];
+    assert_eq!(paths.seen.len(), expected.len());
+    for ((fill, vertices), (color, [x, y, r, b])) in paths.seen.into_iter().zip(expected) {
+        let point = |x: f64, y: f64| [2. * x - y + 11., x + 3. * y + 17.];
+        assert_eq!(fill, color);
+        assert_eq!(
+            vertices,
+            [
+                (EXR_PATH_MOVE, point(x, y)),
+                (EXR_PATH_LINE, point(r, y)),
+                (EXR_PATH_LINE, point(r, b)),
+                (EXR_PATH_LINE, point(x, b)),
+                (EXR_PATH_CLOSE, [0., 0.]),
+            ]
+        );
+    }
+}
+
+#[test]
+fn image_sampling_integrates_source_and_alpha_at_the_same_four_taps() {
+    let source = [0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255];
+    for masked in [false, true] {
+        let mask = if masked { "/SMask 6 0 R" } else { "" };
+        let image = stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 4 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Interpolate false {mask}"
+            ),
+            &source,
+        );
+        let alpha = stream(
+            "/Type /XObject /Subtype /Image /Width 4 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+            &[0, 255, 255, 0],
+        );
+        let doc = page([1, 1], "/XObject << /I 5 0 R >>", "/I Do", &[image, alpha]);
+        // The quarter points select red and blue. A centered or prefiltered
+        // sample incorrectly brings in green. The mask removes just the blue.
+        let expected = if masked {
+            [255, 0, 0, 128]
+        } else {
+            [128, 0, 128, 255]
+        };
+        assert_eq!(doc.render(0).unwrap().at(0, 0), expected);
+    }
+}

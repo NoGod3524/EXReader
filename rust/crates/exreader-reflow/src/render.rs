@@ -10,6 +10,7 @@
 //! visible text glyphs return [`Status::Font`] instead of producing a blank image.
 
 mod colr;
+mod stem;
 mod svg;
 use std::sync::Arc;
 
@@ -244,7 +245,7 @@ fn render_page_internal(
 
     let w = layout.width().ceil().max(1.0) as u32;
     let h = layout.height().ceil().max(1.0) as u32;
-    let mut canvas = Canvas::create_with_control(
+    let mut canvas = Canvas::create_reflow(
         &CanvasConfig {
             width: w,
             height: h,
@@ -418,7 +419,7 @@ fn draw_box(
     }
     if b.kind == BoxKind::Image && (b.flags & BOX_IMAGE_PLACEHOLDER) == 0 {
         if let Some(bm) = layout.image(b.resource) {
-            canvas.draw_image_rect(bm, b.x, b.y, b.width, b.height, 1.0, true, control)?;
+            canvas.draw_reflow_image(bm, [b.x, b.y, b.width, b.height], control)?;
         }
     } else if b.kind == BoxKind::Image && (b.flags & BOX_IMAGE_PLACEHOLDER) != 0 {
         let color = theme.map_or(
@@ -937,6 +938,38 @@ fn rasterize_glyph_swash(
     let Some(mut outline) = scaler.scale_outline(gid) else {
         return Ok(None);
     };
+    // The missing-glyph box has no script or baseline. When the hinter
+    // translates a rectangular fallback, finish grid-fitting the nearer
+    // horizontal edge, preserving the distance between both edges.
+    if gid == 0
+        && !sideways
+        && let [a, b, c, d] = outline.points_mut()
+        && a.y.to_bits() == b.y.to_bits()
+        && c.y.to_bits() == d.y.to_bits()
+        && a.x.to_bits() == d.x.to_bits()
+        && b.x.to_bits() == c.x.to_bits()
+    {
+        let first = a.y;
+        let second = c.y;
+        let mut plain = scale_ctx
+            .builder(swash_font)
+            .size(g.size.max(1.))
+            .hint(false)
+            .normalized_coords(coords)
+            .build();
+        if let Some(mut original) = plain.scale_outline(gid)
+            && let [start, _, end, _] = original.points_mut()
+            && (first - start.y).abs() > 1. / 64.
+            && ((first - start.y) - (second - end.y)).abs() <= 1. / 64.
+        {
+            let da = first.round() - first;
+            let db = second.round() - second;
+            let shift = if da.abs() <= db.abs() { da } else { db };
+            for point in outline.points_mut() {
+                point.y += shift;
+            }
+        }
+    }
     if embolden {
         // Swash expands each side by the supplied radius. Quantize the
         // radius, then skew the resulting contour for combined styles.
@@ -950,6 +983,14 @@ fn rasterize_glyph_swash(
     }
     if let Some(transform) = transform {
         outline.transform(&transform);
+    }
+    if fake_italic
+        && !sideways
+        && sub_x == 0
+        && sub_y == 0
+        && let Some(image) = stem::mask(outline.points_mut())
+    {
+        return Ok(Some(image));
     }
     let mut mask = Mask::new(outline.path());
     let mut too_large = false;

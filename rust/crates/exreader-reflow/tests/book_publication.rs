@@ -107,3 +107,50 @@ fn classic_mobi_heading_navigation_preserves_anchor() {
     assert_eq!(err.status, Status::Unsupported);
     assert!(err.message.contains("MOBI_DRM"));
 }
+
+#[test]
+fn authored_lists_and_effective_epub_toc_are_independent() {
+    for name in ["toc-license-nav.epub", "toc-pages-only.epub"] {
+        let book = Publication::open(fixture(name)).unwrap();
+        let navigation = book.navigation(None).unwrap();
+        assert_eq!(navigation[0].base, "OPS/Nav/nav.xhtml");
+        let toc = book.try_toc(None).unwrap();
+        assert_eq!(toc[0].title, "NCX first");
+        assert_eq!(toc[0].source, exreader_core::document::TocSource::Ncx);
+        assert_eq!(book.navigation(None).unwrap(), navigation);
+    }
+}
+
+#[test]
+fn publication_toc_uses_only_authored_book_entries() {
+    let guide = Publication::open(fixture("kf8-guide-only.azw3")).unwrap();
+    let entries = guide.navigation(None).unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.base.is_empty() && e.role == "landmarks")
+    );
+    assert_eq!(guide.try_toc(None).unwrap(), Vec::new());
+
+    let nav = Publication::open(fixture("kf8-navigation.azw3")).unwrap();
+    let toc = nav.try_toc(None).unwrap();
+    assert_eq!(toc[0].source, exreader_core::document::TocSource::Host);
+    assert_eq!(toc[0].play_order, None);
+    assert_eq!(toc[1].level, 2);
+    assert_eq!(toc[0].target.part, Some(0));
+
+    let svg = Publication::open(fixture("kf8-svg.azw3"))
+        .unwrap()
+        .require_renderable_images();
+    assert_eq!(svg.try_toc(None).unwrap(), Vec::new());
+    assert_eq!(svg.load(0).unwrap_err().status, Status::Unsupported);
+}
+
+#[test]
+fn native_publication_also_reads_document_formats() {
+    for name in ["sample.txt", "sample.html", "sample.docx"] {
+        let book = Publication::open(fixture(name)).unwrap();
+        assert_ne!(book.load(0).unwrap().text(), "");
+    }
+}

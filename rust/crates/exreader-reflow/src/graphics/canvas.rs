@@ -200,6 +200,7 @@ impl Layer {
 
 /// Immediate drawing surface. An error is sticky until the canvas is discarded.
 pub struct Canvas<'a> {
+    reflow: bool,
     bitmap: Bitmap,
     state: State,
     stack: Vec<State>,
@@ -223,6 +224,14 @@ impl<'a> Canvas<'a> {
     pub fn create(config: &CanvasConfig) -> Result<Self> {
         Self::create_with_control(config, None)
     }
+    pub(crate) fn create_reflow(
+        config: &CanvasConfig,
+        control: Option<&'a Control<'a>>,
+    ) -> Result<Self> {
+        let mut canvas = Self::create_with_control(config, control)?;
+        canvas.reflow = true;
+        Ok(canvas)
+    }
     /// Create a canvas whose synchronous draws poll the supplied control.
     pub fn create_with_control(
         config: &CanvasConfig,
@@ -240,6 +249,7 @@ impl<'a> Canvas<'a> {
             config.mask_budget
         };
         Ok(Self {
+            reflow: false,
             bitmap: Bitmap::filled(config.width, config.height, format, config.background)?,
             state: State::default(),
             stack: Vec::new(),
@@ -618,6 +628,23 @@ impl<'a> Canvas<'a> {
             return;
         }
         let pi = y as usize * self.width() as usize + x as usize;
+        // Page rasterization converts source ink to a gray byte before
+        // blending. Converting an already blended RGB pixel rounds twice.
+        if self.reflow
+            && self.bitmap.channels == 1
+            && self.layers.is_empty()
+            && mode == BlendMode::Normal
+            && self.state.soft.is_none()
+        {
+            let [red, green, blue, _] = p.rgba(GROUP_RGB).map(u32::from);
+            let gray = (77 * red + 150 * green + 29 * blue + 128) >> 8;
+            let alpha = u32::from(byte(p.alpha)) * u32::from(byte(opacity)) / 255
+                * u32::from(self.clip_value(x, y, pi))
+                / 255;
+            let old = u32::from(self.bitmap.pixels[pi]);
+            self.bitmap.pixels[pi] = ((old * (255 - alpha) + gray * alpha + 127) / 255) as u8;
+            return;
+        }
         let clip = unit(self.clip_value(x, y, pi));
         let factor = opacity * self.state.soft.as_ref().map_or(1., |m| unit(m[pi]));
         // The device clip multiplies the source byte before opacity is applied.
@@ -1005,6 +1032,44 @@ impl<'a> Canvas<'a> {
                             c.state.blend,
                         );
                     }
+                }
+            }
+            Ok(())
+        })
+    }
+    /// Reflow pictures cover whole pixels in the half-open, ceiling-rounded
+    /// box. Keep the original fractional origin when mapping sample centers.
+    pub(crate) fn draw_reflow_image(
+        &mut self,
+        src: &Bitmap,
+        [left, top, width, height]: [f32; 4],
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        self.run(|c| {
+            src.validate()?;
+            if ![left, top, width, height].iter().all(|v| v.is_finite()) {
+                return Err(Error::argument("Invalid image rectangle"));
+            }
+            if width <= 0. || height <= 0. {
+                return Ok(());
+            }
+            let region = c.clipped().crop(
+                left.ceil() as u32,
+                top.ceil() as u32,
+                (left + width).ceil() as u32,
+                (top + height).ceil() as u32,
+            );
+            c.charge(region.area().saturating_mul(24 + c.blend_cost()))?;
+            let space = c.image_space();
+            for y in region.rows() {
+                c.check()?;
+                check_cancelled(control)?;
+                let sy = (y as f32 + 0.5 - top) / height * src.height as f32 - 0.5;
+                for x in region.columns() {
+                    let sx = (x as f32 + 0.5 - left) / width * src.width as f32 - 0.5;
+                    let p = Element::pixel(sample_rgba_bilinear(src, sx, sy))
+                        .in_space(GROUP_RGB, space);
+                    c.put(x, y, p, 1., c.state.blend);
                 }
             }
             Ok(())

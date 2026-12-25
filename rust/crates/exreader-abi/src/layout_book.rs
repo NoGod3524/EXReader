@@ -9,8 +9,8 @@ use crate::{
 };
 use exreader_core::{
     document::{DocNavigation, Target},
-    error::{Error, Limits, Result},
-    source::ByteSource,
+    error::{Error, Format, Limits, Result},
+    source::{ByteSource, FileSource},
     text::Direction,
 };
 use exreader_reflow::{
@@ -114,11 +114,7 @@ pub(crate) unsafe fn borrow_book<'a>(p: *const exr_publication) -> Result<RefMut
 fn target_view(a: &mut Arena, t: &Target) -> exr_target {
     exr_target {
         part: t.part.unwrap_or(usize::MAX),
-        fragment: if t.fragment.is_empty() {
-            null()
-        } else {
-            a.string(&t.fragment)
-        },
+        fragment: a.string(&t.fragment),
         offset: t.offset.unwrap_or(usize::MAX),
     }
 }
@@ -841,6 +837,28 @@ pub unsafe extern "C" fn exr_media_overlay_free(overlay: *mut exr_media_overlay)
     })
 }
 
+// File publications choose the book parser for MOBI and FB2 extensions.
+// Every other path is tried as an EPUB source, including extensionless ZIPs.
+fn open_indexed_path(path: &str, passphrase: Option<&str>) -> Result<Publication> {
+    let source = Arc::new(FileSource::open(path)?);
+    match exreader_formats::detect_format(path) {
+        Some(format @ (Format::Mobi | Format::Fb2)) => {
+            Publication::open_format_source(format, source, None)
+        }
+        _ => Publication::open_source_with_passphrase(source, passphrase),
+    }
+}
+
+fn indexed_format(format: exr_format, size: usize) -> Result<Format> {
+    match format {
+        EXR_MOBI | EXR_FB2 | EXR_EPUB if size == 0 => Err(Error::argument("Invalid book bytes")),
+        EXR_MOBI | EXR_FB2 | EXR_EPUB => format_of(format),
+        _ => Err(Error::format(
+            "Indexed loading accepts EPUB, MOBI/KF8 and FB2",
+        )),
+    }
+}
+
 const _: crate::contracts::exr_publication_open = exr_publication_open;
 /// # Safety
 /// Follow the pointer, ownership and callback requirements in the SDK header.
@@ -854,7 +872,7 @@ pub unsafe extern "C" fn exr_publication_open(
     unsafe {
         status(error, || {
             let p = output(out)?;
-            *p = give_book(Publication::open_with_passphrase(string(path)?, None)?, &[]);
+            *p = give_book(open_indexed_path(string(path)?, None)?, &[]);
             Ok(())
         })
     }
@@ -896,7 +914,7 @@ pub unsafe extern "C" fn exr_publication_open_memory(
             let p = output(out)?;
             *p = give_book(
                 Publication::open_memory_with_passphrase(
-                    format_of(format)?,
+                    indexed_format(format, size)?,
                     bytes(data, size)?,
                     None,
                 )?,
@@ -922,7 +940,7 @@ pub unsafe extern "C" fn exr_publication_open_ex(
         status(error, || {
             let p = output(out)?;
             *p = give_book(
-                Publication::open_with_passphrase(string(path)?, optional(passphrase)?)?,
+                open_indexed_path(string(path)?, optional(passphrase)?)?,
                 &[],
             );
             Ok(())
@@ -968,7 +986,7 @@ pub unsafe extern "C" fn exr_publication_open_memory_ex(
             let p = output(out)?;
             *p = give_book(
                 Publication::open_memory_with_passphrase(
-                    format_of(format)?,
+                    indexed_format(format, size)?,
                     bytes(data, size)?,
                     optional(passphrase)?,
                 )?,

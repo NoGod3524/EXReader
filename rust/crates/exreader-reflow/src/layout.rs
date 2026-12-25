@@ -3042,24 +3042,59 @@ impl<'a> FlowBuilder<'a> {
                 .cursor_block
                 .max(frame.start_pos + frame.min_block_size);
         }
+        let mut break_after = frame.st.page_break_after;
         if frame.has_open_box
             && let Some(ob) = self.open_blocks.pop()
         {
+            break_after |= ob.st.page_break_after;
             self.finalize_open_block(&ob, true);
         }
-        let st = frame.st;
+        let node_idx = frame.node;
         if frame.mb > 0.0 {
             self.cursor_block += frame.mb;
         }
-        if st.page_break_after && self.has_page_content() && self.allow_breaks {
-            self.advance_floats(control)?;
+        if break_after && self.has_page_content() && self.allow_breaks {
+            self.request_block_break(node_idx, control)?;
         }
         let _ = idx;
         Ok(())
     }
 
+    // A break after the last child occurs after closing the containing
+    // block's padding and border, without creating an empty tail fragment.
+    fn request_block_break(&mut self, node: usize, control: Option<&Control<'_>>) -> Result<()> {
+        if let Some(end) = self.source.end(node)
+            && let Some(parent) = self.open_blocks.last_mut()
+            && self.source.end(parent.node) == Some(end)
+        {
+            parent.st.page_break_after = true;
+            Ok(())
+        } else {
+            self.advance_floats(control)
+        }
+    }
+
+    fn open_bottom_inset(&self) -> f32 {
+        if self.writing_mode.is_vertical() {
+            return 0.;
+        }
+        self.open_blocks
+            .iter()
+            .map(|ob| ob.st.padding[2] + border_width(ob.st.borders[2]))
+            .sum()
+    }
+
     fn finalize_open_block(&mut self, ob: &OpenBlockBox, is_last: bool) {
-        let end_pos = self.cursor_block.min(self.block_capacity());
+        let mut end_pos = self.cursor_block.min(self.block_capacity());
+        if !is_last && !self.writing_mode.is_vertical() {
+            let inset: f32 = self
+                .open_blocks
+                .iter()
+                .take_while(|parent| parent.node != ob.node)
+                .map(|parent| parent.st.padding[2] + border_width(parent.st.borders[2]))
+                .sum();
+            end_pos = self.block_capacity() - inset;
+        }
         if end_pos <= ob.start_pos {
             return;
         }
@@ -3101,16 +3136,12 @@ impl<'a> FlowBuilder<'a> {
                     borders[1] = BorderSide::default();
                 }
             }
-        } else {
-            if !ob.first_page {
-                borders[0] = BorderSide::default();
-            }
-            if !is_last {
-                borders[2] = BorderSide::default();
-            }
         }
-        let s_off = self.source.start(ob.node).unwrap_or(self.last_offset);
-        let e_off = self.source.end(ob.node).unwrap_or(s_off);
+        let page = &self.pages[self.current_page_index()];
+        let start = page.start;
+        let end = page.end.max(self.last_offset).max(start);
+        let s_off = self.source.start(ob.node).unwrap_or(end).clamp(start, end);
+        let e_off = self.source.end(ob.node).unwrap_or(s_off).clamp(s_off, end);
         let compact = can_use_compact_border(borders);
         let (box_bw, box_bc) = compact.unwrap_or((0.0, 0));
         let insert_at = ob.box_insert_at.min(self.boxes.len());
@@ -3175,7 +3206,7 @@ impl<'a> FlowBuilder<'a> {
     fn new_page(&mut self) {
         if !self.open_blocks.is_empty() {
             let snapshot = self.open_blocks.clone();
-            for ob in &snapshot {
+            for ob in snapshot.iter().rev() {
                 self.finalize_open_block(ob, false);
             }
         }
@@ -3239,6 +3270,9 @@ impl<'a> FlowBuilder<'a> {
         }
         let idx = self.current_page_index();
         let p = &mut self.pages[idx];
+        if b.kind == BoxKind::Cell && p.line_count == 0 && p.box_count == 0 && self.page > 0 {
+            p.start = b.start.min(self.source.text_len());
+        }
         if b.kind == BoxKind::Image {
             p.end = p.end.max(b.end);
         }
@@ -3592,14 +3626,16 @@ impl<'a> FlowBuilder<'a> {
         if self.page == start_page && min_block_size > 0.0 {
             self.cursor_block = self.cursor_block.max(start_pos + min_block_size);
         }
+        let mut break_after = st.page_break_after;
         if has_box && let Some(ob) = self.open_blocks.pop() {
+            break_after |= ob.st.page_break_after;
             self.finalize_open_block(&ob, true);
         }
         if mb > 0.0 {
             self.cursor_block += mb;
         }
-        if st.page_break_after && self.has_page_content() && self.allow_breaks {
-            self.advance_floats(control)?;
+        if break_after && self.has_page_content() && self.allow_breaks {
+            self.request_block_break(node_idx, control)?;
         }
         self.take_source_error()?;
         Ok(())
@@ -4620,7 +4656,7 @@ impl<'a> FlowBuilder<'a> {
             }
             max_lh = max_lh.max(max_ascent + max_descent);
             // Pagination check.
-            if self.cursor_block + max_lh > self.block_capacity() + 0.01
+            if self.cursor_block + max_lh + self.open_bottom_inset() > self.block_capacity() + 0.01
                 && self.has_page_content()
                 && self.allow_breaks
             {
@@ -4868,6 +4904,12 @@ impl<'a> FlowBuilder<'a> {
                 let mut g = it.glyph;
                 g.bidi_level = line_level(idx);
                 g.page = self.page;
+                // Standalone join controls carry a logical range but no
+                // drawable glyph or fallback font of their own.
+                if g.flags & GLYPH_HIDDEN != 0 && matches!(g.codepoint, 0x200c | 0x200d) {
+                    g.glyph = 0;
+                    g.font_index = 0;
+                }
                 // Preserve each span's own leading inside a taller line.
                 if vertical {
                     g.line_height = max_lh;
@@ -4920,9 +4962,25 @@ impl<'a> FlowBuilder<'a> {
             let glyph_count = self.glyphs.len() - line_start_glyph;
             let page_idx = self.current_page_index();
             let p_rec = &mut self.pages[page_idx];
-            // The page starts at the preceding break. A paragraph separator
-            // or a skipped wrapping space can precede its first visible glyph.
-            p_rec.start = p_rec.start.min(l_start);
+            // An empty fragment takes its first logical line's source
+            // offset. A continuing decorated ancestor retains the break
+            // position, including any intervening paragraph separator.
+            p_rec.start = if p_rec.line_count == 0
+                && p_rec.box_count == 0
+                && self.page > 0
+                && (self.open_blocks.iter().all(|ob| ob.first_page)
+                    || block_st.page_break_before
+                    || self.open_blocks.last().is_some_and(|ob| {
+                        ob.node == owner_node
+                            && ob.start_pos == 0.
+                            && (ob.st.padding[0] > 0. || border_width(ob.st.borders[0]) > 0.)
+                    }))
+                && l_start == block_src_start
+            {
+                l_start
+            } else {
+                p_rec.start.min(l_start)
+            };
             p_rec.end = p_rec.end.max(l_end);
             if glyph_count != 0 {
                 p_rec.line_count += 1;

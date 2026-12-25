@@ -260,6 +260,7 @@ fn render_annotation<'doc>(
     let fit = [sx, 0.0, 0.0, sy, rect[0] - sx * tx0, rect[1] - sy * ty0];
     let annot_ctm = mul_matrix(page_matrix, fit);
     let mut runner = StreamRunner::new(device, env, annot_ctm, page_matrix, group_cs, false, None);
+    runner.annotation_pen = annot.get::<bool>(b"EXReaderGenerated").unwrap_or(false);
     let res = runner.render_form_xobject(&ap_stream, page_resources, false);
     let unwind = runner.unwind_all(res.is_ok());
     res.and(unwind)
@@ -586,6 +587,7 @@ struct StreamRunner<'r, 'a, 'doc> {
     /// This stream is a Type 3 CharProc, which has to start with `d0` or `d1`.
     glyph_program: bool,
     incomplete_text: bool,
+    annotation_pen: bool,
     empty_glyph: bool,
     /// This CharProc declared itself a shape with `d1`.
     shape_only: bool,
@@ -620,6 +622,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             uncolored_glyph,
             glyph_program: false,
             incomplete_text: false,
+            annotation_pen: false,
             empty_glyph: false,
             shape_only: false,
             type3_width: None,
@@ -1763,8 +1766,14 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             if flags & DRAW_STROKE != 0 && a * d - b * c == 0. {
                 return Err(Error::argument("Singular PDF stroke transform"));
             }
-            let path = Affine::new(self.state.ctm) * path;
-            self.device.path(&path, IDENTITY, &style, inks)?;
+            if self.annotation_pen {
+                let mut style = style;
+                style.stroke_matrix = None;
+                self.device.path(path, self.state.ctm, &style, inks)?;
+            } else {
+                let path = Affine::new(self.state.ctm) * path;
+                self.device.path(&path, IDENTITY, &style, inks)?;
+            }
         }
         Ok(())
     }
@@ -2413,6 +2422,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                     self.uncolored_glyph,
                     Some(child_state),
                 );
+                sub.annotation_pen = self.annotation_pen && sub.env.form_depth == 1;
                 let exec_res = sub.execute(&data, &form_res, false);
                 let unwind_res = sub.unwind_all(exec_res.is_ok());
                 exec_res.and(unwind_res)
@@ -2851,6 +2861,10 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             if let Some((ref style, inks)) = style_and_inks {
                 if substitute {
                     self.device.substitute_glyph(outline, m, style, inks)?;
+                } else if self.env.native_reader && !collector.vertical && !clip_flag {
+                    let simple = !font_dict.contains_key(b"DescendantFonts") && glyph.code < 256;
+                    self.device
+                        .embedded_glyph(outline, m, style, inks, simple)?;
                 } else {
                     self.device.path(outline, m, style, inks)?;
                 }

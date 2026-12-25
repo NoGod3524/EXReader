@@ -63,7 +63,7 @@ The C++ consumer exercises cross-page search with empty and failing pages, chara
 
 ### Results on Windows x64 with MSVC
 
-- The DLL exported 280 SDK names. The combined import tables of the default consumers contained 250, covering all 234 non-editor exports and 16 editor exports. The separate [editor checks](edit-abi.md) exercise the other editing operations. The static archive linked and ran the original viewport consumer, passing 43 assertions.
+- An earlier 280-export build was used for the following import coverage measurement. The combined import tables of the default consumers contained 250, covering all 234 non-editor exports and 16 editor exports. The separate [editor checks](edit-abi.md) exercise the other editing operations. The static archive linked and ran the original viewport consumer, passing 43 assertions.
 - C++ type checks matched 532 functions, 40 callbacks and 994 fields. C and Rust agreed on size and alignment for all 176 public concrete records and on 994 field offsets. All 33 opaque records correspond to forward declarations.
 - The default consumers passed 33 unmodified C programs and three C++ hosts. The Python drivers covered four dictionary groups and five PDF groups for search, scans, encryption, contracts and coordinates. The 52 Rust tests across the ABI and PDF packages included a compiled documentation example.
 - The engine C++ host passed 119 checks, including font selection and variation, glyph palettes and bitmap ownership, canvas failure propagation, form edits, PDF vector callbacks and file opens for CBZ, PPT and PPTX. The other C++ hosts exercised 532 independent SDK assertions and an editable DOCX file round trip.
@@ -72,16 +72,16 @@ The C++ consumer exercises cross-page search with empty and failing pages, chara
 - The 7Z host tests observed zero reads at the body start during listing of a solid archive, one on the first extraction, and no additional body-start reads on repeat extraction. The shared reader caches one verified block up to 8 MiB. The Rust borrowed-source convenience API still snapshots its input to avoid borrowing past the call.
 - Target-sized fields are represented using `usize` and pointers. The native checks above cover x64 MSVC. Re-run the layout and signature probes with matching Rust and host compilers before distributing a different target.
 
-### Known differences
+### Historical corpus comparison
 
-Run `python -B crates/exreader-abi/tools/verify.py corpus` for the additional PDF and shaping comparison. It runs all 34 hosts, including 12 from the default suite, and exits with a failure if any host fails. The tested build passed 12 of 34. The other 22 exposed these differences.
+Run `python -B crates/exreader-abi/tools/verify.py corpus` for the additional PDF and shaping comparison. It runs all 34 hosts, including 12 from the default suite, and exits with a failure if any host fails. An earlier build passed 12 of 34. The other 22 exposed these differences.
 
 - `fixed_pdf`, `pdf_ccitt`, `pdf_fastpath` and `pdf_shading` disagreed on missing-font handling, malformed image or shading errors, or the work charged to a small tile.
 - `pdf_appearance`, `pdf_ap_synthesis`, `pdf_markup` and `pdf_type3` showed differences in annotations or glyph pixels.
 - `alpha_source`, `mask_functions`, `mask_scope`, `native_inks`, `pdf_groupcs`, `pdf_intent`, `pdf_matte`, `pdf_shading_mesh7`, `zero_opacity`, `blend` and `pdf_color` disagreed on transparency, shading or color output.
 - `pdf_parity`, `ot_variation` and `shaping` showed a text-spacing difference, a glyph substitution difference and a missing vertical advance in a horizontal run.
 
-A PDF draw sink receives vector paths, glyph outlines and image commands. Custom mesh shading is unsupported. CBZ and presentation draws use a flattened bitmap, so a presentation draw needs an image callback. A fixed document's memory estimate excludes some renderer, decoder and font allocations.
+A PDF draw sink receives vector paths, glyph outlines and image commands. Custom mesh shading is unsupported. See [presentation drawing](presentations.md) for path, image and text callbacks in PPT and PPTX. A fixed document's memory estimate excludes some renderer, decoder and font allocations.
 
 ## Refresh generated declarations
 
