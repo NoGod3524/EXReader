@@ -9,8 +9,8 @@ use crate::layout::{FlowBuilder, FlowSource};
 
 struct RunSource<'a> {
     model: &'a docx::EditBlock,
-    styles: Vec<ComputedStyle>,
-    offsets: Vec<usize>,
+    styles: &'a [ComputedStyle],
+    offsets: &'a [usize],
 }
 
 fn leading(props: &docx::EditParaProps, size: f32, default: f32) -> f32 {
@@ -25,61 +25,82 @@ fn leading(props: &docx::EditParaProps, size: f32, default: f32) -> f32 {
     }
 }
 
-impl<'a> RunSource<'a> {
-    fn new(model: &'a docx::EditBlock, config: &LayoutConfig) -> Self {
-        let p = &model.props;
-        let page = &config.page;
-        let mut style = ComputedStyle::root(
-            page.font_size,
-            leading(p, page.font_size, page.line_height),
-            config.direction,
-        );
-        if p.present & docx::EDIT_ALIGN != 0 {
-            style.text_align = match p.alignment {
-                docx::EditAlignment::Left => TextAlign::Left,
-                docx::EditAlignment::Center => TextAlign::Center,
-                docx::EditAlignment::Right => TextAlign::Right,
-                docx::EditAlignment::Justify => TextAlign::Justify,
-            };
-        }
-        if p.present & docx::EDIT_INDENT != 0 {
-            style.margin[3] = p.indent_left as f32 / 15.0;
-            style.margin[1] = p.indent_right as f32 / 15.0;
-            style.text_indent = p.indent_first_line as f32 / 15.0;
-        }
-        let mut styles = Vec::with_capacity(model.runs.len() + 1);
-        let mut offsets = Vec::with_capacity(model.runs.len() + 1);
-        styles.push(style);
-        offsets.push(0);
-        let mut end = 0;
-        for run in &model.runs {
-            let r = &run.props;
-            let mut st = styles[0].clone();
-            st.display = CssDisplay::Inline;
-            st.margin = [0.0; 4];
-            st.text_indent = 0.0;
-            if r.present & docx::EDIT_SIZE != 0 {
-                st.font_size = r.size_half_points as f32 * (2.0 / 3.0);
-                st.line_height = leading(p, st.font_size, page.line_height);
-            }
-            if r.present & docx::EDIT_FONT != 0 {
-                st.family.clone_from(&r.font);
-            }
-            if r.present & docx::EDIT_COLOR != 0 {
-                st.color = (r.color_rgb << 8) | 255;
-            }
-            st.bold = r.present & docx::EDIT_BOLD != 0 && r.bold;
-            st.italic = r.present & docx::EDIT_ITALIC != 0 && r.italic;
-            end += run.text.len();
-            offsets.push(end);
-            styles.push(st);
-        }
-        Self {
-            model,
-            styles,
-            offsets,
-        }
+fn run_style(
+    base: &ComputedStyle,
+    para: &docx::EditParaProps,
+    run: &docx::EditRun,
+    default_line_height: f32,
+) -> ComputedStyle {
+    let r = &run.props;
+    let mut st = base.clone();
+    st.display = CssDisplay::Inline;
+    st.margin = [0.0; 4];
+    st.text_indent = 0.0;
+    if r.present & docx::EDIT_SIZE != 0 {
+        st.font_size = r.size_half_points as f32 * (2.0 / 3.0);
+        st.line_height = leading(para, st.font_size, default_line_height);
     }
+    if r.present & docx::EDIT_FONT != 0 {
+        st.family.clone_from(&r.font);
+    }
+    if r.present & docx::EDIT_COLOR != 0 {
+        st.color = (r.color_rgb << 8) | 255;
+    }
+    st.bold = r.present & docx::EDIT_BOLD != 0 && r.bold;
+    st.italic = r.present & docx::EDIT_ITALIC != 0 && r.italic;
+    st
+}
+
+fn with_runs<T>(
+    model: &docx::EditBlock,
+    config: &LayoutConfig,
+    shape: impl FnOnce(RunSource<'_>) -> T,
+) -> T {
+    let p = &model.props;
+    let page = &config.page;
+    let mut style = ComputedStyle::root(
+        page.font_size,
+        leading(p, page.font_size, page.line_height),
+        config.direction,
+    );
+    if p.present & docx::EDIT_ALIGN != 0 {
+        style.text_align = match p.alignment {
+            docx::EditAlignment::Left => TextAlign::Left,
+            docx::EditAlignment::Center => TextAlign::Center,
+            docx::EditAlignment::Right => TextAlign::Right,
+            docx::EditAlignment::Justify => TextAlign::Justify,
+        };
+    }
+    if p.present & docx::EDIT_INDENT != 0 {
+        style.margin[3] = p.indent_left as f32 / 15.0;
+        style.margin[1] = p.indent_right as f32 / 15.0;
+        style.text_indent = p.indent_first_line as f32 / 15.0;
+    }
+    // Keep single-run metrics on the stack for the duration of shaping.
+    if let [run] = model.runs.as_slice() {
+        let st = run_style(&style, p, run, page.line_height);
+        return shape(RunSource {
+            model,
+            styles: &[style, st],
+            offsets: &[0, run.text.len()],
+        });
+    }
+    let mut styles = Vec::with_capacity(model.runs.len() + 1);
+    let mut offsets = Vec::with_capacity(model.runs.len() + 1);
+    styles.push(style);
+    offsets.push(0);
+    let mut end = 0;
+    for run in &model.runs {
+        let st = run_style(&styles[0], p, run, page.line_height);
+        end += run.text.len();
+        offsets.push(end);
+        styles.push(st);
+    }
+    shape(RunSource {
+        model,
+        styles: &styles,
+        offsets: &offsets,
+    })
 }
 
 impl FlowSource for RunSource<'_> {
@@ -165,12 +186,9 @@ impl Shape {
         font: Option<Arc<FontSet>>,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
-        let (lines, glyphs) = FlowBuilder::shape_edit_paragraph(
-            Box::new(RunSource::new(model, config)),
-            font,
-            config,
-            control,
-        )?;
+        let (lines, glyphs) = with_runs(model, config, |source| {
+            FlowBuilder::shape_edit_paragraph(Box::new(source), font, config, control)
+        })?;
         let height = lines.iter().map(|line| line.height).sum();
         Ok(Self {
             lines,

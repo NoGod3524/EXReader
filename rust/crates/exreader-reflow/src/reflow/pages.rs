@@ -12,7 +12,7 @@ pub(super) struct Cursor {
     line: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Row {
     relative_block: usize,
     line: usize,
@@ -29,7 +29,95 @@ pub(super) struct PagePlan {
     rows: Arc<[Row]>,
 }
 
-impl Block {
+pub(super) struct SuffixShift {
+    pub old_index: usize,
+    pub old_block: usize,
+    pub new_block: usize,
+    pub old_base: usize,
+    pub new_base: usize,
+}
+
+pub(super) enum MiddlePages {
+    Empty,
+    One(PagePlan),
+    Many(Vec<PagePlan>),
+}
+
+impl MiddlePages {
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::One(_) => 1,
+            Self::Many(v) => v.len(),
+        }
+    }
+
+    fn push(&mut self, page: PagePlan) {
+        match std::mem::replace(self, Self::Empty) {
+            Self::Empty => *self = Self::One(page),
+            Self::One(first) => *self = Self::Many(vec![first, page]),
+            Self::Many(mut v) => {
+                v.push(page);
+                *self = Self::Many(v);
+            }
+        }
+    }
+}
+
+pub(super) struct PagePatch {
+    pub prefix_pages: usize,
+    pub middle: MiddlePages,
+    pub suffix: Option<SuffixShift>,
+}
+
+pub(super) fn apply_page_patch(pages: &mut Vec<PagePlan>, patch: PagePatch) {
+    let Some(s) = patch.suffix else {
+        pages.truncate(patch.prefix_pages);
+        match patch.middle {
+            MiddlePages::Empty => {}
+            MiddlePages::One(p) => pages.push(p),
+            MiddlePages::Many(v) => pages.extend(v),
+        }
+        return;
+    };
+    let replaced = s.old_index - patch.prefix_pages;
+    let added = patch.middle.len();
+    let new_suffix_start = patch.prefix_pages + added;
+    match patch.middle {
+        MiddlePages::Empty => {
+            if replaced > 0 {
+                pages.drain(patch.prefix_pages..s.old_index);
+            }
+        }
+        MiddlePages::One(page) if replaced == 1 => {
+            pages[patch.prefix_pages] = page;
+        }
+        MiddlePages::One(page) => {
+            pages.splice(patch.prefix_pages..s.old_index, std::iter::once(page));
+        }
+        MiddlePages::Many(v) if replaced == v.len() => {
+            for (slot, page) in pages[patch.prefix_pages..s.old_index].iter_mut().zip(v) {
+                *slot = page;
+            }
+        }
+        MiddlePages::Many(v) => {
+            pages.splice(patch.prefix_pages..s.old_index, v);
+        }
+    }
+    if s.new_block != s.old_block || s.new_base != s.old_base {
+        for plan in &mut pages[new_suffix_start..] {
+            plan.start.block = s.new_block + (plan.start.block - s.old_block);
+            plan.source_start = s.new_base + (plan.source_start - s.old_base);
+            plan.source_end = s.new_base + (plan.source_end - s.old_base);
+        }
+    }
+}
+
+impl BlockRef<'_> {
     fn spacing(&self, config: &LayoutConfig) -> (f32, f32) {
         let p = &self.model.props;
         if p.present & docx::EDIT_SPACING == 0 {
@@ -70,70 +158,93 @@ impl Block {
     }
 }
 
-impl Snapshot {
-    fn make_page(
-        &self,
-        start: Cursor,
-        config: &LayoutConfig,
-        control: Option<&Control<'_>>,
-        work: &mut EditWork,
-    ) -> Result<(PagePlan, Cursor)> {
-        let mut cursor = start;
-        let mut rows = Vec::new();
-        let bottom = config.page.height - config.page.margin;
-        let mut y = config.page.margin;
-        let mut source_start = self.blocks.get(start.block).map_or(0, |b| b.start);
-        let mut source_end = source_start;
-        let mut sealed = false;
-        while let Some(b) = self.blocks.get(cursor.block) {
-            check_cancelled(control)?;
-            if b.model.kind == docx::EditBlockKind::PageBreak {
-                cursor.block += 1;
-                if !rows.is_empty() {
-                    sealed = true;
-                    break;
-                }
-                continue;
-            }
-            let line = cursor.line;
-            if !rows.is_empty() && b.needs_page(line, bottom - y, config) {
+const STACK_ROWS: usize = 32;
+
+fn make_page(
+    view: &impl BlockView,
+    start: Cursor,
+    config: &LayoutConfig,
+    control: Option<&Control<'_>>,
+    work: &mut EditWork,
+    spill: &mut Vec<Row>,
+) -> Result<(PagePlan, Cursor)> {
+    let mut cursor = start;
+    let mut stack = [Row::default(); STACK_ROWS];
+    let mut stack_len = 0usize;
+    let mut spilled = false;
+    spill.clear();
+    let bottom = config.page.height - config.page.margin;
+    let mut y = config.page.margin;
+    let mut source_start = view.get(start.block).map_or(0, |b| b.start);
+    let mut source_end = source_start;
+    let mut sealed = false;
+    while let Some(b) = view.get(cursor.block) {
+        check_cancelled(control)?;
+        let empty = !spilled && stack_len == 0;
+        if b.model.kind == docx::EditBlockKind::PageBreak {
+            cursor.block += 1;
+            if !empty {
+                sealed = true;
                 break;
             }
-            let (before, after) = b.spacing(config);
-            if line == 0 {
-                y += before;
-            }
-            if rows.is_empty() {
-                source_start = b.start + b.shape.lines.get(line).map_or(0, |l| l.start);
-            }
-            source_end = b.start + b.shape.lines.get(line).map_or(b.len, |l| l.end);
-            rows.push(Row {
-                relative_block: cursor.block - start.block,
-                line,
-                y,
-            });
-            work.rows_placed += 1;
-            y += b.row_height(line, config);
-            cursor.line += 1;
-            if cursor.line >= b.shape.lines.len() {
-                cursor.line = 0;
-                cursor.block += 1;
-                y += after;
-            }
+            continue;
         }
-        Ok((
-            PagePlan {
-                start,
-                source_start,
-                source_end,
-                remaining: bottom - y,
-                sealed,
-                rows: rows.into(),
-            },
-            cursor,
-        ))
+        let line = cursor.line;
+        if !empty && b.needs_page(line, bottom - y, config) {
+            break;
+        }
+        let (before, after) = b.spacing(config);
+        if line == 0 {
+            y += before;
+        }
+        if empty {
+            source_start = b.start + b.shape.lines.get(line).map_or(0, |l| l.start);
+        }
+        source_end = b.start + b.shape.lines.get(line).map_or(b.len, |l| l.end);
+        let row = Row {
+            relative_block: cursor.block - start.block,
+            line,
+            y,
+        };
+        if spilled {
+            spill.push(row);
+        } else if stack_len < STACK_ROWS {
+            stack[stack_len] = row;
+            stack_len += 1;
+        } else {
+            spill.reserve(STACK_ROWS * 2);
+            spill.extend_from_slice(&stack);
+            spill.push(row);
+            spilled = true;
+        }
+        work.rows_placed += 1;
+        y += b.row_height(line, config);
+        cursor.line += 1;
+        if cursor.line >= b.shape.lines.len() {
+            cursor.line = 0;
+            cursor.block += 1;
+            y += after;
+        }
     }
+    let rows: Arc<[Row]> = if spilled {
+        Arc::from(spill.as_slice())
+    } else {
+        Arc::from(&stack[..stack_len])
+    };
+    Ok((
+        PagePlan {
+            start,
+            source_start,
+            source_end,
+            remaining: bottom - y,
+            sealed,
+            rows,
+        },
+        cursor,
+    ))
+}
 
+impl Snapshot {
     pub(super) fn compose(
         &self,
         plans: &[PagePlan],
@@ -147,12 +258,13 @@ impl Snapshot {
         for (page, plan) in plans.iter().enumerate() {
             let line_start = lines.len();
             for row in plan.rows.iter() {
-                let block = &self.blocks[plan.start.block + row.relative_block];
+                let block_idx = plan.start.block + row.relative_block;
+                let block = &self.blocks[block_idx];
                 let Some(mut line) = block.shape.lines.get(row.line).copied() else {
                     // Empty paragraphs affect fitting but have no glyphs.
                     continue;
                 };
-                let node = block.model.id as usize;
+                let node = self.models[block_idx].id as usize;
                 let source = block.start;
                 let glyph_start = glyphs.len();
                 for mut glyph in block.shape.glyphs_for(line).iter().copied() {
@@ -217,28 +329,32 @@ impl Snapshot {
 }
 
 impl EditPager {
-    fn first_change(&self, next: &Snapshot, first: usize) -> Cursor {
+    fn first_change(&self, next: &impl BlockView, first: usize) -> Cursor {
         let mut cursor = Cursor {
             block: first,
             line: 0,
         };
-        if let (Some(a), Some(b)) = (self.current.blocks.get(first), next.blocks.get(first))
+        if let (Some(a), Some(b)) = (self.current.get(first), next.get(first))
             && a.model.id == b.model.id
             && a.model.props == b.model.props
             && !b.keep_lines()
         {
-            // Compare actual shaped clusters, flags, colors and geometry. A
-            // text prefix alone says nothing about ligatures or BiDi levels.
-            cursor.line = a
+            let max_shared = a
                 .shape
-                .shared_lines(&b.shape)
-                .min(a.shape.lines.len().saturating_sub(1))
+                .lines
+                .len()
+                .saturating_sub(1)
                 .min(b.shape.lines.len().saturating_sub(1));
+            if max_shared > 0 {
+                // Compare actual shaped clusters, flags, colors and geometry. A
+                // text prefix alone says nothing about ligatures or BiDi levels.
+                cursor.line = a.shape.shared_lines(b.shape).min(max_shared);
+            }
         }
         cursor
     }
 
-    fn restart(&self, next: &Snapshot, dirty: &mut EditDirtyRange) -> Cursor {
+    fn restart(&self, next: &impl BlockView, dirty: &mut EditDirtyRange) -> Cursor {
         if self.pages.is_empty() {
             return Cursor::default();
         }
@@ -248,7 +364,7 @@ impl EditPager {
             .partition_point(|p| p.start <= change)
             .saturating_sub(1);
         let mut cursor = self.pages[index].start;
-        let next_block = next.blocks.get(change.block);
+        let next_block = next.get(change.block);
         // Edits that remove a forced break, reduce leading or shorten a kept
         // paragraph can pull a row onto the preceding page.
         if cursor == change && index > 0 {
@@ -282,47 +398,50 @@ impl EditPager {
         cursor
     }
 
-    pub(super) fn paginate(
+    pub(super) fn plan_pages(
         &self,
-        next: &Snapshot,
+        next: &impl BlockView,
         dirty: &mut EditDirtyRange,
         work: &mut EditWork,
         control: Option<&Control<'_>>,
-    ) -> Result<Vec<PagePlan>> {
+    ) -> Result<PagePatch> {
         let mut cursor = self.restart(next, dirty);
-        let mut result = self.pages[..dirty.first_page].to_vec();
-        work.prefix_pages = result.len();
-        while cursor.block < next.blocks.len() || result.is_empty() {
+        let prefix_pages = dirty.first_page;
+        work.prefix_pages = prefix_pages;
+        let mut middle = MiddlePages::Empty;
+        let mut suffix = None;
+        let mut spill = Vec::new();
+        let next_len = next.len();
+        while cursor.block < next_len || (prefix_pages == 0 && middle.is_empty()) {
             check_cancelled(control)?;
-            if result.len() > work.prefix_pages
-                && cursor.block >= dirty.new_end
-                && cursor.block < next.blocks.len()
-            {
+            if !middle.is_empty() && cursor.block >= dirty.new_end && cursor.block < next_len {
                 let old = Cursor {
                     block: dirty.old_end + (cursor.block - dirty.new_end),
                     line: cursor.line,
                 };
                 if let Ok(index) = self.pages.binary_search_by_key(&old, |p| p.start) {
-                    let old_base = self.current.blocks[old.block].start;
-                    let new_base = next.blocks[cursor.block].start;
-                    for plan in &self.pages[index..] {
-                        let mut plan = plan.clone();
-                        plan.start.block = cursor.block + (plan.start.block - old.block);
-                        plan.source_start = new_base + (plan.source_start - old_base);
-                        plan.source_end = new_base + (plan.source_end - old_base);
-                        result.push(plan);
-                        work.suffix_pages += 1;
-                    }
+                    work.suffix_pages = self.pages.len() - index;
+                    suffix = Some(SuffixShift {
+                        old_index: index,
+                        old_block: old.block,
+                        new_block: cursor.block,
+                        old_base: self.current.blocks[old.block].start,
+                        new_base: next.block_start(cursor.block),
+                    });
                     break;
                 }
             }
-            let (page, end) = next.make_page(cursor, &self.config, control, work)?;
-            result.push(page);
+            let (page, end) = make_page(next, cursor, &self.config, control, work, &mut spill)?;
+            middle.push(page);
             cursor = end;
-            if cursor.block == next.blocks.len() {
+            if cursor.block == next_len {
                 break;
             }
         }
-        Ok(result)
+        Ok(PagePatch {
+            prefix_pages,
+            middle,
+            suffix,
+        })
     }
 }

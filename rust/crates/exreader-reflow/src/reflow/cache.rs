@@ -29,20 +29,27 @@ impl Default for Cache {
 }
 
 impl Cache {
-    pub(super) fn commit(&mut self, old: &[PagePlan], next: &[PagePlan], work: &EditWork) -> usize {
+    pub(super) fn commit_patch(&mut self, old: &[PagePlan], patch: &PagePatch) -> usize {
         let old_len = self.lru.len();
-        let suffix = old.len() - work.suffix_pages;
+        let old_pages = old.len();
+        let suffix_start = patch.suffix.as_ref().map_or(old_pages, |s| s.old_index);
+        let suffix_pages = old_pages - suffix_start;
+        let next_pages = patch.prefix_pages + patch.middle.len() + suffix_pages;
         self.lru.retain_mut(|entry| {
-            if entry.page < work.prefix_pages {
+            if entry.page < patch.prefix_pages {
                 return true;
             }
-            if entry.page < suffix {
+            if entry.page < suffix_start {
                 self.bytes -= entry.bytes;
                 return false;
             }
-            let index = next.len() - (old.len() - entry.page);
-            Arc::make_mut(&mut entry.layout)
-                .rebase_edit_page(old[entry.page].source_start, next[index].source_start);
+            let s = patch.suffix.as_ref().expect("suffix entry requires suffix");
+            let index = next_pages - (old_pages - entry.page);
+            let old_source = old[entry.page].source_start;
+            let new_source = s.new_base + (old_source - s.old_base);
+            if old_source != new_source {
+                Arc::make_mut(&mut entry.layout).rebase_edit_page(old_source, new_source);
+            }
             entry.page = index;
             true
         });

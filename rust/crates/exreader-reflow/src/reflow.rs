@@ -15,7 +15,7 @@ mod cache;
 mod pages;
 mod shape;
 use cache::Cache;
-use pages::PagePlan;
+use pages::{PagePatch, PagePlan, apply_page_patch};
 use shape::Shape;
 
 use exreader_core::document::{
@@ -320,15 +320,30 @@ pub struct EditWork {
 }
 
 struct Block {
-    model: Arc<docx::EditBlock>,
     start: usize,
     len: usize,
     shape: Arc<Shape>,
 }
 
-impl Block {
+#[derive(Clone, Copy)]
+struct BlockRef<'a> {
+    model: &'a docx::EditBlock,
+    start: usize,
+    len: usize,
+    shape: &'a Shape,
+}
+
+impl BlockRef<'_> {
     fn text(&self) -> Cow<'_, str> {
-        joined(&self.model)
+        joined(self.model)
+    }
+}
+
+trait BlockView {
+    fn len(&self) -> usize;
+    fn get(&self, index: usize) -> Option<BlockRef<'_>>;
+    fn block_start(&self, index: usize) -> usize {
+        self.get(index).map_or(0, |b| b.start)
     }
 }
 
@@ -340,41 +355,277 @@ fn joined(model: &docx::EditBlock) -> Cow<'_, str> {
     }
 }
 
+struct BlockPatch {
+    index: usize,
+    model: Arc<docx::EditBlock>,
+    start: usize,
+    len: usize,
+    shape: Arc<Shape>,
+    delta_after: isize,
+}
+
+enum Patches {
+    Empty,
+    One(BlockPatch),
+    Many(Vec<BlockPatch>),
+}
+
+impl Patches {
+    fn as_slice(&self) -> &[BlockPatch] {
+        match self {
+            Self::Empty => &[],
+            Self::One(patch) => std::slice::from_ref(patch),
+            Self::Many(list) => list.as_slice(),
+        }
+    }
+
+    fn push(&mut self, patch: BlockPatch) {
+        match std::mem::replace(self, Self::Empty) {
+            Self::Empty => *self = Self::One(patch),
+            Self::One(first) => *self = Self::Many(vec![first, patch]),
+            Self::Many(mut list) => {
+                list.push(patch);
+                *self = Self::Many(list);
+            }
+        }
+    }
+}
+
+/// Keep all fallible work separate from the live snapshot and page cache.
+enum Pending {
+    Patched(Patches),
+    Structural(Snapshot),
+}
+
+struct PatchedView<'a> {
+    base: &'a Snapshot,
+    patches: &'a [BlockPatch],
+}
+
+impl BlockView for PatchedView<'_> {
+    fn len(&self) -> usize {
+        self.base.blocks.len()
+    }
+
+    fn get(&self, index: usize) -> Option<BlockRef<'_>> {
+        let mut block = self.base.get(index)?;
+        // The last patch at or before this block carries the cumulative shift.
+        let count = self.patches.partition_point(|p| p.index <= index);
+        if let Some(p) = self.patches[..count].last() {
+            if p.index == index {
+                return Some(BlockRef {
+                    model: &p.model,
+                    start: p.start,
+                    len: p.len,
+                    shape: &p.shape,
+                });
+            }
+            block.start = block.start.wrapping_add_signed(p.delta_after);
+        }
+        Some(block)
+    }
+}
+
+#[derive(Default)]
+enum Previous {
+    #[default]
+    None,
+    /// Single block updated in place; every other block shares exact ID and content with `current`.
+    Single {
+        index: usize,
+        model: Arc<docx::EditBlock>,
+    },
+    /// Multiple blocks updated in place (sorted by index); exact same ID order as `current`.
+    SameLayout(Vec<(usize, Arc<docx::EditBlock>)>),
+    /// Full block models from the preceding revision after a structural change.
+    Full(Vec<Arc<docx::EditBlock>>),
+}
+
 #[derive(Default)]
 struct Snapshot {
+    models: Vec<Arc<docx::EditBlock>>,
     blocks: Vec<Block>,
     by_id: HashMap<EditId, usize>,
 }
 
+impl BlockView for Snapshot {
+    fn len(&self) -> usize {
+        self.blocks.len()
+    }
+
+    fn get(&self, index: usize) -> Option<BlockRef<'_>> {
+        let b = self.blocks.get(index)?;
+        Some(BlockRef {
+            model: &self.models[index],
+            start: b.start,
+            len: b.len,
+            shape: &b.shape,
+        })
+    }
+}
+
 impl Snapshot {
+    fn total_span(&self) -> usize {
+        self.blocks.last().map_or(0, |b| b.start + b.len + 1)
+    }
+
+    fn try_capture_in_place(
+        &self,
+        models: &[Arc<docx::EditBlock>],
+        config: &LayoutConfig,
+        font: Option<&Arc<FontSet>>,
+        work: &mut EditWork,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<Patches>> {
+        if models.len() != self.models.len() {
+            return Ok(None);
+        }
+        // When a progress callback is active, verify ID order
+        // upfront so progress stays strictly monotonic if we fall back.
+        if control.is_some_and(|c| c.progress.is_some())
+            && !models
+                .iter()
+                .zip(&self.models)
+                .all(|(m, old)| Arc::ptr_eq(m, old) || m.id == old.id)
+        {
+            return Ok(None);
+        }
+        let len = models.len();
+        let mut patches = Patches::Empty;
+        let mut running_delta: isize = 0;
+        for (index, (old_model, m)) in self.models.iter().zip(models).enumerate() {
+            poll_control(control, Stage::Layout, index as u64, len as u64)?;
+            if Arc::ptr_eq(m, old_model) {
+                continue;
+            }
+            if m.id != old_model.id {
+                return Ok(None);
+            }
+            if m == old_model {
+                continue;
+            }
+            let old_block = &self.blocks[index];
+            let Some(new_start) = old_block.start.checked_add_signed(running_delta) else {
+                return Err(Error::limit("Editing text limit exceeded"));
+            };
+            if new_start >= Limits::MAX_TEXT {
+                return Err(Error::limit("Editing text limit exceeded"));
+            }
+            let block_len = validate_block(m, new_start)?;
+            if block_len >= Limits::MAX_TEXT - new_start {
+                return Err(Error::limit("Editing text limit exceeded"));
+            }
+            let shape = if block_len == 0 {
+                Shape::default()
+            } else {
+                work.paragraphs_shaped += 1;
+                work.bytes_shaped += block_len;
+                Shape::new(m, config, font.cloned(), control)?
+            };
+            // Both lengths are bounded by MAX_TEXT (64 MiB).
+            let block_delta = block_len.cast_signed() - old_block.len.cast_signed();
+            running_delta = running_delta
+                .checked_add(block_delta)
+                .ok_or_else(|| Error::limit("Editing text limit exceeded"))?;
+            patches.push(BlockPatch {
+                index,
+                model: Arc::clone(m),
+                start: new_start,
+                len: block_len,
+                shape: Arc::new(shape),
+                delta_after: running_delta,
+            });
+        }
+        if running_delta > 0 {
+            let total = self
+                .total_span()
+                .checked_add_signed(running_delta)
+                .ok_or_else(|| Error::limit("Editing text limit exceeded"))?;
+            if total > Limits::MAX_TEXT {
+                return Err(Error::limit("Editing text limit exceeded"));
+            }
+        }
+        poll_control(control, Stage::Layout, len as u64, len as u64)?;
+        Ok(Some(patches))
+    }
+
+    fn apply_patches(&mut self, patches: Patches) -> Previous {
+        match patches {
+            Patches::Empty => Previous::None,
+            Patches::One(p) => {
+                let old_model = std::mem::replace(&mut self.models[p.index], p.model);
+                let b = &mut self.blocks[p.index];
+                b.start = p.start;
+                b.len = p.len;
+                b.shape = p.shape;
+                if p.delta_after != 0 {
+                    for b in &mut self.blocks[p.index + 1..] {
+                        b.start = b.start.wrapping_add_signed(p.delta_after);
+                    }
+                }
+                Previous::Single {
+                    index: p.index,
+                    model: old_model,
+                }
+            }
+            Patches::Many(list) => {
+                let mut overrides = Vec::with_capacity(list.len());
+                let mut iter = list.into_iter().peekable();
+                while let Some(p) = iter.next() {
+                    let old_model = std::mem::replace(&mut self.models[p.index], p.model);
+                    overrides.push((p.index, old_model));
+                    let b = &mut self.blocks[p.index];
+                    b.start = p.start;
+                    b.len = p.len;
+                    b.shape = p.shape;
+                    if p.delta_after != 0 {
+                        let end = iter.peek().map_or(self.blocks.len(), |next| next.index);
+                        for b in &mut self.blocks[p.index + 1..end] {
+                            b.start = b.start.wrapping_add_signed(p.delta_after);
+                        }
+                    }
+                }
+                Previous::SameLayout(overrides)
+            }
+        }
+    }
+
     fn capture(
         old: &Self,
-        source: &impl EditSource,
+        models_in: &[Arc<docx::EditBlock>],
         config: &LayoutConfig,
         font: Option<&Arc<FontSet>>,
         work: &mut EditWork,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
-        check_cancelled(control)?;
-        let models = source.edit_blocks();
-        if models.len() > Limits::MAX_NODES {
-            return Err(Error::limit("Editing block limit exceeded"));
-        }
-        let mut blocks = Vec::with_capacity(models.len());
-        let mut by_id = HashMap::with_capacity(models.len());
+        let mut models = Vec::with_capacity(models_in.len());
+        let mut blocks = Vec::with_capacity(models_in.len());
+        let mut by_id = HashMap::with_capacity(models_in.len());
         let mut start = 0;
-        for (index, m) in models.iter().enumerate() {
-            poll_control(control, Stage::Layout, index as u64, models.len() as u64)?;
+        let mut old_hint = 0usize;
+        for (index, m) in models_in.iter().enumerate() {
+            poll_control(control, Stage::Layout, index as u64, models_in.len() as u64)?;
             if m.id == 0 || by_id.insert(m.id, index).is_some() {
                 return Err(Error::argument(
                     "Editing block IDs must be unique and nonzero",
                 ));
             }
             usize::try_from(m.id).map_err(|_| Error::limit("Block ID cannot fit a glyph node"))?;
-            let (shape, len) = if let Some(b) = old.find(m.id)
-                && (Arc::ptr_eq(m, &b.model) || m == &b.model)
+            let old_index = if let Some(om) = old.models.get(old_hint)
+                && (Arc::ptr_eq(m, om) || om.id == m.id)
             {
-                (Arc::clone(&b.shape), b.len)
+                let i = old_hint;
+                old_hint += 1;
+                Some(i)
+            } else {
+                old.by_id.get(&m.id).copied().inspect(|&i| {
+                    old_hint = i + 1;
+                })
+            };
+            let (shape, len) = if let Some(i) = old_index
+                && (Arc::ptr_eq(m, &old.models[i]) || m == &old.models[i])
+            {
+                (Arc::clone(&old.blocks[i].shape), old.blocks[i].len)
             } else {
                 let len = validate_block(m, start)?;
                 let shape = if len == 0 {
@@ -389,25 +640,25 @@ impl Snapshot {
             if len >= Limits::MAX_TEXT - start {
                 return Err(Error::limit("Editing text limit exceeded"));
             }
-            blocks.push(Block {
-                model: Arc::clone(m),
-                start,
-                len,
-                shape,
-            });
+            models.push(Arc::clone(m));
+            blocks.push(Block { start, len, shape });
             start += len + 1;
         }
         poll_control(
             control,
             Stage::Layout,
-            models.len() as u64,
-            models.len() as u64,
+            models_in.len() as u64,
+            models_in.len() as u64,
         )?;
-        Ok(Self { blocks, by_id })
+        Ok(Self {
+            models,
+            blocks,
+            by_id,
+        })
     }
 
-    fn find(&self, id: EditId) -> Option<&Block> {
-        self.by_id.get(&id).map(|&i| &self.blocks[i])
+    fn find(&self, id: EditId) -> Option<BlockRef<'_>> {
+        self.by_id.get(&id).and_then(|&i| self.get(i))
     }
 
     fn changes(&self, next: &Self) -> EditDirtyRange {
@@ -428,14 +679,15 @@ impl Snapshot {
             new_first: first,
             old_end,
             new_end,
-            first_block_id: b
+            first_block_id: next
+                .models
                 .get(first)
-                .or_else(|| a.get(first))
-                .map_or(0, |v| v.model.id),
-            last_block_id: b[first..new_end]
+                .or_else(|| self.models.get(first))
+                .map_or(0, |v| v.id),
+            last_block_id: next.models[first..new_end]
                 .last()
-                .or_else(|| a[first..old_end].last())
-                .map_or(0, |v| v.model.id),
+                .or_else(|| self.models[first..old_end].last())
+                .map_or(0, |v| v.id),
             ..Default::default()
         }
     }
@@ -473,7 +725,7 @@ pub struct EditPager {
     font: Option<Arc<FontSet>>,
     config: LayoutConfig,
     current: Snapshot,
-    previous: Vec<Arc<docx::EditBlock>>,
+    previous: Previous,
     pages: Vec<PagePlan>,
     layout: OnceLock<Layout>,
     cache: Mutex<Cache>,
@@ -517,7 +769,7 @@ impl EditPager {
             font,
             config: config.clone(),
             current: Snapshot::default(),
-            previous: Vec::new(),
+            previous: Previous::None,
             pages: Vec::new(),
             layout: OnceLock::new(),
             cache: Mutex::default(),
@@ -546,16 +798,53 @@ impl EditPager {
         _hint: EditId,
         control: Option<&Control<'_>>,
     ) -> Result<usize> {
+        check_cancelled(control)?;
+        let models = doc.edit_blocks();
+        if models.len() > Limits::MAX_NODES {
+            return Err(Error::limit("Editing block limit exceeded"));
+        }
         let mut work = EditWork::default();
-        let next = Snapshot::capture(
-            &self.current,
-            doc,
-            &self.config,
-            self.font.as_ref(),
-            &mut work,
-            control,
-        )?;
-        let mut dirty = self.current.changes(&next);
+        let patches = if self.pages.is_empty() {
+            None
+        } else {
+            self.current.try_capture_in_place(
+                &models,
+                &self.config,
+                self.font.as_ref(),
+                &mut work,
+                control,
+            )?
+        };
+        let (pending, mut dirty) = if let Some(patches) = patches {
+            let dirty = match patches.as_slice() {
+                [] => EditDirtyRange::default(),
+                [head, rest @ ..] => {
+                    let last = rest.last().unwrap_or(head);
+                    EditDirtyRange {
+                        old_first: head.index,
+                        new_first: head.index,
+                        old_end: last.index + 1,
+                        new_end: last.index + 1,
+                        first_block_id: head.model.id,
+                        last_block_id: last.model.id,
+                        ..Default::default()
+                    }
+                }
+            };
+            (Pending::Patched(patches), dirty)
+        } else {
+            work = EditWork::default();
+            let next = Snapshot::capture(
+                &self.current,
+                &models,
+                &self.config,
+                self.font.as_ref(),
+                &mut work,
+                control,
+            )?;
+            let dirty = self.current.changes(&next);
+            (Pending::Structural(next), dirty)
+        };
         if !self.pages.is_empty()
             && dirty.old_end == dirty.old_first
             && dirty.new_end == dirty.new_first
@@ -577,23 +866,31 @@ impl EditPager {
             .revision
             .checked_add(1)
             .ok_or_else(|| Error::limit("Editing revision exhausted"))?;
-        let pages = self.paginate(&next, &mut dirty, &mut work, control)?;
-        let previous = self
-            .current
-            .blocks
-            .iter()
-            .map(|b| Arc::clone(&b.model))
-            .collect();
+        let page_patch = match &pending {
+            Pending::Patched(patches) => {
+                let view = PatchedView {
+                    base: &self.current,
+                    patches: patches.as_slice(),
+                };
+                self.plan_pages(&view, &mut dirty, &mut work, control)?
+            }
+            Pending::Structural(next) => self.plan_pages(next, &mut dirty, &mut work, control)?,
+        };
         check_cancelled(control)?;
+        let generated = page_patch.middle.len();
         let reused = work.prefix_pages + work.suffix_pages;
-        let generated = pages.len() - reused;
         let invalidated = self
             .cache
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .commit(&self.pages, &pages, &work);
-        self.previous = previous;
-        self.current = next;
+            .commit_patch(&self.pages, &page_patch);
+        apply_page_patch(&mut self.pages, page_patch);
+        self.previous = match pending {
+            Pending::Patched(patches) => self.current.apply_patches(patches),
+            Pending::Structural(next) => {
+                Previous::Full(std::mem::replace(&mut self.current, next).models)
+            }
+        };
         self.layout.take();
         self.stats = EditReflowStats {
             revision,
@@ -601,10 +898,9 @@ impl EditPager {
             pages_repaginated: generated,
             pages_reused: reused,
             cache_invalidated: invalidated,
-            page_count: pages.len(),
+            page_count: self.pages.len(),
         };
         self.work = work;
-        self.pages = pages;
         Ok(generated)
     }
 
@@ -680,68 +976,126 @@ impl EditPager {
         if before.revision == 0 || before.revision != self.stats.revision - 1 {
             return Err(Error::argument("Editing anchor has expired"));
         }
-        let old_index = self
-            .previous
-            .iter()
-            .position(|b| b.id == id)
-            .ok_or_else(|| Error::argument("Unknown saved editing block"))?;
-        let old = joined(&self.previous[old_index]);
+        match &self.previous {
+            Previous::None => Err(Error::argument("Unknown saved editing block")),
+            Previous::Single {
+                index: mod_idx,
+                model: old_model,
+            } => {
+                let &index = self
+                    .current
+                    .by_id
+                    .get(&id)
+                    .ok_or_else(|| Error::argument("Unknown saved editing block"))?;
+                if index != *mod_idx {
+                    let old = joined(&self.current.models[index]);
+                    if !old.is_char_boundary(offset) {
+                        return Err(Error::argument("Invalid saved UTF-8 boundary"));
+                    }
+                    return self.anchor(id, offset);
+                }
+                self.restore_in_place_block(id, index, old_model, offset)
+            }
+            Previous::SameLayout(overrides) => {
+                let &index = self
+                    .current
+                    .by_id
+                    .get(&id)
+                    .ok_or_else(|| Error::argument("Unknown saved editing block"))?;
+                let Ok(pos) = overrides.binary_search_by_key(&index, |&(i, _)| i) else {
+                    let old = joined(&self.current.models[index]);
+                    if !old.is_char_boundary(offset) {
+                        return Err(Error::argument("Invalid saved UTF-8 boundary"));
+                    }
+                    return self.anchor(id, offset);
+                };
+                self.restore_in_place_block(id, index, &overrides[pos].1, offset)
+            }
+            Previous::Full(previous) => {
+                let old_index = previous
+                    .iter()
+                    .position(|b| b.id == id)
+                    .ok_or_else(|| Error::argument("Unknown saved editing block"))?;
+                let old = joined(&previous[old_index]);
+                if !old.is_char_boundary(offset) {
+                    return Err(Error::argument("Invalid saved UTF-8 boundary"));
+                }
+                let Some(&index) = self.current.by_id.get(&id) else {
+                    for model in &previous[old_index + 1..] {
+                        if self.current.find(model.id).is_some() {
+                            return self.anchor(model.id, 0);
+                        }
+                    }
+                    for model in previous[..old_index].iter().rev() {
+                        if let Some(b) = self.current.find(model.id) {
+                            return self.anchor(model.id, b.len);
+                        }
+                    }
+                    let first = self
+                        .current
+                        .models
+                        .first()
+                        .ok_or_else(|| Error::argument("No editable anchor remains"))?;
+                    return self.anchor(first.id, 0);
+                };
+                let new = joined(&self.current.models[index]);
+                if new == old {
+                    return self.anchor(id, offset);
+                }
+                // Splitting a paragraph keeps the original ID on the left. Require
+                // a newly introduced right ID so ordinary tail deletion does not
+                // accidentally jump into an existing repeated paragraph.
+                if offset >= new.len()
+                    && old.starts_with(new.as_ref())
+                    && let Some(right) = self.current.models.get(index + 1)
+                    && !previous.iter().any(|b| b.id == right.id)
+                    && joined(right).starts_with(&old[new.len()..])
+                {
+                    return self.anchor(right.id, offset - new.len());
+                }
+                self.anchor(id, map_anchor_offset(&old, &new, offset))
+            }
+        }
+    }
+
+    fn restore_in_place_block(
+        &self,
+        id: EditId,
+        index: usize,
+        old_model: &docx::EditBlock,
+        offset: usize,
+    ) -> Result<EditViewAnchor> {
+        let old = joined(old_model);
         if !old.is_char_boundary(offset) {
             return Err(Error::argument("Invalid saved UTF-8 boundary"));
         }
-        let Some(&index) = self.current.by_id.get(&id) else {
-            for model in &self.previous[old_index + 1..] {
-                if self.current.find(model.id).is_some() {
-                    return self.anchor(model.id, 0);
-                }
-            }
-            for model in self.previous[..old_index].iter().rev() {
-                if let Some(b) = self.current.find(model.id) {
-                    return self.anchor(model.id, b.len);
-                }
-            }
-            let first = self
-                .current
-                .blocks
-                .first()
-                .ok_or_else(|| Error::argument("No editable anchor remains"))?;
-            return self.anchor(first.model.id, 0);
-        };
-        let new = self.current.blocks[index].text();
+        let new = joined(&self.current.models[index]);
         if new == old {
             return self.anchor(id, offset);
         }
-        // Splitting a paragraph keeps the original ID on the left. Require
-        // a newly introduced right ID so ordinary tail deletion does not
-        // accidentally jump into an existing repeated paragraph.
-        if offset >= new.len()
-            && old.starts_with(new.as_ref())
-            && let Some(right) = self.current.blocks.get(index + 1)
-            && !self.previous.iter().any(|b| b.id == right.model.id)
-            && right.text().starts_with(&old[new.len()..])
-        {
-            return self.anchor(right.model.id, offset - new.len());
-        }
-        let prefix: usize = old
-            .chars()
-            .zip(new.chars())
-            .take_while(|(a, b)| a == b)
-            .map(|(a, _)| a.len_utf8())
-            .sum();
-        let suffix: usize = old[prefix..]
-            .chars()
-            .rev()
-            .zip(new[prefix..].chars().rev())
-            .take_while(|(a, b)| a == b)
-            .map(|(a, _)| a.len_utf8())
-            .sum();
-        let mapped = if offset < prefix {
-            offset
-        } else if offset >= old.len() - suffix {
-            new.len() - (old.len() - offset)
-        } else {
-            new.len() - suffix
-        };
-        self.anchor(id, mapped)
+        self.anchor(id, map_anchor_offset(&old, &new, offset))
+    }
+}
+
+fn map_anchor_offset(old: &str, new: &str, offset: usize) -> usize {
+    let prefix: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let suffix: usize = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    if offset < prefix {
+        offset
+    } else if offset >= old.len() - suffix {
+        new.len() - (old.len() - offset)
+    } else {
+        new.len() - suffix
     }
 }
