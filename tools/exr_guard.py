@@ -63,6 +63,20 @@ def checked_root(path):
 
 
 def usage(path, *, disposable=False, heartbeat=None):
+    """Retry a complete measurement if Windows is still unlinking an entry."""
+    for attempt in range(4):
+        try:
+            return _usage_once(path, disposable=disposable, heartbeat=heartbeat)
+        except OSError as exc:
+            # A delete-pending directory (e.g. rustc's rmeta*) can report
+            # access denied or a sharing violation before it disappears.
+            # Start over to revalidate the tree and discard partial totals.
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 3:
+                raise
+            time.sleep(0.01 * (2 ** attempt))
+
+
+def _usage_once(path, *, disposable, heartbeat):
     """Never follow symlinks or descend through an offline directory or mount."""
     try:
         root_stat = checked(path)

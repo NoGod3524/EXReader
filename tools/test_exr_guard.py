@@ -26,6 +26,7 @@ ROOT = TOOLS.parent
 
 class Sandbox(unittest.TestCase):
     def setUp(self):
+        self.inside_pool = bool(os.environ.get("EXR_RUN_DIR"))
         temp = tempfile.TemporaryDirectory(prefix="exr-guard-check-")
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name).resolve()
@@ -54,6 +55,31 @@ class Sandbox(unittest.TestCase):
         record, lock = self.store.prepare("unit")
         self.addCleanup(lock.close)
         return record, lock, self.store.runs / record["id"]
+
+    def test_delete_pending_directory_restarts_measurement(self):
+        (self.repo / "payload").write_bytes(b"abc")
+        child = self.repo / "rmeta-temp"
+        child.mkdir()
+        scan = os.scandir
+        def deleting(path):
+            if Path(path) == child:
+                child.rmdir()
+                exc = PermissionError("delete pending")
+                exc.winerror = 5
+                raise exc
+            return scan(path)
+        with patch.object(os, "scandir", side_effect=deleting):
+            self.assertEqual(guard.usage(self.repo, disposable=True), 3)
+
+    def test_unreadable_directory_still_blocks_measurement(self):
+        for code in (5, 32, 33, 1234):
+            with self.subTest(winerror=code):
+                exc = PermissionError("denied")
+                exc.winerror = code
+                with patch.object(os, "scandir", side_effect=exc) as scan:
+                    with self.assertRaises(PermissionError):
+                        guard.usage(self.repo)
+                    self.assertEqual(scan.call_count, 1 if code == 1234 else 4)
 
     def test_success_with_separate_reports(self):
         self.assertEqual(self.launch("""
@@ -188,11 +214,26 @@ assert os.environ['CARGO_INCREMENTAL'] == '0'
             self.store.lease("../manual")
         self.assertTrue(foreign.is_dir())
 
+    def inject_entry(self, path, stat_result):
+        # A real junction in a shared run would halt every concurrent guard.
+        # Present this entry only to the sandbox's own scanner.
+        scan = os.scandir
+        def listing(directory):
+            if isinstance(directory, int) or Path(directory) != path.parent:
+                return scan(directory)
+            def item_stat(*, follow_symlinks):
+                self.assertFalse(follow_symlinks)
+                return stat_result
+            item = types.SimpleNamespace(name=path.name, path=str(path), stat=item_stat)
+            with scan(directory) as it:
+                return contextlib.nullcontext(iter([*it, item]))
+        self.enterContext(patch.object(os, "scandir", side_effect=listing))
+
     def test_quarantine_worktree(self):
         data, lease, path = self.active()
-        (path/"qa"/".git").write_text("gitdir: protected")
         keep = path/"tmp"/"test"
         keep.touch()
+        self.inject_entry(path / "qa" / ".git", keep.stat())
         with self.assertRaisesRegex(guard.GuardError, "Protected"):
             self.store.finish(data, lease, "failed", 1, 0)
         self.assertTrue(keep.exists())
@@ -204,7 +245,12 @@ assert os.environ['CARGO_INCREMENTAL'] == '0'
         original = self.repo/"source.rs"
         original.write_text("keep me")
         link = path / "tmp" / "nested"
-        if os.name == "nt":
+        if self.inside_pool:
+            self.inject_entry(link, types.SimpleNamespace(
+                st_mode=self.repo.stat().st_mode if os.name == "nt" else guard.stat.S_IFLNK,
+                st_file_attributes=guard.stat.FILE_ATTRIBUTE_REPARSE_POINT,
+            ))
+        elif os.name == "nt":
             import _winapi
             _winapi.CreateJunction(str(self.repo), str(link))
         else:
