@@ -101,8 +101,9 @@ pub(in crate::layout) fn measure_node_intrinsic(
                 ) || builder.source.kind(ci) == NodeKind::Image);
             if is_blk {
                 if !inline_batch.is_empty() {
-                    let (imin, imax) = measure_inline_atoms_intrinsic(
+                    let (imin, imax) = measure_paragraph_intrinsic(
                         builder,
+                        Some(node),
                         &inline_batch,
                         st,
                         vertical,
@@ -121,8 +122,14 @@ pub(in crate::layout) fn measure_node_intrinsic(
             c = builder.next_in_flow(node, ci);
         }
         if !inline_batch.is_empty() {
-            let (imin, imax) =
-                measure_inline_atoms_intrinsic(builder, &inline_batch, st, vertical, control)?;
+            let (imin, imax) = measure_paragraph_intrinsic(
+                builder,
+                Some(node),
+                &inline_batch,
+                st,
+                vertical,
+                control,
+            )?;
             cmin = cmin.max(imin);
             cmax = cmax.max(imax);
         }
@@ -130,7 +137,7 @@ pub(in crate::layout) fn measure_node_intrinsic(
     } else {
         let mut atoms = Vec::new();
         builder.collect_inline_atoms(node, &mut atoms, control);
-        measure_inline_atoms_intrinsic(builder, &atoms, st, vertical, control)?
+        measure_paragraph_intrinsic(builder, Some(node), &atoms, st, vertical, control)?
     };
 
     if is_block {
@@ -211,7 +218,7 @@ fn measure_nested_table_intrinsic(
         table_st.width
     };
     if let CssLength::Px(px) = decl {
-        let v = px.max(sum_min);
+        let v = (px + table_frame(table_st, vertical)).max(sum_min);
         return Ok((v, v));
     }
     Ok((sum_min, sum_max))
@@ -219,6 +226,17 @@ fn measure_nested_table_intrinsic(
 
 pub(in crate::layout) fn measure_inline_atoms_intrinsic(
     builder: &FlowBuilder<'_>,
+    atoms: &[InlineAtom],
+    block_st: &ComputedStyle,
+    vertical: bool,
+    control: Option<&Control<'_>>,
+) -> Result<(f32, f32)> {
+    measure_paragraph_intrinsic(builder, None, atoms, block_st, vertical, control)
+}
+
+fn measure_paragraph_intrinsic(
+    builder: &FlowBuilder<'_>,
+    owner: Option<usize>,
     atoms: &[InlineAtom],
     block_st: &ComputedStyle,
     vertical: bool,
@@ -394,6 +412,22 @@ pub(in crate::layout) fn measure_inline_atoms_intrinsic(
 
     // Compute min_content (widest unbreakable segment) and max_content (widest line between
     // mandatory breaks, stripping leading/trailing collapsible spaces).
+    // Account for the first line exactly once in both measurements. An
+    // inline prefix measured to place a float is not a new paragraph.
+    let mut indent = owner.map_or(0., |node| {
+        if builder.title_root(node).is_some() {
+            return 0.;
+        }
+        if !block_st.text_indent_declared
+            && builder.source.kind(node) == NodeKind::Paragraph
+            && para_text
+                .chars()
+                .any(|c| matches!(c as u32,0x3400..=0x9fff|0xf900..=0xfaff|0x20000..=0x3347f))
+        {
+            return block_st.font_size * 2.;
+        }
+        block_st.text_indent.max(0.)
+    });
     let mut min_w = 0.0f32;
     let mut max_w = 0.0f32;
     let mut cur_line = 0.0f32;
@@ -434,6 +468,11 @@ pub(in crate::layout) fn measure_inline_atoms_intrinsic(
             cur_line += pending_space;
             pending_space = 0.0;
         }
+        if !line_started {
+            cur_line += indent;
+            cur_word += indent;
+            indent = 0.;
+        }
         line_started = true;
         cur_line += adv;
         cur_word += adv;
@@ -471,6 +510,20 @@ fn cell_inline_insets(
     }
 }
 
+// Declared table widths include column spacing. In the separate border
+// model the containing cell must additionally accommodate both sides of
+// the table's own padding and borders.
+pub(in crate::layout) fn table_frame(style: &ComputedStyle, vertical: bool) -> f32 {
+    if style.border_collapse == crate::css::BorderCollapse::Collapse {
+        return 0.;
+    }
+    let edges = if vertical { [0, 2] } else { [3, 1] };
+    edges
+        .into_iter()
+        .map(|i| style.padding[i].max(0.) + border_width(style.borders[i]))
+        .sum()
+}
+
 fn table_inline_extras(
     grid: &TableGrid,
     table_st: &ComputedStyle,
@@ -486,22 +539,7 @@ fn table_inline_extras(
             table_st.border_spacing
         }
         .max(0.0);
-        let (tp0, tp1, tb0, tb1) = if vertical {
-            (
-                table_st.padding[0].max(0.0),
-                table_st.padding[2].max(0.0),
-                border_width(table_st.borders[0]),
-                border_width(table_st.borders[2]),
-            )
-        } else {
-            (
-                table_st.padding[3].max(0.0),
-                table_st.padding[1].max(0.0),
-                border_width(table_st.borders[3]),
-                border_width(table_st.borders[1]),
-            )
-        };
-        let extra = tp0 + tp1 + tb0 + tb1 + col_spacing * (grid.ncols as f32 + 1.0);
+        let extra = table_frame(table_st, vertical) + col_spacing * (grid.ncols as f32 + 1.0);
         (col_spacing, extra)
     }
 }
@@ -661,9 +699,14 @@ pub(super) fn compute_column_widths(
     } else {
         table_st.width
     };
+    let frame = table_frame(table_st, vertical);
     let explicit_table_outer = match table_decl {
-        CssLength::Px(v) => Some(v.min(avail_inline).max(0.0)),
-        CssLength::Percent(p) => Some((avail_inline * p / 100.0).min(avail_inline).max(0.0)),
+        CssLength::Px(v) => Some((v + frame).min(avail_inline).max(0.0)),
+        CssLength::Percent(p) => Some(
+            (avail_inline * p / 100.0 + frame)
+                .min(avail_inline)
+                .max(0.0),
+        ),
         CssLength::Auto => None,
     };
 

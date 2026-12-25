@@ -462,6 +462,8 @@ struct BandCell {
     band_b0: f32, // band-local block start
     band_b1: f32, // band-local block end
     inset_b0: f32,
+    inset_b1: f32,
+    deferred: f32,
     inset_i0: f32,
     content_shift: f32, // vertical-align shift from inset_b0
     content: CellContent,
@@ -1091,7 +1093,7 @@ fn step_table_loop(
             continue;
         }
 
-        let band = if let Some(band) = cont.active_band.take() {
+        let mut band = if let Some(band) = cont.active_band.take() {
             band
         } else if cont.next_row >= cont.grid.rows.len() {
             break;
@@ -1157,7 +1159,24 @@ fn step_table_loop(
         // Prefer moving an unstarted row to the next page over splitting it.
         let fresh = cap - cont.continuation_offset(&band, cap) - reserve;
         let fits_fresh_page = start == 0.0 && remaining <= fresh + 0.01;
-        let cut = find_safe_band_cut(&band, start, start + avail, cont.vertical, page.has_body);
+        let separate = !fits_fresh_page
+            && avail > 0.01
+            && remaining > avail + 0.01
+            && split_row_cells(&mut band, start, start + avail, fresh, cont.vertical)?;
+        let cut = if separate {
+            start + avail
+        } else {
+            find_safe_band_cut(
+                &band.cells,
+                start,
+                (start + avail).min(band.total_h),
+                fresh,
+                cont.vertical,
+                page.has_body,
+                0.,
+            )
+            .min(band.total_h)
+        };
         if page.has_body && (fits_fresh_page || cut <= start + 0.01) {
             cont.active_band = Some(band);
             if break_table_page(builder, cont, &mut page, control)? {
@@ -1180,6 +1199,11 @@ fn step_table_loop(
             page_b0,
             &mut page.collapsed_rows,
         );
+        if separate {
+            for cell in &mut band.cells {
+                cell.content_shift += std::mem::take(&mut cell.deferred);
+            }
+        }
         builder.cursor_block = (page_b0 + end - start).min(cap);
         page.has_rows = true;
         page.has_body = true;
@@ -1240,6 +1264,14 @@ fn start_continuation_page(
         return;
     };
     let header = Arc::clone(header);
+    // The first body row owns the page, not its repeated header.
+    let row = cont
+        .active_band
+        .as_ref()
+        .map_or(cont.next_row, |b| b.row_start);
+    if let Some(row) = cont.grid.rows.get(row) {
+        builder.open_page_at(row.node);
+    }
     builder.cursor_block += cont.header_lead(cap);
     let page_b0 = builder.cursor_block;
     emit_band_slice(
@@ -1311,7 +1343,7 @@ fn finish_table_page(
             let compact = can_use_compact_border(borders);
             let (border_width, border_color) = compact.unwrap_or((0.0, 0));
             let meta = builder.pages[builder.current_page_index()];
-            let page_end = meta.end.max(builder.last_offset).max(meta.start);
+            let page_end = meta.end.max(meta.start);
             let source_start = cont.table_start_off.clamp(meta.start, page_end);
             builder.insert_box(
                 page.insert_at.min(builder.boxes.len()),
@@ -1363,19 +1395,100 @@ fn finish_table_page(
     page.collapsed_rows.clear();
 }
 
+/// In a tall row, each cell flows into the available block extent on its
+/// own. Staggered baselines can otherwise push a shared break all the way
+/// back to the first line. Keep rows tied by a rowspan on the common grid.
+fn split_row_cells(
+    band: &mut RowBand,
+    start: f32,
+    end: f32,
+    fresh: f32,
+    vertical: bool,
+) -> Result<bool> {
+    if band.row_offsets.len() != 1 || band.cells.len() < 2 {
+        return Ok(false);
+    }
+    let mut height = band.total_h;
+    for cell in &mut band.cells {
+        // The cell fragment includes its trailing padding and border.
+        // All of its own lines, floats, images and nested row groups
+        // must agree on the break before the cell cursor can advance.
+        let cut = find_safe_band_cut(
+            std::slice::from_ref(cell),
+            start,
+            end,
+            fresh,
+            vertical,
+            true,
+            cell.inset_b1,
+        );
+        if cut <= start + 0.01 {
+            for cell in &mut band.cells {
+                cell.deferred = 0.;
+            }
+            return Ok(false);
+        }
+        cell.deferred = end - cut;
+        if cell.deferred > 0. {
+            height = height.max(
+                cell.content_origin()
+                    + cell.content.content_block_size
+                    + cell.inset_b1
+                    + cell.deferred,
+            );
+        }
+    }
+    if !height.is_finite() || height > VIRTUAL_BLOCK_EXTENT {
+        return Err(Error::limit("Table fragments exceed the layout extent"));
+    }
+    band.total_h = height;
+    band.row_offsets[0].1 = height;
+    for cell in &mut band.cells {
+        cell.band_b1 = height;
+    }
+    Ok(true)
+}
+
+/// Nested cells are emitted in row order. A rowspan couples every row
+/// whose interior it overlaps, just as in find_band_end. Treat a tall
+/// group as splittable even when its individual cells fit a page.
+fn nested_row_bands(boxes: &[LayoutBox], vertical: bool) -> impl Iterator<Item = (f32, f32)> {
+    let mut rows = boxes
+        .iter()
+        .filter(|b| b.kind == BoxKind::Cell)
+        .map(move |b| {
+            let (start, extent) = if vertical {
+                (b.x, b.width)
+            } else {
+                (b.y, b.height)
+            };
+            (start, start + extent)
+        })
+        .peekable();
+    std::iter::from_fn(move || {
+        let (mut start, mut end) = rows.next()?;
+        while let Some((a, b)) = rows.next_if(|&(a, b)| a < end - 0.01 && b > start + 0.01) {
+            start = start.min(a);
+            end = end.max(b);
+        }
+        Some((start, end - start))
+    })
+}
+
 /// Largest cut in `(start, max_end]` that splits no line or image of any cell.
 ///
 /// An item that begins at `start` and still does not fit either defers the band to the
 /// next page (`allow_zero`, returning `start`) or is taken whole, because no later page
 /// offers more room.
 fn find_safe_band_cut(
-    band: &RowBand,
+    cells: &[BandCell],
     start: f32,
     max_end: f32,
+    fresh: f32,
     vertical: bool,
     allow_zero: bool,
+    trailing_inset: f32,
 ) -> f32 {
-    let max_end = max_end.min(band.total_h);
     if max_end <= start {
         return start;
     }
@@ -1383,7 +1496,7 @@ fn find_safe_band_cut(
     loop {
         let previous = limit;
         let mut atomic_end = start;
-        for cell in &band.cells {
+        for cell in cells {
             if cell.band_b1 <= start || cell.band_b0 >= limit {
                 continue;
             }
@@ -1407,10 +1520,14 @@ fn find_safe_band_cut(
                         (b.y, b.height)
                     }
                 });
-            for (offset, extent) in lines.chain(images) {
+            let rows = nested_row_bands(&cell.content.boxes, vertical)
+                .filter(|&(_, extent)| extent <= fresh + 0.01);
+            for (offset, extent) in lines.chain(images).chain(rows) {
                 let item_start = origin + offset;
                 let item_end = item_start + extent;
-                if item_start >= limit - 0.01 || item_end <= limit + 0.01 {
+                if item_start >= limit - 0.01
+                    || item_end <= limit.min(max_end - trailing_inset) + 0.01
+                {
                     continue;
                 }
                 if item_start > start + 0.01 {
@@ -1426,7 +1543,7 @@ fn find_safe_band_cut(
         if limit >= previous {
             // Nothing else restricted the page: consume the oversized item completely.
             return if limit >= max_end {
-                limit.max(atomic_end).min(band.total_h)
+                limit.max(atomic_end)
             } else {
                 limit
             };
@@ -1577,11 +1694,7 @@ fn emit_line(
     end = end.min(text_len);
     let page_idx = builder.current_page_index();
     let page = &mut builder.pages[page_idx];
-    page.start = if page.line_count == 0 && page.box_count == 0 {
-        start
-    } else {
-        page.start.min(start)
-    };
+    page.start = page.start.min(start);
     page.end = page.end.max(end);
     page.line_count += 1;
     builder.lines.push(Line {
@@ -1608,6 +1721,7 @@ fn emit_band_slice(
 ) {
     let (slice_b0, slice_b1) = slice;
     let vertical = cont.vertical;
+    builder.open_page_at(cont.grid.rows[band.row_start].node);
     let cap = if builder.allow_breaks {
         builder.block_capacity()
     } else {
@@ -1653,15 +1767,24 @@ fn emit_band_slice(
 
         let origin = bc.content_origin();
         let inline_origin = bc.inline_start + bc.inset_i0;
+        let child_slice = (slice_b0, slice_b1 - bc.deferred);
         for child in &bc.content.boxes {
-            emit_child_box(builder, cont, child, origin, inline_origin, slice, page_b0);
+            emit_child_box(
+                builder,
+                cont,
+                child,
+                origin,
+                inline_origin,
+                child_slice,
+                page_b0,
+            );
         }
 
         // Each line belongs to the one slice that contains its start.
         let slice_end = if slice_b1 >= band.total_h - 0.01 {
             slice_b1 + 0.05
         } else {
-            slice_b1 - 0.01
+            slice_b1 - bc.deferred - 0.01
         };
         for line in &bc.content.lines {
             let (offset, extent, inline_offset, inline_extent) = if vertical {
@@ -1999,6 +2122,8 @@ fn build_row_band(
             band_b0: b0,
             band_b1: b1,
             inset_b0: rc.inset_b0,
+            inset_b1: rc.inset_b1,
+            deferred: 0.,
             inset_i0: rc.inset_i0,
             content_shift,
             content: rc.content,
@@ -2250,6 +2375,7 @@ fn step_fast_large_row(
     let avail = (cap - row_start).max(1.0);
     let is_first = !fast.started;
     fast.started = true;
+    builder.open_page_at(cont.grid.rows[fast.row_idx].node);
     let mut slice_extent = 0.0f32;
     let mut slices = Vec::with_capacity(fast.cells.len());
 

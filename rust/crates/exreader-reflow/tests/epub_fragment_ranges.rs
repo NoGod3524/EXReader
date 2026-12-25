@@ -236,3 +236,94 @@ fn margin_overflow_and_a_later_forced_break_are_separate_boundaries() {
         assert!((all.lines()[1].y - 36.).abs() < 0.001);
     }
 }
+
+#[test]
+fn overlapping_pages_report_their_own_text_and_close_at_document_end() {
+    let font = Arc::new(
+        FontSet::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../bindings/assets/NotoSans-Regular.ttf"),
+        )
+        .unwrap(),
+    );
+    let check = |body: &str, extra: &str, expected: &[(usize, usize, usize)]| {
+        let doc = sample(body);
+        let cfg = LayoutConfig {
+            page: LayoutOptions {
+                width: 240.,
+                height: 172.,
+                margin: 10.,
+                font_size: 16.,
+                line_height: 1.25,
+                paragraph_spacing: 0.,
+            },
+            user_css: Some(format!(
+                "html,body,p,div,table,tr,td{{margin:0;padding:0;border:0}}\
+                 body{{font-size:14px;line-height:20px}}\
+                 div{{float:left;width:80px;background:#ffe080}}{extra}"
+            )),
+            ..LayoutConfig::default()
+        };
+        let whole = Layout::create_ex(&doc, Some(font.clone()), &cfg, None).unwrap();
+        let ranges = whole
+            .pages()
+            .iter()
+            .map(|p| (p.start, p.end, p.line_count))
+            .collect::<Vec<_>>();
+        assert_eq!(ranges, expected, "{body}");
+        assert_eq!(whole.pages().last().unwrap().end, doc.text().len());
+        for glyph in whole.glyphs() {
+            assert_eq!(whole.page_at(glyph.start), Some(glyph.page));
+        }
+        let mut pager = Pager::create(doc.clone(), Some(font.clone()), &cfg).unwrap();
+        for &(start, end, lines) in expected {
+            let view = pager.next(None).unwrap().unwrap();
+            let page = view.pages()[0];
+            assert_eq!((page.start, page.end, page.line_count), (start, end, lines));
+            assert!(
+                view.boxes()
+                    .iter()
+                    .all(|b| start <= b.start && b.end <= end)
+            );
+        }
+        assert!(pager.next(None).unwrap().is_none());
+        // Sequential and cached pagination are separate pager modes.
+        let mut pager = Pager::create(doc, Some(font.clone()), &cfg).unwrap();
+        pager.set_cache(1, 262_144).unwrap();
+        pager.set_checkpoints(16, 1_048_576, 1).unwrap();
+        for (i, &(start, end, _)) in expected.iter().enumerate().rev() {
+            let view = pager.get(i, None).unwrap();
+            assert_eq!((view.pages()[0].start, view.pages()[0].end), (start, end));
+        }
+    };
+    // The short main paragraph is already visible alongside the first
+    // fragment. Only the last page again reaches the document's end.
+    let body = format!("<div>{}</div><p>A</p>", "<p>A</p>".repeat(30));
+    check(
+        &body,
+        "",
+        &[
+            (0, 61, 8),
+            (14, 27, 7),
+            (28, 41, 7),
+            (42, 55, 7),
+            (56, 61, 2),
+        ],
+    );
+    check(
+        "<div><p>A</p></div><p>B</p>",
+        "div{height:500px}",
+        &[(0, 3, 2), (0, 1, 0), (0, 1, 0), (0, 3, 0)],
+    );
+    let words = "A ".repeat(125);
+    check(
+        &format!("<div><p>{words}</p></div><p>AAA</p><p style='page-break-before:always'>End</p>"),
+        "",
+        &[(0, 253, 8), (84, 257, 8), (168, 257, 7)],
+    );
+    check(
+        &format!("<div><p>{words}</p></div><p style='clear:both'>AAA</p>"),
+        "",
+        &[(0, 84, 7), (84, 168, 7), (168, 249, 7), (250, 253, 1)],
+    );
+}

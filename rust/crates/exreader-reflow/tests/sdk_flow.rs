@@ -47,11 +47,16 @@ fn sample(body: &str) -> Arc<exreader_core::document::Document> {
 
 /// Lay out the whole document and require identical pages from the pager.
 fn layout(body: &str, css: &str) -> Layout {
+    layout_with_font(body, css, "bindings/assets/NotoSans-Regular.ttf")
+}
+
+fn layout_with_font(body: &str, css: &str, path: &str) -> Layout {
     let doc = sample(body);
     let font = Arc::new(
         FontSet::open(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../bindings/assets/NotoSans-Regular.ttf"),
+                .join("../../..")
+                .join(path),
         )
         .unwrap(),
     );
@@ -187,7 +192,7 @@ fn sdk_element_defaults_are_minimal() {
 
 #[test]
 fn standalone_cascade_keeps_browser_defaults() {
-    let doc = sample("<ul><li>A<sup>1</sup></li></ul>");
+    let doc = sample("<ul><li>A<sup>1</sup><a href='#x'>B</a><ins>C</ins></li></ul>");
     let cfg = LayoutConfig::default();
     let sheet = StyleSheet::compute(&doc, 20., 1.3, 10., cfg.direction, true, None, None).unwrap();
     let style = |tag: &str| {
@@ -200,6 +205,193 @@ fn standalone_cascade_keeps_browser_defaults() {
     };
     assert!((style("ul").padding[3] - 30.).abs() < 0.001);
     assert!((style("sup").font_size - 14.4).abs() < 0.001);
+    assert!(style("a").underline);
+    assert!(style("ins").underline);
+}
+
+#[test]
+fn decorations_replace_local_defaults_and_keep_ancestor_lines() {
+    use exreader_reflow::text::{GLYPH_STRIKE as S, GLYPH_UNDERLINE as U};
+    let flags = |body: &str, css: &str| {
+        layout(body, css)
+            .glyphs()
+            .iter()
+            .map(|g| g.flags & (U | S))
+            .collect::<Vec<_>>()
+    };
+    let tags = "<p><a href='#x'>A</a><ins>B</ins><u>C</u><s>D</s><del>E</del></p>";
+    assert_eq!(flags(tags, ""), [0, 0, U, S, S]);
+    let css = "a,ins{text-decoration:underline}u{text-decoration:line-through}\
+               s{text-decoration:inherit}del{text-decoration:none}";
+    assert_eq!(flags(tags, css), [U, U, S, 0, 0]);
+    for (declaration, expected) in [
+        ("underline;text-decoration-line:line-through", S),
+        ("line-through;text-decoration-line:underline bogus", S),
+        ("underline none", 0),
+        ("underline-red", 0),
+        ("underline line-through", U | S),
+    ] {
+        let css = format!("p{{text-decoration:{declaration}}}");
+        assert_eq!(flags("<p>A</p>", &css), [expected], "{css}");
+    }
+    let body = "<p><u><span>A</span></u></p>";
+    assert_eq!(flags(body, "span{text-decoration:line-through}"), [U | S]);
+}
+
+#[test]
+fn decoration_rows_follow_the_face_and_size() {
+    let noto = "bindings/assets/NotoSans-Regular.ttf";
+    for (font, size, underline, strike) in [
+        (noto, 16., 56..57, 48..50),
+        (noto, 24., 65..67, 54..56),
+        (noto, 72.5, 123..127, 90..95),
+        // A scalable face with embedded sbix strikes and a zero-width
+        // design line exercise different parts of the raster conversion.
+        ("tests/fixtures/fonts/bitmap.ttf", 32., 73..75, 59..62),
+        ("tests/fixtures/fonts/primary.ttf", 72.5, 104..106, 104..106),
+    ] {
+        let render = |decoration: &str| {
+            let css = format!("p{{font-size:{size}px;text-decoration:{decoration}}}");
+            let page = layout_with_font("<p>A</p>", &css, font);
+            exreader_reflow::render_page_color(&page, None, 0).unwrap()
+        };
+        let plain = render("none");
+        for (name, expected) in [("underline", underline), ("line-through", strike)] {
+            let painted = render(name);
+            let rows = plain
+                .pixels
+                .chunks_exact(plain.stride as usize)
+                .zip(painted.pixels.chunks_exact(painted.stride as usize))
+                .enumerate()
+                .filter_map(|(y, (a, b))| (a != b).then_some(y))
+                .collect::<Vec<_>>();
+            assert_eq!(rows, expected.collect::<Vec<_>>(), "{font} {size} {name}");
+        }
+    }
+}
+
+#[test]
+fn zero_width_frames_keep_color_without_painting() {
+    use exreader_reflow::{BOX_DOTTED, render_page_color};
+    let paragraph = |style| layout("<p>A</p>", &format!("p{{background:#ffefaa;{style}}}"));
+    let pixels = |page: &Layout| render_page_color(page, None, 0).unwrap().pixels;
+    let plain = pixels(&paragraph(""));
+    for (style, color, flags) in [
+        ("", 0x0000_00ff, 0),
+        ("border-top-color:blue", 0x0000_ffff, 0),
+        ("border-color:transparent", 0, 0),
+        ("border:0px solid red", 0xff00_00ff, 0),
+        ("border:0px dotted red", 0xff00_00ff, BOX_DOTTED),
+        ("border:2px hidden red", 0xff00_00ff, 0),
+    ] {
+        let page = paragraph(style);
+        assert_eq!(page.boxes().len(), 1, "{style}");
+        let frame = page.boxes()[0];
+        assert_eq!(
+            (frame.border_width, frame.border_color, frame.flags),
+            (0., color, flags),
+            "{style}"
+        );
+        assert!(pixels(&page) == plain, "{style}");
+    }
+    assert_eq!(paragraph("color:#184abc").boxes()[0].border_color, 255);
+    let cells = layout(
+        "<table><tr><td>A</td></tr></table>",
+        "table{background:#ffefaa}",
+    );
+    assert_eq!(cells.boxes().len(), 2);
+    assert!(cells.boxes().iter().all(|b| b.border_color == 255));
+}
+
+#[test]
+fn transparent_edges_reserve_space_and_do_not_paint() {
+    use exreader_reflow::{BOX_BORDER, render_page_color};
+    let paragraph = |style| layout("<p>A</p>", &format!("p{{background:#ffefaa;{style}}}"));
+    let visible = paragraph("border-left:3px solid red");
+    let line = visible.lines()[0];
+    assert_eq!((line.x, line.y), (39., 36.));
+    assert_eq!(visible.boxes().len(), 2);
+    assert_eq!(visible.boxes()[0].border_color, 0);
+    assert_eq!(visible.boxes()[1].flags, BOX_BORDER);
+    assert_eq!(visible.boxes()[1].background, 0xff00_00ff);
+    for (border, padding, x, y, height, width) in [
+        (
+            "border-top:3px solid transparent",
+            "padding-top:3px",
+            36.,
+            39.,
+            37.,
+            0.,
+        ),
+        (
+            "border:2px solid transparent",
+            "padding:2px",
+            38.,
+            38.,
+            38.,
+            2.,
+        ),
+    ] {
+        let page = paragraph(border);
+        let line = page.lines()[0];
+        assert_eq!((line.x, line.y), (x, y), "{border}");
+        assert_eq!(page.boxes().len(), 1, "{border}");
+        let frame = page.boxes()[0];
+        assert_eq!(
+            (frame.height, frame.border_width, frame.border_color),
+            (height, width, 0)
+        );
+        let reference = render_page_color(&paragraph(padding), None, 0).unwrap();
+        assert!(
+            render_page_color(&page, None, 0).unwrap().pixels == reference.pixels,
+            "{border}"
+        );
+    }
+}
+
+#[test]
+fn sideways_columns_project_the_line_baseline_and_actual_advance() {
+    let body = format!("<p>{}</p>", "A".repeat(40));
+    for (mode, first, step) in [("rl", 664., -20.), ("lr", 36., 20.)] {
+        let css = format!(
+            "html{{writing-mode:vertical-{mode}}}p{{height:152px;margin:0;font-size:14px;line-height:1.2}}"
+        );
+        let all = layout(&body, &css);
+        assert_eq!(all.lines().len(), 3);
+        for (idx, line) in all.lines().iter().enumerate() {
+            let x = first + step * idx as f32;
+            let height = if idx == 2 { 72. } else { 144. };
+            assert_eq!(
+                (line.x, line.y, line.width, line.height),
+                (x, 36., 20., height)
+            );
+            let glyphs = &all.glyphs()[line.glyph_start..line.glyph_start + line.glyph_count];
+            for (i, g) in glyphs.iter().enumerate() {
+                assert_eq!(
+                    (g.x, g.baseline, g.offset_y),
+                    (x + 5., 36. + 9. * i as f32, 0.)
+                );
+                assert_eq!((g.clip_left, g.clip_right), (36., 188.));
+                assert!((g.line_height - 16.8).abs() < 0.001);
+            }
+        }
+        let words = "<p>AAA AAA AAA AAA AAA AAA</p>";
+        let start = layout(words, &css);
+        let justified = layout(words, &format!("{css}p{{text-align:justify}}"));
+        assert_eq!(
+            (start.lines()[0].height, justified.lines()[0].height),
+            (124., 152.)
+        );
+        assert_eq!(
+            (start.lines()[1].height, justified.lines()[1].height),
+            (58., 58.)
+        );
+    }
+    let css =
+        "html{writing-mode:vertical-rl}p{height:152px;margin:0;font-size:14px;line-height:1.2}";
+    let mixed = layout("<p>A<span style='font-size:20px'>B</span>C</p>", css);
+    assert_eq!((mixed.lines()[0].x, mixed.lines()[0].width), (656., 28.));
+    assert!(mixed.glyphs().iter().all(|g| (g.x - 662.).abs() < 0.001));
 }
 
 #[test]

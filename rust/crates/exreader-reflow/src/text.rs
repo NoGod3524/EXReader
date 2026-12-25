@@ -7,20 +7,22 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
 use exreader_core::source::read_file_limited;
 use exreader_core::text::Direction;
-use harfrust::{ShaperData, ShaperInstance, UnicodeBuffer};
+use harfrust::UnicodeBuffer;
 use skrifa::color::ColorGlyphFormat;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId, MetadataProvider, Tag};
+mod auto_hint;
 mod context;
 mod gpos_y;
 mod linebreak;
+mod shaping;
 mod strikes;
 mod variation;
 mod woff;
@@ -806,10 +808,22 @@ pub struct FaceMetrics {
     pub is_italic: bool,
 }
 
+// The renderer needs the original design-unit widths, including zero.
+// Public FaceMetrics exposes normalized widths with a readability minimum.
+#[derive(Clone, Copy)]
+pub(crate) struct DecorationMetrics {
+    pub(crate) units_per_em: f32,
+    pub(crate) bitmap_only: bool,
+    pub(crate) underline: (f32, f32),
+    pub(crate) strike: Option<(f32, f32)>,
+}
+
 #[derive(Clone)]
 struct FontFace {
     input: FontInput,
     shaping_data: Option<Arc<Vec<u8>>>,
+    // Cloned faces keep the same normalized bytes and variation settings.
+    shaper: Arc<OnceLock<shaping::FaceShaper>>,
     glyph_only: bool,
     valid_shaping_tables: bool,
     has_gpos_y_advance: bool,
@@ -819,6 +833,7 @@ struct FontFace {
     norm_coords: Vec<i16>,
     var_settings: Vec<(Tag, f32)>,
     metrics: FaceMetrics,
+    decorations: DecorationMetrics,
     family: String,
     is_color: bool,
 }
@@ -848,6 +863,7 @@ struct ShapeCacheKey {
 
 #[derive(Default)]
 struct FontCaches {
+    line_widths: auto_hint::Widths,
     glyph_cache: HashMap<crate::render::GlyphCacheKey, Arc<crate::render::Raster>>,
     glyph_bytes: usize,
     stats: FontCacheStats,
@@ -1031,11 +1047,9 @@ impl FontSet {
                     format!("Invalid font face {idx}: {e}"),
                 )
             })?;
-            if font_ref.glyf().is_err()
-                && font_ref.cff().is_err()
-                && font_ref.cff2().is_err()
-                && (font_ref.cbdt().is_err() || font_ref.cblc().is_err())
-            {
+            let bitmap_only =
+                font_ref.glyf().is_err() && font_ref.cff().is_err() && font_ref.cff2().is_err();
+            if bitmap_only && (font_ref.cbdt().is_err() || font_ref.cblc().is_err()) {
                 return Err(Error::new(
                     exreader_core::error::Status::Font,
                     "Face has no supported outlines or CBDT strikes",
@@ -1120,6 +1134,25 @@ impl FontSet {
                     let flags = t.fs_selection().bits();
                     (flags & 0x0001) != 0 || (flags & 0x0200) != 0
                 });
+            let decorations = DecorationMetrics {
+                units_per_em: upem,
+                bitmap_only,
+                underline: sk_metrics.underline.as_ref().map_or((0., 0.), |d| {
+                    // FreeType centers the scalable face's underline on the
+                    // post table position. Bitmap-only faces use post as-is.
+                    let width = d.thickness.round();
+                    let shift = if bitmap_only {
+                        0.
+                    } else {
+                        (width * 0.5).trunc()
+                    };
+                    (d.offset.round() - shift, width)
+                }),
+                strike: sk_metrics
+                    .strikeout
+                    .as_ref()
+                    .map(|d| (d.offset.round(), d.thickness.round())),
+            };
             let (u_pos, u_thk) = sk_metrics.underline.map_or((-0.1, 0.05), |d| {
                 (d.offset / upem, (d.thickness / upem).max(0.02))
             });
@@ -1183,6 +1216,7 @@ impl FontSet {
             faces.push(FontFace {
                 input: normalized_input,
                 shaping_data,
+                shaper: Arc::default(),
                 glyph_only: !has_unicode_cmap,
                 valid_shaping_tables,
                 has_gpos_y_advance,
@@ -1192,6 +1226,7 @@ impl FontSet {
                 norm_coords,
                 var_settings,
                 metrics,
+                decorations,
                 family,
                 is_color,
             });
@@ -1224,6 +1259,10 @@ impl FontSet {
             .get(index)
             .map(|f| f.metrics)
             .ok_or_else(|| Error::argument("Font face index out of range"))
+    }
+
+    pub(crate) fn decoration_metrics(&self, index: usize) -> Option<&DecorationMetrics> {
+        self.faces.get(index).map(|face| &face.decorations)
     }
 
     /// Return the face's typographic family name (may be empty).
@@ -1700,6 +1739,32 @@ impl FontSet {
         glyph: u32,
         control: Option<&Control<'_>>,
     ) -> Result<Vec<PathSegment>> {
+        self.outline_at_size(index, glyph, Size::new(1_000.0), control)
+    }
+
+    /// Return a 1000-em outline decomposed in integral design units for slide paths.
+    pub fn glyph_design_outline(&self, index: usize, glyph: u32) -> Result<Vec<PathSegment>> {
+        let mut path = self.outline_at_size(index, glyph, Size::unscaled(), None)?;
+        let scale = 1000.0 / f64::from(self.metrics(index)?.units_per_em);
+        // The unscaled TrueType pen retains half units at implied on-curve
+        // points. FreeType divides the signed sum of the two controls by two
+        // in integer design coordinates before converting to the 1000-em grid.
+        for segment in &mut path {
+            for point in &mut segment.points {
+                point.x = point.x.trunc() * scale;
+                point.y = point.y.trunc() * scale;
+            }
+        }
+        Ok(path)
+    }
+
+    fn outline_at_size(
+        &self,
+        index: usize,
+        glyph: u32,
+        size: Size,
+        control: Option<&Control<'_>>,
+    ) -> Result<Vec<PathSegment>> {
         check_cancelled(control)?;
         self.validate_glyph(index, glyph)?;
         let face = self
@@ -1721,7 +1786,7 @@ impl FontSet {
         };
         outline
             .draw(
-                DrawSettings::unhinted(Size::new(1_000.0), LocationRef::new(loc.coords())),
+                DrawSettings::unhinted(size, LocationRef::new(loc.coords())),
                 &mut pen,
             )
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
@@ -1866,7 +1931,7 @@ impl FontSet {
         font_size: f32,
         glyphs: &mut [ShapedGlyph],
     ) -> Result<()> {
-        self.fit_advances(index, font_size, glyphs, false, f32::round)
+        self.fit_advances(index, font_size, glyphs, false, |_, x| x.round())
     }
 
     /// Fit outline widths for targets using 26.6 fixed-point metrics before
@@ -1877,7 +1942,7 @@ impl FontSet {
         font_size: f32,
         glyphs: &mut [ShapedGlyph],
     ) -> Result<()> {
-        self.fit_advances(index, font_size, glyphs, false, |advance| {
+        self.fit_advances(index, font_size, glyphs, false, |_, advance| {
             ((advance * 64.).round() / 64.).round()
         })
     }
@@ -1888,7 +1953,7 @@ impl FontSet {
         font_size: f32,
         glyphs: &mut [ShapedGlyph],
         fit_attachments: bool,
-        snap: fn(f32) -> f32,
+        mut snap: impl FnMut(u32, f32) -> f32,
     ) -> Result<()> {
         let face = self
             .faces
@@ -1930,7 +1995,7 @@ impl FontSet {
                 let record = g.glyph.min(u32::from(last)) as usize;
                 if let Some(units) = read_be_u16(hmtx.as_bytes(), record * 4) {
                     let nominal = f32::from(units) * scale;
-                    g.advance_x = snap(nominal) + (g.advance_x - nominal);
+                    g.advance_x = snap(g.glyph, nominal) + (g.advance_x - nominal);
                 }
                 if fit_attachments {
                     pen += g.advance_x;
@@ -1970,7 +2035,9 @@ impl FontSet {
         }
         let mut glyphs = self.shape_internal(index, utf8, options, vertical, true)?;
         if !vertical {
-            self.fit_advances(index, options.font_size, &mut glyphs, true, f32::round)?;
+            self.fit_advances(index, options.font_size, &mut glyphs, true, |_, x| {
+                x.round()
+            })?;
         }
         for glyph in &mut glyphs {
             glyph.flags = (glyph.flags & !GLYPH_SHAPED) | options.style_flags;
@@ -2071,17 +2138,10 @@ impl FontSet {
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let sk_font = SkrifaFontRef::from_index(shaping_bytes, face.input.collection_index())
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
-        let shaper_data = ShaperData::new(&hb_font);
-        let vars: Vec<harfrust::Variation> = face
-            .var_settings
-            .iter()
-            .map(|&(tag, value)| harfrust::Variation { tag, value })
-            .collect();
-        let instance = ShaperInstance::from_variations(&hb_font, vars);
-        let shaper = shaper_data
-            .shaper(&hb_font)
-            .instance(Some(&instance))
-            .build();
+        let prepared = face
+            .shaper
+            .get_or_init(|| shaping::FaceShaper::new(&hb_font, &face.var_settings));
+        let shaper = prepared.shaper(&hb_font);
 
         let make_buffer = || {
             let mut buffer = UnicodeBuffer::new();
@@ -2261,12 +2321,12 @@ impl FontSet {
                     f.value = 0;
                 }
             }
-            Some(shaper.shape(make_buffer()?, &neutral))
+            Some(prepared.shape(&shaper, make_buffer()?, &neutral))
         } else {
             None
         };
         check_cancelled(options.control)?;
-        let out_buf = shaper.shape(buffer, &features);
+        let out_buf = prepared.shape(&shaper, buffer, &features);
         check_cancelled(options.control)?;
         let infos = out_buf.glyph_infos();
         let positions = out_buf.glyph_positions();

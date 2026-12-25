@@ -715,6 +715,20 @@ impl StyleSheet {
                 }
             }
             apply_ua_defaults(doc, i, paragraph_spacing, work.standalone_css, &mut st);
+            if !work.standalone_css {
+                // Explicit row groups default to middle. A direct child
+                // row inherits from the table without an implied tbody.
+                // Apply the HTML hint before the author/user cascade.
+                let node = &doc.nodes()[i];
+                st.vertical_align = node
+                    .attribute("valign")
+                    .and_then(parse_html_valign)
+                    .unwrap_or_else(|| match node.html_tag(doc.format()) {
+                        "thead" | "tbody" | "tfoot" => VerticalAlign::Middle,
+                        "tr" | "td" | "th" => parent_style.vertical_align,
+                        _ => st.vertical_align,
+                    });
+            }
 
             // Apply HTML dir/lang attributes before CSS cascade.
             if let Some(dir_attr) = doc.nodes()[i].attribute("dir") {
@@ -756,7 +770,7 @@ impl StyleSheet {
             // Inline style attribute (author origin, highest specificity).
             let inline_decls =
                 if document_css && let Some(raw_inline) = doc.nodes()[i].attribute("style") {
-                    parse_declarations(raw_inline)
+                    parse_declarations(raw_inline, !work.standalone_css)
                 } else {
                     Vec::new()
                 };
@@ -1081,7 +1095,7 @@ fn apply_ua_defaults(
         }
         NodeKind::Link => {
             st.display = CssDisplay::Inline;
-            st.underline = true;
+            st.underline |= standalone;
         }
         NodeKind::Image => st.display = CssDisplay::InlineBlock,
         NodeKind::Break | NodeKind::Text => st.display = CssDisplay::Inline,
@@ -1103,7 +1117,8 @@ fn apply_ua_defaults(
             "b" | "strong" => st.bold = true,
             "i" | "em" => st.italic = true,
             "cite" | "dfn" if standalone => st.italic = true,
-            "u" | "ins" => st.underline = true,
+            "u" => st.underline = true,
+            "ins" if standalone => st.underline = true,
             "s" | "del" | "strike" => st.strike = true,
             "sup" if standalone => {
                 st.font_size *= 0.72;
@@ -1152,7 +1167,7 @@ fn apply_ua_defaults(
             }
         }
     }
-    if let Some(va) = node.attribute("valign").and_then(parse_html_valign) {
+    if standalone && let Some(va) = node.attribute("valign").and_then(parse_html_valign) {
         if matches!(
             st.display,
             CssDisplay::TableHeaderGroup | CssDisplay::TableRowGroup | CssDisplay::TableRow
@@ -1262,7 +1277,7 @@ fn parse_stylesheet(
         let body = read_brace_block(&clean, &mut i);
         let declarations = body.bytes().filter(|&b| b == b';').count() + 1;
         work.scratch(declarations * 2 * (size_of::<Decl>() + size_of::<&str>()))?;
-        let decls: Arc<[Decl]> = parse_declarations(&body).into();
+        let decls: Arc<[Decl]> = parse_declarations(&body, !work.standalone_css).into();
         if decls.is_empty() {
             continue;
         }
@@ -1376,22 +1391,38 @@ fn split_top_level(s: &str, delim: u8) -> Vec<&str> {
     out
 }
 
-fn parse_declarations(body: &str) -> Vec<Decl> {
+fn parse_declarations(body: &str, sdk_rule: bool) -> Vec<Decl> {
     let mut out = Vec::new();
     for chunk in split_top_level(body, b';') {
-        let trimmed = chunk.trim();
-        let Some((prop, raw_val)) = trimmed.split_once(':') else {
+        let Some((prop, raw_val)) = chunk.split_once(':') else {
             continue;
         };
-        let prop = prop.trim().to_ascii_lowercase();
-        let mut val = raw_val.trim();
-        let mut important = false;
-        if let Some(pos) = val.to_ascii_lowercase().rfind("!important") {
-            let tail = val[pos + 10..].trim();
-            if tail.is_empty() {
-                important = true;
-                val = val[..pos].trim();
+        let trim = |c: char| {
+            if sdk_rule {
+                c.is_ascii_whitespace()
+            } else {
+                c.is_whitespace()
             }
+        };
+        let prop = prop.trim_matches(trim).to_ascii_lowercase();
+        let mut val = raw_val.trim_matches(trim);
+        let mut important = false;
+        if let Some((head, suffix)) = val.rsplit_once('!')
+            && (if sdk_rule {
+                suffix.trim_ascii_start()
+            } else {
+                suffix
+            })
+            .eq_ignore_ascii_case("important")
+        {
+            important = true;
+            val = head.trim_end_matches(trim);
+        }
+        // SDK style slots include a terminating byte. Skip the entire
+        // oversized value before expanding shorthands. Font-face descriptors
+        // and the standalone CSS API do not use these slots.
+        if sdk_rule && val.len() >= 128 {
+            continue;
         }
         if !prop.is_empty() && !val.is_empty() {
             out.push(Decl {
@@ -1463,7 +1494,7 @@ fn parse_font_face(block: &str, chapter: Option<usize>) -> Option<FontFaceRule> 
     let mut sources = Vec::new();
     let mut bold = false;
     let mut italic = false;
-    for d in parse_declarations(block) {
+    for d in parse_declarations(block, false) {
         match d.prop.as_str() {
             "font-family" => {
                 if let Some(name) = font_families(&d.value) {
@@ -1889,6 +1920,32 @@ fn apply_declaration(
             } else if let Some(px) = parse_px(&low, st.font_size, root_fs) {
                 st.letter_spacing = px.clamp(-16.0, 64.0);
             }
+        }
+        "text-decoration" | "text-decoration-line" if !standalone_css => {
+            // Both names set the same local flags. Validate the entire value
+            // before replacing the previous declaration or element default.
+            let (mut underline, mut strike) = (false, false);
+            match low.as_str() {
+                "none" => {}
+                "inherit" => {
+                    underline = parent.underline;
+                    strike = parent.strike;
+                }
+                _ => {
+                    for token in low.split_ascii_whitespace() {
+                        match token {
+                            "underline" => underline = true,
+                            "line-through" => strike = true,
+                            _ => return,
+                        }
+                    }
+                    if !underline && !strike {
+                        return;
+                    }
+                }
+            }
+            st.underline = underline;
+            st.strike = strike;
         }
         "text-decoration" | "text-decoration-line" => {
             if low.contains("none") {

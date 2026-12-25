@@ -238,6 +238,13 @@ struct State {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Paint,
+    /// A sampled paint server packs channels before source-over.
+    SampledPaint,
+    /// A single fill or stroke on an RGBA byte surface.
+    Path {
+        alpha: u8,
+        coverage: u8,
+    },
     Group,
     Image,
     /// A sampled image whose RGB and alpha have already been quantized.
@@ -852,11 +859,7 @@ impl<'a> Canvas<'a> {
             let r = layer.region;
             let dest = c.group_space();
             let cost = 2 + display::commit_work(layer.space, dest);
-            let byte_backed = c
-                .layers
-                .last()
-                .is_none_or(|l| matches!(l.data, Buffer::Isolated(_)));
-            let image = layer.isolated && layer.space != GROUP_CMYK && byte_backed;
+            let image = layer.isolated && layer.space != GROUP_CMYK && c.byte_backed();
             let source = if image { Source::Image } else { Source::Group };
             for y in r.rows() {
                 c.check()?;
@@ -864,6 +867,13 @@ impl<'a> Canvas<'a> {
                     let mut p = layer.get(r.index(x, y));
                     if p.shape > 0. {
                         c.charge(cost)?;
+                        // The isolated knockout's float accumulator has a
+                        // separate straight-byte preview for group commit.
+                        if layer.isolated && layer.knockout && layer.space == GROUP_RGB {
+                            let rgba = layer.preview.pixels.as_chunks::<4>().0[r.index(x, y)];
+                            p.color = rgb(rgba);
+                            p.alpha = unit(rgba[3]);
+                        }
                         p.color = convert_source(p.color, layer.space, dest);
                         c.composite(x, y, p, layer.opacity, layer.mode, source);
                     }
@@ -871,6 +881,11 @@ impl<'a> Canvas<'a> {
             }
             Ok(())
         })
+    }
+    fn byte_backed(&self) -> bool {
+        self.layers
+            .last()
+            .is_none_or(|l| matches!(l.data, Buffer::Isolated(_)))
     }
     fn put(&mut self, x: u32, y: u32, p: Element, opacity: f64, mode: BlendMode) {
         self.composite(x, y, p, opacity, mode, Source::Paint);
@@ -906,14 +921,22 @@ impl<'a> Canvas<'a> {
             self.bitmap.pixels[pi] = ((old * (255 - alpha) + gray * alpha + 127) / 255) as u8;
             return;
         }
-        let clip = unit(self.clip_value(x, y));
+        let clip_byte = self.clip_value(x, y);
+        let clip = unit(clip_byte);
         let factor = opacity * self.state.soft.as_ref().map_or(1., |m| unit(m.at(x, y)));
-        if source == Source::Texture
-            && self
-                .layers
-                .last()
-                .is_none_or(|l| matches!(l.data, Buffer::Isolated(_)))
-        {
+        if let Source::Path { alpha, coverage } = source {
+            // Clip and soft-mask coverage round independently. The final
+            // product with the packed paint alpha truncates, as in exr_pixel.
+            let mut mask = (u16::from(coverage) * u16::from(clip_byte) + 127) / 255;
+            if let Some(soft) = &self.state.soft {
+                mask = (mask * u16::from(soft.at(x, y)) + 127) / 255;
+            }
+            p.alpha = unit((u16::from(alpha) * mask / 255) as u8);
+        } else if source == Source::SampledPaint && self.byte_backed() {
+            // Keep the product in full precision until the destination
+            // packs object alpha, including both mask and clip coverage.
+            p.alpha = unit(byte(p.alpha * factor * clip));
+        } else if source == Source::Texture && self.byte_backed() {
             // A byte-backed canvas combines mask and clip first, then applies
             // that coverage to the already packed source alpha.
             let coverage = u16::from(byte(clip * factor));
@@ -1195,22 +1218,48 @@ impl<'a> Canvas<'a> {
                     }
                 }
                 target.dirty = target.dirty.union(dirty);
-            } else if !(dirty == region && cov.iter().all(|&x| x == 255)) {
-                let mut data = c.acquire_clip_mask(region.area())?;
-                for y in dirty.rows() {
-                    let src_row = (y - dirty.top()) as usize * dirty.width() as usize;
-                    let dst_row = region.index(dirty.left(), y);
-                    data[dst_row..dst_row + dirty.width() as usize]
-                        .copy_from_slice(&cov[src_row..src_row + dirty.width() as usize]);
-                }
-                c.intersect(RegionMask {
-                    region,
-                    dirty,
-                    data,
-                });
+            } else {
+                c.intersect_bytes(region, dirty, &cov)?;
             }
             Ok(())
         })
+    }
+    /// Intersect the clip with tightly packed, byte-sized device coverage.
+    /// Bounds are half-open [left, top, right, bottom]. Unlisted pixels
+    /// have zero coverage, including when the bounds are empty.
+    #[doc(hidden)]
+    pub fn clip_alpha_mask(&mut self, bounds: [u32; 4], bytes: &[u8]) -> Result<()> {
+        self.run(|c| {
+            let [l, t, r, b] = bounds;
+            if r < l || b < t || r > c.width() || b > c.height() {
+                return Err(Error::argument("Invalid clip mask bounds"));
+            }
+            let src = Bounds::new(l, t, r, b);
+            if bytes.len() != src.area() {
+                return Err(Error::argument("Invalid clip mask length"));
+            }
+            c.charge(src.area())?;
+            c.intersect_bytes(c.region(), src, bytes)
+        })
+    }
+    fn intersect_bytes(&mut self, region: Bounds, src: Bounds, bytes: &[u8]) -> Result<()> {
+        if region.is_empty() || (src == region && bytes.iter().all(|&x| x == 255)) {
+            return Ok(());
+        }
+        let dirty = region.crop(src.left(), src.top(), src.right(), src.bottom());
+        let mut data = self.acquire_clip_mask(region.area())?;
+        let width = dirty.width() as usize;
+        for y in dirty.rows() {
+            let from = src.index(dirty.left(), y);
+            let to = region.index(dirty.left(), y);
+            data[to..to + width].copy_from_slice(&bytes[from..from + width]);
+        }
+        self.intersect(RegionMask {
+            region,
+            dirty,
+            data,
+        });
+        Ok(())
     }
     /// Draw a path with the supplied style.
     pub fn draw_path(
@@ -1298,6 +1347,11 @@ impl<'a> Canvas<'a> {
             });
             let [fa, sa] = colors.map(|v| unit(v[3]));
             let ais = c.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0;
+            let packed = match (&fill, &stroke) {
+                (Some(mask), None) if c.byte_backed() => Some((mask, colors[0][3])),
+                (None, Some(mask)) if c.byte_backed() => Some((mask, colors[1][3])),
+                _ => None,
+            };
             for y in r.rows() {
                 c.check()?;
                 for x in r.columns() {
@@ -1317,12 +1371,45 @@ impl<'a> Canvas<'a> {
                         alpha: s * sa,
                         shape: if ais { s * sa } else { s },
                     };
-                    c.put(x, y, b.over(a, true), 1., c.state.blend);
+                    let source = packed.map_or(Source::Paint, |(mask, alpha)| Source::Path {
+                        alpha,
+                        coverage: mask[i],
+                    });
+                    c.composite(x, y, b.over(a, true), 1., c.state.blend, source);
                 }
             }
             Ok(())
         })
     }
+    fn direct_page_ink(&self, color: u32) -> bool {
+        self.reflow
+            && color as u8 == 255
+            && self.layers.is_empty()
+            && self.state.blend == BlendMode::Normal
+            && self.state.clip.is_none()
+            && self.state.span.is_none()
+            && self.state.soft.is_none()
+    }
+
+    // Fully opaque page backgrounds replace the backdrop, including
+    // its alpha. Keep the same per-row cancellation points as compositing.
+    fn opaque_page_rect(&mut self, bounds: Bounds, ink: [u8; 4]) -> Result<()> {
+        let [red, green, blue, _] = ink.map(u32::from);
+        let gray = ((77 * red + 150 * green + 29 * blue + 128) >> 8) as u8;
+        let stride = self.width() as usize;
+        for y in bounds.rows() {
+            self.check()?;
+            let start = y as usize * stride + bounds.left() as usize;
+            let range = start..start + bounds.width() as usize;
+            if self.bitmap.channels == 1 {
+                self.bitmap.pixels[range].fill(gray);
+            } else {
+                self.bitmap.pixels.as_chunks_mut::<4>().0[range].fill(ink);
+            }
+        }
+        Ok(())
+    }
+
     /// Fill an axis-aligned device rectangle.
     pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: u32) -> Result<()> {
         self.run(|c| {
@@ -1339,6 +1426,9 @@ impl<'a> Canvas<'a> {
                 (y + h).ceil() as u32,
             );
             c.charge(r.area().saturating_mul(4 + c.blend_cost()))?;
+            if c.direct_page_ink(color) {
+                return c.opaque_page_rect(r, color.to_be_bytes());
+            }
             let p = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.group_space());
             for yy in r.rows() {
                 c.check()?;
@@ -1349,6 +1439,64 @@ impl<'a> Canvas<'a> {
             Ok(())
         })
     }
+    // On a page with no layers or masks the source is already a byte
+    // coverage. For opaque ink over opaque paper, source-over reduces
+    // exactly to byte interpolation (255 is odd, so there are no ties).
+    fn opaque_glyph_rows(
+        &mut self,
+        bounds: Bounds,
+        origin: [i32; 2],
+        pitch: u32,
+        mask: &[u8],
+        ink: [u8; 4],
+    ) -> Result<()> {
+        let width = bounds.width() as usize;
+        let stride = self.width() as usize;
+        let [dx, dy] = origin;
+        let [red, green, blue, _] = ink.map(u32::from);
+        let gray = (77 * red + 150 * green + 29 * blue + 128) >> 8;
+        let blend = |old: u8, new: u32, alpha: u32| {
+            ((u32::from(old) * (255 - alpha) + new * alpha + 127) / 255) as u8
+        };
+        for y in bounds.rows() {
+            self.check()?;
+            let start = (i64::from(y) - i64::from(dy)) as usize * pitch as usize
+                + (i64::from(bounds.left()) - i64::from(dx)) as usize;
+            let row = &mask[start..start + width];
+            let index = y as usize * stride + bounds.left() as usize;
+            if self.bitmap.channels == 1 {
+                let dst = &mut self.bitmap.pixels[index..index + width];
+                for (pixel, &coverage) in dst.iter_mut().zip(row) {
+                    *pixel = blend(*pixel, gray, u32::from(coverage));
+                }
+            } else {
+                let dst = &mut self.bitmap.pixels.as_chunks_mut::<4>().0[index..index + width];
+                for (pixel, &coverage) in dst.iter_mut().zip(row) {
+                    if coverage == 0 {
+                        continue;
+                    }
+                    if coverage == 255 {
+                        *pixel = ink;
+                        continue;
+                    }
+                    if pixel[3] == 255 {
+                        let alpha = u32::from(coverage);
+                        *pixel = [
+                            blend(pixel[0], red, alpha),
+                            blend(pixel[1], green, alpha),
+                            blend(pixel[2], blue, alpha),
+                            255,
+                        ];
+                    } else {
+                        let source = Element::pixel([ink[0], ink[1], ink[2], coverage]);
+                        *pixel = source.over(Element::pixel(*pixel), false).rgba(GROUP_RGB);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Blend one byte of glyph coverage per source pixel.
     #[allow(clippy::too_many_arguments)]
     pub fn blend_alpha_mask(
@@ -1376,6 +1524,9 @@ impl<'a> Canvas<'a> {
                 r = r.crop(l, t, right, b);
             }
             c.charge(r.area().saturating_mul(4 + c.blend_cost()))?;
+            if c.direct_page_ink(color) {
+                return c.opaque_glyph_rows(r, [dx, dy], mw, alpha, color.to_be_bytes());
+            }
             let p = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.group_space());
             for y in r.rows() {
                 c.check()?;
@@ -1395,6 +1546,57 @@ impl<'a> Canvas<'a> {
                             c.state.blend,
                         );
                     }
+                }
+            }
+            Ok(())
+        })
+    }
+    /// Composite one row of same-ink fill and stroke masks as a single shape.
+    /// Each byte represents coverage before applying the ink's opacity.
+    #[doc(hidden)]
+    pub fn blend_outline_row(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        fill: &[u8],
+        stroke: &[u8],
+        color: u32,
+    ) -> Result<()> {
+        self.run(|c| {
+            if fill.len() != stroke.len() {
+                return Err(Error::argument("Outline mask widths differ"));
+            }
+            let width = u32::try_from(fill.len())
+                .map_err(|_| Error::limit("Outline row exceeds width limit"))?;
+            let region = c.region().crop(
+                dx.max(0) as u32,
+                dy.max(0) as u32,
+                dx.saturating_add_unsigned(width).max(0) as u32,
+                dy.saturating_add(1).max(0) as u32,
+            );
+            if 2 * region.area() > c.mask_budget.saturating_sub(c.mask_bytes) {
+                return Err(Error::limit("Compound row exceeds mask budget"));
+            }
+            c.charge(region.area().saturating_mul(12 + c.blend_cost()))?;
+            let ink = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.group_space());
+            let ais = c.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0;
+            for x in region.columns() {
+                let i = (i64::from(x) - i64::from(dx)) as usize;
+                let (mut f, mut s) = (unit(fill[i]), unit(stroke[i]));
+                if ais {
+                    f *= ink.alpha;
+                    s *= ink.alpha;
+                }
+                // Stroke wins over fill in their intersection. Keep both
+                // weights in double precision through the final blend.
+                let shape = f * (1. - s) + s;
+                if shape > 0. {
+                    let p = Element {
+                        alpha: if ais { shape } else { shape * ink.alpha },
+                        shape,
+                        ..ink
+                    };
+                    c.put(x, region.top(), p, 1., c.state.blend);
                 }
             }
             Ok(())
@@ -1811,11 +2013,14 @@ impl<'a> Canvas<'a> {
                     }
                     if p.alpha > 0. {
                         p.color = p.color.map(|v| v / p.alpha);
+                        if sample_space != GROUP_CMYK {
+                            p.color = p.color.map(|v| unit(byte(v)));
+                        }
                     }
                     if group_space == GROUP_GRAY {
                         p.color = gray_color(p.color);
                     }
-                    c.put(x, y, p, alpha, c.state.blend);
+                    c.composite(x, y, p, alpha, c.state.blend, Source::SampledPaint);
                 }
             }
             Ok(())
@@ -1843,6 +2048,169 @@ mod tests {
 
     fn rgba_canvas(size: u32) -> Canvas<'static> {
         Canvas::create(&CanvasConfig::rgba(size, size, 0)).unwrap()
+    }
+
+    #[test]
+    fn page_rect_matches_compositor_after_rounding_and_cropping() {
+        for channels in [1, 4] {
+            for paper in [0xFFFF_FFFF, 0x731A_4530, 0] {
+                let mut cfg = CanvasConfig::rgba(13, 7, paper);
+                cfg.channels = channels;
+                let mut fast = Canvas::create_reflow(&cfg, None).unwrap();
+                let mut slow = Canvas::create_reflow(&cfg, None).unwrap();
+                for color in [0x1484_32FFu32, 0xFFFF_FFFF, 0x9183_7760] {
+                    fast.fill_rect(-1.25, 1.8, 11., 12., color).unwrap();
+                    let p = Element::pixel(color.to_be_bytes());
+                    for y in 1..7 {
+                        for x in 0..10 {
+                            slow.put(x, y, Element { alpha: 1., ..p }, p.alpha, BlendMode::Normal);
+                        }
+                    }
+                    assert_eq!(fast.bitmap.pixels, slow.bitmap.pixels);
+                }
+                assert_eq!(fast.work, 3 * 10 * 6 * 4);
+            }
+        }
+    }
+
+    #[test]
+    fn opaque_background_obeys_work_and_row_cancellation_limits() {
+        let cfg = CanvasConfig::rgba(8, 4, 0);
+        let draw = |canvas: &mut Canvas<'_>| canvas.fill_rect(0., 0., 8., 4., 0xFFFF_FFFF);
+        let mut limited = Canvas::create_reflow(&cfg, None).unwrap();
+        limited.set_work_budget(8 * 4 * 4 - 1).unwrap();
+        assert_eq!(draw(&mut limited).unwrap_err().status, Status::Limit);
+        assert!(limited.bitmap.pixels.iter().all(|v| *v == 0));
+
+        let polls = Cell::new(0);
+        let mut cancelled = Canvas::create_reflow(&cfg, None).unwrap();
+        cancelled.set_cancel_callback(|| {
+            polls.set(polls.get() + 1);
+            polls.get() == 3
+        });
+        assert_eq!(draw(&mut cancelled).unwrap_err().status, Status::Cancelled);
+        assert!(cancelled.bitmap.pixels[..32].iter().all(|v| *v == 255));
+        assert!(cancelled.bitmap.pixels[32..].iter().all(|v| *v == 0));
+    }
+
+    #[test]
+    fn page_glyph_rows_match_compositor_for_all_coverages() {
+        let mask: Vec<_> = (0..=255u8).cycle().take(3 * 258).collect();
+        for channels in [1, 4] {
+            for paper in [0xFFFF_FFFF, 0x3191_37FF, 0x9819_E670, 0] {
+                for ink in [0x0000_00FF, 0xFFFF_FFFF, 0x892E_3DFF] {
+                    let mut cfg = CanvasConfig::rgba(256, 3, paper);
+                    cfg.channels = channels;
+                    let mut fast = Canvas::create_reflow(&cfg, None).unwrap();
+                    let mut slow = Canvas::create_reflow(&cfg, None).unwrap();
+                    fast.blend_alpha_mask(-1, 0, 258, 3, &mask, ink, Some([0., 0.5, 256., 3.]))
+                        .unwrap();
+                    for y in 1..3 {
+                        for x in 0..256 {
+                            let a = unit(mask[(y * 258 + x + 1) as usize]);
+                            if a > 0. {
+                                let source = Element {
+                                    alpha: a,
+                                    shape: a,
+                                    ..Element::pixel(ink.to_be_bytes())
+                                };
+                                slow.put(x, y, source, 1., BlendMode::Normal);
+                            }
+                        }
+                    }
+                    assert_eq!(fast.bitmap.pixels, slow.bitmap.pixels);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clip_alpha_mask_intersects_and_restores_local_coverage() {
+        let mut c = rgba_canvas(3);
+        c.clip_alpha_mask([0, 0, 2, 2], &[255, 128, 64, 255])
+            .unwrap();
+        assert_eq!(c.clip_value(2, 0), 0);
+        c.save().unwrap();
+        c.clip_alpha_mask([1, 0, 3, 1], &[128, 255]).unwrap();
+        assert_eq!(c.clip_value(0, 0), 0);
+        assert_eq!(c.clip_value(1, 0), 64);
+        assert_eq!(c.clip_value(2, 0), 0);
+        assert_eq!(c.clip_value(1, 1), 0);
+        c.restore().unwrap();
+        assert_eq!(c.clip_value(1, 0), 128);
+        c.clip_alpha_mask([0; 4], &[]).unwrap();
+        assert_eq!(c.clip_value(1, 0), 0);
+    }
+
+    #[test]
+    fn clip_alpha_mask_checks_bounds_limits_and_cancellation() {
+        for bounds in [[2, 0, 1, 1], [0, 0, 3, 1], [0, 0, 2, 2]] {
+            let err = rgba_canvas(2).clip_alpha_mask(bounds, &[127]).unwrap_err();
+            assert_eq!(err.status, Status::Argument);
+        }
+        let clip = |canvas: &mut Canvas<'_>| canvas.clip_alpha_mask([0, 0, 2, 1], &[127, 255]);
+        let mut cfg = CanvasConfig::rgba(2, 2, 0);
+        cfg.mask_budget = 3;
+        let mut c = Canvas::create(&cfg).unwrap();
+        assert_eq!(clip(&mut c).unwrap_err().status, Status::Limit);
+        let mut c = rgba_canvas(2);
+        c.set_work_budget(1).unwrap();
+        assert_eq!(clip(&mut c).unwrap_err().status, Status::Limit);
+        let mut c = rgba_canvas(2);
+        c.set_cancel_callback(|| true);
+        assert_eq!(clip(&mut c).unwrap_err().status, Status::Cancelled);
+    }
+
+    #[test]
+    fn outline_row_combines_coverage_before_applying_opacity() {
+        let mut canvas = Canvas::create(&CanvasConfig::rgba(3, 1, 0xffff_ffff)).unwrap();
+        canvas
+            .blend_outline_row(
+                -1,
+                0,
+                &[0, 255, 128, 0, 0],
+                &[0, 255, 128, 255, 0],
+                0x0000_0080,
+            )
+            .unwrap();
+        let red: Vec<_> = canvas.bitmap().pixels.iter().step_by(4).copied().collect();
+        assert_eq!(red, [127, 159, 127]);
+        let before = canvas.bitmap().pixels.clone();
+        canvas
+            .blend_outline_row(0, 0, &[255], &[255], 0xff00_0000)
+            .unwrap();
+        canvas
+            .blend_outline_row(0, -1, &[255], &[255], 0xff00_00ff)
+            .unwrap();
+        assert_eq!(canvas.bitmap().pixels, before);
+    }
+
+    #[test]
+    fn outline_row_obeys_failure_and_cancellation_contracts() {
+        let mut canvas = rgba_canvas(1);
+        let err = canvas
+            .blend_outline_row(0, 0, &[255], &[], 255)
+            .unwrap_err();
+        assert_eq!(err.status, Status::Argument);
+        let mut cfg = CanvasConfig::rgba(1, 1, 0);
+        cfg.mask_budget = 1;
+        let mut canvas = Canvas::create(&cfg).unwrap();
+        let err = canvas
+            .blend_outline_row(0, 0, &[255], &[255], 255)
+            .unwrap_err();
+        assert_eq!(err.status, Status::Limit);
+        let mut canvas = rgba_canvas(1);
+        canvas.set_work_budget(1).unwrap();
+        let err = canvas
+            .blend_outline_row(0, 0, &[255], &[255], 255)
+            .unwrap_err();
+        assert_eq!(err.status, Status::Limit);
+        let mut canvas = rgba_canvas(1);
+        canvas.set_cancel_callback(|| true);
+        let err = canvas
+            .blend_outline_row(0, 0, &[255], &[255], 255)
+            .unwrap_err();
+        assert_eq!(err.status, Status::Cancelled);
     }
 
     #[test]

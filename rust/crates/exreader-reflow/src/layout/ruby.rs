@@ -338,7 +338,11 @@ impl FlowBuilder<'_> {
             line.glyph_count += 1;
             g.page = self.page;
             if vertical {
-                g.x = x + width * 0.5;
+                g.x = if g.flags & GLYPH_SIDEWAYS != 0 {
+                    x + width - metrics.baseline()
+                } else {
+                    x + width * 0.5
+                };
                 g.baseline = pen;
             } else {
                 g.x = pen;

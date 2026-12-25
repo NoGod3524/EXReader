@@ -2340,6 +2340,7 @@ impl<'a> FlowBuilder<'a> {
                         .pages()
                         .last()
                         .map_or(0, |p| p.end)
+                        .max(self.last_offset)
                         .min(self.source.text_len()) as u64;
                     ctrl.poll(exreader_core::error::Stage::Layout, done, total)?;
                 }
@@ -2797,23 +2798,23 @@ impl<'a> FlowBuilder<'a> {
         self.allow_breaks && self.has_page_content()
     }
 
-    // A block which advances an EPUB page also gives the page its source
-    // start, even if padding or an empty child precedes the first line.
+    // The first block, line, image or row placed on a page gives the page
+    // its source start, even if padding or an empty child precedes the text.
     fn open_page_at(&mut self, node: usize) {
-        let epub = self
-            .source
-            .image_document()
-            .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub);
-        if !epub || self.has_page_content() {
+        if let Some(start) = self.source.start(node) {
+            self.open_page(start);
+        }
+    }
+
+    fn open_page(&mut self, start: usize) {
+        if self.page_opened {
             return;
         }
-        if let Some(start) = self.source.start(node) {
-            let at = self.current_page_index();
-            let page = &mut self.pages[at];
-            page.start = page.start.max(start);
-            page.end = page.end.max(start);
-            self.page_opened = true;
-        }
+        let at = self.current_page_index();
+        let page = &mut self.pages[at];
+        page.start = start;
+        page.end = page.end.max(start);
+        self.page_opened = true;
     }
 
     fn start_chapter(&mut self) {
@@ -2983,7 +2984,7 @@ impl<'a> FlowBuilder<'a> {
                 box_y,
                 box_h,
                 box_y + pad_t,
-                (box_h - pad_t - pad_b).max(1.0),
+                Self::content_measure(box_h - pad_t - pad_b)?,
                 p_bs,
                 p_be,
                 min_bs,
@@ -3004,7 +3005,7 @@ impl<'a> FlowBuilder<'a> {
                 box_x,
                 box_w,
                 box_x + pad_l,
-                (box_w - pad_l - pad_r).max(1.0),
+                Self::content_measure(box_w - pad_l - pad_r)?,
                 pad_t,
                 pad_b,
                 min_bs,
@@ -3019,8 +3020,8 @@ impl<'a> FlowBuilder<'a> {
             || st.borders.iter().any(|b| border_width(*b) > 0.0);
         if self.block_needs_break(st.display, min_block_size, pad_blk_start + pad_blk_end) {
             self.advance_floats(control)?;
-            self.open_page_at(node_idx);
         }
+        self.open_page_at(node_idx);
         let start_page = self.page;
         let start_pos = self.cursor_block;
         if has_box {
@@ -3353,7 +3354,7 @@ impl<'a> FlowBuilder<'a> {
         }
         let page = &self.pages[self.current_page_index()];
         let start = page.start;
-        let end = page.end.max(self.last_offset).max(start);
+        let end = page.end.max(start);
         let s_off = self.source.start(ob.node).unwrap_or(end).clamp(start, end);
         let e_off = self.source.end(ob.node).unwrap_or(s_off).clamp(s_off, end);
         let double = borders[0].style == BorderStyle::Double
@@ -3393,7 +3394,8 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
-    fn insert_box(&mut self, at: usize, b: LayoutBox) {
+    fn insert_box(&mut self, at: usize, mut b: LayoutBox) {
+        self.set_box_metadata(&mut b);
         let idx = self.current_page_index();
         let p = &mut self.pages[idx];
         if b.kind == BoxKind::Image {
@@ -3469,6 +3471,17 @@ impl<'a> FlowBuilder<'a> {
         (origin + offset, height)
     }
 
+    // Validate after resolving the block's inline margins, padding,
+    // borders and preferred width. Clamping a collapsed measure to a
+    // pixel would paginate an entire book one glyph per line.
+    fn content_measure(value: f32) -> Result<f32> {
+        if value.is_finite() && value >= 1.0 {
+            Ok(value)
+        } else {
+            Err(Error::argument("CSS leaves no content width"))
+        }
+    }
+
     fn block_capacity(&self) -> f32 {
         if self.writing_mode.is_vertical() {
             self.content_w
@@ -3493,11 +3506,15 @@ impl<'a> FlowBuilder<'a> {
                 self.finalize_open_block(ob, false);
             }
         }
-        if let Some(cur) = self.pages.last_mut() {
-            self.last_offset = self.last_offset.max(cur.end);
-            cur.end = self.last_offset;
-        }
-        let prev_end = self.last_offset;
+        // A long float or table cell can continue after adjacent text from
+        // much later in the document. Only progress uses the furthest offset.
+        // Carry the previous end as a provisional start, but accumulate each
+        // page's end from its own lines, images and structural fragments.
+        let prev_end = self.pages.last_mut().map_or(0, |cur| {
+            cur.end = cur.end.max(cur.start);
+            cur.end
+        });
+        self.last_offset = self.last_offset.max(prev_end);
         let forced = std::mem::take(&mut self.pending_break_after);
         self.page_opened = false;
         self.fragment_top = 0.;
@@ -3509,7 +3526,7 @@ impl<'a> FlowBuilder<'a> {
             self.pages.clear();
             self.pages.push(Page {
                 start: prev_end,
-                end: prev_end,
+                end: 0,
                 line_start: 0,
                 line_count: 0,
                 box_start: 0,
@@ -3528,7 +3545,7 @@ impl<'a> FlowBuilder<'a> {
         let next_box_start = self.boxes.len();
         self.pages.push(Page {
             start: prev_end,
-            end: prev_end,
+            end: 0,
             line_start: self.lines.len(),
             line_count: 0,
             box_start: next_box_start,
@@ -3541,24 +3558,46 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
-    fn push_box(&mut self, mut b: LayoutBox) {
+    fn set_box_metadata(&self, b: &mut LayoutBox) {
         if b.kind != BoxKind::Image {
             b.resource = usize::MAX;
-        } else if b.flags & BOX_IMAGE_PLACEHOLDER == 0 && b.border_color == 0 {
-            let st = self.source.style(b.node);
-            if st.borders.iter().all(|side| *side == st.borders[0]) {
-                b.border_color = if st.border_color_set[0] {
-                    st.borders[0].color
-                } else {
-                    0x0000_00ff
-                };
-            }
         }
+        if b.flags & (BOX_BORDER | BOX_IMAGE_PLACEHOLDER) != 0
+            || b.border_width > 0.
+            || b.border_color != 0
+        {
+            return;
+        }
+        // exr_flow_box retains the top color even for a zero-width frame.
+        // With four "none" styles the widths and colors need not agree.
+        let st = self.source.style(b.node);
+        let side = |i: usize| {
+            let mut border = st.borders[i];
+            if !st.border_color_set[i] {
+                border.color = 0x0000_00ff;
+            }
+            border
+        };
+        let top = side(0);
+        let uniform = if top.style == BorderStyle::None {
+            st.borders.iter().all(|s| s.style == BorderStyle::None)
+        } else {
+            (1..4).all(|i| side(i) == top)
+        };
+        if uniform {
+            b.border_color = top.color;
+            b.flags |= border_style_flags(top.style);
+        }
+    }
+
+    fn push_box(&mut self, mut b: LayoutBox) {
+        // Transparent edges occupy space, but emit no separate paint strip.
+        if b.flags & BOX_BORDER != 0 && (b.background | b.border_color).trailing_zeros() >= 8 {
+            return;
+        }
+        self.set_box_metadata(&mut b);
         let idx = self.current_page_index();
         let p = &mut self.pages[idx];
-        if b.kind == BoxKind::Cell && p.line_count == 0 && p.box_count == 0 && self.page > 0 {
-            p.start = b.start.min(self.source.text_len());
-        }
         if b.kind == BoxKind::Image {
             p.end = p.end.max(b.end);
         }
@@ -3573,9 +3612,11 @@ impl<'a> FlowBuilder<'a> {
         let idx = self.current_page_index();
         let page_meta = self.pages[idx];
         let page_start = page_meta.start;
-        let page_end = page_meta
-            .end
-            .max(self.last_offset.min(self.source.text_len()));
+        let page_end = if self.final_emitted {
+            self.source.text_len()
+        } else {
+            page_meta.end.max(page_start)
+        };
         // An explicit break after leading margin or padding produces a
         // real blank page. Ordinary empty final pages are still suppressed.
         if page_meta.line_count == 0
@@ -3795,7 +3836,7 @@ impl<'a> FlowBuilder<'a> {
                 box_y,
                 box_h,
                 box_y + pad_t,
-                (box_h - pad_t - pad_b).max(1.0),
+                Self::content_measure(box_h - pad_t - pad_b)?,
                 p_bs,
                 p_be,
                 min_bs,
@@ -3814,7 +3855,7 @@ impl<'a> FlowBuilder<'a> {
                 box_x,
                 box_w,
                 box_x + pad_l,
-                (box_w - pad_l - pad_r).max(1.0),
+                Self::content_measure(box_w - pad_l - pad_r)?,
                 pad_t,
                 pad_b,
                 min_bs,
@@ -3830,8 +3871,8 @@ impl<'a> FlowBuilder<'a> {
             || st.borders.iter().any(|b| border_width(*b) > 0.0);
         if self.block_needs_break(st.display, min_block_size, pad_blk_start + pad_blk_end) {
             self.advance_floats(control)?;
-            self.open_page_at(node_idx);
         }
+        self.open_page_at(node_idx);
         let start_page = self.page;
         let start_pos = self.cursor_block;
         if has_box {
@@ -4050,10 +4091,7 @@ impl<'a> FlowBuilder<'a> {
                     *pad = p * avail_w / 100.0;
                 }
             }
-            let inset = [1, 3]
-                .into_iter()
-                .map(|i| resolved.padding[i].max(0.0) + border_width(st.borders[i]))
-                .sum::<f32>();
+            let inset = table::sizing::table_frame(&resolved, false);
             let min = match st.width {
                 CssLength::Px(v) => v + inset,
                 CssLength::Percent(p) => p * avail_w / 100.0 + inset,
@@ -4063,8 +4101,9 @@ impl<'a> FlowBuilder<'a> {
                         .max(1.0)
                 }
             };
+            // Column sizing adds the table's own frame to a declared width.
             if st.width != CssLength::Auto {
-                resolved.width = CssLength::Px(min);
+                resolved.width = CssLength::Px(min - inset);
             }
             let min = min + st.margin[1].max(0.0) + st.margin[3].max(0.0);
             let mut height = st.font_size * st.line_height;
@@ -4838,20 +4877,25 @@ impl<'a> FlowBuilder<'a> {
                 continuation = Some(items[cursor].glyph.cluster_start);
                 break;
             }
-            // Compute line metrics.
-            let mut max_lh = block_st.font_size * block_st.line_height;
+            // Compute line metrics. Only the line's own items set its height.
+            // The block contributes no strut, and a markup break which ends
+            // the line has no extent.
+            let mut max_lh = 0.0_f32;
             let mut max_ascent = 0.0_f32;
             let mut max_descent = 0.0_f32;
             for it in &items[cursor..end] {
+                if it.mandatory_break && it.glyph.start == it.glyph.end {
+                    continue;
+                }
                 max_lh = max_lh.max(it.glyph.line_height);
                 if let Some(ref f) = self.font
                     && let Ok(m) = f.metrics(it.glyph.font_index)
                 {
-                    // Fixed EPUB coordinates are scaled after placement.
-                    // Grid fit only horizontal reflow metrics.
+                    // Fit ascent and descent separately before projecting
+                    // either kind of line. Fixed pages are scaled later.
                     let metric = |em: f32| {
                         let pixels = em * it.glyph.size;
-                        if self.honor_absolute || vertical {
+                        if self.honor_absolute {
                             pixels
                         } else {
                             pixels.ceil()
@@ -4873,7 +4917,10 @@ impl<'a> FlowBuilder<'a> {
             }
             max_lh = max_lh.max(max_ascent + max_descent);
             // Pagination check.
-            if self.cursor_block + max_lh + self.open_bottom_inset() > self.block_capacity() + 0.01
+            // Compare line edges directly. The tolerance above applies
+            // only to rejecting a line taller than the available page.
+            if self.margin + self.cursor_block + max_lh
+                > self.margin + self.block_capacity() - self.open_bottom_inset()
                 && (self.has_page_content()
                     || (self.inside_flow_cell() && self.cursor_block > self.fragment_top))
                 && self.allow_breaks
@@ -4991,8 +5038,7 @@ impl<'a> FlowBuilder<'a> {
             };
             // Mixed-script body lines distribute remaining width over
             // eligible CJK boundaries before considering inter-word space.
-            let cjk_gap = if !vertical
-                && !is_last_line
+            let cjk_gap = if !is_last_line
                 && !has_ruby
                 && block_kind == BlockKind::Body
                 && east_asian
@@ -5020,7 +5066,8 @@ impl<'a> FlowBuilder<'a> {
                 0.
             };
 
-            let vertical_gap = if vertical
+            let ruby_gap = if has_ruby
+                && vertical
                 && !is_last_line
                 && matches!(block_st.text_align, TextAlign::Start | TextAlign::Justify)
                 && !visual_slice.iter().any(|it| it.is_space)
@@ -5034,6 +5081,20 @@ impl<'a> FlowBuilder<'a> {
                 0.0
             };
             let line_start_glyph = self.glyphs.len();
+            // Project the occupied advance, including justified gaps. The
+            // available interval remains the glyph clip in both directions.
+            let occupied = if justify_extra > 0.0 {
+                max_extent
+            } else if cjk_gap > 0. {
+                line_advance
+                    + cjk_gap
+                        * visual_slice
+                            .windows(2)
+                            .filter(|w| cjk::gap(&w[0], &w[1]))
+                            .count() as f32
+            } else {
+                line_advance
+            };
             let (line_x, line_y, line_w, line_h) = if vertical {
                 let col_x = match self.writing_mode {
                     WritingMode::VerticalRl => {
@@ -5047,57 +5108,32 @@ impl<'a> FlowBuilder<'a> {
                     col_x,
                     self.margin + cor_x + indent + align_shift,
                     max_lh,
-                    if is_last_line && !has_ruby {
-                        line_advance.min((cor_w - indent - align_shift).max(0.))
-                    } else {
-                        (cor_w - indent - align_shift).max(0.0)
-                    },
+                    occupied,
                 )
             } else {
                 (
                     self.margin + cor_x + leading_indent + align_shift,
                     self.margin + self.cursor_block,
-                    if justify_extra > 0.0 {
-                        max_extent
-                    } else if cjk_gap > 0. {
-                        line_advance
-                            + cjk_gap
-                                * visual_slice
-                                    .windows(2)
-                                    .filter(|w| cjk::gap(&w[0], &w[1]))
-                                    .count() as f32
-                    } else {
-                        line_advance
-                    },
+                    occupied,
                     max_lh,
                 )
             };
-            let epub_page_origin = self.page > 0
-                && !self.page_opened
-                && !self.has_page_content()
-                && self.cursor_block <= self.fragment_top
-                && self
-                    .source
-                    .image_document()
-                    .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub);
+            self.open_page(
+                items[cursor..end]
+                    .iter()
+                    .filter(|item| item.glyph.start != usize::MAX)
+                    .map(|item| item.glyph.cluster_start)
+                    .min()
+                    .unwrap_or(block_src_start),
+            );
             if let Some(metrics) = ruby_metrics {
-                // A ruby row can be emitted before the rest of the text.
-                // Establish the logical start before splitting the line.
-                if epub_page_origin {
-                    let at = self.current_page_index();
-                    self.pages[at].start = items[cursor..end]
-                        .iter()
-                        .fold(items[cursor].glyph.start, |offset, item| {
-                            offset.min(item.glyph.cluster_start)
-                        });
-                }
                 self.place_ruby_line(
                     &ruby,
                     visual_slice,
                     &order,
                     (line_x, line_y),
                     (max_lh, metrics),
-                    vertical_gap,
+                    ruby_gap,
                 );
                 self.cursor_block += max_lh;
                 is_first_line = false;
@@ -5109,7 +5145,8 @@ impl<'a> FlowBuilder<'a> {
             } else {
                 line_x
             };
-            let base_y = line_y + (max_lh - max_ascent - max_descent) * 0.5 + max_ascent;
+            let half_leading = (max_lh - max_ascent - max_descent) * 0.5;
+            let base_y = line_y + half_leading + max_ascent;
             let mut l_start = usize::MAX;
             let mut l_end = 0usize;
 
@@ -5146,22 +5183,22 @@ impl<'a> FlowBuilder<'a> {
                     g.glyph = 0;
                     g.font_index = 0;
                 }
-                // Preserve each span's own leading inside a taller line.
+                pen += it.kern;
                 if vertical {
-                    g.line_height = max_lh;
-                }
-                if vertical {
-                    g.x = line_x + max_lh * 0.5;
+                    // A sideways run rotates around the shared line
+                    // baseline. Upright and combined glyphs use the axis.
+                    g.x = if g.flags & GLYPH_SIDEWAYS != 0 {
+                        line_x + half_leading + max_descent
+                    } else {
+                        line_x + max_lh * 0.5
+                    };
                     g.baseline = pen;
-                    g.clip_left = line_y;
-                    g.clip_right = line_y + line_h;
                 } else {
-                    pen += it.kern;
                     g.x = pen;
                     g.baseline = base_y;
-                    g.clip_left = self.margin + cor_x;
-                    g.clip_right = g.clip_left + cor_w;
                 }
+                g.clip_left = self.margin + cor_x;
+                g.clip_right = g.clip_left + cor_w;
                 let extra = if it.is_space {
                     justify_extra
                 } else if cjk_gap > 0.
@@ -5170,12 +5207,6 @@ impl<'a> FlowBuilder<'a> {
                         .is_some_and(|next| cjk::gap(it, next))
                 {
                     cjk_gap
-                } else if vertical_gap > 0.0
-                    && visual_slice
-                        .get(idx + 1)
-                        .is_some_and(|next| g.cluster_end <= next.glyph.cluster_start)
-                {
-                    vertical_gap
                 } else {
                     0.0
                 };
@@ -5198,28 +5229,7 @@ impl<'a> FlowBuilder<'a> {
             let glyph_count = self.glyphs.len() - line_start_glyph;
             let page_idx = self.current_page_index();
             let p_rec = &mut self.pages[page_idx];
-            // A prior empty block or cell may already have established a
-            // different start. Continuous documents keep their separators
-            // inside continuing decorations.
-            p_rec.start = if p_rec.line_count == 0
-                && p_rec.box_count == 0
-                && self.page > 0
-                && !self.page_opened
-                && (epub_page_origin
-                    || (l_start == block_src_start
-                        && (self.open_blocks.iter().all(|ob| ob.first_page)
-                            || block_st.page_break_before
-                            || self.open_blocks.last().is_some_and(|ob| {
-                                ob.node == owner_node
-                                    && ob.start_pos == 0.
-                                    && (ob.st.padding[0] > 0.
-                                        || border_width(ob.st.borders[0]) > 0.)
-                            }))))
-            {
-                l_start
-            } else {
-                p_rec.start.min(l_start)
-            };
+            p_rec.start = p_rec.start.min(l_start);
             p_rec.end = p_rec.end.max(l_end);
             if glyph_count != 0 {
                 p_rec.line_count += 1;
@@ -5404,7 +5414,9 @@ impl<'a> FlowBuilder<'a> {
                     ) {
                     let mut h_opts = opts.clone();
                     h_opts.direction = Direction::Ltr;
-                    font.shape_for_layout(face_idx, slice, &h_opts, false).ok()
+                    Some(line_shape::shape_for_line(
+                        font, face_idx, slice, &h_opts, false,
+                    )?)
                 } else {
                     None
                 };
@@ -5424,15 +5436,13 @@ impl<'a> FlowBuilder<'a> {
                     let b_flag = boundaries.get(b_idx).copied().unwrap_or(BOUNDARY_GRAPHEME);
                     let mut flags = base_flags | sg.flags;
                     let mut is_sideways = false;
+                    let horizontal = horiz_shaped.as_ref().and_then(|(glyphs, _)| glyphs.get(gi));
                     if vertical {
                         let sideways = match run.style.text_orientation {
                             TextOrientation::Upright => false,
                             TextOrientation::Sideways => true,
                             TextOrientation::Mixed => {
-                                let substituted = horiz_shaped
-                                    .as_ref()
-                                    .and_then(|hg| hg.get(gi))
-                                    .is_some_and(|h| h.glyph != sg.glyph);
+                                let substituted = horizontal.is_some_and(|h| h.glyph != sg.glyph);
                                 !substituted && !is_vertical_upright_default(ch_here)
                             }
                         };
@@ -5441,37 +5451,25 @@ impl<'a> FlowBuilder<'a> {
                             is_sideways = true;
                         }
                     }
-                    let adv = if vertical {
-                        if is_sideways
-                            && let Some(h) = horiz_shaped.as_ref().and_then(|hg| hg.get(gi))
-                        {
-                            h.advance_x.max(0.0).round()
-                        } else {
-                            (-sg.advance_y).max(0.0).round()
-                        }
+                    let sideways = horizontal.filter(|_| is_sideways);
+                    let adv = if let Some(h) = sideways {
+                        line_shape::fitted_advance(h.advance_x, run.style.font_size, flags)
+                    } else if vertical {
+                        (-sg.advance_y).max(0.0).round()
                     } else {
                         line_shape::fitted_advance(sg.advance_x, run.style.font_size, flags)
                     } + run.style.letter_spacing;
-                    // Sideways outlines use the horizontal pen rotated
-                    // about the column centre, not the upright vertical bearing.
-                    let (offset_x, offset_y) = if is_sideways
-                        && let Some(h) = horiz_shaped.as_ref().and_then(|hg| hg.get(gi))
-                    {
-                        let metrics = font.metrics(face_idx)?;
-                        (
-                            h.offset_x,
-                            h.offset_y
-                                - (metrics.ascent_em + metrics.descent_em)
-                                    * run.style.font_size
-                                    * 0.5,
-                        )
+                    let offset = sideways.unwrap_or(sg);
+                    let (offset_x, offset_y) = (offset.offset_x, offset.offset_y);
+                    let pair = if is_sideways {
+                        horiz_shaped.as_ref().and_then(|(_, pairs)| pairs.get(gi))
                     } else {
-                        (sg.offset_x, sg.offset_y)
+                        kern.get(gi)
                     };
                     out.push(PlacedGlyphItem {
                         provider_break: None,
                         changed_spelling: false,
-                        kern: kern.get(gi).copied().unwrap_or_default(),
+                        kern: pair.copied().unwrap_or_default(),
                         glyph: Glyph {
                             start: src_s,
                             end: src_e,
@@ -5496,7 +5494,11 @@ impl<'a> FlowBuilder<'a> {
                             offset_y,
                             bidi_level: eff_level,
                         },
-                        break_ok: (b_flag & BOUNDARY_LINE) != 0,
+                        // Multiple substitution can yield several glyphs for
+                        // one scalar. Only its first glyph owns the preceding
+                        // break. Splitting here would reshape it on both lines.
+                        break_ok: (b_flag & BOUNDARY_LINE) != 0
+                            && (gi == 0 || shaped[gi - 1].start != sg.start),
                         mandatory_break: (b_flag & BOUNDARY_MANDATORY) != 0 && ch_here == '\n',
                         is_space: ch_here == ' ' || ch_here == '\t',
                         no_start: is_kinsoku_no_start(ch_here),
@@ -5595,7 +5597,7 @@ impl<'a> FlowBuilder<'a> {
 }
 
 fn border_width(b: BorderSide) -> f32 {
-    if matches!(b.style, BorderStyle::None | BorderStyle::Hidden) || b.color.trailing_zeros() >= 8 {
+    if matches!(b.style, BorderStyle::None | BorderStyle::Hidden) {
         0.0
     } else {
         b.width.max(0.0)

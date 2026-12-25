@@ -10,8 +10,16 @@
 //! visible text glyphs return [`Status::Font`] instead of producing a blank image.
 
 mod colr;
+mod gray;
 mod stem;
 mod svg;
+
+#[derive(Default)]
+struct RasterContext {
+    swash: ScaleContext,
+    gray: gray::Gray,
+}
+
 use std::sync::Arc;
 
 use exreader_core::bitmap::{Bitmap, PixelFormat};
@@ -261,7 +269,7 @@ fn render_page_internal(
         Some(font) if font.has_embedded_styles() => Some(font),
         _ => caller_font.or(retained),
     };
-    let mut scale_ctx = ScaleContext::new();
+    let mut scale_ctx = RasterContext::default();
     let mut glyph_work = 0usize;
 
     // Paint selection highlights beneath ink.
@@ -721,7 +729,7 @@ fn paint_border_box(canvas: &mut Canvas, b: &LayoutBox, color: u32) -> Result<()
 fn draw_glyph(
     canvas: &mut Canvas,
     font_opt: Option<&FontSet>,
-    scale_ctx: &mut ScaleContext,
+    scale_ctx: &mut RasterContext,
     glyph_work: &mut usize,
     control: Option<&Control<'_>>,
     g: &Glyph,
@@ -749,25 +757,15 @@ fn draw_glyph(
         return Ok(());
     };
     let metrics = font
-        .metrics(g.font_index)
-        .map_err(|_| Error::new(Status::Font, "The rendering font lacks a required face"))?;
+        .decoration_metrics(g.font_index)
+        .ok_or_else(|| Error::new(Status::Font, "The rendering font lacks a required face"))?;
     draw_ink(
         canvas, font, scale_ctx, g, color, fixed, false, control, glyph_work,
     )?;
 
     // Decorations (underline / strikethrough).
     if (g.flags & (GLYPH_UNDERLINE | GLYPH_STRIKE)) != 0 {
-        draw_decoration(
-            canvas,
-            g,
-            next,
-            line,
-            metrics.underline_pos_em,
-            metrics.underline_thickness_em,
-            metrics.strike_pos_em,
-            metrics.strike_thickness_em,
-            color,
-        )?;
+        draw_decoration(canvas, g, next, line, metrics, color)?;
     }
     Ok(())
 }
@@ -776,7 +774,7 @@ fn draw_glyph(
 fn draw_ink(
     canvas: &mut Canvas,
     font: &FontSet,
-    scale_ctx: &mut ScaleContext,
+    scale_ctx: &mut RasterContext,
     g: &Glyph,
     color: u32,
     fixed: bool,
@@ -919,7 +917,7 @@ fn rasterize_glyph_swash(
     font: &FontSet,
     face_idx: usize,
     g: &Glyph,
-    scale_ctx: &mut ScaleContext,
+    scale_ctx: &mut RasterContext,
     sub_x: i8,
     sub_y: i8,
     sideways: bool,
@@ -927,17 +925,7 @@ fn rasterize_glyph_swash(
     embolden: bool,
 ) -> Result<Option<SwashImage>> {
     let src = font.source(face_idx)?;
-    let swash_font =
-        swash::FontRef::from_index(src.data.as_slice(), src.collection_index() as usize)
-            .ok_or_else(|| Error::new(Status::Font, "Cannot initialize outline scaler"))?;
-    let coords = font.normalized_coords(face_idx).unwrap_or(&[]);
     let gid = u16::try_from(g.glyph).map_err(|_| Error::argument("Glyph index out of range"))?;
-    let mut scaler = scale_ctx
-        .builder(swash_font)
-        .size(g.size.max(1.0))
-        .hint(true)
-        .normalized_coords(coords)
-        .build();
     // Rotate grid-aligned coverage bytes after scan conversion to
     // preserve the same edge quantization in either writing direction.
     let rotate_mask = sideways && !fake_italic && sub_x == 0 && sub_y == 0;
@@ -952,9 +940,54 @@ fn rasterize_glyph_swash(
     // Page Y increases downwards, but the outline mask has a bottom-left
     // origin. A positive fractional baseline moves ink down the page.
     let offset = Vector::new(f32::from(sub_x) * 0.25, -f32::from(sub_y) * 0.25);
-    let Some(mut outline) = scaler.scale_outline(gid) else {
+    let fitted = if gid == 0 {
+        None
+    } else {
+        scale_ctx.gray.path(font, face_idx, g.size.max(1.), gid)
+    };
+    if !embolden
+        && !fake_italic
+        && (!sideways || rotate_mask)
+        && let Some(path) = fitted
+    {
+        return scan_mask(path, offset, rotate_mask);
+    }
+    let swash_font =
+        swash::FontRef::from_index(src.data.as_slice(), src.collection_index() as usize)
+            .ok_or_else(|| Error::new(Status::Font, "Cannot initialize outline scaler"))?;
+    let coords = font.normalized_coords(face_idx).unwrap_or(&[]);
+    // FontRef::from_index assigns a fresh identity on every call. This
+    // scale context is local to a single render and FontSet, so a face
+    // index is stable for its lifetime. Swash keys size and axis coords
+    // separately when reusing the hinter.
+    let scale_id = [face_idx as u64, u64::from(src.collection_index())];
+    let mut scale = |hint| {
+        scale_ctx
+            .swash
+            .builder_with_id(swash_font, scale_id)
+            .size(g.size.max(1.0))
+            .hint(hint)
+            .normalized_coords(coords)
+            .build()
+            .scale_outline(gid)
+    };
+    // An automatically fitted path already has final grayscale coordinates.
+    // For synthesis we only need Swash's layer structure, so avoid a second
+    // (LCD) hint pass if an unhinted outline has the same topology.
+    let template = fitted.and_then(|(points, verbs)| {
+        scale(false).filter(|o| o.verbs() == verbs && o.points().len() == points.len())
+    });
+    let Some(mut outline) = template.or_else(|| scale(true)) else {
         return Ok(None);
     };
+    // Swash applies synthesis to its own layered outline. Use the normal
+    // fitted points only when every contour and control point corresponds.
+    if let Some((points, verbs)) = fitted
+        && outline.verbs() == verbs
+        && outline.points().len() == points.len()
+    {
+        outline.points_mut().copy_from_slice(points);
+    }
     // The missing-glyph box has no script or baseline. When the hinter
     // translates a rectangular fallback, finish grid-fitting the nearer
     // horizontal edge, preserving the distance between both edges.
@@ -969,7 +1002,8 @@ fn rasterize_glyph_swash(
         let first = a.y;
         let second = c.y;
         let mut plain = scale_ctx
-            .builder(swash_font)
+            .swash
+            .builder_with_id(swash_font, scale_id)
             .size(g.size.max(1.))
             .hint(false)
             .normalized_coords(coords)
@@ -1009,7 +1043,15 @@ fn rasterize_glyph_swash(
     {
         return Ok(Some(image));
     }
-    let mut mask = Mask::new(outline.path());
+    scan_mask(outline.path(), offset, rotate_mask)
+}
+
+fn scan_mask(
+    path: impl swash::zeno::PathData,
+    offset: Vector,
+    rotate_mask: bool,
+) -> Result<Option<SwashImage>> {
+    let mut mask = Mask::new(path);
     let mut too_large = false;
     mask.origin(Origin::BottomLeft)
         .format(ZenoFormat::Alpha)
@@ -1081,20 +1123,29 @@ fn blit_swash_image(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_decoration(
     canvas: &mut Canvas,
     g: &Glyph,
     next: Option<&Glyph>,
     line: Option<&Line>,
-    u_pos_em: f32,
-    u_thk_em: f32,
-    s_pos_em: f32,
-    s_thk_em: f32,
+    metrics: &crate::text::DecorationMetrics,
     color: u32,
 ) -> Result<()> {
     let deco_mask = GLYPH_UNDERLINE | GLYPH_STRIKE;
-    let thickness = (u_thk_em * g.size).clamp(1.0, (g.size / 6.0).max(1.0));
+    // Match the 16.16 face scale and 26.6 pixel rounding before the
+    // rectangle edges are snapped to whole pixels.
+    let scale =
+        (f64::from((g.size * 64.).round()) * 65536. / f64::from(metrics.units_per_em)).round();
+    let pixels = |units: f32| {
+        if metrics.bitmap_only {
+            units * g.size / metrics.units_per_em
+        } else {
+            ((f64::from(units) * scale / 65536.).round() / 64.) as f32
+        }
+    };
+    let width = |units| pixels(units).clamp(1.0, (g.size / 6.0).max(1.0));
+    let (position, weight) = metrics.underline;
+    let thickness = width(weight);
     if (g.flags & GLYPH_VERTICAL) != 0 {
         let top = g.baseline.floor().max(g.clip_left.ceil());
         let mut bottom = g.baseline + g.advance;
@@ -1130,13 +1181,22 @@ fn draw_decoration(
     }
     right = right.ceil().min(g.clip_right.ceil());
     if (g.flags & GLYPH_UNDERLINE) != 0 {
-        let y = g.baseline - u_pos_em * g.size;
+        let y = g.baseline - pixels(position);
         canvas.fill_rect(left, y, (right - left).max(0.0), thickness, color)?;
     }
     if (g.flags & GLYPH_STRIKE) != 0 {
-        let st = (s_thk_em * g.size).clamp(1.0, (g.size / 6.0).max(1.0));
-        let y = g.baseline - s_pos_em * g.size;
-        canvas.fill_rect(left, y, (right - left).max(0.0), st, color)?;
+        let (offset, stroke) = metrics
+            .strike
+            .map_or((g.size * 0.3, thickness), |(pos, weight)| {
+                (pixels(pos), width(weight))
+            });
+        canvas.fill_rect(
+            left,
+            g.baseline - offset,
+            (right - left).max(0.0),
+            stroke,
+            color,
+        )?;
     }
     Ok(())
 }

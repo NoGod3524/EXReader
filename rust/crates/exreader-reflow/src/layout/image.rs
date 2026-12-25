@@ -122,8 +122,8 @@ impl FlowBuilder<'_> {
         self.cursor_block += margin[0];
         if self.block_needs_break(st.display, 0., inset[0] + inset[2]) {
             self.advance_floats(control)?;
-            self.open_page_at(node);
         }
+        self.open_page_at(node);
         if !self.floats.is_empty() {
             let cap = self.block_capacity();
             let size = self.image_size(node, st, vertical, width, cap, cap);

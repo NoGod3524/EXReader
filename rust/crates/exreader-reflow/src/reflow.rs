@@ -480,28 +480,40 @@ impl Snapshot {
         if models.len() != self.models.len() {
             return Ok(None);
         }
-        // When a progress callback is active, verify ID order
-        // upfront so progress stays strictly monotonic if we fall back.
-        if control.is_some_and(|c| c.progress.is_some())
-            && !models
-                .iter()
-                .zip(&self.models)
-                .all(|(m, old)| Arc::ptr_eq(m, old) || m.id == old.id)
-        {
-            return Ok(None);
-        }
         let len = models.len();
-        let mut patches = Patches::Empty;
-        let mut running_delta: isize = 0;
-        for (index, (old_model, m)) in self.models.iter().zip(models).enumerate() {
-            poll_control(control, Stage::Layout, index as u64, len as u64)?;
-            if Arc::ptr_eq(m, old_model) {
+        let control = control.filter(|c| c.cancelled.is_some() || c.progress.is_some());
+        let pairs = self.models.iter().zip(models).enumerate();
+        // Check order before shaping anything. A later insertion or reorder
+        // would otherwise discard earlier work and shape those blocks twice.
+        let mut candidates = len..len;
+        for (index, (old, new)) in pairs.clone() {
+            if let Some(c) = control
+                && index != 0
+                && index.is_multiple_of(1024)
+            {
+                c.check_cancelled()?;
+            }
+            if Arc::ptr_eq(old, new) {
                 continue;
             }
-            if m.id != old_model.id {
+            if old.id != new.id {
                 return Ok(None);
             }
-            if m == old_model {
+            candidates.start = candidates.start.min(index);
+            candidates.end = index + 1;
+        }
+        // Retain per-block polling for callers with callbacks. Other callers
+        // can skip the verified shared prefix and suffix entirely.
+        if control.is_some() {
+            candidates = 0..len;
+        }
+        let mut patches = Patches::Empty;
+        let mut running_delta: isize = 0;
+        for (index, (old_model, m)) in pairs.take(candidates.end).skip(candidates.start) {
+            if let Some(c) = control {
+                c.poll(Stage::Layout, index as u64, len as u64)?;
+            }
+            if Arc::ptr_eq(m, old_model) || m == old_model {
                 continue;
             }
             let old_block = &self.blocks[index];

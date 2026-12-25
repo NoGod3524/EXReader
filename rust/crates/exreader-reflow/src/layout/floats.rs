@@ -94,6 +94,7 @@ impl FlowBuilder<'_> {
         if self.live_float_count() >= self.float_budget {
             return Err(Error::limit("Layout exceeds 128 floating cursors"));
         }
+        self.open_page_at(node);
         self.push_box(LayoutBox {
             kind: BoxKind::Image,
             node,
@@ -245,6 +246,7 @@ impl FlowBuilder<'_> {
         let box_y = y + mt;
         let outer_w = w + pl + pr;
         if let Some((res, placeholder)) = image_data {
+            self.open_page_at(node);
             let ob = OpenBlockBox {
                 node,
                 inline_start: box_x,
@@ -299,7 +301,10 @@ impl FlowBuilder<'_> {
                 }
                 return self.float_fragment(flow, y, control);
             }
+            // The parent already resolved max-width against the containing
+            // block, not the smaller width assigned to the float.
             st.width = CssLength::Px(w);
+            st.max_width = CssLength::Auto;
             st.float_side = FloatSide::None;
             st.clear_side = ClearSide::None;
             st.margin = [0.0; 4];
@@ -470,89 +475,121 @@ impl FlowBuilder<'_> {
     fn float_fragment(
         &mut self,
         mut flow: PendingFloat,
-        top: f32,
+        mut top: f32,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
         check_cancelled(control)?;
         let cap = self.block_capacity();
         let style = self.source.style(flow.node).clone();
         let first = flow.checkpoint.is_none() && !flow.finished;
-        let y = if first {
+        let mut y = if first {
             top + style.margin[0].max(0.0)
         } else {
             top
         };
         let mut used = flow.remaining.min((cap - y).max(0.0));
         let mut fragment = None;
+        let mut translation = 0.;
         if !flow.finished {
-            let mut config = self.config.clone();
-            config.page.margin = 0.0;
-            config.page.width = flow.width.max(1.0);
-            config.page.height = cap;
-            let mut sub = self.sub_builder(config, WritingMode::HorizontalTb);
-            sub.float_depth = self.float_depth + 1;
-            sub.float_budget = self
-                .float_budget
-                .saturating_sub(self.live_float_count() + 1);
-            sub.streaming = true;
-            sub.stream_started = true;
-            sub.allow_breaks = true;
-            if let Some(cp) = flow.checkpoint.take() {
-                let assets = sub.page_images.take();
-                sub.restore_checkpoint(Arc::unwrap_or_clone(cp));
-                sub.page_images = assets;
-            } else {
-                let mut st = style.clone();
-                st.height = CssLength::Auto;
-                st.float_side = FloatSide::None;
-                st.clear_side = ClearSide::None;
-                st.width = CssLength::Auto;
-                st.margin = [0.0; 4];
-                st.background = 0;
-                st.page_break_before = false;
-                st.page_break_after = false;
-                for (pad, pct) in st.padding.iter_mut().zip(st.padding_pct) {
-                    if let Some(p) = pct {
-                        *pad = self.content_w * p / 100.0;
+            // Probe only one page. A short float is a single placement,
+            // even if its first line would fit in the current page. Reuse
+            // the probe directly unless a tall float needs a smaller slice.
+            let mut probe =
+                first && top > 0. && self.has_page_content() && self.live_float_count() == 0;
+            loop {
+                let origin = if probe { 0. } else { y };
+                let mut config = self.config.clone();
+                config.page.margin = 0.0;
+                config.page.width = flow.width.max(1.0);
+                config.page.height = cap;
+                let mut sub = self.sub_builder(config, WritingMode::HorizontalTb);
+                sub.float_depth = self.float_depth + 1;
+                sub.float_budget = self
+                    .float_budget
+                    .saturating_sub(self.live_float_count() + 1);
+                sub.streaming = true;
+                sub.stream_started = true;
+                sub.allow_breaks = true;
+                if let Some(cp) = flow.checkpoint.take() {
+                    let assets = sub.page_images.take();
+                    sub.restore_checkpoint(Arc::unwrap_or_clone(cp));
+                    sub.page_images = assets;
+                } else {
+                    let mut st = style.clone();
+                    st.height = CssLength::Auto;
+                    st.float_side = FloatSide::None;
+                    st.clear_side = ClearSide::None;
+                    st.width = CssLength::Auto;
+                    st.max_width = CssLength::Auto;
+                    st.margin = [0.0; 4];
+                    st.background = 0;
+                    st.page_break_before = false;
+                    st.page_break_after = false;
+                    for (pad, pct) in st.padding.iter_mut().zip(st.padding_pct) {
+                        if let Some(p) = pct {
+                            *pad = self.content_w * p / 100.0;
+                        }
                     }
+                    // The parent has already consumed the float margins and
+                    // resolved padding. A break at its local top is a no-op.
+                    st.margin_pct = [0.; 4];
+                    st.padding_pct = [None; 4];
+                    sub.fragment_top = origin;
+                    sub.cursor_block = origin;
+                    sub.frames.push(FlowFrame {
+                        node: flow.node,
+                        avail_x: 0.0,
+                        avail_w: flow.width,
+                        inner_x: 0.0,
+                        inner_w: 0.0,
+                        st,
+                        phase: FramePhase::Enter,
+                        start_page: 0,
+                        start_pos: 0.0,
+                        min_block_size: 0.0,
+                        pad_b: 0.0,
+                        mb: 0.0,
+                        ml: 0.0,
+                        mr: 0.0,
+                        has_open_box: false,
+                        title_seen: true,
+                        inline_batch: Vec::new(),
+                    });
                 }
-                // The parent has already consumed the float margins and
-                // resolved padding. A break at its local top is a no-op.
-                st.margin_pct = [0.; 4];
-                st.padding_pct = [None; 4];
-                sub.fragment_top = y;
-                sub.cursor_block = y;
-                sub.frames.push(FlowFrame {
-                    node: flow.node,
-                    avail_x: 0.0,
-                    avail_w: flow.width,
-                    inner_x: 0.0,
-                    inner_w: 0.0,
-                    st,
-                    phase: FramePhase::Enter,
-                    start_page: 0,
-                    start_pos: 0.0,
-                    min_block_size: 0.0,
-                    pad_b: 0.0,
-                    mb: 0.0,
-                    ml: 0.0,
-                    mr: 0.0,
-                    has_open_box: false,
-                    title_seen: true,
-                    inline_batch: Vec::new(),
-                });
-            }
-            fragment = sub.advance_page(control)?;
-            flow.finished = sub.final_emitted;
-            if flow.finished {
-                let end = sub
+                let page = sub.advance_page(control)?;
+                let extent = sub
                     .floats
                     .iter()
-                    .fold(sub.cursor_block, |end, f| end.max(f.end_pos));
-                used = used.max(end - y);
-            } else {
-                used = cap - y;
-                flow.checkpoint = Some(Arc::new(sub.checkpoint()));
+                    .fold(sub.cursor_block, |end, f| end.max(f.end_pos))
+                    - origin;
+                if probe {
+                    let height = flow.remaining.max(extent);
+                    let mt = style.margin[0].max(0.);
+                    let mb = style.margin[2].max(0.);
+                    if !sub.final_emitted || mt + height + mb > cap + 0.01 {
+                        probe = false;
+                        continue;
+                    }
+                    drop(sub);
+                    if y + height + mb > cap {
+                        self.advance_floats(control)?;
+                        top = 0.;
+                        y = mt;
+                    }
+                    translation = y;
+                    flow.finished = true;
+                    used = height;
+                } else {
+                    flow.finished = sub.final_emitted;
+                    if flow.finished {
+                        used = used.max(extent);
+                    } else {
+                        used = cap - y;
+                        flow.checkpoint = Some(Arc::new(sub.checkpoint()));
+                    }
+                }
+                fragment = page;
+                break;
             }
         }
         flow.remaining = (flow.remaining - used).max(0.0);
@@ -565,6 +602,22 @@ impl FlowBuilder<'_> {
         }
         let more = !flow.finished || flow.remaining > 0.01;
         let end = (y + used).min(cap);
+        // A nested table can start before its first glyph. A continuation
+        // consisting only of a declared height still owns the float's range.
+        // The local pager shares the document, so clip its final end to the
+        // float before merging it with the main flow.
+        if let (Some(start), Some(limit)) =
+            (self.source.start(flow.node), self.source.end(flow.node))
+        {
+            let fragment_page = fragment.as_ref().and_then(|layout| layout.pages.first());
+            let lo = fragment_page.map_or(start, |p| p.start.max(start));
+            let hi = fragment_page.map_or(limit, |p| p.end.min(limit));
+            let pi = self.current_page_index();
+            self.open_page(lo);
+            let page = &mut self.pages[pi];
+            page.start = page.start.min(lo);
+            page.end = page.end.max(hi);
+        }
         if (style.background != 0 || style.borders.iter().any(|b| border_width(*b) > 0.0))
             && end > y
         {
@@ -584,19 +637,11 @@ impl FlowBuilder<'_> {
             );
             self.cursor_block = saved;
         }
-        if fragment.is_none()
-            && let Some(offset) = self.source.start(flow.node)
-        {
-            // A continuation can consist solely of a declared minimum height.
-            // Its source still belongs to the originating block.
-            let pi = self.current_page_index();
-            self.pages[pi].start = self.pages[pi].start.min(offset);
-        }
         if let Some(mut layout) = fragment {
             layout
                 .boxes
                 .retain(|b| b.node != flow.node || b.kind != BoxKind::Block);
-            self.append_fragment(layout, flow.x, 0.0);
+            self.append_fragment(layout, flow.x, translation);
         }
         self.floats.push(FloatRect {
             side: flow.side,
@@ -622,6 +667,9 @@ impl FlowBuilder<'_> {
         let (dx, dy) = (self.margin + x, self.margin + y);
         let glyph_start = self.glyphs.len();
         let line_start = self.lines.len();
+        if let Some(page) = layout.pages.first() {
+            self.open_page(page.start);
+        }
         for mut rect in layout.boxes {
             rect.page = self.page;
             rect.x += dx;

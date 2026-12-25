@@ -236,6 +236,53 @@ fn in_place_multi_block_disjoint_transaction_and_anchors() {
 }
 
 #[test]
+fn text_change_before_a_reorder_is_shaped_only_once() {
+    let f = font();
+    let doc = model(30);
+    let mut p = pager(&doc, &f);
+    let old_stats = p.reflow_statistics();
+    let cached = cached_ptr(&mut p, 0);
+    let mut next = RawSource {
+        blocks: doc.snapshot_blocks().to_vec(),
+    };
+    next.blocks[1] = Arc::new(paragraph(1001, "Revised"));
+    next.blocks.swap(24, 25);
+
+    // Cancel after seeing the early edit. Do not publish any part of the
+    // replacement or invalidate borrowed pages before the retry.
+    let stop = Cell::new(false);
+    let progress = |stage, done, _| {
+        if stage == Stage::Layout && done == 2 {
+            stop.set(true);
+        }
+    };
+    let cancel = || stop.get();
+    let control = Control {
+        progress: Some(&progress),
+        cancelled: Some(&cancel),
+    };
+    assert_eq!(
+        p.layout_after_with_control(&next, 1001, Some(&control))
+            .unwrap_err()
+            .status,
+        Status::Cancelled
+    );
+    assert_eq!(p.reflow_statistics(), old_stats);
+    assert_eq!(cached_ptr(&mut p, 0), cached);
+
+    // Count actual calls, including cache hits. Discarded speculative work
+    // would not appear in the successful update's paragraph count.
+    let requests = f.cache_stats().shaping_requests;
+    p.layout_after_with_control(&next, 1001, Some(&Control::default()))
+        .unwrap();
+    assert_eq!(f.cache_stats().shaping_requests - requests, 1);
+    assert_eq!(p.work_statistics().paragraphs_shaped, 1);
+    let dirty = p.reflow_statistics().dirty;
+    assert_eq!((dirty.old_first, dirty.old_end), (1, 26));
+    assert_matches_fresh(&p, &next, &f);
+}
+
+#[test]
 fn same_length_structural_changes_reject_invalid_ids_and_handle_reorders() {
     let f = font();
     let initial = RawSource {

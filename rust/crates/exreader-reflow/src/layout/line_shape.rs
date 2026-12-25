@@ -109,18 +109,43 @@ pub fn shape_run(
     // The layout API instead exposes nominal advances and moves the pen.
     let mut kern = Vec::new();
     if !vertical && !rtl && shaped.len() > 1 && font.legacy_kerning(face) {
+        use skrifa::raw::TableProvider as _;
+        let input = font.source(face)?;
+        let hmtx = skrifa::FontRef::from_index(&input.data, input.collection_index())
+            .ok()
+            .and_then(|f| f.hmtx().ok())
+            .filter(|_| font.normalized_coords(face).is_some_and(<[i16]>::is_empty));
+        let scale = options.font_size / font.metrics(face)?.units_per_em;
         for i in 1..shaped.len() {
             let shift = shaped[i].offset_x;
-            if shift != 0. && shaped[i].advance_x > 0. && shaped[i].offset_y == 0. {
+            if shaped[i].advance_x > 0. && shaped[i].offset_y == 0. {
+                // HarfRust puts floor(k/2) on the left advance and the
+                // remainder on the right advance and offset. At an odd
+                // design-unit pair the two halves differ by one, even for
+                // k = -1 where there is no right offset at all.
+                let left = &shaped[i - 1];
+                let odd = left.advance_x > 0.
+                    && left.offset_y == 0.
+                    && hmtx
+                        .as_ref()
+                        .and_then(|m| m.advance(skrifa::GlyphId::new(left.glyph)))
+                        .is_some_and(|advance| {
+                            let delta = (left.advance_x - shift) / scale - f32::from(advance);
+                            delta.round() as i32 == -1
+                        });
+                if shift == 0. && !odd {
+                    continue;
+                }
+                let left_shift = if odd { shift - scale } else { shift };
                 kern.resize(shaped.len(), 0.);
                 // Legacy kerning uses 26.6 pixel values. The default
                 // grid-fitted mode attenuates small sizes below 25 ppem,
                 // then rounds ties toward the positive pixel boundary.
                 let ppem = options.font_size.round().clamp(1., 25.);
-                let pair = (shift * 128.).round();
+                let pair = ((left_shift + shift) * 64.).round();
                 let scaled = (pair * ppem / 25.).round();
                 kern[i] = ((scaled + 32.) / 64.).floor();
-                shaped[i - 1].advance_x -= shift;
+                shaped[i - 1].advance_x -= left_shift;
                 shaped[i].advance_x -= shift;
                 shaped[i].offset_x = 0.;
             }
@@ -166,11 +191,11 @@ pub(super) fn shape_for_line(
 ) -> Result<(Vec<crate::text::ShapedGlyph>, Vec<f32>)> {
     let (mut shaped, kern) = shape_run(font, face, text, options, vertical)?;
     if !vertical {
-        if font.uses_layout_tables(face)
+        if (font.uses_layout_tables(face) || options.font_size.fract() != 0.)
             && !font.is_color_face(face)
             && font.normalized_coords(face).is_some_and(<[i16]>::is_empty)
         {
-            font.fit_horizontal_advances_26_6(face, options.font_size, &mut shaped)?;
+            font.fit_line_advances(face, options.font_size, &mut shaped)?;
         } else {
             for glyph in &mut shaped {
                 glyph.advance_x = glyph.advance_x.round();

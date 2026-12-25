@@ -34,6 +34,11 @@ fn separators_and_decorations_do_not_break_page_ranges() {
     for expected in whole.pages() {
         let page = pager.next(None).unwrap().unwrap();
         let range = page.pages()[0];
+        // The paragraph separator between two pages belongs to neither.
+        if offset > 0 {
+            assert!(doc.text()[offset..].starts_with(char::from(10)));
+            offset += 1;
+        }
         assert_eq!(range.start, offset);
         assert!(range.end > offset);
         assert_eq!((range.start, range.end), (expected.start, expected.end));
