@@ -714,6 +714,7 @@ pub struct PdfSourceDocument<'a> {
     title: String,
     version: &'static str,
     options: PdfOpenOptions,
+    native_reader: bool,
     base: usize,
     first: Option<(usize, Id, Directory)>,
     directory: OnceLock<Directory>,
@@ -740,6 +741,30 @@ impl<'a> PdfSourceDocument<'a> {
         title: impl Into<String>,
         options: &PdfOpenOptions,
         config: PdfSourceOptions,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        Self::open_mode(source, title.into(), options, config, false, control)
+    }
+
+    /// Stream a PDF with the rendering and text conventions of
+    /// [`PdfDocument::open_reader_memory`]. Only the requested objects are
+    /// read unless an operation needs a complete document.
+    pub fn open_reader(
+        source: Arc<dyn ByteSource + 'a>,
+        title: impl Into<String>,
+        options: &PdfOpenOptions,
+        config: PdfSourceOptions,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        Self::open_mode(source, title.into(), options, config, true, control)
+    }
+
+    fn open_mode(
+        source: Arc<dyn ByteSource + 'a>,
+        title: String,
+        options: &PdfOpenOptions,
+        config: PdfSourceOptions,
+        native_reader: bool,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
         check_cancelled(control)?;
@@ -800,9 +825,10 @@ impl<'a> PdfSourceDocument<'a> {
         };
         let mut doc = Self {
             input,
-            title: title.into(),
+            title,
             version,
             options: options.clone(),
+            native_reader,
             base,
             first: None,
             directory: OnceLock::new(),
@@ -883,6 +909,20 @@ impl<'a> PdfSourceDocument<'a> {
         }
         Ok(self.directory.get_or_init(|| dir))
     }
+    // Snapshots already have a validated page directory. Keep the caller's
+    // rendering mode on every projection without reparsing the entire source
+    // or running file recovery on a synthetic one-page PDF.
+    fn open_projection(
+        &self,
+        bytes: Vec<u8>,
+        title: String,
+        control: Option<&Control<'_>>,
+    ) -> Result<PdfDocument> {
+        let mut doc = PdfDocument::open_bytes_with_title(bytes, title, &self.options, control)?;
+        doc.native_reader = self.native_reader;
+        Ok(doc)
+    }
+
     /// Load the complete document for operations spanning arbitrary object graphs.
     /// Only a successful load is retained. I/O and cancellation can be retried.
     pub fn materialize(&self, control: Option<&Control<'_>>) -> Result<&PdfDocument> {
@@ -892,8 +932,7 @@ impl<'a> PdfSourceDocument<'a> {
         }
         let mut data = Vec::new();
         self.input.append(&mut data, 0, self.input.len, control)?;
-        let doc =
-            PdfDocument::open_bytes_with_title(data, self.title.clone(), &self.options, control)?;
+        let doc = self.open_projection(data, self.title.clone(), control)?;
         if !self.entries.is_empty() && doc.page_count() != self.entries.len() {
             return Err(Error::format("PDF page count mismatch"));
         }
@@ -995,7 +1034,7 @@ impl<'a> PdfSourceDocument<'a> {
             projection,
             control,
         )?;
-        PdfDocument::open_bytes_with_title(bytes, String::new(), &self.options, control)
+        self.open_projection(bytes, String::new(), control)
     }
     fn page_index(&self, control: Option<&Control<'_>>) -> Result<&PageIndex> {
         if let Some(index) = self.page_index.get() {
@@ -1063,12 +1102,7 @@ impl<'a> PdfSourceDocument<'a> {
                 Projection::Content,
                 control,
             )?;
-            let doc = Arc::new(PdfDocument::open_bytes_with_title(
-                bytes,
-                String::new(),
-                &self.options,
-                control,
-            )?);
+            let doc = Arc::new(self.open_projection(bytes, String::new(), control)?);
             *lock()? = Some((page, doc.clone()));
             doc
         };

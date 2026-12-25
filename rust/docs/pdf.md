@@ -4,6 +4,11 @@ Use `PdfDocument::open_memory` for a byte slice or `PdfDocument::open` for a fil
 
 ## Range reader
 
+For the rendering and text conventions of `PdfDocument::open_reader_memory`, use
+`PdfSourceDocument::open_reader` with the same arguments as `PdfSourceDocument::open`.
+The C ABI selects this mode for a byte source and for files too large to load in memory.
+The mode stays the same when a page is read from the cache or the full document is loaded.
+
 ```rust
 use std::sync::Arc;
 use exreader_core::error::Result;

@@ -268,6 +268,51 @@ fn read(name: &str) -> Vec<u8> {
     .unwrap()
 }
 #[test]
+fn reader_source_keeps_native_glyph_metrics_after_materialization() {
+    use exreader_core::fixed::TileRect;
+    use std::sync::Arc;
+
+    let src = Arc::new(Source::new(read("pdf-ppt/deck.pdf")));
+    let opts = PdfOpenOptions::default();
+    let full = PdfDocument::open_reader_memory(&src.data, &opts, None).unwrap();
+    let sparse = PdfSourceDocument::open_reader(
+        src,
+        "deck.pdf",
+        &opts,
+        PdfSourceOptions {
+            chunk_size: 769,
+            cache_budget: 1538,
+        },
+        None,
+    )
+    .unwrap();
+    let tile = TileRect {
+        x: 400,
+        y: 64,
+        width: 256,
+        height: 128,
+    };
+    let options = RenderOptions::default();
+    let expected = full.render_tile(0, 2., tile, &options, None).unwrap();
+    let expected_text = full.load_text(0, None).unwrap();
+    for complete in [false, true] {
+        if complete {
+            sparse.materialize(None).unwrap();
+        }
+        let actual = sparse.render_tile(0, 2., tile, &options, None).unwrap();
+        assert!(
+            actual == expected,
+            "reader tile differed, complete={complete}"
+        );
+        assert_eq!(
+            sparse.load_text(0, None).unwrap().as_bytes(),
+            expected_text.as_bytes()
+        );
+        assert_eq!(sparse.is_materialized(), complete);
+    }
+}
+
+#[test]
 fn source_real_files() {
     for name in [
         "pdf-reader-links.pdf",

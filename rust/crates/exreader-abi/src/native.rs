@@ -247,7 +247,7 @@ unsafe fn open(
                     Box::new(d)
                 }
                 Input::Source(s) => {
-                    let d = PdfSourceDocument::open(
+                    let d = PdfSourceDocument::open_reader(
                         Arc::new(Reader(s)),
                         "",
                         &pdf_options(&o)?,
@@ -272,7 +272,7 @@ unsafe fn open(
                                 .file_name()
                                 .and_then(|name| name.to_str())
                                 .unwrap_or_default();
-                            let d = PdfSourceDocument::open(
+                            let d = PdfSourceDocument::open_reader(
                                 Arc::new(file),
                                 title,
                                 &opts,
