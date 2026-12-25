@@ -2859,11 +2859,7 @@ impl<'a> FlowBuilder<'a> {
             } else {
                 avail_x + m_left
             };
-            let min_bs = match st.height {
-                CssLength::Px(v) if v > 0.0 => v + pad_t + pad_b,
-                CssLength::Percent(p) if p > 0.0 => self.content_h * p / 100.0 + pad_t + pad_b,
-                _ => 0.0,
-            };
+            let min_bs = self.reflow_block_height(node_idx, &st, pad_t + pad_b);
             (
                 m_top,
                 m_bot,
@@ -3074,6 +3070,26 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
+    fn reflow_block_height(&self, node: usize, style: &ComputedStyle, insets: f32) -> f32 {
+        // A publication's ordinary flow sections grow with their text.
+        // Absolute boxes and empty spacers keep declared heights.
+        if !self.honor_absolute
+            && self.allow_breaks
+            && self
+                .source
+                .image_document()
+                .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub)
+            && self.source.start(node) < self.source.end(node)
+        {
+            return 0.;
+        }
+        match style.height {
+            CssLength::Px(v) if v > 0. => v + insets,
+            CssLength::Percent(p) if p > 0. => self.content_h * p / 100. + insets,
+            _ => 0.,
+        }
+    }
+
     fn open_bottom_inset(&self) -> f32 {
         if self.writing_mode.is_vertical() {
             return 0.;
@@ -3142,7 +3158,13 @@ impl<'a> FlowBuilder<'a> {
         let end = page.end.max(self.last_offset).max(start);
         let s_off = self.source.start(ob.node).unwrap_or(end).clamp(start, end);
         let e_off = self.source.end(ob.node).unwrap_or(s_off).clamp(s_off, end);
-        let compact = can_use_compact_border(borders);
+        let double = borders[0].style == BorderStyle::Double
+            && borders.iter().all(|side| *side == borders[0]);
+        let compact = if double {
+            Some((borders[0].width, borders[0].color))
+        } else {
+            can_use_compact_border(borders)
+        };
         let (box_bw, box_bc) = compact.unwrap_or((0.0, 0));
         let insert_at = ob.box_insert_at.min(self.boxes.len());
         self.insert_box(
@@ -3161,7 +3183,7 @@ impl<'a> FlowBuilder<'a> {
                 border_width: box_bw,
                 background: ob.st.background,
                 border_color: box_bc,
-                flags: 0,
+                flags: if double { BOX_DOUBLE } else { 0 },
             },
         );
         if compact.is_none() {
@@ -3521,11 +3543,7 @@ impl<'a> FlowBuilder<'a> {
             } else {
                 avail_x + m_left
             };
-            let min_bs = match st.height {
-                CssLength::Px(v) if v > 0.0 => v + pad_t + pad_b,
-                CssLength::Percent(p) if p > 0.0 => self.content_h * p / 100.0 + pad_t + pad_b,
-                _ => 0.0,
-            };
+            let min_bs = self.reflow_block_height(node_idx, st, pad_t + pad_b);
             (
                 m_top,
                 m_bot,
@@ -4771,37 +4789,38 @@ impl<'a> FlowBuilder<'a> {
                 }
                 _ => 0.0,
             };
-            let justify_extra = if block_kind == BlockKind::Body
-                && block_st.text_align == TextAlign::Justify
-                && !is_last_line
-                && slack > 0.0
-            {
-                let gaps = visual_slice.iter().filter(|i| i.is_space).count();
-                if gaps > 0 { slack / gaps as f32 } else { 0.0 }
-            } else {
-                0.0
-            };
-
+            // Mixed-script body lines distribute remaining width over
+            // eligible CJK boundaries before considering inter-word space.
             let cjk_gap = if !vertical
                 && !is_last_line
                 && !has_ruby
                 && block_kind == BlockKind::Body
                 && matches!(block_st.text_align, TextAlign::Start | TextAlign::Justify)
                 && slack > 0.
-                && !visual_slice.iter().any(|it| it.is_space)
-            {
+                && visual_slice.iter().any(|it| {
+                    matches!(it.glyph.codepoint,
+                     0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3347f)
+                }) {
                 let gaps = visual_slice
                     .windows(2)
                     .filter(|w| cjk::gap(&w[0], &w[1]))
                     .count();
-                if gaps > 0 {
-                    (slack / gaps as f32).min(block_st.font_size * 0.08)
-                } else {
-                    0.
-                }
+                if gaps > 0 { slack / gaps as f32 } else { 0. }
             } else {
                 0.
             };
+            let justify_extra = if cjk_gap == 0.
+                && block_kind == BlockKind::Body
+                && block_st.text_align == TextAlign::Justify
+                && !is_last_line
+                && slack > 0.
+            {
+                let gaps = visual_slice.iter().filter(|i| i.is_space).count();
+                if gaps > 0 { slack / gaps as f32 } else { 0. }
+            } else {
+                0.
+            };
+
             let vertical_gap = if vertical
                 && !is_last_line
                 && matches!(block_st.text_align, TextAlign::Start | TextAlign::Justify)

@@ -120,6 +120,12 @@ pub(super) fn shape_run(
     if !font.uses_layout_tables(face) {
         for g in &mut shaped {
             g.flags &= !crate::text::GLYPH_SHAPED;
+            if !vertical && g.glyph == 0 && g.flags & crate::text::GLYPH_MISSING != 0 {
+                // A missing combining mark is an ordinary .notdef in the
+                // unshaped path. Synthetic mark anchors must not displace it.
+                g.offset_x = 0.;
+                g.offset_y = 0.;
+            }
             // HarfBuzz can synthesize separator widths from SPACE. The
             // simple cmap path uses .notdef when that separator is absent.
             if !vertical

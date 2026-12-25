@@ -759,6 +759,9 @@ pub(crate) fn inverse_matrix(m: [f64; 6]) -> Result<Option<[f64; 6]>> {
 
 #[derive(Copy, Clone)]
 pub(super) struct ClipRect {
+    // Explicitly returning to the initial point creates a fifth vertex.
+    // The general clip converter samples that contour on four scanlines.
+    sampled: bool,
     left: f64,
     top: f64,
     right: f64,
@@ -795,11 +798,23 @@ impl ClipRect {
             return None;
         }
         Some(Self {
+            sampled: matches!(last, PathEl::LineTo(_)),
             left: x0.min(x2),
             top: y0.min(y2),
             right: x0.max(x2),
             bottom: y0.max(y2),
         })
+    }
+    pub(super) fn area_mask(mut self, region: Bounds) -> Vec<u8> {
+        // Solid path rectangles use exact pixel overlap for either closing verb.
+        self.sampled = false;
+        let mut mask = vec![0; region.area()];
+        for y in region.rows() {
+            for x in region.columns() {
+                mask[region.index(x, y)] = self.at(x, y);
+            }
+        }
+        mask
     }
     fn spans(self, width: u32) -> bool {
         self.left <= 0.5 / 255.0 && self.right >= f64::from(width) - 0.5 / 255.0
@@ -813,6 +828,10 @@ impl ClipRect {
         let x = f64::from(x);
         let width = (self.right.min(x + 1.0) - self.left.max(x)).max(0.0);
         let y = f64::from(y);
+        if !self.sampled {
+            let height = (self.bottom.min(y + 1.0) - self.top.max(y)).max(0.0);
+            return (width * height * 255.0).round() as u8;
+        }
         let lo = ((self.top - y) * 4.0 - 0.5).ceil().clamp(0.0, 4.0);
         let hi = ((self.bottom - y) * 4.0 - 0.5).ceil().clamp(0.0, 4.0);
         (width * (hi - lo) * 63.75).round() as u8
@@ -1756,7 +1775,13 @@ impl PdfDevice for PdfCanvas<'_> {
             } else {
                 // Coverage is only rasterized where the path can reach.
                 let near = bounds.around(path, matrix);
-                let cov = raster::fill(near, path, matrix, rule)?;
+                let cov = if ClipRect::from_path(path, IDENTITY).is_some() {
+                    // A rotated or sheared box still needs exact horizontal
+                    // spans, including when it bounds a transparency group.
+                    raster::scanlines_at(near, path, matrix, rule, 4)?
+                } else {
+                    raster::fill(near, path, matrix, rule)?
+                };
                 let mut data = vec![0; bounds.area()];
                 if near.area() > 0 {
                     for (y, row) in near.rows().zip(cov.chunks(near.width() as usize)) {

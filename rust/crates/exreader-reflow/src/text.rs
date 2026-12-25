@@ -67,7 +67,7 @@ pub const BOUNDARY_GLUE: u8 = 8;
 /// Synthetic outline strength measured in 26.6 pixels below the
 /// exclusive em edge. The raster and the pen use the same value.
 pub(crate) fn embolden_strength(size: f32) -> f32 {
-    (((size * 64.).round() - 1.).max(0.) / 24.).floor() / 64.
+    ((size.round() * 64. - 1.).max(0.) / 24.).floor() / 64.
 }
 
 /// Bold glyph style flag (`EXR_GLYPH_BOLD`).

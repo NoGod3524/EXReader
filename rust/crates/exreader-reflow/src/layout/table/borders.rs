@@ -395,18 +395,6 @@ impl CollapsedGrid {
         }
         w
     }
-
-    /// Maximum perpendicular half-border meeting vertex `(r, c)` along the col-boundary axis.
-    fn vertex_row_half(&self, r: usize, c: usize) -> f32 {
-        let mut w = 0.0f32;
-        if c > 0 {
-            w = w.max(border_width(self.row_edges[r][c - 1]) * 0.5);
-        }
-        if c < self.row_edges[r].len() {
-            w = w.max(border_width(self.row_edges[r][c]) * 0.5);
-        }
-        w
-    }
 }
 
 /// Emit one collapsed border segment (`EXR_BOX_BORDER`, `border_width = 0`, `background = color`).
@@ -507,6 +495,7 @@ pub(super) fn emit_collapsed_page_borders(
     if col_lines.len() < 2 {
         return;
     }
+    let first_border = builder.boxes.len();
     let (page_w, margin) = (builder.page_w, builder.margin);
     let to_phys_block = |pos: f32| {
         if vertical && rl {
@@ -569,24 +558,16 @@ pub(super) fn emit_collapsed_page_borders(
             }
         }
 
-        // 2. Column boundaries, extended to the outer side of the row lines they meet.
-        for (c, (&side, &line)) in collapsed.col_edges[row].iter().zip(col_lines).enumerate() {
+        // Row rules already span the junction. The perpendicular rule
+        // starts on the boundary and keeps the row's own dash phase.
+        for (&side, &line) in collapsed.col_edges[row].iter().zip(col_lines) {
             let half = border_width(side) * 0.5;
-            let extend = |draw: bool, edge: usize| {
-                if draw {
-                    collapsed.vertex_row_half(edge, c)
-                } else {
-                    0.0
-                }
-            };
-            let extend_start = extend(placed.draw_start, row);
-            let extend_end = extend(placed.draw_end, row + 1);
-            let block = if block_start <= block_end {
-                (block_start - extend_start, block_end + extend_end)
-            } else {
-                (block_end - extend_end, block_start + extend_start)
-            };
-            push((line - half, line + half), block, side, false);
+            push(
+                (line - half, line + half),
+                (block_start.min(block_end), block_start.max(block_end)),
+                side,
+                false,
+            );
         }
 
         // 3. Row-end edge.
@@ -596,4 +577,14 @@ pub(super) fn emit_collapsed_page_borders(
             }
         }
     }
+    // Border junctions paint weaker strokes first. Resolve equal widths
+    // in device coordinates so writing mode does not change precedence.
+    builder.boxes[first_border..].sort_by(|left, right| {
+        left.width
+            .min(left.height)
+            .total_cmp(&right.width.min(right.height))
+            .then_with(|| left.y.total_cmp(&right.y))
+            .then_with(|| left.x.total_cmp(&right.x))
+            .then_with(|| left.background.cmp(&right.background))
+    });
 }

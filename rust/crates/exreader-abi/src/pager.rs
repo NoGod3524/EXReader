@@ -190,9 +190,11 @@ pub unsafe extern "C" fn exr_pager_create(
             if font.is_null() {
                 return Err(Error::argument("Missing font"));
             }
-            let (cfg, ctl) = configuration(config)?;
+            let (mut cfg, ctl) = configuration(config)?;
+            let document = get(doc)?;
+            document.configure_flow(&mut cfg);
             let engine = controlled(&ctl, |_| {
-                Pager::create(get(doc)?.doc.clone(), font_arc(font)?, &cfg)
+                Pager::create(document.doc.clone(), font_arc(font)?, &cfg)
             })?;
             *p = give(RefCell::new(PagerHandle::flow(engine, font, ctl)));
             Ok(())

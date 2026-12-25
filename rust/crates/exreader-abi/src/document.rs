@@ -34,6 +34,41 @@ pub(crate) struct Doc {
     resources: OnceCell<View<exr_resource>>,
     media: OnceCell<View<exr_media_item>>,
 }
+impl Doc {
+    /// The C text-block reader has no author stylesheet. Use its defaults
+    /// when the complete body is representable by headings and paragraphs.
+    /// Keep the DOM, user CSS, and structured documents (e.g. tables with
+    /// cell styles) intact for layout and round-trip export.
+    pub(crate) fn configure_flow(&self, config: &mut exreader_reflow::LayoutConfig) {
+        let format = self.doc.format();
+        if format != exreader_core::error::Format::Html
+            || self.source_pub.is_some()
+            || !config.document_css
+        {
+            return;
+        }
+        let plain_blocks = self.doc.nodes().iter().all(|node| {
+            if node.attribute("style").is_some() {
+                return false;
+            }
+            match node.kind {
+                NodeKind::Document
+                | NodeKind::Chapter
+                | NodeKind::Text
+                | NodeKind::Paragraph
+                | NodeKind::Heading => true,
+                NodeKind::Element | NodeKind::Section => matches!(
+                    node.html_tag(format),
+                    "html" | "head" | "title" | "style" | "meta" | "body"
+                ),
+                _ => false,
+            }
+        });
+        if plain_blocks {
+            config.document_css = false;
+        }
+    }
+}
 impl Handle for exr_document {
     type Data = Doc;
 }

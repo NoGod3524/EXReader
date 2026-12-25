@@ -2,10 +2,9 @@
 
 //! Scanline coverage for filled and stroked paths.
 //!
-//! Match the public drawing canvas for ordinary paths. For device rectangles
-//! and coordinates outside the fixed-point range, use sixteen lines. Coverage
-//! on a sample line is exact, so axis-aligned edges keep their fractional
-//! position while curves and diagonals stay smooth.
+//! Match the public drawing canvas for ordinary paths. Device rectangles
+//! use exact pixel areas. For paths outside the fixed-point range, integrate
+//! horizontal spans on sixteen sample lines per pixel.
 
 use exreader_core::error::{Error, Limits, Result};
 use hayro_interpret::kurbo::{self, Affine, BezPath, Cap, Join, PathEl, Shape, Stroke, StrokeOpts};
@@ -57,11 +56,10 @@ pub(super) fn fill(
     if w == 0 || h == 0 {
         return Ok(vec![0; region.area()]);
     }
-    if (affine == Affine::IDENTITY && super::surface::ClipRect::from_path(path, matrix).is_some())
-        || w > 1024
-        || h > 1024
-        || w * h > 65_536
-    {
+    if let Some(rect) = super::surface::ClipRect::from_path(path, matrix) {
+        return Ok(rect.area_mask(region));
+    }
+    if w > 1024 || h > 1024 || w * h > 65_536 {
         return scanlines(region, path, matrix, rule);
     }
     let mut builder = PathBuilder::new();
@@ -125,6 +123,16 @@ pub(super) fn scanlines(
     path: &BezPath,
     matrix: [f64; 6],
     rule: PdfFillRule,
+) -> Result<Vec<u8>> {
+    scanlines_at(region, path, matrix, rule, LINES)
+}
+
+pub(super) fn scanlines_at(
+    region: Bounds,
+    path: &BezPath,
+    matrix: [f64; 6],
+    rule: PdfFillRule,
+    lines: u32,
 ) -> Result<Vec<u8>> {
     let (width, height) = (region.width() as usize, region.height() as usize);
     let mut out = vec![0; width * height];
@@ -198,8 +206,8 @@ pub(super) fn scanlines(
         }
         runs.fill(0.0);
         let mut touched = false;
-        for line in 0..LINES {
-            let at = y as f64 + (f64::from(line) + 0.5) / f64::from(LINES);
+        for line in 0..lines {
+            let at = y as f64 + (f64::from(line) + 0.5) / f64::from(lines);
             crossings.clear();
             for &i in &active {
                 let e = &edges[i];
@@ -226,7 +234,7 @@ pub(super) fn scanlines(
             let mut sum = 0.0;
             for (value, delta) in out[y * width..(y + 1) * width].iter_mut().zip(&runs) {
                 sum += delta;
-                *value = (sum * 255.0 / f64::from(LINES) + 1e-9)
+                *value = (sum * 255.0 / f64::from(lines) + 1e-9)
                     .round()
                     .clamp(0.0, 255.0) as u8;
             }

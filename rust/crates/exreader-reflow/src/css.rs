@@ -900,16 +900,8 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
         NodeKind::Heading => {
             st.display = CssDisplay::Block;
             st.bold = true;
-            let mult = match tag {
-                "h1" => 1.5,
-                "h2" => 1.35,
-                "h3" => 1.2,
-                "h4" => 1.1,
-                _ => 1.0,
-            };
-            st.font_size *= mult;
-            st.margin[0] = paragraph_spacing * 0.5;
-            st.margin[2] = paragraph_spacing * 0.75;
+            st.font_size = (st.font_size * 1.35).min(256.);
+            st.margin[2] = paragraph_spacing;
         }
         NodeKind::List => {
             st.display = CssDisplay::Block;

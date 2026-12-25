@@ -1512,3 +1512,31 @@ fn image_sampling_integrates_source_and_alpha_at_the_same_four_taps() {
         assert_eq!(doc.render(0).unwrap().at(0, 0), expected);
     }
 }
+
+#[test]
+fn fractional_rectangles_and_transformed_clips_replay_exactly() {
+    // Closed boxes use the intersection area. Returning to the start with a
+    // fifth point retains the four half-open samples of the general clipper.
+    for (content, expected) in [
+        ("0 0 4 0.6 re f", 102),
+        ("0 0 4 0.6 re W n -5 -5 20 20 re f", 102),
+        (
+            "0 0 m 4 0 l 4 0.6 l 0 0.6 l 0 0 l W n -5 -5 20 20 re f",
+            127,
+        ),
+        ("1 1 -1 1 2 0 cm 0 0 2 2 re W n -4 -4 8 8 re f", 127),
+    ] {
+        let doc = page([4, 4], "", content, &[]);
+        let direct = doc.render(WHITE).unwrap();
+        assert_eq!(
+            direct.at(1, 3),
+            [expected, expected, expected, 255],
+            "{content}"
+        );
+        let canvas = Canvas::new(4, 4, WHITE);
+        let sink = canvas.sink(size_of::<exr_draw_sink_ex>());
+        doc.draw([1., 0., 0., -1., 0., 4.].as_ptr(), &sink).unwrap();
+        let replay = canvas.take().unwrap();
+        assert_eq!(replay.bytes(), direct.bytes(), "{content}");
+    }
+}

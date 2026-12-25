@@ -837,7 +837,11 @@ impl<'a> Canvas<'a> {
                 data
             } else {
                 let path = geometry(segments, matrix, None)?;
-                coverage(bounds, path.as_ref(), rule)?
+                if let Some(rect) = ClipRect::from_path(segments, [1., 0., 0., 1., 0., 0.]) {
+                    rect.transformed_mask(bounds, matrix)
+                } else {
+                    coverage(bounds, path.as_ref(), rule)?
+                }
             };
             if accumulate {
                 if c.unions.len() <= c.layers.last().map_or(0, |l| l.clip_depth) {
@@ -916,7 +920,12 @@ impl<'a> Canvas<'a> {
                 return Err(Error::limit("Compound path exceeds mask budget"));
             }
             let fill = (style.flags & DRAW_FILL != 0)
-                .then(|| coverage(r, fill_path.as_ref(), style.rule))
+                .then(|| {
+                    ClipRect::from_path(segments, matrix).map_or_else(
+                        || coverage(r, fill_path.as_ref(), style.rule),
+                        |rect| Ok(rect.fill_mask(r)),
+                    )
+                })
                 .transpose()?;
             let stroke = (style.flags & DRAW_STROKE != 0)
                 .then(|| coverage(r, stroke_path.as_ref(), FillRule::NonZero))
@@ -1154,14 +1163,58 @@ impl<'a> Canvas<'a> {
         let h = f64::from(layer.bitmap.height);
         self.image_cmyk(layer, inks, [a * w, b * w, c * h, d * h, e, f], alpha)
     }
+    // Embedded bitmap strikes use the same 8-bit straight RGBA samples
+    // as pictures. Project pixel centers at double precision, rounding
+    // only the final source coordinate to single precision.
     pub(crate) fn glyph_bitmap(
         &mut self,
         bitmap: &Bitmap,
         matrix: [f64; 6],
-        alpha: f64,
+        opacity: u8,
         clip: [f32; 4],
     ) -> Result<()> {
-        self.raster_image(bitmap, None, None, true, matrix, alpha, None, Some(clip))
+        self.run(|canvas| {
+            bitmap.validate()?;
+            let [xx, yx, xy, yy, tx, ty] = matrix;
+            let sideways = yx > 0.;
+            let (width, height, x0) = if sideways {
+                (yx, -xy, tx + xy)
+            } else {
+                (xx, yy, tx)
+            };
+            if !matrix.iter().all(|v| v.is_finite()) || width <= 0. || height <= 0. {
+                return Err(Error::argument("Invalid bitmap glyph transform"));
+            }
+            let [left, top, right, bottom] = clip.map(|v| v.ceil() as u32);
+            let (extent_x, extent_y) = if sideways {
+                (height, width)
+            } else {
+                (width, height)
+            };
+            let region = canvas.clipped().crop(left, top, right, bottom).crop(
+                x0.ceil() as u32,
+                ty.ceil() as u32,
+                (x0 + extent_x).ceil() as u32,
+                (ty + extent_y).ceil() as u32,
+            );
+            canvas.charge(region.area().saturating_mul(24 + canvas.blend_cost()))?;
+            let space = canvas.image_space();
+            for y in region.rows() {
+                canvas.check()?;
+                let fy = (f64::from(y) + 0.5 - ty) / extent_y;
+                for x in region.columns() {
+                    let fx = (f64::from(x) + 0.5 - x0) / extent_x;
+                    let (u, v) = if sideways { (fy, 1. - fx) } else { (fx, fy) };
+                    let sx = (u * f64::from(bitmap.width) - 0.5) as f32;
+                    let sy = (v * f64::from(bitmap.height) - 0.5) as f32;
+                    let mut rgba = sample_rgba_bilinear(bitmap, sx, sy);
+                    rgba[3] = ((u16::from(rgba[3]) * u16::from(opacity) + 127) / 255) as u8;
+                    let pixel = Element::pixel(rgba).in_space(GROUP_RGB, space);
+                    canvas.put(x, y, pixel, 1., canvas.state.blend);
+                }
+            }
+            Ok(())
+        })
     }
     pub(super) fn shading(&mut self, bitmap: &Bitmap, matrix: [f64; 6]) -> Result<()> {
         self.raster_image(bitmap, None, None, false, matrix, 1., None, None)

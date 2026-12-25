@@ -477,8 +477,14 @@ pub unsafe extern "C" fn exr_layout_create(
             } else {
                 Some((*input(options)?).into())
             };
+            let document = get(doc)?;
+            let mut config = LayoutConfig::default();
+            if let Some(page) = options {
+                config.page = page;
+            }
+            document.configure_flow(&mut config);
             *p = give_layout(
-                Layout::create(&get(doc)?.doc, font_arc(font)?, options)?,
+                Layout::create_ex(&document.doc, font_arc(font)?, &config, None)?,
                 font,
             );
             Ok(())
@@ -501,10 +507,12 @@ pub unsafe extern "C" fn exr_layout_create_ex(
     unsafe {
         status(error, || {
             let p = output(out)?;
-            let (cfg, ctl) = configuration(config)?;
+            let (mut cfg, ctl) = configuration(config)?;
+            let document = get(doc)?;
+            document.configure_flow(&mut cfg);
             *p = give_layout(
                 controlled(&ctl, |c| {
-                    Layout::create_ex(&get(doc)?.doc, font_arc(font)?, &cfg, c)
+                    Layout::create_ex(&document.doc, font_arc(font)?, &cfg, c)
                 })?,
                 font,
             );
@@ -530,12 +538,14 @@ pub unsafe extern "C" fn exr_layout_create_hyphenated(
         status(error, || {
             let p = output(out)?;
             let (mut cfg, ctl) = configuration(config)?;
+            let document = get(doc)?;
+            document.configure_flow(&mut cfg);
             if !hyphenator.is_null() {
                 cfg.hyphenator = Some(get(hyphenator)?.dictionary.clone());
             }
             *p = give_layout(
                 controlled(&ctl, |c| {
-                    Layout::create_ex(&get(doc)?.doc, font_arc(font)?, &cfg, c)
+                    Layout::create_ex(&document.doc, font_arc(font)?, &cfg, c)
                 })?,
                 font,
             );

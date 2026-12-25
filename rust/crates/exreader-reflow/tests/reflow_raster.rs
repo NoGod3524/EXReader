@@ -164,3 +164,16 @@ fn split_block_reserves_its_bottom_inset_on_both_fragments() {
     }
     assert!(pager.next(None).unwrap().is_none());
 }
+
+#[test]
+fn rust_html_retains_author_styles() {
+    let doc = exreader_formats::open(fixture("complex-text.html")).unwrap();
+    let layout = Layout::create_ex(
+        &doc,
+        Some(fonts(&["fonts/primary.ttf"])),
+        &LayoutConfig::default(),
+        None,
+    )
+    .unwrap();
+    assert!((layout.glyphs()[0].size - 32.).abs() < 0.001);
+}

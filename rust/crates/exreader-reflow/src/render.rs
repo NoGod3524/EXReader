@@ -673,6 +673,20 @@ fn paint_border_box(canvas: &mut Canvas, b: &LayoutBox, color: u32) -> Result<()
     if bw <= 0.0 || color.trailing_zeros() >= 8 {
         return Ok(());
     }
+    if b.flags & BOX_DOUBLE != 0 {
+        let third = bw / 3.;
+        for start in [b.y, b.y + b.height - bw] {
+            for top in [start, start + 2. * third] {
+                canvas.fill_rect(b.x, top, b.width, third, color)?;
+            }
+        }
+        for start in [b.x, b.x + b.width - bw] {
+            for left in [start, start + 2. * third] {
+                canvas.fill_rect(left, b.y, third, b.height, color)?;
+            }
+        }
+        return Ok(());
+    }
     // Paint the exact union of the four device-pixel edge strips once so
     // translucent borders never double-blend at corners or fractional seams.
     let tx0 = b.x.floor();
@@ -779,9 +793,9 @@ fn draw_ink(
     let fake_bold = g.flags & GLYPH_BOLD != 0 && metrics.weight < 600;
     let [_, _, _, _, tx, ty] = crate::text::glyph_matrix(g)?;
     // The SDK places a horizontal outline mask at the nearest integer
-    // destination after GPOS offsets. Fixed viewport, color and rotated glyphs
+    // destination after GPOS offsets. Fixed viewport and color glyphs
     // retain their own image-space transforms.
-    let (origin_x, origin_y) = if !fixed && !vertical && !font.is_color_face(face_idx) {
+    let (origin_x, origin_y) = if !fixed && !font.is_color_face(face_idx) {
         ((tx as f32).round(), (ty as f32).round())
     } else {
         (tx as f32, ty as f32)
@@ -877,7 +891,7 @@ fn draw_ink(
             } else {
                 [g.clip_left, 0., g.clip_right, canvas.height() as f32]
             };
-            canvas.glyph_bitmap(&img.bitmap, matrix, f64::from(color & 255) / 255., clip)?;
+            canvas.glyph_bitmap(&img.bitmap, matrix, color as u8, clip)?;
             if img.flags & GLYPH_IMAGE_OUTLINE_OVERLAY != 0 {
                 draw_ink(
                     canvas, font, scale_ctx, g, color, fixed, true, control, work,
@@ -924,7 +938,10 @@ fn rasterize_glyph_swash(
         .hint(true)
         .normalized_coords(coords)
         .build();
-    let transform = match (sideways, fake_italic) {
+    // Rotate grid-aligned coverage bytes after scan conversion to
+    // preserve the same edge quantization in either writing direction.
+    let rotate_mask = sideways && !fake_italic && sub_x == 0 && sub_y == 0;
+    let transform = match (sideways && !rotate_mask, fake_italic) {
         (true, true) => Some(
             Transform::skew(Angle::from_degrees(14.0), Angle::from_degrees(0.0))
                 .then_rotate(Angle::from_degrees(-90.0)),
@@ -1002,7 +1019,24 @@ fn rasterize_glyph_swash(
     if too_large {
         return Err(Error::limit("Outline raster exceeds glyph surface limits"));
     }
-    let (data, placement) = mask.render();
+    let (mut data, mut placement) = mask.render();
+    if rotate_mask {
+        let (w, h) = (placement.width as usize, placement.height as usize);
+        let mut rotated = vec![0; data.len()];
+        for row in 0..h {
+            for col in 0..w {
+                rotated[col * h + h - 1 - row] = data[row * w + col];
+            }
+        }
+        data = rotated;
+        (placement.left, placement.top) = (
+            placement
+                .top
+                .saturating_sub(i32::try_from(h).unwrap_or(i32::MAX)),
+            placement.left.saturating_neg(),
+        );
+        std::mem::swap(&mut placement.width, &mut placement.height);
+    }
     Ok(Some(SwashImage {
         data,
         placement,

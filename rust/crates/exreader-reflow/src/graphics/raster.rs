@@ -247,10 +247,12 @@ pub(super) fn coverage(r: Bounds, path: Option<&sk::Path>, rule: FillRule) -> Re
     Ok(mask.take())
 }
 
-/// The four vertical samples used for axis-aligned clipping share a
-/// continuous horizontal coverage interval.
+/// An axis-aligned clipping rectangle in device coordinates.
 #[derive(Copy, Clone)]
 pub(super) struct ClipRect {
+    // Explicitly returning to the initial point creates a fifth vertex.
+    // The general clip converter samples that contour on four scanlines.
+    sampled: bool,
     left: f64,
     top: f64,
     right: f64,
@@ -284,11 +286,61 @@ impl ClipRect {
             return None;
         }
         Some(Self {
+            sampled: segments[4].verb == PathVerb::Line,
             left: x0.min(x2),
             top: y0.min(y2),
             right: x0.max(x2),
             bottom: y0.max(y2),
         })
+    }
+    pub(super) fn fill_mask(mut self, region: Bounds) -> Vec<u8> {
+        self.sampled = false;
+        let mut mask = vec![0; region.area()];
+        for y in region.rows() {
+            for x in region.columns() {
+                mask[region.index(x, y)] = self.at(x, y);
+            }
+        }
+        mask
+    }
+
+    /// A rotated or sheared clipping box has at most one interval on a
+    /// scanline. Integrate its horizontal spans on four half-open rows.
+    pub(super) fn transformed_mask(self, region: Bounds, matrix: [f64; 6]) -> Vec<u8> {
+        let corners = [
+            (self.left, self.top),
+            (self.right, self.top),
+            (self.right, self.bottom),
+            (self.left, self.bottom),
+        ]
+        .map(|(x, y)| apply_matrix(matrix, x, y));
+        let mut mask = vec![0; region.area()];
+        let mut row = vec![0_f32; region.width() as usize];
+        for y in region.rows() {
+            row.fill(0.);
+            for sample in 0..4 {
+                let scan = f64::from(y) + 0.125 + 0.25 * f64::from(sample);
+                let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);
+                for i in 0..4 {
+                    let (x0, y0) = corners[i];
+                    let (x1, y1) = corners[(i + 1) % 4];
+                    if scan >= y0.min(y1) && scan < y0.max(y1) {
+                        let x = x0 + (scan - y0) * (x1 - x0) / (y1 - y0);
+                        left = left.min(x);
+                        right = right.max(x);
+                    }
+                }
+                for x in (left.floor() as u32).max(region.l)..(right.ceil() as u32).min(region.r) {
+                    let start = f64::from(x);
+                    row[(x - region.l) as usize] +=
+                        (right.min(start + 1.) - left.max(start)) as f32;
+                }
+            }
+            for (x, coverage) in region.columns().zip(&row) {
+                mask[region.index(x, y)] = (coverage * 63.75).round() as u8;
+            }
+        }
+        mask
     }
     pub(super) fn spans(self, width: u32) -> bool {
         self.left <= 0.5 / 255. && self.right >= f64::from(width) - 0.5 / 255.
@@ -302,6 +354,10 @@ impl ClipRect {
         let x = f64::from(x);
         let width = (self.right.min(x + 1.) - self.left.max(x)).max(0.);
         let y = f64::from(y);
+        if !self.sampled {
+            let height = (self.bottom.min(y + 1.0) - self.top.max(y)).max(0.0);
+            return (width * height * 255.0).round() as u8;
+        }
         let lo = ((self.top - y) * 4. - 0.5).ceil().clamp(0., 4.);
         let hi = ((self.bottom - y) * 4. - 0.5).ceil().clamp(0., 4.);
         (width * (hi - lo) * 63.75).round() as u8
