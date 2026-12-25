@@ -214,6 +214,28 @@ void Draw::textWrap(const wstring &s,Rect r,float size,Color c,int weight,Align 
         fmt->SetTrimming(&trim,ellipsis.Get());
     target->DrawText(s.data(),UINT(s.length()),fmt.Get(),rect(r),color(c),D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
+// Use a single untrimmed layout for measurement and drawing. A negative
+// return value means the caller cannot offer an accurate preview.
+float Draw::scrollText(const wstring &s,Rect r,float &offset,Color ink,Color rail){
+    ComPtr<IDWriteTextFormat> fmt;
+    ComPtr<IDWriteTextLayout> layout;
+    DWRITE_TEXT_METRICS m{};
+    if(r.width()<32 || r.height()<16 ||
+       FAILED(write->CreateTextFormat(L"Microsoft YaHei UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,13,L"zh-CN",&fmt)) ||
+       FAILED(write->CreateTextLayout(s.data(),UINT(s.size()),fmt.Get(),r.width()-12,1000000.f,&layout)) ||
+       FAILED(layout->GetMetrics(&m)) || m.width>r.width()-11)return -1;
+    float limit=max(0.f,m.height-r.height());
+    offset=std::clamp(offset,0.f,limit);
+    clip(r);
+    target->DrawTextLayout({r.l,r.t-offset},layout.Get(),color(ink));
+    if(limit>0){
+        float h=max(12.f,r.height()*r.height()/m.height);
+        fill(box(r.r-4,r.t+(r.height()-h)*offset/limit,3,h),rail,2);
+    }
+    releaseClip();
+    return limit;
+}
 void Draw::bitmapCover(const Bitmap &img,Rect r,float radius,Color mat){
     if(!img || r.width()<=0 || r.height()<=0)return;
     fill(r,mat,radius);

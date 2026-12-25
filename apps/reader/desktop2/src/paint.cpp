@@ -219,7 +219,7 @@ void App::toolbar(){
         button(x,Icon::Speaker,Action::SpeechOpen,L"朗读  Ctrl+Shift+R",popup==Popup::Speech || active);x+=39;
     }
     if(translateButton){
-        button(x,Icon::Translate,Action::TranslateOpen,L"划词翻译  Ctrl+Shift+T",popup==Popup::Translate || popup==Popup::TranslateConfirm);x+=39;
+        button(x,Icon::Translate,Action::TranslateOpen,L"选区与整页翻译  Ctrl+Shift+T",popup==Popup::Translate || popup==Popup::TranslateConfirm);x+=39;
     }
     if(enhanceButton){
         button(x,Icon::Enhance,Action::EnhanceOpen,L"扫描与漫画增强  Ctrl+Shift+E",
@@ -807,7 +807,7 @@ void App::paintPopup(){
                         choices.push_back({Icon::Eye,comic.showOriginal?L"恢复裁边视图":L"原图对照",L"O",Action::ComicOriginalToggle});
                 }
                 choices.push_back({Icon::Speaker,L"朗读",L"Ctrl+Shift+R",Action::SpeechOpen});
-                choices.push_back({Icon::Translate,L"划词翻译",L"Ctrl+Shift+T",Action::TranslateOpen});
+                choices.push_back({Icon::Translate,L"选区与整页翻译",L"Ctrl+Shift+T",Action::TranslateOpen});
                 if(fixedDoc())
                     choices.push_back({Icon::Enhance,enhanceStore.settings.enabled?L"扫描与漫画增强":L"开启图像增强…",L"Ctrl+Shift+E",Action::EnhanceOpen});
             }else{
@@ -982,6 +982,9 @@ void App::paint(){
             int page=matches[activeMatch].page;
             if(!texts.contains(page))urgent.insert(urgent.begin(),Key{Work::Text,page});
         }
+        if(translateWantPage>=0 && translateWantPage<doc->total() && doc->canCopy &&
+           !texts.contains(translateWantPage) && !inView.contains(Key{Work::Text,translateWantPage}))
+            urgent.insert(urgent.begin(),Key{Work::Text,translateWantPage});
         if(speechWantPage>=0 && speechWantPage<doc->total() && !texts.contains(speechWantPage))
             urgent.insert(urgent.begin(),Key{Work::Text,speechWantPage});
     }else home();

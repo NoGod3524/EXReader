@@ -471,6 +471,8 @@ void App::collectSpeech() {
 // Translation (offline dictionary + LibreTranslate-compatible endpoint)
 // ---------------------------------------------------------------------------
 void App::openTranslateDialog() {
+    cancelTranslation(true);
+    translateMode=0;
     clearFocus();
     translateSourceLang = std::clamp(translateStore.config.sourceLang, 0, translateLanguageCount - 1);
     translateTargetLang = std::clamp(translateStore.config.targetLang, 1, translateLanguageCount - 1);
@@ -492,39 +494,88 @@ void App::openTranslateDialog() {
     setPopup(Popup::Translate);
 }
 
-void App::captureTranslateSelection() {
-    if (!doc) { translateError = L"请先打开文档并选中文字。"; return; }
-    if (!doc->canCopy) {
-        translateSource.clear();
-        translateSourcePage = -1;
-        translateError = L"此文档的 PDF 权限限制复制文字，无法翻译选中内容。";
-        return;
-    }
-    if (!selection.active) {
-        translateError = L"请先在页面中拖选要翻译的文字。";
-        return;
-    }
-    wstring s = copiedText();
-    if (s.empty()) {
-        auto r = selected(current);
-        auto it = texts.find(current);
-        if (r && it != texts.end() && it->second.text) {
-            const wstring &plain = it->second.text->plain;
-            size_t a = std::clamp<size_t>(size_t(std::max(0, r->start)), 0, plain.size());
-            size_t b = std::clamp<size_t>(size_t(std::max(0, r->end)), 0, plain.size());
-            if (b > a) s = plain.substr(a, b - a);
-        }
-    }
-    if (s.empty()) {
-        translateError = L"未能取得选中文字，请重新拖选后再试。";
-        return;
-    }
-    std::replace(s.begin(), s.end(), L'\0', L'\ufffd');
-    translateSource = std::move(s);
-    translateSourcePage = current;
+bool App::translationCurrent() const {
+    return doc && doc->canCopy && !busy && !reflowing && generation==translateDocument &&
+           (translatePage || (selection.active && selection.start==translateSelection.start &&
+                              selection.end==translateSelection.end)) &&
+           current==translateSourcePage && relayoutToken==translateLayout && !translateSource.empty();
+}
+
+void App::chooseTranslateBlock(int index) {
+    if(index<0 || index>=int(translateBlocks.size()))return;
+    cancelTranslation(false);
+    translateBlock=index;
+    translateSource=translateBlocks[index];
+    translateScroll=translateLimit=0;
     translateResult.clear();
     translateError.clear();
     translateStatus.clear();
+}
+
+void App::captureTranslateSelection(bool page) {
+    cancelTranslation(true);
+    if(!doc || busy || reflowing){translateError=L"请等待页面加载后再试。";return;}
+    if(!doc->canCopy){translateError=L"此文档的 PDF 权限限制复制文字，无法翻译。";return;}
+    if(!page && !selection.active){translateError=L"请先拖选文字，或选择当前页。";return;}
+    int first=page?current:min(selection.start.page,selection.end.page);
+    int last=page?current:max(selection.start.page,selection.end.page);
+    constexpr size_t maxUnits=32768, blockUnits=1024;
+    wstring text;
+    for(int i=first;i<=last;++i){
+        auto it=texts.find(i);
+        if(it==texts.end() || !it->second.text){
+            translateWantPage=i;
+            translateError=L"正在加载页面文字，请稍后重新获取。";redraw();return;
+        }
+        if(it->second.error!=EXR_OK){translateError=L"无法完整提取此页文字。";return;}
+        const auto &plain=it->second.text->plain;
+        size_t start=0,end=plain.size();
+        if(!page){
+            auto range=selected(i);
+            if(!range || range->start<0 || range->end<=range->start || size_t(range->end)>end){
+                translateError=L"无法完整读取选区，请重新选择。";return;
+            }
+            start=range->start;end=range->end;
+        }
+        if(!text.empty())text+=L"\r\n";
+        if(text.size()+end-start>maxUnits){
+            translateError=L"超过 32,768 个 UTF-16 单元，请缩小选区。";return;
+        }
+        text.append(plain,start,end-start);
+    }
+    if(text.find_first_not_of(L" \r\n\t")==wstring::npos){
+        translateError=L"没有可提取的文字，图片页不支持翻译。";return;
+    }
+    if(text.find(L'\0')!=wstring::npos ||
+       !WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text.data(),int(text.size()),nullptr,0,nullptr,nullptr)){
+        translateError=L"文字编码无效，请重新选择。";return;
+    }
+    // Prefer paragraph/sentence boundaries. Keep CRLF, surrogate pairs,
+    // combining marks and joined emoji together on long unbroken lines.
+    for(size_t pos=0;pos<text.size();){
+        size_t end=std::min(text.size(),pos+blockUnits);
+        if(end<text.size()){
+            size_t split=text.find_last_of(L"\n。！？.!? ",end-1);
+            if(split!=wstring::npos && split>=pos+blockUnits/2)end=split+1;
+            while(end>pos){
+                WORD type=0;
+                GetStringTypeW(CT_CTYPE3,&text[end],1,&type);
+                wchar_t c=text[end],prev=text[end-1];
+                if(!IS_LOW_SURROGATE(c) && !(prev==L'\r' && c==L'\n') &&
+                   c!=0x200d && prev!=0x200d && !(type&(C3_NONSPACING|C3_DIACRITIC)) &&
+                   !(c==0xd83c && text[end+1]>=0xdffb && text[end+1]<=0xdfff))break;
+                --end;
+            }
+            if(end==pos){translateBlocks.clear();translateError=L"字符组合过长，请缩小选区。";return;}
+        }
+        translateBlocks.push_back(text.substr(pos,end-pos));pos=end;
+    }
+    translateSelection=selection;
+    translatePage=page;
+    translateSourcePage=current;
+    translateDocument=generation;
+    translateLayout=relayoutToken;
+    chooseTranslateBlock(0);
 }
 
 bool App::resolveTranslateEndpoint(wstring &normOut, wstring &originOut, wstring &errOut) {
@@ -573,13 +624,15 @@ bool App::resolveTranslateKey(const string &normEndpoint, string &keyOut, bool &
 }
 
 void App::runOfflineTranslation() {
-    if (translateSource.empty()) {
-        translateError = L"请先在页面中拖选文字，再点击“使用当前选中”。";
+    if (!translationCurrent()) {
+        cancelTranslation(true);
+        translateError = L"请重新获取选区或当前页。";
         translateStatus.clear();
         redraw();
         return;
     }
     if (translateBusy) { notice(L"请先取消正在进行的在线翻译。"); return; }
+    translateScroll=translateLimit=0;
     if (!offlineLoaded) {
         fs::path file = applicationRoot() / L"assets" / L"translate-offline.tsv";
         offlineLoaded = offlineDict.load(file);
@@ -603,6 +656,16 @@ void App::runOfflineTranslation() {
 
 void App::startOnlineTranslationConfirmed() {
     if (translateBusy) { notice(L"当前已有翻译请求正在进行。"); return; }
+    if(popup!=Popup::TranslateConfirm || !translateReviewed || translateMode!=1)return;
+    wstring endpoint,origin,error;
+    if(!translationCurrent() || translateSource!=translatePendingText ||
+       translateSourceLang!=translatePendingSource || translateTargetLang!=translatePendingTarget ||
+       !resolveTranslateEndpoint(endpoint,origin,error) || endpoint!=translatePendingEndpoint){
+        cancelTranslation(true);
+        translateError=L"页面或翻译设置已变化，请重新获取并确认。";
+        setPopup(Popup::Translate);
+        return;
+    }
     if (translatePendingNorm.empty()) {
         translateError = L"请先点击“在线翻译”并确认要发送的内容。";
         setPopup(Popup::Translate);
@@ -616,6 +679,12 @@ void App::startOnlineTranslationConfirmed() {
         translateError = err;
         setPopup(Popup::Translate);
         redraw();
+        return;
+    }
+    if(key!=translatePendingKey){
+        wipeString(key);
+        translateError=L"密钥已变化，请重新确认。";
+        setPopup(Popup::Translate);
         return;
     }
     if (!translateWorker) translateWorker = std::make_unique<TranslationWorker>(hwnd);
@@ -648,6 +717,8 @@ void App::collectTranslate() {
     if (batch.empty()) return;
     for (auto &r : batch) {
         if (!translateBusy || r.generation != translateActiveGen) continue;
+        if(!translationCurrent()){cancelTranslation(true);translateError=L"页面已变化，请重新获取。";redraw();continue;}
+        translateScroll=translateLimit=0;
         translateBusy = false;
         translateActiveGen = 0;
         if (r.outcome.ok) {
@@ -678,6 +749,15 @@ void App::cancelTranslation(bool clearSource) {
         redraw();
     }
     if (clearSource) {
+        for(auto &block:translateBlocks)wipeWString(block);
+        translateBlocks.clear();
+        wipeString(translatePendingKey);
+        translateWantPage=-1;
+        translateSelection={};
+        translatePage=translateReviewed=false;
+        translateBlock=0;
+        translateScroll=translateLimit=0;
+        wipeWString(translatePendingText);
         wipeWString(translateSource);
         translateSource.clear();
         translateSourcePage = -1;
@@ -820,7 +900,18 @@ bool App::handleMediaAction(Action act, int arg) {
             openTranslateDialog();
         }
         return true;
+    case Action::TranslateScroll:
+        translateScroll=std::clamp(translateScroll+arg*40.f,0.f,max(0.f,translateLimit));
+        redraw();return true;
+    case Action::TranslateBlock:
+        chooseTranslateBlock(translateBlock+arg);
+        redraw();return true;
+    case Action::TranslatePage:
+        captureTranslateSelection(true);
+        redraw();return true;
     case Action::TranslateModeSet:
+        cancelTranslation(false);
+        translateScroll=translateLimit=0;
         translateMode = arg == 1 ? 1 : 0;
         translateResult.clear();
         translateError.clear();
@@ -833,6 +924,7 @@ bool App::handleMediaAction(Action act, int arg) {
         return true;
     case Action::TranslateSourceSet:
         if (arg >= 0 && arg < translateLanguageCount) {
+            cancelTranslation(false);
             translateSourceLang = arg;
             translateStore.config.sourceLang = arg;
             translateStore.save();
@@ -843,6 +935,7 @@ bool App::handleMediaAction(Action act, int arg) {
         return true;
     case Action::TranslateTargetSet:
         if (arg >= 1 && arg < translateLanguageCount) {
+            cancelTranslation(false);
             translateTargetLang = arg;
             translateStore.config.targetLang = arg;
             translateStore.save();
@@ -923,8 +1016,9 @@ bool App::handleMediaAction(Action act, int arg) {
     }
     case Action::TranslateOffline: runOfflineTranslation(); return true;
     case Action::TranslateOnline: {
-        if (translateSource.empty()) {
-            translateError = L"请先在页面中拖选文字，再点击“使用当前选中”。";
+        if (!translationCurrent()) {
+            cancelTranslation(true);
+            translateError = L"请重新获取选区或当前页。";
             translateStatus.clear();
             redraw();
             return true;
@@ -957,7 +1051,12 @@ bool App::handleMediaAction(Action act, int arg) {
             redraw();
             return true;
         }
+        wipeString(translatePendingKey);
+        translatePendingKey=key;
         wipeString(key);
+        translateReviewed=false;
+        translateScroll=translateLimit=0;
+        translatePendingText=translateSource;
         translatePendingNorm = utf8(normS);
         wipeWString(translatePendingEndpoint);
         wipeWString(translatePendingOrigin);
@@ -1024,8 +1123,11 @@ bool App::mediaKey(UINT vk, bool ctrl, bool shift, bool alt, int edit) {
         if (vk == VK_SPACE) { handleMediaAction(Action::EnhanceEnable, 0); return true; }
         return false;
     }
+    if((popup==Popup::TranslateConfirm || popup==Popup::Translate) && (vk==VK_NEXT || vk==VK_PRIOR)){
+        doAction(Action::TranslateScroll,vk==VK_NEXT?1:-1);return true;
+    }
     if (popup == Popup::TranslateConfirm) {
-        if (vk == VK_RETURN) { doAction(Action::TranslateConfirmSend); return true; }
+        if (ctrl && vk == VK_RETURN) { doAction(Action::TranslateConfirmSend); return true; }
         if (vk == VK_ESCAPE) { setPopup(Popup::Translate); return true; }
         return true;
     }
@@ -1040,6 +1142,8 @@ bool App::mediaKey(UINT vk, bool ctrl, bool shift, bool alt, int edit) {
             if (vk == VK_RETURN) { doAction(Action::TranslateSave); return true; }
             return false;
         }
+        if(vk=='P' || vk=='S'){doAction(vk=='P'?Action::TranslatePage:Action::TranslateCapture);return true;}
+        if(vk==VK_LEFT || vk==VK_RIGHT){doAction(Action::TranslateBlock,vk==VK_LEFT?-1:1);return true;}
         if (vk == VK_RETURN && edit == -1) {
             if (translateMode == 0) doAction(Action::TranslateOffline);
             else doAction(Action::TranslateOnline);
@@ -1365,7 +1469,7 @@ void App::paintTranslatePopup() {
     hits.clear();
     d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .62f : .34f);
     float pw = std::min(660.f, W - 28.f);
-    float ph = std::min(536.f, H - 28.f);
+    float ph = std::min(598.f, H - 20.f);
     Rect panel = popupRect = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
     d.shadow(panel, 16, 2.2f);
     d.fill(panel, c.panel, 16);
@@ -1374,7 +1478,7 @@ void App::paintTranslatePopup() {
     float y = panel.t + 18;
 
     d.symbol(Icon::Translate, x + 11, y + 13, 20, c.accent);
-    d.text(L"划词翻译", box(x + 30, y - 2, innerW - 180, 28), 18.f, c.ink, 650);
+    d.text(L"选区与整页翻译", box(x + 30, y - 2, innerW - 180, 28), 18.f, c.ink, 650);
     wstring pillText = translateMode == 0 ? L"离线 · 不联网" : L"在线 · LibreTranslate";
     float pillW = max(72.f, d.measure(pillText, 11.8f, 600) + 20);
     Rect pill = box(panel.r - 58 - pillW, y + 2, pillW, 23);
@@ -1397,19 +1501,26 @@ void App::paintTranslatePopup() {
     y += 38;
 
     // Source card.
-    wstring sourcePreview = translateSource.empty() ? L"尚未取得选中文字：先在页面拖选文字，再点击“重新获取选中”。" : translateSource;
-    d.text(translateSource.empty() ? L"选中文字" : L"选中文字（" + to_wstring(translateSource.size()) + L" 字）",
-           box(x, y, innerW - 120, 18), 11.6f, c.muted, 600);
-    Rect capture = box(x + innerW - 112, y - 2, 112, 22);
-    if (highlight(capture)) d.fill(capture, c.hover, 5);
-    d.text(L"重新获取选中", capture, 11.2f, doc && selection.active ? c.accent : c.muted, 550, Align::Center);
-    addHit(capture, Action::TranslateCapture, L"从当前页面选择中重新取得待翻译文字", 0, doc && selection.active);
+    wstring sourcePreview = translateSource.empty() ? L"点击“当前页”提取本页文字，或返回文档拖选多个段落。" : translateSource;
+    wstring label=translateSource.empty()?L"待翻译":(translatePage?L"第 "+to_wstring(translateSourcePage+1)+L" 页":L"选区")+
+        L"   ·   第 "+to_wstring(translateBlock+1)+L" / "+to_wstring(translateBlocks.size())+L" 段";
+    d.text(label,box(x,y,innerW-322,20),11.6f,c.muted,600);
+    auto sourceButton=[&](int pos,const wstring &name,Action act,int arg,bool enabled){
+        Rect b=box(x+innerW-312+pos*79,y-2,75,22);
+        if(enabled && highlight(b))d.fill(b,c.hover,5);
+        d.text(name,b,11.6f,enabled?c.accent:c.hint,600,Align::Center);
+        addHit(b,act,name,arg,enabled);
+    };
+    sourceButton(0,L"上一段  ←",Action::TranslateBlock,-1,translateBlock>0);
+    sourceButton(1,L"下一段  →",Action::TranslateBlock,1,translateBlock+1<int(translateBlocks.size()));
+    sourceButton(2,L"选区  S",Action::TranslateCapture,0,doc && doc->canCopy && selection.active);
+    sourceButton(3,L"当前页  P",Action::TranslatePage,0,doc && doc->canCopy);
     y += 20;
     Rect srcBox = box(x, y, innerW, 46);
     d.fill(srcBox, c.side, 8);
     d.border(srcBox, c.border, 8);
     d.clip(srcBox.pad(10, 3));
-    d.textWrap(sourcePreview, box(srcBox.l + 10, srcBox.t + 3, srcBox.width() - 20, srcBox.height() - 6), 12.2f,
+    d.textWrap(oneLine(sourcePreview,140), box(srcBox.l + 10, srcBox.t + 3, srcBox.width() - 20, srcBox.height() - 6), 12.2f,
                translateSource.empty() ? c.hint : c.ink, 500, Align::Left, false, true);
     d.releaseClip();
     y += 52;
@@ -1514,7 +1625,8 @@ void App::paintTranslatePopup() {
     y += 42;
 
     // Result / status card uses remaining height.
-    float resH = max(46.f, panel.b - 42 - y);
+    bool compact=panel.b-y<104;
+    float resH = max(48.f, panel.b - (compact?12:38) - y);
     Rect res = box(x, y, innerW, resH);
     bool hasErr = !translateError.empty();
     d.fill(res, hasErr ? (settings.dark ? 0x3b2323 : 0xfef2f2) : c.side, 9);
@@ -1525,7 +1637,10 @@ void App::paintTranslatePopup() {
                    settings.dark ? 0xffa6a6 : 0xb42318, 550, Align::Left, false, true);
     } else if (!translateResult.empty()) {
         d.text(translateStatus.empty() ? L"译文" : translateStatus, box(res.l + 12, res.t + 6, res.width() - 24, 18), 10.8f, c.muted, 600);
-        d.textWrap(translateResult, box(res.l + 12, res.t + 24, res.width() - 24, res.height() - 30), 13.f, c.ink, 500, Align::Left, false, true);
+        translateLimit=d.scrollText(translateResult,box(res.l+12,res.t+24,res.width()-24,res.height()-28),translateScroll,c.ink,c.muted);
+    } else if(!translateBusy && !translateSource.empty() && translateStatus.empty()){
+        d.text(L"本段原文   ·   滚轮或 PgUp / PgDn 浏览",box(res.l+12,res.t+5,res.width()-24,18),11.f,c.muted,600);
+        translateLimit=d.scrollText(translateSource,box(res.l+12,res.t+24,res.width()-24,res.height()-28),translateScroll,c.ink,c.muted);
     } else {
         wstring msg = translateBusy ? translateStatus :
                       !translateStatus.empty() ? translateStatus :
@@ -1535,7 +1650,8 @@ void App::paintTranslatePopup() {
     }
     d.releaseClip();
 
-    wstring foot = translateMode == 0 ? L"离线词典不含网络代码，不读取或发送任何文档内容。"
+    if(compact)return;
+    wstring foot = translateMode == 0 ? L"离线词典仅在本机处理当前段。滚轮或 PgUp / PgDn 浏览译文。"
                                       : L"在线翻译使用系统 TLS 信任库校验，禁用重定向/Cookie/自动认证；不记录文本或密钥。";
     d.text(oneLine(foot, 96), box(x, panel.b - 26, innerW, 16), 10.8f, c.muted);
 }
@@ -1544,8 +1660,8 @@ void App::paintTranslateConfirmPopup() {
     const auto &c = colors;
     hits.clear();
     d.fill(box(0, 0, W, H), 0x172329, 0, settings.dark ? .66f : .4f);
-    float pw = std::min(548.f, W - 32.f);
-    float ph = std::min(406.f, H - 32.f);
+    float pw = std::min(620.f, W - 32.f);
+    float ph = std::min(532.f, H - 32.f);
     Rect r = popupRect = box((W - pw) * .5f, (H - ph) * .5f, pw, ph);
     d.shadow(r, 16, 2.2f);
     d.fill(r, c.panel, 16);
@@ -1556,49 +1672,35 @@ void App::paintTranslateConfirmPopup() {
     control(box(r.r - 46, y - 4, 32, 32), Icon::Close, Action::Cancel, L"返回", false, true, 0, 18);
     y += 36;
 
-    d.text(L"目标地址（文本将发送到此服务器）", box(x, y, innerW, 17), 11.2f, c.muted, 600);
-    y += 18;
-    Rect dest = box(x, y, innerW, 40);
-    d.fill(dest, c.side, 8);
-    d.border(dest, c.border, 8);
-    d.text(oneLine(translatePendingEndpoint, 76), box(dest.l + 12, dest.t + 2, dest.width() - 24, 20), 12.4f, c.ink, 650);
-    d.text(L"目标主机：" + oneLine(translatePendingOrigin, 56) + L"  ·  POST JSON（q / source / target / format）",
-           box(dest.l + 12, dest.t + 20, dest.width() - 24, 17), 10.6f, c.muted);
-    y += 48;
-
+    d.text(L"本次仅发送第 "+to_wstring(translateBlock+1)+L" / "+to_wstring(translateBlocks.size())+
+           L" 段   ·   滚轮或 PgUp / PgDn 查看完整地址和原文", box(x,y,innerW,20),12.f,c.accent,600);
+    y+=24;
     d.text(L"语言：" + translateLanguageName(translatePendingSource) + L"  →  " + translateLanguageName(translatePendingTarget),
            box(x, y, innerW, 20), 12.f, c.ink, 600);
-    wstring keyLine = L"密钥：未设置（不会发送 API 密钥）";
-    if (!translateStore.config.hasStoredKey && !translateSessionKey.empty() && translateSessionEndpoint == translatePendingNorm)
-        keyLine = L"密钥：使用本次会话内存中的 API 密钥（随请求体发送，不写入磁盘）";
-    else if (translateStore.config.hasStoredKey && !translateSessionKey.empty())
-        keyLine = L"密钥：随请求体发送（来自本次会话内存）";
-    else if (translateStore.config.hasStoredKey) {
-        wstring typed = getEntry(Edit::TransKey);
-        keyLine = typed.empty() ? L"密钥：将从 Windows 凭据管理器读取并随请求体发送" : L"密钥：将使用输入框中的 API 密钥随请求体发送";
-        wipeWString(typed);
-    } else {
-        wstring typed = getEntry(Edit::TransKey);
-        if (!typed.empty()) keyLine = L"密钥：将使用输入框中的 API 密钥随请求体发送（不写入磁盘）";
-        wipeWString(typed);
-    }
+    wstring keyLine=translatePendingKey.empty()?L"密钥：未设置（不会发送 API 密钥）":
+        L"密钥：本次请求将在 JSON 中附带 API 密钥。";
     d.text(keyLine, box(x, y + 20, innerW, 18), 11.f, c.muted);
     y += 42;
 
-    d.text(L"将发送的文本（" + to_wstring(translateSource.size()) + L" 字）", box(x, y, innerW, 18), 11.2f, c.muted, 600);
-    y += 19;
-    float boxH = max(72.f, r.b - 104 - y);
-    Rect textBox = box(x, y, innerW, boxH);
+    Rect textBox = box(x, y, innerW, r.b - 104 - y);
     d.fill(textBox, c.side, 9);
     d.border(textBox, c.border, 9);
-    d.clip(textBox.pad(10, 4));
-    d.textWrap(translateSource, box(textBox.l + 12, textBox.t + 6, textBox.width() - 24, textBox.height() - 12), 12.6f, c.ink, 500, Align::Left, false, true);
-    d.releaseClip();
+    wstring preview=L"目标地址\n"+translatePendingEndpoint+L"\n\n本段原文\n"+translatePendingText;
+    translateLimit=d.scrollText(preview,textBox.pad(12,10),translateScroll,c.ink,c.muted);
+    translateReviewed=translateLimit>=0 && translateScroll>=translateLimit;
     y = textBox.b + 8;
-    d.textWrap(L"确认后上述文本将离开本机并发送到目标地址。不会发送文件名、路径、Cookie 或其他文档内容；每次操作仅发送本次文本。",
+    d.textWrap(translateLimit<0?L"预览失败，无法发送。请取消后重新选择。":
+               L"仅发送本段，不附带文件名、路径或 Cookie。读至末尾后可按 Ctrl + Enter 发送。",
                box(x, y, innerW, 34), 11.f, settings.dark ? 0xffc56b : 0x8a5a12, 500, Align::Left, false, true);
-
+    if(translateLimit>0){
+        control(box(x,r.b-54,36,36),Icon::Up,Action::TranslateScroll,L"向上浏览",false,translateScroll>0,-1);
+        control(box(x+40,r.b-54,36,36),Icon::Down,Action::TranslateScroll,L"向下浏览",false,!translateReviewed,1);
+    }
     action(box(r.r - 232, r.b - 54, 88, 36), L"取消", Icon::None, Action::Cancel);
+    if(!translateReviewed){
+        d.text(L"请读至末尾",box(r.r-136,r.b-54,112,36),12.f,c.muted,600,Align::Center);
+        return;
+    }
     action(box(r.r - 136, r.b - 54, 112, 36), L"发送并翻译", Icon::Globe, Action::TranslateConfirmSend, true);
 }
 } // namespace desk

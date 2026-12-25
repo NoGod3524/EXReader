@@ -247,8 +247,17 @@ void App::setPopup(Popup which){
         setEntry(Edit::SyncPass,L"");
         syncRevealPass=false;
     }
-    if(popup==Popup::Translate && which!=Popup::Translate && which!=Popup::TranslateConfirm){
-        if(translateBusy)cancelTranslation(false);
+    if(popup==Popup::TranslateConfirm && which!=popup){
+        translateReviewed=false;
+        translateScroll=translateLimit=0;
+        if(!translatePendingKey.empty())SecureZeroMemory(translatePendingKey.data(),translatePendingKey.size());
+        translatePendingKey.clear();
+        translatePendingText.clear();
+        translatePendingNorm.clear();
+    }
+    if((popup==Popup::Translate || popup==Popup::TranslateConfirm) &&
+       which!=Popup::Translate && which!=Popup::TranslateConfirm){
+        cancelTranslation(true);
         auto oldKey=getEntry(Edit::TransKey);
         if(!oldKey.empty())SecureZeroMemory(oldKey.data(),oldKey.size()*sizeof(wchar_t));
         setEntry(Edit::TransKey,L"");
@@ -727,6 +736,9 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
 }
 void App::wheel(float n,bool horizontal){
     tipReady=false;
+    if(popup==Popup::TranslateConfirm || popup==Popup::Translate){
+        doAction(Action::TranslateScroll,n>0?-1:1);return;
+    }
     if(popup==Popup::Opds && popupRect.has(mouse)){
         doAction(Action::OpdsScroll,n>0?-3:3);return;
     }

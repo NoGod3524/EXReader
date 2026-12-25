@@ -73,6 +73,7 @@ public:
     void path(std::initializer_list<Point> pts,Color c,float weight=1.5f);
     void text(const wstring &s,Rect r,float size,Color c,int weight=400,Align align=Align::Left,bool serif=false);
     void textWrap(const wstring &s,Rect r,float size,Color c,int weight=400,Align align=Align::Left,bool serif=false,bool topAlign=false);
+    float scrollText(const wstring &s,Rect r,float &offset,Color ink,Color rail);
     float measure(const wstring &s,float size,int weight=400);
     void symbol(Icon type,float x,float y,float size,Color c);
     void logo(Rect r);

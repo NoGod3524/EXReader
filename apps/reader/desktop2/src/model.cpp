@@ -759,6 +759,10 @@ void App::collect(){
         case Event::Extracted:
             if(!r.text)r.text=make_shared<PageText>();
             texts[r.key.page]={std::move(r.text),frame,r.code};
+            if(translateWantPage==r.key.page){
+                translateWantPage=-1;
+                translateError=r.code==EXR_OK?L"文字已加载，请重新获取选区或当前页。":L"无法提取此页文字。";
+            }
             handleSpeechPageText(r.key.page);
             if(findPending && activeMatch>=0 && matches[activeMatch].page==r.key.page)focusMatch();
             if(noteJumpPending && !activeNoteId.empty())focusAnnotation();

@@ -58,7 +58,7 @@ enum class Action {
     SpeechPrev,SpeechNext,SpeechContinueToggle,SpeechVoicePrev,SpeechVoiceNext,SpeechRate,
     EnhanceOpen,EnhanceEnable,EnhanceOriginal,EnhancePreset,EnhanceSharp,EnhanceContrast,
     EnhanceAdaptive,EnhanceGray,EnhanceCleanup,
-    TranslateOpen,TranslateModeSet,TranslateCapture,TranslateSourceSet,TranslateTargetSet,
+    TranslateOpen,TranslateModeSet,TranslateCapture,TranslatePage,TranslateBlock,TranslateScroll,TranslateSourceSet,TranslateTargetSet,
     TranslateUrlInput,TranslateKeyInput,TranslateRevealKey,TranslateSave,TranslateOffline,
     TranslateOnline,TranslateConfirmSend,TranslateCancel,TranslateCopy,
     OpdsOpen,OpdsLoad,OpdsStop,OpdsInput,OpdsPick,OpdsScroll,OpdsNext,OpdsBack,OpdsChange,OpdsSearch
@@ -292,6 +292,15 @@ class App {
     OfflineDictionary offlineDict;
     bool offlineLoaded=false;
     int translateMode=0;
+    std::vector<wstring> translateBlocks;
+    int translateBlock=0;
+    bool translatePage=false, translateReviewed=false;
+    float translateScroll=0,translateLimit=0;
+    u64 translateDocument=0,translateLayout=0;
+    Selection translateSelection{};
+    int translateWantPage=-1;
+    string translatePendingKey;
+    wstring translatePendingText;
     wstring translateSource,translateResult,translateError,translateStatus;
     int translateSourcePage=-1,translateSourceLang=0,translateTargetLang=1;
     bool translateBusy=false,translateRevealKey=false;
@@ -440,7 +449,9 @@ class App {
     void openSpeechDialog();
     void openTranslateDialog();
     void openEnhanceDialog();
-    void captureTranslateSelection();
+    void captureTranslateSelection(bool page=false);
+    void chooseTranslateBlock(int index);
+    bool translationCurrent() const;
     void stopSpeech(bool clearNote=false);
     void startSpeechSelection();
     void startSpeechPage(bool wholeBook);

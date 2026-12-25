@@ -116,7 +116,7 @@ void App::toolbarFlow() {
         x += 39;
     }
     if (translateButton) {
-        button(x, Icon::Translate, Action::TranslateOpen, L"划词翻译  Ctrl+Shift+T", popup == Popup::Translate || popup == Popup::TranslateConfirm);
+        button(x, Icon::Translate, Action::TranslateOpen, L"选区与整页翻译  Ctrl+Shift+T", popup == Popup::Translate || popup == Popup::TranslateConfirm);
         x += 39;
     }
     button(x, panMode ? Icon::Select : Icon::Hand, Action::Hand,

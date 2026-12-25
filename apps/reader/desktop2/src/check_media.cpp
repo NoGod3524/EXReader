@@ -1040,6 +1040,9 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
                     doAction(Action::TranslateOpen);
                     check(translateSource.empty() && hasWide(translateError, L"权限"),
                           "restricted PDF permission flags block selection translation");
+                    doAction(Action::TranslatePage);
+                    check(translateSource.empty() && translateBlocks.empty() && hasWide(translateError,L"权限"),
+                          "restricted PDF denies whole-page extraction for translation");
                     doAction(Action::Cancel);
                 } else {
                     check(doc->canSpeak || doc->canCopy, "restricted PDF fixture has explicit permissions");
@@ -1222,6 +1225,7 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
             check(popup == Popup::Translate && server.requests() == reqBefore,
                   "cancelling consent returns to panel with zero requests");
             doAction(Action::TranslateOnline);
+            paint();
             doAction(Action::TranslateConfirmSend);
             check(translateBusy && popup == Popup::Translate, "confirming starts asynchronous translation");
             auto tdeadline = GetTickCount64() + 6000;
@@ -1251,6 +1255,7 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
             server.setSlowMs(600);
             int reqBeforeCancel = server.requests();
             doAction(Action::TranslateOnline);
+            paint();
             doAction(Action::TranslateConfirmSend);
             check(translateBusy, "second online translation started");
             bool reached = server.waitRequests(reqBeforeCancel + 1, 2000);
@@ -1271,12 +1276,147 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
             // UI readable error path (403).
             server.setMode(LoopbackTranslate::Mode::Forbidden403);
             doAction(Action::TranslateOnline);
+            paint();
             doAction(Action::TranslateConfirmSend);
             tdeadline = GetTickCount64() + 5000;
             while (GetTickCount64() < tdeadline && translateBusy) { collectTranslate(); Sleep(4); }
             check(!translateBusy && translateResult.empty() && hasWide(translateError, L"403") &&
                   hasWide(translateError, L"密钥"), "online failure displays readable error in panel");
             shot(out / L"08-translate-error.png");
+            server.setMode(LoopbackTranslate::Mode::Ok);
+            const int beforePage=server.requests();
+            doAction(Action::TranslatePage);
+            auto cached=texts.at(current).text;
+            wstring combined;
+            for(auto &part:translateBlocks)combined+=part;
+            check(hasWide(combined,L"阅读让我们看见不同的风景"),"whole-page capture includes the Chinese body beyond PDF header and footer");
+            check(translatePage && !combined.empty() && combined==cached->plain && combined!=phrase &&
+                  server.requests()==beforePage,"page command captures the entire guide page locally despite selection");
+            doAction(Action::TranslateModeSet,0);
+            doAction(Action::TranslateTargetSet,2);
+            doAction(Action::TranslateOffline);
+            check(!translateResult.empty() && hasWide(translateStatus,L"离线") && server.requests()==beforePage,
+                  "whole-page dictionary works without traffic");
+            shot(out / L"15-page-offline.png");
+
+            // Inject an unbroken multilingual page into the same text cache used
+            // by the real PDF. The surrogate pair crosses the hard block limit.
+            auto synthetic=std::make_shared<PageText>();
+            const wstring suffix=L"😀中文 e\u0301\r\n第二段\nThird paragraph";
+            const wstring prefix=wstring(1023,L'文');
+            synthetic->plain=prefix+suffix;
+            synthetic->glyphs.resize(2);
+            synthetic->glyphs[0].end=1;
+            synthetic->glyphs[1].start=int(synthetic->plain.size())-1;
+            synthetic->glyphs[1].end=int(synthetic->plain.size());
+            texts.at(current).text=synthetic;
+            selectAll();
+            doAction(Action::TranslateCapture);
+            check(!translatePage && translateBlocks.size()==2 && translateSource==prefix &&
+                  translateBlocks.back()==suffix,"multi-paragraph selection splits losslessly before a supplementary character");
+            doAction(Action::TranslateModeSet,1);
+            doAction(Action::TranslateTargetSet,1);
+            doAction(Action::TranslateOnline);
+            paint();
+            doAction(Action::TranslateConfirmSend);
+            check(popup==Popup::TranslateConfirm && translatePendingText==prefix && translateLimit>0 &&
+                  !translateReviewed && server.requests()==beforePage,"cannot send a clipped preview before reviewing the full block");
+            shot(out / L"15-page-confirm.png");
+            for(int i=0;i<80 && !translateReviewed;++i){
+                mediaKey(VK_NEXT,false,false,false,-1);paint();
+            }
+            check(translateReviewed && translateScroll>0 && translateScroll==translateLimit,
+                  "keyboard review reaches the end of an untrimmed long consent preview");
+            doAction(Action::Cancel);
+            doAction(Action::TranslateConfirmSend);
+            mediaKey(VK_RIGHT,false,false,false,-1);
+            check(translateSource==suffix && translatePendingText.empty() && !translateBusy &&
+                  server.requests()==beforePage,"cancel invalidates consent and changing blocks never sends");
+            doAction(Action::TranslateOnline);
+            paint();
+            translateStore.config.endpoint=L"http://127.0.0.1:1";
+            doAction(Action::TranslateConfirmSend);
+            check(popup==Popup::Translate && !translateBusy && translateBlocks.empty() && !translateError.empty() &&
+                  server.requests()==beforePage,"changed endpoint invalidates the pending block before dispatch");
+            translateStore.config.endpoint=server.endpoint();
+            doAction(Action::TranslateCapture);
+            doAction(Action::TranslateBlock,1);
+            doAction(Action::TranslateOnline);
+            paint();
+            selection.start.idx=1;
+            doAction(Action::TranslateConfirmSend);
+            check(popup==Popup::Translate && translateBlocks.empty() && !translateBusy && server.requests()==beforePage,
+                  "same-page selection mutation invalidates consent");
+            selectAll();
+            doAction(Action::TranslateCapture);
+            clearSelection();
+            doAction(Action::TranslateOnline);
+            check(popup==Popup::Translate && translateSource.empty() && server.requests()==beforePage,
+                  "clearing selection prevents reusing captured text");
+            doAction(Action::TranslatePage);
+            doAction(Action::TranslateBlock,1);
+            doAction(Action::TranslateOnline);
+            paint();
+            translateSessionEndpoint=translatePendingNorm;
+            translateSessionKey="synthetic-key";
+            doAction(Action::TranslateConfirmSend);
+            check(popup==Popup::Translate && !translateBusy && translatePendingKey.empty() && server.requests()==beforePage,
+                  "changing key after preview requires new confirmation without traffic");
+            translateSessionKey.clear();translateSessionEndpoint.clear();
+            doAction(Action::TranslatePage);
+            doAction(Action::TranslateBlock,1);
+            doAction(Action::TranslateOnline);
+            paint();
+            shot(out / L"15-block-confirm.png");
+            mediaKey(VK_RETURN,true,false,false,-1);
+            tdeadline=GetTickCount64()+6000;
+            while(GetTickCount64()<tdeadline && translateBusy){collectTranslate();Sleep(4);}
+            recs=server.snapshot();
+            string expected="{\"q\":\""+utf8(L"😀中文 e\u0301")+"\\r\\n"+utf8(L"第二段")+
+                            "\\nThird paragraph\",\"source\":\"auto\",\"target\":\"zh\",\"format\":\"text\"}";
+            check(!translateBusy && !translateResult.empty() && recs.size()==size_t(beforePage+1) &&
+                  recs.back().body==expected,"confirmed page block sends exact Unicode JSON and nothing else");
+            readAllMedia(translateStore.configPath(),cfgBytes);
+            check(!hasBytes(cfgBytes,"Third paragraph") && !hasBytes(cfgBytes,utf8(translateResult)),
+                  "configuration excludes page text and translated content");
+            server.setMode(LoopbackTranslate::Mode::Slow);
+            doAction(Action::TranslateOnline);
+            paint();
+            doAction(Action::TranslateConfirmSend);
+            bool dispatched=server.waitRequests(beforePage+2,2000);
+            doAction(Action::TranslateBlock,-1);
+            bool drained=translateWorker && translateWorker->waitIdle(3000);
+            collectTranslate();
+            check(dispatched && drained && translateSource==prefix && !translateBusy && translateResult.empty() &&
+                  server.requests()==beforePage+2,"switching blocks cancels pending work and discards stale replies");
+            synthetic->plain.assign(32769,L'x');
+            doAction(Action::TranslatePage);
+            check(translateBlocks.empty() && translateSource.empty() && !translateError.empty(),
+                  "oversize page rejected without truncating or retaining prior text");
+            synthetic->plain.assign(1,wchar_t(0xd800));
+            doAction(Action::TranslatePage);
+            check(translateSource.empty() && !translateError.empty(),"invalid UTF-16 cannot enter the translation preview");
+            synthetic->plain.clear();
+            doAction(Action::TranslatePage);
+            check(translateSource.empty() && !translateError.empty(),"image-only page cannot submit empty translation");
+            texts.erase(current);
+            clearSelection();
+            doAction(Action::TranslatePage);
+            paint();
+            check(translateWantPage==current && translateSource.empty() &&
+                  std::count(urgent.begin(),urgent.end(),Key{Work::Text,current})==1,
+                  "missing page layer queues exactly one extraction and no translation");
+            check(settle(12000) && translateWantPage==-1 && texts.contains(current) &&
+                  texts.at(current).text->plain==cached->plain && translateSource.empty() &&
+                  server.requests()==beforePage+2,"fresh extraction waits for user to recapture before translating");
+            doAction(Action::TranslatePage);
+            doAction(Action::Cancel);
+            check(translateBlocks.empty() && translateSource.empty() && translatePendingText.empty() &&
+                  translateResult.empty() && !translateBusy,"closing translation clears page, pending consent and result");
+            doAction(Action::TranslateOpen);
+            check(translateMode==0 && translateSource.empty(),"reopening defaults to offline with no prior page retained");
+            doAction(Action::TranslatePage);
+            doAction(Action::TranslateModeSet,1);
             server.setMode(LoopbackTranslate::Mode::Ok);
         }
 
@@ -1292,6 +1432,12 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
         check(popupRect.l >= 0 && popupRect.t >= 0 && popupRect.r <= W + .5f && popupRect.b <= H + .5f,
               "translation panel fits narrow window");
         shot(out / L"08-translate-narrow.png");
+        doAction(Action::TranslateOnline);
+        paint();
+        check(popup==Popup::TranslateConfirm && hasWide(translatePendingText,L"阅读让我们看见不同的风景") &&
+              translateLimit>=0,"narrow dark confirmation previews the full Chinese guide body without sending");
+        shot(out / L"15-guide-confirm-dark.png");
+        doAction(Action::Cancel);
         resize(1525, 950, 1.5f);
         paint();
         check(popupRect.r <= W + .5f && popupRect.b <= H + .5f, "translation panel fits 150% DPI window");
@@ -1300,6 +1446,15 @@ void App::checkMedia(const fs::path &out, const fs::path &fixtures, std::ostream
         if (settings.dark != wasDark) toggleTheme();
         doAction(Action::Cancel);
         clearSelection();
+
+        for(int page:{4,5}){
+            jump(page,false);
+            check(settle(15000) && current==page && texts.contains(page) && !texts.at(page).text->plain.empty(),
+                  page==4?"packaged shortcut guide renders with text":"packaged reading history guide renders with text");
+            shot(out/(page==4?L"15-guide-5.png":L"15-guide-6.png"));
+        }
+        jump(2,false);
+        settle(15000);
 
         // Fixed-layout toolbar integration (doc is still the guide PDF here).
         auto checkToolbar = [&](int width, bool fixedDocToolbar) -> bool {
