@@ -772,7 +772,7 @@ impl StyleSheet {
                     );
                 }
             }
-            for (_, decl) in matched {
+            for (_, decl) in &matched {
                 if decl.prop != "font-size" {
                     apply_declaration(
                         &mut st,
@@ -783,6 +783,43 @@ impl StyleSheet {
                         root_fs,
                         work.standalone_css,
                     );
+                }
+            }
+            // Default paragraph spacing follows the direction of block
+            // progression. Author margins stay on their physical sides.
+            if !work.standalone_css
+                && st.writing_mode.is_vertical()
+                && matches!(doc.nodes()[i].kind, NodeKind::Paragraph | NodeKind::Heading)
+            {
+                let declared = |property: &str| {
+                    matched.iter().any(|(_, decl)| {
+                        if decl.prop != property && decl.prop != "margin" {
+                            return false;
+                        }
+                        let mut count = 0;
+                        let valid = decl.value.split_ascii_whitespace().all(|token| {
+                            count += 1;
+                            margin_value(&token.to_ascii_lowercase(), st.font_size, root_fs)
+                                .is_some()
+                        });
+                        valid
+                            && if decl.prop == "margin" {
+                                (1..=4).contains(&count)
+                            } else {
+                                count == 1
+                            }
+                    })
+                };
+                if !declared("margin-bottom") {
+                    let (side, prop) = if st.writing_mode == WritingMode::VerticalRl {
+                        (3, "margin-left")
+                    } else {
+                        (1, "margin-right")
+                    };
+                    st.margin[2] = 0.;
+                    if !declared(prop) {
+                        st.margin[side] = paragraph_spacing;
+                    }
                 }
             }
             if let Some(length) = st.absolute_leading {
@@ -852,6 +889,7 @@ impl StyleSheet {
 
     pub(crate) fn scoped_fonts(&self, doc: &Document) -> (Vec<FontInput>, Vec<ScopedFaceStyle>) {
         let mut out = Vec::new();
+        let mut remaining = crate::text::MAX_MANAGED_FONT_BYTES;
         let mut styles = Vec::new();
         for rule in &self.font_rules {
             if out.len() >= crate::text::MAX_FONT_FACES {
@@ -877,17 +915,11 @@ impl StyleSheet {
                 if let Some(resolved) = resolve_path(base_path, src)
                     && let Some(idx) = doc.resources().iter().position(|r| r.path == resolved)
                     && let Ok(bytes) = doc.resource_bytes(idx)
-                    && bytes.len() <= 32 * 1024 * 1024
-                    && (bytes.starts_with(b"\0\x01\0\0")
-                        || bytes.starts_with(b"OTTO")
-                        || bytes.starts_with(b"true")
-                        || bytes.starts_with(b"ttcf"))
+                    && let Some(input) = FontInput::embedded(bytes, remaining)
                 {
+                    remaining -= input.data.len();
                     styles.push(((rule.family.clone(), rule.bold, rule.italic), rule.chapter));
-                    out.push(FontInput {
-                        data: Arc::new(bytes),
-                        face_index: 0,
-                    });
+                    out.push(input);
                     break;
                 }
             }
@@ -1626,6 +1658,16 @@ fn apply_declaration(
         return;
     }
     match prop {
+        // A quoted "inherit" is a literal family name. Resolve the bare
+        // keyword before parsing names or evaluating element defaults.
+        "font-family" if low == "inherit" => st.family.clone_from(&parent.family),
+        "font-weight" if low == "inherit" => st.bold = parent.bold,
+        "font-style" if low == "inherit" => st.italic = parent.italic,
+        "font-size" if low == "inherit" => st.font_size = parent.font_size,
+        "line-height" if low == "inherit" => {
+            st.line_height = parent.line_height;
+            st.absolute_leading = parent.absolute_leading;
+        }
         "font-size" => {
             if let Some(px) = parse_font_size(&low, parent_fs, root_fs) {
                 st.font_size = px.clamp(4.0, 512.0);

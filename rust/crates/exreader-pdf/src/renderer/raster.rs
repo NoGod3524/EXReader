@@ -6,8 +6,8 @@
 //! device space and integrate continuous horizontal spans across four vertical
 //! subpixel rows (`+0.125`, `+0.375`, `+0.625`, `+0.875`). Axis-aligned single
 //! (or repeated identical) rectangles compute exact pixel overlap areas. Small
-//! upright glyphs use a denser grid on the same continuous spans. Its phase
-//! and sample count are independent of the visible tile.
+//! upright Type 1 masks use signed cell areas. Other small glyphs use denser
+//! span sampling. Both methods keep the same phase across tile boundaries.
 
 use exreader_core::error::{Error, Limits, Result};
 use hayro_interpret::kurbo::{
@@ -489,6 +489,110 @@ fn fill_with(
     Ok(scanlines(region, &raw_edges, rule, 4))
 }
 
+// Small upright Type 1 masks use signed double areas on a 24.8 grid.
+// An edge contributes a trapezoid to the current pixel and its full signed
+// height to every pixel to the right. Store the two deltas, then integrate
+// each row once. This avoids sorting intersections for every subpixel row.
+fn type1_area(region: Bounds, edges: &[RawEdge], rule: PdfFillRule) -> Vec<u8> {
+    // Select by the original edges, never by the clipped tile size. A
+    // small mask extends at most 256 px either side of its origin. The
+    // span converter handles longer edges and parity fills.
+    if !matches!(rule, PdfFillRule::NonZero)
+        || edges.iter().any(|e| {
+            (e.x1 - e.x0).abs() > 512.
+                || (e.y1 - e.y0).abs() > 512.
+                || [e.x0, e.x1, e.y0, e.y1]
+                    .iter()
+                    .any(|v| v.abs() > Limits::MAX_COORD)
+        })
+    {
+        return scanlines(region, edges, rule, 64);
+    }
+    let width = region.width() as usize;
+    let mut out = vec![0u8; region.area()];
+    // Bound scratch storage independently of height, including compound
+    // paths whose stroke covers a much larger region than their fill.
+    let strip = (16_384 / width).max(1) * width;
+    let mut cells = vec![0i64; strip.min(out.len())];
+    for (index, chunk) in out.chunks_mut(strip).enumerate() {
+        let top = i64::from(region.top()) + i64::from((index * strip / width) as u32);
+        let accum = &mut cells[..chunk.len()];
+        accum.fill(0);
+        for edge in edges {
+            accumulate_edge(accum, region.width(), i64::from(region.left()), top, edge);
+        }
+        for (row, pixels) in accum.chunks_exact(width).zip(chunk.chunks_exact_mut(width)) {
+            let mut area = 0i64;
+            for (&change, pixel) in row.iter().zip(pixels) {
+                area += change;
+                // Shift before folding the sign. Opposite orientations
+                // own opposite sides of an exact 1/256 coverage boundary.
+                let coverage = area >> 9;
+                let magnitude = if coverage < 0 { !coverage } else { coverage };
+                *pixel = magnitude.min(255) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn accumulate_edge(cells: &mut [i64], width: u32, x_origin: i64, y_origin: i64, edge: &RawEdge) {
+    const UNIT: i64 = 256;
+    let ix = |x: f64| (x * 256.).floor() as i64 - x_origin * UNIT;
+    let iy = |y: f64| (y * 256.).ceil() as i64 - y_origin * UNIT;
+    let (mut ax, mut bx, mut ay, mut by) = (ix(edge.x0), ix(edge.x1), iy(edge.y0), iy(edge.y1));
+    if ay == by {
+        return;
+    }
+    // Area uses the font's upward y axis, while rows increase downward.
+    let mut sign = -1i64;
+    if ay > by {
+        std::mem::swap(&mut ay, &mut by);
+        std::mem::swap(&mut ax, &mut bx);
+        sign = 1;
+    }
+    let start = ay.max(0) / UNIT;
+    let end = ((by + UNIT - 1) / UNIT).min(i64::from((cells.len() / width as usize) as u32));
+    let x_at = |y: i64| ax + ((bx - ax) * (y - ay)).div_euclid(by - ay);
+    for row in start..end {
+        let top = ay.max(row * UNIT);
+        let bottom = by.min((row + 1) * UNIT);
+        let offset = row as usize * width as usize;
+        let output = &mut cells[offset..offset + width as usize];
+        let (x0, x1) = (x_at(top), x_at(bottom));
+        let (left, right, from, to) = if x0 <= x1 {
+            (x0, x1, top, bottom)
+        } else {
+            (x1, x0, bottom, top)
+        };
+        if right <= 0 {
+            output[0] += sign * (bottom - top) * 2 * UNIT;
+            continue;
+        }
+        // Intersections on vertical boundaries round toward positive
+        // device y. Preserve the winding that enters from left of the tile.
+        let y_at = |x: i64| from - ((from - to) * (x - left)).div_euclid(right - left);
+        if left < 0 {
+            output[0] += sign * (y_at(0) - from).abs() * 2 * UNIT;
+        }
+        let begin = left.max(0) / UNIT;
+        let stop = ((right - 1).max(left) / UNIT + 1).min(i64::from(width));
+        for col in begin..stop {
+            let base = col * UNIT;
+            let first = left.max(base);
+            let last = right.min(base + UNIT);
+            let lo = if first == left { from } else { y_at(first) };
+            let hi = if last == right { to } else { y_at(last) };
+            let delta = sign * (hi - lo).abs();
+            let distance = first + last - 2 * base;
+            output[col as usize] += delta * (2 * UNIT - distance);
+            if col as usize + 1 < output.len() {
+                output[col as usize + 1] += delta * distance;
+            }
+        }
+    }
+}
+
 /// Integrate horizontal spans at vertical sample centres. Edges include
 /// their low endpoint and exclude their high endpoint. This treats shared
 /// vertices consistently regardless of the clipping boundary.
@@ -653,7 +757,12 @@ pub(super) fn type1c_fill(
         return Ok(Vec::new());
     }
     let edges = flatten_edges(path, Affine::new(matrix), Flatness::Type1C)?;
-    Ok(scanlines(region, &edges, rule, 64))
+    // Standalone rectangular marks use exact geometric overlap, as in
+    // ordinary paths. Only the glyph integral has orientation-dependent ties.
+    if let Some(mask) = repeated_rectangle(region, &edges, rule) {
+        return Ok(mask);
+    }
+    Ok(type1_area(region, &edges, rule))
 }
 
 /// Outline of a stroked and dashed path in device space.

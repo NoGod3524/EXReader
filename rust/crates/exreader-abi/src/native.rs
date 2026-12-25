@@ -8,12 +8,15 @@ use crate::{
     support::*,
 };
 use exreader_core::{
-    error::{Control, Error, Result, check_cancelled},
+    error::{Control, Error, Limits, Result, check_cancelled},
     fixed::{FixedDocument, FixedPage, RenderOptions},
-    source::ByteSource,
+    source::{ByteSource, FileSource, read_exact_at},
     viewport::{Viewport, multiply_matrix},
 };
-use exreader_fixed::{FixedDocumentKind, FixedFormat, open_fixed_memory, open_fixed_path};
+use exreader_fixed::{
+    FixedDocumentKind, FixedFormat, PptxDocument, detect_fixed_format, open_fixed_memory,
+    open_fixed_path,
+};
 use exreader_pdf::{
     PdfDocument, PdfFallbackFont, PdfOpenOptions, PdfSecurityInfo, PdfSourceDocument,
     PdfSourceOptions,
@@ -191,6 +194,37 @@ pub(crate) unsafe fn pdf_options(o: &exr_fixed_open_options) -> Result<PdfOpenOp
         Ok(opts)
     }
 }
+enum FileReader {
+    Fixed,
+    PresentationZip,
+    Pdf(FileSource),
+}
+
+// The native path API reserves three extensions, then checks the OLE and
+// ZIP signatures. All other paths go through the PDF reader, including
+// extensionless files and PDFs with a bounded transport prefix.
+fn file_reader(path: &str, control: Option<&Control<'_>>) -> Result<FileReader> {
+    check_cancelled(control)?;
+    if detect_fixed_format(path).is_some() {
+        return Ok(FileReader::Fixed);
+    }
+    // This is a random-access handle. Only the in-memory reader may
+    // materialize the whole file, and it still enforces MAX_INPUT.
+    let source = FileSource::open_with_limit(path, i32::MAX as u64)?;
+    let mut header = [0u8; 8];
+    let n = source.size().min(8) as usize;
+    read_exact_at(&source, 0, &mut header[..n], control)?;
+    if header == [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] {
+        return Ok(FileReader::Fixed);
+    }
+    if header.starts_with(b"PK") {
+        // Require presentation content types. The native SDK only
+        // selects the comic reader for an explicit CBZ extension.
+        return Ok(FileReader::PresentationZip);
+    }
+    Ok(FileReader::Pdf(source))
+}
+
 unsafe fn open(
     reader: Input<'_>,
     p: *const exr_fixed_open_options,
@@ -202,6 +236,10 @@ unsafe fn open(
         controlled(&o.control, |c| {
             let mut warning = String::new();
             let mut security = None;
+            let mut fixed = |d: FixedDocumentKind| -> Box<dyn Backend> {
+                warning = d.warnings().unwrap_or_default().to_owned();
+                Box::new(d)
+            };
             let backend: Box<dyn Backend> = match reader {
                 Input::Memory(EXR_PDF, data) => {
                     let d = PdfDocument::open_reader_memory(data, &pdf_options(&o)?, c)?;
@@ -222,34 +260,45 @@ unsafe fn open(
                     security = Some(d.security_info());
                     Box::new(d)
                 }
-                Input::File(path)
-                    if std::path::Path::new(path)
-                        .extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("pdf")) =>
-                {
-                    let d = PdfDocument::open_reader(path, &pdf_options(&o)?, c)?;
-                    security = Some(d.security_info());
-                    Box::new(d)
-                }
-                input => {
-                    let d = match input {
-                        Input::File(path) => open_fixed_path(path, c)?,
-                        Input::Memory(format, data) => open_fixed_memory(
-                            match format {
-                                EXR_CBZ => FixedFormat::Cbz,
-                                EXR_PPT => FixedFormat::Ppt,
-                                EXR_PPTX => FixedFormat::Pptx,
-                                _ => return Err(Error::format("Not a fixed document format")),
-                            },
-                            data,
-                            "",
-                            c,
-                        )?,
-                        Input::Source(_) => unreachable!(),
-                    };
-                    warning = d.warnings().unwrap_or_default().to_owned();
-                    Box::new(d)
-                }
+                Input::File(path) => match file_reader(path, c)? {
+                    FileReader::Fixed => fixed(open_fixed_path(path, c)?),
+                    FileReader::PresentationZip => fixed(FixedDocumentKind::Pptx(
+                        PptxDocument::open_path_with_control(path, c)?,
+                    )),
+                    FileReader::Pdf(file) => {
+                        let opts = pdf_options(&o)?;
+                        if file.size() > Limits::MAX_INPUT {
+                            let title = std::path::Path::new(path)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or_default();
+                            let d = PdfSourceDocument::open(
+                                Arc::new(file),
+                                title,
+                                &opts,
+                                PdfSourceOptions::default(),
+                                c,
+                            )?;
+                            security = Some(d.security_info());
+                            Box::new(d)
+                        } else {
+                            let d = PdfDocument::open_reader(path, &opts, c)?;
+                            security = Some(d.security_info());
+                            Box::new(d)
+                        }
+                    }
+                },
+                Input::Memory(format, data) => fixed(open_fixed_memory(
+                    match format {
+                        EXR_CBZ => FixedFormat::Cbz,
+                        EXR_PPT => FixedFormat::Ppt,
+                        EXR_PPTX => FixedFormat::Pptx,
+                        _ => return Err(Error::format("Not a fixed document format")),
+                    },
+                    data,
+                    "",
+                    c,
+                )?),
             };
             check_cancelled(c)?;
             *out = give_fixed(backend, Rc::new(Gate::default()));

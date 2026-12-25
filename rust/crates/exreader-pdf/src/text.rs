@@ -15,6 +15,7 @@ use hayro_interpret::{
 use hayro_syntax::content::UntypedIter;
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 pub(crate) mod alternates;
+mod braces;
 pub(crate) mod carrier;
 mod cells;
 pub(crate) mod fonts;
@@ -483,6 +484,7 @@ impl Trace<'_, '_> {
                     }
                 }
                 b"BDC" | b"BMC" => {
+                    self.output.brace.reset();
                     self.output.flush_fragments()?;
                     if self.output.marks.len() >= 64 {
                         return Err(Error::limit("PDF marked content too deep"));
@@ -731,6 +733,7 @@ struct Projection {
     pending_ranges: usize,
     ink: std::collections::HashMap<u128, [f64; 2]>,
     fragments: Vec<(u8, TextRegion)>,
+    brace: braces::Assembly,
     plots: Vec<usize>,
     indices: Vec<usize>,
 }
@@ -757,6 +760,7 @@ impl Projection {
     // A deferred space belongs to the marks in force when it was drawn.
     // An EMC may close those marks before the tab stop becomes known.
     fn close_mark(&mut self, stream: u32) -> Result<()> {
+        self.brace.reset();
         self.flush_fragments()?;
         let Some(Some((mcid, first))) = self.marks.pop() else {
             return Ok(());
@@ -856,10 +860,16 @@ impl Projection {
         // A glyph discovered to be a space only by outline recovery still
         // carries its original positioning break. Explicitly mapped spaces
         // already delimit words and need no additional separator.
-        let outline_recovery = text == "\u{fffd}" && font.is_some_and(Metrics::verified_identity);
+        let outline_recovery = font.is_some_and(|f| f.recovered_separator(&text));
         let mut fragment = None;
         if let Some(metrics) = font {
             fragment = metrics.decode(code, &mut text);
+        }
+        let brace = font
+            .filter(|_| fragment.is_none())
+            .and_then(|f| f.recover_named(code, &mut text));
+        if brace.is_none() {
+            self.brace.reset();
         }
         if text.is_empty() {
             return Ok(());
@@ -1081,6 +1091,9 @@ impl Projection {
                 cells::trim(&mut self.regions, &self.text, &text, &region);
             }
             self.append(&text, region)?;
+            if let Some(piece) = brace {
+                self.brace.push(piece, &mut self.text, &mut self.regions);
+            }
         }
         Ok(())
     }

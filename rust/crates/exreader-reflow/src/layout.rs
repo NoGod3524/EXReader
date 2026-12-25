@@ -1898,6 +1898,7 @@ pub(crate) struct FlowCheckpoint {
     blocks: Vec<LayoutBlock>,
     cur_chapter: usize,
     chapter_started: bool,
+    pending_break_after: bool,
     last_offset: usize,
     streaming: bool,
     resume: Option<LineContinuation>,
@@ -2032,6 +2033,7 @@ pub(crate) struct FlowBuilder<'a> {
     blocks: Vec<LayoutBlock>,
     cur_chapter: usize, // 1-based
     chapter_started: bool,
+    pending_break_after: bool,
     last_offset: usize,
     streaming: bool,
     resume: Option<LineContinuation>,
@@ -2100,6 +2102,7 @@ impl<'a> FlowBuilder<'a> {
             blocks: Vec::new(),
             cur_chapter: 0,
             chapter_started: false,
+            pending_break_after: false,
             last_offset: 0,
             streaming: false,
             resume: None,
@@ -2224,7 +2227,7 @@ impl<'a> FlowBuilder<'a> {
         if spine.is_empty() && self.source.node_count() > 0 {
             self.cur_chapter = 1;
             self.chapter_started = true;
-            self.layout_block_node(0, 0.0, self.content_w, control)?;
+            self.layout_block_node(0, 0.0, self.inline_capacity(), control)?;
         } else {
             for (pos, (ch_idx, root)) in spine.into_iter().enumerate() {
                 if let Some(ctrl) = control {
@@ -2239,7 +2242,7 @@ impl<'a> FlowBuilder<'a> {
                 }
                 self.cur_chapter = ch_idx + 1;
                 self.chapter_started = true;
-                self.layout_block_node(root, 0.0, self.content_w, control)?;
+                self.layout_block_node(root, 0.0, self.inline_capacity(), control)?;
             }
         }
         if let Some(ctrl) = control {
@@ -2348,7 +2351,7 @@ impl<'a> FlowBuilder<'a> {
                 if !self.final_emitted {
                     self.final_emitted = true;
                     self.last_offset = self.source.text_len();
-                    if self.seal_current_page() {
+                    if self.seal_current_page(false) {
                         continue;
                     }
                     if self.stream_page_count == 0 {
@@ -2456,6 +2459,7 @@ impl<'a> FlowBuilder<'a> {
             blocks: self.blocks.clone(),
             cur_chapter: self.cur_chapter,
             chapter_started: self.chapter_started,
+            pending_break_after: self.pending_break_after,
             last_offset: self.last_offset,
             streaming: self.streaming,
             resume: self.resume.clone(),
@@ -2494,6 +2498,7 @@ impl<'a> FlowBuilder<'a> {
         self.blocks = cp.blocks;
         self.cur_chapter = cp.cur_chapter;
         self.chapter_started = cp.chapter_started;
+        self.pending_break_after = cp.pending_break_after;
         self.last_offset = cp.last_offset;
         self.streaming = cp.streaming;
         self.resume = cp.resume;
@@ -2565,7 +2570,7 @@ impl<'a> FlowBuilder<'a> {
                 self.frames.push(FlowFrame {
                     node: root,
                     avail_x: 0.0,
-                    avail_w: self.content_w,
+                    avail_w: self.inline_capacity(),
                     inner_x: 0.0,
                     inner_w: 0.0,
                     st,
@@ -2738,7 +2743,7 @@ impl<'a> FlowBuilder<'a> {
 
     // Resolve on a copy of the cascaded style. Replays and resized
     // layouts must use the current parent box, not the original viewport.
-    fn resolve_block_spacing(&self, style: &mut ComputedStyle, available: f32) {
+    fn resolve_block_spacing(style: &mut ComputedStyle, basis: f32) {
         // The grid consumes row groups itself. In ordinary flow they only
         // group children and transmit inherited styles, with no outer box.
         if matches!(
@@ -2755,11 +2760,6 @@ impl<'a> FlowBuilder<'a> {
             style.page_break_after = false;
             return;
         }
-        let basis = if self.writing_mode.is_vertical() {
-            self.content_h
-        } else {
-            available
-        };
         for side in 0..4 {
             let percentage = style.margin_pct[side];
             if percentage != 0. {
@@ -2776,7 +2776,9 @@ impl<'a> FlowBuilder<'a> {
     }
 
     fn break_before_block(&self, style: &ComputedStyle) -> bool {
-        style.page_break_before && self.allow_breaks && self.cursor_block > self.fragment_top
+        self.allow_breaks
+            && (self.pending_break_after
+                || (style.page_break_before && self.cursor_block > self.fragment_top))
     }
 
     fn block_start_side(&self) -> usize {
@@ -2794,7 +2796,7 @@ impl<'a> FlowBuilder<'a> {
         let avail_x = self.frames[idx].avail_x;
         let avail_w = self.frames[idx].avail_w;
         let mut st = self.frames[idx].st.clone();
-        self.resolve_block_spacing(&mut st, avail_w);
+        Self::resolve_block_spacing(&mut st, avail_w);
         if st.display == CssDisplay::None {
             self.frames.pop();
             return Ok(());
@@ -2873,7 +2875,6 @@ impl<'a> FlowBuilder<'a> {
             pad_blk_end,
             min_block_size,
         ) = if vertical {
-            let inline_avail = self.content_h;
             let m_top = st.margin[0].max(0.0);
             let m_bot = st.margin[2].max(0.0);
             let m_bs = if rl {
@@ -2888,14 +2889,8 @@ impl<'a> FlowBuilder<'a> {
             };
             let p_bs = if rl { pad_r } else { pad_l };
             let p_be = if rl { pad_l } else { pad_r };
-            let box_h = match st.height {
-                CssLength::Px(v) => {
-                    (v + pad_t + pad_b).min((inline_avail - m_top - m_bot).max(0.0))
-                }
-                CssLength::Percent(p) => (inline_avail * p / 100.0 + pad_t + pad_b)
-                    .min((inline_avail - m_top - m_bot).max(0.0)),
-                CssLength::Auto => (inline_avail - m_top - m_bot).max(0.0),
-            };
+            let (box_y, box_h) =
+                Self::vertical_inline_box(&st, avail_x, avail_w, pad_t + pad_b, m_top, m_bot);
             let min_bs = match st.width {
                 CssLength::Px(v) if v > 0.0 => v + p_bs + p_be,
                 CssLength::Percent(p) if p > 0.0 => self.content_w * p / 100.0 + p_bs + p_be,
@@ -2906,10 +2901,10 @@ impl<'a> FlowBuilder<'a> {
                 m_be,
                 m_top,
                 m_bot,
-                m_top,
+                box_y,
                 box_h,
-                m_top + pad_t,
-                (box_h - pad_t - pad_b).max(16.0),
+                box_y + pad_t,
+                (box_h - pad_t - pad_b).max(1.0),
                 p_bs,
                 p_be,
                 min_bs,
@@ -2930,7 +2925,7 @@ impl<'a> FlowBuilder<'a> {
             } else {
                 avail_x + m_left
             };
-            let min_bs = self.reflow_block_height(node_idx, &st, pad_t + pad_b);
+            let min_bs = self.reflow_block_height(&st, pad_t + pad_b);
             (
                 m_top,
                 m_bot,
@@ -2948,7 +2943,8 @@ impl<'a> FlowBuilder<'a> {
         if mt > 0.0 {
             self.cursor_block += mt;
         }
-        let has_box = st.display == CssDisplay::TableCell
+        let has_box = (pad_blk_end > 0. && self.paginated_epub())
+            || st.display == CssDisplay::TableCell
             || st.background != 0
             || st.borders.iter().any(|b| border_width(*b) > 0.0);
         if self.block_needs_break(st.display, min_block_size, pad_blk_start + pad_blk_end) {
@@ -3119,7 +3115,7 @@ impl<'a> FlowBuilder<'a> {
         if frame.mb > 0.0 {
             self.cursor_block += frame.mb;
         }
-        if break_after && self.has_page_content() && self.allow_breaks {
+        if break_after && self.allow_breaks {
             self.request_block_break(node_idx, control)?;
         }
         let _ = idx;
@@ -3129,6 +3125,20 @@ impl<'a> FlowBuilder<'a> {
     // A break after the last child occurs after closing the containing
     // block's padding and border, without creating an empty tail fragment.
     fn request_block_break(&mut self, node: usize, control: Option<&Control<'_>>) -> Result<()> {
+        // In an EPUB a break-after is consumed by the next visible
+        // block or run, after its start margin. It survives empty parents,
+        // coalesces with break-before, and has no effect at end of spine.
+        if self
+            .source
+            .image_document()
+            .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub)
+        {
+            self.pending_break_after = true;
+            return Ok(());
+        }
+        if !self.has_page_content() {
+            return Ok(());
+        }
         if let Some(end) = self.source.end(node)
             && let Some(parent) = self.open_blocks.last_mut()
             && self.source.end(parent.node) == Some(end)
@@ -3140,16 +3150,16 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
-    fn reflow_block_height(&self, node: usize, style: &ComputedStyle, insets: f32) -> f32 {
-        // A publication's ordinary flow sections grow with their text.
-        // Absolute boxes and empty spacers keep declared heights.
+    fn reflow_block_height(&self, style: &ComputedStyle, insets: f32) -> f32 {
+        // Paginated EPUB blocks grow with their contents. This includes
+        // empty blocks and runs of markup breaks, which have no line box.
+        // Fixed positioning and local layout still use declared heights.
         if !self.honor_absolute
             && self.allow_breaks
             && self
                 .source
                 .image_document()
                 .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub)
-            && self.source.start(node) < self.source.end(node)
         {
             return 0.;
         }
@@ -3170,19 +3180,31 @@ impl<'a> FlowBuilder<'a> {
         if !self.allow_breaks {
             return false;
         }
-        // A cell outside a grid is independently fragmented. Check for
-        // space after advancing each child's top margin, even when the
-        // child has no lines. The new page keeps its bottom margin.
+        // Check after advancing each top margin, including empty blocks.
+        // If that step overflowed, resume on a new page with the block's
+        // padding and bottom margin still to come.
         let in_cell = self.inside_flow_cell();
-        let cell_flow = display == CssDisplay::TableCell || in_cell;
-        let required = if cell_flow {
+        let check_insets = display == CssDisplay::TableCell || in_cell || self.paginated_epub();
+        let required = if check_insets {
             min_size.max(insets) + self.open_bottom_inset()
         } else {
             min_size
         };
-        (required > 0. || cell_flow)
+        (required > 0. || check_insets)
             && self.cursor_block + required > self.block_capacity() + 0.01
             && (self.has_page_content() || (in_cell && self.cursor_block > self.fragment_top))
+    }
+
+    // Even a transparent block can reserve bottom padding on every
+    // fragment. Retain its geometry in the stack but emit no painted box.
+    fn paginated_epub(&self) -> bool {
+        !self.writing_mode.is_vertical()
+            && self.allow_breaks
+            && !self.honor_absolute
+            && self
+                .source
+                .image_document()
+                .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub)
     }
 
     fn open_bottom_inset(&self) -> f32 {
@@ -3196,6 +3218,12 @@ impl<'a> FlowBuilder<'a> {
     }
 
     fn finalize_open_block(&mut self, ob: &OpenBlockBox, is_last: bool) {
+        if ob.st.display != CssDisplay::TableCell
+            && ob.st.background == 0
+            && !ob.st.borders.iter().any(|b| border_width(*b) > 0.)
+        {
+            return;
+        }
         let mut end_pos = self.cursor_block.min(self.block_capacity());
         if !is_last && !self.writing_mode.is_vertical() {
             let inset: f32 = self
@@ -3307,6 +3335,40 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
+    fn inline_capacity(&self) -> f32 {
+        if self.writing_mode.is_vertical() {
+            self.content_h
+        } else {
+            self.content_w
+        }
+    }
+
+    // In vertical text the parent supplies a physical y interval. Resolve
+    // percentage lengths against that interval, then center the outer box
+    // only after clamping the content to max-height.
+    fn vertical_inline_box(
+        style: &ComputedStyle,
+        origin: f32,
+        available: f32,
+        insets: f32,
+        top: f32,
+        bottom: f32,
+    ) -> (f32, f32) {
+        let room = (available - top - bottom).max(0.);
+        let outer = |length| match length {
+            CssLength::Px(px) => px + insets,
+            CssLength::Percent(p) => available * (p / 100.) + insets,
+            CssLength::Auto => room,
+        };
+        let height = room.min(outer(style.height)).min(outer(style.max_height));
+        let offset = if style.margin_auto[0] {
+            (room - height) / if style.margin_auto[2] { 2. } else { 1. }
+        } else {
+            top
+        };
+        (origin + offset, height)
+    }
+
     fn block_capacity(&self) -> f32 {
         if self.writing_mode.is_vertical() {
             self.content_w
@@ -3336,9 +3398,10 @@ impl<'a> FlowBuilder<'a> {
             cur.end = self.last_offset;
         }
         let prev_end = self.last_offset;
+        let forced = std::mem::take(&mut self.pending_break_after);
         self.fragment_top = 0.;
         if self.streaming {
-            self.seal_current_page();
+            self.seal_current_page(forced);
             self.page += 1;
             self.cursor_block = 0.0;
             self.floats.clear();
@@ -3402,7 +3465,7 @@ impl<'a> FlowBuilder<'a> {
         self.boxes.push(b);
     }
 
-    fn seal_current_page(&mut self) -> bool {
+    fn seal_current_page(&mut self, forced: bool) -> bool {
         if !self.streaming || self.pages.is_empty() {
             return false;
         }
@@ -3417,6 +3480,7 @@ impl<'a> FlowBuilder<'a> {
         if page_meta.line_count == 0
             && page_meta.box_count == 0
             && page_end == page_start
+            && !forced
             && !self
                 .frames
                 .last()
@@ -3539,7 +3603,7 @@ impl<'a> FlowBuilder<'a> {
         self.source.prepare_node(node_idx, control)?;
 
         let mut st = self.source.style(node_idx).clone();
-        self.resolve_block_spacing(&mut st, avail_w);
+        Self::resolve_block_spacing(&mut st, avail_w);
         if st.display == CssDisplay::None {
             return Ok(());
         }
@@ -3599,7 +3663,6 @@ impl<'a> FlowBuilder<'a> {
             pad_blk_end,
             min_block_size,
         ) = if vertical {
-            let inline_avail = self.content_h;
             let m_top = st.margin[0].max(0.0);
             let m_bot = st.margin[2].max(0.0);
             let m_bs = if rl {
@@ -3614,14 +3677,8 @@ impl<'a> FlowBuilder<'a> {
             };
             let p_bs = if rl { pad_r } else { pad_l };
             let p_be = if rl { pad_l } else { pad_r };
-            let box_h = match st.height {
-                CssLength::Px(v) => {
-                    (v + pad_t + pad_b).min((inline_avail - m_top - m_bot).max(0.0))
-                }
-                CssLength::Percent(p) => (inline_avail * p / 100.0 + pad_t + pad_b)
-                    .min((inline_avail - m_top - m_bot).max(0.0)),
-                CssLength::Auto => (inline_avail - m_top - m_bot).max(0.0),
-            };
+            let (box_y, box_h) =
+                Self::vertical_inline_box(st, avail_x, avail_w, pad_t + pad_b, m_top, m_bot);
             let min_bs = match st.width {
                 CssLength::Px(v) if v > 0.0 => v + p_bs + p_be,
                 CssLength::Percent(p) if p > 0.0 => self.content_w * p / 100.0 + p_bs + p_be,
@@ -3630,10 +3687,10 @@ impl<'a> FlowBuilder<'a> {
             (
                 m_bs,
                 m_be,
-                m_top,
+                box_y,
                 box_h,
-                m_top + pad_t,
-                (box_h - pad_t - pad_b).max(16.0),
+                box_y + pad_t,
+                (box_h - pad_t - pad_b).max(1.0),
                 p_bs,
                 p_be,
                 min_bs,
@@ -3654,7 +3711,7 @@ impl<'a> FlowBuilder<'a> {
             } else {
                 avail_x + m_left
             };
-            let min_bs = self.reflow_block_height(node_idx, st, pad_t + pad_b);
+            let min_bs = self.reflow_block_height(st, pad_t + pad_b);
             (
                 m_top,
                 m_bot,
@@ -3671,7 +3728,8 @@ impl<'a> FlowBuilder<'a> {
         if mt > 0.0 {
             self.cursor_block += mt;
         }
-        let has_box = st.display == CssDisplay::TableCell
+        let has_box = (pad_blk_end > 0. && self.paginated_epub())
+            || st.display == CssDisplay::TableCell
             || st.background != 0
             || st.borders.iter().any(|b| border_width(*b) > 0.0);
         if self.block_needs_break(st.display, min_block_size, pad_blk_start + pad_blk_end) {
@@ -3762,7 +3820,7 @@ impl<'a> FlowBuilder<'a> {
         if mb > 0.0 {
             self.cursor_block += mb;
         }
-        if break_after && self.has_page_content() && self.allow_breaks {
+        if break_after && self.allow_breaks {
             self.request_block_break(node_idx, control)?;
         }
         self.take_source_error()?;
@@ -4589,6 +4647,13 @@ impl<'a> FlowBuilder<'a> {
     }
 
     fn place_lines(&mut self, job: LineContinuation, control: Option<&Control<'_>>) -> Result<()> {
+        if self.pending_break_after && job.cursor < job.items.len() {
+            self.advance_floats(control)?;
+            if self.streaming {
+                self.resume = Some(job);
+                return Ok(());
+            }
+        }
         let LineContinuation {
             owner: owner_node,
             avail_x,
@@ -4997,7 +5062,24 @@ impl<'a> FlowBuilder<'a> {
                     max_lh,
                 )
             };
+            let epub_page_origin = self.page > 0
+                && !self.has_page_content()
+                && self.cursor_block <= self.fragment_top
+                && self
+                    .source
+                    .image_document()
+                    .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub);
             if let Some(metrics) = ruby_metrics {
+                // A ruby row can be emitted before the rest of the text.
+                // Establish the logical start before splitting the line.
+                if epub_page_origin {
+                    let at = self.current_page_index();
+                    self.pages[at].start = items[cursor..end]
+                        .iter()
+                        .fold(items[cursor].glyph.start, |offset, item| {
+                            offset.min(item.glyph.cluster_start)
+                        });
+                }
                 self.place_ruby_line(
                     &ruby,
                     visual_slice,
@@ -5105,26 +5187,22 @@ impl<'a> FlowBuilder<'a> {
             let glyph_count = self.glyphs.len() - line_start_glyph;
             let page_idx = self.current_page_index();
             let p_rec = &mut self.pages[page_idx];
-            // An EPUB page started by a line uses its logical offset, even
-            // inside a continuing decoration. A prior empty block or table
-            // cell may already have established a different start.
-            // Continuous document projections keep paragraph separators.
+            // A prior empty block or cell may already have established a
+            // different start. Continuous documents keep their separators
+            // inside continuing decorations.
             p_rec.start = if p_rec.line_count == 0
                 && p_rec.box_count == 0
                 && self.page > 0
-                && (self.open_blocks.iter().all(|ob| ob.first_page)
-                    || (self.cursor_block <= self.fragment_top
-                        && self
-                            .source
-                            .image_document()
-                            .is_some_and(|doc| doc.format() == exreader_core::error::Format::Epub))
-                    || block_st.page_break_before
-                    || self.open_blocks.last().is_some_and(|ob| {
-                        ob.node == owner_node
-                            && ob.start_pos == 0.
-                            && (ob.st.padding[0] > 0. || border_width(ob.st.borders[0]) > 0.)
-                    }))
-                && l_start == block_src_start
+                && (epub_page_origin
+                    || (l_start == block_src_start
+                        && (self.open_blocks.iter().all(|ob| ob.first_page)
+                            || block_st.page_break_before
+                            || self.open_blocks.last().is_some_and(|ob| {
+                                ob.node == owner_node
+                                    && ob.start_pos == 0.
+                                    && (ob.st.padding[0] > 0.
+                                        || border_width(ob.st.borders[0]) > 0.)
+                            }))))
             {
                 l_start
             } else {

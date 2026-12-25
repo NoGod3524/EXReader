@@ -483,6 +483,18 @@ pub struct FontInput {
 }
 
 impl FontInput {
+    /// Normalize each book source before accepting its face. Unsupported
+    /// or malformed resources allow the CSS source list to continue.
+    pub(crate) fn embedded(data: Vec<u8>, remaining: usize) -> Option<Self> {
+        let limit = remaining.min(32 * 1024 * 1024);
+        if data.len() > limit {
+            return None;
+        }
+        let sfnt = woff::decode_woff1(&data, limit).ok()?.unwrap_or(data);
+        SkrifaFontRef::from_index(&sfnt, 0).ok()?;
+        Some(Self::from_vec(sfnt, 0))
+    }
+
     pub(crate) fn collection_index(&self) -> u32 {
         self.face_index & 0xffff
     }

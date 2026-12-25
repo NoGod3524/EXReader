@@ -31,10 +31,11 @@ pub(crate) struct Metrics {
     simple_widths: Option<Box<[f64; 256]>>,
     widths: Vec<(u32, u32, f64)>,
     default_width: f64,
-    symbolic_latin: Option<bool>,
+    symbolic_latin: Option<u128>,
     differences: HashMap<u32, String>,
     explicit: HashMap<u32, String>,
     reviewed_cids: HashMap<u32, char>,
+    named_symbols: HashMap<u32, char>,
     vertical_default: [f64; 2],
     vertical_ranges: Vec<(u32, u32, [f64; 3])>,
     latin_bounds: Option<Box<[[f64; 2]; 94]>>,
@@ -176,7 +177,6 @@ impl Metrics {
                 }
             }
         }
-        let symbolic_latin = symbolic_latin(dict, &family);
         let unicode_codes = !dict.contains_key(b"ToUnicode")
             && dict.get::<Name<'_>>(b"Encoding").is_some_and(|name| {
                 let encoding = name.as_str();
@@ -394,8 +394,9 @@ impl Metrics {
         // requires independent confirmation by the embedded outline.
         if kind == FontKind::Type1
             && !dict.contains_key(b"Encoding")
-            && math_family(&family)
+            && (math_family(&family) || mapped)
             && let Some((coverage, placeholders)) = program_slots(dict)
+            && (math_family(&family) || !coverage.iter().any(|covered| *covered))
             && let Some(stream) = descriptor
                 .as_ref()
                 .and_then(|d| d.get::<Stream<'_>>(b"FontFile"))
@@ -409,9 +410,12 @@ impl Metrics {
                     continue;
                 };
                 let slot = usize::from(code);
-                let recovered = if !coverage[slot] {
-                    math_symbol(&family, name, u32::from(code))
-                } else if placeholders[slot]
+                let named = (!coverage[slot])
+                    .then(|| math_symbol(&family, name, u32::from(code)))
+                    .flatten();
+                let recovered = if named.is_some() {
+                    named
+                } else if (placeholders[slot] || (!coverage[slot] && mapped))
                     && let Some(page) = review.as_deref_mut()
                 {
                     page.type1_symbol(&face, code, &family, control)?
@@ -420,6 +424,54 @@ impl Metrics {
                 };
                 if let Some(ch) = recovered {
                     explicit.insert(u32::from(code), ch.to_string());
+                }
+            }
+        }
+        // A Differences entry can select a glyph outside the program's
+        // built-in encoding. Trust its reviewed shape and width only for
+        // unresolved bytes. Never replace meaningful ToUnicode mappings.
+        let mut named_symbols = HashMap::new();
+        if kind == FontKind::Type1
+            && let Some(page) = review.as_deref_mut()
+            && differences.keys().any(|code| page.needs_byte(*code))
+            && let Some((coverage, placeholders)) = program_slots(dict)
+            && let Some(stream) = descriptor
+                .as_ref()
+                .and_then(|d| d.get::<Stream<'_>>(b"FontFile"))
+            && let Ok(data) = stream.decoded_data()
+            && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
+            && let Ok(face) = skrifa::raw::ps::type1::Type1Font::new(&data)
+            && face.num_glyphs() <= 65535
+        {
+            let wanted: std::collections::HashSet<_> = differences
+                .iter()
+                .filter_map(|(&code, name)| {
+                    let slot = code as usize;
+                    (page.needs_byte(code) && (!coverage[slot] || placeholders[slot]))
+                        .then_some(name.as_str())
+                })
+                .collect();
+            let mut glyphs = HashMap::new();
+            for (gid, name) in face.glyph_names() {
+                if gid.to_u32().is_multiple_of(256) {
+                    super::check_cancelled(control)?;
+                }
+                if gid.to_u32() != 0 && wanted.contains(name) {
+                    glyphs
+                        .entry(name)
+                        .and_modify(|v| *v = None)
+                        .or_insert(Some(gid));
+                }
+            }
+            for (&code, name) in &differences {
+                let slot = code as usize;
+                if page.needs_byte(code)
+                    && (!coverage[slot] || placeholders[slot])
+                    && let Some(&Some(gid)) = glyphs.get(name.as_str())
+                    && let Some(scalar) =
+                        page.type1_outline(&face, gid, code as u8, &family, control)?
+                {
+                    named_symbols.insert(code, scalar);
                 }
             }
         }
@@ -445,6 +497,53 @@ impl Metrics {
                 .and_then(|d| d.get::<Stream<'_>>(b"FontFile2"))
                 .and_then(|s| s.decoded_data().ok())
         };
+        let mut symbolic_latin = None;
+        if kind == FontKind::TrueType
+            && !mapped
+            && !dict.contains_key(b"Encoding")
+            && descriptor
+                .as_ref()
+                .and_then(|desc| desc.get::<u32>(b"Flags"))
+                .is_some_and(|flags| flags & 4 != 0)
+            && let Some(data) = font_file2()
+            && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
+            && let Ok(face) = skrifa::FontRef::new(&data)
+        {
+            symbolic_latin = symbolic_codes(&face, &family);
+            if let Some(mask) = symbolic_latin
+                && let Some(page) = review.as_deref_mut()
+            {
+                page.simple_symbols(
+                    &face,
+                    &family,
+                    &super::identity::SymbolCodes::Windows(mask),
+                    &mut explicit,
+                    control,
+                )?;
+            }
+        }
+        // A partial ToUnicode map can accompany a font with only a
+        // Macintosh cmap. Its code indices are not ASCII. Inspect only
+        // holes, preserving even empty or placeholder destinations.
+        if kind == FontKind::TrueType
+            && mapped
+            && embedded
+            && !dict.contains_key(b"Encoding")
+            && let Some(page) = review.as_deref_mut()
+            && let Some(data) = font_file2()
+            && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
+            && let Ok(face) = skrifa::FontRef::new(&data)
+            && super::identity::only_roman(&face)
+            && let Some(coverage) = program_coverage(dict)
+        {
+            page.simple_symbols(
+                &face,
+                &family,
+                &super::identity::SymbolCodes::Roman(&coverage),
+                &mut explicit,
+                control,
+            )?;
+        }
         let mut reviewed_cids = HashMap::new();
         let check_shapes = kind == FontKind::CidType2
             && encoding.as_deref() == Some(b"Identity-H")
@@ -505,14 +604,12 @@ impl Metrics {
         Ok(Self {
             identity: if identity_cid && !embedded && super::identity::declared_japan(dict, font) {
                 Some(super::identity::Profile::Adobe)
-            } else if identity_cid && !mapped && embedded {
-                descriptor
-                    .as_ref()
-                    .zip(review)
-                    .and_then(|(d, review)| {
-                        super::identity::identify(dict, font, d, review, &mut explicit, control)
-                    })
-                    .transpose()?
+            } else if identity_cid
+                && !mapped
+                && embedded
+                && let Some((d, page)) = descriptor.as_ref().zip(review)
+            {
+                super::identity::identify(dict, font, d, page, &mut explicit, control)?
             } else {
                 None
             },
@@ -565,6 +662,7 @@ impl Metrics {
             differences,
             explicit,
             reviewed_cids,
+            named_symbols,
             vertical_default: font.get::<[f64; 2]>(b"DW2").unwrap_or([880., -1000.]),
             vertical_ranges,
             latin_bounds,
@@ -646,7 +744,11 @@ impl Metrics {
         }
     }
 
-    pub(super) fn verified_identity(&self) -> bool {
+    pub(super) fn recovered_separator(&self, text: &str) -> bool {
+        self.symbolic_latin.is_some() || (text == "\u{fffd}" && self.verified_identity())
+    }
+
+    fn verified_identity(&self) -> bool {
         self.embedded && self.identity.is_some()
     }
 
@@ -654,6 +756,22 @@ impl Metrics {
         !self.embedded && self.identity == Some(super::identity::Profile::Adobe)
     }
 
+    pub(super) fn recover_named(
+        &self,
+        code: u32,
+        text: &mut String,
+    ) -> Option<super::braces::Piece> {
+        if text != "\u{fffd}" {
+            return None;
+        }
+        let &scalar = self.named_symbols.get(&code)?;
+        text.clear();
+        text.push(scalar);
+        if matches!(scalar, '\u{23df}' | '\u{23af}') {
+            return super::braces::Piece::named(self.differences.get(&code)?);
+        }
+        None
+    }
     pub(super) fn decode(&self, code: u32, text: &mut String) -> Option<u8> {
         if text == "\u{fffd}"
             && let Some(scalar) = self.identity.and_then(|profile| profile.lookup(code))
@@ -662,7 +780,9 @@ impl Metrics {
             return None;
         }
         if let Some(trusted) = self.symbolic_latin {
-            *text = if trusted && (32..=126).contains(&code) {
+            *text = if let Some(value) = self.explicit.get(&code) {
+                value.clone()
+            } else if (32..=126).contains(&code) && trusted & (1u128 << code) != 0 {
                 (code as u8 as char).to_string()
             } else {
                 "\u{fffd}".to_owned()
@@ -746,6 +866,7 @@ fn parse_slots(bytes: &[u8]) -> Option<Slots> {
     let mut pending = None;
     let normalized = cmap_declarations(bytes);
     let mut in_cmap = false;
+    let mut empty_block = false;
     for op in lopdf::content::Content::decode(normalized.as_deref().unwrap_or(bytes))
         .ok()?
         .operations
@@ -769,6 +890,9 @@ fn parse_slots(bytes: &[u8]) -> Option<Slots> {
                 if range != (op.operator == "endbfrange") || op.operands.len() != count * width {
                     return None;
                 }
+                // A legal zero-entry block explicitly describes a subset
+                // with no mappings. An absent or truncated block does not.
+                empty_block |= count == 0 && in_cmap;
                 for entry in op.operands.chunks_exact(width) {
                     let &[lo] = entry[0].as_str().ok()? else {
                         return None;
@@ -803,7 +927,7 @@ fn parse_slots(bytes: &[u8]) -> Option<Slots> {
             _ => {}
         }
     }
-    (!in_cmap && pending.is_none() && coverage.iter().any(|v| *v))
+    (!in_cmap && pending.is_none() && (empty_block || coverage.iter().any(|v| *v)))
         .then_some((coverage, placeholders))
 }
 pub(super) fn program_coverage(dict: &Dict<'_>) -> Option<[bool; 256]> {
@@ -1026,6 +1150,11 @@ fn math_symbol(family: &str, name: &str, code: u32) -> Option<char> {
 }
 
 fn symbol(family: &str, name: &str, code: u32) -> Option<char> {
+    // AGL glyph names may have a dot suffix for display variants.
+    // TeX names such as summationdisplay are distinct base names.
+    if name.len() < 128 && name.split('.').next() == Some("summation") {
+        return Some('\u{2211}');
+    }
     if let Some(ch) = math_symbol(family, name, code) {
         return Some(ch);
     }
@@ -1163,20 +1292,10 @@ pub(super) fn arabic(parts: &[(u8, TextRegion)]) -> Option<Vec<(String, TextRegi
 }
 
 // An embedded Microsoft symbol subtable can reuse ASCII positions in the
-// private-use area. Recover Latin only when the independent Mac Roman cmap
-// agrees on every declared character code, including the glyph identities.
-fn symbolic_latin(dict: &Dict<'_>, family: &str) -> Option<bool> {
+// private-use area. Slots can be sparse, but every named glyph must
+// match an independent Mac Roman mapping. Never fill gaps in the subset.
+fn symbolic_codes(face: &skrifa::FontRef<'_>, family: &str) -> Option<u128> {
     use skrifa::raw::TableProvider as _;
-    if dict.contains_key(b"Encoding") || dict.contains_key(b"ToUnicode") {
-        return None;
-    }
-    let desc = dict.get::<Dict<'_>>(b"FontDescriptor")?;
-    if desc.get::<u32>(b"Flags")? & 4 == 0 {
-        return None;
-    }
-    let stream = desc.get::<Stream<'_>>(b"FontFile2")?;
-    let bytes = stream.decoded_data().ok()?;
-    let face = skrifa::FontRef::new(&bytes).ok()?;
     let cmap = face.cmap().ok()?;
     let table = |platform: u16| {
         cmap.encoding_records()
@@ -1185,31 +1304,70 @@ fn symbolic_latin(dict: &Dict<'_>, family: &str) -> Option<bool> {
             .and_then(|i| cmap.subtable(u16::try_from(i).ok()?).ok())
     };
     let windows = table(3)?;
+    let limit = u32::from(face.maxp().ok()?.num_glyphs());
     let Some(mac) = table(1) else {
-        return Some(false);
+        return Some(0);
     };
-    let first = dict.get::<u32>(b"FirstChar")?;
-    let last = dict.get::<u32>(b"LastChar")?;
-    let latin = [
-        "Arial",
-        "TimesNewRoman",
-        "CourierNew",
-        "Calibri",
-        "Verdana",
-        "Tahoma",
-        "Helvetica",
-    ]
-    .iter()
-    .any(|name| family.starts_with(name));
-    Some(
-        latin
-            && first <= last
-            && last <= 255
-            && (first..=last).all(|code| {
-                let id = mac.map_codepoint(code);
-                id.is_some() && windows.map_codepoint(0xf000 + code) == id
-            }),
-    )
+    if !matches!(
+        family.split(',').next()?,
+        "TimesNewRoman"
+            | "TimesNewRomanPSMT"
+            | "TimesNewRomanPS-ItalicMT"
+            | "Arial"
+            | "ArialMT"
+            | "Arial-BoldItalicMT"
+            | "DejaVuSans"
+            | "MS-Gothic+1"
+            | "MS-PGothic"
+            | "MS-UIGothic"
+            | "MS-Gothic"
+            | "MS-Mincho"
+    ) || cmap.encoding_records().iter().any(|rec| {
+        matches!(
+            (rec.platform_id() as u16, rec.encoding_id()),
+            (0, _) | (3, 1 | 10)
+        )
+    }) {
+        return Some(0);
+    }
+    Some(sparse_latin(
+        windows.iter().map(|(code, glyph)| (code, glyph.to_u32())),
+        |code| {
+            mac.map_codepoint(code)
+                .map(skrifa::GlyphId::to_u32)
+                .filter(|gid| *gid < limit)
+        },
+    ))
+}
+
+fn sparse_latin(
+    entries: impl Iterator<Item = (u32, u32)>,
+    mac: impl Fn(u32) -> Option<u32>,
+) -> u128 {
+    let mut previous = None;
+    let mut count = 0;
+    let mut mask = 0;
+    for (index, (code, gid)) in entries.take(257).enumerate() {
+        if index >= 256 {
+            return 0;
+        }
+        if gid == 0 {
+            continue;
+        }
+        if !(0xf000..=0xf0ff).contains(&code) || previous.is_some_and(|p| code <= p) {
+            return 0;
+        }
+        previous = Some(code);
+        let slot = code - 0xf000;
+        if mac(slot) != Some(gid) {
+            return 0;
+        }
+        count += 1;
+        if (32..=126).contains(&slot) {
+            mask |= 1u128 << slot;
+        }
+    }
+    if count >= 3 { mask } else { 0 }
 }
 
 fn standard_cap_height(name: &str) -> f64 {
@@ -1428,6 +1586,23 @@ mod recovered_spacing {
     use super::{Dict, Metrics};
 
     #[test]
+    fn piece_name_without_a_verified_shape_cannot_replace_text() {
+        let mut face = Metrics::read(&Dict::empty()).unwrap();
+        face.differences.insert(81, "dcurlyleft".into());
+        let mut missing = String::from("\u{fffd}");
+        assert!(face.recover_named(81, &mut missing).is_none());
+        assert_eq!(missing, "\u{fffd}");
+        face.named_symbols.insert(81, '\u{23df}');
+        for value in ["", "x", "\0"] {
+            let mut mapped = String::from(value);
+            assert!(face.recover_named(81, &mut mapped).is_none());
+            assert_eq!(mapped, value);
+        }
+        assert!(face.recover_named(81, &mut missing).is_some());
+        assert_eq!(missing, "\u{23df}");
+    }
+
+    #[test]
     fn outline_recovery_fills_only_an_absent_character() {
         let mut face = Metrics::read(&Dict::empty()).unwrap();
         face.reviewed_cids.insert(9, '′');
@@ -1468,5 +1643,57 @@ mod recovered_spacing {
             assert_eq!(out.regions.len(), 2);
             assert_eq!(out.regions[1].end, expected.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod sparse_tests {
+    use super::sparse_latin;
+    #[test]
+    fn sparse_symbols_require_complete_cross_platform_agreement() {
+        let symbols = [(0xf020, 3), (0xf025, 8), (0xf041, 36), (0xf094, 191)];
+        let mac = |slot| match slot {
+            32 => Some(3),
+            37 => Some(8),
+            65 => Some(36),
+            148 => Some(191),
+            _ => None,
+        };
+        assert_eq!(
+            sparse_latin(symbols.into_iter(), mac),
+            1u128 << 32 | 1u128 << 37 | 1u128 << 65
+        );
+        assert_eq!(sparse_latin(symbols.into_iter().take(2), mac), 0);
+        for bad in [(0xf094, 192), (0xf041, 36), (0x10001, 8)] {
+            let mut entries = symbols;
+            entries[3] = bad;
+            assert_eq!(sparse_latin(entries.into_iter(), mac), 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod type1_tests {
+    use super::{parse_slots, symbol};
+    #[test]
+    fn empty_blocks_are_distinct_from_missing_or_invalid_cmaps() {
+        let (covered, placeholders) =
+            parse_slots(b"begincmap 0 beginbfrange endbfrange 0 beginbfchar endbfchar endcmap")
+                .unwrap();
+        assert!(covered.iter().chain(placeholders.iter()).all(|v| !*v));
+        for invalid in [
+            b"begincmap endcmap".as_slice(),
+            b"begincmap 0 beginbfchar endbfchar",
+            b"begincmap 0 beginbfchar <41> <0061> endbfchar endcmap",
+            b"begincmap /Base usecmap 0 beginbfchar endbfchar endcmap",
+        ] {
+            assert!(parse_slots(invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn adobe_variant_suffix_does_not_authorize_a_longer_base_name() {
+        assert_eq!(symbol("Example", "summation.disp", 81), Some('∑'));
+        assert_ne!(symbol("Example", "summationdisplay", 81), Some('∑'));
     }
 }

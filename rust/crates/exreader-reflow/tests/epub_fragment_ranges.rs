@@ -107,3 +107,132 @@ fn page_break_in_empty_cell_resumes_after_the_top_margin() {
         assert!((all.lines()[1].y - y).abs() < 0.001, "{margin}");
     }
 }
+
+#[test]
+fn nested_vertical_blocks_share_the_parent_inline_interval() {
+    let body = format!("<div><p>{}</p></div>", "A".repeat(42));
+    for (rule, end, y) in [
+        ("", 42, 36.),
+        (
+            "html{max-height:280px;margin:auto 0;padding:10px 0}",
+            18,
+            380.,
+        ),
+        (
+            "html{max-height:280px;margin:auto 0;padding:10px 0}div{margin-bottom:80px}",
+            13,
+            380.,
+        ),
+        (
+            "div{height:220px;margin:14px 0;padding:2px 0}p{padding-top:12px}",
+            13,
+            64.,
+        ),
+        (
+            "div{max-height:50%;margin-top:auto;margin-bottom:12px}p{margin:10% 0}",
+            25,
+            556.4,
+        ),
+        (
+            "html{max-height:60%;margin:auto 0}div{max-height:50%;margin:auto 0}",
+            19,
+            374.8,
+        ),
+    ] {
+        let css = format!("html{{writing-mode:vertical-rl}}{rule}");
+        let all = layout_and_replay(&body, &css);
+        assert_eq!(all.lines()[0].end, end, "{css}");
+        for line in all.lines() {
+            assert!((line.y - y).abs() < 0.001, "{css} {line:?}");
+        }
+    }
+}
+
+#[test]
+fn ruby_annotation_rows_share_the_first_logical_offset() {
+    let body = "<p>A<ruby>B<rt>C</rt></ruby>D</p>".repeat(50);
+    for (css, step) in [
+        ("body{background:white}", 75),
+        ("html{writing-mode:vertical-rl}body{background:white}", 50),
+        ("html{writing-mode:vertical-rl}p{margin:0}", 60),
+    ] {
+        let layout = layout_and_replay(&body, css);
+        for (i, page) in layout.pages().iter().enumerate() {
+            assert_eq!(
+                (page.start, page.end),
+                (i * step, ((i + 1) * step).min(250) - 1),
+                "{css}"
+            );
+        }
+    }
+}
+
+#[test]
+fn deferred_break_after_survives_empty_blocks_and_skips_hidden_siblings() {
+    let css = "div{page-break-after:always}p{margin-top:2em}";
+    for (body, counts, y) in [
+        ("<div></div><p>ABC</p>", &[0, 1][..], 36.),
+        ("<div></div><div></div><p>ABC</p>", &[0, 0, 1][..], 36.),
+        ("<div>X</div><p>ABC</p>", &[1, 1][..], 36.),
+        ("<p>ABC</p><div></div>", &[1][..], 84.),
+        ("<div></div>XYZ", &[0, 1][..], 36.),
+        ("<div></div><span>ABC</span>", &[0, 1][..], 36.),
+        (
+            "<div></div><p style='display:none'>Z</p><p>ABC</p>",
+            &[0, 1][..],
+            36.,
+        ),
+    ] {
+        let all = layout_and_replay(body, css);
+        assert_eq!(
+            all.pages().iter().map(|p| p.line_count).collect::<Vec<_>>(),
+            counts,
+            "{body}"
+        );
+        assert!((all.lines().last().unwrap().y - y).abs() < 0.001, "{body}");
+    }
+}
+
+#[test]
+fn empty_epub_blocks_do_not_reserve_a_declared_height() {
+    for contents in ["", "<br/><br/><br/><br/>", "<span></span>", "<p></p>"] {
+        let markup = format!("<p>A</p><div>{contents}</div><p>B</p>");
+        let layout = layout_and_replay(&markup, "div{height:4em}p{margin:0}");
+        assert_eq!(layout.lines().len(), 2);
+        assert!((layout.lines()[1].y - 70.).abs() < 0.001, "{contents}");
+    }
+}
+
+#[test]
+fn transparent_and_painted_parents_reserve_the_same_padding() {
+    let body = format!("<div>{}</div>", "<p>ABC</p>".repeat(50));
+    for css in [
+        "body{padding-bottom:45px}",
+        "body{padding-bottom:45px;background:white}",
+        "body{padding-bottom:30px}div{padding-bottom:15px}",
+    ] {
+        let layout = layout_and_replay(&body, css);
+        let ranges = layout
+            .pages()
+            .iter()
+            .map(|p| (p.start, p.end))
+            .collect::<Vec<_>>();
+        assert_eq!(ranges, [(0, 83), (84, 167), (168, 199)], "{css}");
+        if !css.contains("background") {
+            assert_eq!(layout.boxes(), []);
+        }
+    }
+}
+
+#[test]
+fn margin_overflow_and_a_later_forced_break_are_separate_boundaries() {
+    for (count, expected) in [(4, &[1, 1][..]), (5, &[1, 0, 1][..])] {
+        let body = format!("<p>A</p>{}<div>B</div>", "<p></p>".repeat(count));
+        let all = layout_and_replay(&body, "div{page-break-before:always}p{margin:100px 0}");
+        assert_eq!(
+            all.pages().iter().map(|p| p.line_count).collect::<Vec<_>>(),
+            expected
+        );
+        assert!((all.lines()[1].y - 36.).abs() < 0.001);
+    }
+}

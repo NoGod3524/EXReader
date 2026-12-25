@@ -344,6 +344,44 @@ pub(crate) fn collect_page_content(
     }
 }
 
+// Some producers leave the Flate filter on an empty Form XObject.
+// The native read path treats it as an empty operator list, not a
+// truncated zlib stream. Never extrapolate this to other content streams.
+fn empty_flate_form(stream: &Stream<'_>) -> bool {
+    let dict = stream.dict();
+    if dict.get::<u32>(b"Length") != Some(0)
+        || dict.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"Form")
+        || dict.contains_key(b"F")
+        || dict.contains_key(b"DP")
+        // A failed decryption may return an empty owned buffer. Only a
+        // borrowed slice proves the encoded stream itself was empty.
+        || !matches!(stream.raw_data(), std::borrow::Cow::Borrowed([]))
+    {
+        return false;
+    }
+    let absent = |key: &[u8]| {
+        !dict.contains_key(key) || matches!(dict.get::<Object<'_>>(key), Some(Object::Null(_)))
+    };
+    if (!absent(b"FormType") && dict.get::<u32>(b"FormType") != Some(1))
+        || (!absent(b"Resources") && dict.get::<Dict<'_>>(b"Resources").is_none())
+    {
+        return false;
+    }
+    let single = match dict.get::<Object<'_>>(b"Filter") {
+        Some(Object::Name(name)) => &*name == b"FlateDecode",
+        Some(Object::Array(names)) => {
+            names.raw_iter().take(2).count() == 1
+                && names.iter::<Name<'_>>().next().as_deref() == Some(b"FlateDecode")
+        }
+        _ => false,
+    };
+    single
+        && (absent(b"DecodeParms")
+            || matches!(dict.get::<Object<'_>>(b"DecodeParms"), Some(Object::Array(params))
+            if params.raw_iter().take(2).count() == 1
+            && matches!(params.iter::<Object<'_>>().next(), Some(Object::Null(_)))))
+}
+
 /// Strictly decode a content stream (verifying zlib `StreamEnd` for Flate streams).
 fn decode_content_stream(
     stream: &Stream<'_>,
@@ -2362,7 +2400,12 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         let form_res = dict
             .get::<Dict<'doc>>(b"Resources")
             .unwrap_or_else(|| parent_resources.clone());
-        let data = decode_content_stream(stream, false, self.env.control)?;
+        check_cancelled(self.env.control)?;
+        let data = if self.env.native_reader && empty_flate_form(stream) {
+            Vec::new()
+        } else {
+            decode_content_stream(stream, false, self.env.control)?
+        };
 
         // Check if Form XObject defines a Transparency Group.
         let group_info = match dict.get::<Object<'doc>>(b"Group") {

@@ -23,6 +23,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Review {
     codes: Vec<u16>,
+    missing_bytes: [u64; 4],
     glyphs: usize,
     points: usize,
 }
@@ -45,10 +46,19 @@ impl Review {
                 codes.push(cid);
             }
         }
+        let mut missing_bytes = [0; 4];
+        if !seen.is_empty() {
+            missing_bytes.copy_from_slice(&seen[..4]);
+        }
         Self {
             codes,
+            missing_bytes,
             ..Self::default()
         }
+    }
+
+    pub(super) fn needs_byte(&self, code: u32) -> bool {
+        code < 256 && self.missing_bytes[(code / 64) as usize] & (1u64 << (code % 64)) != 0
     }
 
     /// Verify an explicit replacement character against the embedded
@@ -60,13 +70,6 @@ impl Review {
         family: &str,
         control: Option<&Control<'_>>,
     ) -> Result<Option<char>> {
-        if self.glyphs >= 131_072 || self.points >= 8_000_000 {
-            return Ok(None);
-        }
-        if self.glyphs.is_multiple_of(64) {
-            check_cancelled(control)?;
-        }
-        self.glyphs += 1;
         let Some(gid) = font
             .encoding()
             .and_then(|enc| enc.map(code))
@@ -74,6 +77,24 @@ impl Review {
         else {
             return Ok(None);
         };
+        self.type1_outline(font, gid, code, family, control)
+    }
+
+    pub(super) fn type1_outline(
+        &mut self,
+        font: &skrifa::raw::ps::type1::Type1Font,
+        gid: GlyphId,
+        code: u8,
+        family: &str,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<char>> {
+        if self.glyphs >= 131_072 || self.points >= 8_000_000 {
+            return Ok(None);
+        }
+        if self.glyphs.is_multiple_of(64) {
+            check_cancelled(control)?;
+        }
+        self.glyphs += 1;
         let mut shape = Outline::default();
         shape.advance = font
             .draw(gid, None, &mut shape)
@@ -91,11 +112,11 @@ impl Review {
 
     fn inspect(
         &mut self,
-        profile: Profile,
+        profile: Option<Profile>,
         results: &mut HashMap<u32, String>,
         control: Option<&Control<'_>>,
         mut load: impl FnMut(u16) -> Option<Outline>,
-    ) -> Result<Profile> {
+    ) -> Result<Option<Profile>> {
         for &cid in &self.codes {
             if self.glyphs >= 131_072 || self.points >= 8_000_000 {
                 break;
@@ -104,7 +125,7 @@ impl Review {
                 check_cancelled(control)?;
             }
             self.glyphs += 1;
-            if profile.lookup(u32::from(cid)).is_some() {
+            if profile.is_some_and(|p| p.lookup(u32::from(cid)).is_some()) {
                 continue;
             }
             let Some(outline) = load(cid) else { continue };
@@ -590,7 +611,186 @@ fn equation(records: &[equation_data::Record], gid: u16, outline: &Outline) -> O
     char::from_u32(scalar)
 }
 
+// Only unhinted outlines are compared. Instructions may follow the
+// final component, but are never executed to establish a match.
+fn translated_component(index: usize, component: &Component) -> Option<(i16, i16, bool)> {
+    let allowed = CompositeGlyphFlags::ARGS_ARE_XY_VALUES
+        | CompositeGlyphFlags::ARG_1_AND_2_ARE_WORDS
+        | CompositeGlyphFlags::ROUND_XY_TO_GRID
+        | CompositeGlyphFlags::MORE_COMPONENTS
+        | CompositeGlyphFlags::WE_HAVE_INSTRUCTIONS
+        | CompositeGlyphFlags::USE_MY_METRICS;
+    let Anchor::Offset { x, y } = component.anchor else {
+        return None;
+    };
+    let more = component
+        .flags
+        .contains(CompositeGlyphFlags::MORE_COMPONENTS);
+    if index >= 2
+        || !allowed.contains(component.flags)
+        || !component
+            .flags
+            .contains(CompositeGlyphFlags::ARGS_ARE_XY_VALUES)
+        || component.transform != Transform::default()
+        || component.glyph.to_u32() == 0
+        || (more
+            && (index != 0
+                || component
+                    .flags
+                    .contains(CompositeGlyphFlags::WE_HAVE_INSTRUCTIONS)))
+    {
+        return None;
+    }
+    Some((x, y, more))
+}
+
+// The reviewed keys use all the points relative to the first one.
+// A simple font may compose an accent from two translated glyphs. Do
+// not follow nested components, scale, or infer point attachments.
+fn translated_symbol(
+    face: &skrifa::FontRef<'_>,
+    gid: u16,
+    load: &impl Fn(u16) -> Option<Outline>,
+) -> Option<Outline> {
+    let id = GlyphId::new(u32::from(gid));
+    let loca = face.loca(None).ok()?;
+    let glyf = face.glyf().ok()?;
+    let Glyph::Composite(composite) = loca.get_glyf(id, &glyf).ok()?? else {
+        return None;
+    };
+    let mut shape = Outline {
+        advance: Some(face.hmtx().ok()?.advance(id)?),
+        ..Outline::default()
+    };
+    let mut inherited = false;
+    for (index, component) in composite.components().enumerate() {
+        let (x, y, more) = translated_component(index, &component)?;
+        if !matches!(
+            loca.get_glyf(component.glyph, &glyf),
+            Ok(Some(Glyph::Simple(_)))
+        ) {
+            return None;
+        }
+        let part = load(u16::try_from(component.glyph.to_u32()).ok()?)?;
+        if component
+            .flags
+            .contains(CompositeGlyphFlags::USE_MY_METRICS)
+        {
+            if inherited || part.advance != shape.advance {
+                return None;
+            }
+            inherited = true;
+        }
+        let offset = u16::try_from(shape.points.len()).ok()?;
+        if part.overflow || shape.points.len() + part.points.len() > 65535 {
+            return None;
+        }
+        for end in part.endpoints {
+            shape.endpoints.push(end.checked_add(offset)?);
+        }
+        shape.points.extend(
+            part.points
+                .into_iter()
+                .map(|(px, py, tag)| (px + i32::from(x), py + i32::from(y), tag)),
+        );
+        if !more {
+            return Some(shape);
+        }
+    }
+    None
+}
+
+pub(super) enum SymbolCodes<'a> {
+    Windows(u128),
+    Roman(&'a [bool; 256]),
+}
+impl SymbolCodes<'_> {
+    fn resolve(&self, code: u8, lookup: impl Fn(u32) -> Option<GlyphId>) -> Option<GlyphId> {
+        let slot = u32::from(code);
+        match self {
+            Self::Windows(mask) if slot < 128 && mask & (1u128 << slot) != 0 => None,
+            Self::Windows(_) => lookup(slot).or_else(|| lookup(0xf000 + slot)),
+            Self::Roman(covered) if covered[usize::from(code)] => None,
+            Self::Roman(_) => lookup(slot),
+        }
+    }
+}
+
+pub(super) fn only_roman(face: &skrifa::FontRef<'_>) -> bool {
+    face.cmap().is_ok_and(|map| matches!(map.encoding_records(),[rec] if rec.platform_id() as u16==1 && rec.encoding_id()==0))
+}
+
 impl Review {
+    // A simple TrueType subset without an explicit Encoding can mix
+    // agreed Roman codes with individually identifiable symbols. A Windows
+    // symbol charmap maps codes to glyphs, not directly to Unicode.
+    pub(super) fn simple_symbols(
+        &mut self,
+        face: &skrifa::FontRef<'_>,
+        family: &str,
+        codes: &SymbolCodes<'_>,
+        results: &mut HashMap<u32, String>,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let Some(cmap) = face.cmap().ok() else {
+            return Ok(());
+        };
+        let platform = match codes {
+            SymbolCodes::Windows(_) => 3,
+            SymbolCodes::Roman(_) => 1,
+        };
+        let Some(table) = cmap
+            .encoding_records()
+            .iter()
+            .position(|r| r.platform_id() as u16 == platform && r.encoding_id() == 0)
+            .and_then(|i| cmap.subtable(u16::try_from(i).ok()?).ok())
+        else {
+            return Ok(());
+        };
+        let Some(load) = truetype_outlines(face, true) else {
+            return Ok(());
+        };
+        let Some(limit) = face.maxp().ok().map(|m| m.num_glyphs()) else {
+            return Ok(());
+        };
+        for byte in 0..=u8::MAX {
+            let Some(gid) = codes
+                .resolve(byte, |code| table.map_codepoint(code))
+                .and_then(|id| u16::try_from(id.to_u32()).ok())
+                .filter(|&id| id != 0 && id < limit)
+            else {
+                continue;
+            };
+            let code = u32::from(byte);
+            if self.glyphs >= 131_072 || self.points >= 8_000_000 {
+                break;
+            }
+            if self.glyphs.is_multiple_of(64) {
+                check_cancelled(control)?;
+            }
+            self.glyphs += 1;
+            if let Some(shape) = load(gid).or_else(|| translated_symbol(face, gid, &load)) {
+                self.points += shape.points.len();
+                if self.points <= 8_000_000
+                    && let Some(scalar) = shape.reviewed_for(code as u16, family)
+                {
+                    results.insert(code, scalar.to_string());
+                }
+            } else if code == 32
+                && matches!(family, "MS-Gothic+1" | "MS-Mincho+2")
+                && face.head().is_ok_and(|head| head.units_per_em() == 256)
+                && let Ok(loca) = face.loca(None)
+                && let Ok(glyf) = face.glyf()
+                && let Ok(hmtx) = face.hmtx()
+                && hmtx.advance(GlyphId::new(u32::from(gid))) == Some(128)
+                && matches!(loca.get_glyf(GlyphId::new(u32::from(gid)), &glyf), Ok(None))
+            {
+                results.insert(code, " ".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn needs_outlines(&self, parent: &Dict<'_>) -> bool {
         // A Japanese profile checks its own two anchors and reviews only
         // the unassigned slots; do not decode or charge the same font twice.
@@ -701,44 +901,106 @@ pub(super) fn identify(
     review: &mut Review,
     results: &mut HashMap<u32, String>,
     control: Option<&Control<'_>>,
-) -> Option<Result<Profile>> {
-    let name = parent.get::<Name<'_>>(b"BaseFont")?;
-    let family = family_name(name.as_ref())?;
-    let cff = match child.get::<Name<'_>>(b"Subtype").as_deref()? {
-        b"CIDFontType0" => true,
-        b"CIDFontType2" => false,
-        _ => return None,
+) -> Result<Option<Profile>> {
+    let name = parent.get::<Name<'_>>(b"BaseFont");
+    let Some(family) = name
+        .as_deref()
+        .and_then(family_name)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
     };
-    if !SIGNATURES.iter().any(|s| s.matches(family, cff)) || !has_identity_order(parent, child) {
-        return None;
+    let cff = match child.get::<Name<'_>>(b"Subtype").as_deref() {
+        Some(b"CIDFontType0") => true,
+        Some(b"CIDFontType2") => false,
+        _ => return Ok(None),
+    };
+    let known = SIGNATURES.iter().any(|s| s.matches(family, cff));
+    if (!known && (!cff || review.codes.is_empty())) || !has_identity_order(parent, child) {
+        return Ok(None);
     }
-    let stream = descriptor.get::<Stream<'_>>(if cff { b"FontFile3" } else { b"FontFile2" })?;
-    let bytes = stream.decoded_data().ok()?;
+    let Some(stream) = descriptor.get::<Stream<'_>>(if cff { b"FontFile3" } else { b"FontFile2" })
+    else {
+        return Ok(None);
+    };
+    let Ok(bytes) = stream.decoded_data() else {
+        return Ok(None);
+    };
     if bytes.len() > exreader_core::document::MAX_RESOURCE_BYTES {
-        return None;
+        return Ok(None);
     }
     if cff {
         if stream.dict().get::<Name<'_>>(b"Subtype").as_deref() != Some(b"CIDFontType0C") {
-            return None;
+            return Ok(None);
         }
-        let face = CffFontRef::new_cff(&bytes, 0, None).ok()?;
+        let Ok(face) = CffFontRef::new_cff(&bytes, 0, None) else {
+            return Ok(None);
+        };
         if !face.is_cid() {
-            return None;
+            return Ok(None);
         }
         let load = |cid| cff_outline(&face, cid);
-        let profile = recognize(family, true, |cid| load(cid)?.hash())?;
-        Some(review.inspect(profile, results, control, load))
+        // A CID-keyed CFF can supply independently verified individual
+        // outlines even without the two anchors for a Japanese ordering.
+        // In that case never infer a profile or use its remaining codes.
+        let profile = recognize(family, true, |cid| load(cid)?.hash());
+        review.inspect(profile, results, control, load)
     } else {
-        let face = super::alternates::face(&bytes, family)?;
-        let load = truetype_outlines(&face, false)?;
-        let profile = recognize(family, false, |cid| load(cid)?.hash())?;
-        Some(review.inspect(profile, results, control, load))
+        let Some(face) = super::alternates::face(&bytes, family) else {
+            return Ok(None);
+        };
+        let Some(load) = truetype_outlines(&face, false) else {
+            return Ok(None);
+        };
+        let Some(profile) = recognize(family, false, |cid| load(cid)?.hash()) else {
+            return Ok(None);
+        };
+        review.inspect(Some(profile), results, control, load)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roman_outline_lookup_respects_mapped_slots_and_avoids_symbol_aliases() {
+        let mut covered = [false; 256];
+        covered[34] = true;
+        let codes = SymbolCodes::Roman(&covered);
+        assert_eq!(codes.resolve(34, |_| panic!("mapped slot")), None);
+        assert_eq!(
+            codes.resolve(33, |slot| (slot == 33).then(|| GlyphId::new(17))),
+            Some(GlyphId::new(17))
+        );
+        let alias = |slot| (slot == 0xf021).then(|| GlyphId::new(18));
+        assert_eq!(codes.resolve(33, alias), None);
+        assert_eq!(
+            SymbolCodes::Windows(0).resolve(33, alias),
+            Some(GlyphId::new(18))
+        );
+    }
+
+    #[test]
+    fn translated_symbols_reject_scaled_or_unbounded_components() {
+        let mut component = Component {
+            glyph: GlyphId::new(42),
+            flags: CompositeGlyphFlags::ARGS_ARE_XY_VALUES
+                | CompositeGlyphFlags::WE_HAVE_INSTRUCTIONS,
+            anchor: Anchor::Offset { x: 0, y: 56 },
+            transform: Transform::default(),
+        };
+        assert_eq!(translated_component(0, &component), Some((0, 56, false)));
+        assert_eq!(simple_alias(&component), None);
+        component.flags |= CompositeGlyphFlags::MORE_COMPONENTS;
+        assert_eq!(translated_component(0, &component), None);
+        component.flags =
+            CompositeGlyphFlags::ARGS_ARE_XY_VALUES | CompositeGlyphFlags::MORE_COMPONENTS;
+        assert_eq!(translated_component(0, &component), Some((0, 56, true)));
+        assert_eq!(translated_component(1, &component), None);
+        component.flags |= CompositeGlyphFlags::WE_HAVE_A_SCALE;
+        assert_eq!(translated_component(0, &component), None);
+    }
 
     #[test]
     fn outline_aliases_require_a_single_stationary_component() {
@@ -800,19 +1062,35 @@ mod tests {
     }
 
     #[test]
+    fn individual_review_does_not_infer_a_japanese_profile() {
+        let mut review = Review::new([2146].into_iter());
+        let mut recovered = HashMap::new();
+        assert!(Profile::Modern.lookup(2146).is_some());
+        let profile = review
+            .inspect(None, &mut recovered, None, |_| Some(Outline::default()))
+            .unwrap();
+        assert!(profile.is_none());
+        assert_eq!(review.glyphs, 1);
+        assert!(recovered.is_empty());
+    }
+
+    #[test]
     fn review_is_bounded_and_cancellable() {
         let mut review = Review::new([0, 1, 1, 2, 65536].into_iter());
         assert_eq!(review.codes, [1, 2]);
         let mut recovered = HashMap::new();
         let control = Control::with_cancel(&|| true);
-        let cancelled = review.inspect(Profile::Legacy, &mut recovered, Some(&control), |_| {
-            panic!("cancelled before load")
-        });
+        let cancelled = review.inspect(
+            Some(Profile::Legacy),
+            &mut recovered,
+            Some(&control),
+            |_| panic!("cancelled before load"),
+        );
         assert!(cancelled.is_err());
         assert_eq!(review.glyphs, 0);
         review.points = 8_000_000;
         review
-            .inspect(Profile::Legacy, &mut recovered, None, |_| {
+            .inspect(Some(Profile::Legacy), &mut recovered, None, |_| {
                 panic!("point budget exhausted")
             })
             .unwrap();
