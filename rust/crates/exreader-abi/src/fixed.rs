@@ -29,7 +29,10 @@ pub(crate) enum Sink<'a> {
     Base(&'a exr_draw_sink),
     Extended(&'a exr_draw_sink_ex),
 }
-pub(crate) trait Backend: FixedDocument {
+pub(crate) trait Backend: FixedDocument + std::any::Any {
+    fn page_info(&self, index: usize, _c: Option<&Control<'_>>) -> Result<FixedPage> {
+        self.page_at(index)
+    }
     fn load_legacy(&self, page: usize, c: Option<&Control<'_>>) -> Result<FixedText> {
         self.load_text(page, c)
     }
@@ -94,13 +97,13 @@ pub(crate) fn give_fixed(backend: Box<dyn Backend>, gate: Rc<Gate>) -> *mut exr_
     })
 }
 impl Fixed {
-    fn page(&self, index: usize) -> Result<&exr_fixed_page> {
+    fn page(&self, index: usize, c: Option<&Control<'_>>) -> Result<&exr_fixed_page> {
         let cache = self
             .pages
             .get(index)
             .ok_or_else(|| Error::argument("Invalid page index"))?;
         if cache.get().is_none() {
-            let p = self.backend.page_at(index)?;
+            let p = self.backend.page_info(index, c)?;
             let mut arena = Arena::default();
             let g = p.geometry;
             let info = exr_fixed_page {
@@ -123,7 +126,7 @@ impl Fixed {
     fn directory(&self) -> Result<&[exr_fixed_page]> {
         if self.directory.get().is_none() {
             let pages = (0..self.pages.len())
-                .map(|i| self.page(i).copied())
+                .map(|i| self.page(i, None).copied())
                 .collect::<Result<Vec<_>>>()?;
             let _ = self.directory.set(pages);
         }
@@ -147,7 +150,7 @@ impl Fixed {
     }
 }
 
-unsafe fn operation<T>(
+pub(crate) unsafe fn operation<T>(
     doc: *const exr_fixed_document,
     control: *const exr_control,
     call: impl FnOnce(&Fixed, Option<&Control<'_>>) -> Result<T>,
@@ -293,7 +296,7 @@ unsafe fn copy_metadata(
     Ok(items)
 }
 
-unsafe fn copy_annotations(
+pub(crate) unsafe fn copy_annotations(
     ptr: *const exr_page_annotation,
     n: usize,
 ) -> Result<Vec<PageAnnotation>> {
@@ -673,7 +676,7 @@ pub unsafe extern "C" fn exr_fixed_page_at(
     unsafe {
         status(error, || {
             let out = output(out)?;
-            *out = operation(document, control, |d, _| Ok(d.page(page)? as *const _))?;
+            *out = operation(document, control, |d, c| Ok(d.page(page, c)? as *const _))?;
             Ok(())
         })
     }
@@ -834,8 +837,11 @@ pub unsafe extern "C" fn exr_fixed_character_at(
     // SAFETY: the host supplies live inputs and disjoint writable result slots.
     unsafe {
         status(error, || {
-            let out = output(region)?;
-            let ch = output(character)?;
+            let (out, ch) = (output(region), output(character));
+            let out = out?;
+            out.start = usize::MAX;
+            out.end = usize::MAX;
+            let ch = ch?;
             let (r, v) = operation(document, control, |d, c| {
                 d.backend.character_at(page, x, y, c)
             })?;

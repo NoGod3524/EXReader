@@ -6,7 +6,7 @@ use exreader_core::{
 };
 use std::{
     ffi::{c_char, c_uint},
-    mem::{align_of, offset_of},
+    mem::{align_of, offset_of, size_of_val},
     ptr::null,
 };
 
@@ -32,15 +32,6 @@ pub(crate) fn region_view(r: TextRegion) -> exr_text_region {
         flags: r.flags,
     }
 }
-fn region_input(r: &exr_text_region) -> TextRegion {
-    TextRegion {
-        start: r.start,
-        end: r.end,
-        quad: r.quad,
-        flags: r.flags,
-    }
-}
-
 const _: crate::contracts::exr_fixed_text_create = exr_fixed_text_create;
 /// # Safety
 /// Follow the pointer, ownership and callback requirements in the SDK header.
@@ -66,10 +57,17 @@ pub unsafe extern "C" fn exr_fixed_text_create(
                     return Err(Error::limit("Fixed text snapshot exceeds limit"));
                 }
                 let s = text(utf8, size, Limits::MAX_TEXT)?;
-                let items = slice(regions, count, Limits::MAX_ITEMS)?
-                    .iter()
-                    .map(region_input)
-                    .collect();
+                let source = slice(regions, count, Limits::MAX_ITEMS)?;
+                let mut items = Vec::<TextRegion>::with_capacity(count);
+                // Preserve the complete C representation, including padding
+                // that callers may compare with memcmp. The layout assertions
+                // above cover each scalar field; no pointers are retained.
+                std::ptr::copy_nonoverlapping(
+                    source.as_ptr().cast::<TextRegion>(),
+                    items.as_mut_ptr(),
+                    count,
+                );
+                items.set_len(count);
                 FixedText::new(s.to_owned(), items, Vec::new(), c)
             })?;
             *out = give::<exr_fixed_text>(t);
@@ -98,7 +96,19 @@ const _: crate::contracts::exr_fixed_text_memory_size = exr_fixed_text_memory_si
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn exr_fixed_text_memory_size(text: *const exr_fixed_text) -> usize {
     // SAFETY: the host supplies live inputs and disjoint writable result slots.
-    unsafe { value(0, || Ok(get(text)?.memory_size())) }
+    unsafe {
+        value(0, || {
+            // The C budget charges the five-word snapshot header, sized
+            // payload and trailing NUL. Internal indexing is accounted for
+            // separately by the core's allocation budget.
+            let t = get(text)?;
+            Ok(5 * size_of::<usize>()
+                + t.as_str().len()
+                + 1
+                + size_of_val(t.regions())
+                + size_of_val(t.mcids()))
+        })
+    }
 }
 
 const _: crate::contracts::exr_fixed_text_string = exr_fixed_text_string;

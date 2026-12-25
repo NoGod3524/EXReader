@@ -31,6 +31,16 @@ const GLYPH_STRIKE: u32 = 2;
 
 /// Decode a DOCX archive into a structured [`Document`].
 pub fn parse_docx(data: &[u8]) -> Result<Document> {
+    let doc = decode_package(data)?;
+    if doc.blocks().is_empty() && doc.resources.is_empty() {
+        return Err(Error::format("Document has no supported text content"));
+    }
+    Ok(doc)
+}
+
+/// Validate the complete package and relationships even when its body
+/// has no displayable content yet, as in a newly created editable file.
+pub(crate) fn decode_package(data: &[u8]) -> Result<Document> {
     if data.is_empty() || data.len() as u64 > Limits::MAX_INPUT {
         return Err(if data.len() as u64 > Limits::MAX_INPUT {
             Error::limit("DOCX exceeds 128 MiB limit")
@@ -150,9 +160,6 @@ pub fn parse_docx(data: &[u8]) -> Result<Document> {
     ctx.append_notes(out_body, true)?;
 
     ctx.out.finish_projection()?;
-    if ctx.out.blocks().is_empty() && ctx.out.resources.is_empty() {
-        return Err(Error::format("Document has no supported text content"));
-    }
     Ok(ctx.out)
 }
 

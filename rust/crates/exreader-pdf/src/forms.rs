@@ -116,7 +116,7 @@ impl Default for PdfFormOptions {
 }
 
 impl PdfFormOptions {
-    fn normalized(self) -> Result<Self> {
+    pub(crate) fn normalized(self) -> Result<Self> {
         let defaults = Self::default();
         let value = Self {
             max_fields: if self.max_fields == 0 {
@@ -1033,6 +1033,7 @@ pub(crate) fn write_forms_internal(
         return Ok(data.to_vec());
     }
     require_no_permission_constraints(&mut doc)?;
+    validate_page_streams(&mut doc, control)?;
     if mode != FormWriteMode::Xfa && model.issues & PDF_FORM_XFA != 0 {
         return Err(Error::unsupported("XFA PDF form editing is unsupported"));
     }
@@ -1208,6 +1209,51 @@ fn field_justification(
         Some(raw) => resolve_uint(doc, raw),
         None => Ok(0),
     }
+}
+
+// Incremental revisions retain the original content streams. Refuse to carry
+// corrupt page data forward, while read-only form queries stay independent
+// of the (potentially large) page contents.
+fn validate_page_streams(doc: &mut EditDocument<'_>, control: Option<&Control<'_>>) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    let mut remaining = Limits::MAX_INPUT;
+    for page in doc.pages()? {
+        check_cancelled(control)?;
+        let Some(raw) = page.dict.get(b"Contents") else {
+            continue;
+        };
+        let contents = doc.resolve(raw)?;
+        let blocks = contents
+            .as_array()
+            .unwrap_or_else(|| std::slice::from_ref(raw));
+        for block in blocks {
+            if let Some(id) = EditDocument::reference_id(block)
+                && !seen.insert(id)
+            {
+                continue;
+            }
+            let value = doc.resolve(block)?;
+            if value.is_null() {
+                continue;
+            }
+            let Some(stream) = value.as_stream() else {
+                return Err(Error::format("Invalid PDF page contents"));
+            };
+            if !stream.dict.contains(b"Filter") {
+                continue;
+            }
+            match doc.stream_bytes(&value) {
+                Ok(bytes) => {
+                    remaining = remaining
+                        .checked_sub(bytes.len() as u64)
+                        .ok_or_else(|| Error::limit("Page streams exceed the editing budget"))?;
+                }
+                Err(error) if error.status == exreader_core::error::Status::Unsupported => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(())
 }
 
 fn require_no_permission_constraints(doc: &mut EditDocument<'_>) -> Result<()> {

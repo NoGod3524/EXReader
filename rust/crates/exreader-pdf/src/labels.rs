@@ -23,6 +23,20 @@ pub fn apply_page_labels(
     title_len: usize,
     control: Option<&Control<'_>>,
 ) -> Result<()> {
+    let mut labels: Vec<_> = pages.iter().map(|p| p.label.clone()).collect();
+    apply_strings(xref, &mut labels, title_len, control)?;
+    for (p, label) in pages.iter_mut().zip(labels) {
+        p.label = label;
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_strings(
+    xref: &XRef,
+    pages: &mut [String],
+    title_len: usize,
+    control: Option<&Control<'_>>,
+) -> Result<()> {
     let Some(catalog) = xref.get::<Dict<'_>>(xref.root_id()) else {
         return Ok(());
     };
@@ -53,7 +67,7 @@ pub fn apply_page_labels(
         Err(err) if err.status == exreader_core::error::Status::Cancelled => Err(err),
         Err(_) => {
             for p in &mut *pages {
-                p.label.clear();
+                p.clear();
             }
             Ok(())
         }
@@ -61,7 +75,7 @@ pub fn apply_page_labels(
 }
 
 struct LabelTree<'a, 'c> {
-    pages: &'a mut [FixedPage],
+    pages: &'a mut [String],
     control: Option<&'c Control<'c>>,
     key: Option<usize>,
     remaining: usize,
@@ -104,6 +118,7 @@ impl LabelTree<'_, '_> {
         let mut low: Option<usize> = None;
         if let Some(nums) = nums {
             let mut iter = nums.iter::<Object<'_>>();
+            let mut resolved = 0;
             let mut saw_any = false;
             while let Some(key_obj) = iter.next() {
                 saw_any = true;
@@ -115,17 +130,20 @@ impl LabelTree<'_, '_> {
                     .into_dict()
                     .ok_or_else(|| Error::format("PDF PageLabels value is not a dictionary"))?;
                 self.apply_range(index, &label_dict)?;
+                resolved += 2;
                 if low.is_none() {
                     low = Some(index);
                 }
             }
-            if !saw_any {
-                return Err(Error::format("Empty PDF PageLabels /Nums array"));
+            if !saw_any || resolved != nums.raw_iter().count() {
+                return Err(Error::format(
+                    "Empty or incomplete PDF PageLabels /Nums array",
+                ));
             }
         } else if let Some(kids) = kids {
-            let mut saw_any = false;
+            let mut resolved = 0;
             for kid in kids.iter::<Object<'_>>() {
-                saw_any = true;
+                resolved += 1;
                 let child = kid
                     .into_dict()
                     .ok_or_else(|| Error::format("PDF PageLabels kid is not a dictionary"))?;
@@ -134,8 +152,10 @@ impl LabelTree<'_, '_> {
                     low = child_low;
                 }
             }
-            if !saw_any {
-                return Err(Error::format("Empty PDF PageLabels /Kids array"));
+            if resolved == 0 || resolved != kids.raw_iter().count() {
+                return Err(Error::format(
+                    "Empty or incomplete PDF PageLabels /Kids array",
+                ));
             }
         } else {
             return Err(Error::format("Malformed PDF PageLabels array"));
@@ -260,7 +280,7 @@ impl LabelTree<'_, '_> {
             }
             label.push_str(&suffix);
             self.remaining -= label.len() + 1;
-            self.pages[page_idx].label = label;
+            self.pages[page_idx] = label;
         }
         Ok(())
     }

@@ -214,6 +214,7 @@ pub struct Canvas<'a> {
     work: usize,
     work_budget: usize,
     control: Option<&'a Control<'a>>,
+    poll: Option<Box<dyn Fn() -> bool + 'a>>,
     poisoned: Option<Error>,
 }
 
@@ -253,14 +254,27 @@ impl<'a> Canvas<'a> {
             work: 0,
             work_budget: Limits::DEFAULT_WORK_BUDGET,
             control,
+            poll: None,
             poisoned: None,
         })
+    }
+    /// Set an owned cancellation hook for hosts that retain a canvas across calls.
+    pub fn set_cancel_callback(&mut self, poll: impl Fn() -> bool + 'a) {
+        self.poll = Some(Box::new(poll));
+    }
+    fn check(&self) -> Result<()> {
+        check_cancelled(self.control)?;
+        if self.poll.as_ref().is_some_and(|p| p()) {
+            Err(Error::cancelled())
+        } else {
+            Ok(())
+        }
     }
     pub(super) fn run<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if let Some(e) = &self.poisoned {
             return Err(e.clone());
         }
-        check_cancelled(self.control)
+        self.check()
             .and_then(|()| op(self))
             .inspect_err(|e| self.poisoned = Some(e.clone()))
     }
@@ -523,7 +537,7 @@ impl<'a> Canvas<'a> {
             if !isolated {
                 c.charge(region.area())?;
                 for y in region.rows() {
-                    check_cancelled(c.control)?;
+                    c.check()?;
                     for x in region.columns() {
                         preview.pixels.as_chunks_mut::<4>().0[region.index(x, y)] =
                             c.backdrop(c.layers.len(), x, y).rgba(c.image_space());
@@ -586,7 +600,7 @@ impl<'a> Canvas<'a> {
                 layer.opacity
             };
             for y in r.rows() {
-                check_cancelled(c.control)?;
+                c.check()?;
                 for x in r.columns() {
                     let p = layer.get(r.index(x, y));
                     if p.shape > 0. {
@@ -880,7 +894,7 @@ impl<'a> Canvas<'a> {
             let [fa, sa] = colors.map(|v| unit(v[3]));
             let ais = c.state.alpha_source & ALPHA_CONSTANT_SHAPE != 0;
             for y in r.rows() {
-                check_cancelled(c.control)?;
+                c.check()?;
                 for x in r.columns() {
                     let i = r.index(x, y);
                     let f = fill.as_ref().map_or(0., |v| unit(v[i]));
@@ -922,7 +936,7 @@ impl<'a> Canvas<'a> {
             c.charge(r.area().saturating_mul(4 + c.blend_cost()))?;
             let p = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.image_space());
             for yy in r.rows() {
-                check_cancelled(c.control)?;
+                c.check()?;
                 for xx in r.columns() {
                     c.put(xx, yy, Element { alpha: 1., ..p }, p.alpha, c.state.blend);
                 }
@@ -959,7 +973,7 @@ impl<'a> Canvas<'a> {
             c.charge(r.area().saturating_mul(4 + c.blend_cost()))?;
             let p = Element::pixel(color.to_be_bytes()).in_space(GROUP_RGB, c.image_space());
             for y in r.rows() {
-                check_cancelled(c.control)?;
+                c.check()?;
                 let row = (i64::from(y) - i64::from(dy)) as usize * mw as usize;
                 for x in r.columns() {
                     let f = unit(alpha[row + (i64::from(x) - i64::from(dx)) as usize]);
@@ -1110,7 +1124,7 @@ impl<'a> Canvas<'a> {
             c.charge(r.area().saturating_mul(cost))?;
             let flags = c.state.alpha_source;
             for y in r.rows() {
-                check_cancelled(c.control)?;
+                c.check()?;
                 check_cancelled(control)?;
                 for x in r.columns() {
                     let mut count = 0;
@@ -1180,7 +1194,7 @@ impl<'a> Canvas<'a> {
             let space = c.image_space();
             let count = if space == GROUP_CMYK { 4 } else { 3 };
             for y in r.rows() {
-                check_cancelled(c.control)?;
+                c.check()?;
                 if c.state.clip.is_some() || c.state.span.is_some() {
                     c.charge(r.width() as usize)?;
                 }

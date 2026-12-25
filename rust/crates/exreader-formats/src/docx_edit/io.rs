@@ -14,7 +14,7 @@ use exreader_core::source::read_file_limited;
 use zip::ZipWriter;
 
 use crate::archive::{MAX_ZIP_MEMBERS, open_zip, read_zip_index};
-use crate::docx::parse_docx;
+use crate::docx::decode_package;
 use crate::xml::parse_xml_memory_tree;
 
 use super::footnote::{decode_footnotes, package_footnotes, prepare_footnotes};
@@ -39,7 +39,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 impl EditDocument {
     /// Decode a DOCX archive from memory bytes (`exr_edit_docx_read`).
     ///
-    /// Reuses `crate::docx::parse_docx` for semantic, relationship, image,
+    /// Reuses `crate::docx::decode_package` for semantic, relationship, image,
     /// numbering, style-cycle, and note validation, while retaining raw OPC parts
     /// and byte spans for lossless round-trip serialization.
     pub fn read_docx(data: &[u8], options: Option<EditOptions>) -> Result<Self> {
@@ -49,7 +49,7 @@ impl EditDocument {
         if data.len() as u64 > Limits::MAX_INPUT {
             return Err(Error::limit("DOCX exceeds input limit"));
         }
-        let _ = parse_docx(data)?;
+        let _ = decode_package(data)?;
 
         let mut zip = open_zip(data)?;
         if zip.len() > MAX_ZIP_MEMBERS {

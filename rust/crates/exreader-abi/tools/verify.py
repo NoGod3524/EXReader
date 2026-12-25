@@ -41,6 +41,9 @@ def compile_consumer(path, link=True):
     exe = OUT / (name + ".exe")
     args = ["cl", "/nologo", "/utf-8", "/MD", *standard, f"/I{ROOT / 'include'}",
             path, f"/Fo{exe.with_suffix('.obj')}", f"/Fe{exe}"]
+    if not cpp:
+        # Match the enabled Rust document backends in feature-sensitive hosts.
+        args.extend(["/DEXR_ENABLE_PDF_CRYPTO=1", "/DEXR_ENABLE_PDF_JPX=1"])
     if link:
         args += ["/link", BIN / "exreader_abi.dll.lib"]
     run(*args)
@@ -148,12 +151,22 @@ def signatures():
     print(f"Matched {len(api)} declarations and {len(aliases)+len(fields)} callback signatures, {checked_fields} field types")
 
 
+def registered_modules(path):
+    """Walk file modules starting at the crate root. Ignore detached work in progress."""
+    yield path
+    root = path.parent if path.stem in ("lib", "mod") else path.with_suffix("")
+    marker = r'^\s*(?:#\[path\s*=\s*"([^"]+)"\]\s*)?(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;'
+    for override, name in re.findall(marker, path.read_text(encoding="utf-8"), re.M):
+        child = path.parent / override if override else root / f"{name}.rs"
+        yield from registered_modules(child if child.exists() else root / name / "mod.rs")
+
+
 def exports():
     groups = headers()
     symbols = run("dumpbin", "/nologo", "/exports", BIN / "exreader_abi.dll", capture=True)
     actual = set(re.findall(r"^\s*\d+\s+\w+\s+\w+\s+(exr_\w+)", symbols, re.M))
     implementations = set()
-    for path in (CRATE / "src").rglob("*.rs"):
+    for path in registered_modules(CRATE / "src/lib.rs"):
         text = path.read_text(encoding="utf-8")
         implementations.update(re.findall(r'pub unsafe extern "C" fn (exr_\w+)\(', text))
     expected = set().union(*groups.values())
@@ -173,16 +186,57 @@ def static_consumer():
     run(OUT / "viewport_static.exe")
 
 
+NOARG = "abi page_annotations pdf_ocg_sigs pdf_form_dynamic pdf_appearance pdf_ap_synthesis".split()
+ONE = ("alpha_source fixed_pdf mask_functions mask_scope native_inks pdf_ccitt pdf_fastpath "
+       "pdf_groupcs pdf_hybrid pdf_intent pdf_matte pdf_shading pdf_shading_mesh "
+       "pdf_shading_mesh7 pdf_streaming zero_opacity").split()
+REVISIONS = "pdf_markup pdf_metadata_write pdf_type3 pdf_write".split()
+PDF_CALLS = {
+    **{k: [()] for k in NOARG},
+    **{k: [(FIX,)] for k in ONE},
+    **{k: [(OUT,)] for k in REVISIONS},
+    "blend": [(FIX / "pdf-blend",)], "pdf_color": [(OUT, FIX)],
+    "reader_layer": [(FIX / "pdf-page-view.pdf",)],
+    "pdf_navigation": [(FIX / "pdf-reader-links.pdf",)],
+    "pdf_parity": [(FIX / "fonts/primary.ttf", FIX / "fonts/fallback.ttf")],
+    "pdf_crypto": [(FIX / "pdf-crypto",)],
+    "ot_variation": [(FIX / "fonts",)], "shaping": [(FIX / "shaping",)],
+}
+
+
+def corpus():
+    """Run all supported original public PDF and shaping hosts, including known discrepancies."""
+    failed = []
+    for name, commands in PDF_CALLS.items():
+        exe = compile_consumer(TESTS / f"test_{name}.c")
+        for args in commands:
+            result = subprocess.run([exe, *args], cwd=OUT)
+            print(f"{name}: {result.returncode}", flush=True)
+            if result.returncode:
+                failed.append(name)
+    print(f"Passed {len(PDF_CALLS)-len(failed)}/{len(PDF_CALLS)} native consumers")
+    if failed:
+        raise SystemExit(f"Consumer failures: {failed}")
+
+
 def consumers():
     calls = {
+        "canvas_cmyk": [()], "image_formats": [(FIX / "images",)],
+        "hyphen": [()], "hyphen_replacements": [()], "font_path": [(FIX,)],
         "fixed": [()], "fixed_text": [()], "viewport": [()], "opds": [()],
         "annotation": [()], "anchor": [(FIX,)], "html_raw": [()], "rtf_fallback": [()],
         "export_xml": [()], "mobi": [(FIX,)], "convert_component": [(FIX, OUT)],
         "sevenz": [(FIX, group) for group in ("codecs", "safety", "source")],
     }
+    for name in ("abi", "page_annotations", "pdf_ocg_sigs", "pdf_hybrid",
+                 "pdf_shading_mesh", "pdf_streaming", "pdf_crypto", "reader_layer",
+                 "pdf_metadata_write", "pdf_write", "pdf_form_dynamic", "pdf_navigation"):
+        calls[name] = PDF_CALLS[name]
     checks = [(TESTS / f"test_{k}.c", args) for k, args in calls.items()]
     checks += [(TESTS / "bounded_txt_scan/check.c", [()]),
                (TESTS / "txt_anchor_resolve/check.c", [()]),
+               (CRATE / "tests/engine.cpp", [(FIX,)]),
+               (CRATE / "tests/edit_consumer.cpp", [(OUT / "edit.docx",)]),
                (CRATE / "tests/consumer.cpp", [(FIX, TESTS / "cfi-vectors.tsv")])]
     failures = []
     imports = set()
@@ -198,6 +252,11 @@ def consumers():
         for args in commands:
             check(exe, *args)
         imports.update(re.findall(r"\bexr_\w+", run("dumpbin", "/imports", exe, capture=True)))
+    deep = compile_consumer(TESTS / "test_pdf_deepening.c")
+    for group in ("search", "scan", "encryption", "contracts", "coordinates"):
+        check(sys.executable, "-B", TESTS / "pdf_deepening_inputs.py",
+              "--probe", deep, "--fixtures", FIX, "--group", group)
+    imports.update(re.findall(r"\bexr_\w+", run("dumpbin", "/imports", deep, capture=True)))
     probe = compile_consumer(TESTS / "dictionary_probe.c")
     for group in ("stardict", "dictzip", "contracts", "dictd"):
         check(sys.executable, "-B", TESTS / "check_dictionary.py", probe, group)
@@ -214,4 +273,4 @@ if __name__ == "__main__":
                       PATH=str(BIN) + os.pathsep + os.environ["PATH"])
     for task in sys.argv[1:] or ["signatures", "layout", "static", "consumers"]:
         {"layout": layout, "signatures": signatures, "exports": exports,
-         "static": static_consumer, "consumers": consumers}[task]()
+         "static": static_consumer, "corpus": corpus, "consumers": consumers}[task]()

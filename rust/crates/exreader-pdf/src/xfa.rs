@@ -3300,7 +3300,9 @@ impl XfaExprParser<'_, '_, '_> {
             1.0
         };
         if self.take_char('(') {
+            self.depth += 1;
             let value = self.expression()?;
+            self.depth -= 1;
             if !self.take_char(')') {
                 self.fail(PdfXfaCalculation::Unsupported);
             }
@@ -3316,7 +3318,9 @@ impl XfaExprParser<'_, '_, '_> {
             let name = self.text[start..end].to_owned();
             self.cursor = end;
             if self.take_char('(') {
+                self.depth += 1;
                 let value = self.call(&name)?;
+                self.depth -= 1;
                 return Ok(sign * value);
             }
             self.cursor = start;
@@ -3348,11 +3352,7 @@ impl XfaExprParser<'_, '_, '_> {
                 digits += 1;
             }
         }
-        if digits == 0
-            || digits > 32
-            || cursor >= bytes.len()
-            || matches!(bytes[cursor], b'e' | b'E')
-        {
+        if digits == 0 || digits > 32 || matches!(bytes.get(cursor), Some(b'e' | b'E')) {
             self.fail(PdfXfaCalculation::Invalid);
             return Ok(0.0);
         }

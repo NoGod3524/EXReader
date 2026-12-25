@@ -51,6 +51,7 @@ pub struct TextRegion {
 
 /// Marked-content byte range associated with a [`FixedText`] snapshot (`exr_pdf_mcid_range`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct McidRange {
     /// Inclusive UTF-8 byte start offset.
     pub start: usize,

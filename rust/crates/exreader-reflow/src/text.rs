@@ -20,6 +20,7 @@ use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId, MetadataProvider, Tag};
 mod linebreak;
 mod strikes;
+mod variation;
 use icu_segmenter::GraphemeClusterSegmenter;
 use unicode_bidi::{BidiInfo, Level};
 use unicode_normalization::UnicodeNormalization;
@@ -1034,7 +1035,8 @@ impl FontSet {
             faces.push(FontFace {
                 input: input.clone(),
                 glyph_only: !has_unicode_cmap,
-                valid_shaping_tables: validate_layout_tables(&font_ref),
+                valid_shaping_tables: validate_layout_tables(&font_ref)
+                    && variation::validate(&font_ref, axes.len()).is_some(),
                 axes,
                 norm_coords,
                 var_settings,
@@ -1761,6 +1763,10 @@ impl FontSet {
             buffer.guess_segment_properties();
             if vertical {
                 buffer.set_direction(harfrust::Direction::TopToBottom);
+            } else if buffer.script() == harfrust::script::LATIN {
+                // The SDK consumes logical-order Latin pairs even inside
+                // right-to-left runs. Reordering is a separate BiDi step.
+                buffer.set_direction(harfrust::Direction::LeftToRight);
             }
 
             buffer

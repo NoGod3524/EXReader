@@ -23,6 +23,13 @@ pub(crate) unsafe fn status(
     error: *mut exr_error,
     call: impl FnOnce() -> Result<()>,
 ) -> exr_status {
+    // SAFETY: pass the same error slot to the guarded status writer.
+    unsafe { status_message(error, || call().map(|()| String::new())) }
+}
+pub(crate) unsafe fn status_message(
+    error: *mut exr_error,
+    call: impl FnOnce() -> Result<String>,
+) -> exr_status {
     let result = guarded(call);
     let code = result
         .as_ref()
@@ -30,8 +37,10 @@ pub(crate) unsafe fn status(
         .map_or(EXR_OK, |e| e.status as exr_status);
     if !error.is_null() && error.is_aligned() {
         let message = result
-            .err()
-            .map_or([0; 256], |e| e.to_abi_message())
+            .map_or_else(
+                |e| e.to_abi_message(),
+                |m| Error::new(Status::Ok, m).to_abi_message(),
+            )
             .map(|v| v as c_char);
         // SAFETY: the entry point contract supplies a writable error slot.
         unsafe { error.write(exr_error { code, message }) };
@@ -153,6 +162,16 @@ pub(crate) unsafe fn output<'a, T: Default>(p: *mut T) -> Result<&'a mut T> {
         Ok(&mut *p)
     }
 }
+pub(crate) unsafe fn sized_output<'a, T: Default>(p: *mut T) -> Result<&'a mut T> {
+    // SAFETY: versioned outputs start with initialized struct_size. Other
+    // fields may be uninitialized and must not be read.
+    unsafe {
+        if *input(p.cast::<usize>())? != size_of::<T>() {
+            return Err(Error::argument("Unexpected output struct_size"));
+        }
+        output(p)
+    }
+}
 pub(crate) unsafe fn set<T>(p: *mut T, value: T) {
     if !p.is_null() && p.is_aligned() {
         // SAFETY: optional output is writable when supplied.
@@ -203,8 +222,8 @@ pub(crate) unsafe fn with_control<T>(
         }
     };
     let ctrl = Control {
-        cancelled: Some(&cancel),
-        progress: Some(&progress),
+        cancelled: c.cancelled.map(|_| &cancel as &dyn Fn() -> bool),
+        progress: c.progress.map(|_| &progress as &dyn Fn(Stage, u64, u64)),
     };
     call(Some(&ctrl))
 }
@@ -337,7 +356,7 @@ pub(crate) unsafe fn take<H: Handle>(p: *mut H) -> Option<Box<H::Data>> {
 pub(crate) unsafe fn versioned<T: Default + Copy>(p: *const T, ends: &[usize]) -> Result<T> {
     // SAFETY: struct_size is the first field for all users of this helper.
     let size = unsafe { *input(p.cast::<usize>())? };
-    if size > size_of::<T>() + 4096 {
+    if size > 4096.max(size_of::<T>()) {
         return Err(Error::argument("Versioned structure too large"));
     }
     let end = ends

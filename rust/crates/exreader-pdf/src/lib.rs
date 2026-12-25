@@ -174,7 +174,7 @@ pub struct PdfOpenOptions {
 pub struct PdfDocument {
     title: String,
     pdf: Pdf,
-    pages: Vec<FixedPage>,
+    pages: Vec<Result<FixedPage>>,
     security: PdfSecurityInfo,
     raw_info: Vec<(Vec<u8>, Vec<u8>)>,
     interpreter_settings: InterpreterSettings,
@@ -272,10 +272,24 @@ impl PdfDocument {
             return Err(Error::format("Invalid PDF header"));
         }
 
+        // Framed transports sometimes end inside the final marker. Only
+        // the read-side structural parser uses a completed suffix. Retain
+        // the unmodified input for interpretation and signature checks.
+        let base = data[..data.len().min(1024)]
+            .windows(5)
+            .position(|w| w == b"%PDF-")
+            .unwrap_or_default();
+        let framed;
+        let validation_input = if let Some(suffix) = framing_suffix(&data, base) {
+            framed = [&data[base..], suffix].concat();
+            framed.as_slice()
+        } else {
+            data.as_slice()
+        };
         let validate::Summary {
             security,
             mut raw_info,
-        } = validate::structure(&data, control)?;
+        } = validate::structure(validation_input, control)?;
         check_cancelled(control)?;
         let password = options.password.as_deref().unwrap_or("");
         let normalized;
@@ -308,18 +322,20 @@ impl PdfDocument {
             return Err(Error::limit("Fixed document exceeds 10000 pages"));
         }
 
+        let mut labels = vec![String::new(); raw_pages.len()];
+        labels::apply_strings(pdf.xref(), &mut labels, title.len(), control)?;
         let mut pages = Vec::with_capacity(raw_pages.len());
         for (i, page) in raw_pages.iter().enumerate() {
             poll_control(control, Stage::Read, i as u64, raw_pages.len() as u64)?;
-            let geometry = extract_page_geometry(page)?;
-            pages.push(FixedPage {
+            // A valid page tree can contain a disjoint CropBox. Preserve
+            // its index and error without discarding unrelated pages.
+            pages.push(extract_page_geometry(page).map(|geometry| FixedPage {
                 id: format!("page-{}", i + 1),
-                label: String::new(),
+                label: std::mem::take(&mut labels[i]),
                 geometry,
-            });
+            }));
         }
 
-        labels::apply_page_labels(pdf.xref(), &mut pages, title.len(), control)?;
         poll_control(control, Stage::Read, pages.len() as u64, pages.len() as u64)?;
 
         let interpreter_settings = options.interpreter_settings.clone().unwrap_or_default();
@@ -576,14 +592,57 @@ impl PdfDocument {
         }
     }
 
-    fn render_overlay_page(
+    /// Retained file bytes and owned page records, excluding decoder internals.
+    pub fn memory_size(&self) -> usize {
+        size_of::<Self>()
+            + self.raw_bytes.capacity()
+            + self.decrypted_bytes.as_ref().map_or(0, Vec::capacity)
+            + self.title.capacity()
+            + self.pages.capacity() * size_of::<Result<FixedPage>>()
+            + self
+                .pages
+                .iter()
+                .flatten()
+                .map(|p| p.id.capacity() + p.label.capacity())
+                .sum::<usize>()
+    }
+
+    /// Draw page primitives in PDF space under the supplied affine transform.
+    /// Optional-content overrides are applied to the same view as rasterization.
+    pub fn draw(
         &self,
         page: usize,
-        scale: f64,
-        tile: Option<TileRect>,
-        options: &RenderOptions,
+        matrix: [f64; 6],
+        device: &mut impl for<'a> hayro_interpret::Device<'a>,
         control: Option<&Control<'_>>,
-    ) -> Option<Result<Bitmap>> {
+    ) -> Result<()> {
+        use hayro_interpret::{
+            Context, InterpreterCache, interpret_page,
+            kurbo::{Affine, Rect},
+        };
+        check_cancelled(control)?;
+        self.check_annotation_objects(page, control)?;
+        let [x0, y0, x1, y1] = self.page_at(page)?.geometry.bounds;
+        let overlay = self.overlay(control).transpose()?;
+        let doc = overlay.as_deref().unwrap_or(&self.pdf);
+        let raw = doc
+            .pages()
+            .get(page)
+            .ok_or_else(|| Error::argument("Invalid PDF page"))?;
+        validate::checked_work(raw, self.work.get(page), control)?;
+        let transform = Affine::new(matrix);
+        let cache = InterpreterCache::new();
+        let mut ctx = Context::new(
+            transform,
+            transform.transform_rect_bbox(Rect::new(x0, y0, x1, y1)),
+            &cache,
+            raw.xref(),
+            self.interpreter_settings.clone(),
+        );
+        interpret_page(raw, &mut ctx, device);
+        check_cancelled(control)
+    }
+    fn overlay(&self, control: Option<&Control<'_>>) -> Option<Result<Arc<Pdf>>> {
         let (view, revision, existing) = {
             let cache = self.ocg.lock().ok()?;
             if cache.view.is_empty() || cache.view.matches_initial() {
@@ -611,15 +670,25 @@ impl PdfDocument {
                 }
                 pdf
             };
+            Ok(overlay)
+        })())
+    }
+    fn render_overlay_page(
+        &self,
+        page: usize,
+        scale: f64,
+        tile: Option<TileRect>,
+        options: &RenderOptions,
+        control: Option<&Control<'_>>,
+    ) -> Option<Result<Bitmap>> {
+        let overlay = self.overlay(control)?;
+        Some((|| {
+            let overlay = overlay?;
             let raw_page = overlay
                 .pages()
                 .get(page)
                 .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-            let geometry = self
-                .pages
-                .get(page)
-                .ok_or_else(|| Error::argument("PDF page is out of range"))?
-                .geometry;
+            let geometry = self.page_at(page)?.geometry;
             render::render_cached(
                 raw_page,
                 &geometry,
@@ -647,11 +716,11 @@ impl FixedDocument for PdfDocument {
         self.pages
             .get(page)
             .cloned()
-            .ok_or_else(|| Error::argument("PDF page is out of range"))
+            .ok_or_else(|| Error::argument("PDF page is out of range"))?
     }
 
     fn pages(&self) -> Result<Vec<FixedPage>> {
-        Ok(self.pages.clone())
+        self.pages.iter().cloned().collect()
     }
 
     fn render(
@@ -661,6 +730,7 @@ impl FixedDocument for PdfDocument {
         options: &RenderOptions,
         control: Option<&Control<'_>>,
     ) -> Result<Bitmap> {
+        self.check_annotation_objects(page, control)?;
         if let Some(result) = self.render_overlay_page(page, scale, None, options, control) {
             return result;
         }
@@ -671,7 +741,7 @@ impl FixedDocument for PdfDocument {
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
         render::render_cached(
             raw_page,
-            &self.pages[page].geometry,
+            &self.pages[page].as_ref().map_err(Clone::clone)?.geometry,
             scale,
             None,
             options,
@@ -689,6 +759,7 @@ impl FixedDocument for PdfDocument {
         options: &RenderOptions,
         control: Option<&Control<'_>>,
     ) -> Result<Bitmap> {
+        self.check_annotation_objects(page, control)?;
         if let Some(result) = self.render_overlay_page(page, scale, Some(tile), options, control) {
             return result;
         }
@@ -699,7 +770,7 @@ impl FixedDocument for PdfDocument {
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
         render::render_cached(
             raw_page,
-            &self.pages[page].geometry,
+            &self.pages[page].as_ref().map_err(Clone::clone)?.geometry,
             scale,
             Some(tile),
             options,
@@ -747,6 +818,30 @@ impl FixedDocument for PdfDocument {
 }
 
 impl PdfDocument {
+    // A parser may skip an unreadable object just as it skips a dangling
+    // reference. Consult the strict reader only for such ambiguous entries.
+    fn check_annotation_objects(&self, page: usize, control: Option<&Control<'_>>) -> Result<()> {
+        use hayro_syntax::object::{Array, Object};
+        check_cancelled(control)?;
+        if let Some(items) = self
+            .pdf
+            .pages()
+            .get(page)
+            .and_then(|p| p.raw().get::<Array<'_>>(b"Annots"))
+        {
+            let limit = Limits::MAX_ANNOTATIONS + 1;
+            let raw = items.raw_iter().take(limit).count();
+            if raw >= limit {
+                return Err(Error::limit("PDF page exceeds 4096 annotations"));
+            }
+            if raw != items.filter_iter::<Object<'_>>().take(limit).count() {
+                edit::EditDocument::open(self.document_bytes()?)?
+                    .check_annotation_objects(page, control)?;
+            }
+        }
+        Ok(())
+    }
+
     fn annotations_with_index(
         &self,
         page: usize,
@@ -767,7 +862,21 @@ impl PdfDocument {
                 None => Ok(true),
             }
         };
+        self.check_annotation_objects(page, control)?;
         navigation::read_page_annotations_filtered(raw_page, xref, index, control, Some(&filter))
+    }
+}
+
+fn framing_suffix(data: &[u8], base: usize) -> Option<&'static [u8]> {
+    if base == 0 {
+        return None;
+    }
+    if data.ends_with(b"%%E") {
+        Some(b"OF")
+    } else if data.ends_with(b"%%EO") {
+        Some(b"F")
+    } else {
+        None
     }
 }
 
@@ -809,3 +918,6 @@ fn extract_page_geometry(page: &hayro::hayro_syntax::page::Page<'_>) -> Result<P
     geometry.validate()?;
     Ok(geometry)
 }
+
+/// Whether this build includes the local certificate verification backend.
+pub const CRYPTO_AVAILABLE: bool = cfg!(feature = "crypto");

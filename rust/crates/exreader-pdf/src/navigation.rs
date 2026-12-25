@@ -4,7 +4,7 @@
 //!
 //! Mirrors `src/pdf_navigation.c` and `src/pdf_annotations.c`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
 use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
@@ -111,15 +111,22 @@ pub(crate) fn read_page_annotations_filtered<S: BuildHasher>(
     control: Option<&Control<'_>>,
     filter: Option<AnnotationFilter<'_>>,
 ) -> Result<Vec<PageAnnotation>> {
-    let Some(annot_arr) = page.raw().get::<Array<'_>>(b"Annots") else {
-        return Ok(Vec::new());
+    let annot_arr = match page.raw().get::<Object<'_>>(b"Annots") {
+        Some(Object::Array(arr)) => arr,
+        None | Some(Object::Null(_)) => return Ok(Vec::new()),
+        _ => return Err(Error::format("Invalid page Annots array")),
     };
     let catalog = xref.get::<Dict<'_>>(xref.root_id());
     let mut entries = Vec::new();
     let mut bytes_used = 0usize;
     let mut steps = 0usize;
 
-    let raw_items: Vec<Object<'_>> = annot_arr.iter::<Object<'_>>().collect();
+    // A missing indirect annotation is a null entry. Continue reading
+    // subsequent dictionaries instead of terminating at a dangling reference.
+    let raw_items: Vec<Object<'_>> = annot_arr
+        .filter_iter::<Object<'_>>()
+        .take(Limits::MAX_ANNOTATIONS + 1)
+        .collect();
     if raw_items.len() > Limits::MAX_ANNOTATIONS {
         return Err(Error::limit("PDF page exceeds 4096 annotations"));
     }
@@ -147,6 +154,12 @@ pub(crate) fn read_page_annotations_filtered<S: BuildHasher>(
         entries.push(annot);
     }
 
+    poll_control(
+        control,
+        Stage::Read,
+        entries.len() as u64,
+        entries.len() as u64,
+    )?;
     Ok(entries)
 }
 
@@ -211,8 +224,10 @@ fn parse_annotation<S: BuildHasher>(
     for &(pdf_key, uri_key) in &ANNOT_PROPS {
         if let Some(obj) = dict.get::<Object<'_>>(pdf_key)
             && !matches!(obj, Object::Null(_))
-            && let Some(s) = obj.into_string()
         {
+            let s = obj
+                .into_string()
+                .ok_or_else(|| Error::format("Annotation property must be a string"))?;
             let value = decode_pdf_text_string(s.as_bytes())?;
             charge(bytes_used, uri_key.len() + value.len() + 2)?;
             properties.push(MetadataEntry::new(uri_key, value));
@@ -403,7 +418,9 @@ struct NavWalker<'a, 'c, S: BuildHasher> {
     bytes: usize,
     items: Vec<NavigationItem>,
     refs: Vec<McidRef>,
-    path: Vec<ObjectIdentifier>,
+    // A direct child dictionary shares its parent's object number. The slice
+    // identifies the dictionary itself within the backing object stream.
+    path: Vec<&'a [u8]>,
 }
 
 impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
@@ -417,16 +434,17 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
             return Err(Error::limit("PDF navigation depth"));
         }
         let mut current = Some(first.clone());
+        let mut siblings = HashSet::new();
         while let Some(dict) = current {
             check_cancelled(self.control)?;
             bump_steps(&mut self.steps)?;
-            let id = dict.obj_id();
-            if let Some(oid) = id {
-                if self.path.contains(&oid) {
-                    return Err(Error::limit("Cyclic PDF navigation tree"));
-                }
-                self.path.push(oid);
+            let data = dict.data();
+            if !siblings.insert(std::ptr::from_ref(data))
+                || self.path.iter().any(|p| std::ptr::eq(*p, data))
+            {
+                return Err(Error::limit("Cyclic PDF navigation tree"));
             }
+            self.path.push(data);
 
             if self.items.len() >= Limits::MAX_NAVIGATION_ITEMS {
                 return Err(Error::limit("PDF navigation entry limit"));
@@ -459,9 +477,7 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
                 self.walk_outlines(&child, Some(index), depth + 1)?;
             }
 
-            if id.is_some() {
-                self.path.pop();
-            }
+            self.path.pop();
             current = dict.get::<Dict<'a>>(b"Next");
         }
         Ok(())
@@ -488,26 +504,33 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
             return Ok(());
         }
         if let Some(arr) = obj.clone().into_array() {
-            for elem in arr.iter::<Object<'a>>() {
-                self.walk_struct_object(&elem, parent, inherited_page, depth + 1)?;
+            // Resolving through the array iterator can silently truncate a
+            // cyclic /K array. Resolve each reference independently so the
+            // ancestor guard below sees the cycle and reports the limit.
+            for elem in arr.raw_iter() {
+                let child = match elem {
+                    MaybeRef::NotRef(value) => value,
+                    MaybeRef::Ref(reference) => {
+                        let Some(value) = self.xref.get::<Object<'a>>(reference.into()) else {
+                            continue;
+                        };
+                        value
+                    }
+                };
+                self.walk_struct_object(&child, parent, inherited_page, depth + 1)?;
             }
             return Ok(());
         }
         let Some(dict) = obj.clone().into_dict() else {
             return Ok(());
         };
-        let id = dict.obj_id();
-        if let Some(oid) = id {
-            if self.path.contains(&oid) {
-                return Err(Error::limit("Cyclic PDF navigation tree"));
-            }
-            self.path.push(oid);
+        let data = dict.data();
+        if self.path.iter().any(|p| std::ptr::eq(*p, data)) {
+            return Err(Error::limit("Cyclic PDF navigation tree"));
         }
-
+        self.path.push(data);
         let res = self.walk_struct_dict(&dict, parent, inherited_page, depth);
-        if id.is_some() {
-            self.path.pop();
-        }
+        self.path.pop();
         res
     }
 
@@ -578,7 +601,14 @@ impl<'a, S: BuildHasher> NavWalker<'a, '_, S> {
             tagged: true,
         });
 
-        if let Some(k) = dict.get::<Object<'a>>(b"K") {
+        // The ordinary dictionary resolver silently drops ancestor
+        // references. Preserve these so walk_struct_object detects cycles.
+        let child = match dict.get_raw::<Object<'a>>(b"K") {
+            Some(MaybeRef::Ref(id)) => self.xref.get::<Object<'a>>(id.into()),
+            Some(MaybeRef::NotRef(item)) => Some(item),
+            None => None,
+        };
+        if let Some(k) = child {
             self.walk_struct_object(&k, Some(index), page, depth + 1)?;
         }
         Ok(())

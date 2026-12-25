@@ -25,3 +25,6 @@ exreader-formats.workspace = true
 exreader-dictionary.workspace = true
 exreader-opds.workspace = true
 exreader-reflow.workspace = true
+exreader-pdf.workspace = true
+exreader-fixed.workspace = true
+hayro-interpret.workspace = true

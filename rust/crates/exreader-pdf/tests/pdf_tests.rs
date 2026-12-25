@@ -846,7 +846,9 @@ fn pdf_annotation_incremental_roundtrip_classic_and_compressed() {
         assert!(kept.starts_with(&second));
         let kept_revision = String::from_utf8_lossy(&kept[second.len()..]);
         assert!(kept_revision.contains("/Vendor"));
-        assert!(kept_revision.contains("annotation-nested"));
+        // Nested strings in revised dictionaries use lossless hexadecimal
+        // PDF syntax, also required by the native annotation writer contract.
+        assert!(kept_revision.contains("<616E6E6F746174696F6E2D6E6573746564>"));
         let doc_kept =
             PdfDocument::open_memory(&kept, &PdfOpenOptions::default(), None).expect("reopen kept");
         let loaded_kept = doc_kept

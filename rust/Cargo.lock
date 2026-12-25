@@ -755,9 +755,12 @@ version = "3.42.0"
 dependencies = [
  "exreader-core",
  "exreader-dictionary",
+ "exreader-fixed",
  "exreader-formats",
  "exreader-opds",
+ "exreader-pdf",
  "exreader-reflow",
+ "hayro-interpret",
 ]
 
 [[package]]

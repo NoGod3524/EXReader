@@ -401,6 +401,11 @@ fn sparse_two_gigabyte_transport_never_allocates_the_gap() {
     .unwrap();
     let bitmap = doc.render(0, 1., &RenderOptions::default(), None).unwrap();
     assert_eq!((bitmap.width, bitmap.height), (8, 8));
+    assert_eq!(doc.forms(None, None).unwrap().len(), 0);
+    assert_eq!(doc.xfa(None).unwrap().len(), 0);
+    assert_eq!(doc.xfa_layout(None).unwrap().len(), 0);
+    assert_eq!(doc.signatures(None).unwrap().len(), 0);
+    assert_eq!(doc.ocgs(None).unwrap().len(), 0);
     assert_eq!(bitmap.pixels, vec![255; 8 * 8 * 4]);
     assert_eq!(
         *source.calls.lock().unwrap(),

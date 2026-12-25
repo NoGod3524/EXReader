@@ -336,31 +336,46 @@ impl Segment {
         part
     }
     fn child(&self, left: &Hit, right: &Hit, turkic: bool) -> Option<Self> {
-        let from = left.item.as_ref().map_or(left.point, |b| b.end);
-        let to = right.item.as_ref().map_or(right.point, |b| b.start);
-        if from >= to {
-            return None;
-        }
+        let edge = |pos| self.edges.iter().position(|p| *p == Some(pos));
+        // Preserve a matching spelling on either side of the compound
+        // boundary. A dictionary may repeat unchanged context in a rewrite,
+        // even with a zero-width cut. Only changed letters are virtual.
+        let mut prefix = fold(left.item.as_ref().map_or("", |b| &b.after), turkic)
+            .chars()
+            .collect::<Vec<_>>();
+        let mut suffix = fold(right.item.as_ref().map_or("", |b| &b.before), turkic)
+            .chars()
+            .collect::<Vec<_>>();
         let first = if left.point == self.start {
             0
         } else {
-            self.edges.iter().position(|p| *p == Some(from))?
+            let start = edge(left.point)?;
+            if !prefix.is_empty() && self.text[start..].starts_with(&prefix) {
+                prefix.clear();
+                start
+            } else {
+                edge(left.item.as_ref().map_or(left.point, |b| b.end))?
+            }
         };
         let last = if right.point == self.end {
             self.text.len()
         } else {
-            self.edges.iter().position(|p| *p == Some(to))?
+            let end = edge(right.point)?;
+            if !suffix.is_empty() && self.text[..end].ends_with(&suffix) {
+                suffix.clear();
+                end
+            } else {
+                edge(right.item.as_ref().map_or(right.point, |b| b.start))?
+            }
         };
         if first >= last {
             return None;
         }
-        let mut text = fold(left.item.as_ref().map_or("", |b| &b.after), turkic)
-            .chars()
-            .collect::<Vec<_>>();
+        let mut text = prefix;
         let mut edges = vec![None; text.len()];
         text.extend_from_slice(&self.text[first..last]);
         edges.extend_from_slice(&self.edges[first..=last]);
-        text.extend(fold(right.item.as_ref().map_or("", |b| &b.before), turkic).chars());
+        text.extend(suffix);
         edges.resize(text.len() + 1, None);
         Some(Self {
             text,

@@ -4,16 +4,18 @@
 
 use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use exreader_core::fixed::{FixedText, McidRange, REGION_INVISIBLE, REGION_VERTICAL, TextRegion};
-use hayro_interpret::font::{Glyph, GlyphRun};
+use hayro_interpret::font::{FontQuery, Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
-use hayro_interpret::hayro_syntax::object::Dict;
 use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::kurbo::{Affine, Point};
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
     InterpreterCache, InterpreterSettings, RenderContent, SoftMask, interpret_page,
 };
-use hayro_syntax::object::Object;
+use hayro_syntax::content::UntypedIter;
+use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
+mod fonts;
+use fonts::Metrics;
 
 /// Extract semantic positioned text and marked-content byte ranges from `page`.
 ///
@@ -28,15 +30,21 @@ pub fn extract_page_text(
     let mut settings = base_settings.clone();
     // Semantic text extraction covers the page content stream, matching src/pdf_document.c.
     settings.render_content = RenderContent::PAGE;
+    // Hayro adapts the outline transform to a replacement face. Base-14
+    // selection geometry must follow the PDF metrics, independent of which
+    // fallback happens to be installed for painting.
+    let builtin = InterpreterSettings::default().font_resolver;
+    let resolve = settings.font_resolver.clone();
+    settings.font_resolver = std::sync::Arc::new(move |query| match query {
+        FontQuery::Standard(_) => builtin(query).or_else(|| resolve(query)),
+        FontQuery::Fallback(_) => resolve(query),
+    });
     let cache = InterpreterCache::new();
     let crop = page.intersected_crop_box();
     let bbox = hayro_interpret::kurbo::Rect::new(crop.x0, crop.y0, crop.x1, crop.y1);
     let mut ctx = Context::new(Affine::IDENTITY, bbox, &cache, page.xref(), settings);
     let mut device = TextExtractDevice {
-        text: String::new(),
-        regions: Vec::new(),
-        mcids: Vec::new(),
-        mcid_stack: Vec::new(),
+        samples: Vec::new(),
         last_fill_sig: None,
         error: None,
     };
@@ -45,20 +53,45 @@ pub fn extract_page_text(
         return Err(err);
     }
     check_cancelled(control)?;
-    // Close any unclosed marked-content scopes cleanly at end of stream.
-    while let Some(entry) = device.mcid_stack.pop() {
-        if let Some((mcid, stream, start)) = entry
-            && start < device.text.len()
-        {
-            device.mcids.push(McidRange {
-                start,
-                end: device.text.len(),
-                mcid,
-                stream,
-            });
+    let mut output = Projection::default();
+    // Keep PDF content scope distinct from painting scope. An inline /MCID
+    // in a reused Form belongs to that Form, even when its bytes are the
+    // same as a tag on the enclosing page.
+    let mut parent = page.raw().clone();
+    let mut resources = Dict::empty();
+    for _ in 0..Limits::MAX_NAVIGATION_DEPTH {
+        if let Some(r) = parent.get::<Dict<'_>>(b"Resources") {
+            resources = r;
+            break;
         }
+        let Some(next) = parent.get::<Dict<'_>>(b"Parent") else {
+            break;
+        };
+        parent = next;
     }
-    FixedText::new(device.text, device.regions, device.mcids, control)
+    let mut trace = Trace {
+        samples: device.samples.into_iter().peekable(),
+        output: &mut output,
+        steps: 0,
+        control,
+    };
+    trace.visit(page.operations(), &resources, 0, 0, None)?;
+    for sample in trace.samples {
+        output.glyph(sample, None, true)?;
+    }
+    output.flush()?;
+    output
+        .mcids
+        .sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
+    FixedText::new(output.text, output.regions, output.mcids, control)
+}
+
+struct Sample {
+    code: u32,
+    unicode: Option<BfString>,
+    transform: Affine,
+    advance: f64,
+    flags: u32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -69,10 +102,7 @@ struct RunSignature {
 }
 
 struct TextExtractDevice {
-    text: String,
-    regions: Vec<TextRegion>,
-    mcids: Vec<McidRange>,
-    mcid_stack: Vec<Option<(u32, u32, usize)>>,
+    samples: Vec<Sample>,
     last_fill_sig: Option<RunSignature>,
     error: Option<Error>,
 }
@@ -122,65 +152,20 @@ impl TextExtractDevice {
         }
 
         for glyph in glyphs {
-            let unicode = match glyph.as_unicode() {
-                Some(BfString::Char(ch)) => {
-                    let mut buf = [0u8; 4];
-                    ch.encode_utf8(&mut buf).to_owned()
-                }
-                Some(BfString::String(s)) => s,
-                None => continue,
-            };
-            if unicode.is_empty() {
-                continue;
-            }
-            if unicode.len() > Limits::MAX_TEXT.saturating_sub(self.text.len()) {
-                self.error = Some(Error::limit("Extracted PDF text exceeds 64 MiB"));
+            if self.samples.len() >= Limits::MAX_ITEMS {
+                self.error = Some(Error::limit("Extracted PDF glyphs exceed limit"));
                 return;
             }
-            if self.regions.len() >= Limits::MAX_ITEMS {
-                self.error = Some(Error::limit("Extracted PDF text regions exceed limit"));
-                return;
-            }
-
             let advance = match &**glyph {
                 Glyph::Outline(g) => f64::from(g.advance_width().unwrap_or(500.0)),
                 Glyph::Type3(g) => f64::from(g.advance_width().unwrap_or(500.0)),
             };
             let advance = if advance.is_finite() { advance } else { 500.0 };
-            let t = props.transform * glyph.transform();
-            let (p0, p1, p2, p3) = if (flags & REGION_VERTICAL) != 0 {
-                // Vertical glyphs advance along negative Y from their origin.
-                let top = 800.0;
-                let step = advance.abs().max(200.0);
-                (
-                    t * Point::new(0.0, top - step),
-                    t * Point::new(1000.0, top - step),
-                    t * Point::new(1000.0, top),
-                    t * Point::new(0.0, top),
-                )
-            } else {
-                (
-                    t * Point::new(0.0, -200.0),
-                    t * Point::new(advance, -200.0),
-                    t * Point::new(advance, 800.0),
-                    t * Point::new(0.0, 800.0),
-                )
-            };
-            let quad = [p0.x, p0.y, p1.x, p1.y, p2.x, p2.y, p3.x, p3.y];
-            if quad
-                .iter()
-                .any(|c| !c.is_finite() || c.abs() > Limits::MAX_COORD)
-            {
-                continue;
-            }
-
-            let start = self.text.len();
-            self.text.push_str(&unicode);
-            let end = self.text.len();
-            self.regions.push(TextRegion {
-                start,
-                end,
-                quad,
+            self.samples.push(Sample {
+                code: glyph.char_code(),
+                unicode: glyph.as_unicode(),
+                transform: props.transform * glyph.transform(),
+                advance,
                 flags,
             });
         }
@@ -210,34 +195,326 @@ impl<'a> Device<'a> for TextExtractDevice {
     fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
+}
 
-    fn begin_marked_content(&mut self, _tag: &[u8], properties: Option<&Dict<'_>>) {
-        if self.mcid_stack.len() >= Limits::MAX_NAVIGATION_DEPTH {
-            return;
+type Face = std::sync::Arc<Metrics>;
+struct Trace<'o, 'c> {
+    samples: std::iter::Peekable<std::vec::IntoIter<Sample>>,
+    output: &'o mut Projection,
+    steps: usize,
+    control: Option<&'c Control<'c>>,
+}
+
+impl Trace<'_, '_> {
+    fn visit(
+        &mut self,
+        mut instructions: UntypedIter<'_>,
+        resources: &Dict<'_>,
+        stream: u32,
+        depth: usize,
+        mut face: Option<Face>,
+    ) -> Result<()> {
+        if depth >= Limits::MAX_NAVIGATION_DEPTH {
+            return Err(Error::limit("PDF Form nesting exceeds limit"));
         }
-        let mcid = properties.and_then(|d| {
-            let num = d.get::<Object<'_>>(b"MCID")?.into_number()?;
-            let v = num.as_f64();
-            if v.is_finite() && v.fract() == 0.0 && v >= 0.0 && v <= f64::from(u32::MAX) {
-                Some(v as u32)
-            } else {
-                None
+        let mut stack = Vec::new();
+        let mut marks = Vec::new();
+        let mut faces = std::collections::HashMap::new();
+        let fonts = resources.get::<Dict<'_>>(b"Font");
+        let objects = resources.get::<Dict<'_>>(b"XObject");
+        let properties = resources.get::<Dict<'_>>(b"Properties");
+        while let Some(op) = instructions.next() {
+            self.steps += 1;
+            if self.steps > Limits::MAX_ITEMS {
+                return Err(Error::limit("PDF text operation limit"));
             }
-        });
-        let entry = mcid.map(|id| (id, 0u32, self.text.len()));
-        self.mcid_stack.push(entry);
+            if self.steps.is_multiple_of(256) {
+                check_cancelled(self.control)?;
+            }
+            let mut args = op.operands();
+            match &**op.operator {
+                b"q" => stack.push(face.clone()),
+                b"Q" => {
+                    if let Some(saved) = stack.pop() {
+                        face = saved;
+                    }
+                }
+                b"Tf" => {
+                    if let Some(Object::Name(name)) = args.next() {
+                        let key: &[u8] = name.as_ref();
+                        if let Some(cached) = faces.get(key) {
+                            face = Some(std::sync::Arc::clone(cached));
+                        } else if let Some(dict) =
+                            fonts.as_ref().and_then(|fonts| fonts.get::<Dict<'_>>(key))
+                        {
+                            let attrs = std::sync::Arc::new(Metrics::read(&dict)?);
+                            faces.insert(key.to_vec(), attrs.clone());
+                            face = Some(attrs);
+                        } else {
+                            face = None;
+                        }
+                    }
+                }
+                b"Tj" | b"'" | b"\"" => {
+                    if let Some(Object::String(text)) = args.last() {
+                        self.show(text.as_bytes(), face.as_deref())?;
+                    }
+                }
+                b"TJ" => {
+                    if let Some(Object::Array(parts)) = args.next() {
+                        for part in parts.iter::<Object<'_>>() {
+                            if let Object::String(text) = part {
+                                self.show(text.as_bytes(), face.as_deref())?;
+                            }
+                        }
+                    }
+                }
+                b"Do" => {
+                    if let Some(Object::Name(key)) = args.next()
+                        && let Some(form) = objects
+                            .as_ref()
+                            .and_then(|objects| objects.get::<Stream<'_>>(key.as_ref()))
+                        && form
+                            .dict()
+                            .get::<Name<'_>>(b"Subtype")
+                            .is_some_and(|n| n.as_ref() == b"Form")
+                    {
+                        self.output.flush()?;
+                        let inner = form.dict().get::<Dict<'_>>(b"Resources");
+                        let data = form
+                            .decoded_data()
+                            .map_err(|_| Error::format("Invalid PDF Form data"))?;
+                        let previous = self.output.pen.take();
+                        self.visit(
+                            UntypedIter::new(&data),
+                            inner.as_ref().unwrap_or(resources),
+                            form.obj_id().obj_number,
+                            depth + 1,
+                            face.clone(),
+                        )?;
+                        self.output.flush()?;
+                        self.output.pen = previous;
+                    }
+                }
+                b"BDC" | b"BMC" => {
+                    self.output.flush()?;
+                    if marks.len() >= 64 {
+                        return Err(Error::limit("PDF marked content too deep"));
+                    }
+                    let property = match (args.next(), args.next()) {
+                        (Some(Object::Name(_)), Some(Object::Dict(d))) => Some(d.clone()),
+                        (Some(Object::Name(_)), Some(Object::Name(key))) => properties
+                            .as_ref()
+                            .and_then(|p| p.get::<Dict<'_>>(key.as_ref())),
+                        _ => None,
+                    };
+                    let mcid = property
+                        .and_then(|d| d.get::<f64>(b"MCID"))
+                        .filter(|v| v.fract() == 0. && (0.0..=f64::from(u32::MAX)).contains(v));
+                    marks.push(mcid.map(|v| (v as u32, self.output.regions.len())));
+                }
+                b"EMC" => {
+                    self.output.flush()?;
+                    if let Some(Some((mcid, first))) = marks.pop()
+                        && let Some(region) = self.output.regions.get(first)
+                    {
+                        if self.output.mcids.len() >= Limits::MAX_MCID_REFS {
+                            return Err(Error::limit("PDF marked content limit"));
+                        }
+                        self.output.mcids.push(McidRange {
+                            mcid,
+                            stream,
+                            start: region.start,
+                            end: self.output.text.len(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
-    fn end_marked_content(&mut self) {
-        if let Some(Some((mcid, stream, start))) = self.mcid_stack.pop()
-            && start < self.text.len()
+    fn show(&mut self, mut bytes: &[u8], font: Option<&Metrics>) -> Result<()> {
+        let mut first = true;
+        while let Some(next) = self.samples.peek()
+            && !bytes.is_empty()
         {
-            self.mcids.push(McidRange {
-                start,
-                end: self.text.len(),
-                mcid,
-                stream,
-            });
+            let next_code = next.code;
+            // The Adobe Uni* encodings reserve UTF-16 codes even for
+            // characters absent from the corresponding CJK collection.
+            // Missing CIDs may arrive as two individual notdef glyphs.
+            if font.is_some_and(|f| f.unicode_codes)
+                && bytes.len() >= 2
+                && next_code == u32::from(bytes[0])
+            {
+                let unit = u16::from_be_bytes([bytes[0], bytes[1]]);
+                if let Some(mut lead) = self.samples.next() {
+                    if self
+                        .samples
+                        .peek()
+                        .is_some_and(|trail| trail.code == u32::from(bytes[1]))
+                    {
+                        self.samples.next();
+                        lead.code = u32::from(unit);
+                        lead.unicode = char::from_u32(lead.code).map(BfString::Char);
+                        bytes = &bytes[2..];
+                    } else {
+                        bytes = &bytes[1..];
+                    }
+                    self.output.glyph(lead, font, first)?;
+                    first = false;
+                    continue;
+                }
+            }
+            // Variable-width CID encodings are matched against the code
+            // decoded by the interpreter, never by counting UTF-8 bytes.
+            let width = if font.is_some_and(|f| f.composite) {
+                1..=bytes.len().min(4)
+            } else {
+                1..=1
+            };
+            let Some(n) = width
+                .into_iter()
+                .find(|&n| next_code.to_be_bytes()[4 - n..] == bytes[..n])
+            else {
+                bytes = &bytes[1..];
+                continue;
+            };
+            bytes = &bytes[n..];
+            if let Some(sample) = self.samples.next() {
+                self.output.glyph(sample, font, first)?;
+                first = false;
+            }
         }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Projection {
+    text: String,
+    regions: Vec<TextRegion>,
+    mcids: Vec<McidRange>,
+    pen: Option<Affine>,
+    fragments: Vec<(u8, TextRegion)>,
+}
+
+impl Projection {
+    fn flush(&mut self) -> Result<()> {
+        if !self.fragments.is_empty() {
+            if let Some(letters) = fonts::arabic(&self.fragments) {
+                for (s, r) in letters {
+                    self.append(&s, r)?;
+                }
+            } else {
+                for i in 0..self.fragments.len() {
+                    self.append("\u{fffd}", self.fragments[i].1)?;
+                }
+            }
+            self.fragments.clear();
+        }
+        Ok(())
+    }
+    fn append(&mut self, s: &str, mut region: TextRegion) -> Result<()> {
+        if s.len() > Limits::MAX_TEXT.saturating_sub(self.text.len())
+            || self.regions.len() >= Limits::MAX_ITEMS
+        {
+            return Err(Error::limit("Extracted PDF text exceeds limit"));
+        }
+        region.start = self.text.len();
+        self.text.push_str(s);
+        region.end = self.text.len();
+        self.regions.push(region);
+        Ok(())
+    }
+    fn glyph(&mut self, sample: Sample, font: Option<&Metrics>, first: bool) -> Result<()> {
+        let Sample {
+            code,
+            unicode,
+            mut transform,
+            advance,
+            flags,
+        } = sample;
+        let mut text = match unicode {
+            Some(BfString::String(s)) => s,
+            Some(BfString::Char(c)) => c.to_string(),
+            None => String::from("\u{fffd}"),
+        };
+        let mut fragment = None;
+        if let Some(metrics) = font {
+            fragment = metrics.decode(code, &mut text);
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        let horizontal = flags == 0 && advance > 0.;
+        let mut gap = None;
+        if horizontal && let Some(pen) = self.pen {
+            // Measure in the previous baseline's coordinate system. Correct
+            // accumulated f32 advance jitter before exposing f64 coordinates.
+            let relative = (pen.inverse() * transform).as_coeffs();
+            let [a, b, _, _, dx, dy] = relative;
+            if a > 0. && b.abs() <= a * 0.01 && dx.is_finite() && dy.is_finite() {
+                if dx.abs() < 0.01 && dy.abs() < 0.01 {
+                    transform = transform.with_translation(pen.translation());
+                } else if first
+                    && !text.starts_with(char::is_whitespace)
+                    && !self.text.ends_with(char::is_whitespace)
+                {
+                    if dy.abs() > 1000. || (dy.abs() > 500. && dx < -200.) {
+                        gap = Some('\n');
+                    } else if dx > 102. {
+                        gap = Some(' ');
+                    }
+                }
+            }
+        }
+        self.pen = horizontal.then(|| transform * Affine::translate((advance, 0.)));
+        let corners = if flags & REGION_VERTICAL != 0 {
+            let advance = font.map_or(advance, |f| f.width(code));
+            let [step, vx, vy] =
+                font.map_or([-1000., advance / 2., 880.], |f| f.vertical(code, advance));
+            let half = advance.abs() / 2.;
+            [
+                (vx - half, vy),
+                (vx - half, vy + step),
+                (vx + half, vy + step),
+                (vx + half, vy),
+            ]
+        } else {
+            let [low, high] = font.map_or([-200., 800.], |f| f.extents);
+            [(0., low), (advance, low), (advance, high), (0., high)]
+        };
+        let mut quad = [0.; 8];
+        for (pair, corner) in quad.as_chunks_mut::<2>().0.iter_mut().zip(corners) {
+            let p = transform * Point::from(corner);
+            pair.copy_from_slice(&[p.x, p.y]);
+        }
+        if quad
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > Limits::MAX_COORD)
+        {
+            return Ok(());
+        }
+        let region = TextRegion {
+            start: 0,
+            end: 0,
+            quad,
+            flags,
+        };
+        if let Some(part) = fragment {
+            if self.fragments.len() >= Limits::MAX_ITEMS {
+                return Err(Error::limit("PDF text fragments exceed limit"));
+            }
+            self.fragments.push((part, region));
+        } else {
+            self.flush()?;
+            if let Some(sep) = gap {
+                self.text.push(sep);
+            }
+            self.append(&text, region)?;
+        }
+        Ok(())
     }
 }

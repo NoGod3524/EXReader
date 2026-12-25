@@ -65,6 +65,24 @@ pub(crate) fn structure(data: &[u8], control: Option<&Control<'_>>) -> Result<Su
                 if !(2..=6).contains(&revision) {
                     return Err(Error::unsupported("Unsupported PDF security revision"));
                 }
+                // Validate the standard record shape before handing credentials
+                // to the library. Legacy writers may pad 48-byte records to
+                // 127 bytes, but those extra bytes must be zero.
+                if revision >= 5 {
+                    for key in [b"O", b"U"] {
+                        let record = d
+                            .get(key)
+                            .and_then(PdfValue::as_string_bytes)
+                            .ok_or_else(|| Error::format("Missing PDF security record"))?;
+                        if record.len() != 48
+                            && !(record.len() == 127 && record[48..].iter().all(|&v| v == 0))
+                        {
+                            return Err(Error::format(
+                                "Invalid PDF security record size or padding",
+                            ));
+                        }
+                    }
+                }
                 let key_bits = d
                     .get(b"Length")
                     .and_then(PdfValue::as_int)
@@ -310,6 +328,16 @@ fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<ContentWor
             return Err(Error::limit("PDF page operator limit"));
         }
         match op {
+            TypedInstruction::TextFont(f) => {
+                if let Some(font) = page.resources().get_font(f.0)
+                    && let Some(desc) =
+                        font.get::<hayro_syntax::object::Dict<'_>>(b"FontDescriptor")
+                    && let Some([x0, y0, x1, y1]) = desc.get::<[f64; 4]>(b"FontBBox")
+                    && (x1 < x0 || y1 < y0)
+                {
+                    return Err(Error::format("Inverted PDF font bounding box"));
+                }
+            }
             TypedInstruction::SetGraphicsState(gs) => {
                 if let Some(dict) = page.resources().get_ext_g_state(gs.0) {
                     work.soft_mask |= dict
@@ -325,6 +353,9 @@ fn contents(page: &Page<'_>, control: Option<&Control<'_>>) -> Result<ContentWor
             TypedInstruction::InlineImage(image) => work.image(image.0),
             TypedInstruction::BeginCompatibility(_) => compat += 1,
             TypedInstruction::EndCompatibility(_) => compat = compat.saturating_sub(1),
+            // Even an invalid marked-content tag opens a scope. The text
+            // interpreter handles the matching EMC without exporting a tag.
+            TypedInstruction::Fallback(op) if matches!(&**op, b"BDC" | b"BMC") => {}
             TypedInstruction::Fallback(_) if compat == 0 => {
                 return Err(Error::format("Invalid PDF content operator"));
             }

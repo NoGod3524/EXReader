@@ -68,7 +68,7 @@ impl Input<'_> {
                 .lock()
                 .map_err(|_| Error::io("PDF chunk cache lock poisoned"))
         };
-        {
+        let reusable = {
             let mut cache = lock()?;
             if let Some((age, bytes)) = cache.entries.remove(&start) {
                 cache.ages.remove(&age);
@@ -78,12 +78,29 @@ impl Input<'_> {
                 cache.ages.insert(now, start);
                 return Ok(bytes);
             }
-        }
-        // No cache lock while invoking host code. Never publish a partial read.
-        let mut data = vec![0; self.unit.min(self.len - start)];
-        read_exact_at(self.source.as_ref(), start as u64, &mut data, control)?;
+            if cache.entries.len() >= self.slots {
+                cache
+                    .ages
+                    .pop_first()
+                    .and_then(|(_, key)| cache.entries.remove(&key))
+                    .map(|(_, bytes)| bytes)
+            } else {
+                None
+            }
+        };
+        // All slots have equal capacity, including the last short range.
+        // Reuse an evicted slot only when no concurrent reader holds it.
+        // Do not publish a partially filled buffer or hold a cache lock while
+        // invoking the host. append() bounds the final range by file length.
+        let mut bytes = reusable.unwrap_or_else(|| Arc::from(vec![0; self.unit]));
+        let n = self.unit.min(self.len - start);
+        read_exact_at(
+            self.source.as_ref(),
+            start as u64,
+            &mut Arc::make_mut(&mut bytes)[..n],
+            control,
+        )?;
         check_cancelled(control)?;
-        let bytes: Arc<[u8]> = data.into();
         let mut cache = lock()?;
         if !cache.entries.contains_key(&start) {
             if cache.entries.len() >= self.slots
@@ -205,8 +222,28 @@ impl Index {
     }
     fn tail(input: &Input<'_>, base: usize, control: Option<&Control<'_>>) -> Result<Self> {
         let mut buf = Vec::new();
-        input.append(&mut buf, input.len.saturating_sub(2048), input.len, control)?;
-        let mut offset = edit::find_startxref(&buf, input.len - base)?;
+        // Most trailers fit in the final chunk. Avoid fetching unrelated
+        // resources preceding it unless the short suffix omits startxref.
+        let start = input.len.saturating_sub(256);
+        input.append(&mut buf, start, input.len, control)?;
+        if let Some(suffix) = crate::framing_suffix(&buf, base) {
+            buf.extend_from_slice(suffix);
+        }
+        let mut offset = match edit::find_startxref(&buf, input.len - base) {
+            Ok(n) => n,
+            Err(_) if start > 0 => {
+                let mut extended = Vec::new();
+                input.append(
+                    &mut extended,
+                    input.len.saturating_sub(2048),
+                    start,
+                    control,
+                )?;
+                extended.extend_from_slice(&buf);
+                edit::find_startxref(&extended, input.len - base)?
+            }
+            Err(e) => return Err(e),
+        };
         let mut index = Self {
             base,
             end: input.len,
@@ -908,15 +945,14 @@ impl<'a> PdfSourceDocument<'a> {
         if dir.catalog.contains(b"PageLabels") {
             if self.labels.get().is_none() {
                 let snapshot = self.auxiliary(page, Projection::Labels, control)?;
-                let mut placeholders = vec![item.clone(); self.page_count()];
-                crate::labels::apply_page_labels(
+                let mut labels = vec![String::new(); self.page_count()];
+                crate::labels::apply_strings(
                     snapshot.pdf.xref(),
-                    &mut placeholders,
+                    &mut labels,
                     self.title.len(),
                     control,
                 )?;
-                self.labels
-                    .get_or_init(|| placeholders.into_iter().map(|p| p.label).collect());
+                self.labels.get_or_init(|| labels);
             }
             if let Some(labels) = self.labels.get() {
                 item.label.clone_from(&labels[page]);
@@ -1019,6 +1055,35 @@ impl<'a> PdfSourceDocument<'a> {
         self.apply_layers(&doc)?;
         run(&doc, 0)
     }
+    /// Retained input chunks, page slots and materialized PDF files. Does
+    /// not include memory owned by the host or the renderer internals.
+    pub fn memory_size(&self) -> usize {
+        let chunks = self.input.cache.lock().map_or(0, |cache| {
+            cache.entries.values().map(|(_, b)| b.len()).sum::<usize>()
+        });
+        let recent = self
+            .recent
+            .lock()
+            .map_or(0, |p| p.as_ref().map_or(0, |(_, p)| p.memory_size()));
+        size_of::<Self>()
+            + self.title.capacity()
+            + self.entries.capacity() * size_of::<OnceLock<Entry>>()
+            + chunks
+            + recent
+            + self.full.get().map_or(0, PdfDocument::memory_size)
+            + self.layers.get().map_or(0, PdfDocument::memory_size)
+    }
+    /// Stream drawing commands from the requested page's range snapshot.
+    pub fn draw(
+        &self,
+        page: usize,
+        matrix: [f64; 6],
+        device: &mut impl for<'b> hayro_interpret::Device<'b>,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        self.with_page(page, control, |doc, i| doc.draw(i, matrix, device, control))
+    }
+
     /// PDF specification version from the file header.
     pub fn pdf_version(&self) -> &'static str {
         self.version
@@ -1039,20 +1104,44 @@ impl<'a> PdfSourceDocument<'a> {
             })
     }
 
+    // The authenticated eager fallback is authoritative when present.
+    // A sparse catalog without the entry proves that no descendant data
+    // exists, even for a file much larger than the eager byte limit.
+    fn catalog_absent(&self, key: &[u8], control: Option<&Control<'_>>) -> Result<bool> {
+        check_cancelled(control)?;
+        if self.full.get().is_some() {
+            return Ok(false);
+        }
+        let dir = self
+            .directory
+            .get()
+            .or_else(|| self.first.as_ref().map(|(_, _, dir)| dir));
+        Ok(dir.is_some_and(|dir| !dir.catalog.contains(key)))
+    }
     /// Load form fields. Form widgets may refer to any page in the original file.
     pub fn forms(
         &self,
         options: Option<&crate::PdfFormOptions>,
         control: Option<&Control<'_>>,
     ) -> Result<Vec<crate::PdfFormField>> {
+        options.copied().unwrap_or_default().normalized()?;
+        if self.catalog_absent(b"AcroForm", control)? {
+            return Ok(Vec::new());
+        }
         self.materialize(control)?.forms(options, control)
     }
     /// Load XFA dataset leaves from the complete authenticated document.
     pub fn xfa(&self, control: Option<&Control<'_>>) -> Result<Vec<MetadataEntry>> {
+        if self.catalog_absent(b"AcroForm", control)? {
+            return Ok(Vec::new());
+        }
         self.materialize(control)?.xfa(control)
     }
     /// Load the full XFA layout, including widget-to-page bindings.
     pub fn xfa_layout(&self, control: Option<&Control<'_>>) -> Result<Vec<crate::PdfXfaField>> {
+        if self.catalog_absent(b"AcroForm", control)? {
+            return Ok(Vec::new());
+        }
         self.materialize(control)?.xfa_layout(control)
     }
     /// Preview XFA edits against the complete document.
@@ -1068,6 +1157,9 @@ impl<'a> PdfSourceDocument<'a> {
         &self,
         control: Option<&Control<'_>>,
     ) -> Result<Vec<crate::PdfSignatureInfo>> {
+        if self.catalog_absent(b"AcroForm", control)? {
+            return Ok(Vec::new());
+        }
         self.materialize(control)?.signatures(control)
     }
     /// Verify the original document using host-selected local trust policy.
@@ -1101,6 +1193,9 @@ impl<'a> PdfSourceDocument<'a> {
     }
     /// Read optional-content groups.
     pub fn ocgs(&self, control: Option<&Control<'_>>) -> Result<Vec<crate::OcgItem>> {
+        if self.catalog_absent(b"OCProperties", control)? {
+            return Ok(Vec::new());
+        }
         self.layer_document(control)?.ocgs(control)
     }
     /// Change optional-content visibility for subsequent renders.

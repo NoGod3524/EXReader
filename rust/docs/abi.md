@@ -1,6 +1,8 @@
 # Native C ABI
 
-The Rust library implements the first 118 entry points of the public SDK. They cover structured documents, format conversion, streaming TXT, 7Z, OPDS, dictionaries, fixed-page host providers, selections, search, and CFI mapping. A host supplies drawing or text callbacks to `exr_fixed_create`. Opening a PDF through the C ABI requires additional functions from `pdf.h`. Use the [Rust PDF API](pdf.md) for that workflow in this batch.
+The native Rust library exports **280 of 532** public SDK functions. It supports structured documents, conversion, TXT streams, 7Z, OPDS, dictionaries, fixed-page providers, PDF, canvas drawing, fonts, shaping, hyphenation and [editable DOCX](edit-abi.md). Use the original C headers with the Rust static or shared library.
+
+`exr_fixed_open` opens a PDF, CBZ, PPT or PPTX by path. For owned input, call `exr_fixed_open_memory` with the appropriate format. A PDF range reader can use `exr_fixed_open_source` with a cache budget and chunk size. Keep the callback and context alive until `exr_fixed_free`. The reader requests the page directory and content as needed. Authentication and some document-wide operations can require the complete file. The [Rust PDF API](pdf.md) describes the corresponding reader.
 
 ## Build and link
 
@@ -24,23 +26,23 @@ Include the original headers from the repository's `include/` directory. The sha
 | `core.h` | 0 | 0 |
 | `dictionary.h` | 6 | 6 |
 | `document.h` | 69 | 69 |
-| `edit.h` | 0 | 46 |
-| `font_manager.h` | 0 | 12 |
+| `edit.h` | 46 | 46 |
+| `font_manager.h` | 12 | 12 |
 | `formats.h` | 29 | 29 |
-| `graphics.h` | 1 | 25 |
+| `graphics.h` | 25 | 25 |
 | `layout.h` | 0 | 107 |
 | `library.h` | 0 | 50 |
 | `opds.h` | 5 | 5 |
-| `pdf.h` | 0 | 22 |
-| `pdf_edit.h` | 0 | 20 |
+| `pdf.h` | 22 | 22 |
+| `pdf_edit.h` | 20 | 20 |
 | `reflow.h` | 0 | 5 |
 | `render.h` | 0 | 5 |
-| `text.h` | 0 | 38 |
+| `text.h` | 38 | 38 |
 | `textindex.h` | 0 | 9 |
 | `version.h` | 0 | 0 |
-| **Total** | **118** | **532** |
+| **Total** | **280** | **532** |
 
-The single graphics export is `exr_draw_style_defaults`, used by the fixed-page provider example. The remaining 414 functions have declaration-only contracts. Linking a host that calls any of those functions needs a later ABI batch.
+The other 252 functions have declaration-only contracts. The export check compares the DLL symbol table with the functions in registered Rust modules. It fails for a missing, unexpected or undeclared SDK export.
 
 ## Lifetime and callback rules
 
@@ -48,6 +50,8 @@ The single graphics export is `exr_draw_style_defaults`, used by the fixed-page 
 - Opaque handles own their Rust data. Document views stay valid until the document is freed. A TXT paragraph view lasts until the next cursor operation. The dictionary metadata view lasts until dictionary release. Serialize calls on a handle, and keep dictionaries on their owning thread.
 - Free owned results with their documented SDK function. For example, release navigation with `exr_navigation_free`, bitmap storage with `exr_bitmap_free`, and individual exported buffers with `exr_free`. A nested string belongs to its enclosing allocation. Keep the returned root pointer unchanged and release each allocation once.
 - Callbacks run synchronously. Keep contexts live, and prevent exceptions, unwinding, or reentry into the active handle. TXT sources remain host-owned. A successful 7Z source open or fixed provider creation transfers the release obligation. Failed opens leave the context with the host.
+- Font bytes and memory document inputs are copied during open. A borrowed `exr_font_source` lives only as long as its font. A copied PDF form, annotation, navigation or text snapshot remains valid after the document closes.
+- Drawing commands borrow paths, image samples and styles for the duration of the callback. Keep the originating canvas alive while using a canvas sink. Drawing failures propagate to `exr_canvas_take`. Free a failed canvas and create a new one.
 - Initialize versioned structs to zero, set `struct_size` to the available storage size, and populate the required prefix. The original fixed render call reads through `control` only. Pass a current options object for extended render and tile calls.
 - The boundary checks handle type, null pointers, shape, and arithmetic limits. The host must still provide valid memory. The Rust error boundary catches unwinding panics in SDK code. Process aborts and host memory faults remain outside that mechanism.
 
@@ -59,12 +63,25 @@ The C++ consumer exercises cross-page search with empty and failing pages, chara
 
 ### Results on Windows x64 with MSVC
 
-- The DLL exported 118 SDK names. The combined import tables of the tested consumers contained all 118. The static archive linked and ran the original viewport consumer, passing 43 assertions.
-- C++ type checks matched 532 functions, 40 callbacks and 994 fields. C and Rust agreed on size and alignment for all 176 public concrete records and on 994 field offsets. All 33 opaque records correspond to forward declarations. The original `test_abi.c` prefix assertions compiled independently.
-- Fifteen unmodified C programs passed. They include `test_fixed`, `test_fixed_text`, `test_viewport`, `test_opds`, `test_annotation`, `test_anchor`, `test_html_raw`, `test_rtf_fallback`, `test_export_xml`, `test_mobi`, `test_convert_component`, `test_sevenz`, the `bounded_txt_scan` and `txt_anchor_resolve` checks, and `dictionary_probe` with all four local Python groups.
-- The independent C++ consumer passed 532 assertions, including 25 valid and 38 invalid syntax vectors. Rust tests passed for the ABI, core and formats crates.
+- The DLL exported 280 SDK names. The combined import tables of the default consumers contained 250, covering all 234 non-editor exports and 16 editor exports. The separate [editor checks](edit-abi.md) exercise the other editing operations. The static archive linked and ran the original viewport consumer, passing 43 assertions.
+- C++ type checks matched 532 functions, 40 callbacks and 994 fields. C and Rust agreed on size and alignment for all 176 public concrete records and on 994 field offsets. All 33 opaque records correspond to forward declarations.
+- The default consumers passed 33 unmodified C programs and three C++ hosts. The Python drivers covered four dictionary groups and five PDF groups for search, scans, encryption, contracts and coordinates. The 52 Rust tests across the ABI and PDF packages included a compiled documentation example.
+- The engine C++ host passed 119 checks, including font selection and variation, glyph palettes and bitmap ownership, canvas failure propagation, form edits, PDF vector callbacks and file opens for CBZ, PPT and PPTX. The other C++ hosts exercised 532 independent SDK assertions and an editable DOCX file round trip.
+- With an 8 KiB cache, the range-source host read 1,742 bytes through page zero of the 3,153,614-byte ordinary PDF and 1,536 bytes through page zero of the 3,153,508-byte linearized PDF. The reader-layer host compared 172 tiles and 10,752 RGBA pixels. Tests for a seven-page document verified that an invalid final crop fails locally while earlier pages remain readable.
+- The native PDF hosts passed 991 authentication, 492 annotation-writing and 2,878 metadata-writing checks. Navigation covered structure cycles, nested marked-content scopes and link targets. The hybrid slide-deck host rendered all 15 pages.
 - The 7Z host tests observed zero reads at the body start during listing of a solid archive, one on the first extraction, and no additional body-start reads on repeat extraction. The shared reader caches one verified block up to 8 MiB. The Rust borrowed-source convenience API still snapshots its input to avoid borrowing past the call.
 - Target-sized fields are represented using `usize` and pointers. The native checks above cover x64 MSVC. Re-run the layout and signature probes with matching Rust and host compilers before distributing a different target.
+
+### Known differences
+
+Run `python -B crates/exreader-abi/tools/verify.py corpus` for the additional PDF and shaping comparison. It runs all 34 hosts, including 12 from the default suite, and exits with a failure if any host fails. The tested build passed 12 of 34. The other 22 exposed these differences.
+
+- `fixed_pdf`, `pdf_ccitt`, `pdf_fastpath` and `pdf_shading` disagreed on missing-font handling, malformed image or shading errors, or the work charged to a small tile.
+- `pdf_appearance`, `pdf_ap_synthesis`, `pdf_markup` and `pdf_type3` showed differences in annotations or glyph pixels.
+- `alpha_source`, `mask_functions`, `mask_scope`, `native_inks`, `pdf_groupcs`, `pdf_intent`, `pdf_matte`, `pdf_shading_mesh7`, `zero_opacity`, `blend` and `pdf_color` disagreed on transparency, shading or color output.
+- `pdf_parity`, `ot_variation` and `shaping` showed a text-spacing difference, a glyph substitution difference and a missing vertical advance in a horizontal run.
+
+A PDF draw sink receives vector paths, glyph outlines and image commands. Custom mesh shading is unsupported. CBZ and presentation draws use a flattened bitmap, so a presentation draw needs an image callback. A fixed document's memory estimate excludes some renderer, decoder and font allocations.
 
 ## Refresh generated declarations
 

@@ -536,6 +536,26 @@ impl<'a> EditDocument<'a> {
     }
 
     /// Return the raw annotation array elements on a page.
+    pub(crate) fn check_annotation_objects(
+        &mut self,
+        page: usize,
+        control: Option<&exreader_core::error::Control<'_>>,
+    ) -> Result<()> {
+        let pages = self.pages()?;
+        let page = pages
+            .get(page)
+            .ok_or_else(|| Error::format("Invalid PDF annotation page"))?;
+        for value in self.page_annotations_raw(page)? {
+            exreader_core::error::check_cancelled(control)?;
+            if let Some((id, _)) = Self::reference_id(&value)
+                && self.entries.contains_key(&id)
+            {
+                self.object(id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn page_annotations_raw(&mut self, page: &PageRef) -> Result<Vec<PdfValue>> {
         let Some(raw) = page.dict.get(b"Annots").cloned() else {
             return Ok(Vec::new());
@@ -1457,7 +1477,11 @@ fn hex_digit(byte: u8) -> Option<u8> {
 
 /// Serialize a value, preserving its original bytes when a span is available.
 pub(crate) fn write_value(out: &mut Vec<u8>, value: &PdfValue, input: &[u8]) {
+    // Re-encode nested strings as hex so arbitrary literals cannot
+    // terminate a dictionary in an incremental revision. Preserve the
+    // original scalar number spans to avoid rounding document coordinates.
     if let Some(span) = value.span
+        && matches!(value.kind, PdfKind::Real(_) | PdfKind::Int(_))
         && span.end <= input.len()
         && span.start <= span.end
     {

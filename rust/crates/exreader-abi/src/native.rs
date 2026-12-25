@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: MIT
+//! Built-in fixed readers. Memory and font sources are copied during open.
+//! A range source is retained by an opaque synchronous document until free.
+use crate::{
+    fixed::{Backend, Gate, Sink, give_fixed},
+    pdf_draw::Commands,
+    raw::*,
+    support::*,
+};
+use exreader_core::{
+    error::{Control, Error, Result, check_cancelled},
+    fixed::{FixedDocument, FixedPage, RenderOptions},
+    source::ByteSource,
+    viewport::{Viewport, multiply_matrix},
+};
+use exreader_fixed::{FixedDocumentKind, FixedFormat, open_fixed_memory, open_fixed_path};
+use exreader_pdf::{
+    PdfDocument, PdfFallbackFont, PdfOpenOptions, PdfSecurityInfo, PdfSourceDocument,
+    PdfSourceOptions,
+};
+use std::{
+    ffi::{c_char, c_void},
+    mem::offset_of,
+    rc::Rc,
+    sync::Arc,
+};
+
+struct Reader(exr_byte_source);
+// SAFETY: the host promises to serialize document access. No reader escapes
+// this module's opaque handle, and the SDK never starts a worker for reads.
+unsafe impl Send for Reader {}
+// SAFETY: synchronous reads borrow the host context under the handle's gate.
+unsafe impl Sync for Reader {}
+impl ByteSource for Reader {
+    fn size(&self) -> u64 {
+        self.0.size
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let read = self
+            .0
+            .read
+            .ok_or_else(|| Error::argument("Missing PDF source callback"))?;
+        let mut n = 0;
+        // SAFETY: buf is exclusively borrowed; the callback may fill up to
+        // its declared capacity. Validate the returned count independently.
+        let result = unsafe {
+            read(
+                self.0.context,
+                offset,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut n,
+            )
+        };
+        callback(result, &exr_error::default())?;
+        if n > buf.len() {
+            return Err(Error::io("PDF source over-reported a read"));
+        }
+        Ok(n)
+    }
+}
+
+impl Backend for PdfDocument {
+    fn draw(
+        &self,
+        page: usize,
+        matrix: [f64; 6],
+        sink: Sink<'_>,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let mut commands = Commands::new(sink, control);
+        self.draw(page, matrix, &mut commands, control)?;
+        commands.finish()
+    }
+    fn memory_size(&self) -> usize {
+        self.memory_size()
+    }
+}
+impl Backend for PdfSourceDocument<'static> {
+    fn page_info(&self, index: usize, c: Option<&Control<'_>>) -> Result<FixedPage> {
+        self.page_at_with_control(index, c)
+    }
+    fn draw(
+        &self,
+        page: usize,
+        matrix: [f64; 6],
+        sink: Sink<'_>,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let mut commands = Commands::new(sink, control);
+        self.draw(page, matrix, &mut commands, control)?;
+        commands.finish()
+    }
+    fn memory_size(&self) -> usize {
+        self.memory_size()
+    }
+}
+impl Backend for FixedDocumentKind {
+    fn memory_size(&self) -> usize {
+        size_of::<Self>() + self.title().len()
+    }
+    fn draw(
+        &self,
+        page: usize,
+        matrix: [f64; 6],
+        sink: Sink<'_>,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let view = Viewport::new(&self.page_at(page)?.geometry, 1.)?;
+        let commands = Commands::new(sink, control);
+        if commands.wants_image() {
+            let bitmap = self.render(page, 1., &RenderOptions::default(), control)?;
+            commands.bitmap(bitmap, multiply_matrix(matrix, view.inverse))?;
+        } else if !matches!(self, Self::Cbz(_)) {
+            return Err(Error::unsupported(
+                "Presentation drawing needs an image sink",
+            ));
+        }
+        commands.finish()
+    }
+}
+enum Input<'a> {
+    File(&'a str),
+    Memory(exr_format, &'a [u8]),
+    Source(exr_byte_source),
+}
+unsafe fn options(p: *const exr_fixed_open_options) -> Result<exr_fixed_open_options> {
+    if p.is_null() {
+        return Ok(Default::default());
+    }
+    let sizes = [
+        offset_of!(exr_fixed_open_options, pdf_password),
+        offset_of!(exr_fixed_open_options, pdf_password_size),
+        offset_of!(exr_fixed_open_options, pdf_security),
+        size_of::<exr_fixed_open_options>(),
+    ];
+    // SAFETY: only initialized fields in complete historical prefixes are read.
+    unsafe {
+        let size = *input(p.cast::<usize>())?;
+        if size < size_of::<exr_fixed_open_options>() && !sizes.contains(&size) {
+            return Err(Error::argument("Incomplete fixed options field"));
+        }
+        let opts = versioned(p, &sizes)?;
+        if !opts.pdf_security.is_null()
+            && *input(opts.pdf_security.cast::<usize>())? != size_of::<exr_pdf_security_info>()
+        {
+            return Err(Error::argument("Invalid security record size"));
+        }
+        Ok(opts)
+    }
+}
+unsafe fn pdf_options(o: &exr_fixed_open_options) -> Result<PdfOpenOptions> {
+    // SAFETY: passwords and host font handles are borrowed during open only.
+    unsafe {
+        let mut opts = PdfOpenOptions::default();
+        if !o.pdf_password.is_null() || o.pdf_password_size != 0 {
+            opts.password = Some(text(o.pdf_password.cast(), o.pdf_password_size, 1024)?.into());
+        }
+        if !o.fallback_font.is_null() {
+            let font = get(o.fallback_font)?;
+            let fonts = (0..font.count())
+                .map(|i| {
+                    let f = font.source(i)?;
+                    Ok(PdfFallbackFont::from_bytes(f.data.as_slice(), f.face_index))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            opts = opts.with_fallback_fonts(&fonts)?;
+        }
+        Ok(opts)
+    }
+}
+unsafe fn open(
+    reader: Input<'_>,
+    p: *const exr_fixed_open_options,
+    out: &mut *mut exr_fixed_document,
+) -> Result<String> {
+    // SAFETY: writable output records and optional control are live until return.
+    unsafe {
+        let o = options(p)?;
+        controlled(&o.control, |c| {
+            let mut warning = String::new();
+            let mut security = None;
+            let backend: Box<dyn Backend> = match reader {
+                Input::Memory(EXR_PDF, data) => {
+                    let d = PdfDocument::open_memory(data, &pdf_options(&o)?, c)?;
+                    security = Some(d.security_info());
+                    Box::new(d)
+                }
+                Input::Source(s) => {
+                    let d = PdfSourceDocument::open(
+                        Arc::new(Reader(s)),
+                        "",
+                        &pdf_options(&o)?,
+                        PdfSourceOptions {
+                            chunk_size: s.chunk_size,
+                            cache_budget: s.cache_budget,
+                        },
+                        c,
+                    )?;
+                    security = Some(d.security_info());
+                    Box::new(d)
+                }
+                Input::File(path)
+                    if std::path::Path::new(path)
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("pdf")) =>
+                {
+                    let d = PdfDocument::open(path, &pdf_options(&o)?, c)?;
+                    security = Some(d.security_info());
+                    Box::new(d)
+                }
+                input => {
+                    let d = match input {
+                        Input::File(path) => open_fixed_path(path, c)?,
+                        Input::Memory(format, data) => open_fixed_memory(
+                            match format {
+                                EXR_CBZ => FixedFormat::Cbz,
+                                EXR_PPT => FixedFormat::Ppt,
+                                EXR_PPTX => FixedFormat::Pptx,
+                                _ => return Err(Error::format("Not a fixed document format")),
+                            },
+                            data,
+                            "",
+                            c,
+                        )?,
+                        Input::Source(_) => unreachable!(),
+                    };
+                    warning = d.warnings().unwrap_or_default().to_owned();
+                    Box::new(d)
+                }
+            };
+            check_cancelled(c)?;
+            *out = give_fixed(backend, Rc::new(Gate::default()));
+            if let Some(s) = security {
+                set(o.pdf_security, security_info(s));
+            }
+            Ok(warning)
+        })
+    }
+}
+fn security_info(s: PdfSecurityInfo) -> exr_pdf_security_info {
+    exr_pdf_security_info {
+        struct_size: size_of::<exr_pdf_security_info>(),
+        encrypted: s.encrypted.into(),
+        revision: s.revision,
+        key_bits: s.key_bits,
+        owner_authenticated: s.owner_authenticated.into(),
+        permissions: s.permissions,
+        metadata_encrypted: s.metadata_encrypted.into(),
+    }
+}
+
+const _: crate::contracts::exr_fixed_open = exr_fixed_open;
+/// # Safety
+/// Follow the pointer, ownership and callback requirements in the SDK header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exr_fixed_open(
+    path: *const c_char,
+    options: *const exr_fixed_open_options,
+    out: *mut *mut exr_fixed_document,
+    error: *mut exr_error,
+) -> exr_status {
+    // SAFETY: the host supplies live inputs and disjoint writable result slots.
+    unsafe {
+        status_message(error, || {
+            let p = output(out)?;
+            open(Input::File(string(path)?), options, p)
+        })
+    }
+}
+
+const _: crate::contracts::exr_fixed_open_memory = exr_fixed_open_memory;
+/// # Safety
+/// Follow the pointer, ownership and callback requirements in the SDK header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exr_fixed_open_memory(
+    format: exr_format,
+    data: *const c_void,
+    size: usize,
+    options: *const exr_fixed_open_options,
+    out: *mut *mut exr_fixed_document,
+    error: *mut exr_error,
+) -> exr_status {
+    // SAFETY: the host supplies live inputs and disjoint writable result slots.
+    unsafe {
+        status_message(error, || {
+            let p = output(out)?;
+            open(Input::Memory(format, bytes(data, size)?), options, p)
+        })
+    }
+}
+
+const _: crate::contracts::exr_fixed_open_source = exr_fixed_open_source;
+/// # Safety
+/// Follow the pointer, ownership and callback requirements in the SDK header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exr_fixed_open_source(
+    format: exr_format,
+    source: *const exr_byte_source,
+    options: *const exr_fixed_open_options,
+    out: *mut *mut exr_fixed_document,
+    error: *mut exr_error,
+) -> exr_status {
+    // SAFETY: the host supplies live inputs and disjoint writable result slots.
+    unsafe {
+        status_message(error, || {
+            let p = output(out)?;
+            if format != EXR_PDF {
+                return Err(Error::unsupported("Only PDF supports range sources"));
+            }
+            open(Input::Source(*input(source)?), options, p)
+        })
+    }
+}
