@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { target } from "./scratch.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const target = join(root, "target");
 const sdk = join(root, "wasm", "pkg");
 const bindgen = process.env.WASM_BINDGEN || "wasm-bindgen";
 const profile = process.argv.includes("--debug") ? "dev" : "wasm";

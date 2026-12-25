@@ -4,15 +4,13 @@
 import {createServer} from "node:http";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
-import {readFile, mkdtemp, mkdir} from "node:fs/promises";
-import {fileURLToPath, pathToFileURL} from "node:url";
+import {readFile} from "node:fs/promises";
+import {pathToFileURL} from "node:url";
+import {scratch} from "./scratch.mjs";
 import {join} from "node:path";
 import {invoiceXfa} from "../../tests/pdf_feature_fixtures.mjs";
 
 const source = process.argv[2] ? pathToFileURL(process.argv[2]) : new URL("./pdf.mjs",import.meta.url);
-const target = fileURLToPath(new URL("../target/",import.meta.url));
-await mkdir(target,{recursive:true});
-const profile = await mkdtemp(join(target,"wasm-browser-"));
 const chrome = process.env.CHROME ?? (process.platform === "win32"
   ? join(process.env.ProgramFiles, "Google/Chrome/Application/chrome.exe")
   : "google-chrome");
@@ -57,24 +55,28 @@ const server=createServer((req,res)=>{
   res.writeHead(206,{"Content-Range":"bytes "+start+"-"+end+"/"+bytes.length});
   res.end(bytes.subarray(start,end+1));
 });
-try {
-  server.listen(0,"127.0.0.1");
-  await once(server,"listening");
-  const url="http://127.0.0.1:"+server.address().port+"/";
-  const child=spawn(chrome,["--headless","--no-first-run","--disable-sync","--no-default-browser-check",
-    "--disable-background-networking","--disable-component-update","--disable-extensions",
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1","--user-data-dir="+profile,"--dump-dom",url],
-    {windowsHide:true,stdio:["ignore","pipe","pipe"],timeout:90000,env:{...process.env,TMP:profile,TEMP:profile}});
-  let dom="", messages="";
-  child.stdout.on("data",b=>{dom+=b;});
-  child.stderr.on("data",b=>{messages=(messages+b).slice(-1000);});
-  const [code]=await once(child,"close");
-  if (code!==0 || !done || !dom.includes("<body>SDK_PASS</body>"))
-    throw new Error(dom.slice(-1300) || messages || "Headless browser timed out");
-  console.log("Chromium PDF, text selection, navigation, XFA edits, HTTP ranges, Worker and pool passed");
-} finally {
-  server.closeAllConnections();
-  server.close();
+await scratch("wasm-browser-", runBrowser);
+
+async function runBrowser(profile) {
+  try {
+    server.listen(0,"127.0.0.1");
+    await once(server,"listening");
+    const url="http://127.0.0.1:"+server.address().port+"/";
+    const child=spawn(chrome,["--headless","--no-first-run","--disable-sync","--no-default-browser-check",
+      "--disable-background-networking","--disable-component-update","--disable-extensions",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1","--user-data-dir="+profile,"--dump-dom",url],
+      {windowsHide:true,stdio:["ignore","pipe","pipe"],timeout:90000,env:{...process.env,TMP:profile,TEMP:profile}});
+    let dom="", messages="";
+    child.stdout.on("data",b=>{dom+=b;});
+    child.stderr.on("data",b=>{messages=(messages+b).slice(-1000);});
+    const [code]=await once(child,"close");
+    if (code!==0 || !done || !dom.includes("<body>SDK_PASS</body>"))
+      throw new Error(dom.slice(-1300) || messages || "Headless browser timed out");
+    console.log("Chromium PDF, text selection, navigation, XFA edits, HTTP ranges, Worker and pool passed");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 }
 
 async function check() {

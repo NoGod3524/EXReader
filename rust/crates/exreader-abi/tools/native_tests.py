@@ -2,6 +2,7 @@
 """Build and run selected upstream C clients against a Rust DLL on Windows x64."""
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import math
@@ -17,6 +18,10 @@ import time
 HERE = Path(__file__).resolve().parent
 RUST = HERE.parents[2]
 ROOT = RUST.parent
+sys.path.insert(0, str(ROOT / "tools"))
+from exr_guard import tool_run
+
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or RUST / "target").resolve()
 TESTS = ROOT / "tests"
 MATRIX = HERE / "native_scenarios.json"
 PROFILE = ROOT / "src/profiles/default_cmyk.icc.zlib"
@@ -62,8 +67,8 @@ def select(groups):
                 raise ValueError(f"Invalid arguments for {scenario}")
             if not groups or name in groups or scenario in groups:
                 selected.setdefault(name, {})[scenario] = args
-    if len(names) != 245:
-        raise ValueError("Expected 245 distinct scenarios")
+    if len(names) != 249:
+        raise ValueError("Expected 249 distinct scenarios")
     unknown = set(groups) - names - matrix.keys()
     if unknown:
         raise ValueError(f"Unknown --group: {', '.join(sorted(unknown))}")
@@ -185,9 +190,9 @@ def check_dll_icc(args, clients):
         return
     sys.path.insert(0, str(RUST / "packaging"))
     from icc_probe import detect
-    (RUST / "target").mkdir(exist_ok=True)
+    TARGET.mkdir(parents=True, exist_ok=True)
     try:
-        enabled = detect(args.dll, scratch=RUST / "target")
+        enabled = detect(args.dll, scratch=TARGET)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         if args.icc:
             raise ValueError(f"Cannot confirm ICC support: {error}") from None
@@ -199,15 +204,15 @@ def check_dll_icc(args, clients):
                          "Build it with the icc feature or omit --icc")
 
 
-def parse():
+def parse(temps):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--group", action="append", default=[], metavar="NAME",
                    help="Client stem or scenario name, repeatable. Default: all.")
     p.add_argument("--list", action="store_true", help="List selection without building")
-    p.add_argument("--dll", type=Path, default=RUST / "target/debug/exreader_abi.dll")
+    p.add_argument("--dll", type=Path, default=TARGET / "debug/exreader_abi.dll")
     p.add_argument("--implib", type=Path, help="Matching MSVC import library")
     p.add_argument("--fixtures", type=Path, default=TESTS / "fixtures")
-    p.add_argument("--out", type=Path, help="Fresh directory, default below rust/target")
+    p.add_argument("--out", type=Path, help="Fresh directory. By default keep only a JSON report.")
     p.add_argument("--timeout", type=float, default=300, help="Seconds per command")
     for dep, _ in DEPS.values():
         add_dependency_options(p, dep)
@@ -225,6 +230,7 @@ def parse():
             print(name, *tests)
         print(f"{len(selected)} clients, {sum(map(len, selected.values()))} scenarios")
         p.exit()
+    args.run_dir = tool_run(args.out)
     if os.name != "nt" or any(not shutil.which(tool)
                               for tool in ("cl.exe", "dumpbin.exe", "lib.exe")):
         p.error("Use an x64 MSVC developer shell")
@@ -258,6 +264,7 @@ def parse():
         check_dll_icc(args, selected)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         p.error(str(error))
+    args.temporary = args.out is None
     if args.out:
         args.out = args.out.resolve()
         try:
@@ -265,8 +272,8 @@ def parse():
         except OSError as error:
             p.error(str(error))
     else:
-        (RUST / "target").mkdir(exist_ok=True)
-        args.out = Path(tempfile.mkdtemp(prefix="native-", dir=RUST / "target"))
+        TARGET.mkdir(parents=True, exist_ok=True)
+        args.out = Path(temps.enter_context(tempfile.TemporaryDirectory(prefix="native-", dir=TARGET)))
     if icc_clients:
         try:
             write_profile(args, args.out)
@@ -398,7 +405,24 @@ def write_report(args, report):
 
 
 def main():
-    args, matrix, selected = parse()
+    with ExitStack() as temps:
+        args, matrix, selected = parse(temps)
+        try:
+            return run_clients(args, matrix, selected)
+        finally:
+            report = args.out / "report.json"
+            if (args.temporary or args.run_dir) and report.is_file():
+                if args.run_dir:
+                    saved = args.run_dir / "reports" / f"native-{time.time_ns()}.json"
+                else:
+                    saved = TARGET / "native-latest.json"
+                with tempfile.NamedTemporaryFile(dir=saved.parent, delete=False) as tmp:
+                    tmp.write(report.read_bytes())
+                Path(tmp.name).replace(saved)
+                print(f"Report: {saved}", flush=True)
+
+
+def run_clients(args, matrix, selected):
     print(f"Output: {args.out}", flush=True)
     binaries = args.out / "bin"
     binaries.mkdir()

@@ -189,6 +189,75 @@ class NativeClients(unittest.TestCase):
             self.assertNotIn(word, color)
         self.assertIn("/DEXR_ENABLE_PDF_JPX=1", command("test_fixed_pdf"))
 
+    def test_manifest_counts_and_selection(self):
+        matrix, selected = native_tests.select([])
+        self.assertEqual(len(matrix), 164)
+        self.assertEqual(sum(map(len, selected.values())), 249)
+        expected = {
+            "test_pdf_ocg_sigs": {
+                "native-pdf-signature-verify": ["PY", "ROOT/tests/test_pdf_signature_verify.py", "PROBE"],
+            },
+            "test_hyphen": {
+                "native-hyphen-compound-oracle": ["PY", "ROOT/tools/check_hyphen_compound.py", "DLL"],
+            },
+            "test_hyphen_replacements": {
+                "native-hyphen-replacement-oracle": ["PY", "ROOT/tools/check_hyphen_replacements.py", "DLL"],
+                "native-hyphen-conditional-oracle": ["PY", "ROOT/tools/check_hyphen_conditional.py", "DLL"],
+            },
+        }
+        for client, scenarios in expected.items():
+            _, by_client = native_tests.select([client])
+            self.assertEqual(set(by_client.keys()), {client})
+            for scenario, argv in scenarios.items():
+                self.assertEqual(by_client[client][scenario], argv)
+                _, by_scenario = native_tests.select([scenario])
+                self.assertEqual(by_scenario, {client: {scenario: argv}})
+                _, dedup = native_tests.select([client, scenario])
+                self.assertEqual(dedup, by_client)
+        with self.assertRaisesRegex(ValueError, "Unknown --group"):
+            native_tests.select(["native-does-not-exist"])
+        with tempfile.TemporaryDirectory() as temp:
+            for extra in (False, True):
+                data = json.loads(native_tests.MATRIX.read_text("utf-8"))
+                if extra:
+                    data["test_abi"]["tests"]["native-extra-scenario"] = []
+                else:
+                    del data["test_pdf_ocg_sigs"]["tests"]["native-pdf-signature-verify"]
+                bad = Path(temp) / f"manifest-{int(extra)}.json"
+                bad.write_text(json.dumps(data), encoding="utf-8")
+                with mock.patch.object(native_tests, "MATRIX", bad), \
+                        self.assertRaisesRegex(ValueError, "Expected 249 distinct scenarios"):
+                    native_tests.select([])
+
+    def test_python_interop_scenarios_match_cmake_and_expand(self):
+        cmake = (native_tests.ROOT / "CMakeLists.txt").read_text("utf-8")
+        cases = [
+            ("test_pdf_ocg_sigs", "native-pdf-signature-verify",
+             "tests/test_pdf_signature_verify.py", True),
+            ("test_hyphen", "native-hyphen-compound-oracle",
+             "tools/check_hyphen_compound.py", False),
+            ("test_hyphen_replacements", "native-hyphen-replacement-oracle",
+             "tools/check_hyphen_replacements.py", False),
+            ("test_hyphen_replacements", "native-hyphen-conditional-oracle",
+             "tools/check_hyphen_conditional.py", False),
+        ]
+        matrix, _ = native_tests.select([])
+        args = argparse.Namespace(fixtures=native_tests.TESTS / "fixtures", timeout=30)
+        exe = Path("C:/work/bin/probe.exe")
+        dll = Path("C:/work/bin/exreader_abi.dll")
+        folder = Path("C:/work/out")
+        log = folder / "run.log"
+        for client, scenario, rel_script, uses_probe in cases:
+            script = native_tests.ROOT / rel_script
+            self.assertTrue(script.is_file(), rel_script)
+            self.assertRegex(cmake, rf"add_test\(NAME {re.escape(scenario)}\b[^)]*{re.escape(rel_script)}")
+            argv = matrix[client]["tests"][scenario]
+            with mock.patch.object(native_tests, "command", return_value=0) as run:
+                status, code = native_tests.run_scenario(client, argv, args, exe, dll, folder, log)
+            self.assertEqual((status, code), ("passed", 0))
+            expected_cmd = [sys.executable, "-B", str(script), str(exe if uses_probe else dll)]
+            self.assertEqual(run.call_args.args[0], expected_cmd)
+
 
 class Notices(unittest.TestCase):
     def collect(self, temp, icc, linked, header=LCMS_HEADER):

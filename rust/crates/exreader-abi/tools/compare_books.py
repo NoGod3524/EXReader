@@ -20,7 +20,10 @@ SCRIPT = Path(__file__).resolve()
 ROOT = SCRIPT.parents[4]
 FIX = ROOT / "tests/fixtures"
 MANIFEST = SCRIPT.with_name("book_fixtures.txt")
-TARGET = ROOT / "rust/target"
+sys.path.insert(0, str(ROOT / "tools"))
+from exr_guard import tool_run
+
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "rust/target").resolve()
 
 # Reuse the unmodified upstream ctypes definitions and cdecl signatures.
 sys.path.insert(0, str(ROOT / "tests"))
@@ -299,12 +302,13 @@ def main():
     parser.add_argument("--timeout", type=float, default=120, help="Seconds per DLL")
     parser.add_argument("--output", type=Path, help="Fresh JSON report, default stdout")
     args = parser.parse_args()
+    tool_run(args.output)
     require(math.isfinite(args.timeout) and args.timeout > 0, "Invalid timeout")
     require(not args.output or not args.output.exists(), "Output already exists")
     require(args.reference.is_file(), "Missing reference DLL")
     require(args.candidate.is_file(), "Missing candidate DLL")
     fixtures()
-    TARGET.mkdir(exist_ok=True)
+    TARGET.mkdir(parents=True, exist_ok=True)
     reference = run("reference", args.reference.resolve(), args.timeout)
     candidate = run("candidate", args.candidate.resolve(), args.timeout)
     changes = []

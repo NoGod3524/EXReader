@@ -2,39 +2,42 @@
 // Bind the repository's unmodified tests to this SDK. For diagnostics, the
 // named case suites invoke the same test functions independently so that
 // one display-profile failure cannot hide unrelated semantic regressions.
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { scratch } from "./scratch.mjs";
 
-const target = new URL("../target/wasm-tests/", import.meta.url);
-await mkdir(target, {recursive:true});
 const original = new URL("../../tests/", import.meta.url);
 const sdk = new URL("./pdf.mjs", import.meta.url);
 const wasm = new URL("./pkg/exreader_bg.wasm", import.meta.url);
 const requested = process.argv.slice(2);
-for (const name of requested.length ? requested : ["streaming", "reader"]) {
-  if (!["reader","streaming","cases","semantics"].includes(name))
-    throw new Error("Expected reader, streaming, cases or semantics");
-  const test = new URL(name === "streaming" ? "test_wasm_streaming.mjs" : "test_wasm_reader.mjs", original);
-  const output = new URL("test_wasm_" + name + ".mjs", target);
-  let source = await readFile(test, "utf8");
-  if (name === "cases" || name === "semantics") {
-    const begin = source.indexOf("const sizes =");
-    const fixtures = source.indexOf("const fixture =");
-    const main = source.indexOf("for (const create of [createPDFEngine,createPDFWorkerEngine]) {");
-    if (!(0 < begin && begin < fixtures && fixtures < main))
-      throw new Error("Upstream reader test layout changed");
-    source = source.slice(0,begin) + source.slice(fixtures, main)
-      + "const display = " + (name === "cases") + ";\n" + runCases.toString() + "\nawait runCases();";
+await scratch("wasm-tests-", runRequested);
+
+async function runRequested(target) {
+  for (const name of requested.length ? requested : ["streaming", "reader"]) {
+    if (!["reader","streaming","cases","semantics"].includes(name))
+      throw new Error("Expected reader, streaming, cases or semantics");
+    const test = new URL(name === "streaming" ? "test_wasm_streaming.mjs" : "test_wasm_reader.mjs", original);
+    const output = join(target, "test_wasm_" + name + ".mjs");
+    let source = await readFile(test, "utf8");
+    if (name === "cases" || name === "semantics") {
+      const begin = source.indexOf("const sizes =");
+      const fixtures = source.indexOf("const fixture =");
+      const main = source.indexOf("for (const create of [createPDFEngine,createPDFWorkerEngine]) {");
+      if (!(0 < begin && begin < fixtures && fixtures < main))
+        throw new Error("Upstream reader test layout changed");
+      source = source.slice(0,begin) + source.slice(fixtures, main)
+        + "const display = " + (name === "cases") + ";\n" + runCases.toString() + "\nawait runCases();";
+    }
+    source = source.replaceAll("../wasm/pdf.mjs", sdk.href)
+      .replaceAll("../wasm/exreader.wasm", wasm.href)
+      .replaceAll("./pdf_feature_fixtures.mjs", new URL("./pdf_feature_fixtures.mjs", original).href)
+      .replaceAll("import.meta.url", JSON.stringify(test.href));
+    await writeFile(output, source);
+    const result = spawnSync(process.execPath, [output, "--require-reader-pro"], {stdio:"inherit"});
+    if (result.error) throw result.error;
+    if (result.status !== 0) process.exitCode = 1;
   }
-  source = source.replaceAll("../wasm/pdf.mjs", sdk.href)
-    .replaceAll("../wasm/exreader.wasm", wasm.href)
-    .replaceAll("./pdf_feature_fixtures.mjs", new URL("./pdf_feature_fixtures.mjs", original).href)
-    .replaceAll("import.meta.url", JSON.stringify(test.href));
-  await writeFile(output, source);
-  const result = spawnSync(process.execPath, [fileURLToPath(output), "--require-reader-pro"], {stdio:"inherit"});
-  if (result.error) throw result.error;
-  if (result.status !== 0) process.exitCode = 1;
 }
 
 // Executed in the original test module's lexical environment.

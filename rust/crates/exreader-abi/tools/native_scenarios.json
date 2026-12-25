@@ -135,14 +135,21 @@
   "test_font_svg": {"tests": {"native-font-svg": ["FIX/fonts", "OUT"]}},
   "test_fuzz_driver": {"tests": {"native-fuzz-driver": ["FIX"]}},
   "test_html_raw": {"tests": {"native-html-raw": []}},
-  "test_hyphen": {"tests": {"native-hyphen": []}},
+  "test_hyphen": {"tests": {
+    "native-hyphen": [],
+    "native-hyphen-compound-oracle": ["PY", "ROOT/tools/check_hyphen_compound.py", "DLL"]
+  }},
   "test_hyphen_builtin": {"tests": {
     "native-hyphen-builtin-rules": ["FIX", "rules"],
     "native-hyphen-builtin-switches": ["FIX", "switches"],
     "native-hyphen-builtin-joiners": ["FIX", "joiners"]
   }},
   "test_hyphen_layout": {"private_headers": true, "tests": {"native-hyphen-layout": ["FIX"]}},
-  "test_hyphen_replacements": {"tests": {"native-hyphen-replacements": []}},
+  "test_hyphen_replacements": {"tests": {
+    "native-hyphen-replacements": [],
+    "native-hyphen-replacement-oracle": ["PY", "ROOT/tools/check_hyphen_replacements.py", "DLL"],
+    "native-hyphen-conditional-oracle": ["PY", "ROOT/tools/check_hyphen_conditional.py", "DLL"]
+  }},
   "test_image_formats": {"tests": {"native-image-formats": ["FIX/images"]}},
   "test_indic": {"tests": {"native-indic": ["FIX/indic"]}},
   "test_kf8": {"headers": ["expat.h"], "tests": {"native-kf8": ["FIX"]}},
@@ -203,7 +210,10 @@
   "test_pdf_matte": {"tests": {"native-pdf-matte": ["FIX"]}},
   "test_pdf_metadata_write": {"tests": {"native-pdf-metadata-write": ["OUT"]}},
   "test_pdf_navigation": {"tests": {"native-pdf-navigation": ["FIX/pdf-reader-links.pdf"]}},
-  "test_pdf_ocg_sigs": {"tests": {"native-pdf-ocg-sigs": []}},
+  "test_pdf_ocg_sigs": {"tests": {
+    "native-pdf-ocg-sigs": [],
+    "native-pdf-signature-verify": ["PY", "ROOT/tests/test_pdf_signature_verify.py", "PROBE"]
+  }},
   "test_pdf_parity": {"tests": {"native-pdf-parity": ["FIX/fonts/primary.ttf", "FIX/fonts/fallback.ttf"]}},
   "test_pdf_recovery": {"headers": ["miniz.h"], "tests": {"native-pdf-recovery": ["FIX/pdf-page-view.pdf"]}},
   "test_pdf_shading": {"tests": {"native-pdf-shading": ["FIX"]}},

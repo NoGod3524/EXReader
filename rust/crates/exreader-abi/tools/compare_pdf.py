@@ -1584,6 +1584,12 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    if __name__ == "__main__":
+        sys.path.insert(0, str(ROOT / "tools"))
+        from exr_guard import tool_run
+        tool_run(args.scratch_dir)
+        if args.output:
+            tool_run(args.output)
     if args.baseline is not None:
         require(args.baseline.is_file(), "Baseline report file does not exist")
         if args.output is not None:

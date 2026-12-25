@@ -17,7 +17,7 @@ from generate import CRATE, ROOT, headers
 
 TESTS = ROOT / "tests"
 FIX = TESTS / "fixtures"
-TARGET = ROOT / "rust/target"
+TARGET = native_tests.TARGET
 # Defaults. main() replaces them with the command-line selection.
 BIN = TARGET / "debug"
 OUT = TARGET / "abi-consumers"
@@ -319,6 +319,8 @@ def parse(argv=None):
     args = p.parse_intermixed_args(argv)
     args.tasks = args.tasks or DEFAULT_TASKS
     args.bin, args.out = args.bin.resolve(), args.out.resolve()
+    if __name__ == "__main__":
+        native_tests.tool_run(args.out)
     args.dll = args.bin / "exreader_abi.dll"
     unknown = [task for task in args.tasks if task not in TASKS]
     if unknown:

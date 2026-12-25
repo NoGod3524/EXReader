@@ -80,9 +80,9 @@ selected in one command, so check them separately with `-p`.
 `exreader-pdf` 等引擎模块仍需显式启用 `icc`，WebAssembly 包不含 LittleCMS。
 Cargo 会合并同一命令所选各包的功能，单独检查时请使用 `-p`。
 
-See [native C client checks](docs/native-tests.md) for the full 245-scenario
+See [native C client checks](docs/native-tests.md) for the full 249-scenario
 manifest, extra test dependencies and per-scenario logs.
-完整的 245 项场景清单、额外依赖及逐项日志见[原版 C 客户端验证](docs/native-tests.md)。
+完整的 249 项场景清单、额外依赖及逐项日志见[原版 C 客户端验证](docs/native-tests.md)。
 
 The Windows MSVC check compared 532 exported functions with the public headers.
 Matching names and layouts do not establish identical behavior on all documents.

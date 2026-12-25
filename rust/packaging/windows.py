@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Manually stage and test a Windows x64 SDK from a trusted local release build."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import zipfile
@@ -18,6 +20,10 @@ from notices import collect
 HERE = Path(__file__).resolve().parent
 RUST = HERE.parent
 ROOT = RUST.parent
+sys.path.insert(0, str(ROOT / "tools"))
+from exr_guard import tool_run
+
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR") or RUST / "target").resolve()
 
 
 def run(*args, cwd=RUST):
@@ -89,14 +95,17 @@ def check_icc(requested, binary, cli, scratch):
 
 def options():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=RUST / "target/release")
+    parser.add_argument("--input", type=Path, default=TARGET / "release")
     parser.add_argument("--with-python", action="store_true", help="Include the wheel helper and font")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--icc", action="store_true", default=True,
                       help="Require a DLL and CLI with ICC conversion (default)")
     mode.add_argument("--no-icc", dest="icc", action="store_false",
                       help="Require a DLL and CLI built with --no-default-features")
-    parser.add_argument("--name", help="New folder name below rust/dist")
+    parser.add_argument("--name", help="Fresh package directory name")
+    parser.add_argument("--keep-release", action="store_true",
+                        help="Publish an official SDK to rust/dist even in a supervised run. "
+                             "Otherwise supervised QA packages expire with the job.")
     return parser
 
 
@@ -104,15 +113,27 @@ def default_name(version, icc):
     return f"exreader-{version}-windows-x64" + ("" if icc else "-noicc")
 
 
+def package_directory(run_dir, keep_release):
+    if run_dir is not None and not keep_release:
+        return run_dir / "qa" / "dist"
+    return RUST / "dist"
+
+
 def main():
+    with ExitStack() as temps:
+        package(temps)
+
+
+def package(temps):
     parser = options()
     args = parser.parse_args()
+    run_dir = tool_run()
     release = args.input.resolve(strict=True)
     version = tomllib.loads((RUST / "Cargo.toml").read_text("utf-8"))["workspace"]["package"]["version"]
     name = args.name or default_name(version, args.icc)
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*", name):
         parser.error("expected one portable output name")
-    out = RUST / "dist" / name
+    out = package_directory(run_dir, args.keep_release) / name
     archive = out.parent / (name + ".zip")
     if any(p.exists() for p in [out, archive, Path(str(archive) + ".sha256")]):
         parser.error("destination exists; choose a fresh --name")
@@ -139,8 +160,8 @@ def main():
     if f'#define EXR_SDK_VERSION "{version}"' not in text:
         raise ValueError("Header version mismatch")
     abi = int(re.search(r"#define EXR_ABI_VERSION (\d+)u", text).group(1))
-    (RUST / "target").mkdir(exist_ok=True)
-    scratch = Path(tempfile.mkdtemp(prefix="sdk-test-", dir=RUST / "target"))
+    TARGET.mkdir(parents=True, exist_ok=True)
+    scratch = Path(temps.enter_context(tempfile.TemporaryDirectory(prefix="sdk-test-", dir=TARGET)))
     icc = check_icc(args.icc, binary, cli, scratch)
     sdk = scratch / "SDK stage"
     cmake = sdk / "lib/cmake/EXReader"
@@ -191,7 +212,7 @@ def main():
             bundle.write(file, file.relative_to(out.parent).as_posix())
     with Path(str(archive) + ".sha256").open("x", encoding="ascii", newline="\n") as digest:
         digest.write(f"{sha(archive)}  {archive.name}\n")
-    print(f"{archive.name} verified: {len(actual)} exports, C and C++ clients passed.")
+    print(f"{archive} verified: {len(actual)} exports, C and C++ clients passed.")
 
 
 if __name__ == "__main__":

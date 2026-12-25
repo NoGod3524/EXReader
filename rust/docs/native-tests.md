@@ -5,12 +5,12 @@
 repository's `tests/` directory. Run it manually from the repository root with
 64-bit Python 3.11 or later and an x64 MSVC developer shell. It needs the
 original headers, fixtures and Python drivers. A packaged SDK alone is
-insufficient. The manifest covers **245 scenarios in 164 C clients**.
+insufficient. The manifest covers **249 scenarios in 164 C clients**.
 A passing selection establishes the results of those scenarios on that build.
 It does not measure every format, binding, private implementation test or platform.
 
 请从仓库根目录在 x64 MSVC 开发者终端中手动执行，使用 64 位 Python 3.11 或更高版本。
-工具需要仓库原版头文件、样本和测试驱动。清单列出 164 个 C 客户端中的 245 个场景。
+工具需要仓库原版头文件、样本和测试驱动。清单列出 164 个 C 客户端中的 249 个场景。
 结果仅代表所选场景与被测 DLL，其他绑定、内部实现和平台需另行验证。
 
 ## Select clients · 选择场景
@@ -34,6 +34,41 @@ Use `--fixtures` for a separate complete copy of `tests/fixtures`.
 `--group` 可重复，接受源文件名去掉扩展名后的名称或完整场景名。重叠场景会去重。
 每个客户端只编译一次。可用 `--dll`、`--implib` 指定成对的 DLL 和导入库。
 工具检查导入记录，复制 DLL 到客户端目录运行。`--fixtures` 可指定完整样本副本。
+
+## Python interoperability checks · Python 互操作验证
+
+The manifest includes the repository's CMake Python interoperability scenarios:
+
+- `native-pdf-signature-verify` (under `test_pdf_ocg_sigs`): runs
+  `tests/test_pdf_signature_verify.py` against the compiled `test_pdf_ocg_sigs.exe`
+  probe, covering `exr_pdf_signature_verify` and `exr_pdf_signature_verify_ex`
+  with the checked-in fixtures in `tests/fixtures/`.
+- `native-hyphen-compound-oracle` (under `test_hyphen`): runs
+  `tools/check_hyphen_compound.py` with the staged x64 DLL as its sole argument.
+- `native-hyphen-replacement-oracle` and `native-hyphen-conditional-oracle`
+  (under `test_hyphen_replacements`): run `tools/check_hyphen_replacements.py`
+  and `tools/check_hyphen_conditional.py` with the staged x64 DLL as sole argument.
+
+These four checks require only the 64-bit Python 3.11+ interpreter (standard
+library only, invoked with `-B`) and repository files. They run their built-in
+independent oracles without external dictionaries, `Pyphen`, `libhyphen`, `perl`,
+third-party Python packages, or optional C test libraries (miniz, Expat, SQLite,
+LittleCMS). Run them individually, by parent client, or as part of the full
+249-scenario matrix:
+
+```powershell
+python -B $run --group native-pdf-signature-verify --group native-hyphen-compound-oracle --group native-hyphen-replacement-oracle --group native-hyphen-conditional-oracle
+python -B $run --group test_pdf_ocg_sigs --group test_hyphen --group test_hyphen_replacements
+```
+
+清单包含仓库 CMake 中的四项 Python 互操作场景：归属 `test_pdf_ocg_sigs` 的
+`native-pdf-signature-verify`（调用编译后的探针验证签名与信任链接口），归属
+`test_hyphen` 的 `native-hyphen-compound-oracle`，以及归属
+`test_hyphen_replacements` 的 `native-hyphen-replacement-oracle` 与
+`native-hyphen-conditional-oracle`（均仅传入被测 DLL，通过 `ctypes` 直接调用内置对比器）。
+这四项仅依赖 64 位 Python 3.11+ 标准库与仓库内置样本，无需外部词典、`Pyphen`、
+`libhyphen`、`perl`、第三方 Python 包或额外 C 测试依赖，可按场景名、父客户端或完整
+249 项清单运行。
 
 ## Full manifest · 完整清单
 
@@ -87,7 +122,7 @@ SQLite 也可使用配套的 `libsqlite3-sys` 内置源码头文件与构建生�
 
 The C reference and the Rust ABI both enable ICC by default. The runner still
 needs an explicit `--icc`, because its color clients require extra libraries.
-The option keeps the same 164 clients and 245 scenarios. It compiles nine color
+The option keeps the same 164 clients and 249 scenarios. It compiles nine color
 clients with `EXR_ENABLE_ICC=1`, matching the root `CMakeLists.txt`. They compute
 expected colors with a separate LittleCMS build, linked only into the test client.
 Selections without a color client run on either build without these options.
@@ -126,8 +161,12 @@ Run the tool checks with `python -B rust/packaging/test_tools.py`.
 
 ## Results · 结果
 
-The default output is a new directory under `rust/target/`. An explicit
-`--out` must name a new directory. Each build and scenario gets a separate
+By default the runner removes the temporary client tree on return and keeps
+`native-latest.json` under the target directory. A [supervised run](../../tools/exr-guard.md)
+keeps the JSON in its bounded receipt. An explicit `--out` must name a new
+directory. During agent runs it must be inside `EXR_RUN_DIR` and lasts only
+until the supervisor exits. Direct manual runs retain an explicit output.
+Each build and scenario gets a separate
 working directory, temporary directory and `run.log`. The fuzz driver uses
 private fixture copies. Conversion inputs are generated in the scenario's
 own directory by `tools/generate_conversion_corpus.py`.
@@ -139,7 +178,10 @@ or missing selected results. `--timeout` is in seconds per build, preparation
 or test command (default 300). Slow debug builds may require more time.
 Logs can contain local paths and test data. Keep them outside packages.
 
-默认输出目录在 `rust/target/` 下，显式 `--out` 必须指向新目录。每次编译和各场景均有
+默认在退出时清理临时目录，手动运行只在目标目录保留 `native-latest.json`。
+受管任务的报告由[统一入口](../../tools/exr-guard.md)收存。显式 `--out` 必须指向新目录。
+代理指定的输出目录必须在 `EXR_RUN_DIR` 内，任务结束时一并回收。手动指定的目录保留。
+每次编译和各场景均有
 独立的工作目录、临时目录与日志。模糊测试使用样本副本，转换语料单独生成。
 `report.json` 记录 DLL 和清单的 SHA-256、退出码、耗时与日志相对路径。
 遇到 `build_blocked` 请先检查 `builds`。失败、超时、漏测都会返回非零状态。
