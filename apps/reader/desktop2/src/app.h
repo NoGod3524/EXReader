@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "drawing.h"
+#include "opds_desktop.h"
 #include "library.h"
 #include "notes.h"
 #include "stats.h"
@@ -20,13 +21,13 @@ enum class Popup { None, More, Zoom, Keys, About, Properties, Password, External
                    EditNote, DeleteNote, ExportNotes,
                    ComicMenu,
                    Stats, ResetStats, ExportStats,
-                   Sync, SyncDisconnect,
+                   Sync, SyncDisconnect, Opds,
                    Speech, Enhance, Translate, TranslateConfirm };
 enum class Drag { None, Pan, Text, Rail, Horizontal, Sidebar, Recent, Artwork };
 enum class Edit { Page, Search, Password, LibSearch, MetaTitle, MetaAuthor, MetaSeries, MetaIndex, MetaTags,
                   CustomBg, CustomInk, NoteSearch, NoteText,
                   SyncPath, SyncUrl, SyncUser, SyncPass,
-                  TransUrl, TransKey };
+                  TransUrl, TransKey, OpdsUrl, OpdsUser, OpdsPass, OpdsQuery, Count };
 enum class Action {
     None,Home,Open,OpenComic,Guide,Close,SwitchTheme,Keys,More,About,Recent,Remove,Clear,SaveHistory,
     Sidebar,Prev,Next,Page,ZoomIn,ZoomOut,ZoomList,ZoomValue,FitWidth,FitPage,Rotate,
@@ -59,7 +60,8 @@ enum class Action {
     EnhanceAdaptive,EnhanceGray,EnhanceCleanup,
     TranslateOpen,TranslateModeSet,TranslateCapture,TranslateSourceSet,TranslateTargetSet,
     TranslateUrlInput,TranslateKeyInput,TranslateRevealKey,TranslateSave,TranslateOffline,
-    TranslateOnline,TranslateConfirmSend,TranslateCancel,TranslateCopy
+    TranslateOnline,TranslateConfirmSend,TranslateCancel,TranslateCopy,
+    OpdsOpen,OpdsLoad,OpdsStop,OpdsInput,OpdsPick,OpdsScroll,OpdsNext,OpdsBack,OpdsChange,OpdsSearch
 };
 struct Hit {
     Rect rect;
@@ -162,7 +164,16 @@ struct UndoPosition {
 
 class App {
     HWND hwnd=nullptr;
-    HWND edits[19]{};
+    HWND edits[int(Edit::Count)]{};
+    opds::Panel catalog;
+    unsigned opdsTestPort=0;
+    opds::Policy sourcePolicy()const{return {quietNative ? opdsTestPort : 0};}
+    void paintOpds();
+    void resetOpds(bool close);
+    bool handleOpds(Action a,int arg);
+    bool opdsKey(UINT vk,bool ctrl,bool shift,bool alt,int edit);
+    void collectOpds();
+    void checkOpds(const fs::path &out,const fs::path &fixtures,const std::function<void(bool,const string&)> &check);
     HFONT editFont=nullptr;
     HBRUSH editBrush=nullptr;
     bool testing=false,quietNative=false,savePending=false,libSavePending=false,noteSavePending=false,statsSavePending=false,suppressEdit=false;

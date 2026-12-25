@@ -67,7 +67,8 @@ void App::homeHeader(){
     navTab(L"统计",Icon::Stats,homeView==HomeView::Stats,Action::StatsOpen,L"阅读统计、日历与热力图  Ctrl + Shift + S");
     navTab(L"同步",Icon::Sync,popup==Popup::Sync || popup==Popup::SyncDisconnect,Action::SyncOpen,L"WebDAV / NAS 与跨设备同步  Ctrl + Shift + Y");
 
-    bool showKeys=W>=780;
+    navTab(L"书源",Icon::Globe,popup==Popup::Opds,Action::OpdsOpen,L"在线书源  Ctrl + Shift + B");
+    bool showKeys=W>=tabX+226;
     if(showKeys){
         Rect keys=box(W-218,15,102,36);
         if(highlight(keys))d.fill(keys,c.hover,7);

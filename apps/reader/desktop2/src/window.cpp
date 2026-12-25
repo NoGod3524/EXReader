@@ -55,13 +55,14 @@ void App::init(HWND w){
             else style|=ES_AUTOHSCROLL;
             if(i==0 || i==int(Edit::MetaIndex))style|=ES_NUMBER;
             if(i==0)style|=ES_CENTER;
-            if(i==2 || i==int(Edit::SyncPass) || i==int(Edit::TransKey))style|=ES_PASSWORD;
+            if(i==2 || i==int(Edit::SyncPass) || i==int(Edit::TransKey) || i==int(Edit::OpdsPass))style|=ES_PASSWORD;
             edits[i]=CreateWindowExW(0,L"EDIT",L"",style,0,0,0,0,w,HMENU(INT_PTR(editBase+i)),
                 GetModuleHandleW(nullptr),nullptr);
             if(!edits[i])throw std::runtime_error("edit creation");
             SetWindowSubclass(edits[i],editProcedure,UINT_PTR(i),DWORD_PTR(this));
             int limit=i==0?7:i==1?180:i==2?255:i==int(Edit::MetaIndex)?4:i==int(Edit::MetaTags)?512:
                       i==int(Edit::NoteText)?int(maxNoteTextChars):
+                      i==int(Edit::OpdsUrl)?4096:
                       (i==int(Edit::SyncPath)||i==int(Edit::SyncUrl)||i==int(Edit::TransUrl))?2048:256;
             SendMessageW(edits[i],EM_SETLIMITTEXT,limit,0);
             SendMessageW(edits[i],EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
@@ -80,6 +81,10 @@ void App::init(HWND w){
         SendMessageW(edits[int(Edit::SyncPass)],EM_SETCUEBANNER,TRUE,LPARAM(L"留空则保留已保存的密码"));
         SendMessageW(edits[int(Edit::TransUrl)],EM_SETCUEBANNER,TRUE,LPARAM(L"https://libretranslate.example.com 或 http://127.0.0.1:5000"));
         SendMessageW(edits[int(Edit::TransKey)],EM_SETCUEBANNER,TRUE,LPARAM(L"可选 API 密钥（保存于 Windows 凭据管理器）"));
+        SendMessageW(edits[int(Edit::OpdsUrl)],EM_SETCUEBANNER,TRUE,LPARAM(L"https://books.example.org/opds"));
+        SendMessageW(edits[int(Edit::OpdsUser)],EM_SETCUEBANNER,TRUE,LPARAM(L"公开目录可留空"));
+        SendMessageW(edits[int(Edit::OpdsPass)],EM_SETCUEBANNER,TRUE,LPARAM(L"仅本次使用"));
+        SendMessageW(edits[int(Edit::OpdsQuery)],EM_SETCUEBANNER,TRUE,LPARAM(L"按书名或作者筛选本页"));
         fontEdits();
         DragAcceptFiles(hwnd,TRUE);
         BOOL dark=settings.dark;
@@ -233,6 +238,7 @@ void App::notice(const wstring &text,unsigned ms){
     redraw();
 }
 void App::setPopup(Popup which){
+    if(popup==Popup::Opds && which!=Popup::Opds)resetOpds(true);
     if(popup==Popup::CoverEditor && which!=Popup::CoverEditor)coverDraft={};
     if(popup==Popup::Password && which!=Popup::Password){setEntry(Edit::Password,L"");reveal=false;}
     if(popup==Popup::Sync && which!=Popup::Sync && which!=Popup::SyncDisconnect){
@@ -345,6 +351,11 @@ void App::syncEdits(){
     bool showTrans=(popup==Popup::Translate && translateMode==1 && !translateBusy);
     arrange(int(Edit::TransUrl),transUrlEdit,showTrans);
     arrange(int(Edit::TransKey),transKeyEdit,showTrans);
+    bool source=popup==Popup::Opds && !catalog.worker.busy();
+    arrange(int(Edit::OpdsUrl),catalog.urlBox,source && catalog.page.url.empty());
+    arrange(int(Edit::OpdsUser),catalog.userBox,source && catalog.page.url.empty());
+    arrange(int(Edit::OpdsPass),catalog.passwordBox,source && catalog.page.url.empty());
+    arrange(int(Edit::OpdsQuery),catalog.queryBox,source && !catalog.page.url.empty());
     if(focusRequested && editSelection>=0 && IsWindowVisible(edits[editSelection])){
         focusRequested=false;auto w=edits[editSelection];
         SetFocus(w);
@@ -356,6 +367,17 @@ void App::syncEdits(){
 }
 void App::editChanged(int index){
     if(suppressEdit)return;
+    if(popup==Popup::Opds){
+        if(index==int(Edit::OpdsUrl) || index==int(Edit::OpdsUser)){
+            setEntry(Edit::OpdsPass,L"");
+            SendMessageW(edits[int(Edit::OpdsPass)],EM_EMPTYUNDOBUFFER,0,0);
+        }
+        if(index==int(Edit::OpdsQuery)){
+            catalog.filter=folded(trimSpace(getEntry(Edit::OpdsQuery)));
+            catalog.offset=0;catalog.selected=-1;
+            redraw();
+        }
+    }
     if(index==1 && tab==Tab::Search){
         KillTimer(hwnd,4);SetTimer(hwnd,4,165,nullptr);
     }
@@ -459,6 +481,7 @@ void App::doAction(Action a,int arg){
     if(handleNoteAction(a,arg)){redraw();return;}
     if(handleComicAction(a,arg)){redraw();return;}
     if(handleStatsAction(a,arg)){redraw();return;}
+    if(handleOpds(a,arg)){redraw();return;}
     if(handleSyncAction(a,arg)){redraw();return;}
     if(handleMediaAction(a,arg)){redraw();return;}
     switch(a){
@@ -584,6 +607,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
             if(statsKey(vk,ctrl,shift,alt,edit))return true;
             return true;
         }
+        if(popup==Popup::Opds)return opdsKey(vk,ctrl,shift,alt,edit);
         if(popup==Popup::Sync || popup==Popup::SyncDisconnect){
             if(syncKey(vk,ctrl,shift,alt,edit))return true;
             if(popup==Popup::Sync && (edit>=int(Edit::SyncPath) && edit<=int(Edit::SyncPass)))return false;
@@ -634,6 +658,7 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
         if(!menu(popup))return true;
         setPopup(Popup::None);
     }
+    if(!doc && ctrl && shift && vk=='B'){doAction(Action::OpdsOpen);return true;}
     if(edit==int(Edit::LibSearch))return libraryKey(vk,ctrl,shift,alt,edit);
     if(edit==int(Edit::NoteSearch))return noteKey(vk,ctrl,shift,alt,edit);
     if(edit==int(Edit::CustomBg) || edit==int(Edit::CustomInk)){
@@ -702,6 +727,9 @@ bool App::key(UINT vk,bool ctrl,bool shift,bool alt,int edit){
 }
 void App::wheel(float n,bool horizontal){
     tipReady=false;
+    if(popup==Popup::Opds && popupRect.has(mouse)){
+        doAction(Action::OpdsScroll,n>0?-3:3);return;
+    }
     if(popup==Popup::CoverEditor && coverDraft.preview.has(mouse)){
         doAction(Action::CoverZoom,n>0?5:-5);return;
     }
@@ -892,6 +920,7 @@ LRESULT App::handle(UINT msg,WPARAM wp,LPARAM lp){
     }
     case ReadyMessage:if(worker)collect();return 0;
     case LibraryMessage:if(libWorker)collectLibrary();return 0;
+    case opds::readyMessage:collectOpds();return 0;
     case SyncMessage:if(syncWorker)collectSync();return 0;
     case SpeechMessage:collectSpeech();return 0;
     case TranslateNotifyMessage:collectTranslate();return 0;

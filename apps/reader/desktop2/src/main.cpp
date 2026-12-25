@@ -332,6 +332,14 @@ int App::selfTest(const fs::path &out,const vector<fs::path> &inputs,bool makeIc
             nativeStats.quietNative=true;
             nativeStats.checkNativeStats(out,check);
         }
+        opds::check(out,fixtures,check);
+        {
+            App source(out/L"opds-ui-state",true);
+            source.checkOpds(out,fixtures,check);
+            App nativeSource(out/L"opds-native-state");
+            nativeSource.quietNative=true;
+            nativeSource.checkOpds(out,fixtures,check);
+        }
         checkSync(out,fixtures,log,check);
         {
             App nativeSync(out/L"native-sync-state");

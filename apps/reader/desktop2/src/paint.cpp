@@ -766,6 +766,7 @@ void App::paintPopup(){
     if(popup==Popup::Stats){paintStatsPopup();return;}
     if(popup==Popup::ResetStats){paintStatsResetPopup();return;}
     if(popup==Popup::ExportStats){paintStatsExportPopup();return;}
+    if(popup==Popup::Opds){paintOpds();return;}
     if(popup==Popup::Sync){paintSyncPopup();return;}
     if(popup==Popup::SyncDisconnect){paintSyncDisconnectPopup();return;}
     if(popup==Popup::Speech){paintSpeechPopup();return;}
@@ -812,6 +813,7 @@ void App::paintPopup(){
             }else{
                 choices.push_back({Icon::Open,L"导入文件到书库",L"Ctrl + I",Action::ImportFiles});
                 choices.push_back({Icon::PlusFolder,L"导入文件夹到书库",L"",Action::ImportFolder});
+                choices.push_back({Icon::Globe,L"在线书源",L"Ctrl + Shift + B",Action::OpdsOpen});
             }
             choices.push_back({Icon::Stats,L"阅读统计与热力图",L"Ctrl + Shift + S",Action::StatsOpen});
             choices.push_back({Icon::Sync,L"云同步 / NAS…",L"Ctrl + Shift + Y",Action::SyncOpen});
