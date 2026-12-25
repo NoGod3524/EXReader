@@ -1,7 +1,7 @@
 # PDF Rendering Comparison
 
 [compare_pdf.py](../crates/exreader-abi/tools/compare_pdf.py) compares
-first-page PDF rendering between two EXReader native libraries implementing the
+PDF rendering between two EXReader native libraries implementing the
 public C ABI (`exr_fixed_*`). It uses only the Python standard library, checks
 `exr_abi_version()` against [version.h](../../include/exr/version.h), and reuses
 the public `ctypes` definitions from [native.py](../../showcase/native.py).
@@ -23,6 +23,9 @@ python -B $tool --reference $ref --candidate $cand --extent 192 --prefix pdf-col
 # Compare all repository PDF fixtures at extent 192 or 1024
 python -B $tool --reference $ref --candidate $cand --extent 192 --output "$out\full-192.json"
 python -B $tool --reference $ref --candidate $cand --extent 1024 --output "$out\full-1024.json"
+
+# Extend the comparison to all pages with a separate baseline
+python -B $tool --reference $ref --candidate $cand --extent 1024 --all-pages --output "$out\pages-1024.json"
 
 # Check for regressions against a previously saved report
 python -B $tool --reference $ref --candidate $cand --extent 192 --baseline "$out\full-192.json" --output "$out\check-192.json"
@@ -64,16 +67,26 @@ Fixtures default to the 1,058 PDFs under `tests/fixtures/`, discovered via
 filesystem walk fallback when Git metadata is absent (such as in a release
 source tarball).
 
-For each fixture, both libraries are called in separate worker processes:
+By default the tool compares the first page of each fixture. With `--all-pages`,
+the coordinator schedules the remaining pages using the page count returned
+by the reference library (up to 10,000 per document). If the reference cannot
+report page geometry, the initial request still counts as one case. Each
+request opens the input afresh. The first case keeps the original path, and
+later cases have one-based suffixes such as `deck.pdf#2`. The report includes
+`page_scope: "all"` and `summary.input_files` in this mode. All other totals
+including `total_fixtures` count cases. Baselines must use the same scope.
+Reports without a scope field are first-page reports.
+
+For each page request, both libraries are called in separate worker processes:
 
 1. `exr_fixed_open_memory(EXR_PDF, data, size, NULL, ...)` with default options
    (no host fallback fonts), checking handle and `exr_error.code` contracts.
-2. `exr_fixed_pages` for page count and page `0` geometry (`bounds[4]`,
+2. `exr_fixed_pages` for page count and requested page geometry (`bounds[4]`,
    `unit_scale`, `rotation`, `y_down`).
 3. Page scale computed from reference geometry as
    `min(1.0, extent / (max(x1 - x0, y1 - y0) * unit_scale))` (`extent` in
    `8..4096`), then passed to the candidate when available.
-4. `exr_fixed_render(doc, 0, scale, NULL, ...)`, validating RGBA output
+4. `exr_fixed_render(doc, index, scale, NULL, ...)`, validating RGBA output
    invariants (`channels == 4`, `stride >= width * 4`, bounded pixel count),
    packing rows using `stride`, and freeing both `exr_bitmap` and
    `exr_fixed_document`.
@@ -81,7 +94,7 @@ For each fixture, both libraries are called in separate worker processes:
 
 ## Interpreting Results
 
-Each fixture receives one classification in `cases` (and non-exact,
+Each request receives one classification in `cases` (and non-exact,
 non-agreed-error entries appear in `differences`):
 
 | Classification | Meaning |
@@ -89,7 +102,7 @@ non-agreed-error entries appear in `differences`):
 | `exact` | Both rendered with matching geometry, dimensions, and RGBA bytes. |
 | `pixel_diff` | Both rendered with matching geometry and dimensions, with RGBA differences recorded in `metrics`. |
 | `agreed_non_renderable` | Both failed at the same stage with the same `exr_status` code and matching geometry. |
-| `geometry_mismatch` | Page count or page `0` geometry differed (pixel `metrics` are still attached when both rendered at matching dimensions). |
+| `geometry_mismatch` | Page count or requested page geometry differed (pixel `metrics` are still attached when both rendered at matching dimensions). |
 | `size_mismatch` | Both rendered, but output bitmap dimensions differed. |
 | `status_mismatch` | Reference and candidate disagreed on stage or `exr_status`. |
 | `failure` | Worker timeout, crash, protocol error, or ABI contract violation. |
@@ -122,16 +135,15 @@ Exit codes:
   separate worker subprocesses (`os.add_dll_directory` + `ctypes.CDLL` on
   Windows), so identical DLL basenames in separate directories do not collide.
 - **Resource bounds and recovery**: Workers recycle every `--batch-size`
-  fixtures (default `64`), enforce per-fixture `--timeout` (default `30s`), and
+  requests (default `64`), enforce per-request `--timeout` (default `30s`), and
   apply `--memory-limit-mb` (default `768` MiB via Win32 Job Objects on Windows,
   best-effort `RLIMIT_AS` on POSIX). On a mid-batch crash or timeout, the
-  coordinator retries that fixture alone in a fresh worker and continues the
-  remaining fixtures.
+  coordinator retries that request alone in a fresh worker and continues the
+  remaining requests.
 - **Report hygiene**: Reports omit host paths, library paths, and raw native
   diagnostic strings. Temporary worker directories are removed after each batch.
-- **Scope limits**: Only page `0` via `exr_fixed_render` with `options = NULL`
-  and no host fallback fonts is tested. Multi-page rendering, tiles, custom
+- **Scope limits**: Comparisons use `exr_fixed_render` with `options = NULL`
+  and no host fallback fonts. Tile rendering, custom
   budgets (`exr_fixed_render_ex`), passwords, streaming opens, text extraction,
   search, annotations, OCG layers, and signatures are outside this tool's scope.
-  Agreement here reflects first-page raster output on the selected fixtures
-  only.
+  Agreement here covers raster output on the selected pages and scales.

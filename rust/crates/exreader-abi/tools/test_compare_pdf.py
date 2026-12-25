@@ -248,6 +248,31 @@ class RgbaMetricsTests(unittest.TestCase):
         self.assertEqual(leaked.freed_bitmaps, 1)
         self.assertEqual(leaked.freed_docs, 1)
 
+    def test_render_uses_requested_page_geometry_and_bounds(self):
+        sdk = _SyntheticSDK(rgba_rows=bytes(4), width=1, height=1)
+        pages = (compare_pdf.Page * 2)()
+        for i, width in enumerate([80, 384]):
+            pages[i].geometry.bounds = (c.c_double * 4)(0., 0., width, 10.)
+            pages[i].geometry.unit_scale = 1.
+
+        def page_array(_doc, count):
+            count._obj.value = len(pages)
+            return pages
+
+        sdk.exr_fixed_pages = page_array
+        sdk.exr_fixed_render = mock.Mock(wraps=sdk.exr_fixed_render)
+        result, data = compare_pdf.render_page(sdk, b"%PDF", 192, None, 1024, 1)
+        self.assertEqual(result["geometry"]["page_count"], 2)
+        self.assertEqual(result["scale"], 0.5)
+        self.assertEqual(sdk.exr_fixed_render.call_args.args[1:3], (1, 0.5))
+        self.assertEqual(data, bytes(4))
+        beyond, data = compare_pdf.render_page(sdk, b"%PDF", 192, None, 1024, 2)
+        self.assertEqual((beyond["stage"], data), ("pages", b""))
+        with self.assertRaises(ValueError):
+            compare_pdf.render_page(sdk, b"%PDF", 192, None, 1024, -1)
+        self.assertEqual(sdk.exr_fixed_render.call_count, 1)
+        self.assertEqual((sdk.freed_docs, sdk.freed_bitmaps), (2, 1))
+
 
 class ScaleAndClassificationTests(unittest.TestCase):
     def test_compute_scale_formula_and_clamping(self):
@@ -635,6 +660,54 @@ class StrictModeAndBatchFallbackTests(unittest.TestCase):
         self.assertEqual(new_report["regression_check"]["regressions"][0]["fixture"], "2.pdf")
         self.assertEqual(new_report["regression_check"]["regressions"][0]["reason"], "new_fixture_mismatch")
 
+    def test_all_pages_uses_reference_counts_and_retries_the_failing_page(self):
+        attempts = []
+        clients = []
+
+        class Worker:
+            def __init__(self, label, *_args):
+                self.label = label
+                self.info = {"version": "test", "abi_version": 1}
+                self.calls = 0
+                self.closed = False
+                clients.append(self)
+
+            def request(self, name, scale, _timeout, page_index=0):
+                self.calls += 1
+                key = (self.label, name, page_index, scale)
+                attempts.append(key)
+                if name == "3.pdf":
+                    return {"stage": "open", "open_status": 5}, b""
+                count = 3 if name == "1.pdf" else 1
+                if self.label == "candidate" and page_index == 1 and attempts.count(key) == 1:
+                    return {"stage": "worker_crash", "error": "crash"}, b""
+                source_scale = 1. / (page_index + 1)
+                meta = {
+                    "stage": "rendered", "geometry": _sample_geometry(pages=count),
+                    "open_status": 0, "render_status": 0, "size": [1, 1], "scale": source_scale,
+                }
+                return meta, bytes([int(self.label == "candidate" and page_index == 2), 0, 0, 255])
+
+            def close(self):
+                self.closed = True
+
+        report = compare_pdf.run_comparison(
+            self.fake_ref, self.fake_cand, fixtures_root=self.root, all_pages=True,
+            batch_size=2, scratch_root=self.root, worker_factory=Worker,
+        )
+        self.assertEqual(attempts.count(("candidate", "1.pdf", 1, 0.5)), 2)
+        self.assertIn(("candidate", "1.pdf", 2, 1. / 3), attempts)
+        self.assertTrue(all(w.closed and w.calls <= 2 for w in clients))
+        self.assertEqual(list(report["cases"]), ["1.pdf", "1.pdf#2", "1.pdf#3", "2.pdf", "3.pdf"])
+        self.assertEqual(report["summary"]["input_files"], 3)
+        self.assertEqual(report["summary"]["exact"], 3)
+        self.assertEqual(report["summary"]["agreed_non_renderable"], 1)
+        self.assertEqual(report["cases"]["1.pdf#3"]["classification"], "pixel_diff")
+        self.assertEqual(compare_pdf.compute_exit_code(report, strict=True), 1)
+        self.assertEqual(compare_pdf.compare_with_baseline(report, report)["regression_count"], 0)
+        with self.assertRaisesRegex(ValueError, "page scope"):
+            compare_pdf.compare_with_baseline(report, dict(report, page_scope="first"))
+
     def test_batch_crash_triggers_isolated_retry_and_continues(self):
         geom = _sample_geometry(10.0, 10.0)
         rgba = bytes([255, 255, 255, 255] * 4)
@@ -766,6 +839,18 @@ class NativeIntegrationTests(unittest.TestCase):
             encoding="utf-8",
         )
         return manifest
+
+    def test_complete_multiframe_pdf_in_separate_worker_batches(self):
+        manifest = self.work / "multiple.txt"
+        manifest.write_text("pdf-hybrid-real/pptx-20.pdf\n", encoding="utf-8")
+        report = compare_pdf.run_comparison(
+            self.cand_dll, self.cand_dll, manifest=manifest, scratch_root=self.work,
+            extent=96, batch_size=7, all_pages=True,
+        )
+        self.assertEqual(report["summary"]["input_files"], 1)
+        self.assertEqual(report["summary"]["exact"], 20)
+        self.assertIn("pdf-hybrid-real/pptx-20.pdf#20", report["cases"])
+        self.assertEqual(compare_pdf.compute_exit_code(report, strict=True), 0)
 
     def test_matching_dll_basenames_match_distinct_basenames(self):
         # Compare reference vs candidate under distinct DLL basenames against the

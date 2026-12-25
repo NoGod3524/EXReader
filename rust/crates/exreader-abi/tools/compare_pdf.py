@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-"""Black-box first-page PDF rendering comparison between two trusted SDK DLLs."""
+"""Compare first pages or complete PDFs between two trusted SDK DLLs."""
 
 import argparse
-from collections import Counter
+from collections import Counter, deque
 import ctypes as c
 import json
 import math
@@ -39,6 +39,7 @@ MAX_MEMORY_LIMIT_MB = 8192
 MAX_PDF_BYTES = 16 * 1024 * 1024
 MAX_PIXELS_HARD = 16 * 1024 * 1024
 MAX_META_BYTES = 256 * 1024
+MAX_DOCUMENT_PAGES = 10_000  # Same bound as the PDF reader.
 
 FRAME_REQ = struct.Struct(">I")
 FRAME_RESP = struct.Struct(">II")
@@ -466,7 +467,13 @@ def _stage_result(
 
 
 def render_first_page(sdk, data, extent, requested_scale, max_pixels):
-    """Open PDF from memory without host fonts and render page 0."""
+    """Compatibility entry point for callers comparing page zero."""
+    return render_page(sdk, data, extent, requested_scale, max_pixels, 0)
+
+
+def render_page(sdk, data, extent, requested_scale, max_pixels, page_index):
+    """Open one immutable input and render a zero-based page without host fonts."""
+    require(type(page_index) is int and 0 <= page_index < MAX_DOCUMENT_PAGES, "Invalid page index")
     lib = sdk.lib
     err = Error()
     doc = c.c_void_p(1)
@@ -497,12 +504,18 @@ def render_first_page(sdk, data, extent, requested_scale, max_pixels):
         count = c.c_size_t(0)
         pages = lib.exr_fixed_pages(doc, c.byref(count))
         page_count = int(count.value)
-        if page_count == 0:
+        if page_count > MAX_DOCUMENT_PAGES:
+            return (
+                _stage_result("abi_violation", open_status=EXR_OK,
+                              error="Page count exceeds reader limit"),
+                b"",
+            )
+        if page_index >= page_count:
             return (
                 _stage_result(
                     "pages",
                     open_status=EXR_OK,
-                    geometry={"page_count": 0},
+                    geometry={"page_count": page_count},
                     scale=requested_scale,
                 ),
                 b"",
@@ -519,7 +532,7 @@ def render_first_page(sdk, data, extent, requested_scale, max_pixels):
                 b"",
             )
 
-        g = pages[0].geometry
+        g = pages[page_index].geometry
         raw_bounds = [float(g.bounds[i]) for i in range(4)]
         raw_unit = float(g.unit_scale)
         finite_geom = all(math.isfinite(v) for v in (*raw_bounds, raw_unit))
@@ -552,7 +565,7 @@ def render_first_page(sdk, data, extent, requested_scale, max_pixels):
         render_err = Error()
         rc = int(
             lib.exr_fixed_render(
-                doc, 0, float(scale), None, c.byref(bitmap), c.byref(render_err)
+                doc, page_index, float(scale), None, c.byref(bitmap), c.byref(render_err)
             )
         )
         try:
@@ -721,7 +734,9 @@ def _worker_main(dll_path, fixtures_root, extent, memory_limit_mb):
                 )
                 continue
             data = detail.read_bytes()
-            meta, rgba = render_first_page(sdk, data, extent, requested_scale, max_pixels)
+            meta, rgba = render_page(
+                sdk, data, extent, requested_scale, max_pixels, req.get("page", 0)
+            )
             _write_frame_resp(proto_out, meta, rgba)
     except Exception as exc:
         try:
@@ -835,10 +850,12 @@ class WorkerClient:
             )
         return {"version": meta.get("version", ""), "abi_version": meta.get("abi_version")}
 
-    def request(self, name, scale, timeout):
+    def request(self, name, scale, timeout, page_index=0):
         if not self.alive:
             return {"stage": "worker_error", "error": "worker is not running"}, b""
-        payload = json.dumps({"name": name, "scale": scale}, allow_nan=False).encode("utf-8")
+        payload = json.dumps(
+            {"name": name, "scale": scale, "page": page_index}, allow_nan=False
+        ).encode("utf-8")
         try:
             self.proc.stdin.write(FRAME_REQ.pack(len(payload)))
             self.proc.stdin.write(payload)
@@ -1133,6 +1150,8 @@ def compare_with_baseline(report, baseline, strict=False):
         baseline.get("extent") == report["extent"],
         f"Baseline extent ({baseline.get('extent')}) does not match current extent ({report['extent']})",
     )
+    require(baseline.get("page_scope", "first") == report.get("page_scope", "first"),
+            "Baseline page scope does not match this run")
     base_cases = baseline.get("cases")
     require(isinstance(base_cases, dict), "Baseline report is missing 'cases' map")
 
@@ -1301,9 +1320,11 @@ def _call_with_fallback(
     scale,
     timeout,
     idx_in_batch,
+    page_index=0,
 ):
-    """Send one request to worker; if a batched worker crashes or times out, retry isolated."""
-    res, rgba = worker.request(name, scale, timeout)
+    """Retry a failed batched request with the same page in an isolated worker."""
+    args = (name, scale, timeout) if not page_index else (name, scale, timeout, page_index)
+    res, rgba = worker.request(*args)
     stage = res.get("stage")
     if stage not in ("worker_timeout", "worker_crash", "worker_error"):
         return worker, res, rgba
@@ -1313,7 +1334,7 @@ def _call_with_fallback(
     if idx_in_batch > 0:
         solo = make_worker()
         try:
-            retry_res, retry_rgba = solo.request(name, scale, timeout)
+            retry_res, retry_rgba = solo.request(*args)
             retry_res["retried_isolated"] = True
             return None, retry_res, retry_rgba
         finally:
@@ -1334,6 +1355,7 @@ def run_comparison(
     memory_limit_mb=DEFAULT_MEMORY_LIMIT_MB,
     scratch_root=None,
     worker_factory=None,
+    all_pages=False,
 ):
     if worker_factory is None:
         worker_factory = WorkerClient
@@ -1411,8 +1433,11 @@ def run_comparison(
             finally:
                 w.close()
 
-    for start in range(0, len(runnable), batch_size):
-        batch = runnable[start : start + batch_size]
+    # Discover subsequent pages from the reference only. Keep the batch
+    # limit in requests, even when a single file spans many worker lifetimes.
+    queue_pages = deque((name, 0) for name in runnable)
+    lengths = {}
+    while queue_pages:
         ref_worker = make_ref()
         cand_worker = make_cand()
         ref_info.update(ref_worker.info)
@@ -1420,7 +1445,10 @@ def run_comparison(
         ref_batch_idx = 0
         cand_batch_idx = 0
         try:
-            for name in batch:
+            for _ in range(batch_size):
+                if not queue_pages:
+                    break
+                name, page_index = queue_pages.popleft()
                 if ref_worker is None:
                     ref_worker = make_ref()
                     ref_batch_idx = 0
@@ -1429,20 +1457,27 @@ def run_comparison(
                     cand_batch_idx = 0
 
                 ref_worker, ref_res, ref_rgba = _call_with_fallback(
-                    ref_worker, make_ref, name, None, timeout, ref_batch_idx
+                    ref_worker, make_ref, name, None, timeout, ref_batch_idx, page_index
                 )
                 ref_batch_idx = 0 if ref_worker is None else ref_batch_idx + 1
 
                 ref_scale = ref_res.get("scale")
                 cand_worker, cand_res, cand_rgba = _call_with_fallback(
-                    cand_worker, make_cand, name, ref_scale, timeout, cand_batch_idx
+                    cand_worker, make_cand, name, ref_scale, timeout, cand_batch_idx, page_index
                 )
                 cand_batch_idx = 0 if cand_worker is None else cand_batch_idx + 1
 
                 ref_outcomes[outcome_key(ref_res)] += 1
                 cand_outcomes[outcome_key(cand_res)] += 1
-                records_by_name[name] = compare_outcomes(
-                    name, ref_res, ref_rgba, cand_res, cand_rgba
+                if all_pages and page_index == 0:
+                    count = (ref_res.get("geometry") or {}).get("page_count", 0)
+                    require(type(count) is int and 0 <= count <= MAX_DOCUMENT_PAGES,
+                            "Invalid reference page count")
+                    lengths[name] = max(1, count)
+                    queue_pages.extendleft((name, i) for i in range(count - 1, 0, -1))
+                key = _case_name(name, page_index)
+                records_by_name[key] = compare_outcomes(
+                    key, ref_res, ref_rgba, cand_res, cand_rgba
                 )
         finally:
             if ref_worker is not None:
@@ -1450,8 +1485,11 @@ def run_comparison(
             if cand_worker is not None:
                 cand_worker.close()
 
-    ordered_records = [records_by_name[name] for name in names]
-    return build_report(
+    ordered_records = [
+        records_by_name[_case_name(name, i)]
+        for name in names for i in range(lengths.get(name, 1))
+    ]
+    report = build_report(
         ordered_records,
         ref_outcomes,
         cand_outcomes,
@@ -1461,6 +1499,15 @@ def run_comparison(
         ref_info=ref_info,
         cand_info=cand_info,
     )
+    if all_pages:
+        report["page_scope"] = "all"
+        report["summary"]["input_files"] = len(names)
+    return report
+
+
+def _case_name(name, index):
+    """Preserve the file key on the first page. Later pages use one-based numbers."""
+    return name if index == 0 else f"{name}#{index + 1}"
 
 
 def format_summary_line(report):
@@ -1517,6 +1564,10 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, required=True, help="Reference native DLL")
     parser.add_argument("--candidate", type=Path, required=True, help="Candidate native DLL")
+    parser.add_argument(
+        "--all-pages", action="store_true",
+        help="Compare every reference page. Report later pages with one-based #N suffixes.",
+    )
     parser.add_argument(
         "--extent",
         type=int,
@@ -1612,6 +1663,7 @@ def main(argv=None):
         timeout=args.timeout,
         memory_limit_mb=args.memory_limit_mb,
         scratch_root=args.scratch_dir,
+        all_pages=args.all_pages,
     )
     if baseline_data is not None:
         report["regression_check"] = compare_with_baseline(
