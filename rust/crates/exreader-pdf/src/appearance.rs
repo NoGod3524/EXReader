@@ -4,6 +4,7 @@
 //! the raster and drawing interpreters. Only a private, disposable revision
 //! ever contains synthesized form streams.
 
+mod shape;
 mod synth;
 mod text;
 mod visibility;

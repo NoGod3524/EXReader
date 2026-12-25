@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 //! Text, default-appearance (`/DA`), inherited `/DR` font selection and
-//! outline rendering for synthesized annotation and widget appearances.
+//! shaped outline rendering for synthesized annotation and widget appearances.
 
 use std::fmt::Write as _;
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,13 +15,13 @@ use hayro_syntax::content::UntypedIter;
 use hayro_syntax::object::Object;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
-use skrifa::raw::TableProvider as _;
-use skrifa::{FontRef, GlyphId, MetadataProvider};
+use skrifa::{FontRef, MetadataProvider};
 
 use crate::edit::{
     EditDocument as Doc, PdfDict as Dict, PdfValue as Value, format_pdf_real as real,
 };
 
+use super::shape::{ShapedGlyph, shape_run};
 use super::synth::Color;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,6 +37,13 @@ const HELVETICA_WIDTHS: [u16; 95] = [
     222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
 ];
 
+#[derive(Clone, Copy)]
+pub(super) struct TextLayout {
+    pub(super) border_width: f64,
+    pub(super) bevel: bool,
+    pub(super) is_stamp: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct DefaultAppearance {
     pub(super) font_name: Vec<u8>,
@@ -46,68 +53,84 @@ pub(super) struct DefaultAppearance {
 
 impl Default for DefaultAppearance {
     fn default() -> Self {
+        Self::with_size(0.0)
+    }
+}
+
+impl DefaultAppearance {
+    pub(super) fn with_size(font_size: f64) -> Self {
         Self {
             font_name: b"Helv".to_vec(),
-            font_size: 0.0,
+            font_size,
             color: Color::Gray(0.0),
         }
     }
 }
 
 /// Parse `/DA` default appearance content instructions (font, size, fill color).
-pub(super) fn parse_da(bytes: &[u8]) -> DefaultAppearance {
-    let mut out = DefaultAppearance::default();
+pub(super) fn parse_da(bytes: &[u8]) -> Result<DefaultAppearance> {
+    parse_da_with_default(bytes, 0.0)
+}
+
+/// Parse `/DA` starting from `default_size` when no `Tf` operator appears.
+pub(super) fn parse_da_with_default(bytes: &[u8], default_size: f64) -> Result<DefaultAppearance> {
+    if bytes.len() > 65_536 {
+        return Err(Error::limit("PDF default appearance exceeds 64 KiB"));
+    }
+    let mut out = DefaultAppearance::with_size(default_size);
     let mut iter = UntypedIter::new(bytes);
     while let Some(op) = iter.next() {
-        let mut args = op.operands();
+        let args: Vec<_> = op.operands().collect();
         match &**op.operator {
-            b"Tf" => {
-                if let (Some(Object::Name(name)), Some(Object::Number(sz))) =
-                    (args.next(), args.next())
-                {
-                    out.font_name = name.as_ref().to_vec();
+            b"Tf" if args.len() == 2 => {
+                if let (Object::Name(name), Object::Number(sz)) = (args[0], args[1]) {
                     let sz = sz.as_f64();
-                    if sz.is_finite() && sz >= 0.0 {
-                        out.font_size = sz.min(1000.0);
+                    if !sz.is_finite() || sz.abs() > 1e7 {
+                        return Err(Error::limit("PDF annotation style operand exceeds budget"));
                     }
+                    out.font_name = name.as_ref().to_vec();
+                    out.font_size = sz.abs();
                 }
             }
-            b"g" => {
-                if let Some(Object::Number(g)) = args.next() {
+            b"g" if args.len() == 1 => {
+                if let Object::Number(g) = args[0] {
                     let v = g.as_f64();
-                    if v.is_finite() {
-                        out.color = Color::Gray(v.clamp(0.0, 1.0));
+                    if !v.is_finite() || v.abs() > 1e7 {
+                        return Err(Error::limit("PDF annotation style operand exceeds budget"));
                     }
+                    out.color = Color::Gray(v.clamp(0.0, 1.0));
                 }
             }
-            b"rg" => {
-                if let (Some(Object::Number(r)), Some(Object::Number(g)), Some(Object::Number(b))) =
-                    (args.next(), args.next(), args.next())
+            b"rg" if args.len() == 3 => {
+                if let (Object::Number(r), Object::Number(g), Object::Number(b)) =
+                    (args[0], args[1], args[2])
                 {
                     let vals = [r.as_f64(), g.as_f64(), b.as_f64()];
-                    if vals.iter().all(|v| v.is_finite()) {
-                        out.color = Color::Rgb(vals.map(|v| v.clamp(0.0, 1.0)));
+                    if vals.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+                        return Err(Error::limit("PDF annotation style operand exceeds budget"));
                     }
+                    out.color = Color::Rgb(vals.map(|v| v.clamp(0.0, 1.0)));
                 }
             }
-            b"k" => {
+            b"k" if args.len() == 4 => {
                 if let (
-                    Some(Object::Number(c)),
-                    Some(Object::Number(m)),
-                    Some(Object::Number(y)),
-                    Some(Object::Number(k)),
-                ) = (args.next(), args.next(), args.next(), args.next())
+                    Object::Number(c),
+                    Object::Number(m),
+                    Object::Number(y),
+                    Object::Number(k),
+                ) = (args[0], args[1], args[2], args[3])
                 {
                     let vals = [c.as_f64(), m.as_f64(), y.as_f64(), k.as_f64()];
-                    if vals.iter().all(|v| v.is_finite()) {
-                        out.color = Color::Cmyk(vals.map(|v| v.clamp(0.0, 1.0)));
+                    if vals.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+                        return Err(Error::limit("PDF annotation style operand exceeds budget"));
                     }
+                    out.color = Color::Cmyk(vals.map(|v| v.clamp(0.0, 1.0)));
                 }
             }
             _ => {}
         }
     }
-    out
+    Ok(out)
 }
 
 /// Look up a named `/Font` resource along the inheritance chain:
@@ -196,11 +219,21 @@ impl OutlineFace {
         };
         FontRef::from_index(bytes, self.index).ok()
     }
+
+    fn covers(&self, text: &str) -> bool {
+        let Some(fref) = self.font_ref() else {
+            return false;
+        };
+        let cmap = fref.charmap();
+        text.chars()
+            .filter(|&ch| (ch as u32) >= 32)
+            .all(|ch| cmap.map(ch).is_some_and(|gid| gid.to_u32() != 0))
+    }
 }
 
 pub(super) struct TextPainter {
-    faces: Vec<OutlineFace>,
-    allow_fallback: bool,
+    host: Option<OutlineFace>,
+    fallback: Option<OutlineFace>,
     segments: usize,
 }
 
@@ -210,154 +243,292 @@ fn native_fallback_bytes() -> &'static [u8] {
     BYTES.get_or_init(|| EMBEDDED_FONT)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn is_builtin_standard_helvetica(data: &[u8]) -> bool {
+    static BUILTIN_REF: OnceLock<Option<(usize, usize)>> = OnceLock::new();
+    let builtin = *BUILTIN_REF.get_or_init(|| {
+        let defaults = InterpreterSettings::default();
+        let (bytes, _) = (defaults.font_resolver)(&FontQuery::Standard(StandardFont::Helvetica))?;
+        let slice = bytes.as_ref().as_ref();
+        Some((slice.as_ptr() as usize, slice.len()))
+    });
+    builtin == Some((data.as_ptr() as usize, data.len()))
+}
+
 impl TextPainter {
     pub(super) fn new(settings: &InterpreterSettings, allow_fallback: bool) -> Self {
-        let mut faces = Vec::new();
+        let mut host = None;
+        let mut fallback = None;
         if allow_fallback {
-            if let Some((data, index)) =
-                (settings.font_resolver)(&FontQuery::Standard(StandardFont::Helvetica))
-                && FontRef::from_index(data.as_ref().as_ref(), index).is_ok()
-            {
-                faces.push(OutlineFace {
-                    data: FontSource::Host(data),
-                    index,
-                });
-            }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                faces.push(OutlineFace {
+                fallback = Some(OutlineFace {
                     data: FontSource::Static(native_fallback_bytes()),
                     index: 0,
                 });
             }
+            if let Some((data, index)) =
+                (settings.font_resolver)(&FontQuery::Standard(StandardFont::Helvetica))
+                && FontRef::from_index(data.as_ref().as_ref(), index).is_ok()
+            {
+                #[cfg(not(target_arch = "wasm32"))]
+                let is_builtin = is_builtin_standard_helvetica(data.as_ref().as_ref());
+                #[cfg(target_arch = "wasm32")]
+                let is_builtin = false;
+                if !is_builtin {
+                    host = Some(OutlineFace {
+                        data: FontSource::Host(data),
+                        index,
+                    });
+                }
+            }
         }
         Self {
-            faces,
-            allow_fallback,
+            host,
+            fallback,
             segments: 0,
         }
     }
 
-    fn resolve_glyph(&self, ch: char) -> Option<(usize, GlyphId, f64)> {
-        for (idx, face) in self.faces.iter().enumerate() {
-            let Some(fref) = face.font_ref() else {
-                continue;
-            };
-            let gid = fref.charmap().map(ch)?;
-            if gid.to_u32() == 0 {
-                continue;
+    fn select_face(&self, text: &str) -> Option<&OutlineFace> {
+        if let Some(ref host) = self.host {
+            if self.fallback.is_none() || host.covers(text) {
+                return Some(host);
             }
-            let upem = f64::from(fref.head().ok()?.units_per_em());
-            if upem <= 0.0 {
-                continue;
-            }
-            let metrics = fref.glyph_metrics(Size::unscaled(), LocationRef::default());
-            let adv = f64::from(metrics.advance_width(gid).unwrap_or(0.0)) * 1000.0 / upem;
-            return Some((idx, gid, adv));
+            return self.fallback.as_ref();
         }
-        None
+        self.fallback.as_ref()
     }
 
-    fn char_advance(&self, ch: char) -> f64 {
-        if let Some((_, _, adv)) = self.resolve_glyph(ch) {
-            return adv;
-        }
-        let code = ch as u32;
-        if (32..=126).contains(&code) {
-            f64::from(HELVETICA_WIDTHS[(code - 32) as usize])
-        } else {
-            600.0
-        }
-    }
-
-    fn text_width(&self, text: &str) -> f64 {
-        text.chars().map(|ch| self.char_advance(ch)).sum()
-    }
-
-    /// Paint a single line or wrapped multiline text block inside `box_rect`.
+    /// Paint a single line or wrapped multiline text block inside `area`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_block(
         &mut self,
         out: &mut String,
         resources: &mut Dict,
         text: &str,
-        box_rect: Rect,
+        area: Rect,
+        layout: TextLayout,
         da: &DefaultAppearance,
         quadding: i64,
         multiline: bool,
         inherited_font: Option<&(Value, bool)>,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
-        if text.is_empty() || box_rect.width() <= 0.0 || box_rect.height() <= 0.0 {
+        if text.is_empty() || area.width() <= 0.0 || area.height() <= 0.0 {
             return Ok(());
         }
+        let inset = (layout.border_width * if layout.bevel { 2.0 } else { 1.0 } + 1.0).max(2.0);
+        let horizontal = if layout.is_stamp {
+            inset.max(area.width() * 0.08)
+        } else {
+            inset
+        };
+        let inner_w = area.width() - 2.0 * horizontal;
+        let inner_h = area.height() - 2.0 * inset;
+        if inner_w <= 0.0 || inner_h <= 0.0 {
+            return Ok(());
+        }
+
+        // Only delegate to a PDF `/DR` font when it is genuinely embedded in the
+        // document (e.g. a Type 3 or embedded TrueType/Type 1 program). Unembedded
+        // standard font aliases like `/Helv` -> `/Helvetica` use the annotation font
+        // so rendering succeeds even when host-only font policy is active.
         let use_pdf_font = inherited_font
-            .filter(|(_, embedded)| *embedded || self.allow_fallback)
+            .filter(|(_, embedded)| *embedded)
             .filter(|_| {
                 text.bytes()
                     .all(|b| b == b'\n' || b == b'\r' || (32..=126).contains(&b))
             });
 
-        if use_pdf_font.is_none() && self.faces.is_empty() {
-            return Ok(());
+        let base_size = if da.font_size > 0.0 {
+            da.font_size
+        } else if layout.is_stamp {
+            inner_h * 0.8
+        } else {
+            14.0f64.min(inner_h * 0.8)
+        };
+
+        if let Some((font_val, _)) = use_pdf_font {
+            return Self::paint_pdf_font_block(
+                out, resources, text, area, inset, horizontal, inner_w, base_size, da, quadding,
+                multiline, font_val, control,
+            );
         }
 
-        let padding = 2.0f64.min(box_rect.width() * 0.1);
-        let inner_w = (box_rect.width() - 2.0 * padding).max(1.0);
-        let inner_h = (box_rect.height() - 2.0).max(1.0);
-
-        let size = if da.font_size > 0.0 {
-            da.font_size.min(inner_h.max(4.0))
-        } else if multiline {
-            12.0f64.min(inner_h * 0.65).max(4.0)
-        } else {
-            let max_w = self.text_width(text).max(1.0);
-            let fit_w = inner_w * 1000.0 / max_w;
-            let fit_h = inner_h * 0.72;
-            12.0f64.min(fit_h).min(fit_w).max(4.0)
+        let Some(face_slot) = self.select_face(text) else {
+            return Ok(());
+        };
+        let Some(fref) = face_slot.font_ref() else {
+            return Ok(());
         };
 
-        let lines = if multiline {
-            self.wrap_lines(text, inner_w, size)
+        let single_buf;
+        let source = if multiline {
+            text
         } else {
-            vec![text.replace(['\r', '\n'], " ")]
+            single_buf = text.replace(['\r', '\n'], " ");
+            single_buf.as_str()
         };
 
-        let leading = size * 1.2;
-        if let Some((font_val, _)) = use_pdf_font {
-            let font_key = if da.font_name.is_empty() {
-                b"F".as_slice()
-            } else {
-                &da.font_name
-            };
-            let mut fonts = resources
-                .get(b"Font")
-                .and_then(Value::as_dict)
-                .cloned()
-                .unwrap_or_default();
-            fonts.insert(font_key, font_val.clone());
-            resources.insert(b"Font", Value::dict(fonts));
+        let mut size = base_size;
+        let mut baseline_y = area.y1 - inset - size * 0.83;
 
-            out.push_str("q ");
-            da.color.write_fill(out);
-            let _ = writeln!(
-                out,
-                " {} {} {} {} re W n",
-                real(box_rect.x0),
-                real(box_rect.y0),
-                real(box_rect.width()),
-                real(box_rect.height())
-            );
-            for (i, line) in lines.iter().enumerate() {
+        out.push_str("q ");
+        da.color.write_fill(out);
+        let _ = writeln!(
+            out,
+            " {} {} {} {} re W n",
+            real(area.x0),
+            real(area.y0),
+            real(area.width()),
+            real(area.height())
+        );
+
+        let mut segments = self.segments;
+        let mut cursor = source;
+        let mut first_para = true;
+        while !cursor.is_empty() && (!multiline || baseline_y + size > area.y0) {
+            if !first_para {
                 check_cancelled(control)?;
-                let line_w = self.text_width(line) * size / 1000.0;
-                let x = align_x(box_rect, padding, line_w, quadding);
-                let y = line_y(box_rect, size, leading, i, multiline);
-                if y + size < box_rect.y0 {
-                    break;
+            }
+            first_para = false;
+            let len = cursor.find(['\r', '\n']).unwrap_or(cursor.len());
+            let para = &cursor[..len];
+            if para.is_empty() {
+                baseline_y -= 1.2 * size;
+            } else {
+                let glyphs = shape_run(&fref, para);
+                let mut first = 0;
+                while first < glyphs.len() {
+                    check_cancelled(control)?;
+                    let mut end = first;
+                    let mut space = first;
+                    let mut advance = 0.0;
+                    let mut at_space = 0.0;
+                    while end < glyphs.len() {
+                        let glyph = &glyphs[end];
+                        let adv = if glyph.hidden { 0.0 } else { glyph.advance_x };
+                        if multiline
+                            && end > first
+                            && glyph.cluster != glyphs[end - 1].cluster
+                            && (advance + adv) * size > inner_w
+                        {
+                            if space > first {
+                                end = space;
+                                advance = at_space;
+                            }
+                            break;
+                        }
+                        end += 1;
+                        advance += adv;
+                        if para.as_bytes().get(glyph.cluster) == Some(&b' ') {
+                            space = end;
+                            at_space = advance;
+                        }
+                    }
+                    if !multiline {
+                        if da.font_size == 0.0 && advance * size > inner_w && advance > 0.0 {
+                            size = inner_w / advance;
+                        }
+                        baseline_y = f64::midpoint(area.y0, area.y1) - size * 0.34;
+                    }
+                    let origin_x = align_x(area.x0 + horizontal, inner_w, advance * size, quadding);
+                    paint_shaped_run(
+                        &mut segments,
+                        out,
+                        &fref,
+                        &glyphs[first..end],
+                        origin_x,
+                        baseline_y,
+                        size,
+                        control,
+                    )?;
+                    first = end;
+                    baseline_y -= 1.2 * size;
+                    if baseline_y + size <= area.y0 {
+                        break;
+                    }
                 }
+            }
+            cursor = &cursor[len..];
+            if let Some(rest) = cursor.strip_prefix("\r\n") {
+                cursor = rest;
+            } else if let Some(rest) = cursor.strip_prefix(['\r', '\n']) {
+                cursor = rest;
+            }
+        }
+        self.segments = segments;
+        out.push_str("Q\n");
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_pdf_font_block(
+        out: &mut String,
+        resources: &mut Dict,
+        text: &str,
+        area: Rect,
+        inset: f64,
+        horizontal: f64,
+        w: f64,
+        base_size: f64,
+        da: &DefaultAppearance,
+        quadding: i64,
+        multiline: bool,
+        font_val: &Value,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let font_key = if da.font_name.is_empty() {
+            b"F".as_slice()
+        } else {
+            &da.font_name
+        };
+        let mut fonts = resources
+            .get(b"Font")
+            .and_then(Value::as_dict)
+            .cloned()
+            .unwrap_or_default();
+        fonts.insert(font_key, font_val.clone());
+        resources.insert(b"Font", Value::dict(fonts));
+
+        let mut size = base_size;
+        let lines = if multiline {
+            wrap_ascii_lines(text, w, size)
+        } else {
+            let line = text.replace(['\r', '\n'], " ");
+            let adv = ascii_width(&line);
+            if da.font_size == 0.0 && adv * size > w && adv > 0.0 {
+                size = w / adv;
+            }
+            vec![line]
+        };
+
+        out.push_str("q ");
+        da.color.write_fill(out);
+        let _ = writeln!(
+            out,
+            " {} {} {} {} re W n",
+            real(area.x0),
+            real(area.y0),
+            real(area.width()),
+            real(area.height())
+        );
+        let name = pdf_name_text(font_key);
+        let mut y = if multiline {
+            area.y1 - inset - size * 0.83
+        } else {
+            f64::midpoint(area.y0, area.y1) - size * 0.34
+        };
+        for line in &lines {
+            check_cancelled(control)?;
+            if multiline && y + size <= area.y0 {
+                break;
+            }
+            if !line.is_empty() {
+                let line_w = ascii_width(line) * size;
+                let x = align_x(area.x0 + horizontal, w, line_w, quadding);
                 let escaped = pdf_literal_escape(line);
-                let name = pdf_name_text(font_key);
                 let _ = writeln!(
                     out,
                     "BT /{name} {} Tf 1 0 0 1 {} {} Tm ({escaped}) Tj ET",
@@ -366,29 +537,7 @@ impl TextPainter {
                     real(y)
                 );
             }
-            out.push_str("Q\n");
-            return Ok(());
-        }
-
-        out.push_str("q ");
-        da.color.write_fill(out);
-        let _ = writeln!(
-            out,
-            " {} {} {} {} re W n",
-            real(box_rect.x0),
-            real(box_rect.y0),
-            real(box_rect.width()),
-            real(box_rect.height())
-        );
-        for (i, line) in lines.iter().enumerate() {
-            check_cancelled(control)?;
-            let line_w = self.text_width(line) * size / 1000.0;
-            let x = align_x(box_rect, padding, line_w, quadding);
-            let y = line_y(box_rect, size, leading, i, multiline);
-            if y + size < box_rect.y0 {
-                break;
-            }
-            self.paint_outline_run(out, line, x, y, size, control)?;
+            y -= 1.2 * size;
         }
         out.push_str("Q\n");
         Ok(())
@@ -400,180 +549,194 @@ impl TextPainter {
         &mut self,
         out: &mut String,
         text: &str,
-        rect: Rect,
+        area: Rect,
+        layout: TextLayout,
         max_len: usize,
         da: &DefaultAppearance,
         quadding: i64,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
-        if text.is_empty() || max_len == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        if text.is_empty() || max_len == 0 || area.width() <= 0.0 || area.height() <= 0.0 {
             return Ok(());
         }
-        if self.faces.is_empty() {
+        let inset = (layout.border_width * if layout.bevel { 2.0 } else { 1.0 } + 1.0).max(2.0);
+        let w = area.width() - 2.0 * inset;
+        let h = area.height() - 2.0 * inset;
+        if w <= 0.0 || h <= 0.0 {
             return Ok(());
         }
-        let chars: Vec<char> = text.chars().take(max_len).collect();
-        let cell_w = rect.width() / max_len as f64;
-        let size = if da.font_size > 0.0 {
-            da.font_size
-                .min(rect.height() * 0.78)
-                .min(cell_w * 0.9)
-                .max(4.0)
-        } else {
-            12.0f64
-                .min(rect.height() * 0.72)
-                .min(cell_w * 0.75)
-                .max(4.0)
+        let Some(face_slot) = self.select_face(text) else {
+            return Ok(());
         };
-        let start_cell = match quadding {
-            1 => max_len.saturating_sub(chars.len()) / 2,
-            2 => max_len.saturating_sub(chars.len()),
+        let Some(fref) = face_slot.font_ref() else {
+            return Ok(());
+        };
+
+        let single_buf = text.replace(['\r', '\n'], " ");
+        let chars: Vec<(usize, char)> = single_buf.char_indices().take(max_len).collect();
+        let used = chars.len();
+        let first = match quadding {
+            1 => (max_len - used) / 2,
+            2 => max_len - used,
             _ => 0,
         };
-        let baseline = rect.y0 + ((rect.height() - size) * 0.5 + size * 0.2).max(1.0);
+        let step = area.width() / max_len as f64;
+        let mut size = if da.font_size > 0.0 {
+            da.font_size
+        } else {
+            14.0f64.min(h * 0.8)
+        };
+        if da.font_size == 0.0 {
+            size = size.min(step * 0.9);
+        }
+        let y = f64::midpoint(area.y0, area.y1) - size * 0.34;
 
         out.push_str("q ");
         da.color.write_fill(out);
         let _ = writeln!(
             out,
             " {} {} {} {} re W n",
-            real(rect.x0),
-            real(rect.y0),
-            real(rect.width()),
-            real(rect.height())
+            real(area.x0),
+            real(area.y0),
+            real(area.width()),
+            real(area.height())
         );
-        for (i, &ch) in chars.iter().enumerate() {
+
+        let mut segments = self.segments;
+        for (i, &(byte_start, ch)) in chars.iter().enumerate() {
             if i % 64 == 0 {
                 check_cancelled(control)?;
             }
-            let cell = start_cell + i;
-            if cell >= max_len {
-                break;
-            }
-            let adv = self.char_advance(ch) * size / 1000.0;
-            let x = rect.x0 + (cell as f64 + 0.5) * cell_w - adv * 0.5;
-            self.paint_outline_char(out, ch, x, baseline, size)?;
+            let slice = &single_buf[byte_start..byte_start + ch.len_utf8()];
+            let glyphs = shape_run(&fref, slice);
+            let adv: f64 = glyphs
+                .iter()
+                .filter(|g| !g.hidden)
+                .map(|g| g.advance_x)
+                .sum();
+            let x = area.x0 + ((first + i) as f64 + 0.5) * step - adv * size * 0.5;
+            paint_shaped_run(&mut segments, out, &fref, &glyphs, x, y, size, control)?;
         }
+        self.segments = segments;
         out.push_str("Q\n");
         Ok(())
     }
+}
 
-    fn wrap_lines(&self, text: &str, max_width: f64, size: f64) -> Vec<String> {
-        let mut lines = Vec::new();
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        for paragraph in normalized.split('\n') {
-            if paragraph.is_empty() {
-                lines.push(String::new());
-                continue;
-            }
-            let mut current = String::new();
-            let mut current_w = 0.0;
-            for word in paragraph.split(' ') {
-                let word_w = self.text_width(word) * size / 1000.0;
-                let space_w = self.char_advance(' ') * size / 1000.0;
-                if current.is_empty() {
-                    current.push_str(word);
-                    current_w = word_w;
-                } else if current_w + space_w + word_w <= max_width {
-                    current.push(' ');
-                    current.push_str(word);
-                    current_w += space_w + word_w;
-                } else {
-                    lines.push(std::mem::take(&mut current));
-                    current.push_str(word);
-                    current_w = word_w;
+#[allow(clippy::too_many_arguments)]
+fn paint_shaped_run(
+    segments: &mut usize,
+    out: &mut String,
+    fref: &FontRef<'_>,
+    glyphs: &[ShapedGlyph],
+    mut x: f64,
+    y: f64,
+    size: f64,
+    control: Option<&Control<'_>>,
+) -> Result<()> {
+    let outlines = fref.outline_glyphs();
+    let scale = size / 1000.0;
+    for (i, g) in glyphs.iter().enumerate() {
+        if i % 64 == 0 {
+            check_cancelled(control)?;
+        }
+        if g.hidden {
+            continue;
+        }
+        if let Some(outline) = outlines.get(g.glyph_id) {
+            let mut pen = PdfPen::new();
+            if outline
+                .draw(
+                    DrawSettings::unhinted(Size::new(1000.0), LocationRef::default()),
+                    &mut pen,
+                )
+                .is_ok()
+                && pen.count > 0
+            {
+                *segments = segments.saturating_add(pen.count);
+                if *segments > MAX_OUTLINE_SEGMENTS {
+                    return Err(Error::limit("PDF appearance outline budget exceeded"));
                 }
+                let gx = x + g.offset_x * size;
+                let gy = y + g.offset_y * size;
+                let _ = writeln!(
+                    out,
+                    "q {} 0 0 {} {} {} cm\n{}f\nQ",
+                    real(scale),
+                    real(scale),
+                    real(gx),
+                    real(gy),
+                    pen.ops
+                );
             }
-            lines.push(current);
         }
-        lines
+        x += g.advance_x * size;
     }
-
-    fn paint_outline_run(
-        &mut self,
-        out: &mut String,
-        text: &str,
-        mut x: f64,
-        y: f64,
-        size: f64,
-        control: Option<&Control<'_>>,
-    ) -> Result<()> {
-        for (i, ch) in text.chars().enumerate() {
-            if i % 64 == 0 {
-                check_cancelled(control)?;
-            }
-            let adv = self.paint_outline_char(out, ch, x, y, size)?;
-            x += adv;
-        }
-        Ok(())
-    }
-
-    fn paint_outline_char(
-        &mut self,
-        out: &mut String,
-        ch: char,
-        x: f64,
-        y: f64,
-        size: f64,
-    ) -> Result<f64> {
-        let Some((face_idx, gid, adv_units)) = self.resolve_glyph(ch) else {
-            return Ok(self.char_advance(ch) * size / 1000.0);
-        };
-        let adv = adv_units * size / 1000.0;
-        if ch.is_whitespace() {
-            return Ok(adv);
-        }
-        let Some(fref) = self.faces[face_idx].font_ref() else {
-            return Ok(adv);
-        };
-        let Some(outline) = fref.outline_glyphs().get(gid) else {
-            return Ok(adv);
-        };
-        let mut pen = PdfPen::new();
-        if outline
-            .draw(
-                DrawSettings::unhinted(Size::new(1000.0), LocationRef::default()),
-                &mut pen,
-            )
-            .is_err()
-        {
-            return Ok(adv);
-        }
-        if pen.count == 0 {
-            return Ok(adv);
-        }
-        self.segments = self.segments.saturating_add(pen.count);
-        if self.segments > MAX_OUTLINE_SEGMENTS {
-            return Err(Error::limit("PDF appearance outline budget exceeded"));
-        }
-        let scale = size / 1000.0;
-        let _ = writeln!(
-            out,
-            "q {} 0 0 {} {} {} cm\n{}f\nQ",
-            real(scale),
-            real(scale),
-            real(x),
-            real(y),
-            pen.ops
-        );
-        Ok(adv)
-    }
+    Ok(())
 }
 
-fn align_x(rect: Rect, padding: f64, line_w: f64, quadding: i64) -> f64 {
+fn align_x(left: f64, w: f64, line_w: f64, quadding: i64) -> f64 {
     match quadding {
-        1 => rect.x0 + (rect.width() - line_w) * 0.5,
-        2 => rect.x1 - padding - line_w,
-        _ => rect.x0 + padding,
+        1 => left + (w - line_w).max(0.0) * 0.5,
+        2 => left + (w - line_w).max(0.0),
+        _ => left,
     }
 }
 
-fn line_y(rect: Rect, size: f64, leading: f64, index: usize, multiline: bool) -> f64 {
-    if multiline {
-        rect.y1 - 2.0 - size * 0.85 - (index as f64) * leading
+fn ascii_char_width(ch: char) -> f64 {
+    let code = ch as u32;
+    if (32..=126).contains(&code) {
+        f64::from(HELVETICA_WIDTHS[(code - 32) as usize]) / 1000.0
     } else {
-        rect.y0 + ((rect.height() - size) * 0.5 + size * 0.2).max(1.0)
+        0.6
     }
+}
+
+fn ascii_width(text: &str) -> f64 {
+    text.chars().map(ascii_char_width).sum()
+}
+
+fn wrap_ascii_lines(text: &str, max_width: f64, size: f64) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cursor = text;
+    while !cursor.is_empty() {
+        let len = cursor.find(['\r', '\n']).unwrap_or(cursor.len());
+        let para = &cursor[..len];
+        if para.is_empty() {
+            lines.push(String::new());
+        } else {
+            let bytes = para.as_bytes();
+            let mut first = 0;
+            while first < bytes.len() {
+                let mut end = first;
+                let mut space = first;
+                let mut adv = 0.0;
+                while end < bytes.len() {
+                    let a = ascii_char_width(char::from(bytes[end]));
+                    if end > first && (adv + a) * size > max_width {
+                        if space > first {
+                            end = space;
+                        }
+                        break;
+                    }
+                    adv += a;
+                    end += 1;
+                    if bytes[end - 1] == b' ' {
+                        space = end;
+                    }
+                }
+                lines.push(para[first..end].to_owned());
+                first = end;
+            }
+        }
+        cursor = &cursor[len..];
+        if let Some(rest) = cursor.strip_prefix("\r\n") {
+            cursor = rest;
+        } else if let Some(rest) = cursor.strip_prefix(['\r', '\n']) {
+            cursor = rest;
+        }
+    }
+    lines
 }
 
 fn pdf_literal_escape(text: &str) -> String {

@@ -16,7 +16,10 @@ use crate::edit::{
 };
 use crate::encoding::decode_pdf_text_string;
 
-use super::text::{TextPainter, lookup_inherited_font, parse_da};
+use super::text::{
+    DefaultAppearance, TextLayout, TextPainter, lookup_inherited_font, parse_da,
+    parse_da_with_default,
+};
 use super::{Content, array, dictionary, malformed, number, numbers};
 
 const KAPPA: f64 = 0.552_284_749_830_793_6;
@@ -142,7 +145,7 @@ fn validate_dashes(doc: &mut Doc<'_>, val: &Value) -> Result<Vec<f64>> {
     Ok(dashes)
 }
 
-fn parse_border(doc: &mut Doc<'_>, dict: &Dict) -> Result<BorderStyle> {
+fn parse_border(doc: &mut Doc<'_>, dict: &Dict) -> Result<(BorderStyle, bool)> {
     if let Some(bs_val) = doc.dict_get(dict, b"BS")? {
         let bs = bs_val.as_dict().ok_or_else(malformed)?;
         let width = match doc.dict_get(bs, b"W")? {
@@ -171,7 +174,7 @@ fn parse_border(doc: &mut Doc<'_>, dict: &Dict) -> Result<BorderStyle> {
             Some(b"U") => BorderKind::Underline,
             _ => BorderKind::Solid,
         };
-        return Ok(BorderStyle { width, kind });
+        return Ok((BorderStyle { width, kind }, true));
     }
     if let Some(border_val) = doc.dict_get(dict, b"Border")?
         && let Some(items) = border_val.as_array()
@@ -192,9 +195,9 @@ fn parse_border(doc: &mut Doc<'_>, dict: &Dict) -> Result<BorderStyle> {
         } else {
             BorderKind::Solid
         };
-        return Ok(BorderStyle { width, kind });
+        return Ok((BorderStyle { width, kind }, true));
     }
-    Ok(BorderStyle::default())
+    Ok((BorderStyle::default(), false))
 }
 
 fn apply_stroke_style(out: &mut String, border: &BorderStyle) {
@@ -453,31 +456,24 @@ fn draw_box(
     border: &BorderStyle,
 ) {
     let has_stroke = stroke.is_some() && border.width > 0.0;
-    if let Some(bg) = fill {
-        bg.write_fill(out);
-        let _ = writeln!(
-            out,
-            " {} {} {} {} re f",
-            real(area.x0),
-            real(area.y0),
-            real(area.width()),
-            real(area.height())
-        );
-    }
-    if has_stroke {
-        match border.kind {
-            BorderKind::Beveled => write_bevel(out, area, border.width, false),
-            BorderKind::Inset => write_bevel(out, area, border.width, true),
-            _ => {}
+    if matches!(border.kind, BorderKind::Underline) {
+        if let Some(bg) = fill {
+            bg.write_fill(out);
+            let _ = writeln!(
+                out,
+                " {} {} {} {} re f",
+                real(area.x0),
+                real(area.y0),
+                real(area.width()),
+                real(area.height())
+            );
         }
-    }
-    if let Some(bc) = stroke
-        && border.width > 0.0
-    {
-        bc.write_stroke(out);
-        out.push(' ');
-        apply_stroke_style(out, border);
-        if matches!(border.kind, BorderKind::Underline) {
+        if let Some(bc) = stroke
+            && border.width > 0.0
+        {
+            bc.write_stroke(out);
+            out.push(' ');
+            apply_stroke_style(out, border);
             let y = area.y0 + (border.width * 0.5).min(area.height() * 0.5);
             let _ = writeln!(
                 out,
@@ -487,18 +483,50 @@ fn draw_box(
                 real(area.x1),
                 real(y)
             );
-        } else {
-            let half = (border.width * 0.5)
+        }
+        return;
+    }
+
+    if fill.is_some() || has_stroke {
+        let half = if has_stroke {
+            (border.width * 0.5)
                 .min(area.width() * 0.5)
-                .min(area.height() * 0.5);
-            let _ = writeln!(
-                out,
-                "{} {} {} {} re S",
-                real(area.x0 + half),
-                real(area.y0 + half),
-                real((area.width() - 2.0 * half).max(0.0)),
-                real((area.height() - 2.0 * half).max(0.0))
-            );
+                .min(area.height() * 0.5)
+        } else {
+            0.0
+        };
+        if let Some(bg) = fill {
+            bg.write_fill(out);
+            out.push(' ');
+        }
+        if has_stroke {
+            if let Some(bc) = stroke {
+                bc.write_stroke(out);
+                out.push(' ');
+            }
+            apply_stroke_style(out, border);
+        }
+        let op = match (fill.is_some(), has_stroke) {
+            (true, true) => "B",
+            (true, false) => "f",
+            (false, true) => "S",
+            (false, false) => unreachable!(),
+        };
+        let _ = writeln!(
+            out,
+            "{} {} {} {} re {op}",
+            real(area.x0 + half),
+            real(area.y0 + half),
+            real((area.width() - 2.0 * half).max(0.0)),
+            real((area.height() - 2.0 * half).max(0.0))
+        );
+    }
+
+    if has_stroke {
+        match border.kind {
+            BorderKind::Beveled => write_bevel(out, area, border.width, false),
+            BorderKind::Inset => write_bevel(out, area, border.width, true),
+            _ => {}
         }
     }
 }
@@ -509,7 +537,7 @@ fn synth_box_shape(
     circle: bool,
     area: Rect,
 ) -> Result<Option<Content>> {
-    let border = parse_border(doc, dict)?;
+    let (border, _) = parse_border(doc, dict)?;
     let stroke = parse_color(doc, dict, b"C")?.color();
     let fill = parse_color(doc, dict, b"IC")?.color();
     let has_stroke = stroke.is_some() && border.width > 0.0;
@@ -615,7 +643,7 @@ fn synth_poly(
     if coords.len() < min_coords || coords.len() % 2 != 0 {
         return Err(malformed());
     }
-    let border = parse_border(doc, dict)?;
+    let (border, _) = parse_border(doc, dict)?;
     let stroke = parse_color(doc, dict, b"C")?.color();
     let fill = if polygon {
         parse_color(doc, dict, b"IC")?.color()
@@ -710,7 +738,7 @@ fn synth_ink(
         }
         strokes.push(coords);
     }
-    let border = parse_border(doc, dict)?;
+    let (border, _) = parse_border(doc, dict)?;
     let stroke = match parse_color(doc, dict, b"C")? {
         ColorEntry::Color(c) => c,
         ColorEntry::Transparent => return Ok(None),
@@ -904,7 +932,7 @@ fn synth_line(doc: &mut Doc<'_>, dict: &Dict) -> Result<Option<Content>> {
         return Ok(None);
     }
     let [x1, y1, x2, y2] = array::<4>(doc, dict, b"L")?;
-    let border = parse_border(doc, dict)?;
+    let (border, _) = parse_border(doc, dict)?;
     let stroke = match parse_color(doc, dict, b"C")? {
         ColorEntry::Color(c) => c,
         ColorEntry::Transparent => return Ok(None),
@@ -964,15 +992,30 @@ fn synth_free_text(
     painter: &mut TextPainter,
     control: Option<&Control<'_>>,
 ) -> Result<Option<Content>> {
-    let border = parse_border(doc, dict)?;
-    let stroke = parse_color(doc, dict, b"C")?.color();
-    let fill = parse_color(doc, dict, b"IC")?.color();
+    let (mut border, border_set) = parse_border(doc, dict)?;
+    if !border_set {
+        border.width = 0.0;
+    }
+    let c_entry = parse_color(doc, dict, b"C")?;
+    let ic_entry = parse_color(doc, dict, b"IC")?;
+    let stroke = match c_entry {
+        ColorEntry::Color(c) => Some(c),
+        ColorEntry::Transparent => None,
+        ColorEntry::Absent => Some(Color::Gray(0.0)),
+    };
+    let fill = match ic_entry {
+        ColorEntry::Color(c) => Some(c),
+        ColorEntry::Absent if border.width == 0.0 && matches!(c_entry, ColorEntry::Color(_)) => {
+            stroke
+        }
+        ColorEntry::Transparent | ColorEntry::Absent => None,
+    };
     let da = match doc.dict_get(dict, b"DA")? {
-        Some(v) => v.as_string_bytes().map(parse_da).unwrap_or_default(),
-        None => doc
-            .dict_get(form, b"DA")?
-            .and_then(|v| v.as_string_bytes().map(parse_da))
-            .unwrap_or_default(),
+        Some(v) => {
+            let bytes = v.as_string_bytes().ok_or_else(malformed)?;
+            parse_da_with_default(bytes, 12.0)?
+        }
+        None => DefaultAppearance::with_size(12.0),
     };
     let quadding = doc
         .dict_get(dict, b"Q")?
@@ -990,24 +1033,19 @@ fn synth_free_text(
     attach_gstate(&mut content, opacity, false);
     draw_box(&mut content.data, area, fill, stroke, &border);
 
-    let inset = if stroke.is_some() && border.width > 0.0 {
-        border.width
-    } else {
-        0.0
+    let layout = TextLayout {
+        border_width: border.width,
+        bevel: matches!(border.kind, BorderKind::Beveled | BorderKind::Inset),
+        is_stamp: false,
     };
-    let text_rect = Rect::new(
-        (area.x0 + inset).min(area.x1),
-        (area.y0 + inset).min(area.y1),
-        (area.x1 - inset).max(area.x0),
-        (area.y1 - inset).max(area.y0),
-    );
     let chain = [dict.clone()];
     let inherited_font = lookup_inherited_font(doc, &da.font_name, &chain, form, page)?;
     painter.paint_block(
         &mut content.data,
         &mut content.resources,
         &text,
-        text_rect,
+        area,
+        layout,
         &da,
         quadding,
         true,
@@ -1028,35 +1066,36 @@ fn synth_stamp(
     let color = match parse_color(doc, dict, b"C")? {
         ColorEntry::Color(c) => c,
         ColorEntry::Transparent => return Ok(None),
-        ColorEntry::Absent => Color::Rgb([0.6, 0.1, 0.1]),
+        ColorEntry::Absent => Color::Rgb([180.0 / 255.0, 43.0 / 255.0, 50.0 / 255.0]),
     };
     let raw_name = doc
         .dict_get(dict, b"Name")?
         .and_then(|v| v.as_name().map(<[u8]>::to_vec))
-        .unwrap_or_else(|| b"Draft".to_vec());
-    let label = String::from_utf8_lossy(&raw_name).to_ascii_uppercase();
+        .unwrap_or_default();
+    let label = if raw_name.is_empty() {
+        "Draft".to_owned()
+    } else {
+        String::from_utf8_lossy(&raw_name).into_owned()
+    };
     let opacity = parse_opacity(doc, dict)?;
+
+    let (mut border, border_set) = parse_border(doc, dict)?;
+    if !border_set {
+        border.width = (area.height() * 0.065).min(3.0);
+    }
 
     let mut content = Content::default();
     content.data.push_str("q ");
     attach_gstate(&mut content, opacity, false);
-
-    let bw = (area.width().min(area.height()) * 0.06).clamp(1.5, 2.5);
-    let border = BorderStyle {
-        width: bw,
-        kind: BorderKind::Solid,
-    };
+    content.data.push_str("1 j ");
     draw_box(&mut content.data, area, None, Some(color), &border);
 
-    let pad_x = (area.width() * 0.10).max(bw + 5.5);
-    let pad_y = (area.height() * 0.16).max(bw + 2.0);
-    let inner = Rect::new(
-        (area.x0 + pad_x).min(area.x1),
-        (area.y0 + pad_y).min(area.y1),
-        (area.x1 - pad_x).max(area.x0),
-        (area.y1 - pad_y).max(area.y0),
-    );
-    let da = super::text::DefaultAppearance {
+    let layout = TextLayout {
+        border_width: border.width,
+        bevel: matches!(border.kind, BorderKind::Beveled | BorderKind::Inset),
+        is_stamp: true,
+    };
+    let da = DefaultAppearance {
         font_name: b"Helv".to_vec(),
         font_size: 0.0,
         color,
@@ -1065,7 +1104,8 @@ fn synth_stamp(
         &mut content.data,
         &mut content.resources,
         &label,
-        inner,
+        area,
+        layout,
         &da,
         1,
         false,
@@ -1167,13 +1207,24 @@ fn synth_widget(
         .or_else(|| form.get(b"Q").and_then(Value::as_int))
         .unwrap_or(0);
     let da = match inherited_get(doc, &chain, b"DA")? {
-        Some(v) => v.as_string_bytes().map(parse_da).unwrap_or_default(),
-        None => doc
-            .dict_get(form, b"DA")?
-            .and_then(|v| v.as_string_bytes().map(parse_da))
-            .unwrap_or_default(),
+        Some(v) => {
+            let bytes = v.as_string_bytes().ok_or_else(malformed)?;
+            parse_da(bytes)?
+        }
+        None => match doc.dict_get(form, b"DA")? {
+            Some(v) => {
+                let bytes = v.as_string_bytes().ok_or_else(malformed)?;
+                parse_da(bytes)?
+            }
+            None => DefaultAppearance::default(),
+        },
     };
-    let border = parse_border(doc, dict)?;
+    let (border, border_set) = parse_border(doc, dict)?;
+    let layout = TextLayout {
+        border_width: border.width,
+        bevel: matches!(border.kind, BorderKind::Beveled | BorderKind::Inset),
+        is_stamp: false,
+    };
     let mk = doc.dict_get(dict, b"MK")?.and_then(Value::into_dict);
     let has_mk = mk.is_some();
 
@@ -1191,7 +1242,17 @@ fn synth_widget(
         match parse_color(doc, mk_d, b"BC")? {
             ColorEntry::Color(c) => Some(c),
             ColorEntry::Transparent => None,
-            ColorEntry::Absent => parse_color(doc, dict, b"C")?.color(),
+            ColorEntry::Absent => {
+                if border_set || dict.contains(b"C") {
+                    match parse_color(doc, dict, b"C")? {
+                        ColorEntry::Color(c) => Some(c),
+                        ColorEntry::Transparent => None,
+                        ColorEntry::Absent => Some(Color::Gray(0.0)),
+                    }
+                } else {
+                    None
+                }
+            }
         }
     } else {
         match parse_color(doc, dict, b"C")? {
@@ -1223,6 +1284,7 @@ fn synth_widget(
                         &mut content.resources,
                         &caption,
                         area,
+                        layout,
                         &da,
                         1,
                         false,
@@ -1321,36 +1383,30 @@ fn synth_widget(
                     raw_text
                 };
                 let is_multiline = ff & (1 << 12) != 0;
-                let is_comb = ff & (1 << 24) != 0 && max_len > 0 && !is_multiline;
+                // ISO 32000-1 Table 228: Comb applies only when Multiline,
+                // Password, and FileSelect are all clear and MaxLen is positive.
+                let is_comb =
+                    ff & (1 << 24) != 0 && ff & (4096 | 8192 | (1 << 20)) == 0 && max_len > 0;
                 if is_comb {
                     painter.paint_comb(
                         &mut content.data,
                         &display,
                         area,
+                        layout,
                         max_len,
                         &da,
                         q,
                         control,
                     )?;
                 } else {
-                    let inset = if bc.is_some() && border.width > 0.0 {
-                        border.width
-                    } else {
-                        0.0
-                    };
-                    let inner = Rect::new(
-                        (area.x0 + inset).min(area.x1),
-                        (area.y0 + inset).min(area.y1),
-                        (area.x1 - inset).max(area.x0),
-                        (area.y1 - inset).max(area.y0),
-                    );
                     let inherited_font =
                         lookup_inherited_font(doc, &da.font_name, &chain, form, page)?;
                     painter.paint_block(
                         &mut content.data,
                         &mut content.resources,
                         &display,
-                        inner,
+                        area,
+                        layout,
                         &da,
                         q,
                         is_multiline,
@@ -1365,23 +1421,13 @@ fn synth_widget(
             let options = parse_choice_options(doc, &chain)?;
             let selected = choice_display_text(doc, &chain, &options)?;
             if !selected.is_empty() {
-                let inset = if bc.is_some() && border.width > 0.0 {
-                    border.width
-                } else {
-                    0.0
-                };
-                let inner = Rect::new(
-                    (area.x0 + inset).min(area.x1),
-                    (area.y0 + inset).min(area.y1),
-                    (area.x1 - inset).max(area.x0),
-                    (area.y1 - inset).max(area.y0),
-                );
                 let inherited_font = lookup_inherited_font(doc, &da.font_name, &chain, form, page)?;
                 painter.paint_block(
                     &mut content.data,
                     &mut content.resources,
                     &selected,
-                    inner,
+                    area,
+                    layout,
                     &da,
                     q,
                     false,
