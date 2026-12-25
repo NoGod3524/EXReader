@@ -930,6 +930,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "exreader-wasm"
+version = "3.42.0"
+dependencies = [
+ "exreader-core",
+ "exreader-pdf",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

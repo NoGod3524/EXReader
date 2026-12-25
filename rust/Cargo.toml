@@ -13,6 +13,7 @@ members = [
     "crates/exreader-opds",
     "crates/exreader",
     "crates/exreader-cli",
+    "crates/exreader-wasm",
 ]
 
 [workspace.package]
@@ -110,3 +111,11 @@ incremental = false
 [profile.test]
 debug = 0
 incremental = false
+
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

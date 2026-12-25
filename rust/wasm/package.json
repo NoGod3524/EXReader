@@ -1,0 +1,18 @@
+{
+  "name": "exreader-pdf-wasm",
+  "version": "3.42.0",
+  "description": "EXReader PDF engine and Worker SDK for browsers and Node.js",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": { "types": "./pdf.d.ts", "import": "./pdf.mjs" },
+    "./pdf.mjs": { "types": "./pdf.d.ts", "import": "./pdf.mjs" },
+    "./pkg/exreader_bg.wasm": "./pkg/exreader_bg.wasm"
+  },
+  "files": [
+    "pdf.d.ts", "pdf.d.mts", "pdf.mjs", "layers.mjs", "range.mjs",
+    "worker-client.mjs", "worker-pool.mjs", "pdf-worker.mjs",
+    "pkg/exreader.js", "pkg/exreader_bg.wasm"
+  ]
+}
