@@ -147,6 +147,7 @@ struct Glyph {
     Rect area;
     int start=0,end=0;
     std::array<Point,4> points;
+    unsigned flowFlags=0;
 };
 struct Link {Rect area; int page=-1; wstring uri;};
 struct Range {
@@ -189,6 +190,7 @@ struct Result {
     vector<FlowBookmark> bookmarks;
     int targetPage=0;
     float targetFrac=0.f;
+    TextPos targetPos;
     int scanned=0,unreadable=0,smallerEdge=0;
     bool complete=false,capped=false,colorOnly=false;
 };

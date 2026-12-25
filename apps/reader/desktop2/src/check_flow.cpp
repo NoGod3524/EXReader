@@ -81,7 +81,7 @@ bool writeEpub(const fs::path &dest, const vector<std::pair<string, string>> &fi
     return bool(f);
 }
 
-fs::path createLongCjkLatinEpub(const fs::path &dir) {
+fs::path createLongCjkLatinEpub(const fs::path &dir, const string &opening = {}) {
     string cjkPara =
         "<p>阅读是一座随身携带的避难所。在安静的午后打开一本排版舒朗的电子书，"
         "文字仿佛有了呼吸与节奏。合理的字号、舒展的行距与柔和的纸感背景，"
@@ -100,6 +100,7 @@ fs::path createLongCjkLatinEpub(const fs::path &dir) {
         "<p class=\"lead\">本章测试中英文混排、出版商样式与跨章节跳转："
         "<a href=\"ch2.xhtml#sec-target\">前往第二章锚点</a>，"
         "或访问 <a href=\"https://example.org/reader\">外部网页链接</a>。</p>";
+    if (!opening.empty()) ch1 += "<p>" + opening + "</p>";
     for (int i = 0; i < 18; ++i) ch1 += (i % 3 == 1) ? latinPara : cjkPara;
     ch1 += "</body></html>";
 
@@ -511,6 +512,176 @@ void App::checkFlow(const fs::path &out, const fs::path &fixtures, std::ostream 
                 if (recIdx >= 0) settings.items.erase(settings.items.begin() + recIdx);
             }
         }
+    }
+
+    // One face only: system fallback cannot hide missing portable glyphs.
+    const auto &bundled = findCjkFont(7);
+    if (fontOptionAvailable(bundled, assetsFontsDir, sysFontsDir)) {
+        exr_font *font = nullptr;
+        exr_error error{};
+        const auto file = utf8((assetsFontsDir / bundled.files[0]).wstring());
+        bool covered = exr_font_open(file.c_str(), &font, &error) == EXR_OK;
+        auto options = exr_shape_defaults();
+        for (const string sample : {"春江中文", "縦書き、東京。", "한글"}) {
+            exr_shaped_glyph *glyphs = nullptr;
+            size_t count = 0;
+            covered = covered && exr_shape_vertical(font, 0, sample.data(), sample.size(), &options,
+                                                     &glyphs, &count, &error) == EXR_OK && count;
+            for (size_t i = 0; i < count; ++i)
+                covered &= glyphs[i].glyph != 0 && glyphs[i].advance_y < 0;
+            exr_free(glyphs);
+        }
+        exr_font_free(font);
+        check(covered, "bundled Noto Sans CJK SC independently shapes Chinese, Japanese and Hangul vertically");
+    }
+
+    // Mixed CJK source, real SDK glyph flags, geometry and persisted source anchors.
+    const wstring phrase = L"春の海、月明かり。東京 ABC 中文 한글";
+    const string opening = utf8(phrase) + "「縦書き」と横組み。春江潮水连海平，海上明月共潮生。";
+    const auto verticalDir = out / "vertical-test";
+    const auto verticalEpub = createLongCjkLatinEpub(verticalDir, opening);
+    const auto verticalTxt = verticalDir / "mixed.txt";
+    {
+        std::ofstream txt(verticalTxt, std::ios::binary);
+        for (int i = 0; i < 48; ++i) txt << "星空  2026\t" << opening << "\n";
+    }
+    settings.sidebar = false;
+    settings.resetStyleFor({}, false);
+    resize(1220, 840, 1.f);
+    for (auto path : {verticalEpub, verticalTxt}) {
+        const bool epub = path == verticalEpub;
+        const string label = epub ? "vertical EPUB " : "vertical TXT ";
+        open(path);
+        if (!check(settle(30000) && flowDoc() && !activeFlow.verticalRL && !doc->rtl,
+                   label + "starts in original writing mode")) return;
+        doAction(Action::TypoScope, 1);
+        doAction(Action::TypoVertical);
+        if (!check(settle(30000) && doc->rtl && doc->flowParams.style.verticalRL &&
+                   doc->coveredTextBytes == doc->sourceTextBytes && doc->total() > 1 &&
+                   texts.contains(0) && texts.at(0).text, label + "repaginates all source bytes")) return;
+        {
+            const auto &tx = *texts.at(0).text;
+            if (!epub) check(!tx.glyphs.empty() && doc->total() < 24 && tx.plain.find(L"星空  2026\t") != wstring::npos &&
+                             tx.glyphs.front().area.cx() > doc->pages[0].width * .75,
+                             label + "continuous right-aligned columns and preserved source spacing");
+            auto start = tx.plain.find(phrase);
+            int a = -1, b = -1;
+            bool upright = false, latin = false, kana = false, punctuation = false, hangul = false;
+            bool complete = true, columns = false, downward = false, hit = true;
+            for (int i = 0; i < int(tx.glyphs.size()); ++i) {
+                const auto &g = tx.glyphs[i];
+                if (i && g.area.cx() < tx.glyphs[i - 1].area.cx() - 10.f) columns = true;
+                if (start == wstring::npos || size_t(g.start) < start || size_t(g.start) >= start + phrase.size()) continue;
+                if (a < 0) a = i;
+                if (b >= 0 && g.area.cy() > tx.glyphs[b].area.cy() + 5.f) downward = true;
+                b = i;
+                complete &= (g.flowFlags & (EXR_GLYPH_MISSING | EXR_GLYPH_VERTICAL)) == EXR_GLYPH_VERTICAL;
+                bool rotated = (g.flowFlags & EXR_GLYPH_SIDEWAYS) != 0;
+                switch (tx.plain[g.start]) {
+                case L'春': upright = !rotated; break;
+                case L'한': hangul = !rotated; break;
+                case L'の': kana = !rotated; break;
+                case L'。': punctuation = !rotated; break;
+                case L'A': latin = rotated; break;
+                }
+                hit &= tx.nearest({g.area.cx(),g.area.cy()},true) == i;
+            }
+            check(complete && upright && kana && hangul && punctuation && latin, label + "upright CJK, Hangul and punctuation, sideways Latin without missing glyphs");
+            check(hit && columns && downward, label + "top-down columns, right-to-left progression and hit testing");
+            if (epub) check(std::any_of(tx.links.begin(), tx.links.end(), [](const Link &link) {
+                return link.page > 0 && link.area.height() > link.area.width();
+            }), label + "vertical internal link region");
+            if (!check(a >= 0 && b > a, label + "mixed phrase located")) return;
+            selection = {{0,b},{0,a},true};
+            auto range = selected(0);
+            check(range && tx.plain.substr(range->start,range->end-range->start) == phrase,
+                  label + "reverse selection in source order");
+        }
+        shot(out / (epub ? "vertical-epub.png" : "vertical-txt.png"));
+        auto id = createHighlightFromSelection(NoteColor::Green, false);
+        auto note = notes.find(id);
+        if (!check(note && note->quote == phrase && note->byteEnd - note->byteStart == utf8(phrase).size(),
+                   label + "highlight stores precise UTF-8 text")) return;
+        const size_t noteOffset = note->byteStart;
+        if (epub) {
+            const auto links = texts.at(0).text->links;
+            for (const auto &link : links) if (link.page > 0) {
+                auto pt = screenPoint(0, {link.area.cx(), link.area.cy()});
+                press(pt, 1); release(pt, 1);
+                check(settle(15000) && current == link.page, label + "click resolves to chapter");
+                jump(0, false);
+                settle(15000);
+                break;
+            }
+        }
+        key(VK_LEFT, false, false, false);
+        check(settle(15000) && current == 1, label + "left advances");
+        auto anchor = currentTextPos();
+        bookmark(current);
+        doAction(Action::TypoVertical);
+        check(settle(30000) && !doc->rtl && posInsidePage(doc->pages[current], anchor) &&
+              currentTextPos() == anchor && flowMarks.size() == 1 && flowMarks[0].page == current,
+              label + "switching to original restores book progression and bookmark");
+        doAction(Action::TypoVertical);
+        check(settle(30000) && current == 1 && currentTextPos() == anchor &&
+              notes.find(id) && notes.find(id)->byteStart == noteOffset,
+              label + "roundtrip anchors and highlight");
+        savePending = true;
+        save();
+        closeBook();
+        settle(10000);
+        settings.flowStates.clear();
+        settings.loadTypography();
+        check(settings.styleFor(path).verticalRL && !settings.globalFlow.verticalRL,
+              label + "per-book preference persists independently");
+        open(path);
+        if (!check(settle(30000) && doc && doc->rtl && currentTextPos() == anchor, label + "reopens at exact byte")) return;
+        key(VK_RIGHT, false, false, false);
+        check(settle(15000) && current == 0, label + "right returns");
+        if (epub) {
+            beginSearch();
+            find(L"東京");
+            check(settle(30000) && matches.size() == 1 && !matchSkipped, label + "Japanese search");
+            endSearch();
+            jump(0, false);
+            FlowStyle dark = activeFlow;
+            dark.theme = ReaderTheme::Dark;
+            dark.mode = FlowMode::Paged;
+            dark.publisherCss = false;
+            applyFlowStyle(dark, true, true);
+            resize(1500, 1050, 1.5f);
+            check(settle(30000) && doc->coveredTextBytes == doc->sourceTextBytes && doc->rtl,
+                  label + "dark 150% paged layout with publisher styles off");
+            shot(out / "vertical-dark-dpi.png");
+            resize(720, 540, 1.f);
+            check(settle(30000) && doc->coveredTextBytes == doc->sourceTextBytes,
+                  label + "narrow window reflow");
+            doAction(Action::TypoOpen);
+            typoScrollY = 10000;
+            paint();
+            check(std::any_of(hits.begin(),hits.end(),[&](const Hit &item) {
+                return item.act == Action::TypoVertical && item.rect.height() >= 31 &&
+                       item.rect.t >= typoBody.t && item.rect.b <= typoBody.b;
+            }), label + "narrow panel offers full vertical control");
+            shot(out / "vertical-panel.png");
+            doAction(Action::Cancel);
+            resize(1220, 840, 1.f);
+            settle(30000);
+        }
+        doAction(Action::TypoReset);
+        check(settle(30000) && !doc->rtl && !activeFlow.verticalRL, label + "reset follows global style");
+        if (!epub) {
+            doAction(Action::TypoVertical);
+            check(settle(30000) && settings.saveTypography(), label + "save global writing mode");
+            settings.globalFlow = {};
+            settings.loadTypography();
+            check(settings.globalFlow.verticalRL && settings.styleFor(verticalEpub).verticalRL,
+                  label + "global vertical layout applies to books without overrides");
+            doAction(Action::TypoReset);
+            check(settle(30000) && !settings.globalFlow.verticalRL, label + "global reset");
+        }
+        closeBook();
+        settle(10000);
     }
 
     settings.remember = prevRemember;

@@ -563,11 +563,14 @@ void App::annotationsOverlay(int i, Rect r, float scale) {
                 auto p = [&](int n) { return Point{q[n].x * scale, q[n].y * scale}; };
                 if (fabsf(q[0].y - q[1].y) < .02f && fabsf(q[1].x - q[2].x) < .02f) {
                     auto b = g.area;
-                    float padY = a.isFlow ? 1.f : 0.f;
+                    bool vertical = (g.flowFlags & EXR_GLYPH_VERTICAL) != 0;
+                    float padY = a.isFlow && !vertical ? 1.f : 0.f;
                     Rect sr{b.l * scale, b.t * scale - padY, b.r * scale, b.b * scale + padY};
                     d.fill(sr, fillCol, 0, alpha);
-                    if (a.id == activeNoteId)
-                        d.line(sr.l, sr.b, sr.r, sr.b, ci.stroke, max(1.5f, 1.8f));
+                    if (a.id == activeNoteId) {
+                        if (vertical) d.line(sr.r, sr.t, sr.r, sr.b, ci.stroke, 1.8f);
+                        else d.line(sr.l, sr.b, sr.r, sr.b, ci.stroke, 1.8f);
+                    }
                     lastRect = sr;
                 } else {
                     d.poly({p(0), p(1), p(2), p(3)}, fillCol, alpha);

@@ -171,8 +171,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $bin = 'build/exreader-2-windows/desktop/bin'
           $files = @(Get-ChildItem -LiteralPath $bin -Recurse -File -Force)
-          if ($files.Count -ne 73) {
-            throw "Staged file count mismatch: expected=73 actual=$($files.Count) under $bin"
+          if ($files.Count -ne 75) {
+            throw "Staged file count mismatch: expected=75 actual=$($files.Count) under $bin"
           }
           if (Test-Path -LiteralPath (Join-Path $bin 'data')) {
             throw "Unexpected data directory in staged output: $bin/data"
@@ -181,7 +181,7 @@ jobs:
           if ($guides.Count -ne 1) {
             throw "Expected one packaged guide PDF: actual=$($guides.Count)"
           }
-          Write-Output "Staged tree contains the expected 73 files, guide PDF and no data directory."
+          Write-Output "Staged tree contains the expected 75 files, guide PDF and no data directory."
 
       - name: Package allowlisted portable ZIP
         run: |
@@ -277,7 +277,7 @@ jobs:
             '',
             'Validation',
             '----------',
-            'The release ZIP was re-opened and checked against the exact 73-file allowlist.',
+            'The release ZIP was re-opened and checked against the exact 75-file allowlist.',
             'Font, license, icon, guide, README, executable and DLL hashes were verified.',
             'EXReader.exe and libexreader.dll imports were checked against the system DLLs;',
             'no MinGW runtime DLL is required.',

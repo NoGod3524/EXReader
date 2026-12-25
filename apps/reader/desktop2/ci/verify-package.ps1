@@ -178,8 +178,8 @@ foreach ($name in $ExrExpectedFontSha256.Keys) {
 foreach ($name in $ExrExpectedLicenseSha256.Keys) {
     $expectedRelative += "licenses/$name"
 }
-if ($expectedRelative.Count -ne 73) {
-    throw "Internal allowlist count mismatch: expected=73 actual=$($expectedRelative.Count)"
+if ($expectedRelative.Count -ne 75) {
+    throw "Internal allowlist count mismatch: expected=75 actual=$($expectedRelative.Count)"
 }
 $expectedSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 $expectedEntries = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -382,6 +382,9 @@ $requiredPasses = @(
     'PASS all 40 packaged file icons and primary PDF/EPUB assets present',
     'PASS compatible SDK',
     'PASS open long CJK+Latin EPUB with real reflow',
+    'PASS bundled Noto Sans CJK SC independently shapes Chinese, Japanese and Hangul vertically',
+    'PASS vertical EPUB upright CJK, Hangul and punctuation, sideways Latin without missing glyphs',
+    'PASS vertical TXT continuous right-aligned columns and preserved source spacing',
     'PASS CBZ opens in Single page-at-a-time mode by default',
     'PASS open TXT text-flow document'
 )
@@ -397,6 +400,7 @@ Copy-Item -LiteralPath $acceptanceLog -Destination (Join-Path $evidenceFull 'acc
 $selectedScreenshots = @(
     '05-cbz-dual-ltr.png',
     'flow-03-sepia.png',
+    'vertical-epub.png', 'vertical-txt.png', 'vertical-dark-dpi.png', 'vertical-panel.png',
     'stats-home-light.png',
     'test-2-first.png',
     'test-7-first.png',
@@ -418,7 +422,7 @@ $verification = New-Object System.Collections.Generic.List[string]
 $verification.Add('EXReader Desktop 2.0.0 portable verification')
 $verification.Add("Package: $zipLeaf")
 $verification.Add("Package SHA-256: $actualZipHash")
-$verification.Add('Package entries: 73 allowlisted files; no extra files or data directory')
+$verification.Add('Package entries: 75 allowlisted files; no extra files or data directory')
 $verification.Add('Staged binary match: EXReader.exe and libexreader.dll equal build outputs')
 $verification.Add("ProductName: $($versionInfo.ProductName)")
 $verification.Add("ProductVersion: $($versionInfo.ProductVersion)")

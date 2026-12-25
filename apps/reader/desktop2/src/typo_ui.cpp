@@ -173,7 +173,7 @@ void App::paintTypographyPopup() {
     const float panelW = min(358.f, W - 24.f);
     const float maxPanelH = max(260.f, H - 70.f);
     const bool isCustom = activeFlow.theme == ReaderTheme::Custom;
-    const float estContentH = isCustom ? 668.f : 596.f;
+    const float estContentH = isCustom ? 704.f : 632.f;
     const float panelH = min(maxPanelH, estContentH + 92.f);
     const float px = clamp(W - panelW - 14.f, 12.f, W - panelW - 12.f);
     const float py = 56.f;
@@ -372,7 +372,6 @@ void App::paintTypographyPopup() {
     chipRow(L"首行缩进", {{L"原书", -1}, {L"无", 0}, {L"1 字", 1}, {L"2 字", 2}}, activeFlow.indent, Action::TypoIndent);
     y += 4.f;
 
-    // 6. Publisher style toggles
     auto toggleRow = [&](const wstring &label, const wstring &hint, bool on, Action a) {
         Rect r = box(lx, y, cw, 32);
         if (highlight(r)) d.fill(r, c.hover, 7);
@@ -384,6 +383,7 @@ void App::paintTypographyPopup() {
         if (r.intersects(body)) addHit(clipHit(r), a, label);
         y += 36.f;
     };
+    toggleRow(L"竖排阅读", L"从右向左分栏，西文侧排", activeFlow.verticalRL, Action::TypoVertical);
     toggleRow(L"保留原书样式", L"尊重出版商 CSS，关闭后统一版式", activeFlow.publisherCss, Action::TypoPublisherCss);
     toggleRow(L"使用内嵌字体", L"加载电子书自带 @font-face 字体", activeFlow.embeddedFonts, Action::TypoEmbeddedFonts);
 
@@ -531,6 +531,12 @@ bool App::handleFlowAction(Action act, int arg) {
     case Action::TypoAlign: {
         FlowStyle next = activeFlow;
         next.align = TextAlignMode(clamp(arg, 0, 2));
+        applyFlowStyle(next, true, true);
+        return true;
+    }
+    case Action::TypoVertical: {
+        FlowStyle next = activeFlow;
+        next.verticalRL = !next.verticalRL;
         applyFlowStyle(next, true, true);
         return true;
     }

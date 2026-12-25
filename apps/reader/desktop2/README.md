@@ -55,6 +55,8 @@ EXReader 桌面阅读器 **2.0.0** 是面向 Windows 10/11 x64 的 C++20 原生�
 
 打开 EPUB、MOBI/AZW/AZW3/KF8/PRC、FB2/FBZ、DOCX、TXT、RTF、HTML/HTM/XHTML 等流式书籍时，工具栏提供 **字号步进**、**排版与主题（Ctrl + T）** 与 **滚动 / 翻页模式（Ctrl + M）**，所有样式均通过 EXReader 原生排版引擎真实重排（非位图缩放），PDF/CBZ/PPT/PPTX 固定版式阅读保持原样。
 
+- **竖排阅读** 可在 **Ctrl + T** 面板里按全局或仅本书开启，默认关闭。列内从上至下，列间从右向左，← 前进、→ 后退。关闭后恢复原书的翻页方向和当前出版商样式设置。滚动模式仍按上下顺序浏览整页。选区、搜索、书签和高亮沿用原文顺序。
+- **中日文混排** 由 SDK 根据字符和字体选择直立或侧排字形。汉字、假名通常直立，拉丁字母通常顺时针侧排。标点位置和异体字受字体的竖排字形及覆盖范围影响。便携包随附 Noto Sans CJK SC，可在中文字体菜单选择，也用于中日韩缺字回退。未带这款字体的本地构建会尝试 Windows 的 Yu Gothic、MS Gothic 和 Malgun Gothic。竖排开关统一覆盖正文书写方向，复杂横竖混排和表格可能偏离出版布局。TXT 竖排显示可能合并连续空白，选区和书签仍按原文定位。为限制内存，TXT 的空白偏移映射最多保留 1,048,576 条记录。
 - **字体与回退**：独立选择中文字体（微软雅黑、宋体、黑体、楷体、仿宋、等线等系统已安装字体）与西文字体（Georgia、Times New Roman、Palatino Linotype、Liberation Sans、Noto Sans、Roboto、Calibri、Consolas），自动回退补齐缺字及阿拉伯语/希伯来语等字符；内嵌 `@font-face` 与出版商 CSS 均可开关。
 - **版式与主题**：支持字号（12–34 px）、行距（1.2–2.4）、段距（0–2.0 em）、上下/左右边距、段落对齐（原书/左对齐/两端对齐）、首行缩进（原书/无/1 字/2 字），以及 **纸感 / 日间 / 护眼 / 夜间 / 自定义** 五种主题。自定义模式提供原生 Win32 十六进制颜色输入框（`#RRGGBB`）与 WCAG 对比度提示。
 - **位置与偏好持久化**：阅读进度与书签按 **章节 + UTF-8 文本偏移** 记录，在修改排版、切换主题、调整窗口大小、关闭重开后保持定位；支持 **全局 / 本书** 独立保存与一键 **恢复默认**，配置文件独立存储于 `data\typography.dat`。支持 RTL 页面翻页方向（← 前进、→ 后退）。
@@ -192,7 +194,7 @@ objdump -p dev/build/bin/EXReader.exe | Select-String "DLL Name:"
 - `EXReader.exe`、`libexreader.dll`、`README.md`
 - 阅读指南 PDF、应用图标、离线词典及许可
 - `assets\file-icons\*.ico`（固定 40 个扩展名图标）
-- `assets\fonts`（22 个字体及授权文件）
+- `assets\fonts`（24 个字体及授权文件）
 - `licenses`（应用许可、第三方声明与 `notices.zip`）
 
 ```powershell
@@ -212,6 +214,7 @@ objdump -p dev/build/bin/EXReader.exe | Select-String "DLL Name:"
 
 - `pdfjs-dist` 6.5.438 的 14 个标准字体（Foxit 与 Liberation）及官方许可，来自 npm 官方 registry；
 - FontAwesome Free 5.15.4 与 Roboto v2.001047 的原始字体及许可，来自固定提交，FontAwesome 的 OFL 文本取自 SPDX OFL-1.1 并校验摘要；
+- Noto Sans CJK SC 常规字重和原始 OFL 来自 [notofonts/noto-cjk 的固定提交](https://github.com/notofonts/noto-cjk/tree/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans)，与 Apple 客户端使用同一版本。两份文件分别校验 SHA-256；
 - Noto Sans 与其 OFL、应用 `LICENSE`/`THIRD_PARTY_NOTICES.md` 以及 `notices.zip` 直接取自本仓库已跟踪文件；`notices.zip` 与 `showcase/runtime/notices.zip` 逐字节一致。
 
 `package-portable.ps1` 本身保持只做离线白名单校验与打包；上述已校验的字体和许可通过 CMake 的 `EXR_DESKTOP_FONTS` / `EXR_DESKTOP_LICENSES` 暂存到构建输出后再进入白名单包。

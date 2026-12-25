@@ -36,7 +36,7 @@ void writeFlowStyle(std::ostream &s,const FlowStyle &fs){
     put(s,fs.fontSize);put(s,fs.lineHeight);put(s,fs.paraSpacing);
     put(s,fs.marginH);put(s,fs.marginV);put(s,fs.indent);
     put(s,int(fs.theme));put(s,fs.customBg);put(s,fs.customInk);
-    unsigned flags=(fs.publisherCss?1u:0u)|(fs.embeddedFonts?2u:0u);
+    unsigned flags=(fs.publisherCss?1u:0u)|(fs.embeddedFonts?2u:0u)|(fs.verticalRL?4u:0u);
     put(s,flags);put(s,int(fs.align));put(s,int(fs.mode));
 }
 FlowStyle readFlowStyle(std::istream &in){
@@ -46,7 +46,7 @@ FlowStyle readFlowStyle(std::istream &in){
     fs.marginH=readValue<float>(in);fs.marginV=readValue<float>(in);fs.indent=readValue<int>(in);
     fs.theme=ReaderTheme(readValue<int>(in));fs.customBg=readValue<unsigned>(in);fs.customInk=readValue<unsigned>(in);
     unsigned flags=readValue<unsigned>(in);
-    fs.publisherCss=(flags&1u)!=0;fs.embeddedFonts=(flags&2u)!=0;
+    fs.publisherCss=(flags&1u)!=0;fs.embeddedFonts=(flags&2u)!=0;fs.verticalRL=(flags&4u)!=0;
     fs.align=TextAlignMode(readValue<int>(in));fs.mode=FlowMode(readValue<int>(in));
     fs.normalize();
     return fs;
@@ -457,6 +457,7 @@ void App::resetDisplay(){
     transUrlEdit={};transKeyEdit={};translateResult.clear();translateError.clear();translateStatus.clear();
     pages.clear();totalHeight=0;widest=0;offsetX=0;offsetY=0;sidebarY=0;
     spreads.clear();crops.clear();cropStamps.clear();comic={};
+    pinnedTextPos={};
     thumbnailFocus=-1;current=0;panMode=false;tab=Tab::Pages;drag=Drag::None;
     if(hwnd){setEntry(Edit::Search,L"");setEntry(Edit::Password,L"");}
 }
@@ -476,13 +477,24 @@ TextPos App::currentTextPos()const{
     if(!flowDoc() || current<0 || current>=doc->total())return {};
     const auto &p=doc->pages[current];
     if(p.part<0)return {};
+    // A reflow can place the same byte in the middle of a new page. Preserve
+    // it across successive style changes until navigation changes the location.
     size_t off=p.textStart;
+    if(pinnedTextPos.part==p.part && pinnedTextPos.offset>=p.textStart && pinnedTextPos.offset<p.textEnd)
+        off=pinnedTextPos.offset;
     if(!flowPaged() && !pages.empty() && current<int(pages.size()) && p.textEnd>p.textStart){
         float topY=float(pages[current].top-offsetY);
         if(topY<-12.f){
-            float frac=clamp((-topY)/max(1.f,pages[current].h),0.f,.95f);
-            off=p.textStart+size_t(double(p.textEnd-p.textStart)*frac);
-            if(off>=p.textEnd)off=p.textEnd-1;
+            // Anchor to a visible cluster, never inside a UTF-8 sequence.
+            auto it=texts.find(current);
+            if(it!=texts.end() && it->second.text){
+                const auto &text=*it->second.text;
+                float top=-topY/max(.01f,pages[current].scale);
+                for(const auto &g:text.glyphs)if(g.area.b>top){
+                    off=p.textStart+utf8ByteOffsetOfUtf16(text.plain,size_t(g.start));
+                    break;
+                }
+            }
         }
     }
     return {p.part,off};
@@ -634,6 +646,7 @@ void App::opened(shared_ptr<Book> b){
                 }
                 if(!matched && lastInPart>=0)best=lastInPart;
                 record.page=best;
+                if(matched)pinnedTextPos=st->pos;
                 record.fraction=0.f;
                 found=max(found,0);
             }
@@ -707,6 +720,7 @@ void App::collect(){
                     record.fraction=clamp(r.targetFrac,0.f,1.f);
                     recompute();
                     jump(current,false);
+                    pinnedTextPos=r.targetPos;
                     sideFocus();
                     if(wasSearch){
                         ++findToken;matches.clear();activeMatch=-1;matchScan=0;matchSkipped=0;
@@ -1155,6 +1169,7 @@ void App::setOffsets(double y,float x,bool focusSide){
             current=pageAt(offsetY+viewport.height()*.5);
         }
     }
+    if(current!=old)pinnedTextPos={};
     if(current!=old || focusSide){sideFocus();buildWindowTitle();}
     if(current!=old && tracker.hasDocument()){
         tracker.onPageChanged(current,ReadingTracker::systemNow());
@@ -1170,6 +1185,7 @@ void App::jump(int page,bool keep){
         jumps.push_back({offsetY,offsetX,current});
         if(jumps.size()>80)jumps.erase(jumps.begin());
     }
+    pinnedTextPos={};
     current=page;
     auto &p=pages[page];
     if(fixedPaged()){

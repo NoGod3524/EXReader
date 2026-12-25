@@ -97,7 +97,8 @@ int PageText::nearest(Point p,bool exact) const{
         if(exact && !r.pad(-.8f,-.8f).has(p))continue;
         float x=p.x-clamp(p.x,r.l,r.r),y=p.y-clamp(p.y,r.t,r.b);
         float cx=r.cx()-p.x,cy=r.cy()-p.y;
-        float distance=x*x+4*y*y+.0005f*(cx*cx+cy*cy);
+        float distance=((glyphs[i].flowFlags & EXR_GLYPH_VERTICAL) ? 4*x*x+y*y : x*x+4*y*y)
+                         +.0005f*(cx*cx+cy*cy);
         if(distance<minDist){minDist=distance;index=int(i);}
     }
     return index;
@@ -189,11 +190,18 @@ class FontCatalog {
         // exr_font_order CSS family matching and default fallback pick them.
         if(latinId!=0)addOption(findLatinFont(latinId));
         if(cjkId!=0)addOption(findCjkFont(cjkId));
+        if(!sysDir.empty())add(sysDir/L"msyh.ttc");
+        // Reserve pan-CJK coverage before secondary faces use the font budget.
+        // Explicit choices and the default Windows text face stay first.
+        bool bundledCjk = cjkId == 7 || add(assetsDir/L"NotoSansCJKsc-Regular.otf");
         if(!sysDir.empty()){
-            add(sysDir/L"msyh.ttc");
             add(sysDir/L"msyhbd.ttc");
             add(sysDir/L"simhei.ttf");
             add(sysDir/L"simsun.ttc");
+            if(!bundledCjk){
+                if(!add(sysDir/L"YuGothR.ttc"))add(sysDir/L"msgothic.ttc");
+                add(sysDir/L"malgun.ttf");
+            }
             // Arabic / Hebrew RTL coverage.
             add(sysDir/L"arial.ttf");
             add(sysDir/L"arialbd.ttf");
@@ -215,8 +223,6 @@ class FontCatalog {
         if(!sysDir.empty()){
             add(sysDir/L"calibril.ttf");
             add(sysDir/L"mangal.ttf");
-            add(sysDir/L"malgun.ttf");
-            add(sysDir/L"YuGothR.ttc");
         }
         exr_font *font=nullptr;
         exr_error err{};
@@ -663,6 +669,7 @@ void Worker::run(){
                     r.colorOnly=false;
                     if(!fonts)fonts=std::make_unique<FontCatalog>();
                     auto f=fonts->get(relayoutReq->flow.style.cjkFont,relayoutReq->flow.style.latinFont);
+                    r.targetPos=relayoutReq->anchor;
                     r.code=doc->relayout(relayoutReq->flow,f,relayoutReq->anchor,ctrl,
                                          r.targetPage,r.targetFrac,r.bookmarks,r.book);
                 }

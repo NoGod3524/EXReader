@@ -50,7 +50,12 @@ $ExrRepoInputSha256 = [ordered]@{
     'showcase/runtime/notices.zip'         = '84a12f6e775ef4d8661a38981bfaff298562f483f3b5f5bbd7b8d6597eee4313'
 }
 
+$ExrCjkCommit = 'f8d157532fbfaeda587e826d4cd5b21a49186f7c'
+$ExrCjkBase = "https://raw.githubusercontent.com/notofonts/noto-cjk/$ExrCjkCommit/Sans"
+
 $ExrExpectedFontSha256 = [ordered]@{
+    'NotoSansCJKsc-Regular.otf'  = '2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b'
+    'NotoSansCJK-OFL.txt'        = '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2'
     'FontAwesome5Free-Solid.otf' = '3fd1f8e855a002e563bff4a88e7be224da1a3543648e742543dcb7c3c94aa8e2'
     'FoxitDingbats.pfb'          = '845c752392b6c914fb989c75a08b7792b88f542d2499042ef2889f8c814a16ed'
     'FoxitFixed.pfb'             = 'b6c8fe53f134b8b6d4578cd2d544df4cee9624c4efa8d51a560fb40ea296101b'

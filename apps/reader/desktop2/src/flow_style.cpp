@@ -12,6 +12,7 @@ const FontOption cjkFontOptions[] = {
     {4, L"楷体", "KaiTi", {L"simkai.ttf", nullptr, nullptr, nullptr}, false, 0},
     {5, L"仿宋", "FangSong", {L"simfang.ttf", nullptr, nullptr, nullptr}, false, 0},
     {6, L"等线", "DengXian", {L"Deng.ttf", L"Dengb.ttf", nullptr, nullptr}, false, 0},
+    {7, L"Noto Sans CJK SC", "Noto Sans CJK SC", {L"NotoSansCJKsc-Regular.otf"}, true, 0},
 };
 const size_t cjkFontOptionCount = sizeof(cjkFontOptions) / sizeof(cjkFontOptions[0]);
 
@@ -169,7 +170,7 @@ bool FlowStyle::sameLayout(const FlowStyle &o) const {
            std::fabs(marginH - o.marginH) < .2f &&
            std::fabs(marginV - o.marginV) < .2f &&
            indent == o.indent &&
-           publisherCss == o.publisherCss &&
+           verticalRL == o.verticalRL && publisherCss == o.publisherCss &&
            embeddedFonts == o.embeddedFonts &&
            align == o.align;
 }
@@ -193,6 +194,8 @@ string FlowStyle::buildUserCSS() const {
     std::snprintf(buf, sizeof(buf),
         "*{color:#%06x!important;line-height:%.2f!important", tc.ink, lineHeight);
     css += buf;
+    if (verticalRL)
+        css += ";writing-mode:vertical-rl!important;text-orientation:mixed!important";
     if (!publisherCss || theme == ReaderTheme::Dark || theme == ReaderTheme::Sepia || theme == ReaderTheme::Custom) {
         css += ";background-color:transparent!important";
     }

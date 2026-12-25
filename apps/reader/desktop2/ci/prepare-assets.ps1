@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Download and verify pinned public font/license inputs, then stage the exact
-# 22 font/license files and 4 license files required by package-portable.ps1.
+# 24 font/license files and 4 license files required by package-portable.ps1.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$OutputDir,
@@ -157,6 +157,15 @@ Join-BytesToFile -Path (Join-Path $fontDir 'LICENSE_FONTAWESOME') `
     -Chunks @($faHeader, $faUpstream, $utf8.GetBytes("`n"), $oflBytes) `
     -Expected $ExrFontAwesomeLicenseComposedSha256 -Label 'LICENSE_FONTAWESOME'
 
+$cjkFiles = [ordered]@{
+    'NotoSansCJKsc-Regular.otf' = 'OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf'
+    'NotoSansCJK-OFL.txt' = 'LICENSE'
+}
+foreach ($name in $cjkFiles.Keys) {
+    $source = Get-VerifiedDownload -Url "$ExrCjkBase/$($cjkFiles[$name])" -Name "$ExrCjkCommit-$name" -Sha256 $ExrExpectedFontSha256[$name]
+    Copy-Item -LiteralPath $source -Destination (Join-Path $fontDir $name)
+}
+
 $robotoFont = Get-VerifiedDownload -Url $ExrRobotoFontUrl -Name "Roboto-$ExrRobotoCommit-Regular.ttf" -Sha256 $ExrRobotoFontSha256
 $robotoLicense = Get-VerifiedDownload -Url $ExrRobotoLicenseUrl -Name "Roboto-$ExrRobotoCommit-LICENSE.txt" -Sha256 $ExrRobotoLicenseSha256
 Copy-Item -LiteralPath $robotoFont -Destination (Join-Path $fontDir 'Roboto-Regular.ttf')
@@ -208,6 +217,7 @@ $verification = New-Object System.Collections.Generic.List[string]
 $verification.Add('EXReader Desktop 2.0.0 public asset verification')
 $verification.Add("pdfjs-dist $ExrPdfjsVersion sha256=$ExrPdfjsSha256")
 $verification.Add("FontAwesome Free 5.15.4 commit=$ExrFontAwesomeCommit font_sha256=$ExrFontAwesomeFontSha256")
+$verification.Add("Noto Sans CJK SC commit=$ExrCjkCommit")
 $verification.Add("Roboto v2.001047 commit=$ExrRobotoCommit font_sha256=$ExrRobotoFontSha256")
 $verification.Add("SPDX OFL-1.1 licenseText sha256=$ExrSpdxOflTextSha256")
 $verification.Add('')
@@ -220,5 +230,5 @@ foreach ($name in ($ExrExpectedLicenseSha256.Keys | Sort-Object)) {
 $verificationPath = Join-Path $outFull 'asset-verification.txt'
 [IO.File]::WriteAllText($verificationPath, (($verification -join "`n") + "`n"), [Text.Encoding]::ASCII)
 
-Write-Host "Staged 22 verified fonts and 4 verified licenses under $outFull"
+Write-Host "Staged 24 verified font assets and 4 verified licenses under $outFull"
 Write-Host "Asset verification: $verificationPath"

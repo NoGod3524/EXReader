@@ -72,7 +72,7 @@ $fontFiles = @(
     'LiberationSans-BoldItalic.ttf', 'LiberationSans-Italic.ttf',
     'LiberationSans-Regular.ttf', 'LICENSE_FONTAWESOME', 'LICENSE_FOXIT',
     'LICENSE_LIBERATION', 'LICENSE_ROBOTO', 'NotoSans-OFL.txt',
-    'NotoSans-Regular.ttf', 'Roboto-Regular.ttf'
+    'NotoSans-Regular.ttf', 'NotoSansCJKsc-Regular.otf', 'NotoSansCJK-OFL.txt', 'Roboto-Regular.ttf'
 ) | ForEach-Object { "assets/fonts/$_" }
 $licenseFiles = @(
     'licenses/EXReader.txt',
@@ -82,8 +82,8 @@ $licenseFiles = @(
 )
 
 $allow = @($topFiles + $assetFiles + $iconFiles + $fontFiles + $licenseFiles)
-if ($allow.Count -ne 73) {
-    throw "Internal allowlist mismatch: expected 73 files, got $($allow.Count)"
+if ($allow.Count -ne 75) {
+    throw "Internal allowlist mismatch: expected 75 files, got $($allow.Count)"
 }
 if (@($iconFiles).Count -ne 40) {
     throw "Internal allowlist mismatch: expected 40 file icons, got $(@($iconFiles).Count)"

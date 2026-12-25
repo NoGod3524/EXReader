@@ -80,6 +80,7 @@ struct FlowStyle {
     ReaderTheme theme = ReaderTheme::Paper;
     unsigned customBg = 0xf5efe0u;
     unsigned customInk = 0x24211cu;
+    bool verticalRL = false;
     bool publisherCss = true;
     bool embeddedFonts = true;
     TextAlignMode align = TextAlignMode::Publisher;

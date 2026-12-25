@@ -25,6 +25,11 @@ class FlowDocument {
     int rendered=-1;
     FlowParams params{};
     string userCss;
+    bool originalRTL = false;
+    // At each whitespace contraction, store the layout boundary and source byte.
+    vector<std::pair<size_t,size_t>> textShifts;
+    size_t sourceByte(size_t offset) const;
+    exr_status verticalText(exr_document **out, exr_control control);
     float layoutScale=2.f,effH=44.f,effV=36.f;
     static bool cancelled(const exr_control &c){return c.cancelled && c.cancelled(c.context);}
     exr_layout_config makeConfig(exr_control control)const;

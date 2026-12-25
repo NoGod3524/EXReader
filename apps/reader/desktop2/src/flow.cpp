@@ -56,6 +56,57 @@ exr_layout_config FlowDocument::makeConfig(exr_control control) const {
     return cfg;
 }
 
+size_t FlowDocument::sourceByte(size_t offset) const {
+    auto it = std::upper_bound(textShifts.begin(), textShifts.end(), offset,
+        [](size_t value, const auto &shift) { return value < shift.first; });
+    if (it == textShifts.begin()) return offset;
+    --it;
+    return offset - it->first + it->second;
+}
+
+// The SDK's paragraph-only decoders use an anonymous chapter. CSS selectors
+// cannot match it, so each paragraph would become its own orthogonal viewport.
+// Name the chapter in a temporary public SDK tree to paginate one continuous flow.
+exr_status FlowDocument::verticalText(exr_document **out, exr_control control) {
+    size_t count = 0;
+    auto src = exr_document_nodes(document.get(), &count);
+    if (!src || count < 3 || src[1].kind != EXR_NODE_CHAPTER || src[1].name) return EXR_OK;
+    vector<exr_node_input> nodes;
+    nodes.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        if (!(i % 1024) && cancelled(control)) return EXR_CANCELLED;
+        const auto &n = src[i];
+        if (i > 1 && n.kind != EXR_NODE_PARAGRAPH && n.kind != EXR_NODE_HEADING &&
+            n.kind != EXR_NODE_TEXT) return EXR_OK;
+        nodes.push_back({n.kind, n.parent, i == 1 ? "body" : n.name, n.text, n.attributes, n.attribute_count});
+    }
+    exr_chapter_input chapter{"text", "text.xhtml", 1, 1};
+    exr_document_input input{"", nodes.data(), nodes.size(), &chapter, 1, nullptr, 0};
+    exr_error err{};
+    auto status = exr_document_create(&input, out, &err);
+    if (status != EXR_OK) return status;
+    // Constructed documents collapse whitespace. Keep selection and bookmarks
+    // in the original SDK text, including tabs and full-width indentation.
+    size_t n = 0, m = 0;
+    auto a = exr_document_text(document.get(), &n);
+    auto b = exr_document_text(*out, &m);
+    size_t j = 0;
+    for (size_t i = 0; i < n;) {
+        if (!(i % 65536) && cancelled(control)) return EXR_CANCELLED;
+        if (j < m && a[i] == b[j]) { ++i; ++j; continue; }
+        if (a[i] == ' ' || a[i] == '\t' || a[i] == '\r' || a[i] == '\n') ++i;
+        else if (n-i >= 3 && !std::memcmp(a+i, "\xe3\x80\x80", 3)) i += 3;
+        else if (n-i >= 2 && !std::memcmp(a+i, "\xc2\xa0", 2)) i += 2;
+        else return EXR_FORMAT;
+        if (j < m && b[j] == ' ') ++j;
+        if (i == j) continue;
+        if (!textShifts.empty() && textShifts.back().first == j) textShifts.back().second = i;
+        else if (textShifts.size() >= 1024u * 1024u) return EXR_LIMIT;
+        else textShifts.emplace_back(j,i);
+    }
+    return j == m ? EXR_OK : EXR_FORMAT;
+}
+
 exr_status FlowDocument::select(size_t part, exr_control control) {
     if (cancelled(control)) return EXR_CANCELLED;
     if (loaded == part && layout) return EXR_OK;
@@ -73,6 +124,15 @@ exr_status FlowDocument::select(size_t part, exr_control control) {
     }
     auto doc = document.get();
     if (!doc) return EXR_FORMAT;
+    textShifts.clear();
+    Owned<exr_document,exr_document_free> projected{nullptr,exr_document_free};
+    if (params.style.verticalRL && !publication && exr_document_format(doc) == EXR_TXT) {
+        exr_document *named = nullptr;
+        status = verticalText(&named, control);
+        projected.reset(named);
+        if (status != EXR_OK) return status;
+        if (named) doc = named;
+    }
     auto cfg = makeConfig(control);
     exr_layout *view = nullptr;
     status = exr_layout_create_ex(doc, font, &cfg, &view, &err);
@@ -161,7 +221,9 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
         int first = int(newSpans.size());
         size_t prevEnd = 0;
         for (size_t j = 0; j < count; ++j) {
-            auto &p = list[j];
+            auto p = list[j];
+            p.start = p.start ? sourceByte(p.start) : 0;
+            p.end = sourceByte(p.end);
             if (p.start > p.end || p.end > bytes) { restore(); return EXR_FORMAT; }
             if (p.end > prevEnd) {
                 size_t lo = max(p.start, prevEnd);
@@ -189,7 +251,9 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
         if (text) {
             size_t cursor = 0;
             for (size_t j = 0; j < count; ++j) {
-                auto &p = list[j];
+                auto p = list[j];
+                p.start = p.start ? sourceByte(p.start) : 0;
+                p.end = sourceByte(p.end);
                 if (p.start > cursor) {
                     bool allWs = true;
                     for (size_t u = cursor; u < p.start; ++u) {
@@ -239,6 +303,7 @@ exr_status FlowDocument::paginate(Book &book, const FlowParams &nextParams, exr_
     book.chapters.swap(resolvedChapters);
     book.partBytes.swap(newPartBytes);
     book.flowParams = params;
+    book.rtl = originalRTL || params.style.verticalRL;
     book.sourceTextBytes = srcBytes;
     book.coveredTextBytes = covBytes;
     return cancelled(control) ? EXR_CANCELLED : EXR_OK;
@@ -258,7 +323,7 @@ exr_status FlowDocument::open(Book &book, exr_font *fallback, const exr_source &
         if (status != EXR_OK) return status;
         publication.reset(raw);
         book.title = oneLine(fromUTF8(exr_publication_title(raw)));
-        book.rtl = exr_publication_page_progression(raw) == EXR_DIRECTION_RTL;
+        originalRTL = exr_publication_page_progression(raw) == EXR_DIRECTION_RTL;
         parts = exr_publication_parts(raw, &n);
     } else {
         exr_document *doc = nullptr;
@@ -268,7 +333,7 @@ exr_status FlowDocument::open(Book &book, exr_font *fallback, const exr_source &
         single.in_reading_order = 1;
         single.title = exr_document_title(doc);
         book.title = oneLine(fromUTF8(single.title));
-        book.rtl = exr_document_page_progression(doc) == EXR_DIRECTION_RTL;
+        originalRTL = exr_document_page_progression(doc) == EXR_DIRECTION_RTL;
         n = 1;
         parts = &single;
     }
@@ -610,11 +675,18 @@ exr_status FlowDocument::extract(int index, PageText &out, exr_control ctrl, boo
             if (g.flags & EXR_GLYPH_HIDDEN) continue;
             size_t begin = g.cluster_end > g.cluster_start ? g.cluster_start : g.start;
             size_t end = g.cluster_end > g.cluster_start ? g.cluster_end : g.end;
+            begin = sourceByte(begin);
+            if (end && !textShifts.empty()) {
+                // A collapsed space represents its complete source whitespace run.
+                // Other clusters must not absorb whitespace removed after them.
+                end = g.codepoint == ' ' ? sourceByte(end) : sourceByte(end - 1) + 1;
+            }
             if (begin < span.start || end > span.end || begin >= end) continue;
             Glyph gl;
             gl.start = offsets[begin - span.start];
             gl.end = offsets[end - span.start];
             if (gl.end <= gl.start) continue;
+            gl.flowFlags = g.flags;
             float left = g.x + g.offset_x + min(0.f, g.advance);
             auto r = box(
                 effH + left * invScale,
@@ -622,6 +694,22 @@ exr_status FlowDocument::extract(int index, PageText &out, exr_control ctrl, boo
                 max(g.size * .2f, std::abs(g.advance)) * invScale,
                 g.size * .95f * invScale
             );
+            if (g.flags & EXR_GLYPH_VERTICAL) {
+                // SDK lines are physical columns. Sideways and upright glyphs share
+                // the same y pen. Bearings position ink, not the selection cell.
+                r = box(effH + line.x * invScale,
+                        effV + (g.baseline + min(0.f, g.advance)) * invScale,
+                        line.width * invScale, max(.5f, std::abs(g.advance)) * invScale);
+                if (!out.glyphs.empty() && out.glyphs.back().start == gl.start &&
+                    out.glyphs.back().end == gl.end &&
+                    (out.glyphs.back().flowFlags & EXR_GLYPH_VERTICAL)) {
+                    auto &prev = out.glyphs.back();
+                    r.t = min(prev.area.t, r.t);
+                    r.b = max(prev.area.b, r.b);
+                    gl.flowFlags |= prev.flowFlags;
+                    out.glyphs.pop_back();
+                }
+            }
             gl.area = r;
             gl.points = {Point{r.l, r.t}, Point{r.r, r.t}, Point{r.r, r.b}, Point{r.l, r.b}};
             out.glyphs.push_back(gl);
@@ -642,6 +730,12 @@ exr_status FlowDocument::extract(int index, PageText &out, exr_control ctrl, boo
             }
         }
         flushLink();
+    }
+    if (params.style.verticalRL) {
+        // Selection compares glyph indices, whereas embedded bidi runs can paint
+        // out of source order. Keep the geometry attached to its logical cluster.
+        std::stable_sort(out.glyphs.begin(), out.glyphs.end(),
+                         [](const Glyph &a, const Glyph &b) { return a.start < b.start; });
     }
     return EXR_OK;
 }

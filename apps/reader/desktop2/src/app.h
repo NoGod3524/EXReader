@@ -41,7 +41,7 @@ enum class Action {
     LibEditFav,LibEditSave,LibClearFilter,
     TypoOpen,TypoScope,TypoTheme,TypoMode,TypoFontMenu,TypoFontPick,
     TypoFontSize,TypoLineHeight,TypoParaSpace,TypoMarginH,TypoMarginV,
-    TypoIndent,TypoAlign,TypoPublisherCss,TypoEmbeddedFonts,TypoReset,
+    TypoIndent,TypoAlign,TypoVertical,TypoPublisherCss,TypoEmbeddedFonts,TypoReset,
     TypoCustomBg,TypoCustomInk,TypoApplyCustom,TypoScrollRail,
     NotePanel,NoteHighlight,NoteAddOrEdit,NotePageNote,NoteSearchInput,NoteSearchClear,
     NoteFilterColor,NotePick,NoteEditOpen,NoteRecolor,NoteSave,NoteDeleteAsk,NoteDeleteConfirm,
@@ -309,6 +309,7 @@ class App {
     int pageAtPoint(Point p)const;
     FlowParams currentFlowParams(const FlowStyle &s)const;
     FlowParams currentFlowParams()const{return currentFlowParams(activeFlow);}
+    TextPos pinnedTextPos;
     TextPos currentTextPos()const;
     void scheduleRelayout(bool colorOnly=false,bool immediate=false);
     void applyFlowStyle(const FlowStyle &next,bool savePref=true,bool immediate=false);
