@@ -132,7 +132,7 @@ fn colored_glyph_on_an_opaque_backdrop_preserves_display_rounding() {
             .as_chunks::<4>()
             .0
             .iter()
-            .all(|p| p == [51, 102, 153, 255])
+            .all(|p| *p == [51, 102, 153, 255])
     );
 }
 
