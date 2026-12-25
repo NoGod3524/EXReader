@@ -74,7 +74,7 @@ impl<'a> FlowBuilder<'a> {
         let oy = (config.page.height - nh * scale) * 0.5;
 
         let styles =
-            StyleSheet::compute(doc, 16.0, 1.2, 0.0, config.direction, true, None, control)?;
+            StyleSheet::compute_layout(doc, 16.0, 1.2, 0.0, config.direction, true, None, control)?;
         let effective_font = resolve_effective_font(doc, font, &styles, config.embedded_fonts)?;
         let source = DocumentFlowSource {
             doc: document,

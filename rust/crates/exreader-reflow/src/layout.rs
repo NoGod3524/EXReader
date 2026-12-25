@@ -697,7 +697,7 @@ impl Layout {
             )?;
             return fixed.build_native_page(control);
         }
-        let styles = StyleSheet::compute(
+        let styles = StyleSheet::compute_layout(
             doc,
             config.page.font_size,
             config.page.line_height,
@@ -1777,8 +1777,14 @@ struct FlowFrame {
 #[derive(Clone, Copy)]
 enum FramePhase {
     Enter,
+    /// The explicit break was taken, but the node has not been laid out yet.
+    AfterBreak,
     Children(Option<usize>),
-    LongRun { node: usize, at: usize, end: usize },
+    LongRun {
+        node: usize,
+        at: usize,
+        end: usize,
+    },
     Exit,
 }
 
@@ -2010,6 +2016,7 @@ pub(crate) struct FlowBuilder<'a> {
     containing_block: Option<fixed::ContainingBlock>,
     page: usize,
     cursor_block: f32, // Y down in horizontal, X progression from margin in vertical
+    fragment_top: f32, // first local page may start below the outer page origin
     floats: Vec<FloatRect>,
     pending_floats: Vec<floats::PendingFloat>,
     local_resume: Option<orthogonal::Local>,
@@ -2071,6 +2078,7 @@ impl<'a> FlowBuilder<'a> {
             containing_block: None,
             page: 0,
             cursor_block: 0.0,
+            fragment_top: 0.0,
             floats: Vec::new(),
             pending_floats: Vec::new(),
             local_resume: None,
@@ -2141,7 +2149,7 @@ impl<'a> FlowBuilder<'a> {
             )?;
             return Ok(fixed);
         }
-        let styles = StyleSheet::compute(
+        let styles = StyleSheet::compute_layout(
             &doc,
             config.page.font_size,
             config.page.line_height,
@@ -2584,7 +2592,7 @@ impl<'a> FlowBuilder<'a> {
         let idx = self.frames.len() - 1;
         let phase = self.frames[idx].phase;
         match phase {
-            FramePhase::Enter => self.stream_frame_enter(idx, control),
+            FramePhase::Enter | FramePhase::AfterBreak => self.stream_frame_enter(idx, control),
             FramePhase::Children(_) => self.stream_frame_children(idx, control),
             FramePhase::LongRun { node, at, end } => {
                 self.stream_long_run(idx, node, at, end, control)
@@ -2728,19 +2736,63 @@ impl<'a> FlowBuilder<'a> {
         )
     }
 
+    // Resolve on a copy of the cascaded style. Replays and resized
+    // layouts must use the current parent box, not the original viewport.
+    fn resolve_block_spacing(&self, style: &mut ComputedStyle, available: f32) {
+        let basis = if self.writing_mode.is_vertical() {
+            self.content_h
+        } else {
+            available
+        };
+        for side in 0..4 {
+            let percentage = style.margin_pct[side];
+            if percentage != 0. {
+                style.margin[side] = (percentage * 0.01) * basis;
+            }
+            // Floating boxes resolve percentage padding only after intrinsic
+            // sizing. Its unresolved value is needed for the intrinsic inset.
+            if style.float_side == FloatSide::None
+                && let Some(percent) = style.padding_pct[side]
+            {
+                style.padding[side] = (percent * 0.01) * basis;
+            }
+        }
+    }
+
+    fn break_before_block(&self, style: &ComputedStyle) -> bool {
+        style.page_break_before && self.allow_breaks && self.cursor_block > self.fragment_top
+    }
+
+    fn block_start_side(&self) -> usize {
+        match self.writing_mode {
+            WritingMode::VerticalRl => 1,
+            WritingMode::VerticalLr => 3,
+            WritingMode::HorizontalTb => 0,
+        }
+    }
+
     fn stream_frame_enter(&mut self, idx: usize, control: Option<&Control<'_>>) -> Result<()> {
         check_cancelled(control)?;
         let node_idx = self.frames[idx].node;
         self.source.prepare_node(node_idx, control)?;
         let avail_x = self.frames[idx].avail_x;
         let avail_w = self.frames[idx].avail_w;
-        let st = self.frames[idx].st.clone();
+        let mut st = self.frames[idx].st.clone();
+        self.resolve_block_spacing(&mut st, avail_w);
         if st.display == CssDisplay::None {
             self.frames.pop();
             return Ok(());
         }
-        if st.page_break_before && self.has_page_content() && self.allow_breaks {
+        if self.break_before_block(&st) {
+            self.frames[idx].phase = FramePhase::AfterBreak;
             self.advance_floats(control)?;
+            // The start margin belongs to the previous page. Keep the
+            // block's padding and border on the new page.
+            let side = self.block_start_side();
+            self.frames[idx].st.margin[side] = 0.;
+            self.frames[idx].st.margin_pct[side] = 0.;
+            self.frames[idx].st.page_break_before = false;
+            self.frames[idx].phase = FramePhase::Enter;
             // Re-enter on the next request, without decoding the next page's
             // images or charging its layout work to the current page.
             return Ok(());
@@ -3238,6 +3290,7 @@ impl<'a> FlowBuilder<'a> {
             cur.end = self.last_offset;
         }
         let prev_end = self.last_offset;
+        self.fragment_top = 0.;
         if self.streaming {
             self.seal_current_page();
             self.page += 1;
@@ -3313,7 +3366,16 @@ impl<'a> FlowBuilder<'a> {
         let page_end = page_meta
             .end
             .max(self.last_offset.min(self.source.text_len()));
-        if page_meta.line_count == 0 && page_meta.box_count == 0 && page_end == page_start {
+        // An explicit break after leading margin or padding produces a
+        // real blank page. Ordinary empty final pages are still suppressed.
+        if page_meta.line_count == 0
+            && page_meta.box_count == 0
+            && page_end == page_start
+            && !self
+                .frames
+                .last()
+                .is_some_and(|frame| matches!(frame.phase, FramePhase::AfterBreak))
+        {
             return false;
         }
         let mut lines = std::mem::take(&mut self.lines);
@@ -3430,12 +3492,14 @@ impl<'a> FlowBuilder<'a> {
         check_cancelled(control)?;
         self.source.prepare_node(node_idx, control)?;
 
-        let st = self.source.style(node_idx).clone();
+        let mut st = self.source.style(node_idx).clone();
+        self.resolve_block_spacing(&mut st, avail_w);
         if st.display == CssDisplay::None {
             return Ok(());
         }
-        if st.page_break_before && self.has_page_content() && self.allow_breaks {
+        if self.break_before_block(&st) {
             self.advance_floats(control)?;
+            st.margin[self.block_start_side()] = 0.;
         }
         if self.honor_absolute && st.position == PositionMode::Absolute {
             return self.layout_absolute(node_idx, avail_x, st, control);
@@ -4670,6 +4734,10 @@ impl<'a> FlowBuilder<'a> {
                     max_descent = max_descent.max(it.glyph.size * 0.2);
                 }
             }
+            let ruby_metrics = self.ruby_metrics(&ruby, &items[cursor..end]);
+            if let Some(metrics) = ruby_metrics {
+                max_lh = max_lh.max(metrics.height());
+            }
             if self.allow_breaks && max_lh > self.block_capacity() + 0.01 {
                 return Err(Error::limit("Unbreakable content exceeds page height"));
             }
@@ -4733,7 +4801,7 @@ impl<'a> FlowBuilder<'a> {
 
             // A wrapping space remains part of the source range and line
             // advance, even though it has no ink.
-            let has_ruby = ruby.has(&items[cursor..end]);
+            let has_ruby = ruby_metrics.is_some();
             let mut adjusted = if has_ruby {
                 None
             } else {
@@ -4874,13 +4942,13 @@ impl<'a> FlowBuilder<'a> {
                     max_lh,
                 )
             };
-            if has_ruby {
+            if let Some(metrics) = ruby_metrics {
                 self.place_ruby_line(
                     &ruby,
                     visual_slice,
                     &order,
                     (line_x, line_y),
-                    max_lh,
+                    (max_lh, metrics),
                     vertical_gap,
                 );
                 self.cursor_block += max_lh;
@@ -5174,7 +5242,8 @@ impl<'a> FlowBuilder<'a> {
                         .filter(|c| matches!(c, '\u{600}'..='\u{8ff}'))
                         .map_or(0, u32::from);
                 }
-                let (shaped, kern) = line_shape::shape_run(font, face_idx, slice, &opts, vertical)?;
+                let (shaped, kern) =
+                    line_shape::shape_for_line(font, face_idx, slice, &opts, vertical)?;
                 // Also obtain horizontal shaping when vertical so we detect vert/vrt2
                 // substitution and obtain true rotated horizontal advances for sideways runs.
                 let horiz_shaped = if vertical
@@ -5230,7 +5299,7 @@ impl<'a> FlowBuilder<'a> {
                             (-sg.advance_y).max(0.0).round()
                         }
                     } else {
-                        line_shape::measured_advance(sg.advance_x, run.style.font_size, flags)
+                        line_shape::fitted_advance(sg.advance_x, run.style.font_size, flags)
                     } + run.style.letter_spacing;
                     // Sideways outlines use the horizontal pen rotated
                     // about the column centre, not the upright vertical bearing.

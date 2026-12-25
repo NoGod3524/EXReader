@@ -69,6 +69,7 @@ fn midpoint(a: Point, b: Point) -> Point {
 enum Flatness {
     Chord(f64),
     Glyph,
+    Type1C,
 }
 
 /// Subdivide in the coordinate system in which flatness is measured.
@@ -88,7 +89,7 @@ fn flatten(
     }
     let tolerance = match flatness {
         Flatness::Chord(tolerance) => tolerance,
-        Flatness::Glyph => 1.0 / 64.0,
+        Flatness::Glyph | Flatness::Type1C => 1.0 / 64.0,
     };
     let limit = tolerance * tolerance;
     // The outline and its pen are quantized separately. Rounding their
@@ -102,7 +103,7 @@ fn flatten(
     let pen_x = (tx * 64.0 + 0.5).floor();
     let project = |point: Point| match flatness {
         Flatness::Chord(_) => affine * point,
-        Flatness::Glyph => {
+        Flatness::Glyph | Flatness::Type1C => {
             let x = xx * point.x + yx * point.y;
             let y = xy * point.x + yy * point.y;
             Point::new(
@@ -155,7 +156,7 @@ fn flatten(
                     let denom = dx * dx + dy * dy;
                     let flat = match flatness {
                         Flatness::Chord(_) => distance_squared(b, cur, dx, dy, denom) <= limit,
-                        Flatness::Glyph => {
+                        Flatness::Glyph | Flatness::Type1C => {
                             // A quadratic deviates from its chord midpoint by
                             // half the control point's displacement at t=1/2.
                             let delta = b - midpoint(cur, end);
@@ -201,9 +202,20 @@ fn flatten(
                     let dx = end.x - cur.x;
                     let dy = end.y - cur.y;
                     let denom = dx * dx + dy * dy;
-                    if distance_squared(b, cur, dx, dy, denom) <= limit
-                        && distance_squared(c, cur, dx, dy, denom) <= limit
-                    {
+                    // For a cubic glyph compare each control with its
+                    // corresponding third of the chord, in both axes. A
+                    // perpendicular-only error misses cusps and backtracking.
+                    let flat = if matches!(flatness, Flatness::Type1C) {
+                        let near_chord = |offset: kurbo::Vec2| {
+                            let e = 3. * offset - (end - cur);
+                            e.x.abs().max(e.y.abs()) <= 0.5
+                        };
+                        near_chord(b - cur) && near_chord(end - c)
+                    } else {
+                        distance_squared(b, cur, dx, dy, denom) <= limit
+                            && distance_squared(c, cur, dx, dy, denom) <= limit
+                    };
+                    if flat {
                         output(PathEl::LineTo(end))?;
                         cur = end;
                         if let Some((nb, nc, nend, ndepth)) = stack.pop() {
@@ -225,10 +237,20 @@ fn flatten(
                         let left_second = midpoint(left_first, centre);
                         let split = midpoint(left_second, right_first);
                         depth += 1;
-                        stack.push((right_first, right_second, end, depth));
-                        b = left_first;
-                        c = left_second;
-                        end = split;
+                        // Keep the full de Casteljau calculation above exact.
+                        // Quantize each new child point only once, in 24.8
+                        // units, with y negated for the canvas axis.
+                        let child = |p: Point| {
+                            if matches!(flatness, Flatness::Type1C) {
+                                Point::new((p.x * 256.).floor() / 256., (p.y * 256.).ceil() / 256.)
+                            } else {
+                                p
+                            }
+                        };
+                        stack.push((child(right_first), child(right_second), end, depth));
+                        b = child(left_first);
+                        c = child(left_second);
+                        end = child(split);
                     }
                 }
                 last = cur;
@@ -617,6 +639,20 @@ pub(super) fn smooth_fill(
         return Ok(Vec::new());
     }
     let edges = flatten_edges(path, Affine::new(matrix), Flatness::Glyph)?;
+    Ok(scanlines(region, &edges, rule, 64))
+}
+
+/// Embedded Type1C masks use a cubic control-polygon flatness bound.
+pub(super) fn type1c_fill(
+    region: Bounds,
+    path: &BezPath,
+    matrix: [f64; 6],
+    rule: PdfFillRule,
+) -> Result<Vec<u8>> {
+    if region.area() == 0 {
+        return Ok(Vec::new());
+    }
+    let edges = flatten_edges(path, Affine::new(matrix), Flatness::Type1C)?;
     Ok(scanlines(region, &edges, rule, 64))
 }
 

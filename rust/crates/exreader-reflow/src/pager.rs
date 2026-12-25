@@ -1482,7 +1482,7 @@ impl TxtFlowSource {
         let mut sample = Document::new_empty(Format::Txt);
         sample.add_block("sample", 0)?;
         sample.finish_projection()?;
-        let styles = StyleSheet::compute(
+        let styles = StyleSheet::compute_layout(
             &sample,
             config.page.font_size,
             config.page.line_height,

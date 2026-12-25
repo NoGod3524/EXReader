@@ -2275,7 +2275,10 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         }
         let stencil = self.eval_paint_color(false)?;
         let [a, b, c, d, ..] = self.state.ctm;
+        // PDF image space starts at the bottom, bitmap rows at the top.
+        let img_matrix = mul_matrix(self.state.ctm, [1.0, 0.0, 0.0, -1.0, 0.0, 1.0]);
         let target = ImageTarget {
+            matrix: img_matrix,
             inks: self.device.image_space() == GROUP_CMYK,
             gray: self.group_cs == GroupSpace::Gray,
             stencil,
@@ -2296,9 +2299,6 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         else {
             return Ok(());
         };
-        // PDF image space has y=0 at bottom and y=1 at top, whereas Bitmap row 0 is top.
-        // Flip vertically in image unit space: (u, v_bitmap) -> (u, 1 - v_bitmap).
-        let img_matrix = mul_matrix(self.state.ctm, [1.0, 0.0, 0.0, -1.0, 0.0, 1.0]);
         let base_flags = if self.state.alpha_is_shape {
             ALPHA_CONSTANT_SHAPE
         } else {
@@ -2323,7 +2323,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         let res = self.device.image(
             &decoded.layer,
             decoded.inks.as_ref(),
-            img_matrix,
+            decoded.scan_matrix.unwrap_or(img_matrix),
             self.state.fill_alpha,
         );
         if decoded.shaped {
@@ -2712,10 +2712,13 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         Ok(metrics)
     }
 
-    /// Retain the natural width of a replacement face. Only a narrower
-    /// explicit PDF advance may compress its outline. PDF positioning and
+    /// Match the ink of a host substitute to the requested face. PDF positioning and
     /// the advances used by semantic extraction remain independent.
-    fn fit_substitute(&self, dict: &Dict<'doc>, run: &mut GlyphOutlineCollector) -> Result<bool> {
+    fn fit_substitute(
+        &mut self,
+        dict: &Dict<'doc>,
+        run: &mut GlyphOutlineCollector,
+    ) -> Result<bool> {
         use hayro_interpret::font::{FallbackFontQuery, FontQuery};
         use skrifa::{
             MetadataProvider,
@@ -2755,6 +2758,18 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         let ts = &self.state.text;
         let factor = ts.font_size * ts.th / 1000.;
         let explicit = dict.contains_key(b"Widths");
+        let times = TimesFit::from_host(&face, &name);
+        run.fractional = times.is_some();
+        let [sx, skew_y, skew_x, sy, ..] = mul_matrix(self.state.ctm, ts.tm);
+        let em_x = sx * factor * 1000.;
+        let em_y = -sy * ts.font_size;
+        let raster = self.device.raster_text()
+            && ts.render_mode == 0
+            && skew_x == 0.
+            && skew_y == 0.
+            && (1.0..=96.).contains(&em_x)
+            && (1.0..=96.).contains(&em_y);
+        let mut scratch = Vec::new();
         for (i, glyph) in run.glyphs.iter_mut().enumerate() {
             if i.is_multiple_of(256) {
                 check_cancelled(self.env.control)?;
@@ -2762,11 +2777,37 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             let natural = metrics
                 .advance_width(skrifa::GlyphId::new(glyph.glyph_id))
                 .map_or(0., f64::from);
-            let fit = if explicit && natural > 0. && glyph.advance > 0. {
-                (glyph.advance / natural).min(1.)
+            let fractional = times.as_ref().filter(|_| glyph.glyph_id != 0);
+            let fit = if (explicit || fractional.is_some()) && natural > 0. && glyph.advance > 0. {
+                let ratio = glyph.advance / natural;
+                if fractional.is_some() && (!explicit || (0.5..=2.).contains(&ratio)) {
+                    ratio
+                } else if fractional.is_some() {
+                    1.
+                } else {
+                    ratio.min(1.)
+                }
             } else {
                 1.
             };
+            let fit_mask = raster && fractional.is_some() && (1.0..=256.).contains(&(em_x * fit));
+            if let Some(adjust) = fractional {
+                if fit_mask && attrs.weight.value() < 600. {
+                    self.device
+                        .charge_work(glyph.outline.elements().len().saturating_mul(6))?;
+                    strengthen_stems(
+                        &mut glyph.outline,
+                        &mut scratch,
+                        em_x,
+                        em_y,
+                        bold,
+                        self.env.control,
+                    )?;
+                }
+                if adjust.lowercase.contains(&glyph.glyph_id) {
+                    adjust.fit_lowercase(&mut glyph.outline, self.env.control)?;
+                }
+            }
             let mut m = glyph.transform.as_coeffs();
             m[0] = factor * ts.tm[0] * fit;
             m[1] = factor * ts.tm[1] * fit;
@@ -2774,7 +2815,7 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
                 m[2] += m[0] * 0.21256;
                 m[3] += m[1] * 0.21256;
             }
-            if bold {
+            if bold && !fit_mask {
                 // A small horizontal expansion approximates synthetic emboldening
                 // without changing the text advance or stroking through counters.
                 let extra = Affine::translate((1000. / 24., 0.)) * &glyph.outline;
@@ -2840,7 +2881,18 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
         // layout engine, with a separate program cache per substitution.
         let mut settings = self.env.settings.clone();
         let mut local_cache = None;
-        if self.env.native_reader
+        let carrier = self
+            .env
+            .native_reader
+            .then(|| crate::text::carrier::host_only(&settings, font_dict))
+            .flatten();
+        if let Some(face) = carrier.clone() {
+            // This resource has a two-byte Japan1 encoding, but the host
+            // lacks a matching CJK face. Let the font engine map CIDs to
+            // Unicode before selecting ink from the actual host program.
+            settings.font_resolver = Arc::new(move |_| Some(face.clone()));
+            local_cache = Some(InterpreterCache::new());
+        } else if self.env.native_reader
             && let Some(name) = font_dict.get::<Name<'_>>(b"BaseFont")
             && !matches!(name.as_ref(), b"Symbol" | b"ZapfDingbats")
             && !font_dict.contains_key(b"DescendantFonts")
@@ -2873,7 +2925,15 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             let metrics = self.vertical_metrics(font_dict, font_id)?;
             glyph_metrics::fit_vertical(font_dict, &metrics, &mut collector, self.env.control)?;
         }
-        let substitute = if self.env.native_reader {
+        let substitute = if let Some((bytes, index)) = carrier {
+            glyph_metrics::fit_host_cids(
+                bytes.as_ref().as_ref(),
+                index,
+                &mut collector,
+                self.env.control,
+            )?;
+            true
+        } else if self.env.native_reader {
             self.fit_substitute(font_dict, &mut collector)?
         } else {
             false
@@ -2928,7 +2988,13 @@ impl<'r, 'a, 'doc> StreamRunner<'r, 'a, 'doc> {
             }
             // Outlines stay in glyph space, the pen in the style is user space.
             let mut m = mul_matrix(self.state.ctm, glyph.transform.as_coeffs());
-            if substitute && m[1] == 0.0 && m[2] == 0.0 && m[0] > 0.0 && m[3] < 0.0 {
+            if substitute
+                && (!collector.fractional || glyph.glyph_id == 0)
+                && m[1] == 0.0
+                && m[2] == 0.0
+                && m[0] > 0.0
+                && m[3] < 0.0
+            {
                 m[4] = (m[4] * 4.0).round() / 4.0;
                 m[5] = m[5].round();
             }
@@ -2960,6 +3026,206 @@ enum TextItem<'a> {
     Adjust(f64),
 }
 
+/// A proportional sans host can have substantially taller lowercase ink
+/// than the requested Times family. Fit its body without moving the
+/// baseline, the cap line, ascenders or descenders.
+struct TimesFit {
+    cap: f64,
+    x: f64,
+    target: f64,
+    lowercase: [u32; 26],
+}
+
+impl TimesFit {
+    fn from_host(face: &skrifa::FontRef<'_>, name: &str) -> Option<Self> {
+        use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+        let family = name
+            .get(6..)
+            .and_then(|s| s.strip_prefix('+'))
+            .unwrap_or(name);
+        if !matches!(
+            name,
+            "Times-Roman" | "Times-Italic" | "Times-Bold" | "Times-BoldItalic"
+        ) && !family.starts_with("TimesNewRoman")
+            && !family.starts_with("Times New Roman")
+        {
+            return None;
+        }
+        let os = face.os2().ok()?;
+        if !(2..u16::MAX).contains(&os.version())
+            || face.post().is_ok_and(|post| post.is_fixed_pitch() != 0)
+            || (os.s_family_class() >> 8 != 8 && !matches!(os.panose_10(), [2, 11..=255, ..]))
+        {
+            return None;
+        }
+        let em = f64::from(face.head().ok()?.units_per_em());
+        let cap = f64::from(os.s_cap_height()?) / em;
+        let x = f64::from(os.sx_height()?) / em;
+        if !(0.55..=0.85).contains(&cap) || x < 0.48 || x + 0.08 > cap {
+            return None;
+        }
+        let target = if family.contains("Bold") {
+            461.
+        } else if family.contains("Italic") {
+            441.
+        } else {
+            450.
+        };
+        // The selected glyph, not the ToUnicode string, controls the ink.
+        let cmap = face.charmap();
+        let lowercase = std::array::from_fn(|i| {
+            cmap.map(97 + u32::try_from(i).unwrap())
+                .map_or(0, skrifa::GlyphId::to_u32)
+        });
+        Some(Self {
+            cap: cap * 1000.,
+            x: x * 1000.,
+            target,
+            lowercase,
+        })
+    }
+
+    fn fit_lowercase(&self, path: &mut BezPath, control: Option<&Control<'_>>) -> Result<()> {
+        use hayro_interpret::kurbo::PathEl;
+        let adjust = |p: &mut Point| {
+            if p.y > 0. && p.y < self.cap {
+                let weight = if p.y <= self.x {
+                    p.y / self.x
+                } else {
+                    (self.cap - p.y) / (self.cap - self.x)
+                };
+                p.y += (self.target - self.x) * weight;
+            }
+        };
+        for (i, el) in path.elements_mut().iter_mut().enumerate() {
+            if i.is_multiple_of(256) {
+                check_cancelled(control)?;
+            }
+            match el {
+                PathEl::MoveTo(a) | PathEl::LineTo(a) => adjust(a),
+                PathEl::QuadTo(a, b) => {
+                    adjust(a);
+                    adjust(b);
+                }
+                PathEl::CurveTo(a, b, c) => {
+                    adjust(a);
+                    adjust(b);
+                    adjust(c);
+                }
+                PathEl::ClosePath => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Offset the design control polygon along its exterior normals. Work in
+/// 26.6 pixel units before the PDF width fit. A counter winds opposite to
+/// the exterior, so the same offset narrows its hole. Regular stems grow
+/// equally to both sides; synthetic bold grows rightward and upward.
+fn strengthen_stems(
+    path: &mut BezPath,
+    points: &mut Vec<Point>,
+    em_x: f64,
+    em_y: f64,
+    bold: bool,
+    control: Option<&Control<'_>>,
+) -> Result<()> {
+    use hayro_interpret::kurbo::PathEl;
+    let sx = (em_x * 64.).round() / 1000.;
+    let sy = (em_y * 64.).round() / 1000.;
+    let strong = em_y.round().min(12.);
+    let (dx, dy) = if bold {
+        ((sx * 1000. / 24.).round(), (sy * 1000. / 24.).round())
+    } else {
+        (strong, (strong / 2.).floor())
+    };
+    let rx = (dx / 2.).floor();
+    let ry = (dy / 2.).floor();
+    let sign = path.area().signum();
+    let mut start = 0;
+    let elements = path.elements_mut();
+    for end in 0..elements.len() {
+        if end.is_multiple_of(256) {
+            check_cancelled(control)?;
+        }
+        if !matches!(elements[end], PathEl::ClosePath) {
+            continue;
+        }
+        let contour = &mut elements[start..end];
+        start = end + 1;
+        points.clear();
+        let mut add = |p: Point| points.push(Point::new((p.x * sx).round(), (p.y * sy).round()));
+        for &el in contour.iter() {
+            match el {
+                PathEl::MoveTo(a) | PathEl::LineTo(a) => add(a),
+                PathEl::QuadTo(a, b) => {
+                    add(a);
+                    add(b);
+                }
+                PathEl::CurveTo(a, b, c) => {
+                    add(a);
+                    add(b);
+                    add(c);
+                }
+                PathEl::ClosePath => {}
+            }
+        }
+        let mut len = points.len();
+        if len > 1 && points[0] == points[len - 1] {
+            len -= 1;
+        }
+        if len < 3 {
+            continue;
+        }
+        let mut i = 0;
+        let mut offset = |p: &mut Point| {
+            let j = i % len;
+            i += 1;
+            let cur = points[j];
+            let prev = cur - points[(j + len - 1) % len];
+            let next = points[(j + 1) % len] - cur;
+            let mut x = cur.x;
+            let mut y = cur.y;
+            if bold {
+                x += rx;
+                y += ry;
+            }
+            let a = prev.hypot();
+            let b = next.hypot();
+            if a > 0. && b > 0. {
+                let u = prev / a;
+                let v = next / b;
+                let join = 1. + u.dot(v);
+                // Ignore near reversals where a miter would form a spike.
+                if join > 0.125 {
+                    let normal = (u + v) * (sign / join);
+                    x += (normal.y * rx).round();
+                    y -= (normal.x * ry).round();
+                }
+            }
+            p.x = x / sx;
+            p.y = y / sy;
+        };
+        for el in contour {
+            match el {
+                PathEl::MoveTo(a) | PathEl::LineTo(a) => offset(a),
+                PathEl::QuadTo(a, b) => {
+                    offset(a);
+                    offset(b);
+                }
+                PathEl::CurveTo(a, b, c) => {
+                    offset(a);
+                    offset(b);
+                    offset(c);
+                }
+                PathEl::ClosePath => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 struct ShownGlyph {
     outline: BezPath,
     glyph_id: u32,
@@ -2974,6 +3240,7 @@ struct ShownGlyph {
 struct GlyphOutlineCollector {
     glyphs: Vec<ShownGlyph>,
     vertical: bool,
+    fractional: bool,
 }
 
 impl<'a> HayroDevice<'a> for GlyphOutlineCollector {

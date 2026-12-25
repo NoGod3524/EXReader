@@ -518,6 +518,11 @@ impl FlowBuilder<'_> {
                         *pad = self.content_w * p / 100.0;
                     }
                 }
+                // The parent has already consumed the float margins and
+                // resolved padding. A break at its local top is a no-op.
+                st.margin_pct = [0.; 4];
+                st.padding_pct = [None; 4];
+                sub.fragment_top = y;
                 sub.cursor_block = y;
                 sub.frames.push(FlowFrame {
                     node: flow.node,

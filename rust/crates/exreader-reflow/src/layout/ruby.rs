@@ -14,11 +14,33 @@ struct Group {
     under: Vec<Glyph>,
     width: f32,
     height: f32,
+    gap: f32,
+    above: f32,
+    below: f32,
 }
 
-fn extent(row: &[Glyph]) -> (f32, f32) {
-    row.iter()
-        .fold((0., 0.), |(w, h), g| (w + g.advance, h.max(g.line_height)))
+#[derive(Clone, Copy, Default)]
+pub(super) struct Metrics {
+    above: f32,
+    below: f32,
+}
+impl Metrics {
+    pub(super) fn height(self) -> f32 {
+        self.above + self.below
+    }
+}
+
+#[derive(Default)]
+struct Row {
+    width: f32,
+    height: f32,
+    ascent: f32,
+    descent: f32,
+}
+impl Row {
+    fn baseline(&self) -> f32 {
+        self.ascent + (self.height - self.ascent - self.descent) * 0.5
+    }
 }
 
 impl Groups {
@@ -40,6 +62,55 @@ impl Groups {
 }
 
 impl FlowBuilder<'_> {
+    fn row_metrics(&self, glyphs: impl Iterator<Item = Glyph>) -> Row {
+        let mut row = Row::default();
+        for g in glyphs {
+            let (asc, desc) = self
+                .font
+                .as_ref()
+                .and_then(|f| f.metrics(g.font_index).ok())
+                .map_or((g.size * 0.8, g.size * 0.2), |m| {
+                    let fit = |em: f32| {
+                        if self.honor_absolute {
+                            em * g.size
+                        } else {
+                            (em * g.size).ceil()
+                        }
+                    };
+                    (fit(m.ascent_em), fit(m.descent_em.abs()))
+                });
+            row.ascent = row.ascent.max(asc);
+            row.descent = row.descent.max(desc);
+            row.width += g.advance;
+            row.height = row.height.max(g.line_height);
+        }
+        row.height = row.height.max(row.ascent + row.descent);
+        row
+    }
+
+    pub(super) fn ruby_metrics(
+        &self,
+        groups: &Groups,
+        items: &[PlacedGlyphItem],
+    ) -> Option<Metrics> {
+        if !groups.has(items) {
+            return None;
+        }
+        let mut metrics = Metrics::default();
+        let ordinary = self.row_metrics(items.iter().filter_map(|it| {
+            if let Some(group) = groups.0.get(&it.glyph.start) {
+                metrics.above = metrics.above.max(group.above);
+                metrics.below = metrics.below.max(group.below);
+                None
+            } else {
+                (!it.mandatory_break).then_some(it.glyph)
+            }
+        }));
+        metrics.above = metrics.above.max(ordinary.baseline());
+        metrics.below = metrics.below.max(ordinary.height - ordinary.baseline());
+        Some(metrics)
+    }
+
     pub(super) fn ruby_groups(
         &self,
         items: &mut Vec<PlacedGlyphItem>,
@@ -91,15 +162,28 @@ impl FlowBuilder<'_> {
                 }
                 continue;
             }
-            let (bw, bh) = extent(&base);
-            let (ow, oh) = extent(&over);
-            let (uw, uh) = extent(&under);
+            let base_row = self.row_metrics(base.iter().copied());
+            let note = self.row_metrics(over.iter().copied());
+            let lower = self.row_metrics(under.iter().copied());
+            let gap = (self.source.style(root).font_size * 0.1).max(1.);
+            let span = |row: &Row| {
+                if row.height > 0. {
+                    row.height + gap
+                } else {
+                    0.
+                }
+            };
+            let above = base_row.baseline() + span(&note);
+            let below = base_row.height - base_row.baseline() + span(&lower);
             let group = Group {
                 base,
                 over,
                 under,
-                width: bw.max(ow).max(uw),
-                height: bh + oh + uh,
+                width: base_row.width.max(note.width).max(lower.width),
+                height: above + below,
+                above,
+                below,
+                gap,
             };
             if group.width > width + 0.01 {
                 return Err(Error::limit("Ruby group exceeds available inline space"));
@@ -126,7 +210,7 @@ impl FlowBuilder<'_> {
         items: &[PlacedGlyphItem],
         order: &[usize],
         origin: (f32, f32),
-        height: f32,
+        line: (f32, Metrics),
         gap: f32,
     ) {
         let vertical = self.writing_mode.is_vertical();
@@ -135,54 +219,77 @@ impl FlowBuilder<'_> {
         } else {
             origin
         };
-        for &index in order {
+        // All adjacent ordinary text shares one selectable row and the
+        // same baseline as the ruby bases, including in upright columns.
+        let (height, metrics) = line;
+        let baseline = block
+            + (height - metrics.height()) * 0.5
+            + if vertical {
+                metrics.below
+            } else {
+                metrics.above
+            };
+        let mut rest = order;
+        while let Some((&index, tail)) = rest.split_first() {
             let it = &items[index];
-            let glyph = it.glyph;
-            if let Some(group) = groups.0.get(&glyph.start) {
-                let over = extent(&group.over).1;
-                let under = extent(&group.under).1;
-                let base_h = extent(&group.base).1;
-                let base_pos =
-                    block + (height - group.height) * 0.5 + if vertical { under } else { over };
-                self.place_ruby_row(&group.base, pen, base_pos, group.width);
-                self.place_ruby_row(
-                    &group.over,
-                    pen,
-                    if vertical {
-                        base_pos + base_h
+            rest = tail;
+            if let Some(group) = groups.0.get(&it.glyph.start) {
+                let base = self.row_metrics(group.base.iter().copied());
+                let base_pos = baseline
+                    - if vertical {
+                        base.height - base.baseline()
                     } else {
-                        base_pos - over
-                    },
-                    group.width,
-                );
-                self.place_ruby_row(
-                    &group.under,
-                    pen,
-                    if vertical {
-                        base_pos - under
-                    } else {
-                        base_pos + base_h
-                    },
-                    group.width,
-                );
+                        base.baseline()
+                    };
+                self.place_ruby_row(group.base.iter().copied(), pen, base_pos, group.width, 0.);
+                for (note, positive) in [(&group.over, vertical), (&group.under, !vertical)] {
+                    if !note.is_empty() {
+                        let at = if positive {
+                            base_pos + base.height + group.gap
+                        } else {
+                            base_pos - group.gap - self.row_metrics(note.iter().copied()).height
+                        };
+                        self.place_ruby_row(note.iter().copied(), pen, at, group.width, 0.);
+                    }
+                }
+                pen += group.width + gap;
             } else if !it.mandatory_break {
-                self.place_ruby_row(
-                    &[glyph],
-                    pen,
-                    block + (height - glyph.line_height) * 0.5,
-                    glyph.advance,
-                );
+                let count = tail
+                    .iter()
+                    .take_while(|&&i| {
+                        let next = &items[i];
+                        !next.mandatory_break && !groups.0.contains_key(&next.glyph.start)
+                    })
+                    .count();
+                let run =
+                    std::iter::once(it.glyph).chain(tail[..count].iter().map(|&i| items[i].glyph));
+                rest = &tail[count..];
+                let row = self.row_metrics(run.clone());
+                let width = row.width + gap * count as f32;
+                let top = baseline
+                    - if vertical {
+                        row.height - row.baseline()
+                    } else {
+                        row.baseline()
+                    };
+                self.place_ruby_row(run, pen, top, width, gap);
+                pen += width + gap;
             }
-            pen += glyph.advance + gap;
         }
     }
 
-    fn place_ruby_row(&mut self, row: &[Glyph], start: f32, block: f32, width: f32) {
-        if row.is_empty() {
-            return;
-        }
+    fn place_ruby_row(
+        &mut self,
+        row: impl Iterator<Item = Glyph> + Clone,
+        start: f32,
+        block: f32,
+        width: f32,
+        gap: f32,
+    ) {
         let vertical = self.writing_mode.is_vertical();
-        let (w, h) = extent(row);
+        let metrics = self.row_metrics(row.clone());
+        let w = if gap > 0. { width } else { metrics.width };
+        let h = metrics.height;
         let inline = start + (width - w) * 0.5;
         let (x, y, width, height) = if vertical {
             (block, inline, h, w)
@@ -194,33 +301,29 @@ impl FlowBuilder<'_> {
             start: usize::MAX,
             end: 0,
             glyph_start: self.glyphs.len(),
-            glyph_count: row.len(),
+            glyph_count: 0,
             x,
             y,
             width,
             height,
             page: self.page,
         };
-        for mut g in row.iter().copied() {
+        for mut g in row {
+            line.glyph_count += 1;
             g.page = self.page;
             if vertical {
                 g.x = x + width * 0.5;
                 g.baseline = pen;
             } else {
                 g.x = pen;
-                let axis = self
-                    .font
-                    .as_ref()
-                    .and_then(|f| f.metrics(g.font_index).ok())
-                    .map_or(0.6, |m| m.ascent_em + m.descent_em);
-                g.baseline = y + height.midpoint(g.size * axis);
+                g.baseline = y + metrics.baseline();
             }
             g.clip_left = inline;
             g.clip_right = inline + w;
             line.start = line.start.min(g.cluster_start);
             line.end = line.end.max(g.cluster_end);
             self.last_offset = self.last_offset.max(g.cluster_end);
-            pen += g.advance;
+            pen += g.advance + gap;
             self.glyphs.push(g);
         }
         let idx = self.current_page_index();

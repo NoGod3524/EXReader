@@ -258,6 +258,8 @@ pub struct ComputedStyle {
     pub max_height: CssLength,
     /// Margins `[top, right, bottom, left]` in pixels.
     pub margin: [f32; 4],
+    /// Percentage margins, resolved against the containing inline size at layout.
+    pub margin_pct: [f32; 4],
     /// True when the corresponding margin side is `auto`.
     pub margin_auto: [bool; 4],
     /// Padding `[top, right, bottom, left]` in pixels.
@@ -346,6 +348,7 @@ impl ComputedStyle {
             max_height: CssLength::Auto,
             margin: [0.0; 4],
             margin_auto: [false; 4],
+            margin_pct: [0.; 4],
             padding: [0.0; 4],
             padding_pct: [None; 4],
             borders: [BorderSide::default(); 4],
@@ -401,6 +404,7 @@ impl ComputedStyle {
             max_height: CssLength::Auto,
             margin: [0.0; 4],
             margin_auto: [false; 4],
+            margin_pct: [0.; 4],
             padding: [0.0; 4],
             padding_pct: [None; 4],
             borders: [BorderSide::default(); 4],
@@ -480,6 +484,7 @@ pub(crate) struct CssWorkspace {
     limit: usize,
     used: usize,
     pub(crate) peak: usize,
+    apply_media: bool,
 }
 impl CssWorkspace {
     pub(crate) fn new(limit: usize) -> Self {
@@ -487,6 +492,7 @@ impl CssWorkspace {
             limit,
             used: 0,
             peak: 0,
+            apply_media: false,
         }
     }
     fn scratch(&mut self, n: usize) -> Result<()> {
@@ -535,6 +541,32 @@ impl StyleSheet {
     /// Resolve styles across all nodes in `doc`.
     #[allow(clippy::too_many_arguments)]
     pub fn compute(
+        doc: &Document,
+        font_size: f32,
+        line_height: f32,
+        paragraph_spacing: f32,
+        direction: Direction,
+        document_css: bool,
+        user_css: Option<&str>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        let mut work = CssWorkspace::new(usize::MAX);
+        work.apply_media = true;
+        Self::compute_limited(
+            doc,
+            font_size,
+            line_height,
+            paragraph_spacing,
+            direction,
+            document_css,
+            user_css,
+            control,
+            &mut work,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn compute_layout(
         doc: &Document,
         font_size: f32,
         line_height: f32,
@@ -1084,6 +1116,9 @@ fn parse_stylesheet(
                     || prelude.to_ascii_lowercase().contains("screen")
                     || prelude.to_ascii_lowercase().contains("print"))
             {
+                // Traverse conditional rules even when layout has no media
+                // target. Their depth and workspace charges still apply.
+                let prior = (rules.len(), font_rules.len(), *order);
                 parse_stylesheet(
                     &block,
                     chapter,
@@ -1094,6 +1129,11 @@ fn parse_stylesheet(
                     work,
                     depth + 1,
                 )?;
+                if !work.apply_media {
+                    rules.truncate(prior.0);
+                    font_rules.truncate(prior.1);
+                    *order = prior.2;
+                }
             }
             continue;
         }
@@ -1380,7 +1420,7 @@ fn parse_selector(raw: &str) -> Option<Selector> {
             }
             i += 1;
         }
-        let compound = parse_simple_selector(&raw[start..i]);
+        let compound = parse_simple_selector(&raw[start..i])?;
         parts.push((next_child, compound));
         next_child = false;
     }
@@ -1405,7 +1445,7 @@ fn parse_selector(raw: &str) -> Option<Selector> {
     })
 }
 
-fn parse_simple_selector(raw: &str) -> SimpleSelector {
+fn parse_simple_selector(raw: &str) -> Option<SimpleSelector> {
     let mut s = SimpleSelector {
         tag: None,
         id: None,
@@ -1454,13 +1494,10 @@ fn parse_simple_selector(raw: &str) -> SimpleSelector {
                     s.attrs.push((inner.trim().to_ascii_lowercase(), None));
                 }
             }
-            b':' => {
-                // Skip pseudo-classes/elements.
-                i += 1;
-                while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[') {
-                    i += 1;
-                }
-            }
+            // A pseudo-element is distinct from its originating element.
+            // An unsupported pseudo-class cannot be assumed to match either.
+            // Reject this selector but retain its siblings in the selector list.
+            b':' => return None,
             _ => {
                 let st = i;
                 while i < bytes.len() && !matches!(bytes[i], b'.' | b'#' | b'[' | b':') {
@@ -1470,7 +1507,7 @@ fn parse_simple_selector(raw: &str) -> SimpleSelector {
             }
         }
     }
-    s
+    Some(s)
 }
 
 fn simple_matches(doc: &Document, node_idx: usize, s: &SimpleSelector) -> bool {
@@ -1666,41 +1703,18 @@ fn apply_declaration(
         "height" => st.height = parse_css_length(&low, st.font_size, root_fs),
         "max-width" => st.max_width = parse_css_length(&low, st.font_size, root_fs),
         "max-height" => st.max_height = parse_css_length(&low, st.font_size, root_fs),
-        "margin" => apply_quad_margin(
-            &mut st.margin,
-            &mut st.margin_auto,
-            &low,
-            st.font_size,
-            root_fs,
-        ),
-        "margin-top" => set_margin_side(
-            &mut st.margin[0],
-            &mut st.margin_auto[0],
-            &low,
-            st.font_size,
-            root_fs,
-        ),
-        "margin-right" => set_margin_side(
-            &mut st.margin[1],
-            &mut st.margin_auto[1],
-            &low,
-            st.font_size,
-            root_fs,
-        ),
-        "margin-bottom" => set_margin_side(
-            &mut st.margin[2],
-            &mut st.margin_auto[2],
-            &low,
-            st.font_size,
-            root_fs,
-        ),
-        "margin-left" => set_margin_side(
-            &mut st.margin[3],
-            &mut st.margin_auto[3],
-            &low,
-            st.font_size,
-            root_fs,
-        ),
+        "margin" => apply_quad_margin(st, &low, root_fs),
+        "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+            let side = match prop {
+                "margin-top" => 0,
+                "margin-right" => 1,
+                "margin-bottom" => 2,
+                _ => 3,
+            };
+            if let Some(value) = margin_value(&low, st.font_size, root_fs) {
+                set_margin_side(st, side, value);
+            }
+        }
         "padding" => apply_quad_padding(
             &mut st.padding,
             &mut st.padding_pct,
@@ -2053,21 +2067,15 @@ fn is_bold_weight(val: &str) -> bool {
 }
 
 fn parse_font_size(val: &str, parent_fs: f32, root_fs: f32) -> Option<f32> {
-    match val {
-        "xx-small" => Some(root_fs * 0.6),
-        "x-small" => Some(root_fs * 0.75),
-        "small" | "smaller" => Some(parent_fs * 0.85),
-        "medium" => Some(root_fs),
-        "large" | "larger" => Some(parent_fs * 1.2),
-        "x-large" => Some(root_fs * 1.5),
-        "xx-large" => Some(root_fs * 2.0),
-        _ => {
-            if let Some(p) = val.strip_suffix('%') {
-                p.parse::<f32>().ok().map(|v| parent_fs * v / 100.0)
-            } else {
-                parse_px(val, parent_fs, root_fs)
-            }
-        }
+    // Only numeric sizes participate in the SDK cascade. An unsupported
+    // keyword leaves an earlier declaration or the element default intact.
+    // In particular, "medium" must not be parsed as a border thickness.
+    if let Some(p) = val.strip_suffix('%') {
+        p.parse::<f32>().ok().map(|v| parent_fs * v / 100.)
+    } else if matches!(val, "thin" | "medium" | "thick") {
+        None
+    } else {
+        parse_px(val, parent_fs, root_fs)
     }
 }
 
@@ -2232,34 +2240,50 @@ fn split_css_tokens(val: &str) -> Vec<&str> {
     out
 }
 
-fn set_margin_side(dst: &mut f32, auto: &mut bool, val: &str, em: f32, rem: f32) {
+fn margin_value(val: &str, em: f32, rem: f32) -> Option<CssLength> {
     if val == "auto" {
-        *dst = 0.0;
-        *auto = true;
-    } else if let Some(px) = parse_px(val, em, rem) {
-        *dst = px;
-        *auto = false;
+        Some(CssLength::Auto)
+    } else if let Some(percent) = val.strip_suffix('%') {
+        percent
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(CssLength::Percent)
+    } else {
+        parse_px(val, em, rem)
+            .filter(|v| v.is_finite())
+            .map(CssLength::Px)
     }
 }
 
-fn apply_quad_margin(dst: &mut [f32; 4], auto: &mut [bool; 4], val: &str, em: f32, rem: f32) {
-    let toks: Vec<&str> = val.split_ascii_whitespace().collect();
-    if toks.is_empty() || toks.len() > 4 {
-        return;
-    }
-    let mut parsed = Vec::with_capacity(toks.len());
-    for t in toks {
-        if t == "auto" {
-            parsed.push((0.0, true));
-        } else if let Some(px) = parse_px(t, em, rem) {
-            parsed.push((px, false));
-        } else {
+fn set_margin_side(style: &mut ComputedStyle, side: usize, value: CssLength) {
+    let (px, percent, auto) = match value {
+        CssLength::Auto => (0., 0., true),
+        CssLength::Percent(p) => (0., p, false),
+        CssLength::Px(x) => (x, 0., false),
+    };
+    style.margin[side] = px;
+    style.margin_pct[side] = percent;
+    style.margin_auto[side] = auto;
+}
+
+fn apply_quad_margin(style: &mut ComputedStyle, val: &str, rem: f32) {
+    let mut parsed = [CssLength::Auto; 4];
+    let mut count = 0;
+    for token in val.split_ascii_whitespace() {
+        let Some(slot) = parsed.get_mut(count) else {
             return;
-        }
+        };
+        let Some(value) = margin_value(token, style.font_size, rem) else {
+            return;
+        };
+        *slot = value;
+        count += 1;
     }
-    for (i, (px, is_auto)) in expand_quad(&parsed).into_iter().enumerate() {
-        dst[i] = px;
-        auto[i] = is_auto;
+    if count != 0 {
+        for (side, value) in expand_quad(&parsed[..count]).into_iter().enumerate() {
+            set_margin_side(style, side, value);
+        }
     }
 }
 

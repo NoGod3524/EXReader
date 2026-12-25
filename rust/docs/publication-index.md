@@ -23,7 +23,7 @@ All integers are little-endian `u64`. Hashes are 64-bit FNV-1a.
 | Block | First scalar offset, last scalar offset, posting count, then up to 4096 postings |
 | Posting, 16 bytes | Token key, text offset. Sorted by key, then offset |
 
-Every scalar has a posting. Its key is the code point after removing Latin-1 accents and folding `A-Z` and Latin-1 capitals. The first scalar of a word has a second posting in the same block. Its key is the hash of the folded word without combining marks, with the top bit set. Spaces, punctuation and CJK separate words, as in the C engine. Kana, currency signs and combining marks belong to words.
+Every scalar has a posting. Its key is the code point after removing Latin-1 accents and folding `A-Z` and Latin-1 capitals. The first scalar of a word has a second posting in the same block. Its key is the hash of the folded word without combining marks, with the top bit set. Linear and indexed searches use the same publication word boundaries. Kana, the euro sign and combining marks belong to words. Han characters, fullwidth digits and the Latin-1 range U+00A0–U+00BF (including ¥, ª and µ) separate words.
 
 The workspace size determines the block size. It differs between the engines for budgets below about 64 KiB, and both read blocks of any size up to 4096 postings. With larger budgets the saved files are identical.
 
@@ -53,18 +53,26 @@ A load copies the file to a private temporary file, then checks the header, the 
 
 A save computes the hash before it opens the destination. A failure or cancellation after that point leaves an incomplete file, which a load rejects. Hosts that need atomic replacement should save to a new path and rename it.
 
+## CJK queries and ignored diacritics
+
+The C ABI calls `Publication::index_search_sdk`. When `EXR_INDEX_IGNORE_DIACRITICS` is set, the SDK classifies the original needle before removing marks. If every scalar satisfies `is_projection_cjk`, it compares fixed UTF-8 offsets through the last scalar start in the candidate's posting block. A match completed there ends at the last requested scalar. A mismatch there rejects the candidate. If the next requested offset lies beyond that block, the SDK verifies the rest in the stored text and skips combining marks, including trailing ones.
+
+For example, within a block, `甲乙` matches the first six bytes of `甲乙́` and misses `甲́乙`. When `甲` is the final scalar in the block, both matches include the combining mark. A combining mark anywhere in the needle selects ordinary text verification. Whole-word and case-sensitive flags preserve this distinction.
+
+`Publication::index_search` retains the Rust plain-scan behavior and skips marks consistently across block boundaries. Both paths use the same index format and cursor convention. The writer determines block boundaries, which can differ with workspace size. Changing the read budget preserves saved boundaries. Loading a text-only legacy index builds new posting blocks from its stored text.
+
 ## Differences
 
-- The Rust `search_all` and `search` functions classify word characters differently from the C engine. They treat each kana as a unit and currency signs as separators. For whole words, the index follows the C engine and can therefore differ from these two functions.
-- With ignored diacritics, the C engine compares CJK needles without skipping marks in the text, unless the match crosses a block end. The Rust engine always skips them.
 - The index is unavailable on WASM, which has no temporary files. The crate still compiles for it.
 
 ## Tests
 
+[index_cjk.rs](../crates/exreader-reflow/tests/index_cjk.rs) checks both search behaviors, disk-backed reads, legacy postings, result limits and cancellation. [linear_search_words.rs](../crates/exreader-reflow/tests/linear_search_words.rs) checks publication word boundaries.
+
 [index_postings.rs](../crates/exreader-reflow/tests/index_postings.rs) compares all flags and several budgets with a plain scan of the text, on random text with accents, marks, CJK, kana and symbols. It checks saved files byte by byte against a second encoder written from the C header, at four block sizes. It also covers damaged files, legacy files, cancellation and lazy indexing. These tests do not load the C library, so they do not replace an exchange of files between both engines.
 
 ```powershell
-cargo test --manifest-path rust/Cargo.toml --locked -p exreader-reflow --test index_postings --test publication_index_and_content
+cargo test --manifest-path rust/Cargo.toml --locked -p exreader-reflow --test index_postings --test index_cjk --test linear_search_words --test publication_index_and_content
 cargo test --release --manifest-path rust/Cargo.toml --locked -p exreader-reflow --test index_postings -- --ignored --nocapture
 ```
 

@@ -1233,7 +1233,7 @@ pub unsafe extern "C" fn exr_publication_index_search(
             };
             let total = with_control(control, |c| {
                 b.book
-                    .index_search(query, flags, &mut cur, max_results, c, |hit| {
+                    .index_search_sdk(query, flags, &mut cur, max_results, c, |hit| {
                         if let Some(cb) = callback {
                             let r = exr_search_result {
                                 found: 1,

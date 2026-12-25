@@ -63,6 +63,9 @@ pub(super) struct Query<'a> {
     case_sensitive: bool,
     whole_word: bool,
     ignore_marks: bool,
+    /// The C SDK uses positional posting offsets for all-CJK queries until
+    /// a requested offset falls beyond the block containing the first hit.
+    positional_cjk: bool,
     /// Hash of the needle when only complete word tokens can match.
     word: Option<u64>,
     /// Matching posting keys at all needle positions prove a match.
@@ -161,7 +164,7 @@ pub(super) struct Matches {
 }
 
 impl<'a> Query<'a> {
-    pub(super) fn new(needle: &'a str, flags: u32) -> Result<Self> {
+    pub(super) fn new(needle: &'a str, flags: u32, sdk: bool) -> Result<Self> {
         if needle.is_empty() {
             return Err(Error::argument("Empty search needle"));
         }
@@ -173,6 +176,13 @@ impl<'a> Query<'a> {
         }
         let whole_word = flags & SEARCH_WHOLE_WORD != 0;
         let ignore_marks = flags & INDEX_IGNORE_DIACRITICS != 0;
+        // Classify the original query. Even an ignored leading mark switches
+        // the SDK to its ordinary text comparison.
+        let positional_cjk = sdk
+            && ignore_marks
+            && needle
+                .chars()
+                .all(exreader_core::document::is_projection_cjk);
         let word = (whole_word && needle.chars().all(is_word)).then(|| {
             let mut hash = WordHash::new();
             needle.chars().for_each(|c| hash.push(c));
@@ -203,6 +213,7 @@ impl<'a> Query<'a> {
             case_sensitive: flags & SEARCH_CASE_SENSITIVE != 0,
             whole_word,
             ignore_marks,
+            positional_cjk,
             word,
             exact,
         })
@@ -380,6 +391,7 @@ impl<'a> Query<'a> {
         &self,
         text: &mut TextWindow<'_>,
         start: usize,
+        block_hi: usize,
         control: Option<&Control<'_>>,
     ) -> Result<Option<usize>> {
         if !text.is_boundary(start)? {
@@ -393,18 +405,22 @@ impl<'a> Query<'a> {
         let skipped = |c: char| self.ignore_marks && is_combining_diacritic(c);
         let mut at = start;
         let mut next_poll = start + POLL_BYTES;
+        let mut positional = self.positional_cjk;
         let (mut first, mut last) = (None, None);
         for want in self.needle.chars().filter(|&c| !skipped(c)) {
             if at >= next_poll {
                 check_cancelled(control)?;
                 next_poll = at + POLL_BYTES;
             }
+            // The prefix compared so far contains only exact CJK scalars.
+            // Its UTF-8 byte length is the corresponding posting displacement.
+            positional &= at <= block_hi;
             let got = loop {
                 let Some(ch) = text.char_at(at)? else {
                     return Ok(None);
                 };
                 at += ch.len_utf8();
-                if !skipped(ch) {
+                if positional || !skipped(ch) {
                     break ch;
                 }
             };
@@ -414,7 +430,7 @@ impl<'a> Query<'a> {
             first.get_or_insert(got);
             last = Some(got);
         }
-        if self.ignore_marks {
+        if self.ignore_marks && !positional {
             while let Some(mark) = text.char_at(at)?.filter(|&c| skipped(c)) {
                 at += mark.len_utf8();
             }
@@ -459,7 +475,7 @@ impl Matches {
             let length = match evidence {
                 Evidence::Mismatch => None,
                 Evidence::Match => Some(query.needle.len()),
-                Evidence::Possible => query.verify(text, start, control)?,
+                Evidence::Possible => query.verify(text, start, block.head.hi, control)?,
             };
             if let Some(length) = length {
                 return Ok(Some((start, length)));

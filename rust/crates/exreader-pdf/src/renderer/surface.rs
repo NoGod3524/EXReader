@@ -244,6 +244,11 @@ pub trait PdfDevice {
     fn image_space(&self) -> u32 {
         GROUP_RGB
     }
+    /// Whether this device applies pixel-size-dependent text fitting.
+    /// Vector targets receive the unhinted outline by default.
+    fn raster_text(&self) -> bool {
+        false
+    }
     /// Raster targets may reduce a large image mask before compositing.
     /// Vector consumers require the original sample grid.
     fn accepts_reduced_masks(&self) -> bool {
@@ -1234,6 +1239,7 @@ pub struct PdfCanvas<'a> {
     pub(crate) tile_origin: Option<(u32, u32)>,
     display_text: bool,
     geometric_glyph: bool,
+    type1c_glyph: bool,
     glyph_outline: bool,
     opaque_background: bool,
     bitmap: Bitmap,
@@ -1281,6 +1287,7 @@ impl<'a> PdfCanvas<'a> {
             tile_origin: None,
             display_text: false,
             geometric_glyph: false,
+            type1c_glyph: false,
             glyph_outline: false,
             opaque_background: config.background & 255 == 255,
             bitmap: Bitmap::filled(config.width, config.height, format, config.background)?,
@@ -1817,10 +1824,10 @@ impl PdfDevice for PdfCanvas<'_> {
                 *pos = (*pos * 4.0 + 0.5).floor() * 0.25;
             }
         }
-        self.geometric_glyph = true;
+        self.type1c_glyph = true;
         self.display_text = self.opaque_background;
         let result = self.path(path, matrix, style, inks);
-        self.geometric_glyph = false;
+        self.type1c_glyph = false;
         self.display_text = false;
         result
     }
@@ -1848,6 +1855,10 @@ impl PdfDevice for PdfCanvas<'_> {
 
     fn image_space(&self) -> u32 {
         self.current_space()
+    }
+
+    fn raster_text(&self) -> bool {
+        self.tile_origin.is_some()
     }
 
     fn accepts_reduced_masks(&self) -> bool {
@@ -2153,7 +2164,9 @@ impl PdfDevice for PdfCanvas<'_> {
             }
             let mut fill = (style.flags & DRAW_FILL != 0)
                 .then(|| {
-                    if c.geometric_glyph || c.display_text {
+                    if c.type1c_glyph {
+                        raster::type1c_fill(r, path, matrix, style.rule)
+                    } else if c.geometric_glyph || c.display_text {
                         raster::smooth_fill(r, path, matrix, style.rule)
                     } else if c.glyph_outline {
                         raster::fill_glyph_outline(r, path, matrix, style.rule)

@@ -7,7 +7,13 @@ use crate::text::{GLYPH_BOLD, GLYPH_GENERATED, GLYPH_ITALIC};
 /// Default horizontal advances are grid fitted. Synthetic emboldening
 /// adds one twenty-fourth of an em, truncated to a 26.6 pixel unit.
 pub(super) fn measured_advance(raw: f32, size: f32, flags: u32) -> f32 {
-    let base = raw.round().max(0.);
+    fitted_advance(raw.round(), size, flags)
+}
+
+/// Apply synthetic weight after the nominal width was fitted. OpenType
+/// positioning may still contribute a fractional adjustment.
+pub(super) fn fitted_advance(raw: f32, size: f32, flags: u32) -> f32 {
+    let base = raw.max(0.);
     if base > 0. && flags & GLYPH_BOLD != 0 {
         base + crate::text::embolden_strength(size)
     } else {
@@ -143,6 +149,31 @@ pub fn shape_run(
                 g.glyph = 0;
                 g.advance_x = advance;
                 g.flags |= crate::text::GLYPH_MISSING;
+            }
+        }
+    }
+    Ok((shaped, kern))
+}
+
+/// Fit both the original paragraph and reshaped line fragments on the
+/// same grid. Keep raw run shaping available to callers with their own scaler.
+pub(super) fn shape_for_line(
+    font: &crate::text::FontSet,
+    face: usize,
+    text: &str,
+    options: &ShapeOptions<'_>,
+    vertical: bool,
+) -> Result<(Vec<crate::text::ShapedGlyph>, Vec<f32>)> {
+    let (mut shaped, kern) = shape_run(font, face, text, options, vertical)?;
+    if !vertical {
+        if font.uses_layout_tables(face)
+            && !font.is_color_face(face)
+            && font.normalized_coords(face).is_some_and(<[i16]>::is_empty)
+        {
+            font.fit_horizontal_advances_26_6(face, options.font_size, &mut shaped)?;
+        } else {
+            for glyph in &mut shaped {
+                glyph.advance_x = glyph.advance_x.round();
             }
         }
     }
@@ -328,7 +359,7 @@ impl FlowBuilder<'_> {
             };
             opts.style_flags = first.flags & (GLYPH_BOLD | GLYPH_ITALIC);
             opts.control = control;
-            let (shaped, kern) = shape_run(font, first.font_index, &raw, &opts, false)?;
+            let (shaped, kern) = shape_for_line(font, first.font_index, &raw, &opts, false)?;
             let spacing = self.source.style(first.node).letter_spacing;
             let mut i = 0;
             for (k, sg) in shaped.into_iter().enumerate() {
@@ -346,7 +377,7 @@ impl FlowBuilder<'_> {
                 g.cluster_end = g.cluster_end.max(g.end);
                 g.offset_x = sg.offset_x;
                 g.offset_y = sg.offset_y;
-                g.advance = (measured_advance(sg.advance_x, g.size, g.flags) + spacing).max(0.);
+                g.advance = (fitted_advance(sg.advance_x, g.size, g.flags) + spacing).max(0.);
                 result.push(it);
             }
         }

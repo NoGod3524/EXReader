@@ -4,6 +4,8 @@
 use super::{Array, Dict, Name, Object, Point, Stream, UntypedIter};
 use std::collections::HashMap;
 
+mod bitmap;
+
 type Names = HashMap<u32, String>;
 type Mapping = HashMap<u32, String>;
 pub(super) fn supplement(
@@ -78,6 +80,20 @@ pub(super) fn supplement(
         })
         && math_widths(names, &widths, first, sx);
     let vector = (sx - 1.).abs() < 1e-8 && (sy + 1.).abs() < 1e-8;
+    let bitmap = if sx.to_bits() == 1_f64.to_bits()
+        && sy.to_bits() == (-1_f64).to_bits()
+        && dict
+            .get::<Dict<'_>>(b"Encoding")
+            .and_then(|enc| enc.get::<Name<'_>>(b"BaseEncoding"))
+            .as_deref()
+            == Some(b"WinAnsiEncoding")
+        && let Some(design) = bitmap::classify(names, advance)
+        && let Some(coverage) = super::fonts::program_coverage(dict)
+    {
+        Some((design, coverage))
+    } else {
+        None
+    };
     if !roman && !math && !vector {
         return;
     }
@@ -98,7 +114,12 @@ pub(super) fn supplement(
             continue;
         }
         remaining -= data.len();
-        let result = if vector && name == &code.to_string() {
+        let result = if let Some((design, coverage)) = &bitmap {
+            if *coverage.get(code as usize).unwrap_or(&true) {
+                continue;
+            }
+            design.decode(code as u8, &data)
+        } else if vector && name == &code.to_string() {
             vector_scalar(&data)
         } else if roman || math {
             stencil_scalar(code as u8, &data, math)

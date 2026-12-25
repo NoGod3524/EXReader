@@ -908,6 +908,7 @@ dependencies = [
  "unicode-linebreak",
  "unicode-segmentation",
  "x509-cert",
+ "zune-jpeg",
 ]
 
 [[package]]

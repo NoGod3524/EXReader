@@ -931,16 +931,78 @@ fn has_pdf_header(data: &[u8]) -> bool {
 }
 
 fn extract_page_geometry(page: &hayro_syntax::page::Page<'_>) -> Result<PageGeometry> {
-    use hayro_syntax::object::Dict;
+    use hayro_syntax::object::{Array, Dict};
 
-    // The convenience Rect decoder reads each operand as f32. Preserve
-    // the original PDF doubles, including independently inherited boxes.
+    // The native page-size calculation accumulates decimal places from
+    // left to right. A single division by 10^n can differ by an ulp and
+    // change the final pixel count at an exact integral scale boundary.
+    fn decimal(raw: &[u8]) -> Option<f64> {
+        let (negative, digits) = match raw {
+            [b'-', rest @ ..] => (true, rest),
+            [b'+', rest @ ..] => (false, rest),
+            _ => (false, raw),
+        };
+        let mut value = 0.;
+        let mut fraction = None;
+        let mut count = 0;
+        for &byte in digits {
+            if byte == b'.' && fraction.is_none() {
+                fraction = Some(0.1);
+                continue;
+            }
+            if !byte.is_ascii_digit() || count >= 32 {
+                return None;
+            }
+            count += 1;
+            let digit = f64::from(byte - b'0');
+            if let Some(place) = fraction {
+                value += digit * place;
+                fraction = Some(place * 0.1);
+            } else {
+                value = value * 10. + digit;
+            }
+        }
+        (count > 0).then_some(if negative { -value } else { value })
+    }
+
+    fn read_box(dict: &Dict<'_>, key: &[u8]) -> Option<[f64; 4]> {
+        // Resolve the actual PDF objects first, including indirect arrays.
+        // Keep those values when an element is itself an indirect reference.
+        let resolved = dict.get::<[f64; 4]>(key)?;
+        let array = dict.get::<Array<'_>>(key)?;
+        let raw = array.data();
+        if raw.len() > 4096 {
+            return Some(resolved);
+        }
+        let mut tokens = raw
+            .split(|&v| matches!(v, b'\n' | b'\r'))
+            .flat_map(|line| {
+                line.split(|&byte| byte == b'%')
+                    .next()
+                    .unwrap_or_default()
+                    .split(|&byte| matches!(byte, 0 | 9 | 12 | 32))
+            })
+            .filter(|token| !token.is_empty());
+        let mut result = [0.; 4];
+        for value in &mut result {
+            let Some(number) = tokens.next().and_then(decimal) else {
+                return Some(resolved);
+            };
+            *value = number;
+        }
+        if tokens.next().is_none() {
+            Some(result)
+        } else {
+            Some(resolved)
+        }
+    }
+
     let mut node = page.raw().clone();
     let mut media = None;
     let mut crop = None;
     for _ in 0..128 {
-        media = media.or_else(|| node.get::<[f64; 4]>(b"MediaBox"));
-        crop = crop.or_else(|| node.get::<[f64; 4]>(b"CropBox"));
+        media = media.or_else(|| read_box(&node, b"MediaBox"));
+        crop = crop.or_else(|| read_box(&node, b"CropBox"));
         if media.is_some() && crop.is_some() {
             break;
         }

@@ -1,63 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Resolve uncertain text only when adjacent geometry independently confirms it.
-use super::{Object, Projection, TextRegion};
+use super::{Projection, TextRegion};
 
-#[derive(Default)]
-pub(super) struct Plot {
-    points: Option<Vec<(f64, f64)>>,
-}
-impl Plot {
-    // Geometric identity requires equal source coordinates, without a tolerance.
-    #[allow(clippy::float_cmp)]
-    pub(super) fn update(
-        &mut self,
-        op: &[u8],
-        x: Option<&Object<'_>>,
-        y: Option<&Object<'_>>,
-        output: &mut Projection,
-    ) {
-        if op == b"BDC"
-            && matches!(x,Some(Object::Name(n)) if n.as_ref()==b"Figure")
-            && matches!(y,Some(Object::Dict(d)) if d.contains_key(b"MCID"))
-        {
-            self.points = Some(Vec::new());
-            return;
-        }
-        if self.points.is_none() && op == b"ET" {
-            return;
-        }
-        if let Some(points) = &mut self.points {
-            if points.len() < 9
-                && op
-                    == if matches!(points.len(), 0 | 5) {
-                        b"m"
-                    } else {
-                        b"l"
-                    }
-                && let (Some(Object::Number(a)), Some(Object::Number(b))) = (x, y)
-            {
-                points.push((a.as_f64(), b.as_f64()));
-                return;
-            }
-            if op == b"f*"
-                && points.len() == 9
-                && points[1].0 > points[0].0
-                && points[2].1 > points[0].1
-                && points[1].1 == points[0].1
-                && points[3].0 == points[0].0
-                && points[1].0 == points[2].0
-                && points[2].1 == points[3].1
-                && points[6].0 < points[7].0
-                && points[6].1 == points[7].1
-                && let Some(start) = output.plot
-            {
-                output.text.replace_range(start..start + 3, "\u{25ea}");
-            }
-        }
-        self.points = None;
-        output.plot = None;
-    }
-}
 fn repeated_label(text: &str, r: &[TextRegion]) -> bool {
     let at = |i: usize| &text[r[i].start..r[i].end];
     let height = |i: usize| r[i].quad[5] - r[i].quad[1];

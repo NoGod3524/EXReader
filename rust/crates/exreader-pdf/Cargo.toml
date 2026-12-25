@@ -32,6 +32,7 @@ unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
 x509-cert = { workspace = true, optional = true }
+zune-jpeg = { version = "0.5.19", default-features = false }
 
 [dev-dependencies]
 serde_json.workspace = true

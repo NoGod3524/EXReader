@@ -15,9 +15,11 @@ use hayro_interpret::{
 use hayro_syntax::content::UntypedIter;
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 pub(crate) mod alternates;
+pub(crate) mod carrier;
 mod cells;
 pub(crate) mod fonts;
 mod identity;
+mod plot;
 mod recovery;
 mod shape;
 mod type3;
@@ -57,12 +59,19 @@ pub(crate) fn extract_with_policy(
     // Hayro adapts the outline transform to a replacement face. Base-14
     // selection geometry must follow the PDF metrics, independent of which
     // fallback happens to be installed for painting.
-    let builtin = InterpreterSettings::default().font_resolver;
-    let resolve = settings.font_resolver.clone();
-    settings.font_resolver = std::sync::Arc::new(move |query| match query {
-        FontQuery::Standard(_) => builtin(query).or_else(|| resolve(query)),
-        FontQuery::Fallback(_) => resolve(query),
-    });
+    let mut parent = page.raw().clone();
+    let mut resources = Dict::empty();
+    for _ in 0..Limits::MAX_NAVIGATION_DEPTH {
+        if let Some(r) = parent.get::<Dict<'_>>(b"Resources") {
+            resources = r;
+            break;
+        }
+        let Some(next) = parent.get::<Dict<'_>>(b"Parent") else {
+            break;
+        };
+        parent = next;
+    }
+    carrier::configure(&mut settings, &resources);
     let cache = InterpreterCache::new();
     let crop = page.intersected_crop_box();
     let bbox = hayro_interpret::kurbo::Rect::new(crop.x0, crop.y0, crop.x1, crop.y1);
@@ -90,19 +99,14 @@ pub(crate) fn extract_with_policy(
     // Keep PDF content scope distinct from painting scope. An inline /MCID
     // in a reused Form belongs to that Form, even when its bytes are the
     // same as a tag on the enclosing page.
-    let mut parent = page.raw().clone();
-    let mut resources = Dict::empty();
-    for _ in 0..Limits::MAX_NAVIGATION_DEPTH {
-        if let Some(r) = parent.get::<Dict<'_>>(b"Resources") {
-            resources = r;
-            break;
-        }
-        let Some(next) = parent.get::<Dict<'_>>(b"Parent") else {
-            break;
-        };
-        parent = next;
-    }
     let mut trace = Trace {
+        review: identity::Review::new(
+            device
+                .samples
+                .iter()
+                .filter(|s| matches!(s.unicode, None | Some(BfString::Char('\u{fffd}'))))
+                .map(|s| s.code),
+        ),
         samples: device.samples.into_iter().peekable(),
         output: &mut output,
         settings: base_settings,
@@ -118,6 +122,11 @@ pub(crate) fn extract_with_policy(
         output.glyph(sample, None, true)?;
     }
     output.flush()?;
+    if !output.plots.is_empty()
+        && let Some(content) = joined.as_deref().or_else(|| page.page_stream())
+    {
+        plot::recover(content, &output.plots, &mut output.text, control)?;
+    }
     output.repair_indices();
     output
         .mcids
@@ -246,6 +255,7 @@ impl<'a> Device<'a> for TextExtractDevice {
 
 type Face = std::sync::Arc<Metrics>;
 struct Trace<'o, 'c> {
+    review: identity::Review,
     samples: std::iter::Peekable<std::vec::IntoIter<Sample>>,
     output: &'o mut Projection,
     settings: &'o InterpreterSettings,
@@ -266,7 +276,6 @@ impl Trace<'_, '_> {
         if depth >= Limits::MAX_NAVIGATION_DEPTH {
             return Err(Error::limit("PDF Form nesting exceeds limit"));
         }
-        let mut plot = recovery::Plot::default();
         let mut stack = Vec::new();
         let mut marks = Vec::new();
         let mut faces = std::collections::HashMap::new();
@@ -282,12 +291,6 @@ impl Trace<'_, '_> {
                 check_cancelled(self.control)?;
             }
             let mut args = op.operands();
-            if self.output.plot.is_some() {
-                let mut operands = op.operands();
-                let x = operands.next();
-                let y = operands.next();
-                plot.update(op.operator, x, y, self.output);
-            }
             match &**op.operator {
                 b"q" => stack.push((face.clone(), self.output.spacing)),
                 b"Q" => {
@@ -319,6 +322,11 @@ impl Trace<'_, '_> {
                     }
                 }
                 b"Td" | b"TD" | b"T*" => self.output.positioned = true,
+                b"Tr" => {
+                    if let Some(Object::Number(mode)) = args.next() {
+                        self.output.spacing.render_mode = mode.as_i64() as u8;
+                    }
+                }
                 b"Tc" | b"Tw" | b"Ts" | b"Tz" => {
                     if let Some(Object::Number(n)) = args.next() {
                         let value = n.as_f64();
@@ -341,7 +349,11 @@ impl Trace<'_, '_> {
                         } else if let Some(dict) =
                             fonts.as_ref().and_then(|fonts| fonts.get::<Dict<'_>>(key))
                         {
-                            let attrs = std::sync::Arc::new(Metrics::read(&dict)?);
+                            let attrs = std::sync::Arc::new(Metrics::read_text(
+                                &dict,
+                                Some(&mut self.review),
+                                self.control,
+                            )?);
                             faces.insert(key.to_vec(), attrs.clone());
                             face = Some(attrs);
                         } else {
@@ -532,6 +544,9 @@ impl Trace<'_, '_> {
             };
             bytes = &bytes[n..];
             if let Some(mut sample) = self.samples.next() {
+                if let Some(face) = font {
+                    face.fill_equation(sample.code, &mut sample.unicode);
+                }
                 if sample.unicode.is_none()
                     && let (Some(face), Some(outline)) = (font, &sample.outline)
                     && let Some(ch) =
@@ -552,6 +567,7 @@ impl Trace<'_, '_> {
 struct Spacing {
     ctm: Affine,
     axes: Affine,
+    render_mode: u8,
     size: f64,
     rise: f64,
     character: f64,
@@ -568,14 +584,38 @@ struct Projection {
     pen: Option<(Affine, u32)>,
     adjustment: f64,
     positioned: bool,
+    pending_space: Option<(TextRegion, Affine, u8)>,
     ink: std::collections::HashMap<u128, [f64; 2]>,
     fragments: Vec<(u8, TextRegion)>,
-    plot: Option<usize>,
+    plots: Vec<usize>,
     indices: Vec<usize>,
+}
+
+// A mapped control or zero-width space already separates the adjacent
+// runs. Do not infer another separator from the positioning operator.
+fn separates_runs(ch: char) -> bool {
+    matches!(ch,'\0'..=' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200b}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}')
+}
+
+fn same_tab_origin(space: Affine, next: Affine) -> bool {
+    let [a, b, c, d, origin_x, origin_y] = space.as_coeffs();
+    let [next_x, next_y, _, _, tx, ty] = next.as_coeffs();
+    let tolerance = 30. * (a * d - b * c).abs();
+    let dx = tx - origin_x;
+    let dy = ty - origin_y;
+    tolerance > 0.
+        && a * next_x + b * next_y > 0.
+        && (dx * d - dy * c).abs() <= tolerance
+        && (dy * a - dx * b).abs() <= tolerance
 }
 
 impl Projection {
     fn flush(&mut self) -> Result<()> {
+        if let Some((space, _, _)) = self.pending_space.take() {
+            cells::trim(&mut self.regions, &self.text, " ", &space);
+            self.append(" ", space)?;
+        }
+
         if !self.fragments.is_empty() {
             if let Some(letters) = fonts::arabic(&self.fragments) {
                 for (s, r) in letters {
@@ -613,11 +653,18 @@ impl Projection {
         } = sample;
         let adjustment = std::mem::take(&mut self.adjustment);
         let positioned = std::mem::take(&mut self.positioned);
+        let plot_marker = code == 65535
+            && matches!(unicode, Some(BfString::Char('\u{fffd}')))
+            && self.spacing.render_mode == 3;
         let mut text = match unicode {
             Some(BfString::String(s)) => s,
             Some(BfString::Char(c)) => c.to_string(),
             None => String::from("\u{fffd}"),
         };
+        // A glyph discovered to be a space only by outline recovery still
+        // carries its original positioning break. Explicitly mapped spaces
+        // already delimit words and need no additional separator.
+        let outline_recovery = text == "\u{fffd}" && font.is_some_and(Metrics::verified_identity);
         let mut fragment = None;
         if let Some(metrics) = font {
             fragment = metrics.decode(code, &mut text);
@@ -709,8 +756,9 @@ impl Projection {
                 if flags == 0
                     && positioned
                     && first
-                    && !text.starts_with(char::is_whitespace)
-                    && !self.text.ends_with(char::is_whitespace)
+                    && self.pending_space.is_none()
+                    && (outline_recovery || !text.starts_with(separates_runs))
+                    && !self.text.ends_with(separates_runs)
                 {
                     if dy.abs() > 1000. || (dy.abs() > 500. && dx < -200.) {
                         gap = Some('\n');
@@ -773,6 +821,19 @@ impl Projection {
             quad,
             flags,
         };
+        // Some writers show an ordinary space as a tab stop, then reset
+        // the pen to its origin. A move within 0.03 em on both axes can
+        // supersede that space, but only within the same marked span.
+        if flags == 0
+            && positioned
+            && !text.starts_with(' ')
+            && gap.is_none()
+            && self.pending_space.is_some_and(|(_, origin, mode)| {
+                mode == spacing.render_mode && same_tab_origin(origin, transform)
+            })
+        {
+            self.pending_space = None;
+        }
         if let Some(part) = fragment {
             if self.fragments.len() >= Limits::MAX_ITEMS {
                 return Err(Error::limit("PDF text fragments exceed limit"));
@@ -786,12 +847,26 @@ impl Projection {
             if text == "\u{fffd}"
                 && let Some(font) = font
             {
-                if flags == REGION_INVISIBLE && code == 65535 && font.plot_labels {
-                    self.plot = Some(self.text.len());
+                if flags == REGION_INVISIBLE
+                    && plot_marker
+                    && font.plot_labels
+                    && self.plots.len() <= plot::MAX_MARKS
+                {
+                    self.plots.push(self.text.len());
                 }
                 if flags == 0 && font.index_candidate == Some(code) {
                     self.indices.push(self.regions.len());
                 }
+            }
+            if flags == 0
+                && code == 32
+                && text == " "
+                && advance > 30.
+                && gap.is_none()
+                && font.is_some_and(|f| !f.composite && f.kind != fonts::FontKind::Type3)
+            {
+                self.pending_space = Some((region, transform, spacing.render_mode));
+                return Ok(());
             }
             if flags == 0 && font.is_none_or(|f| f.type3_quad.is_none()) {
                 cells::trim(&mut self.regions, &self.text, &text, &region);
@@ -799,5 +874,20 @@ impl Projection {
             self.append(&text, region)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod separation_tests {
+    use super::separates_runs;
+
+    #[test]
+    fn controls_and_zero_width_spaces_already_separate_runs() {
+        for ch in ['\u{14}', '\u{1d}', '\u{200b}', '\u{a0}'] {
+            assert!(separates_runs(ch));
+        }
+        for ch in ['\u{85}', '\u{200d}', 'X'] {
+            assert!(!separates_runs(ch));
+        }
     }
 }

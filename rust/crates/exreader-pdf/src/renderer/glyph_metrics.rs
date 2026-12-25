@@ -79,9 +79,62 @@ pub(super) fn fit_vertical(
     Ok(())
 }
 
+/// Keep the PDF pen and CID advances. A missing character uses glyph 0
+/// at its natural width. A present blank glyph (space) stays blank.
+pub(super) fn fit_host_cids(
+    bytes: &[u8],
+    index: u32,
+    run: &mut GlyphOutlineCollector,
+    control: Option<&Control<'_>>,
+) -> Result<()> {
+    let face = FontRef::from_index(bytes, index)
+        .map_err(|_| Error::format("Invalid fallback font program"))?;
+    let metrics = face.glyph_metrics(Size::new(1000.), LocationRef::default());
+    let cmap = face.charmap();
+    let missing = std::cell::OnceCell::new();
+    let mut remaining = Limits::MAX_ITEMS;
+    for (i, glyph) in run.glyphs.iter_mut().enumerate() {
+        if i.is_multiple_of(256) {
+            check_cancelled(control)?;
+        }
+        // A CID is not an index into an unrelated host font. A Unicode
+        // miss must not fall through to Identity's raw CID-to-GID mapping.
+        let id = crate::text::carrier::japan_scalar(glyph.code)
+            .filter(|&c| c != '\u{fffd}')
+            .and_then(|c| cmap.map(c))
+            .unwrap_or(GlyphId::new(0));
+        if id.to_u32() == 0 {
+            let path = missing.get_or_init(|| notdef(&face));
+            remaining = remaining
+                .checked_sub(path.elements().len())
+                .ok_or_else(|| Error::limit("PDF missing glyph path budget exceeded"))?;
+            glyph.outline = path.clone();
+        } else if id.to_u32() != glyph.glyph_id {
+            glyph.outline = host_outline(&face, id);
+            remaining = remaining
+                .checked_sub(glyph.outline.elements().len())
+                .ok_or_else(|| Error::limit("PDF host glyph path budget exceeded"))?;
+        }
+        glyph.glyph_id = id.to_u32();
+        if glyph.glyph_id != 0
+            && let Some(natural) = metrics.advance_width(id)
+            && natural > 0.
+            && glyph.advance > 0.
+            && glyph.advance <= Limits::MAX_COORD
+        {
+            glyph.transform *= Affine::scale_non_uniform(glyph.advance / f64::from(natural), 1.);
+        }
+    }
+    Ok(())
+}
+
 fn notdef(face: &FontRef<'_>) -> BezPath {
+    host_outline(face, GlyphId::new(0))
+}
+
+fn host_outline(face: &FontRef<'_>, id: GlyphId) -> BezPath {
     let mut ink = Ink(BezPath::new());
-    if let Some(glyph) = face.outline_glyphs().get(GlyphId::new(0))
+    if let Some(glyph) = face.outline_glyphs().get(id)
         && glyph
             .draw(
                 DrawSettings::unhinted(Size::new(1000.), LocationRef::default()),

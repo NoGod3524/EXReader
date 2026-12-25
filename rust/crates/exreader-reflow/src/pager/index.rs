@@ -665,10 +665,48 @@ impl Publication {
         control: Option<&Control<'_>>,
         visit: impl FnMut(SearchResult) -> Result<bool>,
     ) -> Result<usize> {
+        self.search_index_query(
+            Query::new(needle, flags, false),
+            cursor,
+            max_results,
+            control,
+            visit,
+        )
+    }
+
+    /// Search with the C SDK's block-local CJK posting semantics. With ignored
+    /// diacritics, a query consisting only of CJK scalars uses fixed byte offsets
+    /// until the next scalar would be in a later posting block.
+    pub fn index_search_sdk(
+        &self,
+        needle: &str,
+        flags: u32,
+        cursor: &mut IndexCursor,
+        max_results: usize,
+        control: Option<&Control<'_>>,
+        visit: impl FnMut(SearchResult) -> Result<bool>,
+    ) -> Result<usize> {
+        self.search_index_query(
+            Query::new(needle, flags, true),
+            cursor,
+            max_results,
+            control,
+            visit,
+        )
+    }
+
+    fn search_index_query(
+        &self,
+        query: Result<Query<'_>>,
+        cursor: &mut IndexCursor,
+        max_results: usize,
+        control: Option<&Control<'_>>,
+        visit: impl FnMut(SearchResult) -> Result<bool>,
+    ) -> Result<usize> {
         if cursor.next.part > self.parts().len() {
             return Err(Error::argument("Index cursor part out of range"));
         }
-        let query = Query::new(needle, flags)?;
+        let query = query?;
         if cursor.done {
             return Ok(0);
         }

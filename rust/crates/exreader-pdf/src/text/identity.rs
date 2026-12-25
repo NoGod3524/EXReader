@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! Recover untagged Japanese Identity text only after outline verification.
+//! Verify embedded outlines before recovering missing Identity text.
+#[path = "equation_data.rs"]
+mod equation_data;
+#[path = "equation_families.rs"]
+mod equation_families;
 use skrifa::{
     GlyphId,
     raw::{
@@ -8,10 +12,149 @@ use skrifa::{
     },
 };
 
+#[path = "reviewed_data.rs"]
+mod reviewed_data;
+
+use exreader_core::error::{Control, Result, check_cancelled};
+use std::collections::HashMap;
+
+/// Restrict review to page CIDs with no decoded text. Keep a single page
+/// budget across fonts and nested forms, without retaining font programs.
+#[derive(Default)]
+pub(super) struct Review {
+    codes: Vec<u16>,
+    glyphs: usize,
+    points: usize,
+}
+
+impl Review {
+    pub(super) fn new(values: impl Iterator<Item = u32>) -> Self {
+        let mut seen = Vec::new();
+        let mut codes = Vec::new();
+        for cid in values
+            .filter_map(|n| u16::try_from(n).ok())
+            .filter(|n| *n != 0)
+        {
+            if seen.is_empty() {
+                seen.resize(1024, 0_u64);
+            }
+            let word = &mut seen[usize::from(cid) / 64];
+            let mask = 1u64 << (cid % 64);
+            if *word & mask == 0 {
+                *word |= mask;
+                codes.push(cid);
+            }
+        }
+        Self {
+            codes,
+            ..Self::default()
+        }
+    }
+
+    /// Verify an explicit replacement character against the embedded
+    /// Type 1 charstring. A glyph name alone cannot displace a CMap.
+    pub(super) fn type1_symbol(
+        &mut self,
+        font: &skrifa::raw::ps::type1::Type1Font,
+        code: u8,
+        family: &str,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<char>> {
+        if self.glyphs >= 131_072 || self.points >= 8_000_000 {
+            return Ok(None);
+        }
+        if self.glyphs.is_multiple_of(64) {
+            check_cancelled(control)?;
+        }
+        self.glyphs += 1;
+        let Some(gid) = font
+            .encoding()
+            .and_then(|enc| enc.map(code))
+            .filter(|g| g.to_u32() != 0)
+        else {
+            return Ok(None);
+        };
+        let mut shape = Outline::default();
+        shape.advance = font
+            .draw(gid, None, &mut shape)
+            .ok()
+            .flatten()
+            .filter(|width| width.fract() == 0. && (0.0..=65535.).contains(width))
+            .map(|width| width as u16);
+        self.points += shape.points.len();
+        Ok(if self.points <= 8_000_000 {
+            shape.reviewed_for(u16::from(code), family)
+        } else {
+            None
+        })
+    }
+
+    fn inspect(
+        &mut self,
+        profile: Profile,
+        results: &mut HashMap<u32, String>,
+        control: Option<&Control<'_>>,
+        mut load: impl FnMut(u16) -> Option<Outline>,
+    ) -> Result<Profile> {
+        for &cid in &self.codes {
+            if self.glyphs >= 131_072 || self.points >= 8_000_000 {
+                break;
+            }
+            if self.glyphs.is_multiple_of(64) {
+                check_cancelled(control)?;
+            }
+            self.glyphs += 1;
+            if profile.lookup(u32::from(cid)).is_some() {
+                continue;
+            }
+            let Some(outline) = load(cid) else { continue };
+            self.points += outline.points.len();
+            if self.points <= 8_000_000
+                && let Some(scalar) = outline.reviewed(cid)
+            {
+                results
+                    .entry(u32::from(cid))
+                    .or_insert_with(|| scalar.to_string());
+            }
+        }
+        Ok(profile)
+    }
+}
+
+fn lookup_reviewed(key: u64, width: u16, cid: u16) -> Option<char> {
+    let records = reviewed_data::REVIEWED;
+    let start = records.partition_point(|row| row.0 < key);
+    let mut answer = None;
+    for &(fingerprint, advance, slot, scalar) in &records[start..] {
+        if fingerprint != key {
+            break;
+        }
+        if advance == width && (slot == 0 || slot == cid) {
+            let value = char::from_u32(scalar)?;
+            if answer.is_some_and(|previous| previous != value) {
+                return None;
+            }
+            answer = Some(value);
+        }
+    }
+    answer
+}
+
+fn family_scalar(key: u64, width: u16, family: &str) -> Option<char> {
+    let records = equation_families::SHAPES;
+    let start = records.partition_point(|row| row.0 < key);
+    records[start..]
+        .iter()
+        .take_while(|row| row.0 == key)
+        .find(|row| row.1 == width && row.2 == family)
+        .and_then(|row| char::from_u32(row.3))
+}
+
 #[derive(Default)]
 struct Outline {
     points: Vec<(i32, i32, u8)>,
-    contours: usize,
+    endpoints: Vec<u16>,
+    advance: Option<u16>,
     start: usize,
     overflow: bool,
 }
@@ -24,15 +167,34 @@ impl Outline {
         }
         self.points.push((x.floor() as i32, y.floor() as i32, tag));
     }
+    fn reviewed(&self, cid: u16) -> Option<char> {
+        lookup_reviewed(self.relative_hash()?, self.advance?, cid)
+    }
+    fn reviewed_for(&self, cid: u16, family: &str) -> Option<char> {
+        let key = self.relative_hash()?;
+        let width = self.advance?;
+        lookup_reviewed(key, width, cid).or_else(|| family_scalar(key, width, family))
+    }
+    fn relative_hash(&self) -> Option<u64> {
+        let &(x, y, _) = self.points.first()?;
+        let relative = self.hash_from(x, y)?;
+        let key = self.endpoints.iter().fold(relative, |h, &n| {
+            h.wrapping_mul(65599).wrapping_add(u64::from(n))
+        });
+        Some(key)
+    }
     fn hash(&self) -> Option<u64> {
-        if self.overflow || self.points.is_empty() || self.contours == 0 {
+        self.hash_from(0, 0)
+    }
+    fn hash_from(&self, origin_x: i32, origin_y: i32) -> Option<u64> {
+        if self.overflow || self.points.is_empty() || self.endpoints.is_empty() {
             return None;
         }
         Some(
             self.points
                 .iter()
-                .fold(self.contours as u64, |hash, &(x, y, tag)| {
-                    [x, y]
+                .fold(self.endpoints.len() as u64, |hash, &(x, y, tag)| {
+                    [x.wrapping_sub(origin_x), y.wrapping_sub(origin_y)]
                         .into_iter()
                         .fold(hash, |acc, c| {
                             acc.wrapping_mul(65599).wrapping_add(u64::from(c as u32))
@@ -47,7 +209,6 @@ impl Outline {
 impl PathSink for Outline {
     fn move_to(&mut self, x: f32, y: f32) {
         self.start = self.points.len();
-        self.contours += 1;
         self.point(x, y, 1);
     }
     fn line_to(&mut self, x: f32, y: f32) {
@@ -66,14 +227,21 @@ impl PathSink for Outline {
         if self.points.len() > self.start + 1 && self.points.last() == self.points.get(self.start) {
             self.points.pop();
         }
+        if self.points.len() > self.start && !self.overflow {
+            self.endpoints.push((self.points.len() - 1) as u16);
+        }
     }
 }
-fn cff_hash(face: &CffFontRef<'_>, cid: u16) -> Option<u64> {
+fn cff_outline(face: &CffFontRef<'_>, cid: u16) -> Option<Outline> {
     let gid = face.charset()?.glyph_id(Sid::new(cid))?;
     let subfont = face.subfont(face.subfont_index(gid)?, &[]).ok()?;
     let mut shape = Outline::default();
-    face.draw(&subfont, gid, &[], None, &mut shape).ok()?;
-    shape.hash()
+    shape.advance = face
+        .draw(&subfont, gid, &[], None, &mut shape)
+        .ok()?
+        .filter(|w| w.fract() == 0. && (0.0..=65535.).contains(w))
+        .map(|w| w as u16);
+    Some(shape)
 }
 
 // Profiles identify the glyph order, not merely the font family.
@@ -232,6 +400,18 @@ fn family_name(raw: &[u8]) -> Option<&str> {
     }
 }
 
+// A printer can append an encoding suffix to an embedded family.
+// It must start at a hyphen boundary; the program still has to pass
+// the same two shape checks as an unsuffixed name.
+impl Signature {
+    fn matches(&self, family: &str, cff: bool) -> bool {
+        self.cff == cff
+            && family
+                .strip_prefix(self.family)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('-'))
+    }
+}
+
 fn recognize(
     family: &str,
     cff: bool,
@@ -240,8 +420,7 @@ fn recognize(
     SIGNATURES
         .iter()
         .find(|s| {
-            s.cff == cff
-                && s.family == family
+            s.matches(family, cff)
                 && s.anchors
                     .iter()
                     .all(|&(cid, expected)| fingerprint(cid) == Some(expected))
@@ -282,24 +461,156 @@ fn has_order(parent: &Dict<'_>, child: &Dict<'_>, ordering: &[u8]) -> bool {
         && matches!(info.get::<Object<'_>>(b"Ordering"),Some(Object::String(v)) if v.as_bytes()==ordering)
 }
 
+fn truetype_outlines<'a>(
+    face: &skrifa::FontRef<'a>,
+) -> Option<impl Fn(u16) -> Option<Outline> + use<'a>> {
+    let loca = face.loca(None).ok()?;
+    let glyf = face.glyf().ok()?;
+    let metrics = face.hmtx().ok();
+    Some(move |cid: u16| {
+        let Glyph::Simple(glyph) = loca.get_glyf(GlyphId::new(u32::from(cid)), &glyf).ok()?? else {
+            return None;
+        };
+        let mut shape = Outline {
+            endpoints: glyph
+                .end_pts_of_contours()
+                .iter()
+                .map(skrifa::raw::types::BigEndian::get)
+                .collect(),
+            advance: metrics
+                .as_ref()
+                .and_then(|m| m.advance(GlyphId::new(u32::from(cid)))),
+            ..Outline::default()
+        };
+        for point in glyph.points() {
+            shape.point(
+                f32::from(point.x),
+                f32::from(point.y),
+                if point.on_curve {
+                    1
+                } else if point.cubic {
+                    2
+                } else {
+                    0
+                },
+            );
+        }
+        if shape.points.len() != usize::from(glyph.end_pts_of_contours().last()?.get()) + 1 {
+            return None;
+        }
+        Some(shape)
+    })
+}
+
+fn equation(records: &[equation_data::Record], gid: u16, outline: &Outline) -> Option<char> {
+    let index = records.binary_search_by_key(&gid, |record| record.0).ok()?;
+    let (_, width, scalar, key) = records[index];
+    if outline.advance? != width || outline.relative_hash()? != key {
+        return None;
+    }
+    char::from_u32(scalar)
+}
+
+impl Review {
+    /// Verify only horizontal Identity codes for a known embedded equation face.
+    /// A partial ToUnicode map may have holes. At emission, a mapped character
+    /// (even an explicit replacement character) always wins over this table.
+    pub(super) fn equations(
+        &mut self,
+        parent: &Dict<'_>,
+        child: &Dict<'_>,
+        face: &skrifa::FontRef<'_>,
+        control: Option<&Control<'_>>,
+    ) -> Result<HashMap<u32, char>> {
+        use skrifa::{MetadataProvider, string::StringId};
+        let mut results = HashMap::new();
+        if self.codes.is_empty()
+            || parent.get::<Name<'_>>(b"Encoding").as_deref() != Some(b"Identity-H")
+            || child.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"CIDFontType2")
+            || !face.head().is_ok_and(|head| head.units_per_em() == 2048)
+        {
+            return Ok(results);
+        }
+        let name = parent.get::<Name<'_>>(b"BaseFont");
+        let declared = name.as_deref().and_then(family_name);
+        let mut family = declared;
+        let program_name;
+        if family.is_some_and(|n| n.starts_with("CIDFont+")) {
+            program_name = face
+                .localized_strings(StringId::POSTSCRIPT_NAME)
+                .english_or_first()
+                .map(|n| n.to_string());
+            family = program_name.as_deref();
+        }
+        let records = match family {
+            Some("Cambria" | "CambriaMath" | "Cambria Math") => equation_data::CAMBRIA,
+            Some("SymbolMT") => equation_data::SYMBOL,
+            _ => return Ok(results),
+        };
+        let map = match child.get::<Object<'_>>(b"CIDToGIDMap") {
+            None if !child.contains_key(b"CIDToGIDMap") => None,
+            Some(Object::Name(name)) if name.as_ref() == b"Identity" => None,
+            Some(Object::Stream(stream)) => match stream.decoded_data() {
+                Ok(data) if data.len() <= 131_072 && data.len().is_multiple_of(2) => {
+                    Some(data.into_owned())
+                }
+                _ => return Ok(results),
+            },
+            _ => return Ok(results),
+        };
+        let Some(load) = truetype_outlines(face) else {
+            return Ok(results);
+        };
+        for &cid in &self.codes {
+            if self.glyphs >= 131_072 || self.points >= 8_000_000 {
+                break;
+            }
+            if self.glyphs.is_multiple_of(64) {
+                check_cancelled(control)?;
+            }
+            self.glyphs += 1;
+            let gid = if let Some(map) = &map {
+                let offset = usize::from(cid) * 2;
+                let Some(&[a, b]) = map.get(offset..offset + 2) else {
+                    continue;
+                };
+                u16::from_be_bytes([a, b])
+            } else {
+                cid
+            };
+            if gid == 0 {
+                continue;
+            }
+            let Some(shape) = load(gid) else { continue };
+            self.points += shape.points.len();
+            if self.points <= 8_000_000
+                && let Some(scalar) = shape
+                    .reviewed_for(cid, declared.unwrap_or_default())
+                    .or_else(|| equation(records, gid, &shape))
+            {
+                results.insert(u32::from(cid), scalar);
+            }
+        }
+        Ok(results)
+    }
+}
+
 pub(super) fn identify(
     parent: &Dict<'_>,
     child: &Dict<'_>,
     descriptor: &Dict<'_>,
-) -> Option<Profile> {
+    review: &mut Review,
+    results: &mut HashMap<u32, String>,
+    control: Option<&Control<'_>>,
+) -> Option<Result<Profile>> {
     let name = parent.get::<Name<'_>>(b"BaseFont")?;
-    let name = family_name(name.as_ref())?;
-    let family = name.strip_suffix("-Identity-H").unwrap_or(name);
+    let family = family_name(name.as_ref())?;
     let cff = match child.get::<Name<'_>>(b"Subtype").as_deref()? {
         b"CIDFontType0" => true,
         b"CIDFontType2" => false,
         _ => return None,
     };
-    if !SIGNATURES
-        .iter()
-        .any(|s| s.cff == cff && s.family == family)
-        || !has_identity_order(parent, child)
-    {
+    if !SIGNATURES.iter().any(|s| s.matches(family, cff)) || !has_identity_order(parent, child) {
         return None;
     }
     let stream = descriptor.get::<Stream<'_>>(if cff { b"FontFile3" } else { b"FontFile2" })?;
@@ -315,39 +626,14 @@ pub(super) fn identify(
         if !face.is_cid() {
             return None;
         }
-        recognize(family, true, |cid| cff_hash(&face, cid))
+        let load = |cid| cff_outline(&face, cid);
+        let profile = recognize(family, true, |cid| load(cid)?.hash())?;
+        Some(review.inspect(profile, results, control, load))
     } else {
         let face = super::alternates::face(&bytes, family)?;
-        let loca = face.loca(None).ok()?;
-        let glyf = face.glyf().ok()?;
-        recognize(family, false, |cid| {
-            let Glyph::Simple(glyph) =
-                loca.get_glyf(GlyphId::new(u32::from(cid)), &glyf).ok()??
-            else {
-                return None;
-            };
-            let mut shape = Outline {
-                contours: glyph.end_pts_of_contours().len(),
-                ..Outline::default()
-            };
-            for point in glyph.points() {
-                shape.point(
-                    f32::from(point.x),
-                    f32::from(point.y),
-                    if point.on_curve {
-                        1
-                    } else if point.cubic {
-                        2
-                    } else {
-                        0
-                    },
-                );
-            }
-            if shape.points.len() != usize::from(glyph.end_pts_of_contours().last()?.get()) + 1 {
-                return None;
-            }
-            shape.hash()
-        })
+        let load = truetype_outlines(&face)?;
+        let profile = recognize(family, false, |cid| load(cid)?.hash())?;
+        Some(review.inspect(profile, results, control, load))
     }
 }
 
@@ -355,6 +641,65 @@ pub(super) fn identify(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_reviewed_equation_requires_family_width_and_fingerprint() {
+        let key = 0x61a7_be1c_36ce_d0cd;
+        assert_eq!(family_scalar(key, 801, "CambriaMath"), Some('˜'));
+        assert_eq!(family_scalar(key, 801, "Cambria"), None);
+        assert_eq!(family_scalar(key, 802, "CambriaMath"), None);
+        assert_eq!(family_scalar(key ^ 1, 801, "CambriaMath"), None);
+    }
+
+    #[test]
+    fn equation_requires_the_slot_advance_and_relative_contour() {
+        let mut shape = Outline {
+            points: vec![(0, 0, 1), (120, 40, 0), (90, -80, 1)],
+            endpoints: vec![2],
+            advance: Some(200),
+            ..Default::default()
+        };
+        let table = [(9, 200, 0x2032, shape.relative_hash().unwrap())];
+        for (x, y, _) in &mut shape.points {
+            *x += 10;
+            *y -= 80;
+        }
+        assert_eq!(equation(&table, 9, &shape), Some('′'));
+        assert_eq!(equation(&table, 10, &shape), None);
+        shape.advance = Some(199);
+        assert_eq!(equation(&table, 9, &shape), None);
+        shape.advance = Some(200);
+        shape.points[1].2 = 1;
+        assert_eq!(equation(&table, 9, &shape), None);
+    }
+
+    #[test]
+    fn review_is_bounded_and_cancellable() {
+        let mut review = Review::new([0, 1, 1, 2, 65536].into_iter());
+        assert_eq!(review.codes, [1, 2]);
+        let mut recovered = HashMap::new();
+        let control = Control::with_cancel(&|| true);
+        let cancelled = review.inspect(Profile::Legacy, &mut recovered, Some(&control), |_| {
+            panic!("cancelled before load")
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(review.glyphs, 0);
+        review.points = 8_000_000;
+        review
+            .inspect(Profile::Legacy, &mut recovered, None, |_| {
+                panic!("point budget exhausted")
+            })
+            .unwrap();
+        assert_eq!(review.glyphs, 0);
+        assert!(recovered.is_empty());
+    }
+
+    #[test]
+    fn reviewed_records_check_width_and_nonzero_slot() {
+        let &(key, width, slot, ch) = reviewed_data::REVIEWED.iter().find(|r| r.2 != 0).unwrap();
+        assert_eq!(lookup_reviewed(key, width, slot), char::from_u32(ch));
+        assert_eq!(lookup_reviewed(key, width + 1, slot), None);
+        assert_eq!(lookup_reviewed(key, width, 0), None);
+    }
     #[test]
     fn only_unmapped_horizontal_adobe_identity_is_eligible() {
         fn allowed(parent: &str, child: &str) -> bool {
@@ -385,9 +730,17 @@ mod tests {
         for s in SIGNATURES {
             let lookup = |cid| s.anchors.iter().find(|a| a.0 == cid).map(|a| a.1);
             assert_eq!(recognize(s.family, s.cff, lookup), Some(s.profile));
+            let suffix = format!("{}-90ms-RKSJ-H", s.family);
+            assert_eq!(recognize(&suffix, s.cff, lookup), Some(s.profile));
+            assert_eq!(recognize(&format!("{}Ext", s.family), s.cff, lookup), None);
+            assert_eq!(recognize(&suffix, !s.cff, lookup), None);
             assert_eq!(recognize(s.family, !s.cff, lookup), None);
             assert_eq!(recognize("Other", s.cff, lookup), None);
             for (skip, _) in s.anchors {
+                assert_eq!(
+                    recognize(&suffix, s.cff, |cid| lookup(cid).filter(|_| cid != skip)),
+                    None
+                );
                 assert_eq!(
                     recognize(s.family, s.cff, |cid| lookup(cid).filter(|_| cid != skip)),
                     None

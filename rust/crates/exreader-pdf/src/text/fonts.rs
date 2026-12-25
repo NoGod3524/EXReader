@@ -34,12 +34,20 @@ pub(crate) struct Metrics {
     symbolic_latin: Option<bool>,
     differences: HashMap<u32, String>,
     explicit: HashMap<u32, String>,
+    equations: HashMap<u32, char>,
     vertical_default: [f64; 2],
     vertical_ranges: Vec<(u32, u32, [f64; 3])>,
     latin_bounds: Option<Box<[[f64; 2]; 94]>>,
 }
 impl Metrics {
     pub(crate) fn read(dict: &Dict<'_>) -> Result<Self> {
+        Self::read_text(dict, None, None)
+    }
+    pub(super) fn read_text(
+        dict: &Dict<'_>,
+        mut review: Option<&mut super::identity::Review>,
+        control: Option<&super::Control<'_>>,
+    ) -> Result<Self> {
         let family = dict
             .get::<Name<'_>>(b"BaseFont")
             .map(|n| n.as_str().to_owned())
@@ -343,20 +351,29 @@ impl Metrics {
             None
         };
         let mapped = dict.contains_key(b"ToUnicode");
+        // Names are a fallback for incomplete Type 1 encodings. Retain
+        // the interpreter's mapped value for ranges as well as bfchar.
+        if mapped
+            && kind == FontKind::Type1
+            && differences
+                .iter()
+                .any(|(&code, name)| symbol(&family, name, code).is_some())
+            && let Some(coverage) = program_coverage(dict)
+        {
+            differences.retain(|code, _| !coverage.get(*code as usize).copied().unwrap_or(false));
+        }
         let embedded = descriptor.as_ref().is_some_and(|d| {
             [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
                 .iter()
                 .any(|k| d.contains_key(k))
         });
         // A Type 1 program can supply its own encoding when the PDF
-        // omits /Encoding. Only fill verified gaps in a partial CMEX
-        // ToUnicode map, never an explicit destination. Override ambiguous
-        // Adobe names for math fonts whose conventions we understand.
+        // omits /Encoding. Use names only for verified gaps. A placeholder
+        // requires independent confirmation by the embedded outline.
         if kind == FontKind::Type1
             && !dict.contains_key(b"Encoding")
             && math_family(&family)
-            && (!mapped || family.trim_end_matches(|c: char| c.is_ascii_digit()) == "CMEX")
-            && let Some(coverage) = program_coverage(dict)
+            && let Some((coverage, placeholders)) = program_slots(dict)
             && let Some(stream) = descriptor
                 .as_ref()
                 .and_then(|d| d.get::<Stream<'_>>(b"FontFile"))
@@ -366,10 +383,20 @@ impl Metrics {
             && let Some(encoding) = face.encoding()
         {
             for code in 0..=u8::MAX {
-                if !coverage[usize::from(code)]
-                    && let Some(name) = encoding.glyph_name(code)
-                    && let Some(ch) = math_symbol(&family, name)
+                let Some(name) = encoding.glyph_name(code) else {
+                    continue;
+                };
+                let slot = usize::from(code);
+                let recovered = if !coverage[slot] {
+                    math_symbol(&family, name, u32::from(code))
+                } else if placeholders[slot]
+                    && let Some(page) = review.as_deref_mut()
                 {
+                    page.type1_symbol(&face, code, &family, control)?
+                } else {
+                    None
+                };
+                if let Some(ch) = recovered {
                     explicit.insert(u32::from(code), ch.to_string());
                 }
             }
@@ -380,12 +407,28 @@ impl Metrics {
                 .and_then(|d| d.get::<Stream<'_>>(b"FontFile2"))
                 .and_then(|s| s.decoded_data().ok())
         };
-        if mapped
-            && composite
+        let mut equations = HashMap::new();
+        let check_equations = review.is_some()
+            && kind == FontKind::CidType2
+            && encoding.as_deref() == Some(b"Identity-H")
+            && (matches!(
+                family.as_str(),
+                "Cambria" | "CambriaMath" | "Cambria Math" | "SymbolMT"
+            ) || family.starts_with("CIDFont+"));
+        if composite
+            && (mapped || check_equations)
             && let Some(data) = font_file2().as_deref()
             && let Some(face) = super::alternates::face(data, &family)
         {
-            explicit.extend(super::alternates::repair(dict, font, &face)?);
+            if mapped {
+                explicit.extend(super::alternates::repair(dict, font, &face)?);
+            }
+            if check_equations
+                && data.len() <= exreader_core::document::MAX_RESOURCE_BYTES
+                && let Some(page) = review.as_deref_mut()
+            {
+                equations = page.equations(dict, font, &face, control)?;
+            }
         }
         let latin_bounds = if kind == FontKind::TrueType && embedded {
             let [lo, hi] = extents;
@@ -429,7 +472,11 @@ impl Metrics {
             } else if identity_cid && !mapped && embedded {
                 descriptor
                     .as_ref()
-                    .and_then(|d| super::identity::identify(dict, font, d))
+                    .zip(review)
+                    .and_then(|(d, review)| {
+                        super::identity::identify(dict, font, d, review, &mut explicit, control)
+                    })
+                    .transpose()?
             } else {
                 None
             },
@@ -481,6 +528,7 @@ impl Metrics {
             extents,
             differences,
             explicit,
+            equations,
             vertical_default: font.get::<[f64; 2]>(b"DW2").unwrap_or([880., -1000.]),
             vertical_ranges,
             latin_bounds,
@@ -554,6 +602,18 @@ impl Metrics {
             .map_or([step, advance / 2., vy], |(_, _, record)| *record)
     }
 
+    pub(super) fn fill_equation(&self, code: u32, text: &mut Option<super::BfString>) {
+        if text.is_none()
+            && let Some(&scalar) = self.equations.get(&code)
+        {
+            *text = Some(super::BfString::Char(scalar));
+        }
+    }
+
+    pub(super) fn verified_identity(&self) -> bool {
+        self.embedded && self.identity.is_some()
+    }
+
     pub(super) fn split_japan_cid(&self) -> bool {
         !self.embedded && self.identity == Some(super::identity::Profile::Adobe)
     }
@@ -598,17 +658,66 @@ impl Metrics {
 // A partial ToUnicode stream leaves gaps. Explicit destinations, including
 // empty strings and ranges, always take priority over the program's names.
 // Reject ambiguous or inherited coverage instead of inferring missing codes.
+#[cfg(test)]
 fn simple_coverage(bytes: &[u8]) -> Option<[bool; 256]> {
+    parse_slots(bytes).map(|(covered, _)| covered)
+}
+
+type Slots = ([bool; 256], [bool; 256]);
+// Some PostScript CMaps put a "def" after every CIDSystemInfo entry
+// inside << >>. A PDF object parser silently stops at that dictionary.
+// Expose just its three declarations as ordinary PostScript operands,
+// leaving every mapping operator and destination intact.
+fn cmap_declarations(bytes: &[u8]) -> Option<Vec<u8>> {
+    let key = b"/CIDSystemInfo";
+    let start = bytes.windows(key.len()).position(|w| w == key)? + key.len();
+    let body = bytes[start..].trim_ascii_start().strip_prefix(b"<<")?;
+    let end = body.windows(2).position(|w| w == b">>")?;
+    let fields = &body[..end];
+    if fields.contains(&b'<') || fields.contains(&b'>') {
+        return None;
+    }
+    let mut names = fields
+        .split(u8::is_ascii_whitespace)
+        .filter(|v| !v.is_empty());
+    for field in [b"/Registry".as_slice(), b"/Ordering", b"/Supplement"] {
+        if names.next()? != field {
+            return None;
+        }
+        names.next()?;
+        if names.next()? != b"def" {
+            return None;
+        }
+    }
+    if names.next().is_some() {
+        return None;
+    }
+    let offset = bytes.len() - body.len();
+    let mut data = bytes.to_vec();
+    data[offset - 2..offset].fill(b' ');
+    data[offset + end..offset + end + 2].fill(b' ');
+    Some(data)
+}
+
+fn parse_slots(bytes: &[u8]) -> Option<Slots> {
     // Page operators have a small operand-stack limit. A legal bfchar
     // block can have 100 pairs, so parse the complete operand vectors.
     if bytes.len() > Limits::MAX_PAGE_STRING_BYTES {
         return None;
     }
     let mut coverage = [false; 256];
+    let mut placeholders = [false; 256];
     let mut pending = None;
-    for op in lopdf::content::Content::decode(bytes).ok()?.operations {
+    let normalized = cmap_declarations(bytes);
+    let mut in_cmap = false;
+    for op in lopdf::content::Content::decode(normalized.as_deref().unwrap_or(bytes))
+        .ok()?
+        .operations
+    {
         match op.operator.as_str() {
-            "usecmap" => return None,
+            "begincmap" if !in_cmap && pending.is_none() => in_cmap = true,
+            "endcmap" if in_cmap && pending.is_none() => in_cmap = false,
+            "begincmap" | "endcmap" | "usecmap" => return None,
             "beginbfrange" | "beginbfchar" => {
                 let [lopdf::Object::Integer(count)] = op.operands.as_slice() else {
                     return None;
@@ -644,30 +753,42 @@ fn simple_coverage(bytes: &[u8]) -> Option<[bool; 256]> {
                     {
                         return None;
                     }
-                    coverage[usize::from(lo)..=usize::from(hi)].fill(true);
+                    let range = usize::from(lo)..=usize::from(hi);
+                    if coverage[range.clone()].iter().any(|c| *c) {
+                        return None;
+                    }
+                    coverage[range].fill(true);
+                    if lo == hi && entry.last()?.as_str().is_ok_and(|s| s == b"\xff\xfd") {
+                        placeholders[usize::from(lo)] = true;
+                    }
                 }
             }
             _ if pending.is_some() => return None,
             _ => {}
         }
     }
-    (pending.is_none() && coverage.iter().any(|v| *v)).then_some(coverage)
+    (!in_cmap && pending.is_none() && coverage.iter().any(|v| *v))
+        .then_some((coverage, placeholders))
 }
-fn program_coverage(dict: &Dict<'_>) -> Option<[bool; 256]> {
+pub(super) fn program_coverage(dict: &Dict<'_>) -> Option<[bool; 256]> {
+    program_slots(dict).map(|(covered, _)| covered)
+}
+fn program_slots(dict: &Dict<'_>) -> Option<Slots> {
     if !dict.contains_key(b"ToUnicode") {
-        return Some([false; 256]);
+        return Some(([false; 256], [false; 256]));
     }
     let stream = dict.get::<Stream<'_>>(b"ToUnicode")?;
     if stream.dict().contains_key(b"UseCMap") {
         return None;
     }
-    simple_coverage(&stream.decoded_data().ok()?)
+    parse_slots(&stream.decoded_data().ok()?)
 }
 
 fn math_family(family: &str) -> bool {
     matches!(
         family.trim_end_matches(|c: char| c.is_ascii_digit()),
-        "MSAM"
+        "LINE"
+            | "MSAM"
             | "MSBM"
             | "CMSY"
             | "CMBSY"
@@ -682,16 +803,74 @@ fn math_family(family: &str) -> bool {
     )
 }
 
-fn math_symbol(family: &str, name: &str) -> Option<char> {
+fn math_symbol(family: &str, name: &str, code: u32) -> Option<char> {
     if !math_family(family) {
         return None;
     }
     let family = family.trim_end_matches(|c: char| c.is_ascii_digit());
+    if family == "LINE" {
+        // TeX line.mf names slots by decimal value. Only reduced slopes
+        // in the six-by-six line grid represent diagonal strokes.
+        if code >= 128 || name.strip_prefix('a')?.parse::<u32>().ok()? != code {
+            return None;
+        }
+        let mut x = code % 64 / 8 + 1;
+        let mut y = code % 8 + 1;
+        if x > 6 || y > 6 {
+            return None;
+        }
+        while y != 0 {
+            (x, y) = (y, x % y);
+        }
+        return (x == 1).then_some(if code < 64 { '╱' } else { '╲' });
+    }
+    let stem = name.split('.').next()?;
+    let root = ["bigg", "Bigg", "big", "Big", "text", "display"]
+        .iter()
+        .find_map(|size| stem.strip_suffix(size))
+        .unwrap_or(stem);
+    if matches!(
+        family,
+        "CMSY" | "CMBSY" | "CMEX" | "LMMathExtension10-Regular" | "txexs" | "txexas"
+    ) {
+        let delimiter = match root {
+            "angbracketleft" => Some('⟨'),
+            "angbracketright" => Some('⟩'),
+            "floorleft" => Some('⌊'),
+            "floorright" => Some('⌋'),
+            "ceilingleft" => Some('⌈'),
+            "ceilingright" => Some('⌉'),
+            _ => None,
+        };
+        if delimiter.is_some() {
+            return delimiter;
+        }
+    }
     if matches!(
         family,
         "CMEX" | "LMMathExtension10-Regular" | "txexs" | "txexas"
     ) {
-        return Some(match name.split('.').next()? {
+        return Some(match root {
+            "parenleft" => '(',
+            "parenright" => ')',
+            "bracketleft" => '[',
+            "bracketright" => ']',
+            "braceleft" => '{',
+            "braceright" => '}',
+            "radicaltp" => '┌',
+            "radicalbt" => '⎷',
+            "radicalvertex" => '⏐',
+            "radical" => '√',
+            "logicaland" => '⋀',
+            "logicalor" => '⋁',
+            "summation" => '∑',
+            "product" => '∏',
+            "integral" => '∫',
+            "coproduct" => '∐',
+            "union" => '⋃',
+            "intersection" => '⋂',
+            "vextendsingle" => '∣',
+            "vextenddouble" => '∥',
             "bracehtipdownleft" | "bracehtipdownright" => '⏞',
             "bracehtipupleft" | "bracehtipupright" => '⏟',
             "bracehext" => '⎯',
@@ -701,6 +880,8 @@ fn math_symbol(family: &str, name: &str) -> Option<char> {
         });
     }
     Some(match name {
+        "mapsto" => '↦',
+        "circleminus" => '⊖',
         "epsilon1" => 'ϵ',
         "vector" => '\u{20d7}',
         "negationslash" => '\u{0338}',
@@ -728,7 +909,7 @@ fn math_symbol(family: &str, name: &str) -> Option<char> {
 }
 
 fn symbol(family: &str, name: &str, code: u32) -> Option<char> {
-    if let Some(ch) = math_symbol(family, name) {
+    if let Some(ch) = math_symbol(family, name, code) {
         return Some(ch);
     }
     let bad = '\u{fffd}';
@@ -1036,6 +1217,40 @@ fn compute_latin_bounds(
 mod coverage_tests {
     use super::simple_coverage;
     #[test]
+    fn postscript_declarations_do_not_hide_the_following_map() {
+        let data=b"begincmap\r/CIDSystemInfo <<\r/Registry (Test) def\r/Ordering (Subset) def\r/Supplement 0 def\r>> def\r2 beginbfrange <02> <02> <fffd> <03> <03> <0041> endbfrange\rendcmap";
+        let (occupied, placeholders) = super::parse_slots(data).unwrap();
+        assert_eq!(occupied[1..5], [false, true, true, false]);
+        assert_eq!(placeholders[1..5], [false, true, false, false]);
+        assert!(super::parse_slots(&data[..data.len() - 7]).is_none());
+    }
+
+    #[test]
+    fn only_a_single_explicit_replacement_can_trigger_shape_review() {
+        let (_, unknown) = super::parse_slots(
+            b"3 beginbfrange <41> <41> <fffd> <42> <42> <0041> <43> <43> <> endbfrange",
+        )
+        .unwrap();
+        assert_eq!(&unknown[65..69], &[true, false, false, false]);
+        assert!(super::parse_slots(b"2 beginbfchar <41> <fffd> <41> <0041> endbfchar").is_none());
+    }
+
+    #[test]
+    fn tex_size_suffixes_and_line_slots_are_checked() {
+        assert_eq!(
+            super::math_symbol("CMEX10", "angbracketleftBigg", 68),
+            Some('⟨')
+        );
+        assert_eq!(
+            super::math_symbol("CMEX10", "angbracketleftoversize", 68),
+            None
+        );
+        assert_eq!(super::math_symbol("LINE10", "a24", 24), Some('╱'));
+        assert_eq!(super::math_symbol("LINE10", "a24", 25), None);
+        assert_eq!(super::math_symbol("LINE10", "a9", 9), None);
+    }
+
+    #[test]
     fn full_bfchar_block_does_not_hit_page_operand_limit() {
         let mut data = String::from("100 beginbfchar ");
         for code in 0..100 {
@@ -1057,5 +1272,54 @@ mod coverage_tests {
         );
         assert!(simple_coverage(b"/Other usecmap 1 beginbfchar <41> <0061> endbfchar").is_none());
         assert!(simple_coverage(b"2 beginbfchar <41> <0061> endbfchar").is_none());
+    }
+}
+
+#[cfg(test)]
+mod recovered_spacing {
+    use super::super::{Affine, BfString, Projection, Sample, identity::Profile};
+    use super::{Dict, Metrics};
+
+    #[test]
+    fn equation_fills_only_an_absent_character() {
+        let mut face = Metrics::read(&Dict::empty()).unwrap();
+        face.equations.insert(9, '′');
+        let mut absent = None;
+        face.fill_equation(9, &mut absent);
+        assert!(matches!(absent, Some(BfString::Char('′'))));
+        for ch in ['A', ' ', '\u{fffd}'] {
+            let mut mapped = Some(BfString::Char(ch));
+            face.fill_equation(9, &mut mapped);
+            assert!(matches!(mapped,Some(BfString::Char(value)) if value==ch));
+        }
+        let mut empty = Some(BfString::String(String::new()));
+        face.fill_equation(9, &mut empty);
+        assert!(matches!(empty,Some(BfString::String(s)) if s.is_empty()));
+    }
+
+    #[test]
+    fn line_break_precedes_a_space_identified_only_by_its_outline() {
+        let mut face = Metrics::read(&Dict::empty()).unwrap();
+        face.embedded = true;
+        face.identity = Some(Profile::Legacy);
+        let sample = |code, unicode: Option<char>, y| Sample {
+            outline: None,
+            code,
+            unicode: unicode.map(BfString::Char),
+            transform: Affine::translate((10., y)) * Affine::scale(0.012),
+            advance: 500.,
+            flags: 0,
+        };
+        for (mapped, expected) in [(None, "A\n "), (Some(' '), "A "), (Some('B'), "A\nB")] {
+            let mut out = Projection::default();
+            out.glyph(sample(65, Some('A'), 100.), Some(&face), true)
+                .unwrap();
+            out.positioned = true;
+            out.glyph(sample(2, mapped, 70.), Some(&face), true)
+                .unwrap();
+            assert_eq!(out.text, expected);
+            assert_eq!(out.regions.len(), 2);
+            assert_eq!(out.regions[1].end, expected.len());
+        }
     }
 }

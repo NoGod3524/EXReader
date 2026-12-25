@@ -5,9 +5,14 @@ use exreader_pdf::{PdfDocument, PdfFallbackFont, PdfOpenOptions};
 use std::fmt::Write as _;
 
 fn extract(font: &str, operators: &str) -> FixedText {
+    extract_with_map(font, operators, None)
+}
+
+fn extract_with_map(font: &str, operators: &str, mapping: Option<&str>) -> FixedText {
     let mut pdf = String::from("%PDF-1.7\n");
-    let mut xref = String::from("xref\n0 5\n0000000000 65535 f \n");
-    let objects = [
+    let size = 5 + usize::from(mapping.is_some());
+    let mut xref = format!("xref\n0 {size}\n0000000000 65535 f \n");
+    let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
         format!(
@@ -18,6 +23,12 @@ fn extract(font: &str, operators: &str) -> FixedText {
             operators.len()
         ),
     ];
+    if let Some(cmap) = mapping {
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{cmap}\nendstream",
+            cmap.len()
+        ));
+    }
     for (index, object) in objects.iter().enumerate() {
         writeln!(xref, "{:010} 00000 n ", pdf.len()).unwrap();
         writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
@@ -25,7 +36,7 @@ fn extract(font: &str, operators: &str) -> FixedText {
     let start = pdf.len();
     writeln!(
         pdf,
-        "{xref}trailer << /Root 1 0 R /Size 5 >>\nstartxref\n{start}\n%%EOF"
+        "{xref}trailer << /Root 1 0 R /Size {size} >>\nstartxref\n{start}\n%%EOF"
     )
     .unwrap();
     let host = PdfFallbackFont::open(
@@ -72,4 +83,31 @@ fn missing_japan1_font_preserves_two_byte_cids() {
     let text = extract(font, "BT /F 12 Tf 40 50 Td <03750376> Tj ET");
     assert_eq!(text.as_str(), "ぬね");
     assert_eq!(text.regions().len(), 2);
+    let origins = text.regions();
+    assert!((origins[1].quad[0] - origins[0].quad[0] - 12.).abs() < 1e-5);
+}
+
+#[test]
+fn a_space_is_suppressed_only_when_overprinted_at_its_tab_stop() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
+    for (x, mode, expected) in [(20.25, 0, "A"), (20.35, 0, " A"), (20.25, 1, " A")] {
+        let text = extract(
+            font,
+            &format!("BT /F 10 Tf 1 0 0 1 20 30 Tm ( ) Tj {mode} Tr 1 0 0 1 {x} 30 Tm (A) Tj ET"),
+        );
+        assert_eq!(text.as_str(), expected);
+        assert_eq!(text.regions().len(), expected.len());
+    }
+    assert_eq!(
+        extract(font, "BT /F 10 Tf 20 30 Td (A ) Tj ET").as_str(),
+        "A "
+    );
+}
+
+#[test]
+fn explicit_range_wins_over_type1_names_and_leaves_gaps() {
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+CMMI10 /Encoding << /Differences [65 /epsilon1 /epsilon1 /vector] >> /FirstChar 65 /LastChar 67 /Widths [500 500 500] /ToUnicode 5 0 R >>";
+    let cmap = "begincmap 1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfrange <41> <42> <0058> endbfrange endcmap";
+    let text = extract_with_map(font, "BT /F 10 Tf 10 20 Td (ABC) Tj ET", Some(cmap));
+    assert_eq!(text.as_str(), "XY\u{20d7}");
 }

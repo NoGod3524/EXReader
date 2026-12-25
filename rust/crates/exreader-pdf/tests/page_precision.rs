@@ -40,3 +40,33 @@ fn inherited_page_boxes_preserve_fractional_components() {
         }
     }
 }
+
+#[test]
+fn decimal_box_arithmetic_preserves_integral_pixel_boundary() {
+    let mut pdf = String::from("%PDF-1.7\n");
+    let mut xref = String::from("xref\n0 5\n0000000000 65535 f \n");
+    for (index, object) in [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox 4 0 R >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "[+0. -0.1234567 % ignored 500\n612.3600 792.24]",
+    ]
+    .iter()
+    .enumerate()
+    {
+        writeln!(xref, "{:010} 00000 n ", pdf.len()).unwrap();
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+    }
+    let start = pdf.len();
+    writeln!(
+        pdf,
+        "{xref}trailer << /Root 1 0 R /Size 5 >>\nstartxref\n{start}\n%%EOF"
+    )
+    .unwrap();
+    let doc = PdfDocument::open_memory(pdf.as_bytes(), &PdfOpenOptions::default(), None).unwrap();
+    let [_, y, width, height] = doc.page_at(0).unwrap().geometry.bounds;
+    assert_eq!(y.to_bits(), (-0.123_456_700_000_000_02_f64).to_bits());
+    assert_eq!(width.to_bits(), 612.359_999_999_999_9_f64.to_bits());
+    assert_eq!(height.to_bits(), 792.24_f64.to_bits());
+    assert_eq!((width * (640. / width)).ceil() as u32, 641);
+}

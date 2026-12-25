@@ -4,7 +4,11 @@
 //! conversion, native DeviceCMYK inks, stencil, explicit, color-key and soft
 //! masks, and `/Matte` removal in the source components.
 
+mod dc;
 mod flate;
+mod jpeg;
+mod reduction;
+mod scan;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -22,6 +26,8 @@ use super::surface::{MASK_ALPHA, MASK_GRAY, PdfImageLayer, byte};
 /// A decoded image ready for a drawing device.
 pub(crate) struct Decoded {
     pub layer: PdfImageLayer,
+    /// Device placement for samples already integrated on a page pixel grid.
+    pub scan_matrix: Option<[f64; 6]>,
     /// DeviceCMYK samples with the dimensions of `layer.bitmap`.
     pub inks: Option<Bitmap>,
     /// Bitmap alpha describes intrinsic image shape (stencil or color key).
@@ -43,6 +49,7 @@ pub(crate) struct Target {
     pub uncolored: bool,
     /// Approximate device size used to filter strongly minified images.
     pub size: [f64; 2],
+    pub matrix: [f64; 6],
     pub tile: bool,
     pub reduce_masks: bool,
 }
@@ -130,7 +137,7 @@ impl<'s, 'a> Source<'s, 'a> {
         }
     }
 
-    fn header(&self, allow_preview: bool) -> Result<Header> {
+    fn header(&self, allow_preview: bool, dc_scan: bool) -> Result<Header> {
         let width = self.integer(b"Width", b"W")?.ok_or_else(|| bad("width"))?;
         let height = self
             .integer(b"Height", b"H")?
@@ -141,12 +148,16 @@ impl<'s, 'a> Source<'s, 'a> {
         if width == 0 || height == 0 {
             return Err(bad("dimensions"));
         }
-        let max_pixels = if allow_preview && !self.boolean(b"ImageMask", b"IM")? {
+        let packed = matches!(
+            self.stream.filters().as_slice(),
+            [Filter::Jbig2Decode | Filter::CcittFaxDecode]
+        );
+        let max_pixels = if allow_preview && (!self.boolean(b"ImageMask", b"IM")? || packed) {
             64 * 1024 * 1024
         } else {
             Limits::MAX_BITMAP_BYTES / 4
         };
-        if u64::from(width) * u64::from(height) > max_pixels as u64 {
+        if u64::from(width) * u64::from(height) > max_pixels as u64 && !dc_scan {
             return Err(Error::limit("PDF image exceeds pixel budget"));
         }
         Ok(Header {
@@ -269,7 +280,7 @@ impl<'s, 'a> Source<'s, 'a> {
             )?;
         }
         if last == Some(&Filter::Jbig2Decode) && filters.len() == 1 {
-            validate_jbig2(&self.stream.raw_data(), header, self.control)?;
+            validate_jbig2(&self.stream.raw_data(), header, self.control, false)?;
         }
         if coded {
             let result = self
@@ -392,7 +403,7 @@ impl<'s, 'a> Source<'s, 'a> {
 
     /// An 8-bit soft mask with its optional matte.
     fn soft(&self, target: &Target, source: &Header) -> Result<(Bitmap, bool, Option<Vec<f64>>)> {
-        let header = self.header(target.reduce_masks)?;
+        let header = self.header(target.reduce_masks, false)?;
         let pixels = header.width as usize * header.height as usize;
         let oversized =
             pixels > Limits::MAX_BITMAP_BYTES / 4 || header.width.max(header.height) > 8192;
@@ -582,7 +593,18 @@ pub(crate) fn decode(
         inline,
         control,
     };
-    let header = src.header(true)?;
+    // Only a compressed-domain preview may cross the full-sample
+    // ceiling. Never pass such a source to a pixel decoder.
+    let allow_dc = !inline
+        && target.reduce_masks
+        && !target.tile
+        && target.size.iter().all(|&s| s <= 1024.)
+        && stream.filters().as_slice() == [Filter::DctDecode]
+        && !src.boolean(b"ImageMask", b"IM")?
+        && src.integer(b"BitsPerComponent", b"BPC")? == Some(8)
+        && src.get(b"Mask", b"").is_none()
+        && src.get(b"SMask", b"").is_none();
+    let header = src.header(true, allow_dc)?;
     let intent = match src.get(b"Intent", b"") {
         Some(own) => RenderingIntent::parse_strict(&own)?,
         None => target.intent,
@@ -619,14 +641,80 @@ pub(crate) fn decode(
     let explicit = count.map(|n| src.decode(n)).transpose()?.flatten();
     // Only direct, unmodified RGB and gray samples can be averaged before
     // color conversion. Other formats keep the ordinary allocation limit.
-    let streamed = (header.width.max(header.height) > 8192 || pixels > 16 * 1024 * 1024)
+    let oversized = header.width.max(header.height) > 8192 || pixels > 16 * 1024 * 1024;
+    if oversized
+        && matches!(
+            stream.filters().as_slice(),
+            [Filter::CcittFaxDecode | Filter::Jbig2Decode]
+        )
+    {
+        if !matches!(
+            space,
+            Some(ColorSpace::DeviceGray | ColorSpace::Indexed { .. })
+        ) {
+            return Err(Error::limit("Unsupported color space for packed preview"));
+        }
+        let ([w, h], scan_matrix) = scan::placement(&src, &header, &target)?;
+        let samples = scan::samples(&src, &header)?;
+        let space = space.as_ref().ok_or_else(|| bad("scan color space"))?;
+        let ranges = explicit.unwrap_or_else(|| space.default_image_decode(1));
+        let convert = Convert {
+            space,
+            ranges: &ranges,
+            top: 1.,
+            gray: target.gray,
+            intent,
+        };
+        let mut palette = [[0; 3]; 2];
+        for (i, rgb) in palette.iter_mut().enumerate() {
+            let value = convert.value(i as u16, 0);
+            let color = convert.color(&[value], budget)?;
+            if color.is_none {
+                return Ok(None);
+            }
+            *rgb = color.rgb.map(byte);
+        }
+        let bitmap = scan::render(&samples, [w, h], palette, control)?;
+        return Ok(Some(Decoded {
+            layer: PdfImageLayer {
+                bitmap,
+                mask: None,
+                mask_mode: 0,
+                interpolate: false,
+                matte: None,
+            },
+            inks: None,
+            shaped: false,
+            scan_matrix,
+        }));
+    }
+    let dc_only = pixels > 64 * 1024 * 1024;
+    if dc_only
+        && (!allow_dc || !matches!(space, Some(ColorSpace::DeviceRGB | ColorSpace::DeviceGray)))
+    {
+        return Err(Error::limit("PDF image exceeds compressed preview limits"));
+    }
+    let reduced_jpeg = oversized
+        && !inline
+        && target.reduce_masks
+        && header.bpc == Some(8)
+        && stream.filters().as_slice() == [Filter::DctDecode]
+        && matches!(space, Some(ColorSpace::DeviceRGB))
+        && src.get(b"Mask", b"").is_none()
+        && !matches!(src.get(b"SMask", b""), Some(Object::Stream(ref mask)) if mask.dict().contains_key(b"Matte"));
+    let streamed = oversized
         && !inline
         && header.bpc == Some(8)
         && stream.filters().as_slice() == [Filter::FlateDecode]
         && explicit.is_none()
         && matches!(space, Some(ColorSpace::DeviceGray | ColorSpace::DeviceRGB))
         && src.get(b"Mask", b"").is_none();
-    if !streamed && pixels * if cmyk { 8 } else { 4 } > Limits::MAX_BITMAP_BYTES {
+    if !streamed
+        && !dc_only
+        && !reduced_jpeg
+        && (pixels * if cmyk { 8 } else { 4 } > Limits::MAX_BITMAP_BYTES
+            || oversized && stream.filters().as_slice() == [Filter::DctDecode])
+    {
         return Err(Error::limit("PDF image exceeds pixel budget"));
     }
     let soft = match src.get(b"SMask", b"") {
@@ -642,7 +730,15 @@ pub(crate) fn decode(
         Some(_) => return Err(bad("soft mask")),
     };
     let indexed = matches!(space, Some(ColorSpace::Indexed { .. }));
-    let (samples, own_alpha, _) = if streamed {
+    let (samples, own_alpha, _) = if dc_only {
+        (
+            dc::read(&src, &header, count.ok_or_else(|| bad("components"))?)?,
+            None,
+            false,
+        )
+    } else if reduced_jpeg {
+        (jpeg::read(&src, &header, &target)?, None, false)
+    } else if streamed {
         (
             flate::read(
                 &src,
@@ -670,6 +766,7 @@ pub(crate) fn decode(
     // Explicit and color-key masks are ignored below a soft mask.
     let mut key = None;
     let mut mask = None;
+    let mut mask_grid = None;
     match src.get(b"Mask", b"") {
         _ if soft.is_some() => {}
         None => {}
@@ -686,17 +783,14 @@ pub(crate) fn decode(
                 inline: false,
                 control,
             };
-            let h = m.header(false)?;
+            let h = m.header(target.reduce_masks, false)?;
             if !h.mask {
                 return Err(bad("explicit mask"));
             }
-            let (w, hh, bits) = m.stencil(&h)?;
-            let data = bits
-                .into_iter()
-                .flat_map(|on| [0, 0, 0, if on { 255 } else { 0 }])
-                .collect();
+            let (bitmap, grid) = stencil_bitmap(&m, &h, &target, [0; 3])?;
+            mask_grid = grid;
             mask = Some(PdfImageLayer {
-                bitmap: reduce(Bitmap::from_raw(w, hh, w * 4, 4, data)?, target.size)?,
+                bitmap,
                 mask: None,
                 interpolate: h.interpolate,
                 mask_mode: 0,
@@ -784,21 +878,51 @@ pub(crate) fn decode(
         },
         inks,
         shaped: key.is_some(),
+        scan_matrix: mask_grid,
     }))
+}
+
+fn stencil_bitmap(
+    src: &Source<'_, '_>,
+    header: &Header,
+    target: &Target,
+    rgb: [u8; 3],
+) -> Result<(Bitmap, Option<[f64; 6]>)> {
+    if header.width.max(header.height) > 8192 || header.width * header.height > 16 * 1024 * 1024 {
+        let (size, grid) = scan::placement(src, header, target)?;
+        if src.get(b"ColorSpace", b"CS").is_some() {
+            return Err(bad("mask"));
+        }
+        let palette = match src.decode(1)? {
+            None => [[0; 3], [255; 3]],
+            Some(v) if v[0] == (0., 1.) => [[0; 3], [255; 3]],
+            Some(v) if v[0] == (1., 0.) => [[255; 3], [0; 3]],
+            _ => return Err(bad("mask Decode")),
+        };
+        let samples = scan::samples(src, header)?;
+        let mut bitmap = scan::render(&samples, size, palette, src.control)?;
+        for pixel in bitmap.pixels.as_chunks_mut::<4>().0 {
+            *pixel = [rgb[0], rgb[1], rgb[2], 255 - pixel[0]];
+        }
+        return Ok((bitmap, grid));
+    }
+    let (w, h, bits) = src.stencil(header)?;
+    let data = bits
+        .into_iter()
+        .flat_map(|on| [rgb[0], rgb[1], rgb[2], if on { 255 } else { 0 }])
+        .collect();
+    Ok((
+        reduce(Bitmap::from_raw(w, h, w * 4, 4, data)?, target.size)?,
+        None,
+    ))
 }
 
 fn stencil_image(src: &Source<'_, '_>, header: &Header, target: Target) -> Result<Option<Decoded>> {
     let color = target.stencil;
-    let (w, h, bits) = src.stencil(header)?;
+    let (bitmap, scan_matrix) = stencil_bitmap(src, header, &target, color.rgb.map(byte))?;
     if color.is_none {
         return Ok(None);
     }
-    let rgb = color.rgb.map(byte);
-    let data = bits
-        .iter()
-        .flat_map(|&on| [rgb[0], rgb[1], rgb[2], if on { 255 } else { 0 }])
-        .collect();
-    let bitmap = reduce(Bitmap::from_raw(w, h, w * 4, 4, data)?, target.size)?;
     let inks = match color.cmyk {
         Some(inks) if target.inks => {
             let mut plane = Bitmap::new(bitmap.width, bitmap.height, PixelFormat::Rgba8)?;
@@ -817,6 +941,7 @@ fn stencil_image(src: &Source<'_, '_>, header: &Header, target: Target) -> Resul
         },
         inks,
         shaped: true,
+        scan_matrix,
     }))
 }
 
@@ -925,11 +1050,20 @@ impl Convert<'_> {
 
 // Some permissive decoders yield an empty canvas after a malformed segment.
 // Check the framing of embedded, sequential JBIG2 streams before decoding.
-fn validate_jbig2(mut data: &[u8], header: &Header, control: Option<&Control<'_>>) -> Result<()> {
+fn validate_jbig2(
+    mut data: &[u8],
+    header: &Header,
+    control: Option<&Control<'_>>,
+    packed: bool,
+) -> Result<()> {
     let number = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
     if data.starts_with(b"\x97JB2") {
+        if packed {
+            return Err(bad("expected embedded JBIG2 scan"));
+        }
         return Ok(());
     }
+    let mut page = false;
     let mut region = false;
     while !data.is_empty() {
         check_cancelled(control)?;
@@ -960,7 +1094,7 @@ fn validate_jbig2(mut data: &[u8], header: &Header, control: Option<&Control<'_>
         }
         let length = number(&data[pos..]) as usize;
         data = &data[pos + 4..];
-        if length == u32::MAX as usize && kind == 38 {
+        if !packed && length == u32::MAX as usize && kind == 38 {
             return Ok(());
         }
         let body = data
@@ -972,6 +1106,10 @@ fn validate_jbig2(mut data: &[u8], header: &Header, control: Option<&Control<'_>
             }
             let (w, h) = (number(body), number(&body[4..]));
             if kind == 48 {
+                if packed && (page || h == u32::MAX) {
+                    return Err(bad("ambiguous JBIG2 page height"));
+                }
+                page = true;
                 if w != header.width || (h != u32::MAX && h != header.height) {
                     return Err(bad("JBIG2 page geometry"));
                 }
@@ -984,7 +1122,7 @@ fn validate_jbig2(mut data: &[u8], header: &Header, control: Option<&Control<'_>
         }
         data = &data[length..];
     }
-    if !region {
+    if !region || packed && !page {
         return Err(bad("JBIG2 page lacks an image region"));
     }
     Ok(())

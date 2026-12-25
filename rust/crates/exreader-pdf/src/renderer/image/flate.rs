@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Read a Flate image in bands. Keep two predictor rows and one output row
 //! of sums, including for a partial last row or column.
-use super::{Cow, Error, Header, Result, Samples, Source, Target, bad, check_cancelled};
+use super::{Header, Result, Samples, Source, Target, bad, check_cancelled, reduction::Bands};
 use flate2::{Decompress, FlushDecompress, Status};
 use hayro_syntax::object::Dict;
 
@@ -97,22 +97,7 @@ pub(super) fn read(
 ) -> Result<Samples<'static>> {
     let width = header.width as usize;
     let height = header.height as usize;
-    let preview = target.size.iter().all(|&v| v <= 1024.);
-    let large = width * height > 32 * 1024 * 1024;
-    if large && !preview && !target.tile {
-        return Err(Error::limit("PDF image exceeds display or source limits"));
-    }
-    let mut step = 1usize;
-    if large && target.tile && !preview {
-        while width.div_ceil(step) * height.div_ceil(step) > 2048 * 2048 {
-            step *= 2;
-        }
-    } else {
-        while width.max(height) > 2048 * step {
-            step *= 2;
-        }
-    }
-    let (columns, rows) = (width.div_ceil(step), height.div_ceil(step));
+    let mut bands = Bands::new(header, components, target)?;
     let params = src.last_params();
     let get = |name: &[u8], default: u32| parameter(params.as_ref(), name, default);
     let predictor = get(b"Predictor", 1)?;
@@ -128,8 +113,6 @@ pub(super) fn read(
     let stride = width * components;
     let mut row = vec![0; stride + prefix];
     let mut prior = vec![0; stride + prefix];
-    let mut sums = vec![0u32; columns * components];
-    let mut out = Vec::with_capacity(columns * rows * components);
     let raw = src.stream.raw_data();
     let mut input = Input {
         bytes: &raw,
@@ -145,34 +128,11 @@ pub(super) fn read(
             let kind = if prefix == 1 { row[0] } else { 1 };
             unfilter(kind, &mut row[prefix..], &prior[prefix..], components)?;
         }
-        for (block, sums) in row[prefix..]
-            .chunks(step * components)
-            .zip(sums.chunks_mut(components))
-        {
-            for pixel in block.chunks_exact(components) {
-                for (sample, sum) in pixel.iter().zip(sums.iter_mut()) {
-                    *sum += u32::from(*sample);
-                }
-            }
-        }
+        bands.push(y, &row[prefix..]);
         std::mem::swap(&mut row, &mut prior);
-        if (y + 1).is_multiple_of(step) || y + 1 == height {
-            for (x, colors) in sums.chunks(components).enumerate() {
-                let area = (((y % step) + 1) * (width - x * step).min(step)) as u32;
-                out.extend(colors.iter().map(|&v| ((v + area / 2) / area) as u8));
-            }
-            sums.fill(0);
-        }
     }
     input.finish()?;
-    Ok(Samples {
-        data: Cow::Owned(out),
-        width: columns as u32,
-        height: rows as u32,
-        bpc: 8,
-        components,
-        stride: columns * components,
-    })
+    Ok(bands.finish())
 }
 
 #[cfg(test)]
