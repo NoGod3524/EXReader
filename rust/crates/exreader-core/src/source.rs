@@ -23,6 +23,16 @@ pub trait ByteSource: Send + Sync {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize>;
 }
 
+impl<T: ByteSource + ?Sized> ByteSource for Arc<T> {
+    fn size(&self) -> u64 {
+        (**self).size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        (**self).read_at(offset, buf)
+    }
+}
+
 /// Read the exact slice `[offset, offset + buf.len())`, retrying short reads.
 pub fn read_exact_at(
     source: &dyn ByteSource,
@@ -96,7 +106,7 @@ impl MemorySource {
     /// Copy a borrowed slice into a new shared memory source.
     pub fn copy_from_slice(data: &[u8]) -> Self {
         Self {
-            data: Arc::from(data.to_vec()),
+            data: Arc::from(data),
         }
     }
 
@@ -126,9 +136,9 @@ impl ByteSource for MemorySource {
 }
 
 /// File-backed [`ByteSource`] matching `src/source.c`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FileSource {
-    file: Mutex<File>,
+    file: Arc<Mutex<File>>,
     size: u64,
 }
 
@@ -151,7 +161,7 @@ impl FileSource {
             )));
         }
         Ok(Self {
-            file: Mutex::new(file),
+            file: Arc::new(Mutex::new(file)),
             size,
         })
     }

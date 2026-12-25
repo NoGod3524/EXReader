@@ -77,6 +77,7 @@ p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"]
 p384 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 p521 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 png = "0.18"
+quick-xml = { version = "0.38", default-features = false }
 roxmltree = "0.21"
 rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
 rusqlite = { version = "0.44", features = ["bundled"] }

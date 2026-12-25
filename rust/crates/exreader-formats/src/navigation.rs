@@ -4,7 +4,7 @@
 //! mirroring `src/navigation.c`.
 
 use exreader_core::document::{DocNavigation, Document, EPUB_NS, NodeKind, local_name};
-use exreader_core::error::{Error, Limits, Result};
+use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use exreader_core::text::{has_token, link_case_equal, resolve_path};
 
 use crate::xml::parse_xml_memory_tree;
@@ -18,6 +18,15 @@ const MAX_NAV_DEPTH: usize = 260;
 /// Mirrors `exr_epub_navigation_details`: prefers EPUB 3 `nav` with a real TOC
 /// (ignoring license-only `nav` so NCX can take over), then falls back to NCX.
 pub fn parse_epub_navigation(doc: &Document) -> Result<Vec<DocNavigation>> {
+    parse_epub_navigation_with_control(doc, None)
+}
+
+/// Parse authored EPUB navigation with cooperative cancellation.
+pub fn parse_epub_navigation_with_control(
+    doc: &Document,
+    control: Option<&Control<'_>>,
+) -> Result<Vec<DocNavigation>> {
+    check_cancelled(control)?;
     let epub_type_key = format!("{EPUB_NS}type");
     let mut entries = Vec::new();
     let mut total_bytes = 0usize;
@@ -34,6 +43,7 @@ pub fn parse_epub_navigation(doc: &Document) -> Result<Vec<DocNavigation>> {
                 &epub_type_key,
                 &mut entries,
                 &mut total_bytes,
+                control,
             )?;
         }
         if fallback_ncx.is_none() && res.media_type == "application/x-dtbncx+xml" {
@@ -69,9 +79,10 @@ pub fn parse_epub_navigation(doc: &Document) -> Result<Vec<DocNavigation>> {
             let bytes = doc.resource_bytes(ri)?;
             let base = &doc.resources[ri].path;
             let ncx_doc = parse_xml_memory_tree(&bytes, "ncx")?;
-            parse_ncx_doc(doc, &ncx_doc, base, &mut entries, &mut total_bytes)?;
+            parse_ncx_doc(doc, &ncx_doc, base, &mut entries, &mut total_bytes, control)?;
         }
     }
+    check_cancelled(control)?;
     Ok(entries)
 }
 
@@ -80,10 +91,11 @@ pub fn parse_ncx_bytes(doc: &Document, bytes: &[u8], base: &str) -> Result<Vec<D
     let ncx_doc = parse_xml_memory_tree(bytes, "ncx")?;
     let mut entries = Vec::new();
     let mut total_bytes = 0usize;
-    parse_ncx_doc(doc, &ncx_doc, base, &mut entries, &mut total_bytes)?;
+    parse_ncx_doc(doc, &ncx_doc, base, &mut entries, &mut total_bytes, None)?;
     Ok(entries)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_nav_xhtml(
     owner: &Document,
     nav_doc: &Document,
@@ -91,7 +103,9 @@ fn parse_nav_xhtml(
     epub_type_key: &str,
     entries: &mut Vec<DocNavigation>,
     total_bytes: &mut usize,
+    control: Option<&Control<'_>>,
 ) -> Result<()> {
+    let mut visited = 0usize;
     for (i, node) in nav_doc.nodes.iter().enumerate() {
         if node.name.as_deref().map(local_name) != Some("nav") {
             continue;
@@ -118,8 +132,10 @@ fn parse_nav_xhtml(
             role,
             false,
             0,
+            &mut visited,
             entries,
             total_bytes,
+            control,
         )?;
     }
     Ok(())
@@ -131,7 +147,9 @@ fn parse_ncx_doc(
     base: &str,
     entries: &mut Vec<DocNavigation>,
     total_bytes: &mut usize,
+    control: Option<&Control<'_>>,
 ) -> Result<()> {
+    let mut visited = 0usize;
     walk_nav(
         owner,
         ncx_doc,
@@ -141,8 +159,10 @@ fn parse_ncx_doc(
         "",
         true,
         0,
+        &mut visited,
         entries,
         total_bytes,
+        control,
     )
 }
 
@@ -156,9 +176,15 @@ fn walk_nav<'a>(
     mut role: &'a str,
     ncx: bool,
     depth: usize,
+    visited: &mut usize,
     entries: &mut Vec<DocNavigation>,
     total_bytes: &mut usize,
+    control: Option<&Control<'_>>,
 ) -> Result<()> {
+    if (*visited).is_multiple_of(256) {
+        check_cancelled(control)?;
+    }
+    *visited += 1;
     if depth > MAX_NAV_DEPTH {
         return Err(Error::limit("Navigation nesting exceeds limit"));
     }
@@ -207,8 +233,10 @@ fn walk_nav<'a>(
             role,
             ncx,
             depth + 1,
+            visited,
             entries,
             total_bytes,
+            control,
         )?;
         child = d.nodes[ci].next_sibling;
     }

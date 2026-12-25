@@ -5,23 +5,33 @@
 //! mirroring `include/exr/layout.h` (`exr_publication_*`, `exr_pager_*`,
 //! `exr_session_*`, `exr_toc_pages_*`).
 
+mod chapter;
+
+use chapter::ChapterReader;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use exreader_core::anchor::Anchor;
 use exreader_core::cfi::CfiPoint;
-use exreader_core::document::{Document, MediaOverlay, SpreadSide, Target, TocEntry};
+use exreader_core::document::{
+    DocNavigation, Document, LinkState, MediaOverlay, NodeKind, SpreadSide, Target, TocEntry,
+};
 use exreader_core::error::{Control, Error, Format, Limits, Result, check_cancelled};
 use exreader_core::fixed::AnchorMatch;
-use exreader_core::source::{ByteSource, read_file_limited};
-use exreader_core::text::{Direction, SearchOptions, resolve_path};
-use exreader_formats::detect_format;
-use exreader_formats::txt::TxtCursor;
+use exreader_core::source::{ByteSource, FileSource, read_file_limited};
+use exreader_core::text::{Direction, SearchOptions, link_case_equal, resolve_path, uri_decode};
+use exreader_formats::txt::{TxtCheckpoint, TxtCursor};
+use exreader_formats::{EpubIndex, detect_format, kf8::Kf8Index};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::css::StyleSheet;
 use crate::layout::{
-    BlockKind, Layout, LayoutBlock, LayoutConfig, Line, Page, PageKind, validate_config,
+    BlockKind, FlowBuilder, FlowCheckpoint, FlowSource, Layout, LayoutBlock, LayoutConfig, Line,
+    Page, PageKind, validate_config,
 };
 use crate::text::{
     BOUNDARY_GRAPHEME, BOUNDARY_LINE, FontSet, GLYPH_SHAPED, Glyph, Hyphenator, ShapeOptions,
@@ -148,8 +158,14 @@ pub struct Publication {
     parts: Vec<Part>,
     renditions: Vec<PartRendition>,
     source_doc: Option<Arc<Document>>,
+    epub_index: Option<Arc<EpubIndex>>,
+    kf8_index: Option<Arc<Kf8Index>>,
+    txt_source: Option<Arc<dyn ByteSource>>,
     loader: Option<PartLoadFn>,
     toc_cache: Option<Vec<TocEntry>>,
+    navigation_cache: Arc<Mutex<Option<Arc<Vec<DocNavigation>>>>>,
+    overlays: Arc<[OnceLock<Option<MediaOverlay>>]>,
+    busy: Arc<AtomicBool>,
     locate_report: LocateReport,
     missing_targets: Vec<Target>,
 }
@@ -163,7 +179,39 @@ impl std::fmt::Debug for Publication {
     }
 }
 
+struct BusyGuard<'a>(&'a AtomicBool);
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+fn check_field(total: &mut usize, field: &str, max: usize) -> Result<()> {
+    if field.len() > max || field.len() + 1 > Limits::MAX_DIRECTORY_STRING_BYTES - *total {
+        return Err(Error::limit("Publication directory string limit exceeded"));
+    }
+    *total += field.len() + 1;
+    Ok(())
+}
+fn check_directory(title: &str, parts: &[Part]) -> Result<usize> {
+    if parts.len() > 10_000 {
+        return Err(Error::limit("Publication exceeds 10000 parts"));
+    }
+    let mut total = 0;
+    check_field(&mut total, title, 65_536)?;
+    for part in parts {
+        check_field(&mut total, &part.id, 65_536)?;
+        check_field(&mut total, &part.path, 2046)?;
+    }
+    Ok(total)
+}
 impl Publication {
+    fn enter_callback(&self) -> Result<BusyGuard<'_>> {
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return Err(Error::argument("Reentrant publication request"));
+        }
+        Ok(BusyGuard(&self.busy))
+    }
+
     /// Create a custom publication backed by host part-loader callbacks (`exr_publication_create`).
     pub fn create(
         title: impl Into<String>,
@@ -175,9 +223,23 @@ impl Publication {
         if parts.is_empty() {
             return Err(Error::argument("Publication requires at least one part"));
         }
+        let title = title.into();
+        let mut total = check_directory(&title, &parts)?;
+        if let Some(nav) = &navigation {
+            if nav.len() > 10_000 {
+                return Err(Error::limit("Navigation exceeds 10000 entries"));
+            }
+            for entry in nav {
+                if entry.target.part.is_some_and(|part| part >= parts.len()) {
+                    return Err(Error::argument("Invalid navigation part"));
+                }
+                check_field(&mut total, &entry.title, 65_536)?;
+                check_field(&mut total, &entry.target.fragment, 2046)?;
+            }
+        }
         let renditions = vec![PartRendition::default(); parts.len()];
         Ok(Self {
-            title: title.into(),
+            title,
             page_progression: if page_progression == Direction::Auto {
                 Direction::Ltr
             } else {
@@ -186,11 +248,49 @@ impl Publication {
             parts,
             renditions,
             source_doc: None,
+            txt_source: None,
+            kf8_index: None,
+            epub_index: None,
             loader: Some(loader),
             toc_cache: navigation,
+            navigation_cache: Arc::new(Mutex::new(None)),
+            overlays: Arc::default(),
+            busy: Arc::new(AtomicBool::new(false)),
             locate_report: LocateReport::default(),
             missing_targets: Vec::new(),
         })
+    }
+
+    /// Retain host-supplied, nested navigation without calling the part loader.
+    /// A parent must precede its child and all resolved parts must exist.
+    pub fn create_with_navigation(
+        title: impl Into<String>,
+        parts: Vec<Part>,
+        page_progression: Direction,
+        loader: PartLoadFn,
+        navigation: Vec<DocNavigation>,
+    ) -> Result<Self> {
+        let title = title.into();
+        let mut total = check_directory(&title, &parts)?;
+        if navigation.len() > 10_000 {
+            return Err(Error::limit("Navigation exceeds 10000 entries"));
+        }
+        for (i, n) in navigation.iter().enumerate() {
+            if n.parent.is_some_and(|p| p >= i) || n.part.is_some_and(|p| p >= parts.len()) {
+                return Err(Error::argument("Invalid navigation parent or part"));
+            }
+            for (field, max) in [
+                (&n.label, 65_536),
+                (&n.href, 2046),
+                (&n.base, 2046),
+                (&n.role, 256),
+            ] {
+                check_field(&mut total, field, max)?;
+            }
+        }
+        let mut publication = Self::create(title, parts, page_progression, loader, None)?;
+        publication.navigation_cache = Arc::new(Mutex::new(Some(Arc::new(navigation))));
+        Ok(publication)
     }
 
     /// Wrap an already-decoded [`Document`] as a publication.
@@ -225,8 +325,53 @@ impl Publication {
             parts,
             renditions,
             source_doc: Some(doc),
+            txt_source: None,
+            kf8_index: None,
+            epub_index: None,
             loader: None,
             toc_cache: None,
+            navigation_cache: Arc::new(Mutex::new(None)),
+            overlays: Arc::default(),
+            busy: Arc::new(AtomicBool::new(false)),
+            locate_report: LocateReport::default(),
+            missing_targets: Vec::new(),
+        }
+    }
+
+    fn from_epub_index(index: Arc<EpubIndex>) -> Self {
+        let doc = index.document();
+        let mut parts = Vec::with_capacity(doc.chapters.len());
+        let mut renditions = Vec::with_capacity(doc.chapters.len());
+        for (i, ch) in doc.chapters.iter().enumerate() {
+            parts.push(Part {
+                id: ch.id.clone(),
+                path: ch.path.clone(),
+                linear: ch.in_spine && ch.linear,
+            });
+            renditions.push(doc.rendition(i).map_or_else(PartRendition::default, |r| {
+                PartRendition {
+                    fixed: r.fixed,
+                    spread: r.spread,
+                    viewport_width: r.viewport_width,
+                    viewport_height: r.viewport_height,
+                }
+            }));
+        }
+        let overlays = (0..doc.chapters.len()).map(|_| OnceLock::new()).collect();
+        Self {
+            title: doc.title().to_owned(),
+            page_progression: doc.page_progression(),
+            parts,
+            renditions,
+            source_doc: None,
+            txt_source: None,
+            kf8_index: None,
+            epub_index: Some(index),
+            loader: None,
+            toc_cache: None,
+            navigation_cache: Arc::new(Mutex::new(None)),
+            overlays,
+            busy: Arc::new(AtomicBool::new(false)),
             locate_report: LocateReport::default(),
             missing_targets: Vec::new(),
         }
@@ -243,6 +388,13 @@ impl Publication {
         let p = path.as_ref();
         let format =
             detect_format(p).ok_or_else(|| Error::format("Unsupported publication format"))?;
+        if format == Format::Epub {
+            let source = FileSource::open_with_limit(p, Limits::MAX_INPUT)?;
+            return Self::open_source_with_passphrase(Arc::new(source), passphrase);
+        }
+        if format == Format::Mobi || format == Format::Txt {
+            return Self::open_format_source(format, Arc::new(FileSource::open(p)?), None);
+        }
         let bytes = read_file_limited(p, Limits::MAX_INPUT)?;
         Self::open_memory_with_passphrase(format, &bytes, passphrase)
     }
@@ -259,7 +411,66 @@ impl Publication {
         data: &[u8],
         passphrase: Option<&str>,
     ) -> Result<Self> {
+        if format == Format::Epub {
+            let index = EpubIndex::open_memory(data, passphrase)?;
+            return Ok(Self::from_epub_index(Arc::new(index)));
+        }
+        if format == Format::Mobi || format == Format::Txt {
+            if data.len() as u64 > Limits::MAX_INPUT {
+                return Err(Error::limit("Input exceeds size limit"));
+            }
+            return Self::open_format_source(
+                format,
+                Arc::new(exreader_core::source::MemorySource::copy_from_slice(data)),
+                None,
+            );
+        }
         let doc = exreader_formats::open_memory_with_passphrase(format, data, passphrase)?;
+        Ok(Self::from_document(Arc::new(doc)))
+    }
+
+    /// Open an immutable source of a known format. KF8 retains record offsets
+    /// and the source. Classic MOBI has no KF8 section index.
+    pub fn open_format_source(
+        format: Format,
+        source: Arc<dyn ByteSource>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        check_cancelled(control)?;
+        if format == Format::Epub {
+            let publication = Self::open_source(source)?;
+            check_cancelled(control)?;
+            return Ok(publication);
+        }
+        if format == Format::Txt {
+            if source.size() == 0 {
+                return Err(Error::argument("Invalid document bytes"));
+            }
+            let mut directory = Document::new_empty(Format::Txt);
+            let document = directory.push_node(None, None, NodeKind::Document, None, None)?;
+            let root =
+                directory.push_node(Some(document), Some(0), NodeKind::Chapter, None, None)?;
+            directory.chapters.push(exreader_core::document::Chapter {
+                id: String::new(),
+                path: String::new(),
+                root,
+                resource: None,
+                in_spine: true,
+                linear: true,
+            });
+            let mut publication = Self::from_document(Arc::new(directory));
+            publication.txt_source = Some(source);
+            return Ok(publication);
+        }
+        if format == Format::Mobi
+            && let Some(index) = Kf8Index::open(Arc::clone(&source), control)?
+        {
+            let mut publication = Self::from_document(index.document());
+            publication.kf8_index = Some(Arc::new(index));
+            return Ok(publication);
+        }
+        let data = exreader_core::source::read_all_limited(&*source, Limits::MAX_INPUT, control)?;
+        let doc = exreader_formats::open_memory(format, &data)?;
         Ok(Self::from_document(Arc::new(doc)))
     }
 
@@ -274,8 +485,8 @@ impl Publication {
         source: Arc<dyn ByteSource>,
         passphrase: Option<&str>,
     ) -> Result<Self> {
-        let doc = exreader_formats::parse_epub_source_with_passphrase(source, passphrase)?;
-        Ok(Self::from_document(Arc::new(doc)))
+        let index = EpubIndex::open_source(source, passphrase)?;
+        Ok(Self::from_epub_index(Arc::new(index)))
     }
 
     /// Publication title (`exr_publication_title`).
@@ -378,42 +589,153 @@ impl Publication {
     /// Borrow/compute the publication TOC (`exr_publication_toc`).
     pub fn toc(&mut self) -> &[TocEntry] {
         if self.toc_cache.is_none() {
-            let entries = self
-                .source_doc
-                .as_deref()
-                .map_or_else(Vec::new, Document::toc);
-            self.toc_cache = Some(entries);
+            self.toc_cache = self.toc_entries(None).ok();
         }
         self.toc_cache.as_deref().unwrap_or(&[])
     }
 
+    /// Fallible TOC computation that preserves authored navigation errors and
+    /// cooperative cancellation.
+    pub fn try_toc(&self, control: Option<&Control<'_>>) -> Result<Vec<TocEntry>> {
+        check_cancelled(control)?;
+        if let Some(cached) = &self.toc_cache {
+            return Ok(cached.clone());
+        }
+        self.toc_entries(control)
+    }
+
+    fn toc_entries(&self, control: Option<&Control<'_>>) -> Result<Vec<TocEntry>> {
+        let nav = self.navigation(control)?;
+        let mut toc = if let Some(index) = &self.epub_index {
+            index.document().toc_with_navigation(&nav)
+        } else if let Some(doc) = &self.source_doc {
+            doc.toc_with_navigation(&nav)
+        } else {
+            let mut directory = Document::new_empty(Format::Custom);
+            directory.chapters = self
+                .parts
+                .iter()
+                .map(|part| exreader_core::document::Chapter {
+                    id: part.id.clone(),
+                    path: part.path.clone(),
+                    resource: None,
+                    in_spine: true,
+                    linear: part.linear,
+                    root: 0,
+                })
+                .collect();
+            directory.toc_with_navigation(&nav)
+        };
+        if toc.is_empty()
+            && (self.epub_index.is_some() || self.txt_source.is_some() || self.kf8_index.is_some())
+        {
+            for (part, _) in self
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(_, info)| info.linear)
+            {
+                let doc = self.load_with_control(part, control)?;
+                for mut entry in doc.toc_with_navigation(&[]) {
+                    entry.target.part = Some(part);
+                    toc.push(entry);
+                    if toc.len() > 10_000 {
+                        return Err(Error::limit("Recovered TOC exceeds 10000 entries"));
+                    }
+                }
+            }
+        }
+        Ok(toc)
+    }
+
+    /// Return lazily parsed navigation entries (`exr_publication_navigation`).
+    ///
+    /// The returned `Arc` is stable across repeated calls. Failures are not
+    /// cached, and reentrant calls during source/package callbacks fail with
+    /// `Status::Argument`.
+    pub fn navigation(&self, control: Option<&Control<'_>>) -> Result<Arc<Vec<DocNavigation>>> {
+        check_cancelled(control)?;
+        if let Ok(cache) = self.navigation_cache.lock()
+            && let Some(entries) = cache.as_ref()
+        {
+            return Ok(Arc::clone(entries));
+        }
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return Err(Error::argument("Invalid or reentrant navigation request"));
+        }
+        let _guard = BusyGuard(&self.busy);
+        let entries = if let Some(index) = &self.epub_index {
+            index.navigation(control)?
+        } else if let Some(doc) = &self.source_doc {
+            if let Some(message) = &doc.navigation_error {
+                return Err(Error::format(message.clone()));
+            }
+            doc.navigation().to_vec()
+        } else {
+            Vec::new()
+        };
+        let entries = Arc::new(entries);
+        if let Ok(mut cache) = self.navigation_cache.lock() {
+            *cache = Some(Arc::clone(&entries));
+        }
+        Ok(entries)
+    }
+
     /// Reading-order part before which synthetic TOC pages belong (`exr_publication_toc_insert_before`).
     pub fn toc_insert_before(&self) -> Option<usize> {
-        let mut first_linear: Option<usize> = None;
-        for (i, p) in self.parts.iter().enumerate() {
-            if !p.linear {
-                continue;
-            }
-            if let Some(prev) = first_linear {
-                let is_cover = self.parts[prev].id.to_ascii_lowercase().contains("cover")
-                    || self.parts[prev].path.to_ascii_lowercase().contains("cover");
-                if is_cover {
-                    return Some(i);
-                }
-                return Some(prev);
-            }
-            first_linear = Some(i);
+        self.try_toc_insert_before(None).ok().flatten()
+    }
+
+    /// Fallible form of [`Self::toc_insert_before`] that recognizes a leading
+    /// cover part by name or by containing only image content.
+    pub fn try_toc_insert_before(&self, control: Option<&Control<'_>>) -> Result<Option<usize>> {
+        check_cancelled(control)?;
+        let Some(first) = self.parts.iter().position(|p| p.linear) else {
+            return Ok(None);
+        };
+        let next_linear =
+            |from: usize| ((from + 1)..self.parts.len()).find(|&i| self.parts[i].linear);
+        if is_cover_name(&self.parts[first].id) || is_cover_name(&self.parts[first].path) {
+            return Ok(next_linear(first));
         }
-        first_linear
+        let doc = self.load_with_control(first, control)?;
+        if is_image_only_cover(&doc) {
+            return Ok(next_linear(first));
+        }
+        Ok(Some(first))
     }
 
     /// Load one part as an independent [`Document`] (`exr_publication_load`).
     pub fn load(&self, part: usize) -> Result<Arc<Document>> {
+        self.load_with_control(part, None)
+    }
+
+    /// Load one part with cooperative cancellation for bounded source reads.
+    pub fn load_with_control(
+        &self,
+        part: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<Arc<Document>> {
         if part >= self.parts.len() {
             return Err(Error::argument("Part index out of range"));
         }
+        check_cancelled(control)?;
+        let _guard = self.enter_callback()?;
         if let Some(ref loader) = self.loader {
-            return loader(part);
+            let doc = loader(part)?;
+            check_cancelled(control)?;
+            return Ok(doc);
+        }
+        if let Some(source) = &self.txt_source {
+            let data =
+                exreader_core::source::read_all_limited(&**source, Limits::MAX_INPUT, control)?;
+            return Ok(Arc::new(exreader_formats::parse_txt(&data)?));
+        }
+        if let Some(index) = &self.kf8_index {
+            return Ok(Arc::new(index.load_part(part, control)?));
+        }
+        if let Some(index) = &self.epub_index {
+            return Ok(Arc::new(index.load_part(part, control)?));
         }
         let doc = self
             .source_doc
@@ -425,34 +747,67 @@ impl Publication {
         Ok(Arc::new(extract_single_chapter(doc, part)?))
     }
 
+    /// Create a full package CFI from a snapshot belonging to this spine part.
+    pub fn cfi_create(
+        &self,
+        part: usize,
+        doc: &Document,
+        point: CfiPoint,
+        context_scalars: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<String> {
+        let index = self
+            .epub_index
+            .as_deref()
+            .ok_or_else(|| Error::unsupported("An indexed EPUB is required"))?;
+        chapter::full_cfi(index, part, doc, point, context_scalars, control)
+    }
+
     /// Resolve an internal href against `base` (`exr_publication_resolve_href`).
     pub fn resolve_href(&self, base: &str, href: &str) -> Result<Target> {
         if href.contains("://") || href.starts_with("mailto:") || href.starts_with("javascript:") {
             return Err(Error::argument("External URI rejected"));
         }
-        let (path_part, frag) = match href.split_once('#') {
+        let (path_part, raw_frag) = match href.split_once('#') {
             Some((p, f)) => (p, f),
             None => (href, ""),
         };
+        let frag = if raw_frag.is_empty() {
+            String::new()
+        } else {
+            uri_decode(raw_frag).ok_or_else(|| Error::argument("URI is external or invalid"))?
+        };
         let resolved = if path_part.is_empty() {
-            base.to_owned()
+            resolve_path(base, "").ok_or_else(|| Error::argument("URI is external or invalid"))?
         } else {
-            resolve_path(base, path_part).ok_or_else(|| Error::argument("Invalid relative href"))?
+            resolve_path(base, path_part)
+                .ok_or_else(|| Error::argument("URI is external or invalid"))?
         };
-        let mut matched: Vec<usize> = self
-            .parts
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| (p.path == resolved).then_some(i))
-            .collect();
-        let part = if matched.len() == 1 {
-            matched.pop()
-        } else {
-            None
-        };
+        let mut part = None;
+        for pass in 0..2 {
+            let mut matches = 0usize;
+            let mut found = None;
+            for (i, p) in self.parts.iter().enumerate() {
+                let hit = if pass == 0 {
+                    p.path == resolved
+                } else {
+                    link_case_equal(&p.path, &resolved)
+                };
+                if hit {
+                    found = Some(i);
+                    matches += 1;
+                }
+            }
+            if matches > 0 {
+                if matches == 1 {
+                    part = found;
+                }
+                break;
+            }
+        }
         Ok(Target {
             part,
-            fragment: frag.to_owned(),
+            fragment: frag,
             offset: None,
         })
     }
@@ -470,28 +825,50 @@ impl Publication {
             self.record_missing(target.clone());
             return Err(Error::argument("Target part out of range"));
         }
-        if let Some(off) = target.offset {
+        let doc = self.load(part)?;
+        if let Some(off) = target.offset
+            && target.fragment.is_empty()
+        {
+            let bytes = doc.text().as_bytes();
+            if off > bytes.len() || (off < bytes.len() && (bytes[off] & 0xc0) == 0x80) {
+                return Err(Error::argument("Target offset is outside UTF-8 text"));
+            }
             self.locate_report.resolved_exact += 1;
             return Ok(off);
         }
-        if target.fragment.is_empty() {
+        if target.fragment.starts_with("epubcfi(")
+            && target.fragment.contains('!')
+            && let Some(index) = &self.epub_index
+        {
+            let prefix = index.cfi_prefix(part, None)?;
+            let path = target
+                .fragment
+                .strip_prefix(&prefix)
+                .and_then(|s| s.strip_suffix(')'))
+                .ok_or_else(|| Error::argument("CFI belongs to another spine item"))?;
+            let point = doc.cfi_path_resolve(0, path, None)?;
+            let offset = doc.cfi_point_offset(0, point, None)?;
             self.locate_report.resolved_exact += 1;
-            return Ok(0);
+            return Ok(offset);
         }
-        let doc = self.load(part)?;
-        for node in doc.nodes() {
-            let id = node
-                .attribute("id")
-                .or_else(|| node.attribute("http://www.w3.org/XML/1998/namespace|id"));
-            if id == Some(target.fragment.as_str()) {
+        let location = if doc.chapters().len() == 1 {
+            doc.locate(&target.fragment)?
+        } else {
+            doc.locate_in_chapter(0, &target.fragment)?
+        };
+        match location.state {
+            LinkState::Found => {
                 self.locate_report.resolved_exact += 1;
-                return Ok(node.start.unwrap_or(0));
+                Ok(location.offset.unwrap_or(0))
             }
+            LinkState::AnchorMissing => {
+                self.locate_report.missing_anchor += 1;
+                self.locate_report.resolved_part_start += 1;
+                self.record_missing(target.clone());
+                Ok(location.offset.unwrap_or(0))
+            }
+            LinkState::PartMissing => Err(Error::format("Target part missing")),
         }
-        self.locate_report.missing_anchor += 1;
-        self.locate_report.resolved_part_start += 1;
-        self.record_missing(target.clone());
-        Ok(0)
     }
 
     fn record_missing(&mut self, target: Target) {
@@ -562,7 +939,7 @@ impl Publication {
             if !self.parts[p].linear {
                 continue;
             }
-            let doc = self.load(p)?;
+            let doc = self.load_with_control(p, control)?;
             let mut start = if p == from_part { from_offset } else { 0 };
             while let Some((s, e)) = doc.find_with_options(needle, start, opts, control)? {
                 if !whole_word || is_whole_word_match(doc.text(), s, e) {
@@ -606,8 +983,10 @@ impl Publication {
     ) -> Result<(usize, usize)> {
         let doc = self.load(part)?;
         let text = doc.text();
-        let s = start.min(text.len());
-        let e = end.max(s).min(text.len());
+        if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return Err(Error::argument("Range must use UTF-8 boundaries"));
+        }
+        let (s, e) = (start, end);
         match unit {
             RangeUnit::Char => {
                 let mut rs = s;
@@ -682,50 +1061,115 @@ impl Publication {
 
     /// Borrow EPUB 3 SMIL media overlay for `part` (`exr_publication_media_overlay`).
     pub fn media_overlay(&self, part: usize) -> Option<&MediaOverlay> {
+        if let Some(cache) = self.overlays.get(part) {
+            if cache.get().is_none() {
+                self.load_media_overlay(part, None).ok()?;
+            }
+            return cache.get()?.as_ref();
+        }
         self.source_doc
             .as_deref()
             .and_then(|d| d.media_overlays().iter().find(|o| o.chapter == part))
     }
 
+    /// Parse or retrieve the checked media overlay for one part.
+    ///
+    /// Returns `Ok(None)` when the part declares no overlay. A declared but
+    /// missing/malformed SMIL file produces a readable `Status::Format` error.
+    pub fn load_media_overlay(
+        &self,
+        part: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<MediaOverlay>> {
+        if part >= self.parts.len() {
+            return Err(Error::argument("Part is outside the publication"));
+        }
+        check_cancelled(control)?;
+        if let Some(index) = &self.epub_index {
+            let cache = &self.overlays[part];
+            if let Some(value) = cache.get() {
+                return Ok(value.clone());
+            }
+            let _guard = self.enter_callback()?;
+            let overlay = index.media_overlay(part, control)?;
+            check_cancelled(control)?;
+            let _ = cache.set(overlay.clone());
+            return Ok(overlay);
+        }
+        if let Some(doc) = &self.source_doc {
+            if doc.format != Format::Epub {
+                return Err(Error::unsupported(
+                    "Media overlays require an EPUB publication",
+                ));
+            }
+            if let Some(message) = &doc.media_overlay_error {
+                return Err(Error::format(message.clone()));
+            }
+            return Ok(doc
+                .media_overlays()
+                .iter()
+                .find(|o| o.chapter == part)
+                .cloned());
+        }
+        Err(Error::unsupported(
+            "Media overlays require a built-in EPUB publication",
+        ))
+    }
+
     /// Extract footnotes and references across the publication (`exr_publication_footnotes`).
     pub fn footnotes(&self) -> (Vec<Footnote>, Vec<FootnoteReference>) {
-        let Some(doc) = self.source_doc.as_deref() else {
-            return (Vec::new(), Vec::new());
-        };
+        self.try_footnotes(None).unwrap_or_default()
+    }
+
+    /// Scan each part separately and resolve references after the final part.
+    pub fn try_footnotes(
+        &self,
+        control: Option<&Control<'_>>,
+    ) -> Result<(Vec<Footnote>, Vec<FootnoteReference>)> {
         let mut notes = Vec::new();
-        let mut by_id: HashMap<String, usize> = HashMap::new();
-        for (idx, n) in doc.nodes().iter().enumerate() {
-            if n.kind == exreader_core::document::NodeKind::Note
-                && let Some(id) = n.attribute("id")
-            {
-                let (s, e) = (n.start.unwrap_or(0), n.end.unwrap_or(0));
-                let text = doc.text().get(s..e).unwrap_or("").to_owned();
-                by_id.insert(id.to_owned(), notes.len());
-                notes.push(Footnote {
-                    id: id.to_owned(),
-                    label: idx.to_string(),
-                    target_part: n.chapter.unwrap_or(0),
-                    target_offset: s,
-                    text,
-                });
+        let mut by_id = HashMap::new();
+        let mut links = Vec::new();
+        for (part, info) in self.parts.iter().enumerate() {
+            let doc = self.load_with_control(part, control)?;
+            for (idx, node) in doc.nodes().iter().enumerate() {
+                if idx % 256 == 0 {
+                    check_cancelled(control)?;
+                }
+                let (start, end) = (node.start.unwrap_or(0), node.end.unwrap_or(0));
+                if node.kind == NodeKind::Note
+                    && let Some(id) = node.attribute("id")
+                {
+                    by_id.entry((part, id.to_string())).or_insert(notes.len());
+                    notes.push(Footnote {
+                        id: id.to_string(),
+                        label: idx.to_string(),
+                        target_part: part,
+                        target_offset: start,
+                        text: doc.text().get(start..end).unwrap_or_default().to_string(),
+                    });
+                }
+                if node.kind == NodeKind::Link
+                    && let Some(href) = node.attribute("href")
+                    && href.contains('#')
+                    && let Ok(target) = self.resolve_href(&info.path, href)
+                    && let Some(dest) = target.part
+                {
+                    links.push((part, start, end, (dest, target.fragment)));
+                }
             }
         }
-        let mut refs = Vec::new();
-        for n in doc.nodes() {
-            if n.kind == exreader_core::document::NodeKind::Link
-                && let Some(href) = n.attribute("href")
-                && let Some((_, frag)) = href.split_once('#')
-                && let Some(&fi) = by_id.get(frag)
-            {
-                refs.push(FootnoteReference {
-                    part: n.chapter.unwrap_or(0),
-                    start: n.start.unwrap_or(0),
-                    end: n.end.unwrap_or(0),
-                    footnote: fi,
-                });
-            }
-        }
-        (notes, refs)
+        let refs = links
+            .into_iter()
+            .filter_map(|(part, start, end, dest)| {
+                Some(FootnoteReference {
+                    part,
+                    start,
+                    end,
+                    footnote: *by_id.get(&dest)?,
+                })
+            })
+            .collect();
+        Ok((notes, refs))
     }
 }
 
@@ -744,6 +1188,24 @@ fn single_spread_pair(part: usize, side: SpreadSide, rtl: bool) -> Spread {
             flags: 0,
         }
     }
+}
+
+fn is_cover_name(value: &str) -> bool {
+    let base = value.rsplit('/').next().unwrap_or(value);
+    let lower = base.to_ascii_lowercase();
+    lower.contains("cover")
+        || base.contains("表紙")
+        || base.contains("表纸")
+        || base.contains("封面")
+}
+
+fn is_image_only_cover(doc: &Document) -> bool {
+    let has_image = doc.nodes().iter().any(|n| n.kind == NodeKind::Image);
+    has_image
+        && doc
+            .text()
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\n' | b'\t' | b'\r'))
 }
 
 fn extract_single_chapter(doc: &Document, part: usize) -> Result<Document> {
@@ -836,8 +1298,8 @@ pub struct ChapterOptions {
 impl Default for ChapterOptions {
     fn default() -> Self {
         Self {
-            workspace_budget: 8 * 1024 * 1024,
-            window_bytes: 64 * 1024,
+            workspace_budget: 64 * 1024 * 1024,
+            window_bytes: 4 * 1024 * 1024,
         }
     }
 }
@@ -893,13 +1355,425 @@ pub struct PagerStats {
     pub restored_checkpoints: usize,
 }
 
+/// Input accepted by [`Pager::create_txt`]. Implemented for `Arc<dyn ByteSource>`
+/// and for shared references to cloneable [`ByteSource`] implementations.
+pub trait TxtSourceInput {
+    /// Convert this input into a shared immutable source retained by the pager.
+    fn into_shared_byte_source(self) -> Arc<dyn ByteSource>;
+}
+
+impl TxtSourceInput for Arc<dyn ByteSource> {
+    fn into_shared_byte_source(self) -> Arc<dyn ByteSource> {
+        self
+    }
+}
+
+impl<S: ByteSource + 'static> TxtSourceInput for Arc<S> {
+    fn into_shared_byte_source(self) -> Arc<dyn ByteSource> {
+        self
+    }
+}
+
+impl<S: ByteSource + Clone + 'static> TxtSourceInput for &S {
+    fn into_shared_byte_source(self) -> Arc<dyn ByteSource> {
+        Arc::new(self.clone())
+    }
+}
+
+struct TxtPoint {
+    paragraph: usize,
+    checkpoint: TxtCheckpoint,
+}
+
+struct TxtIndex {
+    source: Arc<dyn ByteSource>,
+    paragraph_count: usize,
+    extent: usize,
+    points: Vec<TxtPoint>,
+    scan_peak: usize,
+}
+
+impl TxtIndex {
+    fn scan(source: Arc<dyn ByteSource>, control: Option<&Control<'_>>) -> Result<Self> {
+        let size = source.size();
+        if size == 0 {
+            return Err(Error::argument("Invalid document bytes"));
+        }
+        let mut cursor = TxtCursor::from_shared(Arc::clone(&source), control)?;
+        let mut points = Vec::new();
+        let mut stride = 1usize;
+        let mut count = 0usize;
+        let mut extent = 0usize;
+        loop {
+            let before = cursor.checkpoint()?;
+            let Some((offset, text)) = cursor.next_paragraph(control)? else {
+                break;
+            };
+            let end = offset
+                .checked_add(text.len() as u64)
+                .ok_or_else(|| Error::limit("TXT projection extent overflow"))?;
+            extent = usize::try_from(end)
+                .map_err(|_| Error::limit("TXT projection exceeds addressable memory"))?;
+            if count > (usize::MAX - 4) / 2 {
+                return Err(Error::limit("TXT paragraph count overflow"));
+            }
+            if count.is_multiple_of(stride) {
+                if points.len() == 256 {
+                    points = points.into_iter().step_by(2).collect();
+                    stride = stride
+                        .checked_mul(2)
+                        .ok_or_else(|| Error::limit("TXT checkpoint stride overflow"))?;
+                }
+                if count.is_multiple_of(stride) {
+                    points.push(TxtPoint {
+                        paragraph: count,
+                        checkpoint: before,
+                    });
+                }
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return Err(Error::format("Document has no supported text content"));
+        }
+        Ok(Self {
+            source,
+            paragraph_count: count,
+            scan_peak: cursor.peak_bytes(),
+            extent,
+            points,
+        })
+    }
+
+    fn locate_point(&self, paragraph: usize) -> Result<TxtPoint> {
+        let point = self
+            .points
+            .iter()
+            .rev()
+            .find(|p| p.paragraph <= paragraph)
+            .ok_or_else(|| Error::format("Missing TXT paragraph checkpoint"))?;
+        Ok(TxtPoint {
+            paragraph: point.paragraph,
+            checkpoint: point.checkpoint,
+        })
+    }
+}
+
+struct TxtCacheEntry {
+    paragraph: usize,
+    offset: usize,
+    text: String,
+}
+
+struct TxtFlowSource {
+    index: Arc<TxtIndex>,
+    styles: StyleSheet,
+    cache: RefCell<Option<TxtCacheEntry>>,
+    cursor: RefCell<TxtCursor<'static>>,
+    next_paragraph: Cell<Option<usize>>,
+    windows: Cell<usize>,
+    peak: Cell<usize>,
+    error: RefCell<Option<Error>>,
+}
+
+impl TxtFlowSource {
+    fn new(
+        index: Arc<TxtIndex>,
+        config: &LayoutConfig,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        let mut sample = Document::new_empty(Format::Txt);
+        sample.add_block("sample", 0)?;
+        sample.finish_projection()?;
+        let styles = StyleSheet::compute(
+            &sample,
+            config.page.font_size,
+            config.page.line_height,
+            config.page.paragraph_spacing,
+            config.direction,
+            config.document_css,
+            config.user_css.as_deref(),
+            control,
+        )?;
+        Ok(Self {
+            cursor: RefCell::new(TxtCursor::from_shared(Arc::clone(&index.source), control)?),
+            next_paragraph: Cell::new(Some(0)),
+            windows: Cell::new(0),
+            peak: Cell::new(index.scan_peak),
+            index,
+            styles,
+            cache: RefCell::new(None),
+            error: RefCell::new(None),
+        })
+    }
+
+    fn fail(&self, err: Error) -> Error {
+        let mut slot = self.error.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(err.clone());
+        }
+        err
+    }
+
+    fn ensure(&self, paragraph: usize, control: Option<&Control<'_>>) -> Result<usize> {
+        if let Some(cache) = self.cache.borrow().as_ref()
+            && cache.paragraph == paragraph
+        {
+            return Ok(cache.offset);
+        }
+        if paragraph >= self.index.paragraph_count {
+            return Err(self.fail(Error::format("Invalid TXT paragraph")));
+        }
+        let point = self
+            .index
+            .locate_point(paragraph)
+            .map_err(|e| self.fail(e))?;
+        let mut cursor = self.cursor.borrow_mut();
+        let mut current = match self.next_paragraph.take() {
+            Some(next) if (point.paragraph..=paragraph).contains(&next) => next,
+            _ => {
+                cursor.restore(point.checkpoint).map_err(|e| self.fail(e))?;
+                point.paragraph
+            }
+        };
+        self.cache.borrow_mut().take();
+        loop {
+            let Some((offset, text)) = cursor.next_paragraph(control).map_err(|e| self.fail(e))?
+            else {
+                return Err(self.fail(Error::format("TXT source changed")));
+            };
+            if current == paragraph {
+                let offset = usize::try_from(offset).map_err(|_| {
+                    self.fail(Error::format("TXT projection offset is not addressable"))
+                })?;
+                self.windows.set(self.windows.get() + 1);
+                self.peak.set(self.peak.get().max(cursor.peak_bytes()));
+                self.next_paragraph.set(Some(paragraph + 1));
+                *self.cache.borrow_mut() = Some(TxtCacheEntry {
+                    paragraph,
+                    offset,
+                    text,
+                });
+                return Ok(offset);
+            }
+            current += 1;
+        }
+    }
+
+    fn paragraph_index(node: usize) -> usize {
+        (node - 2) / 2
+    }
+
+    fn paragraph_text(&self, node: usize, control: Option<&Control<'_>>) -> String {
+        if node < 2 {
+            return String::new();
+        }
+        let paragraph = Self::paragraph_index(node);
+        if self.ensure(paragraph, control).is_err() {
+            return String::new();
+        }
+        self.cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.paragraph == paragraph)
+            .map(|c| c.text.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl FlowSource for TxtFlowSource {
+    fn node_count(&self) -> usize {
+        2 + 2 * self.index.paragraph_count
+    }
+
+    fn text_len(&self) -> usize {
+        self.index.extent
+    }
+
+    fn kind(&self, node: usize) -> NodeKind {
+        match node {
+            0 => NodeKind::Document,
+            1 => NodeKind::Chapter,
+            n if n >= 2 && (n - 2).is_multiple_of(2) => NodeKind::Paragraph,
+            _ => NodeKind::Text,
+        }
+    }
+
+    fn parent(&self, node: usize) -> Option<usize> {
+        match node {
+            0 | 1 => (node == 1).then_some(0),
+            n if (n - 2).is_multiple_of(2) => Some(1),
+            n => Some(n - 1),
+        }
+    }
+
+    fn first_child(&self, node: usize) -> Option<usize> {
+        match node {
+            0 => Some(1),
+            1 => Some(2),
+            n if n >= 2 && (n - 2).is_multiple_of(2) => Some(n + 1),
+            _ => None,
+        }
+    }
+
+    fn next_sibling(&self, node: usize) -> Option<usize> {
+        if node < 2 || !(node - 2).is_multiple_of(2) {
+            return None;
+        }
+        let paragraph = Self::paragraph_index(node);
+        (paragraph + 1 < self.index.paragraph_count).then_some(node + 2)
+    }
+
+    fn chapter_of(&self, node: usize) -> Option<usize> {
+        (node >= 1).then_some(0)
+    }
+
+    fn start(&self, node: usize) -> Option<usize> {
+        if node < 2 {
+            return Some(0);
+        }
+        let paragraph = Self::paragraph_index(node);
+        self.ensure(paragraph, None).ok()
+    }
+
+    fn end(&self, node: usize) -> Option<usize> {
+        if node < 2 {
+            return Some(self.index.extent);
+        }
+        let paragraph = Self::paragraph_index(node);
+        let offset = self.ensure(paragraph, None).ok()?;
+        let len = self
+            .cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.paragraph == paragraph)
+            .map_or(0, |c| c.text.len());
+        Some(offset + len)
+    }
+
+    fn name(&self, node: usize) -> Option<String> {
+        (node >= 2 && (node - 2).is_multiple_of(2)).then(|| "p".to_owned())
+    }
+
+    fn attr(&self, node: usize, name: &str) -> Option<String> {
+        let _ = (node, name);
+        None
+    }
+
+    fn raw_text(&self, node: usize) -> Option<String> {
+        (node >= 2 && !(node - 2).is_multiple_of(2)).then(|| self.paragraph_text(node, None))
+    }
+
+    fn text_slice_controlled(
+        &self,
+        node: usize,
+        start: usize,
+        end: usize,
+        control: Option<&Control<'_>>,
+    ) -> String {
+        if start > end {
+            return String::new();
+        }
+        let cached = {
+            let cache = self.cache.borrow();
+            cache.as_ref().and_then(|c| {
+                let rel_start = start.checked_sub(c.offset)?;
+                let rel_end = end.checked_sub(c.offset)?;
+                (rel_end <= c.text.len() && c.text.is_char_boundary(rel_start))
+                    .then(|| c.text[rel_start..c.text.floor_char_boundary(rel_end)].to_owned())
+            })
+        };
+        if let Some(text) = cached {
+            return text;
+        }
+        if self.ensure(Self::paragraph_index(node), control).is_err() {
+            return String::new();
+        }
+        let cache = self.cache.borrow();
+        let Some(entry) = cache.as_ref() else {
+            return String::new();
+        };
+        if let Some(s) = start
+            .checked_sub(entry.offset)
+            .zip(end.checked_sub(entry.offset))
+            .and_then(|(a, b)| entry.text.get(a..b))
+        {
+            return s.to_owned();
+        }
+        self.fail(Error::format("TXT projection changed during replay"));
+        String::new()
+    }
+
+    fn style(&self, node: usize) -> &crate::css::ComputedStyle {
+        let mapped = match node {
+            0 => 0,
+            1 => 1,
+            n if (n - 2).is_multiple_of(2) => 2,
+            _ => 3,
+        };
+        self.styles.get(mapped)
+    }
+
+    fn spine_chapters(&self) -> Vec<(usize, usize)> {
+        vec![(0, 1)]
+    }
+
+    fn chapter_path(&self, chapter: usize) -> Option<String> {
+        (chapter == 0).then(String::new)
+    }
+
+    fn resource_by_path(&self, path: &str) -> Option<usize> {
+        let _ = path;
+        None
+    }
+
+    fn prepare_node(&self, node: usize, control: Option<&Control<'_>>) -> Result<()> {
+        if node < 2 {
+            return Ok(());
+        }
+        if node >= self.node_count() {
+            return Err(self.fail(Error::format("Invalid TXT node")));
+        }
+        let paragraph = Self::paragraph_index(node);
+        self.ensure(paragraph, control).map(|_| ())
+    }
+
+    fn text_memory(&self) -> (usize, usize, usize) {
+        let live = self.cursor.borrow().buffered_bytes()
+            + self
+                .cache
+                .borrow()
+                .as_ref()
+                .map_or(0, |e| e.text.capacity());
+        (
+            live + self.styles.memory_size(),
+            self.peak.get() + self.styles.memory_size(),
+            self.windows.get(),
+        )
+    }
+
+    fn take_error(&self) -> Option<Error> {
+        self.error.borrow_mut().take()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PagingMode {
+    Fresh,
+    Sequential,
+    Cached,
+}
+
 /// Resumable single-page pager with optional LRU cache and replay checkpoints (`exr_pager`).
 pub struct Pager {
     doc: Arc<Document>,
-    font: Option<Arc<FontSet>>,
-    config: LayoutConfig,
-    full_layout: Option<Layout>,
-    cursor: usize,
+    chapter: Option<Rc<ChapterReader>>,
+    flow: FlowBuilder<'static>,
+    initial: FlowCheckpoint,
+    position_offset: usize,
+    flow_eof: bool,
+    txt: Option<Arc<TxtIndex>>,
+    mode: PagingMode,
     cache_cap: usize,
     cache_budget: usize,
     cache: Vec<(usize, Layout)>,
@@ -908,14 +1782,14 @@ pub struct Pager {
     checkpoint_cap: usize,
     checkpoint_budget: usize,
     checkpoint_interval: usize,
-    checkpoints: Vec<usize>,
+    checkpoints: Vec<(usize, FlowCheckpoint, usize)>,
     chapter_stats: ChapterStats,
 }
 
 impl std::fmt::Debug for Pager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Pager")
-            .field("cursor", &self.cursor)
+            .field("mode", &self.mode)
             .field("cached", &self.cache.len())
             .finish_non_exhaustive()
     }
@@ -929,14 +1803,19 @@ impl Pager {
         config: &LayoutConfig,
     ) -> Result<Self> {
         validate_config(config)?;
+        let flow = FlowBuilder::from_document_stream(Arc::clone(&doc), font, config, None)?;
+        let initial = flow.checkpoint();
         let node_count = doc.nodes().len();
         let proj_bytes = doc.text().len();
         Ok(Self {
             doc,
-            font,
-            config: config.clone(),
-            full_layout: None,
-            cursor: 0,
+            chapter: None,
+            flow,
+            initial,
+            position_offset: 0,
+            flow_eof: false,
+            txt: None,
+            mode: PagingMode::Fresh,
             cache_cap: 1,
             cache_budget: 0,
             cache: Vec::new(),
@@ -948,12 +1827,11 @@ impl Pager {
             checkpoints: Vec::new(),
             chapter_stats: ChapterStats {
                 book_bytes: proj_bytes,
-                index_bytes: node_count * 64,
-                parse_workspace_bytes: proj_bytes,
-                peak_parse_workspace_bytes: proj_bytes,
+                index_bytes: 0,
+                parse_workspace_bytes: 0,
+                peak_parse_workspace_bytes: 0,
                 node_count,
                 projection_bytes: proj_bytes,
-                windows_loaded: 1,
                 ..ChapterStats::default()
             },
         })
@@ -967,62 +1845,164 @@ impl Pager {
         config: &LayoutConfig,
         options: Option<ChapterOptions>,
     ) -> Result<Self> {
-        let doc = publication.load(part)?;
-        let opts = options.unwrap_or_default();
-        if opts.workspace_budget < 1024 {
-            return Err(Error::limit("Chapter workspace budget too small"));
+        Self::create_publication_chapter_with_control(
+            publication,
+            part,
+            font,
+            config,
+            options,
+            None,
+        )
+    }
+
+    /// Index and cascade one publication part with cooperative cancellation.
+    pub fn create_publication_chapter_with_control(
+        publication: &Publication,
+        part: usize,
+        font: Option<Arc<FontSet>>,
+        config: &LayoutConfig,
+        options: Option<ChapterOptions>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        validate_config(config)?;
+        check_cancelled(control)?;
+        let options = options.unwrap_or_default();
+        if !(1024 * 1024..=Limits::MAX_INPUT as usize).contains(&options.workspace_budget)
+            || !(1..=32 * 1024 * 1024).contains(&options.window_bytes)
+        {
+            return Err(Error::argument(
+                "Invalid chapter workspace or window budget",
+            ));
+        }
+        if part >= publication.parts.len() {
+            return Err(Error::argument("Invalid chapter index"));
+        }
+        if let Some(source) = &publication.txt_source {
+            return Self::create_txt_with_control(Arc::clone(source), font, config, control);
+        }
+        if let Some(epub) = &publication.epub_index {
+            let _guard = publication.enter_callback()?;
+            let (chapter, flow) =
+                ChapterReader::open(Arc::clone(epub), part, font, config, options, control)?;
+            let initial = flow.checkpoint();
+            let stats = chapter.stats();
+            return Ok(Self {
+                doc: Arc::new(Document::new_empty(Format::Epub)),
+                chapter: Some(chapter),
+                flow,
+                initial,
+                position_offset: 0,
+                flow_eof: false,
+                txt: None,
+                mode: PagingMode::Fresh,
+                cache_cap: 1,
+                cache_budget: 0,
+                cache: Vec::new(),
+                cache_stats: PagerCacheStats::default(),
+                stats: PagerStats::default(),
+                checkpoint_cap: 4,
+                checkpoint_budget: 2 * 1024 * 1024,
+                checkpoint_interval: 16,
+                checkpoints: Vec::new(),
+                chapter_stats: stats,
+            });
+        }
+        let doc = publication.load_with_control(part, control)?;
+        let snapshot = doc.memory_size();
+        if snapshot > options.workspace_budget {
+            return Err(Error::limit("Snapshot exceeds workspace"));
         }
         let mut pager = Self::create(doc, font, config)?;
-        pager.chapter_stats.peak_parse_workspace_bytes = pager
-            .chapter_stats
-            .projection_bytes
-            .min(opts.workspace_budget);
+        pager.chapter_stats.explicit_snapshot_bytes = snapshot;
         Ok(pager)
     }
 
     /// Create a plain-text streaming pager over a seekable [`ByteSource`] (`exr_txt_pager_create`).
-    pub fn create_txt(
-        source: &dyn ByteSource,
+    pub fn create_txt<S: TxtSourceInput>(
+        source: S,
         font: Option<Arc<FontSet>>,
         config: &LayoutConfig,
     ) -> Result<Self> {
-        validate_config(config)?;
-        let mut cursor = TxtCursor::new(source)?;
-        let mut text = String::new();
-        while let Some((_, para)) = cursor.next_paragraph(None)? {
-            if para.len() > 65_536 {
-                return Err(Error::limit("TXT pager paragraph exceeds 64 KiB"));
-            }
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&para);
-        }
-        let doc = Arc::new(exreader_formats::parse_txt(text.as_bytes())?);
-        Self::create(doc, font, config)
+        Self::create_txt_with_control(source, font, config, None)
     }
 
-    fn ensure_layout(&mut self, control: Option<&Control<'_>>) -> Result<&Layout> {
-        if self.full_layout.is_none() {
-            let lay = Layout::create_ex(&self.doc, self.font.clone(), &self.config, control)?;
-            self.full_layout = Some(lay);
+    /// Stream and validate the TXT source with cancellation between short reads.
+    pub fn create_txt_with_control<S: TxtSourceInput>(
+        source: S,
+        font: Option<Arc<FontSet>>,
+        config: &LayoutConfig,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        validate_config(config)?;
+        check_cancelled(control)?;
+        if config
+            .user_css
+            .as_deref()
+            .is_some_and(|css| !css.is_empty())
+        {
+            return Err(Error::unsupported("TXT pager does not support user CSS"));
         }
-        Ok(self.full_layout.as_ref().unwrap())
+        let shared = source.into_shared_byte_source();
+        let index = Arc::new(TxtIndex::scan(Arc::clone(&shared), control)?);
+        let flow_source = TxtFlowSource::new(Arc::clone(&index), config, control)?;
+        let flow = FlowBuilder::from_stream_source(
+            Box::new(flow_source),
+            font,
+            config.clone(),
+            Arc::new(Vec::new()),
+            WritingMode::HorizontalTb,
+        );
+        let initial = flow.checkpoint();
+        let node_count = 2 + 2 * index.paragraph_count;
+        let book_bytes = usize::try_from(shared.size()).unwrap_or(usize::MAX);
+        Ok(Self {
+            doc: Arc::new(Document::new_empty(Format::Txt)),
+            chapter: None,
+            flow,
+            initial,
+            position_offset: 0,
+            flow_eof: false,
+            txt: Some(Arc::clone(&index)),
+            mode: PagingMode::Fresh,
+            cache_cap: 1,
+            cache_budget: 0,
+            cache: Vec::new(),
+            cache_stats: PagerCacheStats::default(),
+            stats: PagerStats::default(),
+            checkpoint_cap: 4,
+            checkpoint_budget: 2 * 1024 * 1024,
+            checkpoint_interval: 16,
+            checkpoints: Vec::new(),
+            chapter_stats: ChapterStats {
+                book_bytes,
+                index_bytes: size_of::<TxtIndex>()
+                    + index.points.capacity() * size_of::<TxtPoint>(),
+                parse_workspace_bytes: 0,
+                peak_parse_workspace_bytes: 0,
+                node_count,
+                projection_bytes: index.extent,
+                ..ChapterStats::default()
+            },
+        })
     }
 
     /// Set or replace the hyphenator before traversal (`exr_pager_set_hyphenator`).
-    pub fn set_hyphenator(&mut self, hyphenator: Option<Arc<Hyphenator>>) {
-        self.config.hyphenator = hyphenator;
-        self.full_layout = None;
-        self.cache.clear();
-        self.checkpoints.clear();
+    pub fn set_hyphenator(&mut self, hyphenator: Option<Arc<Hyphenator>>) -> Result<()> {
+        if self.mode != PagingMode::Fresh {
+            return Err(Error::argument("Set hyphenation before requesting pages"));
+        }
+        self.flow.set_stream_hyphenator(hyphenator);
+        Ok(())
     }
 
     /// Configure LRU page cache capacity and byte budget (`exr_pager_set_cache`).
     pub fn set_cache(&mut self, capacity: usize, byte_budget: usize) -> Result<()> {
-        if capacity == 0 {
-            return Err(Error::argument("Pager cache capacity must be >= 1"));
+        if !(1..=64).contains(&capacity) || self.mode == PagingMode::Sequential {
+            return Err(Error::argument(
+                "Cache requires capacity 1..64 and a non-sequential pager",
+            ));
         }
+        self.mode = PagingMode::Cached;
         self.cache_cap = capacity;
         self.cache_budget = byte_budget;
         while self.cache.len() > self.cache_cap
@@ -1053,26 +2033,97 @@ impl Pager {
         self.checkpoint_budget = byte_budget;
         self.checkpoint_interval = interval;
         self.checkpoints.clear();
+        self.stats.checkpoint_count = 0;
+        self.stats.checkpoint_bytes = 0;
+        self.chapter_stats.checkpoint_bytes = 0;
         Ok(())
     }
 
     /// Sequential mode: return the next single-page [`Layout`] or `None` at EOF (`exr_pager_next`).
     pub fn next(&mut self, control: Option<&Control<'_>>) -> Result<Option<Layout>> {
-        let count = self.ensure_layout(control)?.pages().len();
-        if self.cursor >= count {
+        if self.mode == PagingMode::Cached {
+            return Err(Error::argument(
+                "Cannot mix sequential and cached pagination",
+            ));
+        }
+        self.mode = PagingMode::Sequential;
+        if self.flow_eof {
             return Ok(None);
         }
-        let page_idx = self.cursor;
-        let sliced = self.full_layout.as_ref().unwrap().slice_page(page_idx)?;
-        self.cursor += 1;
+        let Some(page) = self.flow.next_stream_page(control)? else {
+            self.flow_eof = true;
+            self.position_offset = self.chapter_stats.projection_bytes;
+            return Ok(None);
+        };
+        self.update_txt_peak();
         self.cache_stats.requests += 1;
         self.cache_stats.misses += 1;
         self.stats.generated_pages += 1;
-        Ok(Some(sliced))
+        self.position_offset = page.pages().last().map_or(0, |p| p.end);
+        Ok(Some(page))
+    }
+
+    fn advance_flow(&mut self, control: Option<&Control<'_>>) -> Result<Option<Layout>> {
+        let page = self.flow.next_stream_page(control)?;
+        self.update_txt_peak();
+        if page.is_some() {
+            self.stats.generated_pages += 1;
+        } else {
+            self.flow_eof = true;
+        }
+        Ok(page)
+    }
+
+    fn update_txt_peak(&mut self) {
+        if self.txt.is_some() {
+            let (live, peak, _) = self.flow.text_memory();
+            self.chapter_stats.peak_parse_workspace_bytes = self
+                .chapter_stats
+                .peak_parse_workspace_bytes
+                .max(live.max(peak));
+        }
+    }
+
+    fn maybe_save_checkpoint(&mut self, next_index: usize) {
+        if self.checkpoint_cap == 0
+            || self.flow_eof
+            || next_index == 0
+            || !next_index.is_multiple_of(self.checkpoint_interval)
+            || self
+                .checkpoints
+                .iter()
+                .any(|(key, _, _)| *key == next_index)
+        {
+            return;
+        }
+        let cp = self.flow.checkpoint();
+        let bytes = FlowBuilder::checkpoint_memory(&cp) + 2 * size_of::<usize>();
+        if bytes > self.checkpoint_budget {
+            return;
+        }
+        let mut total: usize = self.checkpoints.iter().map(|(_, _, b)| *b).sum();
+        while !self.checkpoints.is_empty()
+            && (self.checkpoints.len() >= self.checkpoint_cap
+                || total.saturating_add(bytes) > self.checkpoint_budget)
+        {
+            if let Some((_, _, evicted)) = self.checkpoints.pop() {
+                total = total.saturating_sub(evicted);
+            }
+        }
+        self.checkpoints.insert(0, (next_index, cp, bytes));
+        self.stats.checkpoint_count = self.checkpoints.len();
+        self.stats.checkpoint_bytes = total + bytes;
+        self.chapter_stats.checkpoint_bytes = self.stats.checkpoint_bytes;
     }
 
     /// Random-access cached mode: borrow page `page` (`exr_pager_get`).
     pub fn get(&mut self, page: usize, control: Option<&Control<'_>>) -> Result<&Layout> {
+        if self.mode == PagingMode::Sequential {
+            return Err(Error::argument(
+                "Cannot mix sequential and cached pagination",
+            ));
+        }
+        self.mode = PagingMode::Cached;
         self.cache_stats.requests += 1;
         if let Some(pos) = self.cache.iter().position(|(p, _)| *p == page) {
             self.cache_stats.hits += 1;
@@ -1081,27 +2132,41 @@ impl Pager {
             return Ok(&self.cache.last().unwrap().1);
         }
         self.cache_stats.misses += 1;
-        let total_pages = self.ensure_layout(control)?.pages().len();
-        if page >= total_pages {
-            return Err(Error::argument("Page index out of range"));
+        let current_next = self.flow.stream_position();
+        let best = self
+            .checkpoints
+            .iter()
+            .filter(|(key, _, _)| *key <= page)
+            .max_by_key(|(key, _, _)| *key);
+        if page < current_next || best.is_some_and(|(key, _, _)| *key > current_next) {
+            if let Some((_, cp, _)) = best {
+                self.flow.restore_checkpoint(cp.clone());
+                self.flow_eof = false;
+                self.stats.restored_checkpoints += 1;
+            } else {
+                self.flow.restore_checkpoint(self.initial.clone());
+                self.flow_eof = false;
+            }
         }
-        let sliced = self.full_layout.as_ref().unwrap().slice_page(page)?;
+        let mut target: Option<Layout> = None;
+        while self.flow.stream_position() <= page {
+            if self.flow_eof {
+                return Err(Error::argument("Page index out of range"));
+            }
+            let Some(candidate) = self.advance_flow(control)? else {
+                return Err(Error::argument("Page index out of range"));
+            };
+            let next_index = self.flow.stream_position();
+            self.maybe_save_checkpoint(next_index);
+            if next_index - 1 == page {
+                target = Some(candidate);
+                break;
+            }
+        }
+        let sliced = target.ok_or_else(|| Error::argument("Page index out of range"))?;
         let bytes = sliced.memory_size();
         if self.cache_budget > 0 && bytes > self.cache_budget {
             return Err(Error::limit("Page exceeds pager cache byte budget"));
-        }
-        self.stats.generated_pages += 1;
-        if self.checkpoint_cap > 0
-            && page.is_multiple_of(self.checkpoint_interval)
-            && !self.checkpoints.contains(&page)
-        {
-            if self.checkpoints.len() >= self.checkpoint_cap {
-                self.checkpoints.remove(0);
-            }
-            self.checkpoints.push(page);
-            self.stats.checkpoint_count = self.checkpoints.len();
-            self.stats.checkpoint_bytes = self.checkpoints.len() * 64;
-            self.chapter_stats.checkpoint_bytes = self.stats.checkpoint_bytes;
         }
         while self.cache.len() >= self.cache_cap
             || (self.cache_budget > 0
@@ -1109,8 +2174,8 @@ impl Pager {
                 && !self.cache.is_empty())
         {
             self.cache.remove(0);
-            self.chapter_stats.windows_evicted += 1;
         }
+        self.position_offset = sliced.pages().last().map_or(0, |p| p.end);
         self.cache.push((page, sliced));
         self.chapter_stats.page_cache_bytes = self.cached_bytes();
         Ok(&self.cache.last().unwrap().1)
@@ -1138,20 +2203,46 @@ impl Pager {
 
     /// Bounded chapter telemetry (`exr_pager_chapter_statistics`).
     pub fn chapter_statistics(&self) -> ChapterStats {
-        self.chapter_stats
+        if let Some(reader) = &self.chapter {
+            return ChapterStats {
+                page_cache_bytes: self.cached_bytes(),
+                checkpoint_bytes: self.stats.checkpoint_bytes,
+                ..reader.stats()
+            };
+        }
+        let mut stats = self.chapter_stats;
+        if self.txt.is_some() {
+            let (live, peak, loads) = self.flow.text_memory();
+            stats.windows_loaded = loads;
+            stats.windows_evicted = loads.saturating_sub(1);
+            stats.parse_workspace_bytes = live;
+            stats.peak_parse_workspace_bytes = stats.peak_parse_workspace_bytes.max(peak).max(live);
+        }
+        stats
     }
 
     /// Progress UTF-8 source byte offset (`exr_pager_position`).
     pub fn position(&self) -> usize {
-        self.full_layout
-            .as_ref()
-            .and_then(|l| l.pages().get(self.cursor.saturating_sub(1)))
-            .map_or(0, |p| p.end)
+        self.position_offset
     }
 
     /// Total page count after laying out the chapter.
     pub fn total_pages(&mut self, control: Option<&Control<'_>>) -> Result<usize> {
-        Ok(self.ensure_layout(control)?.pages().len())
+        let mut count = 0usize;
+        loop {
+            match self.get(count, control).map(|_| ()) {
+                Ok(()) => count += 1,
+                Err(err)
+                    if err.status == exreader_core::error::Status::Argument
+                        && self.flow_eof
+                        && self.mode == PagingMode::Cached =>
+                {
+                    break;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(count)
     }
 
     /// Create a quoted CFI for a point inside this chapter (`exr_pager_cfi_create`).
@@ -1161,18 +2252,56 @@ impl Pager {
         context_scalars: usize,
         control: Option<&Control<'_>>,
     ) -> Result<String> {
-        self.doc
-            .cfi_create_quoted(0, point, context_scalars.min(32), control)
+        if self.txt.is_some() {
+            return Err(Error::unsupported("TXT pager does not provide CFI queries"));
+        }
+        if let Some(reader) = &self.chapter {
+            return reader.cfi_create(point, context_scalars, control);
+        }
+        if context_scalars == 0 {
+            self.doc.cfi_create(0, point, control)
+        } else {
+            self.doc
+                .cfi_create_quoted(0, point, context_scalars, control)
+        }
     }
 
     /// Resolve a CFI back to a chapter-local point (`exr_pager_cfi_resolve`).
     pub fn cfi_resolve(&self, cfi: &str, control: Option<&Control<'_>>) -> Result<CfiPoint> {
+        if self.txt.is_some() {
+            return Err(Error::unsupported("TXT pager does not provide CFI queries"));
+        }
+        if let Some(reader) = &self.chapter {
+            return reader.cfi_resolve(cfi, control);
+        }
         let (_, pt) = self.doc.cfi_resolve(cfi, control)?;
         Ok(pt)
     }
 
     /// Create a quote/context anchor (`exr_pager_anchor_create`).
     pub fn anchor_create(&self, start: usize, end: usize) -> Result<Anchor> {
+        if self.txt.is_some() {
+            return Err(Error::unsupported(
+                "TXT pager does not provide anchor queries",
+            ));
+        }
+        self.anchor_create_with_control(start, end, None)
+    }
+
+    /// Capture a normalized quote without disturbing page traversal.
+    pub fn anchor_create_with_control(
+        &self,
+        start: usize,
+        end: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<Anchor> {
+        check_cancelled(control)?;
+        if let Some(reader) = &self.chapter {
+            return reader.anchor_create(start, end, control);
+        }
+        if self.txt.is_some() {
+            return Err(Error::unsupported("Use TXT source anchor queries"));
+        }
         Anchor::create(&self.doc, start, end)
     }
 
@@ -1182,6 +2311,14 @@ impl Pager {
         anchor: &Anchor,
         control: Option<&Control<'_>>,
     ) -> Result<AnchorMatch> {
+        if self.txt.is_some() {
+            return Err(Error::unsupported(
+                "TXT pager does not provide anchor queries",
+            ));
+        }
+        if let Some(reader) = &self.chapter {
+            return reader.anchor_resolve(anchor, control);
+        }
         anchor.resolve(&self.doc, control)
     }
 
@@ -1193,8 +2330,14 @@ impl Pager {
         mut sink: impl FnMut(&str) -> Result<()>,
         control: Option<&Control<'_>>,
     ) -> Result<()> {
+        if let Some(index) = &self.txt {
+            return read_txt_projected(index, start, end, &mut sink, control);
+        }
+        if let Some(reader) = &self.chapter {
+            return reader.read(start, end, sink, control);
+        }
         let text = self.doc.text();
-        if start > end || end > text.len() {
+        if start > end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
             return Err(Error::argument("Invalid read_text range"));
         }
         let mut at = start;
@@ -1215,6 +2358,99 @@ impl Pager {
         }
         Ok(())
     }
+}
+
+fn read_txt_projected(
+    index: &TxtIndex,
+    start: usize,
+    end: usize,
+    sink: &mut dyn FnMut(&str) -> Result<()>,
+    control: Option<&Control<'_>>,
+) -> Result<()> {
+    if start > end || end > index.extent {
+        return Err(Error::argument("Invalid read_text range"));
+    }
+    let mut cursor = TxtCursor::from_shared(Arc::clone(&index.source), control)?;
+    if let Some(point) = index
+        .points
+        .iter()
+        .rev()
+        .find(|p| p.checkpoint.projection_offset <= start as u64)
+    {
+        cursor.restore(point.checkpoint)?;
+    }
+    let mut start_checked = start == 0;
+    let mut end_checked = end == 0 || end == index.extent;
+    let mut emit_segment = |segment: &str,
+                            seg_offset: usize,
+                            start_checked: &mut bool,
+                            end_checked: &mut bool|
+     -> Result<()> {
+        let seg_end = seg_offset
+            .checked_add(segment.len())
+            .ok_or_else(|| Error::argument("TXT text offset overflow"))?;
+        if start >= seg_offset && start <= seg_end && !segment.is_char_boundary(start - seg_offset)
+        {
+            return Err(Error::argument(
+                "Text selection must use chapter UTF-8 boundaries",
+            ));
+        }
+        if start >= seg_offset && start <= seg_end {
+            *start_checked = true;
+        }
+        if end >= seg_offset && end <= seg_end && !segment.is_char_boundary(end - seg_offset) {
+            return Err(Error::argument(
+                "Text selection must use chapter UTF-8 boundaries",
+            ));
+        }
+        if end >= seg_offset && end <= seg_end {
+            *end_checked = true;
+        }
+        let lo = start.max(seg_offset);
+        let hi = end.min(seg_end);
+        if lo >= hi {
+            return Ok(());
+        }
+        let mut at = lo - seg_offset;
+        let limit = hi - seg_offset;
+        while at < limit {
+            check_cancelled(control)?;
+            let mut next = (at + 32_768).min(limit);
+            while next > at && !segment.is_char_boundary(next) {
+                next -= 1;
+            }
+            if next == at {
+                next = at + 1;
+                while next < limit && !segment.is_char_boundary(next) {
+                    next += 1;
+                }
+            }
+            sink(&segment[at..next])?;
+            at = next;
+        }
+        Ok(())
+    };
+    loop {
+        check_cancelled(control)?;
+        let Some((offset, text)) = cursor.next_paragraph(control)? else {
+            break;
+        };
+        let offset =
+            usize::try_from(offset).map_err(|_| Error::limit("TXT offset is not addressable"))?;
+        if offset > 0 {
+            emit_segment("\n", offset - 1, &mut start_checked, &mut end_checked)?;
+        }
+        emit_segment(&text, offset, &mut start_checked, &mut end_checked)?;
+        if offset + text.len() >= end {
+            break;
+        }
+    }
+    if !start_checked || !end_checked {
+        return Err(Error::argument(
+            "Text selection must use chapter UTF-8 boundaries",
+        ));
+    }
+    Ok(())
 }
 
 // ---------- Multi-part LRU Session (`exr_session_*`) ----------
@@ -1273,17 +2509,20 @@ impl Session {
         part: usize,
         control: Option<&Control<'_>>,
     ) -> Result<(&Document, &Layout)> {
+        check_cancelled(control)?;
         if let Some(pos) = self.entries.iter().position(|e| e.part == part) {
             let entry = self.entries.remove(pos).unwrap();
             self.entries.push_back(entry);
             let last = self.entries.back().unwrap();
             return Ok((&last.doc, &last.layout));
         }
-        let doc = self.publication.load(part)?;
+        let doc = self.publication.load_with_control(part, control)?;
         let layout = Layout::create_ex(&doc, self.font.clone(), &self.config, control)?;
-        let bytes = layout.memory_size();
+        let bytes = layout.memory_size().saturating_add(doc.memory_size());
         if self.budget_bytes > 0 && bytes > self.budget_bytes {
-            return Err(Error::limit("Part layout exceeds session budget"));
+            return Err(Error::limit(
+                "Part document and layout exceed session budget",
+            ));
         }
         while self.entries.len() >= self.capacity
             || (self.budget_bytes > 0
@@ -1528,7 +2767,7 @@ fn emit_simple_line(
     if let Some(f) = font {
         let mut opts = ShapeOptions::new(font_size);
         opts.direction = Direction::Ltr;
-        if let Ok(shaped) = f.shape(0, text, &opts) {
+        if let Ok(shaped) = f.shape_for_layout(0, text, &opts, false) {
             for sg in shaped {
                 if pen + sg.advance_x > x + width && pen > x {
                     break;

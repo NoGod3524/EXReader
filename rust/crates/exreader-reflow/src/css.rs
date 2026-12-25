@@ -201,6 +201,8 @@ pub struct FontFaceRule {
     pub family: String,
     /// Local relative URLs inside `src:`.
     pub sources: Vec<String>,
+    /// URL base of an external stylesheet. Inline rules use the chapter path.
+    pub stylesheet: Option<String>,
     /// Chapter index owning the stylesheet (`None` for user CSS).
     pub chapter: Option<usize>,
     /// Bold weight requested.
@@ -276,6 +278,8 @@ pub struct ComputedStyle {
     pub inset: [CssLength; 4],
     /// Hyphenation mode.
     pub hyphens: HyphensMode,
+    /// An authored or user rule explicitly chose the inherited hyphenation mode.
+    pub hyphens_specified: bool,
     /// Comma-separated `font-family` list.
     pub family: String,
     /// True when `list-style: none`.
@@ -324,6 +328,7 @@ impl ComputedStyle {
             position: PositionMode::Static,
             inset: [CssLength::Auto; 4],
             hyphens: HyphensMode::Manual,
+            hyphens_specified: false,
             family: String::new(),
             list_style_none: false,
             page_break_before: false,
@@ -366,6 +371,7 @@ impl ComputedStyle {
             position: PositionMode::Static,
             inset: [CssLength::Auto; 4],
             hyphens: parent.hyphens,
+            hyphens_specified: parent.hyphens_specified,
             family: parent.family.clone(),
             list_style_none: parent.list_style_none,
             page_break_before: false,
@@ -409,10 +415,66 @@ struct Selector {
 #[derive(Clone)]
 struct Rule {
     selector: Selector,
-    decls: Vec<Decl>,
+    decls: Arc<[Decl]>,
     chapter: Option<usize>,
     user: bool,
     order: usize,
+}
+
+/// Scratch space for the cascade, excluding the returned style table.
+pub(crate) struct CssWorkspace {
+    limit: usize,
+    used: usize,
+    pub(crate) peak: usize,
+}
+impl CssWorkspace {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: 0,
+            peak: 0,
+        }
+    }
+    fn scratch(&mut self, n: usize) -> Result<()> {
+        let required = self
+            .used
+            .checked_add(n)
+            .filter(|&x| x <= self.limit)
+            .ok_or_else(|| exreader_core::error::Error::limit("CSS exceeds chapter workspace"))?;
+        self.peak = self.peak.max(required);
+        Ok(())
+    }
+    fn charge(&mut self, n: usize) -> Result<()> {
+        self.scratch(n)?;
+        self.used += n;
+        Ok(())
+    }
+    fn linked(&self, doc: &Document, index: usize) -> Result<Option<Vec<u8>>> {
+        use exreader_core::error::{Error, Status};
+        let resource = &doc.resources()[index];
+        let cap = ((self.limit - self.used) / 5).min(exreader_core::document::MAX_RESOURCE_BYTES);
+        let result = if let Some(data) = &resource.data {
+            if data.len() > cap {
+                Err(Error::limit("Stylesheet exceeds chapter workspace"))
+            } else {
+                Ok(data.clone())
+            }
+        } else if let Some(loader) = doc.resource_loader() {
+            loader.load_resource(&resource.path, cap)
+        } else {
+            return Ok(None);
+        };
+        match result {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error)
+                if self.limit != usize::MAX
+                    && matches!(error.status, Status::Limit | Status::Io | Status::Cancelled) =>
+            {
+                Err(error)
+            }
+            Err(_) => Ok(None),
+        }
+    }
 }
 
 impl StyleSheet {
@@ -427,6 +489,31 @@ impl StyleSheet {
         document_css: bool,
         user_css: Option<&str>,
         control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        Self::compute_limited(
+            doc,
+            font_size,
+            line_height,
+            paragraph_spacing,
+            direction,
+            document_css,
+            user_css,
+            control,
+            &mut CssWorkspace::new(usize::MAX),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn compute_limited(
+        doc: &Document,
+        font_size: f32,
+        line_height: f32,
+        paragraph_spacing: f32,
+        direction: Direction,
+        document_css: bool,
+        user_css: Option<&str>,
+        control: Option<&Control<'_>>,
+        work: &mut CssWorkspace,
     ) -> Result<Self> {
         let mut rules = Vec::new();
         let mut font_rules = Vec::new();
@@ -455,7 +542,9 @@ impl StyleSheet {
                         &mut rules,
                         &mut font_rules,
                         &mut order,
-                    );
+                        work,
+                        0,
+                    )?;
                 } else if tag.eq_ignore_ascii_case("link")
                     && node
                         .attribute("rel")
@@ -467,9 +556,10 @@ impl StyleSheet {
                     if let Some(resolved) = resolve_path(base_path, href)
                         && let Some(res_idx) =
                             doc.resources().iter().position(|r| r.path == resolved)
-                        && let Ok(bytes) = doc.resource_bytes(res_idx)
+                        && let Some(bytes) = work.linked(doc, res_idx)?
                         && let Ok(css_text) = exreader_core::text::decode_text(&bytes)
                     {
+                        let start = font_rules.len();
                         parse_stylesheet(
                             &css_text,
                             node.chapter,
@@ -477,7 +567,12 @@ impl StyleSheet {
                             &mut rules,
                             &mut font_rules,
                             &mut order,
-                        );
+                            work,
+                            0,
+                        )?;
+                        for face in &mut font_rules[start..] {
+                            face.stylesheet = Some(resolved.clone());
+                        }
                     }
                 }
             }
@@ -486,7 +581,16 @@ impl StyleSheet {
         if let Some(ucss) = user_css
             && !ucss.trim().is_empty()
         {
-            parse_stylesheet(ucss, None, true, &mut rules, &mut font_rules, &mut order);
+            parse_stylesheet(
+                ucss,
+                None,
+                true,
+                &mut rules,
+                &mut font_rules,
+                &mut order,
+                work,
+                0,
+            )?;
         }
 
         let root_dir = direction;
@@ -496,6 +600,7 @@ impl StyleSheet {
         }
         let mut styles = vec![root_style.clone(); doc.nodes().len()];
 
+        let mut dynamic = 0;
         for i in 0..doc.nodes().len() {
             if i.trailing_zeros() >= 8 {
                 check_cancelled(control)?;
@@ -528,7 +633,7 @@ impl StyleSheet {
                     continue;
                 }
                 if selector_matches(doc, i, &rule.selector) {
-                    for decl in &rule.decls {
+                    for decl in rule.decls.iter() {
                         let rank = cascade_rank(
                             rule.user,
                             decl.important,
@@ -536,6 +641,7 @@ impl StyleSheet {
                             rule.selector.specificity,
                             rule.order,
                         );
+                        work.scratch((matched.len() + 1) * 3 * size_of::<(u64, &Decl)>())?;
                         matched.push((rank, decl));
                     }
                 }
@@ -550,6 +656,7 @@ impl StyleSheet {
                 };
             for (di, decl) in inline_decls.iter().enumerate() {
                 let rank = cascade_rank(false, decl.important, true, 0, order + di);
+                work.scratch((matched.len() + 1) * 3 * size_of::<(u64, &Decl)>())?;
                 matched.push((rank, decl));
             }
             matched.sort_by_key(|&(rank, _)| rank);
@@ -558,10 +665,16 @@ impl StyleSheet {
             for (_, decl) in matched {
                 apply_declaration(&mut st, &decl.prop, &decl.value, parent_fs, root_fs);
             }
+            let n = st.family.capacity() + st.lang.capacity();
+            work.charge(n)?;
+            dynamic += n;
             styles[i] = st;
         }
 
         // Propagate document writing-mode from <html>/<body> when set on either.
+        // Keep dynamic style storage in the result's own memory estimate.
+        work.peak = work.peak.saturating_sub(dynamic).max(work.used - dynamic);
+        work.used -= dynamic;
         Ok(Self { styles, font_rules })
     }
 
@@ -570,9 +683,36 @@ impl StyleSheet {
         &self.styles[node]
     }
 
+    /// Approximate retained bytes for computed styles and font-face rules.
+    pub fn memory_size(&self) -> usize {
+        let mut bytes = self.styles.capacity() * std::mem::size_of::<ComputedStyle>()
+            + self.font_rules.capacity() * std::mem::size_of::<FontFaceRule>();
+        for style in &self.styles {
+            bytes += style.family.capacity() + style.lang.capacity();
+        }
+        for rule in &self.font_rules {
+            bytes += rule.family.capacity()
+                + rule.stylesheet.as_ref().map_or(0, String::capacity)
+                + rule.sources.capacity() * size_of::<String>();
+            for src in &rule.sources {
+                bytes += src.capacity();
+            }
+        }
+        bytes
+    }
+
     /// Load used local `@font-face` fonts referenced by computed styles.
     pub fn load_embedded_fonts(&self, doc: &Document) -> Vec<FontInput> {
+        self.load_embedded_fonts_with_styles(doc).0
+    }
+
+    /// Load each usable font face alongside its stylesheet family, weight and style.
+    pub fn load_embedded_fonts_with_styles(
+        &self,
+        doc: &Document,
+    ) -> (Vec<FontInput>, Vec<EmbeddedFaceStyle>) {
         let mut out = Vec::new();
+        let mut styles = Vec::new();
         for rule in &self.font_rules {
             if out.len() >= crate::text::MAX_FONT_FACES {
                 break;
@@ -592,6 +732,7 @@ impl StyleSheet {
                 .chapter
                 .and_then(|ci| doc.chapters().get(ci))
                 .map_or("", |c| c.path.as_str());
+            let base_path = rule.stylesheet.as_deref().unwrap_or(base_path);
             for src in &rule.sources {
                 if let Some(resolved) = resolve_path(base_path, src)
                     && let Some(idx) = doc.resources().iter().position(|r| r.path == resolved)
@@ -602,6 +743,7 @@ impl StyleSheet {
                         || bytes.starts_with(b"true")
                         || bytes.starts_with(b"ttcf"))
                 {
+                    styles.push((rule.family.clone(), rule.bold, rule.italic));
                     out.push(FontInput {
                         data: Arc::new(bytes),
                         face_index: 0,
@@ -610,9 +752,12 @@ impl StyleSheet {
                 }
             }
         }
-        out
+        (out, styles)
     }
 }
+
+/// CSS family, bold and italic attributes of an embedded font.
+pub type EmbeddedFaceStyle = (String, bool, bool);
 
 fn cascade_rank(user: bool, important: bool, inline: bool, specificity: u32, order: usize) -> u64 {
     let origin_band: u64 = match (user, important) {
@@ -737,6 +882,7 @@ fn apply_ua_defaults(doc: &Document, idx: usize, paragraph_spacing: f32, st: &mu
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_stylesheet(
     css: &str,
     chapter: Option<usize>,
@@ -744,7 +890,17 @@ fn parse_stylesheet(
     rules: &mut Vec<Rule>,
     font_rules: &mut Vec<FontFaceRule>,
     order: &mut usize,
-) {
+    work: &mut CssWorkspace,
+    depth: usize,
+) -> Result<()> {
+    if depth >= 32 {
+        return Err(exreader_core::error::Error::limit(
+            "CSS nesting exceeds limit",
+        ));
+    }
+    // Original bytes, decoded text, stripped text and active brace block.
+    let buffers = css.len().saturating_mul(5);
+    work.charge(buffers)?;
     let clean = strip_css_comments(css);
     let mut i = 0usize;
     let bytes = clean.as_bytes();
@@ -778,7 +934,16 @@ fn parse_stylesheet(
                     || prelude.to_ascii_lowercase().contains("screen")
                     || prelude.to_ascii_lowercase().contains("print"))
             {
-                parse_stylesheet(&block, chapter, user, rules, font_rules, order);
+                parse_stylesheet(
+                    &block,
+                    chapter,
+                    user,
+                    rules,
+                    font_rules,
+                    order,
+                    work,
+                    depth + 1,
+                )?;
             }
             continue;
         }
@@ -791,15 +956,28 @@ fn parse_stylesheet(
         }
         let sel_text = clean[sel_start..i].trim();
         let body = read_brace_block(&clean, &mut i);
-        let decls = parse_declarations(&body);
+        let declarations = body.bytes().filter(|&b| b == b';').count() + 1;
+        work.scratch(declarations * 2 * (size_of::<Decl>() + size_of::<&str>()))?;
+        let decls: Arc<[Decl]> = parse_declarations(&body).into();
         if decls.is_empty() {
             continue;
         }
+        work.charge(decls.len() * size_of::<Decl>() + body.len() + 2 * size_of::<usize>())?;
+        let spans = (1 + sel_text.bytes().filter(|&b| b == b',').count()) * 2 * size_of::<&str>();
+        work.charge(spans)?;
         for raw_sel in split_top_level(sel_text, b',') {
             if let Some(selector) = parse_selector(raw_sel.trim()) {
+                let mut size = 2 * size_of::<Rule>()
+                    + selector.parts.capacity() * size_of::<(bool, SimpleSelector)>()
+                    + raw_sel.len();
+                for (_, part) in &selector.parts {
+                    size += part.classes.capacity() * size_of::<String>()
+                        + part.attrs.capacity() * size_of::<(String, Option<String>)>();
+                }
+                work.charge(size)?;
                 rules.push(Rule {
                     selector,
-                    decls: decls.clone(),
+                    decls: Arc::clone(&decls),
                     chapter,
                     user,
                     order: *order,
@@ -807,7 +985,10 @@ fn parse_stylesheet(
                 *order += 1;
             }
         }
+        work.used -= spans;
     }
+    work.used -= buffers;
+    Ok(())
 }
 
 fn strip_css_comments(css: &str) -> String {
@@ -950,6 +1131,7 @@ fn parse_font_face(block: &str, chapter: Option<usize>) -> Option<FontFaceRule> 
     (!family.is_empty() && !sources.is_empty()).then_some(FontFaceRule {
         family,
         sources,
+        stylesheet: None,
         chapter,
         bold,
         italic,
@@ -1399,11 +1581,17 @@ fn apply_declaration(st: &mut ComputedStyle, prop: &str, val: &str, parent_fs: f
         "right" => st.inset[1] = parse_css_length(&low, st.font_size, root_fs),
         "bottom" => st.inset[2] = parse_css_length(&low, st.font_size, root_fs),
         "left" => st.inset[3] = parse_css_length(&low, st.font_size, root_fs),
-        "hyphens" | "-webkit-hyphens" => match low.as_str() {
-            "auto" => st.hyphens = HyphensMode::Auto,
-            "none" => st.hyphens = HyphensMode::None,
-            _ => st.hyphens = HyphensMode::Manual,
-        },
+        "hyphens" | "-webkit-hyphens" | "-epub-hyphens" => {
+            if let Some(mode) = match low.as_str() {
+                "auto" => Some(HyphensMode::Auto),
+                "none" => Some(HyphensMode::None),
+                "manual" => Some(HyphensMode::Manual),
+                _ => None,
+            } {
+                st.hyphens = mode;
+                st.hyphens_specified = true;
+            }
+        }
         "list-style" | "list-style-type" => {
             st.list_style_none = low.contains("none");
         }

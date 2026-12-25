@@ -705,6 +705,10 @@ fn verify_signature_bytes(
 ) -> Result<PdfSignatureReport> {
     check_cancelled(control)?;
     validate_trust_options(policy)?;
+    #[cfg(feature = "crypto")]
+    let policy = policy
+        .map(|policy| crypto_impl::prepare_policy(policy, control))
+        .transpose()?;
     let mut doc = if raw_unencrypted {
         EditDocument::open_unencrypted(data)?
     } else {
@@ -752,7 +756,17 @@ fn verify_signature_bytes(
     }
     #[cfg(feature = "crypto")]
     {
-        verify_crypto(contents_bytes, left, right, cades, tsa, policy, &mut report)?;
+        check_cancelled(control)?;
+        verify_crypto(
+            contents_bytes,
+            [left, right],
+            cades,
+            tsa,
+            policy,
+            &mut report,
+            control,
+        )?;
+        check_cancelled(control)?;
     }
     #[cfg(not(feature = "crypto"))]
     {
@@ -1561,7 +1575,6 @@ mod crypto_impl {
         report: PdfSignatureReport,
         leaf: RawCert,
         certs: Vec<RawCert>,
-        cades_or_tsa: bool,
     }
 
     type CmsResult<T> = std::result::Result<T, PdfSignatureState>;
@@ -1796,7 +1809,6 @@ mod crypto_impl {
             report,
             leaf,
             certs,
-            cades_or_tsa: cades || tsa,
         })
     }
 
@@ -2031,19 +2043,17 @@ mod crypto_impl {
 
     pub(super) fn verify_crypto(
         contents: &[u8],
-        left: &[u8],
-        right: &[u8],
+        parts: [&[u8]; 2],
         cades: bool,
         tsa: bool,
-        policy: Option<&PdfTrustOptions>,
+        policy: Option<PreparedPolicy>,
         report: &mut PdfSignatureReport,
+        control: Option<&Control<'_>>,
     ) -> Result<()> {
-        match parse_cms(contents, left, right, cades, tsa) {
+        match parse_cms(contents, parts[0], parts[1], cades, tsa) {
             Ok(parsed) => {
+                check_cancelled(control)?;
                 *report = parsed.report.clone();
-                if parsed.cades_or_tsa {
-                    // timestamp certificate checks run for any TSA token.
-                }
                 if report.timestamp_utc.is_some()
                     && let Err(state) = check_timestamp_leaf(&parsed.leaf, report)
                 {
@@ -2055,7 +2065,7 @@ mod crypto_impl {
                     return Ok(());
                 }
                 if let Some(policy) = policy {
-                    check_certificates(&parsed, policy, report)?;
+                    check_certificates(&parsed, policy, report, control)?;
                 }
             }
             Err(state) => {
@@ -2180,21 +2190,29 @@ mod crypto_impl {
         split_certificates(data)
     }
 
-    fn check_certificates(
-        parsed: &ParsedCms,
+    pub(super) struct PreparedPolicy {
+        anchors: Vec<RawCert>,
+        crls: Vec<CrlInfo>,
+        instant: u64,
+    }
+    // Validate the caller's trust inputs independently of the field's integrity
+    // status. A malformed policy must not be accepted for an unsigned field.
+    pub(super) fn prepare_policy(
         policy: &PdfTrustOptions,
-        report: &mut PdfSignatureReport,
-    ) -> Result<()> {
+        control: Option<&Control<'_>>,
+    ) -> Result<PreparedPolicy> {
         let anchor_slices = parse_trust_bundle(&policy.anchors)
             .ok_or_else(|| Error::argument("Invalid DER root or CRL bundle"))?;
         let crl_slices = parse_trust_bundle(&policy.crls)
             .ok_or_else(|| Error::argument("Invalid DER root or CRL bundle"))?;
         let mut anchors = Vec::new();
         for slice in anchor_slices {
+            check_cancelled(control)?;
             anchors.push(parse_anchor(slice)?);
         }
         let mut crls = Vec::new();
         for slice in crl_slices {
+            check_cancelled(control)?;
             crls.push(
                 CrlInfo::parse(slice)
                     .ok_or_else(|| Error::argument("Invalid DER root or CRL bundle"))?,
@@ -2202,12 +2220,30 @@ mod crypto_impl {
         }
         let instant = utc_seconds(policy.time_utc.as_bytes())
             .ok_or_else(|| Error::argument("Invalid verification time"))?;
+        Ok(PreparedPolicy {
+            anchors,
+            crls,
+            instant,
+        })
+    }
+    fn check_certificates(
+        parsed: &ParsedCms,
+        policy: PreparedPolicy,
+        report: &mut PdfSignatureReport,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let PreparedPolicy {
+            anchors,
+            crls,
+            instant,
+        } = policy;
         let mut path: Vec<RawCert> = vec![parsed.leaf.clone()];
         let mut trusted = false;
         let mut invalid_signature = false;
         let mut visited = Vec::new();
         visited.push(parsed.leaf.der.clone());
         while path.len() < 32 {
+            check_cancelled(control)?;
             let current = path.last().expect("nonempty path").clone();
             // Direct trust anchor?
             let mut anchor_hit = None;
@@ -2340,6 +2376,7 @@ mod crypto_impl {
         // Revocation checking.
         let mut revoked = false;
         for crl in &crls {
+            check_cancelled(control)?;
             let Some(issuer) = path
                 .iter()
                 .find(|cert| cert.subject == crl.issuer && crl.verify(cert))
@@ -2361,6 +2398,7 @@ mod crypto_impl {
         // Clear requires one fresh, valid CRL for every issuer in the path.
         let mut complete = path.len() >= 2;
         for issuer in &path[1..] {
+            check_cancelled(control)?;
             let mut matches = 0usize;
             for crl in &crls {
                 if crl.issuer != issuer.subject {

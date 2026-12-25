@@ -3,11 +3,14 @@
 //! Font discovery, indexing, persistent cache, style selection, and 6-step
 //! fallback chain mirroring `include/exr/font_manager.h` and `src/font_manager.c`.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Instant, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::UNIX_EPOCH;
 
 use exreader_core::error::{Error, Result, Status};
 use exreader_core::source::read_file_limited;
@@ -98,7 +101,7 @@ pub struct FontManagerOptions {
     pub serif_families: Option<String>,
     /// Comma-separated sans-serif families (step 5); `None` uses platform defaults.
     pub sans_serif_families: Option<String>,
-    /// Optional persistent JSON index cache path.
+    /// Optional persistent font index cache path.
     pub cache_path: Option<PathBuf>,
     /// Bitmask (`FONT_MANAGER_PLATFORM_DIRECTORIES`).
     pub flags: u32,
@@ -261,7 +264,80 @@ struct IndexCache {
     files: HashMap<String, CachedFileEntry>,
 }
 
+fn file_stamp(meta: &fs::Metadata) -> (u64, u64, u32) {
+    let time = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    (meta.len(), time.as_secs(), time.subsec_nanos())
+}
+
+impl IndexCache {
+    fn load(path: &Path) -> Option<Self> {
+        let bytes = read_file_limited(path, 128 * 1024 * 1024).ok()?;
+        let (header, data) = bytes.split_at_checked(12)?;
+        if &header[..8] != b"EXRFMR02" || header[8..] != crc32fast::hash(data).to_le_bytes() {
+            return None;
+        }
+        let cache: Self = serde_json::from_slice(data).ok()?;
+        if cache.version != 2 || cache.files.len() > MAX_MANAGER_FACES {
+            return None;
+        }
+        for entry in cache.files.values() {
+            if entry.size > MAX_MANAGED_FONT_BYTES as u64 || entry.faces.is_empty() {
+                return None;
+            }
+            for face in &entry.faces {
+                let mut last = None;
+                let mut total = 0;
+                for &(start, end) in &face.ranges {
+                    if start > end
+                        || end > 0x0010_ffff
+                        || (start <= 0xdfff && end >= 0xd800)
+                        || last.is_some_and(|prev| start <= prev)
+                    {
+                        return None;
+                    }
+                    total += (end - start + 1) as usize;
+                    last = Some(end);
+                }
+                if total == 0 || total != face.codepoints || face.style > FONT_STYLE_BOLD_ITALIC {
+                    return None;
+                }
+            }
+        }
+        Some(cache)
+    }
+
+    fn store(&self, path: &Path) -> std::io::Result<()> {
+        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        let data = serde_json::to_vec(self)?;
+        let suffix = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{}.{}.tmp", std::process::id(), suffix));
+        let tmp = PathBuf::from(name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        let result = (|| {
+            file.write_all(b"EXRFMR02")?;
+            file.write_all(&crc32fast::hash(&data).to_le_bytes())?;
+            file.write_all(&data)?;
+            file.flush()?;
+            drop(file);
+            fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    }
+}
+
 struct FaceEntry {
+    stamp: (u64, u64, u32),
     info: FontFaceInfo,
     localized_families: Vec<String>,
     is_color: bool,
@@ -320,7 +396,15 @@ impl std::fmt::Debug for FontManager {
 impl FontManager {
     /// Scan configured locations and construct an immutable [`FontManager`].
     pub fn create(options: &FontManagerOptions) -> Result<Self> {
-        let start = Instant::now();
+        #[cfg(not(target_arch = "wasm32"))]
+        let start = std::time::Instant::now();
+        if options.flags & !FONT_MANAGER_PLATFORM_DIRECTORIES != 0
+            || options.locations.iter().any(|loc| {
+                loc.flags & !FONT_LOCATION_OPTIONAL != 0 || loc.path.as_os_str().is_empty()
+            })
+        {
+            return Err(Error::argument("Invalid font discovery options"));
+        }
         let mut locations = options.locations.clone();
         if (options.flags & FONT_MANAGER_PLATFORM_DIRECTORIES) != 0 {
             for dir in platform_font_dirs() {
@@ -331,17 +415,10 @@ impl FontManager {
                 });
             }
         }
-        let mut cache = if let Some(path) = &options.cache_path {
-            fs::read(path)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<IndexCache>(&b).ok())
-                .filter(|c| c.version == 1)
-        } else {
-            None
-        };
+        let mut cache = options.cache_path.as_deref().and_then(IndexCache::load);
         let cache_loaded = cache.is_some();
         let mut next_cache = IndexCache {
-            version: 1,
+            version: 2,
             files: HashMap::new(),
         };
 
@@ -367,6 +444,20 @@ impl FontManager {
                     loc.path.display()
                 )));
             }
+            if loc.kind == FontLocationKind::File && !loc.path.is_file() {
+                if !optional {
+                    return Err(Error::io(format!(
+                        "Not a font file: {}",
+                        loc.path.display()
+                    )));
+                }
+                skips.push(FontSkip {
+                    path: loc.path.to_string_lossy().into_owned(),
+                    reason: FontSkipReason::Io,
+                    detail: "Expected a regular file".to_owned(),
+                });
+                continue;
+            }
             let mut candidates = Vec::new();
             match loc.kind {
                 FontLocationKind::File => candidates.push(loc.path.clone()),
@@ -387,7 +478,19 @@ impl FontManager {
             candidates.sort();
             for file in candidates {
                 let path_str = file.to_string_lossy().into_owned();
+                if !is_font_extension(&file) {
+                    skips.push(FontSkip {
+                        path: path_str,
+                        reason: FontSkipReason::NotFont,
+                        detail: "Unsupported font file extension".to_owned(),
+                    });
+                    continue;
+                }
+                let required_file = loc.kind == FontLocationKind::File && !optional;
                 let meta = match fs::metadata(&file) {
+                    Err(e) if required_file => {
+                        return Err(Error::io(format!("Cannot inspect {path_str}: {e}")));
+                    }
                     Ok(m) => m,
                     Err(e) => {
                         skips.push(FontSkip {
@@ -398,11 +501,7 @@ impl FontManager {
                         continue;
                     }
                 };
-                let (mtime_secs, mtime_nanos) = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+                let (size, mtime_secs, mtime_nanos) = file_stamp(&meta);
                 let key = path_str.clone();
                 let cached = cache
                     .as_mut()
@@ -419,6 +518,12 @@ impl FontManager {
                     parsed_files += 1;
                     let bytes = match read_file_limited(&file, MAX_MANAGED_FONT_BYTES as u64) {
                         Ok(b) => b,
+                        Err(e) if required_file && e.status == Status::Io => {
+                            return Err(Error::io(format!(
+                                "Cannot read {path_str}: {}",
+                                e.message
+                            )));
+                        }
                         Err(e) => {
                             skips.push(FontSkip {
                                 path: path_str,
@@ -428,7 +533,7 @@ impl FontManager {
                             continue;
                         }
                     };
-                    index_font_bytes(&bytes, &path_str, &mut skips)
+                    index_font_bytes(&bytes, &path_str, &mut skips)?
                 };
                 if !parsed_list.is_empty() {
                     contributing_files += 1;
@@ -437,6 +542,7 @@ impl FontManager {
                             return Err(Error::limit("Font manager exceeds 65536 faces"));
                         }
                         faces.push(FaceEntry {
+                            stamp: (size, mtime_secs, mtime_nanos),
                             info: FontFaceInfo {
                                 family: cf.family.clone(),
                                 style_name: cf.style_name.clone(),
@@ -486,25 +592,20 @@ impl FontManager {
         let mut cache_written = false;
         let mut cache_write_status = Status::Ok;
         if let Some(cache_path) = &options.cache_path
-            && (!cache_loaded || parsed_files > 0)
+            && (!cache_loaded
+                || parsed_files > 0
+                || cache.as_ref().is_some_and(|c| !c.files.is_empty()))
         {
-            if let Ok(encoded) = serde_json::to_vec(&next_cache) {
-                let tmp = cache_path.with_extension("tmp");
-                let res = fs::write(&tmp, encoded).and_then(|()| fs::rename(&tmp, cache_path));
-                if res.is_ok() {
-                    cache_written = true;
-                } else {
-                    let _ = fs::remove_file(&tmp);
-                    cache_write_status = Status::Io;
-                }
+            if next_cache.store(cache_path).is_ok() {
+                cache_written = true;
             } else {
-                cache_write_status = Status::Format;
+                cache_write_status = Status::Io;
             }
         }
 
         let family_set: BTreeSet<String> = faces
             .iter()
-            .map(|f| f.info.family.to_ascii_lowercase())
+            .map(|f| folded_family(&f.info.family))
             .collect();
         let serif_families = match options.serif_families.as_deref() {
             Some(s) => split_family_list(s),
@@ -525,6 +626,9 @@ impl FontManager {
             cache: cache_status,
             cache_written,
             cache_write_status,
+            #[cfg(target_arch = "wasm32")]
+            elapsed_ms: 0.0,
+            #[cfg(not(target_arch = "wasm32"))]
             elapsed_ms: start.elapsed().as_secs_f64() * 1_000.0,
         };
         Ok(Self {
@@ -547,7 +651,12 @@ impl FontManager {
         let mut saw_version = false;
         for (idx, raw) in text.lines().enumerate() {
             let line_no = idx + 1;
-            let trimmed = raw.trim();
+            let trimmed = raw
+                .trim_start_matches('\u{feff}')
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
@@ -558,6 +667,11 @@ impl FontManager {
             };
             let k = key.trim();
             let v = val.trim();
+            if v.is_empty() && !matches!(k, "serif" | "sans_serif") || v.contains('\0') {
+                return Err(Error::format(format!(
+                    "Font config line {line_no}: invalid value"
+                )));
+            }
             if !saw_version {
                 if k != "version" || v != "1" {
                     return Err(Error::format(format!(
@@ -605,7 +719,7 @@ impl FontManager {
             }
         }
         if !saw_version {
-            return Err(Error::format("Font config missing 'version = 1'"));
+            return Err(Error::format("Font config line 1: missing 'version = 1'"));
         }
         Self::create(&opts)
     }
@@ -640,14 +754,8 @@ impl FontManager {
 
     /// Case-insensitive family match across primary and localized family names.
     pub fn has_family(&self, family: &str) -> bool {
-        let q = family.trim().to_lowercase();
-        if q.is_empty() {
-            return false;
-        }
-        self.faces.iter().any(|f| {
-            f.info.family.to_lowercase() == q
-                || f.localized_families.iter().any(|lf| lf.to_lowercase() == q)
-        })
+        let query = family.trim();
+        !query.is_empty() && self.faces.iter().any(|f| family_matches(f, query))
     }
 
     /// Build the 6-step compacted fallback chain (`exr_font_manager_chain`).
@@ -657,6 +765,21 @@ impl FontManager {
         let mut covered: Vec<(u32, u32)> = Vec::new();
 
         let requested = split_family_list(family);
+        let target = if style & FONT_STYLE_BOLD != 0 {
+            700
+        } else {
+            400
+        };
+        let rank = |idx: usize| {
+            let face = &self.faces[idx].info;
+            let diff = face.style ^ style;
+            (
+                diff & FONT_STYLE_ITALIC != 0,
+                diff & FONT_STYLE_BOLD != 0,
+                face.weight.abs_diff(target),
+                idx,
+            )
+        };
         let push_face = |face_idx: usize,
                          step: FontStep,
                          out: &mut Vec<FontChainLink>,
@@ -684,43 +807,24 @@ impl FontManager {
                                 seen: &mut [bool],
                                 covered: &mut Vec<(u32, u32)>,
                                 faces: &[FaceEntry]| {
-            let mut matched = Vec::new();
-            for (i, f) in faces.iter().enumerate() {
-                if family_matches(f, fam) {
-                    matched.push(i);
-                }
-            }
-            if matched.is_empty() {
-                return;
-            }
-            // Pick nearest-weight face per style category (up to 4).
             let mut by_style: [Option<usize>; 4] = [None; 4];
-            let target_w = if (style & FONT_STYLE_BOLD) != 0 {
-                700u16
-            } else {
-                400u16
-            };
-            for &idx in &matched {
-                let st = (faces[idx].info.style as usize).min(3);
-                let replace = by_style[st].is_none_or(|prev| {
-                    faces[idx].info.weight.abs_diff(target_w)
-                        < faces[prev].info.weight.abs_diff(target_w)
-                });
-                if replace {
-                    by_style[st] = Some(idx);
+            for (idx, face) in faces.iter().enumerate() {
+                if family_matches(face, fam) {
+                    let slot = &mut by_style[face.info.style as usize];
+                    if slot.is_none_or(|prev| rank(idx) < rank(prev)) {
+                        *slot = Some(idx);
+                    }
                 }
             }
-            let pref_st = (style as usize).min(3);
-            if let Some(first) = by_style[pref_st] {
-                push_face(first, primary_step, out, seen, covered, faces);
-            }
-            let fallback_step = other_style_step.unwrap_or(primary_step);
-            for (st, slot) in by_style.iter().enumerate() {
-                if st != pref_st
-                    && let Some(idx) = *slot
-                {
-                    push_face(idx, fallback_step, out, seen, covered, faces);
-                }
+            let mut ordered = by_style.into_iter().flatten().collect::<Vec<_>>();
+            ordered.sort_unstable_by_key(|&idx| rank(idx));
+            for (pos, idx) in ordered.into_iter().enumerate() {
+                let step = if pos == 0 {
+                    primary_step
+                } else {
+                    other_style_step.unwrap_or(primary_step)
+                };
+                push_face(idx, step, out, seen, covered, faces);
             }
         };
 
@@ -809,30 +913,24 @@ impl FontManager {
         // Step 6: remaining discovered inventory (disabled when both serif & sans-serif lists are empty).
         if !self.serif_families.is_empty() || !self.sans_serif_families.is_empty() {
             while out.len() < FONT_CHAIN_MAX {
-                let mut best: Option<(bool, usize, u16, usize)> = None;
-                for (idx, f) in self.faces.iter().enumerate() {
-                    if seen[idx] {
-                        continue;
-                    }
-                    let added = f.added_coverage(&covered);
-                    if added == 0 && !out.is_empty() {
-                        continue;
-                    }
-                    let target_w = if (style & FONT_STYLE_BOLD) != 0 {
-                        700u16
-                    } else {
-                        400u16
-                    };
-                    let key = (
-                        f.is_color,
-                        added,
-                        u16::MAX - f.info.weight.abs_diff(target_w),
-                        usize::MAX - idx,
-                    );
-                    if best.is_none_or(|b| key > (b.0, b.1, b.2, b.3)) {
-                        best = Some((key.0, key.1, key.2, idx));
-                    }
-                }
+                let remaining = out.iter().fold(MAX_MANAGED_FONT_BYTES as u64, |n, link| {
+                    n.saturating_sub(self.faces[link.face].stamp.0)
+                });
+                let best = self
+                    .faces
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, face)| !seen[*idx] && face.stamp.0 <= remaining)
+                    .map(|(idx, face)| {
+                        (
+                            face.is_color,
+                            face.added_coverage(&covered),
+                            Reverse(rank(idx)),
+                            idx,
+                        )
+                    })
+                    .filter(|&(_, added, _, _)| added > 0)
+                    .max();
                 let Some((_, _, _, idx)) = best else {
                     break;
                 };
@@ -880,8 +978,16 @@ impl FontManager {
         let mut map = Vec::new();
         let mut file_cache: HashMap<String, Arc<Vec<u8>>> = HashMap::new();
         let mut total = 0usize;
+        let mut automatic = 0;
         for link in chain {
-            let info = &self.faces[link.face].info;
+            let entry = &self.faces[link.face];
+            let info = &entry.info;
+            if fs::metadata(&info.path)
+                .ok()
+                .is_none_or(|meta| file_stamp(&meta) != entry.stamp)
+            {
+                continue;
+            }
             let bytes = if let Some(b) = file_cache.get(&info.path) {
                 Arc::clone(b)
             } else {
@@ -892,7 +998,10 @@ impl FontManager {
                 file_cache.insert(info.path.clone(), Arc::clone(&arc));
                 arc
             };
-            if bytes.len() > MAX_MANAGED_FONT_BYTES.saturating_sub(total) {
+            if bytes.len() > MAX_MANAGED_FONT_BYTES.saturating_sub(total)
+                || bytes.len() as u64 != entry.stamp.0
+                || FontRef::from_index(bytes.as_slice(), info.face_index).is_err()
+            {
                 continue;
             }
             total += bytes.len();
@@ -901,6 +1010,7 @@ impl FontManager {
                 face_index: info.face_index,
             });
             map.push(link.face);
+            automatic += usize::from(link.step == FontStep::Discovered);
         }
         if inputs.is_empty() {
             return Err(Error::new(
@@ -908,7 +1018,8 @@ impl FontManager {
                 "No chain face could be loaded from disk",
             ));
         }
-        let font = FontSet::create_managed(&inputs)?;
+        let mut font = FontSet::create_managed(&inputs)?;
+        font.set_managed_order(automatic);
         Ok((font, map))
     }
 }
@@ -930,13 +1041,19 @@ fn split_family_list(s: &str) -> Vec<String> {
         .collect()
 }
 
+fn folded_family(name: &str) -> String {
+    icu_casemap::CaseMapper::new()
+        .fold_string(name)
+        .into_owned()
+}
+
 fn family_matches(entry: &FaceEntry, query: &str) -> bool {
-    let q = query.to_lowercase();
-    entry.info.family.to_lowercase() == q
+    let q = folded_family(query);
+    folded_family(&entry.info.family) == q
         || entry
             .localized_families
             .iter()
-            .any(|lf| lf.to_lowercase() == q)
+            .any(|lf| folded_family(lf) == q)
 }
 
 fn is_font_extension(path: &Path) -> bool {
@@ -989,9 +1106,25 @@ fn collect_font_files(
     Ok(())
 }
 
-fn index_font_bytes(bytes: &[u8], path_str: &str, skips: &mut Vec<FontSkip>) -> Vec<CachedFace> {
+fn index_font_bytes(
+    bytes: &[u8],
+    path_str: &str,
+    skips: &mut Vec<FontSkip>,
+) -> Result<Vec<CachedFace>> {
     let count = if bytes.len() >= 12 && &bytes[0..4] == b"ttcf" {
-        u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]).min(256)
+        let count = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+        if count == 0 || count as usize > (bytes.len() - 12) / 4 {
+            skips.push(FontSkip {
+                path: path_str.to_owned(),
+                reason: FontSkipReason::Damaged,
+                detail: "Invalid font collection directory".to_owned(),
+            });
+            return Ok(Vec::new());
+        }
+        if count as usize > MAX_MANAGER_FACES {
+            return Err(Error::limit("Font collection exceeds face limit"));
+        }
+        count
     } else {
         1
     };
@@ -1008,10 +1141,24 @@ fn index_font_bytes(bytes: &[u8], path_str: &str, skips: &mut Vec<FontSkip>) -> 
                 continue;
             }
         };
+        if font_ref.glyf().is_err()
+            && font_ref.cff().is_err()
+            && font_ref.cff2().is_err()
+            && (font_ref.cbdt().is_err() || font_ref.cblc().is_err())
+        {
+            skips.push(FontSkip {
+                path: path_str.to_owned(),
+                reason: FontSkipReason::Unsupported,
+                detail: "Face has no supported outlines or CBDT strikes".to_owned(),
+            });
+            continue;
+        }
         let mut cps: Vec<u32> = font_ref
             .charmap()
             .mappings()
-            .filter_map(|(cp, gid)| (gid.to_u32() != 0).then_some(cp))
+            .filter_map(|(cp, gid)| {
+                (gid.to_u32() != 0 && char::from_u32(cp).is_some()).then_some(cp)
+            })
             .collect();
         if cps.is_empty() {
             skips.push(FontSkip {
@@ -1114,7 +1261,7 @@ fn index_font_bytes(bytes: &[u8], path_str: &str, skips: &mut Vec<FontSkip>) -> 
             codepoints,
         });
     }
-    out
+    Ok(out)
 }
 
 fn merge_ranges(dst: &mut Vec<(u32, u32)>, add: &[(u32, u32)]) {
@@ -1136,7 +1283,15 @@ fn merge_ranges(dst: &mut Vec<(u32, u32)>, add: &[(u32, u32)]) {
 }
 
 fn platform_font_dirs() -> Vec<PathBuf> {
+    #[cfg(not(any(unix, windows)))]
+    let out = Vec::new();
+    #[cfg(any(unix, windows))]
     let mut out = Vec::new();
+    #[cfg(target_os = "android")]
+    out.extend([
+        PathBuf::from("/system/fonts"),
+        PathBuf::from("/product/fonts"),
+    ]);
     #[cfg(target_os = "windows")]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
@@ -1159,7 +1314,7 @@ fn platform_font_dirs() -> Vec<PathBuf> {
         out.push(PathBuf::from("/Library/Fonts"));
         out.push(PathBuf::from("/System/Library/Fonts"));
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android"))))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
             out.push(PathBuf::from(xdg).join("fonts"));

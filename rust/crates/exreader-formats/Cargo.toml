@@ -21,6 +21,7 @@ exreader-core.workspace = true
 flate2.workspace = true
 image.workspace = true
 roxmltree.workspace = true
+quick-xml.workspace = true
 scraper.workspace = true
 sevenz-rust2.workspace = true
 sha2.workspace = true

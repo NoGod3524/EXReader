@@ -6,6 +6,14 @@ use exreader_core::error::{Error, Limits, Result};
 
 /// Decode one PalmDOC LZ77-compressed record without cross-record references.
 pub fn decode_palmdoc(record: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    decode_palmdoc_limited(record, out, Limits::MAX_TEXT)
+}
+
+pub(crate) fn decode_palmdoc_limited(
+    record: &[u8],
+    out: &mut Vec<u8>,
+    max_output: usize,
+) -> Result<()> {
     let base = out.len();
     let mut i = 0usize;
     while i < record.len() {
@@ -16,18 +24,18 @@ pub fn decode_palmdoc(record: &[u8], out: &mut Vec<u8>) -> Result<()> {
             if n > record.len() - i {
                 return Err(Error::format("Truncated PalmDOC literal"));
             }
-            if n > Limits::MAX_TEXT.saturating_sub(out.len()) {
+            if n > max_output.saturating_sub(out.len()) {
                 return Err(Error::limit("PalmDOC text exceeds size limit"));
             }
             out.extend_from_slice(&record[i..i + n]);
             i += n;
         } else if b <= 127 {
-            if out.len() >= Limits::MAX_TEXT {
+            if out.len() >= max_output {
                 return Err(Error::limit("PalmDOC text exceeds size limit"));
             }
             out.push(b);
         } else if b >= 192 {
-            if 2 > Limits::MAX_TEXT.saturating_sub(out.len()) {
+            if 2 > max_output.saturating_sub(out.len()) {
                 return Err(Error::limit("PalmDOC text exceeds size limit"));
             }
             out.push(b' ');
@@ -43,7 +51,7 @@ pub fn decode_palmdoc(record: &[u8], out: &mut Vec<u8>) -> Result<()> {
             if distance == 0 || distance > out.len() - base {
                 return Err(Error::format("PalmDOC reference leaves its record"));
             }
-            if length > Limits::MAX_TEXT.saturating_sub(out.len()) {
+            if length > max_output.saturating_sub(out.len()) {
                 return Err(Error::limit("PalmDOC text exceeds size limit"));
             }
             for _ in 0..length {
@@ -80,6 +88,7 @@ pub struct HuffDecoder<'a> {
     memory: usize,
     work: usize,
     symbols: usize,
+    output_limit: usize,
 }
 
 impl<'a> HuffDecoder<'a> {
@@ -194,11 +203,22 @@ impl<'a> HuffDecoder<'a> {
             memory: 0,
             work: 0,
             symbols: 0,
+            output_limit: Limits::MAX_TEXT,
         })
     }
 
     /// Decode one independent compressed record into `out`.
     pub fn decode_record(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        self.decode_record_limited(data, out, Limits::MAX_TEXT)
+    }
+
+    pub(crate) fn decode_record_limited(
+        &mut self,
+        data: &[u8],
+        out: &mut Vec<u8>,
+        max_output: usize,
+    ) -> Result<()> {
+        self.output_limit = max_output.min(Limits::MAX_TEXT);
         self.work = 0;
         self.symbols = 0;
         self.decode_inner(data, out, 0)
@@ -296,7 +316,7 @@ impl<'a> HuffDecoder<'a> {
             } else {
                 self.phrases[index].decoded.as_slice()
             };
-            if slice.len() > Limits::MAX_TEXT.saturating_sub(out.len())
+            if slice.len() > self.output_limit.saturating_sub(out.len())
                 || slice.len() > max_work.saturating_sub(self.work)
             {
                 return Err(Error::limit("HUFF output or expansion work exceeds limit"));

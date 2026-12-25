@@ -227,8 +227,8 @@ pub(crate) fn encode_pdf_text_string(text: &str) -> Vec<u8> {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum XrefEntry {
-    InUse { offset: usize },
+pub(crate) enum XrefEntry {
+    InUse { offset: usize, generation: u16 },
     Compressed { container: u32, index: u32 },
 }
 
@@ -253,7 +253,7 @@ impl<'a> EditDocument<'a> {
             return Err(Error::limit("Input exceeds 128 MiB"));
         }
         let version = parse_header_version(input)?;
-        let startxref = find_startxref(input)?;
+        let startxref = find_startxref(input, input.len())?;
         let mut entries = HashMap::new();
         let mut trailer = PdfDict::new();
         let mut next_object = 1u32;
@@ -272,7 +272,17 @@ impl<'a> EditDocument<'a> {
             if offset >= input.len() {
                 return Err(Error::format("PDF startxref points outside the file"));
             }
-            let (section_trailer, prev, max_id) = parse_xref_section(input, offset, &mut entries)?;
+            let (section_trailer, prev, max_id) =
+                parse_xref_section(input, offset, &mut entries, input.len())?;
+            if section_trailer
+                .get(b"Size")
+                .and_then(PdfValue::as_int)
+                .is_some_and(|n| n <= i64::from(max_id))
+            {
+                return Err(Error::format(
+                    "PDF trailer Size is smaller than its object range",
+                ));
+            }
             next_object = next_object.max(max_id.saturating_add(1));
             if let Some(size) = section_trailer.get(b"Size").and_then(PdfValue::as_int)
                 && size > 0
@@ -280,7 +290,7 @@ impl<'a> EditDocument<'a> {
             {
                 next_object = next_object.max(size as u32);
             }
-            for (key, value) in section_trailer.entries {
+            for (key, value) in section_trailer.entries.into_iter().rev() {
                 if !trailer.contains(&key) {
                     trailer.entries.push((key, value));
                 }
@@ -342,6 +352,22 @@ impl<'a> EditDocument<'a> {
         self.trailer.get(b"Root")
     }
 
+    pub(crate) fn validate_root(&self) -> Result<()> {
+        let (id, generation) = self
+            .catalog_raw()
+            .and_then(Self::reference_id)
+            .ok_or_else(|| Error::format("Missing indirect PDF Root"))?;
+        match self.entries.get(&id) {
+            Some(XrefEntry::InUse { generation: g, .. }) if *g == generation => Ok(()),
+            Some(XrefEntry::Compressed { container, .. })
+                if generation == 0
+                    && matches!(self.entries.get(container), Some(XrefEntry::InUse { .. })) =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::format("Invalid PDF Root reference")),
+        }
+    }
     pub(crate) fn catalog(&mut self) -> Result<PdfValue> {
         let root = self
             .trailer
@@ -398,7 +424,7 @@ impl<'a> EditDocument<'a> {
             .ok_or_else(|| Error::format(format!("Missing PDF object {id}")))?;
         self.parsing_stack.push(id);
         let result = match entry {
-            XrefEntry::InUse { offset } => self.parse_indirect_at(offset, Some(id)),
+            XrefEntry::InUse { offset, .. } => self.parse_indirect_at(offset, Some(id)),
             XrefEntry::Compressed { container, index } => {
                 self.parse_compressed_object(container, index, id)
             }
@@ -540,7 +566,8 @@ impl<'a> EditDocument<'a> {
             .map_err(|_| Error::format("PDF generation number exceeds limit"))?;
         parser.expect_keyword(b"obj")?;
         if let Some(expected) = expected_id
-            && expected != id as u32
+            && (expected != id as u32
+                || !matches!(self.entries.get(&expected),Some(XrefEntry::InUse{generation:g,..}) if u64::from(*g)==generation))
         {
             return Err(Error::format("PDF object identity mismatch"));
         }
@@ -620,50 +647,83 @@ impl<'a> EditDocument<'a> {
         expected_id: u32,
     ) -> Result<PdfValue> {
         let container_value = self.object(container)?;
-        let stream = container_value
-            .as_stream()
-            .ok_or_else(|| Error::format("PDF object stream container is not a stream"))?
-            .clone();
-        let dict = stream.dict.clone();
-        let decoded = decode_stream_data(&dict, &stream.data)?;
-        let count = dict
-            .get(b"N")
-            .and_then(PdfValue::as_int)
-            .ok_or_else(|| Error::format("PDF object stream lacks N"))?;
-        let first = dict
-            .get(b"First")
-            .and_then(PdfValue::as_int)
-            .ok_or_else(|| Error::format("PDF object stream lacks First"))?;
-        if !(0..=1_000_000).contains(&count) || first < 0 || first as usize > decoded.len() {
-            return Err(Error::format("Invalid PDF object stream header"));
-        }
-        let count = count as usize;
-        let first = first as usize;
-        let mut parser = Parser::new(&decoded, 0, None);
-        let mut entries = Vec::with_capacity(count);
-        for _ in 0..count {
-            let id = parser.parse_unsigned()?;
-            let offset = parser.parse_unsigned()?;
-            entries.push((id as u32, offset as usize));
-        }
-        let position = index as usize;
-        let (id, rel_offset) = entries
-            .get(position)
-            .copied()
-            .ok_or_else(|| Error::format("PDF compressed object index out of range"))?;
-        if id != expected_id {
-            return Err(Error::format("PDF object stream identity mismatch"));
-        }
-        let start = first
-            .checked_add(rel_offset)
-            .ok_or_else(|| Error::limit("PDF object stream offset overflow"))?;
-        if start > decoded.len() {
-            return Err(Error::format("PDF compressed object offset out of range"));
-        }
-        let mut obj_parser = Parser::new(&decoded, start, None);
-        obj_parser.skip_ws();
-        obj_parser.parse_value(0)
+        compressed_object(&container_value, index, expected_id)
     }
+}
+
+pub(crate) fn compressed_object(
+    container_value: &PdfValue,
+    index: u32,
+    expected_id: u32,
+) -> Result<PdfValue> {
+    let stream = container_value
+        .as_stream()
+        .ok_or_else(|| Error::format("PDF object stream container is not a stream"))?
+        .clone();
+    let dict = stream.dict.clone();
+    let decoded = decode_stream_data(&dict, &stream.data)?;
+    let count = dict
+        .get(b"N")
+        .and_then(PdfValue::as_int)
+        .ok_or_else(|| Error::format("PDF object stream lacks N"))?;
+    let first = dict
+        .get(b"First")
+        .and_then(PdfValue::as_int)
+        .ok_or_else(|| Error::format("PDF object stream lacks First"))?;
+    if !(0..=1_000_000).contains(&count) || first < 0 || first as usize > decoded.len() {
+        return Err(Error::format("Invalid PDF object stream header"));
+    }
+    let count = count as usize;
+    let first = first as usize;
+    if count > first / 3 {
+        return Err(Error::format("Impossible PDF object stream count"));
+    }
+    let mut parser = Parser::new(&decoded[..first], 0, None);
+    let mut seen = HashSet::new();
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = parser.parse_unsigned()?;
+        let offset = parser.parse_unsigned()?;
+        if id == 0
+            || id > u64::from(MAX_OBJECTS)
+            || !seen.insert(id)
+            || offset >= (decoded.len() - first) as u64
+            || entries
+                .last()
+                .is_some_and(|&(_, prev)| offset as usize <= prev)
+        {
+            return Err(Error::format("Invalid PDF object stream index"));
+        }
+        entries.push((id as u32, offset as usize));
+    }
+    parser.skip_ws();
+    if parser.pos != first {
+        return Err(Error::format("Unexpected data in PDF object stream header"));
+    }
+    let position = index as usize;
+    let (id, rel_offset) = entries
+        .get(position)
+        .copied()
+        .ok_or_else(|| Error::format("PDF compressed object index out of range"))?;
+    if id != expected_id {
+        return Err(Error::format("PDF object stream identity mismatch"));
+    }
+    let start = first
+        .checked_add(rel_offset)
+        .ok_or_else(|| Error::limit("PDF object stream offset overflow"))?;
+    if start > decoded.len() {
+        return Err(Error::format("PDF compressed object offset out of range"));
+    }
+    let end = entries
+        .get(position + 1)
+        .map_or(decoded.len(), |&(_, offset)| first + offset);
+    let mut obj_parser = Parser::new(&decoded[..end], start, None);
+    let value = obj_parser.parse_value(0)?;
+    obj_parser.skip_ws();
+    if obj_parser.pos != end {
+        return Err(Error::format("Trailing data in PDF compressed object"));
+    }
+    Ok(value)
 }
 
 /// A page dictionary and its indirect object identity.
@@ -674,7 +734,7 @@ pub(crate) struct PageRef {
     pub(crate) dict: PdfDict,
 }
 
-fn parse_header_version(input: &[u8]) -> Result<(u8, u8)> {
+pub(crate) fn parse_header_version(input: &[u8]) -> Result<(u8, u8)> {
     let window = &input[..input.len().min(1024)];
     let position = window
         .windows(5)
@@ -683,13 +743,13 @@ fn parse_header_version(input: &[u8]) -> Result<(u8, u8)> {
     let major = input.get(position + 5).copied().unwrap_or(b'1');
     let dot = input.get(position + 6).copied().unwrap_or(b'.');
     let minor = input.get(position + 7).copied().unwrap_or(b'4');
-    if dot != b'.' || !major.is_ascii_digit() || !minor.is_ascii_digit() {
+    if dot != b'.' || !matches!((major, minor), (b'1', b'0'..=b'7') | (b'2', b'0')) {
         return Err(Error::format("Invalid PDF header version"));
     }
     Ok((major - b'0', minor - b'0'))
 }
 
-fn find_startxref(input: &[u8]) -> Result<usize> {
+pub(crate) fn find_startxref(input: &[u8], size: usize) -> Result<usize> {
     let search_start = input.len().saturating_sub(2048);
     let tail = &input[search_start..];
     let Some(relative) = tail.windows(9).rposition(|w| w == b"startxref") else {
@@ -706,21 +766,25 @@ fn find_startxref(input: &[u8]) -> Result<usize> {
     if position == start {
         return Err(Error::format("Invalid PDF startxref"));
     }
+    if !input[position..].trim_ascii_start().starts_with(b"%%EOF") {
+        return Err(Error::format("PDF lacks EOF marker"));
+    }
     let text = std::str::from_utf8(&input[start..position])
         .map_err(|_| Error::format("Invalid PDF startxref"))?;
     let offset = text
         .parse::<usize>()
         .map_err(|_| Error::format("Invalid PDF startxref"))?;
-    if offset >= input.len() {
+    if offset >= size {
         return Err(Error::format("PDF startxref points outside the file"));
     }
     Ok(offset)
 }
 
-fn parse_xref_section(
+pub(crate) fn parse_xref_section(
     input: &[u8],
     offset: usize,
     entries: &mut HashMap<u32, XrefEntry>,
+    file_len: usize,
 ) -> Result<(PdfDict, Option<usize>, u32)> {
     let mut parser = Parser::new(input, offset, Some(0));
     parser.skip_ws();
@@ -749,13 +813,14 @@ fn parse_xref_section(
                     return Err(Error::limit("PDF xref object number exceeds limit"));
                 }
                 if kind == b'n' {
-                    if obj_offset > input.len() as u64 {
+                    if obj_offset >= file_len as u64 {
                         return Err(Error::format("PDF xref offset outside file"));
                     }
                     u16::try_from(generation)
                         .map_err(|_| Error::format("Invalid PDF generation number"))?;
                     entries.entry(id as u32).or_insert(XrefEntry::InUse {
                         offset: obj_offset as usize,
+                        generation: generation as u16,
                     });
                     max_id = max_id.max(id as u32);
                 }
@@ -768,11 +833,12 @@ fn parse_xref_section(
             .ok_or_else(|| Error::format("PDF trailer is not a dictionary"))?;
         if let Some(stm_offset) = trailer.get(b"XRefStm").and_then(PdfValue::as_int)
             && stm_offset >= 0
+            && input.len() == file_len
             && (stm_offset as usize) < input.len()
         {
             let mut hybrid_entries = HashMap::new();
             let (_, _, hybrid_max) =
-                parse_xref_stream(input, stm_offset as usize, &mut hybrid_entries)?;
+                parse_xref_stream(input, stm_offset as usize, &mut hybrid_entries, file_len)?;
             max_id = max_id.max(hybrid_max);
             for (id, entry) in hybrid_entries {
                 entries.entry(id).or_insert(entry);
@@ -784,13 +850,14 @@ fn parse_xref_section(
             .and_then(|value| usize::try_from(value).ok());
         return Ok((trailer, prev, max_id));
     }
-    parse_xref_stream(input, offset, entries)
+    parse_xref_stream(input, offset, entries, file_len)
 }
 
-fn parse_xref_stream(
+pub(crate) fn parse_xref_stream(
     input: &[u8],
     offset: usize,
     entries: &mut HashMap<u32, XrefEntry>,
+    file_len: usize,
 ) -> Result<(PdfDict, Option<usize>, u32)> {
     let mut parser = Parser::new(input, offset, Some(0));
     parser.skip_ws();
@@ -819,6 +886,9 @@ fn parse_xref_stream(
     }
     let raw = &input[data_start..data_end];
     let decoded = decode_stream_data(&dict, raw)?;
+    if dict.contains(b"XRefStm") || dict.get(b"DecodeParms").is_some_and(PdfValue::is_ref) {
+        return Err(Error::format("Invalid xref stream dictionary"));
+    }
     let widths_value = dict
         .get(b"W")
         .cloned()
@@ -852,7 +922,7 @@ fn parse_xref_stream(
         let index_array = index_value
             .as_array()
             .ok_or_else(|| Error::format("PDF xref stream Index is not an array"))?;
-        if index_array.len() % 2 != 0 {
+        if index_array.is_empty() || index_array.len() % 2 != 0 {
             return Err(Error::format("PDF xref stream Index must have pairs"));
         }
         let mut ranges = Vec::new();
@@ -873,7 +943,12 @@ fn parse_xref_stream(
     };
     let mut cursor = 0usize;
     let mut max_id = 0u32;
+    let mut previous_end = 0;
     for (first, count) in index_ranges {
+        if first < previous_end || first.checked_add(count).is_none_or(|end| end > size) {
+            return Err(Error::format("Overlapping or out-of-bounds PDF xref Index"));
+        }
+        previous_end = first + count;
         for index in 0..count {
             if cursor + row_size > decoded.len() {
                 return Err(Error::format("PDF xref stream is truncated"));
@@ -894,13 +969,14 @@ fn parse_xref_stream(
             match ty {
                 0 => {}
                 1 => {
-                    if field2 as usize >= input.len() && field2 != 0 {
+                    if field2 >= file_len as u64 && field2 != 0 {
                         return Err(Error::format("PDF xref stream offset outside file"));
                     }
                     u16::try_from(field3)
                         .map_err(|_| Error::format("Invalid PDF generation number"))?;
                     entries.entry(id as u32).or_insert(XrefEntry::InUse {
                         offset: field2 as usize,
+                        generation: field3 as u16,
                     });
                     max_id = max_id.max(id as u32);
                 }
@@ -916,6 +992,9 @@ fn parse_xref_stream(
                 _ => return Err(Error::format("Invalid PDF xref stream entry type")),
             }
         }
+    }
+    if cursor != decoded.len() {
+        return Err(Error::format("Invalid PDF xref stream size"));
     }
     let prev = dict
         .get(b"Prev")
@@ -1240,7 +1319,7 @@ struct BitReader<'a> {
 }
 
 impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
         Self { data, bit: 0 }
     }
 
@@ -1612,15 +1691,15 @@ impl<'a> RevisionWriter<'a> {
     }
 }
 
-struct Parser<'a> {
+pub(crate) struct Parser<'a> {
     data: &'a [u8],
-    pos: usize,
+    pub(crate) pos: usize,
     base: Option<usize>,
     values: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(data: &'a [u8], pos: usize, base: Option<usize>) -> Self {
+    pub(crate) fn new(data: &'a [u8], pos: usize, base: Option<usize>) -> Self {
         Self {
             data,
             pos,
@@ -1636,7 +1715,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn skip_ws(&mut self) {
+    pub(crate) fn skip_ws(&mut self) {
         loop {
             while self.pos < self.data.len() && self.data[self.pos].is_ascii_whitespace() {
                 self.pos += 1;
@@ -1665,7 +1744,7 @@ impl<'a> Parser<'a> {
         Ok(byte)
     }
 
-    fn consume_keyword(&mut self, keyword: &[u8]) -> bool {
+    pub(crate) fn consume_keyword(&mut self, keyword: &[u8]) -> bool {
         self.skip_ws();
         if self.data[self.pos..].starts_with(keyword) {
             let end = self.pos + keyword.len();
@@ -1680,7 +1759,7 @@ impl<'a> Parser<'a> {
         false
     }
 
-    fn expect_keyword(&mut self, keyword: &[u8]) -> Result<()> {
+    pub(crate) fn expect_keyword(&mut self, keyword: &[u8]) -> Result<()> {
         if self.consume_keyword(keyword) {
             Ok(())
         } else {
@@ -1691,7 +1770,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn consume_stream_eol(&mut self) -> Result<()> {
+    pub(crate) fn consume_stream_eol(&mut self) -> Result<()> {
         if self.pos < self.data.len() && self.data[self.pos] == b'\r' {
             self.pos += 1;
             if self.pos < self.data.len() && self.data[self.pos] == b'\n' {
@@ -1705,7 +1784,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn parse_unsigned(&mut self) -> Result<u64> {
+    pub(crate) fn parse_unsigned(&mut self) -> Result<u64> {
         self.skip_ws();
         let start = self.pos;
         let mut value = 0u64;
@@ -1722,7 +1801,7 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 
-    fn parse_value(&mut self, depth: usize) -> Result<PdfValue> {
+    pub(crate) fn parse_value(&mut self, depth: usize) -> Result<PdfValue> {
         if depth >= MAX_VALUE_DEPTH {
             return Err(Error::limit("PDF object nesting limit"));
         }
@@ -1998,6 +2077,9 @@ impl<'a> Parser<'a> {
                 self.pos = saved;
             }
             return Ok(PdfValue::int(int_value));
+        }
+        if !saw_dot {
+            return Err(Error::limit("PDF integer exceeds signed 64-bit range"));
         }
         let text = std::str::from_utf8(token).map_err(|_| Error::format("Invalid PDF number"))?;
         let value = text

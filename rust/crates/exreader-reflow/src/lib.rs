@@ -34,11 +34,12 @@ pub use font_manager::{
     FontPickResult, FontSkip, FontSkipReason, FontStep,
 };
 pub use graphics::{
-    BlendMode, Canvas, CanvasConfig, DRAW_FILL, DRAW_STROKE, DrawStyle, FillRule, GROUP_ISOLATED,
-    GROUP_KNOCKOUT, ImageLayer, LineCap, LineJoin, MASK_ALPHA, MASK_GRAY, MAX_IMAGE_DIM,
-    MAX_IMAGE_PAGES, MAX_IMAGE_PIXELS, PathPoint, PathSegment, PathStroke, PathVerb,
-    composite_pixel, decode_image, decode_image_page, image_page_count, image_page_dimensions,
-    image_page_sizes, sample_rgba_bilinear,
+    ALPHA_CONSTANT_SHAPE, ALPHA_IMAGE_SHAPE, BlendMode, Canvas, CanvasConfig, DRAW_FILL,
+    DRAW_STROKE, DrawSink, DrawSinkEx, DrawState, DrawStyle, FillRule, GROUP_CMYK, GROUP_ISOLATED,
+    GROUP_KNOCKOUT, GROUP_RGB, ImageLayer, LineCap, LineJoin, MASK_ALPHA, MASK_GRAY, MAX_IMAGE_DIM,
+    MAX_IMAGE_PAGES, MAX_IMAGE_PIXELS, PaintSample, PaintSource, PathPoint, PathSegment,
+    PathStroke, PathVerb, composite_pixel, decode_image, decode_image_page, image_page_count,
+    image_page_dimensions, image_page_sizes, sample_rgba_bilinear,
 };
 pub use layout::{
     BOX_BORDER, BOX_DASHED, BOX_DOTTED, BOX_DOUBLE, BOX_IMAGE_PLACEHOLDER, BlockKind, BoxKind,
@@ -73,6 +74,6 @@ pub use text::{
     HyphenBreak, HyphenCasePolicy, HyphenDiscretionaryFn, HyphenPatternInput, HyphenProviderFn,
     Hyphenator, MAX_FONT_AXES, MAX_FONT_BYTES, MAX_FONT_COORDS, MAX_FONT_FACES,
     MAX_MANAGED_FONT_BYTES, ShapeFeature, ShapeOptions, ShapedGlyph, TextOrientation, WritingMode,
-    bidi_mirror, glyph_matrix, is_kinsoku_no_end, is_kinsoku_no_start, is_vertical_upright_default,
-    ot_tag, ot_tag_bytes, text_analyze,
+    bidi_mirror, glyph_matrix, hyphenation_memory_size, is_kinsoku_no_end, is_kinsoku_no_start,
+    is_vertical_upright_default, ot_tag, ot_tag_bytes, text_analyze,
 };

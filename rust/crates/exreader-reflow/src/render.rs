@@ -9,24 +9,25 @@
 //! whitespace-only, and box/image-only pages still render normally, while
 //! visible text glyphs return [`Status::Font`] instead of producing a blank image.
 
-use std::collections::HashMap;
+mod colr;
+mod svg;
 use std::sync::Arc;
 
 use exreader_core::bitmap::{Bitmap, PixelFormat};
-use exreader_core::error::{Control, Error, Result, Status, check_cancelled};
+use exreader_core::error::{Control, Error, Result, Stage, Status, check_cancelled, poll_control};
 use swash::scale::image::{Content, Image as SwashImage};
-use swash::scale::{Render, ScaleContext, Source, StrikeWith};
-use swash::zeno::{Angle, Format as ZenoFormat, Transform, Vector};
+use swash::scale::{ScaleContext, Source};
+use swash::zeno::{Angle, Format as ZenoFormat, Mask, Origin, Transform, Vector};
 
-use crate::graphics::{Canvas, CanvasConfig, sample_rgba_bilinear};
+use crate::graphics::{Canvas, CanvasConfig};
 use crate::layout::{
     BOX_BORDER, BOX_DASHED, BOX_DOTTED, BOX_DOUBLE, BOX_IMAGE_PLACEHOLDER, BoxKind, Layout,
     LayoutBox, LayoutConfig, Line, PaintKind,
 };
 use crate::pager::{Pager, Publication};
 use crate::text::{
-    FontSet, GLYPH_BOLD, GLYPH_COMBINED, GLYPH_HIDDEN, GLYPH_ITALIC, GLYPH_MISSING, GLYPH_SIDEWAYS,
-    GLYPH_STRIKE, GLYPH_UNDERLINE, GLYPH_VERTICAL, Glyph,
+    FontColorKind, FontSet, GLYPH_BOLD, GLYPH_HIDDEN, GLYPH_IMAGE_OUTLINE_OVERLAY, GLYPH_ITALIC,
+    GLYPH_SIDEWAYS, GLYPH_STRIKE, GLYPH_UNDERLINE, GLYPH_VERTICAL, Glyph, GlyphImage,
 };
 
 /// Color theme applied when rendering reflow pages.
@@ -100,9 +101,9 @@ impl Default for Theme {
     }
 }
 
-/// Render a page to an opaque-white RGBA bitmap (`exr_render_page`).
+/// Render a page to a white-backed grayscale bitmap (`exr_render_page`).
 pub fn render_page(layout: &Layout, font: Option<&FontSet>, page: usize) -> Result<Bitmap> {
-    render_page_background(layout, font, page, 4, 0xffff_ffff, None)
+    render_page_background(layout, font, page, 1, 0xffff_ffff, None)
 }
 
 /// Render a page to an opaque-white RGBA bitmap (`exr_render_page_color`).
@@ -187,7 +188,9 @@ pub fn render_page_with_selection(
 }
 
 #[derive(Hash, PartialEq, Eq)]
-struct GlyphCacheKey {
+pub(crate) struct GlyphCacheKey {
+    color: u32,
+    outline_only: bool,
     font_index: usize,
     glyph_id: u32,
     size_bits: u32,
@@ -197,6 +200,20 @@ struct GlyphCacheKey {
     fake_italic: bool,
 }
 
+pub(crate) enum Raster {
+    Mask(Option<SwashImage>),
+    Color(GlyphImage),
+    Layers(Vec<crate::text::FontColorLayer>),
+}
+impl Raster {
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Self::Mask(m) => m.as_ref().map_or(0, |v| v.data.len()),
+            Self::Color(img) => img.bitmap.pixels.len(),
+            Self::Layers(v) => v.len() * size_of::<crate::text::FontColorLayer>(),
+        }
+    }
+}
 #[allow(clippy::too_many_arguments)]
 fn render_page_internal(
     layout: &Layout,
@@ -215,21 +232,31 @@ fn render_page_internal(
         .pages()
         .get(page)
         .ok_or_else(|| Error::argument("Render page index out of range"))?;
-    check_cancelled(control)?;
+    let paint_list = layout.paints(page);
+    let total = paint_list
+        .map_or_else(
+            || page_rec.box_count.saturating_add(page_rec.line_count),
+            <[_]>::len,
+        )
+        .max(1) as u64;
+    poll_control(control, Stage::Render, 0, total)?;
 
     let w = layout.width().ceil().max(1.0) as u32;
     let h = layout.height().ceil().max(1.0) as u32;
-    let mut canvas = Canvas::create(&CanvasConfig {
-        width: w,
-        height: h,
-        channels,
-        background: background_rgba,
-        mask_budget: 64 * 1024 * 1024,
-    })?;
+    let mut canvas = Canvas::create_with_control(
+        &CanvasConfig {
+            width: w,
+            height: h,
+            channels,
+            background: background_rgba,
+            mask_budget: 64 * 1024 * 1024,
+        },
+        control,
+    )?;
 
-    let eff_font = caller_font.or_else(|| layout.font().map(Arc::as_ref));
+    let eff_font = layout.font().map(Arc::as_ref).or(caller_font);
     let mut scale_ctx = ScaleContext::new();
-    let mut glyph_cache: HashMap<GlyphCacheKey, Option<SwashImage>> = HashMap::new();
+    let mut glyph_work = 0usize;
 
     // Paint selection highlights beneath ink.
     if let Some(th) = theme {
@@ -238,12 +265,12 @@ fn render_page_internal(
         }
     }
 
-    if let Some(paints) = layout.paints(page) {
+    if let Some(paints) = paint_list {
         // Positioned layout preserves explicit caller paint order and groups border layers.
         let mut i = 0usize;
         while i < paints.len() {
-            if i.trailing_zeros() >= 6 {
-                check_cancelled(control)?;
+            if i.trailing_zeros() >= 6 && (i) > 0 {
+                poll_control(control, Stage::Render, (i) as u64, total)?;
             }
             match paints[i].kind {
                 PaintKind::Box => {
@@ -274,7 +301,8 @@ fn render_page_internal(
                         &mut canvas,
                         eff_font,
                         &mut scale_ctx,
-                        &mut glyph_cache,
+                        &mut glyph_work,
+                        control,
                         g,
                         None,
                         None,
@@ -289,8 +317,8 @@ fn render_page_internal(
         let boxes = &layout.boxes()[page_rec.box_start..page_rec.box_start + page_rec.box_count];
         let mut i = 0usize;
         while i < boxes.len() {
-            if i.trailing_zeros() >= 5 {
-                check_cancelled(control)?;
+            if i.trailing_zeros() >= 5 && (i) > 0 {
+                poll_control(control, Stage::Render, (i) as u64, total)?;
             }
             let b = &boxes[i];
             if (b.flags & BOX_BORDER) != 0 {
@@ -313,8 +341,13 @@ fn render_page_internal(
         let lines = &layout.lines()[page_rec.line_start..page_rec.line_start + page_rec.line_count];
         let all_glyphs = layout.glyphs();
         for (li, line) in lines.iter().enumerate() {
-            if li.trailing_zeros() >= 4 {
-                check_cancelled(control)?;
+            if li.trailing_zeros() >= 4 && (page_rec.box_count + li) > 0 {
+                poll_control(
+                    control,
+                    Stage::Render,
+                    (page_rec.box_count + li) as u64,
+                    total,
+                )?;
             }
             let slice = &all_glyphs[line.glyph_start..line.glyph_start + line.glyph_count];
             for (gi, g) in slice.iter().enumerate() {
@@ -323,7 +356,8 @@ fn render_page_internal(
                     &mut canvas,
                     eff_font,
                     &mut scale_ctx,
-                    &mut glyph_cache,
+                    &mut glyph_work,
+                    control,
                     g,
                     next,
                     Some(line),
@@ -333,6 +367,7 @@ fn render_page_internal(
         }
     }
 
+    poll_control(control, Stage::Render, total, total)?;
     canvas.take()
 }
 
@@ -597,7 +632,8 @@ fn draw_glyph(
     canvas: &mut Canvas,
     font_opt: Option<&FontSet>,
     scale_ctx: &mut ScaleContext,
-    glyph_cache: &mut HashMap<GlyphCacheKey, Option<SwashImage>>,
+    glyph_work: &mut usize,
+    control: Option<&Control<'_>>,
     g: &Glyph,
     next: Option<&Glyph>,
     line: Option<&Line>,
@@ -621,91 +657,10 @@ fn draw_glyph(
         }
         return Ok(());
     };
-    let face_idx = g.font_index.min(font.count().saturating_sub(1));
-    let Ok(metrics) = font.metrics(face_idx) else {
-        return Ok(());
-    };
-
-    // Draw missing-glyph tofu box if no face covered the scalar.
-    if (g.flags & GLYPH_MISSING) != 0 && g.glyph == 0 {
-        let bx = if (g.flags & GLYPH_VERTICAL) != 0 {
-            g.x - g.size * 0.35
-        } else {
-            g.x + g.size * 0.1
-        };
-        let by = if (g.flags & GLYPH_VERTICAL) != 0 {
-            g.baseline + g.size * 0.1
-        } else {
-            g.baseline - g.size * 0.75
-        };
-        let bw = (g.size * 0.65).max(3.0);
-        let bh = (g.size * 0.75).max(3.0);
-        let t = (g.size / 14.0).max(1.0);
-        canvas.fill_rect(bx, by, bw, t, color)?;
-        canvas.fill_rect(bx, by + bh - t, bw, t, color)?;
-        canvas.fill_rect(bx, by, t, bh, color)?;
-        canvas.fill_rect(bx + bw - t, by, t, bh, color)?;
-        return Ok(());
-    }
-
-    let vertical = (g.flags & GLYPH_VERTICAL) != 0;
-    let sideways = (g.flags & GLYPH_SIDEWAYS) != 0;
-    let combined = (g.flags & GLYPH_COMBINED) != 0;
-    let fake_italic = (g.flags & GLYPH_ITALIC) != 0 && !metrics.is_italic;
-    let fake_bold = (g.flags & GLYPH_BOLD) != 0 && metrics.weight < 600;
-
-    let (origin_x, origin_y) = if vertical && !combined {
-        if sideways {
-            (g.x - g.size * 0.25 + g.offset_y, g.baseline + g.offset_x)
-        } else {
-            (
-                g.x - g.size * 0.5 + g.offset_x,
-                g.baseline + metrics.ascent_em * g.size - g.offset_y,
-            )
-        }
-    } else if combined {
-        (g.x + g.offset_x, g.baseline + g.size * 0.9 - g.offset_y)
-    } else {
-        (g.x + g.offset_x, g.baseline - g.offset_y)
-    };
-    let sub_x = (origin_x.fract() * 4.0).round() as i8;
-    let sub_y = (origin_y.fract() * 4.0).round() as i8;
-    let key = GlyphCacheKey {
-        font_index: face_idx,
-        glyph_id: g.glyph,
-        size_bits: g.size.to_bits(),
-        sub_x,
-        sub_y,
-        sideways,
-        fake_italic,
-    };
-
-    if let Some(cached) = glyph_cache.get(&key) {
-        font.record_glyph_cache(true, false);
-        if let Some(img) = cached {
-            blit_swash_image(canvas, img, origin_x, origin_y, color, g, fake_bold)?;
-        }
-    } else {
-        let evicted = glyph_cache.len() >= 4_096;
-        if evicted {
-            glyph_cache.clear();
-        }
-        font.record_glyph_cache(false, evicted);
-        let rendered = rasterize_glyph_swash(
-            font,
-            face_idx,
-            g,
-            scale_ctx,
-            sub_x,
-            sub_y,
-            sideways,
-            fake_italic,
-        );
-        if let Some(ref img) = rendered {
-            blit_swash_image(canvas, img, origin_x, origin_y, color, g, fake_bold)?;
-        }
-        glyph_cache.insert(key, rendered);
-    }
+    let metrics = font.metrics(g.font_index)?;
+    draw_ink(
+        canvas, font, scale_ctx, g, color, false, control, glyph_work,
+    )?;
 
     // Decorations (underline / strikethrough).
     if (g.flags & (GLYPH_UNDERLINE | GLYPH_STRIKE)) != 0 {
@@ -725,6 +680,127 @@ fn draw_glyph(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_ink(
+    canvas: &mut Canvas,
+    font: &FontSet,
+    scale_ctx: &mut ScaleContext,
+    g: &Glyph,
+    color: u32,
+    outline_only: bool,
+    control: Option<&Control<'_>>,
+    work: &mut usize,
+) -> Result<()> {
+    check_cancelled(control)?;
+    let face_idx = g.font_index;
+    let metrics = font.metrics(face_idx)?;
+    let sideways = g.flags & GLYPH_SIDEWAYS != 0;
+    let vertical = g.flags & GLYPH_VERTICAL != 0;
+    let fake_italic = g.flags & GLYPH_ITALIC != 0 && !metrics.is_italic;
+    let fake_bold = g.flags & GLYPH_BOLD != 0 && metrics.weight < 600;
+    let [_, _, _, _, tx, ty] = crate::text::glyph_matrix(g)?;
+    let (origin_x, origin_y) = (tx as f32, ty as f32);
+    let sub_x = ((origin_x - origin_x.floor()) * 4.).round() as i8;
+    let sub_y = ((origin_y - origin_y.floor()) * 4.).round() as i8;
+    let intrinsic = !outline_only && font.is_color_face(face_idx);
+    let key = GlyphCacheKey {
+        font_index: face_idx,
+        glyph_id: g.glyph,
+        size_bits: g.size.to_bits(),
+        sub_x,
+        sub_y,
+        sideways,
+        fake_italic,
+        color: if intrinsic { color } else { 0 },
+        outline_only,
+    };
+    let raster = font.raster(key, || {
+        if intrinsic {
+            match font
+                .color_info_with_control(face_idx, g.glyph, control)?
+                .kind
+            {
+                FontColorKind::ColrV0 => {
+                    return Ok(Raster::Layers(font.color_layers_with_control(
+                        face_idx, g.glyph, 0, color, control,
+                    )?));
+                }
+                FontColorKind::Svg => {
+                    return svg::render(font, g, color, control).map(Raster::Color);
+                }
+                FontColorKind::ColrV1 => {
+                    return colr::render(font, g, color, control).map(Raster::Color);
+                }
+                FontColorKind::None => {
+                    if let Some(img) =
+                        font.glyph_image_with_control(face_idx, g.glyph, g.size, control)?
+                    {
+                        return Ok(Raster::Color(img));
+                    }
+                }
+            }
+        }
+        let mask = rasterize_glyph_swash(
+            font,
+            face_idx,
+            g,
+            scale_ctx,
+            sub_x,
+            sub_y,
+            sideways,
+            fake_italic,
+        )?;
+        check_cancelled(control)?;
+        Ok(Raster::Mask(mask))
+    })?;
+    match raster.as_ref() {
+        Raster::Mask(Some(img)) => {
+            *work = work.saturating_add(img.data.len());
+            if *work > exreader_core::error::Limits::DEFAULT_WORK_BUDGET {
+                return Err(Error::limit("Page glyph work limit exceeded"));
+            }
+            blit_swash_image(canvas, img, origin_x, origin_y, color, g, fake_bold)?;
+        }
+        Raster::Mask(None) => {}
+        Raster::Color(img) => {
+            let width = f64::from(img.bitmap.width) * f64::from(img.scale);
+            let height = f64::from(img.bitmap.height) * f64::from(img.scale);
+            *work = work.saturating_add((width * height) as usize);
+            if *work > exreader_core::error::Limits::DEFAULT_WORK_BUDGET {
+                return Err(Error::limit("Page bitmap glyph work limit exceeded"));
+            }
+            let (l, t) = (f64::from(img.left), f64::from(img.top));
+            let matrix = if sideways {
+                [0., width, -height, 0., tx - t, ty + l]
+            } else {
+                [width, 0., 0., height, tx + l, ty + t]
+            };
+            let clip = if vertical {
+                [0., g.clip_left, canvas.width() as f32, g.clip_right]
+            } else {
+                [g.clip_left, 0., g.clip_right, canvas.height() as f32]
+            };
+            canvas.glyph_bitmap(&img.bitmap, matrix, f64::from(color & 255) / 255., clip)?;
+            if img.flags & GLYPH_IMAGE_OUTLINE_OVERLAY != 0 {
+                draw_ink(canvas, font, scale_ctx, g, color, true, control, work)?;
+            }
+        }
+        Raster::Layers(layers) => {
+            for l in layers {
+                let layer = Glyph {
+                    glyph: l.glyph,
+                    color: l.color,
+                    ..*g
+                };
+                draw_ink(
+                    canvas, font, scale_ctx, &layer, l.color, true, control, work,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn rasterize_glyph_swash(
     font: &FontSet,
     face_idx: usize,
@@ -734,11 +810,13 @@ fn rasterize_glyph_swash(
     sub_y: i8,
     sideways: bool,
     fake_italic: bool,
-) -> Option<SwashImage> {
-    let src = font.source(face_idx).ok()?;
-    let swash_font = swash::FontRef::from_index(src.data.as_slice(), src.face_index as usize)?;
+) -> Result<Option<SwashImage>> {
+    let src = font.source(face_idx)?;
+    let swash_font =
+        swash::FontRef::from_index(src.data.as_slice(), src.collection_index() as usize)
+            .ok_or_else(|| Error::new(Status::Font, "Cannot initialize outline scaler"))?;
     let coords = font.normalized_coords(face_idx).unwrap_or(&[]);
-    let gid = u16::try_from(g.glyph).ok()?;
+    let gid = u16::try_from(g.glyph).map_err(|_| Error::argument("Glyph index out of range"))?;
     let mut scaler = scale_ctx
         .builder(swash_font)
         .size(g.size.max(1.0))
@@ -758,33 +836,29 @@ fn rasterize_glyph_swash(
         (false, false) => None,
     };
     let offset = Vector::new(f32::from(sub_x) * 0.25, f32::from(sub_y) * 0.25);
-    let has_cbdt = font.has_cbdt_tables(face_idx);
-    if has_cbdt && let Ok(Some(cbdt)) = font.glyph_image(face_idx, g.glyph, g.size) {
-        let mut img = SwashImage::new();
-        img.content = Content::Color;
-        img.placement = swash::zeno::Placement {
-            left: cbdt.left.round() as i32,
-            top: (-cbdt.top).round() as i32,
-            width: cbdt.bitmap.width,
-            height: cbdt.bitmap.height,
-        };
-        img.data = cbdt.bitmap.pixels;
-        return Some(img);
-    }
-    let sources: &[Source] = if has_cbdt {
-        &[Source::ColorOutline(0), Source::Outline]
-    } else {
-        &[
-            Source::ColorOutline(0),
-            Source::ColorBitmap(StrikeWith::BestFit),
-            Source::Outline,
-        ]
+    let Some(mut outline) = scaler.scale_outline(gid) else {
+        return Ok(None);
     };
-    Render::new(sources)
+    if let Some(transform) = transform {
+        outline.transform(&transform);
+    }
+    let mut mask = Mask::new(outline.path());
+    let mut too_large = false;
+    mask.origin(Origin::BottomLeft)
         .format(ZenoFormat::Alpha)
         .offset(offset)
-        .transform(transform)
-        .render(&mut scaler, gid)
+        .render_offset(offset)
+        .inspect(|_, w, h| too_large = w.max(h) > 8192 || u64::from(w) * u64::from(h) > 16_777_216);
+    if too_large {
+        return Err(Error::limit("Outline raster exceeds glyph surface limits"));
+    }
+    let (data, placement) = mask.render();
+    Ok(Some(SwashImage {
+        data,
+        placement,
+        source: Source::Outline,
+        content: Content::Mask,
+    }))
 }
 
 fn blit_swash_image(
@@ -796,8 +870,8 @@ fn blit_swash_image(
     g: &Glyph,
     fake_bold: bool,
 ) -> Result<()> {
-    let dx = origin_x.floor() as i32 + img.placement.left;
-    let dy = origin_y.floor() as i32 - img.placement.top;
+    let dx = (origin_x.floor() as i32).saturating_add(img.placement.left);
+    let dy = (origin_y.floor() as i32).saturating_sub(img.placement.top);
     let mw = img.placement.width;
     let mh = img.placement.height;
     if mw == 0 || mh == 0 {
@@ -808,34 +882,18 @@ fn blit_swash_image(
     } else {
         Some([g.clip_left, 0.0, g.clip_right, canvas.height() as f32])
     };
-    match img.content {
-        Content::Color => {
-            if let Ok(bm) = Bitmap::from_raw(mw, mh, mw * 4, 4, img.data.clone()) {
-                let alpha = f64::from(color & 0xff) / 255.0;
-                canvas.draw_image_rect(
-                    &bm, dx as f32, dy as f32, mw as f32, mh as f32, alpha, false, None,
-                )?;
-            }
-        }
-        Content::Mask | Content::SubpixelMask => {
-            let alpha_buf = if img.content == Content::SubpixelMask {
-                // Convert RGB subpixel coverage into average scalar alpha for straight RGBA output.
-                img.data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| ((u16::from(c[0]) + u16::from(c[1]) + u16::from(c[2])) / 3) as u8)
-                    .collect()
-            } else {
-                img.data.clone()
-            };
-            canvas.blend_alpha_mask(dx, dy, mw, mh, &alpha_buf, color, clip_rect)?;
-            if fake_bold {
-                canvas.blend_alpha_mask(dx + 1, dy, mw, mh, &alpha_buf, color, clip_rect)?;
-            }
-        }
+    canvas.blend_alpha_mask(dx, dy, mw, mh, &img.data, color, clip_rect)?;
+    if fake_bold {
+        canvas.blend_alpha_mask(
+            dx.saturating_add(1),
+            dy,
+            mw,
+            mh,
+            &img.data,
+            color,
+            clip_rect,
+        )?;
     }
-    let _ = sample_rgba_bilinear;
     Ok(())
 }
 

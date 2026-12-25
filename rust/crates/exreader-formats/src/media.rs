@@ -19,11 +19,6 @@ const MEDIA_MAX_ITEMS: usize = 4_096;
 /// populate `doc.media`, and write visible placeholder labels into their reserved
 /// leading text children.
 pub fn scan_media(doc: &mut Document) -> Result<()> {
-    let base = doc
-        .chapters
-        .first()
-        .map_or("", |c| c.path.as_str())
-        .to_owned();
     let epub_type_key = format!("{EPUB_NS}type");
     let mut items = Vec::new();
 
@@ -40,6 +35,12 @@ pub fn scan_media(doc: &mut Document) -> Result<()> {
         if !is_media_element(&tag) {
             continue;
         }
+        let base = doc.nodes[i]
+            .chapter
+            .and_then(|ci| doc.chapters.get(ci))
+            .or_else(|| doc.chapters.first())
+            .map_or("", |c| c.path.as_str())
+            .to_owned();
         let is_object = tag == "object";
         let placeholder = doc.nodes[i].first_child.filter(|&ph| {
             doc.nodes[ph].kind == NodeKind::Text

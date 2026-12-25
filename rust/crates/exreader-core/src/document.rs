@@ -5,7 +5,8 @@
 //! pagination input mirroring `include/exr/document.h` and `src/document.c`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::error::{Control, Error, Format, Limits, Result, check_cancelled};
 use crate::text::{
@@ -159,6 +160,243 @@ pub struct DocNode {
     pub text: Option<String>,
     /// Node attributes in source order.
     pub attributes: Vec<Attribute>,
+}
+
+// Every index and byte offset in a parsed document fits in 32 bits. Host
+// modifications outside that range simply opt the tree out of compaction.
+#[derive(Clone)]
+struct StoredNode {
+    kind: NodeKind,
+    slots: [u32; 6],
+    name: Option<Box<str>>,
+    text: Option<Box<str>>,
+    attributes: Box<[Attribute]>,
+}
+
+impl StoredNode {
+    fn fields(n: &DocNode) -> [Option<usize>; 6] {
+        [
+            n.parent,
+            n.first_child,
+            n.next_sibling,
+            n.chapter,
+            n.start,
+            n.end,
+        ]
+    }
+    fn pack(n: DocNode) -> Self {
+        let slots = Self::fields(&n).map(|x| x.map_or(u32::MAX, |i| i as u32));
+        Self {
+            kind: n.kind,
+            slots,
+            name: n.name.map(String::into_boxed_str),
+            text: n.text.map(String::into_boxed_str),
+            attributes: n.attributes.into_boxed_slice(),
+        }
+    }
+    fn expand(self) -> DocNode {
+        let [parent, first_child, next_sibling, chapter, start, end] =
+            self.slots.map(|x| (x != u32::MAX).then_some(x as usize));
+        DocNode {
+            kind: self.kind,
+            parent,
+            first_child,
+            next_sibling,
+            chapter,
+            start,
+            end,
+            name: self.name.map(String::from),
+            text: self.text.map(String::from),
+            attributes: self.attributes.into_vec(),
+        }
+    }
+}
+
+fn attribute_payload(attrs: &[Attribute]) -> usize {
+    attrs
+        .iter()
+        .map(|a| a.name.capacity() + a.value.capacity())
+        .sum()
+}
+
+/// A mutable vector of DOM nodes. Cold snapshots can store the same fields in
+/// a narrower representation until the first node access. Reading the length,
+/// cloning and memory accounting all preserve the current representation.
+pub struct DocumentNodes {
+    expanded: OnceLock<Vec<DocNode>>,
+    stored: Mutex<Option<Box<[StoredNode]>>>,
+}
+
+impl DocumentNodes {
+    fn packed(nodes: Box<[StoredNode]>) -> Self {
+        Self {
+            expanded: OnceLock::new(),
+            stored: Mutex::new(Some(nodes)),
+        }
+    }
+
+    fn inspect<T>(
+        &self,
+        stored: impl FnOnce(&[StoredNode]) -> T,
+        expanded: impl FnOnce(&Vec<DocNode>) -> T,
+    ) -> T {
+        if let Some(nodes) = self.expanded.get() {
+            return expanded(nodes);
+        }
+        let state = self
+            .stored
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(nodes) = state.as_deref() {
+            stored(nodes)
+        } else {
+            expanded(
+                self.expanded
+                    .get()
+                    .expect("tree published before releasing lock"),
+            )
+        }
+    }
+    /// Number of nodes, without expanding a cold snapshot.
+    pub fn len(&self) -> usize {
+        self.inspect(<[StoredNode]>::len, Vec::len)
+    }
+    /// Whether the document has no nodes.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Whether this tree is still in compact form.
+    pub fn is_compact(&self) -> bool {
+        self.expanded.get().is_none()
+    }
+
+    /// Preserve all fields and node IDs in a compact representation. Returns
+    /// false if host-provided offsets cannot be represented losslessly.
+    pub fn compact(&mut self) -> bool {
+        let Some(nodes) = self.expanded.get() else {
+            return true;
+        };
+        if nodes
+            .iter()
+            .flat_map(StoredNode::fields)
+            .flatten()
+            .any(|x| x >= u32::MAX as usize)
+        {
+            return false;
+        }
+        let nodes = self.expanded.take().expect("inspected above");
+        *self = Self::packed(nodes.into_iter().map(StoredNode::pack).collect());
+        true
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        self.inspect(
+            |nodes| {
+                std::mem::size_of_val(nodes)
+                    + nodes
+                        .iter()
+                        .map(|n| {
+                            n.name.as_deref().map_or(0, str::len)
+                                + n.text.as_deref().map_or(0, str::len)
+                                + std::mem::size_of_val(n.attributes.as_ref())
+                                + attribute_payload(&n.attributes)
+                        })
+                        .sum::<usize>()
+            },
+            |nodes| {
+                nodes.capacity() * size_of::<DocNode>()
+                    + nodes
+                        .iter()
+                        .map(|n| {
+                            n.name.as_ref().map_or(0, String::capacity)
+                                + n.text.as_ref().map_or(0, String::capacity)
+                                + n.attributes.capacity() * size_of::<Attribute>()
+                                + attribute_payload(&n.attributes)
+                        })
+                        .sum::<usize>()
+            },
+        )
+    }
+}
+
+impl Deref for DocumentNodes {
+    type Target = Vec<DocNode>;
+    fn deref(&self) -> &Self::Target {
+        if let Some(nodes) = self.expanded.get() {
+            return nodes;
+        }
+        let mut state = self
+            .stored
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.expanded.get_or_init(|| {
+            state
+                .take()
+                .expect("unexpanded tree")
+                .into_vec()
+                .into_iter()
+                .map(StoredNode::expand)
+                .collect()
+        })
+    }
+}
+impl DerefMut for DocumentNodes {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        let _ = self.deref();
+        self.expanded.get_mut().expect("expanded above")
+    }
+}
+impl Default for DocumentNodes {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+impl From<Vec<DocNode>> for DocumentNodes {
+    fn from(nodes: Vec<DocNode>) -> Self {
+        Self {
+            expanded: OnceLock::from(nodes),
+            stored: Mutex::new(None),
+        }
+    }
+}
+impl Clone for DocumentNodes {
+    fn clone(&self) -> Self {
+        self.inspect(
+            |nodes| Self::packed(nodes.into()),
+            |nodes| nodes.clone().into(),
+        )
+    }
+}
+impl std::fmt::Debug for DocumentNodes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.deref().fmt(f)
+    }
+}
+impl<'a> IntoIterator for &'a DocumentNodes {
+    type Item = &'a DocNode;
+    type IntoIter = std::slice::Iter<'a, DocNode>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+impl<'a> IntoIterator for &'a mut DocumentNodes {
+    type Item = &'a mut DocNode;
+    type IntoIter = std::slice::IterMut<'a, DocNode>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+impl IntoIterator for DocumentNodes {
+    type Item = DocNode;
+    type IntoIter = std::vec::IntoIter<DocNode>;
+    fn into_iter(mut self) -> Self::IntoIter {
+        std::mem::take(&mut *self).into_iter()
+    }
+}
+impl FromIterator<DocNode> for DocumentNodes {
+    fn from_iter<I: IntoIterator<Item = DocNode>>(iter: I) -> Self {
+        iter.into_iter().collect::<Vec<_>>().into()
+    }
 }
 
 impl DocNode {
@@ -687,7 +925,7 @@ pub struct Document {
     /// Projected paragraph/heading blocks.
     pub blocks: Vec<TextBlock>,
     /// Full structured DOM tree in node order.
-    pub nodes: Vec<DocNode>,
+    pub nodes: DocumentNodes,
     /// Chapter directory (spine + optional auxiliary chapters).
     pub chapters: Vec<Chapter>,
     /// Resource directory.
@@ -698,6 +936,8 @@ pub struct Document {
     pub media: Vec<MediaItem>,
     /// Parsed navigation entries (EPUB nav/NCX, MOBI/KF8 INDX/guide, FB2 headings).
     pub navigation: Vec<DocNavigation>,
+    /// Deferred navigation parse error for eager EPUB snapshots.
+    pub navigation_error: Option<String>,
     /// Whether an NCX resource was declared (`has_ncx`).
     pub has_ncx: bool,
     /// Resource index of the declared NCX resource, if present.
@@ -708,6 +948,8 @@ pub struct Document {
     pub spread_none: bool,
     /// Parsed EPUB 3 SMIL media overlays.
     pub media_overlays: Vec<MediaOverlay>,
+    /// Deferred media-overlay parse error for eager EPUB snapshots.
+    pub media_overlay_error: Option<String>,
     /// Optional retained OPF package DOM tree for full EPUB CFI routing/creation.
     pub package_doc: Option<Box<Document>>,
     /// Optional lazy archive backing for EPUB resources.
@@ -744,17 +986,19 @@ impl Document {
             page_progression: Direction::Auto,
             text: String::new(),
             blocks: Vec::new(),
-            nodes: Vec::new(),
+            nodes: DocumentNodes::default(),
             chapters: Vec::new(),
             resources: Vec::new(),
             metadata: Vec::new(),
             media: Vec::new(),
             navigation: Vec::new(),
+            navigation_error: None,
             has_ncx: false,
             ncx_resource: None,
             renditions: Vec::new(),
             spread_none: false,
             media_overlays: Vec::new(),
+            media_overlay_error: None,
             package_doc: None,
             resource_loader: None,
             archive_bytes: None,
@@ -974,6 +1218,19 @@ impl Document {
         if index >= Limits::MAX_NODES {
             return Err(Error::limit("Document node limit exceeded"));
         }
+        if parent.is_some_and(|p| p >= index) {
+            return Err(Error::argument("Invalid parent node"));
+        }
+        if self.last_children.len() != index {
+            self.last_children = vec![None; index];
+            for (child, n) in self.nodes.iter().enumerate() {
+                if let Some(p) = n.parent
+                    && let Some(slot) = self.last_children.get_mut(p)
+                {
+                    *slot = Some(child);
+                }
+            }
+        }
         self.nodes.push(DocNode {
             kind,
             parent,
@@ -1128,6 +1385,9 @@ impl Document {
         }
         self.last_children.clear();
         self.last_children.shrink_to_fit();
+        self.nodes.shrink_to_fit();
+        self.blocks.shrink_to_fit();
+        self.text.shrink_to_fit();
         Ok(())
     }
 
@@ -1216,6 +1476,22 @@ impl Document {
         &self.navigation
     }
 
+    /// Return authored navigation or the deferred parse error, if any.
+    pub fn try_navigation(&self) -> Result<&[DocNavigation]> {
+        if let Some(message) = &self.navigation_error {
+            return Err(Error::format(message.clone()));
+        }
+        Ok(&self.navigation)
+    }
+
+    /// Return parsed media overlays or the deferred parse error, if any.
+    pub fn try_media_overlays(&self) -> Result<&[MediaOverlay]> {
+        if let Some(message) = &self.media_overlay_error {
+            return Err(Error::format(message.clone()));
+        }
+        Ok(&self.media_overlays)
+    }
+
     /// Read raw encoded bytes for `resource` (bounded by 32 MiB).
     pub fn resource_bytes(&self, resource: usize) -> Result<Vec<u8>> {
         let entry = self
@@ -1231,21 +1507,62 @@ impl Document {
         Err(Error::format("Resource has no encoded bytes"))
     }
 
-    /// Approximate owned memory usage in bytes.
+    /// Allocated capacity of the snapshot, including owned DOMs, strings and
+    /// resources. Shared source bytes and the resource loader are external.
     pub fn memory_size(&self) -> usize {
-        let mut total = self.text.capacity()
+        let opt = |s: &Option<String>| s.as_ref().map_or(0, String::capacity);
+        let mut total = size_of::<Self>()
+            + self.text.capacity()
+            + self.title.capacity()
+            + opt(&self.language)
             + self.blocks.capacity() * size_of::<TextBlock>()
-            + self.nodes.capacity() * size_of::<DocNode>()
+            + self.nodes.allocated_bytes()
+            + self.last_children.capacity() * size_of::<Option<usize>>()
             + self.chapters.capacity() * size_of::<Chapter>()
             + self.resources.capacity() * size_of::<Resource>()
-            + self.title.len();
-        for node in &self.nodes {
-            total += node.name.as_ref().map_or(0, String::len);
-            total += node.text.as_ref().map_or(0, String::len);
-            total += node.attributes.len() * size_of::<Attribute>();
+            + self.renditions.capacity() * size_of::<Rendition>()
+            + self.metadata.capacity() * size_of::<MetadataEntry>()
+            + self.media.capacity() * size_of::<MediaItem>()
+            + self.navigation.capacity() * size_of::<DocNavigation>()
+            + opt(&self.navigation_error)
+            + self.media_overlays.capacity() * size_of::<MediaOverlay>()
+            + opt(&self.media_overlay_error)
+            + self.package_doc.as_deref().map_or(0, Self::memory_size);
+        for ch in &self.chapters {
+            total += ch.id.capacity() + ch.path.capacity();
         }
         for res in &self.resources {
-            total += res.data.as_ref().map_or(0, Vec::len);
+            total += res.id.capacity()
+                + res.path.capacity()
+                + res.properties.capacity()
+                + res.media_type.capacity()
+                + res.data.as_ref().map_or(0, Vec::capacity);
+        }
+        for entry in &self.metadata {
+            total += entry.key.capacity() + entry.value.capacity();
+        }
+        for m in &self.media {
+            total += m.tag.capacity()
+                + m.src.capacity()
+                + opt(&m.path)
+                + m.media_type.capacity()
+                + opt(&m.poster)
+                + m.label.capacity();
+        }
+        for n in &self.navigation {
+            total += n.label.capacity() + n.href.capacity() + n.base.capacity() + n.role.capacity();
+        }
+        for overlay in &self.media_overlays {
+            total += overlay.smil_path.capacity()
+                + overlay.active_class.capacity()
+                + overlay.playback_active_class.capacity()
+                + overlay.clips.capacity() * size_of::<OverlayClip>();
+            for clip in &overlay.clips {
+                total += clip.par_id.capacity()
+                    + clip.text_path.capacity()
+                    + clip.fragment.capacity()
+                    + clip.audio_path.capacity();
+            }
         }
         total
     }
@@ -1302,11 +1619,35 @@ impl Document {
             return Err(Error::limit("Fragment exceeds 2046 bytes"));
         }
         if fragment.is_empty() {
-            let start = self.nodes[self.chapters[chapter].root].start.unwrap_or(0);
+            let start = self
+                .nodes
+                .get(self.chapters[chapter].root)
+                .and_then(|n| n.start)
+                .unwrap_or(0);
             return Ok(Location {
                 part: Some(chapter),
                 offset: Some(start),
                 state: LinkState::Found,
+            });
+        }
+        if let Some(path) = fragment
+            .strip_prefix("epubcfi(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let point = if path.contains('!') && self.package_doc.is_some() {
+                let (resolved, point) = self.cfi_resolve(fragment, None)?;
+                if resolved != chapter {
+                    return Err(Error::argument("CFI belongs to another chapter"));
+                }
+                point
+            } else {
+                self.cfi_path_resolve(chapter, path, None)?
+            };
+            let offset = self.cfi_point_offset(chapter, point, None)?;
+            return Ok(Location {
+                part: Some(chapter),
+                state: LinkState::Found,
+                offset: Some(offset),
             });
         }
         if self.format == Format::Mobi
@@ -1525,20 +1866,34 @@ impl Document {
     /// Build the effective table of contents following EXReader priority:
     /// authored `nav`/`toc` -> NCX `navMap` -> body recovery (Chinese chapter titles or `h1`..`h6`).
     pub fn toc(&self) -> Vec<TocEntry> {
+        self.toc_with_navigation(&self.navigation)
+    }
+
+    /// Build the effective table of contents from an explicit navigation list,
+    /// falling back to NCX/body recovery when no usable linked TOC is present.
+    pub fn toc_with_navigation(&self, navigation: &[DocNavigation]) -> Vec<TocEntry> {
         let mut entries = Vec::new();
         let mut linked = 0usize;
         let mut only_license = true;
-        for (i, nav) in self.navigation.iter().enumerate() {
+        for (i, nav) in navigation.iter().enumerate() {
             if !has_token(Some(&nav.role), "toc") {
                 continue;
             }
             let mut level = 1usize;
             let mut parent = nav.parent;
+            let mut child = i;
             while let Some(p) = parent {
-                if has_token(Some(&self.navigation[p].role), "toc") {
+                if p >= child {
+                    break;
+                }
+                child = p;
+                let Some(entry) = navigation.get(p) else {
+                    break;
+                };
+                if has_token(Some(&entry.role), "toc") {
                     level += 1;
                 }
-                parent = self.navigation[p].parent;
+                parent = entry.parent;
             }
             let target = if nav.href.is_empty() {
                 Target {
@@ -1652,7 +2007,9 @@ impl Document {
                     && line.len() - marker_start <= 512
                 {
                     let key = &line[marker_start..marker_start + marker_len];
-                    let slice = &self.text[cursor..end.min(self.text.len())];
+                    let Some(slice) = self.text.get(cursor..end.min(self.text.len())) else {
+                        break;
+                    };
                     if let Some(rel) =
                         find_matching_heading_context(slice, key, &line[marker_start..])
                     {

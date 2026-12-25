@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: MIT
+//! Read bounded OpenType color bitmap strikes. Offsets in each strike are
+//! validated together before an image is selected or passed to a codec.
+use super::*;
+use exreader_core::error::Status;
+
+fn invalid() -> Error {
+    Error::new(Status::Font, "Invalid bitmap font strike")
+}
+fn word(bytes: &[u8], i: usize) -> Result<usize> {
+    read_be_u16(bytes, i).map(usize::from).ok_or_else(invalid)
+}
+fn long(bytes: &[u8], i: usize) -> Result<usize> {
+    read_be_u32(bytes, i)
+        .map(|v| v as usize)
+        .ok_or_else(invalid)
+}
+fn range(bytes: &[u8], at: usize, len: usize) -> Result<&[u8]> {
+    bytes
+        .get(at..at.checked_add(len).ok_or_else(invalid)?)
+        .ok_or_else(invalid)
+}
+fn decode(bytes: &[u8], tag: &[u8]) -> Result<Bitmap> {
+    if !matches!(tag, b"png " | b"jpg ")
+        || (tag == b"png " && !bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+        || (tag == b"jpg " && !bytes.starts_with(b"\xff\xd8"))
+    {
+        return Err(Error::format("Unsupported bitmap glyph payload"));
+    }
+    if tag == b"png " && (long(bytes, 16)? > 8192 || long(bytes, 20)? > 8192) {
+        return Err(Error::limit("Bitmap glyph dimension limit exceeded"));
+    }
+    crate::graphics::decode_image(bytes)
+}
+fn preferred(ppem: usize, prev: usize, size: f32) -> bool {
+    prev == 0
+        || if (ppem as f32) >= size {
+            (prev as f32) < size || ppem < prev
+        } else {
+            (prev as f32) < size && ppem > prev
+        }
+}
+
+pub(super) fn sbix(
+    font: &SkrifaFontRef<'_>,
+    bytes: &[u8],
+    glyph: usize,
+    pixels: f32,
+    control: Option<&Control<'_>>,
+) -> Result<Option<GlyphImage>> {
+    let count = long(bytes, 4)?;
+    if count > 256 {
+        return Err(Error::limit("Too many sbix strikes"));
+    }
+    let flags = word(bytes, 2)?;
+    if word(bytes, 0)? != 1 || !matches!(flags, 1 | 3) || count == 0 {
+        return Err(invalid());
+    }
+    let n = usize::from(font.maxp().map_err(|_| invalid())?.num_glyphs());
+    let mut best = 0;
+    let mut record = None;
+    for i in 0..count {
+        check_cancelled(control)?;
+        let start = long(bytes, 8 + i * 4)?;
+        let end = if i + 1 < count {
+            long(bytes, 12 + i * 4)?
+        } else {
+            bytes.len()
+        };
+        if start < 8 + 4 * count || end <= start {
+            return Err(invalid());
+        }
+        let strike = bytes.get(start..end).ok_or_else(invalid)?;
+        let ppem = word(strike, 0)?;
+        if ppem == 0 {
+            return Err(invalid());
+        }
+        let mut id = glyph;
+        for depth in 0..=32 {
+            check_cancelled(control)?;
+            if id >= n || depth == 32 {
+                return Err(invalid());
+            }
+            let a = long(strike, 4 + id * 4)?;
+            let b = long(strike, 8 + id * 4)?;
+            if a < 8 + n * 4 || a > b || b > strike.len() {
+                return Err(invalid());
+            }
+            if a == b && depth == 0 {
+                break;
+            }
+            let payload = &strike[a..b];
+            let tag = range(payload, 4, 4)?;
+            if tag == b"dupe" {
+                id = word(payload, 8)?;
+                continue;
+            }
+            if preferred(ppem, best, pixels) {
+                best = ppem;
+                record = Some(payload);
+            }
+            break;
+        }
+    }
+    let Some(data) = record else {
+        return Ok(None);
+    };
+    let bitmap = decode(&data[8..], &data[4..8])?;
+    let loc = LocationRef::default();
+    let bounds = font
+        .glyph_metrics(Size::new(pixels), loc)
+        .bounds(GlyphId::new(glyph as u32))
+        .unwrap_or_default();
+    let scale = pixels / best as f32;
+    let dx = f32::from((word(data, 0)? as u16).cast_signed());
+    let dy = f32::from((word(data, 2)? as u16).cast_signed());
+    Ok(Some(GlyphImage {
+        left: bounds.x_min + dx * scale,
+        top: -bounds.y_min - (dy + bitmap.height as f32) * scale,
+        bitmap,
+        scale,
+        flags: if flags & 2 != 0 {
+            GLYPH_IMAGE_OUTLINE_OVERLAY
+        } else {
+            0
+        },
+    }))
+}
+
+struct Record<'a> {
+    metrics: &'a [u8],
+    data: &'a [u8],
+    ppem: usize,
+}
+impl Record<'_> {
+    fn image(self, pixels: f32) -> Result<Option<GlyphImage>> {
+        let len = long(self.data, 0)?;
+        if len == 0 && self.metrics.iter().all(|&v| v == 0) {
+            return Ok(None);
+        }
+        let bitmap = decode(range(self.data, 4, len)?, b"png ")?;
+        if u32::from(self.metrics[0]) != bitmap.height || u32::from(self.metrics[1]) != bitmap.width
+        {
+            return Err(invalid());
+        }
+        let scale = pixels / self.ppem as f32;
+        Ok(Some(GlyphImage {
+            bitmap,
+            left: f32::from(self.metrics[2].cast_signed()) * scale,
+            top: -f32::from(self.metrics[3].cast_signed()) * scale,
+            scale,
+            flags: 0,
+        }))
+    }
+}
+fn subtable<'a>(
+    table: &'a [u8],
+    data: &'a [u8],
+    first: usize,
+    last: usize,
+    glyph: usize,
+    ppem: usize,
+    control: Option<&Control<'_>>,
+) -> Result<Option<Record<'a>>> {
+    let format = word(table, 0)?;
+    let encoding = word(table, 2)?;
+    let base = long(table, 4)?;
+    if base < 4 || base > data.len() {
+        return Err(invalid());
+    }
+    if !matches!(format, 1..=5) || !matches!(encoding, 17..=19) {
+        return Err(Error::format("Unsupported color bitmap format"));
+    }
+    let constant = matches!(format, 2 | 5);
+    let size = if constant { long(table, 8)? } else { 0 };
+    if (constant && size == 0) || (encoding == 19 && !constant) {
+        return Err(invalid());
+    }
+    let n = match format {
+        4 => long(table, 8)?,
+        5 => long(table, 20)?,
+        _ => last - first + 1,
+    };
+    if n == 0 || n > last - first + 1 {
+        return Err(invalid());
+    }
+    let offset = |i: usize| match format {
+        1 => long(table, 8 + i * 4),
+        3 => word(table, 8 + i * 2),
+        4 => word(table, 14 + i * 4),
+        _ => Ok(i * size),
+    };
+    let mut previous = None;
+    let mut found = None;
+    let mut begin = offset(0)?;
+    for i in 0..n {
+        if i % 256 == 0 {
+            check_cancelled(control)?;
+        }
+        let id = match format {
+            4 => word(table, 12 + i * 4)?,
+            5 => word(table, 24 + i * 2)?,
+            _ => first + i,
+        };
+        let end = offset(i + 1)?;
+        if !(first..=last).contains(&id)
+            || previous.is_some_and(|v| v >= id)
+            || end < begin
+            || end > data.len() - base
+        {
+            return Err(invalid());
+        }
+        if glyph == id && begin < end {
+            let bytes = &data[base + begin..base + end];
+            let len = match encoding {
+                17 => 5,
+                18 => 8,
+                _ => 0,
+            };
+            let metrics = if len == 0 {
+                range(table, 12, 8)?
+            } else {
+                range(bytes, 0, len)?
+            };
+            found = Some(Record {
+                metrics,
+                data: &bytes[len..],
+                ppem,
+            });
+        }
+        begin = end;
+        previous = Some(id);
+    }
+    Ok(found)
+}
+
+pub(super) fn cbdt(
+    index: &[u8],
+    data: &[u8],
+    glyph: usize,
+    pixels: f32,
+    control: Option<&Control<'_>>,
+) -> Result<Option<GlyphImage>> {
+    if long(index, 0)? != 0x0003_0000 || long(data, 0)? != 0x0003_0000 {
+        return Err(invalid());
+    }
+    let count = long(index, 4)?;
+    if count > 256 {
+        return Err(Error::limit("Too many CBDT strikes"));
+    }
+    let mut best = None;
+    for i in 0..count {
+        check_cancelled(control)?;
+        let strike = range(index, 8 + 48 * i, 48)?;
+        let offset = long(strike, 0)?;
+        if offset < 8 + 48 * count {
+            return Err(invalid());
+        }
+        let entries = range(index, offset, long(strike, 4)?)?;
+        let n = long(strike, 8)?;
+        let ppem = usize::from(strike[45]);
+        if strike[44] != strike[45] || ppem == 0 || strike[46] != 32 || strike[47] & 1 == 0 {
+            return Err(Error::format("Unsupported color bitmap strike"));
+        }
+        let lower = word(strike, 40)?;
+        let upper = word(strike, 42)?;
+        if n == 0 || 8 * n > entries.len() || n > 65536 || lower > upper {
+            return Err(invalid());
+        }
+        let mut min = lower;
+        for j in 0..n {
+            check_cancelled(control)?;
+            let first = word(entries, j * 8)?;
+            let last = word(entries, j * 8 + 2)?;
+            let sub = long(entries, j * 8 + 4)?;
+            if sub < 8 * n || first < min || last > upper || last < first {
+                return Err(invalid());
+            }
+            let table = entries.get(sub..).ok_or_else(invalid)?;
+            if let Some(record) = subtable(table, data, first, last, glyph, ppem, control)?
+                && best
+                    .as_ref()
+                    .is_none_or(|r: &Record<'_>| preferred(ppem, r.ppem, pixels))
+            {
+                best = Some(record);
+            }
+            min = last + 1;
+        }
+    }
+    let Some(record) = best else {
+        return Ok(None);
+    };
+    let result = record.image(pixels)?;
+    if let Some(im) = &result {
+        for _ in 0..im.bitmap.height {
+            check_cancelled(control)?;
+        }
+    }
+    Ok(result)
+}

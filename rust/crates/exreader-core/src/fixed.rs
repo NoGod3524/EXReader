@@ -6,7 +6,8 @@
 use crate::bitmap::Bitmap;
 use crate::error::{Control, Error, Limits, Result, check_cancelled};
 use crate::text::{
-    KmpMatcher, MetadataEntry, SearchOptions, find_bytes_kmp, find_mapped, is_utf8_boundary,
+    KmpMatcher, MappedText, MetadataEntry, SearchOptions, find_bytes_kmp, find_mapped,
+    is_utf8_boundary,
 };
 use crate::viewport::{PageGeometry, Viewport};
 
@@ -897,46 +898,80 @@ pub trait FixedDocument {
         if options.case_sensitive && !options.normalize_unicode {
             return self.search(offset, needle, control);
         }
-        let mut total = 0usize;
-        let mut full_text = String::new();
-        let mut page_ranges: Vec<(usize, usize, usize)> = Vec::new();
+        let mut search = PageSearch::new(needle, options, control)?;
+        let mut total = 0;
+        let mut pages = Vec::new();
+        let mut pending = String::new();
+        let mut pending_base = 0;
         for page in 0..self.page_count() {
-            let text = match self.page_text(page, control) {
-                Ok(t) => t,
+            check_cancelled(control)?;
+            let result = self.page_text(page, control);
+            check_cancelled(control)?;
+            let text = match result {
+                Ok(text) => text,
                 Err(err) if err.status == crate::error::Status::NoTextLayer => continue,
-                Err(err) => return Err(err),
+                Err(err) => {
+                    if err.status != crate::error::Status::Cancelled
+                        && let Some(range) = search.scan(&pending, pending_base, control)?
+                    {
+                        return page_match(&pages, range, control);
+                    }
+                    return Err(err);
+                }
             };
             let len = text.as_bytes().len();
             if len > Limits::MAX_TEXT.saturating_sub(total) {
                 return Err(Error::limit("Combined document text exceeds search budget"));
             }
-            page_ranges.push((page, total, total + len));
-            full_text.push_str(text.as_str());
+            pages.push((page, total, total + len));
+            let from =
+                crate::text::round_forward_utf8(text.as_bytes(), offset.saturating_sub(total));
+            let mut stable = 0;
+            // A starter on the next page may close a combining sequence from
+            // the current page. Keep only that sequence across page boundaries.
+            for (index, ch) in text.as_str()[from..].char_indices() {
+                if index.is_multiple_of(4096) {
+                    check_cancelled(control)?;
+                }
+                let starter = !options.normalize_unicode
+                    || unicode_normalization::char::canonical_combining_class(ch) == 0;
+                if starter && pending.len() >= 8192 {
+                    if let Some(range) = search.scan(&pending, pending_base, control)? {
+                        return page_match(&pages, range, control);
+                    }
+                    pending.clear();
+                }
+                if pending.is_empty() {
+                    pending_base = total + from + index;
+                }
+                if starter {
+                    stable = pending.len();
+                }
+                pending.push(ch);
+            }
             total += len;
+            if !options.normalize_unicode {
+                stable = pending.len();
+            }
+            if stable > 0 {
+                if let Some(range) = search.scan(&pending[..stable], pending_base, control)? {
+                    return page_match(&pages, range, control);
+                }
+                pending.drain(..stable);
+                pending_base += stable;
+            }
         }
+        check_cancelled(control)?;
         if total == 0 {
             return Err(Error::no_text_layer("Document has no text layer"));
         }
-        let Some((start, end)) = find_mapped(&full_text, needle, offset, options, control)? else {
-            return Ok(None);
-        };
-        let &(start_page, start_base, _) = page_ranges
-            .iter()
-            .find(|&&(_, s, e)| start >= s && start < e)
-            .ok_or_else(|| Error::format("Search match start outside page ranges"))?;
-        let last_byte = end.saturating_sub(1);
-        let &(end_page, end_base, _) = page_ranges
-            .iter()
-            .find(|&&(_, s, e)| last_byte >= s && last_byte < e)
-            .ok_or_else(|| Error::format("Search match end outside page ranges"))?;
-        Ok(Some(SearchMatch {
-            start,
-            end,
-            start_page,
-            start_offset: start - start_base,
-            end_page,
-            end_offset: end - end_base,
-        }))
+        if offset > total {
+            return Err(Error::argument("Invalid text search"));
+        }
+        if let Some(range) = search.scan(&pending, pending_base, control)? {
+            return page_match(&pages, range, control);
+        }
+        Ok(None)
     }
 
     /// Collect all non-overlapping matches starting from `from`.
@@ -961,6 +996,103 @@ pub trait FixedDocument {
         }
         Ok(matches)
     }
+}
+
+/// Keep only projected character starts in the active KMP prefix, so a
+/// cross-page match can be mapped back without retaining all preceding text.
+struct PageSearch {
+    matcher: KmpMatcher,
+    options: SearchOptions,
+    pattern_len: usize,
+    projected: usize,
+    state: usize,
+    starts: std::collections::VecDeque<(usize, usize)>,
+}
+
+impl PageSearch {
+    fn new(query: &str, options: SearchOptions, control: Option<&Control<'_>>) -> Result<Self> {
+        check_cancelled(control)?;
+        if query.len() > Limits::MAX_QUERY {
+            return Err(Error::limit("Search query exceeds 1 MiB"));
+        }
+        let pattern = MappedText::build(query, 0, options).projected;
+        Ok(Self {
+            matcher: KmpMatcher::new(pattern.as_bytes(), control)?,
+            options,
+            pattern_len: pattern.len(),
+            projected: 0,
+            state: 0,
+            starts: std::collections::VecDeque::new(),
+        })
+    }
+
+    fn scan(
+        &mut self,
+        text: &str,
+        base: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<(usize, usize)>> {
+        if text.is_empty() {
+            return Ok(None);
+        }
+        check_cancelled(control)?;
+        let block = MappedText::build(text, base, self.options);
+        let found =
+            self.matcher
+                .scan_from(block.projected.as_bytes(), 0, &mut self.state, control)?;
+        let end = found.unwrap_or(block.projected.len());
+        let next = self
+            .projected
+            .checked_add(end)
+            .ok_or_else(|| Error::limit("Projected text offsets overflow"))?;
+        let keep = next - self.state;
+        while self.starts.front().is_some_and(|&(at, _)| at < keep) {
+            self.starts.pop_front();
+        }
+        let until = block.char_map.partition_point(|&(at, _, _)| at < end);
+        let begin = block
+            .char_map
+            .partition_point(|&(at, _, _)| at < keep.saturating_sub(self.projected));
+        self.starts.extend(
+            block.char_map[begin..until]
+                .iter()
+                .map(|&(at, start, _)| (self.projected + at, start)),
+        );
+        self.projected = next;
+        if found.is_some() {
+            let start = self
+                .starts
+                .front()
+                .filter(|&&(at, _)| at == next - self.pattern_len)
+                .ok_or_else(|| Error::format("Missing projected match start"))?
+                .1;
+            return Ok(Some((start, block.char_map[until - 1].2)));
+        }
+        Ok(None)
+    }
+}
+
+fn page_match(
+    pages: &[(usize, usize, usize)],
+    (start, end): (usize, usize),
+    control: Option<&Control<'_>>,
+) -> Result<Option<SearchMatch>> {
+    check_cancelled(control)?;
+    let locate = |byte: usize| {
+        pages
+            .get(pages.partition_point(|&(_, _, stop)| stop <= byte))
+            .ok_or_else(|| Error::format("Search match outside page ranges"))
+    };
+    let &(start_page, start_base, _) = locate(start)?;
+    let &(end_page, end_base, _) = locate(end - 1)?;
+    Ok(Some(SearchMatch {
+        start,
+        end,
+        start_page,
+        start_offset: start - start_base,
+        end_page,
+        end_offset: end - end_base,
+    }))
 }
 
 fn validate_page_id(id: &str) -> Result<()> {

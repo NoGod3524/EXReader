@@ -9,6 +9,7 @@ use exreader_core::error::{Control, Error, Format, Limits, Result, check_cancell
 use exreader_core::fixed::{AnchorMatch, AnchorState};
 use exreader_core::source::ByteSource;
 use exreader_core::text::{KmpMatcher, decode_text, is_utf8_boundary};
+use std::sync::Arc;
 
 /// Maximum decoded paragraph budget for streaming TXT scans (64 KiB).
 pub const MAX_TXT_PARAGRAPH_BYTES: usize = 65_536;
@@ -59,9 +60,23 @@ pub struct TxtCheckpoint {
     pub pending_cr: bool,
 }
 
+enum CursorSource<'a> {
+    Borrowed(&'a dyn ByteSource),
+    Shared(Arc<dyn ByteSource>),
+}
+impl CursorSource<'_> {
+    fn as_source(&self) -> &dyn ByteSource {
+        match self {
+            Self::Borrowed(s) => *s,
+            Self::Shared(s) => s.as_ref(),
+        }
+    }
+}
+
 /// Bounded streaming TXT paragraph cursor (`exr_txt_cursor`).
 pub struct TxtCursor<'a> {
-    source: &'a dyn ByteSource,
+    source: CursorSource<'a>,
+    peak: usize,
     encoding: TxtEncoding,
     pos: u64,
     buf: Vec<u8>,
@@ -75,11 +90,40 @@ pub struct TxtCursor<'a> {
 impl<'a> TxtCursor<'a> {
     /// Open a streaming TXT cursor over an immutable seekable [`ByteSource`].
     pub fn new(source: &'a dyn ByteSource) -> Result<Self> {
-        let size = source.size();
+        Self::open(CursorSource::Borrowed(source), None)
+    }
+
+    /// Retain a seekable source for the lifetime of the cursor. The probe
+    /// and subsequent short reads obey the same cancellation policy.
+    pub fn from_shared(
+        source: Arc<dyn ByteSource>,
+        control: Option<&Control<'_>>,
+    ) -> Result<TxtCursor<'static>> {
+        TxtCursor::open(CursorSource::Shared(source), control)
+    }
+
+    /// Capacity of the retained input buffer.
+    pub fn buffered_bytes(&self) -> usize {
+        self.buf.capacity()
+    }
+
+    /// High-water mark of input and decoded line buffers, including trimming.
+    pub fn peak_bytes(&self) -> usize {
+        self.peak
+    }
+
+    fn open(source: CursorSource<'a>, control: Option<&Control<'_>>) -> Result<Self> {
+        check_cancelled(control)?;
+        let size = source.as_source().size();
         let probe_len = size.min(3) as usize;
         let mut prefix = [0u8; 3];
         if probe_len > 0 {
-            exreader_core::source::read_exact_at(source, 0, &mut prefix[..probe_len], None)?;
+            exreader_core::source::read_exact_at(
+                source.as_source(),
+                0,
+                &mut prefix[..probe_len],
+                control,
+            )?;
         }
         let (encoding, start) = if probe_len >= 2 && prefix[0] == 0xff && prefix[1] == 0xfe {
             (TxtEncoding::Utf16Le, 2)
@@ -92,6 +136,7 @@ impl<'a> TxtCursor<'a> {
         };
         Ok(Self {
             source,
+            peak: 0,
             encoding,
             pos: start,
             buf: Vec::new(),
@@ -119,7 +164,7 @@ impl<'a> TxtCursor<'a> {
 
     /// Restore a previously captured checkpoint for the same source.
     pub fn restore(&mut self, cp: TxtCheckpoint) -> Result<()> {
-        if cp.source_offset > self.source.size() || cp.encoding != self.encoding {
+        if cp.source_offset > self.source.as_source().size() || cp.encoding != self.encoding {
             return Err(Error::argument("Invalid TXT checkpoint"));
         }
         self.pos = cp.source_offset;
@@ -134,13 +179,18 @@ impl<'a> TxtCursor<'a> {
 
     fn next_byte(&mut self, control: Option<&Control<'_>>) -> Result<Option<u8>> {
         if self.buf_pos == self.buf.len() {
-            if self.pos >= self.source.size() {
+            if self.pos >= self.source.as_source().size() {
                 return Ok(None);
             }
             check_cancelled(control)?;
-            let want = (self.source.size() - self.pos).min(4096) as usize;
+            let want = (self.source.as_source().size() - self.pos).min(4096) as usize;
             self.buf.resize(want, 0);
-            exreader_core::source::read_exact_at(self.source, self.pos, &mut self.buf, control)?;
+            exreader_core::source::read_exact_at(
+                self.source.as_source(),
+                self.pos,
+                &mut self.buf,
+                control,
+            )?;
             self.pos += want as u64;
             self.buf_pos = 0;
         }
@@ -222,6 +272,7 @@ impl<'a> TxtCursor<'a> {
         &mut self,
         control: Option<&Control<'_>>,
     ) -> Result<Option<(u64, String)>> {
+        check_cancelled(control)?;
         if self.failed {
             return Err(Error::argument("TXT cursor already failed"));
         }
@@ -246,7 +297,11 @@ impl<'a> TxtCursor<'a> {
                 }
                 let at = if self.extent > 0 { self.extent + 1 } else { 0 };
                 self.extent = at + trimmed.len() as u64;
-                return Ok(Some((at, trimmed.to_owned())));
+                let text = trimmed.to_owned();
+                self.peak = self
+                    .peak
+                    .max(self.buf.capacity() + line.capacity() + text.capacity());
+                return Ok(Some((at, text)));
             };
             if ch == '\n' && self.pending_cr {
                 self.pending_cr = false;
@@ -258,8 +313,13 @@ impl<'a> TxtCursor<'a> {
                 if !trimmed.is_empty() {
                     let at = if self.extent > 0 { self.extent + 1 } else { 0 };
                     self.extent = at + trimmed.len() as u64;
-                    return Ok(Some((at, trimmed.to_owned())));
+                    let text = trimmed.to_owned();
+                    self.peak = self
+                        .peak
+                        .max(self.buf.capacity() + line.capacity() + text.capacity());
+                    return Ok(Some((at, text)));
                 }
+                self.peak = self.peak.max(self.buf.capacity() + line.capacity());
                 line.clear();
             } else {
                 if ch.len_utf8() > MAX_TXT_PARAGRAPH_BYTES.saturating_sub(line.len()) {
@@ -432,7 +492,7 @@ pub fn txt_anchor_resolve_source(
 ) -> Result<AnchorMatch> {
     anchor.validate()?;
     check_cancelled(control)?;
-    let Some(exact) = anchor.exact.as_deref() else {
+    let Some(_) = anchor.exact.as_deref() else {
         return Ok(AnchorMatch {
             state: AnchorState::Legacy,
             range: None,
@@ -444,25 +504,54 @@ pub fn txt_anchor_resolve_source(
             range: None,
         });
     }
+    resolve_stream_anchor(
+        anchor,
+        |sink| {
+            scan_txt_source(
+                source,
+                |offset, text| {
+                    if offset > 0 {
+                        sink("\n")?;
+                    }
+                    sink(text)
+                },
+                control,
+            )
+            .map(|_| ())
+        },
+        control,
+    )
+}
+
+/// Resolve an anchor over normalized text chunks. The caller handles chapter
+/// scope and supplies all text, including separators, in projection order.
+pub fn resolve_stream_anchor(
+    anchor: &Anchor,
+    read: impl FnOnce(&mut dyn FnMut(&str) -> Result<()>) -> Result<()>,
+    control: Option<&Control<'_>>,
+) -> Result<AnchorMatch> {
+    anchor.validate()?;
+    check_cancelled(control)?;
+    let Some(exact) = anchor.exact.as_deref() else {
+        return Ok(AnchorMatch {
+            state: AnchorState::Legacy,
+            range: None,
+        });
+    };
     let prefix = anchor.prefix.as_deref().unwrap_or("");
     let suffix = anchor.suffix.as_deref().unwrap_or("");
     let mut state = StreamAnchorState::new(prefix, exact, suffix, control)?;
     if exact.is_empty() && prefix.is_empty() && !suffix.is_empty() {
         state.candidate(0, 1);
     }
-    let extent = scan_txt_source(
-        source,
-        |offset, text| {
-            if offset > 0 {
-                state.feed_byte(b'\n', offset - 1);
-            }
-            for (i, &b) in text.as_bytes().iter().enumerate() {
-                state.feed_byte(b, offset + i as u64);
-            }
-            Ok(())
-        },
-        control,
-    )?;
+    let mut extent = 0u64;
+    read(&mut |text| {
+        for &b in text.as_bytes() {
+            state.feed_byte(b, extent);
+            extent += 1;
+        }
+        Ok(())
+    })?;
     if exact.is_empty() && prefix.is_empty() && suffix.is_empty() {
         if extent == 0 {
             state.candidate(0, 2);

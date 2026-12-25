@@ -3,10 +3,15 @@
 //! Pure-Rust PDF reader, renderer, positioned text extractor, metadata, outlines,
 //! and link annotation inspection for EXReader.
 
+// Keep the workspace guide executable without requiring it in published crates.
+#![cfg_attr(doctest, doc = include_str!("../../../docs/pdf.md"))]
+
 pub mod annotations_edit;
 pub(crate) mod edit;
 pub mod encoding;
+mod font;
 pub(crate) mod form_calc;
+pub use font::PdfFallbackFont;
 pub mod forms;
 pub mod inspect;
 pub mod labels;
@@ -16,11 +21,14 @@ pub mod navigation;
 pub mod ocg;
 pub mod render;
 pub mod signatures;
+pub mod source;
+pub use source::{PdfSourceDocument, PdfSourceOptions};
 pub mod text;
+mod validate;
 pub mod xfa;
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use exreader_core::bitmap::Bitmap;
 use exreader_core::error::{
@@ -30,7 +38,7 @@ use exreader_core::fixed::{
     FixedDocument, FixedPage, FixedText, McidRef, NavigationItem, PageAnnotation, RenderOptions,
     TileRect,
 };
-use exreader_core::source::{ByteSource, read_all_limited, read_file_limited};
+use exreader_core::source::{ByteSource, read_file_limited};
 use exreader_core::text::MetadataEntry;
 use exreader_core::viewport::PageGeometry;
 use hayro::hayro_interpret::InterpreterSettings;
@@ -156,7 +164,7 @@ impl PdfSecurityInfo {
 /// Options for opening a PDF document (`exr_fixed_open_options`).
 #[derive(Clone, Default)]
 pub struct PdfOpenOptions {
-    /// Optional UTF-8/byte password for encrypted PDFs.
+    /// Optional password for encrypted PDFs, supplied as a Rust string.
     pub password: Option<String>,
     /// Optional interpreter settings override (font/CMap resolvers).
     pub interpreter_settings: Option<InterpreterSettings>,
@@ -170,9 +178,11 @@ pub struct PdfDocument {
     security: PdfSecurityInfo,
     raw_info: Vec<(Vec<u8>, Vec<u8>)>,
     interpreter_settings: InterpreterSettings,
-    raw_bytes: Vec<u8>,
+    raw_bytes: Arc<Vec<u8>>,
     decrypted_bytes: Option<Vec<u8>>,
     ocg: Mutex<OcgCache>,
+    work: Vec<OnceLock<validate::ContentWork>>,
+    semantic: OnceLock<Pdf>,
 }
 
 #[derive(Default)]
@@ -181,6 +191,8 @@ struct OcgCache {
     error: Option<Error>,
     snapshot: Option<ocg::OcgSnapshot>,
     view: ocg::OcgViewState,
+    overlay: Option<Arc<Pdf>>,
+    revision: u64,
 }
 
 impl std::fmt::Debug for PdfDocument {
@@ -212,14 +224,16 @@ impl PdfDocument {
     }
 
     /// Open a PDF from an immutable random-access [`ByteSource`].
-    pub fn open_source(
-        source: &dyn ByteSource,
+    ///
+    /// The returned reader borrows the source for the entire session. To retain
+    /// an owned source and configure chunk sizes use [`PdfSourceDocument::open`].
+    pub fn open_source<'a>(
+        source: &'a dyn ByteSource,
         title: impl Into<String>,
         options: &PdfOpenOptions,
         control: Option<&Control<'_>>,
-    ) -> Result<Self> {
-        let bytes = read_all_limited(source, Limits::MAX_INPUT, control)?;
-        Self::open_bytes_with_title(bytes, title.into(), options, control)
+    ) -> Result<PdfSourceDocument<'a>> {
+        PdfSourceDocument::borrowed(source, title, options, PdfSourceOptions::default(), control)
     }
 
     /// Open a PDF from an in-memory byte slice (copied into shared ownership).
@@ -228,6 +242,10 @@ impl PdfDocument {
         options: &PdfOpenOptions,
         control: Option<&Control<'_>>,
     ) -> Result<Self> {
+        check_cancelled(control)?;
+        if data.len() as u64 > Limits::MAX_INPUT {
+            return Err(Error::limit("Input exceeds 128 MiB"));
+        }
         Self::open_bytes_with_title(data.to_vec(), String::new(), options, control)
     }
 
@@ -254,23 +272,22 @@ impl PdfDocument {
             return Err(Error::format("Invalid PDF header"));
         }
 
-        let trailer = inspect::inspect_trailer(&data);
-        let security =
-            trailer
-                .as_ref()
-                .map_or_else(PdfSecurityInfo::default, |t| PdfSecurityInfo {
-                    encrypted: t.encrypted,
-                    revision: t.revision,
-                    key_bits: t.key_bits,
-                    owner_authenticated: false,
-                    permissions: t.permissions,
-                    metadata_encrypted: t.metadata_encrypted,
-                });
-        let raw_info = trailer.map(|t| t.raw_info).unwrap_or_default();
-
+        let validate::Summary {
+            security,
+            mut raw_info,
+        } = validate::structure(&data, control)?;
+        check_cancelled(control)?;
         let password = options.password.as_deref().unwrap_or("");
-        let raw_bytes = data.clone();
-        let pdf = Pdf::new_with_password(data, password).map_err(|err| match err {
+        let normalized;
+        let password = if security.revision == 6 {
+            normalized = stringprep::saslprep(password)
+                .map_err(|_| Error::encoding("Invalid PDF password encoding"))?;
+            normalized.as_ref()
+        } else {
+            password
+        };
+        let raw_bytes = Arc::new(data);
+        let pdf = Pdf::new_with_password(raw_bytes.clone(), password).map_err(|err| match err {
             LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
                 Error::password("Missing or incorrect PDF password")
             }
@@ -310,25 +327,34 @@ impl PdfDocument {
         let mut security = security;
         let mut decrypted_bytes = None;
         if security.encrypted {
-            if let Ok(probe) = lopdf::Document::load_mem(&raw_bytes)
-                && probe.authenticate_owner_password(password).is_ok()
-            {
-                security.owner_authenticated = true;
+            if let Ok(probe) = lopdf::Document::load_mem(&raw_bytes) {
+                security.owner_authenticated = probe.authenticate_owner_password(password).is_ok();
+                if security.revision >= 5 && probe.is_encrypted() {
+                    lopdf::EncryptionState::decode(&probe, password.as_bytes())
+                        .map_err(|_| Error::format("Invalid PDF security data"))?;
+                }
             }
+            check_cancelled(control)?;
             let mut load_options = lopdf::LoadOptions::with_password(password);
             load_options.strict = false;
             if let Ok(mut loaded) = lopdf::Document::load_mem_with_options(&raw_bytes, load_options)
             {
                 let mut decrypted = Vec::new();
-                if loaded.save_to(&mut decrypted).is_ok() {
+                if loaded.save_to(&mut decrypted).is_ok()
+                    && let Ok(mut snapshot) = edit::EditDocument::open_unencrypted(&decrypted)
+                {
+                    raw_info = validate::info(&mut snapshot);
                     decrypted_bytes = Some(decrypted);
                 }
             }
         }
 
+        check_cancelled(control)?;
         Ok(Self {
             title,
             pdf,
+            work: (0..pages.len()).map(|_| OnceLock::new()).collect(),
+            semantic: OnceLock::new(),
             pages,
             security,
             raw_info,
@@ -466,7 +492,10 @@ impl PdfDocument {
             .ocg
             .lock()
             .map_err(|_| Error::format("PDF OCG state lock poisoned"))?;
-        cache.view.set_visibility(object_number, visible)
+        cache.view.set_visibility(object_number, visible)?;
+        cache.overlay = None;
+        cache.revision = cache.revision.wrapping_add(1);
+        Ok(())
     }
 
     /// Return the current view visibility for one indirect optional-content group.
@@ -555,15 +584,33 @@ impl PdfDocument {
         options: &RenderOptions,
         control: Option<&Control<'_>>,
     ) -> Option<Result<Bitmap>> {
-        let view = self.loaded_ocg_view()?;
-        if view.is_empty() || view.matches_initial() {
-            return None;
-        }
+        let (view, revision, existing) = {
+            let cache = self.ocg.lock().ok()?;
+            if cache.view.is_empty() || cache.view.matches_initial() {
+                return None;
+            }
+            (cache.view.clone(), cache.revision, cache.overlay.clone())
+        };
         let source = self.ocg_source_bytes()?;
         Some((|| {
-            let copy = ocg::build_view_pdf(source, &view, control)?;
-            let overlay = Pdf::new_with_password(copy, "")
-                .map_err(|_| Error::format("Failed to reopen OCG view revision"))?;
+            check_cancelled(control)?;
+            let overlay = if let Some(pdf) = existing {
+                pdf
+            } else {
+                let copy = ocg::build_view_pdf(source, &view, control)?;
+                let pdf = Arc::new(
+                    Pdf::new(copy)
+                        .map_err(|_| Error::format("Failed to reopen OCG view revision"))?,
+                );
+                let mut cache = self
+                    .ocg
+                    .lock()
+                    .map_err(|_| Error::format("PDF view lock poisoned"))?;
+                if cache.revision == revision {
+                    cache.overlay = Some(pdf.clone());
+                }
+                pdf
+            };
             let raw_page = overlay
                 .pages()
                 .get(page)
@@ -573,7 +620,7 @@ impl PdfDocument {
                 .get(page)
                 .ok_or_else(|| Error::argument("PDF page is out of range"))?
                 .geometry;
-            render::render_page_or_tile(
+            render::render_cached(
                 raw_page,
                 &geometry,
                 scale,
@@ -581,6 +628,7 @@ impl PdfDocument {
                 options,
                 &self.interpreter_settings,
                 control,
+                self.work.get(page),
             )
         })())
     }
@@ -621,7 +669,7 @@ impl FixedDocument for PdfDocument {
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        render::render_page_or_tile(
+        render::render_cached(
             raw_page,
             &self.pages[page].geometry,
             scale,
@@ -629,6 +677,7 @@ impl FixedDocument for PdfDocument {
             options,
             &self.interpreter_settings,
             control,
+            self.work.get(page),
         )
     }
 
@@ -648,7 +697,7 @@ impl FixedDocument for PdfDocument {
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        render::render_page_or_tile(
+        render::render_cached(
             raw_page,
             &self.pages[page].geometry,
             scale,
@@ -656,6 +705,7 @@ impl FixedDocument for PdfDocument {
             options,
             &self.interpreter_settings,
             control,
+            self.work.get(page),
         )
     }
 
@@ -665,6 +715,20 @@ impl FixedDocument for PdfDocument {
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
+        validate::checked_work(raw_page, self.work.get(page), control)?;
+        let raw_page = if self.has_optional_content_groups() {
+            if self.semantic.get().is_none() {
+                let data = ocg::semantic_pdf(self.document_bytes()?, control)?;
+                let pdf = Pdf::new(data).map_err(|_| Error::format("Invalid PDF semantic view"))?;
+                self.semantic.get_or_init(|| pdf);
+            }
+            self.semantic
+                .get()
+                .and_then(|pdf| pdf.pages().get(page))
+                .ok_or_else(|| Error::format("Missing PDF semantic page"))?
+        } else {
+            raw_page
+        };
         text::extract_page_text(raw_page, &self.interpreter_settings, control)
     }
 
@@ -677,12 +741,23 @@ impl FixedDocument for PdfDocument {
         page: usize,
         control: Option<&Control<'_>>,
     ) -> Result<Vec<PageAnnotation>> {
+        let index = navigation::build_page_index(self.pdf.pages());
+        self.annotations_with_index(page, &index, control)
+    }
+}
+
+impl PdfDocument {
+    fn annotations_with_index(
+        &self,
+        page: usize,
+        index: &std::collections::HashMap<hayro_syntax::object::ObjectIdentifier, usize>,
+        control: Option<&Control<'_>>,
+    ) -> Result<Vec<PageAnnotation>> {
         let raw_page = self
             .pdf
             .pages()
             .get(page)
             .ok_or_else(|| Error::argument("PDF page is out of range"))?;
-        let index = navigation::build_page_index(self.pdf.pages());
         self.ensure_ocg(false, control)?;
         let view = self.loaded_ocg_view().filter(|view| !view.is_empty());
         let xref = self.pdf.xref();
@@ -692,7 +767,7 @@ impl FixedDocument for PdfDocument {
                 None => Ok(true),
             }
         };
-        navigation::read_page_annotations_filtered(raw_page, xref, &index, control, Some(&filter))
+        navigation::read_page_annotations_filtered(raw_page, xref, index, control, Some(&filter))
     }
 }
 

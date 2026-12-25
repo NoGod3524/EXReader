@@ -175,7 +175,7 @@ impl PdfFormChange {
 /// An owned font payload used to draw Unicode form appearances as outlines.
 #[derive(Debug, Clone)]
 pub struct PdfFormFont {
-    data: Arc<[u8]>,
+    pub(crate) data: Arc<[u8]>,
     face_index: u32,
 }
 
@@ -199,7 +199,7 @@ impl PdfFormFont {
         self.face_index
     }
 
-    fn font_ref(&self) -> Result<SkrifaFontRef<'_>> {
+    pub(crate) fn font_ref(&self) -> Result<SkrifaFontRef<'_>> {
         SkrifaFontRef::from_index(&self.data, self.face_index)
             .map_err(|_| Error::new(exreader_core::error::Status::Font, "Invalid form font"))
     }

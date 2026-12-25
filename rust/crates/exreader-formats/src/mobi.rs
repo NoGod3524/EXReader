@@ -229,7 +229,7 @@ pub fn parse_mobi(data: &[u8]) -> Result<Document> {
     Ok(doc)
 }
 
-fn mobi_header_size(h: &[u8]) -> Option<usize> {
+pub(crate) fn mobi_header_size(h: &[u8]) -> Option<usize> {
     if h.len() < 132 || &h[16..20] != b"MOBI" || be16(h, 12) != 0 {
         return None;
     }
@@ -237,15 +237,15 @@ fn mobi_header_size(h: &[u8]) -> Option<usize> {
     (size >= 116 && size <= h.len() - 16).then_some(size)
 }
 
-struct MobiMeta<'a> {
-    boundary: u32,
-    cover: u32,
-    has_cover: bool,
-    title: Option<&'a [u8]>,
-    metadata: Vec<MetadataEntry>,
+pub(crate) struct MobiMeta<'a> {
+    pub(crate) boundary: u32,
+    pub(crate) cover: u32,
+    pub(crate) has_cover: bool,
+    pub(crate) title: Option<&'a [u8]>,
+    pub(crate) metadata: Vec<MetadataEntry>,
 }
 
-fn parse_mobi_metadata(h: &[u8], header_size: usize) -> Result<MobiMeta<'_>> {
+pub(crate) fn parse_mobi_metadata(h: &[u8], header_size: usize) -> Result<MobiMeta<'_>> {
     let offset = header_size + 16;
     let title_off = be32(h, 84) as usize;
     let mut title_len = be32(h, 88) as usize;
@@ -358,7 +358,7 @@ fn parse_mobi_metadata(h: &[u8], header_size: usize) -> Result<MobiMeta<'_>> {
     Ok(meta)
 }
 
-fn decode_mobi_title(raw: &[u8], encoding: u32) -> Result<String> {
+pub(crate) fn decode_mobi_title(raw: &[u8], encoding: u32) -> Result<String> {
     let title = match encoding {
         1252 => raw.iter().map(|&b| windows1252(b)).collect::<String>(),
         65_001 => std::str::from_utf8(raw)
@@ -377,7 +377,7 @@ fn decode_mobi_title(raw: &[u8], encoding: u32) -> Result<String> {
     Ok(title)
 }
 
-fn strip_trailer(mut record: &[u8], flags: u32) -> Result<&[u8]> {
+pub(crate) fn strip_trailer(mut record: &[u8], flags: u32) -> Result<&[u8]> {
     let mut entries = flags >> 1;
     while entries != 0 {
         if (entries & 1) != 0 {

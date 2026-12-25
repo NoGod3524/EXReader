@@ -975,3 +975,22 @@ pub(crate) fn build_view_pdf(
     }
     writer.finish(&doc, None, None, control)
 }
+
+/// Extract all semantic text independently of initial or interactive visibility.
+pub(crate) fn semantic_pdf(data: &[u8], control: Option<&Control<'_>>) -> Result<Vec<u8>> {
+    check_cancelled(control)?;
+    let mut doc = EditDocument::open_unencrypted(data)?;
+    let (id, generation) = doc
+        .catalog_raw()
+        .and_then(EditDocument::reference_id)
+        .ok_or_else(|| Error::format("Missing PDF Root"))?;
+    let catalog = doc
+        .catalog()?
+        .into_dict()
+        .ok_or_else(|| Error::format("Invalid PDF catalog"))?;
+    let mut body = Vec::new();
+    write_dict(&mut body, &catalog, doc.input(), &[b"OCProperties"]);
+    let mut writer = RevisionWriter::new(&doc);
+    writer.append_object(id, generation, &body)?;
+    writer.finish(&doc, None, None, control)
+}

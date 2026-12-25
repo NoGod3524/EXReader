@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
+use exreader_core::error::{Control, Error, Limits, Result, Stage, check_cancelled, poll_control};
 use exreader_core::source::read_file_limited;
 use exreader_core::text::Direction;
 use harfrust::{ShaperData, ShaperInstance, UnicodeBuffer};
@@ -18,11 +18,22 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef as SkrifaFontRef, GlyphId, MetadataProvider, Tag};
-use swash::scale::{ScaleContext, StrikeWith};
+mod linebreak;
+mod strikes;
+use icu_segmenter::GraphemeClusterSegmenter;
 use unicode_bidi::{BidiInfo, Level};
-use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_normalization::UnicodeNormalization;
-use unicode_segmentation::UnicodeSegmentation;
+fn grapheme_indices(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut start = 0;
+    GraphemeClusterSegmenter::new()
+        .segment_str(text)
+        .skip(1)
+        .map(move |end| {
+            let range = (start, &text[start..end]);
+            start = end;
+            range
+        })
+}
 
 use crate::graphics::PathSegment;
 use exreader_core::bitmap::Bitmap;
@@ -140,6 +151,7 @@ pub struct BidiAnalysis {
 impl BidiAnalysis {
     /// Analyze UTF-8 text using Unicode Bidirectional Algorithm (UAX #9).
     pub fn analyze(text: &str, direction: Direction) -> Result<Self> {
+        use unicode_bidi::BidiClass::{B, FSI, LRI, PDI, RLI, S, WS};
         let scalar_count = text.chars().count();
         if scalar_count > Limits::MAX_ITEMS {
             return Err(Error::limit("BiDi input exceeds 4M scalars"));
@@ -152,7 +164,7 @@ impl BidiAnalysis {
         let info = BidiInfo::new(text, default_level);
         let mut scalars = Vec::with_capacity(scalar_count);
         let mut base_levels = Vec::with_capacity(scalar_count);
-        let mut byte_idx = 0usize;
+        let mut paragraph = 0usize;
         for (start, ch) in text.char_indices() {
             let cp = ch as u32;
             let level = if is_bidi_x9_control(cp) {
@@ -164,10 +176,16 @@ impl BidiAnalysis {
                         .map_or(0, unicode_bidi::Level::number),
                 )
             };
+            while info
+                .paragraphs
+                .get(paragraph)
+                .is_some_and(|p| start >= p.range.end)
+            {
+                paragraph += 1;
+            }
             let para_level = info
                 .paragraphs
-                .iter()
-                .find(|p| start >= p.range.start && start < p.range.end)
+                .get(paragraph)
                 .map_or(0, |p| u32::from(p.level.number()));
             scalars.push(BidiScalar {
                 start,
@@ -176,9 +194,23 @@ impl BidiAnalysis {
                 level,
             });
             base_levels.push(para_level);
-            byte_idx = start + ch.len_utf8();
         }
-        let _ = byte_idx;
+
+        // UAX #9 L1 resets whitespace at paragraph and segment boundaries.
+        let mut trailing = true;
+        for (scalar, &base) in scalars.iter_mut().zip(&base_levels).rev() {
+            if scalar.level == u32::MAX {
+                continue;
+            }
+            match unicode_bidi::bidi_class(char::from_u32(scalar.codepoint).unwrap_or_default()) {
+                B | S => {
+                    trailing = true;
+                    scalar.level = base;
+                }
+                WS | LRI | RLI | FSI | PDI if trailing => scalar.level = base,
+                _ => trailing = false,
+            }
+        }
         Ok(Self {
             scalars,
             base_levels,
@@ -213,11 +245,34 @@ impl BidiAnalysis {
         if order.is_empty() {
             return Ok(order);
         }
+        // Apply L1 at the requested line boundary without modifying the paragraph.
+        let mut tail = end;
+        for &i in order.iter().rev() {
+            let ch = char::from_u32(self.scalars[i].codepoint).unwrap_or_default();
+            if !matches!(
+                unicode_bidi::bidi_class(ch),
+                unicode_bidi::BidiClass::WS
+                    | unicode_bidi::BidiClass::LRI
+                    | unicode_bidi::BidiClass::RLI
+                    | unicode_bidi::BidiClass::FSI
+                    | unicode_bidi::BidiClass::PDI
+            ) {
+                break;
+            }
+            tail = i;
+        }
+        let level = |idx: usize| {
+            if idx >= tail {
+                self.base_levels[idx]
+            } else {
+                self.scalars[idx].level
+            }
+        };
         // UAX #9 rule L2: reverse contiguous sequences from highest level down to lowest odd level.
         let mut max_level = 0u32;
         let mut min_odd = u32::MAX;
         for &idx in &order {
-            let lv = self.scalars[idx].level;
+            let lv = level(idx);
             if lv > max_level {
                 max_level = lv;
             }
@@ -232,9 +287,9 @@ impl BidiAnalysis {
         while lv >= min_odd {
             let mut i = 0usize;
             while i < order.len() {
-                if self.scalars[order[i]].level >= lv {
+                if level(order[i]) >= lv {
                     let start = i;
-                    while i < order.len() && self.scalars[order[i]].level >= lv {
+                    while i < order.len() && level(order[i]) >= lv {
                         i += 1;
                     }
                     order[start..i].reverse();
@@ -252,83 +307,20 @@ impl BidiAnalysis {
 }
 
 fn is_bidi_x9_control(cp: u32) -> bool {
-    matches!(
-        cp,
-        0x202a..=0x202e | 0x200e | 0x200f | 0x061c | 0x2066..=0x2069
-    )
+    use unicode_bidi::BidiClass::{BN, LRE, LRO, PDF, RLE, RLO};
+    char::from_u32(cp).is_some_and(|c| {
+        matches!(
+            unicode_bidi::bidi_class(c),
+            LRE | RLE | LRO | RLO | PDF | BN
+        )
+    })
 }
 
 /// Return the Unicode `Bidi_Mirroring_Glyph` for `codepoint` (`exr_bidi_mirror`).
 pub fn bidi_mirror(codepoint: u32) -> u32 {
-    match codepoint {
-        0x0028 => 0x0029,
-        0x0029 => 0x0028,
-        0x003c => 0x003e,
-        0x003e => 0x003c,
-        0x005b => 0x005d,
-        0x005d => 0x005b,
-        0x007b => 0x007d,
-        0x007d => 0x007b,
-        0x00ab => 0x00bb,
-        0x00bb => 0x00ab,
-        0x2039 => 0x203a,
-        0x203a => 0x2039,
-        0x2045 => 0x2046,
-        0x2046 => 0x2045,
-        0x207d => 0x207e,
-        0x207e => 0x207d,
-        0x208d => 0x208e,
-        0x208e => 0x208d,
-        0x2208 => 0x220b,
-        0x220b => 0x2208,
-        0x2264 => 0x2265,
-        0x2265 => 0x2264,
-        0x226a => 0x226b,
-        0x226b => 0x226a,
-        0x2282 => 0x2283,
-        0x2283 => 0x2282,
-        0x2286 => 0x2287,
-        0x2287 => 0x2286,
-        0x27e6 => 0x27e7,
-        0x27e7 => 0x27e6,
-        0x27e8 => 0x27e9,
-        0x27e9 => 0x27e8,
-        0x27ea => 0x27eb,
-        0x27eb => 0x27ea,
-        0x2983 => 0x2984,
-        0x2984 => 0x2983,
-        0x3008 => 0x3009,
-        0x3009 => 0x3008,
-        0x300a => 0x300b,
-        0x300b => 0x300a,
-        0x300c => 0x300d,
-        0x300d => 0x300c,
-        0x300e => 0x300f,
-        0x300f => 0x300e,
-        0x3010 => 0x3011,
-        0x3011 => 0x3010,
-        0x3014 => 0x3015,
-        0x3015 => 0x3014,
-        0x3016 => 0x3017,
-        0x3017 => 0x3016,
-        0x3018 => 0x3019,
-        0x3019 => 0x3018,
-        0x301a => 0x301b,
-        0x301b => 0x301a,
-        0xff08 => 0xff09,
-        0xff09 => 0xff08,
-        0xff1c => 0xff1e,
-        0xff1e => 0xff1c,
-        0xff3b => 0xff3d,
-        0xff3d => 0xff3b,
-        0xff5b => 0xff5d,
-        0xff5d => 0xff5b,
-        0xff5f => 0xff60,
-        0xff60 => 0xff5f,
-        0xff62 => 0xff63,
-        0xff63 => 0xff62,
-        other => other,
-    }
+    char::from_u32(codepoint)
+        .and_then(unicode_bidi_mirroring::get_mirrored)
+        .map_or(codepoint, u32::from)
 }
 
 /// Analyze UTF-8 text for UAX #29 grapheme boundaries and UAX #14 line breaks (`exr_text_analyze`).
@@ -340,67 +332,21 @@ pub fn text_analyze(text: &str) -> Result<Vec<u8>> {
     }
     let mut out = vec![0u8; text.len() + 1];
     out[0] |= BOUNDARY_GRAPHEME;
-    for (idx, _) in text.grapheme_indices(true) {
+    for idx in GraphemeClusterSegmenter::new().segment_str(text) {
         out[idx] |= BOUNDARY_GRAPHEME;
     }
     out[text.len()] |= BOUNDARY_GRAPHEME | BOUNDARY_LINE | BOUNDARY_MANDATORY;
 
-    for (idx, opp) in linebreaks(text) {
-        if idx < out.len() && (out[idx] & BOUNDARY_GRAPHEME) != 0 {
-            out[idx] |= BOUNDARY_LINE;
-            if opp == BreakOpportunity::Mandatory {
-                out[idx] |= BOUNDARY_MANDATORY;
-            }
-        }
-    }
-    // Mark non-breaking glue characters so emergency wrapping respects them.
-    for (idx, ch) in text.char_indices() {
-        if matches!(
-            ch,
-            '\u{00a0}' | '\u{202f}' | '\u{2060}' | '\u{feff}' | '\u{200d}'
-        ) {
-            let end = idx + ch.len_utf8();
-            if idx < out.len() {
-                out[idx] |= BOUNDARY_GLUE;
-            }
-            if end < out.len() {
-                out[end] |= BOUNDARY_GLUE;
-            }
-        }
-    }
+    linebreak::mark(text, &mut out);
     Ok(out)
 }
 
 /// Return `true` if `ch` should remain upright under `text-orientation: mixed`.
 pub fn is_vertical_upright_default(ch: char) -> bool {
-    let cp = ch as u32;
+    use icu_properties::{CodePointMapData, props::VerticalOrientation as Orientation};
     matches!(
-        cp,
-        0x1100..=0x11ff
-            | 0x2010..=0x2016
-            | 0x2026
-            | 0x203b
-            | 0x2190..=0x21ff
-            | 0x2460..=0x24ff
-            | 0x25a0..=0x25ff
-            | 0x2600..=0x27bf
-            | 0x2e80..=0x3007
-            | 0x300c..=0x300f
-            | 0x3012..=0x3013
-            | 0x3020..=0x30ff
-            | 0x3100..=0x31ff
-            | 0x3200..=0x4dbf
-            | 0x4e00..=0x9fff
-            | 0xa960..=0xa97f
-            | 0xac00..=0xd7ff
-            | 0xf900..=0xfaff
-            | 0xfe10..=0xfe1f
-            | 0xfe30..=0xfe4f
-            | 0xfe50..=0xfe6f
-            | 0xff01..=0xff60
-            | 0xffe0..=0xffe6
-            | 0x1f000..=0x1fbff
-            | 0x20000..=0x3347f
+        CodePointMapData::<Orientation>::new().get(ch),
+        Orientation::Upright | Orientation::TransformedUpright
     )
 }
 
@@ -457,11 +403,15 @@ pub fn is_kinsoku_no_end(ch: char) -> bool {
 pub struct FontInput {
     /// Raw SFNT/TTC bytes.
     pub data: Arc<Vec<u8>>,
-    /// Zero-based face index within a TTC/OTC collection.
+    /// Low 16 bits select the collection face. High bits select a one-based named instance.
     pub face_index: u32,
 }
 
 impl FontInput {
+    pub(crate) fn collection_index(&self) -> u32 {
+        self.face_index & 0xffff
+    }
+
     /// Create a font input from owned bytes.
     pub fn from_vec(data: Vec<u8>, face_index: u32) -> Self {
         Self {
@@ -588,7 +538,7 @@ pub struct ShapeFeature {
 }
 
 /// Shaping configuration (`exr_shape_options`).
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ShapeOptions<'a> {
     /// Font size in pixels.
     pub font_size: f32,
@@ -608,6 +558,22 @@ pub struct ShapeOptions<'a> {
     pub context_after: u32,
     /// Optional cancellation/progress control.
     pub control: Option<&'a Control<'a>>,
+}
+
+impl Default for ShapeOptions<'_> {
+    fn default() -> Self {
+        Self {
+            font_size: 24.,
+            style_flags: 0,
+            direction: Direction::Auto,
+            script: 0,
+            language: 0,
+            features: &[],
+            context_before: 0,
+            context_after: 0,
+            control: None,
+        }
+    }
 }
 
 impl ShapeOptions<'_> {
@@ -758,6 +724,7 @@ pub struct FaceMetrics {
 struct FontFace {
     input: FontInput,
     glyph_only: bool,
+    valid_shaping_tables: bool,
     axes: Vec<FontAxis>,
     norm_coords: Vec<i16>,
     var_settings: Vec<(Tag, f32)>,
@@ -771,6 +738,7 @@ struct ShapeCacheKey {
     face_index: usize,
     text: String,
     font_size_bits: u32,
+    style_flags: u32,
     direction: u8,
     script: u32,
     language: u32,
@@ -781,6 +749,8 @@ struct ShapeCacheKey {
 
 #[derive(Default)]
 struct FontCaches {
+    glyph_cache: HashMap<crate::render::GlyphCacheKey, Arc<crate::render::Raster>>,
+    glyph_bytes: usize,
     stats: FontCacheStats,
     shape_cache: HashMap<ShapeCacheKey, Vec<ShapedGlyph>>,
 }
@@ -792,6 +762,9 @@ struct FontCaches {
 /// backed strictly by these faces.
 pub struct FontSet {
     faces: Vec<FontFace>,
+    ordered_base: usize,
+    automatic_tail: usize,
+    embedded_styles: Vec<(String, bool, bool)>,
     caches: Mutex<FontCaches>,
 }
 
@@ -833,14 +806,61 @@ impl FontSet {
     /// Clone this font set while appending additional embedded `@font-face` inputs
     /// (up to `MAX_FONT_FACES` / `MAX_MANAGED_FONT_BYTES`).
     pub fn with_extra_faces(&self, extras: &[FontInput]) -> Result<Self> {
-        let mut combined: Vec<FontInput> = extras.to_vec();
-        for f in &self.faces {
-            if combined.len() >= MAX_FONT_FACES {
-                break;
-            }
-            combined.push(f.input.clone());
+        let mut result = Self {
+            faces: self.faces.clone(),
+            ordered_base: self.ordered_base,
+            automatic_tail: self.automatic_tail,
+            embedded_styles: self.embedded_styles.clone(),
+            caches: Mutex::new(FontCaches::default()),
+        };
+        if extras.is_empty() {
+            return Ok(result);
         }
-        Self::create_inner(&combined, false, &[], MAX_MANAGED_FONT_BYTES)
+        let additional = Self::create_managed(extras)?;
+        let mut bytes = self
+            .faces
+            .iter()
+            .chain(&additional.faces)
+            .map(|f| f.input.data.len())
+            .sum::<usize>();
+        while result.faces.len() + extras.len() > MAX_FONT_FACES || bytes > MAX_MANAGED_FONT_BYTES {
+            if result.automatic_tail == 0 || !result.embedded_styles.is_empty() {
+                return Err(Error::limit(
+                    "Embedded fonts exceed the combined font limits",
+                ));
+            }
+            result.automatic_tail -= 1;
+            result.ordered_base -= 1;
+            bytes -= result
+                .faces
+                .pop()
+                .ok_or_else(|| Error::limit("No more automatic font faces"))?
+                .input
+                .data
+                .len();
+        }
+        result
+            .embedded_styles
+            .extend(additional.faces.iter().map(|face| {
+                (
+                    face.family.clone(),
+                    face.metrics.weight >= 600,
+                    face.metrics.is_italic,
+                )
+            }));
+        result.faces.extend(additional.faces);
+        Ok(result)
+    }
+
+    pub(crate) fn set_managed_order(&mut self, automatic_tail: usize) {
+        self.ordered_base = self.faces.len();
+        self.automatic_tail = automatic_tail.min(self.ordered_base);
+    }
+
+    pub(crate) fn set_embedded_styles(&mut self, styles: &[(String, bool, bool)]) {
+        if styles.len() <= self.faces.len().saturating_sub(self.ordered_base) {
+            self.embedded_styles = styles.to_vec();
+        }
     }
 
     fn create_inner(
@@ -849,7 +869,10 @@ impl FontSet {
         coords: &[FontCoordinate],
         byte_budget: usize,
     ) -> Result<Self> {
-        if inputs.is_empty() || inputs.len() > MAX_FONT_FACES {
+        if inputs.len() > MAX_FONT_FACES {
+            return Err(Error::limit("Font set exceeds 32 faces"));
+        }
+        if inputs.is_empty() {
             return Err(Error::argument("Font set requires 1..=32 faces"));
         }
         if coords.len() > MAX_FONT_COORDS {
@@ -857,11 +880,8 @@ impl FontSet {
         }
         let mut total_bytes = 0usize;
         for input in inputs {
-            if input.data.is_empty() {
-                return Err(Error::new(
-                    exreader_core::error::Status::Font,
-                    "Empty font bytes",
-                ));
+            if input.data.is_empty() || input.face_index > i32::MAX as u32 {
+                return Err(Error::argument("Empty font bytes or invalid face selector"));
             }
             if input.data.len() > byte_budget.saturating_sub(total_bytes) {
                 return Err(Error::limit("Font set exceeds byte budget"));
@@ -881,14 +901,28 @@ impl FontSet {
 
         let mut faces = Vec::with_capacity(inputs.len());
         for (idx, input) in inputs.iter().enumerate() {
-            let font_ref = SkrifaFontRef::from_index(input.data.as_slice(), input.face_index)
-                .map_err(|e| {
-                    Error::new(
-                        exreader_core::error::Status::Font,
-                        format!("Invalid font face {idx}: {e}"),
-                    )
-                })?;
-            let has_unicode_cmap = font_ref.charmap().mappings().next().is_some();
+            let font_ref =
+                SkrifaFontRef::from_index(input.data.as_slice(), input.collection_index())
+                    .map_err(|e| {
+                        Error::new(
+                            exreader_core::error::Status::Font,
+                            format!("Invalid font face {idx}: {e}"),
+                        )
+                    })?;
+            if font_ref.glyf().is_err()
+                && font_ref.cff().is_err()
+                && font_ref.cff2().is_err()
+                && (font_ref.cbdt().is_err() || font_ref.cblc().is_err())
+            {
+                return Err(Error::new(
+                    exreader_core::error::Status::Font,
+                    "Face has no supported outlines or CBDT strikes",
+                ));
+            }
+            let has_unicode_cmap = font_ref
+                .charmap()
+                .mappings()
+                .any(|(cp, gid)| char::from_u32(cp).is_some() && gid.to_u32() != 0);
             if !allow_glyph_only && !has_unicode_cmap {
                 return Err(Error::new(
                     exreader_core::error::Status::Font,
@@ -902,7 +936,23 @@ impl FontSet {
             let mut axes = Vec::with_capacity(raw_axes.len());
             let mut var_settings = Vec::new();
             let mut assigned = per_face[idx].clone();
-            for axis in raw_axes.iter() {
+            let named = (input.face_index >> 16) as usize;
+            let instance = if named == 0 {
+                Vec::new()
+            } else {
+                font_ref
+                    .named_instances()
+                    .get(named - 1)
+                    .ok_or_else(|| {
+                        Error::new(
+                            exreader_core::error::Status::Font,
+                            "Unknown named font instance",
+                        )
+                    })?
+                    .user_coords()
+                    .collect::<Vec<_>>()
+            };
+            for (axis_index, axis) in raw_axes.iter().enumerate() {
                 let tag_u32 = u32::from_be_bytes(axis.tag().into_bytes());
                 let min = f64::from(axis.min_value());
                 let init = f64::from(axis.default_value());
@@ -914,7 +964,7 @@ impl FontSet {
                     // Round to 16.16 fixed-point precision matching OpenType fvar.
                     (req * 65_536.0).round() / 65_536.0
                 } else {
-                    init
+                    instance.get(axis_index).copied().map_or(init, f64::from)
                 };
                 if (val - init).abs() > 1e-6 {
                     var_settings.push((axis.tag(), val as f32));
@@ -984,6 +1034,7 @@ impl FontSet {
             faces.push(FontFace {
                 input: input.clone(),
                 glyph_only: !has_unicode_cmap,
+                valid_shaping_tables: validate_layout_tables(&font_ref),
                 axes,
                 norm_coords,
                 var_settings,
@@ -994,6 +1045,9 @@ impl FontSet {
         }
         Ok(Self {
             faces,
+            ordered_base: 0,
+            automatic_tail: 0,
+            embedded_styles: Vec::new(),
             caches: Mutex::new(FontCaches::default()),
         })
     }
@@ -1048,10 +1102,10 @@ impl FontSet {
         let Some(ch) = char::from_u32(codepoint) else {
             return false;
         };
-        SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.face_index)
+        SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.collection_index())
             .ok()
             .and_then(|f| f.charmap().map(ch))
-            .is_some()
+            .is_some_and(|g| g.to_u32() != 0)
     }
 
     /// Resolve a Unicode scalar to `(font_index, glyph_id)` across the fallback list.
@@ -1062,7 +1116,7 @@ impl FontSet {
                 continue;
             }
             if let Ok(f) =
-                SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.face_index)
+                SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.collection_index())
                 && let Some(gid) = f.charmap().map(ch)
                 && gid.to_u32() != 0
             {
@@ -1080,36 +1134,93 @@ impl FontSet {
         want_bold: bool,
         want_italic: bool,
     ) -> Option<usize> {
-        let mut best: Option<(u32, usize)> = None;
+        self.pick_face_for_cluster(
+            ch.encode_utf8(&mut [0; 4]),
+            preferred_families,
+            want_bold,
+            want_italic,
+        )
+    }
+
+    /// Prefer a single face covering the grapheme, including its variation
+    /// sequence. A caller can fall back to individual scalars on a miss.
+    pub fn pick_face_for_cluster(
+        &self,
+        cluster: &str,
+        preferred_families: &[&str],
+        want_bold: bool,
+        want_italic: bool,
+    ) -> Option<usize> {
+        if cluster.is_empty() {
+            return None;
+        }
+        let mut best = None;
+        let embedded = self.faces.len() - self.embedded_styles.len();
         for (i, face) in self.faces.iter().enumerate() {
             if face.glyph_only {
                 continue;
             }
-            let Ok(f) =
-                SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.face_index)
-            else {
+            let Ok(f) = SkrifaFontRef::from_index(
+                face.input.data.as_slice(),
+                face.input.collection_index(),
+            ) else {
                 continue;
             };
-            if f.charmap().map(ch).is_none_or(|g| g.to_u32() == 0) {
+            let cmap = f.charmap();
+            let mut chars = cluster.chars().peekable();
+            let mut supported = true;
+            let mut unspecified = false;
+            while let Some(ch) = chars.next() {
+                if is_selector(ch)
+                    || matches!(ch as u32, 0x200c | 0x200d | 0x000e_0020..=0x000e_007f)
+                {
+                    continue;
+                }
+                if let Some(&selector) = chars.peek().filter(|&&next| is_selector(next)) {
+                    if cmap.map_variant(ch, selector).is_some() {
+                        continue;
+                    }
+                    unspecified = true;
+                }
+                if cmap.map(ch).is_none_or(|g| g.to_u32() == 0) {
+                    supported = false;
+                    break;
+                }
+            }
+            if !supported {
                 continue;
             }
-            let fam_rank = if preferred_families.is_empty()
-                || preferred_families
+            let requested = |name: &str| {
+                preferred_families
                     .iter()
-                    .any(|p| p.eq_ignore_ascii_case(&face.family))
-            {
-                0u32
-            } else {
-                1000
+                    .position(|p| p.eq_ignore_ascii_case(name))
             };
-            let target_w = if want_bold { 700u16 } else { 400u16 };
-            let weight_diff = u32::from(face.metrics.weight.abs_diff(target_w));
-            let italic_pen = if face.metrics.is_italic == want_italic {
-                0
+            let score = if i >= embedded {
+                let (alias, bold, italic) = &self.embedded_styles[i - embedded];
+                let Some(rank) = requested(alias) else {
+                    continue;
+                };
+                (
+                    0,
+                    rank,
+                    *italic != want_italic,
+                    u16::from(*bold != want_bold),
+                    i,
+                )
+            } else if i < self.ordered_base {
+                // The manager has already selected and ranked the base chain.
+                (1, 0, false, 0, i)
             } else {
-                200
+                let target = if want_bold { 700 } else { 400 };
+                (
+                    1,
+                    requested(&face.family).unwrap_or(usize::MAX),
+                    face.metrics.is_italic != want_italic,
+                    face.metrics.weight.abs_diff(target),
+                    i,
+                )
             };
-            let score = fam_rank + italic_pen + weight_diff / 4 + i as u32;
+            let score = (unspecified, score);
             if best.is_none_or(|(bs, _)| score < bs) {
                 best = Some((score, i));
             }
@@ -1120,7 +1231,7 @@ impl FontSet {
     /// Return CPAL `(palette_count, entries_per_palette)` (`exr_font_color_palettes`).
     pub fn color_palettes(&self, index: usize) -> Result<(usize, usize)> {
         let face = self.source(index)?;
-        let font_ref = SkrifaFontRef::from_index(face.data.as_slice(), face.face_index)
+        let font_ref = SkrifaFontRef::from_index(face.data.as_slice(), face.collection_index())
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let Ok(cpal) = font_ref.cpal() else {
             return Ok((0, 0));
@@ -1131,28 +1242,51 @@ impl FontSet {
         ))
     }
 
+    fn validate_glyph(&self, index: usize, glyph: u32) -> Result<()> {
+        let face = self.source(index)?;
+        let count = SkrifaFontRef::from_index(&face.data, face.collection_index())
+            .ok()
+            .and_then(|f| f.maxp().ok())
+            .map_or(0, |m| m.num_glyphs());
+        if glyph >= u32::from(count) {
+            return Err(Error::argument("Glyph index out of range"));
+        }
+        Ok(())
+    }
+
     /// Query intrinsic color source metadata for one glyph (`exr_font_color_info_get`).
     pub fn color_info(&self, index: usize, glyph: u32) -> Result<FontColorInfo> {
+        self.color_info_with_control(index, glyph, None)
+    }
+
+    /// Query intrinsic color metadata with cooperative cancellation.
+    pub fn color_info_with_control(
+        &self,
+        index: usize,
+        glyph: u32,
+        control: Option<&Control<'_>>,
+    ) -> Result<FontColorInfo> {
+        check_cancelled(control)?;
+        self.validate_glyph(index, glyph)?;
         let face = self
             .faces
             .get(index)
             .ok_or_else(|| Error::argument("Font face index out of range"))?;
-        let font_ref = SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.face_index)
-            .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
+        let font_ref =
+            SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.collection_index())
+                .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let gid = GlyphId::new(glyph);
         if let Some(cg) = font_ref
             .color_glyphs()
             .get_with_format(gid, ColorGlyphFormat::ColrV1)
         {
-            let upem = face.metrics.units_per_em.max(1.0);
             let coords = font_ref.axes().location(face.var_settings.iter().copied());
             let clip_box = cg
                 .bounding_box(&coords, Size::new(1_000.0))
                 .map(|b| [b.x_min, b.y_min, b.x_max, b.y_max]);
             let variable = font_ref
                 .colr()
-                .is_ok_and(|c| c.item_variation_store().is_some())
-                || upem <= 0.0;
+                .is_ok_and(|c| c.item_variation_store().is_some());
             return Ok(FontColorInfo {
                 kind: FontColorKind::ColrV1,
                 variable,
@@ -1170,9 +1304,7 @@ impl FontSet {
                 clip_box: None,
             });
         }
-        if let Ok(svg) = font_ref.svg()
-            && svg.glyph_data(gid).ok().flatten().is_some()
-        {
+        if self.svg_data(index, glyph, control)?.is_some() {
             return Ok(FontColorInfo {
                 kind: FontColorKind::Svg,
                 variable: false,
@@ -1180,6 +1312,59 @@ impl FontSet {
             });
         }
         Ok(FontColorInfo::default())
+    }
+
+    pub(crate) fn svg_data(
+        &self,
+        index: usize,
+        glyph: u32,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<&[u8]>> {
+        let face = self.source(index)?;
+        let font = SkrifaFontRef::from_index(&face.data, face.collection_index())
+            .map_err(|_| Error::new(exreader_core::error::Status::Font, "Invalid font"))?;
+        let Some(raw) = font.table_data(Tag::new(b"SVG ")) else {
+            return Ok(None);
+        };
+        let bad = || {
+            Error::new(
+                exreader_core::error::Status::Font,
+                "Invalid SVG table directory",
+            )
+        };
+        if read_be_u16(raw.as_bytes(), 0) != Some(0) || read_be_u32(raw.as_bytes(), 6) != Some(0) {
+            return Err(bad());
+        }
+        let data = raw.as_bytes();
+        let table = read_be_u32(data, 2).ok_or_else(bad)? as usize;
+        let n = usize::from(read_be_u16(data, table).ok_or_else(bad)?);
+        let mut previous = None;
+        let mut found = None;
+        for i in 0..n {
+            if i % 64 == 0 {
+                check_cancelled(control)?;
+            }
+            let at = table + 2 + i * 12;
+            let lo = read_be_u16(data, at).ok_or_else(bad)?;
+            let hi = read_be_u16(data, at + 2).ok_or_else(bad)?;
+            if hi < lo || previous.is_some_and(|prev| prev >= lo) {
+                return Err(bad());
+            }
+            previous = Some(hi);
+            let start = read_be_u32(data, at + 4).ok_or_else(bad)? as usize;
+            let len = read_be_u32(data, at + 8).ok_or_else(bad)? as usize;
+            if start < 2 + n * 12 || len == 0 {
+                return Err(bad());
+            }
+            let begin = table.checked_add(start).ok_or_else(bad)?;
+            let doc = data
+                .get(begin..begin.checked_add(len).ok_or_else(bad)?)
+                .ok_or_else(bad)?;
+            if (u32::from(lo)..=u32::from(hi)).contains(&glyph) {
+                found = Some(doc);
+            }
+        }
+        Ok(found)
     }
 
     /// Extract COLR v0 layers in back-to-front order (`exr_font_color_layers`).
@@ -1190,12 +1375,34 @@ impl FontSet {
         palette: usize,
         foreground: u32,
     ) -> Result<Vec<FontColorLayer>> {
+        self.color_layers_with_control(index, glyph, palette, foreground, None)
+    }
+
+    /// Read COLR v0 layers with cancellation between layer records.
+    pub fn color_layers_with_control(
+        &self,
+        index: usize,
+        glyph: u32,
+        palette: usize,
+        foreground: u32,
+        control: Option<&Control<'_>>,
+    ) -> Result<Vec<FontColorLayer>> {
+        check_cancelled(control)?;
+        self.validate_glyph(index, glyph)?;
         let face = self
             .faces
             .get(index)
             .ok_or_else(|| Error::argument("Font face index out of range"))?;
-        let font_ref = SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.face_index)
-            .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
+        let font_ref =
+            SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.collection_index())
+                .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
+        if palette
+            >= font_ref
+                .cpal()
+                .map_or(1, |p| usize::from(p.num_palettes()).max(1))
+        {
+            return Err(Error::argument("Palette out of range"));
+        }
         let (Ok(colr), Ok(cpal)) = (font_ref.colr(), font_ref.cpal()) else {
             return Ok(Vec::new());
         };
@@ -1215,6 +1422,7 @@ impl FontSet {
             .map_or(0, |v| usize::from(v.get()));
         let mut out = Vec::with_capacity(range.len());
         for layer_idx in range {
+            check_cancelled(control)?;
             let Ok(layer) = colr.v0_layer(layer_idx) else {
                 continue;
             };
@@ -1241,87 +1449,92 @@ impl FontSet {
 
     /// Extract unhinted glyph outline in 1000-em y-up units (`exr_font_glyph_outline`).
     pub fn glyph_outline(&self, index: usize, glyph: u32) -> Result<Vec<PathSegment>> {
+        self.glyph_outline_with_control(index, glyph, None)
+    }
+
+    /// Read unhinted outlines with cooperative cancellation.
+    pub fn glyph_outline_with_control(
+        &self,
+        index: usize,
+        glyph: u32,
+        control: Option<&Control<'_>>,
+    ) -> Result<Vec<PathSegment>> {
+        check_cancelled(control)?;
+        self.validate_glyph(index, glyph)?;
         let face = self
             .faces
             .get(index)
             .ok_or_else(|| Error::argument("Font face index out of range"))?;
-        let font_ref = SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.face_index)
-            .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
+        let font_ref =
+            SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.collection_index())
+                .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let Some(outline) = font_ref.outline_glyphs().get(GlyphId::new(glyph)) else {
             return Ok(Vec::new());
         };
         let loc = font_ref.axes().location(face.var_settings.iter().copied());
-        let mut pen = SegmentPen(Vec::new());
+        let mut pen = SegmentPen {
+            start: None,
+            segments: Vec::new(),
+            control,
+            error: None,
+        };
         outline
             .draw(
                 DrawSettings::unhinted(Size::new(1_000.0), LocationRef::new(loc.coords())),
                 &mut pen,
             )
             .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
-        Ok(pen.0)
+        if let Some(error) = pen.error {
+            return Err(error);
+        }
+        check_cancelled(control)?;
+        Ok(pen.segments)
     }
 
     /// Extract best-fit sbix/CBDT color bitmap glyph (`exr_font_glyph_image`).
     pub fn glyph_image(&self, index: usize, glyph: u32, pixels: f32) -> Result<Option<GlyphImage>> {
-        let face = self
-            .faces
-            .get(index)
-            .ok_or_else(|| Error::argument("Font face index out of range"))?;
-        let Ok(gid) = u16::try_from(glyph) else {
-            return Ok(None);
-        };
-        if self.has_cbdt_tables(index) {
-            return Ok(decode_cbdt_glyph(
-                face.input.data.as_slice(),
-                face.input.face_index,
-                gid,
-                pixels,
-            ));
-        }
-        let Some(swash_font) =
-            swash::FontRef::from_index(face.input.data.as_slice(), face.input.face_index as usize)
-        else {
-            return Ok(None);
-        };
-        let mut ctx = ScaleContext::new();
-        let mut scaler = ctx
-            .builder(swash_font)
-            .size(pixels.max(1.0))
-            .normalized_coords(&face.norm_coords)
-            .build();
-        let Some(img) = scaler.scale_color_bitmap(gid, StrikeWith::BestFit) else {
-            return Ok(None);
-        };
-        if img.placement.width == 0 || img.placement.height == 0 {
-            return Ok(None);
-        }
-        let bm = Bitmap::from_raw(
-            img.placement.width,
-            img.placement.height,
-            img.placement.width * 4,
-            4,
-            img.data,
-        )?;
-        Ok(Some(GlyphImage {
-            bitmap: bm,
-            left: img.placement.left as f32,
-            top: -(img.placement.top as f32),
-            scale: 1.0,
-            flags: 0,
-        }))
+        self.glyph_image_with_control(index, glyph, pixels, None)
     }
-
-    /// Returns whether face `index` contains both `CBLC` and `CBDT` tables.
-    pub(crate) fn has_cbdt_tables(&self, index: usize) -> bool {
-        let Some(face) = self.faces.get(index) else {
-            return false;
+    /// Read a bitmap glyph with cancellation while traversing strike records.
+    pub fn glyph_image_with_control(
+        &self,
+        index: usize,
+        glyph: u32,
+        pixels: f32,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<GlyphImage>> {
+        self.validate_glyph(index, glyph)?;
+        if !(pixels > 0. && pixels <= 4096.) {
+            return Err(Error::argument("Invalid bitmap glyph size"));
+        }
+        check_cancelled(control)?;
+        let face = self.source(index)?;
+        let font = SkrifaFontRef::from_index(&face.data, face.collection_index())
+            .map_err(|_| Error::new(exreader_core::error::Status::Font, "Invalid font"))?;
+        let image = if let Some(data) = font.table_data(Tag::new(b"sbix")) {
+            strikes::sbix(&font, data.as_bytes(), glyph as usize, pixels, control)?
+        } else if let (Some(loc), Some(data)) = (
+            font.table_data(Tag::new(b"CBLC")),
+            font.table_data(Tag::new(b"CBDT")),
+        ) {
+            strikes::cbdt(
+                loc.as_bytes(),
+                data.as_bytes(),
+                glyph as usize,
+                pixels,
+                control,
+            )?
+        } else {
+            None
         };
-        SkrifaFontRef::from_index(face.input.data.as_slice(), face.input.face_index).is_ok_and(
-            |f| {
-                f.table_data(Tag::new(b"CBLC")).is_some()
-                    && f.table_data(Tag::new(b"CBDT")).is_some()
-            },
-        )
+        check_cancelled(control)?;
+        if image
+            .as_ref()
+            .is_some_and(|i| i.bitmap.width.max(i.bitmap.height) as f32 * i.scale > 8192.0)
+        {
+            return Err(Error::limit("Scaled bitmap glyph exceeds 8192 pixels"));
+        }
+        Ok(image)
     }
 
     /// Snapshot cumulative font cache statistics (`exr_font_cache_stats_get`).
@@ -1331,19 +1544,36 @@ impl FontSet {
             .map_or_else(|_| FontCacheStats::default(), |c| c.stats)
     }
 
-    /// Record a glyph raster cache lookup for stats tracking.
-    pub(crate) fn record_glyph_cache(&self, hit: bool, evicted: bool) {
-        if let Ok(mut c) = self.caches.lock() {
-            c.stats.glyph_requests += 1;
-            if hit {
-                c.stats.glyph_hits += 1;
-            } else {
-                c.stats.glyph_misses += 1;
+    pub(crate) fn raster(
+        &self,
+        key: crate::render::GlyphCacheKey,
+        make: impl FnOnce() -> Result<crate::render::Raster>,
+    ) -> Result<Arc<crate::render::Raster>> {
+        const CAP: usize = 16 * 1024 * 1024;
+        if let Ok(mut cache) = self.caches.lock() {
+            cache.stats.glyph_requests += 1;
+            if let Some(hit) = cache.glyph_cache.get(&key).cloned() {
+                cache.stats.glyph_hits += 1;
+                return Ok(hit);
             }
-            if evicted {
-                c.stats.glyph_evictions += 1;
+            cache.stats.glyph_misses += 1;
+        }
+        // Do not hold a cache lock during cancellation or font callbacks.
+        let result = Arc::new(make()?);
+        let bytes = result.bytes();
+        if bytes <= CAP
+            && let Ok(mut cache) = self.caches.lock()
+        {
+            if cache.glyph_cache.len() >= 4096 || cache.glyph_bytes + bytes > CAP {
+                cache.stats.glyph_evictions += cache.glyph_cache.len() as u64;
+                cache.glyph_cache.clear();
+                cache.glyph_bytes = 0;
+            }
+            if cache.glyph_cache.insert(key, Arc::clone(&result)).is_none() {
+                cache.glyph_bytes += bytes;
             }
         }
+        Ok(result)
     }
 
     /// Build a `cosmic_text::FontSystem` strictly populated with this font set's faces
@@ -1378,7 +1608,10 @@ impl FontSet {
         utf8: &str,
         options: &ShapeOptions<'_>,
     ) -> Result<Vec<ShapedGlyph>> {
-        self.shape_inner(index, utf8, options, false)
+        if !(4.0..=256.0).contains(&options.font_size) {
+            return Err(Error::argument("Invalid shaping font size"));
+        }
+        self.shape_for_layout(index, utf8, options, false)
     }
 
     /// Shape a vertical UTF-8 run using `vert`/`vrt2` and vertical metrics (`exr_shape_vertical`).
@@ -1390,10 +1623,15 @@ impl FontSet {
         utf8: &str,
         options: &ShapeOptions<'_>,
     ) -> Result<Vec<ShapedGlyph>> {
-        self.shape_inner(index, utf8, options, true)
+        if !(4.0..=256.0).contains(&options.font_size) {
+            return Err(Error::argument("Invalid shaping font size"));
+        }
+        self.shape_for_layout(index, utf8, options, true)
     }
 
-    fn shape_inner(
+    /// Shape a run after the layout engine has applied its viewport scale.
+    /// The public unscaled shaping entry points have a narrower size range.
+    pub fn shape_for_layout(
         &self,
         index: usize,
         utf8: &str,
@@ -1408,18 +1646,31 @@ impl FontSet {
         {
             return Err(Error::argument("Invalid shaping font size"));
         }
+        if options.style_flags & !(GLYPH_BOLD | GLYPH_ITALIC) != 0
+            || char::from_u32(options.context_before).is_none()
+            || char::from_u32(options.context_after).is_none()
+        {
+            return Err(Error::argument("Invalid shaping style or context"));
+        }
+        if options.features.len() > 256 || utf8.len() > 64 * 1024 * 1024 {
+            return Err(Error::limit("Shaping input exceeds its limit"));
+        }
+        if options.features.iter().any(|f| f.tag == 0) {
+            return Err(Error::argument("Invalid OpenType feature tag"));
+        }
+        poll_control(options.control, Stage::Shape, 0, utf8.len() as u64)?;
         if utf8.is_empty() {
             return Ok(Vec::new());
         }
-        check_cancelled(options.control)?;
 
         let cacheable = options.features.is_empty()
-            && options.control.is_none()
+            && options.control.is_none_or(|ctrl| ctrl.progress.is_none())
             && utf8.len() <= MAX_SHAPE_CACHE_RUN_BYTES;
         let cache_key = cacheable.then(|| ShapeCacheKey {
             face_index: index,
             text: utf8.to_owned(),
             font_size_bits: options.font_size.to_bits(),
+            style_flags: options.style_flags,
             direction: match options.direction {
                 Direction::Auto => 0,
                 Direction::Ltr => 1,
@@ -1444,9 +1695,17 @@ impl FontSet {
             caches.stats.shaping_bypasses += 1;
         }
 
-        let hb_font =
-            harfrust::FontRef::from_index(face.input.data.as_slice(), face.input.face_index)
-                .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
+        if !face.valid_shaping_tables {
+            return Err(Error::new(
+                exreader_core::error::Status::Font,
+                "Damaged OpenType shaping table",
+            ));
+        }
+        let hb_font = harfrust::FontRef::from_index(
+            face.input.data.as_slice(),
+            face.input.collection_index(),
+        )
+        .map_err(|e| Error::new(exreader_core::error::Status::Font, e.to_string()))?;
         let shaper_data = ShaperData::new(&hb_font);
         let vars: Vec<harfrust::Variation> = face
             .var_settings
@@ -1459,50 +1718,53 @@ impl FontSet {
             .instance(Some(&instance))
             .build();
 
-        let mut buffer = UnicodeBuffer::new();
-        buffer.set_cluster_level(harfrust::BufferClusterLevel::MonotoneGraphemes);
-        if options.context_before != 0
-            && let Some(ch) = char::from_u32(options.context_before)
-        {
-            let mut s = [0u8; 4];
-            buffer.set_pre_context(ch.encode_utf8(&mut s));
-        }
-        buffer.push_str(utf8);
-        if options.context_after != 0
-            && let Some(ch) = char::from_u32(options.context_after)
-        {
-            let mut s = [0u8; 4];
-            buffer.set_post_context(ch.encode_utf8(&mut s));
-        }
-        if vertical {
-            buffer.set_direction(harfrust::Direction::TopToBottom);
-        } else {
-            match options.direction {
-                Direction::Rtl => buffer.set_direction(harfrust::Direction::RightToLeft),
-                Direction::Ltr => buffer.set_direction(harfrust::Direction::LeftToRight),
-                Direction::Auto => {}
-            }
-        }
-        if options.script != 0 {
-            let tag = harfrust::Tag::new(&ot_tag_bytes(options.script));
-            if let Some(script) = harfrust::Script::from_iso15924_tag(tag) {
-                buffer.set_script(script);
-            }
-        }
-        if options.language != 0 {
-            let bytes = ot_tag_bytes(options.language);
-            let len = bytes.iter().position(|&b| b == b' ' || b == 0).unwrap_or(4);
-            if let Ok(s) = std::str::from_utf8(&bytes[..len])
-                && let Ok(lang) = s.parse::<harfrust::Language>()
+        let make_buffer = || {
+            let mut buffer = UnicodeBuffer::new();
+            buffer.set_cluster_level(harfrust::BufferClusterLevel::MonotoneGraphemes);
+            if options.context_before != 0
+                && let Some(ch) = char::from_u32(options.context_before)
             {
-                buffer.set_language(lang);
+                let mut s = [0u8; 4];
+                buffer.set_pre_context(ch.encode_utf8(&mut s));
             }
-        }
-        buffer.guess_segment_properties();
-        if vertical {
-            buffer.set_direction(harfrust::Direction::TopToBottom);
-        }
+            buffer.push_str(utf8);
+            if options.context_after != 0
+                && let Some(ch) = char::from_u32(options.context_after)
+            {
+                let mut s = [0u8; 4];
+                buffer.set_post_context(ch.encode_utf8(&mut s));
+            }
+            if vertical {
+                buffer.set_direction(harfrust::Direction::TopToBottom);
+            } else {
+                match options.direction {
+                    Direction::Rtl => buffer.set_direction(harfrust::Direction::RightToLeft),
+                    Direction::Ltr => buffer.set_direction(harfrust::Direction::LeftToRight),
+                    Direction::Auto => {}
+                }
+            }
+            if options.script != 0 {
+                let tag = harfrust::Tag::new(&ot_tag_bytes(options.script));
+                if let Some(script) = harfrust::Script::from_iso15924_tag(tag) {
+                    buffer.set_script(script);
+                }
+            }
+            if options.language != 0 {
+                let bytes = ot_tag_bytes(options.language);
+                let len = bytes.iter().position(|&b| b == b' ' || b == 0).unwrap_or(4);
+                if let Ok(s) = std::str::from_utf8(&bytes[..len])
+                    && let Ok(lang) = s.parse::<harfrust::Language>()
+                {
+                    buffer.set_language(lang);
+                }
+            }
+            buffer.guess_segment_properties();
+            if vertical {
+                buffer.set_direction(harfrust::Direction::TopToBottom);
+            }
 
+            buffer
+        };
         let mut features: Vec<harfrust::Feature> = options
             .features
             .iter()
@@ -1519,7 +1781,7 @@ impl FontSet {
             // superseding vert and src/opentype.c:1994), and enable `vkrn` without horizontal `kern`.
             let has_vrt2 = harfrust_has_gsub_feature(
                 face.input.data.as_slice(),
-                face.input.face_index,
+                face.input.collection_index(),
                 *b"vrt2",
             );
             if !options
@@ -1568,14 +1830,36 @@ impl FontSet {
             }
         }
 
+        let buffer = make_buffer();
+        let rtl = buffer.direction() == harfrust::Direction::RightToLeft;
+        // The SDK reports signed vertical GPOS adjustments in y-up units.
+        // Isolate the vkrn contribution so glyph metrics, marks, substitutions
+        // and other positioning do not change sign.
+        let plain = if vertical
+            && features
+                .iter()
+                .any(|f| f.tag == harfrust::Tag::new(b"vkrn") && f.value != 0)
+        {
+            let mut neutral = features.clone();
+            for f in &mut neutral {
+                if f.tag == harfrust::Tag::new(b"vkrn") {
+                    f.value = 0;
+                }
+            }
+            Some(shaper.shape(make_buffer(), &neutral))
+        } else {
+            None
+        };
+        check_cancelled(options.control)?;
         let out_buf = shaper.shape(buffer, &features);
+        check_cancelled(options.control)?;
         let infos = out_buf.glyph_infos();
         let positions = out_buf.glyph_positions();
         let scale = options.font_size / face.metrics.units_per_em.max(1.0);
-        let is_rtl_out = !vertical && matches!(options.direction, Direction::Rtl);
+        let is_rtl_out = !vertical && rtl;
 
         let mut glyphs = Vec::with_capacity(infos.len());
-        for (info, pos) in infos.iter().zip(positions.iter()) {
+        for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
             let start = (info.cluster as usize).min(utf8.len());
             let mut flags = GLYPH_SHAPED;
             if vertical {
@@ -1585,12 +1869,12 @@ impl FontSet {
                 flags |= GLYPH_MISSING;
             }
             let (advance_x, advance_y) = if vertical {
-                let ay = if pos.y_advance != 0 {
-                    pos.y_advance as f32 * scale
-                } else {
-                    -options.font_size
-                };
-                (0.0, if ay > 0.0 { -ay } else { ay })
+                let actual = pos.y_advance as f32;
+                let nominal = plain
+                    .as_ref()
+                    .and_then(|p| p.glyph_positions().get(i))
+                    .map_or(actual, |p| p.y_advance as f32);
+                (0.0, (2.0 * nominal - actual) * scale)
             } else {
                 (pos.x_advance as f32 * scale, pos.y_advance as f32 * scale)
             };
@@ -1621,6 +1905,13 @@ impl FontSet {
             }
         }
 
+        poll_control(
+            options.control,
+            Stage::Shape,
+            utf8.len() as u64,
+            utf8.len() as u64,
+        )?;
+        mark_controls(utf8, &mut glyphs);
         if let Some(key) = cache_key
             && let Ok(mut caches) = self.caches.lock()
         {
@@ -1655,6 +1946,57 @@ fn harfrust_has_gsub_feature(data: &[u8], face_index: u32, tag: [u8; 4]) -> bool
         .any(|rec| rec.feature_tag() == want)
 }
 
+fn validate_layout_tables(font: &SkrifaFontRef<'_>) -> bool {
+    let present = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).is_some();
+    (!present(b"GSUB")
+        || font.gsub().is_ok_and(|g| {
+            g.script_list().is_ok() && g.feature_list().is_ok() && g.lookup_list().is_ok()
+        }))
+        && (!present(b"GPOS")
+            || font.gpos().is_ok_and(|g| {
+                g.script_list().is_ok() && g.feature_list().is_ok() && g.lookup_list().is_ok()
+            }))
+        && (!present(b"GDEF")
+            || font.gdef().is_ok_and(|g| {
+                g.glyph_class_def().transpose().is_ok()
+                    && g.mark_attach_class_def().transpose().is_ok()
+                    && g.mark_glyph_sets_def().transpose().is_ok()
+            }))
+}
+
+fn is_selector(ch: char) -> bool {
+    matches!(ch as u32, 0xfe00..=0xfe0f | 0x000e_0100..=0x000e_01ef)
+}
+
+fn mark_controls(utf8: &str, glyphs: &mut [ShapedGlyph]) {
+    let ignorable =
+        icu_properties::CodePointSetData::new::<icu_properties::props::DefaultIgnorableCodePoint>();
+    let hidden =
+        |c: char| c.is_control() || ignorable.contains(c) || matches!(c, '\u{2028}' | '\u{2029}');
+    for cluster in glyphs.chunk_by_mut(|a, b| a.start == b.start) {
+        let first = cluster[0];
+        let source = &utf8[first.start..first.end];
+        if !source.chars().any(hidden) {
+            continue;
+        }
+        let only_controls = source.chars().all(hidden);
+        let mut chars = source.chars();
+        for glyph in cluster {
+            // Joined emoji and other ligatures can consume a format character
+            // without leaving a separate glyph for it.
+            if only_controls
+                || (chars.next().is_some_and(hidden)
+                    && glyph.advance_x == 0.
+                    && glyph.advance_y == 0.)
+            {
+                glyph.flags = (glyph.flags & !GLYPH_MISSING) | GLYPH_HIDDEN;
+                glyph.advance_x = 0.;
+                glyph.advance_y = 0.;
+            }
+        }
+    }
+}
+
 fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
     let bytes: [u8; 2] = data.get(offset..offset.checked_add(2)?)?.try_into().ok()?;
     Some(u16::from_be_bytes(bytes))
@@ -1665,222 +2007,38 @@ fn read_be_u32(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(bytes))
 }
 
-/// Pure-Rust CBLC/CBDT PNG strike decoder supporting index subtable formats 1..=5
-/// and image formats 17..=19 (avoiding `swash` 0.2.11's index format 4 infinite loop).
-fn decode_cbdt_glyph(data: &[u8], face_index: u32, glyph: u16, pixels: f32) -> Option<GlyphImage> {
-    let font_ref = SkrifaFontRef::from_index(data, face_index).ok()?;
-    let cblc_data = font_ref.table_data(Tag::new(b"CBLC"))?;
-    let cbdt_data = font_ref.table_data(Tag::new(b"CBDT"))?;
-    let cblc = cblc_data.as_bytes();
-    let cbdt = cbdt_data.as_bytes();
-
-    let major = read_be_u16(cblc, 0)?;
-    if major != 2 && major != 3 {
-        return None;
-    }
-    let num_sizes = read_be_u32(cblc, 4)? as usize;
-    let target_ppem = pixels.max(1.0);
-
-    // Choose best-fit strike covering `glyph`: smallest ppem >= target, else largest ppem.
-    let mut best_strike: Option<(usize, u16)> = None;
-    let mut best_ge = false;
-    for i in 0..num_sizes {
-        let base = 8usize.checked_add(i.checked_mul(48)?)?;
-        let first = read_be_u16(cblc, base + 40)?;
-        let last = read_be_u16(cblc, base + 42)?;
-        if glyph < first || glyph > last {
-            continue;
-        }
-        let ppem_x = u16::from(*cblc.get(base + 44)?);
-        let ppem_y = u16::from(*cblc.get(base + 45)?);
-        let ppem = if ppem_y != 0 { ppem_y } else { ppem_x };
-        let is_ge = f32::from(ppem) >= target_ppem;
-        let replace = match best_strike {
-            None => true,
-            Some((_, prev_ppem)) => {
-                if is_ge && !best_ge {
-                    true
-                } else if is_ge && best_ge {
-                    ppem < prev_ppem
-                } else if !is_ge && !best_ge {
-                    ppem > prev_ppem
-                } else {
-                    false
-                }
-            }
-        };
-        if replace {
-            best_strike = Some((base, ppem));
-            best_ge = is_ge;
-        }
-    }
-
-    let (strike_base, ppem) = best_strike?;
-    let array_off = read_be_u32(cblc, strike_base)? as usize;
-    let sub_count = read_be_u32(cblc, strike_base + 8)? as usize;
-    let flags = *cblc.get(strike_base + 47)?;
-
-    for i in 0..sub_count {
-        let elem = array_off.checked_add(i.checked_mul(8)?)?;
-        let first = read_be_u16(cblc, elem)?;
-        let last = read_be_u16(cblc, elem + 2)?;
-        if glyph < first {
-            return None;
-        }
-        if glyph > last {
-            continue;
-        }
-        let add = read_be_u32(cblc, elem + 4)? as usize;
-        let sub_off = array_off.checked_add(add)?;
-        let index_fmt = read_be_u16(cblc, sub_off)?;
-        let image_fmt = read_be_u16(cblc, sub_off + 2)?;
-        let image_base = read_be_u32(cblc, sub_off + 4)? as usize;
-        let base = sub_off + 8;
-
-        let (img_off, img_len, index_metrics) = match index_fmt {
-            1 => {
-                let idx = usize::from(glyph - first);
-                let o1 = read_be_u32(cblc, base.checked_add(idx.checked_mul(4)?)?)? as usize;
-                let o2 = read_be_u32(cblc, base.checked_add((idx + 1).checked_mul(4)?)?)? as usize;
-                if o2 <= o1 {
-                    return None;
-                }
-                (image_base.checked_add(o1)?, o2 - o1, None)
-            }
-            2 => {
-                let img_size = read_be_u32(cblc, base)? as usize;
-                let bx = (*cblc.get(base + 6)?).cast_signed();
-                let by = (*cblc.get(base + 7)?).cast_signed();
-                let idx = usize::from(glyph - first);
-                let off = image_base.checked_add(img_size.checked_mul(idx)?)?;
-                (off, img_size, Some((bx, by)))
-            }
-            3 => {
-                let idx = usize::from(glyph - first);
-                let o1 = usize::from(read_be_u16(cblc, base.checked_add(idx.checked_mul(2)?)?)?);
-                let o2 = usize::from(read_be_u16(
-                    cblc,
-                    base.checked_add((idx + 1).checked_mul(2)?)?,
-                )?);
-                if o2 <= o1 {
-                    return None;
-                }
-                (image_base.checked_add(o1)?, o2 - o1, None)
-            }
-            4 => {
-                let num_glyphs = read_be_u32(cblc, base)? as usize;
-                let arr = base + 4;
-                let mut lo = 0usize;
-                let mut hi = num_glyphs;
-                let mut found = None;
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let rec = arr.checked_add(mid.checked_mul(4)?)?;
-                    let id = read_be_u16(cblc, rec)?;
-                    match glyph.cmp(&id) {
-                        std::cmp::Ordering::Less => hi = mid,
-                        std::cmp::Ordering::Greater => lo = mid + 1,
-                        std::cmp::Ordering::Equal => {
-                            let o1 = usize::from(read_be_u16(cblc, rec + 2)?);
-                            let o2 = usize::from(read_be_u16(cblc, rec + 6)?);
-                            if o2 <= o1 {
-                                return None;
-                            }
-                            found = Some((image_base.checked_add(o1)?, o2 - o1, None));
-                            break;
-                        }
-                    }
-                }
-                found?
-            }
-            5 => {
-                let img_size = read_be_u32(cblc, base)? as usize;
-                let bx = (*cblc.get(base + 6)?).cast_signed();
-                let by = (*cblc.get(base + 7)?).cast_signed();
-                let num_glyphs = read_be_u32(cblc, base + 12)? as usize;
-                let arr = base + 16;
-                let mut lo = 0usize;
-                let mut hi = num_glyphs;
-                let mut found = None;
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2;
-                    let id = read_be_u16(cblc, arr.checked_add(mid.checked_mul(2)?)?)?;
-                    match glyph.cmp(&id) {
-                        std::cmp::Ordering::Less => hi = mid,
-                        std::cmp::Ordering::Greater => lo = mid + 1,
-                        std::cmp::Ordering::Equal => {
-                            let off = image_base.checked_add(img_size.checked_mul(mid)?)?;
-                            found = Some((off, img_size, Some((bx, by))));
-                            break;
-                        }
-                    }
-                }
-                found?
-            }
-            _ => return None,
-        };
-
-        let slice_end = img_off.checked_add(img_len)?;
-        let entry = cbdt.get(img_off..slice_end)?;
-        let (bx, by, png_bytes) = match image_fmt {
-            17 => {
-                let (bx, by) = if (flags & 2) != 0 {
-                    (0i8, 0i8)
-                } else {
-                    (
-                        (*entry.get(2)?).cast_signed(),
-                        (*entry.get(3)?).cast_signed(),
-                    )
-                };
-                let png_len = read_be_u32(entry, 5)? as usize;
-                let png = entry.get(9..9usize.checked_add(png_len)?)?;
-                (bx, by, png)
-            }
-            18 => {
-                let bx = (*entry.get(2)?).cast_signed();
-                let by = (*entry.get(3)?).cast_signed();
-                let png_len = read_be_u32(entry, 8)? as usize;
-                let png = entry.get(12..12usize.checked_add(png_len)?)?;
-                (bx, by, png)
-            }
-            19 => {
-                let (bx, by) = index_metrics?;
-                let png_len = read_be_u32(entry, 0)? as usize;
-                let png = entry.get(4..4usize.checked_add(png_len)?)?;
-                (bx, by, png)
-            }
-            _ => return None,
-        };
-        let bitmap = crate::graphics::decode_image(png_bytes).ok()?;
-        let scale = if ppem > 0 {
-            target_ppem / f32::from(ppem)
-        } else {
-            1.0
-        };
-        return Some(GlyphImage {
-            bitmap,
-            left: f32::from(bx),
-            top: -f32::from(by),
-            scale,
-            flags: 0,
-        });
-    }
-    None
+struct SegmentPen<'a, 'c> {
+    start: Option<(f64, f64)>,
+    segments: Vec<PathSegment>,
+    control: Option<&'a Control<'c>>,
+    error: Option<Error>,
 }
-
-struct SegmentPen(Vec<PathSegment>);
-
-impl OutlinePen for SegmentPen {
+impl SegmentPen<'_, '_> {
+    fn push(&mut self, segment: PathSegment) {
+        if self.error.is_some() {
+            return;
+        }
+        if self.segments.len() >= 1_048_576 {
+            self.error = Some(Error::limit("Glyph outline exceeds path segment limit"));
+        } else if self.segments.len().is_multiple_of(64)
+            && let Err(error) = check_cancelled(self.control)
+        {
+            self.error = Some(error);
+        } else {
+            self.segments.push(segment);
+        }
+    }
+}
+impl OutlinePen for SegmentPen<'_, '_> {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.0
-            .push(PathSegment::move_to(f64::from(x), f64::from(y)));
+        self.start = Some((f64::from(x), f64::from(y)));
+        self.push(PathSegment::move_to(f64::from(x), f64::from(y)));
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        self.0
-            .push(PathSegment::line_to(f64::from(x), f64::from(y)));
+        self.push(PathSegment::line_to(f64::from(x), f64::from(y)));
     }
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
-        self.0.push(PathSegment::quad_to(
+        self.push(PathSegment::quad_to(
             f64::from(cx0),
             f64::from(cy0),
             f64::from(x),
@@ -1888,7 +2046,7 @@ impl OutlinePen for SegmentPen {
         ));
     }
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        self.0.push(PathSegment::cubic_to(
+        self.push(PathSegment::cubic_to(
             f64::from(cx0),
             f64::from(cy0),
             f64::from(cx1),
@@ -1898,7 +2056,19 @@ impl OutlinePen for SegmentPen {
         ));
     }
     fn close(&mut self) {
-        self.0.push(PathSegment::close());
+        if let Some((x, y)) = self.start.take()
+            && let Some(last) = self.segments.last()
+        {
+            let i = match last.verb {
+                crate::graphics::PathVerb::Quad => 1,
+                crate::graphics::PathVerb::Cubic => 2,
+                _ => 0,
+            };
+            if last.points[i] != crate::graphics::PathPoint::new(x, y) {
+                self.push(PathSegment::line_to(x, y));
+            }
+        }
+        self.push(PathSegment::close());
     }
 }
 
@@ -1957,6 +2127,16 @@ pub struct HyphenPatternInput {
     pub right_min: u32,
 }
 
+/// Footprint of the owned break records and their replacement strings.
+pub fn hyphenation_memory_size(items: &[HyphenBreak]) -> usize {
+    size_of::<Vec<HyphenBreak>>()
+        + std::mem::size_of_val(items)
+        + items
+            .iter()
+            .map(|item| item.before.capacity() + item.after.capacity())
+            .sum::<usize>()
+}
+
 /// Callback signature for basic hyphen break providers (`exr_hyphenate_fn`).
 pub type HyphenProviderFn =
     Arc<dyn Fn(&str, &str, &mut [u8], Option<&Control<'_>>) -> Result<()> + Send + Sync>;
@@ -1965,12 +2145,8 @@ pub type HyphenProviderFn =
 pub type HyphenDiscretionaryFn =
     Arc<dyn Fn(&str, &str, Option<&Control<'_>>) -> Result<Vec<HyphenBreak>> + Send + Sync>;
 
-struct PatternDict {
-    left_min: usize,
-    right_min: usize,
-    patterns: HashMap<String, Vec<(usize, u8)>>,
-    no_hyphen: Vec<String>,
-}
+mod patterns;
+use patterns::PatternDict;
 
 enum HyphenBackend {
     Callback(HyphenProviderFn),
@@ -1984,6 +2160,8 @@ enum HyphenBackend {
 /// Immutable language hyphenator (`exr_hyphenator`).
 pub struct Hyphenator {
     backend: HyphenBackend,
+    provider_guard: Mutex<()>,
+    auto_default: bool,
     memory_bytes: usize,
 }
 
@@ -1999,6 +2177,8 @@ impl Hyphenator {
     /// Create a hyphenator backed by a custom break-bitmap callback.
     pub fn from_callback(cb: HyphenProviderFn) -> Self {
         Self {
+            provider_guard: Mutex::new(()),
+            auto_default: false,
             backend: HyphenBackend::Callback(cb),
             memory_bytes: 0,
         }
@@ -2007,6 +2187,8 @@ impl Hyphenator {
     /// Create a hyphenator backed by a discretionary replacement callback.
     pub fn from_discretionary(cb: HyphenDiscretionaryFn) -> Self {
         Self {
+            provider_guard: Mutex::new(()),
+            auto_default: false,
             backend: HyphenBackend::Discretionary(cb),
             memory_bytes: 0,
         }
@@ -2018,6 +2200,17 @@ impl Hyphenator {
         byte_budget: usize,
         case_policy: HyphenCasePolicy,
     ) -> Result<Self> {
+        Self::from_patterns_with_control(inputs, byte_budget, case_policy, None)
+    }
+
+    /// Compile multiple pattern dictionaries with cancellable progress reporting.
+    pub fn from_patterns_with_control(
+        inputs: &[HyphenPatternInput],
+        byte_budget: usize,
+        case_policy: HyphenCasePolicy,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        check_cancelled(control)?;
         if inputs.is_empty() || inputs.len() > 64 {
             return Err(Error::argument(
                 "Hyphenator requires 1..=64 language dictionaries",
@@ -2045,95 +2238,16 @@ impl Hyphenator {
             if input.left_min > 64 || input.right_min > 64 {
                 return Err(Error::argument("HYPHENMIN exceeds 64"));
             }
-            let key = input.language.trim().to_ascii_lowercase();
-            let mut left_min = if input.left_min == 0 {
-                2
-            } else {
-                input.left_min as usize
-            };
-            let mut right_min = if input.right_min == 0 {
-                2
-            } else {
-                input.right_min as usize
-            };
-            let mut patterns: HashMap<String, Vec<(usize, u8)>> = HashMap::new();
-            let mut no_hyphen = Vec::new();
-            for raw_line in input.patterns.lines() {
-                let line = raw_line.split(['%', '#']).next().unwrap_or("").trim();
-                if line.is_empty() {
-                    continue;
-                }
-                if let Some(rest) = line.strip_prefix("LEFTHYPHENMIN") {
-                    if input.left_min == 0
-                        && let Ok(v) = rest.trim().parse::<usize>()
-                    {
-                        left_min = v.clamp(1, 64);
-                    }
-                    continue;
-                }
-                if let Some(rest) = line.strip_prefix("RIGHTHYPHENMIN") {
-                    if input.right_min == 0
-                        && let Ok(v) = rest.trim().parse::<usize>()
-                    {
-                        right_min = v.clamp(1, 64);
-                    }
-                    continue;
-                }
-                if let Some(rest) = line.strip_prefix("NOHYPHEN") {
-                    for w in rest.split([',', ' ', '\t']).filter(|s| !s.is_empty()) {
-                        no_hyphen.push(w.to_lowercase());
-                    }
-                    continue;
-                }
-                if line.starts_with('\\') {
-                    return Err(Error::format(
-                        "Raw TeX commands are rejected in pattern files",
-                    ));
-                }
-                for token in line.split_whitespace() {
-                    if token == "NEXTLEVEL" || token.starts_with("COMPOUND") {
-                        continue;
-                    }
-                    let mut chars = String::new();
-                    let mut weights = Vec::new();
-                    let mut pos = 0usize;
-                    let mut pending_digit = 0u8;
-                    for ch in token.chars() {
-                        if let Some(d) = ch.to_digit(10) {
-                            pending_digit = d as u8;
-                        } else {
-                            if pending_digit > 0 {
-                                weights.push((pos, pending_digit));
-                                pending_digit = 0;
-                            }
-                            chars.push(ch);
-                            pos += 1;
-                        }
-                    }
-                    if pending_digit > 0 {
-                        weights.push((pos, pending_digit));
-                    }
-                    if !chars.is_empty() && !weights.is_empty() {
-                        let norm: String = chars.nfc().collect::<String>().to_lowercase();
-                        mem += norm.len() + weights.len() * 2 + 16;
-                        if mem > budget {
-                            return Err(Error::limit("Hyphenator dictionary exceeds byte budget"));
-                        }
-                        patterns.insert(norm, weights);
-                    }
-                }
+            let key = patterns::language(&input.language)?;
+            if dicts.contains_key(&key) {
+                return Err(Error::argument("Duplicate hyphenation language"));
             }
-            dicts.insert(
-                key,
-                PatternDict {
-                    left_min,
-                    right_min,
-                    patterns,
-                    no_hyphen,
-                },
-            );
+            let dict = PatternDict::parse(input, &key, control, &mut mem, budget)?;
+            dicts.insert(key, dict);
         }
         Ok(Self {
+            provider_guard: Mutex::new(()),
+            auto_default: false,
             backend: HyphenBackend::Patterns { dicts, case_policy },
             memory_bytes: mem,
         })
@@ -2145,13 +2259,49 @@ impl Hyphenator {
     /// Zero values for `left_min`/`right_min` default to `3` graphemes per side.
     /// Non-English language tags produce no breaks.
     pub fn builtin(left_min: u32, right_min: u32) -> Result<Self> {
+        Self::builtin_with_control(left_min, right_min, false, None)
+    }
+
+    /// Compile the built-in dictionary with cancellation and an optional CSS default.
+    pub fn builtin_with_control(
+        left_min: u32,
+        right_min: u32,
+        auto_default: bool,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        check_cancelled(control)?;
         let input = HyphenPatternInput {
             language: "en".to_owned(),
             patterns: include_str!("../data/hyph-en-us.pat.txt").to_owned(),
             left_min: if left_min == 0 { 3 } else { left_min },
             right_min: if right_min == 0 { 3 } else { right_min },
         };
-        Self::from_patterns(&[input], 0, HyphenCasePolicy::Literal)
+        let mut h =
+            Self::from_patterns_with_control(&[input], 0, HyphenCasePolicy::Literal, control)?;
+        h.auto_default = auto_default;
+        Ok(h)
+    }
+
+    /// Load the English dictionary with optional automatic hyphenation of undeclared styles.
+    pub fn builtin_with_defaults(
+        left_min: u32,
+        right_min: u32,
+        auto_default: bool,
+    ) -> Result<Self> {
+        Self::builtin_with_control(left_min, right_min, auto_default, None)
+    }
+
+    /// Whether this dictionary opts into automatic breaking for undeclared styles.
+    pub fn auto_default(&self) -> bool {
+        self.auto_default
+    }
+
+    /// Check whether a language or one of its parents has rules.
+    pub fn supports_language(&self, language: &str) -> bool {
+        match &self.backend {
+            HyphenBackend::Patterns { dicts, .. } => find_pattern_dict(dicts, language).is_some(),
+            _ => true,
+        }
     }
 
     /// Resident pattern memory size (`exr_hyphenator_memory_size`).
@@ -2183,81 +2333,49 @@ impl Hyphenator {
         if word.is_empty() {
             return Ok(Vec::new());
         }
-        match &self.backend {
+        let language = patterns::language(language)?;
+        let guard = || {
+            self.provider_guard
+                .try_lock()
+                .map_err(|_| Error::argument("Reentrant hyphenation provider"))
+        };
+        let mut items = match &self.backend {
             HyphenBackend::Callback(cb) => {
-                let mut breaks = vec![0u8; word.len() + 1];
-                cb(language, word, &mut breaks, control)?;
-                let mut out = Vec::new();
-                for (i, &b) in breaks.iter().enumerate() {
-                    if b != 0 && i > 0 && i < word.len() && word.is_char_boundary(i) {
-                        out.push(HyphenBreak {
-                            point: i,
-                            start: i,
-                            end: i,
+                let _guard = guard()?;
+                let mut bitmap = vec![0; word.len() + 1];
+                cb(&language, word, &mut bitmap, control)?;
+                if bitmap.iter().enumerate().any(|(pos, &v)| {
+                    v > 1
+                        || v == 1 && (pos == 0 || pos == word.len() || !word.is_char_boundary(pos))
+                }) {
+                    return Err(Error::format("Invalid provider hyphenation bitmap"));
+                }
+                grapheme_indices(word)
+                    .filter_map(|(point, _)| {
+                        (bitmap[point] == 1).then_some(HyphenBreak {
+                            point,
+                            start: point,
+                            end: point,
                             before: String::new(),
                             after: String::new(),
-                        });
-                    }
-                }
-                Ok(out)
+                        })
+                    })
+                    .collect()
             }
             HyphenBackend::Discretionary(cb) => {
-                let mut items = cb(language, word, control)?;
-                items.sort_by_key(|b| b.point);
-                Ok(items)
+                let _guard = guard()?;
+                cb(&language, word, control)?
             }
-            HyphenBackend::Patterns {
-                dicts,
-                case_policy: _,
-            } => {
-                let Some(dict) = find_pattern_dict(dicts, language) else {
+            HyphenBackend::Patterns { dicts, case_policy } => {
+                let Some(d) = find_pattern_dict(dicts, &language) else {
                     return Ok(Vec::new());
                 };
-                let lower: String = word.nfc().collect::<String>().to_lowercase();
-                if dict.no_hyphen.iter().any(|w| w == &lower) {
-                    return Ok(Vec::new());
-                }
-                let graphemes: Vec<(usize, &str)> = word.grapheme_indices(true).collect();
-                if graphemes.len() < dict.left_min + dict.right_min {
-                    return Ok(Vec::new());
-                }
-                let folded_chars: Vec<char> = format!(".{lower}.").chars().collect();
-                let mut levels = vec![0u8; folded_chars.len() + 1];
-                for start in 0..folded_chars.len() {
-                    let mut sub = String::new();
-                    for len in 1..=(folded_chars.len() - start).min(24) {
-                        sub.push(folded_chars[start + len - 1]);
-                        if let Some(weights) = dict.patterns.get(&sub) {
-                            for &(pos, w) in weights {
-                                let target = start + pos;
-                                if target < levels.len() && w > levels[target] {
-                                    levels[target] = w;
-                                }
-                            }
-                        }
-                    }
-                }
-                let mut out = Vec::new();
-                for &(byte_pos, _) in graphemes
-                    .iter()
-                    .take((graphemes.len() - dict.right_min) + 1)
-                    .skip(dict.left_min)
-                {
-                    // Map grapheme index to approximate char index inside ".word.".
-                    let char_idx = 1 + word[..byte_pos].nfc().count();
-                    if char_idx < levels.len() && (levels[char_idx] & 1) == 1 {
-                        out.push(HyphenBreak {
-                            point: byte_pos,
-                            start: byte_pos,
-                            end: byte_pos,
-                            before: String::new(),
-                            after: String::new(),
-                        });
-                    }
-                }
-                Ok(out)
+                d.query(&language, word, *case_policy, control)?
             }
-        }
+        };
+        check_cancelled(control)?;
+        patterns::validate(word, &mut items)?;
+        Ok(items)
     }
 
     /// Compute the break-opportunity bitmap (`word.len() + 1` bytes, `exr_hyphenator_breaks`).
@@ -2267,8 +2385,9 @@ impl Hyphenator {
         word: &str,
         control: Option<&Control<'_>>,
     ) -> Result<Vec<u8>> {
+        let items = self.query(language, word, control)?;
         let mut out = vec![0u8; word.len() + 1];
-        for item in self.query(language, word, control)? {
+        for item in items {
             if item.start == item.end
                 && item.before.is_empty()
                 && item.after.is_empty()
@@ -2297,5 +2416,5 @@ fn find_pattern_dict<'a>(
             break;
         }
     }
-    dicts.get("")
+    None
 }

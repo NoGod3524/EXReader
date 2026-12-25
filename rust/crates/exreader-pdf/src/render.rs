@@ -23,6 +23,29 @@ pub fn render_page_or_tile(
     interpreter_settings: &InterpreterSettings,
     control: Option<&Control<'_>>,
 ) -> Result<Bitmap> {
+    render_cached(
+        page,
+        geometry,
+        scale,
+        tile,
+        options,
+        interpreter_settings,
+        control,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_cached(
+    page: &Page<'_>,
+    geometry: &PageGeometry,
+    scale: f64,
+    tile: Option<TileRect>,
+    options: &RenderOptions,
+    interpreter_settings: &InterpreterSettings,
+    control: Option<&Control<'_>>,
+    slot: Option<&std::sync::OnceLock<crate::validate::ContentWork>>,
+) -> Result<Bitmap> {
     poll_control(control, Stage::Render, 0, 1)?;
     let format = PixelFormat::from_channels(options.channels)?;
     let base_view = Viewport::new(geometry, scale)?;
@@ -53,7 +76,27 @@ pub fn render_page_or_tile(
     if rgba_bytes > Limits::MAX_BITMAP_BYTES {
         return Err(Error::limit("Rendered bitmap exceeds 64 MiB pixel budget"));
     }
-    if options.layer_budget > 0 && rgba_bytes > options.layer_budget {
+    let work = crate::validate::checked_work(page, slot, control)?;
+    let pixels = rgba_bytes / 4;
+    let budget = if options.work_budget == 0 {
+        Limits::DEFAULT_WORK_BUDGET
+    } else {
+        options.work_budget
+    };
+    // Preflight counts output pixels, decoded source image pixels and operators.
+    let charge = pixels
+        .saturating_add(work.image_pixels)
+        .saturating_add(work.operators);
+    if charge > budget {
+        return Err(Error::limit("PDF page render work budget exceeded"));
+    }
+    if work.soft_mask && options.mask_budget != 0 && pixels > options.mask_budget {
+        return Err(Error::limit("PDF soft mask budget exceeded"));
+    }
+    if (work.group || work.soft_mask)
+        && options.layer_budget > 0
+        && rgba_bytes > options.layer_budget
+    {
         return Err(Error::limit("Group depth/byte budget exceeded"));
     }
 
@@ -76,7 +119,9 @@ pub fn render_page_or_tile(
         &mut ctx,
         transform,
     );
+    check_cancelled(control)?;
     ctx.flush();
+    check_cancelled(control)?;
 
     let [br, bg, bb, ba] = options.background.to_be_bytes();
     let bg_color = AlphaColor::<Srgb>::from_rgba8(br, bg, bb, ba);
@@ -92,7 +137,10 @@ pub fn render_page_or_tile(
 
     check_cancelled(control)?;
     let mut rgba = pixmap.data_as_u8_slice().to_vec();
-    unpremultiply_rgba_in_place(&mut rgba);
+    for chunk in rgba.chunks_mut(256 * 1024) {
+        check_cancelled(control)?;
+        unpremultiply_rgba_in_place(chunk);
+    }
     let bitmap = Bitmap::from_raw(pixel_w, pixel_h, stride, 4, rgba)?;
     let output = match format {
         PixelFormat::Rgba8 => bitmap,

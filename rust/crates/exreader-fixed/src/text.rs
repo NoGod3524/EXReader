@@ -639,7 +639,7 @@ fn shape_piece(
             continue;
         }
         let options = ShapeOptions::new(scaled_size as f32);
-        let shaped = font_set.shape(face, piece, &options)?;
+        let shaped = font_set.shape_for_layout(face, piece, &options, false)?;
         for glyph in shaped {
             let cp = piece
                 .get(glyph.start..)
@@ -1206,4 +1206,55 @@ pub(crate) fn draw_text_layout(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exreader_reflow::font_manager::FontLocation;
+
+    #[test]
+    fn scaled_text_keeps_its_design_advance_across_viewports() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/font_manager/latin-serif.ttf");
+        let manager = FontManager::create(&FontManagerOptions {
+            locations: vec![FontLocation::file(path)],
+            ..FontManagerOptions::default()
+        })
+        .unwrap();
+        let family = "EXR FM Latin Serif";
+        let (font, _) = manager.create_font(family, 0).unwrap();
+        let font = Arc::new(font);
+        let mut ctx = FontContext {
+            manager: Arc::new(manager),
+            font_set: Some(Arc::clone(&font)),
+            face_map: HashMap::from([(0, 0)]),
+            fallback_face: None,
+            resolved: HashMap::new(),
+            chains: HashMap::new(),
+        };
+        let style = TextStyle {
+            latin: family.into(),
+            ..TextStyle::default()
+        };
+        let mut samples = Vec::new();
+        for size in [2., 24., 512.] {
+            let mut glyphs = Vec::new();
+            shape_piece(
+                &mut ctx,
+                &font,
+                "A",
+                &style,
+                size,
+                ScriptMode::Two,
+                &mut glyphs,
+            )
+            .unwrap();
+            assert_eq!(glyphs.len(), 1);
+            assert_ne!(glyphs[0].glyph, 0);
+            samples.push(glyphs[0].advance / size);
+        }
+        assert!(samples[0] > 0.);
+        assert!(samples.iter().all(|v| (v - samples[0]).abs() < 1e-6));
+    }
 }

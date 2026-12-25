@@ -285,15 +285,15 @@ pub fn find_bytes_kmp(
 
 /// Projected text preserving a mapping from every projected char to its source byte range.
 #[derive(Debug, Clone)]
-struct MappedText {
-    projected: String,
+pub(crate) struct MappedText {
+    pub(crate) projected: String,
     /// For each byte offset that begins a projected char, store `(byte_len, orig_start, orig_end)`.
     /// Parallel to `projected.chars()`.
-    char_map: Vec<(usize, usize, usize)>,
+    pub(crate) char_map: Vec<(usize, usize, usize)>,
 }
 
 impl MappedText {
-    fn build(input: &str, base_offset: usize, options: SearchOptions) -> Self {
+    pub(crate) fn build(input: &str, base_offset: usize, options: SearchOptions) -> Self {
         let mut projected = String::with_capacity(input.len());
         let mut char_map = Vec::with_capacity(input.len());
 

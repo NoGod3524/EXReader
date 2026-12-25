@@ -16,6 +16,7 @@
 //! - Bounded XMP packet metadata (`read_xmp`) and read-only 7z archives (`SevenZArchive`)
 
 pub mod archive;
+pub mod chapter;
 pub mod docx;
 pub mod docx_edit;
 pub mod epub;
@@ -53,8 +54,8 @@ pub use docx_edit::{
     EditRunProps, EditSection, EditTable, EditTx, write_durable_file,
 };
 pub use epub::{
-    parse_epub, parse_epub_source, parse_epub_source_with_passphrase, parse_epub_text_preview,
-    parse_epub_with_passphrase, validate_epub, validate_epub_memory,
+    EpubIndex, parse_epub, parse_epub_source, parse_epub_source_with_passphrase,
+    parse_epub_text_preview, parse_epub_with_passphrase, validate_epub, validate_epub_memory,
 };
 pub use epub_write::{EpubCover, epub_metadata_write};
 pub use export::{export_document, export_epub, export_html_bundle};
@@ -65,7 +66,7 @@ pub use lcp::{LcpContext, open_lcp};
 pub use media::scan_media;
 pub use media_overlay::{parse_media_overlays, parse_smil_clock_ms};
 pub use mobi::parse_mobi;
-pub use navigation::{parse_epub_navigation, parse_ncx_bytes};
+pub use navigation::{parse_epub_navigation, parse_epub_navigation_with_control, parse_ncx_bytes};
 pub use rtf::parse_rtf;
 pub use sevenz::{SevenZArchive, SevenZEntry, SevenZOptions};
 pub use txt::{

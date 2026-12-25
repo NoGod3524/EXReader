@@ -5,13 +5,15 @@
 //! hit testing mirroring `include/exr/layout.h` and `src/layout.c`/`src/flow.c`.
 
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
 
 use exreader_core::bitmap::Bitmap;
 use exreader_core::document::{Document, NodeKind, local_name, parse_viewport};
 use exreader_core::error::{Control, Error, Result, check_cancelled};
 use exreader_core::text::{Direction, resolve_path};
-use unicode_segmentation::UnicodeSegmentation;
+mod hyphen;
 
 use crate::css::{
     BorderCollapse, BorderSide, BorderStyle, ClearSide, CombineUpright, ComputedStyle, CssDisplay,
@@ -482,6 +484,90 @@ pub struct Layout {
     pub(crate) toc_row_boxes: Vec<(usize, f32, f32, usize, usize, usize)>, // (page, y0, y1, entry, start, end)
 }
 
+fn validate_positioned(input: &PositionedInput) -> Result<()> {
+    if input.pages.len() > 10_000 {
+        return Err(Error::limit("Too many positioned pages"));
+    }
+    let (mut line, mut glyph, mut paint, mut bx) = (0, 0, 0, 0);
+    let span = |start: usize, len: usize, total: usize| {
+        start
+            .checked_add(len)
+            .filter(|&end| end <= total)
+            .ok_or_else(|| Error::argument("Positioned range out of bounds"))
+    };
+    for (page, p) in input.pages.iter().enumerate() {
+        let c = p.content;
+        if c.line_start != line || c.box_start != bx || p.paint_start != paint || c.start > c.end {
+            return Err(Error::argument("Invalid positioned page ranges"));
+        }
+        let line_end = span(line, c.line_count, input.lines.len())?;
+        let box_end = span(bx, c.box_count, input.boxes.len())?;
+        let paint_end = span(paint, p.paint_count, input.paints.len())?;
+        let glyph_first = glyph;
+        for l in &input.lines[line..line_end] {
+            if l.page != page
+                || l.glyph_start != glyph
+                || l.start > l.end
+                || ![l.x, l.y, l.width, l.height].iter().all(|v| v.is_finite())
+            {
+                return Err(Error::argument("Invalid positioned line"));
+            }
+            let end = span(glyph, l.glyph_count, input.glyphs.len())?;
+            for g in &input.glyphs[glyph..end] {
+                if g.page != page
+                    || g.start > g.end
+                    || g.cluster_start > g.cluster_end
+                    || ![
+                        g.x,
+                        g.baseline,
+                        g.size,
+                        g.advance,
+                        g.line_height,
+                        g.clip_left,
+                        g.clip_right,
+                        g.offset_x,
+                        g.offset_y,
+                    ]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    return Err(Error::argument("Invalid positioned glyph"));
+                }
+            }
+            glyph = end;
+        }
+        for b in &input.boxes[bx..box_end] {
+            if b.page != page
+                || ![b.x, b.y, b.width, b.height, b.border_width]
+                    .iter()
+                    .all(|v| v.is_finite())
+            {
+                return Err(Error::argument("Invalid positioned box"));
+            }
+        }
+        for cmd in &input.paints[paint..paint_end] {
+            let range = match cmd.kind {
+                PaintKind::Glyph => glyph_first..glyph,
+                PaintKind::Box => bx..box_end,
+            };
+            if cmd.flags != 0 || !range.contains(&cmd.index) {
+                return Err(Error::argument("Invalid positioned paint reference"));
+            }
+        }
+        line = line_end;
+        bx = box_end;
+        paint = paint_end;
+    }
+    if line != input.lines.len()
+        || glyph != input.glyphs.len()
+        || paint != input.paints.len()
+        || bx != input.boxes.len()
+    {
+        return Err(Error::argument("Unreferenced positioned data"));
+    }
+    Ok(())
+}
+
 impl std::fmt::Debug for Layout {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Layout")
@@ -536,20 +622,19 @@ impl Layout {
             && let Some(rend) = doc.rendition(0)
             && rend.fixed
         {
-            return build_fixed_layout(doc, &styles, effective_font, images, rend, config, control);
+            return build_fixed_layout(doc, styles, effective_font, images, rend, config, control);
         }
 
         let writing_mode = detect_writing_mode(doc, &styles);
+        let source = DocumentFlowSource::borrowed(doc, styles);
         let mut builder = FlowBuilder::new(
-            doc,
-            &styles,
+            Box::new(source),
             effective_font,
+            config.clone(),
             images,
-            config,
             writing_mode,
-            control,
         );
-        builder.run()?;
+        builder.run(control)?;
         Ok(builder.finish())
     }
 
@@ -568,6 +653,7 @@ impl Layout {
         if font.is_none() && !input.glyphs.is_empty() {
             return Err(Error::argument("Positioned glyphs require a font set"));
         }
+        validate_positioned(&input)?;
         let mut pages = Vec::with_capacity(input.pages.len());
         let mut lines = input.lines;
         let mut glyphs = input.glyphs;
@@ -584,6 +670,9 @@ impl Layout {
                 return Err(Error::argument("Invalid positioned page size"));
             }
             let scale = (out_w / pp.width).min(out_h / pp.height);
+            if !scale.is_finite() || scale <= 0. {
+                return Err(Error::argument("Positioned scale out of range"));
+            }
             let ox = (out_w - pp.width * scale) * 0.5;
             let oy = (out_h - pp.height * scale) * 0.5;
             for l in lines
@@ -696,7 +785,7 @@ impl Layout {
         }
     }
 
-    /// Extract one independent single-page [`Layout`] slice (used by `Pager`).
+    /// Extract one independent single-page [`Layout`] slice from an already complete layout.
     pub fn slice_page(&self, page_idx: usize) -> Result<Self> {
         let page = self
             .pages
@@ -776,12 +865,22 @@ impl Layout {
 
     /// Approximate resident memory size (`exr_layout_memory_size`).
     pub fn memory_size(&self) -> usize {
-        self.pages.len() * std::mem::size_of::<Page>()
-            + self.lines.len() * std::mem::size_of::<Line>()
-            + self.glyphs.len() * std::mem::size_of::<Glyph>()
-            + self.boxes.len() * std::mem::size_of::<LayoutBox>()
-            + self.blocks.len() * std::mem::size_of::<LayoutBlock>()
-            + self.paints.len() * std::mem::size_of::<PaintCmd>()
+        size_of::<Self>()
+            + self.pages.capacity() * size_of::<Page>()
+            + self.lines.capacity() * size_of::<Line>()
+            + self.glyphs.capacity() * size_of::<Glyph>()
+            + self.boxes.capacity() * size_of::<LayoutBox>()
+            + self.blocks.capacity() * size_of::<LayoutBlock>()
+            + self.paints.capacity() * size_of::<PaintCmd>()
+            + self.page_kinds.capacity() * size_of::<PageKind>()
+            + self
+                .positioned
+                .as_ref()
+                .map_or(0, |v| v.capacity() * size_of::<PositionedPage>())
+            + self.toc_entries.capacity() * size_of::<(usize, usize, usize)>()
+            + self.toc_labels.capacity() * size_of::<String>()
+            + self.toc_labels.iter().map(String::capacity).sum::<usize>()
+            + self.toc_row_boxes.capacity() * size_of::<(usize, f32, f32, usize, usize, usize)>()
             + self
                 .images
                 .iter()
@@ -1056,7 +1155,7 @@ fn hit_line_cluster(glyphs: &[Glyph], line: &Line, x: f32, y: f32) -> usize {
     }
 }
 
-fn resolve_effective_font(
+pub(crate) fn resolve_effective_font(
     doc: &Document,
     user_font: Option<Arc<FontSet>>,
     styles: &StyleSheet,
@@ -1065,17 +1164,19 @@ fn resolve_effective_font(
     if !embedded_fonts {
         return Ok(user_font);
     }
-    let extras = styles.load_embedded_fonts(doc);
+    let (extras, faces) = styles.load_embedded_fonts_with_styles(doc);
     if extras.is_empty() {
         return Ok(user_font);
     }
-    match user_font {
-        Some(base) => Ok(Some(Arc::new(base.with_extra_faces(&extras)?))),
-        None => Ok(Some(Arc::new(FontSet::create_managed(&extras)?))),
-    }
+    let mut font = match user_font {
+        Some(base) => base.with_extra_faces(&extras)?,
+        None => FontSet::create_managed(&extras)?,
+    };
+    font.set_embedded_styles(&faces);
+    Ok(Some(Arc::new(font)))
 }
 
-fn decode_document_images(
+pub(crate) fn decode_document_images(
     doc: &Document,
     custom: Option<&ImageDecodeFn>,
     control: Option<&Control<'_>>,
@@ -1134,7 +1235,7 @@ fn detect_writing_mode(doc: &Document, styles: &StyleSheet) -> WritingMode {
 
 fn build_fixed_layout(
     doc: &Document,
-    styles: &StyleSheet,
+    styles: StyleSheet,
     font: Option<Arc<FontSet>>,
     images: Arc<Vec<(usize, Bitmap)>>,
     rend: exreader_core::document::Rendition,
@@ -1184,18 +1285,17 @@ fn build_fixed_layout(
     native_cfg.page.width = nw;
     native_cfg.page.height = nh;
     native_cfg.page.margin = 0.0;
+    let flow_source = DocumentFlowSource::borrowed(doc, styles);
     let mut builder = FlowBuilder::new(
-        doc,
-        styles,
+        Box::new(flow_source),
         font,
+        native_cfg.clone(),
         images,
-        &native_cfg,
         WritingMode::HorizontalTb,
-        control,
     );
     builder.allow_breaks = false;
     builder.honor_absolute = true;
-    builder.run()?;
+    builder.run(control)?;
     let mut lay = builder.finish();
     // Scale and center single page uniformly.
     lay.width = config.page.width;
@@ -1246,6 +1346,258 @@ fn build_fixed_layout(
     Ok(lay)
 }
 
+pub(crate) trait FlowSource {
+    fn node_count(&self) -> usize;
+    fn text_len(&self) -> usize;
+    fn kind(&self, node: usize) -> NodeKind;
+    fn parent(&self, node: usize) -> Option<usize>;
+    fn first_child(&self, node: usize) -> Option<usize>;
+    fn next_sibling(&self, node: usize) -> Option<usize>;
+    fn chapter_of(&self, node: usize) -> Option<usize>;
+    fn start(&self, node: usize) -> Option<usize>;
+    fn end(&self, node: usize) -> Option<usize>;
+    fn name(&self, node: usize) -> Option<String>;
+    fn attr(&self, node: usize, name: &str) -> Option<String>;
+    fn raw_text(&self, node: usize) -> Option<String>;
+    fn text_slice_controlled(
+        &self,
+        _node: usize,
+        start: usize,
+        end: usize,
+        control: Option<&Control<'_>>,
+    ) -> String;
+    fn style(&self, node: usize) -> &ComputedStyle;
+    fn spine_chapters(&self) -> Vec<(usize, usize)>;
+    fn chapter_path(&self, chapter: usize) -> Option<String>;
+    fn resource_by_path(&self, path: &str) -> Option<usize>;
+    fn prepare_node(&self, node: usize, control: Option<&Control<'_>>) -> Result<()> {
+        let _ = (node, control);
+        Ok(())
+    }
+    fn text_memory(&self) -> (usize, usize, usize) {
+        (0, 0, 0)
+    }
+    fn check_workspace(&self, _live: usize, _scratch: usize) -> Result<()> {
+        Ok(())
+    }
+    fn take_error(&self) -> Option<Error> {
+        None
+    }
+}
+
+enum DocumentRef<'a> {
+    Borrowed(&'a Document),
+    Owned(Arc<Document>),
+}
+
+impl DocumentRef<'_> {
+    fn get(&self) -> &Document {
+        match self {
+            Self::Borrowed(doc) => doc,
+            Self::Owned(doc) => doc.as_ref(),
+        }
+    }
+}
+
+struct DocumentFlowSource<'a> {
+    doc: DocumentRef<'a>,
+    styles: StyleSheet,
+}
+
+impl<'a> DocumentFlowSource<'a> {
+    fn borrowed(doc: &'a Document, styles: StyleSheet) -> Self {
+        Self {
+            doc: DocumentRef::Borrowed(doc),
+            styles,
+        }
+    }
+
+    fn owned(doc: Arc<Document>, styles: StyleSheet) -> Self {
+        Self {
+            doc: DocumentRef::Owned(doc),
+            styles,
+        }
+    }
+}
+
+impl FlowSource for DocumentFlowSource<'_> {
+    fn node_count(&self) -> usize {
+        self.doc.get().nodes().len()
+    }
+
+    fn text_len(&self) -> usize {
+        self.doc.get().text().len()
+    }
+
+    fn kind(&self, node: usize) -> NodeKind {
+        self.doc.get().nodes()[node].kind
+    }
+
+    fn parent(&self, node: usize) -> Option<usize> {
+        self.doc.get().nodes()[node].parent
+    }
+
+    fn first_child(&self, node: usize) -> Option<usize> {
+        self.doc.get().nodes()[node].first_child
+    }
+
+    fn next_sibling(&self, node: usize) -> Option<usize> {
+        self.doc.get().nodes()[node].next_sibling
+    }
+
+    fn chapter_of(&self, node: usize) -> Option<usize> {
+        self.doc.get().nodes()[node].chapter
+    }
+
+    fn start(&self, node: usize) -> Option<usize> {
+        self.doc.get().nodes()[node].start
+    }
+
+    fn end(&self, node: usize) -> Option<usize> {
+        self.doc.get().nodes()[node].end
+    }
+
+    fn name(&self, node: usize) -> Option<String> {
+        self.doc.get().nodes()[node].name.clone()
+    }
+
+    fn attr(&self, node: usize, name: &str) -> Option<String> {
+        self.doc.get().nodes()[node]
+            .attribute(name)
+            .map(str::to_owned)
+    }
+
+    fn raw_text(&self, node: usize) -> Option<String> {
+        self.doc.get().nodes()[node].text.clone()
+    }
+
+    fn text_slice_controlled(
+        &self,
+        _node: usize,
+        start: usize,
+        end: usize,
+        control: Option<&Control<'_>>,
+    ) -> String {
+        let _ = control;
+        let text = self.doc.get().text();
+        text.get(start..text.floor_char_boundary(end))
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    fn style(&self, node: usize) -> &ComputedStyle {
+        self.styles.get(node)
+    }
+
+    fn spine_chapters(&self) -> Vec<(usize, usize)> {
+        self.doc
+            .get()
+            .chapters()
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.in_spine && c.linear)
+            .map(|(i, c)| (i, c.root))
+            .collect()
+    }
+
+    fn chapter_path(&self, chapter: usize) -> Option<String> {
+        self.doc
+            .get()
+            .chapters()
+            .get(chapter)
+            .map(|c| c.path.clone())
+    }
+
+    fn resource_by_path(&self, path: &str) -> Option<usize> {
+        self.doc
+            .get()
+            .resources()
+            .iter()
+            .position(|r| r.path == path)
+    }
+}
+
+#[derive(Clone)]
+struct FlowFrame {
+    node: usize,
+    avail_x: f32,
+    avail_w: f32,
+    inner_x: f32,
+    inner_w: f32,
+    st: ComputedStyle,
+    phase: FramePhase,
+    start_page: usize,
+    start_pos: f32,
+    pad_b: f32,
+    mb: f32,
+    ml: f32,
+    mr: f32,
+    inline_batch: Vec<InlineAtom>,
+}
+
+#[derive(Clone, Copy)]
+enum FramePhase {
+    Enter,
+    Children(Option<usize>),
+    LongRun { node: usize, at: usize, end: usize },
+    Exit,
+}
+
+#[derive(Clone)]
+struct LineContinuation {
+    owner: usize,
+    avail_x: f32,
+    avail_w: f32,
+    style: ComputedStyle,
+    items: Arc<Vec<PlacedGlyphItem>>,
+    cursor: usize,
+    first_line: bool,
+    starts_chapter: bool,
+    block_kind: BlockKind,
+    range: (usize, usize),
+    tail: Option<(usize, usize)>,
+}
+
+impl LineContinuation {
+    fn memory_size(&self) -> usize {
+        self.items.capacity() * std::mem::size_of::<PlacedGlyphItem>()
+            + self
+                .items
+                .iter()
+                .map(|it| it.style_lang.capacity())
+                .sum::<usize>()
+            + self.style.lang.capacity()
+            + self.style.family.capacity()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct FlowCheckpoint {
+    page: usize,
+    cursor_block: f32,
+    floats: Vec<FloatRect>,
+    pages: Vec<Page>,
+    lines: Vec<Line>,
+    glyphs: Vec<Glyph>,
+    boxes: Vec<LayoutBox>,
+    blocks: Vec<LayoutBlock>,
+    cur_chapter: usize,
+    chapter_started: bool,
+    last_offset: usize,
+    streaming: bool,
+    resume: Option<LineContinuation>,
+    ready_pages: VecDeque<Layout>,
+    frames: Vec<FlowFrame>,
+    spine: Vec<(usize, usize)>,
+    spine_pos: usize,
+    stream_started: bool,
+    stream_finished: bool,
+    final_emitted: bool,
+    stream_page_count: usize,
+    allow_breaks: bool,
+    honor_absolute: bool,
+}
+
 #[derive(Clone, Copy)]
 struct FloatRect {
     side: FloatSide,
@@ -1286,6 +1638,32 @@ enum InlineAtom {
     },
 }
 
+fn style_heap(style: &ComputedStyle) -> usize {
+    style.lang.capacity() + style.family.capacity()
+}
+
+impl InlineAtom {
+    fn heap(&self) -> usize {
+        match self {
+            Self::Text(run) => run.text.capacity() + style_heap(&run.style),
+            Self::Combined { text, style, .. } => text.capacity() + style_heap(style),
+            Self::Image { style, .. } => style_heap(style),
+            Self::Break { .. } => 0,
+        }
+    }
+}
+impl FlowFrame {
+    fn heap(&self) -> usize {
+        style_heap(&self.st)
+            + self.inline_batch.capacity() * size_of::<InlineAtom>()
+            + self
+                .inline_batch
+                .iter()
+                .map(InlineAtom::heap)
+                .sum::<usize>()
+    }
+}
+
 #[derive(Clone)]
 struct PlacedGlyphItem {
     glyph: Glyph,
@@ -1299,13 +1677,11 @@ struct PlacedGlyphItem {
     image_box: Option<(usize, Option<usize>, f32, f32, bool, u32)>,
 }
 
-struct FlowBuilder<'a> {
-    doc: &'a Document,
-    styles: &'a StyleSheet,
+pub(crate) struct FlowBuilder<'a> {
+    source: Box<dyn FlowSource + 'a>,
     font: Option<Arc<FontSet>>,
     images: Arc<Vec<(usize, Bitmap)>>,
-    config: &'a LayoutConfig,
-    control: Option<&'a Control<'a>>,
+    config: LayoutConfig,
     writing_mode: WritingMode,
     margin: f32,
     page_w: f32,
@@ -1325,32 +1701,40 @@ struct FlowBuilder<'a> {
     cur_chapter: usize, // 1-based
     chapter_started: bool,
     last_offset: usize,
+    streaming: bool,
+    resume: Option<LineContinuation>,
+    ready_pages: VecDeque<Layout>,
+    frames: Vec<FlowFrame>,
+    spine: Vec<(usize, usize)>,
+    spine_pos: usize,
+    stream_started: bool,
+    stream_finished: bool,
+    final_emitted: bool,
+    stream_page_count: usize,
 }
 
 impl<'a> FlowBuilder<'a> {
     fn new(
-        doc: &'a Document,
-        styles: &'a StyleSheet,
+        source: Box<dyn FlowSource + 'a>,
         font: Option<Arc<FontSet>>,
+        config: LayoutConfig,
         images: Arc<Vec<(usize, Bitmap)>>,
-        config: &'a LayoutConfig,
         writing_mode: WritingMode,
-        control: Option<&'a Control<'a>>,
     ) -> Self {
         let margin = config.page.margin;
+        let page_w = config.page.width;
+        let page_h = config.page.height;
         let content_w = (config.page.width - 2.0 * margin).max(1.0);
         let content_h = (config.page.height - 2.0 * margin).max(1.0);
         Self {
-            doc,
-            styles,
+            source,
             font,
             images,
             config,
-            control,
             writing_mode,
             margin,
-            page_w: config.page.width,
-            page_h: config.page.height,
+            page_w,
+            page_h,
             content_w,
             content_h,
             allow_breaks: true,
@@ -1373,35 +1757,83 @@ impl<'a> FlowBuilder<'a> {
             cur_chapter: 0,
             chapter_started: false,
             last_offset: 0,
+            streaming: false,
+            resume: None,
+            ready_pages: VecDeque::new(),
+            frames: Vec::new(),
+            spine: Vec::new(),
+            spine_pos: 0,
+            stream_started: false,
+            stream_finished: false,
+            final_emitted: false,
+            stream_page_count: 0,
         }
     }
 
-    fn run(&mut self) -> Result<()> {
-        let spine: Vec<(usize, usize)> = self
-            .doc
-            .chapters()
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.in_spine && c.linear)
-            .map(|(i, c)| (i, c.root))
-            .collect();
-        if spine.is_empty() && !self.doc.nodes().is_empty() {
+    pub(crate) fn from_document_stream(
+        doc: Arc<Document>,
+        font: Option<Arc<FontSet>>,
+        config: &LayoutConfig,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        validate_config(config)?;
+        check_cancelled(control)?;
+        let styles = StyleSheet::compute(
+            &doc,
+            config.page.font_size,
+            config.page.line_height,
+            config.page.paragraph_spacing,
+            config.direction,
+            config.document_css,
+            config.user_css.as_deref(),
+            control,
+        )?;
+        let effective_font = resolve_effective_font(&doc, font, &styles, config.embedded_fonts)?;
+        let images = decode_document_images(&doc, config.decode_image.as_ref(), control)?;
+        let writing_mode = detect_writing_mode(&doc, &styles);
+        let source = DocumentFlowSource::owned(doc, styles);
+        let mut builder = Self::new(
+            Box::new(source),
+            effective_font,
+            config.clone(),
+            images,
+            writing_mode,
+        );
+        builder.streaming = true;
+        Ok(builder)
+    }
+
+    pub(crate) fn from_stream_source(
+        source: Box<dyn FlowSource + 'a>,
+        font: Option<Arc<FontSet>>,
+        config: LayoutConfig,
+        images: Arc<Vec<(usize, Bitmap)>>,
+        writing_mode: WritingMode,
+    ) -> Self {
+        let mut builder = Self::new(source, font, config, images, writing_mode);
+        builder.streaming = true;
+        builder
+    }
+
+    fn run(&mut self, control: Option<&Control<'_>>) -> Result<()> {
+        let spine = self.source.spine_chapters();
+        if spine.is_empty() && self.source.node_count() > 0 {
             self.cur_chapter = 1;
             self.chapter_started = true;
-            self.layout_block_node(0, 0.0, self.content_w)?;
+            self.layout_block_node(0, 0.0, self.content_w, control)?;
         } else {
             for (pos, (ch_idx, root)) in spine.into_iter().enumerate() {
-                check_cancelled(self.control)?;
+                check_cancelled(control)?;
                 if pos > 0 && self.has_page_content() && self.allow_breaks {
                     self.new_page();
                 }
                 self.cur_chapter = ch_idx + 1;
                 self.chapter_started = true;
-                self.layout_block_node(root, 0.0, self.content_w)?;
+                self.layout_block_node(root, 0.0, self.content_w, control)?;
             }
         }
         // Close trailing page spans.
-        let total_text = self.doc.text().len();
+        let total_text = self.source.text_len();
         if let Some(last) = self.pages.last_mut() {
             last.end = last.end.max(self.last_offset.min(total_text));
         }
@@ -1432,6 +1864,543 @@ impl<'a> FlowBuilder<'a> {
         }
     }
 
+    pub(crate) fn set_stream_hyphenator(&mut self, hyphenator: Option<Arc<Hyphenator>>) {
+        self.config.hyphenator = hyphenator;
+    }
+
+    pub(crate) fn next_stream_page(
+        &mut self,
+        control: Option<&Control<'_>>,
+    ) -> Result<Option<Layout>> {
+        check_cancelled(control)?;
+        let before = self.checkpoint();
+        let result = self.advance_page(control).and_then(|page| {
+            self.source.check_workspace(self.continuation_bytes(), 0)?;
+            Ok(page)
+        });
+        if result.is_err() {
+            self.restore_checkpoint(before);
+            let _ = self.source.check_workspace(self.continuation_bytes(), 0);
+            self.source.take_error();
+        }
+        result
+    }
+
+    fn advance_page(&mut self, control: Option<&Control<'_>>) -> Result<Option<Layout>> {
+        if !self.streaming {
+            return Err(Error::argument("Layout is not in streaming mode"));
+        }
+        loop {
+            if let Some(page) = self.ready_pages.pop_front() {
+                self.stream_page_count += 1;
+                return Ok(Some(page));
+            }
+            if !self.stream_started {
+                self.stream_started = true;
+                self.spine = self.source.spine_chapters();
+                if self.spine.is_empty() && self.source.node_count() > 0 {
+                    self.spine.push((usize::MAX, 0));
+                }
+                if self.spine.is_empty() {
+                    self.stream_finished = true;
+                }
+            }
+            check_cancelled(control)?;
+            if self.stream_finished {
+                if !self.final_emitted {
+                    self.final_emitted = true;
+                    if self.seal_current_page() {
+                        continue;
+                    }
+                    if self.stream_page_count == 0 {
+                        let page = Page {
+                            start: 0,
+                            end: 0,
+                            line_start: 0,
+                            line_count: 0,
+                            box_start: 0,
+                            box_count: 0,
+                        };
+                        self.stream_page_count += 1;
+                        return Ok(Some(Layout {
+                            width: self.page_w,
+                            height: self.page_h,
+                            writing_mode: self.writing_mode,
+                            pages: vec![page],
+                            lines: Vec::new(),
+                            glyphs: Vec::new(),
+                            boxes: Vec::new(),
+                            blocks: Vec::new(),
+                            page_kinds: vec![PageKind::Body],
+                            fixed_viewport: FixedViewport::default(),
+                            positioned: None,
+                            paints: Vec::new(),
+                            images: Arc::clone(&self.images),
+                            font: self.font.clone(),
+                            source_overlaps: false,
+                            toc_entries: Vec::new(),
+                            toc_labels: Vec::new(),
+                            toc_row_boxes: Vec::new(),
+                        }));
+                    }
+                }
+                self.take_source_error()?;
+                return Ok(None);
+            }
+            self.stream_advance(control)?;
+            self.take_source_error()?;
+            if let Some(page) = self.ready_pages.pop_front() {
+                self.stream_page_count += 1;
+                return Ok(Some(page));
+            }
+        }
+    }
+
+    pub(crate) fn text_memory(&self) -> (usize, usize, usize) {
+        let (live, peak, count) = self.source.text_memory();
+        let state = self.continuation_bytes();
+        (live + state, peak + state, count)
+    }
+
+    fn continuation_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.spine.capacity() * size_of::<(usize, usize)>()
+            + self.frames.capacity() * size_of::<FlowFrame>()
+            + self.frames.iter().map(FlowFrame::heap).sum::<usize>()
+            + self.floats.capacity() * size_of::<FloatRect>()
+            + self
+                .resume
+                .as_ref()
+                .map_or(0, LineContinuation::memory_size)
+            + self
+                .ready_pages
+                .iter()
+                .map(Layout::memory_size)
+                .sum::<usize>()
+    }
+
+    pub(crate) fn checkpoint(&self) -> FlowCheckpoint {
+        FlowCheckpoint {
+            page: self.page,
+            cursor_block: self.cursor_block,
+            floats: self.floats.clone(),
+            pages: self.pages.clone(),
+            lines: self.lines.clone(),
+            glyphs: self.glyphs.clone(),
+            boxes: self.boxes.clone(),
+            blocks: self.blocks.clone(),
+            cur_chapter: self.cur_chapter,
+            chapter_started: self.chapter_started,
+            last_offset: self.last_offset,
+            streaming: self.streaming,
+            resume: self.resume.clone(),
+            ready_pages: self.ready_pages.clone(),
+            frames: self.frames.clone(),
+            spine: self.spine.clone(),
+            spine_pos: self.spine_pos,
+            stream_started: self.stream_started,
+            stream_finished: self.stream_finished,
+            final_emitted: self.final_emitted,
+            stream_page_count: self.stream_page_count,
+            allow_breaks: self.allow_breaks,
+            honor_absolute: self.honor_absolute,
+        }
+    }
+
+    pub(crate) fn stream_position(&self) -> usize {
+        self.stream_page_count
+    }
+
+    pub(crate) fn restore_checkpoint(&mut self, cp: FlowCheckpoint) {
+        self.page = cp.page;
+        self.cursor_block = cp.cursor_block;
+        self.floats = cp.floats;
+        self.pages = cp.pages;
+        self.lines = cp.lines;
+        self.glyphs = cp.glyphs;
+        self.boxes = cp.boxes;
+        self.blocks = cp.blocks;
+        self.cur_chapter = cp.cur_chapter;
+        self.chapter_started = cp.chapter_started;
+        self.last_offset = cp.last_offset;
+        self.streaming = cp.streaming;
+        self.resume = cp.resume;
+        self.ready_pages = cp.ready_pages;
+        self.frames = cp.frames;
+        self.spine = cp.spine;
+        self.spine_pos = cp.spine_pos;
+        self.stream_started = cp.stream_started;
+        self.stream_finished = cp.stream_finished;
+        self.final_emitted = cp.final_emitted;
+        self.stream_page_count = cp.stream_page_count;
+        self.allow_breaks = cp.allow_breaks;
+        self.honor_absolute = cp.honor_absolute;
+    }
+
+    pub(crate) fn checkpoint_memory(cp: &FlowCheckpoint) -> usize {
+        std::mem::size_of::<FlowCheckpoint>()
+            + cp.resume.as_ref().map_or(0, LineContinuation::memory_size)
+            + cp.pages.capacity() * std::mem::size_of::<Page>()
+            + cp.lines.capacity() * std::mem::size_of::<Line>()
+            + cp.glyphs.capacity() * std::mem::size_of::<Glyph>()
+            + cp.boxes.capacity() * std::mem::size_of::<LayoutBox>()
+            + cp.blocks.capacity() * std::mem::size_of::<LayoutBlock>()
+            + cp.frames.capacity() * std::mem::size_of::<FlowFrame>()
+            + cp.floats.capacity() * std::mem::size_of::<FloatRect>()
+            + cp.spine.capacity() * std::mem::size_of::<(usize, usize)>()
+            + cp.frames.iter().map(FlowFrame::heap).sum::<usize>()
+            + cp.ready_pages
+                .iter()
+                .map(Layout::memory_size)
+                .sum::<usize>()
+    }
+
+    fn stream_advance(&mut self, control: Option<&Control<'_>>) -> Result<()> {
+        if let Some(job) = self.resume.take() {
+            return self.place_lines(job, control);
+        }
+        if self.frames.is_empty() {
+            if self.spine_pos < self.spine.len() {
+                let (ch_idx, root) = self.spine[self.spine_pos];
+                if self.spine_pos > 0 && self.has_page_content() && self.allow_breaks {
+                    self.new_page();
+                }
+                self.cur_chapter = if ch_idx == usize::MAX { 1 } else { ch_idx + 1 };
+                self.chapter_started = true;
+                self.spine_pos += 1;
+                let st = self.source.style(root).clone();
+                self.frames.push(FlowFrame {
+                    node: root,
+                    avail_x: 0.0,
+                    avail_w: self.content_w,
+                    inner_x: 0.0,
+                    inner_w: 0.0,
+                    st,
+                    phase: FramePhase::Enter,
+                    start_page: 0,
+                    start_pos: 0.0,
+                    pad_b: 0.0,
+                    mb: 0.0,
+                    ml: 0.0,
+                    mr: 0.0,
+                    inline_batch: Vec::new(),
+                });
+                return Ok(());
+            }
+            self.stream_finished = true;
+            return Ok(());
+        }
+        let idx = self.frames.len() - 1;
+        let phase = self.frames[idx].phase;
+        match phase {
+            FramePhase::Enter => self.stream_frame_enter(idx, control),
+            FramePhase::Children(_) => self.stream_frame_children(idx, control),
+            FramePhase::LongRun { node, at, end } => {
+                self.stream_long_run(idx, node, at, end, control)
+            }
+            FramePhase::Exit => {
+                self.stream_frame_exit(idx, control);
+                Ok(())
+            }
+        }
+    }
+
+    // A long, single-run paragraph does not need to be shaped in full to
+    // produce its first page. Keep a bounded look-ahead and reconsider the
+    // last (incomplete) line in the next segment.
+    fn long_leaf(&self, mut node: usize) -> Option<(usize, usize, usize)> {
+        loop {
+            if self.source.style(node).display == CssDisplay::None {
+                return None;
+            }
+            if self.source.kind(node) == NodeKind::Text {
+                let start = self.source.start(node)?;
+                let end = self.source.end(node)?;
+                return (end.saturating_sub(start) > 4096).then_some((node, start, end));
+            }
+            if self.source.style(node).combine_upright == CombineUpright::All
+                || self.source.style(node).display == CssDisplay::ListItem
+            {
+                return None;
+            }
+            node = self.source.first_child(node)?;
+            if self.source.next_sibling(node).is_some() {
+                return None;
+            }
+        }
+    }
+
+    fn stream_long_run(
+        &mut self,
+        idx: usize,
+        node: usize,
+        at: usize,
+        end: usize,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        self.source.prepare_node(node, control)?;
+        let frame = &self.frames[idx];
+        let owner = frame.node;
+        let x = frame.inner_x;
+        let width = frame.inner_w;
+        let style = frame.st.clone();
+        let limit = at.saturating_add(2048).min(end);
+        let text = self.source.text_slice_controlled(node, at, limit, control);
+        self.take_source_error()?;
+        if text.is_empty() {
+            return Err(Error::format("Missing paragraph continuation"));
+        }
+        let finish = at + text.len();
+        let atom = InlineAtom::Text(InlineRun {
+            text,
+            node,
+            source_start: at,
+            source_end: finish,
+            style: self.source.style(node).clone(),
+        });
+        self.frames[idx].phase = FramePhase::Exit;
+        self.layout_inline_atoms(
+            owner,
+            &[atom],
+            x,
+            width,
+            &style,
+            Some((node, finish, end)),
+            control,
+        )
+    }
+
+    fn stream_frame_enter(&mut self, idx: usize, control: Option<&Control<'_>>) -> Result<()> {
+        check_cancelled(control)?;
+        let node_idx = self.frames[idx].node;
+        self.source.prepare_node(node_idx, control)?;
+        let avail_x = self.frames[idx].avail_x;
+        let avail_w = self.frames[idx].avail_w;
+        let st = self.frames[idx].st.clone();
+        if st.display == CssDisplay::None {
+            self.frames.pop();
+            return Ok(());
+        }
+        if st.page_break_before && self.has_page_content() && self.allow_breaks {
+            self.new_page();
+        }
+        if self.honor_absolute && st.position == PositionMode::Absolute {
+            let x = match st.inset[3] {
+                CssLength::Px(v) => v,
+                CssLength::Percent(p) => self.content_w * p / 100.0,
+                CssLength::Auto => avail_x,
+            };
+            let y = match st.inset[0] {
+                CssLength::Px(v) => v,
+                CssLength::Percent(p) => self.content_h * p / 100.0,
+                CssLength::Auto => self.cursor_block,
+            };
+            let w = match st.width {
+                CssLength::Px(v) => v,
+                CssLength::Percent(p) => self.content_w * p / 100.0,
+                CssLength::Auto => (self.content_w - x).max(16.0),
+            };
+            let saved = self.cursor_block;
+            self.cursor_block = y;
+            self.layout_inline_or_children(node_idx, x, w, &st, control)?;
+            self.cursor_block = saved;
+            self.frames.pop();
+            return Ok(());
+        }
+        self.clear_floats(st.clear_side);
+        if st.float_side != FloatSide::None && !self.writing_mode.is_vertical() {
+            self.layout_float(node_idx, avail_x, avail_w, &st, control)?;
+            self.frames.pop();
+            return Ok(());
+        }
+        let kind = self.source.kind(node_idx);
+        if st.display == CssDisplay::Table || kind == NodeKind::Table {
+            self.layout_table(node_idx, avail_x, avail_w, &st, control)?;
+            self.frames.pop();
+            return Ok(());
+        }
+        if kind == NodeKind::Image {
+            self.layout_block_image(node_idx, avail_x, avail_w, &st);
+            self.frames.pop();
+            return Ok(());
+        }
+        let mt = st.margin[0].max(0.0);
+        let mb = st.margin[2].max(0.0);
+        let pad_l = st.padding[3].max(0.0) + border_width(st.borders[3]);
+        let pad_r = st.padding[1].max(0.0) + border_width(st.borders[1]);
+        let pad_t = st.padding[0].max(0.0) + border_width(st.borders[0]);
+        let pad_b = st.padding[2].max(0.0) + border_width(st.borders[2]);
+        let ml = st.margin[3].max(0.0);
+        let mr = st.margin[1].max(0.0);
+        let inner_x = avail_x + ml + pad_l;
+        let inner_w = (avail_w - ml - mr - pad_l - pad_r).max(16.0);
+        if self.cursor_block > 0.0 && !self.writing_mode.is_vertical() {
+            self.cursor_block += mt;
+        }
+        let start_page = self.page;
+        let start_pos = self.cursor_block;
+        if pad_t > 0.0 {
+            self.cursor_block += pad_t;
+        }
+        let has_block_child = self.node_has_block_children(node_idx);
+        if has_block_child {
+            {
+                let frame = &mut self.frames[idx];
+                frame.start_page = start_page;
+                frame.start_pos = start_pos;
+                frame.pad_b = pad_b;
+                frame.mb = mb;
+                frame.ml = ml;
+                frame.mr = mr;
+                frame.inner_x = inner_x;
+                frame.inner_w = inner_w;
+                frame.inline_batch.clear();
+                frame.phase = FramePhase::Children(self.source.first_child(node_idx));
+            }
+        } else {
+            {
+                let frame = &mut self.frames[idx];
+                frame.start_page = start_page;
+                frame.start_pos = start_pos;
+                frame.pad_b = pad_b;
+                frame.mb = mb;
+                frame.ml = ml;
+                frame.mr = mr;
+                frame.inner_x = inner_x;
+                frame.inner_w = inner_w;
+            }
+            if let Some((node, at, end)) = self.long_leaf(node_idx) {
+                self.frames[idx].phase = FramePhase::LongRun { node, at, end };
+            } else {
+                self.frames[idx].phase = FramePhase::Exit;
+                self.layout_inline_or_children(node_idx, inner_x, inner_w, &st, control)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn stream_frame_children(&mut self, idx: usize, control: Option<&Control<'_>>) -> Result<()> {
+        check_cancelled(control)?;
+        let node_idx = self.frames[idx].node;
+        let st = self.frames[idx].st.clone();
+        let inner_x = self.frames[idx].inner_x;
+        let inner_w = self.frames[idx].inner_w;
+        let next_child = match self.frames[idx].phase {
+            FramePhase::Children(child) => child,
+            _ => None,
+        };
+        if let Some(c) = next_child {
+            self.frames[idx].phase = FramePhase::Children(self.source.next_sibling(c));
+            self.source.prepare_node(c, control)?;
+            let cst = self.source.style(c).clone();
+            if cst.display == CssDisplay::None {
+                return Ok(());
+            }
+            let is_blk = matches!(
+                cst.display,
+                CssDisplay::Block
+                    | CssDisplay::ListItem
+                    | CssDisplay::Table
+                    | CssDisplay::TableRow
+                    | CssDisplay::TableHeaderGroup
+                    | CssDisplay::TableRowGroup
+            ) || cst.float_side != FloatSide::None
+                || (self.honor_absolute && cst.position == PositionMode::Absolute);
+            if is_blk {
+                if !self.frames[idx].inline_batch.is_empty() {
+                    let atoms = std::mem::take(&mut self.frames[idx].inline_batch);
+                    self.layout_inline_atoms(
+                        node_idx, &atoms, inner_x, inner_w, &st, None, control,
+                    )?;
+                }
+                self.frames.push(FlowFrame {
+                    node: c,
+                    avail_x: inner_x,
+                    avail_w: inner_w,
+                    inner_x: 0.0,
+                    inner_w: 0.0,
+                    st: cst,
+                    phase: FramePhase::Enter,
+                    start_page: 0,
+                    start_pos: 0.0,
+                    pad_b: 0.0,
+                    mb: 0.0,
+                    ml: 0.0,
+                    mr: 0.0,
+                    inline_batch: Vec::new(),
+                });
+            } else {
+                let mut batch = std::mem::take(&mut self.frames[idx].inline_batch);
+                self.collect_inline_atoms(c, &mut batch, control);
+                self.frames[idx].inline_batch = batch;
+            }
+            return Ok(());
+        }
+        if !self.frames[idx].inline_batch.is_empty() {
+            let atoms = std::mem::take(&mut self.frames[idx].inline_batch);
+            self.layout_inline_atoms(node_idx, &atoms, inner_x, inner_w, &st, None, control)?;
+        }
+        self.frames[idx].phase = FramePhase::Exit;
+        Ok(())
+    }
+
+    fn stream_frame_exit(&mut self, idx: usize, control: Option<&Control<'_>>) {
+        let frame = self.frames.pop().expect("frame exists");
+        if frame.pad_b > 0.0 {
+            self.cursor_block += frame.pad_b;
+        }
+        let end_pos = self.cursor_block;
+        let st = frame.st;
+        if self.page == frame.start_page
+            && !self.writing_mode.is_vertical()
+            && (st.background != 0 || st.borders.iter().any(|b| border_width(*b) > 0.0))
+            && end_pos > frame.start_pos
+        {
+            let bx = self.margin + frame.avail_x + frame.ml;
+            let by = self.margin + frame.start_pos;
+            let bw = (frame.avail_w - frame.ml - frame.mr).max(0.0);
+            let bh = end_pos - frame.start_pos;
+            let s_off = self.source.start(frame.node).unwrap_or(self.last_offset);
+            let e_off = self.source.end(frame.node).unwrap_or(s_off);
+            if st.background != 0 {
+                self.push_box(LayoutBox {
+                    kind: BoxKind::Block,
+                    node: frame.node,
+                    page: frame.start_page,
+                    resource: 0,
+                    start: s_off,
+                    end: e_off,
+                    x: bx,
+                    y: by,
+                    width: bw,
+                    height: bh,
+                    border_width: 0.0,
+                    background: st.background,
+                    border_color: 0,
+                    flags: 0,
+                });
+            }
+            self.emit_rect_borders(
+                frame.node,
+                frame.start_page,
+                s_off,
+                e_off,
+                bx,
+                by,
+                bw,
+                bh,
+                st.borders,
+            );
+        }
+        if frame.mb > 0.0 {
+            self.cursor_block += frame.mb;
+        }
+        if st.page_break_after && self.has_page_content() && self.allow_breaks {
+            self.new_page();
+        }
+        let _ = (idx, control);
+    }
+
     fn block_capacity(&self) -> f32 {
         if self.writing_mode.is_vertical() {
             self.content_w
@@ -1441,14 +2410,34 @@ impl<'a> FlowBuilder<'a> {
     }
 
     fn has_page_content(&self) -> bool {
-        let p = &self.pages[self.page];
+        let p = &self.pages[self.current_page_index()];
         p.line_count > 0 || p.box_count > 0
+    }
+
+    fn current_page_index(&self) -> usize {
+        if self.streaming { 0 } else { self.page }
     }
 
     fn new_page(&mut self) {
         let prev_end = self.last_offset;
         if let Some(cur) = self.pages.last_mut() {
             cur.end = cur.end.max(prev_end);
+        }
+        if self.streaming {
+            self.seal_current_page();
+            self.page += 1;
+            self.cursor_block = 0.0;
+            self.floats.clear();
+            self.pages.clear();
+            self.pages.push(Page {
+                start: prev_end,
+                end: prev_end,
+                line_start: 0,
+                line_count: 0,
+                box_start: 0,
+                box_count: 0,
+            });
+            return;
         }
         self.page += 1;
         self.cursor_block = 0.0;
@@ -1464,13 +2453,80 @@ impl<'a> FlowBuilder<'a> {
     }
 
     fn push_box(&mut self, b: LayoutBox) {
-        let p = &mut self.pages[self.page];
+        let idx = self.current_page_index();
+        let p = &mut self.pages[idx];
         if p.box_count == 0 && p.line_count == 0 {
             p.start = b.start;
         }
         p.end = p.end.max(b.end);
         p.box_count += 1;
         self.boxes.push(b);
+    }
+
+    fn seal_current_page(&mut self) -> bool {
+        if !self.streaming || self.pages.is_empty() {
+            return false;
+        }
+        let idx = self.current_page_index();
+        let page_meta = self.pages[idx];
+        let page_start = page_meta.start;
+        let page_end = page_meta
+            .end
+            .max(self.last_offset.min(self.source.text_len()));
+        if page_meta.line_count == 0 && page_meta.box_count == 0 && page_end == page_start {
+            return false;
+        }
+        let mut lines = std::mem::take(&mut self.lines);
+        let mut glyphs = std::mem::take(&mut self.glyphs);
+        let mut boxes = std::mem::take(&mut self.boxes);
+        let mut blocks = std::mem::take(&mut self.blocks);
+        for line in &mut lines {
+            line.page = 0;
+        }
+        for glyph in &mut glyphs {
+            glyph.page = 0;
+        }
+        for bx in &mut boxes {
+            bx.page = 0;
+        }
+        for block in &mut blocks {
+            block.page = 0;
+        }
+        let page = Page {
+            start: page_start,
+            end: page_end,
+            line_start: 0,
+            line_count: lines.len(),
+            box_start: 0,
+            box_count: boxes.len(),
+        };
+        let layout = Layout {
+            width: self.page_w,
+            height: self.page_h,
+            writing_mode: self.writing_mode,
+            pages: vec![page],
+            lines,
+            glyphs,
+            boxes,
+            blocks,
+            page_kinds: vec![PageKind::Body],
+            fixed_viewport: FixedViewport::default(),
+            positioned: None,
+            paints: Vec::new(),
+            images: Arc::clone(&self.images),
+            font: self.font.clone(),
+            source_overlaps: false,
+            toc_entries: Vec::new(),
+            toc_labels: Vec::new(),
+            toc_row_boxes: Vec::new(),
+        };
+        // Keep page counters in sync with the sealed payload.
+        if let Some(cur) = self.pages.get_mut(idx) {
+            cur.line_count = 0;
+            cur.box_count = 0;
+        }
+        self.ready_pages.push_back(layout);
+        true
     }
 
     fn prune_floats(&mut self) {
@@ -1513,26 +2569,32 @@ impl<'a> FlowBuilder<'a> {
     }
 
     fn resolve_image_for_node(&self, node_idx: usize) -> Option<(usize, Bitmap)> {
-        let node = &self.doc.nodes()[node_idx];
-        let src = node.attribute("src").or_else(|| node.attribute("href"))?;
-        let base = node
-            .chapter
-            .and_then(|ci| self.doc.chapters().get(ci))
-            .map_or("", |c| c.path.as_str());
-        let resolved = resolve_path(base, src)?;
-        let res_idx = self
-            .doc
-            .resources()
-            .iter()
-            .position(|r| r.path == resolved)?;
+        let src = self
+            .source
+            .attr(node_idx, "src")
+            .or_else(|| self.source.attr(node_idx, "href"))?;
+        let base = self
+            .source
+            .chapter_of(node_idx)
+            .and_then(|ci| self.source.chapter_path(ci))
+            .unwrap_or_default();
+        let resolved = resolve_path(&base, &src)?;
+        let res_idx = self.source.resource_by_path(&resolved)?;
         let (_, bm) = self.images.iter().find(|(id, _)| *id == res_idx)?;
         Some((res_idx, bm.clone()))
     }
 
-    fn layout_block_node(&mut self, node_idx: usize, avail_x: f32, avail_w: f32) -> Result<()> {
-        check_cancelled(self.control)?;
-        let node = &self.doc.nodes()[node_idx];
-        let st = self.styles.get(node_idx).clone();
+    fn layout_block_node(
+        &mut self,
+        node_idx: usize,
+        avail_x: f32,
+        avail_w: f32,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        check_cancelled(control)?;
+        self.source.prepare_node(node_idx, control)?;
+        let kind = self.source.kind(node_idx);
+        let st = self.source.style(node_idx).clone();
         if st.display == CssDisplay::None {
             return Ok(());
         }
@@ -1557,19 +2619,21 @@ impl<'a> FlowBuilder<'a> {
             };
             let saved = self.cursor_block;
             self.cursor_block = y;
-            self.layout_inline_or_children(node_idx, x, w, &st)?;
+            self.layout_inline_or_children(node_idx, x, w, &st, control)?;
             self.cursor_block = saved;
+            self.take_source_error()?;
             return Ok(());
         }
         self.clear_floats(st.clear_side);
         if st.float_side != FloatSide::None && !self.writing_mode.is_vertical() {
-            return self.layout_float(node_idx, avail_x, avail_w, &st);
+            return self.layout_float(node_idx, avail_x, avail_w, &st, control);
         }
-        if st.display == CssDisplay::Table || node.kind == NodeKind::Table {
-            return self.layout_table(node_idx, avail_x, avail_w, &st);
+        if st.display == CssDisplay::Table || kind == NodeKind::Table {
+            return self.layout_table(node_idx, avail_x, avail_w, &st, control);
         }
-        if node.kind == NodeKind::Image {
+        if kind == NodeKind::Image {
             self.layout_block_image(node_idx, avail_x, avail_w, &st);
+            self.take_source_error()?;
             return Ok(());
         }
         let mt = st.margin[0].max(0.0);
@@ -1595,10 +2659,10 @@ impl<'a> FlowBuilder<'a> {
         // Check whether this block has block-level children or is a leaf inline container.
         let has_block_child = self.node_has_block_children(node_idx);
         if has_block_child {
-            let mut child = node.first_child;
+            let mut child = self.source.first_child(node_idx);
             let mut inline_batch = Vec::new();
             while let Some(c) = child {
-                let cst = self.styles.get(c);
+                let cst = self.source.style(c);
                 let is_blk = cst.display != CssDisplay::None
                     && (matches!(
                         cst.display,
@@ -1613,16 +2677,26 @@ impl<'a> FlowBuilder<'a> {
                 if is_blk {
                     if !inline_batch.is_empty() {
                         let atoms = std::mem::take(&mut inline_batch);
-                        self.layout_inline_atoms(node_idx, &atoms, inner_x, inner_w, &st, None)?;
+                        self.layout_inline_atoms(
+                            node_idx, &atoms, inner_x, inner_w, &st, None, control,
+                        )?;
                     }
-                    self.layout_block_node(c, inner_x, inner_w)?;
+                    self.layout_block_node(c, inner_x, inner_w, control)?;
                 } else if cst.display != CssDisplay::None {
-                    self.collect_inline_atoms(c, &mut inline_batch);
+                    self.collect_inline_atoms(c, &mut inline_batch, control);
                 }
-                child = self.doc.nodes()[c].next_sibling;
+                child = self.source.next_sibling(c);
             }
             if !inline_batch.is_empty() {
-                self.layout_inline_atoms(node_idx, &inline_batch, inner_x, inner_w, &st, None)?;
+                self.layout_inline_atoms(
+                    node_idx,
+                    &inline_batch,
+                    inner_x,
+                    inner_w,
+                    &st,
+                    None,
+                    control,
+                )?;
             }
         } else {
             let prefix = if st.display == CssDisplay::ListItem && !st.list_style_none {
@@ -1630,7 +2704,7 @@ impl<'a> FlowBuilder<'a> {
             } else {
                 None
             };
-            self.layout_inline_or_children(node_idx, inner_x, inner_w, &st)?;
+            self.layout_inline_or_children(node_idx, inner_x, inner_w, &st, control)?;
             let _ = prefix;
         }
 
@@ -1648,8 +2722,8 @@ impl<'a> FlowBuilder<'a> {
             let by = self.margin + start_pos;
             let bw = (avail_w - ml - mr).max(0.0);
             let bh = end_pos - start_pos;
-            let s_off = self.doc.nodes()[node_idx].start.unwrap_or(self.last_offset);
-            let e_off = self.doc.nodes()[node_idx].end.unwrap_or(s_off);
+            let s_off = self.source.start(node_idx).unwrap_or(self.last_offset);
+            let e_off = self.source.end(node_idx).unwrap_or(s_off);
             if st.background != 0 {
                 self.push_box(LayoutBox {
                     kind: BoxKind::Block,
@@ -1678,7 +2752,16 @@ impl<'a> FlowBuilder<'a> {
         if st.page_break_after && self.has_page_content() && self.allow_breaks {
             self.new_page();
         }
+        self.take_source_error()?;
         Ok(())
+    }
+
+    fn take_source_error(&self) -> Result<()> {
+        if let Some(err) = self.source.take_error() {
+            Err(err)
+        } else {
+            Ok(())
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1752,6 +2835,7 @@ impl<'a> FlowBuilder<'a> {
         avail_x: f32,
         avail_w: f32,
         st: &ComputedStyle,
+        control: Option<&Control<'_>>,
     ) -> Result<()> {
         let mut fw = match st.width {
             CssLength::Px(v) => v,
@@ -1771,7 +2855,7 @@ impl<'a> FlowBuilder<'a> {
         };
         let saved_cursor = self.cursor_block;
         let saved_page = self.page;
-        let float_h = if self.doc.nodes()[node_idx].kind == NodeKind::Image {
+        let float_h = if self.source.kind(node_idx) == NodeKind::Image {
             let (rw, rh, res, ph) = self.measure_image_box(node_idx, fw, self.content_h * 0.8, st);
             if saved_cursor + rh > self.block_capacity()
                 && self.has_page_content()
@@ -1784,8 +2868,8 @@ impl<'a> FlowBuilder<'a> {
                 node: node_idx,
                 page: self.page,
                 resource: res.unwrap_or(0),
-                start: self.doc.nodes()[node_idx].start.unwrap_or(self.last_offset),
-                end: self.doc.nodes()[node_idx].end.unwrap_or(self.last_offset),
+                start: self.source.start(node_idx).unwrap_or(self.last_offset),
+                end: self.source.end(node_idx).unwrap_or(self.last_offset),
                 x: self.margin + fx,
                 y: self.margin + self.cursor_block,
                 width: rw,
@@ -1798,8 +2882,8 @@ impl<'a> FlowBuilder<'a> {
             rh
         } else {
             let mut atoms = Vec::new();
-            self.collect_inline_atoms(node_idx, &mut atoms);
-            self.layout_inline_atoms(node_idx, &atoms, fx, fw, st, None)?;
+            self.collect_inline_atoms(node_idx, &mut atoms, control);
+            self.layout_inline_atoms(node_idx, &atoms, fx, fw, st, None, control)?;
             if self.page == saved_page {
                 (self.cursor_block - saved_cursor).max(st.font_size * st.line_height)
             } else {
@@ -1815,6 +2899,7 @@ impl<'a> FlowBuilder<'a> {
             });
             self.cursor_block = saved_cursor;
         }
+        self.take_source_error()?;
         Ok(())
     }
 
@@ -1875,8 +2960,8 @@ impl<'a> FlowBuilder<'a> {
         {
             self.new_page();
         }
-        let s_off = self.doc.nodes()[node_idx].start.unwrap_or(self.last_offset);
-        let e_off = self.doc.nodes()[node_idx].end.unwrap_or(s_off);
+        let s_off = self.source.start(node_idx).unwrap_or(self.last_offset);
+        let e_off = self.source.end(node_idx).unwrap_or(s_off);
         self.push_box(LayoutBox {
             kind: BoxKind::Image,
             node: node_idx,
@@ -1916,6 +3001,7 @@ impl<'a> FlowBuilder<'a> {
         avail_x: f32,
         avail_w: f32,
         st: &ComputedStyle,
+        control: Option<&Control<'_>>,
     ) -> Result<()> {
         let mut header_rows = Vec::new();
         let mut body_rows = Vec::new();
@@ -1937,21 +3023,23 @@ impl<'a> FlowBuilder<'a> {
                 grid.push(Vec::new());
             }
             let mut ci = 0usize;
-            let mut child = self.doc.nodes()[row_node].first_child;
+            let mut child = self.source.first_child(row_node);
             while let Some(cell) = child {
-                let cnode = &self.doc.nodes()[cell];
-                let cdisp = self.styles.get(cell).display;
-                if cnode.kind == NodeKind::Cell || cdisp == CssDisplay::TableCell {
+                let ckind = self.source.kind(cell);
+                let cdisp = self.source.style(cell).display;
+                if ckind == NodeKind::Cell || cdisp == CssDisplay::TableCell {
                     while grid[ri].get(ci).is_some_and(Option::is_some) {
                         ci += 1;
                     }
-                    let colspan = cnode
-                        .attribute("colspan")
+                    let colspan = self
+                        .source
+                        .attr(cell, "colspan")
                         .and_then(|v| v.trim().parse::<usize>().ok())
                         .unwrap_or(1)
                         .clamp(1, 64);
-                    let rowspan = cnode
-                        .attribute("rowspan")
+                    let rowspan = self
+                        .source
+                        .attr(cell, "rowspan")
                         .and_then(|v| v.trim().parse::<usize>().ok())
                         .unwrap_or(1)
                         .clamp(1, 64);
@@ -1970,7 +3058,7 @@ impl<'a> FlowBuilder<'a> {
                     ci += colspan;
                     max_cols = max_cols.max(ci);
                 }
-                child = cnode.next_sibling;
+                child = self.source.next_sibling(cell);
             }
         }
         if max_cols == 0 {
@@ -1996,7 +3084,7 @@ impl<'a> FlowBuilder<'a> {
             for row in &grid {
                 for (ci, slot) in row.iter().enumerate() {
                     if let Some((cell, 1, _, true)) = *slot {
-                        let c_st = self.styles.get(cell);
+                        let c_st = self.source.style(cell);
                         let est = match c_st.width {
                             CssLength::Px(v) => v.max(12.0),
                             CssLength::Percent(p) => (usable_w * p / 100.0).max(12.0),
@@ -2056,6 +3144,7 @@ impl<'a> FlowBuilder<'a> {
                             table_node,
                             st,
                             collapse,
+                            control,
                         )?;
                         self.cursor_block += hh + spacing;
                     }
@@ -2070,6 +3159,7 @@ impl<'a> FlowBuilder<'a> {
                 table_node,
                 st,
                 collapse,
+                control,
             )?;
             self.cursor_block += row_h + spacing;
             ri += 1;
@@ -2085,10 +3175,10 @@ impl<'a> FlowBuilder<'a> {
         headers: &mut Vec<usize>,
         bodies: &mut Vec<usize>,
     ) {
-        let mut child = self.doc.nodes()[parent].first_child;
+        let mut child = self.source.first_child(parent);
         while let Some(c) = child {
-            let st = self.styles.get(c);
-            let kind = self.doc.nodes()[c].kind;
+            let st = self.source.style(c);
+            let kind = self.source.kind(c);
             match st.display {
                 CssDisplay::TableHeaderGroup => self.collect_table_rows(c, true, headers, bodies),
                 CssDisplay::TableRowGroup => self.collect_table_rows(c, false, headers, bodies),
@@ -2108,20 +3198,20 @@ impl<'a> FlowBuilder<'a> {
                 }
                 _ => {}
             }
-            child = self.doc.nodes()[c].next_sibling;
+            child = self.source.next_sibling(c);
         }
     }
 
     fn node_plain_len(&self, node: usize) -> usize {
-        let n = &self.doc.nodes()[node];
-        if let (Some(s), Some(e)) = (n.start, n.end) {
+        let _ = self.source.prepare_node(node, None);
+        if let (Some(s), Some(e)) = (self.source.start(node), self.source.end(node)) {
             return e.saturating_sub(s);
         }
-        let mut sum = n.text.as_deref().map_or(0, str::len);
-        let mut c = n.first_child;
+        let mut sum = self.source.raw_text(node).map_or(0, |t| t.len());
+        let mut c = self.source.first_child(node);
         while let Some(ci) = c {
             sum += self.node_plain_len(ci);
-            c = self.doc.nodes()[ci].next_sibling;
+            c = self.source.next_sibling(ci);
         }
         sum
     }
@@ -2142,7 +3232,7 @@ impl<'a> FlowBuilder<'a> {
                 .map(|k| col_widths[k])
                 .sum::<f32>()
                 + spacing * colspan.saturating_sub(1) as f32;
-            let cst = self.styles.get(cell);
+            let cst = self.source.style(cell);
             let pad_x = cst.padding[1] + cst.padding[3];
             let pad_y = cst.padding[0] + cst.padding[2];
             let inner_w = (span_w - pad_x).max(8.0);
@@ -2167,6 +3257,7 @@ impl<'a> FlowBuilder<'a> {
         table_node: usize,
         table_st: &ComputedStyle,
         collapse: bool,
+        control: Option<&Control<'_>>,
     ) -> Result<()> {
         let row_y = self.cursor_block;
         let spacing = if collapse {
@@ -2178,14 +3269,14 @@ impl<'a> FlowBuilder<'a> {
             let Some((cell, colspan, _, true)) = *slot else {
                 continue;
             };
-            let cst = self.styles.get(cell).clone();
+            let cst = self.source.style(cell).clone();
             let cw: f32 = (ci..(ci + colspan).min(col_widths.len()))
                 .map(|k| col_widths[k])
                 .sum::<f32>()
                 + spacing * colspan.saturating_sub(1) as f32;
             let cx = col_x[ci];
-            let s_off = self.doc.nodes()[cell].start.unwrap_or(self.last_offset);
-            let e_off = self.doc.nodes()[cell].end.unwrap_or(s_off);
+            let s_off = self.source.start(cell).unwrap_or(self.last_offset);
+            let e_off = self.source.end(cell).unwrap_or(s_off);
             let bx = self.margin + cx;
             let by = self.margin + row_y;
             self.push_box(LayoutBox {
@@ -2232,8 +3323,8 @@ impl<'a> FlowBuilder<'a> {
             self.allow_breaks = false;
             self.cursor_block = row_y + cst.padding[0];
             let mut atoms = Vec::new();
-            self.collect_inline_atoms(cell, &mut atoms);
-            self.layout_inline_atoms(cell, &atoms, inner_x, inner_w, &cst, None)?;
+            self.collect_inline_atoms(cell, &mut atoms, control);
+            self.layout_inline_atoms(cell, &atoms, inner_x, inner_w, &cst, None, control)?;
             self.allow_breaks = saved_allow;
             let content_h = (self.cursor_block - (row_y + cst.padding[0])).max(0.0);
             let avail_h = (row_h - cst.padding[0] - cst.padding[2]).max(0.0);
@@ -2256,9 +3347,9 @@ impl<'a> FlowBuilder<'a> {
     }
 
     fn node_has_block_children(&self, node_idx: usize) -> bool {
-        let mut child = self.doc.nodes()[node_idx].first_child;
+        let mut child = self.source.first_child(node_idx);
         while let Some(c) = child {
-            let st = self.styles.get(c);
+            let st = self.source.style(c);
             if st.display != CssDisplay::None
                 && (matches!(
                     st.display,
@@ -2273,16 +3364,16 @@ impl<'a> FlowBuilder<'a> {
             {
                 return true;
             }
-            child = self.doc.nodes()[c].next_sibling;
+            child = self.source.next_sibling(c);
         }
         false
     }
 
     fn list_marker(&self, li_node: usize) -> String {
-        let parent = self.doc.nodes()[li_node].parent;
+        let parent = self.source.parent(li_node);
         let is_ol = parent.is_some_and(|p| {
-            self.doc.nodes()[p]
-                .name
+            self.source
+                .name(p)
                 .as_deref()
                 .map(local_name)
                 .is_some_and(|t| t.eq_ignore_ascii_case("ol"))
@@ -2290,15 +3381,15 @@ impl<'a> FlowBuilder<'a> {
         if is_ol {
             let mut n = 1usize;
             if let Some(p) = parent {
-                let mut c = self.doc.nodes()[p].first_child;
+                let mut c = self.source.first_child(p);
                 while let Some(ci) = c {
                     if ci == li_node {
                         break;
                     }
-                    if self.doc.nodes()[ci].kind == NodeKind::ListItem {
+                    if self.source.kind(ci) == NodeKind::ListItem {
                         n += 1;
                     }
-                    c = self.doc.nodes()[ci].next_sibling;
+                    c = self.source.next_sibling(ci);
                 }
             }
             format!("{n}. ")
@@ -2313,11 +3404,12 @@ impl<'a> FlowBuilder<'a> {
         avail_x: f32,
         avail_w: f32,
         st: &ComputedStyle,
+        control: Option<&Control<'_>>,
     ) -> Result<()> {
         let mut atoms = Vec::new();
         if st.display == CssDisplay::ListItem && !st.list_style_none {
             let marker = self.list_marker(node_idx);
-            let s_off = self.doc.nodes()[node_idx].start.unwrap_or(self.last_offset);
+            let s_off = self.source.start(node_idx).unwrap_or(self.last_offset);
             atoms.push(InlineAtom::Text(InlineRun {
                 text: marker,
                 node: node_idx,
@@ -2326,28 +3418,34 @@ impl<'a> FlowBuilder<'a> {
                 style: st.clone(),
             }));
         }
-        self.collect_inline_atoms(node_idx, &mut atoms);
+        self.collect_inline_atoms(node_idx, &mut atoms, control);
         if atoms.is_empty() {
             return Ok(());
         }
-        self.layout_inline_atoms(node_idx, &atoms, avail_x, avail_w, st, None)
+        self.layout_inline_atoms(node_idx, &atoms, avail_x, avail_w, st, None, control)
     }
 
-    fn collect_inline_atoms(&self, node_idx: usize, out: &mut Vec<InlineAtom>) {
-        let node = &self.doc.nodes()[node_idx];
-        let st = self.styles.get(node_idx);
+    fn collect_inline_atoms(
+        &self,
+        node_idx: usize,
+        out: &mut Vec<InlineAtom>,
+        control: Option<&Control<'_>>,
+    ) {
+        let _ = self.source.prepare_node(node_idx, control);
+        let kind = self.source.kind(node_idx);
+        let st = self.source.style(node_idx);
         if st.display == CssDisplay::None {
             return;
         }
-        if node.kind == NodeKind::Break {
-            let off = node.start.unwrap_or(self.last_offset);
+        if kind == NodeKind::Break {
+            let off = self.source.start(node_idx).unwrap_or(self.last_offset);
             out.push(InlineAtom::Break {
                 node: node_idx,
                 offset: off,
             });
             return;
         }
-        if node.kind == NodeKind::Image {
+        if kind == NodeKind::Image {
             let (w, h, res, placeholder) =
                 self.measure_image_box(node_idx, self.content_w * 0.9, self.content_h * 0.6, st);
             out.push(InlineAtom::Image {
@@ -2360,22 +3458,15 @@ impl<'a> FlowBuilder<'a> {
             });
             return;
         }
-        if node.kind == NodeKind::Text {
-            let raw = node.text.as_deref().unwrap_or("");
-            if raw.is_empty() {
+        if kind == NodeKind::Text {
+            let src_start = self.source.start(node_idx).unwrap_or(self.last_offset);
+            let src_end = self.source.end(node_idx).unwrap_or(src_start);
+            if src_end <= src_start {
                 return;
             }
-            let src_start = node.start.unwrap_or(self.last_offset);
-            let src_end = node.end.unwrap_or(src_start);
-            if src_end == src_start && raw.chars().all(char::is_whitespace) {
-                return;
-            }
-            // Pull text from projected slice when exact bounds exist so offsets stay 1:1.
-            let text = if src_end > src_start && src_end <= self.doc.text().len() {
-                self.doc.text()[src_start..src_end].to_owned()
-            } else {
-                raw.trim_matches(['\r', '\n']).to_owned()
-            };
+            let text = self
+                .source
+                .text_slice_controlled(node_idx, src_start, src_end, control);
             if !text.is_empty() {
                 out.push(InlineAtom::Text(InlineRun {
                     text,
@@ -2392,7 +3483,7 @@ impl<'a> FlowBuilder<'a> {
             let mut combined = String::new();
             let mut s_start = None;
             let mut s_end = 0usize;
-            self.gather_text(node_idx, &mut combined, &mut s_start, &mut s_end);
+            self.gather_text(node_idx, &mut combined, &mut s_start, &mut s_end, control);
             if !combined.is_empty() {
                 out.push(InlineAtom::Combined {
                     text: combined,
@@ -2404,10 +3495,10 @@ impl<'a> FlowBuilder<'a> {
                 return;
             }
         }
-        let mut child = node.first_child;
+        let mut child = self.source.first_child(node_idx);
         while let Some(c) = child {
-            self.collect_inline_atoms(c, out);
-            child = self.doc.nodes()[c].next_sibling;
+            self.collect_inline_atoms(c, out, control);
+            child = self.source.next_sibling(c);
         }
     }
 
@@ -2417,29 +3508,31 @@ impl<'a> FlowBuilder<'a> {
         buf: &mut String,
         start: &mut Option<usize>,
         end: &mut usize,
+        control: Option<&Control<'_>>,
     ) {
-        let n = &self.doc.nodes()[node_idx];
-        if n.kind == NodeKind::Text {
-            let s = n.start.unwrap_or(self.last_offset);
-            let e = n.end.unwrap_or(s);
+        let _ = self.source.prepare_node(node_idx, control);
+        if self.source.kind(node_idx) == NodeKind::Text {
+            let s = self.source.start(node_idx).unwrap_or(self.last_offset);
+            let e = self.source.end(node_idx).unwrap_or(s);
             if start.is_none() {
                 *start = Some(s);
             }
             *end = (*end).max(e);
-            if e > s && e <= self.doc.text().len() {
-                buf.push_str(&self.doc.text()[s..e]);
-            } else if let Some(t) = n.text.as_deref() {
-                buf.push_str(t);
+            if e > s && e <= self.source.text_len() {
+                buf.push_str(&self.source.text_slice_controlled(node_idx, s, e, control));
+            } else if let Some(t) = self.source.raw_text(node_idx) {
+                buf.push_str(&t);
             }
             return;
         }
-        let mut c = n.first_child;
+        let mut c = self.source.first_child(node_idx);
         while let Some(ci) = c {
-            self.gather_text(ci, buf, start, end);
-            c = self.doc.nodes()[ci].next_sibling;
+            self.gather_text(ci, buf, start, end, control);
+            c = self.source.next_sibling(ci);
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn layout_inline_atoms(
         &mut self,
         owner_node: usize,
@@ -2447,7 +3540,8 @@ impl<'a> FlowBuilder<'a> {
         avail_x: f32,
         avail_w: f32,
         block_st: &ComputedStyle,
-        _override_dir: Option<Direction>,
+        segment: Option<(usize, usize, usize)>,
+        control: Option<&Control<'_>>,
     ) -> Result<()> {
         let vertical = self.writing_mode.is_vertical();
         // Build paragraph string for BiDi + UAX #14/29 analysis.
@@ -2466,10 +3560,22 @@ impl<'a> FlowBuilder<'a> {
         if para_text.is_empty() {
             return Ok(());
         }
+        let scalars = para_text.chars().count();
+        if self.streaming {
+            // Preflight the item array, per-scalar break/BiDi scratch and
+            // the caller's paragraph buffer before allocating shape results.
+            let paragraph = para_text.capacity()
+                + std::mem::size_of_val(atoms)
+                + atoms.iter().map(InlineAtom::heap).sum::<usize>()
+                + atom_ranges.capacity() * size_of::<(usize, usize, &InlineAtom)>();
+            let scratch = paragraph + scalars * (size_of::<PlacedGlyphItem>() + 64);
+            self.source
+                .check_workspace(self.continuation_bytes(), scratch)?;
+        }
         let boundaries = text_analyze(&para_text)?;
         let bidi = BidiAnalysis::analyze(&para_text, block_st.direction)?;
 
-        let mut items: Vec<PlacedGlyphItem> = Vec::new();
+        let mut items: Vec<PlacedGlyphItem> = Vec::with_capacity(scalars);
         let mut scalar_idx = 0usize;
         for (p_start, p_end, atom) in atom_ranges {
             match atom {
@@ -2518,7 +3624,7 @@ impl<'a> FlowBuilder<'a> {
                     placeholder,
                     style,
                 } => {
-                    let s_off = self.doc.nodes()[*node].start.unwrap_or(self.last_offset);
+                    let s_off = self.source.start(*node).unwrap_or(self.last_offset);
                     items.push(PlacedGlyphItem {
                         glyph: Glyph {
                             start: s_off,
@@ -2626,6 +3732,7 @@ impl<'a> FlowBuilder<'a> {
                         scalar_idx,
                         vertical,
                         &mut items,
+                        control,
                     )?;
                     scalar_idx += run_scalars;
                 }
@@ -2635,20 +3742,15 @@ impl<'a> FlowBuilder<'a> {
             return Ok(());
         }
 
-        // Line breaking.
-        let line_capacity = if vertical { self.content_h } else { avail_w };
-        let mut cursor = 0usize;
-        let mut is_first_line = true;
-        let block_start_page = self.page;
-        let block_start_line = self.pages[self.page].line_count
-            + self
-                .lines
-                .len()
-                .saturating_sub(self.pages[self.page].line_count);
-        let _ = block_start_line;
-        let mut recorded_start = self.lines.len();
-        let mut recorded_page = self.page;
-        let block_kind = match self.doc.nodes()[owner_node].kind {
+        if self.streaming {
+            let scratch = items.capacity() * size_of::<PlacedGlyphItem>()
+                + items.iter().map(|i| i.style_lang.capacity()).sum::<usize>()
+                + para_text.capacity()
+                + scalars * 64;
+            self.source
+                .check_workspace(self.continuation_bytes(), scratch)?;
+        }
+        let block_kind = match self.source.kind(owner_node) {
             NodeKind::Heading => BlockKind::Title,
             _ if is_ornament_text(&para_text) => BlockKind::Ornament,
             _ => BlockKind::Body,
@@ -2663,10 +3765,58 @@ impl<'a> FlowBuilder<'a> {
             .map(|i| i.glyph.cluster_end)
             .max()
             .unwrap_or(block_src_start);
-        let mut pending_starts_chapter = self.chapter_started;
+        let (range, tail, first_line) = if let Some((node, finish, end)) = segment {
+            let start = self.source.start(node).unwrap_or(block_src_start);
+            (
+                (start, end),
+                (finish < end).then_some((node, finish)),
+                start == block_src_start,
+            )
+        } else {
+            ((block_src_start, block_src_end), None, true)
+        };
+        let starts_chapter = self.chapter_started;
         self.chapter_started = false;
+        self.place_lines(
+            LineContinuation {
+                owner: owner_node,
+                avail_x,
+                avail_w,
+                style: block_st.clone(),
+                items: Arc::new(items),
+                cursor: 0,
+                first_line,
+                starts_chapter,
+                block_kind,
+                range,
+                tail,
+            },
+            control,
+        )
+    }
 
+    fn place_lines(&mut self, job: LineContinuation, control: Option<&Control<'_>>) -> Result<()> {
+        let LineContinuation {
+            owner: owner_node,
+            avail_x,
+            avail_w,
+            style,
+            mut items,
+            mut cursor,
+            first_line: mut is_first_line,
+            starts_chapter: mut pending_starts_chapter,
+            block_kind,
+            range: (block_src_start, block_src_end),
+            tail,
+        } = job;
+        let block_st = &style;
+        let vertical = self.writing_mode.is_vertical();
+        let line_capacity = if vertical { self.content_h } else { avail_w };
+        let mut recorded_start = self.lines.len();
+        let mut recorded_page = self.page;
+        let mut continuation = tail.map(|(_, finish)| finish);
         while cursor < items.len() {
+            check_cancelled(control)?;
             let (cor_x, cor_w) = if vertical {
                 (0.0, line_capacity)
             } else {
@@ -2694,14 +3844,15 @@ impl<'a> FlowBuilder<'a> {
                     if items[end].no_start && last_break.is_some_and(|b| b > cursor) {
                         break;
                     }
-                    if let Some(b) = last_break
+                    if let Some(pos) = self.try_hyphenate_break(
+                        &mut items, cursor, end, max_extent, block_st, control,
+                    )? {
+                        end = pos;
+                        forced_break = true;
+                    } else if let Some(b) = last_break
                         && b > cursor
                     {
                         end = b;
-                    } else if let Some(hyph_pos) =
-                        self.try_hyphenate_break(&items, cursor, end, max_extent)
-                    {
-                        end = hyph_pos;
                     }
                     break;
                 }
@@ -2719,6 +3870,10 @@ impl<'a> FlowBuilder<'a> {
                 end = (cursor + 1).min(items.len());
             }
 
+            if tail.is_some() && end == items.len() && cursor > 0 && !forced_break {
+                continuation = Some(items[cursor].glyph.cluster_start);
+                break;
+            }
             // Compute line metrics.
             let mut max_font = block_st.font_size;
             let mut max_lh = block_st.font_size * block_st.line_height;
@@ -2752,6 +3907,27 @@ impl<'a> FlowBuilder<'a> {
                     pending_starts_chapter = false;
                 }
                 self.new_page();
+                if self.streaming
+                    && self.frames.last().is_some_and(|frame| {
+                        frame.node == owner_node
+                            && matches!(frame.phase, FramePhase::Exit | FramePhase::Children(_))
+                    })
+                {
+                    self.resume = Some(LineContinuation {
+                        owner: owner_node,
+                        avail_x,
+                        avail_w,
+                        style,
+                        items,
+                        cursor,
+                        first_line: is_first_line,
+                        starts_chapter: pending_starts_chapter,
+                        block_kind,
+                        range: (block_src_start, block_src_end),
+                        tail,
+                    });
+                    return Ok(());
+                }
                 recorded_page = self.page;
                 recorded_start = self.lines.len();
             }
@@ -2867,7 +4043,8 @@ impl<'a> FlowBuilder<'a> {
                 l_end = block_src_start;
             }
             let glyph_count = self.glyphs.len() - line_start_glyph;
-            let p_rec = &mut self.pages[self.page];
+            let page_idx = self.current_page_index();
+            let p_rec = &mut self.pages[page_idx];
             if p_rec.line_count == 0 && p_rec.box_count == 0 {
                 p_rec.start = l_start;
             }
@@ -2905,7 +4082,17 @@ impl<'a> FlowBuilder<'a> {
                 starts_chapter: pending_starts_chapter,
             });
         }
-        let _ = block_start_page;
+        if let (Some((node, _)), Some(at)) = (tail, continuation) {
+            let frame = self
+                .frames
+                .last_mut()
+                .ok_or_else(|| Error::format("Missing inline continuation frame"))?;
+            frame.phase = FramePhase::LongRun {
+                node,
+                at,
+                end: block_src_end,
+            };
+        }
         Ok(())
     }
 
@@ -2919,6 +4106,7 @@ impl<'a> FlowBuilder<'a> {
         scalar_base: usize,
         vertical: bool,
         out: &mut Vec<PlacedGlyphItem>,
+        control: Option<&Control<'_>>,
     ) -> Result<()> {
         let chars: Vec<(usize, char)> = run.text.char_indices().collect();
         if chars.is_empty() {
@@ -2931,28 +4119,39 @@ impl<'a> FlowBuilder<'a> {
             .map(|f| f.trim().trim_matches(['\'', '"']))
             .filter(|f| !f.is_empty())
             .collect();
-        let mut i = 0usize;
+        let mut faces = Vec::new();
+        if let Some(font) = &self.font {
+            faces.reserve_exact(chars.len());
+            for cluster in run.text.graphemes(true) {
+                let shared = font.pick_face_for_cluster(
+                    cluster,
+                    &pref_fams,
+                    run.style.bold,
+                    run.style.italic,
+                );
+                faces.extend(cluster.chars().map(|ch| {
+                    shared
+                        .or_else(|| {
+                            font.pick_face_for_char(
+                                ch,
+                                &pref_fams,
+                                run.style.bold,
+                                run.style.italic,
+                            )
+                        })
+                        .unwrap_or(0)
+                }));
+            }
+        }
+        let mut i = 0;
         while i < chars.len() {
-            let (local_b, ch) = chars[i];
-            let face_idx = self
-                .font
-                .as_ref()
-                .and_then(|f| {
-                    f.pick_face_for_char(ch, &pref_fams, run.style.bold, run.style.italic)
-                })
-                .unwrap_or(0);
+            let local_b = chars[i].0;
+            let face_idx = faces.get(i).copied().unwrap_or(0);
             let level = bidi.scalars().get(scalar_base + i).map_or(0, |s| s.level);
             let eff_level = if level == u32::MAX { 0 } else { level };
             let mut j = i + 1;
             while j < chars.len() {
-                let (_, ch2) = chars[j];
-                let fi2 = self
-                    .font
-                    .as_ref()
-                    .and_then(|f| {
-                        f.pick_face_for_char(ch2, &pref_fams, run.style.bold, run.style.italic)
-                    })
-                    .unwrap_or(0);
+                let fi2 = faces.get(j).copied().unwrap_or(0);
                 let lv2 = bidi.scalars().get(scalar_base + j).map_or(0, |s| s.level);
                 let eff_lv2 = if lv2 == u32::MAX { 0 } else { lv2 };
                 if fi2 != face_idx || eff_lv2 != eff_level {
@@ -2975,24 +4174,20 @@ impl<'a> FlowBuilder<'a> {
 
             if let Some(ref font) = self.font {
                 let mut opts = ShapeOptions::new(run.style.font_size);
-                opts.style_flags = base_flags;
+                opts.style_flags = base_flags & (GLYPH_BOLD | GLYPH_ITALIC);
                 opts.direction = if is_rtl {
                     Direction::Rtl
                 } else {
                     Direction::Ltr
                 };
-                opts.control = self.control;
-                let shaped = if vertical {
-                    font.shape_vertical(face_idx, slice, &opts)?
-                } else {
-                    font.shape(face_idx, slice, &opts)?
-                };
+                opts.control = control;
+                let shaped = font.shape_for_layout(face_idx, slice, &opts, vertical)?;
                 // Also obtain horizontal glyph IDs when vertical so we detect vert/vrt2 substitution.
                 let horiz_gids: Option<Vec<u32>> =
                     if vertical && run.style.text_orientation == TextOrientation::Mixed {
                         let mut h_opts = opts.clone();
                         h_opts.direction = Direction::Ltr;
-                        font.shape(face_idx, slice, &h_opts)
+                        font.shape_for_layout(face_idx, slice, &h_opts, false)
                             .ok()
                             .map(|v| v.into_iter().map(|g| g.glyph).collect())
                     } else {
@@ -3121,42 +4316,6 @@ impl<'a> FlowBuilder<'a> {
             i = j;
         }
         Ok(())
-    }
-
-    fn try_hyphenate_break(
-        &self,
-        items: &[PlacedGlyphItem],
-        cursor: usize,
-        limit_idx: usize,
-        _max_extent: f32,
-    ) -> Option<usize> {
-        let hyph = self.config.hyphenator.as_ref()?;
-        let lang = &items[limit_idx.min(items.len() - 1)].style_lang;
-        if items[cursor].style_hyphens != HyphensMode::Auto {
-            return None;
-        }
-        let mut word = String::new();
-        let mut byte_to_item = Vec::new();
-        for (idx, it) in items.iter().enumerate().skip(cursor) {
-            if it.is_space {
-                break;
-            }
-            if let Some(ch) = char::from_u32(it.glyph.codepoint) {
-                byte_to_item.push((word.len(), idx));
-                word.push(ch);
-            }
-        }
-        if word.len() < 4 || word.graphemes(true).count() < 4 {
-            return None;
-        }
-        let breaks = hyph.breaks(lang, &word, self.control).ok()?;
-        let mut best = None;
-        for (b_pos, item_idx) in byte_to_item {
-            if item_idx > cursor && item_idx <= limit_idx && breaks.get(b_pos) == Some(&1) {
-                best = Some(item_idx);
-            }
-        }
-        best
     }
 }
 

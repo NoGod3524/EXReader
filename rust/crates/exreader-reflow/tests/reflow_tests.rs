@@ -199,6 +199,7 @@ fn graphics_canvas_blends_layers_paths_and_image_codecs() {
         mask_budget: 64,
     })
     .expect("gray canvas");
+    small.set_layer_budget(64).expect("set layer budget");
     assert_eq!(
         small
             .begin_layer(1.0, BlendMode::Normal)
@@ -206,7 +207,14 @@ fn graphics_canvas_blends_layers_paths_and_image_codecs() {
             .status,
         Status::Limit
     );
-    let gbm = small.take().expect("gray take");
+    assert_eq!(small.take().unwrap_err().status, Status::Limit);
+    let gbm = Canvas::create(&CanvasConfig {
+        channels: 1,
+        ..CanvasConfig::rgba(32, 32, 0xffff_ffff)
+    })
+    .unwrap()
+    .take()
+    .expect("gray take");
     assert_eq!(gbm.channels, 1);
     assert_eq!(gbm.pixel_rgba(0, 0), Some([255, 255, 255, 255]));
 
@@ -288,13 +296,10 @@ fn text_segmentation_bidi_vertical_shaping_fonts_and_hyphenation() {
     assert_eq!(bidi.base_level(0), 0);
 
     // Vertical shaping parity across plain / vert / vrt2 fonts (tests/test_vertical.c).
-    // Note: `vertical-{vert,vrt2}.ttf` encodes GPOS `vkrn` yAdvance=+100 (0x0064).
-    // Standards-compliant OpenType/HarfBuzz (`harfrust`) subtracts yAdvance in TTB mode
-    // (-1000 - 100 = -1100 -> -22px at 20px), whereas C `src/opentype.c:694` adds it (-18px).
     for (kind, expected_gid, expected_cjk_adv0) in [
         ("plain", 5u32, -20.0f32),
-        ("vert", 8u32, -22.0f32),
-        ("vrt2", 10u32, -22.0f32),
+        ("vert", 8u32, -18.0f32),
+        ("vrt2", 10u32, -18.0f32),
     ] {
         let font = load_font(&format!("fonts/vertical-{kind}.ttf"));
         let opts = ShapeOptions::new(20.0);
@@ -715,7 +720,7 @@ fn layout_vertical_rtl_tables_themes_hit_and_positioned_roundtrip() {
             let lay = Layout::create(&doc, Some(Arc::clone(&fallback)), None).expect("rtl lay");
             assert_ne!(lay.pages(), []);
             let bm = render_page(&lay, None, 0).expect("rtl render");
-            assert_eq!((bm.width, bm.height), (720, 1040));
+            assert_eq!((bm.width, bm.height, bm.channels), (720, 1040, 1));
         }
     }
 

@@ -21,6 +21,9 @@ use crate::export::serialize_xml_node;
 use crate::huff::{be16, be32};
 use crate::xml::{parse_xml_chapter, parse_xml_memory_tree};
 
+mod index;
+pub use index::Kf8Index;
+
 const MAX_NAV_ENTRIES: usize = 10_000;
 const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
 
@@ -717,7 +720,13 @@ fn detect_image_type(s: &[u8]) -> Option<&'static str> {
     }
 }
 
+trait AssetSource {
+    fn asset(&self, slot: usize) -> Result<Vec<u8>>;
+    fn flow(&self, number: usize) -> Result<Vec<u8>>;
+}
+
 struct AssetCtx<'a> {
+    source: Option<&'a dyn AssetSource>,
     records: &'a [&'a [u8]],
     shared: &'a [&'a [u8]],
     first_image: usize,
@@ -743,6 +752,7 @@ impl<'a> AssetCtx<'a> {
             return Err(Error::limit("KF8 total resource byte budget exceeded"));
         }
         Ok(Self {
+            source: None,
             records,
             shared,
             first_image: be32(records[0], 108) as usize,
@@ -836,6 +846,13 @@ impl<'a> AssetCtx<'a> {
         if let Some(existing) = self.mapped[slot] {
             return Ok(existing);
         }
+        let loaded;
+        let raw = if let Some(source) = self.source {
+            loaded = source.asset(slot)?;
+            loaded.as_slice()
+        } else {
+            raw
+        };
         let (bytes, mime): (Vec<u8>, &'static str) = if raw.len() >= 4 && &raw[0..4] == b"FONT" {
             self.unpack_font(raw)?
         } else if let Some(m) = detect_image_type(raw).or_else(|| detect_font_type(raw)) {
@@ -1223,14 +1240,25 @@ fn connect_assets(
     records: &[&[u8]],
     shared: &[&[u8]],
     flows: usize,
+    source: Option<&dyn AssetSource>,
 ) -> Result<()> {
     let mut ctx = AssetCtx::new(doc, records, shared, flows)?;
+    ctx.source = source;
     ctx.rewrite_same_doc(doc)?;
     let mut head = 0usize;
     while head < ctx.queue.len() {
         let index = ctx.queue[head];
         head += 1;
-        let old_bytes = doc.resources[index].data.clone().unwrap_or_default();
+        let old_bytes = if let Some(source) = source {
+            let bytes = source.flow(index + 1)?;
+            ctx.total_bytes += bytes.len();
+            if ctx.total_bytes > Limits::MAX_INPUT as usize {
+                return Err(Error::limit("KF8 flow budget exceeded"));
+            }
+            bytes
+        } else {
+            doc.resources[index].data.take().unwrap_or_default()
+        };
         let old_len = old_bytes.len();
         let rewritten = if doc.resources[index].media_type == "text/css" {
             let css = std::str::from_utf8(&old_bytes)
@@ -1306,7 +1334,7 @@ struct SourceMark {
 struct SourcePart {
     start: usize,
     length: usize,
-    first: usize,
+    first: Option<usize>,
     count: usize,
 }
 
@@ -1348,7 +1376,13 @@ fn resolve_position_uri(
         return Err(Error::format("Invalid or unsupported KF8 position URI"));
     }
     let offset = (flabel - p.start) + off;
-    let slice = &marks[p.first..p.first + p.count];
+    let Some(first) = p.first else {
+        return Ok(Some(format!(
+            "{}#kf8-offset-{offset}",
+            doc.chapters[part_idx].path
+        )));
+    };
+    let slice = &marks[first..first + p.count];
     let pos = slice.partition_point(|m| m.offset <= offset);
     let id = pos.checked_sub(1).and_then(|i| slice[i].id.as_deref());
     let mut out = doc.chapters[part_idx].path.clone();
@@ -1854,7 +1888,7 @@ pub(crate) fn parse_kf8(
         parts.push(SourcePart {
             start: v_start,
             length: part.len(),
-            first: first_mark,
+            first: Some(first_mark),
             count: mark_count,
         });
     }
@@ -1871,7 +1905,7 @@ pub(crate) fn parse_kf8(
         be32(h, 244),
         be32(h, 260),
     )?;
-    connect_assets(doc, records, shared, flows)?;
+    connect_assets(doc, records, shared, flows, None)?;
     let _ = std::mem::size_of::<Chapter>();
     Ok(())
 }

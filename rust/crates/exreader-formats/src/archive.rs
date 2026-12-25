@@ -7,7 +7,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use exreader_core::document::{MAX_RESOURCE_BYTES, ResourceLoader};
-use exreader_core::error::{Error, Limits, Result};
+use exreader_core::error::{Control, Error, Limits, Result, check_cancelled};
 use exreader_core::source::{ByteSource, read_exact_at};
 use zip::ZipArchive;
 
@@ -16,6 +16,18 @@ use crate::lcp::LcpContext;
 /// Maximum ZIP member count accepted across EPUB/DOCX/FBZ containers.
 pub const MAX_ZIP_MEMBERS: usize = 10_000;
 
+fn zip_failure(err: &zip::result::ZipError, label: &str) -> Error {
+    if let zip::result::ZipError::Io(io) = err {
+        if let Some(original) = io.get_ref().and_then(|e| e.downcast_ref::<Error>()) {
+            return original.clone();
+        }
+        if io.kind() == std::io::ErrorKind::Other {
+            return Error::io(err.to_string());
+        }
+    }
+    Error::format(format!("{label}: {err}"))
+}
+
 /// Open a bounded read-only ZIP archive from memory bytes.
 pub fn open_zip(data: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
     open_zip_reader(Cursor::new(data))
@@ -23,8 +35,8 @@ pub fn open_zip(data: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>> {
 
 /// Open a bounded read-only ZIP archive from any seekable reader.
 pub fn open_zip_reader<R: Read + Seek>(reader: R) -> Result<ZipArchive<R>> {
-    let archive = ZipArchive::new(reader)
-        .map_err(|err| Error::format(format!("Invalid ZIP container: {err}")))?;
+    let archive =
+        ZipArchive::new(reader).map_err(|err| zip_failure(&err, "Invalid ZIP container"))?;
     if archive.len() > MAX_ZIP_MEMBERS {
         return Err(Error::limit("Too many ZIP members"));
     }
@@ -55,7 +67,7 @@ pub fn read_zip_member_reader<R: Read + Seek>(
 ) -> Result<Vec<u8>> {
     let mut entry = archive
         .by_name(name)
-        .map_err(|_| Error::format(format!("ZIP member missing: {name}")))?;
+        .map_err(|e| zip_failure(&e, &format!("ZIP member missing: {name}")))?;
     if entry.encrypted() {
         return Err(Error::limit("ZIP member is encrypted"));
     }
@@ -75,7 +87,13 @@ pub fn read_zip_member_reader<R: Read + Seek>(
         .by_ref()
         .take(read_cap)
         .read_to_end(&mut out)
-        .map_err(|err| Error::format(format!("ZIP member decompression failed ({name}): {err}")))?;
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::Other {
+                Error::io(err.to_string())
+            } else {
+                Error::format(format!("ZIP member decompression failed ({name}): {err}"))
+            }
+        })?;
     if n > effective_limit {
         return Err(Error::limit(format!(
             "ZIP member exceeds extraction limit: {name}"
@@ -118,7 +136,13 @@ pub fn read_zip_index(
         .by_ref()
         .take(read_cap)
         .read_to_end(&mut out)
-        .map_err(|err| Error::format(format!("ZIP member decompression failed ({name}): {err}")))?;
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::Other {
+                Error::io(err.to_string())
+            } else {
+                Error::format(format!("ZIP member decompression failed ({name}): {err}"))
+            }
+        })?;
     if n > effective_limit {
         return Err(Error::limit(format!(
             "ZIP member exceeds extraction limit: {name}"
@@ -241,7 +265,7 @@ impl Read for ByteSourceReader {
         }
         let avail = (size - self.pos).min(buf.len() as u64) as usize;
         read_exact_at(self.source.as_ref(), self.pos, &mut buf[..avail], None)
-            .map_err(|err| std::io::Error::other(err.message))?;
+            .map_err(std::io::Error::other)?;
         self.pos += avail as u64;
         Ok(avail)
     }
@@ -263,23 +287,347 @@ impl Seek for ByteSourceReader {
     }
 }
 
-enum ArchiveBacking {
+/// Shared compressed archive backing used by lazy EPUB indexes and loaders.
+#[derive(Clone)]
+pub(crate) enum ArchiveBacking {
+    /// Compressed archive held once in memory.
     Memory(Arc<Vec<u8>>),
+    /// Immutable seekable host or file byte source.
     Source(Arc<dyn ByteSource>),
+}
+
+impl ArchiveBacking {
+    pub(crate) fn size(&self) -> u64 {
+        match self {
+            Self::Memory(data) => data.len() as u64,
+            Self::Source(source) => source.size(),
+        }
+    }
+
+    pub(crate) fn open_zip(&self) -> Result<ZipArchive<BackingReader>> {
+        open_zip_reader(BackingReader::new(self.clone()))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct BackingReader {
+    backing: ArchiveBacking,
+    pos: u64,
+}
+
+impl BackingReader {
+    fn new(backing: ArchiveBacking) -> Self {
+        Self { backing, pos: 0 }
+    }
+}
+
+impl Read for BackingReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let size = self.backing.size();
+        if self.pos >= size || buf.is_empty() {
+            return Ok(0);
+        }
+        let want = (size - self.pos).min(buf.len() as u64) as usize;
+        let n = match &self.backing {
+            ArchiveBacking::Memory(data) => {
+                let at = self.pos as usize;
+                buf[..want].copy_from_slice(&data[at..at + want]);
+                want
+            }
+            ArchiveBacking::Source(source) => {
+                read_exact_at(&**source, self.pos, &mut buf[..want], None)
+                    .map_err(std::io::Error::other)?;
+                want
+            }
+        };
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for BackingReader {
+    fn seek(&mut self, style: SeekFrom) -> std::io::Result<u64> {
+        let size = self.backing.size();
+        let next = match style {
+            SeekFrom::Start(off) => Some(off),
+            SeekFrom::End(delta) => size.checked_add_signed(delta),
+            SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
+        }
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Seek out of bounds")
+        })?;
+        self.pos = next;
+        Ok(next)
+    }
+}
+
+struct LimitedReader {
+    backing: ArchiveBacking,
+    pos: u64,
+    remaining: u64,
+}
+
+impl Read for LimitedReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let want = (self.remaining.min(buf.len() as u64)) as usize;
+        let n = match &self.backing {
+            ArchiveBacking::Memory(data) => {
+                let at = usize::try_from(self.pos).map_err(std::io::Error::other)?;
+                if at >= data.len() {
+                    0
+                } else {
+                    let take = want.min(data.len() - at);
+                    buf[..take].copy_from_slice(&data[at..at + take]);
+                    take
+                }
+            }
+            ArchiveBacking::Source(source) => source
+                .read_at(self.pos, &mut buf[..want])
+                .map_err(std::io::Error::other)?,
+        };
+        if n == 0 || n > want {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "Source ended before compressed member extent",
+            ));
+        }
+        self.remaining -= n as u64;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+/// Streaming reader for one stored or deflated ZIP member with CRC/size
+/// validation at EOF and bounded per-call reads.
+pub(crate) struct ZipMemberReader {
+    inner: Box<dyn Read>,
+    expected_size: u64,
+    expected_crc: u32,
+    hasher: crc32fast::Hasher,
+    produced: u64,
+    member_limit: usize,
+    finished: bool,
+}
+
+impl ZipMemberReader {
+    pub(crate) fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+        if self.finished || buf.is_empty() {
+            return Ok(0);
+        }
+        let remaining_declared = self.expected_size.saturating_sub(self.produced);
+        let max = (remaining_declared + 1).min(buf.len() as u64) as usize;
+        let n = self.inner.read(&mut buf[..max]).map_err(|err| {
+            if let Some(original) = err.get_ref().and_then(|e| e.downcast_ref::<Error>()) {
+                return original.clone();
+            }
+            if err.kind() == std::io::ErrorKind::InvalidData {
+                Error::format(format!("ZIP member stream is corrupt: {err}"))
+            } else {
+                Error::io(format!("ZIP member stream read failed: {err}"))
+            }
+        })?;
+        if n == 0 {
+            if self.produced != self.expected_size {
+                return Err(Error::format(
+                    "ZIP member decompressed size does not match central directory",
+                ));
+            }
+            if self.hasher.clone().finalize() != self.expected_crc {
+                return Err(Error::format("ZIP member CRC-32 mismatch"));
+            }
+            self.finished = true;
+            return Ok(0);
+        }
+        self.hasher.update(&buf[..n]);
+        self.produced += n as u64;
+        if self.produced as usize > self.member_limit {
+            return Err(Error::limit("ZIP member exceeds streaming limit"));
+        }
+        if self.produced > self.expected_size {
+            return Err(Error::format(
+                "ZIP member exceeds declared uncompressed size",
+            ));
+        }
+        Ok(n)
+    }
+}
+
+impl ArchiveBacking {
+    /// Open a bounded streaming reader over one stored/deflated ZIP member.
+    pub(crate) fn open_member(
+        &self,
+        mut archive: ZipArchive<BackingReader>,
+        path: &str,
+        member_limit: usize,
+    ) -> Result<ZipMemberReader> {
+        let info = {
+            let entry = archive.by_name(path).map_err(|e| {
+                zip_failure(&e, &format!("Streaming chapter member is missing: {path}"))
+            })?;
+            if entry.encrypted() {
+                return Err(Error::limit("ZIP member is encrypted"));
+            }
+            let expected_size = entry.size();
+            if expected_size > member_limit as u64 || expected_size > Limits::MAX_INPUT {
+                return Err(Error::limit(format!(
+                    "Streaming chapter member exceeds limit: {path}"
+                )));
+            }
+            (
+                entry.header_start(),
+                entry.compressed_size(),
+                expected_size,
+                entry.crc32(),
+                entry.compression(),
+            )
+        };
+        let (header_start, compressed_size, expected_size, expected_crc, method) = info;
+        let mut reader = BackingReader::new(self.clone());
+        reader
+            .seek(SeekFrom::Start(header_start))
+            .map_err(|err| Error::format(format!("Invalid ZIP local header: {err}")))?;
+        let mut header = [0u8; 30];
+        reader
+            .read_exact(&mut header)
+            .map_err(|err| Error::io(format!("Cannot read ZIP local header: {err}")))?;
+        if &header[..4] != b"PK\x03\x04" {
+            return Err(Error::format("Invalid ZIP local header signature"));
+        }
+        let name_len = u64::from(u16::from_le_bytes([header[26], header[27]]));
+        let extra_len = u64::from(u16::from_le_bytes([header[28], header[29]]));
+        let mut local_name = vec![0u8; name_len as usize];
+        reader
+            .read_exact(&mut local_name)
+            .map_err(|err| Error::io(format!("Cannot read ZIP local filename: {err}")))?;
+        if local_name != path.as_bytes() {
+            return Err(Error::format("ZIP local filename does not match directory"));
+        }
+        let data_start = header_start
+            .checked_add(30)
+            .and_then(|v| v.checked_add(name_len))
+            .and_then(|v| v.checked_add(extra_len))
+            .ok_or_else(|| Error::format("ZIP data offset overflow"))?;
+        if data_start
+            .checked_add(compressed_size)
+            .is_none_or(|end| end > self.size())
+        {
+            return Err(Error::format("ZIP member exceeds source extent"));
+        }
+        let limited = LimitedReader {
+            backing: self.clone(),
+            pos: data_start,
+            remaining: compressed_size,
+        };
+        let inner: Box<dyn Read> = match method {
+            zip::CompressionMethod::Stored => Box::new(limited),
+            zip::CompressionMethod::Deflated => {
+                Box::new(flate2::read::DeflateDecoder::new(limited))
+            }
+            other => {
+                return Err(Error::unsupported(format!(
+                    "Unsupported streaming ZIP compression method: {other:?}"
+                )));
+            }
+        };
+        Ok(ZipMemberReader {
+            inner,
+            expected_size,
+            expected_crc,
+            hasher: crc32fast::Hasher::new(),
+            produced: 0,
+            member_limit,
+            finished: false,
+        })
+    }
+}
+
+/// Stream a ZIP member in 32 KiB chunks with short-read retry and CRC validation.
+///
+/// The sink is only called with nonempty data chunks. Callers invoke any final
+/// completion callback only after this function returns `Ok(())`, which occurs
+/// after the ZIP reader reached EOF and verified the entry CRC-32.
+pub(crate) fn stream_zip_member_reader<R: Read + Seek, F>(
+    archive: &mut ZipArchive<R>,
+    path: &str,
+    member_limit: usize,
+    total_limit: usize,
+    expanded_total: &mut usize,
+    control: Option<&Control<'_>>,
+    mut sink: F,
+) -> Result<()>
+where
+    F: FnMut(&[u8]) -> Result<()>,
+{
+    check_cancelled(control)?;
+    let remaining_total = total_limit.saturating_sub(*expanded_total);
+    let mut entry = archive
+        .by_name(path)
+        .map_err(|_| Error::format(format!("ZIP member missing: {path}")))?;
+    if entry.encrypted() {
+        return Err(Error::limit("ZIP member is encrypted"));
+    }
+    let declared = usize::try_from(entry.size())
+        .map_err(|_| Error::limit(format!("ZIP member exceeds extraction limit: {path}")))?;
+    if declared > member_limit || declared > remaining_total {
+        return Err(Error::limit(format!(
+            "ZIP member exceeds extraction limit: {path}"
+        )));
+    }
+    let mut buf = vec![0u8; 32 * 1024];
+    let mut total = 0usize;
+    loop {
+        check_cancelled(control)?;
+        let n = entry.read(&mut buf).map_err(|err| {
+            Error::format(format!("ZIP member decompression failed ({path}): {err}"))
+        })?;
+        if n == 0 {
+            break;
+        }
+        total = total
+            .checked_add(n)
+            .ok_or_else(|| Error::limit("ZIP total extraction limit exceeded"))?;
+        if total > member_limit || total > remaining_total {
+            return Err(Error::limit(format!(
+                "ZIP member exceeds extraction limit: {path}"
+            )));
+        }
+        sink(&buf[..n])?;
+    }
+    *expanded_total = expanded_total
+        .checked_add(total)
+        .ok_or_else(|| Error::limit("ZIP total extraction limit exceeded"))?;
+    Ok(())
 }
 
 /// Lazy resource loader backed by retained EPUB ZIP archive bytes or a
 /// [`ByteSource`], with optional in-memory LCP resource decryption.
+#[derive(Clone)]
 pub struct ZipResourceLoader {
     backing: ArchiveBacking,
+    directory: Option<ZipArchive<BackingReader>>,
     lcp: Option<Arc<LcpContext>>,
 }
 
 impl ZipResourceLoader {
+    pub(crate) fn indexed(
+        backing: ArchiveBacking,
+        directory: ZipArchive<BackingReader>,
+        lcp: Option<Arc<LcpContext>>,
+    ) -> Self {
+        Self {
+            backing,
+            directory: Some(directory),
+            lcp,
+        }
+    }
     /// Wrap shared archive bytes for bounded on-demand member reads.
     pub fn new(archive: Arc<Vec<u8>>) -> Self {
         Self {
             backing: ArchiveBacking::Memory(archive),
+            directory: None,
             lcp: None,
         }
     }
@@ -288,6 +636,7 @@ impl ZipResourceLoader {
     pub fn new_with_lcp(archive: Arc<Vec<u8>>, lcp: Option<Arc<LcpContext>>) -> Self {
         Self {
             backing: ArchiveBacking::Memory(archive),
+            directory: None,
             lcp,
         }
     }
@@ -296,6 +645,7 @@ impl ZipResourceLoader {
     pub fn from_source(source: Arc<dyn ByteSource>, lcp: Option<Arc<LcpContext>>) -> Self {
         Self {
             backing: ArchiveBacking::Source(source),
+            directory: None,
             lcp,
         }
     }
@@ -310,28 +660,18 @@ impl ResourceLoader for ZipResourceLoader {
             cap
         };
         let mut total = 0usize;
-        let mut bytes = match &self.backing {
-            ArchiveBacking::Memory(archive) => {
-                let mut zip = open_zip(archive.as_slice())?;
-                read_zip_member_reader(
-                    &mut zip,
-                    path,
-                    read_limit,
-                    &mut total,
-                    Limits::MAX_INPUT as usize,
-                )?
-            }
-            ArchiveBacking::Source(source) => {
-                let mut zip = open_zip_reader(ByteSourceReader::new(Arc::clone(source)))?;
-                read_zip_member_reader(
-                    &mut zip,
-                    path,
-                    read_limit,
-                    &mut total,
-                    Limits::MAX_INPUT as usize,
-                )?
-            }
+        let mut archive = if let Some(directory) = &self.directory {
+            directory.clone()
+        } else {
+            self.backing.open_zip()?
         };
+        let mut bytes = read_zip_member_reader(
+            &mut archive,
+            path,
+            read_limit,
+            &mut total,
+            Limits::MAX_INPUT as usize,
+        )?;
         if let Some(lcp) = &self.lcp {
             lcp.decode_resource(path, &mut bytes)?;
         }

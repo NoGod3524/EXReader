@@ -25,11 +25,11 @@ pub use exreader_core::bitmap::{Bitmap, PixelFormat};
 pub use exreader_core::cfi::{Cfi, CfiDiagnostic, CfiErrorCode, CfiPoint, CfiRange};
 pub use exreader_core::document::{
     Attribute, Chapter, ChapterInput, DocNavigation, DocNode, Document, DocumentInput,
-    HeadingEntry, LinkInfo, LinkState, Location, MEDIA_AUTOPLAY, MEDIA_BACKGROUND, MEDIA_CONTROLS,
-    MEDIA_COVER, MEDIA_DURATION_ESTIMATED, MEDIA_HIDDEN, MEDIA_LOOP, MEDIA_MUTED, MediaItem,
-    MediaKind, MediaOverlay, MediaState, NodeInput, NodeKind, OverlayClip, PaginationBlock,
-    PaginationInput, PaginationSpan, Rendition, Resource, ResourceInput, ResourceLoader,
-    SpreadSide, Target, TextBlock, TocEntry, TocSource, parse_viewport,
+    DocumentNodes, HeadingEntry, LinkInfo, LinkState, Location, MEDIA_AUTOPLAY, MEDIA_BACKGROUND,
+    MEDIA_CONTROLS, MEDIA_COVER, MEDIA_DURATION_ESTIMATED, MEDIA_HIDDEN, MEDIA_LOOP, MEDIA_MUTED,
+    MediaItem, MediaKind, MediaOverlay, MediaState, NodeInput, NodeKind, OverlayClip,
+    PaginationBlock, PaginationInput, PaginationSpan, Rendition, Resource, ResourceInput,
+    ResourceLoader, SpreadSide, Target, TextBlock, TocEntry, TocSource, parse_viewport,
 };
 pub use exreader_core::error::{Control, Error, Format, Limits, Result, Stage, Status};
 pub use exreader_core::fixed::{
@@ -75,6 +75,11 @@ pub use exreader_pdf::{
 #[cfg(feature = "formats")]
 pub use exreader_formats as formats;
 #[cfg(feature = "formats")]
+pub use exreader_formats::chapter::{
+    ByteSourceChapterSource, ChapterIndex, ChapterSource, ChapterTextReader, ChapterWindow,
+    SliceChapterSource, TextWindowStats,
+};
+#[cfg(feature = "formats")]
 pub use exreader_formats::{
     EpubCover, LcpContext, detect_format, docx_edit, epub_metadata_write, export_document,
     export_epub, export_html_bundle, open as open_document, open_lcp,
@@ -85,6 +90,8 @@ pub use exreader_formats::{
     txt_anchor_create_source, txt_anchor_resolve_source, validate_epub, validate_epub_memory,
     write_durable_file,
 };
+#[cfg(feature = "formats")]
+pub use exreader_formats::{EpubIndex, kf8::Kf8Index};
 
 #[cfg(feature = "reflow")]
 pub use exreader_reflow as reflow;

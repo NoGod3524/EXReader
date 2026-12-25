@@ -4,7 +4,6 @@
 
 use exreader_core::error::{Error, Limits, Result};
 use exreader_core::fixed::LinearizedInfo;
-use lopdf::{Document, Object};
 
 /// Inspect the leading dictionary of a PDF prefix for linearization parameters.
 ///
@@ -19,168 +18,88 @@ pub fn inspect_linearized(prefix: &[u8]) -> Result<LinearizedInfo> {
     if !prefix.starts_with(b"%PDF-") {
         return Err(Error::format("Missing %PDF- header"));
     }
-    let Some(obj_pos) = find_subslice(prefix, b"obj") else {
-        return Ok(LinearizedInfo::default());
-    };
-    let after_obj = &prefix[obj_pos + 3..];
-    let Some(dict_start) = find_subslice(after_obj, b"<<") else {
-        return Ok(LinearizedInfo::default());
-    };
-    let dict_region = &after_obj[dict_start..];
-    let Some(dict_end) = find_subslice(dict_region, b">>") else {
-        return Ok(LinearizedInfo::default());
-    };
-    let dict_bytes = &dict_region[..dict_end + 2];
-    if find_subslice(dict_bytes, b"/Linearized").is_none() {
-        return Ok(LinearizedInfo::default());
-    }
-
-    let text = String::from_utf8_lossy(dict_bytes);
-    let file_length = parse_dict_u64(&text, "/L").unwrap_or(0);
-    let first_page_end = parse_dict_u64(&text, "/E").unwrap_or(0);
-    let main_xref = parse_dict_u64(&text, "/T").unwrap_or(0);
-    let first_page_object = parse_dict_u64(&text, "/O").unwrap_or(0) as u32;
-    let page_count = parse_dict_u64(&text, "/N").unwrap_or(0) as u32;
-    let first_page_index = parse_dict_u64(&text, "/P").unwrap_or(0) as u32;
-    let (hint_offset, hint_length) = parse_dict_pair(&text, "/H").unwrap_or((0, 0));
-
-    Ok(LinearizedInfo {
-        linearized: true,
-        file_length,
-        hint_offset,
-        hint_length,
-        first_page_end,
-        main_xref,
-        first_page_object,
-        page_count,
-        first_page_index,
-    })
+    Ok(linearization(prefix)?.unwrap_or_default().0)
 }
 
-/// Extract raw `/Encrypt` and `/Info` summary via `lopdf` when available.
-pub(crate) struct TrailerSummary {
-    pub(crate) encrypted: bool,
-    pub(crate) revision: u32,
-    pub(crate) key_bits: u32,
-    pub(crate) permissions: u32,
-    pub(crate) metadata_encrypted: bool,
-    pub(crate) raw_info: Vec<(Vec<u8>, Vec<u8>)>,
-}
-
-pub(crate) fn inspect_trailer(bytes: &[u8]) -> Option<TrailerSummary> {
-    let doc = Document::load_mem(bytes).ok()?;
-    let mut summary = TrailerSummary {
-        encrypted: false,
-        revision: 0,
-        key_bits: 0,
-        permissions: u32::MAX,
-        metadata_encrypted: false,
-        raw_info: Vec::new(),
-    };
-
-    if let Ok(enc_obj) = doc.trailer.get(b"Encrypt")
-        && let Some(enc_dict) = resolve_dict(&doc, enc_obj)
+/// Return the byte position immediately after the linearization dictionary.
+/// A prefix can end before the initial indirect object is complete.
+pub(crate) fn linearization(prefix: &[u8]) -> Result<Option<(LinearizedInfo, usize)>> {
+    use crate::edit::{Parser, PdfValue};
+    let mut parser = Parser::new(prefix, 0, None);
+    if parser.parse_unsigned().is_err()
+        || parser.parse_unsigned().is_err()
+        || parser.expect_keyword(b"obj").is_err()
     {
-        summary.encrypted = true;
-        if let Ok(r) = enc_dict.get(b"R").and_then(Object::as_i64) {
-            summary.revision = r.max(0) as u32;
-        }
-        let len_bits = enc_dict
-            .get(b"Length")
-            .and_then(Object::as_i64)
-            .ok()
-            .filter(|&v| v > 0)
-            .map_or_else(
-                || match summary.revision {
-                    2 => 40,
-                    5 | 6 => 256,
-                    _ => 128,
-                },
-                |v| v as u32,
-            );
-        summary.key_bits = len_bits;
-        if let Ok(p) = enc_dict.get(b"P").and_then(Object::as_i64) {
-            summary.permissions = p as i32 as u32;
-        }
-        summary.metadata_encrypted = enc_dict
-            .get(b"EncryptMetadata")
-            .and_then(Object::as_bool)
-            .unwrap_or(true);
+        return Ok(None);
     }
-
-    if let Ok(info_obj) = doc.trailer.get(b"Info")
-        && let Some(info_dict) = resolve_dict(&doc, info_obj)
+    let value = match parser.parse_value(0) {
+        Ok(value) => value,
+        Err(error) if prefix.windows(11).any(|part| part == b"/Linearized") => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let Some(dict) = value.as_dict() else {
+        return Ok(None);
+    };
+    let Some(version) = dict.get(b"Linearized") else {
+        return Ok(None);
+    };
+    let invalid = || Error::format("Invalid PDF linearization dictionary");
+    if version.as_number() != Some(1.0) {
+        return Err(invalid());
+    }
+    let number = |value: &PdfValue| {
+        value
+            .as_int()
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(invalid)
+    };
+    let field = |key: &[u8]| number(dict.get(key).ok_or_else(invalid)?);
+    let small = |key: &[u8]| u32::try_from(field(key)?).map_err(|_| invalid());
+    let file_length = field(b"L")?;
+    let first_page_end = field(b"E")?;
+    let main_xref = field(b"T")?;
+    let first_page_object = small(b"O")?;
+    let page_count = small(b"N")?;
+    let first_page_index = if dict.contains(b"P") { small(b"P")? } else { 0 };
+    let hints = dict
+        .get(b"H")
+        .and_then(PdfValue::as_array)
+        .ok_or_else(invalid)?;
+    if !matches!(hints.len(), 2 | 4)
+        || first_page_end == 0
+        || first_page_end > file_length
+        || main_xref == 0
+        || main_xref >= file_length
+        || first_page_object == 0
+        || first_page_index >= page_count
     {
-        for key in [
-            b"Title".as_slice(),
-            b"Author",
-            b"Subject",
-            b"Keywords",
-            b"Creator",
-            b"Producer",
-            b"CreationDate",
-            b"ModDate",
-        ] {
-            if let Ok(val) = info_dict.get(key)
-                && let Some(raw) = resolve_string_bytes(&doc, val)
-            {
-                summary.raw_info.push((key.to_vec(), raw));
-            }
+        return Err(invalid());
+    }
+    if page_count as usize > Limits::MAX_PAGES {
+        return Err(Error::limit("PDF page limit"));
+    }
+    for pair in hints.as_chunks::<2>().0 {
+        if number(&pair[0])?
+            .checked_add(number(&pair[1])?)
+            .is_none_or(|end| end > file_length)
+        {
+            return Err(invalid());
         }
     }
-
-    Some(summary)
-}
-
-fn resolve_dict<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a lopdf::Dictionary> {
-    match obj {
-        Object::Dictionary(d) => Some(d),
-        Object::Reference(id) => doc.get_dictionary(*id).ok(),
-        _ => None,
-    }
-}
-
-fn resolve_string_bytes(doc: &Document, obj: &Object) -> Option<Vec<u8>> {
-    match obj {
-        Object::String(bytes, _) => Some(bytes.clone()),
-        Object::Reference(id) => doc
-            .get_object(*id)
-            .ok()
-            .and_then(|o| o.as_str().ok().map(<[u8]>::to_vec)),
-        _ => None,
-    }
-}
-
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
-
-fn find_dict_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    let mut start = 0;
-    while let Some(rel) = text[start..].find(key) {
-        let idx = start + rel;
-        let after = &text[idx + key.len()..];
-        let next = after.as_bytes().first().copied();
-        if next.is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'[' | b'<' | b'(' | b'/')) {
-            return Some(after.trim_start());
-        }
-        start = idx + key.len();
-    }
-    None
-}
-
-fn parse_dict_u64(text: &str, key: &str) -> Option<u64> {
-    let after_ws = find_dict_value(text, key)?;
-    let digits: String = after_ws.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse::<u64>().ok()
-}
-
-fn parse_dict_pair(text: &str, key: &str) -> Option<(u64, u64)> {
-    let rest = find_dict_value(text, key)?;
-    let inner = rest.strip_prefix('[')?;
-    let end = inner.find(']')?;
-    let mut nums = inner[..end]
-        .split_whitespace()
-        .filter_map(|t| t.parse::<u64>().ok());
-    Some((nums.next()?, nums.next()?))
+    let hint_offset = number(&hints[0])?;
+    let hint_length = number(&hints[1])?;
+    Ok(Some((
+        LinearizedInfo {
+            linearized: true,
+            file_length,
+            hint_offset,
+            hint_length,
+            first_page_end,
+            main_xref,
+            first_page_object,
+            page_count,
+            first_page_index,
+        },
+        parser.pos,
+    )))
 }

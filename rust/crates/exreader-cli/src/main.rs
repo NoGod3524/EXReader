@@ -8,6 +8,7 @@
 mod audio_cmd;
 mod catalog_cmd;
 mod edit_cmd;
+mod pager_cmd;
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -49,6 +50,8 @@ struct Cli {
 enum Command {
     /// Print document summary, geometry/structure, metadata, and navigation/outlines.
     Info(InfoArgs),
+    /// Read one reflow page with source, window and cache telemetry.
+    StreamPage(pager_cmd::StreamPageArgs),
     /// Extract page or full-document text (PDF optionally supports positioned regions/words/reading order).
     Text(TextArgs),
     /// Search text across the document with optional case-folding and Unicode mapping.
@@ -750,6 +753,7 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Info(args) => cmd_info(&args),
+        Command::StreamPage(args) => pager_cmd::stream_page(&args),
         Command::Text(args) => cmd_text(&args),
         Command::Search(args) => cmd_search(&args),
         Command::Render(args) => cmd_render(&args),

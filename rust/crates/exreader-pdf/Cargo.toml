@@ -28,6 +28,7 @@ rsa = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 skrifa.workspace = true
+stringprep = "0.1.5"
 unicode-bidi.workspace = true
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
@@ -48,3 +49,9 @@ crypto = [
     "dep:sha2",
     "dep:x509-cert",
 ]
+
+# Enable the browser's cryptographically secure random source on bare wasm.
+# Both major dependency lines are used transitively by PDF dependencies.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom02 = { package = "getrandom", version = "0.2.17", features = ["js"] }
+getrandom04 = { package = "getrandom", version = "0.4.4", features = ["wasm_js"] }

@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+crc32fast.workspace = true
 cosmic-text.workspace = true
 exreader-core.workspace = true
 exreader-formats.workspace = true
@@ -19,13 +20,22 @@ fontdb.workspace = true
 harfrust.workspace = true
 heifer.workspace = true
 image.workspace = true
+image-webp = "0.2"
+icu_casemap = "~2.2.0"
+icu_properties = "~2.2.0"
+icu_locale_core = "2.2"
+flate2.workspace = true
+resvg = { version = "0.47", default-features = false }
+roxmltree.workspace = true
+svgtypes = "0.16"
+unicode-bidi-mirroring = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 skrifa.workspace = true
 swash.workspace = true
 tiff.workspace = true
 unicode-bidi.workspace = true
-unicode-linebreak.workspace = true
+icu_segmenter = { version = "~2.2.0", default-features = false, features = ["compiled_data"] }
 unicode-normalization.workspace = true
 unicode-script.workspace = true
 unicode-segmentation.workspace = true
