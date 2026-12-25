@@ -55,7 +55,8 @@ pub use pager::{
     toc_pages_entry_for_offset, toc_pages_label,
 };
 pub use reflow::{
-    EditBlock, EditDirtyRange, EditDoc, EditId, EditPager, EditReflowStats, EditViewAnchor,
+    EditBlock, EditDirtyRange, EditDoc, EditId, EditPager, EditReflowStats, EditSource,
+    EditViewAnchor, EditWork,
 };
 pub use render::{
     Theme, publication_warmup, render_page, render_page_background, render_page_color,

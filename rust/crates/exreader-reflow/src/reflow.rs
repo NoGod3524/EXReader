@@ -3,7 +3,20 @@
 //! Incremental editing reflow pager and view-anchor restoration mirroring
 //! `include/exr/reflow.h`.
 
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::{Glyph, LayoutBlock, Line, Page, PageKind, PagerCacheStats, WritingMode};
+use exreader_core::error::{Control, Limits, Stage, check_cancelled, poll_control};
+use exreader_formats::docx_edit as docx;
+
+mod cache;
+mod pages;
+mod shape;
+use cache::Cache;
+use pages::PagePlan;
+use shape::Shape;
 
 use exreader_core::document::{
     Attribute, ChapterInput, Document, DocumentInput, NodeInput, NodeKind,
@@ -251,235 +264,484 @@ pub struct EditViewAnchor {
     pub block_id: EditId,
 }
 
-/// Incremental snapshot-based editing pager (`exr_edit_pager_*`).
+/// Snapshot provider for the editing paginator. Both a full
+/// [DOCX model](docx::EditDocument) and a lightweight [EditDoc] are accepted.
+pub trait EditSource {
+    /// Immutable blocks in logical order. IDs must be unique and nonzero.
+    fn edit_blocks(&self) -> Cow<'_, [Arc<docx::EditBlock>]>;
+}
+
+impl EditSource for docx::EditDocument {
+    fn edit_blocks(&self) -> Cow<'_, [Arc<docx::EditBlock>]> {
+        Cow::Borrowed(self.snapshot_blocks())
+    }
+}
+
+impl EditSource for EditDoc {
+    fn edit_blocks(&self) -> Cow<'_, [Arc<docx::EditBlock>]> {
+        Cow::Owned(
+            self.blocks
+                .iter()
+                .map(|b| {
+                    Arc::new(docx::EditBlock {
+                        id: b.id,
+                        props: docx::EditParaProps {
+                            present: if b.page_break_before {
+                                docx::EDIT_PAGE_BEFORE
+                            } else {
+                                0
+                            },
+                            page_break_before: b.page_break_before,
+                            ..Default::default()
+                        },
+                        runs: vec![docx::EditRun::text(&b.text)],
+                        ..Default::default()
+                    })
+                })
+                .collect(),
+        )
+    }
+}
+
+/// Work actually performed during the most recent successful reflow.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EditWork {
+    /// Paragraphs submitted to the inline layout engine.
+    pub paragraphs_shaped: usize,
+    /// Number of model UTF-8 bytes submitted, including unchanged context
+    /// inside a modified paragraph needed for BiDi and ligature formation.
+    pub bytes_shaped: usize,
+    /// Lines placed into newly computed pages, including empty paragraphs.
+    pub rows_placed: usize,
+    /// Page plans shared before the changed region.
+    pub prefix_pages: usize,
+    /// Page plans shared after reaching an unchanged continuation.
+    pub suffix_pages: usize,
+}
+
+struct Block {
+    model: Arc<docx::EditBlock>,
+    start: usize,
+    len: usize,
+    shape: Arc<Shape>,
+}
+
+impl Block {
+    fn text(&self) -> Cow<'_, str> {
+        joined(&self.model)
+    }
+}
+
+fn joined(model: &docx::EditBlock) -> Cow<'_, str> {
+    match &model.runs[..] {
+        [] => Cow::Borrowed(""),
+        [run] => Cow::Borrowed(&run.text),
+        runs => Cow::Owned(runs.iter().map(|run| run.text.as_str()).collect()),
+    }
+}
+
+#[derive(Default)]
+struct Snapshot {
+    blocks: Vec<Block>,
+    by_id: HashMap<EditId, usize>,
+}
+
+impl Snapshot {
+    fn capture(
+        old: &Self,
+        source: &impl EditSource,
+        config: &LayoutConfig,
+        font: Option<&Arc<FontSet>>,
+        work: &mut EditWork,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
+        check_cancelled(control)?;
+        let models = source.edit_blocks();
+        if models.len() > Limits::MAX_NODES {
+            return Err(Error::limit("Editing block limit exceeded"));
+        }
+        let mut blocks = Vec::with_capacity(models.len());
+        let mut by_id = HashMap::with_capacity(models.len());
+        let mut start = 0;
+        for (index, m) in models.iter().enumerate() {
+            poll_control(control, Stage::Layout, index as u64, models.len() as u64)?;
+            if m.id == 0 || by_id.insert(m.id, index).is_some() {
+                return Err(Error::argument(
+                    "Editing block IDs must be unique and nonzero",
+                ));
+            }
+            usize::try_from(m.id).map_err(|_| Error::limit("Block ID cannot fit a glyph node"))?;
+            let (shape, len) = if let Some(b) = old.find(m.id)
+                && (Arc::ptr_eq(m, &b.model) || m == &b.model)
+            {
+                (Arc::clone(&b.shape), b.len)
+            } else {
+                let len = validate_block(m, start)?;
+                let shape = if len == 0 {
+                    Shape::default()
+                } else {
+                    work.paragraphs_shaped += 1;
+                    work.bytes_shaped += len;
+                    Shape::new(m, config, font.cloned(), control)?
+                };
+                (Arc::new(shape), len)
+            };
+            if len >= Limits::MAX_TEXT - start {
+                return Err(Error::limit("Editing text limit exceeded"));
+            }
+            blocks.push(Block {
+                model: Arc::clone(m),
+                start,
+                len,
+                shape,
+            });
+            start += len + 1;
+        }
+        poll_control(
+            control,
+            Stage::Layout,
+            models.len() as u64,
+            models.len() as u64,
+        )?;
+        Ok(Self { blocks, by_id })
+    }
+
+    fn find(&self, id: EditId) -> Option<&Block> {
+        self.by_id.get(&id).map(|&i| &self.blocks[i])
+    }
+
+    fn changes(&self, next: &Self) -> EditDirtyRange {
+        // Shared shapes are handed out only after verifying the entire model
+        // block. This also handles repeated text and independently decoded IDs.
+        let shared = |(a, b): &(&Block, &Block)| Arc::ptr_eq(&a.shape, &b.shape);
+        let (a, b) = (&self.blocks, &next.blocks);
+        let first = a.iter().zip(b).take_while(shared).count();
+        let tail = a[first..]
+            .iter()
+            .rev()
+            .zip(b[first..].iter().rev())
+            .take_while(shared)
+            .count();
+        let (old_end, new_end) = (a.len() - tail, b.len() - tail);
+        EditDirtyRange {
+            old_first: first,
+            new_first: first,
+            old_end,
+            new_end,
+            first_block_id: b
+                .get(first)
+                .or_else(|| a.get(first))
+                .map_or(0, |v| v.model.id),
+            last_block_id: b[first..new_end]
+                .last()
+                .or_else(|| a[first..old_end].last())
+                .map_or(0, |v| v.model.id),
+            ..Default::default()
+        }
+    }
+}
+
+fn validate_block(m: &docx::EditBlock, start: usize) -> Result<usize> {
+    let p = &m.props;
+    if !matches!(
+        m.kind,
+        docx::EditBlockKind::Paragraph | docx::EditBlockKind::PageBreak
+    ) || (p.present & docx::EDIT_KEEP_NEXT != 0 && p.keep_next)
+        || (p.present & docx::EDIT_NUMBERING != 0 && p.numbering_id != 0)
+        || m.runs.iter().any(|r| r.kind != docx::EditRunKind::Text)
+    {
+        return Err(Error::unsupported(
+            "Editing reflow requires text paragraphs or page breaks without numbering or keep-next",
+        ));
+    }
+    if m.runs.len() > Limits::MAX_NODES / 2 - 3 {
+        return Err(Error::limit("Too many editing runs"));
+    }
+    let mut len = 0;
+    for run in &m.runs {
+        if run.text.len() >= Limits::MAX_TEXT - start - len {
+            return Err(Error::limit("Editing text limit exceeded"));
+        }
+        len += run.text.len();
+    }
+    Ok(len)
+}
+
+/// Snapshot-based editing pager. Page plans refer to paragraph-local line
+/// runs. Complete page layouts are created only on request.
 pub struct EditPager {
     font: Option<Arc<FontSet>>,
     config: LayoutConfig,
-    prev_blocks: Vec<EditBlock>,
-    cur_blocks: Vec<EditBlock>,
-    prev_revision: usize,
-    cur_revision: usize,
-    layout: Layout,
-    block_offsets: Vec<(EditId, usize, usize)>,
+    current: Snapshot,
+    previous: Vec<Arc<docx::EditBlock>>,
+    pages: Vec<PagePlan>,
+    layout: OnceLock<Layout>,
+    cache: Mutex<Cache>,
     stats: EditReflowStats,
+    work: EditWork,
 }
 
 impl std::fmt::Debug for EditPager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EditPager")
-            .field("revision", &self.cur_revision)
-            .field("pages", &self.layout.pages().len())
+            .field("revision", &self.stats.revision)
+            .field("pages", &self.pages.len())
             .finish_non_exhaustive()
     }
 }
 
 impl EditPager {
-    /// Create an incremental edit pager (`exr_edit_pager_create`).
+    /// Create an editing pager from either supported model.
     pub fn create(
-        doc: &EditDoc,
+        doc: &impl EditSource,
         font: Option<Arc<FontSet>>,
         config: &LayoutConfig,
     ) -> Result<Self> {
+        Self::create_with_control(doc, font, config, None)
+    }
+
+    /// Create an editing pager with synchronous progress and cancellation.
+    pub fn create_with_control(
+        doc: &impl EditSource,
+        font: Option<Arc<FontSet>>,
+        config: &LayoutConfig,
+        control: Option<&Control<'_>>,
+    ) -> Result<Self> {
         validate_config(config)?;
-        if config.user_css.is_some() {
+        if config.user_css.as_ref().is_some_and(|css| !css.is_empty()) {
             return Err(Error::unsupported(
-                "Edit pager does not support user CSS overrides",
+                "Editing styles are supplied by the model",
             ));
         }
-        let built = doc.to_document()?;
-        let layout = Layout::create_ex(&built, font.clone(), config, None)?;
-        let offsets = compute_block_offsets(doc.blocks());
-        let page_count = layout.pages().len();
-        Ok(Self {
+        let mut pager = Self {
             font,
             config: config.clone(),
-            prev_blocks: doc.blocks().to_vec(),
-            cur_blocks: doc.blocks().to_vec(),
-            prev_revision: doc.revision(),
-            cur_revision: doc.revision(),
-            layout,
-            block_offsets: offsets,
-            stats: EditReflowStats {
-                revision: doc.revision(),
-                page_count,
-                pages_repaginated: page_count,
-                pages_reused: 0,
-                cache_invalidated: 0,
-                dirty: EditDirtyRange::default(),
-            },
-        })
+            current: Snapshot::default(),
+            previous: Vec::new(),
+            pages: Vec::new(),
+            layout: OnceLock::new(),
+            cache: Mutex::default(),
+            stats: EditReflowStats::default(),
+            work: EditWork::default(),
+        };
+        pager.layout_after_with_control(doc, 0, control)?;
+        Ok(pager)
     }
 
-    /// Detect changes against `doc`, repaginate minimally, and report repaginated page count (`exr_edit_layout_after`).
-    pub fn layout_after(&mut self, doc: &EditDoc, changed_block_id: EditId) -> Result<usize> {
-        let old = &self.cur_blocks;
-        let new = doc.blocks();
-        let mut prefix = 0usize;
-        while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
-            prefix += 1;
-        }
-        if prefix == old.len() && prefix == new.len() && doc.revision() == self.cur_revision {
-            self.stats.pages_repaginated = 0;
-            self.stats.pages_reused = self.layout.pages().len();
-            self.stats.cache_invalidated = 0;
+    /// Reflow a model or a replacement snapshot. The hint never overrides
+    /// verified differences, even for multi-command transactions.
+    pub fn layout_after(
+        &mut self,
+        doc: &impl EditSource,
+        changed_block_id: EditId,
+    ) -> Result<usize> {
+        self.layout_after_with_control(doc, changed_block_id, None)
+    }
+
+    /// Prepare an update, then commit it atomically. On cancellation or
+    /// failure the prior revision, directory and borrowed-page cache survive.
+    pub fn layout_after_with_control(
+        &mut self,
+        doc: &impl EditSource,
+        _hint: EditId,
+        control: Option<&Control<'_>>,
+    ) -> Result<usize> {
+        let mut work = EditWork::default();
+        let next = Snapshot::capture(
+            &self.current,
+            doc,
+            &self.config,
+            self.font.as_ref(),
+            &mut work,
+            control,
+        )?;
+        let mut dirty = self.current.changes(&next);
+        if !self.pages.is_empty()
+            && dirty.old_end == dirty.old_first
+            && dirty.new_end == dirty.new_first
+        {
+            self.work = EditWork {
+                prefix_pages: self.pages.len(),
+                ..work
+            };
+            self.stats = EditReflowStats {
+                revision: self.stats.revision,
+                page_count: self.pages.len(),
+                pages_reused: self.pages.len(),
+                ..Default::default()
+            };
             return Ok(0);
         }
-        let mut old_end = old.len();
-        let mut new_end = new.len();
-        while old_end > prefix && new_end > prefix && old[old_end - 1] == new[new_end - 1] {
-            old_end -= 1;
-            new_end -= 1;
-        }
-        let first_block_id = if changed_block_id != 0 {
-            changed_block_id
-        } else {
-            new.get(prefix)
-                .or_else(|| old.get(prefix))
-                .map_or(0, |b| b.id)
-        };
-        let last_block_id = new
-            .get(new_end.saturating_sub(1))
-            .or_else(|| old.get(old_end.saturating_sub(1)))
-            .map_or(first_block_id, |b| b.id);
-
-        let old_first_byte = self.block_offsets.get(prefix).map_or(0, |x| x.1);
-        let old_last_byte = self
-            .block_offsets
-            .get(old_end.saturating_sub(1))
-            .map_or(old_first_byte, |x| x.2);
-        let first_page = self.layout.page_at(old_first_byte).unwrap_or(0);
-        let end_page = self
-            .layout
-            .page_at(old_last_byte)
-            .map_or(self.layout.pages().len(), |p| {
-                (p + 1).min(self.layout.pages().len())
-            });
-
-        let old_pages = self.layout.pages().len();
-        let built = doc.to_document()?;
-        let next_layout = Layout::create_ex(&built, self.font.clone(), &self.config, None)?;
-        let new_pages = next_layout.pages().len();
-        let reused_prefix = first_page.min(new_pages);
-        let repaginated = new_pages.saturating_sub(reused_prefix).max(1);
-
-        self.prev_blocks = std::mem::replace(&mut self.cur_blocks, new.to_vec());
-        self.prev_revision = self.cur_revision;
-        self.cur_revision = doc.revision();
-        self.block_offsets = compute_block_offsets(&self.cur_blocks);
-        self.layout = next_layout;
+        let revision = self
+            .stats
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error::limit("Editing revision exhausted"))?;
+        let pages = self.paginate(&next, &mut dirty, &mut work, control)?;
+        let previous = self
+            .current
+            .blocks
+            .iter()
+            .map(|b| Arc::clone(&b.model))
+            .collect();
+        check_cancelled(control)?;
+        let reused = work.prefix_pages + work.suffix_pages;
+        let generated = pages.len() - reused;
+        let invalidated = self
+            .cache
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .commit(&self.pages, &pages, &work);
+        self.previous = previous;
+        self.current = next;
+        self.layout.take();
         self.stats = EditReflowStats {
-            revision: self.cur_revision,
-            page_count: new_pages,
-            pages_repaginated: repaginated,
-            pages_reused: reused_prefix,
-            cache_invalidated: old_pages.saturating_sub(first_page),
-            dirty: EditDirtyRange {
-                first_block_id,
-                last_block_id,
-                old_first: prefix,
-                old_end,
-                new_first: prefix,
-                new_end,
-                first_page,
-                end_page,
-            },
+            revision,
+            dirty,
+            pages_repaginated: generated,
+            pages_reused: reused,
+            cache_invalidated: invalidated,
+            page_count: pages.len(),
         };
-        Ok(repaginated)
+        self.work = work;
+        self.pages = pages;
+        Ok(generated)
     }
 
-    /// Borrow latest reflow telemetry (`exr_edit_reflow_statistics`).
+    /// Latest successful reflow statistics.
     pub fn reflow_statistics(&self) -> EditReflowStats {
         self.stats
     }
 
-    /// Total pages in the current layout.
+    /// Paragraph shaping and pagination work for the latest successful update.
+    pub fn work_statistics(&self) -> EditWork {
+        self.work
+    }
+
+    /// Total number of pages, including one empty page for an empty model.
     pub fn page_count(&self) -> usize {
-        self.layout.pages().len()
+        self.pages.len()
     }
 
-    /// Borrow the underlying current layout.
+    /// Materialize and borrow the full snapshot on explicit request. Edits
+    /// never call this method, and discard any earlier materialization.
     pub fn layout(&self) -> &Layout {
-        &self.layout
+        self.layout.get_or_init(|| {
+            self.current
+                .compose(&self.pages, &self.config, self.font.clone())
+        })
     }
 
-    /// Slice one independent page from the current edit layout.
-    pub fn get(&self, page: usize) -> Result<Layout> {
-        self.layout.slice_page(page)
+    fn anchor(&self, id: EditId, offset: usize) -> Result<EditViewAnchor> {
+        let block = self
+            .current
+            .find(id)
+            .ok_or_else(|| Error::argument("Unknown editing anchor block"))?;
+        if !block.text().is_char_boundary(offset) {
+            return Err(Error::argument(
+                "An anchor requires a valid UTF-8 byte boundary",
+            ));
+        }
+        let pos = block.start + offset;
+        let page_index = self
+            .pages
+            .partition_point(|p| p.source_start <= pos)
+            .saturating_sub(1);
+        Ok(EditViewAnchor {
+            page_index,
+            byte_offset: offset,
+            block_id: id,
+            revision: self.stats.revision,
+            page_offset: pos.saturating_sub(self.pages[page_index].source_start),
+        })
     }
 
-    /// Capture a view anchor before editing (`exr_edit_anchor_capture`).
+    /// Capture a valid UTF-8 boundary within the specified block and page.
     pub fn anchor_capture(
         &self,
         page_index: usize,
         block_id: EditId,
         byte_offset: usize,
     ) -> Result<EditViewAnchor> {
-        let &(_, b_start, b_end) = self
-            .block_offsets
-            .iter()
-            .find(|&&(id, _, _)| id == block_id)
-            .ok_or_else(|| Error::argument("Unknown block ID for anchor capture"))?;
-        let clamped = byte_offset.min(b_end.saturating_sub(b_start));
-        let page_offset = b_start + clamped;
-        Ok(EditViewAnchor {
-            page_index: page_index.min(self.layout.pages().len().saturating_sub(1)),
-            byte_offset: clamped,
-            page_offset,
-            revision: self.cur_revision,
-            block_id,
-        })
+        let anchor = self.anchor(block_id, byte_offset)?;
+        if page_index != anchor.page_index {
+            return Err(Error::argument("The editing anchor is on a different page"));
+        }
+        Ok(anchor)
     }
 
-    /// Resolve a captured anchor after `layout_after` (`exr_edit_anchor_restore`).
+    /// Restore a current or previous revision anchor with right affinity.
     pub fn anchor_restore(&self, before: &EditViewAnchor) -> Result<EditViewAnchor> {
-        if before.revision != self.cur_revision && before.revision != self.prev_revision {
-            return Err(Error::argument("View anchor revision is stale"));
+        let id = before.block_id;
+        let offset = before.byte_offset;
+        if before.revision == self.stats.revision {
+            return self.anchor(id, offset);
         }
-        if self.cur_blocks.is_empty() {
-            return Ok(EditViewAnchor {
-                page_index: 0,
-                byte_offset: 0,
-                page_offset: 0,
-                revision: self.cur_revision,
-                block_id: 0,
-            });
+        if before.revision == 0 || before.revision != self.stats.revision - 1 {
+            return Err(Error::argument("Editing anchor has expired"));
         }
-        // Keep exact block ID if it survived; otherwise fall forward to next block or backward at EOF.
-        let target_idx =
-            if let Some(pos) = self.cur_blocks.iter().position(|b| b.id == before.block_id) {
-                pos
-            } else {
-                let old_pos = self
-                    .prev_blocks
-                    .iter()
-                    .position(|b| b.id == before.block_id)
-                    .unwrap_or(0);
-                old_pos.min(self.cur_blocks.len() - 1)
-            };
-        let blk = &self.cur_blocks[target_idx];
-        let byte_offset = before.byte_offset.min(blk.text.len());
-        let page_offset = self.block_offsets[target_idx].1 + byte_offset;
-        let page_index = self.layout.page_at(page_offset).unwrap_or(0);
-        Ok(EditViewAnchor {
-            page_index,
-            byte_offset,
-            page_offset,
-            revision: self.cur_revision,
-            block_id: blk.id,
-        })
+        let old_index = self
+            .previous
+            .iter()
+            .position(|b| b.id == id)
+            .ok_or_else(|| Error::argument("Unknown saved editing block"))?;
+        let old = joined(&self.previous[old_index]);
+        if !old.is_char_boundary(offset) {
+            return Err(Error::argument("Invalid saved UTF-8 boundary"));
+        }
+        let Some(&index) = self.current.by_id.get(&id) else {
+            for model in &self.previous[old_index + 1..] {
+                if self.current.find(model.id).is_some() {
+                    return self.anchor(model.id, 0);
+                }
+            }
+            for model in self.previous[..old_index].iter().rev() {
+                if let Some(b) = self.current.find(model.id) {
+                    return self.anchor(model.id, b.len);
+                }
+            }
+            let first = self
+                .current
+                .blocks
+                .first()
+                .ok_or_else(|| Error::argument("No editable anchor remains"))?;
+            return self.anchor(first.model.id, 0);
+        };
+        let new = self.current.blocks[index].text();
+        if new == old {
+            return self.anchor(id, offset);
+        }
+        // Splitting a paragraph keeps the original ID on the left. Require
+        // a newly introduced right ID so ordinary tail deletion does not
+        // accidentally jump into an existing repeated paragraph.
+        if offset >= new.len()
+            && old.starts_with(new.as_ref())
+            && let Some(right) = self.current.blocks.get(index + 1)
+            && !self.previous.iter().any(|b| b.id == right.model.id)
+            && right.text().starts_with(&old[new.len()..])
+        {
+            return self.anchor(right.model.id, offset - new.len());
+        }
+        let prefix: usize = old
+            .chars()
+            .zip(new.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum();
+        let suffix: usize = old[prefix..]
+            .chars()
+            .rev()
+            .zip(new[prefix..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum();
+        let mapped = if offset < prefix {
+            offset
+        } else if offset >= old.len() - suffix {
+            new.len() - (old.len() - offset)
+        } else {
+            new.len() - suffix
+        };
+        self.anchor(id, mapped)
     }
-}
-
-fn compute_block_offsets(blocks: &[EditBlock]) -> Vec<(EditId, usize, usize)> {
-    let mut out = Vec::with_capacity(blocks.len());
-    let mut cur = 0usize;
-    for (i, b) in blocks.iter().enumerate() {
-        if i > 0 {
-            cur += 1;
-        }
-        let s = cur;
-        cur += b.text.len();
-        out.push((b.id, s, cur));
-    }
-    out
 }

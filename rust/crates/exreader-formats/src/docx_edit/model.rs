@@ -885,6 +885,13 @@ impl EditDocument {
         self.blocks.get(index).map(Arc::as_ref)
     }
 
+    /// Share immutable top-level blocks with incremental consumers. Cloning an
+    /// entry pins that block across later edits, undo and redo without copying
+    /// the runs, retained XML, table data or images.
+    pub fn snapshot_blocks(&self) -> &[Arc<EditBlock>] {
+        &self.blocks
+    }
+
     /// Find a top-level or table-cell block by ID (`exr_edit_find_block`).
     pub fn find_block(&self, id: u64) -> Option<&EditBlock> {
         let loc = self.locate_block(id)?;

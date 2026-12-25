@@ -785,6 +785,34 @@ impl Layout {
         }
     }
 
+    /// Retarget a cached editable text page inside a verified unchanged suffix.
+    /// All source positions on this page belong to that suffix.
+    pub(crate) fn rebase_edit_page(&mut self, old: usize, new: usize) {
+        debug_assert_eq!(self.pages.len(), 1);
+        debug_assert!(self.boxes.is_empty() && self.positioned.is_none());
+        if old == new {
+            return;
+        }
+        let map = |pos: usize| new + (pos - old);
+        let page = &mut self.pages[0];
+        page.start = map(page.start);
+        page.end = map(page.end);
+        for b in &mut self.blocks {
+            b.start = map(b.start);
+            b.end = map(b.end);
+        }
+        for l in &mut self.lines {
+            l.start = map(l.start);
+            l.end = map(l.end);
+        }
+        for g in &mut self.glyphs {
+            g.start = map(g.start);
+            g.end = map(g.end);
+            g.cluster_start = map(g.cluster_start);
+            g.cluster_end = map(g.cluster_end);
+        }
+    }
+
     /// Extract one independent single-page [`Layout`] slice from an already complete layout.
     pub fn slice_page(&self, page_idx: usize) -> Result<Self> {
         let page = self
@@ -1801,6 +1829,31 @@ impl<'a> FlowBuilder<'a> {
         );
         builder.streaming = true;
         Ok(builder)
+    }
+
+    /// Resolve model offsets and styles through the same BiDi, shaping,
+    /// wrapping and alignment code as the normal document flow. The editing
+    /// pager supplies the vertical placement and page boundaries separately.
+    pub(crate) fn shape_edit_paragraph(
+        source: Box<dyn FlowSource + 'a>,
+        font: Option<Arc<FontSet>>,
+        config: &LayoutConfig,
+        control: Option<&Control<'_>>,
+    ) -> Result<(Vec<Line>, Vec<Glyph>)> {
+        let style = source.style(0).clone();
+        let mut builder = Self::new(
+            source,
+            font,
+            config.clone(),
+            Arc::default(),
+            WritingMode::HorizontalTb,
+        );
+        builder.allow_breaks = false;
+        let x = style.margin[3];
+        let width = (builder.content_w - x - style.margin[1]).max(1.0);
+        builder.layout_inline_or_children(0, x, width, &style, control)?;
+        check_cancelled(control)?;
+        Ok((builder.lines, builder.glyphs))
     }
 
     pub(crate) fn from_stream_source(
