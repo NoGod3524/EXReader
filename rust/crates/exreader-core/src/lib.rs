@@ -9,6 +9,8 @@ pub mod cfi;
 pub mod document;
 pub mod error;
 pub mod fixed;
+#[cfg(feature = "icc")]
+pub mod icc;
 pub mod source;
 pub mod text;
 pub mod version;
