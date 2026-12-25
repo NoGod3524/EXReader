@@ -201,24 +201,21 @@ pub fn reader_style_config(
 }
 
 /// Validate [`LayoutConfig`] bounds (`exr_layout_validate`).
+///
+/// The content area must fit one line and one and a half ems of text.
 pub fn validate_config(config: &LayoutConfig) -> Result<()> {
     let o = &config.page;
     if !o.width.is_finite()
         || !o.height.is_finite()
         || !o.margin.is_finite()
-        || !o.font_size.is_finite()
-        || !o.line_height.is_finite()
-        || !o.paragraph_spacing.is_finite()
         || o.margin < 0.0
-        || o.width - 2.0 * o.margin < 1.0
-        || o.height - 2.0 * o.margin < 1.0
         || o.width > 16_384.0
         || o.height > 16_384.0
-        || o.font_size < 1.0
-        || o.font_size > 1_024.0
-        || o.line_height < 0.5
-        || o.line_height > 5.0
-        || o.paragraph_spacing < 0.0
+        || !(4.0..=256.0).contains(&o.font_size)
+        || !(1.0..=5.0).contains(&o.line_height)
+        || !(0.0..=1_024.0).contains(&o.paragraph_spacing)
+        || o.width - 2.0 * o.margin < o.font_size * 1.5
+        || o.height - 2.0 * o.margin < o.font_size * o.line_height
     {
         return Err(Error::argument("Invalid layout configuration"));
     }

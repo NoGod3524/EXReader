@@ -31,11 +31,7 @@ const GLYPH_STRIKE: u32 = 2;
 
 /// Decode a DOCX archive into a structured [`Document`].
 pub fn parse_docx(data: &[u8]) -> Result<Document> {
-    let doc = decode_package(data)?;
-    if doc.blocks().is_empty() && doc.resources.is_empty() {
-        return Err(Error::format("Document has no supported text content"));
-    }
-    Ok(doc)
+    decode_package(data)
 }
 
 /// Validate the complete package and relationships even when its body

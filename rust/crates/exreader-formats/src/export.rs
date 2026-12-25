@@ -20,7 +20,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::archive::{has_zip_member, open_zip};
-use crate::navigation::parse_epub_navigation;
+use crate::navigation::document_navigation;
 use crate::xml::validate_xml_bytes;
 
 const XML_NS_URI: &str = "http://www.w3.org/XML/1998/namespace";
@@ -572,7 +572,7 @@ fn write_ncx_nav_html(
     out: &mut String,
     control: Option<&Control<'_>>,
 ) -> Result<()> {
-    let entries = parse_epub_navigation(doc)?;
+    let entries = document_navigation(doc, control)?;
     if entries.is_empty() {
         return Err(Error::format("NCX has no navigation entries"));
     }

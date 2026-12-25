@@ -66,7 +66,9 @@ pub use lcp::{LcpContext, open_lcp};
 pub use media::scan_media;
 pub use media_overlay::{parse_media_overlays, parse_smil_clock_ms};
 pub use mobi::parse_mobi;
-pub use navigation::{parse_epub_navigation, parse_epub_navigation_with_control, parse_ncx_bytes};
+pub use navigation::{
+    document_navigation, parse_epub_navigation, parse_epub_navigation_with_control, parse_ncx_bytes,
+};
 pub use rtf::parse_rtf;
 pub use sevenz::{SevenZArchive, SevenZEntry, SevenZOptions};
 pub use txt::{

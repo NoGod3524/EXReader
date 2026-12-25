@@ -309,15 +309,49 @@ impl ArchiveBacking {
     }
 }
 
-#[derive(Clone)]
+/// Host callbacks may be slow, so small directory and header reads share blocks.
+const SOURCE_BLOCK: usize = 4096;
+
 pub(crate) struct BackingReader {
     backing: ArchiveBacking,
     pos: u64,
+    /// Last aligned block read from a host source, with its offset.
+    block: (u64, Vec<u8>),
+}
+
+/// A clone rereads the source, so a retained directory never hides later
+/// host failures behind bytes buffered while indexing.
+impl Clone for BackingReader {
+    fn clone(&self) -> Self {
+        Self {
+            pos: self.pos,
+            ..Self::new(self.backing.clone())
+        }
+    }
 }
 
 impl BackingReader {
     fn new(backing: ArchiveBacking) -> Self {
-        Self { backing, pos: 0 }
+        Self {
+            backing,
+            pos: 0,
+            block: (0, Vec::new()),
+        }
+    }
+
+    /// Serve a short read from the aligned block that contains the position.
+    fn read_block(&mut self, source: &dyn ByteSource, buf: &mut [u8]) -> Result<usize> {
+        let start = self.pos - self.pos % SOURCE_BLOCK as u64;
+        if self.block.0 != start || self.block.1.is_empty() {
+            let len = (source.size() - start).min(SOURCE_BLOCK as u64) as usize;
+            let mut bytes = vec![0; len];
+            read_exact_at(source, start, &mut bytes, None)?;
+            self.block = (start, bytes);
+        }
+        let bytes = &self.block.1[(self.pos - start) as usize..];
+        let n = bytes.len().min(buf.len());
+        buf[..n].copy_from_slice(&bytes[..n]);
+        Ok(n)
     }
 }
 
@@ -334,10 +368,15 @@ impl Read for BackingReader {
                 buf[..want].copy_from_slice(&data[at..at + want]);
                 want
             }
-            ArchiveBacking::Source(source) => {
+            ArchiveBacking::Source(source) if want >= SOURCE_BLOCK => {
                 read_exact_at(&**source, self.pos, &mut buf[..want], None)
                     .map_err(std::io::Error::other)?;
                 want
+            }
+            ArchiveBacking::Source(source) => {
+                let source = Arc::clone(source);
+                self.read_block(&*source, &mut buf[..want])
+                    .map_err(std::io::Error::other)?
             }
         };
         self.pos += n as u64;

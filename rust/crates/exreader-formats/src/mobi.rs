@@ -10,6 +10,7 @@ use exreader_core::text::{MetadataEntry, is_valid_xml_text, windows1252};
 
 use crate::huff::{HuffDecoder, be16, be32, decode_palmdoc};
 use crate::kf8::{add_book_resource, build_mobi_navigation, embed_cover, parse_kf8};
+use crate::navigation::parse_epub_navigation;
 
 /// Parse a `.mobi`, `.azw`, `.azw3`, `.prc`, or `.kf8` container from memory.
 pub fn parse_mobi(data: &[u8]) -> Result<Document> {
@@ -79,8 +80,8 @@ pub fn parse_mobi(data: &[u8]) -> Result<Document> {
         view = &records[boundary..];
         h = view[0];
         if h.len() >= 16 && be16(h, 12) != 0 {
-            return Err(Error::unsupported(
-                "MOBI_DRM: encrypted text records are unsupported",
+            return Err(Error::format(
+                "Invalid hybrid MOBI/KF8 BOUNDARY: encrypted KF8 header",
             ));
         }
         header_size = mobi_header_size(h).ok_or_else(|| {
@@ -225,6 +226,10 @@ pub fn parse_mobi(data: &[u8]) -> Result<Document> {
     doc.finish_projection()?;
     if doc.chapters.is_empty() && doc.blocks().is_empty() {
         return Err(Error::format("Document has no supported text content"));
+    }
+    match parse_epub_navigation(&doc) {
+        Ok(nav) => doc.navigation = nav,
+        Err(err) => doc.navigation_error = Some(err.message),
     }
     Ok(doc)
 }

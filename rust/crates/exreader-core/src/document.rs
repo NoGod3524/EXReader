@@ -472,6 +472,12 @@ pub trait ResourceLoader: Send + Sync {
     fn load_resource(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>>;
 }
 
+/// Backing provider for lazily loaded publication parts (e.g. EPUB chapters).
+pub trait PartLoader: Send + Sync {
+    /// Load and parse one publication part by index with optional cancellation.
+    fn load_part(&self, part: usize, control: Option<&Control<'_>>) -> Result<Document>;
+}
+
 /// Embedded or archive-backed resource entry (`exr_resource`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resource {
@@ -954,6 +960,8 @@ pub struct Document {
     pub package_doc: Option<Box<Document>>,
     /// Optional lazy archive backing for EPUB resources.
     resource_loader: Option<Arc<dyn ResourceLoader>>,
+    /// Optional lazy part loader for package-directory documents.
+    part_loader: Option<Arc<dyn PartLoader>>,
     /// Optional raw source archive bytes (for EPUB validation or round-trip checks).
     archive_bytes: Option<Arc<Vec<u8>>>,
     /// Cached last child index while constructing the tree.
@@ -1001,6 +1009,7 @@ impl Document {
             media_overlay_error: None,
             package_doc: None,
             resource_loader: None,
+            part_loader: None,
             archive_bytes: None,
             last_children: Vec::new(),
         }
@@ -1285,6 +1294,11 @@ impl Document {
     /// Attach a lazy archive resource loader (used by EPUB).
     pub fn set_resource_loader(&mut self, loader: Arc<dyn ResourceLoader>) {
         self.resource_loader = Some(loader);
+    }
+
+    /// Attach a lazy publication part loader (used by indexed EPUB directories).
+    pub fn set_part_loader(&mut self, loader: Arc<dyn PartLoader>) {
+        self.part_loader = Some(loader);
     }
 
     /// Clone the lazy archive resource loader, if present.
@@ -1872,12 +1886,162 @@ impl Document {
     /// Build the effective table of contents from an explicit navigation list,
     /// falling back to NCX/body recovery when no usable linked TOC is present.
     pub fn toc_with_navigation(&self, navigation: &[DocNavigation]) -> Vec<TocEntry> {
+        if self.part_loader.is_some()
+            && let Ok(entries) = self.toc_with_navigation_controlled(navigation, None)
+        {
+            return entries;
+        }
+        let (entries, usable) = self.authored_toc(navigation);
+        if usable {
+            return entries;
+        }
+        let recovered = self.recover_toc();
+        if recovered.is_empty() {
+            entries
+        } else {
+            recovered
+        }
+    }
+
+    /// Build the effective table of contents from an explicit navigation list
+    /// with cooperative cancellation and strict entry limits.
+    ///
+    /// Authored entries win when at least one non-license link exists.
+    /// Otherwise, reading-order parts are scanned for Chinese chapter-title
+    /// lines before falling back to `h1`..`h6` headings. When a lazy
+    /// [`PartLoader`] is attached, parts are loaded one at a time and split
+    /// image-only separator anchors are followed into their continuation part.
+    pub fn toc_with_navigation_controlled(
+        &self,
+        navigation: &[DocNavigation],
+        control: Option<&Control<'_>>,
+    ) -> Result<Vec<TocEntry>> {
+        check_cancelled(control)?;
+        let (mut entries, usable) = self.authored_toc(navigation);
+        if !usable {
+            let recovered = if let Some(loader) = &self.part_loader {
+                self.recover_toc_parts(loader.as_ref(), control)?
+            } else {
+                self.recover_toc()
+            };
+            if !recovered.is_empty() {
+                entries = recovered;
+            }
+        }
+        if entries.len() > MAX_CHAPTERS {
+            return Err(Error::limit("TOC exceeds 10000 entries"));
+        }
+        if let Some(loader) = &self.part_loader {
+            self.follow_toc_continuations(&mut entries, loader.as_ref(), control)?;
+        }
+        Ok(entries)
+    }
+
+    fn in_reading_order(&self, part: usize) -> bool {
+        self.chapters
+            .get(part)
+            .is_some_and(|c| c.in_spine && c.linear)
+    }
+
+    fn recover_toc_parts(
+        &self,
+        loader: &dyn PartLoader,
+        control: Option<&Control<'_>>,
+    ) -> Result<Vec<TocEntry>> {
+        let mut titles = Vec::new();
+        let mut headings = Vec::new();
+        for part in (0..self.chapters.len()).filter(|&p| self.in_reading_order(p)) {
+            let doc = loader.load_part(part, control)?;
+            doc.recover_toc_titles(part, &mut titles);
+            if titles.len() > MAX_CHAPTERS {
+                return Err(Error::limit("TOC exceeds 10000 entries"));
+            }
+            if titles.is_empty() && headings.len() <= MAX_CHAPTERS {
+                doc.recover_toc_headings(part, &mut headings);
+            }
+        }
+        Ok(if titles.is_empty() { headings } else { titles })
+    }
+
+    /// Some split EPUBs link chapters to an image-only separator and repeat the
+    /// anchor in the next part, above the title. Move only those verified
+    /// entries; ordinary href resolution keeps the linked resource.
+    fn follow_toc_continuations(
+        &self,
+        toc: &mut [TocEntry],
+        loader: &dyn PartLoader,
+        control: Option<&Control<'_>>,
+    ) -> Result<()> {
+        let mut separators: BTreeMap<usize, Option<Document>> = BTreeMap::new();
+        for entry in toc {
+            let target = &mut entry.target;
+            let Some(part) = target.part else { continue };
+            if target.offset.is_some()
+                || target.fragment.is_empty()
+                || !self.in_reading_order(part)
+                || !self.in_reading_order(part + 1)
+            {
+                continue;
+            }
+            let separator = match separators.entry(part) {
+                std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    match loader.load_part(part, control) {
+                        Ok(doc) => slot.insert(doc.text().is_empty().then_some(doc)),
+                        Err(err)
+                            if matches!(
+                                err.status,
+                                crate::error::Status::Cancelled | crate::error::Status::Io
+                            ) =>
+                        {
+                            return Err(err);
+                        }
+                        Err(_) => slot.insert(None),
+                    }
+                }
+            };
+            let Some(separator) = separator else { continue };
+            if separator.locate(&target.fragment)?.state != LinkState::Found {
+                continue;
+            }
+            let next = match loader.load_part(part + 1, control) {
+                Ok(doc) => doc,
+                Err(err)
+                    if matches!(
+                        err.status,
+                        crate::error::Status::Cancelled | crate::error::Status::Io
+                    ) =>
+                {
+                    return Err(err);
+                }
+                Err(_) => continue,
+            };
+            let there = next.locate(&target.fragment)?;
+            if there.state == LinkState::Found
+                && next
+                    .blocks()
+                    .iter()
+                    .any(|b| b.heading > 0 && Some(b.start) >= there.offset)
+            {
+                target.part = Some(part + 1);
+            }
+        }
+        Ok(())
+    }
+
+    /// Convert authored navigation to TOC entries. The flag is `false` when no
+    /// entry links to content other than a license, so recovery should be tried.
+    pub fn authored_toc(&self, navigation: &[DocNavigation]) -> (Vec<TocEntry>, bool) {
         let mut entries = Vec::new();
         let mut linked = 0usize;
         let mut only_license = true;
+        let mut ncx_base = ("", false);
         for (i, nav) in navigation.iter().enumerate() {
             if !has_token(Some(&nav.role), "toc") {
                 continue;
+            }
+            if nav.base != ncx_base.0 {
+                ncx_base = (&nav.base, self.is_ncx_path(&nav.base));
             }
             let mut level = 1usize;
             let mut parent = nav.parent;
@@ -1908,14 +2072,13 @@ impl Document {
                 }
                 self.resolve_nav_target(&nav.base, &nav.href)
             };
-            let source =
-                if nav.play_order.is_some() || nav.base.to_ascii_lowercase().ends_with(".ncx") {
-                    TocSource::Ncx
-                } else if nav.base.is_empty() && self.format == Format::Custom {
-                    TocSource::Host
-                } else {
-                    TocSource::Nav
-                };
+            let source = if nav.play_order.is_some() || ncx_base.1 {
+                TocSource::Ncx
+            } else if nav.base.is_empty() && self.format == Format::Custom {
+                TocSource::Host
+            } else {
+                TocSource::Nav
+            };
             entries.push(TocEntry {
                 title: nav.label.clone(),
                 level,
@@ -1923,31 +2086,31 @@ impl Document {
                 source,
                 play_order: nav.play_order,
             });
-            let _ = i;
         }
-        if !entries.is_empty() && linked > 0 && !only_license {
-            return entries;
-        }
-        let recovered = self.recover_toc();
-        if recovered.is_empty() {
-            entries
-        } else {
-            recovered
-        }
+        (entries, linked > 0 && !only_license)
+    }
+
+    /// An NCX may use any manifest name, so prefer its declared role and type.
+    fn is_ncx_path(&self, path: &str) -> bool {
+        path.to_ascii_lowercase().ends_with(".ncx")
+            || self.resources.iter().enumerate().any(|(i, r)| {
+                r.path == path
+                    && (self.ncx_resource == Some(i) || r.media_type == "application/x-dtbncx+xml")
+            })
     }
 
     fn resolve_nav_target(&self, base: &str, href: &str) -> Target {
-        let Some(path) = resolve_path(base, href) else {
+        let fragment = href
+            .split_once('#')
+            .map_or(Some(String::new()), |(_, f)| crate::text::uri_decode(f));
+        // External and malformed references stay in the TOC as unresolved targets.
+        let (Some(path), Some(fragment)) = (resolve_path(base, href), fragment) else {
             return Target {
                 part: None,
                 fragment: String::new(),
                 offset: None,
             };
         };
-        let fragment = href
-            .split_once('#')
-            .and_then(|(_, f)| crate::text::uri_decode(f))
-            .unwrap_or_default();
         let part = self.find_unique_chapter(&path);
         Target {
             part,
@@ -1979,8 +2142,20 @@ impl Document {
     }
 
     fn recover_toc(&self) -> Vec<TocEntry> {
-        let mut out: Vec<TocEntry> = Vec::new();
-        // Pass 1: standalone Chinese chapter-title lines (`第` + numeral + `回/章/卷/节/節`).
+        let mut out = Vec::new();
+        self.recover_toc_titles(0, &mut out);
+        if out.is_empty() {
+            self.recover_toc_headings(0, &mut out);
+        }
+        out
+    }
+
+    /// Append standalone Chinese chapter-title lines (`第` + numeral + `回/章/卷/节/節`).
+    ///
+    /// Reported parts are `first_part` plus the local chapter index, so that
+    /// part snapshots of one publication can share `out`. A title repeated at
+    /// the start of the next part keeps only the later position.
+    pub fn recover_toc_titles(&self, first_part: usize, out: &mut Vec<TocEntry>) {
         for (idx, node) in self.nodes.iter().enumerate() {
             if node.kind != NodeKind::Text {
                 continue;
@@ -2001,8 +2176,12 @@ impl Document {
             if self.is_excluded_for_toc_recovery(idx) {
                 continue;
             }
+            let part = first_part + ch;
             let mut cursor = start;
+            let mut line_start = 0usize;
             for line in raw.split('\n') {
+                let rest = &raw[line_start..];
+                line_start += line.len() + 1;
                 if let Some((marker_start, marker_len)) = chinese_chapter_marker(line)
                     && line.len() - marker_start <= 512
                 {
@@ -2010,24 +2189,25 @@ impl Document {
                     let Some(slice) = self.text.get(cursor..end.min(self.text.len())) else {
                         break;
                     };
+                    // Compare past the line end: prose may mention the same title first.
                     if let Some(rel) =
-                        find_matching_heading_context(slice, key, &line[marker_start..])
+                        find_matching_heading_context(slice, key, &rest[marker_start..])
                     {
                         let offset = cursor + rel;
                         cursor = offset + key.len();
                         let title = collapse_toc_title(&line[marker_start..]);
                         if let Some(last) = out.last_mut()
-                            && last.target.part.is_some_and(|p| p + 1 == ch)
+                            && last.target.part.is_some_and(|p| p + 1 == part)
                             && last.title == title
                         {
-                            last.target.part = Some(ch);
+                            last.target.part = Some(part);
                             last.target.offset = Some(offset);
                         } else {
                             out.push(TocEntry {
                                 title,
                                 level: 1,
                                 target: Target {
-                                    part: Some(ch),
+                                    part: Some(part),
                                     fragment: String::new(),
                                     offset: Some(offset),
                                 },
@@ -2039,10 +2219,11 @@ impl Document {
                 }
             }
         }
-        if !out.is_empty() {
-            return out;
-        }
-        // Pass 2: h1..h6 headings excluding license notices.
+    }
+
+    /// Append `h1`..`h6` headings of at most 512 bytes, except license notices.
+    /// Parts are numbered as in [`Self::recover_toc_titles`].
+    pub fn recover_toc_headings(&self, first_part: usize, out: &mut Vec<TocEntry>) {
         for h in self.headings() {
             if !self
                 .chapters
@@ -2051,14 +2232,17 @@ impl Document {
             {
                 continue;
             }
-            if is_license_label(&h.title) || h.title.contains("Project Gutenberg") {
+            if h.end - h.start > 512
+                || is_license_label(&h.title)
+                || h.title.contains("Project Gutenberg")
+            {
                 continue;
             }
             out.push(TocEntry {
                 title: h.title,
                 level: usize::from(h.level),
                 target: Target {
-                    part: Some(h.chapter),
+                    part: Some(first_part + h.chapter),
                     fragment: String::new(),
                     offset: Some(h.start),
                 },
@@ -2066,7 +2250,6 @@ impl Document {
                 play_order: None,
             });
         }
-        out
     }
 
     fn is_excluded_for_toc_recovery(&self, node_idx: usize) -> bool {

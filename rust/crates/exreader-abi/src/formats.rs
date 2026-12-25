@@ -14,6 +14,7 @@ use exreader_formats::{
     epub::{validate_epub, validate_epub_memory},
     epub_write::{EpubCover, epub_metadata_write},
     export::{export_document, export_epub, export_html_bundle},
+    navigation::document_navigation,
     open, open_memory,
     sevenz::{SevenZArchive, SevenZOptions},
     txt::*,
@@ -360,7 +361,7 @@ pub unsafe extern "C" fn exr_document_navigation(
     unsafe {
         status(error, || {
             let (out, n) = pair(entries, count)?;
-            let items = get(doc)?.doc.try_navigation()?;
+            let items = document_navigation(&get(doc)?.doc, None)?;
             let mut a = Arena::default();
             let v = items
                 .iter()

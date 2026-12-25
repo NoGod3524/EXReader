@@ -4,12 +4,12 @@ use crate::{
     document::give_pub_part,
     formats::{Source, source_input},
     raw::*,
-    selectors::{anchor_input, anchor_view, point_input, point_view},
+    selectors::{anchor_input, anchor_view, point_input, point_output, point_view},
     support::*,
 };
 use exreader_core::{
     document::{DocNavigation, Target},
-    error::{Error, Result},
+    error::{Error, Limits, Result},
     source::ByteSource,
     text::Direction,
 };
@@ -177,6 +177,7 @@ unsafe fn from_provider(p: *const exr_publication_input) -> Result<*mut exr_publ
             .load
             .ok_or_else(|| Error::argument("Missing publication loader"))?;
         let mut titles = Vec::new();
+        let mut title_bytes = 0;
         let mut parts = Vec::new();
         for part in slice(c.parts, c.part_count, 10_000)? {
             parts.push(Part {
@@ -184,7 +185,13 @@ unsafe fn from_provider(p: *const exr_publication_input) -> Result<*mut exr_publ
                 path: optional(part.path)?.unwrap_or_default().into(),
                 linear: part.in_reading_order != 0,
             });
-            titles.push(optional(part.title)?.unwrap_or_default().to_owned());
+            // Part titles stay in the C directory, outside the engine's checks.
+            let title = optional(part.title)?.unwrap_or_default();
+            title_bytes += title.len() + 1;
+            if title.len() > 65_536 || title_bytes > Limits::MAX_DIRECTORY_STRING_BYTES {
+                return Err(Error::limit("Publication part titles exceed limit"));
+            }
+            titles.push(title.to_owned());
         }
         let mut nav = Vec::new();
         for v in slice(c.navigation, c.navigation_count, 10_000)? {
@@ -1592,13 +1599,8 @@ pub unsafe extern "C" fn exr_publication_cfi_resolve(
         status(error, || {
             let p_out = output(part)?;
             let d_out = output(document)?;
-            let pt_out = output(point)?;
+            let pt_out = point_output(point)?;
             *p_out = usize::MAX;
-            *pt_out = exr_cfi_point {
-                node: usize::MAX,
-                offset: usize::MAX,
-                side: 0,
-            };
             let b = borrow_book(publication)?;
             let s = string(cfi)?;
             let (idx, doc, pt) = controlled(control, |c| b.book.cfi_resolve(s, c))?;

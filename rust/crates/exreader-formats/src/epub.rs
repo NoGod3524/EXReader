@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use exreader_core::cfi::CfiPoint;
 use exreader_core::document::{
-    Chapter, Document, MAX_CHAPTERS, MAX_RESOURCE_BYTES, Rendition, Resource, ResourceLoader,
-    SpreadSide, parse_viewport,
+    Chapter, Document, MAX_CHAPTERS, MAX_RESOURCE_BYTES, PartLoader, Rendition, Resource,
+    ResourceLoader, SpreadSide, TocEntry, parse_viewport,
 };
 use exreader_core::error::{Control, Error, Format, Limits, Result, check_cancelled};
 use exreader_core::source::ByteSource;
@@ -33,6 +33,48 @@ use crate::xml::{
 
 const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
 const DCTERMS_PREFIX: &str = "http://purl.org/dc/terms/";
+
+struct EpubPartLoader {
+    directory: zip::ZipArchive<BackingReader>,
+    lcp: Option<Arc<LcpContext>>,
+    parts: Vec<Option<(String, String)>>,
+}
+
+impl PartLoader for EpubPartLoader {
+    fn load_part(&self, part: usize, control: Option<&Control<'_>>) -> Result<Document> {
+        check_cancelled(control)?;
+        let (id, path) = self
+            .parts
+            .get(part)
+            .ok_or_else(|| Error::argument("Part is outside the publication"))?
+            .as_ref()
+            .ok_or_else(|| Error::format("EPUB chapter resource is missing"))?;
+        let mut zip = self.directory.clone();
+        let mut expanded = 0usize;
+        let ch_bytes = read_epub_member(
+            &mut zip,
+            path,
+            MAX_RESOURCE_BYTES,
+            &mut expanded,
+            Limits::MAX_INPUT as usize,
+            self.lcp.as_deref(),
+        )?;
+        check_cancelled(control)?;
+        let mut doc = Document::new_empty(Format::Epub);
+        doc.resources.push(Resource {
+            id: id.clone(),
+            path: path.clone(),
+            media_type: "application/xhtml+xml".to_owned(),
+            properties: String::new(),
+            data: None,
+        });
+        parse_xml_chapter(&mut doc, &ch_bytes, 0, true, true, "html", None)?;
+        drop(ch_bytes);
+        doc.finish_projection()?;
+        check_cancelled(control)?;
+        Ok(doc)
+    }
+}
 
 /// Lazily indexed EPUB package retaining only the compressed archive and OPF
 /// directory. Chapter bodies are decompressed and parsed only by [`Self::load_part`].
@@ -137,6 +179,7 @@ impl EpubIndex {
             archive_size,
         };
         index.doc.set_resource_loader(index.resource_loader());
+        index.doc.set_part_loader(index.part_loader());
         Ok(index)
     }
 
@@ -158,6 +201,24 @@ impl EpubIndex {
             self.directory.clone(),
             self.lcp.clone(),
         ))
+    }
+
+    fn part_loader(&self) -> Arc<dyn PartLoader> {
+        let parts = self
+            .doc
+            .chapters
+            .iter()
+            .map(|ch| {
+                ch.resource
+                    .and_then(|ri| self.doc.resources.get(ri))
+                    .map(|res| (res.id.clone(), res.path.clone()))
+            })
+            .collect();
+        Arc::new(EpubPartLoader {
+            directory: self.directory.clone(),
+            lcp: self.lcp.clone(),
+            parts,
+        })
     }
 
     /// Number of publication chapters in the spine/auxiliary directory.
@@ -443,6 +504,17 @@ impl EpubIndex {
     ) -> Result<Vec<exreader_core::document::DocNavigation>> {
         parse_epub_navigation_with_control(&self.doc, control)
     }
+
+    /// Effective table of contents (`exr_publication_toc`).
+    ///
+    /// Authored entries win. Without a linked, non-license entry the reading
+    /// order is scanned for chapter-title lines and, only when the whole book
+    /// has none, for headings. Parts are loaded one at a time.
+    pub fn toc(&self, control: Option<&Control<'_>>) -> Result<Vec<TocEntry>> {
+        let navigation = parse_epub_navigation_with_control(&self.doc, control)?;
+        self.doc
+            .toc_with_navigation_controlled(&navigation, control)
+    }
 }
 
 /// Parse an EPUB 2 or EPUB 3 archive into a complete structured [`Document`].
@@ -616,9 +688,18 @@ pub fn validate_epub_memory(data: &[u8]) -> Result<()> {
             Error::argument("Invalid EPUB bytes")
         });
     }
-    let mut zip = open_zip(data)?;
+    let mut zip = open_zip(data).map_err(|e| {
+        Error::format(format!(
+            "Strict EPUB: (archive): expected valid ZIP container, found {e}"
+        ))
+    })?;
     validate_strict_mimetype(data, &mut zip)?;
     validate_strict_members(data, &mut zip)?;
+    if !has_zip_member(&zip, "META-INF/container.xml") {
+        return Err(Error::format(
+            "Strict EPUB: member 'META-INF/container.xml': expected container descriptor, found no such member",
+        ));
+    }
     let mut doc = Document::new_empty(Format::Epub);
     let mut expanded = 0usize;
     let _ = parse_epub_metadata(&mut doc, &mut zip, true, &mut expanded, None)?;
@@ -647,9 +728,11 @@ fn validate_strict_mimetype(raw: &[u8], zip: &mut zip::ZipArchive<Cursor<&[u8]>>
         ));
     };
     let mut expanded = 0usize;
-    let entry = zip
-        .by_index_raw(index)
-        .map_err(|e| Error::format(format!("Strict EPUB: member 'mimetype': {e}")))?;
+    let entry = zip.by_index_raw(index).map_err(|e| {
+        Error::format(format!(
+            "Strict EPUB: member 'mimetype': expected valid local header at offset 0, found {e}"
+        ))
+    })?;
     if entry.header_start() != 0 {
         return Err(Error::format(format!(
             "Strict EPUB: member 'mimetype': expected to be the first ZIP member (offset 0), found offset {}",
@@ -680,14 +763,26 @@ fn validate_strict_mimetype(raw: &[u8], zip: &mut zip::ZipArchive<Cursor<&[u8]>>
             "Strict EPUB: member 'mimetype': expected no local-header extra field, found {extra_len} bytes of local-header extra data"
         )));
     }
+    let comp_size = entry.compressed_size();
     let size = entry.size();
     drop(entry);
+    if comp_size != WANT.len() as u64 {
+        return Err(Error::format(format!(
+            "Strict EPUB: member 'mimetype': expected compressed size 20 bytes, found {comp_size} bytes"
+        )));
+    }
     if size != WANT.len() as u64 {
         return Err(Error::format(format!(
             "Strict EPUB: member 'mimetype': expected 20 bytes 'application/epub+zip', found {size} bytes"
         )));
     }
-    let body = read_zip_member(zip, "mimetype", WANT.len(), &mut expanded, WANT.len())?;
+    let body = read_zip_member(zip, "mimetype", WANT.len(), &mut expanded, WANT.len()).map_err(
+        |e| {
+            Error::format(format!(
+                "Strict EPUB: member 'mimetype': expected 20 stored bytes 'application/epub+zip', found {e}"
+            ))
+        },
+    )?;
     if body != WANT {
         return Err(Error::format(
             "Strict EPUB: member 'mimetype': expected content 'application/epub+zip', found mismatched bytes",
@@ -700,9 +795,12 @@ fn validate_strict_members(raw: &[u8], zip: &mut zip::ZipArchive<Cursor<&[u8]>>)
     let mut seen = BTreeSet::new();
     let mut total_uncomp = 0u64;
     for i in 0..zip.len() {
-        let entry = zip
-            .by_index_raw(i)
-            .map_err(|e| Error::format(format!("Strict EPUB: unreadable entry {i}: {e}")))?;
+        let fallback_name = zip.name_for_index(i).unwrap_or("(archive)").to_owned();
+        let entry = zip.by_index_raw(i).map_err(|e| {
+            Error::format(format!(
+                "Strict EPUB: member '{fallback_name}': expected valid local header, found {e}"
+            ))
+        })?;
         let name = entry.name().to_owned();
         if !seen.insert(name.clone()) {
             return Err(Error::format(format!(
@@ -717,7 +815,7 @@ fn validate_strict_members(raw: &[u8], zip: &mut zip::ZipArchive<Cursor<&[u8]>>)
         let local_ofs = entry.header_start() as usize;
         if local_ofs + 30 > raw.len() || &raw[local_ofs..local_ofs + 4] != b"PK\x03\x04" {
             return Err(Error::format(format!(
-                "Strict EPUB: member '{name}': expected local header at offset {local_ofs}, missing"
+                "Strict EPUB: member '{name}': expected local header at offset {local_ofs}, found missing or invalid header"
             )));
         }
         let flags = u16::from_le_bytes([raw[local_ofs + 6], raw[local_ofs + 7]]);
@@ -745,7 +843,7 @@ fn validate_strict_members(raw: &[u8], zip: &mut zip::ZipArchive<Cursor<&[u8]>>)
             || &raw[local_ofs + 30..local_ofs + 30 + name_len] != name.as_bytes()
         {
             return Err(Error::format(format!(
-                "Strict EPUB: member '{name}': local filename does not match central directory"
+                "Strict EPUB: member '{name}': expected local filename '{name}', found mismatched local header name"
             )));
         }
         let expected_method = match entry.compression() {
@@ -753,26 +851,32 @@ fn validate_strict_members(raw: &[u8], zip: &mut zip::ZipArchive<Cursor<&[u8]>>)
             zip::CompressionMethod::Deflated => 8u16,
             _ => {
                 return Err(Error::format(format!(
-                    "Strict EPUB: member '{name}': unsupported ZIP compression method"
+                    "Strict EPUB: member '{name}': expected Stored (0) or Deflated (8) compression, found unsupported method {method}"
                 )));
             }
         };
         if method != expected_method {
             return Err(Error::format(format!(
-                "Strict EPUB: member '{name}': compression method mismatch ({method} vs {expected_method})"
+                "Strict EPUB: member '{name}': expected compression method {expected_method}, found {method}"
             )));
         }
         if (flags & 8) == 0 && local_comp != u32::MAX && local_uncomp != u32::MAX {
             if local_crc != entry.crc32() {
                 return Err(Error::format(format!(
-                    "Strict EPUB: member '{name}': CRC-32 mismatch"
+                    "Strict EPUB: member '{name}': expected local CRC-32 {:#010x}, found {:#010x}",
+                    entry.crc32(),
+                    local_crc
                 )));
             }
             if u64::from(local_comp) != entry.compressed_size()
                 || u64::from(local_uncomp) != entry.size()
             {
                 return Err(Error::format(format!(
-                    "Strict EPUB: member '{name}': size mismatch between central directory and local header"
+                    "Strict EPUB: member '{name}': expected local sizes ({}/{}) from central directory, found ({}/{})",
+                    entry.compressed_size(),
+                    entry.size(),
+                    local_comp,
+                    local_uncomp
                 )));
             }
         }
@@ -786,7 +890,8 @@ fn validate_strict_members(raw: &[u8], zip: &mut zip::ZipArchive<Cursor<&[u8]>>)
         total_uncomp = total_uncomp.saturating_add(sz);
         if sz > Limits::MAX_INPUT || total_uncomp > Limits::MAX_INPUT {
             return Err(Error::format(format!(
-                "Strict EPUB: member '{name}': uncompressed size exceeds 128 MiB limit"
+                "Strict EPUB: member '{name}': expected uncompressed size <= {} bytes, found {sz} bytes",
+                Limits::MAX_INPUT
             )));
         }
         drop(entry);
@@ -798,7 +903,12 @@ fn validate_strict_members(raw: &[u8], zip: &mut zip::ZipArchive<Cursor<&[u8]>>)
             Limits::MAX_INPUT as usize,
             &mut dummy,
             Limits::MAX_INPUT as usize,
-        )?;
+        )
+        .map_err(|e| {
+            Error::format(format!(
+                "Strict EPUB: member '{name}': expected valid stream and CRC-32, found {e}"
+            ))
+        })?;
     }
     Ok(())
 }

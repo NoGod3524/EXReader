@@ -2528,6 +2528,14 @@ impl Session {
             .map(|e| (e.doc.clone(), e.layout.clone()))
     }
 
+    /// Return all resident `(part, document, layout)` entries currently cached.
+    pub fn resident_parts(&self) -> Vec<(usize, Arc<Document>, Arc<Layout>)> {
+        self.entries
+            .iter()
+            .map(|e| (e.part, e.doc.clone(), e.layout.clone()))
+            .collect()
+    }
+
     /// Number of resident cached parts (`exr_session_cached`).
     pub fn cached(&self) -> usize {
         self.entries.len()

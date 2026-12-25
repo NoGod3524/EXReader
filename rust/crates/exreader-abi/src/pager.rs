@@ -5,7 +5,7 @@ use crate::{
     formats::source_input,
     layout::{LayoutHandle, configuration, font_arc, give_layout},
     raw::*,
-    selectors::{anchor_input, anchor_match, anchor_view, point_input, point_view},
+    selectors::{anchor_input, anchor_match, anchor_view, point_input, point_output, point_view},
     support::*,
 };
 use exreader_core::error::{Error, Result};
@@ -606,7 +606,12 @@ pub unsafe extern "C" fn exr_pager_read_text(
                     end,
                     |s| {
                         let mut e = exr_error::default();
-                        callback(send(context, s.as_ptr().cast(), s.len(), &mut e), &e)
+                        // The sink may reuse this slot for its own SDK calls, so
+                        // only the returned status decides.
+                        match send(context, s.as_ptr().cast(), s.len(), &mut e) {
+                            EXR_OK => Ok(()),
+                            code => callback(code, &e),
+                        }
                     },
                     c,
                 )
@@ -711,7 +716,7 @@ pub unsafe extern "C" fn exr_pager_cfi_resolve(
     // SAFETY: the host supplies live inputs and disjoint writable result slots.
     unsafe {
         status(error, || {
-            let o = output(point)?;
+            let o = point_output(point)?;
             *o = point_view(controlled(control, |c| {
                 borrow_pager(pager)?.regular()?.cfi_resolve(string(cfi)?, c)
             })?);

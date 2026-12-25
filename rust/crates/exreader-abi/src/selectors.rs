@@ -59,6 +59,18 @@ pub(crate) fn point_input(p: &exr_cfi_point) -> Result<CfiPoint> {
         side: p.side as u8,
     })
 }
+const NO_POINT: exr_cfi_point = exr_cfi_point {
+    node: usize::MAX,
+    offset: usize::MAX,
+    side: 0,
+};
+/// A failed query leaves an absent location, not node zero.
+pub(crate) unsafe fn point_output<'a>(p: *mut exr_cfi_point) -> Result<&'a mut exr_cfi_point> {
+    // SAFETY: the caller supplies an exclusive writable result slot.
+    let out = unsafe { output(p)? };
+    *out = NO_POINT;
+    Ok(out)
+}
 pub(crate) fn point_view(p: CfiPoint) -> exr_cfi_point {
     exr_cfi_point {
         node: p.node,
@@ -353,7 +365,7 @@ pub unsafe extern "C" fn exr_document_cfi_point_at(
     // SAFETY: the host supplies live inputs and disjoint writable result slots.
     unsafe {
         status(error, || {
-            let out = output(out)?;
+            let out = point_output(out)?;
             *out = point_view(controlled(control, |c| {
                 get(doc)?.doc.cfi_point_at(chapter, offset, c)
             })?);
@@ -378,6 +390,7 @@ pub unsafe extern "C" fn exr_document_cfi_point_offset(
     unsafe {
         status(error, || {
             let out = output(offset)?;
+            *out = usize::MAX;
             *out = controlled(control, |c| {
                 get(doc)?
                     .doc
@@ -516,7 +529,7 @@ pub unsafe extern "C" fn exr_document_cfi_path_resolve(
     // SAFETY: the host supplies live inputs and disjoint writable result slots.
     unsafe {
         status(error, || {
-            let out = output(point)?;
+            let out = point_output(point)?;
             *out = point_view(controlled(control, |c| {
                 get(doc)?.doc.cfi_path_resolve(chapter, string(path)?, c)
             })?);
@@ -541,7 +554,8 @@ pub unsafe extern "C" fn exr_document_cfi_resolve(
     unsafe {
         status(error, || {
             let chapter = output(chapter)?;
-            let point = output(point)?;
+            *chapter = usize::MAX;
+            let point = point_output(point)?;
             let (i, p) = controlled(control, |c| get(doc)?.doc.cfi_resolve(string(cfi)?, c))?;
             *chapter = i;
             *point = point_view(p);
@@ -597,6 +611,12 @@ pub unsafe extern "C" fn exr_document_cfi_range_resolve(
     unsafe {
         status(error, || {
             let out = output(range)?;
+            *out = exr_cfi_range {
+                start_chapter: usize::MAX,
+                end_chapter: usize::MAX,
+                start: NO_POINT,
+                end: NO_POINT,
+            };
             let r = controlled(control, |c| {
                 get(doc)?.doc.cfi_range_resolve(string(cfi)?, c)
             })?;

@@ -413,7 +413,7 @@ pub fn parse_rtf(data: &[u8]) -> Result<Document> {
                 st.star = false;
                 if !st.skip {
                     if st.destination == DEST_LEVEL_TEXT || st.destination == DEST_LEVEL_NUMBERS {
-                        ctx.number_literal(st, u32::from(byte), true)?;
+                        ctx.number_literal(st, u32::from(byte), true, true)?;
                     } else {
                         ctx.literal(st, windows1252(byte))?;
                     }
@@ -696,7 +696,7 @@ pub fn parse_rtf(data: &[u8]) -> Result<Document> {
                         return Err(Error::format("NUL in RTF text"));
                     }
                     if st.destination >= DEST_LIST_TABLE {
-                        ctx.number_literal(st, cp, false)?;
+                        ctx.number_literal(st, cp, false, false)?;
                     } else if let Some(ch) = char::from_u32(cp) {
                         ctx.literal(st, ch)?;
                     } else {
@@ -728,7 +728,7 @@ pub fn parse_rtf(data: &[u8]) -> Result<Document> {
             return Err(Error::format("Invalid RTF byte or dangling surrogate"));
         }
         if st.destination >= DEST_LIST_TABLE {
-            ctx.number_literal(st, u32::from(c), true)?;
+            ctx.number_literal(st, u32::from(c), true, false)?;
         } else {
             ctx.literal(st, windows1252(c))?;
         }
@@ -858,7 +858,13 @@ impl RtfCtx {
         }
     }
 
-    fn number_literal(&mut self, st: &RtfState, cp: u32, is_byte: bool) -> Result<()> {
+    fn number_literal(
+        &mut self,
+        st: &RtfState,
+        cp: u32,
+        is_byte: bool,
+        is_hex: bool,
+    ) -> Result<()> {
         if st.destination != DEST_LEVEL_TEXT && st.destination != DEST_LEVEL_NUMBERS {
             return Ok(());
         }
@@ -888,7 +894,7 @@ impl RtfCtx {
             } else if !matches!(cp, 59 | 32 | 9 | 13 | 10) {
                 return Err(Error::format("Unexpected trailing RTF leveltext"));
             }
-        } else if !is_byte && matches!(cp, 59 | 32 | 9 | 13 | 10) {
+        } else if !is_hex && matches!(cp, 59 | 32 | 9 | 13 | 10) {
             return Ok(());
         } else {
             if cp == 0 || cp > 255 {
@@ -1351,7 +1357,7 @@ impl RtfCtx {
         self.doc.nodes[pnode].set_attribute("style", css)
     }
 
-    fn list_parent(&mut self, st: &RtfState, container: usize) -> Result<usize> {
+    fn list_parent(&mut self, st: &RtfState, container: usize, marker_text: &str) -> Result<usize> {
         if self.lists.container != Some(container) {
             self.lists.container = Some(container);
             self.lists.depth = 0;
@@ -1365,7 +1371,7 @@ impl RtfCtx {
             .filter(|&l| l < 9)
             .ok_or_else(|| Error::format("Invalid RTF list level"))?;
         let mut bullet = if st.list_text {
-            self.run
+            marker_text
                 .trim_start()
                 .chars()
                 .next()
@@ -1399,7 +1405,9 @@ impl RtfCtx {
             at_lvl.list_level = i32::try_from(k).unwrap_or(0);
             let k_lookup = self.lookup_level(&at_lvl);
             let k_def = self.number_level_ref(&at_lvl);
-            let level_bullet = k_def.as_ref().map_or(bullet, |d| d.format == 23);
+            let level_bullet = k_def
+                .as_ref()
+                .map_or(k == level && bullet, |d| d.format == 23);
             let list = self.make(
                 Some(owner),
                 NodeKind::List,
@@ -1448,6 +1456,10 @@ impl RtfCtx {
     }
 
     fn ensure_paragraph(&mut self, st: &RtfState) -> Result<usize> {
+        self.ensure_paragraph_with_marker(st, "")
+    }
+
+    fn ensure_paragraph_with_marker(&mut self, st: &RtfState, marker_text: &str) -> Result<usize> {
         if self.paragraph.is_none() {
             let parent = if let Some(n_idx) = self.active_note {
                 self.notes[n_idx].node
@@ -1465,7 +1477,7 @@ impl RtfCtx {
                 self.table = None;
                 self.body
             };
-            let p_parent = self.list_parent(st, parent)?;
+            let p_parent = self.list_parent(st, parent, marker_text)?;
             let p = self.make(Some(p_parent), NodeKind::Paragraph, "p")?;
             self.paragraph = Some(p);
             self.number_marker(st)?;
@@ -1480,7 +1492,7 @@ impl RtfCtx {
         }
         let text = std::mem::take(&mut self.run);
         let st = self.style.clone();
-        let mut parent = self.ensure_paragraph(&st)?;
+        let mut parent = self.ensure_paragraph_with_marker(&st, &text)?;
         if let Some(fi) = st.field
             && let Some(href) = self.fields[fi].href.clone()
         {
@@ -1639,7 +1651,10 @@ impl RtfCtx {
                     && (self.style.properties != st.properties
                         || self.style.font != st.font
                         || self.style.field != st.field
-                        || self.style.specified != st.specified)
+                        || self.style.specified != st.specified
+                        || self.style.list_text != st.list_text
+                        || self.style.list_id != st.list_id
+                        || self.style.list_level != st.list_level)
                 {
                     self.run_flush()?;
                 }
@@ -1932,6 +1947,7 @@ impl RtfCtx {
             self.note_finish(st)?;
         }
         if st.list_text && !parent.list_text {
+            self.run_flush()?;
             self.paragraph_style(parent)?;
         }
         if st.destination == DEST_BKMK && parent.destination != DEST_BKMK {

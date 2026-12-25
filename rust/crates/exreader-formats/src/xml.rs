@@ -8,10 +8,10 @@
 
 use exreader_core::document::{
     Attribute, Chapter, DocNode, Document, EPUB_NS, MAX_NODE_ATTRIBUTES, MAX_TREE_DEPTH, NodeKind,
-    Resource, local_name,
+    Resource, is_projection_boundary, local_name,
 };
 use exreader_core::error::{Error, Format, Limits, Result};
-use exreader_core::text::{decode_text, has_token};
+use exreader_core::text::has_token;
 use roxmltree::{Document as XmlDoc, Node as XmlNode, ParsingOptions};
 
 /// Callback invoked for each element start with its source byte offset and DOM node index.
@@ -120,42 +120,92 @@ pub fn reject_xml_entities(text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Decode XML bytes to UTF-8 string, handling UTF-8, BOM UTF-16LE/BE, and declared UTF-16.
+/// Decode XML bytes to UTF-8 with the encodings of the reference parser: UTF-8,
+/// UTF-16 (with or without a BOM), ISO-8859-1 and US-ASCII.
+///
+/// An unknown declared encoding, a declaration that contradicts the code unit
+/// width, and undecodable bytes are all malformed XML (`Status::Format`).
+/// Formats with wider legacy support, such as FB2, transcode before this step.
 pub fn decode_xml_bytes(data: &[u8]) -> Result<String> {
     if data.len() as u64 > Limits::MAX_INPUT {
         return Err(Error::limit("XML input exceeds 128 MiB"));
     }
+    if let Some(big_endian) = xml_utf16_order(data) {
+        return decode_xml_utf16(data, big_endian);
+    }
     let normalized = normalize_xml_utf8_alias(data);
     let bytes = normalized.as_ref();
-    if bytes.starts_with(&[0xff, 0xfe])
-        || bytes.starts_with(&[0xfe, 0xff])
-        || bytes.starts_with(&[0xef, 0xbb, 0xbf])
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    if bytes.contains(&0) {
+        return Err(Error::format("NUL is not XML text"));
+    }
+    let declared = sniff_xml_encoding(&bytes[..bytes.len().min(256)]);
+    let known = |name: &str| {
+        declared
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case(name))
+    };
+    if known("ISO-8859-1") {
+        return Ok(bytes.iter().map(|&b| char::from(b)).collect());
+    }
+    if known("US-ASCII") && !bytes.is_ascii() {
+        return Err(Error::format("Invalid US-ASCII XML input"));
+    }
+    if let Some(name) = &declared
+        && !known("UTF-8")
+        && !known("US-ASCII")
     {
-        return decode_text(bytes);
+        return Err(Error::format(format!(
+            "Unknown or incorrect XML encoding: {name}"
+        )));
     }
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        if s.contains('\0') {
-            return Err(Error::encoding("NUL is not text"));
+    std::str::from_utf8(bytes)
+        .map(str::to_owned)
+        .map_err(|_| Error::format("Invalid UTF-8 XML input"))
+}
+
+/// Byte order of a UTF-16 entity from its BOM or its first markup character.
+fn xml_utf16_order(data: &[u8]) -> Option<bool> {
+    match data {
+        [0xff, 0xfe, ..] | [b'<', 0, ..] => Some(false),
+        [0xfe, 0xff, ..] | [0, b'<', ..] => Some(true),
+        _ => None,
+    }
+}
+
+fn decode_xml_utf16(data: &[u8], big_endian: bool) -> Result<String> {
+    let (units, []) = data.as_chunks::<2>() else {
+        return Err(Error::format("Truncated UTF-16 XML input"));
+    };
+    let units = units.iter().map(|&u| {
+        if big_endian {
+            u16::from_be_bytes(u)
+        } else {
+            u16::from_le_bytes(u)
         }
-        return Ok(s.to_owned());
+    });
+    let mut out = String::with_capacity(data.len() / 2);
+    for (i, ch) in char::decode_utf16(units).enumerate() {
+        match ch {
+            Ok('\u{feff}') if i == 0 => {}
+            Ok('\0') | Err(_) => return Err(Error::format("Invalid UTF-16 XML input")),
+            Ok(ch) if ch.len_utf8() > Limits::MAX_TEXT - out.len() => {
+                return Err(Error::limit("Decoded XML exceeds limit"));
+            }
+            Ok(ch) => out.push(ch),
+        }
     }
-    // Check for an XML declaration naming a legacy single-byte encoding supported by encoding_rs.
-    let head_len = bytes.len().min(256);
-    if let Some(enc_name) = sniff_xml_encoding(&bytes[..head_len])
-        && let Some(encoding) = encoding_rs::Encoding::for_label(enc_name.as_bytes())
+    let order = if big_endian { "UTF-16BE" } else { "UTF-16LE" };
+    let head = &out.as_bytes()[..out.len().min(256)];
+    if let Some(name) = sniff_xml_encoding(head)
+        && !name.eq_ignore_ascii_case("UTF-16")
+        && !name.eq_ignore_ascii_case(order)
     {
-        let (cow, _, had_errors) = encoding.decode(bytes);
-        if had_errors {
-            return Err(Error::encoding(format!(
-                "Invalid byte sequence for XML encoding {enc_name}"
-            )));
-        }
-        if cow.contains('\0') {
-            return Err(Error::encoding("NUL is not text"));
-        }
-        return Ok(cow.into_owned());
+        return Err(Error::format(format!(
+            "Unknown or incorrect XML encoding: {name}"
+        )));
     }
-    Err(Error::encoding("Invalid UTF-8 XML input"))
+    Ok(out)
 }
 
 /// Parse XML text strictly using `roxmltree` after rejecting entity declarations.
@@ -213,6 +263,12 @@ pub fn parse_xml_chapter(
         in_spine,
         linear,
     });
+    if doc.format == Format::EpubText {
+        let mut text = String::new();
+        preview_xml_element(xml_root, 0, &mut text)?;
+        flush_pending_text(doc, ch_root, ch_idx, &mut text)?;
+        return Ok(ch_idx);
+    }
     let epub_type_key = format!("{EPUB_NS}type");
     copy_xml_element(
         doc,
@@ -308,6 +364,52 @@ fn copy_xml_element(
         }
     }
     flush_pending_text(doc, node_idx, chapter, &mut pending_text)?;
+    Ok(())
+}
+
+/// Flatten one element for `Format::EpubText`: a chapter keeps a single text
+/// node in which line feeds mark block boundaries only, so source line wrapping
+/// becomes ordinary spaces.
+fn preview_xml_element(xml_node: XmlNode<'_, '_>, depth: usize, out: &mut String) -> Result<()> {
+    if depth >= MAX_TREE_DEPTH {
+        return Err(Error::limit("XML nesting depth exceeds 256"));
+    }
+    if xml_node.attributes().len() > MAX_NODE_ATTRIBUTES {
+        return Err(Error::limit("More than 256 node attributes"));
+    }
+    let tag = xml_node.tag_name().name();
+    let hidden = matches!(tag, "head" | "script" | "style" | "template" | "object")
+        || xml_node
+            .attributes()
+            .any(|a| a.namespace().is_none() && a.name() == "hidden");
+    let boundary = is_projection_boundary(NodeKind::from_xml_name(tag), tag);
+    let end_block = |out: &mut String| {
+        if boundary && !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+    };
+    if !hidden {
+        end_block(out);
+    }
+    for child in xml_node.children() {
+        if child.is_element() {
+            // Hidden content is still checked against the structural limits.
+            let mut ignored = String::new();
+            let target = if hidden { &mut ignored } else { &mut *out };
+            preview_xml_element(child, depth + 1, target)?;
+        } else if let Some(text) = child.text().filter(|_| child.is_text() && !hidden) {
+            if text.len() > Limits::MAX_TEXT.saturating_sub(out.len()) {
+                return Err(Error::limit("Preview text exceeds limit"));
+            }
+            out.extend(text.chars().map(|c| match c {
+                '\n' | '\r' => ' ',
+                other => other,
+            }));
+        }
+    }
+    if !hidden {
+        end_block(out);
+    }
     Ok(())
 }
 

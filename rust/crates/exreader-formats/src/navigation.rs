@@ -13,6 +13,17 @@ const MAX_NAV_ENTRIES: usize = 10_000;
 const MAX_NAV_LABEL_BYTES: usize = 65_536;
 const MAX_NAV_DEPTH: usize = 260;
 
+/// Read every authored navigation entry of a document (`exr_document_navigation`).
+///
+/// EPUB 3 `nav` lists are reported as written, including page lists and
+/// license-only lists; the NCX is used only when no `nav` entry exists.
+pub fn document_navigation(
+    doc: &Document,
+    control: Option<&Control<'_>>,
+) -> Result<Vec<DocNavigation>> {
+    read_navigation(doc, false, control)
+}
+
 /// Parse authored EPUB navigation (`properties="nav"` XHTML or NCX `navMap`/`pageList`/`navList`).
 ///
 /// Mirrors `exr_epub_navigation_details`: prefers EPUB 3 `nav` with a real TOC
@@ -24,6 +35,14 @@ pub fn parse_epub_navigation(doc: &Document) -> Result<Vec<DocNavigation>> {
 /// Parse authored EPUB navigation with cooperative cancellation.
 pub fn parse_epub_navigation_with_control(
     doc: &Document,
+    control: Option<&Control<'_>>,
+) -> Result<Vec<DocNavigation>> {
+    read_navigation(doc, true, control)
+}
+
+fn read_navigation(
+    doc: &Document,
+    require_toc: bool,
     control: Option<&Control<'_>>,
 ) -> Result<Vec<DocNavigation>> {
     check_cancelled(control)?;
@@ -51,14 +70,15 @@ pub fn parse_epub_navigation_with_control(
         }
     }
 
-    let has_real_toc = entries.iter().any(|v| {
-        has_token(Some(&v.role), "toc")
-            && !v.href.is_empty()
-            && !v.label.contains("LICENSE")
-            && !v.label.contains("License")
-            && !v.label.contains("license")
-            && !v.label.contains("许可证")
-    });
+    let has_real_toc = !require_toc
+        || entries.iter().any(|v| {
+            has_token(Some(&v.role), "toc")
+                && !v.href.is_empty()
+                && !v.label.contains("LICENSE")
+                && !v.label.contains("License")
+                && !v.label.contains("license")
+                && !v.label.contains("许可证")
+        });
     if !has_real_toc {
         entries.clear();
         total_bytes = 0;

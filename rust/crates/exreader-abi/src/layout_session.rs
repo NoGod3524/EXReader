@@ -17,10 +17,23 @@ use std::{
     ffi::{CString, c_char},
     ptr::{null, null_mut},
 };
-pub(crate) struct Parts {
-    engine: Session,
+struct PartView {
+    part: usize,
     doc: *mut exr_document,
     layout: *mut exr_layout,
+}
+impl Drop for PartView {
+    fn drop(&mut self) {
+        // SAFETY: these borrowed handles belong to the active session cache entry.
+        unsafe {
+            drop(take(self.doc));
+            drop(take(self.layout));
+        }
+    }
+}
+pub(crate) struct Parts {
+    engine: Session,
+    views: Vec<PartView>,
     font: *mut exr_font,
     control: exr_control,
 }
@@ -41,10 +54,32 @@ unsafe fn borrow_session_mut<'a>(p: *mut exr_session) -> Result<RefMut<'a, Parts
 }
 impl Parts {
     fn invalidate(&mut self) {
-        // SAFETY: these two borrowed handles belong to the active session.
-        unsafe {
-            drop(take(std::mem::replace(&mut self.doc, null_mut())));
-            drop(take(std::mem::replace(&mut self.layout, null_mut())))
+        self.views.clear();
+    }
+    fn sync(&mut self) {
+        let resident = self.engine.resident_parts();
+        self.views
+            .retain(|v| resident.iter().any(|(part, _, _)| *part == v.part));
+        for (part, doc, layout) in resident {
+            if let Some(v) = self.views.iter().find(|v| v.part == part) {
+                // SAFETY: the host cannot reenter the active session, and this
+                // entry owns its registered document handle until eviction.
+                let same_doc =
+                    unsafe { get(v.doc) }.is_ok_and(|h| std::sync::Arc::ptr_eq(&h.doc, &doc));
+                // SAFETY: the host cannot reenter the active session, and this
+                // entry owns its registered layout handle until eviction.
+                let same_layout = unsafe { get(v.layout) }
+                    .is_ok_and(|h| std::sync::Arc::ptr_eq(&h.layout, &layout));
+                if same_doc && same_layout {
+                    continue;
+                }
+            }
+            self.views.retain(|v| v.part != part);
+            self.views.push(PartView {
+                part,
+                doc: give_shared(doc),
+                layout: give(LayoutHandle::new(layout, self.font)),
+            });
         }
     }
 }
@@ -107,8 +142,7 @@ pub unsafe extern "C" fn exr_session_create(
             *p = give(RefCell::new(Parts {
                 engine,
                 font,
-                doc: null_mut(),
-                layout: null_mut(),
+                views: Vec::new(),
                 control: ctl,
             }));
             Ok(())
@@ -136,17 +170,14 @@ pub unsafe extern "C" fn exr_session_get(
             let mut h = borrow_session_mut(session)?;
             let ctl = h.control;
             with_control(&ctl, |c| h.engine.get(part, c).map(|_| ()))?;
-            let (doc, page) = h
-                .engine
-                .current()
+            h.sync();
+            let view = h
+                .views
+                .iter()
+                .find(|v| v.part == part)
                 .ok_or_else(|| Error::format("Missing session layout"))?;
-            if !get(h.layout).is_ok_and(|v| std::sync::Arc::ptr_eq(&v.layout, &page)) {
-                h.invalidate();
-                h.doc = give_shared(doc);
-                h.layout = give(LayoutHandle::new(page, h.font));
-            }
-            *d = h.doc;
-            *l = h.layout;
+            *d = view.doc;
+            *l = view.layout;
             Ok(())
         })
     }
@@ -166,9 +197,7 @@ pub unsafe extern "C" fn exr_session_set_budget(
         status(error, || {
             let mut h = borrow_session_mut(session)?;
             h.engine.set_budget(bytes);
-            if h.engine.cached() == 0 {
-                h.invalidate()
-            }
+            h.sync();
             Ok(())
         })
     }
